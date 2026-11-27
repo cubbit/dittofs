@@ -12,7 +12,8 @@ import (
 // package; the settings value nothing; carve and the fold the root, with the
 // settings value it brings, and the entity package with the libraries it
 // imports, BLAKE3 among them. Never another component's implementation, never
-// v1's carver. Besides the package it tests, a test may reach the
+// v1's carver. The corpus and its fetch command the standard library alone.
+// Besides the package it tests, a test may reach the
 // architecture tests' support and carvetest, the carver's test components,
 // which no production row admits; carvetest reaches the standard library
 // alone, and its tests BLAKE3 and internal/prof besides. A row is an upper
@@ -23,8 +24,7 @@ var table = []archtest.Row{
 	{Pkg: "pkg/carver/carve", Reach: []string{"pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/assembler", Reach: []string{"pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/carvetest", Tests: []string{"internal/prof"}, TestLibs: blake3Libs},
-	// The corpus and its fetch command reach the standard library alone, and
-	// no other row admits them.
+	// No other row admits the corpus or its fetch command.
 	{Pkg: "pkg/carver/internal/carvetest/corpus"},
 	{Pkg: "pkg/carver/internal/carvetest/corpus/fetch", Reach: []string{"pkg/carver/internal/carvetest/corpus"}},
 }
