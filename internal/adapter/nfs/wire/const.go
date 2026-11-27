@@ -39,6 +39,8 @@ const (
 	NFS4ErrDelay             uint32 = 10008 // NFS4ERR_DELAY
 	NFS4ErrClientIDInUse     uint32 = 10017 // NFS4ERR_CLID_INUSE
 	NFS4ErrResource          uint32 = 10018 // NFS4ERR_RESOURCE
+	NFS4ErrMoved             uint32 = 10019 // NFS4ERR_MOVED
+	NFS4ErrNoFileHandle      uint32 = 10020 // NFS4ERR_NOFILEHANDLE
 	NFS4ErrMinorVersMismatch uint32 = 10021 // NFS4ERR_MINOR_VERS_MISMATCH
 	NFS4ErrStaleClientID     uint32 = 10022 // NFS4ERR_STALE_CLIENTID
 	NFS4ErrNotSame           uint32 = 10027 // NFS4ERR_NOT_SAME
@@ -80,6 +82,9 @@ const (
 	AuthBadCred uint32 = 1
 	// AuthBadVerf is a verifier the server refuses.
 	AuthBadVerf uint32 = 3
+	// AuthTooWeak is the auth_stat of an AUTH_ERROR the server answers a
+	// security flavour it refuses (RFC 5531 section 9).
+	AuthTooWeak uint32 = 5
 
 	rpcVersion uint32 = 2 // the only RPC version
 
