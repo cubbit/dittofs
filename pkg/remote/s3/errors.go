@@ -29,6 +29,7 @@ const (
 	opList                          // a ListObjectsV2 page
 	opDeleteKey                     // one key's error inside a DeleteObjects reply, labelled delete
 	opDeleteBatch                   // a whole DeleteObjects request, which names no key
+	opSetting                       // a bucket-setting read of the capability check
 )
 
 func (o opKind) String() string {
@@ -45,6 +46,8 @@ func (o opKind) String() string {
 		return "delete"
 	case opList:
 		return "list"
+	case opSetting:
+		return "setting"
 	}
 
 	return fmt.Sprintf("opKind(%d)", uint8(o))
