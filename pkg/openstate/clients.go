@@ -547,8 +547,9 @@ func (v clients) ByName(ctx context.Context, p entity.Protocol, name []byte, who
 	}
 	t.cmu.Lock()
 	end := t.leases[cur.ID]
+	lapsed := end != 0 && t.d.Clock.Elapsed() >= end
 	t.cmu.Unlock()
-	if t.lapsed(cur.ID) {
+	if lapsed {
 		return Client{}, false, false, nil
 	}
 	if who == entity.AnonymousPrincipal {

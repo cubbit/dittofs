@@ -131,8 +131,9 @@ func (fs *Filesystem) AddSession(ctx context.Context, c vfs.Call, cl vfs.ClientI
 
 // ClientByName reads the confirmed record under (p, name) through open
 // state's table, never the store, and compares the call's mapped principal
-// with its Owner there, as Propose does. It proposes nothing and writes
-// nothing.
+// with its Owner there, as Propose does, except that it does not zero the
+// principal for a machine call: no NFSv4 call is one. It proposes nothing and
+// writes nothing.
 func (fs *Filesystem) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protocol, name []byte) (vfs.ClientRecord, bool, bool, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {

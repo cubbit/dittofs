@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -337,7 +336,12 @@ func withOp(bitmap []uint32, op int) []uint32 {
 func minorID(node [16]byte) uint64 {
 	sum := sha256.Sum256(node[:])
 
-	return binary.BigEndian.Uint64(sum[:8])
+	var v uint64
+	for _, b := range sum[:8] {
+		v = v<<8 | uint64(b)
+	}
+
+	return v
 }
 
 // reply is EXCHANGE_ID4resok: the client ID and sequence ID, the protection
