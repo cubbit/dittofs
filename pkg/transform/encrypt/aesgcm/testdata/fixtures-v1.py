@@ -77,6 +77,8 @@ CASES = [
 out = pathlib.Path(__file__).parent / "fixtures" / "v1"
 out.mkdir(parents=True, exist_ok=True)
 for name, (key_id, data_key), data in CASES:
+    # Any 32 bytes serve as the chunk's hash, which the transform binds to and
+    # never checks against the input: the case's name hashed.
     plain_hash = hashlib.sha256(name.encode()).digest()
     case = {
         "version": VERSION,

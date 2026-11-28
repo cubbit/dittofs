@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -23,12 +24,14 @@ import (
 
 // testMax is the chunk maximum the suite runs under. The format has no
 // threshold of any length, so a smaller maximum than the store's tests the
-// same code at a sixteenth of the cost.
+// same code at a sixteenth of the cost; the fixture's random-64k case sits at
+// it.
 const testMax = 64 << 10
 
 // decodeScratch is Decode's working memory beyond dst: the HKDF and HMAC
 // states, the AES key schedule and GCM, the key ID, the AAD and the key the
-// provider copies out, measured at 7.4 KiB for a 255-byte key ID.
+// provider copies out, measured with runtime.ReadMemStats at 7.4 KiB for a
+// 255-byte key ID. The fuzz helper's allocation bound holds Decode to it.
 const decodeScratch = 8 << 10
 
 func subject() transformtest.Subject {
@@ -122,6 +125,9 @@ func TestEncodeUsesThePinnedKey(t *testing.T) {
 	if err != nil || !bytes.Equal(out, plain) {
 		t.Errorf("Decode under key A alone = %q, %v; want %q", out, err, plain)
 	}
+	if cap(out) != len(plain) {
+		t.Errorf("Decode into a nil dst returned a buffer of capacity %d, want exactly the plaintext's %d", cap(out), len(plain))
+	}
 }
 
 // TestEncodeRefuses: material Encode must never use is refused with an error
@@ -134,7 +140,7 @@ func TestEncodeRefuses(t *testing.T) {
 	key := bytes.Repeat([]byte{3}, 32)
 	data := mem.Give(testNS, keys.KindDataKey, "d", key)
 	chunkID := mem.Give(testNS, keys.KindChunkIDKey, "c", key)
-	foreign := mem.Give(other, keys.KindDataKey, "d", key)
+	otherNS := mem.Give(other, keys.KindDataKey, "d", key)
 	long := mem.Give(testNS, keys.KindDataKey, strings.Repeat("x", 256), key)
 	short := mem.Give(testNS, keys.KindDataKey, "short", key[:16])
 	tr := build(t, mem)
@@ -145,7 +151,7 @@ func TestEncodeRefuses(t *testing.T) {
 	}{
 		{"no material", nil},
 		{"a chunk-ID key", []keys.MaterialID{chunkID}},
-		{"another namespace's data key", []keys.MaterialID{foreign}},
+		{"another namespace's data key", []keys.MaterialID{otherNS}},
 		{"two materials", []keys.MaterialID{data, data}},
 		{"a 256-byte key ID", []keys.MaterialID{long}},
 		{"a 16-byte data key", []keys.MaterialID{short}},
@@ -155,6 +161,9 @@ func TestEncodeRefuses(t *testing.T) {
 			enc, err := tr.Encode(t.Context(), testNS, tc.m, nil, [32]byte{}, []byte("plain"))
 			if err == nil || enc.Body != nil {
 				t.Errorf("Encode under %s = body %x, error %v; want an error and no body", tc.name, enc.Body, err)
+			}
+			if l, ok := tr.LengthOf(5, tc.m); ok && tc.name != "another namespace's data key" && tc.name != "a 16-byte data key" {
+				t.Errorf("LengthOf under %s = %d, known; want unknown, since Encode refuses it", tc.name, l)
 			}
 		})
 	}
@@ -223,31 +232,46 @@ func TestMalformedHeaders(t *testing.T) {
 }
 
 // TestTooLargeBeforeTheProvider: a body whose plaintext would pass max is
-// ErrTooLarge, and the provider is not asked.
+// ErrTooLarge, refused before the provider is asked and before a buffer of
+// its plaintext's length is allocated.
 func TestTooLargeBeforeTheProvider(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	mem := keystest.NewMemory()
 	pin := mem.Give(testNS, keys.KindDataKey, "d", bytes.Repeat([]byte{6}, 32))
 	tr := build(t, mem)
-	plain := []byte("eleven bytes")
+	plain := make([]byte, 1<<20)
 	enc, err := tr.Encode(t.Context(), testNS, []keys.MaterialID{pin}, nil, [32]byte{}, plain)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
 	before := mem.Calls()
-	if _, err := tr.Decode(t.Context(), testNS, nil, [32]byte{}, enc.Body, len(plain)-1, mem); !errors.Is(err, transform.ErrTooLarge) {
+	var ms0, ms1 runtime.MemStats
+	runtime.ReadMemStats(&ms0)
+	_, err = tr.Decode(t.Context(), testNS, nil, [32]byte{}, enc.Body, len(plain)-1, mem)
+	runtime.ReadMemStats(&ms1)
+	if !errors.Is(err, transform.ErrTooLarge) {
 		t.Errorf("Decode under a max one byte short = %v, want ErrTooLarge", err)
 	}
 	if mem.Calls() != before {
 		t.Error("Decode asked the provider for a body past max")
 	}
+	// The refusal's own error costs a few hundred bytes; the plaintext's
+	// buffer would cost a mebibyte.
+	if got := ms1.TotalAlloc - ms0.TotalAlloc; got >= uint64(len(plain))/2 {
+		t.Errorf("Decode refusing a %d-byte plaintext allocated %d bytes first", len(plain), got)
+	}
 }
 
-// foreign is an error type of no package the transform knows.
-type foreign struct{ msg string }
+// foreign is an error type of no package the transform knows, wrapping wraps
+// when set.
+type foreign struct {
+	msg   string
+	wraps error
+}
 
 func (f *foreign) Error() string { return f.msg }
+func (f *foreign) Unwrap() error { return f.wraps }
 
 // failing is Memory whose Get answers err instead, once err is set: a fault on
 // cue.
@@ -264,9 +288,11 @@ func (f *failing) Get(ctx context.Context, id keys.MaterialID) ([]byte, error) {
 }
 
 // TestProviderErrors: Get's material errors and the census view's refusal
-// come back from Decode still matching under errors.Is, wrapped as they
-// arrive; a foreign error is ErrMaterialUnavailable from Decode and an error
-// from Encode, and neither lets errors.As reach its type.
+// come back from Decode still matching under errors.Is, wrapped as both the
+// chain's and transformtest's views wrap them; a provider's own error type
+// never crosses Decode or Encode, whether or not it wraps a sentinel, and one
+// wrapping none is ErrMaterialUnavailable from Decode; a read failure that
+// wraps ErrMalformed too stays a material error.
 func TestProviderErrors(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -278,15 +304,25 @@ func TestProviderErrors(t *testing.T) {
 		t.Fatalf("Encode: %v", err)
 	}
 
+	var as *foreign
 	for _, want := range []error{transform.ErrMalformed, keys.ErrUnknownMaterial, keys.ErrMaterialUnavailable, keys.ErrMaterialDestroyed} {
 		f.err = fmt.Errorf("the view: %w", want)
 		if _, err := tr.Decode(t.Context(), testNS, nil, [32]byte{}, enc.Body, testMax, f); !errors.Is(err, want) {
 			t.Errorf("Decode with Get answering a wrapped %v = %v, want it to match", want, err)
 		}
+
+		f.err = &foreign{"the key service: " + want.Error(), want}
+		if _, err := tr.Decode(t.Context(), testNS, nil, [32]byte{}, enc.Body, testMax, f); !errors.Is(err, want) || errors.As(err, &as) {
+			t.Errorf("Decode with Get answering a foreign error wrapping %v = %v, want it to match and carry no foreign type", want, err)
+		}
 	}
 
-	f.err = &foreign{"the key service hung up"}
-	var as *foreign
+	f.err = errors.Join(keys.ErrMaterialDestroyed, transform.ErrMalformed)
+	if _, err := tr.Decode(t.Context(), testNS, nil, [32]byte{}, enc.Body, testMax, f); !errors.Is(err, keys.ErrMaterialDestroyed) || errors.Is(err, transform.ErrMalformed) {
+		t.Errorf("Decode with Get answering destroyed and malformed at once = %v, want ErrMaterialDestroyed alone", err)
+	}
+
+	f.err = &foreign{msg: "the key service hung up"}
 	_, err = tr.Decode(t.Context(), testNS, nil, [32]byte{}, enc.Body, testMax, f)
 	if !errors.Is(err, keys.ErrMaterialUnavailable) || errors.As(err, &as) {
 		t.Errorf("Decode with Get answering a foreign error = %v, want ErrMaterialUnavailable carrying no foreign type", err)
@@ -372,6 +408,11 @@ func TestChain(t *testing.T) {
 		t.Fatalf("Chain.Decode = %q, %v; want %q", out, err, plain)
 	}
 
+	empty := keystest.NewMemory()
+	if _, err := newChain(t, empty).Decode(ctx, testNS, nil, hash, body, len(plain), census); !errors.Is(err, keys.ErrUnknownMaterial) {
+		t.Errorf("Chain.Decode over a provider never given the census's key = %v, want ErrUnknownMaterial", err)
+	}
+
 	flipped := slices.Clone(body)
 	flipped[4+2] ^= 0x01 // the key ID's one byte, after the envelope and the header's two
 	before := mem.Calls()
@@ -395,6 +436,9 @@ func TestChainID(t *testing.T) {
 	}
 	vt, vm := v.Transforms[0], v.Transforms[0].Materials[0]
 	tr := build(t, keystest.NewMemory())
+	if k := tr.LengthKey(); len(k) != 0 {
+		t.Errorf("LengthKey = %x, want empty: the stage has no length-affecting setting", k)
+	}
 	if vt.ID != tr.ID() || vt.Version != tr.Version() || !bytes.Equal(vt.LengthKey, tr.LengthKey()) {
 		t.Fatalf("the vector's transform is %#04x v%d length key %x; the transform is %#04x v%d length key %x", vt.ID, vt.Version, vt.LengthKey, tr.ID(), tr.Version(), tr.LengthKey())
 	}

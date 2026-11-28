@@ -67,8 +67,8 @@ func (*aesGCM) Kinds() []string        { return []string{keys.KindDataKey} }
 // LengthKey is empty: no setting decides a body's length.
 func (*aesGCM) LengthKey() []byte { return nil }
 
-// MaxEncodedLen is exact under one pinned data key, and n + 285, a 255-byte
-// key ID's body, under any other material.
+// MaxEncodedLen is exact under one pinned data key, and n + overhead +
+// maxKeyID, a 255-byte key ID's body, under any other material.
 func (t *aesGCM) MaxEncodedLen(n int, m []keys.MaterialID) int {
 	if l, ok := t.LengthOf(n, m); ok {
 		return l
@@ -76,10 +76,11 @@ func (t *aesGCM) MaxEncodedLen(n int, m []keys.MaterialID) int {
 	return n + overhead + maxKeyID
 }
 
-// LengthOf is n + 30 plus the key ID's length under one data key whose ID a
-// header can hold: the transform never declines a chunk.
+// LengthOf is n + overhead plus the key ID's length under one data key whose
+// ID a header can hold: the transform never declines a chunk. Under any other
+// material Encode refuses, so no length is known.
 func (*aesGCM) LengthOf(n int, m []keys.MaterialID) (int, bool) {
-	if len(m) != 1 || len(m[0].ID) > maxKeyID {
+	if len(m) != 1 || m[0].Kind != keys.KindDataKey || len(m[0].ID) > maxKeyID {
 		return 0, false
 	}
 	return n + overhead + len(m[0].ID), true
@@ -87,9 +88,9 @@ func (*aesGCM) LengthOf(n int, m []keys.MaterialID) (int, bool) {
 
 // Encode seals plain under the chunk key and nonce derived from the pinned
 // data key, whose content it gets from the provider it was built with, and
-// writes the header, the nonce and the sealed bytes into dst's memory. Its
-// errors carry their cause as text only, so no library's or provider's error
-// type is reachable through them.
+// writes the header, the nonce and the sealed bytes into dst's memory, which
+// must not overlap plain. Its errors carry their cause as text only, so no
+// library's or provider's error type is reachable through them.
 func (t *aesGCM) Encode(ctx context.Context, ns entity.NamespaceID, m []keys.MaterialID, dst []byte, hash [32]byte, plain []byte) (transform.Encoded, error) {
 	// decision: material of another kind or namespace, or a key ID no header
 	// can hold, is refused here, at its first use, because a Factory is handed
@@ -109,16 +110,12 @@ func (t *aesGCM) Encode(ctx context.Context, ns entity.NamespaceID, m []keys.Mat
 	if err != nil {
 		return transform.Encoded{}, fmt.Errorf("aesgcm: reading data key %q of namespace %s: %s", m[0].ID, ns, err)
 	}
-	if len(key) != len(dataKey{}) {
-		return transform.Encoded{}, fmt.Errorf("aesgcm: data key %q of namespace %s is %d bytes, want %d", m[0].ID, ns, len(key), len(dataKey{}))
+	if len(key) != 32 {
+		return transform.Encoded{}, fmt.Errorf("aesgcm: data key %q of namespace %s is %d bytes, want 32", m[0].ID, ns, len(key))
 	}
-	ck, nk := derive((*dataKey)(key), hash)
+	ck, nk := derive((*[32]byte)(key), hash)
 	aad := chunkAAD(nil, version, m[0].ID, hash)
 	nc := nonce(nk, aad, plain)
-	aead, err := newGCM(ck)
-	if err != nil {
-		return transform.Encoded{}, fmt.Errorf("aesgcm: %s", err)
-	}
 
 	need, _ := t.LengthOf(len(plain), m)
 	if cap(dst) < need {
@@ -132,7 +129,10 @@ func (t *aesGCM) Encode(ctx context.Context, ns entity.NamespaceID, m []keys.Mat
 	body := append(dst[:0], version, byte(len(m[0].ID)))
 	body = append(body, m[0].ID...)
 	body = append(body, nc[:]...)
-	body = aead.Seal(body, nc[:], plain, aad)
+	body, err = seal(ck, body, nc[:], plain, aad)
+	if err != nil {
+		return transform.Encoded{}, fmt.Errorf("aesgcm: %s", err)
+	}
 
 	// decision: Applied is always true, so the chain's count of this
 	// transform's applied encodes is encryption_chunks_total (RFC 5 §6,
@@ -143,7 +143,7 @@ func (t *aesGCM) Encode(ctx context.Context, ns entity.NamespaceID, m []keys.Mat
 
 // Decode opens body under the data key its header names, asked of m by
 // namespace, kind and ID, into dst when dst can hold the plaintext and into a
-// buffer of exactly its length otherwise. It refuses a malformed header, and
+// buffer of exactly its length otherwise; dst must not overlap body. It refuses a malformed header, and
 // a plaintext longer than max, before it allocates or asks m. A tag failure
 // is transform.ErrMalformed and leaves no plaintext behind.
 func (*aesGCM) Decode(ctx context.Context, ns entity.NamespaceID, dst []byte, hash [32]byte, body []byte, max int, m keys.Provider) ([]byte, error) {
@@ -163,14 +163,10 @@ func (*aesGCM) Decode(ctx context.Context, ns entity.NamespaceID, dst []byte, ha
 	if err != nil {
 		return nil, materialErr(err)
 	}
-	if len(key) != len(dataKey{}) {
-		return nil, fmt.Errorf("%w: aesgcm: data key %q of namespace %s is %d bytes, want %d", keys.ErrMaterialUnavailable, keyID, ns, len(key), len(dataKey{}))
+	if len(key) != 32 {
+		return nil, fmt.Errorf("%w: aesgcm: data key %q of namespace %s is %d bytes, want 32", keys.ErrMaterialUnavailable, keyID, ns, len(key))
 	}
-	ck, _ := derive((*dataKey)(key), hash)
-	aead, err := newGCM(ck)
-	if err != nil {
-		return nil, fmt.Errorf("%w: aesgcm: %s", keys.ErrMaterialUnavailable, err)
-	}
+	ck, _ := derive((*[32]byte)(key), hash)
 	// decision: the nonce is read from the body, not derived again, because
 	// the tag authenticates it with the rest, so a recomputation would only
 	// add a BLAKE3 pass over every chunk read. Withdraw this if a format
@@ -179,15 +175,15 @@ func (*aesGCM) Decode(ctx context.Context, ns entity.NamespaceID, dst []byte, ha
 	if cap(dst) < n {
 		dst = make([]byte, 0, n)
 	}
-	plain, err := aead.Open(dst[:0], nc, body[head+nonceLen:], chunkAAD(nil, version, keyID, hash))
-	if err != nil {
+	plain, err := open(ck, dst[:0], nc, body[head+nonceLen:], chunkAAD(nil, version, keyID, hash))
+	switch {
+	case errors.Is(err, errAuth):
 		return nil, fmt.Errorf("%w: aesgcm: the tag does not authenticate the body", transform.ErrMalformed)
+	case err != nil:
+		return nil, fmt.Errorf("%w: aesgcm: %s", keys.ErrMaterialUnavailable, err)
 	}
 	return plain, nil
 }
-
-// dataKey is a data key's content.
-type dataKey = [32]byte
 
 // derive is the chunk key and nonce key of the chunk hash names, under k.
 //
@@ -197,7 +193,7 @@ type dataKey = [32]byte
 // key's removal must erase. Cache by namespace, key ID and fingerprint,
 // emptied when material is removed, once a benchmark or a put profile shows
 // the derivations.
-func derive(k *dataKey, hash [32]byte) (ck, nk [32]byte) {
+func derive(k *[32]byte, hash [32]byte) (ck, nk [32]byte) {
 	s := salt(saltKey(k), hash)
 	return chunkKey(k, s), nonceKey(k, s)
 }
@@ -208,8 +204,8 @@ func derive(k *dataKey, hash [32]byte) (ck, nk [32]byte) {
 // decision: crypto/cipher refuses GCM with a caller's nonce in FIPS 140-only
 // mode, and the nonce here is derived, so that mode fails every Encode, and
 // every Decode as keys.ErrMaterialUnavailable, a condition of the process
-// rather than of the body. Whether a FIPS deployment is supported is RFC 5's
-// question.
+// rather than of the body. Refuse that mode once, where the store is
+// configured, if a FIPS 140-only deployment must ever be told so up front.
 func newGCM(key [32]byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
@@ -218,15 +214,44 @@ func newGCM(key [32]byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-// materialErr is Decode's error for an error of the provider's Get: the error
-// itself when it is one of keys' three material errors or
-// transform.ErrMalformed, the census view's refusal, matched with errors.Is
-// since both wrap; otherwise keys.ErrMaterialUnavailable, carrying the cause
-// as text only, since the key could not be read now.
+// seal appends to dst plain sealed under key and nonce, with aad, and its tag.
+func seal(key [32]byte, dst, nonce, plain, aad []byte) ([]byte, error) {
+	aead, err := newGCM(key)
+	if err != nil {
+		return nil, err
+	}
+	return aead.Seal(dst, nonce, plain, aad), nil
+}
+
+// errAuth is open's error for sealed bytes the tag does not authenticate.
+var errAuth = errors.New("aesgcm: the tag does not authenticate")
+
+// open appends to dst the plaintext of sealed under key and nonce, with aad:
+// errAuth when the tag fails, in which case crypto/cipher has cleared what it
+// wrote into dst's memory, and newGCM's error when no cipher can be built.
+func open(key [32]byte, dst, nonce, sealed, aad []byte) ([]byte, error) {
+	aead, err := newGCM(key)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := aead.Open(dst, nonce, sealed, aad)
+	if err != nil {
+		return nil, errAuth
+	}
+	return plain, nil
+}
+
+// materialErr is Decode's error for an error of the provider's Get: the first
+// of keys' three material errors, then transform.ErrMalformed, the census
+// view's refusal, that err matches under errors.Is, since both views wrap;
+// otherwise keys.ErrMaterialUnavailable, since the key could not be read now.
+// The material errors come first, so a read failure that also wraps
+// ErrMalformed is never reported as corruption. Only the sentinel is wrapped
+// and err is carried as text, so no provider's error type crosses Decode.
 func materialErr(err error) error {
 	for _, s := range []error{keys.ErrUnknownMaterial, keys.ErrMaterialUnavailable, keys.ErrMaterialDestroyed, transform.ErrMalformed} {
 		if errors.Is(err, s) {
-			return err
+			return fmt.Errorf("%w: aesgcm: reading the data key: %s", s, err)
 		}
 	}
 	return fmt.Errorf("%w: aesgcm: reading the data key: %s", keys.ErrMaterialUnavailable, err)
