@@ -187,7 +187,7 @@ func keyed(key, input []byte) []byte {
 	return h.Sum(nil)
 }
 
-func seal(t *testing.T, key, nonce, plain, aad []byte) []byte {
+func gcmSeal(t *testing.T, key, nonce, plain, aad []byte) []byte {
 	t.Helper()
 
 	block, err := aes.NewCipher(key)
@@ -289,7 +289,7 @@ func TestVectorsRecompute(t *testing.T) {
 
 		body := append([]byte{c.Version, byte(len(c.DataKeyID))}, c.DataKeyID...)
 		body = append(body, nonce...)
-		same(t, "chunk.body", append(body, seal(t, d.chunkKey, nonce, c.Input, aad)...), c.Body)
+		same(t, "chunk.body", append(body, gcmSeal(t, d.chunkKey, nonce, c.Input, aad)...), c.Body)
 	})
 
 	t.Run("fingerprint", func(t *testing.T) {
@@ -302,7 +302,7 @@ func TestVectorsRecompute(t *testing.T) {
 		aad := be4(be4(be4(nil, w.Namespace[:]), []byte(w.Kind)), []byte(w.KeyID))
 		same(t, "key_wrap.aad", aad, w.AAD)
 
-		wrap := append(w.Nonce[:], seal(t, w.MasterKey, w.Nonce[:], w.Key, aad)...)
+		wrap := append(w.Nonce[:], gcmSeal(t, w.MasterKey, w.Nonce[:], w.Key, aad)...)
 		stored := append([]byte{0x01}, binary.BigEndian.AppendUint16(nil, uint16(len(w.MasterKeyID)))...)
 		stored = append(stored, w.MasterKeyID...)
 		stored = be4(stored, wrap)

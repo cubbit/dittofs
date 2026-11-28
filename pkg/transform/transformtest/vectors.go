@@ -207,8 +207,8 @@ type (
 // The lengths RFC 5 Appendix B.1 fixes: every key and HKDF output, and the
 // AES-256-GCM tag.
 const (
-	keyLen = 32
-	tagLen = 16
+	keyLen    = 32
+	gcmTagLen = 16
 )
 
 // parseVectors decodes raw, refusing a value that is not hex or not its
@@ -259,7 +259,7 @@ func parseVectors(raw []byte) (Vectors, error) {
 	// The encryption transform's format version 1: the header (version, key
 	// ID length, key ID), the nonce, the ciphertext, as long as the input,
 	// and the tag.
-	d.length("chunk.body", v.Chunk.Body, 2+len(v.Chunk.DataKeyID)+len(v.Chunk.Nonce)+len(v.Chunk.Input)+tagLen)
+	d.length("chunk.body", v.Chunk.Body, 2+len(v.Chunk.DataKeyID)+len(v.Chunk.Nonce)+len(v.Chunk.Input)+gcmTagLen)
 
 	v.FingerprintMaterial = d.sized("fingerprint.material", f.Fingerprint.Material, keyLen)
 	d.fixed(v.Fingerprint[:], "fingerprint.fingerprint", f.Fingerprint.Fingerprint)
@@ -280,7 +280,7 @@ func parseVectors(raw []byte) (Vectors, error) {
 	// The provider kind, the master-key ID after its 2-byte length, and the
 	// wrap after its 4-byte length: the nonce, the ciphertext, as long as the
 	// key, and the tag.
-	d.length("key_wrap.stored_wrap", v.KeyWrap.StoredWrap, 1+2+len(v.KeyWrap.MasterKeyID)+4+len(v.KeyWrap.Nonce)+len(v.KeyWrap.Key)+tagLen)
+	d.length("key_wrap.stored_wrap", v.KeyWrap.StoredWrap, 1+2+len(v.KeyWrap.MasterKeyID)+4+len(v.KeyWrap.Nonce)+len(v.KeyWrap.Key)+gcmTagLen)
 
 	k := f.Keys
 	v.Keys = Keys{
