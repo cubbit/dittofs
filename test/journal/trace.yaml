@@ -318,7 +318,9 @@ rfc1 / 9.2 / "Lifecycle":
 rfc1 / 9.2 / "Capacity and storage":
   tests: [TestEdge_ReservationExactFitShare, TestEdge_ReservationExactFitJournal,
           TestEdge_FilesystemENOSPCIsNotErrNoSpace, TestEdge_SyncFailsThenSucceeds,
-          TestEdge_RecordsWithoutBytesAtMaximum, TestEdge_SegmentRetiredByEvictionAndRepack]
+          TestEdge_RecordsWithoutBytesAtMaximum, TestEdge_SegmentRetiredByEvictionAndRepack,
+          TestColdSpareReadAhead]
+  reason: 'TestColdSpareReadAhead checks none of the row''s bullets and no row names what it checks: a segment opened over a spare whose pages the cache dropped, as age, memory pressure or a restart leaves one, is read ahead whole, so §9.6''s J1 write path does not read each page an append starts or ends in. It is the storage edge nearest to this row''s; the TestEdge_ tests cover the row'
 
 rfc28 / 4.1 / -:
   tests: [TestEdge_WriteLargerThanSegmentRest, TestEdge_WriteLargerThanSegment]

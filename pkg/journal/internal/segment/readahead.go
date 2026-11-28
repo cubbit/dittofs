@@ -15,8 +15,8 @@ import (
 //
 // decision: one window is 256 MiB, the default segment cap, so at that cap the
 // hint is the single whole-segment hint a roll asks for, the form measured at
-// 2.06× the large sequential row and 5.4× its small-write control on the one
-// platform file that takes the hint.
+// 2.06× the large sequential row and 5.4× its small-write control on macOS,
+// the first platform file that took the hint.
 // A smaller window was measured only outside the journal, an 8 MiB hint every
 // 4 MiB reaching a quarter of the resident speed with its p99 still near a
 // millisecond, so no smaller figure carries evidence at the default cap. Above
@@ -27,10 +27,11 @@ import (
 const ReadAheadWindow = int64(256 << 20)
 
 // Hinter is the worker that asks the platform to bring a stream's active
-// segment into the page cache ahead of its records. A segment the Maker made
-// was allocated and never written, so none of its pages is resident, and a
-// record that ends mid-page makes the kernel fill the rest of that page first,
-// on the writer's own call; the hint lets that fill run ahead of the writes.
+// segment into the page cache ahead of its records. A segment whose pages are
+// not resident — allocated and never written where the Maker only allocates,
+// or zero-filled and since evicted where it writes zeros — makes a record that
+// starts or ends mid-page fill the rest of that page first, on the writer's
+// own call; the hint lets that fill run ahead of the writes.
 // One per journal, over the journal's own streams, as the idle sealer is: a
 // stream names the range it wants under its own append lock and wakes the
 // worker, and the worker takes the range and makes the call outside every
@@ -41,11 +42,10 @@ const ReadAheadWindow = int64(256 << 20)
 // decision: the hint is advisory and its failure is logged at Debug and
 // dropped. It changes no byte, no ordering and no durability, so nothing reads
 // its answer and no refusal path waits on it. Only a platform file that
-// implements storage.ReadAheader acts on it; a platform whose spares are made
-// by writing zeros over the whole segment has their pages resident unless the
-// cache evicted them since, and one whose spares carry no measurement of the
-// cost has no evidence the hint pays. Give a platform file ReadAhead when a
-// measurement on it shows record writes paying for non-resident pages.
+// implements storage.ReadAheader acts on it, and one whose spares carry no
+// measurement of the cost has no evidence the hint pays. Give a platform file
+// ReadAhead when a measurement on it shows record writes paying for
+// non-resident pages.
 type Hinter struct {
 	streams *Streams
 	window  int64
