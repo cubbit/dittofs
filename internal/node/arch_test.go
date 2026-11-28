@@ -300,9 +300,11 @@ func nodeImporters(_ string, files []fileImports) ([]string, error) {
 
 // startPackage is dfs start's package, and startAllowed what of this module
 // its files may import: the node, the bootstrap, Badger, the KV interface
-// the node's store is typed by, and the metrics registry. The command reads
-// the bootstrap and opens the KV and the registry, and the node builds every
-// component. start.go is the one file of
+// the node's store is typed by, the metrics registry, and the installer and
+// key provider initialise.go runs. The command reads the bootstrap and opens
+// the KV and the registry, and the node builds every component; with
+// --initialise-if-empty over empty storage it first installs, through the
+// steps dfs init runs, held in initialise.go so both share them. start.go is the one file of
 // them that imports the node, so nodeImporters names only it.
 //
 // decision: every non-test file of the package is held to startAllowed, a new
@@ -319,8 +321,13 @@ func nodeImporters(_ string, files []fileImports) ([]string, error) {
 const startPackage = "cmd/dfs/commands"
 
 var (
-	startAllowed = []string{"internal/node", "pkg/bootstrap", "pkg/metadata/kv", "pkg/metadata/kv/badgerkv", "pkg/metadata/kv/fdbkv", "pkg/metrics"}
-	startExempt  = []string{"cmd/dfs/commands/init.go", "cmd/dfs/commands/reset_admin.go", "cmd/dfs/commands/root.go"}
+	startAllowed = []string{
+		"internal/node", "internal/install", "pkg/bootstrap", "pkg/keyprovider",
+		"pkg/metadata/kv", "pkg/metadata/kv/badgerkv", "pkg/metadata/kv/fdbkv", "pkg/metrics",
+	}
+	startExempt = []string{
+		"cmd/dfs/commands/init.go", "cmd/dfs/commands/reset_admin.go", "cmd/dfs/commands/root.go",
+	}
 )
 
 // startImports returns each import of this module by a non-test file of
