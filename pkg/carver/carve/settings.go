@@ -77,13 +77,13 @@ func CheckTarget(target int) error {
 // unkeyedGear is the first 2,048 bytes of BLAKE3's extendable output in
 // key-derivation mode, context gearContext, over the empty input.
 func unkeyedGear() *[256]uint64 {
-	ctx := guts.CompressChunk([]byte(gearContext), &guts.IV, 0, guts.FlagDeriveKeyContext)
+	ctx := guts.CompressSlice([]byte(gearContext), &guts.IV, 0, guts.FlagDeriveKeyContext)
 	ctx.Flags |= guts.FlagRoot
 	out := guts.CompressNode(ctx)
 
 	iv := [8]uint32(out[:8])
 
-	return gear(guts.CompressChunk(nil, &iv, 0, guts.FlagDeriveKeyMaterial))
+	return gear(guts.CompressSlice(nil, &iv, 0, guts.FlagDeriveKeyMaterial))
 }
 
 // keyedGear is the first 2,048 bytes of BLAKE3's extendable output in keyed
@@ -102,7 +102,7 @@ func keyedGear(key [32]byte) *[256]uint64 {
 		k[i] = binary.LittleEndian.Uint32(key[4*i:])
 	}
 
-	return gear(guts.CompressChunk([]byte(gearLabel), &k, 0, guts.FlagKeyedHash))
+	return gear(guts.CompressSlice([]byte(gearLabel), &k, 0, guts.FlagKeyedHash))
 }
 
 // gear reads the first 2,048 bytes of the output of the one-chunk input n
