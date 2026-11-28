@@ -13,19 +13,20 @@ import (
 // carve and the fold the root, with the settings value it brings, and the
 // entity package with the libraries it imports, BLAKE3 among them. carve also
 // reaches internal/blake3, whose guts backing is among the entity package's
-// libraries. The settings section reaches the root, carve and what they reach,
-// and the size type, never a settings package, and no carver package imports
-// the section. Never another component's implementation, never v1's carver.
-// The corpus and its fetch command reach the standard library alone. Besides
-// the package it tests, a test may reach the architecture tests' support and
-// carvetest, the carver's test components, which no production row admits;
-// carvetest reaches the standard library alone, and its tests BLAKE3,
+// libraries, and the chunker, which Cut asks for every boundary. The settings
+// section reaches the root, carve and what they reach, and the size type, never
+// a settings package, and no carver package imports the section. Never another
+// component's implementation, never v1's carver. The corpus and its fetch
+// command reach the standard library alone. Besides the package it tests, a
+// test may reach the architecture tests' support and carvetest, the carver's
+// test components, which no production row admits; carvetest reaches the
+// standard library alone, and its tests BLAKE3,
 // internal/blake3 and internal/prof besides. A row is an upper bound: a
 // package that reaches less passes.
 var table = []archtest.Row{
 	{Pkg: "pkg/carver", Reach: []string{"pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/params", Tests: carverTests},
-	{Pkg: "pkg/carver/carve", Reach: []string{"internal/blake3", "pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
+	{Pkg: "pkg/carver/carve", Reach: []string{"internal/blake3", "pkg/carver", "pkg/carver/internal/chunker", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/chunker", Reach: []string{"pkg/carver/internal/params"}, Tests: chunkerTests, TestLibs: archtest.EntityLibs()},
 	{Pkg: "pkg/carver/assembler", Reach: []string{"pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/section", Reach: []string{"internal/blake3", "internal/bytesize", "pkg/carver", "pkg/carver/carve", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
