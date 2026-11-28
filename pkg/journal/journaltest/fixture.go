@@ -14,6 +14,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/platform/platformtest"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -454,6 +455,29 @@ func File(i int) journal.FileID {
 	var id [16]byte
 	copy(id[:], fmt.Sprintf("file-%011d", i))
 	return journal.NewFileID(id)
+}
+
+// FilesOver returns n distinct file IDs placed by the journal's own hash so
+// that, on a journal of streams streams, the i-th lands on stream i%streams:
+// n writers spread evenly over every stream, where File(0) to File(n-1) land
+// wherever the hash puts them.
+func FilesOver(n, streams int) []journal.FileID {
+	out := make([]journal.FileID, n)
+	// next[s] is the next writer stream s is still owed a file for: s, then
+	// s+streams, and so on.
+	next := make([]int, streams)
+	for s := range next {
+		next[s] = s
+	}
+	for i, left := 0, n; left > 0; i++ {
+		id := File(i)
+		if s := segment.StreamIndex(id, streams); next[s] < n {
+			out[next[s]] = id
+			next[s] += streams
+			left--
+		}
+	}
+	return out
 }
 
 // Crash simulates a power loss under the journal and opens it again on what
