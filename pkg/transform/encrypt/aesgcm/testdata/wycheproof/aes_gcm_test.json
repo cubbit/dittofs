@@ -1,10 +1,57 @@
 {
  "source": "https://github.com/C2SP/wycheproof/blob/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/aes_gcm_test.json",
- "license": "Apache-2.0, Copyright the Wycheproof authors; see https://github.com/C2SP/wycheproof/blob/65ca494727a52944c204441c860b039e6786b99b/LICENSE",
- "filter": "only the groups of a 256-bit key, a 96-bit nonce and a 128-bit tag, the one parameter set the transform calls; every case of those groups kept unchanged",
+ "license": "Apache-2.0, Copyright the Wycheproof authors; the licence's text is LICENSE beside this file",
+ "changes": "only the test groups of a 256-bit key, a 96-bit nonce and a 128-bit tag are kept, each unchanged, and numberOfTests is recounted over them; every other field is as the source has it",
  "algorithm": "AES-GCM",
  "schema": "aead_test_schema_v1.json",
  "numberOfTests": 66,
+ "header": [
+  "Test vectors of type AeadTest test authenticated encryption with additional data.",
+  "The test vectors are intended for testing both encryption and decryption.",
+  "Test vectors with \"result\" : \"valid\" are valid encryptions.",
+  "Test vectors with \"result\" : \"invalid\" are using invalid parameters",
+  "or contain an invalid ciphertext or tag."
+ ],
+ "notes": {
+  "CounterWrap": {
+   "bugType": "AUTH_BYPASS",
+   "description": "The counter for GCM is reduced modulo 2**32. This test vector contains values such that the GCM counter wraps around.",
+   "effect": "When the size of the IV is not 12 bytes then detecting incorrect encryptions leaks the information that the GHASH of the IV was close to a multiple of 2**32. Combining this information from multiple incorrect encryptions allows to recover the authentication key."
+  },
+  "Ktv": {
+   "bugType": "BASIC",
+   "description": "Known test vector."
+  },
+  "LongIv": {
+   "bugType": "FUNCTIONALITY",
+   "description": "GCM allows long IVs. Such IVs are compressed using GHASH to generate the CTR values. Some implementations restrict the range of the IV sizes.",
+   "effect": "If IV sizes other than 12 bytes are supported then the correctness of the implementation is critical. An incorrect implementation of long IVs can (and probably does) leak the authentication key."
+  },
+  "ModifiedTag": {
+   "bugType": "AUTH_BYPASS",
+   "description": "The test vector contains a ciphertext with a modified tag. The test vector was obtained by manipulating a valid ciphertext. The purpose of the test is to check whether the verification fully checks the tag.",
+   "effect": "Failing to fully verify a tag reduces the security level of an encryption."
+  },
+  "Pseudorandom": {
+   "bugType": "FUNCTIONALITY",
+   "description": "The test vector contains pseudorandomly generated inputs. The goal of the test vector is to check the correctness of the implementation for various sizes of the input parameters. Some libraries do not support all the parameter sizes. In particular the size of the IV is often restricted."
+  },
+  "SmallIv": {
+   "bugType": "WEAK_PARAMS",
+   "description": "GCM leaks the authentication key if the same IV is used twice. Hence short IV sizes are typically discouraged or generated with a special construction such as the one described in Section 8.2 of NIST SP 800-38d. Some libraries may reject small IV sizes."
+  },
+  "SpecialCase": {
+   "bugType": "EDGE_CASE",
+   "description": "The test vector contains special cases for iv and tag."
+  },
+  "ZeroLengthIv": {
+   "bugType": "AUTH_BYPASS",
+   "description": "GCM does not allow an IV of length 0. Encrypting with an IV of length 0 leaks the authentication key. Hence using an IV of length 0 is insecure even if the key itself is only used for a single encryption.",
+   "cves": [
+    "CVE-2017-7822"
+   ]
+  }
+ },
  "testGroups": [
   {
    "ivSize": 96,

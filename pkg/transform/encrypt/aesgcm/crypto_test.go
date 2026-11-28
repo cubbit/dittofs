@@ -2,6 +2,8 @@ package aesgcm
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -32,11 +35,11 @@ type wycheproofCase struct {
 	Result  string `json:"result"`
 }
 
-// The fewest cases of each kind the filtered file holds, so a filter or a
-// parse that matches nothing cannot pass empty.
+// The cases of each kind the filtered file holds, so a filter or a parse
+// that drops any cannot pass.
 const (
-	minValid   = 30
-	minInvalid = 20
+	wantValid   = 39
+	wantInvalid = 27
 )
 
 // marker fills a dst's capacity before an open that must fail.
@@ -55,7 +58,8 @@ func TestWycheproof(t *testing.T) {
 		t.Fatal(err)
 	}
 	var f struct {
-		TestGroups []struct {
+		NumberOfTests int `json:"numberOfTests"`
+		TestGroups    []struct {
 			Tests []wycheproofCase `json:"tests"`
 		} `json:"testGroups"`
 	}
@@ -86,16 +90,16 @@ func TestWycheproof(t *testing.T) {
 				if got, err := open([32]byte(key), dst[:0], iv, sealed, aad); !errors.Is(err, errAuth) || got != nil {
 					t.Errorf("%s: open = %x, %v; want errAuth and nothing", name, got, err)
 				}
-				if w := plainIn(dst, msg); w >= 0 {
-					t.Errorf("%s: a failed open left its message's bytes at %d of dst", name, w)
+				if i := written(dst); i >= 0 {
+					t.Errorf("%s: a failed open left byte %#02x at %d of dst", name, dst[i], i)
 				}
 			default:
 				t.Fatalf("%s: result %q, neither valid nor invalid", name, c.Result)
 			}
 		}
 	}
-	if valid < minValid || invalid < minInvalid {
-		t.Errorf("ran %d valid and %d invalid cases, want at least %d and %d", valid, invalid, minValid, minInvalid)
+	if valid != wantValid || invalid != wantInvalid || valid+invalid != f.NumberOfTests {
+		t.Errorf("ran %d valid and %d invalid cases, want %d and %d, of the file's %d", valid, invalid, wantValid, wantInvalid, f.NumberOfTests)
 	}
 }
 
@@ -108,36 +112,30 @@ func unhex(t *testing.T, s string) []byte {
 	return b
 }
 
-// window is the length of a plaintext run plainIn looks for.
-const window = 8
-
-// plainIn is the offset in buf's whole capacity of the first window of plain
-// (all of plain when shorter), or -1. An empty plain is never found.
-func plainIn(buf, plain []byte) int {
-	if len(plain) == 0 {
-		return -1
-	}
-	all := buf[:cap(buf)]
-	for i := 0; i+min(window, len(plain)) <= len(plain); i++ {
-		if j := bytes.Index(all, plain[i:i+min(window, len(plain))]); j >= 0 {
-			return j
+// written is the offset of the first byte of buf's whole capacity, filled
+// with marker before a failed open, that is neither marker nor the zero
+// crypto/cipher clears its output to, or -1: any other byte is what the open
+// wrote and left.
+func written(buf []byte) int {
+	for i, b := range buf[:cap(buf)] {
+		if b != marker && b != 0 {
+			return i
 		}
 	}
 	return -1
 }
 
-// sealed is one body Encode wrote, with what it was written under.
-type sealed struct {
+// encoded is one body Encode wrote, with what it was written under.
+type encoded struct {
 	mem   *keystest.Memory
 	tr    transform.Transform
-	pin   keys.MaterialID
 	hash  [32]byte
 	plain []byte
 	body  []byte
 }
 
 // encodeOne encodes plain under hash and a fresh data key of content key.
-func encodeOne(t *testing.T, key []byte, hash [32]byte, plain []byte) sealed {
+func encodeOne(t *testing.T, key []byte, hash [32]byte, plain []byte) encoded {
 	t.Helper()
 	mem := keystest.NewMemory()
 	pin := mem.Give(testNS, keys.KindDataKey, "d", key)
@@ -146,7 +144,7 @@ func encodeOne(t *testing.T, key []byte, hash [32]byte, plain []byte) sealed {
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
-	return sealed{mem, tr, pin, hash, plain, enc.Body}
+	return encoded{mem, tr, hash, plain, enc.Body}
 }
 
 // TestTagFailureLeavesNoPlaintext: a real body with a flipped tag byte,
@@ -162,8 +160,8 @@ func TestTagFailureLeavesNoPlaintext(t *testing.T) {
 	if !errors.Is(err, transform.ErrMalformed) || out != nil {
 		t.Errorf("Decode of a body with a flipped tag = %q, %v; want ErrMalformed and nothing", out, err)
 	}
-	if w := plainIn(dst, s.plain); w >= 0 {
-		t.Errorf("a failed tag left the plaintext's bytes at %d of dst", w)
+	if i := written(dst); i >= 0 {
+		t.Errorf("a failed tag left byte %#02x at %d of dst", dst[i], i)
 	}
 }
 
@@ -180,16 +178,16 @@ func TestTwoInputsOneHash(t *testing.T) {
 	if len(a.plain) != len(b.plain) {
 		t.Fatalf("inputs of %d and %d bytes; the XOR check needs one length", len(a.plain), len(b.plain))
 	}
-	for _, s := range []sealed{a, b} {
+	for _, s := range []encoded{a, b} {
 		if out, err := s.tr.Decode(t.Context(), testNS, nil, hash, s.body, testMax, s.mem); err != nil || !bytes.Equal(out, s.plain) {
 			t.Errorf("Decode of %q = %q, %v", s.plain, out, err)
 		}
 	}
-	head := 2 + len("d")
+	head := 2 + len("d") // version, key ID length, key ID (RFC 5 Appendix B.1)
 	if na, nb := a.body[head:head+nonceLen], b.body[head:head+nonceLen]; bytes.Equal(na, nb) {
 		t.Errorf("two inputs under one hash and data key got one nonce %x", na)
 	}
-	ct := func(s sealed) []byte { return s.body[head+nonceLen : len(s.body)-tagLen] }
+	ct := func(s encoded) []byte { return s.body[head+nonceLen : len(s.body)-tagLen] }
 	if bytes.Equal(xor(ct(a), ct(b)), xor(a.plain, b.plain)) {
 		t.Error("the XOR of the two ciphertexts is the XOR of the two inputs: one keystream sealed both")
 	}
@@ -197,14 +195,14 @@ func TestTwoInputsOneHash(t *testing.T) {
 
 func xor(a, b []byte) []byte {
 	out := make([]byte, len(a))
-	for i := range a {
-		out[i] = a[i] ^ b[i]
-	}
+	subtle.XORBytes(out, a, b)
 	return out
 }
 
-// TestSaltsAndKeys: two chunks under one data key get two salts, and one chunk
-// under two data keys gets two bodies.
+// TestSaltsAndKeys: two chunks under one data key get two salts; one chunk
+// under two data keys gets two chunk keys, two nonce keys and two bodies. A
+// derivation that reaches the data key only through the salt still passes;
+// the chunk vectors pin each derivation's exact inputs.
 func TestSaltsAndKeys(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -214,8 +212,14 @@ func TestSaltsAndKeys(t *testing.T) {
 	}
 
 	plain, hash := []byte("one chunk under two data keys"), [32]byte{5}
-	a := encodeOne(t, bytes.Repeat([]byte{0x44}, 32), hash, plain)
-	b := encodeOne(t, bytes.Repeat([]byte{0x55}, 32), hash, plain)
+	k1, k2 := bytes.Repeat([]byte{0x44}, 32), bytes.Repeat([]byte{0x55}, 32)
+	ck1, nk1 := derive((*[32]byte)(k1), hash)
+	ck2, nk2 := derive((*[32]byte)(k2), hash)
+	if ck1 == ck2 || nk1 == nk2 {
+		t.Errorf("one chunk under two data keys: chunk keys %x and %x, nonce keys %x and %x; want both pairs to differ", ck1, ck2, nk1, nk2)
+	}
+	a := encodeOne(t, k1, hash, plain)
+	b := encodeOne(t, k2, hash, plain)
 	if bytes.Equal(a.body, b.body) {
 		t.Errorf("one chunk under two data keys got one body %x", a.body)
 	}
@@ -229,13 +233,17 @@ func TestPlantedKey(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := t.Context()
-	planted := []byte("PLANTED-data-key-0123456789abcde")
+	// Binary, so no run of it is a word an error spells anyway.
+	sum := sha256.Sum256([]byte("the planted data key"))
+	planted := sum[:]
 	other := entity.NamespaceID{0: 0x0e}
 	f := &failing{Memory: keystest.NewMemory()}
 	pin := f.Give(testNS, keys.KindDataKey, "d", planted)
 	chunkID := f.Give(testNS, keys.KindChunkIDKey, "c", planted)
 	foreignNS := f.Give(other, keys.KindDataKey, "d", planted)
 	long := f.Give(testNS, keys.KindDataKey, strings.Repeat("x", 256), planted)
+	short := f.Give(testNS, keys.KindDataKey, "short", planted[:16])
+	almost := f.Give(testNS, keys.KindDataKey, "almost", planted[:31])
 	tr := build(t, f)
 	hash, plain := [32]byte{6}, []byte("a chunk sealed under the planted key")
 
@@ -250,7 +258,7 @@ func TestPlantedKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
-	for _, m := range [][]keys.MaterialID{nil, {chunkID}, {foreignNS}, {pin, pin}, {long}} {
+	for _, m := range [][]keys.MaterialID{nil, {chunkID}, {foreignNS}, {pin, pin}, {long}, {short}, {almost}} {
 		_, err := tr.Encode(ctx, testNS, m, nil, hash, plain)
 		note(err)
 	}
@@ -270,6 +278,14 @@ func TestPlantedKey(t *testing.T) {
 		note(err)
 	}
 
+	// A body naming a key the provider holds at the wrong length.
+	for _, id := range []string{"short", "almost"} {
+		wrong := slices.Clone(enc.Body)
+		wrong = append(append([]byte{version, byte(len(id))}, id...), wrong[2+len("d"):]...)
+		_, err := tr.Decode(ctx, testNS, nil, hash, wrong, testMax, f)
+		note(err)
+	}
+
 	f.err = errors.New("the key service hung up")
 	_, err = tr.Encode(ctx, testNS, []keys.MaterialID{pin}, nil, hash, plain)
 	note(err)
@@ -283,25 +299,50 @@ func TestPlantedKey(t *testing.T) {
 	_, err = tr.Encode(ctx, testNS, []keys.MaterialID{pin}, nil, hash, plain)
 	note(err)
 
-	secrets := [][]byte{planted}
+	k := (*[32]byte)(planted)
+	sk := saltKey(k)
+	secrets := [][]byte{planted, sk[:]}
 	for _, h := range [][32]byte{hash, {7}} {
-		k := (*[32]byte)(planted)
-		sk := saltKey(k)
 		s := salt(sk, h)
 		ck, nk := derive(k, h)
-		secrets = append(secrets, sk[:], s[:], ck[:], nk[:])
+		secrets = append(secrets, s[:], ck[:], nk[:])
 	}
 	for _, err := range errs {
 		msg := err.Error()
 		for _, sec := range secrets {
-			for _, form := range []string{string(sec), hex.EncodeToString(sec), strings.ToUpper(hex.EncodeToString(sec)), base64.StdEncoding.EncodeToString(sec), base64.RawURLEncoding.EncodeToString(sec), fmt.Sprintf("%d", sec)} {
-				if strings.Contains(msg, form) {
-					t.Errorf("error %q holds key material %x", msg, sec)
-				}
+			if form, at := leaked(msg, sec); at >= 0 {
+				t.Errorf("error %q holds key material %x, %s, at byte %d", msg, sec, form, at)
 			}
 		}
 	}
-	if len(errs) < 13 {
-		t.Errorf("searched %d errors, want the 13 the row provokes", len(errs))
+}
+
+// leakWindow is the shortest run of a secret's bytes, or of one of its
+// printed forms, that leaked counts as a leak: a part of a key is a leak.
+const leakWindow = 8
+
+// leaked is the first printed form of sec, and the offset in msg, of a
+// leakWindow-long run of that form msg holds, or -1: the raw bytes, hex in
+// both cases, base64 in its four encodings, and Go's %d, %v, %q and %x.
+func leaked(msg string, sec []byte) (string, int) {
+	h := hex.EncodeToString(sec)
+	for _, f := range []struct{ name, s string }{
+		{"raw", string(sec)},
+		{"hex", h},
+		{"upper-case hex", strings.ToUpper(h)},
+		{"base64", base64.StdEncoding.EncodeToString(sec)},
+		{"unpadded base64", base64.RawStdEncoding.EncodeToString(sec)},
+		{"URL base64", base64.URLEncoding.EncodeToString(sec)},
+		{"unpadded URL base64", base64.RawURLEncoding.EncodeToString(sec)},
+		{"%d", fmt.Sprintf("%d", sec)},
+		{"%q", strconv.Quote(string(sec))},
+		{"% x", fmt.Sprintf("% x", sec)},
+	} {
+		for i := 0; i+leakWindow <= len(f.s); i++ {
+			if at := strings.Index(msg, f.s[i:i+leakWindow]); at >= 0 {
+				return f.name, at
+			}
+		}
 	}
+	return "", -1
 }
