@@ -30,7 +30,7 @@ const (
 	opDeleteKey                     // one key's error inside a DeleteObjects reply, labelled delete
 	opDeleteBatch                   // a whole DeleteObjects request, which names no key
 	opSetting                       // a bucket-setting read of the capability check
-	opHealth                        // a probe of the health object, either direction
+	opHealth                        // a probe, recorded only: it is judged as the control put or get it rides on
 )
 
 func (o opKind) String() string {
