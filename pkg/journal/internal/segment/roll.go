@@ -75,6 +75,13 @@ func (ss *Streams) For(file core.FileID) *Stream {
 // state beside the stream — the admission's room grant among them — can
 // never name a stream other than the one the appends land on.
 func (ss *Streams) IndexFor(file core.FileID) int {
+	return StreamIndex(file, len(ss.s))
+}
+
+// StreamIndex is IndexFor's hash over a journal of streams streams, for a
+// caller with no Streams in hand that must name the stream a file will land
+// on.
+func StreamIndex(file core.FileID, streams int) int {
 	// FNV-1a 64 over the file's identifier, written inline: no allocation,
 	// deterministic across processes, and the offset basis and the prime
 	// are the function's own.
@@ -84,7 +91,7 @@ func (ss *Streams) IndexFor(file core.FileID) int {
 		h ^= uint64(b)
 		h *= 1099511628211
 	}
-	return int(h % uint64(len(ss.s)))
+	return int(h % uint64(streams))
 }
 
 // Stream returns stream i, for the callers that walk the streams rather than
