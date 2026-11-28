@@ -1,0 +1,358 @@
+package node_test
+
+import (
+	"bytes"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/google/uuid"
+
+	iidentity "github.com/cubbit/dittofs/internal/identity"
+	"github.com/cubbit/dittofs/internal/node"
+	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+	"github.com/cubbit/dittofs/pkg/settings"
+)
+
+// rowTarget is the settings shape of a section with one bound key, standing
+// in for a namespace's or a share's Target, which no component declares yet.
+type rowTarget struct {
+	Target int `json:"target" class:"bound"`
+}
+
+func (r rowTarget) Validate() error {
+	if r.Target < 0 || r.Target > 100 {
+		return fmt.Errorf("target must be between 0 and 100, got %d", r.Target)
+	}
+
+	return nil
+}
+
+// deleteSetting removes the record at the setting path through the API as
+// the account by, matching its current ETag.
+func (w *wired) deleteSetting(t *testing.T, by account, path string) authReply {
+	t.Helper()
+	etag := w.send(t, http.MethodGet, path, by.token, nil).header.Get("ETag")
+
+	return w.send(
+		t,
+		http.MethodDelete,
+		path,
+		by.token,
+		nil,
+		append([]string{"If-Match", etag}, idemKey()...)...)
+}
+
+// boundCase is one bound key at one scope instance: the name of its subtest,
+// the path its setting is written at, and the answer a put and a delete of
+// its override get.
+type boundCase struct {
+	label  string
+	path   string
+	status int
+	code   string
+}
+
+// §5.1 bound and §5.1 share binding. Every bound key the node's table and
+// the sections declared here hold, at every scope instance the node's
+// snapshot lists, is written through the API as a put and a delete of its
+// override. Where the scope holds content, a store a namespace names or a
+// namespace, both are refused 409 bound_setting naming the key, and neither
+// leaves a settings row or a namespace or share record changed, nor changes
+// the bytes a committed file reads back as; on a store no namespace names
+// both are written. A share's put and delete answer 500 and commit nothing.
+// Catches a bound change committed under content, a check wired to puts
+// only, and a check that reads every scope as holding content.
+//
+// decision: the loop skips the bound keys another task's rows run: a
+// namespace's encrypts, and a store's location, remote.bucket and
+// remote.prefix, which the settings gate refuses with or without content.
+// Diff lists a section with one value per namespace, store or share only
+// where a row of it exists, so the row first checks that the snapshot lists
+// every section of the node's table, each such section seeded here; a
+// namespace, store or share section the table gains fails that check until
+// it has a seed (an installation's or a node's is listed without one), and
+// the loop then asserts the exact set of bound keys it runs, so a new bound
+// key fails it until the key has a case here. Skip none once the store
+// location rows and the chain encryption rows run them.
+func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
+	skipped := []string{"encrypts", "remote.bucket", "remote.prefix"}
+
+	onBackends(t, func(t *testing.T, memory bool) {
+		w := newWiredThen(t, memory, nil, func(h *nodetest.Harness) {
+			standIns(h)
+			h.Node().DeclareSections(
+				node.Declared{
+					Prefix: "rowns",
+					Section: settings.Of(
+						"rowns",
+						settings.At(entity.ScopeNamespace),
+						rowTarget{Target: 1},
+					),
+					AtUse: true,
+				},
+				node.Declared{
+					Prefix: "rowshare",
+					Section: settings.Of(
+						"rowshare",
+						settings.At(entity.ScopeShare),
+						rowTarget{Target: 1},
+					),
+					AtUse: true,
+				},
+			)
+		})
+		cp := w.h.Store().ControlPlane()
+		seed := func(kind entity.ScopeKind, id [16]byte, key, value string) {
+			t.Helper()
+
+			s := entity.Setting{
+				Scope: entity.SettingScope{Kind: kind, ID: id},
+				Key:   key,
+				Value: []byte(value),
+			}
+			if _, err := cp.PutSetting(t.Context(), s, 0); err != nil {
+				t.Fatalf("seed %s at %v: %v", key, s.Scope, err)
+			}
+		}
+		// A store is found by its endpoint, seeded through the store, as no
+		// route writes one while the table declares no remote store section.
+		// Every override seeded differs from the default, 1, and from the
+		// value put, so a put and a delete each change the effective value,
+		// the one change a bound key's gate judges. Store B's live level puts
+		// it among the snapshot's instances, and the share's gamma level puts
+		// gamma, a live section, in the snapshot.
+		sh := addShare(t, w.h)
+		ns := entity.NamespaceID(sh.Namespaces[0].Namespace)
+
+		configure(t, w.h, storeB)
+
+		for _, st := range [][16]byte{storeA, storeB} {
+			seed(entity.ScopeRemote, st, "remote.endpoint", `"https://store.invalid"`)
+		}
+
+		seed(entity.ScopeRemote, storeA, "tune.floor", "7")
+		seed(entity.ScopeRemote, storeB, "tune.level", "3")
+		seed(entity.ScopeNamespace, ns, "rowns.target", "7")
+		seed(entity.ScopeShare, sh.ID, "rowshare.target", "7")
+		seed(entity.ScopeShare, sh.ID, "gamma.level", "3")
+		file := createFiles(t, w.h, sh, 1)[0]
+		caughtUp(t, w.h)
+
+		payload := pattern("bound", 4096)
+		if err := writeSpared(t, w.h, sh.ID, file.ID, 0, payload); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := jcommit(t, w.h, sh.ID, file.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		caughtUp(t, w.h)
+
+		at := func(kind, id string, key string) string {
+			return "/api/v1/" + kind + "/" + id + "/settings/" + key
+		}
+		// A share's answer is a 500 with no code: the API's content check
+		// answers an error for a share's scope, which its problem table does
+		// not name, under the decision on contentIn in the API's settings
+		// resource. Once that decision is withdrawn, the share's case is the
+		// 409 refusal the store and the namespace get.
+		cases := map[string]boundCase{
+			boundName("tune.floor", entity.ScopeRemote, storeA): {
+				label:  "store-a",
+				path:   at("stores", uuid.UUID(storeA).String(), "tune.floor"),
+				status: http.StatusConflict,
+				code:   "bound_setting",
+			},
+			boundName("tune.floor", entity.ScopeRemote, storeB): {
+				label:  "store-b",
+				path:   at("stores", uuid.UUID(storeB).String(), "tune.floor"),
+				status: http.StatusOK,
+			},
+			boundName("rowns.target", entity.ScopeNamespace, ns): {
+				label:  "namespace",
+				path:   at("namespaces", uuid.UUID(ns).String(), "rowns.target"),
+				status: http.StatusConflict,
+				code:   "bound_setting",
+			},
+			boundName("rowshare.target", entity.ScopeShare, sh.ID): {
+				label:  "share",
+				path:   at("shares", sh.ID.String(), "rowshare.target"),
+				status: http.StatusInternalServerError,
+			},
+		}
+
+		changes := settings.Diff(nil, w.h.Node().Settings())
+		// The directory's section has a required key with no default, so the
+		// walk refuses it with no row and Diff lists none of its keys. It is
+		// an installation's section and holds no bound key.
+		listed := []string{iidentity.DirectorySectionName}
+		for _, c := range changes {
+			if !slices.Contains(listed, c.Section) {
+				listed = append(listed, c.Section)
+			}
+		}
+
+		if table := w.h.Node().Table(); len(listed) != len(table) {
+			t.Fatalf(
+				"the snapshot lists keys of %d sections %v, the directory's counted, "+
+					"of the node table's %d; seed a row of each section with one value "+
+					"per namespace, store or share",
+				len(listed),
+				listed,
+				len(table),
+			)
+		}
+
+		var bound []settings.Change
+
+		for _, c := range changes {
+			if c.Class == settings.Bound && !slices.Contains(skipped, c.Key) {
+				bound = append(bound, c)
+			}
+		}
+
+		var got, want []string
+		for _, c := range bound {
+			got = append(got, boundName(c.Key, c.Scope.Kind, c.Scope.ID))
+		}
+
+		for k := range cases {
+			want = append(want, k)
+		}
+
+		slices.Sort(got)
+		slices.Sort(want)
+
+		if !slices.Equal(got, want) {
+			t.Fatalf("bound keys at the snapshot's instances: %v, want %v", got, want)
+		}
+
+		rows := func() map[string]string {
+			out := map[string]string{}
+			for _, kind := range []byte{keys.KindCFG, keys.KindCFGGEN, keys.KindNS, keys.KindS} {
+				maps.Copy(out, rawRows(t, w.fault, []byte{kind}))
+			}
+
+			return out
+		}
+
+		for _, c := range bound {
+			bc := cases[boundName(c.Key, c.Scope.Kind, c.Scope.ID)]
+			t.Run(bc.label+"/"+c.Key, func(t *testing.T) {
+				if bc.status == http.StatusOK {
+					acceptedHalf(t, w, bc.path, c.Key)
+
+					return
+				}
+
+				for _, write := range []struct {
+					what string
+					do   func() authReply
+				}{
+					{"PUT 5", func() authReply {
+						return w.putSetting(t, w.admin, bc.path, "5")
+					}},
+					{"DELETE", func() authReply {
+						return w.deleteSetting(t, w.admin, bc.path)
+					}},
+				} {
+					what := write.what + " " + bc.path
+					before := rows()
+
+					r := write.do()
+					if r.status != bc.status {
+						t.Errorf("%s: answered %d %s, want %d", what, r.status, r.body, bc.status)
+					} else if p := r.problem(t); string(p.Code) != bc.code ||
+						(bc.code != "" && p.Field != c.Key) {
+						t.Errorf(
+							"%s: code %q field %q, want code %q field %q",
+							what,
+							p.Code,
+							p.Field,
+							bc.code,
+							c.Key,
+						)
+					}
+
+					if diff := changedKeys(before, rows()); len(diff) != 0 {
+						t.Errorf(
+							"%s: rows the refused write added, removed or rewrote: %v, want none",
+							what,
+							diff,
+						)
+					}
+
+					back := make([]byte, len(payload))
+
+					n, err := w.h.Node().Engine().Read(t.Context(), sh.ID, file.ID, 0, back)
+					if err != nil || !bytes.Equal(back[:n], payload) {
+						t.Errorf(
+							"%s: the committed file reads back %d bytes, %v, equal %v; "+
+								"want its %d bytes",
+							what,
+							n,
+							err,
+							bytes.Equal(back[:n], payload),
+							len(payload),
+						)
+					}
+				}
+			})
+		}
+	})
+}
+
+// acceptedHalf puts key at path on a store no namespace names, then deletes
+// it, each answered 200: the put adds the key's one settings row, and the
+// delete leaves the settings rows as they were before the put.
+func acceptedHalf(t *testing.T, w *wired, path, key string) {
+	t.Helper()
+
+	before := rawRows(t, w.fault, []byte{keys.KindCFG})
+	if r := w.putSetting(t, w.admin, path, "5"); r.status != http.StatusOK {
+		t.Errorf(
+			"PUT 5 %s on a store no namespace names: answered %d %s, want 200",
+			path,
+			r.status,
+			r.body,
+		)
+	}
+
+	if diff := changedKeys(before, rawRows(t, w.fault, []byte{keys.KindCFG})); len(diff) != 1 {
+		t.Errorf(
+			"settings rows the accepted put of %s added, removed or rewrote: %v, want its one row",
+			key,
+			diff,
+		)
+	}
+
+	if r := w.deleteSetting(t, w.admin, path); r.status != http.StatusOK {
+		t.Errorf(
+			"DELETE %s on a store no namespace names: answered %d %s, want 200",
+			path,
+			r.status,
+			r.body,
+		)
+	}
+
+	if diff := changedKeys(before, rawRows(t, w.fault, []byte{keys.KindCFG})); len(diff) != 0 {
+		t.Errorf(
+			"settings rows after the accepted delete of %s: %v differ from before its put, "+
+				"want none",
+			key,
+			diff,
+		)
+	}
+}
+
+// boundName is a bound key at one scope instance, as the row's subtests and its
+// set of cases name it.
+func boundName(key string, kind entity.ScopeKind, id [16]byte) string {
+	return fmt.Sprintf("%s@%s/%s", key, kind, uuid.UUID(id))
+}

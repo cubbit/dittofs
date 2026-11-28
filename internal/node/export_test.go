@@ -218,6 +218,12 @@ func (n *Node) DeclareSections(secs ...Declared) {
 	}
 }
 
+// Table is the node's settings table, its own sections and the ones
+// DeclareSections added, as its walks read it.
+func (n *Node) Table() setting.Table {
+	return n.rec.table
+}
+
 // Settings is the snapshot the settings walks have published, the one a
 // component reads what it runs from at use; nil before the first walk.
 func (n *Node) Settings() *setting.Snapshot { return n.rec.snapshot.Load() }
