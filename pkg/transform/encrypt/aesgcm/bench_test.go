@@ -2,22 +2,26 @@ package aesgcm
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"math/rand/v2"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/cpu"
 
+	"github.com/cubbit/dittofs/pkg/transform"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
 
-// benchSizes are the input sizes benchmarked: a small chunk, the minimum
-// chunk of RFC 2 §3.2's default target, and its maximum.
-var benchSizes = []int{4 << 10, 64 << 10, 1 << 20}
+// benchSizes are the input sizes benchmarked: a small chunk, and the minimum
+// and maximum chunk of RFC 2 §3.2's default target.
+var benchSizes = []struct {
+	name string
+	n    int
+}{{"4KiB", 4 << 10}, {"64KiB", 64 << 10}, {"1MiB", 1 << 20}}
 
 // benchInput is n seeded random bytes, which no transform before this one
 // could have shrunk.
@@ -27,96 +31,125 @@ func benchInput(n int) []byte {
 	return b
 }
 
-// benchSetup is a transform over a Memory holding one data key.
-func benchSetup(b *testing.B) (*keystest.Memory, []keys.MaterialID) {
+// benchSetup is a transform over a Memory holding one data key, and that
+// key pinned. Its Get, with its 8 allocations and a copy of the key, is in
+// every Encode and Decode measured.
+func benchSetup(b *testing.B) (transform.Transform, *keystest.Memory, []keys.MaterialID) {
 	b.Helper()
 	mem := keystest.NewMemory()
-	return mem, []keys.MaterialID{mem.Give(testNS, keys.KindDataKey, "d", bytes.Repeat([]byte{0x66}, 32))}
-}
-
-// BenchmarkAESGCMEncode is Encode's throughput per core, each goroutine
-// encoding into a dst of its own.
-func BenchmarkAESGCMEncode(b *testing.B) {
-	mem, pin := benchSetup(b)
-	tr, err := newTransform(context.Background(), map[string]any{}, mem)
+	pin := []keys.MaterialID{mem.Give(testNS, keys.KindDataKey, "d", bytes.Repeat([]byte{0x66}, 32))}
+	tr, err := newTransform(b.Context(), map[string]any{}, mem)
 	if err != nil {
 		b.Fatal(err)
 	}
-	for _, n := range benchSizes {
-		plain := benchInput(n)
-		b.Run(size(n), func(b *testing.B) {
-			b.SetBytes(int64(n))
-			b.ReportAllocs()
-			b.RunParallel(func(pb *testing.PB) {
-				dst := make([]byte, 0, tr.MaxEncodedLen(n, pin))
-				for pb.Next() {
-					if _, err := tr.Encode(context.Background(), testNS, pin, dst, [32]byte{}, plain); err != nil {
-						b.Error(err)
-						return
-					}
-				}
+	return tr, mem, pin
+}
+
+// parallel runs call from b.RunParallel's goroutines, each with a dst of size
+// bytes made before the timer starts, and reports MB/s/core beside the MB/s
+// of every core together.
+func parallel(b *testing.B, n, size int, call func(dst []byte) error) {
+	b.Helper()
+	procs := runtime.GOMAXPROCS(0)
+	dsts := make(chan []byte, procs)
+	for range procs {
+		dsts <- make([]byte, 0, size)
+	}
+	b.SetBytes(int64(n))
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		dst := <-dsts
+		for pb.Next() {
+			if err := call(dst); err != nil {
+				b.Error(err)
+				return
+			}
+		}
+	})
+	b.ReportMetric(float64(n)*float64(b.N)/b.Elapsed().Seconds()/1e6/float64(procs), "MB/s/core")
+}
+
+// BenchmarkAESGCMEncode is Encode's throughput, of all cores and per core.
+func BenchmarkAESGCMEncode(b *testing.B) {
+	tr, _, pin := benchSetup(b)
+	for _, s := range benchSizes {
+		plain := benchInput(s.n)
+		b.Run(s.name, func(b *testing.B) {
+			parallel(b, s.n, tr.MaxEncodedLen(s.n, pin), func(dst []byte) error {
+				_, err := tr.Encode(b.Context(), testNS, pin, dst, [32]byte{}, plain)
+				return err
 			})
 		})
 	}
 }
 
-// BenchmarkAESGCMDecode is Decode's throughput per core, each goroutine
-// decoding into a dst of its own.
+// BenchmarkAESGCMDecode is Decode's throughput, of all cores and per core.
 func BenchmarkAESGCMDecode(b *testing.B) {
-	mem, pin := benchSetup(b)
-	tr, err := newTransform(context.Background(), map[string]any{}, mem)
-	if err != nil {
-		b.Fatal(err)
-	}
-	for _, n := range benchSizes {
-		enc, err := tr.Encode(context.Background(), testNS, pin, nil, [32]byte{}, benchInput(n))
+	tr, mem, pin := benchSetup(b)
+	for _, s := range benchSizes {
+		enc, err := tr.Encode(b.Context(), testNS, pin, nil, [32]byte{}, benchInput(s.n))
 		if err != nil {
 			b.Fatal(err)
 		}
-		b.Run(size(n), func(b *testing.B) {
-			b.SetBytes(int64(n))
-			b.ReportAllocs()
-			b.RunParallel(func(pb *testing.PB) {
-				dst := make([]byte, 0, n)
-				for pb.Next() {
-					if _, err := tr.Decode(context.Background(), testNS, dst, [32]byte{}, enc.Body, n, mem); err != nil {
-						b.Error(err)
-						return
-					}
-				}
+		b.Run(s.name, func(b *testing.B) {
+			parallel(b, s.n, s.n, func(dst []byte) error {
+				_, err := tr.Decode(b.Context(), testNS, dst, [32]byte{}, enc.Body, s.n, mem)
+				return err
 			})
 		})
 	}
 }
 
-// BenchmarkAESGCMEncodeSplit times Encode's two passes over the input apart,
-// on one core: the nonce's keyed BLAKE3 hash and the AES-256-GCM seal, each
-// reported in MB/s, with the nonce's share of the two as nonce-%. The CPU's
-// AES and hash extensions are logged once, since they decide the split.
+// printExtensions prints the CPU's AES and hash extensions once, as
+// benchstat's configuration lines, so they travel with the results.
+var printExtensions = sync.OnceFunc(func() {
+	fmt.Printf("goarch: %s\ncpu-extensions: %s\n", runtime.GOARCH, extensions())
+})
+
+// BenchmarkAESGCMEncodeSplit times Encode's three costs apart, on one P
+// (-cpu=1), since the BLAKE3 library hashes a long input from goroutines of
+// its own:
+// the derivations, the nonce's keyed BLAKE3 pass and the AES-256-GCM seal,
+// the last two in MB/s, each with its share of the three as derive-%,
+// nonce-% and seal-%. Its ns/op also holds the clock reads between them, so
+// compare it with no other benchmark's.
 func BenchmarkAESGCMEncodeSplit(b *testing.B) {
-	b.Logf("%s/%s: %s", runtime.GOOS, runtime.GOARCH, extensions())
+	// decision: the split runs only under -cpu=1. Lowering GOMAXPROCS inside
+	// the benchmark measured the nonce at four times its one-core rate after
+	// the parallel benchmarks had run in the same process, so the setting
+	// comes from the command line. Drop the skip if the library's hashing
+	// ever stays on the calling goroutine.
+	if p := runtime.GOMAXPROCS(0); p != 1 {
+		b.Skipf("GOMAXPROCS is %d: run the split alone with -cpu=1, since the BLAKE3 library hashes from goroutines of its own", p)
+	}
+	printExtensions()
 	k := (*[32]byte)(bytes.Repeat([]byte{0x66}, 32))
-	ck, nk := derive(k, [32]byte{})
 	aad := chunkAAD(nil, version, "d", [32]byte{})
-	for _, n := range benchSizes {
-		plain := benchInput(n)
-		b.Run(size(n), func(b *testing.B) {
-			dst := make([]byte, 0, n+tagLen)
-			var hashing, sealing time.Duration
+	for _, s := range benchSizes {
+		plain := benchInput(s.n)
+		b.Run(s.name, func(b *testing.B) {
+			dst := make([]byte, 0, s.n+tagLen)
+			b.ReportAllocs()
+			var deriving, hashing, sealing time.Duration
 			for b.Loop() {
-				start := time.Now()
+				t0 := time.Now()
+				ck, nk := derive(k, [32]byte{})
+				t1 := time.Now()
 				nc := nonce(nk, aad, plain)
-				mid := time.Now()
+				t2 := time.Now()
 				if _, err := seal(ck, dst, nc[:], plain, aad); err != nil {
 					b.Fatal(err)
 				}
-				hashing += mid.Sub(start)
-				sealing += time.Since(mid)
+				deriving, hashing, sealing = deriving+t1.Sub(t0), hashing+t2.Sub(t1), sealing+time.Since(t2)
 			}
-			mbps := func(d time.Duration) float64 { return float64(n) * float64(b.N) / d.Seconds() / 1e6 }
+			total := (deriving + hashing + sealing).Seconds()
+			mbps := func(d time.Duration) float64 { return float64(s.n) * float64(b.N) / d.Seconds() / 1e6 }
 			b.ReportMetric(mbps(hashing), "nonce-MB/s")
 			b.ReportMetric(mbps(sealing), "seal-MB/s")
-			b.ReportMetric(100*hashing.Seconds()/(hashing+sealing).Seconds(), "nonce-%")
+			b.ReportMetric(100*deriving.Seconds()/total, "derive-%")
+			b.ReportMetric(100*hashing.Seconds()/total, "nonce-%")
+			b.ReportMetric(100*sealing.Seconds()/total, "seal-%")
 		})
 	}
 }
@@ -130,13 +163,5 @@ func extensions() string {
 	case "amd64", "386":
 		return fmt.Sprintf("AES-NI %v, PCLMULQDQ %v, VAES %v, SSE4.1 %v, AVX2 %v, AVX-512F %v", cpu.X86.HasAES, cpu.X86.HasPCLMULQDQ, cpu.X86.HasAVX512VAES, cpu.X86.HasSSE41, cpu.X86.HasAVX2, cpu.X86.HasAVX512F)
 	}
-	return "extensions not reported for this architecture"
-}
-
-// size names n in KiB or MiB.
-func size(n int) string {
-	if n >= 1<<20 {
-		return fmt.Sprintf("%dMiB", n>>20)
-	}
-	return fmt.Sprintf("%dKiB", n>>10)
+	return "not reported for this architecture"
 }
