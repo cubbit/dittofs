@@ -9,7 +9,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
@@ -80,7 +80,8 @@ func hmacSHA256(key, data []byte) []byte {
 type chainEncoding struct {
 	width    int                    // a length prefix's width: 4, or 2
 	order    binary.AppendByteOrder // big-endian, or little-endian
-	unsorted bool                   // the materials in the file's order, not kind then ID
+	reversed bool                   // the materials in the reverse of kind-then-ID order
+	byID     bool                   // the materials sorted by ID alone
 	flipped  bool                   // the first material's fingerprint with one bit flipped
 }
 
@@ -99,10 +100,16 @@ func encodeChain(c Chain, e chainEncoding) []byte {
 		out = prefixed(out, tr.LengthKey, e.width, e.order)
 
 		ms := slices.Clone(tr.Materials)
-		if !e.unsorted {
-			slices.SortFunc(ms, func(a, b ChainMaterial) int {
-				return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
-			})
+		slices.SortFunc(ms, func(a, b ChainMaterial) int {
+			if e.byID {
+				return strings.Compare(a.ID, b.ID)
+			}
+
+			return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
+		})
+
+		if e.reversed {
+			slices.Reverse(ms)
 		}
 
 		out = append(out, byte(len(ms)))
@@ -171,12 +178,13 @@ func chunkAAD(c Chunk) []byte {
 	return be4(aad, c.PlaintextHash[:])
 }
 
-// keyedNonce is the first 12 bytes of BLAKE3's keyed mode under key.
-func keyedNonce(key, input []byte) []byte {
+// keyed is the first 32 bytes of BLAKE3's keyed mode under key, whose first
+// 12 are a chunk's nonce.
+func keyed(key, input []byte) []byte {
 	h := blake3.New(32, key)
 	_, _ = h.Write(input) // a Hasher's Write never fails
 
-	return h.Sum(nil)[:12]
+	return h.Sum(nil)
 }
 
 func seal(t *testing.T, key, nonce, plain, aad []byte) []byte {
@@ -202,39 +210,36 @@ func TestVectorsRecompute(t *testing.T) {
 
 	v := LoadVectors(t)
 
-	t.Run("labels", func(t *testing.T) {
-		for _, c := range []struct{ field, got, want string }{
-			{"labels.chain_id", v.Labels.ChainID, chainContext},
-			{"labels.key_check", v.Labels.KeyCheck, keyCheck},
-			{"labels.chunk_salt", v.Labels.ChunkSalt, chunkSalt},
-			{"labels.chunk_key", v.Labels.ChunkKey, chunkKey},
-			{"labels.chunk_nonce", v.Labels.ChunkNonce, chunkNonce},
-			{"labels.keys_object", v.Labels.KeysObject, keysObject},
-		} {
-			if c.got != c.want {
-				t.Errorf("%s: file holds %q, want %q", c.field, c.got, c.want)
-			}
-		}
-	})
-
 	t.Run("chains", func(t *testing.T) {
+		// Encryption (Appendix B) has no length-affecting setting; zstd
+		// (Appendix A) keys its level as one signed byte, here 3.
+		encrypt := func(materials ...string) string {
+			return strings.Join(append([]string{"0x0010 v1 []"}, materials...), " ")
+		}
+		zstd3 := "0x0001 v1 [03]"
+
 		for _, c := range []struct {
 			field string
 			chain Chain
-			n     int // transforms
+			want  []string // per transform: ID, version, length key, then kind/ID of each material in file order
 		}{
-			{"chains.empty", v.EmptyChain, 0},
-			{"chains.encrypt", v.EncryptChain, 1},
-			{"chains.compress_then_encrypt", v.CompressEncryptChain, 2},
+			{"chains.empty", v.EmptyChain, nil},
+			{"chains.encrypt", v.EncryptChain, []string{encrypt("data-key/d1")}},
+			{"chains.compress_then_encrypt", v.CompressEncryptChain, []string{zstd3, encrypt("data-key/d2", "chunk-id-key/z1")}},
 		} {
-			if len(c.chain.Transforms) != c.n {
-				t.Errorf("%s: %d transforms, want %d", c.field, len(c.chain.Transforms), c.n)
-			}
+			var got []string
 
 			for _, tr := range c.chain.Transforms {
+				s := fmt.Sprintf("%#04x v%d [%x]", uint16(tr.ID), tr.Version, tr.LengthKey)
 				for _, m := range tr.Materials {
-					same(t, c.field+" fingerprint of "+m.ID, hmacSHA256(m.Material, []byte(keyCheck)), m.Fingerprint[:])
+					s += " " + m.Kind + "/" + m.ID
 				}
+
+				got = append(got, s)
+			}
+
+			if !slices.Equal(got, c.want) {
+				t.Errorf("%s: transforms %q, want %q", c.field, got, c.want)
 			}
 
 			enc := encodeChain(c.chain, chainEncoding{})
@@ -279,7 +284,7 @@ func TestVectorsRecompute(t *testing.T) {
 		in := be4(be4(nil, aad), c.Input)
 		same(t, "chunk.nonce_input", in, c.NonceInput)
 
-		nonce := keyedNonce(d.nonceKey, in)
+		nonce := keyed(d.nonceKey, in)[:12]
 		same(t, "chunk.nonce", nonce, c.Nonce[:])
 
 		body := append([]byte{c.Version, byte(len(c.DataKeyID))}, c.DataKeyID...)
@@ -288,7 +293,7 @@ func TestVectorsRecompute(t *testing.T) {
 	})
 
 	t.Run("fingerprint", func(t *testing.T) {
-		same(t, "fingerprint.fingerprint", hmacSHA256(v.Fingerprint.Material, []byte(keyCheck)), v.Fingerprint.Fingerprint[:])
+		same(t, "fingerprint.fingerprint", hmacSHA256(v.FingerprintMaterial, []byte(keyCheck)), v.Fingerprint[:])
 	})
 
 	t.Run("key wrap", func(t *testing.T) {
@@ -334,7 +339,8 @@ func TestChainIDWrongVariants(t *testing.T) {
 		variant string
 		enc     chainEncoding
 	}{
-		{"materials in the file's order", chainEncoding{unsorted: true}},
+		{"materials in reverse kind-then-ID order", chainEncoding{reversed: true}},
+		{"materials sorted by ID alone", chainEncoding{byID: true}},
 		{"one fingerprint bit flipped", chainEncoding{flipped: true}},
 		{"2-byte length prefixes", chainEncoding{width: 2, order: binary.BigEndian}},
 		{"little-endian length prefixes", chainEncoding{width: 4, order: binary.LittleEndian}},
@@ -352,11 +358,11 @@ func TestChunkWrongVariants(t *testing.T) {
 
 	unkeyed := blake3.Sum256(c.NonceInput)
 
+	// BLAKE3's key-derivation mode, the one the chain ID uses, mistaken for
+	// the keyed one: the nonce label as context, over the nonce key and the
+	// input.
 	derived := make([]byte, 32)
 	blake3.DeriveKey(derived, chunkNonce, append(c.NonceKey[:], c.NonceInput...))
-
-	full := blake3.New(32, c.NonceKey[:])
-	_, _ = full.Write(c.NonceInput)
 
 	for _, w := range []struct {
 		variant string
@@ -365,7 +371,7 @@ func TestChunkWrongVariants(t *testing.T) {
 		{"an HMAC-SHA256 nonce", hmacSHA256(c.NonceKey[:], c.NonceInput)[:12]},
 		{"an unkeyed BLAKE3 nonce", unkeyed[:12]},
 		{"a key-derivation BLAKE3 nonce", derived[:12]},
-		{"the output's last 12 bytes", full.Sum(nil)[20:]},
+		{"the output's last 12 bytes", keyed(c.NonceKey[:], c.NonceInput)[20:]},
 	} {
 		differs(t, w.variant, w.got, c.Nonce[:])
 	}
@@ -377,44 +383,36 @@ func TestChunkWrongVariants(t *testing.T) {
 }
 
 // LoadVectors refuses a value whose length differs from RFC 5 Appendix B.1's
-// table, naming the field.
+// table, naming the field: a key or a nonce cut short, and a body or a stored
+// wrap whose tag is.
 func TestLoadVectorsRefusesWrongLengths(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
+	v := LoadVectors(t)
+	body, stored := hex.EncodeToString(v.Chunk.Body), hex.EncodeToString(v.KeyWrap.StoredWrap)
+
 	for _, c := range []struct {
-		field, section, key string
-		n                   int
+		key, value string
+		keep       int // the bytes left of the value
+		want       string
 	}{
-		{"chunk.data_key", "chunk", "data_key", 16},
-		{"chunk.nonce", "chunk", "nonce", 11},
-		{"key_wrap.key", "key_wrap", "key", 16},
-		{"chunk.body", "chunk", "body", 60},
+		{"data_key", hex.EncodeToString(v.Chunk.DataKey), 16, "chunk.data_key is 16 bytes, want 32"},
+		{"nonce", hex.EncodeToString(v.Chunk.Nonce[:]), 11, "chunk.nonce is 11 bytes, want 12"},
+		{"key", hex.EncodeToString(v.KeyWrap.Key), 16, "key_wrap.key is 16 bytes, want 32"},
+		{"body", body, len(v.Chunk.Body) - 1, fmt.Sprintf("chunk.body is %d bytes, want %d", len(v.Chunk.Body)-1, len(v.Chunk.Body))},
+		{"stored_wrap", stored, len(v.KeyWrap.StoredWrap) - 1, fmt.Sprintf("key_wrap.stored_wrap is %d bytes, want %d", len(v.KeyWrap.StoredWrap)-1, len(v.KeyWrap.StoredWrap))},
 	} {
-		var f map[string]json.RawMessage
+		short := c.value[:2*c.keep]
 
-		var section map[string]any
-		if err := json.Unmarshal(vectorsJSON, &f); err != nil {
-			t.Fatalf("decoding testdata/vectors.json: %v", err)
+		from := fmt.Sprintf("%q: %q", c.key, c.value)
+		raw := strings.Replace(string(vectorsJSON), from, fmt.Sprintf("%q: %q", c.key, short), 1)
+
+		if raw == string(vectorsJSON) {
+			t.Fatalf("the file holds no %s", from)
 		}
 
-		if err := json.Unmarshal(f[c.section], &section); err != nil {
-			t.Fatalf("decoding %s: %v", c.section, err)
-		}
-
-		section[c.key] = strings.Repeat("ab", c.n)
-
-		var err error
-		if f[c.section], err = json.Marshal(section); err != nil {
-			t.Fatal(err)
-		}
-
-		raw, err := json.Marshal(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if _, err := parseVectors(raw); err == nil || !strings.Contains(err.Error(), c.field) {
-			t.Errorf("a %d-byte %s: parseVectors returned %v, want an error naming %s", c.n, c.field, err, c.field)
+		if _, err := parseVectors([]byte(raw)); err == nil || err.Error() != c.want {
+			t.Errorf("%s cut short: parseVectors returned %v, want %q", c.key, err, c.want)
 		}
 	}
 }
@@ -427,17 +425,8 @@ func TestMemoryFingerprintMatchesVector(t *testing.T) {
 	v := LoadVectors(t)
 	m := keystest.NewMemory()
 
-	got := m.Give(entity.NamespaceID{}, "data-key", "fp", v.Fingerprint.Material).Fingerprint
-	if got != v.Fingerprint.Fingerprint {
-		t.Errorf("Memory.Give fingerprint = %x, vector %x", got, v.Fingerprint.Fingerprint)
-	}
-
-	for _, tr := range v.CompressEncryptChain.Transforms {
-		for _, cm := range tr.Materials {
-			id := m.Give(entity.NamespaceID{1}, cm.Kind, cm.ID, cm.Material)
-			if id.Fingerprint != cm.Fingerprint {
-				t.Errorf("Memory.Give fingerprint of %s %s = %x, vector %x", cm.Kind, cm.ID, id.Fingerprint, cm.Fingerprint)
-			}
-		}
+	got := m.Give(entity.NamespaceID{}, "data-key", "fp", v.FingerprintMaterial).Fingerprint
+	if got != v.Fingerprint {
+		t.Errorf("Memory.Give fingerprint = %x, vector %x", got, v.Fingerprint)
 	}
 }

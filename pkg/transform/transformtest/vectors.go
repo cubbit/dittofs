@@ -22,9 +22,6 @@ var vectorsJSON []byte
 // recomputes each one from the same inputs without guessing (RFC 5 §2.8,
 // Appendix B.1). Every value has the length Appendix B.1 fixes for it.
 type Vectors struct {
-	// Labels holds the derivation labels as the script used them.
-	Labels Labels
-
 	// The chain IDs of RFC 5 §2.8.
 	EmptyChain           Chain // no transform
 	EncryptChain         Chain // encryption alone, with one data key
@@ -33,20 +30,14 @@ type Vectors struct {
 	// Envelopes of version 1 with 0, 1 and 3 transform IDs (RFC 5 §2.4).
 	Envelopes []Envelope
 
-	Chunk       Chunk       // one chunk's derivations and body (Appendix B.1)
-	Fingerprint Fingerprint // one material's fingerprint (§2.5)
-	KeyWrap     KeyWrap     // one key-file wrap in the stored-wrap layout
-	Keys        Keys        // the keys key and one keys MAC
-}
+	Chunk Chunk // one chunk's derivations and body (Appendix B.1)
 
-// Labels is the ASCII labels RFC 5 derives under.
-type Labels struct {
-	ChainID    string // the chain ID's BLAKE3 context
-	KeyCheck   string // the fingerprint's
-	ChunkSalt  string // the salt key's HKDF info
-	ChunkKey   string // the chunk key's
-	ChunkNonce string // the nonce key's
-	KeysObject string // the keys key's
+	// One material's fingerprint (§2.5).
+	FingerprintMaterial []byte // 32 bytes
+	Fingerprint         [32]byte
+
+	KeyWrap KeyWrap // one key-file wrap in the stored-wrap layout
+	Keys    Keys    // the keys key and one keys MAC
 }
 
 // Chain is one chain ID with its inputs.
@@ -66,13 +57,13 @@ type ChainTransform struct {
 	Materials []ChainMaterial
 }
 
-// ChainMaterial is one current material a transform uses: its content, and
-// the fingerprint of that content.
+// ChainMaterial is one current material a transform uses. The encoded chain
+// carries its kind, its ID and the fingerprint of its content, and no
+// namespace.
 type ChainMaterial struct {
-	Kind        string
-	ID          string
-	Material    []byte // 32 bytes
-	Fingerprint [32]byte
+	Kind     string
+	ID       string
+	Material []byte // 32 bytes
 }
 
 // Envelope is one body's envelope of version 1 in front of a payload.
@@ -100,13 +91,7 @@ type Chunk struct {
 	AAD        []byte
 	NonceInput []byte
 	Nonce      [12]byte
-	Body       []byte
-}
-
-// Fingerprint is one material's fingerprint.
-type Fingerprint struct {
-	Material    []byte // 32 bytes
-	Fingerprint [32]byte
+	Body       []byte // the transform's output, with no envelope in front
 }
 
 // KeyWrap is one key-file wrap of a namespace key under a master key, with
@@ -130,7 +115,7 @@ type Keys struct {
 	ExportKeyID string
 	Namespace   entity.NamespaceID
 	Sequence    uint64
-	Records     []byte // the key records' bytes, which the MAC covers through their SHA-256
+	Records     []byte // the key records as the keys object lays them out; the MAC covers their SHA-256
 	KeysKey     [32]byte
 	MAC         [32]byte
 }
@@ -151,14 +136,6 @@ func LoadVectors(tb testing.TB) Vectors {
 // The file's layout: every byte string in hex, kinds and labels in ASCII.
 type (
 	vectorsFile struct {
-		Labels struct {
-			ChainID    string `json:"chain_id"`
-			KeyCheck   string `json:"key_check"`
-			ChunkSalt  string `json:"chunk_salt"`
-			ChunkKey   string `json:"chunk_key"`
-			ChunkNonce string `json:"chunk_nonce"`
-			KeysObject string `json:"keys_object"`
-		} `json:"labels"`
 		Chains struct {
 			Empty           chainFile `json:"empty"`
 			Encrypt         chainFile `json:"encrypt"`
@@ -217,10 +194,9 @@ type (
 			Version   uint8  `json:"version"`
 			LengthKey string `json:"length_key"`
 			Materials []struct {
-				Kind        string `json:"kind"`
-				ID          string `json:"id"`
-				Material    string `json:"material"`
-				Fingerprint string `json:"fingerprint"`
+				Kind     string `json:"kind"`
+				ID       string `json:"id"`
+				Material string `json:"material"`
 			} `json:"materials"`
 		} `json:"transforms"`
 		Encoded string `json:"encoded"`
@@ -228,8 +204,12 @@ type (
 	}
 )
 
-// keyLen is the length of every key and HKDF output of RFC 5 Appendix B.1.
-const keyLen = 32
+// The lengths RFC 5 Appendix B.1 fixes: every key and HKDF output, and the
+// AES-256-GCM tag.
+const (
+	keyLen = 32
+	tagLen = 16
+)
 
 // parseVectors decodes raw, refusing a value that is not hex or not its
 // field's length.
@@ -242,7 +222,6 @@ func parseVectors(raw []byte) (Vectors, error) {
 	var d decoder
 
 	v := Vectors{
-		Labels:               Labels(f.Labels),
 		EmptyChain:           d.chain("chains.empty", f.Chains.Empty),
 		EncryptChain:         d.chain("chains.encrypt", f.Chains.Encrypt),
 		CompressEncryptChain: d.chain("chains.compress_then_encrypt", f.Chains.CompressEncrypt),
@@ -277,14 +256,13 @@ func parseVectors(raw []byte) (Vectors, error) {
 	d.fixed(v.Chunk.NonceKey[:], "chunk.nonce_key", c.NonceKey)
 	d.fixed(v.Chunk.Nonce[:], "chunk.nonce", c.Nonce)
 
-	// The header (version, key ID length, key ID), the nonce, the
-	// ciphertext, as long as the input, and the 16-byte tag.
-	if want := 2 + len(v.Chunk.DataKeyID) + len(v.Chunk.Nonce) + len(v.Chunk.Input) + 16; d.err == nil && len(v.Chunk.Body) != want {
-		d.fail(fmt.Errorf("chunk.body is %d bytes, want %d", len(v.Chunk.Body), want))
-	}
+	// The encryption transform's format version 1: the header (version, key
+	// ID length, key ID), the nonce, the ciphertext, as long as the input,
+	// and the tag.
+	d.length("chunk.body", v.Chunk.Body, 2+len(v.Chunk.DataKeyID)+len(v.Chunk.Nonce)+len(v.Chunk.Input)+tagLen)
 
-	v.Fingerprint.Material = d.sized("fingerprint.material", f.Fingerprint.Material, keyLen)
-	d.fixed(v.Fingerprint.Fingerprint[:], "fingerprint.fingerprint", f.Fingerprint.Fingerprint)
+	v.FingerprintMaterial = d.sized("fingerprint.material", f.Fingerprint.Material, keyLen)
+	d.fixed(v.Fingerprint[:], "fingerprint.fingerprint", f.Fingerprint.Fingerprint)
 
 	w := f.KeyWrap
 	v.KeyWrap = KeyWrap{
@@ -298,6 +276,11 @@ func parseVectors(raw []byte) (Vectors, error) {
 	}
 	d.fixed(v.KeyWrap.Nonce[:], "key_wrap.nonce", w.Nonce)
 	d.fixed(v.KeyWrap.Namespace[:], "key_wrap.namespace", w.Namespace)
+
+	// The provider kind, the master-key ID after its 2-byte length, and the
+	// wrap after its 4-byte length: the nonce, the ciphertext, as long as the
+	// key, and the tag.
+	d.length("key_wrap.stored_wrap", v.KeyWrap.StoredWrap, 1+2+len(v.KeyWrap.MasterKeyID)+4+len(v.KeyWrap.Nonce)+len(v.KeyWrap.Key)+tagLen)
 
 	k := f.Keys
 	v.Keys = Keys{
@@ -334,11 +317,16 @@ func (d *decoder) hex(field, s string) []byte {
 // sized decodes s, refusing it unless it is exactly n bytes.
 func (d *decoder) sized(field, s string, n int) []byte {
 	b := d.hex(field, s)
+	d.length(field, b, n)
+
+	return b
+}
+
+// length refuses b unless it is exactly n bytes.
+func (d *decoder) length(field string, b []byte, n int) {
 	if len(b) != n {
 		d.fail(fmt.Errorf("%s is %d bytes, want %d", field, len(b), n))
 	}
-
-	return b
 }
 
 // fixed decodes s into dst, refusing it unless it is exactly len(dst) bytes.
@@ -356,13 +344,11 @@ func (d *decoder) chain(field string, f chainFile) Chain {
 
 		for j, m := range t.Materials {
 			mf := fmt.Sprintf("%s.materials[%d]", tf, j)
-			cm := ChainMaterial{
+			ct.Materials = append(ct.Materials, ChainMaterial{
 				Kind:     m.Kind,
 				ID:       string(d.hex(mf+".id", m.ID)),
 				Material: d.sized(mf+".material", m.Material, keyLen),
-			}
-			d.fixed(cm.Fingerprint[:], mf+".fingerprint", m.Fingerprint)
-			ct.Materials = append(ct.Materials, cm)
+			})
 		}
 
 		c.Transforms = append(c.Transforms, ct)

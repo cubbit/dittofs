@@ -207,8 +207,7 @@ def chain_vector(transforms):
                 "version": t["version"],
                 "length_key": t["length_key"].hex(),
                 "materials": [
-                    {"kind": m["kind"], "id": m["id"].hex(), "material": m["material"].hex(),
-                     "fingerprint": m["fingerprint"].hex()}
+                    {"kind": m["kind"], "id": m["id"].hex(), "material": m["material"].hex()}
                     for m in t["materials"]
                 ],
             }
@@ -295,10 +294,13 @@ def keys_vector(export_key, export_key_id, namespace, sequence, records):
 def rfc5_vectors():
     d1 = material("data-key", b"d1", pattern(32, 0x00))
     d2 = material("data-key", b"d2", pattern(32, 0x20))
-    c1 = material("chunk-id-key", b"c1", pattern(32, 0x40))
-    # The key records the keys MAC vector covers: a count (8 bytes), then per
-    # record its kind, ID, state and record, each length-prefixed. The MAC
-    # reads them only through their hash, so here they are any bytes.
+    # Its ID sorts after d2 while its kind sorts before, so only kind-then-ID
+    # order encodes the two-material chain as the vector does.
+    z1 = material("chunk-id-key", b"z1", pattern(32, 0x40))
+    # The key records the keys MAC vector covers, laid out as the keys object
+    # writes them: a count (8 bytes), then per record its kind, ID, state and
+    # record, each length-prefixed. RFC 5 fixes no layout for them; the MAC
+    # reads them only through their SHA-256.
     rows = [
         (b"chunk-id-key", b"c1", b"current", b"\x01" * 40),
         (b"data-key", b"d1", b"retired", b"\x02" * 60),
@@ -311,14 +313,6 @@ def rfc5_vectors():
     payload = b"dittofs"
 
     return {
-        "labels": {
-            "chain_id": CHAIN_CONTEXT,
-            "key_check": KEY_CHECK.decode("ascii"),
-            "chunk_salt": CHUNK_SALT.decode("ascii"),
-            "chunk_key": CHUNK_KEY.decode("ascii"),
-            "chunk_nonce": CHUNK_NONCE.decode("ascii"),
-            "keys_object": KEYS_OBJECT.decode("ascii"),
-        },
         "chains": {
             "empty": chain_vector([]),
             # The default encrypting chain: encryption alone, with one data key.
@@ -326,10 +320,11 @@ def rfc5_vectors():
                 {"id": ENCRYPT_ID, "version": 1, "length_key": b"", "materials": [d1]},
             ]),
             # zstd at level 3, then encryption with two materials, listed in
-            # the order that kind-then-ID order reverses.
+            # the order that kind-then-ID order reverses. No shipped transform
+            # takes these two kinds together: the chain pins the encoding.
             "compress_then_encrypt": chain_vector([
                 {"id": ZSTD_ID, "version": 1, "length_key": bytes([3]), "materials": []},
-                {"id": ENCRYPT_ID, "version": 1, "length_key": b"", "materials": [d2, c1]},
+                {"id": ENCRYPT_ID, "version": 1, "length_key": b"", "materials": [d2, z1]},
             ]),
         },
         "envelopes": [
@@ -337,9 +332,9 @@ def rfc5_vectors():
             for ids in ([], [0x8002], [0x8001, 0x8002, 0x8003])
         ],
         # Longer than one BLAKE3 chunk (1,024 bytes), so the nonce's hash
-        # runs over a tree.
+        # runs over a tree, and unlike any key of the vector.
         "chunk": chunk_vector(d1["material"], d1["id"], pattern(32, 0x20), 1,
-                              bytes(i % 251 for i in range(2500))),
+                              bytes((7 * i + 3) % 251 for i in range(2500))),
         "fingerprint": {
             "material": pattern(32, 0x50).hex(),
             "fingerprint": hmac_sha256(pattern(32, 0x50), KEY_CHECK).hex(),
