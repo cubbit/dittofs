@@ -3570,6 +3570,9 @@ sync pattern. The targets are proposed, and the first run replaces them under
 | J8 | repack write amplification | eviction-heavy load: J1 against a capacity well below the data written, the engine releasing offloaded content continuously; report `repacked_bytes` per `released_bytes` and J1's throughput against J1 alone | none yet; the gate of [§7.1](#7.1%20Releasing%20storage)'s marker |
 | — | `Stats` | polled under write load | grows with the number of shares, never with extents or segments; ≤ 1 µs at one share |
 
+J1's targets for its 16 writers are judged with the writers on the default 16 append streams
+([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)); its rows at 1 and 4 streams are reported for comparison.
+
 J6, J7 and J9 measure recovery, reseed and the journal's shape, and are
 [RFC 28 §4.3](rfc-28-journal-format.md#4.3%20Benchmarks)'s; the setup and method here apply to
 them too.
@@ -3652,6 +3655,20 @@ The open questions of the on-disk format and of recovery are
    Whether one leader may sync several streams at once, or streams should be
    fewer than writers' natural grouping suggests, is unmeasured against the
    contention more streams remove.
+   J1's sequential rows at 1, 4 and 16 streams, 10 rounds on one host (ext4 on NVMe raid1),
+   give the medians below in MiB/s, with the journal as a percentage of its raw twin: the 1-stream
+   column against 16 writers sharing one file, the 4- and 16-stream columns against 16 files.
+
+   | Size | 1 stream | 4 streams | 16 streams | Raw, one file | Raw, 16 files |
+   | --- | --- | --- | --- | --- | --- |
+   | 4k nosync | 1,757 (58%) | 2,613 (16%) | 2,607 (16%) | 3,010 | 16,200 |
+   | 64k nosync | 7,858 (78%) | 17,828 (74%) | 18,862 (78%) | 10,110 | 24,156 |
+   | 256k nosync | 9,937 (88%) | 17,326 (70%) | 19,098 (77%) | 11,295 | 24,873 |
+   | 1m nosync | 8,001 (74%) | 9,398 (40%) | 9,812 (42%) | 10,742 | 23,552 |
+   | 4k sync | 10.6 (410%) | 5.4 (211%) | 2.3 (91%) | 2.6 | 2.6 |
+   | 64k sync | 133.8 (264%) | 59.8 (119%) | 43.7 (87%) | 50.7 | 50.1 |
+   | 256k sync | 349.4 (221%) | 162.4 (97%) | 104.8 (62%) | 158.2 | 167.8 |
+   | 1m sync | 561.2 (171%) | 402.5 (96%) | 173.4 ±249% | 328.6 | 417.6 |
 4. **Headroom, reserves and thresholds** ([§6](#6.%20Capacity), [§3.3](#3.3%20Offload)). The headroom's
    size (`journal.headroom_records`), the open reserve of 4,096 of its records,
    the repack reserve of one segment, the bound
