@@ -101,6 +101,10 @@ type Provider struct {
 
 	// cfg is the Config last given to New or Reconfigure.
 	cfg atomic.Pointer[config]
+
+	// beforeCreate, nil but in tests, runs in CreateKeys after its wraps and
+	// before its update.
+	beforeCreate func()
 }
 
 // config is a Config with the escrow proof its passphrase gives the master
