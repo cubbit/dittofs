@@ -175,11 +175,11 @@ func (p *Provider) Get(ctx context.Context, id keys.MaterialID) ([]byte, error) 
 		// reload of one whose cached rows lack the ID or hold it failing.
 		var err error
 		if set, err = p.load(ctx, id.Namespace); err != nil {
-			p.status.refuse(matKey{id.Namespace, s}, false)
+			p.misses.miss(id, false)
 			return nil, err
 		}
 		if e = set[s]; e == nil {
-			p.status.refuse(matKey{id.Namespace, s}, true)
+			p.misses.miss(id, true)
 			return nil, fmt.Errorf("provider: %s %x of namespace %s: %w", id.Kind, id.ID, id.Namespace, keys.ErrUnknownMaterial)
 		}
 	}
@@ -285,7 +285,6 @@ func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(ro
 // checked, caching the key.
 func (p *Provider) serve(ns entity.NamespaceID, set map[slot]*entry, e *entry) ([]byte, [32]byte, error) {
 	if e.row.State == stateDestroyed {
-		p.status.settled(matKey{ns, slot{e.row.Kind, e.row.ID}})
 		return nil, [32]byte{}, fmt.Errorf("provider: %s %x of namespace %s: %w", e.row.Kind, e.row.ID, ns, keys.ErrMaterialDestroyed)
 	}
 
@@ -293,7 +292,6 @@ func (p *Provider) serve(ns entity.NamespaceID, set map[slot]*entry, e *entry) (
 	key, fp := e.key, e.fp
 	p.cache.mu.RUnlock()
 	if key != nil {
-		p.status.settled(matKey{ns, slot{e.row.Kind, e.row.ID}})
 		return key, fp, nil
 	}
 
@@ -310,7 +308,6 @@ func (p *Provider) serve(ns entity.NamespaceID, set map[slot]*entry, e *entry) (
 		first := !e.failing
 		e.failing = true
 		p.cache.mu.Unlock()
-		p.status.refuse(matKey{ns, slot{e.row.Kind, e.row.ID}}, false)
 		if first {
 			p.log.Error("key record cannot be served", "namespace", ns.String(), "kind", e.row.Kind, "id", fmt.Sprintf("%x", e.row.ID), "err", err)
 		}
@@ -320,7 +317,6 @@ func (p *Provider) serve(ns entity.NamespaceID, set map[slot]*entry, e *entry) (
 	p.cache.mu.Lock()
 	e.key, e.fp, e.failing = key, fp, false
 	p.cache.mu.Unlock()
-	p.status.settled(matKey{ns, slot{e.row.Kind, e.row.ID}})
 	return key, fp, nil
 }
 
