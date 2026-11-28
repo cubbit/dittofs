@@ -1,0 +1,646 @@
+//go:build unix
+
+package commands
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"hash/crc32"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest"
+	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
+)
+
+// The tests below run RFC 13 §9's row on explicit initialisation through the
+// real dfs init and dfs start, over a Badger store, a key file and, unless a
+// test says why not, two journal directories.
+
+// goldenNodeID is RFC 28 §2.1's node-id layout for the identity 00..0f,
+// written by hand: the magic, the identity, and the CRC32C of those 20 bytes,
+// little-endian.
+var goldenNodeID = []byte{
+	'D', 'N', 'I', '1',
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+	0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+	0x75, 0x63, 0xa2, 0x5a,
+}
+
+// otherNode is an identity no test installs with.
+const otherNode = "01112233-4455-6677-8899-aabbccddeeff"
+
+// twoDevices is an installation made by dfs init under a new temporary
+// directory: its directory, its two journal directories, its bootstrap
+// file's fields and the bootstrap's path.
+type twoDevices struct {
+	dir, first, second, config string
+	b                          bootstrapFile
+}
+
+// installTwo runs dfs init over two empty journal directories, a store and a
+// key file, the node's identity node in the bootstrap.
+func installTwo(t *testing.T, node string) twoDevices {
+	t.Helper()
+	dir := t.TempDir()
+	skipUnsuitableMount(t, dir)
+
+	in := twoDevices{
+		dir:    dir,
+		first:  filepath.Join(dir, "device1"),
+		second: filepath.Join(dir, "device2"),
+	}
+	for _, d := range []string{in.first, in.second} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	in.b = bootstrapFile{
+		store: filepath.Join(dir, "store"),
+		node:  node,
+		key:   storageKeyFile(t, dir),
+	}
+	in.config = withJournals(t, dir, in.b, in.first, in.second)
+	t.Setenv(adminPasswordEnv, adminPassword)
+
+	args := []string{"init", "--config", in.config, "--admin-password-env", adminPasswordEnv}
+	if _, err := runDfs(args...); err != nil {
+		t.Fatalf("dfs init: %v", err)
+	}
+
+	return in
+}
+
+// journals is every file of the two journal directories with its bytes.
+func (in twoDevices) journals(t *testing.T) map[string]string {
+	t.Helper()
+
+	files := snapshot(t, in.first)
+	for k, v := range snapshot(t, in.second) {
+		files[k] = v
+	}
+
+	return files
+}
+
+// nodeIDCopy is the node-id file in journal directory dir.
+func nodeIDCopy(t *testing.T, dir string) []byte {
+	t.Helper()
+
+	b, err := os.ReadFile(filepath.Join(dir, "node-id"))
+	if err != nil {
+		t.Fatalf("read the node-id copy in %s: %v", dir, err)
+	}
+
+	return b
+}
+
+// encodedNodeID is RFC 28 §2.1's node-id layout for id, built apart from the
+// code under test.
+func encodedNodeID(id uuid.UUID) []byte {
+	b := append([]byte("DNI1"), id[:]...)
+	return binary.LittleEndian.AppendUint32(b, crc32.Checksum(b, crc32.MakeTable(crc32.Castagnoli)))
+}
+
+// flipped is a copy of b with the lowest bit of its byte i flipped.
+func flipped(b []byte, i int) []byte {
+	out := bytes.Clone(b)
+	out[i] ^= 0x01
+
+	return out
+}
+
+// formatInstallation is the installation ID the format file in dir records.
+func formatInstallation(t *testing.T, dir string) [16]byte {
+	t.Helper()
+
+	_, inst, err := journal.ReadFormat(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("read the format file in %s: %v", dir, err)
+	}
+
+	return inst
+}
+
+// emptied replaces journal directory dir by an empty one.
+func emptied(t *testing.T, dir string) {
+	t.Helper()
+
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// isEmpty fails t unless directory dir holds no entry.
+func isEmpty(t *testing.T, what, dir string) {
+	t.Helper()
+
+	if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+		t.Errorf("%s %s: %d entries (%v), want it empty", what, dir, len(ents), err)
+	}
+}
+
+// A start over an empty store directory and two empty journal directories,
+// the key file named and absent, refuses as not initialised and creates
+// nothing: no store, no key file, no file anywhere under the installation.
+func TestInitRowStartOnEmptyStorageCreatesNothing(t *testing.T) {
+	dir := t.TempDir()
+	skipUnsuitableMount(t, dir)
+	first, second := filepath.Join(dir, "device1"), filepath.Join(dir, "device2")
+	config, key := emptyStorage(t, dir, first, second)
+	before := snapshot(t, dir)
+
+	code, _, log := refusedWith(t, config)
+
+	if code == 0 || !strings.Contains(log, "Error: the start check: the node is not initialised") {
+		t.Errorf(
+			"dfs start over empty storage: exit %d, log:\n%s\nwant non-zero, not initialised",
+			code,
+			log,
+		)
+	}
+
+	noFile(t, "store directory", filepath.Join(dir, "store"))
+	noFile(t, "key file", key)
+	isEmpty(t, "first journal directory", first)
+	isEmpty(t, "second journal directory", second)
+
+	if after := snapshot(t, dir); !maps(before, after) {
+		t.Errorf(
+			"files under the installation changed by the refusal: %d before, %d after",
+			len(before),
+			len(after),
+		)
+	}
+}
+
+// With the option, a start over empty storage and two journal directories
+// creates one installation: the store's installation ID is the one both
+// format files record, and both directories hold the same node-id. Whether
+// the node then serves is not asserted: the engine serves one journal device
+// only, and the option's serving over one is the start option's own test.
+func TestInitRowOptionCreatesOverTwoDirectories(t *testing.T) {
+	dir := t.TempDir()
+	skipUnsuitableMount(t, dir)
+	first, second := filepath.Join(dir, "device1"), filepath.Join(dir, "device2")
+	config, _ := emptyStorage(t, dir, first, second)
+
+	_, _, log := runWith(t, config, initEmpty)
+
+	in, _ := readInstallation(t, filepath.Join(dir, "store"))
+	for _, d := range []string{first, second} {
+		if got := formatInstallation(t, d); got != in.ID {
+			t.Errorf(
+				"format file in %s: installation %x, want the store's %x\n%s",
+				d,
+				got,
+				in.ID,
+				log,
+			)
+		}
+	}
+
+	want := encodedNodeID(uuid.MustParse(nodeUUID))
+	for _, d := range []string{first, second} {
+		if got := nodeIDCopy(t, d); !bytes.Equal(got, want) {
+			t.Errorf("node-id in %s: % x, want % x", d, got, want)
+		}
+	}
+}
+
+// After dfs init, the store's installation ID is the one both format files
+// record, and each journal directory holds one node-id, the bootstrap's
+// identity, byte-equal in both.
+func TestInitRowInitWritesOneIdentity(t *testing.T) {
+	in := installTwo(t, nodeUUID)
+
+	got, _ := readInstallation(t, in.b.store)
+	for _, d := range []string{in.first, in.second} {
+		if f := formatInstallation(t, d); f != got.ID {
+			t.Errorf("format file in %s: installation %x, want the store's %x", d, f, got.ID)
+		}
+	}
+
+	want := encodedNodeID(uuid.MustParse(nodeUUID))
+	for _, d := range []string{in.first, in.second} {
+		if c := nodeIDCopy(t, d); !bytes.Equal(c, want) {
+			t.Errorf("node-id in %s: % x, want % x", d, c, want)
+		}
+	}
+}
+
+// With every node-id copy deleted and no identity in the bootstrap, a start
+// refuses and generates none: no copy is written, and every file under the
+// installation is byte-equal before and after.
+func TestInitRowNoCopyAndNoIdentityRefuses(t *testing.T) {
+	in := installTwo(t, nodeUUID)
+	for _, d := range []string{in.first, in.second} {
+		if err := os.Remove(filepath.Join(d, "node-id")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	b := in.b
+	b.node = ""
+	config := withJournals(t, in.dir, b, in.first, in.second)
+	before := snapshot(t, in.dir)
+
+	code, _, log := refusedWith(t, config)
+
+	if code == 0 || firstError(log) == "" {
+		t.Errorf(
+			"dfs start with no copy and no identity: exit %d, log:\n%s\n"+
+				"want non-zero and an error line",
+			code,
+			log,
+		)
+	}
+
+	noFile(t, "node-id copy", filepath.Join(in.first, "node-id"))
+	noFile(t, "node-id copy", filepath.Join(in.second, "node-id"))
+
+	if after := snapshot(t, in.dir); !maps(before, after) {
+		t.Errorf(
+			"files under the installation changed by the refusal: %d before, %d after",
+			len(before),
+			len(after),
+		)
+	}
+}
+
+// With the store's directory gone, as with its volume unmounted, a start
+// reports the metadata store lost and creates nothing: no store directory,
+// the journal directories byte-equal.
+func TestInitRowStoreUnmountedReportsItLost(t *testing.T) {
+	in := installTwo(t, nodeUUID)
+	if err := os.RemoveAll(in.b.store); err != nil {
+		t.Fatal(err)
+	}
+
+	before := snapshot(t, in.dir)
+
+	code, _, log := refusedWith(t, in.config)
+
+	if code == 0 || !strings.Contains(log, "Error: the start check: the metadata store is lost") {
+		t.Errorf(
+			"dfs start with the store gone: exit %d, log:\n%s\nwant non-zero, metadata store lost",
+			code,
+			log,
+		)
+	}
+
+	noFile(t, "store directory", in.b.store)
+
+	if after := snapshot(t, in.dir); !maps(before, after) {
+		t.Errorf(
+			"files under the installation changed by the refusal: %d before, %d after",
+			len(before),
+			len(after),
+		)
+	}
+}
+
+// A node-id copy that does not parse refuses the start, naming its
+// directory, and is never written over: one 23 bytes long, one 25 bytes long,
+// one with another magic and one with a byte of its identity flipped, so its
+// checksum fails, the last in the second directory too, so a check that reads
+// only the first directory fails. The other directory's copy is left as it
+// was too.
+func TestInitRowBadCopyRefuses(t *testing.T) {
+	good := encodedNodeID(uuid.MustParse(nodeUUID))
+	for _, tc := range []struct {
+		name   string
+		copy   []byte
+		second bool
+	}{
+		{"23 bytes", good[:23], false},
+		{"25 bytes", append(bytes.Clone(good), 0), false},
+		{"magic DNI2", append([]byte("DNI2"), good[4:]...), false},
+		{"one byte flipped", flipped(good, 9), false},
+		{"one byte flipped in the second", flipped(good, 9), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := installTwo(t, nodeUUID)
+
+			bad := in.first
+			if tc.second {
+				bad = in.second
+			}
+
+			if err := os.WriteFile(filepath.Join(bad, "node-id"), tc.copy, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			before := in.journals(t)
+
+			code, _, log := refusedWith(t, in.config)
+
+			if line := firstError(log); code == 0 ||
+				!strings.Contains(
+					line,
+					"node-id copy does not parse",
+				) || !strings.Contains(line, bad) {
+				t.Errorf(
+					"dfs start with a %s copy: exit %d, error %q\n"+
+						"want non-zero, does not parse, naming %s",
+					tc.name,
+					code,
+					line,
+					bad,
+				)
+			}
+
+			if after := in.journals(t); !maps(before, after) {
+				t.Errorf(
+					"journal directories changed by the refusal: %d files before, %d after",
+					len(before),
+					len(after),
+				)
+			}
+		})
+	}
+}
+
+// dfs init with the identity 00..0f in the bootstrap writes RFC 28 §2.1's 24
+// golden bytes as the node-id of both journal directories.
+func TestInitRowGoldenVector(t *testing.T) {
+	in := installTwo(t, "00010203-0405-0607-0809-0a0b0c0d0e0f")
+
+	for _, d := range []string{in.first, in.second} {
+		if got := nodeIDCopy(t, d); !bytes.Equal(got, goldenNodeID) {
+			t.Errorf("node-id in %s: % x, want the golden % x", d, got, goldenNodeID)
+		}
+	}
+}
+
+// A recorded journal device replaced by an empty directory: the start writes
+// nothing into it, so the directory stays fit for a new journal, whose Init
+// then succeeds. The start must end on the engine's refusal of two devices,
+// which comes after the step writing missing node-id copies, so that step ran
+// and still wrote nothing. The step writing its copy afterwards is not run:
+// dfs init refuses a finished installation, so no command re-initialises one
+// device.
+func TestInitRowReplacedDeviceLeftEmpty(t *testing.T) {
+	in := installTwo(t, nodeUUID)
+	emptied(t, in.second)
+
+	code, _, log := runWith(t, in.config)
+
+	if line := firstError(log); code == 0 ||
+		!strings.Contains(line, "more than one journal device") {
+		t.Errorf(
+			"dfs start with a replaced device: exit %d, error %q\n"+
+				"want non-zero, the engine's refusal of more than one journal device",
+			code,
+			line,
+		)
+	}
+
+	isEmpty(t, "replaced journal directory after the start", in.second)
+
+	fresh := [16]byte{'n', 'e', 'w'}
+
+	_, err := journal.Init(t.Context(), in.second, fresh, journaltest.SuitableMount())
+	if err != nil {
+		t.Errorf(
+			"journal Init on the replaced directory after the start: %v, want it to succeed\n%s",
+			err,
+			log,
+		)
+	}
+}
+
+// servedShare is an installation over one journal directory, the device, as
+// crashInstall makes it, with one share created through the API and served.
+// It returns the bootstrap's path, the device and the share.
+func servedShare(t *testing.T) (string, string, string) {
+	t.Helper()
+	config, ns := crashInstall(t, nil)
+	dev := filepath.Join(filepath.Dir(config), "device")
+	c := serve(t, config)
+
+	sh, err := c.api.CreateShare(t.Context(), apiv1.NewShare{
+		Spec: apiv1.ShareSpec{Name: "row", Path: "/row", Namespace: uuid.UUID(ns).String()},
+		ExportPolicy: apiv1.ExportPolicySpec{
+			Flavors: []string{"sys"},
+			Clients: []apiv1.ClientRule{},
+		},
+	})
+	if err != nil {
+		t.Fatalf("POST /shares: %v\n%s", err, c.output())
+	}
+
+	poll(
+		t,
+		c,
+		"the share served",
+		func(ctx context.Context) (client.Tagged[apiv1.ShareSpec, apiv1.ShareStatus], error) {
+			return c.api.Shares().Get(ctx, sh.ID)
+		},
+		func(s client.Tagged[apiv1.ShareSpec, apiv1.ShareStatus]) bool {
+			return applied(s.Status)
+		},
+	)
+	c.stop(t)
+
+	return config, dev, sh.ID
+}
+
+// refusedAtStart reports whether log holds the engine's refusal of share at
+// start for why.
+func refusedAtStart(log, share, why string) bool {
+	for line := range strings.SplitSeq(log, "\n") {
+		if strings.Contains(line, "share refused at start") && strings.Contains(line, share) &&
+			strings.Contains(line, why) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// A journal directory emptied, the identity named in the bootstrap: the start
+// reports the journal missing, as the journal_lost condition on that device
+// and as its share's refusal, and lays no new journal over it. One journal
+// directory: the engine serves one device only, and over two it refuses the
+// start before it opens any journal.
+func TestInitRowJournalEmptiedReportsItMissing(t *testing.T) {
+	config, dev, share := servedShare(t)
+	emptied(t, dev)
+
+	c := serve(t, config)
+	h, err := c.api.Health(t.Context())
+	c.stop(t)
+
+	if err != nil {
+		t.Fatalf("GET /health: %v", err)
+	}
+
+	lost := false
+	for _, cond := range h.Conditions {
+		lost = lost || cond.Name == "journal_lost" && cond.Subject == dev
+	}
+
+	if !lost {
+		t.Errorf("health after the start: %+v, want journal_lost on %s", h.Conditions, dev)
+	}
+
+	if !refusedAtStart(
+		c.output(),
+		share,
+		"the journal recorded for the device is missing or foreign",
+	) {
+		t.Errorf("log: no refusal of share %s as its journal missing:\n%s", share, c.output())
+	}
+
+	isEmpty(t, "emptied journal directory after the start", dev)
+}
+
+// With every node-id copy deleted and a new identity in the bootstrap, the
+// start writes no copy and refuses the journal's share as not recorded,
+// never as the metadata store lost. One journal directory, as for the
+// emptied journal above.
+func TestInitRowNewIdentityRefusesTheShares(t *testing.T) {
+	config, dev, share := servedShare(t)
+	if err := os.Remove(filepath.Join(dev, "node-id")); err != nil {
+		t.Fatal(err)
+	}
+
+	body, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body = bytes.Replace(body, []byte(nodeUUID), []byte(otherNode), 1)
+	if err := os.WriteFile(config, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := serve(t, config)
+	c.stop(t)
+
+	if !refusedAtStart(c.output(), share, "no journal is recorded for the device") {
+		t.Errorf("log: no refusal of share %s as not recorded:\n%s", share, c.output())
+	}
+
+	if strings.Contains(c.output(), "metadata store is lost") {
+		t.Errorf(
+			"log names the metadata store lost, want the share refused as not recorded:\n%s",
+			c.output(),
+		)
+	}
+
+	noFile(t, "node-id copy", filepath.Join(dev, "node-id"))
+}
+
+// dfs init stopped partway, its last journal directory holding a stray file,
+// and run again once the file is removed, finishes with the installation ID
+// of the first run in the store and every format file, and one identity in
+// every directory; a third run is refused as a finished installation. Over
+// one directory the store is initialised and its journal refused; over two,
+// the first journal is initialised too. The start then serves only over one:
+// the engine serves one journal device only.
+func TestInitRowInterruptedInitRunAgain(t *testing.T) {
+	for _, devices := range []int{1, 2} {
+		t.Run(
+			map[int]string{1: "one directory", 2: "two directories"}[devices],
+			func(t *testing.T) {
+				dir := t.TempDir()
+				skipUnsuitableMount(t, dir)
+
+				var devs []string
+
+				for i := range devices {
+					d := filepath.Join(dir, "device"+string(rune('1'+i)))
+					if err := os.Mkdir(d, 0o700); err != nil {
+						t.Fatal(err)
+					}
+
+					devs = append(devs, d)
+				}
+
+				last := devs[len(devs)-1]
+
+				stray := filepath.Join(last, "stray")
+				if err := os.WriteFile(stray, []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				b := bootstrapFile{
+					store: filepath.Join(dir, "store"),
+					node:  nodeUUID,
+					key:   storageKeyFile(t, dir),
+				}
+				config := withJournals(t, dir, b, devs...)
+				t.Setenv(adminPasswordEnv, adminPassword)
+				args := []string{
+					"init",
+					"--config",
+					config,
+					"--admin-password-env",
+					adminPasswordEnv,
+				}
+
+				if _, err := runDfs(args...); err == nil ||
+					!strings.Contains(err.Error(), "directory is not empty") {
+					t.Fatalf(
+						"dfs init with a stray file in %s: %v, want refused as not empty",
+						last,
+						err,
+					)
+				}
+
+				first, _ := readInstallation(t, b.store)
+				if err := os.Remove(stray); err != nil {
+					t.Fatal(err)
+				}
+
+				if _, err := runDfs(args...); err != nil {
+					t.Fatalf("dfs init run again: %v", err)
+				}
+
+				again, _ := readInstallation(t, b.store)
+				if again.ID != first.ID {
+					t.Errorf(
+						"installation ID after the rerun: %x, want the first run's %x",
+						again.ID,
+						first.ID,
+					)
+				}
+
+				want := encodedNodeID(uuid.MustParse(nodeUUID))
+
+				for _, d := range devs {
+					if f := formatInstallation(t, d); f != first.ID {
+						t.Errorf("format file in %s: installation %x, want %x", d, f, first.ID)
+					}
+
+					if c := nodeIDCopy(t, d); !bytes.Equal(c, want) {
+						t.Errorf("node-id in %s: % x, want % x", d, c, want)
+					}
+				}
+
+				if _, err := runDfs(args...); err == nil ||
+					!strings.Contains(err.Error(), "already initialised") {
+					t.Errorf("dfs init a third time: %v, want refused as already initialised", err)
+				}
+
+				if devices == 1 {
+					serveWith(t, config, nil)
+				}
+			},
+		)
+	}
+}
