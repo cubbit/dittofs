@@ -122,7 +122,7 @@ func TestDecide(t *testing.T) {
 				Devices:  []deviceFacts{{Dir: "/d1", OpenErr: corruptFormat}},
 			},
 			want:    errUnidentifiable,
-			neverIs: []error{errNotInitialised},
+			neverIs: []error{ErrNotInitialised},
 		},
 		{
 			name: "segments without a format file",
@@ -222,7 +222,7 @@ func TestDecide(t *testing.T) {
 				StoreDir: "/s",
 				Devices:  []deviceFacts{noJournal("/d1"), noJournal("/d2")},
 			},
-			want: errNotInitialised,
+			want: ErrNotInitialised,
 			contains: []string{
 				"mount",
 				"dfs init",
@@ -424,7 +424,7 @@ func TestPreflight(t *testing.T) {
 			want: context.Canceled,
 			neverIs: []error{
 				errV1State, errUnidentifiable, errDevicesDisagree,
-				errStoreLost, errNotInitialised, errNoDevice,
+				errStoreLost, ErrNotInitialised, errNoDevice,
 			},
 		},
 		{
@@ -472,7 +472,7 @@ func TestPreflight(t *testing.T) {
 				return filepath.Join(parent, "store"), nil
 			},
 			want:    errNoDevice,
-			neverIs: []error{errNotInitialised},
+			neverIs: []error{ErrNotInitialised},
 			after: func(t *testing.T, storeDir string, _ []string) {
 				if _, err := os.Stat(storeDir); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("store directory %s after the refusal: %v, want none: the refusal creates nothing", storeDir, err)
@@ -489,7 +489,7 @@ func TestPreflight(t *testing.T) {
 			// not wait on the storage a deviceless start has no business of
 			// its own reading.
 			want:    errNoDevice,
-			neverIs: []error{errNotInitialised},
+			neverIs: []error{ErrNotInitialised},
 		},
 		{
 			name: "absent store, journal-less devices",
@@ -498,7 +498,7 @@ func TestPreflight(t *testing.T) {
 				makeDir(t, dir)
 				return filepath.Join(parent, "store"), []string{dir}
 			},
-			want:     errNotInitialised,
+			want:     ErrNotInitialised,
 			contains: func(string) []string { return []string{"dfs init"} },
 			after: func(t *testing.T, storeDir string, _ []string) {
 				if _, err := os.Stat(storeDir); !errors.Is(err, os.ErrNotExist) {
@@ -525,7 +525,7 @@ func TestPreflight(t *testing.T) {
 				return filepath.Join(parent, "store"), []string{dir}
 			},
 			want:     errUnidentifiable,
-			neverIs:  []error{errNotInitialised},
+			neverIs:  []error{ErrNotInitialised},
 			contains: func(string) []string { return []string{manifestName} },
 		},
 		{
@@ -571,7 +571,7 @@ func TestPreflight(t *testing.T) {
 				return filepath.Join(parent, "store"), []string{dir}
 			},
 			want:    errV1State,
-			neverIs: []error{errNotInitialised},
+			neverIs: []error{ErrNotInitialised},
 			contains: func(parent string) []string {
 				return []string{filepath.Join(parent, "device", "shares", "s1", "journal")}
 			},
@@ -651,7 +651,7 @@ func TestPreflight(t *testing.T) {
 				return filepath.Join(parent, "store"), []string{dir}
 			},
 			want:    errUnidentifiable,
-			neverIs: []error{errNotInitialised},
+			neverIs: []error{ErrNotInitialised},
 			contains: func(parent string) []string {
 				return []string{filepath.Join(parent, "device")}
 			},
@@ -700,7 +700,7 @@ func TestPreflight(t *testing.T) {
 			// operator is not told to initialise over the volume's own
 			// directory.
 			want:    errUnidentifiable,
-			neverIs: []error{errNotInitialised},
+			neverIs: []error{ErrNotInitialised},
 			contains: func(parent string) []string {
 				return []string{filepath.Join(parent, "store"), "lost+found", "mount root"}
 			},
@@ -723,7 +723,7 @@ func TestPreflight(t *testing.T) {
 			// with the not-initialised advice to run dfs init over what
 			// cannot even be read.
 			want:    errUnidentifiable,
-			neverIs: []error{errNotInitialised, errStoreLost},
+			neverIs: []error{ErrNotInitialised, errStoreLost},
 			contains: func(parent string) []string {
 				return []string{filepath.Join(parent, "store")}
 			},
@@ -736,7 +736,7 @@ func TestPreflight(t *testing.T) {
 				return filepath.Join(parent, "store"), []string{dir}
 			},
 			want:    errV1State,
-			neverIs: []error{errNotInitialised},
+			neverIs: []error{ErrNotInitialised},
 			contains: func(parent string) []string {
 				return []string{filepath.Join(parent, "device", "shares", "s1", "logs")}
 			},
@@ -766,7 +766,7 @@ func TestPreflight(t *testing.T) {
 				}
 			},
 			want:    errUnidentifiable,
-			neverIs: []error{errNotInitialised},
+			neverIs: []error{ErrNotInitialised},
 			contains: func(parent string) []string {
 				return []string{filepath.Join(parent, "store")}
 			},
@@ -868,7 +868,10 @@ func TestPreflightCancelDuringTheProbes(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Preflight over a context ended mid-probe: got %v, want the context's own error", err)
 	}
-	for _, never := range []error{errUnidentifiable, errDevicesDisagree, errStoreLost, errNotInitialised, errV1State} {
+
+	for _, never := range []error{
+		errUnidentifiable, errDevicesDisagree, errStoreLost, ErrNotInitialised, errV1State,
+	} {
 		if errors.Is(err, never) {
 			t.Errorf("Preflight over a context ended mid-probe: got %v, which must never wrap %v", err, never)
 		}
@@ -904,7 +907,7 @@ func setKey(t *testing.T, db kv.KV, key, value []byte) {
 // kvRows are the KV rows: each of kvstore.Open's answers, classified.
 func kvRows() []kvRow {
 	return []kvRow{
-		{name: "an empty store is not initialised", want: errNotInitialised},
+		{name: "an empty store is not initialised", want: ErrNotInitialised},
 		{
 			name:    "a journal over an empty store is the store lost",
 			journal: true,
@@ -1027,7 +1030,8 @@ func (f failView) At(op string, _ []byte) (time.Duration, int, error) {
 // answer the store lost.
 func TestPreflightWhenTheStoreReadFails(t *testing.T) {
 	errRead := errors.New("the transport dropped the read")
-	verdicts := []error{errNotInitialised, errStoreLost, errUnidentifiable}
+
+	verdicts := []error{ErrNotInitialised, errStoreLost, errUnidentifiable}
 	for _, r := range []struct {
 		name string
 		// cancel ends the check's context as the read fails.

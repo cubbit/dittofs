@@ -28,3 +28,5 @@ type box[T any] struct{}
 func (b *box[T]) Open() {}
 
 func Preflight() {}
+
+var ErrNotInitialised error
