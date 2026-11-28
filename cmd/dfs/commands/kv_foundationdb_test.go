@@ -462,3 +462,102 @@ func errorLine(out string) string {
 	}
 	return ""
 }
+
+// startRecorded runs dfs start in process with --initialise-if-empty on
+// config, with every store it opens wrapped in a closeRecorder, and the
+// stage hook at, if not nil. It returns the stores it opened and the
+// command's error.
+func startRecorded(
+	t *testing.T, config string, at func(string, context.Context),
+) ([]*closeRecorder, error) {
+	t.Helper()
+
+	var opened []*closeRecorder
+
+	ctx := context.WithValue(t.Context(), kvKey{}, func(inner kv.KV) kv.KV {
+		c := &closeRecorder{KV: inner}
+		opened = append(opened, c)
+
+		return c
+	})
+	if at != nil {
+		ctx = context.WithValue(ctx, stageKey{}, at)
+	}
+
+	root := NewRoot()
+	root.SetOut(io.Discard)
+	root.SetArgs([]string{"start", "--config", config, initEmpty})
+	err := root.ExecuteContext(ctx)
+
+	return opened, err
+}
+
+// checkOneStoreClosedOnce fails the test unless the start opened exactly one
+// store and that store saw exactly one Close by the time it returned.
+func checkOneStoreClosedOnce(t *testing.T, opened []*closeRecorder) {
+	t.Helper()
+
+	if len(opened) != 1 {
+		t.Fatalf("dfs start %s opened the store %d times, want once", initEmpty, len(opened))
+	}
+
+	if n := opened[0].closes.Load(); n != 1 {
+		t.Fatalf("dfs start %s: the store saw %d Close calls by the time "+
+			"the command returned, want 1", initEmpty, n)
+	}
+}
+
+// On an empty cluster, an initialisation that fails before it opens the
+// store, here on a key file to create with no passphrase, still leaves the
+// store the start check opened to be closed: the command answers the
+// failure, with the one store it opened closed once.
+func TestStartInitialiseFailureClosesTheStoreOnFoundationDB(t *testing.T) {
+	cf := ownCluster(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	dir := t.TempDir()
+	config := foundationDBInstallation(t, dir, cf)
+
+	if err := os.Remove(filepath.Join(dir, "storage.key")); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("DITTOFS_ENCRYPTION_PASSPHRASE", "")
+
+	const want = "initialising the node:"
+
+	opened, err := startRecorded(t, config, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("dfs start %s with no key file and no passphrase: %v, "+
+			"want an error starting %q", initEmpty, err, want)
+	}
+
+	checkOneStoreClosedOnce(t, opened)
+}
+
+// On an empty cluster, dfs start --initialise-if-empty initialises the
+// store the start check opened, never a second one, and hands it to the
+// node: one store opened, closed once. The SIGTERM lands as the node starts,
+// so the start's own answer to it is not what this test checks: a dfs init
+// after it finds the installation finished, which only a start that
+// initialised the cluster leaves.
+func TestStartInitialisesTheCheckedStoreOnFoundationDB(t *testing.T) {
+	cf := ownCluster(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	config := foundationDBInstallation(t, t.TempDir(), cf)
+
+	opened, err := startRecorded(t, config, sigtermAt(t, stageStart))
+	if err != nil && strings.HasPrefix(err.Error(), "initialising the node:") {
+		t.Fatalf("dfs start %s over an empty cluster: %v, "+
+			"want the initialisation to pass", initEmpty, err)
+	}
+
+	checkOneStoreClosedOnce(t, opened)
+
+	out, err := runDfs("init", "--config", config)
+	if !errors.Is(err, install.ErrInstalled) || out != "" {
+		t.Fatalf("dfs init after dfs start %s: got %q, %v; want nothing printed and ErrInstalled",
+			initEmpty, out, err)
+	}
+}
