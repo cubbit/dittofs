@@ -57,9 +57,14 @@ type Table struct {
 	// under a file's step.
 	//
 	// ponytail: one step for every client, held across its record write, so
-	// confirms and expiries of all clients serialise on the store. Stripe it
-	// by client name and ID when mounts or expiries queue on it.
+	// confirms, expiries and name lookups of all clients serialise on the
+	// store. Stripe it by client name and ID when mounts or expiries queue on
+	// it.
 	cstep sync.Mutex
+
+	// nameRead, set only by tests, runs after byName reads a record and
+	// before its caller reads the lease.
+	nameRead func()
 
 	// cmu guards the client area: the clients this node serves, the
 	// proposals it answered, the shards it serves and the lifecycle. It is
