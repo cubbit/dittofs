@@ -291,6 +291,12 @@ func (t *timed) end() error {
 }
 
 // after waits d on c, from now; a d of zero waits for nothing.
+//
+// decision: a wait that ends early, on the context or the body's Close, leaves
+// its c.After pending, since Waiter has no way to cancel one: a TestClock's
+// Pending still counts it until an Advance reaches its deadline. A test that
+// asserts Pending after a cancel advances past the deadline first. Give Waiter
+// a stop if a test ever needs the count exact without that advance.
 func (t *timed) after(c Waiter, d time.Duration) error {
 	if d <= 0 {
 		return nil
