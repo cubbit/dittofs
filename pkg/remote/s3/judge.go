@@ -74,10 +74,13 @@ const (
 // The steps judge into one verdict.
 type verdict [featureCount]featureState
 
-// judge sets f present or missing.
+// judge sets f present or missing. A feature found missing stays missing,
+// since several take more than one probe and any one failing is the answer.
 func (v *verdict) judge(f feature, ok bool) {
-	v[f] = stateMissing
-	if ok {
+	switch {
+	case !ok:
+		v[f] = stateMissing
+	case v[f] != stateMissing:
 		v[f] = statePresent
 	}
 }
@@ -114,46 +117,53 @@ func judgeVersioning(status types.BucketVersioningStatus) bool {
 }
 
 // ruleFilter is what a lifecycle rule's or a tiering configuration's filter
-// says about the objects it acts on: a key prefix, whether it names a tag, and
-// the object sizes it is bounded by, nil where unbounded.
+// says about the objects it acts on: the key prefixes it names, none for
+// every key, whether it names a tag, and the object sizes it is bounded by,
+// nil where unbounded.
 type ruleFilter struct {
-	prefix string
-	tagged bool
-	over   *int64 // ObjectSizeGreaterThan
-	under  *int64 // ObjectSizeLessThan
+	prefixes []string
+	tagged   bool
+	over     *int64 // ObjectSizeGreaterThan
+	under    *int64 // ObjectSizeLessThan
 }
 
-// lifecycleFilter is r's filter, its prefix taken from Filter.Prefix,
-// Filter.And.Prefix or the deprecated rule Prefix, whichever is set. S3 sets
-// at most one of them, and at most one of a filter's own fields.
+// addPrefix adds p, when it is set, to the prefixes f names.
+func (f *ruleFilter) addPrefix(p *string) {
+	if p != nil {
+		f.prefixes = append(f.prefixes, *p)
+	}
+}
+
+// widen widens f's size bounds to cover over and under too: the lower of the
+// lower bounds and the higher of the upper ones.
+func (f *ruleFilter) widen(over, under *int64) {
+	if over != nil && (f.over == nil || *over < *f.over) {
+		f.over = over
+	}
+
+	if under != nil && (f.under == nil || *under > *f.under) {
+		f.under = under
+	}
+}
+
+// lifecycleFilter is r's filter, its prefixes every one of Filter.Prefix,
+// Filter.And.Prefix and the deprecated rule Prefix that is set, and its size
+// bounds the widest the filter and its And state. S3 sets at most one of
+// them, but a compatible service may set several and apply any one, so each
+// is kept for couldMatch, which matches the rule if any could.
 func lifecycleFilter(r types.LifecycleRule) ruleFilter {
 	var f ruleFilter
-	p := r.Prefix //nolint:staticcheck // a bucket configured before Filter still answers with it
+	f.addPrefix(r.Prefix) //nolint:staticcheck // a bucket configured before Filter still answers with it
 	if lf := r.Filter; lf != nil {
 		f.tagged = keyed(lf.Tag)
-		f.over, f.under = lf.ObjectSizeGreaterThan, lf.ObjectSizeLessThan
-		if lf.Prefix != nil {
-			p = lf.Prefix
-		}
+		f.addPrefix(lf.Prefix)
+		f.widen(lf.ObjectSizeGreaterThan, lf.ObjectSizeLessThan)
 
 		if a := lf.And; a != nil {
 			f.tagged = f.tagged || slices.ContainsFunc(a.Tags, func(t types.Tag) bool { return keyed(&t) })
-			if a.ObjectSizeGreaterThan != nil {
-				f.over = a.ObjectSizeGreaterThan
-			}
-
-			if a.ObjectSizeLessThan != nil {
-				f.under = a.ObjectSizeLessThan
-			}
-
-			if a.Prefix != nil {
-				p = a.Prefix
-			}
+			f.addPrefix(a.Prefix)
+			f.widen(a.ObjectSizeGreaterThan, a.ObjectSizeLessThan)
 		}
-	}
-
-	if p != nil {
-		f.prefix = *p
 	}
 
 	return f
@@ -170,16 +180,10 @@ func tieringFilter(c types.IntelligentTieringConfiguration) ruleFilter {
 	var f ruleFilter
 	if tf := c.Filter; tf != nil {
 		f.tagged = keyed(tf.Tag)
-		p := tf.Prefix
+		f.addPrefix(tf.Prefix)
 		if a := tf.And; a != nil {
 			f.tagged = f.tagged || slices.ContainsFunc(a.Tags, func(t types.Tag) bool { return keyed(&t) })
-			if a.Prefix != nil {
-				p = a.Prefix
-			}
-		}
-
-		if p != nil {
-			f.prefix = *p
+			f.addPrefix(a.Prefix)
 		}
 	}
 
@@ -187,18 +191,26 @@ func tieringFilter(c types.IntelligentTieringConfiguration) ruleFilter {
 }
 
 // couldMatch reports whether f could match an object the store writes under
-// prefix: its prefix is empty, a prefix of the store's, or under it; it names
-// no tag, since the store puts none; and its size bounds meet 1 byte to
-// largest, the size of the largest object the store writes: the largest block
-// or a control object's bound, whichever is greater. A largest below 1 bounds
-// nothing.
+// prefix: it names no prefix, or one that is empty, a prefix of the store's,
+// or under it; it names no tag, since the store puts none; and its size
+// bounds meet 1 byte to largest, the size of the largest object the store
+// writes: the largest block or a control object's bound, whichever is
+// greater. A largest below 1 bounds nothing.
+//
+// decision: a rule filtered by a tag passes, since the store puts no tag on
+// its objects. A tag someone else adds to them (an operator, a batch job, the
+// service's own replication) would let such a rule expire or archive blocks
+// unseen. Refuse every tag-filtered rule that could otherwise match if a
+// deployment is found tagging the store's objects.
 //
 // decision: the size bounds are read inclusively, though S3 documents them as
 // strict, so a service that implements them inclusively cannot expire the
 // largest object while the check passes. The cost is refusing a rule bounded
 // exactly at 1 byte or at the largest object's size.
 func couldMatch(f ruleFilter, prefix string, largest int64) bool {
-	if f.tagged || !strings.HasPrefix(prefix, f.prefix) && !strings.HasPrefix(f.prefix, prefix) {
+	if f.tagged || len(f.prefixes) > 0 && !slices.ContainsFunc(f.prefixes, func(p string) bool {
+		return strings.HasPrefix(prefix, p) || strings.HasPrefix(p, prefix)
+	}) {
 		return false
 	}
 
@@ -332,7 +344,11 @@ const (
 )
 
 // settingNotFound is the code a 404 carries when the bucket holds no such
-// configuration, per setting. Versioning has none: S3 answers an empty reply,
+// configuration, per setting.
+//
+// ponytail: S3's codes only, where Appendix C.1 says the service's; a
+// profiled service answering its own code fails every open. Make it a list
+// per setting, as quotaCodes is, when Appendix B measures such a code. Versioning has none: S3 answers an empty reply,
 // so a 404 to it is never "no configuration". Listing tiering configurations
 // answers an empty list too, but a service may answer it as S3 answers the
 // read of one configuration.
@@ -343,9 +359,10 @@ var settingNotFound = map[feature]string{
 }
 
 // settingRead reads err, what the SDK returned for the read of setting f.
-// 404 with f's not-found code and 501 are settingNone; any 403 is
-// settingRefused; any other error, 404 NoSuchBucket, 401, a 3xx, a 5xx and a
-// failure to send among them, is settingFailed.
+// 404 with f's not-found code and 501 are settingNone; a 403 is
+// settingRefused unless its code is a credential's or the clock's, which fail
+// every call and not this read alone; any other error, 404 NoSuchBucket, 401,
+// a 3xx, a 5xx and a failure to send among them, is settingFailed.
 func settingRead(f feature, err error) settingOutcome {
 	if err == nil {
 		return settingConfig
@@ -356,9 +373,13 @@ func settingRead(f feature, err error) settingOutcome {
 	case status == http.StatusNotImplemented,
 		status == http.StatusNotFound && code != "" && code == settingNotFound[f]:
 		return settingNone
-	case status == http.StatusForbidden:
+	case status == http.StatusForbidden && !slices.Contains(credentialCodes, code):
 		return settingRefused
 	}
 
 	return settingFailed
 }
+
+// credentialCodes are the 403 codes that say the request's signature, key or
+// clock is wrong, not that the credential may not read a setting.
+var credentialCodes = []string{"InvalidAccessKeyId", "SignatureDoesNotMatch", "RequestTimeTooSkewed"}

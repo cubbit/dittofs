@@ -44,6 +44,18 @@ func TestVerdictRefusals(t *testing.T) {
 		t.Errorf("all unverified: refusals() = %q, want empty", got)
 	}
 
+	var all verdict
+	for f := range featureCount {
+		all.judge(f, true)
+	}
+
+	// A feature found missing by one probe stays missing after another finds it.
+	all.judge(featRangeGet, false)
+	all.judge(featRangeGet, true)
+	if all[featRangeGet] != stateMissing {
+		t.Errorf("range_get judged missing then present: %s, want missing", stateNames[all[featRangeGet]])
+	}
+
 	// Judged out of check order, so the order of the text is the check's.
 	v.judge(featVersioning, false)
 	v.judge(featPutIntegrity, false)
@@ -110,6 +122,8 @@ func TestJudgeLifecycle(t *testing.T) {
 	legacy.Prefix = aws.String("ns/blocks/") //nolint:staticcheck // a deprecated field a service still answers with
 	legacyOther := expire(nil)
 	legacyOther.Prefix = aws.String("other/") //nolint:staticcheck // a deprecated field a service still answers with
+	bothPrefixes := expire(&types.LifecycleRuleFilter{Prefix: aws.String("other/")})
+	bothPrefixes.Prefix = aws.String("ns/") //nolint:staticcheck // a deprecated field a service still answers with
 	size := func(over, under *int64) []types.LifecycleRule {
 		return []types.LifecycleRule{expire(&types.LifecycleRuleFilter{And: &types.LifecycleRuleAndOperator{ObjectSizeGreaterThan: over, ObjectSizeLessThan: under}})}
 	}
@@ -130,6 +144,10 @@ func TestJudgeLifecycle(t *testing.T) {
 		{"prefix a sibling", []types.LifecycleRule{expire(&types.LifecycleRuleFilter{Prefix: aws.String("ns2/")})}, true},
 		{"deprecated prefix under the store's", []types.LifecycleRule{legacy}, false},
 		{"deprecated prefix another", []types.LifecycleRule{legacyOther}, true},
+		{"deprecated prefix the store's, filter prefix another", []types.LifecycleRule{bothPrefixes}, false},
+		{"filter prefix another, and prefix the store's", []types.LifecycleRule{expire(&types.LifecycleRuleFilter{Prefix: aws.String("other/"), And: &types.LifecycleRuleAndOperator{Prefix: aws.String("ns/")}})}, false},
+		{"filter size above, and size within", []types.LifecycleRule{expire(&types.LifecycleRuleFilter{ObjectSizeGreaterThan: aws.Int64(largest + 1), And: &types.LifecycleRuleAndOperator{ObjectSizeGreaterThan: aws.Int64(10)}})}, false},
+		{"and size above, filter size within", []types.LifecycleRule{expire(&types.LifecycleRuleFilter{ObjectSizeGreaterThan: aws.Int64(10), And: &types.LifecycleRuleAndOperator{ObjectSizeGreaterThan: aws.Int64(largest + 1)}})}, false},
 		{"tag only", []types.LifecycleRule{expire(&types.LifecycleRuleFilter{Tag: tag})}, true},
 		{"empty tag", []types.LifecycleRule{expire(&types.LifecycleRuleFilter{Tag: &types.Tag{}})}, false},
 		{"and with a tag", []types.LifecycleRule{expire(&types.LifecycleRuleFilter{And: &types.LifecycleRuleAndOperator{Prefix: aws.String("ns/"), Tags: []types.Tag{*tag}}})}, true},
@@ -195,6 +213,7 @@ func TestJudgeTiering(t *testing.T) {
 		{"archive under the prefix, by and", []types.IntelligentTieringConfiguration{archive(on, &types.IntelligentTieringFilter{And: &types.IntelligentTieringAndOperator{Prefix: aws.String("ns/blocks/")}}, arch)}, false},
 		{"archive off the prefix, by and", []types.IntelligentTieringConfiguration{archive(on, &types.IntelligentTieringFilter{And: &types.IntelligentTieringAndOperator{Prefix: aws.String("other/")}}, arch)}, true},
 		{"archive off the prefix", []types.IntelligentTieringConfiguration{archive(on, &types.IntelligentTieringFilter{Prefix: aws.String("other/")}, arch)}, true},
+		{"archive off the prefix, and on it", []types.IntelligentTieringConfiguration{archive(on, &types.IntelligentTieringFilter{Prefix: aws.String("other/"), And: &types.IntelligentTieringAndOperator{Prefix: aws.String("ns/")}}, arch)}, false},
 		{"archive on a tag", []types.IntelligentTieringConfiguration{archive(on, &types.IntelligentTieringFilter{Tag: tag}, arch)}, true},
 		{"archive on an empty tag", []types.IntelligentTieringConfiguration{archive(on, &types.IntelligentTieringFilter{Tag: &types.Tag{}}, arch)}, false},
 		{"archive, and with a tag", []types.IntelligentTieringConfiguration{archive(on, &types.IntelligentTieringFilter{And: &types.IntelligentTieringAndOperator{Prefix: aws.String("ns/"), Tags: []types.Tag{*tag}}}, arch)}, true},
@@ -321,6 +340,9 @@ func TestSettingRead(t *testing.T) {
 			{"501 no body", answer{http.StatusNotImplemented, "", ""}, settingNone},
 			{"403 AccessDenied", answer{http.StatusForbidden, xml, xmlError("AccessDenied")}, settingRefused},
 			{"403 proxy page", answer{http.StatusForbidden, "text/html", proxyHTML403}, settingRefused},
+			{"403 InvalidAccessKeyId", answer{http.StatusForbidden, xml, xmlError("InvalidAccessKeyId")}, settingFailed},
+			{"403 SignatureDoesNotMatch", answer{http.StatusForbidden, xml, xmlError("SignatureDoesNotMatch")}, settingFailed},
+			{"403 RequestTimeTooSkewed", answer{http.StatusForbidden, xml, xmlError("RequestTimeTooSkewed")}, settingFailed},
 			{"401", answer{http.StatusUnauthorized, xml, xmlError("Unauthorized")}, settingFailed},
 			{"301 PermanentRedirect", answer{http.StatusMovedPermanently, xml, xmlError("PermanentRedirect")}, settingFailed},
 			{"503 ServiceUnavailable", answer{http.StatusServiceUnavailable, xml, xmlError("ServiceUnavailable")}, settingFailed},
