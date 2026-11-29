@@ -156,9 +156,9 @@ func (w *Wrapper) Inject(r Rule, e Effect) (remove func()) {
 	}
 }
 
-// fire counts the call m, a get of rng or another call of the zero Range,
-// against every rule and returns the effects of the rules that fire on it, in
-// injection order.
+// fire counts the call m against every rule and returns the effects of the
+// rules that fire on it, in injection order. rng is the extent a get reads,
+// which only a Flip's match reads; the zero Range for every other call.
 func (w *Wrapper) fire(m Match, rng remote.Range) []Effect {
 	w.inj.mu.Lock()
 	defer w.inj.mu.Unlock()
@@ -240,7 +240,16 @@ func (w *Wrapper) get(ctx context.Context, name remote.Name, r remote.Range) (io
 		return w.s.Get(ctx, name, r)
 	}
 
-	effs := w.fire(Match{Op: "get", Dir: remote.DirGet, Name: name}, r)
+	// A whole-block get reads the block's extent as it enters, so a Flip
+	// past a block's end does not match it.
+	ext := r
+	if ext == (remote.Range{}) {
+		w.s.ns.mu.Lock()
+		ext.Len = int64(len(w.s.ns.objects[blockKey(name)].body))
+		w.s.ns.mu.Unlock()
+	}
+
+	effs := w.fire(Match{Op: "get", Dir: remote.DirGet, Name: name}, ext)
 	if err := failed(effs); err != nil {
 		return nil, remote.StoredSum{}, err
 	}
@@ -268,14 +277,16 @@ func (w *Wrapper) health(ctx context.Context, d remote.Direction) error {
 		return w.s.Health(ctx, d)
 	}
 
-	// A probe has no body, so its Holds act before the store's call, in
-	// injection order with its Fails.
+	// decision: a probe has no body, so its Holds act before the store's
+	// call, in injection order with its Fails, and the store's record does not
+	// count a held probe in flight, since nothing reads probes in flight. Hold
+	// it inside the store's call if a check needs hung probes in that record.
 	for _, e := range w.fire(Match{Op: "health", Dir: d}, remote.Range{}) {
 		switch e := e.(type) {
 		case failEffect:
 			return e.err
 		case holdEffect:
-			if err := wait(ctx, e.release); err != nil {
+			if err := wait(ctx, e.release, nil); err != nil {
 				return err
 			}
 		}

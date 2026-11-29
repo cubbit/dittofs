@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -62,7 +64,7 @@ func TestAFlipCorruptsOneByteOfAGet(t *testing.T) {
 			for i, want := range c.want {
 				got, err := readThrough(t, w, blockA)
 				if err != nil || !bytes.Equal(got, want) {
-					t.Errorf("get %d under Flip(%d) Count %d: %d bytes, %v, want them flipped at %v", i+1, off, c.count, len(got), err, !bytes.Equal(want, first))
+					t.Errorf("get %d under Flip(%d) Count %d: %d bytes, %v, want flipped at %d: %v", i+1, off, c.count, len(got), err, off, !bytes.Equal(want, first))
 				}
 			}
 
@@ -96,6 +98,26 @@ func TestAFlipCountsOnlyAGetCoveringItsOffset(t *testing.T) {
 
 	if got, err := readThrough(t, w, blockA); err != nil || !bytes.Equal(got, first) {
 		t.Errorf("the get after the Flip fired: %d bytes, %v, want it clean", len(got), err)
+	}
+}
+
+// A whole-block get of a block no longer than a Flip's offset does not cover
+// it, so it is neither changed nor counted, and the next get of a longer block
+// is flipped. Two Flips at one offset flip it once.
+func TestAFlipPastABlocksEndIsNotCounted(t *testing.T) {
+	s, w := wrapped()
+	short := remote.Name{0xb}
+	mustPut(t, s, short, first[:10])
+	mustPut(t, s, blockA, first)
+	w.Inject(memory.Rule{Op: "get", Count: 1}, memory.Flip(10))
+	w.Inject(memory.Rule{Op: "get", Count: 1}, memory.Flip(10))
+
+	if got, err := readThrough(t, w, short); err != nil || !bytes.Equal(got, first[:10]) {
+		t.Errorf("get of a 10-byte block under Flip(10): %q, %v, want it clean", got, err)
+	}
+
+	if got, err := readThrough(t, w, blockA); err != nil || !bytes.Equal(got, flipped(10)) {
+		t.Errorf("get of the longer block under two Flip(10)s: %d bytes, %v, want byte 10 flipped once", len(got), err)
 	}
 }
 
@@ -222,6 +244,21 @@ func TestHeldCallsAreInFlightInTheStoresRecord(t *testing.T) {
 	}
 }
 
+// awaitRead returns once c has yielded n bytes, polling its count; a count
+// that never reaches n fails the test.
+func awaitRead(t *testing.T, c *countingReader, n int64) {
+	t.Helper()
+
+	deadline := time.Now().Add(backstop)
+	for c.n.Load() < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("the body yielded %d bytes, want %d", c.n.Load(), n)
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // countingReader counts the bytes read through it.
 type countingReader struct {
 	r io.Reader
@@ -236,24 +273,37 @@ func (c *countingReader) Read(p []byte) (int, error) {
 }
 
 // A put held at 0 has handed the store no body byte, one held at k exactly k,
-// and one held at End every byte, and none has returned or stored its block;
+// and one held at End or at its length every byte, a body that reports its end
+// with its last bytes included, and none has returned or stored its block;
 // released, each stores it.
 func TestAHeldPutHasHandedTheStoreItsBytesUpToTheHold(t *testing.T) {
+	size := int64(len(first))
+
 	for _, c := range []struct {
-		at   int64
-		read int64
-	}{{0, 0}, {37, 37}, {memory.End, int64(len(first))}} {
-		t.Run(fmt.Sprint(c.at), func(t *testing.T) {
+		at      int64
+		read    int64
+		lastEOF bool // the body reports its end with its last bytes
+	}{
+		{0, 0, false}, {37, 37, false}, {memory.End, size, false},
+		{memory.End, size, true}, {size, size, false}, {size, size, true},
+	} {
+		t.Run(fmt.Sprint(c.at, "/lastEOF=", c.lastEOF), func(t *testing.T) {
 			s, w := wrapped()
 			release := make(chan struct{})
 			w.Inject(memory.Rule{Op: "put"}, memory.Hold(c.at, release))
 
-			body := &countingReader{r: bytes.NewReader(first)}
+			var r io.Reader = bytes.NewReader(first)
+			if c.lastEOF {
+				r = iotest.DataErrReader(r)
+			}
+
+			body := &countingReader{r: r}
 			done := make(chan error, 1)
 
-			go func() { done <- w.Put(t.Context(), blockA, body, int64(len(first)), nil) }()
+			go func() { done <- w.Put(t.Context(), blockA, body, size, nil) }()
 
 			awaitLoad(t, s, 1)
+			awaitRead(t, body, c.read)
 			stays(t, fmt.Sprint("a put held at ", c.at), done)
 
 			if got := body.n.Load(); got != c.read {
@@ -275,45 +325,6 @@ func TestAHeldPutHasHandedTheStoreItsBytesUpToTheHold(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A put held at End holds when its body reports its end with its last bytes,
-// once the store has read them all.
-func TestAPutHeldAtEndHoldsABodyThatEndsWithItsLastBytes(t *testing.T) {
-	s, w := wrapped()
-	release := make(chan struct{})
-	w.Inject(memory.Rule{Op: "put"}, memory.Hold(memory.End, release))
-
-	body := &countingReader{r: dataErrReader{bytes.NewReader(first)}}
-	done := make(chan error, 1)
-
-	go func() { done <- w.Put(t.Context(), blockA, body, int64(len(first)), nil) }()
-
-	awaitLoad(t, s, 1)
-	stays(t, "a put held at End", done)
-
-	if got := body.n.Load(); got != int64(len(first)) {
-		t.Errorf("a put held at End: the store read %d body bytes, want %d", got, len(first))
-	}
-
-	close(release)
-
-	if err := await(t, "the released put", done); err != nil {
-		t.Errorf("a put held at End, released: %v, want stored", err)
-	}
-}
-
-// dataErrReader returns io.EOF with the last bytes it reads, as
-// iotest.DataErrReader does, for a body that is not a bytes.Reader.
-type dataErrReader struct{ r *bytes.Reader }
-
-func (d dataErrReader) Read(p []byte) (int, error) {
-	n, err := d.r.Read(p)
-	if err == nil && d.r.Len() == 0 {
-		err = io.EOF
-	}
-
-	return n, err
 }
 
 // A get held at byte k yields exactly k bytes, then nothing until released,
@@ -363,14 +374,17 @@ func TestAHeldCallReturnsWhenItsContextEnds(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	release := make(chan struct{}) // never closed
-	calls := map[string]func(ctx context.Context, w *memory.Wrapper) error{
-		"put": func(ctx context.Context, w *memory.Wrapper) error {
-			return w.Put(ctx, blockA, bytes.NewReader(first), int64(len(first)), nil)
-		},
-		"put at End": func(ctx context.Context, w *memory.Wrapper) error {
-			return w.Put(ctx, blockA, bytes.NewReader(first), int64(len(first)), nil)
-		},
-		"get": func(ctx context.Context, w *memory.Wrapper) error {
+	size := int64(len(first))
+
+	for _, c := range []struct {
+		name string
+		op   string
+		at   int64
+		call func(ctx context.Context, w *memory.Wrapper, body *countingReader) error
+	}{
+		{"put", "put", 0, putBody},
+		{"put at End", "put", memory.End, putBody},
+		{"get", "get", 0, func(ctx context.Context, w *memory.Wrapper, _ *countingReader) error {
 			body, _, err := w.Get(ctx, blockA, remote.Range{})
 			if err != nil {
 				return err
@@ -380,36 +394,91 @@ func TestAHeldCallReturnsWhenItsContextEnds(t *testing.T) {
 			_, err = io.ReadAll(body)
 
 			return err
-		},
-		"health": func(ctx context.Context, w *memory.Wrapper) error { return w.Health(ctx, remote.DirGet) },
-	}
-
-	for name, call := range calls {
+		}},
+		{"health", "health", 0, func(ctx context.Context, w *memory.Wrapper, _ *countingReader) error {
+			return w.Health(ctx, remote.DirGet)
+		}},
+	} {
 		s, w := wrapped()
 		mustPut(t, s, blockA, first)
-
-		at, op := int64(0), name
-		if name == "put at End" {
-			at, op = memory.End, "put"
-		}
-
-		w.Inject(memory.Rule{Op: op}, memory.Hold(at, release))
+		w.Inject(memory.Rule{Op: c.op}, memory.Hold(c.at, release))
 
 		ctx, cancel := context.WithCancel(t.Context())
+		body := &countingReader{r: bytes.NewReader(first)}
 		done := make(chan error, 1)
 
-		go func() { done <- call(ctx, w) }()
+		go func() { done <- c.call(ctx, w, body) }()
 
-		stays(t, "a held "+name, done)
+		// A put or a get is in the store's record once it reaches the store;
+		// a put at End has read its body whole. A probe held before the store
+		// shows nothing, so stays alone gives it the time to reach its hold.
+		if c.op != "health" {
+			awaitLoad(t, s, 1)
+		}
+
+		if c.at == memory.End {
+			awaitRead(t, body, size)
+		}
+
+		stays(t, "a held "+c.name, done)
 		cancel()
 
-		if err := await(t, "a held "+name+" whose context ended", done); !errors.Is(err, context.Canceled) {
-			t.Errorf("a held %s whose context ended: %v, want context.Canceled", name, err)
+		if err := await(t, "a held "+c.name+" whose context ended", done); !errors.Is(err, context.Canceled) {
+			t.Errorf("a held %s whose context ended: %v, want context.Canceled", c.name, err)
 		}
 
 		if l := s.Load(); l.InFlight != 0 {
-			t.Errorf("a held %s whose context ended: %d calls in flight, want 0", name, l.InFlight)
+			t.Errorf("a held %s whose context ended: %d calls in flight, want 0", c.name, l.InFlight)
 		}
+	}
+}
+
+// putBody puts body, first's bytes, under blockA through w.
+func putBody(ctx context.Context, w *memory.Wrapper, body *countingReader) error {
+	return w.Put(ctx, blockA, body, int64(len(first)), nil)
+}
+
+// Closing a get's body ends a read parked on its Hold, with fs.ErrClosed, and
+// every later read; the get leaves the store's record, and nothing stays
+// parked.
+func TestClosingAHeldGetEndsItsParkedRead(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	s, w := wrapped()
+	mustPut(t, s, blockA, first)
+	w.Inject(memory.Rule{Op: "get"}, memory.Hold(10, make(chan struct{})))
+
+	body, _, err := w.Get(t.Context(), blockA, remote.Range{})
+	if err != nil {
+		t.Fatalf("get under Hold(10): %v", err)
+	}
+
+	if _, err := io.ReadFull(body, make([]byte, 10)); err != nil {
+		t.Fatalf("the first 10 bytes of a get held at 10: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := body.Read(make([]byte, 10))
+		done <- err
+	}()
+
+	stays(t, "a read parked on a Hold", done)
+
+	if err := body.Close(); err != nil {
+		t.Fatalf("Close of a held get's body: %v", err)
+	}
+
+	if err := await(t, "a parked read after Close", done); !errors.Is(err, fs.ErrClosed) {
+		t.Errorf("a parked read after Close: %v, want fs.ErrClosed", err)
+	}
+
+	if _, err := body.Read(make([]byte, 1)); !errors.Is(err, fs.ErrClosed) {
+		t.Errorf("a read after Close: %v, want fs.ErrClosed", err)
+	}
+
+	if l := s.Load(); l.InFlight != 0 {
+		t.Errorf("a held get whose body closed: %d calls in flight, want 0", l.InFlight)
 	}
 }
 
@@ -540,13 +609,17 @@ func TestALinkedGetWaitsPerCallThenPerByte(t *testing.T) {
 
 	await(t, "the per-call wait", callWait)
 
-	if l := s.Load(); l.InFlight != 1 {
-		t.Errorf("a slowed get: %d in flight, want 1", l.InFlight)
+	if l := s.Load(); l.InFlight != 1 || l.Peak != 1 {
+		t.Errorf("a slowed get: %d in flight, peak %d, want 1 and 1", l.InFlight, l.Peak)
 	}
 
 	clock.Advance(perCall)
 	await(t, "the per-byte wait", byteWait)
 	clock.Advance(n*perByte - time.Nanosecond)
+
+	if clock.Pending() != 1 {
+		t.Errorf("a linked get a nanosecond short of its per-byte wait: %d waits pending, want 1", clock.Pending())
+	}
 
 	select {
 	case b := <-got:
