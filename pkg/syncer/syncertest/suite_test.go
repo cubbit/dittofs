@@ -1,10 +1,12 @@
 package syncertest
 
 import (
+	"fmt"
 	"iter"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -19,9 +21,9 @@ func wholeEnv() Env {
 		Syncer: struct{ syncer.Syncer }{},
 		Store:  struct{ syncer.Store }{},
 		Remote: struct{ remote.Store }{},
-		NewPut: func(remote.Name, iter.Seq2[remote.Chunk, error]) Put { return Put{} },
-		Chunk:  func([]byte) remote.Chunk { return remote.Chunk{} },
-		Wait:   func(<-chan struct{}) {},
+		NewPut: func(remote.Name, iter.Seq2[remote.Chunk, error]) Put { panic("wholeEnv's NewPut called") },
+		Chunk:  func([]byte) remote.Chunk { panic("wholeEnv's Chunk called") },
+		Wait:   func(<-chan struct{}) { panic("wholeEnv's Wait called") },
 	}
 }
 
@@ -54,15 +56,14 @@ func TestMissingNamesEachNilField(t *testing.T) {
 // Each fault a row needs and the opener leaves nil is named, every field of
 // Faults by its own name, and a fault the opener gives is not.
 func TestLackingNamesEachNilFault(t *testing.T) {
-	undo := func() (func(), bool) { return func() {}, true }
 	all := Faults{
-		Fail: func(remote.Direction, error, int) (func(), bool) { return undo() },
-		Lose: func(int) (func(), bool) { return undo() },
-		Cut:  func(remote.Direction, int64, int) (func(), bool) { return undo() },
-		Flip: func(int64, int) (func(), bool) { return undo() },
-		Hold: func(remote.Direction, int64, int) (func(), bool) { return undo() },
-		Link: func(_, _ time.Duration) (func(), bool) { return undo() },
-		Drop: func(int) (func(), bool) { return undo() },
+		Fail: func(remote.Direction, error, int) (func(), bool) { return nil, true },
+		Lose: func(int) (func(), bool) { return nil, true },
+		Cut:  func(remote.Direction, int64, int) (func(), bool) { return nil, true },
+		Flip: func(int64, int) (func(), bool) { return nil, true },
+		Hold: func(remote.Direction, int64, int) (func(), bool) { return nil, true },
+		Link: func(_, _ time.Duration) (func(), bool) { return nil, true },
+		Drop: func(int) (func(), bool) { return nil, true },
 	}
 	every := []string{"Fail", "Lose", "Cut", "Flip", "Hold", "Link", "Drop"}
 
@@ -76,7 +77,6 @@ func TestLackingNamesEachNilFault(t *testing.T) {
 		{"all given", all, every, nil},
 		{"none given", Faults{}, every, every},
 		{"one of two given", Faults{Fail: all.Fail}, []string{"Fail", "Hold"}, []string{"Hold"}},
-		{"only Drop missing", func() Faults { f := all; f.Drop = nil; return f }(), every, []string{"Drop"}},
 	} {
 		if got := lacking(tc.f, tc.needs); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: lacking(%q) = %q, want %q", tc.name, tc.needs, got, tc.want)
@@ -97,19 +97,64 @@ func TestLackingPanicsOnAnUnknownFault(t *testing.T) {
 	lacking(Faults{}, []string{"Faill"})
 }
 
-// A skip's message names the row and what it lacks.
-func TestSkippedNamesTheRowAndWhatItLacks(t *testing.T) {
-	got := skipped("upload retries", `faults ["Lose"], which the opener cannot give`)
-	for _, want := range []string{"row upload retries skipped", `faults ["Lose"]`} {
-		if !strings.Contains(got, want) {
-			t.Errorf("skipped = %q, want it to hold %q", got, want)
+// A row the opener cannot serve is refused with a message naming the row and
+// what it lacks: the mode before the faults, and every fault missing; a row
+// it serves is not refused.
+func TestRefusalNamesTheRowAndWhatItLacks(t *testing.T) {
+	fail := Faults{Fail: func(remote.Direction, error, int) (func(), bool) { return nil, true }}
+
+	for _, tc := range []struct {
+		name     string
+		r        row
+		selected bool
+		f        Faults
+		want     []string // each a part of the message; none means no refusal
+	}{
+		{"served", row{name: "retries", needs: []string{"Fail"}}, true, fail, nil},
+		{"mode refused", row{name: "sealed", mode: Mode{Encrypt: true}, needs: []string{"Lose"}}, false, Faults{}, []string{"row sealed skipped", "mode {Checksum:0 Encrypt:true}", "cannot select"}},
+		{"faults lacking", row{name: "lost reply", needs: []string{"Fail", "Lose", "Drop"}}, true, fail, []string{"row lost reply skipped", `faults ["Lose" "Drop"]`, "cannot give"}},
+	} {
+		got := refusal(tc.r, tc.selected, tc.f)
+		if tc.want == nil && got != "" {
+			t.Errorf("%s: refusal = %q, want none", tc.name, got)
+		}
+
+		for _, w := range tc.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: refusal = %q, want it to hold %q", tc.name, got, w)
+			}
 		}
 	}
 }
 
-// A row whose fault the opener leaves nil, or whose mode it cannot select, is
-// reported skipped and its body never runs; a row the opener serves runs. No
-// row here calls the Env it is given.
+// A row list naming a fault Faults lacks, or two rows of one name, panics
+// before any row runs.
+func TestCheckRefusesAMisspeltFaultAndADuplicateRow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rs   []row
+		want string
+	}{
+		{"misspelt fault behind a refused mode", []row{{name: "a", mode: Mode{Encrypt: true}, needs: []string{"Faill"}}}, "Faults has no field Faill"},
+		{"duplicate name", []row{{name: "a"}, {name: "a"}}, "two rows are named a"},
+	} {
+		func() {
+			defer func() {
+				if s, _ := recover().(string); !strings.Contains(s, tc.want) {
+					t.Errorf("%s: check recovered %q, want a panic holding %q", tc.name, s, tc.want)
+				}
+			}()
+
+			check(tc.rs)
+		}()
+	}
+}
+
+// A row whose mode the opener cannot select, whose fault it leaves nil, or
+// one of whose cases a fault refuses, is reported skipped and its body never
+// runs past the refusal; a row the opener serves runs. Both ways a row is
+// run are held: a plain call, and synctest.Test, which runs the row on a T of
+// its own. The skips reported here are planted. No row calls its Env.
 func TestARowTheOpenerCannotServeIsSkipped(t *testing.T) {
 	open := func(_ *testing.T, m Mode) (Env, bool) {
 		if m.Encrypt {
@@ -117,52 +162,68 @@ func TestARowTheOpenerCannotServeIsSkipped(t *testing.T) {
 		}
 
 		e := wholeEnv()
-		e.Faults.Fail = func(remote.Direction, error, int) (func(), bool) { return func() {}, true }
+		e.Faults.Fail = func(remote.Direction, error, int) (func(), bool) { return nil, false }
 
 		return e, true
 	}
 
-	ran := map[string]bool{}
-	body := func(t *testing.T, _ Env) { ran[t.Name()] = true }
-	rs := []row{
-		{name: "lacks Lose", needs: []string{"Fail", "Lose"}, body: body},
-		{name: "lacks its mode", mode: Mode{Encrypt: true}, body: body},
-		{name: "served", needs: []string{"Fail"}, body: body},
-	}
-
-	subs := map[string]*testing.T{}
-	runRows(t, open, func(t *testing.T, f func(*testing.T)) { subs[t.Name()] = t; f(t) }, rs)
-
-	for _, tc := range []struct {
-		row     string
-		skipped bool
+	for _, runner := range []struct {
+		name string
+		run  func(*testing.T, func(*testing.T))
 	}{
-		{"lacks_Lose", true},
-		{"lacks_its_mode", true},
-		{"served", false},
+		{"plain", func(t *testing.T, f func(*testing.T)) { f(t) }},
+		{"synctest", synctest.Test},
 	} {
-		name := t.Name() + "/" + tc.row
+		t.Run(runner.name, func(t *testing.T) {
+			ran := map[string]bool{}
+			body := func(t *testing.T, _ Env) { ran[t.Name()] = true }
+			rs := []row{
+				{name: "lacks Lose", needs: []string{"Fail", "Lose"}, body: body},
+				{name: "lacks its mode", mode: Mode{Encrypt: true}, body: body},
+				{name: "refused case", needs: []string{"Fail"}, body: func(t *testing.T, e Env) {
+					_, ok := e.Faults.Fail(remote.DirPut, remote.ErrThrottled, 1)
+					given(t, ok, "Fail with remote.ErrThrottled")
+					body(t, e)
+				}},
+				{name: "served", needs: []string{"Fail"}, body: body},
+			}
 
-		sub, ok := subs[name]
-		if !ok {
-			t.Fatalf("row %s never ran through run", name)
-		}
+			subs := map[string]*testing.T{}
+			runRows(t, open, func(t *testing.T, f func(*testing.T)) { subs[t.Name()] = t; runner.run(t, f) }, rs)
 
-		if sub.Skipped() != tc.skipped || ran[name] == tc.skipped {
-			t.Errorf("row %s: skipped %v, body ran %v; want skipped %v, body ran %v", name, sub.Skipped(), ran[name], tc.skipped, !tc.skipped)
-		}
+			for _, tc := range []struct {
+				row     string
+				skipped bool
+			}{
+				{"lacks_Lose", true},
+				{"lacks_its_mode", true},
+				{"refused_case", true},
+				{"served", false},
+			} {
+				name := t.Name() + "/" + tc.row
+
+				sub, ok := subs[name]
+				if !ok {
+					t.Fatalf("row %s never ran through run", name)
+				}
+
+				if sub.Skipped() != tc.skipped || ran[name] == tc.skipped {
+					t.Errorf("row %s: skipped %v, body ran %v; want skipped %v, body ran %v", name, sub.Skipped(), ran[name], tc.skipped, !tc.skipped)
+				}
+			}
+		})
 	}
 }
 
 // A case a Faults field refuses skips the row at once; an accepted one lets
-// it go on.
+// it go on. The skip reported here is planted.
 func TestGivenSkipsARefusedCase(t *testing.T) {
 	for _, ok := range []bool{false, true} {
 		var sub *testing.T
 
 		reached := false
 
-		t.Run("case", func(t *testing.T) {
+		t.Run(fmt.Sprint("ok=", ok), func(t *testing.T) {
 			sub = t
 			given(t, ok, "Fail with remote.ErrThrottled")
 			reached = true

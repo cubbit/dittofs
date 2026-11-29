@@ -18,8 +18,8 @@ import (
 // table is every package under pkg/syncer and what its production code may
 // reach in this module, transitively (RFC 3 §1.1, §1.4, RFC 0 §1.2): the
 // contract may reach the remote tier's contract alone, and pool the syncer's
-// contract and the remote tier's, and the Group A suite those two and the leak
-// check, so no store of its own (RFC 3 §1.4). No implementation, and no library outside
+// contract and the remote tier's, and syncertest those two and internal/prof,
+// so it reaches no store of its own (RFC 3 §1.4). No implementation, and no library outside
 // the standard one, a metrics library included. A package with no row fails,
 // and so does one with no frozen surface. Tests are not walked: the rule binds
 // production code only.
