@@ -165,7 +165,7 @@ type PoolCounters struct {
 // ready to be taken by a roll that costs no I/O, and the worker that keeps
 // each class at its target by making spares off the write path.
 //
-// decision: ready, held, pending, incoming, started, stopped,
+// decision: ready, held, pending, making, incoming, started, stopped,
 // deviceFull and retirer sit under the capacity domain of RFC 1 §8.2 —
 // store-wide counters, no I/O under p.mu, no lock acquired while it is held,
 // and never held across a Maker or a Set call: those take locks of this
@@ -193,6 +193,7 @@ type Pool struct {
 	// Counters reads it without the lock.
 	readyN    [Reserve + 1]atomic.Int64
 	pending   int              // the largest ask of a refused Hold the refill has not yet made up, a level not a sum; guarded by mu
+	making    int              // content makes in flight the maximum had room for, counted from before the maker reserves until the spare lands or fails; guarded by mu
 	opening   bool             // the goal keeps the opening spare: no stream of the pool has taken its first segment yet; guarded by mu
 	anyOpened bool             // a stream of the pool has taken its first segment, so no opening spare is kept again; guarded by mu
 	incoming  [Reserve + 1]int // recycles in flight, reserved per class; guarded by mu
@@ -931,10 +932,13 @@ func (p *Pool) DeviceFull() bool {
 // decision: the answer is given only while the content class holds nothing
 // the pool can still serve or refill on its own — a spare owed to an open
 // hold is one the hold's release, its rolls or a Replace can hand back, and
-// an outstanding ask a refused Hold recorded is one the refill owes, so a
-// shortage that owes spares to itself is named `spare` however tight the
-// journal. Overturned by a hold or an ask whose spares can never be served
-// back, which would strand its holders retried on the journal's name.
+// an outstanding ask a refused Hold recorded is one the refill owes, and a
+// content make in flight already holds the reservation that leaves the
+// maximum refusing the next, and a content recycle in flight lands a spare
+// with no make at all, so a shortage that owes spares to itself is
+// named `spare` however tight the journal. Overturned by a hold or an ask
+// whose spares can never be served back, which would strand its holders
+// retried on the journal's name.
 //
 // decision: the answer is read at one instant and trades liveness for data
 // the way the caller's fail-whole does. A retirement already queued that
@@ -942,18 +946,29 @@ func (p *Pool) DeviceFull() bool {
 // is about to unlink rather than a full-size one it would recycle, counts for
 // nothing here, because the caller's recycle test sees only full-size
 // retirees: a window can fail whole at the maximum a moment before that
-// unlink would have let its roll through. Overturned if windows failed at
-// the maximum show up while the retirer's queue holds such a segment, which
-// would ask the check to wait on the queue's unlinks instead.
+// unlink would have let its roll through. A content make that fails between
+// the ledger's read and the pool's is the same: its reservation counted at
+// the first read and is gone by the second, so the roll is answered with the
+// maximum the failure has just made room under. Overturned if windows failed
+// at the maximum show up while the retirer's queue holds such a segment, or
+// right after a failed make, which would ask the check to wait on the
+// queue's unlinks, or to read the ledger again, instead.
 func (p *Pool) journalRefuses() *core.NoSpaceError {
-	p.mu.Lock()
-	callable := len(p.ready[Content]) > 0 || int(p.held.Load()) > 0 || p.pending > 0
-	p.mu.Unlock()
-	if callable {
-		return nil
-	}
+	// The ledger is read before the pool: a content make is counted in
+	// flight before it reserves its cap, and a recycle before it touches the
+	// set, so the reservation that makes the
+	// ledger refuse is one the pool still counts, or one whose spare has
+	// landed by the time the pool is read (a failed one is the decision
+	// above). Read the other way round, a make reserving between the two
+	// reads would be answered as the limit.
 	ns, refused := p.m.set.RefusesSpare(p.m.max)
 	if !refused {
+		return nil
+	}
+	p.mu.Lock()
+	callable := len(p.ready[Content]) > 0 || int(p.held.Load()) > 0 || p.pending > 0 || p.making > 0 || p.incoming[Content] > 0
+	p.mu.Unlock()
+	if callable {
 		return nil
 	}
 	return ns
@@ -1455,8 +1470,33 @@ func (p *Pool) refill() bool {
 		}
 		// Make owns the pairing: an error returns no id, so the appends
 		// below never see an id of 0 named by a failure.
-		id, err := p.m.Make()
+		// A content make is counted in flight from before its reservation,
+		// so a roll that reads the reservation in the ledger finds the make
+		// in the pool; one the maximum already refuses is refused here, as
+		// Make's own reserve would, and never counted, so a roll racing it
+		// still reads the maximum as the limit nothing the pool runs clears.
+		var (
+			id      core.SegmentID
+			err     error
+			counted bool
+		)
+		if c == Content {
+			if ns, refused := p.m.set.RefusesSpare(p.m.max); refused {
+				err = fmt.Errorf("segment: making a content spare: reserve: %w", ns)
+			} else {
+				counted = true
+				p.mu.Lock()
+				p.making++
+				p.mu.Unlock()
+			}
+		}
+		if err == nil {
+			id, err = p.m.Make()
+		}
 		p.mu.Lock()
+		if counted {
+			p.making--
+		}
 		if p.stopped {
 			// A made spare stays accounted and on disk; the next open
 			// re-adopts it, so it is appended to the class the pass chose even

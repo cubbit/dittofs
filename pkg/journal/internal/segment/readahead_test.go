@@ -1,6 +1,7 @@
 package segment_test
 
 import (
+	"errors"
 	"math"
 	"slices"
 	"sync"
@@ -111,6 +112,13 @@ func (he hintEnv) appendRun(t *testing.T, first, n int) []segment.Location {
 
 	var locs []segment.Location
 	for i := first; i < first+n; i++ {
+		// A roll takes a ready spare and never waits for one, so each append
+		// first waits out the refill the last take kicked: the spare the next
+		// roll takes is then ready, unless the maximum refused making it.
+		var ns *core.NoSpaceError
+		if err := he.e.pool.WaitSpares(t.Context()); err != nil && (!errors.As(err, &ns) || ns.Limit != core.LimitSpare) {
+			t.Fatalf("WaitSpares before append %d: %v", i, err)
+		}
 		h, body := streamWriteHeader(streamFileID(i), int64(i)<<10, streamTestBody(1<<10, byte(i)), 7, core.Version{Counter: uint64(i)})
 		p, err := he.s.Append(h, body)
 		if err != nil {
