@@ -10,9 +10,9 @@ import (
 )
 
 // Wrapper is a fault around the in-memory store: it passes every call through
-// to the store, but while read-only it refuses every write and the put probe
-// as a namespace its credentials cannot write refuses them, with ErrDenied of
-// cause access, without reaching the store. It never answers a call in the
+// to the store but for the faults Inject adds, and while read-only it refuses
+// every write and the put probe as a namespace its credentials cannot write
+// refuses them, with ErrDenied of cause access, without reaching the store. It never answers a call in the
 // store's place with a success.
 //
 // decision: Wrapper writes out every method of remote.Store rather than
@@ -24,6 +24,7 @@ import (
 type Wrapper struct {
 	s        *Store
 	readOnly atomic.Bool
+	inj      injected
 }
 
 var _ remote.Store = (*Wrapper)(nil)
@@ -63,11 +64,11 @@ func (w *Wrapper) Put(ctx context.Context, name remote.Name, body io.Reader, siz
 		return err
 	}
 
-	return w.s.Put(ctx, name, body, size, sum)
+	return w.put(ctx, name, body, size, sum)
 }
 
 func (w *Wrapper) Get(ctx context.Context, name remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
-	return w.s.Get(ctx, name, r)
+	return w.get(ctx, name, r)
 }
 
 func (w *Wrapper) Delete(ctx context.Context, names []remote.Name) []error {
@@ -89,7 +90,7 @@ func (w *Wrapper) Health(ctx context.Context, d remote.Direction) error {
 		}
 	}
 
-	return w.s.Health(ctx, d)
+	return w.health(ctx, d)
 }
 
 func (w *Wrapper) PutControl(ctx context.Context, role remote.Role, body []byte) error {
