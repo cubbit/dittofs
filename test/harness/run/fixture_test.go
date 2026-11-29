@@ -101,6 +101,7 @@ func TestFixtureCell(t *testing.T) {
 	}))
 	t.Cleanup(s3.Close)
 	t.Setenv("LOCALSTACK_ENDPOINT", s3.URL)
+	t.Setenv("LOCALSTACK_HTTPS_ENDPOINT", strings.Replace(s3.URL, "http:", "https:", 1)) // the need only dials it
 	server := &fakeServer{}
 	start, asked := fakeFixture(t, func(context.Context) (fixtureServer, error) { return server, nil })
 	root, r := repo(t, fixtureSuite, withBins(map[string]string{"go.mod": goModule["go.mod"]}))
