@@ -10,6 +10,8 @@ paths = [
   '''^pkg/carver/internal/carvetest/testdata/blake3/test_vectors\.json$''',
   # RFC 5's golden vectors: keys derived from fixed byte patterns, not credentials.
   '''^pkg/transform/transformtest/testdata/vectors\.json$''',
+  # Wycheproof's published AES-GCM test vectors (upstream aes_gcm_test.json), not credentials.
+  '''^pkg/transform/encrypt/aesgcm/testdata/wycheproof/aes_gcm_test\.json$''',
 ]
 regexes = [
   # AWS's official documentation example key — not a real credential.
