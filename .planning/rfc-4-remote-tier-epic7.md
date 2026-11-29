@@ -319,7 +319,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 - **D4. One rule per check, shared with the client.** `Settings.Validate` and `NewClient` call one
   unexported `checkEndpoint` (`https://` and a host, and no query string, fragment or user info,
   so no credential rides in the URL); `NamespaceSettings.Validate` and `Open` call one
-  `checkPrefix` (non-empty, ends in `/`, E4's D1, valid UTF-8 and free of control bytes). The
+  `checkPrefix` (non-empty, ends in `/`, E4's D1, valid UTF-8, free of control bytes, and free of U+FFFE and U+FFFF, which a
+  DeleteObjects XML body cannot carry). The
   query, fragment, user-info, UTF-8 and control-byte refusals are the user's decision of
   2026-11-27. `Validate` and E5's `judgeClass` read one
   unexported allowlist of the classes whose gets need no restore (RFC 4 C.1): `STANDARD`,
@@ -557,8 +558,9 @@ test/suites.yaml                 T7.4  unit's remote-allocs option widened to ./
     certificate beside a corrupted one, with a block that is not a certificate, or with text left
     over, each error naming the field, the rule and, for a trust root, the block's position.
   - `NamespaceSettings.Validate` refuses `""` and `ns`, a prefix that is not valid UTF-8
-    (`"\xffns/"`) and one holding a control byte (`"n\x00s/"`, `"n\ns/"`), and accepts `ns/`
-    (the user's decision of 2026-11-27).
+    (`"\xffns/"`), one holding a control byte (`"n\x00s/"`, `"n\ns/"`) and one holding U+FFFE or
+    U+FFFF (`"a\uFFFE/"`, `"a\uFFFF/"`), and accepts `ns/` and `"a\uFFFD/"` (the user's decision
+    of 2026-11-27).
 - **Tests:** tables over values, at `Validate`, the call the control plane makes: each refusal above
   beside its accepted neighbour, and every listed class accepted beside `GLACIER`, `DEEP_ARCHIVE`
   and `OUTPOSTS` refused (catches a rule inverted or missing, the allowlist turned back into a list

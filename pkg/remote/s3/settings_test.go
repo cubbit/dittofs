@@ -177,6 +177,7 @@ func TestNamespaceSettingsValidate(t *testing.T) {
 		{"a\x7f/", "prefix: holds a control character"},
 		{"a\uFFFE/", "prefix: holds U+FFFE or U+FFFF"},
 		{"a\uFFFF/", "prefix: holds U+FFFE or U+FFFF"},
+		{"a\uFFFD/", ""},
 		{"caf\u00e9/", ""},
 		{"a/b/", ""},
 	}

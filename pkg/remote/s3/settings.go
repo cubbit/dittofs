@@ -106,7 +106,7 @@ func checkEndpoint(endpoint string) error {
 // judge whether one prefix nests inside another (a/ beside a/b/). It also
 // refuses a prefix that is not valid UTF-8, holds a control character, or
 // holds U+FFFE or U+FFFF: a DeleteObjects body is XML, which cannot carry
-// those two, so its keys would name keys other than the stored ones.
+// those two, so the request would name keys other than the stored ones.
 func checkPrefix(prefix string) error {
 	switch {
 	case !strings.HasSuffix(prefix, "/"):
