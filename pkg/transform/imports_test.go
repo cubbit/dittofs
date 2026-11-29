@@ -30,7 +30,7 @@ var treeLibs = archtest.EntityLibs(
 	"golang.org/x/crypto/...",           // the encrypt stage's ciphers and key derivation
 	"golang.org/x/sys/...",              // what x/crypto and the KMIP client's logger bring
 	"github.com/klauspost/compress/...", // the zstd stage
-	"github.com/pierrec/lz4/v4",         // the lz4 stage
+	"github.com/pierrec/lz4/v4/...",     // the lz4 stage
 	"github.com/gemalto/kmip-go/...",    // the provider's KMIP client
 	"github.com/ansel1/merry/...",       // the KMIP client's errors
 	"github.com/gemalto/flume/...",      // the KMIP client's logger, and what it brings:
