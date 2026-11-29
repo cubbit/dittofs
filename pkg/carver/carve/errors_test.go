@@ -253,13 +253,14 @@ func TestCutBoundsEmptyReads(t *testing.T) {
 // decision: the fault sweep's size is set by this flag, never by
 // testing.Short(): not every run that checks a change passes -short, so a
 // sweep keyed on it would run at full size under the race detector there and
-// exceed the run's timeout. Without the flag the sweep fails the reader one
-// byte before, at and after every chunk end and every refill, and at 256
-// seeded offsets; with it, at every offset of the stretch. The flag exists in
-// this package's test binary alone, so a run that sets it names this package
-// only. Key the size on testing.Short() instead if every such run passes
+// exceed the run's timeout. Without the flag the sweep fails the reader at its
+// first read, one byte before, at and after every chunk end and every refill,
+// and at 256 seeded offsets; with it, at every offset of the stretch. The flag
+// exists in this package's test binary alone, so a run that sets it names this
+// package only, and it needs a -timeout above go test's default 10m: the full
+// sweep takes close to that without the race detector on a fast machine. Key the size on testing.Short() instead if every such run passes
 // -short, or if the full sweep fits their timeout under the race detector.
-var sweepFull = flag.Bool("carver.sweep-full", false, "run the carver's fault sweep at every byte offset")
+var sweepFull = flag.Bool("carver.sweep-full", false, "run the carver's fault sweep at every byte offset; pass -timeout 60m, since it runs close to the default 10m")
 
 // sweepCut is one Cut over r at base 0 through buf that fails emit at chunk
 // failAtChunk, counted from 1 (0: never), checking that each chunk handed to
@@ -287,13 +288,13 @@ func sweepCut(t *testing.T, name string, data []byte, r io.Reader, s carver.Sett
 	return got, consumed, err
 }
 
-// sweepOffsets is where the reduced sweep fails the reader: one byte before,
-// at and after every chunk end of ref and every refill point, and 256 offsets
-// from a fixed seed, within [0, n]. Through a buffer of Max bytes Cut refills
+// sweepOffsets is where the reduced sweep fails the reader: at 0, its first
+// read failing with no bytes, one byte before, at and after every chunk end of
+// ref and every refill point, and 256 offsets from a fixed seed, within [0, n]. Through a buffer of Max bytes Cut refills
 // before every chunk, reading until Max bytes past the chunk's start are held,
 // so the refill points are each chunk's start plus Max.
 func sweepOffsets(ref []carver.Chunk, s carver.Settings, n int64) []int64 {
-	var out []int64
+	out := []int64{0}
 	for _, c := range ref {
 		for _, a := range []int64{c.Offset + int64(c.Length), c.Offset + int64(s.Max())} {
 			for d := int64(-1); d <= 1; d++ {

@@ -35,7 +35,8 @@ func FuzzCut(f *testing.F) {
 	}
 	for i, target := range []uint8{4, 6} {
 		mx := uint32(4 * carvetest.Targets[target])
-		f.Add(uint64(i+7), uint8(carvetest.Random), mx+1+uint32(i)*mx/2, target, i == 0, int64(i)*7, uint8(i+1), mx/2)
+		n := mx + 1 + uint32(i)*mx/2
+		f.Add(uint64(i+7), uint8(carvetest.Random), n, target, i == 0, int64(i)*7, uint8(i+1), n)
 	}
 
 	f.Fuzz(func(t *testing.T, seed uint64, kind uint8, length uint32, target uint8, keyed bool, base int64, buffer uint8, limit uint32) {
@@ -54,7 +55,7 @@ func FuzzCut(f *testing.F) {
 		data := carvetest.Bytes(k, seed, n)
 		base = (base & math.MaxInt64) % (math.MaxInt64 - int64(n))
 		sizes := []int{s.Max(), s.Max() + 1, 2 * s.Max()}
-		b1, b2 := sizes[buffer%3], sizes[(buffer+1)%3]
+		b1, b2 := sizes[buffer%3], sizes[(int(buffer)+1)%3]
 		name := fmt.Sprintf("kind %d, %d bytes, target %d, keyed %v, base %d", k, n, tg, keyed, base)
 
 		got, _ := offer(t, data, base, s, make([]byte, b1), true)
