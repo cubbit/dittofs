@@ -535,12 +535,17 @@ func (v clients) Record(ctx context.Context, c entity.ClientID) (Client, error) 
 
 // ByName reads the record as Propose does, a lapsed lease counting as no
 // record, and compares who with its Owner by the same rule: the anonymous
-// principal is the zero one.
+// principal is the zero one. It reads the record and its lease under the
+// client step, as adopt does: an expiry deletes the record and then drops the
+// lease, and between the two a record read before would show no lease, which
+// reads as one that never lapses.
 func (v clients) ByName(ctx context.Context, p entity.Protocol, name []byte, who entity.Principal) (Client, bool, bool, error) {
 	t := v.t
 	if _, err := t.running(); err != nil {
 		return Client{}, false, false, err
 	}
+	t.cstep.Lock()
+	defer t.cstep.Unlock()
 	cur, found, err := t.byName(ctx, entity.ClientRecord{Protocol: p, Name: name})
 	if err != nil || !found {
 		return Client{}, false, false, err
