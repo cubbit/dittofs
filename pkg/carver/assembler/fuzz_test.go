@@ -23,11 +23,11 @@ const (
 // rarely forms a valid stream, so the fuzzer drives the generator's parameters
 // instead, and the stream is drawn from them with a seeded ChaCha8.
 func FuzzFold(f *testing.F) {
-	// The arguments: seed, chunks, files, zero %, repeat %, the least length
-	// and its spread, the least keys and their spread, the target above
-	// MinBlockTarget, the count cap less one, K's slack over the largest
-	// chunk's keys, block keys, file keys, MaxAge in seconds. Each is reduced
-	// into its range, never skipped.
+	// The arguments: seed, chunks, files less one, zero %, repeat %, the least
+	// length less one and its spread, the least keys less one and their
+	// spread, the target above MinBlockTarget, the count cap less one, K's
+	// slack over the largest chunk's keys, block keys, file keys, MaxAge in
+	// seconds. Each is reduced into its range, never skipped.
 	//
 	// An all-zero pass.
 	f.Add(uint64(1), uint16(500), uint16(7), uint8(100), uint8(0), uint32(1<<10), uint32(64<<10), uint16(1), uint16(1), uint32(0), uint16(1023), uint16(40), uint8(5), uint8(1), uint16(60))
@@ -35,10 +35,10 @@ func FuzzFold(f *testing.F) {
 	f.Add(uint64(2), uint16(1000), uint16(3), uint8(0), uint8(0), uint32(1<<10), uint32(0), uint16(1), uint16(0), uint32(0), uint16(7), uint16(60000), uint8(3), uint8(1), uint16(60))
 	// Closed by K at every block, zero refs carrying keys.
 	f.Add(uint64(3), uint16(2000), uint16(40), uint8(40), uint8(10), uint32(1<<10), uint32(0), uint16(50), uint16(49), uint32(63<<20), uint16(1023), uint16(0), uint8(5), uint8(1), uint16(60))
-	// A single chunk at exactly K.
-	f.Add(uint64(4), uint16(1), uint16(1), uint8(0), uint8(0), uint32(1<<20), uint32(0), uint16(99), uint16(0), uint32(3<<20), uint16(1023), uint16(0), uint8(3), uint8(1), uint16(60))
+	// Two chunks of one file, each exactly K alone: one plan each.
+	f.Add(uint64(4), uint16(2), uint16(0), uint8(0), uint8(0), uint32(1<<20), uint32(0), uint16(99), uint16(0), uint32(3<<20), uint16(1023), uint16(0), uint8(3), uint8(1), uint16(60))
 	// Two chunks of one file whose commit is exactly K: one plan, not two.
-	f.Add(uint64(6), uint16(2), uint16(1), uint8(0), uint8(0), uint32(1<<20), uint32(0), uint16(49), uint16(0), uint32(3<<20), uint16(1023), uint16(50), uint8(3), uint8(1), uint16(60))
+	f.Add(uint64(6), uint16(2), uint16(0), uint8(0), uint8(0), uint32(1<<20), uint32(0), uint16(49), uint16(0), uint32(3<<20), uint16(1023), uint16(50), uint8(3), uint8(1), uint16(60))
 	// A mixed pass.
 	f.Add(uint64(5), uint16(10000), uint16(300), uint8(20), uint8(20), uint32(16<<10), uint32(1<<20), uint16(0), uint16(8), uint32(3<<20), uint16(1023), uint16(500), uint8(3), uint8(1), uint16(30))
 	f.Fuzz(func(t *testing.T, seed uint64, chunks, files uint16, zeros, repeats uint8, minLen, lenSpread uint32, minKeys, keySpread uint16, target uint32, maxChunks, slack uint16, blockKeys, fileKeys uint8, maxAge uint16) {
