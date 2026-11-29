@@ -20,6 +20,7 @@ type calls struct {
 	fdatasync      func(fd int) error
 	close          func(fd int) error
 	fallocate      func(fd int, mode uint32, off int64, n int64) error
+	fadvise        func(fd int, off int64, n int64, advice int) error
 	pwrite         func(fd int, p []byte, off int64) (n int, err error)
 	pread          func(fd int, p []byte, off int64) (n int, err error)
 	fstatfs        func(fd int, buf *unix.Statfs_t) error
@@ -41,6 +42,7 @@ var realTable = calls{
 	fdatasync:      unix.Fdatasync,
 	close:          unix.Close,
 	fallocate:      unix.Fallocate,
+	fadvise:        unix.Fadvise,
 	pwrite:         unix.Pwrite,
 	pread:          unix.Pread,
 	fstatfs:        unix.Fstatfs,
