@@ -18,7 +18,7 @@ const benchBytes = 64 << 20
 // seeded random bytes, hashing included, and BLAKE3 the same bytes through the
 // keyed hash alone in Target-sized pieces, K2's baseline; Zeros and Period64
 // are Cut over repetitive input. The names, BenchmarkCut/<Target>/<kind>, are
-// read by the checker that holds them to RFC 2 §10.5.
+// a fixed contract for the check that is to hold them to RFC 2 §10.5.
 func BenchmarkCut(b *testing.B) {
 	key := [32]byte{0: 1}
 	inputs := map[string][]byte{

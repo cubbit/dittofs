@@ -88,8 +88,14 @@ func TestCutGivesTheGoldens(t *testing.T) {
 			if !slices.Equal(ends, g.Ends) {
 				t.Errorf("target %d, keyed %v, buffer %d: ends %v, want %v", g.Target, g.Keyed, buf, ends, g.Ends)
 			}
-			if !slices.Equal(hashes, g.Hashes) {
-				t.Errorf("target %d, keyed %v, buffer %d: hashes differ from the golden ones", g.Target, g.Keyed, buf)
+			if len(hashes) != len(g.Hashes) {
+				t.Errorf("target %d, keyed %v, buffer %d: %d hashes, want %d", g.Target, g.Keyed, buf, len(hashes), len(g.Hashes))
+			}
+			for i := range min(len(hashes), len(g.Hashes)) {
+				if hashes[i] != g.Hashes[i] {
+					t.Errorf("target %d, keyed %v, buffer %d: chunk %d hash %x, want %x", g.Target, g.Keyed, buf, i, hashes[i], g.Hashes[i])
+					break
+				}
 			}
 		}
 	}
@@ -178,8 +184,9 @@ func TestCutLendsTheBuffer(t *testing.T) {
 	}
 }
 
-// Each refused call fails with its error before a byte is read; a stretch
-// running past the largest file offset fails before any chunk is emitted.
+// Each refused call fails with its error before a byte is read; chunks
+// emitted before an offset overflow never end past the largest offset, and a
+// stretch that overflows within its first fill emits none.
 func TestCutRefuses(t *testing.T) {
 	s := settings64K(t, [32]byte{0: 1})
 	data := carvetest.Bytes(carvetest.Random, 7, 100)
