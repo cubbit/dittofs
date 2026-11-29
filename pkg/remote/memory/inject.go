@@ -11,7 +11,8 @@ import (
 )
 
 // Rule selects the calls an injected effect fires on. A call matches when its
-// operation, direction and name match, the effect can apply to it, and When,
+// operation, direction and name match, the effect can apply to it (a Flip only
+// to a get covering its offset), and When,
 // if set, returns true as the call enters. The rule fires on the matching
 // calls numbered From to From+Count-1, counted from Inject, as pkg/sim's Rule
 // counts them.
@@ -102,10 +103,12 @@ type injected struct {
 
 // Inject adds rule r with effect e, from the next call on, and returns the
 // func that removes it; removing it again does nothing. Rules on one call are
-// counted in injection order, and their effects compose: a Fail ends the call
-// before the store is reached, so the first Fail injected wins over every
-// other effect; Cuts wrap the body in injection order; a Lose acts only on a
-// put the store stored. Only put, get and health are matched: every other call
+// counted in injection order, and their effects compose: a put or a get's
+// first Fail injected ends it before the store is reached, over every other
+// effect; a probe's Fails and Holds act in injection order, so a Hold injected
+// before a Fail holds the probe and then fails it; Cuts wrap the body in
+// injection order, and Flips, Holds and Links act on the body as it is read;
+// a Lose acts only on a put the store stored. Only put, get and health are matched: every other call
 // passes through, and a call to a closed store reaches the store, which
 // refuses it before any fault. A rule counts every call it matches, one an
 // earlier effect or the store ends included, so a Count can be used up
@@ -114,7 +117,8 @@ type injected struct {
 // before either reaches the store.
 //
 // decision: Inject panics, naming the effect and the operation, when r.Op
-// names an operation e cannot apply to (Lose on a get, Cut on a probe), since
+// names an operation e cannot apply to (Lose on a get, Cut on a probe, Hold at
+// a byte past 0 on a probe), since
 // that is a mistake in the test, not a fault the code under test should see;
 // a rule with Op "" matches only the calls its effect applies to. It panics
 // too on an Op outside the three, a Dir on a rule not of "health", and a
@@ -152,9 +156,10 @@ func (w *Wrapper) Inject(r Rule, e Effect) (remove func()) {
 	}
 }
 
-// fire counts the call m against every rule and returns the effects of the
-// rules that fire on it, in injection order.
-func (w *Wrapper) fire(m Match) []Effect {
+// fire counts the call m, a get of rng or another call of the zero Range,
+// against every rule and returns the effects of the rules that fire on it, in
+// injection order.
+func (w *Wrapper) fire(m Match, rng remote.Range) []Effect {
 	w.inj.mu.Lock()
 	defer w.inj.mu.Unlock()
 
@@ -164,6 +169,10 @@ func (w *Wrapper) fire(m Match) []Effect {
 		r := in.rule
 		if (r.Op != "" && r.Op != m.Op) || !in.eff.applies(m.Op) ||
 			(r.Dir != 0 && r.Dir != m.Dir) || (r.Name != remote.Name{} && r.Name != m.Name) {
+			continue
+		}
+
+		if f, ok := in.eff.(flipEffect); ok && !f.covers(rng) {
 			continue
 		}
 
@@ -197,7 +206,7 @@ func failed(effs []Effect) error {
 }
 
 func (w *Wrapper) put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
-	effs := w.fire(Match{Op: "put", Dir: remote.DirPut, Name: name})
+	effs := w.fire(Match{Op: "put", Dir: remote.DirPut, Name: name}, remote.Range{})
 	if err := failed(effs); err != nil {
 		return err
 	}
@@ -211,6 +220,10 @@ func (w *Wrapper) put(ctx context.Context, name remote.Name, body io.Reader, siz
 		case loseEffect:
 			lose = true
 		}
+	}
+
+	if t := newTimed(ctx, body, effs, true, 0); t != nil {
+		body = t
 	}
 
 	err := w.s.Put(ctx, name, body, size, sum)
@@ -227,7 +240,7 @@ func (w *Wrapper) get(ctx context.Context, name remote.Name, r remote.Range) (io
 		return w.s.Get(ctx, name, r)
 	}
 
-	effs := w.fire(Match{Op: "get", Dir: remote.DirGet, Name: name})
+	effs := w.fire(Match{Op: "get", Dir: remote.DirGet, Name: name}, r)
 	if err := failed(effs); err != nil {
 		return nil, remote.StoredSum{}, err
 	}
@@ -243,6 +256,10 @@ func (w *Wrapper) get(ctx context.Context, name remote.Name, r remote.Range) (io
 		}
 	}
 
+	if t := newTimed(ctx, body, effs, false, r.Off); t != nil {
+		body = timedReadCloser{t, body}
+	}
+
 	return body, stored, nil
 }
 
@@ -251,8 +268,17 @@ func (w *Wrapper) health(ctx context.Context, d remote.Direction) error {
 		return w.s.Health(ctx, d)
 	}
 
-	if err := failed(w.fire(Match{Op: "health", Dir: d})); err != nil {
-		return err
+	// A probe has no body, so its Holds act before the store's call, in
+	// injection order with its Fails.
+	for _, e := range w.fire(Match{Op: "health", Dir: d}, remote.Range{}) {
+		switch e := e.(type) {
+		case failEffect:
+			return e.err
+		case holdEffect:
+			if err := wait(ctx, e.release); err != nil {
+				return err
+			}
+		}
 	}
 
 	return w.s.Health(ctx, d)
