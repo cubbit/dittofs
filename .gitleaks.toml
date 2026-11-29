@@ -25,4 +25,7 @@ regexes = [
   # The session key of gss's captured tickets, from the throwaway test realm
   # whose keytab is committed in test/pcap-corpus/nfs-gss.
   '''67ddc03452028ad534877bc7ba17287d21c81acce7f4c00497c0187ed7aca84a''',
+  # The master key of internal/keyfile's committed weak test key file
+  # (testdata/written-by-keyprovider.key), a fixture protecting nothing.
+  '''7b7664d4243927dc6f2127dc2745433f7deb6b08e92e456c8c4c9ef35ab26e08''',
 ]
