@@ -935,8 +935,9 @@ func (p *Pool) DeviceFull() bool {
 // an outstanding ask a refused Hold recorded is one the refill owes, and a
 // content make in flight already holds the reservation that leaves the
 // maximum refusing the next, so a shortage that owes spares to itself is
-// named `spare` however tight the journal. Overturned by a hold or an ask whose spares can never be served
-// back, which would strand its holders retried on the journal's name.
+// named `spare` however tight the journal. Overturned by a hold or an ask
+// whose spares can never be served back, which would strand its holders
+// retried on the journal's name.
 //
 // decision: the answer is read at one instant and trades liveness for data
 // the way the caller's fail-whole does. A retirement already queued that
@@ -944,15 +945,20 @@ func (p *Pool) DeviceFull() bool {
 // is about to unlink rather than a full-size one it would recycle, counts for
 // nothing here, because the caller's recycle test sees only full-size
 // retirees: a window can fail whole at the maximum a moment before that
-// unlink would have let its roll through. Overturned if windows failed at
-// the maximum show up while the retirer's queue holds such a segment, which
-// would ask the check to wait on the queue's unlinks instead.
+// unlink would have let its roll through. A content make that fails between
+// the ledger's read and the pool's is the same: its reservation counted at
+// the first read and is gone by the second, so the roll is answered with the
+// maximum the failure has just made room under. Overturned if windows failed
+// at the maximum show up while the retirer's queue holds such a segment, or
+// right after a failed make, which would ask the check to wait on the
+// queue's unlinks, or to read the ledger again, instead.
 func (p *Pool) journalRefuses() *core.NoSpaceError {
-	// The ledger is read before the pool: a content make reserves its cap
-	// before it touches storage, so the reservation that makes the ledger
-	// refuse is one the pool still counts in flight, or one that has landed
-	// or failed by the time the pool is read. Read the other way round, a
-	// make reserving between the two reads would be answered as the limit.
+	// The ledger is read before the pool: a content make is counted in
+	// flight before it reserves its cap, so the reservation that makes the
+	// ledger refuse is one the pool still counts, or one whose spare has
+	// landed by the time the pool is read (a failed one is the decision
+	// above). Read the other way round, a make reserving between the two
+	// reads would be answered as the limit.
 	ns, refused := p.m.set.RefusesSpare(p.m.max)
 	if !refused {
 		return nil
