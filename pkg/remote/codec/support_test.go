@@ -177,22 +177,12 @@ type tap struct {
 	tr          *trace
 	cancelAfter int
 	cancel      context.CancelFunc
-
-	mu   sync.Mutex
-	last io.Reader
+	last        io.Reader // the last put's body, read on the test's goroutine
 }
 
 func (w *tap) Put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
-	w.mu.Lock()
 	w.last = body
-	w.mu.Unlock()
 	return w.Store.Put(ctx, name, &tapReader{w: w, r: body}, size, sum)
-}
-
-func (w *tap) lastBody() io.Reader {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.last
 }
 
 type tapReader struct {

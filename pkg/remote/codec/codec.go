@@ -6,7 +6,8 @@
 // never a transform, the carver, the engine or a store: the node's content
 // wiring hands it the chain, the name derivation, the chunk-ID function and a
 // census lookup (RFC 4 §1.2, §4.3). It declares no error of its own and returns
-// RFC 4 §4.8's set, and the transforms' material errors, as they are.
+// RFC 4 §4.8's set, the transforms' material errors, and the ctx's, src's and
+// census lookup's errors, as they are.
 //
 // The put runs only where no measuring pass is needed: every transform of the
 // pin declares its length and the store takes no checksum. Get and Health are

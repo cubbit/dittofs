@@ -35,6 +35,9 @@ func (s *Store) NewPut(name remote.Name, nonce [16]byte, pin transform.Attempt, 
 // sends whose ID differs from the kept one is remote.ErrInvalid. It drops them
 // after an Attempt that ends in remote.ErrCorrupt, so the next one measures
 // again.
+//
+// Until the measuring pass is written, each Attempt plans again from src, and
+// one whose put would need a measuring pass is refused with remote.ErrInvalid.
 type Put struct {
 	s     *Store
 	name  remote.Name
@@ -42,11 +45,18 @@ type Put struct {
 	pin   transform.Attempt
 	src   iter.Seq2[remote.Chunk, error]
 
-	// bufs counts the chunk buffers the Put's Attempts hold.
+	// bufs counts the chunk buffers the Put's Attempts' bodies hold.
 	bufs atomic.Int32
 
 	mu     sync.Mutex
-	stored *header // the header of the first Attempt that returned nil
+	stored *header // the header of the plan the first Attempt to return nil sent
+}
+
+// plan is what an Attempt sends: the header, its index's lengths and offsets
+// filled in, and the block's size.
+type plan struct {
+	h    *header
+	size int64
 }
 
 // Attempt is one try: it measures when it must, then sends the header and each
@@ -70,62 +80,61 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 		return fmt.Errorf("codec: a store taking checksum kind %d needs a measuring pass, which the codec does not run yet: %w", sum, remote.ErrInvalid)
 	}
 
-	p.bufs.Add(1)
-	defer p.bufs.Add(-1)
 	buf := make([]byte, 0, p.pin.MaxEncodedLen(s.cfg.MaxChunk))
-
-	h, size, err := p.plan(ctx, buf, &took)
+	pl, err := p.newPlan(ctx, buf, &took)
 	if err != nil {
 		return err
 	}
 
-	next, stop := iter.Pull2(p.src)
-	body := &sender{p: p, ctx: ctx, m: m, h: h, next: next, stop: stop, buf: buf, pending: encodeHeader(nil, h), size: size}
-	err = s.st.Put(ctx, p.name, body, size, nil)
-	took += body.close()
+	body := p.send(ctx, m, pl, buf)
+	defer body.close(&took) // a store that panics still ends the pull over src
+	err = s.st.Put(ctx, p.name, body, pl.size, nil)
+	sent := body.close(&took)
 	if err != nil {
 		return err
+	}
+	if sent != pl.size {
+		return fmt.Errorf("codec: the store reported block %x stored after reading %d of its %d bytes: %w", p.name, sent, pl.size, remote.ErrInvalid)
 	}
 
 	p.mu.Lock()
 	if p.stored == nil {
-		p.stored = h
+		p.stored = pl.h
 	}
 	p.mu.Unlock()
 	return nil
 }
 
-// plan is the planning pass over src: each chunk held to MaxChunk, hashed
+// newPlan is the planning pass over src: each chunk held to MaxChunk, hashed
 // through ChunkID and checked against its hash, its body's length taken from
 // the pin's declaration, and the first encoded to learn the census. Then the
 // count is bounded, the name recomputed and checked, and the index's offsets
-// laid out. It returns the header and the block's size, before any byte is
-// sent (RFC 4 §4.3).
-func (p *Put) plan(ctx context.Context, buf []byte, took *time.Duration) (*header, int64, error) {
+// laid out, before any byte is sent (RFC 4 §4.3). The header is version 1's
+// layout, the one version this codec writes.
+func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*plan, error) {
 	s := p.s
 	h := &header{version: s.cfg.Version, name: p.name, nonce: p.nonce, chain: p.pin.ID()}
-	ids := make([][32]byte, 0, 16)
 	for c, err := range p.src {
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		i := len(h.index)
 		switch {
 		case i == maxChunks:
-			return nil, 0, fmt.Errorf("codec: a block of more than %d chunks: %w", maxChunks, remote.ErrInvalid)
+			return nil, fmt.Errorf("codec: a block of more than %d chunks: %w", maxChunks, remote.ErrInvalid)
 		case len(c.Bytes) > s.cfg.MaxChunk:
-			return nil, 0, fmt.Errorf("codec: chunk %d of %d bytes, past the largest chunk of %d: %w", i, len(c.Bytes), s.cfg.MaxChunk, remote.ErrInvalid)
+			return nil, fmt.Errorf("codec: chunk %d of %d bytes, past the largest chunk of %d: %w", i, len(c.Bytes), s.cfg.MaxChunk, remote.ErrInvalid)
 		}
 		var id [32]byte
 		if err := s.work(ctx, took, func() error { id = s.cfg.ChunkID(c.Bytes); return nil }); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		if id != c.Hash {
-			return nil, 0, fmt.Errorf("codec: chunk %d's bytes do not match its hash: %w", i, remote.ErrInvalid)
+			return nil, fmt.Errorf("codec: chunk %d's bytes do not match its hash: %w", i, remote.ErrInvalid)
 		}
 		n, ok := p.pin.LengthOf(len(c.Bytes))
 		if !ok {
-			return nil, 0, fmt.Errorf("codec: chunk %d's encoded length is not declared, so the put needs a measuring pass, which the codec does not run yet: %w", i, remote.ErrInvalid)
+			return nil, fmt.Errorf("codec: chunk %d's encoded length is not declared, so the put needs a measuring pass, which the codec does not run yet: %w", i, remote.ErrInvalid)
 		}
 		if i == 0 {
 			// decision: without a measuring pass the census is learned by
@@ -144,17 +153,20 @@ func (p *Put) plan(ctx context.Context, buf []byte, took *time.Duration) (*heade
 				return err
 			})
 			if err != nil {
-				return nil, 0, err
+				return nil, err
 			}
 		}
 		h.index = append(h.index, indexEntry{id: id, length: uint32(min(n, math.MaxUint32))})
-		ids = append(ids, id)
 	}
 	if len(h.index) == 0 {
-		return nil, 0, fmt.Errorf("codec: a block of no chunk: %w", remote.ErrInvalid)
+		return nil, fmt.Errorf("codec: a block of no chunk: %w", remote.ErrInvalid)
+	}
+	ids := make([][32]byte, len(h.index))
+	for i, e := range h.index {
+		ids[i] = e.id
 	}
 	if s.cfg.Name(p.nonce, h.chain, ids) != p.name {
-		return nil, 0, fmt.Errorf("codec: block name %x does not match its nonce, chain ID and chunks: %w", p.name, remote.ErrInvalid)
+		return nil, fmt.Errorf("codec: block name %x does not match its nonce, chain ID and chunks: %w", p.name, remote.ErrInvalid)
 	}
 	size := int64(h.size())
 	for i := range h.index {
@@ -162,9 +174,9 @@ func (p *Put) plan(ctx context.Context, buf []byte, took *time.Duration) (*heade
 		size += int64(h.index[i].length)
 	}
 	if size > math.MaxUint32 {
-		return nil, 0, fmt.Errorf("codec: a block of %d bytes, past the 4 GiB a body offset addresses: %w", size, remote.ErrInvalid)
+		return nil, fmt.Errorf("codec: a block of %d bytes, past the 4 GiB a body offset addresses: %w", size, remote.ErrInvalid)
 	}
-	return h, size, nil
+	return &plan{h: h, size: size}, nil
 }
 
 // censusOf is the census entries of one chunk's encodes, in the census's
@@ -189,6 +201,9 @@ func (s *Store) censusOf(encs []transform.Encoded) ([]censusEntry, error) {
 			}
 			out = append(out, censusEntry{transform: uint16(e.ID), version: e.Version, fingerprint: m.Fingerprint, kind: []byte(m.Kind), id: []byte(m.ID)})
 		}
+	}
+	if len(out) > maxCensus {
+		return nil, fmt.Errorf("codec: a census of %d entries, past the %d a header holds: %w", len(out), maxCensus, remote.ErrInvalid)
 	}
 	slices.SortFunc(out, func(a, b censusEntry) int { return compareCensus(&a, &b) })
 	return slices.CompactFunc(out, func(a, b censusEntry) bool { return compareCensus(&a, &b) == 0 }), nil
@@ -218,15 +233,22 @@ func encodeErr(ctx context.Context, i int, err error) error {
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
 	}
-	for _, m := range []error{keys.ErrMaterialDestroyed, keys.ErrMaterialUnavailable, keys.ErrUnknownMaterial} {
-		if errors.Is(err, m) {
-			if m == keys.ErrUnknownMaterial {
-				m = keys.ErrMaterialUnavailable
-			}
-			return fmt.Errorf("codec: encoding chunk %d: %v: %w", i, err, m)
-		}
+	kind := remote.ErrInvalid
+	switch {
+	case errors.Is(err, keys.ErrMaterialDestroyed):
+		kind = keys.ErrMaterialDestroyed
+	case errors.Is(err, keys.ErrMaterialUnavailable), errors.Is(err, keys.ErrUnknownMaterial):
+		kind = keys.ErrMaterialUnavailable
 	}
-	return fmt.Errorf("codec: encoding chunk %d: %v: %w", i, err, remote.ErrInvalid)
+	return fmt.Errorf("codec: encoding chunk %d: %v: %w", i, err, kind)
+}
+
+// send is the body of one Attempt's put of pl, pulling src as the store reads
+// it, and holding buf until it is closed.
+func (p *Put) send(ctx context.Context, m remote.Meter, pl *plan, buf []byte) *sender {
+	next, stop := iter.Pull2(p.src)
+	p.bufs.Add(1)
+	return &sender{p: p, ctx: ctx, m: m, h: pl.h, next: next, stop: stop, buf: buf, pending: encodeHeader(nil, pl.h), size: pl.size}
 }
 
 // sender is the body of one Attempt's remote Put: the header, then each chunk
@@ -279,14 +301,11 @@ func (r *sender) Read(b []byte) (int, error) {
 	return n, nil
 }
 
-// fill encodes the next chunk of src into the buffer, refusing a chunk other
-// than the plan's, a body of another length than its index entry, or one
-// encoded under other descriptors than the header's census.
-//
-// decision: the send pass checks each chunk's hash and length against the
-// plan, not its bytes against its hash, trusting src's rule that every range
-// yields the same chunks; the planning pass hashed them. Hash each chunk
-// again here if a src is ever found to yield other bytes under one hash.
+// fill hashes and encodes the next chunk of src into the buffer, under one
+// CPU token, refusing a chunk other than the plan's, bytes that do not match
+// their hash, a body of another length than its index entry, or one encoded
+// under other descriptors than the header's census. So a src whose ranges
+// differ fails the put rather than storing a block its first read refuses.
 func (r *sender) fill() error {
 	c, err, ok := r.next()
 	if err != nil {
@@ -301,6 +320,9 @@ func (r *sender) fill() error {
 		return fmt.Errorf("codec: src yielded another chunk %d than the plan's: %w", i, remote.ErrInvalid)
 	}
 	return s.work(r.ctx, &r.took, func() error {
+		if s.cfg.ChunkID(c.Bytes) != c.Hash {
+			return fmt.Errorf("codec: src yielded chunk %d's bytes changed under its hash: %w", i, remote.ErrInvalid)
+		}
 		body, encs, err := r.p.pin.Encode(r.ctx, r.buf[:0], c.Hash, c.Bytes)
 		if err != nil {
 			return encodeErr(r.ctx, i, err)
@@ -321,13 +343,17 @@ func (r *sender) fill() error {
 }
 
 // close refuses every later Read, ends the pull over src and drops the
-// buffers, and returns the time spent encoding.
-func (r *sender) close() time.Duration {
+// buffers, adds the time spent encoding to took, and returns the bytes sent.
+func (r *sender) close(took *time.Duration) int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.stop()
-	r.buf, r.pending = nil, nil
-	return r.took
+	if r.buf != nil {
+		r.stop()
+		r.buf, r.pending = nil, nil
+		r.p.bufs.Add(-1)
+		*took += r.took
+	}
+	return r.sent
 }
 
 // Stored returns each chunk's range in the encoded block and the census the

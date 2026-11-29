@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
-	"iter"
 	"slices"
 	"strings"
 	"testing"
@@ -36,76 +36,78 @@ func TestPutStoresTheBlockItsHeaderNames(t *testing.T) {
 		{"1,024 chunks, no transform", nil, 1024},
 		{"two chunks, encrypted", []string{aesGCM}, 2},
 	} {
-		r := newRig(t, tc.chain, nil, nil)
-		pin := r.pin(t)
-		cs := chunks(tc.chunks, 100)
-		name := nameOf(pin, cs)
-		p := r.s.NewPut(name, testNonce, pin, seq(cs))
-		if ranges, census := p.Stored(); ranges != nil || census != nil {
-			t.Errorf("%s: Stored before an Attempt = %v, %v; want nil, nil", tc.name, ranges, census)
-		}
-
-		if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
-			t.Fatalf("%s: Attempt: %v", tc.name, err)
-		}
-
-		obj := r.object(t, name)
-		h, err := parseHeader(bytes.NewReader(obj), makeBuf)
-		if err != nil {
-			t.Fatalf("%s: parsing the stored header: %v", tc.name, err)
-		}
-		if h.version != 1 || h.name != name || h.nonce != testNonce || h.chain != pin.ID() {
-			t.Errorf("%s: header version %d, name %x, nonce %x, chain %x; want 1, %x, %x, %x", tc.name, h.version, h.name, h.nonce, h.chain, name, testNonce, pin.ID())
-		}
-		if len(h.index) != len(cs) {
-			t.Fatalf("%s: header index of %d entries, want %d", tc.name, len(h.index), len(cs))
-		}
-
-		ranges, census := p.Stored()
-		end := int64(h.size())
-		for i, e := range h.index {
-			if e.id != cs[i].Hash {
-				t.Errorf("%s: index entry %d's ID %x, want the chunk's %x", tc.name, i, e.id, cs[i].Hash)
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, tc.chain, nil, nil)
+			pin := r.pin(t)
+			cs := chunks(tc.chunks, 100)
+			name := nameOf(pin, cs)
+			p := r.s.NewPut(name, testNonce, pin, seq(cs))
+			if ranges, census := p.Stored(); ranges != nil || census != nil {
+				t.Errorf("Stored before an Attempt = %v, %v; want nil, nil", ranges, census)
 			}
-			if int64(e.off) != end {
-				t.Errorf("%s: body %d at %d, want %d, where the last ended", tc.name, i, e.off, end)
-			}
-			end = int64(e.off) + int64(e.length)
-			want := remote.ChunkRange{Hash: e.id, Range: remote.Range{Off: int64(e.off), Len: int64(e.length)}}
-			if ranges[i] != want {
-				t.Errorf("%s: Stored range %d = %+v, want the index's %+v", tc.name, i, ranges[i], want)
-			}
-			plain, err := r.chain.Decode(t.Context(), testNS, nil, e.id, obj[e.off:end], 64<<10, census)
-			if err != nil || !bytes.Equal(plain, cs[i].Bytes) {
-				t.Errorf("%s: body %d decodes to %d bytes, %v; want chunk %d", tc.name, i, len(plain), err, i)
-			}
-		}
-		if end != int64(len(obj)) {
-			t.Errorf("%s: the bodies end at %d, the object at %d", tc.name, end, len(obj))
-		}
 
-		var want []transform.Encoded
-		if tc.chain != nil {
-			id, err := r.keys.Current(t.Context(), testNS, keys.KindDataKey)
+			if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+				t.Fatalf("Attempt: %v", err)
+			}
+
+			obj := r.object(t, name)
+			h, err := parseHeader(bytes.NewReader(obj), makeBuf)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("parsing the stored header: %v", err)
 			}
-			want = []transform.Encoded{{ID: 0x0010, Applied: true, Version: 1, Material: []keys.MaterialID{id}}}
-		}
-		if len(h.census) != len(want) || !slicesEqualEncoded(census, want) {
-			t.Errorf("%s: header census %d entries and Stored census %+v, want %+v", tc.name, len(h.census), census, want)
-		}
-		for _, e := range census {
-			if e.Body != nil {
-				t.Errorf("%s: Stored census entry %+v carries a body", tc.name, e)
+			if h.version != 1 || h.name != name || h.nonce != testNonce || h.chain != pin.ID() {
+				t.Errorf("header version %d, name %x, nonce %x, chain %x; want 1, %x, %x, %x", h.version, h.name, h.nonce, h.chain, name, testNonce, pin.ID())
 			}
-		}
+			if len(h.index) != len(cs) {
+				t.Fatalf("header index of %d entries, want %d", len(h.index), len(cs))
+			}
+
+			ranges, census := p.Stored()
+			end := int64(h.size())
+			for i, e := range h.index {
+				if e.id != cs[i].Hash {
+					t.Errorf("index entry %d's ID %x, want the chunk's %x", i, e.id, cs[i].Hash)
+				}
+				if int64(e.off) != end {
+					t.Errorf("body %d at %d, want %d, where the last ended", i, e.off, end)
+				}
+				end = int64(e.off) + int64(e.length)
+				want := remote.ChunkRange{Hash: e.id, Range: remote.Range{Off: int64(e.off), Len: int64(e.length)}}
+				if ranges[i] != want {
+					t.Errorf("Stored range %d = %+v, want the index's %+v", i, ranges[i], want)
+				}
+				plain, err := r.chain.Decode(t.Context(), testNS, nil, e.id, obj[e.off:end], 64<<10, census)
+				if err != nil || !bytes.Equal(plain, cs[i].Bytes) {
+					t.Errorf("body %d decodes to %d bytes, %v; want chunk %d", i, len(plain), err, i)
+				}
+			}
+			if end != int64(len(obj)) {
+				t.Errorf("the bodies end at %d, the object at %d", end, len(obj))
+			}
+
+			var want []transform.Encoded
+			if tc.chain != nil {
+				id, err := r.keys.Current(t.Context(), testNS, keys.KindDataKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = []transform.Encoded{{ID: 0x0010, Applied: true, Version: 1, Material: []keys.MaterialID{id}}}
+			}
+			if len(h.census) != len(want) || !slicesEqualEncoded(census, want) {
+				t.Errorf("header census %d entries and Stored census %+v, want %+v", len(h.census), census, want)
+			}
+			for _, e := range census {
+				if e.Body != nil {
+					t.Errorf("Stored census entry %+v carries a body", e)
+				}
+			}
+		})
 	}
 }
 
 func slicesEqualEncoded(a, b []transform.Encoded) bool {
 	return slices.EqualFunc(a, b, func(x, y transform.Encoded) bool {
-		return x.ID == y.ID && x.Applied == y.Applied && x.Version == y.Version && slices.Equal(x.Material, y.Material) && x.Body == nil
+		return x.ID == y.ID && x.Applied == y.Applied && x.Version == y.Version && slices.Equal(x.Material, y.Material)
 	})
 }
 
@@ -140,55 +142,62 @@ func TestPutMeters(t *testing.T) {
 	}
 }
 
-// Every refusal the put makes before sending is remote.ErrInvalid, and no put
-// reaches the store: a chunk under another's hash, a wrong name, no chunk,
+// Every refusal the put makes before sending is remote.ErrInvalid naming what
+// failed, and no put reaches the store: a chunk under another's hash, named
+// either by the bytes' own IDs or by src's hashes, a wrong name, no chunk,
 // 1,025 chunks, a chunk past MaxChunk, and a write version the codec does not
 // know, the unset one included.
 func TestPutRefusesBeforeSending(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	cs := chunks(3, 100)
+	underAnother := func() []remote.Chunk {
+		bad := slices.Clone(cs)
+		bad[1].Hash = cs[2].Hash
+		return bad
+	}
 	for _, tc := range []struct {
 		name   string
 		known  []uint8
 		edit   func(*Config)
 		chunks func() []remote.Chunk
-		wrong  bool // put under a name the chunks do not give
-		real   bool // put under the name of cs, the chunks' own bytes
+		named  []remote.Chunk // the chunks the name is derived from, when not src's
+		flip   bool           // put under a name the chunks do not give
+		msg    string         // what the refusal names
 	}{
-		{name: "a chunk under another's hash", real: true, chunks: func() []remote.Chunk {
-			bad := slices.Clone(cs)
-			bad[1].Hash = cs[2].Hash
-			return bad
-		}},
-		{name: "a wrong name", wrong: true},
-		{name: "no chunk", chunks: func() []remote.Chunk { return nil }},
-		{name: "1,025 chunks", chunks: func() []remote.Chunk { return chunks(1025, 3) }},
-		{name: "a chunk past MaxChunk", edit: func(c *Config) { c.MaxChunk = 99 }},
-		{name: "write version 3 of known 1 and 2", known: []uint8{1, 2}, edit: func(c *Config) { c.Version = 3 }},
-		{name: "the unset write version", edit: func(c *Config) { c.Version = 0 }},
+		{name: "a chunk under another's hash, named by its bytes", chunks: underAnother, named: cs, msg: "do not match its hash"},
+		{name: "a chunk under another's hash, named by src's hashes", chunks: underAnother, msg: "do not match its hash"},
+		{name: "a wrong name", flip: true, msg: "does not match its nonce"},
+		{name: "no chunk", chunks: func() []remote.Chunk { return nil }, msg: "no chunk"},
+		{name: "1,025 chunks", chunks: func() []remote.Chunk { return chunks(1025, 3) }, msg: "more than 1024 chunks"},
+		{name: "a chunk past MaxChunk", edit: func(c *Config) { c.MaxChunk = 99 }, msg: "past the largest chunk"},
+		{name: "write version 3 of known 1 and 2", known: []uint8{1, 2}, edit: func(c *Config) { c.Version = 3 }, msg: "version 3"},
+		{name: "the unset write version", edit: func(c *Config) { c.Version = 0 }, msg: "version 0"},
 	} {
-		r := newRig(t, nil, tc.known, tc.edit)
-		pin := r.pin(t)
-		src := cs
-		if tc.chunks != nil {
-			src = tc.chunks()
-		}
-		name := nameOf(pin, src)
-		if tc.real {
-			name = nameOf(pin, cs)
-		}
-		if tc.wrong {
-			name[0] ^= 1
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, nil, tc.known, tc.edit)
+			pin := r.pin(t)
+			src := cs
+			if tc.chunks != nil {
+				src = tc.chunks()
+			}
+			named := src
+			if tc.named != nil {
+				named = tc.named
+			}
+			name := nameOf(pin, named)
+			if tc.flip {
+				name[0] ^= 1
+			}
 
-		err := r.s.NewPut(name, testNonce, pin, seq(src)).Attempt(t.Context(), remote.Meter{})
-		if !errors.Is(err, remote.ErrInvalid) {
-			t.Errorf("%s: Attempt = %v, want remote.ErrInvalid", tc.name, err)
-		}
-		if n := r.mem.Load().Puts[name]; n != 0 {
-			t.Errorf("%s: %d puts reached the store, want none", tc.name, n)
-		}
+			err := r.s.NewPut(name, testNonce, pin, seq(src)).Attempt(t.Context(), remote.Meter{})
+			if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), tc.msg) {
+				t.Errorf("Attempt = %v, want remote.ErrInvalid naming %q", err, tc.msg)
+			}
+			if n := r.mem.Load().Puts[name]; n != 0 {
+				t.Errorf("%d puts reached the store, want none", n)
+			}
+		})
 	}
 }
 
@@ -204,8 +213,8 @@ func TestPutWritesTheWriteVersion(t *testing.T) {
 	if err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
 		t.Fatalf("Attempt: %v", err)
 	}
-	if obj := r.object(t, name); len(obj) < 5 || obj[4] != 1 {
-		t.Errorf("stored header version byte %v, want 1", obj[4:5])
+	if h, err := parseHeader(bytes.NewReader(r.object(t, name)), makeBuf); err != nil || h.version != 1 {
+		t.Errorf("the stored header parses to %+v, %v; want version 1", h, err)
 	}
 }
 
@@ -216,26 +225,23 @@ func TestNewRefusesAMissingField(t *testing.T) {
 
 	for _, tc := range []struct {
 		field string
-		edit  func(*memoryStore, *Config, *Deps)
+		edit  func(*store, *Config, *Deps)
 	}{
-		{"store", func(st *memoryStore, _ *Config, _ *Deps) { *st = nil }},
-		{"Config.Chain", func(_ *memoryStore, c *Config, _ *Deps) { c.Chain = nil }},
-		{"Config.ChunkID", func(_ *memoryStore, c *Config, _ *Deps) { c.ChunkID = nil }},
-		{"Config.Name", func(_ *memoryStore, c *Config, _ *Deps) { c.Name = nil }},
-		{"Config.Census", func(_ *memoryStore, c *Config, _ *Deps) { c.Census = nil }},
-		{"Config.MaxChunk", func(_ *memoryStore, c *Config, _ *Deps) { c.MaxChunk = 0 }},
-		{"Deps.Logger", func(_ *memoryStore, _ *Config, d *Deps) { d.Logger = nil }},
-		{"Deps.Recorder", func(_ *memoryStore, _ *Config, d *Deps) { d.Recorder = nil }},
-		{"Deps.CPU", func(_ *memoryStore, _ *Config, d *Deps) { d.CPU = nil }},
+		{"store", func(st *store, _ *Config, _ *Deps) { *st = nil }},
+		{"Config.Chain", func(_ *store, c *Config, _ *Deps) { c.Chain = nil }},
+		{"Config.ChunkID", func(_ *store, c *Config, _ *Deps) { c.ChunkID = nil }},
+		{"Config.Name", func(_ *store, c *Config, _ *Deps) { c.Name = nil }},
+		{"Config.Census", func(_ *store, c *Config, _ *Deps) { c.Census = nil }},
+		{"Config.MaxChunk", func(_ *store, c *Config, _ *Deps) { c.MaxChunk = 0 }},
+		{"Deps.Logger", func(_ *store, _ *Config, d *Deps) { d.Logger = nil }},
+		{"Deps.Recorder", func(_ *store, _ *Config, d *Deps) { d.Recorder = nil }},
+		{"Deps.CPU", func(_ *store, _ *Config, d *Deps) { d.CPU = nil }},
 	} {
 		r := newRig(t, nil, nil, nil)
-		st, cfg, d := memoryStore(r.st), r.s.cfg, Deps{Logger: r.s.log, Recorder: r.rec, CPU: r.s.cpu}
+		var st store = r.st
+		cfg, d := r.s.cfg, Deps{Logger: r.s.log, Recorder: r.rec, CPU: r.s.cpu}
 		tc.edit(&st, &cfg, &d)
-		var s store
-		if st != nil {
-			s = st
-		}
-		got, err := New(s, cfg, d)
+		got, err := New(st, cfg, d)
 		if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), tc.field) {
 			t.Errorf("New without %s = %v, %v; want remote.ErrInvalid naming it", tc.field, got, err)
 		}
@@ -249,9 +255,6 @@ func TestNewRefusesAMissingField(t *testing.T) {
 		t.Errorf("New with write version 1 logged %q, want nothing", r.logLines())
 	}
 }
-
-// memoryStore is the tapped store as New takes it, nil-able for the table.
-type memoryStore = *tap
 
 // An Attempt whose ctx is cancelled once the store has read the first body
 // returns context.Canceled, stores nothing, holds no chunk buffer once it has
@@ -278,8 +281,8 @@ func TestPutCancelledDropsItsBuffers(t *testing.T) {
 	if r.object(t, name) != nil {
 		t.Errorf("a cancelled put stored block %x", name)
 	}
-	if n, err := r.st.lastBody().Read(make([]byte, 1<<10)); n != 0 || !errors.Is(err, remote.ErrInvalid) {
-		t.Errorf("a read of the body after the Attempt returned = %d, %v; want 0 bytes and remote.ErrInvalid", n, err)
+	if n, err := r.st.last.Read(make([]byte, 1<<10)); n != 0 || !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), "after its attempt returned") {
+		t.Errorf("a read of the body after the Attempt returned = %d, %v; want 0 bytes and the refusal of a late read", n, err)
 	}
 }
 
@@ -320,60 +323,200 @@ func TestPutTakesTheTokenPerChunk(t *testing.T) {
 	}
 }
 
-// A transform's Encode failure that is no material error, here aes-gcm's when
-// its pinned data key is destroyed after the pin, is remote.ErrInvalid and
-// stores nothing; no transform or key error is reachable through it.
-func TestPutEncodeFailureIsInvalid(t *testing.T) {
-	prof.Watch(t, prof.Options{})
+// faultyPin is a fault around a real pin: from Encode call failAt on it
+// returns err in place of the pin's answer, and lies about every length by
+// lengthOff and about every census's version by versionOff from call 2 on.
+type faultyPin struct {
+	transform.Attempt
+	failAt     int
+	err        error
+	lengthOff  int
+	versionOff uint8
+	calls      int
+}
 
-	r := newRig(t, []string{aesGCM}, nil, nil)
-	pin := r.pin(t)
-	id, err := r.keys.Current(t.Context(), testNS, keys.KindDataKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.keys.Destroy(id)
+func (f *faultyPin) LengthOf(n int) (int, bool) {
+	l, ok := f.Attempt.LengthOf(n)
+	return l + f.lengthOff, ok
+}
 
-	cs := chunks(2, 100)
-	name := nameOf(pin, cs)
-	err = r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{})
-	if !errors.Is(err, remote.ErrInvalid) {
-		t.Fatalf("Attempt = %v, want remote.ErrInvalid", err)
+func (f *faultyPin) Encode(ctx context.Context, dst []byte, hash [32]byte, plain []byte) ([]byte, []transform.Encoded, error) {
+	f.calls++
+	if f.failAt != 0 && f.calls >= f.failAt {
+		return nil, nil, f.err
 	}
-	for _, e := range []error{transform.ErrMalformed, transform.ErrTooLarge, keys.ErrMaterialDestroyed, keys.ErrMaterialUnavailable, keys.ErrUnknownMaterial} {
-		if errors.Is(err, e) {
-			t.Errorf("Attempt's error %v reaches %v", err, e)
+	body, encs, err := f.Attempt.Encode(ctx, dst, hash, plain)
+	if f.calls > 1 {
+		for i := range encs {
+			encs[i].Version += f.versionOff
 		}
 	}
-	if r.mem.Load().Puts[name] != 0 {
-		t.Errorf("a put whose encode failed reached the store")
+	return body, encs, err
+}
+
+// An Encode failure, in the planning pass or while sending, is the codec's:
+// a material error as itself, unknown material as unavailable, any other
+// remote.ErrInvalid wrapping nothing else; nothing is stored.
+func TestPutEncodeFailure(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	plain := errors.New("a transform failed")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"no material error", fmt.Errorf("wrapped: %w", transform.ErrTooLarge), remote.ErrInvalid},
+		{"material destroyed", fmt.Errorf("aesgcm: %w", keys.ErrMaterialDestroyed), keys.ErrMaterialDestroyed},
+		{"material unavailable", fmt.Errorf("aesgcm: %w", keys.ErrMaterialUnavailable), keys.ErrMaterialUnavailable},
+		{"unknown material", fmt.Errorf("aesgcm: %w", keys.ErrUnknownMaterial), keys.ErrMaterialUnavailable},
+		{"a plain error", plain, remote.ErrInvalid},
+	} {
+		for _, failAt := range []int{1, 2} { // the census encode, then the first sent
+			t.Run(fmt.Sprintf("%s on Encode %d", tc.name, failAt), func(t *testing.T) {
+				r := newRig(t, nil, nil, nil)
+				pin := &faultyPin{Attempt: r.pin(t), failAt: failAt, err: tc.err}
+				cs := chunks(2, 100)
+				name := nameOf(pin, cs)
+				err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{})
+				if errors.Unwrap(err) != tc.want {
+					t.Errorf("Attempt = %v, want it to wrap %v alone", err, tc.want)
+				}
+				if r.object(t, name) != nil {
+					t.Errorf("a put whose encode failed stored block %x", name)
+				}
+			})
+		}
 	}
 }
 
-// A src whose second range yields another chunk than its first fails the
-// Attempt with remote.ErrInvalid, the body reader's error, and stores nothing.
+// A pin whose body differs from the length it declared, or whose descriptors
+// differ by chunk from those the header's census learned, fails the put with
+// remote.ErrInvalid and stores nothing.
+func TestPutRefusesABodyOffThePlan(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, tc := range []struct {
+		name string
+		pin  func(transform.Attempt) *faultyPin
+		msg  string
+	}{
+		{"a length other than declared", func(a transform.Attempt) *faultyPin { return &faultyPin{Attempt: a, lengthOff: 1} }, "not the 145 its transforms declared"},
+		{"descriptors other than the census", func(a transform.Attempt) *faultyPin { return &faultyPin{Attempt: a, versionOff: 1} }, "other transforms or material"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, []string{aesGCM}, nil, nil)
+			pin := tc.pin(r.pin(t))
+			cs := chunks(2, 100)
+			name := nameOf(pin, cs)
+			err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{})
+			if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), tc.msg) {
+				t.Errorf("Attempt = %v, want remote.ErrInvalid naming %q", err, tc.msg)
+			}
+			if r.object(t, name) != nil {
+				t.Errorf("block %x was stored", name)
+			}
+		})
+	}
+}
+
+// A src whose second range yields another chunk than its first, or the same
+// chunk's hash over changed bytes, fails the Attempt with remote.ErrInvalid,
+// the body reader's error, and stores nothing.
 func TestPutRefusesASrcThatChanges(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	cs := chunks(3, 100)
+	flipped := remote.Chunk{Hash: cs[1].Hash, Bytes: bytes.Clone(cs[1].Bytes)}
+	flipped.Bytes[0] ^= 1
+	for _, tc := range []struct {
+		name  string
+		later remote.Chunk
+		msg   string
+	}{
+		{"another chunk", chunks(4, 100)[3], "another chunk 1"},
+		{"changed bytes under one hash", flipped, "changed under its hash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, nil, nil, nil)
+			pin := r.pin(t)
+			ranges := 0
+			src := func(yield func(remote.Chunk, error) bool) {
+				ranges++
+				got := cs
+				if ranges > 1 {
+					got = []remote.Chunk{cs[0], tc.later, cs[2]}
+				}
+				seq(got)(yield)
+			}
+			name := nameOf(pin, cs)
+			err := r.s.NewPut(name, testNonce, pin, src).Attempt(t.Context(), remote.Meter{})
+			if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), tc.msg) {
+				t.Errorf("Attempt = %v, want remote.ErrInvalid naming %q", err, tc.msg)
+			}
+			if r.object(t, name) != nil {
+				t.Errorf("a put whose src changed stored block %x", name)
+			}
+		})
+	}
+}
+
+// storeFaults wraps the in-memory store's Put: lazy answers nil having read
+// nothing, and panicAfter panics once the body has been read that many times,
+// faults a store could make.
+type storeFaults struct {
+	*tap
+	lazy       bool
+	panicAfter int
+}
+
+func (f *storeFaults) Put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
+	if f.lazy {
+		return nil
+	}
+	for range f.panicAfter {
+		if _, err := body.Read(make([]byte, 64)); err != nil {
+			return err
+		}
+	}
+	panic("the store failed")
+}
+
+// A store that answers nil without reading the body fails the Attempt with
+// remote.ErrInvalid, and Stored stays empty; one that panics mid-body leaves
+// the Put holding no buffer and src's pull ended.
+func TestPutDistrustsAStoreThatDidNotRead(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	r := newRig(t, nil, nil, nil)
 	pin := r.pin(t)
-	cs, other := chunks(3, 100), chunks(4, 100)[3]
-	ranges := 0
-	src := func(yield func(remote.Chunk, error) bool) {
-		ranges++
-		got := cs
-		if ranges > 1 {
-			got = []remote.Chunk{cs[0], other, cs[2]}
-		}
-		seq(got)(yield)
+	cs := chunks(2, 100)
+	cfg, d := r.s.cfg, Deps{Logger: r.s.log, Recorder: r.rec, CPU: r.s.cpu}
+
+	lazy, err := New(&storeFaults{tap: r.st, lazy: true}, cfg, d)
+	if err != nil {
+		t.Fatal(err)
 	}
-	name := nameOf(pin, cs)
-	err := r.s.NewPut(name, testNonce, pin, iter.Seq2[remote.Chunk, error](src)).Attempt(t.Context(), remote.Meter{})
-	if !errors.Is(err, remote.ErrInvalid) {
-		t.Fatalf("Attempt = %v, want remote.ErrInvalid", err)
+	p := lazy.NewPut(nameOf(pin, cs), testNonce, pin, seq(cs))
+	if err := p.Attempt(t.Context(), remote.Meter{}); !errors.Is(err, remote.ErrInvalid) {
+		t.Errorf("Attempt over a store that read nothing = %v, want remote.ErrInvalid", err)
 	}
-	if r.object(t, name) != nil {
-		t.Errorf("a put whose src changed stored block %x", name)
+	if ranges, _ := p.Stored(); ranges != nil {
+		t.Errorf("Stored = %v after a put the store never read, want nil", ranges)
+	}
+
+	panicky, err := New(&storeFaults{tap: r.st, panicAfter: 2}, cfg, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = panicky.NewPut(nameOf(pin, cs), testNonce, pin, seq(cs))
+	func() {
+		defer func() { _ = recover() }()
+		_ = p.Attempt(t.Context(), remote.Meter{})
+		t.Errorf("Attempt over a panicking store returned")
+	}()
+	if n := p.buffers(); n != 0 {
+		t.Errorf("the Put holds %d chunk buffers after a store panicked, want 0", n)
 	}
 }
 
@@ -403,8 +546,8 @@ func TestPutReturnsTheSrcError(t *testing.T) {
 	}
 }
 
-// A store that needs a checksum, or a chain whose lengths are not declared,
-// needs a measuring pass the codec does not run yet: refused, nothing put.
+// A store that needs a checksum needs a measuring pass the codec does not run
+// yet: refused, nothing put.
 func TestPutRefusesAMeasuringPass(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -413,8 +556,12 @@ func TestPutRefusesAMeasuringPass(t *testing.T) {
 		r.st.Store = memory.New(time.Now, sum)
 		pin := r.pin(t)
 		cs := chunks(1, 10)
-		if err := r.s.NewPut(nameOf(pin, cs), testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); !errors.Is(err, remote.ErrInvalid) {
+		name := nameOf(pin, cs)
+		if err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); !errors.Is(err, remote.ErrInvalid) {
 			t.Errorf("checksum kind %d: Attempt = %v, want remote.ErrInvalid", sum, err)
+		}
+		if n := r.st.Store.Load().Puts[name]; n != 0 {
+			t.Errorf("checksum kind %d: %d puts reached the store, want none", sum, n)
 		}
 	}
 }
@@ -436,5 +583,3 @@ func TestPutRecordsItsTime(t *testing.T) {
 		t.Errorf("Took calls %v, want two of DirPut", got)
 	}
 }
-
-var _ io.Reader = (*sender)(nil)
