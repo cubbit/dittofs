@@ -12,7 +12,8 @@ import (
 // package; the settings value nothing; carve and the fold the root, with the
 // settings value it brings, and the entity package with the libraries it
 // imports, BLAKE3 among them. Never another component's implementation, never
-// v1's carver. Besides the package it tests, a test may reach the
+// v1's carver. The corpus and its fetch command the standard library alone.
+// Besides the package it tests, a test may reach the
 // architecture tests' support and carvetest, the carver's test components,
 // which no production row admits; carvetest reaches the standard library
 // alone, and its tests BLAKE3 and internal/prof besides. A row is an upper
@@ -23,6 +24,9 @@ var table = []archtest.Row{
 	{Pkg: "pkg/carver/carve", Reach: []string{"pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/assembler", Reach: []string{"pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/carvetest", Tests: []string{"internal/prof"}, TestLibs: blake3Libs},
+	// No other row admits the corpus or its fetch command.
+	{Pkg: "pkg/carver/internal/carvetest/corpus"},
+	{Pkg: "pkg/carver/internal/carvetest/corpus/fetch", Reach: []string{"pkg/carver/internal/carvetest/corpus"}},
 }
 
 // carverTests is what every carver package's tests may reach besides.
@@ -41,7 +45,7 @@ func TestImportRule(t *testing.T) {
 	}
 
 	for _, g := range graphs {
-		for _, want := range []string{"pkg/carver", "pkg/carver [test]", "pkg/carver/internal/params", "pkg/carver/carve", "pkg/carver/assembler", "pkg/carver/internal/carvetest", "pkg/carver/internal/carvetest [test]"} {
+		for _, want := range []string{"pkg/carver", "pkg/carver [test]", "pkg/carver/internal/params", "pkg/carver/carve", "pkg/carver/assembler", "pkg/carver/internal/carvetest", "pkg/carver/internal/carvetest [test]", "pkg/carver/internal/carvetest/corpus", "pkg/carver/internal/carvetest/corpus/fetch"} {
 			if !slices.Contains(g.Roots, archtest.Module+want) {
 				t.Fatalf("the walk listed %q, not %s", g.Roots, want)
 			}
