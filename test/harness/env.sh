@@ -146,7 +146,7 @@ svc_kmip_up() {
     local kdir="$REPO/test/kmip" certs="$STATE/kmip-certs" logs="$STATE/kmip-log"
     kmip_certs "$certs"
     # Owner-only: the log holds every response, unwrapped keys among them.
-    rm -rf "$logs" && mkdir -m 0700 -p "$logs"
+    rm -rf "$logs" && mkdir -p "$logs" && chmod 0700 "$logs"
     docker rm -f "$KMIP_NAME" >/dev/null 2>&1 || true
     docker_pull "$KMIP_IMAGE"
     docker run -d --name "$KMIP_NAME" -p 127.0.0.1:5696:5696 \
