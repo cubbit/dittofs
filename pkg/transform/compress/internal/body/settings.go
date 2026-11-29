@@ -5,16 +5,16 @@ import (
 	"math"
 )
 
-// The zstd levels a configuration may name (RFC 5 Appendix A): what one
-// signed byte holds, up to the top of zstd's own scale.
+// The levels a configuration may name, which only zstd takes (RFC 5
+// Appendix A): what one signed byte holds, up to the top of zstd's own scale.
 const (
-	MinLevel = -128
-	MaxLevel = 22
+	minLevel = -128
+	maxLevel = 22
 )
 
 // Settings parses a compressor's settings strictly: with_encryption, whose
 // only value is the string "accept" (RFC 5 §3.2), and, when withLevel, level,
-// an integer from MinLevel to MaxLevel, given as an int, an int64 or an
+// an integer from minLevel to maxLevel, given as an int, an int64 or an
 // integral float64, the form encoding/json decodes a number to. Any other
 // key or value fails, so a misspelt key fails the chain's build rather than
 // writing under a chain ID the operator did not mean. It returns the level
@@ -60,8 +60,8 @@ func levelOf(v any) (int, error) {
 		return 0, fmt.Errorf("level is %#v, not a number", v)
 	}
 
-	if f != math.Trunc(f) || f < MinLevel || f > MaxLevel {
-		return 0, fmt.Errorf("level is %v, not an integer from %d to %d", v, MinLevel, MaxLevel)
+	if f != math.Trunc(f) || f < minLevel || f > maxLevel {
+		return 0, fmt.Errorf("level is %v, not an integer from %d to %d", v, minLevel, maxLevel)
 	}
 
 	return int(f), nil

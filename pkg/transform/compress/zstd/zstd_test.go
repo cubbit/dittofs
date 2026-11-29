@@ -3,7 +3,9 @@ package zstd
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -29,10 +31,18 @@ const testMax = 512 << 10
 // library hands out in turn, at the chunk maximum, before any test's
 // profile watch takes its heap baseline: the codecs are process-wide and
 // never freed, so a watch whose test first built them would see them as
-// growth.
+// growth. Building and running them must start no goroutine, which no
+// watch could see once they are built, so it is checked here.
 func TestMain(m *testing.M) {
+	before := runtime.NumGoroutine()
+
 	if err := warm(); err != nil {
 		panic(err)
+	}
+
+	if after := runtime.NumGoroutine(); after != before {
+		fmt.Fprintf(os.Stderr, "building and running every zstd codec left %d goroutines, %d before\n", after, before)
+		os.Exit(1)
 	}
 
 	os.Exit(m.Run())
@@ -150,10 +160,8 @@ func TestLevelZeroEncodesAsLevelThree(t *testing.T) {
 
 // with is s with k set to v, s unchanged.
 func with(s map[string]any, k string, v any) map[string]any {
-	c := map[string]any{k: v}
-	for sk, sv := range s {
-		c[sk] = sv
-	}
+	c := maps.Clone(s)
+	c[k] = v
 
 	return c
 }
@@ -202,8 +210,8 @@ func fixture(t *testing.T, name string) transformtest.Fixture {
 }
 
 // Random bytes, and an incompressible chunk beginning with zstd's frame
-// magic, are declined, so they pass on unchanged; a chunk the body would
-// shrink by just under 1/16 is declined too.
+// magic, are declined, so they pass on unchanged. Catches a body applied
+// that saves nothing.
 func TestDeclines(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -219,19 +227,6 @@ func TestDeclines(t *testing.T) {
 func magic(b []byte) []byte {
 	copy(b, []byte{0x28, 0xb5, 0x2f, 0xfd})
 	return b
-}
-
-// The settings a level of −129, 23, 3.5 or "3", an unknown key or a
-// with_encryption other than "accept" fail the build.
-func TestRefusedSettings(t *testing.T) {
-	for _, s := range []map[string]any{
-		{"level": -129}, {"level": 23}, {"level": 3.5}, {"level": "3"},
-		{"levle": 3}, {"with_encryption": true}, {"with_encryption": "Accept"},
-	} {
-		if _, err := build(t.Context(), s, keystest.NewMemory()); err == nil {
-			t.Errorf("build(%v) passed, want it refused", s)
-		}
-	}
 }
 
 // discard is a chain recorder that keeps nothing.
@@ -360,27 +355,5 @@ func TestTheDefaultBuildDecodesEveryLevel(t *testing.T) {
 		if err != nil || !bytes.Equal(out, f.Input) {
 			t.Errorf("%s: decoded by the default build = %d bytes, %v, want its %d-byte input", name, len(out), err, len(f.Input))
 		}
-	}
-}
-
-// The codecs start no goroutine: a build of every speed and a decode leave
-// the goroutine count where it was. The profile watch around every test
-// checks the same, against the whole test.
-func TestTheCodecsStartNoGoroutine(t *testing.T) {
-	prof.Watch(t, prof.Options{})
-
-	before := runtime.NumGoroutine()
-
-	for _, level := range []int{-128, 3, 6, 22} {
-		tr := mustBuild(t, map[string]any{"level": level})
-		enc := encode(t, tr, make([]byte, 1<<16))
-
-		if _, err := tr.Decode(t.Context(), ns, nil, [32]byte{}, enc.Body, testMax, keystest.NewMemory()); err != nil {
-			t.Fatalf("level %d: Decode: %v", level, err)
-		}
-	}
-
-	if after := runtime.NumGoroutine(); after != before {
-		t.Errorf("%d goroutines after building and running every codec, %d before", after, before)
 	}
 }

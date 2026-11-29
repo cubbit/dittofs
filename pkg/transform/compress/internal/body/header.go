@@ -27,7 +27,7 @@ func AppendHeader(dst []byte, n int) []byte {
 // such a header declares no length at all; a length above max is
 // transform.ErrTooLarge.
 //
-// decision: Parse refuses every version but Version rather than returning it,
+// decision: ParseHeader refuses every version but Version rather than returning it,
 // since both compressors write and read version 1 alone. A second format
 // version of one of them returns the version here, for its transform to
 // choose its decoder.
@@ -40,7 +40,7 @@ func ParseHeader(b []byte, max int) (n, off int, err error) {
 	switch {
 	case k <= 0:
 		return 0, 0, fmt.Errorf("%w: the declared length is truncated or past 64 bits", transform.ErrMalformed)
-	case len(binary.AppendUvarint(make([]byte, 0, binary.MaxVarintLen64), v)) != k:
+	case k > 1 && b[k] == 0: // a last byte of 0 adds nothing but length
 		return 0, 0, fmt.Errorf("%w: the declared length is not minimal", transform.ErrMalformed)
 	case v == 0:
 		return 0, 0, fmt.Errorf("%w: a declared length of 0", transform.ErrMalformed)

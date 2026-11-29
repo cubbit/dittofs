@@ -19,10 +19,12 @@ const (
 )
 
 // checkFrame refuses, as transform.ErrMalformed and before anything is
-// decoded, every frame but the one Encode writes for n bytes: exactly one
+// decoded or allocated, every frame that could make the decoder write past n
+// or allocate for more than its blocks can hold: anything but exactly one
 // single-segment frame, its content size n, with no dictionary and no
 // checksum, whose blocks each hold at most maxBlock, whose raw and RLE blocks
-// decode to at most n bytes together, and which ends where f does. The
+// decode to at most n bytes together, whose blocks can decode to n at all,
+// and which ends where f does. The
 // decoder checks a block's size only once it has decoded it, and decodes any
 // frame following the first, so this walk is what keeps a body from making it
 // write past n plus one block (RFC 5 Appendix A).
@@ -33,13 +35,16 @@ func checkFrame(f []byte, n int) error {
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: zstd frame header: %v", transform.ErrMalformed, err)
-	case h.Skippable, h.DictionaryID != 0, h.HasCheckSum, !h.SingleSegment, !h.HasFCS:
+	// A skippable frame is never single-segment, and a single-segment one
+	// always has its content size.
+	case h.DictionaryID != 0, h.HasCheckSum, !h.SingleSegment:
 		return fmt.Errorf("%w: not a single-segment zstd frame without dictionary or checksum", transform.ErrMalformed)
 	case h.FrameContentSize != uint64(n):
 		return fmt.Errorf("%w: a zstd frame of %d bytes under a header declaring %d", transform.ErrMalformed, h.FrameContentSize, n)
 	}
 
 	flat := 0 // what the raw and RLE blocks decode to
+	most := 0 // the most every block can decode to
 
 	for last := false; !last; {
 		if len(rest) < 3 {
@@ -58,6 +63,7 @@ func checkFrame(f []byte, n int) error {
 		case blockRLE:
 			flat, stored = flat+size, 1
 		case blockCompressed:
+			most += maxBlock
 		default:
 			return fmt.Errorf("%w: a zstd block of the reserved type", transform.ErrMalformed)
 		}
@@ -76,6 +82,10 @@ func checkFrame(f []byte, n int) error {
 
 	if len(rest) != 0 {
 		return fmt.Errorf("%w: %d bytes follow the zstd frame", transform.ErrMalformed, len(rest))
+	}
+
+	if most += flat; most < n {
+		return fmt.Errorf("%w: zstd blocks decoding to at most %d bytes, short of the declared %d", transform.ErrMalformed, most, n)
 	}
 
 	return nil

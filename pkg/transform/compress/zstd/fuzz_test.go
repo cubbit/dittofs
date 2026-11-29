@@ -61,8 +61,8 @@ func (d declared) Decode(ctx context.Context, ns entity.NamespaceID, dst []byte,
 // Every crafted seed is refused, by the check it was crafted for: a body
 // declaring 64 MiB as ErrTooLarge, every other as ErrMalformed. Catches a
 // decoder sized by a body's claim, a frame of a window past the chunk, a
-// block overrunning the declared length, a frame followed by anything, and a
-// checksum accepted (RFC 5 Appendix A, Appendix D's D2).
+// block overrunning the declared length, a tiny body claiming the chunk
+// maximum, a frame followed by anything, and a checksum accepted (RFC 5 Appendix A, Appendix D's D2).
 func TestCraftedSeedsAreRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -75,9 +75,10 @@ func TestCraftedSeedsAreRefused(t *testing.T) {
 		"content-size-differs":         {transform.ErrMalformed, "under a header declaring 999"},
 		"raw-block-past-length":        {transform.ErrMalformed, "raw and RLE blocks of 32 bytes"},
 		"rle-block-past-length":        {transform.ErrMalformed, "raw and RLE blocks of 1000 bytes"},
-		"compressed-block-past-length": {transform.ErrMalformed, "zstd: "},
+		"compressed-block-past-length": {transform.ErrMalformed, "zstd: frame size exceeded"},
+		"blocks-short-of-length":       {transform.ErrMalformed, "short of the declared 524288"},
 		"skippable-frame-follows":      {transform.ErrMalformed, "12 bytes follow the zstd frame"},
-		"empty-frame-follows":          {transform.ErrMalformed, "bytes follow the zstd frame"},
+		"empty-frame-follows":          {transform.ErrMalformed, "9 bytes follow the zstd frame"},
 		"checksum":                     {transform.ErrMalformed, "without dictionary or checksum"},
 	}
 

@@ -11,23 +11,17 @@ import (
 	"github.com/cubbit/dittofs/pkg/transform"
 )
 
-// A length round-trips through the header from 0 up to 2⁶⁴ − 1, read back
-// at the offset after it; one that is truncated, 11 bytes long, a 10-byte
-// encoding of 2⁶⁴, not minimal, or 0, and a version other than 1, are
-// ErrMalformed. Catches a length misread and a malformed one accepted.
+// A length round-trips through the header from 1 up to the largest int,
+// read back at the offset after it; one that is truncated, 11 bytes long, a
+// 10-byte encoding of 2⁶⁴, not minimal, or 0, and a version other than 1,
+// are ErrMalformed. Catches a length misread and a malformed one accepted.
 func TestHeaderLengths(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	for _, v := range []uint64{1, 127, 128, 1 << 63, math.MaxUint64} {
-		h := AppendHeader(nil, 0)[:1]
-		h = appendUvarint(h, v)
+	for _, v := range []int{1, 127, 128, 1 << 30, math.MaxInt} {
+		h := AppendHeader(nil, v)
 		n, off, err := ParseHeader(append(h, 0xaa), math.MaxInt)
-		switch {
-		case v > math.MaxInt:
-			if !errors.Is(err, transform.ErrTooLarge) {
-				t.Errorf("ParseHeader of a declared %d under max MaxInt: got %v, want %v", v, err, transform.ErrTooLarge)
-			}
-		case err != nil || uint64(n) != v || off != len(h):
+		if err != nil || n != v || off != len(h) {
 			t.Errorf("ParseHeader of a declared %d = %d, %d, %v, want %d, %d, nil", v, n, off, err, v, len(h))
 		}
 	}
@@ -45,7 +39,7 @@ func TestHeaderLengths(t *testing.T) {
 		{"version 2", []byte{2, 1}},
 		{"no length", []byte{Version}},
 		{"a truncated length", []byte{Version, 0x80}},
-		{"an 11-byte length", append([]byte{Version}, bytes.Repeat([]byte{0x80}, 10)...)},
+		{"an 11-byte length", append(append([]byte{Version}, bytes.Repeat([]byte{0x80}, 10)...), 0x00)},
 		{"a 10-byte encoding of 2⁶⁴", append(append([]byte{Version}, bytes.Repeat([]byte{0x80}, 9)...), 0x02)},
 		{"a non-minimal 0x80 0x00", []byte{Version, 0x80, 0x00}},
 		{"a non-minimal 0x81 0x00", []byte{Version, 0x81, 0x00, 0xaa}},
@@ -67,9 +61,11 @@ func appendUvarint(b []byte, v uint64) []byte {
 	return append(b, byte(v))
 }
 
-// A declared length of max passes; max + 1 and 2⁶³ are ErrTooLarge, and the
-// refusal of max + 1 allocates nothing. Catches a dropped refusal and one
-// made after a buffer of the declared size.
+// A declared length of max passes; max + 1, 2⁶³ and 2⁶⁴ − 1 are
+// ErrTooLarge, and the refusal of max + 1 allocates only its error's text,
+// counted in bytes rather than calls since a buffer sized by the claim is
+// what it must not allocate. Catches a dropped refusal and one made after a
+// buffer of the declared size.
 func TestHeaderBound(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -80,7 +76,7 @@ func TestHeaderBound(t *testing.T) {
 	}
 
 	over := AppendHeader(nil, max+1)
-	for _, b := range [][]byte{over, appendUvarint([]byte{Version}, 1<<63)} {
+	for _, b := range [][]byte{over, appendUvarint([]byte{Version}, 1<<63), appendUvarint([]byte{Version}, math.MaxUint64)} {
 		if _, _, err := ParseHeader(b, max); !errors.Is(err, transform.ErrTooLarge) {
 			t.Errorf("ParseHeader of %x under max %d: got %v, want %v", b, max, err, transform.ErrTooLarge)
 		}
