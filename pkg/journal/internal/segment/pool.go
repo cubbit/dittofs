@@ -934,7 +934,8 @@ func (p *Pool) DeviceFull() bool {
 // hold is one the hold's release, its rolls or a Replace can hand back, and
 // an outstanding ask a refused Hold recorded is one the refill owes, and a
 // content make in flight already holds the reservation that leaves the
-// maximum refusing the next, so a shortage that owes spares to itself is
+// maximum refusing the next, and a content recycle in flight lands a spare
+// with no make at all, so a shortage that owes spares to itself is
 // named `spare` however tight the journal. Overturned by a hold or an ask
 // whose spares can never be served back, which would strand its holders
 // retried on the journal's name.
@@ -954,7 +955,8 @@ func (p *Pool) DeviceFull() bool {
 // queue's unlinks, or to read the ledger again, instead.
 func (p *Pool) journalRefuses() *core.NoSpaceError {
 	// The ledger is read before the pool: a content make is counted in
-	// flight before it reserves its cap, so the reservation that makes the
+	// flight before it reserves its cap, and a recycle before it touches the
+	// set, so the reservation that makes the
 	// ledger refuse is one the pool still counts, or one whose spare has
 	// landed by the time the pool is read (a failed one is the decision
 	// above). Read the other way round, a make reserving between the two
@@ -964,7 +966,7 @@ func (p *Pool) journalRefuses() *core.NoSpaceError {
 		return nil
 	}
 	p.mu.Lock()
-	callable := len(p.ready[Content]) > 0 || int(p.held.Load()) > 0 || p.pending > 0 || p.making > 0
+	callable := len(p.ready[Content]) > 0 || int(p.held.Load()) > 0 || p.pending > 0 || p.making > 0 || p.incoming[Content] > 0
 	p.mu.Unlock()
 	if callable {
 		return nil

@@ -498,6 +498,72 @@ func TestRollBehindAContentMakeInFlightIsRefusedBySpare(t *testing.T) {
 	}
 }
 
+// TestRollBehindAContentRecycleInFlightIsRefusedBySpare checks the roll that
+// finds no content spare ready at the journal's maximum while a retirement is
+// recycling a full-sealed segment into the content class: the recycle lands
+// the spare the roll needs, so the roll is refused naming `spare`, never
+// ErrNoSegmentForTheRoll, and once the recycle lands the same record rolls.
+// The segment is handed to Retire directly, as a reclaim pass does, so no
+// queued retiree speaks for it.
+func TestRollBehindAContentRecycleInFlightIsRefusedBySpare(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	// A maximum of two caps: the full-sealed segment and the spare the
+	// stream's first record takes. The refill can make nothing after that.
+	const size = 4096
+	var old core.SegmentID
+	e := rollBuildMax(t, size, segment.Targets{Content: 1}, 2*size, 0, func(e rollEnv) {
+		var err error
+		if old, err = e.maker.Make(); err != nil {
+			t.Fatalf("the full-sealed segment's making: %v", err)
+		}
+		if err := e.set.Take(old); err != nil {
+			t.Fatalf("the full-sealed segment's takeover: %v", err)
+		}
+		if err := e.set.Seal(old, true); err != nil {
+			t.Fatalf("the full-sealed segment's seal: %v", err)
+		}
+	}).withStream(t, 1)
+	r := segment.NewRetirer(segment.RetirerConfig{Set: e.set, Cache: e.cache, Pool: e.pool, Maker: e.maker, FS: e.seam.FS()})
+	awaitCounters(t, "the content spare ready", e.pool,
+		func(c segment.PoolCounters) bool { return c.Spares == 1 })
+
+	full := make([]byte, 3736)
+	h, body := streamWriteHeaderPair(streamFileID(1), 0, full)
+	first := streamAppendWrite(t, e.stream(t), h, body).Loc.Segment
+	if err := e.pool.WaitSpares(t.Context()); err == nil {
+		t.Fatalf("WaitSpares at the maximum answered nil, want the refill refused")
+	}
+
+	// The recycle parks at its rename, its content slot already reserved.
+	hold := e.seam.Hold(t, kit.OpRename, format.SegmentName(old))
+	retired := make(chan error, 1)
+	go func() {
+		_, err := r.Retire(old, segment.NotHeld)
+		retired <- err
+	}()
+	<-hold.Reached()
+
+	h, body = streamWriteHeaderPair(streamFileID(2), 0, full)
+	_, err := e.s.AppendRoll(h, body, segment.Roll{})
+	if errors.Is(err, segment.ErrNoSegmentForTheRoll) {
+		t.Fatalf("the roll behind a content recycle in flight = %v, want the spare refusal: the recycle lands the spare it needs", err)
+	}
+	assertSpareRefusal(t, "the roll behind a content recycle in flight", err, 1)
+
+	hold.Release()
+	if err := <-retired; err != nil {
+		t.Fatalf("the parked retire of the full-sealed segment: %v", err)
+	}
+	p, err := e.s.AppendRoll(h, body, segment.Roll{})
+	if err != nil {
+		t.Fatalf("the roll once the recycle landed: %v, want it placed", err)
+	}
+	if p.Loc.Segment == first {
+		t.Fatalf("the roll once the recycle landed placed its record in segment %d, the one it rolled out of", first)
+	}
+}
+
 // TestRollAHeaderOnlyRecordTakesAContentSpareBeforeAHeadroomOne checks the
 // header-only roll's draw order (D12): with a content spare and a headroom
 // spare both ready — the worker's targets met, so it makes no more — a
