@@ -20,8 +20,9 @@ var exportImporter = archtest.ExportImporter("./...")
 // types, with Register taking Probes, no Flow method taking a store or a key,
 // Fetch and Prefetch apart and every stream an iter.Seq2, and no error value
 // or method that lands with its first caller; and pool's constructor, its
-// configuration of two worker counts and derived figures, and its clock. A
-// change to either is a change to this list.
+// configuration of two worker counts and derived figures, and its clock; and
+// the Group A suite's frame, which exports no store. A change to any is a
+// change to this list.
 var frozen = map[string][]string{
 	".": {
 		"type ByClass[T any] struct{Demand T; Background T; Speculation T}",
@@ -48,6 +49,15 @@ var frozen = map[string][]string{
 		"type Config struct{UploadWorkers int; FetchWorkers int; Max int64; MaxDecodeLen int64; HeaderCap int64; BlockTarget int64; Clock Clock; Logger *slog.Logger}",
 		"func New(cfg Config) (syncer.Syncer, error)",
 	},
+	"syncertest": {
+		"const End int64 = -1",
+		"func Run(t *testing.T, open Opener, run func(*testing.T, func(*testing.T)))",
+		"type Env struct{Syncer syncer.Syncer; Store syncer.Store; Remote remote.Store; NewPut func(name remote.Name, src iter.Seq2[remote.Chunk, error]) Put; Chunk func(plain []byte) remote.Chunk; Wait func(done <-chan struct{}); Faults Faults}",
+		"type Faults struct{Fail func(d remote.Direction, err error, times int) (undo func(), ok bool); Lose func(times int) (undo func(), ok bool); Cut func(d remote.Direction, after int64, times int) (undo func(), ok bool); Flip func(off int64, times int) (undo func(), ok bool); Hold func(d remote.Direction, at int64, times int) (release func(), ok bool); Link func(perCall time.Duration, perByte time.Duration) (undo func(), ok bool); Drop func(times int) (undo func(), ok bool)}",
+		"type Mode struct{Checksum remote.Checksum; Encrypt bool}",
+		"type Opener func(t *testing.T, m Mode) (e Env, ok bool)",
+		"type Put struct{Attempt func(ctx context.Context, m remote.Meter) error; Stored func() []remote.ChunkRange}",
+	},
 }
 
 // pathOf is the import path of the syncer package in dir, relative to
@@ -56,7 +66,7 @@ func pathOf(dir string) string {
 	return strings.TrimSuffix(archtest.Module+"pkg/syncer/"+dir, "/.")
 }
 
-// Both packages export exactly their frozen surface, and every package the
+// Each package exports exactly its frozen surface, and every package the
 // import rule names has one.
 func TestSyncerExports(t *testing.T) {
 	for _, r := range table {

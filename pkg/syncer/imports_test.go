@@ -18,13 +18,15 @@ import (
 // table is every package under pkg/syncer and what its production code may
 // reach in this module, transitively (RFC 3 §1.1, §1.4, RFC 0 §1.2): the
 // contract may reach the remote tier's contract alone, and pool the syncer's
-// contract and the remote tier's. No implementation, and no library outside
+// contract and the remote tier's, and the Group A suite those two and the leak
+// check, so no store of its own (RFC 3 §1.4). No implementation, and no library outside
 // the standard one, a metrics library included. A package with no row fails,
 // and so does one with no frozen surface. Tests are not walked: the rule binds
 // production code only.
 var table = []archtest.Row{
 	{Pkg: "pkg/syncer", Reach: []string{"pkg/remote"}},
 	{Pkg: "pkg/syncer/pool", Reach: []string{"pkg/syncer", "pkg/remote"}},
+	{Pkg: "pkg/syncer/syncertest", Reach: []string{"pkg/syncer", "pkg/remote", "internal/prof"}},
 }
 
 // banned are the standard library packages a syncer package may not import
@@ -195,7 +197,8 @@ func TestImportRule(t *testing.T) {
 // through the remote tier's contract grown a dependency, which a walk of
 // direct imports misses, and pool through the root; a metrics library pool
 // imports; pool's direct imports of net/http and os/exec, though not the os
-// its test imports; and a package with no row.
+// its test imports; the in-memory store the suite imports; and a package
+// with no row.
 func TestImportRuleCatchesPlantedViolations(t *testing.T) {
 	graphs, err := archtest.Walk(filepath.Join("testdata", "arch", "walk", "pkg", "syncer"), false)
 	if err != nil {
@@ -208,6 +211,7 @@ func TestImportRuleCatchesPlantedViolations(t *testing.T) {
 		"pkg/syncer/pool imports example.com/metrics, which row pkg/syncer/pool does not allow",
 		"pkg/syncer/pool reaches pkg/remote/codec through pkg/syncer -> pkg/remote, which row pkg/syncer/pool does not allow",
 		"pkg/syncer/stray has no row",
+		"pkg/syncer/syncertest reaches pkg/remote/memory, which row pkg/syncer/syncertest does not allow",
 		"pkg/syncer/pool imports net/http",
 		"pkg/syncer/pool imports os/exec",
 	}
