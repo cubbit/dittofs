@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -54,7 +55,7 @@ func isNotEscrowed(p *Provider, err error) bool {
 	return errors.Is(err, keys.ErrNotEscrowed) && strings.Contains(err.Error(), fmt.Sprintf("%x", p.masterKeyID))
 }
 
-// A copy of the master key's file passes and returns its ID and fingerprint;
+// A copy of the master key's file passes and returns its ID, fingerprint and a proof;
 // a copy of another key file, a copy under the master key's ID holding other
 // bytes, and an unreadable copy each fail with ErrNotEscrowed naming the key.
 // No check, passed or failed, opens the gate. A check of the ID alone, or one
@@ -70,8 +71,8 @@ func TestVerifyEscrow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyEscrow of the master key file's copy = %v, want nil", err)
 	}
-	if want := (Escrow{MasterKeyID: id, Fingerprint: fingerprint(key)}); got != want {
-		t.Errorf("VerifyEscrow pass = %+v, want %+v", got, want)
+	if got.MasterKeyID != id || got.Fingerprint != fingerprint(key) || got.Proof == ([32]byte{}) {
+		t.Errorf("VerifyEscrow pass = %+v, want ID %s, fingerprint %x and a proof", got, id, fingerprint(key))
 	}
 	if err := p.checkEscrow(); !isNotEscrowed(p, err) {
 		t.Errorf("gate after a pass not handed back = %v, want ErrNotEscrowed naming the key", err)
@@ -95,16 +96,29 @@ func TestVerifyEscrow(t *testing.T) {
 	}
 }
 
-// Each escrow check's test record raises the wrap count by exactly one: from
-// 2³² − 2, two checks pass and the third is refused with ErrWrapLimit. An
-// uncounted test record, or one counted twice, fails here.
+// Each escrow check's test record raises the wrap count by exactly one, and a
+// copy whose ID or fingerprint is not the master key's spends none: from
+// 2³² − 2, two such copies fail with ErrNotEscrowed, then two checks pass and
+// the third is refused with ErrWrapLimit. An uncounted test record, one
+// counted twice, or a wrap spent before the ID and fingerprint are compared,
+// fails here.
 func TestVerifyEscrowCountsOneWrap(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	p, records, path, _, _ := escrowProvider(t)
+	p, records, path, id, _ := escrowProvider(t)
+	otherPath, _, _ := keyFile(t)
 	ctx := context.Background()
 	if ok, err := records.RaiseWrapCount(ctx, p.masterKeyID[:], 1<<32-2, 1<<32); !ok || err != nil {
 		t.Fatalf("raise the count to 2³² − 2 = %v, %v; want true, nil", ok, err)
+	}
+
+	for name, wrong := range map[string][]byte{
+		"another key file":                      readFile(t, otherPath),
+		"other bytes under the master key's ID": readFile(t, relabel(t, otherPath, id)),
+	} {
+		if _, err := p.VerifyEscrow(ctx, wrong); !isNotEscrowed(p, err) {
+			t.Fatalf("escrow check of %s = %v, want ErrNotEscrowed naming the key", name, err)
+		}
 	}
 
 	copy := readFile(t, path)
@@ -119,10 +133,12 @@ func TestVerifyEscrowCountsOneWrap(t *testing.T) {
 }
 
 // The gate opens only for a pass in Config.Escrowed naming the master key's
-// ID and fingerprint: a fresh provider given the pass VerifyEscrow returned is
-// open, one given no pass, or a pass for the ID with another fingerprint, is
-// shut. A pass kept only in memory, or a key file replaced under its ID let
-// through, fails here.
+// ID and fingerprint with its proof: a fresh provider given the pass
+// VerifyEscrow returned is open, one given no pass, a pass for the ID with
+// another fingerprint, or the public ID and fingerprint with no proof or
+// another one, is shut. A pass kept only in memory, a key file replaced under
+// its ID let through, or a pass anyone can write from public values, fails
+// here.
 func TestEscrowGateFromConfig(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -140,7 +156,9 @@ func TestEscrowGateFromConfig(t *testing.T) {
 		{"the pass", []Escrow{pass}, true},
 		{"no pass", nil, false},
 		{"the ID with another fingerprint", []Escrow{{MasterKeyID: id, Fingerprint: [32]byte{1}}}, false},
-		{"the fingerprint under another ID", []Escrow{{MasterKeyID: uuid.NewString(), Fingerprint: pass.Fingerprint}}, false},
+		{"the fingerprint under another ID", []Escrow{{MasterKeyID: uuid.NewString(), Fingerprint: pass.Fingerprint, Proof: pass.Proof}}, false},
+		{"the ID and fingerprint with no proof", []Escrow{{MasterKeyID: id, Fingerprint: pass.Fingerprint}}, false},
+		{"the ID and fingerprint with another proof", []Escrow{{MasterKeyID: id, Fingerprint: pass.Fingerprint, Proof: [32]byte{1}}}, false},
 	} {
 		fresh, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase, Escrowed: tc.escrowed}, Deps{Records: keystest.NewRecords(), Rand: rand.Reader})
 		if err != nil {
@@ -158,17 +176,22 @@ func TestEscrowGateFromConfig(t *testing.T) {
 
 // Reconfigure refuses a key file holding another master key, by ID or by
 // bytes under the same ID, naming both IDs, and changes nothing: the provider
-// still wraps and unwraps under its own key and its gate stays as it was. It
-// takes a new passphrase and an added pass at once: the gate opens and the
-// next escrow check opens its copy with the new passphrase. A master key
-// swapped at run time, or a live change that needs a restart, fails here.
+// still wraps and unwraps under its own key and its gate stays as it was. A
+// pass added opens the gate and a pass dropped shuts it. A new passphrase
+// voids the pass made under the old one: the gate stays shut until a check of
+// the copy under the new passphrase passes and its pass is handed back. A
+// master key swapped at run time, a live change that needs a restart, passes
+// merged across calls, or an old pass outliving its passphrase, fails here.
 func TestReconfigure(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	p, _, path, id, key := escrowProvider(t)
+	p, _, path, id, _ := escrowProvider(t)
 	otherPath, otherID, _ := keyFile(t)
 	ctx := context.Background()
-	pass := Escrow{MasterKeyID: id, Fingerprint: fingerprint(key)}
+	pass, err := p.VerifyEscrow(ctx, readFile(t, path))
+	if err != nil {
+		t.Fatalf("VerifyEscrow: %v", err)
+	}
 
 	ns := entity.NewNamespaceID()
 	aad := wrapAAD(ns[:], keys.KindDataKey, "k1")
@@ -196,22 +219,52 @@ func TestReconfigure(t *testing.T) {
 	if _, err := p.unwrap(before[0], aad); err != nil {
 		t.Errorf("unwrap, after the refused Reconfigures, of a wrap made before them: %v", err)
 	}
+	after, err := p.wrap(ctx, sealIn{aad: aad, key: make([]byte, 32)})
+	if err != nil {
+		t.Fatalf("wrap after the refused Reconfigures: %v", err)
+	}
+	if !bytes.Contains(after[0], p.masterKeyID[:]) {
+		t.Errorf("wrap after the refused Reconfigures does not name master key %x", p.masterKeyID)
+	}
+	if _, err := p.unwrap(after[0], aad); err != nil {
+		t.Errorf("unwrap, after the refused Reconfigures, of a wrap made after them: %v", err)
+	}
 
-	const newPassphrase = "a new passphrase for the same key"
-	newPath := repassphrase(t, path, newPassphrase)
 	escrowed := []Escrow{pass}
-	if err := p.Reconfigure(ctx, Config{KeyFile: newPath, Passphrase: newPassphrase, Escrowed: escrowed}); err != nil {
-		t.Fatalf("Reconfigure with a new passphrase and a pass = %v, want nil", err)
+	if err := p.Reconfigure(ctx, Config{KeyFile: path, Passphrase: passphrase, Escrowed: escrowed}); err != nil {
+		t.Fatalf("Reconfigure adding the pass = %v, want nil", err)
 	}
 	escrowed[0] = Escrow{}
 	if err := p.checkEscrow(); err != nil {
 		t.Errorf("gate after Reconfigure handed it the pass, the caller's slice since cleared = %v, want open", err)
 	}
-	if _, err := p.VerifyEscrow(ctx, readFile(t, newPath)); err != nil {
-		t.Errorf("VerifyEscrow of a copy under the new passphrase = %v, want nil", err)
+	if err := p.Reconfigure(ctx, Config{KeyFile: path, Passphrase: passphrase}); err != nil {
+		t.Fatalf("Reconfigure dropping the pass = %v, want nil", err)
+	}
+	if err := p.checkEscrow(); !isNotEscrowed(p, err) {
+		t.Errorf("gate after Reconfigure dropped the pass = %v, want shut", err)
+	}
+
+	const newPassphrase = "a new passphrase for the same key"
+	newPath := repassphrase(t, path, newPassphrase)
+	if err := p.Reconfigure(ctx, Config{KeyFile: newPath, Passphrase: newPassphrase, Escrowed: []Escrow{pass}}); err != nil {
+		t.Fatalf("Reconfigure with a new passphrase and the old pass = %v, want nil", err)
+	}
+	if err := p.checkEscrow(); !isNotEscrowed(p, err) {
+		t.Errorf("gate with a new passphrase and the pass made under the old one = %v, want shut", err)
 	}
 	if _, err := p.VerifyEscrow(ctx, readFile(t, path)); !isNotEscrowed(p, err) {
 		t.Errorf("VerifyEscrow of a copy under the old passphrase = %v, want ErrNotEscrowed", err)
+	}
+	newPass, err := p.VerifyEscrow(ctx, readFile(t, newPath))
+	if err != nil {
+		t.Fatalf("VerifyEscrow of a copy under the new passphrase = %v, want nil", err)
+	}
+	if err := p.Reconfigure(ctx, Config{KeyFile: newPath, Passphrase: newPassphrase, Escrowed: []Escrow{newPass}}); err != nil {
+		t.Fatalf("Reconfigure with the new passphrase's pass = %v, want nil", err)
+	}
+	if err := p.checkEscrow(); err != nil {
+		t.Errorf("gate with the pass made under the new passphrase = %v, want open", err)
 	}
 }
 

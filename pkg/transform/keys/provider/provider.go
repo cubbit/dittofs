@@ -57,6 +57,10 @@ type Config struct {
 type Escrow struct {
 	MasterKeyID string // as the key file records it
 	Fingerprint [32]byte
+	// Proof is HMAC-SHA256 under the master key over the escrow-pass label,
+	// the master key's ID and the passphrase the copy opened under, so only
+	// the key's holder can make a pass, and a passphrase change voids it.
+	Proof [32]byte
 }
 
 // StorageKey is one storage wrapping key, by its ID and fingerprint.
@@ -89,7 +93,14 @@ type Provider struct {
 	masterKeyFP [32]byte
 
 	// cfg is the Config last given to New or Reconfigure.
-	cfg atomic.Pointer[Config]
+	cfg atomic.Pointer[config]
+}
+
+// config is a Config with the escrow proof its passphrase gives the master
+// key, which a pass must carry to open the gate.
+type config struct {
+	Config
+	proof [32]byte
 }
 
 // fingerprintLabel is what a fingerprint is computed over (RFC 5 §2.5).
@@ -100,6 +111,21 @@ const fingerprintLabel = "dittofs key check v1"
 func fingerprint(material []byte) (f [32]byte) {
 	m := hmac.New(sha256.New, material)
 	m.Write([]byte(fingerprintLabel))
+	m.Sum(f[:0])
+	return f
+}
+
+// escrowPassLabel begins what an escrow pass's proof is computed over.
+const escrowPassLabel = "dittofs escrow pass v1"
+
+// escrowProof is HMAC-SHA256(key, "dittofs escrow pass v1" ‖ masterKeyID ‖
+// passphrase): the proof of a pass for the master key key, named masterKeyID,
+// whose copy opens under passphrase.
+func escrowProof(key []byte, masterKeyID [16]byte, passphrase string) (f [32]byte) {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(escrowPassLabel))
+	m.Write(masterKeyID[:])
+	m.Write([]byte(passphrase))
 	m.Sum(f[:0])
 	return f
 }
@@ -171,7 +197,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.setConfig(cfg)
+	p.setConfig(cfg, key)
 	return p, nil
 }
 

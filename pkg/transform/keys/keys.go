@@ -113,7 +113,9 @@ var (
 	// lets wrapping resume.
 	ErrWrapLimit = errors.New("keys: master key wrap limit reached")
 	// ErrNotEscrowed is a key-file master key whose off-host escrow has not
-	// been verified, where RFC 5 Appendix B.2 requires it: creating an
-	// encrypting namespace on it is refused until its escrow check passes.
+	// been verified, where RFC 5 Appendix B.2 requires it: until its escrow
+	// check passes, creating an encrypting namespace, creating a backup policy
+	// for any namespace of the configuration, and the key becoming current by
+	// rotation are each refused.
 	ErrNotEscrowed = errors.New("keys: master key escrow not verified")
 )
