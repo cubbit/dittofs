@@ -5,11 +5,14 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"math/big"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cubbit/dittofs/pkg/remote"
 )
 
 // testCert is a PEM CERTIFICATE block of a self-signed certificate, built
@@ -175,6 +178,11 @@ func TestNamespaceSettingsValidate(t *testing.T) {
 		{"\xffns/", "prefix: is not valid UTF-8"},
 		{"a\x00/", "prefix: holds a control character"},
 		{"a\x7f/", "prefix: holds a control character"},
+		{"a\uFFFE/", "prefix: holds U+FFFE or U+FFFF"},
+		{"a\uFFFF/", "prefix: holds U+FFFE or U+FFFF"},
+		{"a\uFFFD/", ""},
+		{strings.Repeat("a", keyLimit-longestSuffix-1) + "/", ""},
+		{strings.Repeat("a", keyLimit-longestSuffix) + "/", "past S3's 1024-byte key limit"},
 		{"caf\u00e9/", ""},
 		{"a/b/", ""},
 	}
@@ -188,5 +196,18 @@ func TestNamespaceSettingsValidate(t *testing.T) {
 				t.Errorf("Validate() with prefix %q = %v, want an error naming %q", c.prefix, err, c.want)
 			}
 		})
+	}
+}
+
+// TestLongestSuffix holds longestSuffix to the keys the store writes: a block
+// key is exactly that long, and every control key is no longer.
+func TestLongestSuffix(t *testing.T) {
+	if got := len("blocks/" + hex.EncodeToString(make([]byte, len(remote.Name{})))); got != longestSuffix {
+		t.Errorf("block key suffix is %d bytes, longestSuffix is %d", got, longestSuffix)
+	}
+	for r := remote.Role(1); !strings.HasPrefix(r.String(), "Role("); r++ {
+		if got := len("control/" + r.String()); got > longestSuffix {
+			t.Errorf("control key suffix for role %s is %d bytes, past longestSuffix %d", r, got, longestSuffix)
+		}
 	}
 }
