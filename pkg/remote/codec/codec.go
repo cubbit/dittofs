@@ -19,7 +19,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"iter"
 	"log/slog"
 	"slices"
 	"time"
@@ -115,6 +114,11 @@ type Store struct {
 	rec   Recorder
 	cpu   CPU
 	known []uint8 // the format versions this binary knows
+
+	// alloc is where a read's header and body buffers come from, which a
+	// test replaces per instance to see each size asked before it is
+	// allocated.
+	alloc func(n int) []byte
 }
 
 // New builds the codec over st. It refuses a nil store, chain, function,
@@ -140,7 +144,7 @@ func newStore(st store, cfg Config, d Deps, known []uint8) (*Store, error) {
 	if err := check(st, cfg, d); err != nil {
 		return nil, err
 	}
-	s := &Store{st: st, cfg: cfg, log: d.Logger.With("component", "codec"), rec: d.Recorder, cpu: d.CPU, known: known}
+	s := &Store{st: st, cfg: cfg, log: d.Logger.With("component", "codec"), rec: d.Recorder, cpu: d.CPU, known: known, alloc: func(n int) []byte { return make([]byte, n) }}
 	if !writeVersion(cfg.Version, known) {
 		s.log.Error("the block format version to write is unknown: every put is refused, reads go on", "version", cfg.Version, "known", fmt.Sprintf("%d", known))
 	}
@@ -179,32 +183,6 @@ func writeVersion(v uint8, known []uint8) bool {
 	return slices.Contains(known, v)
 }
 
-// Get reads the chunks named in want, or the whole block when want is empty.
-// Ranges adjacent in the block are read with one request. Each chunk comes back
-// decoded and verified against its own hash (RFC 4 §3.4). A whole-block read
-// also recomputes the block's name from the header's nonce, chain ID and index
-// and the key scope, and refuses the block when it differs from name (RFC 4
-// §3.4, §4.4). m receives the encoded bytes as they arrive (RFC 4 §4.3, §4.4).
-//
-// A chunk's Bytes is borrowed until the caller's next iteration; a caller that
-// keeps them copies them (RFC 3 §1.3).
-//
-// remote.ErrNotFound means the block is absent or its block record is (Config.Census).
-// Either way it says nothing against the store's health: the caller re-resolves
-// the chunk, and does not take it for a block the store lost (RFC 4 §4.8,
-// RFC 8 §7.7).
-func (s *Store) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error] {
-	return func(yield func(remote.Chunk, error) bool) {
-		yield(remote.Chunk{}, unimplemented("Get"))
-	}
-}
-
-// Health is the remote store's probe of direction d, passed straight through
-// (RFC 4 §4.7).
-func (s *Store) Health(ctx context.Context, d remote.Direction) error {
-	return unimplemented("Health")
-}
-
 // MaxHeaderLen is the largest header format version v allows, and false for a
 // version this codec does not know (RFC 4 §3.2, §3.5). The content wiring
 // reads it before any Store exists, to bound the largest encoded block.
@@ -213,10 +191,4 @@ func MaxHeaderLen(v uint8) (n int, ok bool) {
 		return maxHeaderLenV1, true
 	}
 	return 0, false
-}
-
-// unimplemented is what a body not yet written returns: an error of RFC 4
-// §4.8's set, so a caller that reaches it sees a refusal rather than a panic.
-func unimplemented(op string) error {
-	return fmt.Errorf("codec: %s is not implemented: %w", op, remote.ErrInvalid)
 }
