@@ -69,7 +69,9 @@ func edgeProfiles(t *testing.T) []edgeProfile {
 // The stretch shapes of RFC 2 §10.2, each cut as the reference cuts it: an
 // empty stretch emits nothing and succeeds with either end; 1, Min - 1, Min,
 // Max and Max + 1 bytes keep their last chunk at whatever length is left,
-// never padded to Min; 3 × Max zeros end on a chunk of exactly Max under the
+// never padded to Min, and as zeros under the unkeyed table give one Max chunk
+// and a Max chunk then a 1-byte one, so a 1-byte tail is neither dropped nor
+// padded; 3 × Max zeros end on a chunk of exactly Max under the
 // unkeyed table, every chunk the buffer's length; and bases 0, 1 and
 // MaxInt64 - 4 × Max give offsets that tile from base, the last stretch
 // ending with its next byte at MaxInt64.
@@ -90,6 +92,19 @@ func TestCutStretchShapes(t *testing.T) {
 			}
 
 			zeros := carvetest.Bytes(carvetest.Zeros, 1, 3*s.Max())
+			if !e.keyed {
+				for _, want := range [][]int32{{int32(s.Max())}, {int32(s.Max()), 1}} {
+					n := s.Max() + len(want) - 1
+					got := mustCut(t, bytes.NewReader(zeros[:n]), 0, s, s.Max())
+					checkClean(t, fmt.Sprintf("%d zeros", n), got, referenceCut(e.gear, s, 0, zeros[:n]))
+					for i, c := range got {
+						if c.Length != want[i] {
+							t.Errorf("%d zeros, chunk %d: %d bytes, want %d", n, i, c.Length, want[i])
+						}
+					}
+				}
+			}
+
 			got := mustCut(t, bytes.NewReader(zeros), 0, s, s.Max())
 			checkClean(t, "3 × Max zeros", got, referenceCut(e.gear, s, 0, zeros))
 			if !e.keyed {
@@ -112,15 +127,16 @@ func TestCutStretchShapes(t *testing.T) {
 	}
 }
 
-// The buffer edges of RFC 2 §10.2, through a buffer of Max and of Max + 1
-// bytes, each cut as the reference cuts it. With a buffer that small Cut
-// refills after every chunk, so a chunk starting after a refill sees exactly
-// the buffer's length of bytes: the refill point is that many bytes past the
-// chunk's start. A boundary is put one byte before it, at it and one byte after
-// it by refillStretch; past Max the chunk is cut at Max whatever lies beyond,
-// so at Max + 1 bytes only "one byte before" has a content boundary in view.
-// Max zeros with a real end, and a real end whose tail, the last NextBoundary
-// call with final set, is shorter than Min, follow.
+// The buffer edges of RFC 2 §10.2, each cut as the reference cuts it. Through
+// a buffer of 2 × Max, the largest RFC 2 §10.5 allows, Cut refills only once
+// fewer than Max bytes past a chunk's end are held, so chunks are planted to
+// end with Max / 2, Max - 1, Max and Max + 1 bytes held, either side of that
+// threshold; the next chunk ends by content one byte before the refill point,
+// at it and one byte after it, which at Max / 2 held is under Max past its
+// start, and further from it is cut at Max. Through buffers of Max and Max + 1
+// bytes, Max zeros with a real end, a chunk the buffer's length, and a real
+// end whose tail, the last NextBoundary call with final set, is shorter than
+// Min, follow.
 func TestCutBufferEdges(t *testing.T) {
 	for _, e := range edgeProfiles(t) {
 		t.Run(e.name, func(t *testing.T) {
@@ -132,17 +148,35 @@ func TestCutBufferEdges(t *testing.T) {
 				w = refillWindow(t, s, long)
 			}
 
-			for _, n := range []int{s.Max(), s.Max() + 1} {
-				if !e.keyed {
+			if !e.keyed {
+				buf := 2 * s.Max()
+				for _, held := range []int{s.Max() / 2, s.Max() - 1, s.Max(), s.Max() + 1} {
 					for _, d := range []int{-1, 0, 1} {
-						stretch, end := refillStretch(s, long, w, n+d)
-						ref := referenceCut(e.gear, s, 0, stretch)
-						if len(ref) < 2 || int(ref[0].Length) != s.Max() || ref[1].Offset+int64(ref[1].Length) != int64(end) {
-							t.Fatalf("buffer %d, refill point %+d: the reference cuts %v, want Max zeros then a chunk ending at %d", n, d, ref[:min(2, len(ref))], end)
+						// The chunks before end held bytes short of the
+						// first fill's end, two of them once that is past
+						// Max; the next would end by content at buf + d.
+						at := buf - held
+						ends := []int{at}
+						if at > s.Max() {
+							ends = []int{at / 2, at}
 						}
-						checkClean(t, fmt.Sprintf("buffer %d: a boundary at the refill point %+d", n, d), mustCut(t, bytes.NewReader(stretch), 0, s, n), ref)
+						want := append(slices.Clone(ends), at+min(held+d, s.Max()))
+						stretch := plantedStretch(s, long, w, append(ends, buf+d)...)
+						ref := referenceCut(e.gear, s, 0, stretch)
+						if len(ref) < len(want) {
+							t.Fatalf("held %d, refill point %+d: the reference cuts %d chunks, want at least %d", held, d, len(ref), len(want))
+						}
+						for i, end := range want {
+							if got := ref[i].Offset + int64(ref[i].Length); got != int64(end) {
+								t.Fatalf("held %d, refill point %+d: the reference's chunk %d ends at %d, want %d", held, d, i, got, end)
+							}
+						}
+						checkClean(t, fmt.Sprintf("buffer 2 × Max, %d bytes held: a boundary at the refill point %+d", held, d), mustCut(t, bytes.NewReader(stretch), 0, s, buf), ref)
 					}
 				}
+			}
+
+			for _, n := range []int{s.Max(), s.Max() + 1} {
 
 				// A chunk exactly the buffer's length is the Max-byte chunk
 				// zeros give under the unkeyed table, in the Max-byte buffer;
@@ -153,7 +187,7 @@ func TestCutBufferEdges(t *testing.T) {
 				// The first end past the buffer, so the short tail comes after
 				// a refill; the last end is the input's, with no room after it.
 				i := slices.IndexFunc(ends, func(b int) bool { return b > n })
-				if i < 0 || i == len(ends)-1 {
+				if i < 0 || ends[i]+s.Min()/2 > len(long) {
 					t.Fatalf("buffer %d: no end of %d bytes of Random past the buffer leaves room for a tail", n, len(long))
 				}
 				tail := long[:ends[i]+s.Min()/2]
@@ -198,15 +232,18 @@ func refillWindow(t *testing.T, s carver.Settings, long []byte) int {
 	return 0
 }
 
-// refillStretch is a stretch under the unkeyed table whose second chunk
-// starts after a refill and would end, by content, l bytes in: Max zeros, the
-// first chunk; zeros up to long's window ending at w (refillWindow); then the
-// Max bytes of long after it. It returns the stretch and where its second
-// chunk ends: at Max + l, or Max + Max once l passes Max. Only the unkeyed
-// table promises zeros no boundary (RFC 2 §3.8), so a chunk runs out to Max
-// with no byte planted.
-func refillStretch(s carver.Settings, long []byte, w, l int) ([]byte, int) {
-	rest := long[w:min(w+s.Max(), len(long))]
+// plantedStretch is a stretch under the unkeyed table whose content
+// boundaries, each at least Target + 1 past the one before and at most Max,
+// sit at ends: zeros, with long's window ending at w (refillWindow) planted to
+// end at each, then the Max bytes of long after the window. Only the unkeyed
+// table promises zeros no boundary (RFC 2 §3.8), so a chunk past Max is cut
+// there and no byte but the planted ones ends a chunk by content.
+func plantedStretch(s carver.Settings, long []byte, w int, ends ...int) []byte {
+	last := ends[len(ends)-1]
+	p := make([]byte, last, last+s.Max())
+	for _, e := range ends {
+		copy(p[e-64:e], long[w-64:w])
+	}
 
-	return slices.Concat(make([]byte, s.Max()+l-64), long[w-64:w], rest), s.Max() + min(l, s.Max())
+	return append(p, long[w:min(w+s.Max(), len(long))]...)
 }
