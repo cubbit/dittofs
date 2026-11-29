@@ -41,9 +41,10 @@ func offer(t *testing.T, data []byte, base int64, s carver.Settings, buf []byte,
 }
 
 // heldAt is the index of the first chunk of ref an artificial end at limit
-// holds back: a chunk is cut only with Max bytes in view from its start.
+// holds back: a chunk is cut only with Max bytes in view from its start. It
+// subtracts rather than adds, since Offset + Max wraps for a base near MaxInt64.
 func heldAt(ref []carver.Chunk, from int, limit int64, s carver.Settings) int {
-	for from < len(ref) && ref[from].Offset+int64(s.Max()) <= limit {
+	for from < len(ref) && limit-ref[from].Offset >= int64(s.Max()) {
 		from++
 	}
 
