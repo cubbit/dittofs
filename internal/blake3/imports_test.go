@@ -20,7 +20,7 @@ var table = []archtest.Row{{
 }}
 
 // backing is lukechampine.com/blake3/guts and what it imports, transitively.
-var backing = []string{"lukechampine.com/blake3/guts", "github.com/klauspost/cpuid/v2", "golang.org/x/sys/unix"}
+var backing = []string{"lukechampine.com/blake3/guts", "github.com/klauspost/cpuid/v2"}
 
 // The package, its tests included, reaches only what its row allows, on every
 // platform the walk lists.
@@ -70,6 +70,10 @@ func TestImportRuleRefuses(t *testing.T) {
 		{"importing the carver", self, map[string][]string{
 			self: {archtest.Module + "pkg/carver"},
 		}, []string{"internal/blake3 reaches pkg/carver, which row internal/blake3 does not allow"}},
+		{"reaching the carver through a library", self, map[string][]string{
+			self:                           {"lukechampine.com/blake3/guts"},
+			"lukechampine.com/blake3/guts": {archtest.Module + "pkg/carver"},
+		}, []string{"internal/blake3 reaches pkg/carver through lukechampine.com/blake3/guts, which row internal/blake3 does not allow"}},
 		{"importing the library's own API", self, map[string][]string{
 			self: {"lukechampine.com/blake3"},
 		}, []string{"internal/blake3 imports lukechampine.com/blake3, which row internal/blake3 does not allow"}},

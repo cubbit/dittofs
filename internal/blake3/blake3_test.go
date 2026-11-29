@@ -216,8 +216,14 @@ func goroutinesCreated(t *testing.T) uint64 {
 }
 
 // The goroutine count sees a goroutine the library's Write starts, so a
-// count of zero above is evidence.
+// count of zero above is evidence. The library compresses serially at
+// GOMAXPROCS 1, so the test raises it to 2 for its run.
 func TestGoroutineCountSeesTheLibrarysWrite(t *testing.T) {
+	if prev := runtime.GOMAXPROCS(0); prev < 2 {
+		runtime.GOMAXPROCS(2)
+		t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
+	}
+
 	key := testKey()
 	p := input(1 << 20)
 

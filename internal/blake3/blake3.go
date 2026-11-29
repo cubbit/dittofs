@@ -1,12 +1,13 @@
 // Package blake3 is BLAKE3's keyed and key-derivation modes with 32 bytes of
-// output, for the paths that hash whole chunks: it allocates nothing and
-// starts no goroutine, at any input length.
+// output, for the paths that are to hash whole chunks: it allocates nothing
+// and starts no goroutine, at any input length.
 //
 // decision: the tree is assembled here, over lukechampine.com/blake3/guts's
-// compression primitives, because the library's own Hasher.Write starts a
-// goroutine per subtree once its input spans several BLAKE3 chunks and
-// allocates in proportion to it, so a chunk hashed through it per call could
-// keep neither count at zero. Measured against github.com/zeebo/blake3 v0.2.4
+// compression primitives, because the library's own Hasher.Write, given 64
+// KiB or more in one call (four or more full 16 KiB buffers), allocates a
+// chaining value per buffer and compresses them on min(buffers/2, GOMAXPROCS)
+// workers, starting up to GOMAXPROCS - 1 goroutines (none at GOMAXPROCS 1),
+// so a chunk hashed through it per call could keep neither count at zero. Measured against github.com/zeebo/blake3 v0.2.4
 // in both modes, from 0 bytes to 16 MiB, on arm64 and on amd64 under
 // emulation, which has neither AVX2 nor AVX-512 and so runs guts' generic
 // path: neither started a goroutine over 100 calls per length, this tree made

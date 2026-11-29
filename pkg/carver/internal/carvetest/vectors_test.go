@@ -289,8 +289,8 @@ func TestBLAKE3Modes(t *testing.T) {
 			t.Errorf("derived key from %d bytes: got %x, want %x", c.InputLen, got, derived)
 		}
 
-		// internal/blake3, which chunk IDs and block names hash through, in
-		// its two modes, with its 32 bytes of output.
+		// internal/blake3, which chunk IDs and block names are to hash
+		// through, in its two modes, with its 32 bytes of output.
 		var h shared.Hasher
 		h.InitKeyed((*[32]byte)(key))
 		h.Write(in)
