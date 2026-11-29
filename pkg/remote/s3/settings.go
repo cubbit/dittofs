@@ -104,7 +104,9 @@ func checkEndpoint(endpoint string) error {
 // checkPrefix refuses a prefix that is empty or does not end in "/", so a
 // namespace's keys never run on into a sibling's (ns/ beside ns2/). It does not
 // judge whether one prefix nests inside another (a/ beside a/b/). It also
-// refuses a prefix that is not valid UTF-8 or holds a control character.
+// refuses a prefix that is not valid UTF-8, holds a control character, or
+// holds U+FFFE or U+FFFF: a DeleteObjects body is XML, which cannot carry
+// those two, so its keys would name keys other than the stored ones.
 func checkPrefix(prefix string) error {
 	switch {
 	case !strings.HasSuffix(prefix, "/"):
@@ -113,6 +115,8 @@ func checkPrefix(prefix string) error {
 		return errors.New("is not valid UTF-8, which an S3 key must be")
 	case strings.ContainsFunc(prefix, unicode.IsControl):
 		return errors.New("holds a control character")
+	case strings.ContainsAny(prefix, "\uFFFE\uFFFF"):
+		return errors.New("holds U+FFFE or U+FFFF, which XML cannot carry")
 	}
 	return nil
 }

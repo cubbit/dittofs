@@ -175,6 +175,8 @@ func TestNamespaceSettingsValidate(t *testing.T) {
 		{"\xffns/", "prefix: is not valid UTF-8"},
 		{"a\x00/", "prefix: holds a control character"},
 		{"a\x7f/", "prefix: holds a control character"},
+		{"a\uFFFE/", "prefix: holds U+FFFE or U+FFFF"},
+		{"a\uFFFF/", "prefix: holds U+FFFE or U+FFFF"},
 		{"caf\u00e9/", ""},
 		{"a/b/", ""},
 	}
