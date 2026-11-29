@@ -320,7 +320,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   unexported `checkEndpoint` (`https://` and a host, and no query string, fragment or user info,
   so no credential rides in the URL); `NamespaceSettings.Validate` and `Open` call one
   `checkPrefix` (non-empty, ends in `/`, E4's D1, valid UTF-8, free of control bytes, and free of U+FFFE and U+FFFF, which a
-  DeleteObjects XML body cannot carry). The
+  DeleteObjects XML body cannot carry, and no longer than 1,024 bytes less the longest
+  suffix the store writes, so no key passes S3's key limit). The
   query, fragment, user-info, UTF-8 and control-byte refusals are the user's decision of
   2026-11-27. `Validate` and E5's `judgeClass` read one
   unexported allowlist of the classes whose gets need no restore (RFC 4 C.1): `STANDARD`,

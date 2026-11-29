@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/cubbit/dittofs/pkg/remote"
 )
 
 // Settings is a store configuration's settings (RFC 13 Appendix B) that the S3
@@ -101,12 +103,21 @@ func checkEndpoint(endpoint string) error {
 	return nil
 }
 
+// keyLimit is the longest object key S3 accepts, in bytes of UTF-8.
+const keyLimit = 1024
+
+// longestSuffix is the longest key the store writes after its prefix (RFC 4
+// Appendix C.2): a block's, blocks/ and the name in hex. Control keys are
+// shorter, which TestLongestSuffix holds for every role.
+const longestSuffix = len("blocks/") + 2*len(remote.Name{})
+
 // checkPrefix refuses a prefix that is empty or does not end in "/", so a
 // namespace's keys never run on into a sibling's (ns/ beside ns2/). It does not
 // judge whether one prefix nests inside another (a/ beside a/b/). It also
 // refuses a prefix that is not valid UTF-8, holds a control character, or
 // holds U+FFFE or U+FFFF: a DeleteObjects body is XML, which cannot carry
-// those two, so the request would name keys other than the stored ones.
+// those two, so the request would name keys other than the stored ones. And it
+// refuses a prefix so long that a key under it would pass S3's key limit.
 func checkPrefix(prefix string) error {
 	switch {
 	case !strings.HasSuffix(prefix, "/"):
@@ -117,6 +128,8 @@ func checkPrefix(prefix string) error {
 		return errors.New("holds a control character")
 	case strings.ContainsAny(prefix, "\uFFFE\uFFFF"):
 		return errors.New("holds U+FFFE or U+FFFF, which XML cannot carry")
+	case len(prefix)+longestSuffix > keyLimit:
+		return fmt.Errorf("is %d bytes, so a block key under it is %d, past S3's %d-byte key limit", len(prefix), len(prefix)+longestSuffix, keyLimit)
 	}
 	return nil
 }
