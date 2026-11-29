@@ -402,7 +402,7 @@ func TestKMIPCustody(t *testing.T) {
 	runCustody(t, func(t *testing.T) custody {
 		name := keyName(t)
 		l.newKey(t, name)
-		ks, err := newKeyService(l.config(name), nil)
+		ks, err := newKeyService(l.config(name), nil, nil)
 		if err != nil {
 			t.Fatalf("newKeyService: %v", err)
 		}
@@ -519,7 +519,7 @@ func TestKMIPWrapBindsTheKeyWrapAAD(t *testing.T) {
 	uid := l.newKey(t, name)
 	v := transformtest.LoadVectors(t).KeyWrap
 
-	ks, err := newKeyService(l.config(name), nil)
+	ks, err := newKeyService(l.config(name), nil, nil)
 	if err != nil {
 		t.Fatalf("newKeyService: %v", err)
 	}
@@ -686,18 +686,12 @@ func TestKMIPOpenFailures(t *testing.T) {
 	})
 
 	t.Run("the server's certificate expired on the client's clock", func(t *testing.T) {
-		// The custody takes no clock, so the row gives its client one: the
-		// custody's own client, built as connOf builds it, with the TLS
-		// configuration's clock set.
+		// The custody's TLS checks read Deps.Now.
 		at := func(now time.Time) *Provider {
-			p := newKMIP(t, l.config(name), records)
-			tlsCfg, err := kmip.TLSConfig(readFile(t, l.certPath), l.clientKey, readFile(t, l.caPath))
+			p, err := New(ctx, Config{KMIP: l.config(name)}, Deps{Records: records, Rand: rand.Reader, Now: func() time.Time { return now }})
 			if err != nil {
-				t.Fatalf("TLS configuration: %v", err)
+				t.Fatalf("New over the key service: %v", err)
 			}
-			tlsCfg.Time = func() time.Time { return now }
-			ks := p.custody.(*keyService)
-			ks.conn.Store(&serviceConn{client: kmip.NewClient(l.endpoint, tlsCfg, 0), qualifier: ks.conn.Load().qualifier})
 			return p
 		}
 		opens(t, at(time.Now()), ns)
@@ -783,7 +777,7 @@ func TestKMIPState(t *testing.T) {
 		t.Fatalf("Destroy key %s: %v", destroyed, err)
 	}
 
-	ks, err := newKeyService(l.config(name), nil)
+	ks, err := newKeyService(l.config(name), nil, nil)
 	if err != nil {
 		t.Fatalf("newKeyService: %v", err)
 	}
@@ -920,7 +914,7 @@ func TestKMIPAmbiguousName(t *testing.T) {
 	name := keyName(t)
 	l.newKey(t, name)
 	l.newKey(t, name)
-	ks, err := newKeyService(l.config(name), nil)
+	ks, err := newKeyService(l.config(name), nil, nil)
 	if err != nil {
 		t.Fatalf("newKeyService: %v", err)
 	}
