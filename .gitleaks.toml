@@ -8,6 +8,8 @@ description = "Known-safe placeholders and example values"
 paths = [
   # BLAKE3's published test vectors (upstream test_vectors.json), digests not credentials.
   '''^pkg/carver/internal/carvetest/testdata/blake3/test_vectors\.json$''',
+  # RFC 5's golden vectors: keys derived from fixed byte patterns, not credentials.
+  '''^pkg/transform/transformtest/testdata/vectors\.json$''',
 ]
 regexes = [
   # AWS's official documentation example key — not a real credential.

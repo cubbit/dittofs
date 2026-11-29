@@ -9,4 +9,7 @@
 // gen_vectors.py writes testdata/vectors.json with the BLAKE3 team's Python
 // binding; vectors_test.go recomputes every value in Go and holds the BLAKE3
 // library the carver uses to BLAKE3's published vectors.
+// The same script writes RFC 5's vectors, read by the transforms, to
+// pkg/transform/transformtest/testdata/vectors.json, whose chain IDs come from
+// the encoder the block name's chain does.
 package carvetest
