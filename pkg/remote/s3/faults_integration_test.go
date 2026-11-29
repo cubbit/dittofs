@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,7 +87,8 @@ var everyCall = []storeCall{
 		return err
 	}},
 	{"delete", "DeleteObjects", true, func(ctx context.Context, r *faultRig) error {
-		return r.batch.Delete(ctx, []remote.Name{{0xde}})[0]
+		// Two names, one repeated, so a result written to one slot alone shows.
+		return sameResult(r.batch.Delete(ctx, []remote.Name{{0xde}, {0xdf}, {0xde}}))
 	}},
 	{"delete_one_name", "DeleteObject", false, func(ctx context.Context, r *faultRig) error {
 		return r.oneName.Delete(ctx, []remote.Name{{0xde}})[0]
@@ -127,8 +129,21 @@ func readAll(rc io.ReadCloser, _ remote.StoredSum, err error) error {
 	return err
 }
 
-// requests counts the requests the rig's transport has seen.
-func (r *faultRig) requests() int { return len(r.tr.Requests()) }
+// sameResult is the first of a batch's results, or an error wrapping no
+// sentinel when any other result differs from it.
+func sameResult(errs []error) error {
+	for i, e := range errs {
+		if (e == nil) != (errs[0] == nil) || e != nil && e.Error() != errs[0].Error() {
+			return fmt.Errorf("result %d is %v, result 0 %v: want one result for the whole batch", i, e, errs[0])
+		}
+	}
+
+	return errs[0]
+}
+
+// requests counts the requests the rig's transport has seen: each reaches the
+// armed fault once.
+func (r *faultRig) requests() int { return int(r.f.seen.Load()) }
 
 // once makes c's call with e applied to its one request, and returns how many
 // requests it made and its error.
@@ -319,6 +334,7 @@ func TestFaultsWithoutAReplyWrapOneSentinel(t *testing.T) {
 
 			if r.f.armedFor() != "" {
 				t.Errorf("%s: the fault was never reached, want the call's one request %s", what, c.op)
+				r.f.arm("", 0) // so it cannot fire on the next row's request
 			}
 		}
 
@@ -454,6 +470,7 @@ type armed struct {
 	mode    mode
 	reached chan struct{}
 	release chan struct{}
+	seen    atomic.Int64 // requests that reached At
 }
 
 // arm sets the next request of op to be dropped or torn.
@@ -485,6 +502,7 @@ func (f *armed) armedFor() string {
 }
 
 func (f *armed) At(op string, _ []byte) (time.Duration, int, error) {
+	f.seen.Add(1)
 	f.mu.Lock()
 	if f.op == "" || op != f.op {
 		f.mu.Unlock()

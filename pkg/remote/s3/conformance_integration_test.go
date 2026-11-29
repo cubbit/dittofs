@@ -138,7 +138,7 @@ func unsigned(h http.Header) string {
 	}
 
 	for k := range h {
-		if strings.HasPrefix(k, "If-") || strings.HasPrefix(k, "X-Amz-Copy-Source-If-") {
+		if strings.HasPrefix(k, "If-") || strings.HasPrefix(k, "X-Amz-If-") || strings.HasPrefix(k, "X-Amz-Copy-Source-If-") {
 			return "carried the conditional header " + k
 		}
 	}
