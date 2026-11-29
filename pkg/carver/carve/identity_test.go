@@ -72,9 +72,7 @@ func TestBlockNameMovesWithEachInput(t *testing.T) {
 
 // BlockName is BLAKE3's key derivation under the name's context over
 // 0x10 ‖ scope ‖ nonce ‖ 0x20 ‖ chain ID ‖ IDs, for the golden block and for
-// a block of one chunk. A scope encoded with another length byte gives
-// another name: that restates RFC 2 §9's name row and cannot fail once the
-// derivation check passes.
+// a block of one chunk.
 func TestBlockNameIsTheDerivationOverItsInputs(t *testing.T) {
 	golden, _ := goldenName(t)
 	one := golden
@@ -88,19 +86,15 @@ func TestBlockNameIsTheDerivationOverItsInputs(t *testing.T) {
 		{"a block of one chunk", one},
 	} {
 		got := tc.in.name()
-		if want := derive(tc.in, 0x10); got != want {
+		if want := derive(tc.in); got != want {
 			t.Errorf("BlockName over %s: got %s, want the derivation %s", tc.what, got, want)
-		}
-		if other := derive(tc.in, 0x11); got == other {
-			t.Errorf("BlockName over %s: got %s, also the derivation with the scope's length byte 0x11", tc.what, got)
 		}
 	}
 }
 
-// derive is the name's construction written out, with scopeLen as the
-// scope's length byte.
-func derive(in nameInputs, scopeLen byte) entity.BlockName {
-	material := append([]byte{scopeLen}, in.scope[:]...)
+// derive is the name's construction written out.
+func derive(in nameInputs) entity.BlockName {
+	material := append([]byte{0x10}, in.scope[:]...)
 	material = append(material, in.nonce[:]...)
 	material = append(material, 0x20)
 	material = append(material, in.chain[:]...)

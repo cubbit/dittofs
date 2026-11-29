@@ -41,7 +41,7 @@ var carverTests = append(slices.Clone(archtest.Support), "pkg/carver/internal/ca
 // chunkerTests is what the chunker's tests may reach besides: the carver's
 // tests' reach, and carve with what it reaches, so a test cuts under the
 // settings the carver's constructor builds.
-var chunkerTests = append(slices.Clone(carverTests), "pkg/carver", "pkg/carver/carve", "pkg/metadata/entity")
+var chunkerTests = append(slices.Clone(carverTests), "internal/blake3", "pkg/carver", "pkg/carver/carve", "pkg/metadata/entity")
 
 // blake3Libs is lukechampine.com/blake3 with what it imports, guts among
 // them, which internal/blake3 is backed by: the entity package's libraries but
