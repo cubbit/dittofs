@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -42,18 +43,6 @@ func stored(t *testing.T, s *memory.Store) []remote.Name {
 	}
 
 	return out
-}
-
-// blockCalls counts the store's recorded puts and gets.
-func blockCalls(s *memory.Store) int {
-	n := 0
-	for _, c := range s.Load().Calls {
-		if c.Op == "put" || c.Op == "get" {
-			n++
-		}
-	}
-
-	return n
 }
 
 // A Fail returns its error as given, on a put, a get and a probe, and never
@@ -150,6 +139,23 @@ func TestFromAndCountSelectTheNthCall(t *testing.T) {
 	}
 }
 
+// The nth get alone fails under From n and Count 1, with Fail and with Cut.
+func TestFromSelectsTheNthGet(t *testing.T) {
+	for _, eff := range []memory.Effect{memory.Fail(remote.ErrTransient), memory.Cut(10)} {
+		for n := 1; n <= 5; n++ {
+			s, w := wrapped()
+			mustPut(t, s, blockA, first)
+			w.Inject(memory.Rule{Op: "get", From: n, Count: 1}, eff)
+
+			for i := 1; i <= 7; i++ {
+				if _, err := readThrough(t, w, blockA); (err != nil) != (i == n) {
+					t.Errorf("%T From %d: get %d: error %v, want failed %v", eff, n, i, err, i == n)
+				}
+			}
+		}
+	}
+}
+
 // Removing a rule stops it at once and leaves a rule injected after it
 // counting the calls it saw while the first was in force.
 func TestRemoveStopsARuleAndLaterRulesKeepCounting(t *testing.T) {
@@ -206,6 +212,20 @@ func TestALostReplyLeavesTheBlockStored(t *testing.T) {
 	}
 }
 
+// A Lose on a put the store refuses returns the store's error, not a lost
+// reply.
+func TestALoseOnARefusedPutReturnsTheStoresError(t *testing.T) {
+	s, w := wrapped()
+	w.Inject(memory.Rule{Op: "put"}, memory.Lose())
+
+	err := w.Put(t.Context(), blockA, bytes.NewReader(first), int64(len(first))+1, nil)
+	checkErr(t, "a put declared one byte long under Lose", err, remote.ErrInvalid)
+
+	if _, err := read(t, s, blockA); !errors.Is(err, remote.ErrNotFound) {
+		t.Errorf("get after a refused put under Lose: error %v, want ErrNotFound", err)
+	}
+}
+
 // A cut put stores nothing under its name, whatever byte it is cut at, and
 // fails wrapping ErrTransient; a body shorter than the cut is stored whole.
 func TestACutPutStoresNothing(t *testing.T) {
@@ -228,7 +248,19 @@ func TestACutPutStoresNothing(t *testing.T) {
 		})
 	}
 
+	// A body that reports its end with its last bytes is cut at its length too.
 	s, w := wrapped()
+	w.Inject(memory.Rule{Op: "put"}, memory.Cut(int64(len(first))))
+
+	if err := w.Put(t.Context(), blockA, iotest.DataErrReader(bytes.NewReader(first)), int64(len(first)), nil); !errors.Is(err, remote.ErrTransient) {
+		t.Errorf("put whose last Read ends it, cut at its length: error %v, want ErrTransient", err)
+	}
+
+	if _, err := read(t, s, blockA); !errors.Is(err, remote.ErrNotFound) {
+		t.Errorf("get after that cut put: error %v, want ErrNotFound", err)
+	}
+
+	s, w = wrapped()
 	w.Inject(memory.Rule{Op: "put"}, memory.Cut(int64(len(first))+1))
 
 	if err := putThrough(t, w, blockA, first); err != nil {
@@ -241,132 +273,123 @@ func TestACutPutStoresNothing(t *testing.T) {
 }
 
 // A cut get's reader yields exactly the bytes before the cut, then fails
-// wrapping ErrTransient; closing it ends the get in the store's record.
+// wrapping ErrTransient, a cut at the block's length included; closing it ends
+// the get in the store's record.
 func TestACutGetFailsAfterExactlyItsBytes(t *testing.T) {
-	s, w := wrapped()
-	mustPut(t, s, blockA, first)
+	for _, after := range []int{0, 1, 37, len(first) - 1, len(first)} {
+		t.Run(fmt.Sprint(after), func(t *testing.T) {
+			s, w := wrapped()
+			mustPut(t, s, blockA, first)
+			w.Inject(memory.Rule{Op: "get"}, memory.Cut(int64(after)))
 
-	const after = 37
+			got, err := readThrough(t, w, blockA)
+			if !errors.Is(err, remote.ErrTransient) {
+				t.Errorf("reading a get cut after %d bytes: error %v, want ErrTransient", after, err)
+			}
 
-	w.Inject(memory.Rule{Op: "get"}, memory.Cut(after))
+			if !bytes.Equal(got, first[:after]) {
+				t.Errorf("a get cut after %d bytes yielded %d bytes, want the block's first %d", after, len(got), after)
+			}
 
-	r, _, err := w.Get(t.Context(), blockA, remote.Range{})
-	if err != nil {
-		t.Fatalf("Get under Cut: %v", err)
-	}
-
-	got, err := io.ReadAll(r)
-	if !errors.Is(err, remote.ErrTransient) {
-		t.Errorf("reading a cut get: error %v, want ErrTransient", err)
-	}
-
-	if !bytes.Equal(got, first[:after]) {
-		t.Errorf("a get cut after %d bytes yielded %d bytes, want the block's first %d", after, len(got), after)
-	}
-
-	if err := r.Close(); err != nil {
-		t.Errorf("Close of a cut get: %v", err)
-	}
-
-	if l := s.Load(); l.InFlight != 0 {
-		t.Errorf("InFlight after a cut get's reader closed: %d, want 0", l.InFlight)
+			if l := s.Load(); l.InFlight != 0 {
+				t.Errorf("InFlight after a cut get's reader closed: %d, want 0", l.InFlight)
+			}
+		})
 	}
 }
 
-// gatedReader yields body once release closes, signalling entered on its
-// first Read: a put over it stays in the store's call until then.
+// gatedReader closes entered on its first Read, then blocks there until
+// release closes and yields r. A put over it is in the store's call, and in
+// its record of calls in flight, once entered closes, since the store records
+// a put before it reads its body.
 type gatedReader struct {
 	r       io.Reader
+	entered chan struct{}
 	release <-chan struct{}
 	once    sync.Once
 }
 
 func (g *gatedReader) Read(p []byte) (int, error) {
-	g.once.Do(func() { <-g.release })
+	g.once.Do(func() {
+		close(g.entered)
+		<-g.release
+	})
+
 	return g.r.Read(p)
 }
 
-// waitInFlight waits until the store's record shows n calls in flight. It
-// polls the condition itself; the deadline only bounds a hang.
-func waitInFlight(t *testing.T, s *memory.Store, n int) {
+// backstop bounds every wait on an event, so a hang fails the test.
+const backstop = 30 * time.Second
+
+// heldPut starts a put of first under n through st that stays in the store's
+// call until release closes, and returns once the store is reading its body,
+// with the channel its result arrives on. A put that returns before that fails
+// the test with its error.
+func heldPut(t *testing.T, st remote.Store, n remote.Name, release <-chan struct{}) <-chan error {
 	t.Helper()
 
-	deadline := time.Now().Add(10 * time.Second)
-	for s.Load().InFlight != n {
-		if time.Now().After(deadline) {
-			t.Fatalf("calls in flight: %d, want %d", s.Load().InFlight, n)
-		}
-
-		time.Sleep(time.Millisecond)
-	}
-}
-
-// heldPut starts a put through st of body that stays in the store's call until
-// release closes, and returns its result's channel once the store's record
-// shows it in flight with inFlight calls.
-func heldPut(t *testing.T, st remote.Store, s *memory.Store, n remote.Name, release <-chan struct{}, inFlight int) <-chan error {
-	t.Helper()
-
+	g := &gatedReader{r: bytes.NewReader(first), entered: make(chan struct{}), release: release}
 	done := make(chan error, 1)
 
-	go func() {
-		done <- st.Put(context.Background(), n, &gatedReader{r: bytes.NewReader(first), release: release}, int64(len(first)), nil)
-	}()
+	go func() { done <- st.Put(t.Context(), n, g, int64(len(first)), nil) }()
 
-	waitInFlight(t, s, inFlight)
+	select {
+	case <-g.entered:
+	case err := <-done:
+		t.Fatalf("put of %x returned %v before the store read its body", n[:1], err)
+	case <-time.After(backstop):
+		t.Fatalf("put of %x never reached the store", n[:1])
+	}
 
 	return done
 }
 
 // A When reading the store's record of calls in flight, as the call enters,
-// fails a ninth concurrent put and lets the eighth through.
-func TestAWhenOnTheStoresLoadFailsTheNinthConcurrentPut(t *testing.T) {
-	s, w := wrapped()
-	w.Inject(memory.Rule{Op: "put", When: func(memory.Match) bool { return s.Load().InFlight >= 8 }}, memory.Fail(remote.ErrThrottled))
+// fails the put that finds eight in flight and lets every earlier one through.
+// The held puts go through the wrapper, or straight to the store so the
+// wrapper never sees them: the condition is the store's record, which counts
+// both alike.
+func TestAWhenOnTheStoresLoadFailsAPutPastEightInFlight(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		direct bool
+		held   int
+	}{{"through the wrapper", false, 8}, {"straight to the store", true, 16}} {
+		t.Run(c.name, func(t *testing.T) {
+			s, w := wrapped()
+			w.Inject(memory.Rule{Op: "put", When: func(memory.Match) bool { return s.Load().InFlight >= 8 }}, memory.Fail(remote.ErrThrottled))
 
-	release := make(chan struct{})
+			release := make(chan struct{})
+			stop := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(stop)
 
-	var held []<-chan error
-	for i := 1; i <= 8; i++ {
-		held = append(held, heldPut(t, w, s, remote.Name{byte(i)}, release, i))
-	}
+			var st remote.Store = w
+			if c.direct {
+				st = s
+			}
 
-	if err := putThrough(t, w, remote.Name{9}, first); !errors.Is(err, remote.ErrThrottled) {
-		t.Errorf("ninth concurrent put: error %v, want ErrThrottled", err)
-	}
+			var held []<-chan error
+			for i := 1; i <= c.held; i++ {
+				held = append(held, heldPut(t, st, remote.Name{byte(i)}, release))
+			}
 
-	close(release)
+			if err := putThrough(t, w, remote.Name{0xff}, first); !errors.Is(err, remote.ErrThrottled) {
+				t.Errorf("a put through the wrapper with %d in flight: error %v, want ErrThrottled", c.held, err)
+			}
 
-	for i, done := range held {
-		if err := <-done; err != nil {
-			t.Errorf("put %d of eight in flight: %v, want stored", i+1, err)
-		}
-	}
-}
+			stop()
 
-// The condition is the store's own record: sixteen puts held in the store
-// without passing the wrapper make the wrapper's next put fail.
-func TestAWhenOnTheStoresLoadCountsCallsTheWrapperNeverSaw(t *testing.T) {
-	s, w := wrapped()
-	w.Inject(memory.Rule{Op: "put", When: func(memory.Match) bool { return s.Load().InFlight >= 8 }}, memory.Fail(remote.ErrThrottled))
-
-	release := make(chan struct{})
-
-	var held []<-chan error
-	for i := 1; i <= 16; i++ {
-		held = append(held, heldPut(t, s, s, remote.Name{byte(i)}, release, i))
-	}
-
-	if err := putThrough(t, w, remote.Name{17}, first); !errors.Is(err, remote.ErrThrottled) {
-		t.Errorf("a put through the wrapper with sixteen held in the store: error %v, want ErrThrottled", err)
-	}
-
-	close(release)
-
-	for i, done := range held {
-		if err := <-done; err != nil {
-			t.Errorf("held put %d: %v, want stored", i+1, err)
-		}
+			for i, done := range held {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Errorf("held put %d of %d: %v, want stored", i+1, c.held, err)
+					}
+				case <-time.After(backstop):
+					t.Fatalf("held put %d never returned after its release", i+1)
+				}
+			}
+		})
 	}
 }
 
@@ -382,6 +405,26 @@ func TestAWhenOnTheAttemptFailsOnlyANamesFirstPut(t *testing.T) {
 		if err := putThrough(t, w, step.name, first); (err != nil) != step.fail {
 			t.Errorf("put of %x: error %v, want failed %v", step.name[:1], err, step.fail)
 		}
+	}
+}
+
+// A rule on a name matches and counts only the calls naming it.
+func TestARuleOnANameCountsOnlyThatName(t *testing.T) {
+	s, w := wrapped()
+	w.Inject(memory.Rule{Op: "put", Name: blockA, From: 2}, memory.Fail(remote.ErrTransient))
+
+	blockB := remote.Name{0xb}
+	for i, step := range []struct {
+		name remote.Name
+		fail bool
+	}{{blockA, false}, {blockB, false}, {blockB, false}, {blockA, true}} {
+		if err := putThrough(t, w, step.name, first); (err != nil) != step.fail {
+			t.Errorf("put %d, of %x: error %v, want failed %v", i+1, step.name[:1], err, step.fail)
+		}
+	}
+
+	if _, err := read(t, s, blockB); err != nil {
+		t.Errorf("get of the name the rule does not name: %v, want stored", err)
 	}
 }
 
@@ -437,6 +480,8 @@ func TestInjectPanicsOnAnEffectItsOpCannotTake(t *testing.T) {
 		{memory.Rule{Op: "delete"}, memory.Fail(remote.ErrTransient), []string{"Fail", "delete"}},
 		{memory.Rule{Op: "put", Dir: remote.DirPut}, memory.Fail(remote.ErrTransient), []string{"Fail", "put"}},
 		{memory.Rule{Op: "put", From: -1}, memory.Lose(), []string{"Lose", "From -1"}},
+		{memory.Rule{Op: "health", Name: blockA}, memory.Fail(remote.ErrTransient), []string{"Fail", "health"}},
+		{memory.Rule{}, nil, []string{"nil Effect"}},
 	} {
 		_, w := wrapped()
 
@@ -515,8 +560,8 @@ func TestCountHoldsUnderConcurrentCalls(t *testing.T) {
 		t.Errorf("twenty concurrent puts under Count 3: %d failed, want 3", failed)
 	}
 
-	if got := blockCalls(s); got != 17 {
-		t.Errorf("puts that reached the store: %d, want 17", got)
+	if got := stored(t, s); len(got) != 17 {
+		t.Errorf("blocks stored after twenty puts under Count 3: %d, want 17", len(got))
 	}
 }
 
@@ -550,7 +595,7 @@ func TestAClosedStoreRefusesBeforeAFault(t *testing.T) {
 func TestConformanceUnderARuleThatNeverFires(t *testing.T) {
 	never := func(w remote.Store) remote.Store {
 		w.(*memory.Wrapper).Inject(memory.Rule{When: func(memory.Match) bool { return false }}, memory.Fail(remote.ErrTransient))
-		w.(*memory.Wrapper).Inject(memory.Rule{Name: remote.Name{0xff, 0xfe}}, memory.Cut(0))
+		w.(*memory.Wrapper).Inject(memory.Rule{Name: remote.Name{0xff, 0xfe}}, memory.Cut(0)) // a name no row of remotetest puts
 
 		return w
 	}

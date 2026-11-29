@@ -12,8 +12,8 @@ import (
 // Wrapper is a fault around the in-memory store: it passes every call through
 // to the store but for the faults Inject adds, and while read-only it refuses
 // every write and the put probe as a namespace its credentials cannot write
-// refuses them, with ErrDenied of cause access, without reaching the store. It never answers a call in the
-// store's place with a success.
+// refuses them, with ErrDenied of cause access, without reaching the store.
+// It never answers a call in the store's place with a success.
 //
 // decision: Wrapper writes out every method of remote.Store rather than
 // embedding the store, and read-only refuses each write call it lists: Put,

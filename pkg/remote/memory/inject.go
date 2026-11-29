@@ -74,9 +74,10 @@ func Fail(err error) Effect {
 func Lose() Effect { return loseEffect{} }
 
 // Cut stops a put's or a get's body after `after` bytes, failing wrapping
-// remote.ErrTransient. A cut put stores nothing, since the store stores only a
-// body read whole. A body that ends before `after` bytes is not cut. A
-// negative after panics.
+// remote.ErrTransient in place of the rest and of its end, so a body of
+// exactly `after` bytes is cut too. A cut put stores nothing, since the store
+// stores only a body read whole. A body shorter than `after` bytes is not cut.
+// A negative after panics.
 func Cut(after int64) Effect {
 	if after < 0 {
 		panic(fmt.Sprintf("memory: Cut after %d bytes", after))
@@ -105,16 +106,25 @@ type injected struct {
 // before the store is reached, so the first Fail injected wins over every
 // other effect; Cuts wrap the body in injection order; a Lose acts only on a
 // put the store stored. Only put, get and health are matched: every other call
-// passes through. When runs under the wrapper's lock and must not call the
-// wrapper.
+// passes through, and a call to a closed store reaches the store, which
+// refuses it before any fault. A rule counts every call it matches, one an
+// earlier effect or the store ends included, so a Count can be used up
+// without taking effect. When runs under the wrapper's lock and must not call
+// the wrapper; two calls entering together may both pass a When on the load
+// before either reaches the store.
 //
 // decision: Inject panics, naming the effect and the operation, when r.Op
 // names an operation e cannot apply to (Lose on a get, Cut on a probe), since
 // that is a mistake in the test, not a fault the code under test should see;
 // a rule with Op "" matches only the calls its effect applies to. It panics
 // too on an Op outside the three, a Dir on a rule not of "health", and a
-// negative From or Count.
+// negative From or Count, a Name on a rule of "health", whose probes name no
+// block, and a nil e.
 func (w *Wrapper) Inject(r Rule, e Effect) (remove func()) {
+	if e == nil {
+		panic("memory: Inject of a nil Effect")
+	}
+
 	switch {
 	case r.Op != "" && r.Op != "put" && r.Op != "get" && r.Op != "health":
 		panic(fmt.Sprintf("memory: Inject of %s on op %q, want put, get, health or empty", e.effect(), r.Op))
@@ -122,6 +132,8 @@ func (w *Wrapper) Inject(r Rule, e Effect) (remove func()) {
 		panic(fmt.Sprintf("memory: Inject: %s cannot apply to a %s", e.effect(), r.Op))
 	case r.Dir != 0 && r.Op != "health":
 		panic(fmt.Sprintf("memory: Inject of %s: a direction on op %q, want health", e.effect(), r.Op))
+	case r.Op == "health" && r.Name != remote.Name{}:
+		panic(fmt.Sprintf("memory: Inject of %s: a name on a health rule", e.effect()))
 	case r.From < 0 || r.Count < 0:
 		panic(fmt.Sprintf("memory: Inject of %s: From %d, Count %d, want neither negative", e.effect(), r.From, r.Count))
 	}
@@ -210,9 +222,9 @@ func (w *Wrapper) put(ctx context.Context, name remote.Name, body io.Reader, siz
 }
 
 func (w *Wrapper) get(ctx context.Context, name remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
-	// A closed store refuses before any fault, as Wrapper's denied keeps it.
-	if err := w.s.open("Get"); err != nil {
-		return nil, remote.StoredSum{}, err
+	// A closed store refuses before any fault, and records the call.
+	if w.s.closed.Load() {
+		return w.s.Get(ctx, name, r)
 	}
 
 	effs := w.fire(Match{Op: "get", Dir: remote.DirGet, Name: name})
@@ -235,8 +247,8 @@ func (w *Wrapper) get(ctx context.Context, name remote.Name, r remote.Range) (io
 }
 
 func (w *Wrapper) health(ctx context.Context, d remote.Direction) error {
-	if err := w.s.open("Health"); err != nil {
-		return err
+	if w.s.closed.Load() {
+		return w.s.Health(ctx, d)
 	}
 
 	if err := failed(w.fire(Match{Op: "health", Dir: d})); err != nil {
@@ -247,7 +259,8 @@ func (w *Wrapper) health(ctx context.Context, d remote.Direction) error {
 }
 
 // cutReader yields left bytes of r, then fails wrapping remote.ErrTransient in
-// place of the next read. A body that ends first ends as r does.
+// place of the next read, or of the end r reports with its last bytes. A body
+// that ends first ends as r does.
 type cutReader struct {
 	r    io.Reader
 	left int64
@@ -264,6 +277,10 @@ func (c *cutReader) Read(p []byte) (int, error) {
 
 	n, err := c.r.Read(p)
 	c.left -= int64(n)
+
+	if err == io.EOF && c.left == 0 {
+		return n, fmt.Errorf("memory: body cut: %w", remote.ErrTransient)
+	}
 
 	return n, err
 }
