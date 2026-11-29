@@ -118,14 +118,17 @@ func TestCutStopsOnEmitsError(t *testing.T) {
 // A reader returning bytes with an error stops Cut before those bytes are cut,
 // and the error comes back unwrapped: at the first byte, the first fill's last
 // byte, the second fill's first and middle bytes, and the stretch's last byte.
-// Every other offset is the fault sweep's. One-byte reads make the byte that comes with the error the
-// last one served, so no chunk may reach it.
+// Every other offset is the fault sweep's. One-byte reads make the byte that
+// comes with the error the last one served, so no chunk may reach it. Whole
+// reads that fill the buffer, the first fill and the refill after the first
+// chunk, bring Max bytes into view with the error, so a Cut that cut them
+// before returning it would end a chunk past where that read began.
 func TestCutStopsBeforeBytesThatCameWithAnError(t *testing.T) {
 	s := settings64K(t, [32]byte{0: 1})
 	data := carvetest.Bytes(carvetest.Random, 5, 4*s.Max())
 	ref := mustCut(t, bytes.NewReader(data), 0, s, s.Max())
 
-	for _, n := range []int64{1, int64(s.Max()), int64(s.Max()) + 1, int64(s.Max() + s.Max()/2), int64(len(data))} {
+	for _, n := range []int64{1, int64(s.Max()), int64(s.Max()) + 1, int64(s.Max()) + int64(ref[0].Length)/2, int64(len(data))} {
 		r := iotest.OneByteReader(&failAt{r: bytes.NewReader(data), n: n, err: errPlanted})
 		got, err := cut(t, r, 0, s, s.Max())
 		if err != errPlanted {
@@ -135,6 +138,24 @@ func TestCutStopsBeforeBytesThatCameWithAnError(t *testing.T) {
 		if len(got) > 0 {
 			if last := got[len(got)-1]; last.Offset+int64(last.Length) > n-1 {
 				t.Fatalf("a reader failing with byte %d: a chunk ends at %d, past the bytes served before the error", n-1, last.Offset+int64(last.Length))
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		n, begin int64
+	}{
+		{"the first fill", int64(s.Max()), 0},
+		{"the refill after the first chunk", int64(s.Max()) + int64(ref[0].Length), int64(s.Max())},
+	} {
+		got, err := cut(t, &failAt{r: bytes.NewReader(data), n: tc.n, err: errPlanted}, 0, s, s.Max())
+		if err != errPlanted {
+			t.Fatalf("a reader failing on %s: err %v, want the planted error itself", tc.name, err)
+		}
+		checkPrefix(t, "a reader failing on "+tc.name, got, ref)
+		if len(got) > 0 {
+			if last := got[len(got)-1]; last.Offset+int64(last.Length) > tc.begin {
+				t.Fatalf("a reader failing on %s: a chunk ends at %d, past %d, where the failing read began", tc.name, last.Offset+int64(last.Length), tc.begin)
 			}
 		}
 	}
@@ -186,8 +207,10 @@ func TestCutReturnsTheReadersError(t *testing.T) {
 // A reader returning no bytes and no error is not the end: 99 such reads in a
 // row and then its data give the clean run, and so do 99 before every piece
 // of a stretch served in pieces that straddle the refills, since a read with
-// bytes ends the run; 100 in a row fail Cut with io.ErrNoProgress rather than
-// spin on it.
+// bytes ends the run, and so do 99 right before the end, alone or behind the
+// data, since io.EOF is the end however many empty reads came before it; 100
+// in a row fail Cut with io.ErrNoProgress rather than spin on it, before the
+// first byte or at a refill with chunks already delivered.
 func TestCutBoundsEmptyReads(t *testing.T) {
 	s := settings64K(t, [32]byte{0: 1})
 	data := carvetest.Bytes(carvetest.Random, 13, 3*s.Max())
@@ -203,8 +226,24 @@ func TestCutBoundsEmptyReads(t *testing.T) {
 	}
 	checkClean(t, fmt.Sprintf("99 empty reads before each of %d pieces", len(pieces)), mustCut(t, io.MultiReader(pieces...), 0, s, s.Max()), ref)
 
+	checkClean(t, "99 empty reads before the end", mustCut(t, io.MultiReader(bytes.NewReader(data), &stall{r: bytes.NewReader(nil), n: 99}), 0, s, s.Max()), ref)
+	if got := mustCut(t, &stall{r: bytes.NewReader(nil), n: 99}, 0, s, s.Max()); len(got) != 0 {
+		t.Errorf("99 empty reads and then the end: %d chunks, want none", len(got))
+	}
+
 	got, err := cut(t, &stall{r: bytes.NewReader(data), n: 100}, 0, s, s.Max())
 	if err != io.ErrNoProgress || len(got) != 0 {
 		t.Errorf("100 empty reads: %d chunks and %v, want none and io.ErrNoProgress", len(got), err)
+	}
+
+	// The first fill reads Max bytes and cuts one chunk; its refill then
+	// meets the stall. cut checks consumed against the chunks emitted.
+	got, err = cut(t, io.MultiReader(bytes.NewReader(data[:s.Max()]), &stall{r: bytes.NewReader(data[s.Max():]), n: 100}), 0, s, s.Max())
+	if err != io.ErrNoProgress {
+		t.Errorf("100 empty reads at the first refill: err %v, want io.ErrNoProgress", err)
+	}
+	checkPrefix(t, "100 empty reads at the first refill", got, ref)
+	if len(got) != 1 {
+		t.Errorf("100 empty reads at the first refill: %d chunks, want 1, the clean run's first", len(got))
 	}
 }
