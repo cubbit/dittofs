@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"testing"
 
+	"github.com/gemalto/kmip-go"
 	"github.com/gemalto/kmip-go/kmip14"
 )
 
@@ -21,6 +22,20 @@ func FuzzReadMessage(f *testing.F) {
 	over := make([]byte, headerLen)
 	binary.BigEndian.PutUint32(over[4:8], maxMessageSize+1)
 	f.Add(over)
+	// Whole responses, so the Get and GetAttributes decodes are in range.
+	f.Add([]byte(response(f, kmip14.OperationGet, kmip14.ResultStatusSuccess, 0, kmip.GetResponsePayload{
+		ObjectType: kmip14.ObjectTypeSymmetricKey, UniqueIdentifier: "uid-1",
+		SymmetricKey: &kmip.SymmetricKey{KeyBlock: kmip.KeyBlock{
+			KeyFormatType:          kmip14.KeyFormatTypeRaw,
+			KeyValue:               &kmip.KeyValue{KeyMaterial: bytes.Repeat([]byte{0xA7}, 32)},
+			CryptographicAlgorithm: kmip14.CryptographicAlgorithmAES,
+			CryptographicLength:    256,
+		}},
+	})))
+	f.Add([]byte(response(f, kmip14.OperationGetAttributes, kmip14.ResultStatusSuccess, 0, getAttributesResponsePayload{
+		UniqueIdentifier: "uid-1",
+		Attribute:        []kmip.Attribute{kmip.NewAttributeFromTag(kmip14.TagState, 0, kmip14.StateActive)},
+	})))
 	f.Fuzz(func(t *testing.T, in []byte) {
 		r := bytes.NewReader(in)
 		got, err := readMessage(r)
@@ -50,6 +65,7 @@ func FuzzReadMessage(f *testing.F) {
 		}
 		if raw, err := decodeResponse(kmip14.OperationGet, got); err == nil {
 			_, _ = decodeSymmetricKey("uid-1", raw)
+			_, _ = decodeState("uid-1", raw)
 		}
 		_, _ = decodeSymmetricKey("uid-1", got)
 		_, _ = decodeState("uid-1", got)

@@ -96,6 +96,9 @@ func (c *Client) Do(ctx context.Context, op kmip14.Operation, payload any) (ttlv
 	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, fmt.Errorf("kmip: set deadline: %w", err)
 	}
+	// A cancelled context ends the write and read too, not only the dial.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stop()
 
 	req := kmip.RequestMessage{
 		RequestHeader: kmip.RequestHeader{

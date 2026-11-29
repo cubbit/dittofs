@@ -1,6 +1,7 @@
 package keyprovider
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,10 +10,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,5 +165,96 @@ func TestKMIPKeyErr(t *testing.T) {
 	err := kmipKeyErr(other)
 	if errors.Is(err, ErrInvalidConfig) || !errors.Is(err, other) || !strings.HasPrefix(err.Error(), "keyprovider: ") {
 		t.Fatalf("kmipKeyErr(dial failure) = %v, want the failure under keyprovider:, not ErrInvalidConfig", err)
+	}
+}
+
+// The retired key's decision over its state and its Get: a destroyed key is
+// refused for its state whatever the Get returned, and its material is
+// zeroed; a key of the wrong length is a configuration error; any other
+// state loads the key.
+func TestRetiredKMIPKey(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	length := fmt.Errorf("%w: key %q has unexpected length 16", kmip.ErrKeyLength, "uid-1")
+	for _, tc := range []struct {
+		name    string
+		state   kmip14.State
+		getErr  error
+		wantErr error
+	}{
+		{"destroyed", kmip14.StateDestroyed, nil, ErrKeyStateUnusable},
+		{"destroyed compromised", kmip14.StateDestroyedCompromised, nil, ErrKeyStateUnusable},
+		{"wrong length", kmip14.StateActive, length, ErrInvalidConfig},
+		{"compromised", kmip14.StateCompromised, nil, nil},
+		{"deactivated", kmip14.StateDeactivated, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := []byte{0xA7, 0xA7}
+			got, err := retiredKMIPKey("uid-1", tc.state, key, tc.getErr)
+			if tc.wantErr == nil {
+				if err != nil || !bytes.Equal(got, []byte{0xA7, 0xA7}) {
+					t.Fatalf("retiredKMIPKey in state %s: got %x, %v; want the key", tc.state, got, err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.wantErr) || got != nil {
+				t.Fatalf("retiredKMIPKey in state %s: got %x, %v; want no key and %v", tc.state, got, err, tc.wantErr)
+			}
+			if tc.getErr == nil && !bytes.Equal(key, []byte{0, 0}) {
+				t.Fatalf("retiredKMIPKey in state %s left the refused key's material %x, want it zeroed", tc.state, key)
+			}
+		})
+	}
+}
+
+// The configured TimeoutMS bounds the provider's call to the server: against
+// a server that accepts and never answers, construction fails after the
+// timeout and well before the transport's five-second default.
+func TestKMIP_TimeoutMSReachesTransport(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	cert, key := writeClientCert(t, t.TempDir())
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, conn)
+			mu.Unlock()
+			go func() { _, _ = io.Copy(io.Discard, conn) }()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		mu.Unlock()
+		<-done
+	})
+
+	const timeout = 300 * time.Millisecond
+	start := time.Now()
+	_, err = newKMIPProvider(context.Background(), Config{
+		Kind: KindKMIP, Endpoint: ln.Addr().String(), KeyUID: "uid-1",
+		ClientCert: cert, ClientKey: key, TimeoutMS: int(timeout / time.Millisecond),
+	})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("newKMIPProvider against a silent server: nil error")
+	}
+	// A bounded wait is the assertion here: no clock reaches the dialer. The
+	// call cannot end before its deadline, and the default would hold it 5s.
+	if elapsed < timeout || elapsed >= 4*time.Second {
+		t.Fatalf("newKMIPProvider against a silent server took %s, want about the %s TimeoutMS", elapsed, timeout)
 	}
 }

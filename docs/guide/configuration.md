@@ -168,7 +168,7 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 | `keys.<role>.kmip.client_cert` | path | none | The client certificate the node shows the KMIP server. |
 | `keys.<role>.kmip.client_key` | path | none | That certificate's key. |
 | `keys.<role>.kmip.key_uid` | string | none | The KMIP key that seals. |
-| `keys.<role>.kmip.timeout` | duration | none | How long a call to the KMIP server may take. |
+| `keys.<role>.kmip.timeout` | duration | `5s` | How long one call to the KMIP server may take, dial, TLS handshake, request and response together. Unset or zero is the default. |
 | `keys.<role>.kmip.retired_key_uids` | list of strings | none | Older KMIP keys that still open what they sealed. |
 
 What the two keys protect:

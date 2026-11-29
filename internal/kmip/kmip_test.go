@@ -61,6 +61,7 @@ func selfSigned(t *testing.T) (certPEM, keyPEM []byte) {
 func TestTLSConfig(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	certPEM, keyPEM := selfSigned(t)
+	_, otherKeyPEM := selfSigned(t)
 
 	cfg, err := TLSConfig(certPEM, keyPEM, nil)
 	if err != nil {
@@ -87,7 +88,8 @@ func TestTLSConfig(t *testing.T) {
 		want          string
 	}{
 		{"client cert not PEM", []byte("garbage"), keyPEM, nil, "load client cert"},
-		{"key not the cert's", certPEM, []byte("garbage"), nil, "load client cert"},
+		{"key not PEM", certPEM, []byte("garbage"), nil, "load client cert"},
+		{"key not the cert's", certPEM, otherKeyPEM, nil, "private key does not match public key"},
 		{"empty CA", certPEM, keyPEM, []byte{}, "server CA has no PEM certs"},
 		{"CA not PEM", certPEM, keyPEM, []byte("not a pem certificate"), "server CA has no PEM certs"},
 	} {
@@ -145,7 +147,7 @@ func TestExtractSymmetricKeyMaterial(t *testing.T) {
 }
 
 // response marshals a one-item response message for op.
-func response(t *testing.T, op kmip14.Operation, status kmip14.ResultStatus, reason kmip14.ResultReason, payload any) ttlv.TTLV {
+func response(t testing.TB, op kmip14.Operation, status kmip14.ResultStatus, reason kmip14.ResultReason, payload any) ttlv.TTLV {
 	t.Helper()
 	item := kmip.ResponseBatchItem{Operation: op, ResultStatus: status, ResponsePayload: payload}
 	if status != kmip14.ResultStatusSuccess {
@@ -167,7 +169,7 @@ func response(t *testing.T, op kmip14.Operation, status kmip14.ResultStatus, rea
 }
 
 // getPayload is the decoded payload of a successful Get carrying material.
-func getPayload(t *testing.T, objectType kmip14.ObjectType, material []byte) ttlv.TTLV {
+func getPayload(t testing.TB, objectType kmip14.ObjectType, material []byte) ttlv.TTLV {
 	t.Helper()
 	p := kmip.GetResponsePayload{ObjectType: objectType, UniqueIdentifier: "uid-1"}
 	if material != nil {
@@ -373,8 +375,8 @@ func closedEndpoint(t *testing.T) string {
 	return addr
 }
 
-// A dial to a closed listener fails within the timeout and names the
-// endpoint, and the reads over it name the key.
+// A dial to a closed listener fails, naming the endpoint, and the reads over
+// it name the key. TestTimeout holds the bound on the call.
 func TestDialClosedListener(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	certPEM, keyPEM := selfSigned(t)
@@ -383,18 +385,12 @@ func TestDialClosedListener(t *testing.T) {
 		t.Fatalf("TLSConfig: %v", err)
 	}
 	endpoint := closedEndpoint(t)
-	const timeout = 2 * time.Second
-	c := NewClient(endpoint, tlsCfg, timeout)
+	c := NewClient(endpoint, tlsCfg, 2*time.Second)
 	if c.Endpoint() != endpoint {
 		t.Fatalf("Endpoint() = %q, want %q", c.Endpoint(), endpoint)
 	}
-	start := time.Now()
 	_, getErr := c.GetSymmetricKey(context.Background(), "uid-1")
 	_, stateErr := c.State(context.Background(), "uid-1")
-	// A bounded wait is the assertion here: no clock reaches the dialer.
-	if elapsed := time.Since(start); elapsed > 2*timeout {
-		t.Fatalf("two dials took %s, want each within the %s timeout", elapsed, timeout)
-	}
 	for name, err := range map[string]error{"GetSymmetricKey": getErr, "State": stateErr} {
 		if err == nil || !strings.Contains(err.Error(), "dial "+endpoint) || !strings.Contains(err.Error(), "uid-1") {
 			t.Fatalf("%s: error %v, want a dial error naming %s and the uid", name, err, endpoint)
@@ -493,5 +489,56 @@ func TestTimeout(t *testing.T) {
 				t.Fatalf("State against a silent server did not return within 10s, want about the %s timeout", timeout)
 			}
 		})
+	}
+}
+
+// Cancelling the context ends a call stalled after the handshake at once,
+// not at the timeout.
+func TestCancelAfterHandshake(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	certPEM, keyPEM := selfSigned(t)
+	clientCfg, err := TLSConfig(certPEM, keyPEM, certPEM)
+	if err != nil {
+		t.Fatalf("TLSConfig: %v", err)
+	}
+	serverCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatalf("server key pair: %v", err)
+	}
+	serverCfg := &tls.Config{Certificates: []tls.Certificate{serverCert}, MinVersion: tls.VersionTLS12}
+	// The server signals once it holds the request, so the client is past
+	// its write and waiting on the answer when the context is cancelled.
+	gotRequest := make(chan struct{}, 1)
+	endpoint := silentListener(t, func(c net.Conn) {
+		tc := tls.Server(c, serverCfg)
+		if _, err := readMessage(tc); err == nil {
+			gotRequest <- struct{}{}
+		}
+		_, _ = io.Copy(io.Discard, tc)
+	})
+	c := NewClient(endpoint, clientCfg, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errc := make(chan error, 1)
+	go func() {
+		_, err := c.State(ctx, "uid-1")
+		errc <- err
+	}()
+	select {
+	case <-gotRequest:
+	case err := <-errc:
+		t.Fatalf("State returned %v before the server read its request", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server did not receive the request within 10s")
+	}
+	cancel()
+	// A bounded wait is the assertion here: the timeout is an hour.
+	select {
+	case err := <-errc:
+		if err == nil {
+			t.Fatal("State after cancel: nil error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("State did not return within 10s of its context's cancel, want at once")
 	}
 }

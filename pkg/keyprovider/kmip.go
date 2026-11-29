@@ -99,26 +99,38 @@ func retiredKeyStateErr(uid string, state kmip14.State) error {
 		ErrKeyStateUnusable, uid, state)
 }
 
-// kmipRetiredKeyLoader resolves one retired uid into its key material. A
-// key whose material the HSM has destroyed says so in those terms rather
-// than surfacing as a generic fetch failure. A compromised one is loaded
-// with a loud warning, because it is the input to a re-wrap decision.
+// kmipRetiredKeyLoader resolves one retired uid into its key material: it
+// reads the key's state and its material, and retiredKMIPKey decides.
 func kmipRetiredKeyLoader(ctx context.Context, client *kmip.Client) retiredKeyLoader {
 	return func(uid string) (string, []byte, error) {
 		state, err := client.State(ctx, uid)
 		if err != nil {
 			return uid, nil, fmt.Errorf("keyprovider: %w", err)
 		}
-		if err := retiredKeyStateErr(uid, state); err != nil {
-			return uid, nil, err
-		}
-		if state == kmip14.StateCompromised {
-			logger.Warn("retired master key is marked Compromised at the HSM; blocks already written are still being read under it",
-				"key_uid", uid)
-		}
-		k, err := fetchKMIPKey(ctx, client, uid)
-		return uid, k, err
+		key, getErr := client.GetSymmetricKey(ctx, uid)
+		key, err = retiredKMIPKey(uid, state, key, getErr)
+		return uid, key, err
 	}
+}
+
+// retiredKMIPKey decides a retired key from its state and the outcome of its
+// Get. A key whose material the HSM has destroyed says so in those terms
+// rather than surfacing as the Get's failure, and a key of the wrong length
+// is a configuration error. A compromised one is loaded with a loud warning,
+// because it is the input to a re-wrap decision.
+func retiredKMIPKey(uid string, state kmip14.State, key []byte, getErr error) ([]byte, error) {
+	if err := retiredKeyStateErr(uid, state); err != nil {
+		zeroKey(key)
+		return nil, err
+	}
+	if getErr != nil {
+		return nil, kmipKeyErr(getErr)
+	}
+	if state == kmip14.StateCompromised {
+		logger.Warn("retired master key is marked Compromised at the HSM; blocks already written are still being read under it",
+			"key_uid", uid)
+	}
+	return key, nil
 }
 
 // fetchKMIPKey retrieves one symmetric key from the HSM; a key that is not
