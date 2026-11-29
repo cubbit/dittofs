@@ -56,6 +56,52 @@ func TestTieringConfigsReadsEveryPage(t *testing.T) {
 		}
 	})
 
+	// A later page failing with what the first request would read as no
+	// configuration, a 501, fails the read: page 1 held an archive tier.
+	t.Run("later_page_fails", func(t *testing.T) {
+		c, _ := testClient(t, tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("continuation-token") == "" {
+				tieringPage(w, "first", "page-2")
+				return
+			}
+			w.WriteHeader(http.StatusNotImplemented)
+		}, false, nil), nil)
+
+		configs, err := tieringConfigs(t.Context(), c)
+
+		var v verdict
+		if err := setting(t.Context(), &v, featTiering, err, func() bool { return judgeTiering(configs, "p/") }); err == nil {
+			t.Errorf("setting of a listing whose page 2 answered 501 = nil, verdict %v; want the read failed", v[featTiering])
+		}
+	})
+
+	// A truncated page naming no new token, none or the one just sent, is a
+	// listing the read cannot finish, never its end.
+	for name, next := range map[string]func(tok string) string{
+		"no_token":       func(string) string { return "" },
+		"repeated_token": func(string) string { return "page-2" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := testClient(t, tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
+				tok := r.URL.Query().Get("continuation-token")
+				if tok == "" {
+					tieringPage(w, "first", "page-2")
+					return
+				}
+
+				w.Header().Set("Content-Type", "application/xml")
+				_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>`+
+					`<ListBucketIntelligentTieringConfigurationsOutput xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`+
+					`<IsTruncated>true</IsTruncated><NextContinuationToken>%s</NextContinuationToken>`+
+					`</ListBucketIntelligentTieringConfigurationsOutput>`, next(tok))
+			}, false, nil), nil)
+
+			if _, err := tieringConfigs(t.Context(), c); !errors.Is(err, remote.ErrTransient) {
+				t.Errorf("tieringConfigs of a truncated page with %s = %v, want ErrTransient", name, err)
+			}
+		})
+	}
+
 	t.Run("never_ends", func(t *testing.T) {
 		var n atomic.Int64
 		c, _ := testClient(t, tlsServer(t, func(w http.ResponseWriter, _ *http.Request) {

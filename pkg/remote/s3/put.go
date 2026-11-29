@@ -27,8 +27,8 @@ import (
 // C.3). It returns nil only once the service acknowledged the whole body and
 // any ETag matched. A put over an existing name replaces it, and no request
 // carries a condition. A sum missing or of the wrong length, a store whose
-// check proved nothing, a size above the client's largest block, the size the
-// check proved its mechanism at, and a stream shorter or longer than size are
+// check proved nothing, a size above the client's largest block (the check
+// proved its mechanism at the larger of it and a control object's bound), and a stream shorter or longer than size are
 // remote.ErrInvalid, and the service stores nothing; a reader that fails, or
 // ctx ending, comes back as itself.
 func (s *store) Put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {

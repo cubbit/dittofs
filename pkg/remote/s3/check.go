@@ -48,9 +48,13 @@ const cleanupTimeout = 30 * time.Second
 // decision: a store's open calls the service directly, outside the syncer.
 // Its calls are a fixed handful per open, not per backup or per block, and a
 // failure fails the open rather than any transfer, so no retry budget,
-// throttle limit or health count is at stake. Route them through a flow if
-// opens become frequent enough, a periodic re-read reopening per pass say,
-// that their requests show in a service's throttling.
+// throttle limit or health count is at stake. For the same reason the calls
+// it makes to the SDK directly (steps 1 to 3 and 5, and the cleanup) are not
+// counted in the store's request and byte metrics; those it makes through the
+// store's own calls (step 4's lists, the claim read, the health put) are.
+// Route them through a flow, and count them all, if opens become frequent
+// enough, a periodic re-read reopening per pass say, that their requests
+// show in a service's throttling or skew the metrics.
 func check(ctx context.Context, s *store) (Claim, verdict, error) {
 	c := s.c
 
@@ -88,6 +92,12 @@ func check(ctx context.Context, s *store) (Claim, verdict, error) {
 		v.merge(w)
 	}
 
+	// decision: step 5 reads versioning after steps 1 to 4 have written, in
+	// Appendix C.4's order, and the cleanup deletes carry no version ID; so on
+	// a versioned bucket every open leaves noncurrent versions of the check's
+	// keys, one as large as the largest object, which a mutable store never
+	// deletes. Read versioning before step 1 if refused opens on versioned
+	// buckets turn out to repeat.
 	if err := judgeSettings(ctx, c, s.prefix, ch, largest, &v); err != nil {
 		return Claim{}, verdict{}, err
 	}
@@ -151,10 +161,15 @@ func judgeSettings(ctx context.Context, c *Client, prefix string, ch choice, lar
 
 // setting judges f from its read's error, and from judge when the read
 // answered a configuration; a nil judge leaves f unverified unless the read
-// was refused. A read that failed is returned as the table maps it, a 404 the
+// was refused. A read that failed, or a failedRead, is returned as the table maps it, a 404 the
 // table reads as an absent object read as the invalid reply it is.
 func setting(ctx context.Context, v *verdict, f feature, err error, judge func() bool) error {
-	switch out := settingRead(f, err); {
+	out := settingRead(f, err)
+	if fr, ok := errors.AsType[*failedRead](err); ok {
+		err, out = fr.err, settingFailed
+	}
+
+	switch {
 	case out == settingFailed:
 		if e := fromSDK(ctx, opSetting, recorded{}, nil, err); !errors.Is(e, remote.ErrNotFound) {
 			return e
@@ -179,34 +194,54 @@ func setting(ctx context.Context, v *verdict, f feature, err error, judge func()
 const tieringPages = 100
 
 // tieringConfigs lists every tiering configuration of the bucket, page by
-// page, stopping at a page that is not truncated or names no new token; past
-// tieringPages the read fails as remote.ErrTransient.
+// page, to the first page that is not truncated. The first page's error is
+// returned as the SDK gave it, for settingRead to judge; a later page's error,
+// a truncated page naming no new token, and a listing still truncated past
+// tieringPages fail the read, since a configuration on a page not read could
+// archive what the store writes, and "no configuration" means something only
+// on the first request.
 func tieringConfigs(ctx context.Context, c *Client) ([]types.IntelligentTieringConfiguration, error) {
 	var (
 		all   []types.IntelligentTieringConfiguration
 		token *string
 	)
 
-	for range tieringPages {
+	for page := range tieringPages {
 		out, err := c.api.ListBucketIntelligentTieringConfigurations(ctx, &s3.ListBucketIntelligentTieringConfigurationsInput{
 			Bucket: &c.cfg.Bucket, ContinuationToken: token,
 		})
-		if err != nil {
+		if err != nil && page == 0 {
 			return nil, err
+		}
+
+		if err != nil {
+			return nil, &failedRead{err}
 		}
 
 		all = append(all, out.IntelligentTieringConfigurationList...)
 
-		next := aws.ToString(out.NextContinuationToken)
-		if !aws.ToBool(out.IsTruncated) || next == "" || next == aws.ToString(token) {
+		if !aws.ToBool(out.IsTruncated) {
 			return all, nil
+		}
+
+		next := aws.ToString(out.NextContinuationToken)
+		if next == "" || next == aws.ToString(token) {
+			return nil, &failedRead{fmt.Errorf("remote/s3: %s: tiering page %d truncated with no new token: %w", opSetting, page+1, remote.ErrTransient)}
 		}
 
 		token = &next
 	}
 
-	return nil, fmt.Errorf("remote/s3: %s: tiering configurations still truncated after %d pages: %w", opSetting, tieringPages, remote.ErrTransient)
+	return nil, &failedRead{fmt.Errorf("remote/s3: %s: tiering configurations still truncated after %d pages: %w", opSetting, tieringPages, remote.ErrTransient)}
 }
+
+// failedRead is a setting read that failed past its first reply, so setting
+// maps err as a failed read whatever its status, never as an answer.
+type failedRead struct{ err error }
+
+func (e *failedRead) Error() string { return e.err.Error() }
+
+func (e *failedRead) Unwrap() error { return e.err }
 
 // checkKeys are the keys steps 1 to 4 may write under ns, as integrity.go
 // and probe.go name them, block keys and others, which the store's Delete of
@@ -232,8 +267,9 @@ func checkKeys(ns string) []string {
 
 // cleanup deletes every key of checkKeys(ns), in one batch where step 3
 // proved one, else one key per request, stopping at the first failure so a
-// service that is down costs one more request, not one per key. The keys it
-// could not delete are logged at Warn, with prefix, and not returned.
+// service that is down costs one more request, not one per key. How many keys
+// it could not delete is logged at Warn, with the check namespace, and not
+// returned: nothing else deletes under it.
 func cleanup(ctx context.Context, c *Client, prefix, ns string, batch bool) {
 	keys := checkKeys(ns)
 	left := len(keys)
@@ -268,6 +304,6 @@ func cleanup(ctx context.Context, c *Client, prefix, ns string, batch bool) {
 	}
 
 	if left > 0 {
-		c.log.Warn("remote capability check left keys behind", "prefix", prefix, "left", left)
+		c.log.Warn("remote capability check left keys behind", "prefix", prefix, "namespace", ns, "left", left)
 	}
 }

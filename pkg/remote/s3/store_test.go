@@ -554,8 +554,8 @@ func TestOutcome(t *testing.T) {
 	}
 }
 
-// A Put one byte over the client's largest block, the size the check proved
-// its mechanism at, is refused with no request; one at it is sent.
+// A Put one byte over the client's largest block, at most the size the check
+// proved its mechanism at, is refused with no request; one at it is sent.
 func TestPutRefusesABlockOverTheLargest(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	srv, n := counting(t, md5ETag)

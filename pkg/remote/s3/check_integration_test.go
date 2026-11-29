@@ -24,9 +24,10 @@ import (
 )
 
 // openBlock is the largest block of a client whose open the tests check: above
-// the conformance suite's block, small enough that the two puts of it each
-// open makes stay cheap.
-const openBlock = 256 << 10
+// the conformance suite's block and a control object's bound, so the proof at
+// the larger of the two shows at the block, and small enough that the two puts
+// of it each open makes stay cheap.
+const openBlock = 320 << 10
 
 // openNS is the prefix every open test opens.
 const openNS = "ns/"
@@ -472,8 +473,9 @@ func TestOpenSurvivesAFailedCleanup(t *testing.T) {
 
 	r.capabilities(t, featBatchDelete)
 
-	// The keys left show the size step 1 proved its mechanism at: the
-	// client's largest block, the bound Put enforces.
+	// The keys left show the size step 1 proved its mechanism at: the larger
+	// of the client's largest block, the bound Put enforces, and a control
+	// object's bound, here the block.
 	if b, ok := r.stored(t, checkNS+"integrity/large"); !ok || len(b) != openBlock {
 		t.Errorf("the largest-block proof stored %d bytes, held %v; want %d, the client's largest block", len(b), ok, openBlock)
 	}
