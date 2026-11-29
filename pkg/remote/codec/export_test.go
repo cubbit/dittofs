@@ -11,3 +11,6 @@ func (a *allocRecord) alloc(n int) []byte {
 
 // makeBuf is an allocator that records nothing.
 func makeBuf(n int) []byte { return make([]byte, n) }
+
+// buffers is the count of chunk buffers p's Attempts hold now.
+func (p *Put) buffers() int { return int(p.bufs.Load()) }
