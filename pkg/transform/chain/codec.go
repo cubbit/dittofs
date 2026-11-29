@@ -206,13 +206,8 @@ func decodeErr(ctx context.Context, id transform.ID, err error) error {
 // runs before any step decodes and only refuses: it never changes how a body
 // decodes. Any encrypt-stage transform satisfies an encrypting namespace, so
 // replacing one encryption transform by another keeps older bodies readable.
-//
-// decision: a required transform that declined a chunk is absent from its
-// envelope, so requiring a compressor refuses every chunk it declined, which
-// the store wrote itself. RFC 5 §2.5 leaves require to the operator, to turn
-// on once the census shows no body lacks it, and frames it around
-// encryption, which never declines. Refuse such a name at NewChain if a
-// store ever requires a transform that can decline.
+// NewChain refuses to require a compressor, the one stage that declines a
+// chunk and so leaves it out of the envelope.
 func (c *chain) required(ns entity.NamespaceID, p *parsed) error {
 	listed := p.steps[:p.n]
 	for _, id := range c.require {

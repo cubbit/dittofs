@@ -143,6 +143,13 @@ func (*zstdT) LengthOf(int, []keys.MaterialID) (int, bool) { return 0, false }
 
 // Encode writes the header and one frame into dst, declining the chunk
 // unless the body saves at least 1/16 of it. dst must not overlap plain.
+//
+// ponytail: a chunk that does not compress outgrows dst, whose capacity is
+// MaxEncodedLen = n, so the encoder reallocates and copies it, on the
+// measuring pass and on the send: about two chunks of garbage per declined
+// chunk. Encode into a pooled scratch of the encoder's MaxEncodedSize plus
+// the header, copied into dst only when body.Applies, when declined chunks
+// show in a put profile.
 func (t *zstdT) Encode(_ context.Context, _ entity.NamespaceID, _ []keys.MaterialID, dst []byte, _ [32]byte, plain []byte) (transform.Encoded, error) {
 	b := t.enc.EncodeAll(plain, body.AppendHeader(dst[:0], len(plain)))
 	if !body.Applies(len(plain), len(b)) {

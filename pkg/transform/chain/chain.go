@@ -22,7 +22,7 @@ import (
 // with an error naming the member, so a nil Encrypts never makes the implicit
 // encrypt-stage check fail open and a nil Logger, Recorder or m fails here
 // rather than panicking at its first use; an unregistered name, in cfg or in
-// deps.Require; a factory's failure, or a nil transform, for decoding or for
+// deps.Require; a compressor in deps.Require, since it declines chunks; a factory's failure, or a nil transform, for decoding or for
 // cfg; a duplicate, two transforms of one stage, or a list out of stage order
 // (RFC 5 §2.3), never reordering it; a transform, configured or registered,
 // whose Stage is not one of StageCompress, StageEncrypt and StageRedundancy,

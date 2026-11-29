@@ -88,6 +88,14 @@ func (r *registry) assemble(ctx context.Context, cfg []transform.Config, m keys.
 	if err != nil {
 		return nil, name, err
 	}
+	// A compressor leaves out of a chunk's envelope every chunk it declines,
+	// so requiring one would refuse chunks the store wrote itself.
+	for i, id := range reqIDs {
+		if set.byID[id].Stage() == transform.StageCompress {
+			return nil, deps.Require[i], fmt.Errorf("chain: required transform %q is a compressor, which declines chunks it cannot shrink, "+
+				"so every body it declined would read as malformed", deps.Require[i])
+		}
+	}
 	for i, c := range cfg {
 		if slices.Contains(ids[:i], ids[i]) {
 			return nil, c.Name, fmt.Errorf("chain: transform %q is listed twice", c.Name)
