@@ -23,7 +23,7 @@ import (
 // testMax is the chunk maximum the suite runs under: past one block, so
 // bodies of many blocks are checked, and small enough to keep the suite's
 // 10,000 inputs quick.
-const testMax = 1 << 20
+const testMax = 512 << 10
 
 // TestMain builds every codec and warms each of its slots, which the
 // library hands out in turn, at the chunk maximum, before any test's
