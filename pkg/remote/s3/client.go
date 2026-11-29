@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -56,10 +57,10 @@ type Client struct {
 	tr  *http.Transport
 	api *s3.Client
 
-	// peerClosed counts the connections the service closed: a reply carrying
-	// Connection: close, or a read that ended in EOF or a reset before the
-	// client closed the connection itself. No metric reads it; the steady-load
-	// test bounds the connections opened by it.
+	// peerClosed counts the connections the service closed, each once: a reply
+	// carrying Connection: close, or a read or write that saw the service end
+	// the connection before the client closed it itself. No metric reads it;
+	// the steady-load test bounds the connections opened by it.
 	peerClosed atomic.Int64
 }
 
@@ -87,6 +88,10 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 		return nil, fmt.Errorf("remote/s3: the access key or the secret is empty: %w", remote.ErrInvalid)
 	case cfg.Limit < 1:
 		return nil, fmt.Errorf("remote/s3: limit %d is below 1: %w", cfg.Limit, remote.ErrInvalid)
+	case cfg.StorageClass != "" && !restoreFree(cfg.StorageClass):
+		// The gets of such a class would fail 403 InvalidObjectState, read as
+		// ErrDenied of cause access rather than a configuration mistake.
+		return nil, fmt.Errorf("remote/s3: storage class %q is not one whose gets need no restore: %w", cfg.StorageClass, remote.ErrInvalid)
 	case d.Logger == nil || d.Recorder == nil:
 		return nil, fmt.Errorf("remote/s3: a logger and a recorder are required: %w", remote.ErrInvalid)
 	}
@@ -102,17 +107,21 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 	c := &Client{cfg: cfg, log: d.Logger.With("component", "remote"), rec: d.Recorder}
 
 	// decision: one attempt per call holds above net/http only. Its transport
-	// resends a GET once, by itself, when the pooled connection it went out on
-	// turns out closed by the service before any byte of the reply, so a Get,
-	// GetControl or List can reach the service twice. No setting turns that
-	// off short of disabling keep-alives, which the connection caps need; a
-	// GET changes nothing, so the resend repeats only a read. Withdraw it if
+	// resends a request by itself, for as long as each attempt fails on a
+	// reused connection the service closed before any byte of the reply: a
+	// GET, and a bodyless DELETE when nothing of it was written. With L stale
+	// connections in the pool, a Get, GetControl, List or Delete can reach the
+	// service up to L+1 times. No setting turns that off short of disabling
+	// keep-alives, which the connection caps need; GET and DELETE are
+	// idempotent, so a resend repeats only what the first did. Withdraw it if
 	// a profile ever shows a resend that is not on an idle connection the
 	// service dropped.
 	//
 	// decision: no forward proxy (Proxy is nil, so HTTPS_PROXY is not read):
 	// net/http skips DialTLSContext on a proxied connection, which would drop
-	// the trust roots, the counting and the HTTP/1.1 pin together.
+	// the trust roots, the counting and the HTTP/1.1 pin together. Withdraw it
+	// when an endpoint is reachable only through a forward proxy: the dial
+	// then has to tunnel CONNECT itself.
 	c.tr = &http.Transport{
 		DialTLSContext:      c.dial,
 		MaxConnsPerHost:     cfg.Limit,
@@ -191,40 +200,78 @@ func (c *Client) dial(ctx context.Context, network, addr string) (net.Conn, erro
 }
 
 // closeCounter counts a reply carrying Connection: close, after which the
-// transport closes the connection itself without reading its end.
+// transport closes the connection itself without reading its end. It counts
+// on the connection the reply came on, so a close the connection's own reads
+// saw too is counted once.
 type closeCounter struct {
 	next http.RoundTripper
 	peer *atomic.Int64
 }
 
 func (cc closeCounter) RoundTrip(r *http.Request) (*http.Response, error) {
+	var conn *countedConn
+	r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+		GotConn: func(i httptrace.GotConnInfo) { conn, _ = i.Conn.(*countedConn) },
+	}))
+
 	resp, err := cc.next.RoundTrip(r)
-	if resp != nil && resp.Close {
-		cc.peer.Add(1)
+	// No connection carried a reply a wrapper made itself, so it closed none.
+	if resp != nil && resp.Close && conn != nil {
+		conn.serviceClosed()
 	}
 
 	return resp, err
 }
 
-// countedConn counts the service closing it, once, and never once the client
-// has started closing it.
+// countedConn counts the service closing it, once, and never from a read or
+// write once the client has started closing it.
 type countedConn struct {
 	net.Conn
-	peer *atomic.Int64
-	done atomic.Bool // counted, or closing
+	peer    *atomic.Int64
+	counted atomic.Bool
+	closing atomic.Bool
+}
+
+// serviceClosed counts the connection as closed by the service, unless it
+// already is.
+func (k *countedConn) serviceClosed() {
+	if k.counted.CompareAndSwap(false, true) {
+		k.peer.Add(1)
+	}
+}
+
+// decision: the ends counted are a FIN (io.EOF, or io.ErrUnexpectedEOF mid
+// TLS record), a reset or a broken pipe, and a TLS alert the service sent. A
+// timeout or a local error is the client's, not the service's, and is not
+// counted. Widen the set if a profile shows the steady-load bound failing on
+// a close none of these names.
+func peerEnded(err error) bool {
+	var oe *net.OpError
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		(errors.As(err, &oe) && oe.Op == "remote error")
 }
 
 func (k *countedConn) Read(p []byte) (int, error) {
 	n, err := k.Conn.Read(p)
-	if (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) && k.done.CompareAndSwap(false, true) {
-		k.peer.Add(1)
+	if err != nil && !k.closing.Load() && peerEnded(err) {
+		k.serviceClosed()
+	}
+
+	return n, err
+}
+
+func (k *countedConn) Write(p []byte) (int, error) {
+	n, err := k.Conn.Write(p)
+	if err != nil && !k.closing.Load() && peerEnded(err) {
+		k.serviceClosed()
 	}
 
 	return n, err
 }
 
 func (k *countedConn) Close() error {
-	k.done.Store(true)
+	k.closing.Store(true)
 
 	return k.Conn.Close()
 }

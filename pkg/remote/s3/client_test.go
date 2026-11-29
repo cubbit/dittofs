@@ -2,6 +2,7 @@ package s3
 
 import (
 	"cmp"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -15,10 +16,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -103,6 +106,7 @@ func TestNewClientRefuses(t *testing.T) {
 		{"an empty secret", func(c *ClientConfig, _ *Deps) { c.SecretAccessKey = "" }},
 		{"a limit of 0", func(c *ClientConfig, _ *Deps) { c.Limit = 0 }},
 		{"a negative limit", func(c *ClientConfig, _ *Deps) { c.Limit = -1 }},
+		{"a class whose gets need a restore", func(c *ClientConfig, _ *Deps) { c.StorageClass = "GLACIER" }},
 		{"a nil recorder", func(_ *ClientConfig, d *Deps) { d.Recorder = nil }},
 		{"a nil logger", func(_ *ClientConfig, d *Deps) { d.Logger = nil }},
 	} {
@@ -178,10 +182,11 @@ func TestClientConnectionCaps(t *testing.T) {
 		gate = make(chan struct{})
 		mu.Unlock()
 
+		ctx, cancel := context.WithCancel(t.Context())
 		var wg sync.WaitGroup
 		for range 2 * limit {
 			wg.Go(func() {
-				if err := call(t.Context(), c.api, opGet); err != nil {
+				if err := call(ctx, c.api, opGet); err != nil && ctx.Err() == nil {
 					t.Errorf("burst %d: get: %v", burst, err)
 				}
 			})
@@ -190,9 +195,11 @@ func TestClientConnectionCaps(t *testing.T) {
 			select {
 			case <-arrived:
 			case <-time.After(30 * time.Second):
-				// A backstop: a cap below L never lets L arrive. t.Context
-				// ends before the cleanup closes the server, which frees
-				// the handlers holding.
+				// A backstop: a cap below L never lets L arrive. Cancelling
+				// ends the requests waiting, which are waited for before the
+				// test fails, so none reports after it ends.
+				cancel()
+				wg.Wait()
 				t.Fatalf("burst %d: fewer than %d requests arrived", burst, limit)
 			}
 		}
@@ -200,6 +207,7 @@ func TestClientConnectionCaps(t *testing.T) {
 		close(gate)
 		mu.Unlock()
 		wg.Wait()
+		cancel()
 		for len(arrived) > 0 {
 			<-arrived
 		}
@@ -461,16 +469,25 @@ func TestClientCountsConnectionsTheServiceClosed(t *testing.T) {
 }
 
 // A connection's end is counted once, and not at all once the client has
-// started closing it, which a read in flight can see as the end: a closed
-// peer, read twice, counts one; read after the client began its close, none.
+// started closing it, which a read or write in flight can see as the end.
+// Each case fails a real connection's reads or writes with err, twice.
 func TestCountedConnCountsOnlyTheServiceClosing(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		write   bool
+		err     error
 		closing bool
 		want    int64
 	}{
-		{"the service closed it", false, 1},
-		{"the client was closing it", true, 0},
+		{"a read seeing a FIN", false, io.EOF, false, 1},
+		{"a read seeing a FIN mid record", false, io.ErrUnexpectedEOF, false, 1},
+		{"a read seeing a reset", false, &net.OpError{Op: "read", Err: syscall.ECONNRESET}, false, 1},
+		{"a read seeing a TLS alert", false, &net.OpError{Op: "remote error", Err: errors.New("tls: handshake failure")}, false, 1},
+		{"a write seeing a reset", true, &net.OpError{Op: "write", Err: syscall.ECONNRESET}, false, 1},
+		{"a write seeing a broken pipe", true, &net.OpError{Op: "write", Err: syscall.EPIPE}, false, 1},
+		{"a read timing out", false, os.ErrDeadlineExceeded, false, 0},
+		{"a read while the client was closing", false, io.EOF, true, 0},
+		{"a write while the client was closing", true, syscall.EPIPE, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -478,30 +495,65 @@ func TestCountedConnCountsOnlyTheServiceClosing(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = ln.Close() })
-
 			raw, err := net.Dial("tcp", ln.Addr().String())
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = raw.Close() })
-			peer, err := ln.Accept()
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = peer.Close()
 
 			var count atomic.Int64
-			k := &countedConn{Conn: raw, peer: &count}
-			k.done.Store(tc.closing) // what Close sets before it closes
+			k := &countedConn{Conn: failingConn{raw, tc.err}, peer: &count}
+			k.closing.Store(tc.closing) // what Close sets before it closes
 			for range 2 {
-				if _, err := k.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-					t.Fatalf("read of a closed peer: got %v, want io.EOF", err)
+				if tc.write {
+					_, err = k.Write([]byte{0})
+				} else {
+					_, err = k.Read(make([]byte, 1))
+				}
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("got %v, want %v", err, tc.err)
 				}
 			}
 			if got := count.Load(); got != tc.want {
 				t.Errorf("counted %d closes, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// failingConn fails every read and write of a real connection with err.
+type failingConn struct {
+	net.Conn
+	err error
+}
+
+func (f failingConn) Read([]byte) (int, error)  { return 0, f.err }
+func (f failingConn) Write([]byte) (int, error) { return 0, f.err }
+
+// A reply with no length, ended by the service closing the connection, is
+// one close: the body's read to EOF and the reply's Connection: close are the
+// same close seen twice.
+func TestClientCountsAReplyEndedByCloseOnce(t *testing.T) {
+	srv := tlsServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		_, _ = buf.WriteString("HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/xml\r\n\r\n" + xmlError("SlowDown"))
+		_ = buf.Flush()
+		_ = conn.Close()
+	}, false, nil)
+	c, s := testClient(t, srv, nil)
+
+	if err := call(t.Context(), c.api, opGet); err == nil {
+		t.Fatal("a get answered 503: got nil, want an error")
+	}
+	if got := c.peerClosed.Load(); got != 1 {
+		t.Errorf("%d connections counted as closed by the service, want 1", got)
+	}
+	if got := s.opened.Load(); got != 1 {
+		t.Errorf("%d connections opened, want 1", got)
 	}
 }
 
