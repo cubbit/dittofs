@@ -24,14 +24,14 @@ const allocsInput = 64 << 10
 //     hands out among them;
 //   - the chunk AAD: 3, its slice grown from nil;
 //   - Encode only: the nonce, 1, which escapes to the heap through the AEAD
-//     interface, and the nonce input's head and BLAKE3's keyed hash, 32 at
-//     64 KiB, which the library allocates in proportion to its input.
+//     interface, and the nonce input's head and BLAKE3's keyed hash, 5 at
+//     64 KiB with lukechampine.com/blake3 v1.5.3.
 //
 // ponytail: the counts are exact for one Go toolchain and one BLAKE3
 // library. Measure them again, and restate the sources, when the toolchain
 // moves or the BLAKE3 library is chosen again.
 const (
-	encodeAllocs = 106
+	encodeAllocs = 79
 	decodeAllocs = 73
 )
 
