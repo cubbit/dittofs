@@ -247,7 +247,7 @@ subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R34 | "§10 context table": a `DESTROY` with a corrupted header MIC refused and the context still usable; a call above the window whose verifier fails `CREDPROBLEM` and the window unchanged, so a call at the old window's top still runs; a call at `MAXSEQ` `CTXPROBLEM` and the context gone; with the table's count cap set to four and a pool that holds every context, one principal opening a fifth evicts its own oldest, never another's; with the pool at the fixed cost plus one `INIT`'s bound, a second `INIT` while the first is held in `SignIn` `CREDPROBLEM` and nothing evicted; with the pool at the fixed cost plus four trimmed sizes plus one bound, a fifth `INIT` on the same ticket built; a reconnect on a new TCP connection keeps its context | test row | RFC 21 §13 (§10 context table *(1 node)*) | T13.5 |
+| R34 | "§10 context table": a `DESTROY` with a corrupted header MIC refused and the context still usable; a call above the window whose verifier fails `CREDPROBLEM` and the window unchanged, so a call at the old window's top still runs; a call at `MAXSEQ` `CTXPROBLEM` and the context gone; with the table's count cap set to four and a pool that holds every context, one principal opening a fifth evicts its own oldest, never another's; with the pool at the fixed cost plus one `INIT`'s bound, a second `INIT` while the first is held in `SignIn` answered `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` (nothing charged; the held `INIT`, once released, still builds, since it was admitted, not retried) and nothing evicted; with the pool at the fixed cost plus four trimmed sizes plus one bound, a fifth `INIT` on the same ticket built; a reconnect on a new TCP connection keeps its context | test row | RFC 21 §13 (§10 context table *(1 node)*) | T13.5 |
 | R35 | "§6.3 `MNT` on a Kerberos-only share"'s `sec=krb5` step: a `GETATTR` with the handle an `AUTH_SYS` `MNT` returned, over `sec=krb5`, answered | test row | RFC 21 §13 (§6.3 `MNT` on a Kerberos-only share *(1 node)*) | T13.7 |
 | R36 | "§8.1 privilege"'s Kerberos steps: over Kerberos as the `admin` principal, `chown` of another user's file and a read of a mode-0600 file of another user both succeed; on a `sec=krb5` export, a principal the mapping links to uid 0 restores other owners with `no_root_squash`, and with `root_squash` is squashed and refused `NFS4ERR_PERM` | test row | RFC 21 §13 (§8.1 privilege *(1 node)*), §8.1 | T13.7 |
 | R37 | "expiry": over `sec=krb5`, a context kept open past its ticket's `Expires` has its next request refused with the expired-credential answer | test row | RFC 18 §10 (expiry), §3.1 | T13.5, T13.8 |
@@ -360,14 +360,15 @@ are the authenticator's and already tested at its Tier 1; `SECINFO`'s flavours (
   again and a refusal is never replayed to it. A
   `decision:` marker at the key.
 - **D8. A context is charged before `SignIn`, and a pool that refuses refuses the `INIT` at once,
-  before `SignIn` sees it.** An `INIT` token longer than 64 KiB is `CREDPROBLEM` before
-  anything is reserved: only the 1 MiB record cap bounds it otherwise, and the charge below is
+  before `SignIn` sees it.** An `INIT` token longer than 64 KiB is refused before
+  anything is reserved, answered by an accepted `rpc_gss_init_res` carrying `GSS_S_DEFECTIVE_TOKEN` (#6774), which makes the mount fail rather than wait; without the check only the
+  1 MiB record cap would bound the token, since the charge below is
   sized from it (a ticket with a large PAC fits, Windows' `MaxTokenSize` being at most 64 KiB, from
   memory). Each context reserves from `Budgets.Connection` its fixed size
   plus a bound on its evidence's name and SIDs computed from the `INIT` token's length, since both are
   decoded from the ticket inside it; once `SignIn` returns, the reservation is trimmed to the
   evidence's real size, and it is released when the context is deleted or the exchange fails. A
-  refused reservation is answered `CREDPROBLEM` (D10) before its AP-REQ reaches `SignIn`, evicting
+  refused reservation is answered `MSG_DENIED` `AUTH_REJECTEDCRED` (RFC 5531 §9, #6774) before its AP-REQ reaches `SignIn`, evicting
   nothing, since no principal is known until `SignIn` decrypts the ticket, and the pool is shared
   with other connection state, so a starved pool must not cost another principal a context; R4's
   eviction at the cap runs in `insert`, after `SignIn`. Dropping it would not
@@ -379,17 +380,32 @@ are the authenticator's and already tested at its Tier 1; `SECINFO`'s flavours (
   the same refusal plus the timeout, and a stalled mount, while an answer lets the kernel's next
   upcall succeed as soon as the pool frees. Refusing before `SignIn` still matters for the cost: a
   starved pool spends no ticket decryption or replay-cache entry on an `INIT` it cannot keep.
-  Prior art: knfsd answers an `INIT` it cannot complete with a GSS major status rather than
-  dropping it (from memory). A `decision:` marker at the refusal, overturned if a supported client
-  is shown to resend the same AP-REQ after a drop.
+  Prior art: knfsd answers a failed accept with the GSS major status and a NULL verifier
+  (`svcauth_gss_proc_init_verf`, net/sunrpc/auth_gss/svcauth_gss.c:1026-1039) rather than dropping
+  it; for a resource failure it answers nothing, closing the connection (`SVC_CLOSE`, :1194-1197),
+  which the answered `AUTH_REJECTEDCRED` here departs from. A `decision:` marker at the refusal,
+  overturned if a supported client is shown to resend the same AP-REQ after a drop.
 - **D9. The GSS `Identity` is built by `gss.Identity`.** `Route` calls RFC 20 §4.4's
   `gss.Identity`, T13.11's, with the context `Unwrap` attached to the header and sets
   `Protection` from the credential's service; `AUTH_SYS` never reaches it (E3's Q1 (a)). Prior art:
   RFC 20 §4.4. No marker: it is the RFC's text.
 - **D10. An `INIT`'s failure is `CREDPROBLEM`, as RFC 20 §4.4 has it, not `rpc_gss_init_res` with a
   GSS major status.** RFC 2203 lets the server answer a failed accept either way; RFC 20's
-  pieces table decides it. Prior art: knfsd answers a failed accept with the major status in
-  `rpc_gss_init_res` (from memory), which E14's diff will show as a divergence. A `decision:`
+  pieces table decides it. One exception, #6774: RFC 2203 §5.2.3.2's rule that neither
+  `CREDPROBLEM` nor `CTXPROBLEM` can be returned in responses to context creation, applied for
+  now to the two refusals §10 names, both before the accept — the oversize token answers
+  `GSS_S_DEFECTIVE_TOKEN` in an accepted `rpc_gss_init_res` (D8), and a pool-refused `INIT`
+  answers `MSG_DENIED` `AUTH_REJECTEDCRED` (D8). No failed `INIT` is retried by the client:
+  libtirpc gives a GSS client no auth refresh (`clnt_vc.c` sets its refresh count to zero for
+  one) and answers every failed context reply `FALSE` at once, `rpc.gssd` fails the upcall
+  `-EACCES` and the kernel sends its next upcall as a fresh AP-REQ — D8's own drop-cost text
+  already says this. The answers stand on RFC 2203's rule and shapes, not on any retry. `SignIn`'s own failures
+  (R13), the mechanism list's refusal (D2) and a refused `CONTINUE_INIT` (D2 again, a
+  context-creation request under the same rule) keep `CREDPROBLEM` as this decision's recorded
+  divergence, which E14's diff will show; #6816 holds extending the major-status answer to them,
+  since on Linux no client retries either way. Prior art: knfsd answers a failed accept with the major status in
+  `rpc_gss_init_res` (`svcauth_gss_proc_init_verf`, net/sunrpc/auth_gss/svcauth_gss.c:1026-1039),
+  which E14's diff will show as a divergence. A `decision:`
   marker at the control table's rows, overturned if a supported client is shown to retry a
   `CREDPROBLEM` where it would give up on the major status.
 - **D11. `develop`'s per-message code lifted, its crypto in place over the standard library, with
@@ -841,7 +857,9 @@ test/pcap-corpus/
     Kerberos mechanism, whose `SignIn` names the NFS service, the NFS transport and the
     connection's address; on success a context in T13.4's table and RFC 2203's `rpc_gss_init_res`
     with the window 128 and the AP-REP, its verifier the `MIC` of the window; `DESTROY` deleting the
-    verified context once its reply is wrapped; every failure `CREDPROBLEM` (D10).
+    verified context once its reply is wrapped; every failure `CREDPROBLEM` (D10) but D8's two
+    refusals: an oversize token answers `GSS_S_DEFECTIVE_TOKEN` in an `rpc_gss_init_res`, and a
+    pool refusal answers `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED`.
   - `stages.go`: `checkAuth` passing an `RPCSEC_GSS` credential to the stage, its `decision:`
     marker removed; `Route` building the `Identity` by `gss.Identity` (D9).
   - `replay.go`: D7's key.
@@ -895,16 +913,19 @@ test/pcap-corpus/
     plus one `INIT`'s bound B (`resources.NewBudget`, RFC 24 §2.5; `SplitFor`'s 4 MiB floor does
     not apply to one a test builds, §2.4), one `INIT` built first so a wrongly-evicting refusal
     has something to lose; the next `INIT` held in `SignIn` by a fault-injection wrapper around
-    the real one, a third `INIT` a `CREDPROBLEM` reply read on the connection, nothing charged
-    for it, and the built context still answering a call (catches a `CREDPROBLEM` that evicts a
-    context, or one that loses the built one); the held `INIT` released and its context built,
+    the real one, a third `INIT` a `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` reply read on the
+    connection with the reject_stat `AUTH_ERROR` asserted, nothing charged for it, and the built context still answering a call (catches a
+    refusal that evicts a context, or one that loses the built one); the held `INIT` released and its context built,
     the `Budget` read back at F + 2T; the two contexts destroyed with valid `RPCSEC_GSS_DESTROY`s,
     the `Budget` at F; the same held `INIT`'s bytes sent again set up a context, so its
     authenticator never reached the replay cache (catches an `INIT` refused by timing rather
     than the pool, an `INIT` dropped unanswered, which leaves the client waiting its RPC timeout,
     a context held uncharged, or a charge taken after `SignIn`, D8); that context destroyed too,
     then a fresh `INIT` from the initiator, a new AP-REQ as `rpc.gssd`'s next upcall sends, sets
-    up a context;
+    up a context; an `INIT` token built past 64 KiB answered by an accepted `rpc_gss_init_res`
+    whose major is `GSS_S_DEFECTIVE_TOKEN` with its context handle and token NULL and its
+    verifier `AUTH_NONE` with no body (RFC 2203 §5.2.3.1), nothing
+    charged and no `OpSignIn` recorded, so the refusal is answered before `SignIn` (#6774, D8);
   - the row's fifth case: five tokens built first, each `INIT` carrying its own authenticator so
     its own bound, the pool sized at the fixed cost F plus the four contexts' trimmed sizes plus
     the fifth token's own bound, T read back from one context built on a roomy `Budget` first, all
