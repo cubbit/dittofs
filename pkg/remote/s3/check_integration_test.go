@@ -606,3 +606,44 @@ func TestOpenRefusesAWrongSecret(t *testing.T) {
 		}
 	}
 }
+
+// A client whose largest block is below a control object's bound checks at
+// that bound: a lifecycle rule expiring only objects larger than the block
+// still reaches the keys object and refuses the open, and step 1 proves its
+// mechanism at the bound.
+func TestOpenChecksAtTheControlBound(t *testing.T) {
+	const block = 1 << 10
+
+	small := func(cfg *ClientConfig) { cfg.MaxBlockSize = block }
+
+	t.Run("lifecycle", func(t *testing.T) {
+		r := newOpenRig(t, small)
+
+		rule := expiring(openNS)
+		rule.Filter = &types.LifecycleRuleFilter{And: &types.LifecycleRuleAndOperator{
+			Prefix: aws.String(openNS), ObjectSizeGreaterThan: aws.Int64(64 << 10),
+		}}
+		if _, err := r.admin.PutBucketLifecycleConfiguration(t.Context(), &s3.PutBucketLifecycleConfigurationInput{
+			Bucket: &r.bucket, LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: []types.LifecycleRule{rule}},
+		}); err != nil {
+			t.Fatalf("PutBucketLifecycleConfiguration: %v", err)
+		}
+
+		s, _, err := r.open(t)
+		r.refused(t, s, err, []feature{featLifecycle})
+	})
+
+	t.Run("integrity", func(t *testing.T) {
+		r := newOpenRig(t, small)
+		r.tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(501, "NotImplemented", nil))
+		r.tr.Inject(s3fault.Rule{Op: "DeleteObject", KeyPrefix: checkNS}, s3fault.Answer(500, "InternalError", nil))
+
+		if _, _, err := r.open(t); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+
+		if b, ok := r.stored(t, checkNS+"integrity/large"); !ok || len(b) != remote.MaxControl {
+			t.Errorf("the largest-object proof stored %d bytes, held %v; want %d, the control bound over a %d-byte block", len(b), ok, remote.MaxControl, block)
+		}
+	})
+}

@@ -68,7 +68,10 @@ func check(ctx context.Context, s *store) (Claim, verdict, error) {
 		cleanup(cctx, c, s.prefix, ns, s.choice.batch)
 	}()
 
-	ch, v, err := proveIntegrity(ctx, c, ns, c.cfg.MaxBlockSize)
+	// The largest object the store writes: a block, or a control object.
+	largest := max(c.cfg.MaxBlockSize, int64(remote.MaxControl))
+
+	ch, v, err := proveIntegrity(ctx, c, ns, largest)
 	if err != nil {
 		return Claim{}, verdict{}, err
 	}
@@ -85,7 +88,7 @@ func check(ctx context.Context, s *store) (Claim, verdict, error) {
 		v.merge(w)
 	}
 
-	if err := judgeSettings(ctx, c, s.prefix, ch, &v); err != nil {
+	if err := judgeSettings(ctx, c, s.prefix, ch, largest, &v); err != nil {
 		return Claim{}, verdict{}, err
 	}
 
@@ -112,10 +115,11 @@ func (v *verdict) merge(w verdict) {
 
 // judgeSettings is step 5: the bucket's versioning status, lifecycle rules,
 // tiering configurations, every page of them, and default encryption, each
-// read as settingRead says and judged for the store under prefix. The
+// read as settingRead says and judged for the store under prefix, whose
+// largest object is largest bytes. The
 // encryption is judged only once step 1 proved a mechanism, since the ETag
 // is what it can break.
-func judgeSettings(ctx context.Context, c *Client, prefix string, ch choice, v *verdict) error {
+func judgeSettings(ctx context.Context, c *Client, prefix string, ch choice, largest int64, v *verdict) error {
 	b := &c.cfg.Bucket
 
 	ver, err := c.api.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: b})
@@ -125,7 +129,7 @@ func judgeSettings(ctx context.Context, c *Client, prefix string, ch choice, v *
 
 	lc, err := c.api.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{Bucket: b})
 	if err := setting(ctx, v, featLifecycle, err, func() bool {
-		return judgeLifecycle(lc.Rules, prefix, c.cfg.MaxBlockSize)
+		return judgeLifecycle(lc.Rules, prefix, largest)
 	}); err != nil {
 		return err
 	}
