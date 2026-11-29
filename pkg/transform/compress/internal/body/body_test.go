@@ -62,10 +62,7 @@ func appendUvarint(b []byte, v uint64) []byte {
 }
 
 // A declared length of max passes; max + 1, 2⁶³ and 2⁶⁴ − 1 are
-// ErrTooLarge, and the refusal of max + 1 allocates only its error's text,
-// counted in bytes rather than calls since a buffer sized by the claim is
-// what it must not allocate. Catches a dropped refusal and one made after a
-// buffer of the declared size.
+// ErrTooLarge. Catches a dropped refusal.
 func TestHeaderBound(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -82,12 +79,22 @@ func TestHeaderBound(t *testing.T) {
 		}
 	}
 
-	if prof.RaceEnabled {
-		return
-	}
+}
 
-	// The refusal allocates its error's text alone, far under the max + 1
-	// bytes a buffer sized by the claim would take.
+// TestAllocsHeaderRefusal holds the refusal of a declared max + 1 to its
+// error's text, counted in bytes rather than calls, since a buffer sized by
+// the claim is what it must not allocate. Catches a refusal made after
+// allocating for the declared length.
+func TestAllocsHeaderRefusal(t *testing.T) {
+	if prof.RaceEnabled {
+		t.Skip("the race detector allocates on its own; unit/transform-allocs runs this without it")
+	}
+	prof.Watch(t, prof.Options{})
+
+	const max = 1 << 20
+
+	over := AppendHeader(nil, max+1)
+
 	var before, after runtime.MemStats
 
 	runtime.ReadMemStats(&before)
