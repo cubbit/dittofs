@@ -1,0 +1,15 @@
+{
+ "version": 1,
+ "namespace": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+ "hash": "9bf22ae741e999e8c49b804c38e26d8cfa67e4a5f3aea119964b4f350094ce08",
+ "settings": {},
+ "material": [
+  {
+   "kind": "data-key",
+   "id": "k",
+   "bytes": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+  }
+ ],
+ "input": "00",
+ "body": "01016bd086baf9418ea7dc9cd80b54ada1102241e26bf58fafc39f80eeec70b2"
+}
