@@ -15,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
 	"github.com/cubbit/dittofs/pkg/remote/remotetest"
+	"github.com/cubbit/dittofs/pkg/sim"
 )
 
 // wrapped returns a fresh store and a wrapper over it.
@@ -482,6 +483,12 @@ func TestInjectPanicsOnAnEffectItsOpCannotTake(t *testing.T) {
 		{memory.Rule{Op: "put", From: -1}, memory.Lose(), []string{"Lose", "From -1"}},
 		{memory.Rule{Op: "health", Name: blockA}, memory.Fail(remote.ErrTransient), []string{"Fail", "health"}},
 		{memory.Rule{}, nil, []string{"nil Effect"}},
+		{memory.Rule{Op: "put"}, memory.Flip(0), []string{"Flip", "put"}},
+		{memory.Rule{Op: "health"}, memory.Flip(0), []string{"Flip", "health"}},
+		{memory.Rule{Op: "get"}, memory.Hold(memory.End, make(chan struct{})), []string{"Hold", "get"}},
+		{memory.Rule{Op: "health"}, memory.Hold(memory.End, make(chan struct{})), []string{"Hold", "health"}},
+		{memory.Rule{Op: "health"}, memory.Hold(1, make(chan struct{})), []string{"Hold", "health"}},
+		{memory.Rule{Op: "health"}, memory.Link(sim.NewTestClock(epoch), 0, 0), []string{"Link", "health"}},
 	} {
 		_, w := wrapped()
 
