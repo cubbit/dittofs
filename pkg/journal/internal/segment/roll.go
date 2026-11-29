@@ -65,7 +65,18 @@ func (ss *Streams) SetRecorder(rec *lockorder.Recorder) {
 // ponytail: the hash chooses one stream per file, so one hot file cannot use
 // more than one stream while others idle. Upgrade to a per-file stream
 // choice that spreads a hot file, once a profile shows one stream saturated
-// while others sit idle.
+// while others sit idle. Nor does the hash look at what is being written now,
+// so files written at the same time can land on one stream and share its one
+// segment file, whose buffered writes a filesystem may serialise per file:
+// on ext4, 16 writers into one file ran at under half the rate of 16 files
+// raw, and the journal on one stream at 0.44 to 0.85 of four streams (no
+// sync; with a sync per write one stream was faster). Many concurrent files
+// spread about evenly over the hash, and one hot file keeps one stream under
+// any policy, so a few concurrent files are where a collision costs; a sticky
+// choice that balances the files each stream holds would not fix that, since
+// it counts idle files beside busy ones. Upgrade to a placement that balances
+// on recent write activity once traces show concurrent writers colliding on
+// a stream while others idle.
 func (ss *Streams) For(file core.FileID) *Stream {
 	return ss.s[ss.IndexFor(file)]
 }
@@ -75,6 +86,13 @@ func (ss *Streams) For(file core.FileID) *Stream {
 // state beside the stream — the admission's room grant among them — can
 // never name a stream other than the one the appends land on.
 func (ss *Streams) IndexFor(file core.FileID) int {
+	return StreamIndex(file, len(ss.s))
+}
+
+// StreamIndex is IndexFor's hash over a journal of streams streams, for a
+// caller with no Streams in hand that must name the stream a file will land
+// on.
+func StreamIndex(file core.FileID, streams int) int {
 	// FNV-1a 64 over the file's identifier, written inline: no allocation,
 	// deterministic across processes, and the offset basis and the prime
 	// are the function's own.
@@ -84,7 +102,7 @@ func (ss *Streams) IndexFor(file core.FileID) int {
 		h ^= uint64(b)
 		h *= 1099511628211
 	}
-	return int(h % uint64(len(ss.s)))
+	return int(h % uint64(streams))
 }
 
 // Stream returns stream i, for the callers that walk the streams rather than

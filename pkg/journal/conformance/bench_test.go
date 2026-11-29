@@ -289,12 +289,58 @@ type jbJournal struct {
 	b    *testing.B
 	h    *journal.Handle
 	pool journaltest.SparesWait
+	// files names writer w's file; nil is journaltest.File(w).
+	files []journal.FileID
+}
+
+func (s jbJournal) file(w int) journal.FileID {
+	if s.files != nil {
+		return s.files[w]
+	}
+	return journaltest.File(w)
 }
 
 // jbJournalOpen builds the journal sink, handle and pool wait together.
 func jbJournalOpen(b *testing.B, streams int) jbJournal {
 	h, pool := jbOpen(b, streams)
 	return jbJournal{b: b, h: h, pool: pool}
+}
+
+// jbProbeOff is where the placed rows' untimed probe record sits in each file:
+// far past any burst's span, so no timed write overlaps it. Each placed file's
+// size becomes 1 TiB + 4 KiB, which nothing in the burst reads.
+const jbProbeOff = 1 << 40
+
+// jbJournalOver opens a journal of streams streams whose writers' files are
+// placed by journaltest.FilesOver, writer w on stream w%streams, so the
+// writers land on every stream evenly rather than wherever File(w)'s hash
+// puts them. Before the timer it writes one probe record per file and syncs
+// that file alone: each stream takes its first segment and the pool then
+// refills behind the takes, so neither lands in the timed burst, and the one
+// mark each file's sync returns names the stream the journal put it on, which
+// fails the row when the placement did not hold.
+func jbJournalOver(b *testing.B, streams, writers int) jbJournal {
+	b.Helper()
+
+	s := jbJournalOpen(b, streams)
+	s.files = journaltest.FilesOver(writers, streams)
+	p := make([]byte, 4<<10)
+	for w := range writers {
+		if _, err := s.write(w, jbProbeOff, p); err != nil {
+			b.Fatalf("bench: probe writer %d's file: %v", w, err)
+		}
+		marks, err := s.h.Sync(b.Context(), s.files[w])
+		if err != nil {
+			b.Fatalf("bench: sync writer %d's probe: %v", w, err)
+		}
+		if len(marks) != 1 || int(marks[0].Stream) != w%streams {
+			b.Fatalf("bench: writer %d's file landed on the streams of marks %+v, want stream %d of %d", w, marks, w%streams, streams)
+		}
+	}
+	if err := s.pool.WaitSpares(b.Context()); err != nil {
+		b.Fatalf("bench: the pool's refill behind the first takes: %v", err)
+	}
+	return s
 }
 
 // jbSpareWait bounds one write's whole wait for a spare: a full-size spare
@@ -369,7 +415,7 @@ func (s jbJournal) writeAll(w int, off int64, p []byte) (took, waited time.Durat
 	start := time.Now()
 	parked, waits, err = jbRetrySpareSustained(s.b.Context(), s.pool, func() error {
 		attempt := time.Now()
-		_, e := s.h.WriteAt(s.b.Context(), journaltest.File(w), off, p, 0)
+		_, e := s.h.WriteAt(s.b.Context(), s.file(w), off, p, 0)
 		took = time.Since(attempt)
 		if e != nil {
 			var ns *journal.NoSpaceError
@@ -385,7 +431,7 @@ func (s jbJournal) writeAll(w int, off int64, p []byte) (took, waited time.Durat
 func (s jbJournal) write(w int, off int64, p []byte) (took time.Duration, err error) {
 	err = journaltest.RetrySpare(func() error {
 		start := time.Now()
-		_, err := s.h.WriteAt(s.b.Context(), journaltest.File(w), off, p, 0)
+		_, err := s.h.WriteAt(s.b.Context(), s.file(w), off, p, 0)
 		took = time.Since(start)
 		return err
 	})
@@ -393,7 +439,7 @@ func (s jbJournal) write(w int, off int64, p []byte) (took time.Duration, err er
 }
 
 func (s jbJournal) sync(w int) error {
-	_, err := s.h.Sync(s.b.Context(), journaltest.File(w))
+	_, err := s.h.Sync(s.b.Context(), s.file(w))
 	return err
 }
 
@@ -656,12 +702,32 @@ func jbForEachMode(b *testing.B, patterns []string, body func(b *testing.B, spec
 
 var jbPatterns = []string{"nosync", "sync"}
 
-// J1: the write path, 16 writers on the one append stream.
+// J1: the write path, 16 writers on the one append stream; the sequential rows
+// at more streams follow.
 func BenchmarkJ1_WriteSequential(b *testing.B) {
 	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
 		jbBurst(b, jbJournalOpen(b, 1), spec)
 	})
 }
+
+// J1's sequential rows across stream counts: the same bursts on a journal of
+// 1, 4 or 16 streams, the writers placed evenly over every stream and each
+// stream's first segment taken before the timer (jbJournalOver). A stream
+// appends to one segment file, so the count is how many files the writers
+// share: 16, 4 or 1 writers per file. WriteSequential above stays the one
+// stream as it was first recorded, its first take and the refill behind it
+// inside the timed burst; Streams1 is that row with both moved out, so the
+// three counts differ in the count alone. The twins are RawSequentialOneFile
+// for one stream and RawSequential, a file per writer, for 4 and 16.
+func jbWriteSequentialOver(b *testing.B, streams int) {
+	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
+		jbBurst(b, jbJournalOver(b, streams, spec.writers), spec)
+	})
+}
+
+func BenchmarkJ1_WriteSequentialStreams1(b *testing.B)  { jbWriteSequentialOver(b, 1) }
+func BenchmarkJ1_WriteSequentialStreams4(b *testing.B)  { jbWriteSequentialOver(b, 4) }
+func BenchmarkJ1_WriteSequentialStreams16(b *testing.B) { jbWriteSequentialOver(b, 16) }
 
 func BenchmarkJ1_WriteRandom(b *testing.B) {
 	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
@@ -1003,6 +1069,36 @@ func BenchmarkRawSequential(b *testing.B) {
 		jbBurst(b, jbOpenRaw(b, spec.writers), spec)
 	})
 }
+
+// BenchmarkRawSequentialOneFile is RawSequential with its writers sharing one
+// file, each at its own region of it: the twin of J1's sequential rows at one
+// stream, whose writers share one segment file, so the gap between a row and
+// RawSequential splits into what one shared file costs and what the journal
+// does.
+func BenchmarkRawSequentialOneFile(b *testing.B) {
+	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
+		jbBurst(b, &jbOneFile{jbRaw: jbOpenRaw(b, 1), writers: spec.writers}, spec)
+	})
+}
+
+// jbOneFile is the raw twin's writers on one file, writer w at its own region.
+type jbOneFile struct {
+	jbRaw
+	writers int
+	// region is each writer's bytes, every iteration's span, set by prepare.
+	region int64
+}
+
+func (r *jbOneFile) prepare(span int64) error {
+	r.region = span
+	return r.jbRaw.prepare(span * int64(r.writers))
+}
+
+func (r *jbOneFile) write(w int, off int64, p []byte) (time.Duration, error) {
+	return r.jbRaw.write(0, int64(w)*r.region+off, p)
+}
+
+func (r *jbOneFile) sync(int) error { return r.jbRaw.sync(0) }
 
 // BenchmarkRawLargeSequential is the twin of J1's large-file row: the same
 // single writer, span, block and one sync at the file's end, over a preallocated

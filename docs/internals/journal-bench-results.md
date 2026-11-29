@@ -4,8 +4,8 @@
 dedicated host's figures feed the keep-or-change decisions below; a developer machine's run
 compares only against that same machine's earlier figures, and a Mac's absolute values are
 `F_FULLFSYNC` figures that feed no decision (RFC 29 §4.10, and the RFC index's "Recording
-results" rule). No figure here was measured yet: every table is empty until its box's first run,
-and none is invented.
+results" rule). Only the dedicated host's J1 stream-count table holds figures yet: every other
+table is empty until its box's first run, and none is invented.
 
 ## How a run is made
 
@@ -19,9 +19,9 @@ box lines the run prints (commit, memory, device, filesystem, mount options, ker
 own figure, the p50 and p99 of 64 overwrites of 4 KiB in a prefilled, synced span, each flushed as
 the twins are, so a floor beside them and with 64 samples a p99 that is the maximum, then the
 directory, sync bound, segment cap and writers)
-and the raw twins `BenchmarkRawSequential`, `BenchmarkRawRandom`, `BenchmarkRawScaling`,
-`BenchmarkRawLargeSequential`, `BenchmarkRawOverwriteSequential` and `BenchmarkRawOverwriteRandom`,
-which
+and the raw twins `BenchmarkRawSequential`, `BenchmarkRawSequentialOneFile`, `BenchmarkRawRandom`,
+`BenchmarkRawScaling`, `BenchmarkRawLargeSequential`, `BenchmarkRawOverwriteSequential` and
+`BenchmarkRawOverwriteRandom`, which
 write the same bytes through `os` with the same block size, writers and sync pattern as the row
 they twin (16 writers for J1's twins, n files for `RawScaling`'s J2, one writer and one sync at the
 file's end for `RawLargeSequential`'s row; an overwrite twin takes
@@ -40,14 +40,14 @@ and it was checked against a real tmpfs on Linux. A RAM disk formatted with a di
 passes the check, so name the real device. The mount options are empty on macOS.
 
 Free space: a 16-stream journal makes about 8.25 GiB of spares when it opens (16 content, 16
-headroom, one per stream, and one reserve, each a 256 MiB segment), and J2 and J3 open one per
-count, so each needs that much free on the device besides the bytes it writes. The large-file
-row needs its span besides its own journal's three spares (one content spare, one headroom
-segment, one reserve, about 768 MiB at one stream), and its twin prepares the span again
-zero-filled. The bench journal carries no capacity maximum: it names only the streams, the
-settings' `MaxBytes` default — 80% of the filesystem — is not derived for a journal opened
-without one, and zero passes through unbounded, so the real ceiling on every row is free disk,
-not a journal limit.
+headroom, one per stream, and one reserve, each a 256 MiB segment), and J2, J3 and J1's
+16-stream sequential rows open one per count, so each needs that much free on the device besides
+the bytes it writes. The large-file row needs its span besides its own journal's three spares
+(one content spare, one headroom segment, one reserve, about 768 MiB at one stream), and its
+twin prepares the span again zero-filled. The bench journal carries no capacity maximum: it
+names only the streams, the settings' `MaxBytes` default — 80% of the filesystem — is not
+derived for a journal opened without one, and zero passes through unbounded, so the real ceiling
+on every row is free disk, not a journal limit.
 
 The large-file row streams 30 GiB at the full sizes, 512 MiB at the small ones. `JOURNAL_BENCH_LARGE_BYTES`
 sizes it for a bigger customer-shaped file instead — `100g` for a 100 GiB one; the value is a
@@ -111,6 +111,24 @@ Notes on what a row measures:
   §9.6's J1 sets it: the stream's payload alone fills one segment, so at the full sizes it rolls
   beside the small writer mid-run and the roll's seal sync lands inside the small writer's
   window. The large-file row rolls throughout.
+- `BenchmarkJ1_WriteSequential` runs its 16 writers on one stream, so on one segment file, while
+  its twin `RawSequential` gives each writer a file of its own.
+  `BenchmarkJ1_WriteSequentialStreams1`, `Streams4` and `Streams16` run the same bursts at 1, 4
+  and 16 streams, the stream counts RFC 13 Appendix B's stream-count setting is settled by: the
+  writers' files are chosen with the journal's own hash so writer w lands on stream w mod the
+  count (16, 4 or 1 writers per segment file), each file's sync mark is checked against that
+  before the timer and fails the row when it differs, and each stream takes its first segment,
+  and the pool refills behind it, before the timer.
+  `WriteSequential` keeps its first take and that refill inside the burst, as it was first recorded,
+  so `Streams1` is the one-stream figure the other two compare with. `RawSequentialOneFile` is
+  `RawSequential` with its 16 writers sharing one file, each at its own region: the twin of the
+  one-stream rows, so a filesystem's per-file cost (ext4 serialises buffered writes to one file)
+  reads apart from the journal's. The 4- and 16-stream rows read against `RawSequential`.
+- Which row RFC 1 §9.6's sequential J1 target is judged on is open: the RFC's J1 asks for 16
+  writers and puts "on one stream" on the mixed case alone. `BenchmarkJ1_WriteSequential` keeps its
+  one stream and its name so the recorded history stays comparable; the RFC 1 owner is asked
+  whether J1's 16 writers mean one stream or the default stream count, and until that is answered
+  no row here is named the target's.
 - The mixed-durability row has no raw twin and no target: it is judged on its own, by its
   `p99-sync-write-µs` against the same box's earlier runs.
 - A journal is opened with its content spares, headroom and repack reserve at full size before
@@ -165,7 +183,9 @@ Today's values, from `pkg/journal/internal/core/limits.go` and `config.go`:
 
 ## The dedicated host
 
-Reference box. Not yet run: the first run lands in the first window outside its nightly work.
+Reference box. The full run is not yet recorded: it lands in the first window outside its
+nightly work. Only the J1 stream-count rows have been run here so far (the table after the
+constants below).
 
 | Field | Value |
 | --- | --- |
@@ -195,6 +215,36 @@ Keep-or-change decision for each constant, with the evidence:
 | Segment cap | 256 MiB | | |
 | Sync bound | 1 s | | |
 | Idle seal | 30 s, 16 MiB | | |
+
+J1 across stream counts — a by-hand run of 2026-11-28, ten counts of
+`BenchmarkJ1_WriteSequentialStreams1/4/16`, `RawSequentialOneFile` and `RawSequential` only,
+the binary built at the branch's test commit (its `commit:` line reads `unknown`). Its box
+lines: AMD Ryzen 7 PRO 8700GE, 62 GiB; Linux 7.0.0-44-generic, amd64; ext4 on NVMe raid1,
+`rw,relatime`; sync bound 1 s; segment cap 256 MiB; 16 writers; device-raw 4 KiB
+overwrite-flush p50 2.59 to 3.55 ms and p99 2.81 to 6.75 ms over the ten counts.
+
+Medians in MiB/s, the journal's fraction of its twin beside it: the 1-stream column against
+`RawSequentialOneFile`, the 4- and 16-stream columns against `RawSequential`.
+
+| Size | 1 stream | 4 streams | 16 streams | Raw, one file | Raw, 16 files |
+| --- | --- | --- | --- | --- | --- |
+| 4k nosync | 1,758 (58%) | 2,613 (16%) | 2,608 (16%) | 3,009 | 16,202 |
+| 64k nosync | 7,859 (78%) | 17,824 (74%) | 18,865 (78%) | 10,110 | 24,157 |
+| 256k nosync | 9,937 (88%) | 17,324 (70%) | 19,094 (77%) | 11,295 | 24,871 |
+| 1m nosync | 8,001 (75%) | 9,399 (40%) | 9,812 (42%) | 10,737 | 23,551 |
+| 4k sync | 10.5 (4.1×) | 5.4 (2.1×) | 2.3 (91%) | 2.6 | 2.6 |
+| 64k sync | 133.8 (2.6×) | 59.8 (1.2×) | 43.7 (87%) | 50.7 | 50.1 |
+| 256k sync | 349.4 (2.2×) | 162.4 (97%) | 104.8 (62%) | 158.2 | 167.8 |
+| 1m sync | 561.2 (1.7×) | 402.5 (96%) | not settled: ±249% over the ten counts | 328.6 | 417.6 |
+
+Without a sync per write, one file costs ext4 itself more than half the 16-file rate (19% at
+4k, 42 to 46% from 64k), and the journal holds 70 to 88% of its matching twin at 64k and
+256k; at 1m, 75% on one stream but 40 to 42% on four and 16; at 4k, 16% of the 16-file twin
+even at 16 streams, so the cost there is the journal's per-write path, not the file. More
+streams help up to about four. With a sync per write the order turns: one stream is fastest at
+every size, since each sync then batches more writes into one flush, and the rate falls as the
+streams grow. The 1m sync rows swing most (±24 to ±64% elsewhere in that row) and are the last
+to read. Which column RFC 1 §9.6's target is judged on is the open question of the Notes.
 
 ## Davide's MacBook
 
