@@ -190,7 +190,9 @@ func (e truncateReply) after(resp *http.Response) (*http.Response, error) {
 
 // FlipByte inverts the byte at offset at of the request's body when it has
 // one, else of the reply's, changing no length. A body shorter than at+1 is
-// left whole.
+// left whole. On a request without a body every reply is flipped, an error
+// document too, so a flipped reply to a refused call reads as XML that does
+// not parse rather than as the service's error.
 func FlipByte(at int64) Effect {
 	if at < 0 {
 		panic(fmt.Sprintf("s3fault: FlipByte at %d, before the body", at))
@@ -219,8 +221,9 @@ func (e flipByte) before(req *http.Request, _, _ string) (*http.Request, *http.R
 	return req, nil
 }
 
-// after tells the sides apart by resp.Request, which net/http sets to the
-// request sent.
+// after tells the sides apart by resp.Request, which http.Transport sets to
+// the request it sent, the one before returned; http.Response documents its
+// Body as possibly consumed, which hasBody does not read.
 func (e flipByte) after(resp *http.Response) (*http.Response, error) {
 	if resp.Request != nil && hasBody(resp.Request) {
 		return resp, nil // the request's body was the one flipped
@@ -250,13 +253,15 @@ func (f *flip) Read(p []byte) (int, error) {
 // leaving the record with them as the client built them. With Rule.MinBody it
 // strips only from requests at or above that size. Host, Content-Length and
 // Transfer-Encoding are written from the request's fields, not its header,
-// so they cannot be stripped this way.
+// so they cannot be stripped this way. Nor can User-Agent, which
+// http.Transport writes when it is missing, or Accept-Encoding, which it then
+// sends as gzip, decompressing the reply and dropping its Content-Length.
 //
 // decision: the headers are removed after the client signed them, so a
 // service that validates the signature refuses the request. LocalStack checks
 // no signature, which a test pins; against a service that does, a strip needs
 // the request signed again.
-func StripHeaders(names ...string) Effect { return stripHeaders(names) }
+func StripHeaders(names ...string) Effect { return stripHeaders(slices.Clone(names)) }
 
 type stripHeaders []string
 

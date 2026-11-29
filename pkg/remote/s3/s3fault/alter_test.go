@@ -112,8 +112,13 @@ func TestFlipByteActsOnTheRequestWhenItHasABody(t *testing.T) {
 	if !bytes.Equal(first, want) || !bytes.Equal(again, want) {
 		t.Errorf("FlipByte(5) sent %q and resent %q, want %q both times", first, again, want)
 	}
-	if b, _ := io.ReadAll(req.Body); !bytes.Equal(b, body[len(first):]) {
-		t.Errorf("FlipByte(5) changed the caller's request: it reads %q after the send", b)
+	if _, flipped := req.Body.(*flip); flipped {
+		t.Error("FlipByte(5) changed the caller's request: its Body is the flipping reader")
+	}
+	if b, err := req.GetBody(); err != nil {
+		t.Fatal(err)
+	} else if got, _ := io.ReadAll(b); !bytes.Equal(got, body) {
+		t.Errorf("FlipByte(5) changed the caller's request: its GetBody reads %q, want %q", got, body)
 	}
 
 	reply := errorReply(http.StatusOK, string(body))
@@ -121,5 +126,18 @@ func TestFlipByteActsOnTheRequestWhenItHasABody(t *testing.T) {
 	resp, _ := FlipByte(5).after(reply)
 	if got, _ := io.ReadAll(resp.Body); !bytes.Equal(got, body) {
 		t.Errorf("FlipByte(5) on a request with a body read its reply as %q, want it whole, %q", got, body)
+	}
+}
+
+// StripHeaders keeps its own copy of the names, so a later write to the
+// caller's slice changes nothing it strips.
+func TestStripHeadersCopiesItsNames(t *testing.T) {
+	names := []string{"X-Strip"}
+	e := StripHeaders(names...)
+	names[0] = "X-Other"
+	req := httptest.NewRequest(http.MethodGet, "/b/k", nil)
+	req.Header.Set("X-Strip", "1")
+	if sent, _ := e.before(req, "GetObject", "k"); sent.Header.Get("X-Strip") != "" {
+		t.Errorf("StripHeaders(X-Strip) sent X-Strip %q after the caller's slice changed, want it stripped", sent.Header.Get("X-Strip"))
 	}
 }

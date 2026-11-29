@@ -208,10 +208,9 @@ func TestStripHeadersActsOnAGet(t *testing.T) {
 // Cubbit DS3, as Appendix B measured it, ignores every put checksum and
 // If-None-Match: a wrong CRC32C and a wrong Content-MD5 are both stored, the
 // ETag is the MD5 of the bytes stored, a conditional put overwrites, and a
-// batch delete still succeeds. LocalStack also accepts a batch delete with its
-// checksum stripped, so the composition runs over the rig's transport, whose
-// record shows what reached the service: the batch delete still carries its
-// checksum, and no put does.
+// batch delete still succeeds. The composition runs over the rig's transport,
+// whose record shows what reached the service: the batch delete still carries
+// its checksum, and no put does.
 func TestCubbitDS3sComposition(t *testing.T) {
 	r := newRig(t, nil)
 	cubbit := New(r.tr, nil)
@@ -263,6 +262,46 @@ func TestCubbitDS3sComposition(t *testing.T) {
 		if req.Op == "PutObject" && sent || req.Op == "DeleteObjects" && !sent {
 			t.Errorf("the service received the %s of %q with a checksum or If-None-Match: %v, want %v", req.Op, req.Key, sent, req.Op == "DeleteObjects")
 		}
+	}
+}
+
+// LocalStack deletes the keys of a batch delete that reaches it with neither
+// Content-MD5 nor a checksum header, as Appendix B's DeleteObjects row records.
+// The strip runs over the rig's transport, whose record shows what reached
+// the service.
+func TestLocalStackDeletesABatchWithoutItsChecksum(t *testing.T) {
+	r := newRig(t, nil)
+	strip := New(r.tr, nil)
+	strip.Inject(Rule{Op: "DeleteObjects"}, StripHeaders(append([]string{"Content-Md5"}, checksumHeaders...)...))
+	r.client = rawClient(r.endpoint, strip)
+	keys := []string{"a", "b"}
+	for _, key := range keys {
+		if err := r.put(t.Context(), key, []byte(key)); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+	del, err := r.client.DeleteObjects(t.Context(), &s3.DeleteObjectsInput{Bucket: &r.bucket,
+		Delete: &types.Delete{Objects: []types.ObjectIdentifier{{Key: aws.String("a")}, {Key: aws.String("b")}}}})
+	if err != nil || len(del.Errors) != 0 || len(del.Deleted) != 2 {
+		t.Fatalf("a batch delete of 2 keys without its checksum: %v, %d deleted, errors %v, want both deleted", err, len(del.Deleted), del.Errors)
+	}
+	for _, key := range keys {
+		if _, ok := r.stored(t, key); ok {
+			t.Errorf("%s is stored after the batch delete without its checksum, want it deleted", key)
+		}
+	}
+	deletes := 0
+	for _, req := range r.tr.Requests() {
+		if req.Op != "DeleteObjects" {
+			continue
+		}
+		deletes++
+		if req.Header.Get("Content-Md5") != "" || slices.ContainsFunc(checksumHeaders, func(h string) bool { return req.Header.Get(h) != "" }) {
+			t.Errorf("the service received the batch delete with Content-MD5 or a checksum header: %v, want neither", req.Header)
+		}
+	}
+	if deletes != 1 {
+		t.Errorf("the service received %d batch deletes, want 1", deletes)
 	}
 }
 
