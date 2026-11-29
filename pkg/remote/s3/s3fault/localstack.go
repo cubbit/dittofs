@@ -3,6 +3,7 @@
 package s3fault
 
 import (
+	"cmp"
 	"crypto/tls"
 	"crypto/x509"
 	"net"
@@ -24,7 +25,7 @@ func LocalStack(tb testing.TB) (endpoint string, roots *x509.CertPool) {
 	tb.Helper()
 	endpoint = os.Getenv("LOCALSTACK_HTTPS_ENDPOINT")
 	if endpoint == "" {
-		const why = "LOCALSTACK_HTTPS_ENDPOINT isn't set: run dt services up localstack"
+		const why = "LOCALSTACK_HTTPS_ENDPOINT isn't set: run it under dt run integration, or set it, to https://localhost.localstack.cloud:4566 for dt services up localstack"
 		if os.Getenv("CI") != "" {
 			tb.Fatal(why)
 		}
@@ -40,10 +41,11 @@ func LocalStack(tb testing.TB) (endpoint string, roots *x509.CertPool) {
 	// other peer is refused; LocalStack's certificate changes per container
 	// (downloaded, or self-signed when the download fails), so nothing can
 	// pin it ahead.
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", u.Host,
+	addr := dialAddress(u)
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr,
 		&tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: true})
 	if err != nil {
-		tb.Fatalf("reading LocalStack's certificate at %s: %v", u.Host, err)
+		tb.Fatalf("reading LocalStack's certificate at %s: %v", addr, err)
 	}
 	defer func() { _ = conn.Close() }()
 	if peer, ok := conn.RemoteAddr().(*net.TCPAddr); !ok || !peer.IP.IsLoopback() {
@@ -54,4 +56,9 @@ func LocalStack(tb testing.TB) (endpoint string, roots *x509.CertPool) {
 	roots = x509.NewCertPool()
 	roots.AddCert(leaf)
 	return endpoint, roots
+}
+
+// dialAddress is an https URL's host and port, 443 when it names none.
+func dialAddress(u *url.URL) string {
+	return net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), "443"))
 }

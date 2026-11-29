@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -15,13 +16,21 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
-// A client that trusts only the pool LocalStack returns completes a request
-// over the HTTPS endpoint, and one trusting an empty pool fails its
-// handshake, so the pass is the pool's and not the system's roots'.
+// The pool LocalStack returns holds exactly the certificate a fresh
+// handshake is served, a client trusting only it completes a request over
+// the HTTPS endpoint, and one trusting an empty pool fails its handshake.
 func TestLocalStackHTTPS(t *testing.T) {
 	endpoint, roots := LocalStack(t)
-	if roots == nil {
-		t.Fatal("LocalStack returned no pool, so a client would trust the system's roots")
+	u, _ := url.Parse(endpoint)
+	conn, err := tls.Dial("tcp", dialAddress(u), &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatalf("handshake at %s: %v", endpoint, err)
+	}
+	served := x509.NewCertPool()
+	served.AddCert(conn.ConnectionState().PeerCertificates[0])
+	_ = conn.Close()
+	if !served.Equal(roots) {
+		t.Fatal("LocalStack's pool isn't the served certificate alone")
 	}
 	list := func(roots *x509.CertPool) error {
 		client := s3.New(s3.Options{

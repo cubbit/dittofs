@@ -26,8 +26,8 @@ var table = []archtest.Row{
 }
 
 // Every package under pkg/remote reaches, through its production code, only
-// what its row allows, and every file under it is built for a platform the
-// walk lists.
+// what its row allows, and every production file under it is built for a
+// platform the walk lists.
 func TestImportWalk(t *testing.T) {
 	graphs, err := archtest.Walk(".", false)
 	if err != nil {

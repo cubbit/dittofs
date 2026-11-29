@@ -1,6 +1,7 @@
 package s3fault
 
 import (
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -24,6 +25,24 @@ func TestLocalStackUnset(t *testing.T) {
 		out, _ := cmd.CombinedOutput()
 		if !strings.Contains(string(out), c.want) || !strings.Contains(string(out), "LOCALSTACK_HTTPS_ENDPOINT isn't set") {
 			t.Errorf("CI=%q: output %q, want %q naming LOCALSTACK_HTTPS_ENDPOINT", c.ci, out, c.want)
+		}
+	}
+}
+
+// An https endpoint is dialled at its port, or at 443 when it names none, as
+// the need check reads it.
+func TestDialAddress(t *testing.T) {
+	for endpoint, want := range map[string]string{
+		"https://localhost.localstack.cloud:4566": "localhost.localstack.cloud:4566",
+		"https://127.0.0.1":                       "127.0.0.1:443",
+		"https://[::1]":                           "[::1]:443",
+	} {
+		u, err := url.Parse(endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := dialAddress(u); got != want {
+			t.Errorf("dialAddress(%s) = %q, want %q", endpoint, got, want)
 		}
 	}
 }
