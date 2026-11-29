@@ -27,7 +27,9 @@ var allowed = map[string][]string{
 	module + "pkg/metadata/entity":  {"*"},
 	module + "pkg/metadata/kvstore": {"*"},
 	// The syncer's contract alone, for the store a share names: never its
-	// implementation.
+	// implementation. pkg/syncer's TestImportRule holds the contract, through
+	// everything it reaches, to the remote tier's contract and the standard
+	// library, so the allowance reaches no implementation through it.
 	module + "pkg/syncer": {"*"},
 	// The work scheduler, a library every component instantiates, whose
 	// figures Stats reports.
@@ -139,19 +141,6 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 	} {
 		if got := forbidden(".", c.path) == ""; got != c.allowed {
 			t.Errorf("importing %s: allowed %v, want %v", c.path, got, c.allowed)
-		}
-	}
-}
-
-// The syncer's contract, which the engine may import, imports nothing but
-// the standard library and the remote tier's contract, which pkg/remote's own
-// import walk holds to the standard library, so the allowance never reaches
-// an implementation through it.
-func TestSyncerContractReachesNoImplementation(t *testing.T) {
-	imports, _, _ := packageImports(t, filepath.Join("..", "syncer"))
-	for _, imp := range imports {
-		if first, _, _ := strings.Cut(imp, "/"); strings.Contains(first, ".") && imp != module+"pkg/remote" {
-			t.Errorf("pkg/syncer imports %q, want the standard library and pkg/remote only", imp)
 		}
 	}
 }
