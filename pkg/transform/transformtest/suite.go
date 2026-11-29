@@ -36,6 +36,13 @@ type Subject struct {
 	Scratch       int                // Decode's working memory beyond dst, which the fuzz helper's allocation bound allows
 	Authenticates bool               // adds the authenticating rows outside the encrypt stage
 
+	// RedundantEncodings says the format encodes one output in more than one
+	// way, as an LZ4 match inside a run of equal bytes may name any offset in
+	// the run: the flips row then accepts a flipped body that decodes to
+	// exactly the input, since nothing wrong reaches a reader. A transform
+	// that authenticates may not set it: every row then fails.
+	RedundantEncodings bool
+
 	// fixtures is the directory the fixture rows read in place of
 	// testdata/fixtures: set only by this package's own tests, whose two
 	// test transforms would otherwise read each other's fixtures.
@@ -168,6 +175,10 @@ func newEnv(ctx context.Context, s Subject) (*env, error) {
 
 	if e.dec, err = s.Factory(ctx, map[string]any{}, e.decs); err != nil {
 		return nil, fmt.Errorf("transformtest: Factory with default settings: %w", err)
+	}
+
+	if s.RedundantEncodings && e.authenticates() {
+		return nil, errors.New("transformtest: Subject.RedundantEncodings is set on a transform that authenticates")
 	}
 
 	// A transform with no kinds is pinned to no material, which is not nil:
@@ -679,14 +690,16 @@ func (e *env) flipped(ctx context.Context, fn func(in input, i int, out []byte, 
 
 // Every byte of a body turned over in turn: Decode never panics, and returns
 // one of RFC 5 §2.7's five errors or at most max bytes other than the input,
-// which the codec's hash check then rejects (RFC 5 §2.7, §4 item 6). Catches
-// a foreign error, a panic, and a byte the decoder ignores.
+// which the codec's hash check then rejects (RFC 5 §2.7, §4 item 6), or, for
+// a Subject with RedundantEncodings, exactly the input. Catches a foreign
+// error, a panic, and, unless the Subject has RedundantEncodings, a byte the
+// decoder ignores.
 func flips(ctx context.Context, e *env) error {
 	return e.flipped(ctx, func(in input, i int, out []byte, err error) error {
 		switch {
 		case err != nil && !isDecodeError(err):
 			return fmt.Errorf("%s: byte %d of the body flipped: Decode returned %v, not one of RFC 5 §2.7's five errors", in, i, err)
-		case err == nil && bytes.Equal(out, in.plain):
+		case err == nil && bytes.Equal(out, in.plain) && !e.s.RedundantEncodings:
 			return fmt.Errorf("%s: byte %d of the body flipped: Decode returned the input unchanged", in, i)
 		case err == nil && len(out) > e.s.Max:
 			return fmt.Errorf("%s: byte %d of the body flipped: Decode returned %d bytes, over max %d", in, i, len(out), e.s.Max)

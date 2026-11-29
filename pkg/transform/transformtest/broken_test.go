@@ -692,6 +692,12 @@ func (v version2) Encode(ctx context.Context, ns entity.NamespaceID, m []keys.Ma
 	return enc, err
 }
 
+// redundant is s with RedundantEncodings set.
+func redundant(s Subject) Subject {
+	s.RedundantEncodings = true
+	return s
+}
+
 // brokenSubject is one subject of the suite's own test, and what each row it
 // must fail says: none for a correct transform.
 type brokenSubject struct {
@@ -731,6 +737,9 @@ func brokenSubjects() []brokenSubject {
 			map[string]string{"flips": "Decode returned frame: bad body, not one of RFC 5 §2.7's five errors"}},
 		{"a flip decoding back to the input", broken(func(f *frame) transform.Transform { return ignoresVersion{f} }),
 			map[string]string{"flips": "byte 0 of the body flipped: Decode returned the input unchanged"}},
+		{"a flip decoding back to the input, with redundant encodings", redundant(broken(func(f *frame) transform.Transform { return ignoresVersion{f} })), nil},
+		{"a foreign error on a flip, with redundant encodings", redundant(broken(func(f *frame) transform.Transform { return foreign{f} })),
+			map[string]string{"flips": "Decode returned frame: bad body, not one of RFC 5 §2.7's five errors"}},
 		{"another body each call", broken(perCall),
 			map[string]string{
 				"buffers":        "Encode into a junk dst gave another body than into a nil one",
