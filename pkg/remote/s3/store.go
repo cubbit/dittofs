@@ -42,6 +42,12 @@ var _ remote.Store = (*store)(nil)
 // integrity mechanism, Put refuses with remote.ErrInvalid and sends nothing,
 // and Delete deletes in batches.
 func Open(ctx context.Context, c *Client, prefix string, mode remote.Mode) (remote.Store, error) {
+	// decision: a batch delete is assumed before the capability check proves
+	// it, against the zero choice's one name per request. On a service with no
+	// DeleteObjects every batch is refused as ErrInvalid and nothing is
+	// deleted, but no caller opens a store yet and Put refuses until a check
+	// proves integrity. Withdraw it when Open runs the check and takes its
+	// choice.
 	s, err := open(c, prefix, mode, choice{batch: true})
 	if err != nil {
 		return nil, err // not a nil *store, which a caller's nil check would miss

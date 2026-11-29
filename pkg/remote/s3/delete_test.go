@@ -62,6 +62,8 @@ func TestDeleteResults(t *testing.T) {
 				t.Errorf("[%s] key %c: %v, want nil", tc.why, 'a'+i, got[i])
 			case want != nil && !errors.Is(got[i], want):
 				t.Errorf("[%s] key %c: %v, want %v", tc.why, 'a'+i, got[i], want)
+			case want == remote.ErrTransient && errors.Is(got[i], remote.ErrThrottled):
+				t.Errorf("[%s] key %c: %v, want ErrTransient, not ErrThrottled", tc.why, 'a'+i, got[i])
 			}
 		}
 	}
@@ -213,8 +215,8 @@ func TestDeleteSplitsTheBatch(t *testing.T) {
 	errs := s.Delete(t.Context(), ns)
 	for i, err := range errs {
 		switch {
-		case i == 3 && !errors.Is(err, remote.ErrTransient):
-			t.Errorf("Delete name %d, failed: %v, want ErrTransient", i, err)
+		case i == 3 && (!errors.Is(err, remote.ErrTransient) || errors.Is(err, remote.ErrThrottled)):
+			t.Errorf("Delete name %d, failed: %v, want ErrTransient, not ErrThrottled", i, err)
 		case i == 1500 && !errors.Is(err, remote.ErrDenied):
 			t.Errorf("Delete name %d, refused: %v, want ErrDenied", i, err)
 		case i != 3 && i != 1500 && err != nil:
@@ -339,5 +341,36 @@ func TestDeleteRefusesBeforeAnyRequest(t *testing.T) {
 
 	if got := n.Load(); got != 0 {
 		t.Errorf("the service received %d requests, want 0", got)
+	}
+}
+
+// A whole DeleteObjects answered 404 NoSuchKey states nothing of any key, so
+// every name is ErrTransient, never deleted as a one-name delete would read it.
+func TestDeleteBatchAnsweredNoSuchKey(t *testing.T) {
+	srv := tlsServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, xmlError("NoSuchKey"))
+	}, false, nil)
+	s, _ := storeOn(t, srv, batched, nil)
+
+	for i, err := range s.Delete(t.Context(), names(3)) {
+		if !errors.Is(err, remote.ErrTransient) || errors.Is(err, remote.ErrThrottled) {
+			t.Errorf("Delete name %d of a batch answered 404 NoSuchKey: %v, want ErrTransient", i, err)
+		}
+	}
+}
+
+// NewClient's check passes the SDK's DeleteObjects stack with contentMD5's
+// edit, and fails it with an edit naming a middleware the stack lacks, which
+// would otherwise fail every batch before it is sent.
+func TestCheckDeleteStack(t *testing.T) {
+	c, _ := testClient(t, tlsServer(t, func(http.ResponseWriter, *http.Request) { t.Error("the check sent a request") }, false, nil), nil)
+
+	if err := checkDeleteStack(c.api, contentMD5); err != nil {
+		t.Errorf("checkDeleteStack(contentMD5) = %v, want nil", err)
+	}
+	if err := checkDeleteStack(c.api, withoutChecksum("NoSuchMiddleware")); err == nil {
+		t.Error("checkDeleteStack(a missing middleware) = nil, want an error")
 	}
 }

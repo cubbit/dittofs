@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -95,12 +94,7 @@ func (s *store) deleteBatch(ctx context.Context, names []remote.Name, errs []err
 		Delete: &types.Delete{Objects: objs, Quiet: aws.Bool(false)},
 	}, contentMD5)
 
-	ferr := fromSDK(ctx, opDelete, recorded{}, nil, err)
-	if err != nil && ferr == nil {
-		// classify reads a 404 NoSuchKey to a delete as the name deleted, which
-		// holds for one key; to a whole batch it states nothing of any key.
-		ferr = wrap(opDelete, http.StatusNotFound, "NoSuchKey", remote.ErrTransient)
-	}
+	ferr := fromSDK(ctx, opDeleteBatch, recorded{}, nil, err)
 
 	got := make([]error, len(keys))
 	if ferr != nil {
@@ -156,14 +150,40 @@ func deleteResults(keys []string, deleted []types.DeletedObject, failed []types.
 // contentMD5 makes a DeleteObjects request carry Content-MD5 and no other
 // checksum header (RFC 4 Appendix C.1, C.3). The SDK marks the operation as
 // requiring a checksum and adds a CRC32 of its own even at WhenRequired, so
-// its middleware is removed by ID, which fails the call before it is sent if
-// the SDK ever renames it.
-func contentMD5(o *s3.Options) {
-	o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
-		if _, err := st.Finalize.Remove("AWSChecksum:ComputeInputPayloadChecksum"); err != nil {
-			return err
-		}
+// its middleware is removed by ID; NewClient refuses to build if the SDK ever
+// renames it (checkDeleteStack).
+var contentMD5 = withoutChecksum("AWSChecksum:ComputeInputPayloadChecksum")
 
-		return smithyhttp.AddContentChecksumMiddleware(st)
-	})
+// withoutChecksum removes the checksum middleware of that ID from a request's
+// stack and adds Content-MD5 in its place.
+func withoutChecksum(id string) func(*s3.Options) {
+	return func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
+			if _, err := st.Finalize.Remove(id); err != nil {
+				return err
+			}
+
+			return smithyhttp.AddContentChecksumMiddleware(st)
+		})
+	}
+}
+
+// errStackChecked ends checkDeleteStack's call once edit has run, before the
+// request is built or sent.
+var errStackChecked = errors.New("remote/s3: the delete stack is checked")
+
+// checkDeleteStack applies edit to a DeleteObjects stack and sends nothing. An
+// edit that fails here would fail every batch before it is sent, which reads
+// as a transient failure and is retried for ever.
+func checkDeleteStack(api *s3.Client, edit func(*s3.Options)) error {
+	stop := func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(*middleware.Stack) error { return errStackChecked })
+	}
+
+	_, err := api.DeleteObjects(context.Background(), &s3.DeleteObjectsInput{}, edit, stop)
+	if errors.Is(err, errStackChecked) {
+		return nil
+	}
+
+	return err
 }
