@@ -27,7 +27,7 @@ var allowed = map[string][]string{
 	module + "pkg/metadata/entity":  {"*"},
 	module + "pkg/metadata/kvstore": {"*"},
 	// The syncer's contract alone, for the store a share names: never its
-	// implementation. pkg/syncer's own import walk holds the contract, through
+	// implementation. pkg/syncer's TestImportRule holds the contract, through
 	// everything it reaches, to the remote tier's contract and the standard
 	// library, so the allowance reaches no implementation through it.
 	module + "pkg/syncer": {"*"},

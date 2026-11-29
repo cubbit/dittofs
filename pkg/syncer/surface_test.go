@@ -1,6 +1,7 @@
 package syncer_test
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,8 +56,16 @@ func pathOf(dir string) string {
 	return strings.TrimSuffix(archtest.Module+"pkg/syncer/"+dir, "/.")
 }
 
-// Both packages export exactly their frozen surface.
+// Both packages export exactly their frozen surface, and every package the
+// import rule names has one.
 func TestSyncerExports(t *testing.T) {
+	for _, r := range table {
+		dir := cmp.Or(strings.TrimPrefix(strings.TrimPrefix(r.Pkg, "pkg/syncer"), "/"), ".")
+		if _, ok := frozen[dir]; !ok {
+			t.Errorf("%s has an import row and no frozen surface", r.Pkg)
+		}
+	}
+
 	for dir, want := range frozen {
 		got, err := archtest.Exports(exportImporter, pathOf(dir), dir)
 		if err != nil {
@@ -70,8 +79,15 @@ func TestSyncerExports(t *testing.T) {
 }
 
 // line is the frozen line of dir that starts with prefix.
-func line(dir, prefix string) string {
-	return frozen[dir][slices.IndexFunc(frozen[dir], func(l string) bool { return strings.HasPrefix(l, prefix) })]
+func line(t *testing.T, dir, prefix string) string {
+	t.Helper()
+
+	i := slices.IndexFunc(frozen[dir], func(l string) bool { return strings.HasPrefix(l, prefix) })
+	if i < 0 {
+		t.Fatalf("no frozen line of %s starts with %q", dir, prefix)
+	}
+
+	return frozen[dir][i]
 }
 
 // edited copies dir's non-test .go files into a new directory, with file's
@@ -111,42 +127,48 @@ func edited(t *testing.T, dir, file, old, new string) string {
 
 // Each planted change to the surface is reported by name: an error value the
 // first release defers, an exported declaration gone, a field added to
-// Config, and a store added to a Flow method.
+// Config, and a store added to a Flow method. The planted file joins the
+// package; an edit changes a copy of one of its files.
 func TestSyncerExportsCatchPlantedChanges(t *testing.T) {
+	flow := func(t *testing.T) string { return line(t, ".", "type Flow ") }
+	config := func(t *testing.T) string { return line(t, "pool", "type Config ") }
+
 	for _, tc := range []struct {
-		name   string
-		dir    string // the package, relative to pkg/syncer
-		source func(t *testing.T) (string, []string)
-		want   []string
+		name           string
+		dir            string // the package, relative to pkg/syncer
+		planted        string // a file of testdata/arch/root joined to the package
+		file, old, new string // an edit to a copy of the package
+		want           func(t *testing.T) []string
 	}{
-		{"an extra export", ".", func(*testing.T) (string, []string) {
-			return ".", []string{filepath.Join("testdata", "arch", "root", "errdrift.go")}
-		}, []string{"extra export: var ErrDrift error"}},
-		{"a missing export", ".", func(t *testing.T) (string, []string) {
-			return edited(t, ".", "stats.go", "func (Histogram) Bounds()", "func (Histogram) bounds()"), nil
-		}, []string{"missing export: func (Histogram).Bounds() [18]time.Duration"}},
-		{"a field added to Config", "pool", func(t *testing.T) (string, []string) {
-			return edited(t, "pool", "pool.go", "\tBlockTarget int64\n", "\tBlockTarget int64\n\n\tTransfers int\n"), nil
-		}, []string{
-			"extra export: type Config struct{UploadWorkers int; FetchWorkers int; Max int64; MaxDecodeLen int64; HeaderCap int64; BlockTarget int64; Transfers int; Clock Clock; Logger *slog.Logger}",
-			"missing export: " + line("pool", "type Config "),
+		{name: "an extra export", dir: ".", planted: "errdrift.go", want: func(*testing.T) []string {
+			return []string{"extra export: var ErrDrift error"}
 		}},
-		{"a StoreID added to a Flow method", ".", func(t *testing.T) (string, []string) {
-			return edited(t, ".", "syncer.go", "Fetch(ctx context.Context, name remote.Name", "Fetch(ctx context.Context, store StoreID, name remote.Name"), nil
-		}, []string{
-			"extra export: " + strings.Replace(line(".", "type Flow "), "Fetch(ctx context.Context, name", "Fetch(ctx context.Context, store StoreID, name", 1),
-			"missing export: " + line(".", "type Flow "),
+		{name: "a missing export", dir: ".", file: "stats.go", old: "func (Histogram) Bounds()", new: "func (Histogram) bounds()", want: func(*testing.T) []string {
+			return []string{"missing export: func (Histogram).Bounds() [18]time.Duration"}
+		}},
+		{name: "a field added to Config", dir: "pool", file: "pool.go", old: "\tBlockTarget int64\n", new: "\tBlockTarget int64\n\n\tTransfers int\n", want: func(t *testing.T) []string {
+			return []string{"extra export: " + strings.Replace(config(t), "BlockTarget int64;", "BlockTarget int64; Transfers int;", 1), "missing export: " + config(t)}
+		}},
+		{name: "a StoreID added to a Flow method", dir: ".", file: "syncer.go", old: "Fetch(ctx context.Context, name remote.Name", new: "Fetch(ctx context.Context, store StoreID, name remote.Name", want: func(t *testing.T) []string {
+			return []string{"extra export: " + strings.Replace(flow(t), "Fetch(ctx context.Context, name", "Fetch(ctx context.Context, store StoreID, name", 1), "missing export: " + flow(t)}
 		}},
 	} {
-		dir, planted := tc.source(t)
+		dir := tc.dir
+
+		var planted []string
+		if tc.planted != "" {
+			planted = []string{filepath.Join("testdata", "arch", "root", tc.planted)}
+		} else {
+			dir = edited(t, tc.dir, tc.file, tc.old, tc.new)
+		}
 
 		got, err := archtest.Exports(exportImporter, pathOf(tc.dir), dir, planted...)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 
-		if bad := archtest.Violations(got, frozen[tc.dir]); !slices.Equal(bad, tc.want) {
-			t.Errorf("%s: violations %q, want %q", tc.name, bad, tc.want)
+		if want := tc.want(t); !slices.Equal(archtest.Violations(got, frozen[tc.dir]), want) {
+			t.Errorf("%s: violations %q, want %q", tc.name, archtest.Violations(got, frozen[tc.dir]), want)
 		}
 	}
 }
