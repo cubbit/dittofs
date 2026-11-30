@@ -1,10 +1,8 @@
-// Package health defines the common health-reporting types used by stores,
-// adapters, and shares. Every entity that can be in a "good" or "bad" state
-// implements [Checker], and every API response that wants to carry health
-// information embeds a [Report].
-//
-// This package is intentionally small and free of dependencies on any other
-// dittofs package, so every consumer can import it without cycle risk.
+// Package health is the health contract: the conditions a component raises,
+// the Source it publishes them through, and the health-reporting types
+// (Status, Report, Checker). It imports no other dittofs package, so every
+// consumer can import it; the evaluator and watchdog that read it are package
+// monitor's (RFC 0 §1.2).
 package health
 
 import (

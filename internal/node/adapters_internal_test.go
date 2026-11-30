@@ -24,6 +24,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -104,10 +105,10 @@ type rig struct {
 	side     *faulting
 	runner   *sidecar.Runner
 	clock    *sim.TestClock
-	watchdog *health.Watchdog
+	watchdog *monitor.Watchdog
 	reg      *metrics.Registry
 	logs     *logs
-	loop     *health.Loop
+	loop     *monitor.Loop
 }
 
 // newRig builds the slots on loopback, refusing the ports taken, its leak
@@ -130,7 +131,7 @@ func newRigLending(t *testing.T, ports *lender, taken ...uint16) *rig {
 	b, _ := newBudgets()
 	adaptertest.CheckLeaks(t, b)
 	rg := &rig{side: &faulting{holder: &holder{}}, clock: sim.NewTestClock(time.Unix(0, 0)), reg: metrics.New("test", "test"), logs: &logs{}}
-	rg.watchdog = health.NewWatchdog(rg.clock)
+	rg.watchdog = monitor.NewWatchdog(rg.clock)
 	rg.loop = rg.watchdog.Loop(stepReconcile)
 	rg.runner = sidecar.New(rg.side)
 	log := slog.New(slog.NewTextHandler(rg.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -863,7 +864,7 @@ func TestADrainWaitKeepsTheLoopLive(t *testing.T) {
 		t.Fatalf("enable smb: refused %s", r.rec.Error)
 	}
 	watched := sim.NewTestClock(time.Unix(0, 0))
-	watchdog := health.NewWatchdog(watched)
+	watchdog := monitor.NewWatchdog(watched)
 	loop := watchdog.Loop(stepReconcile)
 	done := make(chan *refusal, 1)
 	go func() { done <- rg.smb.apply(context.Background(), loop, 0, false, smbAt(0)) }()
@@ -883,11 +884,11 @@ func TestADrainWaitKeepsTheLoopLive(t *testing.T) {
 	armed := func() { waitFor(t, "the drain's wait on the clock", func() bool { return rg.clock.Pending() == 1 }) }
 	armed()
 	for range 4 {
-		watched.Advance(health.Stall + time.Second)
-		rg.clock.Advance(health.IdleEvery)
+		watched.Advance(monitor.Stall + time.Second)
+		rg.clock.Advance(monitor.IdleEvery)
 		armed()
 		if !watchdog.Live() {
-			t.Errorf("%v into the drain the loop reported no idle within the last %v", rg.clock.Elapsed(), health.IdleEvery)
+			t.Errorf("%v into the drain the loop reported no idle within the last %v", rg.clock.Elapsed(), monitor.IdleEvery)
 			return
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
@@ -68,7 +69,7 @@ type statusWriter struct {
 // up to statusInterval later, rather than waking the writer; the rate limit
 // would hold such a write back as long anyway. Wake the writer from the pass
 // if a reader ever needs the status sooner than the rate limit allows.
-func (n *Node) statusLoop(ctx context.Context, loop *health.Loop, next <-chan struct{}) {
+func (n *Node) statusLoop(ctx context.Context, loop *monitor.Loop, next <-chan struct{}) {
 	for {
 		loop.Turn()
 		select {

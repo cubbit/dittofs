@@ -15,7 +15,7 @@ import (
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
-	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
@@ -26,7 +26,7 @@ import (
 
 // The sweep's interval, as the node sets it, and the audit retention the
 // node runs, its section's default.
-const sweepInterval = health.IdleEvery
+const sweepInterval = monitor.IdleEvery
 
 var auditRetention = apisettings.AuditDefaults().Retention
 
