@@ -1,13 +1,15 @@
 package s3fault
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The variables name a production target only when all six are set; the
-// endpoint alone unset is LocalStack, and any other missing one is an error
-// naming it, never LocalStack.
+// endpoint unset is LocalStack, and any other missing one is an error naming
+// it, never LocalStack.
 func TestReadVars(t *testing.T) {
 	full := map[string]string{
 		envService: "scaleway-fr-par", envEndpoint: "https://s3.fr-par.scw.cloud", envRegion: "fr-par",
@@ -22,55 +24,75 @@ func TestReadVars(t *testing.T) {
 		}
 		return m
 	}
-	with := func(name, value string) map[string]string {
-		m := without(name)
-		m[name] = value
-		return m
+	prod := Target{
+		Service: "scaleway-fr-par", Endpoint: "https://s3.fr-par.scw.cloud", Region: "fr-par",
+		AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", Bucket: "runner-bucket",
 	}
 
 	for _, c := range []struct {
 		name    string
 		vars    map[string]string
-		ok      bool
+		want    Target
 		wantErr string // "" for none
 	}{
-		{"none set", nil, false, ""},
-		{"all but the endpoint", without(envEndpoint), false, ""},
-		{"all six", full, true, ""},
-		{"no service", without(envService), false, envService + " is not"},
-		{"no region", without(envRegion), false, envRegion + " is not"},
-		{"no access key", without(envKeyID), false, envKeyID + " is not"},
-		{"empty secret", with(envSecret, ""), false, envSecret + " is not"},
-		{"no bucket", without(envBucket), false, envBucket + " is not"},
-		{"the emulator's name", with(envService, "localstack"), false, envService + " is localstack"},
+		{"none set", nil, Target{}, ""},
+		{"all but the endpoint", without(envEndpoint), Target{}, ""},
+		{"all six", full, prod, ""},
+		{"no service", without(envService), Target{}, envService + " is not"},
+		{"no region", without(envRegion), Target{}, envRegion + " is not"},
+		{"no access key", without(envKeyID), Target{}, envKeyID + " is not"},
+		{"no secret", without(envSecret), Target{}, envSecret + " is not"},
+		{"no bucket", without(envBucket), Target{}, envBucket + " is not"},
+		{"the emulator's name", func() map[string]string { m := without(envService); m[envService] = "localstack"; return m }(),
+			Target{}, envService + " is localstack"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, ok, err := readVars(func(k string) string { return c.vars[k] })
+			got, err := readVars(func(k string) string { return c.vars[k] })
 			if c.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 					t.Fatalf("readVars error %v, want one containing %q", err, c.wantErr)
 				}
-				if ok {
-					t.Fatalf("readVars ok with error %v, want not ok", err)
-				}
 				return
 			}
-			if err != nil || ok != c.ok {
-				t.Fatalf("readVars = ok %v, error %v; want ok %v, no error", ok, err, c.ok)
+			if err != nil {
+				t.Fatalf("readVars error %v, want none", err)
 			}
-			if !ok {
-				return
-			}
-			want := Target{
-				Service: "scaleway-fr-par", Endpoint: "https://s3.fr-par.scw.cloud", Region: "fr-par",
-				AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", Bucket: "runner-bucket",
-			}
-			if got != want {
-				t.Fatalf("readVars target %+v, want %+v", got, want)
-			}
-			if !got.Production() {
-				t.Fatalf("Production() of %s is false, want true", got.Service)
+			if got != c.want {
+				t.Fatalf("readVars target %+v, want %+v", got, c.want)
 			}
 		})
+	}
+}
+
+// A time the service left out never counts as old, so a service that sends
+// no timestamps has nothing swept.
+func TestOlderThan(t *testing.T) {
+	cut := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	before, after, zero := cut.Add(-time.Second), cut.Add(time.Second), time.Time{}
+	for _, c := range []struct {
+		name string
+		t    *time.Time
+		want bool
+	}{
+		{"missing", nil, false},
+		{"zero", &zero, false},
+		{"before the cutoff", &before, true},
+		{"at the cutoff", &cut, false},
+		{"after the cutoff", &after, false},
+	} {
+		if got := olderThan(c.t, cut); got != c.want {
+			t.Errorf("olderThan(%s) = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A target printed in any verb names no credential.
+func TestATargetPrintsNoCredential(t *testing.T) {
+	tg := Target{Service: "s", Endpoint: "https://e", Region: "r", Bucket: "b", AccessKeyID: "AKIDCANARY", SecretAccessKey: "secret-canary"}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		out := fmt.Sprintf(verb, tg)
+		if strings.Contains(out, "CANARY") || strings.Contains(out, "canary") {
+			t.Errorf("Sprintf(%q, target) = %q, want neither the access key nor the secret", verb, out)
+		}
 	}
 }

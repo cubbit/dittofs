@@ -57,12 +57,12 @@ func createBucket(tb testing.TB, t Target, name string) *Bucket {
 // empties too, then the bucket. A bucket already gone, as one the sweep
 // deleted, is removed.
 func (b *Bucket) remove(ctx context.Context) error {
-	if err := deleteVersions(ctx, b.Admin, b.Name, "", time.Time{}); err != nil {
-		if apiErr, ok := errors.AsType[smithy.APIError](err); ok && apiErr.ErrorCode() == "NoSuchBucket" {
-			return nil
-		}
-		return err
+	err := deleteVersions(ctx, b.Admin, b.Name, "", time.Time{})
+	if err == nil {
+		_, err = b.Admin.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &b.Name})
 	}
-	_, err := b.Admin.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &b.Name})
+	if apiErr, ok := errors.AsType[smithy.APIError](err); ok && apiErr.ErrorCode() == "NoSuchBucket" {
+		return nil
+	}
 	return err
 }

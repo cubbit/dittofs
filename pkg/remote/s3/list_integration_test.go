@@ -51,7 +51,7 @@ func newListRig(t *testing.T) *listRig {
 
 	tr := transport()
 
-	return &listRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, dial: tr.DialContext, b: s3fault.FreshBucket(t, s3fault.Emulator(t))}
+	return &listRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, dial: tr.DialContext, b: emulatorBucket(t)}
 }
 
 // replies is a pass-through wrapper that keeps the size of each reply body
@@ -513,4 +513,10 @@ func TestListAllocatesFlat(t *testing.T) {
 	}
 
 	t.Logf("bytes allocated per page of 1,000: %d", perPage)
+}
+
+// emulatorBucket is the fresh bucket of an Emulator target.
+func emulatorBucket(t *testing.T) *s3fault.Bucket {
+	e := s3fault.Emulator(t)
+	return &s3fault.Bucket{Name: e.Bucket, Admin: e.Admin}
 }
