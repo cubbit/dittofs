@@ -730,6 +730,12 @@ type stream struct {
 	// stream's Sync.
 	want    bool
 	syncing bool
+	// armed is set by arm when it leaves a timer outstanding, and cleared
+	// when it leaves none; passAt is the newest clock reading the worker took
+	// at a pass's start, a bound's fire or an arm. While armed, Track stamps a
+	// record with passAt itself and sends no wake (see the decision at Track).
+	armed  bool
+	passAt time.Duration
 
 	// corrupt are the corrupt records' losses Corrupt handed to the worker.
 	corrupt []corruptJob
@@ -832,16 +838,43 @@ func (d *Durability) Sink(no uint32) segment.Sink {
 		Track: func(w segment.Written) {
 			st.mu.Lock()
 			st.trackedN++
-			st.ledger = append(st.ledger, entry{w: w, tracked: st.trackedN})
+			e := entry{w: w, tracked: st.trackedN}
+			// decision: while a timer is outstanding, Track stamps the record
+			// with the worker's newest clock reading and sends no wake, so a
+			// stream of unsynced writes wakes its worker about once per bound
+			// rather than once per record. The stamp is never later than the
+			// one the worker's pass would have taken, which reads the clock
+			// after this Track, so the record is synced no later than before;
+			// it is earlier than the record's arrival by at most the time since
+			// that reading, so the record may be synced up to that much sooner
+			// than its own bound asks. The timer is never late for it: the
+			// outstanding one is for a record stamped no later than passAt, and
+			// a fire re-arms from the ledger this entry is in. Bound syncs stay
+			// a bound apart, for a fire's sync sets passAt to its own now
+			// before it is issued, and every record it does not cover is
+			// stamped from then on. With no timer outstanding the worker is
+			// woken to stamp and arm, as a first record after an idle stream
+			// must not be stamped with a reading from before the idle time.
+			if st.armed {
+				e.seen, e.seenSet = st.passAt, true
+				if st.stamped == len(st.ledger) {
+					st.stamped++
+				}
+			}
+			st.ledger = append(st.ledger, e)
 			st.lastSeg, st.haveLast = w.Loc.Segment, true
 			st.trackedSeg.Store(uint64(w.Loc.Segment))
 			// A record a sync already reached, reported before the sink saw
 			// it, still needs a completion pass.
+			wake := !st.armed
 			if st.covered(w.Loc) {
 				st.reported = true
+				wake = true
 			}
 			st.mu.Unlock()
-			st.wake()
+			if wake {
+				st.wake()
+			}
 		},
 		Synced: func(seg core.SegmentID, through int64) {
 			// A sync reported once the journal is read-only moves nothing,
