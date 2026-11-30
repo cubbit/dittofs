@@ -141,10 +141,10 @@ suites:
       # pkg/carver and in internal/blake3, its hasher, so a new count joins by its name.
       carver-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./pkg/carver/... ./internal/blake3/
-      # The chunker's mean-chunk row, which cuts 256 MiB per gear table and Target and skips
-      # under -race, where it outlasts the unit suite.
+      # The chunker's mean-chunk, keyed-boundary and repetitive-input rows, which cut 64 to
+      # 256 MiB per gear table and Target and skip under -race, where they outlast the unit suite.
       carver-rows:
-        cmd: go test -timeout=20m -run=^TestTheAverageChunkIsTarget$ ./pkg/carver/internal/chunker/
+        cmd: go test -timeout=20m -run=^(TestTheAverageChunkIsTarget|TestKeyedBoundariesDifferPerKey|TestRepetitiveInputEndsAtMax)$ ./pkg/carver/internal/chunker/
       # The transforms' allocation checks, which skip under -race, run by name.
       transform-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./pkg/transform/...

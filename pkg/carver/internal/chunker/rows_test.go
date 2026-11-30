@@ -150,6 +150,9 @@ func TestTheAverageChunkIsTarget(t *testing.T) {
 // happens to fall at a boundary under the other, so a tenth shared is a table
 // that ignores most of its key.
 func TestKeyedBoundariesDifferPerKey(t *testing.T) {
+	if prof.RaceEnabled {
+		t.Skip("cutting 64 MiB three times per table and Target outlasts the unit suite under the race detector; unit/carver-rows runs it without")
+	}
 	v := carvetest.LoadVectors(t)
 	in := carvetest.Bytes(carvetest.Random, 2, 64<<20)
 	gt := tables(v)
@@ -189,6 +192,9 @@ func TestKeyedBoundariesDifferPerKey(t *testing.T) {
 // is exactly Max; a 64-byte pattern, keyed and unkeyed, ends with no chunk
 // over Max (RFC 2 §3.8, §9 "repetitive input still terminates").
 func TestRepetitiveInputEndsAtMax(t *testing.T) {
+	if prof.RaceEnabled {
+		t.Skip("cutting 64 MiB of zeros and two Period64 inputs per Target outlasts the unit suite under the race detector; unit/carver-rows runs it without")
+	}
 	const n = 64 << 20
 	v := carvetest.LoadVectors(t)
 	gt := tables(v)
