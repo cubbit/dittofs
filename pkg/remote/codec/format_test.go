@@ -224,8 +224,10 @@ func TestParseHeaderRefusals(t *testing.T) {
 		{"no chunk", func(h *rawHeader) { h.chunks = 0 }, "chunk count 0", true},
 		{"1,025 chunks", func(h *rawHeader) { h.declare = maxChunks + 1 }, "chunk count 1025", true},
 		{"3,073 census entries", func(h *rawHeader) { h.count = maxCensus + 1 }, "census count 3073", true},
-		{"an index that does not fit", func(h *rawHeader) { h.census = nil; h.chunks = 2; h.declare = 3 }, "index of 3 entries does not fit", false},
-		{"a census that does not fit", func(h *rawHeader) { h.count = 3 }, "census of 3 entries does not fit", false},
+		{"an index that does not fit", func(h *rawHeader) { h.census = nil; h.chunks = 2; h.declare = 3 }, "header length 173 is outside [213, 213] for 3 chunks and 0 census entries", true},
+		{"a census that does not fit", func(h *rawHeader) { h.count = 3 }, "for 3 chunks and 3 census entries", true},
+		{"a census count above three per chunk", func(h *rawHeader) { h.count = 10 }, "census count 10 is above 9 for 3 chunks", true},
+		{"a length above the counts' bound", func(h *rawHeader) { h.length = maxHeaderLenV1 }, "for 3 chunks and 2 census entries", true},
 		{"a census entry past the header", func(h *rawHeader) {
 			h.census, h.count, h.tail = h.census[1:], 2, make([]byte, censusFixedLen-1)
 		}, "census entry 1 runs past", false},

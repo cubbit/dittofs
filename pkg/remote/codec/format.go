@@ -29,8 +29,9 @@ import (
 const (
 	marker         = "DFSB"
 	fixedLen       = 93
-	maxChunks      = 1024               // RFC 2 §5's N
-	maxCensus      = maxChunks * 3      // N times RFC 5 §2.3's three stages
+	maxChunks      = 1024 // RFC 2 §5's N
+	censusStages   = 3    // RFC 5 §2.3's stages: at most one census entry each per chunk
+	maxCensus      = maxChunks * censusStages
 	indexEntryLen  = 32 + 4 + 4         // chunk ID, offset, length
 	censusFixedLen = 2 + 1 + 32 + 1 + 1 // transform ID, version, fingerprint, two length bytes
 	maxKindLen     = 32
@@ -145,6 +146,16 @@ func parseHeader(r io.Reader, alloc func(int) []byte) (*header, error) {
 	if entries > maxCensus {
 		return nil, malformed("census count %d is above %d", entries, maxCensus)
 	}
+	if entries > chunks*censusStages {
+		return nil, malformed("census count %d is above %d for %d chunks", entries, chunks*censusStages, chunks)
+	}
+	// The counts bound the length from both sides: every index entry and
+	// census entry's fixed part, and at most the longest kind and ID each.
+	least := fixedLen + chunks*indexEntryLen + entries*censusFixedLen
+	most := least + entries*(maxKindLen+maxIDLen)
+	if int(length) < least || int(length) > most {
+		return nil, malformed("header length %d is outside [%d, %d] for %d chunks and %d census entries", length, least, most, chunks, entries)
+	}
 
 	buf := alloc(int(length))[:length:length]
 	copy(buf, fixed[:])
@@ -160,9 +171,6 @@ func parseHeader(r io.Reader, alloc func(int) []byte) (*header, error) {
 	// budget counting only alloc's bytes misses. Parse them as views over buf,
 	// or ask alloc for them, when a budget must count every byte a decode holds.
 	at := fixedLen
-	if at+chunks*indexEntryLen > len(buf) {
-		return nil, malformed("index of %d entries does not fit a header of %d bytes", chunks, length)
-	}
 	h.index = make([]indexEntry, chunks)
 	for i := range h.index {
 		e := &h.index[i]
@@ -172,9 +180,6 @@ func parseHeader(r io.Reader, alloc func(int) []byte) (*header, error) {
 		at += indexEntryLen
 	}
 
-	if at+entries*censusFixedLen > len(buf) {
-		return nil, malformed("census of %d entries does not fit a header of %d bytes", entries, length)
-	}
 	h.census = make([]censusEntry, entries)
 	for i := range h.census {
 		if at+censusFixedLen > len(buf) {
