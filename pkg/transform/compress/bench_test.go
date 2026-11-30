@@ -292,8 +292,9 @@ func BenchmarkDecode(b *testing.B) {
 }
 
 // BenchmarkRatio encodes the whole input, cut into chunks of each size, and
-// reports the transform's bytes out over bytes in, a declined chunk counting
-// as its own length (out/in), and the largest body over Attempt.MaxEncodedLen
+// reports the compressor's own bytes out over bytes in, a declined chunk
+// counting at its own length and the chain's envelope, the same for every
+// transform, left out (out/in), and the largest body over Attempt.MaxEncodedLen
 // (body/bound), which a declined chunk puts just under 1. A body past the
 // bound fails the run. Its time includes reading the input, so it reports no
 // throughput: BenchmarkEncode's is the transform's.
