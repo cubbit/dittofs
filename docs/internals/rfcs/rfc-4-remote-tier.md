@@ -820,7 +820,10 @@ store opened from one configuration shares that configuration's client
   deterministic ([RFC 5 §2.1](rfc-5-transforms.md#2.1%20A%20transform%20acts%20on%20one%20chunk)). The checksum covers the header, which is built only
   once every length is known: a checksum that can be combined from parts
   (CRC32C) is taken per body and joined to the header's, and one that cannot
-  (MD5) needs a second measuring pass when the lengths also had to be measured.
+  (MD5) needs a pass of its own over the header and the bodies once every
+  length is known, whether the lengths were declared or measured: the first try
+  of an MD5 put reads the block three times, to plan, to take the MD5, and to
+  send.
   The measured lengths and checksum are kept across the syncer's retries by
   `codec.Store`'s put (below), so a retry runs only the sending pass
   ([RFC 3 §2.4](rfc-3-syncer.md#2.4%20Every%20transfer%20terminates%2C%20and%20reports)). The remote store's own `Put` ([§4.1](#4.1%20Interface)) keeps nothing across calls

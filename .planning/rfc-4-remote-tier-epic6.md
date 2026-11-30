@@ -197,7 +197,7 @@ whose.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R25 | The size, and a checksum when the store needs one, come before the first byte: when every transform declares its length and the store's `Checksum` is None, lengths come from the declarations; otherwise a measuring pass encodes each chunk, keeps its length and checksum, and discards the bytes | MUST | §4.3, §4.1 (`Checksum`) | T6.2, T6.4 |
-| R26 | The checksum covers the header: a CRC32C is taken per body and joined to the header's; an MD5 needs a second measuring pass when the lengths also had to be measured. Under every transform configuration, bytes, header and checksum are identical whether the lengths were declared or measured, and the declared size equals the bytes streamed | MUST | §4.3, §7.3 (declared-and-measured row) | T6.4, T6.5 |
+| R26 | The checksum covers the header: a CRC32C is taken per body and joined to the header's; an MD5 needs a pass of its own over the header and the bodies once every length is known, whether the lengths were declared or measured, so the first try of an MD5 put reads the block three times: to plan, to take the MD5, and to send. Under every transform configuration, bytes, header and checksum are identical whether the lengths were declared or measured, and the declared size equals the bytes streamed | MUST | §4.3, §7.3 (declared-and-measured row) | T6.4, T6.5 |
 | R27 | A `Put` keeps its measured lengths and checksum across its `Attempt`s, so a retry reads `src` once, only to send; an `Attempt` ending in `ErrCorrupt` drops them, so the next measures again | MUST | §4.3, §7.3 (`codec.Store` row) | T6.4 |
 | R28 | Every `Attempt` of one `Put` sends the same plan and the same bytes, so one name stays one byte sequence | invariant | §4.3, §6 R13 (its codec part) | T6.4 |
 | R29 | Two `Attempt`s of one `Put` may overlap, and are safe when they do: no race under `-race` | MUST | §4.3, §7.3 (`codec.Store` row) | T6.4 |
@@ -527,8 +527,8 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   built first, while the RFC 5 plan's epic 4 is awaited. `put.go`: the measuring pass (each chunk
   encoded, its length and per-body CRC32C kept, its bytes discarded, its descriptors collected
   into the census), run when a `LengthOf` is unknown or `Checksum` is not None; the CRC32C sum as
-  the header's CRC combined with each body's; the MD5 sum over the header and the bodies, a second
-  measuring pass when the lengths were measured; the plan kept across `Attempt`s, behind D8's
+  the header's CRC combined with each body's; the MD5 sum over the header and the bodies, in a pass
+  of its own once every length is known, declared or measured; the plan kept across `Attempt`s, behind D8's
   slot, and dropped after `ErrCorrupt`; `MeasuringPass` once per plan measured (D7); the CPU token
   on every pass. `export_test.go`'s pauses as a plan starts, holding the slot, and as an `Attempt` starts to wait for it, set per instance. Consumed by
   T6.5 and T6.8.
@@ -548,7 +548,7 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   so a stored block proves the sum (catches a checksum that omits the header or combines in the
   wrong order, R26). D11's pass-through counter over the test's chunk iterator counts the ranges:
   declared path in mode None, 2 then 1 on the next `Attempt`; zstd in mode None, 2 then 1; zstd in
-  mode MD5, 3 then 1 (catches a plan not kept, or MD5's second pass skipped, R25, R27). A fault
+  mode MD5, and the declared path in mode MD5, 3 then 1 (catches a plan not kept, or MD5's second pass skipped, R25, R27). A fault
   wrapper (kind 3) that flips a byte of the first put's body: `ErrCorrupt`, then the next
   `Attempt` measures again, shown by the `Recorder` sink's second `MeasuringPass` (catches a plan
   kept after corruption, R27, R38). The pause hook holds the first `Attempt` as its plan starts,
