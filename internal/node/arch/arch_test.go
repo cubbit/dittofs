@@ -1,4 +1,4 @@
-package node
+package arch
 
 import (
 	"bytes"
@@ -661,14 +661,6 @@ var shippedTargets = [][2]string{
 // linkedTestPackages returns each package of the module rooted at root whose
 // name ends in test and which dfs or dfsctl links, for any shipped GOOS and
 // GOARCH.
-//
-// decision: every test that reaches it stays serial, never t.Parallel, as
-// it starts a child process: the child holds a copy of each of this
-// binary's open files from its fork to its exec, a closed Badger
-// directory's lock among them, so a parallel test that stops a node and
-// opens its store again finds the directory locked. Go runs a serial
-// top-level test while no parallel one runs. Overturned once the children
-// start before the tests, or a reopen waits out the forks.
 func linkedTestPackages(root string) ([]string, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -767,6 +759,7 @@ func TestWeakKeyLinkCheckIgnoresGOFLAGS(t *testing.T) {
 // Each import rule reports nothing over the module and exactly the violation
 // planted in its testdata tree, beside the allowed look-alikes planted with it.
 func TestImportRules(t *testing.T) {
+	t.Parallel()
 	// One walk of the module, shared by every rule's module check; a rule
 	// that reads calls rather than imports walks root itself.
 	files, err := walkSnapshot(filepath.Join("..", ".."))
@@ -1054,9 +1047,6 @@ func parsePackage(fset *token.FileSet, dir string) ([]*ast.File, error) {
 // import is loaded once. It reads the export data the go command compiled for
 // each package: type-checking the node's dependencies from source instead
 // takes over a minute under the race detector.
-//
-// decision: every test that reaches it stays serial, as its first use starts
-// a child process; see linkedTestPackages.
 var exportImporter = sync.OnceValues(func() (*token.FileSet, types.Importer) {
 	fset := token.NewFileSet()
 	exports := sync.OnceValues(exportFiles)
@@ -1073,7 +1063,7 @@ var exportImporter = sync.OnceValues(func() (*token.FileSet, types.Importer) {
 })
 
 // lockedImporter imports one package at a time: the gc importer fills a
-// package map with no lock of its own, and every check shares it.
+// package map with no lock of its own, and the arch tests run in parallel.
 type lockedImporter struct {
 	mu  sync.Mutex
 	imp types.Importer
@@ -1261,6 +1251,7 @@ func methodValues(dir, path string, writers map[string]*types.Signature) ([]stri
 // another, in a func field, the store's view itself, and a node taking a
 // store method as a value are caught.
 func TestAPIWritesOnlyThroughWrite(t *testing.T) {
+	t.Parallel()
 	writers, err := storeWriters()
 	if err != nil {
 		t.Fatal(err)
@@ -1586,6 +1577,7 @@ func isMethod(o types.Object) bool {
 // literal whose kind is the signing key's, a password hash's or no
 // constant.
 func TestNoRouteWritesTheSigningKey(t *testing.T) {
+	t.Parallel()
 	var dirs []string
 	if err := filepath.WalkDir("api", func(path string, d os.DirEntry, err error) error {
 		if err == nil && d.IsDir() {
@@ -1671,6 +1663,7 @@ func setsAudit(e ast.Expr) bool {
 // from auth with no audit record, a nil one or a variable that may be nil
 // are caught; auth's sign-in count, writing none, is not.
 func TestWritesThroughTheAdapter(t *testing.T) {
+	t.Parallel()
 	var dirs []string
 	if err := filepath.WalkDir("api", func(path string, d os.DirEntry, err error) error {
 		if err == nil && d.IsDir() {
@@ -1746,6 +1739,7 @@ func lifecycleCalls(dir, path string) ([]string, error) {
 // the one content ships; a node calling the table's or the engine's own
 // Start, Stop or Close is caught.
 func TestNodeStartsThroughContent(t *testing.T) {
+	t.Parallel()
 	wire := module + "internal/node/content."
 	for _, tc := range []struct {
 		dir  string
@@ -1821,6 +1815,7 @@ func apiExports(dir, path string) ([]string, error) {
 // parameters take, Clock, KeyVersions, Sealer and Writer; and nothing else;
 // a planted extra method is caught.
 func TestAPIExports(t *testing.T) {
+	t.Parallel()
 	want := []string{"Deps", "New", "OpenAPI", "Server", "Server.Close", "Server.Start", "Server.Stop"}
 	for _, tc := range []struct {
 		dir, path string
@@ -1948,10 +1943,8 @@ var apiClosureBanned = []string{"pkg/metadata/kvstore", "pkg/keyprovider"}
 // module's own, its non-test files', reach no package apiClosureBanned
 // names: a direct import the import rule refuses, and this catches one an
 // allowed package brings in, as the secret provider would.
-//
-// decision: it stays serial, as go/build's Import runs go list for each
-// package (see linkedTestPackages).
 func TestAPIClosure(t *testing.T) {
+	t.Parallel()
 	seen := map[string]string{} // each package reached, and the one that imported it
 	var walk func(imp, from string)
 	walk = func(imp, from string) {
