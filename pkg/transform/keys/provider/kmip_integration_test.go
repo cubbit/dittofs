@@ -58,7 +58,9 @@ type live struct {
 	caPath    string
 	caKeyPath string
 	logPath   string
-	admin     *kmip.Client // the test's own client, for the keys it creates
+	// deactivatedUID is the UID of the harness's revoked dittofs-deactivated.
+	deactivatedUID string
+	admin          *kmip.Client // the test's own client, for the keys it creates
 }
 
 // liveKMIP is the harness's server, or a skip naming DITTOFS_TEST_KMIP when it
@@ -76,8 +78,9 @@ func liveKMIP(t *testing.T) live {
 		logPath:   os.Getenv("DITTOFS_TEST_KMIP_LOG"),
 	}
 	keyPath := os.Getenv("DITTOFS_TEST_KMIP_KEY")
-	if l.endpoint == "" || l.certPath == "" || keyPath == "" || l.caPath == "" || l.caKeyPath == "" || l.logPath == "" {
-		t.Fatal("DITTOFS_TEST_KMIP_{ENDPOINT,CERT,KEY,CA,CA_KEY,LOG} all required; restart service:kmip with `dt services up kmip`")
+	l.deactivatedUID = os.Getenv("DITTOFS_TEST_KMIP_DEACTIVATED_KEY_UID")
+	if l.endpoint == "" || l.certPath == "" || keyPath == "" || l.caPath == "" || l.caKeyPath == "" || l.logPath == "" || l.deactivatedUID == "" {
+		t.Fatal("DITTOFS_TEST_KMIP_{ENDPOINT,CERT,KEY,CA,CA_KEY,LOG,DEACTIVATED_KEY_UID} all required; restart service:kmip with `dt services up kmip`")
 	}
 	var err error
 	if l.clientKey, err = os.ReadFile(keyPath); err != nil {
@@ -576,8 +579,11 @@ func TestKMIPWrapBindsTheKeyWrapAAD(t *testing.T) {
 // Each way the custody cannot reach the master key fails a namespace's Open
 // with ErrMaterialUnavailable, never destroyed, and the chain over it pins
 // nothing, so no body is written without encryption; each refusal stands
-// beside a control that opens. No error any row returns carries the planted
-// key's bytes in any encoding.
+// beside a control that opens. A Name nobody created and the revoked
+// dittofs-deactivated cannot stop an Open, which unwraps by the UID a stored
+// wrap names, so those rows refuse CreateKeys instead, beside a control that
+// creates. No error any row returns carries the planted key's bytes in any
+// encoding.
 func TestKMIPOpenFailures(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	l := liveKMIP(t)
@@ -645,6 +651,8 @@ func TestKMIPOpenFailures(t *testing.T) {
 		opens(t, newKMIP(t, l.config(name), records), ns)
 	})
 
+	// A missing Name refuses the creation, which reads the primary version;
+	// an Open, which reads no Name, is not refused by it.
 	t.Run("a Name nobody created", func(t *testing.T) {
 		if err := newKMIP(t, l.config(name), records).CreateKeys(ctx, entity.NewNamespaceID(), true); err != nil {
 			t.Fatalf("control: CreateKeys under the test key's Name = %v, want nil", err)
@@ -713,7 +721,7 @@ func TestKMIPOpenFailures(t *testing.T) {
 		// The harness's revoked key exists, Deactivated, and is found by no
 		// Locate of Active keys, so a namespace is never created under it and
 		// nothing is sent to Encrypt under it.
-		deactivated := os.Getenv("DITTOFS_TEST_KMIP_DEACTIVATED_KEY_UID")
+		deactivated := l.deactivatedUID
 		if st, err := l.admin.State(ctx, deactivated); err != nil || st != kmip14.StateDeactivated {
 			t.Fatalf("control: the harness's dittofs-deactivated (UID %q) is %v, %v; want Deactivated", deactivated, st, err)
 		}
@@ -848,6 +856,22 @@ func TestKMIPReconfigure(t *testing.T) {
 	ns = created(t)
 	if err := p.Open(ctx, ns); err != nil {
 		t.Errorf("Open of namespace %s after the refused Reconfigure: %v", ns, err)
+	}
+
+	// A certificate that loads but that the server refuses: the probe
+	// refuses it before the swap, so a reconfigure that reused the running
+	// certificate, or swapped before probing, fails here.
+	expired, expiredKey := l.signed(t, time.Now().Add(-48*time.Hour), time.Now().Add(-time.Hour))
+	refusedCfg := cfg
+	refusedCfg.ClientCert, refusedCfg.ClientKey = expired, expiredKey
+	if err := p.Reconfigure(ctx, Config{KMIP: refusedCfg}); !isOnly(err, tkeys.ErrMaterialUnavailable) {
+		t.Errorf("Reconfigure to a client certificate the server refuses = %v, want the probe's ErrMaterialUnavailable", err)
+	}
+	if ks.conn.Load() != swapped {
+		t.Error("a Reconfigure the server refused replaced the running client")
+	}
+	if err := p.Open(ctx, created(t)); err != nil {
+		t.Errorf("Open after the Reconfigure the server refused: %v", err)
 	}
 }
 

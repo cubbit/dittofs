@@ -132,10 +132,12 @@ localstack_ready() {
 # The server logs at DEBUG, which prints responses, to a file under the state
 # directory that a test reads as the server's audit and that no CI job uploads.
 svc_kmip_up() {
-    # Reuse a running server only with its environment complete, its log and CA
-    # key among it, and its certificates, which live two days, good for another
-    # hour.
-    if container_running "$KMIP_NAME" && [[ -s "$STATE/kmip.env" ]] &&
+    local kdir="$REPO/test/kmip" certs="$STATE/kmip-certs" logs="$STATE/kmip-log"
+    # Reuse a running server only when it mounts this checkout's certificates
+    # and log, since every checkout shares its name, with its environment
+    # complete, its log and CA key among it, and its certificates, which live
+    # two days, good for another hour.
+    if container_running "$KMIP_NAME" && kmip_mounts_ours "$certs" "$logs" && [[ -s "$STATE/kmip.env" ]] &&
         grep -q '^DITTOFS_TEST_KMIP_LOG=' "$STATE/kmip.env" &&
         grep -q '^DITTOFS_TEST_KMIP_CA_KEY=' "$STATE/kmip.env" && [[ -f "$STATE/kmip-log/server.log" ]] &&
         openssl x509 -checkend 3600 -noout -in "$STATE/kmip-certs/server-cert.pem" >/dev/null 2>&1; then
@@ -143,10 +145,11 @@ svc_kmip_up() {
     fi
     rm -f "$STATE/kmip.env"
     if dockerhost_port_busy 5696 && ! container_running "$KMIP_NAME"; then die "port 5696 is taken by something else"; fi
-    local kdir="$REPO/test/kmip" certs="$STATE/kmip-certs" logs="$STATE/kmip-log"
     kmip_certs "$certs"
     # Owner-only: the log holds every response, unwrapped keys among them.
-    rm -rf "$logs" && mkdir -p "$logs" && chmod 0700 "$logs"
+    rm -rf "$logs" || die "cannot remove $logs"
+    mkdir -p "$logs" || die "cannot create $logs"
+    chmod 0700 "$logs" || die "cannot make $logs owner-only"
     docker rm -f "$KMIP_NAME" >/dev/null 2>&1 || true
     docker_pull "$KMIP_IMAGE"
     docker run -d --name "$KMIP_NAME" -p 127.0.0.1:5696:5696 \
@@ -169,6 +172,14 @@ svc_kmip_up() {
     } >"$STATE/kmip.env.tmp"
     mv "$STATE/kmip.env.tmp" "$STATE/kmip.env"
     info "pykmip $KMIP_VERSION on 127.0.0.1:5696 only (environment: $STATE/kmip.env)"
+}
+
+# kmip_mounts_ours CERTS LOGS: whether the running PyKMIP container mounts
+# CERTS and LOGS, so it is this checkout's server and not another's.
+kmip_mounts_ours() {
+    local mounts
+    mounts=$(docker inspect -f '{{range .Mounts}}{{.Source}}|{{end}}' "$KMIP_NAME" 2>/dev/null) || return 1
+    [[ "|$mounts" == *"|$1|"* && "|$mounts" == *"|$2|"* ]]
 }
 
 # kmip_certs DIR: the CA, server and client certificates PyKMIP and the Go
