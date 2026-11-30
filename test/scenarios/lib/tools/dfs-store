@@ -2,7 +2,7 @@
 # dfs-store BUCKET [dfsctl store create flag ...]: creates a remote store on the local S3's BUCKET,
 # with setup's credential and any further flags (--setting key=value, say), and prints its ID.
 #   S="$(dfs-store x)"
-#   N="$(dfsctl namespace create --store "$S" --setting namespace.prefix=x/ -o json | jq -r .id)"
+#   N="$(dfsctl namespace create --store "$S" --setting remote.prefix=x/ -o json | jq -r .id)"
 # Assign it first: inside --store "$(...)" a failure here would not stop the caller.
 set -euo pipefail
 B="$1"

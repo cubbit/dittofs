@@ -129,7 +129,7 @@ dfs-server start
 # Tracing stops in the trap, so the failing command stays the trace's last line.
 trap '{ set +x; } 2>/dev/null; exit 3' ERR
 S="$(dfs-store dittofs)"
-N="$(dfsctl namespace create --store "$S" --setting namespace.prefix=test/ -o json | jq -r .id)"
+N="$(dfsctl namespace create --store "$S" --setting remote.prefix=test/ -o json | jq -r .id)"
 dfsctl share create test --path /test --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write
 dfsctl user create tester --uid 1000
 dfsctl group create tester --gid 1000
