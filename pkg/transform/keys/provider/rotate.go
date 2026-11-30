@@ -22,7 +22,9 @@ import (
 // A namespace with no data key, a non-encrypting one, is ErrUnknownMaterial
 // and gains none; one whose data key is destroyed is ErrMaterialDestroyed and
 // its record stays destroyed; with the key-file escrow gate shut it is
-// ErrNotEscrowed, before any wrap.
+// ErrNotEscrowed. Each is refused before any wrap when the records show it
+// at the call; a data key destroyed after that is refused by the write, its
+// wrap counted, as the wrap count allows.
 func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (keys.MaterialID, error) {
 	rows, err := p.records.Load(ctx, ns)
 	if err != nil {
@@ -31,6 +33,11 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 	if _, err := currentOf(ns, newSet(rows, nil), keys.KindDataKey); err != nil {
 		return keys.MaterialID{}, err
 	}
+	// decision: the escrow gate is read once, before the wrap, and a
+	// Reconfigure that shuts it while the write waits on its bucket still
+	// commits the key, as CreateKeys does: the gate keeps unescrowed master
+	// keys from wrapping, and this wrap was made under an open one. Read it
+	// again at the commit if a shut gate must ever stop a wrap already made.
 	if err := p.checkEscrow(); err != nil {
 		return keys.MaterialID{}, err
 	}
@@ -54,6 +61,12 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 		return keys.MaterialID{}, err
 	}
 	fp, mk := fingerprint(key), bytes.Clone(s.masterKeyID)
+	// decision: the wrap is made once and reused by every pass of the
+	// write, with no check at the commit that its master key is still the
+	// one wraps are made under: nothing changes the master key while the
+	// provider runs. A master-key rotation makes that change; once it runs
+	// beside this, a key wrapped under the old master key may commit after
+	// the re-wrap passed its namespace, and the next rotation re-wraps it.
 
 	err = p.write(ctx, ns, func(rows []Row) ([]Row, error) {
 		cur, err := currentOf(ns, newSet(rows, nil), keys.KindDataKey)
@@ -64,8 +77,10 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 		if err != nil {
 			return nil, fmt.Errorf("provider: data key %x of namespace %s: %w: %w", cur.row.ID, ns, keys.ErrMaterialUnavailable, err)
 		}
-		// Both records are stamped on the pass that commits, so the new key
-		// is current from when the old one stops being.
+		// Both records are stamped when this pass computes its change, so the
+		// new key is current from when the old one stops being. The stamps are
+		// in the keys object's bytes, which the put must match, so they run
+		// ahead of the commit by as long as the bucket refuses the put.
 		rec.since = p.now().UnixNano()
 		fresh := Row{Kind: keys.KindDataKey, ID: id, State: stateCurrent, Record: p.record(fp, mk, wraps[0])}
 		return []Row{{Kind: keys.KindDataKey, ID: cur.row.ID, State: stateRetired, Record: rec.encode()}, fresh}, nil
