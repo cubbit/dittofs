@@ -48,27 +48,27 @@ func TestApply(t *testing.T) {
 	f.Owner, f.Mode, f.CreateVerifier = alice, 0o6755, []byte("12345678")
 
 	// Every SetAttrs clears the verifier, even one changing nothing else.
-	if got := f.Apply(Attrs{}); got.CreateVerifier != nil || got.Mode != 0o6755 {
+	if got := f.Apply(Attrs{}, time.Time{}); got.CreateVerifier != nil || got.Mode != 0o6755 {
 		t.Errorf("empty SetAttrs: mode %o, verifier %v", got.Mode, got.CreateVerifier)
 	}
 	// A chown clears setuid, and setgid with group execute.
-	if got := f.Apply(Attrs{}.WithOwner(bob)); got.Mode != 0o755 || got.Owner != bob {
+	if got := f.Apply(Attrs{}.WithOwner(bob), time.Time{}); got.Mode != 0o755 || got.Owner != bob {
 		t.Errorf("chown: mode %o owner %v", got.Mode, got.Owner)
 	}
 	// Without group execute setgid marks mandatory locking and stays.
 	f.Mode = 0o6745
-	if got := f.Apply(Attrs{}.WithGroup(NewGroup())); got.Mode != 0o2745 {
+	if got := f.Apply(Attrs{}.WithGroup(NewGroup()), time.Time{}); got.Mode != 0o2745 {
 		t.Errorf("chgrp: mode %o", got.Mode)
 	}
 	// A chown to the same owner changes nothing.
 	f.Mode = 0o4755
-	if got := f.Apply(Attrs{}.WithOwner(alice)); got.Mode != 0o4755 {
+	if got := f.Apply(Attrs{}.WithOwner(alice), time.Time{}); got.Mode != 0o4755 {
 		t.Errorf("chown to self: mode %o", got.Mode)
 	}
 	// A directory keeps its bits.
 	d := f
 	d.Type = Directory
-	if got := d.Apply(Attrs{}.WithOwner(bob)); got.Mode != 0o4755 {
+	if got := d.Apply(Attrs{}.WithOwner(bob), time.Time{}); got.Mode != 0o4755 {
 		t.Errorf("directory chown: mode %o", got.Mode)
 	}
 	now := time.Unix(1_800_000_000, 0)
@@ -76,8 +76,34 @@ func TestApply(t *testing.T) {
 	if !a.Changes(AttrMode|AttrModify|AttrSize) || a.Changes(AttrOwner) {
 		t.Errorf("mask %b", a.Mask)
 	}
-	if got := f.Apply(a); got.Mode != 0o7777 || !got.Modify.Equal(now) || got.Size != 9 {
+	if got := f.Apply(a, time.Time{}); got.Mode != 0o7777 || !got.Modify.Equal(now) || got.Size != 9 {
 		t.Errorf("apply: %o %v %d", got.Mode, got.Modify, got.Size)
+	}
+}
+
+// A time set to the server's is drawn from the store's clock, never from
+// the value Attrs carries, and never moves the field backward: a clock behind
+// the stored time sets one microsecond past it (RFC 7 section 9.4). A client's
+// time is stored as given, earlier or not.
+func TestApplyServerTime(t *testing.T) {
+	stored := time.Unix(1_800_000_000, 0)
+	f := regular()
+	f.Access, f.Modify = stored, stored
+	carried := time.Unix(1, 0) // what a careless builder might leave in Attrs
+	a := Attrs{Access: carried, Modify: carried}.WithAccessNow().WithModifyNow()
+	if !a.Changes(AttrAccess | AttrModify) {
+		t.Errorf("WithAccessNow and WithModifyNow set the mask %b, want AttrAccess and AttrModify in it", a.Mask)
+	}
+	later := stored.Add(time.Hour)
+	if got := f.Apply(a, later); !got.Access.Equal(later) || !got.Modify.Equal(later) {
+		t.Errorf("server time at %v: access %v, modify %v; want both %v", later, got.Access, got.Modify, later)
+	}
+	behind := stored.Add(-time.Hour)
+	if got := f.Apply(a, behind); !got.Access.Equal(stored.Add(time.Microsecond)) || !got.Modify.Equal(stored.Add(time.Microsecond)) {
+		t.Errorf("server time behind the stored one: access %v, modify %v; want both %v", got.Access, got.Modify, stored.Add(time.Microsecond))
+	}
+	if got := f.Apply(Attrs{}.WithModify(behind), later); !got.Modify.Equal(behind) {
+		t.Errorf("a client time: modify %v, want %v as given", got.Modify, behind)
 	}
 }
 

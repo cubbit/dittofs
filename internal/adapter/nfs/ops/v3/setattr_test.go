@@ -1,0 +1,200 @@
+package v3
+
+import (
+	"bytes"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/pkg/vfs"
+)
+
+// setattr is a SetAttr call due, its Find calls outside the rule.
+var setattr = adaptertest.Expect{Call: vfs.OpSetAttr, NamesPrincipal: true}
+
+// time3Of is t as the client sends it.
+func time3Of(t time.Time) nfstime3 {
+	return nfstime3{Seconds: uint32(t.Unix()), Nseconds: uint32(t.Nanosecond())}
+}
+
+// Each sattr3 arm reaches the file, the size last, since a time set after a
+// write the content still stages reads back as the write's (the store's
+// SetAttrs ponytail), and the reply's wcc_data is the file's
+// size, mtime and ctime before the change and its fattr3 after, as the
+// service holds them: a mode, a uid and a gid, a size, and each time set to
+// the client's, stored as given, earlier than the file's, or to the server's,
+// which the service draws one microsecond past a time ahead of every clock,
+// so a time the handler read from its own clock shows.
+func TestSetattrArms(t *testing.T) {
+	g := newRig(t)
+	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	past := time.Unix(315_532_800, 123_456_789) // 1980
+	ahead := time.Unix(4_102_444_800, 0)        // 2100
+	for _, c := range []struct {
+		name  string
+		set   sattr3
+		check func(t *testing.T, f vfs.File)
+	}{
+		{"mode", sattr3{Mode: &setUint32{Value: 0o604}}, func(t *testing.T, f vfs.File) {
+			if f.Mode != 0o604 {
+				t.Errorf("mode %o, want 604", f.Mode)
+			}
+		}},
+		{"uid and gid", sattr3{UID: &setUint32{Value: 100}, GID: &setUint32{Value: 0}}, func(t *testing.T, f vfs.File) {
+			if f.Owner != g.admin.Identity.Evidence.Principal {
+				t.Errorf("owner %v, want the administrator, uid 100", f.Owner)
+			}
+			if s, err := g.rn.Mem.Spell(t.Context(), f.Group, vfs.SchemeGID); err != nil || s.Num != 0 {
+				t.Errorf("group spells gid %d, %v; want 0", s.Num, err)
+			}
+		}},
+		{"client times", sattr3{Atime: setTime{How: setToClientTime, Time: time3Of(past)}, Mtime: setTime{How: setToClientTime, Time: time3Of(past)}}, func(t *testing.T, f vfs.File) {
+			if !f.Access.Equal(past) || !f.Modify.Equal(past) {
+				t.Errorf("access %v, modify %v; want both %v as given", f.Access, f.Modify, past)
+			}
+		}},
+		{"client times ahead", sattr3{Atime: setTime{How: setToClientTime, Time: time3Of(ahead)}, Mtime: setTime{How: setToClientTime, Time: time3Of(ahead)}}, nil},
+		{"server times", sattr3{Atime: setTime{How: setToServerTime}, Mtime: setTime{How: setToServerTime}}, func(t *testing.T, f vfs.File) {
+			if want := ahead.Add(time.Microsecond); !f.Access.Equal(want) || !f.Modify.Equal(want) {
+				t.Errorf("access %v, modify %v; want both %v, the service's clamp past the stored time", f.Access, f.Modify, want)
+			}
+		}},
+		{"size", sattr3{Size: &setUint64{Value: 9}}, func(t *testing.T, f vfs.File) {
+			if f.Size != 9 {
+				t.Errorf("size %d, want 9", f.Size)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			before := g.file(t, h)
+			got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: c.set}, setattr)
+			after := g.file(t, h)
+			uid := uint32(100)
+			gid := uint32(65534)
+			if s, err := g.rn.Mem.Spell(t.Context(), after.Group, vfs.SchemeGID); err == nil {
+				gid = s.Num
+			}
+			want := append(words(0), wccOf(&before, fattrOf(after, 1, uid, gid))...)
+			if !bytes.Equal(got, want) {
+				t.Errorf("SETATTR answered\n%x\nwant\n%x", got, want)
+			}
+			if c.check != nil {
+				c.check(t, after)
+			}
+		})
+	}
+}
+
+// A guard that holds lets the change through; one that no longer holds is
+// NFS3ERR_NOT_SYNC with no attributes and changes nothing; a guarded size
+// change of a symlink whose guard holds is NFS3ERR_INVAL, not NOT_SYNC, since
+// a client re-reading ctime could never make it succeed.
+func TestSetattrGuard(t *testing.T) {
+	g := newRig(t)
+	root := g.rn.Mem.Store.Root
+	h := g.create(t, root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	mode := sattr3{Mode: &setUint32{Value: 0o600}}
+
+	stale := time3Of(g.file(t, h).Change.Add(-time.Second))
+	got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: mode, Guard: &stale}, setattr)
+	if want := append(words(10002), wccOf(nil, nil)...); !bytes.Equal(got, want) { // NFS3ERR_NOT_SYNC
+		t.Errorf("a stale guard answered %x, want %x", got, want)
+	}
+	if m := g.file(t, h).Mode; m != 0o644 {
+		t.Errorf("a stale guard's change left mode %o, want 644", m)
+	}
+
+	before := g.file(t, h)
+	held := time3Of(before.Change)
+	got = g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: mode, Guard: &held}, setattr)
+	if want := append(words(0), wccOf(&before, fattrOf(g.file(t, h), 1, 100, 65534))...); !bytes.Equal(got, want) {
+		t.Errorf("a guard that holds answered\n%x\nwant\n%x", got, want)
+	}
+
+	link := g.create(t, root, "l", vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte("f")})
+	linkHeld := time3Of(g.file(t, link).Change)
+	got = g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: link}, NewAttributes: sattr3{Size: &setUint64{Value: 0}}, Guard: &linkHeld}, setattr)
+	if want := append(words(22), wccOf(nil, nil)...); !bytes.Equal(got, want) { // NFS3ERR_INVAL
+		t.Errorf("a symlink's guarded size answered %x, want %x", got, want)
+	}
+}
+
+// A directory's before is the service's to every caller, never captured
+// with the change, so the reply drops it: wcc_data carries the directory's
+// attributes after alone.
+func TestSetattrDropsADirectorysBefore(t *testing.T) {
+	g := newRig(t)
+	d := g.create(t, g.rn.Mem.Store.Root, "d", vfs.CreateArgs{Kind: vfs.CreateDir})
+	got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: d}, NewAttributes: sattr3{Mode: &setUint32{Value: 0o700}}}, setattr)
+	if want := append(words(0), wccOf(nil, fattrOf(g.file(t, d), 2, 100, 65534))...); !bytes.Equal(got, want) {
+		t.Errorf("SETATTR of a directory answered\n%x\nwant\n%x", got, want)
+	}
+}
+
+// A uid no principal holds is NFS3ERR_INVAL and changes nothing, the mode
+// beside it included; uid 65534, which a file whose owner has no uid shows,
+// sets the owner to anonymous, which shows 65534 again, as cp -p's round trip
+// needs; a size past 2^63 - 1 is NFS3ERR_FBIG before any call, never a
+// negative size.
+func TestSetattrRefusals(t *testing.T) {
+	g := newRig(t)
+	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	unknown := sattr3{Mode: &setUint32{Value: 0o600}, UID: &setUint32{Value: 4242}}
+	got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: unknown}, adaptertest.Expect{NamesPrincipal: true})
+	if want := append(words(22), wccOf(nil, nil)...); !bytes.Equal(got, want) { // NFS3ERR_INVAL
+		t.Errorf("an unknown uid answered %x, want %x", got, want)
+	}
+	if f := g.file(t, h); f.Mode != 0o644 || f.Owner != g.admin.Identity.Evidence.Principal {
+		t.Errorf("an unknown uid's change left mode %o and owner %v, want 644 and the administrator", f.Mode, f.Owner)
+	}
+
+	got = g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: sattr3{UID: &setUint32{Value: 65534}}}, setattr)
+	if status := got[:4]; !bytes.Equal(status, words(0)) {
+		t.Fatalf("SETATTR of uid 65534 answered %x, want NFS3_OK", got)
+	}
+	owner := g.file(t, h).Owner
+	if owner == g.admin.Identity.Evidence.Principal {
+		t.Errorf("SETATTR of uid 65534 left the administrator the owner")
+	}
+	if s, err := g.rn.Mem.Spell(t.Context(), owner, vfs.SchemeUID); err != nil || s.Num != 65534 {
+		t.Errorf("the new owner spells uid %d, %v; want 65534, anonymous", s.Num, err)
+	}
+
+	size := sattr3{Size: &setUint64{Value: math.MaxInt64 + 1}}
+	got = g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: size}, adaptertest.Expect{})
+	if want := append(words(27), wccOf(nil, nil)...); !bytes.Equal(got, want) { // NFS3ERR_FBIG
+		t.Errorf("a size of 2^63 answered %x, want %x", got, want)
+	}
+	if f := g.file(t, h); f.Size != 0 {
+		t.Errorf("a size of 2^63 left size %d, want 0", f.Size)
+	}
+}
+
+// A SetAttr the service refuses is answered its status, and a Find refused
+// other than "no principal holds it" fails the call before any change.
+func TestSetattrFaults(t *testing.T) {
+	g := newRig(t)
+	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	for _, c := range []struct {
+		name string
+		op   vfs.Op
+		err  error
+		set  sattr3
+		e    adaptertest.Expect
+		want uint32
+	}{
+		{"SetAttr not permitted", vfs.OpSetAttr, vfs.ErrPerm, sattr3{Mode: &setUint32{Value: 0o600}}, setattr, 1},                                  // NFS3ERR_PERM
+		{"SetAttr read-only", vfs.OpSetAttr, vfs.ErrReadOnly, sattr3{Mode: &setUint32{Value: 0o600}}, setattr, 30},                                 // NFS3ERR_ROFS
+		{"SetAttr over quota", vfs.OpSetAttr, &vfs.QuotaError{Scope: vfs.QuotaUser}, sattr3{UID: &setUint32{Value: 100}}, setattr, 69},             // NFS3ERR_DQUOT
+		{"Find unavailable", vfs.OpFind, vfs.ErrUnavailable, sattr3{UID: &setUint32{Value: 100}}, adaptertest.Expect{NamesPrincipal: true}, 10006}, // NFS3ERR_SERVERFAULT
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g.rn.Faults.Fail(c.op, c.err)
+			got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: c.set}, c.e)
+			if want := append(words(c.want), wccOf(nil, nil)...); !bytes.Equal(got, want) {
+				t.Errorf("SETATTR answered %x, want %x", got, want)
+			}
+		})
+	}
+}

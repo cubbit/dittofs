@@ -42,7 +42,7 @@ var columns = map[uint32]struct {
 // Each row of NFSv3's table carries its procedure's name, Role and Cacheable:
 // a row that should run while draining, or be cached, and does not fails here.
 func TestEachRowsColumns(t *testing.T) {
-	for code, row := range Table().Ops {
+	for code, row := range Table(&Handlers{}).Ops {
 		want, ok := columns[code]
 		if !ok {
 			t.Errorf("procedure %d (%s) is not an NFSv3 procedure", code, row.Name)

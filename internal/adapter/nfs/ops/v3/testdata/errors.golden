@@ -29,18 +29,22 @@ vfs: call spans what cannot be spanned -> NFS3ERR_SERVERFAULT
 vfs: file incomplete in its snapshot -> NFS3ERR_IO
 vfs: store invariant broken -> NFS3ERR_IO
 vfs: acknowledged writes lost (on otherwise) -> NFS3ERR_SERVERFAULT
+vfs: acknowledged writes lost (on SETATTR) -> NFS3ERR_SERVERFAULT
 vfs: acknowledged writes lost (on READ) -> NFS3ERR_IO
 vfs: acknowledged writes lost (on WRITE) -> NFS3ERR_SERVERFAULT
 vfs: acknowledged writes lost (on COMMIT) -> NFS3ERR_SERVERFAULT
 vfs: unavailable (on otherwise) -> NFS3ERR_SERVERFAULT
+vfs: unavailable (on SETATTR) -> NFS3ERR_SERVERFAULT
 vfs: unavailable (on READ) -> NFS3ERR_JUKEBOX
 vfs: unavailable (on WRITE) -> NFS3ERR_SERVERFAULT
 vfs: unavailable (on COMMIT) -> NFS3ERR_SERVERFAULT
 vfs: content corrupt (on otherwise) -> NFS3ERR_SERVERFAULT
+vfs: content corrupt (on SETATTR) -> NFS3ERR_SERVERFAULT
 vfs: content corrupt (on READ) -> NFS3ERR_IO
 vfs: content corrupt (on WRITE) -> NFS3ERR_SERVERFAULT
 vfs: content corrupt (on COMMIT) -> NFS3ERR_SERVERFAULT
 vfs: the local device failed a read (on otherwise) -> NFS3ERR_SERVERFAULT
+vfs: the local device failed a read (on SETATTR) -> NFS3ERR_SERVERFAULT
 vfs: the local device failed a read (on READ) -> NFS3ERR_IO
 vfs: the local device failed a read (on WRITE) -> NFS3ERR_IO
 vfs: the local device failed a read (on COMMIT) -> NFS3ERR_IO
@@ -99,3 +103,9 @@ core: cannot decode -> GARBAGE_ARGS -> core: cannot decode
 core: cancelled by its client -> NFS3ERR_SERVERFAULT
 core: moved -> no reply
 core: draining -> no reply
+vfs: the ctime guard no longer holds: vfs: arguments cannot be honoured as given (on otherwise) -> NFS3ERR_INVAL
+vfs: the ctime guard no longer holds: vfs: arguments cannot be honoured as given (on SETATTR) -> NFS3ERR_NOT_SYNC -> vfs: the ctime guard no longer holds: vfs: arguments cannot be honoured as given
+vfs: the ctime guard no longer holds: vfs: arguments cannot be honoured as given (on READ) -> NFS3ERR_INVAL
+vfs: the ctime guard no longer holds: vfs: arguments cannot be honoured as given (on WRITE) -> NFS3ERR_INVAL
+vfs: the ctime guard no longer holds: vfs: arguments cannot be honoured as given (on COMMIT) -> NFS3ERR_INVAL
+nfs3: a size past the largest file -> NFS3ERR_FBIG -> nfs3: a size past the largest file

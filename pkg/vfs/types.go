@@ -34,6 +34,19 @@ type (
 	Protocol   = entity.Protocol // the client record's kind: NFSv3, NFSv4, NLM or SMB
 	TimeMask   = entity.TimeMask
 	SMBFlags   = entity.SMBShareFlags
+	FileType   = entity.FileType
+)
+
+// The types a File's Type takes, so an adapter names them from here.
+const (
+	TypeRegular     = entity.Regular
+	TypeDirectory   = entity.Directory
+	TypeSymlink     = entity.Symlink
+	TypeBlockDevice = entity.BlockDevice
+	TypeCharDevice  = entity.CharDevice
+	TypeFIFO        = entity.FIFO
+	TypeSocket      = entity.Socket
+	TypeStream      = entity.Stream
 )
 
 // The protocols an NFS request is labelled with: NFSv3 with MOUNT, NFSv4, and

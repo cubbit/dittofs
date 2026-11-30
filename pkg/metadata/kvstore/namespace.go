@@ -364,8 +364,14 @@ func createGroup(r kv.Reader, id entity.Identity, d entity.File) (entity.Princip
 // applyRequested applies the owner, group and times a create request names,
 // as a change of them on the new file would be: a different owner only by a
 // privileged caller, a group only one the caller is in. A refused change
-// fails the create whole.
+// fails the create whole. A time set to the server's is the create's own,
+// which the new file already holds.
 func applyRequested(id entity.Identity, f entity.File, a entity.Attrs) (entity.File, error) {
+	for _, now := range []entity.AttrMask{entity.AttrAccess | entity.AttrAccessNow, entity.AttrModify | entity.AttrModifyNow} {
+		if a.Changes(now) {
+			a.Mask &^= now
+		}
+	}
 	a.Mask &= entity.AttrOwner | entity.AttrGroup | entity.AttrBirth | entity.AttrAccess | entity.AttrModify
 	if a.Changes(entity.AttrOwner) && a.Owner != f.Owner && !id.Privileged {
 		return f, merrs.NewPermissionDeniedError("owner of a new file")
@@ -374,7 +380,7 @@ func applyRequested(id entity.Identity, f entity.File, a entity.Attrs) (entity.F
 		return f, merrs.NewPermissionDeniedError("group of a new file")
 	}
 	verifier := f.CreateVerifier
-	f = f.Apply(a)
+	f = f.Apply(a, f.Change)
 	f.CreateVerifier = verifier // the create's own verifier is not a SetAttrs
 	return f, nil
 }

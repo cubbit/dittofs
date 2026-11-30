@@ -1,6 +1,10 @@
 package vfs
 
-import "github.com/cubbit/dittofs/pkg/vfs/vfserr"
+import (
+	"fmt"
+
+	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
+)
 
 // The service's errors, in no protocol's terms, declared in vfserr so the
 // engine returns them without importing this package: each adapter maps
@@ -43,6 +47,12 @@ var (
 	ErrLogonFailure     = vfserr.ErrLogonFailure
 	ErrUnknownPrincipal = vfserr.ErrUnknownPrincipal
 )
+
+// ErrGuardFailed answers a SetAttr whose ctime guard no longer holds. It wraps
+// ErrInvalid, so a caller that maps ErrInvalid needs no row of its own, and
+// one that tells the guard apart, NFSv3's NOT_SYNC, matches it first. It is no
+// value of Errors, which lists each error matching its own sentinel alone.
+var ErrGuardFailed = fmt.Errorf("vfs: the ctime guard no longer holds: %w", ErrInvalid)
 
 // The typed errors and their kinds, and the write verifier and copy extent
 // the engine shares with the service.

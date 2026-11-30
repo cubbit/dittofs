@@ -62,7 +62,7 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 // share: a caller holds h and gives the same value to protocol.New.
 func tables(h *v4.Handlers) protocol.Tables {
 	return protocol.Tables{
-		V3:    v3.Table(),
+		V3:    v3.Table(&v3.Handlers{VFS: h.VFS}),
 		V4:    v4.Table(h),
 		Mount: mount.Table(),
 		NLM:   nlm.Table(),
