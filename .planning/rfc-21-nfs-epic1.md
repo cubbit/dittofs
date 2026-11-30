@@ -243,7 +243,7 @@ and E8 for the session's); §2.3's clamp of a `READ` (E5) and a session's budget
   `ILLEGAL`, taking every byte after its code, refused with `core`'s version error, `ErrVersion`,
   which the members' table answers `NFS4ERR_OP_ILLEGAL`, the members before it run. So a code of a
   later minor version whose arguments do not decode under the earlier one, NFSv4.1's
-  `SECINFO_NO_NAME` sent under NFSv4.0 with too few bytes or a style that is no enum value, is
+  `SECINFO_NO_NAME` sent under NFSv4.0 with too few bytes for its style, is
   `NFS4ERR_OP_ILLEGAL` too, where a decode before the check answered `NFS4ERR_BADXDR`; the user
   decided it on 30 Nov 2026 (E5's §9, point 10). `core` names no NFS status: each protocol's
   members' table maps `ErrVersion`, so another protocol's compound row keeps its own table's
