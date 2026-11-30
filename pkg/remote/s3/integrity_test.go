@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -83,5 +84,69 @@ func TestProveIntegrityRefusesNoLargestBlock(t *testing.T) {
 
 	if got := n.Load(); got != 0 {
 		t.Errorf("the service received %d requests, want 0", got)
+	}
+}
+
+// testClientVia is a client of srv whose requests pass through the fault
+// transport it returns.
+func testClientVia(t *testing.T, srv *httptest.Server) (*Client, *s3fault.Transport) {
+	t.Helper()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+
+	var tr *s3fault.Transport
+
+	c, err := NewClient(ClientConfig{
+		Endpoint: srv.URL, Bucket: "b", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", TrustRoots: roots, Limit: 4,
+	}, Deps{
+		Logger:    slog.New(slog.DiscardHandler),
+		Recorder:  &calls{},
+		Transport: func(rt http.RoundTripper) http.RoundTripper { tr = s3fault.New(rt, nil); return tr },
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	return c, tr
+}
+
+// Every put refused, as a client signing for the wrong region is, fails the
+// check with the refusal, never reported as a service without put integrity.
+func TestProveIntegrityFailsWhenEveryPutIsRefused(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	srv, _ := counting(t, md5ETag)
+	c, tr := testClientVia(t, srv)
+	tr.Inject(s3fault.Rule{Op: "PutObject"}, s3fault.Answer(http.StatusBadRequest, "AuthorizationHeaderMalformed", nil))
+
+	ch, v, err := proveIntegrity(t.Context(), c, "ns/check/00/", 1<<20)
+	if !errors.Is(err, remote.ErrInvalid) {
+		t.Errorf("proveIntegrity with every put refused = %v, want ErrInvalid", err)
+	}
+
+	if ch != (choice{}) || v != (verdict{}) {
+		t.Errorf("with every put refused: choice %+v and verdict %v, want both zero", ch, v)
+	}
+}
+
+// A wrong checksum refused with no code is not recorded: CRC32C stays
+// unproved and the check falls through, here to the ETag, so no later
+// code-less reply to a put can read as ErrCorrupt.
+func TestProveIntegrityRecordsNoCodelessRejection(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	srv, _ := counting(t, md5ETag)
+	c, tr := testClientVia(t, srv)
+	wrongKey := "ns/check/00/integrity/crc32c-wrong"
+	tr.Inject(s3fault.Rule{Op: "PutObject", KeyPrefix: wrongKey}, s3fault.Answer(http.StatusBadRequest, "", []byte("<html>400 from a proxy</html>")))
+	tr.Inject(s3fault.Rule{Op: "GetObject", KeyPrefix: wrongKey}, s3fault.Answer(http.StatusNotFound, "NoSuchKey", nil))
+
+	ch, _, err := proveIntegrity(t.Context(), c, "ns/check/00/", 1<<20)
+	if err != nil {
+		t.Fatalf("proveIntegrity: %v", err)
+	}
+
+	if want := (choice{proved: true, sum: remote.ChecksumNone}); ch != want {
+		t.Errorf("choice %+v, want %+v: a code-less rejection is no proof of CRC32C", ch, want)
 	}
 }

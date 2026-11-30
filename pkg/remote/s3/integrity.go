@@ -35,8 +35,14 @@ var checkBody = []byte("dittofs capability check\n")
 // It returns the choice and a verdict on put_integrity, with nothing proved
 // when that is missing. A call that fails rather than answers, a refused
 // credential, a 5xx or a throttle among them, fails the check with the call's
-// error as fromSDK maps it. largest is the bound the store's Put enforces,
-// the client's largest block; below 1 it is refused with remote.ErrInvalid.
+// error as fromSDK maps it, and so does a refusal of a put that carries no
+// wrong value, the ETag put or the large correct one, since that refuses the
+// client rather than a checksum. largest is the largest encoded block the
+// store will be asked to put; below 1 it is refused with remote.ErrInvalid.
+//
+// ponytail: the store's Put does not yet refuse a block above largest, so
+// nothing ties a later put to the size proved here. Have Put refuse above it
+// once the client carries its largest block.
 func proveIntegrity(ctx context.Context, c *Client, ns string, largest int64) (choice, verdict, error) {
 	if largest < 1 {
 		return choice{}, verdict{}, fmt.Errorf("remote/s3: integrity proof at %d bytes: %w", largest, remote.ErrInvalid)
@@ -85,9 +91,12 @@ func smallProof(ctx context.Context, c *Client, ns string) (choice, bool, error)
 			return choice{}, false, err
 		}
 
-		if refused != nil {
-			status, code := reply(refused)
-
+		// decision: a refusal with no code leaves the mechanism unproved rather
+		// than recorded as {status, ""}, which would read every later code-less
+		// reply of that status to a put, a proxy's HTML 400 among them, as
+		// ErrCorrupt, retried for ever. A service that refuses a bad checksum
+		// only so falls through to the next mechanism.
+		if status, code := reply(refused); refused != nil && code != "" {
 			return choice{proved: true, sum: m.sum, rejected: recorded{status, code}}, true, nil
 		}
 	}
@@ -120,8 +129,11 @@ func smallProof(ctx context.Context, c *Client, ns string) (choice, bool, error)
 func largeProof(ctx context.Context, c *Client, key string, ch choice, size int64) (bool, error) {
 	if ch.sum == remote.ChecksumNone {
 		etag, refused, err := putSum(ctx, c, key, blockOf(size), size, remote.ChecksumNone, nil)
-		if err != nil || refused != nil {
+		switch {
+		case err != nil:
 			return false, err
+		case refused != nil:
+			return false, fromSDK(ctx, opPut, recorded{}, nil, refused)
 		}
 
 		return etagIsMD5(etag, sumOf(remote.ChecksumMD5, blockOf(size))), nil
@@ -130,8 +142,11 @@ func largeProof(ctx context.Context, c *Client, key string, ch choice, size int6
 	right := sumOf(ch.sum, blockOf(size))
 
 	_, refused, err := putSum(ctx, c, key, blockOf(size), size, ch.sum, right)
-	if err != nil || refused != nil {
+	switch {
+	case err != nil:
 		return false, err
+	case refused != nil:
+		return false, fromSDK(ctx, opPut, recorded{}, nil, refused)
 	}
 
 	refused, err = refusesWrong(ctx, c, key+"-wrong", blockOf(size), size, ch.sum, right)
@@ -139,7 +154,11 @@ func largeProof(ctx context.Context, c *Client, key string, ch choice, size int6
 		return false, err
 	}
 
-	return errors.Is(fromSDK(ctx, opPut, ch.rejected, nil, refused), remote.ErrCorrupt), nil
+	// The reply's own status and code, not fromSDK, which answers ctx's error
+	// once ctx has ended and would read a timeout as the checksum unenforced.
+	status, code := reply(refused)
+
+	return errors.Is(classify(opPut, status, code, ch.rejected), remote.ErrCorrupt), nil
 }
 
 // putSum puts size bytes of body at key in the client's class, with sum under
@@ -204,8 +223,14 @@ func refusesWrong(ctx context.Context, c *Client, key string, body io.Reader, si
 // ETag is computed from the bytes, not echoed from the header.
 func etagIsMD5Of(ctx context.Context, c *Client, key string, body io.Reader, size int64, right []byte) (bool, error) {
 	etag, refused, err := putSum(ctx, c, key, body, size, remote.ChecksumMD5, wrong(right))
-	if err != nil || refused != nil {
+	switch {
+	case err != nil:
 		return false, err
+	case refused != nil:
+		// Refused rather than missing: either every put is refused, the
+		// client with it, or MD5 is enforced under no code the store could
+		// record. The open fails either way, naming the reply.
+		return false, fromSDK(ctx, opPut, recorded{}, nil, refused)
 	}
 
 	return etagIsMD5(etag, right), nil
