@@ -252,23 +252,33 @@ func TestCreateKeysMintsIDs(t *testing.T) {
 	}
 }
 
-// A second CreateKeys of a namespace writes no row and keeps its IDs, its
-// wraps only overcounting. A set replaced on retry fails here.
+// A second CreateKeys of a namespace writes no row, keeps its IDs and spends
+// no wrap, and succeeds with the escrow pass since withdrawn. A set replaced
+// on retry, a repeat that draws and wraps before finding the keys, or one
+// refused by the gate, fails here.
 func TestCreateKeysIsIdempotent(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	p := newOver(t, escrowedConfig(t), records)
+	cfg := escrowedConfig(t)
+	p := newOver(t, cfg, records)
 	ns := entity.NewNamespaceID()
 	if err := p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	before := loadRows(t, records, ns)
 	ids := currentIDs(t, p, ns, encryptingKinds)
+	wraps := wrapCount(t, records, p.masterKeyID[:])
 
+	if err := p.Reconfigure(ctx, Config{KeyFile: cfg.KeyFile, Passphrase: cfg.Passphrase}); err != nil {
+		t.Fatalf("Reconfigure withdrawing the pass: %v", err)
+	}
 	if err := p.CreateKeys(ctx, ns, true); err != nil {
-		t.Fatalf("the second CreateKeys: %v", err)
+		t.Fatalf("the second CreateKeys, the pass withdrawn: %v", err)
+	}
+	if got := wrapCount(t, records, p.masterKeyID[:]); got != wraps {
+		t.Errorf("wrap count after the second CreateKeys = %d, want %d unchanged", got, wraps)
 	}
 	if after := loadRows(t, records, ns); !sameRows(before, after) {
 		t.Errorf("rows after the second CreateKeys = %s, want them unchanged from %s", rowNames(after), rowNames(before))
@@ -287,8 +297,8 @@ func TestCreateKeysIsIdempotent(t *testing.T) {
 		encrypts bool
 	}{{ns, false}, {plain, true}} {
 		before := loadRows(t, records, tc.ns)
-		if err := p.CreateKeys(ctx, tc.ns, tc.encrypts); err == nil {
-			t.Errorf("CreateKeys with encrypts %v of a namespace created with %v = nil, want a refusal", tc.encrypts, !tc.encrypts)
+		if err := p.CreateKeys(ctx, tc.ns, tc.encrypts); !errors.Is(err, ErrOtherKeys) {
+			t.Errorf("CreateKeys with encrypts %v of a namespace created with %v = %v, want ErrOtherKeys", tc.encrypts, !tc.encrypts, err)
 		}
 		if after := loadRows(t, records, tc.ns); !sameRows(before, after) {
 			t.Errorf("rows after the refused CreateKeys with encrypts %v = %s, want them unchanged from %s", tc.encrypts, rowNames(after), rowNames(before))
@@ -330,6 +340,9 @@ func TestConcurrentCreateKeysLeaveOneSet(t *testing.T) {
 	var wrapped sync.WaitGroup
 	wrapped.Add(n)
 	release := make(chan struct{})
+	var once sync.Once
+	// Frees the parked creations even when the backstop below fails the test.
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
 	for _, p := range providers {
 		p.pauseBeforeCreate(func() {
 			wrapped.Done()
@@ -350,7 +363,7 @@ func TestConcurrentCreateKeysLeaveOneSet(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the eight creations did not all reach their update")
 	}
-	close(release)
+	once.Do(func() { close(release) })
 	for range n {
 		if err := <-errs; err != nil {
 			t.Errorf("CreateKeys: %v", err)

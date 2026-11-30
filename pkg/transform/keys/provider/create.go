@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 
@@ -19,6 +20,11 @@ const kindExportKey = "export-key"
 // firstExportGeneration is a namespace's first export key's generation.
 const firstExportGeneration uint64 = 1
 
+// ErrOtherKeys is a CreateKeys refused because its namespace already holds
+// key records of other kinds than encrypts asks for: a caller's error, never
+// worth a retry.
+var ErrOtherKeys = errors.New("provider: namespace already holds keys of other kinds")
+
 // CreateKeys gives ns its keys at creation (RFC 5 Appendix B.2): a chunk-ID
 // key and an export key of generation 1, and, when encrypts, a data key and a
 // chunking key, each 32 bytes from Deps.Rand under a minted ID, written
@@ -27,20 +33,29 @@ const firstExportGeneration uint64 = 1
 //
 // It is idempotent: a namespace that already holds key records keeps them and
 // CreateKeys writes nothing, returning nil when they are of the kinds encrypts
-// asks for and an error otherwise. Keys and IDs are drawn first, then the
-// wrap count is raised once by the number of wrapped keys and every wrap made,
-// all before the records are written, so a creation that fails or loses a race
-// only overcounts, and no wrap is in use without its committed record.
+// asks for and ErrOtherKeys otherwise. That is decided from the records first,
+// before the escrow gate and any draw or wrap, so a repeat needs no open gate
+// and spends no wraps. Keys and IDs are drawn next, then the wrap count is
+// raised once by the number of wrapped keys and every wrap made, all before
+// the records are written, so only a creation that fails or loses a race
+// overcounts, and no wrap is in use without its committed record.
 func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encrypts bool) error {
+	kinds := []string{keys.KindChunkIDKey, kindExportKey}
+	if encrypts {
+		kinds = append(kinds, keys.KindDataKey, keys.KindChunkingKey)
+	}
+
+	existing, err := p.records.Load(ctx, ns)
+	if err != nil {
+		return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+	}
+	if len(existing) > 0 {
+		return holds(ns, existing, kinds, encrypts)
+	}
 	if encrypts {
 		if err := p.checkEscrow(); err != nil {
 			return err
 		}
-	}
-
-	kinds := []string{keys.KindChunkIDKey, kindExportKey}
-	if encrypts {
-		kinds = append(kinds, keys.KindDataKey, keys.KindChunkingKey)
 	}
 
 	made := make([][]byte, len(kinds))
@@ -64,6 +79,11 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 		if kind == kindExportKey {
 			id = append(binary.BigEndian.AppendUint64(nil, firstExportGeneration), u[:]...)
 		}
+		// decision: records are written current at once, ahead of RFC 5
+		// Appendix B.2's rule that a key record becomes current only once the
+		// bucket's keys object holds it, since nothing puts that object yet.
+		// Withdraw it when the keys object's put lands: write the records
+		// pending, and make them current once that put succeeds.
 		rows[i] = Row{Kind: kind, ID: string(id), State: stateCurrent}
 
 		// decision: a non-encrypting namespace's chunk-ID key is held in the
@@ -95,33 +115,46 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 		p.beforeCreate()
 	}
 	err = p.update(ctx, ns, func(existing []Row) ([]Row, error) {
+		// A creation that raced this one and committed first is answered as
+		// a repeat is.
 		if len(existing) == 0 {
 			return rows, nil
 		}
-		// decision: a namespace that already holds key records keeps them, so
-		// a chunk-ID key is never replaced; a repeated creation asking for the
-		// kinds it holds succeeds, and one asking for others, as a namespace
-		// created non-encrypting and then asked to encrypt, is refused rather
-		// than reported created without the keys it asked for. Withdraw the
-		// refusal if a namespace may ever gain encryption after creation, by
-		// adding its data and chunking keys here.
-		held := make(map[string]bool, len(kinds))
-		for _, row := range existing {
-			held[row.Kind] = true
-		}
-		for _, kind := range kinds {
-			if !held[kind] {
-				return nil, fmt.Errorf("provider: namespace %s already holds keys without a %s; a namespace's keys are given only at its creation", ns, kind)
-			}
-			delete(held, kind)
-		}
-		for kind := range held {
-			return nil, fmt.Errorf("provider: namespace %s already holds a %s, which a namespace created with encrypts %v has not", ns, kind, encrypts)
-		}
-		return nil, nil
+		return nil, holds(ns, existing, kinds, encrypts)
 	})
+	if errors.Is(err, ErrOtherKeys) {
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
+	}
+	return nil
+}
+
+// holds answers a creation of ns asking for kinds when ns already holds the
+// key records existing: nil when they are of those kinds, ErrOtherKeys
+// otherwise.
+//
+// decision: a namespace that already holds key records keeps them, so a
+// chunk-ID key is never replaced; a repeated creation asking for the kinds it
+// holds succeeds, and one asking for others, as a namespace created
+// non-encrypting and then asked to encrypt, is refused rather than reported
+// created without the keys it asked for. Withdraw the refusal if a namespace
+// may ever gain encryption after creation, by adding its data and chunking
+// keys here.
+func holds(ns entity.NamespaceID, existing []Row, kinds []string, encrypts bool) error {
+	held := make(map[string]bool, len(kinds))
+	for _, row := range existing {
+		held[row.Kind] = true
+	}
+	for _, kind := range kinds {
+		if !held[kind] {
+			return fmt.Errorf("%w: namespace %s holds keys without a %s; a namespace's keys are given only at its creation", ErrOtherKeys, ns, kind)
+		}
+		delete(held, kind)
+	}
+	for kind := range held {
+		return fmt.Errorf("%w: namespace %s holds a %s, which a namespace created with encrypts %v has not", ErrOtherKeys, ns, kind, encrypts)
 	}
 	return nil
 }
