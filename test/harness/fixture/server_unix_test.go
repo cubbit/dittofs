@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 	"github.com/cubbit/dittofs/test/harness/registry"
 )
 
@@ -141,6 +144,82 @@ func TestServer(t *testing.T) {
 	if err := s.Restart(ctx); err == nil {
 		t.Errorf("Restart after Stop: accepted, want it refused")
 	}
+}
+
+// A fixture serving NFS with users starts: {nfs-port} is the port the node
+// reports its NFS adapter bound, read back through the client, and dials;
+// {user}, {user2} and each fixture user hold their UIDs and sign in with
+// {password}. After Kill and Restart, {nfs-port} is the port the new start
+// bound, and dials.
+func TestServerServesNFS(t *testing.T) {
+	bin := buildDfs(t)
+	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	out := t.TempDir()
+	var w strings.Builder
+	s, err := Start(ctx, registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Users: []string{"1"}}, bin, out, &w)
+	if err != nil {
+		log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
+		t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
+	}
+	t.Cleanup(func() { _ = s.Stop() })
+	vals := s.Placeholders()
+	if vals["password"] == "" || strings.Contains(w.String(), vals["password"]) {
+		t.Errorf("{password} is %q, want a password that dt's lines never hold:\n%s", vals["password"], w.String())
+	}
+	served(t, s, "after the start")
+
+	uids := map[string]uint32{}
+	for u, err := range s.client.Users().List(ctx, nil) {
+		if err != nil {
+			t.Fatalf("listing the users: %v", err)
+		}
+		if u.Spec.UID != nil {
+			uids[u.Spec.Name] = *u.Spec.UID
+		}
+	}
+	bare, err := client.New(s.api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, uid := range map[string]uint32{vals["user"]: UserUID, vals["user2"]: User2UID, "dt-uid-1": 1} {
+		if got, ok := uids[name]; !ok || got != uid {
+			t.Errorf("the user %s has UID %d (held: %v), want %d", name, got, ok, uid)
+		}
+		if _, err := bare.SignIn(ctx, name, []byte(vals["password"])); err != nil {
+			t.Errorf("signing in as %s with {password}: %v, want it signed in", name, err)
+		}
+	}
+
+	if err := s.Kill(); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	if err := s.Restart(ctx); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	served(t, s, "after Kill and Restart")
+}
+
+// served checks that {nfs-port} is the port the node reports its NFS
+// adapter serving on, read through the client, and that {server}:{nfs-port}
+// accepts a connection.
+func served(t *testing.T, s *Server, when string) {
+	t.Helper()
+	vals := s.Placeholders()
+	a, err := s.client.Adapters().Get(t.Context(), "nfs")
+	if err != nil {
+		t.Fatalf("%s: reading the NFS adapter: %v", when, err)
+	}
+	if len(a.Status.Nodes) != 1 || a.Status.Nodes[0].State != apiv1.AdapterServing || fmt.Sprint(a.Status.Nodes[0].Port) != vals["nfs-port"] {
+		t.Errorf("%s: {nfs-port} is %q, want the port of the one node serving NFS in %+v", when, vals["nfs-port"], a.Status.Nodes)
+	}
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(vals["server"], vals["nfs-port"]), 10*time.Second)
+	if err != nil {
+		t.Errorf("%s: dialling {server}:{nfs-port}: %v, want a connection", when, err)
+		return
+	}
+	_ = c.Close()
 }
 
 // A dfs that crashes under the fixture, here killed from outside it, is

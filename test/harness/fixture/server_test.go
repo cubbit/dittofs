@@ -12,7 +12,8 @@ import (
 	"github.com/cubbit/dittofs/test/harness/registry"
 )
 
-// The grants follow RFC 29 §4.2: none on the default share, {user}'s
+// The grants follow RFC 29 §4.2: each of the fixture's users holds
+// read-write; none on the default share, {user}'s
 // read-write on it when the fixture mounts it over SMB, and {user}'s admin
 // on a shares file's shares; {user2} holds none anywhere.
 func TestGrants(t *testing.T) {
@@ -22,6 +23,7 @@ func TestGrants(t *testing.T) {
 		want map[string]string
 	}{
 		{"the default share", registry.Fixture{Profile: "memory"}, map[string]string{}},
+		{"the fixture's users", registry.Fixture{Profile: "badger", Users: []string{"1", "self"}}, map[string]string{"dt-uid-1": "read-write", "dt-uid-self": "read-write"}},
 		{"served over NFS", registry.Fixture{Profile: "memory", NFS: registry.NFS{Version: "4.1"}}, map[string]string{}},
 		{"mounted over SMB", registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Mount: true}}, map[string]string{User: "read-write"}},
 		{"a shares file", registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true}, Shares: "s.yaml"}, map[string]string{User: "admin"}},
@@ -74,6 +76,28 @@ func TestStopResult(t *testing.T) {
 	}
 }
 
+// What the node serves of a fixture: NFS without a mount, with its users, on
+// any profile but the S3 one; not a mount over NFS, a namespaced client, SMB,
+// the S3 profile or a shares file.
+func TestUnserved(t *testing.T) {
+	for _, tc := range []struct {
+		f    registry.Fixture
+		want string
+	}{
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Users: []string{"1", "self"}}, ""},
+		{registry.Fixture{Profile: "memory", NFS: registry.NFS{Version: "export"}, Squash: "none", Lease: "30s"}, ""},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "4.1"}}, "mounts no NFS share"},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Client: "namespace"}, "mounts no NFS share"},
+		{registry.Fixture{Profile: "badger", SMB: registry.SMB{Enabled: true}}, "serves no SMB"},
+		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "export"}}, "no remote store"},
+		{registry.Fixture{Profile: "badger", Shares: "shares.yaml"}, "no shares file"},
+	} {
+		if got := Unserved(&tc.f); (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%+v: Unserved %q, want %q", tc.f, got, tc.want)
+		}
+	}
+}
+
 // A fixture the node can't serve yet is refused before anything starts,
 // naming why, and so is one dt itself doesn't set up.
 func TestStartRefusesUnsupported(t *testing.T) {
@@ -81,11 +105,10 @@ func TestStartRefusesUnsupported(t *testing.T) {
 		f    registry.Fixture
 		want string
 	}{
-		{registry.Fixture{Profile: "memory", NFS: registry.NFS{Version: "export"}}, "serves no NFS or SMB"},
-		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true}}, "serves no NFS or SMB"},
+		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true}}, "serves no SMB"},
 		{registry.Fixture{Profile: "badger-s3"}, "no remote store"},
+		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "export"}, Users: []string{"1"}}, "no remote store"},
 		{registry.Fixture{Profile: "memory", Shares: "shares.yaml"}, "no shares file"},
-		{registry.Fixture{Profile: "memory", Users: []string{"1"}}, "creates no fixture users"},
 		{registry.Fixture{Profile: "badger-gcs"}, `the "badger-gcs" profile`},
 	} {
 		out := t.TempDir()

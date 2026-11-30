@@ -273,10 +273,10 @@ func TestCommandOnTheClient(t *testing.T) {
 // {bin}; Blocked, which dt list reads, says the same.
 func TestUnservedFixtureNotRun(t *testing.T) {
 	root, r := repo(t, `suites:
-  u: { cmd: "true", fixture: { profile: memory, nfs: export } }
+  u: { cmd: "true", fixture: { profile: memory, smb: true } }
 `, withBins(map[string]string{"go.mod": goModule["go.mod"]}))
 	rep, out := runTarget(t, root, r, "u", false)
-	want := "dt serves no NFS or SMB through the node yet"
+	want := "dt serves no SMB through the node yet"
 	if o := rep.Outcomes[0]; o.Result != report.NotRun || !strings.HasPrefix(o.Note, want) {
 		t.Errorf("outcome %+v, want not run naming %q\n%s", o, want, out)
 	}
