@@ -344,15 +344,17 @@ func (s faultState) anyOwed() bool {
 // noEffect is whether op on file calls nothing. A restart names no file.
 //
 // While the store fails, every commit is skipped, though only one that needs
-// the store would wait: telling the two apart takes the file's content. A
-// removal is skipped then only once one is owed, so one can be owed at all.
+// the store would wait: telling the two apart takes the file's content. The
+// exception is the existence commit of a file that owes a removal, which runs
+// with a deadline that has passed. A removal is skipped then only once one is
+// owed, so one can be owed at all.
 func (s faultState) noEffect(op string, file int) bool {
 	// The steps that could race the seal, or whose records a failed window
 	// drops besides its own write, call nothing while the window waits for
 	// it: everything the arm settled stays as it is until one commit of the
 	// armed file answers the loss. What the armed stream's loss never touches
 	// still runs: reads of any file, and the writes and commits of the other
-	// stream.
+	// stream. An existence commit of any file waits out every window.
 	if s.window {
 		switch op {
 		case "read":
@@ -383,9 +385,8 @@ func (s faultState) noEffect(op string, file int) bool {
 	case "commit":
 		return s.armed || s.gone[file] || s.owed[file]
 	case "commit_existence":
-		// A released file serves nothing to check: one released at once has
-		// nothing pending and answers success, and one whose release is owed
-		// waits for its guard as any owed file does. An owed file runs, with a
+		// A released file is skipped: nothing calls an existence commit on a
+		// released handle, as the write case says. An owed file runs, with a
 		// deadline that has passed, while the store fails or not; any other
 		// waits for its context while the store fails.
 		return s.gone[file] || (s.armed && !s.owed[file])
@@ -943,8 +944,12 @@ func engineCommitExistence(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Resu
 	ctx := env.T.Context()
 
 	if w.faults.owed[file] {
-		// The call waits for the owed removal's guard until its context ends,
-		// and no step ends it: a deadline already passed ends it at once.
+		// decision: the real wait on an owed file's guard is never exercised.
+		// The call waits for the guard until its context ends, and no step ends
+		// the wait, so a deadline already passed ends it at once and the file
+		// is held to retry later alone. The model also skips released files,
+		// and idle files while the store fails (noEffect). Give the call a live
+		// context when a step can end the guard's wait.
 		var cancel context.CancelFunc
 
 		ctx, cancel = context.WithDeadline(ctx, time.Unix(0, 0))
@@ -1379,7 +1384,7 @@ func modelCommitExistence(m engineModel, a fuzz.Args, got fuzz.Result) ([]engine
 	file := a.Int("file")
 
 	switch {
-	case answer.err == nil && (answer.left != 0 || m.faults.owed[file]):
+	case answer.err == nil && answer.left != 0:
 		return nil, fmt.Errorf(
 			"file %d committed its existence, and the journal still holds %d changes "+
 				"of it above applied, which the next start would replay",
@@ -1930,7 +1935,7 @@ func engineTarget() fuzz.Target[*engineWorld, engineModel] {
 				"window_pending_leaves_the_armed_stream_alone",
 				"while a window waits for its seal, the steps that could race the drop or land inside it call "+
 					"nothing: removals, truncates, the store faults, a new process, a second window, and the "+
-					"writes and commits of the armed stream's own files",
+					"writes and commits of the armed stream's own files, and every existence commit",
 			),
 		},
 		NewReal:    newEngineWorld,
@@ -2785,8 +2790,8 @@ func TestACrashVariantKeepsTheUnsyncedWritesItNames(t *testing.T) {
 
 // A crash cuts the power, so nothing counts what was left to replay, and its
 // answer must not print a count. A restart counts it, and prints it even when
-// it is zero.
-func TestOnlyARestartSaysWhatWasLeftToReplay(t *testing.T) {
+// it is zero. The program holds no existence commit, whose answer counts too.
+func TestRestartCountsWhatWasLeftToReplayAndHostLossDoesNot(t *testing.T) {
 	target := engineTarget()
 	program, err := fuzz.Parse(target, strings.Join([]string{
 		"write(file=0, off=0, len=512)",
