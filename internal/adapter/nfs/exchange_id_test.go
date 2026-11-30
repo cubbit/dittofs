@@ -69,7 +69,7 @@ func TestExchangeIDOverTheWire(t *testing.T) {
 	// The proposals stay charged to the connection budget until the node's
 	// table drops them, so the test builds the server over handlers it keeps.
 	h := handlers(d)
-	ts := tables(h)
+	ts := tables(d, h)
 
 	srv, err := core.NewServer(d, nfsSettings(only4), core.Listener{
 		Services: []string{"nfs"},
@@ -160,7 +160,7 @@ func TestLeaseExpiryDuringCreateSessionSendsTheLastDisconnect(t *testing.T) {
 	d.VFS = rn.Rec
 
 	h := handlers(d)
-	ts := tables(h)
+	ts := tables(d, h)
 
 	srv, err := core.NewServer(d, nfsSettings(only4), core.Listener{
 		Services: []string{"nfs"},

@@ -66,7 +66,7 @@ func recording(t *testing.T) (*recorder, netip.AddrPort) {
 	t.Helper()
 	d := leakChecked(t)
 	rc := new(recorder)
-	ts := tables(handlers(d))
+	ts := tables(d, handlers(d))
 	build := func(old *core.OpTable, ops ...*core.Op) *core.OpTable {
 		tab := core.NewOpTable(old.Errors, false, ops...)
 		tab.Protocol = "nfs3"
