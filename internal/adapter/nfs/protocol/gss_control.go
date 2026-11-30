@@ -107,7 +107,7 @@ func (c *gssControl) continueInit(ctx context.Context, r *core.Request, a gssIni
 // keytab fault alike, GSS_S_FAILURE.
 func gssMajor(err error) uint32 {
 	switch {
-	case errors.Is(err, gss.ErrWrongMech):
+	case errors.Is(err, gss.ErrWrongMechanism):
 		return wire.GSSBadMech
 	case errors.Is(err, vfs.ErrInvalid):
 		return wire.GSSDefectiveToken
