@@ -92,6 +92,7 @@ type remoteRecorder struct {
 	// under bindMu so Capability loads it with no lock.
 	bindings atomic.Pointer[map[string]*remoteBinding]
 	bindMu   sync.Mutex
+	closed   bool // under bindMu: the last close ran, so bind makes nothing
 }
 
 // remoteBinding is one prefix's namespace and its remote_capability
@@ -233,15 +234,26 @@ func (r *remoteRecorder) resolve(prefix string, b *remoteBinding, f int) *promet
 // the caller among the binding's holders; unbind releases it, deleting the
 // namespace's series on the last release. A prefix holds one namespace on a
 // store and a namespace one prefix, since remote.prefix is bound (RFC 13
-// §5.1): a second bind of a bound prefix shares the first's binding whatever
-// namespace it names, and unbind deletes every series of its namespace.
+// §5.1): a second bind of a bound prefix naming the same namespace shares the
+// first's binding, and unbind deletes every series of its namespace. A bind
+// naming another namespace, a prefix reused before the old holder released
+// it, replaces the binding and deletes the old namespace's series, so its
+// verdicts never carry the old label; the old holder's unbind then deletes
+// nothing. A bind after the last close binds nothing.
 func (r *remoteRecorder) bind(prefix, namespace string) (unbind func()) {
 	r.bindMu.Lock()
 	defer r.bindMu.Unlock()
 
+	if r.closed {
+		return func() {}
+	}
+
 	cur := *r.bindings.Load()
 	b := cur[prefix]
-	if b == nil {
+	if b == nil || b.namespace != namespace {
+		if b != nil {
+			r.capability.DeletePartialMatch(prometheus.Labels{"store": r.key.store, "namespace": b.namespace})
+		}
 		b = &remoteBinding{namespace: namespace}
 		next := maps.Clone(cur)
 		next[prefix] = b
@@ -270,6 +282,12 @@ func (r *remoteRecorder) unbind(prefix string, b *remoteBinding) {
 // close releases the caller's hold; the last release deletes every series
 // carrying this store and every binding, so a later newRemoteRecorder for
 // the same store builds afresh.
+//
+// decision: close counts down whoever calls it, unlike bind's once-guarded
+// unbind, so a holder that closes twice while another holds the recorder
+// deletes that holder's series. The holders are the content wiring alone, each
+// closing once on its own teardown. Return a once-guarded release per holder
+// from newRemoteRecorder if a second kind of holder ever appears.
 func (r *remoteRecorder) close() {
 	remoteRecorders.Lock()
 	defer remoteRecorders.Unlock()
@@ -283,6 +301,7 @@ func (r *remoteRecorder) close() {
 	delete(remoteRecorders.live, r.key)
 
 	r.bindMu.Lock()
+	r.closed = true
 	r.bindings.Store(&map[string]*remoteBinding{})
 	r.bindMu.Unlock()
 	for _, v := range r.vecs {

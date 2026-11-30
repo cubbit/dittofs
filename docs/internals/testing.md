@@ -1267,6 +1267,7 @@ Flags:
       --parallel int                              run up to N cells at once; cells that conflict, as two on one fixed port, still run one at a time (default 1)
       --place string                              run the cells of the tier that dt plan gives place P, as the dedicated host does; that place's host need is met
       --portmap[=true|false]                      run the suite's portmap option
+      --remote-allocs[=true|false]                run the suite's remote-allocs option
       --results string                            where results go, relative to the checkout's root (default test/harness/results)
       --retry int                                 run each test that failed new again, up to N times: a pass on a retry is flaky
       --s3-allocs[=true|false]                    run the suite's s3-allocs option

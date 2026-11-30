@@ -28,7 +28,8 @@ var (
 
 // scrape is every dittofs_remote_ sample the registry exports, keyed by
 // name{label=value,...} with the labels sorted; a histogram gives its
-// sample count under name_count. labels holds each family's label names.
+// sample count under name_count and its sum under name_sum. labels holds
+// each family's label names.
 func scrape(t *testing.T, m *metrics.Metrics) (samples map[string]float64, labels map[string][]string) {
 	t.Helper()
 	mfs, err := m.Registry().Gather()
@@ -58,6 +59,7 @@ func scrape(t *testing.T, m *metrics.Metrics) (samples map[string]float64, label
 				samples[key] = s.GetGauge().GetValue()
 			case s.Histogram != nil:
 				samples[strings.Replace(key, "{", "_count{", 1)] = float64(s.GetHistogram().GetSampleCount())
+				samples[strings.Replace(key, "{", "_sum{", 1)] = s.GetHistogram().GetSampleSum()
 			}
 		}
 	}
@@ -70,6 +72,17 @@ func reqKey(store, op, result, cause string) string {
 
 func secondsKey(store, op string) string {
 	return fmt.Sprintf("dittofs_remote_request_seconds_count{op=%s,store=%s}", op, store)
+}
+
+func sumKey(store, op string) string {
+	return fmt.Sprintf("dittofs_remote_request_seconds_sum{op=%s,store=%s}", op, store)
+}
+
+// holder is a new holder of store's recorder on m, released when t ends.
+func holder(t *testing.T, m *metrics.Metrics, store string) *remoteRecorder {
+	r := newRemoteRecorder(m, store)
+	t.Cleanup(r.close)
+	return r
 }
 
 func bytesKey(store, op string) string {
@@ -95,6 +108,7 @@ func want(store string) map[string]float64 {
 		}
 		w[bytesKey(store, op)] = 0
 		w[secondsKey(store, rfcFold[op])] = 0
+		w[sumKey(store, rfcFold[op])] = 0
 	}
 	return w
 }
@@ -120,11 +134,11 @@ func diff(t *testing.T, what string, got, want map[string]float64) {
 func TestRemoteRecorderExportsEveryCombinationAtZero(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
-	newRemoteRecorder(m, "s1")
+	holder(t, m, "s1")
 	got, _ := scrape(t, m)
 	diff(t, "after construction", got, want("s1"))
 
-	r := newRemoteRecorder(m, "s1")
+	r := holder(t, m, "s1")
 	r.bind("a/", "A")
 	r.Capability("a/", "conditional_put", true)
 	_, labels := scrape(t, m)
@@ -154,7 +168,7 @@ func TestRemoteRecorderExportsEveryCombinationAtZero(t *testing.T) {
 func TestRemoteRecorderCallAddsToItsSeries(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
-	r := newRemoteRecorder(m, "s1")
+	r := holder(t, m, "s1")
 	w := want("s1")
 	for i, op := range rfcOps {
 		n := int64(1) << i
@@ -163,6 +177,7 @@ func TestRemoteRecorderCallAddsToItsSeries(t *testing.T) {
 			w[reqKey("s1", op, result, cause)]++
 			w[bytesKey("s1", op)] += float64(n)
 			w[secondsKey("s1", rfcFold[op])]++
+			w[sumKey("s1", rfcFold[op])] += time.Millisecond.Seconds() // the unit is seconds
 		}
 		for _, res := range rfcResults {
 			call(res, "")
@@ -185,7 +200,7 @@ func TestRemoteRecorderCallAddsToItsSeries(t *testing.T) {
 func TestRemoteRecorderRecordsNothingOutsideItsSets(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
-	r := newRemoteRecorder(m, "s1")
+	r := holder(t, m, "s1")
 	r.bind("a/", "A")
 	r.Call("recheck", "ok", "", time.Second, 10)
 	r.Call("put", "denied", "", time.Second, 10)
@@ -202,7 +217,7 @@ func TestRemoteRecorderRecordsNothingOutsideItsSets(t *testing.T) {
 func TestRemoteRecorderCapability(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
-	r := newRemoteRecorder(m, "s1")
+	r := holder(t, m, "s1")
 	r.bind("a/", "A")
 	r.bind("b/", "B")
 	w := want("s1")
@@ -226,7 +241,7 @@ func TestRemoteRecorderSharedHoldersKeepTheirSeries(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
 	first := newRemoteRecorder(m, "s1")
-	second := newRemoteRecorder(m, "s1")
+	second := holder(t, m, "s1")
 	unbindFirst := first.bind("a/", "A")
 	second.bind("a/", "A")
 	first.Capability("a/", "list", true)
@@ -241,6 +256,7 @@ func TestRemoteRecorderSharedHoldersKeepTheirSeries(t *testing.T) {
 	w[reqKey("s1", "put", "ok", "")] = 1
 	w[bytesKey("s1", "put")] = 7
 	w[secondsKey("s1", "put")] = 1
+	w[sumKey("s1", "put")] = 0.001
 	w[capKey("s1", "A", "list")] = 0
 	got, _ := scrape(t, m)
 	diff(t, "after the first holders released", got, w)
@@ -251,7 +267,7 @@ func TestRemoteRecorderSharedHoldersKeepTheirSeries(t *testing.T) {
 func TestRemoteRecorderReleaseDeletesOnlyItsSeries(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
-	s1, s2 := newRemoteRecorder(m, "s1"), newRemoteRecorder(m, "s2")
+	s1, s2 := newRemoteRecorder(m, "s1"), holder(t, m, "s2")
 	unbindA := s1.bind("a/", "A")
 	s1.bind("b/", "B")
 	s2.bind("a/", "A")
@@ -275,13 +291,14 @@ func TestRemoteRecorderReleaseDeletesOnlyItsSeries(t *testing.T) {
 	got, _ = scrape(t, m)
 	diff(t, "after closing s1", got, w)
 
-	again := newRemoteRecorder(m, "s1")
+	again := holder(t, m, "s1")
 	again.Call("get", "ok", "", time.Millisecond, 0)
 	s1.close() // a stale release past the last holder deletes nothing of the rebuilt recorder
 	again.Call("get", "ok", "", time.Millisecond, 0)
 	maps.Copy(w, want("s1"))
 	w[reqKey("s1", "get", "ok", "")] = 2
 	w[secondsKey("s1", "get")] = 2
+	w[sumKey("s1", "get")] = 0.002
 	got, _ = scrape(t, m)
 	diff(t, "after rebuilding s1 and a stale close", got, w)
 }
@@ -291,7 +308,7 @@ func TestRemoteRecorderReleaseDeletesOnlyItsSeries(t *testing.T) {
 func TestRemoteRecorderStaleBindingResolvesNothing(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
-	r := newRemoteRecorder(m, "s1")
+	r := holder(t, m, "s1")
 	r.bind("a/", "A")()
 	stale := &remoteBinding{namespace: "A"}
 	if g := r.resolve("a/", stale, 0); g != nil {
@@ -311,7 +328,7 @@ func TestRemoteRecorderStaleBindingResolvesNothing(t *testing.T) {
 func TestRemoteRecorderBindBesideCapability(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
-	r := newRemoteRecorder(m, "s1")
+	r := holder(t, m, "s1")
 	r.bind("a/", "A")
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -347,7 +364,7 @@ func TestAllocsRemoteRecorder(t *testing.T) {
 		t.Skip("the race detector changes allocation counts")
 	}
 	m := metrics.New("test", "test")
-	r := newRemoteRecorder(m, "s1")
+	r := holder(t, m, "s1")
 	r.bind("a/", "A")
 	for name, f := range map[string]func(){
 		"Call":       func() { r.Call("get_control", "denied", "quota", time.Millisecond, 4096) },
@@ -358,5 +375,43 @@ func TestAllocsRemoteRecorder(t *testing.T) {
 		if n := testing.AllocsPerRun(100, f); n != 0 {
 			t.Errorf("%s allocates %v per call, want 0", name, n)
 		}
+	}
+}
+
+// A prefix bound again under another namespace carries the new namespace's
+// verdicts alone: the old namespace's series go, and its holder's unbind
+// deletes nothing of the new one.
+func TestRemoteRecorderRebindUnderAnotherNamespace(t *testing.T) {
+	t.Parallel()
+	m := metrics.New("test", "test")
+	r := holder(t, m, "s1")
+	unbindX := r.bind("a/", "X")
+	r.Capability("a/", "list", true)
+	unbindY := r.bind("a/", "Y")
+	r.Capability("a/", "tiering", true)
+	unbindX()
+	r.Capability("a/", "list", false)
+
+	w := want("s1")
+	w[capKey("s1", "Y", "tiering")] = 1
+	w[capKey("s1", "Y", "list")] = 0
+	got, _ := scrape(t, m)
+	diff(t, "after rebinding a/ from X to Y and releasing X", got, w)
+
+	unbindY()
+	got, _ = scrape(t, m)
+	diff(t, "after releasing Y", got, want("s1"))
+}
+
+// A bind after the last close makes no series for the dead store.
+func TestRemoteRecorderBindAfterCloseBindsNothing(t *testing.T) {
+	t.Parallel()
+	m := metrics.New("test", "test")
+	r := newRemoteRecorder(m, "s1")
+	r.close()
+	defer r.bind("a/", "A")()
+	r.Capability("a/", "list", true)
+	if got, _ := scrape(t, m); len(got) != 0 {
+		t.Errorf("after a bind on a closed recorder the scrape holds %v, want no series", got)
 	}
 }
