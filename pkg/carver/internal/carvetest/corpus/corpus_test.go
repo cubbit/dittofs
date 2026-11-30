@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -273,8 +274,8 @@ func TestDir(t *testing.T) {
 
 // The pinned corpus is three source trees, a VM image and a film; only the
 // VM image, with its zero runs, is repetitive; a .gz is stored decompressed,
-// so its two hashes differ; and a tree built from a tag pins only the tar it
-// stores, the target sweep's two releases among them.
+// so its two hashes differ; and a tree built from a tag pins its git tree and
+// the tar it stores, the target sweep's two releases among them.
 func TestEntries(t *testing.T) {
 	kinds := map[string]int{}
 	tags := map[string]string{}
@@ -292,6 +293,10 @@ func TestEntries(t *testing.T) {
 
 			if e.Download != ([32]byte{}) || e.Stored == ([32]byte{}) {
 				t.Errorf("entry %s/%s from tag %s: download hash %x, stored %x; want none downloaded and the tar pinned", e.Kind, e.Name, e.Tag, e.Download, e.Stored)
+			}
+
+			if b, err := hex.DecodeString(e.Tree); err != nil || len(b) != 20 {
+				t.Errorf("entry %s/%s from tag %s: tree %q, want a pinned 40-digit git tree id", e.Kind, e.Name, e.Tag, e.Tree)
 			}
 		case strings.HasSuffix(e.URL, ".gz") == (e.Download == e.Stored):
 			t.Errorf("entry %s/%s from %s: download and stored hashes equal %v, want %v", e.Kind, e.Name, e.URL, e.Download == e.Stored, !strings.HasSuffix(e.URL, ".gz"))
@@ -406,7 +411,8 @@ func TestFetchBuildsFromATag(t *testing.T) {
 	// The pins: the tag's tree archived as the entry's contract states.
 	entry := func(tag string) Entry {
 		out := gitIn(t, src, "-c", "tar.umask=0002", "archive", "--format=tar", "--prefix="+archivePrefix, "--mtime="+archiveMtime, tag+"^{tree}")
-		return Entry{Kind: "source", Name: tag + ".tar", URL: "file://" + src, Tag: tag, Stored: sha256.Sum256([]byte(out))}
+		tree := strings.TrimSpace(gitIn(t, src, "rev-parse", tag+"^{tree}"))
+		return Entry{Kind: "source", Name: tag + ".tar", URL: "file://" + src, Tag: tag, Tree: tree, Stored: sha256.Sum256([]byte(out))}
 	}
 	v1, v2 := entry("v1"), entry("v2")
 
@@ -453,6 +459,15 @@ func TestFetchBuildsFromATag(t *testing.T) {
 
 	if err := Fetch(t.Context(), http.DefaultClient, dir, []Entry{bad}); err == nil || !strings.Contains(err.Error(), "stored SHA-256") {
 		t.Fatalf("fetch of a tar that does not match: %v, want the stored hash refusal", err)
+	}
+
+	// A tag whose tree is not the pinned one is refused before its tar is
+	// built, even when the tar's hash would match.
+	moved := v2
+	moved.Name, moved.Tree = "moved.tar", v1.Tree
+
+	if err := Fetch(t.Context(), http.DefaultClient, dir, []Entry{moved}); err == nil || !strings.Contains(err.Error(), "has tree "+v2.Tree+", want "+v1.Tree) {
+		t.Fatalf("fetch of a tag whose tree is not the pinned one: %v, want the tree refusal", err)
 	}
 
 	left, err := os.ReadDir(filepath.Join(dir, "source"))

@@ -56,6 +56,12 @@ type Entry struct {
 	// zero, since what the fetch receives is a git pack, and Stored pins the
 	// tar, so a git whose tar format differs is refused by its hash.
 	Tag string
+
+	// Tree pins the git tree id of Tag's commit, checked before the tar is
+	// built, so a refusal tells a different upstream tree from a git whose
+	// tar differs, and the pin can be checked against the upstream tag
+	// without building the tar.
+	Tree string
 }
 
 // Every tar built from a tag shares one prefix and one modification time, so
@@ -84,6 +90,7 @@ var Entries = []Entry{
 		Kind: "source", Name: "linux-6.6-git.tar",
 		URL:    linuxStable,
 		Tag:    "v6.6",
+		Tree:   "4caeea940e653b2c49a95640aaf2dedb31521c51",
 		Stored: sum("3f252bc31cb4ecacd2d1304865ac15bb2e395666441e6a8c7fb64fd838fc80a5"),
 	},
 
@@ -91,6 +98,7 @@ var Entries = []Entry{
 		Kind: "source", Name: "linux-6.6.1-git.tar",
 		URL:    linuxStable,
 		Tag:    "v6.6.1",
+		Tree:   "193bfd30f161d3f6347edb621d57909a0161f076",
 		Stored: sum("0b91dd18623ccdf2bed465e6affe0c2479212f62ea07a351d185422ff81f6cc7"),
 	},
 	{
@@ -249,7 +257,8 @@ func download(ctx context.Context, client *http.Client, e Entry, f *os.File) err
 }
 
 // archive writes e's tar to f, built by git archive from the tree of e's tag,
-// and checks its stored hash. The tag is fetched into a bare repository beside
+// once that tree is e's pinned tree, and checks its stored hash. git checks
+// every object of the fetched pack. The tag is fetched into a bare repository beside
 // f under one name per entry, so a fetch killed part-way leaves at most one,
 // which the next fetch removes; it is removed once the tar is written. git
 // runs with no user or system configuration, no templates and none of the
@@ -304,8 +313,17 @@ func archive(ctx context.Context, e Entry, f *os.File) error {
 		return err
 	}
 
-	if err := git(nil, "fetch", "-q", "--depth=1", "--no-tags", e.URL, "refs/tags/"+e.Tag); err != nil {
+	if err := git(nil, "-c", "transfer.fsckObjects=true", "fetch", "-q", "--depth=1", "--no-tags", e.URL, "refs/tags/"+e.Tag); err != nil {
 		return err
+	}
+
+	var tree strings.Builder
+	if err := git(&tree, "rev-parse", "--verify", "FETCH_HEAD^{tree}"); err != nil {
+		return err
+	}
+
+	if got := strings.TrimSpace(tree.String()); got != e.Tree {
+		return fmt.Errorf("tag %s has tree %s, want %s", e.Tag, got, e.Tree)
 	}
 
 	stored := sha256.New()
