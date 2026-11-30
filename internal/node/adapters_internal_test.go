@@ -108,6 +108,7 @@ type rig struct {
 	reg      *metrics.Registry
 	logs     *logs
 	loop     *health.Loop
+	ports    *lender
 }
 
 // newRig builds the slots on loopback, refusing the ports taken, its leak
@@ -127,6 +128,9 @@ func newRig(t *testing.T, taken ...uint16) *rig {
 	rg.runner = sidecar.New(rg.side)
 	log := slog.New(slog.NewTextHandler(rg.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	d := adapterDeps(memory.New(t), adapter.Server{}, b, rg.reg, log, rg.watchdog)
+	rg.ports = &lender{held: map[uint16]*net.TCPListener{}, lent: map[uint16]bool{}}
+	t.Cleanup(rg.ports.close) // after the adapters stop, registered below
+	d.Listen = rg.ports.listen
 	rg.nfs, rg.smb = newSlots(d, rg.runner, []netip.Addr{loopback}, taken, rg.clock, context.Background())
 	t.Cleanup(func() {
 		rg.side.cue.Store(false)
@@ -195,6 +199,99 @@ func freePort(t *testing.T) uint16 {
 	}
 	defer func() { _ = ln.Close() }()
 	return uint16(ln.Addr().(*net.TCPAddr).Port)
+}
+
+// lender opens a rig's sockets. A port the test holds is refused as in use
+// until the test lends it; from then on every bind of it on loopback gets the
+// test's own socket, so no other socket takes the port between the test's
+// pick and a bind, or between an adapter's close and the next bind. Any other
+// port is opened anew.
+type lender struct {
+	mu   sync.Mutex
+	held map[uint16]*net.TCPListener
+	lent map[uint16]bool
+}
+
+// hold binds a port the system picks on loopback and keeps it.
+func (l *lender) hold(t *testing.T) uint16 {
+	t.Helper()
+	ln, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(loopback, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := uint16(ln.Addr().(*net.TCPAddr).Port)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.held[port] = ln
+	return port
+}
+
+// lend hands port's socket to every later bind of it.
+func (l *lender) lend(port uint16) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lent[port] = true
+}
+
+func (l *lender) listen(ctx context.Context, network, addr string) (net.Listener, error) {
+	if ap, err := netip.ParseAddrPort(addr); err == nil && ap.Addr() == loopback {
+		l.mu.Lock()
+		ln, lent := l.held[ap.Port()], l.lent[ap.Port()]
+		l.mu.Unlock()
+		if lent {
+			// The last adapter's close woke its Accept with a deadline.
+			if err := ln.SetDeadline(time.Time{}); err != nil {
+				return nil, err
+			}
+			return &lentListener{TCPListener: ln, closed: make(chan struct{})}, nil
+		}
+	}
+	var lc net.ListenConfig
+	return lc.Listen(ctx, network, addr)
+}
+
+func (l *lender) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, ln := range l.held {
+		_ = ln.Close()
+	}
+}
+
+// lentListener is a lent socket as one adapter sees it: its Close ends its
+// Accepts and leaves the socket bound for the next.
+type lentListener struct {
+	*net.TCPListener
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *lentListener) Accept() (net.Conn, error) {
+	// Checked first too: the accept loop clears the deadline between
+	// Accepts, which would undo a Close that landed in between.
+	select {
+	case <-l.closed:
+		return nil, net.ErrClosed
+	default:
+	}
+	c, err := l.TCPListener.Accept()
+	select {
+	case <-l.closed:
+		if c != nil {
+			_ = c.Close()
+		}
+		return nil, net.ErrClosed
+	default:
+		return c, err
+	}
+}
+
+func (l *lentListener) Close() error {
+	l.once.Do(func() {
+		close(l.closed)
+		_ = l.TCPListener.SetDeadline(time.Now())
+	})
+	return nil
 }
 
 // heldPort is a port the test holds: a listener on loopback, at a port the
@@ -476,11 +573,13 @@ func TestAPortChangeRebuildsThatAdapterAlone(t *testing.T) {
 // SMB serves again on the port it served on, the sidecar holding it. Applied
 // again, the same refusal comes back and nothing moves: a connection stays
 // open, and a sidecar failing every Sync is not failed. Once the records
-// moved back and the port is freed, the change applies (RFC 23 §2.3).
+// moved back and the port is lent to the adapters, the change applies (RFC
+// 23 §2.3). Both ports stay the test's from the pick on, so no other socket
+// can take one between binds.
 func TestAPortChangeOntoAHeldPortFallsBack(t *testing.T) {
 	rg := newRig(t)
-	port := freePort(t)
-	held, free := heldPort(t)
+	port, held := rg.ports.hold(t), rg.ports.hold(t)
+	rg.ports.lend(port)
 	if r := rg.smb.apply(t.Context(), rg.loop, 0, true, smbAt(port)); r != nil {
 		t.Fatalf("enable smb at port %d: refused %s", port, r.rec.Error)
 	}
@@ -515,9 +614,9 @@ func TestAPortChangeOntoAHeldPortFallsBack(t *testing.T) {
 	if r := rg.smb.apply(t.Context(), rg.loop, 0, true, smbAt(port)); r != nil {
 		t.Fatalf("smb back to port %d: refused %s", port, r.rec.Error)
 	}
-	free()
+	rg.ports.lend(held)
 	if r := rg.smb.apply(t.Context(), rg.loop, 0, true, smbAt(held)); r != nil {
-		t.Errorf("smb to port %d once freed: %s, want applied", held, describe(r))
+		t.Errorf("smb to port %d once lent: %s, want applied", held, describe(r))
 	}
 }
 

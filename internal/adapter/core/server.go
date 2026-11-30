@@ -32,7 +32,8 @@ type Server struct {
 	// in-use refusal, to hold a family's port out from under a port-0
 	// listener's pick or to fault a configured one, or a listener that
 	// reports an address no TCP one is. A test's server injects its answer
-	// through SetListen alone; NewServer sets the real opener.
+	// through SetListen, or Deps.Listen from outside the package; NewServer
+	// sets the real opener when Deps names none.
 	listen func(context.Context, string, string) (net.Listener, error)
 	// decision: the pointer is atomic because Reconfigure swaps the snapshot
 	// while connections read it; the one other store is NewServer's, before
@@ -150,6 +151,9 @@ func NewServer(d adapter.Deps, s settings.Settings, ls ...Listener) (*Server, er
 		return nil, fmt.Errorf("core: new server: %w", err)
 	}
 	srv := &Server{ls: ls, d: d, conns: map[*Conn]struct{}{}, listen: listenCfg.Listen}
+	if d.Listen != nil {
+		srv.listen = d.Listen
+	}
 	srv.recv = resources.NewBufPool(d.Budgets.Receive)
 	srv.reply = resources.NewBufPool(d.Budgets.Reply)
 	srv.sh = newShared(d, srv.reply)
