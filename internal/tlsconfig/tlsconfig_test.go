@@ -334,9 +334,10 @@ func leafCN(t *testing.T, cert *tls.Certificate) string {
 
 // A pair replaced by a file that does not parse keeps the last good
 // certificate serving behind one Error line, and a finished pair written back
-// with the broken one's modification time still loads: the failure records no
-// modification time, so the reparse the second of the injected clock allows
-// reads the finished pair even though its tick did not advance.
+// with the modification times the failed parse sampled, the certificate's and
+// the key's, still loads: the failure records no modification time, so the
+// reparse the second of the injected clock allows reads the finished pair even
+// though its ticks did not advance.
 func TestABrokenPairKeepsTheLastGoodCertificate(t *testing.T) {
 	dir := t.TempDir()
 	first := generateCert(t, "first.example", false, nil)
@@ -356,6 +357,15 @@ func TestABrokenPairKeepsTheLastGoodCertificate(t *testing.T) {
 	}
 	later := time.Now().Add(2 * time.Second)
 	_ = os.Chtimes(certPath, later, later)
+	// The tick the failed parse is about to sample on the key, kept so the
+	// finished pair can come back with every tick the failure saw: a reload
+	// that recorded the times of a failed parse would then find nothing
+	// changed and never read the finished pair, the cp -p shape of the row.
+	keyInfo, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("stat the key the failed parse samples: %v", err)
+	}
+	keyTick := keyInfo.ModTime()
 
 	cert, err := r.GetCertificate(&tls.ClientHelloInfo{})
 	if err != nil {
@@ -368,8 +378,8 @@ func TestABrokenPairKeepsTheLastGoodCertificate(t *testing.T) {
 		t.Errorf("the broken pair logged %d Error lines, want 1", count.errors())
 	}
 
-	// The finished pair comes back with the broken one's modification time, so
-	// the tick the failure saw does not advance.
+	// The finished pair comes back with the ticks the failed parse sampled,
+	// so nothing the failure saw moved.
 	second := generateCert(t, "second.example", false, nil)
 	if err := os.WriteFile(certPath, second.certPEM, 0o600); err != nil {
 		t.Fatalf("write the finished certificate: %v", err)
@@ -378,7 +388,7 @@ func TestABrokenPairKeepsTheLastGoodCertificate(t *testing.T) {
 		t.Fatalf("write the finished key: %v", err)
 	}
 	_ = os.Chtimes(certPath, later, later)
-	_ = os.Chtimes(keyPath, later, later)
+	_ = os.Chtimes(keyPath, keyTick, keyTick)
 	clk.AdvanceBy(1100 * time.Millisecond)
 
 	cert, err = r.GetCertificate(&tls.ClientHelloInfo{})
