@@ -93,13 +93,13 @@ func summarise(sizes []int64, holes int, target int64) chunkFigures {
 	return f
 }
 
-// blockFigures summarises the blocks phase 1 put.
+// blockFigures summarises the blocks the workload's offload put.
 type blockFigures struct {
 	Blocks, Passes, Short int
 	PerPass               float64
 }
 
-// summariseBlocks takes the carried bytes of each block phase 1 put, the
+// summariseBlocks takes the carried bytes of each block the workload's offload put, the
 // passes that put them and the block target; a block carrying less than the
 // target is short (RFC 2 §5.4). Blocks put by no pass are a contradiction,
 // and panic.
@@ -186,14 +186,20 @@ type row struct {
 // time. On each deciding workload a candidate's real ratio is its real
 // re-stored bytes over 256 KiB's, and its baseline ratio its twin's over 256
 // KiB's twin's. A candidate qualifies if, on both, its real ratio is below 1
-// and below its baseline ratio and its chunk records stay at or under their
-// ceiling. Of those that qualify, the larger Σ (baseline − real) / baseline
-// wins, then the smaller Target; with none, 256 KiB stays. The ratios are
-// exact rationals, so a tie is a tie and no rounding picks the winner.
+// and below its baseline ratio. Of those that qualify, the larger Σ
+// (baseline − real) / baseline wins, then the smaller Target, which the walk
+// in ascending Target order gives by keeping the first of equal margins; with
+// none, 256 KiB stays. The ratios are exact rationals, so a tie is a tie and
+// no rounding picks the winner.
 //
-// It panics on a report that is not one row for each candidate on each
-// deciding workload, on a repeated row, and on 256 KiB rows with no re-stored
-// bytes, over which no ratio can be taken: a half-run report decides nothing.
+// It panics, failing the run, on a report that is not one row for each
+// candidate on each workload, deciding and control; on a repeated row; on a
+// deciding row with no re-stored bytes, twin bytes or ceiling, over which no
+// ratio can be taken, so a half-run report decides nothing; on a deciding row
+// whose chunk records stand above its ceiling, which a carver that widens
+// never passes, so no candidate, 256 KiB included, is judged on a broken cut;
+// and on a control row whose re-stored bytes differ from its twin's, since
+// only a forced cut can move them.
 func selectDefault(rows []row) int64 {
 	type key struct {
 		workload string
@@ -201,6 +207,7 @@ func selectDefault(rows []row) int64 {
 	}
 
 	deciding := []string{workloadPages, workloadSustained}
+	controls := []string{workloadRelease, workloadInserts}
 
 	by := map[key]row{}
 	for _, r := range rows {
@@ -211,14 +218,20 @@ func selectDefault(rows []row) int64 {
 		by[k] = r
 	}
 
-	for _, w := range deciding {
+	for _, w := range slices.Concat(deciding, controls) {
 		for _, t := range candidates {
-			if _, ok := by[key{w, t}]; !ok {
+			r, ok := by[key{w, t}]
+			switch {
+			case !ok:
 				panic(fmt.Sprintf("selectDefault: no row for %q at Target %d", w, t))
+			case slices.Contains(controls, w) && r.Restored != r.Twin:
+				panic(fmt.Sprintf("selectDefault: Target %d re-stores %d bytes on the control %q, its twin %d", t, r.Restored, w, r.Twin))
+			case slices.Contains(controls, w):
+			case r.Restored <= 0 || r.Twin <= 0 || r.Chunks.Ceiling <= 0:
+				panic(fmt.Sprintf("selectDefault: Target %d re-stores %d bytes on %q, its twin %d, against a ceiling of %d", t, r.Restored, w, r.Twin, r.Chunks.Ceiling))
+			case r.Chunks.Records > r.Chunks.Ceiling:
+				panic(fmt.Sprintf("selectDefault: Target %d holds %d chunk records on %q, over its ceiling of %d", t, r.Chunks.Records, w, r.Chunks.Ceiling))
 			}
-		}
-		if b := by[key{w, proposedTarget}]; b.Restored <= 0 || b.Twin <= 0 {
-			panic(fmt.Sprintf("selectDefault: 256 KiB re-stores %d bytes on %q, its twin %d", b.Restored, w, b.Twin))
 		}
 	}
 
@@ -235,7 +248,7 @@ func selectDefault(rows []row) int64 {
 		for _, w := range deciding {
 			r, b := by[key{w, t}], by[key{w, proposedTarget}]
 			realRatio, baseline := ratio(r.Restored, b.Restored), ratio(r.Twin, b.Twin)
-			if realRatio.Cmp(one) >= 0 || realRatio.Cmp(baseline) >= 0 || r.Chunks.Records > r.Chunks.Ceiling {
+			if realRatio.Cmp(one) >= 0 || realRatio.Cmp(baseline) >= 0 {
 				ok = false
 				break
 			}
@@ -244,7 +257,7 @@ func selectDefault(rows []row) int64 {
 			margin.Add(margin, gain.Quo(gain, baseline))
 		}
 
-		if c := margin.Cmp(bestMargin); ok && (c > 0 || c == 0 && t < best) {
+		if ok && margin.Cmp(bestMargin) > 0 {
 			best, bestMargin = t, margin
 		}
 	}
@@ -442,11 +455,10 @@ type edit struct {
 }
 
 // report is a report whose real re-stored bytes equal the twin's on every
-// row, every row's chunk records exactly at its ceiling, the largest Target
-// first so a tie meets the larger Target already held, with edits applied.
+// row, every row's chunk records exactly at its ceiling, with edits applied.
 func report(edits ...edit) []row {
 	var rows []row
-	for _, target := range slices.Backward(candidates) {
+	for _, target := range candidates {
 		for _, w := range []string{workloadRelease, workloadPages, workloadInserts, workloadSustained} {
 			b := baselineTwin[w][target]
 			rows = append(rows, row{Workload: w, Target: target, Restored: b, Twin: b, Chunks: chunkFigures{Records: 2, Ceiling: 2}})
@@ -485,18 +497,14 @@ func TestSelectDefault(t *testing.T) {
 		},
 		{"64 KiB below its twin on the 256 pages alone", report(edit{w: workloadPages, target: k64, restored: 20000}), k256},
 		{
-			"64 KiB below its twin on both, its chunk records past the ceiling on the 256 pages",
-			report(edit{w: workloadPages, target: k64, restored: 20000, records: 3}, edit{w: workloadSustained, target: k64, restored: 20000}),
-			k256,
-		},
-		{
 			"1 MiB below its twin on both, above 256 KiB's bytes",
 			report(edit{w: workloadPages, target: m1, restored: 100000}, edit{w: workloadSustained, target: m1, restored: 100000}),
 			k256,
 		},
 		{
-			"64 KiB below its twin on both controls alone",
-			report(edit{w: workloadRelease, target: k64, restored: 1000}, edit{w: workloadInserts, target: k64, restored: 100}),
+			// The real ratio is exactly 1 and the baseline 168960/71680 ≈ 2.357.
+			"1 MiB re-stores 256 KiB's bytes on both, far below its twin",
+			report(edit{w: workloadPages, target: m1, restored: 71680}, edit{w: workloadSustained, target: m1, restored: 71680}),
 			k256,
 		},
 		{
@@ -542,18 +550,33 @@ func TestSelectDefault(t *testing.T) {
 	}
 }
 
-// A report that is not one row per candidate on each deciding workload, or
-// whose 256 KiB rows re-store nothing, decides nothing and is refused.
+// A report that is not one row per candidate on each workload, whose deciding
+// rows re-store nothing or have no ceiling, whose chunk records pass a
+// ceiling, or whose controls differ from their twins, fails the run.
 func TestSelectDefaultRefusesAnIncompleteReport(t *testing.T) {
 	missing := slices.DeleteFunc(report(), func(r row) bool { return r.Workload == workloadSustained && r.Target == 64<<10 })
+
+	// zeroed is a report with one row's figure set to zero, which edit cannot.
+	zeroed := func(w string, target int64, set func(*row)) []row {
+		rows := report()
+		set(&rows[slices.IndexFunc(rows, func(r row) bool { return r.Workload == w && r.Target == target })])
+		return rows
+	}
 
 	for _, c := range []struct {
 		name string
 		rows []row
 	}{
 		{"no 64 KiB row on the sustained overwrites", missing},
+		{"no 64 KiB row on the next release", slices.DeleteFunc(report(), func(r row) bool { return r.Workload == workloadRelease && r.Target == 64<<10 })},
+		{"64 KiB below its twin on the next release", report(edit{w: workloadRelease, target: 64 << 10, restored: 1000})},
+		{"4 MiB above its twin on the 64 inserts", report(edit{w: workloadInserts, target: 4 << 20, restored: 200000})},
+		{"256 KiB re-stores zero bytes on the sustained overwrites", zeroed(workloadSustained, 256<<10, func(r *row) { r.Restored = 0 })},
+		{"64 KiB re-stores zero bytes on the 256 pages", zeroed(workloadPages, 64<<10, func(r *row) { r.Restored = 0 })},
+		{"64 KiB has no ceiling on the 256 pages", zeroed(workloadPages, 64<<10, func(r *row) { r.Chunks = chunkFigures{} })},
+		{"256 KiB over its ceiling on the 256 pages", report(edit{w: workloadPages, target: 256 << 10, records: 3})},
+		{"64 KiB over its ceiling on the sustained overwrites", report(edit{w: workloadSustained, target: 64 << 10, records: 3})},
 		{"two 64 KiB rows on the sustained overwrites", append(report(), row{Workload: workloadSustained, Target: 64 << 10, Restored: 1, Twin: 1})},
-		{"256 KiB re-stores nothing on the 256 pages", report(edit{w: workloadPages, target: 256 << 10, restored: -1})},
 	} {
 		if !panics(func() { selectDefault(c.rows) }) {
 			t.Errorf("%s: got no panic, want one", c.name)

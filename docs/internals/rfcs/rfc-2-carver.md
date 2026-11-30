@@ -1461,7 +1461,8 @@ One is open:
   This rule is fixed before the sweep runs, so the run cannot choose its own
   test. The candidates are Appendix C's four rows, 64 KiB, 256 KiB, 1 MiB and
   4 MiB, each run with the block target at its 4 MiB default, never varied
-  with `Target`. A candidate's re-stored bytes on a workload are the bytes of
+  with `Target`, in a namespace that does not encrypt, so it cuts under the
+  unkeyed table as its twin does. A candidate's re-stored bytes on a workload are the bytes of
   its live chunks after the workload whose chunk IDs no chunk before it held,
   all-zero chunks aside; its whole-file twin's are the same figure cut by
   whole-file re-chunking over the same files and operations. On the next
@@ -1473,9 +1474,11 @@ One is open:
   candidate's real ratio is its re-stored bytes over 256 KiB's on the offload
   path, and its baseline ratio the same over the twins. A candidate replaces
   256 KiB only if, on both, its real ratio is below 1 and below its baseline
-  ratio, and its live chunk records stay at or under ⌈live bytes / `Min`⌉ plus
-  one per hole plus one, the ceiling of [§3.2](#3.2%20One%20setting%2C%20and%20the%20bounds%20derived%20from%20it) counted as an integer with
-  the one for the file's last chunk. Of those that qualify, the larger Σ
+  ratio. A candidate, 256 KiB included, whose live chunk records on either
+  stand above ⌈live bytes / `Min`⌉ plus one per hole plus one, the ceiling of
+  [§3.2](#3.2%20One%20setting%2C%20and%20the%20bounds%20derived%20from%20it) counted as an integer with the one for the file's last chunk,
+  fails the run, since a carver whose edits are re-cut with widening never
+  passes it. Of those that qualify, the larger Σ
   (baseline ratio − real ratio) / baseline ratio over the two wins, then the
   smaller `Target`. Bytes stored, the streaming append, blocks per pass and
   every other figure are reported and decide nothing, and no figure is timed.
