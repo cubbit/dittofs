@@ -190,7 +190,7 @@ func forbiddenToAnAdapter(dir, name string, test bool, imp string) string {
 		return why
 	}
 	// translate sits below the adapters with neutral types only, so every
-	// adapter may import it and it imports none of them (RFC 20 sections 2.5
+	// adapter may import it and it imports none of them (RFC 20 sections 2.3
 	// and 4.9).
 	if name == "translate" {
 		if standard(imp) || local && p == "pkg/vfs" {
