@@ -126,6 +126,27 @@ func (d *Decoder) Count(max, min int) int {
 	return int(n)
 }
 
+// Next reads the flag before a linked list's element n, counted from 0, and
+// reports whether an element follows: a list is a chain of optional data, a
+// TRUE before each element and a FALSE after the last (RFC 4506 section
+// 4.19). It refuses an element past max, and one whose bytes, at least min
+// counting the flag after it, cannot fit in the bytes left, so the element
+// is never made before its bytes are there (RFC 20 section 5.2).
+func (d *Decoder) Next(n, max, min int) bool {
+	if !d.Bool() {
+		return false
+	}
+	if n >= max {
+		d.fail(fmt.Errorf("nfs/wire: %w: a list of more than %d elements", errTooLong, max))
+		return false
+	}
+	if len(d.B)-d.N < min {
+		d.fail(fmt.Errorf("nfs/wire: %w: a list's element of %d bytes at %d", errPastRecord, min, d.N))
+		return false
+	}
+	return true
+}
+
 // NoArm refuses a union's discriminant that selects no arm at the version
 // decoded, where the union has no default (RFC 4506 section 4.15).
 func (d *Decoder) NoArm(disc uint32) {
@@ -209,6 +230,15 @@ func (e *Encoder) Count(n, max int) {
 		return
 	}
 	e.Uint32(uint32(n))
+}
+
+// List refuses a linked list of n elements past max, which the peer's
+// decoder would refuse; it writes nothing, each element's flag and the end's
+// being the generated encoder's.
+func (e *Encoder) List(n, max int) {
+	if n > max {
+		e.fail(fmt.Errorf("nfs/wire: %w: a list of %d elements, past %d", errTooLong, n, max))
+	}
 }
 
 // NoArm refuses a union's discriminant that selects no arm at the version
