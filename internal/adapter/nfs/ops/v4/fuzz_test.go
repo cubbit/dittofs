@@ -126,3 +126,51 @@ func FuzzCodec(f *testing.F) {
 		}
 	})
 }
+
+// FuzzAttrs decodes an input's bytes past its first as fattr4 at the minor
+// version its first names: what decodes takes no more than the bytes, came
+// with a mask of at most eight words, and re-encodes to bytes that decode,
+// whole, to the same value (RFC 20 section 5.4, RFC 21 section 11). Seeded
+// with every 4-byte-aligned tail of knfsd's captured GETATTR and SETATTR calls
+// and replies, at their minor version, so each fattr4 they carry starts a
+// seed, and with a mask of nine words.
+func FuzzAttrs(f *testing.F) {
+	captures, err := filepath.Glob("../../wire/testdata/golden/knfsd-nfs4-nfs4?-*etattr*.hex")
+	if err != nil || len(captures) == 0 {
+		f.Fatalf("no GETATTR or SETATTR capture found: %v", err)
+	}
+	for _, path := range captures {
+		name := strings.TrimSuffix(filepath.Base(path), ".hex")
+		v := name[len("knfsd-nfs4-nfs4")] - '0'
+		b := golden(f, name)
+		for at := 0; at < len(b); at += 4 {
+			f.Add(append([]byte{v}, b[at:]...))
+		}
+	}
+	f.Add(append([]byte{0}, words(9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)...))
+	f.Fuzz(func(t *testing.T, in []byte) {
+		if len(in) < 1 {
+			return
+		}
+		v, b := uint32(in[0]%3), in[1:]
+		var a fattr
+		n, err := a.DecodeWire(b, v)
+		if err != nil {
+			return
+		}
+		if n < 0 || n > len(b) {
+			t.Fatalf("at %d: took %d bytes of %d", v, n, len(b))
+		}
+		if count := binary.BigEndian.Uint32(b); count > 8 {
+			t.Fatalf("at %d: a mask of %d words decoded", v, count)
+		}
+		out := &resources.Buf{}
+		if err := a.EncodeWire(v, out); err != nil {
+			t.Fatalf("at %d: a decoded fattr4 does not encode: %v", v, err)
+		}
+		var again fattr
+		if m, err := again.DecodeWire(out.B, v); err != nil || m != len(out.B) || !reflect.DeepEqual(again, a) {
+			t.Fatalf("at %d: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", v, a, out.B, again, m, len(out.B), err)
+		}
+	})
+}
