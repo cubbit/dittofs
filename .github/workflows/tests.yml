@@ -311,6 +311,22 @@ jobs:
           echo "KUBEBUILDER_ASSETS=$RUNNER_TEMP/envtest" >> "$GITHUB_ENV"
           echo "ENVTEST_USE_ENV=true" >> "$GITHUB_ENV"
 
+      # The runner's root mount has nobarrier, which the journal's platform
+      # check refuses, so every test that starts a journal skips there and the
+      # rows of init-rows-pending would not run at all. An ext4 image mounted
+      # with the default options passes the check; TMPDIR points the test's
+      # directories at it.
+      - name: Mount a journal-grade temp directory
+        if: matrix.suite == 'init-rows-pending'
+        run: |
+          img="$RUNNER_TEMP/journal.img"
+          truncate -s 2G "$img"
+          mkfs.ext4 -q -F "$img"
+          sudo mkdir -p /mnt/journal-tmp
+          sudo mount -o loop "$img" /mnt/journal-tmp
+          sudo chown "$(id -u):$(id -g)" /mnt/journal-tmp
+          echo "TMPDIR=/mnt/journal-tmp" >> "$GITHUB_ENV"
+
       - name: Run ${{ matrix.name }}
         env:
           CELL: ${{ matrix.name }}
