@@ -15,11 +15,11 @@ import (
 )
 
 // The values RFC 4 names, restated: §4.12's ops, §4.8's results with a
-// denial's causes, and C.1's features.
+// denial's causes, empty for a denial naming none, and C.1's features.
 var (
 	rfcOps      = []string{"put", "put_control", "get", "get_control", "delete", "list", "health"}
 	rfcResults  = []string{"ok", "not_found", "invalid", "throttled", "transient", "corrupt", "local"}
-	rfcCauses   = []string{"access", "quota", "size"}
+	rfcCauses   = []string{"", "access", "quota", "size"}
 	rfcFeatures = []string{"put_integrity", "read_after_write", "storage_class", "range_get", "list_bucket",
 		"batch_delete", "list", "conditional_put", "versioning", "lifecycle", "tiering", "encryption"}
 	rfcFold = map[string]string{"put": "put", "put_control": "other", "get": "get", "get_control": "other",
@@ -80,8 +80,8 @@ func sumKey(store, op string) string {
 
 // holder is a new holder of store's recorder on m, released when t ends.
 func holder(t *testing.T, m *metrics.Metrics, store string) *remoteRecorder {
-	r := newRemoteRecorder(m, store)
-	t.Cleanup(r.close)
+	r, release := newRemoteRecorder(m, store)
+	t.Cleanup(release)
 	return r
 }
 
@@ -186,6 +186,10 @@ func TestRemoteRecorderCallAddsToItsSeries(t *testing.T) {
 			call("denied", c)
 		}
 	}
+	r.Call("get", "denied", "Cause(0)", time.Millisecond, 0) // a cause outside the set counts as none
+	w[reqKey("s1", "get", "denied", "")]++
+	w[secondsKey("s1", "get")]++
+	w[sumKey("s1", "get")] += time.Millisecond.Seconds()
 	r.ConnOpened()
 	r.ForeignKey()
 	r.ForeignKey()
@@ -203,7 +207,6 @@ func TestRemoteRecorderRecordsNothingOutsideItsSets(t *testing.T) {
 	r := holder(t, m, "s1")
 	r.bind("a/", "A")
 	r.Call("recheck", "ok", "", time.Second, 10)
-	r.Call("put", "denied", "", time.Second, 10)
 	r.Call("put", "ok", "access", time.Second, 10)
 	r.Call("put", "refused", "", time.Second, 10)
 	r.Capability("b/", "conditional_put", true)
@@ -240,7 +243,7 @@ func TestRemoteRecorderCapability(t *testing.T) {
 func TestRemoteRecorderSharedHoldersKeepTheirSeries(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
-	first := newRemoteRecorder(m, "s1")
+	first, releaseFirst := newRemoteRecorder(m, "s1")
 	second := holder(t, m, "s1")
 	unbindFirst := first.bind("a/", "A")
 	second.bind("a/", "A")
@@ -248,7 +251,7 @@ func TestRemoteRecorderSharedHoldersKeepTheirSeries(t *testing.T) {
 
 	unbindFirst()
 	unbindFirst()
-	first.close()
+	releaseFirst()
 	second.Call("put", "ok", "", time.Millisecond, 7)
 	second.Capability("a/", "list", false)
 
@@ -262,12 +265,13 @@ func TestRemoteRecorderSharedHoldersKeepTheirSeries(t *testing.T) {
 	diff(t, "after the first holders released", got, w)
 }
 
-// close deletes every series carrying its store, the other store's intact,
+// The last release deletes every series carrying its store, the other store's intact,
 // and unbind deletes its namespace's capability series, the other's intact.
 func TestRemoteRecorderReleaseDeletesOnlyItsSeries(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
-	s1, s2 := newRemoteRecorder(m, "s1"), holder(t, m, "s2")
+	s1, releaseS1 := newRemoteRecorder(m, "s1")
+	s2 := holder(t, m, "s2")
 	unbindA := s1.bind("a/", "A")
 	s1.bind("b/", "B")
 	s2.bind("a/", "A")
@@ -285,7 +289,7 @@ func TestRemoteRecorderReleaseDeletesOnlyItsSeries(t *testing.T) {
 	got, _ := scrape(t, m)
 	diff(t, "after unbinding s1's A", got, w)
 
-	s1.close()
+	releaseS1()
 	w = want("s2")
 	w[capKey("s2", "A", "list")] = 1
 	got, _ = scrape(t, m)
@@ -293,14 +297,39 @@ func TestRemoteRecorderReleaseDeletesOnlyItsSeries(t *testing.T) {
 
 	again := holder(t, m, "s1")
 	again.Call("get", "ok", "", time.Millisecond, 0)
-	s1.close() // a stale release past the last holder deletes nothing of the rebuilt recorder
+	releaseS1() // a stale release past the last holder deletes nothing of the rebuilt recorder
 	again.Call("get", "ok", "", time.Millisecond, 0)
 	maps.Copy(w, want("s1"))
 	w[reqKey("s1", "get", "ok", "")] = 2
 	w[secondsKey("s1", "get")] = 2
 	w[sumKey("s1", "get")] = 0.002
 	got, _ = scrape(t, m)
-	diff(t, "after rebuilding s1 and a stale close", got, w)
+	diff(t, "after rebuilding s1 and a stale release", got, w)
+}
+
+// A holder releasing twice takes nothing from another holder of the same
+// recorder: the other's series stay exported and recording, until its own
+// release deletes them.
+func TestRemoteRecorderSecondReleaseKeepsTheOtherHolder(t *testing.T) {
+	t.Parallel()
+	m := metrics.New("test", "test")
+	_, release := newRemoteRecorder(m, "s1")
+	other, releaseOther := newRemoteRecorder(m, "s1")
+	release()
+	release()
+	other.Call("delete", "ok", "", time.Millisecond, 0)
+
+	w := want("s1")
+	w[reqKey("s1", "delete", "ok", "")] = 1
+	w[secondsKey("s1", "delete")] = 1
+	w[sumKey("s1", "delete")] = 0.001
+	got, _ := scrape(t, m)
+	diff(t, "after one holder released twice", got, w)
+
+	releaseOther()
+	if got, _ := scrape(t, m); len(got) != 0 {
+		t.Errorf("after both holders released the scrape holds %v, want no series", got)
+	}
 }
 
 // A Capability that loaded a binding before its unbind, and resolves its
@@ -403,15 +432,15 @@ func TestRemoteRecorderRebindUnderAnotherNamespace(t *testing.T) {
 	diff(t, "after releasing Y", got, want("s1"))
 }
 
-// A bind after the last close makes no series for the dead store.
-func TestRemoteRecorderBindAfterCloseBindsNothing(t *testing.T) {
+// A bind after the last release makes no series for the dead store.
+func TestRemoteRecorderBindAfterLastReleaseBindsNothing(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
-	r := newRemoteRecorder(m, "s1")
-	r.close()
+	r, release := newRemoteRecorder(m, "s1")
+	release()
 	defer r.bind("a/", "A")()
 	r.Capability("a/", "list", true)
 	if got, _ := scrape(t, m); len(got) != 0 {
-		t.Errorf("after a bind on a closed recorder the scrape holds %v, want no series", got)
+		t.Errorf("after a bind on a released recorder the scrape holds %v, want no series", got)
 	}
 }

@@ -18,7 +18,7 @@ import (
 var (
 	remoteRequestsSpec = metrics.Spec{
 		Name:   "remote_requests_total",
-		Help:   "Calls a remote store made, by op and result; cause is a denial's cause, empty otherwise.",
+		Help:   "Calls a remote store made, by op and result; cause is a denial's cause, empty when it names none.",
 		Labels: []string{"store", "op", "result", "cause"},
 	}
 	remoteSecondsSpec = metrics.Spec{
@@ -56,13 +56,14 @@ var (
 // no bind named: a series under an op, a result or a namespace nothing
 // declared would be worse than none. A new value (recheck, with RFC 9's
 // calls) needs an RFC 4 amendment, whose review must reach these lists, since
-// no test here can see the store's constants drift. A denial with no cause
-// is outside them too: every ErrDenied the store returns carries one.
+// no test here can see the store's constants drift. A denial naming no cause
+// in the set, which RFC 4 §4.8 rules out but a bare ErrDenied or a zero Cause
+// would be, counts under an empty cause, so no denied call goes uncounted.
 var (
 	remoteOps     = [...]string{"put", "put_control", "get", "get_control", "delete", "list", "health"}
 	remoteResults = [...]struct{ result, cause string }{
 		{"ok", ""}, {"not_found", ""}, {"invalid", ""}, {"throttled", ""}, {"transient", ""},
-		{"corrupt", ""}, {"local", ""}, {"denied", "access"}, {"denied", "quota"}, {"denied", "size"},
+		{"corrupt", ""}, {"local", ""}, {"denied", ""}, {"denied", "access"}, {"denied", "quota"}, {"denied", "size"},
 	}
 	remoteFeatures = [...]string{
 		"put_integrity", "read_after_write", "storage_class", "range_get", "list_bucket", "batch_delete",
@@ -92,7 +93,7 @@ type remoteRecorder struct {
 	// under bindMu so Capability loads it with no lock.
 	bindings atomic.Pointer[map[string]*remoteBinding]
 	bindMu   sync.Mutex
-	closed   bool // under bindMu: the last close ran, so bind makes nothing
+	closed   bool // under bindMu: the last release ran, so bind makes nothing
 }
 
 // remoteBinding is one prefix's namespace and its remote_capability
@@ -119,16 +120,19 @@ var remoteRecorders = struct {
 }{live: map[recorderKey]*remoteRecorder{}}
 
 // newRemoteRecorder returns the recorder for store on m, building and
-// resolving it when none is live, and counts the caller among its holders.
-// Each holder calls close once.
-func newRemoteRecorder(m *metrics.Metrics, store string) *remoteRecorder {
+// resolving it when none is live, and counts the caller among its holders;
+// release releases the caller's hold; calls after the first do nothing, so a
+// holder's second release takes nothing from another.
+func newRemoteRecorder(m *metrics.Metrics, store string) (r *remoteRecorder, release func()) {
 	remoteRecorders.Lock()
 	defer remoteRecorders.Unlock()
 
+	var once sync.Once
+	release = func() { once.Do(r.close) }
 	key := recorderKey{m, store}
-	if r := remoteRecorders.live[key]; r != nil {
+	if r = remoteRecorders.live[key]; r != nil {
 		r.refs++
-		return r
+		return r, release
 	}
 
 	requests := m.Counter(remoteRequestsSpec)
@@ -136,7 +140,7 @@ func newRemoteRecorder(m *metrics.Metrics, store string) *remoteRecorder {
 	bytes := m.Counter(remoteBytesSpec)
 	conns := m.Counter(remoteConnsSpec)
 	foreign := m.Counter(remoteForeignSpec)
-	r := &remoteRecorder{
+	r = &remoteRecorder{
 		key:        key,
 		refs:       1,
 		conns:      conns.WithLabelValues(store),
@@ -158,13 +162,16 @@ func newRemoteRecorder(m *metrics.Metrics, store string) *remoteRecorder {
 	r.bindings.Store(&map[string]*remoteBinding{})
 	remoteRecorders.live[key] = r
 
-	return r
+	return r, release
 }
 
 // Call records one call on its op's and result's series.
 func (r *remoteRecorder) Call(op, result, cause string, took time.Duration, bytes int64) {
 	i := slices.Index(remoteOps[:], op)
 	j := remoteResult(result, cause)
+	if j < 0 && result == "denied" {
+		j = remoteResult(result, "")
+	}
 	if i < 0 || j < 0 {
 		return
 	}
@@ -239,7 +246,7 @@ func (r *remoteRecorder) resolve(prefix string, b *remoteBinding, f int) *promet
 // naming another namespace, a prefix reused before the old holder released
 // it, replaces the binding and deletes the old namespace's series, so its
 // verdicts never carry the old label; the old holder's unbind then deletes
-// nothing. A bind after the last close binds nothing.
+// nothing. A bind after the last release binds nothing.
 func (r *remoteRecorder) bind(prefix, namespace string) (unbind func()) {
 	r.bindMu.Lock()
 	defer r.bindMu.Unlock()
@@ -279,22 +286,13 @@ func (r *remoteRecorder) unbind(prefix string, b *remoteBinding) {
 	r.capability.DeletePartialMatch(prometheus.Labels{"store": r.key.store, "namespace": b.namespace})
 }
 
-// close releases the caller's hold; the last release deletes every series
-// carrying this store and every binding, so a later newRemoteRecorder for
-// the same store builds afresh.
-//
-// decision: close counts down whoever calls it, unlike bind's once-guarded
-// unbind, so a holder that closes twice while another holds the recorder
-// deletes that holder's series. The holders are the content wiring alone, each
-// closing once on its own teardown. Return a once-guarded release per holder
-// from newRemoteRecorder if a second kind of holder ever appears.
+// close releases one hold, called only through a holder's release; the last
+// release deletes every series carrying this store and every binding, so a
+// later newRemoteRecorder for the same store builds afresh.
 func (r *remoteRecorder) close() {
 	remoteRecorders.Lock()
 	defer remoteRecorders.Unlock()
 
-	if r.refs == 0 {
-		return
-	}
 	if r.refs--; r.refs > 0 {
 		return
 	}
