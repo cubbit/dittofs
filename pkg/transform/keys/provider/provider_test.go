@@ -687,3 +687,84 @@ func TestALoadOverlappingAnUpdateInstallsNothing(t *testing.T) {
 		t.Errorf("Get after a load overlapping the update finished = %x, %v; want no bytes and ErrMaterialDestroyed alone", got, err)
 	}
 }
+
+// A record whose key is not 32 bytes long is refused, though its fingerprint
+// matches: a wrapped key and a clear chunk-ID key alike. A read that serves a
+// key of any length fails here.
+func TestAKeyOfAnotherLengthIsRefused(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx := context.Background()
+	for _, n := range []int{0, 1, 31, 33} {
+		key := bytes.Repeat([]byte{7}, n)
+		wrappedNS, clearNS := entity.NewNamespaceID(), entity.NewNamespaceID()
+		put(t, f.records, wrappedNS, wrapped(t, f.p, wrappedNS, keys.KindDataKey, "k", stateCurrent, key))
+		put(t, f.records, clearNS, Row{Kind: keys.KindChunkIDKey, ID: "k", State: stateCurrent, Record: f.p.record(fingerprint(key), nil, key)})
+		for _, id := range []keys.MaterialID{
+			{Namespace: wrappedNS, Kind: keys.KindDataKey, ID: "k"},
+			{Namespace: clearNS, Kind: keys.KindChunkIDKey, ID: "k"},
+		} {
+			if got, err := f.p.Get(ctx, id); !isOnly(err, keys.ErrMaterialUnavailable) || got != nil {
+				t.Errorf("Get of a %d-byte %s = %x, %v; want no bytes and ErrMaterialUnavailable alone", n, id.Kind, got, err)
+			}
+			if _, err := f.p.Current(ctx, id.Namespace, id.Kind); !isOnly(err, keys.ErrMaterialUnavailable) {
+				t.Errorf("Current of a %d-byte %s = %v, want ErrMaterialUnavailable alone", n, id.Kind, err)
+			}
+		}
+	}
+}
+
+// A cached key is cleared once the cache drops it: when the provider's own
+// update marks its record destroyed, when a reload finds its record rewritten,
+// and when an update fails in the view, which drops the namespace's records.
+// A cache that lets a dropped key's bytes stand fails here.
+func TestADroppedKeyIsCleared(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		drop func(t *testing.T, f readFixture, ns entity.NamespaceID, row Row)
+	}{
+		{"destroyed by the provider's update", func(t *testing.T, f readFixture, ns entity.NamespaceID, row Row) {
+			err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
+				return []Row{{Kind: row.Kind, ID: row.ID, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
+			})
+			if err != nil {
+				t.Fatalf("update: %v", err)
+			}
+		}},
+		{"rewritten by another writer, then reloaded", func(t *testing.T, f readFixture, ns entity.NamespaceID, row Row) {
+			put(t, f.records, ns, wrapped(t, f.p, ns, row.Kind, row.ID, stateCurrent, key32(1)), wrapped(t, f.p, ns, row.Kind, "j", "retired", key32(2)))
+			if _, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: "j"}); err != nil {
+				t.Fatalf("Get of a record the cache lacks: %v", err)
+			}
+		}},
+		{"dropped by an update the view failed", func(t *testing.T, f readFixture, ns entity.NamespaceID, row Row) {
+			f.records.failUpdate.Store(true)
+			defer f.records.failUpdate.Store(false)
+			if err := f.p.update(ctx, ns, func(rows []Row) ([]Row, error) { return nil, nil }); !errors.Is(err, errOutage) {
+				t.Fatalf("update = %v, want the injected outage", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReadFixture(t)
+			ns := entity.NewNamespaceID()
+			row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+			put(t, f.records, ns, row)
+			if _, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}); err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			held := f.p.cachedKey(ns, row.Kind, row.ID)
+			if !bytes.Equal(held, key32(1)) {
+				t.Fatalf("cached key = %x, want the key Get served", held)
+			}
+			tc.drop(t, f, ns, row)
+			if !bytes.Equal(held, make([]byte, keyLen)) {
+				t.Errorf("the dropped key's bytes = %x, want all zero", held)
+			}
+		})
+	}
+}

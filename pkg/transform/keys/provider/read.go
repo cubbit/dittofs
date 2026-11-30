@@ -11,6 +11,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
+// keyLen is the length of every namespace key (RFC 5 Appendix B.2).
+const keyLen = 32
+
 // The key record states the read path tells apart (RFC 5 Appendix B.2).
 // retiring and retired records are served by Get like current ones.
 const (
@@ -34,7 +37,15 @@ type entry struct {
 
 // cache holds each namespace's key records and the keys unwrapped from them.
 // A set, once installed, is never changed: a reload or an update installs a
-// new one.
+// new one, and clears every key it does not carry over.
+//
+// decision: the cache learns of a change to ns's records only from this
+// provider's own update and from the reload a miss or a failing record
+// causes, so a record another writer marks destroyed keeps being served from
+// a key already cached here until a reload or a restart. That holds while one
+// node writes a store's key records. Invalidate across writers, by a watch on
+// the records or a check of their version on each read, before a second
+// writer of one store's key records can run.
 //
 // ponytail: never evicts, so every namespace's rows and every unwrapped key
 // stay until stop, about 250 bytes per key: its row, record and key. Replace
@@ -75,9 +86,11 @@ func (p *Provider) Open(ctx context.Context, ns entity.NamespaceID) error {
 			return twoCurrent(ns, e.row.Kind)
 		}
 		kinds[e.row.Kind] = true
-		if _, _, err := p.serve(ctx, ns, set, e); err != nil {
+		key, _, err := p.serve(ctx, ns, set, e)
+		if err != nil {
 			return err
 		}
+		clear(key)
 	}
 	return nil
 }
@@ -111,10 +124,11 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 		}
 	}
 
-	_, fp, err := p.serve(ctx, ns, set, cur)
+	key, fp, err := p.serve(ctx, ns, set, cur)
 	if err != nil {
 		return keys.MaterialID{}, err
 	}
+	clear(key)
 	return keys.MaterialID{Namespace: ns, Kind: kind, ID: cur.row.ID, Fingerprint: fp}, nil
 }
 
@@ -191,7 +205,7 @@ func (p *Provider) Get(ctx context.Context, id keys.MaterialID) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	return bytes.Clone(key), nil
+	return key, nil
 }
 
 // set returns ns's cached records, loading them on first use.
@@ -237,19 +251,33 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 }
 
 // newSet builds a set of rows, a later row replacing an earlier one of its
-// kind and ID, and carries over from old the key of every row whose state and
-// bytes are unchanged. cache.mu must be held.
+// kind and ID, carries over from old the key of every row whose state and
+// bytes are unchanged, and clears every other key old held. cache.mu must be
+// held.
 func newSet(rows []Row, old map[slot]*entry) map[slot]*entry {
-	set := make(map[slot]*entry, len(rows))
+	last := make(map[slot]Row, len(rows))
 	for _, row := range rows {
-		s := slot{row.Kind, row.ID}
+		last[slot{row.Kind, row.ID}] = row
+	}
+	set := make(map[slot]*entry, len(last))
+	for s, row := range last {
 		e := &entry{row: row}
 		if o := old[s]; o != nil && o.row.State == row.State && bytes.Equal(o.row.Record, row.Record) {
 			e.key, e.fp, e.failing = o.key, o.fp, o.failing
+			o.key = nil // now e's
 		}
 		set[s] = e
 	}
+	clearKeys(old)
 	return set
+}
+
+// clearKeys clears every key set holds. cache.mu must be held.
+func clearKeys(set map[slot]*entry) {
+	for _, e := range set {
+		clear(e.key)
+		e.key = nil
+	}
 }
 
 // update runs fn on ns's key records through the view's Update and then makes
@@ -276,6 +304,7 @@ func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(ro
 	p.cache.epochs[ns]++
 	if err != nil {
 		if fnErr == nil {
+			clearKeys(p.cache.sets[ns])
 			delete(p.cache.sets, ns)
 		}
 		return err
@@ -284,9 +313,11 @@ func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(ro
 	return nil
 }
 
-// serve returns e's key, e one of set, the records of ns, and its recorded
-// fingerprint once its state, its unwrap and its fingerprint have been
-// checked, caching the key.
+// serve returns a copy of e's key, e one of set, the records of ns, which the
+// caller owns and clears, and its recorded fingerprint once its state, its
+// unwrap and its fingerprint have been checked, caching the key while e is
+// installed. The copy is made under cache.mu, so a set replacing e's, which
+// clears its key, never clears a key being read.
 func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slot]*entry, e *entry) ([]byte, [32]byte, error) {
 	id := keys.MaterialID{Namespace: ns, Kind: e.row.Kind, ID: e.row.ID}
 	if e.row.State == stateDestroyed {
@@ -295,7 +326,7 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 	}
 
 	p.cache.mu.RLock()
-	key, fp := e.key, e.fp
+	key, fp := bytes.Clone(e.key), e.fp
 	p.cache.mu.RUnlock()
 	if key != nil {
 		p.misses.settle(id)
@@ -332,7 +363,12 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 	}
 
 	p.cache.mu.Lock()
-	e.key, e.fp, e.failing = key, fp, false
+	// A key is cached only in an installed entry, so a set that replaced e
+	// meanwhile, and cleared what it dropped, leaves no key behind in e.
+	if p.cache.sets[ns][slot{e.row.Kind, e.row.ID}] == e {
+		e.key, e.fp, e.failing = key, fp, false
+		key = bytes.Clone(key)
+	}
 	p.cache.mu.Unlock()
 	p.misses.settle(id)
 	return key, fp, nil
@@ -369,6 +405,10 @@ func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot
 		}
 	}
 
+	if len(key) != keyLen {
+		clear(key)
+		return nil, [32]byte{}, fmt.Errorf("%w: a %d-byte %s, not %d bytes", errKeyRecord, len(key), row.Kind, keyLen)
+	}
 	if fingerprint(key) != rec.fingerprint {
 		clear(key)
 		return nil, [32]byte{}, fmt.Errorf("key no longer matches its recorded fingerprint %x", rec.fingerprint)

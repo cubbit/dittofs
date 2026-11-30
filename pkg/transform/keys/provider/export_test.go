@@ -28,3 +28,14 @@ func (p *Provider) reload(ctx context.Context) {
 // pauseBeforeCreate makes p's CreateKeys call fn after its wraps and before
 // its update.
 func (p *Provider) pauseBeforeCreate(fn func()) { p.beforeCreate = fn }
+
+// cachedKey is the key p's cache holds for kind and id of ns, the cached
+// slice itself, or nil.
+func (p *Provider) cachedKey(ns entity.NamespaceID, kind, id string) []byte {
+	p.cache.mu.RLock()
+	defer p.cache.mu.RUnlock()
+	if e := p.cache.sets[ns][slot{kind, id}]; e != nil {
+		return e.key
+	}
+	return nil
+}
