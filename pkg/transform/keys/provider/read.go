@@ -62,6 +62,7 @@ type cache struct {
 func (p *Provider) Open(ctx context.Context, ns entity.NamespaceID) error {
 	set, err := p.load(ctx, ns)
 	if err != nil {
+		p.misses.miss(keys.MaterialID{Namespace: ns}, false)
 		return err
 	}
 	kinds := make(map[string]bool)
@@ -93,6 +94,7 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 
 	set, err := p.set(ctx, ns)
 	if err != nil {
+		p.misses.miss(keys.MaterialID{Namespace: ns}, false)
 		return keys.MaterialID{}, err
 	}
 	cur, err := currentOf(ns, set, kind)
@@ -217,6 +219,7 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 	if err != nil {
 		return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
 	}
+	p.misses.settle(keys.MaterialID{Namespace: ns})
 
 	p.cache.mu.Lock()
 	defer p.cache.mu.Unlock()
@@ -284,7 +287,9 @@ func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(ro
 // fingerprint once its state, its unwrap and its fingerprint have been
 // checked, caching the key.
 func (p *Provider) serve(ns entity.NamespaceID, set map[slot]*entry, e *entry) ([]byte, [32]byte, error) {
+	id := keys.MaterialID{Namespace: ns, Kind: e.row.Kind, ID: e.row.ID}
 	if e.row.State == stateDestroyed {
+		p.misses.settle(id)
 		return nil, [32]byte{}, fmt.Errorf("provider: %s %x of namespace %s: %w", e.row.Kind, e.row.ID, ns, keys.ErrMaterialDestroyed)
 	}
 
@@ -292,6 +297,7 @@ func (p *Provider) serve(ns entity.NamespaceID, set map[slot]*entry, e *entry) (
 	key, fp := e.key, e.fp
 	p.cache.mu.RUnlock()
 	if key != nil {
+		p.misses.settle(id)
 		return key, fp, nil
 	}
 
@@ -311,12 +317,14 @@ func (p *Provider) serve(ns entity.NamespaceID, set map[slot]*entry, e *entry) (
 		if first {
 			p.log.Error("key record cannot be served", "namespace", ns.String(), "kind", e.row.Kind, "id", fmt.Sprintf("%x", e.row.ID), "err", err)
 		}
+		p.misses.miss(id, false)
 		return nil, [32]byte{}, err
 	}
 
 	p.cache.mu.Lock()
 	e.key, e.fp, e.failing = key, fp, false
 	p.cache.mu.Unlock()
+	p.misses.settle(id)
 	return key, fp, nil
 }
 

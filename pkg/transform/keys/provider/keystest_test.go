@@ -218,9 +218,10 @@ func TestStatusUnavailable(t *testing.T) {
 	}
 }
 
-// Two current data keys in one namespace, which Current refuses, both count
-// as unavailable, and the namespace has no current key age. A refusal
-// Current makes before any record is served, left unreported, fails here.
+// Two current data keys in one namespace, which Current refuses, give the
+// namespace no current key age and count as nothing unavailable, since Get
+// serves each. Listing them as unavailable, or an age taken from either,
+// fails here.
 func TestStatusTwoCurrentRecords(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -234,10 +235,14 @@ func TestStatusTwoCurrentRecords(t *testing.T) {
 	if _, err := f.p.Current(ctx, ns, keys.KindDataKey); !isOnly(err, keys.ErrMaterialUnavailable) {
 		t.Fatalf("Current over two current data keys = %v, want ErrMaterialUnavailable alone", err)
 	}
+	for _, id := range []string{"a", "b"} {
+		if _, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: id}); err != nil {
+			t.Errorf("Get of current data key %q beside another = %v, want it served", id, err)
+		}
+	}
 	st := f.p.Status()
-	want := []keys.MaterialID{{Namespace: ns, Kind: keys.KindDataKey, ID: "a"}, {Namespace: ns, Kind: keys.KindDataKey, ID: "b"}}
-	if !slices.Equal(st.Unavailable, want) {
-		t.Errorf("Status().Unavailable over two current data keys = %+v, want %+v", st.Unavailable, want)
+	if len(st.Unavailable) != 0 {
+		t.Errorf("Status().Unavailable over two current data keys Get serves = %+v, want empty", st.Unavailable)
 	}
 	if since, ok := st.CurrentSince[ns]; ok {
 		t.Errorf("Status().CurrentSince over two current data keys = %v, want no entry", since)
@@ -340,6 +345,21 @@ func TestConcurrentCurrentAndGet(t *testing.T) {
 	const goroutines, rounds = 64, 20
 	start := make(chan struct{})
 	var wg sync.WaitGroup
+	// A scrape beside the readers, as the wiring makes one.
+	stop := make(chan struct{})
+	scraped := make(chan struct{})
+	go func() {
+		defer close(scraped)
+		<-start
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				p.Status()
+			}
+		}
+	}()
 	for g := range goroutines {
 		wg.Go(func() {
 			<-start
@@ -359,6 +379,8 @@ func TestConcurrentCurrentAndGet(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
+	close(stop)
+	<-scraped
 
 	if got, want := p.Calls(), uint64(goroutines*rounds*2); !t.Failed() && got != want {
 		t.Errorf("Calls = %d after %d concurrent Currents and Gets, want %d", got, want, want)
@@ -531,5 +553,92 @@ func TestPlantedKeyNeverLeaks(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A namespace whose records Current or Open cannot load is held unavailable
+// by its namespace until they load. A load outage that Current meets left
+// unreported fails here.
+func TestStatusNamespaceOutage(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx := context.Background()
+	ns := entity.NewNamespaceID()
+	put(t, f.records, ns, wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1)))
+	want := []keys.MaterialID{{Namespace: ns}}
+
+	f.records.fail.Store(true)
+	if _, err := f.p.Current(ctx, ns, keys.KindDataKey); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("Current during a Load outage = %v, want ErrMaterialUnavailable alone", err)
+	}
+	if got := f.p.Status().Unavailable; !slices.Equal(got, want) {
+		t.Errorf("Status().Unavailable after Current met a Load outage = %+v, want %+v", got, want)
+	}
+	if err := f.p.Open(ctx, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("Open during a Load outage = %v, want ErrMaterialUnavailable alone", err)
+	}
+	if got := f.p.Status().Unavailable; !slices.Equal(got, want) {
+		t.Errorf("Status().Unavailable after Open met a Load outage = %+v, want %+v", got, want)
+	}
+
+	f.records.fail.Store(false)
+	if err := f.p.Open(ctx, ns); err != nil {
+		t.Fatalf("Open once the outage cleared: %v", err)
+	}
+	if got := f.p.Status().Unavailable; len(got) != 0 {
+		t.Errorf("Status().Unavailable once the namespace loaded = %+v, want empty", got)
+	}
+}
+
+// A refused key stays unavailable until a read serves it: rewritten retired,
+// its record still refused, it is still listed after the reload gives it a
+// fresh cache entry. A refusal read off the cache entry fails here.
+func TestStatusRefusalOutlivesItsEntry(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx := context.Background()
+	ns := entity.NewNamespaceID()
+	bad := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	bad.Record = append([]byte{2}, bad.Record[1:]...)
+	put(t, f.records, ns, bad)
+	id := keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "k"}
+
+	if _, err := f.p.Get(ctx, id); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("Get of a record that does not decode = %v, want ErrMaterialUnavailable alone", err)
+	}
+	bad.State = "retired"
+	put(t, f.records, ns, bad)
+	f.p.reload(ctx)
+	if got := f.p.Status().Unavailable; !slices.Equal(got, []keys.MaterialID{id}) {
+		t.Errorf("Status().Unavailable after the refused key was retired and reloaded = %+v, want %+v", got, []keys.MaterialID{id})
+	}
+}
+
+// An ID asked for before it was given, whose record then loads but cannot be
+// served, moves from Unknown to Unavailable, so one key fires one condition.
+// A miss left in Unknown beside its refusal fails here.
+func TestStatusUnknownThenRefused(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx := context.Background()
+	ns := entity.NewNamespaceID()
+	put(t, f.records, ns, wrapped(t, f.p, ns, keys.KindDataKey, "other", stateCurrent, key32(1)))
+	id := keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "k"}
+
+	if _, err := f.p.Get(ctx, id); !isOnly(err, keys.ErrUnknownMaterial) {
+		t.Fatalf("Get of an ID never given = %v, want ErrUnknownMaterial alone", err)
+	}
+	bad := wrapped(t, f.p, ns, keys.KindDataKey, "k", "retired", key32(2))
+	bad.Record = append([]byte{2}, bad.Record[1:]...)
+	put(t, f.records, ns, bad)
+	if _, err := f.p.Get(ctx, id); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("Get once its record is written undecodable = %v, want ErrMaterialUnavailable alone", err)
+	}
+	st := f.p.Status()
+	if len(st.Unknown) != 0 || !slices.Equal(st.Unavailable, []keys.MaterialID{id}) {
+		t.Errorf("Status() after an unknown ID was found refused = %+v, want it in Unavailable alone", st)
 	}
 }
