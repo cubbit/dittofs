@@ -99,6 +99,29 @@ func (p *Provider) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
 	return p.custody.wrap(ctx, in...)
 }
 
+// wrapOpened wraps each key of in as wrap does, then opens each wrap once
+// and requires the key it sealed, so a custody that seals but cannot open,
+// such as a key service whose primary version encrypts but does not decrypt,
+// is caught before any record holds the wrap. It costs one unwrap per key.
+func (p *Provider) wrapOpened(ctx context.Context, in ...sealIn) ([][]byte, error) {
+	wraps, err := p.wrap(ctx, in...)
+	if err != nil {
+		return nil, err
+	}
+	for i, w := range wraps {
+		got, err := p.unwrap(ctx, w, in[i].aad)
+		if err != nil {
+			return nil, fmt.Errorf("provider: a new wrap does not open: %w: %w", keys.ErrMaterialUnavailable, err)
+		}
+		same := fingerprint(got) == fingerprint(in[i].key)
+		clear(got)
+		if !same {
+			return nil, fmt.Errorf("provider: a new wrap opens to another key than it sealed: %w", keys.ErrMaterialUnavailable)
+		}
+	}
+	return wraps, nil
+}
+
 // unwrap opens stored, a stored wrap of the provider's custody, with
 // associated data aad.
 //
