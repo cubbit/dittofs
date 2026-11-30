@@ -8,22 +8,24 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
-// Harness is a provider under the suite: the provider, and the calls the
-// suite sets it up and reads it through, as Memory's methods of the same names
-// define them. A real provider is adapted to it over its own records, and an
-// adapter that cannot set one up fails the test through t.Fatal on the t
-// newHarness was given. A row gives each ID once, so an adapter may refuse a
-// second Give of one. The salvage-key wrap is part of it, so the salvage row
-// reaches every provider.
+// Harness is a provider under the suite: the provider with its destroyed
+// material notice, and the calls the suite sets it up and reads it through,
+// as Memory's methods of the same names define them. A real provider is
+// adapted to it over its own records, and an adapter that cannot set one up
+// fails the test through t.Fatal on the t newHarness was given. A row gives
+// each ID once, so an adapter may refuse a second Give of one. The salvage-key
+// wrap is part of it, so the salvage row reaches every provider.
 type Harness interface {
 	keys.Provider
 	keys.SalvageWrapper
+	keys.DestroyedNotice
 
 	Give(ns entity.NamespaceID, kind, id string, material []byte) keys.MaterialID
 	Replace(id keys.MaterialID, material []byte)
@@ -63,6 +65,8 @@ var rows = []row{
 	{"owned", owned},
 	{"calls", calls},
 	{"salvage", salvage},
+	{"notice", notice},
+	{"notice-batches", noticeBatches},
 }
 
 // Material contents the rows give. Each is distinct, so a provider serving
@@ -473,4 +477,116 @@ func holds(wrap, key []byte) string {
 	}
 
 	return ""
+}
+
+// destroyedSince reports what DestroyedSince of cursor returns, against want,
+// and the cursor it gives next.
+func destroyedSince(ctx context.Context, h Harness, cursor uint64, want ...keys.MaterialID) (uint64, error) {
+	got, next, err := h.DestroyedSince(ctx, cursor)
+	if err != nil {
+		return 0, fmt.Errorf("DestroyedSince(%#x): %w", cursor, err)
+	}
+
+	if !slices.Equal(got, want) {
+		return 0, fmt.Errorf("DestroyedSince(%#x) = %+v, want %+v", cursor, got, want)
+	}
+
+	return next, nil
+}
+
+// The notice names material once it is destroyed, once, after the cursor it
+// was given (RFC 5 §2.7, keys.DestroyedNotice): a Destroy is named by
+// DestroyedSince(0) once Get refuses it as destroyed, the cursor returned
+// names nothing more, a second Destroy is named after it without the first,
+// destroying the first again names nothing, and a replaced key, an ID never
+// given and material still held, current or not, are never named. Catches a
+// notice that repeats, skips, or reports as lost a refusal or a key no
+// longer current.
+func notice(ctx context.Context, h Harness) error {
+	ns := namespace(1)
+	first := h.Give(ns, keys.KindDataKey, "first", materialA)
+	second := h.Give(ns, keys.KindChunkIDKey, "second", materialB)
+	replaced := h.Give(ns, keys.KindChunkingKey, "replaced", materialC)
+	h.Give(namespace(2), keys.KindDataKey, "held", materialA)
+	h.Give(namespace(2), keys.KindDataKey, "newer", materialB)
+	h.Replace(replaced, materialA)
+
+	// Refused, so a provider that reports refusals has them to report; the
+	// unknown and replaced rows check how.
+	_, _ = h.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "never-given"})
+	_, _ = h.Get(ctx, replaced)
+
+	if _, err := destroyedSince(ctx, h, 0); err != nil {
+		return fmt.Errorf("before any Destroy: %w", err)
+	}
+
+	h.Destroy(first)
+
+	_, err := h.Get(ctx, first)
+	if err := refused(`Get of destroyed ID "first"`, err, keys.ErrMaterialDestroyed); err != nil {
+		return err
+	}
+
+	next, err := destroyedSince(ctx, h, 0, first)
+	if err != nil {
+		return fmt.Errorf("after one Destroy: %w", err)
+	}
+
+	if next, err = destroyedSince(ctx, h, next); err != nil {
+		return fmt.Errorf("from the cursor naming the first Destroy: %w", err)
+	}
+
+	h.Destroy(second)
+
+	if next, err = destroyedSince(ctx, h, next, second); err != nil {
+		return fmt.Errorf("after a second Destroy: %w", err)
+	}
+
+	h.Destroy(first)
+
+	if _, err := destroyedSince(ctx, h, next); err != nil {
+		return fmt.Errorf("after destroying the first again: %w", err)
+	}
+
+	return nil
+}
+
+// A call returns at most a batch of 256 IDs: 300 destroyed come, calling
+// from each returned cursor until a call returns none, in batches of at most
+// 256 that joined are the 300 in the order destroyed. Catches a batch that
+// drops the rest, one past the bound, and a cursor that never runs out.
+func noticeBatches(ctx context.Context, h Harness) error {
+	ns := namespace(1)
+
+	var want []keys.MaterialID
+	for i := range 300 {
+		id := h.Give(ns, keys.KindDataKey, fmt.Sprintf("k%03d", i), materialA)
+		h.Destroy(id)
+		want = append(want, id)
+	}
+
+	var got []keys.MaterialID
+	cursor := uint64(0)
+	for calls := 0; ; calls++ {
+		if calls > len(want) {
+			return fmt.Errorf("DestroyedSince of 300 destroyed returned no empty batch in %d calls", calls)
+		}
+		ids, next, err := h.DestroyedSince(ctx, cursor)
+		if err != nil {
+			return fmt.Errorf("DestroyedSince(%#x): %w", cursor, err)
+		}
+		if len(ids) > 256 {
+			return fmt.Errorf("DestroyedSince(%#x) returned %d IDs, want at most 256", cursor, len(ids))
+		}
+		if len(ids) == 0 {
+			break
+		}
+		got = append(got, ids...)
+		cursor = next
+	}
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("DestroyedSince's batches joined = %d IDs, want the 300 destroyed in order", len(got))
+	}
+
+	return nil
 }

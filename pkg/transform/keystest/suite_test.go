@@ -483,6 +483,77 @@ var salvageCases = []struct {
 	{"a namespace's data key rotated", asMaterial(namespace(1), keys.KindDataKey, func([]byte) []byte { return random(32) }), "namespace 00000000-0000-0000-0000-000000000001, data-key) ="},
 }
 
+// reportsReplaced lists a replaced key as destroyed.
+type reportsReplaced struct{ *Memory }
+
+func (p reportsReplaced) Replace(id keys.MaterialID, material []byte) {
+	p.Memory.Replace(id, material)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.destroyed = append(p.destroyed, id)
+}
+
+// repeatsDestroyed ignores the cursor, naming every ID destroyed so far.
+type repeatsDestroyed struct{ *Memory }
+
+func (p repeatsDestroyed) DestroyedSince(ctx context.Context, _ uint64) ([]keys.MaterialID, uint64, error) {
+	return p.Memory.DestroyedSince(ctx, 0)
+}
+
+// unbatched returns every ID after the cursor in one call.
+type unbatched struct{ *Memory }
+
+func (p unbatched) DestroyedSince(_ context.Context, cursor uint64) ([]keys.MaterialID, uint64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	i := min(cursor&0xffffffff, uint64(len(p.destroyed)))
+
+	return slices.Clone(p.destroyed[i:]), uint64(p.incarnation)<<32 | uint64(len(p.destroyed)), nil
+}
+
+// dropsRest returns the first batch and a cursor past every ID.
+type dropsRest struct{ *Memory }
+
+func (p dropsRest) DestroyedSince(ctx context.Context, cursor uint64) ([]keys.MaterialID, uint64, error) {
+	ids, _, err := p.Memory.DestroyedSince(ctx, cursor)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return ids, uint64(p.incarnation)<<32 | uint64(len(p.destroyed)), err
+}
+
+// relistsDestroyed lists an ID again at each Destroy of it.
+type relistsDestroyed struct{ *Memory }
+
+func (p relistsDestroyed) Destroy(id keys.MaterialID) {
+	p.mu.Lock()
+	again := p.entries[slot{id.Namespace, id.Kind, id.ID}].destroyed
+	if again {
+		p.destroyed = append(p.destroyed, id)
+	}
+	p.mu.Unlock()
+
+	p.Memory.Destroy(id)
+}
+
+// unknownAsDestroyed lists an ID a Get found never given as destroyed.
+type unknownAsDestroyed struct{ *Memory }
+
+func (p unknownAsDestroyed) Get(ctx context.Context, id keys.MaterialID) ([]byte, error) {
+	b, err := p.Memory.Get(ctx, id)
+	if errors.Is(err, keys.ErrUnknownMaterial) {
+		p.mu.Lock()
+		p.destroyed = append(p.destroyed, id)
+		p.mu.Unlock()
+	}
+
+	return b, err
+}
+
 // Every row fails on the broken providers written for it and on no other,
 // and passes on Memory, so a row failing for the wrong reason fails here too;
 // and every row has a broken provider.
@@ -498,17 +569,17 @@ func TestEachBrokenProviderFailsItsRow(t *testing.T) {
 		want  []string
 	}{
 		{"Memory", func() Harness { return NewMemory() }, nil},
-		{"a lookup without the namespace", func() Harness { return noNamespace{NewMemory()} }, []string{"namespaces"}},
+		{"a lookup without the namespace", func() Harness { return noNamespace{NewMemory()} }, []string{"namespaces", "notice", "notice-batches"}},
 		{"a Get falling back to another namespace", func() Harness { return getAnyNamespace{mem()} }, []string{"namespaces"}},
 		{"a Current falling back to another namespace", func() Harness { return currentAnyNamespace{mem()} }, []string{"namespaces"}},
 		{"a Get ignoring the kind", func() Harness { return kindBlind{mem()} }, []string{"kinds"}},
 		{"the first material kept current", func() Harness { return firstStaysCurrent{mem()} }, []string{"current"}},
-		{"only the latest material kept", func() Harness { return latestOnly{mem()} }, []string{"current"}},
+		{"only the latest material kept", func() Harness { return latestOnly{mem()} }, []string{"current", "notice"}},
 		{"replaced material served", func() Harness { return refingerprints{NewMemory()} }, []string{"replaced"}},
 		{"replaced material served under the caller's fingerprint", func() Harness {
 			return callerFingerprint{NewMemory(), make(map[keys.MaterialID][]byte)}
 		}, []string{"replaced"}},
-		{"destroyed reported as unavailable", func() Harness { return destroyedAsUnavailable{NewMemory()} }, []string{"destroyed"}},
+		{"destroyed reported as unavailable", func() Harness { return destroyedAsUnavailable{NewMemory()} }, []string{"destroyed", "notice"}},
 		{"the held slice returned", func() Harness { return aliased{NewMemory()} }, []string{"owned"}},
 		{"handed-out slices wiped on Destroy", func() Harness {
 			return wipes{NewMemory(), make(map[keys.MaterialID][][]byte)}
@@ -516,6 +587,12 @@ func TestEachBrokenProviderFailsItsRow(t *testing.T) {
 		{"a kind never given reported as unavailable", func() Harness { return unknownKindUnavailable{NewMemory()} }, []string{"unknown"}},
 		{"failing calls left uncounted", func() Harness { return &countsSuccesses{Memory: NewMemory()} }, []string{"calls"}},
 		{"Give counted as a call", func() Harness { return &countsGives{Memory: NewMemory()} }, []string{"calls"}},
+		{"a replaced key reported destroyed", func() Harness { return reportsReplaced{NewMemory()} }, []string{"notice"}},
+		{"the cursor ignored", func() Harness { return repeatsDestroyed{NewMemory()} }, []string{"notice", "notice-batches"}},
+		{"a second Destroy listed again", func() Harness { return relistsDestroyed{NewMemory()} }, []string{"notice"}},
+		{"an unknown ID reported destroyed", func() Harness { return unknownAsDestroyed{NewMemory()} }, []string{"notice"}},
+		{"no batch bound", func() Harness { return unbatched{NewMemory()} }, []string{"notice-batches"}},
+		{"the rest past a batch dropped", func() Harness { return dropsRest{NewMemory()} }, []string{"notice-batches"}},
 	}
 	for _, sc := range salvageCases {
 		cases = append(cases, struct {
@@ -574,6 +651,12 @@ func TestEachBrokenProviderFailsOnItsCheck(t *testing.T) {
 		{"handed-out slices wiped on Destroy", func() Harness {
 			return wipes{NewMemory(), make(map[keys.MaterialID][][]byte)}
 		}, owned, "after a Replace and a Destroy"},
+		{"a replaced key reported destroyed", func() Harness { return reportsReplaced{NewMemory()} }, notice, "before any Destroy"},
+		{"the cursor ignored", func() Harness { return repeatsDestroyed{NewMemory()} }, notice, "from the cursor naming the first Destroy"},
+		{"a second Destroy listed again", func() Harness { return relistsDestroyed{NewMemory()} }, notice, "after destroying the first again"},
+		{"an unknown ID reported destroyed", func() Harness { return unknownAsDestroyed{NewMemory()} }, notice, "before any Destroy"},
+		{"no batch bound", func() Harness { return unbatched{NewMemory()} }, noticeBatches, "returned 300 IDs, want at most 256"},
+		{"the rest past a batch dropped", func() Harness { return dropsRest{NewMemory()} }, noticeBatches, "batches joined = 256 IDs"},
 	}
 	for _, sc := range salvageCases {
 		cases = append(cases, struct {
@@ -589,5 +672,30 @@ func TestEachBrokenProviderFailsOnItsCheck(t *testing.T) {
 		if got := fmt.Sprint(err); err == nil || !strings.Contains(got, c.want) {
 			t.Errorf("%s: row error %q, want one containing %q", c.name, got, c.want)
 		}
+	}
+}
+
+// DestroyUndecodable lists its ID with a zero fingerprint and refuses it as
+// destroyed; a name destroyed, given again and destroyed again is listed
+// once. A zero fingerprint dropped, or a name relisted, fails here.
+func TestMemoryNoticeListsEachNameOnce(t *testing.T) {
+	ctx := context.Background()
+	m := NewMemory()
+	ns := entity.NewNamespaceID()
+	a := m.Give(ns, keys.KindDataKey, "a", materialA)
+	b := m.Give(ns, keys.KindDataKey, "b", materialB)
+
+	m.DestroyUndecodable(a)
+	m.Destroy(b)
+	m.Give(ns, keys.KindDataKey, "b", materialC)
+	m.Destroy(b)
+
+	if _, err := m.Get(ctx, a); !errors.Is(err, keys.ErrMaterialDestroyed) {
+		t.Errorf("Get after DestroyUndecodable = %v, want ErrMaterialDestroyed", err)
+	}
+	got, _, err := m.DestroyedSince(ctx, 0)
+	want := []keys.MaterialID{{Namespace: ns, Kind: a.Kind, ID: a.ID}, b}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("DestroyedSince(0) = %+v, %v; want %+v", got, err, want)
 	}
 }
