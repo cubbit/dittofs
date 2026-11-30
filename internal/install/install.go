@@ -53,6 +53,9 @@ var (
 	// after this one opened, and perhaps created, the storage key: that key
 	// may not be the installation's.
 	ErrConcurrentInit = errors.New("install: another run initialised the metadata store first; the storage key this run opened may not be its key")
+	// ErrNotEmpty refuses a FreshOnly run over a store that already holds an
+	// installation, finished or not.
+	ErrNotEmpty = errors.New("install: the metadata store already holds an installation; a start never finishes one")
 )
 
 // Deps is what one run of the initialisation step reads and writes.
@@ -69,6 +72,13 @@ type Deps struct {
 	// and no journal directory holds a journal, the one state in which dfs
 	// init may create the key. Run never closes what it returns.
 	StorageKey func(ctx context.Context, fresh bool) (keyprovider.KeyProvider, error)
+	// FreshOnly makes Run install over an empty store only: a store that
+	// already holds an installation, even one an interrupted run left, is
+	// refused with ErrNotEmpty and nothing is written, where without it Run
+	// finishes that installation. dfs start sets it, since it decided on a
+	// check made earlier, and a store that gained an installation since is
+	// not its to finish.
+	FreshOnly bool
 	// Clock is the clock each journal is opened with.
 	Clock journal.Clock
 	// Journal are further options each journal is opened and initialised
@@ -100,7 +110,8 @@ func (h hook) done(write string) error {
 }
 
 // Run runs the initialisation step: the store's Init, with a minted
-// installation ID or the one a store already holds; then for each journal
+// installation ID or, unless FreshOnly refuses it, the one a store already
+// holds; then for each journal
 // directory its Init, the node's identity beside it and RecordJournal; then
 // one Write holding the administrator, its password and the signing key. Run
 // again after an interruption it skips each step already done, and refuses a
@@ -185,7 +196,8 @@ func (d Deps) done(write string) error { return d.after.done(write) }
 
 // initStore opens the store, first initialising it with a minted
 // installation ID when it holds none, and returns it with the installation's
-// ID and the storage key, refusing a finished installation. A store that
+// ID and the storage key, refusing a finished installation, and any
+// installation at all under FreshOnly. A store that
 // holds none is initialised only once every journal directory is found to
 // hold no journal: any journal there belongs to another installation. The
 // storage key is opened before the store is written, and never over a store
@@ -193,6 +205,12 @@ func (d Deps) done(write string) error { return d.after.done(write) }
 func initStore(ctx context.Context, d Deps, opts []journal.Option, log *slog.Logger) (*kvstore.Store, [16]byte, keyprovider.KeyProvider, error) {
 	var key keyprovider.KeyProvider
 	st, err := kvstore.Open(ctx, d.KV)
+	if err == nil && d.FreshOnly {
+		// The only commit point of a fresh run is kvstore.Init below, which
+		// refuses a second commit: a store found open here was initialised
+		// by someone else after the caller's check.
+		return nil, [16]byte{}, nil, ErrNotEmpty
+	}
 	if errors.Is(err, kvstore.ErrNotInitialised) {
 		for _, j := range d.Bootstrap.Journals {
 			_, other, found, err := classify(ctx, j.Path, opts)

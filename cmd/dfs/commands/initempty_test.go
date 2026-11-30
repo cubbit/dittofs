@@ -20,6 +20,7 @@ import (
 	"github.com/cubbit/dittofs/internal/install"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
+	"github.com/cubbit/dittofs/pkg/keyprovider"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
@@ -510,6 +511,54 @@ func TestStartWithTheOptionLeavesAHalfInstallation(t *testing.T) {
 
 	if in, _ := readInstallation(t, store); in.SigningKey != (entity.SecretRef{}) {
 		t.Error("store after the run: signing key set, want the half installation left as it was")
+	}
+}
+
+// With the option, a store that gains an installation after the start's check,
+// as an interrupted dfs init leaves one, is refused and not finished: the
+// start exits non-zero naming the store, leaves the installation's signing
+// key unset, creates no administrator, prints no password and writes nothing
+// to the journal directory.
+func TestStartWithTheOptionRefusesAStoreThatGainedAnInstallation(t *testing.T) {
+	dir := t.TempDir()
+	skipUnsuitableMount(t, dir)
+
+	dev := filepath.Join(dir, "device")
+	config, key := emptyStorage(t, dir, dev)
+	store := filepath.Join(dir, "store")
+
+	// The key file exists, so a start that finished the installation would
+	// open it and serve, not stop on a missing key.
+	if _, err := keyprovider.CreateKeyFile(key, storagePassphrase); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd, stdout, out := startWith(t, config, []string{initEmpty}, plantEnv+"="+store)
+	log, _ := io.ReadAll(out)
+
+	if code := cmd.ProcessState.ExitCode(); code != 1 {
+		t.Errorf("exit %d, want 1:\n%s", code, log)
+	}
+
+	if want := install.ErrNotEmpty.Error(); !strings.Contains(firstError(string(log)), want) {
+		t.Errorf("first error %q, want it to say %q", firstError(string(log)), want)
+	}
+
+	if stdout.Len() != 0 {
+		t.Errorf("standard output %q, want nothing printed", stdout.String())
+	}
+
+	in, admin := readInstallation(t, store)
+	if in.SigningKey != (entity.SecretRef{}) || admin {
+		t.Errorf(
+			"store after the start: signing key set %v, account admin %v; want neither",
+			in.SigningKey != (entity.SecretRef{}),
+			admin,
+		)
+	}
+
+	if ents, err := os.ReadDir(dev); err != nil || len(ents) != 0 {
+		t.Errorf("journal directory after the run: %d entries (%v), want it empty", len(ents), err)
 	}
 }
 

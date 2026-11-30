@@ -300,12 +300,13 @@ func nodeImporters(_ string, files []fileImports) ([]string, error) {
 
 // startPackage is dfs start's package, and startAllowed what of this module
 // its files may import: the node, the bootstrap, Badger, the KV interface
-// the node's store is typed by, the metrics registry, and the installer and
-// key provider initialise.go runs. The command reads the bootstrap and opens
-// the KV and the registry, and the node builds every component; with
-// --initialise-if-empty over empty storage it first installs, through the
-// steps dfs init runs, held in initialise.go so both share them. start.go is the one file of
-// them that imports the node, so nodeImporters names only it.
+// the node's store is typed by, and the metrics registry; startAllowedIn adds
+// the installer and key provider, for initialise.go alone. The command reads
+// the bootstrap and opens the KV and the registry, and the node builds every
+// component; with --initialise-if-empty over empty storage it first installs,
+// through the steps dfs init runs, held in initialise.go so both share them.
+// start.go is the one file of them that imports the node, so nodeImporters
+// names only it.
 //
 // decision: every non-test file of the package is held to startAllowed, a new
 // one included, but those of startExempt: init.go is dfs init's, which builds
@@ -322,8 +323,14 @@ const startPackage = "cmd/dfs/commands"
 
 var (
 	startAllowed = []string{
-		"internal/node", "internal/install", "pkg/bootstrap", "pkg/keyprovider",
+		"internal/node", "pkg/bootstrap",
 		"pkg/metadata/kv", "pkg/metadata/kv/badgerkv", "pkg/metadata/kv/fdbkv", "pkg/metrics",
+	}
+	// startAllowedIn is what one file may import beyond startAllowed: only
+	// initialise.go installs, so start.go, or a new file, cannot reach the
+	// installer, whose ResetAdmin rewrites the administrator.
+	startAllowedIn = map[string][]string{
+		"cmd/dfs/commands/initialise.go": {"internal/install", "pkg/keyprovider"},
 	}
 	startExempt = []string{
 		"cmd/dfs/commands/init.go", "cmd/dfs/commands/reset_admin.go", "cmd/dfs/commands/root.go",
@@ -348,7 +355,8 @@ func startImports(root string, files []fileImports) ([]string, error) {
 			continue
 		}
 		for _, imp := range r.Imports {
-			if rel, ok := strings.CutPrefix(imp, module); ok && !slices.Contains(startAllowed, rel) {
+			if rel, ok := strings.CutPrefix(imp, module); ok && !slices.Contains(startAllowed, rel) &&
+				!slices.Contains(startAllowedIn[r.File], rel) {
 				bad = append(bad, r.File+" imports "+imp)
 			}
 		}
@@ -769,6 +777,7 @@ func TestImportRules(t *testing.T) {
 			[]string{
 				"cmd/dfs/commands/kv.go imports " + module + "pkg/metadata/kvstore",
 				"cmd/dfs/commands/records.go imports " + module + "pkg/metadata/kvstore",
+				"cmd/dfs/commands/resetter.go imports " + module + "internal/install",
 				"cmd/dfs/commands/start.go calls initRecords, declared in cmd/dfs/commands/init.go",
 			}},
 		{"a file of dfs start renamed away", startImports, "start-imports-missing",

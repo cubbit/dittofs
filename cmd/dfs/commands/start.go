@@ -59,10 +59,16 @@ Examples:
 	// half-initialised store that the journal's own init then refuses. A
 	// present store, even one an interrupted init left, is never initialised:
 	// a late-mounted volume or someone else's install must not be finished by
-	// a start. Withdrawn if a deployment needs it in production, which RFC 13
-	// §2.2 forbids. The verdict it keys on is overturned if the start check
-	// gains a verdict of its own for empty journal directories: the option
-	// then keys on it alone.
+	// a start; the install itself refuses a store that gained an installation
+	// after the check (install.Deps.FreshOnly). The ceiling: a volume that is
+	// not mounted yet leaves its mount point an empty directory, so while the
+	// other paths are empty too the option installs on the root filesystem
+	// beneath it, and the volume hides that installation once mounted; a
+	// freshly formatted ext4 volume holds lost+found and is refused, other
+	// filesystems have an empty root. Withdrawn if a deployment needs it in
+	// production, which RFC 13 §2.2 forbids. The verdict it keys on is
+	// overturned if the start check gains a verdict of its own for empty
+	// journal directories: the option then keys on it alone.
 	cmd.Flags().Bool("initialise-if-empty", false,
 		"development and tests only: "+
 			"initialise the node when its storage holds nothing, then start")
@@ -191,7 +197,7 @@ func runStart(cmd *cobra.Command, _ []string) error {
 		// opened stays in store, for the return to close.
 		var initialised kv.KV
 
-		initialised, err = initialise(ctx, cmd.OutOrStdout(), cfg, clock, openOnce, file, env)
+		initialised, err = initialise(ctx, cmd.OutOrStdout(), cfg, clock, openOnce, file, env, true)
 		if initialised != nil {
 			store = initialised
 		}

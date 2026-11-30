@@ -83,7 +83,7 @@ func runInit(cmd *cobra.Command, _ []string) (err error) {
 		return store, nil
 	}
 
-	store, err := initialise(cmd.Context(), cmd.OutOrStdout(), cfg, clock, open, file, env)
+	store, err := initialise(cmd.Context(), cmd.OutOrStdout(), cfg, clock, open, file, env, false)
 	if store != nil {
 		defer func() { err = errors.Join(err, store.Close()) }()
 	}

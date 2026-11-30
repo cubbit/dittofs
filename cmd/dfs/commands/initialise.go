@@ -54,8 +54,9 @@ func hostEnvWithout(env string) []string {
 // initialise opens the storage role's key, then the metadata store's KV
 // through open, and runs the initialisation step over them and the journal
 // directories cfg names, printing a generated password and a created key
-// file to out. It returns the KV open returned, even with an error, for the
-// caller to close.
+// file to out. With freshOnly it refuses a store that already holds an
+// installation instead of finishing it. It returns the KV open returned,
+// even with an error, for the caller to close.
 func initialise(
 	ctx context.Context,
 	out io.Writer,
@@ -63,6 +64,7 @@ func initialise(
 	clock systemClock,
 	open func(context.Context) (kv.KV, error),
 	file, env string,
+	freshOnly bool,
 ) (store kv.KV, err error) {
 	if cfg.Keys.Storage.Kind == "" {
 		return nil, errors.New("keys.storage is not set: " +
@@ -142,6 +144,7 @@ func initialise(
 		Bootstrap:    cfg,
 		KV:           store,
 		StorageKey:   storageKey,
+		FreshOnly:    freshOnly,
 		Clock:        clock,
 		PasswordFile: file,
 		PasswordEnv:  env,
