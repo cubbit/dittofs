@@ -109,23 +109,23 @@ func TestCore_SecondRefusedSpareDirSyncTurnsJournalReadOnly(t *testing.T) {
 		t.Fatalf("Schedule: %v", err)
 	}
 
-	// Take every spare the pool readied, so the later refused take kicks a
-	// refill whose make meets the refused directory sync. Each make ends its
-	// pass at the failure, so at least one kicked make landed by the time
-	// the drained pool's first refused sync below is observed.
+	// Take every spare the pool readied, so a refill's make meets the refused
+	// directory sync. The takes' kicks coalesce into one running pass and one
+	// queued, and either can meet its refused sync before the loop returns,
+	// so the count is read first.
+	dirs := seam.Calls(kit.OpSyncDir)
 	for range 2*testStreams + testOpeningSpares {
 		_, _ = c.pool.Take(segment.Content)
 	}
-	dirs := seam.Calls(kit.OpSyncDir)
 	waitIn(t, 30e9, "the first refused spare's directory sync", func() bool {
 		return seam.Calls(kit.OpSyncDir) > dirs
 	})
 
-	// The take over the emptied pool is refused and sends the kick whose
-	// make is the second refused spare in a row; the journal enters
-	// read-only with the device's refusal, which the state then names, and
-	// the pool's own read-only check stops every later make before any
-	// storage, so the seam's calls stand.
+	// The take over the emptied pool is refused. The second refused spare in
+	// a row, this take's kick's make or the queued pass's, turns the journal
+	// read-only with the device's refusal, which the state then names; the
+	// pool's own read-only check stops every later make before any storage,
+	// so the seam's calls stand.
 	if _, err := c.pool.Take(segment.Content); err == nil {
 		t.Fatal("a take over the emptied pool succeeded, want the spare refusal that kicks the second make")
 	}
@@ -134,6 +134,9 @@ func TestCore_SecondRefusedSpareDirSyncTurnsJournalReadOnly(t *testing.T) {
 		return st.ReadOnly && errors.Is(st.Err, syscall.EIO) && errors.Is(st.Err, segment.ErrDirSyncRefused)
 	})
 	syncs := seam.Calls(kit.OpSyncDir)
+	if got := syncs - dirs; got < 2 {
+		t.Fatalf("the journal turned read-only after %d refused directory syncs, want 2", got)
+	}
 	if _, err := c.pool.Take(segment.Content); err == nil {
 		t.Fatal("a take after the journal turned read-only succeeded, want the spare refusal")
 	}
