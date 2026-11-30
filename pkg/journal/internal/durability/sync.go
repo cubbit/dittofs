@@ -884,9 +884,9 @@ func (d *Durability) Sink(no uint32) segment.Sink {
 // failed list saying a device refused what the journal itself closed; the
 // next journal over the directory would drop those records at open on the
 // word of a death. A stop with any other cause reaches the entry, EIO
-// included: withdrawn only if a real device ever presents ErrClosed, which
-// would mean the read-only entry is entered on an error it cannot tell from
-// its own close.
+// included. It fails open on one path: a journal bug that closes a file
+// under a running stream stops it with no read-only entry. Check the
+// journal's own closing state instead once the kill fixture can signal it.
 func (d *Durability) enterStopped(err error) {
 	if errors.Is(err, fs.ErrClosed) {
 		return
