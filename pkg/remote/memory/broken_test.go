@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"regexp"
@@ -33,6 +34,45 @@ func (s servesEmpty) Get(ctx context.Context, n remote.Name, r remote.Range) (io
 	}
 
 	return s.Store.Get(ctx, n, r)
+}
+
+// checksBeforeRange is a fault around the in-memory store: a get looks at the
+// context and the block before it refuses a range of no bytes.
+type checksBeforeRange struct{ *memory.Store }
+
+func (s checksBeforeRange) Get(ctx context.Context, n remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, remote.StoredSum{}, err
+	}
+
+	if r != (remote.Range{}) {
+		whole, _, err := s.Store.Get(ctx, n, remote.Range{})
+		if err != nil {
+			return nil, remote.StoredSum{}, err
+		}
+		_ = whole.Close()
+	}
+
+	return s.Store.Get(ctx, n, r)
+}
+
+// readsAfterBodyClose is a fault around the in-memory store: a get's body
+// keeps yielding its bytes after its Close.
+type readsAfterBodyClose struct{ *memory.Store }
+
+func (s readsAfterBodyClose) Get(ctx context.Context, n remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
+	body, sum, err := s.Store.Get(ctx, n, r)
+	if err != nil {
+		return nil, sum, err
+	}
+	defer body.Close()
+
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return nil, sum, err
+	}
+
+	return io.NopCloser(bytes.NewReader(b)), sum, nil
 }
 
 // servesAfterClose is a fault around the in-memory store: Close does not
@@ -421,6 +461,8 @@ var broken = map[string]struct {
 }{
 	"serves-empty":           {func(s *memory.Store) remote.Store { return servesEmpty{s} }, "GetEmptyRange", "of a 16-byte block: 0 bytes and error <nil>"},
 	"serves-after-close":     {func(s *memory.Store) remote.Store { return servesAfterClose{s} }, "AfterClose", "Put after Close: error <nil>"},
+	"checks-before-range":    {func(s *memory.Store) remote.Store { return checksBeforeRange{s} }, "GetEmptyRange", "Get of an empty range of a name never put: error"},
+	"reads-after-body-close": {func(s *memory.Store) remote.Store { return readsAfterBodyClose{s} }, "ReadAfterBodyClose", "after its Close: 16 bytes and error <nil>"},
 	"fails-absent-delete":    {func(s *memory.Store) remote.Store { return failsAbsentDelete{s} }, "DeleteTwice", "the first Delete: result 1 is"},
 	"deletes-one-page":       {func(s *memory.Store) remote.Store { return deletesOnePage{s} }, "DeleteBatch", "of them are not ErrNotFound on Get"},
 	"instance-cursor":        {func(s *memory.Store) remote.Store { return instanceCursor{s} }, "ListWalk", "unknown cursor"},
@@ -570,7 +612,7 @@ func (s getReturnsCopy) Get(ctx context.Context, n remote.Name, r remote.Range) 
 	b, err := io.ReadAll(body)
 	_ = body.Close()
 
-	return io.NopCloser(bytes.NewReader(b)), stored, err
+	return &endsAtClose{r: bytes.NewReader(b)}, stored, err
 }
 
 // getNeverCloses is a fault around the wrapper: closing a get's reader leaves
@@ -583,7 +625,26 @@ func (s getNeverCloses) Get(ctx context.Context, n remote.Name, r remote.Range) 
 		return nil, stored, err
 	}
 
-	return io.NopCloser(body), stored, nil
+	return &endsAtClose{r: body}, stored, nil
+}
+
+// endsAtClose yields r's bytes until its Close, which closes nothing beneath
+// it, so a fault of the load record breaks no other row.
+type endsAtClose struct {
+	r      io.Reader
+	closed bool
+}
+
+func (e *endsAtClose) Read(p []byte) (int, error) {
+	if e.closed {
+		return 0, fs.ErrClosed
+	}
+	return e.r.Read(p)
+}
+
+func (e *endsAtClose) Close() error {
+	e.closed = true
+	return nil
 }
 
 // controlBeneath is a fault around the wrapper: a control put is stored

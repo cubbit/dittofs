@@ -192,6 +192,12 @@ func (s *Store) Get(ctx context.Context, name remote.Name, r remote.Range) (_ io
 		return nil, remote.StoredSum{}, err
 	}
 
+	// A range of no bytes is the caller's error, refused before the block or
+	// the context is looked at, as a store refuses it before any request.
+	if r != (remote.Range{}) && (r.Off < 0 || r.Len <= 0) {
+		return nil, remote.StoredSum{}, fmt.Errorf("memory: get of %+v: %w", r, remote.ErrInvalid)
+	}
+
 	if err := ctx.Err(); err != nil {
 		return nil, remote.StoredSum{}, err
 	}
@@ -207,14 +213,14 @@ func (s *Store) Get(ctx context.Context, name remote.Name, r remote.Range) (_ io
 	b := o.body
 	if r != (remote.Range{}) {
 		size := int64(len(b))
-		if r.Off < 0 || r.Len <= 0 || r.Len > size-r.Off {
+		if r.Len > size-r.Off {
 			return nil, remote.StoredSum{}, fmt.Errorf("memory: get of %+v of a %d-byte block: %w", r, size, remote.ErrInvalid)
 		}
 
 		b = b[r.Off : r.Off+r.Len]
 	}
 
-	return &reader{Reader: bytes.NewReader(bytes.Clone(b)), done: done}, remote.StoredSum{}, nil
+	return &reader{r: bytes.NewReader(bytes.Clone(b)), done: done}, remote.StoredSum{}, nil
 }
 
 // Close marks the store closed: every later call but Close is refused with
