@@ -71,8 +71,16 @@ func TestColdSpareReadAhead(t *testing.T) {
 	t.Cleanup(func() { _ = h.Close() })
 
 	// The precondition: a filesystem whose pages FADV_DONTNEED cannot drop,
-	// tmpfs among them, leaves the hint nothing to prove.
+	// tmpfs among them, leaves the hint nothing to prove. The pool conditions
+	// its spares in the background, and a page its zeros dirtied drops only
+	// once they are synced, so the eviction is retried until it holds or
+	// the backstop runs out.
+	evicted := time.Now().Add(30 * time.Second)
 	evictPages(t, dir)
+	for in, all := residentPages(t, dir); in*100 > all && time.Now().Before(evicted); in, all = residentPages(t, dir) {
+		time.Sleep(time.Millisecond)
+		evictPages(t, dir)
+	}
 	if in, all := residentPages(t, dir); in*100 > all {
 		t.Fatalf("%d of %d pages resident after the eviction, want at most 1%%: the check cannot see the hint; set TMPDIR to a directory on a disk-backed filesystem", in, all)
 	}

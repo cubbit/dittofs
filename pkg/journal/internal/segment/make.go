@@ -1,6 +1,7 @@
 package segment
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -20,8 +21,8 @@ import (
 // step of a make fails with its own error alone.
 var ErrDirSyncRefused = errors.New("segment: the directory sync of a new spare failed")
 
-// Maker makes spares: whole segments at the cap, zeroed end to end, durable
-// under their final name, accounted at the cap in the ledger before any
+// Maker makes spares: whole segments at the cap, reading as zeros end to
+// end, durable under their final name, accounted at the cap in the ledger before any
 // storage is touched. A spare is made whole or not at all — a crash leaves no
 // `<id>.seg`, or a whole one — and whatever a failed making leaves behind is
 // unlinked before the reservation it holds is returned.
@@ -94,7 +95,14 @@ func (m *Maker) drawID() core.SegmentID {
 // class out of it — and the spare is never taken: a failed make leaves no
 // spare in the ledger, or one its retirement, not a stream, unlinks.
 func (m *Maker) Make() (core.SegmentID, error) {
-	return m.makeUnder(m.max)
+	return m.makeUnder(m.max, false)
+}
+
+// makeConditioned is Make with zeros written over the whole cap before the
+// spare's file sync: a spare of the conditioned grade, as the pool makes its
+// initial stock.
+func (m *Maker) makeConditioned() (core.SegmentID, error) {
+	return m.makeUnder(m.max, true)
 }
 
 // MakeOverMax is Make with one segment cap of room past the maximum: the
@@ -120,11 +128,12 @@ func (m *Maker) Make() (core.SegmentID, error) {
 // reservation seen in the field, either of which would take the spare from a
 // reserve held inside the maximum instead.
 func (m *Maker) MakeOverMax() (core.SegmentID, error) {
-	return m.makeUnder(m.max + m.set.cap)
+	return m.makeUnder(m.max+m.set.cap, false)
 }
 
-// makeUnder makes one spare, reserving it against max.
-func (m *Maker) makeUnder(max int64) (core.SegmentID, error) {
+// makeUnder makes one spare, reserving it against max, its zeros written
+// where fill is set.
+func (m *Maker) makeUnder(max int64, fill bool) (core.SegmentID, error) {
 	// The reservation sits before any storage is touched, so a refusal owns
 	// no I/O at all, and it is the ledger's own critical section that decides
 	// against the maximum, so two makes near it never both pass.
@@ -132,7 +141,7 @@ func (m *Maker) makeUnder(max int64) (core.SegmentID, error) {
 	if err := m.set.AddSpare(id, max); err != nil {
 		return 0, fmt.Errorf("segment: making %d: reserve: %w", id, err)
 	}
-	if err := m.make(id); err != nil {
+	if err := m.make(id, fill); err != nil {
 		return 0, err
 	}
 	return id, nil
@@ -146,7 +155,7 @@ func (m *Maker) makeUnder(max int64) (core.SegmentID, error) {
 // it returns. The file is closed before fail runs, whatever failed, so no
 // descriptor of this attempt outlives the making; a close error joins the
 // step's own error rather than replacing it.
-func (m *Maker) make(id core.SegmentID) error {
+func (m *Maker) make(id core.SegmentID, fill bool) error {
 	spare := format.SpareName(id)
 	name := format.SegmentName(id)
 
@@ -156,19 +165,23 @@ func (m *Maker) make(id core.SegmentID) error {
 	step := "create"
 	var err error
 
-	// decision: Make writes no zeros of its own. The platform's Allocate
-	// zero-fills where RFC 28 Appendix A requires it (on Linux, because
-	// fallocate alone leaves unwritten extents whose conversion would force
-	// a filesystem-journal commit on every later sync, so the fill buys
-	// RFC 1 §5.2's one flush per Sync) and only preallocates and sets the
-	// size on macOS; the fill is paid only when the pool grows, since a
-	// recycled segment needs none. Withdraw the fill if J1's Sync-per-write
-	// row, run with and without it, shows the conversion costing less, as
-	// the RFC says — the wording platform/alloc_linux.go carries for its own
-	// call.
+	// Make writes no zeros unless fill asks, and makes a spare of the
+	// allocated grade where the platform's Allocate leaves its extents
+	// unwritten (RFC 28 §2.2): the pool's conditioning writes them later, off
+	// the write path, or never. Such a spare is whole — its size and
+	// allocation durable by the file sync before the rename, its name by the
+	// directory sync — and every byte of it reads as zeros, so the zero-slot
+	// rule holds as on a filled one, and a crash while it is conditioned
+	// leaves it so. A filled spare's zeros are made durable by the same sync.
+	zeros := int64(0)
+	if fill {
+		zeros = m.set.cap
+	}
 	if f, cerr := m.fs.Create(spare); cerr == nil {
 		if aerr := f.Allocate(0, m.set.cap); aerr != nil {
 			step, err = "allocate", aerr
+		} else if werr := WriteZeros(context.Background(), f, zeros); werr != nil {
+			step, err = "fill", werr
 		} else if serr := f.Sync(); serr != nil {
 			step, err = "sync", serr
 		}

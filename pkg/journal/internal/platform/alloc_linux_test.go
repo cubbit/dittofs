@@ -18,17 +18,20 @@ import (
 )
 
 // expectAllocate fails t unless log is exactly what one Allocate(off, n) of
-// the file at path makes: fallocates calls of fallocate, the last of which
-// succeeded, each on the file's own descriptor, with mode 0 and the range
-// asked for; then pwrite calls on the same file, each of zeros and of at most
-// one chunk, whose written bytes together cover [off, off+n) exactly, with no
-// gap, no overlap and no byte past either end; and nothing else, no sync.
+// the file at path makes: fallocates calls of fallocate, each on the file's
+// own descriptor, with mode 0 and the range asked for; then, where filled —
+// the last fallocate refused with EOPNOTSUPP — pwrite calls on the same file,
+// each of zeros and of at most one chunk, whose written bytes together cover
+// [off, off+n) exactly, with no gap, no overlap and no byte past either end;
+// and nothing else, no sync. Where not filled, the last fallocate succeeded
+// and no call follows it.
 func expectAllocate(
 	t *testing.T,
 	log []call,
 	path string,
 	off, n int64,
 	fallocates int,
+	filled bool,
 ) {
 	t.Helper()
 
@@ -42,12 +45,19 @@ func expectAllocate(
 	// FALLOC_FL_KEEP_SIZE leaves the file short, and FALLOC_FL_ZERO_RANGE and
 	// FALLOC_FL_PUNCH_HOLE are other operations. RFC 28 Appendix A also allows
 	// one zeroing allocation where the kernel offers one, which
-	// FALLOC_FL_WRITE_ZEROES would be; the zero writes after mode 0 are the
-	// path chosen here.
+	// FALLOC_FL_WRITE_ZEROES would be; the pool's conditioning writes the
+	// zeros instead, off the write path.
 	for _, c := range log[:fallocates] {
 		if c.op != "fallocate" || c.mode != 0 || c.off != off || c.n != n {
 			t.Fatalf("%v: want fallocate(fd, 0, %d, %d), with mode 0", c, off, n)
 		}
+	}
+
+	if !filled {
+		if len(log) != fallocates {
+			t.Fatalf("want the fallocate alone, no zero write after it, got %v", log)
+		}
+		return
 	}
 
 	var spans [][2]int64
@@ -176,14 +186,13 @@ func writeBytes(t *testing.T, f *file, p []byte, off int64) {
 	}
 }
 
-// TestAllocateCalls checks Allocate on Linux is fallocate then zeros written
-// over the whole range (RFC 28 Appendix A: "on Linux, `fallocate` then writing
-// zeros over the whole segment"), with no sync of its own, on a range smaller
-// than one chunk, on one that is a whole number of chunks, and on one that is
-// not, at an offset. The zeros cover the whole range even where the file
-// already did: over bytes a write put there, which then read as zeros, and
-// over a range a Truncate stretched the file to cover. The file then covers
-// the range, which reads as zeros, and the bytes before it are untouched.
+// TestAllocateCalls checks Allocate on Linux is the one fallocate, with no
+// zero write and no sync of its own, on a range smaller than one chunk, on
+// one that is a whole number of chunks, and on one that is not, at an offset;
+// the zeros are the pool's conditioning, not the allocation's. The file then
+// covers the range, whose bytes no write reached read as zeros, over a range
+// a Truncate stretched the file to cover too, while bytes a write put inside
+// the range stay, and the bytes before it are untouched.
 func TestAllocateCalls(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -221,7 +230,7 @@ func TestAllocateCalls(t *testing.T) {
 		r.take()
 
 		err := f.Allocate(tc.off, tc.n)
-		expectAllocate(t, r.take(), path, tc.off, tc.n, 1)
+		expectAllocate(t, r.take(), path, tc.off, tc.n, 1, false)
 
 		if err != nil {
 			t.Fatalf("%s: Allocate(%d, %d): %v", tc.name, tc.off, tc.n, err)
@@ -229,7 +238,11 @@ func TestAllocateCalls(t *testing.T) {
 
 		expectFileSize(t, f, tc.off+tc.n)
 		expectAllocatedBlocks(t, path, tc.n)
-		expectZeros(t, f, tc.off, tc.n)
+		if tc.name == "over bytes" {
+			expectBytes(t, f, bytes.Repeat([]byte{0xa5}, int(tc.n)), tc.off)
+		} else {
+			expectZeros(t, f, tc.off, tc.n)
+		}
 
 		if tc.prepare != nil {
 			expectBytes(t, f, head, 0)
@@ -277,8 +290,9 @@ func TestAllocateOnDisk(t *testing.T) {
 	expectBytes(t, g, tail, off+n)
 }
 
-// TestAllocateShortWrites checks a zero write that writes fewer bytes than
-// asked is continued from where it stopped, and that one that writes nothing
+// TestAllocateShortWrites checks, over a filesystem with no fallocate for the
+// file, a zero write that writes fewer bytes than asked is continued from
+// where it stopped, and that one that writes nothing
 // and reports no error fails the Allocate with io.ErrUnexpectedEOF, as the os
 // package's own writes do, with no further write, rather than looping for
 // ever.
@@ -291,11 +305,12 @@ func TestAllocateShortWrites(t *testing.T) {
 	const off, n = 7, 2*zeroChunk + 3
 
 	f := openOn(t, o, "a")
+	r.failNext("fallocate", syscall.EOPNOTSUPP)
 	r.shortNext(4096, 1)
 
 	err := f.Allocate(off, n)
 	log := r.take()
-	expectAllocate(t, log, filepath.Join(dir, "a"), off, n, 1)
+	expectAllocate(t, log, filepath.Join(dir, "a"), off, n, 1, true)
 
 	if err != nil {
 		t.Fatalf("Allocate with short writes: %v", err)
@@ -313,6 +328,7 @@ func TestAllocateShortWrites(t *testing.T) {
 	}
 
 	g := openOn(t, o, "b")
+	r.failNext("fallocate", syscall.EOPNOTSUPP)
 	r.shortNext(0)
 
 	err = g.Allocate(off, n)
@@ -364,7 +380,7 @@ func TestAllocateFallocateError(t *testing.T) {
 	}
 
 	err := f.Allocate(0, 4096)
-	expectAllocate(t, r.take(), path, 0, 4096, 1)
+	expectAllocate(t, r.take(), path, 0, 4096, 1, false)
 
 	if err != nil {
 		t.Fatalf("Allocate after the failures: %v", err)
@@ -376,7 +392,7 @@ func TestAllocateFallocateError(t *testing.T) {
 	r.failNext("fallocate", syscall.EOPNOTSUPP)
 
 	err = g.Allocate(0, n)
-	expectAllocate(t, r.take(), filepath.Join(dir, "b"), 0, n, 1)
+	expectAllocate(t, r.take(), filepath.Join(dir, "b"), 0, n, 1, true)
 
 	if err != nil {
 		t.Fatalf("Allocate with fallocate refused with EOPNOTSUPP: %v", err)
@@ -386,8 +402,8 @@ func TestAllocateFallocateError(t *testing.T) {
 	expectZeros(t, g, 0, n)
 }
 
-// TestAllocateWriteError checks a zero write that fails part way through the
-// range returns its error, as an *fs.PathError of op pwrite naming the file's
+// TestAllocateWriteError checks, over a filesystem with no fallocate for the
+// file, a zero write that fails part way through the range returns its error, as an *fs.PathError of op pwrite naming the file's
 // full path, and is followed by no further write.
 func TestAllocateWriteError(t *testing.T) {
 	prof.Watch(t, prof.Options{})
@@ -411,6 +427,7 @@ func TestAllocateWriteError(t *testing.T) {
 
 	f := openOn(t, newOS(dir, table), "a")
 	path := filepath.Join(dir, "a")
+	r.failNext("fallocate", syscall.EOPNOTSUPP)
 
 	err := f.Allocate(0, 3*zeroChunk)
 	log := r.take()
@@ -427,8 +444,9 @@ func TestAllocateWriteError(t *testing.T) {
 	}
 }
 
-// TestAllocateInterrupted checks a fallocate or a zero write interrupted by a
-// signal is made again, twice in a row, as the os package does for its own
+// TestAllocateInterrupted checks a fallocate, or a zero write where the
+// filesystem has no fallocate for the file, interrupted by a signal is made
+// again, twice in a row, as the os package does for its own
 // writes, and that an interrupted fallocate followed by a failure returns the
 // failure after two calls.
 func TestAllocateInterrupted(t *testing.T) {
@@ -443,18 +461,19 @@ func TestAllocateInterrupted(t *testing.T) {
 	r.failNext("fallocate", syscall.EINTR, syscall.EINTR)
 
 	err := f.Allocate(0, n)
-	expectAllocate(t, r.take(), filepath.Join(dir, "a"), 0, n, 3)
+	expectAllocate(t, r.take(), filepath.Join(dir, "a"), 0, n, 3, false)
 
 	if err != nil {
 		t.Fatalf("Allocate with its fallocate interrupted twice: %v", err)
 	}
 
 	g := openOn(t, o, "b")
+	r.failNext("fallocate", syscall.EOPNOTSUPP)
 	r.failNext("pwrite", syscall.EINTR, syscall.EINTR)
 
 	err = g.Allocate(0, n)
 	log := r.take()
-	expectAllocate(t, log, filepath.Join(dir, "b"), 0, n, 1)
+	expectAllocate(t, log, filepath.Join(dir, "b"), 0, n, 1, true)
 
 	if err != nil {
 		t.Fatalf("Allocate with a write interrupted twice: %v", err)
@@ -516,7 +535,8 @@ func TestAllocateInvalidRange(t *testing.T) {
 }
 
 // TestAllocateCloseDuringAllocate checks a Close made while Allocate is under
-// way, from inside its fallocate or inside its first zero write, does not
+// way, from inside its fallocate or inside its first zero write — over a
+// filesystem with no fallocate for the file — does not
 // release the descriptor under it: with the file closed and another opened,
 // every call still acts on the first file. Allocate may then finish, or stop
 // with an error matching fs.ErrClosed.
@@ -570,6 +590,10 @@ func TestAllocateCloseDuringAllocate(t *testing.T) {
 			a = openOn(t, newOS(dir, table), "a")
 			path := filepath.Join(dir, "a")
 			const n = 2*zeroChunk + 1
+			filled := during == "pwrite"
+			if filled {
+				r.failNext("fallocate", syscall.EOPNOTSUPP)
+			}
 
 			err := a.Allocate(0, n)
 			log := r.take()
@@ -579,7 +603,7 @@ func TestAllocateCloseDuringAllocate(t *testing.T) {
 			}
 
 			if err == nil {
-				expectAllocate(t, log, path, 0, n, 1)
+				expectAllocate(t, log, path, 0, n, 1, filled)
 
 				return
 			}
@@ -677,6 +701,30 @@ func expectAllocationAnswers(t *testing.T, dir string) {
 	}
 }
 
+// expectExtentReport fails t unless dir's filesystem answers FIEMAP's
+// extent report, the one query that tells an unwritten extent from a written
+// one.
+func expectExtentReport(t *testing.T, dir string) {
+	t.Helper()
+
+	f := writtenProbe(t, dir)
+	defer func() { _ = f.Close() }()
+
+	rc, err := f.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ferr error
+	if err := rc.Control(func(fd uintptr) {
+		ferr = fiemapIoctl(int(fd), &fiemap{start: 0, length: probeSize, count: 1})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ferr != nil {
+		t.Fatalf("%s answers FIEMAP with %v, so no extent report tells the grades apart: run the row over ext4 or XFS", dir, ferr)
+	}
+}
+
 // punchMiddle makes a hole in the n-byte file at path from a quarter of its
 // bytes to three quarters, keeping the size.
 func punchMiddle(t *testing.T, path string, n int64) {
@@ -704,10 +752,10 @@ func punchMiddle(t *testing.T, path string, n int64) {
 // reached answers whole, and an empty one does too, for no byte of it is
 // missing; a punch through the middle answers not whole, and so does a file
 // truncated to its size that no write ever reached, whose first hole is at
-// its birth; and so does a whole-range fallocate no write ever reached, for a
-// filesystem the directory check passes marks its unwritten extents — one
-// that does not answers whole over them, and the row fails on its assertion,
-// naming the answer's own regression. A filesystem that can answer neither
+// its birth. Written answers as Allocated does over those, and the two part
+// over a whole-range fallocate no write ever reached: Allocated answers it
+// whole, a spare of the allocated grade, and Written does not, for its
+// extents are flagged unwritten, which only FIEMAP reports. A filesystem that can answer neither
 // query makes the not-whole rows fail naming it, never skip, for this
 // package's tests hold what they assert.
 func TestAllocatedOnDisk(t *testing.T) {
@@ -728,6 +776,9 @@ func TestAllocatedOnDisk(t *testing.T) {
 		}
 		if !whole {
 			t.Errorf("Allocated over a fully written file answered false, want true")
+		}
+		if written, err := f.Written(); err != nil || !written {
+			t.Errorf("Written over a fully written file answered %t, %v, want true, nil", written, err)
 		}
 	})
 
@@ -758,6 +809,9 @@ func TestAllocatedOnDisk(t *testing.T) {
 		if whole {
 			t.Errorf("Allocated over a file whose middle a punch holed answered true, want false")
 		}
+		if written, err := f.Written(); err != nil || written {
+			t.Errorf("Written over a file whose middle a punch holed answered %t, %v, want false, nil", written, err)
+		}
 	})
 
 	t.Run("sparse from birth", func(t *testing.T) {
@@ -781,11 +835,11 @@ func TestAllocatedOnDisk(t *testing.T) {
 	})
 
 	t.Run("unwritten prealloc", func(t *testing.T) {
-		// The row reaches the same not-whole answer through either query: an
-		// unwritten extent is flagged where extents are reported, and the
-		// hole seek answers the allocated-not-written range a hole too —
-		// so the row holds over a filesystem that answers either one.
+		// The grades differ only where extents are reported: the hole seek
+		// answers an allocated-not-written range a hole, so the row needs
+		// FIEMAP and fails naming a filesystem that serves none.
 		dir := t.TempDir()
+		expectExtentReport(t, dir)
 		path := filepath.Join(dir, "prealloc")
 		f := openOn(t, NewOS(dir), "prealloc")
 		pf, err := os.OpenFile(path, os.O_RDWR, 0)
@@ -804,8 +858,15 @@ func TestAllocatedOnDisk(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Allocated over an unwritten prealloc: %v", err)
 		}
-		if whole {
-			t.Errorf("Allocated over an unwritten prealloc answered true, want false: FIEMAP_EXTENT_UNWRITTEN reads as zeros a crash would lose writes into")
+		if !whole {
+			t.Errorf("Allocated over an unwritten prealloc answered false, want true: an unwritten extent is a spare of the allocated grade")
+		}
+		written, err := f.Written()
+		if err != nil {
+			t.Fatalf("Written over an unwritten prealloc: %v", err)
+		}
+		if written {
+			t.Errorf("Written over an unwritten prealloc answered true, want false: FIEMAP_EXTENT_UNWRITTEN is the allocated grade, not the conditioned one")
 		}
 	})
 }

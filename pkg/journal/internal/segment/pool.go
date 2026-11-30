@@ -159,6 +159,14 @@ type PoolCounters struct {
 	SpareRefusals int64
 	// HeadroomSparesShort is HeadroomShort at the read.
 	HeadroomSparesShort int64
+	// ReadyConditioned is the ready spares of the conditioned grade, every
+	// class together, in a pool that conditions; zero in one that does not.
+	ReadyConditioned int64
+	// TakesConditioned and TakesAllocated count the spares takes were handed,
+	// by grade, every class and every take path together. They move only in
+	// a pool that conditions (SetConditioner); one that does not has a single
+	// grade and counts neither.
+	TakesConditioned, TakesAllocated int64
 }
 
 // Pool is the spare pool: the spares of the three classes the Maker made,
@@ -256,6 +264,10 @@ type Pool struct {
 	// after every spare the pool lands while it runs. Nil until registered.
 	onSpare func()
 
+	// cond is the conditioning's state, set by SetConditioner; its fields
+	// are guarded by mu as the ready lists are.
+	cond conditioning
+
 	kick chan struct{}
 	done chan struct{}
 	stop sync.Once
@@ -284,6 +296,7 @@ func NewPool(m *Maker, t Targets, readOnly func() error, log *slog.Logger) *Pool
 		log:      log,
 		kick:     make(chan struct{}, 1),
 		done:     make(chan struct{}),
+		cond:     conditioning{graded: map[core.SegmentID]bool{}},
 	}
 	// The settle condition on the pool's own mutex, so a settle broadcast
 	// takes no second lock of the capacity domain.
@@ -365,8 +378,9 @@ func (p *Pool) HoldTaken(n int) {
 	p.Kick()
 }
 
-// Adopt accounts a spare found at open into class c: the pool calls the
-// ledger, which accounts the file the directory already holds at its cap,
+// Adopt accounts a spare found at open into class c, of grade g — kept only
+// by a pool SetConditioner made condition, which it is before any Adopt: the
+// pool calls the ledger, which accounts the file the directory already holds at its cap,
 // and then holds the spare ready in its class, counted toward the headroom,
 // the repack reserve or a stream's next segment. It is refused once Start has
 // run, because open syncs the directory once before any re-adopted spare is
@@ -377,7 +391,7 @@ func (p *Pool) HoldTaken(n int) {
 // for the seed that hands an id above the directory's names out has already
 // broken what keeps a live segment and a fresh spare from meeting under one
 // name, and no check here could hold it back together.
-func (p *Pool) Adopt(id core.SegmentID, c Class) error {
+func (p *Pool) Adopt(id core.SegmentID, c Class, g Grade) error {
 	if c != Content && c != Headroom && c != Reserve {
 		return ErrBadClass
 	}
@@ -405,6 +419,9 @@ func (p *Pool) Adopt(id core.SegmentID, c Class) error {
 	}
 	p.ready[c] = append(p.ready[c], id)
 	p.mirrorReady(c)
+	if g == Conditioned {
+		p.gradeLocked(id)
+	}
 	return nil
 }
 
@@ -431,6 +448,10 @@ func (p *Pool) Start() {
 	p.started = true
 	p.wg.Add(1)
 	go p.worker()
+	if p.cond.clock != nil {
+		p.wg.Add(1)
+		go p.conditioner()
+	}
 	p.mu.Unlock()
 
 	p.Kick()
@@ -467,22 +488,24 @@ func (p *Pool) Take(c Class) (core.SegmentID, error) {
 	// space, and a class that borrowed one would leave the reserve that
 	// draws on it short.
 	var id core.SegmentID
+	var claimed <-chan struct{}
 	switch c {
 	case Content:
 		// The unreserved take leaves the holds their spares: taking one an
 		// open hold owes would let a reserved write meet the no-spare
 		// refusal the hold exists to keep it from.
 		if int64(len(p.ready[Content])) > p.held.Load() {
-			id = p.popLocked(Content)
+			id, claimed = p.popLocked(Content)
 		}
 	default:
 		// Headroom and Reserve serve the same ready test: neither is
 		// diminished by a hold, and neither lends to another class.
 		if len(p.ready[c]) > 0 {
-			id = p.popLocked(c)
+			id, claimed = p.popLocked(c)
 		}
 	}
 	p.mu.Unlock()
+	awaitRelease(claimed)
 
 	if id == 0 {
 		return 0, &core.NoSpaceError{Limit: core.LimitSpare, Missing: 1, Unit: core.UnitSegments}
@@ -529,19 +552,16 @@ func (p *Pool) TakeReserveAbove(floor core.SegmentID) (core.SegmentID, error) {
 		return 0, &core.NoSpaceError{Limit: core.LimitSpare, Missing: 1, Unit: core.UnitSegments}
 	}
 	var id core.SegmentID
-	for i, r := range p.ready[Reserve] {
-		if r > floor {
-			id = r
-			p.ready[Reserve] = slices.Delete(p.ready[Reserve], i, i+1)
-			p.mirrorReady(Reserve)
-			break
-		}
+	var claimed <-chan struct{}
+	if i := slices.IndexFunc(p.ready[Reserve], func(r core.SegmentID) bool { return r > floor }); i >= 0 {
+		id, claimed = p.takeAtLocked(Reserve, i)
 	}
 	low := core.SegmentID(0)
 	if id == 0 {
-		low = p.popLocked(Reserve)
+		low, claimed = p.popLocked(Reserve)
 	}
 	p.mu.Unlock()
+	awaitRelease(claimed)
 
 	if low != 0 {
 		fresh := p.m.drawID()
@@ -675,8 +695,9 @@ func (h *Hold) Take() (core.SegmentID, error) {
 		// ahead of every unreserved write.
 		h.left--
 		h.p.held.Add(-1)
-		id := h.p.popLocked(Content)
+		id, claimed := h.p.popLocked(Content)
 		h.p.mu.Unlock()
+		awaitRelease(claimed)
 
 		if err := h.p.m.set.Take(id); err != nil {
 			return 0, fmt.Errorf("segment: the hold took spare %d: %w", uint64(id), err)
@@ -826,6 +847,15 @@ func (p *Pool) recycled(id core.SegmentID, c Class) {
 	p.incoming[c]--
 	p.ready[c] = append(p.ready[c], id)
 	p.mirrorReady(c)
+	// decision: a recycled segment lands conditioned. A segment sealed full
+	// had its blocks written by its records up to its last one and by its
+	// trailer at the cap, so at most the gap the last record did not fill is
+	// unwritten — a few extents' conversion, never a cap's — and rewriting
+	// the whole cap with zeros would pay the fill that recycling exists to
+	// save (RFC 28 §2.2: "it needs no zero-fill"). Overturned by a recycled
+	// segment seen costing a Sync its metadata commit beyond its first few.
+	p.gradeLocked(id)
+	p.wakeConditionerLocked()
 	if c == Content {
 		p.settleDemandLocked()
 	}
@@ -1022,6 +1052,9 @@ func (p *Pool) Counters() PoolCounters {
 		Held:                p.held.Load(),
 		SpareRefusals:       p.spareRefusals.Load(),
 		HeadroomSparesShort: int64(p.HeadroomShort()),
+		ReadyConditioned:    p.cond.readyN.Load(),
+		TakesConditioned:    p.cond.takesConditioned.Load(),
+		TakesAllocated:      p.cond.takesAllocated.Load(),
 	}
 }
 
@@ -1414,10 +1447,12 @@ func (p *Pool) refill() bool {
 			// no spare for a slot a recycle is filling.
 			c = Content
 		default:
+			p.cond.stocked = true
 			p.settleLocked()
 			p.mu.Unlock()
 			return true
 		}
+		fill := p.cond.clock != nil && (!p.cond.stocked || c == Headroom)
 		p.mu.Unlock()
 		if p.classHook != nil {
 			p.classHook()
@@ -1490,7 +1525,22 @@ func (p *Pool) refill() bool {
 				p.mu.Unlock()
 			}
 		}
-		if err == nil {
+		// decision: the spares made before the pool first holds every class
+		// at its goal — the stock a fresh open fills to, which the streams'
+		// first segments are taken from — are conditioned at their making,
+		// paid before the journal is busy and as the fill was paid before
+		// spares had grades; only the refill behind a serving journal's takes
+		// makes them allocated, for the conditioner to upgrade while it pays.
+		// A headroom spare is conditioned at every making: the records it
+		// serves are the ones that return space on a full filesystem, so its
+		// first write must not need the filesystem to convert an unwritten
+		// extent (RFC 1 §6), and the conditioner, paused under load, would
+		// leave it allocated exactly then. Overturned by an open measured
+		// waiting on that fill where a serving journal would rather take
+		// allocated spares at once.
+		if err == nil && fill {
+			id, err = p.m.makeConditioned()
+		} else if err == nil {
 			id, err = p.m.Make()
 		}
 		p.mu.Lock()
@@ -1577,6 +1627,14 @@ func (p *Pool) refill() bool {
 		}
 		p.ready[c] = append(p.ready[c], id)
 		p.mirrorReady(c)
+		if fill {
+			p.gradeLocked(id)
+		} else {
+			p.wakeConditionerLocked() // a made spare is of the allocated grade
+		}
+		// The spare that brings every class to its goal ends the stock, so a
+		// take that lands before the pass's next look is refilled allocated.
+		p.cond.stocked = p.cond.stocked || !p.readyShortLocked()
 		if c == Content {
 			p.settleDemandLocked()
 		}
@@ -1688,11 +1746,21 @@ func (p *Pool) settleDemandLocked() {
 	}
 }
 
-// popLocked returns the oldest spare of class c, removing it from the ready
-// list; the caller holds mu and has checked the list is not empty.
-func (p *Pool) popLocked(c Class) core.SegmentID {
-	id := p.ready[c][0]
-	p.ready[c] = p.ready[c][1:]
+// popLocked returns the spare a take of class c is handed, removing it from
+// the ready list: the oldest one, or, in a pool that conditions, the oldest
+// of the best grade ready (see pickLocked). The channel it returns beside it
+// is non-nil when the spare was the one being conditioned, and the caller
+// waits on it once it has left mu (awaitRelease). The caller holds mu and has
+// checked the list is not empty.
+func (p *Pool) popLocked(c Class) (core.SegmentID, <-chan struct{}) {
+	return p.takeAtLocked(c, p.pickLocked(c))
+}
+
+// removeAtLocked removes the i-th ready spare of class c and returns it; the
+// caller holds mu.
+func (p *Pool) removeAtLocked(c Class, i int) core.SegmentID {
+	id := p.ready[c][i]
+	p.ready[c] = slices.Delete(p.ready[c], i, i+1)
 	p.mirrorReady(c)
 	if len(p.ready[c]) == 0 {
 		// Release the slice's hold on the popped id, so a long-lived pool

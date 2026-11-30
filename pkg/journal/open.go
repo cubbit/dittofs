@@ -363,6 +363,7 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			HeadroomRecords: s.HeadroomRecords,
 			MaxBytes:        s.MaxBytes,
 			IdleSealBytes:   s.IdleSealBytes,
+			ConditionSpares: conditionsSpares(cfg.Storage),
 			Check:           probeCheck(dir, cfg),
 		})
 		// The re-append's sealed target reaches the continuation as the
@@ -478,6 +479,7 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		HeadroomRecords: s.HeadroomRecords,
 		MaxBytes:        s.MaxBytes,
 		IdleSealBytes:   s.IdleSealBytes,
+		ConditionSpares: conditionsSpares(cfg.Storage),
 		Check:           probeCheck(dir, cfg),
 	}, datapath.State{Counters: counters})
 	if err != nil {
@@ -554,7 +556,7 @@ func continueFrom(st recovery.State, deps datapath.Deps) (datapath.Deps, datapat
 	deps.LastSegment = st.Attached.MaxID
 	spares := make([]datapath.AdoptedSpare, len(st.Spares.Adopted))
 	for i, a := range st.Spares.Adopted {
-		spares[i] = datapath.AdoptedSpare{ID: a.ID, Class: a.Class}
+		spares[i] = datapath.AdoptedSpare{ID: a.ID, Class: a.Class, Grade: a.Grade}
 	}
 	return deps, datapath.State{
 		Index: st.Rebuilt.Index, Counters: st.Rebuilt.Counters, Set: st.Assembled.Set,
@@ -663,3 +665,17 @@ const (
 	defaultHeadroomRecords = 65536
 	defaultIdleSealBytes   = 16 << 20
 )
+
+// conditionsSpares reports whether the journal's pool conditions its spares:
+// over the platform's own files, where their Allocate leaves a spare's
+// extents unwritten (platform.ConditionsSpares).
+//
+// decision: a storage the caller gave conditions nothing, for the grades
+// are a fact of the platform's allocation and its extent report, which
+// another storage.FS neither makes nor answers; its spares keep one grade.
+// Overturned by a storage other than the platform's that allocates without
+// writing and reports it.
+func conditionsSpares(fs storage.FS) bool {
+	_, own := fs.(*platform.OS)
+	return own && platform.ConditionsSpares
+}

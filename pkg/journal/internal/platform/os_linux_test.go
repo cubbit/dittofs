@@ -30,7 +30,7 @@ func TestAllocateOpenFile(t *testing.T) {
 	}
 
 	err = f.Allocate(0, 1)
-	expectAllocate(t, r.take(), filepath.Join(dir, "a"), 0, 1, 1)
+	expectAllocate(t, r.take(), filepath.Join(dir, "a"), 0, 1, 1, false)
 
 	if err != nil {
 		t.Fatalf("Allocate on an open file: %v", err)

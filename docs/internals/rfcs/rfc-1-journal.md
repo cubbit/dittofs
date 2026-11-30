@@ -2174,9 +2174,11 @@ makes a segment durable when it rolls to the next, because the seal marker
 **MUST** be durable before a successor naming the segment exists
 ([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)). So a roll costs
 the seal's syncs ([RFC 28 §2.5](rfc-28-journal-format.md#2.5%20Catalog%20layout)), the spare it takes having had its entry synced when it was made
-([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)), and a `Sync` otherwise costs one: an append overwrites blocks
-already allocated and written ([RFC 28 Appendix A](rfc-28-journal-format.md#Appendix%20A%20%E2%80%94%20platform%20profile)), so a data-only sync commits no
-filesystem metadata with it.
+([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)), and a `Sync` otherwise costs one: in a conditioned segment an
+append overwrites blocks already allocated and written ([RFC 28 Appendix A](rfc-28-journal-format.md#Appendix%20A%20%E2%80%94%20platform%20profile)), so
+a data-only sync commits no filesystem metadata with it; in an allocated one
+([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)) the data-only sync also commits the conversion of the extents
+its records first wrote, which the read-back after a crash needs.
 
 The time bound adds no bytes written: without it, the operating system writes
 the same dirty pages back on its own schedule (about 30 s by default on Linux),
@@ -2540,7 +2542,13 @@ that free nothing, the half rule below.
 spare segments, created and allocated at their cap ahead of need ([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)), so a
 header-only record never needs the filesystem to find space; a filesystem that
 fills (`ENOSPC`) cannot take it away — on a filesystem that writes allocated
-space in place. A copy-on-write filesystem can allocate anew on the first write
+space in place, and written: converting an extent allocated but unwritten
+([RFC 28 Appendix A](rfc-28-journal-format.md#Appendix%20A%20%E2%80%94%20platform%20profile)) on the first write into it can need a filesystem
+metadata block, so in a spare of the allocated grade ([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)) a full
+filesystem can still refuse the write. Every headroom spare is conditioned, at
+its making or by the open that re-adopts it, so a header-only record that rolls
+into the headroom never meets that conversion; one appended into a stream's
+current segment of the allocated grade still can. A copy-on-write filesystem can allocate anew on the first write
 into allocated space, so there the headroom holds only with copy-on-write
 disabled for the journal's files, and outside every filesystem snapshot, as
 [RFC 28 Appendix A](rfc-28-journal-format.md#Appendix%20A%20%E2%80%94%20platform%20profile) requires. Nor does it hold on a thin-provisioned device or
@@ -3469,7 +3477,7 @@ A check here fails by **reaching a state it cannot leave**, or by consuming with
 | [§4.2](#4.2%20The%20index%20is%20bounded%20by%20extent%20count%2C%20not%20by%20bytes) coalescing | Offload and release 64 MiB written in 64 KiB writes, then `Fill` it back in one call per 4 MiB at one version; assert one entry per fill record piece, not per original write. Repack a segment holding adjacent held extents of one file at one version; assert the copy is one record and one entry. Report the middle block of a three-block record, then its two edges; assert `ExtentCount` goes 1, 3, 2, 1. Report one 4 MiB record as two halves in two calls; assert it goes 1, 2, 1. |
 | [§4.2](#4.2%20The%20index%20is%20bounded%20by%20extent%20count%2C%20not%20by%20bytes) index bound refuses | Set `ExtentLimit` to 10^4 and write scattered 4 KiB writes; assert the write that would pass the bound is refused naming the index, at once and with no I/O, `index_refusals` counts it, a truncate and a release still succeed, and after offload, release and repack a write succeeds again. Then punch 10^5 holes inside one held extent; assert the punches past an eighth of the bound above it are refused naming the index, and so is a clone target with both ends inside one held piece of that extent, while a punch or a clone target over a punched hole, which split nothing, a truncate and a delete still succeed, and a report, a `MarkOffloaded` and an `Unmark` that end inside a held extent succeed, split it, and are not counted in `index_refusals`. |
 | [§6](#6.%20Capacity) repack beside a share at its limit | Fill share A to its limit with offloaded content and share B with released content interleaved in the same segments; repack; assert the copies of A's records are made, B's unreclaimed storage returns, and no copy is refused by A's limit. A design that reserves repack copies against the share's limit returns nothing. |
-| [§6](#6.%20Capacity) headroom is allocated | Open a journal, then make the filesystem return `ENOSPC` for every new allocation; assert content writes are refused, while releases, removals and `MarkOffloaded` up to the headroom succeed without allocating, and a repack still returns space. |
+| [§6](#6.%20Capacity) headroom is allocated | Open a journal, then make the filesystem return `ENOSPC` for every new allocation; assert content writes are refused, while releases, removals and `MarkOffloaded` up to the headroom succeed without allocating — where spares have grades, once the pool has settled, every headroom spare conditioned, and short of a record a stream's current segment of the allocated grade refuses (§6) — and a repack still returns space. |
 | [§3.3](#3.3%20Offload) pinned segments bounded | Scatter 64 KiB dirty extents of one file one per segment across 1,000 segments; offload with a 64 MiB `limit` and stall `fn`; assert `PinnedSegments` never exceeds the bound, the offer ends at it, and repack can retire the unpinned segments meanwhile. |
 | [§5.3](#5.3%20A%20failed%20sync) a failed window does not wedge | Write A, fail its sync, resolve by failing the window; write B to the same file and `Sync`; assert the first `Sync` failed, the second succeeds once B is synced in a new segment, A reads `missing` with a loss event, and an offload of the file proceeds. A design that leaves A pending fails every later `Sync` of the file. |
 | [§3.4](#3.4%20Fill) floor buckets | Write, delete and settle 10^4 files other than X, a file the journal holds nothing of, reading X after each; assert X's `asOf` rose after at most 15 of them (2.4 expected with 4,096 buckets; random files pass 15 less than once in 10^8 runs). Read X missing, then write, delete and settle the others again, leaving out those that raised it, since a delete in X's bucket correctly refuses the fill; `Fill` X with that read's `asOf`; assert it is accepted. Read file Y missing, delete Y and recreate it with new content; `Fill` Y with that read's `asOf`; assert it is refused. One journal-wide floor raises X's `asOf` on every delete, and a table of 64 buckets about 156 times. |

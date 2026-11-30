@@ -356,7 +356,7 @@ func TestPredecessorVerdictReachesTheSparesPhase(t *testing.T) {
 		if f, ok := st.Marks.fates[gone]; !ok || f != predGone {
 			t.Errorf("marks: the absent predecessor %d got verdict %v (entry present %v), want %v: the map names every predecessor the topology did", gone, f, ok, predGone)
 		}
-		if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: take, Class: segment.Content}}; !slices.Equal(got, want) {
+		if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: take, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 			t.Errorf("spares: the take over the gone predecessor got %v, want %v: a name no file holds holds no take back", got, want)
 		}
 	})
@@ -375,7 +375,7 @@ func TestPredecessorVerdictReachesTheSparesPhase(t *testing.T) {
 		if got := st.Spares.Held; len(got) != 0 {
 			t.Errorf("spares: the take naming the sealed predecessor got held %v, want none: its ending is proved, and the pool takes the segment at once", got)
 		}
-		if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: w, Class: segment.Content}}; !slices.Equal(got, want) {
+		if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: w, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 			t.Errorf("spares: the take over the sealed predecessor got adoptions %v, want %v", got, want)
 		}
 	})

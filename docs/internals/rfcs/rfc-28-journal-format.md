@@ -294,7 +294,10 @@ number of independent append streams is configurable ([RFC 13 Appendix B](rfc-13
 segment at its cap and allocates every byte of it at once, with the
 platform's allocation call or by writing zeros
 ([Appendix A](#Appendix%20A%20%E2%80%94%20platform%20profile)). Records are then written into space the filesystem already
-allocated, so an append never needs the filesystem to find space, and the file
+allocated, so an append never needs the filesystem to find space for its
+bytes — though in a spare of the allocated grade, below, the first write into
+an unwritten extent can need a filesystem metadata block to convert it, so a
+full filesystem can still refuse that write ([RFC 1 §6](rfc-1-journal.md#6.%20Capacity)) — and the file
 never grows: the speculative allocation some filesystems make past the end of a
 growing file, and later trim on their own schedule, never applies, and
 the journal's accounting is the cap, exactly ([RFC 1 §7.3](rfc-1-journal.md#7.3%20Accounting)). An allocated region no
@@ -310,10 +313,21 @@ steps over it ([§3.3](#3.3%20Torn%20and%20corrupt%20records)).
 reserve and the reconcile spare ([RFC 1 §6](rfc-1-journal.md#6.%20Capacity)), and the next segment of every stream, are held as
 **spares**: segments allocated at their cap and taken by no stream yet. **A
 spare is made under a temporary name and renamed into place only once whole**:
-it is created as `<id>.spare.tmp`, allocated, zero-filled where Appendix A
-requires it and synced, then renamed to `<id>.seg` and the directory synced, so
-a crash leaves either no `<id>.seg` or a whole one; open unlinks any
-`.spare.tmp` it finds. A spare's id is drawn when it is made; its header slot
+it is created as `<id>.spare.tmp`, allocated as [Appendix A](#Appendix%20A%20%E2%80%94%20platform%20profile) says and
+synced, then renamed to `<id>.seg` and the directory synced, so a crash leaves
+either no `<id>.seg` or a whole one; open unlinks any `.spare.tmp` it finds.
+It is then an **allocated** spare, ready to take. Where the allocation leaves
+its extents unwritten, zeros written over a spare and synced make it
+**conditioned**. The stock a journal fills to when it opens — every spare made
+before the pool first holds its targets — is conditioned as it is made, before
+the rename, so the first segment each stream takes is one, and so is every
+headroom spare, at each making, since the records it serves are those that
+return space on a full filesystem; past that stock any other
+spare is made allocated, and a conditioner writes zeros over the ready spares off
+the write path, one at a time, and syncs each; it runs only while that pays,
+pausing while takes arrive faster than one conditioning lasts. A take prefers a conditioned spare and never refuses for
+want of one: the two grades differ only in what a sync into the segment costs
+([RFC 1 §5.2](rfc-1-journal.md#5.2%20Syncing)). A spare's id is drawn when it is made; its header slot
 is zeros until a stream takes it. So making a segment happens off the write
 path, and a roll costs only the take. How many spares the pool keeps ready for
 rolls, its **target**, is `journal.spare_target` ([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)),
@@ -906,8 +920,13 @@ journal's content. A read that fails with an I/O error is never evidence of
 zeros: a segment the device cannot read fails the test, so one full of data on
 a briefly unreadable device is never zeroed ([§3.3](#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify)). A spare reaches its `.seg` name only once whole (§2.2), but recovery still
 checks its size against the cap and, where the platform reports it, that no
-extent is left unallocated or unwritten; one that fails is unlinked and made
-again rather than adopted. A re-adopted spare whose header slot or trailer slot
+extent is left unallocated; one that fails is unlinked and made
+again rather than adopted. An unwritten extent is allocated and reads as
+zeros, so it fails nothing: recovery grades the spare by its extents,
+conditioned where every one is written and allocated otherwise or where the
+platform does not say. One the platform reports allocated — made so, or cut by
+a crash mid-conditioning — is conditioned by the open before it is adopted, so
+the journal serves from conditioned spares as a fresh one does. A re-adopted spare whose header slot or trailer slot
 is not zeros — a recycle interrupted before its zeroing was synced — has both
 slots zeroed and synced before a stream may take it ([§2.2](#2.2%20Segments)). Recovery **MUST** re-adopt a segment that passes as a spare ([§2.2](#2.2%20Segments)), unless a sync mark names its id ([§3.3](#3.3%20Torn%20and%20corrupt%20records)) or its header names a predecessor still on disk whose seal is not proven, counted first toward the reconcile spare while the journal has none ([RFC 1 §6](rfc-1-journal.md#6.%20Capacity)), then toward the
 repack reserve, the headroom or a stream's next segment, in that order ([RFC 1 §6](rfc-1-journal.md#6.%20Capacity): at the limit repack is the one way out, so its reserve spare comes first), and **MUST NOT** treat it
@@ -2171,38 +2190,48 @@ is how a sync reaches the device, how an open file is unlinked, and how a
 segment is allocated whole ([§2.2](#2.2%20Segments)). Suitable journal filesystems: ext4, XFS or
 Btrfs on Linux; APFS on macOS; NTFS on Windows.
 
-Allocation, per platform: on Linux, `fallocate` then writing zeros over the
-whole segment and syncing it, so no extent is left unwritten — or one
-zeroing allocation where the kernel offers one that leaves the extents
-written —; on XFS the
+Allocation, per platform: on Linux, `fallocate` alone, which leaves the
+extents allocated but unwritten, so the spare is of the allocated grade until
+zeros are written over it and synced — at its making for the open's stock and
+every headroom spare, by the conditioner otherwise ([§2.2](#2.2%20Segments)) — or zeros written over
+the whole segment where the filesystem has no `fallocate` for the file —; on XFS the
 `fallocate` also rules out speculative allocation past the end of the file, since
 the file never grows. `fcntl(F_PREALLOCATE)` then setting the size on macOS;
 setting the file's allocation size, then its end of file, then writing zeros
 over the whole segment, on Windows; the zeros also move the valid data length to
 the end, since an append past it commits filesystem metadata at every flush.
 `SetFileValidData` is never called: it skips zero-filling, so the region would
-read old disk bytes instead of zeros ([§2.2](#2.2%20Segments)). A spare is made ahead of need and a retired segment is recycled
+read old disk bytes instead of zeros ([§2.2](#2.2%20Segments)). On macOS and Windows a spare is
+made in one grade and nothing conditions it: macOS writes no zeros, and none
+written later would spare a sync its metadata, and Windows writes them in the
+allocation itself. A spare is made ahead of need and a retired segment is recycled
 as one ([§2.2](#2.2%20Segments)), so the zero-fill is paid only when the pool grows, off the
 write path.
 
-> decision: zero-filled on Linux because `fallocate` alone leaves unwritten extents on
-> ext4 and XFS: the first write into each converts it in a filesystem-journal
-> transaction, so every `fdatasync` after new appends would also force a
-> filesystem-journal commit, and [RFC 1 §5.2](rfc-1-journal.md#5.2%20Syncing)'s one flush per `Sync` would not
-> hold. Written zeros make an append an overwrite of allocated, written blocks
-> whose size never changes, which `fdatasync` makes durable with the data alone.
-> Zero-filling every new segment would write each segment twice, so above half
-> the device's bandwidth spares would run out and the fill would land on the
-> write path; recycling retired segments ([§2.2](#2.2%20Segments)) pays it only when the pool
-> grows. Every segment sealed full stays recyclable, and the choice is made at
-> its retirement by the pool's level then, so a pool that was full when a
-> segment sealed does not cost it later. Settled by J8 — J1 against a capacity
-> well below the data written, so segments retire and are recycled, which J1
-> alone never does — run sustained past the device's write cache, with
+> decision: on Linux a spare past the open's stock is named once `fallocate` has
+> allocated it, and the zeros are written later, by the conditioner, off the write
+> path and only while that pays ([§2.2](#2.2%20Segments)); the open's stock, and
+> any spare the open re-adopts allocated, is zero-filled before the journal is
+> busy, so a stream's first segment never pays the conversion. `fallocate` alone leaves unwritten extents on ext4 and XFS: the
+> first write into each converts it in a filesystem-journal transaction, so an
+> `fdatasync` after new appends into an allocated spare also forces a
+> filesystem-journal commit, and [RFC 1 §5.2](rfc-1-journal.md#5.2%20Syncing)'s one flush per `Sync` holds for
+> conditioned segments only. Written zeros make an append an overwrite of
+> allocated, written blocks whose size never changes, which `fdatasync` makes
+> durable with the data alone. Zero-filling every new segment before naming it
+> wrote each segment twice, so above half the device's bandwidth spares ran out
+> and the fill landed on the write path; recycling retired segments ([§2.2](#2.2%20Segments)) pays it
+> only when the pool grows. Every segment sealed full stays recyclable, and the
+> choice is made at its retirement by the pool's level then, so a pool that was
+> full when a segment sealed does not cost it later. Settled by J8 — J1 against a
+> capacity well below the data written, so segments retire and are recycled,
+> which J1 alone never does — run sustained past the device's write cache, with
 > recycling, against a fill of every segment: if recycling cannot keep
 > `spare_refusals` at zero there, the pool target is raised; and by J1's
-> `Sync`-per-write row with and without the fill, which overturns the fill if
-> unwritten-extent conversions cost less than its writes.
+> `Sync`-per-write row, `J1_MixedDurability` and the warmed sync rows with the
+> conditioner against the fill of every segment, which restore the fill if a
+> stream rolling into allocated segments loses more than the refusals the fill
+> caused.
 
 **On a copy-on-write filesystem**, such as Btrfs, allocation reserves space but
 a write into allocated bytes may still allocate anew, so a write can meet

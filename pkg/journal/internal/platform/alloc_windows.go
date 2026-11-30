@@ -138,3 +138,16 @@ func (f *file) allocate(h windows.Handle, off, n int64) (string, error) {
 
 	return "", nil
 }
+
+// ConditionsSpares reports that a spare here is made in one grade: Allocate
+// still writes its zeros, so the pool conditions nothing.
+//
+// decision: Windows keeps the fill inside Allocate rather than leaving it to
+// the pool's conditioning, as Linux does. NTFS zeroes every byte between the
+// valid data length and a write past it before the write returns, so a
+// segment whose fill was skipped would pay it on the write path at its first
+// write near the end — the trailer its seal writes at the cap's last bytes,
+// on the roll. Overturned by a measurement of NTFS showing that write cheaper
+// than the refusals the fill causes, or by a seal that writes no trailer at
+// the cap.
+const ConditionsSpares = false

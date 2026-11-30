@@ -234,7 +234,7 @@ func newEmptyingHarness(t *testing.T, r *rig, st *State, targets ...segment.Targ
 	// The spares the spares phase re-adopted reach the pool before it
 	// starts, in their classes, as the open's own core hands them over.
 	for _, a := range st.Spares.Adopted {
-		if err := pool.Adopt(a.ID, a.Class); err != nil {
+		if err := pool.Adopt(a.ID, a.Class, segment.Allocated); err != nil {
 			t.Fatalf("the harness pool's adoption of spare %d: %v", a.ID, err)
 		}
 	}
@@ -1926,7 +1926,7 @@ func TestACarryOverARottenTwinRenamesAnAdoptedReserveSpareBelowIt(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: 1, Class: segment.Reserve}}; !slices.Equal(got, want) {
+	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: 1, Class: segment.Reserve, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Fatalf("the spares phase adopted %v, want %v", got, want)
 	}
 	rotByte(t, r, format.SegmentName(7), format.SegmentHeaderSize+format.RecordHeaderSize)

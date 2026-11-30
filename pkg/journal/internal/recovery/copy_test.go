@@ -169,7 +169,7 @@ func TestReappendIsIdempotentAcrossOpens(t *testing.T) {
 		if got, wantN := len(st.Proof.Reappends), 1; got != wantN {
 			t.Fatalf("Reappends got %d records, want %d: the tail's proof still hands the lost B over — the skip is the phase's, not the proof's", got, wantN)
 		}
-		if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: next, Class: segment.Reserve}}; !slices.Equal(got, want) {
+		if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: next, Class: segment.Reserve, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 			t.Errorf("spares: the second open left adoptions %v, want %v: it drew nothing, so the planted spare stays a pool spare", got, want)
 		}
 		if got, wantAt := st.Rebuilt.Index.Lookup(tailFile(), 0x8100); !wantAt || got.Record.Segment != first || int64(got.Record.Offset) != format.SegmentHeaderSize {
@@ -358,7 +358,7 @@ func TestOpenAtMaximumStillReappends(t *testing.T) {
 
 	wantTheCopy(t, r, st, 0x8100, want, format.SegmentHeaderSize, reserve)
 	if got, wantAd := st.Spares.Adopted, []AdoptedSpare{
-		{ID: head, Class: segment.Headroom}, {ID: content, Class: segment.Content},
+		{ID: head, Class: segment.Headroom, Grade: segment.Allocated}, {ID: content, Class: segment.Content, Grade: segment.Allocated},
 	}; !slices.Equal(got, wantAd) {
 		t.Errorf("spares: the re-append left adoptions %v, want %v: it draws the repack reserve alone, so the headroom and content spares both survive it", got, wantAd)
 	}
