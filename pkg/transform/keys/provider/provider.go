@@ -115,6 +115,15 @@ type Deps struct {
 	// the writer retries, one write waits out before it gives up, logged,
 	// and releases the namespace's writer lock; defaultWriteRetries when 0.
 	WriteRetries int
+	// Store is the scope ID of the remote store whose configuration the
+	// provider serves, the store a walk of KeyRecords.Namespaces names.
+	//
+	// decision: New accepts a zero Store, since nothing reads it yet. A walk
+	// of KeyRecords.Namespaces under a zero Store answers without an error and
+	// lists only namespaces whose record is gone, so the walk that first reads
+	// this field must refuse a zero Store rather than report every namespace
+	// done. Refuse it in New instead once every caller sets it.
+	Store [16]byte
 }
 
 // Provider is the material provider of one store configuration. It is safe
@@ -127,6 +136,7 @@ type Provider struct {
 	after   func(time.Duration) <-chan struct{}
 	// writeRetries is Deps.WriteRetries, or its default.
 	writeRetries int
+	store        [16]byte // Deps.Store, the store whose namespaces a walk names
 	objects      func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
 	writers      writers
 	cache        cache
@@ -330,7 +340,7 @@ func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
 
 // over is the provider over c and deps.
 func over(c custody, deps Deps) *Provider {
-	p := &Provider{records: deps.Records, rand: deps.Rand, log: deps.Logger, now: deps.Now, after: deps.After, writeRetries: deps.WriteRetries, objects: deps.KeysObjects, custody: c}
+	p := &Provider{records: deps.Records, rand: deps.Rand, log: deps.Logger, now: deps.Now, after: deps.After, writeRetries: deps.WriteRetries, objects: deps.KeysObjects, store: deps.Store, custody: c}
 	if p.writeRetries <= 0 {
 		p.writeRetries = defaultWriteRetries
 	}
