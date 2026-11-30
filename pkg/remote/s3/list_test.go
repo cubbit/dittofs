@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,7 @@ func TestReadPage(t *testing.T) {
 	a, b := remote.Name{0x0a}, remote.Name{0x0b}
 	ka, kb := s.blockKey(a), s.blockKey(b)
 	zz := blocks + "zz"
+	junk := blocks + "junk\x01+ %"
 	stamp := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 
 	obj := func(key string, size int64) types.Object {
@@ -41,6 +43,7 @@ func TestReadPage(t *testing.T) {
 		n         int
 		contents  []types.Object
 		truncated *bool
+		encoded   bool
 
 		want    []remote.Name
 		next    remote.Cursor
@@ -64,12 +67,15 @@ func TestReadPage(t *testing.T) {
 		{name: "a key not past after", after: remote.Cursor(kb), n: 10, contents: []types.Object{obj(ka, 1)}, next: remote.Cursor(kb), err: remote.ErrTransient},
 		{name: "keys out of order", n: 10, contents: []types.Object{obj(kb, 1), obj(ka, 1)}, err: remote.ErrTransient},
 		{name: "a key decoded out of the prefix", n: 10, contents: []types.Object{obj("ns-ü//blocks/"+hex.EncodeToString(a[:]), 1)}, err: remote.ErrTransient},
+		{name: "an encoded reply's keys are decoded before the checks", n: 10, encoded: true, truncated: no, contents: []types.Object{obj(url.QueryEscape(ka), 1), obj(url.QueryEscape(junk), 1)}, want: []remote.Name{a}, next: remote.Cursor(junk), done: true, foreign: []string{junk}},
+		{name: "a key that does not URL-decode", n: 10, encoded: true, contents: []types.Object{obj(blocks+"%zz", 1)}, err: remote.ErrTransient},
+		{name: "a reply that does not say it is encoded is read as sent", n: 10, contents: []types.Object{obj(url.QueryEscape(ka), 1)}, err: remote.ErrTransient},
 		{name: "a key under another prefix", n: 10, contents: []types.Object{obj("other/blocks/"+hex.EncodeToString(a[:]), 1)}, err: remote.ErrTransient},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			page, next, done, foreign, err := s.readPage(t.Context(), tt.after, tt.n, tt.contents, tt.truncated)
+			page, next, done, foreign, err := s.readPage(t.Context(), tt.after, tt.n, tt.contents, tt.truncated, tt.encoded)
 
 			if !errors.Is(err, tt.err) || (tt.err == nil) != (err == nil) {
 				t.Fatalf("err = %v, want %v", err, tt.err)
@@ -106,7 +112,7 @@ func TestReadPageChecksTheContextBeforeEachKey(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, next, _, _, err := s.readPage(ctx, "", 10, []types.Object{{Key: new(s.blockKey(remote.Name{1}))}}, new(false))
+	_, next, _, _, err := s.readPage(ctx, "", 10, []types.Object{{Key: new(s.blockKey(remote.Name{1}))}}, new(false), false)
 	if !errors.Is(err, context.Canceled) || next != "" {
 		t.Errorf("readPage with a cancelled context = %v, next %q; want context.Canceled and next the cursor it was given", err, next)
 	}

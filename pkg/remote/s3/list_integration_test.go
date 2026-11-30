@@ -337,6 +337,51 @@ func TestListSkipsForeignKeys(t *testing.T) {
 	}
 }
 
+// TestListSkipsAKeyXMLCannotCarry plants, before a block, a foreign key
+// holding a control character XML 1.0 cannot carry, and a space, a '+' and a
+// '%': the page parses, the key comes back exactly and is skipped, and the
+// block is listed.
+func TestListSkipsAKeyXMLCannotCarry(t *testing.T) {
+	r := newListRig(t)
+	prefix := freshPrefix()
+	s, _, rec, l := r.openAt(t, prefix, nil)
+
+	block := remote.Name{0xff, 1}
+	junk := prefix + "blocks/0 +%\x01"
+	r.plant(t, []string{junk, s.blockKey(block)}, func(int) []byte { return []byte("x") })
+	// The bucket's removal lists and batch-deletes in XML, which cannot carry
+	// this key, so it is deleted first, by its URL.
+	t.Cleanup(func() {
+		if _, err := r.b.Admin.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: &r.b.Name, Key: &junk}); err != nil {
+			t.Errorf("DeleteObject %q: %v", junk, err)
+		}
+	})
+
+	p, next, done, err := s.List(t.Context(), "", 10)
+	switch {
+	case err != nil:
+		t.Fatalf("List: %v", err)
+	case len(p) != 1 || p[0].Name != block || !done:
+		t.Fatalf("page %+v, done %v; want the one block, done", p, done)
+	case next != remote.Cursor(s.blockKey(block)):
+		t.Errorf("next %q, want the block's key %q", next, s.blockKey(block))
+	}
+
+	if got := rec.foreign.Load(); got != 1 {
+		t.Errorf("remote_list_foreign_total counted %d, want 1", got)
+	}
+
+	var warned []any
+	for _, m := range l.records(t) {
+		if m["level"] == "WARN" {
+			warned = append(warned, m["key"])
+		}
+	}
+	if len(warned) != 1 || warned[0] != junk {
+		t.Errorf("keys logged at Warn %q, want only %q", warned, junk)
+	}
+}
+
 // TestListOfAnEncodedPrefix lists under a prefix holding non-ASCII and
 // percent-encoded bytes, whose keys the store must match byte for byte.
 func TestListOfAnEncodedPrefix(t *testing.T) {

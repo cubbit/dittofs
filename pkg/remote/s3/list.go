@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/url"
 	"strings"
 	"time"
 
@@ -52,16 +53,19 @@ func (s *store) list(ctx context.Context, after remote.Cursor, n int) ([]remote.
 		return nil, after, false, nil, fmt.Errorf("remote/s3: list after a cursor outside %s: %w", blocks, remote.ErrInvalid)
 	}
 
-	// decision: no EncodingType is asked for and no key is decoded, so a key
-	// the service sends encoded unasked fails the prefix check and names the
-	// cause. The ceiling: a foreign key holding a character XML 1.0 cannot
-	// carry fails the reply's parse, ErrTransient on every retry of that
-	// cursor, so the walk stops there. Withdraw it, sending EncodingType=url
-	// and decoding each key, if such a key is ever found under a namespace.
+	// decision: the request asks for EncodingType=url and each key of a reply
+	// that says it is so encoded is decoded before any check, so a foreign key
+	// holding a character XML 1.0 cannot carry still parses and is skipped
+	// rather than failing every retry of its cursor. A reply that does not echo
+	// the encoding is read as sent: decoding it would turn a key's own '%' or
+	// '+' into other bytes. Of the reply's other encoded fields only the keys
+	// are read. Withdraw the echo check if a service is found that encodes
+	// its keys without saying so.
 	in := &s3.ListObjectsV2Input{
-		Bucket:  &s.c.cfg.Bucket,
-		Prefix:  &blocks,
-		MaxKeys: new(int32(min(n, math.MaxInt32))),
+		Bucket:       &s.c.cfg.Bucket,
+		Prefix:       &blocks,
+		MaxKeys:      new(int32(min(n, math.MaxInt32))),
+		EncodingType: types.EncodingTypeUrl,
 	}
 	if after != "" {
 		in.StartAfter = new(string(after))
@@ -72,20 +76,20 @@ func (s *store) list(ctx context.Context, after remote.Cursor, n int) ([]remote.
 		return nil, after, false, nil, err
 	}
 
-	return s.readPage(ctx, after, n, out.Contents, out.IsTruncated)
+	return s.readPage(ctx, after, n, out.Contents, out.IsTruncated, out.EncodingType == types.EncodingTypeUrl)
 }
 
 // readPage reads one ListObjectsV2 reply: the blocks among its keys, the
 // cursor of its last key, whether the walk is done, and the keys that are not
-// block names. A reply of more than n keys is read as its first n, truncated,
-// and one that leaves out IsTruncated is read as truncated when it holds any
-// key, so a service that omits the field costs one more, empty, page, never a
-// block. A page marked truncated that holds no key cannot advance, and a key
-// outside the request's prefix or not sorting past the one before it, and a
-// block without its size or time, are a reply the walk cannot trust: each is
+// block names. With encoded, each key is URL-decoded before any check. A
+// reply of more than n keys is read as its first n, truncated, and one that
+// leaves out IsTruncated is read as truncated when it holds any key, so a
+// service that omits the field costs one more, empty, page, never a block. A page marked truncated that holds no key cannot advance, and a key
+// outside the request's prefix or not sorting past the one before it, a key
+// that does not decode, and a block without its size or time, are a reply the walk cannot trust: each is
 // remote.ErrTransient. ctx is checked before each key, so a context ended
 // mid-page ends the call with its error.
-func (s *store) readPage(ctx context.Context, after remote.Cursor, n int, contents []types.Object, isTruncated *bool) ([]remote.Info, remote.Cursor, bool, []string, error) {
+func (s *store) readPage(ctx context.Context, after remote.Cursor, n int, contents []types.Object, isTruncated *bool, encoded bool) ([]remote.Info, remote.Cursor, bool, []string, error) {
 	// decision: a missing IsTruncated is read as more to come whenever the page
 	// holds a key, not only when it holds n: a service caps a page at its own
 	// maximum (1,000 for S3) whatever max-keys asks, so a short page is no sign
@@ -121,6 +125,14 @@ func (s *store) readPage(ctx context.Context, after remote.Cursor, n int, conten
 		// fault of the service. Withdraw it if a service is found to send such
 		// a reply on every retry.
 		k := aws.ToString(o.Key)
+		if encoded {
+			d, err := url.QueryUnescape(k)
+			if err != nil {
+				return nil, after, false, nil, fmt.Errorf("remote/s3: list: key %q does not URL-decode: %w", k, remote.ErrTransient)
+			}
+			k = d
+		}
+
 		if !strings.HasPrefix(k, blocks) || k <= prev {
 			return nil, after, false, nil, fmt.Errorf("remote/s3: list: key %q after %q, outside %s or out of order: %w", k, prev, blocks, remote.ErrTransient)
 		}
