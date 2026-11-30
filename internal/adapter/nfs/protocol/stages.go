@@ -82,7 +82,8 @@ type stage struct {
 	served      served
 	errs        *core.ErrorTable
 	conn        *core.Conn
-	bound       *Bound // the connection's sessions; nil without a connection
+	bound       *Bound        // the connection's sessions; nil without a connection
+	control     *core.OpTable // RPCSEC_GSS's control procedures
 	established atomic.Bool
 }
 
@@ -194,13 +195,15 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 		return nil, nil, errRPCMismatch
 	}
 
+	if gh != nil && gh.control() {
+		return s.routeControl(gh)
+	}
 	flavour, sys, err := checkAuth(c)
 	if err != nil {
 		return nil, nil, err
 	}
-	if flavour == wire.AuthGSS && (gh == nil || gh.control() || gh.g == nil) {
-		// Only a data call the GSS stage verified is routed; the control
-		// procedures go to no program.
+	if flavour == wire.AuthGSS && (gh == nil || gh.g == nil) {
+		// Only a data call the GSS stage verified is routed.
 		return nil, nil, errAuthCred
 	}
 	prog, vers := c.Program(), c.Version()
@@ -249,6 +252,23 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 	}
 
 	return table, &r.req, nil
+}
+
+// routeControl routes an RPCSEC_GSS control procedure to the control table,
+// whatever the program it names (RFC 2203 section 5.2): its request proves
+// nothing, and carries the header, which INIT signs its reply through.
+func (s *stage) routeControl(gh *gssHeader) (*core.OpTable, *core.Request, error) {
+	if s.conn != nil && s.established.CompareAndSwap(false, true) {
+		s.conn.Established()
+	}
+	var addr netip.Addr
+	if s.conn != nil {
+		addr = s.conn.Remote()
+	}
+	c := gh.call()
+	r := &core.Request{Level: core.NeedsNothing, Conn: s.conn, State: gh, Protocol: callProtocol(c.Program(), c.Version())}
+	r.Call = vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofNone, Protection: vfs.ProtectionNone, Client: addr}}
+	return s.control, r, nil
 }
 
 // callRequest is a call's request and the group list its Identity's claims

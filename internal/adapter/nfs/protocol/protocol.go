@@ -5,6 +5,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // framer is RFC 5531 section 11's record marking: a record comes in fragments,
@@ -25,8 +26,10 @@ type Protocol struct {
 	errs   *core.ErrorTable // the stages' error table, which every connection shares
 	cache  *replayCache     // the one duplicate-request cache every connection shares
 	limit  int64            // the cache's byte bound
-	gss    *gssTable        // the RPCSEC_GSS contexts every connection shares
-	maxGSS int              // the context table's cap
+	gss     *gssTable     // the RPCSEC_GSS contexts every connection shares
+	maxGSS  int           // the context table's cap
+	control *core.OpTable // RPCSEC_GSS's control procedures
+	svc     vfs.Service   // what an INIT signs in through
 }
 
 // Option changes how New builds the protocol.
@@ -37,6 +40,19 @@ type Option func(*Protocol)
 // with few calls.
 func ReplayBytes(n int64) Option {
 	return func(p *Protocol) { p.limit = n }
+}
+
+// GSSContexts sets the RPCSEC_GSS context table's cap, which is 10 000 when
+// New is given no such option. A test sets a small one to see eviction with
+// few contexts.
+func GSSContexts(n int) Option {
+	return func(p *Protocol) { p.maxGSS = n }
+}
+
+// SignIn sets the service an RPCSEC_GSS INIT signs a client in through.
+// Without it every INIT is refused CREDPROBLEM.
+func SignIn(svc vfs.Service) Option {
+	return func(p *Protocol) { p.svc = svc }
 }
 
 // New is the protocol over t, which holds every table its router may return;
@@ -61,6 +77,7 @@ func New(t Tables, b *resources.Budgets, c Clock, opts ...Option) *Protocol {
 		conn = b.Connection
 	}
 	p.gss = newGSSTable(conn, c, p.maxGSS)
+	p.control = newControl(p.gss, p.svc)
 
 	return p
 }
@@ -76,7 +93,7 @@ func (p *Protocol) Framer() core.Framer { return framer{} }
 // core's defaults; the replay stage is built over the connection's own
 // address and the shared cache, so one cache answers every connection.
 func (p *Protocol) NewConn(c *core.Conn) core.Stages {
-	s := &stage{errs: p.errs, conn: c}
+	s := &stage{errs: p.errs, conn: c, control: p.control}
 	if c != nil {
 		s.served = newServed(c.Settings().(settings.NFS).Versions, p.tables)
 		s.bound = new(Bound)
@@ -98,7 +115,7 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 
 // Tables is every non-nil table New was given.
 func (p *Protocol) Tables() []*core.OpTable {
-	var ts []*core.OpTable
+	ts := []*core.OpTable{p.control}
 	for _, t := range []*core.OpTable{p.tables.V3, p.tables.V4, p.tables.Mount, p.tables.NLM, p.tables.NSM} {
 		if t != nil {
 			ts = append(ts, t)

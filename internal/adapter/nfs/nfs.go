@@ -52,7 +52,7 @@ func newAdapter(d adapter.Deps, s settings.NFS, c protocol.Clock, opts ...protoc
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
 		Port:     s.Port,
-		Protocol: protocol.New(tables(d), d.Budgets, c, opts...),
+		Protocol: protocol.New(tables(d), d.Budgets, c, append([]protocol.Option{protocol.SignIn(d.VFS)}, opts...)...),
 	})
 }
 
