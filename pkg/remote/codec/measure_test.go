@@ -208,8 +208,8 @@ func TestPutStoresInEveryChecksumMode(t *testing.T) {
 
 // A Put keeps its plan: a second Attempt ranges src once, only to send. The
 // first ranges it twice, planning and sending, or three times when the store
-// takes an MD5 and the lengths had to be measured first; a measuring pass is
-// counted once per plan.
+// takes an MD5, which needs a pass of its own once every length is known,
+// declared or measured; a measuring pass is counted once per plan.
 func TestPutRangesSrcOnceOnARetry(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
