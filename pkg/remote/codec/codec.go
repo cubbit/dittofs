@@ -119,13 +119,22 @@ type Store struct {
 // New builds the codec over st. It refuses a nil store, chain, function,
 // Logger, Recorder or CPU, and a MaxChunk below 1, rather than default them
 // (RFC 0 §1.2). An unknown Version is not refused: such a codec refuses to
-// write and still reads (RFC 4 §3.5).
+// write and still reads (RFC 4 §3.5). For now New refuses every codec once
+// its fields check out: see the decision below.
 func New(st store, cfg Config, d Deps) (*Store, error) {
-	return newStore(st, cfg, d, []uint8{1})
+	if _, err := newStore(st, cfg, d, []uint8{1}); err != nil {
+		return nil, err
+	}
+	// decision: New refuses every codec while Get and Health still answer
+	// with a refusal, so nothing outside the package's tests holds a Store
+	// whose stub Health a syncer's probe would record as the store's verdict.
+	// Remove this refusal once Get and Health are real.
+	return nil, fmt.Errorf("codec: New refuses until Get and Health are implemented: %w", remote.ErrInvalid)
 }
 
-// newStore is New over the format versions known, which a test widens to
-// show a write version below the newest one known.
+// newStore is New's build over the format versions known. The package's
+// tests build through it while New refuses, and widen known to show a write
+// version below the newest one known.
 func newStore(st store, cfg Config, d Deps, known []uint8) (*Store, error) {
 	for _, f := range []struct {
 		name  string
