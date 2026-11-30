@@ -53,7 +53,7 @@ func GSSContexts(n int) Option {
 }
 
 // SignIn sets the service an RPCSEC_GSS INIT signs a client in through.
-// Without it every INIT is refused CREDPROBLEM.
+// Without it every INIT is answered GSS_S_FAILURE.
 func SignIn(svc vfs.Service) Option {
 	return func(p *Protocol) { p.svc = svc }
 }

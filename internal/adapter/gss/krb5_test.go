@@ -127,10 +127,12 @@ func TestKerberosCompletesInOneStep(t *testing.T) {
 }
 
 // Every error of the exchange, SignIn's and the mechanism's own, is the
-// logon failure, with no Context and no token out, and a token whose framing
-// is refused never reaches SignIn. Catches an error passed through as another
-// kind, an error that leaves a context, and a framing left for SignIn to
-// refuse.
+// logon failure, with no Context and no token out, and keeps its cause:
+// SignIn's sentinel, ErrInvalid for a token its framing refuses, which never
+// reaches SignIn, and ErrWrongMech for another mechanism's OID. Catches an
+// error that is not a logon failure, a cause dropped or misnamed, which NFS
+// reads for its major status, an error that leaves a context, and a framing
+// left for SignIn to refuse.
 func TestKerberosRefusals(t *testing.T) {
 	f := newFixture(t)
 	faults := vfstest.Faults(f.svc)
@@ -143,18 +145,19 @@ func TestKerberosRefusals(t *testing.T) {
 		name    string
 		signIn  error // SignIn's answer, through the fault wrapper; nil: memory's own
 		framing bool  // refused by its framing, before SignIn
+		cause   error // the sentinel the error carries beside ErrLogonFailure; nil: none
 		tok     func(t *testing.T) []byte
 	}{
 		{name: "SignIn's ErrLogonFailure", signIn: vfs.ErrLogonFailure, tok: admin},
-		{name: "SignIn's ErrInvalid", signIn: vfs.ErrInvalid, tok: admin},
-		{name: "SignIn's ErrUnavailable", signIn: vfs.ErrUnavailable, tok: admin},
+		{name: "SignIn's ErrInvalid", signIn: vfs.ErrInvalid, cause: vfs.ErrInvalid, tok: admin},
+		{name: "SignIn's ErrUnavailable", signIn: vfs.ErrUnavailable, cause: vfs.ErrUnavailable, tok: admin},
 		{name: "a principal with no record", tok: func(t *testing.T) []byte {
 			return token(t, identitytest.TicketOpts{Client: "bob"})
 		}},
 		{name: "an RFC 8009 authenticator subkey", tok: func(t *testing.T) []byte {
 			return token(t, identitytest.TicketOpts{Client: "admin", Subkey: identitytest.NewKey(etypeID.AES128_CTS_HMAC_SHA256_128)})
 		}},
-		{name: "another mechanism's OID", framing: true, tok: func(t *testing.T) []byte {
+		{name: "another mechanism's OID", framing: true, cause: gss.ErrWrongMech, tok: func(t *testing.T) []byte {
 			tok := admin(t)
 			// Microsoft's legacy Kerberos OID, 1.2.840.48018.1.2.2, as long as
 			// Kerberos's, in its place after the tag and two-byte length.
@@ -163,14 +166,14 @@ func TestKerberosRefusals(t *testing.T) {
 			}
 			return append(append(append([]byte{}, tok[:6]...), 0x2a, 0x86, 0x48, 0x82, 0xf7, 0x12, 0x01, 0x02, 0x02), tok[15:]...)
 		}},
-		{name: "a token whose framing runs past its bytes", framing: true, tok: func(t *testing.T) []byte {
+		{name: "a token whose framing runs past its bytes", framing: true, cause: vfs.ErrInvalid, tok: func(t *testing.T) []byte {
 			tok := admin(t)
 			return tok[:len(tok)-1]
 		}},
-		{name: "a byte after the token's length", framing: true, tok: func(t *testing.T) []byte {
+		{name: "a byte after the token's length", framing: true, cause: vfs.ErrInvalid, tok: func(t *testing.T) []byte {
 			return append(admin(t), 0)
 		}},
-		{name: "no token", framing: true, tok: func(*testing.T) []byte { return nil }},
+		{name: "no token", framing: true, cause: vfs.ErrInvalid, tok: func(*testing.T) []byte { return nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tok := tc.tok(t)
@@ -186,9 +189,9 @@ func TestKerberosRefusals(t *testing.T) {
 			if !errors.Is(err, vfs.ErrLogonFailure) {
 				t.Errorf("Step = %v, want ErrLogonFailure", err)
 			}
-			for _, other := range []error{vfs.ErrInvalid, vfs.ErrUnavailable} {
-				if errors.Is(err, other) {
-					t.Errorf("Step = %v, which also matches %v; want only ErrLogonFailure", err, other)
+			for _, s := range []error{vfs.ErrInvalid, vfs.ErrUnavailable, gss.ErrWrongMech} {
+				if want := s == tc.cause; errors.Is(err, s) != want {
+					t.Errorf("errors.Is(Step = %v, %v) = %v, want %v", err, s, !want, want)
 				}
 			}
 			if out != nil || done || mech.Context() != nil {

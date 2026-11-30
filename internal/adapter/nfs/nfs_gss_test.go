@@ -368,10 +368,11 @@ func TestAGSSCallReachesItsHandlerAsItsPrincipal(t *testing.T) {
 }
 
 // frameToken is inner as RFC 2743 section 3.1's initial context token under
-// the mechanism OID oid, its tag and length included.
+// the mechanism OID oid, its tag and DER length included; the body is
+// shorter than 128 bytes, so its length takes the short form.
 func frameToken(oid, inner []byte) []byte {
 	body := append(append([]byte{}, oid...), inner...)
-	return append([]byte{0x60, 0x82, byte(len(body) >> 8), byte(len(body))}, body...)
+	return append([]byte{0x60, byte(len(body))}, body...)
 }
 
 // The DER encodings of NTLM's and SPNEGO's mechanism OIDs,
@@ -381,24 +382,31 @@ var (
 	spnegoOID = []byte{0x06, 0x06, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x02}
 )
 
-// Every INIT the server refuses is CREDPROBLEM, MSG_DENIED with no verifier,
-// with no context added and no call served: a ticket for cifs/ rather than
-// nfs/, an AP-REQ sent a second time, a ticket under a key the service lacks,
-// a principal with no record, a token naming NTLM's or SPNEGO's mechanism,
-// and SignIn failing ErrInvalid or ErrUnavailable. A token refused by its
-// mechanism never reaches SignIn. Catches an error answered as a guest or
-// an anonymous context, a ticket for another service accepted, and a
-// mechanism other than Kerberos accepted over NFS.
-func TestEveryRefusedINITIsCredProblem(t *testing.T) {
+// Every failed INIT, and a CONTINUE_INIT naming an established context, is
+// an accepted rpc_gss_init_res carrying the major status its cause names,
+// its handle and token empty, its minor status and window 0, under an empty
+// AUTH_NONE verifier: SignIn failing ErrLogonFailure, ErrInvalid and
+// ErrUnavailable, a token naming NTLM's or SPNEGO's mechanism, a token with
+// no 0x60 tag, a CONTINUE_INIT, and SignIn's own refusals of a ticket for
+// cifs/, an AP-REQ sent again, a ticket under a key the service lacks and a
+// principal with no record. Each adds no context, charges nothing, serves
+// no call, and leaves the established context answering. A token its
+// mechanism refuses never reaches SignIn. Catches a failed INIT answered
+// CREDPROBLEM, which RFC 2203 section 5.2.3.2 bars from context creation,
+// a cause answered under another major status, an error answered as a guest
+// or an anonymous context, and a mechanism other than Kerberos accepted.
+func TestEveryFailedINITAnswersItsMajorStatus(t *testing.T) {
+	const (
+		badMech        = 1 << 16  // GSS_S_BAD_MECH
+		noContext      = 8 << 16  // GSS_S_NO_CONTEXT
+		defectiveToken = 9 << 16  // GSS_S_DEFECTIVE_TOKEN
+		failure        = 13 << 16 // GSS_S_FAILURE
+	)
 	f := newGSSFixture(t, 1<<20)
 	s := f.serve(t)
 	c := client(t, s.addr)
-	_, replayed := f.initiator(t, memory.Ticket{Client: "admin"})
-	g, _, err := c.InitGSS(within(t), replayed)
-	if err != nil || g == nil {
-		t.Fatalf("the first INIT of the AP-REQ = %v; want a context", err)
-	}
-	f.live++
+	init, replayed := f.initiator(t, memory.Ticket{Client: "admin"})
+	est := f.establish(t, c, init, replayed)
 	built := s.b.Connection.Reserved()
 	token := func(o memory.Ticket) func() []byte {
 		return func() []byte {
@@ -407,20 +415,40 @@ func TestEveryRefusedINITIsCredProblem(t *testing.T) {
 		}
 	}
 	admin := token(memory.Ticket{Client: "admin"})
+	continueInit := func(ctx context.Context, tok []byte) (*nfsclient.GSS, nfsclient.Reply, error) {
+		cred := append(binary.BigEndian.AppendUint32(nil, 1), 0, 0, 0, nfsclient.GSSContinueInit, 0, 0, 0, 0, 0, 0, 0, nfsclient.GSSSvcNone)
+		cred = append(binary.BigEndian.AppendUint32(cred, uint32(len(est.Handle))), est.Handle...)
+		args := append(binary.BigEndian.AppendUint32(nil, uint32(len(tok))), tok...)
+		args = append(args, make([]byte, (4-len(tok)%4)%4)...)
+		rep, err := c.Do(ctx, nfsclient.Call{Prog: progNFS, Vers: 3, Proc: 0, Cred: nfsclient.Auth{Flavour: nfsclient.AuthGSS, Body: cred}, Args: args})
+		if err != nil || rep.Denied || rep.Stat != 0 {
+			return nil, rep, err
+		}
+		return initRes(t, rep), rep, nil
+	}
 	for _, tc := range []struct {
 		name     string
 		signIn   error // SignIn's answer through the fault wrapper; nil: memory's own
 		token    func() []byte
+		cont     bool // sent as a CONTINUE_INIT naming the established context
 		reaching bool // the token reaches SignIn
+		major    uint32
 	}{
-		{name: "a ticket for cifs/", token: token(memory.Ticket{Client: "admin", Service: "cifs/nas.test"}), reaching: true},
-		{name: "an AP-REQ sent again", token: func() []byte { return replayed }, reaching: true},
-		{name: "a ticket under a key the service lacks", token: token(memory.Ticket{Client: "admin", WeakKey: true}), reaching: true},
-		{name: "a principal with no record", token: token(memory.Ticket{Client: "bob"}), reaching: true},
-		{name: "SignIn's ErrInvalid", signIn: vfs.ErrInvalid, token: admin},
-		{name: "SignIn's ErrUnavailable", signIn: vfs.ErrUnavailable, token: admin},
-		{name: "NTLM's mechanism", token: func() []byte { return frameToken(ntlmOID, []byte("NTLMSSP\x00\x01\x00\x00\x00")) }},
-		{name: "SPNEGO's mechanism", token: func() []byte { return frameToken(spnegoOID, []byte{0xa0, 0x00}) }},
+		{name: "SignIn's ErrLogonFailure", signIn: vfs.ErrLogonFailure, token: admin, major: failure},
+		{name: "SignIn's ErrInvalid", signIn: vfs.ErrInvalid, token: admin, major: defectiveToken},
+		{name: "SignIn's ErrUnavailable", signIn: vfs.ErrUnavailable, token: admin, major: failure},
+		{name: "NTLM's mechanism", token: func() []byte { return frameToken(ntlmOID, []byte("NTLMSSP\x00\x01\x00\x00\x00")) }, major: badMech},
+		{name: "SPNEGO's mechanism", token: func() []byte { return frameToken(spnegoOID, []byte{0xa0, 0x00}) }, major: badMech},
+		{name: "no 0x60 tag", token: func() []byte {
+			tok := admin()
+			tok[0] = 0x30
+			return tok
+		}, major: defectiveToken},
+		{name: "a CONTINUE_INIT", token: admin, cont: true, major: noContext},
+		{name: "a ticket for cifs/", token: token(memory.Ticket{Client: "admin", Service: "cifs/nas.test"}), reaching: true, major: failure},
+		{name: "an AP-REQ sent again", token: func() []byte { return replayed }, reaching: true, major: failure},
+		{name: "a ticket under a key the service lacks", token: token(memory.Ticket{Client: "admin", WeakKey: true}), reaching: true, major: failure},
+		{name: "a principal with no record", token: token(memory.Ticket{Client: "bob"}), reaching: true, major: failure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tok := tc.token()
@@ -428,11 +456,21 @@ func TestEveryRefusedINITIsCredProblem(t *testing.T) {
 				f.faults.Fail(vfs.OpSignIn, tc.signIn)
 			}
 			f.svc.Reset()
-			g, rep, err := c.InitGSS(within(t), tok)
-			if g != nil {
-				t.Fatalf("INIT set up a context %x; want it refused", g.Handle)
+			send := c.InitGSS
+			if tc.cont {
+				send = continueInit
 			}
-			deniedGSS(t, "INIT", rep, err, authCredProblem)
+			g, rep, err := send(within(t), tok)
+			if err != nil || g == nil {
+				t.Fatalf("the failed INIT = %+v, %v; want an accepted rpc_gss_init_res", rep, err)
+			}
+			if g.Major != tc.major || g.Minor != 0 || g.Window != 0 || len(g.Handle) != 0 || len(g.Token) != 0 {
+				t.Errorf("the failed INIT answered major %#x, minor %d, window %d, handle %x, token %x; want major %#x and nothing else",
+					g.Major, g.Minor, g.Window, g.Handle, g.Token, tc.major)
+			}
+			if rep.Verf.Flavour != authNone || len(rep.Verf.Body) != 0 {
+				t.Errorf("its verifier = %+v, want an empty AUTH_NONE", rep.Verf)
+			}
 			if left := f.faults.Disarm(); len(left) != 0 {
 				t.Errorf("SignIn's armed answer never fired: %v", left)
 			}
@@ -440,11 +478,14 @@ func TestEveryRefusedINITIsCredProblem(t *testing.T) {
 				t.Errorf("the INIT reached the service with %v, want SignIn reached %v", ops, tc.reaching)
 			}
 			if got := s.b.Connection.Reserved(); got != built {
-				t.Errorf("the connection-state budget holds %d bytes after the refusal, want %d: a context added or a charge kept", got, built)
+				t.Errorf("the connection-state budget holds %d bytes after the failure, want %d: a context added or a charge kept", got, built)
 			}
 			if got := s.rows.take(); len(got) != 0 {
-				t.Errorf("the refusal served %+v", got)
+				t.Errorf("the failure served %+v", got)
 			}
+			rep, err = c.DoGSS(within(t), est, nfsclient.GSSSvcNone, getattr)
+			served(t, "a call on the established context after it", rep, err)
+			s.rows.take()
 		})
 	}
 }
@@ -517,27 +558,6 @@ func TestAChangedHeaderIsCredProblem(t *testing.T) {
 			}
 		})
 	}
-	s.rows.take()
-}
-
-// A CONTINUE_INIT naming an established context is CREDPROBLEM, and the
-// context still serves the next call: Kerberos completes in one leg, so no
-// exchange is ever in progress. Catches a continuation that resets or
-// replaces a context.
-func TestAContinueInitLeavesTheContext(t *testing.T) {
-	f := newGSSFixture(t, 1<<20)
-	s := f.serve(t)
-	c := client(t, s.addr)
-	g := f.setUp(t, c, "admin")
-	_, tok := f.initiator(t, memory.Ticket{Client: "admin"})
-	cred := append(binary.BigEndian.AppendUint32(nil, 1), 0, 0, 0, nfsclient.GSSContinueInit, 0, 0, 0, 0, 0, 0, 0, nfsclient.GSSSvcNone)
-	cred = append(binary.BigEndian.AppendUint32(cred, uint32(len(g.Handle))), g.Handle...)
-	args := append(binary.BigEndian.AppendUint32(nil, uint32(len(tok))), tok...)
-	args = append(args, make([]byte, (4-len(tok)%4)%4)...)
-	rep, err := c.Do(within(t), nfsclient.Call{Prog: progNFS, Vers: 3, Proc: 0, Cred: nfsclient.Auth{Flavour: nfsclient.AuthGSS, Body: cred}, Args: args})
-	deniedGSS(t, "a CONTINUE_INIT naming the context", rep, err, authCredProblem)
-	rep, err = c.DoGSS(within(t), g, nfsclient.GSSSvcNone, getattr)
-	served(t, "a call on the context after it", rep, err)
 	s.rows.take()
 }
 

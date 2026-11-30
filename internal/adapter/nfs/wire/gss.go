@@ -34,9 +34,14 @@ const (
 	AuthRejectedCred uint32 = 2
 )
 
-// GSSDefectiveToken is GSS_S_DEFECTIVE_TOKEN, the major status of a context
-// token the server will not read (RFC 2743 section 1.2.1.1).
-const GSSDefectiveToken uint32 = 9 << 16
+// The GSS major statuses a failed context creation answers (RFC 2743
+// section 1.2.1.1), each a routine error in bits 16 to 23.
+const (
+	GSSBadMech        uint32 = 1 << 16  // GSS_S_BAD_MECH: a token of another mechanism
+	GSSNoContext      uint32 = 8 << 16  // GSS_S_NO_CONTEXT: no exchange to continue
+	GSSDefectiveToken uint32 = 9 << 16  // GSS_S_DEFECTIVE_TOKEN: a token the server will not read
+	GSSFailure        uint32 = 13 << 16 // GSS_S_FAILURE: any other failure
+)
 
 // gssVersion is RPCSEC_GSS_VERS_1, the only version.
 const gssVersion uint32 = 1

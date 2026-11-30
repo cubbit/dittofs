@@ -20,30 +20,21 @@ var errGSSRejected = errors.New("nfs: RPCSEC_GSS: no room to charge a context")
 // gssControl is the control procedures' handlers (RFC 2203 section 5.2):
 // INIT sets up a context through the service's SignIn and adds it to the
 // table, CONTINUE_INIT continues no exchange, DESTROY ends the context its
-// checksum proved once its reply is signed.
+// checksum proved once its reply is signed. A failed INIT or CONTINUE_INIT
+// is an accepted rpc_gss_init_res carrying a GSS major status, its handle and
+// token empty and its verifier AUTH_NONE, never CREDPROBLEM or CTXPROBLEM,
+// which RFC 2203 section 5.2.3.2 bars from replies to context creation.
 type gssControl struct {
 	table *gssTable
 	ex    *gss.Exchanges
-	svc   vfs.Service // nil: every INIT is refused CREDPROBLEM
+	svc   vfs.Service // nil: every INIT is answered GSS_S_FAILURE
 }
 
 // newControl is the control table, keyed by the credential's control
 // procedure, served at version 0 whatever the program (RFC 2203 section 5.2).
-//
-// decision: an INIT or CONTINUE_INIT that fails is refused CREDPROBLEM, as
-// RFC 20 section 4.4 has it, not answered rpc_gss_init_res with a GSS major
-// status as knfsd answers, which is a divergence a capture diff shows. RFC
-// 2203 section 5.2.3.2 forbids CREDPROBLEM in a reply to context creation,
-// and two refusals follow it already: an oversize token, answered
-// GSS_S_DEFECTIVE_TOKEN, and a budget with no room, answered
-// AUTH_REJECTEDCRED. No supported client retries a failed INIT either way:
-// libtirpc gives an RPCSEC_GSS client no refresh and rpc.gssd sends a fresh
-// AP-REQ at its next upcall. Overturned if a supported client is shown to
-// retry a CREDPROBLEM where it would give up on the major status.
 func newControl(t *gssTable, svc vfs.Service) *core.OpTable {
 	c := &gssControl{table: t, ex: gss.NewExchanges(), svc: svc}
 	tab := core.NewOpTable(ErrorTable(core.Status(wire.StatusAccept|wire.AcceptSystemErr),
-		core.ErrorRow{Err: errGSSCredProblem, Status: core.Status(wire.StatusAuth | wire.AuthCredProblem)},
 		core.ErrorRow{Err: errGSSRejected, Status: core.Status(wire.StatusAuth | wire.AuthRejectedCred)},
 	), false,
 		core.Row[gssInitArg, gssInitRes](wire.GSSProcInit, "rpcsec_gss_init", core.NeedsNothing, c.init),
@@ -61,7 +52,8 @@ func newControl(t *gssTable, svc vfs.Service) *core.OpTable {
 // mechanism, whose SignIn names the NFS service, the NFS transport and the
 // connection's address; a context SignIn made joins the table, and the reply
 // carries its handle, the window and the AP-REP, signed as the MIC of the
-// window.
+// window. A failed exchange releases the charge and answers the major status
+// its cause names.
 func (c *gssControl) init(ctx context.Context, r *core.Request, a gssInitArg) (gssInitRes, error) {
 	if len(a.token) > gssMaxInitToken {
 		return gssInitRes{major: wire.GSSDefectiveToken}, nil
@@ -72,7 +64,7 @@ func (c *gssControl) init(ctx context.Context, r *core.Request, a gssInitArg) (g
 	}
 	if c.svc == nil {
 		res.release()
-		return gssInitRes{}, errGSSCredProblem
+		return gssInitRes{major: wire.GSSFailure}, nil
 	}
 	var addr netip.Addr
 	if r.Conn != nil {
@@ -80,13 +72,13 @@ func (c *gssControl) init(ctx context.Context, r *core.Request, a gssInitArg) (g
 	}
 	step := vfs.SignInStep{Service: vfs.ServiceNFS, Transport: vfs.TransportNFS, Client: addr}
 	// decision: an exchange runs the Kerberos mechanism alone, so a token
-	// naming SPNEGO's or NTLM's mechanism is refused CREDPROBLEM: every NFS
+	// naming SPNEGO's or NTLM's mechanism is answered GSS_S_BAD_MECH: every NFS
 	// client sets up a krb5 context directly. Overturned if a client is
 	// shown to need another mechanism over NFS.
 	out, g, err := c.ex.Step(ctx, "", func() gss.Mechanism { return gss.Kerberos(c.svc, step) }, a.token)
 	if err != nil {
 		res.release()
-		return gssInitRes{}, errGSSCredProblem
+		return gssInitRes{major: gssMajor(err)}, nil // no context: the verifier stays AUTH_NONE
 	}
 	handle := c.table.insert(res, g)
 	if gh, ok := r.State.(*gssHeader); ok {
@@ -97,17 +89,32 @@ func (c *gssControl) init(ctx context.Context, r *core.Request, a gssInitArg) (g
 
 // continueInit continues the exchange the credential's handle names. The
 // Kerberos mechanism completes in one leg, so none is ever in progress and
-// every CONTINUE_INIT is refused CREDPROBLEM, a context the handle names
-// left as it was.
+// every CONTINUE_INIT is answered GSS_S_NO_CONTEXT, a context the handle
+// names left as it was.
 func (c *gssControl) continueInit(ctx context.Context, r *core.Request, a gssInitArg) (gssInitRes, error) {
 	var key gss.Key
 	if gh, ok := r.State.(*gssHeader); ok {
 		key = gss.Key(gh.cred.Handle)
 	}
-	if _, _, err := c.ex.Step(ctx, key, nil, a.token); err != nil {
-		return gssInitRes{}, errGSSCredProblem
+	_, _, err := c.ex.Step(ctx, key, nil, a.token)
+	return gssInitRes{major: gssMajor(err)}, nil
+}
+
+// gssMajor is the GSS major status of a failed exchange (RFC 21 section 10):
+// a token of another mechanism GSS_S_BAD_MECH, a token the mechanism cannot
+// read GSS_S_DEFECTIVE_TOKEN, a continuation with no exchange
+// GSS_S_NO_CONTEXT, and every other failure, a refused ticket and a store or
+// keytab fault alike, GSS_S_FAILURE.
+func gssMajor(err error) uint32 {
+	switch {
+	case errors.Is(err, gss.ErrWrongMech):
+		return wire.GSSBadMech
+	case errors.Is(err, vfs.ErrInvalid):
+		return wire.GSSDefectiveToken
+	case errors.Is(err, gss.ErrNoExchange):
+		return wire.GSSNoContext
 	}
-	return gssInitRes{}, errGSSCredProblem
+	return wire.GSSFailure
 }
 
 // destroy answers a DESTROY whose checksum the stage verified; the stage

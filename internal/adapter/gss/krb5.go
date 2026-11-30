@@ -36,7 +36,9 @@ type kerberos struct {
 }
 
 // Step takes the initiator's one token. Every error, SignIn's and the
-// mechanism's own, is ErrLogonFailure, and leaves no Context.
+// mechanism's own, is ErrLogonFailure, and leaves no Context. It keeps its
+// cause: SignIn's error is wrapped as it is, a token the framing refuses is
+// also vfs.ErrInvalid, and one naming another mechanism ErrWrongMech.
 func (k *kerberos) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 	if k.stepped {
 		return nil, false, logonFailure(errors.New("a token after the first"))
@@ -71,16 +73,22 @@ func (k *kerberos) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 
 func (k *kerberos) Context() *Context { return k.ctx }
 
-// logonFailure is err as the one failure an exchange answers.
+// ErrWrongMech is an initial context token naming a mechanism other than
+// Kerberos.
+var ErrWrongMech = errors.New("gss: a token of another mechanism")
+
+// logonFailure is err as the one failure an exchange answers, err's own
+// sentinels kept.
 func logonFailure(err error) error {
-	return fmt.Errorf("%w: gss: kerberos: %v", vfs.ErrLogonFailure, err)
+	return fmt.Errorf("%w: gss: kerberos: %w", vfs.ErrLogonFailure, err)
 }
 
 // unframe is the Kerberos message inside tok, an RFC 2743 §3.1 initial
 // context token of the Kerberos mechanism whose RFC 4121 §4.1 token ID is
 // id: the tag 0x60, a DER length covering every byte after it, the
 // mechanism's OID, the token ID and the message. The message is a slice of
-// tok.
+// tok. A token refused is vfs.ErrInvalid, or ErrWrongMech if it names
+// another mechanism.
 //
 // decision: develop's framing, which this one lifts, also accepted a raw
 // AP-REQ with no RFC 2743 §3.1 wrapper, bytes past the token's length, and
@@ -91,25 +99,25 @@ func logonFailure(err error) error {
 // client the capture corpus holds sends any of the three.
 func unframe(tok []byte, id uint16) ([]byte, error) {
 	if len(tok) == 0 || tok[0] != 0x60 {
-		return nil, errors.New("not an initial context token")
+		return nil, fmt.Errorf("%w: not an initial context token", vfs.ErrInvalid)
 	}
 	n, l, err := derLength(tok[1:])
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", vfs.ErrInvalid, err)
 	}
 	body := tok[1+l:]
 	if n != uint64(len(body)) {
-		return nil, fmt.Errorf("token length %d, %d bytes follow", n, len(body))
+		return nil, fmt.Errorf("%w: token length %d, %d bytes follow", vfs.ErrInvalid, n, len(body))
 	}
 	if !bytes.HasPrefix(body, krb5OID) {
-		return nil, errors.New("not the Kerberos mechanism")
+		return nil, ErrWrongMech
 	}
 	body = body[len(krb5OID):]
 	if len(body) < 2 {
-		return nil, errors.New("no token ID")
+		return nil, fmt.Errorf("%w: no token ID", vfs.ErrInvalid)
 	}
 	if got := binary.BigEndian.Uint16(body); got != id {
-		return nil, fmt.Errorf("token ID %#04x, want %#04x", got, id)
+		return nil, fmt.Errorf("%w: token ID %#04x, want %#04x", vfs.ErrInvalid, got, id)
 	}
 	return body[2:], nil
 }
