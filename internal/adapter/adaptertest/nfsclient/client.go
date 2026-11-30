@@ -92,7 +92,7 @@ func (c *Client) Do(ctx context.Context, call Call) (Reply, error) {
 		xid = c.xid.Add(1)
 	}
 
-	if err := c.Send(encodeCall(xid, call)); err != nil {
+	if err := c.Send(Encode(xid, call)); err != nil {
 		return Reply{}, err
 	}
 
@@ -101,7 +101,7 @@ func (c *Client) Do(ctx context.Context, call Call) (Reply, error) {
 		return Reply{}, err
 	}
 
-	return decodeReply(rec)
+	return Decode(rec)
 }
 
 // Send writes rec as one record, in one fragment, behind its record mark.
