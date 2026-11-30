@@ -124,6 +124,13 @@ func newKeyService(cfg KMIPConfig, storage []StorageKey, now func() time.Time) (
 	if err != nil {
 		return nil, err
 	}
+	// decision: the storage keys are read once, here, and Reconfigure does
+	// not take them, so a storage key's UID added after the custody is built
+	// is refused only once the node restarts. It holds because the storage
+	// keys reach the provider only through Deps at New, and no flow adds a
+	// storage key to a running node. Withdraw it if an operator flow ever
+	// adds a storage key to a running node: that flow must then reach the
+	// custody's list too.
 	ks := &keyService{key: cfg.Key, storage: slices.Clone(storage), now: now}
 	ks.conn.Store(conn)
 	return ks, nil
