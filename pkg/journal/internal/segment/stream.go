@@ -107,14 +107,16 @@ type tslot struct {
 // decision: every field is guarded by the owning stream's append mutex, the
 // segment append domain. Nothing else may touch the tracker.
 //
-// ponytail: the in-flight slots sit in one slice whose head is always index 0,
-// grown by doubling only when full, so reserves allocate nothing in steady
-// state — but every pop shifts the slice down, so a completion costs O(live)
-// copies. Upgrade to a true ring with a moving head index, unrolled on
-// growth, if the in-flight depth of a real journal makes the shift show in a
-// profile.
+// The in-flight slots sit in a ring whose length is a power of two, the
+// oldest at index head: a pop moves head and nothing else, so a completion
+// costs O(1) per slot it pops however deep the slots behind it are — a writer
+// descheduled while holding the head no longer makes its completion copy every
+// slot reserved meanwhile. The ring grows by doubling only when full,
+// unrolled so the oldest lands at index 0, so reserves allocate nothing in
+// steady state.
 type tracker struct {
-	ring []tslot // the in-flight slots, the oldest at index 0
+	ring []tslot // the in-flight slots, the oldest at index head
+	head int     // the oldest live slot's index in ring
 	live int     // slots held
 
 	next uint64 // the next slot number to hand out
@@ -138,8 +140,8 @@ type tracker struct {
 // the header write is not a tracker slot — it completes before any record is
 // reserved — so the prefix begins at it while no sync has covered anything.
 func (t *tracker) reset(first int64) {
-	t.ring = t.ring[:0]
-	t.live, t.next, t.headSlot = 0, 0, 0
+	clear(t.ring)
+	t.head, t.live, t.next, t.headSlot = 0, 0, 0, 0
 	t.completed = first
 	t.synced = 0
 	t.freeze = false
@@ -164,11 +166,13 @@ func (t *tracker) reserve(off, end int64) uint64 {
 			t.ring = make([]tslot, 8)
 		} else {
 			grown := make([]tslot, 2*len(t.ring))
-			copy(grown, t.ring[:t.live])
+			n := copy(grown, t.ring[t.head:])
+			copy(grown[n:], t.ring[:t.head])
 			t.ring = grown
 		}
+		t.head = 0
 	}
-	t.ring[t.live] = tslot{off: off, end: end}
+	t.ring[(t.head+t.live)&(len(t.ring)-1)] = tslot{off: off, end: end}
 	t.live++
 	return slot
 }
@@ -190,16 +194,18 @@ func (t *tracker) complete(slot uint64, ok bool) {
 	if idx < 0 || idx >= int64(t.live) {
 		return
 	}
-	t.ring[idx].done = true
-	t.ring[idx].ok = ok
-	for t.live > 0 && t.ring[0].done && t.ring[0].ok {
-		t.completed = t.ring[0].end
-		copy(t.ring, t.ring[1:t.live])
-		t.ring[t.live-1] = tslot{}
+	mask := len(t.ring) - 1
+	sl := &t.ring[(t.head+int(idx))&mask]
+	sl.done = true
+	sl.ok = ok
+	for t.live > 0 && t.ring[t.head].done && t.ring[t.head].ok {
+		t.completed = t.ring[t.head].end
+		t.ring[t.head] = tslot{}
+		t.head = (t.head + 1) & mask
 		t.live--
 		t.headSlot++
 	}
-	if t.live > 0 && t.ring[0].done && !t.ring[0].ok {
+	if t.live > 0 && t.ring[t.head].done && !t.ring[t.head].ok {
 		// The head slot failed: the prefix is complete up to the failed
 		// slot's own offset and never moves again, which is the whole
 		// freeze — completed already sits exactly there, so no sync
