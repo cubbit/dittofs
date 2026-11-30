@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jcmturner/gokrb5/v8/iana/etypeID"
-
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -18,8 +16,6 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/gss/gsstest"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/pkg/adapter"
-	"github.com/cubbit/dittofs/pkg/identity/identitytest"
-	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -146,10 +142,9 @@ func (x *runCount) IsZero() bool           { return x.n == 0 }
 type gssFixture struct {
 	svc    *memory.Service
 	faults *vfstest.FaultService
-	realm  *identitytest.Realm
+	realm  *memory.Realm
 	b      *resources.Budgets
 	clock  *gssClock
-	cusec  int
 	live   int
 }
 
@@ -164,8 +159,7 @@ func newGSSFixture(t *testing.T, conn int64) *gssFixture {
 		Conns:      resources.NewConnLimit(1024),
 	}
 	adaptertest.CheckLeaks(t, b)
-	realm := identitytest.NewRealm(gssRealm, gssService, "cifs/nas.test")
-	svc := memory.WithKeytab(t, realm.Keytab())
+	svc, realm := memory.WithRealm(t, gssRealm, gssService, "cifs/nas.test")
 	return &gssFixture{svc: svc, faults: vfstest.Faults(svc), realm: realm, b: b, clock: &gssClock{now: ticketEnd.Add(-30 * 24 * time.Hour)}}
 }
 
@@ -215,7 +209,7 @@ func (f *gssFixture) sweep(t *testing.T, s *gssServer) {
 		t.Errorf("sweep: %v", err)
 		return
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	g := &nfsclient.GSS{Handle: make([]byte, 16), Context: anyContext(t)}
 	for range 8 {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -242,18 +236,15 @@ func anyContext(t *testing.T) *gss.Context {
 // initiator is gsstest's initiator of a fresh AP-REQ under o, for nfs/ by
 // default, its authenticator's microseconds new to the replay cache, and its
 // first token.
-func (f *gssFixture) initiator(t *testing.T, o identitytest.TicketOpts) (*gsstest.KerberosInitiator, []byte) {
+func (f *gssFixture) initiator(t *testing.T, o memory.Ticket) (*gsstest.KerberosInitiator, []byte) {
 	t.Helper()
-	f.cusec++
 	if o.Service == "" {
 		o.Service = gssService
 	}
-	o.Now, o.Cusec = time.Unix(0, 0), f.cusec
 	if o.End.IsZero() {
 		o.End = ticketEnd
 	}
-	o.Session = identitytest.NewKey(etypeID.AES256_CTS_HMAC_SHA1_96)
-	init, err := gsstest.Kerberos(f.realm.Ticket(o), o.Session)
+	init, err := gsstest.Kerberos(f.realm.APReq(o))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +259,7 @@ func (f *gssFixture) initiator(t *testing.T, o identitytest.TicketOpts) (*gsstes
 // taking the AP-REP and the INIT reply's verifier checked.
 func (f *gssFixture) setUp(t *testing.T, c *nfsclient.Client, client string) *nfsclient.GSS {
 	t.Helper()
-	init, tok := f.initiator(t, identitytest.TicketOpts{Client: client})
+	init, tok := f.initiator(t, memory.Ticket{Client: client})
 	return f.establish(t, c, init, tok)
 }
 
@@ -402,30 +393,30 @@ func TestEveryRefusedINITIsCredProblem(t *testing.T) {
 	f := newGSSFixture(t, 1<<20)
 	s := f.serve(t)
 	c := client(t, s.addr)
-	_, replayed := f.initiator(t, identitytest.TicketOpts{Client: "admin"})
+	_, replayed := f.initiator(t, memory.Ticket{Client: "admin"})
 	g, _, err := c.InitGSS(within(t), replayed)
 	if err != nil || g == nil {
 		t.Fatalf("the first INIT of the AP-REQ = %v; want a context", err)
 	}
 	f.live++
 	built := s.b.Connection.Reserved()
-	token := func(o identitytest.TicketOpts) func() []byte {
+	token := func(o memory.Ticket) func() []byte {
 		return func() []byte {
 			_, tok := f.initiator(t, o)
 			return tok
 		}
 	}
-	admin := token(identitytest.TicketOpts{Client: "admin"})
+	admin := token(memory.Ticket{Client: "admin"})
 	for _, tc := range []struct {
 		name     string
 		signIn   error // SignIn's answer through the fault wrapper; nil: memory's own
 		token    func() []byte
 		reaching bool // the token reaches SignIn
 	}{
-		{name: "a ticket for cifs/", token: token(identitytest.TicketOpts{Client: "admin", Service: "cifs/nas.test"}), reaching: true},
+		{name: "a ticket for cifs/", token: token(memory.Ticket{Client: "admin", Service: "cifs/nas.test"}), reaching: true},
 		{name: "an AP-REQ sent again", token: func() []byte { return replayed }, reaching: true},
-		{name: "a ticket under a key the service lacks", token: token(identitytest.TicketOpts{Client: "admin", Etype: etypeID.RC4_HMAC}), reaching: true},
-		{name: "a principal with no record", token: token(identitytest.TicketOpts{Client: "bob"}), reaching: true},
+		{name: "a ticket under a key the service lacks", token: token(memory.Ticket{Client: "admin", WeakKey: true}), reaching: true},
+		{name: "a principal with no record", token: token(memory.Ticket{Client: "bob"}), reaching: true},
 		{name: "SignIn's ErrInvalid", signIn: vfs.ErrInvalid, token: admin},
 		{name: "SignIn's ErrUnavailable", signIn: vfs.ErrUnavailable, token: admin},
 		{name: "NTLM's mechanism", token: func() []byte { return frameToken(ntlmOID, []byte("NTLMSSP\x00\x01\x00\x00\x00")) }},
@@ -538,7 +529,7 @@ func TestAContinueInitLeavesTheContext(t *testing.T) {
 	s := f.serve(t)
 	c := client(t, s.addr)
 	g := f.setUp(t, c, "admin")
-	_, tok := f.initiator(t, identitytest.TicketOpts{Client: "admin"})
+	_, tok := f.initiator(t, memory.Ticket{Client: "admin"})
 	cred := append(binary.BigEndian.AppendUint32(nil, 1), 0, 0, 0, nfsclient.GSSContinueInit, 0, 0, 0, 0, 0, 0, 0, nfsclient.GSSSvcNone)
 	cred = append(binary.BigEndian.AppendUint32(cred, uint32(len(g.Handle))), g.Handle...)
 	args := append(binary.BigEndian.AppendUint32(nil, uint32(len(tok))), tok...)
@@ -616,35 +607,21 @@ func TestAContextKeepsThePrincipalItSignedInAs(t *testing.T) {
 	f := newGSSFixture(t, 1<<20)
 	s := f.serve(t)
 	c := client(t, s.addr)
-	ctx := t.Context()
-	cp := f.svc.Store.Store.ControlPlane()
-	krb := entity.ProtocolID{Scheme: entity.SchemeKerberos, Value: "carol@" + gssRealm}
-	carol := entity.User{Principal: entity.NewUser(), Name: "carol", IDs: entity.ProtocolIDs{krb}}
-	gen, err := cp.PutUser(ctx, carol, 0, entity.Alloc{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	krb := "carol@" + gssRealm
+	carol := f.svc.AddKerberosUser(t, "carol", krb)
 	g := f.setUp(t, c, "carol")
-
-	carol.IDs = nil
-	if _, err := cp.PutUser(ctx, carol, gen, entity.Alloc{}); err != nil {
-		t.Fatal(err)
-	}
-	dave := entity.User{Principal: entity.NewUser(), Name: "dave", IDs: entity.ProtocolIDs{krb}}
-	if _, err := cp.PutUser(ctx, dave, 0, entity.Alloc{}); err != nil {
-		t.Fatal(err)
-	}
+	dave := f.svc.MoveKerberosName(t, carol, krb, "dave")
 	moved := f.setUp(t, c, "carol")
 	rep, err := c.DoGSS(within(t), g, nfsclient.GSSSvcNone, getattr)
 	served(t, "a call on carol's context", rep, err)
 	rep, err = c.DoGSS(within(t), moved, nfsclient.GSSSvcNone, getattr)
 	served(t, "a call on the new context", rep, err)
 	got := s.rows.take()
-	if len(got) != 2 || got[0].Identity.Evidence.Principal != carol.Principal {
-		t.Fatalf("the calls acted as %+v, want the first as carol %v", got, carol.Principal)
+	if len(got) != 2 || got[0].Identity.Evidence.Principal != carol {
+		t.Fatalf("the calls acted as %+v, want the first as carol %v", got, carol)
 	}
-	if got[1].Identity.Evidence.Principal != dave.Principal {
-		t.Errorf("a new INIT after the move acted as %v, want dave %v: the move did not take", got[1].Identity.Evidence.Principal, dave.Principal)
+	if got[1].Identity.Evidence.Principal != dave {
+		t.Errorf("a new INIT after the move acted as %v, want dave %v: the move did not take", got[1].Identity.Evidence.Principal, dave)
 	}
 }
 
@@ -657,35 +634,26 @@ func TestAMachinePrincipalActsAsTheSharesAnonymous(t *testing.T) {
 	f := newGSSFixture(t, 1<<20)
 	s := f.serve(t)
 	c := client(t, s.addr)
-	cp := f.svc.Store.Store.ControlPlane()
-	policy, err := cp.ExportPolicy(t.Context(), f.svc.Store.Share.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The share grants everyone writes and its root is writable by all, so
-	// a file a machine creates shows whom it acted as.
-	if _, err := cp.SetGrant(t.Context(), entity.ShareGrant{Share: f.svc.Store.Share.ID, Principal: entity.Everyone, Access: entity.AccessReadWrite}, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.svc.SetAttr(t.Context(), f.svc.Admin(), vfs.Target{H: f.svc.Store.Root}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o777)}); err != nil {
-		t.Fatal(err)
-	}
+	// A file a machine creates where everyone may write shows whom it acted
+	// as.
+	f.svc.OpenToEveryone(t)
+	anonymous := f.svc.Anonymous(t)
 	g := f.setUp(t, c, "host/client.test")
 	rep, err := c.DoGSS(within(t), g, nfsclient.GSSSvcNone, getattr)
 	served(t, "a machine's GETATTR", rep, err)
 	rep, err = c.DoGSS(within(t), g, nfsclient.GSSSvcNone, create("machine-file"))
 	ran(t, "a machine's CREATE", rep, err)
 	got := s.rows.take()
-	if len(got) != 2 || got[0].Identity.Evidence.Principal.Kind != entity.PrincipalMachine ||
-		got[0].Identity.Evidence.Name != "host/client.test@"+gssRealm || got[0].Identity.Evidence.Principal != got[1].Identity.Evidence.Principal {
+	if p := got[0].Identity.Evidence.Principal; len(got) != 2 || p == (vfs.Principal{}) || p == anonymous || p == f.svc.Store.Admin.Principal ||
+		got[0].Identity.Evidence.Name != "host/client.test@"+gssRealm || p != got[1].Identity.Evidence.Principal {
 		t.Fatalf("the machine's calls carried %+v, want its minted machine principal as host/client.test@%s", got, gssRealm)
 	}
 	_, file, err := f.svc.Lookup(t.Context(), f.svc.Admin(), f.svc.Store.Root, []byte("machine-file"))
 	if err != nil {
 		t.Fatalf("the machine's file: %v", err)
 	}
-	if file.Owner != policy.Anonymous {
-		t.Errorf("the machine's file is owned by %v, want the share's anonymous %v", file.Owner, policy.Anonymous)
+	if file.Owner != anonymous {
+		t.Errorf("the machine's file is owned by %v, want the share's anonymous %v", file.Owner, anonymous)
 	}
 }
 
@@ -804,10 +772,7 @@ func TestAPrincipalAtTheCapEvictsItsOwn(t *testing.T) {
 	f := newGSSFixture(t, 1<<20)
 	s := f.serve(t, protocol.GSSContexts(4))
 	c := client(t, s.addr)
-	carol := entity.User{Principal: entity.NewUser(), Name: "carol", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeKerberos, Value: "carol@" + gssRealm}}}
-	if _, err := f.svc.Store.Store.ControlPlane().PutUser(t.Context(), carol, 0, entity.Alloc{}); err != nil {
-		t.Fatal(err)
-	}
+	f.svc.AddKerberosUser(t, "carol", "carol@"+gssRealm)
 	other := f.setUp(t, c, "carol")
 	var own []*nfsclient.GSS
 	for range 4 {
@@ -845,7 +810,7 @@ func measureGSS(t *testing.T) (trimmed, bound int64, tokenLen int) {
 	g := f.setUp(t, c, "admin")
 	trimmed = s.b.Connection.Reserved() - connCharge
 	hold := f.faults.Hold(vfs.OpSignIn)
-	_, tok := f.initiator(t, identitytest.TicketOpts{Client: "admin"})
+	_, tok := f.initiator(t, memory.Ticket{Client: "admin"})
 	xid := uint32(0x4000)
 	if err := c.Send(nfsclient.Encode(xid, initCall(tok))); err != nil {
 		t.Fatal(err)
@@ -894,8 +859,8 @@ func TestAStarvedPoolRefusesAnINITAndEvictsNothing(t *testing.T) {
 	built := f.setUp(t, c, "admin")
 
 	hold := f.faults.Hold(vfs.OpSignIn)
-	heldInit, heldTok := f.initiator(t, identitytest.TicketOpts{Client: "admin"})
-	refusedInit, refusedTok := f.initiator(t, identitytest.TicketOpts{Client: "admin"})
+	heldInit, heldTok := f.initiator(t, memory.Ticket{Client: "admin"})
+	refusedInit, refusedTok := f.initiator(t, memory.Ticket{Client: "admin"})
 	if len(heldTok) != tokenLen || len(refusedTok) != tokenLen {
 		t.Fatalf("tokens of %d and %d bytes, want the measured %d", len(heldTok), len(refusedTok), tokenLen)
 	}
@@ -992,7 +957,7 @@ func TestEachContextsChargeIsTrimmed(t *testing.T) {
 	var inits []*gsstest.KerberosInitiator
 	var gs []*nfsclient.GSS
 	for range 5 {
-		init, tok := f.initiator(t, identitytest.TicketOpts{Client: "admin"})
+		init, tok := f.initiator(t, memory.Ticket{Client: "admin"})
 		inits, tokens = append(inits, init), append(tokens, tok)
 	}
 	for i := range 5 {

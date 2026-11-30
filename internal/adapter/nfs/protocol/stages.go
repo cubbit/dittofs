@@ -69,12 +69,6 @@ func (h header) Version() core.Version {
 func (h header) Next() int     { return 0 }
 func (h header) Related() bool { return false }
 
-// compound reports whether h is an NFSv4 COMPOUND.
-func (h header) compound() bool {
-	_, ok := h.call().MinorVersion()
-	return ok
-}
-
 // stage is one connection's header stage and router: the served set with its
 // tables, the stages' error table, the connection a reply goes through, and
 // whether a call on it has been routed yet.
