@@ -617,3 +617,118 @@ flush-behind's 4k-nosync regression, and three of its 4 KiB reds, which were not
 
 **Artifacts**: the probes, event logs and rejected diffs are not in the repository; the
 conclusions above are all they supported.
+
+## Iteration 4 — 2026-11-30: the write path's shared crossings
+
+**Context.** Measured at `65aa93af3` on `develop`, where #6704 had already moved `Stream.Room` to
+a published atomic (the issue's option a), so `Take` no longer nests the stream's append lock in
+the capacity mutex. The question was whether the remaining shared crossings per write could bring
+4 KiB writes at 16 writers to 1.25× on null storage. The bench is `BenchmarkWriteCostNull`
+(`pkg/journal/conformance/writecost_bench_test.go`): the segment's writes, syncs and allocations
+answer at once, so ns/op is the journal's Go code. Two boxes, both loaded by other work during the
+round: the M5 MacBook (load 5–12 on 10 cores) and a 4-vCPU Linux arm64 VM on it, which another
+process shared at times. Every pair is interleaved, n=20, benchstat; spreads of ±10–50% were
+normal, so only p ≤ 0.05 counts.
+
+### Discovered
+
+- **The capacity mutex is no longer the serialisation point.** VM mutex profile, 4 KiB, 16 writers,
+  one stream, 200,000 writes: the stream's append lock holds ~67% of the delay (the completion
+  section's unlock alone 59%, the reservation 5%, the drain's leave 3%), the durability stream's
+  mutex taken in `Track` 18%, the file append domain 5%, and `c.mu` 5% (`Take` 2.6%, `Grant.Wrote`
+  1.5%, `Grant.Claimed` 1.0%). The issue's 89% on `c.mu` was measured before #6704.
+- **`Track`'s mutex is contended by the publish, not the worker.** With the per-record wake gone
+  (below) the delay at `Track`'s unlock stays at 17%: every writer's `publishPiece` asks `Durable`
+  about its own record, which takes the same stream mutex, while `Track` holds it under the
+  append lock.
+- **Nothing scales with writers, not even across streams.** w16 on 16 streams costs what w16 on
+  one stream costs (VM 4.4 against 5.3 µs per write, Mac 4.0 against 4.4), and on the VM the w16
+  rows barely move between `GOMAXPROCS` 1, 2 and 4. A CPU profile at w16 on one stream runs at
+  197% of 400%: half the Ps wait. Per write, a 16-writer run burns 3–4× the CPU of a one-writer run.
+- **The bench was timing the ledger's growth.** 13% of the CPU at w16 on one stream was
+  `growslice` of the durability ledger inside `Track`, under the append lock: each doubling copies
+  every unsynced record. Compaction keeps the capacity, so a stream in steady state does not pay
+  it; the bench opened a fresh journal per row and paid it every time. The bench now runs an
+  untimed warm pass and a sync first.
+- **The per-record wake costs one writer, not sixteen.** The worker's kick channel holds one
+  token, so at 16 writers the wakes coalesce; at one writer each record's wake runs a whole worker
+  pass. That is why suppressing it moves the one-writer rows and not the 16-writer ones.
+
+### Built and kept
+
+**(d) no wake per record while the sync timer is armed.** While a timer is outstanding, `Track`
+stamps the record with the worker's newest clock reading (taken at each pass's start, at a
+bound's fire and at each arm) and sends no wake. The stamp is never later than the worker's own
+observation would be, so no record is synced later than before; it can be earlier than the
+record's arrival, so a record may be synced sooner. A bound's sync sets the reading to its own
+now, so the bound's syncs stay a bound apart, and a stream whose timer stopped wakes the worker
+as before, so a record after idle time gets its whole bound. RFC 1 §5.2 states only "within a
+fixed time bound after the write" and no stamp semantics, so it needs no change.
+`TestRearmKeepsTheBoundFromTheRecordsOwnStamp` and `TestOneTimerIsOutstandingPerStream` hold;
+the first's comment now says which reading the later record carries. Three tests on the injected
+clock and the seam's crash image pin it: a record in a segment the armed timer's record is not in
+is durable within a bound of its arrival; two bound syncs stay a bound apart when the fire's pass
+spends time before its sync; a record after an idle stream is not synced early.
+
+| Warm bench, n=20 | 4k w1 ns / p99 µs | 4k w16-s1 ns / p99 µs | 64k w1 ns / p99 µs | 64k w16-s1 ns / p99 µs |
+| --- | --- | --- | --- | --- |
+| VM before | 5.00 µs / 20.4 | 5.30 µs / 675 | 17.5 µs / 42 | 8.24 µs / 1,547 |
+| VM after | **4.23 µs (−16%, p=0.046) / 9.7 (−52%, p=0.000)** | 5.44 µs / 630 (~) | 16.9 µs / 51 (~) | 7.47 µs / 1,266 (~) |
+| Mac before | 4.43 µs / 21.6 | 4.38 µs / 424 | 18.7 µs / 45 | 5.27 µs / 760 |
+| Mac after | 3.96 µs / 19.9 (~; p50 −10%, p=0.008) | 4.19 µs / 430 (~) | 20.3 µs / 57 (~) | 5.33 µs / 716 (~) |
+
+The same pair on the unwarmed bench read Mac 4k w1 p99 −65% (p=0.040). The 16-writer gate of the
+issue (1.25×) is not met by this or by anything below.
+
+### Measured and reverted
+
+- **(b) `Index.CheckWrite` before `Take`'s section.** Prototype (the call moved above `c.mu.Lock`,
+  its refusal returned after the version check): every row `~` on both boxes, n=10 (Mac 4k w16-s1
+  3.63 → 3.28 µs, p=0.19; VM 5.86 → 5.04 µs, p=0.35). It shortens a section that holds 5% of the
+  delay. Not worth the refusal-order and double-count care a real version needs (the index counts
+  its own refusal, which a version-limit refusal would then shadow).
+- **The drain's leave without the append lock** (the "third `appendMu`" of the issue's option e).
+  The count became an atomic and only the leave that reaches zero takes the lock to wake the seal.
+  On the warm bench no row moved (VM 4k w16-s1 against the base 5.30 → 4.89 µs, p=0.076; against (d) alone nothing); on the unwarmed
+  one the Mac's 64k w16-s1 read +44% ns (p=0.049) and +72% p99 (p=0.013). A crossing removed does
+  not show, which also refutes the model this round started from, that each contended crossing
+  costs one hand-off latency of serial time.
+
+### Not built
+
+- **(c) one settle per write.** `Wrote` and `Claimed` together hold 2.5% of the delay at w16; one
+  fewer crossing cannot reach 1.25×, and it needs RFC 1 §6's reserved-gauge ruling and a change to
+  `TestWriteAt_ReservedBytesFallsAfterRecordWritten`. Reopen only with a profile where `c.mu` is
+  again a large share (a ≥ 128-writer workload, or the reference host).
+- **(e) stream-local accounting.** Its admission half has the same 5% ceiling and would need RFC 1
+  §6 changed; its stream half, the drain's leave, is above.
+- **Two levers this round found, unbuilt:** the publish's `Durable` taking the stream mutex
+  `Track` holds under the append lock (17% of the delay; a lock-free "not yet covered" answer for
+  the record just appended would remove it, but a moved record's answer has to stay exact), and
+  the ledger's growth, which stalls every writer of a stream for a copy of every unsynced record
+  whenever a burst outgrows the capacity a previous one left.
+
+### (f) combining append, a design note
+
+The refuted combining writer moved each record's copy and `pwrite` into one leader, which then
+copied under the inode lock alone. The option left is narrower: combine only the Go-side
+sections of the append lock, never the I/O. A writer publishes its request (header, body length,
+roll options) to a per-stream queue and tries the lock; the holder reserves offsets, tracker
+slots, `Track` order and the drain count for every queued request in one hold, and hands each its
+reservation; each writer encodes, checksums and writes its own record outside the lock as today;
+completions are queued the same way and one holder runs every waiting completion, its `Track`,
+pin, tracker completion and catalog entry, in one hold. Per write the stream lock is crossed once
+per batch rather than three times per record, and the worker sees one `Track` batch. What it has
+to keep: a roll in the middle of a batch (the leader reserves up to the segment's room and the
+rest wait on the roll's gate, as parked appends do now), `Track` before the slot's completion
+(R10's synced-through), the drain count covering every reserved request (R85), and the file
+append domain's order, which a batch keeps because a file has one writer at a time. Before
+building it, measure what this round could not: whether the serial time at 16 writers is the
+sections' length or their hand-offs. The leave experiment above says removing a short crossing
+does not help, so the lever may be the completion section's length (`Track`, its mutex, the
+ledger) rather than the count of crossings; a batch shortens both. Prototype it behind the warm
+bench at w16-s1 on the reference host before any RFC question.
+
+**Not checked**: the reference host, where more cores and a cheaper `pwrite` change both the
+queue and the Go share; a quiet box (every figure here carries other work's noise); Linux
+amd64.
