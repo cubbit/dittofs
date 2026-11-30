@@ -232,8 +232,10 @@ subtasks and tests can cite them.
   `Copy` nor the service's returns a verifier; the adapter cannot sample one, since RFC 17 §5.8
   makes it the engine's. Batch two's RFC 17 pull request adds `Verifier` to RFC 17 §3.0's
   `CopyResult` and to RFC 8 §12.1's `Copy`, sampled as `Write` samples its own (RFC 8 §4.1, RFC 17
-  §5.8), and T12.2 builds it: before the copy's first chunk is staged, so a loss before the
-  destination's `COMMIT` makes that `COMMIT`'s verifier differ and the client copies again. Adding the field after E16 or RFC
+  §5.8), and T12.2 builds it: from the destination file's shard and journal, before the copy's
+  first chunk is staged, or at its start when it stages none (D2's copy from the size), so a loss
+  before the destination's `COMMIT` makes that `COMMIT`'s verifier differ and the client copies
+  again; a copy between shards, a (cluster) part, answers its first chunk's `Write` verifier. Adding the field after E16 or RFC
   22's copychunk read `CopyResult` costs only its readers' rebuild, since it is additive. Prior
   art: knfsd answers a `COPY` with its boot-time write verifier (from memory). The marker is a
   `decision:` at `CopyResult` naming the sample point.
@@ -261,17 +263,19 @@ subtasks and tests can cite them.
   write into a running clone's source while other writes, to files with no clone, fill the
   places. So batch two's RFC 17 pull request adds a gate beside the bound in RFC 17 §5.9:
   ```go
-  // WithWaitGate lets the caller admit a call's wait behind a running clone or
-  // copy chunk as it begins: the service calls admit once, before its first
-  // wait in the call; ok false answers ErrDelay(DelayClone) at once, and
-  // release is called once when the wait ends.
+  // WithWaitGate lets the caller admit a call's waiting behind a running clone
+  // or copy chunk as it begins: the service calls admit once, before the call's
+  // first wait; ok false answers ErrDelay(DelayClone) at once, and release is
+  // called once, when the call returns after its last wait.
   func WithWaitGate(ctx context.Context, admit func() (release func(), ok bool)) context.Context
 
   // WaitGate returns the gate WithWaitGate set, and false when the call has none.
   func WaitGate(ctx context.Context) (admit func() (release func(), ok bool), ok bool)
   ```
   The service still counts nothing about holds (RFC 17 §5.9): it asks the gate in its one wait,
-  `internal/vfs`'s `held`, at the first `DelayClone`, where it now reads `Hold`. The adapter puts the
+  `internal/vfs`'s `held`, at the first `DelayClone`, where it now reads `Hold`, and calls the
+  release once, when `held` returns, so a call whose attempt meets a clone again after a wait keeps
+  its one place. The adapter puts the
   session's gate, `Session.AdmitWait`, on every member's context in a session, once, where the
   members' context is built, beside `core`'s remaining deadline. The gate costs nothing until a
   call waits, so only a call that really waits takes a place, whatever its operation, and no
@@ -279,8 +283,11 @@ subtasks and tests can cite them.
   engine answers `DelayClone` to a read of a clone's destination (`refuseRead` in
   `pkg/engine/clone.go`), and `Read` and `Seek` wait in `held`, so `READ`, `READ_PLUS` and `SEEK`
   there take a place, which §9.3's list gains by amendment (§9 point 7). A `REMOVE` or last
-  `CLOSE` that meets a clone never waits: the service defers the release and runs it again in the
-  background (`awaitRelease` in `internal/vfs/opens.go`), and the call returns. A `decision:`
+  `CLOSE` that meets a clone never waits and asks no gate: the service defers the release and runs
+  it again in the background (`awaitRelease` in `internal/vfs/opens.go`), and the call returns, as
+  RFC 17 §5.9 now says. Across the gateway the gate does not travel, since RFC 17 §4.7 forwards
+  values only: a gated call is forwarded with no hold and answered `DelayClone` at once where it
+  would wait, RFC 17 §5.9's (cluster) decision, so the session's count stays exact. A `decision:`
   marker at `Session.AdmitWait` names the rule, that a refused wait is answered at once, and that
   a release takes no place because the service defers it, withdrawn if the service ever holds a
   release in the call. The fallback, an RFC 21 §9.3 amendment counting the listed calls in flight
@@ -630,7 +637,7 @@ pkg/engine/
 - **Covers:** R20, R21, R22, R23.
 - **Deliverables:** `pkg/vfs`'s `WithWaitGate` and `WaitGate` (D3), and `internal/vfs`'s `held`
   asking the gate once, at its first `DelayClone`, before it waits, a refusal answered at once and
-  the release called when the wait ends, with its case in `internal/vfs`'s own tests. In
+  the release called once, when `held` returns after its last wait, with its case in `internal/vfs`'s own tests. In
   `protocol/sessions.go`, on E8's session, a count of waiting calls and
   ```go
   // AdmitWait admits one call's wait behind a clone into the session's places:
@@ -918,14 +925,15 @@ and PR 4 beside PR 3.
    (a) as D8, rows naming the xattr operations, with an RFC 21 §11.5 amendment adding the cells,
    carried by batch two's one RFC 21 pull request, opened with E8's document pull request; (b) keep §11.5 as written, so Linux's `getfattr` of an
    absent name reads `ENOENT` rather than `ENODATA` (from memory), which breaks tools that test for
-   `ENODATA`. (a) is recommended. Either way, no RFC says which names `SetXattr` refuses or what
-   it answers past its value and count bounds. The store already refuses all three (a bad name, a
-   value past 64 KiB, a file's 129th xattr), each as a causeless `ErrInvalid`, so (a) also carries
+   `ENODATA`. (a) was recommended. Either way, no RFC said which names `SetXattr` refuses or what
+   it answers past its value and count bounds. The store already refused all three (a bad name, a
+   value past 64 KiB, a file's 129th xattr), each as a causeless `ErrInvalid`, so (a) also carried
    D8's RFC 17 text in batch two's RFC 17 pull request (point 7): a name too long
    `ErrNameTooLong`, a value too large `ErrInvalid` with cause `TooBig`, the xattr past the count
    `ErrNoSpace`; 0.25 man-days in T12.6 to retag the store's refusals and carry the cause. Marco
    agreed to (a) on 30 Nov 2026: batch two's RFC 17 pull request states those refusals in RFC 17
-   §4.3, with `InvalidError{TooBig}`, and §11.5's cells go in batch two's RFC 21 pull request.
+   §4.3, with `InvalidError{TooBig}` and `ErrNoSpace` widened to the count bound, and lists the
+   missing §11.5 cells in RFC 17 §10's gap table; the cells go in batch two's RFC 21 pull request.
 3. **The running-clone steps on the composed node, pending the user's answer; this document's
    pull request carries the plan's edit for (a)**, in its Epic 12 and Epic 16 **Done when** and
    §7's N22 row. The plan names RFC 21 §13's "§9.3 copy and
