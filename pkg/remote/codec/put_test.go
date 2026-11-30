@@ -255,6 +255,14 @@ func TestNewRefusesAMissingField(t *testing.T) {
 		t.Errorf("New with every field set = %v, %v; want nil and remote.ErrInvalid naming Get and Health", got, err)
 	}
 
+	// New refuses before it logs, so an unknown write version logs nothing.
+	r = newRig(t, nil, nil, nil)
+	cfg9 := r.s.cfg
+	cfg9.Version = 9
+	if _, err := New(r.st, cfg9, Deps{Logger: r.s.log, Recorder: r.rec, CPU: r.s.cpu}); !errors.Is(err, remote.ErrInvalid) || len(r.logLines()) != 0 {
+		t.Errorf("New with write version 9 = %v and logged %q; want remote.ErrInvalid and nothing", err, r.logLines())
+	}
+
 	r = newRig(t, nil, nil, func(c *Config) { c.Version = 9 })
 	if lines := r.logLines(); len(lines) != 1 || !strings.Contains(lines[0], "level=ERROR") || !strings.Contains(lines[0], "version=9") || !strings.Contains(lines[0], "known=[1]") {
 		t.Errorf("New with write version 9 logged %q, want one Error line naming version 9 and known=[1]", lines)
@@ -599,8 +607,8 @@ func TestPutRecordsItsTime(t *testing.T) {
 	}
 }
 
-// The census bound counts distinct entries: duplicates past it fold into one,
-// and distinct entries past it are refused.
+// The census bound counts distinct entries: duplicates fold into one, exactly
+// the bound fits, and distinct entries past it are refused.
 func TestCensusBoundsDistinctEntries(t *testing.T) {
 	r := newRig(t, nil, nil, nil)
 	dup := make([]transform.Encoded, maxCensus+1)
@@ -610,6 +618,10 @@ func TestCensusBoundsDistinctEntries(t *testing.T) {
 	}
 	if got, err := r.s.censusOf(dup); err != nil || len(got) != 1 {
 		t.Errorf("censusOf %d equal encodes = %d entries, %v; want 1 entry, nil", len(dup), len(got), err)
+	}
+	full := append(slices.Clone(distinct[:maxCensus]), distinct[0])
+	if got, err := r.s.censusOf(full); err != nil || len(got) != maxCensus {
+		t.Errorf("censusOf %d distinct encodes and a duplicate = %d entries, %v; want %d entries, nil", maxCensus, len(got), err, maxCensus)
 	}
 	if _, err := r.s.censusOf(distinct); !errors.Is(err, remote.ErrInvalid) {
 		t.Errorf("censusOf %d distinct encodes: err = %v, want remote.ErrInvalid", len(distinct), err)

@@ -11,7 +11,8 @@
 //
 // The put runs only where no measuring pass is needed: every transform of the
 // pin declares its length and the store takes no checksum. Get and Health are
-// not written yet and refuse with remote.ErrInvalid.
+// not written yet and refuse with remote.ErrInvalid, and New refuses every
+// configuration until they are.
 package codec
 
 import (
@@ -122,7 +123,7 @@ type Store struct {
 // write and still reads (RFC 4 §3.5). For now New refuses every codec once
 // its fields check out: see the decision below.
 func New(st store, cfg Config, d Deps) (*Store, error) {
-	if _, err := newStore(st, cfg, d, []uint8{1}); err != nil {
+	if err := check(st, cfg, d); err != nil {
 		return nil, err
 	}
 	// decision: New refuses every codec while Get and Health still answer
@@ -136,6 +137,19 @@ func New(st store, cfg Config, d Deps) (*Store, error) {
 // tests build through it while New refuses, and widen known to show a write
 // version below the newest one known.
 func newStore(st store, cfg Config, d Deps, known []uint8) (*Store, error) {
+	if err := check(st, cfg, d); err != nil {
+		return nil, err
+	}
+	s := &Store{st: st, cfg: cfg, log: d.Logger.With("component", "codec"), rec: d.Recorder, cpu: d.CPU, known: known}
+	if !writeVersion(cfg.Version, known) {
+		s.log.Error("the block format version to write is unknown: every put is refused, reads go on", "version", cfg.Version, "known", fmt.Sprintf("%d", known))
+	}
+	return s, nil
+}
+
+// check refuses a nil store, chain, function, Logger, Recorder or CPU, and a
+// MaxChunk below 1, naming the field.
+func check(st store, cfg Config, d Deps) error {
 	for _, f := range []struct {
 		name  string
 		unset bool
@@ -150,17 +164,13 @@ func newStore(st store, cfg Config, d Deps, known []uint8) (*Store, error) {
 		{"Deps.CPU", d.CPU == nil},
 	} {
 		if f.unset {
-			return nil, fmt.Errorf("codec: New with no %s: %w", f.name, remote.ErrInvalid)
+			return fmt.Errorf("codec: New with no %s: %w", f.name, remote.ErrInvalid)
 		}
 	}
 	if cfg.MaxChunk < 1 {
-		return nil, fmt.Errorf("codec: New with Config.MaxChunk %d, below 1: %w", cfg.MaxChunk, remote.ErrInvalid)
+		return fmt.Errorf("codec: New with Config.MaxChunk %d, below 1: %w", cfg.MaxChunk, remote.ErrInvalid)
 	}
-	s := &Store{st: st, cfg: cfg, log: d.Logger.With("component", "codec"), rec: d.Recorder, cpu: d.CPU, known: known}
-	if !writeVersion(cfg.Version, known) {
-		s.log.Error("the block format version to write is unknown: every put is refused, reads go on", "version", cfg.Version, "known", fmt.Sprintf("%d", known))
-	}
-	return s, nil
+	return nil
 }
 
 // writeVersion reports whether v is a format version the codec may write: one
