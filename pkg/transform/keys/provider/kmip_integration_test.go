@@ -503,7 +503,7 @@ func TestKMIPOpenUnwrapsThroughTheServer(t *testing.T) {
 			dataKey = row
 		}
 	}
-	if err := records.Update(ctx, moved, func([]Row) ([]Row, error) { return []Row{dataKey}, nil }); err != nil {
+	if err := records.Update(ctx, moved, func(seq uint64, _ []Row) (uint64, []Row, error) { return seq, []Row{dataKey}, nil }); err != nil {
 		t.Fatalf("copy the data-key record to namespace %s: %v", moved, err)
 	}
 	if err := newKMIP(t, l.config(name), records).Open(ctx, moved); !isOnly(err, tkeys.ErrMaterialUnavailable) {
@@ -608,8 +608,8 @@ func TestKMIPOpenFailures(t *testing.T) {
 			t.Fatalf("parse the planted key's stored wrap: %v", err)
 		}
 		rec := p.record(fp, bytes.Clone(s.masterKeyID), wraps[0])
-		if err := records.Update(ctx, ns, func([]Row) ([]Row, error) {
-			return []Row{{Kind: tkeys.KindDataKey, ID: id, State: stateCurrent, Record: rec}}, nil
+		if err := records.Update(ctx, ns, func(seq uint64, _ []Row) (uint64, []Row, error) {
+			return seq, []Row{{Kind: tkeys.KindDataKey, ID: id, State: stateCurrent, Record: rec}}, nil
 		}); err != nil {
 			t.Fatalf("write the planted record: %v", err)
 		}
