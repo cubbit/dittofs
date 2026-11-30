@@ -8814,6 +8814,7 @@
         "x-dittofs-waits-applied": true
       },
       "put": {
+        "description": "Seals the store's credential: its value is base64 of a JSON object of access_key_id and secret_access_key, refused 400 otherwise.",
         "operationId": "stores_credential_put",
         "parameters": [
           {
