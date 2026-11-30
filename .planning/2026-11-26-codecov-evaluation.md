@@ -12,7 +12,7 @@ overturn or confirm it is in §9.
 `develop@d219266ac` (`tests.yml` run 45796112142; its unit artifact supplies the
 coverage profile, and every tree scan in this document runs at that same commit,
 per the appendix — not at the current develop tip), the Codecov API, and a peek
-at `origin/feat/storage-v2` (`b6affb589`) for the v2 package layout.
+and the merged v2 package layout of the #6654 cutover (measured at the storage-v2 tip `b6affb589`, now develop).
 
 ---
 
@@ -32,9 +32,10 @@ a gate:
    with coverage (unit, integration, the tagged suites, e2e and conformance via
    a `-cover` `dfs`) is the **one** data source behind the component cards, so
    the trend compares components with each other and cannot jump between full
-   and partial runs. The v1-vs-v2 cutover comparison of §3(a) stays available as
-   one reading of those cards, but it is no longer the load-bearing reason: v1
-   and v2 differ too much for one percentage to settle a cutover by itself.
+   and partial runs. The v1-vs-v2 cutover comparison of §3(a) is **closed**: #6654 merged
+   `feat/storage-v2` into develop and deleted the branch, so there is nothing
+   to compare today — the card-pair reading (old paths against new) stays in
+   the document as the pattern for the next rewrite, not as a live use.
 2. **An informational patch status on every non-docs PR**: which changed lines
    no test executes. It gets its data from PR-side uploads of the changed
    packages **plus the tagged suites** — without the tagged suites a family
@@ -95,20 +96,15 @@ nothing. The choice is fix-and-reshape, drop, or replace with `dt`.
 
 The issue names three. Measured against the repository:
 
-**(a) Is v2's coverage as good as v1's before v1 is deleted? — a live question,
-but a secondary read, not the verdict's load-bearing reason.** v1 and v2 never
-share a branch, so (a) is always a develop line against a `feat/storage-v2`
-line, and the two versions differ too much for one percentage to settle a
-cutover by itself. Where a component moved, the paths tell
-it apart: v2 `pkg/engine`, `pkg/journal`, `pkg/remote`, `pkg/syncer`,
-`pkg/carver`, `pkg/transform`, `pkg/workqueue` replace v1's `pkg/block` tree, and
-the control plane moved the same way (`pkg/controlplane`/`internal/controlplane`
-against `pkg/node`/`pkg/settings`/`internal/node`). `pkg/metadata` is the one
-rewritten in place, so its v1 and v2 halves split by subdirectory
-(`store`/`lock`/`acl` plus the root service package against `entity`/`kv`/
-`kvstore`). §8.1 encodes that split; on the dashboard the two branches' cards
-are read side by side as one input among several to a cutover, next to how each
-component compares with its peers — the primary use the cards exist for.
+**(a) Is v2's coverage as good as v1's before v1 is deleted? — closed by the
+cutover itself.** #6654 merged `feat/storage-v2` into develop on 2026-11-30 and
+deleted the branch; `pkg/block` and `pkg/controlplane` no longer exist, so the
+comparison has nothing left to compare. The question the issue imagined stays
+in the document as the pattern for the **next** rewrite (RFC 17 §9 moves the
+adapters onto the VFS service on develop): while a rewrite runs, its old and
+new paths name different cards even on one branch, and the cutover reads the
+pair — old card against new, one input among several — beside the cards'
+primary use, comparing components with each other.
 
 **(b) Which packages have no tests? — measurable, but not by subtracting.** At the
 profile's commit, **32 directories under `pkg/`, `internal/` and `cmd/` hold Go
@@ -161,8 +157,11 @@ protocol paths a kernel client drives, and unit leaves the weaker ones half
 covered or worse; the e2e suite, which exercises them, uploads nothing. A
 unit-only number therefore says little about the code a rewrite of the adapters
 risks, which is the issue's own point, now measured. (These groups are the
-package prefixes measured; §8's components split `pkg/adapter/nfs|smb` to follow
-the same boundary, so the two lists are not one-to-one.)
+package prefixes measured at `d219266ac`, before the #6654 cutover; `pkg/block`
+and `pkg/controlplane` no longer exist on develop — the *shape* of the argument
+carries to today, not the exact rows. §8's components split
+`pkg/adapter/nfs|smb` to follow the same boundary, so the two lists are not
+one-to-one.)
 
 ## 5. Finding 4: Test Analytics is redundant here
 
@@ -196,9 +195,9 @@ scope.** Recorded as deferred work in §12.
 | Unit upload | 4.3 s, 2.4 MB sent (4.6 MB profile), on a 20.9 min cell | passes; keep |
 | Plan limits | public repo, free Codecov tier; no seat or private-repo cost | passes |
 | Integration `-coverprofile` | integration cell 3.4 min baseline; profiling re-instruments and recompiles the packages under test (separate build-cache keys); the profile is weekly-job-only (§8.2), so PRs pay nothing — measure the weekly run | weekly budget |
-| `-coverpkg` on the **PR** unit cell (changed packages only) | reviewer-measured on three packages: per-binary profile ~6× (611 KB → 4 MB), `internal/vfs -short -race` 87.6 s → 104.4 s (one run); the whole-tree variant, rejected, extrapolates to a 150–250 MB profile — an estimate, not measured end to end | changed-packages scope passes; whole-tree never runs on PRs |
+| `-coverpkg` | the measured figures — profile ~6× per binary (611 KB → 4 MB, three packages), `internal/vfs -short -race` 87.6 s → 104.4 s, extrapolated 150–250 MB — are the **whole-tree** scope, which runs only in the weekly job; the changed-packages scope the PR unit cell uses is **unmeasured** | whole-tree: weekly budget; changed-packages: measure in the trial |
 | e2e `go build -cover` | binary 78.3 MB vs 76.3 MB; the build is **in addition to** the plain `dfs`+`dfsctl` one, not instead of it; measured like for like on this host: warm **+0.06 s** (0.34 vs 0.28), cold **+2.9 s** (70.5 vs 67.6), separate GOCACHEs. CI runs `setup-go` with `cache: false`, so the **cold** figure is the CI number | weekly budget: ~3 s per covered build |
-| e2e runtime instrumentation | e2e cell **13.1 min**; rule-of-thumb coverage overhead is 5–15% CPU (no benchmark source), and e2e is dominated by mount/setup/IO, so **≈0.7–2.0 min estimated** | borderline: measure in the trial; if > 2–3 min, nightly-only or drop |
+| e2e runtime instrumentation | e2e cell **13.1 min**; rule-of-thumb coverage overhead is 5–15% CPU (no benchmark source), and e2e is dominated by mount/setup/IO, so **≈0.7–2.0 min estimated** | borderline: measure in the trial; if unaffordable, drop the e2e portion of the weekly run |
 | `GOCOVERDIR` collection | mechanism verified: built `dfs -cover`, ran a command, `go tool covdata percent` read the data; 581 KB meta per run | passes |
 
 The e2e number is an estimate by design: the issue's cost question is answered
@@ -240,71 +239,42 @@ flags:
 
 component_management:
   individual_components:
-    # v1 cards, populated by develop's runs
-    - component_id: block-v1
-      name: block (v1)
-      paths: [pkg/block/**]
-    # the fine-grained v1 cards overlap block-v1 and mirror the v2 cards'
-    # grouping where a v2 counterpart exists; blockcodec, chunker and gc
-    # have no v2 card yet and stay on block-v1
-    - component_id: block-middleware-v1
-      name: transform (v1)
-      paths: [pkg/block/middleware/**]
-    - component_id: block-engine-v1
-      name: engine + journal (v1)
-      paths: [pkg/block/engine/**, pkg/block/journal/**]
-    - component_id: block-remote-v1
-      name: remote tier + syncer (v1)
-      paths: [pkg/block/remote/**, pkg/block/syncer/**]
-    - component_id: block-carver-v1
-      name: carver (v1)
-      paths: [pkg/block/carver/**]
-    - component_id: metadata-v1
-      name: metadata (v1)
-      paths: [pkg/metadata/*.go, pkg/metadata/store/**, pkg/metadata/lock/**,
-              pkg/metadata/acl/**, pkg/metadata/backup/**,
-              pkg/metadata/storetest/**, pkg/metadata/errors/**]
-    - component_id: controlplane-v1
-      name: control plane (v1)
-      paths: [pkg/controlplane/**, internal/controlplane/**]
-    # v2 cards, populated by feat/storage-v2's runs
-    - component_id: engine-v2
-      name: engine + journal (v2)
+    # one branch, one set of cards: develop since the #6654 cutover. While a
+    # rewrite runs, the paths it replaces also name a card, so the cutover
+    # reads old against new — the pattern §3(a) records.
+    - component_id: engine
+      name: engine + journal
       paths: [pkg/engine/**, pkg/journal/**]
-    - component_id: remote-v2
-      name: remote tier + syncer (v2)
+    - component_id: remote
+      name: remote tier + syncer
       paths: [pkg/remote/**, pkg/syncer/**]
-    - component_id: carver-v2
-      name: carver (v2)
+    - component_id: carver
+      name: carver
       paths: [pkg/carver/**]
-    - component_id: transform-v2
-      name: transform + workqueue (v2)
+    - component_id: transform
+      name: transform + workqueue
       paths: [pkg/transform/**, pkg/workqueue/**]
-    - component_id: vfs-v2
-      name: vfs (v2)
+    - component_id: vfs
+      name: vfs
       paths: [pkg/vfs/**, internal/vfs/**]
-    - component_id: openstate-v2
-      name: open state (v2)
+    - component_id: openstate
+      name: open state
       paths: [pkg/openstate/**]
-    - component_id: metadata-v2
-      name: metadata (v2)
-      paths: [pkg/metadata/entity/**, pkg/metadata/kv/**, pkg/metadata/kvstore/**,
-              pkg/metadata/errors/**]   # errors is the shared leaf: on both cards
-    - component_id: controlplane-v2
-      name: control plane (v2)
+    - component_id: metadata
+      name: metadata
+      paths: [pkg/metadata/**]
+    - component_id: controlplane
+      name: control plane
       paths: [pkg/node/**, pkg/settings/**, internal/node/**]
-    - component_id: setup-v2
-      name: bootstrap + keys (v2)
+    - component_id: bootstrap
+      name: bootstrap + keys
       paths: [pkg/bootstrap/**, pkg/secrets/**, pkg/keyprovider/**]
-    # shared paths while the migration runs: pkg/identity and the adapters
-    # exist on both branches; internal/identity and internal/adapter/core
-    # are v2-only and live on the card below. Shared cards are read per branch.
     - component_id: identity
-      name: identity (shared)
-      paths: [pkg/identity/**]
-    - component_id: identity-v2
-      name: identity + adapter core (v2)
-      paths: [internal/identity/**, internal/adapter/core/**]
+      name: identity
+      paths: [pkg/identity/**, internal/identity/**]
+    - component_id: adapter-core
+      name: adapter core
+      paths: [internal/adapter/core/**]
     - component_id: adapters-nfs
       name: adapters/nfs
       paths: [internal/adapter/nfs/**, pkg/adapter/nfs/**]
@@ -312,8 +282,8 @@ component_management:
       name: adapters/smb
       paths: [internal/adapter/smb/**, pkg/adapter/smb/**]
     # deliberate overlap with the two protocol cards: this card carries the
-    # adapter tree neither of them names (v1 sidecar, v2 settings, gss,
-    # adaptertest, common, pool, testruntime, internal/sidecar)
+    # adapter tree neither of them names (sidecar, settings, gss, adaptertest,
+    # common, pool, testruntime, internal/sidecar)
     - component_id: adapters-plumbing
       name: adapters + plumbing
       paths: [internal/adapter/**, pkg/adapter/**, internal/sidecar/**]
@@ -340,81 +310,72 @@ Deliberate omissions:
   *done* — known failures gone — which is not a Codecov concept. The card is
   informational until then; a done component gets an enforced rule in a follow-up
   change, recorded in the issue, not silently in this file.
-- **v1 stays a component rather than an ignore entry, so its deletion is
-  visible.** Note the rendering: once `pkg/block/**` is gone no files match, and
-  a component with no files shows as empty or no-data rather than 0%, while
-  `carryforward` can keep stale figures on a card. The deletion is read as the
-  card emptying (and from the commit that removes the package), not as a step to
-  zero; verify the rendering during the trial before relying on it.
-- **`develop` and `feat/storage-v2` write to different cards, one set of
-  flags.** The v1 cards are populated by develop's weekly run and the v2 cards
-  by `feat/storage-v2`'s, because v1 and v2 never share a branch; the shared cards
-  (adapters, identity, `pkg/metadata/errors`) carry both branches' paths and are
-  read per branch. Decision (a) is one card against the other, with per-branch
-  filtering a dashboard query, not a config split.
-- **Every card reads the same `full` flag.** The weekly run is the cards' one
-  data source on both branches, so no card ever merges a partial or one-sided
-  flag set — the asymmetry that would have made a v1 card read higher than its
-  v2 counterpart cannot arise by configuration.
+- **A deleted package's card empties, it does not drop to zero.** The #6654
+  cutover removed `pkg/block` while this document was under review: once no
+  files match, a component shows empty or no-data rather than 0%, and
+  `carryforward` can keep stale figures alive. A deletion is read from the card
+  emptying plus the commit that removed the package; the trial verifies the
+  rendering before relying on it.
+- **Every card reads the same `full` flag.** One branch, one weekly run: no card
+  ever merges a partial or one-sided flag set.
 
 ### 8.2 CI changes
 
-1. **Fix ingestion (prerequisite), on both branches.** Activate
-   `cubbit/dittofs` on Codecov and update `CODECOV_TOKEN`; confirm the upload log
-   prints the `cubbit` slug and the commit appears in the API — the new upload
-   pins it: `slug: cubbit/dittofs` on the action, the action itself pinned by
-   SHA, `disable_search: true`, so a future slug regression cannot quietly
-   drift back to `marmos91/dittofs` as §2's failure did for 22 days behind
-   `continue-on-error: true`. `feat/storage-v2` carries its **own**
-   `codecov.yml` and its own upload step, and the v2 half of the evidence comes
-   only from that branch's weekly runs — so the reshaped config and the upload
-   step must be ported there (the `CODECOV_TOKEN` needs no porting; Actions
-   secrets are repository-wide, not per branch), or the cards have nothing v2
-   to read. That branch's step lives in a dedicated `unit:` job, so no matrix
-   guard; per item 4, what it uploads per push is now nothing — the weekly run
-   replaces it there too.
-2. **The weekly full-coverage run is the cards' one upload.** A new scheduled
-   workflow (weekly cron, `develop` and `feat/storage-v2`) runs the nightly
-   tier's set with coverage and uploads the merged profiles once, `flags:
-   full`:
-   - unit and integration get `-coverprofile={out}/coverage.txt` **in their
-     `cmd`, unit's way** — dt expands `{out}` and `{packages}` in a `cmd`, but
-     an `args` item goes to `go test` verbatim with no placeholder
-     substitution, and integration's `cmd` carries no `{args}` at all, so a
-     tier-scoped args flag writes nothing. The upload then reads
-     `test/harness/results/*/integration/coverage.txt`, the same pattern as
-     unit's. A cmd-level flag runs in every tier that runs the suite,
-     including PRs, whose recompilation cost the §7 row already measures.
-   - `-coverpkg` scopes to what reads it — a whole-tree flag on the unit cell
-     instruments every PR for a patch status that reads only the changed
-     lines. Measured by the reviewer: the per-binary profile grows ~6×
-     (611 KB → 4 MB for three packages) and `internal/vfs -short -race` went
-     87.6 s → 104.4 s, which extrapolates to a 150–250 MB unit profile —
-     an estimate, nothing measured end to end. So:
+1. **Fix ingestion (prerequisite).** Activate `cubbit/dittofs` on Codecov and
+   update `CODECOV_TOKEN`; confirm the upload log prints the `cubbit` slug and
+   the commit appears in the API — the new upload pins it: `slug:
+   cubbit/dittofs` on the action, the action itself pinned by SHA,
+   `disable_search: true`, so a future slug regression cannot quietly drift
+   back to `marmos91/dittofs` as §2's failure did for 22 days behind
+   `continue-on-error: true`. One branch, one copy of everything: the
+   `feat/storage-v2` port this document once required is gone — #6654 merged
+   it into develop and deleted the branch.
+
+2. **The weekly full-coverage run is the cards' one upload, and dt must be
+   able to tell it apart from the runs it already makes.** A scheduled-workflow
+   cron is not identity enough: the nightly tier runs **every night** on its
+   own, and any tier-scoped setting lands there too. So the weekly job carries
+   a **run-level switch** — `dt run --coverage-of-everything`, say, or a tier
+   of its own — and everything below keys on that switch, never on a tier.
+   With the switch on, dt adds the coverage flags itself (it already owns the
+   unit `-coverprofile`); with it off, every suite's command stays exactly what
+   it is today:
+   - unit and integration write `-coverprofile={out}/coverage.txt` with dt
+     adding the flag, because an `args` item goes to `go test` verbatim with
+     no placeholder substitution and integration's `cmd` carries no `{args}`.
+     Only the switched-on run writes the integration profile — PRs, nightly
+     and merge runs allocate none at all. The upload reads
+     `test/harness/results/*/integration/coverage.txt`, unit's pattern.
+   - `-coverpkg` scopes to what reads it; the reviewer-measured whole-tree
+     figures (profile ~6× per binary, `internal/vfs -short -race` 87.6 →
+     104.4 s, extrapolated 150–250 MB — §7 carries them as whole-tree
+     numbers) price what a careless scope costs. So:
      - **weekly job (the cards' feed):** `-coverpkg=./pkg/...,./internal/...`
        on all of its profiles — this is where the cross-package credit
        belongs; without it `pkg/engine` exercised by
        `engine-conformance`'s tests reads uncovered, the #3483 noise.
-     - **PR unit cell:** `-coverpkg` = the **changed packages** only. It
-       still credits a changed line reached through another changed
-       package's tests, because dt's `changedPackages` runs no reverse
-       dependents — but it needs dt work: `{packages}` expands one argument
-       per item (spaces), and `-coverpkg` takes a comma-joined list, so dt
-       gains a comma-joined form of the list (§10).
+     - **PR unit cell:** `-coverpkg` = the **changed packages** — guarded to
+       the runs where that list is really narrow: tests.yml passes
+       `--changed` only on `pull_request` (the merge queue's `pr`-tier run
+       of the same cell gets none), and `changedPackages` falls back to the
+       **full** pattern set when go.mod, go.sum or go.work changes or a
+       changed file sits under no Go package — a plan, a workflow,
+       `suites.yaml` itself. The flag applies only when `--changed` ran and
+       did not fall back; any other cell skips it and those lines read
+       uncovered until the weekly run. It still credits a changed line
+       reached through another changed package's tests, because
+       `changedPackages` runs no reverse dependents. And it needs dt work:
+       `{packages}` expands one argument per item (spaces) and `-coverpkg`
+       takes commas, so dt gains a comma-joined form (§10).
      - **PR tagged suites:** the packages they exercise, e.g.
        `-coverpkg=./pkg/engine/...,./pkg/journal/...` for
        `engine-conformance`.
-     - **integration on PRs:** no profile at all — item 4 never uploads it,
-       and a cmd-level flag writes one on every PR and discards it. The
-       integration profile becomes a weekly-job-only setting, which the cmd
-       cannot express; that is the second half of the dt work in §10 (a
-       tier-scoped profile field, since `args` carries no placeholders).
    Per-push unit uploads stop feeding the cards: a changed-packages report
    between two full ones is exactly the jump the single data source exists to
    prevent. The weekly job's budget is its own, not the merge path's.
 3. **e2e coverage runs in that weekly job, off the merge path.** The plumbing
    goes through `dt`, not the workflow:
-- `buildBin` skips the build whenever `{bin}/dfs` already exists ("an
+   - `buildBin` skips the build whenever `{bin}/dfs` already exists ("an
      earlier cell of this run built them"), so the `-cover` build is **keyed by
      name**: the base e2e cell's binaries live in `{bin}/cover/` — `dfs` built
      with `-cover` and `dfsctl` beside it, because `Prebuilt` looks up
@@ -436,18 +397,22 @@ Deliberate omissions:
      `go test` commands** — the registry rejects a go-json suite command that
      does not begin with `go test` — writing `{out}/coverage.txt` into the
      weekly run's merged upload.
-   - The fixture's teardown is the first thing the trial fixes: `ForceKill`
-     waits **2 s** after SIGTERM before SIGKILL, and `StopGracefully` waits
-     only **10 s** — both shorter than `dfs`'s default `shutdown_timeout`
-     (30 s), which `StopGracefully` does not even enforce (it returns an
-     error, and a later cleanup kills). So the trial's wait is raised to at
-     least `shutdown_timeout` whenever `GOCOVERDIR` is set, or the e2e
-     fixture's config sets a `shutdown_timeout` shorter than the wait — a
-     `-cover` binary flushes its counters only on a clean exit, so a normal
-     teardown losing the race loses the coverage. The check is on
-     **`covcounters.*`** — a `-cover` binary writes `covmeta.*` at startup, so
-     a directory whose every server was killed still looks populated — at
-     least one per server start, read before the trial judges anything else.
+   - The teardown's shape decides whether counters ever flush. e2e servers
+     start through the harness's `fixture.Start` and stop through
+     `Server.Stop`: SIGTERM, then a grace (the fixture's `stopGrace`, 10 s
+     default, unless the fixture raises it), then SIGKILL to the process
+     group — the old `ForceKill`/`StopGracefully` helpers no longer exist.
+     The retired `shutdown_timeout` key must not appear either; `dfs start`
+     refuses it (`pkg/bootstrap/renamed_keys.go`). The wait that matters now
+     is the adapters' drain, `drain_timeout`, default **90 s**
+     (`pkg/adapter/settings`). A server that outdrains the grace loses its
+     counters — a `-cover` binary flushes them only on a clean exit — so
+     whenever `GOCOVERDIR` is set, the e2e config passes a test
+     `drain_timeout` shorter than the grace, or the fixture's grace is
+     raised past drainage. The check is on **`covcounters.*`** — a `-cover`
+     binary writes `covmeta.*` at startup, so a directory whose every
+     server was killed still looks populated — at least one per server
+     start, read before the trial judges anything else.
    Off the merge path, the weekly job's cost ceiling is its own runner budget;
    the trial still measures e2e with and without `-cover`, because a runaway
    cost makes even a weekly job unaffordable.
@@ -460,31 +425,26 @@ Deliberate omissions:
    lines, so a changed-packages report is sufficient data there; `carryforward`
    keeps the rest from reading as a drop. Nothing else comes to the PR: no
    comment (`comment: false`), no project status, one informational check.
-   The push-side unit upload step is **replaced by the weekly run** — that
-   retires the tier/ref-gate argument for the card feed entirely, though
-   `feat/storage-v2`'s own upload config still follows its dedicated `unit:`
-   job shape (no matrix, so no `matrix.name` guard).
-5. **Hardening, before the `ci:` PR lands:** the two `codecov.yml` copies
-   (develop and `feat/storage-v2`) need something that keeps them in sync; a
-   check that no package matching `./pkg/...` or `./internal/...` falls
-   outside every card; the hard-coded `refs/heads/feat/storage-v2` and the
-   `go-test-*-retry-*.json` retry-glob are dt's naming, and follow it if it
-   changes; and a scheduled step, beside §12's row, that fails when the
-   weekly commit does not appear in the Codecov API — `continue-on-error`
-   hid §2's failure for 22 days, and `carryforward` would now freeze the cards
-   instead of emptying them.
+   The push-side unit upload step is **replaced by the weekly run**, which
+   retires the tier/ref-gate argument for the card feed entirely.
+5. **Hardening, before the `ci:` PR lands:** a check that no package matching
+   `./pkg/...` or `./internal/...` falls outside every card; the
+   `go-test-*-retry-*.json` retry-glob is dt's naming and follows it if it
+   changes; and a scheduled step, beside §12's row, that fails when the weekly
+   commit does not appear in the Codecov API — `continue-on-error` hid §2's
+   failure for 22 days, and `carryforward` would now freeze the cards instead
+   of emptying them.
 
 ## 9. Trial (what makes this a recommendation rather than a guess)
 
-Run for **one week after ingestion is fixed**: two weekly full-coverage runs on
-each branch, and every PR that merges in that week.
+Run for **one week after ingestion is fixed**: the weekly full-coverage run
+lands (twice, over a week), and every PR that merges in that week.
 
 - Data lands for `cubbit/dittofs`: the weekly run appears in the API and the
-  component cards populate once per week on each branch — one stable trend line,
-  not a per-push zig-zag.
-- Use the component dashboard at least once for a real decision: a cutover
-  reads the v1 card against the v2 card alongside how each component compares
-  with its peers. Record whether the view changed the decision.
+  component cards populate — one stable trend line, not a per-push zig-zag.
+- Use the component dashboard at least once for a real decision — a
+  component against its peers, or, while a rewrite runs, its old paths'
+  card against the new ones. Record whether the view changed the decision.
 - Tally the PR **patch** statuses, which now do fire (informational, from
   `flags: pull`): actionable (an uncovered changed line its author then covered,
   or that blocked review) versus noise (a known failure becoming a test whose profile the upload
@@ -494,12 +454,12 @@ each branch, and every PR that merges in that week.
   server start, since `covmeta.*` is written even when every server was
   killed (§8.2, item 3).
 - Two sanity checks before any number is trusted: the card totals will not
-  reproduce the 59.71%/54.34% figures, because the `ignore` list drops
-  `cmd/**` and `test/**`; and `metadata-v1`'s `pkg/metadata/*.go` must match
-  the root service files only, not the `store/` subtree its other paths
-  already carry.
+    reproduce the 59.71%/54.34% figures, because the `ignore` list drops
+  `cmd/**` and `test/**`; and the metadata card's `pkg/metadata/**` must match
+  the whole merged tree the #6654 cutover left — the old v1/v2 are no longer
+  separate subtrees.
 
-**Pass:** the weekly run lands on both branches; the component view is used
+**Pass:** the weekly run lands; the component view is used
 in at least one real decision; the patch statuses produce at least one
 actionable signal and no more than two judged noise. **Fail any of those →
 drop**, with the `dt` floors in §10 as the alternative if a coverage number is
@@ -516,11 +476,11 @@ one informational check, no comment thread, no annotations.
 
 | | Drop | Reshape (chosen) | Replace with `dt` |
 | --- | --- | --- | --- |
-| Work | delete step + `codecov.yml`, document the `dt` recipe | fix token/slug, config on both branches, a weekly full-coverage workflow, PR-side uploads, the dt e2e plumbing | per-package floors in `test/suites.yaml`, a `dt` coverage check over its own profile, trend in `dt history`; profile-diff for duplicates |
-| Cost | ~zero | ~1 day config + 1–2 days e2e collection **in `dt`** (the name-keyed `-cover` build, the base-cell-only `GOCOVERDIR`, the teardown wait raised to `shutdown_timeout`, the post-cell `covdata textfmt` step, a **comma-joined `{packages}`** list for `-coverpkg`, and a **tier-scoped profile field** for integration's weekly-only profile — `args` carries no placeholders) — estimates | new Go in the harness (Go 1.26), floors that must not fire while a component is half-built, and a trend view that does not exist in `dt history` today; an estimate of 1–2 weeks |
+| Work | delete step + `codecov.yml`, document the `dt` recipe | fix token/slug, the config, a weekly full-coverage workflow, PR-side uploads, the dt e2e plumbing | per-package floors in `test/suites.yaml`, a `dt` coverage check over its own profile, trend in `dt history`; profile-diff for duplicates |
+| Cost | ~zero | ~1 day config + 1–2 days e2e collection **in `dt`** (the name-keyed `-cover` build, the base-cell-only `GOCOVERDIR`, the e2e `drain_timeout`/grace alignment, the post-cell `covdata textfmt` step, a **comma-joined `{packages}`** list for `-coverpkg`, and a **run-level coverage switch** telling the weekly job apart from the nightly tier) — estimates | new Go in the harness (Go 1.26), floors that must not fire while a component is half-built, and a trend view that does not exist in `dt history` today; an estimate of 1–2 weeks | new Go in the harness (Go 1.26), floors that must not fire while a component is half-built, and a trend view that does not exist in `dt history` today; an estimate of 1–2 weeks |
 | Keeps | nothing | per-component trend, third party, no repo code | everything in-repo, one tool, one registry (RFC 29's shape) |
 | Loses | the only cheap answer to (a) | a dependency and a second place coverage is defined | the cheapest route to (a) now; duplicates still need the O(tests) scan |
-| When it wins | the trial fails | decision (a) stays live through the rewrites | the team wants coverage defined beside the suites and is willing to build it |
+| When it wins | the trial fails | a future rewrite (the adapters onto the VFS service) makes the card-pair comparison live again | the team wants coverage defined beside the suites and is willing to build it |
 
 `dt` is the right long-term home if coverage becomes a *gate*: RFC 29 already
 owns suites, tiers and results, and a floor declared next to a suite is easier to
