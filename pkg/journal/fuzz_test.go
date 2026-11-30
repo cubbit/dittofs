@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/model"
 	"github.com/cubbit/dittofs/test/fuzz"
@@ -59,8 +60,8 @@ func modelOk(m *model.Model, _ fuzz.Args, got fuzz.Result) ([]*model.Model, erro
 var (
 	jShare   = fuzz.Enum("share", 0, 1)
 	jFile    = fuzz.Enum("file", 0, 1, 2, 3)
-	jOff     = fuzz.Choice("off", 0, 1, 2047, 2048, 4095, 4096, 6143, 8191, 8192, 16384)
-	jLen     = fuzz.Choice("len", 0, 1, 2, 512, 1024, 2048, 2049)
+	jOff     = fuzz.Choice("off", 0, 1, 3, 8, 16, 24, 26, 30, 54, 66, 78, 79, 96, 140, 155, 209, 232, 256, 512, 769, 2047, 2048, 3732, 4095, 4096, 4960, 6143, 8191, 8192, 9986, 16384, 18254, 28929, 29953, 39170, 42470, 58070, 58078, 58190, 58947, 59392, 65378)
+	jLen     = fuzz.Choice("len", 0, 1, 2, 4, 8, 9, 12, 16, 23, 32, 42, 58, 60, 63, 64, 165, 230, 250, 255, 503, 512, 519, 573, 579, 634, 687, 710, 803, 987, 1016, 1022, 1024, 2048, 2049)
 	jPattern = fuzz.Pattern("pattern")
 	jPick    = fuzz.Choice("pick", 0, 1, 2, 3, 7, 31, 63, 127, 128, 255)
 	jBytes   = fuzz.Enum("bytes", 1, 8, 64, 1024)
@@ -78,6 +79,7 @@ type jop struct {
 	name   string
 	weight int
 	params string // the parameter names, in order
+	covers string // the methods it drives, as "Handle.WriteAt Journal.Repack"
 	build  func(a fuzz.Args) model.Step
 }
 
@@ -96,67 +98,77 @@ func ranged(op model.Op, a fuzz.Args) model.Step {
 }
 
 var jops = []jop{
-	{"write", 8, "share file off len pattern", func(a fuzz.Args) model.Step {
+	{"write", 8, "share file off len pattern", "Handle.WriteAt", func(a fuzz.Args) model.Step {
 		s := place(model.OpWrite, a)
 		// A zero-length write is legal and the model decides it.
 		s.Off, s.Len, s.Byte = int64(a.Int("off")), int64(a.Int("len")), byte(a.Int("pattern"))
 
 		return s
 	}},
-	{"read", 6, "share file off len", func(a fuzz.Args) model.Step {
+	{"read", 6, "share file off len", "Handle.ReadAt", func(a fuzz.Args) model.Step {
 		return ranged(model.OpRead, a)
 	}},
-	{"sync", 4, "share file", func(a fuzz.Args) model.Step {
+	{"sync", 4, "share file", "Handle.Sync", func(a fuzz.Args) model.Step {
 		return place(model.OpSync, a)
 	}},
-	{"fill", 3, "share file off len pick", func(a fuzz.Args) model.Step {
+	{"fill", 3, "share file off len pick pattern", "Handle.Fill", func(a fuzz.Args) model.Step {
 		return pickFill(model.OpFill, a)
 	}},
-	{"stale_fill", 1, "share file off len pick", func(a fuzz.Args) model.Step {
+	{"stale_fill", 1, "share file off len pick pattern", "Handle.Fill", func(a fuzz.Args) model.Step {
 		return pickFill(model.OpStaleFill, a)
 	}},
-	{"truncate", 2, "share file off", func(a fuzz.Args) model.Step {
+	{"truncate", 2, "share file off", "Handle.Truncate", func(a fuzz.Args) model.Step {
 		s := place(model.OpTruncate, a)
 		s.Off = int64(a.Int("off"))
 
 		return s
 	}},
-	{"deallocate", 2, "share file off len", func(a fuzz.Args) model.Step {
+	{"deallocate", 2, "share file off len", "Handle.Deallocate", func(a fuzz.Args) model.Step {
 		return ranged(model.OpDeallocate, a)
 	}},
-	{"delete", 1, "share file", func(a fuzz.Args) model.Step {
+	{"delete", 1, "share file", "Handle.Delete", func(a fuzz.Args) model.Step {
 		return place(model.OpDelete, a)
 	}},
-	{"settle", 2, "share file pick", func(a fuzz.Args) model.Step {
+	{"settle", 2, "share file pick", "Handle.Settle", func(a fuzz.Args) model.Step {
 		s := place(model.OpSettle, a)
 		s.Pick = uint8(a.Int("pick"))
 
 		return s
 	}},
-	{"repack", 1, "", func(fuzz.Args) model.Step { return model.Step{Op: model.OpRepack} }},
-	{"forget", 1, "share", func(a fuzz.Args) model.Step {
+	{"repack", 1, "", "Journal.Repack", func(fuzz.Args) model.Step { return model.Step{Op: model.OpRepack} }},
+	{"forget", 1, "share", "Journal.Forget", func(a fuzz.Args) model.Step {
 		return model.Step{Op: model.OpForget, Share: a.Int("share")}
 	}},
-	{"reopen", 1, "", func(fuzz.Args) model.Step { return model.Step{Op: model.OpReopen} }},
+	{"reopen", 1, "", "Journal.Close Handle.Close Journal.Share", func(fuzz.Args) model.Step { return model.Step{Op: model.OpReopen} }},
 	// The run syncs before a crash, and a torn or reordered one the seam
 	// refuses for want of an unsynced write becomes the plain crash.
-	{"crash", 1, "", func(fuzz.Args) model.Step { return model.CrashStep(model.CrashLost, 0) }},
-	{"crash_torn", 1, "bytes", func(a fuzz.Args) model.Step {
+	{"crash", 1, "", "", func(fuzz.Args) model.Step { return model.CrashStep(model.CrashLost, 0) }},
+	{"crash_torn", 1, "bytes", "", func(a fuzz.Args) model.Step {
 		return model.CrashStep(model.CrashTorn, uint64(a.Int("bytes")))
 	}},
-	{"crash_reordered", 1, "seed", func(a fuzz.Args) model.Step {
+	{"crash_reordered", 1, "seed", "", func(a fuzz.Args) model.Step {
 		return model.CrashStep(model.CrashReordered, uint64(a.Int("seed")))
 	}},
 }
 
-// pickFill is a self-fed fill: its bytes come from the pick, and the run
-// chooses the version it is offered at from the same pick.
+// pickFill is a self-fed fill: its bytes come from the pattern, and the run
+// chooses the version it is offered at from the pick.
 func pickFill(op model.Op, a fuzz.Args) model.Step {
 	s := ranged(op, a)
 	s.Pick = uint8(a.Int("pick"))
-	s.Byte = s.Pick
+	s.Byte = byte(a.Int("pattern"))
 
 	return s
+}
+
+// coversOf names the methods an op drives as the surfaces do.
+func coversOf(o jop) []string {
+	var names []string
+	for _, m := range strings.Fields(o.covers) {
+		names = append(names, "journal."+m)
+	}
+
+	return names
 }
 
 func paramsOf(o jop) []fuzz.Param {
@@ -177,6 +189,7 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 		ops[i] = fuzz.Op[*world, *model.Model]{
 			Name:   o.name,
 			Weight: o.weight,
+			Covers: coversOf(o),
 			Params: paramsOf(o),
 			Real: func(_ *fuzz.Env, w *world, a fuzz.Args) fuzz.Result {
 				if err := w.run.Step(o.build(a)); err != nil {
@@ -200,7 +213,34 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 		Compare: func(_ fuzz.Step, _ fuzz.Result, w *world, _ *model.Model) error {
 			return w.run.Compare()
 		},
-		Key:      func(m *model.Model) string { return fmt.Sprint(m) },
+		Key:    func(m *model.Model) string { return fmt.Sprint(m) },
+		Covers: []fuzz.Surface{fuzz.Interface[*journal.Handle](), fuzz.Interface[*journal.Journal]()},
+		Uncovered: []fuzz.Omission{
+			{Name: "journal.Handle.Hold", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Unhold", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Held", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Stamp", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Offload", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.OffloadMany", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.MarkOffloaded", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Unmark", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Release", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Reserve", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
+			{Name: "journal.Handle.CloneTarget", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
+			{Name: "journal.Handle.Since", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
+			{Name: "journal.Handle.Extents", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
+			{Name: "journal.Handle.Files", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
+			{Name: "journal.Handle.DirtyFiles", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
+			{Name: "journal.Journal.SyncMarks", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
+			{Name: "journal.Journal.MarksRecorded", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
+			{Name: "journal.Journal.Strand", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
+			{Name: "journal.Journal.Draw", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
+			{Name: "journal.Journal.NextVersion", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
+			{Name: "journal.Journal.SetVersionLimit", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
+			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
+			{Name: "journal.Journal.Stats", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
+			{Name: "journal.Journal.Losses", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
+		},
 		MaxSteps: 64,
 	}
 }
@@ -243,18 +283,18 @@ write(share=1, file=3, off=0, len=512, pattern=0xb4)
 write(share=0, file=2, off=1, len=512, pattern=0x15)
 sync(share=0, file=2)
 write(share=1, file=3, off=0, len=2, pattern=0xf6)
-stale_fill(share=0, file=2, off=1, len=2, pick=128)
+stale_fill(share=0, file=2, off=1, len=2, pick=128, pattern=0x80)
 sync(share=1, file=1)
 write(share=0, file=1, off=1, len=512, pattern=0x92)
 deallocate(share=1, file=1, off=1, len=2)
 deallocate(share=1, file=1, off=1, len=512)
-stale_fill(share=1, file=0, off=0, len=2, pick=63)
+stale_fill(share=1, file=0, off=0, len=2, pick=63, pattern=0x3f)
 write(share=0, file=2, off=0, len=512, pattern=0xe9)
 truncate(share=1, file=3, off=0)
 settle(share=0, file=2, pick=255)
-stale_fill(share=0, file=2, off=0, len=512, pick=63)
+stale_fill(share=0, file=2, off=0, len=512, pick=63, pattern=0x3f)
 write(share=1, file=1, off=1, len=512, pattern=0x93)
-fill(share=0, file=2, off=0, len=512, pick=128)
+fill(share=0, file=2, off=0, len=512, pick=128, pattern=0x80)
 read(share=0, file=0, off=1, len=2)
 read(share=0, file=2, off=1, len=2)
 read(share=0, file=0, off=1, len=2)
@@ -262,14 +302,14 @@ write(share=1, file=1, off=0, len=512, pattern=0x5d)
 read(share=0, file=0, off=2047, len=512)
 write(share=1, file=1, off=1, len=2, pattern=0x79)
 read(share=0, file=0, off=0, len=2)
-stale_fill(share=0, file=0, off=1, len=2, pick=255)
+stale_fill(share=0, file=0, off=1, len=2, pick=255, pattern=0xff)
 write(share=1, file=1, off=1, len=512, pattern=0x77)
 settle(share=0, file=0, pick=128)
 write(share=0, file=2, off=1, len=2, pattern=0x5d)
 write(share=0, file=2, off=1, len=512, pattern=0xe2)
-stale_fill(share=1, file=3, off=0, len=512, pick=31)
+stale_fill(share=1, file=3, off=0, len=512, pick=31, pattern=0x1f)
 read(share=1, file=1, off=0, len=2)
-fill(share=1, file=3, off=0, len=512, pick=128)
+fill(share=1, file=3, off=0, len=512, pick=128, pattern=0x80)
 truncate(share=0, file=0, off=1)
 write(share=0, file=0, off=1, len=512, pattern=0x33)
 write(share=1, file=3, off=0, len=2, pattern=0x34)
@@ -283,8 +323,8 @@ write(share=0, file=2, off=0, len=2, pattern=0xc0)
 forget(share=0)
 sync(share=0, file=0)
 write(share=1, file=3, off=0, len=2, pattern=0xed)
-fill(share=0, file=0, off=1, len=2, pick=1)
-fill(share=0, file=3, off=0, len=512, pick=127)
+fill(share=0, file=0, off=1, len=2, pick=1, pattern=0x01)
+fill(share=0, file=3, off=0, len=512, pick=127, pattern=0x7f)
 sync(share=1, file=3)`,
 
 	// An unsynced write meets a plain crash: the model allows keep or loss and
@@ -315,6 +355,129 @@ read(share=0, file=0, off=4096, len=2048)`,
 	`crash_torn(bytes=8)
 write(share=0, file=0, off=0, len=512, pattern=0x04)
 read(share=0, file=0, off=0, len=512)`,
+
+	// Converted from conformance/testdata/model-datapath/settle-delete.txt; picks moved to
+	// the nearest of jPick, a far-window offset to 16384.
+	`write(share=1, file=1, off=0, len=32, pattern=0x61)
+truncate(share=1, file=1, off=8)
+write(share=1, file=1, off=8, len=8, pattern=0x78)
+deallocate(share=1, file=1, off=16, len=4)
+read(share=1, file=1, off=0, len=64)
+settle(share=1, file=1, pick=128)
+fill(share=1, file=1, off=24, len=8, pick=0, pattern=0xc8)
+read(share=1, file=1, off=0, len=64)
+delete(share=1, file=1)
+settle(share=1, file=1, pick=255)
+read(share=1, file=1, off=0, len=64)`,
+
+	// Converted from conformance/testdata/model-datapath/superseded-split-left-remainder.txt; picks moved to
+	// the nearest of jPick, a far-window offset to 16384.
+	`write(share=0, file=2, off=66, len=60, pattern=0xe9)
+write(share=0, file=2, off=78, len=1, pattern=0x6a)`,
+
+	// Converted from conformance/testdata/model-datapath/truncate-to-zero.txt; picks moved to
+	// the nearest of jPick, a far-window offset to 16384.
+	`write(share=0, file=0, off=0, len=32, pattern=0x41)
+truncate(share=0, file=0, off=0)
+write(share=0, file=0, off=0, len=8, pattern=0x61)
+read(share=0, file=0, off=0, len=32)`,
+
+	// Converted from the crasher conformance/testdata/fuzz/FuzzModelRepack/2917a8dbe11d208f
+	// (decoded over the repack operations, crashes on the losing kind); picks moved
+	// to the nearest of jPick, a far-window offset to 16384.
+	`truncate(share=0, file=0, off=4960)
+settle(share=0, file=2, pick=7)
+reopen()
+crash()
+fill(share=1, file=0, off=140, len=1, pick=63, pattern=0x3c)
+delete(share=0, file=2)
+sync(share=1, file=3)
+read(share=0, file=0, off=16384, len=23)
+write(share=0, file=2, off=232, len=9, pattern=0x06)
+write(share=1, file=3, off=209, len=12, pattern=0x5e)
+deallocate(share=1, file=1, off=30, len=42)
+read(share=1, file=3, off=155, len=9)
+write(share=1, file=2, off=26, len=63, pattern=0x7c)
+write(share=1, file=1, off=79, len=16, pattern=0x93)
+sync(share=1, file=1)
+crash()`,
+
+	// Converted from the crasher conformance/testdata/fuzz/FuzzModelRepack/429fa7441c08b060
+	// (decoded over the repack operations, crashes on the losing kind); picks moved
+	// to the nearest of jPick, a far-window offset to 16384.
+	`truncate(share=0, file=0, off=96)
+settle(share=0, file=2, pick=7)
+reopen()
+crash()
+fill(share=1, file=0, off=140, len=1, pick=63, pattern=0x3c)
+delete(share=0, file=2)
+sync(share=1, file=3)
+read(share=0, file=0, off=16384, len=23)
+write(share=0, file=2, off=232, len=9, pattern=0x06)
+write(share=1, file=3, off=209, len=12, pattern=0x5e)
+deallocate(share=1, file=1, off=30, len=42)
+read(share=1, file=3, off=155, len=9)
+write(share=1, file=2, off=26, len=63, pattern=0x7c)
+write(share=1, file=1, off=79, len=16, pattern=0x93)
+sync(share=1, file=1)
+write(share=0, file=2, off=16384, len=0, pattern=0x4a)`,
+
+	// Converted from the crasher conformance/testdata/fuzz/FuzzModelRepack/53ee2bc383a68d81
+	// (decoded over the repack operations, crashes on the losing kind); picks moved
+	// to the nearest of jPick, a far-window offset to 16384.
+	`truncate(share=1, file=3, off=28929)
+write(share=1, file=0, off=39170, len=579, pattern=0x01)
+write(share=1, file=2, off=9986, len=710, pattern=0x00)
+reopen()
+fill(share=1, file=0, off=769, len=634, pick=0, pattern=0x00)
+repack()
+reopen()
+crash()
+truncate(share=0, file=0, off=0)
+truncate(share=0, file=2, off=29953)
+read(share=1, file=0, off=3, len=58)
+read(share=1, file=2, off=1, len=687)
+stale_fill(share=0, file=1, off=0, len=230, pick=0, pattern=0x03)
+stale_fill(share=0, file=0, off=512, len=573, pick=0, pattern=0x00)
+sync(share=0, file=0)
+deallocate(share=0, file=1, off=256, len=803)`,
+
+	// Converted from the crasher conformance/testdata/fuzz/FuzzModelRepack/93513f540bf210de
+	// (decoded over the repack operations, crashes on the losing kind); picks moved
+	// to the nearest of jPick, a far-window offset to 16384.
+	`truncate(share=1, file=3, off=26)
+fill(share=1, file=2, off=54, len=519, pick=128, pattern=0x50)
+write(share=0, file=2, off=58190, len=1016, pattern=0xd9)
+write(share=0, file=0, off=65378, len=255, pattern=0x05)
+write(share=0, file=1, off=42470, len=1022, pattern=0xb3)
+write(share=1, file=0, off=18254, len=255, pattern=0x00)
+write(share=0, file=1, off=58070, len=250, pattern=0x57)
+write(share=0, file=2, off=0, len=0, pattern=0xd6)
+repack()
+delete(share=1, file=3)
+reopen()
+repack()
+stale_fill(share=0, file=0, off=0, len=512, pick=0, pattern=0x14)
+delete(share=0, file=1)
+repack()`,
+
+	// Converted from the crasher conformance/testdata/fuzz/FuzzModelRepack/fddc9ce72bca8392
+	// (decoded over the repack operations, crashes on the losing kind); picks moved
+	// to the nearest of jPick, a far-window offset to 16384.
+	`truncate(share=1, file=3, off=26)
+fill(share=0, file=2, off=54, len=519, pick=128, pattern=0x50)
+write(share=0, file=0, off=58190, len=1016, pattern=0xd9)
+write(share=0, file=0, off=65378, len=255, pattern=0x05)
+write(share=0, file=1, off=42470, len=1022, pattern=0xb3)
+write(share=1, file=0, off=18254, len=255, pattern=0x00)
+write(share=0, file=1, off=58078, len=0, pattern=0x57)
+settle(share=0, file=0, pick=0)
+deallocate(share=0, file=0, off=58947, len=165)
+write(share=0, file=3, off=3732, len=503, pattern=0x5f)
+write(share=0, file=3, off=59392, len=987, pattern=0x00)
+write(share=0, file=0, off=0, len=512, pattern=0x14)
+delete(share=0, file=1)
+repack()`,
 }
 
 // FuzzJournal runs random programs of journal calls against the model. To
@@ -357,7 +520,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 	}
 	domains := map[string][]int{
 		"share": {0, 1}, "file": {0, 1, 2, 3},
-		"off":     {0, 1, 2047, 2048, 4095, 4096, 6143, 8191, 8192, 16384},
+		"off":     {0, 1, 66, 2047, 2048, 4095, 4096, 6143, 8191, 8192, 16384, 65378},
 		"len":     {0, 1, 2, 512, 1024, 2048, 2049},
 		"pattern": {0, 1, 255}, "pick": {0, 1, 2, 3, 7, 31, 63, 127, 128, 255},
 		"bytes": {1, 8, 64, 1024}, "seed": {1, 2, 3, 7, 11, 127},
