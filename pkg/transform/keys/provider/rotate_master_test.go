@@ -134,7 +134,8 @@ func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
 	create(t, p, records, enc2, r.store, true)
 	create(t, p, records, plain, r.store, false)
 	create(t, p, records, other, uuid.New(), true)
-	gone, _ := destroyedRow(p, enc1, keys.KindDataKey, "gone", key32(3))
+	// A destroyed record keeps the master key its wrap named.
+	gone := Row{Kind: keys.KindDataKey, ID: "gone", State: stateDestroyed, Record: p.record(fingerprint(key32(3)), a.id[:], nil)}
 	if err := p.update(ctx, enc1, func([]Row) ([]Row, error) { return []Row{gone}, nil }); err != nil {
 		t.Fatalf("write a destroyed record: %v", err)
 	}
@@ -222,6 +223,9 @@ func TestARestartedRewrapCountsOnce(t *testing.T) {
 	}
 	if secondErr != nil {
 		t.Fatalf("the second writer: %v", secondErr)
+	}
+	if slicesIndex(loadRows(t, records, ns), extra) < 0 {
+		t.Fatal("the second writer's record is missing, so the re-wrap never restarted")
 	}
 	allUnder(t, records, b.id, ns)
 	if got := wrapCount(t, records, b.fp[:]); got != before+4 {
