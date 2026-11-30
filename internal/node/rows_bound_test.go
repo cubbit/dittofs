@@ -69,8 +69,10 @@ type boundCase struct {
 // only, and a check that reads every scope as holding content.
 //
 // decision: the loop skips the bound keys another task's rows run: a
-// namespace's encrypts, and a store's location, remote.bucket and
+// namespace's encrypts, and a store's location keys, remote.bucket and
 // remote.prefix, which the settings gate refuses with or without content.
+// A store's credential reference is no bound key in the table today, which
+// the exact set of keys the loop asserts shows.
 // Diff lists a section with one value per namespace, store or share only
 // where a row of it exists, so the row first checks that the snapshot lists
 // every section of the node's table, each such section seeded here; a
@@ -198,7 +200,16 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 			}
 		}
 
-		if table := w.h.Node().Table(); len(listed) != len(table) {
+		table := w.h.Node().Table()
+		// Every name listed is a section of the table, the directory's too:
+		// with the count below, the listed names are then the table's.
+		for _, name := range listed {
+			if table.PrefixOf(name) != name {
+				t.Fatalf("the snapshot lists section %q, the node table declares none of that name", name)
+			}
+		}
+
+		if len(listed) != len(table) {
 			t.Fatalf(
 				"the snapshot lists keys of %d sections %v, the directory's counted, "+
 					"of the node table's %d; seed a row of each section with one value "+
@@ -287,6 +298,12 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 							diff,
 						)
 					}
+
+					// The read guards a real bound key once a component declares
+					// one, as a namespace's Target or chunking: no component reads
+					// tune.floor, rowns.target or rowshare.target today. The pass
+					// is waited for so a committed change would have reached it.
+					caughtUp(t, w.h)
 
 					back := make([]byte, len(payload))
 
