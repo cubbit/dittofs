@@ -32,6 +32,7 @@ var frozenExports = []string{
 	"const RoleHealth Role = 2",
 	"const RoleKeys Role = 3",
 	"func (Role).String() string",
+	"const MaxControl untyped int = 262144",
 	"type Mode uint8",
 	"const Mutable Mode = 1",
 	"const Immutable Mode = 2",

@@ -121,14 +121,18 @@ func (s *store) getRequest(ctx context.Context, op opKind, key string, r remote.
 		sum = remote.StoredSum{Kind: remote.ChecksumCRC32C, Sum: crc}
 	}
 
-	if s.choice.proved && s.choice.sum == remote.ChecksumNone {
-		// The check proved the ETag the MD5 of the stored bytes; the store
-		// checks it itself.
+	// A control object is always one single-part put, so in MD5 mode too its
+	// ETag is the MD5 of the stored bytes, and the only check a control get
+	// has when the service returns no CRC32C.
+	checkETag := s.choice.sum == remote.ChecksumNone || (op == opGetControl && s.choice.sum == remote.ChecksumMD5)
+	if s.choice.proved && checkETag {
+		// The ETag is the MD5 of the stored bytes; the store checks it itself.
 		//
 		// decision: an ETag that is no MD5 (weak, multipart, absent) skips the
 		// check and reports no stored sum, as RFC 4 leaves a get without a
 		// returned checksum unchecked in transit; the codec's hash check still
-		// decides every read it decodes. A block is put in one request, so such
+		// decides every read it decodes, and a control get, which no codec
+		// reads, refuses such a reply. A block is put in one request, so such
 		// an ETag means the service changed how it computes them: refuse it as
 		// ErrTransient if one is ever seen on a store the check proved.
 		if etag, ok := etagMD5(out.ETag); ok {

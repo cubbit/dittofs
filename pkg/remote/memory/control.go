@@ -9,10 +9,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote"
 )
 
-// maxControl is the largest control object body the store holds: the S3
-// store's bound, so a body refused there is refused here (RFC 4 §4.13).
-const maxControl = 256 << 10
-
 // controlKey is a role's key, control/ and its name (RFC 4 Appendix C.2),
 // outside blocks/, so a listing never yields it. A role outside the closed
 // set has no key.
@@ -26,7 +22,7 @@ func controlKey(role remote.Role) (string, error) {
 }
 
 // PutControl stores body as role's object, replacing the whole object there.
-// A body over 256 KiB, or a role outside the set, is remote.ErrInvalid.
+// A body over remote.MaxControl, or a role outside the set, is remote.ErrInvalid.
 func (s *Store) PutControl(ctx context.Context, role remote.Role, body []byte) error {
 	defer s.enter("put_control", remote.Name{})()
 
@@ -39,8 +35,8 @@ func (s *Store) PutControl(ctx context.Context, role remote.Role, body []byte) e
 		return err
 	}
 
-	if len(body) > maxControl {
-		return fmt.Errorf("memory: control object %v of %d bytes, over %d: %w", role, len(body), maxControl, remote.ErrInvalid)
+	if len(body) > remote.MaxControl {
+		return fmt.Errorf("memory: control object %v of %d bytes, over %d: %w", role, len(body), remote.MaxControl, remote.ErrInvalid)
 	}
 
 	if err := ctx.Err(); err != nil {

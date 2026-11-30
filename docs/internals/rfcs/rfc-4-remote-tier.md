@@ -1207,7 +1207,8 @@ A store **MUST NOT** carry a retry loop, a circuit breaker, a health status, a
 concurrency limit of its own or a queue. Each request makes one attempt; only a
 batch delete larger than one service request makes more than one request per
 call ([§4.5](#4.5%20Delete%20is%20batched%20and%20idempotent)), and those run one after another, and an extension makes one read
-and then one write ([§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes)). Work spanning many requests — a `Recheck` pass, a
+and then one write ([§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes)), and a control put whose ETag shows it corrupt is put once more,
+which is no retry loop: it replaces bytes the service stored corrupted ([§4.13](#4.13%20Control%20objects)). Work spanning many requests — a `Recheck` pass, a
 version listing — is a sequence of the bounded calls of [§4.1](#4.1%20Interface) its caller
 runs, never one call ([§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens), [§4.15](#4.15%20Versioned%20objects%20at%20a%20backup%20location)).
 
@@ -1422,7 +1423,17 @@ go through `PutControl` and `GetControl`, by a fixed **role**:
 - a role maps to one fixed location in the profile, outside the block
   namespace, so a listing never yields a control object as a block ([§4.6](#4.6%20List%20is%20a%20complete%2C%20resumable%20walk));
 - a control put replaces the whole object and is verified in transit like a
-  block put ([§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)); a control get returns the whole object;
+  block put ([§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)). Where the store compares the ETag, a put whose ETag is
+  not the body's MD5 is put once more before `ErrCorrupt` returns: the one
+  retry inside a store. It does not break one attempt per call ([§4.9](#4.9%20No%20state%20across%20calls)): the
+  service has already stored the corrupted bytes over the object, which no
+  commit step guards as one guards a block, and a control object overwrites
+  itself, so the retry only replaces bytes the service corrupted;
+- a control get returns the whole object, checked in transit by the CRC32C the
+  service returns or else by the ETag's MD5, in `Content-MD5` mode too, since a
+  control object is always one single-part put. A reply neither covers is
+  `ErrTransient`: no codec hash check reads a control object, so nothing else
+  would catch a corrupted one;
 - the error set is [§4.8](#4.8%20Errors%20are%20a%20closed%20set)'s: an absent control object is `ErrNotFound`;
 - a control object is small, bounded by a constant of the profile, and read
   into memory, not streamed;
@@ -1834,9 +1845,9 @@ in-memory store).
 | [§4.6](#4.6%20List%20is%20a%20complete%2C%20resumable%20walk) | Put a key that is not a block name under the block namespace: the listing skips it and counts it. Cancel mid-page: the call ends with the context's error. | |
 | [§4.2](#4.2%20Names%20in%2C%20locations%20kept%20inside) | After the whole suite, list the store's raw namespace: nothing but blocks, control objects and check objects, and every block key is the prefix followed directly by the name. | |
 | [§4.13](#4.13%20Control%20objects) | Put and get each role: bytes equal, a second put replaces the first, an absent role is `ErrNotFound`, and a block listing yields none of them. | |
-| [§4.13](#4.13%20Control%20objects) | A control put through a transport that flips one byte fails with `ErrCorrupt`. | T |
+| [§4.13](#4.13%20Control%20objects) | A control put through a transport that flips one byte fails with `ErrCorrupt`; where the store compares the ETag, it succeeds through one flipped put, storing the body, and fails through two. A control get through a flipped byte fails with `ErrTransient` in each mode, and so does one of an object neither a CRC32C nor an MD5 ETag covers. | T |
 | [§4.8](#4.8%20Errors%20are%20a%20closed%20set) | For every failure the fault transport can produce, the error wraps exactly one sentinel and no native service error is reachable by unwrapping it. A cancelled context comes back as `context.Canceled`. | T |
-| [§4.9](#4.9%20No%20state%20across%20calls) | One failing call makes exactly one request. | T |
+| [§4.9](#4.9%20No%20state%20across%20calls) | One failing call makes exactly one request, but a control put the ETag finds corrupt, which makes two ([§4.13](#4.13%20Control%20objects)). | T |
 | [§4.10](#4.10%20The%20connection%20pool%20is%20derived%20from%20its%20callers) | Construct with syncer pools of 8 and 8 and a GC bound of 4: every client limit is 22. | |
 | [§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens) | Against each fault profile [§7.2](#7.2%20Fault%20transport) says must refuse, open fails and names the missing feature. A cleanup that fails does not fail the open. | T |
 | [§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens) | Against the [§7.2](#7.2%20Fault%20transport) profile that ignores every put checksum, a mutable store's open succeeds with the ETag as its put integrity, and a put whose body the transport corrupts returns `ErrCorrupt`. | T |
