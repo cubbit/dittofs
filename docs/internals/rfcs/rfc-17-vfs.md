@@ -803,7 +803,7 @@ type CreateArgs struct { Kind CreateKind; Attrs Attrs; Verifier *[8]byte; Target
 type WriteResult struct { N int; Verifier Verifier; WCC WCC }
 type Extent = vfserr.Extent // { SrcOff, DstOff, Len int64 }, declared beside the errors (§4.3) so the engine needs no pkg/vfs
 type CopyArgs struct { Src, Dst OpenRef; Extents []Extent } // Copy: in order, as copychunk's chunks; Clone: exactly one
-type CopyResult struct { N int64; WCC WCC }
+type CopyResult struct { N int64; Verifier Verifier; WCC WCC } // Verifier: the write verifier sampled before the first chunk is staged (§5.8)
 type LockReq struct { Ranges []LockRange; Wait WaitKind; Reclaim bool; Owner LockOwner; StateOwner bool; Replay *LockSequence; Seqs Seqs } // §5.11: every range in one step, all or none; StateOwner: a mark to act for the owner of the lock state the reference names, Owner unread (§3.1)
 type Proposal struct { Client ClientID; Confirm [8]byte } // what Propose answers and Connect confirms; no protocol sequence (RFC 14 §11.3)
 type WatchSpec struct { Dir Handle; Recursive bool; Filter ChangeMask }
@@ -866,8 +866,8 @@ type Attributes interface {
 	GetACL(ctx context.Context, c Call, h Handle) (ACL, error)
 	SetACL(ctx context.Context, c Call, t Target, acl ACL) (WCC, error)
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)
-	SetXattr(ctx context.Context, c Call, t Target, x Xattr, m XattrMode) (WCC, error)
-	RemoveXattr(ctx context.Context, c Call, t Target, name []byte) (WCC, error)
+	SetXattr(ctx context.Context, c Call, t Target, x Xattr, m XattrMode) (WCC, error) // a refused name, value or count each names its error (§4.3)
+	RemoveXattr(ctx context.Context, c Call, t Target, name []byte) (WCC, error)    // ErrNotFound: the name, never the file (§4.3)
 	Streams(ctx context.Context, c Call, h Handle) ([]File, error)
 	Access(ctx context.Context, c Call, h, parent Handle, want Access) (Access, error) // Files.Granted ∩ want; parent zero when unknown
 }
@@ -883,7 +883,7 @@ type Data interface {
 	Write(ctx context.Context, c Call, ref OpenRef, off int64, src []byte, s Stability) (WriteResult, error)
 	Commit(ctx context.Context, c Call, ref OpenRef, off, length int64) (Verifier, error) // NFS COMMIT, SMB FLUSH
 	Deallocate(ctx context.Context, c Call, ref OpenRef, off, length int64) (WCC, error)
-	Seek(ctx context.Context, c Call, ref OpenRef, off int64, what SeekWhat) (int64, error) // ErrPastEnd from at or past the end; otherwise the first offset found, or the size when none is before it
+	Seek(ctx context.Context, c Call, ref OpenRef, off int64, what SeekWhat, limit int64) (at int64, eof bool, err error) // ErrPastEnd from at or past the end; otherwise the first offset found, or the size with eof true when none is before it; with a limit, off+limit and eof false when that is below the size and none is before it; limit 0: none (§5.2)
 	Copy(ctx context.Context, c Call, a CopyArgs) (CopyResult, error) // COPY, copychunk: bounded chunks, synchronous, may be short
 	Clone(ctx context.Context, c Call, a CopyArgs) (WCC, error)        // CLONE, duplicate-extents: atomic
 }
@@ -1116,7 +1116,8 @@ its client does not resend a request answered with an interim response — so
 the SMB adapter holds the request and re-drives it itself, a mechanism of its
 request pipeline ([RFC 20 §4.6](rfc-20-adapters.md#4.6%20Held%20requests)).
 The service's one wait inside a call is behind a running clone or copy chunk,
-bounded by the hold the adapter allows (`vfs.WithHold`, [§5.9](#5.9%20Copy%20and%20clone)).
+bounded by the hold the adapter allows (`vfs.WithHold`, [§5.9](#5.9%20Copy%20and%20clone))
+and admitted by the adapter's gate when it sets one (`vfs.WithWaitGate`).
 
 > decision: the service classifies and the adapter holds. The service names a
 > delay's cause and bounds only its own wait behind a clone;
@@ -1497,9 +1498,9 @@ adapters' tables ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20
 | `ErrPerm` | refused whatever the caller's access: an immutable or append-only file ([RFC 7 §7.8](rfc-7-namespace-metadata.md#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)), or a change of owner, group or flags only a privileged caller or the owner may make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)) | — |
 | `ErrStale` | a handle to nothing, or of another share than the one asked ([RFC 7 §11.3](rfc-7-namespace-metadata.md#11.3%20Neutral%20errors)'s `ErrWrongShare`), or to a share being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | none |
 | `ErrReadOnly` | a mutation where only reading is admitted: a share or a client rule narrowed to read-only ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)), a snapshot ([RFC 12](rfc-12-snapshots.md)), the pseudo-filesystem, a journal whose filesystem turned read-only ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)) | — |
-| `ErrNameTooLong` | a name past the share's length limit ([RFC 7 §3.2](rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)); any other name the store refuses is `ErrInvalid` | — |
-| `ErrInvalid` | the arguments cannot be honoured as given: a name the store refuses, an overlapping copy or clone within one file, a clone longer than `clone_max_len`, a deny entry naming a well-known principal [RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)'s table lacks | — |
-| `ErrNoSpace` | a permanent capacity refusal: no space comes without operator action ([RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s second row), including bytes held unread after a failed bounded retry; answered at once | — |
+| `ErrNameTooLong` | a name past the share's length limit ([RFC 7 §3.2](rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)), or an extended attribute's name past the store's bound for one (below); any other name the store refuses is `ErrInvalid` | — |
+| `ErrInvalid` | the arguments cannot be honoured as given: a name the store refuses, an overlapping copy or clone within one file, a clone longer than `clone_max_len`, a deny entry naming a well-known principal [RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)'s table lacks, an extended attribute's value past its bound (below) | `*InvalidError{Cause}`: `TooBig` for the last; absent otherwise |
+| `ErrNoSpace` | a permanent capacity refusal: no space comes without operator action ([RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s second row), including bytes held unread after a failed bounded retry; or a new extended attribute on a file already holding as many as its bound allows (below); answered at once | — |
 | `ErrQuota` | a logical quota refused; answered at once | `*QuotaError{Scope}`: `QuotaShare`, `QuotaProject`, `QuotaUser`, `QuotaGroup`, the first exceeded in that order — four, though adapters map only two classes, because the metric label and the refusal's message name the scope |
 | `ErrLocked` | a byte-range lock others hold conflicts | `*LockedError{Holder}`, RFC 14's aliased ([RFC 14 §2.3](rfc-14-open-state.md#2.3%20Lock)): `Holder` is the conflicting `Lock`, its range and its owner, which a protocol's denial reports. Of who holds it, it carries only the owner's `Client` and `Name`, which an NFSv4 `LOCK4denied` and an NLM `holder` return in a denial anyway; never the holder's principal |
 | `ErrRangeNotLocked` | an `Unlock` named a range the owner does not hold | — |
@@ -1551,6 +1552,17 @@ revoked set, not yet freed; `Admin` tells an administrator's revoke from a
 recall missed).
 
 ```go
+// InvalidError is ErrInvalid's typed value when the refusal has a cause an
+// adapter answers apart.
+type InvalidError struct{ Cause InvalidCause }
+
+type InvalidCause uint8
+
+const (
+	// Zero is no cause: every InvalidError names one of these.
+	TooBig InvalidCause = iota + 1 // a value past its bound: an extended attribute's, past the share's value bound
+)
+
 type Delay struct {
 	Cause DelayCause
 	Until time.Time  // DelayFrozen: the freeze's bound; zero for one with no bound, an administrator's quiesce included, and for every other cause
@@ -1596,6 +1608,25 @@ call's deadline, its retries spent, is `DelayConflict`, never an I/O error
 A routing refusal — wrong primary, stale epoch — **MUST NOT** reach an adapter:
 the gateway re-routes and retries within the caller's deadline
 ([RFC 15 §6](rfc-15-topology.md#6.%20Learning%20primaries)).
+
+**A refused extended attribute names why.** `SetXattr` refuses a name that is
+empty or holds a NUL with `ErrInvalid`, as RFC 7 §3.2 refuses an entry name, and
+a name longer than the store allows for an extended attribute with
+`ErrNameTooLong`; a value past the share's value bound
+([RFC 13](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings))
+with `ErrInvalid` carrying `InvalidError{TooBig}`; and a name the file does not
+already hold, on a file holding as many as its count bound allows
+([RFC 7 §2.7](rfc-7-namespace-metadata.md#2.7%20Extended%20attributes%20and%20named%20streams)),
+with `ErrNoSpace`, a replaced value being no new attribute. `SetXattr` and
+`RemoveXattr` answer `ErrNotFound` for the name alone, a `Replace` or a removal
+of a name the file does not hold, never for the file: one gone under the call is
+`ErrStale`, so an adapter answers `ErrNotFound` from either as the attribute's
+absence. Each adapter maps them through its existing rows: over SMB, a set past
+the count is `STATUS_DISK_FULL` and a name past the bound
+`STATUS_OBJECT_NAME_INVALID`
+([RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors)). An `InvalidError`'s kind is
+its `Cause`, as an `AccessError`'s is, and `vfs.Errors()` returns `ErrInvalid`
+with `TooBig`.
 
 **Every call carries the pipeline's per-attempt deadline**
 ([RFC 20 §6.4](rfc-20-adapters.md#6.4%20Deadlines%20and%20limits)); the service
@@ -2072,8 +2103,14 @@ derives them from reads.
 
 From an offset at or past the file's size, judged against the size read under
 the file's admission lock, `Seek` answers `ErrPastEnd`; otherwise it answers
-the first offset found, or the size when it finds none before the end, which an
-adapter reads as end of file. `CheckIO` judges a `Seek` as a read of no byte at
+the first offset found, or the size when it finds none before the end, with
+`eof` set, judged under the same admission lock as that size, so an adapter
+reports end of file from the answer alone and never reads the size itself.
+`limit`, when not zero, is how many bytes past `off` the caller needs: when
+`off + limit` is below the size and nothing is found before it, `Seek` answers
+`off + limit` with `eof` clear and looks no further, so a caller that reads a
+file a window at a time, as `READ_PLUS` does, never pays for the rest of the
+file on each window; 0 asks for no limit, as `SEEK` does. `CheckIO` judges a `Seek` as a read of no byte at
 its offset, so no byte-range lock refuses it and it recalls no grant, as MS-FSA
 judges no lock and breaks none for an allocated-range query (2.1.5.10.22): its
 answer can miss bytes another client caches under a write grant.
@@ -2558,12 +2595,19 @@ change landed between the two.
 
 ### 5.8 The write verifier
 
-The NFS write verifier is the engine's, returned by its `Write` and `Commit`
-and derived as [RFC 8 §4.1](rfc-8-engine.md#4.1%20A%20write%20is%20staged%20and%20acknowledged%2C%20and%20nothing%20more)
+The NFS write verifier is the engine's, returned by its `Write`, `Copy` and
+`Commit` and derived as [RFC 8 §4.1](rfc-8-engine.md#4.1%20A%20write%20is%20staged%20and%20acknowledged%2C%20and%20nothing%20more)
 says; the shard passes it through unchanged. `Write` returns the verifier
 sampled before the bytes are staged, and `Commit` the one sampled once the sync
 it waits for has completed, so a loss before or during that sync makes the
 `Commit`'s verifier differ from its writes', and the client resends them.
+`Copy` returns, in `CopyResult.Verifier`, the one sampled before its first
+chunk is staged, as `Write` does, so a loss before the destination's `Commit`
+makes that `Commit`'s verifier differ from the copy's, and the client copies
+again: NFSv4.2 answers a `COPY` unstable with it
+([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)), and copychunk,
+which has no verifier, ignores it. `Clone` returns none: it is answered only
+once done, and `CLONE` carries no verifier ([RFC 8 §9.1](rfc-8-engine.md#9.1%20Clone%20adopts%20carved%20refs%20and%20copies%20the%20rest%20locally)).
 A stable write answers the verifier its `Write` returned, never its
 `Commit`'s. When the two differ, the write is answered `ErrDelay`
 (`DelayCommit`) rather than as stable, since a client does not consult the
@@ -2658,6 +2702,15 @@ func WithHold(ctx context.Context, max time.Duration) context.Context
 // Hold returns the bound WithHold set on the call: the innermost one, and false
 // when the call carries none, as the service reads it where it waits.
 func Hold(ctx context.Context) (max time.Duration, ok bool)
+
+// WithWaitGate lets the caller admit a call's wait behind a running clone or
+// copy chunk as it begins: the service calls admit once, before its first
+// wait in the call; ok false answers ErrDelay(DelayClone) at once, and
+// release is called once when the wait ends.
+func WithWaitGate(ctx context.Context, admit func() (release func(), ok bool)) context.Context
+
+// WaitGate returns the gate WithWaitGate set, and false when the call has none.
+func WaitGate(ctx context.Context) (admit func() (release func(), ok bool), ok bool)
 ```
 
 A call that waits past its `max`, or its deadline, is answered `ErrDelay` with
@@ -2676,6 +2729,20 @@ so each adapter passes `WithHold`, and which calls it lets wait, and how many at
 once per session or connection, is its count, not the service's
 ([RFC 20 §4.6](rfc-20-adapters.md#4.6%20Held%20requests)). The service counts
 nothing about holds.
+
+**The service tells the adapter when a call starts to wait.** An adapter that
+bounds how many calls wait at once must count only those that do: a write to a
+file no clone holds never waits, and taking a place for it would refuse a write
+that does. So an adapter may put a gate on a call with `WithWaitGate`. The
+service asks it once per call, in its one wait, just before the call's first
+wait behind a clone or copy chunk, and answers `ErrDelay` with `DelayClone` at
+once when the gate refuses, as for a zero hold; otherwise the call waits within
+its hold, and the service calls the gate's `release` once, when the call stops
+waiting, whether the clone ended, the hold or the deadline ran out, or the call
+was cancelled. A call that never waits never asks, and a call with no gate waits
+within its hold alone. The count stays the adapter's, kept by its gate: the NFS
+adapter's is per session
+([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)).
 
 The clone's registration holds the source from admission, and its open from
 `Hold`, so a last close or unlink does not release it mid-clone: a release
@@ -2856,11 +2923,11 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | V22 | An unprivileged caller's write, truncate, deallocate, copy or clone into a setuid or setgid file — the owner's included — clears the bits in a committed change before the bytes are staged. | bob writes alice's setuid file and `GetAttr` before any commit shows the bit clear; again with alice, unprivileged, then with a deallocate, a copy and a clone; an unprivileged append to a setuid, append-only file succeeds and clears the bit, and a write below its size is `ErrPerm` and clears nothing. A write of no byte by bob into alice's setuid file leaves the bit set and `mtime` unchanged, and breaks no other client's write-caching grant. |
 | V23 | A blocked lock holds no worker and has no deadline; nothing answers one other than as granted before `CancelLock` returns. | NLM and SMB locks that wait are answered `ErrBlocked` and later granted through `LockWaitOver`, with no goroutine held between; an NFSv4 one is `ErrLocked` and its next poll after the unlock is granted; a lock list with one range refused leaves none of the call's ranges held. |
 | V24 | I/O under a delegation is served only to the client holding it and authorised for the caller's own principal. | An NFSv4.1 client with a write delegation writes as a second principal that may write the file, then a third that may not: the first accepted, the second `ErrAccess`; another client presenting the stateid gets `NotYours`. |
-| V25 | `Write` samples the verifier before staging and `Commit` after its sync; an SMB flush across a loss fails once with `ErrLost`. | A `Commit` that waits on a failed sync window returns a verifier other than its writes', and a stable write whose `Commit` does so answers `ErrDelay` (`DelayCommit`), and its `Write`'s verifier when the two agree; the verifier changes after an unstable write is dropped as lost in the same process and epoch, and when a shard is handed away and back, and not across a shard-epoch raise that moves nothing; an SMB flush through each of two opens of such a file fails once, then succeeds. |
+| V25 | `Write` samples the verifier before staging, `Copy` before its first chunk is staged and `Commit` after its sync; an SMB flush across a loss fails once with `ErrLost`. | A `Commit` that waits on a failed sync window returns a verifier other than its writes', and a stable write whose `Commit` does so answers `ErrDelay` (`DelayCommit`), and its `Write`'s verifier when the two agree; the verifier changes after an unstable write is dropped as lost in the same process and epoch, and when a shard is handed away and back, and not across a shard-epoch raise that moves nothing; a copy held after its first chunk is staged, then a loss, then the copy finishing and a `Commit` of its destination: the copy's verifier differs from the `Commit`'s, and with no loss the two agree; an SMB flush through each of two opens of such a file fails once, then succeeds. |
 | V26 | Copy and clone refuse overlap, a range past the source's size, a clone over `clone_max_len`, a namespace or (cluster) shard crossing and an `Incomplete` source, each changing nothing; a copy across shards is the service's; a Lost source run is copied as Lost; a clone is atomic, a copy may be short. | Each refusal returns its error and leaves the destination unchanged and readable, a copy whose range ends one byte past the source's size among them; a `COPY` whose deadline passes partway answers a short count; the destination holds those bytes, and the chunk the deadline met completes past it, which a continuing copy rewrites, and nothing past that chunk changes; a clone of a source with a Lost run reads Lost there at the destination. |
 | V28 | A create — an `Open` that creates included —, link or rename into a directory marked delete on close is refused, over every protocol. | With a directory marked over SMB, a create, a creating `Open`, a link and a rename into it, over SMB and over NFS, are each refused. |
 | V29 | Every call takes open-state steps, then fold admission, then accept locks, each in file-ID order; a held call holds none of them and re-runs §5.1's steps 3–6. | An open of an existing child and an unlink of it race 10⁴ times, with the child's ID below its parent's and above it, and so do a creating open of a new name and an unlink of that name: neither waits for its deadline; a write and an unlink of the file's last name race 10⁴ times with a deny-delete open: neither waits for its deadline and no deny-delete is granted between the unlink's check and its commit; a 1 GiB clone of a VM disk under writes, with a lease break pending: each held write gives up its open-state step and accept lock, the break's acknowledgement and a new open proceed during the clone, and each held write completes after re-running its checks. |
-| V30 | The service waits inside a call only behind a running clone or copy chunk, and at most the call's `WithHold`. | An NFSv3 write into a cloning extent with `WithHold(10s)` is held and completes when the clone ends; with `WithHold(0)` it returns `DelayClone` at once. |
+| V30 | The service waits inside a call only behind a running clone or copy chunk, at most the call's `WithHold`, and only once the call's wait gate, if it carries one, admits the wait. | An NFSv3 write into a cloning extent with `WithHold(10s)` is held and completes when the clone ends; with `WithHold(0)` it returns `DelayClone` at once. With a gate that refuses, the write returns `DelayClone` at once; with one that admits, it is held, and the gate's release is called once, when the clone ends; a write outside every clone's extents never asks the gate. |
 | V31 | Every mutating call returns the `WCC` of each object it changed, from one hold of its accept lock, except `Copy` and `Clone`: their `Before` is read under the destination's accept lock in the admitted hook (§5.9 step 4) and their `After` once the engine answers, with no lock held across the clone, since no adapter answers their pre-operation attributes (NFSv4.2 `COPY` and `CLONE`, SMB copychunk and duplicate-extents carry none). | For each mutating method other than `Copy` and `Clone`, a concurrent write between the call and a later `GetAttr` does not appear in the returned `WCC`; for `Copy` and `Clone`, a write outside the extents during the clone may appear in `After` and never in `Before`; a directory's `Before` is nil over NFSv3. |
 | V32 | The service imports no adapter and no network code; the gateway and `Serve` call no store, engine, open state or identity and hold the filesystem only as a `vfs.Service`; the engine imports no open state, reaching it only through its `CloneHold`; `Authorize` and `Granted` are called only from `authz`. | §8's architecture check, which must report each of its seeded violations. |
 | V33 | `Start` is all or nothing, `New` starts nothing, and `Stop` leaves no goroutine and closes nothing it was handed. | Fail each start step in turn: `Start` returns the error and the goroutine count is back to the built state's; after `Stop`, none of the service's goroutines remain and the store, engine and open state still serve a direct call. Leave a release pending behind a clone across `Drain` and `Stop`: after `Stop` no waiter remains, and the engine's `Close` then joins every loop within its bound. |
@@ -2872,7 +2939,7 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | V39 | Admission runs before the handle is resolved. | A client outside a share's netgroup presents a live handle and the handle of a removed file: `ErrAccess` for both. |
 | V40 | A share's removal joins every call admitted before its mark. | A create is held between admission and its commit while the share is removed: step 3 waits for it; a call counted after the mark is refused `ErrStale`, its record never committed. |
 | V41 | The gateway forwards and decides nothing; `Serve` fences and dedups before the filesystem runs anything. | Multi-node tier, over the network `Transport` on 127.0.0.1, each node configured over memory backends: each method's effect lands in the local filesystem when the router says local and in the remote one otherwise, under the caller's `Identity`, and its answer is the one a direct call there gives, with no other change to the target's state; a handle the router cannot place lands in the local one. A call carrying a stale shard epoch, a fenced node epoch or a hop of one is refused by `Serve` and reaches no filesystem, sent over the transport or routed to the local path by a stale cache; a duplicate send applies once. |
-| V42 | A `Seek` from at or past the size is `ErrPastEnd`, for data and for a hole; from below it, data with none after answers the size. | Into a file of data, a hole and data, and into one ending in a hole, `Seek` for data and for a hole from inside each run: the next run's offset, or the size when none is before the end; from the size and from past it, `ErrPastEnd` for both. |
+| V42 | A `Seek` from at or past the size is `ErrPastEnd`, for data and for a hole; from below it, data with none after answers the size with `eof`, and a limit below the size with none before it answers the limit without. | Into a file of data, a hole and data, and into one ending in a hole, `Seek` for data and for a hole from inside each run: the next run's offset with `eof` clear, or the size with `eof` set when none is before the end; with a limit ending inside the run, the limit's end with `eof` clear; from the size and from past it, `ErrPastEnd` for both. |
 | V43 | No rule of the filesystem, open state or `pkg/vfs` reads a protocol: each reads a capability the request states (§3.0), admission's lowered minimums (§4.9) included. | Unit tier: a source test parses every non-test file of those packages and fails, naming file and line, on an `==`, `!=` or `case` against a protocol kind, with no exception; the kinds are read from their declaration, so a new one is covered. A table test of its finder: a comparison and a `case` are reported, a record built with its kind is not. |
 | §3.2 | A callback path moves; notifications honour traverse; a break that times out leaves its opens usable. | A recursive watch reports nothing below a directory its holder cannot traverse; an SMB lease whose break times out leaves its open usable for the holder's next write. |
 | §3.2 | A lost back channel is offered no grant until it is re-registered, on one node too. | An NFSv4.1 client holding a read delegation has its back channel's connection drop: after `ChannelDown`, `Record` shows `Reach.Down` set and its next open is offered no delegation; its next `Connect` on the same node clears it, as `Record` shows, and the open after that is offered one. A `ChannelDown` from a node the record no longer names changes nothing. |
@@ -3126,7 +3193,11 @@ tree working:
 4. **Gaps in the layers below**, found by §3.5's table: RFC 7's `Attrs` has no exclusive-create
    verifier though [RFC 7 §2.10](rfc-7-namespace-metadata.md#2.10%20Exclusive%20create) stores one, and no call turns an empty file into a
    symlink (SMB `SET_REPARSE_POINT`); RFC 16 declares no read view of quota
-   records but `ControlPlane`'s, which the filesystem must not call. Each is the
+   records but `ControlPlane`'s, which the filesystem must not call; `Seek`'s
+   limit (§5.2) reaches no layer below, since RFC 8's `Allocation` and RFC 6's
+   `Existence.Allocation` take none; and RFC 7 §11.3 names neither the
+   `ErrNameTooLong` and `ErrNoSpace` its store returns for an extended attribute
+   nor the store's own error for a value past its bound (§4.3). Each is the
    owning RFC's to add.
 
 5. **Watches and placement across shards.** A recursive watch over a subtree

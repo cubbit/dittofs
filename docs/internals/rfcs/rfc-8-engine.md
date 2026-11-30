@@ -1549,8 +1549,8 @@ state.
 > the node crashes before that, recovery re-applies version 7 from the journal
 > before `f` is served ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
 
-**The write verifier.** `Write` and `Commit` return a verifier derived from five
-inputs:
+**The write verifier.** `Write`, `Copy` and `Commit` return a verifier derived
+from five inputs:
 
 - the primary's node and node epoch ([RFC 11 §7](rfc-11-ownership.md#7.%20Protocol%20state)), not the shard epoch, so a
   raise of the shard epoch that does not move the shard makes no client resend;
@@ -1576,10 +1576,12 @@ instance ID instead.
 
 The engine **MUST** sample every input for a `Write` before it stages the write,
 so a loss between staging and the reply changes the verifier of a later call
-rather than being folded, unseen, into this write's, and for a `Commit` after its
-sync and every wait it makes have completed, so a loss before or during them —
-a failed window included — makes the `Commit`'s verifier differ from the one its
-writes returned ([RFC 17 §5.8](rfc-17-vfs.md#5.8%20The%20write%20verifier)); it **MUST** return one verifier for every
+rather than being folded, unseen, into this write's, for a `Copy` before it
+stages its first chunk, as for a write, so a loss before the destination's
+`Commit` makes that `Commit`'s verifier differ from the copy's, and for a
+`Commit` after its sync and every wait it makes have completed, so a loss
+before or during them — a failed window included — makes the `Commit`'s
+verifier differ from the one its writes returned ([RFC 17 §5.8](rfc-17-vfs.md#5.8%20The%20write%20verifier)); it **MUST** return one verifier for every
 call between two changes of those inputs; and **MUST NOT** derive it from the
 clock alone. On the normal path no input changes, so the verifier never does;
 after a loss, each client resends its recent unstable writes once.
@@ -3365,7 +3367,8 @@ metadata alone ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20
 most `clone_max_len` (proposal: 1 GiB), and is answered only when done. `Copy`
 takes the extents in order and runs each as clones of the copy chunk length,
 64 MiB, fixed (decision below), in offset order, so a writer of the source
-waits at most one chunk; it returns the bytes copied across them. The hold of a
+waits at most one chunk; it returns the bytes copied across them, and the write
+verifier sampled before the first chunk is staged (§4.1). The hold of a
 writer that meets a running chunk, and the short count at the deadline, are
 [RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)'s. A chunk refused at admission after earlier chunks are done
 answers the short count of the chunks done, never the chunk's error; only a
@@ -3995,7 +3998,7 @@ func (e *Engine) Truncate(ctx context.Context, s ShareID, f FileID, size int64) 
 func (e *Engine) Deallocate(ctx context.Context, s ShareID, f FileID, off, n int64) error
 func (e *Engine) Delete(ctx context.Context, s ShareID, f FileID) (retry <-chan error, err error) // the file's release (RFC 7 §4.5), never the journal's Release, which evicts; ErrFileOpen when a holder aborts it; retry non-nil only when the release is pending: it yields the release's outcome once, nil, ErrFileOpen, ErrDelay (DelayClone) to run it again, or ErrUnavailable at Close or Drop or when a read-only journal undoes it (§8.1)
 func (e *Engine) Clone(ctx context.Context, srcShare ShareID, src FileID, dstShare ShareID, dst FileID, x Extent) error            // atomic, answered when done, at most clone_max_len; the shares differ for a clone between two shares of one namespace (§9.1)
-func (e *Engine) Copy(ctx context.Context, srcShare ShareID, src FileID, dstShare ShareID, dst FileID, xs []Extent) (int64, error) // in order, as bounded clones; short count at the deadline; the shares as for Clone
+func (e *Engine) Copy(ctx context.Context, srcShare ShareID, src FileID, dstShare ShareID, dst FileID, xs []Extent) (int64, Verifier, error) // in order, as bounded clones; short count at the deadline; the write verifier sampled before the first chunk is staged (§4.1); the shares as for Clone
 func (e *Engine) Overlay(ctx context.Context, s ShareID, f FileID) (o Overlay, pending bool, err error) // journal only; no metadata read; pending false: the File record alone answers
 func (e *Engine) Allocation(ctx context.Context, s ShareID, f FileID, off int64) (Span, error)      // RFC 6 §2's Span, the journal's uncommitted operations applied (§7.6)
 
