@@ -38,7 +38,8 @@ type KeyRecords interface {
 	// Update runs fn on ns's key records in one transaction that conflicts
 	// with any other write of them, and writes the rows fn returns, each
 	// replacing the record of its kind and ID. It deletes nothing. fn may run
-	// more than once and must have no other effect.
+	// more than once and must have no other effect; an error from fn ends the
+	// call with that error and writes nothing.
 	Update(ctx context.Context, ns entity.NamespaceID, fn func(rows []Row) ([]Row, error)) error
 	// RaiseWrapCount adds n to masterKeyID's wrap count if the sum stays at
 	// most limit, and reports whether it did.
@@ -83,6 +84,9 @@ type Deps struct {
 type Provider struct {
 	records KeyRecords
 	rand    io.Reader
+	log     *slog.Logger
+	now     func() time.Time
+	cache   cache
 
 	// masterKeyID names the key-file master key; aead holds the key itself,
 	// which never leaves this process.
@@ -231,5 +235,14 @@ func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
 		return nil, fmt.Errorf("provider: master key %x: %w", masterKeyID, err)
 	}
 
-	return &Provider{records: deps.Records, rand: deps.Rand, masterKeyID: masterKeyID, aead: aead, masterKeyFP: fingerprint(key)}, nil
+	p := &Provider{records: deps.Records, rand: deps.Rand, log: deps.Logger, now: deps.Now, masterKeyID: masterKeyID, aead: aead, masterKeyFP: fingerprint(key)}
+	if p.log == nil {
+		p.log = slog.New(slog.DiscardHandler)
+	}
+	if p.now == nil {
+		p.now = time.Now
+	}
+	p.cache.sets = make(map[entity.NamespaceID]map[slot]*entry)
+	p.cache.epochs = make(map[entity.NamespaceID]uint64)
+	return p, nil
 }
