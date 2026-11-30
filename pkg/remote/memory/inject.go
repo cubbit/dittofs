@@ -110,11 +110,12 @@ type injected struct {
 // injection order, and Flips, Holds and Links act on the body as it is read;
 // a Lose acts only on a put the store stored. Only put, get and health are
 // matched: every other call passes through. A call to a closed store, a put
-// with no body, a negative size or a checksum of the wrong length, and a get
-// of a range of no bytes or one starting before the block are refused before
-// any fault, as before any request, and no rule counts them. A rule counts every other call it matches,
-// one an earlier effect or the store ends included, so a Count can be used up
-// without taking effect. When runs under the wrapper's lock and must not call
+// or a put probe while the wrapper is read-only, a put with no body, a
+// negative size or a checksum of the wrong length, and a get of a range of no
+// bytes or one starting before the block are refused before any fault, as
+// before any request, and no rule counts them. A rule counts every other call
+// it matches, one an earlier effect or the store ends included, so a Count can
+// be used up without taking effect. When runs under the wrapper's lock and must not call
 // the wrapper; two calls entering together may both pass a When on the load
 // before either reaches the store.
 //

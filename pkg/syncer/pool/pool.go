@@ -19,7 +19,9 @@ import (
 const minMax = 1 << 20
 
 // minBlockTarget and maxBlockTarget bound Config.BlockTarget: a block target is
-// 1 MiB to 64 MiB (RFC 2 §5.2).
+// 1 MiB to 64 MiB (RFC 2 §5.2). They repeat carver.MinBlockTarget and
+// MaxBlockTarget, which pool may not import; its tests set the bounds from
+// carver's, so the two cannot drift apart unseen.
 const (
 	minBlockTarget = 1 << 20
 	maxBlockTarget = 64 << 20

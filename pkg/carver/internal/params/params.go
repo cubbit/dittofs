@@ -54,7 +54,8 @@ func New(target int, gear *[256]uint64) Settings {
 
 // WithChunkIDKey returns s holding key as its chunk-ID key. It trusts its caller.
 //
-// decision: the key is held as bytes and the hash state it keys is built per
+// decision: the key is held as bytes, behind a pointer so a printed value
+// shows an address and never the key, and the hash state it keys is built per
 // chunk, so params imports nothing: turning 32 bytes into eight words costs
 // nothing beside hashing the chunk. Like New it checks nothing; its one
 // production caller, carve.NewSettings, refuses a zero key first. Hold a

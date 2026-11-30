@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/syncer"
@@ -43,12 +44,12 @@ func newSyncer(t *testing.T) syncer.Syncer {
 func TestNewAcceptsAConfigAtEachBound(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	cfg := validConfig()
-	cfg.FetchWorkers, cfg.Max, cfg.MaxDecodeLen, cfg.HeaderCap, cfg.BlockTarget = 1, 1<<20, 1<<20, 1, 1<<20
+	cfg.FetchWorkers, cfg.Max, cfg.MaxDecodeLen, cfg.HeaderCap, cfg.BlockTarget = 1, 1<<20, 1<<20, 1, carver.MinBlockTarget
 	if s, err := pool.New(cfg); err != nil || s == nil {
 		t.Fatalf("New(%+v) = %v, %v; want a syncer and nil", cfg, s, err)
 	}
 
-	cfg.BlockTarget = 64 << 20
+	cfg.BlockTarget = carver.MaxBlockTarget
 	if s, err := pool.New(cfg); err != nil || s == nil {
 		t.Fatalf("New with the largest BlockTarget, %d = %v, %v; want a syncer and nil", cfg.BlockTarget, s, err)
 	}
@@ -69,8 +70,8 @@ func TestNewRefusesAnInvalidConfigNamingTheField(t *testing.T) {
 		{"zero HeaderCap", "HeaderCap", func(c *pool.Config) { c.HeaderCap = 0 }},
 		{"zero BlockTarget", "BlockTarget", func(c *pool.Config) { c.BlockTarget = 0 }},
 		{"negative BlockTarget", "BlockTarget", func(c *pool.Config) { c.BlockTarget = -1 }},
-		{"BlockTarget below 1 MiB", "BlockTarget", func(c *pool.Config) { c.BlockTarget = 1<<20 - 1 }},
-		{"BlockTarget above 64 MiB", "BlockTarget", func(c *pool.Config) { c.BlockTarget = 64<<20 + 1 }},
+		{"BlockTarget below 1 MiB", "BlockTarget", func(c *pool.Config) { c.BlockTarget = carver.MinBlockTarget - 1 }},
+		{"BlockTarget above 64 MiB", "BlockTarget", func(c *pool.Config) { c.BlockTarget = carver.MaxBlockTarget + 1 }},
 		{"nil Clock", "Clock", func(c *pool.Config) { c.Clock = nil }},
 		{"nil Logger", "Logger", func(c *pool.Config) { c.Logger = nil }},
 	}

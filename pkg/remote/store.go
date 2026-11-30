@@ -35,7 +35,8 @@ type Store interface {
 	// the service's whole-object checksum, reported with a whole-block get
 	// (RFC 4 §4.4). A range other than the zero Range with a Len of zero or
 	// less, or a negative Off, is ErrInvalid, refused before any request is
-	// sent. The body yields no byte after its Close: a Read then is ErrInvalid.
+	// sent. The body yields no byte after its Close: a Read then fails, with
+	// ErrInvalid, or with the failure the body already ended with.
 	Get(ctx context.Context, name Name, r Range) (body io.ReadCloser, stored StoredSum, err error)
 
 	// Delete removes blocks, as many as the caller passes. It returns one error

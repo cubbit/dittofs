@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -74,7 +75,7 @@ func LocalStack(tb testing.TB) (endpoint string, transport func() *http.Transpor
 func pinnedDial(addr, peer string) func(ctx context.Context, network, a string) (net.Conn, error) {
 	d := &net.Dialer{Timeout: 10 * time.Second}
 	return func(ctx context.Context, network, a string) (net.Conn, error) {
-		if a != addr {
+		if !strings.EqualFold(a, addr) {
 			return nil, fmt.Errorf("s3fault: a dial of %s, want only LocalStack's %s", a, addr)
 		}
 		return d.DialContext(ctx, network, peer)
