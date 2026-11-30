@@ -51,7 +51,8 @@ REPO="${REPO:-$(git -C "$HERE" rev-parse --show-toplevel)}"     # the checkout g
 WORK=/var/tmp/dittofs-perf      # results, the Go caches and the run's state; smb.conf names it too
 DATA=/srv/perf/data             # the targets' data, emptied after each target
 MNT=/srv/perf/mnt
-# Loopback ports. smb.conf holds PORT_SAMBA; PORT_DEAD is the block store endpoint nothing answers.
+# Ports. The API binds every address (it serves TLS), the SMB adapter and Samba loopback only. smb.conf holds PORT_SAMBA;
+# PORT_DEAD is the block store endpoint nothing answers.
 PORT_API=18480 PORT_DFS=18445 PORT_SAMBA=18446 PORT_DEAD=18409
 MOUNT_OPTS=vers=3.1.1,cache=none,sign,uid=0,gid=0
 PERF_USER="${PERF_USER:-dittofs-perf}"
@@ -80,6 +81,11 @@ listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 # wait_port PORT SECONDS: waits until something listens on PORT.
 wait_port() { for _ in $(seq "$2"); do listening "$1" && return; sleep 1; done; return 1; }
 
+# The install helper: the same pair writer and init recorder the compose stack sources. The
+# fetched-harness run packs scripts/lib with the script (the archive call below), so the sourced
+# file is the one the same commit shipped.
+. "$TREE/scripts/lib/dfs-install.sh"
+
 # The steps that run under a time box are this script again: night.sh STEP. They read the target's
 # mount from DIR, its results directory from RES and its state directory from RUN.
 
@@ -101,27 +107,35 @@ dfs_env() { env HOME="$RUN" XDG_CONFIG_HOME="$RUN/config" XDG_STATE_HOME="$RUN/s
 start_dittofs() {
     local data="$DATA/dittofs"
     mkdir -p "$data"
+    # decision: the node's identity is made at each start of this function and the passphrase is
+    # the dev value, since every target's wipe rebuilds the installation: the init seals the
+    # store under them, and the measured start that follows, in this same call, names the same
+    # values or refuses to serve, which is what keeps the journal openable.
+    DITTOFS_NODE_ID="$(cat /proc/sys/kernel/random/uuid)"
+    DITTOFS_ENCRYPTION_PASSPHRASE=nightly-perf-passphrase
+    export DITTOFS_NODE_ID DITTOFS_ENCRYPTION_PASSPHRASE
     cat >"$RUN/config.yaml" <<EOF
 logging: { level: info, format: text, output: stdout }
-controlplane:
-  port: $PORT_API
-  jwt: { secret: "$(secret)$(secret)" }
-database:
-  type: sqlite
-  sqlite: { path: "$data/controlplane.db" }
-blockstore:
-  journal: { path: "$data/journal" }
+metadata:
+  badger: { path: "$data/metadata/store" }
+journals:
+  - { path: "$data/journal" }
+keys:
+  storage:
+    kind: local
+    local: { file: "$data/state/storage.key" }
+adapters:
+  listen: ["127.0.0.1"]
+api:
+  listen: ["0.0.0.0:$PORT_API"]
+  tls: { cert_file: "$data/state/api-cert.pem", key_file: "$data/state/api-key.pem" }
 EOF
-    # The first start creates the NFS and SMB adapters on their default ports, which another server
-    # on the host may hold. So it runs in a network namespace of its own (setup_boot), where the
-    # stores, the user, the share and the adapters are set up, and the measured server is the second
-    # start. The admin password goes through the environment only, under the script's own name, not as
-    # an argument (of env either). dfs start no longer reads it, and this launcher starts no usable
-    # server until it runs dfs init, which sets the first one.
-    NIGHT_ADMIN_PASSWORD="$(secret)"
-    export NIGHT_ADMIN_PASSWORD
+    # The first start installs: it runs in a network namespace of its own (setup_boot), where the
+    # API's pair is written, the init recorded by its marker runs once, and the stores, the user,
+    # the share and the adapters are set up, so the measured server is the second start. The
+    # admin's password travels in a file only, written under umask 077, and every CLI that needs
+    # a credential reads a file.
     dfs_env unshare --net "$HERE/night.sh" setup_boot "$data" >>"$RES/dfs-setup.log" 2>&1 9<&-
-    unset NIGHT_ADMIN_PASSWORD
     env HOME="$RUN" XDG_CONFIG_HOME="$RUN/config" XDG_STATE_HOME="$RUN/state" \
         setsid "$WORK/build/bin/dfs" start --config "$RUN/config.yaml" >>"$RES/dfs.log" 2>&1 </dev/null 9<&- &
     echo "$!" >"$RUN/pid"
@@ -130,37 +144,61 @@ EOF
 }
 
 # setup_boot DATA: the first start of dfs, in its own network namespace (see start_dittofs).
-# The block store is S3, as a share needs one. Its endpoint (s3stub.py) answers only here, since
-# creating a share waits for its health probe; the measured server finds nothing there, starts with
-# the store unhealthy, and keeps every write in its journal with the sync paused. So the run measures
-# the frontend alone. No password goes on a command line, where any user of the host can read it:
-# dfsctl reads the admin's at its login prompt, and the API creates the user, through curl's stdin.
+# The block store is S3, as a share needs one. Its endpoint (s3stub.py) answers only here, so a
+# created share can probe it; the measured server finds nothing there, starts with the store
+# unhealthy, and keeps every write in its journal with the sync paused. So the run measures the
+# frontend alone. No credential goes on a command line, where any user of the host can read it:
+# the helper reads the admin's from its file, and so does every dfsctl call below.
 setup_boot() {
-    local api="http://127.0.0.1:$PORT_API" token
+    local data=$1 cert="$1/state/api-cert.pem" key="$1/state/api-key.pem" out store_id ns_id
     ip link set lo up
+    dfs_install_pair "$cert" "$key" localhost
+    mkdir -p "$data/init" "$data/state" "$data/journal"
+    umask 077
+    # Written once, so a rerun over the same directory keeps the password the init set while the
+    # marker skips the init. A night never reuses a directory (the data is wiped before each
+    # start, and the node id is new at each start); the rerun is a hand run of setup_boot, which
+    # needs the same node id and passphrase exported both times.
+    test -s "$data/state/admin-password" || printf '%s\n' "$(secret)" >"$data/state/admin-password"
+    dfs_install_init "$data/init/dfs-initialised" "$data/state/admin-password" "$RUN/config.yaml"
     python3 "$HERE/s3stub.py" "$PORT_DEAD" &
     STUB=$!
     dfs start --config "$RUN/config.yaml" &
-    DFS=$!
-    trap 'kill "$STUB" "$DFS" 2>/dev/null; wait' EXIT
-    for _ in $(seq 60); do
-        printf '%s\n' "$NIGHT_ADMIN_PASSWORD" | dfsctl login --server "$api" --username admin >/dev/null 2>&1 && break
+    DFS_PID=$!
+    trap 'kill "$STUB" "$DFS_PID" 2>/dev/null; wait' EXIT
+    for _ in $(seq 120); do
+        curl --cacert "$cert" -sf "https://localhost:$PORT_API/health/ready" >/dev/null 2>&1 && break
         sleep 0.5
     done
-    dfsctl adapter edit nfs --enabled false
-    dfsctl store metadata add --name md --type badger --db-path "$1/metadata"
-    dfsctl store block add --name s3 --type s3 --config "{\"endpoint\":\"http://127.0.0.1:$PORT_DEAD\",\"bucket\":\"perf\",\"access_key_id\":\"perf\",\"secret_access_key\":\"unreachable\",\"allow_private_endpoint\":true}"
-    # dfsctl takes a new user's password only as an argument, or twice at a prompt that a pipe can't
-    # answer, so the user comes from the API. The passwords are hex, so they need no JSON escaping.
-    token="$(printf 'data = "{\\"username\\":\\"admin\\",\\"password\\":\\"%s\\"}"\n' "$NIGHT_ADMIN_PASSWORD" |
-        curl -sf -K - -H 'Content-Type: application/json' "$api/api/v1/auth/login" | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')"
-    printf 'header = "Authorization: Bearer %s"\ndata = "{\\"username\\":\\"%s\\",\\"password\\":\\"%s\\",\\"uid\\":%s,\\"gid\\":%s,\\"role\\":\\"user\\"}"\n' \
-        "$token" "$PERF_USER" "$PASSWORD" "$(id -u "$PERF_USER")" "$(id -g "$PERF_USER")" |
-        curl -sf -K - -H 'Content-Type: application/json' "$api/api/v1/users" >/dev/null
-    dfsctl share create --name /perf --metadata md --block-store s3 --journal-size 64GiB --owner "$PERF_USER"
-    dfsctl share permission grant /perf --user "$PERF_USER" --level read-write
-    dfsctl adapter edit smb --port "$PORT_DFS" --enabled true \
-        --config '{"bind_address":"127.0.0.1","encryption":{"encryption_mode":"disabled"}}'
+    for _ in $(seq 60); do
+        dfsctl login --server "https://localhost:$PORT_API" --username admin --password-file "$data/state/admin-password" --cacert "$cert" --context night && break
+        sleep 0.5
+    done
+    # dfsctl runs every provisioning command below, each credential through a file written
+    # under the same umask 077 the admin's was. The store's settings are not declared by the
+    # component that reads them yet, so the create below is refused until they land, and the
+    # run stops loudly there instead of provisioning behind a refused key.
+    printf '{"access_key_id":"perf","secret_access_key":"unreachable"}\n' >"$data/state/store-credential"
+    # The create prints the new record as JSON, whose top-level id is the line indented two spaces.
+    out="$(dfsctl store create --setting remote.endpoint=http://127.0.0.1:$PORT_DEAD \
+        --setting remote.bucket=perf --setting remote.region=us-east-1 \
+        --credential-file "$data/state/store-credential" -o json)"
+    store_id="$(printf '%s\n' "$out" | sed -n 's/^  "id": "\([^"]*\)".*/\1/p' | head -n 1)"
+    out="$(dfsctl namespace create --store "$store_id" --setting remote.prefix=perf/ -o json)"
+    ns_id="$(printf '%s\n' "$out" | sed -n 's/^  "id": "\([^"]*\)".*/\1/p' | head -n 1)"
+    dfsctl user create "$PERF_USER" --uid "$(id -u "$PERF_USER")"
+    printf '%s\n' "$PASSWORD" >"$data/state/perf-user-password"
+    dfsctl user set-password "$PERF_USER" --password-file "$data/state/perf-user-password"
+    # decision: the v1 share had its root owned by the perf user (--owner); v2 has no flag to set
+    # an owner, so the root is owned by nobody, mode 0755, and the perf user may not be able to
+    # write under it until a way to set the owner exists. The user keeps read-write, not admin:
+    # admin would make DittoFS skip the permission checks that the Samba baseline pays, which
+    # skews the comparison. The run stops earlier, at the store create, until the remote store
+    # settings are declared anyway.
+    dfsctl share create perf --path /perf --namespace "$ns_id" --client 0.0.0.0/0=read-write --client ::/0=read-write --squash none --flavor sys --flavor kerberos
+    dfsctl grant set perf --user "$PERF_USER" --access read-write
+    dfsctl adapter set nfs --enabled=false
+    dfsctl adapter set smb --enabled --setting port="$PORT_DFS"
     dfsctl adapter list >"$RES/dittofs-adapters.txt"
 }
 
@@ -340,7 +378,7 @@ elif test -z "${HARNESS:-}"; then
     tree="$WORK/harness/$HARNESS"
     if test ! -d "$tree"; then
         mkdir -p "$tree.$$"
-        git -C "$REPO" archive "$HARNESS" bench test/scenarios/lib | tar -x -C "$tree.$$"
+        git -C "$REPO" archive "$HARNESS" bench scripts/lib test/scenarios/lib | tar -x -C "$tree.$$"
         mv -T "$tree.$$" "$tree" 2>/dev/null || rm -rf "$tree.$$"
     fi
     touch "$tree"
