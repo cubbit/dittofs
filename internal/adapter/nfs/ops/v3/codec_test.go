@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,36 @@ func TestGetattrAgainstKnfsd(t *testing.T) {
 	}
 	if !bytes.Equal(out.B, reply) {
 		t.Errorf("the File encodes to\n%x\nknfsd answered\n%x", out.B, reply)
+	}
+}
+
+// The SETATTR vector written from RFC 1813 decodes to each arm it sets: a
+// mode, the access time to the server's, the modify time to the client's,
+// and the guard; a time_how past SET_TO_CLIENT_TIME decodes to no value, so
+// the call is GARBAGE_ARGS, never a default.
+func TestSetattrVector(t *testing.T) {
+	b := args(t, "rfc-nfs3-setattr-call")
+	var a setattr3Args
+	if n, err := a.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+		t.Fatalf("the vector decoded %d of %d bytes: %v", n, len(b), err)
+	}
+	want := setattr3Args{
+		Object: nfsFH3{Data: []byte{1, 0, 1, 0, 0x92, 0x10, 0, 0}},
+		NewAttributes: sattr3{
+			Mode:  &setUint32{Value: 0o644},
+			Atime: setTime{How: setToServerTime},
+			Mtime: setTime{How: setToClientTime, Time: nfstime3{Seconds: 0x6b0700f3, Nseconds: 0x077f99f8}},
+		},
+		Guard: &nfstime3{Seconds: 0x6b0700f3, Nseconds: 0x07d798dc},
+	}
+	if !reflect.DeepEqual(a, want) {
+		t.Errorf("the vector decoded as %+v, want %+v", a, want)
+	}
+	bad := bytes.Clone(b)
+	at := 4 + 8 + 4 + 4 + 4 + 4 + 4 // the handle, mode's arm, uid, gid and size absent: the atime's time_how
+	bad[at+3] = 3
+	if _, err := new(setattr3Args).DecodeWire(bad, wire.VersNFS3); err == nil {
+		t.Errorf("a time_how of 3 decoded")
 	}
 }
 

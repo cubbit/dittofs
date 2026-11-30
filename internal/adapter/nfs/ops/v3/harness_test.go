@@ -104,3 +104,20 @@ func fattrOf(f vfs.File, nlink, uid, gid uint32) []byte {
 	b = append(b, stamp(f.Modify)...)
 	return append(b, stamp(f.Change)...)
 }
+
+// wccOf is wcc_data laid out by hand: before's size, mtime and ctime when
+// set, after's fattr3 when set.
+func wccOf(before *vfs.File, after []byte) []byte {
+	var b []byte
+	if before == nil {
+		b = words(0)
+	} else {
+		b = append(words(1), hyper(uint64(before.Size))...)
+		b = append(b, stamp(before.Modify)...)
+		b = append(b, stamp(before.Change)...)
+	}
+	if after == nil {
+		return append(b, words(0)...)
+	}
+	return append(append(b, words(1)...), after...)
+}

@@ -18,11 +18,12 @@ var update = flag.Bool("update", false, "rewrite testdata/errors.golden from the
 
 const goldenPath = "testdata/errors.golden"
 
-// procs are the procedures the table tells apart, GETATTR standing for the rest.
+// procs are the procedures the table tells apart, GETATTR standing for the
+// rest.
 var procs = []struct {
 	code uint32
 	name string
-}{{procGetattr, "otherwise"}, {procRead, "READ"}, {procWrite, "WRITE"}, {procCommit, "COMMIT"}}
+}{{procGetattr, "otherwise"}, {procSetattr, "SETATTR"}, {procRead, "READ"}, {procWrite, "WRITE"}, {procCommit, "COMMIT"}}
 
 // statusNames names every status NFSv3's table may answer, written from RFC
 // 1813 section 2.6 and RFC 5531 section 9, not from the table.
@@ -36,12 +37,14 @@ var statusNames = map[core.Status]string{
 	core.Status(wire.NFS3ErrNotDir):      "NFS3ERR_NOTDIR",
 	core.Status(wire.NFS3ErrIsDir):       "NFS3ERR_ISDIR",
 	core.Status(wire.NFS3ErrInval):       "NFS3ERR_INVAL",
+	core.Status(wire.NFS3ErrFBig):        "NFS3ERR_FBIG",
 	core.Status(wire.NFS3ErrNoSpc):       "NFS3ERR_NOSPC",
 	core.Status(wire.NFS3ErrROFS):        "NFS3ERR_ROFS",
 	core.Status(wire.NFS3ErrNameTooLong): "NFS3ERR_NAMETOOLONG",
 	core.Status(wire.NFS3ErrNotEmpty):    "NFS3ERR_NOTEMPTY",
 	core.Status(wire.NFS3ErrDQuot):       "NFS3ERR_DQUOT",
 	core.Status(wire.NFS3ErrStale):       "NFS3ERR_STALE",
+	core.Status(wire.NFS3ErrNotSync):     "NFS3ERR_NOT_SYNC",
 	core.Status(wire.NFS3ErrServerFault): "NFS3ERR_SERVERFAULT",
 	core.Status(wire.NFS3ErrJukebox):     "NFS3ERR_JUKEBOX",
 
@@ -49,6 +52,11 @@ var statusNames = map[core.Status]string{
 	core.Status(wire.StatusAccept | wire.AcceptGarbageArgs): "GARBAGE_ARGS",
 	core.Status(wire.StatusAuth | wire.AuthTooWeak):         "AUTH_ERROR AUTH_TOOWEAK",
 }
+
+// own are the errors NFSv3's table tells apart beside the service's and
+// core's: the failed guard, which wraps ErrInvalid, and the translation's
+// refusal of a size past the largest file.
+var own = []error{vfs.ErrGuardFailed, errFBig}
 
 // answer names what the table answers err with on proc.
 func answer(tab *core.ErrorTable, err error, proc uint32) string {
@@ -70,7 +78,7 @@ func golden(tab *core.ErrorTable) []byte {
 	type line struct{ err, proc, status string }
 	var lines []line
 	reaches := map[string][]string{}
-	for _, err := range slices.Concat(vfs.Errors(), core.Errors()) {
+	for _, err := range slices.Concat(vfs.Errors(), core.Errors(), own) {
 		var per []line
 		for _, p := range procs {
 			l := line{err.Error(), p.name, answer(tab, err, p.code)}

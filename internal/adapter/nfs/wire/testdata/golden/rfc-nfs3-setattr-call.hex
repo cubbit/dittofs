@@ -1,0 +1,19 @@
+# An NFS version 3 SETATTR under AUTH_NONE, written from RFC 1813 sections 2.6 and
+# 3.3.2 and RFC 5531 section 9: a mode, the access time to the server's, the
+# modify time to the client's, under a ctime guard.
+12345678  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000003  # version 3
+00000002  # procedure SETATTR
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000008 01000100 92100000  # object: nfs_fh3, 8 bytes
+00000001 000001a4  # mode: set, 0644
+00000000  # uid: not set
+00000000  # gid: not set
+00000000  # size: not set
+00000001  # atime: SET_TO_SERVER_TIME
+00000002 6b0700f3 077f99f8  # mtime: SET_TO_CLIENT_TIME, seconds, nanoseconds
+00000001 6b0700f3 07d798dc  # guard: check, the ctime the client saw
