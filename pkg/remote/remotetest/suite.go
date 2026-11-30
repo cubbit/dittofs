@@ -226,14 +226,26 @@ func testPutThenGet(t *testing.T, sub Subject) {
 	}
 }
 
-// A put with no body is ErrInvalid, of any size, and stores nothing.
+// nilReader reads as an empty stream even through a nil pointer, so a typed
+// nil of it is a body a store can read without failing.
+type nilReader struct{}
+
+func (*nilReader) Read([]byte) (int, error) { return 0, io.EOF }
+
+// A put with no body, a nil interface or a typed nil, is ErrInvalid, of any
+// size, and stores nothing.
 func testPutNoBody(t *testing.T, sub Subject) {
 	n := name("put-no-body")
 
 	for _, size := range []int64{0, 16} {
 		body := block("put-no-body", int(size))
-		if err := sub.Store.Put(t.Context(), n, nil, size, sum(t, sub.Store.Checksum(), body)); !only(err, remote.ErrInvalid) {
-			t.Errorf("Put of %d bytes with no body: error %v, want ErrInvalid and no other sentinel", size, err)
+		for _, nb := range []struct {
+			what string
+			r    io.Reader
+		}{{"no body", nil}, {"a typed nil body", (*nilReader)(nil)}} {
+			if err := sub.Store.Put(t.Context(), n, nb.r, size, sum(t, sub.Store.Checksum(), body)); !only(err, remote.ErrInvalid) {
+				t.Errorf("Put of %d bytes with %s: error %v, want ErrInvalid and no other sentinel", size, nb.what, err)
+			}
 		}
 	}
 

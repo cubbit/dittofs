@@ -804,6 +804,7 @@ func TestEndpoint(t *testing.T) {
 // reaches a cell's tests.
 func TestGoJSONWithholdsServiceCredentials(t *testing.T) {
 	t.Setenv("LOCALSTACK_AUTH_TOKEN", "withheld")
+	t.Setenv("LOCALSTACK_API_KEY", "withheld")
 	files := map[string]string{
 		"go.mod": goModule["go.mod"],
 		"k/k_test.go": `package k
@@ -814,8 +815,10 @@ import (
 )
 
 func TestWithheld(t *testing.T) {
-	if v, ok := os.LookupEnv("LOCALSTACK_AUTH_TOKEN"); ok {
-		t.Errorf("LOCALSTACK_AUTH_TOKEN reached the tests as %q, want it unset", v)
+	for _, k := range []string{"LOCALSTACK_AUTH_TOKEN", "LOCALSTACK_API_KEY"} {
+		if v, ok := os.LookupEnv(k); ok {
+			t.Errorf("%s reached the tests as %q, want it unset", k, v)
+		}
 	}
 }
 `,

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -81,7 +82,7 @@ func (s *store) put(ctx context.Context, op opKind, key string, body io.Reader, 
 		return 0, fmt.Errorf("remote/s3: %s of %d bytes: %w", op, size, remote.ErrInvalid)
 	}
 
-	if body == nil {
+	if noBody(body) {
 		return 0, fmt.Errorf("remote/s3: %s with no body: %w", op, remote.ErrInvalid)
 	}
 
@@ -264,4 +265,10 @@ func (g *guard) stop() (int64, error) {
 	g.stopped = true
 
 	return g.read, g.err
+}
+
+// noBody reports whether body is missing for a put: nil, or a nil pointer.
+func noBody(body io.Reader) bool {
+	v := reflect.ValueOf(body)
+	return body == nil || v.Kind() == reflect.Pointer && v.IsNil()
 }

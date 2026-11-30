@@ -25,8 +25,9 @@ type Store interface {
 	// or base64; a store encodes it for its wire itself. A sum missing or of the
 	// wrong length for the kind is the caller's error, ErrInvalid, before any
 	// byte is sent; a sum that does not match the bytes is ErrCorrupt. It
-	// returns nil only once the block is stored (RFC 4 §4.3). A nil body
-	// or a negative size is ErrInvalid too, before any byte is sent.
+	// returns nil only once the block is stored (RFC 4 §4.3). No body, a nil
+	// interface or a nil pointer, or a negative size is ErrInvalid too, before
+	// any byte is sent.
 	Put(ctx context.Context, name Name, body io.Reader, size int64, sum []byte) error
 
 	// Get returns exactly the bytes of r, or of the whole block when r is the

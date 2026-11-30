@@ -308,16 +308,21 @@ func TestPutRefusesBeforeAnyRequest(t *testing.T) {
 		}
 	}
 
-	// No body, of either size: a size of 0 reads the stream here, any other
-	// size in the request.
+	// No body, a nil interface or a typed nil, of either size: a size of 0
+	// reads the stream here, any other size in the request.
 	for _, size := range []int64{1, 0} {
-		s, rec := storeOn(t, srv, crc, nil)
-		if err := s.Put(t.Context(), remote.Name{1}, nil, size, []byte{0, 0, 0, 0}); !errors.Is(err, remote.ErrInvalid) {
-			t.Errorf("Put of %d bytes with no body = %v, want ErrInvalid", size, err)
-		}
+		for _, nb := range []struct {
+			what string
+			r    io.Reader
+		}{{"no body", nil}, {"a typed nil body", (*emptyReader)(nil)}} {
+			s, rec := storeOn(t, srv, crc, nil)
+			if err := s.Put(t.Context(), remote.Name{1}, nb.r, size, []byte{0, 0, 0, 0}); !errors.Is(err, remote.ErrInvalid) {
+				t.Errorf("Put of %d bytes with %s = %v, want ErrInvalid", size, nb.what, err)
+			}
 
-		if got := rec.all(); len(got) != 1 || got[0] != (recordedCall{"put", "invalid", "", 0}) {
-			t.Errorf("Put of %d bytes with no body recorded %+v, want one put, invalid", size, got)
+			if got := rec.all(); len(got) != 1 || got[0] != (recordedCall{"put", "invalid", "", 0}) {
+				t.Errorf("Put of %d bytes with %s recorded %+v, want one put, invalid", size, nb.what, got)
+			}
 		}
 	}
 
@@ -612,3 +617,9 @@ func TestOpenRefusesAnUntrustedService(t *testing.T) {
 		t.Errorf("the service received %d requests, want none", got)
 	}
 }
+
+// emptyReader reads as an empty stream even through a nil pointer, so a typed
+// nil of it is a body the client can send without failing.
+type emptyReader struct{}
+
+func (*emptyReader) Read([]byte) (int, error) { return 0, io.EOF }

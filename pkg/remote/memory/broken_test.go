@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -47,12 +48,19 @@ func (s clampsNegativeOffset) Get(ctx context.Context, n remote.Name, r remote.R
 	return s.Store.Get(ctx, n, r)
 }
 
+// missingBody reports whether body is one the store refuses unread: nil, or a
+// nil pointer.
+func missingBody(body io.Reader) bool {
+	v := reflect.ValueOf(body)
+	return body == nil || v.Kind() == reflect.Pointer && v.IsNil()
+}
+
 // putsNoBodyAsEmpty is a fault around the in-memory store: a put with no body
 // puts an empty stream instead of being refused.
 type putsNoBodyAsEmpty struct{ *memory.Store }
 
 func (s putsNoBodyAsEmpty) Put(ctx context.Context, n remote.Name, body io.Reader, size int64, sum []byte) error {
-	if body == nil {
+	if missingBody(body) {
 		body = bytes.NewReader(nil)
 	}
 
@@ -357,7 +365,7 @@ func (s controlUnderBlocks) PutControl(ctx context.Context, r remote.Role, body 
 type storesRefusedPut struct{ *memory.Store }
 
 func (s storesRefusedPut) Put(ctx context.Context, n remote.Name, body io.Reader, size int64, sum []byte) error {
-	if body == nil {
+	if missingBody(body) {
 		return s.Store.Put(ctx, n, body, size, sum)
 	}
 
@@ -620,7 +628,7 @@ func (s retriesPut) Put(ctx context.Context, n remote.Name, body io.Reader, size
 type readsBodyFirst struct{ *memory.Wrapper }
 
 func (s readsBodyFirst) Put(ctx context.Context, n remote.Name, body io.Reader, size int64, sum []byte) error {
-	if body == nil {
+	if missingBody(body) {
 		return s.Wrapper.Put(ctx, n, body, size, sum)
 	}
 

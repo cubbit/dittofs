@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/cubbit/dittofs/test/harness/needs"
 )
 
 // smbDialect is the dialect an SMB mount must report unless the fixture sets
@@ -122,7 +124,7 @@ func (s *Server) mapDrive(ctx context.Context, server, password string) (string,
 	path := `\\` + server + `\` + share
 	_, _ = fmt.Fprintf(s.out, "[dt] fixture: New-SmbMapping -RemotePath %s -TcpPort %d -UserName %s\n", path, s.smbPort, User)
 	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", mapScript)
-	cmd.Env = append(os.Environ(), "DT_SMB_PATH="+path, fmt.Sprintf("DT_SMB_PORT=%d", s.smbPort),
+	cmd.Env = append(needs.Environ(), "DT_SMB_PATH="+path, fmt.Sprintf("DT_SMB_PORT=%d", s.smbPort),
 		"DT_SMB_USER="+User, "DT_SMB_PASSWORD="+password, "DT_SMB_SERVER="+server, "DT_SMB_SHARE="+share)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

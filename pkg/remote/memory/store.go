@@ -18,6 +18,7 @@ import (
 	"hash"
 	"hash/crc32"
 	"io"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -227,7 +228,7 @@ func (s *Store) refusePut(body io.Reader, size int64, sum []byte) error {
 		return fmt.Errorf("memory: put of %d bytes: %w", size, remote.ErrInvalid)
 	}
 
-	if body == nil {
+	if noBody(body) {
 		return fmt.Errorf("memory: put with no body: %w", remote.ErrInvalid)
 	}
 
@@ -258,4 +259,10 @@ func (s *Store) open(call string) error {
 	}
 
 	return nil
+}
+
+// noBody reports whether body is missing for a put: nil, or a nil pointer.
+func noBody(body io.Reader) bool {
+	v := reflect.ValueOf(body)
+	return body == nil || v.Kind() == reflect.Pointer && v.IsNil()
 }

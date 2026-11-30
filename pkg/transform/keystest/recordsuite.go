@@ -166,13 +166,20 @@ func writing(rows ...record) func(uint64, []record) (uint64, []record, error) {
 // Two Updates of one namespace, each writing a record only when it sees none,
 // both holding their snapshots open until the other has taken its own, leave
 // one record: the second to commit conflicts and, run again, sees the first's.
+// Each fn runs at least once, so neither Update is lost with no error.
 func conflicting(ctx context.Context, v view) error {
 	ns := namespace(1)
 	a := record{"data-key", "a", "current", []byte("a")}
 	b := record{"data-key", "b", "current", []byte("b")}
 
-	if _, _, err := pair(ctx, v, ns, ns, onlyIfNone(a), onlyIfNone(b)); err != nil {
+	runsA, runsB, err := pair(ctx, v, ns, ns, onlyIfNone(a), onlyIfNone(b))
+	if err != nil {
 		return fmt.Errorf("two Updates of one namespace: %w", err)
+	}
+
+	// An Update that returned nil without running fn lost its write unseen.
+	if runsA < 1 || runsB < 1 {
+		return fmt.Errorf("two Updates of one namespace ran fn %d and %d times, want each fn run at least once", runsA, runsB)
 	}
 
 	rows, err := v.Load(ctx, ns)

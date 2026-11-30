@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -54,6 +55,21 @@ func brokenStore(wrap func(*Records) view) RecordStore[view] {
 	r := NewRecords()
 	st := storeOf(r)
 	return RecordStore[view]{View: func() view { return wrap(r) }, AddNamespace: st.AddNamespace, DeleteNamespace: st.DeleteNamespace}
+}
+
+// dropsConcurrent returns nil, running no fn, from an Update that enters
+// while another is in flight: it loses a concurrent Update with no error.
+type dropsConcurrent struct {
+	*Records
+	inFlight *atomic.Int32
+}
+
+func (v dropsConcurrent) Update(ctx context.Context, ns entity.NamespaceID, fn func(uint64, []record) (uint64, []record, error)) error {
+	defer v.inFlight.Add(-1)
+	if v.inFlight.Add(1) > 1 {
+		return nil
+	}
+	return v.Records.Update(ctx, ns, fn)
 }
 
 // noConflict commits each Update over whatever committed since its snapshot.
@@ -443,6 +459,7 @@ func TestEachBrokenViewFailsItsRow(t *testing.T) {
 		{"a sequence recorded by a refused Update", func(r *Records) view { return seqOnRefusal{r} }, []string{"refusals"}},
 		{"a sequence read untracked", newSeqWritesOnly, []string{"lock"}},
 		{"an absent sequence read untracked", func(r *Records) view { return firstRaiseUntracked{r} }, []string{"conflict", "lock"}},
+		{"a concurrent Update lost with no error", func(r *Records) view { return dropsConcurrent{r, new(atomic.Int32)} }, []string{"conflict", "namespaces", "lock"}},
 	} {
 		var failed []string
 
@@ -495,6 +512,7 @@ func TestEachBrokenViewFailsOnItsCheck(t *testing.T) {
 		{"a sequence recorded by a refused Update", func(r *Records) view { return seqOnRefusal{r} }, onView(refusals), "left the sequence at"},
 		{"a sequence read untracked", newSeqWritesOnly, onView(locking), "its read of the sequence was not tracked"},
 		{"an absent sequence read untracked", func(r *Records) view { return firstRaiseUntracked{r} }, onView(locking), "from no sequence: two Updates each raising the sequence from 0"},
+		{"a concurrent Update lost with no error", func(r *Records) view { return dropsConcurrent{r, new(atomic.Int32)} }, onView(conflicting), "want each fn run at least once"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := c.row(t.Context(), brokenStore(c.view))
