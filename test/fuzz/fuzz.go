@@ -24,7 +24,7 @@ type Target[R, M any] struct {
 	// component and the initial model state, before the first step. It is the
 	// one sanctioned way for R to reach M before the run starts; targets whose
 	// steps are joint (a model-driven component run) wire themselves here. It
-	// must not mutate the component. It cannot fail: a panic in it fails the
+	// must not change what the component shows; it wires, it never drives. It cannot fail: a panic in it fails the
 	// input like a step panic.
 	Link func(env *Env, r R, m M)
 

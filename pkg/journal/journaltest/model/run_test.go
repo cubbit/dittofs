@@ -392,3 +392,24 @@ func TestStartRun(t *testing.T) {
 		t.Fatalf("flipping journal: got %v, want ErrDiverged", err)
 	}
 }
+
+// Skipped says what the last Step did: a fill drawn before anything was
+// offloaded does nothing, a write does something, and a step after a skipped
+// one reports for itself.
+func TestSkippedReportsTheLastStep(t *testing.T) {
+	r := StartRun(t.Context(), newPlayed(t), New(), false)
+	for i, c := range []struct {
+		s    Step
+		want bool
+	}{
+		{Step{Op: OpFill, Len: 4}, true},
+		{Step{Op: OpWrite, Len: 4}, false},
+		{Step{Op: OpFill, Len: 4}, true},
+		{Step{Op: OpRead, Len: 4}, false},
+	} {
+		ok(t, r.Step(c.s))
+		if got := r.Skipped(); got != c.want {
+			t.Fatalf("step %d (%s): Skipped() = %v, want %v", i, fmtStep(c.s), got, c.want)
+		}
+	}
+}

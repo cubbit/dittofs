@@ -108,6 +108,8 @@ type Run struct {
 	asOf [numFiles][2]journal.Version
 	// idle counts the steps that did nothing.
 	idle idle
+	// skipped is whether the last Step did nothing.
+	skipped bool
 
 	// remote is, per file, what offloads of it reported.
 	remote [numFiles][]remoteExtent
@@ -225,8 +227,21 @@ func payload(s Step) []byte {
 	return p
 }
 
+// Skipped reports whether the last Step did nothing: a fill below a release,
+// a crash or reopen a file's settled markers made too large to search, or a
+// forget the headroom refused. A trace that shows such a step as done would
+// describe a crash that never happened.
+func (r *Run) Skipped() bool { return r.skipped }
+
 // Step applies one step to the target and the model.
 func (r *Run) Step(s Step) error {
+	before := r.idle
+	err := r.step(s)
+	r.skipped = r.idle != before
+	return err
+}
+
+func (r *Run) step(s Step) error {
 	ctx, m := r.ctx, r.m
 	h, tag, id := r.share(s.Share), tagOf(s.Share), fileOf(s.File)
 

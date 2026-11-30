@@ -196,6 +196,10 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 					return jResult{false, err.Error()}
 				}
 
+				if w.run.Skipped() {
+					return jResult{true, "skipped"}
+				}
+
 				return jResult{true, "ok"}
 			},
 			Model: modelOk,
@@ -382,9 +386,8 @@ truncate(share=0, file=0, off=0)
 write(share=0, file=0, off=0, len=8, pattern=0x61)
 read(share=0, file=0, off=0, len=32)`,
 
-	// Converted from the crasher conformance/testdata/fuzz/FuzzModelRepack/2917a8dbe11d208f
-	// (decoded over the repack operations, crashes on the losing kind); picks moved
-	// to the nearest of jPick, a far-window offset to 16384.
+	// Converted from the retired FuzzModelRepack crasher 2917a8dbe11d208f, decoded over the
+	// repack operations, crashes on the losing kind; a far-window offset moved to 16384.
 	`truncate(share=0, file=0, off=4960)
 settle(share=0, file=2, pick=7)
 reopen()
@@ -402,9 +405,8 @@ write(share=1, file=1, off=79, len=16, pattern=0x93)
 sync(share=1, file=1)
 crash()`,
 
-	// Converted from the crasher conformance/testdata/fuzz/FuzzModelRepack/429fa7441c08b060
-	// (decoded over the repack operations, crashes on the losing kind); picks moved
-	// to the nearest of jPick, a far-window offset to 16384.
+	// Converted from the retired FuzzModelRepack crasher 429fa7441c08b060, decoded over the
+	// repack operations, crashes on the losing kind; a far-window offset moved to 16384.
 	`truncate(share=0, file=0, off=96)
 settle(share=0, file=2, pick=7)
 reopen()
@@ -422,9 +424,8 @@ write(share=1, file=1, off=79, len=16, pattern=0x93)
 sync(share=1, file=1)
 write(share=0, file=2, off=16384, len=0, pattern=0x4a)`,
 
-	// Converted from the crasher conformance/testdata/fuzz/FuzzModelRepack/53ee2bc383a68d81
-	// (decoded over the repack operations, crashes on the losing kind); picks moved
-	// to the nearest of jPick, a far-window offset to 16384.
+	// Converted from the retired FuzzModelRepack crasher 53ee2bc383a68d81, decoded over the
+	// repack operations, crashes on the losing kind.
 	`truncate(share=1, file=3, off=28929)
 write(share=1, file=0, off=39170, len=579, pattern=0x01)
 write(share=1, file=2, off=9986, len=710, pattern=0x00)
@@ -442,9 +443,8 @@ stale_fill(share=0, file=0, off=512, len=573, pick=0, pattern=0x00)
 sync(share=0, file=0)
 deallocate(share=0, file=1, off=256, len=803)`,
 
-	// Converted from the crasher conformance/testdata/fuzz/FuzzModelRepack/93513f540bf210de
-	// (decoded over the repack operations, crashes on the losing kind); picks moved
-	// to the nearest of jPick, a far-window offset to 16384.
+	// Converted from the retired FuzzModelRepack crasher 93513f540bf210de, decoded over the
+	// repack operations, crashes on the losing kind.
 	`truncate(share=1, file=3, off=26)
 fill(share=1, file=2, off=54, len=519, pick=128, pattern=0x50)
 write(share=0, file=2, off=58190, len=1016, pattern=0xd9)
@@ -461,9 +461,8 @@ stale_fill(share=0, file=0, off=0, len=512, pick=0, pattern=0x14)
 delete(share=0, file=1)
 repack()`,
 
-	// Converted from the crasher conformance/testdata/fuzz/FuzzModelRepack/fddc9ce72bca8392
-	// (decoded over the repack operations, crashes on the losing kind); picks moved
-	// to the nearest of jPick, a far-window offset to 16384.
+	// Converted from the retired FuzzModelRepack crasher fddc9ce72bca8392, decoded over the
+	// repack operations, crashes on the losing kind.
 	`truncate(share=1, file=3, off=26)
 fill(share=0, file=2, off=54, len=519, pick=128, pattern=0x50)
 write(share=0, file=0, off=58190, len=1016, pattern=0xd9)
@@ -568,6 +567,33 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 			case slices.Contains(lenOne, o.name) && s.Len < 1:
 				t.Errorf("%s: len %d, want at least 1", text, s.Len)
 			}
+		}
+	}
+}
+
+// TestJournalSkippedStepsSurface holds a step the run deliberately did
+// nothing for to its own answer: a fill below a settled removal answers
+// skipped, where the write before it answers ok.
+func TestJournalSkippedStepsSurface(t *testing.T) {
+	target := journalTarget()
+	env := &fuzz.Env{T: t, TempDir: t.TempDir(), Cleanup: t.Cleanup}
+	w, err := target.NewReal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.Link(env, w, target.NewModel())
+
+	prog, err := fuzz.Parse(target, `write(share=0, file=0, off=0, len=8, pattern=0x41)
+deallocate(share=0, file=0, off=0, len=8)
+settle(share=0, file=0, pick=255)
+fill(share=0, file=0, off=0, len=4, pick=0, pattern=0x42)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"ok", "ok", "ok", "skipped"} {
+		got := target.Ops[prog[i].Op].Real(env, w, prog[i].Args)
+		if got.String() != want {
+			t.Fatalf("step %d (%s): answered %q, want %q", i, prog[i].Name, got, want)
 		}
 	}
 }
