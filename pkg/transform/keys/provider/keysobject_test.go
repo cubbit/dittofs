@@ -151,8 +151,13 @@ func TestKeysMACCoversEveryRecordInOrder(t *testing.T) {
 	seq := bytes.Clone(fixture)
 	seq[1+4+16+7]++
 
+	// The export key's row is renamed with it, so the row check passes and
+	// only the MAC can refuse it.
 	exportKeyID := bytes.Clone(fixture)
 	exportKeyID[recordsAt-1]++
+	renamed := r[3]
+	renamed.ID = "export-2"
+	exportKeyID = withRows(exportKeyID, r[0], r[1], r[2], renamed)
 
 	for name, b := range map[string][]byte{
 		"one row's record changed":    withRows(fixture, r[0], changed, r[2], r[3]),
@@ -184,7 +189,7 @@ func TestKeysMACCoversEveryRecordInOrder(t *testing.T) {
 func TestKeysObjectBound(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	o := keysObject{ns: fixtureNS, seq: 1, exportKeyID: []byte("export-1"), rows: []Row{{Kind: "data", ID: "d1", State: "active"}}}
+	o := keysObject{ns: fixtureNS, seq: 1, exportKeyID: []byte("export-1"), rows: []Row{{Kind: "export-key", ID: "export-1", State: "current"}}}
 
 	empty, err := encodeKeysObject(o, fixtureExportKey)
 	if err != nil {
@@ -291,7 +296,7 @@ func FuzzKeysObject(f *testing.F) {
 	fixture := readKeysObjectFixture(f)
 	f.Add(fixture)
 
-	empty, err := encodeKeysObject(keysObject{ns: fixtureNS, exportKeyID: []byte("export-1")}, fixtureExportKey)
+	empty, err := encodeKeysObject(keysObject{ns: fixtureNS, exportKeyID: []byte("export-1"), rows: []Row{{Kind: "export-key", ID: "export-1", State: "current"}}}, fixtureExportKey)
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -341,4 +346,81 @@ func FuzzKeysObject(f *testing.F) {
 			t.Fatalf("the re-encoded object decodes to %+v, want %+v", again, o)
 		}
 	})
+}
+
+// The encoder refuses an export key ID that names no current or retiring
+// export-key row of the object, which a recovery import holding only the
+// object could never authenticate, and the decoder refuses such bytes too.
+// A stale ID written as valid-looking bytes fails here.
+func TestKeysObjectNamesItsExportKeyRow(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, tc := range []struct {
+		name string
+		id   string
+		ok   bool
+	}{
+		{"the current export key", "export-1", true},
+		{"an ID naming no row", "names-no-row", false},
+		{"a retired export key", "export-0", false},
+		{"a retiring export key", "export-r", true},
+		{"a data key's ID", "d1", false},
+	} {
+		o := keysObject{ns: fixtureNS, seq: 1, exportKeyID: []byte(tc.id), rows: []Row{
+			{Kind: "export-key", ID: "export-0", State: "retired"},
+			{Kind: "export-key", ID: "export-1", State: "current"},
+			{Kind: "export-key", ID: "export-r", State: "retiring"},
+			{Kind: "data-key", ID: "d1", State: "current"},
+		}}
+		_, err := encodeKeysObject(o, fixtureExportKey)
+		if tc.ok != (err == nil) {
+			t.Errorf("encode naming %s: error %v, want ok %v", tc.name, err, tc.ok)
+		}
+	}
+
+	// Bytes naming no row, as another writer could put them, decode refused.
+	o := keysObject{ns: fixtureNS, seq: 1, exportKeyID: []byte("names-no-row"), rows: []Row{{Kind: "data-key", ID: "d1", State: "current"}}}
+	records, err := encodeRecords(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac, err := keysMAC(fixtureExportKey, o.ns, o.seq, o.exportKeyID, records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := lenPrefixed([]byte{keysObjectVersion}, o.ns[:])
+	b = binary.BigEndian.AppendUint64(b, o.seq)
+	b = append(append(lenPrefixed(b, o.exportKeyID), records...), mac...)
+	if _, err := decodeKeysObject(b, fixtureNS, fixtureExportKey); err == nil || !strings.Contains(err.Error(), "names no current or retiring export-key row") {
+		t.Errorf("decode of an object naming no export-key row: error %v, want it refused", err)
+	}
+}
+
+// The decoded export key ID is the caller's own: changing the input bytes
+// after the decode leaves it as decoded. An ID sliced from the input fails
+// here.
+func TestKeysObjectDecodeOwnsTheExportKeyID(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	b := readKeysObjectFixture(t)
+	o, err := decodeKeysObject(b, fixtureNS, fixtureExportKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(b)
+	if string(o.exportKeyID) != "export-1" {
+		t.Errorf("export key ID after the input was cleared = %q, want %q", o.exportKeyID, "export-1")
+	}
+}
+
+// A parse error names the object's own byte offset, the version byte
+// counted: a 33-byte input, its version and a MAC, misses the namespace's
+// length at byte 1. An offset into the body alone fails here.
+func TestKeysObjectErrorOffsetIsTheObjects(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	b := append([]byte{keysObjectVersion}, make([]byte, keysMACLen)...)
+	if _, _, err := parseKeysObject(b, fixtureNS); err == nil || !strings.Contains(err.Error(), "at byte 1 ") {
+		t.Errorf("parse of a version and a MAC alone: error %v, want one naming byte 1", err)
+	}
 }

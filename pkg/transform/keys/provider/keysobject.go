@@ -30,13 +30,20 @@ const (
 	keysMACLen        = sha256.Size
 	exportKeyLen      = 32
 
-	// decision: a keys object is at most 256 KiB, RFC 4 §4.13's bound on a
-	// control object, checked here before any put. At about 150 bytes a
-	// record that is about 1,700 records, and since no record is ever
-	// deleted, a namespace rotating its data key daily reaches it in about
-	// four years. Raise it, or split the object, before a namespace can.
+	// decision: a keys object is at most 256 KiB, the S3 profile's bound on
+	// a control object (RFC 4 §4.13 leaves the bound to the profile),
+	// checked here before any put; a profile with a lower bound needs it
+	// taken from the store. At about 150 bytes a record that is about 1,700
+	// records, and since no record is ever deleted, a namespace rotating its
+	// data key daily reaches it in about four years. The reader refuses past
+	// the same bound, so raising it is a version 2, or older binaries refuse
+	// genuine larger objects; so is splitting the object.
 	maxKeysObject = 256 << 10
 )
+
+// stateRetiring is an export key a rotation has replaced while a location
+// still holds objects under it (RFC 5 Appendix B.3).
+const stateRetiring = "retiring"
 
 var (
 	errKeysObjectTooLarge = errors.New("provider: keys object too large")
@@ -80,6 +87,15 @@ func compareRows(a, b Row) int {
 	return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID))
 }
 
+// namesExportRow reports whether o's export key ID names a current or
+// retiring export-key row of o, the one a reader holding only the object
+// unwraps to authenticate it.
+func namesExportRow(o keysObject) bool {
+	return slices.ContainsFunc(o.rows, func(r Row) bool {
+		return r.Kind == kindExportKey && r.ID == string(o.exportKeyID) && (r.State == stateCurrent || r.State == stateRetiring)
+	})
+}
+
 // encodeRecords is the records field: the row count, then each row's kind, ID,
 // state and record, in the order of kind and then ID, so one set of records is
 // one byte string. Two rows of one kind and ID are refused.
@@ -103,8 +119,14 @@ func encodeRecords(o keysObject) ([]byte, error) {
 
 // encodeKeysObject returns o's bytes, version 1, under a keys MAC of
 // exportKey. An object past maxKeysObject is refused, naming the namespace and
-// the record count.
+// the record count, and so is one whose export key ID names no current or
+// retiring export-key row of its own, which no reader of the object alone
+// could authenticate.
 func encodeKeysObject(o keysObject, exportKey []byte) ([]byte, error) {
+	if !namesExportRow(o) {
+		return nil, fmt.Errorf("%w: namespace %s: export key %x names no current or retiring export-key row", errKeysObjectInvalid, o.ns, o.exportKeyID)
+	}
+
 	records, err := encodeRecords(o)
 	if err != nil {
 		return nil, err
@@ -152,8 +174,9 @@ func decodeKeysObject(b []byte, ns entity.NamespaceID, exportKey []byte) (keysOb
 
 // parseKeysObject reads one version of ns's keys object without its keys MAC,
 // and returns its records field's bytes. It refuses an unknown version,
-// another namespace, a length past the end, trailing bytes, and rows out of
-// order or repeated.
+// another namespace, a length past the end, trailing bytes, rows out of
+// order or repeated, and an export key ID naming no current or retiring
+// export-key row.
 func parseKeysObject(b []byte, ns entity.NamespaceID) (keysObject, []byte, error) {
 	bad := func(what string) (keysObject, []byte, error) {
 		return keysObject{}, nil, fmt.Errorf("%w: namespace %s: %s", errKeysObjectInvalid, ns, what)
@@ -173,14 +196,14 @@ func parseKeysObject(b []byte, ns entity.NamespaceID) (keysObject, []byte, error
 
 	// The body's capacity ends where the MAC starts, so no read reaches it.
 	body := b[1 : len(b)-keysMACLen : len(b)-keysMACLen]
-	r := reader{b: body}
+	r := reader{b: body, at: 1}
 
 	if id := r.field(); r.err == nil && !bytes.Equal(id, ns[:]) {
 		return bad("written for another namespace")
 	}
 
 	o := keysObject{ns: ns, seq: r.uint64()}
-	o.exportKeyID = r.field()
+	o.exportKeyID = bytes.Clone(r.field())
 	recordsAt := r.off
 
 	// The count bounds nothing up front: each row consumes at least its four
@@ -204,6 +227,10 @@ func parseKeysObject(b []byte, ns entity.NamespaceID) (keysObject, []byte, error
 		}
 	}
 
+	if !namesExportRow(o) {
+		return bad(fmt.Sprintf("export key %x names no current or retiring export-key row", o.exportKeyID))
+	}
+
 	return o, body[recordsAt:], nil
 }
 
@@ -211,6 +238,7 @@ func parseKeysObject(b []byte, ns entity.NamespaceID) (keysObject, []byte, error
 // keeps its first failure.
 type reader struct {
 	b   []byte
+	at  int // b[0]'s offset in the object, so an error names the object's byte
 	off int
 	err error
 }
@@ -221,7 +249,7 @@ func (r *reader) next(n uint64) []byte {
 	}
 
 	if n > uint64(len(r.b)-r.off) {
-		r.err = fmt.Errorf("a length of %d at byte %d runs past the end", n, r.off)
+		r.err = fmt.Errorf("a length of %d at byte %d runs past the end", n, r.at+r.off)
 		return nil
 	}
 

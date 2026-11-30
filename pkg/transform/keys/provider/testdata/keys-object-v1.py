@@ -8,12 +8,14 @@ ns = bytes(range(16))
 seq = 7
 export_key_id = b"export-1"
 export_key = bytes(range(0x20, 0x40))
-rows = [  # (kind, ID, state, record), in the byte-wise order of kind, then ID
+rows = [  # (kind, ID, state, record), in no order: the layout sorts them
+    (b"export-key", b"export-1", b"current", b"\x04" * 60),
+    (b"data-key", b"d2", b"current", b"\x03" * 60),
     (b"chunk-id-key", b"c1", b"current", b"\x01" * 40),
     (b"data-key", b"d1", b"retired", b"\x02" * 60),
-    (b"data-key", b"d2", b"current", b"\x03" * 60),
-    (b"export-key", b"export-1", b"current", b"\x04" * 60),
 ]
+# Version 1 orders rows by the byte-wise order of the kind's name, then ID.
+rows.sort(key=lambda r: (r[0], r[1]))
 
 
 def prefixed(field):
