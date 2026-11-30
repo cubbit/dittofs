@@ -83,7 +83,8 @@ func TestReplayUnder64Connections(t *testing.T) {
 	)
 
 	// One deadline for the whole load: a server that stops answering fails
-	// the test after it, not after every call's own wait.
+	// the test after it, not after every call's own wait. It is sized for the
+	// default run; a profile run near -replaycalls 800 under -race may need more.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
