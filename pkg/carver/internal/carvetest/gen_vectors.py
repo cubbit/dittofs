@@ -2,11 +2,13 @@
 # requires-python = ">=3.10"
 # dependencies = ["blake3==1.0.8", "cryptography==44.0.2"]
 # ///
-"""Writes testdata/vectors.json, the carver's golden vectors, and
-pkg/transform/transformtest/testdata/vectors.json, RFC 5's.
+"""Writes testdata/vectors.json, the carver's golden vectors,
+pkg/transform/transformtest/testdata/vectors.json, RFC 5's, and
+pkg/remote/codec/testdata/v1/, RFC 4's block format version 1: a block with
+its inputs and a header alone.
 
-Run by hand, from the repository root, whenever RFC 2 §3.2 or §4.2, or RFC 5
-§2.4, §2.8 or Appendix B.1, changes:
+Run by hand, from the repository root, whenever RFC 2 §3.2 or §4.2, RFC 5
+§2.4, §2.8 or Appendix B.1, or RFC 4 §3.2, changes:
 
     uv run pkg/carver/internal/carvetest/gen_vectors.py
 
@@ -352,6 +354,92 @@ def rfc5_vectors():
     }
 
 
+def encode_header_v1(name, nonce, chain, index, census):
+    """RFC 4 §3.2's header in format version 1: fixed-width, little-endian.
+
+    index is a list of (chunk ID, body offset, body length); census a list of
+    dicts with "transform", "version", "fingerprint" (32 bytes), "kind" and
+    "id" (bytes, both empty for an entry with no material), written sorted
+    by transform, version, kind, ID and fingerprint.
+    """
+    if not 1 <= len(index) <= 1024 or len(census) > 3072:
+        raise ValueError("1 to 1,024 index entries and at most 3,072 census entries")
+    census = sorted(census, key=lambda e: (e["transform"], e["version"], e["kind"], e["id"], e["fingerprint"]))
+    entries = bytearray()
+    for e in census:
+        if len(e["kind"]) > 32 or len(e["id"]) > 255 or len(e["fingerprint"]) != 32:
+            raise ValueError("a kind is at most 32 bytes, an ID 255, a fingerprint 32")
+        entries += struct.pack("<HB", e["transform"], e["version"]) + e["fingerprint"]
+        entries += bytes([len(e["kind"])]) + e["kind"] + bytes([len(e["id"])]) + e["id"]
+    rows = b"".join(cid + struct.pack("<II", off, n) for cid, off, n in index)
+    length = 4 + 1 + 4 + 2 + 2 + 32 + 16 + 32 + len(rows) + len(entries)
+    out = b"DFSB" + bytes([1]) + struct.pack("<IHH", length, len(index), len(census))
+    return out + name + nonce + chain + rows + bytes(entries)
+
+
+def block_v1():
+    """A version 1 block of three chunks under the empty chain, whose
+    transforms apply none, so each body is RFC 5 §2.4's envelope with no IDs
+    in front of the chunk, and whose census is empty. Returns the block's
+    bytes and its inputs."""
+    chunk_id_key = pattern(32, 0x80)
+    scope = pattern(16, 0x10)
+    nonce = pattern(16, 0xA0)
+    chain = chain_id([])
+    # The second chunk is longer than one BLAKE3 chunk, so its ID's tree is
+    # exercised.
+    chunks = [pattern(5, 0x00), bytes((3 * i + 1) % 251 for i in range(1500)), pattern(300, 0x77)]
+    ids = [keyed(chunk_id_key, c, 32) for c in chunks]
+    name = block_name(scope, nonce, chain, ids)
+    bodies = [envelope([], c) for c in chunks]
+    off = len(encode_header_v1(name, nonce, chain, [(i, 0, 0) for i in ids], []))
+    index = []
+    for i, b in zip(ids, bodies):
+        index.append((i, off, len(b)))
+        off += len(b)
+    block = encode_header_v1(name, nonce, chain, index, []) + b"".join(bodies)
+    return block, {
+        "version": 1,
+        "chunk_id_key": chunk_id_key.hex(),
+        "scope": scope.hex(),
+        "nonce": nonce.hex(),
+        "chain_id": chain.hex(),
+        "chunks": [c.hex() for c in chunks],
+        "ids": [i.hex() for i in ids],
+        "name": name.hex(),
+    }
+
+
+def census_header_v1():
+    """A version 1 header alone whose census holds an entry with no material
+    and one with material, which the empty chain cannot produce. Its one index
+    entry is never read against a body: the header stands alone."""
+    name, nonce, chain = pattern(32, 0x01), pattern(16, 0x21), pattern(32, 0x31)
+    cid = pattern(32, 0x41)
+    census = [
+        # Given out of order, so the writer's sort is pinned.
+        {"transform": ENCRYPT_ID, "version": 1, "fingerprint": pattern(32, 0x61),
+         "kind": b"data-key", "id": b"data-key-1"},
+        {"transform": ZSTD_ID, "version": 1, "fingerprint": bytes(32), "kind": b"", "id": b""},
+    ]
+    length = len(encode_header_v1(name, nonce, chain, [(cid, 0, 0)], census))
+    index = [(cid, length, 10)]
+    header = encode_header_v1(name, nonce, chain, index, census)
+    ordered = sorted(census, key=lambda e: (e["transform"], e["version"], e["kind"], e["id"], e["fingerprint"]))
+    return header, {
+        "version": 1,
+        "name": name.hex(),
+        "nonce": nonce.hex(),
+        "chain_id": chain.hex(),
+        "index": [{"id": i.hex(), "offset": o, "length": n} for i, o, n in index],
+        "census": [
+            {"transform": e["transform"], "version": e["version"], "fingerprint": e["fingerprint"].hex(),
+             "kind": e["kind"].decode("ascii"), "id": e["id"].hex()}
+            for e in ordered
+        ],
+    }
+
+
 def write(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n")
 
@@ -361,3 +449,11 @@ if __name__ == "__main__":
     here = pathlib.Path(__file__).parent
     write(here / "testdata" / "vectors.json", vectors())
     write(here.parents[2] / "transform" / "transformtest" / "testdata" / "vectors.json", rfc5_vectors())
+    v1 = here.parents[2] / "remote" / "codec" / "testdata" / "v1"
+    v1.mkdir(parents=True, exist_ok=True)
+    block, inputs = block_v1()
+    (v1 / "block.bin").write_bytes(block)
+    write(v1 / "block.json", inputs)
+    header, fields = census_header_v1()
+    (v1 / "header.bin").write_bytes(header)
+    write(v1 / "header.json", fields)
