@@ -24,6 +24,17 @@ type Protocol struct {
 	tables Tables
 	errs   *core.ErrorTable // the stages' error table, which every connection shares
 	cache  *replayCache     // the one duplicate-request cache every connection shares
+	limit  int64            // the cache's byte bound
+}
+
+// Option changes how New builds the protocol.
+type Option func(*Protocol)
+
+// ReplayBytes sets the duplicate-request cache's byte bound, which is 64 MiB
+// when New is given no such option. A test sets a small one to see eviction
+// with few calls.
+func ReplayBytes(n int64) Option {
+	return func(p *Protocol) { p.limit = n }
 }
 
 // New is the protocol over t, which holds every table its router may return;
@@ -31,10 +42,14 @@ type Protocol struct {
 // Its duplicate-request cache answers from the reply budget b hands, pooled
 // for the fresh copies a retransmission reads; with none the cache is not
 // built and no reply is ever answered from another call's bytes.
-func New(t Tables, b *resources.Budgets) *Protocol {
-	p := &Protocol{tables: t, errs: newErrors()}
+func New(t Tables, b *resources.Budgets, opts ...Option) *Protocol {
+	p := &Protocol{tables: t, errs: newErrors(), limit: replayBytes}
+	for _, o := range opts {
+		o(p)
+	}
+
 	if b != nil && b.Reply != nil {
-		p.cache = newReplayCache(resources.NewBufPool(b.Reply))
+		p.cache = newReplayCache(resources.NewBufPool(b.Reply), p.limit)
 	}
 
 	return p

@@ -48,9 +48,9 @@ func appendAuth(b []byte, a Auth) []byte {
 	return append(b, make([]byte, pad(len(a.Body)))...)
 }
 
-// encodeCall is c as an RPC call message with the transaction ID xid: the
-// fields in order, the arguments as given.
-func encodeCall(xid uint32, c Call) []byte {
+// Encode is c as an RPC call message with the transaction ID xid, whatever
+// c.XID says: the fields in order, the arguments as given.
+func Encode(xid uint32, c Call) []byte {
 	var b []byte
 	for _, w := range []uint32{xid, msgCall, rpcVers, c.Prog, c.Vers, c.Proc} {
 		b = appendWord(b, w)
@@ -95,12 +95,12 @@ func (r *reader) auth() Auth {
 	return Auth{Flavour: flavour, Body: body}
 }
 
-// decodeReply reads a reply message (RFC 5531 section 9): an accepted one's
+// Decode reads a reply message (RFC 5531 section 9): an accepted one's
 // verifier, accept state, the versions of PROG_MISMATCH and a success's
 // results; a denied one's RPC_MISMATCH versions or AUTH_ERROR's auth_stat.
 // A reply_stat, accept_stat or reject_stat no RPC defines, or bytes left
 // past a reply that names its every field, is an error, never a reply.
-func decodeReply(b []byte) (Reply, error) {
+func Decode(b []byte) (Reply, error) {
 	r := reader{b: b}
 
 	rep := Reply{XID: r.word()}

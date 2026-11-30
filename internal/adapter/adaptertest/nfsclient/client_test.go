@@ -242,6 +242,40 @@ func TestClientWritesTheGoldenCalls(t *testing.T) {
 	}
 }
 
+// Encode and Decode, which a test that keeps several calls in flight uses
+// without Do, give a call's golden bytes with the XID it is given and read a
+// golden reply to its fields, its XID the first word.
+func TestEncodeAndDecodeAreTheBytesOfTheGoldenRecords(t *testing.T) {
+	call := nfsclient.Call{
+		XID: ptr(0x28), Prog: progNFS, Vers: 4, Proc: 1,
+		Args: unhex(t, "00000005 6162636465000000 00000001 00000000"),
+	}
+	// The call carries its own XID; Encode takes the one it is given.
+	want := golden(t, "rfc-nfs4-empty-call")
+
+	if got := nfsclient.Encode(0x28, call); !bytes.Equal(got, want) {
+		t.Errorf("Encode wrote %x, want %x", got, want)
+	}
+
+	binary.BigEndian.PutUint32(want, 0x29)
+
+	if got := nfsclient.Encode(0x29, call); !bytes.Equal(got, want) {
+		t.Errorf("Encode of XID 0x29 wrote %x, want %x", got, want)
+	}
+
+	got, err := nfsclient.Decode(golden(t, "accept-prog-mismatch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := (nfsclient.Reply{XID: 0x33b50de8, Stat: 2, Low: 3, High: 4}); !reflect.DeepEqual(
+		got,
+		want,
+	) {
+		t.Errorf("Decode read %+v, want %+v", got, want)
+	}
+}
+
 // A call with no XID takes the client's next, which counts up from 1; one that
 // sets its XID sends it, 0 included, and takes none of the client's.
 func TestACallsXIDIsTheClientsNextOrItsOwn(t *testing.T) {
