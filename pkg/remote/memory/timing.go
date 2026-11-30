@@ -103,7 +103,7 @@ func Link(c Waiter, perCall, perByte time.Duration) Effect {
 
 // errClosed is a get's body read after its Close, a read parked on a wait
 // included.
-var errClosed = fmt.Errorf("memory: read of a closed body: %w", fs.ErrClosed)
+var errClosed = fmt.Errorf("memory: read of a closed body: %w: %w", remote.ErrInvalid, fs.ErrClosed)
 
 // wait returns once ch closes, with ctx.Err() once ctx ends, or with errClosed
 // once closed does; a nil closed never does. A ch already closed wins.

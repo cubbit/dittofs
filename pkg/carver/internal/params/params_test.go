@@ -36,7 +36,9 @@ func TestSettingsPrintsNoChunkIDKey(t *testing.T) {
 		"slog text": text.String(),
 		"slog json": js.String(),
 	}
-	needles := []string{"165 165", "a5a5", "A5A5", "0xa5, 0xa5", "paWl"}
+	// The hex needles run past 16 digits, longer than any 64-bit address,
+	// so the address the key and the table print as never matches one.
+	needles := []string{"165 165", "a5a5a5a5a5a5a5a5a5a5", "A5A5A5A5A5A5A5A5A5A5", "0xa5, 0xa5", "paWl"}
 	for form, out := range outputs {
 		for _, n := range needles {
 			if strings.Contains(out, n) {

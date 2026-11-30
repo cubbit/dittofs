@@ -96,24 +96,15 @@ const readChunk = 32 << 10
 func (s *Store) Put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
 	defer s.enter("put", name)()
 
-	if size < 0 {
-		return fmt.Errorf("memory: put of %d bytes: %w", size, remote.ErrInvalid)
-	}
-
-	if body == nil {
-		return fmt.Errorf("memory: put with no body: %w", remote.ErrInvalid)
+	if err := s.refusePut(body, size, sum); err != nil {
+		return err
 	}
 
 	if err := s.open("Put"); err != nil {
 		return err
 	}
 
-	// A sum missing or of the wrong length is the caller's error, not a
-	// mismatch over the body, so it is refused before a byte is read.
 	h := s.hash()
-	if h != nil && len(sum) != h.Size() {
-		return fmt.Errorf("memory: put with a %d-byte checksum, want %d: %w", len(sum), h.Size(), remote.ErrInvalid)
-	}
 
 	// The buffer grows as the body is read, never from size, so a size the
 	// body does not back allocates nothing. One byte past size shows a stream
@@ -226,6 +217,25 @@ func (s *Store) Get(ctx context.Context, name remote.Name, r remote.Range) (_ io
 	}
 
 	return &reader{r: bytes.NewReader(bytes.Clone(b)), done: done}, remote.StoredSum{}, nil
+}
+
+// refusePut is the caller's error a put of body, size and sum is refused
+// with before a byte of it is read, or nil. A sum missing or of the wrong
+// length is the caller's error, not a mismatch over the body.
+func (s *Store) refusePut(body io.Reader, size int64, sum []byte) error {
+	if size < 0 {
+		return fmt.Errorf("memory: put of %d bytes: %w", size, remote.ErrInvalid)
+	}
+
+	if body == nil {
+		return fmt.Errorf("memory: put with no body: %w", remote.ErrInvalid)
+	}
+
+	if h := s.hash(); h != nil && len(sum) != h.Size() {
+		return fmt.Errorf("memory: put with a %d-byte checksum, want %d: %w", len(sum), h.Size(), remote.ErrInvalid)
+	}
+
+	return nil
 }
 
 // emptyRange reports whether r asks for no bytes, or for bytes before the

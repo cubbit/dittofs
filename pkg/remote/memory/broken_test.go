@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"regexp"
@@ -31,6 +30,18 @@ type servesEmpty struct{ *memory.Store }
 func (s servesEmpty) Get(ctx context.Context, n remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
 	if r != (remote.Range{}) && r.Len <= 0 {
 		return io.NopCloser(bytes.NewReader(nil)), remote.StoredSum{}, nil
+	}
+
+	return s.Store.Get(ctx, n, r)
+}
+
+// clampsNegativeOffset is a fault around the in-memory store: a range starting
+// before the block is read from its start instead of refused.
+type clampsNegativeOffset struct{ *memory.Store }
+
+func (s clampsNegativeOffset) Get(ctx context.Context, n remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
+	if r.Off < 0 && r.Len > 0 {
+		r.Off = 0
 	}
 
 	return s.Store.Get(ctx, n, r)
@@ -477,8 +488,9 @@ var broken = map[string]struct {
 }{
 	"serves-empty":           {func(s *memory.Store) remote.Store { return servesEmpty{s} }, "GetEmptyRange", "of a 16-byte block: 0 bytes and error <nil>"},
 	"serves-after-close":     {func(s *memory.Store) remote.Store { return servesAfterClose{s} }, "AfterClose", "Put after Close: error <nil>"},
+	"clamps-negative-offset": {func(s *memory.Store) remote.Store { return clampsNegativeOffset{s} }, "GetEmptyRange", "Get of {Off:-1 Len:1} of a 16-byte block: 1 bytes and error <nil>"},
 	"puts-no-body-as-empty":  {func(s *memory.Store) remote.Store { return putsNoBodyAsEmpty{s} }, "PutNoBody", "Put of 0 bytes with no body: error <nil>"},
-	"checks-before-range":    {func(s *memory.Store) remote.Store { return checksBeforeRange{s} }, "GetEmptyRange", "Get of an empty range of a name never put: error"},
+	"checks-before-range":    {func(s *memory.Store) remote.Store { return checksBeforeRange{s} }, "GetEmptyRange", "Get of {Off:1 Len:0} of a name never put: error"},
 	"reads-after-body-close": {func(s *memory.Store) remote.Store { return readsAfterBodyClose{s} }, "ReadAfterBodyClose", "after its Close: 16 bytes and error <nil>"},
 	"fails-absent-delete":    {func(s *memory.Store) remote.Store { return failsAbsentDelete{s} }, "DeleteTwice", "the first Delete: result 1 is"},
 	"deletes-one-page":       {func(s *memory.Store) remote.Store { return deletesOnePage{s} }, "DeleteBatch", "of them are not ErrNotFound on Get"},
@@ -658,7 +670,7 @@ type endsAtClose struct {
 
 func (e *endsAtClose) Read(p []byte) (int, error) {
 	if e.closed {
-		return 0, fs.ErrClosed
+		return 0, fmt.Errorf("read after Close: %w", remote.ErrInvalid)
 	}
 	return e.r.Read(p)
 }

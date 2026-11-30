@@ -294,14 +294,15 @@ func testGetAbsent(t *testing.T, sub Subject) {
 	}
 }
 
-// A range of no bytes other than the zero Range is ErrInvalid, never the
-// whole block or nothing. It is refused before any request, so it is
-// ErrInvalid for a name never put too, and under a context already ended.
+// A range of no bytes other than the zero Range, or one starting before the
+// block, is ErrInvalid, never the whole block or nothing. It is refused before
+// any request, so it is ErrInvalid for a name never put too, and under a
+// context already ended.
 func testGetEmptyRange(t *testing.T, sub Subject) {
 	n := name("get-empty-range")
 	put(t, sub.Store, n, block("get-empty-range", 16))
 
-	for _, r := range []remote.Range{{Off: 1}, {Off: 15}, {Off: 16}, {Off: 1, Len: -1}} {
+	for _, r := range []remote.Range{{Off: 1}, {Off: 15}, {Off: 16}, {Off: 1, Len: -1}, {Off: -1, Len: 1}} {
 		got, err := get(t, sub.Store, n, r)
 		if !only(err, remote.ErrInvalid) {
 			t.Errorf("Get of %+v of a 16-byte block: %d bytes and error %v, want ErrInvalid and no other sentinel", r, len(got), err)
@@ -319,18 +320,21 @@ func testGetEmptyRange(t *testing.T, sub Subject) {
 		{"of a name never put", t.Context(), name("get-empty-range-absent")},
 		{"under an ended context", ended, n},
 	} {
-		body, _, err := sub.Store.Get(c.ctx, c.n, remote.Range{Off: 1})
-		if body != nil {
-			_ = body.Close()
-		}
+		for _, r := range []remote.Range{{Off: 1}, {Off: -1, Len: 1}} {
+			body, _, err := sub.Store.Get(c.ctx, c.n, r)
+			if body != nil {
+				_ = body.Close()
+			}
 
-		if !only(err, remote.ErrInvalid) || errors.Is(err, context.Canceled) {
-			t.Errorf("Get of an empty range %s: error %v, want ErrInvalid alone, refused before any request", c.what, err)
+			if !only(err, remote.ErrInvalid) || errors.Is(err, context.Canceled) {
+				t.Errorf("Get of %+v %s: error %v, want ErrInvalid alone, refused before any request", r, c.what, err)
+			}
 		}
 	}
 }
 
-// A get's body yields no byte once it is closed: a Read after Close fails.
+// A get's body yields no byte once it is closed: a Read after Close is
+// ErrInvalid.
 func testReadAfterBodyClose(t *testing.T, sub Subject) {
 	n := name("read-after-body-close")
 	put(t, sub.Store, n, block("read-after-body-close", 64))
@@ -349,8 +353,8 @@ func testReadAfterBodyClose(t *testing.T, sub Subject) {
 			t.Fatalf("Close of the body of %+v: %v", r, err)
 		}
 
-		if k, err := body.Read(make([]byte, 16)); k != 0 || err == nil {
-			t.Errorf("Read of the body of %+v after its Close: %d bytes and error %v, want 0 bytes and an error", r, k, err)
+		if k, err := body.Read(make([]byte, 16)); k != 0 || !only(err, remote.ErrInvalid) {
+			t.Errorf("Read of the body of %+v after its Close: %d bytes and error %v, want 0 bytes and ErrInvalid and no other sentinel", r, k, err)
 		}
 	}
 }
