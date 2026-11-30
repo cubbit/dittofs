@@ -118,6 +118,9 @@ func TestRotateDataKeyRefusals(t *testing.T) {
 	if after := loadRows(t, f.records, plain); !sameRows(after, rows) {
 		t.Errorf("rows after the refused rotation = %s, want %s", rowNames(after), rowNames(rows))
 	}
+	if got := f.seq(t, plain); got != 1 {
+		t.Errorf("key lock after the refused rotation = %d, want 1: no keys object written", got)
+	}
 
 	lost := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, lost, true); err != nil {
@@ -129,14 +132,18 @@ func TestRotateDataKeyRefusals(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("mark the data key destroyed: %v", err)
 	}
+	if got := wrapCount(t, f.records, f.p.kf.masterKeyFP[:]); got != count+uint64(len(encryptingKinds)) {
+		t.Errorf("wrap count after the refused non-encrypting rotation = %d, want %d, the creation that followed alone", got, count+uint64(len(encryptingKinds)))
+	}
+	count = wrapCount(t, f.records, f.p.kf.masterKeyFP[:])
 	if _, err := f.p.RotateDataKey(ctx, lost); !isOnly(err, keys.ErrMaterialDestroyed) {
 		t.Errorf("RotateDataKey of a destroyed data key = %v, want ErrMaterialDestroyed alone", err)
 	}
 	if got := dataKeyRows(t, f.records, lost); !slices.Equal(got[stateDestroyed], []string{id}) || len(got) != 1 {
 		t.Errorf("data-key rows after the refused rotation = %x, want only %x destroyed", got, id)
 	}
-	if got := wrapCount(t, f.records, f.p.kf.masterKeyFP[:]); got != count+4 {
-		t.Errorf("wrap count after the refused rotations = %d, want %d, the encrypting namespace's creation alone", got, count+4)
+	if got := wrapCount(t, f.records, f.p.kf.masterKeyFP[:]); got != count {
+		t.Errorf("wrap count after the refused rotation of a destroyed key = %d, want %d, unchanged", got, count)
 	}
 }
 
@@ -172,8 +179,8 @@ func TestRotateDataKeyEscrowGate(t *testing.T) {
 // Eight rotations of one namespace at once, on two providers over one view
 // and one store: one current data key, the first and seven new ones retired,
 // the last object holding all nine, and the wrap count raised once per
-// rotation. Two current keys, a dropped record or a rotation that wraps again
-// when it restarts fails here.
+// rotation. Two current keys, a dropped record or a rotation wrapping more
+// than once fails here.
 func TestConcurrentRotationsLeaveOneCurrentKey(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -266,8 +273,8 @@ func TestRotateDataKeyWithAFailedPut(t *testing.T) {
 
 // On kvstore over Badger, a rotation whose final commit fails leaves the old
 // key current for a fresh provider over the reopened store, and a second
-// rotation succeeds. A torn rotation that leaves no current key, or two,
-// fails here.
+// rotation succeeds. A failed commit that leaves no current key, or two, or a
+// namespace a second rotation cannot rotate, fails here.
 func TestATornRotationLeavesTheOldKeyCurrent(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 

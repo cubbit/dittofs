@@ -19,6 +19,7 @@ const keyLen = 32
 // retiring and retired records are served by Get like current ones.
 const (
 	stateCurrent   = "current"
+	stateRetired   = "retired" // replaced by a rotation, still served to decode what it sealed
 	stateDestroyed = "destroyed"
 )
 

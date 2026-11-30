@@ -12,17 +12,12 @@ import (
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
-// stateRetired is a data key a rotation replaced: no longer current, still
-// served to decode what it sealed (RFC 5 Appendix B.3).
-const stateRetired = "retired"
-
 // RotateDataKey makes a new data key current for ns and the one it replaces
 // retired, through the writer, so new pins take a new chain ID while every
 // body sealed under the old key still decodes (RFC 5 Appendix B.3). It
 // returns the new key's ID. The new key is drawn and wrapped once, raising
 // the wrap count once, and a write restarted by another writer keeps it,
-// retiring whichever data key is current then. It relocates nothing and
-// records no retiring set.
+// retiring whichever data key is current then.
 //
 // A namespace with no data key, a non-encrypting one, is ErrUnknownMaterial
 // and gains none; one whose data key is destroyed is ErrMaterialDestroyed and
@@ -58,8 +53,7 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 	if err != nil {
 		return keys.MaterialID{}, err
 	}
-	fp := fingerprint(key)
-	fresh := Row{Kind: keys.KindDataKey, ID: id, State: stateCurrent, Record: p.record(fp, bytes.Clone(s.masterKeyID), wraps[0])}
+	fp, mk := fingerprint(key), bytes.Clone(s.masterKeyID)
 
 	err = p.write(ctx, ns, func(rows []Row) ([]Row, error) {
 		cur, err := currentOf(ns, newSet(rows, nil), keys.KindDataKey)
@@ -68,9 +62,12 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 		}
 		rec, err := decodeKeyRecord(cur.row.Record)
 		if err != nil {
-			return nil, fmt.Errorf("provider: data key %x of namespace %s: %w", cur.row.ID, ns, err)
+			return nil, fmt.Errorf("provider: data key %x of namespace %s: %w: %w", cur.row.ID, ns, keys.ErrMaterialUnavailable, err)
 		}
+		// Both records are stamped on the pass that commits, so the new key
+		// is current from when the old one stops being.
 		rec.since = p.now().UnixNano()
+		fresh := Row{Kind: keys.KindDataKey, ID: id, State: stateCurrent, Record: p.record(fp, mk, wraps[0])}
 		return []Row{{Kind: keys.KindDataKey, ID: cur.row.ID, State: stateRetired, Record: rec.encode()}, fresh}, nil
 	})
 	if err != nil {
