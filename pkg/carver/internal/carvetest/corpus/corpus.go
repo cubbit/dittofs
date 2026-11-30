@@ -1,4 +1,4 @@
-// Package corpus is the carver's pinned corpus of real files: a source tree,
+// Package corpus is the carver's pinned corpus of real files: source trees,
 // a VM image and a film, fetched once into one directory and pinned by their
 // hashes, so a run over them reads the bytes the last run read. Only tests and
 // its fetch command import it; no per-change check needs it, and one that does
@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -46,7 +47,21 @@ type Entry struct {
 	Kind, Name, URL  string
 	Download, Stored [32]byte // SHA-256 of what is downloaded and of the file stored
 	Repetitive       bool     // has repetitive regions, such as zero runs
+
+	// Tag, when set, builds the file rather than downloading it: git archive
+	// of the tag's tree from the repository at URL, under archivePrefix and
+	// archiveMtime. Download is then zero, since what the fetch receives is a
+	// git pack, and Stored pins the tar.
+	Tag string
 }
+
+// Every tar built from a tag shares one prefix and one modification time, so
+// a file two releases hold unchanged has the same tar header and bytes in
+// both; the release's own tarballs differ in every header.
+const (
+	archivePrefix = "linux/"
+	archiveMtime  = "2023-11-28T00:00:00Z"
+)
 
 // Entries is the pinned corpus. An entry whose URL ends in .gz is stored
 // decompressed.
@@ -58,6 +73,22 @@ var Entries = []Entry{
 		URL:      "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.tar.gz",
 		Download: sum("3c88ff4648122e81832b7067be6456ef28e119b64649a29e84f7f04691e489f9"),
 		Stored:   sum("f7e99bfe7afbfca53b1beab2bcde4614d1d98b2a6bcc46ef7eec8ff482eb7b4e"),
+	},
+
+	{
+		// Linux 6.6 and its next patch release, 6.6.1, built alike from their
+		// tags, so the unchanged files of the next release repeat byte for byte.
+		Kind: "source", Name: "linux-6.6-git.tar",
+		URL:    linuxStable,
+		Tag:    "v6.6",
+		Stored: sum("3f252bc31cb4ecacd2d1304865ac15bb2e395666441e6a8c7fb64fd838fc80a5"),
+	},
+
+	{
+		Kind: "source", Name: "linux-6.6.1-git.tar",
+		URL:    linuxStable,
+		Tag:    "v6.6.1",
+		Stored: sum("0b91dd18623ccdf2bed465e6affe0c2479212f62ea07a351d185422ff81f6cc7"),
 	},
 	{
 		// A dated Debian 12 generic cloud raw image: zero runs, filesystem
@@ -76,6 +107,10 @@ var Entries = []Entry{
 		Stored:   sum("ae51005850b0ff757fe60c3dd7a12d754d3cd2397d87d939b55235e457f97658"),
 	},
 }
+
+// linuxStable is the Linux stable tree, which holds both the mainline and the
+// patch release tags.
+const linuxStable = "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git"
 
 // sum decodes a pinned SHA-256 written in hex.
 func sum(h string) [32]byte {
@@ -136,7 +171,12 @@ func fetch(ctx context.Context, client *http.Client, dir string, e Entry) error 
 
 	defer func() { _ = os.Remove(tmp.Name()) }() // a no-op once renamed
 
-	if err := download(ctx, client, e, tmp); err != nil {
+	get := download
+	if e.Tag != "" {
+		get = func(ctx context.Context, _ *http.Client, e Entry, f *os.File) error { return archive(ctx, e, f) }
+	}
+
+	if err := get(ctx, client, e, tmp); err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -189,6 +229,64 @@ func download(ctx context.Context, client *http.Client, e Entry, f *os.File) err
 
 	if got := [32]byte(downloaded.Sum(nil)); got != e.Download {
 		return fmt.Errorf("downloaded SHA-256 %x, want %x", got, e.Download)
+	}
+
+	if got := [32]byte(stored.Sum(nil)); got != e.Stored {
+		return fmt.Errorf("stored SHA-256 %x, want %x", got, e.Stored)
+	}
+
+	return f.Sync()
+}
+
+// archive writes e's tar to f, built by git archive from the tree of e's tag,
+// and checks its stored hash. The tag is fetched into a bare repository beside
+// f, removed once the tar is written. git runs with no user or system
+// configuration and none of the caller's GIT_ variables, so neither a setting
+// such as tar.umask nor an attributes file outside the tree changes the tar.
+func archive(ctx context.Context, e Entry, f *os.File) error {
+	repo, err := os.MkdirTemp(filepath.Dir(f.Name()), "."+e.Name+".git")
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = os.RemoveAll(repo) }()
+
+	env := []string{"HOME=" + repo, "XDG_CONFIG_HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
+			env = append(env, kv)
+		}
+	}
+
+	git := func(stdout io.Writer, args ...string) error {
+		var stderr strings.Builder
+
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+		cmd.Env, cmd.Stdout, cmd.Stderr = env, stdout, &stderr
+
+		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			return fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		}
+
+		return nil
+	}
+
+	if err := git(nil, "init", "-q", "--bare"); err != nil {
+		return err
+	}
+
+	if err := git(nil, "fetch", "-q", "--depth=1", "--no-tags", e.URL, "refs/tags/"+e.Tag); err != nil {
+		return err
+	}
+
+	stored := sha256.New()
+	if err := git(io.MultiWriter(f, stored), "-c", "tar.umask=0002", "archive", "--format=tar",
+		"--prefix="+archivePrefix, "--mtime="+archiveMtime, "FETCH_HEAD^{tree}"); err != nil {
+		return err
 	}
 
 	if got := [32]byte(stored.Sum(nil)); got != e.Stored {
