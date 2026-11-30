@@ -425,7 +425,7 @@ type Durability struct {
 	readOnly func(cause error)
 
 	// mu guards made, started and stopped. It is not held across a stream
-	// call, except that Start registers the layer's end consumer under it:
+	// call, except that Start registers the layer's end and stop consumers under it:
 	// nothing takes mu below a stream's own locks, so that cannot deadlock.
 	//
 	// decision: mu is a leaf mutex outside the six lock domains, never held
@@ -882,7 +882,8 @@ func (d *Durability) enterStopped(err error) {
 }
 
 // Start binds the streams, whose count must equal the number of sinks made,
-// registers the layer for their end events and launches one worker per stream.
+// registers the layer for their end events and stop notifications, and launches
+// one worker per stream.
 // It is idempotent and a no-op after Stop. It must run before any stream's
 // first append: the stream panics on a consumer registered after one.
 func (d *Durability) Start(streams *segment.Streams) {

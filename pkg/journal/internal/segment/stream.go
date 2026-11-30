@@ -1400,8 +1400,8 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 		// append still writing there holds it back — and then it carries
 		// Stopped, for the notifier reads the stream's stop when it
 		// snapshots; an event already handed over said Stopped false, and
-		// the stop reaches the consumer through every later append's
-		// ErrStreamStopped instead. The stream keeps its stopped error for
+		// the stop reaches the consumer through the stream's stop
+		// notification either way. The stream keeps its stopped error for
 		// the append loop's top to answer every later append with.
 		// Withdrawn together with the endTaken exemption the day a take
 		// unwinds a segment the stream had already appended to.
