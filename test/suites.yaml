@@ -145,7 +145,7 @@ suites:
       # document check reads openapi.json, a file that is no Go package's; with no {packages},
       # dt run --changed never narrows them away.
       whole-tree:
-        cmd: go test -race -timeout=5m -run=^(TestImportRules|TestNodeExports|TestReferenceMatchesCommandTrees|TestImports|TestOpenAPIMatchesRouteTable|TestRepositoryNamesNoRefusedVariable)$ ./internal/node/ ./internal/node/api/ ./cmd/gendocs/ ./pkg/identity/ ./pkg/bootstrap/
+        cmd: go test -race -timeout=5m -run=^(TestImportRules|TestNodeExports|TestReferenceMatchesCommandTrees|TestImports|TestOpenAPIMatchesRouteTable|TestRepositoryNamesNoRefusedVariable)$ ./internal/node/arch/ ./internal/node/api/ ./cmd/gendocs/ ./pkg/identity/ ./pkg/bootstrap/
   # The fuzz targets listed here, past their seeds, which unit runs; unrelated to test/fuzz.
   # go test fuzzes one target of one package at a time, so each is one line, and every line runs
   # even after one fails; a target joins with its line and raises both timeouts by its ten
