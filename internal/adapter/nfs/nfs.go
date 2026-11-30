@@ -29,6 +29,12 @@ import (
 // UDP: core has no datagram listener, and NLM and NSM over UDP wait for it
 // (RFC 21 section 2.2).
 func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
+	return newAdapter(d, s, hostClock{})
+}
+
+// newAdapter is New whose RPCSEC_GSS contexts read c, the host's clock in
+// production, for their idle time and their tickets' ends.
+func newAdapter(d adapter.Deps, s settings.NFS, c protocol.Clock, opts ...protocol.Option) (*core.Server, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
@@ -46,7 +52,7 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
 		Port:     s.Port,
-		Protocol: protocol.New(tables(d), d.Budgets),
+		Protocol: protocol.New(tables(d), d.Budgets, c, opts...),
 	})
 }
 
@@ -64,7 +70,7 @@ func tables(d adapter.Deps) protocol.Tables {
 	}
 }
 
-// hostClock is the pending table's clock: the host's.
+// hostClock is the pending table's clock and the GSS contexts': the host's.
 type hostClock struct{}
 
 // Now is the host's time.

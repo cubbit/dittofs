@@ -111,7 +111,7 @@ func replaying(
 		opts = append(opts, protocol.ReplayBytes(s.replayBytes))
 	}
 
-	var p core.Protocol = protocol.New(ts, d.Budgets, opts...)
+	var p core.Protocol = protocol.New(ts, d.Budgets, hostClock{}, opts...)
 	if s.wrap != nil {
 		p = s.wrap(p)
 	}

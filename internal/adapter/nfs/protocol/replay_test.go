@@ -837,7 +837,7 @@ func TestTheCacheHoldsSixtySecondsOfTheWriteMix(t *testing.T) {
 // from another call's bytes.
 func TestNewWiresTheOneCacheOverEveryConnection(t *testing.T) {
 	ts, _ := tables()
-	p := New(ts, &resources.Budgets{Reply: resources.NewWaitBudget("reply", 1<<20)})
+	p := New(ts, &resources.Budgets{Reply: resources.NewWaitBudget("reply", 1<<20)}, &testClock{now: start})
 	a, z := p.NewConn(nil), p.NewConn(nil)
 	ra, okA := a.Replay.(*replayStage)
 
@@ -848,7 +848,7 @@ func TestNewWiresTheOneCacheOverEveryConnection(t *testing.T) {
 	}
 
 	for _, none := range []*resources.Budgets{nil, {}} {
-		if st := New(ts, none).NewConn(nil); st.Replay != nil {
+		if st := New(ts, none, &testClock{now: start}).NewConn(nil); st.Replay != nil {
 			t.Errorf("a cache built without a reply budget wires %v", st.Replay)
 		}
 	}

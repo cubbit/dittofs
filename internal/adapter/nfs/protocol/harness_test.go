@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsharness"
@@ -13,6 +14,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -99,7 +101,7 @@ var errRefused = errors.New("refused")
 // call's cookie ahead of its stat.
 func TestRowLaysOutTheStatusAsTheStage(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
-	stg := protocol.New(protocol.Tables{}, nil).NewConn(nil).Header
+	stg := protocol.New(protocol.Tables{}, nil, sim.NewTestClock(time.Unix(0, 0))).NewConn(nil).Header
 	var args resources.Buf // nlm4_lockargs's cookie, "abcd", which an ACCESS4args reads as its one word
 	args.B = append(binary.BigEndian.AppendUint32(nil, 4), "abcd"...)
 	for _, c := range []struct {

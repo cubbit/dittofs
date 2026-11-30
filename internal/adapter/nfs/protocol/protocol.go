@@ -25,6 +25,8 @@ type Protocol struct {
 	errs   *core.ErrorTable // the stages' error table, which every connection shares
 	cache  *replayCache     // the one duplicate-request cache every connection shares
 	limit  int64            // the cache's byte bound
+	gss    *gssTable        // the RPCSEC_GSS contexts every connection shares
+	maxGSS int              // the context table's cap
 }
 
 // Option changes how New builds the protocol.
@@ -41,9 +43,12 @@ func ReplayBytes(n int64) Option {
 // a connection serves each pair its settings' range names whose table t holds.
 // Its duplicate-request cache answers from the reply budget b hands, pooled
 // for the fresh copies a retransmission reads; with none the cache is not
-// built and no reply is ever answered from another call's bytes.
-func New(t Tables, b *resources.Budgets, opts ...Option) *Protocol {
-	p := &Protocol{tables: t, errs: newErrors(), limit: replayBytes}
+// built and no reply is ever answered from another call's bytes. Its
+// RPCSEC_GSS contexts are charged to b's connection-state budget, and read
+// c for their idle time and their tickets' ends; with no such budget every
+// context's charge is refused.
+func New(t Tables, b *resources.Budgets, c Clock, opts ...Option) *Protocol {
+	p := &Protocol{tables: t, errs: newErrors(), limit: replayBytes, maxGSS: gssMaxContexts}
 	for _, o := range opts {
 		o(p)
 	}
@@ -51,6 +56,11 @@ func New(t Tables, b *resources.Budgets, opts ...Option) *Protocol {
 	if b != nil && b.Reply != nil {
 		p.cache = newReplayCache(resources.NewBufPool(b.Reply), p.limit)
 	}
+	conn := resources.NewBudget("connection", 0)
+	if b != nil && b.Connection != nil {
+		conn = b.Connection
+	}
+	p.gss = newGSSTable(conn, c, p.maxGSS)
 
 	return p
 }
