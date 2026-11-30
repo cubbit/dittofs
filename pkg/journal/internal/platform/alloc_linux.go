@@ -16,26 +16,23 @@ const zeroChunk = 1 << 20
 // so concurrent Allocate calls share it, and a write allocates nothing.
 var zeros [zeroChunk]byte
 
-// Allocate is fallocate in its default mode over the range, then zeros
-// written over every byte of it (RFC 28 Appendix A: "on Linux, `fallocate`
-// then writing zeros over the whole segment"). Where the filesystem has no
-// fallocate for the file, the zero writes alone allocate the range. It does
-// not sync: the caller's Sync makes the allocation durable, as it does a
-// WriteAt. Zeros are written over the whole range, so bytes a write had put
-// there read as zeros afterwards. A range no file can hold fails with EINVAL,
-// and an empty range does nothing, both before any system call. The
-// descriptor is reached through the file's own reference, so a concurrent
-// Close cannot release it during the calls. On a closed file a valid,
-// non-empty range fails with fs.ErrClosed before any system call.
+// Allocate is fallocate in its default mode over the range (RFC 28 §2.2:
+// "with the platform's allocation call or by writing zeros"). Where the
+// filesystem has no fallocate for the file, zeros written over the range
+// allocate it instead. It does not sync: the caller's Sync makes the
+// allocation durable, as it does a WriteAt. Bytes no write has reached read
+// as zeros, either way; bytes a write had put inside the range stay where
+// fallocate allocated it, and read as zeros where the zero writes did. A range
+// no file can hold fails with EINVAL, and an empty range does nothing, both
+// before any system call. The descriptor is reached through the file's own
+// reference, so a concurrent Close cannot release it during the calls. On a
+// closed file a valid, non-empty range fails with fs.ErrClosed before any
+// system call.
 //
-// decision: zero-filled on Linux because fallocate alone leaves unwritten
-// extents on ext4 and XFS (RFC 28 Appendix A): the first write into each
-// converts it in a filesystem-journal transaction, so every fdatasync after
-// new appends would also force a filesystem-journal commit, and RFC 1 §5.2's
-// one flush per Sync would not hold. Written zeros make an append an
-// overwrite of allocated, written blocks. Withdraw the fill if J1's
-// Sync-per-write row, run with and without it, shows unwritten-extent
-// conversions cost less than its writes, as the RFC says.
+// No zeros follow a fallocate that succeeded (RFC 28 Appendix A): the spare is
+// of the allocated grade, its extents unwritten, until the pool's conditioning
+// (ConditionsSpares) writes zeros over it off the write path, so until then a
+// Sync after new appends also commits the extents' conversion (RFC 1 §5.2).
 func (f *file) Allocate(off, n int64) error {
 	if off < 0 || n < 0 || off > math.MaxInt64-n {
 		return &fs.PathError{
@@ -95,7 +92,9 @@ func (f *file) allocate(fd int, off, n int64) (string, error) {
 	for errors.Is(err, unix.EINTR) {
 		err = f.calls.fallocate(fd, unix.FALLOC_FL_ALLOCATE_RANGE, off, n)
 	}
-
+	if err == nil {
+		return "", nil
+	}
 	// decision: a filesystem with no fallocate for the file (the ext2
 	// driver, or the ext4 driver on a file without extents, as an ext3
 	// volume makes) is allocated by the zero writes alone, which RFC 28 §2.2
@@ -116,7 +115,7 @@ func (f *file) allocate(fd int, off, n int64) (string, error) {
 	// data is lost, since the error is returned. On XFS, fallocate is what
 	// rules out speculative allocation past the end (RFC 28 Appendix A), so
 	// withdraw this fallback if XFS is ever seen returning EOPNOTSUPP.
-	if err != nil && !errors.Is(err, unix.EOPNOTSUPP) {
+	if !errors.Is(err, unix.EOPNOTSUPP) {
 		return "fallocate", err
 	}
 
@@ -152,8 +151,11 @@ const (
 )
 
 // Allocated reports whether every byte of the file lies in an extent the
-// filesystem holds allocated and written. FIEMAP is asked over [0, size); a
-// hole between extents or FIEMAP_EXTENT_UNWRITTEN answers false. The
+// filesystem holds allocated, written or not: a spare of either grade. FIEMAP
+// is asked over [0, size); a hole between extents answers false, and an
+// extent flagged FIEMAP_EXTENT_UNWRITTEN is allocated, for it reads as zeros
+// and a write into it needs no new space. Written asks the same walk with an
+// unwritten extent answering false. The
 // descriptor is reached through the file's own reference, as Allocate and
 // Sync reach theirs, so a concurrent Close cannot release it during the
 // calls, and a closed file fails before any system call, with the size read
@@ -166,11 +168,25 @@ const (
 // be asked. Failing open is left only for a filesystem that answers neither
 // extents nor holes — there nothing distinguishes a holed spare from a made
 // one, and the file answers whole rather than failing the open over a device
-// that never refused one. tmpfs was the shape that rode the fail-open — the
+// that never refused one. The hole seek reads an unwritten extent as a hole,
+// so on a filesystem that serves only it a spare of the allocated grade
+// answers not whole and is made again. tmpfs was the shape that rode the fail-open — the
 // directory check passes it, it serves no FIEMAP, and its holes are the
 // ones its own SEEK_HOLE reports — so it is covered by the fallback, which
 // is the withdrawal condition the earlier fail-open named, met.
-func (f *file) Allocated() (bool, error) {
+func (f *file) Allocated() (bool, error) { return f.extents(false) }
+
+// Written reports whether every byte of the file lies in an extent the
+// filesystem holds allocated and written: a spare of the conditioned grade,
+// whose appends commit no filesystem metadata at a Sync. It answers as
+// Allocated does, by the same walk, except that an extent flagged
+// FIEMAP_EXTENT_UNWRITTEN answers false; over the hole seek both answer the
+// same, for the seek reads an unwritten extent as a hole.
+func (f *file) Written() (bool, error) { return f.extents(true) }
+
+// extents is Allocated and Written: the walk over [0, size), an unwritten
+// extent answering false where unwrittenIsHole is set.
+func (f *file) extents(unwrittenIsHole bool) (bool, error) {
 	size, err := f.Size()
 	if err != nil {
 		return false, err
@@ -189,7 +205,7 @@ func (f *file) Allocated() (bool, error) {
 	var op string
 	var aerr error
 	if err := rc.Control(func(fd uintptr) {
-		whole, op, aerr = f.allocated(int(fd), size)
+		whole, op, aerr = f.allocated(int(fd), size, unwrittenIsHole)
 	}); err != nil {
 		return false, &fs.PathError{Op: fiemapOp, Path: f.f.Name(), Err: fs.ErrClosed}
 	}
@@ -201,15 +217,15 @@ func (f *file) Allocated() (bool, error) {
 
 // allocated makes Allocated's FIEMAP calls on fd and walks what they answer
 // over [0, size): the file is whole iff every byte lies in an extent that is
-// neither a hole — a gap between the extents a window returns — nor
-// unwritten, the state a fallocate no write reached leaves, which reads as
-// zeros until its first write. A window holds what remains of the range and
+// not a hole — a gap between the extents a window returns — nor, where
+// unwrittenIsHole is set, unwritten, the state a fallocate no write reached
+// leaves, which reads as zeros until its first write. A window holds what remains of the range and
 // nothing is asked past size, so a file whose whole body one window covers
 // costs one call. A call interrupted by a signal is made again, as Allocate
 // remakes its own: both give the same answer over the same range. A window
 // refused with ENOTTY or EOPNOTSUPP answers no extent report exists to read,
 // and the hole seek decides instead, as Allocated's decision says.
-func (f *file) allocated(fd int, size int64) (bool, string, error) {
+func (f *file) allocated(fd int, size int64, unwrittenIsHole bool) (bool, string, error) {
 	covered := int64(0)
 	for covered < size {
 		fm := fiemap{start: uint64(covered), length: uint64(size - covered), count: fiemapWindow}
@@ -231,7 +247,7 @@ func (f *file) allocated(fd int, size int64) (bool, string, error) {
 		was := covered
 		for i := range fm.extents[:min(fm.mapped, fiemapWindow)] {
 			e := &fm.extents[i]
-			if e.flags&fiemapExtentUnwritten != 0 {
+			if unwrittenIsHole && e.flags&fiemapExtentUnwritten != 0 {
 				return false, fiemapOp, nil
 			}
 			// The extents a window returns cover from where it was asked in
@@ -296,3 +312,8 @@ func (f *file) holeSeekWhole(fd int, size int64) (bool, string, error) {
 		return false, lseekOp, err
 	}
 }
+
+// ConditionsSpares reports that a spare here is made in two grades: Allocate
+// leaves its extents unwritten, and the pool's conditioning writes them, off
+// the write path, so a Sync into the segment commits no filesystem metadata.
+const ConditionsSpares = true

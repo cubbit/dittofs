@@ -138,3 +138,9 @@ func (f *file) allocate(fd int, end int64) (string, error) {
 
 	return "", nil
 }
+
+// ConditionsSpares reports that a spare here is made in one grade: Allocate
+// writes nothing, and nothing written later would spare a Sync any metadata,
+// so the pool conditions nothing (RFC 28 Appendix A writes no zeros on
+// macOS).
+const ConditionsSpares = false
