@@ -72,6 +72,10 @@ func New(t Tables, b *resources.Budgets, c Clock, opts ...Option) *Protocol {
 	if b != nil && b.Reply != nil {
 		p.cache = newReplayCache(resources.NewBufPool(b.Reply), p.limit)
 	}
+	// ponytail: nothing releases the contexts a stopped adapter still holds,
+	// since core gives a protocol no hook at Stop, so their charges never
+	// come back to the connection-state budget. Release the table at Stop
+	// when core has that hook.
 	conn := resources.NewBudget("connection", 0)
 	if b != nil && b.Connection != nil {
 		conn = b.Connection

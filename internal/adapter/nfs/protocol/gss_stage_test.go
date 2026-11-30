@@ -34,8 +34,14 @@ func gssPair(t *testing.T, tbl *gssTable) (handle [gssHandleLen]byte, client *gs
 // empty AUTH_NONE one where client is nil.
 func gssCall(t *testing.T, proc, seq, svc uint32, handle []byte, client *gss.Context) []byte {
 	t.Helper()
+	return gssCallOn(t, 0, proc, seq, svc, handle, client)
+}
+
+// gssCallOn is gssCall to NFSv3's procedure nfsProc.
+func gssCallOn(t *testing.T, nfsProc, proc, seq, svc uint32, handle []byte, client *gss.Context) []byte {
+	t.Helper()
 	cred := wire.AppendGSSCred(nil, wire.GSSCred{Proc: proc, Seq: seq, Service: svc, Handle: handle})
-	b := nullCall(wire.ProgNFS, wire.VersNFS3, 0, wire.AuthGSS, cred, wire.AuthNone, nil, nil)
+	b := nullCall(wire.ProgNFS, wire.VersNFS3, nfsProc, wire.AuthGSS, cred, wire.AuthNone, nil, nil)
 	if client == nil {
 		return b
 	}
@@ -79,7 +85,8 @@ func TestTheGSSStageRefusesAtUnwrap(t *testing.T) {
 		{"a credential that does not decode", nullCall(wire.ProgNFS, 3, 0, wire.AuthGSS, []byte{0, 0, 0, 0}, wire.AuthNone, nil, nil), errAuthCred},
 		{"an INIT on procedure 1", onProc(init, 1), errAuthCred},
 		{"an INIT under an AUTH_SYS verifier", nullCall(wire.ProgNFS, 3, 0, wire.AuthGSS, wire.AppendGSSCred(nil, wire.GSSCred{Proc: wire.GSSProcInit, Service: wire.GSSSvcNone}), wire.AuthSys, nil, nil), errAuthVerf},
-		{"a DESTROY on procedure 1", onProc(gssCall(t, wire.GSSProcDestroy, 1, wire.GSSSvcNone, handle[:], client), 1), errAuthCred},
+		{"a DESTROY signed on procedure 1", gssCallOn(t, 1, wire.GSSProcDestroy, 1, wire.GSSSvcNone, handle[:], client), errAuthCred},
+		{"a DESTROY moved to procedure 1 under its checksum", onProc(gssCall(t, wire.GSSProcDestroy, 2, wire.GSSSvcNone, handle[:], client), 1), errGSSCredProblem},
 		{"an unknown handle", gssCall(t, wire.GSSProcData, 1, wire.GSSSvcNone, other[:], client), errGSSCredProblem},
 		{"a data call under an AUTH_NONE verifier", gssCall(t, wire.GSSProcData, 1, wire.GSSSvcNone, handle[:], nil), errGSSCredProblem},
 		{"a data call at integrity", gssCall(t, wire.GSSProcData, 1, wire.GSSSvcIntegrity, handle[:], client), errAuthCred},

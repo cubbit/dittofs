@@ -141,7 +141,12 @@ type gssInitRes struct {
 // the context's charge allows 512 bytes, in its initial context token.
 const gssMaxReplyToken = 2 << 10
 
+// EncodeWire writes x, and nothing for the nil result of a refusal, whose
+// reply is its status alone.
 func (x *gssInitRes) EncodeWire(_ core.Version, out *resources.Buf) error {
+	if x == nil {
+		return nil
+	}
 	out.B = wire.AppendGSSInitRes(out.B, x.handle, x.major, 0, x.window, x.token)
 	return nil
 }

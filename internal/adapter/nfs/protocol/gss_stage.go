@@ -110,7 +110,8 @@ type gssStage struct {
 
 // Unwrap judges an RPCSEC_GSS call, or passes any other unchanged. The
 // credential must decode, AUTH_BADCRED otherwise (RFC 21 section 11.1). A
-// control procedure on a procedure other than NULL is AUTH_BADCRED too. INIT
+// control procedure on a procedure other than NULL is AUTH_BADCRED too, a
+// DESTROY's once its checksum verified. INIT
 // and CONTINUE_INIT pass unverified, since no context exists yet, under an
 // AUTH_NONE verifier, AUTH_BADVERF otherwise. A data call or a DESTROY
 // must name a context the table holds, and its header checksum, the
@@ -138,15 +139,18 @@ func (g *gssStage) Unwrap(h core.Header, _ *resources.Buf, _ core.Header) (core.
 	}
 	// decision: a control procedure is served only on procedure NULL, as RFC
 	// 2203 section 5.2 sends it, and refused AUTH_BADCRED on any other, as
-	// knfsd refuses it, before a DESTROY's checksum is checked, so it
-	// touches no context. Overturned if a client is shown to send one on
-	// another procedure.
-	if gh.control() && c.Procedure() != 0 {
-		return gh, errAuthCred
-	}
+	// knfsd refuses it: an INIT or CONTINUE_INIT at once, a DESTROY once its
+	// checksum verified, so a forged one is CREDPROBLEM as any forgery is,
+	// and before its sequence number reaches the window, so it touches no
+	// context. Overturned if a client is shown to send one on another
+	// procedure.
+	notNull := gh.control() && c.Procedure() != 0
 	vflavour, verf := c.Verifier()
 	if cred.Proc == wire.GSSProcInit || cred.Proc == wire.GSSProcContinueInit {
-		if vflavour != wire.AuthNone || len(verf) != 0 {
+		switch {
+		case notNull:
+			return gh, errAuthCred
+		case vflavour != wire.AuthNone || len(verf) != 0:
 			return gh, errAuthVerf
 		}
 		return gh, nil
@@ -154,6 +158,9 @@ func (g *gssStage) Unwrap(h core.Header, _ *resources.Buf, _ core.Header) (core.
 	ctx, ok := g.table.get(cred.Handle)
 	if !ok || vflavour != wire.AuthGSS || ctx.g.VerifyMIC(c.Checksummed(), verf) != nil {
 		return gh, errGSSCredProblem
+	}
+	if notNull {
+		return gh, errAuthCred
 	}
 	// decision: a call at rpc_gss_svc_integrity or rpc_gss_svc_privacy is
 	// refused AUTH_BADCRED once its header verified, before its sequence
