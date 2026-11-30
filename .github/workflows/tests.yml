@@ -320,12 +320,12 @@ jobs:
         if: matrix.suite == 'init-rows-pending'
         run: |
           img="$RUNNER_TEMP/journal.img"
-          truncate -s 2G "$img"
+          truncate -s 12G "$img"
           mkfs.ext4 -q -F "$img"
-          sudo mkdir -p /mnt/journal-tmp
-          sudo mount -o loop "$img" /mnt/journal-tmp
-          sudo chown "$(id -u):$(id -g)" /mnt/journal-tmp
-          echo "TMPDIR=/mnt/journal-tmp" >> "$GITHUB_ENV"
+          sudo mkdir -p /j
+          sudo mount -o loop "$img" /j
+          sudo chown "$(id -u):$(id -g)" /j
+          echo "TMPDIR=/j" >> "$GITHUB_ENV"
 
       - name: Run ${{ matrix.name }}
         env:
@@ -573,12 +573,12 @@ jobs:
       - name: Mount a journal-grade temp directory
         run: |
           img="$RUNNER_TEMP/journal.img"
-          truncate -s 2G "$img"
+          truncate -s 12G "$img"
           mkfs.ext4 -q -F "$img"
-          sudo mkdir -p /mnt/journal-tmp
-          sudo mount -o loop "$img" /mnt/journal-tmp
-          sudo chown "$(id -u):$(id -g)" /mnt/journal-tmp
-          echo "TMPDIR=/mnt/journal-tmp" >> "$GITHUB_ENV"
+          sudo mkdir -p /j
+          sudo mount -o loop "$img" /j
+          sudo chown "$(id -u):$(id -g)" /j
+          echo "TMPDIR=/j" >> "$GITHUB_ENV"
 
       # decision: a pull request tests only the packages it changed; the merge
       # queue and a push test every one, so nothing lands untested.
