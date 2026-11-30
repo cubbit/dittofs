@@ -258,7 +258,8 @@ today's, the gap is larger.
   16 writers, so each writer makes one write and one sync, inside a single segment with no seal.
   The row measures the first sync after open. It is the worst ratio to its twin in J1 (0.11×),
   but nothing in this round attributes that gap. It needs the full scale's 16 MiB span before it
-  can say anything about steady-state syncs.
+  can say anything about steady-state syncs. Since the J1 sync rows warm their stream before the
+  timer (`jbJournalJ1`), they time steady-state syncs at either scale, not the first after open.
 
 ### Recommended (not built in this round)
 
