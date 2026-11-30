@@ -1078,8 +1078,8 @@ func (l *lockedImporter) Import(path string) (*types.Package, error) {
 // exportFiles lists the export data file of each package under
 // internal/node, of the metadata store's, and of every package they import,
 // by import path. The go command compiles what the build cache lacks, with
-// the race detector when this binary has it, so the build of this binary
-// already cached them.
+// the race detector when this binary has it; a run of the node's own tests
+// with the same flags leaves most of them cached.
 func exportFiles() (map[string]string, error) {
 	args := []string{"list", "-export", "-deps", "-f", "{{.ImportPath}}={{.Export}}"}
 	if prof.RaceEnabled {
