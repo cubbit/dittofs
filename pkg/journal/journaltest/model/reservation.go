@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // Reservation is what a step calls on a reservation a share's handle granted:
@@ -21,11 +22,10 @@ type Reservation interface {
 // size, which is the one case the bytes it can draw have a closed form for.
 const reservedPayload = 1024
 
-// recordBytes is what one write record of n payload bytes costs: the header,
-// the write's 8-byte mtime and the payload, padded to the 8-byte grid. A
-// write whose bytes straddle a segment's end is two records, and costs
-// recordBytes(0) more.
-func recordBytes(n int64) int64 { return (recordHeader + 8 + n + 7) &^ 7 }
+// recordBytes is what one write record of n payload bytes costs, as the
+// journal's own segment package counts it. A write whose bytes straddle a
+// segment's end is two records, and costs recordBytes(0) more.
+func recordBytes(n int64) int64 { return segment.RecordBytes(n) }
 
 type reservedState uint8
 
@@ -47,6 +47,12 @@ const (
 // The journal charges each write the most its records can take and returns
 // the part they did not land, so the record bytes left after a write are
 // known only to within one record header and mtime: lo and hi bound them.
+//
+// ponytail: the leftover is known only to within one record header because
+// the model does not track the active segment's room, which decides whether a
+// write is one record or two. Track that room to make the byte axis exact,
+// and certainlyCovers and certainlyShort then agree, when the gap between lo
+// and hi hides a refusal worth deciding.
 type Reserved struct {
 	tag      shareTag
 	state    reservedState

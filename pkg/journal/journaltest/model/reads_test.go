@@ -51,6 +51,7 @@ func TestReadBackStepsSurfaceTheirCounts(t *testing.T) {
 func TestReadBackThroughAnotherShare(t *testing.T) {
 	setup := []Step{{Op: OpWrite, Len: 4}}
 	for _, op := range []Op{OpSince, OpExtents} {
+		// setup[:1:1] caps the slice so append copies rather than sharing setup's array.
 		if _, err := stepAll(t, newPlayed(t), append(setup[:1:1], Step{Op: op, Share: 1})); err != nil {
 			t.Errorf("%v through the other share: %v", op, err)
 		}

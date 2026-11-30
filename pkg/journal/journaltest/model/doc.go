@@ -54,16 +54,22 @@
 // sequence from a seed, and ReadCorpus reads the sequences kept, which are
 // replayed before any seed.
 //
-// decision: the model covers writes, fills, offers and their reports,
-// releases, truncates, deallocates, clone targets, deletes, settles, crashes,
-// reopens and the forget of a share's tag, and Compare checks what Since
-// yields. Repack changes no content, so it has no operation here. What it may
+// decision: the model decides, against the real journal, writes, fills,
+// truncates, deallocates, clone targets, deletes, settles, crashes, reopens
+// and the forget of a share's tag, and Compare checks what Since yields. It
+// also holds machinery for offers, their reports, releases and the offloaded
+// marks, which only its own tests exercise against its played journal, since
+// the real journal answers them with ErrNotImplemented. Repack changes no content, so it has no operation here. What it may
 // drop shows only after a crash, where the model allows it: a settled
 // removal's marker, and the hold a record backing nothing has on the change
-// version. The model leaves out snapshot holds and stamps, a clone target's
-// refused specs, Strand, capacity and its refusals, failed sync windows and
-// loss records, and Stats. Each is checked by the conformance tests that
-// own it. Add one here when the model-based test needs to drive it.
+// version. The model drives reservations, clone targets, draws and the
+// version limit, sync marks and the four read-backs. It leaves out snapshot
+// holds and stamps, and offers, their reports, releases and the offloaded
+// marks (all stubs in the journal until the offload path lands), a clone
+// target's refused specs, Strand, capacity and its refusals, failed sync
+// windows and loss records, and Stats. Each is checked by the conformance
+// tests that own it. Add one here when the model-based test needs to drive
+// it.
 //
 // decision: Strand is left out for want of an effect, not of a rule. It adds
 // the tag to a set in memory that only Core.Stranded reads, and no read,

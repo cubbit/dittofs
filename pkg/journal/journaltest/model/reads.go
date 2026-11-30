@@ -32,7 +32,7 @@ func (r *Run) readBack(s Step) error {
 	m, tag, id := r.m, tagOf(s.Share), fileOf(s.File)
 	v := wrapView(r.tgt.View(s.Share), &r.s)
 	f := m.files[id]
-	st := derive(&file{id: id}, all)
+	st := derive(&file{id: id}, all) // no record: an unwritten file reads as empty
 	if f != nil {
 		st = derive(f, all)
 	}

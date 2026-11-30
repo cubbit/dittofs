@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -63,11 +64,14 @@ func modelOk(m *model.Model, _ fuzz.Args, got fuzz.Result) ([]*model.Model, erro
 var (
 	jShare = fuzz.Enum("share", 0, 1)
 	jFile  = fuzz.Enum("file", 0, 1, 2, 3)
-	// decision: the far window (the end of the largest file, where an offset
-	// plus a length nears the int64 limit) is deliberately not drawn: the offsets
-	// stay within the segment cap, like the converted corpora. The boundary
-	// overflow side stays with the classic conformance draws for now.
-	jOff     = fuzz.Choice("off", 0, 1, 3, 8, 16, 24, 26, 30, 54, 66, 78, 79, 96, 140, 155, 209, 232, 256, 512, 769, 2047, 2048, 3732, 4095, 4096, 4960, 6143, 8191, 8192, 9986, 16384, 18254, 28929, 29953, 39170, 42470, 58070, 58078, 58190, 58947, 59392, 65378)
+	// decision: the end-of-largest-file window that the generated sequences draw (where an
+	// offset plus a length nears the int64 limit) is approximated by one
+	// offset: MaxInt64 less the longest jLen and the 64 bytes of slack extentFor
+	// leaves, so every length of jLen keeps the extent legal. The rest of the
+	// offsets stay within the segment cap, like the converted corpora, so the
+	// family of end-of-file windows the generated sequences draw is not reached; draw more
+	// when a boundary bug shows only at another offset in it.
+	jOff     = fuzz.Choice("off", 0, 1, 3, 8, 16, 24, 26, 30, 54, 66, 78, 79, 96, 140, 155, 209, 232, 256, 512, 769, 2047, 2048, 3732, 4095, 4096, 4960, 6143, 8191, 8192, 9986, 16384, 18254, 28929, 29953, 39170, 42470, 58070, 58078, 58190, 58947, 59392, 65378, math.MaxInt64-2049-64)
 	jLen     = fuzz.Choice("len", 0, 1, 2, 4, 8, 9, 12, 16, 23, 32, 42, 58, 60, 63, 64, 165, 230, 250, 255, 503, 512, 519, 573, 579, 634, 687, 710, 803, 987, 1016, 1022, 1024, 2048, 2049)
 	jPattern = fuzz.Pattern("pattern")
 	jPick    = fuzz.Choice("pick", 0, 1, 2, 3, 7, 31, 63, 127, 128, 255)
@@ -336,7 +340,7 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Handle.Release", Why: "stub: returns ErrNotImplemented"},
 
 			{Name: "journal.Journal.Strand", Why: "Strand only fills an in-memory set that no read, eviction, offer or release path consults (Core.Stranded is read by tests alone), so no answer differs for a model to decide; the effect share.go promises is not built"},
-			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; not driven as an operation yet"},
+			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; Compare is its only reader and no operation drives it"},
 			{Name: "journal.Journal.Stats", Why: "not checked: counters only, no state the model owns"},
 			{Name: "journal.Journal.Losses", Why: "not checked: published events the model does not consume"},
 		},
@@ -456,7 +460,7 @@ write(share=0, file=0, off=0, len=512, pattern=0x04)
 read(share=0, file=0, off=0, len=512)`,
 
 	// Converted from conformance/testdata/model-datapath/settle-delete.txt; picks moved to
-	// the nearest of jPick, a far-window offset to 16384.
+	// the nearest of jPick, a far-window offset to 16384 (before the far offset was drawn).
 	`write(share=1, file=1, off=0, len=32, pattern=0x61)
 truncate(share=1, file=1, off=8)
 write(share=1, file=1, off=8, len=8, pattern=0x78)
@@ -470,12 +474,12 @@ settle(share=1, file=1, pick=255)
 read(share=1, file=1, off=0, len=64)`,
 
 	// Converted from conformance/testdata/model-datapath/superseded-split-left-remainder.txt; picks moved to
-	// the nearest of jPick, a far-window offset to 16384.
+	// the nearest of jPick, a far-window offset to 16384 (before the far offset was drawn).
 	`write(share=0, file=2, off=66, len=60, pattern=0xe9)
 write(share=0, file=2, off=78, len=1, pattern=0x6a)`,
 
 	// Converted from conformance/testdata/model-datapath/truncate-to-zero.txt; picks moved to
-	// the nearest of jPick, a far-window offset to 16384.
+	// the nearest of jPick, a far-window offset to 16384 (before the far offset was drawn).
 	`write(share=0, file=0, off=0, len=32, pattern=0x41)
 truncate(share=0, file=0, off=0)
 write(share=0, file=0, off=0, len=8, pattern=0x61)
@@ -483,7 +487,7 @@ read(share=0, file=0, off=0, len=32)`,
 
 	// The case of the retired FuzzModelRepack crasher 2917a8dbe11d208f, decoded over the
 	// repack operations, crashes on the losing kind; its binary seed is gone, as
-	// the op table moved under it, and this text keeps the case; a far-window offset moved to 16384.
+	// the op table moved under it, and this text keeps the case; a far-window offset moved to 16384 (before the far offset was drawn).
 	`truncate(share=0, file=0, off=4960)
 settle(share=0, file=2, pick=7)
 reopen()
@@ -503,7 +507,7 @@ crash()`,
 
 	// The case of the retired FuzzModelRepack crasher 429fa7441c08b060, decoded over the
 	// repack operations, crashes on the losing kind; its binary seed is gone, as
-	// the op table moved under it, and this text keeps the case; a far-window offset moved to 16384.
+	// the op table moved under it, and this text keeps the case; a far-window offset moved to 16384 (before the far offset was drawn).
 	`truncate(share=0, file=0, off=96)
 settle(share=0, file=2, pick=7)
 reopen()
@@ -793,6 +797,14 @@ since(share=1, file=0, pick=0)
 extents(share=1, file=1)`,
 }
 
+// farSeeds join journalSeeds below: the far offset, written, read across and
+// read near 0.
+var farSeeds = []string{
+	`write(share=0, file=0, off=9223372036854773694, len=2049, pattern=0xb1)
+read(share=0, file=0, off=9223372036854773694, len=2049)
+read(share=0, file=0, off=0, len=512)`,
+}
+
 // reservationSeeds join journalSeeds below.
 var reservationSeeds = []string{
 	// A reservation of 64 record bytes cannot cover a write of 64 payload bytes
@@ -863,7 +875,7 @@ reservation_write(share=0, file=0, off=0, len=0, pattern=0x64)`,
 // a failing program itself.
 func FuzzJournal(f *testing.F) {
 	target := journalTarget()
-	for _, s := range append(append(append(append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...), versionSeeds...), marksSeeds...), readSeeds...) {
+	for _, s := range slices.Concat(journalSeeds, reservationSeeds, cloneSeeds, versionSeeds, marksSeeds, readSeeds, farSeeds) {
 		f.Add(fuzz.Seed(target, s))
 	}
 
@@ -874,7 +886,7 @@ func FuzzJournal(f *testing.F) {
 // runs.
 func TestJournalSeedsRunTheSameTwice(t *testing.T) {
 	target := journalTarget()
-	for _, s := range append(append(append(append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...), versionSeeds...), marksSeeds...), readSeeds...) {
+	for _, s := range slices.Concat(journalSeeds, reservationSeeds, cloneSeeds, versionSeeds, marksSeeds, readSeeds, farSeeds) {
 		fuzz.Deterministic(t, target, fuzz.Seed(target, s))
 	}
 }
@@ -919,7 +931,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 	domains := map[string][]int{
 		"share": {0, 1}, "file": {0, 1, 2, 3},
 		"dst":     {0, 2047, 2048, 4095, 4096},
-		"off":     {0, 1, 66, 2047, 2048, 4095, 4096, 6143, 8191, 8192, 16384, 65378},
+		"off":     {0, 1, 66, 2047, 2048, 4095, 4096, 6143, 8191, 8192, 16384, 65378, math.MaxInt64 - 2049 - 64},
 		"len":     {0, 1, 2, 512, 1024, 2048, 2049},
 		"pattern": {0, 1, 255}, "pick": {0, 1, 2, 3, 7, 31, 63, 127, 128, 255},
 		"bytes": {1, 8, 64, 1024}, "seed": {1, 2, 3, 7, 11, 127},
@@ -971,6 +983,8 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 				t.Errorf("%s: share %d file %d, want share 0 or 1, file 0 to 3", text, s.Share, s.File)
 			case s.Off < 0 || s.Len < 0:
 				t.Errorf("%s: off %d len %d, want neither negative", text, s.Off, s.Len)
+			case s.Len > math.MaxInt64-s.Off:
+				t.Errorf("%s: off %d len %d, want off+len within int64", text, s.Off, s.Len)
 			case slices.Contains(lenOne, o.name) && s.Len < 1:
 				t.Errorf("%s: len %d, want at least 1", text, s.Len)
 			case o.name == "clone" && (s.Off != int64(c[2]) || s.Len != int64(max(c[3], 1))):

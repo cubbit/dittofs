@@ -383,6 +383,10 @@ func (x *fixtureTarget) streams() int {
 // answers rather than reaching a journal whose inspection does not answer.
 type noIndex struct{ model.View }
 
+// This fails to compile when *journal.Handle drifts from the calls the model
+// drives, since the adapter passes each one through.
+var _ model.Handle = spareRetry{}
+
 // spareRetry retries every appending call refused for want of a spare
 // segment, as its caller would, so that refusal never reaches the model. It
 // also counts each call it carries in rec — the file it named, through which
