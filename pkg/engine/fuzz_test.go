@@ -625,6 +625,12 @@ func owedRemovalsStay(env *fuzz.Env, w *engineWorld) error {
 // idleQuietYields is how many yields in a row must find the journal's seam
 // still for idle to take the journal as done: a timer the clock fired starts
 // its sync on another goroutine, which a yield lets run.
+//
+// ponytail: the journal's timer sync is not seen through Handle.Sync, so idle
+// takes 1024 quiet yields as the timer having run. A timer goroutine not
+// scheduled within them lets its sync land in the next step. Wait on an event
+// from the journal's timer (its sync loop parking, as the engine's loops do)
+// when a seed shows that.
 const idleQuietYields = 1 << 10
 
 // idle waits until the group commit and the removal loop have run everything

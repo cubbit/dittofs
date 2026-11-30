@@ -488,7 +488,7 @@ func (g *groupCommit) idleOrPark() <-chan struct{} {
 	default:
 	}
 
-	if g.parked && !g.inFlight && !fired && len(g.wake) == 0 && g.pokes.Load() == g.parkSeen {
+	if g.parked && !fired && len(g.wake) == 0 && g.pokes.Load() == g.parkSeen {
 		return nil
 	}
 
