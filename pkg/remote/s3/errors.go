@@ -30,8 +30,22 @@ const (
 	opDeleteKey                     // one key's error inside a DeleteObjects reply, labelled delete
 	opDeleteBatch                   // a whole DeleteObjects request, which names no key
 	opSetting                       // a bucket-setting read of the capability check
-	opHealth                        // a probe, recorded only: it is judged as the control put or get it rides on
+	opHealthPut                     // a put probe: named and recorded as health, judged as the control put it rides on
+	opHealthGet                     // a get probe: named and recorded as health, judged as the control get it rides on
 )
+
+// judged is the op whose rows judge a reply to o: a probe's are its control
+// call's, every other op's its own.
+func (o opKind) judged() opKind {
+	switch o {
+	case opHealthPut:
+		return opPutControl
+	case opHealthGet:
+		return opGetControl
+	}
+
+	return o
+}
 
 func (o opKind) String() string {
 	switch o {
@@ -49,7 +63,7 @@ func (o opKind) String() string {
 		return "list"
 	case opSetting:
 		return "setting"
-	case opHealth:
+	case opHealthPut, opHealthGet:
 		return "health"
 	}
 
@@ -170,6 +184,8 @@ var codeStatus = map[string]int{
 // input returns an error wrapping exactly one sentinel, but an absent key to a
 // delete, which is the delete done and returns nil.
 func classify(op opKind, status int, code string, rec recorded) error {
+	j := op.judged()
+
 	switch {
 	case status == http.StatusInsufficientStorage || slices.Contains(quotaCodes, code):
 		return denied(op, status, code, remote.CauseQuota)
@@ -184,7 +200,7 @@ func classify(op opKind, status int, code string, rec recorded) error {
 
 		return classify(op, s, code, rec)
 	case status == http.StatusRequestEntityTooLarge || code == "EntityTooLarge":
-		switch op {
+		switch j {
 		case opPut:
 			// decision: a block put's size refusal is cause size, neither access
 			// nor quota, because nothing is full and no credential is wrong, so
@@ -204,18 +220,18 @@ func classify(op opKind, status int, code string, rec recorded) error {
 	// EntityTooLarge is taken by the size row above: quota and size come first.
 	// A recorded status outside 4xx, or a denial or throttle, is ignored, so a
 	// real refusal of a put is never read as its checksum's.
-	if (op == opPut || op == opPutControl) && rec == (recorded{status, code}) && checksumRejection(status) {
+	if (j == opPut || j == opPutControl) && rec == (recorded{status, code}) && checksumRejection(status) {
 		return wrap(op, status, code, remote.ErrCorrupt)
 	}
 
 	switch {
-	case status == http.StatusNotFound && code == "NoSuchKey" && (op == opDelete || op == opDeleteKey):
+	case status == http.StatusNotFound && code == "NoSuchKey" && (j == opDelete || j == opDeleteKey):
 		return nil
-	case status == http.StatusNotFound && code == "NoSuchKey" && op == opDeleteBatch:
+	case status == http.StatusNotFound && code == "NoSuchKey" && j == opDeleteBatch:
 		// An absent key is the name deleted for one key; to a whole batch it
 		// states nothing of any key.
 		return wrap(op, status, code, remote.ErrTransient)
-	case status == http.StatusNotFound && (code == "NoSuchKey" || code == "NoSuchVersion" && (op == opGet || op == opGetControl)):
+	case status == http.StatusNotFound && (code == "NoSuchKey" || code == "NoSuchVersion" && (j == opGet || j == opGetControl)):
 		return wrap(op, status, code, remote.ErrNotFound)
 	case status >= 300 && status < 400,
 		status == http.StatusUnauthorized,

@@ -21,7 +21,7 @@ import (
 // outside the closed set, is remote.ErrInvalid with no request.
 func (s *store) PutControl(ctx context.Context, role remote.Role, body []byte) error {
 	start := time.Now()
-	n, err := s.putControl(ctx, role, body)
+	n, err := s.putControl(ctx, opPutControl, role, body)
 	s.record(opPutControl, err, time.Since(start), n)
 
 	if errors.Is(err, remote.ErrCorrupt) {
@@ -31,14 +31,16 @@ func (s *store) PutControl(ctx context.Context, role remote.Role, body []byte) e
 	return err
 }
 
-func (s *store) putControl(ctx context.Context, role remote.Role, body []byte) (int64, error) {
+// putControl is a control put of op, opPutControl or a put probe, which names
+// its errors.
+func (s *store) putControl(ctx context.Context, op opKind, role remote.Role, body []byte) (int64, error) {
 	key, ok := s.controlKey(role)
 	if !ok {
-		return 0, fmt.Errorf("remote/s3: %s of %v: %w", opPutControl, role, remote.ErrInvalid)
+		return 0, fmt.Errorf("remote/s3: %s of %v: %w", op, role, remote.ErrInvalid)
 	}
 
 	if len(body) > remote.MaxControl {
-		return 0, fmt.Errorf("remote/s3: %s of %v, %d bytes over %d: %w", opPutControl, role, len(body), remote.MaxControl, remote.ErrInvalid)
+		return 0, fmt.Errorf("remote/s3: %s of %v, %d bytes over %d: %w", op, role, len(body), remote.MaxControl, remote.ErrInvalid)
 	}
 
 	// The sum the check's mechanism sends, which put refuses on a closed
@@ -53,8 +55,8 @@ func (s *store) putControl(ctx context.Context, role remote.Role, body []byte) (
 		sum = m[:]
 	}
 
-	n, err := s.put(ctx, opPutControl, key, bytes.NewReader(body), int64(len(body)), sum)
-	if s.choice.sum != remote.ChecksumNone || !errors.Is(err, remote.ErrCorrupt) {
+	n, err := s.put(ctx, op, key, bytes.NewReader(body), int64(len(body)), sum)
+	if op != opPutControl || s.choice.sum != remote.ChecksumNone || !errors.Is(err, remote.ErrCorrupt) {
 		return n, err
 	}
 
@@ -69,7 +71,7 @@ func (s *store) putControl(ctx context.Context, role remote.Role, body []byte) (
 	// corrupting two puts in a row.
 	s.c.log.Warn("remote control put corrupt in transit, putting it again", "role", role.String(), "err", err)
 
-	m, err := s.put(ctx, opPutControl, key, bytes.NewReader(body), int64(len(body)), sum)
+	m, err := s.put(ctx, op, key, bytes.NewReader(body), int64(len(body)), sum)
 
 	return n + m, err
 }
@@ -82,16 +84,16 @@ func (s *store) putControl(ctx context.Context, role remote.Role, body []byte) (
 // checked by the CRC32C the service returns or else by its ETag's MD5; one
 // neither covers is remote.ErrTransient before any byte is read.
 func (s *store) GetControl(ctx context.Context, role remote.Role) ([]byte, remote.Version, error) {
-	body, err := s.getControl(ctx, role, opGetControl)
+	body, err := s.getControl(ctx, opGetControl, role)
 
 	return body, "", err
 }
 
 // getControl reads role's object through the whole-block get's reader, which
-// records the call as op at its end; a call that fails before the reader
-// exists is recorded here. The reply is judged as a control get's whatever op
-// records it.
-func (s *store) getControl(ctx context.Context, role remote.Role, op opKind) ([]byte, error) {
+// records the call as op, opGetControl or a get probe, at its end; a call that
+// fails before the reader exists is recorded here. op names every error, and
+// the reply is judged as a control get's either way.
+func (s *store) getControl(ctx context.Context, op opKind, role remote.Role) ([]byte, error) {
 	start := time.Now()
 	fail := func(err error) ([]byte, error) {
 		s.record(op, err, time.Since(start), 0)
@@ -100,10 +102,10 @@ func (s *store) getControl(ctx context.Context, role remote.Role, op opKind) ([]
 
 	key, ok := s.controlKey(role)
 	if !ok {
-		return fail(fmt.Errorf("remote/s3: %s of %v: %w", opGetControl, role, remote.ErrInvalid))
+		return fail(fmt.Errorf("remote/s3: %s of %v: %w", op, role, remote.ErrInvalid))
 	}
 
-	b, sum, err := s.getRequest(ctx, opGetControl, key, remote.Range{})
+	b, sum, err := s.getRequest(ctx, op, key, remote.Range{})
 	if err != nil {
 		return fail(err)
 	}
@@ -117,7 +119,7 @@ func (s *store) getControl(ctx context.Context, role remote.Role, op opKind) ([]
 	// objects without a length.
 	if b.left > remote.MaxControl {
 		_ = b.rc.Close()
-		return fail(fmt.Errorf("remote/s3: %s of %v, %d bytes over %d: %w", opGetControl, role, b.left, remote.MaxControl, remote.ErrInvalid))
+		return fail(fmt.Errorf("remote/s3: %s of %v, %d bytes over %d: %w", op, role, b.left, remote.MaxControl, remote.ErrInvalid))
 	}
 
 	if sum.Kind == remote.ChecksumNone {
@@ -127,16 +129,17 @@ func (s *store) getControl(ctx context.Context, role remote.Role, op opKind) ([]
 		// 4 §4.13). A service that never returns either fails every control
 		// get; make it ErrInvalid if one is ever seen.
 		_ = b.rc.Close()
-		return fail(fmt.Errorf("remote/s3: %s of %v: no checksum covers the reply: %w", opGetControl, role, remote.ErrTransient))
+		return fail(fmt.Errorf("remote/s3: %s of %v: no checksum covers the reply: %w", op, role, remote.ErrTransient))
 	}
 
-	b.start, b.op = start, op
+	b.start = start
 
 	body, err := io.ReadAll(b)
 	_ = b.Close() // ReadAll read to the reader's end, so its error is err
 
-	if errors.Is(err, remote.ErrTransient) {
+	if op == opGetControl && errors.Is(err, remote.ErrTransient) {
 		// The body failed in transit or failed its check, which reads the same.
+		// A probe's failure is its caller's to report, not a control get's.
 		s.c.log.Warn("remote control get failed reading or checking the body", "role", role.String(), "err", err)
 	}
 

@@ -124,7 +124,7 @@ func (s *store) getRequest(ctx context.Context, op opKind, key string, r remote.
 	// A control object is always one single-part put, so in MD5 mode too its
 	// ETag is the MD5 of the stored bytes, and the only check a control get
 	// has when the service returns no CRC32C.
-	checkETag := s.choice.sum == remote.ChecksumNone || (op == opGetControl && s.choice.sum == remote.ChecksumMD5)
+	checkETag := s.choice.sum == remote.ChecksumNone || (op.judged() == opGetControl && s.choice.sum == remote.ChecksumMD5)
 	if s.choice.proved && checkETag {
 		// The ETag is the MD5 of the stored bytes; the store checks it itself.
 		//
