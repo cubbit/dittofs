@@ -776,3 +776,40 @@ func TestUnboundTakesTheConnectionOffItsSessions(t *testing.T) {
 		t.Errorf("the other connection holds %x, want both sessions", got)
 	}
 }
+
+// A client's limiter ends with its last session: a session the client makes
+// anew owes a renewal at its first claim and runs its first completion, the
+// accepted mark and the reading of the ended sessions gone with them.
+func TestEndClientDropsTheClientsLimiter(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	owed, at, _ := s.Claim(a)
+	if !owed {
+		t.Fatal("the first claim of a new client owes no renewal, want one")
+	}
+
+	s.Settled(a, at, &vfs.ClientStatus{})
+
+	if already, err := s.Complete(a, func([]vfs.GraceRef) error { return nil }); already ||
+		err != nil {
+		t.Fatalf("the first completion answered already %v, %v, want accepted", already, err)
+	}
+
+	s.EndClient(1)
+
+	b := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	if owed, _, kept := s.Claim(b); !owed || kept != nil {
+		t.Errorf("the new session's first claim answered owed %v, kept %v, want owed and none kept",
+			owed, kept)
+	}
+
+	ran := false
+
+	do := func([]vfs.GraceRef) error { ran = true; return nil }
+	if already, err := s.Complete(b, do); already || err != nil || !ran {
+		t.Errorf("the new session's first completion answered already %v, %v, ran %v, "+
+			"want it run and accepted", already, err, ran)
+	}
+}
