@@ -219,7 +219,7 @@ func TestTheRetryIdentityKeysEveryFieldItNames(t *testing.T) {
 	here := retryIdentityOf(c, flavour, &sys, netip.MustParseAddr("127.0.0.1"), false)
 
 	there := retryIdentityOf(c, flavour, &sys, netip.MustParseAddr("127.0.0.2"), false)
-	if keyOf(here, c) == keyOf(there, c) {
+	if keyOf(here, c.Args()) == keyOf(there, c.Args()) {
 		t.Error("two identities of different addresses share one key")
 	}
 }
@@ -240,14 +240,14 @@ func TestTheTLSBitSeparatesTheKeys(t *testing.T) {
 	clear := retryIdentityOf(c, flavour, &sys, netip.Addr{}, false)
 
 	tls := retryIdentityOf(c, flavour, &sys, netip.Addr{}, true)
-	if keyOf(clear, c) == keyOf(tls, c) {
+	if keyOf(clear, c.Args()) == keyOf(tls, c.Args()) {
 		t.Fatal("the identities of the two TLS states share one key")
 	}
 
 	w.Store(headOf(call), &resources.Buf{B: []byte("plaintext")})
 	w.cache.mu.Lock()
-	_, plainKept := w.cache.m[keyOf(clear, c)]
-	_, tlsKept := w.cache.m[keyOf(tls, c)]
+	_, plainKept := w.cache.m[keyOf(clear, c.Args())]
+	_, tlsKept := w.cache.m[keyOf(tls, c.Args())]
 	w.cache.mu.Unlock()
 
 	if !plainKept || tlsKept {
@@ -284,9 +284,10 @@ func TestTheArgumentsAreKeyedToTheirPrefix(t *testing.T) {
 	}
 }
 
-// A call under RPCSEC_GSS is held nowhere in the cache: the adapter refuses
-// the flavour, and a retransmission that carries it is answered no bytes any
-// cache kept for another call.
+// A call under RPCSEC_GSS that no GSS stage verified is held nowhere in the
+// cache: the stage hands Route and the cache a header of its own for each
+// call it verified, and a header that carries the flavour without one is
+// answered no bytes any cache kept for another call.
 func TestAReplyUnderRPCSECGSSIsHeldNowhere(t *testing.T) {
 	w, _ := replayed(1 << 20)
 	// An RPCSEC_GSS credential body (RFC 2203 section 5.3.3.1): a context

@@ -22,14 +22,14 @@ func (framer) Frame(dst []byte, body int) []byte      { return wire.AppendRecord
 // each connection's header stage and router, and the tables they route to
 // (RFC 20 sections 4.7 and 4.8).
 type Protocol struct {
-	tables Tables
-	errs   *core.ErrorTable // the stages' error table, which every connection shares
-	cache  *replayCache     // the one duplicate-request cache every connection shares
-	limit  int64            // the cache's byte bound
-	gss     *gssTable     // the RPCSEC_GSS contexts every connection shares
-	maxGSS  int           // the context table's cap
-	control *core.OpTable // RPCSEC_GSS's control procedures
-	svc     vfs.Service   // what an INIT signs in through
+	tables  Tables
+	errs    *core.ErrorTable // the stages' error table, which every connection shares
+	cache   *replayCache     // the one duplicate-request cache every connection shares
+	limit   int64            // the cache's byte bound
+	gss     *gssTable        // the RPCSEC_GSS contexts every connection shares
+	maxGSS  int              // the context table's cap
+	control *core.OpTable    // RPCSEC_GSS's control procedures
+	svc     vfs.Service      // what an INIT signs in through
 }
 
 // Option changes how New builds the protocol.

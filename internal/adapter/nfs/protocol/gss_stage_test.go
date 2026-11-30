@@ -201,3 +201,46 @@ func TestAGSSCompoundRoutesByItsArgumentsPrefix(t *testing.T) {
 		t.Errorf("ReplyLen = %d, want %d", s.ReplyLen(u), want)
 	}
 }
+
+// The duplicate-request cache keys a verified RPCSEC_GSS call by its context
+// and service beside its xid and arguments, never by its sequence number: one
+// context's retransmission under a new sequence number hits, and another
+// context's call with the same xid and arguments misses. Catches a key
+// without the context, which answers one principal another's reply, and a
+// key holding the sequence number, which misses every retransmission.
+func TestTheReplayKeyOfAGSSCall(t *testing.T) {
+	tbl, _, _ := newTable(1<<20, gssMaxContexts)
+	st := &gssStage{table: tbl}
+	w, _ := replayed(1 << 20)
+	h1, c1 := gssPair(t, tbl)
+	h2, c2 := gssPair(t, tbl)
+	unwrap := func(handle [gssHandleLen]byte, client *gss.Context, seq uint32) *gssHeader {
+		t.Helper()
+		u, err := st.Unwrap(headOf(gssCall(t, wire.GSSProcData, seq, wire.GSSSvcNone, handle[:], client)), nil, nil)
+		if err != nil {
+			t.Fatalf("Unwrap(seq %d) = %v", seq, err)
+		}
+		return u.(*gssHeader)
+	}
+	first := unwrap(h1, c1, 1)
+	if buf, err := w.Lookup(t.Context(), first); buf != nil || err != nil {
+		t.Fatalf("the first call's lookup = %v, %v; want a miss", buf, err)
+	}
+	w.Store(first, &resources.Buf{B: []byte("first reply")})
+
+	buf, err := w.Lookup(t.Context(), unwrap(h1, c1, 2))
+	if err != nil || buf == nil || string(buf.B) != "first reply" {
+		t.Errorf("the retransmission under sequence number 2 = %v, %v; want the first reply", buf, err)
+	}
+	if buf != nil {
+		if cap(buf.B)-len(buf.B) < gssVerfRoom {
+			t.Errorf("the copy has room for %d bytes, want the verifier's %d", cap(buf.B)-len(buf.B), gssVerfRoom)
+		}
+		buf.Release()
+	}
+	other := unwrap(h2, c2, 1)
+	if buf, err := w.Lookup(t.Context(), other); buf != nil || err != nil {
+		t.Errorf("another context's call of the same xid and arguments = %v, %v; want a miss", buf, err)
+	}
+	w.Drop(other)
+}
