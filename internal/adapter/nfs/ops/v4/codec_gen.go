@@ -2105,53 +2105,6 @@ func (x *secinfoArgs) IsZero() bool {
 	return len(x.Name) == 0
 }
 
-func (x *secinfoNoNameArgs) DecodeWire(b []byte, v uint32) (int, error) {
-	d := wire.Decoder{B: b}
-	x.decodeXDR(&d, v)
-	return d.N, d.Err
-}
-
-func (x *secinfoNoNameArgs) EncodeWire(v uint32, out *resources.Buf) error {
-	if x == nil {
-		x = new(secinfoNoNameArgs)
-	}
-	e := wire.Encoder{B: out.B}
-	x.encodeXDR(&e, out, v)
-	if e.Err != nil {
-		return e.Err
-	}
-	out.B = e.B
-	return nil
-}
-
-func (x *secinfoNoNameArgs) decodeXDR(d *wire.Decoder, v uint32) {
-	x.Style = d.Uint32()
-	switch {
-	case x.Style == 0:
-	case x.Style == 1:
-	default:
-		d.NoArm(uint32(x.Style))
-	}
-}
-
-func (x *secinfoNoNameArgs) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
-	e.Uint32(x.Style)
-	switch {
-	case x.Style == 0:
-	case x.Style == 1:
-	default:
-		e.NoArm(uint32(x.Style))
-	}
-}
-
-func (*secinfoNoNameArgs) MaxWire(v uint32) int {
-	return 4
-}
-
-func (x *secinfoNoNameArgs) IsZero() bool {
-	return x.Style == 0
-}
-
 func (x *secinfoRes) DecodeWire(b []byte, v uint32) (int, error) {
 	d := wire.Decoder{B: b}
 	x.decodeXDR(&d, v)

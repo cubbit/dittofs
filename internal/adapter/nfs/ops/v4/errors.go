@@ -151,10 +151,10 @@ func memberErrors() *core.ErrorTable {
 		// only on the put-filehandle operations, LOOKUP, LOOKUPP and OPEN:
 		// PUTFH makes no service call (RFC 20 section 4.10), so a flavour
 		// the share refuses surfaces on the operation after it, a GETATTR
-		// or a READ among them. A Linux client reads EPERM there and does
-		// not renegotiate, which a client walking in by LOOKUP never meets,
-		// since the LOOKUP into the share is refused first and
-		// renegotiates. Overturned by a per-operation row here, or by a
+		// or a READ among them. A client that renegotiates its flavour only
+		// on LOOKUP's NFS4ERR_WRONGSEC hands the application EPERM there
+		// instead, which a client walking in by LOOKUP never meets, since
+		// the LOOKUP into the share is refused first and renegotiates. Overturned by a per-operation row here, or by a
 		// flavour check at the put-filehandle operations, which the
 		// service's admission on every call rules out.
 		core.ErrorRow{Err: vfs.ErrWrongSecurity, Status: core.Status(wire.NFS4ErrWrongSec)},

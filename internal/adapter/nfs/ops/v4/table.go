@@ -27,7 +27,6 @@ const (
 	opSecInfo       = 33 // OP_SECINFO
 	opExchangeID    = 42 // OP_EXCHANGE_ID
 	opCreateSession = 43 // OP_CREATE_SESSION
-	opSecInfoNoName = 52 // OP_SECINFO_NO_NAME
 	opSequence      = 53 // OP_SEQUENCE
 )
 
@@ -57,6 +56,12 @@ func Table(h *Handlers) *core.OpTable {
 	sequenceRow := from(1, core.Row[sequenceArgs, sequenceRes](opSequence, "SEQUENCE", core.NeedsNothing, h.Sequence))
 	sequenceRow.Cacheable = true
 	sequenceRow.Role = core.RoleContext
+	// decision: SECINFO_NO_NAME has no row, so it is NFS4ERR_NOTSUPP, on
+	// which a client falls back to the flavours it would use anyway, until
+	// the service answers SecInfo of a pseudo directory with an empty name:
+	// served before then, the probe a client sends with PUTROOTFH would be
+	// NFS4ERR_NOENT and fail its mount. Overturned when the service answers
+	// both of its styles.
 	members := core.NewOpTable(memberErrors(), false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
@@ -68,7 +73,6 @@ func Table(h *Handlers) *core.OpTable {
 		from(0, core.Row[lookupArgs, void](opLookup, "LOOKUP", core.NeedsFH, h.lookup)),
 		from(0, core.Row[void, void](opLookupp, "LOOKUPP", core.NeedsFH, h.lookupp)),
 		from(0, core.Row[secinfoArgs, secinfoRes](opSecInfo, "SECINFO", core.NeedsFH, h.secInfo)),
-		from(1, core.Row[secinfoNoNameArgs, secinfoRes](opSecInfoNoName, "SECINFO_NO_NAME", core.NeedsFH, h.secInfoNoName)),
 		from(1, core.Row[exchangeIDArgs, exchangeIDRes](opExchangeID, "EXCHANGE_ID", core.NeedsNothing, h.ExchangeID)),
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
 		sequenceRow,

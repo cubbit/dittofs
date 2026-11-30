@@ -1,5 +1,5 @@
 # An NFSv4.1 COMPOUND with no SEQUENCE, by hand from RFC 8881 sections 16.2 and 18: PUTROOTFH,
-# LOOKUP of "data", LOOKUPP back out of it, and GETFH.
+# LOOKUP of "p", a pseudo directory in the test's tree, LOOKUPP back out of it, and GETFH.
 00000041  # xid
 00000000  # CALL
 00000002  # RPC version 2
@@ -13,6 +13,6 @@
 00000004  # four operations
 00000018  # OP_PUTROOTFH, no arguments
 0000000f  # OP_LOOKUP
-00000004 64617461  # objname "data"
+00000001 70000000  # objname "p" and its padding
 00000010  # OP_LOOKUPP, no arguments
 0000000a  # OP_GETFH, no arguments

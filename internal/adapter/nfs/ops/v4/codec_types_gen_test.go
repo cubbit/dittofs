@@ -40,7 +40,6 @@ func codecTypes() []any {
 		new(void),
 		new(putfhArgs),
 		new(secinfoArgs),
-		new(secinfoNoNameArgs),
 		new(secinfoRes),
 		new(secinfoResOk),
 		new(secinfo4),

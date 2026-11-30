@@ -43,10 +43,11 @@ func (s *Service) grant(t *testing.T, share vfs.ShareID, p vfs.Principal, a enti
 	must(t, err)
 }
 
-// Policy is a share's export policy as Admit writes it: the flavours SECINFO
-// answers and the minimums every caller must meet, by the names the
-// management API takes ("sys", "kerberos"; "ticket"; "privacy"), and the
-// clients admitted, read-write, every one where Clients is empty.
+// Policy is what Admit writes into a share's export policy: the flavours
+// SECINFO answers and the minimums every caller must meet, by the names the
+// management API takes ("sys", "kerberos"; "ticket"; "privacy"), an empty
+// minimum the lowest, and the clients admitted, read-write, every one where
+// Clients is empty.
 type Policy struct {
 	Flavors       []string
 	MinProof      string
@@ -54,13 +55,15 @@ type Policy struct {
 	Clients       []netip.Prefix
 }
 
-// Admit replaces share's export policy with p.
+// Admit replaces the flavours, minimums and client rules of share's export
+// policy with p's, and keeps the rest of it.
 func (s *Service) Admit(t *testing.T, share vfs.ShareID, p Policy) {
 	t.Helper()
 	cp := s.Store.Store.ControlPlane()
-	old, err := cp.ExportPolicy(t.Context(), share)
+	ep, err := cp.ExportPolicy(t.Context(), share)
 	must(t, err)
-	ep := entity.ExportPolicy{Share: share, Squash: old.Squash, Anonymous: old.Anonymous}
+	expect := ep.Version
+	ep.Flavors, ep.MinProof, ep.MinProtection, ep.Clients = nil, entity.ProofNone, entity.ProtectionNone, nil
 	for _, f := range p.Flavors {
 		var af entity.AuthFlavor
 		must(t, af.UnmarshalText([]byte(f)))
@@ -75,7 +78,7 @@ func (s *Service) Admit(t *testing.T, share vfs.ShareID, p Policy) {
 	for _, c := range p.Clients {
 		ep.Clients = append(ep.Clients, entity.ClientRule{Match: entity.ClientMatch{CIDR: c}, Access: entity.AccessReadWrite})
 	}
-	_, err = cp.PutExportPolicy(t.Context(), ep, old.Version)
+	_, err = cp.PutExportPolicy(t.Context(), ep, expect)
 	must(t, err)
 }
 
