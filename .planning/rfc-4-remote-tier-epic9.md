@@ -182,8 +182,10 @@ tests can cite them.
 - **D1. One production service per run, named by six variables.** `DITTOFS_TEST_S3_SERVICE` (the
   name recorded with results, `cubbit-ds3`, `scaleway-fr-par`), `_ENDPOINT`, `_REGION`,
   `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` and `_BUCKET`, the bucket whose fresh prefixes are the
-  disposable namespaces. With `_ENDPOINT` unset the target is LocalStack; with it set and another
-  missing, `Service` fails the test naming the missing one, since a half-set run is a mistake, not
+  disposable namespaces. With all six unset the target is LocalStack; with `_ENDPOINT` set and
+  another missing, `Service` fails the test naming the missing one, and with any other set and
+  `_ENDPOINT` unset it fails naming `_ENDPOINT` (decided by the user, so a misspelled endpoint
+  variable never sends a production run to LocalStack), since a half-set run is a mistake, not
   an absent service. Each service is one run. The credential must be allowed to create and delete
   buckets, for the fresh buckets: the runner's own, by hand, in a project holding nothing else.
   Prior art: the harness's `DITTOFS_TEST_KMIP_*` variables (`test/harness/needs/needs.go`,
@@ -364,9 +366,10 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
   D10's sweep, unexported, run once per test binary by `Service`. Consumed by T9.2 (the
   credentials), T9.3's rows, T9.4's benchmarks and T9.5's rows.
 - **Acceptance criteria:**
-  - With `_ENDPOINT` unset, `Service` is LocalStack's endpoint, roots and the bucket E4's rows use;
+  - With all six variables unset, `Service` is LocalStack's endpoint, roots and a fresh bucket;
     with it set, `Emulator` still is.
-  - With `_ENDPOINT` set and any other variable empty, the test fails naming that variable.
+  - With `_ENDPOINT` set and any other variable empty, the test fails naming that variable; with
+    any other set and `_ENDPOINT` empty, it fails naming `_ENDPOINT`.
   - Two `FreshBucket` calls give two buckets on the target; a bucket with versioning on and two
     versions of one key is gone after cleanup; `FreshBucket(tb, Emulator(tb))` creates its bucket
     on LocalStack with a service's variables set.
@@ -415,6 +418,10 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
     and the access key, the secret and the `SignatureProvided` the service echoes absent from the
     error and from every record of a test `slog` handler (R28), the real-service half of E5's
     scripted row.
+  - A `Target` method that makes a disposable namespace in the target's bucket, named with the
+    `dittofs-test-` prefix T9.1's sweep deletes under, so a killed run's namespaces are swept;
+    every row that opens a namespace in `Bucket` takes its prefix from it (decided by the user).
+    T9.1's `decision:` marker at `testPrefix` is withdrawn with it.
   - `test/suites.yaml`: `remote-service` (D4), whose `decision:` comment names the §6.1 ledger row
     that would move it to `nightly` and what CI needs for it (one credential per service allowed
     to create and delete buckets, or a pool of fresh buckets); the `remote` group,

@@ -19,16 +19,18 @@ import (
 // integration, and the production service the DITTOFS_TEST_S3_* variables
 // name when they are set.
 
-// With the endpoint unset, Service is LocalStack's endpoint and roots, and a
-// bucket that exists there, whatever else the variables hold.
-func TestServiceWithoutAnEndpointIsLocalStack(t *testing.T) {
+// With every variable unset, Service is LocalStack's endpoint and roots, and
+// a bucket that exists there.
+func TestServiceWithoutTheVariablesIsLocalStack(t *testing.T) {
 	endpoint, _ := LocalStack(t)
-	t.Setenv(envEndpoint, "")
+	for _, k := range []string{envService, envEndpoint, envRegion, envKeyID, envSecret, envBucket} {
+		t.Setenv(k, "")
+	}
 
 	got := Service(t)
 	if got.Endpoint != endpoint || got.Roots == nil || got.Production() {
-		t.Fatalf("Service with %s unset: endpoint %q, roots %v, production %v; want LocalStack's %q, its roots, not production",
-			envEndpoint, got.Endpoint, got.Roots != nil, got.Production(), endpoint)
+		t.Fatalf("Service with the variables unset: endpoint %q, roots %v, production %v; want LocalStack's %q, its roots, not production",
+			got.Endpoint, got.Roots != nil, got.Production(), endpoint)
 	}
 	if !exists(t, got.Admin, got.Bucket) {
 		t.Fatalf("bucket %s on LocalStack: missing, want the target's bucket to exist", got.Bucket)

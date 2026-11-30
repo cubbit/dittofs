@@ -144,16 +144,20 @@ func Emulator(tb testing.TB) Target {
 func (t Target) Production() bool { return t.Service != "localstack" }
 
 // readVars reads the production target's variables through lookup, where an
-// empty value is an unset one. With the endpoint unset the target is zero,
-// LocalStack's to fill; with it set, every other variable is required, since
-// a half-set run is a mistake, not an absent service.
+// empty value is an unset one. With all six unset the target is zero,
+// LocalStack's to fill; with any set, all six are required, since a half-set
+// run is a mistake, not an absent service, and a misspelled endpoint must
+// not send a production run to LocalStack.
 func readVars(lookup func(string) string) (Target, error) {
 	t := Target{
 		Service: lookup(envService), Endpoint: lookup(envEndpoint), Region: lookup(envRegion),
 		AccessKeyID: lookup(envKeyID), SecretAccessKey: lookup(envSecret), Bucket: lookup(envBucket),
 	}
-	if t.Endpoint == "" {
+	if t == (Target{}) {
 		return Target{}, nil
+	}
+	if t.Endpoint == "" {
+		return Target{}, fmt.Errorf("%s is not set but other DITTOFS_TEST_S3_* variables are: set it to the production endpoint, or unset them all for LocalStack", envEndpoint)
 	}
 	for _, v := range []struct{ name, value string }{
 		{envService, t.Service}, {envRegion, t.Region}, {envKeyID, t.AccessKeyID},
