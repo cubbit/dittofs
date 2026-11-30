@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,6 +57,10 @@ type Config struct {
 type Escrow struct {
 	MasterKeyID string // as the key file records it
 	Fingerprint [32]byte
+	// Proof is HMAC-SHA256 under the master key over the escrow-pass label,
+	// the master key's ID and the passphrase the copy opened under, so only
+	// the key's holder can make a pass, and a passphrase change voids it.
+	Proof [32]byte
 }
 
 // StorageKey is one storage wrapping key, by its ID and fingerprint.
@@ -83,6 +88,19 @@ type Provider struct {
 	// which never leaves this process.
 	masterKeyID [16]byte
 	aead        cipher.AEAD
+	// masterKeyFP is the master key's fingerprint, which an escrow pass
+	// must name.
+	masterKeyFP [32]byte
+
+	// cfg is the Config last given to New or Reconfigure.
+	cfg atomic.Pointer[config]
+}
+
+// config is a Config with the escrow proof its passphrase gives the master
+// key, which a pass must carry to open the gate.
+type config struct {
+	Config
+	proof [32]byte
 }
 
 // fingerprintLabel is what a fingerprint is computed over (RFC 5 §2.5).
@@ -93,6 +111,21 @@ const fingerprintLabel = "dittofs key check v1"
 func fingerprint(material []byte) (f [32]byte) {
 	m := hmac.New(sha256.New, material)
 	m.Write([]byte(fingerprintLabel))
+	m.Sum(f[:0])
+	return f
+}
+
+// escrowPassLabel begins what an escrow pass's proof is computed over.
+const escrowPassLabel = "dittofs escrow pass v1"
+
+// escrowProof is HMAC-SHA256(key, "dittofs escrow pass v1" ‖ masterKeyID ‖
+// passphrase): the proof of a pass for the master key key, named masterKeyID,
+// whose copy opens under passphrase.
+func escrowProof(key []byte, masterKeyID [16]byte, passphrase string) (f [32]byte) {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(escrowPassLabel))
+	m.Write(masterKeyID[:])
+	m.Write([]byte(passphrase))
 	m.Sum(f[:0])
 	return f
 }
@@ -143,20 +176,11 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 		return nil, errors.New("provider: Deps needs Records and Rand")
 	}
 
-	raw, err := os.ReadFile(cfg.KeyFile)
+	id, masterKeyID, key, err := openKeyFile(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("provider: read the key file: %w", err)
-	}
-	id, key, err := keyfile.Open(raw, cfg.Passphrase)
-	if err != nil {
-		return nil, fmt.Errorf("provider: open key file %s: %w", cfg.KeyFile, err)
+		return nil, err
 	}
 	defer clear(key)
-
-	masterKeyID, err := parseMasterKeyID(id)
-	if err != nil {
-		return nil, fmt.Errorf("provider: key file %s: %w: %w", cfg.KeyFile, keyfile.ErrCorrupt, err)
-	}
 	fp := fingerprint(key)
 
 	for _, sk := range deps.StorageKeys {
@@ -169,7 +193,31 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 		}
 	}
 
-	return build(masterKeyID, key, deps)
+	p, err := build(masterKeyID, key, deps)
+	if err != nil {
+		return nil, err
+	}
+	p.setConfig(cfg, key)
+	return p, nil
+}
+
+// openKeyFile reads and opens cfg's key file, returning its master key ID as
+// the file records it and as 16 bytes, and its master key, which the caller
+// clears.
+func openKeyFile(cfg Config) (id string, masterKeyID [16]byte, key []byte, err error) {
+	raw, err := os.ReadFile(cfg.KeyFile)
+	if err != nil {
+		return "", masterKeyID, nil, fmt.Errorf("provider: read the key file: %w", err)
+	}
+	id, key, err = keyfile.Open(raw, cfg.Passphrase)
+	if err != nil {
+		return "", masterKeyID, nil, fmt.Errorf("provider: open key file %s: %w", cfg.KeyFile, err)
+	}
+	if masterKeyID, err = parseMasterKeyID(id); err != nil {
+		clear(key)
+		return "", masterKeyID, nil, fmt.Errorf("provider: key file %s: %w: %w", cfg.KeyFile, keyfile.ErrCorrupt, err)
+	}
+	return id, masterKeyID, key, nil
 }
 
 // build is the provider of the master key key, named masterKeyID, over deps.
@@ -183,5 +231,5 @@ func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
 		return nil, fmt.Errorf("provider: master key %x: %w", masterKeyID, err)
 	}
 
-	return &Provider{records: deps.Records, rand: deps.Rand, masterKeyID: masterKeyID, aead: aead}, nil
+	return &Provider{records: deps.Records, rand: deps.Rand, masterKeyID: masterKeyID, aead: aead, masterKeyFP: fingerprint(key)}, nil
 }
