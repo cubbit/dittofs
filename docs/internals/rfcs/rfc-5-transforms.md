@@ -1174,10 +1174,12 @@ corpus, chunk size distribution and CPU with each result.
 **Suites.** §8.1's transform conformance and §8.2's chain tests run in `unit`, with the seed
 corpora of the chain's decode fuzz target, FuzzChainDecode, of the encryption transform's,
 FuzzAESGCMDecode, of zstd's, FuzzZstdDecode, of LZ4's, FuzzLZ4Decode, of the provider's,
-FuzzStoredWrap, FuzzKeyRecord, FuzzKMIPWrap and FuzzKeysObject, and of the KMIP transport's,
-FuzzReadMessage. §8.1's key-management row runs in `integration`, against its KMIP server. The
-compressors' rows of §8.3 run by hand in `compress-bench`. No suite runs yet the rest of §8.3's
-benchmarks, fuzzing past the seed corpus, or T13's removal with two nodes holding the key.
+FuzzStoredWrap, FuzzKeyRecord, FuzzKMIPWrap and FuzzKeysObject, of the key-record view's,
+FuzzKeyRecordRow, and of the KMIP transport's, FuzzReadMessage. The nightly `fuzz` suite fuzzes
+FuzzLZ4Decode, FuzzZstdDecode, FuzzAESGCMDecode and FuzzKeyRecordRow past their seeds. §8.1's
+key-management row runs in `integration`, against its KMIP server. The compressors' rows of §8.3
+run by hand in `compress-bench`. No suite runs yet the rest of §8.3's benchmarks, fuzzing past the
+seed corpus of the other targets, or T13's removal with two nodes holding the key.
 
 ## 9. Open questions
 
