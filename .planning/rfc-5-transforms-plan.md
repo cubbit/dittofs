@@ -1128,6 +1128,7 @@ pins, `Remove` with its fence and the destroy operation are deferred to their fi
 | A cloud key service taking associated data as a string map, and RFC 5 §8.1 T22's string-map half (D14, §6 Q3) | the harness runs KMIP only | unowned | an operator asks for a cloud key service |
 | A transform whose bound grows with its settings (D13) | none ships | unowned | such a transform is proposed |
 | Accepting the previous qualifier for key-state reads until the re-wrap after a qualifier change completes, so a node restarting in that window still has a state for the old IDs and its Pins under them are not refused | safe only once the probe can show the qualifier change reaches the same server, and no KMIP server reports a server identity to check | unowned | KMIP servers report a stable server identity, or the restart window refuses Pins in practice |
+| The configuration health condition naming the key ID when a census-listed ID is unknown to the provider (RFC 5 §2.7, §8.2's T7 unknown-material row); the codec returns `ErrMaterialUnavailable` without it | node health conditions are raised by the offload engine's health work, which does not exist yet | RFC 8 offload plan, epic 20 (health, drain and salvage) | epic 20 starts |
 
 ## 7. RFC coverage
 

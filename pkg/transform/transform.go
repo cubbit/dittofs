@@ -124,8 +124,8 @@ type Chain interface {
 	// ErrTooLarge and keys' three material errors. A census-listed ID the
 	// provider was never given is never ErrMalformed: it reaches the caller as
 	// keys.ErrUnknownMaterial, and the codec reports that error as
-	// keys.ErrMaterialUnavailable, with a configuration health condition naming
-	// the ID (RFC 5 §2.7). dst must not overlap body.
+	// keys.ErrMaterialUnavailable (RFC 5 §2.7). The configuration health
+	// condition naming the ID is not raised yet. dst must not overlap body.
 	Decode(ctx context.Context, ns entity.NamespaceID, dst []byte, hash [32]byte, body []byte, max int, census []Encoded) ([]byte, error)
 
 	// MaxDecodeLen is the largest body any registered transforms could have
