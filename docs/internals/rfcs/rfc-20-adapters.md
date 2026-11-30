@@ -2459,11 +2459,12 @@ type ReplayCache interface {
 	Store(h Header, reply *Buf)
 	// Drop tells the cache that a request whose Lookup returned nil, nil
 	// ended with nothing stored: refused at Route or before its handler,
-	// ended with no reply, answered with a reply Store is not handed, or its
-	// context ended. A cache that marks a looked-up call in progress, so a
-	// retransmission arriving while the first send runs is answered with no
-	// reply through Stages.Errors, clears the mark here; one that keeps no
-	// such mark does nothing.
+	// ended with no reply, answered with a reply Store is not handed, or the
+	// connection's close or the drain's deadline ended the call itself. A
+	// cache that marks a looked-up call in progress, so a retransmission
+	// arriving while the first send runs is answered with no reply through
+	// Stages.Errors, clears the mark here; one that keeps no such mark does
+	// nothing.
 	Drop(h Header)
 }
 ```
@@ -4131,9 +4132,12 @@ does with the reply depends on which it was:
   `STATUS_CANCELLED` only for a hold ended between attempts or a waiting lock
   `CancelLock` reports not granted. `CANCEL` itself has no response.
 - **A closed connection or an expired drain abandons.** There is no one to
-  answer, or no answer that is safe (§3.1): the adapter stops waiting and drops
-  the reply. A chain whose held member the close ends goes on to its next
-  member, which is dropped at admission; `OnClose` runs once nothing runs, or
+  answer, or no answer that is safe (§3.1): the adapter stops waiting. A call
+  the close or the deadline cut short is dropped. A cacheable call whose
+  service had already returned its own result keeps its reply in the replay
+  cache, so a retransmission gets that result and the call does not run
+  twice. A chain whose held member the close ends goes on to its next member, which is
+  dropped at admission; `OnClose` runs once nothing runs, or
   30 s from the close with a request still running, logged at error (§4.7),
   so until then that member's `Unwrap` never reads state `OnClose` has
   dropped.
