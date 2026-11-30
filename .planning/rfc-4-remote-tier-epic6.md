@@ -27,7 +27,8 @@ each checksum mode (T2.1), and its load record (T2.5). The RFC 5 plan's epic 1 w
 `Encoded.ID`, epic 2 (`keystest`'s in-memory `keys.Provider`, and RFC 5's vectors in the shared
 script), epic 3 (the chain and its envelope: no body round-trips before it), epic 4 (zstd and
 LZ4, the transforms whose length is not declared) and epic 5 (encryption, the only transform
-that uses material). The RFC 2 plan's epic 2 (the one golden-vector script and the golden name).
+that uses material). The RFC 2 plan's epic 2 (the one golden-vector script and the golden name, and T2.4's nightly
+`fuzz` suite, which T6.3's `FuzzGet` line joins).
 For the last subtask only: **E3**'s T3.1 (LocalStack over HTTPS in `integration`) and T3.3
 (`FlipByte`), and **E4**'s T4.4 (the S3 store's ranged get).
 **Blocks:** **R4-S3**, and through it RFC 8 offload plan epic 21, which builds one `codec.Store` per
@@ -152,7 +153,7 @@ whose.
 | --- | --- | --- | --- | --- |
 | R1 | A block is a header followed by the chunk bodies in order; the header's first bytes are the format marker, the version and the header length, and it holds the block name, nonce, chain ID, a chunk index of one entry per chunk (its chunk ID and its body's offset and length, in the clear) and the census | invariant | §3.2, §6 R1 | T6.1 |
 | R2 | The header length is bounded by a constant of the format version: `N` times one index entry, plus the census at its bound (at most `N` × the stage count entries, each a fixed-width transform ID and version, the material's kind of at most 32 bytes and its ID of at most 255 bytes, each with its own length byte, and a 32-byte fingerprint), plus the fixed fields | MUST | §3.2, RFC 2 §5 P4 | T6.1 |
-| R3 | The codec refuses a header that declares a larger length than the bound, more than `N` index entries, more census entries than their bound, or a census material kind longer than 32 bytes or ID longer than 255 bytes, before allocating for it | MUST | §3.2, §7.1 (§3.2 census row), §7.3 (fuzz row), RFC 3 §7 (§2.2 memory-bound row) | T6.1, T6.6 |
+| R3 | The codec refuses a header that declares a larger length than the bound, more than `N` index entries, more census entries than their bound, or a census material kind longer than 32 bytes or ID longer than 255 bytes, before allocating for it | MUST | §3.2, §7.1 (§3.2 census row), §7.3 (fuzz row), RFC 3 §7 (§2.2 memory-bound row) | T6.1 |
 | R4 | Each body's length is at most `MaxDecodeLen(MaxChunk)` of the chain the codec is handed, `MaxChunk` being RFC 2's `Max` as `Config` carries it, checked before allocating for the body; the read side never uses the current chain's `MaxEncodedLen` | MUST | §3.2, §7.3 (fuzz row) | T6.3, T6.6 |
 | R5 | Each body decodes on its own: one corrupt body loses one chunk, not the block, and a ranged get of one body decodes without the header | MUST | §3.2, §7.3 (corrupt-body and ranged rows) | T6.3 |
 | R6 | The name is written into the header and known before encoding starts; the put encodes every body under the pinned chain whose ID the header carries | MUST | §3.2, §4.3 (`NewPut`) | T6.2 |
@@ -373,7 +374,7 @@ pkg/remote/codec/
   allocs_test.go      T6.8  the allocation gates, skipped under -race
   s3_test.go          T6.9  the ranged-flip row, behind the integration tag
 pkg/carver/internal/carvetest/gen_vectors.py  T6.7  the v1 block and header writer (D12)
-test/suites.yaml      T6.8  unit's remote-allocs option
+test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote-allocs option
 ```
 
 ## 6. Subtasks
@@ -462,8 +463,9 @@ test/suites.yaml      T6.8  unit's remote-allocs option
 
 **Subtask T6.3 estimate: 3 man-days.**
 
-- **Track:** A. **Depends on:** T6.2.
-- **Covers:** R4, R5, R8, R14, R15, R17–R23, R36, R38, R39, R42.
+- **Track:** A. **Depends on:** T6.2; the RFC 2 plan's epic 2, T2.4, for the nightly `fuzz` suite
+  its `FuzzGet` line joins.
+- **Covers:** R4, R5, R8, R14, R15, R17–R23, R36, R38, R39, R40, R42.
 - **Deliverables:** `get.go`: `Get`, calling `Config.Census` once (R17) with E1 D10's two
   markers at the call, then either one `store.Get` of the whole block (parse with T6.1, the name
   check before any body, D3; each body bounded, decoded with `Chain.Decode` under the record's
@@ -507,8 +509,8 @@ test/suites.yaml      T6.8  unit's remote-allocs option
   failures (catches a per-block kind counted per chunk, or the reverse, R38). A fault wrapper (kind 3)
   returning a distinct error for each direction's `Health`: each comes back unchanged (catches a
   `Health` that answers itself, R21).
-- **Rules:** rule 5: the name check asserted through `Get`, not on the parsed header. Rule 9:
-  E1 D10's markers, and D3's and D5's.
+- **Rules:** rule 2: `FuzzGet` and its nightly line. Rule 5: the name check asserted through
+  `Get`, not on the parsed header. Rule 9: E1 D10's markers, and D3's and D5's.
 
 ### T6.4 Measuring passes, checksums and the plan across tries
 
@@ -595,19 +597,18 @@ test/suites.yaml      T6.8  unit's remote-allocs option
 
 **Subtask T6.6 estimate: 1 man-days.**
 
-- **Track:** A. **Depends on:** T6.3, T6.4.
-- **Covers:** R3, R4, R40.
-- **Deliverables:** zstd added to the chains of T6.3's `FuzzGet` once zstd is registered, with
-  seeds by `f.Add` from zstd blocks. A header declaring more than the
-  header bound is `FuzzHeader`'s seed (T6.1), not `FuzzGet`'s. Consumed by E9.
-- **Acceptance criteria:** the target never panics or reads past its input; before the header is
-  validated no request exceeds the fixed part, after it none exceeds `MaxHeaderLen(1)`, and no
-  body request exceeds `MaxDecodeLen(MaxChunk)`; an accepted header re-encodes to its bytes
-  (R3, R4, R40).
+- **Track:** A. **Depends on:** T6.3, and T6.4, whose measuring pass lets a put store a zstd
+  block, whose encoded length is not declared.
+- **Covers:** R4, R40.
+- **Deliverables:** zstd added to the chains of T6.3's `FuzzGet`, with seeds by `f.Add` from zstd
+  blocks. The header's bound and its re-encoding are `FuzzHeader`'s (T6.1), not this
+  subtask's. Consumed by E9.
+- **Acceptance criteria:** under zstd the target never panics or reads past its input, and no
+  body request exceeds `MaxDecodeLen(MaxChunk)` (R4, R40).
 - **Tests:** the target, whose seeds run in `unit`; each bound's check fails on its seed when the
   decoder is broken once to allocate the declared length first (catches a target that asserts
   nothing).
-- **Rules:** rule 2 is this subtask.
+- **Rules:** rule 2: `FuzzGet`'s zstd chains and seeds.
 
 ### T6.7 The golden block and header
 
@@ -695,7 +696,7 @@ lengths are declared, in mode None. T6.9 waits only on E4 and E3.
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
 | 1 | T6.1 | 2 | — | the format and its bound, which RFC 8 offload plan epic 21 sizes from |
-| 2 | T6.2, T6.3 | 6.5 | PR 1, E2, RFC 5 plan epics 2 and 3 | `codec.Store`'s put and get on the declared path, each the other's test |
+| 2 | T6.2, T6.3 | 6.5 | PR 1, E2, RFC 5 plan epics 2 and 3, RFC 2 plan epic 2 | `codec.Store`'s put and get on the declared path, each the other's test |
 | 3 | T6.4 | 3 | PR 2, RFC 5 plan epic 4 | the checksums and the plan across tries |
 | 4 | T6.5, T6.6, T6.7, T6.8 | 5.25 | PR 3, RFC 5 plan epic 5, RFC 2 plan epic 2 | the rows that read everything above: configurations, fuzz, goldens, allocations |
 | 5 | T6.9 | 0.5 | PR 2, E3's T3.1 and T3.3, E4's T4.4 | the row over LocalStack; it can open beside PR 3 and PR 4 |

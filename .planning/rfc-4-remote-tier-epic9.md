@@ -59,8 +59,8 @@ there too; §7.5's benchmarks run after every merge; and the decoders' fuzz targ
 The production target, its fresh buckets and the sweep in `s3fault`; re-signing; the switch of E2's, E4's,
 E5's and E6's service-agnostic §7.1 rows onto the target; the `remote-service` cell and the
 `remote` group; the real-bucket rows; the runs against Cubbit DS3 and Scaleway and their Appendix B
-columns; §7.5's benchmarks, the `remote-bench` cell and the steady-load row; the three fuzz targets'
-lines in the `fuzz` suite; RFC 4 §7.5's suites paragraph.
+columns; §7.5's benchmarks, the `remote-bench` cell and the steady-load row; the `fuzz` suite's lines
+for `FuzzContentRange` and `FuzzHeader`, beside T6.3's `FuzzGet` line; RFC 4 §7.5's suites paragraph.
 
 ### 1.2 Out of scope
 
