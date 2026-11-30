@@ -1,7 +1,7 @@
 // Package arch holds the node's architecture checks. They start go list, so
-// they run in a test binary of their own: a child process holds a copy of
-// every open file from its fork to its exec, a closed Badger directory's
-// lock among them, and the node's tests close and reopen their stores.
+// they run in their own test binary: a forked child keeps the parent's open
+// files until it execs, Badger's directory lock among them, which breaks the
+// node's tests that close and reopen a store.
 package arch
 
 import (
