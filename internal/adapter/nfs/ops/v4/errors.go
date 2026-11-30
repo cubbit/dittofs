@@ -42,6 +42,20 @@ var (
 	errConnNotBound = errors.New("nfs4: a connection not bound to the session")
 )
 
+// The refusals the filehandle and name operations answer that no service
+// error stands for: RESTOREFH with nothing saved (RFC 8881 section 18.27.3,
+// RFC 7530 section 16.29.4), and the names checkComponent refuses before
+// any call.
+var (
+	errNoSavedFH = errors.New("nfs4: no saved filehandle")
+	errEmptyName = errors.New("nfs4: an empty name")
+	errDotName   = errors.New(`nfs4: "." or ".." as a name`)
+)
+
+// nameOps are the operations whose only argument the service can refuse
+// ErrInvalid for is a name, so their ErrInvalid is NFS4ERR_BADNAME.
+var nameOps = []uint32{opLookup, opSecInfo}
+
 // minor40 is NFSv4.0 alone.
 var minor40 = &core.Range{First: 0, Last: 0}
 
@@ -108,7 +122,8 @@ func compoundErrors() *core.ErrorTable {
 // NFS4ERR_OP_ILLEGAL, a member that needs a session the call has none of
 // NFS4ERR_OP_NOT_IN_SESSION, a member that needs the current filehandle and
 // finds none NFS4ERR_NOFILEHANDLE, and a move the member's own
-// NFS4ERR_MOVED, elsewhere no reply; and, as any table's, ErrNotLast,
+// NFS4ERR_MOVED, elsewhere no reply; the service errors its operations meet,
+// as RFC 21 section 11.5's rows answer them; and, as any table's, ErrNotLast,
 // ErrTooManyPending and ErrCancelled, which never reach NFS (it parks and
 // holds nothing), and a failed logon at the fault, and a move elsewhere or the
 // adapter draining with no reply (RFC 21 section 11.5). A member that needs a
@@ -117,6 +132,36 @@ func compoundErrors() *core.ErrorTable {
 func memberErrors() *core.ErrorTable {
 	return core.NewErrorTable(core.Status(wire.NFS4ErrServerFault),
 		core.ErrorRow{Err: core.ErrDecode, Status: core.Status(wire.NFS4ErrBadXDR)},
+		core.ErrorRow{Err: vfs.ErrNotFound, Status: core.Status(wire.NFS4ErrNoEnt)},
+		core.ErrorRow{Err: vfs.ErrNotDir, Status: core.Status(wire.NFS4ErrNotDir)},
+		core.ErrorRow{Err: vfs.ErrAccess, Status: core.Status(wire.NFS4ErrAccess)},
+		core.ErrorRow{Err: vfs.ErrStale, Status: core.Status(wire.NFS4ErrStale)},
+		// decision: ErrInvalid names no cause, so it is answered by
+		// operation: NFS4ERR_BADNAME where the operation's only argument
+		// the service can refuse is a name, NFS4ERR_INVAL everywhere else,
+		// which RFC 21 section 7.3 allows for a name RFC 7 refuses.
+		// Overturned when the service tells a refused name from another
+		// invalid argument.
+		core.ErrorRow{Err: vfs.ErrInvalid, Ops: nameOps, Status: core.Status(wire.NFS4ErrBadName)},
+		core.ErrorRow{Err: vfs.ErrInvalid, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: vfs.ErrNameTooLong, Status: core.Status(wire.NFS4ErrNameTooLong)},
+		core.ErrorRow{Err: vfs.ErrDelay, Status: core.Status(wire.NFS4ErrDelay)},
+		// decision: ErrWrongSecurity is NFS4ERR_WRONGSEC on whatever
+		// operation meets it, though RFC 8881 section 2.6.3.1.1.7 allows it
+		// only on the put-filehandle operations, LOOKUP, LOOKUPP and OPEN:
+		// PUTFH makes no service call (RFC 20 section 4.10), so a flavour
+		// the share refuses surfaces on the operation after it, a GETATTR
+		// or a READ among them. A Linux client reads EPERM there and does
+		// not renegotiate, which a client walking in by LOOKUP never meets,
+		// since the LOOKUP into the share is refused first and
+		// renegotiates. Overturned by a per-operation row here, or by a
+		// flavour check at the put-filehandle operations, which the
+		// service's admission on every call rules out.
+		core.ErrorRow{Err: vfs.ErrWrongSecurity, Status: core.Status(wire.NFS4ErrWrongSec)},
+		core.ErrorRow{Err: errNoSavedFH, Status: core.Status(wire.NFS4ErrNoFileHandle)},
+		core.ErrorRow{Err: errNoSavedFH, Versions: minor40, Status: core.Status(wire.NFS4ErrRestoreFH)},
+		core.ErrorRow{Err: errEmptyName, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errDotName, Status: core.Status(wire.NFS4ErrBadName)},
 		core.ErrorRow{Err: core.ErrNotSupported, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: core.ErrVersion, Status: core.Status(wire.NFS4ErrOpIllegal)},
 		core.ErrorRow{Err: errIllegal, Status: core.Status(wire.NFS4ErrOpIllegal)},

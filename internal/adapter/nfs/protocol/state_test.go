@@ -75,3 +75,23 @@ func TestSetFHRaisesTheFilehandleBit(t *testing.T) {
 		t.Errorf("the current stateid is %+v, set %v, want the all-zeros stateid, not set", st.Cur.Stateid, st.Cur.HasStateid)
 	}
 }
+
+// ClearFH zeroes the current filehandle and stateid and lowers NeedsFH in
+// the Level core's needs check reads, the other bits and the saved
+// filehandle kept, so core refuses a member needing a filehandle after it
+// (RFC 8881 section 2.6.3.1.1.8, RFC 20 section 4.7).
+func TestClearFHLowersTheFilehandleBit(t *testing.T) {
+	saved := Current{FH: vfs.Handle("saved"), HasStateid: true, Stateid: Stateid{Seqid: 3}}
+	st := &State{Cur: Current{FH: vfs.Handle("cur"), HasStateid: true, Stateid: Stateid{Seqid: 7}}, Saved: saved}
+	r := &core.Request{Level: core.NeedsSession | core.NeedsFH, State: st}
+	ClearFH(r)
+	if r.Level != core.NeedsSession {
+		t.Errorf("Level is %#x, want NeedsSession alone %#x", r.Level, core.NeedsSession)
+	}
+	if !reflect.DeepEqual(st.Cur, Current{}) {
+		t.Errorf("the current filehandle and stateid are %+v, want none", st.Cur)
+	}
+	if !reflect.DeepEqual(st.Saved, saved) {
+		t.Errorf("the saved filehandle is %+v, want %+v kept", st.Saved, saved)
+	}
+}

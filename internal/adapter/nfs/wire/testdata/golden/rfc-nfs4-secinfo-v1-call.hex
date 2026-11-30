@@ -1,0 +1,17 @@
+# An NFSv4.1 COMPOUND with no SEQUENCE, by hand from RFC 8881 sections 16.2 and 18.29:
+# PUTROOTFH, SECINFO of "p", a pseudo directory in the test's tree, then GETFH.
+00000044  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000001  # minor version 1
+00000003  # three operations
+00000018  # OP_PUTROOTFH, no arguments
+00000021  # OP_SECINFO
+00000001 70000000  # name "p" and its padding
+0000000a  # OP_GETFH, no arguments

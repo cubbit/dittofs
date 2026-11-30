@@ -16,8 +16,18 @@ const (
 	opLast    = 75    // OP_REMOVEXATTR
 	opIllegal = 10044 // OP_ILLEGAL
 
+	opGetFH         = 10 // OP_GETFH
+	opLookup        = 15 // OP_LOOKUP
+	opLookupp       = 16 // OP_LOOKUPP
+	opPutFH         = 22 // OP_PUTFH
+	opPutPubFH      = 23 // OP_PUTPUBFH
+	opPutRootFH     = 24 // OP_PUTROOTFH
+	opRestoreFH     = 31 // OP_RESTOREFH
+	opSaveFH        = 32 // OP_SAVEFH
+	opSecInfo       = 33 // OP_SECINFO
 	opExchangeID    = 42 // OP_EXCHANGE_ID
 	opCreateSession = 43 // OP_CREATE_SESSION
+	opSecInfoNoName = 52 // OP_SECINFO_NO_NAME
 	opSequence      = 53 // OP_SEQUENCE
 )
 
@@ -40,34 +50,29 @@ const maxOps = 128
 // ILLEGAL among them (RFC 20 section 4.8, RFC 5531 section 9). A procedure
 // the table lacks is PROC_UNAVAIL.
 func Table(h *Handlers) *core.OpTable {
-	nullRow := core.Row[void, void](0, "NULL", core.NeedsNothing, null)
-	nullRow.Versions = core.Range{First: 0, Last: lastMinor}
-	illegal := core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)
-	illegal.Versions = core.Range{First: 0, Last: lastMinor}
-	exchangeID := core.Row[exchangeIDArgs, exchangeIDRes](
-		opExchangeID,
-		"EXCHANGE_ID",
-		core.NeedsNothing,
-		h.ExchangeID,
+	nullRow := from(0, core.Row[void, void](0, "NULL", core.NeedsNothing, null))
+	putFHRow := from(0, core.Row[putfhArgs, void](opPutFH, "PUTFH", core.NeedsNothing, putFH,
+		core.Hooks[putfhArgs]{Handle: putFHHandle}))
+	putFHRow.Role = core.RoleContext
+	sequenceRow := from(1, core.Row[sequenceArgs, sequenceRes](opSequence, "SEQUENCE", core.NeedsNothing, h.Sequence))
+	sequenceRow.Cacheable = true
+	sequenceRow.Role = core.RoleContext
+	members := core.NewOpTable(memberErrors(), false,
+		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
+		putFHRow,
+		from(0, core.Row[void, void](opPutRootFH, "PUTROOTFH", core.NeedsNothing, h.putRootFH)),
+		from(0, core.Row[void, void](opPutPubFH, "PUTPUBFH", core.NeedsNothing, h.putPubFH)),
+		from(0, core.Row[void, getfhRes](opGetFH, "GETFH", core.NeedsFH, getFH)),
+		from(0, core.Row[void, void](opSaveFH, "SAVEFH", core.NeedsFH, saveFH)),
+		from(0, core.Row[void, void](opRestoreFH, "RESTOREFH", core.NeedsNothing, restoreFH)),
+		from(0, core.Row[lookupArgs, void](opLookup, "LOOKUP", core.NeedsFH, h.lookup)),
+		from(0, core.Row[void, void](opLookupp, "LOOKUPP", core.NeedsFH, h.lookupp)),
+		from(0, core.Row[secinfoArgs, secinfoRes](opSecInfo, "SECINFO", core.NeedsFH, h.secInfo)),
+		from(1, core.Row[secinfoNoNameArgs, secinfoRes](opSecInfoNoName, "SECINFO_NO_NAME", core.NeedsFH, h.secInfoNoName)),
+		from(1, core.Row[exchangeIDArgs, exchangeIDRes](opExchangeID, "EXCHANGE_ID", core.NeedsNothing, h.ExchangeID)),
+		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
+		sequenceRow,
 	)
-	exchangeID.Versions = core.Range{First: 1, Last: lastMinor}
-	createSession := core.Row[createSessionArgs, createSessionRes](
-		opCreateSession,
-		"CREATE_SESSION",
-		core.NeedsNothing,
-		h.CreateSession,
-	)
-	createSession.Versions = core.Range{First: 1, Last: lastMinor}
-	sequence := core.Row[sequenceArgs, sequenceRes](
-		opSequence,
-		"SEQUENCE",
-		core.NeedsNothing,
-		h.Sequence,
-	)
-	sequence.Versions = core.Range{First: 1, Last: lastMinor}
-	sequence.Cacheable = true
-	sequence.Role = core.RoleContext
-	members := core.NewOpTable(memberErrors(), false, illegal, exchangeID, createSession, sequence)
 	members.ReadOp, members.EncodeResult = readOp, encodeResult
 	t := core.NewOpTable(compoundErrors(), false, nullRow, &core.Op{
 		Code:       wire.ProcCompound,
@@ -80,6 +85,14 @@ func Table(h *Handlers) *core.OpTable {
 	})
 	t.Protocol = "nfs4"
 	return t
+}
+
+// from has op serve the minor versions from first through the last the table
+// serves, as RFC 7530 section 16, RFC 8881 section 18 and RFC 7862 section 15
+// define each operation from one minor version on, and returns it.
+func from(first core.Version, op *core.Op) *core.Op {
+	op.Versions = core.Range{First: first, Last: lastMinor}
+	return op
 }
 
 // argop is nfs_argop4's head: a member's operation code.
