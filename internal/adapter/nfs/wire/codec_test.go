@@ -316,6 +316,18 @@ func TestCodecAttrsDecodeIntoAUsedValue(t *testing.T) {
 	}
 }
 
+// A bitmap decoded into one used before holds only the words it carries: a
+// request of one word after one of three is that word alone.
+func TestCodecBitmapDecodeIntoAUsedValue(t *testing.T) {
+	var got AttrRequest
+	if _, err := got.DecodeWire(word(3, 1, 2, 3), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := got.DecodeWire(word(1, 4), 0); err != nil || got.Request != ([3]uint32{4}) {
+		t.Errorf("decoded %v (%v), want [4 0 0]", got.Request, err)
+	}
+}
+
 // A refusal of a claimed length or count costs less than 4 KiB: it is checked
 // against the bytes left before anything is made (RFC 20 section 5.2).
 func TestCodecClaimedLengths(t *testing.T) {

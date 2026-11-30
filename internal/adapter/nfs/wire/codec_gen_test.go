@@ -832,6 +832,7 @@ func (x *Attrs) decodeXDR(d *wire.Decoder, v uint32) {
 	in := d
 	d = &wire.Decoder{B: list}
 	if x.Mask[0]&(1<<0) != 0 {
+		x.SupportedAttrs = [8]uint32{}
 		for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
 			x.SupportedAttrs[i0] = d.Uint32()
 		}
@@ -906,6 +907,7 @@ func (x *Attrs) decodeXDR(d *wire.Decoder, v uint32) {
 		x.MountedOnFileID = d.Uint64()
 	}
 	if x.Mask[2]&(1<<11) != 0 {
+		x.SuppattrExclcreat = [8]uint32{}
 		for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
 			x.SuppattrExclcreat[i0] = d.Uint32()
 		}
@@ -1151,6 +1153,7 @@ func (x *AttrRequest) EncodeWire(v uint32, out *resources.Buf) error {
 }
 
 func (x *AttrRequest) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Request = [3]uint32{}
 	for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
 		if w := d.Uint32(); i0 < 3 {
 			x.Request[i0] = w
