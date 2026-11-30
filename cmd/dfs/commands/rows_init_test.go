@@ -399,7 +399,7 @@ func TestInitRowGoldenVector(t *testing.T) {
 // which comes after the step writing missing node-id copies, so that step ran
 // and still wrote nothing. The step writing its copy afterwards is not run:
 // dfs init refuses a finished installation, so no command re-initialises one
-// device.
+// device yet (tracked in #6807).
 func TestInitRowReplacedDeviceLeftEmpty(t *testing.T) {
 	in := installTwo(t, nodeUUID)
 	emptied(t, in.second)
