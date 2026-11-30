@@ -48,3 +48,16 @@ func (p *Provider) cachedKey(ns entity.NamespaceID, kind, id string) []byte {
 	}
 	return nil
 }
+
+// update commits fn's rows over ns's records as the writer's commit does,
+// leaving the key lock as it is and putting no keys object.
+func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(rows []Row) ([]Row, error)) error {
+	return p.commit(ctx, ns, func(seq uint64, rows []Row) (uint64, []Row, error) {
+		out, err := fn(rows)
+		return seq, out, err
+	})
+}
+
+// pauseAfterPut makes p's writer call fn after each keys object's put and
+// before its read-back.
+func (p *Provider) pauseAfterPut(fn func()) { p.afterPut = fn }

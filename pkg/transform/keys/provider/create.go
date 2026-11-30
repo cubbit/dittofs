@@ -29,7 +29,8 @@ var ErrOtherKeys = errors.New("provider: namespace already holds keys of other k
 // CreateKeys gives ns its keys at creation (RFC 5 Appendix B.2): a chunk-ID
 // key and an export key of generation 1, and, when encrypts, a data key and a
 // chunking key, each 32 bytes from Deps.Rand under a minted ID, written
-// current. An encrypting namespace's keys are refused with ErrNotEscrowed,
+// current through the writer, so they are served only once the namespace's
+// keys object holds them, at sequence 1. An encrypting namespace's keys are refused with ErrNotEscrowed,
 // before any wrap, until the master key's escrow check has passed.
 //
 // It is idempotent: a namespace that already holds key records keeps them and
@@ -81,11 +82,6 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 		if kind == kindExportKey {
 			id = append(binary.BigEndian.AppendUint64(nil, firstExportGeneration), u[:]...)
 		}
-		// decision: records are written current at once, ahead of RFC 5
-		// Appendix B.2's rule that a key record becomes current only once the
-		// bucket's keys object holds it, since nothing puts that object yet.
-		// Withdraw it when the keys object's put lands: write the records
-		// pending, and make them current once that put succeeds.
 		rows[i] = Row{Kind: kind, ID: string(id), State: stateCurrent}
 
 		// decision: a non-encrypting namespace's chunk-ID key is held in the
@@ -122,7 +118,7 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 	if p.beforeCreate != nil {
 		p.beforeCreate()
 	}
-	err = p.update(ctx, ns, func(existing []Row) ([]Row, error) {
+	return p.write(ctx, ns, func(existing []Row) ([]Row, error) {
 		// A creation that raced this one and committed first is answered as
 		// a repeat is.
 		if len(existing) == 0 {
@@ -130,13 +126,6 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 		}
 		return nil, holds(ns, existing, kinds, encrypts)
 	})
-	if errors.Is(err, ErrOtherKeys) {
-		return err
-	}
-	if err != nil {
-		return fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
-	}
-	return nil
 }
 
 // holds answers a creation of ns asking for kinds when ns already holds the

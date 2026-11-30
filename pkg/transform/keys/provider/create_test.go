@@ -10,7 +10,6 @@ import (
 	"maps"
 	mrand "math/rand/v2"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -51,7 +50,7 @@ func escrowedConfig(t *testing.T) Config {
 func newOver(t *testing.T, cfg Config, records KeyRecords) *Provider {
 	t.Helper()
 
-	p, err := New(context.Background(), cfg, Deps{Records: records, Rand: rand.Reader})
+	p, err := New(context.Background(), cfg, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -220,7 +219,7 @@ func TestCreateKeysDrawsFromDepsRand(t *testing.T) {
 	var sets [][]Row
 	for range 2 {
 		records := keystest.NewRecords()
-		p, err := New(context.Background(), cfg, Deps{Records: records, Rand: mrand.NewChaCha8([32]byte{7}), Now: func() time.Time { return at }})
+		p, err := New(context.Background(), cfg, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: mrand.NewChaCha8([32]byte{7}), Now: func() time.Time { return at }})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -324,15 +323,6 @@ func rowNames(rows []Row) []string {
 		names = append(names, fmt.Sprintf("%s %x %s", r.Kind, r.ID, r.State))
 	}
 	return names
-}
-
-func sameRows(a, b []Row) bool {
-	key := func(r Row) string { return r.Kind + "\x00" + r.ID }
-	cmp := func(x, y Row) int { return strings.Compare(key(x), key(y)) }
-	a, b = slices.SortedFunc(slices.Values(a), cmp), slices.SortedFunc(slices.Values(b), cmp)
-	return slices.EqualFunc(a, b, func(x, y Row) bool {
-		return x.Kind == y.Kind && x.ID == y.ID && x.State == y.State && bytes.Equal(x.Record, y.Record)
-	})
 }
 
 // Eight creations of one namespace, over two providers sharing the records,
@@ -561,14 +551,20 @@ func TestCreateKeysChunkIDKeysDiffer(t *testing.T) {
 var errLostAnswer = errors.New("injected lost answer")
 
 // lostAnswer wraps a KeyRecords and, while lose is set, reports an error for
-// an Update that committed, as a store whose answer is lost does.
+// an Update that committed key records, as a store whose answer is lost does.
 type lostAnswer struct {
 	KeyRecords
 	lose bool
 }
 
 func (l *lostAnswer) Update(ctx context.Context, ns entity.NamespaceID, fn func(uint64, []Row) (uint64, []Row, error)) error {
-	if err := l.KeyRecords.Update(ctx, ns, fn); err != nil || !l.lose {
+	var wrote bool
+	err := l.KeyRecords.Update(ctx, ns, func(seq uint64, rows []Row) (uint64, []Row, error) {
+		next, out, err := fn(seq, rows)
+		wrote = len(out) > 0
+		return next, out, err
+	})
+	if err != nil || !l.lose || !wrote {
 		return err
 	}
 	return errLostAnswer
