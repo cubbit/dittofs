@@ -159,7 +159,8 @@ func encodeKeysObject(o keysObject, exportKey []byte) ([]byte, error) {
 //
 // decision: the caller passes the ID it looked exportKey up by, never one read
 // from the object, so a version is ranked only by the key that verified it.
-// Only tests call it until the import path lands; that caller must keep this.
+// The writer passes the ID of the export-key row it unwrapped; the import
+// path, when it lands, must keep this.
 func decodeKeysObject(b []byte, ns entity.NamespaceID, exportKeyID, exportKey []byte) (keysObject, error) {
 	o, records, err := parseKeysObject(b, ns)
 	if err != nil {
