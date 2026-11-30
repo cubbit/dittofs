@@ -207,7 +207,39 @@ func TestConcurrentRotationsLeaveOneCurrentKey(t *testing.T) {
 			errs <- err
 		})
 	}
+	// Readers across the rotations, so the race detector sees Current and Get
+	// beside the cache updates the rotations make.
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	readErrs := make(chan error, 2*len(providers))
+	for _, p := range providers {
+		readers.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				mid, err := p.Current(ctx, ns, keys.KindDataKey)
+				if err == nil {
+					_, err = p.Get(ctx, mid)
+				}
+				// A key retired after it was read as current is still served,
+				// so every read succeeds.
+				if err != nil {
+					readErrs <- err
+					return
+				}
+			}
+		})
+	}
 	wg.Wait()
+	close(stop)
+	readers.Wait()
+	close(readErrs)
+	for err := range readErrs {
+		t.Errorf("Current or Get during the rotations: %v", err)
+	}
 	close(errs)
 	for err := range errs {
 		if err != nil {
@@ -261,6 +293,9 @@ func TestRotateDataKeyWithAFailedPut(t *testing.T) {
 	if got := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]; got != old {
 		t.Errorf("current data key while the put is refused = %x, want the old %x", got, old)
 	}
+	if got := dataKeyRows(t, f.records, ns); !slices.Equal(got[stateCurrent], []string{old}) || len(got) != 1 {
+		t.Errorf("data-key rows while the put is refused = %x, want only %x current: nothing written before the put", got, old)
+	}
 
 	cancel()
 	if err := waitDone(t, done); !errors.Is(err, context.Canceled) {
@@ -268,6 +303,9 @@ func TestRotateDataKeyWithAFailedPut(t *testing.T) {
 	}
 	if got := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]; got != old {
 		t.Errorf("current data key after the failed rotation = %x, want the old %x", got, old)
+	}
+	if got := dataKeyRows(t, f.records, ns); !slices.Equal(got[stateCurrent], []string{old}) || len(got) != 1 {
+		t.Errorf("data-key rows after the failed rotation = %x, want only %x current", got, old)
 	}
 }
 
@@ -292,9 +330,10 @@ func TestATornRotationLeavesTheOldKeyCurrent(t *testing.T) {
 	}
 	old := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
 
-	// The claim's one write, the key lock, passes; the commit's first record
-	// write fails.
-	failCommit, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖*", From: 2, Action: sim.FaultAction{Err: errCommit}})
+	// The claim's one write, the key lock, passes, and so does the commit's
+	// first record write; its second fails. A commit split into two
+	// transactions, retire then add, leaves no current key here.
+	failCommit, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖*", From: 3, Action: sim.FaultAction{Err: errCommit}})
 	if err != nil {
 		t.Fatalf("the commit fault: %v", err)
 	}
@@ -303,6 +342,11 @@ func TestATornRotationLeavesTheOldKeyCurrent(t *testing.T) {
 		t.Fatalf("RotateDataKey whose commit fails = %v, want the injected failure", err)
 	}
 	db.SetFault(nil)
+	if o := f.object(t, ns); !slices.ContainsFunc(o.rows, func(r Row) bool {
+		return r.Kind == keys.KindDataKey && r.ID != old && r.State == stateCurrent
+	}) {
+		t.Fatal("keys object after the failed commit holds no new current data key, want the put landed before the commit failed")
+	}
 	if err := inner.Close(); err != nil {
 		t.Fatalf("close Badger: %v", err)
 	}
@@ -324,5 +368,130 @@ func TestATornRotationLeavesTheOldKeyCurrent(t *testing.T) {
 	}
 	if got := currentIDs(t, fresh, ns, []string{keys.KindDataKey})[keys.KindDataKey]; got != mid.ID || got == old {
 		t.Errorf("current data key after the second rotation = %x, want the new %x", got, mid.ID)
+	}
+}
+
+// A rotation overtaken after its put, by another provider's rotation that
+// runs to its end, starts again and retires the other's key, reusing its one
+// wrap: one current data key, two retired, and the wrap count raised by two.
+// A rotation that wraps again on its restart, or retires a key that was never
+// current, fails here.
+func TestAnOvertakenRotationWrapsOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	f := newWriterFixture(t, records, Deps{})
+	second, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	if err != nil {
+		t.Fatalf("New of the second provider: %v", err)
+	}
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	count := wrapCount(t, records, f.p.kf.masterKeyFP[:])
+
+	paused, release := make(chan struct{}), make(chan struct{})
+	var first, once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	f.p.pauseAfterPut(func() {
+		first.Do(func() {
+			close(paused)
+			<-release
+		})
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.p.RotateDataKey(ctx, ns)
+		done <- err
+	}()
+	select {
+	case <-paused:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first rotation did not reach its put")
+	}
+	if _, err := second.RotateDataKey(ctx, ns); err != nil {
+		t.Fatalf("the second rotation: %v", err)
+	}
+	once.Do(func() { close(release) })
+	if err := waitDone(t, done); err != nil {
+		t.Fatalf("the overtaken rotation: %v", err)
+	}
+
+	if got := dataKeyRows(t, records, ns); len(got[stateCurrent]) != 1 || len(got[stateRetired]) != 2 || len(got) != 2 {
+		t.Errorf("data-key rows after an overtaken rotation = %x, want 1 current and 2 retired", got)
+	}
+	if got := wrapCount(t, records, f.p.kf.masterKeyFP[:]); got != count+2 {
+		t.Errorf("wrap count after two rotations, one restarted = %d, want %d: one wrap each", got, count+2)
+	}
+}
+
+// A pin and a cached entry taken before a rotation stay good after it: the
+// stale entry serves the old key, whose fingerprint its pin names, and a body
+// encoded under the pin once the rotation committed decodes. A rotation that
+// clears or swaps the key a reader holds fails here.
+func TestAPinTakenBeforeARotationOutlivesIt(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	old, err := f.p.Current(ctx, ns, keys.KindDataKey)
+	if err != nil {
+		t.Fatalf("Current: %v", err)
+	}
+	staleSet, stale := f.p.cachedEntry(ns, keys.KindDataKey, old.ID)
+	c := encrypting(t, f.p)
+	a, err := c.Pin(ctx, ns)
+	if err != nil {
+		t.Fatalf("Pin before the rotation: %v", err)
+	}
+	defer a.Release()
+
+	if _, err := f.p.RotateDataKey(ctx, ns); err != nil {
+		t.Fatalf("RotateDataKey: %v", err)
+	}
+	key, _, err := f.p.serve(ctx, ns, staleSet, stale)
+	if err != nil || fingerprint(key) != old.Fingerprint {
+		t.Errorf("serve of the entry held across the rotation = fingerprint %x, %v; want the old key's %x", fingerprint(key), err, old.Fingerprint)
+	}
+	hash, plain := [32]byte{9}, []byte("a body sealed under a pin taken before the rotation")
+	body, census, err := a.Encode(ctx, nil, hash, plain)
+	if err != nil {
+		t.Fatalf("Encode under the pin after the rotation: %v", err)
+	}
+	if out, err := c.Decode(ctx, ns, nil, hash, body, len(plain), census); err != nil || !bytes.Equal(out, plain) {
+		t.Errorf("Decode of that body = %q, %v; want the body", out, err)
+	}
+}
+
+// The rotated key's CurrentSince is the clock's reading when the rotation
+// computed its change, not the creation's. A rotation that leaves the stamps
+// as they were fails here.
+func TestARotationStampsCurrentSince(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	var mu sync.Mutex
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Now: clock})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	mu.Lock()
+	now = now.Add(time.Hour)
+	rotated := now
+	mu.Unlock()
+	if _, err := f.p.RotateDataKey(ctx, ns); err != nil {
+		t.Fatalf("RotateDataKey: %v", err)
+	}
+	if got := f.p.Status().CurrentSince[ns]; !got.Equal(rotated) {
+		t.Errorf("Status().CurrentSince after the rotation = %v, want %v", got, rotated)
 	}
 }
