@@ -3211,7 +3211,12 @@ Acquisition **MUST** follow one total order: **file append → capacity → file
 index → file map → segment append → storage guard.** An implementation **MUST NOT**
 acquire in any other order, and **MUST NOT** hold two locks of one domain at
 once, so no two files' append locks are ever held together: `OffloadMany` and a
-repack pass take each file's lock in turn.
+repack pass take each file's lock in turn. The one exception is a *leaf* of the
+capacity domain: a lock over one append stream's share of the reservation
+counters ([§6](#6.%20Capacity)), under which no I/O is performed and nothing is
+acquired except, by a holder of the capacity lock, another leaf. A leaf may be
+taken alone or under the capacity lock. Since nothing is ever taken under a leaf
+outside the capacity lock, leaves cannot close a cycle.
 
 Two rules matter more than the order itself, because both have produced real
 deadlocks:
