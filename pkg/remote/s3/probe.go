@@ -73,27 +73,40 @@ func probe(ctx context.Context, c *Client, ns string, ch choice) (choice, verdic
 
 // probeReads is step 2: probeObject put in the client's class, got at once
 // and its class read back, bytes 2 to 5 got exactly, a get from offset 20
-// answered 416, and a key never written answered 404 NoSuchKey, not 403.
+// answered 416, and a key never written answered 404 NoSuchKey, not 403. The
+// whole get and the ranged one go through the store's own get, so the check
+// judges the requests and the reply checks production gets make: the
+// checksum asked for and verified, the 206 and its Content-Range.
 func probeReads(ctx context.Context, s *store, v *verdict) error {
 	key := s.prefix + "read/object"
 	if err := putProbe(ctx, s, key); err != nil {
 		return err
 	}
 
-	body, class, err := probeGet(ctx, s.c, key, "")
-	if f := failure(ctx, opGet, err); f != nil {
-		return f
+	body, err := storeGet(ctx, s, key, remote.Range{})
+	if err != nil && !answered(err) {
+		return err
 	}
 
 	// A get that does not return the object leaves its class unread.
-	v.judge(featReadAfterWrite, err == nil && bytes.Equal(body, probeObject))
-	if err == nil {
-		v.judge(featStorageClass, judgeClass(class, s.c.cfg.StorageClass))
+	read := err == nil && bytes.Equal(body, probeObject)
+	v.judge(featReadAfterWrite, read)
+
+	if read {
+		// The store's get keeps no class, so one more get over the SDK reads it.
+		_, class, err := probeGet(ctx, s.c, key, "")
+		if f := failure(ctx, opGet, err); f != nil {
+			return f
+		}
+
+		if err == nil {
+			v.judge(featStorageClass, judgeClass(class, s.c.cfg.StorageClass))
+		}
 	}
 
-	body, _, err = probeGet(ctx, s.c, key, "bytes=2-5")
-	if f := failure(ctx, opGet, err); f != nil {
-		return f
+	body, err = storeGet(ctx, s, key, remote.Range{Off: 2, Len: 4})
+	if err != nil && !answered(err) {
+		return err
 	}
 
 	exact := err == nil && bytes.Equal(body, probeObject[2:6])
@@ -153,9 +166,29 @@ func probeBatch(ctx context.Context, s *store, v *verdict) (bool, error) {
 			return false, nil
 		}
 
-		return false, fromSDK(ctx, opDelete, recorded{}, nil, err)
+		f := fromSDK(ctx, opDelete, recorded{}, nil, err)
+		if f == nil {
+			// classify reads a 404 NoSuchKey to a delete as the name deleted,
+			// which to a whole batch states nothing of any key.
+			f = wrap(opDelete, http.StatusNotFound, "NoSuchKey", remote.ErrTransient)
+		}
+
+		return false, f
 	}
 
+	// A key the service failed to delete, rather than misreported, fails the
+	// check as the call would: a transient, throttled or denied key says
+	// nothing of the batch operation.
+	for _, e := range out.Errors {
+		if f := classify(opDeleteKey, 0, aws.ToString(e.Code), recorded{}); f != nil && !answered(f) {
+			return false, f
+		}
+	}
+
+	// decision: the never-written key reported failed as NoSuchKey passes, as
+	// deleted, where Appendix C.4 wants it listed deleted: classify reads that
+	// code as the key gone, as the store's own Delete does. Require it in
+	// Deleted if a service is seen reporting a key it did delete so.
 	ok := !slices.ContainsFunc(deleteResults(keys, out.Deleted, out.Errors), func(e error) bool { return e != nil })
 
 	if ok {
@@ -186,6 +219,11 @@ func probeList(ctx context.Context, s *store, v *verdict) error {
 		}
 	}
 
+	// decision: the re-list bound covers only the three-key listing, not the
+	// one-key walk after it nor step 3's still-listed check, which get one try
+	// each: a listing that has shown every key is taken to keep showing them.
+	// Apply the bound to both if a service is seen lagging between pages.
+	//
 	// decision: step 4's five re-lists over at most 30 s are fixed, not a
 	// setting. A service whose listing lags longer cannot back GC's listing
 	// walk (RFC 4 §4.6), so refusing it is the intended outcome, not a value to
@@ -250,8 +288,8 @@ func probeList(ctx context.Context, s *store, v *verdict) error {
 
 // walkOnePerPage lists blocks/ one key per page, each page starting after the
 // last key of the one before, and reports whether the walk returned names
-// exactly, in order, and ended within one page of them; List itself refuses
-// a block without its time.
+// exactly, in order, each with its time, and ended within one page of them;
+// List refuses a block with no time, not one with the zero time.
 //
 // decision: a page out of order, repeating a key or without a block's time
 // fails the check as remote.ErrTransient, which List makes of it, rather than
@@ -269,6 +307,10 @@ func walkOnePerPage(ctx context.Context, s *store, names []remote.Name) (bool, e
 			}
 
 			return false, err
+		}
+
+		if slices.ContainsFunc(page, func(in remote.Info) bool { return in.ModTime.IsZero() }) {
+			return false, nil
 		}
 
 		got = append(got, namesOf(page)...)
@@ -299,6 +341,23 @@ func putProbe(ctx context.Context, s *store, key string) error {
 	_, err := s.put(ctx, opPut, key, bytes.NewReader(probeObject), n, sumOf(s.choice.sum, bytes.NewReader(probeObject)))
 
 	return err
+}
+
+// storeGet reads key of r through the store's get, at most one byte more
+// than probeObject holds; err is the store's, from the get, its read or its
+// Close.
+func storeGet(ctx context.Context, s *store, key string, r remote.Range) ([]byte, error) {
+	rc, _, err := s.get(ctx, opGet, key, r)
+	if err != nil {
+		return nil, err
+	}
+
+	body, err := io.ReadAll(io.LimitReader(rc, int64(len(probeObject))+1))
+	if cerr := rc.Close(); err == nil {
+		err = cerr
+	}
+
+	return body, err
 }
 
 // probeGet gets key over the SDK client, of rng unless it is "", and returns

@@ -154,19 +154,15 @@ func TestProbeNamesEachWrongAnswer(t *testing.T) {
 		{"batch_rejected_400", func(tr *s3fault.Transport, _ string) {
 			tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(http.StatusBadRequest, "NotImplemented", nil))
 		}, []feature{featBatchDelete}, nil, false, ""},
-		// The object's second byte flipped on every get of it: the whole get
-		// and bytes 2 to 5 come back wrong.
-		{"reads_wrong", func(tr *s3fault.Transport, ns string) {
-			tr.Inject(s3fault.Rule{Op: "GetObject", KeyPrefix: ns + "read/object"}, s3fault.FlipByte(1))
-		}, []feature{featReadAfterWrite, featRangeGet}, nil, true, ""},
-		// One key refused inside the batch, for real.
+		// One key refused inside the batch as a request the service judged
+		// wrong, for real.
 		{"batch_key_refused", func(tr *s3fault.Transport, ns string) {
-			tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.FailBatchKey(ns+"delete/a", "AccessDenied"))
+			tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.FailBatchKey(ns+"delete/a", "InvalidArgument"))
 		}, []feature{featBatchDelete}, nil, false, "delete/a"},
 		// The never-written key refused: the two keys are gone, so only the
 		// reply misreports.
 		{"batch_absent_refused", func(tr *s3fault.Transport, ns string) {
-			tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.FailBatchKey(ns+"delete/absent", "InternalError"))
+			tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.FailBatchKey(ns+"delete/absent", "InvalidArgument"))
 		}, []feature{featBatchDelete}, nil, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -322,28 +318,47 @@ func TestProbeFailsOnAFailedCall(t *testing.T) {
 		rule func(ns string) s3fault.Rule
 		eff  s3fault.Effect
 		want error
+		// keyEff, when set, is the effect in eff's place, built for the
+		// namespace.
+		keyEff func(ns string) s3fault.Effect
 	}{
 		{"get_denied", func(ns string) s3fault.Rule { return s3fault.Rule{Op: "GetObject", KeyPrefix: ns + "read/object"} },
-			s3fault.Answer(http.StatusForbidden, "AccessDenied", nil), remote.ErrDenied},
+			s3fault.Answer(http.StatusForbidden, "AccessDenied", nil), remote.ErrDenied, nil},
 		{"batch_unavailable", func(string) s3fault.Rule { return s3fault.Rule{Op: "DeleteObjects"} },
-			s3fault.Answer(http.StatusServiceUnavailable, "ServiceUnavailable", nil), remote.ErrTransient},
+			s3fault.Answer(http.StatusServiceUnavailable, "ServiceUnavailable", nil), remote.ErrTransient, nil},
 		{"batch_malformed", func(string) s3fault.Rule { return s3fault.Rule{Op: "DeleteObjects"} },
-			s3fault.Answer(http.StatusBadRequest, "MalformedXML", nil), remote.ErrInvalid},
+			s3fault.Answer(http.StatusBadRequest, "MalformedXML", nil), remote.ErrInvalid, nil},
 		// The batch rejected first, so step 3 lists nothing and the
 		// throttle lands on step 4's listing.
 		{"list_throttled", func(string) s3fault.Rule { return s3fault.Rule{Op: "ListObjectsV2"} },
-			s3fault.Answer(http.StatusServiceUnavailable, "SlowDown", nil), remote.ErrThrottled},
+			s3fault.Answer(http.StatusServiceUnavailable, "SlowDown", nil), remote.ErrThrottled, nil},
 		// A 403 to the never-written key with another code is a refused
 		// credential, not the list right missing.
 		{"absent_signature", func(ns string) s3fault.Rule { return s3fault.Rule{Op: "GetObject", KeyPrefix: ns + "read/absent"} },
-			s3fault.Answer(http.StatusForbidden, "SignatureDoesNotMatch", nil), remote.ErrDenied},
+			s3fault.Answer(http.StatusForbidden, "SignatureDoesNotMatch", nil), remote.ErrDenied, nil},
+		// The object's second byte flipped on every get: the whole get fails
+		// its checksum, as every production get of it would.
+		{"read_corrupt", func(ns string) s3fault.Rule { return s3fault.Rule{Op: "GetObject", KeyPrefix: ns + "read/object"} },
+			s3fault.FlipByte(1), remote.ErrTransient, nil},
+		// The whole batch answered 404 NoSuchKey states nothing of any key.
+		{"batch_no_such_key", func(string) s3fault.Rule { return s3fault.Rule{Op: "DeleteObjects"} },
+			s3fault.Answer(http.StatusNotFound, "NoSuchKey", nil), remote.ErrTransient, nil},
+		// A key the service failed to delete, rather than misreported.
+		{"batch_key_internal", func(string) s3fault.Rule { return s3fault.Rule{Op: "DeleteObjects"} },
+			nil, remote.ErrTransient, func(ns string) s3fault.Effect { return s3fault.FailBatchKey(ns+"delete/absent", "InternalError") }},
+		{"batch_key_denied", func(string) s3fault.Rule { return s3fault.Rule{Op: "DeleteObjects"} },
+			nil, remote.ErrDenied, func(ns string) s3fault.Effect { return s3fault.FailBatchKey(ns+"delete/a", "AccessDenied") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newCheckRig(t)
 			if tc.name == "list_throttled" {
 				r.tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(http.StatusNotImplemented, "NotImplemented", nil))
 			}
-			r.tr.Inject(tc.rule(r.ns), tc.eff)
+			eff := tc.eff
+			if tc.keyEff != nil {
+				eff = tc.keyEff(r.ns)
+			}
+			r.tr.Inject(tc.rule(r.ns), eff)
 
 			ch, v, err := probe(t.Context(), r.c, r.ns, lsChoice)
 			if !errors.Is(err, tc.want) {
