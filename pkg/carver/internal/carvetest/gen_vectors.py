@@ -12,6 +12,9 @@ Run by hand, from the repository root, whenever RFC 2 §3.2 or §4.2, RFC 5
 
     uv run pkg/carver/internal/carvetest/gen_vectors.py
 
+It leaves pkg/remote/codec/testdata/v1/ as stored once written; pass
+--rewrite-v1 to write it again.
+
 uv reads the pinned dependencies above; without uv, `pip install
 blake3==1.0.8 cryptography==44.0.2` and run the file with python3. blake3 is
 the BLAKE3 team's binding of their Rust implementation, and cryptography's
@@ -21,9 +24,11 @@ vectors_test.go recomputes every value in Go and fails on any disagreement.
 RFC 5's chain IDs and the block name's chain use one encoder, encode_chain.
 """
 
+import itertools
 import json
 import pathlib
 import struct
+import sys
 
 from blake3 import blake3
 from cryptography.hazmat.primitives import hashes, hmac
@@ -355,7 +360,7 @@ def rfc5_vectors():
 
 
 def census_key(e):
-    """D1's census order: transform ID, version, kind, ID, fingerprint."""
+    """The census order: transform ID, version, kind, ID, fingerprint."""
     return (e["transform"], e["version"], e["kind"], e["id"], e["fingerprint"])
 
 
@@ -420,29 +425,57 @@ def block_v1():
     }
 
 
+def dedup(entries, key):
+    """entries sorted by key, each once."""
+    return sorted({key(e): e for e in entries}.values(), key=key)
+
+
+def check_census_pins_order(census):
+    """Refuses a census whose sorted order some other ranking of the order's
+    five fields also produces: such a census cannot tell the two apart."""
+    fields = ("transform", "version", "kind", "id", "fingerprint")
+    want = sorted(census, key=census_key)
+    for ranking in itertools.permutations(fields):
+        if ranking != fields and sorted(census, key=lambda e: tuple(e[f] for f in ranking)) == want:
+            raise ValueError(f"the census sorts the same ranked by {ranking}")
+
+
 def census_header_v1():
-    """A version 1 header alone whose census holds an entry with no material
-    and one with material, which the empty chain cannot produce. Its three
-    index entries, enough to bound a census of seven at one entry per stage
-    per chunk, are never read against a body: the header stands alone."""
+    """A version 1 header alone whose census holds entries with no material
+    and with material, which the empty chain cannot produce. It has one index
+    entry per three census entries, the most a census may hold at one entry
+    per stage per chunk, and they are never read against a body: the header
+    stands alone."""
     name, nonce, chain = pattern(32, 0x01), pattern(16, 0x21), pattern(32, 0x31)
-    cids = [pattern(32, 0x41), pattern(32, 0x61), pattern(32, 0x81)]
     def entry(transform, version, fingerprint=bytes(32), kind=b"", mid=b""):
         return {"transform": transform, "version": version, "fingerprint": fingerprint, "kind": kind, "id": mid}
 
-    # Given in reverse of D1's order, and with neighbours that tie on every
-    # field but one, so each step of the order is pinned: transform ID,
-    # version, kind (none before any), ID (bytewise, so "ab" before "b"),
-    # then fingerprint.
-    census = [
-        entry(ENCRYPT_ID, 2, pattern(32, 0x01), b"data-key", b"b"),
-        entry(ENCRYPT_ID, 1, pattern(32, 0x62), b"data-key", b"b"),
-        entry(ENCRYPT_ID, 1, pattern(32, 0x61), b"data-key", b"b"),
-        entry(ENCRYPT_ID, 1, pattern(32, 0x61), b"data-key", b"ab"),
-        entry(ENCRYPT_ID, 1, pattern(32, 0x61), b"chunk-id-key", b"z"),
-        entry(ENCRYPT_ID, 1),
+    fp_a, fp_b = pattern(32, 0x61), pattern(32, 0x62)
+    # Pairs where a higher-ranked field ascends while a lower one descends,
+    # so ranking the five fields any other way writes another order, which
+    # check_census_pins_order proves; with entries with no material (none
+    # sorts before any kind) and the IDs "ab" and "b" (bytewise), given in
+    # reverse of the order.
+    census = list(reversed(dedup([
         entry(ZSTD_ID, 1),
-    ]
+        entry(ZSTD_ID, 2),
+        entry(ENCRYPT_ID, 1),
+        entry(ZSTD_ID, 2, fp_a, b"data-key", b"b"),
+        entry(ZSTD_ID, 1, fp_a, b"data-key", b"b"),
+        entry(ZSTD_ID, 1, fp_b, b"data-key", b"b"),
+        entry(ENCRYPT_ID, 1, fp_a, b"chunk-id-key", b"b"),
+        entry(ENCRYPT_ID, 1, fp_b, b"chunk-id-key", b"b"),
+        entry(ENCRYPT_ID, 1, fp_a, b"chunk-id-key", b"z"),
+        entry(ENCRYPT_ID, 1, fp_a, b"data-key", b"ab"),
+        entry(ENCRYPT_ID, 1, fp_b, b"data-key", b"ab"),
+        entry(ENCRYPT_ID, 1, fp_a, b"data-key", b"b"),
+        entry(ENCRYPT_ID, 1, fp_b, b"data-key", b"b"),
+        entry(ENCRYPT_ID, 2, fp_a, b"chunk-id-key", b"b"),
+        entry(ENCRYPT_ID, 2, fp_a, b"data-key", b"ab"),
+        entry(ENCRYPT_ID, 2, fp_a, b"data-key", b"b"),
+    ], key=census_key)))
+    check_census_pins_order(census)
+    cids = [pattern(32, 0x41 + 0x20 * k) for k in range(-(-len(census) // 3))]
     length = len(encode_header_v1(name, nonce, chain, [(c, 0, 0) for c in cids], census))
     index = [(c, length + 10 * k, 10) for k, c in enumerate(cids)]
     header = encode_header_v1(name, nonce, chain, index, census)
@@ -470,11 +503,15 @@ if __name__ == "__main__":
     here = pathlib.Path(__file__).parent
     write(here / "testdata" / "vectors.json", vectors())
     write(here.parents[2] / "transform" / "transformtest" / "testdata" / "vectors.json", rfc5_vectors())
+    # A released format version's fixtures stay as stored: v1 is written only
+    # when missing or with --rewrite-v1, and a layout change adds a v2 writer
+    # beside it rather than editing this one.
     v1 = here.parents[2] / "remote" / "codec" / "testdata" / "v1"
-    v1.mkdir(parents=True, exist_ok=True)
-    block, inputs = block_v1()
-    (v1 / "block.bin").write_bytes(block)
-    write(v1 / "block.json", inputs)
-    header, fields = census_header_v1()
-    (v1 / "header.bin").write_bytes(header)
-    write(v1 / "header.json", fields)
+    if not v1.exists() or "--rewrite-v1" in sys.argv[1:]:
+        v1.mkdir(parents=True, exist_ok=True)
+        block, inputs = block_v1()
+        (v1 / "block.bin").write_bytes(block)
+        write(v1 / "block.json", inputs)
+        header, fields = census_header_v1()
+        (v1 / "header.bin").write_bytes(header)
+        write(v1 / "header.json", fields)

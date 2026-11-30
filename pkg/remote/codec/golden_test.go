@@ -128,6 +128,11 @@ func goldenBlockRows(t *testing.T, dir string) {
 	var in goldenBlock
 	readJSON(t, filepath.Join(dir, "block.json"), &in)
 	block := readBin(t, filepath.Join(dir, "block.bin"))
+	// The encode row's skip trusts block.json's version, so it must be the
+	// block's own version byte and the directory's.
+	if len(block) <= len(marker) || in.Version != block[len(marker)] || fmt.Sprintf("v%d", in.Version) != filepath.Base(dir) {
+		t.Fatalf("block.json version %d, want the block's version byte and the directory %s's", in.Version, filepath.Base(dir))
+	}
 	if len(in.IDs) != len(in.Chunks) || len(in.Index) != len(in.Chunks) {
 		t.Fatalf("block.json: %d chunks, %d IDs and %d index entries, want one of each per chunk", len(in.Chunks), len(in.IDs), len(in.Index))
 	}
@@ -237,7 +242,8 @@ func goldenHeaderRows(t *testing.T, dir string) {
 	}
 
 	// The put's census, built from the entries in reverse, writes the same
-	// bytes: its order and its no-material entries are D1's.
+	// bytes: it orders by transform ID, version, kind, ID and fingerprint, and
+	// writes an entry with no material as the fixture does.
 	s := &Store{cfg: Config{Namespace: testNS}}
 	var encs []transform.Encoded
 	for _, w := range slices.Backward(want.Census) {
