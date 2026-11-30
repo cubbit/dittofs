@@ -30,19 +30,16 @@ var checkBody = []byte("dittofs capability check\n")
 // If neither does, a known body put with a wrong Content-MD5 must answer an
 // ETag that is the MD5 of the body sent, and the store compares the ETag.
 // The chosen mechanism is then proved again at largest bytes, the largest
-// encoded block the store will be put, with no fallback to another.
+// object the store puts, with no fallback to another.
 //
 // It returns the choice and a verdict on put_integrity, with nothing proved
 // when that is missing. A call that fails rather than answers, a refused
 // credential, a 5xx or a throttle among them, fails the check with the call's
 // error as fromSDK maps it, and so does a refusal of a put that carries no
 // wrong value, the ETag put or the large correct one, since that refuses the
-// client rather than a checksum. largest is the largest encoded block the
-// store will be asked to put; below 1 it is refused with remote.ErrInvalid.
-//
-// ponytail: the store's Put does not yet refuse a block above largest, so
-// nothing ties a later put to the size proved here. Have Put refuse above it
-// once the client carries its largest block.
+// client rather than a checksum. largest is the client's largest block or a
+// control object's bound, whichever is greater; below 1 it is refused with
+// remote.ErrInvalid.
 func proveIntegrity(ctx context.Context, c *Client, ns string, largest int64) (choice, verdict, error) {
 	if largest < 1 {
 		return choice{}, verdict{}, fmt.Errorf("remote/s3: integrity proof at %d bytes: %w", largest, remote.ErrInvalid)
