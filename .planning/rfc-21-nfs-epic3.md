@@ -155,7 +155,7 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies | T3.2, T3.4, T3.6 | golden files written by hand from RFC 5531, RFC 1813 and RFC 9289, or cut from knfsd's captures, never vectors the encoder under test made; real TCP over loopback; real TLS 1.3 with certificates generated per test under `t.TempDir()` |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T3.1, T3.3, T3.4, T3.5, T3.6 | `decision:` and `ponytail:` markers named in §4 at their code sites; `stages.go`'s marker on `RPCSEC_GSS` kept as it is, for E13 to withdraw; `settings.go`'s comment on `StartTLS` rewritten; `nfs.go`'s marker on its empty tables removed with the last of them |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer; a row whose status is the fault is asserted as a matched row, which the fault alone would not show |
-| rule 11, a symbol is exported only if an interface uses it | T3.1, T3.2, T3.3, T3.4, T3.5 | `core.Conn.Remote` and `StartTLS` for `nfs/protocol`, through an RFC 20 pull request first (Q2); `vfs.ProtocolNFSv3`, `ProtocolNFSv4`, `ProtocolNLM` for the label `nfs/protocol` returns and `core.Request.Protocol`, which the Router sets and `core` reads to label the context with `vfs.WithProtocol`, through the follow-up RFC 20 pull request (Q2, not #6239); `nfsclient`'s surface for every NFS epic's tests; each `ops` package's `Table` for `nfs.go`; `protocol.ErrorTable` for the `ops` packages; `protocol.New`'s new argument for `nfs.go`. Nothing in `wire` is exported for a later epic (D11) |
+| rule 11, a symbol is exported only if an interface uses it | T3.1, T3.2, T3.3, T3.4, T3.5 | `core.Conn.Remote` and `StartTLS` for `nfs/protocol`, in RFC 20 since #6239 (Q2); `vfs.ProtocolNFSv3`, `ProtocolNFSv4`, `ProtocolNLM` for the label `nfs/protocol` returns and `core.Request.Protocol`, which the Router sets and `core` reads to label the context with `vfs.WithProtocol`, in RFC 20 since #6616 (Q2); `nfsclient`'s surface for every NFS epic's tests; each `ops` package's `Table` for `nfs.go`; `protocol.ErrorTable` for the `ops` packages; `protocol.New`'s new argument for `nfs.go`. Nothing in `wire` is exported for a later epic (D11) |
 | rule 12, each subtask creates only what it declares | all | each `ops` package arrives with its `NULL` row and test; `nfsclient` with its first loopback rows; no `Security` stage, since nothing here verifies a message (D1) |
 | rule 13, translate, never decide | T3.1, T3.3 | the credential becomes a neutral `Identity` by a pure, total function (R4); the adapter maps no id, squashes nothing and decides no privilege (R7); the cache answers only what was already decided for that call |
 | rule 14, nothing deferred is lost | all | §1.2 names the owner of each part of an obligation this epic leaves out; §9 the gaps |
@@ -266,7 +266,7 @@ row (E8); RFC 20 §4.4's `gss` package, but for D1's reading of it (Q1).
   context, as it sets `vfs.WithHold`, from `core.Request.Protocol`, a field the Router (NFS's
   `Route`) sets from `callProtocol(prog uint32) vfs.Protocol`: `ProtocolNFSv3` for NFS v3 and MOUNT, `ProtocolNLM` for
   NLM and NSM, both labelled `nfs3`, and `ProtocolNFSv4`. The field is `core`'s, so RFC 20 §4.7 gets
-  it in the follow-up RFC 20 pull request (Q2), not in #6239, which carries `Conn.Remote` but not `Request.Protocol`. `pkg/vfs` gets the three constants as aliases of `entity`'s, as it already
+  it since #6616 (Q2), after #6239, which carried `Conn.Remote` but not `Request.Protocol`. `pkg/vfs` gets the three constants as aliases of `entity`'s, as it already
   aliases identity's enumerations, since an adapter imports `pkg/vfs` alone; `vfs.Caps` and its
   profiles are #5734's, which T3.1 waits for. Prior art: none found. A `decision:` marker at
   `callCaps`, naming RFC 17 §4.9's ceiling: admission fails open for a call that states `HostCall`
@@ -720,9 +720,10 @@ internal/adapter/adaptertest/nfsclient/
   - This subtask's RFC 21 pull request adds NSM's `ErrMoved` case, no reply (R19), and MOUNT's and
     NSM's `ErrLogonFailure` case, `SYSTEM_ERR` (R22), to §11.5, whose text names NFSv3, MOUNT and
     NLM for the first and NFSv3 and NLM for the second, and is merged before this subtask's code
-    starts. E4's RFC 21 pull request writes MOUNT's other cells (E4's D3 and §9, point 10); neither
-    goes first, and whichever lands second adds its own beside the other's and adapts to the table
-    as the first left it (E4's D2).
+    starts. E4's RFC 21 pull request writes MOUNT's other cells (E4's D3 and §9, point 10). This
+    subtask's goes first, since E4's T4.3 and T4.6 build on the table T3.4 creates (they depend on
+    T3.4, and T4.4 on T4.3). E4's rebases on it, adds its cells beside the ones T3.4 wrote and
+    adapts to the table as T3.4 left it (E4's D2).
   - Consumed by `nfs.go`, T3.6's probe, E4 and E11, which fill the packages, E5 (a member before any
     `PUTFH`), E10's T10.9 (the drain), S3's and S4's first call, and E16's totality test (T16.11).
 - **Acceptance criteria:**
@@ -913,7 +914,7 @@ A suggestion only: one pull request per subtask works as well; PR 2 and PR 3 can
 
 ## 9. Open points
 
-Questions, each with its answer. Q1, Q5 and Q6 are settled (a), written into RFC 20 by #6239, and Q2 too, `Conn.Remote` by #6239 and `Request.Protocol` by the follow-up RFC 20 pull request;
+Questions, each with its answer. Q1, Q5 and Q6 are settled (a), written into RFC 20 by #6239, and Q2 too, `Conn.Remote` by #6239 and `Request.Protocol` by #6616;
 Q4 is settled by RFC 17; Q3 is pending the user's answer. Each chosen or recommended option is
 written in place above.
 
@@ -930,10 +931,9 @@ written in place above.
     which RFC 22's epic 4 extends; the RFC unchanged, two plans touching one package.
   - (c) This epic waits for S6c; every loopback row that reads `r.Call` waits too.
 - **Q2. `Conn.Remote`, and when `StartTLS` is asked for** (D3, D7). Settled (a): `Conn.Remote`
-  in RFC 20 §4.7 and §5.5's sentence in #6239; `Request.Protocol` in §4.7 by the follow-up RFC 20
-  pull request. Rule 11 adds a symbol `core`
+  in RFC 20 §4.7 and §5.5's sentence in #6239; `Request.Protocol` in §4.7 by #6616. Rule 11 adds a symbol `core`
   lacks to RFC 20 §4.7 first, and `StartTLS`'s timing is RFC 20 §5.5's text.
-  - (a) **Chosen:** one RFC 20 pull request adding `func (c *Conn) Remote() netip.Addr // the
+  - (a) **Chosen, merged in #6239:** one RFC 20 pull request adding `func (c *Conn) Remote() netip.Addr // the
     client's address as it reached this node, unmapped` to §4.7's `Conn` list, and changing §5.5's
     "called by NFS's `Header` stage after the reply is sent" to "asked by NFS's `Header` stage when it
     decodes the probe, and performed by `core` once the probe's reply is sent, if the router admitted
@@ -988,24 +988,25 @@ written in place above.
 
 Gaps, not questions:
 
-- RFC 21 §11 says the `Identity` and `r.Call` are built "once per member", and RFC 20 §4.4 that a
-  `COMPOUND`'s route runs once and its members pass its `r.Call`. This epic follows RFC 20 (R5); the
-  pull request carrying Q2's amendment rewords RFC 21 §11's clause to match.
+- RFC 21 §11 said the `Identity` and `r.Call` are built "once per member", and RFC 20 §4.4 that a
+  `COMPOUND`'s route runs once and its members pass its `r.Call`. This epic follows RFC 20 (R5). Settled by #6616,
+  which rewords RFC 21 §11's clause to "once for the whole `COMPOUND`" (RFC 21, line 2222 on develop).
 - RFC 21 §11.5 maps `ErrReplyTooBig` for NFSv4 only, but `core` also returns it for a single reply
   charged past a quarter of the reply pool, which an NFSv3 `READ` could meet. E4's RFC 21 pull
   request proposes its NFSv3 row (E4's §9, point 3), and E4's T4.3 adds it once agreed; E16's
   totality test (T16.11) fails until it has one.
-- Which pull request carries which RFC amendment: #6239 carries `Conn.Remote` in RFC 20 §4.7 and §5.5's
-  `StartTLS` sentence (verified on develop). The follow-up RFC 20 pull request (Q2's) carries
-  `Request.Protocol` in §4.7, the §4.4 wording that takes `Protocol` out of `r.Call`, RFC 17 §3.0's
-  label sentence, and RFC 21 §11's "once per member" clause, rewritten to "once for the whole
-  `COMPOUND`". Q1's option (a), the §4.4 rewording, is in #6239 (its AUTH_SYS translation is
-  verified on develop; its `Protocol` in `r.Call` is not, and the follow-up removes it). Q3's sentence
+- Which pull request carried which RFC amendment: #6239 carried `Conn.Remote` in RFC 20 §4.7 and §5.5's
+  `StartTLS` sentence (verified on develop). #6616 carried `Request.Protocol` in §4.7 (RFC 20, line
+  3142 on develop) and RFC 21 §11's "once for the whole `COMPOUND`" clause (RFC 21, line 2222).
+  Q1's option (a), the §4.4 rewording, is in #6239 (its AUTH_SYS translation is verified on
+  develop); RFC 20 §4.4 keeps the protocol out of the `Call` on develop. RFC 17 §3.0's label
+  sentence is on develop (RFC 17, line 754). Q3's sentence
   for RFC 21 §2.2 has no pull request yet, since Q3 is pending the user's answer. §11.5's NSM and
   MOUNT cases (bullet below) go in T3.4's RFC 21 pull request and §11.2's key (bullet below) in
   T3.3's, each merged before its subtask's code starts; neither is on develop. This plan's own pull
   request adds only a `.planning/` file and carries no RFC text.
-  Its RFC 20 pull request also carries E8's Q1 to Q3, E11's Q2, E13's Q3 and E16's Q3. E5's pull
+  The next RFC 20 pull request, not opened yet, carries E8's Q2 and Q3, E11's Q2 and E16's Q3; E8's Q1 is in
+  #6637 and E13's Q3 in #6239. E5's pull
   request touches RFC 20 §4.10, and E4's and E5's other rows of RFC 21 §11.5.
 - RFC 21 §11.5 sends `ErrMoved` to no reply in NFSv3's, MOUNT's and NLM's tables and names
   `ErrLogonFailure`'s fault for NFSv3 and NLM only; NSM and MOUNT follow the same rule (R16, R19,
