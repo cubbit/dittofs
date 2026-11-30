@@ -4,9 +4,12 @@ package s3fault
 
 import (
 	"cmp"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"testing"
@@ -14,14 +17,16 @@ import (
 )
 
 // LocalStack returns LocalStack's HTTPS endpoint, from
-// LOCALSTACK_HTTPS_ENDPOINT, and a pool holding only the certificate it
-// serves there, for a client to verify every connection against.
+// LOCALSTACK_HTTPS_ENDPOINT, and a function returning a fresh transport for
+// it. Each transport verifies every connection against a pool holding only the
+// certificate the endpoint served, and dials only the loopback address that
+// served it: the endpoint's name is resolved once, here, never again.
 //
 // decision: with the variable unset it skips only outside CI. When CI is set
 // it fails, so a cell that lost its LocalStack can't stay green with every
 // test that needs it skipped. A root cell's sudo passes no CI, so this holds
 // only for a suite that doesn't run as root, as integration doesn't.
-func LocalStack(tb testing.TB) (endpoint string, roots *x509.CertPool) {
+func LocalStack(tb testing.TB) (endpoint string, transport func() *http.Transport) {
 	tb.Helper()
 	endpoint = os.Getenv("LOCALSTACK_HTTPS_ENDPOINT")
 	if endpoint == "" {
@@ -53,9 +58,25 @@ func LocalStack(tb testing.TB) (endpoint string, roots *x509.CertPool) {
 	}
 	// A completed handshake always carries the server's certificate.
 	leaf := conn.ConnectionState().PeerCertificates[0]
-	roots = x509.NewCertPool()
+	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
-	return endpoint, roots
+	dial := pinnedDial(addr, conn.RemoteAddr().String())
+	return endpoint, func() *http.Transport {
+		return &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DialContext: dial}
+	}
+}
+
+// pinnedDial dials peer for addr, and refuses any other address, so a client
+// reaches only the address addr resolved to once, whatever a later resolution
+// of its name answers.
+func pinnedDial(addr, peer string) func(ctx context.Context, network, a string) (net.Conn, error) {
+	d := &net.Dialer{Timeout: 10 * time.Second}
+	return func(ctx context.Context, network, a string) (net.Conn, error) {
+		if a != addr {
+			return nil, fmt.Errorf("s3fault: a dial of %s, want only LocalStack's %s", a, addr)
+		}
+		return d.DialContext(ctx, network, peer)
+	}
 }
 
 // dialAddress is an https URL's host and port, 443 when it names none.

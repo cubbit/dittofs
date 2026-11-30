@@ -1,6 +1,8 @@
 package s3fault
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -44,5 +46,34 @@ func TestDialAddress(t *testing.T) {
 		if got := dialAddress(u); got != want {
 			t.Errorf("dialAddress(%s) = %q, want %q", endpoint, got, want)
 		}
+	}
+}
+
+// Every transport LocalStack returns reaches the endpoint through the address
+// its first handshake reached, trusting the certificate served there, and
+// dials no other address.
+func TestLocalStackPinsTheProbedAddress(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	t.Cleanup(srv.Close)
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	t.Cleanup(other.Close)
+	t.Setenv("LOCALSTACK_HTTPS_ENDPOINT", srv.URL)
+
+	_, transport := LocalStack(t)
+	tr := transport()
+	t.Cleanup(tr.CloseIdleConnections)
+
+	resp, err := (&http.Client{Transport: tr}).Get(srv.URL)
+	if err != nil {
+		t.Fatalf("GET %s through LocalStack's transport: %v, want it served", srv.URL, err)
+	}
+	_ = resp.Body.Close()
+
+	if tr.DialContext == nil {
+		t.Fatal("LocalStack's transport has no DialContext, want one pinned to the probed address")
+	}
+	if conn, err := tr.DialContext(t.Context(), "tcp", other.Listener.Addr().String()); err == nil {
+		_ = conn.Close()
+		t.Errorf("DialContext of %s, another address: connected, want it refused", other.Listener.Addr())
 	}
 }
