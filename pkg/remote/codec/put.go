@@ -111,9 +111,9 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 // newPlan is the planning pass over src: each chunk held to MaxChunk, hashed
 // through ChunkID and checked against its hash, its body's length taken from
 // the pin's declaration, and the first encoded to learn the census. Then the
-// count is bounded, the name recomputed and checked, and the index's offsets
-// laid out, before any byte is sent (RFC 4 §4.3). The header is version 1's
-// layout, the one version this codec writes.
+// count and the census are bounded, the name recomputed and checked, and the
+// index's offsets laid out, before any byte is sent (RFC 4 §4.3). The header
+// is version 1's layout, the one version this codec writes.
 func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*plan, error) {
 	s := p.s
 	h := &header{version: s.cfg.Version, name: p.name, nonce: p.nonce, chain: p.pin.ID()}
@@ -163,6 +163,9 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 	}
 	if len(h.index) == 0 {
 		return nil, fmt.Errorf("codec: a block of no chunk: %w", remote.ErrInvalid)
+	}
+	if len(h.census) > len(h.index)*censusStages {
+		return nil, fmt.Errorf("codec: a census of %d entries, past the %d a header of %d chunks holds: %w", len(h.census), len(h.index)*censusStages, len(h.index), remote.ErrInvalid)
 	}
 	ids := make([][32]byte, len(h.index))
 	for i, e := range h.index {

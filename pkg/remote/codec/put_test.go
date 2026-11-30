@@ -340,14 +340,16 @@ func TestPutTakesTheTokenPerChunk(t *testing.T) {
 }
 
 // faultyPin is a fault around a real pin: from Encode call failAt on it
-// returns err in place of the pin's answer, and lies about every length by
-// lengthOff and about every census's version by versionOff from call 2 on.
+// returns err in place of the pin's answer, lies about every length by
+// lengthOff and about every census's version by versionOff from call 2 on,
+// and adds extra to every Encode's descriptors.
 type faultyPin struct {
 	transform.Attempt
 	failAt     int
 	err        error
 	lengthOff  int
 	versionOff uint8
+	extra      []transform.Encoded
 	calls      int
 }
 
@@ -367,7 +369,7 @@ func (f *faultyPin) Encode(ctx context.Context, dst []byte, hash [32]byte, plain
 			encs[i].Version += f.versionOff
 		}
 	}
-	return body, encs, err
+	return body, append(encs, f.extra...), err
 }
 
 // An Encode failure, in the planning pass or while sending, is the codec's:
@@ -625,5 +627,49 @@ func TestCensusBoundsDistinctEntries(t *testing.T) {
 	}
 	if _, err := r.s.censusOf(distinct); !errors.Is(err, remote.ErrInvalid) {
 		t.Errorf("censusOf %d distinct encodes: err = %v, want remote.ErrInvalid", len(distinct), err)
+	}
+}
+
+// The put refuses a census past what the reader allows for the block's chunk
+// count, three entries per chunk, so it never stores a header no read accepts.
+func TestPutBoundsTheCensusByChunks(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newRig(t, nil, nil, nil)
+	cs := chunks(1, 100)
+	_, encs, err := r.pin(t).Encode(t.Context(), nil, cs[0].Hash, cs[0].Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := r.s.censusOf(encs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(base) >= censusStages {
+		t.Fatalf("the rig's pin has %d census entries, want fewer than %d to pad", len(base), censusStages)
+	}
+	for _, entries := range []int{censusStages, censusStages + 1} {
+		r := newRig(t, nil, nil, nil)
+		pin := &faultyPin{Attempt: r.pin(t)}
+		for i := len(base); i < entries; i++ {
+			pin.extra = append(pin.extra, transform.Encoded{ID: transform.ID(0xff00 + i)})
+		}
+		name := nameOf(pin, cs)
+		err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{})
+		if entries == censusStages {
+			if err != nil {
+				t.Fatalf("one chunk with %d census entries: Attempt = %v, want nil", entries, err)
+			}
+			if _, err := parseHeader(bytes.NewReader(r.object(t, name)), makeBuf); err != nil {
+				t.Errorf("one chunk with %d census entries: stored header parses to %v, want nil", entries, err)
+			}
+			continue
+		}
+		if !errors.Is(err, remote.ErrInvalid) {
+			t.Errorf("one chunk with %d census entries: Attempt = %v, want remote.ErrInvalid", entries, err)
+		}
+		if r.object(t, name) != nil {
+			t.Errorf("one chunk with %d census entries: block %x stored, want nothing", entries, name)
+		}
 	}
 }
