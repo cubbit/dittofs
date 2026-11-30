@@ -34,22 +34,30 @@ func FreshBucket(tb testing.TB, t Target) *Bucket {
 	return createBucket(tb, t, testPrefix+strings.ToLower(rand.Text()))
 }
 
-// createBucket creates the bucket name on t, removed at cleanup.
+// createBucket creates the bucket name on t, removed at cleanup. The removal
+// is registered before the create, which may have made the bucket though it
+// failed, as one whose reply was lost; remove takes a bucket that is missing.
+// A create answered BucketAlreadyOwnedByYou made it: that is a retry's answer
+// once an earlier attempt's reply was lost.
 func createBucket(tb testing.TB, t Target, name string) *Bucket {
 	tb.Helper()
 	b := &Bucket{Name: name, Admin: t.Admin}
-	in := &s3.CreateBucketInput{Bucket: &b.Name}
-	if t.Region != "us-east-1" {
-		in.CreateBucketConfiguration = &types.CreateBucketConfiguration{LocationConstraint: types.BucketLocationConstraint(t.Region)}
-	}
-	if _, err := b.Admin.CreateBucket(tb.Context(), in); err != nil {
-		tb.Fatalf("creating bucket %s on %s: %v", b.Name, t.Service, err)
-	}
 	tb.Cleanup(func() {
 		if err := b.remove(context.Background()); err != nil {
 			tb.Errorf("removing bucket %s: %v", b.Name, err)
 		}
 	})
+	in := &s3.CreateBucketInput{Bucket: &b.Name}
+	if t.Region != "us-east-1" {
+		in.CreateBucketConfiguration = &types.CreateBucketConfiguration{LocationConstraint: types.BucketLocationConstraint(t.Region)}
+	}
+	_, err := b.Admin.CreateBucket(tb.Context(), in)
+	if apiErr, ok := errors.AsType[smithy.APIError](err); ok && apiErr.ErrorCode() == "BucketAlreadyOwnedByYou" {
+		err = nil
+	}
+	if err != nil {
+		tb.Fatalf("creating bucket %s on %s: %v", b.Name, t.Service, err)
+	}
 	return b
 }
 
@@ -61,7 +69,7 @@ func (b *Bucket) remove(ctx context.Context) error {
 	if err == nil {
 		_, err = b.Admin.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &b.Name})
 	}
-	if apiErr, ok := errors.AsType[smithy.APIError](err); ok && apiErr.ErrorCode() == "NoSuchBucket" {
+	if noSuchBucket(err) {
 		return nil
 	}
 	return err

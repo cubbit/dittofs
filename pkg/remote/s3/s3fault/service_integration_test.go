@@ -5,7 +5,10 @@ package s3fault
 import (
 	"crypto/rand"
 	"errors"
+	"maps"
+	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,11 +103,12 @@ func TestSweepDeletesOnlyOldLeftoversUnderItsPrefix(t *testing.T) {
 	target := Service(t)
 	admin := target.Admin
 	prefix := ownPrefix()
-	own, leftover := prefix+"own", prefix+"leftover"
+	own, leftover := ownName(prefix), ownName(prefix)
 	for _, name := range []string{own, leftover} {
 		createBucket(t, target, name)
 		versioned(t, admin, name)
 	}
+	waitListed(t, admin, prefix, leftover)
 	putVersions(t, admin, own, prefix+"ns/k")
 	putVersions(t, admin, own, "other/k")
 	putVersions(t, admin, leftover, "k")
@@ -140,8 +144,9 @@ func TestSweepDeletesOnlyOldLeftoversUnderItsPrefix(t *testing.T) {
 func TestServiceSweepsOnceOnItsFirstCall(t *testing.T) {
 	target := Service(t)
 	prefix := ownPrefix()
-	first, second := prefix+"first", prefix+"second"
+	first, second := ownName(prefix), ownName(prefix)
 	createBucket(t, target, first)
+	waitListed(t, target.Admin, prefix, first)
 
 	// The cutoff an hour ahead stands for the clock past a killed run's age.
 	got := serviceOn(t, os.Getenv, prefix, time.Now().Add(time.Hour))
@@ -164,7 +169,160 @@ func TestServiceSweepsOnceOnItsFirstCall(t *testing.T) {
 // ownPrefix is a prefix under testPrefix of this test's own, so the sweeps a
 // test runs reach no other run's leftovers.
 func ownPrefix() string {
-	return testPrefix + "sw" + strings.ToLower(rand.Text()[:8]) + "-"
+	return testPrefix + strings.ToLower(rand.Text()[:8])
+}
+
+// ownName is a bucket name under prefix in FreshBucket's shape, which the
+// sweep reaches.
+func ownName(prefix string) string {
+	return prefix + strings.ToLower(rand.Text())[:freshLen-(len(prefix)-len(testPrefix))]
+}
+
+// faulted is target with its Admin through an s3fault transport, which it
+// returns.
+func faulted(t *testing.T, target Target) (Target, *Transport) {
+	t.Helper()
+	var tr *Transport
+	target.Admin = adminClientVia(t, target, func(rt http.RoundTripper) http.RoundTripper { tr = New(rt, nil); return tr })
+	return target, tr
+}
+
+// waitListed polls until ListBuckets under prefix names bucket, for a minute at
+// most, since a production service may list a new bucket a while later.
+func waitListed(t *testing.T, admin *s3.Client, prefix, bucket string) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
+		out, err := admin.ListBuckets(t.Context(), &s3.ListBucketsInput{Prefix: &prefix})
+		if err != nil {
+			t.Fatalf("ListBuckets %s: %v", prefix, err)
+		}
+		for _, b := range out.Buckets {
+			if aws.ToString(b.Name) == bucket {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ListBuckets %s after a minute: %s not listed, want it listed", prefix, bucket)
+		}
+	}
+}
+
+// A leftover the sweep cannot delete does not stop it: the other leftover is
+// deleted, and the error names the one kept.
+func TestSweepGoesPastALeftoverItCannotDelete(t *testing.T) {
+	target := Service(t)
+	ft, tr := faulted(t, target)
+	prefix := ownPrefix()
+	own, a, b := ownName(prefix), ownName(prefix), ownName(prefix)
+	for _, name := range []string{own, a, b} {
+		createBucket(t, target, name)
+	}
+	waitListed(t, target.Admin, prefix, a)
+	waitListed(t, target.Admin, prefix, b)
+	tr.Inject(Rule{Op: "DeleteBucket", Times: 1}, Answer(http.StatusConflict, "BucketNotEmpty", nil))
+
+	err := sweep(t.Context(), ft.Admin, target.Region, own, prefix, time.Now().Add(time.Hour))
+	if err == nil {
+		t.Fatalf("sweep with one leftover's DeleteBucket refused: nil error, want one naming it")
+	}
+	kept, deleted := a, b
+	if !exists(t, target.Admin, a) {
+		kept, deleted = b, a
+	}
+	if !strings.Contains(err.Error(), kept) {
+		t.Errorf("sweep error %q, want it to name %s, the leftover kept", err, kept)
+	}
+	if !gone(t, target.Admin, deleted) {
+		t.Errorf("after the sweep: bucket %s kept, want the sweep to have gone past %s and deleted it", deleted, kept)
+	}
+}
+
+// A leftover gone by the time the sweep deletes it, as one another sweep
+// deleted, counts as swept.
+func TestSweepTakesALeftoverGoneAsSwept(t *testing.T) {
+	target := Service(t)
+	ft, tr := faulted(t, target)
+	prefix := ownPrefix()
+	own, leftover := ownName(prefix), ownName(prefix)
+	for _, name := range []string{own, leftover} {
+		createBucket(t, target, name)
+	}
+	waitListed(t, target.Admin, prefix, leftover)
+	tr.Inject(Rule{Op: "DeleteBucket", Times: 1}, Answer(http.StatusNotFound, "NoSuchBucket", nil))
+
+	if err := sweep(t.Context(), ft.Admin, target.Region, own, prefix, time.Now().Add(time.Hour)); err != nil {
+		t.Errorf("sweep of a leftover answered NoSuchBucket: %v, want nil", err)
+	}
+}
+
+// The sweep keeps an old bucket under its prefix that FreshBucket did not
+// make, as a runner's hand-made one.
+func TestSweepKeepsABucketNotInFreshBucketsShape(t *testing.T) {
+	target := Service(t)
+	prefix := ownPrefix()
+	own, handMade := ownName(prefix), prefix+"-runner"
+	for _, name := range []string{own, handMade} {
+		createBucket(t, target, name)
+	}
+	waitListed(t, target.Admin, prefix, handMade)
+
+	if err := sweep(t.Context(), target.Admin, target.Region, own, prefix, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if !exists(t, target.Admin, handMade) {
+		t.Errorf("after the sweep: bucket %s, not in FreshBucket's shape, deleted, want it kept", handMade)
+	}
+}
+
+// A create answered BucketAlreadyOwnedByYou, as a retry is once the first
+// attempt's reply was lost, made the bucket, and it is removed at cleanup.
+func TestCreateBucketTakesAlreadyOwnedAsCreated(t *testing.T) {
+	target := Service(t)
+	ft, tr := faulted(t, target)
+	name := ownName(ownPrefix())
+	t.Run("create", func(t *testing.T) {
+		// The first attempt, whose reply was lost, made the bucket.
+		if _, err := target.Admin.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: &name}); err != nil {
+			t.Fatalf("CreateBucket %s: %v", name, err)
+		}
+		tr.Inject(Rule{Op: "CreateBucket", Times: 1}, Answer(http.StatusConflict, "BucketAlreadyOwnedByYou", nil))
+		createBucket(t, ft, name)
+	})
+	if !gone(t, target.Admin, name) {
+		t.Errorf("bucket %s after its test: still there, want it removed", name)
+	}
+}
+
+// The sweep's and the cleanup's DeleteObjects carry Content-MD5 and no other
+// checksum header, which LocalStack would accept missing.
+func TestDeleteVersionsSendsContentMD5Only(t *testing.T) {
+	target := Service(t)
+	ft, tr := faulted(t, target)
+	b := FreshBucket(t, target)
+	versioned(t, target.Admin, b.Name)
+	putVersions(t, target.Admin, b.Name, "k")
+
+	if err := deleteVersions(t.Context(), ft.Admin, b.Name, "", time.Time{}); err != nil {
+		t.Fatalf("deleteVersions: %v", err)
+	}
+	var n int
+	for _, r := range tr.Requests() {
+		if r.Op != "DeleteObjects" {
+			continue
+		}
+		n++
+		if r.Header.Get("Content-MD5") == "" {
+			t.Errorf("DeleteObjects headers %v: no Content-MD5, want one", slices.Sorted(maps.Keys(r.Header)))
+		}
+		for h := range r.Header {
+			if strings.HasPrefix(strings.ToLower(h), "x-amz-checksum-") {
+				t.Errorf("DeleteObjects carries %s, want no checksum header but Content-MD5", h)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("deleteVersions sent %d DeleteObjects, want 1", n)
+	}
 }
 
 func versioned(t *testing.T, admin *s3.Client, bucket string) {

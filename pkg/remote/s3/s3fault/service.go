@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
@@ -62,13 +65,15 @@ const (
 // by each row.
 const testPrefix = "dittofs-test-"
 
-// sweepAge is how old a leftover must be before the sweep deletes it: no run
-// lasts longer, so anything older belongs to a run that was killed.
-//
-// ponytail: a constant that must stay at least the go test -timeout of the
-// suite that runs the production rows, kept in step by hand. Derive it from
-// that timeout once the suite's entry exists.
-const sweepAge = 3 * time.Hour
+// sweepAge is how old a leftover must be before the sweep deletes it. A run on
+// a production service must carry a go test -timeout no longer than it
+// (checkTimeout), so no run lasts longer, and anything older belongs to a run
+// that was killed.
+const sweepAge = 12 * time.Hour
+
+// freshLen is the length of rand.Text, which follows testPrefix in the name of
+// every bucket FreshBucket makes.
+const freshLen = 26
 
 // sweepTimeout bounds one sweep, which runs outside any one test's context.
 const sweepTimeout = 10 * time.Minute
@@ -93,36 +98,61 @@ func serviceOn(tb testing.TB, lookup func(string) string, prefix string, before 
 	if t.Endpoint == "" {
 		t = Emulator(tb)
 	} else {
+		if err := checkTimeout(testTimeout()); err != nil {
+			tb.Fatalf("a run on %s: %v", t, err)
+		}
 		t.Admin = adminClient(tb, t)
 	}
 	key := t.Endpoint + "/" + t.Bucket + "/" + prefix
 	sweeps.Lock()
-	err, done := sweeps.done[key]
-	if !done {
+	defer sweeps.Unlock()
+	if !sweeps.done[key] {
+		// Recorded whatever its outcome, so a leftover the sweep cannot
+		// delete is reported once, not retried, and failed, by every call.
+		sweeps.done[key] = true
 		// Not the caller's context: a cancelled test must not leave its
 		// cancellation cached for every later call.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(tb.Context()), sweepTimeout)
-		err = sweep(ctx, t.Admin, t.Region, t.Bucket, prefix, before)
+		err := sweep(ctx, t.Admin, t.Region, t.Bucket, prefix, before)
 		cancel()
-		if err == nil {
-			sweeps.done[key] = nil
+		if err != nil {
+			// decision: a failed sweep is logged, never a failure: a leftover
+			// it cannot delete, as a version under object-lock retention, is
+			// no fault of the test that happened to sweep. Make it an error
+			// if leftovers are ever seen piling up unnoticed.
+			tb.Logf("sweeping the leftovers on %s: %v", t, err)
 		}
-	}
-	sweeps.Unlock()
-	if err != nil {
-		tb.Fatalf("sweeping the leftovers on %s: %v", t, err)
 	}
 	return t
 }
 
 // sweeps records the buckets swept in this test binary, by endpoint, bucket
 // and prefix, so each is swept once, and a test that reaches LocalStack does
-// not stand in for a production service's sweep. A failed sweep is not
-// recorded, so the next call tries again.
+// not stand in for a production service's sweep.
 var sweeps = struct {
 	sync.Mutex
-	done map[string]error
-}{done: map[string]error{}}
+	done map[string]bool
+}{done: map[string]bool{}}
+
+// testTimeout is the binary's go test -timeout; 0 when there is none.
+func testTimeout() time.Duration {
+	f := flag.Lookup("test.timeout")
+	if f == nil {
+		return 0
+	}
+	d, _ := f.Value.(flag.Getter).Get().(time.Duration)
+	return d
+}
+
+// checkTimeout refuses a run on a production service whose -timeout is none
+// or longer than sweepAge, since another run's sweep would take it for a
+// killed one and delete its buckets and keys while it still runs.
+func checkTimeout(d time.Duration) error {
+	if d <= 0 || d > sweepAge {
+		return fmt.Errorf("go test -timeout is %v; set one of at most %v, the age past which another run's sweep deletes this run's buckets", d, sweepAge)
+	}
+	return nil
+}
 
 // Emulator is LocalStack's target whatever the variables say, with a fresh
 // bucket of the test's as its bucket. It skips or fails as LocalStack does
@@ -167,6 +197,9 @@ func readVars(lookup func(string) string) (Target, error) {
 			return Target{}, fmt.Errorf("%s is set but %s is not", envEndpoint, v.name)
 		}
 	}
+	if strings.HasPrefix(t.Bucket, testPrefix) {
+		return Target{}, fmt.Errorf("%s %q starts with %s, which the sweep deletes: name another bucket", envBucket, t.Bucket, testPrefix)
+	}
 	if t.Service == "localstack" {
 		return Target{}, fmt.Errorf("%s is localstack, the name of the emulator's target: name the production service", envService)
 	}
@@ -179,8 +212,18 @@ func readVars(lookup func(string) string) (Target, error) {
 // on a production service it takes the SDK's retries, so one throttled
 // answer does not fail a sweep or a cleanup.
 func adminClient(tb testing.TB, t Target) *s3.Client {
+	return adminClientVia(tb, t, nil)
+}
+
+// adminClientVia is adminClient with its transport wrapped by wrap, when it
+// is not nil.
+func adminClientVia(tb testing.TB, t Target, wrap func(http.RoundTripper) http.RoundTripper) *s3.Client {
 	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: t.Roots}}
 	tb.Cleanup(tr.CloseIdleConnections) // runs after the cleanups registered later
+	var rt http.RoundTripper = tr
+	if wrap != nil {
+		rt = wrap(tr)
+	}
 	o := s3.Options{
 		Region:       t.Region,
 		BaseEndpoint: aws.String(t.Endpoint),
@@ -189,7 +232,7 @@ func adminClient(tb testing.TB, t Target) *s3.Client {
 		// The checksums a test sends are its own, as the store's are.
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
-		HTTPClient:                 &http.Client{Timeout: 30 * time.Second, Transport: tr},
+		HTTPClient:                 &http.Client{Timeout: 30 * time.Second, Transport: rt},
 	}
 	if !t.Production() {
 		o.Retryer = aws.NopRetryer{}
@@ -198,36 +241,57 @@ func adminClient(tb testing.TB, t Target) *s3.Client {
 }
 
 // sweep deletes what a killed run left behind, older than before: every
-// bucket in region named with prefix but bucket itself, and every version
-// and delete marker under prefix in bucket. A run's own leftovers are
-// younger than before, so a run still going keeps them.
+// bucket in region named with prefix in FreshBucket's shape but bucket itself,
+// and every version and delete marker under prefix in bucket. A run's own
+// leftovers are younger than before, so a run still going keeps them. A
+// leftover it cannot delete does not stop it: it goes on to the others and
+// returns every failure joined.
 func sweep(ctx context.Context, admin *s3.Client, region, bucket, prefix string, before time.Time) error {
-	pages := s3.NewListBucketsPaginator(admin, &s3.ListBucketsInput{Prefix: aws.String(prefix)})
+	var errs []error
+	pages := s3.NewListBucketsPaginator(admin, &s3.ListBucketsInput{Prefix: aws.String(prefix), BucketRegion: aws.String(region)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return fmt.Errorf("listing buckets: %w", err)
+			errs = append(errs, fmt.Errorf("listing buckets: %w", err))
+			break
 		}
 		for _, b := range page.Buckets {
 			name := aws.ToString(b.Name)
-			// The prefix is checked here too, since a service may ignore it;
-			// a bucket in another region is another run's to sweep.
-			if name == bucket || !strings.HasPrefix(name, prefix) || !olderThan(b.CreationDate, before) ||
-				(b.BucketRegion != nil && *b.BucketRegion != region) {
+			// The prefix and region are checked here too, since a service may
+			// ignore the filters; a bucket in another region, or listed with
+			// none, is another run's to sweep.
+			if name == bucket || !strings.HasPrefix(name, prefix) || !fresh(name) || !olderThan(b.CreationDate, before) ||
+				aws.ToString(b.BucketRegion) != region {
 				continue
 			}
-			if err := deleteVersions(ctx, admin, name, "", time.Time{}); err != nil {
-				return fmt.Errorf("emptying bucket %s: %w", name, err)
+			err := deleteVersions(ctx, admin, name, "", time.Time{})
+			if err == nil {
+				_, err = admin.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &name})
 			}
-			if _, err := admin.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &name}); err != nil {
-				return fmt.Errorf("deleting bucket %s: %w", name, err)
+			// A bucket gone already was swept by another run's sweep.
+			if err != nil && !noSuchBucket(err) {
+				errs = append(errs, fmt.Errorf("deleting bucket %s: %w", name, err))
 			}
 		}
 	}
 	if err := deleteVersions(ctx, admin, bucket, prefix, before); err != nil {
-		return fmt.Errorf("deleting keys under %s in %s: %w", prefix, bucket, err)
+		errs = append(errs, fmt.Errorf("deleting keys under %s in %s: %w", prefix, bucket, err))
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+// fresh reports whether name has FreshBucket's shape, testPrefix and then
+// freshLen characters of lowered base32, so the sweep reaches no bucket a run
+// did not make.
+func fresh(name string) bool {
+	rest, ok := strings.CutPrefix(name, testPrefix)
+	return ok && len(rest) == freshLen && strings.Trim(rest, "abcdefghijklmnopqrstuvwxyz234567") == ""
+}
+
+// noSuchBucket reports whether err is the service's NoSuchBucket.
+func noSuchBucket(err error) bool {
+	apiErr, ok := errors.AsType[smithy.APIError](err)
+	return ok && apiErr.ErrorCode() == "NoSuchBucket"
 }
 
 // olderThan reports whether the service's time t is before before. A time

@@ -50,6 +50,8 @@ func TestReadVars(t *testing.T) {
 		{"no bucket", without(envBucket), Target{}, envBucket + " is not"},
 		{"the emulator's name", func() map[string]string { m := without(envService); m[envService] = "localstack"; return m }(),
 			Target{}, envService + " is localstack"},
+		{"a bucket the sweep reaches", func() map[string]string { m := without(envBucket); m[envBucket] = testPrefix + "runner"; return m }(),
+			Target{}, envBucket + ` "` + testPrefix + `runner" starts with`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := readVars(func(k string) string { return c.vars[k] })
@@ -62,8 +64,16 @@ func TestReadVars(t *testing.T) {
 			if err != nil {
 				t.Fatalf("readVars error %v, want none", err)
 			}
+			// Compared apart, since a target prints with no credential.
+			if got.AccessKeyID != c.want.AccessKeyID {
+				t.Errorf("readVars AccessKeyID differs from %s's value", envKeyID)
+			}
+			if got.SecretAccessKey != c.want.SecretAccessKey {
+				t.Errorf("readVars SecretAccessKey differs from %s's value", envSecret)
+			}
+			got.AccessKeyID, got.SecretAccessKey = c.want.AccessKeyID, c.want.SecretAccessKey
 			if got != c.want {
-				t.Fatalf("readVars target %+v, want %+v", got, c.want)
+				t.Errorf("readVars target %+v, want %+v", got, c.want)
 			}
 		})
 	}
@@ -98,6 +108,49 @@ func TestATargetPrintsNoCredential(t *testing.T) {
 		out := fmt.Sprintf(verb, tg)
 		if strings.Contains(out, "CANARY") || strings.Contains(out, "canary") {
 			t.Errorf("Sprintf(%q, target) = %q, want neither the access key nor the secret", verb, out)
+		}
+	}
+}
+
+// Only FreshBucket's shape is fresh: testPrefix, then 26 characters of
+// lowered base32.
+func TestFresh(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want bool
+	}{
+		{testPrefix + strings.Repeat("a", freshLen), true},
+		{testPrefix + "abcdefghijklmnopqrstuvwxyz", true},
+		{testPrefix + "234567abcdefghijklmnopqrst", true},
+		{testPrefix + strings.Repeat("a", freshLen-1), false},
+		{testPrefix + strings.Repeat("a", freshLen+1), false},
+		{testPrefix + "runner", false},
+		{testPrefix + strings.Repeat("a", freshLen-1) + "1", false},
+		{testPrefix + strings.Repeat("a", freshLen-1) + "-", false},
+		{testPrefix + strings.Repeat("A", freshLen), false},
+		{"other-" + strings.Repeat("a", freshLen+7), false},
+	} {
+		if got := fresh(c.name); got != c.want {
+			t.Errorf("fresh(%q) = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A run on a production service needs a -timeout, and one no longer than
+// the age past which another run's sweep deletes its buckets.
+func TestCheckTimeout(t *testing.T) {
+	for _, c := range []struct {
+		d    time.Duration
+		want bool // refused
+	}{
+		{0, true},
+		{-time.Second, true},
+		{time.Minute, false},
+		{sweepAge, false},
+		{sweepAge + time.Second, true},
+	} {
+		if err := checkTimeout(c.d); (err != nil) != c.want {
+			t.Errorf("checkTimeout(%v) = %v, want refused %v", c.d, err, c.want)
 		}
 	}
 }
