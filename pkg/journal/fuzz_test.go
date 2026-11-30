@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/model"
@@ -25,6 +26,8 @@ type world struct {
 }
 
 func newWorld(env *fuzz.Env) (*world, error) {
+	prof.Watch(env.T, prof.Options{})
+
 	open, _ := journaltest.ModelTargets(env.T)
 	tgt, done, err := open()
 	if err != nil {
@@ -58,8 +61,12 @@ func modelOk(m *model.Model, _ fuzz.Args, got fuzz.Result) ([]*model.Model, erro
 }
 
 var (
-	jShare   = fuzz.Enum("share", 0, 1)
-	jFile    = fuzz.Enum("file", 0, 1, 2, 3)
+	jShare = fuzz.Enum("share", 0, 1)
+	jFile  = fuzz.Enum("file", 0, 1, 2, 3)
+	// decision: the far window (the end of the largest file, where an offset
+	// plus a length nears the int64 limit) is deliberately not drawn: the offsets
+	// stay within the segment cap, like the converted corpora. The boundary
+	// overflow side stays with the classic conformance draws for now.
 	jOff     = fuzz.Choice("off", 0, 1, 3, 8, 16, 24, 26, 30, 54, 66, 78, 79, 96, 140, 155, 209, 232, 256, 512, 769, 2047, 2048, 3732, 4095, 4096, 4960, 6143, 8191, 8192, 9986, 16384, 18254, 28929, 29953, 39170, 42470, 58070, 58078, 58190, 58947, 59392, 65378)
 	jLen     = fuzz.Choice("len", 0, 1, 2, 4, 8, 9, 12, 16, 23, 32, 42, 58, 60, 63, 64, 165, 230, 250, 255, 503, 512, 519, 573, 579, 634, 687, 710, 803, 987, 1016, 1022, 1024, 2048, 2049)
 	jPattern = fuzz.Pattern("pattern")
@@ -229,21 +236,21 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Handle.MarkOffloaded", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Unmark", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Release", Why: "stub: returns ErrNotImplemented"},
-			{Name: "journal.Handle.Reserve", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
-			{Name: "journal.Handle.CloneTarget", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
-			{Name: "journal.Handle.Since", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
-			{Name: "journal.Handle.Extents", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
-			{Name: "journal.Handle.Files", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
-			{Name: "journal.Handle.DirtyFiles", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
-			{Name: "journal.Journal.SyncMarks", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
-			{Name: "journal.Journal.MarksRecorded", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
-			{Name: "journal.Journal.Strand", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
-			{Name: "journal.Journal.Draw", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
-			{Name: "journal.Journal.NextVersion", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
-			{Name: "journal.Journal.SetVersionLimit", Why: "not driven yet: an op for it comes with the second phase of the fuzz target"},
-			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
-			{Name: "journal.Journal.Stats", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
-			{Name: "journal.Journal.Losses", Why: "read by Compare after every step; an op that drives it comes with the second phase"},
+			{Name: "journal.Handle.Reserve", Why: "not driven as an operation yet"},
+			{Name: "journal.Handle.CloneTarget", Why: "not driven as an operation yet"},
+			{Name: "journal.Handle.Since", Why: "read by Compare after every step; not driven as an operation yet"},
+			{Name: "journal.Handle.Extents", Why: "read by Compare after every step; not driven as an operation yet"},
+			{Name: "journal.Handle.Files", Why: "read by Compare after every step; not driven as an operation yet"},
+			{Name: "journal.Handle.DirtyFiles", Why: "read by Compare after every step; not driven as an operation yet"},
+			{Name: "journal.Journal.SyncMarks", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.MarksRecorded", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.Strand", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.Draw", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.NextVersion", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.SetVersionLimit", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; not driven as an operation yet"},
+			{Name: "journal.Journal.Stats", Why: "not checked: counters only, no state the model owns"},
+			{Name: "journal.Journal.Losses", Why: "not checked: published events the model does not consume"},
 		},
 		MaxSteps: 64,
 	}
@@ -517,6 +524,25 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"repack": model.OpRepack, "forget": model.OpForget, "reopen": model.OpReopen,
 		"crash": model.OpCrash, "crash_torn": model.OpCrash, "crash_reordered": model.OpCrash,
 	}
+	type crashWant struct {
+		kind model.CrashKind
+		arg  func(c []int, names []string) uint64
+	}
+	argOf := func(param string) func([]int, []string) uint64 {
+		return func(c []int, names []string) uint64 {
+			for i, n := range names {
+				if n == param {
+					return uint64(c[i])
+				}
+			}
+			return 0
+		}
+	}
+	crashOf := map[string]*crashWant{
+		"crash":           {model.CrashLost, argOf("")},
+		"crash_torn":      {model.CrashTorn, argOf("bytes")},
+		"crash_reordered": {model.CrashReordered, argOf("seed")},
+	}
 	domains := map[string][]int{
 		"share": {0, 1}, "file": {0, 1, 2, 3},
 		"off":     {0, 1, 66, 2047, 2048, 4095, 4096, 6143, 8191, 8192, 16384, 65378},
@@ -560,6 +586,8 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 			switch {
 			case s.Op != opOf[o.name]:
 				t.Errorf("%s: op %v, want %v", text, s.Op, opOf[o.name])
+			case crashOf[o.name] != nil && s != model.CrashStep(crashOf[o.name].kind, crashOf[o.name].arg(c, names)):
+				t.Errorf("%s: step %+v, want the crash step of %v", text, s, crashOf[o.name].kind)
 			case s.Share < 0 || s.Share > 1 || s.File < 0 || s.File > 3:
 				t.Errorf("%s: share %d file %d, want share 0 or 1, file 0 to 3", text, s.Share, s.File)
 			case s.Off < 0 || s.Len < 0:
