@@ -236,17 +236,34 @@ func compareCensus(a, b *censusEntry) int {
 	)
 }
 
-// readFull fills p from r. A short read is a truncated header, malformed; any
-// other read error is r's, returned as itself.
+// readFull fills p from r. r ending early is a truncated header, malformed;
+// any other read error is r's, returned as itself, even one that is
+// io.ErrUnexpectedEOF, as a dropped connection's body read returns.
 func readFull(r io.Reader, p []byte) error {
-	_, err := io.ReadFull(r, p)
-	if err == io.EOF || err == io.ErrUnexpectedEOF { // io.ReadFull's own, never r's wrapping one
+	src := &sourceReader{r: r}
+	_, err := io.ReadFull(src, p)
+	switch {
+	case src.err != nil:
+		return fmt.Errorf("codec: reading the header: %w", src.err)
+	case err != nil:
 		return malformed("header is truncated")
 	}
-	if err != nil {
-		return fmt.Errorf("codec: reading the header: %w", err)
-	}
 	return nil
+}
+
+// sourceReader keeps r's own read error, anything but io.EOF, apart from
+// io.ReadFull's report of r ending early, which may carry the same value.
+type sourceReader struct {
+	r   io.Reader
+	err error
+}
+
+func (s *sourceReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && err != io.EOF {
+		s.err = err
+	}
+	return n, err
 }
 
 // malformed is a header refusal: remote.ErrCorrupt, naming what failed.
