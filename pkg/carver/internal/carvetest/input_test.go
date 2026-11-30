@@ -178,9 +178,10 @@ func TestSeededPrefix(t *testing.T) {
 // input's size, so a count taken over these inputs counts only the code under
 // test. The counts are taken over the whole stream rather than per call, so a
 // reader that allocates on some reads only is caught too. MemStats counts the
-// whole process, and a collection running in the window allocates, so it
-// counts on one P with the collector held off. Both settings are process-wide,
-// so it must never call t.Parallel.
+// whole process, and a collection in the window can add an allocation to it,
+// so the test counts on one P with the collector off, which holds only while
+// GOMEMLIMIT is unset. Both settings are process-wide, so it must never call
+// t.Parallel.
 func TestAllocsSeededInput(t *testing.T) {
 	if prof.RaceEnabled {
 		t.Skip("allocation counts are taken without the race detector")
