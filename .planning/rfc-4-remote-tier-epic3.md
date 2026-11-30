@@ -356,8 +356,10 @@ docs/internals/rfcs/rfc-4-remote-tier.md   T3.3, T3.5  Appendix B's LocalStack 4
   - **`CLAUDE.md`, "Integration":** CI starts LocalStack for `integration`, over HTTPS, at
     `LOCALSTACK_HTTPS_ENDPOINT`.
   - **`pkg/remote/s3/s3fault`**, landing with its first function:
-    - `func LocalStack(tb testing.TB) (endpoint string, roots *x509.CertPool)` returns the endpoint
-      and a pool holding only the served certificate (D8). It skips or fails as D13 says.
+    - `func LocalStack(tb testing.TB) (endpoint string, transport func() *http.Transport)` returns
+      the endpoint and a factory of transports, each trusting a pool holding only the served
+      certificate (D8), captured inside it, and dialling only the address the probe reached. It
+      skips or fails as D13 says.
     - Consumers: T3.2 to T3.5, E4's and E5's tests, the RFC 3 plan's B5 and the RFC 8 offload
       plan's epic 21.
 - **Acceptance criteria:**

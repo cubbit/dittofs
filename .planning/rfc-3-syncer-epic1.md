@@ -210,7 +210,8 @@ that subtasks and tests can cite them.
   root interface, so `pool` exports only `New`, `Config` and `Clock`. `Config` holds the two
   worker counts (the only settings, R18), the per-worker inputs (R20), the block target, the
   clock and a logger, and no tracer,
-  since RFC 25 §6.1 gives the fetch span to the engine and the syncer opens none. `New` refuses a count below one, a `Max` below 1 MiB, a non-positive input and a
+  since RFC 25 §6.1 gives the fetch span to the engine and the syncer opens none. `New` refuses a count below one, a `Max` below 1 MiB, a `MaxDecodeLen`
+  below `Max`, a non-positive `HeaderCap`, a `BlockTarget` outside 1 MiB to 64 MiB and a
   nil clock or logger, naming the field (R19). `Register` refuses a probe left off, with a
   `decision:` marker naming its first caller, an immutable backup location (RFC 4 §4.14), and
   saying the refusal goes when that caller lands. The block target is set per namespace, from
@@ -433,8 +434,8 @@ pkg/syncer/                     RFC 3's contract
   half's `Workers`. Consumed by E2's harness, which builds the syncer, by E3 to E7, which replace
   the stubs, and by RFC 8 offload plan epic 21, which calls `New`.
 - **Acceptance criteria:**
-  - `New` refuses a worker count below one in either half, a `Max` below 1 MiB, a non-positive
-    `MaxDecodeLen`, `HeaderCap` or `BlockTarget`, and a nil `Clock`
+  - `New` refuses a worker count below one in either half, a `Max` below 1 MiB, a `MaxDecodeLen`
+    below `Max`, a non-positive `HeaderCap`, a `BlockTarget` outside 1 MiB to 64 MiB, and a nil `Clock`
     or `Logger`, naming the field; a valid `Config` is accepted.
   - `Stats().Upload.Workers` and `Stats().Fetch.Workers` are the two counts, set apart.
   - `Register` refuses `Probes{PutProbe: false}` or `Probes{GetProbe: false}` as D1 says, with

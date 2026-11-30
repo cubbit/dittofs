@@ -489,12 +489,13 @@ test/suites.yaml           T4.1, T4.8  carver-allocs reaches ./internal/blake3; 
     subtask's pull request.
   - `internal/params`, with D2's `decision:`:
     ```go
-    // Settings gains idKey [32]byte.
+    // Settings gains idKey *[32]byte: behind a pointer, a printed Settings shows an
+    // address, never the key.
 
     // WithChunkIDKey returns s holding key as its chunk-ID key. It trusts its caller.
     func WithChunkIDKey(s Settings, key [32]byte) Settings
 
-    // ChunkIDKey is the chunk-ID key s holds; zero on the zero value.
+    // ChunkIDKey is the chunk-ID key s holds; zero on the zero value, whose idKey is nil.
     func ChunkIDKey(s Settings) [32]byte
     ```
   - `NewSettings` stores the chunk-ID key it has checked (E3's T3.1).
