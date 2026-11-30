@@ -190,10 +190,10 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	}
 	size := ch.Changes(entity.AttrSize)
 	if size {
-		switch {
-		case f.IsDir():
-			return vfs.WCC{}, vfs.ErrIsDir
-		case !f.IsRegular() && !f.IsStream(), ch.Size < 0:
+		if err := content(f); err != nil {
+			return vfs.WCC{}, err
+		}
+		if ch.Size < 0 {
 			return vfs.WCC{}, vfs.ErrInvalid
 		}
 	}

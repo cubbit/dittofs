@@ -275,6 +275,32 @@ func (e *CrossError) Is(target error) bool {
 	return target == ErrCross
 }
 
+// TypeError is the typed value of ErrNotDir, ErrIsDir and ErrInvalid when a
+// call is refused for the type of a file one of its handles names; a refusal
+// for an entry met by name carries none. Under errors.Is it matches Err and
+// any *TypeError equal to it: every field is part of the kind.
+type TypeError struct {
+	Err     error // ErrNotDir, ErrIsDir or ErrInvalid: the sentinel it matches
+	Symlink bool  // that file is a symbolic link
+}
+
+func (e *TypeError) Error() string {
+	switch {
+	case e.Err == nil:
+		return "vfs: refused for a file's type: unknown"
+	case e.Symlink:
+		return e.Err.Error() + ": the symbolic link a handle names"
+	}
+	return e.Err.Error() + ": the file a handle names"
+}
+
+func (e *TypeError) Is(target error) bool {
+	if t, ok := target.(*TypeError); ok {
+		return t != nil && *t == *e
+	}
+	return target != nil && target == e.Err
+}
+
 // kindName is the name of kind k, or "unknown" for a kind no name is
 // declared for, the zero value of a kind numbered from one included.
 func kindName[K ~uint8](names []string, k K) string {

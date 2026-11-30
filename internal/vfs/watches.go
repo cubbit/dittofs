@@ -122,7 +122,7 @@ func (fs *Filesystem) Watch(ctx context.Context, c vfs.Call, w vfs.WatchSpec) (v
 	case err != nil:
 		return vfs.WatchID{}, storeErr(err)
 	case !d.IsDir():
-		return vfs.WatchID{}, vfs.ErrNotDir
+		return vfs.WatchID{}, typeErr(vfs.ErrNotDir, d)
 	}
 	if err := fs.authz.Decide(ctx, a.caller, vfs.OpWatch, w.Dir, nil, nil, entity.ListDirectory); err != nil {
 		return vfs.WatchID{}, storeErr(err)

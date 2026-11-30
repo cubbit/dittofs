@@ -75,6 +75,13 @@ func storeErr(err error) error {
 	return fmt.Errorf("%w: %v", vfs.ErrUnavailable, err)
 }
 
+// typeErr is sentinel, refusing a call for the type of f, a file one of the
+// call's handles names, as RFC 17 §4.3's TypeError, its Symlink set for a
+// symbolic link.
+func typeErr(sentinel error, f vfs.File) error {
+	return &vfs.TypeError{Err: sentinel, Symlink: f.IsSymlink()}
+}
+
 // neutral reports whether err is, or wraps, one of the service's errors.
 func neutral(err error) bool {
 	for _, e := range vfs.Errors() {

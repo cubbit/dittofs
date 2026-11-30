@@ -58,7 +58,7 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 	}
 	defer release()
 	if a == nil {
-		return vfs.OpenResult{}, fs.pseudoOpen(ctx, at, req.Disposition)
+		return vfs.OpenResult{}, fs.pseudoOpen(ctx, at, len(req.Name) > 0, req.Disposition)
 	}
 	if req.Reconnect != nil {
 		return fs.reconnect(ctx, a, c, req)
@@ -203,12 +203,17 @@ func runAfter(f func()) {
 // deny its creator a right the create needs.
 func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vfs.OpenRequest, h vfs.Handle, f vfs.File, created bool) (vfs.OpenResult, func(), error) {
 	overwrite := overwrites(req.Disposition) && !created
-	if overwrite && f.IsDir() {
-		return vfs.OpenResult{}, nil, vfs.ErrIsDir
-	}
 	var via vfs.Handle
 	if len(req.Name) > 0 {
 		via = req.Dir
+	}
+	if overwrite {
+		if err := content(f); err != nil {
+			if via != nil { // an entry met by name, which no handle of the call names
+				err = err.(*vfs.TypeError).Err
+			}
+			return vfs.OpenResult{}, nil, err
+		}
 	}
 	access := req.Access &^ vfs.MaximumAllowed
 	if overwrite {
@@ -385,21 +390,26 @@ func forOpen(cp authz.Caller, c vfs.Call, backup bool) authz.Caller {
 	return cp
 }
 
-// pseudoOpen answers an open in the pseudo-filesystem, h a pseudo directory.
+// pseudoOpen answers an open in the pseudo-filesystem, h a pseudo directory,
+// by a name in it when named, else of h itself.
 //
 // decision: an open there is refused, as every node is a directory no client
 // may change: ErrReadOnly for one that may create, as a change there is,
 // ErrIsDir otherwise, as NFSv4 never opens a directory and SMB never reaches
-// the pseudo-filesystem. Overturned by an adapter opening a pseudo directory
-// to list it.
-func (fs *Filesystem) pseudoOpen(ctx context.Context, h vfs.Handle, d vfs.Disposition) error {
+// the pseudo-filesystem; a TypeError for h itself, the bare sentinel for an
+// entry met by name. Overturned by an adapter opening a pseudo directory to
+// list it.
+func (fs *Filesystem) pseudoOpen(ctx context.Context, h vfs.Handle, named bool, d vfs.Disposition) error {
 	if _, err := fs.pseudoNode(ctx, h); err != nil {
 		return err
 	}
-	if creates(d) {
+	switch {
+	case creates(d):
 		return vfs.ErrReadOnly
+	case named:
+		return vfs.ErrIsDir
 	}
-	return vfs.ErrIsDir
+	return &vfs.TypeError{Err: vfs.ErrIsDir}
 }
 
 // creates reports whether d creates a file the name does not name.
