@@ -160,6 +160,9 @@ func (s *Session) Commit(id uint32, owner *resources.Buf, reply []byte, cache bo
 
 	sl.seq, sl.key, sl.cached, sl.used = sl.next, sl.nextKey, false, true
 
+	// ponytail: a cached reply bigger than MaxCached is kept as uncached, so its
+	// resend answers NFS4ERR_RETRY_UNCACHED_REP. Refuse the member that would
+	// overflow with NFS4ERR_REP_TOO_BIG_TO_CACHE before it runs (RFC 21 section 3.1).
 	if cache && len(reply) <= int(s.Fore.MaxCached) {
 		if sl.reply == nil {
 			sl.reply = make([]byte, 0, s.Fore.MaxCached)

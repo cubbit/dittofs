@@ -299,7 +299,9 @@ func (r *replayStage) slotOf(hd recorded) (*Session, wire.Sequence, bool) {
 // with hd's transaction ID, or nothing: a new request, a request in flight, a
 // retry of an uncached reply and every error are answered by the SEQUENCE
 // member, from the slot's verdict, and so is a retry on a connection the
-// session is not bound to, under SP4_MACH_CRED, which the member refuses.
+// session is not bound to, under SP4_MACH_CRED or when the session or the
+// connection is gone, which the member refuses. A retry that hits the slot on
+// any other unbound connection binds it.
 func (r *replayStage) lookupSlot(
 	ctx context.Context, hd recorded, sess *Session, seq wire.Sequence,
 ) (*resources.Buf, error) {
@@ -308,6 +310,13 @@ func (r *replayStage) lookupSlot(
 	}
 
 	if sess.Check(seq.Slot, seq.SeqID, callerKey(hd.(core.Header)), hd.record()) != SlotReplay {
+		return nil, nil
+	}
+
+	// A retry answered here never reaches the SEQUENCE member, so an unbound
+	// connection is bound on the hit as the member would (RFC 8881 section
+	// 2.10.3.1). The member refuses it when Bind does not take it.
+	if r.bound != nil && !r.bound.Has(sess.ID) && !r.sessions.Bind(sess, r.bound) {
 		return nil, nil
 	}
 

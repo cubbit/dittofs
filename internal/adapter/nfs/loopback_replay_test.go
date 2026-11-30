@@ -1672,6 +1672,45 @@ func TestASlotMovesOnAfterACachedAndAnUncachedSequence(t *testing.T) {
 	}
 }
 
+// A retry answered from the slot never reaches the SEQUENCE member, so the
+// lookup binds the connection it came on under SP4_NONE, as the member does
+// (RFC 8881 section 2.10.3.1): a client that reconnects and gets its retry
+// replayed finds the connection bound.
+func TestAReplayedSequenceBindsItsConnection(t *testing.T) {
+	var reg *protocol.Sessions
+
+	_, _, srv := replaying(t, allVersions, func(s *replayShape) { reg = s.reg })
+	sess := newSession(t, reg)
+	addr := serving(t, srv)
+	c1, c2 := client(t, addr), client(t, addr)
+
+	xid := uint32(40)
+	call := sessionCall(sess, 1, 0, true, opAccess)
+	call.XID = &xid
+
+	first, err := c1.Do(within(t), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := reg.Conns(sess); got != 1 {
+		t.Fatalf("the fore channel holds %d connections after the first call, want 1", got)
+	}
+
+	again, err := c2.Do(within(t), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(first.Body, again.Body) {
+		t.Errorf("the retry was not answered with the slot's reply: %x, want %x", again.Body, first.Body)
+	}
+
+	if got := reg.Conns(sess); got != 2 {
+		t.Errorf("the fore channel holds %d connections after the replayed retry, want 2", got)
+	}
+}
+
 // The resend of a cached SEQUENCE whose copy cannot take its charge from the
 // held reply pool closes its connection with nothing written, as the resend of
 // a stored v3 call does (RFC 7530 3.1.1: a server never drops a request and
