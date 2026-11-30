@@ -142,7 +142,7 @@ func connOf(cfg KMIPConfig, now func() time.Time) (*serviceConn, error) {
 			return nil, fmt.Errorf("provider: read KMIP.ServerCA: %w", err)
 		}
 	}
-	tlsCfg, err := kmip.TLSConfig(cert, cfg.ClientKey, ca)
+	tlsCfg, err := kmip.TLSConfig(cert, cfg.ClientKey, ca, cfg.ServerCA == "")
 	if err != nil {
 		return nil, fmt.Errorf("provider: KMIP client of %s: %w", cfg.Endpoint, err)
 	}

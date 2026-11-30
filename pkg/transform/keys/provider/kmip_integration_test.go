@@ -87,7 +87,7 @@ func liveKMIP(t *testing.T) live {
 		t.Fatalf("read DITTOFS_TEST_KMIP_KEY: %v", err)
 	}
 	cert := readFile(t, l.certPath)
-	tlsCfg, err := kmip.TLSConfig(cert, l.clientKey, readFile(t, l.caPath))
+	tlsCfg, err := kmip.TLSConfig(cert, l.clientKey, readFile(t, l.caPath), false)
 	if err != nil {
 		t.Fatalf("the harness's TLS configuration: %v", err)
 	}

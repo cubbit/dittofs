@@ -63,7 +63,7 @@ func TestTLSConfig(t *testing.T) {
 	certPEM, keyPEM := selfSigned(t)
 	_, otherKeyPEM := selfSigned(t)
 
-	cfg, err := TLSConfig(certPEM, keyPEM, nil)
+	cfg, err := TLSConfig(certPEM, keyPEM, nil, true)
 	if err != nil {
 		t.Fatalf("TLSConfig without a CA: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestTLSConfig(t *testing.T) {
 		t.Fatalf("MinVersion = %#x, want TLS 1.2", cfg.MinVersion)
 	}
 
-	cfg, err = TLSConfig(certPEM, keyPEM, certPEM)
+	cfg, err = TLSConfig(certPEM, keyPEM, certPEM, false)
 	if err != nil {
 		t.Fatalf("TLSConfig with a CA: %v", err)
 	}
@@ -85,16 +85,19 @@ func TestTLSConfig(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		cert, key, ca []byte
+		systemRoots   bool
 		want          string
 	}{
-		{"client cert not PEM", []byte("garbage"), keyPEM, nil, "load client cert"},
-		{"key not PEM", certPEM, []byte("garbage"), nil, "load client cert"},
-		{"key not the cert's", certPEM, otherKeyPEM, nil, "private key does not match public key"},
-		{"empty CA", certPEM, keyPEM, []byte{}, "server CA has no PEM certs"},
-		{"CA not PEM", certPEM, keyPEM, []byte("not a pem certificate"), "server CA has no PEM certs"},
+		{"client cert not PEM", []byte("garbage"), keyPEM, nil, true, "load client cert"},
+		{"key not PEM", certPEM, []byte("garbage"), nil, true, "load client cert"},
+		{"key not the cert's", certPEM, otherKeyPEM, nil, true, "private key does not match public key"},
+		{"empty CA", certPEM, keyPEM, []byte{}, false, "server CA has no PEM certs"},
+		{"nil CA without the system roots", certPEM, keyPEM, nil, false, "server CA has no PEM certs"},
+		{"CA not PEM", certPEM, keyPEM, []byte("not a pem certificate"), false, "server CA has no PEM certs"},
+		{"CA beside the system roots", certPEM, keyPEM, certPEM, true, "a server CA given beside the system roots"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := TLSConfig(tc.cert, tc.key, tc.ca); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := TLSConfig(tc.cert, tc.key, tc.ca, tc.systemRoots); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("TLSConfig: error %v, want one naming %q", err, tc.want)
 			}
 		})
@@ -173,13 +176,24 @@ func getPayload(t testing.TB, objectType kmip14.ObjectType, material []byte) ttl
 	t.Helper()
 	p := kmip.GetResponsePayload{ObjectType: objectType, UniqueIdentifier: "uid-1"}
 	if material != nil {
-		p.SymmetricKey = &kmip.SymmetricKey{KeyBlock: kmip.KeyBlock{
-			KeyFormatType:          kmip14.KeyFormatTypeRaw,
-			KeyValue:               &kmip.KeyValue{KeyMaterial: material},
-			CryptographicAlgorithm: kmip14.CryptographicAlgorithmAES,
-			CryptographicLength:    len(material) * 8,
-		}}
+		p.SymmetricKey = &kmip.SymmetricKey{KeyBlock: rawAES(material)}
 	}
+	return getPayloadOf(t, p)
+}
+
+// rawAES is the key block of material as a raw, unwrapped AES key.
+func rawAES(material []byte) kmip.KeyBlock {
+	return kmip.KeyBlock{
+		KeyFormatType:          kmip14.KeyFormatTypeRaw,
+		KeyValue:               &kmip.KeyValue{KeyMaterial: material},
+		CryptographicAlgorithm: kmip14.CryptographicAlgorithmAES,
+		CryptographicLength:    len(material) * 8,
+	}
+}
+
+// getPayloadOf is p as the decoded payload of a successful Get.
+func getPayloadOf(t testing.TB, p kmip.GetResponsePayload) ttlv.TTLV {
+	t.Helper()
 	raw, err := decodeResponse(kmip14.OperationGet, response(t, kmip14.OperationGet, kmip14.ResultStatusSuccess, 0, p))
 	if err != nil {
 		t.Fatalf("decodeResponse of a successful Get: %v", err)
@@ -208,6 +222,8 @@ func TestDecodeResponse(t *testing.T) {
 			[]string{"Get failed", "status=OperationFailed", "reason=ItemNotFound", "no such object"}},
 		{"success with no payload", response(t, kmip14.OperationGet, kmip14.ResultStatusSuccess, 0, nil), []string{"Get payload is not TTLV", "<nil>"}},
 		{"not TTLV", ttlv.TTLV{1, 2, 3}, []string{"unmarshal Get response"}},
+		{"another operation", response(t, kmip14.OperationLocate, kmip14.ResultStatusSuccess, 0, kmip.GetResponsePayload{UniqueIdentifier: "uid-1"}),
+			[]string{"Get response names operation Locate"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := decodeResponse(kmip14.OperationGet, tc.msg)
@@ -245,6 +261,13 @@ func TestDecodeSymmetricKey(t *testing.T) {
 	}{
 		{"not a symmetric key", getPayload(t, kmip14.ObjectTypeSecretData, material), "is not a symmetric key"},
 		{"no SymmetricKey", getPayload(t, kmip14.ObjectTypeSymmetricKey, nil), "missing SymmetricKey"},
+		{"another UID", getPayloadOf(t, kmip.GetResponsePayload{ObjectType: kmip14.ObjectTypeSymmetricKey, UniqueIdentifier: "uid-2",
+			SymmetricKey: &kmip.SymmetricKey{KeyBlock: rawAES(material)}}), `names UID "uid-2"`},
+		{"not Raw", symmetric(t, func(kb *kmip.KeyBlock) { kb.KeyFormatType = kmip14.KeyFormatTypeTransparentSymmetricKey }), "want Raw"},
+		{"wrapped", symmetric(t, func(kb *kmip.KeyBlock) {
+			kb.KeyWrappingData = &kmip.KeyWrappingData{WrappingMethod: kmip14.WrappingMethodEncrypt}
+		}), "is wrapped"},
+		{"not AES", symmetric(t, func(kb *kmip.KeyBlock) { kb.CryptographicAlgorithm = kmip14.CryptographicAlgorithmDES3 }), "want AES"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := decodeSymmetricKey("uid-1", tc.raw)
@@ -253,6 +276,15 @@ func TestDecodeSymmetricKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+// symmetric is a Get of uid-1 whose raw AES key block of 32 bytes edit
+// changes.
+func symmetric(t *testing.T, edit func(*kmip.KeyBlock)) ttlv.TTLV {
+	t.Helper()
+	kb := rawAES(bytes.Repeat([]byte{0xA7}, 32))
+	edit(&kb)
+	return getPayloadOf(t, kmip.GetResponsePayload{ObjectType: kmip14.ObjectTypeSymmetricKey, UniqueIdentifier: "uid-1", SymmetricKey: &kmip.SymmetricKey{KeyBlock: kb}})
 }
 
 // stateAttrPayload is the decoded payload of a GetAttributes answering attrs.
@@ -384,7 +416,7 @@ func closedEndpoint(t *testing.T) string {
 func TestDialClosedListener(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	certPEM, keyPEM := selfSigned(t)
-	tlsCfg, err := TLSConfig(certPEM, keyPEM, certPEM)
+	tlsCfg, err := TLSConfig(certPEM, keyPEM, certPEM, false)
 	if err != nil {
 		t.Fatalf("TLSConfig: %v", err)
 	}
@@ -448,7 +480,7 @@ func silentListener(t *testing.T, serve func(net.Conn)) string {
 func TestTimeout(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	certPEM, keyPEM := selfSigned(t)
-	clientCfg, err := TLSConfig(certPEM, keyPEM, certPEM)
+	clientCfg, err := TLSConfig(certPEM, keyPEM, certPEM, false)
 	if err != nil {
 		t.Fatalf("TLSConfig: %v", err)
 	}
@@ -501,7 +533,7 @@ func TestTimeout(t *testing.T) {
 func TestCancelAfterHandshake(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	certPEM, keyPEM := selfSigned(t)
-	clientCfg, err := TLSConfig(certPEM, keyPEM, certPEM)
+	clientCfg, err := TLSConfig(certPEM, keyPEM, certPEM, false)
 	if err != nil {
 		t.Fatalf("TLSConfig: %v", err)
 	}

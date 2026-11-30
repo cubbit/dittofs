@@ -67,9 +67,10 @@ func (c *Client) Endpoint() string { return c.endpoint }
 
 // TLSConfig builds the client's TLS configuration from PEM bytes: the client
 // certificate and its key, and the CA the server's certificate must chain
-// to. A nil CA trusts the system roots; a CA that holds no certificate is
-// refused.
-func TLSConfig(clientCertPEM, clientKeyPEM, serverCAPEM []byte) (*tls.Config, error) {
+// to. systemRoots trusts the system roots instead of a CA, and then no CA
+// may be given; without it, a CA that holds no certificate, nil included, is
+// refused, so missing CA bytes never fall back to the system roots.
+func TLSConfig(clientCertPEM, clientKeyPEM, serverCAPEM []byte, systemRoots bool) (*tls.Config, error) {
 	cert, err := tls.X509KeyPair(clientCertPEM, clientKeyPEM)
 	if err != nil {
 		return nil, fmt.Errorf("kmip: load client cert: %w", err)
@@ -78,13 +79,17 @@ func TLSConfig(clientCertPEM, clientKeyPEM, serverCAPEM []byte) (*tls.Config, er
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   tls.VersionTLS12,
 	}
-	if serverCAPEM != nil {
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(serverCAPEM) {
-			return nil, errors.New("kmip: server CA has no PEM certs")
+	if systemRoots {
+		if serverCAPEM != nil {
+			return nil, errors.New("kmip: a server CA given beside the system roots")
 		}
-		tlsCfg.RootCAs = pool
+		return tlsCfg, nil
 	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(serverCAPEM) {
+		return nil, errors.New("kmip: server CA has no PEM certs")
+	}
+	tlsCfg.RootCAs = pool
 	return tlsCfg, nil
 }
 
@@ -139,7 +144,7 @@ func (c *Client) Do(ctx context.Context, op kmip14.Operation, payload any) (ttlv
 
 // decodeResponse returns the payload of the one batch item a response
 // message carries, or the failure the item reports, by its status and
-// reason names.
+// reason names. An item that names another operation than op is refused.
 func decodeResponse(op kmip14.Operation, msg ttlv.TTLV) (ttlv.TTLV, error) {
 	var resp kmip.ResponseMessage
 	if err := unmarshal(msg, &resp); err != nil {
@@ -149,6 +154,9 @@ func decodeResponse(op kmip14.Operation, msg ttlv.TTLV) (ttlv.TTLV, error) {
 		return nil, fmt.Errorf("kmip: %v response has no batch items", op)
 	}
 	item := resp.BatchItem[0]
+	if item.Operation != op {
+		return nil, fmt.Errorf("kmip: %v response names operation %v", op, item.Operation)
+	}
 	if item.ResultStatus != kmip14.ResultStatusSuccess {
 		return nil, &StatusError{Op: op, Status: item.ResultStatus, Reason: item.ResultReason, Message: item.ResultMessage}
 	}
@@ -170,11 +178,16 @@ func (c *Client) GetSymmetricKey(ctx context.Context, uid string) ([]byte, error
 	return decodeSymmetricKey(uid, raw)
 }
 
-// decodeSymmetricKey reads the key material out of a Get response payload.
+// decodeSymmetricKey reads the key material out of a Get response payload,
+// refusing a payload of another UID than uid and a key that is not a raw,
+// unwrapped AES key.
 func decodeSymmetricKey(uid string, raw ttlv.TTLV) ([]byte, error) {
 	var payload kmip.GetResponsePayload
 	if err := unmarshal(raw, &payload); err != nil {
 		return nil, fmt.Errorf("kmip: decode Get payload of key %s: %w", uid, err)
+	}
+	if payload.UniqueIdentifier != uid {
+		return nil, fmt.Errorf("kmip: Get response of key %s names UID %q", uid, payload.UniqueIdentifier)
 	}
 	if payload.ObjectType != kmip14.ObjectTypeSymmetricKey {
 		return nil, fmt.Errorf("kmip: key %s is not a symmetric key (got object type %v)", uid, payload.ObjectType)
@@ -182,7 +195,16 @@ func decodeSymmetricKey(uid string, raw ttlv.TTLV) ([]byte, error) {
 	if payload.SymmetricKey == nil {
 		return nil, fmt.Errorf("kmip: Get response of key %s missing SymmetricKey", uid)
 	}
-	key, err := extractSymmetricKeyMaterial(payload.SymmetricKey.KeyBlock.KeyValue)
+	kb := payload.SymmetricKey.KeyBlock
+	switch {
+	case kb.KeyFormatType != kmip14.KeyFormatTypeRaw:
+		return nil, fmt.Errorf("kmip: key %s has key format %v, want Raw", uid, kb.KeyFormatType)
+	case kb.KeyWrappingData != nil:
+		return nil, fmt.Errorf("kmip: key %s is wrapped", uid)
+	case kb.CryptographicAlgorithm != kmip14.CryptographicAlgorithmAES:
+		return nil, fmt.Errorf("kmip: key %s has algorithm %v, want AES", uid, kb.CryptographicAlgorithm)
+	}
+	key, err := extractSymmetricKeyMaterial(kb.KeyValue)
 	if err != nil {
 		return nil, fmt.Errorf("kmip: key %s: %w", uid, err)
 	}

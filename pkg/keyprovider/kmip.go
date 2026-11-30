@@ -167,7 +167,7 @@ func buildKMIPTLSConfig(cfg Config) (*tls.Config, error) {
 			return nil, fmt.Errorf("keyprovider: read kmip server CA: %w", err)
 		}
 	}
-	tlsCfg, err := kmip.TLSConfig(certPEM, keyPEM, caPEM)
+	tlsCfg, err := kmip.TLSConfig(certPEM, keyPEM, caPEM, cfg.ServerCA == "")
 	if err != nil {
 		return nil, fmt.Errorf("keyprovider: %w", err)
 	}
