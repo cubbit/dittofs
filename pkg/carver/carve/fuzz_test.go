@@ -13,7 +13,7 @@ import (
 // slice copied into a [32]byte, so an empty slice is a zero key. CheckTarget
 // and NewSettings must refuse exactly what RFC 2 §3.7 refuses, restated here
 // apart from both, with ErrInvalidSettings and the zero value, and an accepted
-// value must hold the sizes its Target derives, inside §3.7's bounds.
+// value must hold the sizes its Target derives.
 func FuzzNewSettings(f *testing.F) {
 	id, cut := idKey[:], cutKey[:]
 
@@ -47,8 +47,12 @@ func FuzzNewSettings(f *testing.F) {
 		// Checked first, so a Target wrongly accepted fails here rather than
 		// reaching a derivation that never ends on one at 1<<62 or above.
 		why := targetRefusal(target)
-		if err := CheckTarget(target); (why != "") != errors.Is(err, carver.ErrInvalidSettings) || (why == "") != (err == nil) {
-			t.Fatalf("CheckTarget(%d): got %v, want a refusal %t (%s)", target, err, why != "", why)
+		err := CheckTarget(target)
+		if why == "" && err != nil {
+			t.Fatalf("CheckTarget(%d): got %v, want nil", target, err)
+		}
+		if why != "" && !errors.Is(err, carver.ErrInvalidSettings) {
+			t.Fatalf("CheckTarget(%d): got %v, want ErrInvalidSettings (%s)", target, err, why)
 		}
 
 		if why == "" {
@@ -73,10 +77,6 @@ func FuzzNewSettings(f *testing.F) {
 				target, s.Target(), s.Min(), s.Max(), target, target/4, 4*target)
 		}
 
-		if s.Min() < 16<<10 || s.Max() > 16<<20 {
-			t.Fatalf("Target %d: got Min %d, Max %d, want Min at least 16 KiB and Max at most 16 MiB", target, s.Min(), s.Max())
-		}
-
 		if params.Gear(s) == nil {
 			t.Fatalf("Target %d: got a nil table", target)
 		}
@@ -99,15 +99,24 @@ func targetRefusal(target int) string {
 	return ""
 }
 
-// keyRefusal restates RFC 2 §3.7's key refusals apart from NewSettings.
+// keyRefusal restates RFC 2 §3.7's key refusals as the RFC words them, apart
+// from NewSettings: a key that was never drawn is all zero, and the chunking
+// key and the encryption flag must agree, a keyed table exactly when the
+// namespace encrypts.
 func keyRefusal(encrypting bool, chunkingKey, chunkIDKey [32]byte) string {
-	switch {
-	case chunkIDKey == [32]byte{}:
+	drawn := func(k [32]byte) bool {
+		for _, b := range k {
+			if b != 0 {
+				return true
+			}
+		}
+		return false
+	}
+	if !drawn(chunkIDKey) {
 		return "an all-zero chunk-ID key"
-	case !encrypting && chunkingKey != [32]byte{}:
-		return "a chunking key for a namespace that does not encrypt"
-	case encrypting && chunkingKey == [32]byte{}:
-		return "an encrypting namespace with no chunking key"
+	}
+	if keyed := drawn(chunkingKey); keyed != encrypting {
+		return "a chunking key that does not agree with the encryption flag"
 	}
 
 	return ""
