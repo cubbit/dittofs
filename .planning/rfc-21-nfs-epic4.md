@@ -1080,9 +1080,10 @@ PR 3 beside PR 1.
     before T4.4 starts, since T4.4, T4.6, T4.9 and T4.11 build against those texts; the
     alternative adds them to this pull request. E3's T3.4 RFC 21 pull request also writes a MOUNT
     case of §11.5, `ErrLogonFailure`'s (E3's R22), which D3's cells do not include; the two differ in
-    form, a case in a row whose cell names NFSv3 and NLM against D3's MOUNT column. Neither goes first:
-    whichever lands second adds its own beside the other's, the rule D2 gives for E6's fields, and
-    adapts to the table as the first left it. The other epics' amendments touch other lines: E5's T5.2 adds `FilesystemInfo.MountedOn` and
+    form, a case in a row whose cell names NFSv3 and NLM against D3's MOUNT column. E3's T3.4 goes
+    first, since T4.3 and T4.6 build on the table it creates (they depend on T3.4, and T4.4 on
+    T4.3). This epic's pull request rebases on it, adds D3's cells beside T3.4's case and adapts to
+    the table as T3.4 left it, the way D2 does for E6's fields. The other epics' amendments touch other lines: E5's T5.2 adds `FilesystemInfo.MountedOn` and
     `Capabilities.UTF8Only` to RFC 17 §3.0 and rewords RFC 17 §4.9 and RFC 20 §4.10, and E5's
     document adds the `ErrInvalid` row of §11.5; E6's ACL amendment adds fields to `CreateArgs`
     and `AttrChange` beside D2's (D2); E3's touches RFC 20 §4.4, §4.7 and §5.5 and RFC 21 §2.2;

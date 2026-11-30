@@ -1406,7 +1406,7 @@ Questions pending the user's answer. Each recommended option is written in place
   store (RFC 16 §2.3) and reaches no adapter.
   - (a) **Recommended:** RFC 20 §3.4's `Deps` gains `Server struct{ Installation [16]byte; Node
     [16]byte }`, filled by the node at build, which knows both; constant for the adapter's life, so
-    no service call per `EXCHANGE_ID`. One RFC 20 pull request, with Q3's.
+    no service call per `EXCHANGE_ID`. Merged in #6637; Q3's goes in the next RFC 20 pull request.
   - (b) RFC 17 adds a read, `vfs.Service.Server(ctx) (installation [16]byte, node uint64, err
     error)`, called once by `nfs.New`: no `Deps` change, one more service method every
     implementation and `vfstest` wrapper carries.
