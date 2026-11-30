@@ -271,13 +271,14 @@ func newRig(t testing.TB, names []string, known []uint8, edit func(*Config)) *ri
 		edit(&cfg)
 	}
 	d := Deps{Logger: slog.New(slog.NewTextHandler(r.logs, nil)), Recorder: r.rec, CPU: tokens{r.tr}}
-	if known == nil {
-		known = []uint8{1}
-	}
 	var err error
-	r.s, err = newStore(r.st, cfg, d, known)
+	if known == nil {
+		r.s, err = New(r.st, cfg, d)
+	} else {
+		r.s, err = newStore(r.st, cfg, d, known)
+	}
 	if err != nil {
-		t.Fatalf("newStore: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	return r
 }

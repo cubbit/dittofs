@@ -886,3 +886,27 @@ func TestGetCancelledIsTheCtxs(t *testing.T) {
 		})
 	}
 }
+
+// New with every field set builds a codec whose Get reads back what its put
+// stored, and whose Health answers the store's own probe.
+func TestNewBuildsAWorkingCodec(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	// The rig builds through newStore, so only the New below is under test.
+	recs := &records{m: map[remote.Name][]transform.Encoded{}, missing: remote.ErrNotFound}
+	r := newRig(t, nil, []uint8{1}, func(c *Config) { c.Census = recs.lookup })
+	g := &getRig{rig: r, recs: recs, pin: r.pin(t)}
+	cs := chunks(2, 100)
+	name, _ := g.put(t, cs)
+	s, err := New(g.st, g.s.cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: &series{}, CPU: tokens{&trace{}}})
+	if err != nil {
+		t.Fatalf("New with every field set: %v, want a codec", err)
+	}
+	got := collect(s.Get(t.Context(), name, nil, remote.Meter{}))
+	if len(got.errs) != 0 || len(got.chunks) != len(cs) || !bytes.Equal(got.chunks[0].Bytes, cs[0].Bytes) || !bytes.Equal(got.chunks[1].Bytes, cs[1].Bytes) {
+		t.Errorf("Get through New's codec yielded %d chunks and %v, want both chunks", len(got.chunks), got.errs)
+	}
+	if err := s.Health(t.Context(), remote.DirGet); err != nil {
+		t.Errorf("Health(DirGet) through New's codec = %v, want the in-memory store's nil", err)
+	}
+}
