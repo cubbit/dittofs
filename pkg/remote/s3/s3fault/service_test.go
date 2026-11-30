@@ -8,8 +8,8 @@ import (
 )
 
 // The variables name a production target only when all six are set; none
-// set is LocalStack, and any missing beside one set is an error naming it,
-// never LocalStack.
+// set is LocalStack, and some set and some missing is an error naming a
+// missing one, never LocalStack.
 func TestReadVars(t *testing.T) {
 	full := map[string]string{
 		envService: "scaleway-fr-par", envEndpoint: "https://s3.fr-par.scw.cloud", envRegion: "fr-par",
@@ -37,8 +37,11 @@ func TestReadVars(t *testing.T) {
 	}{
 		{"none set", nil, Target{}, ""},
 		{"all but the endpoint", without(envEndpoint), Target{}, envEndpoint + " is not set"},
-		{"only the secret", map[string]string{envSecret: "fake-secret"}, Target{}, envEndpoint + " is not set"},
-		{"only the bucket", map[string]string{envBucket: "runner-bucket"}, Target{}, envEndpoint + " is not set"},
+		{"only the service", map[string]string{envService: "x"}, Target{}, envEndpoint + " is not set"},
+		{"only the region", map[string]string{envRegion: "x"}, Target{}, envEndpoint + " is not set"},
+		{"only the access key", map[string]string{envKeyID: "x"}, Target{}, envEndpoint + " is not set"},
+		{"only the secret", map[string]string{envSecret: "x"}, Target{}, envEndpoint + " is not set"},
+		{"only the bucket", map[string]string{envBucket: "x"}, Target{}, envEndpoint + " is not set"},
 		{"all six", full, prod, ""},
 		{"no service", without(envService), Target{}, envService + " is not"},
 		{"no region", without(envRegion), Target{}, envRegion + " is not"},

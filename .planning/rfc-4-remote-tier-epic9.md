@@ -183,10 +183,9 @@ tests can cite them.
   name recorded with results, `cubbit-ds3`, `scaleway-fr-par`), `_ENDPOINT`, `_REGION`,
   `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` and `_BUCKET`, the bucket whose fresh prefixes are the
   disposable namespaces. With all six unset the target is LocalStack; with `_ENDPOINT` set and
-  another missing, `Service` fails the test naming the missing one, and with any other set and
-  `_ENDPOINT` unset it fails naming `_ENDPOINT` (decided by the user, so a misspelled endpoint
-  variable never sends a production run to LocalStack), since a half-set run is a mistake, not
-  an absent service. Each service is one run. The credential must be allowed to create and delete
+  another missing, `Service` fails the test naming the missing one; with any other set and
+  `_ENDPOINT` unset it fails naming `_ENDPOINT`, so a misspelled endpoint never sends a production
+  run to LocalStack (decided by the user). A half-set run is a mistake, not an absent service. Each service is one run. The credential must be allowed to create and delete
   buckets, for the fresh buckets: the runner's own, by hand, in a project holding nothing else.
   Prior art: the harness's `DITTOFS_TEST_KMIP_*` variables (`test/harness/needs/needs.go`,
   checked); rclone's integration tests take one remote per run from its configuration (from
@@ -346,7 +345,7 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
 
   ```go
   // Target is the S3 service a row runs against: a production service named by the
-  // DITTOFS_TEST_S3_* variables, or LocalStack when DITTOFS_TEST_S3_ENDPOINT is unset.
+  // DITTOFS_TEST_S3_* variables, or LocalStack when none of them is set.
   type Target struct {
       Service, Endpoint, Region    string
       AccessKeyID, SecretAccessKey string
@@ -367,7 +366,7 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
   credentials), T9.3's rows, T9.4's benchmarks and T9.5's rows.
 - **Acceptance criteria:**
   - With all six variables unset, `Service` is LocalStack's endpoint, roots and a fresh bucket;
-    with it set, `Emulator` still is.
+    with them set, `Emulator` still is.
   - With `_ENDPOINT` set and any other variable empty, the test fails naming that variable; with
     any other set and `_ENDPOINT` empty, it fails naming `_ENDPOINT`.
   - Two `FreshBucket` calls give two buckets on the target; a bucket with versioning on and two
@@ -420,7 +419,7 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
     scripted row.
   - A `Target` method that makes a disposable namespace in the target's bucket, named with the
     `dittofs-test-` prefix T9.1's sweep deletes under, so a killed run's namespaces are swept;
-    every row that opens a namespace in `Bucket` takes its prefix from it (decided by the user).
+    every row that opens a namespace in `Target.Bucket` takes its prefix from it (decided by the user).
     T9.1's `decision:` marker at `testPrefix` is withdrawn with it.
   - `test/suites.yaml`: `remote-service` (D4), whose `decision:` comment names the §6.1 ledger row
     that would move it to `nightly` and what CI needs for it (one credential per service allowed

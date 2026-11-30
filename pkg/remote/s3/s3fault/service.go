@@ -21,7 +21,7 @@ import (
 )
 
 // Target is the S3 service a row runs against: a production service named by the
-// DITTOFS_TEST_S3_* variables, or LocalStack when DITTOFS_TEST_S3_ENDPOINT is unset.
+// DITTOFS_TEST_S3_* variables, or LocalStack when none of them is set.
 type Target struct {
 	Service, Endpoint, Region    string
 	AccessKeyID, SecretAccessKey string
@@ -41,8 +41,8 @@ func (t Target) String() string {
 // GoString is String, so %#v leaks no credential either.
 func (t Target) GoString() string { return t.String() }
 
-// The variables naming a production service; with the endpoint unset the
-// target is LocalStack.
+// The variables naming a production service; with none set the target is
+// LocalStack.
 const (
 	envService  = "DITTOFS_TEST_S3_SERVICE"
 	envEndpoint = "DITTOFS_TEST_S3_ENDPOINT"
@@ -74,7 +74,7 @@ const sweepAge = 3 * time.Hour
 const sweepTimeout = 10 * time.Minute
 
 // Service is the target the DITTOFS_TEST_S3_* variables name, or LocalStack's
-// with DITTOFS_TEST_S3_ENDPOINT unset. A production target's bucket is the
+// with none of them set. A production target's bucket is the
 // caller's own; LocalStack's is a fresh bucket of the test's. Its first call
 // on a bucket in a test binary sweeps what killed runs left there.
 func Service(tb testing.TB) Target {
@@ -157,7 +157,7 @@ func readVars(lookup func(string) string) (Target, error) {
 		return Target{}, nil
 	}
 	if t.Endpoint == "" {
-		return Target{}, fmt.Errorf("%s is not set but other DITTOFS_TEST_S3_* variables are: set it to the production endpoint, or unset them all for LocalStack", envEndpoint)
+		return Target{}, fmt.Errorf("%s is not set but other DITTOFS_TEST_S3_* variables are; set it, or unset them all for LocalStack", envEndpoint)
 	}
 	for _, v := range []struct{ name, value string }{
 		{envService, t.Service}, {envRegion, t.Region}, {envKeyID, t.AccessKeyID},
