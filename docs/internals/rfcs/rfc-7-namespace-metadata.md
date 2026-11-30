@@ -914,7 +914,7 @@ func (f File) HasContent() bool                 // Regular or Stream: goes throu
 func (f File) HasFlag(x FileFlags) bool         // and IsHidden, IsReadOnly, IsImmutable, IsAppendOnly
 func (f File) FSMode() fs.FileMode              // type bits plus Mode, for io/fs and logs
 func (f File) Validate() error                  // type-specific fields set only for their type
-func (f File) Apply(a Attrs) File               // the File a SetAttrs would produce
+func (f File) Apply(a Attrs, now time.Time) File // the File a SetAttrs would produce; now is the store's time, for a time a sets to the server's (§9.4)
 
 func (t FileType) String() string               // "regular", "directory", …
 
@@ -928,6 +928,8 @@ func (a ACL) Mode(owner Principal) uint32                // the Mode this ACL im
 func (a ACL) WithMode(mode uint32, owner Principal) ACL  // chmod's merge (§2.6) on a file owner owns
 
 func (a Attrs) WithMode(m uint32) Attrs         // builders set the mask; and WithOwner, WithTimes, WithSize, …
+func (a Attrs) WithModifyNow() Attrs            // and WithAccessNow: the server's time, not a given one (§9.4)
+func ServerTime(now, prev time.Time) time.Time  // now, or one microsecond past prev where now is not later (§9.4)
 func (u Usage) Exceeds(l Limit) bool            // and Add
 ```
 
@@ -2308,7 +2310,13 @@ that moves backward, or repeats, keeps a stale cache alive.
   `Access` when the server chooses them — set by a write, or by a set-attribute
   to server time — are set to the later of the primary's clock and one
   microsecond past the value the file already has, so a primary whose clock is
-  behind its predecessor's never moves them backward. A time the client gives —
+  behind its predecessor's never moves them backward. That clamp is
+  `ServerTime`, written once in `pkg/metadata/entity`. A set-attribute to
+  server time names it in `Attrs` (`AttrAccessNow`, `AttrModifyNow`, beside
+  `AttrAccess`, `AttrModify`) and carries no time: the store applies it with its
+  own clock, `Apply(a, now)` given the transaction's time, so no layer above the
+  store reads a clock for it. A create whose request names the server's time
+  keeps the time the create itself stamped. A time the client gives —
   `utimensat` with a time, or any protocol's set to a client time — **MUST** be
   stored as given, earlier or later than the current value:
   archive, copy and synchronisation tools restore past times, and a
@@ -2511,7 +2519,10 @@ type Capacity interface {
 
 // Attrs names the fields a SetAttrs changes; unset fields are untouched.
 // Size and Modify here are a client's explicit set, applied through an
-// existence commit, never written to the File directly (§2.5).
+// existence commit, never written to the File directly (§2.5). AttrAccessNow
+// and AttrModifyNow, set beside AttrAccess and AttrModify, ask for the
+// server's time instead of the one Attrs carries: Apply draws it from the
+// store's clock, clamped by ServerTime (§9.4).
 type Attrs struct {
 	Mask                  AttrMask
 	Owner, Group          Principal

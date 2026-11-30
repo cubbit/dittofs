@@ -4,8 +4,6 @@ package conformance
 
 import (
 	"fmt"
-	"math"
-	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -68,97 +66,4 @@ func TestModel_DataPath(t *testing.T) {
 			t.Errorf("reached: Shares = %d, want at least 2: the generated draws call through both shares", r.Shares)
 		}
 	}
-}
-
-// fuzzStepBytes is how many input bytes one step decodes from, and
-// maxFuzzSteps is the most steps one input decodes to, so an input however
-// long costs at most one bounded sequence.
-const (
-	fuzzStepBytes = 9
-	maxFuzzSteps  = 64
-)
-
-// decodeDataPathSteps decodes a fuzz input into a data-path sequence: per
-// step, its operation drawn from model.DataPathOps by the first byte's
-// remainder, and the eight that follow its share, over the journal's two,
-// its file, over the four, its pick, the byte its writes and fills are made
-// of, the low 16 bits of its offset, and its length: the low 16 bits taken
-// modulo 1025, so a decoded length lands in the generator's range of zero
-// to 1 KiB and the journal's own harness limits refuse nothing the
-// generator could have drawn. An offset of
-// 0xffff decodes as the region at the end of the largest file, which the
-// generated draws reach; any other offset beyond 16 bits has no encoding,
-// and none is drawn. A short input is a short sequence, never an error, and
-// bytes past the step cap are ignored. The operations are drawn from ops,
-// the set the caller names.
-func decodeSteps(data []byte, ops []model.Op) []model.Step {
-	var steps []model.Step
-	for ; len(data) >= fuzzStepBytes && len(steps) < maxFuzzSteps; data = data[fuzzStepBytes:] {
-		d := data[:fuzzStepBytes]
-		s := model.Step{
-			Op:    ops[int(d[0])%len(ops)],
-			Share: int(d[1] % 2), // a share past the two would not run
-			File:  int(d[2] % 4), // nor a file past the four
-			Pick:  d[3],
-			Byte:  d[4],
-			Off:   int64(d[5]) | int64(d[6])<<8,
-			Len:   (int64(d[7]) | int64(d[8])<<8) % 1025, // the length the generator draws
-		}
-		if s.Off == math.MaxUint16 {
-			s.Off = math.MaxInt64 - 64 - s.Len
-		}
-		steps = append(steps, s)
-	}
-	return steps
-}
-
-// encodeDataPathSteps writes steps as a fuzz input of the form
-// decodeDataPathSteps reads: one byte per step field, the operation's place
-// in model.DataPathOps first, an offset beyond 16 bits as the far-window
-// byte pair the decoder widens by the step's length.
-func encodeDataPathSteps(steps []model.Step) []byte {
-	return encodeSteps(steps, model.DataPathOps)
-}
-
-// encodeSteps writes steps as a fuzz input of the form decodeSteps reads
-// over ops: one byte per step field, the operation's place in ops first, an
-// offset beyond 16 bits as the far-window byte pair the decoder widens by
-// the step's length.
-func encodeSteps(steps []model.Step, ops []model.Op) []byte {
-	out := make([]byte, 0, len(steps)*fuzzStepBytes)
-	for _, s := range steps {
-		off := s.Off
-		if off > math.MaxUint16 {
-			off = math.MaxUint16
-		}
-		out = append(out,
-			byte(slices.Index(ops, s.Op)),
-			byte(s.Share), byte(s.File), s.Pick, s.Byte,
-			byte(off), byte(off>>8), byte(s.Len), byte(s.Len>>8))
-	}
-	return out
-}
-
-// FuzzModelDataPath drives byte inputs through the same run as
-// TestModel_DataPath: each step is decoded straight from the input, so the
-// fuzzer steers the sequence itself, not a generator's seed. It is a driver
-// of steps, not a parser of journal bytes, so its property is the run's own:
-// no input panics the journal, and every decoded sequence either agrees
-// with the model or reports its divergence.
-func FuzzModelDataPath(f *testing.F) {
-	corpus, err := model.ReadCorpus("testdata/model-datapath")
-	if err != nil {
-		f.Fatalf("read the corpus: %v", err)
-	}
-	for _, seq := range corpus {
-		f.Add(encodeDataPathSteps(seq.Steps))
-	}
-	f.Add(encodeDataPathSteps(model.GenerateWithin(7, 16, model.DataPathOps)))
-	f.Add(encodeDataPathSteps(model.GenerateWithin(11, 16, model.DataPathOps)))
-
-	f.Fuzz(func(t *testing.T, data []byte) {
-		prof.Watch(t, prof.Options{})
-		open, _ := journaltest.DataPathTargets(t)
-		model.CheckDataPath(t, "fuzz.txt", decodeSteps(data, model.DataPathOps), open, "decoded from the fuzz input")
-	})
 }

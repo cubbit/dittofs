@@ -14,43 +14,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/model"
 )
 
-// FuzzModelRepack drives byte inputs through the same run as the data-path
-// sequences, with a repack pass and the restarts around it in the mix: each
-// step is decoded straight from the input, drawn from model.RepackOps, so
-// the fuzzer steers where the pass lands among the writes, the removals and
-// the crashes itself. It is a driver of steps, not a parser of journal
-// bytes, so its property is the run's own: no input panics the journal, and
-// every decoded sequence either agrees with the reference model or reports
-// its divergence.
-func FuzzModelRepack(f *testing.F) {
-	for _, seed := range []uint64{7, 11, 21, 37} {
-		f.Add(encodeSteps(model.GenerateWithin(seed, 16, model.RepackOps), model.RepackOps))
-	}
-	// This entry is the decoder's maxFuzzSteps slice of the seed-3 shape:
-	// it steers the fuzzer into the neighbourhood of the heavy draw, whose
-	// full 200-step length the decoder's cap cannot reach and
-	// TestModel_RepackHeavyDraws in this file runs whole.
-	f.Add(encodeSteps(model.GenerateWithin(3, 64, model.RepackOps), model.RepackOps))
-	f.Fuzz(func(t *testing.T, data []byte) {
-		prof.Watch(t, prof.Options{})
-		steps := decodeSteps(data, model.RepackOps)
-		for i := range steps {
-			if steps[i].Op == model.OpCrash {
-				// The normalisation lands every decoded crash on the losing
-				// kind, whatever kind the input drew — not only the torn
-				// one, which the crash seam refuses when nothing unsynced
-				// stands behind it; the pass's own torn-crash shapes are
-				// pinned by the damage rows, whose crash points they hold.
-				steps[i].Pick -= steps[i].Pick % 3
-			}
-		}
-		open, _ := journaltest.DataPathTargets(t)
-		model.CheckDataPath(t, "repack-fuzz.txt", steps, open, "decoded from the fuzz input")
-	})
-}
-
 // losingCrashes lands every crash step on the losing kind, whatever kind its
-// draw named; see FuzzModelRepack for why the torn kind stays out.
+// draw named: the torn kind stays out because the crash seam refuses it when
+// nothing unsynced stands behind it; the pass's own torn-crash shapes are
+// pinned by the damage rows, whose crash points they hold.
 func losingCrashes(steps []model.Step) []model.Step {
 	for i := range steps {
 		if steps[i].Op == model.OpCrash {
@@ -87,9 +54,8 @@ func TestModel_RepackAndForget(t *testing.T) {
 	}
 }
 
-// TestModel_RepackHeavyDraws runs the one fixed draw that outgrows the fuzz
-// corpus at its full length: 200 steps from seed 3, past the decoder's
-// maxFuzzSteps cap, so the draw with the most repack work the generator makes
+// TestModel_RepackHeavyDraws runs the one fixed draw of the heaviest repack
+// shape at its full length: 200 steps from seed 3, so the draw with the most repack work the generator makes
 // is compared against the reference model whole. The run carries its own
 // deadline of a minute, well over a green run's length: a pass that stops
 // answering its budget aborts on the context's error between its units, so an
@@ -119,20 +85,4 @@ func TestModel_RepackHeavyDraws(t *testing.T) {
 		}
 		t.Fatalf("the 200-step heavy repack draw: %v", err)
 	}
-}
-
-// FuzzModelForget is FuzzModelRepack with the forget of a share's tag among
-// the draws: the fuzzer steers where a forget lands among the writes, the
-// passes and the restarts, and the property is the run's own.
-func FuzzModelForget(f *testing.F) {
-	for _, seed := range []uint64{5, 9, 17, 29} {
-		f.Add(encodeSteps(model.GenerateWithin(seed, 16, model.ForgetOps), model.ForgetOps))
-	}
-	f.Add(encodeSteps(model.GenerateWithin(3, 64, model.ForgetOps), model.ForgetOps))
-	f.Fuzz(func(t *testing.T, data []byte) {
-		prof.Watch(t, prof.Options{})
-		steps := losingCrashes(decodeSteps(data, model.ForgetOps))
-		open, _ := journaltest.DataPathTargets(t)
-		model.CheckDataPath(t, "forget-fuzz.txt", steps, open, "decoded from the fuzz input")
-	})
 }

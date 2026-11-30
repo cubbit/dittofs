@@ -268,10 +268,9 @@ the FoundationDB image below.
 
 ### Docker Compose
 
-> **Does not run on this version.** The repository's `docker-compose.yml` uses
-> `docker/config.yaml`, which names neither the key files nor the API certificate,
-> runs no `dfs init`, and its setup script (`docker/bootstrap.sh`) calls the released
-> server's API. Use the single container above.
+> **Partly runs on this version.** The default profile initialises and serves the
+> API but provisions no share; `COMPOSE_PROFILES=s3-backend` stops at the store
+> create. Use the single container above.
 
 ## FoundationDB metadata
 

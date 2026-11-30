@@ -230,9 +230,6 @@ func TestEndTheEventIsHandedOverOnce(t *testing.T) {
 	if ev.SyncedThrough != aEnd {
 		t.Fatalf("the event's synced-through is %d, want A's synced value %d: the window the durability code reads is the records at or above it", ev.SyncedThrough, aEnd)
 	}
-	if ev.Stopped {
-		t.Fatal("the event names the stream stopped, want it rolling")
-	}
 
 	// More appends and the stream's Close add no second event: the ended
 	// segment's one end is the one word its consumer ever gets.

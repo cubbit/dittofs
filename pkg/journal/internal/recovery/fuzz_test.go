@@ -217,7 +217,7 @@ func FuzzOpen(f *testing.F) {
 }
 
 // FuzzTakenSegment runs the refused open's segment judgment over arbitrary
-// slot bytes: whatever the file holds, TakenSegment answers true only over
+// slot bytes: whatever the file holds, TakenSegment answers true exactly over
 // bytes that decode as a segment header — a header that verifies, or a
 // foreign journal's that verifies under the identity it names — and never
 // panics. Only the bytes the read returns are judged, so the independent
@@ -233,15 +233,18 @@ func FuzzTakenSegment(f *testing.F) {
 		r := newRig(t)
 		r.write(name, data)
 
-		if TakenSegment(context.Background(), r.runDeps(), []string{name}) {
-			hdr := data
-			if len(hdr) > format.SegmentHeaderSize {
-				hdr = hdr[:format.SegmentHeaderSize]
-			}
-			_, derr := format.DecodeSegmentHeader(hdr, core.JournalID{})
-			if derr != nil && !errors.Is(derr, format.ErrForeign) {
-				t.Fatalf("TakenSegment answered true over %d bytes that decode to err %v, want true only over a header that verifies or names a foreign journal", len(data), derr)
-			}
+		taken := TakenSegment(context.Background(), r.runDeps(), []string{name})
+		hdr := data
+		if len(hdr) > format.SegmentHeaderSize {
+			hdr = hdr[:format.SegmentHeaderSize]
+		}
+		_, derr := format.DecodeSegmentHeader(hdr, core.JournalID{})
+		verifies := derr == nil || errors.Is(derr, format.ErrForeign)
+		if taken && !verifies {
+			t.Fatalf("TakenSegment answered true over %d bytes that decode to err %v, want true only over a header that verifies or names a foreign journal", len(data), derr)
+		}
+		if !taken && verifies {
+			t.Fatalf("TakenSegment answered false over %d bytes that decode as a header (err %v), want true over a header that verifies or names a foreign journal", len(data), derr)
 		}
 	})
 }

@@ -91,9 +91,9 @@ type remoteExtent struct {
 	data []byte
 }
 
-// runner runs one sequence against a target, applying every answer to the
+// Run runs one sequence against a target, applying every answer to the
 // model and comparing the two after every step.
-type runner struct {
+type Run struct {
 	ctx context.Context
 	tgt Target
 	m   *Model
@@ -108,6 +108,8 @@ type runner struct {
 	asOf [numFiles][2]journal.Version
 	// idle counts the steps that did nothing.
 	idle idle
+	// skipped is whether the last Step did nothing.
+	skipped bool
 
 	// remote is, per file, what offloads of it reported.
 	remote [numFiles][]remoteExtent
@@ -170,17 +172,23 @@ func RunDataPath(ctx context.Context, tgt Target, steps []Step) error {
 	return err
 }
 
+// StartRun starts a run of tgt against m. Step applies one step and Compare
+// checks the model against the target's views; the caller validates steps.
+func StartRun(ctx context.Context, tgt Target, m *Model, dataPath bool) *Run {
+	return &Run{ctx: ctx, tgt: tgt, m: m, dataPath: dataPath}
+}
+
 func runMode(ctx context.Context, tgt Target, steps []Step, dataPath bool) (ran int, n idle, err error) {
-	r := &runner{ctx: ctx, tgt: tgt, m: New(), dataPath: dataPath}
+	r := StartRun(ctx, tgt, New(), dataPath)
 	defer func() { n = r.idle }()
 	for i, s := range steps {
 		if why := s.valid(); why != "" {
 			return i, idle{}, fmt.Errorf("model: step %d %+v: %s: %w", i, s, why, ErrMisuse)
 		}
 		r.s = stubs{}
-		err := r.step(s)
+		err := r.Step(s)
 		if err == nil {
-			err = r.compare()
+			err = r.Compare()
 		}
 		if err != nil && r.s.call != "" {
 			err = stubError{r.s.call}
@@ -193,14 +201,15 @@ func runMode(ctx context.Context, tgt Target, steps []Step, dataPath bool) (ran 
 }
 
 // share returns the handle of share i, reporting its stubs to the step.
-func (r *runner) share(i int) Handle { return stubHandle{r.tgt.Share(i), &r.s} }
+func (r *Run) share(i int) Handle { return stubHandle{r.tgt.Share(i), &r.s} }
 
 // fmtStep prints a step as its corpus line.
 func fmtStep(s Step) string {
 	return strings.TrimSuffix(string(formatCorpus([]Step{s})), "\n")
 }
 
-func (r *runner) compare() error {
+// Compare checks the model against each share's view.
+func (r *Run) Compare() error {
 	for i := range numShares {
 		if err := r.m.Compare(r.ctx, tagOf(i), wrapView(r.tgt.View(i), &r.s)); err != nil {
 			return err
@@ -218,7 +227,21 @@ func payload(s Step) []byte {
 	return p
 }
 
-func (r *runner) step(s Step) error {
+// Skipped reports whether the last Step did nothing: a fill below a release,
+// a crash or reopen a file's settled markers made too large to search, or a
+// forget the headroom refused. A trace that shows such a step as done would
+// describe a crash that never happened.
+func (r *Run) Skipped() bool { return r.skipped }
+
+// Step applies one step to the target and the model.
+func (r *Run) Step(s Step) error {
+	before := r.idle
+	err := r.step(s)
+	r.skipped = r.idle != before
+	return err
+}
+
+func (r *Run) step(s Step) error {
 	ctx, m := r.ctx, r.m
 	h, tag, id := r.share(s.Share), tagOf(s.Share), fileOf(s.File)
 
@@ -363,7 +386,7 @@ func (r *runner) step(s Step) error {
 // decide it. A fill above every issued version is out of the run too;
 // overturn this if the journal ever refuses or counts a fabricated fill
 // version.
-func (r *runner) dataPathFill(s Step) error {
+func (r *Run) dataPathFill(s Step) error {
 	ctx, m := r.ctx, r.m
 	h, tag, id := r.share(s.Share), tagOf(s.Share), fileOf(s.File)
 	asOf := r.asOf[s.File][0]
@@ -388,7 +411,7 @@ func (r *runner) dataPathFill(s Step) error {
 // was offloaded from it, the first file after it that something was
 // offloaded from. A fill drawn before its file's first offload therefore
 // still fills.
-func (r *runner) fillFile(s Step) (int, bool) {
+func (r *Run) fillFile(s Step) (int, bool) {
 	for i := range numFiles {
 		if f := (s.File + i) % numFiles; len(r.remote[f]) > 0 {
 			return f, true
@@ -401,7 +424,7 @@ func (r *runner) fillFile(s Step) (int, bool) {
 // file, or of a file no share holds, is never refused, and one through
 // another share is refused with ErrOtherShare while that share holds the
 // file, as every call naming it is, and may be once it holds nothing.
-func (r *runner) readRefusal(tag journal.ShareTag, id journal.FileID, err error) error {
+func (r *Run) readRefusal(tag journal.ShareTag, id journal.FileID, err error) error {
 	f := r.m.files[id]
 	other := f != nil && f.tag != tag
 	switch {
@@ -422,7 +445,7 @@ func (r *runner) readRefusal(tag journal.ShareTag, id journal.FileID, err error)
 // it checks the offer, writes to the file when the step asks for a write
 // during the offer, and reports what the step's pick chooses; what was
 // reported goes to the remote tier.
-func (r *runner) offload(s Step, h Handle) error {
+func (r *Run) offload(s Step, h Handle) error {
 	ctx, m := r.ctx, r.m
 	tag, id := tagOf(s.Share), fileOf(s.File)
 	through := m.maxSeen
@@ -516,7 +539,7 @@ func notOffered(o journal.Offer) journal.Extent {
 // counted, and Check logs the count, so a sequence that lost its crashes this
 // way shows it; draw fewer removals per file if that count is often above
 // zero.
-func (r *runner) restart(s Step) error {
+func (r *Run) restart(s Step) error {
 	ctx, m := r.ctx, r.m
 	for _, id := range sortedIDs(m) {
 		f := m.files[id]
