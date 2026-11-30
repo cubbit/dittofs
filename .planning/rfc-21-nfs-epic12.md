@@ -8,7 +8,8 @@ the read errors on a `READ_PLUS`), its `core` refusal of an NFSv4.2 code under a
 version and the drain roles of its operations, §11.6's golden vectors for those rows, §12's N22
 and N26 for its translations, and §13's rows named in §3 below;
 [RFC 17](../docs/internals/rfcs/rfc-17-vfs.md) §3.0's `CopyResult` and `XattrMode`, §3.1's `Seek`,
-§5.2's allocated ranges, §5.8's write verifier and §5.9's `WithHold`, for what the adapter passes
+§4.3's extended attribute refusals, §5.2's allocated ranges, §5.8's write verifier and §5.9's
+`WithHold` and `WithWaitGate`, as batch two's RFC 17 pull request amends them, for what the adapter passes
 and reads;
 [RFC 20](../docs/internals/rfcs/rfc-20-adapters.md) §4.3's clamp of a `READ_PLUS`, §4.6's
 `vfs.WithHold` per NFSv4.1 session, §4.7's `Invocation.Bound` and `Role`, and §5.4's vectors for
@@ -64,7 +65,7 @@ mutating service call, and the per-session bound on how many calls may wait behi
 `LISTXATTRS`, `REMOVEXATTR`, `OFFLOAD_STATUS` and `OFFLOAD_CANCEL`, and the not-supported rows of
 `ALLOCATE`, `COPY_NOTIFY`, `IO_ADVISE`, `WRITE_SAME`, `LAYOUTERROR` and `LAYOUTSTATS`, each at
 minor version 2 with its drain role; their NFSv4 error rows and golden files; the service's write
-verifier on a copy (T12.2, pending the user's answer, §9 point 1); the hold budget per session and
+verifier on a copy (T12.2, §9 point 1); the hold budget per session and
 its call sites in the operations RFC 21 §9.3 lists; the hold a held call carried, read through
 `vfstest.Faults`; the loopback rows named in §3.
 
@@ -202,7 +203,7 @@ subtasks and tests can cite them.
 | R24 | `GETXATTR` and `LISTXATTRS` are `Xattrs`, `SETXATTR` `SetXattr` and `REMOVEXATTR` `RemoveXattr`, in the user namespace only, reaching the same records SMB's extended attributes reach | MUST | RFC 21 §9.3, App. C, App. D | T12.6 |
 | R25 | `SETXATTR`'s option maps to `XattrMode`'s `Create`, `Replace` or `Either`; any other value is a named refusal, never a default | MUST | RFC 17 §3.0 (`XattrMode`); RFC 21 §12 (N26) | T12.6 |
 | R26 | A `LISTXATTRS`'s `lxa_maxcount` is not clamped to the room: a compound whose `LISTXATTRS`, with the operations around it, would pass the cap is refused | MUST NOT | RFC 21 §2.3 (`LISTXATTRS` decision) | T12.6 |
-| R27 | A `GETXATTR`, `SETXATTR` of `Replace` or `REMOVEXATTR` of a name the file does not hold, and a `SETXATTR` whose value passes the service's bound, are answered the statuses RFC 8276 defines for each, not `NFS4ERR_NOENT` or `NFS4ERR_INVAL`; a name the service refuses (empty, holding a NUL, past the name length limit) and a file's xattr past its count bound are each answered their own status, never `NFS4ERR_XATTR2BIG` (pending the user's answer, §9 point 2) | MUST | RFC 21 App. C; RFC 17 §3.1; RFC 13 (xattr bounds); RFC 8276, cited | T12.6 |
+| R27 | A `GETXATTR`, `SETXATTR` of `Replace` or `REMOVEXATTR` of a name the file does not hold, and a `SETXATTR` whose value passes the service's bound, are answered the statuses RFC 8276 defines for each, not `NFS4ERR_NOENT` or `NFS4ERR_INVAL`; a name the service refuses (empty, holding a NUL, past the name length limit) and a file's xattr past its count bound are each answered their own status, never `NFS4ERR_XATTR2BIG` (§9 point 2) | MUST | RFC 21 App. C; RFC 17 §3.1, §4.3, as batch two's RFC 17 pull request amends them; RFC 13 (xattr bounds); RFC 8276, cited | T12.6 |
 
 **Rows, versions and roles**
 
@@ -225,13 +226,14 @@ subtasks and tests can cite them.
 
 ## 4. Decisions this epic takes
 
-- **D1. A copy's write verifier comes from the service, in `CopyResult` (pending the user's
-  answer, §9 point 1).** RFC 21 §9.3 answers a `COPY` `UNSTABLE4` with the write verifier, but
-  RFC 17 §3.0's `CopyResult` carries only the count and the `WCC`, and neither the engine's
+- **D1. A copy's write verifier comes from the service, in `CopyResult` (§9 point 1, settled).**
+  RFC 21 §9.3 answers a `COPY` `UNSTABLE4` with the write verifier, but
+  RFC 17 §3.0's `CopyResult` carried only the count and the `WCC`, and neither the engine's
   `Copy` nor the service's returns a verifier; the adapter cannot sample one, since RFC 17 §5.8
-  makes it the engine's. T12.2 adds `Verifier` to `CopyResult`, sampled as `Write` samples its
-  own, before the copy's first chunk is staged, so a loss before the destination's `COMMIT` makes
-  that `COMMIT`'s verifier differ and the client copies again. Adding the field after E16 or RFC
+  makes it the engine's. Batch two's RFC 17 pull request adds `Verifier` to RFC 17 §3.0's
+  `CopyResult` and to RFC 8 §12.1's `Copy`, sampled as `Write` samples its own (RFC 8 §4.1, RFC 17
+  §5.8), and T12.2 builds it: before the copy's first chunk is staged, so a loss before the
+  destination's `COMMIT` makes that `COMMIT`'s verifier differ and the client copies again. Adding the field after E16 or RFC
   22's copychunk read `CopyResult` costs only its readers' rebuild, since it is additive. Prior
   art: knfsd answers a `COPY` with its boot-time write verifier (from memory). The marker is a
   `decision:` at `CopyResult` naming the sample point.
@@ -253,11 +255,11 @@ subtasks and tests can cite them.
   refused by the service, as any truncate racing a copy does. Overturned if RFC 17's `Extent`
   gains a to-the-end length. Prior art: none checked.
 - **D3. The hold budget counts calls that wait, through a gate the service takes as a wait
-  begins (pending the user's answer, §9 point 8).** RFC 21 §9.3 counts the session's calls
-  waiting behind a clone, but RFC 17 §5.9 gives the adapter only a bound, `WithHold`, and never
-  says when a call starts waiting; counting the listed calls in flight instead would refuse a
+  begins (§9 point 8, settled).** RFC 21 §9.3 counts the session's calls
+  waiting behind a clone, but RFC 17 §5.9 gave the adapter only a bound, `WithHold`, and never
+  said when a call starts waiting; counting the listed calls in flight instead would refuse a
   write into a running clone's source while other writes, to files with no clone, fill the
-  places. So batch two's RFC 17 pull request adds a gate beside the bound:
+  places. So batch two's RFC 17 pull request adds a gate beside the bound in RFC 17 §5.9:
   ```go
   // WithWaitGate lets the caller admit a call's wait behind a running clone or
   // copy chunk as it begins: the service calls admit once, before its first
@@ -281,20 +283,23 @@ subtasks and tests can cite them.
   background (`awaitRelease` in `internal/vfs/opens.go`), and the call returns. A `decision:`
   marker at `Session.AdmitWait` names the rule, that a refused wait is answered at once, and that
   a release takes no place because the service defers it, withdrawn if the service ever holds a
-  release in the call. If the user prefers no RFC 17 change, the fallback is an RFC 21 §9.3
-  amendment counting the listed calls in flight (§9 point 8, (b)). Either way §9.3's sentence that
-  the adapter passes `WithHold` with zero past the count is reworded (§9 point 7). Prior art: none found;
+  release in the call. The fallback, an RFC 21 §9.3 amendment counting the listed calls in flight
+  (§9 point 8, (b)), was not taken. §9.3's sentence that the adapter passes `WithHold` with zero
+  past the count is reworded in batch two's RFC 21 pull request (§9 point 7). Prior art: none found;
   knfsd holds no call behind a clone (from memory).
-- **D4. `SEEK`'s end of file comes from `Seek` (pending the user's answer, §9 point 7).** `Seek`
+- **D4. `SEEK`'s end of file comes from `Seek` (§9 point 7, settled).** `Seek`
   answers the size when it finds nothing before the end, but the adapter does not know the size,
   and a client turns a `SEEK` for data that reaches the end into `ENXIO` only when told it is the
-  end. RFC 17 §5.2 says an adapter reads that answer as end of file without giving it a way to:
+  end. RFC 17 §5.2 said an adapter reads that answer as end of file without giving it a way to:
   a gap in RFC 17, which rule 13 raises against it rather than closing with a second call in the
-  handler. Batch two's RFC 17 pull request has `Seek` answer `(off int64, eof bool, err error)`,
+  handler. Batch two's RFC 17 pull request has `Seek` answer `(at int64, eof bool, err error)`,
   `eof` judged under the same admission lock as the size it answered, and take a `limit`, the
-  bytes past `off` the caller needs: a run reaching `off + limit` is answered there, not at end of
-  file, so the store stops looking (0 for no limit, which `SEEK` passes), and T12.1 changes the
-  service to match, so `SEEK` stays one `Seek`. No marker: the rule is the RFC's once amended.
+  bytes past `off` the caller needs: when `off + limit` is below the size and nothing is found
+  before it, `off + limit` is answered with `eof` clear, so the store stops looking (0 for no
+  limit, which `SEEK` passes), in RFC 17 §3.1 and §5.2, and T12.1 changes the service to match, so
+  `SEEK` stays one `Seek`. No marker: the rule is RFC 17's. The limit passes the engine's
+  `Allocation` on its way to the store's, whose RFC 8 and RFC 6 signatures take none yet; RFC 17
+  §10 lists that gap for their owners.
   An `sa_what` other than data or hole is `NFS4ERR_UNION_NOTSUPP`, as RFC 7862 has it (from
   memory). Prior art: knfsd sets the end flag when the answered offset equals the inode's size
   (from memory).
@@ -344,7 +349,7 @@ subtasks and tests can cite them.
   like any other name; overturned if RFC 22's fold moves into the service for every caller. Prior art: knfsd
   prefixes `user.` before calling the local filesystem (from memory), which has other namespaces;
   RFC 7's store has none.
-- **D8. Xattr refusals by operation (pending the user's answer, §9 point 2).** RFC 21 §11.5 maps
+- **D8. Xattr refusals by operation (§9 point 2, settled).** RFC 21 §11.5 maps
   `ErrNotFound` to `NFS4ERR_NOENT` and `ErrInvalid` to `NFS4ERR_INVAL`, while RFC 8276 answers an
   absent name `NFS4ERR_NOXATTR` and a value too large `NFS4ERR_XATTR2BIG` (from memory). This
   epic adds rows naming the xattr operations that win there: `ErrNotFound` from `SetXattr` or
@@ -353,8 +358,8 @@ subtasks and tests can cite them.
   file never being `ErrNotFound` there: the store answers a handle whose file is gone
   `entity.ErrStale`, which the service answers `ErrStale` (`pkg/metadata/kvstore`'s `fileIn`,
   `internal/vfs`'s `storeErr`), so a file removed under the call is `NFS4ERR_STALE`, and
-  `ErrNotFound` from those two calls is the name alone; T12.6 tests it at the reply, and RFC 17's
-  pull request states it beside D8's refusals. The store already bounds a set
+  `ErrNotFound` from those two calls is the name alone; T12.6 tests it at the reply, and RFC 17
+  §4.3 states it beside D8's refusals, as batch two's RFC 17 pull request amends it. The store already bounds a set
   (`pkg/metadata/kvstore`'s `Files.SetXattr`, fixed constants under a `ponytail:` marker until
   they become share settings): a name that is empty, holds a NUL or passes 255 bytes is
   `entity.ErrInvalidName`, a value past 64 KiB (`maxXattrValue`) and a file's 129th xattr
@@ -365,18 +370,18 @@ subtasks and tests can cite them.
   entry name: an empty name or one holding a NUL stays `ErrInvalid`, answered `NFS4ERR_INVAL`, not RFC 21
   §11.5's `NFS4ERR_BADNAME`, which is for entry names and is not in RFC 8276's SETXATTR error
   list; a name past the limit
-  becomes `ErrNameTooLong`, a value past the bound `ErrInvalid` with cause `TooBig`, and a file's
-  xattr past the count `ErrNoSpace`. The cause rides a store sentinel of its own, `entity.ErrXattrTooBig`,
+  becomes `ErrNameTooLong`, a value past the bound `ErrInvalid` with cause `TooBig` (RFC 17 §4.3's
+  new `InvalidError`), and a file's xattr past the count `ErrNoSpace`. The cause rides a store sentinel of its own, `entity.ErrXattrTooBig`,
   wrapping `ErrInvalidArgument`, since `storeErr` maps every `ErrInvalidArgument` alike and cannot
   infer it. The retag reaches SMB too: its EA answers become `STATUS_DISK_FULL` and
-  `STATUS_OBJECT_NAME_INVALID` (RFC 22's error rows), which the RFC 17 pull request states for both
+  `STATUS_OBJECT_NAME_INVALID` (RFC 22's error rows), which RFC 17 §4.3 states for both
   adapters and the RFC 22 implementation plan's epic 8, which owns EAs, checks; T12.6 retags the store's three refusals and gives
   `storeErr` the cause, adding no bound of its own. The rows are then: cause `TooBig`
   `NFS4ERR_XATTR2BIG`, any other `ErrInvalid` `NFS4ERR_INVAL`, `ErrNameTooLong`
   `NFS4ERR_NAMETOOLONG` and `ErrNoSpace` `NFS4ERR_NOSPC`, all in RFC 8276's SETXATTR error list.
   Which count is right, the store's 128 or RFC 13's 1024, is §9 point 10; D8's rows hold either.
-  RFC 21 §11.5's rows gain these cells by amendment; until agreed, a `decision:` marker at the
-  rows names the departure.
+  RFC 21 §11.5's rows gain these cells in batch two's RFC 21 pull request; until it merges, a
+  `decision:` marker at the rows names the departure.
 - **D9. `GETXATTR`'s reply bound is 64 KiB of value plus its result's fixed words.** A member's
   bound is fixed before it runs, and the value's size is not known before it is read; RFC 13's
   xattr value bound defaults to 64 KiB, Linux's own. The bound covers the value: the member
@@ -480,7 +485,7 @@ pkg/engine/
   request, for `Seek`'s `eof` (D4, §9 point 7).
 - **Covers:** R1, R2, R3, R4, R28, R29, R30, R31, R36.
 - **Deliverables:** `wirerange.go`'s `wireRange` (D12), which `SEEK` and `DEALLOCATE` use here
-  and T12.3 after; T12.5 clamps its offset instead (D12). The service's `Seek` answering `(off int64, eof bool, err error)` and taking a limit (D4): in
+  and T12.3 after; T12.5 clamps its offset instead (D12). The service's `Seek` answering `(at int64, eof bool, err error)` and taking a limit, as RFC 17 §3.1 declares it (D4): in
   `pkg/vfs`, `internal/vfs`'s `data.go`, `eof` judged under the admission lock its size is read
   under, the limit passed to kvstore's `Allocation`, which stops widening its window once the run
   reaches it, and `vfstest`'s `Faults`, `Mutations` and `Null`, with its case in `internal/vfs`'s own
@@ -526,8 +531,7 @@ pkg/engine/
 **Subtask T12.2 estimate: 2 man-days.**
 
 - **Track:** C. **Depends on:** S2, and batch two's RFC 17 pull request, which carries RFC 17
-  §3.0's `CopyResult.Verifier` and RFC 8 §12.1's `Copy` (§9 point 7). Pending the user's answer to §9, point 1: if the answer is
-  RFC 21's amendment instead, this subtask is dropped and T12.3 answers as that amendment says.
+  §3.0's `CopyResult.Verifier` and RFC 8 §12.1's `Copy` (§9 points 1 and 7).
 - **Covers:** R12.
 - **Deliverables:** `pkg/vfs`: `CopyResult{N int64; Verifier Verifier; WCC WCC}`; the content
   interface's `Copy` in `internal/vfs/filesystem.go` returning `(int64, vfs.Verifier, error)`,
@@ -872,7 +876,7 @@ flowchart TD
 T12.1 goes first: `SEEK`'s use of `Seek` and its `ErrPastEnd` row are what `READ_PLUS` builds on,
 and `DEALLOCATE` is one of the hold budget's calls. T12.2 and T12.3 follow, the copy path, which
 the budget and the loopback rows also need; T12.2 is a service change and the highest risk, since
-it waits on the user's answer. T12.4 then applies the budget to every listed call. T12.5, T12.6
+it changes the engine's `Copy`. T12.4 then applies the budget to every listed call. T12.5, T12.6
 and T12.7 are independent branches, which can run at once. T12.8 needs every row and S4.
 E9's stateids reach T12.1, T12.3 and T12.5 through `stateid.go` with no change here; until E9
 lands, those rows serve the two special stateids. Checkpoints: after T12.3, a copy and a clone run
@@ -884,7 +888,7 @@ the composed node.
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
 | 1 | T12.1 | 2.75 | E5's T5.1, T5.5 and T5.8, batch two's RFC 17 pull request | `SEEK` and `DEALLOCATE`, the hole operations the rest builds on, with `Seek`'s end of file |
-| 2 | T12.2 | 2 | the user's answer on §9, point 1, batch two's RFC 17 pull request | a service and engine change, reviewed by their owners apart from the adapter |
+| 2 | T12.2 | 2 | batch two's RFC 17 pull request | a service and engine change, reviewed by their owners apart from the adapter |
 | 3 | T12.3, T12.4 | 6.25 | PRs 1 and 2, batch two's RFC 17 pull request, E5's T5.8, E8's T8.4 and T8.5 | copy and clone, then the budget that bounds what waits behind them |
 | 4 | T12.5, T12.6, T12.7 | 7 | PR 1, batch two's RFC 17 pull request, E4's T4.2, E5's T5.6 and T5.8, E8's T8.7 | `READ_PLUS`, the xattrs and the not-supported rows: the rest of the operation set |
 | 5 | T12.8 | 2.5 | PRs 3 and 4, S4, E3's T3.2, E7's T7.1 | every row over loopback |
@@ -894,7 +898,7 @@ and PR 4 beside PR 3.
 
 ## 9. Open points
 
-1. **A copy's write verifier (D1, T12.2), pending the user's answer.** RFC 21 §9.3 answers a
+1. **A copy's write verifier (D1, T12.2), settled: (a).** RFC 21 §9.3 answers a
    `COPY` `UNSTABLE4` with the write verifier, which no layer below the adapter returns for a copy.
    Options: (a) as D1, `CopyResult.Verifier`, sampled by the engine's `Copy` as `Write` samples
    its own, `Copy(...) (int64, vfs.Verifier, error)` in RFC 8 §12.1 and RFC 17 §3.0, 2
@@ -903,9 +907,12 @@ and PR 4 beside PR 3.
    dropped, at the cost of a loss during that sync going unreported, which RFC 17 §5.8 guards for a
    stable `WRITE` and nothing would guard here; (c) a `Commit` of the destination range after the
    copy, its verifier answered with `FILE_SYNC4`, no service change but a second call and a sync
-   per `COPY`. (a) is recommended: it keeps RFC 21's text and N23's guarantee, and knfsd answers a
-   `COPY` with its write verifier (from memory). The document is written for (a).
-2. **Xattr statuses (D8, T12.6), pending the user's answer.** RFC 21 §11.5 answers `ErrNotFound`
+   per `COPY`. (a) was recommended: it keeps RFC 21's text and N23's guarantee, and knfsd answers a
+   `COPY` with its write verifier (from memory). Marco, who owns RFC 17 and RFC 8, agreed on 30 Nov
+   2026 to take each recommended option, and batch two's RFC 17 pull request makes the amendment:
+   RFC 17 §3.0's `CopyResult.Verifier`, §5.8 and V25, and RFC 8 §4.1, §9.1 and §12.1's `Copy`
+   returning `(int64, Verifier, error)`.
+2. **Xattr statuses (D8, T12.6), settled: (a).** RFC 21 §11.5 answers `ErrNotFound`
    `NFS4ERR_NOENT` and `ErrInvalid` `NFS4ERR_INVAL` for every operation, while RFC 8276 answers an
    absent xattr `NFS4ERR_NOXATTR` and a value too large `NFS4ERR_XATTR2BIG` (from memory). Options:
    (a) as D8, rows naming the xattr operations, with an RFC 21 §11.5 amendment adding the cells,
@@ -916,8 +923,9 @@ and PR 4 beside PR 3.
    value past 64 KiB, a file's 129th xattr), each as a causeless `ErrInvalid`, so (a) also carries
    D8's RFC 17 text in batch two's RFC 17 pull request (point 7): a name too long
    `ErrNameTooLong`, a value too large `ErrInvalid` with cause `TooBig`, the xattr past the count
-   `ErrNoSpace`; 0.25 man-days in T12.6 to retag the store's refusals and carry the cause. Without
-   it, `ErrInvalid` stays causeless and T12.6 answers all three `NFS4ERR_INVAL`.
+   `ErrNoSpace`; 0.25 man-days in T12.6 to retag the store's refusals and carry the cause. Marco
+   agreed to (a) on 30 Nov 2026: batch two's RFC 17 pull request states those refusals in RFC 17
+   §4.3, with `InvalidError{TooBig}`, and §11.5's cells go in batch two's RFC 21 pull request.
 3. **The running-clone steps on the composed node, pending the user's answer; this document's
    pull request carries the plan's edit for (a)**, in its Epic 12 and Epic 16 **Done when** and
    §7's N22 row. The plan names RFC 21 §13's "§9.3 copy and
@@ -971,19 +979,20 @@ and PR 4 beside PR 3.
    handler call sites the gate no longer needs (T12.4, 0.25). The plan's Epic 12 row and heading
    carry 20.5; its programme totals reconcile when the breakdown pull requests merge.
 7. **Which pull request carries which RFC amendment.** Batch two's one RFC 17 pull request, with
-   E9's D1, E10's Q1 and E11's Q1, opened before E9's PR 1, carries four of this epic's: point 1's
-   (a), RFC 17 §3.0's `CopyResult` and `Copy` with RFC 8 §12.1, for T12.2; `Seek` answering
-   `(off int64, eof bool, err error)` and taking a limit in RFC 17 §3.1 and §5.2 (D4, D5), for T12.1, pending the user's
-   answer, since the alternative, a `Read` of no byte after `Seek` in the handler, is the sequence
-   rule 13 forbids; point 8's (a), the wait gate in RFC 17 §5.9, for T12.4; and point 2's
-   `SetXattr` refusals (D8), for T12.6. Each subtask waits
-   for it. Point 2's §11.5 cells, point 1's §9.3 text if (b) is chosen, and §9.3's hold budget text go in
+   E9's D1 and D2 in its track C part and E10's Q1 and E11's Q1 to join from their tracks, opened
+   before E9's PR 1, carries four of this epic's, each its recommended option, which Marco agreed
+   on 30 Nov 2026: point 1's (a), RFC 17 §3.0's `CopyResult` and `Copy` with RFC 8 §12.1, for
+   T12.2; `Seek` answering `(at int64, eof bool, err error)` and taking a limit in RFC 17 §3.1 and
+   §5.2 (D4, D5), for T12.1, since the alternative, a `Read` of no byte after `Seek` in the handler,
+   is the sequence rule 13 forbids; point 8's (a), the wait gate in RFC 17 §5.9, for T12.4; and
+   point 2's `SetXattr` refusals in RFC 17 §4.3 (D8), for T12.6. Each subtask waits
+   for it. Point 2's §11.5 cells and §9.3's hold budget text go in
    batch two's one RFC 21 pull request: under point 8's (a), the sentence passing `WithHold` with
    zero past the count becomes the gate, and the list of held calls gains `READ`, `READ_PLUS` and
-   `SEEK` and says a `REMOVE` or last `CLOSE` is deferred, not held (D3); under (b), §9.3 counts the
-   listed calls in flight. Point 3's edit is to the RFC 21 implementation plan, not
-   an RFC.
-8. **Counting the calls that wait (D3, T12.4), pending the user's answer.** RFC 21 §9.3 counts
+   `SEEK` and says a `REMOVE` or last `CLOSE` is deferred, not held (D3). Point 1's (b), which
+   would have amended §9.3 instead, was not taken. Point 3's edit is to the RFC 21 implementation
+   plan, not an RFC.
+8. **Counting the calls that wait (D3, T12.4), settled: (a).** RFC 21 §9.3 counts
    the session's calls waiting behind a clone, and RFC 17 §5.9 never tells the adapter when a
    call starts to wait. Options: (a) as D3, RFC 17 §5.9 gains `WithWaitGate`, which the service
    asks once at its first wait (`internal/vfs`'s `held`, one place), so only calls that wait take
@@ -991,8 +1000,9 @@ and PR 4 beside PR 3.
    counting every listed call in flight, no service change, at the cost that writes to files with
    no clone fill the places and a write into a running clone's source is then answered
    `NFS4ERR_DELAY` at once (on 16 slots, a fifth write while 4 others are in flight), and every
-   `CLOSE` counted where RFC 21 names the last. (a) is recommended: it is the rule RFC 21 states,
-   and the service still counts nothing.
+   `CLOSE` counted where RFC 21 names the last. (a) was recommended, as the rule RFC 21 states,
+   with the service still counting nothing, and Marco agreed on 30 Nov 2026: batch two's RFC 17
+   pull request adds `WithWaitGate` and `WaitGate` to RFC 17 §5.9, with §3.2's sentence and V30.
 9. **Wire offsets past `int64`, settled for this epic's operations (D12, R36).** An NFSv4 offset or
    count is a `uint64`, and one of 2⁶³ or more turns negative as an `int64` extent (D2's
    `max(size − offset, 0)` among them). This epic's handlers convert through `wireRange` and answer
