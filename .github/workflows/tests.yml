@@ -144,6 +144,7 @@ jobs:
                 or .suite == "engine-conformance" or .suite == "engine-soak"
                 or .suite == "adapter-conformance"
                 or .suite == "fuzz"
+                or .suite == "init-rows-pending"
                 or .suite == "settings-scan-smoke"
                 or .suite == "reconcile-settings-smoke"
                 or IN(.name; "unit/windows", "integration/ad-dc", "integration/kerberos", "bench-smoke"))
