@@ -44,9 +44,10 @@ var (
 
 // The refusals the filehandle and name operations answer that no service
 // error stands for: RESTOREFH with nothing saved (RFC 8881 section 18.27.3,
-// RFC 7530 section 16.29.4), and the names checkComponent refuses before
-// any call.
+// RFC 7530 section 16.29.4), the names checkComponent refuses before any
+// call, and a SECINFO_NO_NAME style that is none (RFC 8881 section 18.45.1).
 var (
+	errBadStyle  = errors.New("nfs4: a secinfo_style4 that is no style")
 	errNoSavedFH = errors.New("nfs4: no saved filehandle")
 	errEmptyName = errors.New("nfs4: an empty name")
 	errDotName   = errors.New(`nfs4: "." or ".." as a name`)
@@ -163,6 +164,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errNoSavedFH, Versions: minor40, Status: core.Status(wire.NFS4ErrRestoreFH)},
 		core.ErrorRow{Err: errEmptyName, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errDotName, Status: core.Status(wire.NFS4ErrBadName)},
+		core.ErrorRow{Err: errBadStyle, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: core.ErrNotSupported, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: core.ErrVersion, Status: core.Status(wire.NFS4ErrOpIllegal)},
 		core.ErrorRow{Err: errIllegal, Status: core.Status(wire.NFS4ErrOpIllegal)},

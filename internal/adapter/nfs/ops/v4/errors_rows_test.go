@@ -13,11 +13,12 @@ import (
 )
 
 // errorLine is one line of testdata/errors.golden: an error, the operations
-// it is met on, and the status answered under NFSv4.0, NFSv4.1 and NFSv4.2.
+// it is met on, and the status answered under NFSv4.0, NFSv4.1 and NFSv4.2,
+// -1 where the minor version does not define them.
 type errorLine struct {
 	err    string
 	ops    []string
-	status [3]uint32
+	status [3]int64
 }
 
 // errorLines reads testdata/errors.golden.
@@ -38,11 +39,15 @@ func errorLines(t *testing.T) []errorLine {
 		}
 		l := errorLine{err: f[0], ops: strings.Split(f[1], ",")}
 		for i, s := range f[2:] {
+			if s == "-" {
+				l.status[i] = -1
+				continue
+			}
 			n, err := strconv.ParseUint(s, 10, 32)
 			if err != nil {
 				t.Fatalf("errors.golden: %q: %v", line, err)
 			}
-			l.status[i] = uint32(n)
+			l.status[i] = int64(n)
 		}
 		lines = append(lines, l)
 	}
@@ -50,7 +55,8 @@ func errorLines(t *testing.T) []errorLine {
 }
 
 // Each error the file-handle and name operations meet is answered, under
-// NFSv4.0, NFSv4.1 and NFSv4.2, by the status the golden table gives it, RFC
+// each of NFSv4.0, NFSv4.1 and NFSv4.2 that defines the operation, by the
+// status the golden table gives it, RFC
 // 21 section 11.5's row: the members' table maps it so, and a service error
 // injected on the one call an operation makes is answered so, with nothing
 // past the status (RFC 21 section 11.6, RFC 20 section 4.5).
@@ -75,6 +81,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"empty-name":       {errEmptyName, false},
 		"dot-name":         {errDotName, false},
 		"expired":          {core.ErrExpired, false},
+		"bad-style":        {errBadStyle, false},
 	}
 	ops := map[string]struct {
 		code uint32
@@ -82,12 +89,13 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		args []byte
 		in   vfs.Handle // the current filehandle; nil: none
 	}{
-		"PUTROOTFH": {codePutRootFH, vfs.OpRoot, nil, nil},
-		"PUTPUBFH":  {codePutPubFH, vfs.OpRoot, nil, nil},
-		"RESTOREFH": {codeRestoreFH, 0, nil, nil},
-		"LOOKUP":    {codeLookup, vfs.OpLookup, opaque([]byte("f")), rn.Mem.Store.Root},
-		"LOOKUPP":   {codeLookupp, vfs.OpLookup, nil, rn.Mem.Store.Root},
-		"SECINFO":   {codeSecInfo, vfs.OpSecInfo, opaque([]byte("f")), rn.Mem.Store.Root},
+		"PUTROOTFH":       {codePutRootFH, vfs.OpRoot, nil, nil},
+		"PUTPUBFH":        {codePutPubFH, vfs.OpRoot, nil, nil},
+		"RESTOREFH":       {codeRestoreFH, 0, nil, nil},
+		"LOOKUP":          {codeLookup, vfs.OpLookup, opaque([]byte("f")), rn.Mem.Store.Root},
+		"LOOKUPP":         {codeLookupp, vfs.OpLookup, nil, rn.Mem.Store.Root},
+		"SECINFO":         {codeSecInfo, vfs.OpSecInfo, opaque([]byte("f")), rn.Mem.Store.Root},
+		"SECINFO_NO_NAME": {codeSecInfoNoName, vfs.OpSecInfo, words(0), rn.Mem.Store.Root},
 	}
 	lines := errorLines(t)
 	if len(lines) == 0 {
@@ -104,7 +112,10 @@ func TestEachErrorHasItsRow(t *testing.T) {
 				t.Fatalf("errors.golden names the operation %q, which the test does not know", name)
 			}
 			for minor := range core.Version(3) {
-				want := l.status[minor]
+				if l.status[minor] < 0 {
+					continue
+				}
+				want := uint32(l.status[minor])
 				c := newCompound(t, rn, rn.Mem.Admin(), minor)
 				if s, reply, _ := c.members.Errors.Map(e.err, c.members.Ops[op.code], minor); s != core.Status(want) || !reply {
 					t.Errorf("minor %d: %s meeting %s maps to %d, reply %v; want %d", minor, name, l.err, s, reply, want)

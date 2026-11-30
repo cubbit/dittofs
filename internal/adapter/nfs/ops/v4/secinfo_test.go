@@ -100,6 +100,38 @@ func TestSecInfoAnswersWhatTheCallerCanMeet(t *testing.T) {
 	}
 }
 
+// SECINFO_NO_NAME of the current filehandle answers a share's flavours as
+// knfsd answered one admitting AUTH_SYS alone, and of the parent, from a
+// pseudo directory, the pseudo-root's, every flavour of the shares below it;
+// each success consumes the current filehandle; a style that is neither is
+// NFS4ERR_INVAL (RFC 8881 sections 18.45 and 2.6.3.1.1.8).
+func TestSecInfoNoNameStyles(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	admin := rn.Mem.Admin()
+	share, root := rn.Mem.AddShare(t, "s", "/only/s")
+	rn.Mem.Admit(t, share, memory.Policy{Flavors: []string{"sys"}})
+	captured := golden(t, "knfsd-nfs4-nfs41-secinfononame-reply")
+
+	c := newCompound(t, rn, admin, 1)
+	c.want("PUTFH of the share's root", codePutFH, opaque(root), statusOK)
+	if got, want := c.do(codeSecInfoNoName, words(0)), captured[len(captured)-16:]; !bytes.Equal(got, want) {
+		t.Errorf("SECINFO_NO_NAME of the current filehandle answered %x, knfsd %x", got, want)
+	}
+	if c.state().Cur.FH != nil || c.r.Level&core.NeedsFH != 0 {
+		t.Errorf("SECINFO_NO_NAME left the current filehandle %x, Level %#x, want none", c.state().Cur.FH, c.r.Level)
+	}
+
+	// Above /only/s and /data, the pseudo-root lists AUTH_SYS first from
+	// either share, then the rest of /data's.
+	c = newCompound(t, rn, admin, 1)
+	c.want("PUTROOTFH", codePutRootFH, nil, statusOK)
+	c.want(`LOOKUP "only"`, codeLookup, opaque([]byte("only")), statusOK)
+	if got, want := c.do(codeSecInfoNoName, words(1)), golden(t, "rfc-nfs4-secinfo-result"); !bytes.Equal(got[8:], want[8:]) || statusOf(got) != statusOK {
+		t.Errorf("SECINFO_NO_NAME of the parent answered %x, want %x past the head", got, want)
+	}
+	c.want("SECINFO_NO_NAME of a style that is none", codeSecInfoNoName, words(2), statusInval)
+}
+
 // Every flavour the service answers is a secinfo4 or a named refusal: the
 // five NFS spells in order, NTLM left out, a flavour no constant names and a
 // list past the five refused, never encoded as something else (RFC 21
