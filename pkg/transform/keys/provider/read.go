@@ -502,6 +502,16 @@ func encrypts(set map[slot]*entry) bool {
 
 // noteEncrypting records that a namespace of the configuration encrypts once
 // set, one namespace's records, holds a data or chunking key.
+//
+// decision: this is the only place the provider learns that the
+// configuration encrypts, so a fresh provider learns it of a namespace only
+// once that namespace's records are loaded or committed. Until then wrapGate
+// lets a wrap for a non-encrypting namespace through under a key with no
+// passed escrow check, though another namespace already holds a data key. It
+// holds because the content wiring opens each namespace at start, before
+// serving. Withdraw it, with a walk at New that loads every namespace of the
+// configuration and sets encrypting before the first wrap, if a namespace
+// can be served, or a wrap made, before it has been opened.
 func (p *Provider) noteEncrypting(set map[slot]*entry) {
 	if encrypts(set) {
 		p.encrypting.Store(true)

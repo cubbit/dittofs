@@ -113,6 +113,15 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 		return Escrow{}, fmt.Errorf("provider: mint an escrow check ID: %w", err)
 	}
 	aad := wrapAAD(nil, kindEscrowCheck, string(checkID[:]))
+	// decision: the test record is wrapped under held, the key being checked,
+	// through wrapUnder and not wrapGate, though no wrap of any kind may be
+	// made under a key whose escrow check has not passed while a namespace
+	// encrypts. The check is what passes that gate, so routing it through the
+	// gate would mean no key could ever be escrowed. The exception is worth
+	// only this one record: it lives in no key record, wraps a random key
+	// that is cleared on return, and protects no data. Withdraw it if a test
+	// record is ever stored or reused, or if the check can pass without a
+	// wrap under the checked key.
 	stored, err := p.kf.wrapUnder(ctx, held, sealIn{aad: aad, key: testKey})
 	if err != nil {
 		return Escrow{}, err
