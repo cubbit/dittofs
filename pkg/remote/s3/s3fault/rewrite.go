@@ -18,55 +18,103 @@ import (
 )
 
 // HoldNewKeys holds each key put through the transport out of the first
-// listings ListObjectsV2 replies that list it, as a service whose listings
-// lag its writes would. Each key is counted on its own, from its first
-// successful put; every other key stays in the reply, in its place.
+// listing walks that would list it, as a service whose listings lag its
+// writes would. A walk is the ListObjectsV2 replies up to one that is not
+// truncated, so a held key stays out of every page of it. Each key is counted
+// on its own, from the put that first sends it; a key a listing has already
+// shown is never held, as a lagging listing never takes one back. Every
+// other key stays in the reply, in its place.
 //
 // decision: the effect learns a key only from a put its rule selects, so it
 // is injected under the zero Rule, which selects the puts and the listings
 // alike. Under Rule{Op: "ListObjectsV2"} it holds nothing, and a KeyPrefix
 // selects no listing, whose key is "". A hold of the first keys a listing
 // shows, needing no puts, is the upgrade if a row must scope it.
+//
+// decision: a truncated page is never left without a key, since a walk that
+// resumes after the last key shown would have none to resume from: when every
+// key of one is held, its last is shown, and so never held again.
 func HoldNewKeys(listings int) Effect {
-	return &holdNewKeys{listings: listings, left: map[string]int{}}
+	return &holdNewKeys{listings: listings, left: map[string]int{}, shown: map[string]bool{}, walk: map[string]bool{}}
 }
 
+// ponytail: one walk at a time. Two concurrent walks share the set of keys
+// held in the current one, and the first to end spends the holds of both;
+// key the set by the walk's prefix and continuation once a test walks
+// concurrently.
 type holdNewKeys struct {
 	listings int
 
-	mu   sync.Mutex
-	left map[string]int // each key put, and how many more listings hold it out
+	mu    sync.Mutex
+	left  map[string]int  // each key put, and how many more walks hold it out
+	shown map[string]bool // each key a listing has shown
+	walk  map[string]bool // the keys held out of the current walk so far
 }
 
-func (*holdNewKeys) before(req *http.Request, _, _ string) (*http.Request, *http.Response) {
+// before learns a put's key as it is sent, so a listing that races the put's
+// reply holds it too.
+func (h *holdNewKeys) before(req *http.Request, op, _ string) (*http.Request, *http.Response) {
+	if op != "PutObject" {
+		return req, nil
+	}
+	key := keyOf(req.URL.Path)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, put := h.left[key]; !put && !h.shown[key] {
+		h.left[key] = h.listings
+		return req.WithContext(context.WithValue(req.Context(), h, true)), nil
+	}
 	return req, nil
 }
 
 func (h *holdNewKeys) after(resp *http.Response) (*http.Response, error) {
 	req := resp.Request
 	switch op := awsmiddleware.GetOperationName(req.Context()); {
-	case op == "PutObject" && resp.StatusCode/100 == 2:
-		key := keyOf(req.URL.Path)
-		h.mu.Lock()
-		if _, put := h.left[key]; !put {
-			h.left[key] = h.listings
+	case op == "PutObject":
+		if resp.StatusCode/100 != 2 && req.Context().Value(h) != nil {
+			h.mu.Lock()
+			delete(h.left, keyOf(req.URL.Path)) // refused: nothing new was stored
+			h.mu.Unlock()
 		}
-		h.mu.Unlock()
-		return resp, nil
 	case op == "ListObjectsV2" && resp.StatusCode == http.StatusOK:
 		// ponytail: the reply's KeyCount still counts the keys held out,
 		// which the store never reads. Re-encode the reply through
 		// encoding/xml once a consumer reads KeyCount.
 		return rewriteBody(resp, func(body []byte) ([]byte, error) {
+			var keys []string
+			if _, err := dropElements(body, "Contents", func(key string) bool {
+				keys = append(keys, key)
+				return false
+			}); err != nil {
+				return body, nil // a listing that does not parse reaches the client as it is
+			}
+			truncated := bytes.Contains(body, []byte("<IsTruncated>true</IsTruncated>"))
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			return dropElements(body, "Contents", func(key string) bool {
-				if h.left[key] == 0 {
-					return false
+			held := map[string]bool{}
+			for _, key := range keys {
+				held[key] = h.left[key] > 0
+			}
+			if truncated && len(keys) > 0 && !slices.ContainsFunc(keys, func(k string) bool { return !held[k] }) {
+				held[keys[len(keys)-1]] = false
+			}
+			for _, key := range keys {
+				if held[key] {
+					h.walk[key] = true
+				} else {
+					h.shown[key] = true
+					delete(h.left, key)
 				}
-				h.left[key]--
-				return true
-			})
+			}
+			if !truncated {
+				for key := range h.walk {
+					if h.left[key]--; h.left[key] <= 0 {
+						delete(h.left, key)
+					}
+				}
+				clear(h.walk)
+			}
+			return dropElements(body, "Contents", func(key string) bool { return held[key] })
 		})
 	}
 	return resp, nil
@@ -74,10 +122,9 @@ func (h *holdNewKeys) after(resp *http.Response) (*http.Response, error) {
 
 // FailBatchKey refuses key inside a DeleteObjects batch with code, and lets the
 // service delete every other key in it. A batch that does not hold key passes
-// as it is, though it counts against the rule's Times. A batch of key alone
-// panics: there is no batch left to send, and a single refusal is an Answer.
-// It matches by key alone, so it fits an unversioned batch that names each
-// key once.
+// as it is, though it counts against the rule's Times. It matches by key
+// alone, so it fits an unversioned batch that names each key once. Under a
+// Rule with a KeyPrefix it never acts, since a batch delete's key is "".
 //
 // decision: the key is refused for real. It is taken out of the request,
 // whose checksum is recomputed as a Content-MD5, so the service never deletes
@@ -86,6 +133,12 @@ func (h *holdNewKeys) after(resp *http.Response) (*http.Response, error) {
 // the key without an entry would send a reply no service sends with Quiet
 // false. The request's signature no longer matches, which holds only for a
 // service that checks none, as LocalStack does not.
+//
+// decision: a batch of key alone is not sent, since no batch would be left,
+// and is answered 200 with a DeleteResult holding only key's Error entry,
+// the reply a service gives a batch whose one key it refuses. It is the one
+// success-status reply s3fault writes in the service's place; it reports
+// nothing done, so no test can read a change the service did not make.
 func FailBatchKey(key, code string) Effect { return &failBatchKey{key: key, code: code} }
 
 type failBatchKey struct{ key, code string }
@@ -114,7 +167,7 @@ func (f *failBatchKey) before(req *http.Request, op, _ string) (*http.Request, *
 	case refused == 0:
 		return withBody(req.Context(), req, body), nil
 	case refused == keys:
-		panic(fmt.Sprintf("s3fault: FailBatchKey of %q, the batch's only key: refuse a lone key with Answer", f.key))
+		return req, f.lone()
 	}
 	// The service checks the checksum the SDK sent, of whichever algorithm,
 	// against the body it gets; one Content-MD5 of the new body replaces it.
@@ -127,6 +180,25 @@ func (f *failBatchKey) before(req *http.Request, op, _ string) (*http.Request, *
 	sum := md5.Sum(rest)
 	sent.Header.Set("Content-Md5", base64.StdEncoding.EncodeToString(sum[:]))
 	return sent, nil
+}
+
+// lone is the reply to a batch whose every key is f's.
+func (f *failBatchKey) lone() *http.Response {
+	body, _ := xml.Marshal(struct {
+		XMLName xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ DeleteResult"`
+		Error   struct{ Key, Code, Message string }
+	}{Error: struct{ Key, Code, Message string }{f.key, f.code, "refused by s3fault"}})
+	body = append([]byte(xml.Header), body...)
+	return &http.Response{
+		Status:        "200 OK",
+		StatusCode:    http.StatusOK,
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        http.Header{"Content-Type": {"application/xml"}, "Content-Length": {strconv.Itoa(len(body))}},
+		Body:          io.NopCloser(bytes.NewReader(body)),
+		ContentLength: int64(len(body)),
+	}
 }
 
 func (f *failBatchKey) after(resp *http.Response) (*http.Response, error) {
