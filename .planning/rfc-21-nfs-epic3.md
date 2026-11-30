@@ -343,8 +343,8 @@ row (E8); RFC 20 §4.4's `gss` package, but for D1's reading of it (Q1).
   shows contention. A retransmission in progress is dropped as knfsd drops it: `Lookup` marks a call
   whose NFSv3 row is `Cacheable`, and every NFSv4.0 `COMPOUND`, in progress, `Store` completes the
   entry, and `ReplayCache.Drop`, which `core` calls when a looked-up call ends with nothing stored
-  (refused at `Route` or before its handler, no reply, a reply `Store` is not handed, an ended
-  context), clears the mark (RFC 20 §4.7). A retransmission that finds the mark is answered with no
+  (refused at `Route` or before its handler, no reply, a reply `Store` is not handed, a call the
+  connection's close ended itself), clears the mark (RFC 20 §4.7). A retransmission that finds the mark is answered with no
   reply, through a protocol error the stages' table (`newErrors`) maps to none, since `Lookup` runs
   before `Route` and `core` maps its error with `Stages.Errors`; for an NFSv4.0 `COMPOUND` `Lookup`
   closes the connection instead, as it does for `ErrDelay`. The client's next retransmission finds
@@ -980,8 +980,8 @@ written in place above.
     error with `Stages.Errors`, never a program's table; the client's next retransmission finds the stored reply. For
     an NFSv4.0 `COMPOUND` the connection is closed instead, as D5 does for `ErrDelay`, since a v4.0
     client resends only on a new connection (RFC 7530 §3.1.1). `ReplayCache` gains a call
-    `core` makes when a looked-up call ends unstored (a refusal at route, no reply, an ended
-    context), amended into RFC 20 §4.7 in #6239 (`ReplayCache.Drop`); about 0.75 man-days in T3.3, plus
+    `core` makes when a looked-up call ends unstored (a refusal at route, no reply, a call the
+    connection's close ended itself), amended into RFC 20 §4.7 in #6239 (`ReplayCache.Drop`); about 0.75 man-days in T3.3, plus
     `core`'s change. knfsd drops a retransmission it finds in progress (`RC_INPROG` answers `RC_DROPIT` in `fs/nfsd/nfscache.c`).
   - (b) R23 narrowed as written: the in-progress case runs again, under D5's `decision:` marker, and
     RFC 21 §11.2 would be amended to say so, were this taken.
