@@ -90,13 +90,32 @@ runt() {
 # admin credential or answer the health check itself), and a short timeout.
 hcurl() { curl -q --noproxy '*' -s --max-time 5 "$@"; }
 
-# State files are written as the user who owns the state directory.
+# State files are read and written as the user who owns the state directory:
+# under sudo, root never parses what a user-writable file contains.
 as_state_user() {
     if [ -n "$STATE_USER" ]; then
         runuser -u "$STATE_USER" -- "$@"
     else
         "$@"
     fi
+}
+
+# The password file's contents, or nothing. Never root's own eyes: a root cat
+# of a user-writable file would also hand a crafted file to anything that
+# reads it back.
+read_password() {
+    as_state_user cat "$PASSWORD_FILE" 2>/dev/null || true
+}
+
+# The data location the stack was started with, or nothing: a single-line
+# absolute path only, read as the user.
+read_data_dir_record() {
+    local rec
+    rec="$(as_state_user cat "$DATA_DIR_RECORD" 2>/dev/null || true)"
+    rec="${rec%%$'\n'*}"
+    case "$rec" in
+        /*) printf '%s' "$rec" | grep -qv '\n' && printf '%s' "$rec" ;;
+    esac 2>/dev/null
 }
 
 # ---------------------------------------------------------------------------
@@ -144,6 +163,10 @@ resolve_state() {
     if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
         local sudo_home
         sudo_home="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)"
+        # The user's own XDG setting, resolved as the user: whatever HOME the
+        # next non-sudo run uses, this is the same state directory it uses.
+        # shellcheck disable=SC2016  # $HOME and $XDG_STATE_HOME expand on the user's side, in the user's own shell
+        state_home="$(runuser -u "$SUDO_USER" -- sh -c 'printf %s "${XDG_STATE_HOME:-$HOME/.local/state}"')"
         if [ -z "$sudo_home" ] || [ ! -d "$sudo_home" ]; then
             die "cannot find the home directory of SUDO_USER='$SUDO_USER' to keep the state in."
         fi
@@ -187,14 +210,29 @@ runtime_prechecks() {
             || die "the docker daemon is not reachable (is it running, and is your user in the docker group?)."
         # The daemon has to be the host's own, rootful one: each of these would
         # show node-exporter something other than this machine, or refuse it
-        # the host's namespaces.
+        # the host's namespaces. The probe fails CLOSED, like podman's: a
+        # docker we cannot ask is a docker we cannot vet.
         local dinfo
-        dinfo="$(runt info --format '{{.SecurityOptions}}|{{.OperatingSystem}}' 2>/dev/null || true)"
+        dinfo="$(runt info --format '{{.SecurityOptions}}|{{.OperatingSystem}}|{{.Name}}|{{.KernelVersion}}' 2>/dev/null || true)"
+        [ "$(tr -dc '|' <<<"$dinfo" | wc -c)" = 3 ] \
+            || die "this docker did not report the fields the stack needs; a docker we cannot ask is a docker we cannot vet."
         case "$dinfo" in
             *name=rootless*) die "rootless Docker is not supported: node-exporter would see a user namespace, not the host. Use the rootful daemon." ;;
             *name=userns*) die "a Docker daemon with userns-remap is not supported: it refuses a container the host's network and PID namespaces, which node-exporter needs." ;;
             *"Docker Desktop"*) die "Docker Desktop is not supported: its containers run in a VM, so the dashboards would show the VM, not this host." ;;
         esac
+        # A docker CLI can be pointed anywhere (DOCKER_HOST, a docker.sock
+        # linked to podman's). The server's own words name both cases, and
+        # like podman, the daemon must report this host.
+        case "$(runt version --format '{{range .Server.Components}}{{.Name}} {{end}}' 2>/dev/null)" in
+            *Podman*) die "this docker CLI talks to podman; unset DOCKER_HOST, or use MONITORING_RUNTIME=podman." ;;
+        esac
+        local dhost dkernel
+        dhost="$(cut -d'|' -f3 <<<"$dinfo")"
+        dkernel="$(cut -d'|' -f4 <<<"$dinfo")"
+        if [ "$dhost" != "$(uname -n)" ] || [ "$dkernel" != "$(uname -r)" ]; then
+            die "the Docker daemon reports host '$dhost'/'$dkernel', not this machine — a DOCKER_HOST or a context pointing elsewhere would monitor the wrong host. Unset them and use the local rootful daemon."
+        fi
     else
         if [ "$(id -u)" -ne 0 ]; then
             # Without root, plain podman is rootless; only the rootful socket
@@ -216,9 +254,6 @@ runtime_prechecks() {
 
 prechecks() {
     runtime_prechecks
-    # Real ports up front: a bad value must die before anything starts.
-    valid_port MONITORING_GRAFANA_PORT "$GRAFANA_PORT"
-    valid_port MONITORING_NODE_EXPORTER_PORT "$NODE_EXPORTER_PORT"
     # Checked up front, so a missing tool is a clear error, not a half-start.
     local tool
     for tool in openssl curl flock sha256sum hostname ip ${STATE_USER:+runuser}; do
@@ -259,7 +294,7 @@ podman_prechecks() {
     # Fallback when the field shape renders oddly: a mounted SELinux fs is the
     # ground truth, and mis-detecting it fails node-exporter at container start.
     [ "${SELINUX_ENABLED:-false}" != "true" ] && [ -d /sys/fs/selinux ] && SELINUX_ENABLED=true
-    if [ "$info_host" != "$(hostname)" ] || [ "$info_kernel" != "$(uname -r)" ]; then
+    if [ "$info_host" != "$(uname -n)" ] || [ "$info_kernel" != "$(uname -r)" ]; then
         die "podman reports host '$info_host'/'$info_kernel', not this machine — a podman machine or a remote connection would monitor the VM, not the bench host."
     fi
     [ "$backend" = "netavark" ] || die "podman's '$backend' network backend is not supported; the bridge this stack builds on is netavark's."
@@ -282,7 +317,7 @@ bridge_gateway() {
 
 render_prometheus_config() {
     local target="$1" host escaped
-    host="$(hostname)"
+    host="$(uname -n)"
     escaped="${host//\\/\\\\}"   # \ is a sed replacement metachar
     escaped="${escaped//&/\\&}"     # so is &
     escaped="${escaped//|/\\|}"     # and | is the delimiter
@@ -296,15 +331,16 @@ render_prometheus_config() {
 config_hash() {
     # Hash of everything a rebuild depends on — the repo files (never the
     # rendered state file, which can be missing while the stack runs), the
-    # ports, where the data lives and which checkout is mounted. Stored as a container label, so a second `start` can warn about a
-    # stale config without restarting (a second start must be a no-op).
+    # ports, where the data lives and which checkout is mounted. Stored as a
+    # container label, so a second `start` can warn about a stale config
+    # without restarting (a second start must be a no-op).
     sha256sum "$MONITORING_DIR/prometheus.yaml.tmpl" \
         "$MONITORING_DIR/grafana/provisioning/dashboards/dittofs.yaml" \
         "$MONITORING_DIR/../monitoring.sh" \
         | cut -d' ' -f1
     echo "$LGTM_IMAGE $NODE_EXPORTER_IMAGE"
     echo "ports $GRAFANA_PORT $NODE_EXPORTER_PORT"
-    echo "host $(hostname)"
+    echo "host $(uname -n)"
     echo "data ${DATA_DIR:-volume:$VOLUME}"
     echo "dir $MONITORING_DIR"
 }
@@ -328,6 +364,13 @@ both_running() { lgtm_running && exporter_running; }
 
 cmd_start() {
     [ "$#" -eq 0 ] || die "start takes no flags (got: $*)"
+    # Real ports up front: a bad value must die before anything starts.
+    valid_port MONITORING_GRAFANA_PORT "$GRAFANA_PORT"
+    valid_port MONITORING_NODE_EXPORTER_PORT "$NODE_EXPORTER_PORT"
+    case "${DATA_DIR:-}" in
+        /*|"") ;;
+        *) die "MONITORING_DATA_DIR='$DATA_DIR' must be an absolute path; a relative one makes the runtime fail with 'port busy'." ;;
+    esac
 
     if both_running; then
         local running_port
@@ -550,7 +593,9 @@ generate_password() {
 # publishes, so the credential is never handed to whatever else sits on the
 # port the environment names.
 password_status() {
-    [ -f "$PASSWORD_FILE" ] || return 0
+    local pw
+    pw="$(read_password)"
+    [[ "$pw" =~ ^[0-9a-f]{32}$ ]] || return 0   # missing, or not something we generated
     if [ -e "$PROBE_MARKER" ]; then
         local failed_at now
         failed_at="$(stat -c %Y "$PROBE_MARKER" 2>/dev/null || echo 0)"
@@ -563,7 +608,7 @@ password_status() {
     local code
     code="$(hcurl -o /dev/null -w '%{http_code}' -K - \
         "http://127.0.0.1:$real_port/api/user" 2>/dev/null <<EOF || true
-user = "admin:$(cat "$PASSWORD_FILE")"
+user = "admin:$pw"
 EOF
 )"
     if [ "$code" = "200" ]; then
@@ -579,7 +624,8 @@ EOF
 wait_for_grafana() {
     info "waiting for Grafana to come up..."
     local _i # loop counter
-    for _i in $(seq 1 90); do
+    local deadline=$((SECONDS + 180))
+    while [ "$SECONDS" -lt "$deadline" ]; do
         [ "$(hcurl -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GRAFANA_PORT/api/health" 2>/dev/null || true)" = "200" ] && return 0
         # The container exits when a component dies: waiting further would
         # only delay the logs that say why.
@@ -592,10 +638,13 @@ wait_for_grafana() {
 wait_for_node_target() {
     info "waiting for the node exporter target..."
     local _i targets # loop counter; Prometheus's answer
-    for _i in $(seq 1 15); do
-        targets="$(runt exec "$LGTM_CONTAINER" curl -s --max-time 5 'localhost:9090/api/v1/targets?state=active' 2>/dev/null || true)"
+    local deadline=$((SECONDS + 60))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        targets="$(runt exec "$LGTM_CONTAINER" curl -s --max-time 5 --data-urlencode 'query=up{job="node"}' 'localhost:9090/api/v1/query' 2>/dev/null || true)"
+        # The node job's own answer, and nothing else's: with more jobs on
+        # this Prometheus later, a substring of /targets could cross-match.
         case "$targets" in
-            *'"job":"node"'*'"health":"up"'*) return 0 ;;
+            *'"job":"node"'*'"1"]'*) return 0 ;;
         esac
         sleep 2
     done
@@ -643,9 +692,9 @@ cmd_stop() {
     [ "$#" -le 1 ] || die "stop takes at most one flag (--purge)"
     # Where the stack that is being stopped kept its data, as its start
     # recorded it; the environment only speaks for a stack never started here.
-    if [ -f "$DATA_DIR_RECORD" ]; then
-        DATA_DIR="$(cat "$DATA_DIR_RECORD")"
-    fi
+    local recorded
+    recorded="$(read_data_dir_record)"
+    [ -n "$recorded" ] && DATA_DIR="$recorded"
     local had_any
     had_any="$(runt ps -a --filter "label=$LABEL" --format '{{.Names}}' 2>/dev/null | head -1 || true)"
     teardown
@@ -653,6 +702,11 @@ cmd_stop() {
         info "stopped. Metric history is kept in $(data_location)."
     else
         info "not running."
+        if [ "${MONITORING_RUNTIME:-}" = "" ]; then
+            # Detection may have picked a different runtime than the stack
+            # that is up: mention the override, once, quietly.
+            info "(this stopped the $RUNTIME stack; try MONITORING_RUNTIME=<$([ "$RUNTIME" = docker ] && echo podman || echo docker)> scripts/monitoring.sh stop if the stack you meant is the other runtime.)"
+        fi
     fi
     if [ "${1:-}" = "--purge" ]; then
         runt volume rm "$VOLUME" >/dev/null 2>&1 || true

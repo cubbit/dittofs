@@ -237,8 +237,9 @@ Grafana is on port 3000 in both, so run only one at a time (or change
 `MONITORING_GRAFANA_PORT`).
 
 Prerequisites: Linux and a rootful container runtime, Docker or podman 4+ (see
-below); the script also needs `openssl`, `curl`, `flock`, `ip` and `sha256sum`
-(bash 4.4+ for the array handling).
+below); the script also needs `openssl`, `curl`, `flock`, `ip`, `sha256sum`
+and `runuser` (util-linux) — under `sudo` it also resolves your own
+`XDG_STATE_HOME` — and bash 4.4+ for the array handling.
 
 ```bash
 scripts/monitoring.sh start          # start; pulls images on first run (may take a few minutes)
@@ -315,7 +316,18 @@ sudo iptables -t raw -I PREROUTING -d 127.0.0.1/32 ! -i lo -p tcp --dport 3000 -
 The stack's SELinux handling (`label=disable` on both containers, so the host
 mounts are readable without relabeling) removes SELinux confinement from the
 network-facing lgtm container too — a deliberate trade, the alternative
-(`:z`/`:Z`) relabels the host. Two runtimes cannot each
+(`:z`/`:Z`) relabels the host.
+
+Inside the `dfsmon0` bridge network, the stack's own endpoints — Prometheus,
+Loki, Tempo, Pyroscope and OTLP — answer **unauthenticated** to any local
+process that can reach the bridge subnet, not just to the password-protected
+Grafana on 3000. On a single-user dev or bench box that is the same trust
+boundary as the `docker` group anyway; on a shared host it is one more reason
+to firewall `dfsmon0`.
+
+The `nic` variable excludes the loopback interface, so a benchmark that talks
+to a DittoFS mount on `localhost` on the same host shows flat network panels —
+that traffic never crosses a counted NIC. Two runtimes cannot each
 run a stack on the same host: both call their bridge `dfsmon0`, and the script
 refuses the second one. A podman stack keeps its password and rendered config
 under the `podman/` subdirectory of the state directory, so a Docker stack's

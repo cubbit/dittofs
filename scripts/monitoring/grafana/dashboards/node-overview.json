@@ -41,7 +41,7 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(node_network_info{device!~\"lo|veth.*|docker.*|br-.*|dfsmon0\"}, device)",
+        "definition": "label_values(node_network_info{device!~\"lo|veth.*|docker.*|br-.*|dfsmon0|virbr.*|cni.*|cali.*|flannel.*\"}, device)",
         "query": "label_values(node_network_info{device!~\"lo|veth.*|docker.*|br-.*|dfsmon0|virbr.*|cni.*|cali.*|flannel.*\"}, device)",
         "refresh": 1,
         "multi": true,
