@@ -59,7 +59,7 @@ there too; §7.5's benchmarks run after every merge; and the decoders' fuzz targ
 The production target, its fresh buckets and the sweep in `s3fault`; re-signing; the switch of E2's, E4's,
 E5's and E6's service-agnostic §7.1 rows onto the target; the `remote-service` cell and the
 `remote` group; the real-bucket rows; the runs against Cubbit DS3 and Scaleway and their Appendix B
-columns; §7.5's benchmarks, the `remote-bench` cell and the steady-load row; the four fuzz targets'
+columns; §7.5's benchmarks, the `remote-bench` cell and the steady-load row; the three fuzz targets'
 lines in the `fuzz` suite; RFC 4 §7.5's suites paragraph.
 
 ### 1.2 Out of scope
@@ -112,7 +112,7 @@ cited by number and title and not copied.
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.2 | the target's variables are read by a function of a lookup function, table-tested with a map, and the sweep's age by the injected clock (inputs, not doubles); re-signing is a function of a request and credentials, tested on its output. Everything else runs against LocalStack or a real service |
-| rule 2, fuzz tests where relevant ([`CLAUDE.md`, "By kind"](../CLAUDE.md#by-kind)) | T9.7 | this epic writes no decoder; it joins E4's and E6's four targets to the nightly `fuzz` suite |
+| rule 2, fuzz tests where relevant ([`CLAUDE.md`, "By kind"](../CLAUDE.md#by-kind)) | T9.7 | this epic writes no decoder; it joins E4's `FuzzContentRange` and E6's `FuzzHeader` to the nightly `fuzz` suite, beside T6.3's `FuzzGet` line |
 | rule 3, observability follows RFC 25 | T9.3 | no metric, log or span is added. The production row handles real credentials, so its cell greps everything it wrote for the access key, the secret and a signature before printing any of it, and fails on a hit (R8), and a real wrong-secret open's error and log are searched the same way (R28) |
 | rule 4, profiling | T9.3 to T9.5 | the rows keep E2's to E6's `internal/prof` checks on every target; every benchmark calls `b.ReportAllocs()`; the list benchmark asserts its peak heap |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | T9.2, T9.4, T9.5 | re-signing is judged where it is consumed, by a validating service (T9.3's rows on Scaleway); the real-bucket rows assert at `Open` and `Health`, the calls the node and the syncer make, each verdict against the property measured on the same bucket; the steady-load bound is read from the dialer's own counters, not from the requests sent |
@@ -558,8 +558,8 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
 - **Covers:** R26, R27.
 - **Deliverables:** two lines of the `fuzz` suite, `go test -run=^$ -fuzz=^<Name>$ -fuzztime=10m`
   for `FuzzContentRange` in `./pkg/remote/s3/` and `FuzzHeader` in `./pkg/remote/codec/`, beside
-  the `FuzzGet` line E6's T6.3 already added, each of the three preceded by a check that
-  `go test -list` finds its target, so a renamed target fails rather than fuzzing nothing, and
+  the `FuzzGet` line E6's T6.3 already added; a check that `go test -list` finds its target before
+  each of the three, T6.3's line included, so a renamed target fails rather than fuzzing nothing;
   all placed before the suite's last
   command, which copies crashers into `{out}`; `timeout.test` and `timeout.cell` raised by 20
   minutes each (the RFC 2 plan's D6); RFC 4 §7.5's suites paragraph naming `remote-service` (by

@@ -787,9 +787,9 @@ func TestGetUnavailableMaterialEndsTheRead(t *testing.T) {
 	}
 }
 
-// A store error, or the ctx's, after the last body of a whole block, every
-// chunk verified, leaves the read a success counting no verification failure:
-// the codec's check decides on its path.
+// A store error, or the ctx's, after the last body of a whole block is not
+// yielded: every chunk verified leaves the read a success counting no
+// verification failure, and a body that failed alone yields only its failure.
 func TestGetVerifiedBlockOutlastsAStoreErrorAfterIt(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -815,6 +815,23 @@ func TestGetVerifiedBlockOutlastsAStoreErrorAfterIt(t *testing.T) {
 			t.Errorf("cancelled %v: failures %q, want none", cancelled, f)
 		}
 		cancel()
+	}
+	// A body that failed only its own chunk still ends at the last body: the
+	// store's error past it is not yielded beside the chunk's failure.
+	name, ranges := g.put(t, chunks(3, 99))
+	bad := g.object(t, name)
+	bad[ranges[1].Range.Off+ranges[1].Range.Len-1] ^= 1
+	g.replace(t, name, bad)
+	rec := &series{}
+	s, err := New(cutStore{g.st, int64(len(bad)), fmt.Errorf("whole-object sum mismatch: %w", remote.ErrTransient), nil}, g.s.cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: tokens{&trace{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := collect(s.Get(t.Context(), name, nil, remote.Meter{})); len(r.chunks) != 2 || len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) || r.hashes[0] != ranges[1].Hash {
+		t.Errorf("Get of a block with body 1 corrupt yielded %d chunks and %v with hashes %x, want 2 chunks and body 1's ErrCorrupt alone", len(r.chunks), r.errs, r.hashes)
+	}
+	if _, f := rec.snapshot(); !slices.Equal(f, []string{"hash"}) {
+		t.Errorf("failures %q, want body 1's hash alone", f)
 	}
 }
 

@@ -37,7 +37,8 @@ import (
 // with the chunk's hash only when want named that chunk alone, and ends the
 // read. Material the provider cannot reach now is yielded once, with the hash
 // of the chunk that asked for it, and ends the read too, as the next chunk
-// would only ask again (RFC 5 §2.7).
+// would only ask again (RFC 5 §2.7). A store's or the ctx's error on the read
+// past a whole block's last body is not yielded, once that body is read.
 func (s *Store) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error] {
 	return func(yield func(remote.Chunk, error) bool) {
 		g := &get{s: s, ctx: ctx, name: name, m: m, yield: yield}
@@ -148,11 +149,12 @@ func (g *get) block(r io.Reader, record []transform.Encoded) {
 			return
 		}
 	}
-	// decision: once every body has verified, only a byte past the last one
-	// fails the read; any other error of the read past it, a store's
-	// whole-object sum at the body's end, a reset after the last byte or the
-	// ctx's, is dropped, as the codec's own check decides on its path (RFC 4
-	// §4.4) and every chunk has already been yielded verified.
+	// decision: once the last body is read, only a byte past it fails the
+	// read; any other error of the read past it, a store's whole-object sum at
+	// the body's end, a reset after the last byte or the ctx's, is dropped, as
+	// every chunk has been yielded, verified or with its own failure, and the
+	// codec's own check decides on its path (RFC 4 §4.4). Yield the store's
+	// error again if §4.4 ever makes the response checksum decide here.
 	var one [1]byte
 	if _, err := io.ReadFull(r, one[:]); err == nil {
 		g.fail(remote.Chunk{}, "malformed", fmt.Errorf("codec: block %x holds bytes past its last body: %w", g.name, remote.ErrCorrupt))

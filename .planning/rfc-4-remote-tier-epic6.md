@@ -35,8 +35,8 @@ store and calls `MaxHeaderLen` to size the put side; the RFC 3 plan's syncer, wh
 `(*Put).Attempt` and whose fetcher calls `codec.Store.Get`; the RFC 5 plan's epic 11, which runs
 RFC 5's codec rows over this codec and the in-memory store; **E7**, whose content wiring
 implements this codec's `Recorder` and offers the format version's settings row, whose default
-must be 1, since this codec refuses to write an unset version (D9); **E9**, which joins the fuzz
-targets to the nightly `fuzz` suite.
+must be 1, since this codec refuses to write an unset version (D9); **E9**, which joins
+`FuzzHeader` to the nightly `fuzz` suite, beside the `FuzzGet` line T6.3 adds.
 
 ---
 
@@ -92,7 +92,8 @@ the `remote-allocs` option.
   `Recorder` over the registry: E7. Building one `codec.Store` per store, the CPU token and the
   census lookup over the metadata store: RFC 8 offload plan epic 21, whose tests hold the real
   lookup to RFC 4 §4.3's contract.
-- The fuzz targets' nightly run in the `fuzz` suite, and §7.5's codec benchmark: E9.
+- `FuzzHeader`'s nightly run in the `fuzz` suite, and §7.5's codec benchmark: E9. `FuzzGet`'s
+  nightly line is T6.3's.
 - The store's own put, get and checksum headers, and the `Warn` line for a put's `ErrCorrupt`,
   which the store logs (E4's R51): E4. That a store never parses a block: E1's import walk
   (T1.2), which refuses a store package reaching the codec.
@@ -127,7 +128,7 @@ cited by number and title and not copied.
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | the layout, the bound, the gate and the CRC32C combine are pure functions with table and property tests; `codec.Store` runs over E2's in-memory store (kind 2), in each checksum mode, with real chains built by `chain.NewChain` over RFC 5's registered transforms and `keystest`'s in-memory provider (kind 2, D11). Fault wrappers around the in-memory store stall, fail or flip a call on cue (kind 3); pass-through wrappers record what reached the store, the `src` and the CPU token (D11); the `Recorder` and the logger are sinks of outputs. No double answers in a dependency's place |
-| rule 2, fuzz tests where relevant ([`CLAUDE.md`, "By kind"](../CLAUDE.md#by-kind)) | T6.1, T6.3, T6.6 | `FuzzHeader` (T6.1) and `FuzzGet` (T6.3, widened by T6.6): no panic, every length read inside the buffer, no allocation past the header bound before the header is validated and none past `MaxDecodeLen(MaxChunk)` for a body, and a parsed header re-encodes to the bytes it came from; the golden block and header agree with the independent script (T6.7). Planted seeds are `f.Add` calls built in code; crashers go in `testdata/fuzz/<FuzzName>/`; E9 joins the targets to the nightly `fuzz` suite |
+| rule 2, fuzz tests where relevant ([`CLAUDE.md`, "By kind"](../CLAUDE.md#by-kind)) | T6.1, T6.3, T6.6 | `FuzzHeader` (T6.1) and `FuzzGet` (T6.3, widened by T6.6): no panic, every length read inside the buffer, no allocation past the header bound before the header is validated and none past `MaxDecodeLen(MaxChunk)` for a body, and a parsed header re-encodes to the bytes it came from; the golden block and header agree with the independent script (T6.7). Planted seeds are `f.Add` calls built in code; crashers go in `testdata/fuzz/<FuzzName>/`; T6.3 joins `FuzzGet` to the nightly `fuzz` suite and E9 `FuzzHeader` |
 | rule 3, observability follows RFC 25 | T6.2, T6.3, T6.4 | `New` narrows `Deps.Logger` with `With("component", "codec")`; the four series go through `Deps.Recorder` (D7) and no package here imports `pkg/metrics`; a verification failure logs at `Warn` with the block name, an unknown write version once at `Error` from `New`, nothing else per call; no span |
 | rule 4, profiling | T6.2, T6.3, T6.8 | every test runs under `internal/prof`'s goroutine and heap checks; T6.8 registers `unit`'s `remote-allocs` option (no `-race`) for the per-chunk encode and verify counts and the bytes allocated per `Attempt` and per `Get` at two block sizes |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | the internal functions are tested directly, and the behaviour through `codec.Store` under `-race`; a checksum is asserted where the in-memory store checks it and refuses a mismatch, not where the codec computes it; a whole-block read's name check is asserted through `Get` |
@@ -220,7 +221,7 @@ whose.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R40 | The decoder is fuzzed, whole block and the headerless body path: no panic, and no allocation larger than the header bound before the header is validated; the seeds run in `unit`, fuzzing past them is the `fuzz` suite's | test row | §7.3 (fuzz row), §7.5 "Suites" | T6.1, T6.6 |
+| R40 | The decoder is fuzzed, whole block and the headerless body path: no panic, and no allocation larger than the header bound before the header is validated; the seeds run in `unit`, fuzzing past them is the `fuzz` suite's | test row | §7.3 (fuzz row), §7.5 "Suites" | T6.1, T6.3, T6.6 |
 | R41 | Flip one byte of a ranged get's body over the S3 store under the fault transport: the codec reports `ErrCorrupt`. The re-get half is the RFC 3 plan's epic 6; the whole-block half is E4's | test row | §7.1 (§4.4 flip row), §4.4 | T6.9 |
 
 R2 and R3 are the codec's part of RFC 3 §2.2's memory bound: the header cap the syncer sizes a
@@ -471,8 +472,11 @@ test/suites.yaml      T6.8  unit's remote-allocs option
   `store.Get` per run of adjacent ranges, each body bounded, decoded and checked against `want`'s
   hash. The error mapping of D5 and R19, every `keys` error returned as it is, `Verified` per
   chunk yielded and `VerifyFailed(kind)` per failure, `Took(DirGet, …)` per call, the `Warn` line
-  with the block name. `Health` passed through. Consumed by the RFC 3 plan's fetcher, T6.5 to
-  T6.9.
+  with the block name. `Health` passed through. `get_test.go`'s `FuzzGet`, whole block and the
+  headerless path over the put's ranges, under the empty chain and aes-gcm, seeded with T6.2's
+  blocks, flipped and cut bytes and a body one byte over `MaxDecodeLen(MaxChunk)`, with T6.1's
+  allocator hook, and its line
+  in the nightly `fuzz` suite. Consumed by the RFC 3 plan's fetcher, T6.5 to T6.9.
 - **Acceptance criteria:**
   - Every chunk yielded was checked against its expected hash (R14); a whole-block read of a
     block stored under another name fails with kind `name` before any chunk is yielded (R15,
@@ -593,11 +597,9 @@ test/suites.yaml      T6.8  unit's remote-allocs option
 
 - **Track:** A. **Depends on:** T6.3, T6.4.
 - **Covers:** R3, R4, R40.
-- **Deliverables:** `FuzzGet`, which T6.3 lands in `get_test.go` and the nightly `fuzz` suite: a
-  whole-block decode of the input through `Get` and the headerless path over the put's ranges,
-  under the empty chain and aes-gcm, with T6.1's allocator hook; seeds by `f.Add`: T6.2's blocks,
-  an over-long header, a body one byte over `MaxDecodeLen(MaxChunk)`. T6.6 adds zstd to its chains
-  once zstd is registered. Consumed by E9.
+- **Deliverables:** zstd added to the chains of T6.3's `FuzzGet` once zstd is registered, with
+  seeds by `f.Add` from zstd blocks. A header declaring more than the
+  header bound is `FuzzHeader`'s seed (T6.1), not `FuzzGet`'s. Consumed by E9.
 - **Acceptance criteria:** the target never panics or reads past its input; before the header is
   validated no request exceeds the fixed part, after it none exceeds `MaxHeaderLen(1)`, and no
   body request exceeds `MaxDecodeLen(MaxChunk)`; an accepted header re-encodes to its bytes
