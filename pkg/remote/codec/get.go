@@ -1,7 +1,6 @@
 package codec
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -92,27 +91,21 @@ func (g *get) whole(record []transform.Encoded) {
 // after the last.
 func (g *get) block(r io.Reader, record []transform.Encoded) {
 	s := g.s
-	// decision: an unknown version is ErrCorrupt like any header refusal, as
-	// RFC 4 §3.5's gate means no reader meets one unless a newer binary wrote
-	// past it, but it is counted and logged under its own kind and its message
-	// names the version, so it reads as a version error and not a parse error.
-	var head [5]byte
-	n, err := io.ReadFull(r, head[:])
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		g.yield(remote.Chunk{}, err)
-		return
-	}
-	if _, ok := MaxHeaderLen(head[4]); n == len(head) && string(head[:4]) == marker && !ok {
-		g.fail(remote.Chunk{}, "version", fmt.Errorf("codec: block %x is of format version %d, which this binary does not know: %w", g.name, head[4], remote.ErrCorrupt))
-		return
-	}
-	h, err := parseHeader(io.MultiReader(bytes.NewReader(head[:n]), r), s.alloc)
+	h, err := parseHeader(r, s.alloc)
 	if err != nil {
-		if !errors.Is(err, remote.ErrCorrupt) {
+		switch {
+		case h != nil:
+			// decision: an unknown version is ErrCorrupt like any header
+			// refusal, as RFC 4 §3.5's gate means no reader meets one unless a
+			// newer binary wrote past it, but it is counted and logged under
+			// its own kind, so it reads as a version error and not a parse
+			// error.
+			g.fail(remote.Chunk{}, "version", err)
+		case errors.Is(err, remote.ErrCorrupt):
+			g.fail(remote.Chunk{}, "malformed", err)
+		default:
 			g.yield(remote.Chunk{}, err)
-			return
 		}
-		g.fail(remote.Chunk{}, "malformed", err)
 		return
 	}
 
@@ -146,7 +139,8 @@ func (g *get) block(r io.Reader, record []transform.Encoded) {
 			return
 		}
 	}
-	if _, err := io.ReadFull(r, head[:1]); err == nil {
+	var one [1]byte
+	if _, err := io.ReadFull(r, one[:]); err == nil {
 		g.fail(remote.Chunk{}, "malformed", fmt.Errorf("codec: block %x holds bytes past its last body: %w", g.name, remote.ErrCorrupt))
 	}
 }
