@@ -246,7 +246,7 @@
       "GitHub's own guidance says self-hosted runners “should almost never be used for public repositories”.",
       "So the dedicated host, `ditto`, runs `dt` from cron instead, and its nightly run tests only the latest commit on develop.",
       "That nightly run takes only the cells GitHub's hosted runners cannot hold, such as the long [[system-scenario|system scenarios]] whose file names start with 9, one of which grows a 30 GB file.",
-      "Every 10 minutes it also checks develop, `main` and a long-lived feature branch. When one has a new commit and the host is idle, it runs the system scenarios on it and sets the commit status `system (dedicated)`.",
+      "Every 10 minutes it also checks develop and `main`. When either has a new commit and the host is idle, it runs the system scenarios on it and sets the commit status `system (dedicated)`.",
       "Its GitHub token can write issues and commit statuses, and nothing else."
     ],
     "notes": "§4.5 'The dedicated host is not a self-hosted runner'; §9 'The dedicated host' (ditto, a server Cubbit rents; cloud spot VMs are the alternative). It runs only when nothing else runs on the host; merges landing during a run are taken together by the next one. Only develop's new failures go to the develop-status issue. The 9x scenarios: §4.5's places table (scenario 92 grows a 30 GB file) and §4.1's system entry (needs_by_test '9?-*.sh'). The branches the host watches are develop and main (§4.5). Scenario file names are <number>-<what>-<size>.sh; the long runs match 9?-*.sh (§4.1)."
@@ -269,7 +269,7 @@
       ],
       [
         "`merge`",
-        "every push to develop, `main` or a long-lived feature branch",
+        "every push to develop or `main`",
         "≤ 60 min"
       ],
       [

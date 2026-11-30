@@ -246,7 +246,7 @@
       "La documentazione di GitHub stessa dice che i runner self-hosted “should almost never be used for public repositories”.",
       "Per questo l'host dedicato, `ditto`, lancia `dt` da cron, e la sua esecuzione notturna prova solo l'ultimo commit di develop.",
       "Quella esecuzione notturna prende solo le cell che i runner ospitati da GitHub non reggono, come i lunghi [[system-scenario|scenari di sistema]] il cui nome di file comincia con 9, uno dei quali fa crescere un file fino a 30 GB.",
-      "Ogni 10 minuti controlla anche develop, `main` e un branch di feature di lunga durata. Quando uno dei tre ha un commit nuovo e l'host è libero, ci esegue gli scenari di sistema e imposta il commit status `system (dedicated)`.",
+      "Ogni 10 minuti controlla anche develop e `main`. Quando uno dei due ha un commit nuovo e l'host è libero, ci esegue gli scenari di sistema e imposta il commit status `system (dedicated)`.",
       "Il suo token GitHub può scrivere issue e commit status, e nient'altro."
     ],
     "notes": "§4.5 'The dedicated host is not a self-hosted runner'; §9 'The dedicated host' (ditto, un server che Cubbit prende in affitto; l'alternativa sono VM spot nel cloud). Gira solo quando sull'host non gira nient'altro; i merge che arrivano durante un'esecuzione vengono presi insieme da quella dopo. Solo i nuovi fallimenti di develop vanno nella issue di stato di develop. Gli scenari 9x: la tabella dei posti del §4.5 (lo scenario 92 fa crescere un file fino a 30 GB) e la voce system del §4.1 (needs_by_test '9?-*.sh'). I branch che l'host controlla sono develop e main (§4.5). I nomi dei file degli scenari sono <numero>-<cosa>-<dimensione>.sh; le esecuzioni lunghe corrispondono a 9?-*.sh (§4.1)."
@@ -269,7 +269,7 @@
       ],
       [
         "`merge`",
-        "ogni push su develop, `main` o un branch di feature di lunga durata",
+        "ogni push su develop o su `main`",
         "≤ 60 min"
       ],
       [

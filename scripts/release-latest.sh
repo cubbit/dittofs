@@ -3,12 +3,16 @@
 # git ls-remote lines, and prints for GITHUB_ENV whether TAG is the highest
 # final version (vX.Y.Z, nothing else) of all, of its major and of its minor.
 #
+# It exits 1, printing nothing for GITHUB_ENV, when stdin holds no final tag.
+#
 # Each release job runs it right before it publishes, so a re-run of a failed
 # job decides again against the tags as they are then.
 set -eu
 
 tag="$1"
 finals="$(sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+# An empty list means the tag listing failed: refuse rather than answer false.
+[ -n "$finals" ] || { echo "release-latest: no final vX.Y.Z tag on stdin" >&2; exit 1; }
 
 # top PREFIX prints the highest final tag that starts with PREFIX.
 top() {
