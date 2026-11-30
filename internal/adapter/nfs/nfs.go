@@ -56,7 +56,7 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 // section 10.1).
 func tables(d adapter.Deps) protocol.Tables {
 	return protocol.Tables{
-		V3:    v3.Table(),
+		V3:    v3.Table(&v3.Handlers{VFS: d.VFS}),
 		V4:    v4.Table(handlers(d)),
 		Mount: mount.Table(),
 		NLM:   nlm.Table(),

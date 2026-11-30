@@ -2,22 +2,35 @@
 // 21 section 11).
 package v3
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // nfs3 is the label of NFSv3 and its auxiliary programs (RFC 20 section 10.1).
 const nfs3 = "nfs3"
 
-// Table is NFS version 3's table, labelled nfs3: its NULL, procedure 0. A
+// The procedures this table serves past NULL (RFC 1813 section 3.3).
+const (
+	procGetattr uint32 = 1
+)
+
+// Table is NFS version 3's table, labelled nfs3: its NULL, procedure 0, and
+// each procedure it serves. GETATTR is context, so it runs while draining. A
 // procedure the table lacks is answered PROC_UNAVAIL (RFC 5531 section 9).
-func Table() *core.OpTable {
+func Table(h *Handlers) *core.OpTable {
 	nullRow := core.Row[void, void](0, "NULL", core.NeedsNothing, null)
-	nullRow.Versions = core.Range{First: wire.VersNFS3, Last: wire.VersNFS3}
-	t := core.NewOpTable(errorTable(), false, nullRow)
+	getattr := core.Row[getattr3Args, getattr3Res](procGetattr, "GETATTR", core.NeedsNothing, h.getattr,
+		core.Hooks[getattr3Args]{Handle: func(a *getattr3Args) (vfs.Handle, bool) { return a.Object.handle() }})
+	getattr.Role = core.RoleContext
+	rows := []*core.Op{nullRow, getattr}
+	for _, r := range rows {
+		r.Versions = core.Range{First: wire.VersNFS3, Last: wire.VersNFS3}
+	}
+	t := core.NewOpTable(errorTable(), false, rows...)
 	t.Protocol = nfs3
 
 	return t

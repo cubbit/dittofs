@@ -18,9 +18,6 @@ var update = flag.Bool("update", false, "rewrite testdata/errors.golden from the
 
 const goldenPath = "testdata/errors.golden"
 
-// procGetattr stands for every procedure no row names.
-const procGetattr uint32 = 1
-
 // procs are the procedures the table tells apart, GETATTR standing for the rest.
 var procs = []struct {
 	code uint32
@@ -114,7 +111,7 @@ func golden(tab *core.ErrorTable) []byte {
 // JUKEBOX, a never-met row answered other than the fault, or ErrDeletePending
 // answered NOENT shows as a diff against the reviewed file.
 func TestErrorsGolden(t *testing.T) {
-	got := golden(Table().Errors)
+	got := golden(Table(&Handlers{}).Errors)
 	if *update {
 		if err := os.MkdirAll("testdata", 0o755); err != nil {
 			t.Fatal(err)
@@ -156,7 +153,7 @@ func atFault(err error, proc uint32) bool {
 // section 11.5 says so, the fault, on every procedure: a service error added
 // with no NFSv3 row falls to the fault by default and fails here.
 func TestEveryServiceErrorHasAStatus(t *testing.T) {
-	tab := Table().Errors
+	tab := Table(&Handlers{}).Errors
 	fault := core.Status(wire.NFS3ErrServerFault)
 	for _, err := range vfs.Errors() {
 		for _, p := range procs {
