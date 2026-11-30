@@ -254,4 +254,4 @@ func releasedKeys(r kv.Reader, share entity.ShareID, file entity.FileID, v entit
 }
 
 // ErrHeld is the metadata contract's: a release of a file something still holds.
-var ErrHeld = entity.ErrHeld
+var ErrHeld = entity.ErrFileHeld

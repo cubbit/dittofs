@@ -73,7 +73,9 @@ var (
 	// journal's: another open replaced the one that read the marks.
 	ErrOpenGenMoved = errors.New("metadata: open generation moved")
 	// ErrSyncMarks is a marks write still conflicting at its deadline, when
-	// the store knows the conflict was on the marks keys.
+	// the store knows the conflict was on the marks keys. A store that cannot
+	// name a conflict's keys answers it only for a call of marks alone, never
+	// for a conflict on a call that also commits files' existence.
 	ErrSyncMarks = errors.New("metadata: sync marks not written")
 )
 
@@ -111,7 +113,7 @@ type UnfinishedRemoval struct {
 	Removal Removal
 }
 
-// ErrHeld is a release of a file something still holds: an entry, a durable
-// open of it or of one of its streams, or no pending release recorded. The
-// release changes nothing.
-var ErrHeld = errors.New("metadata: file still held")
+// ErrFileHeld is a release of a file something still holds: an entry, a
+// durable open of it or of one of its streams, or no pending release
+// recorded. The release changes nothing.
+var ErrFileHeld = errors.New("metadata: file still held")

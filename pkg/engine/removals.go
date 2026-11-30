@@ -677,7 +677,7 @@ func (e *Engine) retryLater(r *removal, op entity.RemoveOp, outcome func(error))
 			case err == nil:
 				tell(nil)
 				return itemDone
-			case errors.Is(err, entity.ErrHeld):
+			case errors.Is(err, entity.ErrFileHeld):
 				tell(e.abort(r))
 				return itemDone
 			case undid(err):

@@ -502,7 +502,7 @@ func (r *replayer) remove(
 	// answers it for a file it still holds.
 	switch {
 	case err == nil, errors.Is(err, entity.ErrStale):
-	case kind == entity.RemoveRelease && errors.Is(err, entity.ErrHeld):
+	case kind == entity.RemoveRelease && errors.Is(err, entity.ErrFileHeld):
 		r.e.d.Logger.Error(
 			"a release aborted by a holder before the restart: content not offloaded reads lost",
 			"file", r.f,

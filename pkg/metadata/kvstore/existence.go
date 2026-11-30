@@ -30,6 +30,7 @@ type (
 	PendingExistence = entity.PendingExistence
 	OpenGen          = entity.OpenGen
 	MarksWrite       = entity.MarksWrite
+	OpKind           = entity.OpKind
 )
 
 const (

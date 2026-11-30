@@ -87,7 +87,7 @@ var components = []struct {
 	{entity.ErrNSMNotRaised, answerOf{http.StatusConflict, "nsm_not_raised", false}},
 	// The write path's answers: a release of a held file, and a sync marks
 	// write another journal open replaced or that kept conflicting.
-	{entity.ErrHeld, answerOf{http.StatusConflict, "held", false}},
+	{entity.ErrFileHeld, answerOf{http.StatusConflict, "file_held", false}},
 	{entity.ErrOpenGenMoved, answerOf{http.StatusConflict, "open_gen_moved", false}},
 	{entity.ErrSyncMarks, answerOf{http.StatusServiceUnavailable, "sync_marks", true}},
 

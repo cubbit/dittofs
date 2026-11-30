@@ -34,6 +34,10 @@ var archTable = []archtest.Row{
 
 // kit is the engine's test kit, which composes the engine over real
 // collaborators, the metadata store and open state among them, as a test may.
+//
+// decision: the kit is dropped from the walk's roots rather than given a row,
+// since a row would have to allow every implementation it composes; its direct
+// imports are held by TestImportRule's allowed map instead.
 const kit = archtest.Module + "pkg/engine/enginetest"
 
 // The engine's production code reaches, through any chain of imports and on

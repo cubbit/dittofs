@@ -354,7 +354,8 @@ var (
 	// ErrTxnConflict is a serialisation conflict. A store retries it; it
 	// reaches a caller only joined with the call's context error, once that
 	// context is done. It is not the ErrConflict code, and IsConflictError
-	// does not match it. The text keeps kv's prefix, where it is declared.
+	// does not match it. The text keeps the prefix kv first gave it, and
+	// kv.ErrConflict aliases this value.
 	ErrTxnConflict = goerrors.New("kv: transaction conflict")
 	// ErrClosed is a call on a store after its Close.
 	ErrClosed = goerrors.New("kv: store closed")
@@ -368,6 +369,13 @@ func (e fileRecordError) Unwrap() error { return e.error }
 
 // FileRecord marks err, a decode of one of a file's own records, as that
 // file's; nil stays nil.
+//
+// decision: exported so the store can mark its decode errors across the
+// package boundary, and called only from a store's decode path. An error
+// marked here, on a call that carries one file, makes the engine's fence spare
+// the store and fail only that file, so marking any other error would hide a
+// store fault as one file's. Revisit if a caller outside a store's decode
+// path appears.
 func FileRecord(err error) error {
 	if err == nil {
 		return nil

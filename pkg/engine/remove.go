@@ -302,7 +302,7 @@ func (e *Engine) Delete(ctx context.Context, s entity.ShareID, f entity.FileID) 
 		return nil, nil
 	case undid(err):
 		return nil, e.undone(r, err)
-	case errors.Is(err, entity.ErrHeld):
+	case errors.Is(err, entity.ErrFileHeld):
 		return nil, e.abort(r)
 	case errors.Is(err, entity.ErrStale):
 		e.unstage(r, err)
