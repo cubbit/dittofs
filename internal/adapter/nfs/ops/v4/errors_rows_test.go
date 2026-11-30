@@ -68,6 +68,8 @@ func TestEachErrorHasItsRow(t *testing.T) {
 	}{
 		"ErrNotFound":      {vfs.ErrNotFound, true},
 		"ErrNotDir":        {vfs.ErrNotDir, true},
+		"NotDir(symlink)":  {&vfs.TypeError{Err: vfs.ErrNotDir, Symlink: true}, true},
+		"NotDir(other)":    {&vfs.TypeError{Err: vfs.ErrNotDir}, true},
 		"ErrAccess":        {vfs.ErrAccess, true},
 		"ErrStale":         {vfs.ErrStale, true},
 		"ErrInvalid":       {vfs.ErrInvalid, true},

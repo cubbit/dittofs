@@ -57,6 +57,10 @@ func TestATypeRefusalNamesTheHandlesType(t *testing.T) {
 			_, _, err := s.Lookup(ctx, admin, h, []byte(".."))
 			return err
 		}},
+		{`SecInfo of ".."`, notDir, func(h vfs.Handle) error {
+			_, err := s.SecInfo(ctx, admin, h, []byte(".."))
+			return err
+		}},
 		{"ReadDir", notDir, func(h vfs.Handle) error {
 			_, err := s.ReadDir(ctx, admin, h, 0, 0, vfs.EntryHandle|vfs.EntryFile)
 			return err
@@ -168,29 +172,58 @@ func TestATypeRefusalNamesTheHandlesType(t *testing.T) {
 			}
 		}
 	}
+	pseudo, _, err := s.Root(ctx, admin, vfs.ShareRef{})
+	if err != nil {
+		t.Fatalf("Root: %v", err)
+	}
+	_, err = s.Open(ctx, admin, vfs.OpenRequest{H: pseudo, Disposition: vfs.OpenExisting, Access: entity.ReadData})
+	if want := (&vfs.TypeError{Err: vfs.ErrIsDir}); !errors.Is(err, want) {
+		t.Errorf("Open of the pseudo-root by its handle: %v, want %v", err, want)
+	}
 }
 
 // A refusal for an entry met by name, which no handle of the call names,
 // carries no TypeError: a rename of a directory over a symbolic link's entry
-// is the bare ErrNotDir, and a removal of a symbolic link's entry by Rmdir
-// the same (RFC 17 §4.3).
+// and a removal of a symbolic link's entry by Rmdir are the bare ErrNotDir,
+// an open by name overwriting a directory the bare ErrIsDir and one
+// overwriting a FIFO the bare ErrInvalid, and an open by name in a pseudo
+// directory the bare ErrIsDir (RFC 17 §4.3).
 func TestARefusalForAnEntryNamesNoType(t *testing.T) {
 	s := memory.New(t)
 	ctx, admin, root := t.Context(), s.Admin(), s.Store.Root
 	for name, a := range map[string]vfs.CreateArgs{
 		"dir":  {Kind: vfs.CreateDir},
 		"link": {Kind: vfs.CreateSymlink, Target: []byte("dir")},
+		"fifo": {Kind: vfs.CreateFifo},
 	} {
 		if _, err := s.Create(ctx, admin, root, []byte(name), a); err != nil {
 			t.Fatalf("Create %s: %v", name, err)
 		}
 	}
+	pseudo, _, err := s.Root(ctx, admin, vfs.ShareRef{})
+	if err != nil {
+		t.Fatalf("Root: %v", err)
+	}
+	overwrite := func(dir vfs.Handle, name string, d vfs.Disposition) error {
+		_, err := s.Open(ctx, admin, vfs.OpenRequest{Dir: dir, Name: []byte(name), Disposition: d, Access: entity.ReadData})
+		return err
+	}
 	_, renamed := s.Rename(ctx, admin, vfs.Target{H: root}, []byte("dir"), root, []byte("link"), false)
 	_, removed := s.Rmdir(ctx, admin, vfs.Target{H: root}, []byte("link"))
-	for what, err := range map[string]error{"a rename of a directory over a symbolic link": renamed, "Rmdir of a symbolic link": removed} {
+	for _, c := range []struct {
+		what string
+		err  error
+		want error
+	}{
+		{"a rename of a directory over a symbolic link", renamed, vfs.ErrNotDir},
+		{"Rmdir of a symbolic link", removed, vfs.ErrNotDir},
+		{"an open by name overwriting a directory", overwrite(root, "dir", vfs.Overwrite), vfs.ErrIsDir},
+		{"an open by name overwriting a FIFO", overwrite(root, "fifo", vfs.Overwrite), vfs.ErrInvalid},
+		{"an open by name in the pseudo-root", overwrite(pseudo, "data", vfs.OpenExisting), vfs.ErrIsDir},
+	} {
 		var te *vfs.TypeError
-		if !errors.Is(err, vfs.ErrNotDir) || errors.As(err, &te) {
-			t.Errorf("%s: %v, want the bare ErrNotDir", what, err)
+		if !errors.Is(c.err, c.want) || errors.As(c.err, &te) {
+			t.Errorf("%s: %v, want the bare %v", c.what, c.err, c.want)
 		}
 	}
 }

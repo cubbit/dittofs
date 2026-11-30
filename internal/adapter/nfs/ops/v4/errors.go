@@ -57,6 +57,12 @@ var (
 // ErrInvalid for is a name, so their ErrInvalid is NFS4ERR_BADNAME.
 var nameOps = []uint32{opLookup, opSecInfo}
 
+// symlinkLookups are the operations served here whose valid errors hold
+// NFS4ERR_SYMLINK for a current filehandle that is a symbolic link where a
+// directory is needed, at every minor version (RFC 8881 section 15.2, RFC
+// 7530 section 13.2).
+var symlinkLookups = []uint32{opLookup, opLookupp}
+
 // minor40 is NFSv4.0 alone.
 var minor40 = &core.Range{First: 0, Last: 0}
 
@@ -136,6 +142,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: core.ErrDecode, Status: core.Status(wire.NFS4ErrBadXDR)},
 		core.ErrorRow{Err: vfs.ErrNotFound, Status: core.Status(wire.NFS4ErrNoEnt)},
 		core.ErrorRow{Err: vfs.ErrNotDir, Status: core.Status(wire.NFS4ErrNotDir)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrNotDir, Symlink: true}, Ops: symlinkLookups, Status: core.Status(wire.NFS4ErrSymlink)},
 		core.ErrorRow{Err: vfs.ErrAccess, Status: core.Status(wire.NFS4ErrAccess)},
 		core.ErrorRow{Err: vfs.ErrStale, Status: core.Status(wire.NFS4ErrStale)},
 		// decision: ErrInvalid names no cause, so it is answered by

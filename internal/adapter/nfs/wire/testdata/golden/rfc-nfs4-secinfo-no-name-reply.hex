@@ -2,6 +2,9 @@
 # 2.6.3.1.1.8: SECINFO_NO_NAME of the pseudo-root succeeds, answering no flavour, since no share
 # below it admits an AUTH_NONE caller, and consumes the current filehandle, so GETFH, and the
 # COMPOUND with it, is NFS4ERR_NOFILEHANDLE.
+# RFC 8881 has a server refuse a minor version 1 COMPOUND that does not start with SEQUENCE,
+# NFS4ERR_OP_NOT_IN_SESSION (from memory); the rows of these operations do not need a session
+# yet, so each is answered here as it would be after a SEQUENCE.
 00000042  # xid
 00000001  # REPLY
 00000000  # MSG_ACCEPTED

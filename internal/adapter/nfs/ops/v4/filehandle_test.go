@@ -28,6 +28,7 @@ const (
 	codeSecInfoNoName = 52
 
 	statusNotDir       = 20
+	statusSymlink      = 10029
 	statusNameTooLong  = 63
 	statusStale        = 70
 	statusWrongSec     = 10016

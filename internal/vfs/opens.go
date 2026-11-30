@@ -209,8 +209,9 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	}
 	if overwrite {
 		if err := content(f); err != nil {
-			if via != nil { // an entry met by name, which no handle of the call names
-				err = err.(*vfs.TypeError).Err
+			var te *vfs.TypeError
+			if via != nil && errors.As(err, &te) { // an entry met by name, which no handle of the call names
+				err = te.Err
 			}
 			return vfs.OpenResult{}, nil, err
 		}

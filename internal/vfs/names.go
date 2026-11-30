@@ -706,8 +706,12 @@ func (fs *Filesystem) entry(ctx context.Context, a *admitted, dir vfs.Handle, na
 // as the type's, since the right it decided, traverse or add, is one only a
 // directory carries, and a type refusal comes before an access check, as knfsd
 // checks a handle's type before its permissions (from memory); the type is
-// no secret from a caller that may read dir's attributes. Answer the
-// chokepoint's refusal instead if a client is found to rely on it.
+// no secret from a caller that may read dir's attributes. The audit still
+// records the chokepoint's access decision, made before the type is read,
+// while the client is answered the type: reading the type first would put a
+// read on every call's path. Answer the chokepoint's refusal instead if a
+// client is found to rely on it, or read the type first if an audit is found
+// to need the type's refusal.
 func (fs *Filesystem) notDir(ctx context.Context, a *admitted, dir vfs.Handle, err error) error {
 	if !errors.Is(err, vfs.ErrNotDir) && !errors.Is(err, vfs.ErrAccess) && !errors.Is(err, vfs.ErrPerm) && !errors.Is(err, vfs.ErrReadOnly) {
 		return err

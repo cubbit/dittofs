@@ -149,11 +149,12 @@ func refused(err error) bool {
 // an empty name naming dir itself: in a pseudo directory, a share's own for
 // the place it is mounted, and every flavour admitted by a share below that
 // admits the client for a directory above shares; in a share, the share's
-// own, but for ".." at its root from a call that sees the pseudo-filesystem,
-// which names the pseudo directory the share is mounted in, as Lookup
-// answers it (RFC 17 §5.10). A share is admitted with its state and client
+// own. ".." is read as Lookup reads it: in a dir that is no directory it is
+// refused ErrNotDir, a TypeError, and at a share's root, for a call that sees
+// the pseudo-filesystem, it names the pseudo directory the share is mounted
+// in (RFC 17 §4.3 and §5.10). A share is admitted with its state and client
 // rules but not its security minimums, since what SecInfo answers is how to
-// meet them; ".." at a share's root is admitted to the share first.
+// meet them; ".." in a share is admitted to the share first.
 //
 // ponytail: in a share, name is not looked up: the answer is the share's
 // flavours whether or not name exists. Look it up, answering ErrNotFound,
@@ -176,7 +177,7 @@ func (fs *Filesystem) SecInfo(ctx context.Context, c vfs.Call, dir vfs.Handle, n
 		}
 		return fs.nodeFlavors(ctx, c, n)
 	}
-	share, file, err := dir.Parse()
+	share, _, err := dir.Parse()
 	if err != nil {
 		return nil, vfs.ErrStale
 	}
@@ -185,7 +186,16 @@ func (fs *Filesystem) SecInfo(ctx context.Context, c vfs.Call, dir vfs.Handle, n
 		return nil, err
 	}
 	defer release()
-	if string(name) != ".." || file != a.share.Root || !seesPseudoFS(c) {
+	if string(name) != ".." {
+		return flavors(a.policy), nil
+	}
+	d, err := fs.meta.Files().Get(ctx, a.caller.Identity, dir)
+	switch {
+	case err != nil:
+		return nil, storeErr(err)
+	case !d.IsDir():
+		return nil, typeErr(vfs.ErrNotDir, d)
+	case !d.IsRoot() || !seesPseudoFS(c):
 		return flavors(a.policy), nil
 	}
 	n, _, err := fs.mount(ctx, share)
@@ -290,13 +300,18 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 	if err != nil {
 		return vfs.FilesystemInfo{}, err
 	}
-	caseSensitive := a.share.Fold == entity.FoldIdentity
+	// decision: UTF8Only follows the name rule alone, though RFC 17 §3.0
+	// has a case-insensitive share report it too: only the windows rule
+	// refuses a name that is not UTF-8 (RFC 7 §3.8), and the upcase fold
+	// keeps such bytes as they are, so a case-insensitive share under the
+	// posix rule can hold one. Follow the RFC once a case-insensitive share
+	// refuses such names.
 	return vfs.FilesystemInfo{
 		Share: a.share.ID,
 		Capabilities: vfs.Capabilities{
-			CaseSensitive: caseSensitive, CasePreserving: true, MaxNameBytes: 255,
+			CaseSensitive: a.share.Fold == entity.FoldIdentity, CasePreserving: true, MaxNameBytes: 255,
 			ACLs: true, Xattrs: true, Streams: true, Links: true, TimeGranularity: 1,
-			UTF8Only: !caseSensitive || a.share.Names == entity.NamesWindows,
+			UTF8Only: a.share.Names == entity.NamesWindows,
 		},
 		Usage:     u,
 		Quota:     q,

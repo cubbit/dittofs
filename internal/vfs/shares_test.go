@@ -1316,10 +1316,11 @@ func TestStatFSReportsWhereAShareIsMounted(t *testing.T) {
 	}
 }
 
-// UTF8Only is false on a case-sensitive share under the posix name rule
-// alone: the windows rule, or a case-insensitive share, holds no name that
-// is not UTF-8 (RFC 17 §3.0, RFC 21 §7.3).
-func TestUTF8OnlyFollowsTheNameAndCaseRules(t *testing.T) {
+// UTF8Only is true under the windows name rule alone, the one rule that
+// refuses a name that is not UTF-8, whatever the case rule: a share under the
+// posix rule stores such a name, a case-insensitive one included, and
+// reports it may hold one (RFC 17 §3.0, RFC 21 §7.3).
+func TestUTF8OnlyFollowsTheNameRule(t *testing.T) {
 	s := newShares(t, nil, nil)
 	admin := proven(s.fs.Admin.Principal, inLab)
 	for i, c := range []struct {
@@ -1329,7 +1330,7 @@ func TestUTF8OnlyFollowsTheNameAndCaseRules(t *testing.T) {
 	}{
 		{entity.FoldIdentity, entity.NamesPOSIX, false},
 		{entity.FoldIdentity, entity.NamesWindows, true},
-		{entity.FoldUpcase, entity.NamesPOSIX, true},
+		{entity.FoldUpcase, entity.NamesPOSIX, false},
 		{entity.FoldUpcase, entity.NamesWindows, true},
 	} {
 		name := "s" + strconv.Itoa(i)
@@ -1337,6 +1338,10 @@ func TestUTF8OnlyFollowsTheNameAndCaseRules(t *testing.T) {
 		info, err := s.StatFS(t.Context(), admin, root)
 		if err != nil || info.Capabilities.UTF8Only != c.want {
 			t.Errorf("fold %v, names %v: UTF8Only %v, %v; want %v", c.fold, c.names, info.Capabilities.UTF8Only, err, c.want)
+		}
+		_, err = s.Create(t.Context(), admin, root, []byte("not\xffutf-8"), vfs.CreateArgs{Kind: vfs.CreateRegular})
+		if stored := err == nil; stored == c.want {
+			t.Errorf("fold %v, names %v: a name that is not UTF-8 stored %v (%v), where UTF8Only is %v", c.fold, c.names, stored, err, c.want)
 		}
 	}
 }
@@ -1489,6 +1494,49 @@ func TestTheWayUpFromAShareIsAdmitted(t *testing.T) {
 	for _, name := range []string{"", ".."} {
 		if got, err := s.SecInfo(ctx, sys, kroot, []byte(name)); err != nil || !slices.Equal(got, krb5) {
 			t.Errorf("SecInfo of %q at the Kerberos-only share's root over AUTH_SYS: %v, %v; want %v", name, got, err, krb5)
+		}
+	}
+}
+
+// A sibling share whose admission fails, as against refusing, is left out of
+// a pseudo directory's Subdirs and link count, and fails none of the calls
+// that answer its File: GetAttr of it, Lookup of it in its parent, and
+// Lookup of ".." out of a healthy share below it.
+func TestAFailingShareFailsNoPseudoDirectory(t *testing.T) {
+	db := &failKV{}
+	s := startShares(t, newFixtureOver(t, Deps{}, kvstoretest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	_, broot := s.mountShare(t, entity.Share{Name: "b", Path: "/a/b"}, entity.ExportPolicy{})
+	s.mountShare(t, entity.Share{Name: "c", Path: "/a/c"}, entity.ExportPolicy{})
+	a, _ := s.walk(t, admin, "a")
+	root, _, err := s.Root(ctx, admin, vfs.ShareRef{})
+	s.must(t, err)
+	for _, c := range []struct {
+		what string
+		nth  int // the share read that fails: one of /a's children's
+		call func() (vfs.File, error)
+	}{
+		{"GetAttr of /a", 1, func() (vfs.File, error) { return s.GetAttr(ctx, admin, a) }},
+		{`Lookup of "a" in the pseudo-root`, 1, func() (vfs.File, error) {
+			_, f, err := s.Lookup(ctx, admin, root, []byte("a"))
+			return f, err
+		}},
+		{`Lookup of ".." at b's root`, 2, func() (vfs.File, error) { // the first read admits the call to b
+			_, f, err := s.Lookup(ctx, admin, broot, []byte(".."))
+			return f, err
+		}},
+	} {
+		reads := 0
+		s.beforeShareRead = func() {
+			if reads++; reads == c.nth {
+				db.arm(errors.New("disk gone"))
+			}
+		}
+		f, err := c.call()
+		s.beforeShareRead = nil
+		if err != nil || f.Subdirs != 1 || f.Nlink != 3 {
+			t.Errorf("%s with a child share's read failing: Subdirs %d, Nlink %d, %v; want 1, 3 and no error", c.what, f.Subdirs, f.Nlink, err)
 		}
 	}
 }

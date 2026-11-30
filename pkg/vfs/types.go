@@ -333,7 +333,7 @@ type Capabilities struct {
 	MaxNameBytes                  int
 	ACLs, Xattrs, Streams, Links  bool
 	TimeGranularity               time.Duration
-	UTF8Only                      bool // no name that is not UTF-8: the windows name rule, or a case-insensitive share
+	UTF8Only                      bool // no name that is not UTF-8: the windows name rule, the one rule that refuses such a name
 }
 
 // SnapshotInfo is one snapshot visible at a path.

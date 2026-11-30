@@ -132,31 +132,41 @@ func (fs *Filesystem) pseudoChild(ctx context.Context, c vfs.Call, dir vfs.Handl
 // the caller to the shares below each, O(shares) admissions, and a listing
 // counts again for each entry it fills. Keep the admitted set per caller with
 // admission's cache once one exists.
-func (fs *Filesystem) pseudoFile(ctx context.Context, c vfs.Call, w how, t *pseudofs.Tree, n *pseudofs.Node) (vfs.File, error) {
+func (fs *Filesystem) pseudoFile(ctx context.Context, c vfs.Call, w how, t *pseudofs.Tree, n *pseudofs.Node) vfs.File {
 	var subdirs int64
 	for _, child := range n.Children {
-		a, err := fs.reaching(ctx, c, w, child)
-		if err != nil {
-			return vfs.File{}, err
+		if fs.shows(ctx, c, w, child) {
+			subdirs++
 		}
-		if a == nil {
-			continue
-		}
-		if child.Share != nil { // shown only where the crossing into it is granted, as a listing decides it
-			got, err := fs.authz.Rights(ctx, a.caller, a.root(), nil, entity.ReadAttributes)
-			if err != nil {
-				return vfs.File{}, storeErr(err)
-			}
-			if got&entity.ReadAttributes == 0 {
-				continue
-			}
-		}
-		subdirs++
 	}
 	return vfs.File{
 		ID: n.ID(), Type: entity.Directory, Mode: 0o555, Parent: n.Parent.ID(),
 		Number: n.Number(), Version: entity.VersionOf(t.Version()), Nlink: uint32(2 + subdirs), Subdirs: subdirs,
-	}, nil
+	}
+}
+
+// shows reports whether a listing of child's parent shows child to the call
+// c, admitted as w says: whether a share at or below child would admit c.
+//
+// decision: a share whose admission fails, as against refusing, counts as
+// not shown, where a listing fails: a File is answered for one directory,
+// and a sibling share's failure, or its removal racing the count, is not
+// that directory's. Fail the File too if a count that leaves out a failing
+// share is found to mislead a client.
+//
+// decision: a share's mount is counted wherever admission admits c, without
+// the read-attributes decision the listing's crossing makes: the chokepoint
+// grants that right to every caller a grant admits, and admission refuses a
+// grant of none, so the crossing refuses no caller admitted here, and asking
+// it would cost a read for each share. Ask it here too if the chokepoint
+// ever refuses read attributes to a caller admission admits.
+func (fs *Filesystem) shows(ctx context.Context, c vfs.Call, w how, child *pseudofs.Node) bool {
+	for _, share := range child.Shares {
+		if _, ok, err := fs.wouldAdmit(ctx, c, share, w); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }
 
 // reaching is the first share at or below the pseudo-filesystem node n that
@@ -197,11 +207,7 @@ func (fs *Filesystem) mountParent(ctx context.Context, c vfs.Call, share entity.
 	if err != nil {
 		return nil, vfs.File{}, err
 	}
-	f, err := fs.pseudoFile(ctx, c, 0, t, n.Parent)
-	if err != nil {
-		return nil, vfs.File{}, err
-	}
-	return n.Parent.Handle(), f, nil
+	return n.Parent.Handle(), fs.pseudoFile(ctx, c, 0, t, n.Parent), nil
 }
 
 // pseudoLookup is Lookup in a pseudo directory. A name where a share is
@@ -220,11 +226,7 @@ func (fs *Filesystem) pseudoLookup(ctx context.Context, c vfs.Call, dir vfs.Hand
 		return nil, vfs.File{}, err
 	}
 	if n.Share == nil {
-		f, err := fs.pseudoFile(ctx, c, 0, t, n)
-		if err != nil {
-			return nil, vfs.File{}, err
-		}
-		return n.Handle(), f, nil
+		return n.Handle(), fs.pseudoFile(ctx, c, 0, t, n), nil
 	}
 	a, release, err := fs.admit(ctx, c, *n.Share, 0)
 	if err != nil {
@@ -306,9 +308,7 @@ func (fs *Filesystem) pseudoReadDir(ctx context.Context, c vfs.Call, dir vfs.Han
 		if child.Share == nil {
 			e.Handle = child.Handle()
 			if want&vfs.EntryFile != 0 {
-				if f, err = fs.pseudoFile(ctx, c, 0, t, child); err != nil {
-					return vfs.Page{}, err
-				}
+				f = fs.pseudoFile(ctx, c, 0, t, child)
 			}
 		} else {
 			read := want&vfs.EntryFile != 0 && admitted.share.State != entity.ShareQuiesced
@@ -321,9 +321,7 @@ func (fs *Filesystem) pseudoReadDir(ctx context.Context, c vfs.Call, dir vfs.Han
 			}
 			e.Handle, f = h, root
 			if want&vfs.EntryFile != 0 && !read {
-				if f, err = fs.pseudoFile(ctx, c, 0, t, child); err != nil {
-					return vfs.Page{}, err
-				}
+				f = fs.pseudoFile(ctx, c, 0, t, child)
 			}
 		}
 		if want&vfs.EntryFile != 0 {

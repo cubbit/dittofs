@@ -2,10 +2,12 @@ package v4
 
 import (
 	"bytes"
+	"fmt"
 	"net/netip"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
@@ -143,5 +145,47 @@ func TestTheNamesTheWireCannotCarry(t *testing.T) {
 		c.want("LOOKUP of "+`"`+name+`"`, codeLookup, opaque([]byte(name)), statusBadName)
 		rn.Faults.Fail(vfs.OpLookup, vfs.ErrNotFound)
 		c.want("LOOKUP of "+`"`+name+`"`+", the service's Lookup answering ErrNotFound", codeLookup, opaque([]byte(name)), statusNoEnt)
+	}
+}
+
+// A current filehandle that is no directory where LOOKUP, LOOKUPP or
+// SECINFO_NO_NAME of the parent needs one is refused by the service's
+// TypeError: a symbolic link NFS4ERR_SYMLINK on LOOKUP and LOOKUPP at every
+// minor version and NFS4ERR_NOTDIR on SECINFO_NO_NAME, whose valid errors
+// hold no NFS4ERR_SYMLINK, and a regular file NFS4ERR_NOTDIR on each; the
+// handler never reads the file's type (RFC 21 section 11.5, RFC 8881 sections
+// 15.2, 18.14.3 and 18.45.3).
+func TestAHandleThatIsNoDirectory(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	admin := rn.Mem.Admin()
+	made := map[string]vfs.Handle{}
+	for name, a := range map[string]vfs.CreateArgs{
+		"a symbolic link": {Kind: vfs.CreateSymlink, Target: []byte("x")},
+		"a regular file":  {Kind: vfs.CreateRegular},
+	} {
+		r, err := rn.Mem.Create(t.Context(), admin, rn.Mem.Store.Root, []byte(name), a)
+		if err != nil {
+			t.Fatalf("Create %s: %v", name, err)
+		}
+		made[name] = r.Handle
+	}
+	for _, c := range []struct {
+		name  string
+		code  uint32
+		args  []byte
+		first core.Version
+		want  map[string]uint32
+	}{
+		{"LOOKUP", codeLookup, opaque([]byte("x")), 0, map[string]uint32{"a symbolic link": statusSymlink, "a regular file": statusNotDir}},
+		{"LOOKUPP", codeLookupp, nil, 0, map[string]uint32{"a symbolic link": statusSymlink, "a regular file": statusNotDir}},
+		{"SECINFO_NO_NAME of the parent", codeSecInfoNoName, words(1), 1, map[string]uint32{"a symbolic link": statusNotDir, "a regular file": statusNotDir}},
+	} {
+		for kind, want := range c.want {
+			for minor := c.first; minor < 3; minor++ {
+				in := newCompound(t, rn, admin, minor)
+				in.state().Cur.FH = made[kind]
+				in.want(fmt.Sprintf("minor %d: %s in %s", minor, c.name, kind), c.code, c.args, want)
+			}
+		}
 	}
 }
