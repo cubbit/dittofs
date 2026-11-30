@@ -3,6 +3,7 @@ package nfsclient_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -636,4 +637,80 @@ func TestReadWaitsForTheClosureOfItsContext(t *testing.T) {
 			t.Error("Read did not return once the closure ended")
 		}
 	})
+}
+
+// starttlsReply is the probe's accepted reply to xid: MSG_ACCEPTED, an
+// AUTH_NONE verifier whose body is the 8 bytes STARTTLS, and the accept
+// state SUCCESS, the only reply a client upgrades its connection on (RFC
+// 9289 section 4.1).
+func starttlsReply(xid uint32, body string) []byte {
+	b := words(xid, 1, 0, 0, uint32(len(body)))
+	b = append(b, body...)
+
+	return append(b, words(0)...)
+}
+
+// StartTLS writes the probe's golden bytes before anything else: the probe
+// alone reaches the wire, and against the scripted peer, which answers a TLS
+// record with RPC bytes, the handshake that follows fails. What the row pins
+// is the record the peer read (RFC 9289 section 3.1).
+func TestStartTLSWritesTheGoldenProbe(t *testing.T) {
+	addr, got := peer(t, func(rec []byte) []byte {
+		return starttlsReply(binary.BigEndian.Uint32(rec), "STARTTLS")
+	})
+
+	c := dial(t, addr)
+
+	// The handshake against the scripted peer is refused, since the peer
+	// cannot speak TLS; that the probe itself was answered is what the row
+	// reads below.
+	if err := c.StartTLS(t.Context(), &tls.Config{}); err == nil {
+		t.Fatal("StartTLS against the scripted peer succeeds, want the handshake refused")
+	}
+
+	if rec := written(t, got); !bytes.Equal(rec, golden(t, "rfc-probe-starttls-call")) {
+		t.Errorf("StartTLS wrote %x, want the golden probe %x",
+			rec, golden(t, "rfc-probe-starttls-call"))
+	}
+}
+
+// A probe reply whose verifier is not AUTH_NONE of exactly STARTTLS is
+// refused, the connection is never handed to a handshake and c.conn is not
+// swapped: a later NULL over the same connection is still answered in
+// plaintext, so no protected byte is sent on a connection that did not
+// upgrade (RFC 9289 section 4.1).
+func TestStartTLSRefusesAReplyWithoutTheVerifier(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer func(rec []byte) []byte
+	}{
+		{"an accepted reply of an empty verifier", nil}, // the peer's own answer
+		{"a verifier whose body is not STARTTLS", func(rec []byte) []byte {
+			return starttlsReply(binary.BigEndian.Uint32(rec), "NOTTLS..")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, got := peer(t, tc.answer)
+
+			c := dial(t, addr)
+
+			err := c.StartTLS(t.Context(), &tls.Config{})
+			if err == nil {
+				t.Fatalf("StartTLS upgrades on %s, want refused", tc.name)
+			}
+			if !strings.Contains(err.Error(), "verifier") {
+				t.Errorf("the refusal is %q, want it to name the verifier", err)
+			}
+
+			// The probe alone reached the peer, no ClientHello.
+			if rec := written(t, got); !bytes.Equal(rec, golden(t, "rfc-probe-starttls-call")) {
+				t.Errorf("StartTLS wrote %x, want the probe alone %x",
+					rec, golden(t, "rfc-probe-starttls-call"))
+			}
+
+			if _, err := c.Do(t.Context(), nfsclient.Call{Prog: progNFS, Vers: 3}); err != nil {
+				t.Fatalf("the NULL after the refused probe: %v, want it answered in plaintext", err)
+			}
+		})
+	}
 }
