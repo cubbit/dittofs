@@ -9,7 +9,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"hash/crc32"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -87,8 +90,37 @@ func TestExpiringLifecycleRuleHeld(t *testing.T) {
 	if r := out.Rules; len(r) != 1 || aws.ToString(r[0].ID) != "expire" || r[0].Status != types.ExpirationStatusEnabled ||
 		r[0].Filter == nil || r[0].Filter.Prefix == nil || *r[0].Filter.Prefix != "" ||
 		r[0].Expiration == nil || aws.ToInt32(r[0].Expiration.Days) != 1 {
-		t.Fatalf("lifecycle read back: %+v, want rule expire, enabled, prefix \"\", expiring after 1 day", r)
+		t.Fatalf("lifecycle read back: %s, want rule expire, enabled, prefix \"\", expiring after 1 day", lifecycleRules(r))
 	}
+}
+
+// lifecycleRules prints rules by their fields, not their pointers.
+func lifecycleRules(rules []types.LifecycleRule) string {
+	var out []string
+	for _, r := range rules {
+		prefix, days := "<nil>", "<nil>"
+		if r.Filter != nil && r.Filter.Prefix != nil {
+			prefix = strconv.Quote(*r.Filter.Prefix)
+		}
+		if r.Expiration != nil && r.Expiration.Days != nil {
+			days = strconv.Itoa(int(*r.Expiration.Days))
+		}
+		out = append(out, fmt.Sprintf("{ID %s, %s, prefix %s, expiration days %s}", aws.ToString(r.ID), r.Status, prefix, days))
+	}
+	return "[" + strings.Join(out, " ") + "]"
+}
+
+// tierings prints tiering configurations by their fields, not their pointers.
+func tierings(list []types.IntelligentTieringConfiguration) string {
+	var out []string
+	for _, c := range list {
+		var tiers []string
+		for _, t := range c.Tierings {
+			tiers = append(tiers, fmt.Sprintf("%s after %d days", t.AccessTier, aws.ToInt32(t.Days)))
+		}
+		out = append(out, fmt.Sprintf("{ID %s, %s, %s}", aws.ToString(c.Id), c.Status, strings.Join(tiers, ", ")))
+	}
+	return "[" + strings.Join(out, " ") + "]"
 }
 
 // An intelligent-tiering rule with an archive tier held: it reads back.
@@ -112,29 +144,34 @@ func TestArchiveTieringRuleHeld(t *testing.T) {
 	if l := out.IntelligentTieringConfigurationList; len(l) != 1 || aws.ToString(l[0].Id) != "archive" ||
 		l[0].Status != types.IntelligentTieringStatusEnabled || len(l[0].Tierings) != 1 ||
 		l[0].Tierings[0].AccessTier != types.IntelligentTieringAccessTierArchiveAccess || aws.ToInt32(l[0].Tierings[0].Days) != 90 {
-		t.Fatalf("tiering read back: %+v, want configuration archive, enabled, ARCHIVE_ACCESS after 90 days", l)
+		t.Fatalf("tiering read back: %s, want configuration archive, enabled, ARCHIVE_ACCESS after 90 days", tierings(l))
 	}
 }
 
 // Default encryption held. A fresh bucket already encrypts under SSE-S3, as
 // AWS does since 2023, so the default case applies nothing and pins it;
-// SSE-KMS is applied, and SSE-S3 applied over it. Each time an object put
+// SSE-KMS is applied, and SSE-S3 applied over it. Deleting the configuration
+// leaves the bucket with no default at all, unlike AWS: nothing is applied
+// and a get reports no encryption. Each time an object put
 // with no encryption header comes back under the default in force, and its
 // ETag stays the MD5 of its bytes, which AWS documents as untrue under
 // SSE-KMS: LocalStack cannot show the ETag proof broken, only the
 // configuration a check reads.
 func TestDefaultEncryptionHeld(t *testing.T) {
+	LocalStack(t) // skip here, not in each subtest, so the parent never passes over skips
 	sum := md5.Sum(bucketBody)
 	md5hex := `"` + hex.EncodeToString(sum[:]) + `"`
 	kms, sse := types.ServerSideEncryptionAwsKms, types.ServerSideEncryptionAes256
 	for _, c := range []struct {
-		name  string
-		apply []types.ServerSideEncryption
-		want  types.ServerSideEncryption
+		name   string
+		apply  []types.ServerSideEncryption
+		delete bool // DeleteBucketEncryption after apply
+		want   types.ServerSideEncryption
 	}{
-		{"default", nil, sse},
-		{"kms", []types.ServerSideEncryption{kms}, kms},
-		{"s3-over-kms", []types.ServerSideEncryption{kms, sse}, sse},
+		{"default", nil, false, sse},
+		{"deleted", []types.ServerSideEncryption{kms}, true, ""},
+		{"kms", []types.ServerSideEncryption{kms}, false, kms},
+		{"s3-over-kms", []types.ServerSideEncryption{kms, sse}, false, sse},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := FreshBucket(t)
@@ -148,16 +185,40 @@ func TestDefaultEncryptionHeld(t *testing.T) {
 					t.Fatalf("PutBucketEncryption %s: %v", alg, err)
 				}
 			}
+			if c.delete {
+				if _, err := b.Admin.DeleteBucketEncryption(t.Context(), &s3.DeleteBucketEncryptionInput{Bucket: &b.Name}); err != nil {
+					t.Fatalf("DeleteBucketEncryption: %v", err)
+				}
+				enc, err := b.Admin.GetBucketEncryption(t.Context(), &s3.GetBucketEncryptionInput{Bucket: &b.Name})
+				if err != nil {
+					t.Fatalf("GetBucketEncryption after its delete: %v", err)
+				}
+				var applied []types.ServerSideEncryption
+				if r := enc.ServerSideEncryptionConfiguration; r != nil {
+					for _, rule := range r.Rules {
+						if d := rule.ApplyServerSideEncryptionByDefault; d != nil {
+							applied = append(applied, d.SSEAlgorithm)
+						}
+					}
+				}
+				if len(applied) != 0 {
+					t.Fatalf("GetBucketEncryption after its delete applies %q, want none, as LocalStack 4.13.1 gives", applied)
+				}
+			}
 			putK(t, b, &s3.PutObjectInput{})
 			out, err := getK(t, b, &s3.GetObjectInput{})
 			if err != nil {
 				t.Fatalf("GetObject: %v", err)
 			}
 			if out.ServerSideEncryption != c.want {
-				t.Errorf("get reports encryption %q, want the default %q", out.ServerSideEncryption, c.want)
+				t.Errorf("get reports encryption %q, want %q", out.ServerSideEncryption, c.want)
 			}
 			if hasKey := aws.ToString(out.SSEKMSKeyId) != ""; hasKey != (c.want == kms) {
-				t.Errorf("get under %s reports KMS key %q", c.want, aws.ToString(out.SSEKMSKeyId))
+				want := "want none"
+				if c.want == kms {
+					want = "want a key ID"
+				}
+				t.Errorf("get under %s reports KMS key %q, %s", c.want, aws.ToString(out.SSEKMSKeyId), want)
 			}
 			if aws.ToString(out.ETag) != md5hex {
 				t.Errorf("ETag %s under %s, want the MD5 %s, as LocalStack 4.13.1 gives", aws.ToString(out.ETag), c.want, md5hex)
@@ -169,6 +230,7 @@ func TestDefaultEncryptionHeld(t *testing.T) {
 // An archive storage class held: a get reports the class by refusing the
 // object until it is restored, and a head names the class.
 func TestArchiveStorageClassHeld(t *testing.T) {
+	LocalStack(t) // skip here, not in each subtest, so the parent never passes over skips
 	for _, class := range []types.StorageClass{types.StorageClassGlacier, types.StorageClassDeepArchive} {
 		t.Run(string(class), func(t *testing.T) {
 			b := FreshBucket(t)
@@ -218,8 +280,9 @@ func TestStoredChecksumReturnedOnGet(t *testing.T) {
 // Two fresh buckets are two buckets, and neither outlives its test, even
 // with versions and a delete marker left in it.
 func TestFreshBucketsAreDistinctAndRemoved(t *testing.T) {
+	LocalStack(t) // skip here, not in each subtest, so the parent never passes over skips
 	var names []string
-	t.Run("two", func(t *testing.T) {
+	if !t.Run("two", func(t *testing.T) {
 		for range 2 {
 			b := FreshBucket(t)
 			names = append(names, b.Name)
@@ -235,7 +298,9 @@ func TestFreshBucketsAreDistinctAndRemoved(t *testing.T) {
 				t.Fatalf("DeleteObject: %v", err)
 			}
 		}
-	})
+	}) {
+		return
+	}
 	if len(names) != 2 || names[0] == names[1] {
 		t.Fatalf("two FreshBucket calls named %q, want two distinct buckets", names)
 	}

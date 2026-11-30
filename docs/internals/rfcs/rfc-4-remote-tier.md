@@ -2125,7 +2125,7 @@ validates no signature.
 | Versioning enabled, then two puts of one key | not measured | not measured | two versions, distinct version IDs | not measured | not measured | not measured |
 | Lifecycle rule expiring every object after 1 day | not measured | not measured | read back as written | not measured | not measured | not measured |
 | Intelligent-tiering configuration with an `ARCHIVE_ACCESS` tier | not measured | not measured | read back as written | not measured | not measured | not measured |
-| Default encryption of a new bucket, nothing applied | not measured | not measured | SSE-S3: a get reports `AES256`, ETag the MD5 of the stored bytes; no bucket is ever without a default | not measured | not measured | not measured |
+| Default encryption of a new bucket, nothing applied | not measured | not measured | SSE-S3: a get reports `AES256`, ETag the MD5 of the stored bytes; after `DeleteBucketEncryption` no default is left, a get reporting no encryption | not measured | not measured | not measured |
 | SSE-KMS default encryption applied, then SSE-S3 over it | not measured | not measured | a get reports `aws:kms` and a key ID, then `AES256` and none; the ETag stays the MD5 under both, so a broken ETag proof cannot be shown here | not measured | not measured | not measured |
 | Put in `GLACIER` or `DEEP_ARCHIVE` | not measured | not measured | stored; get `403 InvalidObjectState`, head reports the class | not measured | not measured | not measured |
 | Get with `x-amz-checksum-mode: ENABLED` of a put sent with `x-amz-checksum-crc32c` | not measured | not measured | the stored CRC32C returned; none without the mode | not measured | not measured | not measured |

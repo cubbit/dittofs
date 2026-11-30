@@ -98,8 +98,14 @@ docker_pull() {
 }
 
 svc_localstack_up() {
-    # A container started without kms is recreated, not reused.
-    if container_running "$LOCALSTACK_NAME" && localstack_ready; then info "localstack already running"; return; fi
+    # A running container started with kms is reused, once ready, even while
+    # it still boots; one started without kms is recreated.
+    if container_running "$LOCALSTACK_NAME" &&
+        docker inspect -f '{{json .Config.Env}}' "$LOCALSTACK_NAME" 2>/dev/null | grep -q '"SERVICES=s3,kms"'; then
+        wait_for "localstack" 60 localstack_ready
+        info "localstack already running"
+        return
+    fi
     docker rm -f "$LOCALSTACK_NAME" >/dev/null 2>&1 || true
     if dockerhost_port_busy 4566; then die "port 4566 is taken by something else"; fi
     docker_pull "$LOCALSTACK_IMAGE"
@@ -111,7 +117,7 @@ svc_localstack_up() {
     info "localstack S3 and KMS on http://127.0.0.1:4566"
 }
 localstack_ready() {
-    local h; h=$(curl -s http://127.0.0.1:4566/_localstack/health)
+    local h; h=$(curl -s -m 3 http://127.0.0.1:4566/_localstack/health)
     grep -Eq '"s3": "(available|running)"' <<<"$h" && grep -Eq '"kms": "(available|running)"' <<<"$h"
 }
 

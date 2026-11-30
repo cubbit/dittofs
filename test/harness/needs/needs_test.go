@@ -194,7 +194,7 @@ func TestServices(t *testing.T) {
 }
 
 // service:localstack is met only when Localstack's own health check says its
-// S3 is up, as dt services waits for when it starts Localstack. A port that
+// S3 and KMS are up, as dt services waits for when it starts Localstack. A port that
 // takes a connection isn't enough: dtc forwards Localstack's port, and its
 // forwarder accepts a connection whether or not Localstack runs.
 func TestLocalstackHealth(t *testing.T) {
@@ -213,9 +213,10 @@ func TestLocalstackHealth(t *testing.T) {
 	other := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(other.Close)
 	for _, c := range []struct{ name, endpoint, want string }{
-		{"S3 running", health(`{"services": {"s3": "running", "sqs": "disabled"}}`), ""},
-		{"S3 available", health(`{"services": {"s3": "available"}}`) + "/", ""},
-		{"S3 off", health(`{"services": {"s3": "disabled"}}`), `says S3 is "disabled", not available or running`},
+		{"S3 running", health(`{"services": {"s3": "running", "kms": "running", "sqs": "disabled"}}`), ""},
+		{"S3 available", health(`{"services": {"s3": "available", "kms": "available"}}`) + "/", ""},
+		{"S3 off", health(`{"services": {"s3": "disabled", "kms": "running"}}`), `says S3 is "disabled", not available or running`},
+		{"KMS missing", health(`{"services": {"s3": "running"}}`), `says KMS is "", not available or running`},
 		{"another HTTP server", other.URL, "answered 404, not with Localstack's health"},
 		{"nothing listening", refused, "nothing answers at " + refused + "/_localstack/health"},
 	} {
