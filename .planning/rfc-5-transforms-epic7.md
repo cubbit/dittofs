@@ -302,9 +302,8 @@ exposure is and binds no code here. B.4's rows past the first two are E6's and E
   offers no bytes for a KMIP `storage` key either. RFC 13 names a KMIP key by its `KeyUID`; an entry of E6's
   `Deps.StorageKeys` holds it as its `ID`, with a zero fingerprint, when the `storage` key is a KMIP
   key, and E6's own ID and fingerprint check skips kind `0x02` (its D15). The custody refuses a
-  primary version whose UID equals any entry's `ID`, in the
-  primary-version read, so every wrap and E8's reads at open and on the ticker refuse it (R15),
-  and the check has one site. It compares the UID alone, not the endpoint, since two spellings of
+  UID that equals any entry's `ID` at three sites: the primary-version read, so every wrap and
+  E8's reads at open and on the ticker refuse it (R15); the unwrap; and the state read. It compares the UID alone, not the endpoint, since two spellings of
   one endpoint would otherwise let the `storage` key through; two servers whose keys happen to
   share a UID are refused, visibly, and the operator names another key. A `decision:` marker at
   the comparison says so, to be narrowed to endpoint and UID if KMIP servers ever report a stable
