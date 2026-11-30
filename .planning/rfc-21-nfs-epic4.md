@@ -204,7 +204,7 @@ subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R14 | `MNT` is `Root` with the path, returning the root handle and the share's flavours; `EXPORT` is `ListShares`, the shares the caller may see; `DUMP` is empty, and `UMNT` and `UMNTALL` change nothing | MUST | RFC 21 §6.3, Appendix D; RFC 17 §4.9 (no mount table) | T4.6 |
+| R14 | `MNT` is `Root` with the path, returning the root handle and the share's flavours; `EXPORT` is `ListShares`, the shares the caller may see, sorted by export path in byte order and cut to whole entries that fit 64 KiB, the ones left out logged and not counted; `DUMP` is empty, and `UMNT` and `UMNTALL` change nothing | MUST | RFC 21 §6.3, Appendix D; RFC 20 §4.2; RFC 17 §4.9 (no mount table) | T4.6 |
 | R15 | `Root`, `SecInfo` and `ListShares` are called from the entry handlers' files and nowhere else in the adapter: over NFSv3, `nfs/ops/mount/mnt.go` and `export.go` | invariant | RFC 20 §4.10, §7.1 | T4.6 |
 | R16 | A `MOUNT` of the path of a share being removed or retired is `MNT3ERR_NOENT`, and MOUNT's fault status is the accept state `SYSTEM_ERR` | MUST | RFC 21 §11.5 (`ErrStale`, the fault status) | T4.6 |
 | R17 | The handle `MNT` returns is gated like any other on every later call | invariant | RFC 21 §6.3 | T4.7, T4.8, T4.9, T4.10, T4.11, T4.12 |
@@ -300,8 +300,9 @@ the service answers (RFC 17 §5.10).
   and MOUNT's `EXPORT` and `DUMP` reply with XDR linked lists. A list is a slice tagged with its
   maximum count, `xdr:"list,max=N"`, encoded as RFC 4506 §4.19's chain of optional data and
   bounded like an array, so `MaxWire` stays finite and the generator's `cycles` refusal of a
-  self-referencing struct stays as it is. `createhow3`'s and `mknoddata3`'s cases that share a
-  body are arms of their own of one type each, so `gen.go`'s "an arm names one value" stays.
+  self-referencing struct stays as it is. `N` is the decoder's and the generator's limit only:
+  `EXPORT`'s row passes the 64 KiB `Bound` of RFC 21 §6.3, since `N` entries can be larger than a
+  buffer class. `createhow3`'s and `mknoddata3`'s cases that share a body are arms of their own of one type each, so `gen.go`'s "an arm names one value" stays.
   `createhow3` has no default arm, so a `createmode3` past `EXCLUSIVE` fails decoding; only
   `mknoddata3` takes the `xdr:"default"` arm the generator already has, for the `ftype3` values
   with a void body. The RFC 21
@@ -737,8 +738,8 @@ test/suites.yaml               T4.5  ops/v3 in unit/adapter-allocs
   `ops/mount`'s `mnt.go` (`Root` with the path, the flavours to their RPC numbers, `AUTH_NONE` 0,
   `AUTH_SYS` 1 and the Kerberos pseudo-flavours 390003 to 390005, `FlavorNTLM` left out, since it has
   no RPC number, as E5's D11 does), `export.go` (`ListShares`, D2's
-  paths), `umnt.go`, `umntall.go`, `dump.go` and `errors.go` (D3) with its golden file; `ShareInfo.Path` in
-  `pkg/vfs` and `internal/vfs` with its suite row (D2, pending); `mnt.go` and `export.go` added to
+  paths, sorted and cut to the 64 KiB `Bound`), `umnt.go`, `umntall.go`, `dump.go` and `errors.go`
+  (D3) with its golden file; `ShareInfo.Path` in `pkg/vfs` and `internal/vfs` with its suite row (D2, pending); `mnt.go` and `export.go` added to
   the import test's entry files for `Root` and `ListShares`; golden vectors from knfsd's `nfs3/`
   MOUNT captures and RFC 1813 for `DUMP` and `UMNTALL`. Consumed by T4.7, T4.11's listings, E5's
   `READDIR` (T5.7), which builds no list kind of its own, and E13's `sec=krb5` step.
@@ -747,12 +748,19 @@ test/suites.yaml               T4.5  ops/v3 in unit/adapter-allocs
     it allocates; the generator refuses a list with no maximum.
   - `MNT` of a share's path answers its root handle and flavours; of a removed share and of an
     unknown path `MNT3ERR_NOENT`.
-  - `EXPORT` lists exactly the paths `ListShares` returned; `DUMP` the empty list.
+  - `EXPORT` lists the paths `ListShares` returned, sorted by export path in byte order, as the longest
+    prefix of whole entries that fits 64 KiB; `DUMP` the empty list.
+  - With more shares than fit, `EXPORT` returns the shorter list with no error, logs the cut once a
+    minute with the number left out, and a share left out still mounts by path through `MNT`.
 - **Tests:** the runtime's fuzz target against the second decoder over generated list types
   (catches a chain bug both halves share, R8); the generator's test refusing a list with no
   maximum (R9); at `nfsharness` on `memory.New`, each procedure against its reply file, knfsd's
   `EXPORT` among them (catches a flavour number mapped wrong, R31, a path lost or a terminator
-  misplaced, R14, R6); a table of `MNT` path spellings, `/export`, `/export/`, `//export` and
+  misplaced, R14, R6); at `nfsharness` on `memory.New`, RFC 21 §13's row "§6.3 `EXPORT` past the
+  bound" (10,000 shares visible to the caller: the reply fits the 64 KiB class, the list is the
+  byte-order prefix of whole entries, the cut is logged once with the number left out, and `MNT`
+  of a share left out succeeds; catches a skipped entry, a list that is not sorted or is cut
+  inside an entry, R14); a table of `MNT` path spellings, `/export`, `/export/`, `//export` and
   `/export/.`, each answered as §9, point 13 settles (until then the exact path alone mounts and
   the others are `MNT3ERR_NOENT`, catching a spelling answered differently than decided); a
   1024-byte `dirpath` decoded and a 1025-byte one refused (D15); MOUNT's §11.6 golden file over D3's column, `ErrStale` and the fault, and a
