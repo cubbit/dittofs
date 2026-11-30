@@ -9,7 +9,9 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -510,6 +512,111 @@ func statMode(t *testing.T, path string) os.FileMode {
 	}
 
 	return fi.Mode().Perm()
+}
+
+// probe is the compose file's readiness probe, byte for byte. A probe sends
+// no credentials, so its own --no-check-certificate is excepted; every other
+// unverified call is refused by the scan below.
+const probe = `test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", ` +
+	`"--no-check-certificate", "https://localhost:8080/health/ready"]`
+
+// TestNoUnverifiedCredentials scans every launcher that can drive a server:
+// the compose stack, its bootstrap and helper, the benchmark's night build
+// and the interop script. No line may send a credential with verification
+// turned off: no short flag carrying k (curl's -k, alone or inside a group
+// like -sSk), none of the long flags that do the same, and the server's
+// password never through its bootstrap variable. Tokens are compared with
+// the quoting punctuation of compose forms stripped, the read-only probe's
+// own line is the one exception, and openssl's -newkey and -keyout flags
+// are the pair's writers, not verification flags of any call.
+func TestNoUnverifiedCredentials(t *testing.T) {
+	files := []string{
+		filepath.Join("..", "..", "docker-compose.yml"),
+		filepath.Join("..", "..", "docker", "bootstrap.sh"),
+		filepath.Join("..", "..", "scripts", "lib", "dfs-install.sh"),
+		filepath.Join("..", "..", "bench", "ditto", "night.sh"),
+		filepath.Join("..", "..", "test", "e2e", "testdata", "nlm", "nlm_axis_interop.sh"),
+		// The host-side demo launcher does not exist yet; the scan includes
+		// it the day it lands.
+		filepath.Join("..", "..", "scripts", "setup-dittofs-demo.sh"),
+	}
+	for _, path := range files {
+		body, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			if filepath.Base(path) != "setup-dittofs-demo.sh" {
+				t.Fatalf("reading %s: %v", path, err)
+			}
+
+			continue
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		probes := 0
+
+		for n, line := range strings.Split(string(body), "\n") {
+			if strings.TrimSpace(line) == probe {
+				probes++
+				continue
+			}
+
+			for raw := range strings.FieldsSeq(line) {
+				// A compose exec form quotes every argument and commas
+				// separate them ("entrypoint: [\"sh\", \"-c\", ...]"), so a
+				// flag is compared with the quoting punctuation stripped or
+				// the scan sees none of the flags a command carries.
+				tok := strings.Trim(raw, "\"'[],")
+				where := fmt.Sprintf("%s:%d", path, n+1)
+
+				if strings.HasPrefix(tok, "--") {
+					switch tok {
+					case "--insecure", "--tls-skip-verify", "--no-check-certificate":
+						t.Errorf(
+							"%s: %q turns verification off on a call that may carry a credential",
+							where,
+							tok,
+						)
+					}
+
+					continue
+				}
+
+				if strings.HasPrefix(tok, "-") && strings.Contains(tok, "k") &&
+					tok != "-newkey" && tok != "-keyout" {
+					t.Errorf(
+						"%s: %q is a short flag carrying k, the verification skip; a "+
+							"credential sent with it goes unverified",
+						where,
+						tok,
+					)
+				}
+			}
+
+			if strings.Contains(line, "DITTOFS_ADMIN_INITIAL_PASSWORD") {
+				t.Errorf(
+					"%s:%d: sets DITTOFS_ADMIN_INITIAL_PASSWORD: the password reaches dfs init "+
+						"through a file, never the server's environment",
+					path,
+					n+1,
+				)
+			}
+		}
+
+		if filepath.Base(path) == "docker-compose.yml" && probes != 1 {
+			t.Errorf(
+				"docker-compose.yml holds %d readiness probes, want the one excepted line",
+				probes,
+			)
+		}
+
+		if filepath.Base(path) == "bootstrap.sh" &&
+			!strings.Contains(string(body), "API=https://") {
+			t.Errorf("%s: the bootstrap's API is not https, so no call it makes can be verified",
+				path)
+		}
+	}
 }
 
 // skipUnsuitableJournalMount skips the test when the journal's platform

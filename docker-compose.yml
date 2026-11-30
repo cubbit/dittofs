@@ -1,10 +1,13 @@
-# DittoFS evaluation stack: a server, and a sidecar that provisions it.
+# DittoFS evaluation stack: two one-shots that install the node, the server,
+# and a sidecar that provisions it.
 #
 #   docker compose up -d
 #   COMPOSE_PROFILES=s3-backend docker compose up -d
 #
 # The bootstrap service reads COMPOSE_PROFILES to decide which stores to create,
-# so a backend is selected through that variable rather than `--profile`.
+# so a backend is selected through that variable rather than `--profile`. The
+# default profile signs in and provisions nothing: v2 has no metadata store a
+# plain stack could create, so the `/export` share exists only with s3-backend.
 #
 # The server is built from this checkout because the compose stack and the
 # server have to agree on the store model.
@@ -13,26 +16,115 @@ name: dittofs
 
 x-admin-password: &admin-password ${COMPOSE_ADMIN_PASSWORD:-dittofs-compose-dev-password}
 
+# One identity for every service that runs dfs: dfs init writes node.id's
+# copies and seals the signing key under the passphrase, and dfs start refuses
+# a node.id that differs from the copies (pkg/bootstrap/nodeid.go) and a key
+# the passphrase will not unwrap (internal/node/node.go). The init and
+# dittofs services share the anchor so the two can never drift.
+x-dittofs-env: &dittofs-env
+  # ponytail: the fixed node identity, passed through the environment only
+  # because no identity read exists yet; it goes when that read replaces the
+  # checkKV check of cmd/dfs/commands/kv.go, whose own ponytail names it.
+  # decision: the config file ships without node.id and that check refuses a
+  # node whose id is unset, so the services pass one fixed UUID instead.
+  DITTOFS_NODE_ID: 7e18a362-d8f3-4d1a-9136-2e9a5d21f3e7
+  # decision: the compose defaults are evaluation only: docker inspect shows
+  # this passphrase, so the stack's ports stay on the loopback. Withdraw the
+  # default the moment the stack serves anything but a developer's machine.
+  DITTOFS_ENCRYPTION_PASSPHRASE: ${COMPOSE_ENCRYPTION_PASSPHRASE:-dittofs-compose-dev-passphrase}
+
 services:
+  # One-shot. Makes the certificates before anything that serves or reads
+  # TLS: the API pair, and the pair localstack serves under a fixed name so
+  # the store's endpoint is verifiable without fetching a certificate at run
+  # time. A fresh volume carries its mount points root-owned, so this service
+  # runs as root and hands what it made to the image's user (65532).
+  certs:
+    image: alpine/openssl:3.5.0@sha256:d8ead5d4e3fae5961921d70eef5c8b2c003681a56405e40153186e07a18a612b
+    restart: "no"
+    entrypoint:
+      - sh
+      - -c
+      # The combined PEM holds the private key: localstack reads one file
+      # (TLS_CERT_KEY) and serves it to clients that trust the certificate.
+      # decision: evaluation only, the private key readable at 0644 because
+      # the localstack image's user has changed between releases; a deployment
+      # of its own would generate its own pair outside the stack.
+      - |
+        . /dfs-install.sh
+        dfs_install_pair /data/state/api-cert.pem /data/state/api-key.pem dittofs
+        dfs_install_pair /data/state/localstack-cert.pem /data/state/localstack-key.pem localstack
+        cat /data/state/localstack-cert.pem /data/state/localstack-key.pem > /data/state/localstack.pem
+        chmod 644 /data/state/localstack.pem
+        chown 65532:65532 /data/state /data/state/api-cert.pem /data/state/api-key.pem /data/state/localstack*.pem /init
+    volumes:
+      - ./scripts/lib/dfs-install.sh:/dfs-install.sh:ro
+      - dittofs-state:/data/state
+      - dittofs-init:/init
+
+  # One-shot. Runs dfs init once behind the marker in dittofs-init, writing
+  # the admin password file into the state volume, beside the certificates
+  # and the keys: the marker stays alone on its own volume, and the server
+  # image ships no openssl and no shell helpers. The marker is the
+  # launcher's own record, never read by dfs. If the marker volume is lost
+  # while the installation exists, dfs init refuses and the helper stops the
+  # stack with 'installation exists, marker missing' rather than
+  # re-initialising a running node.
+  init:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: dittofs:compose
+    restart: "no"
+    environment:
+      <<: *dittofs-env
+      COMPOSE_ADMIN_PASSWORD: *admin-password
+      # The image's binary is /app/dfs (the entrypoint names it, not PATH, and
+      # the shell this one-shot replaces the entrypoint with), so the helper's
+      # DFS variable points it there.
+      DFS: /app/dfs
+    entrypoint:
+      - sh
+      - -c
+      - |
+        umask 077
+        # The password is fixed at install time: the file is kept once it exists.
+        [ -f /data/state/admin-password ] || printf '%s\n' "$$COMPOSE_ADMIN_PASSWORD" > /data/state/admin-password
+        . /dfs-install.sh
+        dfs_install_init /init/initialised /data/state/admin-password /config/config.yaml
+    volumes:
+      - ./docker/config.yaml:/config/config.yaml:ro
+      - ./scripts/lib/dfs-install.sh:/dfs-install.sh:ro
+      - dittofs-state:/data/state
+      - dittofs-metadata:/data/metadata
+      - dittofs-journal:/data/blocks
+      - dittofs-init:/init
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+
   dittofs:
     build:
       context: .
       dockerfile: Dockerfile
     image: dittofs:compose
-    # Published on the loopback: the stack ships fixed credentials and exports
-    # the share with root kept as root, neither of which belongs on a network.
+    environment: *dittofs-env
+    # decision: published on the loopback only. The stack runs with a fixed
+    # node identity, a default passphrase visible to docker inspect and
+    # development credentials; withdraw it the moment the stack serves
+    # anything but a developer's machine.
     ports:
       - "127.0.0.1:8080:8080"
-      # The NFS and SMB adapters are enabled on these ports on first start.
+      # The NFS and SMB adapters' ports. docker/config.yaml leaves both off
+      # (enabling them is not this stack's job), so nothing serves them yet;
+      # they stay published for the config that turns them on.
       - "127.0.0.1:12049:12049"
       - "127.0.0.1:12445:12445"
-    # The server reads no admin password from its environment, so this stack
-    # starts no usable server until it runs dfs init, which sets the first one.
     volumes:
       - ./docker/config.yaml:/config/config.yaml:ro
       # The image sets XDG_STATE_HOME to this directory. With docker/config.yaml
-      # (log to stdout, store on dittofs-metadata) only the runtime directory
-      # (dittofs/run/dfs.sock) lands here.
+      # it holds the storage key, the API's certificate pair and the runtime
+      # directory (dittofs/run/dfs.sock).
       - dittofs-state:/data/state
       - dittofs-metadata:/data/metadata
       # The journal holds the only copy of every byte not yet in the block
@@ -42,24 +134,40 @@ services:
     # wait far longer than the server takes to come up. It probes readiness
     # rather than the image's liveness, since the bootstrap provisions through
     # the API, which refuses calls while the node is starting. The API is
-    # served over TLS, under a certificate naming the host, not localhost.
+    # served over TLS, under a certificate naming both dittofs and localhost,
+    # and the probe sends no credentials.
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "--no-check-certificate", "https://localhost:8080/health/ready"]
       interval: 2s
       timeout: 3s
       start_period: 5s
       retries: 30
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+      init:
+        condition: service_completed_successfully
 
-  # Creates the stores and the share, then exits. Provisioning goes through the
-  # REST API because the server image ships `dfs` only.
+  # Creates the store, the namespace and the share, then exits. Provisioning
+  # goes through the REST API because the server image ships `dfs` only, always
+  # over HTTPS under the certificate in the state volume, signing in with the
+  # password file the init one-shot wrote.
   bootstrap:
     image: curlimages/curl:8.11.1
     restart: "no"
+    # decision: runs as root to read the 0600 admin-password file the init
+    # one-shot wrote into the state volume (the curl image's own user is
+    # 100:101). It reads nothing else and writes nowhere, so the pair stays
+    # the only privilege it uses.
+    user: "0:0"
     environment:
       PROFILE: ${COMPOSE_PROFILES:-default}
-      COMPOSE_ADMIN_PASSWORD: *admin-password
     volumes:
       - ./docker/bootstrap.sh:/bootstrap.sh:ro
+      # The state volume read-only: the sign-in reads the admin-password file
+      # and the store's trust roots live under its certificates, so nothing
+      # here regenerates them.
+      - dittofs-state:/data/state:ro
     entrypoint: ["sh", "/bootstrap.sh"]
     # The server reaches a backend only once this sidecar has created the store
     # that names it, so the backends gate the sidecar rather than the server.
@@ -75,6 +183,16 @@ services:
     environment:
       SERVICES: s3
       EAGER_SERVICE_LOADING: "1"
+      # The pair the certs one-shot made, so the store's https endpoint is
+      # verifiable by the trust root the bootstrap sends with the store.
+      TLS_CERT_KEY: /data/state/localstack.pem
+    volumes:
+      - dittofs-state:/data/state:ro
+    # The gateway reads TLS_CERT_KEY at start, so the one-shot that writes the
+    # combined PEM must finish first or the backend starts with no pair to read.
+    depends_on:
+      certs:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
       interval: 5s
@@ -87,3 +205,4 @@ volumes:
   dittofs-state:
   dittofs-metadata:
   dittofs-journal:
+  dittofs-init:
