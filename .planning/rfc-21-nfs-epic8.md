@@ -1257,7 +1257,7 @@ names, `NFS4ERR_CONN_NOT_BOUND_TO_SESSION`, R72; drain role release), `destroy_c
     a `StaleClient` repeat counted as success.
   - A second principal's `DESTROY_CLIENTID` or `DESTROY_SESSION` on an `SP4_MACH_CRED` client is
     `NFS4ERR_WRONG_CRED`, and its `BIND_CONN_TO_SESSION` `NFS4ERR_ACCESS`, whether or not the
-    client's `spo_must_enforce` names them (RFC 8881 §18.37.3, §18.34.3; where the check runs as Q4 settles);
+    client's `spo_must_enforce` names them (RFC 8881 §18.37.3, §18.34.3; the check runs through `Owns`, Q4's (a));
     so is each from an `AUTH_SYS` caller whose uid T7.1 maps to the owner, refused by Q4's proof
     check before any service call.
   - A `DESTROY_SESSION` sent alone on a connection never bound to its session is
@@ -1425,7 +1425,9 @@ Questions pending the user's answer. Each recommended option is written in place
     (rule 11), which RFC 22's SMB sessions use too; whichever plan lands first adds it.
   - (b) A `Stages` field `Sessions func() string` that `core` asks when listing; reads protocol state
     from `core`'s list under its lock.
-- **Q4. Where `SP4_MACH_CRED`'s owner check runs** (R15, R55). RFC 21 §11.4 has the adapter refuse
+- **Q4. Where `SP4_MACH_CRED`'s owner check runs** (R15, R55). **Decided: (a)**, by Lucian on 30 Nov
+  2026 under Marco's agreement to each epic's recommended option; batch two's RFC 17 pull request
+  adds `Clients.Owns` to RFC 17 §3.1, with its §3.5 row. RFC 21 §11.4 has the adapter refuse
   an `spo_must_enforce` operation from a principal other than `Owner` before calling the service,
   but the adapter holds no principal: `vfs` resolves the caller (`internal/vfs/clients.go`'s `who`,
   RFC 18 §6), and open state compares `Owner` only in `Rebind`, `Destroy` and `ReclaimComplete`
@@ -1571,8 +1573,8 @@ Gaps and assumptions, not questions:
   field as RFC 21 has it; if the answer drops it, T8.2 drops it before any record is written.
 - **Which pull request carries which RFC amendment.** Q1's `Deps.Server` merged in #6637 and E3's `Conn.Remote` in #6239. Q2's `Invocation.Bound` returning an error and Q3's `Conn.SetSession`
   go in the next RFC 20 pull request, not opened yet, which E11's Q2 joins with `Conn.Local` and
-  later epics join. Q4's `Clients.Owns` goes in an
-  RFC 17 pull request (with RFC 14's under (b)); Q5's RFC 21 §3.3 sentence, Q6's RFC 24 §4.5 one,
+  later epics join. Q4's `Clients.Owns` is in batch two's RFC 17 pull request, under (a), so no
+  RFC 14 change; Q5's RFC 21 §3.3 sentence, Q6's RFC 24 §4.5 one,
   the §13 row and the §3.5 gaps above, and §14's rows for §1.2's two counters, go in batch two's
   one RFC 21 pull request (RFC 24's
   beside it), opened with this document's pull request, which also carries E10's, E11's, E12's,

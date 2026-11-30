@@ -660,9 +660,9 @@ holds.
 | Type | What it is |
 | --- | --- |
 | `Identity` | what the adapter proved, not yet mapped through any share's policy, in neutral terms: `Proof`, how it was proved — `None`, `Claimed` (asserted, not proved), `Secret` (a shared-secret challenge, such as NTLM), `Ticket` (a third party's mutual proof, such as Kerberos); `Protection`, how its messages are protected — `None`, `Integrity` (every message signed), `Privacy` (every message sealed); `Claims`, the uid, gid and groups a client asserted, marked as claims and never trusted as proof; the client's address; and `Evidence`, what sign-in established — `Name`, the proven `Principal` or zero for none, `SIDs`, `DenyOnly`, `Expires` ([RFC 18 §3.1](rfc-18-identity.md#3.1%20The%20authentication%20interface)) — which key every cache, so a cache stays keyed on what was proved ([RFC 18 §7.1](rfc-18-identity.md#7.1%20Every%20key%20carries%20the%20whole%20proof)); never the session key. No protocol name, credential flavour or mechanism level: each adapter maps its own to `Proof` and `Protection` ([RFC 21 §11.4](rfc-21-nfs.md#11.4%20Open%20state), [RFC 22 §16.4](rfc-22-smb.md#16.4%20Open%20state)). Every method takes one inside a `Call`; the filesystem resolves it per share ([RFC 18 §6.1](rfc-18-identity.md#6.1%20From%20Identity%20to%20caller)), except a call that names no share, such as the `Clients` area's, which is mapped under the installation's defaults, never a share's ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) |
-| `Call` | `{Identity Identity; Caps Caps; Client ClientID; Session SessionRef; Channel struct{Seq uint16; Replay bool}}`: who a call comes from, taken by every method of every area but `SignIn` and `Spell`, which act for no caller (§3.1). `Identity` is the user, what the resolver resolves and caches; the rest sit beside it, never inside it, so no cache ever sees them and two machines signed in as one principal share a resolution but never a client. `Caps` the capabilities the adapter states, one profile per call (below); the protocol is no field of `Call`, only a context label for observability (below); `Client` the machine, as the adapter proved it — for NFSv4.1 and SMB its session's, for NFSv4.0 the client on the state its stateid resolves to, or for an operation that names an open or lock owner, that owner's client, and only a client confirmed under NFSv4.0, as [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open) defines it, for NLM the host's client record, zero for an NFSv3 call that names no lock; `Session` the SMB or NFSv4.1 session, zero otherwise; `Channel` an SMB request's channel sequence and whether it is a replay, checked through `Opens.Channel` ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)). It is not `Identity.Client`, which is the client's address. One shape serves every call: an NFSv4 `REMOVE` or an SMB delete on close can name an open (`Target.Open`) whose `NotYours` check needs the call's client, and every access event carries the call's protocol label and client (§3.3); a call that names no open, a `Lookup` say, leaves `Client` unused. A `Clients` method names the client it acts on as its own argument; only `Propose` and `Connect`, which come before there is one, take a `Call` whose `Client` is not yet that client |
+| `Call` | `{Identity Identity; Caps Caps; Client ClientID; Session SessionRef; ByHolder bool; Channel struct{Seq uint16; Replay bool}}`: who a call comes from, taken by every method of every area but `SignIn` and `Spell`, which act for no caller (§3.1). `Identity` is the user, what the resolver resolves and caches; the rest sit beside it, never inside it, so no cache ever sees them and two machines signed in as one principal share a resolution but never a client. `Caps` the capabilities the adapter states, one profile per call (below); the protocol is no field of `Call`, only a context label for observability (below); `Client` the machine, as the adapter proved it — for NFSv4.1 and SMB its session's, for an NFSv4.0 operation that names an open or lock owner that owner's client, and only a client confirmed under NFSv4.0, as [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open) defines it, for NLM the host's client record, zero for an NFSv3 call that names no lock and for an NFSv4.0 operation that names only a stateid, which sets `ByHolder` instead; `Session` the SMB or NFSv4.1 session, zero otherwise; `ByHolder` a mark, set only by an NFSv4.0 row's `Resolve`, asking the service to judge a call that has no session and names no client by the holder of the state it presents (below); `Channel` an SMB request's channel sequence and whether it is a replay, checked through `Opens.Channel` ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)). It is not `Identity.Client`, which is the client's address. One shape serves every call: an NFSv4 `REMOVE` or an SMB delete on close can name an open (`Target.Open`) whose `NotYours` check needs the call's client, and every access event carries the call's protocol label and the client the service judged the call by, `Client` or, for a call marked `ByHolder`, the holder (§3.3); a call that names no open, a `Lookup` say, leaves `Client` unused. A `Clients` method names the client it acts on as its own argument; only `Propose` and `Connect`, which come before there is one, take a `Call` whose `Client` is not yet that client |
 | `Handle` | opaque bytes naming a file or a pseudo directory (§3.4, [§4.4](#4.4%20Handles%20are%20opaque)) |
-| `OpenRef` | RFC 14's, aliased: `{Kind RefKind; State StateRef; Open OpenID; Handle Handle}` ([RFC 14 §11.3](rfc-14-open-state.md#11.3%20Methods)). `Kind` is `Opened`, `Locked` (a lock state), `Delegated` or `Anonymous`; an NFS reference is its stateid, `State`, whose `Seq` is the seqid presented (zero: current; an older one is `StateError` `OldState`); an SMB one is its `OpenID`, its shard in `State.Shard`. It is the only place that seqid travels: `Seqs` carries the owner sequence numbers only. It names no client — the call's client is the one the adapter proved (`Call.Client`) — and carries no identity: the call's `Identity` is compared with the principal the open was granted to, a lock state's open's for a `Locked` one (§3.1). `vfs.Anonymous(h)` builds an anonymous one, `vfs.Delegated(g, h)` one for I/O under a delegation |
+| `OpenRef` | RFC 14's, aliased: `{Kind RefKind; State StateRef; Open OpenID; Handle Handle}` ([RFC 14 §11.3](rfc-14-open-state.md#11.3%20Methods)). `Kind` is `Opened`, `Locked` (a lock state), `Delegated` or `Anonymous`; an NFS reference is its stateid, `State`, whose `Seq` is the seqid presented (zero: current; an older one is `StateError` `OldState`); an SMB one is its `OpenID`, its shard in `State.Shard`. It is the only place that seqid travels: `Seqs` carries the owner sequence numbers only. It names no client — the call's client is the one the adapter proved (`Call.Client`), or for a call marked `ByHolder` the one on the state it resolves to — and carries no identity: the call's `Identity` is compared with the principal the open was granted to, a lock state's open's for a `Locked` one (§3.1). `vfs.Anonymous(h)` builds an anonymous one, `vfs.Delegated(g, h)` one for I/O under a delegation |
 | `Target` | `{H Handle; Open *OpenRef}`: what a mutation acts on — the file for an attribute change, the directory for a name change — and, when set, the open the request came through, whose grant authorises it ([§4.6](#4.6%20One%20chokepoint)). `Open` is always an open of the file the change acts on — for a name change, the named entry's file, as an SMB rename or delete through its `FileId` sends — never an open of the directory in `H`; it is the `via` RFC 14's `CheckChange` takes, which refuses an open of any other file ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)) |
 | `Cursor` | where a listing resumes: the 63-bit digest of the last entry returned ([RFC 7 §3.5](rfc-7-namespace-metadata.md#3.5%20A%20cookie%20survives%20concurrent%20mutation)), zero to start |
 | `DirEntry`, `Page`, `EntryFields` | one listed entry — name, handle, its digest as cursor, and its `File` when asked; a page `{Entries []DirEntry; Next Cursor; EOF bool}`; which fields a listing fills |
@@ -673,7 +673,43 @@ holds.
 | `CreateResult`, `UnlinkResult`, `RenameResult` | `{Handle; File; Dir WCC}`; `{Dir WCC}`; `{From, To WCC; Moved *WCC}` — `Moved` when the moved file's own attributes changed |
 | `ShareRef`, `ShareInfo` | a share named as the client sent it, an NFS path or an SMB name; the zero value is the pseudo-root / a share's name, `Flavors []AuthFlavor`, comment, `Hidden`, the root's `MaximalAccess`, computed for `c.ForOpen(false)` as an open's is ([§5.3](#5.3%20Open%20and%20close)), so for a call that does not set `PrivilegeOnEveryCall` it leaves out what only privilege grants, and the share policy's SMB flags (`ExportPolicy.SMB`: encrypt, continuously available, [RFC 16](rfc-16-metadata-store.md)) |
 | `Change`, `Op` | one change a watch reports; the operation an event or metric names |
-| `ClientInfo`, `ClientStatus`, `ClientRecord` | what `Propose` and `Connect` register: protocol (the record's kind, which keys its name and which no rule compares), name, boot, whether state protection is on, `ClientIsMachine`, read from the call's `Caps` (below), how the client recovers (`Recovery`), the adapter's own bytes, and for `Connect` the `*Proposal` it confirms (nil for SMB and NLM, which confirm in one step); what `Renew` reports (§3.1); RFC 14's `Client`, aliased, as `Record`, `ClientByName` and `AddSession` return it |
+| `ClientInfo`, `ClientStatus`, `ClientRecord` | what `Propose` and `Connect` register: protocol (the record's kind, which keys its name and which no rule compares), name, boot, whether state protection is on, `ClientIsMachine`, read from the call's `Caps` (below), how the client recovers (`Recovery`), the adapter's own bytes, and for `Connect` the `*Proposal` it confirms (nil for SMB and NLM, which confirm in one step) and `Existing`, set by a `Connect` of a client whose `Recovery` is notice that must find the name's current record and create none, answered `ErrNotFound` when there is none (§3.1); what `Renew` reports (§3.1); RFC 14's `Client`, aliased, as `Record`, `ClientByName` and `AddSession` return it |
+
+**A call marked `ByHolder` is judged by the holder of the state it presents.**
+An NFSv4.0 `READ`, `WRITE`, `SETATTR`, `CLOSE`, `OPEN_CONFIRM`, `OPEN_DOWNGRADE`,
+`LOCKU` and `LOCK` with an existing lock owner carry a stateid and no client,
+and RFC 14 §2.2 makes such a call's client the one on the state its stateid
+resolves to. So a call with no session and a zero `Client` that sets `ByHolder`
+is judged as that state's client, at the primary that holds it, as RFC 14's
+`Caller.ByHolder` says
+([RFC 14 §11.3](rfc-14-open-state.md#11.3%20Methods)): every reference it
+presents, a revoked one included, belongs to the holder or is refused
+`NotYours`, and the session mark and the principal are checked as for any other
+call (§3.1). A revoked reference is judged by the client and principal its
+revoked entry keeps
+([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)).
+`FreeState` with a zero client argument and the mark frees the reference for
+its holder. The service never infers the mark from a zero `Client`: a call with
+no session, no client and no mark that presents a reference to held state is
+judged as naming no client and refused `NotYours`, as before, so a `Resolve`
+that forgets to set `Client` is refused, never served as the holder. A call
+refused for its reference or its principal advances no owner sequence
+([RFC 14 §2.8](rfc-14-open-state.md#2.8%20Owner%20sequences)).
+
+**A call with no session counts as its client's activity.** A call with no
+session that the service judges by its holder, or that names a client holding a
+lease, is activity of that client: the primary's step reports it to the
+client's lease owner as [RFC 14 §4.1](rfc-14-open-state.md#4.1%20A%20client%20lease)
+has every node that serves a client do, at most once per renewal interval and
+never per request, and renews nothing itself, so a busy NFSv4.0 client that
+sends no `RENEW` keeps its lease as
+[RFC 21 §5.1](rfc-21-nfs.md#5.1%20Client%20ID%2C%20lease%20time%2C%20expiry)
+requires. A primary learns that a lease ended from the lease owner's fan-out,
+which marks the client ended in that primary's client index
+([RFC 14 §4.3](rfc-14-open-state.md#4.3%20An%20expired%20lease%20releases%20everything%20it%20held%2C%20everywhere)),
+after which the client's calls are `StaleClient` and its references absent. A
+call refused for its reference or its principal, and one presenting a revoked
+reference, counts as no activity.
 
 **The service acts on what the caller states, never on its protocol.** A rule
 that differs between clients reads a capability the adapter states, one bit of
@@ -796,6 +832,7 @@ type AuthFlavor uint8 // a flavour a share admits: sys, krb5, krb5i, krb5p, ntlm
 type Stability uint8  // Unstable, DataSync, FileSync
 type XattrMode uint8  // Create, Replace, Either
 type SeekWhat uint8   // Data, Hole
+type Refusal uint8    // Refuse's cause: RefusedInvalid, arguments that do not translate, which advances the owner; RefusedBadState, a reference refused as bad, which advances nothing (§3.1)
 type GrantKind uint8  // None, Read, ReadWrite, ReadHandle, ReadWriteHandle, an NFS delegation's read or write
 type CreateKind uint8 // Dir, Symlink, Fifo, Socket, Char, Block, Regular
 
@@ -803,8 +840,8 @@ type CreateArgs struct { Kind CreateKind; Attrs Attrs; Verifier *[8]byte; Target
 type WriteResult struct { N int; Verifier Verifier; WCC WCC }
 type Extent = vfserr.Extent // { SrcOff, DstOff, Len int64 }, declared beside the errors (§4.3) so the engine needs no pkg/vfs
 type CopyArgs struct { Src, Dst OpenRef; Extents []Extent } // Copy: in order, as copychunk's chunks; Clone: exactly one
-type CopyResult struct { N int64; WCC WCC }
-type LockReq struct { Ranges []LockRange; Wait WaitKind; Reclaim bool; Owner LockOwner; Replay *LockSequence; Seqs Seqs } // §5.11: every range in one step, all or none
+type CopyResult struct { N int64; Verifier Verifier; WCC WCC } // Verifier: the write verifier sampled before the first chunk is staged (§5.8)
+type LockReq struct { Ranges []LockRange; Wait WaitKind; Reclaim bool; Owner LockOwner; StateOwner bool; Replay *LockSequence; Seqs Seqs } // §5.11: every range in one step, all or none; StateOwner: a mark to act for the owner of the lock state the reference names, Owner unread (§3.1)
 type Proposal struct { Client ClientID; Confirm [8]byte } // what Propose answers and Connect confirms; no protocol sequence (RFC 14 §11.3)
 type WatchSpec struct { Dir Handle; Recursive bool; Filter ChangeMask }
 ```
@@ -833,19 +870,20 @@ type Service interface {
 // TestState and FreeState, which go to the shard their StateRef names.
 type Clients interface {
 	Propose(ctx context.Context, c Call, info ClientInfo) (Proposal, error) // a two-step client's first call: RFC 14 §2.9's Client.Pending, held by this node's filesystem; changes no state
-	Connect(ctx context.Context, c Call, info ClientInfo, cb Callbacks) (ClientID, uint64, error) // SETCLIENTID_CONFIRM, the confirming CREATE_SESSION, SMB's first authenticated SESSION_SETUP on each node (never a null or guest one), which lists that node in Reach.Sessions and returns its entry's Gen, again at each new node epoch, after which the adapter sends Disconnect with Last and that Gen if the node then holds no session of the client (RFC 14 §2.1), an NLM host's first call; for NFSv4.1, again to re-register the back channel, on another node or this one: the latest wins and Reach.Down is cleared (RFC 14 Rebind); an SMB break never follows it (§3.2)
+	Connect(ctx context.Context, c Call, info ClientInfo, cb Callbacks) (ClientID, uint64, error) // SETCLIENTID_CONFIRM, the confirming CREATE_SESSION, SMB's first authenticated SESSION_SETUP on each node (never a null or guest one), which lists that node in Reach.Sessions and returns its entry's Gen, again at each new node epoch, after which the adapter sends Disconnect with Last and that Gen if the node then holds no session of the client (RFC 14 §2.1), an NLM host's first lock or share reservation, and any other NLM call with info.Existing set; a client whose Recovery is notice, read by that capability and never by its kind, connected under a zero Boot gets its name's current record, created under 0 unless Existing is set, and one held under Boot 0 takes the first nonzero Boot it is connected with, with no reboot, while any other change of Boot is a reboot; a Connect that keeps such a record writes the nonempty Adapter bytes it carries (RFC 14 §4.5); for NFSv4.1, again to re-register the back channel, on another node or this one: the latest wins and Reach.Down is cleared (RFC 14 Rebind); an SMB break never follows it (§3.2)
 	AddSession(ctx context.Context, c Call, cl ClientID, prev, next []byte) (ClientRecord, error) // records this node's session and writes next as the record's adapter bytes if they still equal prev; otherwise writes nothing and returns the current record (RFC 14 §2.1)
 	Record(ctx context.Context, c Call, cl ClientID) (ClientRecord, error) // the record as written, its adapter bytes included; changes nothing
 	ClientByName(ctx context.Context, c Call, p Protocol, name []byte) (rec ClientRecord, found, sameOwner bool, err error) // the confirmed record held under (p, name), found false when there is none; sameOwner is whether the call's mapped principal ([RFC 18 §6.1](rfc-18-identity.md#6.1%20From%20Identity%20to%20caller)) is the record's `Owner`, or the record has none, and the record comes back either way, so the caller reads its verifier and `Protect` before it answers a principal (RFC 21 §3.5). No proposal is made or replaced. Changes nothing
 	Renew(ctx context.Context, c Call, cl ClientID) (ClientStatus, error)
+	Owns(ctx context.Context, c Call, cl ClientID) (bool, error) // whether cl's record has Protect set and the call's mapped principal (RFC 18 §6.1) is its Owner: NFSv4.1's SP4_MACH_CRED check, which the adapter makes after its own check of the call's proof, before each operation the client's state protection names; StateError StaleClient for a record ended or gone; changes nothing
 	ChannelDown(ctx context.Context, c Call, cl ClientID) error // the node holding cl's back channel, when that connection goes: sets RFC 14 §4.1's Reach.Down if the record's Reach.Callback names this node, and changes nothing otherwise; cl is offered no grant until a Connect re-registers the channel (§3.2); StateError StaleClient once the record is released
 	Disconnect(ctx context.Context, c Call, cl ClientID, s SessionRef, end SessionEnd) (uint64, error) // ends one session: SMB LOGOFF, a failed re-authentication's teardown or the last channel's end; NFSv4.1 DESTROY_SESSION, whose session names no open, with Last only. Last removes this node's Reach.Sessions entry in the same step, only at end.Gen, and otherwise returns the entry's newer Gen, on which the adapter decides again; StateError StaleClient once the record is released, which the adapter counts as success; its closes reach Sink.Closed (RFC 14 §2.1, §11.1)
 	Destroy(ctx context.Context, c Call, cl ClientID) error                   // DESTROY_CLIENTID; StateError ClientBusy while held state remains, revoked references not counted
 	ReclaimComplete(ctx context.Context, c Call, cl ClientID, shown []GraceRef) error // the instances ClientStatus.Reclaim showed it; ends only those
-	FreeState(ctx context.Context, c Call, cl ClientID, s StateRef) error // a revoked reference, or a lock state holding no locks
+	FreeState(ctx context.Context, c Call, cl ClientID, s StateRef) error // a revoked reference, or a lock state holding no locks; a zero cl with c.ByHolder frees it for the reference's holder (§3.0)
 	TestState(ctx context.Context, c Call, cl ClientID, s []StateRef) []error // TEST_STATEID: one answer per stateid, nothing changed
 	ReleaseLockOwner(ctx context.Context, c Call, cl ClientID, o LockOwner) error // StateError LocksHeld while it holds a lock
-	HostRestarted(ctx context.Context, c Call, host []byte, state uint32) error // NSM SM_NOTIFY, NLMPROC4_FREE_ALL: expires the host's old client
+	HostRestarted(ctx context.Context, c Call, host []byte, state uint32) error // NSM SM_NOTIFY, NLMPROC4_FREE_ALL: ends the host's record when its Boot differs from state, 0 included; never adopts a state and writes nothing for a host with no record (RFC 14 §4.5)
 }
 
 // Names. Every method also takes a pseudo-filesystem handle (§4.9).
@@ -866,8 +904,8 @@ type Attributes interface {
 	GetACL(ctx context.Context, c Call, h Handle) (ACL, error)
 	SetACL(ctx context.Context, c Call, t Target, acl ACL) (WCC, error)
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)
-	SetXattr(ctx context.Context, c Call, t Target, x Xattr, m XattrMode) (WCC, error)
-	RemoveXattr(ctx context.Context, c Call, t Target, name []byte) (WCC, error)
+	SetXattr(ctx context.Context, c Call, t Target, x Xattr, m XattrMode) (WCC, error) // a refused name, value or count each names its error (§4.3)
+	RemoveXattr(ctx context.Context, c Call, t Target, name []byte) (WCC, error)    // ErrNotFound: the name, never the file (§4.3)
 	Streams(ctx context.Context, c Call, h Handle) ([]File, error)
 	Access(ctx context.Context, c Call, h, parent Handle, want Access) (Access, error) // Files.Granted ∩ want; parent zero when unknown
 }
@@ -878,21 +916,22 @@ type Data interface {
 	Downgrade(ctx context.Context, c Call, ref OpenRef, q Seqs, access, deny Access) (uint32, error) // NFSv4 OPEN_DOWNGRADE: the open's new stateid seqid
 	ConfirmOpen(ctx context.Context, c Call, ref OpenRef, q Seqs) (uint32, error)                    // NFSv4.0 OPEN_CONFIRM: the open's new stateid seqid
 	Close(ctx context.Context, c Call, ref OpenRef, q Seqs) (*WCC, error)            // the parent's WCC when a delete on close ran
+	Refuse(ctx context.Context, c Call, ref OpenRef, o LockOwner, q Seqs, cause Refusal) error // a numbered request the adapter refused before any other call: advances the owner's sequence as open state's step would for cause, and creates no sequence (below); ref the reference the request presents, or for an OPEN vfs.Anonymous of its current filehandle, which admits and routes the call by handle; o the open owner an OPEN names, else zero and ref's state names the owner
 	Read(ctx context.Context, c Call, ref OpenRef, off int64, dst []byte) (n int, eof bool, err error)
 	Write(ctx context.Context, c Call, ref OpenRef, off int64, src []byte, s Stability) (WriteResult, error)
 	Commit(ctx context.Context, c Call, ref OpenRef, off, length int64) (Verifier, error) // NFS COMMIT, SMB FLUSH
 	Deallocate(ctx context.Context, c Call, ref OpenRef, off, length int64) (WCC, error)
-	Seek(ctx context.Context, c Call, ref OpenRef, off int64, what SeekWhat) (int64, error) // ErrPastEnd from at or past the end; otherwise the first offset found, or the size when none is before it
+	Seek(ctx context.Context, c Call, ref OpenRef, off int64, what SeekWhat, limit int64) (at int64, eof bool, err error) // ErrPastEnd from at or past the end; otherwise the first offset found, or the size with eof true when none is before it; with a limit, off+limit and eof false when that is below the size and none is before it; limit 0: none (§5.2)
 	Copy(ctx context.Context, c Call, a CopyArgs) (CopyResult, error) // COPY, copychunk: bounded chunks, synchronous, may be short
 	Clone(ctx context.Context, c Call, a CopyArgs) (WCC, error)        // CLONE, duplicate-extents: atomic
 }
 
 // Locks, grants, watches (RFC 14).
 type Locking interface {
-	Lock(ctx context.Context, c Call, ref OpenRef, r LockReq) (StateRef, error) // the lock state's reference, new Seq included; zero where the protocol names none; a conflict is *LockedError, naming the holder
+	Lock(ctx context.Context, c Call, ref OpenRef, r LockReq) (StateRef, error) // the lock state's reference, new Seq included; zero where the protocol names none; a conflict is *LockedError, naming the holder; r.StateOwner acts for the owner of the lock state ref names, as an NFSv4 LOCK with an existing lock owner names none; with a reference that is not a lock state's, StateError BadState
 	CancelLock(ctx context.Context, c Call, ref OpenRef, o LockOwner, r ByteRange) (granted bool, err error) // drops o's waiter for r, or reports its lock granted first
-	TestLock(ctx context.Context, c Call, ref OpenRef, o LockOwner, r ByteRange, exclusive bool) (*Lock, error) // the lock that would refuse o's lock of r, or nil
-	Unlock(ctx context.Context, c Call, ref OpenRef, o LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (uint32, error) // o's rs in order; stops at the first range not held, ErrRangeNotLocked; the lock state's new seqid; replay: as LockReq.Replay
+	TestLock(ctx context.Context, c Call, ref OpenRef, o LockOwner, r ByteRange, exclusive bool) (*Lock, error) // the lock that would refuse o's lock of r, or nil; a zero Client, in c and in o, is a caller that holds nothing: it needs no record, meets every lock over r as another's and still meets grace's refusal
+	Unlock(ctx context.Context, c Call, ref OpenRef, o *LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (uint32, error) // o's rs in order; stops at the first range not held, ErrRangeNotLocked; the lock state's new seqid; replay: as LockReq.Replay; o nil acts for the owner of the lock state ref names, as an NFSv4 LOCKU names none; with a reference that is not a lock state's, StateError BadState
 	AckRecall(ctx context.Context, c Call, g GrantID, to GrantKind) error // to GrantNone: a return; StateError NoRecall: a lease or oplock with no recall in flight (RFC 14 §2.4)
 	Watch(ctx context.Context, c Call, w WatchSpec) (WatchID, error)
 	Unwatch(ctx context.Context, c Call, w WatchID) error
@@ -952,7 +991,7 @@ So no handler follows a mutation with a `GetAttr`
 
 **Which calls change state.** These change nothing — no file, open state,
 client record or lease — and a handler may make any number of them:
-`Propose`, `Record`, `ClientByName`, `TestState`, `Lookup`, `ReadDir`, `GetAttr`, `GetACL`,
+`Propose`, `Record`, `ClientByName`, `Owns`, `TestState`, `Lookup`, `ReadDir`, `GetAttr`, `GetACL`,
 `Xattrs`, `Streams`, `Access`, `Read`, `Seek`, `TestLock`, `Root`, `SecInfo`,
 `ListShares`, `StatFS`, `Quota`, `Snapshots`, `MoveTarget` and `Spell`. Every other method may change
 state, and RFC 20 §4.3 allows a handler one. `vfs.Mutates(op Op) bool` answers
@@ -966,7 +1005,11 @@ RFC 20 §4.3 lists: the `Principals` calls and session setup's client-record
 calls. `Spell` is on it because an NFSv4 `GETATTR` asking `owner`
 and `owner_group` makes two `Spell` calls and no mutation; `Find` is not,
 since it may mint a directory principal. `Read` is on it although the store may advance access time;
-that is a side effect of serving the read, never a second call.
+that is a side effect of serving the read, never a second call. So is a client's
+activity: a call on the list with no session, `Read`, `Seek`, `TestLock` or
+`Record` among them, made by or judged as a client holding a lease, is reported
+to that client's lease owner as activity (§3.0), which keeps the lease and is
+no change the call makes.
 
 > decision: the attributes are always returned, and atomic when present:
 > `After` always, `Before` only as [§5.7](#5.7%20GetAttr) says. Rejected: a separate `GetAttr`, which is not atomic with the change and lets
@@ -980,6 +1023,25 @@ refuse, with `StateError` `NotYours`, an `OpenID`, `GrantID`, `WatchID` or lock
 owner the named client does not hold. A leaked or forged ID then reaches
 nothing, and a client whose lease expires releases its watches with the rest of
 its state ([RFC 14 §4.3](rfc-14-open-state.md#4.3%20An%20expired%20lease%20releases%20everything%20it%20held%2C%20everywhere)).
+A call marked `ByHolder` (§3.0) names its client only through the state it
+presents, so for it the opener check below is the whole check, as for an NFSv4.0
+`READ` ([RFC 21 §5.2](rfc-21-nfs.md#5.2%20Stateids)); a `Lock` marked
+`StateOwner`, or an `Unlock` with no owner, takes its owner from the lock state,
+and its client is still checked.
+
+**An adapter's refusal of a numbered request still moves its owner.** RFC 14
+§2.8 advances an owner's sequence on every in-sequence answer outside its
+exempt kinds, refusals included, and the service applies that to the refusals it
+makes before open state's step. A refusal the adapter makes before any call,
+because a sequenced request's arguments do not translate, reaches no step, so
+the adapter passes it to `Refuse` as the request's one mutating call, with a
+`Refusal`: `RefusedInvalid` advances the owner as an `ErrInvalid` answer would,
+and `RefusedBadState`, like every kind RFC 14 §2.8 exempts, `NotYours` among
+them, advances nothing. `Refuse` is admitted and routed by its reference's
+handle, as any call through it; the owner's sequence is judged at its home
+primary, the primary of the file of the owner's first sequenced request, which
+the file's primary reaches through `Peers.Sequence`
+(§2.3; on one node, itself), and an owner with no `Sequence` stays new.
 
 **Naming the right client is not enough.** Where a protocol names the client
 only through the state it presents, as an NFSv4.0 stateid does, anyone who
@@ -1013,7 +1075,10 @@ and a second `CREATE_SESSION` pass, and `Peers` calls, which carry no `Call`,
 are exempt. The service **MUST** then authorise the call as for an
 anonymous open: the `Identity`'s principal against the file
 and the share grant ([§4.6](#4.6%20One%20chokepoint)), and against the deny
-modes held. The delegation lends no access.
+modes held. The delegation lends no access. A `Delegated` reference to a read
+grant is refused a `Write`, and a `SetAttr` of the size, with `StateError`
+`OpenMode` before that authorisation: the grant's mode allows no writing,
+whatever the caller may do to the file (RFC 8881 §9.1.2).
 
 > decision: `Unlink` removes any entry, an empty directory included, and `Rmdir`
 > only a directory. NFSv4 `REMOVE` and an SMB delete name an entry without its
@@ -1043,7 +1108,7 @@ modes held. The delegation lends no access.
 // Callbacks is implemented by each adapter and registered per client at
 // Connect. The service calls up through it and never imports an adapter.
 type Callbacks interface {
-	RecallGrant(ctx context.Context, s SessionRef, openers []Principal, g CachingGrant, to GrantKind) (sent bool, err error) // NFS CB_RECALL on the client's back channel, s zero, openers nil; SMB lease or oplock break on s, a session holding one of g's opens, which the service picked and the adapter only delivers to; s zero and openers given: every open of g is disconnected, and the adapter sends on one of its own sessions of the client signed in now as one of openers, or on none; sent: whether it sent
+	RecallGrant(ctx context.Context, s SessionRef, openers []Principal, g CachingGrant, h Handle, to GrantKind) (sent bool, err error) // NFS CB_RECALL on the client's back channel, s zero, openers nil, h the grant's file, which CB_RECALL names and the service mints from g's File and Share, since no adapter mints a handle (§4.4); SMB ignores h; SMB lease or oplock break on s, a session holding one of g's opens, which the service picked and the adapter only delivers to; s zero and openers given: every open of g is disconnected, and the adapter sends on one of its own sessions of the client signed in now as one of openers, or on none; sent: whether it sent
 	Notify(ctx context.Context, w WatchID, changes []Change) error      // SMB CHANGE_NOTIFY, NFS directory notifications
 	Revoked(ctx context.Context, what Revocation)                       // state ended without the client asking: the adapter answers what it holds pending on it
 	LockWaitOver(ctx context.Context, w LockWaiter, granted bool) (refused bool, err error) // NLM_GRANTED, SMB lock completion (granted); NFSv4.1 CB_NOTIFY_LOCK, optional; refused: the NLM host refused the grant, and the primary releases the lock
@@ -1062,6 +1127,10 @@ type Callbacks interface {
 // A removed or moved share's state is the exception: DropShare deletes the
 // records that could list it, so a call naming it is StateError BadState and
 // no flag is set, since nothing could ever clear one (RFC 16 §2.3.2, RFC 14).
+// A RevokedShardState raised for a client whose Recovery is notice while no
+// Callbacks is registered for it, as at a node's start before its NFS adapter
+// has registered its NLM callbacks, is held by the service and delivered once
+// one is.
 type Revocation struct {
 	Client ClientID
 	Share  ShareID
@@ -1070,6 +1139,7 @@ type Revocation struct {
 	Reason  RevokeReason
 	Addr    netip.Addr // RevokedShare: non-zero when the share moved and the move names an address (RFC 27 §2.2)
 	Adapter []byte     // the client record's adapter bytes, so the adapter can act with no read: an NLM host's notice address (RFC 14 §4.5)
+	State   uint32     // RevokedShardState: the NSM state number the loss raised, which the host's notice carries (RFC 14 §4.5); zero otherwise
 }
 
 type RevokeReason uint8
@@ -1088,7 +1158,11 @@ state restarted its grace) with `Reclaim`, the (shard, grace instance) pairs it
 owes, which the adapter keeps per session and hands back to `ReclaimComplete`
 ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)), `AdminRevoked` and `RecallableRevoked` (a stateid of
 that cause is in its revoked set, not yet freed), the lease owner's aggregate of
-what each primary reports ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)).
+what each primary reports ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)),
+and `ChannelDown`, the client's back channel lost (`Reach.Down`), read from
+what this node's open state holds in memory, which `ChannelDown` sets and a
+rebinding `Connect` clears, so it costs no read; **(cluster)** another node's
+report is not seen there ([RFC 14 §4.1](rfc-14-open-state.md#4.1%20A%20client%20lease)).
 
 `LockWaitOver` returns an error when the client gave no answer by the call's
 deadline. For an NLM grant the service then calls it again, and keeps the lock:
@@ -1110,7 +1184,8 @@ its client does not resend a request answered with an interim response — so
 the SMB adapter holds the request and re-drives it itself, a mechanism of its
 request pipeline ([RFC 20 §4.6](rfc-20-adapters.md#4.6%20Held%20requests)).
 The service's one wait inside a call is behind a running clone or copy chunk,
-bounded by the hold the adapter allows (`vfs.WithHold`, [§5.9](#5.9%20Copy%20and%20clone)).
+bounded by the hold the adapter allows (`vfs.WithHold`, [§5.9](#5.9%20Copy%20and%20clone))
+and admitted by the adapter's gate when it sets one (`vfs.WithWaitGate`).
 
 > decision: the service classifies and the adapter holds. The service names a
 > delay's cause and bounds only its own wait behind a clone;
@@ -1259,7 +1334,7 @@ type Events interface {
 type AccessEvent struct {
 	Time       time.Time
 	Share      ShareID
-	Client     ClientID   // zero for NFSv3
+	Client     ClientID   // the client the service judged the call by: Call.Client, or for a call marked ByHolder the holder (§3.0); zero for NFSv3
 	Addr       netip.Addr // the client's address
 	Identity   Identity
 	Protocol   Protocol // the call context's label (ProtocolFrom); zero for none, which Label() writes "none"
@@ -1378,10 +1453,11 @@ qualified so as not to read as the store's `metadata.Clients`, and a bare
 | --- | --- | --- | --- |
 | `Propose` | `openstate.Clients.Propose`, which looks the (protocol, name) up through the table, never the store's `metadata.Clients`: an existing client's ID, or `ErrClientInUse` for another principal ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) | — | lease owner; it holds the `Client.Pending` proposal in memory, so the confirm must reach the same node |
 | `ClientByName` | `openstate.Clients.ByName`, passing the call's mapped principal, which looks the (protocol, name) up through the table and compares that principal with `Owner`, as `Propose` does, never through the store's `metadata.Clients`; a name held only by a `Client.Pending` is not found, since a proposal is out of the index ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) | none | the node that answers: it reads the record and holds nothing |
+| `Owns` | `openstate.Clients.Record`, the call's mapped principal compared with the record's `Owner` when `Protect` is set, as `ClientByName` compares it | none | lease owner |
 | `Connect`, `AddSession`, `Renew`, `Destroy` | `openstate.Clients.Connect` (and `Rebind`), `AddSession`, `Renew`, `Destroy` | — | lease owner, which keeps the callback registry |
 | `ChannelDown` | `openstate.Clients.ChannelDown`, where the record's `Reach.Callback` names the calling node | — | lease owner |
 | `Disconnect` | `openstate.Clients.Disconnect` | — | each primary holding the client's state, through `Peers.ClientState`, then the lease owner, whose step, which unlists the node, runs only once every primary has acknowledged ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) |
-| `ReclaimComplete`, `ReleaseLockOwner`, `HostRestarted` | `Recovery.ReclaimComplete`, `Locks.ReleaseLockOwner`; `openstate.Clients.Connect` under a new NSM state for `HostRestarted` | — | lease owner, then each primary holding the client's state, through `Peers.ClientState` |
+| `ReclaimComplete`, `ReleaseLockOwner`, `HostRestarted` | `Recovery.ReclaimComplete`, `Locks.ReleaseLockOwner`; `openstate.Clients.Restarted` for `HostRestarted`, which ends a record held under another state and creates none | — | lease owner, then each primary holding the client's state, through `Peers.ClientState` |
 | `TestState`, `FreeState` | `Recovery.TestState`; `Recovery.FreeState`, which also frees a lock state holding no locks | — | the primary of the `StateRef`'s shard; `TestState`'s other refs through `Peers.ClientState` |
 | `Lookup` | `Namespace.Lookup` (authorised inside, [RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | `Overlay` | the directory's primary; the entry's primary for the overlay, through `Peers.Overlay` |
 | `ReadDir` | `Namespace.Entries` or `EntriesPlus` | `Overlay` per entry, batched per primary through `Peers.Overlay` | the directory's primary |
@@ -1394,13 +1470,14 @@ qualified so as not to read as the store's `metadata.Clients`, and a bare
 | `SetACL`, `SetXattr`, `RemoveXattr` | `Files.SetACL`, `SetXattr`, `RemoveXattr`; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw` | primary |
 | `Open` | `Namespace.Lookup` or `Create`, `Files.Authorize`, `Granted`, `Opens.Open` or `Reconnect` | `Draw` when it creates | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
 | `Downgrade`, `ConfirmOpen` | `Opens.Downgrade`, `ConfirmOpen` | — | primary |
+| `Refuse` | `Opens.Refused`, which judges the presented number and advances it as the owner's step would for the refusal ([RFC 14 §2.8](rfc-14-open-state.md#2.8%20Owner%20sequences)); the service calls it too on every refusal it makes before open state's step | none | the primary of its reference's handle (§3.1), which judges the sequence at the owner's home primary through `Peers.Sequence` |
 | `Close` | `Opens.Close`; `Namespace.Unlink` for a delete on close | `Delete` for an orphan | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
 | `Read` | `Checks.CheckIO`; `Files.Authorize` for an anonymous or delegated open | `Read` | primary |
 | `Write` | `Checks.CheckIO`; `Opens.Suspended` for the times its open suspends; `Files.Authorize`; `Files.SetAttrs` to clear setuid; `Capacity.Usage` for quota; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`, `Allocation` for the reservation, `Write`, `Overlay`, `Commit` when stable | primary |
 | `Commit` | `Opens.Flushed` through an open, as SMB's `FLUSH` names one | `Commit` | primary |
 | `Deallocate`, `Seek` | `Checks.CheckIO`; for `Deallocate`, `Opens.Suspended` for the times its open suspends, `Opens.Entry` and `Watches.Changed` for the change (below) | `Deallocate`; `Allocation` | primary |
 | `Copy`, `Clone` | `Checks.CheckIO` on both; `Opens.Suspended` for the times the destination's open suspends | `Copy`, `Clone`, each with the admitted hook (`WithAdmitted`, §5.9 step 4) and the suspended times (`WithSuspended`); across shards `Read` and `Write` | the destination's primary, reading at the source's across shards through `Peers.ReadAt` |
-| `Lock`, `CancelLock`, `TestLock`, `Unlock` | `Locks.Lock`, `CancelLock`, `TestLock`, `Unlock`, each passing the call's `LockOwner`, and `Unlock` its `LockSequence`; `Files.Authorize` through `authz.LockState` for a `Lock` or `TestLock` under no open (§5.11) | — | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)); an NFSv4.0 owner's sequence at its home primary through `Peers.Sequence` |
+| `Lock`, `CancelLock`, `TestLock`, `Unlock` | `Locks.Lock`, `CancelLock`, `TestLock`, `Unlock`, each passing the call's `LockOwner`, or `Lock` and `Unlock` the mark that takes the lock state's (§3.1), and `Unlock` its `LockSequence`; `Files.Authorize` through `authz.LockState` for a `Lock` or `TestLock` under no open (§5.11) | — | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)); an NFSv4.0 owner's sequence at its home primary through `Peers.Sequence` |
 | `AckRecall` | `Grants.AckRecall`, `GrantNone` included | — | the primary of the shard the `GrantID` names |
 | `Watch`, `Unwatch` | `Watches.Watch`, `Unwatch` | — | the directory's primary; `Unwatch`, the primary of the shard the `WatchID` names |
 | `Root`, `SecInfo`, `ListShares` | `ShareIndex`: share records, export policy and the name and path indexes ([RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer)); `Files.Root` | — | lease owner |
@@ -1490,9 +1567,9 @@ adapters' tables ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20
 | `ErrPerm` | refused whatever the caller's access: an immutable or append-only file ([RFC 7 §7.8](rfc-7-namespace-metadata.md#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)), or a change of owner, group or flags only a privileged caller or the owner may make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)) | — |
 | `ErrStale` | a handle to nothing, or of another share than the one asked ([RFC 7 §11.3](rfc-7-namespace-metadata.md#11.3%20Neutral%20errors)'s `ErrWrongShare`), or to a share being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | none |
 | `ErrReadOnly` | a mutation where only reading is admitted: a share or a client rule narrowed to read-only ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)), a snapshot ([RFC 12](rfc-12-snapshots.md)), the pseudo-filesystem, a journal whose filesystem turned read-only ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)) | — |
-| `ErrNameTooLong` | a name past the share's length limit ([RFC 7 §3.2](rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)); any other name the store refuses is `ErrInvalid` | — |
-| `ErrInvalid` | the arguments cannot be honoured as given: a name the store refuses, an overlapping copy or clone within one file, a clone longer than `clone_max_len`, a deny entry naming a well-known principal [RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)'s table lacks | — |
-| `ErrNoSpace` | a permanent capacity refusal: no space comes without operator action ([RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s second row), including bytes held unread after a failed bounded retry; answered at once | — |
+| `ErrNameTooLong` | a name past the share's length limit ([RFC 7 §3.2](rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)), or an extended attribute's name past the store's bound for one (below); any other name the store refuses is `ErrInvalid` | — |
+| `ErrInvalid` | the arguments cannot be honoured as given: a name the store refuses, an overlapping copy or clone within one file, a clone longer than `clone_max_len`, a deny entry naming a well-known principal [RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)'s table lacks, an extended attribute's value past its bound (below) | `*InvalidError{Cause}`: `TooBig` for the last; absent otherwise |
+| `ErrNoSpace` | a permanent capacity refusal: no space comes without operator action ([RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s second row), including bytes held unread after a failed bounded retry; or a new extended attribute on a file already holding as many as its bound allows (below); answered at once | — |
 | `ErrQuota` | a logical quota refused; answered at once | `*QuotaError{Scope}`: `QuotaShare`, `QuotaProject`, `QuotaUser`, `QuotaGroup`, the first exceeded in that order — four, though adapters map only two classes, because the metric label and the refusal's message name the scope |
 | `ErrLocked` | a byte-range lock others hold conflicts | `*LockedError{Holder}`, RFC 14's aliased ([RFC 14 §2.3](rfc-14-open-state.md#2.3%20Lock)): `Holder` is the conflicting `Lock`, its range and its owner, which a protocol's denial reports. Of who holds it, it carries only the owner's `Client` and `Name`, which an NFSv4 `LOCK4denied` and an NLM `holder` return in a denial anyway; never the holder's principal |
 | `ErrRangeNotLocked` | an `Unlock` named a range the owner does not hold | — |
@@ -1539,11 +1616,23 @@ it still holds locks; a live open or grant freed), `BadSeqID` (an
 NFSv4.0 owner sequence out of order), `NoRecall` (an acknowledgement of a lease
 or oplock with no recall in flight), `CreateInUse` (an SMB create naming a create
 ID another open of its client holds, [RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), `NotYours` (state another client or
-principal holds, §3.1) and `Revoked` (the call names state in its client's
-revoked set, not yet freed; `Admin` tells an administrator's revoke from a
-recall missed).
+principal holds, §3.1), `OpenMode` (a reference whose access mode does not
+allow the call: a write through a read grant, §3.1) and `Revoked` (the call
+names state in its client's revoked set, not yet freed; `Admin` tells an
+administrator's revoke from a recall missed).
 
 ```go
+// InvalidError is ErrInvalid's typed value when the refusal has a cause an
+// adapter answers apart.
+type InvalidError struct{ Cause InvalidCause }
+
+type InvalidCause uint8
+
+const (
+	// Zero is no cause: every InvalidError names one of these.
+	TooBig InvalidCause = iota + 1 // a value past its bound: an extended attribute's, past the share's value bound
+)
+
 type Delay struct {
 	Cause DelayCause
 	Until time.Time  // DelayFrozen: the freeze's bound; zero for one with no bound, an administrator's quiesce included, and for every other cause
@@ -1583,12 +1672,36 @@ field, so every `Grace` matches `ErrGrace` and any other `Grace`. A zero kind ma
 its final status (§3.2). **A transient refusal never becomes `ErrNoSpace` because a
 deadline ran out**: a capacity refusal still `ErrDelay` at the caller's
 deadline is answered `ErrDelay`, and only [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s
-permanent causes are `ErrNoSpace`. A conflict the service still meets at the
+permanent causes, and a file's extended attributes at their count bound (below),
+are `ErrNoSpace`. A conflict the service still meets at the
 call's deadline, its retries spent, is `DelayConflict`, never an I/O error
 ([RFC 0 §9.2](rfc-0-data-lifecycle.md#9.2%20Conflicts%20and%20their%20retries)).
 A routing refusal — wrong primary, stale epoch — **MUST NOT** reach an adapter:
 the gateway re-routes and retries within the caller's deadline
 ([RFC 15 §6](rfc-15-topology.md#6.%20Learning%20primaries)).
+
+**A refused extended attribute names why.** `SetXattr` refuses a name that is
+empty or holds a NUL with `ErrInvalid`, as RFC 7 §3.2 refuses an entry name, and
+a name longer than the store allows for an extended attribute with
+`ErrNameTooLong`; a value past the share's value bound
+([RFC 13](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings))
+with `ErrInvalid` carrying `InvalidError{TooBig}`; and a name the file does not
+already hold, on a file holding as many as its count bound allows
+([RFC 7 §2.7](rfc-7-namespace-metadata.md#2.7%20Extended%20attributes%20and%20named%20streams)),
+with `ErrNoSpace`, a replaced value being no new attribute. `SetXattr` and
+`RemoveXattr` answer `ErrNotFound` for the name alone, a `Replace` or a removal
+of a name the file does not hold, never for the file: one gone under the call is
+`ErrStale`, so an adapter answers `ErrNotFound` from either as the attribute's
+absence. SMB answers them through rows it has: a set past the count is
+`ErrNoSpace`'s `STATUS_DISK_FULL` and a name past the bound `ErrNameTooLong`'s
+`STATUS_OBJECT_NAME_INVALID` ([RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors)).
+NFS needs cells for the extended attribute operations that RFC 21 §11.5 does
+not have: `NFS4ERR_NOXATTR` for an absent name, `NFS4ERR_INVAL` for a refused
+name and `NFS4ERR_XATTR2BIG` for `TooBig` (§10, fourth item). The count bound
+widens `ErrNoSpace` past RFC 8 §10.2's capacity causes rather than taking a
+cause of its own: like them it is permanent until something is removed, and
+every adapter answers it at once. An `InvalidError`'s kind is its `Cause`, as
+an `AccessError`'s is, and `vfs.Errors()` returns `ErrInvalid` with `TooBig`.
 
 **Every call carries the pipeline's per-attempt deadline**
 ([RFC 20 §6.4](rfc-20-adapters.md#6.4%20Deadlines%20and%20limits)); the service
@@ -2065,8 +2178,14 @@ derives them from reads.
 
 From an offset at or past the file's size, judged against the size read under
 the file's admission lock, `Seek` answers `ErrPastEnd`; otherwise it answers
-the first offset found, or the size when it finds none before the end, which an
-adapter reads as end of file. `CheckIO` judges a `Seek` as a read of no byte at
+the first offset found, or the size when it finds none before the end, with
+`eof` set, judged under the same admission lock as that size, so an adapter
+reports end of file from the answer alone and never reads the size itself.
+`limit`, when not zero, is how many bytes past `off` the caller needs: when
+`off + limit` is below the size and nothing is found before it, `Seek` answers
+`off + limit` with `eof` clear and looks no further, so a caller that reads a
+file a window at a time, as `READ_PLUS` does, never pays for the rest of the
+file on each window; 0 asks for no limit, as `SEEK` does. `CheckIO` judges a `Seek` as a read of no byte at
 its offset, so no byte-range lock refuses it and it recalls no grant, as MS-FSA
 judges no lock and breaks none for an allocated-range query (2.1.5.10.22): its
 answer can miss bytes another client caches under a write grant.
@@ -2551,12 +2670,22 @@ change landed between the two.
 
 ### 5.8 The write verifier
 
-The NFS write verifier is the engine's, returned by its `Write` and `Commit`
-and derived as [RFC 8 §4.1](rfc-8-engine.md#4.1%20A%20write%20is%20staged%20and%20acknowledged%2C%20and%20nothing%20more)
+The NFS write verifier is the engine's, returned by its `Write`, `Copy` and
+`Commit` and derived as [RFC 8 §4.1](rfc-8-engine.md#4.1%20A%20write%20is%20staged%20and%20acknowledged%2C%20and%20nothing%20more)
 says; the shard passes it through unchanged. `Write` returns the verifier
 sampled before the bytes are staged, and `Commit` the one sampled once the sync
 it waits for has completed, so a loss before or during that sync makes the
 `Commit`'s verifier differ from its writes', and the client resends them.
+`Copy` returns, in `CopyResult.Verifier`, the one sampled from the
+destination file's shard and journal before its first chunk is staged, as
+`Write` does, or at its start when it stages no chunk, so a loss before the
+destination's `Commit` makes that `Commit`'s verifier differ from the copy's,
+and the client copies again; **(cluster)** a copy between shards, which the
+destination's filesystem runs as reads and writes (§5.9), returns the verifier
+its first chunk's `Write` returned: NFSv4.2 answers a `COPY` unstable with it
+([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)), and copychunk,
+which has no verifier, ignores it. `Clone` returns none: it is answered only
+once done, and `CLONE` carries no verifier ([RFC 8 §9.1](rfc-8-engine.md#9.1%20Clone%20adopts%20carved%20refs%20and%20copies%20the%20rest%20locally)).
 A stable write answers the verifier its `Write` returned, never its
 `Commit`'s. When the two differ, the write is answered `ErrDelay`
 (`DelayCommit`) rather than as stable, since a client does not consult the
@@ -2651,6 +2780,15 @@ func WithHold(ctx context.Context, max time.Duration) context.Context
 // Hold returns the bound WithHold set on the call: the innermost one, and false
 // when the call carries none, as the service reads it where it waits.
 func Hold(ctx context.Context) (max time.Duration, ok bool)
+
+// WithWaitGate lets the caller admit a call's waiting behind a running clone
+// or copy chunk as it begins: the service calls admit once, before the call's
+// first wait; ok false answers ErrDelay(DelayClone) at once, and release is
+// called once, when the call returns after its last wait.
+func WithWaitGate(ctx context.Context, admit func() (release func(), ok bool)) context.Context
+
+// WaitGate returns the gate WithWaitGate set, and false when the call has none.
+func WaitGate(ctx context.Context) (admit func() (release func(), ok bool), ok bool)
 ```
 
 A call that waits past its `max`, or its deadline, is answered `ErrDelay` with
@@ -2658,10 +2796,11 @@ A call that waits past its `max`, or its deadline, is answered `ErrDelay` with
 metadata store, a remote outage or a restart's wait for space
 ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing),
 step 4), when it is answered with that cause (`DelayCommit`, `ErrUnavailable` or
-`DelayCapacity`). A release held there is not answered `ErrDelay`: past its
-hold it answers its retry channel
+`DelayCapacity`). A release held there is not answered `ErrDelay`, and the
+service never waits for it in its call: it answers its retry channel
 ([RFC 8 §8.1](rfc-8-engine.md#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches)),
-and the call that ran it succeeds (§5.3). An open of a destination a restart has not yet served answers
+the call that ran it succeeds (§5.3), and the service runs the release again in
+the background once the clone is done. An open of a destination a restart has not yet served answers
 `ErrDelay`, with `DelayCapacity` while its clone waits for space and
 `DelayClone` otherwise. Answering at once by default would cost an NFSv3 client
 its fixed retry-later pause, several seconds, for a chunk that ends far sooner;
@@ -2669,6 +2808,37 @@ so each adapter passes `WithHold`, and which calls it lets wait, and how many at
 once per session or connection, is its count, not the service's
 ([RFC 20 §4.6](rfc-20-adapters.md#4.6%20Held%20requests)). The service counts
 nothing about holds.
+
+**The service tells the adapter when a call starts to wait.** An adapter that
+bounds how many calls wait at once must count only those that do: a write to a
+file no clone holds never waits, and taking a place for it would refuse a write
+that does. So an adapter may put a gate on a call with `WithWaitGate`. The
+service asks it once per call, in its one wait, just before the call's first
+wait behind a clone or copy chunk, and answers `ErrDelay` with `DelayClone` at
+once when the gate refuses, as for a zero hold; otherwise the call waits within
+its hold and keeps its place through every later wait, a write that re-runs
+§5.1's steps after a wait and meets another clone included (V29), and the
+service calls the gate's `release` once, when the call returns after its last
+wait, served, past its hold or deadline, or cancelled. A call that never waits
+never asks, and a call with no gate waits within its hold alone. A release asks
+no gate: the service defers it rather than wait for it (above), so a `REMOVE`
+or a last `CLOSE` that meets a clone takes no place. The count stays the
+adapter's, kept by its gate: the NFS adapter's is per session
+([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)).
+
+**(cluster)** A gate is a function on the caller's context and does not cross the
+gateway, which forwards values only (§4.7). The gateway forwards a call that
+carries a gate with no hold, so a remote primary answers `ErrDelay`
+(`DelayClone`) at once where it would wait, and no call waits there uncounted.
+
+> decision: across the gateway a gated call is answered at once rather than
+> held, so the adapter's count stays exact and a cluster client meets its retry
+> signal where a single node would hold it. Rejected: forwarding the hold
+> without the gate, which lets a session's forwarded calls wait past its count;
+> and a callback from the remote primary to the gate, a round trip per wait.
+> Overturned if a cluster run shows those retries costing more than a re-drive:
+> then the gateway admits at the gate on the remote primary's `DelayClone` and
+> sends the call again with its hold.
 
 The clone's registration holds the source from admission, and its open from
 `Hold`, so a last close or unlink does not release it mid-clone: a release
@@ -2833,7 +3003,7 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | V4 | A routing refusal never reaches an adapter. | **(cluster)** Move a shard's primary between a call's routing and its arrival; assert the gateway re-routes and the call succeeds. |
 | V6 | A recall not acknowledged by its deadline revokes the grant; no worker waits on a recall. | A conflicting operation returns `ErrDelay` while its recall is pending, with no goroutine blocked; a recall that misses its deadline delivers `RevokedGrant` naming the grant, `Renew` reports `RecallableRevoked`, a write under its stateid returns `ErrState` (`Revoked`), not `NotYours`, and the client's next open is offered no grant while the revoked one is unfreed. |
 | V7 | The conflict check and the I/O it admits run at one primary, and no conflicting state is granted between them. | A model test interleaves a lock and a write: the lock is ordered wholly before or after the write. |
-| V8 | Every open-state call names its `ClientID`, and an ID the client does not hold is refused. | An `OpenID`, `GrantID` or `WatchID` presented by another client returns `NotYours`. |
+| V8 | Every open-state call names its `ClientID`, or is marked `ByHolder` and judged as its state's holder, and an ID the client does not hold is refused. | An `OpenID`, `GrantID` or `WatchID` presented by another client returns `NotYours`; a call with no session, no client and no mark presenting a reference to held state returns `NotYours`, and an anonymous reference's I/O on the same call is served. |
 | V9 | The share grant is evaluated on every call. | A client removed from a share grant is refused on its next call with a handle it already holds; an SMB `MAXIMUM_ALLOWED` open whose parent grants delete-child includes `DELETE`, and after the parent's group changes so it no longer does, a cached delete-child decision is not reused. |
 | V10 | Quota is enforced only by the service, and overshoot stays within §5.6's bound. | Writers on one primary never pass a hard limit by more than what commits concurrently add; **(cluster)** writers through `k` primaries overshoot by no more than the bound, counted per run, on a 1 GiB project quota as on a 1 TiB one; a write refused by a share-wide, project, user and group quota in turn returns a `*QuotaError` naming each scope, and with two exceeded the first in §4.3's order; `StatFS` inside a project tighter than its share reports the project's, and the share's once the project's quota is deleted. |
 | V11 | (cluster, [single-node profile](rfc-0-data-lifecycle.md#1.4%20The%20single-node%20profile)) A forwarded mutation retried after a lost reply returns its original result and applies once. | Multi-node tier: a forwarded write whose reply the transport's fault wrapper drops, retried after another write lands on the same extent, applies once. |
@@ -2849,11 +3019,11 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | V22 | An unprivileged caller's write, truncate, deallocate, copy or clone into a setuid or setgid file — the owner's included — clears the bits in a committed change before the bytes are staged. | bob writes alice's setuid file and `GetAttr` before any commit shows the bit clear; again with alice, unprivileged, then with a deallocate, a copy and a clone; an unprivileged append to a setuid, append-only file succeeds and clears the bit, and a write below its size is `ErrPerm` and clears nothing. A write of no byte by bob into alice's setuid file leaves the bit set and `mtime` unchanged, and breaks no other client's write-caching grant. |
 | V23 | A blocked lock holds no worker and has no deadline; nothing answers one other than as granted before `CancelLock` returns. | NLM and SMB locks that wait are answered `ErrBlocked` and later granted through `LockWaitOver`, with no goroutine held between; an NFSv4 one is `ErrLocked` and its next poll after the unlock is granted; a lock list with one range refused leaves none of the call's ranges held. |
 | V24 | I/O under a delegation is served only to the client holding it and authorised for the caller's own principal. | An NFSv4.1 client with a write delegation writes as a second principal that may write the file, then a third that may not: the first accepted, the second `ErrAccess`; another client presenting the stateid gets `NotYours`. |
-| V25 | `Write` samples the verifier before staging and `Commit` after its sync; an SMB flush across a loss fails once with `ErrLost`. | A `Commit` that waits on a failed sync window returns a verifier other than its writes', and a stable write whose `Commit` does so answers `ErrDelay` (`DelayCommit`), and its `Write`'s verifier when the two agree; the verifier changes after an unstable write is dropped as lost in the same process and epoch, and when a shard is handed away and back, and not across a shard-epoch raise that moves nothing; an SMB flush through each of two opens of such a file fails once, then succeeds. |
+| V25 | `Write` samples the verifier before staging, `Copy` before its first chunk is staged and `Commit` after its sync; an SMB flush across a loss fails once with `ErrLost`. | A `Commit` that waits on a failed sync window returns a verifier other than its writes', and a stable write whose `Commit` does so answers `ErrDelay` (`DelayCommit`), and its `Write`'s verifier when the two agree; the verifier changes after an unstable write is dropped as lost in the same process and epoch, and when a shard is handed away and back, and not across a shard-epoch raise that moves nothing; a copy held after its first chunk is staged, then a loss, then the copy finishing and a `Commit` of its destination: the copy's verifier differs from the `Commit`'s, and with no loss the two agree; an SMB flush through each of two opens of such a file fails once, then succeeds. |
 | V26 | Copy and clone refuse overlap, a range past the source's size, a clone over `clone_max_len`, a namespace or (cluster) shard crossing and an `Incomplete` source, each changing nothing; a copy across shards is the service's; a Lost source run is copied as Lost; a clone is atomic, a copy may be short. | Each refusal returns its error and leaves the destination unchanged and readable, a copy whose range ends one byte past the source's size among them; a `COPY` whose deadline passes partway answers a short count; the destination holds those bytes, and the chunk the deadline met completes past it, which a continuing copy rewrites, and nothing past that chunk changes; a clone of a source with a Lost run reads Lost there at the destination. |
 | V28 | A create — an `Open` that creates included —, link or rename into a directory marked delete on close is refused, over every protocol. | With a directory marked over SMB, a create, a creating `Open`, a link and a rename into it, over SMB and over NFS, are each refused. |
 | V29 | Every call takes open-state steps, then fold admission, then accept locks, each in file-ID order; a held call holds none of them and re-runs §5.1's steps 3–6. | An open of an existing child and an unlink of it race 10⁴ times, with the child's ID below its parent's and above it, and so do a creating open of a new name and an unlink of that name: neither waits for its deadline; a write and an unlink of the file's last name race 10⁴ times with a deny-delete open: neither waits for its deadline and no deny-delete is granted between the unlink's check and its commit; a 1 GiB clone of a VM disk under writes, with a lease break pending: each held write gives up its open-state step and accept lock, the break's acknowledgement and a new open proceed during the clone, and each held write completes after re-running its checks. |
-| V30 | The service waits inside a call only behind a running clone or copy chunk, and at most the call's `WithHold`. | An NFSv3 write into a cloning extent with `WithHold(10s)` is held and completes when the clone ends; with `WithHold(0)` it returns `DelayClone` at once. |
+| V30 | The service waits inside a call only behind a running clone or copy chunk, at most the call's `WithHold`, and only once the call's wait gate, if it carries one, admits the wait. | An NFSv3 write into a cloning extent with `WithHold(10s)` is held and completes when the clone ends; with `WithHold(0)` it returns `DelayClone` at once. With a gate that refuses, the write returns `DelayClone` at once; with one that admits, it is held, and the gate's release is called once, when the write returns; a write that waits behind one clone and then another asks the gate once and releases once; a write outside every clone's extents, and an unlink whose release meets a clone, never ask the gate. |
 | V31 | Every mutating call returns the `WCC` of each object it changed, from one hold of its accept lock, except `Copy` and `Clone`: their `Before` is read under the destination's accept lock in the admitted hook (§5.9 step 4) and their `After` once the engine answers, with no lock held across the clone, since no adapter answers their pre-operation attributes (NFSv4.2 `COPY` and `CLONE`, SMB copychunk and duplicate-extents carry none). | For each mutating method other than `Copy` and `Clone`, a concurrent write between the call and a later `GetAttr` does not appear in the returned `WCC`; for `Copy` and `Clone`, a write outside the extents during the clone may appear in `After` and never in `Before`; a directory's `Before` is nil over NFSv3. |
 | V32 | The service imports no adapter and no network code; the gateway and `Serve` call no store, engine, open state or identity and hold the filesystem only as a `vfs.Service`; the engine imports no open state, reaching it only through its `CloneHold`; `Authorize` and `Granted` are called only from `authz`. | §8's architecture check, which must report each of its seeded violations. |
 | V33 | `Start` is all or nothing, `New` starts nothing, and `Stop` leaves no goroutine and closes nothing it was handed. | Fail each start step in turn: `Start` returns the error and the goroutine count is back to the built state's; after `Stop`, none of the service's goroutines remain and the store, engine and open state still serve a direct call. Leave a release pending behind a clone across `Drain` and `Stop`: after `Stop` no waiter remains, and the engine's `Close` then joins every loop within its bound. |
@@ -2865,8 +3035,12 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | V39 | Admission runs before the handle is resolved. | A client outside a share's netgroup presents a live handle and the handle of a removed file: `ErrAccess` for both. |
 | V40 | A share's removal joins every call admitted before its mark. | A create is held between admission and its commit while the share is removed: step 3 waits for it; a call counted after the mark is refused `ErrStale`, its record never committed. |
 | V41 | The gateway forwards and decides nothing; `Serve` fences and dedups before the filesystem runs anything. | Multi-node tier, over the network `Transport` on 127.0.0.1, each node configured over memory backends: each method's effect lands in the local filesystem when the router says local and in the remote one otherwise, under the caller's `Identity`, and its answer is the one a direct call there gives, with no other change to the target's state; a handle the router cannot place lands in the local one. A call carrying a stale shard epoch, a fenced node epoch or a hop of one is refused by `Serve` and reaches no filesystem, sent over the transport or routed to the local path by a stale cache; a duplicate send applies once. |
-| V42 | A `Seek` from at or past the size is `ErrPastEnd`, for data and for a hole; from below it, data with none after answers the size. | Into a file of data, a hole and data, and into one ending in a hole, `Seek` for data and for a hole from inside each run: the next run's offset, or the size when none is before the end; from the size and from past it, `ErrPastEnd` for both. |
+| V42 | A `Seek` from at or past the size is `ErrPastEnd`, for data and for a hole; from below it, data with none after answers the size with `eof`, and a limit below the size with none before it answers the limit without. | Into a file of data, a hole and data, and into one ending in a hole, `Seek` for data and for a hole from inside each run: the next run's offset with `eof` clear, or the size with `eof` set when none is before the end; with a limit ending inside the run, the limit's end with `eof` clear; from the size and from past it, `ErrPastEnd` for both. |
 | V43 | No rule of the filesystem, open state or `pkg/vfs` reads a protocol: each reads a capability the request states (§3.0), admission's lowered minimums (§4.9) included. | Unit tier: a source test parses every non-test file of those packages and fails, naming file and line, on an `==`, `!=` or `case` against a protocol kind, with no exception; the kinds are read from their declaration, so a new one is covered. A table test of its finder: a comparison and a `case` are reported, a record built with its kind is not. |
+| V44 | A call with no session marked `ByHolder` is judged as the holder of the state it presents, a revoked reference by its revoked entry's client and principal; the mark is never inferred. | An NFSv4.0 open's `Write` with no client and the mark, as its opener: served; as another principal: `NotYours`, nothing written. The same open's reference after an administrator's revoke: `Revoked` for the opener and `NotYours` for another principal, and `FreeState` with a zero client and the mark frees it for the opener. The same `Write` with no client and no mark: `NotYours`. A marked call presenting a reference to state created on a session: `StateError{NotYours, Sessioned: true}`. |
+| V45 | A `Lock` marked `StateOwner`, or an `Unlock` with a nil owner, acts for the owner of the lock state its reference names, and through any other reference is `BadState`. | Lock a range under an open with a new owner, then `Lock` another range through the lock state's reference marked `StateOwner`, and `Unlock` the first with a nil owner: both served, the lock state's `Seq` raised each time. The same `Lock` unmarked with a zero owner: `BadState`. A marked `Lock` and a nil-owner `Unlock` through the open's reference: `BadState`, the owner's sequence unmoved. |
+| V46 | `Refuse` advances the owner's sequence for `RefusedInvalid` and for nothing else, and a refusal for a reference or a principal advances none. | An NFSv4.0 owner's `Refuse` with `RefusedInvalid` at its next number, then its next request at the number after: served; at the same number: `BadSeqID`. `Refuse` with `RefusedBadState`, and a marked `Close` refused `NotYours`, then the owner's next request at the unmoved number: served. A `Refuse` for an `OPEN` of a new owner, through `vfs.Anonymous` of its directory: no `Sequence` created. |
+| V47 | A call with no session counts as its client's activity, at most once per renewal interval, and a refused one counts as none. | On `memory.New`'s clock, a client's lease run most of its length, one marked `Write`, then the rest: the client is still live; the same with the `Write` refused `NotYours`: the client expired. A `Read` and a `TestLock` that change nothing count the same way. 100 marked writes within one renewal interval report one activity. A marked `Write` after the client's expiry reached its primary: `StaleClient`. |
 | §3.2 | A callback path moves; notifications honour traverse; a break that times out leaves its opens usable. | A recursive watch reports nothing below a directory its holder cannot traverse; an SMB lease whose break times out leaves its open usable for the holder's next write. |
 | §3.2 | A lost back channel is offered no grant until it is re-registered, on one node too. | An NFSv4.1 client holding a read delegation has its back channel's connection drop: after `ChannelDown`, `Record` shows `Reach.Down` set and its next open is offered no delegation; its next `Connect` on the same node clears it, as `Record` shows, and the open after that is offered one. A `ChannelDown` from a node the record no longer names changes nothing. |
 | §4.9 | Only a `HostCall` `Root` or `ListShares`, or a `HostCall` lock call, `GetAttr`, or share-reservation `Open` or `Close`, meets step 2's lowered minimums; `HostCall` on any other method naming a share, or with a `Session`, is `ErrInvalid`. | On a share whose `MinProof` is `Ticket` and `MinProtection` `Integrity`: an NLM lock and an NLM `GetAttr` at `Claimed` are admitted and one at `None` refused `ErrWrongSecurity`; a `HostCall` `SetAttr` is `ErrInvalid`; an NFSv3 `Root` and `ListShares` at `Claimed` are admitted, and a `GetAttr` from NFSv3 at `Claimed` with the handle that `Root` returned is refused `ErrWrongSecurity`; an NFSv4 `Root` naming the share, and an SMB `ListShares`, at `Claimed` are refused or leave the share out. A `HostCall` `Lock` that carries a `Session`: `ErrInvalid`. |
@@ -3116,11 +3290,23 @@ tree working:
 3. **ID widths.** Settled: [RFC 14 §2.11](rfc-14-open-state.md#2.11%20State%20references)
    fixes the stateid's and the SMB `FileId`'s shard, instance and `OpenID`
    widths (§3.4).
-4. **Gaps in the layers below**, found by §3.5's table: RFC 7's `Attrs` has no exclusive-create
-   verifier though [RFC 7 §2.10](rfc-7-namespace-metadata.md#2.10%20Exclusive%20create) stores one, and no call turns an empty file into a
-   symlink (SMB `SET_REPARSE_POINT`); RFC 16 declares no read view of quota
-   records but `ControlPlane`'s, which the filesystem must not call. Each is the
-   owning RFC's to add.
+4. **Gaps in the layers below and in the adapter RFCs**, found by §3.5's table
+   and by this RFC's own rules. Each is the owning RFC's to add:
+
+   | RFC and section | Gap |
+   | --- | --- |
+   | RFC 7 §2.10 | `Attrs` has no exclusive-create verifier, though [RFC 7 §2.10](rfc-7-namespace-metadata.md#2.10%20Exclusive%20create) stores one |
+   | RFC 7 §11.1 | no call turns an empty file into a symlink (SMB `SET_REPARSE_POINT`) |
+   | RFC 16 §3 | no read view of quota records but `ControlPlane`'s, which the filesystem must not call |
+   | RFC 8 §12.1, RFC 6 §3 | `Seek`'s limit (§5.2) reaches no layer below: the engine's `Allocation` and the store's `Existence.Allocation` take none |
+   | RFC 7 §11.3 | names neither the `ErrNameTooLong` and `ErrNoSpace` its store returns for an extended attribute nor its own error for a value past its bound (§4.3) |
+   | RFC 20 §4.4 | an NFSv4.0 row's `Resolve` still sets `Client` to "the client on the state its stateid resolves to", where §3.0 has a stateid-only operation leave `Client` zero and set `ByHolder` |
+   | RFC 21 §5.2, rule 4 | still checks `CLOSE`, `OPEN_DOWNGRADE` and `LOCKU` against "the client ID in the open or lock owner", which those operations do not carry; they are judged by their state's holder (§3.0) |
+   | RFC 21 §11.5 | no cells for the extended attribute operations' refusals: `NFS4ERR_NOXATTR` for `ErrNotFound` from `SetXattr` and `RemoveXattr`, `NFS4ERR_INVAL` for a refused name, `NFS4ERR_XATTR2BIG` for `ErrInvalid` with `TooBig` (§4.3) |
+   | RFC 21 §11.5 | no row for `StateError` `OpenMode`, a write through a read delegation, which is `NFS4ERR_OPENMODE` on `WRITE` and `SETATTR` (§3.1) |
+   | RFC 22 §16.5 | no row for `StateError` `OpenMode`, which SMB never meets, since it presents no `Delegated` reference, and which its total table still maps |
+   | RFC 21 §6.2, Appendix D | "a host's first NLM call registers it for restart notification", and Appendix D's `SM_MON` row says the same, where `Connect` makes an NLM record only for a lock or a share reservation, every other call connecting with `Existing` set (§3.1) |
+   | RFC 21 §9.3 | still passes `WithHold` with zero past the session's count and lists no read among the held calls, where §5.9 counts waits through the gate, a `READ`, `READ_PLUS` or `SEEK` of a clone's destination waits, and a release is deferred, never held |
 
 5. **Watches and placement across shards.** A recursive watch over a subtree
    whose directories sit in several shards ([RFC 11 §2.2](rfc-11-ownership.md#2.2%20Automatic%20per-child%20shards))

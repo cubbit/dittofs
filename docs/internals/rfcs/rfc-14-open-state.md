@@ -184,7 +184,7 @@ type ClientRecord struct {
 	ID       ClientID     // 64 bits, unique across the installation, never reused, not random (§2.11)
 	Protocol protocol.Kind // NFSv4, NLM or SMB: the protocol that names it
 	Name     []byte       // the client's own stable name; indexed with Protocol, so a known client is found again
-	Boot     [8]byte      // the instance under Name: a new Boot is a reboot, and the old ID expires once the new one is confirmed
+	Boot     [8]byte      // the instance under Name: a new Boot is a reboot, and the old ID expires once the new one is confirmed; a client whose Recovery is notice held under a zero Boot takes the first nonzero one with no reboot (§4.5)
 	Owner    Principal    // who may act for it: another principal naming Name is refused; zero: none (a machine, a host, or an anonymous mapping)
 	Protect  bool         // state protection: Owner may act on any of its state, and alone may Destroy or Rebind it
 	Recovery RecoveryKind // how a loss of its state reaches it, and when it has finished reclaiming (§4.4)
@@ -201,6 +201,7 @@ type Client struct {
 	entity.ClientRecord
 	Expires time.Duration // volatile: the Deps.Clock.Elapsed reading at which its lease ends, at its lease owner; zero: no lease
 	Pending *Pending      // volatile: a proposed instance awaiting its confirm (§2.9)
+	Existing bool         // volatile, for Connect only: find the name's current record of a client whose Recovery is notice and create none, ErrNotFound when there is none (§4.5)
 }
 
 type ClientLease struct {
@@ -254,7 +255,9 @@ string, not by an ID the server gave; the record is therefore indexed by
 A request naming a known name with the same `Boot` and owner returns the
 existing client ID — through `Client.Pending` where the protocol confirms,
 keeping the ID (§2.9); with a new `Boot` it is a reboot, and expires the old ID
-once the new one is confirmed (§2.9); from another principal, where the record
+once the new one is confirmed (§2.9), but for a client whose `Recovery` is
+notice, which adopts its first state and is ended by a restart notice rather
+than by a `Connect` (§4.5); from another principal, where the record
 has an `Owner`, it is refused with `ErrClientInUse`, so a client cannot take
 over another's name.
 
@@ -749,6 +752,7 @@ type CachingGrant struct {
 	V2        bool      // a v2 lease: Epoch is counted and sent; fixed when the lease is created
 	Recall    *Recall   // a recall in flight; nil: none (§5.3)
 	Parent    LeaseKey  // a v2 lease's parent key, as its first request named it, written with a persistent open; never read here
+	Share     ShareID   // the share of the open that made it, from which the service mints the file's handle for a recall (RFC 17 §3.2)
 }
 
 type Recall struct {
@@ -950,9 +954,12 @@ below, refusals included, and only a granted lock creates the new owner's
 unlock of that owner carries its own number alone.
 
 Every in-sequence answer advances `Next`, refusals included, except
-`ErrStaleClient`, `ErrStaleState`, `ErrBadState` and `ErrBadSeqID`, which
-advance nothing; a request naming a record the primary does not hold therefore
-never advances an owner's sequence. The adapter maps the protocol's own exempt
+`ErrStaleClient`, `ErrStaleState`, `ErrBadState`, `ErrBadSeqID` and
+`ErrNotYours`, which advance nothing; a request naming a record the primary does
+not hold, or state another client or principal holds, therefore never advances
+an owner's sequence. A refusal the service makes before the step, and one an
+adapter makes before any call because a request's arguments do not translate,
+advance it as the step's own answer would, through `Opens.Refused` (§11.3). The adapter maps the protocol's own exempt
 list onto these ([RFC 21 §4.2](rfc-21-nfs.md#4.2%20Owner%20sequence%20IDs)).
 
 **No refused request creates a `Sequence`**, of either kind: the first granted
@@ -1812,10 +1819,27 @@ NSM state number and decides whom a loss must notify; the NFS adapter's NSM
 side spells and sends the notice
 ([RFC 21 §6.2](rfc-21-nfs.md#6.2%20NSM)).
 
-- **The host restarted.** A restart notice from the host, or a request with a
-  new state number, is a `Connect` under the host's name with a new `Boot`:
-  a reboot ([§2.1](#2.1%20Client)), which expires the old `ClientID`, releasing
-  every lock it held ([§4.3](#4.3%20An%20expired%20lease%20releases%20everything%20it%20held%2C%20everywhere)).
+- **The host restarted.** A request with a new state number is a `Connect`
+  under the host's name with a new `Boot`: a reboot ([§2.1](#2.1%20Client)),
+  which expires the old `ClientID`, releasing every lock it held
+  ([§4.3](#4.3%20An%20expired%20lease%20releases%20everything%20it%20held%2C%20everywhere)).
+  A restart notice, a received `SM_NOTIFY` or `FREE_ALL`, is `Restarted`
+  (§11.3), which ends the host's record when its `Boot` differs from the
+  notice's state, a record held under 0 included, raising `ClientEnded` as a
+  reboot does, never adopts a state, and writes nothing for a name that has no
+  record, so a notice never makes one.
+- **A record adopts the host's first state.** A host's calls other than a lock
+  carry no state, so its adapter connects them under a zero `Boot`: such a
+  `Connect` of a client whose `Recovery` is notice, read by that kind of
+  recovery and never by the record's protocol, returns the name's current
+  record, creating one under 0 unless `Client.Existing` is set, as the adapter
+  sets it for every call but a lock or a share reservation, which then creates
+  none (`ErrNotFound`); a record held under `Boot` 0
+  connected with a nonzero one takes it with no reboot, and any other change of
+  `Boot` stays a reboot. A `Connect` that keeps the record writes the nonempty
+  `Adapter` bytes it carries when they differ, so the notice goes to the address
+  the host last used. Records are so made only by a lock or a share
+  reservation, which the next bullet's rule then ends.
 - **The server lost locks.** The installation holds one durable **NSM state
   number**. A failover of a shard in which any NLM host held locks **MUST**
   raise it, durably, before the shard's grace begins, and then report the
@@ -1943,10 +1967,17 @@ revoked, starts no fence, and a late delivery caused by the server's own
 backlog never counts against the client.
 
 **The revoked set.** A primary keeps, per client, the references it revoked:
-the client's **revoked set**, (reference, shard) of each, volatile with the
-client's other state there. Until the client frees one with `FreeState`, which
-answers success and removes it, the reference is answered `ErrRevoked`; the
-renewal flag clears when the set is empty. A failover loses the set with the
+the client's **revoked set**, (reference, shard, principal) of each, volatile
+with the client's other state there. The principal is the one the revoked open
+was granted to, a lock state's open's for a lock state, and none for a grant,
+which no principal holds (§2.4). Until the client frees one with `FreeState`,
+which answers success and removes it, the reference is answered `ErrRevoked`;
+the renewal flag clears when the set is empty. A call judged by its holder
+(`Caller.ByHolder`, §11.3) that presents a revoked reference is judged as the
+entry's client, and is answered `ErrRevoked` only when its principal is the
+entry's, or the client's `Owner` for a call its `Protect` names (§2.1); any
+other principal is answered `ErrNotYours`. A call presenting a revoked reference counts as no
+activity of its client (§4.1). A failover loses the set with the
 grants, and grace then signals the loss as a lost shard's state (§4.4).
 
 ![A recall that is never answered: the conflicting open is answered ErrDelay at once; at the deadline the delegation is revoked, the retried open is granted and the holder's later write is refused ErrRevoked; the holder is fenced from grants for 90 s, while an SMB holder would have its lease cut to none at 35 s and keep its opens.](img/rfc14-recall-deadline.svg)
@@ -2830,6 +2861,7 @@ type Revocation struct {
 	Addr    netip.Addr
 	Reason  RevokeReason
 	Adapter []byte
+	State   uint32 // RevokedShardState: the NSM state number the loss raised, which the host's notice carries (§4.5); zero otherwise
 }
 
 type RevokeReason uint8 // RevokedLeaseExpired, RevokedByAdmin, RevokedGrant, RevokedShardState, RevokedShare (§4.3)
@@ -3053,6 +3085,7 @@ type Caller struct {
 	Client             ClientID  // as the adapter proved it for the call (§2.2); for NLM the host's client record; zero for an NFSv3 call that names no lock
 	Principal          Principal // mapped, never squashed
 	Sessioned          bool      // the call has a session (RFC 17's Call.Session set); false: refused state created on one (§2.2)
+	ByHolder           bool      // RFC 17's Call.ByHolder: with no session and a zero Client, the call is judged as the client of the state each reference resolves to (below)
 	Caps               caps.Caps // pkg/vfs/caps, a leaf package pkg/vfs aliases; the adapter's capabilities, whole (RFC 17 §3.0): OpenFilesKeepNames adds CheckChange's §9.5 refusal and its refusal of a rename over an open file; WantOpenID issues each open an OpenID that names it from then on (§2.2); GrantBelongsToOpen makes a grant asked with no Lease key the open's own, an oplock, where unset it is the client's, a delegation, never a handle grant (§2.4, §5.1)
 }
 
@@ -3065,11 +3098,12 @@ type FileKey struct {
 
 type Clients interface {
 	Propose(ctx, c Client, from netip.Addr) (Proposal, error)               // §2.9; changes no state; ErrDelay past the node's or the source's cap
-	Connect(ctx, c Client, p *Proposal) (id ClientID, gen uint64, err error) // nil p: confirmed in one step; a new Boot under a known name is a reboot, a restart notice included; SMB: lists the calling node in Reach.Sessions, replacing an older-epoch entry, and returns its Gen (§2.1)
+	Connect(ctx, c Client, p *Proposal) (id ClientID, gen uint64, err error) // nil p: confirmed in one step; a new Boot under a known name is a reboot, but a notice client's zero Boot finds its record, and its record under 0 adopts the first nonzero Boot (§4.5); c.Existing: find only, ErrNotFound when the name has none; SMB: lists the calling node in Reach.Sessions, replacing an older-epoch entry, and returns its Gen (§2.1)
 	Record(ctx, c ClientID) (Client, error)                                 // the record as written, Adapter included; changes nothing
 	ByName(ctx, p protocol.Kind, name []byte, who Principal) (c Client, found, sameOwner bool, err error) // the confirmed record under (p, name), through the table's index as Propose reads it, never a pending proposal; found false when there is none; sameOwner is whether who, the caller's mapped principal (§2.1), is the record's Owner or the record has none, the record returned either way so the caller can answer a verifier first; changes nothing: RFC 17's ClientByName
 	AddSession(ctx, c ClientID, node NodeID, prev, next []byte) (Client, error) // records node's session, listing node in Reach.Sessions as Connect does, and writes next as Adapter if it still equals prev; else ErrRecordChanged with the current record
 	Renew(ctx, c ClientID) (ClientStatus, error)
+	Restarted(ctx, p protocol.Kind, name []byte, boot [8]byte) error         // §4.5: a host's restart notice; ends the record under (p, name) when its Boot differs from boot, 0 included, raising ClientEnded as a reboot does; never adopts, and writes nothing when the name has no record
 	Expire(ctx, c ClientID) error                                           // node-local: ends the client's state here (§4.3)
 	Revoke(ctx, c ClientID) error                                           // node-local: as Expire, keeping record, sessions and revoked set; at the lease owner it also empties Shards (§5.3)
 	Destroy(ctx, who Caller) error                                          // ErrClientBusy while a session or held state remains; releases nothing; the revoked set goes with the record
@@ -3085,6 +3119,7 @@ type Opens interface {
 	ConfirmOpen(ctx, who Caller, o OpenRef, q Seqs) (seq uint32, err error)                   // §2.8; the open's new Seq
 	Update(ctx, who Caller, o OpenID, u OpenUpdate) error                   // delete on close and suspended times, through the open (§2.2, §9.4)
 	Close(ctx, who Caller, o OpenRef, q Seqs) (CloseResult, error)          // CloseResult{Orphan bool; Unlink *PendingUnlink}: open state never unlinks; the service runs it
+	Refused(ctx, who Caller, ref OpenRef, o LockOwner, q Seqs, cause error) error // §2.8: a refusal of a numbered request made before the step, the service's or an adapter's, judged at the owner's home primary and advancing Next as the step's answer cause would; an exempt cause advances nothing, and an owner with no Sequence stays new; ref names the open or lock state when o is zero
 	Abandon(ctx, who Caller, o OpenRef, prior *OpenPrior) (CloseResult, error) // §2.2: undoes an open whose answer failed, unsequenced: one the owner held goes back to prior, Seq included; a new one closes with its delete on close dropped
 	Flushed(ctx, who Caller, o OpenID, loss uint64) error                   // ErrLost once per loss (§8.1)
 	Durable(ctx, f FileKey) (recs []entity.OpenRecord, commit func(committed bool), err error) // §9.1: the unlink writes recs in its transaction
@@ -3102,7 +3137,7 @@ type Locks interface {
 	CancelLock(ctx, who Caller, f FileKey, o LockOwner, r ByteRange) (granted bool, err error)
 	WaitAnswered(ctx, who Caller, w LockWaiter, refused bool) error         // the client's answer to LockWaitOver; w.File names the file
 	TestLock(ctx, who Caller, f FileKey, o LockOwner, r ByteRange, exclusive bool) (*Lock, error)
-	Unlock(ctx, who Caller, f FileKey, ref OpenRef, o LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (seq uint32, err error) // the lock state's new Seq; replay: as LockReq.Replay (§8.1)
+	Unlock(ctx, who Caller, f FileKey, ref OpenRef, o *LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (seq uint32, err error) // the lock state's new Seq; replay: as LockReq.Replay (§8.1); nil o: the owner of the lock state ref names, ErrBadState for any other ref
 	ReleaseLockOwner(ctx, who Caller, o LockOwner) error                    // every file of the owner at this primary; ErrLocksHeld, changing nothing, while it holds a lock
 }
 
@@ -3208,13 +3243,14 @@ type Proposal struct {
 
 // LockReq is one lock request: every range in one step, all or none (§2.3).
 type LockReq struct {
-	Owner   LockOwner
-	Open    OpenRef
-	Ranges  []LockRange
-	Wait    WaitKind
-	Reclaim bool
-	Replay  *LockSequence // an SMB lock sequence (§8.1); nil: none
-	Seqs    Seqs
+	Owner      LockOwner
+	StateOwner bool // act for the owner of the lock state Open names, Owner unread; ErrBadState when Open is no lock state's
+	Open       OpenRef
+	Ranges     []LockRange
+	Wait       WaitKind
+	Reclaim    bool
+	Replay     *LockSequence // an SMB lock sequence (§8.1); nil: none
+	Seqs       Seqs
 }
 
 // LockRange is one range of a LockReq; one request may mix shared and
@@ -3244,6 +3280,7 @@ type ClientStatus struct {
 	RecallableRevoked bool       // a grant revoked at its recall deadline is
 	ReclaimNeeded     bool       // a shard of its state is in a grace instance it has not finished (§4.4)
 	Reclaim           []GraceRef // those instances, which the adapter keeps per session for ReclaimComplete
+	ChannelDown       bool       // the back channel is lost (Reach.Down), as this node holds it in memory, set by ChannelDown and cleared by Rebind; (cluster) another node's report is not seen (§4.1)
 }
 ```
 
@@ -3263,6 +3300,22 @@ with `ErrDeletePending`, and an SMB rename or delete of a directory with
 `ErrShareViolation` while any open was made through it
 ([§7](#7.%20Conflicts%20across%20protocols),
 [§9.5](#9.5%20Open%20children%20refuse%20an%20SMB%20rename%20or%20delete%20of%20their%20directory)).
+
+**A caller marked `ByHolder` is judged by the holder.** §2.2 makes an NFSv4.0
+call's client the one on the state its stateid resolves to, and a stateid-only
+request names none. So a `Caller` with `ByHolder` set, `Sessioned` clear and a
+zero `Client` is judged, for each reference it presents, as the client that
+holds the state, a revoked reference as its revoked entry's client and
+principal (§5.3), and the `ErrNotYours` rule compares that client and the
+call's principal as for any caller: the session mark, the opener's principal and
+`Protect` are checked unchanged. A `Caller` with no session, no client and no
+mark is judged as naming no client, so a reference to held state is
+`ErrNotYours`; the mark is never read from a zero `Client`. With
+`LockReq.StateOwner`, or a nil owner to `Unlock`, a lock acts for the owner of
+the lock state its reference names, which a stateid-only `LOCK` or `LOCKU`
+names no other way. A call judged by its holder counts as that client's
+activity, reported to its lease owner as §4.1 has a serving node report it, and
+one refused for its reference or principal counts as none.
 
 > decision: the seven views are views of one component, built by one `New`,
 > because the areas share per-file state that must change in one step: a deny
@@ -3310,6 +3363,7 @@ var (
 	ErrDelay           = errors.New("openstate: retry later")
 	ErrNotYours        = errors.New("openstate: state held by another client or principal")
 	ErrNotYoursSessioned = fmt.Errorf("%w: state created on a session, presented without one", ErrNotYours) // §2.2
+	ErrOpenMode        = errors.New("openstate: the reference's access mode does not allow the call") // CheckIO: a write through a read grant, before any authorisation (§2.4)
 	ErrDeletePending   = errors.New("openstate: file is delete pending")
 	ErrFileOpen        = errors.New("openstate: the file has an open") // §9.1: Releasing on a file any open holds, a clone's hold included
 	ErrReleasing       = errors.New("openstate: the file is being released") // §9.1: an open, or a second Releasing, while the mark is set; the service answers it stale
@@ -3412,6 +3466,8 @@ Deleted numbers are not reused.
 | L68 | A range's last byte is offset + length − 1, a zero-length range's included; to end of file is held as reaching 2⁶⁴−1 without overflow; an I/O of no byte crosses no lock. | Over SMB, hold [10, 20); a zero-length lock at 15: refused; at 10: granted, since byte 9 is not held; at 20: granted; at 0: granted against a lock on [0, 2⁶⁴−1). Hold a zero-length lock at 15: an exclusive lock on [14, 16) is refused, on [15, 16) granted. An NLM lock at offset 2⁶⁴−2 with length 0: held to 2⁶⁴−1, conflicting with an NFSv4 lock on [2⁶⁴−2, all ones). Under another open's exclusive lock on [0, 10), a zero-length read and write at 5, through an open and anonymously, and the holding open's zero-length write at 25 under its own shared lock on [20, 30): admitted. |
 | L69 | Each primary holds, per client, at most 16,384 opens, 65,536 lock ranges, 4,096 lock owners, 1,024 waiters and 1,024 watches; a request past one is refused `ErrDelay` (`DelayResources`) before it changes anything, and a close, a cancel, a refusal of a callback grant, an unlock that splits no range and what a restart installs never are. | A client at 16,384 opens at one primary: the next open `ErrDelay` (`DelayResources`), no grant recalled, no app instance's predecessor closed, the per-client index unchanged; close one: the next open granted. The same at each other cap. At the range cap, a merging owner's unlock of a range's middle: refused; an unlock of a whole range: granted. Restart a primary whose client holds more than a lowered cap: every open, owner and range installed, and counted. |
 | L70 | `CloneClose` returns once the hold is closed, and the freed file is served after the clone is answered. | Clone a 4 KiB extent while an open waits on the source: the clone is answered first and the waiter is served after it, both within 1 s. |
+| L71 | A client whose `Recovery` is notice adopts its first state: a `Connect` under a zero `Boot` returns its name's record, created under 0 only without `Existing`, and a record under 0 takes the first nonzero `Boot` with no reboot; any other change of `Boot` is a reboot. | Connect a notice client under 0, then under 5: one ID, its opens kept, `Boot` 5. Under 5 then 6: a reboot, the old ID's locks released. Under 5 then 0: the record returned unchanged. With `Existing` and no record: `ErrNotFound` and no record written. A `Connect` under 5 with new `Adapter` bytes: the record holds them. A client whose `Recovery` is status, connected under 5 then 0: a reboot. |
+| L72 | A restart notice ends a record held under another state and never creates or adopts one. | `Restarted` with 7 for a record under 5, and for one under 0: each ended, `ClientEnded` raised, its locks released. With 5 for a record under 5: nothing ends. For a name with no record: no record written. |
 
 ## 13. Conformance
 

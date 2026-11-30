@@ -351,7 +351,8 @@ that subtasks and tests can cite them.
   takes the first nonzero one it is connected with, without a reboot; T11.12 builds it. Only a
   `Connect` adopts: `HostRestarted`, a received notice's or `FREE_ALL`'s, ends a record held under 0
   as any other, raising `ClientEnded` as `Connect`'s reboot does, and writes none for a host that has
-  none (T11.12). **Pending the user's answer** (Q4).
+  none (T11.12). **Decided** (Q4, its option (b), by Lucian on 30 Nov 2026 under Marco's agreement to each epic's recommended option; batch two's RFC 17 pull request
+  makes the RFC 17 and RFC 14 text).
   RFC 21 §11.4 has the adapter read the record through the service "on every decision that needs it
   and never answer from a copy it holds"; the table keeps no `Adapter` bytes and answers nothing on
   its own: it names the `ClientID` a call passes, which the service refuses with `StaleClient` once
@@ -463,9 +464,10 @@ that subtasks and tests can cite them.
   the workers: 4 of them, so a round's first sends take ⌈*s*/4⌉ × 2 s behind *s* silent hosts;
   upgrade to sends that do not wait for their reply, one socket whose replies are matched by `xid`,
   when a deployment's silent hosts make a round approach the grace period. The state number and the
-  report after a restart need an RFC 17 change (Q1): this document writes option (a), a `State` field
+  report after a restart need an RFC 17 change (Q1): option (a), decided by Lucian on 30 Nov 2026 under Marco's agreement to each epic's recommended option, a `State` field
   on `Revocation` and the reports of a start held for the NLM `Callbacks` the adapter registers when
-  it starts, whose service half is T11.8. A `ponytail:` marker at the sender: a host silent for 15
+  it starts, which batch two's RFC 17 pull request writes in RFC 17 §3.2 and RFC 14 §11.1, and whose
+  service half is T11.8. A `ponytail:` marker at the sender: a host silent for 15
   minutes is never told; upgrade to the node's retrier if one is seen coming back later. Prior art:
   nfs-utils' `sm-notify` retries for 15 minutes by default (from memory).
 - **D12. `GETPORT` goes over TCP to port 111.** R8 leaves UDP to `SM_NOTIFY` and replies, so the port
@@ -869,7 +871,7 @@ pkg/openstate/clients.go         T11.12 an NLM record's zero Boot and its first 
 
 **Subtask T11.12 estimate: 3 man-days.**
 
-- **Track:** B. **Depends on:** T11.3, Q4 agreed with option (b) and its RFC 17 and RFC 14 pull request.
+- **Track:** B. **Depends on:** T11.3, and batch two's RFC 17 pull request, which carries Q4's option (b) in RFC 17 and RFC 14.
 - **Covers:** R18, R19, R21, R41, R42, R60.
 - **Deliverables:** `pkg/openstate`'s `Connect` for a `ClientInfo` whose `Recovery` is notice, as an
   NLM host's is, never chosen by its kind (RFC 17 §3.0): a zero `Boot` returns the
@@ -888,7 +890,7 @@ pkg/openstate/clients.go         T11.12 an NLM record's zero Boot and its first 
   passing it through, a read that needs no record: it skips `staleClient` and `ownerOnSession`,
   reports any lock over the range as another's, since no lock is held by client 0, still meets
   grace's refusal (`admit`), and writes nothing; RFC 17's `TestLock` comment gains "a zero `Client`
-  is a caller that holds nothing", in Q4's RFC 17 pull request. `internal/vfs`'s
+  is a caller that holds nothing", in batch two's RFC 17 pull request (Q4). `internal/vfs`'s
   `TestAHostRestartConnectsItWithTheNotice`, which asserts that a restart of an unknown host
   creates a record, is rewritten to assert none; `pkg/openstate`'s `TestPollReservationLapses`,
   whose NLM host `r` is refused twice and whose record the first refusal's `dropIdle` now deletes,
@@ -1030,7 +1032,7 @@ pkg/openstate/clients.go         T11.12 an NLM record's zero Boot and its first 
 
 - **Track:** B. **Depends on:** T11.7, T11.12.
 - **Covers:** R18, R43, R60.
-- **Deliverables:** once Q1 is agreed, as its option (a): `pkg/openstate` and `pkg/vfs`'s
+- **Deliverables:** as Q1's option (a), which batch two's RFC 17 pull request writes: `pkg/openstate` and `pkg/vfs`'s
   `Revocation.State`, the NSM state number a `RevokedShardState` carries, set where the number is
   raised; `internal/vfs` holding a start's `RevokedShardState` reports of clients whose `Recovery`
   is notice, NLM hosts', picked by that capability and never by the record's kind (RFC 17 §3.0),
@@ -1149,11 +1151,11 @@ flowchart TD
   T11_2 --> T11_4
   T11_4 --> T11_5["T11.5 Asynchronous procedures"]
   T11_3 --> T11_12["T11.12 NLM record adopts its first state"]
-  Q4(["Q4 agreed"]):::sync --> T11_12
+  Q4(["batch two's RFC 17 pull request: Q4 (b)"]):::sync --> T11_12
   T11_3 & T11_12 --> T11_6["T11.6 Share reservations"]
   T11_3 & T11_2 & T11_5 & T11_6 --> T11_7["T11.7 SM_NOTIFY received and sent"]
   T11_7 & T11_12 --> T11_8["T11.8 The notice's service half"]
-  Q1(["Q1 agreed"]):::sync --> T11_8
+  Q1(["batch two's RFC 17 pull request: Q1 (a)"]):::sync --> T11_8
   T11_2 --> T11_9["T11.9 core's datagram listener"]
   T11_9 & T11_3 --> T11_10["T11.10 NFS's UDP listener"]
   T11_4 & T11_5 & T11_6 & T11_7 & T11_8 & T11_10 --> T11_11["T11.11 §13's NLM rows, RFC 19's row"]
@@ -1177,7 +1179,7 @@ path. T11.11 closes the epic once S3 holds, its restart row once S5 does.
 | --- | --- | --- | --- | --- |
 | 1 | T11.1, T11.2 | 7.5 | E3's T3.2 and T3.4; E10's T10.1 | the NLM translations and the outbound client every handler and callback builds on |
 | 2 | T11.3, T11.4, T11.5 | 9.75 | PR 1 | NLM locking end to end: a host's client, its locks, a blocked lock granted, the asynchronous forms |
-| 3 | T11.12, T11.6, T11.7, T11.8 | 11 | PR 2 | share reservations and NSM's notices, the service halves once Q4 and Q1 are agreed |
+| 3 | T11.12, T11.6, T11.7, T11.8 | 11 | PR 2 | share reservations and NSM's notices, the service halves after batch two's RFC 17 pull request (Q4, Q1) |
 | 4 | T11.9 | 4 | PR 1 | `core`'s datagram listener, which needs only `Conn.Local`; open beside PR 2 |
 | 5 | T11.10, T11.11 | 4.5 | PR 3, PR 4; E4's T4.1, E7's T7.1, S3, S5 | NLM and NSM over UDP, which serves T11.3's rows, and the RFC's rows over loopback and on the composed node |
 
@@ -1185,9 +1187,11 @@ A suggestion only: one pull request per subtask works as well; PR 2 and PR 4 can
 
 ## 9. Open points
 
-Questions pending the user's answer. Each recommended option is written in place above.
+Questions pending the user's answer, but for Q1 and Q4, decided by Lucian on 30 Nov 2026 under Marco's agreement to each epic's recommended option: each took its
+recommended option, and batch two's RFC 17 pull request makes their RFC 17 and RFC 14 text. Each
+recommended option is written in place above.
 
-- **Q1. How a restart's `SM_NOTIFY` learns its state number and reaches the adapter** (D11, T11.8;
+- **Q1. How a restart's `SM_NOTIFY` learns its state number and reaches the adapter** **Decided: (a).** (D11, T11.8;
   RFC 17 §3.2, RFC 14 §4.5). `Revocation` carries no NSM state number, and a report raised while a
   shard begins after a restart finds no `Callbacks` registered, so `internal/vfs` drops it: on one
   node no `SM_NOTIFY` is ever sent.
@@ -1196,7 +1200,8 @@ Questions pending the user's answer. Each recommended option is written in place
     §3.2's comment together; `pkg/openstate`'s `TestShardLossToldToHosts`, whose wanted revocations
     carry no state, is rewritten; and the service holds the reports of a start for NLM clients until the node's
     NFS adapter registers its NLM `Callbacks` at `Start`, delivering them then. The push path stays
-    the one a failover between nodes uses. T11.8 builds the service half after the RFC pull request.
+    the one a failover between nodes uses. T11.8 builds the service half after the RFC pull request,
+    batch two's RFC 17 one.
   - (b) A read, `Clients.Notices(ctx, c) (state uint32, hosts []Revocation, err error)`, the adapter
     calls at `Start`; a second path beside `Revoked` for one case.
   - (c) No notice on a single node's restart, a hole RFC 21 §6.2 forbids; listed only to say why not.
@@ -1215,7 +1220,7 @@ Questions pending the user's answer. Each recommended option is written in place
     answers `nlm_failed` where it cannot open a file (from memory).
   - (b) `NLM4_DENIED` for `ErrAccess` and `ErrPerm`, the rest `NLM4_FAILED`: a client reads a refused
     permission as a conflict and, for a blocking lock, may loop.
-- **Q4. How a call that carries no NSM state finds its host's client** (D5).
+- **Q4. How a call that carries no NSM state finds its host's client** (D5). **Decided: (b).**
   - (a) The per-node host table of D5 alone, with no RFC change. Its miss is not safe on one node: a
     `SHARE` on a miss connects under state 0, and the host's next `LOCK`, carrying its real state, is
     a reboot that expires the share reservation (`pkg/openstate/clients.go`); and an `UNLOCK` after an
@@ -1234,7 +1239,9 @@ Questions pending the user's answer. Each recommended option is written in place
     `Connect`'s comment stops saying "a restart notice included") and §12's rows for both, with RFC 17
     §3.0 (`Existing`), §3.1 (`Connect`'s comment) and §3.5's `HostRestarted` row. One more
     rule in open state, durable, so a reclaim after a restart still finds its
-    record; T11.12 builds it after the RFC 17 pull request.
+    record; T11.12 builds it after the RFC 17 pull request, batch two's, which makes that text
+    (RFC 14 §2.1 also gains `Client.Existing`, the field `Connect` reads it from, and §12 the rows
+    L71 and L72).
 
 A second batch, after those:
 
@@ -1322,10 +1329,10 @@ Gaps and assumptions, not questions:
   sentence join the next RFC 20 pull request, not opened yet, with D14's sentence for §4.8's row and §10's
   series for a dropped datagram by reason (queue, pool, size), which rule 3 needs, and which also
   carries E8's `Conn.SetSession` and `Invocation.Bound` returning an error (E8's `Deps.Server` merged in #6637); Q1's RFC 17 §3.2
-  `Revocation.State` goes in batch two's one RFC 17 pull request, with RFC 14 §11.1's `Revocation`, with E9's D1, E10's Q1 and E12's
+  `Revocation.State` is in batch two's one RFC 17 pull request, with RFC 14 §11.1's `Revocation`, with E9's D1, E10's Q1 and E12's
   D1, and T11.8's service half waits for it; Q3's cells in RFC 21 §11.5 and Q5's removal in RFC 21
   §6.2 and §11.4 go in batch two's one RFC 21 pull request, opened with E8's document pull request.
-  Q4's option (b) adds RFC 17 §3.0's `ClientInfo.Existing`, §3.1's `Connect` comment and §3.5's
+  Q4's option (b) added RFC 17 §3.0's `ClientInfo.Existing`, §3.1's `Connect` comment and §3.5's
   `HostRestarted` row, and RFC 14 §2.1, §4.5, §11.3's `Clients.Restarted` and `Connect` comment and
   §12's rows, and RFC 17's `TestLock` comment on a zero `Client` (D5), to the RFC 17 one, and T11.12
   waits for it. R18's wording, a host registered by its first lock or share reservation rather than

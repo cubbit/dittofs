@@ -12,8 +12,9 @@ for its translations, §13's rows named in §3 below, and Appendix D's open, loc
 [RFC 14](../docs/internals/rfcs/rfc-14-open-state.md) §2.2, §2.3, §2.8, §2.10 and §2.11, as
 constraints the service keeps and this epic's wire answers expose, with §2.2's and §2.8's rules
 that the service does not yet keep (T9.1, T9.2);
-[RFC 17](../docs/internals/rfcs/rfc-17-vfs.md) §3.0's `Call.Client` for NFSv4.0 and §3.1's
-`Lock` and `Unlock` owner, for the service's half (T9.1, D1);
+[RFC 17](../docs/internals/rfcs/rfc-17-vfs.md) §3.0's `Call.Client` and `Call.ByHolder` for
+NFSv4.0 and `LockReq.StateOwner`, §3.1's `Lock` and `Unlock` owner and `Refuse`, as batch two's
+RFC 17 pull request amends them, for the service's half (T9.1, T9.2, D1, D2);
 [RFC 19](../docs/internals/rfcs/rfc-19-authorization.md) §3.8, its §9 lock row through NFSv4;
 [RFC 20](../docs/internals/rfcs/rfc-20-adapters.md) §4.3's one mutating call and its `FreeState`
 exemption, §4.4's `Client` set by a row's `Resolve`, §4.5's error table, §4.7's `Role`, and §4.10's
@@ -153,7 +154,7 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies | T9.3 to T9.11 | golden files cut from knfsd's captures where E2's areas hold the operation, by hand from RFC 8881 and RFC 7530 where they do not; real TCP over loopback through `core` (T9.11); the lease run out on `memory.New`'s own clock, never a sleep |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.1 to T9.9 | each decision of §4 leaves the marker it names; RFC 21 §5.2's `decision:` that rule 5 trusts the credential, at T9.9's principal-check mapping; RFC 21 §4.2's `decision:` on best-effort replay past the dedup window, at the owners' table (T9.7) |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer; a golden vector is cut from a capture or written from the RFC, never from the encoder under test |
-| rule 11, a symbol is exported only if an interface uses it | T9.1, T9.2, T9.7 | exported: T9.1's two marks, fields of `vfs.Call` and `vfs.LockReq` that `ops/v4` sets; T9.2's `Refused` on `pkg/openstate`'s `Opens` view, which `internal/vfs` calls; T9.7's `protocol.Owners`, for `ops/v4` and `nfs.go`. Every handler and translation stays unexported in `ops/v4` |
+| rule 11, a symbol is exported only if an interface uses it | T9.1, T9.2, T9.7 | exported: T9.1's two marks, `vfs.Call.ByHolder` and `vfs.LockReq.StateOwner`, which `ops/v4` sets, and `Unlock`'s owner as a `*LockOwner`, a changed signature rather than a new symbol; T9.2's `vfs.Service.Refuse` and its `vfs.Refusal`, for `ops/v4`, and its `Refused` on `pkg/openstate`'s `Opens` view, which `internal/vfs` calls; T9.7's `protocol.Owners`, for `ops/v4` and `nfs.go`. Every handler and translation stays unexported in `ops/v4` |
 | rule 12, each subtask creates only what it declares | all | each row lands with its handler, error rows, golden files and tests; the owners' table with its first consumers, the sequenced members of T9.6 and T9.4's `OPEN`, in T9.7; the want bits decoded with `OPEN` because they share `share_access`'s word, their grant mapping left to E10, which consumes them (D8) |
 | rule 13, translate, never decide | all | each handler makes the calls Appendix D names, at most one mutating; the NFSv4.0 `Record` read is read-only, and the `FreeState` after a `Revoked` answer is outside the rule (RFC 20 §4.3); who holds a stateid, which owner a lock stateid names, and whether a refused request advances its owner are the service's, added there by T9.1 and T9.2 rather than worked out in a handler |
 | rule 14, nothing deferred is lost | all | §1.2 names the owner of each part of an obligation this epic leaves out; D5's drain-role ceiling and D7's answer to a delegation reclaim after a client's restart name what would overturn them |
@@ -203,7 +204,7 @@ so that subtasks and tests can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R25 | The next expected sequence ID of each NFSv4.0 owner is held in RFC 14's `Sequence.Next` and advanced in the step that answers the operation: the adapter passes each owner seqid as `Seqs` and keeps no sequence of its own | MUST | RFC 21 §4.2, §11.4 (`Seqs`); RFC 14 §2.8 | T9.4, T9.6, T9.8 |
-| R26 | Every in-sequence reply advances the owner's sequence, refusals included, except `NFS4ERR_STALE_CLIENTID`, `NFS4ERR_STALE_STATEID`, `NFS4ERR_BAD_STATEID`, `NFS4ERR_BAD_SEQID`, `NFS4ERR_BADXDR`, `NFS4ERR_RESOURCE`, `NFS4ERR_NOFILEHANDLE` and `NFS4ERR_MOVED`; a refusal the service makes before its table's step advances it too, and so does an NFSv4.0 refusal the adapter makes in translation (T9.4's want bit, unknown bit, zero access or unlisted want value; T9.5's `EXCLUSIVE4_1`; T9.6's `OPEN_DOWNGRADE` through T9.4's translation; D11's ranges), which it passes to the service's `Refuse`; `NFS4ERR_ADMIN_REVOKED` is outside the list and advances it too | MUST | RFC 21 §4.2; RFC 14 §2.8 | T9.2, T9.4, T9.5, T9.6, T9.7, T9.8 |
+| R26 | Every in-sequence reply advances the owner's sequence, refusals included, except `NFS4ERR_STALE_CLIENTID`, `NFS4ERR_STALE_STATEID`, `NFS4ERR_BAD_STATEID`, `NFS4ERR_BAD_SEQID`, `NFS4ERR_BADXDR`, `NFS4ERR_RESOURCE`, `NFS4ERR_NOFILEHANDLE` and `NFS4ERR_MOVED`; a refusal the service makes before its table's step advances it too, and so does an NFSv4.0 refusal the adapter makes in translation (T9.4's want bit, unknown bit, zero access or unlisted want value; T9.5's `EXCLUSIVE4_1`; T9.6's `OPEN_DOWNGRADE` through T9.4's translation; D11's ranges), which it passes to the service's `Refuse`; `NFS4ERR_ADMIN_REVOKED` is outside the list and advances it too | MUST | RFC 21 §4.2; RFC 14 §2.8; RFC 17 §3.1 (`Refuse`), as batch two's RFC 17 pull request amends it | T9.2, T9.4, T9.5, T9.6, T9.7, T9.8 |
 | R27 | An owner's seqid after `0xFFFFFFFF` is 0, a stateid's `seqid` wraps to 1; the adapter does no arithmetic on either beyond D6's | invariant | RFC 21 §4.2 | T9.6, T9.7 |
 | R28 | A `LOCK` that introduces a lock owner carries the open owner's seqid beside the new lock owner's first one (`open_to_lock_owner4`), as `Seqs.Owner` and `Seqs.NewOwner`, and is sequenced against the open owner; every later `LOCK` and `LOCKU` of that lock owner is numbered per lock owner | MUST | RFC 21 §4.2; RFC 14 §2.8 | T9.8 |
 | R29 | The last reply per NFSv4.0 owner is held only in the gateway node that sent it, and a retransmission of the owner's last sequenced request is answered with it, calling nothing; one the node no longer holds is answered as the service judges its seqid | MUST | RFC 21 §4.2 | T9.7 |
@@ -227,9 +228,9 @@ so that subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R40 | A call with no session that names no client, is marked to be judged by the holder (D1) and presents a reference is judged as the client the reference's state belongs to, a revoked reference's included, so a row's `Resolve` sets `Client` only from an owner the request names; every other check, the session mark and the principal among them, is unchanged. Pending the RFC 17 §3.0 amendment D1 proposes | MUST | RFC 14 §2.2; RFC 17 §3.0 (`Call`); RFC 20 §4.4 | T9.1 |
-| R41 | A `Lock` or `Unlock` presenting a lock state's reference and marked to act for its owner (D1) acts for that lock state's owner, as `LOCK` with an existing lock owner and `LOCKU` name none. Pending the RFC 17 §3.1 amendment D1 proposes | MUST | RFC 14 §2.3; RFC 17 §3.1; RFC 21 §11.4 (`LockReq`) | T9.1 |
-| R60 | Every NFSv4.0 stateful operation made with a valid client ID or stateid renews its client's lease, in the lease owner's memory and never by a write: the client the call names, or the holder a sessionless call is judged by (R40), so a busy client that sends no `RENEW` is not expired mid-I/O. Valid means past the reference's and the principal's checks: a call refused `NotYours`, `BadState`, `StaleState`, `Revoked` or `StaleClient` renews nothing, while one answered later in the step, `NFS4ERR_DENIED` included, renews, as RFC 7530 §9.5 has any operation with a valid stateid. The step runs `Clients.Renew`'s lease step without its status scan, which would run on every I/O: a client this node holds no lease for is adopted, and a client whose lease has ended, or that must connect again, is refused `StaleClient` (for a stateid `NFS4ERR_BAD_STATEID`, R15) before the lease's end moves, so an expired client's I/O never revives it. E8 renews on `SEQUENCE` and `RENEW` only. Pending the user's answer on D1 | MUST | RFC 21 §5.1; RFC 14 §4.1; RFC 7530 §9.5 | T9.1 |
+| R40 | A call with no session that names no client, is marked to be judged by the holder (D1) and presents a reference is judged as the client the reference's state belongs to, a revoked reference's included, so a row's `Resolve` sets `Client` only from an owner the request names; every other check, the session mark and the principal among them, is unchanged. The mark is `Call.ByHolder` | MUST | RFC 14 §2.2; RFC 17 §3.0 (`Call`), as batch two's RFC 17 pull request amends it; RFC 20 §4.4 | T9.1 |
+| R41 | A `Lock` or `Unlock` presenting a lock state's reference and marked to act for its owner (D1) acts for that lock state's owner, as `LOCK` with an existing lock owner and `LOCKU` name none. The mark is `LockReq.StateOwner` on a `Lock` and a nil owner on an `Unlock`; `StateOwner` or a nil `Unlock` owner with a reference that is not a lock state's is `StateError` `BadState` | MUST | RFC 14 §2.3, §11.3; RFC 17 §3.0 (`LockReq`), §3.1, as batch two's RFC 17 pull request amends them; RFC 21 §11.4 (`LockReq`) | T9.1 |
+| R60 | Every NFSv4.0 stateful operation made with a valid client ID or stateid renews its client's lease, in the lease owner's memory and never by a write: the client the call names, or the holder a sessionless call is judged by (R40), so a busy client that sends no `RENEW` is not expired mid-I/O. The primary's step reports the call to the lease owner as the client's activity, at most once per renewal interval, as RFC 14 §4.1 has every serving node do, and renews nothing itself; a call presenting a revoked reference counts as none. Valid means past the reference's and the principal's checks: a call refused `NotYours`, `BadState`, `StaleState`, `Revoked` or `StaleClient` renews nothing, while one answered later in the step, `NFS4ERR_DENIED` included, renews, as RFC 7530 §9.5 has any operation with a valid stateid. The lease owner's step for that report is `Clients.Renew`'s lease step without its status scan, which would run on every I/O (on one node, this node's): a client this node holds no lease for is adopted, and a client whose lease has ended, or that must connect again, is refused `StaleClient` (for a stateid `NFS4ERR_BAD_STATEID`, R15) before the lease's end moves, so an expired client's I/O never revives it. A primary learns a lease ended from the lease owner's fan-out (RFC 14 §4.3). E8 renews on `SEQUENCE` and `RENEW` only | MUST | RFC 21 §5.1; RFC 14 §4.1, §4.3; RFC 17 §3.0 (`Call`), as batch two's RFC 17 pull request amends it; RFC 7530 §9.5 | T9.1 |
 
 **Translation, errors and the drain**
 
@@ -272,7 +273,7 @@ and §4.2 carry, which become markers (rule 9).
 
 ## 4. Decisions this epic takes
 
-- **D1. The service reads a reference's holder, by amendment, pending the user's answer.** RFC 14
+- **D1. The service reads a reference's holder, by amendment.** RFC 14
   §2.2 and RFC 17 §3.0 make an NFSv4.0 call's client "the one on the state its stateid resolves
   to", and RFC 20 §4.4 has a row's `Resolve` set `Call.Client` to it; but a v4.0 `READ`, `WRITE`,
   `SETATTR`, `CLOSE`, `OPEN_CONFIRM`, `OPEN_DOWNGRADE`, `LOCKU` and a `LOCK` with an existing lock
@@ -285,16 +286,25 @@ and §4.2 carry, which become markers (rule 9).
   (R40, R41), each asked for by an explicit mark rather than read from a zero value (`Call`'s
   "judge by the holder" mark, which only an NFSv4.0 row's `Resolve` sets, and `LockReq`'s "the lock
   state's owner" mark), so a `Resolve` that forgets to set `Client`, or a `lock_owner4` with empty
-  owner bytes, is judged as today and refused `NotYours` or `BadState`; and the service renews the
-  client it judges such a call by, or the one the call names, in the same step (R60), with RFC 17
-  §3.0's `Call` row and §3.1's `Lock` and `Unlock` comments amended, built in T9.1, 3.5 man-days; (b) a read-only service call naming a reference's client and owner, which every
+  owner bytes, is judged as today and refused `NotYours` or `BadState`; and the call counts as the
+  activity of the client it is judged by, or names, reported to that client's lease owner (R60),
+  with RFC 17 §3.0's `Call` row and §3.1's `Lock` and `Unlock` comments amended, built in T9.1
+  (3.75 man-days); (b) a read-only service call naming a reference's client and owner, which every
   such `Resolve` makes first, a second round trip to the primary per operation and one more method
   every implementation of `vfs.Service` carries, and the lease of a stateid-only call's client
   renewed by a further `Renew` per operation; (c) an adapter table from each stateid it answered
   to its client and owner, which a node loses on a restart and must never evict, and which another
-  node lacks, against §5.2 rule 1's "without a table of its own". (a) is recommended: it keeps every
-  check where the state is (the session mark and the principal), adds no call, and is what knfsd
-  does by keeping the client in the stateid it finds (from memory). A `decision:` marker at
+  node lacks, against §5.2 rule 1's "without a table of its own". (a) was recommended and is
+  taken (§9, point 1): it keeps every check where the state is (the session mark and the
+  principal), adds no call, and is what knfsd does by keeping the client in the stateid it finds
+  (from memory). Batch two's RFC 17 pull request names the marks `Call.ByHolder` and
+  `LockReq.StateOwner`; `Unlock` takes no request value to carry a field, so its owner becomes a
+  `*LockOwner`, nil for the lock state's, a parameter no caller can leave unset; `StateOwner` or a
+  nil `Unlock` owner with a reference that is not a lock state's is `StateError` `BadState`, as
+  RFC 8881 and RFC 7530 answer such a `LOCK` or `LOCKU` `NFS4ERR_BAD_STATEID`. The same pull
+  request carries the marks into RFC 14 §11.3 (`Caller.ByHolder`, `LockReq.StateOwner`, `Unlock`'s
+  nil owner) and keeps a revoked reference's principal in RFC 14 §5.3's revoked set, so a marked
+  call presenting one is compared with it. A `decision:` marker at
   `mine` names the ceiling: a sessionless protocol other than NFSv4.0 that names no client would be
   judged by the holder too; NFSv3 presents only anonymous references and NLM names its host, so none
   does today.
@@ -311,8 +321,9 @@ and §4.2 carry, which become markers (rule 9).
   (an `OPEN`'s want bit, unknown bit, zero access or unlisted want value, R17, D8; an `OPEN` with
   `EXCLUSIVE4_1`, T9.5; an `OPEN_DOWNGRADE` whose access or deny T9.4's translation refuses, T9.6;
   a `LOCK` or `LOCKU` range D11 refuses), still reaches the service: it goes to `Refused` through
-  `vfs.Service`'s `Refuse`, which T9.2 adds as a passthrough: the handler's one mutating
-  call, made with the `NFS4ERR_INVAL` cause, so `Next` moves as RFC 21 §4.2 has it for any error
+  `vfs.Service`'s `Refuse`, which T9.2 adds as a passthrough, as RFC 17 §3.1 declares it in batch
+  two's RFC 17 pull request: the handler's one mutating
+  call, made with `RefusedInvalid`, so `Next` moves as RFC 21 §4.2 has it for any error
   outside the exempt list and T9.7 keeps the reply the owner's number now names. Prior art: knfsd
   bumps the seqid after every operation whose status is outside the exempt list
   (`nfsd4_bump_seqid`, from memory). A `decision:` marker at `Refused` names the ceiling: a refusal
@@ -473,13 +484,18 @@ internal/vfs/
 - **Deliverables:** in `pkg/openstate`, `mine` and the lock paths taking a sessionless `Caller`
   marked "judge by the holder" as the reference's holder's, the revoked set's for a revoked
   reference, and `Locks.Lock` and `Locks.Unlock` taking a lock-state reference marked "the lock
-  state's owner" as that lock state's owner, neither mark read from a zero value (D1); the lease of
-  the client such a call is judged by, or names, renewed in the same step in the lease owner's
-  memory, through `Clients.Renew`'s lease step without its status scan, an ended lease refused `StaleClient` (R60); `internal/vfs`'s `Lock`, `Unlock`, `FreeState` and every other call taking a
+  state's owner" as that lock state's owner, neither mark read from a zero value (D1), and a revoked
+  reference judged by the principal its revoked entry keeps; the call reported as the activity of
+  the client it is judged by, or names, to that client's lease owner at most once per renewal
+  interval, whose step is `Clients.Renew`'s lease step without its status scan (on one node, this
+  node's), an ended lease refused `StaleClient` (R60); `internal/vfs`'s `Lock`, `Unlock`, `FreeState` and every other call taking a
   reference passing the marks through; the doc comments of `vfs.Call`, `LockReq.Owner` and
   `Unlock`'s owner saying so; `seqErr`'s presented 0 taken as current only for a call with a
   session, NFSv4.0's 0 judged by distance as any other number (R4);
-  RFC 17 §3.0's `Call` row and §3.1's `Lock` and `Unlock` comments in the same pull request (D1).
+  `vfs.Call.ByHolder`, `vfs.LockReq.StateOwner` and `Unlock`'s owner as a `*LockOwner`, nil for the
+  lock state's, as RFC 17 §3.0's `Call` row and §3.1's `Lock` and `Unlock` comments declare them in
+  batch two's RFC 17 pull request, with RFC 14 §11.3's `Caller.ByHolder`, `LockReq.StateOwner`
+  and `Unlock` and §5.3's revoked set (D1).
   Consumed by T9.6, T9.8 and T9.9, whose NFSv4.0 rows and `LOCKU` need it.
 - **Acceptance criteria:**
   - A sessionless, marked `Write` with no client through an NFSv4.0 open is served for its opener and
@@ -518,10 +534,11 @@ internal/vfs/
 - **Deliverables:** `pkg/openstate`'s `Opens` view:
   ```go
   // Refused advances the sequence of the owner a numbered request names, at
-  // its home primary, for a refusal the service made before the table's
-  // step, as the step's own answer would: in sequence and outside the exempt
-  // kinds, Next moves; otherwise nothing changes. An owner with no Sequence
-  // stays new. ref names the open or lock state when o is zero.
+  // its home primary, for a refusal made before the table's step, the
+  // service's or an adapter's, as the step's own answer would: in sequence
+  // and outside the exempt kinds, NotYours among them, Next moves; otherwise
+  // nothing changes. An owner with no Sequence stays new. ref names the open
+  // or lock state when o is zero.
   Refused(ctx context.Context, who Caller, ref OpenRef, o LockOwner, q Seqs, cause error) error
   ```
   `internal/vfs`'s `Open`, `ConfirmOpen`, `Downgrade`, `Close`, `Lock` and `Unlock` calling it on
@@ -529,11 +546,15 @@ internal/vfs/
   and `vfs.Service`'s
   ```go
   // Refuse advances the owner a numbered request names for a refusal the
-  // adapter made before any other call (its arguments did not translate),
-  // as Refused does for the service's own; cause is the refusal's error.
-  Refuse(ctx context.Context, c Call, ref OpenRef, o LockOwner, q Seqs, cause error) error
+  // adapter made before any other call, as Refused does for the service's
+  // own: RefusedInvalid (its arguments did not translate) advances it,
+  // RefusedBadState advances nothing. ref is the reference the request
+  // presents, or for an OPEN vfs.Anonymous of its current filehandle, which
+  // admits and routes the call by handle.
+  Refuse(ctx context.Context, c Call, ref OpenRef, o LockOwner, q Seqs, cause Refusal) error
   ```
-  a passthrough to `Refused` after admission, its RFC 17 text in point 8's pull request (D2).
+  a passthrough to `Refused` after admission, as RFC 17 §3.1 declares it in batch two's RFC 17
+  pull request, point 8's (D2).
   Consumed by T9.7's test and every sequenced row of T9.4, T9.6 and T9.8.
 - **Acceptance criteria:**
   - A numbered `Open` refused `ErrNotFound` by the lookup, or `ErrAccess` by the grant, advances
@@ -541,8 +562,8 @@ internal/vfs/
   - A refused first `Open` of a new owner leaves no `Sequence`.
   - A `Lock` introducing a lock owner, refused before the step, advances the open owner's
     sequence and creates no lock owner's.
-  - `Refuse` with an `ErrInvalid` cause advances the owner as `Refused` does, and with an exempt
-    cause does not.
+  - `Refuse` with `RefusedInvalid` advances the owner as `Refused` does, and with
+    `RefusedBadState` does not; a marked `Close` refused `NotYours` advances nothing.
   - A numbered `Close` refused `Revoked`, which is outside the exempt kinds, advances its owner,
     whether the reference's lookup or the step raised it.
 - **Tests:** in `internal/vfs`'s tests on `memory.New`'s stores: each criterion above, read back
@@ -780,11 +801,11 @@ internal/vfs/
 - **Deliverables:** `lock.go`: the `LOCK` translation into a `LockReq` (one range, D11's
   refusals, under NFSv4.0 passed to `Refuse` (D2), `READW_LT` and `WRITEW_LT` a poll, `reclaim`, `open_to_lock_owner4` as the open
   stateid, the lock owner and `Seqs{Owner, NewOwner}`, an existing lock owner as the lock
-  stateid, marked for the lock state's owner (D1), and `Seqs{Owner}`), one `Lock`, its lock stateid answered and made
+  stateid, marked for the lock state's owner (`StateOwner`, D1), and `Seqs{Owner}`), one `Lock`, its lock stateid answered and made
   current, the drain role by D5; `LOCK4denied` from a `*LockedError`'s holder by D4, its
   length by D4; `lockt.go` (`TestLock` on the current filehandle with no
   open, over NFSv4.0 `Record` read first); `locku.go` (`Unlock` of one range, D11's refusals,
-  the lock state's owner marked (D1), D11's refusals under NFSv4.0 passed to `Refuse`, the seqid answered, drain role a release); under NFSv4.0,
+  the lock state's owner marked by a nil owner (D1), D11's refusals under NFSv4.0 passed to `Refuse`, the seqid answered, drain role a release); under NFSv4.0,
   T9.6's revoked-state helper on `LOCK` and `LOCKU` (R14); `releaselockowner.go` (`ReleaseLockOwner`, minor
   version 0 only, `Record` first); `LOCK` and `LOCKU` through T9.7's table under NFSv4.0; the rows
   of `ErrLocked` (`NFS4ERR_DENIED`), `ErrRangeNotLocked` (D10), and `ErrDelay` on a lock;
@@ -950,7 +971,7 @@ E12's `COPY` and `CLONE` can take open stateids.
 
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
-| 1 | T9.1, T9.2 | 7 | the user's answers on D1 and D2; T9.2 leaves it for the service's owners if D2 goes to (b) | the service's half with its RFC 17 amendment, reviewed by the service's owners apart from the adapter |
+| 1 | T9.1, T9.2 | 7 | batch two's RFC 17 pull request, which carries D1's and D2's RFC 17 text | the service's half of that amendment, reviewed by the service's owners apart from the adapter |
 | 2 | T9.3, T9.4, T9.5 | 7.5 | E5's T5.1 and T5.5, E8's T8.2 and T8.10 | stateids and `OPEN`, the path E10 and E6 wait on |
 | 3 | T9.6, T9.7 | 5.75 | PRs 1 and 2, E8's T8.1 and T8.10 | NFSv4.0's owners: confirm, downgrade, close and their replay |
 | 4 | T9.8, T9.9, T9.10 | 7.5 | PR 3, E5's T5.8 | locks and the I/O and stateid operations over them |
@@ -960,25 +981,25 @@ A suggestion only: one pull request per subtask works as well. PRs 1 and 2 can b
 
 ## 9. Open points
 
-1. **D1, the holder rule, pending the user's answer.** Without it, no NFSv4.0 `READ`, `WRITE`,
-   `SETATTR`, `CLOSE`, `OPEN_CONFIRM`, `OPEN_DOWNGRADE`, `LOCK` with an existing owner or `LOCKU`
-   can be served, nor any `LOCKU` or such `LOCK` over NFSv4.1, since the service refuses a call whose
-   client or owner differs from the state's and the wire names neither. The options and the
-   recommendation are D1's. The document is written for (a): T9.1 in the service and RFC 17's
-   §3.0 `Call` row ("for NFSv4.0 … the client on the state its stateid resolves to") and §3.1's
-   `Lock` and `Unlock` comments amended to say the service reads them when the call's explicit mark
-   asks, and that the service renews that client's lease (R60). The renewal belongs to this point:
-   a stateid-only NFSv4.0 request names no client the adapter could renew, so under (a) the service
-   renews the holder it judges, and under (b) every such operation adds a `Renew` after its read.
-   Under (b), T9.1 becomes the new read-only method and its conformance check, about the same
-   figure, and every `Resolve` of those rows makes the call; under (c), T9.7's table grows an
-   index the adapter must never evict, and §5.2 rule 1 needs its own amendment.
-2. **D2, the sequence advance in the service, pending the user's answer on who builds it.** RFC
-   14 §2.8 already requires it, so it needs no amendment, but it is service code found missing
-   while breaking this epic down. Options: (a) T9.2 here, 3 man-days, as written; (b) an issue
-   against the service's owners, this epic's T9.7 test landing red with it as a known failure in a
-   cell that holds one. (a) is recommended: the wire rule is this epic's to meet, and no NFSv4.0
-   client works long without it.
+1. **D1, the holder rule, settled: (a).** Marco, who owns RFC 17, agreed on 30 Nov 2026 to take
+   the recommended option, and batch two's RFC 17 pull request makes the amendment: RFC 17 §3.0's
+   `Call` row gains `ByHolder`, the mark only an NFSv4.0 row's `Resolve` sets, under which the
+   service judges a call with no session and no client by the client on the state its reference
+   resolves to, and says a call with no session renews the lease of the client it names or is
+   judged by (R60); §3.0's `LockReq` gains `StateOwner`; §3.1's `Lock` and `Unlock` comments say
+   each acts for the lock state's owner when marked, `Unlock`'s mark being a nil `*LockOwner` (D1).
+   Without it, no NFSv4.0 `READ`, `WRITE`, `SETATTR`, `CLOSE`, `OPEN_CONFIRM`, `OPEN_DOWNGRADE`,
+   `LOCK` with an existing owner or `LOCKU` could be served, nor any `LOCKU` or such `LOCK` over
+   NFSv4.1, since the service refuses a call whose client or owner differs from the state's and the
+   wire names neither. The renewal belongs to this point: a stateid-only NFSv4.0 request names no
+   client the adapter could renew, so the service renews the holder it judges. T9.1 builds it.
+2. **D2, the sequence advance in the service, settled: (a), T9.2 here.** RFC 14 §2.8 already
+   requires it, so RFC 14 needs no amendment, but it is service code found missing while breaking
+   this epic down. The options were (a) T9.2 here (3.25 man-days), as written, and (b) an issue against
+   the service's owners, this epic's T9.7 test landing red with it as a known failure in a cell that
+   holds one; (a) was recommended, since the wire rule is this epic's to meet and no NFSv4.0 client
+   works long without it, and Marco agreed on 30 Nov 2026. The adapter's own refusals reach the
+   service through `Refuse`, which batch two's RFC 17 pull request adds to RFC 17 §3.1 (point 8).
 3. **D5's ceiling.** E10's drain test runs Linux's compounds while a delegation is recalled, but
    no `WRITE` or `LOCK` under an open stateid, so it cannot show D5's ceiling; E16's end-to-end
    drain rows or a capture can. If either shows such a request held up by the drain, the fix is an
@@ -1016,9 +1037,10 @@ A suggestion only: one pull request per subtask works as well. PRs 1 and 2 can b
    references for `COPY` and `CLONE`, and its T12.4 adds its call of `withSessionGate` (its
    `ops/v4/gate.go`) to T9.6's `close.go`, after T9.6 lands; nothing of the hold budget is this epic's.
 8. **Which pull request carries which RFC amendment.** D1's RFC 17 §3.0 and §3.1 text, and D2's
-   `Refuse`, go in
-   batch two's one RFC 17 pull request, with E10's Q1, E11's Q1 and E12's D1, each once agreed;
-   it is opened before this epic's PR 1, which changes what `pkg/vfs` promises.
+   `Refuse` in §3.1 and §3.5, are in batch two's one RFC 17 pull request, whose track C part also
+   carries E12's D1, D3, D4 and D8; E8's Q4, E10's Q1, Q2 and Q4 and E11's Q1 and Q4 are in it too,
+   taken by Lucian on 30 Nov 2026.
+   It is opened before this epic's PR 1, which changes what `pkg/vfs` promises.
    No RFC 21 text changes here. D6, D7, D10 and D11 decide what RFC 21 leaves open and stay at their
    code sites as `decision:` markers.
 9. **A gap for RFC 21, not this epic: a v4.0 `OPEN` naming another principal's client.** RFC 21
