@@ -115,6 +115,16 @@ var surfaces = []surface{
 		},
 		purity: archtest.Purity{Funcs: true},
 	},
+	{
+		dir: "section",
+		exports: []string{
+			"func Default() Settings",
+			`const Prefix untyped string = "carver"`,
+			"type Settings struct{Target bytesize.ByteSize}",
+			"func (Settings).Validate() error",
+		},
+		purity: archtest.Purity{Funcs: true},
+	},
 }
 
 // Each package exports exactly its frozen surface, and a planted extra export
