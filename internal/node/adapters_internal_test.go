@@ -108,7 +108,6 @@ type rig struct {
 	reg      *metrics.Registry
 	logs     *logs
 	loop     *health.Loop
-	ports    *lender
 }
 
 // newRig builds the slots on loopback, refusing the ports taken, its leak
@@ -120,6 +119,14 @@ type rig struct {
 // the leak check moves to the end of the test binary.
 func newRig(t *testing.T, taken ...uint16) *rig {
 	t.Helper()
+	return newRigLending(t, nil, taken...)
+}
+
+// newRigLending is newRig with ports opening the adapters' sockets in place
+// of the production opener, which nil keeps, and closing what it holds once
+// the adapters have stopped.
+func newRigLending(t *testing.T, ports *lender, taken ...uint16) *rig {
+	t.Helper()
 	b, _ := newBudgets()
 	adaptertest.CheckLeaks(t, b)
 	rg := &rig{side: &faulting{holder: &holder{}}, clock: sim.NewTestClock(time.Unix(0, 0)), reg: metrics.New("test", "test"), logs: &logs{}}
@@ -128,9 +135,10 @@ func newRig(t *testing.T, taken ...uint16) *rig {
 	rg.runner = sidecar.New(rg.side)
 	log := slog.New(slog.NewTextHandler(rg.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	d := adapterDeps(memory.New(t), adapter.Server{}, b, rg.reg, log, rg.watchdog)
-	rg.ports = &lender{held: map[uint16]*net.TCPListener{}, lent: map[uint16]bool{}}
-	t.Cleanup(rg.ports.close) // after the adapters stop, registered below
-	d.Listen = rg.ports.listen
+	if ports != nil {
+		t.Cleanup(ports.close) // after the adapters stop, registered below
+		d.Listen = ports.listen
+	}
 	rg.nfs, rg.smb = newSlots(d, rg.runner, []netip.Addr{loopback}, taken, rg.clock, context.Background())
 	t.Cleanup(func() {
 		rg.side.cue.Store(false)
@@ -205,7 +213,7 @@ func freePort(t *testing.T) uint16 {
 // until the test lends it; from then on every bind of it on loopback gets the
 // test's own socket, so no other socket takes the port between the test's
 // pick and a bind, or between an adapter's close and the next bind. Any other
-// port is opened anew.
+// port is opened anew, without the production opener's keepalive.
 type lender struct {
 	mu   sync.Mutex
 	held map[uint16]*net.TCPListener
@@ -584,9 +592,10 @@ func TestAPortChangeRebuildsThatAdapterAlone(t *testing.T) {
 // 23 §2.3). Both ports stay the test's from the pick on, so no other socket
 // can take one between binds.
 func TestAPortChangeOntoAHeldPortFallsBack(t *testing.T) {
-	rg := newRig(t)
-	port, held := rg.ports.hold(t), rg.ports.hold(t)
-	rg.ports.lend(port)
+	ports := &lender{held: map[uint16]*net.TCPListener{}, lent: map[uint16]bool{}}
+	rg := newRigLending(t, ports)
+	port, held := ports.hold(t), ports.hold(t)
+	ports.lend(port)
 	if r := rg.smb.apply(t.Context(), rg.loop, 0, true, smbAt(port)); r != nil {
 		t.Fatalf("enable smb at port %d: refused %s", port, r.rec.Error)
 	}
@@ -621,7 +630,7 @@ func TestAPortChangeOntoAHeldPortFallsBack(t *testing.T) {
 	if r := rg.smb.apply(t.Context(), rg.loop, 0, true, smbAt(port)); r != nil {
 		t.Fatalf("smb back to port %d: refused %s", port, r.rec.Error)
 	}
-	rg.ports.lend(held)
+	ports.lend(held)
 	if r := rg.smb.apply(t.Context(), rg.loop, 0, true, smbAt(held)); r != nil {
 		t.Errorf("smb to port %d once lent: %s, want applied", held, describe(r))
 	}

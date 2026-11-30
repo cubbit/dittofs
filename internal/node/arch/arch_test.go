@@ -168,9 +168,9 @@ func TestNodeExports(t *testing.T) {
 		{"config-field", []string{"Config fields Bootstrap,KV,Clock,Metrics,Logger,Tracer,Journal,Fault"}},
 		{"generic", []string{"unresolved receiver of Open"}},
 	} {
-		dir := tc.dir
-		if dir != "." {
-			dir = filepath.Join("testdata", "arch", dir)
+		dir := node
+		if tc.dir != "." {
+			dir = filepath.Join(node, "testdata", "arch", tc.dir)
 		}
 		got, err := nodeExports(dir)
 		if err != nil {
@@ -700,7 +700,7 @@ func linkedTestPackages(root string) ([]string, error) {
 // is of ./cmd/dfs or ./cmd/dfsctl, with cgo off, and each one's GOOS and GOARCH
 // pairs are exactly shippedTargets.
 func TestShippedTargetsMatchTheRelease(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", ".goreleaser.yml"))
+	raw, err := os.ReadFile(filepath.Join(moduleRoot, ".goreleaser.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,7 +747,7 @@ func TestShippedTargetsMatchTheRelease(t *testing.T) {
 // linked only under a tag the caller sets is not reported.
 func TestWeakKeyLinkCheckIgnoresGOFLAGS(t *testing.T) {
 	t.Setenv("GOFLAGS", "-tags=weakkeytagged")
-	got, err := linkedTestPackages(filepath.Join("testdata", "arch", "weak-key"))
+	got, err := linkedTestPackages(filepath.Join(node, "testdata", "arch", "weak-key"))
 	if err != nil {
 		t.Fatalf("the link check under GOFLAGS=-tags=weakkeytagged: %v", err)
 	}
@@ -762,7 +762,7 @@ func TestImportRules(t *testing.T) {
 	t.Parallel()
 	// One walk of the module, shared by every rule's module check; a rule
 	// that reads calls rather than imports walks root itself.
-	files, err := walkSnapshot(filepath.Join("..", ".."))
+	files, err := walkSnapshot(moduleRoot)
 	if err != nil {
 		t.Fatalf("over the module: %v", err)
 	}
@@ -821,14 +821,14 @@ func TestImportRules(t *testing.T) {
 		{"the API settings' imports", settingsImports, "settings-leaf",
 			[]string{"internal/node/api/apisettings/settings.go imports " + module + "pkg/node/apiv1"}},
 	} {
-		got, err := tc.rule(filepath.Join("..", ".."), files)
+		got, err := tc.rule(moduleRoot, files)
 		if err != nil {
 			t.Fatalf("%s over the module: %v", tc.name, err)
 		}
 		if len(got) > 0 {
 			t.Errorf("%s over the module: violations %q, want none", tc.name, got)
 		}
-		tree := filepath.Join("testdata", "arch", tc.tree)
+		tree := filepath.Join(node, "testdata", "arch", tc.tree)
 		rows, err := walkSnapshot(tree)
 		if err != nil {
 			t.Fatalf("%s over %s: %v", tc.name, tc.tree, err)
@@ -989,7 +989,7 @@ func TestNoComponentImports(t *testing.T) {
 			"nodetest-import/harness.go imports github.com/cubbit/dittofs/internal/node/nodetest",
 		}},
 	} {
-		got, err := componentImports(tc.root)
+		got, err := componentImports(filepath.Join(node, tc.root))
 		if err != nil {
 			t.Fatalf("%s: %v", tc.root, err)
 		}
@@ -1086,6 +1086,7 @@ func exportFiles() (map[string]string, error) {
 		args = append(args, "-race")
 	}
 	cmd := exec.Command("go", append(args, "./...", "../../pkg/metadata/kvstore")...)
+	cmd.Dir = node
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -1110,7 +1111,7 @@ const kvUpdate = "(" + module + "pkg/metadata/kv.KV).Update"
 // opens the KV's write transaction. Write, which commits a change with its
 // audit record, is the one write left out.
 func storeWriters() (map[string]*types.Signature, error) {
-	_, files, info, err := typeCheck("../../pkg/metadata/kvstore", module+"pkg/metadata/kvstore")
+	_, files, info, err := typeCheck(filepath.Join(moduleRoot, "pkg", "metadata", "kvstore"), module+"pkg/metadata/kvstore")
 	if err != nil {
 		return nil, err
 	}
@@ -1261,7 +1262,7 @@ func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 		t.Fatalf("store writers %v: want ControlPlane's PutShare in and Shares out", slices.Sorted(maps.Keys(writers)))
 	}
 	var dirs []string
-	if err := filepath.WalkDir("api", func(path string, d os.DirEntry, err error) error {
+	if err := fs.WalkDir(os.DirFS(node), "api", func(path string, d fs.DirEntry, err error) error {
 		if err == nil && d.IsDir() {
 			dirs = append(dirs, path)
 		}
@@ -1270,7 +1271,7 @@ func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range dirs {
-		got, err := storeWrites(dir, module+"internal/node/"+filepath.ToSlash(dir), writers)
+		got, err := storeWrites(filepath.Join(node, dir), module+"internal/node/"+dir, writers)
 		if err != nil {
 			t.Fatalf("%s: %v", dir, err)
 		}
@@ -1287,7 +1288,7 @@ func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 		{"func-field", []string{"var Drop"}},
 		{"assert", []string{"(interface).PutUser"}},
 	} {
-		got, err := storeWrites(filepath.Join("testdata/arch/store-write", tc.dir), module+"internal/node/api", writers)
+		got, err := storeWrites(filepath.Join(node, "testdata/arch/store-write", tc.dir), module+"internal/node/api", writers)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.dir, err)
 		}
@@ -1295,7 +1296,7 @@ func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 			t.Errorf("%s: violations %q, want %q", tc.dir, got, tc.want)
 		}
 	}
-	got, err := storeWrites("testdata/arch/store-write/view", module+"internal/node/api", writers)
+	got, err := storeWrites(filepath.Join(node, "testdata/arch/store-write/view"), module+"internal/node/api", writers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1309,7 +1310,7 @@ func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 		{".", nil},
 		{"testdata/arch/store-write/method-value", []string{cp + "DeleteNetgroup"}},
 	} {
-		got, err := methodValues(tc.dir, module+"internal/node", writers)
+		got, err := methodValues(filepath.Join(node, tc.dir), module+"internal/node", writers)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.dir, err)
 		}
@@ -1579,7 +1580,7 @@ func isMethod(o types.Object) bool {
 func TestNoRouteWritesTheSigningKey(t *testing.T) {
 	t.Parallel()
 	var dirs []string
-	if err := filepath.WalkDir("api", func(path string, d os.DirEntry, err error) error {
+	if err := fs.WalkDir(os.DirFS(node), "api", func(path string, d fs.DirEntry, err error) error {
 		if err == nil && d.IsDir() {
 			dirs = append(dirs, path)
 		}
@@ -1588,7 +1589,7 @@ func TestNoRouteWritesTheSigningKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range dirs {
-		got, err := signingKeyReaches(dir, module+"internal/node/"+filepath.ToSlash(dir))
+		got, err := signingKeyReaches(filepath.Join(node, dir), module+"internal/node/"+dir)
 		if err != nil {
 			t.Fatalf("%s: %v", dir, err)
 		}
@@ -1596,7 +1597,7 @@ func TestNoRouteWritesTheSigningKey(t *testing.T) {
 			t.Errorf("%s: reaches the signing key %q, want none", dir, got)
 		}
 	}
-	got, err := signingKeyReaches(filepath.Join("testdata", "arch", "signing-key"), module+"internal/node/api")
+	got, err := signingKeyReaches(filepath.Join(node, "testdata", "arch", "signing-key"), module+"internal/node/api")
 	if err != nil {
 		t.Fatalf("the planted route: %v", err)
 	}
@@ -1621,7 +1622,7 @@ func TestNoRouteWritesTheSigningKey(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the planted route: reaches %q, want %q", got, want)
 	}
-	got, err = signingKeyReaches(filepath.Join("testdata", "arch", "signing-key-elsewhere"), module+"internal/node/api")
+	got, err = signingKeyReaches(filepath.Join(node, "testdata", "arch", "signing-key-elsewhere"), module+"internal/node/api")
 	if err != nil {
 		t.Fatalf("the credential write's name in another file: %v", err)
 	}
@@ -1665,7 +1666,7 @@ func setsAudit(e ast.Expr) bool {
 func TestWritesThroughTheAdapter(t *testing.T) {
 	t.Parallel()
 	var dirs []string
-	if err := filepath.WalkDir("api", func(path string, d os.DirEntry, err error) error {
+	if err := fs.WalkDir(os.DirFS(node), "api", func(path string, d fs.DirEntry, err error) error {
 		if err == nil && d.IsDir() {
 			dirs = append(dirs, path)
 		}
@@ -1674,7 +1675,7 @@ func TestWritesThroughTheAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range dirs {
-		got, err := writeCalls(dir, module+"internal/node/"+filepath.ToSlash(dir))
+		got, err := writeCalls(filepath.Join(node, dir), module+"internal/node/"+dir)
 		if err != nil {
 			t.Fatalf("%s: %v", dir, err)
 		}
@@ -1697,7 +1698,7 @@ func TestWritesThroughTheAdapter(t *testing.T) {
 			"revoke calls Write with no audit record",
 		}},
 	} {
-		got, err := writeCalls(tc.dir, module+tc.path)
+		got, err := writeCalls(filepath.Join(node, tc.dir), module+tc.path)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.dir, err)
 		}
@@ -1753,7 +1754,7 @@ func TestNodeStartsThroughContent(t *testing.T) {
 			"(*" + module + "pkg/openstate.Table).Stop",
 		}},
 	} {
-		got, err := lifecycleCalls(tc.dir, module+"internal/node")
+		got, err := lifecycleCalls(filepath.Join(node, tc.dir), module+"internal/node")
 		if err != nil {
 			t.Fatalf("%s: %v", tc.dir, err)
 		}
@@ -1837,7 +1838,7 @@ func TestAPIExports(t *testing.T) {
 		}},
 		{"testdata/arch/api-exports", "internal/node/api", []string{"Deps", "New", "Server", "Server.Handler", "Server.Start", "Server.Stop"}},
 	} {
-		got, err := apiExports(tc.dir, tc.path)
+		got, err := apiExports(filepath.Join(node, tc.dir), tc.path)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.dir, err)
 		}
@@ -1920,7 +1921,7 @@ func TestNodeComposesOnce(t *testing.T) {
 		{"testdata/arch/compose-twice", 2, 0},
 		{"testdata/arch/compose-once-inline-deps", 1, 1},
 	} {
-		compose, deps, err := composeCalls(tc.dir)
+		compose, deps, err := composeCalls(filepath.Join(node, tc.dir))
 		if err != nil {
 			t.Fatalf("%s: %v", tc.dir, err)
 		}

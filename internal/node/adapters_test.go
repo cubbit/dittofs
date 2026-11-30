@@ -580,7 +580,8 @@ func TestTheAdaptersDrainUntilTheDeadline(t *testing.T) {
 func TestARebuildWaitingOnADrainKeepsTheNodeLive(t *testing.T) {
 	h := nodetest.New(t, nodetest.Watch())
 	stoppedSMB, release := make(chan struct{}, 4), make(chan struct{})
-	h.Node().OnAdapter(func(_ string, a adapter.Adapter) adapter.Adapter { return heldStop{a, stoppedSMB, release} })
+	var b built
+	h.Node().OnAdapter(func(p string, a adapter.Adapter) adapter.Adapter { return b.keep(p, heldStop{a, stoppedSMB, release}) })
 	// Where each loop last set its wait, on the clock's Elapsed; -1 before.
 	var drain, runner, status, sweep atomic.Int64
 	for _, at := range []*atomic.Int64{&drain, &runner, &status, &sweep} {
@@ -591,13 +592,15 @@ func TestARebuildWaitingOnADrainKeepsTheNodeLive(t *testing.T) {
 	h.Node().OnRunnerTurn(func(context.Context) { set(&runner) })
 	h.Node().OnStatus(func(entity.NodeStatus, bool) { set(&status) })
 	h.Node().OnSweep(func([]kvstore.Swept) { set(&sweep) })
-	from, to := freePort(t), freePort(t)
+	// The new port is 0, read back once bound, so no other socket can take it
+	// during the drain.
+	from := freePort(t)
 	putSettings(t, h, adapterRows("adapters.smb", true, from))
 	started(t, h)
 	end := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(end)
 
-	rebuild(t, h, to)
+	rebuild(t, h, 0)
 	hears(t, stoppedSMB, "the rebuild")
 	api, _ := h.Node().Addrs()
 	base := int64(h.Clock().Elapsed())
@@ -618,7 +621,10 @@ func TestARebuildWaitingOnADrainKeepsTheNodeLive(t *testing.T) {
 		}
 	}
 	end()
-	wait(t, "SMB serving on its new port", func() bool { return listens(to) })
+	wait(t, "SMB serving on its new port", func() bool {
+		at := b.last("smb").Addrs()[adapter.Socket{Service: "smb", Network: "tcp"}]
+		return len(at) == 1 && at[0].Port() != from && listens(at[0].Port())
+	})
 	if listens(from) {
 		t.Errorf("after the rebuild SMB's old port %d takes a dial", from)
 	}
