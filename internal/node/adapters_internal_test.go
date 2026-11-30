@@ -217,7 +217,7 @@ func (l *lender) hold(t *testing.T) uint16 {
 	t.Helper()
 	ln, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(loopback, 0)))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("hold a loopback port: %v", err)
 	}
 	port := uint16(ln.Addr().(*net.TCPAddr).Port)
 	l.mu.Lock()
@@ -260,6 +260,10 @@ func (l *lender) close() {
 
 // lentListener is a lent socket as one adapter sees it: its Close ends its
 // Accepts and leaves the socket bound for the next.
+//
+// decision: a move back to a lent port reuses the socket rather than closing
+// and binding it again, so a test over a lent port cannot catch an adapter
+// that leaks its listener. Lend no port to a test that checks a close.
 type lentListener struct {
 	*net.TCPListener
 	closed chan struct{}

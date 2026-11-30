@@ -146,8 +146,8 @@ type slot[S shape] struct {
 	taken  []uint16        // the API's and the metrics listener's ports
 	clock  engine.Clock    // what a drain's idle reports wait on
 	drains context.Context // what a drain runs under: the node's, which stop step 2 ends
-	// waiting, where a test sets it, is called each time a wait on a drain
-	// has set its next idle report on clock. nil in production.
+	// waiting, when set, is called each time a wait on a drain has set its
+	// next idle report on clock.
 	waiting func()
 
 	// want is what apply hands the slot, nil while nothing sets it: the

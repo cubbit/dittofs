@@ -1107,6 +1107,12 @@ type Deps struct {
 	// takeover (§3.3). network is "tcp" or "udp". nil is a net.Dialer bound to
 	// that address, dialing network; a test supplies one returning a pipe.
 	DialClient func(ctx context.Context, network string, from netip.Addr, to netip.AddrPort) (net.Conn, error)
+	// Listen opens the socket each bind names, network "tcp4" or "tcp6" at
+	// addr. nil opens it with §6.7's keepalive; one a caller supplies
+	// replaces that opener whole. No caller in production supplies one; a
+	// test hands back a listener it already holds, so no other socket takes
+	// the port between its pick and the bind.
+	Listen func(ctx context.Context, network, addr string) (net.Listener, error)
 	// Retry is the node's retrier, which outlives the adapter: it repeats
 	// call after a backoff from 1 s doubling to 30 s until call returns nil.
 	// An adapter hands it a Disconnect still failing 30 s from its

@@ -51,10 +51,11 @@ type Deps struct {
 	// reached, so a floating address keeps working after a takeover. nil: a
 	// net.Dialer bound to from. A test supplies one returning a pipe.
 	DialClient func(ctx context.Context, from netip.Addr, to netip.AddrPort) (net.Conn, error)
-	// Listen opens the socket each bind names, on network tcp4 or tcp6 at
-	// addr. nil: a net.ListenConfig's. A test passes one that hands back a
-	// listener it already holds, so no other socket takes the port between
-	// the test's pick and the bind.
+	// Listen opens the socket each bind names, network "tcp4" or "tcp6" at
+	// addr. nil opens it with RFC 20 §6.7's keepalive; one a caller supplies
+	// replaces that opener whole. No caller in production supplies one; a
+	// test hands back a listener it already holds, so no other socket takes
+	// the port between its pick and the bind.
 	Listen func(ctx context.Context, network, addr string) (net.Listener, error)
 	// Server is what the node is called to an NFSv4.1 client: the
 	// installation's ID, the same on every node, and this node's ID,

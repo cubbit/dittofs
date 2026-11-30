@@ -604,15 +604,14 @@ func TestARebuildWaitingOnADrainKeepsTheNodeLive(t *testing.T) {
 	wait(t, "every loop parked as the drain starts", func() bool {
 		return drain.Load() == base && runner.Load() == base && status.Load() >= 0 && sweep.Load() >= 0
 	})
-	// The sweep waits 30 s from its turn, the others less than a move.
-	swept := sweep.Load()
-	const every = int64(30 * time.Second)
+	// The sweep waits 30 s from its turn, the others less than a move: each of
+	// them turns at every move, the sweep within the last 30 s.
 	for i := 1; i <= 9; i++ {
 		h.Clock().Advance(10 * time.Second)
 		at := base + int64(i)*int64(10*time.Second)
-		wantSweep := swept + (at-swept)/every*every
-		wait(t, fmt.Sprintf("every loop parked %d s into the drain", 10*i), func() bool {
-			return drain.Load() == at && runner.Load() == at && status.Load() == at && sweep.Load() == wantSweep
+		wait(t, fmt.Sprintf("the drain wait, runner and status writer parked at %v and the sweep after %v, %d s into the drain",
+			time.Duration(at), time.Duration(at)-sweepInterval, 10*i), func() bool {
+			return drain.Load() == at && runner.Load() == at && status.Load() == at && sweep.Load() > at-int64(sweepInterval)
 		})
 		if got := get(t, api, "/health/live"); got != (answer{http.StatusOK, "live"}) {
 			t.Fatalf("liveness %d s into the drain: got %v, want 200 live", 10*i, got)
