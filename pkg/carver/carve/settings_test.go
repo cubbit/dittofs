@@ -99,6 +99,10 @@ func TestKeys(t *testing.T) {
 				t.Fatalf("Target %d, %s: got %v, want nil", target, tc.name, err)
 			}
 
+			if got := params.ChunkIDKey(s); got != tc.id {
+				t.Errorf("Target %d, %s: chunk-ID key %x, want %x", target, tc.name, got, tc.id)
+			}
+
 			g := params.Gear(s)
 			if g == nil {
 				t.Fatalf("Target %d, %s: got a nil table", target, tc.name)

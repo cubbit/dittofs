@@ -153,6 +153,9 @@ func TestImportRuleRefuses(t *testing.T) {
 		{"the settings section importing the settings package", m("pkg/carver/section"), map[string][]string{
 			m("pkg/carver/section"): {m("pkg/carver/carve"), m("pkg/settings")},
 		}, []string{"pkg/carver/section reaches pkg/settings, which row pkg/carver/section does not allow"}},
+		{"carve importing the settings package", m("pkg/carver/carve"), map[string][]string{
+			m("pkg/carver/carve"): {m("pkg/carver"), m("internal/blake3"), m("pkg/settings")},
+		}, []string{"pkg/carver/carve reaches pkg/settings, which row pkg/carver/carve does not allow"}},
 		{"a test importing a store", m("pkg/carver/carve [test]"), map[string][]string{
 			m("pkg/carver/carve [test]"): {m("pkg/carver"), m("internal/archtest"), m("pkg/metadata/kvstore")},
 		}, []string{"pkg/carver/carve [test] reaches pkg/metadata/kvstore, which row pkg/carver/carve does not allow"}},

@@ -49,7 +49,7 @@ func (s surface) planted(name string) []string {
 
 // surfaces are the carver's packages: the root, the contract, with no
 // function, no interface and no state but its error (RFC 0 §1.2, RFC 2 §1.1,
-// §1.3); the settings value it aliases, with the function that builds it and
+// §1.3); the settings value it aliases, with the functions that build it and
 // no state; the chunker, one function and no state; carve and the fold, which
 // declare functions but no interface and keep nothing between calls.
 var surfaces = []surface{
@@ -79,14 +79,16 @@ var surfaces = []surface{
 		dir: "internal/params",
 		exports: []string{
 			"func Bits(s Settings) (before int, after int)",
+			"func ChunkIDKey(s Settings) [32]byte",
 			"func Gear(s Settings) *[256]uint64",
 			"func New(target int, gear *[256]uint64) Settings",
+			"func WithChunkIDKey(s Settings, key [32]byte) Settings",
 			"type Settings struct{}",
 			"func (Settings).Max() int",
 			"func (Settings).Min() int",
 			"func (Settings).Target() int",
 		},
-		// The value, the function that builds it and two readers; no state.
+		// The value, the functions that build it and its readers; no state.
 		purity: archtest.Purity{Funcs: true},
 	},
 	{
