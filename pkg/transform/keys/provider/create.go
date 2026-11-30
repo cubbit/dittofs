@@ -102,7 +102,7 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 		seals = append(seals, sealIn{aad: wrapAAD(ns[:], kind, rows[i].ID), key: made[i]})
 	}
 
-	wraps, err := p.wrap(ctx, seals...)
+	wraps, err := p.wrapOpened(ctx, seals...)
 	if err != nil {
 		return err
 	}

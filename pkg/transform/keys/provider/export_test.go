@@ -65,3 +65,6 @@ func (p *Provider) pauseAfterPut(fn func()) { p.afterPut = fn }
 // pauseBeforeCommit makes fn run in each of p's writes after the read-back
 // matched and before the change's commit.
 func (p *Provider) pauseBeforeCommit(fn func()) { p.beforeCommit = fn }
+
+// setCustody replaces p's custody, so a test can wrap the real one in a fault.
+func (p *Provider) setCustody(c custody) { p.custody = c }

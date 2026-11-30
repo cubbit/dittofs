@@ -495,3 +495,48 @@ func TestARotationStampsCurrentSince(t *testing.T) {
 		t.Errorf("Status().CurrentSince after the rotation = %v, want %v", got, rotated)
 	}
 }
+
+// sealsAnother is a fault over a real custody: each wrap seals another key
+// than the one asked for, as a key service that cannot decrypt under the
+// version it encrypts with leaves a wrap no read opens to the key.
+type sealsAnother struct{ custody }
+
+func (s sealsAnother) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
+	other := make([]sealIn, len(in))
+	for i, x := range in {
+		k := bytes.Clone(x.key)
+		k[0] ^= 0xff
+		other[i] = sealIn{aad: x.aad, key: k}
+	}
+	return s.custody.wrap(ctx, other...)
+}
+
+// A new key whose wrap does not open to it never becomes current: a rotation
+// leaves the old data key current and a creation writes no record. A provider
+// that commits a wrap it never opened fails here.
+func TestANewWrapIsOpenedBeforeItIsUsed(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	old := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
+	f.p.setCustody(sealsAnother{f.p.custody})
+
+	if _, err := f.p.RotateDataKey(ctx, ns); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateDataKey whose wrap opens to another key = %v, want ErrMaterialUnavailable", err)
+	}
+	if got := dataKeyRows(t, f.records, ns); !slices.Equal(got[stateCurrent], []string{old}) || len(got) != 1 {
+		t.Errorf("data-key rows after the refused rotation = %x, want only %x current", got, old)
+	}
+	fresh := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, fresh, true); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("CreateKeys whose wraps open to other keys = %v, want ErrMaterialUnavailable", err)
+	}
+	if rows := loadRows(t, f.records, fresh); len(rows) != 0 {
+		t.Errorf("records after the refused creation = %s, want none", rowNames(rows))
+	}
+}

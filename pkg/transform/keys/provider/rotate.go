@@ -52,7 +52,7 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 		return keys.MaterialID{}, fmt.Errorf("provider: mint a data key ID for namespace %s: %w", ns, err)
 	}
 	id := string(u[:])
-	wraps, err := p.wrap(ctx, sealIn{aad: wrapAAD(ns[:], keys.KindDataKey, id), key: key})
+	wraps, err := p.wrapOpened(ctx, sealIn{aad: wrapAAD(ns[:], keys.KindDataKey, id), key: key})
 	if err != nil {
 		return keys.MaterialID{}, err
 	}
