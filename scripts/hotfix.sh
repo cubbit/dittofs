@@ -41,7 +41,7 @@ next_patch() {
 # latest_final_tag prints the highest final (non-rc) version tag on origin.
 latest_final_tag() {
   git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/||' |
-    grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1
+    { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1
 }
 
 # hotfix_check VERSION refuses, through die, unless the checkout may cut the
@@ -59,7 +59,7 @@ hotfix_check() {
   if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
     die "tag v$version already exists on origin"
   elif git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-    die "tag v$version exists here but not on origin: a run stopped after tagging. Push it with: git push origin v$version, or drop it with: git tag -d v$version"
+    die "tag v$version exists here but not on origin: a run stopped after tagging. Finish with: git push --atomic --no-follow-tags origin HEAD:$branch HEAD:main && git push origin v$version, or drop it with: git tag -d v$version"
   fi
 
   git rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null || die "$branch is not on origin; push it first"
@@ -117,13 +117,19 @@ main() {
   prev="$(latest_final_tag)"
 
   # CI on the commit being released. Not a gate, as in release.sh: it is listed
-  # for the confirmation below to weigh.
-  local not_green
-  not_green="$(gh run list --commit "$(git rev-parse HEAD)" --limit 100 --json name,status,conclusion \
-    --jq '.[] | select(.conclusion != "success" and .conclusion != "skipped") | "  \(.name): \(if .conclusion == "" then .status else .conclusion end)"' |
-    sort -u)" || not_green="  (could not ask gh)"
+  # for the confirmation below to weigh. A push to hotfix/** runs no workflow,
+  # so the runs come from a pull request of the branch into main, if one is open.
+  local runs not_green
+  runs="$(gh run list --commit "$(git rev-parse HEAD)" --limit 100 --json name,status,conclusion 2>/dev/null)" || runs=""
   echo "CI on $(git rev-parse --short HEAD):"
-  echo "${not_green:-  all green}"
+  if [[ -z "$runs" ]]; then
+    echo "  (could not ask gh)"
+  elif [[ "$(jq length <<<"$runs")" == 0 ]]; then
+    echo "  no CI run on this commit: open a pull request of $branch into main to run it"
+  else
+    not_green="$(jq -r '.[] | select(.conclusion != "success" and .conclusion != "skipped") | "  \(.name): \(if .conclusion == "" then .status else .conclusion end)"' <<<"$runs" | sort -u)"
+    echo "${not_green:-  all green}"
+  fi
 
   sed -i.bak -E "s/^( *version = \")[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?(\";)$/\1$version\3/" flake.nix
   rm flake.nix.bak
@@ -175,12 +181,15 @@ back_merge() {
     echo
     echo "hotfix: the back-merge of $tag into develop stopped on a conflict." >&2
     echo "Resolve it, then: git add <files> && $finish" >&2
+    echo "A conflict on flake.nix keeps develop's version line." >&2
     echo "Or, if the fix does not apply to develop's code: git merge --abort && git merge -S -s ours -m '$msg' $tag," >&2
     echo "then copy the '## [$version]' section of CHANGELOG.md from $tag, and: git commit -S --amend --no-edit CHANGELOG.md && git push origin HEAD:develop" >&2
     exit 1
   fi
+  local redo="git fetch origin develop && git switch --detach origin/develop && git merge -S ${ours:+-s ours }-m '$msg' $tag"
+  [[ -n "$ours" ]] && redo="$redo, then copy the '## [$version]' section of CHANGELOG.md from $tag and git commit -S --amend --no-edit CHANGELOG.md,"
   git push origin HEAD:develop ||
-    die "back-merge not pushed (develop moved?); redo it with: git fetch origin develop && git switch --detach origin/develop && git merge -S ${ours:+-s ours }-m '$msg' $tag && git push origin HEAD:develop"
+    die "back-merge not pushed (develop moved?); redo it with: $redo && git push origin HEAD:develop"
   echo "Released $tag; main is at $tag and merged into develop."
   git switch -q "hotfix/$version"
 }

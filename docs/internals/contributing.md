@@ -399,16 +399,21 @@ the hotfix's CHANGELOG.md section is added to it.
 git switch -c hotfix/0.37.1 v0.37.0
 # commit the fix and the CHANGELOG.md section, then
 git push -u origin hotfix/0.37.1
+gh pr create --base main --draft --title "fix: hotfix 0.37.1"   # for CI only, never merged
 scripts/hotfix.sh --ours 0.37.1
 ```
 
+A push to `hotfix/**` runs no workflow, so the draft pull request into `main` is what runs CI on
+the fix; `hotfix.sh` lists its result before it asks to push. Once `main` reaches the branch's
+head, GitHub marks the pull request merged.
+
 "Latest" goes only to the highest version, as a safety net against a tag pushed out of order:
 Docker `:latest`, the Homebrew casks, the Scoop manifests, the install script's `latest` file
-and GitHub's latest release move only when the tag is the highest non-rc version in the
+and GitHub's latest release move only when the tag is the highest final version (`vX.Y.Z`) in the
 repository. Releases run one at a time, so two tags pushed together cannot both claim it.
 
 Long-lived feature branches are avoided. If one is ever needed, it goes through the same
-rulesets as `develop`. `feat/storage-v2`, the v2 line, was merged into `develop` on 2026-11-27
+rulesets as `develop`. `feat/storage-v2`, the v2 line, was merged into `develop` on 2026-11-30
 and is read-only.
 
 ## Submitting Changes

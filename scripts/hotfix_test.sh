@@ -137,6 +137,12 @@ repo taggedlocal
 git tag v0.37.1
 check "the tag is local only" 1 0.37.1 "exists here but not on origin"
 
+# With no vX.Y.Z tag on origin the check says so, rather than exit silently on
+# grep's status under pipefail.
+repo nofinal
+git push -q origin --delete v0.37.0 && git tag -d v0.37.0 >/dev/null
+check "no final tag on origin" 1 0.37.1 "origin has no final release tag"
+
 repo nochangelog
 printf '## [0.37.0]\n\nv1.\n' >CHANGELOG.md
 git commit -q -am "docs: drop the section" && git push -q origin hotfix/0.37.1 && git fetch -q origin

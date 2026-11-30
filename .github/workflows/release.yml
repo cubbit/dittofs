@@ -20,8 +20,8 @@ jobs:
   # decision: "latest" (Docker :latest, the Homebrew casks,
   # the Scoop manifests, the S3 latest file and install script, GitHub's latest
   # release, the operator's :latest and the docs site's Latest) goes only to the
-  # highest non-rc version tag in the repository, and Docker's major tag to the
-  # highest version of its major. hotfix.sh releases only the next patch of the
+  # highest final version tag in the repository, vX.Y.Z and nothing else, and
+  # Docker's major tag to the highest version of its major. hotfix.sh releases only the next patch of the
   # newest final release, so this is a safety net against a lower tag pushed
   # out of order. The versioned artifacts always publish.
   latest:
@@ -44,9 +44,9 @@ jobs:
           set -o pipefail
           TAG="${GITHUB_REF#refs/tags/}"
           git fetch --force --tags
-          TOP=$(git tag --list 'v*' --sort=-v:refname | grep -v -- - | head -n 1 || true)
+          TOP=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
           MAJOR="${TAG#v}"; MAJOR="${MAJOR%%.*}"
-          TOP_MAJOR=$(git tag --list "v${MAJOR}.*" --sort=-v:refname | grep -v -- - | head -n 1 || true)
+          TOP_MAJOR=$(git tag --list "v${MAJOR}.*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
           IS_LATEST=false IS_LATEST_MAJOR=false
           [ "$TAG" = "$TOP" ] && IS_LATEST=true
           [ "$TAG" = "$TOP_MAJOR" ] && IS_LATEST_MAJOR=true
