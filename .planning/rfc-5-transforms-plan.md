@@ -1127,6 +1127,7 @@ pins, `Remove` with its fence and the destroy operation are deferred to their fi
 | Removal with two nodes holding the key, and fencing a node that cannot be reached (RFC 5 §5.3, T13's two-node row) | single node first | unowned: RFC 11 has no plan | RFC 11's plan starts |
 | A cloud key service taking associated data as a string map, and RFC 5 §8.1 T22's string-map half (D14, §6 Q3) | the harness runs KMIP only | unowned | an operator asks for a cloud key service |
 | A transform whose bound grows with its settings (D13) | none ships | unowned | such a transform is proposed |
+| Accepting the previous qualifier for key-state reads until the re-wrap after a qualifier change completes, so a node restarting in that window still has a state for the old IDs and its Pins under them are not refused | safe only once the probe can show the qualifier change reaches the same server, and no KMIP server reports a server identity to check | unowned | KMIP servers report a stable server identity, or the restart window refuses Pins in practice |
 
 ## 7. RFC coverage
 

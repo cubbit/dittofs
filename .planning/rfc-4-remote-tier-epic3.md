@@ -280,7 +280,8 @@ epic. Each is numbered so that subtasks and tests can cite it.
   - Prior art: none found.
 - **D10. The listing hold edits the XML in place.**
   - `HoldNewKeys` removes from a `ListObjectsV2` reply the `Contents` elements of keys put through
-    this transport, for each key's first `n` listings.
+    this transport, for each key's first `n` listing walks (a walk ends at a reply that is not
+    truncated), and never a key a listing has already shown.
   - It leaves `KeyCount` as the service wrote it. The store does not read `KeyCount`; Appendix C.3
     maps nothing to it.
   - Marker: a `ponytail:` marker names the ceiling. A consumer that reads `KeyCount` would see a

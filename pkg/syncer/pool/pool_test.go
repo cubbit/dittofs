@@ -1,0 +1,118 @@
+package pool_test
+
+import (
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/sim"
+	"github.com/cubbit/dittofs/pkg/syncer"
+	"github.com/cubbit/dittofs/pkg/syncer/pool"
+)
+
+// The syncer reads the node's clock through pool.Clock, so the simulator's
+// clock must satisfy it.
+var _ pool.Clock = (*sim.TestClock)(nil)
+
+func validConfig() pool.Config {
+	return pool.Config{
+		UploadWorkers: 1,
+		FetchWorkers:  64,
+		Max:           1 << 20,
+		MaxDecodeLen:  1<<20 + 4096,
+		HeaderCap:     1 << 20,
+		BlockTarget:   4 << 20,
+		Clock:         sim.NewTestClock(time.Unix(0, 0)),
+		Logger:        slog.New(slog.DiscardHandler),
+	}
+}
+
+func newSyncer(t *testing.T) syncer.Syncer {
+	t.Helper()
+	s, err := pool.New(validConfig())
+	if err != nil {
+		t.Fatalf("New(valid config) = %v, want nil", err)
+	}
+	return s
+}
+
+func TestNewAcceptsAConfigAtEachFloor(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	cfg := validConfig()
+	cfg.FetchWorkers, cfg.Max, cfg.MaxDecodeLen, cfg.HeaderCap, cfg.BlockTarget = 1, 1<<20, 1, 1, 1
+	if s, err := pool.New(cfg); err != nil || s == nil {
+		t.Fatalf("New(%+v) = %v, %v; want a syncer and nil", cfg, s, err)
+	}
+}
+
+func TestNewRefusesAnInvalidConfigNamingTheField(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	cases := []struct {
+		name, field string
+		bad         func(*pool.Config)
+	}{
+		{"no upload workers", "UploadWorkers", func(c *pool.Config) { c.UploadWorkers = 0 }},
+		{"negative upload workers", "UploadWorkers", func(c *pool.Config) { c.UploadWorkers = -1 }},
+		{"no fetch workers", "FetchWorkers", func(c *pool.Config) { c.FetchWorkers = 0 }},
+		{"Max below 1 MiB", "Max", func(c *pool.Config) { c.Max = 1<<20 - 1 }},
+		{"zero MaxDecodeLen", "MaxDecodeLen", func(c *pool.Config) { c.MaxDecodeLen = 0 }},
+		{"zero HeaderCap", "HeaderCap", func(c *pool.Config) { c.HeaderCap = 0 }},
+		{"zero BlockTarget", "BlockTarget", func(c *pool.Config) { c.BlockTarget = 0 }},
+		{"negative BlockTarget", "BlockTarget", func(c *pool.Config) { c.BlockTarget = -1 }},
+		{"nil Clock", "Clock", func(c *pool.Config) { c.Clock = nil }},
+		{"nil Logger", "Logger", func(c *pool.Config) { c.Logger = nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validConfig()
+			tc.bad(&cfg)
+			s, err := pool.New(cfg)
+			if err == nil {
+				t.Fatalf("New with %s = %v, nil error; want it refused", tc.name, s)
+			}
+			if !errors.Is(err, remote.ErrInvalid) {
+				t.Errorf("New with %s: error %q does not wrap remote.ErrInvalid", tc.name, err)
+			}
+			if !strings.Contains(err.Error(), "Config."+tc.field+" ") {
+				t.Errorf("New with %s: error %q does not name Config.%s", tc.name, err, tc.field)
+			}
+		})
+	}
+}
+
+func TestStatsReportsEachHalfsWorkersApart(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	st := newSyncer(t).Stats()
+	if st.Upload.Workers != 1 {
+		t.Errorf("Stats().Upload.Workers = %d, want 1", st.Upload.Workers)
+	}
+	if st.Fetch.Workers != 64 {
+		t.Errorf("Stats().Fetch.Workers = %d, want 64", st.Fetch.Workers)
+	}
+}
+
+func TestRegisterRefusesAProbeLeftOff(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	s := newSyncer(t)
+
+	// The not-built error both probes on returns is not the refusal, so a
+	// missing refusal cannot pass as one.
+	_, notBuilt := s.Register("on", nil, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true})
+	if notBuilt == nil || errors.Is(notBuilt, remote.ErrInvalid) {
+		t.Fatalf("Register with both probes on = %v, want the not-built error, which wraps no remote error", notBuilt)
+	}
+
+	for _, probes := range []syncer.Probes{{PutProbe: false, GetProbe: true}, {PutProbe: true, GetProbe: false}, {}} {
+		id, err := s.Register("off", nil, syncer.ProbeKey{}, probes)
+		if !errors.Is(err, remote.ErrInvalid) {
+			t.Errorf("Register(%+v) = %v, want an error wrapping remote.ErrInvalid", probes, err)
+		}
+		if id != 0 {
+			t.Errorf("Register(%+v) minted StoreID %d, want 0", probes, id)
+		}
+	}
+}

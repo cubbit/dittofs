@@ -2,7 +2,7 @@
 # The environment commands, which dt hands to this script with their arguments.
 # They start and stop the containers the suites use, so they stay shell.
 #
-#   dt services up|down|status [localstack|postgres|kmip]
+#   dt services up|down|status [localstack|kmip]
 #   dt stack up [--memory]|down [-v]|status|logs|mount|umount
 #   dt cleanup [--volumes]
 #   dt hooks install [--container]|uninstall|status
@@ -32,15 +32,17 @@ $IN_CONTAINER && [[ "${DT_HOSTNET:-}" != 1 ]] && HOSTNET=false
 # resolves short names only through registries.conf and refuses them without it.
 LOCALSTACK_NAME=dittofs-localstack
 LOCALSTACK_IMAGE=docker.io/localstack/localstack:4.13.1
-PG_NAME=dittofs-harness-pg-it         # the integration tests' postgres/postgres on 15432
-PG_IMAGE=docker.io/library/postgres:16
-PG_PORT=15432
 KMIP_NAME=dittofs-pykmip
 # Pinned: an unpinned server would let a PyKMIP release change what the KMIP
 # tests assert about without any change on this side.
 KMIP_IMAGE=docker.io/library/python:3.11-slim
 KMIP_VERSION=0.10.0
-SERVICES=(localstack postgres kmip)
+# PyKMIP 0.10.0 opens a database session per request and never closes the one
+# before it. SQLAlchemy 2 pools a file database's connections, so a burst of
+# requests exhausts the pool and the server stops answering; 1.4 opens one
+# connection per session, as PyKMIP was written for.
+KMIP_SQLALCHEMY=1.4.54
+SERVICES=(localstack kmip)
 
 # --- output ----------------------------------------------------------------------
 if [[ -t 1 ]]; then C_G=$'\033[0;32m' C_Y=$'\033[1;33m' C_R=$'\033[0;31m' C_0=$'\033[0m'
@@ -101,51 +103,58 @@ docker_pull() {
 }
 
 svc_localstack_up() {
-    if container_running "$LOCALSTACK_NAME"; then info "localstack already running"; return; fi
+    # A running container started with kms is reused, once ready, even while
+    # it still boots; one started without kms is recreated.
+    if container_running "$LOCALSTACK_NAME" &&
+        docker inspect -f '{{json .Config.Env}}' "$LOCALSTACK_NAME" 2>/dev/null | grep -q '"SERVICES=s3,kms"'; then
+        wait_for "localstack" 60 localstack_ready
+        info "localstack already running"
+        return
+    fi
     docker rm -f "$LOCALSTACK_NAME" >/dev/null 2>&1 || true
     if dockerhost_port_busy 4566; then die "port 4566 is taken by something else"; fi
     docker_pull "$LOCALSTACK_IMAGE"
     docker run -d --name "$LOCALSTACK_NAME" -p 127.0.0.1:4566:4566 \
-        -e SERVICES=s3 -e EAGER_SERVICE_LOADING=1 -e GATEWAY_LISTEN=0.0.0.0:4566 \
+        -e SERVICES=s3,kms -e EAGER_SERVICE_LOADING=1 -e GATEWAY_LISTEN=0.0.0.0:4566 \
         -e DISABLE_CORS_CHECKS=1 -e DISABLE_CUSTOM_CORS_S3=1 -e DEBUG=0 -e LOCALSTACK_HOST=localhost:4566 \
         "$LOCALSTACK_IMAGE" >/dev/null
     wait_for "localstack" 60 localstack_ready
-    info "localstack S3 on http://127.0.0.1:4566"
+    info "localstack S3 and KMS on http://127.0.0.1:4566"
 }
-localstack_ready() { curl -s http://127.0.0.1:4566/_localstack/health | grep -Eq '"s3": "(available|running)"'; }
-
-svc_postgres_up() {
-    if container_running "$PG_NAME"; then info "postgres already running"; return; fi
-    docker rm -f "$PG_NAME" >/dev/null 2>&1 || true
-    if dockerhost_port_busy "$PG_PORT"; then die "port $PG_PORT is taken by something else"; fi
-    docker_pull "$PG_IMAGE"
-    docker run -d --name "$PG_NAME" -p "127.0.0.1:${PG_PORT}:5432" \
-        -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=dittofs_test \
-        "$PG_IMAGE" >/dev/null
-    # Over TCP: the init-time server answers on its Unix socket before the port is up.
-    wait_for "postgres" 30 docker exec "$PG_NAME" pg_isready -h 127.0.0.1 -U postgres
-    info "postgres on 127.0.0.1:${PG_PORT} postgres/postgres db dittofs_test"
+localstack_ready() {
+    local h; h=$(curl -s -m 3 http://127.0.0.1:4566/_localstack/health)
+    grep -Eq '"s3": "(available|running)"' <<<"$h" && grep -Eq '"kms": "(available|running)"' <<<"$h"
 }
 
 # PyKMIP for the KMIP interop tests: its certificates, the pinned server, its
 # readiness, the keys the tests read, and their environment file. The port is
 # published on 127.0.0.1 only, never on every interface of a laptop's network.
+# The server logs at DEBUG, which prints responses, to a file under the state
+# directory that a test reads as the server's audit and that no CI job uploads.
 svc_kmip_up() {
-    # Reuse a running server only with its environment complete and its
-    # certificates, which live two days, good for another hour.
-    if container_running "$KMIP_NAME" && [[ -s "$STATE/kmip.env" ]] &&
+    local kdir="$REPO/test/kmip" certs="$STATE/kmip-certs" logs="$STATE/kmip-log"
+    # Reuse a running server only when it mounts this checkout's certificates
+    # and log, since every checkout shares its name, with its environment
+    # complete, its log and CA key among it, and its certificates, which live
+    # two days, good for another hour.
+    if container_running "$KMIP_NAME" && kmip_mounts_ours "$certs" "$logs" && [[ -s "$STATE/kmip.env" ]] &&
+        grep -q '^DITTOFS_TEST_KMIP_LOG=' "$STATE/kmip.env" &&
+        grep -q '^DITTOFS_TEST_KMIP_CA_KEY=' "$STATE/kmip.env" && [[ -f "$STATE/kmip-log/server.log" ]] &&
         openssl x509 -checkend 3600 -noout -in "$STATE/kmip-certs/server-cert.pem" >/dev/null 2>&1; then
         info "pykmip already running"; return
     fi
     rm -f "$STATE/kmip.env"
     if dockerhost_port_busy 5696 && ! container_running "$KMIP_NAME"; then die "port 5696 is taken by something else"; fi
-    local kdir="$REPO/test/kmip" certs="$STATE/kmip-certs"
     kmip_certs "$certs"
+    # Owner-only: the log holds every response, unwrapped keys among them.
+    rm -rf "$logs" || die "cannot remove $logs"
+    mkdir -p "$logs" || die "cannot create $logs"
+    chmod 0700 "$logs" || die "cannot make $logs owner-only"
     docker rm -f "$KMIP_NAME" >/dev/null 2>&1 || true
     docker_pull "$KMIP_IMAGE"
     docker run -d --name "$KMIP_NAME" -p 127.0.0.1:5696:5696 \
-        -v "$certs:/certs:ro" -v "$kdir:/work:ro" "$KMIP_IMAGE" \
-        sh -c "pip install --no-cache-dir pykmip==$KMIP_VERSION && mkdir -p /etc/pykmip/policies && exec pykmip-server -f /work/server.conf" \
+        -v "$certs:/certs:ro" -v "$kdir:/work:ro" -v "$logs:/log" "$KMIP_IMAGE" \
+        sh -c "pip install --no-cache-dir pykmip==$KMIP_VERSION sqlalchemy==$KMIP_SQLALCHEMY && mkdir -p /etc/pykmip/policies && exec pykmip-server -f /work/server.conf -l /log/server.log" \
         >/dev/null
     wait_for "pykmip" 60 docker exec "$KMIP_NAME" python -c \
         'import socket,sys; s=socket.socket(); sys.exit(s.connect_ex(("127.0.0.1",5696)))'
@@ -157,10 +166,20 @@ svc_kmip_up() {
         echo "DITTOFS_TEST_KMIP_CERT=$certs/client-cert.pem"
         echo "DITTOFS_TEST_KMIP_KEY=$certs/client-key.pem"
         echo "DITTOFS_TEST_KMIP_CA=$certs/ca-cert.pem"
+        echo "DITTOFS_TEST_KMIP_CA_KEY=$certs/ca-key.pem"
+        echo "DITTOFS_TEST_KMIP_LOG=$logs/server.log"
         docker exec "$KMIP_NAME" python /work/provision.py
     } >"$STATE/kmip.env.tmp"
     mv "$STATE/kmip.env.tmp" "$STATE/kmip.env"
     info "pykmip $KMIP_VERSION on 127.0.0.1:5696 only (environment: $STATE/kmip.env)"
+}
+
+# kmip_mounts_ours CERTS LOGS: whether the running PyKMIP container mounts
+# CERTS and LOGS, so it is this checkout's server and not another's.
+kmip_mounts_ours() {
+    local mounts
+    mounts=$(docker inspect -f '{{range .Mounts}}{{.Source}}|{{end}}' "$KMIP_NAME" 2>/dev/null) || return 1
+    [[ "|$mounts" == *"|$1|"* && "|$mounts" == *"|$2|"* ]]
 }
 
 # kmip_certs DIR: the CA, server and client certificates PyKMIP and the Go
@@ -197,7 +216,7 @@ kmip_cert() {
 }
 
 svc_name() { # the container of service $1
-    case "$1" in localstack) echo "$LOCALSTACK_NAME" ;; postgres) echo "$PG_NAME" ;; kmip) echo "$KMIP_NAME" ;; esac
+    case "$1" in localstack) echo "$LOCALSTACK_NAME" ;; kmip) echo "$KMIP_NAME" ;; esac
 }
 
 svc_status() {
@@ -212,7 +231,7 @@ svc_status() {
 }
 
 cmd_services() {
-    local usage="usage: dt services up|down|status [localstack|postgres|kmip]"
+    local usage="usage: dt services up|down|status [localstack|kmip]"
     local action="${1:-status}"; shift || true
     case "$action" in up|down|status) ;; *) die "$usage" ;; esac
     local which=("$@") s
@@ -227,7 +246,7 @@ cmd_services() {
         down)
             for s in "${which[@]}"; do
                 docker rm -f "$(svc_name "$s")" >/dev/null 2>&1 || true
-                [[ "$s" == kmip ]] && rm -f "$STATE/kmip.env"
+                [[ "$s" == kmip ]] && rm -rf "$STATE/kmip.env" "$STATE/kmip-log"
                 info "stopped $s"
             done ;;
         status) svc_status ;;
@@ -357,15 +376,17 @@ stack_dev_user() {
     bin="$STATE/bin/$(uname -s)-$(uname -m)${DT_IN_CONTAINER:+-dtc}/dfsctl"
     (cd "$REPO" && go build -o "$bin" ./cmd/dfsctl)
     export XDG_CONFIG_HOME="$STATE/dfsctl"
-    "$bin" login --server "http://$STACK_HOST:8080" --username admin --password "$STACK_ADMIN_PW" >/dev/null
+    "$bin" login --server "http://$STACK_HOST:8080" --username admin --password-file <(printf '%s\n' "$STACK_ADMIN_PW") >/dev/null
     if ! "$bin" user get "$STACK_USER" >/dev/null 2>&1; then
         # The host's uid, which dtc passes in, so files made through the host's
         # mounts are the caller's.
         uid="${DT_HOST_UID:-$(id -u)}"
-        "$bin" user create --username "$STACK_USER" --password "$STACK_USER_PW" --uid "$uid" >/dev/null
+        "$bin" user create "$STACK_USER" --uid "$uid" >/dev/null
         info "created SMB user '$STACK_USER' (uid $uid)"
     fi
-    "$bin" share permission grant /export --user "$STACK_USER" --level read-write >/dev/null 2>&1 || true
+    # Set each time, so a user a failed earlier run created without one gets it.
+    "$bin" user set-password "$STACK_USER" --password-file <(printf '%s\n' "$STACK_USER_PW") >/dev/null
+    "$bin" grant set export --user "$STACK_USER" --access read-write >/dev/null
 }
 
 # --- cleanup -------------------------------------------------------------------------
@@ -431,6 +452,10 @@ cmd_cleanup() {
         fi
     fi
     cmd_services down
+    # decision: the postgres service is gone, but a checkout that started it
+    # before still has its container, which no service name stops any more.
+    # Drop this line once no such container can be left.
+    docker rm -f dittofs-harness-pg-it >/dev/null 2>&1 || true
     local left
     left="$(docker ps --format '{{.Names}}' | grep -E '^(dittofs-|dt-|dtc-)' |
         grep -vxF "${DT_CONTAINER_NAME:-none}" || true)"

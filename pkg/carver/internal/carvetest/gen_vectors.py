@@ -1,0 +1,363 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["blake3==1.0.8", "cryptography==44.0.2"]
+# ///
+"""Writes testdata/vectors.json, the carver's golden vectors, and
+pkg/transform/transformtest/testdata/vectors.json, RFC 5's.
+
+Run by hand, from the repository root, whenever RFC 2 §3.2 or §4.2, or RFC 5
+§2.4, §2.8 or Appendix B.1, changes:
+
+    uv run pkg/carver/internal/carvetest/gen_vectors.py
+
+uv reads the pinned dependencies above; without uv, `pip install
+blake3==1.0.8 cryptography==44.0.2` and run the file with python3. blake3 is
+the BLAKE3 team's binding of their Rust implementation, and cryptography's
+HKDF, HMAC and AES-GCM are OpenSSL's, so the values here come from code the Go
+carver and transforms do not share. CI never runs this script: each package's
+vectors_test.go recomputes every value in Go and fails on any disagreement.
+RFC 5's chain IDs and the block name's chain use one encoder, encode_chain.
+"""
+
+import json
+import pathlib
+import struct
+
+from blake3 import blake3
+from cryptography.hazmat.primitives import hashes, hmac
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+GEAR_CONTEXT = "dittofs gear table v1"
+CHUNKING_INPUT = b"dittofs chunking key v1"
+NAME_CONTEXT = "dittofs content-defined block name v2"
+CHAIN_CONTEXT = "dittofs transform chain id v1"
+GEAR_BYTES = 2048
+
+
+def pattern(n, start=0):
+    """n bytes counting up from start, wrapping at 256."""
+    return bytes((start + i) % 256 for i in range(n))
+
+
+def derive_key(context, material, n):
+    return blake3(material, derive_key_context=context).digest(length=n)
+
+
+def keyed(key, data, n):
+    return blake3(data, key=key).digest(length=n)
+
+
+def gear(table):
+    """The table's bytes with its first and last words, read little-endian."""
+    words = struct.unpack("<256Q", table)
+    return {"bytes": table.hex(), "first_word": str(words[0]), "last_word": str(words[-1])}
+
+
+def encode_chain(transforms):
+    """RFC 5 §2.8's encoded chain.
+
+    transforms is a list, in stage order, of dicts with "id" (int),
+    "version" (int), "length_key" (bytes) and "materials", a list of dicts
+    with "kind" (ASCII str), "id" (bytes) and "fingerprint" (32 bytes).
+    """
+    if len(transforms) > 3:
+        raise ValueError("a chain holds at most three transforms")
+    out = bytearray([len(transforms)])
+    for t in transforms:
+        out += struct.pack(">HB", t["id"], t["version"])
+        out += struct.pack(">I", len(t["length_key"])) + t["length_key"]
+        materials = sorted(t["materials"], key=lambda m: (m["kind"].encode("ascii"), m["id"]))
+        keys = [(m["kind"], m["id"]) for m in materials]
+        if len(set(keys)) != len(keys):
+            raise ValueError("a material appears twice")
+        out.append(len(materials))
+        for m in materials:
+            kind = m["kind"].encode("ascii")
+            if len(m["fingerprint"]) != 32:
+                raise ValueError("a fingerprint is 32 bytes")
+            out += struct.pack(">I", len(kind)) + kind
+            out += struct.pack(">I", len(m["id"])) + m["id"]
+            out += m["fingerprint"]
+    return bytes(out)
+
+
+def check_encode_chain():
+    """encode_chain against bytes written by hand from RFC 5 §2.8's table,
+    with two materials given out of order, so the sort and the material
+    fields are pinned before any vector uses them."""
+    got = encode_chain([{
+        "id": 0x0002, "version": 1, "length_key": b"",
+        "materials": [
+            {"kind": "b", "id": b"\x01", "fingerprint": b"\xff" * 32},
+            {"kind": "a", "id": b"\x02", "fingerprint": b"\xee" * 32},
+        ],
+    }])
+    want = (
+        bytes.fromhex("01" "0002" "01" "00000000" "02")
+        + bytes.fromhex("00000001") + b"a" + bytes.fromhex("00000001" "02") + b"\xee" * 32
+        + bytes.fromhex("00000001") + b"b" + bytes.fromhex("00000001" "01") + b"\xff" * 32
+    )
+    assert got == want, f"encode_chain gave {got.hex()}, want {want.hex()}"
+
+
+def chain_id(transforms):
+    return derive_key(CHAIN_CONTEXT, encode_chain(transforms), 32)
+
+
+def block_name(scope, nonce, chain, ids):
+    """RFC 2 §4.2: len(scope) ‖ scope ‖ nonce ‖ len(chain) ‖ chain ‖ h₁ … hₙ."""
+    if len(scope) != 16 or len(nonce) != 16 or len(chain) != 32:
+        raise ValueError("scope and nonce are 16 bytes, the chain ID 32")
+    material = bytes([len(scope)]) + scope + nonce + bytes([len(chain)]) + chain + b"".join(ids)
+    return derive_key(NAME_CONTEXT, material, 32)
+
+
+def vectors():
+    chunking_key = pattern(32, 0x40)
+    chunk_id_key = pattern(32, 0x80)
+    # Longer than one BLAKE3 chunk (1,024 bytes), so the tree is exercised.
+    chunk_input = bytes(i % 251 for i in range(4096))
+
+    # One transform: ID 0x0001, format version 1, a one-byte length key, no material.
+    transforms = [{"id": 0x0001, "version": 1, "length_key": b"\x03", "materials": []}]
+    chain = chain_id(transforms)
+    scope = pattern(16, 0x10)
+    nonce = pattern(16, 0xA0)
+    ids = [pattern(32, start) for start in (0xC0, 0xE0, 0x00)]
+
+    return {
+        "gear_unkeyed": {"context": GEAR_CONTEXT, **gear(derive_key(GEAR_CONTEXT, b"", GEAR_BYTES))},
+        "gear_keyed": {
+            "key": chunking_key.hex(),
+            "input": CHUNKING_INPUT.decode("ascii"),
+            **gear(keyed(chunking_key, CHUNKING_INPUT, GEAR_BYTES)),
+        },
+        "chunk_id": {
+            "key": chunk_id_key.hex(),
+            "input": chunk_input.hex(),
+            "id": keyed(chunk_id_key, chunk_input, 32).hex(),
+        },
+        "name": {
+            "context": NAME_CONTEXT,
+            "scope": scope.hex(),
+            "nonce": nonce.hex(),
+            "chain": {
+                "context": CHAIN_CONTEXT,
+                "transforms": [
+                    {"id": t["id"], "version": t["version"], "length_key": t["length_key"].hex()}
+                    for t in transforms
+                ],
+                "encoded": encode_chain(transforms).hex(),
+                "id": chain.hex(),
+            },
+            "ids": [h.hex() for h in ids],
+            "name": block_name(scope, nonce, chain, ids).hex(),
+        },
+    }
+
+
+# RFC 5's labels (§2.5, Appendix B.1) and the IDs of the transforms its vectors
+# name: zstd (Appendix A) and encryption (Appendix B).
+KEY_CHECK = b"dittofs key check v1"
+CHUNK_SALT = b"dittofs chunk salt v2"
+CHUNK_KEY = b"dittofs chunk key v2"
+CHUNK_NONCE = b"dittofs chunk nonce v2"
+KEYS_OBJECT = b"dittofs keys object v1"
+ZSTD_ID = 0x0001
+ENCRYPT_ID = 0x0010
+
+
+def prefixed(field):
+    """A joined field of RFC 5 Appendix B.1: its length as 4 bytes,
+    big-endian, then its bytes."""
+    return struct.pack(">I", len(field)) + field
+
+
+def hkdf(secret, salt, label):
+    """HKDF-SHA256 with L = 32 and the label alone as info; a salt of None is
+    RFC 5869's default, 32 zero bytes."""
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=label).derive(secret)
+
+
+def hmac_sha256(key, data):
+    h = hmac.HMAC(key, hashes.SHA256())
+    h.update(data)
+    return h.finalize()
+
+
+def sha256(data):
+    h = hashes.Hash(hashes.SHA256())
+    h.update(data)
+    return h.finalize()
+
+
+def material(kind, mid, content):
+    """One material of a chain: kind (ASCII str), ID and content (bytes)."""
+    return {"kind": kind, "id": mid, "material": content, "fingerprint": hmac_sha256(content, KEY_CHECK)}
+
+
+def chain_vector(transforms):
+    """A chain ID with its inputs, each transform's materials in the order
+    given, which need not be the order encode_chain sorts them into."""
+    return {
+        "transforms": [
+            {
+                "id": t["id"],
+                "version": t["version"],
+                "length_key": t["length_key"].hex(),
+                "materials": [
+                    {"kind": m["kind"], "id": m["id"].hex(), "material": m["material"].hex()}
+                    for m in t["materials"]
+                ],
+            }
+            for t in transforms
+        ],
+        "encoded": encode_chain(transforms).hex(),
+        "id": chain_id(transforms).hex(),
+    }
+
+
+def envelope(ids, payload):
+    """RFC 5 §2.4's envelope of version 1 in front of payload."""
+    return bytes([1, len(ids)]) + b"".join(struct.pack(">H", i) for i in ids) + payload
+
+
+def chunk_vector(data_key, key_id, plain_hash, version, data):
+    """RFC 5 Appendix B.1's derivations for one chunk, and the encryption
+    transform's body: its header (version, key ID length, key ID), then the
+    nonce, the ciphertext and the tag."""
+    salt_key = hkdf(data_key, None, CHUNK_SALT)
+    salt = hmac_sha256(salt_key, plain_hash)
+    chunk_key = hkdf(data_key, salt, CHUNK_KEY)
+    nonce_key = hkdf(data_key, salt, CHUNK_NONCE)
+    aad = struct.pack(">HB", ENCRYPT_ID, version) + prefixed(key_id) + prefixed(plain_hash)
+    nonce_input = prefixed(aad) + prefixed(data)
+    nonce = keyed(nonce_key, nonce_input, 32)[:12]
+    body = bytes([version, len(key_id)]) + key_id + nonce + AESGCM(chunk_key).encrypt(nonce, data, aad)
+    return {
+        "transform_id": ENCRYPT_ID,
+        "version": version,
+        "data_key": data_key.hex(),
+        "data_key_id": key_id.hex(),
+        "plaintext_hash": plain_hash.hex(),
+        "input": data.hex(),
+        "salt_key": salt_key.hex(),
+        "salt": salt.hex(),
+        "chunk_key": chunk_key.hex(),
+        "nonce_key": nonce_key.hex(),
+        "aad": aad.hex(),
+        "nonce_input": nonce_input.hex(),
+        "nonce": nonce.hex(),
+        "body": body.hex(),
+    }
+
+
+def key_wrap_vector(master_key, master_key_id, nonce, namespace, kind, key_id, key):
+    """A key-file wrap of key under master_key, in RFC 5 Appendix B.1's
+    stored-wrap layout; the nonce is an input, since the provider draws it at
+    random."""
+    aad = prefixed(namespace) + prefixed(kind.encode("ascii")) + prefixed(key_id)
+    wrap = nonce + AESGCM(master_key).encrypt(nonce, key, aad)
+    stored = bytes([0x01]) + struct.pack(">H", len(master_key_id)) + master_key_id
+    stored += struct.pack(">I", len(wrap)) + wrap
+    return {
+        "master_key": master_key.hex(),
+        "master_key_id": master_key_id.hex(),
+        "nonce": nonce.hex(),
+        "namespace": namespace.hex(),
+        "kind": kind,
+        "key_id": key_id.hex(),
+        "key": key.hex(),
+        "aad": aad.hex(),
+        "stored_wrap": stored.hex(),
+    }
+
+
+def keys_vector(export_key, export_key_id, namespace, sequence, records):
+    """RFC 5 Appendix B.1's keys key and keys MAC; records is the key records'
+    bytes, which the MAC covers through their SHA-256 alone."""
+    keys_key = hkdf(export_key, namespace, KEYS_OBJECT)
+    mac = hmac_sha256(keys_key, prefixed(namespace) + struct.pack(">Q", sequence)
+                      + prefixed(export_key_id) + prefixed(sha256(records)))
+    return {
+        "export_key": export_key.hex(),
+        "export_key_id": export_key_id.hex(),
+        "namespace": namespace.hex(),
+        "sequence": sequence,
+        "records": records.hex(),
+        "keys_key": keys_key.hex(),
+        "mac": mac.hex(),
+    }
+
+
+def rfc5_vectors():
+    d1 = material("data-key", b"d1", pattern(32, 0x00))
+    d2 = material("data-key", b"d2", pattern(32, 0x20))
+    # Its ID sorts after d2 while its kind sorts before, so only kind-then-ID
+    # order encodes the two-material chain as the vector does.
+    z1 = material("chunk-id-key", b"z1", pattern(32, 0x40))
+    # The key records the keys MAC vector covers, laid out as the keys object
+    # writes them: a count (8 bytes), then per record its kind, ID, state and
+    # record, each length-prefixed. RFC 5 fixes no layout for them; the MAC
+    # reads them only through their SHA-256.
+    rows = [
+        (b"chunk-id-key", b"c1", b"current", b"\x01" * 40),
+        (b"data-key", b"d1", b"retired", b"\x02" * 60),
+        (b"data-key", b"d2", b"current", b"\x03" * 60),
+        (b"export-key", b"export-1", b"current", b"\x04" * 60),
+    ]
+    records = struct.pack(">Q", len(rows)) + b"".join(
+        prefixed(k) + prefixed(i) + prefixed(s) + prefixed(r) for k, i, s, r in rows
+    )
+    payload = b"dittofs"
+
+    return {
+        "chains": {
+            "empty": chain_vector([]),
+            # The default encrypting chain: encryption alone, with one data key.
+            "encrypt": chain_vector([
+                {"id": ENCRYPT_ID, "version": 1, "length_key": b"", "materials": [d1]},
+            ]),
+            # zstd at level 3, then encryption with two materials, listed in
+            # the order that kind-then-ID order reverses. No shipped transform
+            # takes these two kinds together: the chain pins the encoding.
+            "compress_then_encrypt": chain_vector([
+                {"id": ZSTD_ID, "version": 1, "length_key": bytes([3]), "materials": []},
+                {"id": ENCRYPT_ID, "version": 1, "length_key": b"", "materials": [d2, z1]},
+            ]),
+        },
+        "envelopes": [
+            {"ids": ids, "payload": payload.hex(), "body": envelope(ids, payload).hex()}
+            for ids in ([], [0x8002], [0x8001, 0x8002, 0x8003])
+        ],
+        # Longer than one BLAKE3 chunk (1,024 bytes), so the nonce's hash
+        # runs over a tree, and unlike any key of the vector.
+        "chunk": chunk_vector(d1["material"], d1["id"], pattern(32, 0x20), 1,
+                              bytes((7 * i + 3) % 251 for i in range(2500))),
+        "fingerprint": {
+            "material": pattern(32, 0x50).hex(),
+            "fingerprint": hmac_sha256(pattern(32, 0x50), KEY_CHECK).hex(),
+        },
+        "key_wrap": key_wrap_vector(
+            master_key=pattern(32, 0x00),
+            master_key_id=pattern(16, 0x10),
+            nonce=pattern(12, 0xA0),
+            namespace=pattern(16, 0x30),
+            kind="data-key",
+            key_id=pattern(16, 0x40),
+            key=pattern(32, 0x50),
+        ),
+        "keys": keys_vector(pattern(32, 0x20), b"export-1", pattern(16, 0x00), 7, records),
+    }
+
+
+def write(path, value):
+    path.write_text(json.dumps(value, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    check_encode_chain()
+    here = pathlib.Path(__file__).parent
+    write(here / "testdata" / "vectors.json", vectors())
+    write(here.parents[2] / "transform" / "transformtest" / "testdata" / "vectors.json", rfc5_vectors())

@@ -5,12 +5,29 @@ useDefault = true
 
 [allowlist]
 description = "Known-safe placeholders and example values"
+paths = [
+  # BLAKE3's published test vectors (upstream test_vectors.json), digests not credentials.
+  '''^pkg/carver/internal/carvetest/testdata/blake3/test_vectors\.json$''',
+  # RFC 5's golden vectors: keys derived from fixed byte patterns, not credentials.
+  '''^pkg/transform/transformtest/testdata/vectors\.json$''',
+  # Wycheproof's published AES-GCM test vectors (upstream aes_gcm_test.json), not credentials.
+  '''^pkg/transform/encrypt/aesgcm/testdata/wycheproof/aes_gcm_test\.json$''',
+]
 regexes = [
   # AWS's official documentation example key — not a real credential.
   '''AKIAIOSFODNN7EXAMPLE''',
   '''wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY''',
   # Localstack / test fixtures use literal "test" credentials.
   '''(?i)(access|secret)[_-]?key["'\s:=]+test["']''',
-  # The JWT signing key of the throwaway DittoFS that test/smbfuzz's fixture starts.
-  '''smbfuzz-jwt-secret-key-that-is-long-enough-32''',
+  # RFC 3962 Appendix B's AES string-to-key vectors (PBKDF2 output and the
+  # derived keys), published test vectors in internal/adapter/gss.
+  '''cdedb5281bb2f801565a1122b2563515(0ad1f7a04bb9f3a333ecc0e2e1f70837)?''',
+  '''42263c6e89f4fc28b8df68ee09799f15''',
+  '''fe697b52bc0d3ce14432ba036a92e65bbb52280990a2fa27883998d72af30161''',
+  # The session key of gss's captured tickets, from the throwaway test realm
+  # whose keytab is committed in test/pcap-corpus/nfs-gss.
+  '''67ddc03452028ad534877bc7ba17287d21c81acce7f4c00497c0187ed7aca84a''',
+  # The master key of internal/keyfile's committed weak test key file
+  # (testdata/written-by-keyprovider.key), a fixture protecting nothing.
+  '''7b7664d4243927dc6f2127dc2745433f7deb6b08e92e456c8c4c9ef35ab26e08''',
 ]

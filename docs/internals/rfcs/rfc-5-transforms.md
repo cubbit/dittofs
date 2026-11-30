@@ -1171,9 +1171,12 @@ corpus, chunk size distribution and CPU with each result.
 | Compression ratio per corpus | bytes out / in | report; tracked against the previous run |
 | A put and a whole-block get with the default chain | MB/s | within 10% of the same without a chain, on the reference link, or the chain is what the link waits on and pool sizing must say so ([RFC 3 §2.11](rfc-3-syncer.md#2.11%20Pool%20sizes%20are%20measured%20once%2C%20by%20a%20tool)) |
 
-**Suites.** §8.1's transform conformance and §8.2's chain tests run in `unit`, and §8.1's
-key-management row in `integration`, against its KMIP server. No suite runs yet §8.3's benchmarks,
-fuzzing past the seed corpus, or T13's removal with two nodes holding the key.
+**Suites.** §8.1's transform conformance and §8.2's chain tests run in `unit`, with the seed
+corpora of the chain's decode fuzz target, FuzzChainDecode, of the encryption transform's,
+FuzzAESGCMDecode, of zstd's, FuzzZstdDecode, of the provider's, FuzzStoredWrap,
+FuzzKeyRecord, FuzzKMIPWrap and FuzzKeysObject, and of the KMIP transport's, FuzzReadMessage.
+§8.1's key-management row runs in `integration`, against its KMIP server. No suite runs yet
+§8.3's benchmarks, fuzzing past the seed corpus, or T13's removal with two nodes holding the key.
 
 ## 9. Open questions
 
@@ -1535,7 +1538,10 @@ does not know included ([B.4](#B.4%20Losing%20a%20key%20loses%20the%20data)). So
 key destroyed in the service stops new writes within one period, with no
 restart, although the provider still holds the data key unwrapped. A read that
 fails changes nothing and is retried at the next period, as for the primary
-version. The refusal applies to new writes only: a decode is not changed, and
+version. Until a read of a master key's state first succeeds there is no last
+state, and `Pin` fails for that namespace with `ErrMaterialUnavailable`, so a key
+destroyed while the node was down takes no write before the first read. The
+refusal applies to new writes only: a decode is not changed, and
 follows [B.4](#B.4%20Losing%20a%20key%20loses%20the%20data).
 
 A change to any derivation is a new label and a new transform format version; a

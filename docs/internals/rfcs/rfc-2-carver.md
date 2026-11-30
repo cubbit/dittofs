@@ -1332,9 +1332,11 @@ The unit, property and fault tests **MUST** reach these.
   the last chunk is exactly `Max` rather than short;
 - `base` at zero, at an odd offset, and near the largest file offset: offsets are
   file offsets and **MUST NOT** overflow;
-- an artificial end on a stretch shorter than `Max` with no boundary in it, which
-  emits nothing and consumes zero; and one landing exactly on a boundary, which
-  holds nothing back ([§2.4](#2.4%20An%20artificial%20end%20leaves%20the%20tail%20uncut)).
+- an artificial end on a stretch shorter than `Max`, which emits nothing and
+  consumes zero, whether it holds no boundary or content boundaries, which are
+  held too since the chunker is never asked about them without `final`; and one
+  landing exactly on a boundary found with `Max` bytes in view, which holds
+  nothing back ([§2.4](#2.4%20An%20artificial%20end%20leaves%20the%20tail%20uncut)).
 
 **The buffer edge**
 
@@ -1441,8 +1443,8 @@ the same box differs by more across those than across commits.
 
 **Suites.** §9's chunker, carver, name and consumer rows, §5.7's assembler checks but the two that need the lookup, and §10's golden
 vectors, differential, property and fault tests run in `unit`, and an allocation count the race
-detector skews is planned to run in an option of `unit` named for the carver, on every pull request; its tests skip under the race detector, so that option will be the only place they count. Fuzzing past the seed corpus is planned for a shared nightly fuzz suite. §9.1's K1 to K3 on the
-reference box, §10.3's fault sweep at full size and the golden vectors on a second CPU architecture are planned to run nightly, and K4 and K5 by hand, in a suite named for the carver. None of these is registered yet; until each is, no suite runs what it holds.
+detector skews runs in `unit/carver-allocs`, on every pull request, every carver test whose name starts TestAllocs; its tests skip under the race detector, so that option is the only place they count. Fuzzing past the seed corpus runs nightly in the shared `fuzz` suite, one fuzzing run of ten minutes per target, starting with the reference chunker's bounds; `unit` runs each target's seeds. §9.1's K1 to K3 on the
+reference box, §10.3's fault sweep at full size and the golden vectors on a second CPU architecture are planned to run nightly, and K4 and K5 by hand, in a suite named for the carver. None of these but `unit/carver-allocs` and `fuzz` is registered yet; until each is, no suite runs what it holds.
 
 ## 11. Open questions
 
@@ -1455,6 +1457,31 @@ One is open:
   baseline's margins. `Target` is a set-point, not a benchmark target: the
   index's "measured value plus headroom" rule does not apply to it, and its
   default is whatever that sweep selects.
+
+  This rule is fixed before the sweep runs, so the run cannot choose its own
+  test. The candidates are Appendix C's four rows, 64 KiB, 256 KiB, 1 MiB and
+  4 MiB, each run with the block target at its 4 MiB default, never varied
+  with `Target`, in a namespace that does not encrypt, so it cuts under the
+  unkeyed table as its twin does. A candidate's re-stored bytes on a workload are the bytes of
+  its live chunks after the workload whose chunk IDs no chunk before it held,
+  all-zero chunks aside; its whole-file twin's are the same figure cut by
+  whole-file re-chunking over the same files and operations. On the next
+  release and the 64 inserts the offload path cuts as whole-file re-chunking
+  does, so they are controls: they decide nothing, and a candidate whose
+  re-stored bytes on either differ from its twin's fails the run, since only a
+  forced cut can move them. The decision rests on the 256 random pages and the
+  sustained 4 KiB overwrites, the latter summed over its rounds: on each, a
+  candidate's real ratio is its re-stored bytes over 256 KiB's on the offload
+  path, and its baseline ratio the same over the twins. A candidate replaces
+  256 KiB only if, on both, its real ratio is below 1 and below its baseline
+  ratio. A candidate, 256 KiB included, whose live chunk records on either
+  stand above ⌈live bytes / `Min`⌉ plus one per hole plus one, the ceiling of
+  [§3.2](#3.2%20One%20setting%2C%20and%20the%20bounds%20derived%20from%20it) counted as an integer with the one for the file's last chunk,
+  fails the run, since a carver whose edits are re-cut with widening never
+  passes it. Of those that qualify, the larger Σ
+  (baseline ratio − real ratio) / baseline ratio over the two wins, then the
+  smaller `Target`. Bytes stored, the streaming append, blocks per pass and
+  every other figure are reported and decide nothing, and no figure is timed.
 
 Settled:
 

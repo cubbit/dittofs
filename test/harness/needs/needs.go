@@ -95,6 +95,8 @@ func Hint(n string) string {
 	kind, arg, _ := strings.Cut(n, ":")
 	bins, isTool := tools[n]
 	switch {
+	case n == "service:localstack-https":
+		return "dt services up localstack, and LOCALSTACK_HTTPS_ENDPOINT's host must resolve to it: localhost.localstack.cloud, its default, needs DNS"
 	case kind == "service":
 		return "dt services up " + arg
 	case !isTool:
@@ -189,21 +191,28 @@ func Check(root, n string) error {
 	return nil
 }
 
-// services say, per service, the prefix of the variables its tests read, the
+// services say, per service, the prefixes of the variables its tests read, the
 // one holding its address, and the one that must be 1 to enable them, if
 // any. When the address isn't set, the values are the local service's, as
 // dt services starts it: written here, or in a file it writes.
 var services = map[string]struct {
-	prefix, address, enabled string
-	local                    []string
-	localFile                string
-	parse                    func(string) (string, error)
+	prefixes         []string
+	address, enabled string
+	local            []string
+	localFile        string
+	parse            func(string) (string, error)
 }{
-	"localstack": {prefix: "LOCALSTACK_ENDPOINT", address: "LOCALSTACK_ENDPOINT",
+	"localstack": {prefixes: []string{"LOCALSTACK_ENDPOINT="}, address: "LOCALSTACK_ENDPOINT",
 		local: []string{"LOCALSTACK_ENDPOINT=http://127.0.0.1:4566"}, parse: urlAddress},
-	"postgres": {prefix: "DITTOFS_TEST_POSTGRES_DSN", address: "DITTOFS_TEST_POSTGRES_DSN",
-		local: []string{"DITTOFS_TEST_POSTGRES_DSN=host=localhost port=15432 dbname=dittofs_test user=postgres password=postgres sslmode=disable"}, parse: dsnAddress},
-	"kmip": {prefix: "DITTOFS_TEST_KMIP", address: "DITTOFS_TEST_KMIP_ENDPOINT", enabled: "DITTOFS_TEST_KMIP",
+	// Localstack serves HTTPS on its one port too, under a certificate that
+	// covers localhost.localstack.cloud, a public name for 127.0.0.1, and
+	// neither 127.0.0.1 nor localhost when it downloaded its certificate.
+	// It is its own need, so only a suite that reads it needs that name to
+	// resolve, and each endpoint is named whole, so a LOCALSTACK_AUTH_TOKEN
+	// stays out of the cell, and out of a root cell's sudo command line.
+	"localstack-https": {prefixes: []string{"LOCALSTACK_HTTPS_ENDPOINT="}, address: "LOCALSTACK_HTTPS_ENDPOINT",
+		local: []string{"LOCALSTACK_HTTPS_ENDPOINT=https://localhost.localstack.cloud:4566"}, parse: urlAddress},
+	"kmip": {prefixes: []string{"DITTOFS_TEST_KMIP"}, address: "DITTOFS_TEST_KMIP_ENDPOINT", enabled: "DITTOFS_TEST_KMIP",
 		localFile: "test/harness/state/kmip.env", parse: hostPort},
 }
 
@@ -221,7 +230,7 @@ func serviceVars(root, name string) ([]string, error) {
 	if os.Getenv(s.address) != "" {
 		var vars []string
 		for _, kv := range os.Environ() {
-			if strings.HasPrefix(kv, s.prefix) {
+			if slices.ContainsFunc(s.prefixes, func(p string) bool { return strings.HasPrefix(kv, p) }) {
 				vars = append(vars, kv)
 			}
 		}
@@ -281,7 +290,7 @@ func checkService(root, name string) error {
 }
 
 // localstackS3 asks Localstack's health check at endpoint, as dt services
-// does when it starts Localstack: S3 must be available or running.
+// does when it starts Localstack: S3 and KMS must be available or running.
 func localstackS3(endpoint string) error {
 	health := strings.TrimSuffix(endpoint, "/") + "/_localstack/health"
 	resp, err := (&http.Client{Timeout: 3 * time.Second}).Get(health)
@@ -295,8 +304,10 @@ func localstackS3(endpoint string) error {
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&answer) != nil {
 		return fmt.Errorf("%s answered %d, not with Localstack's health", health, resp.StatusCode)
 	}
-	if s3 := answer.Services["s3"]; s3 != "available" && s3 != "running" {
-		return fmt.Errorf("%s says S3 is %q, not available or running", health, s3)
+	for _, svc := range []string{"s3", "kms"} {
+		if state := answer.Services[svc]; state != "available" && state != "running" {
+			return fmt.Errorf("%s says %s is %q, not available or running", health, strings.ToUpper(svc), state)
+		}
 	}
 	return nil
 }
@@ -330,32 +341,6 @@ func urlAddress(v string) (string, error) {
 		port = "443"
 	}
 	return net.JoinHostPort(u.Hostname(), port), nil
-}
-
-// dsnAddress is the host and port of a PostgreSQL connection string, as a
-// URL or as key=value pairs, with PostgreSQL's defaults.
-func dsnAddress(v string) (string, error) {
-	if strings.Contains(v, "://") {
-		u, err := url.Parse(v)
-		if err != nil {
-			return "", fmt.Errorf("%q isn't a URL", v)
-		}
-		port := u.Port()
-		if port == "" {
-			port = "5432"
-		}
-		return net.JoinHostPort(u.Hostname(), port), nil
-	}
-	host, port := "localhost", "5432"
-	for _, field := range strings.Fields(v) {
-		switch k, val, _ := strings.Cut(field, "="); k {
-		case "host":
-			host = val
-		case "port":
-			port = val
-		}
-	}
-	return net.JoinHostPort(host, port), nil
 }
 
 // hostPort checks a host:port address.

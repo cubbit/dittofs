@@ -431,15 +431,21 @@ A session has two directions: the **fore channel**, for client requests, and the
 **back channel**, for the server's calls to the client (§3.4). The slot count of
 a channel is how many requests may be in flight on it at once.
 
-- The fore channel offers at most **64 slots**, the back channel at most **16**.
-  The call that opens a session (`CREATE_SESSION`) grants the lesser of what the
-  client asks and these, and fewer where the node cannot charge the session's
-  reply cache: the slots it can charge, at least one; where it cannot charge
-  one, `CREATE_SESSION` is answered `NFS4ERR_DELAY`
+- The fore channel offers at most **64 slots**. The call that opens a session
+  (`CREATE_SESSION`) grants the lesser of what the client asks and that, and
+  fewer where the node cannot charge the session's reply cache: the slots it
+  can charge, at least one; where it cannot charge one, `CREATE_SESSION` is
+  answered `NFS4ERR_DELAY`
   ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)).
-- `CREATE_SESSION` grants a `ca_maxoperations` of the lesser of what the
-  client asks and §11.5's compound cap, 128 (RFC 8881 §18.36). A `COMPOUND` on
-  the session longer than what it was granted is refused
+- The back channel echoes what the client offers: `CREATE_SESSION` returns its
+  `ca_maxrequests` and `ca_maxoperations` unchanged, because the server
+  **MUST NOT** change them for the back channel (RFC 8881 §18.36.3). The node
+  limits only the callbacks it has in flight on a session at once, to the
+  lesser of the slots the client offered and **16**, and each stays within the
+  `ca_maxoperations` the client offered.
+- `CREATE_SESSION` grants the fore channel a `ca_maxoperations` of the lesser
+  of what the client asks and §11.5's compound cap, 128 (RFC 8881 §18.36.3). A
+  `COMPOUND` on the session longer than what it was granted is refused
   `NFS4ERR_TOO_MANY_OPS` before any of its operations runs, as one past the
   cap is ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)).
 - Under memory pressure the server **MAY** ask the client to use fewer slots (by
@@ -549,7 +555,9 @@ sessions, because a session's slots live in one node's memory (§3.2).
   installation's identity
   ([RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities)),
   the minor ID the node's own
-  ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)).
+  ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)). The adapter reads both
+  from `Deps.Server`, the installation's ID and the node's ID
+  ([RFC 20 §3.4](rfc-20-adapters.md#3.4%20Interface)).
 - **Client ID trunking** across nodes is allowed: one client ID, sessions on
   several nodes, each node's connections bound to its own sessions.
 - **Session trunking** — one session with connections to several nodes — is
@@ -656,6 +664,25 @@ the wire:
 - One whose owner a confirmed record holds under another principal **MUST** be
   `NFS4ERR_CLID_INUSE` (`ErrState` (`ClientInUse`)), whatever its verifier, and leaves no
   `Pending` proposal (RFC 8881 §18.35.5).
+- An `EXCHANGE_ID` with `EXCHGID4_FLAG_UPD_CONFIRMED_REC_A` **MUST** make no
+  proposal. The adapter reads the owner with `ClientByName`
+  ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)), which changes no state and
+  compares the caller's mapped principal itself (the adapter holds none, RFC 18 §6.1), and
+  answers `NFS4ERR_NOENT` when no confirmed record holds it, `NFS4ERR_NOT_SAME`
+  when the record's `Boot` is not the one the request's verifier gives (§11.4),
+  `NFS4ERR_PERM` when the verifier matches and `ClientByName` reports another owner (`sameOwner` false), and
+  otherwise the existing client ID as above (RFC 8881 §18.35.4, items 6 to 9).
+- For any `EXCHANGE_ID` or `SETCLIENTID`, the adapter reads the owner with `ClientByName`
+  before it calls `Propose`. A record with `Protect` set is read this way, and the adapter runs the
+  proof check before it compares principals: the request's `Identity` must show
+  `Ticket` proof with `Integrity` protection or more
+  ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), as RFC 8881 §18.35.3 requires of a
+  caller that reuses an `SP4_MACH_CRED` owner ("MUST also use the same machine
+  credential"). A caller that fails it counts as another principal: its
+  `EXCHANGE_ID` or `SETCLIENTID` is `NFS4ERR_CLID_INUSE`, and under
+  `EXCHGID4_FLAG_UPD_CONFIRMED_REC_A` `NFS4ERR_PERM`, or `NFS4ERR_NOT_SAME` with
+  another verifier. The service compares principals only, as above; the check
+  is the adapter's.
 - The confirm is accepted only at the node that answered, from the same
   principal, naming the answered client ID and, for NFSv4.0, the confirm
   verifier, for NFSv4.1 the sequence ID, before one lease period has passed. It
@@ -721,8 +748,8 @@ gateway node's memory like the reply cache, and fares worse on a node loss.
 
 - `SETCLIENTID` and `SETCLIENTID_CONFIRM` map onto the client record as
   `EXCHANGE_ID` and `CREATE_SESSION` do: the client's `nfs_client_id4` id is
-  its `Name`, its verifier its `Boot`, which tells a reboot
-  ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)), and the proposal is
+  its `Name`, its verifier and the call it came by its `Boot` (§11.4), which
+  tells a reboot ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)), and the proposal is
   confirmed as §3.5 says: at the node that answered `SETCLIENTID`, under a
   random confirm verifier, and `NFS4ERR_STALE_CLIENTID` anywhere else.
 - The callback address (`r_addr`) and program are kept in the adapter's own
@@ -933,6 +960,8 @@ lock or close. It has two parts: `other`, 12 bytes saying *which* state, and
    3 bits and the low 5 bits of the shard's grace instance the stateid was
    minted under (§5.4) in its high 5 bits; bytes 1–3 the shard number, big-endian; bytes 4–11 the
    record's 64 random bits. Nothing else fits without giving up random bits.
+   A layout, which [RFC 14 §2.6](rfc-14-open-state.md#2.6%20Layout) reserves,
+   takes a tag when it is built.
 
    **A miss says whether state was lost.** The adapter passes the grace-instance
    bits with the lookup, and a stateid whose index entry is gone is answered
@@ -1472,8 +1501,8 @@ client, are RFC 14's.
 ### 6.2 NSM
 
 The server monitors clients as its peers expect: a host's first NLM call
-registers it for restart notification, its `mon_name` and `priv` cookie kept
-in the client record's `Adapter` bytes (§3.3); `SM_MON` and `SM_UNMON` are calls a server makes to its
+registers it for restart notification, its `mon_name` and `priv` cookie and the
+two addresses (§11.4) kept in the client record's `Adapter` bytes (§3.3); `SM_MON` and `SM_UNMON` are calls a server makes to its
 own monitor, never requests a peer sends it
 ([RFC 14 §4.5](rfc-14-open-state.md#4.5%20NLM%20locks%20and%20restart%20notification)).
 
@@ -2085,9 +2114,13 @@ Authentication and principal mapping are
   each charged to
   [RFC 24 §5.1](rfc-24-resources.md#5.1%20No%20queue%20is%20unbounded)'s
   connection-state pool on its own, outside any connection's fixed cost. An
-  `INIT` token past 64 KiB is `RPCSEC_GSS_CREDPROBLEM` before anything is
-  charged, and stays refused: the client's next `INIT` carries the same
-  ticket, so the mount fails rather than waits. No supported client sends
+  `INIT` token past 64 KiB is refused before anything is charged by an
+  accepted `rpc_gss_init_res` whose GSS major status is `GSS_S_DEFECTIVE_TOKEN`
+  — RFC 2203 §5.2.3.1's standard failed-accept reply, its context handle and
+  token NULL and its verifier `AUTH_NONE` with no body, as `svcauth_gss`'s
+  failed-accept path answers (`svcauth_gss_proc_init_verf`,
+  net/sunrpc/auth_gss/svcauth_gss.c:1026-1039): `rpc.gssd` fails the upcall
+  at once and the mount fails rather than waits. No supported client sends
   one, since a Kerberos token is at most 64 KiB (Windows' `MaxTokenSize`);
   this is overturned if one is seen to. Otherwise the context is charged
   before the ticket is decoded, at an upper bound from the token's length,
@@ -2098,9 +2131,16 @@ Authentication and principal mapping are
   bound and holds the excess uncharged, since a context `SignIn` accepted is
   not refused afterwards; overturned if `SignIn`'s evidence is seen
   outgrowing the token it came from. An `INIT` the pool refuses is
-  `RPCSEC_GSS_CREDPROBLEM` and evicts nothing, since no principal is known
-  before `SignIn`; the client's next `INIT`, a fresh AP-REQ, succeeds once
-  the pool frees. When the table holds 10 000 contexts, the same principal's least recently used context is
+  answered `MSG_DENIED` with `AUTH_ERROR` and `AUTH_REJECTEDCRED` (RFC 5531 §9),
+  the rejection RFC 2203 §5.2.3.2 names for a creation request, since
+  `RPCSEC_GSS_CREDPROBLEM` and `RPCSEC_GSS_CTXPROBLEM` cannot be returned in
+  responses to context creation requests (RFC 2203 §5.2.3.2). It evicts
+  nothing, since no principal is known before `SignIn`. There is no retry of
+  a failed `INIT` on the client to lean on either: `rpc.gssd` fails the
+  upcall and the call that asked for the context fails, a mount included, so
+  the answer's shape serves RFC 2203's rule, not a retry the client would
+  run; a later call's upcall sends a fresh `INIT`, a new AP-REQ, which
+  succeeds once the pool frees. When the table holds 10 000 contexts, the same principal's least recently used context is
   evicted first, then the least recently used overall, so one principal looping `INIT` evicts only its own. A context idle 8 hours is
   evicted; only a call whose header MIC verified touches its idle time;
 - `RPCSEC_GSS_DESTROY` needs a valid header MIC and an in-window sequence
@@ -2179,8 +2219,11 @@ echoes the tag; its members are decoded one by one, each by its own row's decode
 A member that does not decode is `NFS4ERR_BADXDR`; a `COMPOUND` whose own
 arguments do not, and a procedure of any other program, `GARBAGE_ARGS` (§11.5). The credential is decoded with the RPC header,
 which means its `opaque_auth` envelope, and
-the `Identity` and `r.Call` of §11.1 are built by the pipeline once per
-member, never by a handler, NFSv4's included.
+the `Identity` and `r.Call` of §11.1 are built by the Router once for the whole
+`COMPOUND`, its members passing that one `r.Call`, and the `needs` check runs
+once per member through the compound row's `Op.Members`
+([RFC 20 §4.4](rfc-20-adapters.md#4.4%20Identity)), never by a handler,
+NFSv4's included.
 
 ### 11.1 Identity
 
@@ -2474,12 +2517,18 @@ Open state takes only neutral requests and returns neutral results and errors
 ([RFC 14 §1.1](rfc-14-open-state.md#1.1%20Non-goals)). Every NFS → neutral
 mapping it needs is here. Each call states its protocol's profile
 ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)): `NFSv3Caps`,
-`PrivilegeOnEveryCall` alone, so root's privilege counts on every call and no
-SMB rule applies; `NFSv4Caps`, which adds `SeesPseudoFS`, so `LOOKUPP` at a
+`PrivilegeOnEveryCall`, `SpellsReservedNames` and `ListsEveryEntry`, so root's
+privilege counts on every call, a reserved character in a name on a `windows`
+share is stored in its private-use spelling rather than refused
+([RFC 7 §3.8](rfc-7-namespace-metadata.md#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use)),
+a listing is never filtered by access-based enumeration
+([RFC 19 §3.7](rfc-19-authorization.md#3.7%20Listings%20hide%20what%20the%20caller%20cannot%20read)),
+and no SMB rule applies; `NFSv4Caps`, the same plus `SeesPseudoFS`, so `LOOKUPP` at a
 share's root walks up into the pseudo-filesystem; and each request's context
-carries its protocol label, which no rule reads; `NLMCaps` for NLM and NSM, which adds `HostCall` (§6.1) and
-`ClientIsMachine` for the host's record; `MountCaps` for `MNT` and `EXPORT`,
-which adds `HostCall` (§6.3).
+carries its protocol label, which no rule reads; `NLMCaps` for NLM and NSM,
+`PrivilegeOnEveryCall`, `HostCall` (§6.1) and `ClientIsMachine` for the host's
+record; `MountCaps` for `MNT` and `EXPORT`, `PrivilegeOnEveryCall` and `HostCall`
+(§6.3).
 
 **Clients.** Every node answers `EXCHANGE_ID`, `SETCLIENTID` and
 `DESTROY_CLIENTID` for any client (§3.3), so each field those calls decide is
@@ -2489,10 +2538,10 @@ in RFC 14's durable client record
 | RFC 14 field | ← NFS field | Used by |
 | --- | --- | --- |
 | `Name`, indexed by (protocol, name) | the owner string: `co_ownerid` (`EXCHANGE_ID`), the `nfs_client_id4` id (`SETCLIENTID`); for an NLM host its `caller_name` with the source address it sends from (§6.1) | an `EXCHANGE_ID` / `SETCLIENTID` from a client that rebooted or reconnected through another node finds its record, and `Boot` tells which |
-| `Boot` | the boot verifier; for an NLM host its NSM state number, big-endian in the low four bytes, so the bytes order as the numbers do | a new `Boot` under the same name is a new client instance |
+| `Boot` | for an NFSv4 client, the first 8 bytes of the SHA-256 of its 8-byte verifier followed by one byte, 0 for `SETCLIENTID` and 1 for `EXCHANGE_ID` (whether its `COMPOUND` is minor version 1 or 2), so one verifier sent by each call is a new `Boot`; for an NLM host its NSM state number, big-endian in the low four bytes, so the bytes order as the numbers do | a new `Boot` under the same name is a new client instance |
 | `Pending` | an unconfirmed `SETCLIENTID` or `EXCHANGE_ID`: nothing durable, held at the node that answered, `Confirm` sent as the NFSv4.0 confirm verifier or, low 32 bits, as the NFSv4.1 `eir_sequenceid` ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) | `SETCLIENTID_CONFIRM`, or NFSv4.1's first `CREATE_SESSION`, at that node (§3.5) |
 | `Owner` | the principal that created the client ID, mapped before squashing; zero for an NLM host, whose `Connect` sets `ClientIsMachine` | an `EXCHANGE_ID` or `SETCLIENTID` for the same name from another principal is `NFS4ERR_CLID_INUSE` (RFC 8881 §18.35.5) and leaves no `Pending` |
-| `Protect` | set for `SP4_MACH_CRED`, false for `SP4_NONE`; `spo_must_allow` stays in the adapter's bytes, and the adapter refuses a machine-credential call outside it before calling the service | each node admits the machine principal the same way |
+| `Protect` | set for `SP4_MACH_CRED`, false for `SP4_NONE`; `spo_must_allow` stays in the adapter's bytes, and the adapter refuses a machine-credential call outside it before calling the service; a caller that fails the proof check on an `EXCHANGE_ID` or `SETCLIENTID` for the owner is another principal (§3.5) | each node admits the machine principal the same way |
 | `Reach.Callback`, `Reach.Down` | the node holding the back channel, and whether it is lost (§3.4) | callbacks, `SEQ4_STATUS_CB_PATH_DOWN` |
 | `Reach.Sessions` | one entry per node holding a session, added at `CREATE_SESSION` through `AddSession` and again through it at each new node epoch, removed by the node's last `DESTROY_SESSION`'s `Disconnect`, or with the node's loss or restart | `DESTROY_CLIENTID` is `NFS4ERR_CLIENTID_BUSY` while any entry remains (§5.1), so a clean unmount's, after its `DESTROY_SESSION`, finds none |
 | `Recovery` | status for NFSv4.1, refusal for NFSv4.0, notice for an NLM host ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)) | status and refusal hold a client lease, renewed by `SEQUENCE` and `RENEW`; notice holds none |
@@ -2514,8 +2563,9 @@ with a version byte, and hold:
 - for NFSv4.0, the callback address and program (`cb_client4`,
   `callback_ident`), taken from the `Pending` proposal's `Adapter` by the
   confirm (§4.1);
-- for an NLM host, where its restart notice goes: `mon_name` and the `priv`
-  cookie (§6.2).
+- for an NLM host, where its restart notice goes: `mon_name`, the `priv`
+  cookie, the host's address and the server address the notice leaves from
+  (§6.2).
 
 The `Reach.Sessions` row is cluster-only: on one node the list is local. Without it,
 a node asked to destroy a client would see none of the client's sessions on
@@ -2628,7 +2678,7 @@ so the rows say it. NLM codes are for NFSv3 locking (§6).
 | `ErrDeletePending` | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES` |
 | `ErrState` (`OldState`) — a stateid seqid older than the state's ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) | `NFS4ERR_OLD_STATEID` | — |
 | `ErrPastEnd` — a `SEEK` from an offset at or past the file's end (RFC 7862 §15.11.3) | `NFS4ERR_NXIO` | — (NFSv3 has no `SEEK`) |
-| `ErrUnknownPrincipal`: a `who`, `owner` or `owner_group` a set names that no principal holds | `NFS4ERR_BADOWNER` (§11.3, [RFC 18 §4.5](rfc-18-identity.md#4.5%20NFSv4%20owner%20strings)); a principal `Spell` cannot spell is never an error, and is shown as §11.3 and RFC 18 §4.5 say | not set yet: RFC 21's plan sets the NFSv3 status of a `sattr3` naming a `uid` or `gid` no principal holds ([RFC 18 §4.3](rfc-18-identity.md#4.3%20uid%20and%20gid) covers only a credential's uid and gids and a principal `Spell` cannot spell, shown as 65534); NLM never names an owner |
+| `ErrUnknownPrincipal`: a `who`, `owner` or `owner_group` a set names that no principal holds | `NFS4ERR_BADOWNER` (§11.3, [RFC 18 §4.5](rfc-18-identity.md#4.5%20NFSv4%20owner%20strings)); a principal `Spell` cannot spell is never an error, and is shown as §11.3 and RFC 18 §4.5 say | `NFS3ERR_INVAL` for a `sattr3` naming a `uid` or `gid` no principal holds, since NFSv3 has no `BADOWNER` (RFC 21's plan, D4; [RFC 18 §4.3](rfc-18-identity.md#4.3%20uid%20and%20gid) covers only a credential's uid and gids and a principal `Spell` cannot spell, shown as 65534); NLM never names an owner |
 | `ErrLogonFailure` | never met by an operation: only an `RPCSEC_GSS` context's creation signs in (§10, §11.1), and it runs no operation; the fault, `NFS4ERR_SERVERFAULT`, should one arrive | likewise: `NFS3ERR_SERVERFAULT`; NLM: `SYSTEM_ERR` |
 | `ErrState` (`AdapterVersion`) | never met: a node writes only an `Adapter` version every node of the installation reads ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)); the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
 | `ErrState` (`NoRecall`) | never met: it answers an acknowledgement, with no recall in flight, of a grant that covers opens, a lease or an oplock ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)); a delegation covers none, so an unasked `DELEGRETURN` is a return; the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
@@ -2687,7 +2737,7 @@ status, in a row naming it that wins there; `ErrMoved` to
 row of NFSv4's table naming them in `Ops`; NFSv3, MOUNT and NLM each have a
 table of their own, RFC 20 §4.5), §7.4; `ErrDraining`, and `ErrMoved` for any other
 NFSv4 operation and for NFSv3, MOUNT and NLM, which have no move signal, to no
-reply. The compound cap is 128 operations, and an NFSv4.1 session's
+reply. The compound cap is 128 operations, and a session's fore channel
 `ca_maxoperations` is never above it (§3.1).
 
 **A status names its layer.** Each row's status is one `core.Status` whose two
@@ -2857,7 +2907,7 @@ a name, an owner string, a principal or a client address
 | N15 | An NLM host is its name and source address; NLM callbacks are calls to the host's NLM service, on a connection the server opens from the floating address the host used. |
 | N16 | Audit entries are read or changed only by an administrator, on every minor version; the ctime NFS reports moves on every change. |
 | N17 | A stability reply waits for the journal sync of its range, for the existence commit of every pending overwrite of committed content in it, never for an append's or hole fill's, and, where its range covers committed content, for a recorded sync mark covering the sync; a capacity refusal is answered as RFC 8 §10.2 classifies it, a transient one retry-later for as long as it lasts, never "no space" because a deadline passed; only a logical quota or a permanent cause is answered at once. |
-| N18 | The owner string (`Name`), verifier (`Boot`), creating principal (`Owner`), state protection (`Protect`), back-channel node, session holders and, in the adapter's own bytes, the last `CREATE_SESSION` sequence and reply of a client are in its durable record; its lease expiry is not; an unconfirmed client is a `Pending` proposal, volatile at the node that answered; an NFSv4.0 owner's sequence and confirmation are in its `Sequence`. |
+| N18 | The owner string (`Name`), `Boot` (derived from the verifier and the call it came by), creating principal (`Owner`), state protection (`Protect`), back-channel node, session holders and, in the adapter's own bytes, the last `CREATE_SESSION` sequence and reply of a client are in its durable record; its lease expiry is not; an unconfirmed client is a `Pending` proposal, volatile at the node that answered; an NFSv4.0 owner's sequence and confirmation are in its `Sequence`. |
 | N19 | A directory's `change_info4` is never reported atomic, and NFSv3 pre-operation attributes are returned only when read from the File and its overlay in the hold of the file's accept lock that accepts the operation, never for a directory. |
 | N20 | A single node advertises no pNFS role and answers every layout operation `NFS4ERR_NOTSUPP`. |
 | N21 | An NLM waiter ends only as RFC 14's lifetime ends it; no adapter timer drops it, and no cancel is answered before `CancelLock` returns; an `NLMPROC4_GRANTED` is resent until the host answers, and a granted lock is never released for a silence. |
@@ -2935,7 +2985,7 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §6.3 `MNT` on a Kerberos-only share *(1 node)* | `MNT` over `AUTH_UNIX` of a share whose `MinProof` is `Ticket`: the flavours and the root handle returned; a `GETATTR` with that handle over `AUTH_SYS`: refused `AUTH_TOOWEAK`; over `sec=krb5`: answered. | NFSv3 Kerberos mounts refused; or a handle that skips the minimum |
 | §6.1 NLM on a Kerberos-only share *(1 node)* | On a share whose `MinProof` is `Ticket`, an NLM `LOCK` over `AUTH_SYS` as a uid that can read the file: granted; as a uid that can neither read nor own a 0600 file: refused. A store error resolving the caller: the lock refused, never granted as anonymous. | every NFSv3 lock on a Kerberos share failing; locks on files the caller cannot read |
 | §6.1 `HostCall` only from NLM, NSM and MOUNT *(1 node)* | On a share whose `MinProof` is `Ticket`, an NFSv4 `OPEN` over `AUTH_SYS`: refused `NFS4ERR_WRONGSEC`; an `OPEN` over `sec=krb5`, then a `LOCK` on its stateid over `AUTH_SYS`: refused `NFS4ERR_WRONGSEC`. | an NFSv4 adapter setting `HostCall`, which admits its `OPEN` and `LOCK` at `Claimed` ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)) |
-| §10 context table *(1 node)* | `RPCSEC_GSS_DESTROY` with a corrupted header MIC: refused, the context still usable. A call above the window whose verifier fails: `RPCSEC_GSS_CREDPROBLEM`, and the window unchanged, so a call at the old window's top still runs. A call at sequence `MAXSEQ`: `RPCSEC_GSS_CTXPROBLEM`, and the context gone. With the table's count cap set to four contexts and a roomy pool, one principal opening a fifth evicts its own oldest, never another principal's. With the pool sized to one `INIT`'s bound, a second `INIT` sent while the first is still being built is `RPCSEC_GSS_CREDPROBLEM` and evicts nothing. With the pool sized to four `INIT`s' bounds, four contexts are built and, their charges trimmed, a fifth `INIT` fits too. A context whose evidence outgrows its bound keeps the bound's charge, never more: the lesser of its bound and its size. An `INIT` token past 64 KiB is `RPCSEC_GSS_CREDPROBLEM` with nothing charged. A reconnect on a new TCP connection keeps its context. | an unauthenticated teardown; one principal evicting everyone; a pool refusal evicting a context, or a charge never trimmed |
+| §10 context table *(1 node)* | `RPCSEC_GSS_DESTROY` with a corrupted header MIC: refused, the context still usable. A call above the window whose verifier fails: `RPCSEC_GSS_CREDPROBLEM`, and the window unchanged, so a call at the old window's top still runs. A call at sequence `MAXSEQ`: `RPCSEC_GSS_CTXPROBLEM`, and the context gone. With the table's count cap set to four contexts and a pool that holds every context, one principal opening a fifth evicts its own oldest, never another principal's. The pool's cases build the connection-state `Budget` the adapter is handed at the connection's own fixed cost (RFC 24 §4.4) plus the `INIT` bounds asked (`resources.NewBudget`, RFC 24 §2.5; the 4 MiB floor is `SplitFor`'s, §2.4, and no test lowers it), so the connection that carries the test accepts and stays open. With the pool at the fixed cost plus one built context's trimmed size plus one `INIT`'s bound — the hold fought over one built first, so a wrongly-evicting refusal has something to lose — a second `INIT` whose first is held in `SignIn`, held by a fault-injection wrapper around the real one and not stopped by timing, is `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED`, nothing charged for it, and the held `INIT` once released still builds its context, and the built context still answers. With the pool at the fixed cost plus the four contexts' trimmed sizes plus the fifth `INIT`'s own bound, the count cap at its default, all five `INIT`s on one ticket so each context's trimmed size is the same while each token's own authenticator keeps its bound its own, the first four are built and their charges each trimmed, and the fifth `INIT` is built too: its bound is exactly what the pool has left. A context whose evidence outgrows its bound — one whose bound the token understates, no real `SignIn` producing one — keeps the bound's charge, never more: the reserved bytes read back equal the bound, the lesser of its bound and its size (RFC 24 §2.5), held at the table its own test drives. An `INIT` token past 64 KiB is refused by an accepted `rpc_gss_init_res` carrying `GSS_S_DEFECTIVE_TOKEN`, with nothing charged. A reconnect on a new TCP connection keeps its context. | an unauthenticated teardown; one principal evicting everyone; a pool refusal evicting a context, or a charge never trimmed |
 | §8.1 ctime | An SMB client sets −1 on all four times of an open and writes through it; assert an NFSv3 `GETATTR` shows `ctime` moved. | SMB suspension freezing the NFS ctime |
 | §9.1 stability | Write `DATA_SYNC`, crash the primary, read back. Assert the data and its `size` and `mtime`. Append 10^4 `FILE_SYNC` writes to a new file with the metadata store stalled; assert every reply arrives. Overwrite committed bytes `FILE_SYNC` with the store stalled; assert no success reply until the store commits — `NFS4ERR_DELAY` within the deadline — and that the reply follows that write's existence commit. Same with unstable overwrites and `COMMIT`. | an append waiting on a metadata transaction, or an overwrite answered stable before its existence commit |
 | §9.1 loss verifier | Write unstable, then fail the sync window holding the writes; `COMMIT`. Assert the `COMMIT` succeeds with a verifier different from the writes', the client resends, and the data reads back. | a loss reported as a `COMMIT` error, or a `COMMIT` answered under the old verifier |
@@ -3172,7 +3222,7 @@ method then calls below is
 
 | Operation | Method | Notes |
 | --- | --- | --- |
-| `SETCLIENTID`, `EXCHANGE_ID` | `Propose` | an unconfirmed proposal, no state ([§3.5](#3.5%20Confirming%20a%20client)) |
+| `SETCLIENTID`, `EXCHANGE_ID` | `ClientByName` first, then `Propose` | an unconfirmed proposal, no state; no `Propose` under `UPD_CONFIRMED_REC_A` ([§3.5](#3.5%20Confirming%20a%20client)) |
 | `SETCLIENTID_CONFIRM` | `Connect`, naming the `Proposal` | |
 | `CREATE_SESSION` | `Record`; the first `Connect`, naming the `Proposal`, then `AddSession` (§3.5) | a replay is answered from the record's adapter bytes and calls nothing more |
 | `SEQUENCE` | `Renew`, at most once per renewal interval | the slot table is the adapter's |
