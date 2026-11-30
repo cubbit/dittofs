@@ -653,18 +653,22 @@ func (x *setTime) EncodeWire(v uint32, out *resources.Buf) error {
 func (x *setTime) decodeXDR(d *wire.Decoder, v uint32) {
 	x.How = d.Uint32()
 	switch {
+	case x.How == 0:
 	case x.How == 1:
 		x.Time.decodeXDR(d, v)
 	default:
+		d.NoArm(uint32(x.How))
 	}
 }
 
 func (x *setTime) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	e.Uint32(x.How)
 	switch {
+	case x.How == 0:
 	case x.How == 1:
 		x.Time.encodeXDR(e, out, v)
 	default:
+		e.NoArm(uint32(x.How))
 	}
 }
 
