@@ -240,7 +240,7 @@ func TestTheReplayKeyOfAGSSCall(t *testing.T) {
 	}
 	other := unwrap(h2, c2, 1)
 	if buf, err := w.Lookup(t.Context(), other); buf != nil || err != nil {
-		t.Errorf("another context's call of the same xid and arguments = %v, %v; want a miss", buf, err)
+		t.Errorf("another context's call of the same xid and arguments = %q, %v; want a miss", buf.B, err)
 	}
 	w.Drop(other)
 }
