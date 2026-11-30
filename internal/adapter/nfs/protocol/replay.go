@@ -300,6 +300,102 @@ func (r *replayStage) retryOf(h core.Header) (retryIdentity, []byte, bool) {
 	return id, c.Args(), true
 }
 
+// slotOf is the session and the SEQUENCE a call answered from its slot opens
+// with: a COMPOUND of minor version 1 or more, past the judgement Route makes
+// of its header, whose first operation is SEQUENCE on a session the node holds.
+func (r *replayStage) slotOf(h core.Header) (*Session, wire.Sequence, bool) {
+	hd, gh, ok := headerOf(h)
+	if !ok {
+		return nil, wire.Sequence{}, false
+	}
+
+	c := hd.call()
+
+	_, err := wire.ParseCall(c)
+	if errors.Is(err, wire.ErrNotCall) || c.RPCVersion() != 2 || c.Program() != wire.ProgNFS {
+		return nil, wire.Sequence{}, false
+	}
+
+	// Under RPCSEC_GSS only a data call the GSS stage verified has a slot, as
+	// only one has a cache entry in retryOf.
+	if flavour, _, err := checkAuth(c); err != nil ||
+		flavour == wire.AuthGSS && (gh == nil || gh.ctx == nil || gh.control()) {
+		return nil, wire.Sequence{}, false
+	}
+
+	if minor, _, ok := prefix(hd, gh); !ok || !r.served.minor(core.Version(minor)) {
+		return nil, wire.Sequence{}, false
+	}
+
+	return sequenceOf(r.sessions, h)
+}
+
+// lookupSlot answers the reply the slot keeps for hd's retry, as a fresh copy
+// with hd's transaction ID, or nothing: a new request, a request in flight, a
+// retry of an uncached reply and every error are answered by the SEQUENCE
+// member, from the slot's verdict, and so is a retry on a connection the
+// session is not bound to, under SP4_MACH_CRED or when the session or the
+// connection is gone, which the member refuses. A retry that hits the slot on
+// any other unbound connection binds it.
+func (r *replayStage) lookupSlot(
+	ctx context.Context, hd recorded, sess *Session, seq wire.Sequence,
+) (*resources.Buf, error) {
+	if sess.Protect && r.bound != nil && !r.bound.Has(sess.ID) {
+		return nil, nil
+	}
+
+	if sess.Check(seq.Slot, seq.SeqID, callerKey(hd.(core.Header)), hd.record()) != SlotReplay {
+		return nil, nil
+	}
+
+	// A retry answered here never reaches the SEQUENCE member, so an unbound
+	// connection is bound on the hit as the member would (RFC 8881 section
+	// 2.10.3.1). The member refuses it when Bind does not take it.
+	if r.bound != nil && !r.bound.Has(sess.ID) && !r.sessions.Bind(sess, r.bound) {
+		return nil, nil
+	}
+
+	n, ok := sess.ReplyLen(seq.Slot, seq.SeqID)
+	if !ok {
+		return nil, nil
+	}
+
+	var addr netip.Addr
+	if r.conn != nil {
+		addr = r.conn.Remote()
+	}
+
+	if _, ok := hd.(*gssHeader); ok {
+		n += gssVerfRoom // the verifier the GSS stage signs the copy with
+	}
+
+	buf, err := r.cache.pool.Get(ctx, addr, n)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			// Severed like a stored COMPOUND's resend in lookup: the delay
+			// answers nothing, and a request dropped with its connection
+			// left open is forbidden on TCP (RFC 7530 section 3.1.1).
+			if r.conn != nil {
+				r.conn.Close(ctx.Err())
+			}
+
+			return nil, &vfs.Delay{Cause: vfs.DelayResources}
+		}
+
+		return nil, err
+	}
+
+	if buf.B, ok = sess.AppendReply(buf.B[:0], seq.Slot, seq.SeqID); !ok || len(buf.B) < 4 {
+		buf.Release()
+
+		return nil, nil
+	}
+
+	binary.BigEndian.PutUint32(buf.B, hd.call().XID())
+
+	return buf, nil
+}
+
 // lookup answers h's cached reply as a fresh copy, reserved from the reply
 // budget under ctx, whose deadline passing answers the resources delay the
 // pipeline waits behind; or no buffer and no error when none is cached
@@ -309,6 +405,10 @@ func (r *replayStage) Lookup(ctx context.Context, h core.Header) (*resources.Buf
 	hd, gh, ok := headerOf(h)
 	if !ok {
 		return nil, errors.New("nfs: a replay lookup for a header of another protocol")
+	}
+
+	if sess, seq, ok := r.slotOf(h); ok {
+		return r.lookupSlot(ctx, h.(recorded), sess, seq)
 	}
 
 	id, args, serve := r.retryOf(h)
@@ -388,6 +488,12 @@ func (r *replayStage) Lookup(ctx context.Context, h core.Header) (*resources.Buf
 // with segments lent to it, whose mark it clears without keeping anything: the
 // copy holds reply.B alone, which such a reply would leave short of the message.
 func (r *replayStage) Store(h core.Header, reply *resources.Buf) {
+	if sess, seq, ok := r.slotOf(h); ok {
+		sess.Commit(seq.Slot, h.(recorded).record(), reply.B, seq.CacheThis)
+
+		return
+	}
+
 	id, args, serve := r.retryOf(h)
 
 	if !serve {
@@ -445,6 +551,7 @@ func (r *replayStage) Store(h core.Header, reply *resources.Buf) {
 // ends without one, so the mark cannot hold its retransmission answering
 // nothing forever.
 func (r *replayStage) Drop(h core.Header) {
+	// A slot's mark is cleared by the flow's release, not here.
 	id, args, serve := r.retryOf(h)
 
 	if !serve {

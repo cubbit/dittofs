@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"context"
+
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
@@ -26,6 +28,7 @@ type Protocol struct {
 	errs    *core.ErrorTable // the stages' error table, which every connection shares
 	cache   *replayCache     // the one duplicate-request cache every connection shares
 	limit   int64            // the cache's byte bound
+	reg     *Sessions        // the node's sessions, which the slots of a SEQUENCE belong to
 	gss     *gssTable        // the RPCSEC_GSS contexts every connection shares
 	maxGSS  int              // the context table's cap
 	control *core.OpTable    // RPCSEC_GSS's control procedures
@@ -59,15 +62,18 @@ func SignIn(svc vfs.Service) Option {
 // a connection serves each pair its settings' range names whose table t holds.
 // Its duplicate-request cache answers from the reply budget b hands, pooled
 // for the fresh copies a retransmission reads; with none the cache is not
-// built and no reply is ever answered from another call's bytes. Its
+// built and no reply is ever answered from another call's bytes. reg is the
+// node's sessions, whose slots answer a SEQUENCE's retries; nil: none. Its
 // RPCSEC_GSS contexts are charged to b's connection-state budget, and read
 // c for their idle time and their tickets' ends; with no such budget every
 // context's charge is refused.
-func New(t Tables, b *resources.Budgets, c Clock, opts ...Option) *Protocol {
-	p := &Protocol{tables: t, errs: newErrors(), limit: replayBytes, maxGSS: gssMaxContexts}
+func New(t Tables, b *resources.Budgets, reg *Sessions, c Clock, opts ...Option) *Protocol {
+	p := &Protocol{tables: t, errs: newErrors(), reg: reg, limit: replayBytes, maxGSS: gssMaxContexts}
 	for _, o := range opts {
 		o(p)
 	}
+
+	refuseAfterUncached(t.V4)
 
 	if b != nil && b.Reply != nil {
 		p.cache = newReplayCache(resources.NewBufPool(b.Reply), p.limit)
@@ -97,7 +103,7 @@ func (p *Protocol) Framer() core.Framer { return framer{} }
 // core's defaults; the replay stage is built over the connection's own
 // address and the shared cache, so one cache answers every connection.
 func (p *Protocol) NewConn(c *core.Conn) core.Stages {
-	s := &stage{errs: p.errs, conn: c, control: p.control}
+	s := &stage{errs: p.errs, conn: c, sessions: p.reg, control: p.control}
 	if c != nil {
 		s.served = newServed(c.Settings().(settings.NFS).Versions, p.tables)
 		s.bound = new(Bound)
@@ -109,9 +115,18 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 	// client's NULL pings and an nconnect peer's calls may be AUTH_SYS while
 	// its user's calls are RPCSEC_GSS, as knfsd chooses its authenticator per
 	// request. Overturned if core ever lets a stage be chosen per message.
-	st := core.Stages{Header: s, Router: s, Errors: p.errs, Security: &gssStage{table: p.gss}, Protocol: "nfs3"}
+	st := core.Stages{
+		Header: s, Router: s, Errors: p.errs, Security: &gssStage{table: p.gss},
+		Protocol: "nfs3", Flow: NewFlow(p.reg),
+	}
 	if p.cache != nil {
 		st.Replay = &replayStage{stage: s, cache: p.cache}
+	}
+
+	if s.bound != nil && p.reg != nil {
+		st.OnClose = func(context.Context) {
+			p.reg.Unbound(s.bound)
+		}
 	}
 
 	return st

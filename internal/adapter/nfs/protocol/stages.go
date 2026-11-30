@@ -51,6 +51,12 @@ type header struct{ rec *resources.Buf }
 
 func (h header) call() wire.Call { return wire.Call(h.rec.B) }
 
+// record is the buffer the call came in, which names the request that holds a
+// slot's mark (RFC 21 section 3.1).
+func (h header) record() *resources.Buf {
+	return h.rec
+}
+
 func (h header) Op() uint32 { return h.call().Procedure() }
 
 // Version is the call's version, but for NFS version 4: a COMPOUND's minor
@@ -77,6 +83,7 @@ type stage struct {
 	errs        *core.ErrorTable
 	conn        *core.Conn
 	bound       *Bound        // the connection's sessions; nil without a connection
+	sessions    *Sessions     // the node's sessions, which a SEQUENCE's slot is found in; nil: none
 	control     *core.OpTable // RPCSEC_GSS's control procedures
 	established atomic.Bool
 }
@@ -93,9 +100,10 @@ func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 		return nil, err
 	}
 	if errors.Is(err, wire.ErrNotCall) {
-		return header{rec}, nil
+		return header{rec: rec}, nil
 	}
-	return header{rec}, err
+
+	return header{rec: rec}, err
 }
 
 // Encode writes the reply for s, the two high bits telling a program's status
@@ -226,8 +234,13 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 		// until the compound's last member has run. Overturned if core ever
 		// releases a request before its compound's members finish with the
 		// state.
+		//
+		// decision: Route sets the level a compound starts at, from its minor
+		// version alone, so every member is judged against the same start and
+		// only the SEQUENCE member raises it (see compoundLevel). Overturned if
+		// the level must depend on the call's credential.
 		cr := &compoundRequest{
-			req: core.Request{Version: h.Version(), Level: core.NeedsNothing, Conn: s.conn},
+			req: core.Request{Version: h.Version(), Level: compoundLevel(minor), Conn: s.conn},
 		}
 		cr.req.State = &cr.state
 
@@ -235,6 +248,9 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 		if err := s.build(&cr.req, &cr.gids, flavour, parms, c, gh); err != nil {
 			return nil, nil, err
 		}
+
+		s.sequence(&cr.req, &cr.state, h)
+
 		return table, &cr.req, nil
 	}
 
@@ -263,6 +279,57 @@ func (s *stage) routeControl(gh *gssHeader) (*core.OpTable, *core.Request, error
 	r := &core.Request{Level: core.NeedsNothing, Conn: s.conn, State: gh, Protocol: callProtocol(c.Program(), c.Version())}
 	r.Call = vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofNone, Protection: vfs.ProtectionNone, Client: addr}}
 	return s.control, r, nil
+}
+
+// compoundLevel is the level a COMPOUND of minor version minor starts at: an
+// NFSv4.0 call has no session to open and is at the session level; an NFSv4.1
+// call is negotiated, and reaches the session level through its SEQUENCE (RFC
+// 21 section 11.5).
+//
+// decision: an NFSv4.0 compound starts at the session level and an NFSv4.1 one
+// at the negotiated level, where its SEQUENCE raises it, so a member that needs
+// a session before SEQUENCE is refused NFS4ERR_OP_NOT_IN_SESSION; one that
+// needs a negotiation or a tree, which no NFSv4 row does, is the fault.
+// Overturned if an NFSv4 row needs a tree, or if NFSv4.0 gains a session.
+func compoundLevel(minor int) core.Needs {
+	if minor == 0 {
+		return core.NeedsSession
+	}
+
+	return core.NeedsNegotiated
+}
+
+// sequence reads what the SEQUENCE a COMPOUND of minor version 1 or more opens
+// with names, for that member to judge: the caller's key and the buffer that
+// holds the slot's mark, and, where the node holds the session, the call's
+// session and client (RFC 21 sections 3.1 and 11.5). A session the node does
+// not hold leaves them zero, which SEQUENCE answers BADSESSION.
+//
+// decision: the header reads SEQUENCE's fields, because the duplicate-request
+// lookup and the flow admit take only the header, and the SEQUENCE member alone
+// judges them and answers each sequence error as its own result, so the reply
+// carries SEQUENCE's result and never a status alone. Overturned if Lookup or
+// Admit are given the call's request in the header's place.
+//
+// The caller's key is read from h as the GSS stage left it, so an RPCSEC_GSS
+// call's carries its principal and service, as the flow's mark does.
+func (s *stage) sequence(r *core.Request, st *State, h core.Header) {
+	hd, _, _ := headerOf(h)
+
+	seq, ok := hd.call().Sequence()
+	if !ok {
+		return
+	}
+
+	st.SeqFirst, st.SeqKey, st.SeqOwner = true, callerKey(h), hd.rec
+
+	if s.sessions == nil {
+		return
+	}
+
+	if sess, ok := s.sessions.Get(seq.Session); ok {
+		r.Call.Session, r.Call.Client = sess.Ref, sess.Client
+	}
 }
 
 // callRequest is a call's request and the group list its Identity's claims

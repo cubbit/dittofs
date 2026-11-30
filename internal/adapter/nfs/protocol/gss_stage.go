@@ -77,6 +77,16 @@ func (h *gssHeader) Version() core.Version {
 // control reports whether the credential names a control procedure.
 func (h *gssHeader) control() bool { return h.cred.Proc != wire.GSSProcData }
 
+// gssIdentity is the principal the call's context proved and its
+// credential's service, which a slot's caller key holds; a call nothing
+// proved has the zero principal.
+func (h *gssHeader) gssIdentity() (vfs.Principal, uint32) {
+	if h.ctx == nil {
+		return vfs.Principal{}, h.cred.Service
+	}
+	return h.ctx.principal, h.cred.Service
+}
+
 // headerOf is h as the stages read it: the record's view, and the GSS header
 // it is part of where the GSS stage read its credential.
 func headerOf(h core.Header) (header, *gssHeader, bool) {

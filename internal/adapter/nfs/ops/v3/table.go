@@ -6,7 +6,6 @@ package v3
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 )
 
@@ -18,7 +17,7 @@ const nfs3 = "nfs3"
 func Table() *core.OpTable {
 	nullRow := core.Row[void, void](0, "NULL", core.NeedsNothing, null)
 	nullRow.Versions = core.Range{First: wire.VersNFS3, Last: wire.VersNFS3}
-	t := core.NewOpTable(protocol.ErrorTable(core.Status(wire.NFS3ErrServerFault)), false, nullRow)
+	t := core.NewOpTable(errorTable(), false, nullRow)
 	t.Protocol = nfs3
 
 	return t

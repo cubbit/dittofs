@@ -22,13 +22,44 @@ const (
 	ProcCompound uint32 = 1
 )
 
-// The program statuses the adapter's tables answer with (RFC 21 section
-// 11.5): NFSv3's fault, from RFC 1813 section 2.6, and the nfsstat4 values,
+// The nfsstat3 values, every status an NFSv3 procedure's result begins with
+// (RFC 1813 section 2.6).
+const (
+	NFS3OK             uint32 = 0     // NFS3_OK
+	NFS3ErrPerm        uint32 = 1     // NFS3ERR_PERM
+	NFS3ErrNoEnt       uint32 = 2     // NFS3ERR_NOENT
+	NFS3ErrIO          uint32 = 5     // NFS3ERR_IO
+	NFS3ErrNXIO        uint32 = 6     // NFS3ERR_NXIO
+	NFS3ErrAcces       uint32 = 13    // NFS3ERR_ACCES
+	NFS3ErrExist       uint32 = 17    // NFS3ERR_EXIST
+	NFS3ErrXDev        uint32 = 18    // NFS3ERR_XDEV
+	NFS3ErrNoDev       uint32 = 19    // NFS3ERR_NODEV
+	NFS3ErrNotDir      uint32 = 20    // NFS3ERR_NOTDIR
+	NFS3ErrIsDir       uint32 = 21    // NFS3ERR_ISDIR
+	NFS3ErrInval       uint32 = 22    // NFS3ERR_INVAL
+	NFS3ErrFBig        uint32 = 27    // NFS3ERR_FBIG
+	NFS3ErrNoSpc       uint32 = 28    // NFS3ERR_NOSPC
+	NFS3ErrROFS        uint32 = 30    // NFS3ERR_ROFS
+	NFS3ErrMLink       uint32 = 31    // NFS3ERR_MLINK
+	NFS3ErrNameTooLong uint32 = 63    // NFS3ERR_NAMETOOLONG
+	NFS3ErrNotEmpty    uint32 = 66    // NFS3ERR_NOTEMPTY
+	NFS3ErrDQuot       uint32 = 69    // NFS3ERR_DQUOT
+	NFS3ErrStale       uint32 = 70    // NFS3ERR_STALE
+	NFS3ErrRemote      uint32 = 71    // NFS3ERR_REMOTE
+	NFS3ErrBadHandle   uint32 = 10001 // NFS3ERR_BADHANDLE
+	NFS3ErrNotSync     uint32 = 10002 // NFS3ERR_NOT_SYNC
+	NFS3ErrBadCookie   uint32 = 10003 // NFS3ERR_BAD_COOKIE
+	NFS3ErrNotSupp     uint32 = 10004 // NFS3ERR_NOTSUPP
+	NFS3ErrTooSmall    uint32 = 10005 // NFS3ERR_TOOSMALL
+	NFS3ErrServerFault uint32 = 10006 // NFS3ERR_SERVERFAULT
+	NFS3ErrBadType     uint32 = 10007 // NFS3ERR_BADTYPE
+	NFS3ErrJukebox     uint32 = 10008 // NFS3ERR_JUKEBOX
+)
+
+// The nfsstat4 values the adapter's tables answer with (RFC 21 section 11.5),
 // from RFC 7530 section 13 and RFC 8881 section 15. NFS4ERR_REP_TOO_BIG and
 // NFS4ERR_TOO_MANY_OPS are NFSv4.1's; NFSv4.0 has neither.
 const (
-	NFS3ErrServerFault uint32 = 10006 // NFS3ERR_SERVERFAULT
-
 	NFS4ErrPerm              uint32 = 1     // NFS4ERR_PERM
 	NFS4ErrNoEnt             uint32 = 2     // NFS4ERR_NOENT
 	NFS4ErrAccess            uint32 = 13    // NFS4ERR_ACCESS
@@ -46,10 +77,17 @@ const (
 	NFS4ErrNotSame           uint32 = 10027 // NFS4ERR_NOT_SAME
 	NFS4ErrBadXDR            uint32 = 10036 // NFS4ERR_BADXDR
 	NFS4ErrOpIllegal         uint32 = 10044 // NFS4ERR_OP_ILLEGAL
+	NFS4ErrBadSession        uint32 = 10052 // NFS4ERR_BADSESSION
+	NFS4ErrBadSlot           uint32 = 10053 // NFS4ERR_BADSLOT
+	NFS4ErrConnNotBound      uint32 = 10055 // NFS4ERR_CONN_NOT_BOUND_TO_SESSION
 	NFS4ErrSeqMisordered     uint32 = 10063 // NFS4ERR_SEQ_MISORDERED
+	NFS4ErrSequencePos       uint32 = 10064 // NFS4ERR_SEQUENCE_POS
 	NFS4ErrRepTooBig         uint32 = 10066 // NFS4ERR_REP_TOO_BIG
+	NFS4ErrRetryUncachedRep  uint32 = 10068 // NFS4ERR_RETRY_UNCACHED_REP
 	NFS4ErrTooManyOps        uint32 = 10070 // NFS4ERR_TOO_MANY_OPS
+	NFS4ErrOpNotInSession    uint32 = 10071 // NFS4ERR_OP_NOT_IN_SESSION
 	NFS4ErrClientIDBusy      uint32 = 10074 // NFS4ERR_CLIENTID_BUSY
+	NFS4ErrSeqFalseRetry     uint32 = 10076 // NFS4ERR_SEQ_FALSE_RETRY
 	NFS4ErrEncrAlgUnsupp     uint32 = 10079 // NFS4ERR_ENCR_ALG_UNSUPP
 )
 
