@@ -72,7 +72,10 @@ func replayed(ceiling int64) (*replayStage, *resources.WaitBudget) {
 		conn:   &core.Conn{},
 	}
 
-	return &replayStage{stage: s, cache: newReplayCache(resources.NewBufPool(budget))}, budget
+	return &replayStage{
+		stage: s,
+		cache: newReplayCache(resources.NewBufPool(budget), replayBytes),
+	}, budget
 }
 
 // sysCall is an AUTH_SYS NFSv3 call of the given procedure, at the xid, with

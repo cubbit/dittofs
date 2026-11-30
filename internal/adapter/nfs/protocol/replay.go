@@ -175,13 +175,16 @@ type replayCache struct {
 	head    int32   // the most recently used, -1 none
 	tail    int32
 	bytes   int64 // charged for live entries, replies and overhead
+	limit   int64 // the most bytes the cache holds
 }
 
 // newReplayCache is the cache whose copies the pool hands out: the adapter's
 // reply budget, so a retransmission's copy is charged as its first call's
-// reply was.
-func newReplayCache(pool *resources.BufPool) *replayCache {
-	return &replayCache{pool: pool, m: make(map[replayKey]int32), head: -1, tail: -1}
+// reply was. It holds at most limit bytes.
+func newReplayCache(pool *resources.BufPool, limit int64) *replayCache {
+	return &replayCache{
+		pool: pool, limit: limit, m: make(map[replayKey]int32), head: -1, tail: -1,
+	}
 }
 
 // replayStage is one connection's view of the shared cache: the stage whose
@@ -504,7 +507,7 @@ func (p *replayCache) slot() int32 {
 // evict drops the least recently used entries until the byte bound is met
 // again, keep the entry just stored. The cache's mutex is held.
 func (p *replayCache) evict(keep replayKey) {
-	for p.bytes > replayBytes && p.tail >= 0 {
+	for p.bytes > p.limit && p.tail >= 0 {
 		i := p.tail
 		e := &p.entries[i]
 
