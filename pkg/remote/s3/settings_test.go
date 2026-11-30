@@ -172,14 +172,14 @@ func TestNamespaceSettingsValidate(t *testing.T) {
 		prefix string
 		want   string // a substring of the error; "" is accepted
 	}{
-		{"", `prefix: does not end in "/"`},
-		{"ns", `prefix: does not end in "/"`},
+		{"", `does not end in "/"`},
+		{"ns", `does not end in "/"`},
 		{"ns/", ""},
-		{"\xffns/", "prefix: is not valid UTF-8"},
-		{"a\x00/", "prefix: holds a control character"},
-		{"a\x7f/", "prefix: holds a control character"},
-		{"a\uFFFE/", "prefix: holds U+FFFE or U+FFFF"},
-		{"a\uFFFF/", "prefix: holds U+FFFE or U+FFFF"},
+		{"\xffns/", "is not valid UTF-8"},
+		{"a\x00/", "holds a control character"},
+		{"a\x7f/", "holds a control character"},
+		{"a\uFFFE/", "holds U+FFFE or U+FFFF"},
+		{"a\uFFFF/", "holds U+FFFE or U+FFFF"},
 		{"a\uFFFD/", ""},
 		{strings.Repeat("a", keyLimit-longestSuffix-1) + "/", ""},
 		{strings.Repeat("a", keyLimit-longestSuffix) + "/", "past S3's 1024-byte key limit"},

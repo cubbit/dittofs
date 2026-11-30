@@ -510,11 +510,15 @@ func FormatVersion(field string) Option {
 // keys carry
 // the name of the thing between the prefix and the field.
 //
-// decision: built for the one bare key a node declares today,
-// connection_limit; the other keys RFC 13's Appendix B writes without a
-// prefix do not fit it, atime being per share, upload_workers sharing a row
-// with fetch_workers, and the rest having no section yet. Withdraw the
-// option once Of can declare a bare key some cheaper way.
+// decision: built for the bare key connection_limit, and used as well to give
+// a dotted key a section of its own, remote.prefix and
+// remote.block_format_version, at another scope than the remote section
+// whose prefix they share, since a key belongs to the section with the
+// longest prefix. The other keys RFC 13's Appendix B writes without a prefix
+// do not fit it, atime being per share, upload_workers sharing a row with
+// fetch_workers, and the rest having no section yet. Withdraw the option only
+// once Of can declare both a bare key and a key of its own under another
+// section's prefix some cheaper way.
 func SelfKey() Option {
 	return Option{kind: optSelfKey}
 }
