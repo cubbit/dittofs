@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"iter"
 	"log/slog"
@@ -52,9 +53,9 @@ type Put struct {
 	// waits for its plan rather than measuring again, and gives up when its
 	// ctx ends.
 	slot chan struct{}
-	// planning, when set, is called as a plan starts, measured or not,
-	// holding the slot.
-	planning func()
+	// waiting, when set, is called as an Attempt starts to wait for the
+	// slot; planning, as a plan starts, measured or not, holding the slot.
+	waiting, planning func()
 
 	mu     sync.Mutex
 	plan   *plan   // the plan kept across Attempts, nil until one is planned or after a drop
@@ -135,6 +136,9 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 // slot, so overlapping Attempts plan once. An Attempt whose ctx ends while it
 // waits for the slot returns the ctx's error.
 func (p *Put) planned(ctx context.Context, buf []byte, took *time.Duration) (*plan, error) {
+	if p.waiting != nil {
+		p.waiting()
+	}
 	select {
 	case p.slot <- struct{}{}:
 	case <-ctx.Done():
@@ -177,8 +181,8 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 		return nil, fmt.Errorf("codec: the store takes checksum kind %d, which the codec does not know: %w", kind, remote.ErrInvalid)
 	}
 	h := &header{version: s.cfg.Version, name: p.name, nonce: p.nonce, chain: p.pin.ID()}
-	declared := true // every chunk's length is declared
-	var crcs []uint32
+	declared := true  // every chunk's length is declared
+	var bodies uint32 // the bodies' CRC32C so far, when the store takes one
 	for c, err := range p.src {
 		if err != nil {
 			return nil, err
@@ -218,10 +222,12 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 			if err != nil {
 				return err
 			}
-			h.census = append(h.census, census...)
+			if h.census, err = canonical(append(h.census, census...)); err != nil {
+				return err
+			}
 			n = len(body)
 			if kind == remote.ChecksumCRC32C {
-				crcs = append(crcs, crc32c(body))
+				bodies = crc32cCombine(bodies, crc32c(body), int64(len(body)))
 			}
 			return nil
 		})
@@ -232,10 +238,6 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 	}
 	if len(h.index) == 0 {
 		return nil, fmt.Errorf("codec: a block of no chunk: %w", remote.ErrInvalid)
-	}
-	var err error
-	if h.census, err = canonical(h.census); err != nil {
-		return nil, err
 	}
 	// Every chunk is encoded under the whole census, so RFC 4 §3.2's per-chunk
 	// bound is the census's own, at any chunk count; it also meets the
@@ -255,25 +257,16 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 		return nil, fmt.Errorf("codec: a block of %d bytes, past the 4 GiB a body offset addresses: %w", size, remote.ErrInvalid)
 	}
 	pl := &plan{h: h, size: size, exact: declared && kind != remote.ChecksumCRC32C}
+	var err error
 	switch kind {
 	case remote.ChecksumCRC32C:
 		err = s.work(ctx, took, func() error {
-			sum := crc32c(encodeHeader(nil, h))
-			for i, e := range h.index {
-				sum = crc32cCombine(sum, crcs[i], int64(e.length))
-			}
+			sum := crc32cCombine(crc32c(encodeHeader(nil, h)), bodies, size-int64(h.size()))
 			pl.sum = binary.BigEndian.AppendUint32(nil, sum)
 			return nil
 		})
 	case remote.ChecksumMD5:
-		// The second pass is the send into the hash, so the sum covers the
-		// bytes an Attempt sends by construction, every refusal of the send
-		// included.
-		body := p.send(ctx, remote.Meter{}, pl, buf)
-		sum := md5.New()
-		_, err = io.Copy(sum, body)
-		body.close(took)
-		pl.sum = sum.Sum(nil)
+		pl.sum, err = p.md5Of(ctx, pl, buf, took)
 	}
 	if err != nil {
 		return nil, err
@@ -282,6 +275,21 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 		s.rec.MeasuringPass()
 	}
 	return pl, nil
+}
+
+// md5Of is the MD5 of the block pl plans: a second pass that is the send
+// itself, each body hashed under the CPU token that encoded it, so the sum
+// covers the bytes an Attempt sends by construction, every refusal of the
+// send included.
+func (p *Put) md5Of(ctx context.Context, pl *plan, buf []byte, took *time.Duration) ([]byte, error) {
+	body := p.send(ctx, remote.Meter{}, pl, buf)
+	defer body.close(took) // a transform that panics still ends the pull over src
+	body.sum = md5.New()
+	_, _ = body.sum.Write(body.pending) // the header; a hash never fails a write
+	if _, err := io.Copy(io.Discard, body); err != nil {
+		return nil, err
+	}
+	return body.sum.Sum(nil), nil
 }
 
 // ids is the header's chunk IDs, in index order: what the name derives from.
@@ -385,7 +393,8 @@ type sender struct {
 	ctx   context.Context
 	m     remote.Meter
 	h     *header
-	exact bool // the plan's: every chunk's descriptors equal the census
+	exact bool      // the plan's: every chunk's descriptors equal the census
+	sum   hash.Hash // when set, each body is written into it as it is encoded
 	next  func() (remote.Chunk, error, bool)
 	stop  func()
 
@@ -464,8 +473,11 @@ func (r *sender) fill() error {
 		unlisted := func(x censusEntry) bool {
 			return !slices.ContainsFunc(r.h.census, func(h censusEntry) bool { return compareCensus(&h, &x) == 0 })
 		}
-		if r.exact && len(census) != len(r.h.census) || slices.ContainsFunc(census, unlisted) {
+		if (r.exact && len(census) != len(r.h.census)) || slices.ContainsFunc(census, unlisted) {
 			return fmt.Errorf("codec: chunk %d was encoded under other transforms or material than the header's census: %w", i, remote.ErrInvalid)
+		}
+		if r.sum != nil {
+			_, _ = r.sum.Write(body)
 		}
 		r.pending, r.i = body, i+1
 		return nil

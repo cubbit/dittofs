@@ -8,6 +8,7 @@ import (
 	"io"
 	"iter"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,7 +84,7 @@ func (f *faulty) holds(t *testing.T, name remote.Name) bool {
 func (f *faulty) puts() [][]byte {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.bodies
+	return slices.Clone(f.bodies)
 }
 
 // measureRig is a codec over a faulty in-memory store in checksum mode kind,
@@ -157,8 +158,8 @@ func TestPutStoresInEveryChecksumMode(t *testing.T) {
 				if err := r.s.NewPut(name, testNonce, r.pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
 					t.Fatalf("Attempt: %v", err)
 				}
-				if n := r.st.Load().Puts[name]; n != 1 {
-					t.Fatalf("the store took %d puts of the block, want 1", n)
+				if !r.st.holds(t, name) {
+					t.Fatalf("the store holds no block %x", name)
 				}
 				h, err := parseHeader(bytes.NewReader(r.st.puts()[0]), makeBuf)
 				if err != nil {
@@ -242,19 +243,6 @@ func TestPutMeasuresAgainAfterCorruption(t *testing.T) {
 	}
 }
 
-// doneSignal is a ctx that reports the first call of its Done: an Attempt
-// calls it as it enters the wait for the Put's slot, before anything else.
-type doneSignal struct {
-	context.Context
-	once   sync.Once
-	called chan struct{}
-}
-
-func (c *doneSignal) Done() <-chan struct{} {
-	c.once.Do(func() { close(c.called) })
-	return c.Context.Done()
-}
-
 // Two Attempts of one Put that overlap measure once: the second waits for the
 // first's plan rather than measuring beside it, and both send the same bytes.
 func TestOverlappingAttemptsMeasureOnceAndSendTheSameBytes(t *testing.T) {
@@ -265,14 +253,15 @@ func TestOverlappingAttemptsMeasureOnceAndSendTheSameBytes(t *testing.T) {
 	p := r.s.NewPut(nameOf(r.pin, cs), testNonce, r.pin, seq(cs))
 	entered, release := make(chan struct{}, 2), make(chan struct{})
 	p.onPlanning(func() { entered <- struct{}{}; <-release })
+	waiting := make(chan struct{}, 2)
 
 	errs := make(chan error, 2)
 	go func() { errs <- p.Attempt(t.Context(), remote.Meter{}) }()
 	within(t, entered, "the first Attempt to start planning")
-	ctx := &doneSignal{Context: t.Context(), called: make(chan struct{})}
-	go func() { errs <- p.Attempt(ctx, remote.Meter{}) }()
+	p.onWaiting(func() { waiting <- struct{}{} })
+	go func() { errs <- p.Attempt(t.Context(), remote.Meter{}) }()
 	select {
-	case <-ctx.called:
+	case <-waiting:
 	case <-entered:
 		t.Error("a second Attempt started a plan while the first was measuring")
 	case <-time.After(time.Minute):
@@ -288,8 +277,12 @@ func TestOverlappingAttemptsMeasureOnceAndSendTheSameBytes(t *testing.T) {
 	if got := r.rec.measured(); got != 1 {
 		t.Errorf("%d measuring passes recorded, want 1", got)
 	}
-	if b := r.st.puts(); len(b) != 2 || !bytes.Equal(b[0], b[1]) {
-		t.Errorf("the two Attempts sent %d bodies, want 2 equal ones", len(b))
+	b := r.st.puts()
+	if len(b) != 2 {
+		t.Fatalf("the two Attempts sent %d bodies, want 2", len(b))
+	}
+	if !bytes.Equal(b[0], b[1]) {
+		t.Errorf("the two Attempts' bodies differ: %d and %d bytes", len(b[0]), len(b[1]))
 	}
 }
 

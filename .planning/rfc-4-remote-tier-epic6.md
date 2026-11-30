@@ -528,7 +528,7 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   the header's CRC combined with each body's; the MD5 sum over the header and the bodies, a second
   measuring pass when the lengths were measured; the plan kept across `Attempt`s, behind D8's
   slot, and dropped after `ErrCorrupt`; `MeasuringPass` once per plan measured (D7); the CPU token
-  on every pass. `export_test.go`'s pause inside the measuring pass, set per instance. Consumed by
+  on every pass. `export_test.go`'s pauses as a plan starts, holding the slot, and as an `Attempt` starts to wait for it, set per instance. Consumed by
   T6.5 and T6.8.
 - **Acceptance criteria:**
   - For any split of any byte string into a prefix and a suffix, the combine of their CRC32Cs
@@ -549,8 +549,8 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   mode MD5, 3 then 1 (catches a plan not kept, or MD5's second pass skipped, R25, R27). A fault
   wrapper (kind 3) that flips a byte of the first put's body: `ErrCorrupt`, then the next
   `Attempt` measures again, shown by the `Recorder` sink's second `MeasuringPass` (catches a plan
-  kept after corruption, R27, R38). The pause hook holds the first `Attempt` inside its measuring
-  pass while a second starts: one `MeasuringPass` recorded, and a pass-through wrapper recording
+  kept after corruption, R27, R38). The pause hook holds the first `Attempt` as its plan starts,
+  holding the slot, while a second starts: one `MeasuringPass` recorded, and a pass-through wrapper recording
   each put's body shows both bodies equal (catches two measurements racing to install, R28, R29).
   A first `Attempt` paused after it sent, a second that drops nothing and stores, then the first
   ending in `ErrCorrupt` from a fault wrapper: a third `Attempt` does not measure (catches a drop
