@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"runtime"
+	"runtime/debug"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -176,12 +177,16 @@ func TestSeededPrefix(t *testing.T) {
 // buffer allocates nothing in any Read, and the reader holds no buffer of the
 // input's size, so a count taken over these inputs counts only the code under
 // test. The counts are taken over the whole stream rather than per call, so a
-// reader that allocates on some reads only is caught too.
+// reader that allocates on some reads only is caught too. MemStats counts the
+// whole process, and a collection running in the window allocates, so it
+// counts on one P with the collector held off. Both settings are process-wide,
+// so it must never call t.Parallel.
 func TestAllocsSeededInput(t *testing.T) {
 	if prof.RaceEnabled {
 		t.Skip("allocation counts are taken without the race detector")
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 
 	buf := make([]byte, 1<<20)
 	for _, k := range kinds {
