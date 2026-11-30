@@ -2,6 +2,7 @@ package v4
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
@@ -92,6 +93,7 @@ func Table(h *Handlers) *core.OpTable {
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
 		sequenceRow,
 	)
+	wrapBounds(members)
 	members.ReadOp, members.EncodeResult = readOp, encodeResult
 	t := core.NewOpTable(compoundErrors(), false, nullRow, &core.Op{
 		Code:       wire.ProcCompound,
@@ -112,6 +114,89 @@ func Table(h *Handlers) *core.OpTable {
 func from(first core.Version, op *core.Op) *core.Op {
 	op.Versions = core.Range{First: first, Last: lastMinor}
 	return op
+}
+
+// wrapBounds holds the Bound hook of every row of the members' table to the
+// session's reply budget, once, so each row it holds is covered (RFC 20 section
+// 4.3). A row that clamps its own reply is wrapped with wrapBound(row, true)
+// instead, and added to the table after this call.
+func wrapBounds(members *core.OpTable) {
+	for _, row := range members.Ops {
+		wrapBound(row, false)
+	}
+}
+
+// wrapBound is row with its Bound held to the session's reply budget: once
+// SEQUENCE has set the budget, the bound a member's hook answers, and its result
+// head, is compared with what is left of it and debited, and a member that does
+// not fit is refused alone, before it runs. SEQUENCE keeps one result head in
+// reserve for the refused member's own, so the reply stays within what the session
+// granted (RFC 8881 section 2.10.6.4; RFC 20 section 4.3), but for the cached size
+// after a clamping READ. Core asks a member's hook twice before any member runs and
+// a third time just before it does; the budget is set by the first member, so only
+// the third ask finds one, and the wrapper holds no count of asks.
+//
+// A row that clamps its own reply, a READ, is held to the grant by its own hook,
+// which lowers the room core hands it by State.Grant's shortfall from the record
+// cap and by one result head for each member after SEQUENCE, since no bound counts
+// a member's head; once that hook has run the wrapper clears the marker, so no
+// member after it is refused for the bytes it left, a truncated reply's rest being
+// the client's next call (RFC 20 section 4.3).
+//
+// decision: the debit is the bound the hook answers, the unit of the record cap,
+// not the bytes the reply then writes, which are never more.
+//
+// ponytail: a member refused under sa_cachethis because it does not fit the cached
+// size answers NFS4ERR_REP_TOO_BIG, where RFC 8881 section 2.10.6.4 requires
+// NFS4ERR_REP_TOO_BIG_TO_CACHE: Bound reports only ok or not. The refused member's
+// result head is the reserve SEQUENCE kept, so the reply stays within the cached
+// size and a resend is answered from the slot, unless a READ that clamped its
+// reply came before it (a member after a clamp is not held to the budget). Make
+// Bound return an error in RFC 20's core and map the cached refusal to
+// errRepTooBigToCache. The wrap also costs a closure per decoded member, like
+// refuseAfterUncached's.
+func wrapBound(row *core.Op, clamps bool) *core.Op {
+	decode := row.Decode
+
+	row.Decode = func(b []byte, v core.Version) (core.Invocation, int, error) {
+		inv, n, err := decode(b, v)
+		if err != nil || inv.Bound == nil {
+			return inv, n, err
+		}
+
+		bound := inv.Bound
+
+		inv.Bound = func(r *core.Request, room int) (int, bool) {
+			size, ok := bound(r, room)
+
+			st, isState := r.State.(*protocol.State)
+			if !ok || !isState || !st.Budgeted {
+				return size, ok
+			}
+
+			if clamps {
+				st.Budgeted = false
+
+				return size, ok
+			}
+
+			need := wire.ResultHeadLen + size
+			if need > st.MaxReply || st.Cached && need > st.MaxCached {
+				return 0, false
+			}
+
+			st.MaxReply -= need
+			if st.Cached {
+				st.MaxCached -= need
+			}
+
+			return size, true
+		}
+
+		return inv, n, err
+	}
+
+	return row
 }
 
 // argop is nfs_argop4's head: a member's operation code.
