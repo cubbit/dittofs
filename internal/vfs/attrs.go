@@ -58,7 +58,7 @@ func (fs *Filesystem) GetAttr(ctx context.Context, c vfs.Call, h vfs.Handle) (vf
 		if !ok {
 			return vfs.File{}, vfs.ErrStale
 		}
-		return pseudoFile(t, n), nil
+		return fs.pseudoFile(ctx, c, hostLock, t, n)
 	}
 	if err := fs.authz.Decide(ctx, a.caller, vfs.OpGetAttr, h, nil, nil, entity.ReadAttributes); err != nil {
 		return vfs.File{}, storeErr(err)

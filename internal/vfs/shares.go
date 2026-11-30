@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/netip"
 	"slices"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/vfs/pseudofs"
 	"github.com/cubbit/dittofs/pkg/identity"
@@ -144,12 +145,15 @@ func refused(err error) bool {
 	return errors.Is(err, vfs.ErrStale) || errors.Is(err, vfs.ErrWrongSecurity) || errors.Is(err, vfs.ErrAccess)
 }
 
-// SecInfo is the flavours a client may use for the object name names in dir:
-// in a pseudo directory, a share's own for the place it is mounted, and
-// every flavour admitted by a share below that admits the client for a
-// directory above shares; in a share, the share's own. A share is admitted
-// with its state and client rules but not its security minimums, since what
-// SecInfo answers is how to meet them.
+// SecInfo is the flavours a client may use for the object name names in dir,
+// an empty name naming dir itself: in a pseudo directory, a share's own for
+// the place it is mounted, and every flavour admitted by a share below that
+// admits the client for a directory above shares; in a share, the share's
+// own, but for ".." at its root from a call that sees the pseudo-filesystem,
+// which names the pseudo directory the share is mounted in, as Lookup
+// answers it (RFC 17 §5.10). A share is admitted with its state and client
+// rules but not its security minimums, since what SecInfo answers is how to
+// meet them; ".." at a share's root is admitted to the share first.
 //
 // ponytail: in a share, name is not looked up: the answer is the share's
 // flavours whether or not name exists. Look it up, answering ErrNotFound,
@@ -160,23 +164,44 @@ func (fs *Filesystem) SecInfo(ctx context.Context, c vfs.Call, dir vfs.Handle, n
 		return nil, err
 	}
 	defer done()
-	var share *[16]byte
-	var below [][16]byte
 	if pseudofs.IsHandle(dir) {
-		n, _, err := fs.pseudoChild(ctx, dir, name)
+		var n *pseudofs.Node
+		if len(name) == 0 {
+			n, err = fs.pseudoNode(ctx, dir)
+		} else {
+			n, _, err = fs.pseudoChild(ctx, c, dir, name)
+		}
 		if err != nil {
 			return nil, err
 		}
-		share, below = n.Share, n.Shares
-	} else {
-		in, _, err := dir.Parse()
-		if err != nil {
-			return nil, vfs.ErrStale
-		}
-		share = (*[16]byte)(&in)
+		return fs.nodeFlavors(ctx, c, n)
 	}
-	if share != nil {
-		a, release, err := fs.admit(ctx, c, *share, unsecured)
+	share, file, err := dir.Parse()
+	if err != nil {
+		return nil, vfs.ErrStale
+	}
+	a, release, err := fs.admit(ctx, c, share, unsecured)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if string(name) != ".." || file != a.share.Root || !seesPseudoFS(c) {
+		return flavors(a.policy), nil
+	}
+	n, _, err := fs.mount(ctx, share)
+	if err != nil {
+		return nil, err
+	}
+	return fs.nodeFlavors(ctx, c, n.Parent)
+}
+
+// nodeFlavors is SecInfo's answer for the pseudo-filesystem node n: the
+// flavours of the share mounted there, admitted to it without its security
+// minimums, or every flavour of each share below that would admit the call
+// so, in the shares' order, none twice.
+func (fs *Filesystem) nodeFlavors(ctx context.Context, c vfs.Call, n *pseudofs.Node) ([]vfs.AuthFlavor, error) {
+	if n.Share != nil {
+		a, release, err := fs.admit(ctx, c, *n.Share, unsecured)
 		if err != nil {
 			return nil, err
 		}
@@ -184,7 +209,7 @@ func (fs *Filesystem) SecInfo(ctx context.Context, c vfs.Call, dir vfs.Handle, n
 		return flavors(a.policy), nil
 	}
 	var out []vfs.AuthFlavor
-	for _, share := range below {
+	for _, share := range n.Shares {
 		a, ok, err := fs.wouldAdmit(ctx, c, share, unsecured)
 		if err != nil {
 			return nil, err
@@ -201,11 +226,20 @@ func (fs *Filesystem) SecInfo(ctx context.Context, c vfs.Call, dir vfs.Handle, n
 	return out, nil
 }
 
-// StatFS is the share's usage and share-wide quota, and what its files can
-// carry; inside a project, for bytes and for files each, the project's usage
-// and quota where they leave less room under the hard limit than the share's.
+// pseudoCapabilities is what a pseudo directory reports it can carry: the
+// installation's fixed capabilities, so it reports a filesystem's attributes
+// as a share does (RFC 17 §4.9).
+var pseudoCapabilities = vfs.Capabilities{
+	CaseSensitive: true, CasePreserving: true, MaxNameBytes: 255, UTF8Only: true, TimeGranularity: time.Nanosecond,
+}
+
+// StatFS is the share's usage and share-wide quota, what its files can
+// carry, and the number of the pseudo-filesystem node it is mounted on;
+// inside a project, for bytes and for files each, the project's usage and
+// quota where they leave less room under the hard limit than the share's.
 // A quota with no hard limit leaves unbounded room and is never the tighter.
-// A pseudo directory holds nothing and answers the zero info.
+// A pseudo directory holds nothing, is mounted on nothing, and answers the
+// pseudo-filesystem's capabilities alone.
 func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs.FilesystemInfo, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -214,7 +248,10 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 	defer done()
 	a, release, err := fs.admitHandle(ctx, c, h)
 	if err != nil || a == nil {
-		return vfs.FilesystemInfo{}, fs.pseudoOnly(ctx, h, err)
+		if err = fs.pseudoOnly(ctx, h, err); err != nil {
+			return vfs.FilesystemInfo{}, err
+		}
+		return vfs.FilesystemInfo{Capabilities: pseudoCapabilities}, nil
 	}
 	defer release()
 	if err := fs.authz.Decide(ctx, a.caller, vfs.OpStatFS, h, nil, nil, entity.ReadAttributes); err != nil {
@@ -249,14 +286,21 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 			u.Files, q.Hard.Files, q.Soft.Files, q.Advisory.Files = pu.Files, pq.Hard.Files, pq.Soft.Files, pq.Advisory.Files
 		}
 	}
+	mount, _, err := fs.mount(ctx, a.share.ID)
+	if err != nil {
+		return vfs.FilesystemInfo{}, err
+	}
+	caseSensitive := a.share.Fold == entity.FoldIdentity
 	return vfs.FilesystemInfo{
 		Share: a.share.ID,
 		Capabilities: vfs.Capabilities{
-			CaseSensitive: a.share.Fold == entity.FoldIdentity, CasePreserving: true, MaxNameBytes: 255,
+			CaseSensitive: caseSensitive, CasePreserving: true, MaxNameBytes: 255,
 			ACLs: true, Xattrs: true, Streams: true, Links: true, TimeGranularity: 1,
+			UTF8Only: !caseSensitive || a.share.Names == entity.NamesWindows,
 		},
-		Usage: u,
-		Quota: q,
+		Usage:     u,
+		Quota:     q,
+		MountedOn: mount.Number(),
 	}, nil
 }
 

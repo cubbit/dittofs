@@ -89,7 +89,8 @@ func (t *Tree) Version() uint64 { return t.version }
 // Mount is the node share is mounted at, or nil when the tree holds none.
 //
 // ponytail: it scans every node, O(nodes) per lookup of ".." at a share's
-// root. Index the mounts by share in Build if that lookup shows in a profile.
+// root and per StatFS of a share. Index the mounts by share in Build if
+// either shows in a profile.
 func (t *Tree) Mount(share [16]byte) *Node {
 	for _, n := range t.nodes {
 		if n.Share != nil && *n.Share == share {

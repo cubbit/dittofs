@@ -322,8 +322,9 @@ type ShareInfo struct {
 type FilesystemInfo struct {
 	Share        ShareID
 	Capabilities Capabilities
-	Usage        Usage // the share's, or its project's
-	Quota        Quota // the share-wide limit, or its project's
+	Usage        Usage  // the share's, or its project's
+	Quota        Quota  // the share-wide limit, or its project's
+	MountedOn    uint64 // the numeric id of the pseudo-filesystem node at the share's path; zero for a pseudo directory
 }
 
 // Capabilities is what a share's files can carry, fixed while it is mounted.
@@ -332,6 +333,7 @@ type Capabilities struct {
 	MaxNameBytes                  int
 	ACLs, Xattrs, Streams, Links  bool
 	TimeGranularity               time.Duration
+	UTF8Only                      bool // no name that is not UTF-8: the windows name rule, or a case-insensitive share
 }
 
 // SnapshotInfo is one snapshot visible at a path.

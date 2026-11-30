@@ -49,7 +49,7 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 		case !d.IsDir():
 			return nil, vfs.File{}, vfs.ErrNotDir
 		case n == ".." && d.IsRoot() && seesPseudoFS(c):
-			return fs.mountParent(ctx, a.share.ID)
+			return fs.mountParent(ctx, c, a.share.ID)
 		case n == "." || d.IsRoot():
 			return dir, d, nil
 		}
