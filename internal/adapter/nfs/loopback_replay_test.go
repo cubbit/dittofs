@@ -43,6 +43,8 @@ type replayShape struct {
 	ts      *protocol.Tables
 	budgets *resources.Budgets // the budgets the server is built over, still changeable
 	wrap    func(core.Protocol) core.Protocol
+	// replayBytes is the replay cache's byte bound; 0 leaves the default.
+	replayBytes int64
 }
 
 // replace is a fresh table over old's errors and label holding rows, in the
@@ -104,7 +106,12 @@ func replaying(
 		shape(s)
 	}
 
-	var p core.Protocol = protocol.New(ts, d.Budgets)
+	var opts []protocol.Option
+	if s.replayBytes > 0 {
+		opts = append(opts, protocol.ReplayBytes(s.replayBytes))
+	}
+
+	var p core.Protocol = protocol.New(ts, d.Budgets, opts...)
 	if s.wrap != nil {
 		p = s.wrap(p)
 	}
