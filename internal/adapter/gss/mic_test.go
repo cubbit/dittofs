@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"runtime"
 	"runtime/debug"
 	"testing"
@@ -208,12 +209,14 @@ func TestMICFlags(t *testing.T) {
 
 // MIC and VerifyMIC allocate the same bytes per call for a 4 KiB and a
 // 1 MiB message, and neither exceeds maxBytesPerCall, which a copy of a
-// 4 KiB message already does. Catches a copy of the message. Skipped under
-// the race detector, where sync.Pool drops its HMACs and the count varies.
-// It counts on one P with the collector held off, as a pool keeps its items
-// per P and a collection empties it: a pool refilled mid-count is not a copy
-// of the message. Both settings are process-wide, so it must never call
-// t.Parallel.
+// 4 KiB message already does. Catches a copy of the message. It does not catch
+// a copy under maxBytesPerCall, or a copy into a reused or pooled buffer, as
+// no allocation count can. Skipped under the race detector, where sync.Pool
+// drops its HMACs and the count varies. It counts on one P with the collector
+// held off, because a pool keeps its items per P: a goroutine moved to another
+// P finds that P's pool empty and makes a new HMAC, which is not a copy of the
+// message. These settings are process-wide, so this test and its subtests must
+// never call t.Parallel.
 func TestMICAllocatesNoCopy(t *testing.T) {
 	if raceEnabled {
 		t.Skip("sync.Pool drops items under the race detector")
@@ -221,9 +224,10 @@ func TestMICAllocatesNoCopy(t *testing.T) {
 
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(math.MaxInt64)) // GOMEMLIMIT cannot start a collection
 	// A copy of the smallest message is 4096 bytes per call; the honest
-	// calls allocate under 64 bytes: MIC its token, VerifyMIC its checksum.
-	const maxBytesPerCall = 1024
+	// calls allocate 48 bytes (MIC, its token) and 24 (VerifyMIC, its checksum).
+	const maxBytesPerCall = 256
 	acc := kerberosContext(t, vfs.Keys{Session: bytes.Repeat([]byte{7}, 32)}, false)
 	init := kerberosContext(t, vfs.Keys{Session: bytes.Repeat([]byte{7}, 32)}, true)
 	// bytesPerOp is the heap bytes per call over a fixed count of calls,

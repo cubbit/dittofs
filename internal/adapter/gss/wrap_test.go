@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"runtime"
 	"runtime/debug"
 	"testing"
@@ -221,15 +222,18 @@ func TestWrapNeedsItsRoom(t *testing.T) {
 // Wrap and Unwrap allocate the same bytes per call for a 4 KiB and a 1 MiB
 // message, and Unwrap's message lies in the token it was given. Catches a
 // copy of the message. Skipped under the race detector, where sync.Pool
-// drops its HMACs and the count varies. It counts on one P with the
-// collector held off, as a pool keeps its items per P and a collection
-// empties it: a pool refilled mid-count is not a copy of the message.
+// drops its HMACs and the count varies. It counts on one P with the collector
+// held off, because a pool keeps its items per P: a goroutine moved to another
+// P finds that P's pool empty and makes a new HMAC, which is not a copy of the
+// message. These settings are process-wide, so this test and its subtests must
+// never call t.Parallel.
 func TestWrapAllocatesNoCopy(t *testing.T) {
 	if raceEnabled {
 		t.Skip("sync.Pool drops items under the race detector")
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(math.MaxInt64)) // GOMEMLIMIT cannot start a collection
 	key := bytes.Repeat([]byte{7}, 32)
 	acc := kerberosContext(t, vfs.Keys{Session: key}, false)
 	init := kerberosContext(t, vfs.Keys{Session: key}, true)
