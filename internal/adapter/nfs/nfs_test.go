@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/pkg/adapter"
@@ -244,7 +245,9 @@ func recorded(t *testing.T, m *metrics.Registry, name, protocol string) float64 
 
 // New opens nothing; Start binds one TCP listener at a port the system picks,
 // which Addrs reports for nfs, mount, nlm and nsm alike, and over UDP nlm and
-// nsm alone (RFC 20 section 3.6, RFC 21 section 2.2).
+// nsm alone (RFC 20 section 3.6, RFC 21 section 2.2). Under the require mode
+// the bindings are the same, and the TCP listener answers a client that
+// upgrades before its first call (RFC 21 section 2.2).
 func TestStartBindsOneTCPPortForEveryProgram(t *testing.T) {
 	d := leakChecked(t)
 	srv, err := New(d, nfsSettings(allVersions))
@@ -276,6 +279,41 @@ func TestStartBindsOneTCPPortForEveryProgram(t *testing.T) {
 			t.Errorf("Addrs reports %+v, want tcp, or udp for nlm and nsm alone", k)
 		}
 	}
+
+	// Under mode require the bindings do not change: the same one TCP port
+	// serves every program, and the listener answers the upgrade a protected
+	// call rides, so a TLS setting moves no program off the port (RFC 21
+	// section 2.2).
+	s, leaf := tlsSettings(t, "require", nil)
+	srv, err = New(d, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start(t, srv)
+	got = srv.Addrs()
+	ports = ports[:0]
+	for _, svc := range []string{"nfs", "mount", "nlm", "nsm"} {
+		addrs := got[adapter.Socket{Service: svc, Network: "tcp"}]
+		if len(addrs) != 1 || addrs[0].Addr() != netip.MustParseAddr("127.0.0.1") {
+			t.Errorf("require: %s over tcp is at %v, want one address on 127.0.0.1", svc, addrs)
+			continue
+		}
+		ports = append(ports, addrs[0].Port())
+	}
+	if p := slices.Compact(ports); len(p) != 1 || p[0] == 0 || p[0] == 2049 || p[0] == 12049 {
+		t.Errorf("require: the programs are at ports %v, want one the system picked", ports)
+	}
+	for k := range got {
+		if k.Network != "tcp" && (k.Network != "udp" || k.Service != "nlm" && k.Service != "nsm") {
+			t.Errorf("require: Addrs reports %+v, want tcp, or udp for nlm and nsm alone", k)
+		}
+	}
+
+	c := client(t, nfsAddr(t, srv))
+	if err := c.StartTLS(within(t), clientCfg(leaf, nil)); err != nil {
+		t.Fatalf("the upgrade over the port: %v", err)
+	}
+	expectReply(t, "a NULL over it", c, 1, nullCall(), nfsclient.Reply{})
 }
 
 // Under the default range, each path a refusal takes is answered over one

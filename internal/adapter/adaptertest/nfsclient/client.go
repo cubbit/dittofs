@@ -195,6 +195,27 @@ func (c *Client) Close() error {
 	return c.conn.Close()
 }
 
+// Over answers the client on conn: a test's own wrapper around a dialed
+// socket, one that keeps what the server wrote, or a connection whose
+// upgrade steps the test drives by hand.
+//
+// decision: the constructor is part of the package's face rather than an
+// export_test hook, since the loopback tests of the nfs package wrap a
+// connection of their own, which an in-package test hook cannot reach.
+func Over(conn net.Conn) *Client {
+	return &Client{conn: conn}
+}
+
+// ConnectionState answers the connection's TLS state, the zero value where it
+// was never upgraded, so a test can assert the protocol the upgrade negotiated
+// and the certificate the server presented.
+func (c *Client) ConnectionState() tls.ConnectionState {
+	if up, ok := c.conn.(*tls.Conn); ok {
+		return up.ConnectionState()
+	}
+	return tls.ConnectionState{}
+}
+
 // StartTLS upgrades the connection to TLS (RFC 9289 sections 3.1 and 4.1):
 // it sends the upgrade probe, a NULL of the NFS program with an empty
 // AUTH_TLS credential and an empty AUTH_NONE verifier, and only on the
