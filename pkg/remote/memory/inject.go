@@ -206,8 +206,7 @@ func failed(effs []Effect) error {
 }
 
 func (w *Wrapper) put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
-	// No body is refused before any fault, as before any byte is sent, and
-	// records the call.
+	// No body is refused before any fault, as before any byte is sent.
 	if body == nil {
 		return w.s.Put(ctx, name, body, size, sum)
 	}

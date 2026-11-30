@@ -88,8 +88,9 @@ const readChunk = 32 << 10
 // Put reads body once, as a stream of exactly size bytes, checking ctx before
 // each read, verifies sum over it in the store's mode, and only then stores it
 // under name, replacing any block there. A put that fails stores nothing and
-// leaves a block already under name as it was. No body, or a stream shorter or
-// longer than size, is remote.ErrInvalid; a sum that does not match is remote.ErrCorrupt. A
+// leaves a block already under name as it was. No body, or a stream shorter
+// or longer than size, is remote.ErrInvalid; a sum that does not match is
+// remote.ErrCorrupt. A
 // cancelled ctx or a failing reader is returned as itself. In
 // remote.ChecksumNone mode sum is not read.
 func (s *Store) Put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {

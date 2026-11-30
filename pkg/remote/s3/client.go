@@ -47,9 +47,9 @@ type Deps struct {
 	// fault transport is passed here by every test that runs a fault row
 	// (RFC 4 §7.2).
 	Transport func(http.RoundTripper) http.RoundTripper
-	// Dial opens the TCP connection under each TLS connection to the
-	// endpoint; nil in production, where the client dials the endpoint's
-	// address itself. A test passes one that reaches only the address it
+	// Dial opens the TCP connection under each TLS connection, and bounds
+	// its own connect time; nil in production, where the client dials the
+	// endpoint's address itself. A test passes one pinned to the address it
 	// trusts.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }

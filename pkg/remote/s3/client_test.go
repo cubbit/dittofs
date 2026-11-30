@@ -608,9 +608,12 @@ func TestClientDialsThroughDepsDial(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
 
-	var dialled atomic.Int32
-	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
-		dialled.Add(1)
+	asked := make(chan string, 1)
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		select {
+		case asked <- addr:
+		default:
+		}
 		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
 	}
 
@@ -624,8 +627,13 @@ func TestClientDialsThroughDepsDial(t *testing.T) {
 	if err := call(t.Context(), c.api, opGet); err != nil {
 		t.Fatalf("get through Deps.Dial: %v, want it served by the dialled address", err)
 	}
-	if n := dialled.Load(); n != 1 {
-		t.Errorf("Deps.Dial ran %d times for one get, want 1", n)
+	select {
+	case got := <-asked:
+		if want := "example.com:" + port; got != want {
+			t.Errorf("Deps.Dial was asked for %q, want the endpoint's %q", got, want)
+		}
+	default:
+		t.Error("the get was served without Deps.Dial, want every connection opened by it")
 	}
 }
 
