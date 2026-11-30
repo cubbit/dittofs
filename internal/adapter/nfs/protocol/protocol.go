@@ -82,7 +82,13 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 		s.bound = new(Bound)
 	}
 
-	st := core.Stages{Header: s, Router: s, Errors: p.errs, Protocol: "nfs3"}
+	// decision: the GSS stage is set on every connection, and passes a call of
+	// any other flavour unchanged at one flavour compare, since stages are
+	// fixed per connection at accept and one connection carries both: a
+	// client's NULL pings and an nconnect peer's calls may be AUTH_SYS while
+	// its user's calls are RPCSEC_GSS, as knfsd chooses its authenticator per
+	// request. Overturned if core ever lets a stage be chosen per message.
+	st := core.Stages{Header: s, Router: s, Errors: p.errs, Security: &gssStage{table: p.gss}, Protocol: "nfs3"}
 	if p.cache != nil {
 		st.Replay = &replayStage{stage: s, cache: p.cache}
 	}

@@ -235,7 +235,7 @@ func (r *replayStage) retryOf(hd header) (retryIdentity, wire.Call, bool) {
 	}
 
 	flavour, sys, err := checkAuth(c)
-	if err != nil {
+	if err != nil || flavour == wire.AuthGSS {
 		return retryIdentity{}, c, false
 	}
 
