@@ -26,6 +26,7 @@ const (
 	opSaveFH          = 32 // OP_SAVEFH
 	opSecInfo         = 33 // OP_SECINFO
 	opSetClientID     = 35 // OP_SETCLIENTID
+	opSetClientIDConf = 36 // OP_SETCLIENTID_CONFIRM
 	opExchangeID      = 42 // OP_EXCHANGE_ID
 	opCreateSession   = 43 // OP_CREATE_SESSION
 	opSecInfoNoName   = 52 // OP_SECINFO_NO_NAME
@@ -69,6 +70,8 @@ func Table(h *Handlers) *core.OpTable {
 	// version of NFSv4.1 that RFC 8881 says serves SETCLIENTID.
 	setClientIDRow := from(0, core.Row[setClientIDArgs, setClientIDRes](opSetClientID, "SETCLIENTID", core.NeedsNothing, h.SetClientID))
 	setClientIDRow.Versions.Last = 1
+	setClientIDConfirmRow := from(0, core.Row[setClientIDConfirmArgs, setClientIDConfirmRes](opSetClientIDConf, "SETCLIENTID_CONFIRM", core.NeedsNothing, h.SetClientIDConfirm))
+	setClientIDConfirmRow.Versions.Last = 1
 	members := core.NewOpTable(memberErrors(), false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
@@ -86,6 +89,7 @@ func Table(h *Handlers) *core.OpTable {
 		sequenceRow,
 		reclaimCompleteRow,
 		setClientIDRow,
+		setClientIDConfirmRow,
 	)
 	members.ReadOp, members.EncodeResult = readOp, encodeResult
 	t := core.NewOpTable(compoundErrors(), false, nullRow, &core.Op{
