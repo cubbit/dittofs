@@ -145,7 +145,7 @@ func TestFattrReadsCaptures(t *testing.T) {
 			if !reflect.DeepEqual(got, c.want) {
 				t.Errorf("at %d: read\n  %+v\nwant\n  %+v", c.v, got, c.want)
 			}
-			if err := got.unsupported(c.v); err != nil {
+			if err := got.unsupported(); err != nil {
 				t.Errorf("at %d: unsupported answers %v for attributes all served", c.v, err)
 			}
 		})
@@ -153,13 +153,12 @@ func TestFattrReadsCaptures(t *testing.T) {
 }
 
 // A fattr4 naming an attribute not served at its minor version decodes whole,
-// with the bit kept and no attribute read, and unsupported answers it
-// errAttrNotSupp, which the handler returns: knfsd's aclsupport, which this
-// server does not serve, and fs_charset_cap before minor version 1, served
-// from it. A fattr holding such a bit does not encode, refused with an error
-// naming the bit that is not errAttrNotSupp, since the server filled it (RFC
-// 8881 sections 3.3.7 and 15.1).
-func TestFattrKeepsAnAttributeNotServed(t *testing.T) {
+// attrlist4 skipped by its length, with unserved set, the mask cleared and no
+// attribute read, and unsupported answers it errAttrNotSupp, which the
+// handler returns: knfsd's aclsupport, which this server does not serve;
+// fs_charset_cap before minor version 1, served from it; and attribute 96, a
+// newer client's, past the mask's words (RFC 8881 sections 3.3.7 and 15.1).
+func TestFattrNotesAnAttributeNotServed(t *testing.T) {
 	reply := golden(t, "knfsd-nfs4-nfs40-getattr-reply")[52:] // aclsupport among its bits
 	charset := words(3, 0, 0, 1<<12, 4, 3)                    // fs_charset_cap, attribute 76: 3
 	for _, c := range []struct {
@@ -169,9 +168,10 @@ func TestFattrKeepsAnAttributeNotServed(t *testing.T) {
 		want fattr
 		err  error
 	}{
-		{"aclsupport", reply, 0, fattr{Mask: [3]uint32{0x00032065}}, errAttrNotSupp},
-		{"fs_charset_cap at 0", charset, 0, fattr{Mask: [3]uint32{0, 0, 1 << 12}}, errAttrNotSupp},
+		{"aclsupport", reply, 0, fattr{unserved: true}, errAttrNotSupp},
+		{"fs_charset_cap at 0", charset, 0, fattr{unserved: true}, errAttrNotSupp},
 		{"fs_charset_cap at 1", charset, 1, fattr{Mask: [3]uint32{0, 0, 1 << 12}, FSCharsetCap: 3}, nil},
+		{"attribute 96", words(4, 0, 0, 0, 1, 4, 3), 2, fattr{unserved: true}, errAttrNotSupp},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var got fattr
@@ -181,13 +181,43 @@ func TestFattrKeepsAnAttributeNotServed(t *testing.T) {
 			if !reflect.DeepEqual(got, c.want) {
 				t.Errorf("at %d: read\n  %+v\nwant\n  %+v", c.v, got, c.want)
 			}
-			if err := got.unsupported(c.v); err != c.err {
+			if err := got.unsupported(); err != c.err {
 				t.Errorf("at %d: unsupported answers %v, want %v", c.v, err, c.err)
 			}
 		})
 	}
-	err := (&fattr{Mask: [3]uint32{1 << 12}}).EncodeWire(0, &resources.Buf{})
-	if err == nil || errors.Is(err, errAttrNotSupp) || !strings.Contains(err.Error(), "attribute 12 ") {
-		t.Errorf("a fattr holding acl's bit encodes with %v, want an error naming attribute 12 that is not errAttrNotSupp", err)
+}
+
+// A handler that reads fields without asking unsupported finds none present
+// beside an attribute not served: a SETATTR naming size, 4096, and acl, which
+// this server does not serve, leaves size's bit clear, so no size is applied,
+// never a truncation to 0 (RFC 8881 section 3.3.7).
+func TestFattrHoldsNoFieldBesideAnAttributeNotServed(t *testing.T) {
+	b := words(1, 1<<4|1<<12, 12, 0, 4096, 0) // size, then an empty acl
+	var got fattr
+	if n, err := got.DecodeWire(b, 0); err != nil || n != len(b) {
+		t.Fatalf("read %d bytes of %d: %v", n, len(b), err)
+	}
+	if got.Mask != ([3]uint32{}) {
+		t.Errorf("the mask reads %#x: size present beside acl, at %d", got.Mask, got.Size)
+	}
+}
+
+// A fattr the server filled with a bit it does not serve, or marked as naming
+// one, does not encode, refused with an error of the encoder's own, the bit
+// named, never errAttrNotSupp, which a client's such bit is answered with.
+func TestFattrEncodeRefusesAnAttributeNotServed(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		a     fattr
+		names string
+	}{
+		{"acl's bit", fattr{Mask: [3]uint32{1 << 12}}, "attribute 12 "},
+		{"unserved set", fattr{unserved: true}, "no field"},
+	} {
+		err := c.a.EncodeWire(0, &resources.Buf{})
+		if err == nil || errors.Is(err, errAttrNotSupp) || !strings.Contains(err.Error(), c.names) {
+			t.Errorf("%s: encodes with %v, want an error naming %q that is not errAttrNotSupp", c.name, err, c.names)
+		}
 	}
 }

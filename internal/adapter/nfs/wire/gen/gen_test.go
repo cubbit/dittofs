@@ -67,6 +67,10 @@ func TestGenerateRefuses(t *testing.T) {
 		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A uint32 `xdr:\"attr=4\"`; B uint32 `xdr:\"attr=1\"` }", "S.B: attribute 1 after attribute 4"},
 		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; P *T `xdr:\"attr=1\"` }\ntype T struct{ X uint32 }", "S.P: an attribute held by pointer"},
 		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A T `xdr:\"attr=1\"` }\ntype T struct { B *resources.Buf `xdr:\"max=8\"` }", "S.A: an attribute holding a lent segment"},
+		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A uint32 `xdr:\"attr=1\"` }", "S: a bitmap struct with no bool tagged unserved"},
+		{"type S struct { A uint32; U uint32 `xdr:\"unserved\"` }", "S.U: unserved on a field other than a bool with no other tag"},
+		{"type S struct { A uint32; U bool `xdr:\"unserved\"` }", "S.U: unserved outside a bitmap struct"},
+		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A uint32 `xdr:\"attr=1\"`; U, V bool `xdr:\"unserved\"` }", "S.V: a second field tagged unserved"},
 	} {
 		t.Run(c.want, func(t *testing.T) {
 			dir := t.TempDir()
@@ -123,7 +127,7 @@ func TestCountsBoundElementsAtTheirLeast(t *testing.T) {
 		"type U struct {\n\tD uint32 `xdr:\"union\"`\n\tX uint64 `xdr:\"case=1\"`\n}\n" +
 		"type F struct {\n\tH uint64\n\tI int64\n\tW [3]uint32\n}\n" +
 		"type G struct {\n\tA []B `xdr:\"max=2\"`\n}\n" +
-		"type B struct {\n\tM [3]uint32 `xdr:\"bitmap,max=8\"`\n\tX uint64 `xdr:\"attr=1\"`\n}\n"
+		"type B struct {\n\tM [3]uint32 `xdr:\"bitmap,max=8\"`\n\tX uint64 `xdr:\"attr=1\"`\n\tu bool `xdr:\"unserved\"`\n}\n"
 	if err := os.WriteFile(filepath.Join(dir, "in.go"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -144,13 +148,13 @@ func TestCountsBoundElementsAtTheirLeast(t *testing.T) {
 }
 
 // A bitmap struct is fattr4's codec (RFC 8881 section 3.3.7). Its decode
-// zeroes the struct first; takes attrlist4 before it refuses a word of the
-// mask past the array that is not zero; bounds attrlist4 by the most its
-// attributes served at the version encode to; ends with no error, reading no
-// attribute, at a bit it does not serve; and reads each attribute under its
-// bit's test, in bit order. The bits it serves grow with each since; its
-// encode refuses a bit it does not serve, naming it; and the file imports fmt
-// for the errors that name what is wrong.
+// zeroes the struct first; bounds attrlist4 by the most its attributes served
+// at the version encode to; at a bit it does not serve, past the array too,
+// sets unserved, clears the mask and ends with no error, reading no
+// attribute; and reads each attribute under its bit's test, in bit order. The
+// bits it serves grow with each since; its encode refuses a value with
+// unserved set, and a bit it does not serve, naming it; and the file imports
+// fmt for the errors that name what is wrong.
 func TestGenerateBitmapStruct(t *testing.T) {
 	dir := t.TempDir()
 	src := "package p\n\ntype S struct {\n" +
@@ -158,7 +162,8 @@ func TestGenerateBitmapStruct(t *testing.T) {
 		"\tType uint32 `xdr:\"attr=1\"`\n" +
 		"\tSize uint64 `xdr:\"attr=4\"`\n" +
 		"\tMode uint32 `xdr:\"attr=33\"`\n" +
-		"\tCap uint32 `xdr:\"attr=76,since=1\"`\n}\n"
+		"\tCap uint32 `xdr:\"attr=76,since=1\"`\n" +
+		"\tunserved bool `xdr:\"unserved\"`\n}\n"
 	if err := os.WriteFile(filepath.Join(dir, "in.go"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -170,8 +175,10 @@ func TestGenerateBitmapStruct(t *testing.T) {
 		"import (\n\t\"fmt\"\n",
 		"decodeXDR(d *wire.Decoder, v uint32) {\n\t*x = S{}\n",
 		"if w := d.Uint32(); i < 3 {\n\t\t\tx.Mask[i] = w\n\t\t} else {\n\t\t\tpast |= w\n",
-		"list := d.Opaque((*S)(nil).MaxWire(v) - 20)\n\tif d.Err == nil && past != 0 {\n\t\td.Err = fmt.Errorf(",
-		"x.Mask[2]&^m[2] != 0 {\n\t\treturn\n\t}\n\tin := d\n",
+		"list := d.Opaque((*S)(nil).MaxWire(v) - 20)\n\tif d.Err != nil {\n\t\treturn\n\t}\n",
+		"if m := x.servedXDR(v); past != 0 || x.Mask[0]&^m[0] != 0 ||",
+		"x.Mask[2]&^m[2] != 0 {\n\t\tx.Mask = [3]uint32{}\n\t\tx.unserved = true\n\t\treturn\n\t}\n\tin := d\n",
+		"encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {\n\tif x.unserved {\n\t\tif e.Err == nil {",
 		"m := [3]uint32{0x00000012, 0x00000002, 0x00000000}\n\tif v >= 1 {\n\t\tm[2] |= 0x00001000\n\t}",
 		"e.Err = fmt.Errorf(\"nfs/wire: attribute %d has no field at minor version %d\", n, v)",
 	} {

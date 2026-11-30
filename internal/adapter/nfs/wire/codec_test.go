@@ -236,13 +236,14 @@ func TestCodecRefusals(t *testing.T) {
 	}
 }
 
-// A mask bit Attrs has no field for, or one whose field is on the wire only
-// from a later minor version, decodes with the bit kept and no attribute
-// read, for the caller to refuse; the later version's field decodes at that
-// version. A word of the mask past the third that is not zero, a mask past
-// its eight words, and an attrlist4 longer or shorter than its attributes,
-// whatever bytes follow it, do not decode; a zero word past the third does
-// (RFC 8881 section 3.3.7).
+// A mask bit Attrs has no field for, one whose field is on the wire only from
+// a later minor version, or any in a word past the third decodes with
+// unserved set, the mask cleared and no attribute read, attrlist4 skipped by
+// its length, for the caller to refuse; the later version's field decodes at
+// that version, and a zero word past the third decodes too. A mask past its
+// eight words, and an attrlist4 longer or shorter than its attributes,
+// whatever bytes follow it, do not decode. IsZero holds of a decoded value
+// only where it is the zero value (RFC 8881 section 3.3.7).
 func TestCodecAttrs(t *testing.T) {
 	attrs := readGolden(t, "codec-attrs")
 	mask, list := attrs[:12], attrs[16:] // attrlist4's length between them, 16
@@ -252,10 +253,10 @@ func TestCodecAttrs(t *testing.T) {
 		v    uint32
 		want *Attrs // nil where the bytes do not decode
 	}{
-		{"a bit with no field", word(1, 1<<1|1<<7, 4, 2), 0, &Attrs{Mask: [3]uint32{1<<1 | 1<<7}}}, // type unread beside named_attr
-		{"a field from minor version 1 at 0", word(3, 0, 0, 1<<11, 8, 1, 5), 0, &Attrs{Mask: [3]uint32{0, 0, 1 << 11}}},
+		{"a bit with no field", word(1, 1<<1|1<<7, 4, 2), 0, &Attrs{unserved: true}}, // type unread beside named_attr
+		{"a field from minor version 1 at 0", word(3, 0, 0, 1<<11, 8, 1, 5), 0, &Attrs{unserved: true}},
 		{"a field from minor version 1 at 1", word(3, 0, 0, 1<<11, 8, 1, 5), 1, &Attrs{Mask: [3]uint32{0, 0, 1 << 11}, SuppattrExclcreat: [8]uint32{5}}},
-		{"a word past the third that is not zero", word(4, 0, 0, 0, 1, 0), 0, nil},
+		{"a word past the third that is not zero", word(4, 1<<1, 0, 0, 1, 4, 2), 0, &Attrs{unserved: true}}, // attribute 96
 		{"a word past the third that is zero", word(4, 0, 0, 0, 0, 0), 0, &Attrs{}},
 		{"a mask of nine words", word(9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 0, nil},
 		{"an attrlist4 longer than its attributes", slices.Concat(mask, word(20), list, word(0)), 0, nil},
@@ -271,6 +272,8 @@ func TestCodecAttrs(t *testing.T) {
 				t.Errorf("at %d: decoded %d of %d bytes: %v", c.v, n, len(c.b), err)
 			case c.want != nil && !reflect.DeepEqual(got, *c.want):
 				t.Errorf("at %d: decoded\n  %+v\nwant\n  %+v", c.v, got, *c.want)
+			case c.want != nil && got.IsZero() != reflect.DeepEqual(got, Attrs{}):
+				t.Errorf("at %d: IsZero is %v of %+v", c.v, got.IsZero(), got)
 			}
 		})
 	}
@@ -330,6 +333,7 @@ func TestCodecEncodeRefusals(t *testing.T) {
 		{"an opaque past its bound", &PostOpFH{Handle: &FH3{Data: make([]byte, 65)}}},
 		{"a discriminant with no arm", &OpenClaim{Claim: 7}},
 		{"an attribute bit with no field", &Attrs{Mask: [3]uint32{1 << 7}}},
+		{"a value naming an attribute it has no field for", &Attrs{unserved: true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out := resources.Buf{B: []byte("before")}
@@ -408,7 +412,7 @@ func TestCodecIsZero(t *testing.T) {
 		}
 		typ := reflect.TypeOf(c).Elem()
 		for i := range typ.NumField() {
-			if typ.Field(i).Name == "_" {
+			if typ.Field(i).Name == "_" || !typ.Field(i).IsExported() {
 				continue
 			}
 			x := fresh(c)

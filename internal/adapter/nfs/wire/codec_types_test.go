@@ -140,7 +140,8 @@ type Segmented struct {
 // Attrs is fattr4 (RFC 8881 section 3.3.7) decoded by its attrmask, each
 // attribute numbered as RFC 8881 sections 5.6 and 5.7 number it: those
 // knfsd's captured GETATTR and SETATTR carry, codec-setattr-args' ACL, mode
-// and owner, and suppattr_exclcreat on the wire from minor version 1.
+// and owner, and suppattr_exclcreat on the wire from minor version 1; and
+// unserved, set where a value names an attribute it has no field for.
 type Attrs struct {
 	Mask              [3]uint32 `xdr:"bitmap,max=8"`
 	SupportedAttrs    [8]uint32 `xdr:"attr=0,bitmap,max=8"`
@@ -168,6 +169,7 @@ type Attrs struct {
 	TimeModifySet     SetTime   `xdr:"attr=54"`
 	MountedOnFileID   uint64    `xdr:"attr=55"`
 	SuppattrExclcreat [8]uint32 `xdr:"attr=75,bitmap,max=8,since=1"`
+	unserved          bool      `xdr:"unserved"`
 }
 
 // FSID is fsid4.

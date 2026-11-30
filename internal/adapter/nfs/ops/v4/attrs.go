@@ -22,10 +22,12 @@ var errAttrNotSupp = errors.New("nfs4: an attribute this server does not serve")
 // the client sent is kept whole for a comparison of it.
 //
 // A value the client sent naming an attribute not served at the request's
-// minor version decodes with that bit kept in the mask and no attribute read,
-// and the handler answers it errAttrNotSupp, through unsupported, before it
-// reads a field: a refusal by the decode would reach the client as
-// NFS4ERR_BADXDR, since a member's decode error loses its cause.
+// minor version, a newer client's numbered past the mask's words among them,
+// decodes with no error, unserved set, the mask cleared and no attribute
+// read, so no field reads as present even to a handler that does not look;
+// the handler answers it errAttrNotSupp, through unsupported. A refusal by
+// the decode would reach the client as NFS4ERR_BADXDR, since a member's
+// decode error loses its cause.
 type fattr struct {
 	Mask              [3]uint32   `xdr:"bitmap,max=8"`
 	SupportedAttrs    [8]uint32   `xdr:"attr=0,bitmap,max=8"`
@@ -85,17 +87,15 @@ type fattr struct {
 	CloneBlksize      uint32      `xdr:"attr=77,since=2"`
 	ChangeAttrType    uint32      `xdr:"attr=79,since=2"` // change_attr_type4
 	XattrSupport      bool        `xdr:"attr=82,since=2"`
+	unserved          bool        `xdr:"unserved"`
 }
 
-// unsupported is errAttrNotSupp where f's mask names an attribute no field
-// holds at minor version v, which the decode keeps for the handler, and nil
-// where it names none.
-func (f *fattr) unsupported(v uint32) error {
-	m := f.servedXDR(v)
-	for i, w := range f.Mask {
-		if w&^m[i] != 0 {
-			return errAttrNotSupp
-		}
+// unsupported is errAttrNotSupp where the value the client sent named an
+// attribute not served at the request's minor version, and nil where it named
+// none.
+func (f *fattr) unsupported() error {
+	if f.unserved {
+		return errAttrNotSupp
 	}
 	return nil
 }

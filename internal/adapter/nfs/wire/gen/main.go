@@ -24,12 +24,13 @@
 // first, a bitmap, makes the struct fattr4 (RFC 8881 section 3.3.7): the first
 // field its attrmask, each other the attribute of bit N, declared in bit
 // order, held by value and present when its bit is set, its since the minor
-// version it is served from, a bitmap attribute holding all N words. Such a
-// struct also gets servedXDR, the bits it has a field for at a version. Its
-// decode keeps any other bit in the mask and reads no attribute, for the
-// caller to refuse, and refuses a word of the mask past W that is not zero;
-// its encode refuses such a bit. A field it cannot honour fails generation,
-// naming the field, and nothing is written.
+// version it is served from, a bitmap attribute holding all N words; and one
+// bool tagged unserved, on no wire. Such a struct also gets servedXDR, the
+// bits it has a field for at a version. Where its decode meets any other bit,
+// past W too, it sets that bool, clears the mask and reads no attribute, for
+// the caller to refuse; its encode refuses such a value, and such a bit. A
+// field it cannot honour fails generation, naming the field, and nothing is
+// written.
 package main
 
 import (

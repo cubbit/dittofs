@@ -66,10 +66,11 @@ type field struct {
 }
 
 type strct struct {
-	name   string
-	union  bool // its first field is the discriminant, every other an arm
-	bitmap bool // a field is tagged attr: its first field is the mask, every other an attribute
-	fields []field
+	name     string
+	union    bool   // its first field is the discriminant, every other an arm
+	bitmap   bool   // a field is tagged attr: its first field is the mask, every other an attribute
+	unserved *field // a bitmap struct's field tagged unserved, on no wire, so in no fields
+	fields   []field
 }
 
 type gen struct {
@@ -210,10 +211,10 @@ func load(dir string, files []string) (*gen, string, error) {
 
 // tag is a field's xdr tag, read.
 type tag struct {
-	max, since                    int
-	union, def, statusArm, bitmap bool
-	arm                           string
-	attr                          int // -1 for none
+	max, since                              int
+	union, def, statusArm, bitmap, unserved bool
+	arm                                     string
+	attr                                    int // -1 for none
 }
 
 func readTag(lit *ast.BasicLit) (tag, error) {
@@ -253,6 +254,8 @@ func readTag(lit *ast.BasicLit) (tag, error) {
 			t.statusArm = true
 		case "bitmap":
 			t.bitmap = true
+		case "unserved":
+			t.unserved = true
 		case "attr":
 			n, err := strconv.ParseUint(val, 10, 32)
 			if err != nil {
@@ -310,6 +313,17 @@ func (g *gen) parse(s *strct, st *ast.StructType) {
 			}
 			if tg.max > 0 && !took {
 				g.errorf(id.Pos(), "%s: max on a type of fixed length", at)
+			}
+			if tg.unserved {
+				switch {
+				case t.kind != kBool || t.name != "" || tg.attr >= 0 || tg.since > 0 || tg.bitmap || tg.union || tg.def || tg.statusArm || tg.arm != "":
+					g.errorf(id.Pos(), "%s: unserved on a field other than a bool with no other tag", at)
+				case s.unserved != nil:
+					g.errorf(id.Pos(), "%s: a second field tagged unserved", at)
+				default:
+					s.unserved = &field{name: id.Name, t: t, attr: -1, pos: id.Pos()}
+				}
+				continue
 			}
 			if tg.statusArm {
 				if t.kind != kOptional {
@@ -532,11 +546,19 @@ func (g *gen) bounds() {
 // them, each held by value with no lent segment inside, since the encoder
 // writes attrlist4's length after its attributes, into the bytes before them;
 // a bitmap attribute holds every word its max allows, so a value the client
-// sent is kept whole, as a comparison of it needs (RFC 8881 section 3.3.7).
+// sent is kept whole, as a comparison of it needs. A bitmap struct, and only
+// one, has a bool tagged unserved, where its decode notes an attribute it has
+// no field for (RFC 8881 section 3.3.7).
 func (g *gen) attrs() {
 	for _, s := range g.structs {
 		if !s.bitmap {
+			if s.unserved != nil {
+				g.errorf(s.unserved.pos, "%s.%s: unserved outside a bitmap struct", s.name, s.unserved.name)
+			}
 			continue
+		}
+		if s.unserved == nil {
+			g.errorf(s.fields[0].pos, "%s: a bitmap struct with no bool tagged unserved, where its decode notes an attribute it has no field for", s.name)
 		}
 		mask, prev := s.fields[0], -1
 		for i, f := range s.fields {

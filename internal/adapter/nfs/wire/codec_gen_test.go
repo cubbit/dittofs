@@ -821,13 +821,12 @@ func (x *Attrs) decodeXDR(d *wire.Decoder, v uint32) {
 		}
 	}
 	list := d.Opaque((*Attrs)(nil).MaxWire(v) - 20)
-	if d.Err == nil && past != 0 {
-		d.Err = fmt.Errorf("nfs/wire: attrmask bits %#x past word 2, where no attribute is numbered", past)
-	}
 	if d.Err != nil {
 		return
 	}
-	if m := x.servedXDR(v); x.Mask[0]&^m[0] != 0 || x.Mask[1]&^m[1] != 0 || x.Mask[2]&^m[2] != 0 {
+	if m := x.servedXDR(v); past != 0 || x.Mask[0]&^m[0] != 0 || x.Mask[1]&^m[1] != 0 || x.Mask[2]&^m[2] != 0 {
+		x.Mask = [3]uint32{}
+		x.unserved = true
 		return
 	}
 	in := d
@@ -918,6 +917,12 @@ func (x *Attrs) decodeXDR(d *wire.Decoder, v uint32) {
 }
 
 func (x *Attrs) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	if x.unserved {
+		if e.Err == nil {
+			e.Err = fmt.Errorf("nfs/wire: a Attrs naming an attribute it has no field for")
+		}
+		return
+	}
 	if m := x.servedXDR(v); x.Mask[0]&^m[0] != 0 || x.Mask[1]&^m[1] != 0 || x.Mask[2]&^m[2] != 0 {
 		for n := range 96 {
 			if e.Err == nil && x.Mask[n/32]&^m[n/32]&(1<<(n%32)) != 0 {
@@ -1084,7 +1089,8 @@ func (x *Attrs) IsZero() bool {
 		x.TimeModify.IsZero() &&
 		x.TimeModifySet.IsZero() &&
 		x.MountedOnFileID == 0 &&
-		x.SuppattrExclcreat == [8]uint32{}
+		x.SuppattrExclcreat == [8]uint32{} &&
+		!x.unserved
 }
 
 func (x *FSID) DecodeWire(b []byte, v uint32) (int, error) {

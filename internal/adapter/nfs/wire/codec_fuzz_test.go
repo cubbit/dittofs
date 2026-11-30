@@ -194,9 +194,9 @@ func attrKnown(n int, v uint32) bool {
 }
 
 // readAttrs reads fattr4 by hand (RFC 8881 section 3.3.7): the attrmask, of
-// at most eight words, and attr_vals, an opaque, refusing then a mask word
-// past the third that is not zero. A mask naming an attribute Attrs has no
-// field for at v is held, its attributes unread. Otherwise, from attr_vals
+// at most eight words, and attr_vals, an opaque. A mask naming an attribute
+// Attrs has no field for at v, or any past the third word, is held as Attrs
+// with unserved set alone, no attribute read. Otherwise, from attr_vals
 // alone, for each bit set from bit 0 up, bit n mod 32 of word n / 32 for
 // attribute n, it reads the attribute that bit numbers (RFC 8881 sections 5.6
 // and 5.7), refusing any byte left after the last.
@@ -211,15 +211,15 @@ func readAttrs(r *xr, v uint32) Attrs {
 		}
 	}
 	l := &xr{b: r.opaque(1 << 31)}
-	if r.bad || past != 0 {
-		r.bad = true
+	if r.bad {
 		return a
 	}
+	r.held = past != 0
 	for n := range 96 {
-		if a.Mask[n/32]&(1<<(n%32)) != 0 && !attrKnown(n, v) {
-			r.held = true
-			return a
-		}
+		r.held = r.held || a.Mask[n/32]&(1<<(n%32)) != 0 && !attrKnown(n, v)
+	}
+	if r.held {
+		return Attrs{unserved: true}
 	}
 	for n := 0; n < 96 && !l.bad; n++ {
 		if a.Mask[n/32]&(1<<(n%32)) == 0 {

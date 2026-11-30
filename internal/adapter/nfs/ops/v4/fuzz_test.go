@@ -117,7 +117,7 @@ func FuzzCodec(f *testing.F) {
 		if n < 0 || n > len(b) {
 			t.Fatalf("%T at %d: took %d bytes of %d", got, v, n, len(b))
 		}
-		if a, ok := got.(*fattr); ok && a.unsupported(v) != nil {
+		if a, ok := got.(*fattr); ok && a.unsupported() != nil {
 			return
 		}
 		out := &resources.Buf{}
@@ -134,8 +134,8 @@ func FuzzCodec(f *testing.F) {
 // FuzzAttrs decodes an input's bytes past its first as fattr4 at the minor
 // version its first names: what decodes takes no more than the bytes and came
 // with a mask of at most eight words; one naming an attribute not served holds
-// no attribute read; any other re-encodes to bytes that decode, whole, to the
-// same value (RFC 20 section 5.4, RFC 21 section 11). Seeded
+// unserved alone, no attribute present; any other re-encodes to bytes that
+// decode, whole, to the same value (RFC 20 section 5.4, RFC 21 section 11). Seeded
 // with every 4-byte-aligned tail of knfsd's captured GETATTR and SETATTR calls
 // and replies, at their minor version, so each fattr4 they carry starts a
 // seed, and with a mask of nine words.
@@ -169,9 +169,9 @@ func FuzzAttrs(f *testing.F) {
 		if count := binary.BigEndian.Uint32(b); count > 8 {
 			t.Fatalf("at %d: a mask of %d words decoded", v, count)
 		}
-		if a.unsupported(v) != nil {
-			if !reflect.DeepEqual(a, fattr{Mask: a.Mask}) {
-				t.Fatalf("at %d: an attribute read beside one not served: %+v", v, a)
+		if a.unsupported() != nil {
+			if !reflect.DeepEqual(a, fattr{unserved: true}) {
+				t.Fatalf("at %d: an attribute present beside one not served: %+v", v, a)
 			}
 			return
 		}
