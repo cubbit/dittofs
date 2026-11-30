@@ -151,7 +151,7 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies | T10.1, T10.2, T10.4 | `CB_COMPOUND` golden files cut from knfsd's capture, or written by hand from RFC 8881 §20, never vectors the encoder under test made; real TCP over loopback for the back channel |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T10.2, T10.3, T10.4, T10.5, T10.6, T10.8 | RFC 21 §5.3's `decision:` notes, no delegations for NFSv4.0 and no directory delegations, at `OPEN`'s want mapping and `GET_DIR_DELEGATION`'s handler; the `decision:` markers §4 names; `internal/vfs/clients.go`'s `decision:` rewritten (T10.5) |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer |
-| rule 11, a symbol is exported only if an interface uses it | T10.1, T10.2, T10.5 | `ops/cb`'s structs for `protocol` and `nfs`; `wire.AppendCall` and `ParseReply` for `nfsclient`, `protocol` and E11's `rpcclient`; `Send` and `Reply` on E8's `protocol.BackChannel` for `nfs`; `vfs.Clients.ChannelDown` and `OpChannelDown` through A2, already in RFC 17 §3.1; under Q1, `RecallGrant`'s handle through an RFC 17 pull request first |
+| rule 11, a symbol is exported only if an interface uses it | T10.1, T10.2, T10.5 | `ops/cb`'s structs for `protocol` and `nfs`; `wire.AppendCall` and `ParseReply` for `nfsclient`, `protocol` and E11's `rpcclient`; `Send` and `Reply` on E8's `protocol.BackChannel` for `nfs`; `vfs.Clients.ChannelDown` and `OpChannelDown` through A2, already in RFC 17 §3.1; `RecallGrant`'s handle through batch two's RFC 17 pull request first (Q1) |
 | rule 12, each subtask creates only what it declares | all | `ops/cb` holds only the operations sent; the call codec moves into `wire` with its first server-side sender; no callbacks method is filled before the subtask that sends it |
 | rule 13, translate, never decide | T10.3, T10.4, T10.6 | the want flags, `open_delegation4` and a delegation stateid's I/O are pure translations; whether a grant is offered, recalled, revoked or fenced is the service's; `DELEGRETURN` makes one mutating call, `AckRecall`; `ChannelDown` is made outside any handler, on a connection's close |
 | rule 14, nothing deferred is lost | all | §1.2 names the owner of each part of an obligation this epic leaves out; §9 the gaps |
@@ -226,7 +226,7 @@ so that subtasks and tests can cite them.
 
 ## 4. Decisions this epic takes
 
-- **D1. How `CB_RECALL` names its file. Pending the user's answer** (Q1). `CB_RECALL` carries the
+- **D1. How `CB_RECALL` names its file. Decided** (Q1, its recommended option (a), by Lucian on 30 Nov 2026 under Marco's agreement to each epic's recommended option; batch two's RFC 17 pull request amends RFC 17 §3.2's `RecallGrant` and RFC 14 §2.4's `CachingGrant`, which gains the share). `CB_RECALL` carries the
   file's handle (RFC 8881 §20.2), but `RecallGrant` hands the adapter a `CachingGrant`, whose `File`
   is a `FileID`, and handles are the service's to mint (RFC 7 §6.1). Recommended: RFC 17 §3.2's
   `RecallGrant` gains the grant's file handle, `RecallGrant(ctx, s, openers, g, h Handle, to)`,
@@ -334,7 +334,7 @@ so that subtasks and tests can cite them.
   one, whose back channel starts with fresh slots; a `Bind` to it answers `ErrChannelSilent`, and
   E8's `BIND_CONN_TO_SESSION` and `BACKCHANNEL_CTL` then skip `Connect`'s re-registration (T10.6), so
   `Reach.Down` stays set rather than flapping up and down with each re-bind.
-- **D5. Where `SEQUENCE` reads `Reach.Down`. Pending the user's answer** (Q2). `ClientStatus` has no
+- **D5. Where `SEQUENCE` reads `Reach.Down`. Decided** (Q2, its recommended option (b), by Lucian on 30 Nov 2026 under Marco's agreement to each epic's recommended option; batch two's RFC 17 pull request adds `ChannelDown` to RFC 14 §11.3's `ClientStatus` and RFC 17 §3.2's paragraph; RFC 21 §3.4's sentence goes in batch two's RFC 21 pull request). `ClientStatus` has no
   field for it, so `Renew` does not report it. Recommended: `ClientStatus` gains `ChannelDown`, which
   `Renew` reports from what open state already holds in memory (`known[c].down`, set by `setReach`,
   the same value the grant offer reads), so it costs no read. E8's renewal step, which calls `Renew`
@@ -457,21 +457,21 @@ so that subtasks and tests can cite them.
 
 ```text
 pkg/vfs/
-  callbacks.go                     T10.3  RecallGrant's handle, under Q1
+  callbacks.go                     T10.3  RecallGrant's handle (Q1)
   service.go                       T10.5  Clients.ChannelDown, OpChannelDown
   vfstest/mutations.go, null.go, faults.go   T10.5  ChannelDown
-  vfstest/callbacks.go             T10.3  RecallGrant's handle, under Q1
+  vfstest/callbacks.go             T10.3  RecallGrant's handle (Q1)
   vfstest/suite/clients.go         T10.5  RFC 17 §6's lost back channel row
   vfstest/memory/memory.go         T10.7  Revoke (Clock is E9's T9.7)
 pkg/openstate/
-  clients.go                       T10.5  Rebind writing only a changed reach; T10.6  ClientStatus.ChannelDown, under Q2
-  grants.go                        T10.3  CachingGrant's share ID, under Q1
+  clients.go                       T10.5  Rebind writing only a changed reach; T10.6  ClientStatus.ChannelDown (Q2)
+  grants.go                        T10.3  CachingGrant's share ID (Q1)
   checks.go                        T10.4  a write through a read grant refused with its own error, under Q4
 internal/vfs/
   clients.go                       T10.5  ChannelDown, Connect's Rebind, the decision rewritten
-  sink.go                          T10.3  RecallGrant's handle, under Q1
+  sink.go                          T10.3  RecallGrant's handle (Q1)
   data.go                          T10.4  a delegated reference's mode checked before the anonymous authorisation, under Q4
-  clients_test.go, locks_test.go   T10.3  the recall's Args indices moved, under Q1
+  clients_test.go, locks_test.go   T10.3  the recall's Args indices moved (Q1)
 internal/adapter/nfs/
   callbacks.go                     T10.3  RecallGrant, RecallAny, Notify, LockWaitOver, Revoked for grants and an administrator's revoke; T10.6  ChannelDown when no working back channel is left, the sweep's silent check and owed ChannelDown (D15)
   delegation_test.go               T10.4, T10.6, T10.7, T10.8  loopback rows
@@ -700,7 +700,7 @@ internal/adapter/adaptertest/nfsclient/
   bound, answering nil with nothing on the scripted client's connection (catches a `CB_NOTIFY`
   sent, R23). R9 has no test: it is held by the value's fields, which name sessions and no file,
   checked in review. No test double.
-- **Rules:** rule 9, D10's and D11's `decision:` markers; rule 11, under Q1, the RFC 17 pull request
+- **Rules:** rule 9, D10's and D11's `decision:` markers; rule 11, batch two's RFC 17 pull request (Q1)
   before `pkg/vfs`'s signature changes.
 
 ### T10.4 Delegations offered, recalled and returned
@@ -725,7 +725,7 @@ internal/adapter/adaptertest/nfsclient/
     filehandle and no other check in the adapter (R18); this subtask runs the row over it, with
     bob's refused `WRITE` under a write delegation rather than the RFC row's read one (Q4).
   - A `WRITE`, or a `SETATTR` of the size, under a read delegation's stateid refused
-    `NFS4ERR_OPENMODE` before any authorisation (R37), where Q4 settles.
+    `NFS4ERR_OPENMODE` before any authorisation (R37): RFC 17 §3.1's `StateError` `OpenMode`, Q4's (a).
   - `ops/v4/errors.go`: `ErrState` (`NoRecall`) at `NFS4ERR_SERVERFAULT`, by its own row.
   - The golden file of §11.6's delegation types: each want code and its `GrantKind`, each grant and
     its `open_delegation4`, the empty ACE on the read and the write type alike (D7), NFS → neutral →
@@ -1014,9 +1014,11 @@ A suggestion only: one pull request per subtask works as well; PR 4 and PR 5 can
 
 ## 9. Open points
 
-Questions pending the user's answer. Each recommended option is written in place above.
+Questions pending the user's answer, but for Q1, Q2 and Q4, decided by Lucian on 30 Nov 2026 under Marco's agreement to each epic's recommended option: each took its
+recommended option, and batch two's RFC 17 pull request makes their RFC 17 and RFC 14 text. Each
+recommended option is written in place above.
 
-- **Q1. How `CB_RECALL` names its file** (D1). RFC 17 §3.2's `RecallGrant` hands a `CachingGrant`
+- **Q1. How `CB_RECALL` names its file** (D1). **Decided: (a).** RFC 17 §3.2's `RecallGrant` hands a `CachingGrant`
   whose `File` is a `FileID`, and the adapter cannot mint a handle.
   - (a) **Recommended:** RFC 17 §3.2 amended, `RecallGrant(ctx context.Context, s SessionRef,
     openers []Principal, g CachingGrant, h Handle, to GrantKind) (sent bool, err error)`, `h` the
@@ -1032,7 +1034,7 @@ Questions pending the user's answer. Each recommended option is written in place
     `DELEGRETURN`, revocation and the client's end. No RFC change, but it breaks RFC 20 §3.3's value
     that knows nothing about files (R9), and a back channel moved to another node finds no handle
     (cluster).
-- **Q2. Where `SEQUENCE` reads `Reach.Down`** (D5). `ClientStatus` has no field for it.
+- **Q2. Where `SEQUENCE` reads `Reach.Down`** (D5). **Decided: (b).** `ClientStatus` has no field for it.
   - (a) E8's renewal step reads `Record` with `Renew`, once per renewal interval, and this node's
     `ChannelDown` and re-registration drop the cache. One more store read per client per interval;
     another node's report up to 10 s late; and a renewal that read `Record` before this node's
@@ -1063,7 +1065,8 @@ Questions pending the user's answer. Each recommended option is written in place
     `Open` is the only way a grant is offered; more service surface for an operation Linux does not
     send.
 
-- **Q4. Where a read delegation's stateid is refused a write** (R37). RFC 8881 §9.1.2 makes
+- **Q4. Where a read delegation's stateid is refused a write** (R37). **Decided: (a)**: RFC 17 §3.1's
+  `StateError` `OpenMode`, with RFC 14 §11.3's `ErrOpenMode`. RFC 8881 §9.1.2 makes
   `NFS4ERR_OPENMODE` a MUST for a write under a stateid whose access mode allows no writing, a
   delegation's mode being its type. Open state already refuses a write through a read grant, but
   with `ErrAccess` (`pkg/openstate/checks.go`, reached by `CheckIO` in `internal/vfs/data.go`), and
@@ -1141,7 +1144,7 @@ What this epic takes from other epics, settled with their documents:
   `Stages.OnClose` (D14). T8.9's `DESTROY_SESSION` ending a session and a `BIND_CONN_TO_SESSION`
   that re-binds a connection for the fore channel only reach `Unbind` through T10.6, which adds the
   call where E8's session end does not make it (R28). T8.6's renewal step caching `ClientStatus`
-  once per renewal interval, which T10.6 extends under Q2.
+  once per renewal interval, which T10.6 extends (Q2).
 - **E9:** T9.4's `OPEN` passing `OpenRequest.Want` and encoding T10.4's `open_delegation4`; T9.3's
   stateid codec giving a grant-typed stateid's `GrantID` and its `ErrState` (`Revoked`) row by
   cause; T9.9's I/O under a delegation stateid and its `FreeState` on an NFSv4.0 client's behalf;
@@ -1149,10 +1152,11 @@ What this epic takes from other epics, settled with their documents:
   `memory.Service.Clock`; the per-request drain roles of `WRITE`, `LOCK` and `OPEN`.
 - **E11:** T11.2 uses `wire.AppendCall` and `ParseReply` from T10.1 (D12) and moves nothing.
 
-Which pull request carries which RFC amendment: Q1's RFC 17 §3.2 `RecallGrant` goes in batch two's
-one RFC 17 pull request, with E9's D1, E11's Q1 and E12's D1, opened before E9's PR 1; T10.3's
-`pkg/vfs` change waits for it (rule 11). Q3's RFC 21 §5.3 sentence goes in batch two's one RFC 21
-pull request, with Q2's sentence on the flag's staleness; Q2's recommended option (b) adds RFC 14
-§11.3 and RFC 17 §3.2 to those. Q4's amended §13 row, gap 6's widened §13 row and, under Q5 (a), Q5's row go in the
-same RFC 21 pull request, and its
-recommended option (a)'s RFC 17 §3.1 sentence in the RFC 17 one with Q1's.
+Which pull request carries which RFC amendment: Q1's RFC 17 §3.2 `RecallGrant`, with RFC 14 §2.4's
+`CachingGrant.Share`, is in batch two's one RFC 17 pull request, with E9's D1, E11's Q1 and E12's D1,
+opened before E9's PR 1; T10.3's `pkg/vfs` change waits for it (rule 11). Q2's option (b) put
+`ChannelDown` in RFC 14 §11.3 and RFC 17 §3.2 in that same pull request, and Q4's option (a) its
+RFC 17 §3.1 sentence, `StateError` `OpenMode`, with RFC 14 §11.3's `ErrOpenMode`. Q3's RFC 21 §5.3
+sentence goes in batch two's one RFC 21 pull request, with Q2's sentence on the flag's staleness;
+Q4's amended §13 row, gap 6's widened §13 row and, under Q5 (a), Q5's row go in the same RFC 21 pull
+request, with the §11.5 row mapping `OpenMode` to `NFS4ERR_OPENMODE`.

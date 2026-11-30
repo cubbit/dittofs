@@ -987,7 +987,8 @@ and PR 4 beside PR 3.
    handler call sites the gate no longer needs (T12.4, 0.25). The plan's Epic 12 row and heading
    carry 20.5; its programme totals reconcile when the breakdown pull requests merge.
 7. **Which pull request carries which RFC amendment.** Batch two's one RFC 17 pull request, with
-   E9's D1 and D2 in its track C part and E10's Q1 and E11's Q1 to join from their tracks, opened
+   E9's D1 and D2 in its track C part and E8's Q4, E10's Q1, Q2 and Q4 and E11's Q1 and Q4 beside
+   them, opened
    before E9's PR 1, carries four of this epic's, each its recommended option, which Marco agreed
    on 30 Nov 2026: point 1's (a), RFC 17 §3.0's `CopyResult` and `Copy` with RFC 8 §12.1, for
    T12.2; `Seek` answering `(at int64, eof bool, err error)` and taking a limit in RFC 17 §3.1 and

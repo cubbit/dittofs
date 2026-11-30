@@ -1038,7 +1038,8 @@ A suggestion only: one pull request per subtask works as well. PRs 1 and 2 can b
    `ops/v4/gate.go`) to T9.6's `close.go`, after T9.6 lands; nothing of the hold budget is this epic's.
 8. **Which pull request carries which RFC amendment.** D1's RFC 17 §3.0 and §3.1 text, and D2's
    `Refuse` in §3.1 and §3.5, are in batch two's one RFC 17 pull request, whose track C part also
-   carries E12's D1, D3, D4 and D8; E10's Q1 and E11's Q1 join it from their tracks once agreed.
+   carries E12's D1, D3, D4 and D8; E8's Q4, E10's Q1, Q2 and Q4 and E11's Q1 and Q4 are in it too,
+   taken by Lucian on 30 Nov 2026.
    It is opened before this epic's PR 1, which changes what `pkg/vfs` promises.
    No RFC 21 text changes here. D6, D7, D10 and D11 decide what RFC 21 leaves open and stay at their
    code sites as `decision:` markers.
