@@ -560,7 +560,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		}
 	}
 	setupDone()
-	t := tester{cell: c, ctx: cellCtx, root: o.Root, dir: workdir, inside: inside, podman: podman, env: append(os.Environ(), own...), own: own, vals: vals, lists: lists, paths: paths, lines: lines, server: server, out: w, log: log}
+	t := tester{cell: c, ctx: cellCtx, root: o.Root, dir: workdir, inside: inside, podman: podman, env: append(cellEnviron(os.Environ()), own...), own: own, vals: vals, lists: lists, paths: paths, lines: lines, server: server, out: w, log: log}
 	if c.Unit.Format == "go-json" {
 		result, note, tests := t.goJSON(c.Tests, o.Retry)
 		return report.Cell{Name: c.Name, Result: result, Note: note, Log: logName, Tests: tests}
@@ -1084,6 +1084,19 @@ func (t tester) run(test string, limit time.Duration) testRun {
 		r.result = report.Passed
 	}
 	return r
+}
+
+// withheld are the variables of dt's own environment that only the services it
+// starts read, never a test: a credential among them stays out of every cell.
+var withheld = []string{"LOCALSTACK_AUTH_TOKEN"}
+
+// cellEnviron is environ, as NAME=value, without the withheld variables: the
+// environment a cell inherits from dt.
+func cellEnviron(environ []string) []string {
+	return slices.DeleteFunc(environ, func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(withheld, name)
+	})
 }
 
 // asRoot reports whether a cell's commands run as root through sudo: those of
