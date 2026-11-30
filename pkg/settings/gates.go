@@ -42,13 +42,15 @@ func (sec *Section) gates(
 		after := valueOf(effective, f.index)
 
 		if !reflect.DeepEqual(before, after) {
-			// A store location's first value, the write that creates the
-			// store, is no change: no row of the key at any scope of the
-			// chain and no default, a field having no default exactly when
-			// its section declares it required (RFC 13 §4.2).
+			// A required key's first value, the write that creates the store
+			// or gives the namespace its location, is no change: no row of the
+			// key at any scope of the chain and no default, a field having no
+			// default exactly when its section declares it required (RFC 13
+			// §4.2). Neither the bound gate nor the location gate refuses it,
+			// since no content can sit where nothing was set.
 			first := w.put != nil && !had && slices.Contains(sec.required, declared)
 
-			if f.class == Bound {
+			if f.class == Bound && !first {
 				if holds == nil {
 					return errNoHolds
 				}

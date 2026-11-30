@@ -99,7 +99,7 @@ func (t Table) check(
 
 	if !sec.declares(declared) && w.put != nil {
 		return sec, refuse(w.Scope, strconv.Quote(w.Key),
-			"unknown key; did you mean "+sec.nearest(w.Key, thing)+"?", ErrUnknownKey)
+			"unknown key; did you mean "+t.nearest(sec, w.Key, thing)+"?", ErrUnknownKey)
 	}
 
 	if err := sec.checkScope(w, declared); err != nil {
@@ -410,9 +410,23 @@ func (sec *Section) declares(key string) bool {
 	})
 }
 
-// nearest is the section's key closest to key, written for thing in a
-// per-thing section; one with no thing names it by the scope's thing.
-func (sec *Section) nearest(key, thing string) string {
+// nearest is the key closest to key among sec's, written for thing in a
+// per-thing section, and those of every section under sec's prefix, whose
+// keys a misspelling can resolve into sec (remote.prefixes resolves to remote,
+// not to remote.prefix); a section with no thing names it by the scope's.
+func (t Table) nearest(sec *Section, key, thing string) string {
+	keys := sec.keys(thing)
+	for i := range t {
+		if strings.HasPrefix(t[i].prefix, sec.prefix+".") {
+			keys = append(keys, t[i].keys("")...)
+		}
+	}
+
+	return nearest(key, keys)
+}
+
+// keys are the section's keys as a write names them for thing.
+func (sec *Section) keys(thing string) []string {
 	if sec.scope.form == formPerThing && thing == "" {
 		thing = "<" + sec.scope.thing + ">"
 	}
@@ -422,7 +436,7 @@ func (sec *Section) nearest(key, thing string) string {
 		keys = append(keys, sec.written(f.key, thing))
 	}
 
-	return nearest(key, keys)
+	return keys
 }
 
 // written is a declared key as a write names it: with its thing in a

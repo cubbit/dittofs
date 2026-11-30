@@ -248,7 +248,11 @@ func TestRemoteSectionsCheck(t *testing.T) {
 		{"plaintext in the credential", putAt(rs, "remote.credential", `"AKIAPLAINTEXT:hunter2"`), false,
 			settings.ErrInvalid, []string{"remote.credential", "must be a secret reference"}},
 		{"block format version 2", putAt(ns, "remote.block_format_version", `2`), false,
-			settings.ErrInvalid, []string{"remote.block_format_version"}},
+			settings.ErrFormatVersion, []string{"remote.block_format_version", "past this node's range"}},
+		{"a prefix not ending in a slash", putAt(ns, "remote.prefix", `"x"`), false,
+			settings.ErrInvalid, []string{`remote.prefix: does not end in "/"`}},
+		{"a misspelled namespace key", putAt(ns, "remote.prefixes", `"x/"`), false,
+			settings.ErrUnknownKey, []string{"did you mean remote.prefix?"}},
 		{"block format version 0", putAt(ns, "remote.block_format_version", `0`), false,
 			settings.ErrInvalid, []string{"remote.block_format_version"}},
 		{"block format version 1", putAt(ns, "remote.block_format_version", `1`), false, nil, nil},
@@ -285,6 +289,12 @@ func TestRemoteSectionsAcceptFirstValues(t *testing.T) {
 		judged(t, "the created record's "+key, f.check(t, putAt(probeRemote, key, value), false), nil)
 	}
 	judged(t, "the created namespace's remote.prefix", f.check(t, putAt(probeNamespace, "remote.prefix", `"ns/"`), true), nil)
+
+	// A namespace created with no prefix is given its first one, though every
+	// namespace holds content to the API: a first value is no change.
+	f = newRemoteFixture(t)
+	f.record(t, "remote.prefix")
+	judged(t, "the first remote.prefix of a namespace holding content", f.check(t, putAt(probeNamespace, "remote.prefix", `"ns/"`), true), nil)
 }
 
 // readRemote reads the remote sections over f's store, failing on any

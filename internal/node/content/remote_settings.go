@@ -6,7 +6,6 @@ import (
 	"github.com/cubbit/dittofs/internal/bytesize"
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/remote/codec"
 	"github.com/cubbit/dittofs/pkg/remote/s3"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
@@ -43,12 +42,12 @@ type formatVersion struct {
 	Version uint8 `json:"version" class:"next write"`
 }
 
-// Validate refuses a version the codec does not know. It runs before the
-// format version gate, so a version past the node's range is refused here
-// first, as ErrInvalid.
+// Validate refuses version 0, which no codec reads. A version above the
+// node's range is the format version gate's to refuse, as
+// ErrFormatVersion, after Validate.
 func (f formatVersion) Validate() error {
-	if _, ok := codec.MaxHeaderLen(f.Version); !ok {
-		return fmt.Errorf("block format version %d is not one this binary's codec knows", f.Version)
+	if f.Version == 0 {
+		return fmt.Errorf("block format version 0 is not one any codec reads")
 	}
 	return nil
 }

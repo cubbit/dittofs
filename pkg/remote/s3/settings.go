@@ -89,12 +89,10 @@ type NamespaceSettings struct {
 	Prefix string `json:"prefix" class:"bound" location:"store"`
 }
 
-// Validate refuses a prefix checkPrefix refuses, naming the field.
+// Validate refuses a prefix checkPrefix refuses, printing the rule alone: the
+// section's one key is the prefix, and its refusal line names it.
 func (s NamespaceSettings) Validate() error {
-	if err := checkPrefix(s.Prefix); err != nil {
-		return fmt.Errorf("prefix: %w", err)
-	}
-	return nil
+	return checkPrefix(s.Prefix)
 }
 
 // checkEndpoint refuses an endpoint that is not an https URL with a host
