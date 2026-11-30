@@ -165,10 +165,10 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 | `keys.<role>.local.file` | path | required with `local` | The key file that seals new secrets. |
 | `keys.<role>.local.retired_files` | list of paths | none | Older key files that still open what they sealed, during a rotation. |
 | `keys.<role>.kmip.endpoint` | string | none | The KMIP server that holds the role's key. |
-| `keys.<role>.kmip.server_ca` | path | none | The CA file that checks the KMIP server. |
+| `keys.<role>.kmip.server_ca` | path | required with `kmip` | The CA file that checks the KMIP server. A KMIP key with none is refused at start. To trust the system's public CAs, name the system's CA bundle. |
 | `keys.<role>.kmip.client_cert` | path | none | The client certificate the node shows the KMIP server. |
 | `keys.<role>.kmip.client_key` | path | none | That certificate's key. |
-| `keys.<role>.kmip.key_uid` | string | none | The KMIP key that seals. |
+| `keys.<role>.kmip.key_uid` | string | none | The KMIP key that seals, spelled exactly as the server reports it: the server's answer must name the same UID byte for byte. |
 | `keys.<role>.kmip.timeout` | duration | `5s` | How long one call to the KMIP server may take, dial, TLS handshake, request and response together. Unset or zero is the default. |
 | `keys.<role>.kmip.retired_key_uids` | list of strings | none | Older KMIP keys that still open what they sealed. |
 

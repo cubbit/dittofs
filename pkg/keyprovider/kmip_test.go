@@ -38,12 +38,16 @@ func TestKMIP_ConfigValidation(t *testing.T) {
 		{"missing key_uid", Config{Kind: KindKMIP, Endpoint: "host:5696", ClientCert: "/a", ClientKey: "/b"}},
 		{"missing client cert", Config{Kind: KindKMIP, Endpoint: "host:5696", KeyUID: "x", ClientKey: "/b"}},
 		{"missing client key", Config{Kind: KindKMIP, Endpoint: "host:5696", KeyUID: "x", ClientCert: "/a"}},
+		{"missing server CA", Config{Kind: KindKMIP, Endpoint: "host:5696", KeyUID: "x", ClientCert: "/a", ClientKey: "/b"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := newKMIPProvider(context.Background(), tc.cfg)
 			if !errors.Is(err, ErrInvalidConfig) {
 				t.Fatalf("got %v, want ErrInvalidConfig", err)
+			}
+			if tc.name == "missing server CA" && !strings.Contains(err.Error(), "server_ca") {
+				t.Fatalf("newKMIPProvider with no server CA: error %v, want one naming server_ca", err)
 			}
 		})
 	}
@@ -103,7 +107,7 @@ func TestBuildKMIPTLSConfig(t *testing.T) {
 		t.Fatalf("write empty file: %v", err)
 	}
 	cert, key := writeClientCert(t, dir)
-	if _, err := buildKMIPTLSConfig(Config{ClientCert: cert, ClientKey: key}); err != nil {
+	if _, err := buildKMIPTLSConfig(Config{ClientCert: cert, ClientKey: key, ServerCA: cert}); err != nil {
 		t.Fatalf("buildKMIPTLSConfig of a valid certificate: %v", err)
 	}
 	for _, tc := range []struct {
@@ -246,7 +250,7 @@ func TestKMIP_TimeoutMSReachesTransport(t *testing.T) {
 	start := time.Now()
 	_, err = newKMIPProvider(context.Background(), Config{
 		Kind: KindKMIP, Endpoint: ln.Addr().String(), KeyUID: "uid-1",
-		ClientCert: cert, ClientKey: key, TimeoutMS: int(timeout / time.Millisecond),
+		ClientCert: cert, ClientKey: key, ServerCA: cert, TimeoutMS: int(timeout / time.Millisecond),
 	})
 	elapsed := time.Since(start)
 	if err == nil {

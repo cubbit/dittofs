@@ -42,6 +42,9 @@ func newKMIPProvider(ctx context.Context, cfg Config) (*kmipProvider, error) {
 	if cfg.ClientCert == "" || cfg.ClientKey == "" {
 		return nil, fmt.Errorf("%w: kmip client_cert and client_key required", ErrInvalidConfig)
 	}
+	if cfg.ServerCA == "" {
+		return nil, fmt.Errorf("%w: kmip server_ca required: the CA file that checks the server", ErrInvalidConfig)
+	}
 	tlsCfg, err := buildKMIPTLSConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -115,8 +118,8 @@ func kmipRetiredKeyLoader(ctx context.Context, client *kmip.Client) retiredKeyLo
 
 // retiredKMIPKey decides a retired key from its state and the outcome of its
 // Get. A key whose material the HSM has destroyed says so in those terms
-// rather than surfacing as the Get's failure, and a key of the wrong length
-// is a configuration error. A compromised one is loaded with a loud warning,
+// rather than surfacing as the Get's failure, and a key of the wrong kind or
+// length is a configuration error. A compromised one is loaded with a loud warning,
 // because it is the input to a re-wrap decision.
 func retiredKMIPKey(uid string, state kmip14.State, key []byte, getErr error) ([]byte, error) {
 	if err := retiredKeyStateErr(uid, state); err != nil {
@@ -134,7 +137,7 @@ func retiredKMIPKey(uid string, state kmip14.State, key []byte, getErr error) ([
 }
 
 // fetchKMIPKey retrieves one symmetric key from the HSM; a key that is not
-// the AES-256 length the wrap layer requires is a configuration error.
+// the raw AES-256 key the wrap layer requires is a configuration error.
 func fetchKMIPKey(ctx context.Context, client *kmip.Client, uid string) ([]byte, error) {
 	key, err := client.GetSymmetricKey(ctx, uid)
 	if err != nil {
@@ -161,13 +164,11 @@ func buildKMIPTLSConfig(cfg Config) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("keyprovider: read kmip client key: %w", err)
 	}
-	var caPEM []byte
-	if cfg.ServerCA != "" {
-		if caPEM, err = os.ReadFile(cfg.ServerCA); err != nil {
-			return nil, fmt.Errorf("keyprovider: read kmip server CA: %w", err)
-		}
+	caPEM, err := os.ReadFile(cfg.ServerCA)
+	if err != nil {
+		return nil, fmt.Errorf("keyprovider: read kmip server CA: %w", err)
 	}
-	tlsCfg, err := kmip.TLSConfig(certPEM, keyPEM, caPEM, cfg.ServerCA == "")
+	tlsCfg, err := kmip.TLSConfig(certPEM, keyPEM, caPEM)
 	if err != nil {
 		return nil, fmt.Errorf("keyprovider: %w", err)
 	}

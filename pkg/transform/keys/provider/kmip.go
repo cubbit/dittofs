@@ -41,7 +41,7 @@ type KMIPConfig struct {
 	Key        string        // the KMIP Name of the master key
 	ClientCert string        // path to the client certificate's PEM
 	ClientKey  []byte        // the client key's PEM
-	ServerCA   string        // path to the server CA's PEM; empty: the system roots
+	ServerCA   string        // path to the server CA's PEM, or a CA bundle; required
 	Timeout    time.Duration // one call's bound; 0: internal/kmip's default
 }
 
@@ -55,6 +55,9 @@ func validateKMIP(cfg KMIPConfig) error {
 	}
 	if cfg.ClientCert == "" {
 		return errors.New("provider: KMIP.ClientCert is empty")
+	}
+	if cfg.ServerCA == "" {
+		return errors.New("provider: KMIP.ServerCA is empty: name the CA file that checks the server")
 	}
 	key := bytes.TrimSpace(cfg.ClientKey)
 	if block, rest := pem.Decode(key); block == nil || !bytes.HasPrefix(key, []byte("-----BEGIN")) || len(bytes.TrimSpace(rest)) != 0 {
@@ -143,13 +146,11 @@ func connOf(cfg KMIPConfig, now func() time.Time) (*serviceConn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("provider: read KMIP.ClientCert: %w", err)
 	}
-	var ca []byte
-	if cfg.ServerCA != "" {
-		if ca, err = os.ReadFile(cfg.ServerCA); err != nil {
-			return nil, fmt.Errorf("provider: read KMIP.ServerCA: %w", err)
-		}
+	ca, err := os.ReadFile(cfg.ServerCA)
+	if err != nil {
+		return nil, fmt.Errorf("provider: read KMIP.ServerCA: %w", err)
 	}
-	tlsCfg, err := kmip.TLSConfig(cert, cfg.ClientKey, ca, cfg.ServerCA == "")
+	tlsCfg, err := kmip.TLSConfig(cert, cfg.ClientKey, ca)
 	if err != nil {
 		return nil, fmt.Errorf("provider: KMIP client of %s: %w", cfg.Endpoint, err)
 	}
@@ -425,7 +426,8 @@ func (ks *keyService) unwrap(ctx context.Context, stored, aad []byte) ([]byte, e
 	return resp.Data, nil
 }
 
-// state reads the state of the master key masterKeyID names.
+// state reads the state of the master key masterKeyID names. A UID that is
+// a storage key's is refused before any call, as unwrap refuses it.
 //
 // decision: an ID qualified by another server than the one the custody
 // reaches now is not read: the same UID there may name another key, whose
@@ -443,6 +445,9 @@ func (ks *keyService) state(ctx context.Context, masterKeyID []byte) error {
 	}
 	if qualifier != conn.qualifier {
 		return fmt.Errorf("provider: state of master key %q: no answer: the custody reaches %s, not %s", masterKeyID, conn.qualifier, qualifier)
+	}
+	if err := notStorage(uid, ks.storage); err != nil {
+		return unavailable(conn, "state read", err)
 	}
 	st, err := conn.client.State(ctx, uid)
 	return stateAnswer(masterKeyID, conn.client.Endpoint(), st, err)

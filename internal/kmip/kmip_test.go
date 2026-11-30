@@ -63,41 +63,31 @@ func TestTLSConfig(t *testing.T) {
 	certPEM, keyPEM := selfSigned(t)
 	_, otherKeyPEM := selfSigned(t)
 
-	cfg, err := TLSConfig(certPEM, keyPEM, nil, true)
+	cfg, err := TLSConfig(certPEM, keyPEM, certPEM)
 	if err != nil {
-		t.Fatalf("TLSConfig without a CA: %v", err)
+		t.Fatalf("TLSConfig with a CA: %v", err)
 	}
-	if len(cfg.Certificates) != 1 || cfg.RootCAs != nil {
-		t.Fatalf("TLSConfig without a CA: %d certificates, RootCAs set %v; want 1 and the system roots", len(cfg.Certificates), cfg.RootCAs != nil)
+	if len(cfg.Certificates) != 1 || cfg.RootCAs == nil {
+		t.Fatalf("TLSConfig with a CA: %d certificates, RootCAs set %v; want 1 and the CA's pool", len(cfg.Certificates), cfg.RootCAs != nil)
 	}
 	if cfg.MinVersion != 0x0303 {
 		t.Fatalf("MinVersion = %#x, want TLS 1.2", cfg.MinVersion)
 	}
 
-	cfg, err = TLSConfig(certPEM, keyPEM, certPEM, false)
-	if err != nil {
-		t.Fatalf("TLSConfig with a CA: %v", err)
-	}
-	if cfg.RootCAs == nil {
-		t.Fatal("TLSConfig with a CA left RootCAs unset")
-	}
-
 	for _, tc := range []struct {
 		name          string
 		cert, key, ca []byte
-		systemRoots   bool
 		want          string
 	}{
-		{"client cert not PEM", []byte("garbage"), keyPEM, nil, true, "load client cert"},
-		{"key not PEM", certPEM, []byte("garbage"), nil, true, "load client cert"},
-		{"key not the cert's", certPEM, otherKeyPEM, nil, true, "private key does not match public key"},
-		{"empty CA", certPEM, keyPEM, []byte{}, false, "server CA has no PEM certs"},
-		{"nil CA without the system roots", certPEM, keyPEM, nil, false, "server CA has no PEM certs"},
-		{"CA not PEM", certPEM, keyPEM, []byte("not a pem certificate"), false, "server CA has no PEM certs"},
-		{"CA beside the system roots", certPEM, keyPEM, certPEM, true, "a server CA given beside the system roots"},
+		{"client cert not PEM", []byte("garbage"), keyPEM, certPEM, "load client cert"},
+		{"key not PEM", certPEM, []byte("garbage"), certPEM, "load client cert"},
+		{"key not the cert's", certPEM, otherKeyPEM, certPEM, "private key does not match public key"},
+		{"empty CA", certPEM, keyPEM, []byte{}, "server CA has no PEM certs"},
+		{"no CA", certPEM, keyPEM, nil, "server CA has no PEM certs"},
+		{"CA not PEM", certPEM, keyPEM, []byte("not a pem certificate"), "server CA has no PEM certs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := TLSConfig(tc.cert, tc.key, tc.ca, tc.systemRoots); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := TLSConfig(tc.cert, tc.key, tc.ca); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("TLSConfig: error %v, want one naming %q", err, tc.want)
 			}
 		})
@@ -327,6 +317,10 @@ func TestDecodeState(t *testing.T) {
 	if err != nil || got != kmip14.StateDeactivated {
 		t.Fatalf("decodeState: got %v, %v; want Deactivated", got, err)
 	}
+	// The answer about another UID than the one asked for is refused.
+	if _, err := decodeState("uid-2", stateAttrPayload(t, kmip.NewAttributeFromTag(kmip14.TagState, 0, kmip14.StateActive))); err == nil || !strings.Contains(err.Error(), `names UID "uid-1"`) {
+		t.Fatalf("decodeState of uid-2 from a response naming uid-1: error %v, want one naming the UID", err)
+	}
 	for _, tc := range []struct {
 		name string
 		raw  ttlv.TTLV
@@ -437,7 +431,7 @@ func closedEndpoint(t *testing.T) string {
 func TestDialClosedListener(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	certPEM, keyPEM := selfSigned(t)
-	tlsCfg, err := TLSConfig(certPEM, keyPEM, certPEM, false)
+	tlsCfg, err := TLSConfig(certPEM, keyPEM, certPEM)
 	if err != nil {
 		t.Fatalf("TLSConfig: %v", err)
 	}
@@ -456,11 +450,12 @@ func TestDialClosedListener(t *testing.T) {
 }
 
 // tlsPair returns a client and a server TLS configuration over one
-// self-signed certificate, which each side trusts.
+// self-signed certificate, which each side trusts: the server requires the
+// client's certificate and verifies it, as a KMIP server does.
 func tlsPair(t *testing.T) (client, server *tls.Config) {
 	t.Helper()
 	certPEM, keyPEM := selfSigned(t)
-	client, err := TLSConfig(certPEM, keyPEM, certPEM, false)
+	client, err := TLSConfig(certPEM, keyPEM, certPEM)
 	if err != nil {
 		t.Fatalf("TLSConfig: %v", err)
 	}
@@ -468,7 +463,14 @@ func tlsPair(t *testing.T) (client, server *tls.Config) {
 	if err != nil {
 		t.Fatalf("server key pair: %v", err)
 	}
-	return client, &tls.Config{Certificates: []tls.Certificate{serverCert}, MinVersion: tls.VersionTLS12}
+	clientCAs := x509.NewCertPool()
+	clientCAs.AppendCertsFromPEM(certPEM)
+	return client, &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    clientCAs,
+		MinVersion:   tls.VersionTLS12,
+	}
 }
 
 // silentListener accepts on 127.0.0.1:0 and never writes. With tlsCfg set it

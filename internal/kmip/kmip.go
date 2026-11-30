@@ -67,10 +67,10 @@ func (c *Client) Endpoint() string { return c.endpoint }
 
 // TLSConfig builds the client's TLS configuration from PEM bytes: the client
 // certificate and its key, and the CA the server's certificate must chain
-// to. systemRoots trusts the system roots instead of a CA, and then no CA
-// may be given; without it, a CA that holds no certificate, nil included, is
-// refused, so missing CA bytes never fall back to the system roots.
-func TLSConfig(clientCertPEM, clientKeyPEM, serverCAPEM []byte, systemRoots bool) (*tls.Config, error) {
+// to. A CA that holds no certificate, nil included, is refused, so missing
+// CA bytes never fall back to the system roots; to trust those, the CA bytes
+// are a CA bundle.
+func TLSConfig(clientCertPEM, clientKeyPEM, serverCAPEM []byte) (*tls.Config, error) {
 	cert, err := tls.X509KeyPair(clientCertPEM, clientKeyPEM)
 	if err != nil {
 		return nil, fmt.Errorf("kmip: load client cert: %w", err)
@@ -78,12 +78,6 @@ func TLSConfig(clientCertPEM, clientKeyPEM, serverCAPEM []byte, systemRoots bool
 	tlsCfg := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   tls.VersionTLS12,
-	}
-	if systemRoots {
-		if serverCAPEM != nil {
-			return nil, errors.New("kmip: a server CA given beside the system roots")
-		}
-		return tlsCfg, nil
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(serverCAPEM) {
@@ -214,6 +208,10 @@ func decodeSymmetricKey(uid string, raw ttlv.TTLV) ([]byte, error) {
 	case kb.KeyWrappingData != nil:
 		return nil, fmt.Errorf("%w: key %s is wrapped", ErrKeyShape, uid)
 	}
+	// decision: a key that names no algorithm in either place is taken as
+	// AES, since KMIP lets a server leave it out and the Raw format and the
+	// 32-byte length below still hold the key to an AES-256 key's shape.
+	// Withdraw it if a profile ever requires the server to name it.
 	algs := []kmip14.CryptographicAlgorithm{kb.CryptographicAlgorithm}
 	if kb.KeyValue != nil {
 		for _, a := range kb.KeyValue.Attribute {
@@ -283,7 +281,8 @@ type getAttributesResponsePayload struct {
 
 // State reads the KMIP State attribute of the object stored under uid. The
 // State is how a server says "stop using this", so a state that cannot be
-// read is an error rather than an assumed Active.
+// read is an error rather than an assumed Active. As with GetSymmetricKey,
+// the UID the server answers with must equal uid byte for byte.
 func (c *Client) State(ctx context.Context, uid string) (kmip14.State, error) {
 	raw, err := c.Do(ctx, kmip14.OperationGetAttributes,
 		getAttributesRequestPayload{UniqueIdentifier: uid, AttributeName: []string{kmip14.TagState.CanonicalName()}})
@@ -294,12 +293,15 @@ func (c *Client) State(ctx context.Context, uid string) (kmip14.State, error) {
 }
 
 // decodeState reads the State attribute out of a GetAttributes response
-// payload.
+// payload, refusing a payload of another UID than uid.
 func decodeState(uid string, raw ttlv.TTLV) (kmip14.State, error) {
 	stateName := kmip14.TagState.CanonicalName()
 	var payload getAttributesResponsePayload
 	if err := unmarshal(raw, &payload); err != nil {
 		return 0, fmt.Errorf("kmip: decode GetAttributes payload of key %s: %w", uid, err)
+	}
+	if payload.UniqueIdentifier != uid {
+		return 0, fmt.Errorf("kmip: GetAttributes response of key %s names UID %q", uid, payload.UniqueIdentifier)
 	}
 	for _, attr := range payload.Attribute {
 		if attr.AttributeName != stateName {

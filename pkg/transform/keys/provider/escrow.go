@@ -63,7 +63,9 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	// costs. An escrow copy is the key file's bytes, so it records the same
 	// cost; a copy re-protected at another cost is refused, and the operator
 	// hands back the file as it is. Withdraw it if escrow ever accepts a copy
-	// in another form, and cap the cost on this path instead.
+	// in another form, and cap the cost on this path instead. The bound is
+	// per call: concurrent checks each run one KDF at that cost, so a caller
+	// that exposes VerifyEscrow bounds how many run at once.
 	cost, err := keyfile.CostOf(copy)
 	if err != nil {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy does not open: %w", err))
