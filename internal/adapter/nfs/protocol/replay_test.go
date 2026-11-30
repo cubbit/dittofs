@@ -966,21 +966,44 @@ func TestNewWiresTheOneCacheOverEveryConnection(t *testing.T) {
 	}
 }
 
-// The settings refuse every TLS mode but off, and the refusal names StartTLS,
-// the subtask the protocol's TLS constant waits on: the day Validate accepts
-// a mode, the cache must answer with a key that can tell the states apart.
-func TestTheSettingsRefuseATLSModeUntilStartTLS(t *testing.T) {
-	s := settings.DefaultNFS()
-	if err := s.Validate(); err != nil {
-		t.Fatalf("the default settings validate to %v", err)
+// A reply stored from an upgraded connection is answered only to another call
+// over the upgrade: the key's TLS bit tells the states apart, so the same
+// client's retransmission on a plaintext connection runs again instead of
+// being answered the bytes the server sent protected (RFC 21 section 2.6).
+func TestTheCacheKeyTellsTheTLSStatesApart(t *testing.T) {
+	call := sysCall(0x9b, 7, "host", 1000, 100, nil, nil)
+	reply := []byte("a reply of the upgrade")
+
+	up, _ := replayed(1 << 20)
+	up.upgraded.Store(true)
+
+	// clear is another connection of the same client over the same cache: the
+	// stage the fresh wire answers, still plaintext.
+	clear := &replayStage{stage: &stage{
+		errs: up.errs, served: up.served, conn: &core.Conn{},
+	}, cache: up.cache}
+
+	up.Store(headOf(call), &resources.Buf{B: reply})
+
+	ctx := context.Background()
+
+	buf, err := up.Lookup(ctx, headOf(call))
+	if err != nil || buf == nil || !bytes.Equal(buf.B, reply) {
+		t.Fatalf("the upgraded lookup answers %v with %v, want the stored reply %x", err, buf, reply)
 	}
 
-	s.TLS.Mode = "opportunistic"
+	buf, err = clear.Lookup(ctx, headOf(call))
+	if buf != nil || err != nil {
+		t.Fatalf("the plaintext lookup answers %v with %v, want a plain miss: the key's TLS bit "+
+			"must tell the states apart", err, buf)
+	}
 
-	err := s.Validate()
-	if err == nil || !strings.Contains(err.Error(), "opportunistic") ||
-		!strings.Contains(err.Error(), "StartTLS") {
-		t.Fatalf("an opportunistic mode validates to %v, want its refusal to name StartTLS", err)
+	clear.Drop(headOf(call))
+
+	buf, err = up.Lookup(ctx, headOf(call))
+	if err != nil || buf == nil || !bytes.Equal(buf.B, reply) {
+		t.Fatalf("the upgraded lookup after the plaintext miss answers %v with %v, want the stored "+
+			"reply %x", err, buf, reply)
 	}
 }
 

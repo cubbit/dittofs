@@ -7,9 +7,12 @@ package nfs
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -20,25 +23,29 @@ import (
 	v4 "github.com/cubbit/dittofs/internal/adapter/nfs/ops/v4"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/rpcclient"
+	"github.com/cubbit/dittofs/internal/tlsconfig"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// New builds the NFS adapter, configured: it validates s, refusing a TLS mode
-// other than off until StartTLS among the rest, so no certificate file is
-// loaded; refuses Deps missing VFS or Budgets, naming each missing, core
-// refusing a nil Budgets.Conns itself; builds every table whatever s's range,
-// since each connection's router serves its own (RFC 20 section 4.8); and
-// opens nothing. Start binds two listeners on s.Port: TCP, for every program,
-// and UDP, for NLM and NSM alone, over the same tables, whose NFS and MOUNT
-// are answered nothing (RFC 21 section 2.2). At port 0 each picks its own.
+// New builds the NFS adapter, configured: it validates s, which needs a
+// certificate and key for each live TLS mode; refuses Deps missing VFS or
+// Budgets, naming each missing, core refusing a nil Budgets.Conns itself;
+// loads the certificate and key s's TLS names, refusing the adapter when the
+// pair does not load, so a broken pair never reaches a live handshake (RFC 20
+// sections 3.4 and 3.6); builds every table whatever s's range, since each
+// connection's router serves its own (RFC 20 section 4.8); and opens nothing.
+// Start binds two listeners on s.Port: TCP, for every program, and UDP, for
+// NLM and NSM alone, over the same tables, whose NFS and MOUNT are answered
+// nothing (RFC 21 section 2.2). At port 0 each picks its own.
 func New(d adapter.Deps, s settings.NFS) (*Server, error) {
 	return build(d, s, wiring{clock: hostClock{}, ticks: hostClock{}})
 }
 
-// Server is the NFS adapter: core's server, whose Start, once it serves,
+// Server is the NFS adapter: core's server, with the TLS configurations its
+// connections load, whose Start, once it serves,
 // registers NLM's callbacks value with the service as the node's notice
 // Callbacks, so a lost shard's report to an NLM host that has no callbacks
 // value here, as every host after a node's restart, reaches the notice table
@@ -56,7 +63,11 @@ type Server struct {
 	*core.Server
 	vfs     vfs.Service
 	notices vfs.Callbacks
+	tls     *tlsConfigs
 }
+
+// The adapter's own face is core's plus its notices and TLS loads.
+var _ adapter.Adapter = (*Server)(nil)
 
 // Start starts core's server, then registers the notice Callbacks, which
 // delivers the reports the service held for want of them.
@@ -103,6 +114,14 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("nfs: %s required", strings.Join(missing, ", "))
 	}
+	tls := newTLSConfigs(d.Logger)
+	cfg, err := tls.load(s.TLS)
+	if err != nil {
+		return nil, err
+	}
+	if s.TLS.Mode != "off" && cfg == nil {
+		return nil, fmt.Errorf("nfs: TLS mode %q loaded no configuration", s.TLS.Mode)
+	}
 
 	h := handlers(d)
 	t, nh := tablesWith(d, h, w)
@@ -111,7 +130,8 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
 		Port:     s.Port,
-		Protocol: protocol.New(t, d.Budgets, h.Sessions, hostClock{}, protocol.SignIn(d.VFS)),
+		Protocol: protocol.New(t, d.Budgets, h.Sessions, hostClock{},
+			protocol.SignIn(d.VFS), protocol.TLSConfigs(tls.get)),
 	}, core.Listener{
 		// decision: NLM has no duplicate-request cache over UDP, as over TCP,
 		// so a datagram duplicated or retransmitted runs again. TEST, UNLOCK,
@@ -149,7 +169,99 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{Server: srv, vfs: d.VFS, notices: nh.Callbacks(0, vfs.ProtocolNLM)}, nil
+	return &Server{Server: srv, vfs: d.VFS, notices: nh.Callbacks(0, vfs.ProtocolNLM), tls: tls}, nil
+}
+
+// Reconfigure moves the server to what n names, loading what n's TLS names
+// first: a pair that does not load is refused with the load's own error
+// before anything is applied, so a broken certificate never reaches a live
+// handshake and a failing load never drops a serving server (RFC 20
+// sections 3.4 and 3.6); what the old setting named is pruned after the move.
+func (s *Server) Reconfigure(ctx context.Context, next settings.Settings) error {
+	n, ok := next.(settings.NFS)
+	if !ok {
+		return fmt.Errorf("nfs: reconfigure: another protocol's settings")
+	}
+	if _, err := s.tls.load(n.TLS); err != nil {
+		return err
+	}
+	// decision: the next pair is loaded before anything is applied, since
+	// core's Reconfigure has no step that runs before the snapshot changes:
+	// a load that failed after a move would leave the server on listeners
+	// no handshake can use. Overturned by a core hook that loads before it
+	// applies.
+	if err := s.Server.Reconfigure(ctx, next); err != nil {
+		return err
+	}
+	s.tls.prune(n.TLS)
+	return nil
+}
+
+// tlsConfigs is the holder of one configuration per TLS setting the adapter
+// loaded: New and Reconfigure load through it, and each connection's stage
+// reads the configuration its own snapshot names, so a stage never loads a
+// file and never reads a setting it does not hold (RFC 20 sections 3.6 and
+// 5.5). A setting under the off mode holds a nil configuration, and the
+// setting itself keys the map, so a rotated client CA or floor cannot ride a
+// key the settings do not name.
+type tlsConfigs struct {
+	mu   sync.Mutex
+	cfgs map[settings.TLS]*tls.Config
+	log  *slog.Logger
+}
+
+// newTLSConfigs is the holder logging to log.
+func newTLSConfigs(log *slog.Logger) *tlsConfigs {
+	return &tlsConfigs{cfgs: map[settings.TLS]*tls.Config{}, log: log}
+}
+
+// load answers the configuration t names, loading the pair the first time it
+// is asked for and keeping it after: the pair is read once, its rotations
+// watched by the reloader it holds (RFC 20 section 5.5).
+func (h *tlsConfigs) load(t settings.TLS) (*tls.Config, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cfg, ok := h.cfgs[t]; ok {
+		return cfg, nil
+	}
+	cfg, err := tlsconfig.ServerConfig(tlsconfig.Config{
+		CertFile:   t.CertFile,
+		KeyFile:    t.KeyFile,
+		ClientCA:   t.ClientCA,
+		MinVersion: "1.3",
+	}, h.log, nil)
+	if err != nil {
+		return nil, err
+	}
+	if cfg != nil {
+		// decision: NFS's own ask is TLS 1.3 with the sunrpc ALPN protocol
+		// (RFC 9289 section 5), while the shared configuration's floor stays
+		// 1.2 with no protocol; set here, on the one load a setting has, the
+		// clones a client CA's reload hands each handshake keep them.
+		cfg.NextProtos = []string{"sunrpc"}
+	}
+	h.cfgs[t] = cfg
+	return cfg, nil
+}
+
+// get answers the configuration t names, and nothing else: the supplier the
+// stages read, which never loads a file (RFC 20 section 3.6).
+func (h *tlsConfigs) get(t settings.TLS) *tls.Config {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.cfgs[t]
+}
+
+// prune drops the configurations a setting other than keep named, so a pair
+// rotated away parts with its configuration (RFC 20 section 3.6).
+func (h *tlsConfigs) prune(keep settings.TLS) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for t := range h.cfgs {
+		if t != keep {
+			delete(h.cfgs, t)
+		}
+	}
 }
 
 // tables is the five tables RFC 20 section 4.8 names: NFSv4's and NFSv3's

@@ -178,6 +178,10 @@ const (
 	AuthSys uint32 = 1
 	// AuthGSS is RPCSEC_GSS (RFC 2203).
 	AuthGSS uint32 = 6
+	// AuthTLS is AUTH_TLS, the pseudo flavour of the NFS over TLS probe: a
+	// client sends it on a NULL call to ask that the connection switch to
+	// TLS (RFC 9289 section 3.1).
+	AuthTLS uint32 = 7
 
 	// AuthKrb5, AuthKrb5i and AuthKrb5p are the Kerberos V5 pseudo-flavours
 	// over RPCSEC_GSS, by service: none, integrity, privacy (RFC 2623

@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"crypto/tls"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
@@ -25,15 +26,16 @@ func (framer) Frame(dst []byte, body int) []byte      { return wire.AppendRecord
 // (RFC 20 sections 4.7 and 4.8).
 type Protocol struct {
 	tables  Tables
-	errs    *core.ErrorTable // the stages' error table, which every connection shares
-	cache   *replayCache     // the one duplicate-request cache every connection shares
-	limit   int64            // the cache's byte bound
-	reg     *Sessions        // the node's sessions, which the slots of a SEQUENCE belong to
-	gss     *gssTable        // the RPCSEC_GSS contexts every connection shares
-	maxGSS  int              // the context table's cap
-	control *core.OpTable    // RPCSEC_GSS's control procedures
-	svc     vfs.Service      // what an INIT signs in through
-	dgram   bool             // a UDP listener's: no cache, no RPCSEC_GSS, a program not served answered nothing
+	errs    *core.ErrorTable               // the stages' error table, which every connection shares
+	cache   *replayCache                   // the one duplicate-request cache every connection shares
+	limit   int64                          // the cache's byte bound
+	reg     *Sessions                      // the node's sessions, which the slots of a SEQUENCE belong to
+	gss     *gssTable                      // the RPCSEC_GSS contexts every connection shares
+	maxGSS  int                            // the context table's cap
+	control *core.OpTable                  // RPCSEC_GSS's control procedures
+	svc     vfs.Service                    // what an INIT signs in through
+	dgram   bool                           // a UDP listener's: no cache, no RPCSEC_GSS, a program not served answered nothing
+	tls     func(settings.TLS) *tls.Config // the configuration a snapshot's TLS names, nil where none is loaded
 }
 
 // Option changes how New builds the protocol.
@@ -51,6 +53,13 @@ func ReplayBytes(n int64) Option {
 // few contexts.
 func GSSContexts(n int) Option {
 	return func(p *Protocol) { p.maxGSS = n }
+}
+
+// TLSConfigs sets the supplier of the configuration a snapshot's TLS names:
+// it answers nil where none is loaded, so a connection under the off mode, or
+// one whose configuration never loaded, has no probe to serve.
+func TLSConfigs(get func(settings.TLS) *tls.Config) Option {
+	return func(p *Protocol) { p.tls = get }
 }
 
 // SignIn sets the service an RPCSEC_GSS INIT signs a client in through.
@@ -123,8 +132,14 @@ func (p *Protocol) Framer() core.Framer { return framer{} }
 func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 	s := &stage{errs: p.errs, conn: c, sessions: p.reg, control: p.control, dgram: p.dgram}
 	if c != nil {
-		s.served = newServed(c.Settings().(settings.NFS).Versions, p.tables)
+		snap := c.Settings().(settings.NFS)
+		s.served = newServed(snap.Versions, p.tables)
 		s.bound = new(Bound)
+		s.mode = tlsModeOf(snap.TLS.Mode)
+		s.readFirst = true
+		if p.tls != nil {
+			s.cfg = p.tls(snap.TLS)
+		}
 	}
 
 	// decision: the GSS stage is set on every connection, and passes a call of

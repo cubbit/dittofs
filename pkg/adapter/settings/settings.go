@@ -188,10 +188,16 @@ func (s NFS) Validate() error {
 			}
 		}
 	default:
-		// Until StartTLS is added, no mode but off is served, so no adapter
-		// serves in plaintext what its settings ask to carry over TLS, and
-		// no certificate file is loaded (RFC 20 sections 3.6 and 5.5).
-		r.refuse("TLS.Mode", "%q is not served until StartTLS: Mode is off until then", t.Mode)
+		// The two live modes carry NFS over StartTLS, so each needs its
+		// certificate and key (RFC 20 sections 3.6 and 5.5). Both are named,
+		// never read: this shapes the setting, and the adapter loads the
+		// files at New and at a Reconfigure, refusing a pair it cannot load.
+		if t.CertFile == "" {
+			r.refuse("TLS.CertFile", "required when Mode is %q", t.Mode)
+		}
+		if t.KeyFile == "" {
+			r.refuse("TLS.KeyFile", "required when Mode is %q", t.Mode)
+		}
 	}
 	return errors.Join(r...)
 }

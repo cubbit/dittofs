@@ -27,13 +27,6 @@ const (
 	prefixBound         = 256
 )
 
-// decision: the key's TLS bit is written constant false. While
-// settings.Validate still refuses every TLS mode but off (nfs.go), no reply
-// is ever given over TLS that a plaintext retransmission could be answered
-// with. The subtask that records a connection's TLS state replaces the
-// constant with that state. Withdraw the marker with it.
-const replayTLS = false
-
 // identityKeyed names the fields of vfs.Identity a call's key is built from,
 // and identityLeftOut the ones it is not: Protection and Evidence are keyed
 // through an RPCSEC_GSS call's service and context handle, which fix both,
@@ -292,7 +285,10 @@ func (r *replayStage) retryOf(h core.Header) (retryIdentity, []byte, bool) {
 		addr = r.conn.Remote()
 	}
 
-	id := retryIdentityOf(c, flavour, &sys, addr, replayTLS)
+	// The connection's own upgraded mark is the identity's TLS bit, so a reply
+	// kept over the upgrade answers no retransmission in the clear, and one
+	// kept in the clear answers nothing sent protected (RFC 21 section 2.6).
+	id := retryIdentityOf(c, flavour, &sys, addr, r.upgraded.Load())
 	if gh != nil {
 		id.handle, id.service = gh.ctx.handle, gh.cred.Service
 		return id, gh.args, true

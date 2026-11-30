@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -215,6 +216,12 @@ func TestAProgramStatusLeadsItsResult(t *testing.T) {
 // call is a NULL call to prog's version vers under AUTH_NONE.
 func call(prog, vers uint32) []byte {
 	return nullCall(prog, vers, 0, wire.AuthNone, nil, wire.AuthNone, nil, nil)
+}
+
+// probeCall is the upgrade probe: a NULL call whose credential carries the
+// AUTH_TLS pseudo flavour with an empty body (RFC 9289 section 3.1).
+func probeCall() []byte {
+	return nullCall(wire.ProgNFS, 3, 0, wire.AuthTLS, nil, wire.AuthNone, nil, nil)
 }
 
 // reply encodes h's reply for st and checks it is the golden reply past its
@@ -545,6 +552,50 @@ func TestTheCredentials(t *testing.T) {
 		t.Fatalf("RPC version 3: %p, %v; want no table and RPC_MISMATCH", table, err)
 	}
 	reply(t, s, h, status(s, err), golden(t, "deny-rpc-mismatch"))
+
+	// The AUTH_TLS flavour is served as the probe alone: no other procedure
+	// carries it, its credential's body is empty alone, and only the
+	// connection's first record can ask (RFC 9289 section 3.1). The ask itself
+	// needs a live connection, which only the package's loopback tests drive;
+	// without one none of these carries a probe mark and each keeps the
+	// flavour's own refusal, AUTH_BADCRED, which these rows pin.
+	s = stageOf(settings.VersionRange{Min: "3", Max: "4.2"})
+	s.mode, s.cfg = tlsOpportunistic, &tls.Config{}
+	for _, c := range []struct {
+		name string
+		body []byte
+		fore []byte // read before the probe, which must not count as first
+	}{
+		{
+			"AUTH_TLS on a GETATTR",
+			nullCall(wire.ProgNFS, 3, 1, wire.AuthTLS, nil, wire.AuthNone, nil, nil), nil,
+		},
+		{
+			"an AUTH_TLS probe with a body",
+			nullCall(wire.ProgNFS, 3, 0, wire.AuthTLS, []byte{1, 2, 3, 4}, wire.AuthNone, nil, nil), nil,
+		},
+		{"an AUTH_TLS probe behind a first record", probeCall(), call(wire.ProgNFS, 3)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.fore != nil {
+				if _, err := decode(t, s, c.fore); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h, err := decode(t, s, c.body)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if _, ok := h.(probeHeader); ok {
+				t.Errorf("the probe is marked without a connection to ask it of")
+			}
+			table, _, err := s.Route(h, nil)
+			if table != nil || !errors.Is(err, errAuthCred) {
+				t.Fatalf("%p, %v; want no table and the credential's refusal", table, err)
+			}
+			reply(t, s, h, status(s, err), golden(t, "deny-auth-badcred"))
+		})
+	}
 }
 
 // The encoder answers the hand-written reply vectors: a security flavour the
@@ -575,14 +626,76 @@ func TestTheEncodedRefusals(t *testing.T) {
 	reply(t, s, null, core.Status(wire.StatusAuth|wire.AuthTooWeak), golden(t, "deny-auth-tooweak"))
 }
 
+// The probe's reply is the accepted success with an AUTH_NONE verifier whose
+// body is the 8 bytes STARTTLS, held to the vector written by hand from
+// RFC 9289 section 4.1 and never taken from the encoder it pins: a real
+// client upgrades its connection only on that body. The mark rides the header
+// the decode's ask sets, which a loopback test drives over a live connection;
+// this row holds the reply's bytes alone.
+func TestTheProbeReplyCarriesTheRFCBody(t *testing.T) {
+	s := stageOf(settings.VersionRange{Min: "3", Max: "4.2"})
+	h, err := decode(t, s, probeCall())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hd := probeHeader{header: h.(header)}
+	out := &resources.Buf{}
+	err = s.Encode(hd, 0, out)
+	want := golden(t, "accept-probe-starttls")
+	if err != nil || len(out.B) < 4 || binary.BigEndian.Uint32(out.B) != hd.call().XID() ||
+		!bytes.Equal(out.B[4:], want[4:]) {
+		t.Fatalf("the probe's reply is %x, %v; want %x past the xid", out.B, err, want)
+	}
+}
+
+// The probe's reply is 8 bytes of verifier body on an accepted header, and
+// ReplyLen holds them: the reply writes its whole bound. A plain NULL's bound
+// is untouched by the probe, and the reply it writes fits as before.
+func TestTheProbeReplyBoundHoldsItsVerifier(t *testing.T) {
+	s := stageOf(settings.VersionRange{Min: "3", Max: "4.2"})
+	h, err := decode(t, s, probeCall())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hd := probeHeader{header: h.(header)}
+	if got, want := s.ReplyLen(hd), wire.AcceptedLen+8; got != want {
+		t.Errorf("the probe's bound is %d, want the accepted header plus its verifier body %d", got, want)
+	}
+	out := &resources.Buf{}
+	err = s.Encode(hd, 0, out)
+	if err != nil || len(out.B) != s.ReplyLen(hd) {
+		t.Errorf(
+			"the probe's reply writes %d bytes, %v; want its whole bound %d",
+			len(out.B), err, s.ReplyLen(hd),
+		)
+	}
+	null, err := decode(t, s, call(wire.ProgNFS, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.ReplyLen(null), wire.MaxReplyHeaderLen; got != want {
+		t.Errorf(
+			"a plain NULL's bound is %d, want the reply header's own maximum %d, unchanged",
+			got, want,
+		)
+	}
+	out = &resources.Buf{}
+	if err := s.Encode(null, 0, out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.B) > s.ReplyLen(null) {
+		t.Errorf("a plain NULL's reply writes %d bytes, past its bound %d", len(out.B), s.ReplyLen(null))
+	}
+}
+
 // A message that is not a call decodes, and Route drops it with no table
 // through a NoReply row, answered nothing; a record too short to address a
 // reply yields no header, so core closes the connection.
 func TestTheNonCalls(t *testing.T) {
 	s := stageOf(settings.VersionRange{Min: "3", Max: "4.2"})
-	reply := binary.BigEndian.AppendUint32(nil, 0x11223344)
-	reply = binary.BigEndian.AppendUint32(reply, 1)
-	h, err := decode(t, s, reply)
+	notACall := binary.BigEndian.AppendUint32(nil, 0x11223344)
+	notACall = binary.BigEndian.AppendUint32(notACall, 1)
+	h, err := decode(t, s, notACall)
 	if h == nil || err != nil {
 		t.Fatalf("a reply: %v, %v; want its header and no error", h, err)
 	}
@@ -596,6 +709,35 @@ func TestTheNonCalls(t *testing.T) {
 	if h, err := s.Decode(&resources.Buf{B: make([]byte, 7)}, 0); h != nil || !errors.Is(err, wire.ErrUnaddressable) || errors.Is(err, core.ErrDecode) {
 		t.Errorf("a seven-byte record: %v, %v; want no header and the wire's own error", h, err)
 	}
+
+	// A message that is not a call counts as a record read, so the probe
+	// behind it is not the connection's first record and never an upgrade:
+	// the probe rides the first record alone (RFC 9289 section 3.1). The
+	// first-record mark is set by hand, as NewConn sets it on a connection.
+	pin := stageOf(settings.VersionRange{Min: "3", Max: "4.2"})
+	pin.mode, pin.cfg, pin.readFirst = tlsOpportunistic, &tls.Config{}, true
+	_, err = decode(t, pin, notACall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pin.readFirst {
+		t.Errorf("a reply record leaves the first-record mark set, want it counted as a record read")
+	}
+	pr, err := decode(t, pin, probeCall())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pr.(probeHeader); ok {
+		t.Errorf("the probe behind a reply record is marked, want no mark")
+	}
+	table, _, err = pin.Route(pr, nil)
+	if table != nil || !errors.Is(err, errAuthCred) {
+		t.Fatalf(
+			"the probe behind a reply record: %p, %v; want no table and the credential's refusal",
+			table, err,
+		)
+	}
+	reply(t, pin, pr, status(pin, err), golden(t, "deny-auth-badcred"))
 }
 
 // The stages answer a delay of the resources cause nothing, wherever core
