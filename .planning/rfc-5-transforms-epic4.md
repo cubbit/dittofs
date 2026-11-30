@@ -289,9 +289,12 @@ pkg/transform/compress/lz4/
 pkg/transform/compress/
   bench_test.go         T4.3  per-transform, ratio and bound benchmarks (D9)
 go.mod, go.sum          T4.1  klauspost/compress v1.20.4 direct; T4.2  pierrec/lz4/v4 added
-docs/internals/rfcs/rfc-5-transforms.md  T4.1  §8.3's suites line names the fuzz targets
+docs/internals/rfcs/rfc-5-transforms.md  T4.1  §8.3's suites line names the fuzz targets;
+                                         T4.3  and compress-bench
 test/suites.yaml        T4.1  FuzzZstdDecode's `fuzz` line, timeout.test and timeout.cell raised;
-                        T4.2  FuzzLZ4Decode's, likewise
+                        T4.2  FuzzLZ4Decode's, likewise;
+                        T4.3  compress-bench, in the manual tier
+docs/internals/testing.md  T4.3  compress-bench's row
 ```
 
 ## 6. Subtasks

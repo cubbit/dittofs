@@ -30,7 +30,8 @@ import (
 )
 
 // corpusEnv names the directory the corpus fetch fills, each file at
-// <dir>/<kind>/<name>.
+// <dir>/<kind>/<name>, the layout and kinds of the carver's corpus package,
+// pkg/carver/internal/carvetest/corpus, which this package cannot import.
 const corpusEnv = "DITTOFS_CORPUS_DIR"
 
 // corpusKinds are the corpus's kinds: a source tree, a mixed VM image and a
@@ -58,14 +59,22 @@ var sizes = []int{64 << 10, 256 << 10, 1 << 20}
 // randomLen is the length of the seeded random input.
 const randomLen = 64 << 20
 
+// decodeRoom is what a decode's dst holds past the chunk: one zstd block,
+// the room zstd's decoder needs to write into dst rather than a buffer of its
+// own.
+const decodeRoom = 128 << 10
+
 // samples is how many chunks, spread evenly over an input, the throughput
 // benchmarks cycle through.
 const samples = 16
 
 var ns = entity.NamespaceID{15: 0x2a}
 
-// chains holds one chain per config, built and warmed by setup.
-var chains map[string]transform.Chain
+// chains holds one chain per config, built and warmed by setup at procs.
+var (
+	chains map[string]transform.Chain
+	procs  int
+)
 
 // setup builds a chain per config and runs each one's codecs on every
 // GOMAXPROCS slot at the largest size, before any benchmark's profile watch
@@ -73,6 +82,7 @@ var chains map[string]transform.Chain
 // so a watch whose benchmark first built them would see them as growth.
 var setup = sync.OnceValue(func() error {
 	ctx := context.Background()
+	procs = runtime.GOMAXPROCS(0)
 	chains = make(map[string]transform.Chain, len(configs))
 	n := sizes[len(sizes)-1]
 	warm := [][]byte{make([]byte, n), random(n), bytes.Repeat([]byte("warm the codecs "), n/16)}
@@ -91,12 +101,12 @@ var setup = sync.OnceValue(func() error {
 			return fmt.Errorf("Pin(%s): %w", c.name, err)
 		}
 		for _, in := range warm {
-			for range runtime.GOMAXPROCS(0) {
+			for range procs {
 				body, census, err := a.Encode(ctx, nil, [32]byte{}, in)
 				if err != nil {
 					return fmt.Errorf("Encode(%s): %w", c.name, err)
 				}
-				if _, err := ch.Decode(ctx, ns, make([]byte, 0, len(in)), [32]byte{}, body, len(in), census); err != nil {
+				if _, err := ch.Decode(ctx, ns, make([]byte, 0, len(in)+decodeRoom), [32]byte{}, body, len(in), census); err != nil {
 					return fmt.Errorf("Decode(%s): %w", c.name, err)
 				}
 			}
@@ -121,22 +131,16 @@ func (discard) Encoded(bool, int, int, time.Duration) {}
 func (discard) Decoded(int, int, time.Duration)       {}
 func (discard) DecodeFailed(chain.FailureReason)      {}
 
-// input is one benchmarked input, read at any offset.
-type input struct {
-	io.ReaderAt
-	size int64
-}
-
 // eachInput runs f in a sub-benchmark per input: the seeded random bytes,
 // then each corpus file, or, with corpusEnv unset, one sub-benchmark that
 // skips naming it. A kind missing from a set directory fails the benchmark.
-func eachInput(b *testing.B, f func(b *testing.B, in input)) {
+func eachInput(b *testing.B, f func(b *testing.B, in *io.SectionReader)) {
 	b.Helper()
 	if err := setup(); err != nil {
 		b.Fatal(err)
 	}
 	b.Run("input=random", func(b *testing.B) {
-		f(b, input{bytes.NewReader(random(randomLen)), randomLen})
+		f(b, io.NewSectionReader(bytes.NewReader(random(randomLen)), 0, randomLen))
 	})
 	dir := os.Getenv(corpusEnv)
 	if dir == "" {
@@ -162,7 +166,7 @@ func eachInput(b *testing.B, f func(b *testing.B, in input)) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				f(b, input{file, st.Size()})
+				f(b, io.NewSectionReader(file, 0, st.Size()))
 			})
 		}
 	}
@@ -195,15 +199,15 @@ func eachTransform(b *testing.B, f func(b *testing.B, c transform.Chain, a trans
 // sample reads the chunks of n bytes the throughput benchmarks cycle
 // through, spread evenly over in, so a file's regions, such as an image's
 // zero runs, are each represented.
-func sample(b *testing.B, in input, n int) [][]byte {
+func sample(b *testing.B, in *io.SectionReader, n int) [][]byte {
 	b.Helper()
-	if in.size < int64(n) {
-		b.Fatalf("a %d-byte input is shorter than one %d-byte chunk", in.size, n)
+	if in.Size() < int64(n) {
+		b.Skipf("a %d-byte input is shorter than one %d-byte chunk", in.Size(), n)
 	}
 	out := make([][]byte, samples)
 	for i := range out {
 		out[i] = make([]byte, n)
-		if _, err := in.ReadAt(out[i], int64(i)*(in.size-int64(n))/(samples-1)); err != nil {
+		if _, err := in.ReadAt(out[i], int64(i)*(in.Size()-int64(n))/(samples-1)); err != nil {
 			b.Fatalf("reading sample %d: %v", i, err)
 		}
 	}
@@ -215,7 +219,11 @@ func sample(b *testing.B, in input, n int) [][]byte {
 // samples, and reports MB/s/core beside the MB/s of every core together.
 func parallel(b *testing.B, n, size int, call func(dst []byte, i int) error) {
 	b.Helper()
-	procs := runtime.GOMAXPROCS(0)
+	// The zstd codecs keep the slots setup built for the process's life, so
+	// under another GOMAXPROCS the figure would be of too few or idle slots.
+	if p := runtime.GOMAXPROCS(0); p != procs {
+		b.Skipf("GOMAXPROCS is %d, but the codecs were built for %d: run without -cpu", p, procs)
+	}
 	dsts := make(chan []byte, procs)
 	for range procs {
 		dsts <- make([]byte, 0, size)
@@ -241,7 +249,7 @@ func parallel(b *testing.B, n, size int, call func(dst []byte, i int) error) {
 // cores and per core. The chain's own cost per call is in the figure, as it
 // is in every put.
 func BenchmarkEncode(b *testing.B) {
-	eachInput(b, func(b *testing.B, in input) {
+	eachInput(b, func(b *testing.B, in *io.SectionReader) {
 		eachSize(b, func(b *testing.B, n int) {
 			chunks := sample(b, in, n)
 			eachTransform(b, func(b *testing.B, _ transform.Chain, a transform.Attempt) {
@@ -258,7 +266,7 @@ func BenchmarkEncode(b *testing.B) {
 // cores and per core, over the bodies Encode wrote from the samples; a
 // declined chunk's body only passes through the chain.
 func BenchmarkDecode(b *testing.B) {
-	eachInput(b, func(b *testing.B, in input) {
+	eachInput(b, func(b *testing.B, in *io.SectionReader) {
 		eachSize(b, func(b *testing.B, n int) {
 			chunks := sample(b, in, n)
 			eachTransform(b, func(b *testing.B, c transform.Chain, a transform.Attempt) {
@@ -274,7 +282,7 @@ func BenchmarkDecode(b *testing.B) {
 						b.Fatalf("Decode of sample %d: %v, equal to its input %v", i, err, bytes.Equal(out, chunk))
 					}
 				}
-				parallel(b, n, n, func(dst []byte, i int) error {
+				parallel(b, n, n+decodeRoom, func(dst []byte, i int) error {
 					_, err := c.Decode(b.Context(), ns, dst, [32]byte{}, bodies[i], n, censuses[i])
 					return err
 				})
@@ -286,13 +294,13 @@ func BenchmarkDecode(b *testing.B) {
 // BenchmarkRatio encodes the whole input, cut into chunks of each size, and
 // reports the transform's bytes out over bytes in, a declined chunk counting
 // as its own length (out/in), and the largest body over Attempt.MaxEncodedLen
-// (body/bound). A body past the bound fails the run. Every core encodes, so
-// its MB/s is of all of them together.
+// (body/bound), which a declined chunk puts just under 1. A body past the
+// bound fails the run. Its time includes reading the input, so it reports no
+// throughput: BenchmarkEncode's is the transform's.
 func BenchmarkRatio(b *testing.B) {
-	eachInput(b, func(b *testing.B, in input) {
+	eachInput(b, func(b *testing.B, in *io.SectionReader) {
 		eachSize(b, func(b *testing.B, n int) {
 			eachTransform(b, func(b *testing.B, _ transform.Chain, a transform.Attempt) {
-				b.SetBytes(in.size)
 				var r ratio
 				for b.Loop() {
 					var err error
@@ -300,10 +308,10 @@ func BenchmarkRatio(b *testing.B) {
 						b.Fatal(err)
 					}
 				}
-				b.ReportMetric(float64(r.out)/float64(in.size), "out/in")
+				b.ReportMetric(float64(r.out)/float64(in.Size()), "out/in")
 				b.ReportMetric(r.worst, "body/bound")
-				b.Logf("%d bytes cut into %d chunks of %d bytes and a last of %d; GOMAXPROCS %d",
-					in.size, in.size/int64(n), n, in.size%int64(n), runtime.GOMAXPROCS(0))
+				chunks := (in.Size() + int64(n) - 1) / int64(n)
+				b.Logf("%d bytes cut into %d chunks of %d bytes, the last %d", in.Size(), chunks, n, in.Size()-(chunks-1)*int64(n))
 			})
 		})
 	})
@@ -319,9 +327,8 @@ type ratio struct {
 // encodeAll encodes every chunk of n bytes of in, the last one short, from
 // GOMAXPROCS goroutines each taking every GOMAXPROCS-th chunk, and fails
 // when a body is longer than Attempt.MaxEncodedLen of its chunk.
-func encodeAll(ctx context.Context, a transform.Attempt, in input, n int) (ratio, error) {
-	procs := runtime.GOMAXPROCS(0)
-	chunks := (in.size + int64(n) - 1) / int64(n)
+func encodeAll(ctx context.Context, a transform.Attempt, in *io.SectionReader, n int) (ratio, error) {
+	chunks := (in.Size() + int64(n) - 1) / int64(n)
 	parts := make([]ratio, procs)
 	errs := make([]error, procs)
 	var wg sync.WaitGroup
@@ -329,8 +336,8 @@ func encodeAll(ctx context.Context, a transform.Attempt, in input, n int) (ratio
 		wg.Go(func() {
 			buf, dst := make([]byte, n), make([]byte, 0, a.MaxEncodedLen(n))
 			for c := int64(w); c < chunks; c += int64(procs) {
-				chunk := buf[:min(int64(n), in.size-c*int64(n))]
-				if _, err := in.ReadAt(chunk, c*int64(n)); err != nil && err != io.EOF {
+				chunk := buf[:min(int64(n), in.Size()-c*int64(n))]
+				if _, err := in.ReadAt(chunk, c*int64(n)); err != nil && (err != io.EOF || c != chunks-1) {
 					errs[w] = fmt.Errorf("reading chunk %d: %w", c, err)
 					return
 				}
@@ -339,6 +346,8 @@ func encodeAll(ctx context.Context, a transform.Attempt, in input, n int) (ratio
 					errs[w] = fmt.Errorf("Encode of chunk %d: %w", c, err)
 					return
 				}
+				// Encode refuses a body past its bound itself; this holds the
+				// reported figure to the same rule.
 				bound := a.MaxEncodedLen(len(chunk))
 				if len(body) > bound {
 					errs[w] = fmt.Errorf("chunk %d: a %d-byte body of %d bytes, past Attempt.MaxEncodedLen = %d", c, len(body), len(chunk), bound)
