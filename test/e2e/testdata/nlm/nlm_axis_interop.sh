@@ -61,14 +61,45 @@ ip netns exec cns ip link set veth-c up
 ip netns exec cns ip link set lo up
 ip netns exec cns ping -c1 -W2 $SIP >/dev/null 2>&1 && log "veth up" || { log "veth FAIL"; exit 1; }
 
-# --- 2. server (dfs) in sns with a private /run + rpcbind ------------------
+# --- 2. server (dfs), installed on the host, then started in sns with a private /run and rpcbind
+DITTOFS_NODE_ID="$(cat /proc/sys/kernel/random/uuid)"
+# decision: the passphrase is this fixture's dev value: the store is created
+# and wiped with $WORK every run, so nothing long lived is sealed under it.
+DITTOFS_ENCRYPTION_PASSPHRASE=nlm-interop-passphrase
+export DITTOFS_NODE_ID DITTOFS_ENCRYPTION_PASSPHRASE XDG_STATE_HOME="$WORK/state-home"
+# The API's own state directory goes under $WORK as well: netns runs would
+# otherwise share root's, and the run would leave files in a HOME it never
+# set up.
+mkdir -p "$WORK/init" "$WORK/journal" "$WORK/state" "$WORK/state-home"
+umask 077
+# The admin's password is the value the cifs mount below needs. The init and
+# the sign-in read it from a file under umask 077 instead of an argument or an
+# exported variable; the mount still passes it as an option, as it always did,
+# so the command line shows it to any user of this host (the network namespace
+# hides nothing of the process list). The init's marker sits
+# under $WORK/init, beside the store's directories, so it guards the same
+# installation and dies with $WORK when the run cleans it.
+printf '%s' "$PW" > "$WORK/state/admin-password"
 cat > "$WORK/config.yaml" <<CFG
 logging: {level: info, format: text, output: stdout}
-controlplane:
-  port: $API
-  jwt: {secret: "test-secret-key-for-e2e-testing-only-must-be-32-chars"}
-database: {type: sqlite, sqlite: {path: "$WORK/dittofs.db"}}
+metadata:
+  badger: {path: "$WORK/metadata"}
+journals:
+  - {path: "$WORK/journal"}
+keys:
+  storage:
+    kind: local
+    local: {file: "$WORK/state/storage.key"}
+api:
+  listen: ["127.0.0.1:$API"]
 CFG
+
+# The install helper: the same init recorder the compose stack sources, its
+# marker beside the stores. It runs on the host, before the netns server
+# starts over the installation it wrote.
+# shellcheck source=/dev/null
+. "$(cd "$(dirname "$0")" && pwd)/../../../../scripts/lib/dfs-install.sh"
+dfs_install_init "$WORK/init/marker" "$WORK/state/admin-password" "$WORK/config.yaml" || { log "init FAIL"; exit 1; }
 
 ip netns exec sns unshare --mount bash -c "
   mount -t tmpfs tmpfs /run
@@ -79,24 +110,38 @@ ip netns exec sns unshare --mount bash -c "
 " >"$WORK/dfs.out" 2>&1 &
 
 for _ in $(seq 1 80); do
-  ip netns exec sns curl -sf http://127.0.0.1:$API/health >/dev/null 2>&1 && { log "server ready"; break; }
+  ip netns exec sns curl -sf http://127.0.0.1:$API/health/ready >/dev/null 2>&1 && { log "server ready"; break; }
   sleep 0.3
 done
-ip netns exec sns curl -sf http://127.0.0.1:$API/health >/dev/null 2>&1 || { log "server never ready"; tail -20 "$WORK/dfs.out" 2>/dev/null; exit 1; }
+ip netns exec sns curl -sf http://127.0.0.1:$API/health/ready >/dev/null 2>&1 || { log "server never ready"; tail -20 "$WORK/dfs.out" 2>/dev/null; exit 1; }
 
 # --- 3. provision (dfsctl, inside sns so the API is reachable) -------------
 NS="ip netns exec sns"
 export XDG_CONFIG_HOME="$WORK/cfg"; mkdir -p "$XDG_CONFIG_HOME"
-$NS env XDG_CONFIG_HOME="$XDG_CONFIG_HOME" $DFSCTL login --server "http://127.0.0.1:$API" --username admin --password "$PW" || { log "login FAIL"; exit 1; }
+$NS env XDG_CONFIG_HOME="$XDG_CONFIG_HOME" $DFSCTL login --server "http://127.0.0.1:$API" --username admin --password-file "$WORK/state/admin-password" || { log "login FAIL"; exit 1; }
 dctl() { $NS env XDG_CONFIG_HOME="$XDG_CONFIG_HOME" $DFSCTL "$@"; }
 
-dctl store metadata add --name meta --type badger --in-memory || { log "meta store FAIL"; exit 1; }
-dctl store block add --name blk --type memory || { log "block store FAIL"; exit 1; }
-dctl share create --name /export --metadata meta --block-store blk --default-permission read-write || { log "share FAIL"; exit 1; }
-dctl share nfs-config set /export --squash root_to_admin 2>/dev/null || dctl share nfs-config set /export --squash root_to_admin || true
-dctl adapter settings nfs update --portmapper-register-with-system --udp-enabled || { log "nfs settings FAIL"; exit 1; }
-dctl adapter enable nfs --port $NFSP || { log "nfs enable FAIL"; exit 1; }
-dctl adapter enable smb --port $SMBP || { log "smb enable FAIL"; exit 1; }
+# dfsctl runs every provisioning command below, each credential through a
+# file under the same umask 077 the admin's was. The block store is a remote
+# one at an endpoint nothing answers: v2 has no in-memory block store, and
+# the driver needs only a store bound to the namespace for the mounts.
+printf '{"access_key_id":"test","secret_access_key":"unreachable"}\n' > "$WORK/state/store-credential"
+id_of() { sed -n 's/^  "id": "\([^"]*\)".*/\1/p' | head -n 1; }
+out="$(dctl store create --setting remote.endpoint=http://127.0.0.1:1 --setting remote.bucket=nlm --setting remote.region=us-east-1 --credential-file "$WORK/state/store-credential" -o json)" || { log "store FAIL"; exit 1; }
+S="$(printf '%s\n' "$out" | id_of)"
+out="$(dctl namespace create --store "$S" --setting remote.prefix=nlm/ -o json)" || { log "namespace FAIL"; exit 1; }
+N="$(printf '%s\n' "$out" | id_of)"
+dctl share create export --path /export --namespace "$N" --client 0.0.0.0/0=read-write --client ::/0=read-write --squash none --flavor sys || { log "share FAIL"; exit 1; }
+# The v1 share took --default-permission read-write. In v2 a caller with no grant of its own
+# resolves to no access, and an unsquashed one is then refused at every mount, so Everyone gets
+# read-write on the share.
+dctl grant set export --principal-id 00000000-0000-0000-0000-000000000003 --access read-write || { log "grant FAIL"; exit 1; }
+dctl adapter set nfs --enabled --setting port="$NFSP" || { log "nfs adapter FAIL"; exit 1; }
+dctl adapter set smb --enabled --setting port="$SMBP" || { log "smb adapter FAIL"; exit 1; }
+# The v1 NFS settings line is dropped, not translated: the v2 NFS section
+# declares no portmapper or UDP keys, and its core binds no UDP listener by
+# design. The rpcbind probe below stays the honest signal of what the server
+# registered.
 # NLM (100021) must be registered in sns's rpcbind. The adapter picks the
 # register-with-system setting up from the settings poll, so wait rather than
 # sampling once.
@@ -110,6 +155,9 @@ else
   log "NLM NOT registered in sns rpcbind"; $NS rpcinfo -p $SIP 2>/dev/null | sed 's/^/[nlm]   /'; exit 1
 fi
 
+# The client shell makes the lock files and the mount points: back to the default mode, not the
+# 077 the credential files above needed.
+umask 022
 # --- 4. client side: mounts + all cases in ONE cns/unshare shell -----------
 ip netns exec cns unshare --mount bash -s "$LOCKPY" "$SIP" "$NFSP" "$SMBP" "$PW" <<'CLIENT'
 set -u
