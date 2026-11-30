@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -394,6 +395,7 @@ func TestConcurrentCurrentAndGet(t *testing.T) {
 
 // encodings are the forms a secret could be formatted into a message in.
 func encodings(secret []byte) map[string]string {
+	q := strconv.Quote(string(secret))
 	return map[string]string{
 		"raw":               string(secret),
 		"hex":               hex.EncodeToString(secret),
@@ -404,6 +406,10 @@ func encodings(secret []byte) map[string]string {
 		"unpadded URL b64":  base64.RawURLEncoding.EncodeToString(secret),
 		"Go byte slice %v":  fmt.Sprintf("%v", secret),
 		"Go byte slice %#v": fmt.Sprintf("%#v", secret),
+		// slog's TextHandler quotes a value or message holding bytes it
+		// cannot print, so the secret shows in it escaped, between other
+		// text's quotes.
+		"quoted": q[1 : len(q)-1],
 	}
 }
 
