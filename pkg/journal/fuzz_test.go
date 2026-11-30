@@ -335,7 +335,7 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Handle.Unmark", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Release", Why: "stub: returns ErrNotImplemented"},
 
-			{Name: "journal.Journal.Strand", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.Strand", Why: "Strand only fills an in-memory set that no read, eviction, offer or release path consults (Core.Stranded is read by tests alone), so no answer differs for a model to decide; the effect share.go promises is not built"},
 			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; not driven as an operation yet"},
 			{Name: "journal.Journal.Stats", Why: "not checked: counters only, no state the model owns"},
 			{Name: "journal.Journal.Losses", Why: "not checked: published events the model does not consume"},
