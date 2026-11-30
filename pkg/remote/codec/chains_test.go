@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/transform"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
 // decodeFault is a fault wrapper around a real chain, the codec's seam to its
@@ -54,9 +55,14 @@ func newFaultRig(t *testing.T, n int) (g *getRig, f *decodeFault, cs []remote.Ch
 }
 
 // notCorrupt is every sentinel a plain ErrCorrupt must not reach: the other
-// store sentinels, ErrMalformed (never re-got, unlike ErrCorrupt), and the
-// transform errors the codec must not let through.
-var notCorrupt = []error{remote.ErrMalformed, remote.ErrNotFound, remote.ErrInvalid, remote.ErrDenied, remote.ErrTransient, transform.ErrTooLarge, transform.ErrMalformed}
+// store sentinels, ErrMalformed (never re-got, unlike ErrCorrupt), the
+// transform errors the codec must not let through, and the key material
+// errors the codec returns as themselves, never beside a store sentinel.
+var notCorrupt = []error{
+	remote.ErrMalformed, remote.ErrNotFound, remote.ErrInvalid, remote.ErrDenied, remote.ErrTransient,
+	transform.ErrTooLarge, transform.ErrMalformed,
+	keys.ErrMaterialUnavailable, keys.ErrMaterialDestroyed, keys.ErrUnknownMaterial,
+}
 
 // failsEveryChunk asserts that a read of want (nil: the whole block of cs)
 // yields, per chunk asked and in order, one ErrCorrupt reaching nothing in
