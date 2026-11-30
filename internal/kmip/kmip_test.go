@@ -436,6 +436,22 @@ func TestDialClosedListener(t *testing.T) {
 	}
 }
 
+// tlsPair returns a client and a server TLS configuration over one
+// self-signed certificate, which each side trusts.
+func tlsPair(t *testing.T) (client, server *tls.Config) {
+	t.Helper()
+	certPEM, keyPEM := selfSigned(t)
+	client, err := TLSConfig(certPEM, keyPEM, certPEM, false)
+	if err != nil {
+		t.Fatalf("TLSConfig: %v", err)
+	}
+	serverCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatalf("server key pair: %v", err)
+	}
+	return client, &tls.Config{Certificates: []tls.Certificate{serverCert}, MinVersion: tls.VersionTLS12}
+}
+
 // silentListener accepts on 127.0.0.1:0 and never writes. With tlsCfg set it
 // completes the TLS handshake first, so a client stalls on its request's
 // answer; without it the client stalls in the handshake.
@@ -481,16 +497,7 @@ func silentListener(t *testing.T, serve func(net.Conn)) string {
 // not extend it.
 func TestTimeout(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	certPEM, keyPEM := selfSigned(t)
-	clientCfg, err := TLSConfig(certPEM, keyPEM, certPEM, false)
-	if err != nil {
-		t.Fatalf("TLSConfig: %v", err)
-	}
-	serverCert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		t.Fatalf("server key pair: %v", err)
-	}
-	serverCfg := &tls.Config{Certificates: []tls.Certificate{serverCert}, MinVersion: tls.VersionTLS12}
+	clientCfg, serverCfg := tlsPair(t)
 	// Each serve reads until the client hangs up, so the client's own
 	// timeout is what ends the call.
 	drain := func(c net.Conn) { _, _ = io.Copy(io.Discard, c) }
@@ -534,16 +541,7 @@ func TestTimeout(t *testing.T) {
 // not at the timeout.
 func TestCancelAfterHandshake(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	certPEM, keyPEM := selfSigned(t)
-	clientCfg, err := TLSConfig(certPEM, keyPEM, certPEM, false)
-	if err != nil {
-		t.Fatalf("TLSConfig: %v", err)
-	}
-	serverCert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		t.Fatalf("server key pair: %v", err)
-	}
-	serverCfg := &tls.Config{Certificates: []tls.Certificate{serverCert}, MinVersion: tls.VersionTLS12}
+	clientCfg, serverCfg := tlsPair(t)
 	// The server signals once it holds the request, so the client is past
 	// its write and waiting on the answer when the context is cancelled.
 	gotRequest := make(chan struct{}, 1)
@@ -578,5 +576,55 @@ func TestCancelAfterHandshake(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("State did not return within 10s of its context's cancel, want at once")
+	}
+}
+
+// GetSymmetricKey's request, as the server reads it off the wire, is a Get of
+// the UID that asks for the Raw key format, so a server whose default format
+// is another still answers in Raw.
+func TestGetSymmetricKeyAsksForRaw(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	clientCfg, serverCfg := tlsPair(t)
+	// The server keeps the request it read and hangs up without answering.
+	requests := make(chan ttlv.TTLV, 1)
+	endpoint := silentListener(t, func(c net.Conn) {
+		if msg, err := readMessage(tls.Server(c, serverCfg)); err == nil {
+			requests <- msg
+		}
+	})
+	if _, err := NewClient(endpoint, clientCfg, 10*time.Second).GetSymmetricKey(context.Background(), "uid-1"); err == nil {
+		t.Fatal("GetSymmetricKey against a server that hangs up: nil error")
+	}
+	var msg ttlv.TTLV
+	select {
+	case msg = <-requests:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server read no whole request within 10s")
+	}
+	var req kmip.RequestMessage
+	if err := unmarshal(msg, &req); err != nil {
+		t.Fatalf("unmarshal request: %v", err)
+	}
+	if len(req.BatchItem) != 1 || req.BatchItem[0].Operation != kmip14.OperationGet {
+		t.Fatalf("request batch = %+v, want one Get item", req.BatchItem)
+	}
+	payload, ok := req.BatchItem[0].RequestPayload.(ttlv.TTLV)
+	if !ok {
+		t.Fatalf("request payload is %T, want TTLV", req.BatchItem[0].RequestPayload)
+	}
+	// The payload is read field by field off the wire, not through the
+	// struct the client encodes with, so the test holds the KMIP tags.
+	var uid string
+	format := kmip14.KeyFormatType(0)
+	for f := payload.ValueStructure(); f != nil; f = f.Next() {
+		switch f.Tag() {
+		case kmip14.TagUniqueIdentifier:
+			uid = f.ValueTextString()
+		case kmip14.TagKeyFormatType:
+			format = kmip14.KeyFormatType(f.ValueEnumeration())
+		}
+	}
+	if uid != "uid-1" || format != kmip14.KeyFormatTypeRaw {
+		t.Fatalf("Get payload = UID %q, key format %v; want UID %q, key format %v", uid, format, "uid-1", kmip14.KeyFormatTypeRaw)
 	}
 }

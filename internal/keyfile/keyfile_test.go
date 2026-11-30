@@ -181,8 +181,8 @@ func FuzzOpen(f *testing.F) {
 	})
 }
 
-// CostOf returns the cost a file records, and refuses as ErrCorrupt what
-// Open refuses as ErrCorrupt before the KDF runs.
+// CostOf returns the cost a file records, and refuses as ErrCorrupt a file
+// that does not decode or whose parameters are out of bounds, as Open does.
 func TestCostOf(t *testing.T) {
 	raw, err := Generate(testPassphrase, true)
 	if err != nil {

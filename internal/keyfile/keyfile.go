@@ -175,8 +175,9 @@ type Cost struct {
 }
 
 // CostOf decodes raw, a key file, and returns the cost it records, running
-// no KDF. A file Open would refuse as ErrCorrupt before Argon2 runs is
-// ErrCorrupt here too.
+// no KDF. A file that does not decode, or whose parameters are out of bounds,
+// is ErrCorrupt, as in Open; the salt, nonce and wrapped key are left to Open,
+// so a cost returned here does not mean Open will run its KDF.
 func CostOf(raw []byte) (Cost, error) {
 	kf, err := decode(raw)
 	if err != nil {
