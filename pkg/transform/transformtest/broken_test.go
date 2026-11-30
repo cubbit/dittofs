@@ -412,6 +412,18 @@ func (f ignoresVersion) Decode(ctx context.Context, ns entity.NamespaceID, dst [
 	return f.frame.Decode(ctx, ns, dst, hash, body, max, m)
 }
 
+// ignoresPad decodes a body whatever its pad bytes hold.
+type ignoresPad struct{ *frame }
+
+func (f ignoresPad) Decode(ctx context.Context, ns entity.NamespaceID, dst []byte, hash [32]byte, body []byte, max int, m keys.Provider) ([]byte, error) {
+	if len(body) > 1 {
+		body = slices.Clone(body)
+		clear(body[2:min(len(body), 2+int(body[1]))])
+	}
+
+	return f.frame.Decode(ctx, ns, dst, hash, body, max, m)
+}
+
 // masked XORs every input with a byte next gives, which it appends to the
 // body: next differing per call makes two encodes disagree, and differing
 // per instance makes two instances disagree.
@@ -692,6 +704,12 @@ func (v version2) Encode(ctx context.Context, ns entity.NamespaceID, m []keys.Ma
 	return enc, err
 }
 
+// redundant is s with RedundantEncodings set.
+func redundant(s Subject) Subject {
+	s.RedundantEncodings = true
+	return s
+}
+
 // brokenSubject is one subject of the suite's own test, and what each row it
 // must fail says: none for a correct transform.
 type brokenSubject struct {
@@ -731,6 +749,11 @@ func brokenSubjects() []brokenSubject {
 			map[string]string{"flips": "Decode returned frame: bad body, not one of RFC 5 §2.7's five errors"}},
 		{"a flip decoding back to the input", broken(func(f *frame) transform.Transform { return ignoresVersion{f} }),
 			map[string]string{"flips": "byte 0 of the body flipped: Decode returned the input unchanged"}},
+		{"a flip decoding back to the input, with redundant encodings", redundant(broken(func(f *frame) transform.Transform { return ignoresVersion{f} })),
+			map[string]string{"flips": "byte 0 of the body flipped: Decode returned the input unchanged"}},
+		{"a flip past byte 0 decoding back to the input, with redundant encodings", redundant(broken(func(f *frame) transform.Transform { return ignoresPad{f} })), nil},
+		{"a foreign error on a flip, with redundant encodings", redundant(broken(func(f *frame) transform.Transform { return foreign{f} })),
+			map[string]string{"flips": "Decode returned frame: bad body, not one of RFC 5 §2.7's five errors"}},
 		{"another body each call", broken(perCall),
 			map[string]string{
 				"buffers":        "Encode into a junk dst gave another body than into a nil one",

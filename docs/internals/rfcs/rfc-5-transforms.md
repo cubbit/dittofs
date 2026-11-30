@@ -1090,7 +1090,7 @@ alike. A new transform gets it by registering.
 | T4 | Fuzz `Decode`: no panic, and no allocation above `max` before the header is validated. A body declaring an output of `max + 1` fails with `ErrTooLarge`. |
 | [§2.1](#2.1%20A%20transform%20acts%20on%20one%20chunk) | For every round-trip input, the body is no longer than `MaxEncodedLen(len(input))`, and an input built to hit the worst case reaches it. |
 | concurrency | Encode and decode from 64 goroutines under the race detector: same results as sequential. |
-| [§2.7](#2.7%20Failures) | Flip every byte of a body in turn: `Decode` returns an error of [§2.7](#2.7%20Failures) or bytes the codec's hash check rejects, and never panics. A transform that authenticates (encryption) **MUST** return `ErrMalformed` itself for every flip. |
+| [§2.7](#2.7%20Failures) | Flip every byte of a body in turn: `Decode` returns an error of [§2.7](#2.7%20Failures) or bytes the codec's hash check rejects, and never panics. A transform that does not authenticate, and whose format encodes one output in more than one way (an LZ4 match inside a run of equal bytes may name any offset in the run), may also decode a flip back to exactly the input: nothing wrong reaches a reader. A transform that authenticates (encryption) **MUST** return `ErrMalformed` itself for every flip. |
 | [§2.7](#2.7%20Failures) | For an authenticating transform: decode chunk A's body with chunk B's hash: `ErrMalformed`. A body naming destroyed material: `ErrMaterialDestroyed`. |
 | T9 | Encode every round-trip input twice, and from two chains built from the same configuration: identical bodies. Where `LengthOf` answers, the body's length equals it. |
 | T9 | Encode every fixture input with its recorded settings and material: exactly the recorded body. |
@@ -1173,10 +1173,11 @@ corpus, chunk size distribution and CPU with each result.
 
 **Suites.** §8.1's transform conformance and §8.2's chain tests run in `unit`, with the seed
 corpora of the chain's decode fuzz target, FuzzChainDecode, of the encryption transform's,
-FuzzAESGCMDecode, of zstd's, FuzzZstdDecode, of the provider's, FuzzStoredWrap,
-FuzzKeyRecord, FuzzKMIPWrap and FuzzKeysObject, and of the KMIP transport's, FuzzReadMessage.
-§8.1's key-management row runs in `integration`, against its KMIP server. No suite runs yet
-§8.3's benchmarks, fuzzing past the seed corpus, or T13's removal with two nodes holding the key.
+FuzzAESGCMDecode, of zstd's, FuzzZstdDecode, of LZ4's, FuzzLZ4Decode, of the provider's,
+FuzzStoredWrap, FuzzKeyRecord, FuzzKMIPWrap and FuzzKeysObject, and of the KMIP transport's,
+FuzzReadMessage. §8.1's key-management row runs in `integration`, against its KMIP server. No
+suite runs yet §8.3's benchmarks, fuzzing past the seed corpus, or T13's removal with two nodes
+holding the key.
 
 ## 9. Open questions
 

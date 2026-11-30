@@ -65,6 +65,26 @@ func TestEachBrokenSubjectFailsItsRows(t *testing.T) {
 	}
 }
 
+// A Subject with RedundantEncodings fails every row when its transform
+// authenticates, by its stage or by Authenticates, since an authenticating
+// transform refuses every flip. Catches the flips row's exception reaching
+// a transform that must not have it.
+func TestRedundantEncodingsRefusedWhenAuthenticating(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	byFlag := frameSubject(asFrame)
+	byFlag.Authenticates = true
+
+	for name, s := range map[string]Subject{"an encrypt-stage transform": sealSubject(fullMAC, asSeal), "Authenticates set": byFlag} {
+		s.RedundantEncodings = true
+		for _, r := range rows {
+			if _, err := r.run(t.Context(), s); err == nil || !strings.Contains(err.Error(), "RedundantEncodings is set on a transform that authenticates") {
+				t.Errorf("%s with RedundantEncodings, row %s: got %v, want the Subject refused", name, r.name, err)
+			}
+		}
+	}
+}
+
 // The census a Decode is handed answers only the material it lists, of the
 // namespace read, asking Memory for the census's entry whatever fingerprint
 // the body's ID carries; any other ID, another namespace's of the same kind

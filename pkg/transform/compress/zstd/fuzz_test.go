@@ -40,7 +40,11 @@ func FuzzZstdDecode(f *testing.F) {
 // which the fuzzer reports.
 func declaredFactory(ctx context.Context, settings map[string]any, m keys.Provider) (transform.Transform, error) {
 	tr, err := build(ctx, settings, m)
-	return declared{tr}, err
+	if err != nil {
+		return nil, err
+	}
+
+	return declared{tr}, nil
 }
 
 type declared struct{ transform.Transform }
