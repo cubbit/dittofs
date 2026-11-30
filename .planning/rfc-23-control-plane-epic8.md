@@ -447,7 +447,7 @@ test/posix/known.yaml                     T8.9  rewritten for v2
   the new server; `test/posix/known.yaml` rewritten for v2, each entry naming the issue of the epic
   that fixes it in RFC 17's, RFC 21's or RFC 22's plan.
 - **Acceptance criteria:**
-  - Each cell is green on `feat/storage-v2` on the `badger` profile, `pjdfstest` at its rewritten
+  - Each cell is green on `develop` on the `badger` profile, `pjdfstest` at its rewritten
     known failures.
 - **Tests:** the suites themselves; a known failure that passes fails the run (RFC 29 §4.7), so the
   file cannot keep a stale entry.
