@@ -91,8 +91,8 @@ Notes on what a row measures:
 - `BenchmarkJ1_LargeSequential` is the customer-shaped write: one writer, one file tens of
   gigabytes long (30 GiB at the full sizes), 1 MiB blocks, one sync at the file's end (its report
   is this list's rows above: MB/s, `p99-write-µs`, `p99-write-waited-µs`, `spare-refusals/iter`).
-  It is the only row over more than a couple of segment caps, so it is where rolls and spare
-  refusals show. Its twin is flattering beside it: the twin's prepare spends the device's write
+  It is the only row over more than a couple of segment caps, so it is where rolls show and
+  where spare refusals sustain past the first take. Its twin is flattering beside it: the twin's prepare spends the device's write
   cache zero-filling the full file right before its timed stream, while the journal row starts
   after its spares' own writes, and the twin overwrites a file it owns where the journal appends
   new segments — read the fraction with that.
