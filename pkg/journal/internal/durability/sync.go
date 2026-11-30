@@ -420,20 +420,8 @@ type Durability struct {
 
 	// readOnly is the journal's read-only entry, handed the failure that
 	// stopped a stream. New installs Enter; it is replaceable before Start.
-	//
-	// decision: it is reached only through an EndEvent carrying Stopped, but
-	// the stream also stops without an event, for example on a failed
-	// successor header write after a failed sync (or one carrying EROFS on
-	// any roll), whose stop travels through later appends' ErrStreamStopped;
-	// on End of an already ended segment with EROFS; and on a straggler
-	// write's EROFS after the segment's event was handed over. So a stream
-	// can stop with readOnly uncalled, as when segment 1's sync fails and
-	// then the spare's header write fails on the roll; unless Observe saw an
-	// EROFS on the way, Admit then keeps answering nil while the stream's
-	// appends fail with ErrStreamStopped. Removed by a stop
-	// notification from the stream stack, raised on every stop whatever path
-	// it took and routed to readOnly with the stopping error, after which a
-	// stopped stream always reaches it.
+	// The stream stack's stop notification reaches it on every stop, whatever
+	// path the stop took.
 	readOnly func(cause error)
 
 	// mu guards made, started and stopped. It is not held across a stream
@@ -885,6 +873,14 @@ func (d *Durability) Sink(no uint32) segment.Sink {
 	}
 }
 
+// enterStopped is the stop consumer Start registers: it hands the stopping
+// error to the read-only entry.
+func (d *Durability) enterStopped(err error) {
+	if d.readOnly != nil {
+		d.readOnly(err)
+	}
+}
+
 // Start binds the streams, whose count must equal the number of sinks made,
 // registers the layer for their end events and launches one worker per stream.
 // It is idempotent and a no-op after Stop. It must run before any stream's
@@ -911,6 +907,7 @@ func (d *Durability) Start(streams *segment.Streams) {
 	d.streams.Store(streams)
 	d.workers.Store(&started)
 	streams.OnEnd(d.onEnd)
+	streams.OnStop(d.enterStopped)
 	for _, st := range started {
 		d.wg.Add(1)
 		go d.run(st)
