@@ -3,6 +3,7 @@ package kvstore
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"iter"
 	"slices"
 
@@ -28,6 +29,9 @@ func (c ControlPlane) Namespaces(ctx context.Context, after entity.NamespaceID) 
 			for row, err := range r.Scan([]byte{keys.KindNSR}, nil) {
 				if err != nil {
 					return err
+				}
+				if len(row.Key) != nsrKeyLen {
+					return fmt.Errorf("%w: store index key %s", keys.ErrMalformed, keys.Describe(row.Key))
 				}
 				id := entity.NamespaceID(row.Key[len(row.Key)-keys.IDLen:])
 				if bytes.Compare(id[:], after[:]) <= 0 {
@@ -252,3 +256,6 @@ func decodeNamespace(id entity.NamespaceID, b []byte) (entity.Namespace, error) 
 	n.Bound, n.Generation = cloneOrNil(r.Bytes()), r.Uint64()
 	return n, r.Done()
 }
+
+// nsrKeyLen is a store index key's length, NSR‖store‖ns.
+var nsrKeyLen = len(keys.ID([]byte{keys.KindNSR}, make([]byte, keys.IDLen))) + keys.IDLen

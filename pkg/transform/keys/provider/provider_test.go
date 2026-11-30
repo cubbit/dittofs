@@ -46,7 +46,7 @@ func (f *faultyLoad) Load(ctx context.Context, ns entity.NamespaceID) ([]Row, er
 	return rows, err
 }
 
-func (f *faultyLoad) Update(ctx context.Context, ns entity.NamespaceID, fn func([]Row) ([]Row, error)) error {
+func (f *faultyLoad) Update(ctx context.Context, ns entity.NamespaceID, fn func(uint64, []Row) (uint64, []Row, error)) error {
 	if err := f.Records.Update(ctx, ns, fn); err != nil {
 		return err
 	}
@@ -107,7 +107,7 @@ func wrapped(t *testing.T, p *Provider, ns entity.NamespaceID, kind, id, state s
 func put(t *testing.T, records KeyRecords, ns entity.NamespaceID, rows ...Row) {
 	t.Helper()
 
-	if err := records.Update(context.Background(), ns, func([]Row) ([]Row, error) { return rows, nil }); err != nil {
+	if err := records.Update(context.Background(), ns, func(seq uint64, _ []Row) (uint64, []Row, error) { return seq, rows, nil }); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 }

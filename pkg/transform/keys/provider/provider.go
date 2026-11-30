@@ -33,19 +33,31 @@ type Row = struct {
 }
 
 // KeyRecords is what the provider needs of the metadata store: one
-// namespace's key records and the master keys' wrap counts.
+// namespace's key records and its key lock, the master keys' wrap counts, and
+// the namespaces of a remote store.
 type KeyRecords interface {
 	// Load returns every key record of ns.
 	Load(ctx context.Context, ns entity.NamespaceID) ([]Row, error)
-	// Update runs fn on ns's key records in one transaction that conflicts
-	// with any other write of them, and writes the rows fn returns, each
-	// replacing the record of its kind and ID. It deletes nothing. fn may run
-	// more than once and must have no other effect; an error from fn ends the
-	// call with that error and writes nothing.
-	Update(ctx context.Context, ns entity.NamespaceID, fn func(rows []Row) ([]Row, error)) error
+	// Update runs fn on ns's key records and on the last sequence recorded
+	// for ns's own keys object, in one transaction that conflicts with any
+	// other write of either, and writes the rows fn returns, each replacing
+	// the record of its kind and ID, and the sequence it returns. It deletes
+	// nothing. fn may run more than once and must have no other effect; an
+	// error from fn ends the call with that error and writes nothing.
+	Update(ctx context.Context, ns entity.NamespaceID, fn func(seq uint64, rows []Row) (uint64, []Row, error)) error
 	// RaiseWrapCount adds n to masterKeyID's wrap count if the sum stays at
 	// most limit, and reports whether it did.
 	RaiseWrapCount(ctx context.Context, masterKeyID []byte, n, limit uint64) (bool, error)
+	// Namespaces returns every namespace whose namespace record names the
+	// remote store, and every namespace holding a key record whose namespace
+	// record is gone, each once.
+	//
+	// decision: a deleted namespace keeps its key records until its drain,
+	// and the record naming its store is gone, so it is listed on every store
+	// and a walk of the namespaces still reaches its keys. A key record under
+	// a namespace that was never created, from a namespace's create whose
+	// transaction failed after its keys were created, is listed the same way.
+	Namespaces(ctx context.Context, store [16]byte) ([]entity.NamespaceID, error)
 }
 
 // Config is a store configuration's provider settings.
