@@ -38,10 +38,11 @@ const (
 // replayShape is what a replay test may change in the server it is given: its
 // tables, over the memory service the rows mutate, and the protocol it wraps.
 type replayShape struct {
-	t    *testing.T
-	mem  *memory.Service
-	ts   *protocol.Tables
-	wrap func(core.Protocol) core.Protocol
+	t       *testing.T
+	mem     *memory.Service
+	ts      *protocol.Tables
+	budgets *resources.Budgets // the budgets the server is built over, still changeable
+	wrap    func(core.Protocol) core.Protocol
 }
 
 // replace is a fresh table over old's errors and label holding rows, in the
@@ -98,7 +99,7 @@ func replaying(
 
 	members.Ops[opAccess] = member
 
-	s := &replayShape{t: t, mem: mem, ts: &ts}
+	s := &replayShape{t: t, mem: mem, ts: &ts, budgets: d.Budgets}
 	if shape != nil {
 		shape(s)
 	}
