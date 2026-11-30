@@ -855,3 +855,28 @@ func TestTheFlowConforms(t *testing.T) {
 	newFlow := func() core.FlowControl { return NewFlow(nil) }
 	adaptertest.FlowConformance(t, newFlow, header{}, 64) // the cap's number, not flowCap
 }
+
+// An RPCSEC_GSS call's reply head carries the room of the verifier the GSS
+// stage signs it with, which an AUTH_NONE reply's does not (RFC 21 section
+// 2.3: the reply stays within the session's grant).
+func TestSequenceAddsTheGSSVerifierToTheReplyHead(t *testing.T) {
+	s := newSlotted(t)
+	b := s.call(1, 1, 0, false, 1000)
+
+	var plain State
+
+	s.w.sequence(&core.Request{}, &plain, headOf(b))
+
+	if want := wire.AcceptedLen + wire.StatusLen(wire.Call(b)); plain.ReplyHead != want {
+		t.Errorf("an AUTH_NONE call's reply head is %d, want %d", plain.ReplyHead, want)
+	}
+
+	var gss State
+
+	s.w.sequence(&core.Request{}, &gss, secure(b, principal(1), 1))
+
+	if gss.ReplyHead != plain.ReplyHead+gssVerfRoom {
+		t.Errorf("an RPCSEC_GSS call's reply head is %d, want %d with the verifier's %d bytes",
+			gss.ReplyHead, plain.ReplyHead+gssVerfRoom, gssVerfRoom)
+	}
+}
