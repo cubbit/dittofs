@@ -3569,7 +3569,9 @@ them too.
 Method: run J1 and J5 long enough to exhaust the device's write cache and report
 the rate after it; state each row's queue depth; repeat J1 with more data than
 the journal holds, reporting submission and completion latency apart; report
-create and overwrite separately. Each result also records the device's raw
+create and overwrite separately; time J1's rows with a `Sync` after each write on a warmed
+stream, its first segment taken and the spare pool refilled before the timer, as the raw run's
+own preparation is untimed. Each result also records the device's raw
 figures, the filesystem and mount options, and the sync bound, besides what
 [the index](rfc-index.md#Test%20tiers) requires.
 
