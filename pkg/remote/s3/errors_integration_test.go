@@ -24,8 +24,6 @@ import (
 
 const proxyHTML413 = "<html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body>\r\n<center><h1>413 Request Entity Too Large</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
 
-const proxyHTML403 = "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
-
 // faulted is a client of a fresh LocalStack bucket through an s3fault
 // transport that applies effect to every call, one attempt per call, and the
 // bucket, whose object blocks/00 holds "block bytes" under its CRC32C.
