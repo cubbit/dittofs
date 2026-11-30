@@ -39,7 +39,11 @@ func FuzzLZ4Decode(f *testing.F) {
 // an error none of RFC 5 §2.7's, which they report.
 func checkedFactory(ctx context.Context, settings map[string]any, m keys.Provider) (transform.Transform, error) {
 	tr, err := build(ctx, settings, m)
-	return checked{tr}, err
+	if err != nil {
+		return nil, err
+	}
+
+	return checked{tr}, nil
 }
 
 type checked struct{ transform.Transform }

@@ -38,9 +38,11 @@ type Subject struct {
 
 	// RedundantEncodings says the format encodes one output in more than one
 	// way, as an LZ4 match inside a run of equal bytes may name any offset in
-	// the run: the flips row then accepts a flipped body that decodes to
-	// exactly the input, since nothing wrong reaches a reader. A transform
-	// that authenticates may not set it: every row then fails.
+	// the run: the flips row then accepts a body flipped past byte 0 that
+	// decodes to exactly the input, since nothing wrong reaches a reader. A
+	// format setting it keeps its version in byte 0 of the body, where the
+	// row stays strict. A transform that authenticates may not set it: every
+	// row then fails.
 	RedundantEncodings bool
 
 	// fixtures is the directory the fixture rows read in place of
@@ -691,15 +693,20 @@ func (e *env) flipped(ctx context.Context, fn func(in input, i int, out []byte, 
 // Every byte of a body turned over in turn: Decode never panics, and returns
 // one of RFC 5 §2.7's five errors or at most max bytes other than the input,
 // which the codec's hash check then rejects (RFC 5 §2.7, §4 item 6), or, for
-// a Subject with RedundantEncodings, exactly the input. Catches a foreign
-// error, a panic, and, unless the Subject has RedundantEncodings, a byte the
-// decoder ignores.
+// a Subject with RedundantEncodings and a byte past the first, exactly the
+// input. Catches a foreign error, a panic, and a byte the decoder ignores:
+// with RedundantEncodings, only its version byte.
 func flips(ctx context.Context, e *env) error {
 	return e.flipped(ctx, func(in input, i int, out []byte, err error) error {
 		switch {
 		case err != nil && !isDecodeError(err):
 			return fmt.Errorf("%s: byte %d of the body flipped: Decode returned %v, not one of RFC 5 §2.7's five errors", in, i, err)
-		case err == nil && bytes.Equal(out, in.plain) && !e.s.RedundantEncodings:
+		// decision: with RedundantEncodings a flip past byte 0 that decodes to
+		// the input passes, so the transform's own tests must guard the rest
+		// of its header; byte 0, its version, stays strict. Narrow the
+		// exemption to the bytes past the header once the suite can learn a
+		// redundant format's header.
+		case err == nil && bytes.Equal(out, in.plain) && (!e.s.RedundantEncodings || i == 0):
 			return fmt.Errorf("%s: byte %d of the body flipped: Decode returned the input unchanged", in, i)
 		case err == nil && len(out) > e.s.Max:
 			return fmt.Errorf("%s: byte %d of the body flipped: Decode returned %d bytes, over max %d", in, i, len(out), e.s.Max)

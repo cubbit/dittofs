@@ -17,6 +17,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/transform"
 	"github.com/cubbit/dittofs/pkg/transform/chain"
+	"github.com/cubbit/dittofs/pkg/transform/compress/internal/body"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 	"github.com/cubbit/dittofs/pkg/transform/transformtest"
 )
@@ -166,27 +167,32 @@ func TestDeclines(t *testing.T) {
 
 // A fixture body with its version byte 0 or 2, or its declared length one
 // byte longer or shorter, is ErrMalformed. Catches a decoder that ignores
-// the header, which the flips row, accepting a flip that decodes to the
-// input, would not.
+// the declared length, which the flips row, accepting a flip past byte 0
+// that decodes to the input, would not.
 func TestHeaderRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	tr := mustBuild(t, map[string]any{})
 	good := encode(t, tr, fixtureInput(t, "text.json")).Body
 
+	n, off, err := body.ParseHeader(good, testMax)
+	if err != nil {
+		t.Fatalf("ParseHeader of the fixture's body: %v", err)
+	}
+
+	withVersion := func(v byte) []byte { b := bytes.Clone(good); b[0] = v; return b }
+	withLength := func(l int) []byte { return append(body.AppendHeader(nil, l), good[off:]...) }
+
 	for _, c := range []struct {
 		name string
-		edit func([]byte)
+		b    []byte
 	}{
-		{"version 0", func(b []byte) { b[0] = 0 }},
-		{"version 2", func(b []byte) { b[0] = 2 }},
-		{"a length one longer", func(b []byte) { b[1]++ }},
-		{"a length one shorter", func(b []byte) { b[1]-- }},
+		{"version 0", withVersion(0)},
+		{"version 2", withVersion(2)},
+		{"a length one longer", withLength(n + 1)},
+		{"a length one shorter", withLength(n - 1)},
 	} {
-		b := bytes.Clone(good)
-		c.edit(b)
-
-		if _, err := tr.Decode(t.Context(), ns, nil, [32]byte{}, b, testMax, nil); !errors.Is(err, transform.ErrMalformed) {
+		if _, err := tr.Decode(t.Context(), ns, nil, [32]byte{}, c.b, testMax, nil); !errors.Is(err, transform.ErrMalformed) {
 			t.Errorf("%s: Decode = %v, want %v", c.name, err, transform.ErrMalformed)
 		}
 	}
