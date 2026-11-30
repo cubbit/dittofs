@@ -149,7 +149,7 @@ func newStore(st store, cfg Config, d Deps, known []uint8) (*Store, error) {
 	}
 	s := &Store{st: st, cfg: cfg, log: d.Logger.With("component", "codec"), rec: d.Recorder, cpu: d.CPU, known: known}
 	if !writeVersion(cfg.Version, known) {
-		s.log.Error("the block format version to write is unknown: every put is refused, reads go on", "version", cfg.Version, "known", known)
+		s.log.Error("the block format version to write is unknown: every put is refused, reads go on", "version", cfg.Version, "known", fmt.Sprintf("%d", known))
 	}
 	return s, nil
 }

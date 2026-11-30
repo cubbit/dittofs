@@ -248,8 +248,8 @@ func TestNewRefusesAMissingField(t *testing.T) {
 	}
 
 	r := newRig(t, nil, nil, func(c *Config) { c.Version = 9 })
-	if lines := r.logLines(); len(lines) != 1 || !strings.Contains(lines[0], "level=ERROR") || !strings.Contains(lines[0], "version=9") {
-		t.Errorf("New with write version 9 logged %q, want one Error line naming version 9", lines)
+	if lines := r.logLines(); len(lines) != 1 || !strings.Contains(lines[0], "level=ERROR") || !strings.Contains(lines[0], "version=9") || !strings.Contains(lines[0], "known=[1]") {
+		t.Errorf("New with write version 9 logged %q, want one Error line naming version 9 and known=[1]", lines)
 	}
 	if r := newRig(t, nil, nil, nil); len(r.logLines()) != 0 {
 		t.Errorf("New with write version 1 logged %q, want nothing", r.logLines())
@@ -525,11 +525,11 @@ func TestPutDistrustsAStoreThatDidNotRead(t *testing.T) {
 func TestPutReturnsTheSrcError(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	r := newRig(t, nil, nil, nil)
-	pin := r.pin(t)
 	cs := chunks(2, 100)
 	boom := errors.New("the journal failed")
 	for _, failOn := range []int{1, 2} {
+		r := newRig(t, nil, nil, nil)
+		pin := r.pin(t)
 		ranges := 0
 		src := func(yield func(remote.Chunk, error) bool) {
 			ranges++
@@ -542,6 +542,10 @@ func TestPutReturnsTheSrcError(t *testing.T) {
 		err := r.s.NewPut(nameOf(pin, cs), testNonce, pin, src).Attempt(t.Context(), remote.Meter{})
 		if !errors.Is(err, boom) {
 			t.Errorf("src failing on range %d: Attempt = %v, want the src's error", failOn, err)
+		}
+		// Range 1 is the planning pass, which records no time; range 2 is the send.
+		if got := len(r.rec.tooks()); got != failOn-1 {
+			t.Errorf("src failing on range %d: %d Took calls, want %d", failOn, got, failOn-1)
 		}
 	}
 }
@@ -563,10 +567,13 @@ func TestPutRefusesAMeasuringPass(t *testing.T) {
 		if n := r.st.Store.Load().Puts[name]; n != 0 {
 			t.Errorf("checksum kind %d: %d puts reached the store, want none", sum, n)
 		}
+		if got := r.rec.tooks(); len(got) != 0 {
+			t.Errorf("checksum kind %d: Took calls %v, want none for a refused Attempt", sum, got)
+		}
 	}
 }
 
-// One Took(DirPut) is recorded per Attempt.
+// One Took(DirPut) is recorded per Attempt that planned a block.
 func TestPutRecordsItsTime(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -581,5 +588,22 @@ func TestPutRecordsItsTime(t *testing.T) {
 	}
 	if got := r.rec.tooks(); !slices.Equal(got, []remote.Direction{remote.DirPut, remote.DirPut}) {
 		t.Errorf("Took calls %v, want two of DirPut", got)
+	}
+}
+
+// The census bound counts distinct entries: duplicates past it fold into one,
+// and distinct entries past it are refused.
+func TestCensusBoundsDistinctEntries(t *testing.T) {
+	r := newRig(t, nil, nil, nil)
+	dup := make([]transform.Encoded, maxCensus+1)
+	distinct := make([]transform.Encoded, maxCensus+1)
+	for i := range distinct {
+		distinct[i] = transform.Encoded{ID: transform.ID(i)}
+	}
+	if got, err := r.s.censusOf(dup); err != nil || len(got) != 1 {
+		t.Errorf("censusOf %d equal encodes = %d entries, %v; want 1 entry, nil", len(dup), len(got), err)
+	}
+	if _, err := r.s.censusOf(distinct); !errors.Is(err, remote.ErrInvalid) {
+		t.Errorf("censusOf %d distinct encodes: err = %v, want remote.ErrInvalid", len(distinct), err)
 	}
 }

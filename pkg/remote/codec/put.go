@@ -71,8 +71,6 @@ type plan struct {
 func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	s := p.s
 	var took time.Duration
-	defer func() { s.rec.Took(remote.DirPut, took) }()
-
 	if !writeVersion(s.cfg.Version, s.known) {
 		return fmt.Errorf("codec: block format version %d is not one this binary writes: %w", s.cfg.Version, remote.ErrInvalid)
 	}
@@ -85,6 +83,11 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	if err != nil {
 		return err
 	}
+	// decision: the time is recorded only once a block is planned, since
+	// codec_seconds is one block's encode; an Attempt refused or failed
+	// before that records none, its hashing and census encode included.
+	// Record it if codec_seconds must also count the CPU a failed plan spent.
+	defer func() { s.rec.Took(remote.DirPut, took) }()
 
 	body := p.send(ctx, m, pl, buf)
 	defer body.close(&took) // a store that panics still ends the pull over src
@@ -202,11 +205,12 @@ func (s *Store) censusOf(encs []transform.Encoded) ([]censusEntry, error) {
 			out = append(out, censusEntry{transform: uint16(e.ID), version: e.Version, fingerprint: m.Fingerprint, kind: []byte(m.Kind), id: []byte(m.ID)})
 		}
 	}
-	if len(out) > maxCensus {
-		return nil, fmt.Errorf("codec: a census of %d entries, past the %d a header holds: %w", len(out), maxCensus, remote.ErrInvalid)
-	}
 	slices.SortFunc(out, func(a, b censusEntry) int { return compareCensus(&a, &b) })
-	return slices.CompactFunc(out, func(a, b censusEntry) bool { return compareCensus(&a, &b) == 0 }), nil
+	out = slices.CompactFunc(out, func(a, b censusEntry) bool { return compareCensus(&a, &b) == 0 })
+	if len(out) > maxCensus {
+		return nil, fmt.Errorf("codec: a census of %d distinct entries, past the %d a header holds: %w", len(out), maxCensus, remote.ErrInvalid)
+	}
+	return out, nil
 }
 
 // work runs fn, one chunk's hash or encode, under the background CPU token,
