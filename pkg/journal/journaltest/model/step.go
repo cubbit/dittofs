@@ -90,6 +90,17 @@ const (
 	// marks recorded so far.
 	OpMarksRecorded
 
+	// OpSince reads Since of the step's file through the step's share, from
+	// the version Pick scales the highest version seen to, and demands what
+	// it yields match the model.
+	OpSince
+	// OpExtents reads Extents of the step's file and demands the model's.
+	OpExtents
+	// OpFiles reads the share's Files and demands the model's.
+	OpFiles
+	// OpDirtyFiles reads the share's DirtyFiles and demands the model's set.
+	OpDirtyFiles
+
 	opEnd
 )
 
@@ -99,6 +110,7 @@ var opNames = [...]string{
 	OpDelete: "delete", OpSettle: "settle", OpRepack: "repack", OpCrash: "crash", OpReopen: "reopen", OpForget: "forget",
 	OpReserve: "reserve", OpReservationWrite: "reservation_write", OpReservationClose: "reservation_close", OpClone: "clone",
 	OpDraw: "draw", OpSetVersionLimit: "set_version_limit", OpMarksRecorded: "marks_recorded",
+	OpSince: "since", OpExtents: "extents", OpFiles: "files", OpDirtyFiles: "dirty_files",
 }
 
 func (o Op) String() string {

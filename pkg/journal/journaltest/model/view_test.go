@@ -55,6 +55,9 @@ func (v modelView) ReadAt(_ context.Context, id journal.FileID, off int64, p []b
 }
 
 func (v modelView) Extents(id journal.FileID) ([]journal.Extent, error) {
+	if f := v.m.files[id]; f != nil && f.tag != v.tag {
+		return nil, journal.ErrOtherShare
+	}
 	var out []journal.Extent
 	for _, r := range v.state(id).runs() {
 		if n := len(out); n > 0 && end(out[n-1]) == r.ext.Off {

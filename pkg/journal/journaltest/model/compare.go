@@ -275,20 +275,7 @@ func (m *Model) Compare(ctx context.Context, tag shareTag, v View) error {
 		}
 	}
 
-	wantFiles, wantDirty := map[fileID]bool{}, map[fileID]bool{}
-	for _, id := range ids {
-		f := m.files[id]
-		if f.tag != tag {
-			continue
-		}
-		st := derive(f, all)
-		if st.holds() || len(st.markers) > 0 {
-			wantFiles[id] = true
-		}
-		if st.dirty() {
-			wantDirty[id] = true
-		}
-	}
+	wantFiles, wantDirty := m.listed(tag)
 	gotFiles, gotDirty := map[fileID]bool{}, map[fileID]bool{}
 	for id := range v.Files() {
 		gotFiles[id] = true
@@ -303,6 +290,25 @@ func (m *Model) Compare(ctx context.Context, tag shareTag, v View) error {
 		return m.mismatch(op, fileID{}, "share %d: DirtyFiles %s", tag, d)
 	}
 	return nil
+}
+
+// listed returns the files of share tag the model says Files lists, and those
+// it says DirtyFiles lists.
+func (m *Model) listed(tag shareTag) (files, dirty map[fileID]bool) {
+	files, dirty = map[fileID]bool{}, map[fileID]bool{}
+	for id, f := range m.files {
+		if f.tag != tag {
+			continue
+		}
+		st := derive(f, all)
+		if st.holds() || len(st.markers) > 0 {
+			files[id] = true
+		}
+		if st.dirty() {
+			dirty[id] = true
+		}
+	}
+	return files, dirty
 }
 
 func setDiff(want, got map[fileID]bool) string {

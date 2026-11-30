@@ -215,6 +215,25 @@ var jops = []jop{
 	{"marks_recorded", 1, "which", "Journal.MarksRecorded", func(a fuzz.Args) model.Step {
 		return model.Step{Op: model.OpMarksRecorded, Pick: uint8(a.Int("which"))}
 	}},
+	// The read-back calls Compare also reads after every step, drawn as steps
+	// on a chosen share and file: the answer is checked inside the step and
+	// its count shows in the result.
+	//
+	// decision: DirtyFiles is held to its set of files, not its write times:
+	// the model keeps no write time to decide them by, and the fuzz clock never
+	// advances. Overturned by a model that records when each record was written.
+	{"since", 1, "share file pick", "Handle.Since", func(a fuzz.Args) model.Step {
+		s := place(model.OpSince, a)
+		s.Pick = uint8(a.Int("pick"))
+		return s
+	}},
+	{"extents", 1, "share file", "Handle.Extents", func(a fuzz.Args) model.Step { return place(model.OpExtents, a) }},
+	{"files", 1, "share", "Handle.Files", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpFiles, Share: a.Int("share")}
+	}},
+	{"dirty_files", 1, "share", "Handle.DirtyFiles", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpDirtyFiles, Share: a.Int("share")}
+	}},
 	// A draw appends nothing; the counter it moves is what NextVersion reads,
 	// which the step checks against the model's counter after every draw.
 	{"draw", 1, "", "Journal.Draw Journal.NextVersion", func(fuzz.Args) model.Step { return model.Step{Op: model.OpDraw} }},
@@ -282,6 +301,10 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 					return jResult{true, "skipped"}
 				}
 
+				if n := w.run.Note(); n != "" {
+					return jResult{true, "ok " + n}
+				}
+
 				return jResult{true, "ok"}
 			},
 			Model: modelOk,
@@ -312,10 +335,6 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Handle.Unmark", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Release", Why: "stub: returns ErrNotImplemented"},
 
-			{Name: "journal.Handle.Since", Why: "read by Compare after every step; not driven as an operation yet"},
-			{Name: "journal.Handle.Extents", Why: "read by Compare after every step; not driven as an operation yet"},
-			{Name: "journal.Handle.Files", Why: "read by Compare after every step; not driven as an operation yet"},
-			{Name: "journal.Handle.DirtyFiles", Why: "read by Compare after every step; not driven as an operation yet"},
 			{Name: "journal.Journal.Strand", Why: "not driven as an operation yet"},
 			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; not driven as an operation yet"},
 			{Name: "journal.Journal.Stats", Why: "not checked: counters only, no state the model owns"},
@@ -734,6 +753,46 @@ crash()
 read(share=0, file=0, off=0, len=512)`,
 }
 
+// readSeeds join journalSeeds below: the read-back calls driven as steps.
+var readSeeds = []string{
+	// Since over a file nothing was written to: no change, no refusal.
+	`since(share=0, file=0, pick=0)
+extents(share=0, file=0)
+files(share=0)
+dirty_files(share=0)`,
+
+	// Two writes, then every read from the start.
+	`write(share=0, file=0, off=0, len=64, pattern=0xa1)
+write(share=0, file=0, off=66, len=64, pattern=0xa2)
+extents(share=0, file=0)
+since(share=0, file=0, pick=0)
+files(share=0)
+dirty_files(share=0)`,
+
+	// A deallocation shows as a marker, and the hole in the extents.
+	`write(share=0, file=0, off=0, len=512, pattern=0xa3)
+deallocate(share=0, file=0, off=16, len=32)
+since(share=0, file=0, pick=0)
+extents(share=0, file=0)`,
+
+	// A crash narrows the model; the reads follow it.
+	`write(share=0, file=0, off=0, len=64, pattern=0xa4)
+sync(share=0, file=0)
+write(share=0, file=0, off=66, len=64, pattern=0xa5)
+crash()
+since(share=0, file=0, pick=0)
+extents(share=0, file=0)
+files(share=0)`,
+
+	// A clone marker, read through the explicit call, and the same file through
+	// the share that does not hold it.
+	`write(share=0, file=1, off=0, len=64, pattern=0xa6)
+clone(share=0, file=0, dst=0, len=64)
+since(share=0, file=0, pick=0)
+since(share=1, file=0, pick=0)
+extents(share=1, file=1)`,
+}
+
 // reservationSeeds join journalSeeds below.
 var reservationSeeds = []string{
 	// A reservation of 64 record bytes cannot cover a write of 64 payload bytes
@@ -804,7 +863,7 @@ reservation_write(share=0, file=0, off=0, len=0, pattern=0x64)`,
 // a failing program itself.
 func FuzzJournal(f *testing.F) {
 	target := journalTarget()
-	for _, s := range append(append(append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...), versionSeeds...), marksSeeds...) {
+	for _, s := range append(append(append(append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...), versionSeeds...), marksSeeds...), readSeeds...) {
 		f.Add(fuzz.Seed(target, s))
 	}
 
@@ -815,7 +874,7 @@ func FuzzJournal(f *testing.F) {
 // runs.
 func TestJournalSeedsRunTheSameTwice(t *testing.T) {
 	target := journalTarget()
-	for _, s := range append(append(append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...), versionSeeds...), marksSeeds...) {
+	for _, s := range append(append(append(append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...), versionSeeds...), marksSeeds...), readSeeds...) {
 		fuzz.Deterministic(t, target, fuzz.Seed(target, s))
 	}
 }
@@ -836,6 +895,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"reservation_close": model.OpReservationClose,
 		"set_version_limit": model.OpSetVersionLimit, "draw": model.OpDraw,
 		"marks_recorded": model.OpMarksRecorded,
+		"since":          model.OpSince, "extents": model.OpExtents, "files": model.OpFiles, "dirty_files": model.OpDirtyFiles,
 	}
 	type crashWant struct {
 		kind model.CrashKind
@@ -919,6 +979,10 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 				t.Errorf("%s: step %+v, want the offset above the counter %d and no place", text, s, c[0])
 			case o.name == "marks_recorded" && (int(s.Pick) != c[0] || s.Share != 0 || s.File != 0):
 				t.Errorf("%s: step %+v, want the pick %d and no place", text, s, c[0])
+			case o.name == "since" && int(s.Pick) != c[2]:
+				t.Errorf("%s: step %+v, want the pick %d", text, s, c[2])
+			case (o.name == "files" || o.name == "dirty_files") && (s.Share != c[0] || s.File != 0):
+				t.Errorf("%s: step %+v, want the share alone", text, s)
 			case o.name == "reserve" && (s.Off != int64(c[0]) || s.Len != int64(c[1])):
 				t.Errorf("%s: asks %d bytes for %d writes, want %d and %d", text, s.Off, s.Len, c[0], c[1])
 			case o.name == "reservation_write" && (s.Share != c[0] || s.File != c[1] || s.Off != int64(c[2]) || s.Len != int64(c[3]) || int(s.Byte) != c[4]):

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math/bits"
 	"slices"
 	"strings"
 
@@ -137,6 +136,9 @@ type Run struct {
 	// synced are the marks of the last two syncs that returned any, the last
 	// first: what a marks_recorded step records.
 	synced [2][]journal.SyncMark
+
+	// note is what the last step's read-back call answered, in counts.
+	note string
 }
 
 // heldReservation is a reservation the run reserved: the model's record of
@@ -303,6 +305,10 @@ func payload(s Step) []byte {
 // model has it: what a mark relative to the run is taken above.
 func (r *Run) Issued() journal.Version { return r.m.Issued() }
 
+// Note returns what the last Step's read-back call answered, as counts such as
+// "changes=3", or "" for a step that reads nothing back.
+func (r *Run) Note() string { return r.note }
+
 // Skipped reports whether the last Step did nothing: a fill below a release,
 // a crash or reopen a file's settled markers made too large to search, or a
 // forget the headroom refused. A trace that shows such a step as done would
@@ -312,6 +318,7 @@ func (r *Run) Skipped() bool { return r.skipped }
 // Step applies one step to the target and the model.
 func (r *Run) Step(s Step) error {
 	before := r.idle
+	r.note = ""
 	err := r.step(s)
 	r.skipped = r.idle != before
 	return err
@@ -347,7 +354,7 @@ func (r *Run) step(s Step) error {
 
 	case OpRead:
 		_, _, _, asOf, err := h.ReadAt(ctx, id, s.Off, make([]byte, max(s.Len, 1)))
-		if err := r.readRefusal(tag, id, err); err != nil {
+		if err := r.readRefusal("read", tag, id, err); err != nil {
 			return err
 		}
 		if err == nil {
@@ -427,11 +434,12 @@ func (r *Run) step(s Step) error {
 		return m.Delete(tag, id, v, err)
 
 	case OpSettle:
-		v := m.maxSeen
-		hi, lo := bits.Mul64(v.Counter, uint64(s.Pick))
-		v.Counter, _ = bits.Div64(hi, lo, 255)
+		v := scaled(m.maxSeen, s.Pick)
 		h.Settle(id, v)
 		return m.Settle(tag, id, v)
+
+	case OpSince, OpExtents, OpFiles, OpDirtyFiles:
+		return r.readBack(s)
 
 	case OpRepack:
 		err := r.tgt.Repack(ctx)
@@ -562,9 +570,7 @@ func (r *Run) dataPathFill(s Step) error {
 	if s.Op == OpStaleFill {
 		asOf = r.asOf[s.File][1]
 	}
-	v := m.maxSeen
-	hi, lo := bits.Mul64(v.Counter, uint64(s.Pick))
-	v.Counter, _ = bits.Div64(hi, lo, 255)
+	v := scaled(m.maxSeen, s.Pick)
 	p := payload(s)
 	if droppableAbove(m.files[id], extent{Off: s.Off, Len: int64(len(p))}, v) != nil {
 		// A caller never fills content older than what it released or
@@ -593,7 +599,7 @@ func (r *Run) fillFile(s Step) (int, bool) {
 // file, or of a file no share holds, is never refused, and one through
 // another share is refused with ErrOtherShare while that share holds the
 // file, as every call naming it is, and may be once it holds nothing.
-func (r *Run) readRefusal(tag journal.ShareTag, id journal.FileID, err error) error {
+func (r *Run) readRefusal(op string, tag journal.ShareTag, id journal.FileID, err error) error {
 	f := r.m.files[id]
 	other := f != nil && f.tag != tag
 	switch {
@@ -602,9 +608,9 @@ func (r *Run) readRefusal(tag journal.ShareTag, id journal.FileID, err error) er
 	case other && errors.Is(err, journal.ErrOtherShare):
 		return nil
 	case err != nil:
-		return r.m.mismatch("read", id, "returned %v", err)
+		return r.m.mismatch(op, id, "returned %v", err)
 	case other && f.holdsAnything():
-		return r.m.mismatch("read", id, "read through share %d a file share %d holds", tag, f.tag)
+		return r.m.mismatch(op, id, "%s through share %d a file share %d holds", op, tag, f.tag)
 	}
 	return nil
 }
