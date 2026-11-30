@@ -978,10 +978,13 @@ func initRes(t *testing.T, rep nfsclient.Reply) *nfsclient.GSS {
 // With the budget at the connection's fixed cost, four contexts' trimmed
 // charges and one INIT's bound, five INITs build five contexts, the budget
 // read back at five trimmed charges: each context's charge is trimmed from
-// its bound once SignIn answers. Catches a charge never trimmed, which
-// refuses the second INIT already.
+// its bound once SignIn answers, so a built context holds less than its
+// INIT reserved. Catches a charge never trimmed.
 func TestEachContextsChargeIsTrimmed(t *testing.T) {
 	trimmed, bound, _ := gssSizes(t)
+	if trimmed >= bound {
+		t.Fatalf("a built context holds %d bytes, its INIT's bound %d: its charge was not trimmed", trimmed, bound)
+	}
 	f := newGSSFixture(t, connCharge+4*trimmed+bound)
 	s := f.serve(t)
 	c := client(t, s.addr)
