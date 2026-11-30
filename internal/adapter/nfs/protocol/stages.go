@@ -169,7 +169,9 @@ func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 	// The upgrade is known from the connection itself, which only a handshake
 	// turned on: an ask whose call was refused after it was made is withdrawn
 	// and the connection reads on in plaintext, still refused here (RFC 20
-	// section 5.5).
+	// section 5.5). A stage with no connection is refused the same way:
+	// the mode is wired only beside one, so a missing connection means the
+	// wiring came apart, and what it must not do then is serve.
 	if s.mode == tlsRequire && (s.conn == nil || !s.conn.TLS()) && !probe {
 		return nil, errRequireTLS
 	}

@@ -1109,3 +1109,21 @@ func TestTheRefusedAskClosesUnderRequire(t *testing.T) {
 		)
 	}
 }
+
+// A require stage wired with no connection refuses a call in the clear too:
+// production sets the mode only beside a connection, so a stage with none
+// means the wiring came apart, and what it must not do then is serve. Held as
+// a pin of the screen's fail-closed arm, which no live connection reaches.
+func TestAConnectionlessRequireStageRefusesTheClear(t *testing.T) {
+	pin := stageOf(settings.VersionRange{Min: "3", Max: "4.2"})
+	pin.mode, pin.cfg, pin.readFirst = tlsRequire, &tls.Config{}, true
+
+	h, err := pin.Decode(&resources.Buf{B: call(wire.ProgNFS, 3)}, 0)
+	if h != nil || !errors.Is(err, errRequireTLS) {
+		t.Fatalf(
+			"the connectionless require stage decoded %v, %v, want no header and the clear's refusal",
+			h,
+			err,
+		)
+	}
+}

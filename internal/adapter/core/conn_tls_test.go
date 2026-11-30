@@ -1080,8 +1080,9 @@ func TestStartTLSEstablishedStopsTheAcceptTimeTimer(t *testing.T) {
 
 // TLS says what the connection holds, the state a stage reads to tell a call
 // in the clear from one over the upgrade: false while the reader reads
-// plaintext, false still once a call's ask was withdrawn and the connection
-// read on, and true only after a handshake ended (RFC 20 section 5.5).
+// plaintext, false while an ask is queued and its handshake has not run,
+// false still once a call's ask was withdrawn and the connection read on,
+// and true only after a handshake ended (RFC 20 section 5.5).
 func TestTLSReadsWhatTheConnectionHolds(t *testing.T) {
 	inBubble(t, func(t *testing.T) {
 		r := newTLSRig(t, nil, nil)
@@ -1104,7 +1105,21 @@ func TestTLSReadsWhatTheConnectionHolds(t *testing.T) {
 
 		tlsEcho(t, r.c, 11, "in the clear")
 
-		r.upgraded(t)
+		tlsSend(t, r.c, upgradeMsg(10, 0))
+
+		if rs := tlsRecv(t, r.c); len(rs) != 1 || rs[0].ID != 10 ||
+			rs[0].Status != testproto.StatusOK {
+			t.Fatalf("the upgrade's reply is %+v, want status ok for ID 10", rs)
+		}
+
+		// The ask is in and the client's handshake has not begun: the queued
+		// ask is still no handshake, so the connection must not read as
+		// holding TLS yet.
+		if r.conn.TLS() {
+			t.Error("the queued ask reads as holding TLS")
+		}
+
+		tlsHandshake(t, r.c, r.client)
 
 		if !r.conn.TLS() {
 			t.Error("the handshake's connection reads as plaintext")
