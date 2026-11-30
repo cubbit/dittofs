@@ -118,7 +118,7 @@ func (discard) Decoded(int, int, time.Duration)       {}
 func (discard) DecodeFailed(chain.FailureReason)      {}
 
 // newChain builds a real chain of the named registered transforms over m.
-func newChain(t *testing.T, m keys.Provider, names ...string) transform.Chain {
+func newChain(t testing.TB, m keys.Provider, names ...string) transform.Chain {
 	t.Helper()
 	var cfg []transform.Config
 	for _, n := range names {
@@ -250,7 +250,7 @@ type rig struct {
 // newRig builds a codec in checksum mode None over chain's transforms, with
 // MaxChunk 64 KiB and write version 1, as edit changes them, over the format
 // versions known (nil: New's).
-func newRig(t *testing.T, names []string, known []uint8, edit func(*Config)) *rig {
+func newRig(t testing.TB, names []string, known []uint8, edit func(*Config)) *rig {
 	t.Helper()
 	r := &rig{mem: memory.New(time.Now, remote.ChecksumNone), tr: &trace{}, rec: &series{}, logs: &bytes.Buffer{}, keys: keystest.NewMemory()}
 	r.keys.Give(testNS, keys.KindDataKey, "data-key-1", bytes.Repeat([]byte{9}, 32))
@@ -283,7 +283,7 @@ func newRig(t *testing.T, names []string, known []uint8, edit func(*Config)) *ri
 }
 
 // pin pins the rig's chain for the test's namespace, released at cleanup.
-func (r *rig) pin(t *testing.T) transform.Attempt {
+func (r *rig) pin(t testing.TB) transform.Attempt {
 	t.Helper()
 	a, err := r.chain.Pin(t.Context(), testNS)
 	if err != nil {
@@ -325,7 +325,7 @@ func nameOf(pin transform.Attempt, cs []remote.Chunk) remote.Name {
 
 // object is the stored bytes of block name, read whole from the in-memory
 // store, or nil when it holds none.
-func (r *rig) object(t *testing.T, name remote.Name) []byte {
+func (r *rig) object(t testing.TB, name remote.Name) []byte {
 	t.Helper()
 	rc, _, err := r.mem.Get(context.Background(), name, remote.Range{})
 	if err != nil {

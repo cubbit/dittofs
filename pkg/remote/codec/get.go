@@ -33,13 +33,19 @@ import (
 //
 // A failure of one chunk, its hash or its body, is yielded with that chunk's
 // hash and the read goes on to the next; a failure of the block, its header,
-// its name, its layout, a request or the transfer, is yielded once, with the
-// chunk's hash only when the request was for that chunk alone, and ends the
-// read.
+// its name, its layout, a request, the transfer or the ctx, is yielded once,
+// with the chunk's hash only when want named that chunk alone, and ends the
+// read. Material the provider cannot reach now is yielded once, with the hash
+// of the chunk that asked for it, and ends the read too, as the next chunk
+// would only ask again (RFC 5 §2.7).
 func (s *Store) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error] {
 	return func(yield func(remote.Chunk, error) bool) {
 		g := &get{s: s, ctx: ctx, name: name, m: m, yield: yield}
-		defer func() { s.rec.Took(remote.DirGet, g.took) }()
+		defer func() {
+			if g.decoded {
+				s.rec.Took(remote.DirGet, g.took)
+			}
+		}()
 
 		// ponytail: Get reads one block record per call through this
 		// lookup. Upgrade to the census passed in with Get if a read-path
@@ -66,13 +72,14 @@ func (s *Store) Get(ctx context.Context, name remote.Name, want []remote.ChunkRa
 
 // get is one call of Get.
 type get struct {
-	s     *Store
-	ctx   context.Context
-	name  remote.Name
-	m     remote.Meter
-	yield func(remote.Chunk, error) bool
-	took  time.Duration
-	plain []byte // the decode buffer, reused once the caller's iteration moves on
+	s       *Store
+	ctx     context.Context
+	name    remote.Name
+	m       remote.Meter
+	yield   func(remote.Chunk, error) bool
+	took    time.Duration
+	decoded bool   // a body reached Chain.Decode, so took measures one
+	plain   []byte // the decode buffer, reused once the caller's iteration moves on
 }
 
 // whole reads the block in one request and decodes it.
@@ -94,6 +101,8 @@ func (g *get) block(r io.Reader, record []transform.Encoded) {
 	h, err := parseHeader(r, s.alloc)
 	if err != nil {
 		switch {
+		case g.ctx.Err() != nil:
+			g.yield(remote.Chunk{}, g.ctx.Err())
 		case h != nil:
 			// decision: an unknown version is ErrCorrupt like any header
 			// refusal, as RFC 4 §3.5's gate means no reader meets one unless a
@@ -135,26 +144,33 @@ func (g *get) block(r io.Reader, record []transform.Encoded) {
 	listed := headerListed(record, h.census)
 	body := s.alloc(int(longest))
 	for i, e := range h.index {
-		if !g.read(r, remote.Chunk{Hash: e.id}, body[:e.length], fmt.Sprintf("ends inside body %d", i)) || !g.chunk(e.id, body[:e.length], listed) {
+		if !g.read(r, remote.Chunk{}, body[:e.length], func() string { return fmt.Sprintf("ends inside body %d", i) }) || !g.chunk(remote.Chunk{}, e.id, body[:e.length], listed) {
 			return
 		}
 	}
 	var one [1]byte
-	if _, err := io.ReadFull(r, one[:]); err == nil {
+	switch _, err := io.ReadFull(r, one[:]); {
+	case err == nil:
 		g.fail(remote.Chunk{}, "malformed", fmt.Errorf("codec: block %x holds bytes past its last body: %w", g.name, remote.ErrCorrupt))
+	case err != io.EOF:
+		g.yield(remote.Chunk{}, err)
 	}
 }
 
 // read fills b from r, and reports whether it did. A stream that ends early
-// is a block or range shorter than its index says, malformed; any other read
-// error is the transfer's, yielded as itself, and ends the read.
-func (g *get) read(r io.Reader, c remote.Chunk, b []byte, short string) bool {
+// is a block or range shorter than its index says, malformed, described by
+// short; the ctx's error, or any other read error, is the transfer's, yielded
+// as itself with c, and ends the read. Only io.ReadFull's own EOF counts as an
+// early end, never a store's error wrapping one (RFC 4 §4.8).
+func (g *get) read(r io.Reader, c remote.Chunk, b []byte, short func() string) bool {
 	_, err := io.ReadFull(r, b)
 	switch {
 	case err == nil:
 		return true
-	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
-		g.fail(c, "malformed", fmt.Errorf("codec: block %x %s: %w", g.name, short, remote.ErrCorrupt))
+	case g.ctx.Err() != nil:
+		g.yield(c, g.ctx.Err())
+	case err == io.EOF || err == io.ErrUnexpectedEOF:
+		g.fail(c, "malformed", fmt.Errorf("codec: block %x %s: %w", g.name, short(), remote.ErrCorrupt))
 	default:
 		g.yield(c, err)
 	}
@@ -193,14 +209,17 @@ func headerListed(record []transform.Encoded, hc []censusEntry) []transform.Enco
 func (g *get) ranged(want []remote.ChunkRange, record []transform.Encoded) {
 	s := g.s
 	bound := int64(s.cfg.Chain.MaxDecodeLen(s.cfg.MaxChunk))
-	longest := int64(0)
+	longest, c := int64(0), remote.Chunk{}
+	if len(want) == 1 {
+		c.Hash = want[0].Hash // a failure that ends the read is this chunk's alone
+	}
 	for i, w := range want {
 		switch {
 		case w.Range.Off < 0 || w.Range.Len <= 0 || w.Range.Off > math.MaxInt64-w.Range.Len:
-			g.yield(remote.Chunk{Hash: w.Hash}, fmt.Errorf("codec: chunk %d's range %+v is empty, negative or past the largest offset: %w", i, w.Range, remote.ErrInvalid))
+			g.yield(c, fmt.Errorf("codec: chunk %d's range %+v is empty, negative or past the largest offset: %w", i, w.Range, remote.ErrInvalid))
 			return
 		case w.Range.Len > bound:
-			g.fail(remote.Chunk{Hash: w.Hash}, "malformed", fmt.Errorf("codec: chunk %d's range of %d bytes is past the chain's bound of %d: %w", i, w.Range.Len, bound, remote.ErrCorrupt))
+			g.fail(c, "malformed", fmt.Errorf("codec: chunk %d's range of %d bytes is past the chain's bound of %d: %w", i, w.Range.Len, bound, remote.ErrCorrupt))
 			return
 		}
 		longest = max(longest, w.Range.Len)
@@ -211,7 +230,7 @@ func (g *get) ranged(want []remote.ChunkRange, record []transform.Encoded) {
 		for run < len(want) && want[run].Range.Off == want[run-1].Range.Off+want[run-1].Range.Len {
 			run++
 		}
-		if !g.run(want[:run], body, record) {
+		if !g.run(c, want[:run], body, record) {
 			return
 		}
 		want = want[run:]
@@ -219,14 +238,10 @@ func (g *get) ranged(want []remote.ChunkRange, record []transform.Encoded) {
 }
 
 // run reads one run of adjacent ranges with one request, and reports whether
-// the read goes on.
-func (g *get) run(want []remote.ChunkRange, body []byte, record []transform.Encoded) bool {
+// the read goes on. A failure that ends the read is yielded with c, the Get's.
+func (g *get) run(c remote.Chunk, want []remote.ChunkRange, body []byte, record []transform.Encoded) bool {
 	last := want[len(want)-1].Range
 	rng := remote.Range{Off: want[0].Range.Off, Len: last.Off + last.Len - want[0].Range.Off}
-	c := remote.Chunk{}
-	if len(want) == 1 {
-		c.Hash = want[0].Hash
-	}
 	rc, _, err := g.s.st.Get(g.ctx, g.name, rng)
 	if err != nil {
 		// decision: the ranges were checked above, so a store's ErrInvalid is
@@ -242,16 +257,16 @@ func (g *get) run(want []remote.ChunkRange, body []byte, record []transform.Enco
 		return false
 	}
 	defer func() { _ = rc.Close() }()
-	return g.bodies(&meterReader{r: rc, m: g.m}, want, body, record)
+	return g.bodies(&meterReader{r: rc, m: g.m}, c, want, body, record)
 }
 
 // bodies decodes each of want's bodies from r in turn, the run's bytes from
 // its first range's offset, without the header, and reports whether the read
-// goes on.
-func (g *get) bodies(r io.Reader, want []remote.ChunkRange, body []byte, record []transform.Encoded) bool {
+// goes on. A short or failed transfer is yielded with c, the Get's.
+func (g *get) bodies(r io.Reader, c remote.Chunk, want []remote.ChunkRange, body []byte, record []transform.Encoded) bool {
 	for _, w := range want {
 		b := body[:w.Range.Len]
-		if !g.read(r, remote.Chunk{Hash: w.Hash}, b, fmt.Sprintf("range %+v came back short", w.Range)) || !g.chunk(w.Hash, b, record) {
+		if !g.read(r, c, b, func() string { return fmt.Sprintf("range %+v came back short", w.Range) }) || !g.chunk(c, w.Hash, b, record) {
 			return false
 		}
 	}
@@ -260,10 +275,12 @@ func (g *get) bodies(r io.Reader, want []remote.ChunkRange, body []byte, record 
 
 // chunk decodes one body under listed, checks it against hash and yields it,
 // or yields its failure, and reports whether the read goes on. A material
-// error, or the ctx's, is returned as it is and counts as no verification
-// failure; any other decode error is the body's, ErrCorrupt (RFC 4 §4.8,
-// RFC 5 §2.7).
-func (g *get) chunk(hash [32]byte, body []byte, listed []transform.Encoded) bool {
+// error, or the ctx's, counts as no verification failure: destroyed material
+// is the chunk's and the read goes on; unavailable material, which the chain
+// reports for material unknown to the provider too, ends the read. The ctx's
+// error ends it too, yielded with req, the Get's. Any other decode error is
+// the body's, ErrCorrupt (RFC 4 §4.8, RFC 5 §2.7).
+func (g *get) chunk(req remote.Chunk, hash [32]byte, body []byte, listed []transform.Encoded) bool {
 	s := g.s
 	start := time.Now()
 	plain, err := s.cfg.Chain.Decode(g.ctx, s.cfg.Namespace, g.plain[:0], hash, body, s.cfg.MaxChunk, listed)
@@ -272,14 +289,21 @@ func (g *get) chunk(hash [32]byte, body []byte, listed []transform.Encoded) bool
 		id = s.cfg.ChunkID(plain)
 	}
 	g.took += time.Since(start)
+	g.decoded = true
 
 	c := remote.Chunk{Hash: hash}
 	switch {
 	case g.ctx.Err() != nil:
-		g.yield(c, g.ctx.Err())
+		g.yield(req, g.ctx.Err())
 		return false
-	case errors.Is(err, keys.ErrMaterialDestroyed) || errors.Is(err, keys.ErrMaterialUnavailable):
+	case errors.Is(err, keys.ErrMaterialDestroyed):
 		return g.yield(c, fmt.Errorf("codec: block %x: %w", g.name, err))
+	case errors.Is(err, keys.ErrMaterialUnavailable):
+		// ponytail: unknown material is returned as unavailable but raises
+		// no configuration health condition naming its ID (RFC 5 §2.7).
+		// Raise one when the codec gains a health sink.
+		g.yield(c, fmt.Errorf("codec: block %x: %w", g.name, err))
+		return false
 	case err != nil:
 		return g.fail(c, "malformed", fmt.Errorf("codec: block %x: a body that does not decode: %v: %w", g.name, err, remote.ErrCorrupt))
 	case id != hash:
