@@ -86,6 +86,12 @@ func (h stubHandle) Deallocate(ctx context.Context, id journal.FileID, e journal
 	return v, err
 }
 
+func (h stubHandle) CloneTarget(ctx context.Context, id journal.FileID, spec journal.CloneSpec) (journal.Version, error) {
+	v, err := h.Handle.CloneTarget(ctx, id, spec)
+	h.s.seen("CloneTarget", err)
+	return v, err
+}
+
 func (h stubHandle) Delete(ctx context.Context, id journal.FileID) (journal.Version, error) {
 	v, err := h.Handle.Delete(ctx, id)
 	h.s.seen("Delete", err)

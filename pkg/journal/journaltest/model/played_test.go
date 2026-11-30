@@ -349,6 +349,10 @@ func (h playedHandle) Deallocate(_ context.Context, id journal.FileID, e journal
 	return h.remove(id, e.Len == 0, func(v journal.Version, err error) error { return h.p.j.Deallocate(h.tag, id, e, v, err) })
 }
 
+func (h playedHandle) CloneTarget(_ context.Context, id journal.FileID, spec journal.CloneSpec) (journal.Version, error) {
+	return h.remove(id, spec.Len == 0, func(v journal.Version, err error) error { return h.p.j.CloneTarget(h.tag, id, spec, v, err) })
+}
+
 func (h playedHandle) Delete(_ context.Context, id journal.FileID) (journal.Version, error) {
 	return h.remove(id, false, func(v journal.Version, err error) error { return h.p.j.Delete(h.tag, id, v, err) })
 }

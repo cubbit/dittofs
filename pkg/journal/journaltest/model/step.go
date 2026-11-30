@@ -69,6 +69,11 @@ const (
 	// or dropped one refuses, and does nothing when none was ever reserved.
 	OpReservationClose
 
+	// OpClone clones into Len bytes at Off of the file: it stops holding them
+	// and leaves a marker keeping the spec of the clone, whose source and
+	// source offset the runner fixes.
+	OpClone
+
 	opEnd
 )
 
@@ -76,7 +81,7 @@ var opNames = [...]string{
 	OpWrite: "write", OpSync: "sync", OpRead: "read", OpFill: "fill", OpStaleFill: "stalefill",
 	OpOffload: "offload", OpRelease: "release", OpTruncate: "truncate", OpDeallocate: "deallocate",
 	OpDelete: "delete", OpSettle: "settle", OpRepack: "repack", OpCrash: "crash", OpReopen: "reopen", OpForget: "forget",
-	OpReserve: "reserve", OpReservationWrite: "reservation_write", OpReservationClose: "reservation_close",
+	OpReserve: "reserve", OpReservationWrite: "reservation_write", OpReservationClose: "reservation_close", OpClone: "clone",
 }
 
 func (o Op) String() string {

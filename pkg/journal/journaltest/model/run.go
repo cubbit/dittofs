@@ -24,6 +24,7 @@ type Handle interface {
 	Truncate(ctx context.Context, id journal.FileID, size int64) (journal.Version, error)
 	Deallocate(ctx context.Context, id journal.FileID, e journal.Extent) (journal.Version, error)
 	Delete(ctx context.Context, id journal.FileID) (journal.Version, error)
+	CloneTarget(ctx context.Context, id journal.FileID, spec journal.CloneSpec) (journal.Version, error)
 	Settle(id journal.FileID, v journal.Version)
 	// Reserve is *journal.Handle's, with the reservation it grants named by
 	// what a step calls on it; a refusal returns no reservation.
@@ -333,6 +334,21 @@ func (r *Run) step(s Step) error {
 		e := journal.Extent{Off: s.Off, Len: s.Len}
 		v, err := h.Deallocate(ctx, id, e)
 		return m.Deallocate(tag, id, e, v, err)
+
+	case OpClone:
+		// The step names the destination range. The journal keeps the rest of
+		// the spec for a restart and reads no source, so the source is another
+		// file of the sequence, and the source offset and the version the
+		// clone is as of are derived from the step: nonzero and varying, so a
+		// journal that drops or zeroes either shows in the marker Compare
+		// reads. Both are legal for every step: the shape rules refuse only a
+		// negative or overflowing SrcOff and an AsOf with an epoch.
+		spec := journal.CloneSpec{
+			Src: fileOf((s.File + 1) % numFiles), SrcOff: s.Len, DstOff: s.Off, Len: s.Len,
+			AsOf: journal.Version{Counter: uint64(s.Off) + 1},
+		}
+		v, err := h.CloneTarget(ctx, id, spec)
+		return m.CloneTarget(tag, id, spec, v, err)
 
 	case OpDelete:
 		v, err := h.Delete(ctx, id)

@@ -11,7 +11,7 @@ import (
 // fill is made as of the change version the last read reported.
 var weights = [...]int{
 	OpWrite: 30, OpSync: 8, OpRead: 10, OpFill: 6, OpStaleFill: 3, OpOffload: 8, OpRelease: 6,
-	OpTruncate: 3, OpDeallocate: 3, OpDelete: 1, OpSettle: 3, OpRepack: 2, OpCrash: 3, OpReopen: 1, OpForget: 2,
+	OpTruncate: 3, OpDeallocate: 3, OpClone: 1, OpDelete: 1, OpSettle: 3, OpRepack: 2, OpCrash: 3, OpReopen: 1, OpForget: 2,
 	OpReserve: 1, OpReservationWrite: 1, OpReservationClose: 1,
 }
 
@@ -99,7 +99,7 @@ func generate(seed uint64, n int, ws *[opEnd]int) []Step {
 			w -= ws[s.Op]
 		}
 		s.Off, s.Len = extentFor(r)
-		if (s.Op == OpWrite || s.Op == OpDeallocate || s.Op == OpReservationWrite) && r.IntN(50) == 0 {
+		if (s.Op == OpWrite || s.Op == OpDeallocate || s.Op == OpClone || s.Op == OpReservationWrite) && r.IntN(50) == 0 {
 			s.Len = 0 // a zero-length call, which the journal may refuse
 		}
 		if s.Op == OpReserve {

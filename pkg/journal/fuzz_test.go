@@ -72,7 +72,10 @@ var (
 	jPattern = fuzz.Pattern("pattern")
 	jPick    = fuzz.Choice("pick", 0, 1, 2, 3, 7, 31, 63, 127, 128, 255)
 	jBytes   = fuzz.Enum("bytes", 1, 8, 64, 1024)
-	jSeed    = fuzz.Enum("seed", 1, 2, 3, 7, 11, 127)
+	// jDst is where a clone lands: the start, and both sides of the 2048 and
+	// 4096 boundaries the writes and deallocates meet.
+	jDst  = fuzz.Enum("dst", 0, 2047, 2048, 4095, 4096)
+	jSeed = fuzz.Enum("seed", 1, 2, 3, 7, 11, 127)
 	// jAsk is the record bytes a reservation asks for: 64 cover no write, since
 	// a record of a payload of 64 is 176, and 1024 several small ones.
 	jAsk    = fuzz.Enum("bytes", 64, 256, 1024)
@@ -81,7 +84,7 @@ var (
 
 var jParams = map[string]fuzz.Param{
 	"share": jShare, "file": jFile, "off": jOff, "len": jLen, "pattern": jPattern, "pick": jPick,
-	"bytes": jBytes, "seed": jSeed, "ask": jAsk, "writes": jWrites,
+	"bytes": jBytes, "seed": jSeed, "dst": jDst, "ask": jAsk, "writes": jWrites,
 }
 
 // jop is one operation of the table: the model step it maps to, built from
@@ -136,6 +139,19 @@ var jops = []jop{
 	}},
 	{"deallocate", 2, "share file off len", "Handle.Deallocate", func(a fuzz.Args) model.Step {
 		return ranged(model.OpDeallocate, a)
+	}},
+	// The clone target's spec beyond its destination is built by the runner: the
+	// journal keeps it for a restart and reads no source, so the source is
+	// another file of the sequence, and the source offset and the version the
+	// clone is as of are derived from the step, nonzero, so the marker Compare
+	// reads shows a journal that drops either. No decoded input makes the call
+	// illegal. The length is at least one byte, as a zero-length spec is a
+	// refusal the deallocate op already decides.
+	{"clone", 1, "share file dst len", "Handle.CloneTarget", func(a fuzz.Args) model.Step {
+		s := place(model.OpClone, a)
+		s.Off, s.Len = int64(a.Int("dst")), int64(max(a.Int("len"), 1))
+
+		return s
 	}},
 	{"delete", 1, "share file", "Handle.Delete", func(a fuzz.Args) model.Step {
 		return place(model.OpDelete, a)
@@ -258,7 +274,7 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Handle.MarkOffloaded", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Unmark", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Release", Why: "stub: returns ErrNotImplemented"},
-			{Name: "journal.Handle.CloneTarget", Why: "not driven as an operation yet"},
+
 			{Name: "journal.Handle.Since", Why: "read by Compare after every step; not driven as an operation yet"},
 			{Name: "journal.Handle.Extents", Why: "read by Compare after every step; not driven as an operation yet"},
 			{Name: "journal.Handle.Files", Why: "read by Compare after every step; not driven as an operation yet"},
@@ -512,6 +528,57 @@ delete(share=0, file=1)
 repack()`,
 }
 
+// cloneSeeds join journalSeeds below.
+var cloneSeeds = []string{
+	// A clone over a written range: the destination stops being held, the
+	// bytes around it stay, and a read spans both.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x71)
+clone(share=0, file=0, dst=0, len=1024)
+read(share=0, file=0, off=0, len=2048)`,
+
+	// The marker is durable on return: a crash keeps the clone's effect, and
+	// the marker comes back with its spec.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x72)
+sync(share=0, file=0)
+clone(share=0, file=0, dst=2047, len=512)
+crash()
+read(share=0, file=0, off=0, len=2048)`,
+
+	// The same without a sync before the clone: the unsynced write is the one
+	// a crash may lose, and the clone's marker is not.
+	`write(share=0, file=0, off=0, len=1024, pattern=0x73)
+clone(share=0, file=0, dst=0, len=64)
+crash_torn(bytes=64)
+read(share=0, file=0, off=0, len=1024)`,
+
+	// Settling the marker, then a crash: it may or may not come back, and the
+	// cleared range stays cleared.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x74)
+sync(share=0, file=0)
+clone(share=0, file=0, dst=0, len=2048)
+settle(share=0, file=0, pick=255)
+read(share=0, file=0, off=0, len=2048)
+crash()
+read(share=0, file=0, off=0, len=2048)`,
+
+	// A clone whose destination straddles written content and a later write
+	// over part of it: the deallocate half decides what is still held.
+	`write(share=0, file=0, off=0, len=1024, pattern=0x75)
+write(share=0, file=0, off=2048, len=1024, pattern=0x76)
+clone(share=0, file=0, dst=2047, len=512)
+write(share=0, file=0, off=2048, len=8, pattern=0x77)
+read(share=0, file=0, off=0, len=2048)
+read(share=0, file=0, off=2048, len=2048)
+clone(share=0, file=0, dst=0, len=2049)
+read(share=0, file=0, off=0, len=2048)
+read(share=0, file=0, off=2048, len=2048)`,
+
+	// Another share's file is refused before the spec is looked at.
+	`write(share=0, file=0, off=0, len=8, pattern=0x78)
+clone(share=1, file=0, dst=0, len=8)
+read(share=0, file=0, off=0, len=8)`,
+}
+
 // reservationSeeds join journalSeeds below.
 var reservationSeeds = []string{
 	// A reservation of 64 record bytes cannot cover a write of 64 payload bytes
@@ -582,7 +649,7 @@ reservation_write(share=0, file=0, off=0, len=0, pattern=0x64)`,
 // a failing program itself.
 func FuzzJournal(f *testing.F) {
 	target := journalTarget()
-	for _, s := range append(slices.Clone(journalSeeds), reservationSeeds...) {
+	for _, s := range append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...) {
 		f.Add(fuzz.Seed(target, s))
 	}
 
@@ -593,7 +660,7 @@ func FuzzJournal(f *testing.F) {
 // runs.
 func TestJournalSeedsRunTheSameTwice(t *testing.T) {
 	target := journalTarget()
-	for _, s := range append(slices.Clone(journalSeeds), reservationSeeds...) {
+	for _, s := range append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...) {
 		fuzz.Deterministic(t, target, fuzz.Seed(target, s))
 	}
 }
@@ -607,7 +674,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 	opOf := map[string]model.Op{
 		"write": model.OpWrite, "read": model.OpRead, "sync": model.OpSync,
 		"fill": model.OpFill, "stale_fill": model.OpStaleFill, "truncate": model.OpTruncate,
-		"deallocate": model.OpDeallocate, "delete": model.OpDelete, "settle": model.OpSettle,
+		"deallocate": model.OpDeallocate, "delete": model.OpDelete, "settle": model.OpSettle, "clone": model.OpClone,
 		"repack": model.OpRepack, "forget": model.OpForget, "reopen": model.OpReopen,
 		"crash": model.OpCrash, "crash_torn": model.OpCrash, "crash_reordered": model.OpCrash,
 		"reserve": model.OpReserve, "reservation_write": model.OpReservationWrite,
@@ -634,13 +701,14 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 	}
 	domains := map[string][]int{
 		"share": {0, 1}, "file": {0, 1, 2, 3},
+		"dst":     {0, 2047, 2048, 4095, 4096},
 		"off":     {0, 1, 66, 2047, 2048, 4095, 4096, 6143, 8191, 8192, 16384, 65378},
 		"len":     {0, 1, 2, 512, 1024, 2048, 2049},
 		"pattern": {0, 1, 255}, "pick": {0, 1, 2, 3, 7, 31, 63, 127, 128, 255},
 		"bytes": {1, 8, 64, 1024}, "seed": {1, 2, 3, 7, 11, 127},
 		"ask": {64, 256, 1024}, "writes": {1, 2, 4},
 	}
-	lenOne := []string{"read", "fill", "stale_fill", "deallocate"}
+	lenOne := []string{"read", "fill", "stale_fill", "deallocate", "clone"}
 
 	if len(jops) != len(opOf) {
 		t.Fatalf("table has %d operations, want %d", len(jops), len(opOf))
@@ -688,6 +756,8 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 				t.Errorf("%s: off %d len %d, want neither negative", text, s.Off, s.Len)
 			case slices.Contains(lenOne, o.name) && s.Len < 1:
 				t.Errorf("%s: len %d, want at least 1", text, s.Len)
+			case o.name == "clone" && (s.Off != int64(c[2]) || s.Len != int64(max(c[3], 1))):
+				t.Errorf("%s: step %+v, want the destination %d and its length", text, s, c[2])
 			case o.name == "reserve" && (s.Off != int64(c[0]) || s.Len != int64(c[1])):
 				t.Errorf("%s: asks %d bytes for %d writes, want %d and %d", text, s.Off, s.Len, c[0], c[1])
 			case o.name == "reservation_write" && (s.Share != c[0] || s.File != c[1] || s.Off != int64(c[2]) || s.Len != int64(c[3]) || int(s.Byte) != c[4]):

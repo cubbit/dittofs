@@ -260,6 +260,21 @@ func (m *Model) Deallocate(tag shareTag, id fileID, e extent, v version, err err
 	return m.remove("deallocate", kindDeallocate, tag, id, e, v, err)
 }
 
+// CloneTarget applies a clone target of spec through share tag, to which the
+// journal returned v and err. It stops holding (spec.DstOff, spec.Len) below
+// v as Deallocate does, and its marker keeps spec. A zero-length spec must be
+// refused with ErrZeroLength.
+//
+// decision: the model decides only the specs a caller can make well-formed,
+// the shapes the journal refuses with ErrInvalidExtent (a negative offset, an
+// overflowing end, an AsOf carrying an epoch) are not driven, and neither the
+// source nor its share is looked up: the journal keeps the spec for the
+// engine to resume the clone from and never reads the source itself. Drive
+// those refusals here if a caller ever builds a spec the journal can refuse.
+func (m *Model) CloneTarget(tag shareTag, id fileID, spec journal.CloneSpec, v version, err error) error {
+	return m.removeSpec("clone target", kindCloneTarget, tag, id, extent{Off: spec.DstOff, Len: spec.Len}, spec, v, err)
+}
+
 // Delete applies a delete through share tag, to which the journal returned v
 // and err. It stops holding every byte of the file below v.
 func (m *Model) Delete(tag shareTag, id fileID, v version, err error) error {
@@ -269,11 +284,16 @@ func (m *Model) Delete(tag shareTag, id fileID, v version, err error) error {
 // remove applies a removal. A removal is durable on return and never gated on
 // the offloaded bit.
 func (m *Model) remove(op string, kind recordKind, tag shareTag, id fileID, e extent, v version, err error) error {
+	return m.removeSpec(op, kind, tag, id, e, journal.CloneSpec{}, v, err)
+}
+
+// removeSpec is remove for a removal that may carry a clone target's spec.
+func (m *Model) removeSpec(op string, kind recordKind, tag shareTag, id fileID, e extent, spec journal.CloneSpec, v version, err error) error {
 	if cancelled(err) {
 		return m.known(op, id)
 	}
 	f, proceed, mis := m.enter(op, tag, id, err)
-	zero := kind == kindDeallocate && e.Len == 0
+	zero := (kind == kindDeallocate || kind == kindCloneTarget) && e.Len == 0
 	switch {
 	case mis != nil:
 		return mis
@@ -290,7 +310,7 @@ func (m *Model) remove(op string, kind recordKind, tag shareTag, id fileID, e ex
 		return err
 	}
 	f = m.claim(f, tag, id)
-	m.append(f, &record{kind: kind, ext: e, ver: v, durable: true})
+	m.append(f, &record{kind: kind, ext: e, ver: v, clone: spec, durable: true})
 	return nil
 }
 
@@ -341,6 +361,8 @@ func changeKind(k recordKind) journal.ChangeKind {
 		return journal.ChangeDeallocate
 	case kindDelete:
 		return journal.ChangeDelete
+	case kindCloneTarget:
+		return journal.ChangeCloneTarget
 	}
 	return journal.ChangeWrite
 }

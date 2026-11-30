@@ -110,7 +110,7 @@ func (v modelView) Index(id journal.FileID) ([]journal.IndexEntry, error) {
 		out = append(out, journal.IndexEntry{Kind: journal.EntryHeld, Extent: r.ext, Version: r.ver, Offloaded: r.offloaded})
 	}
 	for _, r := range st.markers {
-		out = append(out, journal.IndexEntry{Kind: journal.EntryMarker, Extent: r.ext, Version: r.ver})
+		out = append(out, journal.IndexEntry{Kind: journal.EntryMarker, Extent: r.ext, Version: r.ver, Clone: markerChange(r).Clone})
 	}
 	return out, nil
 }
@@ -149,7 +149,7 @@ func (v modelView) since(id journal.FileID, from journal.Version) ([]journal.Cha
 	}
 	for _, r := range st.markers {
 		if r.ver.Compare(from) > 0 {
-			out = append(out, journal.Change{Kind: changeKind(r.kind), Extent: r.ext, Version: r.ver})
+			out = append(out, markerChange(r))
 		}
 	}
 	slices.SortStableFunc(out, func(a, b journal.Change) int {
