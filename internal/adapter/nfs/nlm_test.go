@@ -23,7 +23,8 @@ func TestNLMsTableMapsEveryServiceError(t *testing.T) {
 		lock    = 2 // NLMPROC4_LOCK
 	)
 	d := leakChecked(t)
-	ts := tables(d)
+	h := handlers(d)
+	ts := tables(h)
 	if _, taken := ts.NLM.Ops[lock]; taken {
 		t.Fatalf("NLM's table holds a row at %d: pick a code no row holds", lock)
 	}
@@ -39,7 +40,7 @@ func TestNLMsTableMapsEveryServiceError(t *testing.T) {
 	srv, err := core.NewServer(d, nfsSettings(allVersions), core.Listener{
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
-		Protocol: protocol.New(ts, d.Budgets),
+		Protocol: protocol.New(ts, d.Budgets, h.Sessions, hostClock{}),
 	})
 	if err != nil {
 		t.Fatal(err)
