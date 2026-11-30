@@ -1531,6 +1531,21 @@ is empty, and `UMNT` and `UMNTALL` change nothing; `EXPORT` is `ListShares`, the
 shares [RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)
 lets the caller see.
 
+`EXPORT`'s reply is a list the request does not size: it carries no count and
+the protocol has no paging, so nothing in the request bounds it, and its row
+passes its own `Bound` ([RFC 20 §4.2](rfc-20-adapters.md#4.2%20The%20operation%20table)),
+whatever its tags allow. That `Bound` is 64 KiB, the directory class's size ([RFC 24 §3.1](rfc-24-resources.md#3.1%20Buffer%20classes)),
+or the room `core` hands the row where that is less, so a reply draws the
+directory class and no more. The handler sorts the shares `ListShares`
+returns by export path, in byte order, and encodes whole entries, each with its
+group list, until the next one would pass that same 64 KiB (the request is
+empty, so the hook has nothing to hand the handler, and `room` is far above
+64 KiB for MOUNT). The reply is then a valid, shorter list with no error, since
+`EXPORT` has no status to carry one. The server logs the cut once a minute, with
+the number of shares left out ([RFC 25 §5.2](rfc-25-observability.md#5.2%20Volume%20is%20bounded%20per%20incident%2C%20not%20per%20request)),
+and keeps no counter, as a cut list is a noisy event and not a per-request count. A share left out is
+still mounted by path, as `MNT` resolves the path and does not read the list.
+
 `MNT` and `EXPORT` are admitted on the share's state and its client rules only,
 without the `MinProof` and `MinProtection` step, as they set `HostCall`
 ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)), so a Kerberos-only share can
@@ -3027,6 +3042,7 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §11.3 ACL attributes | `SETATTR` of `acl` and `dacl` together: `NFS4ERR_INVAL`, nothing stored. `SETATTR` of `mode` 04750 with an `acl`: the ACL stored as sent, setuid set, and `Mode` the ACL's own bits. A `who` naming a group with the group flag clear: resolved in the user namespace, `NFS4ERR_BADOWNER` when no user holds it. | flag bits copied byte for byte; a mode merged into a sent ACL |
 | §11.3 read-only marker | Over SMB set `FILE_ATTRIBUTE_READONLY` on a file and on an empty directory. Over NFSv3 and NFSv4: `WRITE`, `SETATTR` of `size` and `REMOVE` of the file are `NFS3ERR_ACCES` / `NFS4ERR_ACCESS`, an `OPEN` for write is `NFS4ERR_ACCESS`, `ACCESS` reports `READ` without `MODIFY` or `EXTEND`, `READ` and `RENAME` of it succeed; a create in the directory succeeds and its `RMDIR` is refused. Clear the flag over SMB: assert each now succeeds. | the marker enforced for SMB only, or answered as a read-only filesystem |
 | §11.1 refused credentials *(1 node)* | Send a truncated `AUTH_SYS` credential, one with 17 gids, one with a 256-byte machine name, and an `AUTH_DH` and an unknown flavour, to a share with an everyone grant: each rejected `AUTH_BADCRED`, nothing created. | garbage credentials served as anonymous |
+| §6.3 `EXPORT` past the bound *(1 node)* | 10,000 shares visible to the caller: the reply fits the directory class, the list is the byte-order prefix of whole entries, the cut is logged once with the number left out, and `MNT` of a share left out succeeds. | a reply the framer refuses; a skipped entry; a list that is not a prefix |
 | §6.3 `MNT` on a Kerberos-only share *(1 node)* | `MNT` over `AUTH_UNIX` of a share whose `MinProof` is `Ticket`: the flavours and the root handle returned; a `GETATTR` with that handle over `AUTH_SYS`: refused `AUTH_TOOWEAK`; over `sec=krb5`: answered. | NFSv3 Kerberos mounts refused; or a handle that skips the minimum |
 | §6.1 NLM on a Kerberos-only share *(1 node)* | On a share whose `MinProof` is `Ticket`, an NLM `LOCK` over `AUTH_SYS` as a uid that can read the file: granted; as a uid that can neither read nor own a 0600 file: refused. A store error resolving the caller: the lock refused, never granted as anonymous. | every NFSv3 lock on a Kerberos share failing; locks on files the caller cannot read |
 | §6.1 `HostCall` only from NLM, NSM and MOUNT *(1 node)* | On a share whose `MinProof` is `Ticket`, an NFSv4 `OPEN` over `AUTH_SYS`: refused `NFS4ERR_WRONGSEC`; an `OPEN` over `sec=krb5`, then a `LOCK` on its stateid over `AUTH_SYS`: refused `NFS4ERR_WRONGSEC`. | an NFSv4 adapter setting `HostCall`, which admits its `OPEN` and `LOCK` at `Claimed` ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)) |
@@ -3249,7 +3265,7 @@ method then calls below is
 | `FSINFO`, `PATHCONF` | none (adapter only) | constants of the adapter and the share ([§2.3](#2.3%20Transfer%20sizes)) |
 | `COMMIT` | `Commit` | |
 | MOUNT `MNT` | `Root` with the path | |
-| MOUNT `EXPORT` | `ListShares` | |
+| MOUNT `EXPORT` | `ListShares` | sorted by export path and cut to 64 KiB (§6.3) |
 | MOUNT `UMNT`, `UMNTALL`, `DUMP` | none (adapter only) | no mount table ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)) |
 | NLM `TEST` | `TestLock` on an anonymous open | |
 | NLM `LOCK` | `Lock` | `Wait` callback for a blocking lock; `Reclaim` in grace ([RFC 17 §2.2](rfc-17-vfs.md#2.2%20Who%20owns%20open%20state%20and%20locks)) |

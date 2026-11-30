@@ -1804,7 +1804,7 @@ service calls, admitted separately
   `READ_PLUS` runs, its row's `Bound` hook is handed its room, what is left of
   that cap after `ReplyLen`, the replies before it and the bounds of the
   members that follow it, and lowers its count to fit; every other hook
-  ignores the room. A room below one byte refuses the compound with
+  in a compound ignores the room. A room below one byte refuses the compound with
   `ErrReplyTooBig`, so no `READ` gets a byte it has no room for, and a member
   whose own bound leaves a `READ` no byte, such as a `GETATTR` after it whose
   bound nears the cap, refuses the compound too. The runner makes that check
@@ -2565,8 +2565,10 @@ type Invocation struct {
 	// compound (§4.3); in an NFSv4.1 session the hook also caps the count at
 	// what is left of the session's ca_maxresponsesize, read from r.State
 	// (RFC 21 §2.3). Its handler reads the clamped count from its decoded
-	// request: core never reads it. Every other row ignores room and reports
-	// ok. core first calls it with Framer.MaxRecord's bytes less ReplyLen(h),
+	// request: core never reads it. MOUNT's EXPORT row, whose list reply no
+	// count in its request sizes, returns the directory class's 64 KiB, or
+	// room where that is less (RFC 21 §6.3). Every other row ignores room and
+	// reports ok. core first calls it with Framer.MaxRecord's bytes less ReplyLen(h),
 	// and a compound's runner again with each member's room, before any
 	// member runs, and a third time with that room just before the member
 	// runs, when ok false refuses that member alone, after the members before
@@ -2629,7 +2631,7 @@ const (
 // and returns the row's Decode.
 func Bind[Req, Rep any](
 	dec func(b []byte, v Version, req *Req) (n int, err error), // n: the bytes of b it consumed, which Decode returns
-	bound func(r *Request, req *Req, room int) (n int, ok bool), // Invocation.Bound: an NFS READ's or READ_PLUS's clamps its count in req to room, never lowered below one byte, ok false where room cannot hold one; any other ignores room
+	bound func(r *Request, req *Req, room int) (n int, ok bool), // Invocation.Bound: an NFS READ's or READ_PLUS's clamps its count in req to room, never lowered below one byte, ok false where room cannot hold one; MOUNT EXPORT's returns 64 KiB, or room where less (RFC 21 §6.3); any other ignores room
 	resolve func(r *Request, req *Req) error, // nil: the operation names no wire ID
 	role func(r *Request, req *Req) Role,     // nil: Op.Role decides alone
 	handle func(req *Req) (vfs.Handle, bool), // nil: the arguments name no filehandle
@@ -2686,7 +2688,7 @@ type Encoder[T any] interface {
 // most one. Every nil field is nil to Bind, but Bound, whose nil is Rep's
 // MaxWire at the request's version.
 type Hooks[Req any] struct {
-	Bound   func(r *Request, req *Req, room int) (n int, ok bool) // a reply sized by the request: READ's count, QUERY_INFO's OutputBufferLength
+	Bound   func(r *Request, req *Req, room int) (n int, ok bool) // a reply sized by the request: READ's count, QUERY_INFO's OutputBufferLength; or a fixed size for a list the request does not size: MOUNT EXPORT's
 	Resolve func(r *Request, req *Req) error
 	Role    func(r *Request, req *Req) Role
 	Handle  func(req *Req) (vfs.Handle, bool)
@@ -3586,7 +3588,7 @@ adapter each entry point is one handler and one call:
 | Client does | Handler, in its file | Service call | Adapter keeps |
 | --- | --- | --- | --- |
 | NFSv3 `mount` | MOUNT `MNT`, an auxiliary service (§3.1): `nfs/ops/mount/mnt.go` | `Root(path)` → root handle, share info with flavours | nothing |
-| NFSv3 `showmount -e` | MOUNT `EXPORT`: `nfs/ops/mount/export.go` | `ListShares` | nothing |
+| NFSv3 `showmount -e` | MOUNT `EXPORT`: `nfs/ops/mount/export.go` | `ListShares` | the sort by export path and the cut of the list to its bound ([RFC 21 §6.3](rfc-21-nfs.md#6.3%20MOUNT)) |
 | NFSv3 `umount` | MOUNT `UMNT`, `UMNTALL`, `DUMP`: `nfs/ops/mount/umnt.go`, `dump.go` | none: answered success, or an empty list | nothing — no mount table ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)) |
 | NFSv4 mount | `PUTROOTFH`: `nfs/ops/v4/putrootfh.go`; then `LOOKUP`s | `Root` with the zero `ShareRef` (the pseudo-root), then `Lookup` | the compound's current filehandle (§2.2) |
 | NFSv4 public filehandle | `PUTPUBFH`: `nfs/ops/v4/putpubfh.go` | `Root` with the zero `ShareRef`, as `PUTROOTFH` | the compound's current filehandle |
