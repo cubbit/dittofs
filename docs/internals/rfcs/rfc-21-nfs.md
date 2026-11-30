@@ -2118,8 +2118,9 @@ Authentication and principal mapping are
   accepted `rpc_gss_init_res` whose GSS major status is `GSS_S_DEFECTIVE_TOKEN`
   — RFC 2203 §5.2.3.1's standard failed-accept reply, its context handle and
   token NULL and its verifier `AUTH_NONE` with no body, as `svcauth_gss`'s
-  failed-accept path answers (`svcauth_gss_proc_init_verf`,
-  net/sunrpc/auth_gss/svcauth_gss.c:1026-1039): `rpc.gssd` fails the upcall
+  `rpc.svcgssd` failed-accept path answers (`svcauth_gss_proc_init_verf`,
+  net/sunrpc/auth_gss/svcauth_gss.c:1026-1039; its `gss-proxy` path answers
+  nothing and closes the connection, `SVC_CLOSE`): `rpc.gssd` fails the upcall
   at once and the mount fails rather than waits. No supported client sends
   one, since a Kerberos token is at most 64 KiB (Windows' `MaxTokenSize`);
   this is overturned if one is seen to. Otherwise the context is charged
@@ -2140,7 +2141,41 @@ Authentication and principal mapping are
   upcall and the call that asked for the context fails, a mount included, so
   the answer's shape serves RFC 2203's rule, not a retry the client would
   run; a later call's upcall sends a fresh `INIT`, a new AP-REQ, which
-  succeeds once the pool frees. When the table holds 10 000 contexts, the same principal's least recently used context is
+  succeeds once the pool frees. Every other failed `INIT` or `CONTINUE_INIT`
+  whose token reached `gss.Exchanges`
+  is answered as the oversize token is, an accepted `rpc_gss_init_res` with
+  its context handle and token NULL, its verifier `AUTH_NONE`, its `gss_minor`
+  0 and no continuation bit, and never `RPCSEC_GSS_CREDPROBLEM` or
+  `RPCSEC_GSS_CTXPROBLEM`, which RFC 2203 §5.2.3.2 bars from replies to
+  context creation; a data call keeps them. An `rpc_gss_init_arg` that does
+  not decode is `GARBAGE_ARGS`, from `core`'s `ErrDecode` row
+  ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)),
+  and an `RPCSEC_GSS` credential whose body does not decode is rejected
+  `AUTH_BADCRED` (§11.1). The major status names the cause:
+  `GSS_S_FAILURE` for `SignIn`'s `ErrLogonFailure` (a refused ticket is not
+  `GSS_S_DEFECTIVE_CREDENTIAL`, which RFC 2743 §2.2.2 keeps for a failure of
+  the acceptor's own credential), for its `ErrUnavailable` and for the
+  mechanism's other refusals (a second token, a context key of a length no
+  per-message token is built for),
+  `GSS_S_DEFECTIVE_TOKEN` for `SignIn`'s `ErrInvalid` and for a token the
+  mechanism's own framing refuses (no `0x60` tag, a DER length that does not
+  cover the bytes that follow, an empty token, a token ID other than AP-REQ),
+  `GSS_S_BAD_MECH` for a token naming a mechanism other than Kerberos, and
+  `GSS_S_NO_CONTEXT` for a `CONTINUE_INIT`, since Kerberos completes in one
+  leg and no exchange is ever pending, an established context's handle
+  included. A failed `CONTINUE_INIT` leaves an established context its handle
+  names as it was. For the major status, `gss.Kerberos.Step` keeps the cause
+  of a failure, not its text alone: it wraps `SignIn`'s error with `%w`, so
+  `SignIn`'s sentinel survives and the error stays `ErrLogonFailure`, and
+  marks a token its own framing refuses `ErrInvalid` and one naming another
+  mechanism with a wrong-mechanism sentinel of `gss`'s own. SMB still answers
+  `STATUS_LOGON_FAILURE` for every failure of `Step` ([RFC 20
+  §4.4](rfc-20-adapters.md#4.4%20Identity)). RFC 18 §3.1 has the
+  adapter answer each of `SignIn`'s three
+  errors as the protocol's logon failure and never as a guest, which holds:
+  no context is made. A refused ticket and a store or keytab fault share
+  `GSS_S_FAILURE`, so the reply does not tell the two apart. When the
+  table holds 10 000 contexts, the same principal's least recently used context is
   evicted first, then the least recently used overall, so one principal looping `INIT` evicts only its own. A context idle 8 hours is
   evicted; only a call whose header MIC verified touches its idle time;
 - `RPCSEC_GSS_DESTROY` needs a valid header MIC and an in-window sequence
@@ -2149,6 +2184,16 @@ Authentication and principal mapping are
   or above `MAXSEQ`, deletes the context and is answered
   `RPCSEC_GSS_CTXPROBLEM`, so the client fetches a new ticket rather than
   retrying a dead handle. Both are checked only after the header MIC verifies.
+
+> decision: a credential whose `RPCSEC_GSS` version is not 1 is answered
+> `AUTH_BADCRED` on every call, context creation included, although RFC 2203
+> §5.1 and §5.2.3.2 name `AUTH_REJECTEDCRED` for a creation request. The Linux
+> server answers `AUTH_BADCRED` for every such call, RFC 2203 §5.3.3.3 answers
+> a version other than the context's the same way, and RFC 5403 §4 and
+> RFC 7861 §2.2, which both defer to RFC 2203 §5.1, define no fallback that
+> depends on the value. The cost is one departure from RFC 2203 §5.1 and
+> §5.2.3.2. Overturned if a client is found that retries with version 1 only
+> on `AUTH_REJECTEDCRED`.
 
 > ponytail: the context cap and the idle timeout are constants. Make them
 > settings when a deployment's client count, or its clients' idle pattern, is
@@ -2985,7 +3030,7 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §6.3 `MNT` on a Kerberos-only share *(1 node)* | `MNT` over `AUTH_UNIX` of a share whose `MinProof` is `Ticket`: the flavours and the root handle returned; a `GETATTR` with that handle over `AUTH_SYS`: refused `AUTH_TOOWEAK`; over `sec=krb5`: answered. | NFSv3 Kerberos mounts refused; or a handle that skips the minimum |
 | §6.1 NLM on a Kerberos-only share *(1 node)* | On a share whose `MinProof` is `Ticket`, an NLM `LOCK` over `AUTH_SYS` as a uid that can read the file: granted; as a uid that can neither read nor own a 0600 file: refused. A store error resolving the caller: the lock refused, never granted as anonymous. | every NFSv3 lock on a Kerberos share failing; locks on files the caller cannot read |
 | §6.1 `HostCall` only from NLM, NSM and MOUNT *(1 node)* | On a share whose `MinProof` is `Ticket`, an NFSv4 `OPEN` over `AUTH_SYS`: refused `NFS4ERR_WRONGSEC`; an `OPEN` over `sec=krb5`, then a `LOCK` on its stateid over `AUTH_SYS`: refused `NFS4ERR_WRONGSEC`. | an NFSv4 adapter setting `HostCall`, which admits its `OPEN` and `LOCK` at `Claimed` ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)) |
-| §10 context table *(1 node)* | `RPCSEC_GSS_DESTROY` with a corrupted header MIC: refused, the context still usable. A call above the window whose verifier fails: `RPCSEC_GSS_CREDPROBLEM`, and the window unchanged, so a call at the old window's top still runs. A call at sequence `MAXSEQ`: `RPCSEC_GSS_CTXPROBLEM`, and the context gone. With the table's count cap set to four contexts and a pool that holds every context, one principal opening a fifth evicts its own oldest, never another principal's. The pool's cases build the connection-state `Budget` the adapter is handed at the connection's own fixed cost (RFC 24 §4.4) plus the `INIT` bounds asked (`resources.NewBudget`, RFC 24 §2.5; the 4 MiB floor is `SplitFor`'s, §2.4, and no test lowers it), so the connection that carries the test accepts and stays open. With the pool at the fixed cost plus one built context's trimmed size plus one `INIT`'s bound — the hold fought over one built first, so a wrongly-evicting refusal has something to lose — a second `INIT` whose first is held in `SignIn`, held by a fault-injection wrapper around the real one and not stopped by timing, is `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED`, nothing charged for it, and the held `INIT` once released still builds its context, and the built context still answers. With the pool at the fixed cost plus the four contexts' trimmed sizes plus the fifth `INIT`'s own bound, the count cap at its default, all five `INIT`s on one ticket so each context's trimmed size is the same while each token's own authenticator keeps its bound its own, the first four are built and their charges each trimmed, and the fifth `INIT` is built too: its bound is exactly what the pool has left. A context whose evidence outgrows its bound — one whose bound the token understates, no real `SignIn` producing one — keeps the bound's charge, never more: the reserved bytes read back equal the bound, the lesser of its bound and its size (RFC 24 §2.5), held at the table its own test drives. An `INIT` token past 64 KiB is refused by an accepted `rpc_gss_init_res` carrying `GSS_S_DEFECTIVE_TOKEN`, with nothing charged. A reconnect on a new TCP connection keeps its context. | an unauthenticated teardown; one principal evicting everyone; a pool refusal evicting a context, or a charge never trimmed |
+| §10 context table *(1 node)* | `RPCSEC_GSS_DESTROY` with a corrupted header MIC: refused, the context still usable. A call above the window whose verifier fails: `RPCSEC_GSS_CREDPROBLEM`, and the window unchanged, so a call at the old window's top still runs. A call at sequence `MAXSEQ`: `RPCSEC_GSS_CTXPROBLEM`, and the context gone. With the table's count cap set to four contexts and a pool that holds every context, one principal opening a fifth evicts its own oldest, never another principal's. The pool's cases build the connection-state `Budget` the adapter is handed at the connection's own fixed cost (RFC 24 §4.4) plus the `INIT` bounds asked (`resources.NewBudget`, RFC 24 §2.5; the 4 MiB floor is `SplitFor`'s, §2.4, and no test lowers it), so the connection that carries the test accepts and stays open. With the pool at the fixed cost plus one built context's trimmed size plus one `INIT`'s bound (the hold fought over one built first, so a wrongly-evicting refusal has something to lose), a second `INIT` whose first is held in `SignIn`, held by a fault-injection wrapper around the real one and not stopped by timing, is `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED`, nothing charged for it, and the held `INIT` once released still builds its context, and the built context still answers. With the pool at the fixed cost plus the four contexts' trimmed sizes plus the fifth `INIT`'s own bound, the count cap at its default, all five `INIT`s on one ticket so each context's trimmed size is the same while each token's own authenticator keeps its bound its own, the first four are built and their charges each trimmed, and the fifth `INIT` is built too: its bound is exactly what the pool has left. A context whose evidence outgrows its bound (one whose bound the token understates, no real `SignIn` producing one) keeps the bound's charge, never more: the reserved bytes read back equal the bound, the lesser of its bound and its size (RFC 24 §2.5), held at the table its own test drives. An `INIT` token past 64 KiB is refused by an accepted `rpc_gss_init_res` carrying `GSS_S_DEFECTIVE_TOKEN`, with nothing charged. `SignIn` failing `ErrLogonFailure`, `ErrInvalid` and `ErrUnavailable` through a fault-injection wrapper, an `INIT` whose token names another mechanism's OID, an `INIT` whose token lacks the `0x60` tag, and a `CONTINUE_INIT` naming an established context are each answered by an accepted `rpc_gss_init_res` with a NULL handle and token, carrying `GSS_S_FAILURE`, `GSS_S_DEFECTIVE_TOKEN`, `GSS_S_FAILURE`, `GSS_S_BAD_MECH`, `GSS_S_DEFECTIVE_TOKEN` and `GSS_S_NO_CONTEXT` in that order, with no context added, no guest call served, and the connection-state pool's reserved bytes back to their value before the call, and the established context still answers. A reconnect on a new TCP connection keeps its context. | an unauthenticated teardown; one principal evicting everyone; a pool refusal evicting a context, or a charge never trimmed; a failed `INIT` answered `RPCSEC_GSS_CREDPROBLEM`, or as a guest |
 | §8.1 ctime | An SMB client sets −1 on all four times of an open and writes through it; assert an NFSv3 `GETATTR` shows `ctime` moved. | SMB suspension freezing the NFS ctime |
 | §9.1 stability | Write `DATA_SYNC`, crash the primary, read back. Assert the data and its `size` and `mtime`. Append 10^4 `FILE_SYNC` writes to a new file with the metadata store stalled; assert every reply arrives. Overwrite committed bytes `FILE_SYNC` with the store stalled; assert no success reply until the store commits — `NFS4ERR_DELAY` within the deadline — and that the reply follows that write's existence commit. Same with unstable overwrites and `COMMIT`. | an append waiting on a metadata transaction, or an overwrite answered stable before its existence commit |
 | §9.1 loss verifier | Write unstable, then fail the sync window holding the writes; `COMMIT`. Assert the `COMMIT` succeeds with a verifier different from the writes', the client resends, and the data reads back. | a loss reported as a `COMMIT` error, or a `COMMIT` answered under the old verifier |
