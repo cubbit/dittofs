@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/carver/carve"
 	"github.com/cubbit/dittofs/pkg/carver/internal/carvetest"
 	"github.com/cubbit/dittofs/pkg/carver/internal/chunker"
@@ -120,6 +121,9 @@ func checkBounds(t *testing.T, what string, target int, ends []int) {
 // is within 10 % of Target under the unkeyed table and under two chunking
 // keys (RFC 2 §3.2, §9 "target is real", §10.4).
 func TestTheAverageChunkIsTarget(t *testing.T) {
+	if prof.RaceEnabled {
+		t.Skip("cutting 256 MiB per table and Target outlasts the unit suite under the race detector; unit/carver-rows runs it without")
+	}
 	const n = 256 << 20
 	v := carvetest.LoadVectors(t)
 	gt := tables(v)
