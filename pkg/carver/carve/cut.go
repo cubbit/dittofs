@@ -17,9 +17,10 @@ import (
 // caller that keeps them copies them. buf is the caller's, at least s.Max()
 // bytes, or Cut fails with io.ErrShortBuffer; a zero s fails it with
 // carver.ErrInvalidSettings. realEnd says whether the stretch ends for good;
-// on an artificial end the tail after the last content-chosen boundary is not
-// emitted, and consumed says how far Cut cut: how far, from base, the chunks
-// emit accepted reach. An error from r or emit stops Cut and is returned as
+// on an artificial end no byte after the last boundary found without final is
+// emitted, so fewer than Max bytes are held back, content boundaries among
+// them. consumed says how far Cut cut, on either end: how far, from base, the
+// chunks emit accepted reach. An error from r or emit stops Cut and is returned as
 // it came. A negative base, or a stretch whose next byte would sit past
 // math.MaxInt64, fails it with an error wrapping fs.ErrInvalid, so offsets
 // never overflow.
@@ -86,7 +87,10 @@ func Cut(r io.Reader, base int64, s carver.Settings, buf []byte, realEnd bool,
 		// held tail, under Max bytes, is re-read on the next offer and cut
 		// as one long stretch would cut it. Look for a boundary in the tail
 		// instead if the chunker gains an answer for "no boundary in this
-		// short buffer".
+		// short buffer". The stop's eof, and realEnd in final below, change
+		// nothing while the fill leaves Max bytes in view short of the end;
+		// they are kept as guards, so that an artificial end never sets final
+		// holds by the expression itself, not only by the fill.
 		if lo == hi || eof && !realEnd && hi-lo < s.Max() {
 			return consumed, nil
 		}

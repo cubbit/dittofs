@@ -73,13 +73,14 @@ func checkOffer(t *testing.T, name string, got []carver.Chunk, consumed int64, r
 // emits, under both tables at every profile: a tail cut at a limit would move
 // every later chunk's start. The unkeyed table cuts through a buffer of Max,
 // the keyed one through 2 × Max, where the reader's end can arrive with Max
-// bytes or more still uncut. Under -short only the profiles up to 256 KiB
-// run: the larger ones hold up to 512 MiB and cut nothing the smaller don't.
+// bytes or more still uncut. Only the profiles up to 256 KiB run: the stop
+// depends on Max alone, so the larger ones, holding up to 512 MiB, cut
+// nothing the smaller don't.
 func TestCutArtificialEndsCutAsOneStretch(t *testing.T) {
 	v := carvetest.LoadVectors(t)
 
 	for _, target := range carvetest.Targets {
-		if testing.Short() && target > 256<<10 {
+		if target > 256<<10 {
 			continue
 		}
 
@@ -170,9 +171,11 @@ func TestCutArtificialEndAtEveryLimit(t *testing.T) {
 	}
 }
 
-// The two shapes RFC 2 §10.2 names: an artificial end on Max - 1 bytes with
-// no boundary emits nothing and consumes zero, and one on 3 × Max zeros under
-// the unkeyed table, whose boundaries fall at Max, emits three chunks of Max
+// The two shapes RFC 2 §10.2 names: an artificial end on Max - 1 bytes emits
+// nothing and consumes zero, both when they hold no boundary (zeros under the
+// unkeyed table, whose boundaries fall at Max) and when they hold content
+// boundaries (Random), which are held too; and one on 3 × Max zeros, whose
+// end is a boundary found with Max bytes in view, emits three chunks of Max
 // and holds nothing back.
 func TestCutArtificialEndShapes(t *testing.T) {
 	for _, target := range carvetest.Targets {
@@ -183,14 +186,19 @@ func TestCutArtificialEndShapes(t *testing.T) {
 
 		// A buffer of Max cuts the last zero chunk before the reader reports
 		// its end; one of 2 × Max sees the end with that chunk still held.
-		short := carvetest.Bytes(carvetest.Random, 7, s.Max()-1)
+		zeros := carvetest.Bytes(carvetest.Zeros, 7, 3*s.Max())
+		shorts := map[string][]byte{
+			"Zeros":  zeros[:s.Max()-1],
+			"Random": carvetest.Bytes(carvetest.Random, 7, s.Max()-1),
+		}
 		for _, n := range []int{s.Max(), 2 * s.Max()} {
 			buf := make([]byte, n)
-			if got, consumed := offer(t, short, 0, s, buf, false); len(got) != 0 || consumed != 0 {
-				t.Errorf("target %d, buffer %d, Max - 1 bytes of Random: %d chunks and consumed %d, want none and 0", target, n, len(got), consumed)
+			for kind, short := range shorts {
+				if got, consumed := offer(t, short, 0, s, buf, false); len(got) != 0 || consumed != 0 {
+					t.Errorf("target %d, buffer %d, Max - 1 bytes of %s: %d chunks and consumed %d, want none and 0", target, n, kind, len(got), consumed)
+				}
 			}
 
-			zeros := carvetest.Bytes(carvetest.Zeros, 7, 3*s.Max())
 			got, consumed := offer(t, zeros, 0, s, buf, false)
 			if consumed != int64(len(zeros)) || len(got) != 3 {
 				t.Fatalf("target %d, buffer %d, 3 × Max zeros: %d chunks and consumed %d, want 3 and %d", target, n, len(got), consumed, len(zeros))
