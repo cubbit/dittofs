@@ -8,6 +8,7 @@ import (
 	"io"
 	"iter"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -55,7 +56,11 @@ func (f *faulty) Put(ctx context.Context, name remote.Name, body io.Reader, size
 		f.read <- n
 	}
 	if hold != nil {
-		<-hold
+		select {
+		case <-hold:
+		case <-ctx.Done(): // a test that ends early leaves no put held
+			return ctx.Err()
+		}
 	}
 	if fail != nil {
 		return fail
@@ -142,18 +147,43 @@ func modeName(k remote.Checksum) string {
 	return [...]string{"None", "CRC32C", "MD5"}[k]
 }
 
+// random is a chunk of size bytes no compressor shrinks, from seed.
+func random(seed uint64, size int) remote.Chunk {
+	b := make([]byte, size)
+	_, _ = rand.NewChaCha8([32]byte{byte(seed), byte(seed >> 8)}).Read(b)
+	return remote.Chunk{Hash: testChunkID(b), Bytes: b}
+}
+
+// mixed is n chunks of size bytes, every even one random and every odd one
+// compressible, so zstd declines the first and compresses the second.
+func mixed(n, size int) []remote.Chunk {
+	cs := chunks(n, size)
+	for i := 0; i < n; i += 2 {
+		cs[i] = random(uint64(i), size)
+	}
+	return cs
+}
+
 // In each checksum mode, under the empty chain, whose lengths are declared,
 // and under zstd, whose are not, a block is stored: the in-memory store checks
 // the sum and refuses a wrong one, so a stored block proves it, header
-// included.
+// included. Under zstd the chunks are also mixed, declined and compressed, so
+// the census is the union of the chunks' and the first chunk's is empty.
 func TestPutStoresInEveryChecksumMode(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	for _, names := range [][]string{nil, {zstd}} {
+	for _, tc := range []struct {
+		names []string
+		mixed bool
+	}{{nil, false}, {[]string{zstd}, false}, {[]string{zstd}, true}} {
 		for _, kind := range []remote.Checksum{remote.ChecksumNone, remote.ChecksumCRC32C, remote.ChecksumMD5} {
-			t.Run(fmt.Sprintf("%q in mode %s", names, modeName(kind)), func(t *testing.T) {
+			names := tc.names
+			t.Run(fmt.Sprintf("%q mixed=%t in mode %s", names, tc.mixed, modeName(kind)), func(t *testing.T) {
 				r := newMeasureRig(t, kind, names...)
 				cs := chunks(5, 3000)
+				if tc.mixed {
+					cs = mixed(5, 3000)
+				}
 				name := nameOf(r.pin, cs)
 				if err := r.s.NewPut(name, testNonce, r.pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
 					t.Fatalf("Attempt: %v", err)
@@ -165,8 +195,11 @@ func TestPutStoresInEveryChecksumMode(t *testing.T) {
 				if err != nil {
 					t.Fatalf("parsing the stored header: %v", err)
 				}
-				if names != nil && h.index[0].length >= 3000 {
-					t.Errorf("zstd's first body is %d bytes, want it compressed below the chunk's 3000", h.index[0].length)
+				if names != nil && h.index[1].length >= 3000 {
+					t.Errorf("zstd's body 1 is %d bytes, want it compressed below the chunk's 3000", h.index[1].length)
+				}
+				if tc.mixed && h.index[0].length < 3000 {
+					t.Errorf("zstd's body 0 is %d bytes, want the random chunk declined, not below its 3000", h.index[0].length)
 				}
 			})
 		}
@@ -189,6 +222,7 @@ func TestPutRangesSrcOnceOnARetry(t *testing.T) {
 		{nil, remote.ChecksumNone, 2, 1, 0},
 		{nil, remote.ChecksumCRC32C, 2, 1, 1},
 		{nil, remote.ChecksumMD5, 3, 1, 1},
+		{[]string{aesGCM}, remote.ChecksumMD5, 3, 1, 1}, // declared: the census encode, the MD5 pass, the send
 		{[]string{zstd}, remote.ChecksumNone, 2, 1, 1},
 		{[]string{zstd}, remote.ChecksumCRC32C, 2, 1, 1},
 		{[]string{zstd}, remote.ChecksumMD5, 3, 1, 1},
@@ -244,11 +278,16 @@ func TestPutMeasuresAgainAfterCorruption(t *testing.T) {
 }
 
 // Two Attempts of one Put that overlap measure once: the second waits for the
-// first's plan rather than measuring beside it, and both send the same bytes.
+// first's plan rather than measuring beside it, and both send the same bytes,
+// the first put held in the store until the second's body is read, so the
+// sends overlap too.
 func TestOverlappingAttemptsMeasureOnceAndSendTheSameBytes(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	r := newMeasureRig(t, remote.ChecksumMD5, zstd)
+	hold := make(chan struct{})
+	r.st.hold = map[int]chan struct{}{0: hold}
+	r.st.read = make(chan int, 2)
 	cs := chunks(3, 2000)
 	p := r.s.NewPut(nameOf(r.pin, cs), testNonce, r.pin, seq(cs))
 	entered, release := make(chan struct{}, 2), make(chan struct{})
@@ -268,6 +307,9 @@ func TestOverlappingAttemptsMeasureOnceAndSendTheSameBytes(t *testing.T) {
 		t.Fatal("waited a minute for the second Attempt to wait for the slot")
 	}
 	close(release)
+	within(t, r.st.read, "the first body to be read")
+	within(t, r.st.read, "the second body to be read while the first put is held")
+	close(hold)
 	for range 2 {
 		if err := within(t, errs, "an Attempt to return"); err != nil {
 			t.Errorf("Attempt: %v", err)
@@ -331,7 +373,7 @@ func TestAPutRefusesASrcThatChanged(t *testing.T) {
 		name     string
 		names    []string
 		kind     remote.Checksum
-		changeAt int32 // the range from which src yields another chunk 1
+		changeAt int32 // the one range in which src yields another chunk 1
 		attempts int   // the last one is refused
 	}{
 		{"on the MD5 pass", []string{zstd}, remote.ChecksumMD5, 2, 1},
@@ -339,14 +381,16 @@ func TestAPutRefusesASrcThatChanged(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newMeasureRig(t, tc.kind, tc.names...)
-			r.st.fail = map[int]error{0: remote.ErrTransient} // the first put, when a retry follows
+			if tc.attempts > 1 {
+				r.st.fail = map[int]error{0: remote.ErrTransient} // the first put, so a retry follows
+			}
 			cs := chunks(3, 2000)
 			other := chunks(4, 2000)[3] // as long as the chunk it replaces, so only its hash tells
 			var n atomic.Int32
 			src := func(yield func(remote.Chunk, error) bool) {
 				ranged := n.Add(1)
 				for i, c := range cs {
-					if ranged >= tc.changeAt && i == 1 {
+					if ranged == tc.changeAt && i == 1 {
 						c = other
 					}
 					if !yield(c, nil) {
@@ -454,5 +498,28 @@ func TestAStoredPlanSurvivesALateCorruption(t *testing.T) {
 	}
 	if got := n.Load(); got != 1 {
 		t.Errorf("the third Attempt ranged src %d times, want 1: only to send", got)
+	}
+}
+
+// A chunk whose length is declared, after one whose length is not, is
+// measured too: zstd declines the random first chunk, so its census is empty,
+// and compresses the second, whose length the pin declares, so the census
+// must be learned from the second chunk's encode or its send is refused.
+func TestADeclaredChunkAfterAnUndeclaredOneIsMeasured(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newMeasureRig(t, remote.ChecksumNone, zstd)
+	cs := []remote.Chunk{random(0, 3000), chunks(2, 2000)[1]}
+	body, _, err := r.pin.Encode(t.Context(), nil, cs[1].Hash, cs[1].Bytes)
+	if err != nil {
+		t.Fatalf("Encode of chunk 1: %v", err)
+	}
+	pin := &faultyPin{Attempt: r.pin, declare: map[int]int{2000: len(body)}}
+	name := nameOf(pin, cs)
+	if err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
+		t.Fatalf("Attempt: %v", err)
+	}
+	if !r.st.holds(t, name) {
+		t.Errorf("the store holds no block %x", name)
 	}
 }

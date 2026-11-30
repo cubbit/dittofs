@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"hash/crc32"
 	"io"
 	"iter"
 	"log/slog"
@@ -28,7 +29,9 @@ import (
 // and each Attempt start one. Attempt recomputes the name from nonce, pin's
 // chain ID, the chunk IDs and the key scope (RFC 4 §3.4) before it sends a
 // byte, and a name that differs is remote.ErrInvalid (RFC 4 §4.3). A chunk's
-// Bytes from src is borrowed until the Put's next iteration over it.
+// Bytes from src is borrowed until the Put's next iteration over it, and
+// overlapping Attempts range src at once, so each range must yield buffers
+// of its own.
 func (s *Store) NewPut(name remote.Name, nonce [16]byte, pin transform.Attempt, src iter.Seq2[remote.Chunk, error]) *Put {
 	return &Put{s: s, name: name, nonce: nonce, pin: pin, src: src, slot: make(chan struct{}, 1)}
 }
@@ -64,9 +67,10 @@ type Put struct {
 
 // plan is what an Attempt sends: the header, its index's lengths and offsets
 // filled in, the block's size, and the checksum the store takes, nil when it
-// takes none. exact says the census was learned from the first chunk alone,
-// so every chunk sent must be encoded under exactly its entries; otherwise
-// it is the union of every chunk's, and each chunk's are among them.
+// takes none. exact says every length was declared, so no transform declined
+// a chunk and every chunk sent must be encoded under exactly the census's
+// entries; otherwise the census is the union of every chunk's, and each
+// chunk's are among them.
 type plan struct {
 	h     *header
 	size  int64
@@ -106,11 +110,12 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	err = s.st.Put(ctx, p.name, body, pl.size, pl.sum)
 	sent := body.close(&took)
 	if errors.Is(err, remote.ErrCorrupt) {
-		// decision: the plan is dropped only while it is still the one this
-		// Attempt sent, so a slow try failing late cannot drop a plan a later
-		// try measured after an earlier drop, and only while it has stored
-		// nothing: a plan whose bytes the store took and checked is right, so
-		// an older try's corruption in transit says nothing against it.
+		// decision: the plan is dropped only while it is, by identity, still
+		// the one this Attempt sent, so a slow try failing late cannot drop a
+		// plan a later try measured after an earlier drop, and only while its
+		// header is not, by identity, the one stored: a plan whose bytes the
+		// store took and checked is right, so an older try's corruption in
+		// transit says nothing against it.
 		p.mu.Lock()
 		if p.plan == pl && p.stored != pl.h {
 			p.plan = nil
@@ -166,14 +171,19 @@ func (p *Put) planned(ctx context.Context, buf []byte, took *time.Duration) (*pl
 
 // newPlan is the planning pass over src: each chunk held to MaxChunk, hashed
 // through ChunkID and checked against its hash, and its body's length taken
-// from the pin's declaration. A chunk whose length is not declared, or every
-// chunk when the store takes a CRC32C, is also encoded, under the same CPU
-// token, and its bytes discarded: a measuring pass, keeping its length, its
-// CRC32C and its descriptors for the census. Then the count and the census
-// are bounded, the name recomputed and checked, and the index's offsets laid
-// out; a store taking an MD5 gets a second pass, the send itself into the
-// hash. All of it before any byte is sent (RFC 4 §4.3). The header is version
+// from the pin's declaration. Every chunk from the first whose length is not
+// declared on, or every chunk when the store takes a CRC32C, is also encoded,
+// under the same CPU token, and its bytes discarded: a measuring pass, keeping
+// its length, its CRC32C and its descriptors for the census. Then the count
+// and the census are bounded, the name recomputed and checked, and the
+// index's offsets laid out; a store taking an MD5 gets a second pass, the
+// send itself into the hash. All of it before any byte is sent (RFC 4 §4.3). The header is version
 // 1's layout, the one version this codec writes.
+//
+// decision: the measuring and MD5 passes send nothing, so they report
+// nothing to the Attempt's remote.Meter: a try reads as idle while it plans.
+// Report progress from them if a stall check on the meter ever times out a
+// try that is still planning a large block.
 func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*plan, error) {
 	s := p.s
 	kind := s.st.Checksum()
@@ -196,14 +206,16 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 		}
 		n, ok := p.pin.LengthOf(len(c.Bytes))
 		declared = declared && ok
-		// decision: with every length declared and no CRC32C to take, the
-		// census is learned by encoding the first chunk once more, since an
-		// Attempt lists no descriptors and, with every length declared, no
-		// transform declines a chunk, so every chunk is encoded under the
-		// same transforms and material; the send pass refuses a chunk whose
-		// descriptors differ. Have the pin list its descriptors if a
-		// transform ever declares its length but varies them by chunk.
-		encode := i == 0 || !ok || kind == remote.ChecksumCRC32C
+		// decision: while every length so far is declared and no CRC32C is
+		// to be taken, the census is learned by encoding the first chunk once
+		// more, since an Attempt lists no descriptors and, with every length
+		// declared, no transform declines a chunk, so every chunk is encoded
+		// under the same transforms and material; the send pass refuses a
+		// chunk whose descriptors differ. From the first undeclared length on
+		// every chunk is encoded, a declared one included, since a chunk
+		// before it may have been declined. Have the pin list its descriptors
+		// if a transform ever declares its length but varies them by chunk.
+		encode := i == 0 || !declared || kind == remote.ChecksumCRC32C
 		err := s.work(ctx, took, func() error {
 			if s.cfg.ChunkID(c.Bytes) != c.Hash {
 				return fmt.Errorf("codec: chunk %d's bytes do not match its hash: %w", i, remote.ErrInvalid)
@@ -227,7 +239,7 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 			}
 			n = len(body)
 			if kind == remote.ChecksumCRC32C {
-				bodies = crc32cCombine(bodies, crc32c(body), int64(len(body)))
+				bodies = crc32.Update(bodies, crc32.MakeTable(crc32.Castagnoli), body)
 			}
 			return nil
 		})
@@ -239,8 +251,9 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 	if len(h.index) == 0 {
 		return nil, fmt.Errorf("codec: a block of no chunk: %w", remote.ErrInvalid)
 	}
-	// Every chunk is encoded under the whole census, so RFC 4 §3.2's per-chunk
-	// bound is the census's own, at any chunk count; it also meets the
+	// Every chunk is encoded under the whole census, or under part of it where
+	// a transform declined the chunk, so RFC 4 §3.2's per-chunk bound holds
+	// once the census's own does, at any chunk count; it also meets the
 	// reader's bound of censusStages per chunk.
 	if len(h.census) > censusStages {
 		return nil, fmt.Errorf("codec: a census of %d entries, past the %d each chunk carries: %w", len(h.census), censusStages, remote.ErrInvalid)
@@ -256,7 +269,7 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 	if size > math.MaxUint32 {
 		return nil, fmt.Errorf("codec: a block of %d bytes, past the 4 GiB a body offset addresses: %w", size, remote.ErrInvalid)
 	}
-	pl := &plan{h: h, size: size, exact: declared && kind != remote.ChecksumCRC32C}
+	pl := &plan{h: h, size: size, exact: declared}
 	var err error
 	switch kind {
 	case remote.ChecksumCRC32C:

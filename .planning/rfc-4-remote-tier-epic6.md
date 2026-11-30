@@ -364,6 +364,8 @@ pkg/remote/codec/
   put.go              T6.2  NewPut, the plan, Attempt, Stored; T6.4 the measuring passes,
                             the checksum, the plan across Attempts (D8)
   put_test.go         T6.2, T6.4
+  measure_test.go     T6.4  the measuring passes in each checksum mode, the plan across
+                            Attempts, the faulty store's held, flipped and failed puts
   support_test.go     T6.2  the test name and chunk-ID functions and their golden check, the
                             pass-through wrappers (D11)
   get.go              T6.3  Get, whole and ranged; the verification and its kinds

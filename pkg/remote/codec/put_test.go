@@ -342,9 +342,11 @@ func TestPutTakesTheTokenPerChunk(t *testing.T) {
 // faultyPin is a fault around a real pin: from Encode call failAt on it
 // returns err in place of the pin's answer, lies about every length by
 // lengthOff, from call 2 on about every census's version by versionOff, or
-// drops the census when dropped, and adds extra to every Encode's descriptors.
+// drops the census when dropped, adds extra to every Encode's descriptors,
+// and declares the length declare holds for a chunk of that many bytes.
 type faultyPin struct {
 	transform.Attempt
+	declare    map[int]int
 	failAt     int
 	err        error
 	lengthOff  int
@@ -355,6 +357,9 @@ type faultyPin struct {
 }
 
 func (f *faultyPin) LengthOf(n int) (int, bool) {
+	if l, ok := f.declare[n]; ok {
+		return l, true
+	}
 	l, ok := f.Attempt.LengthOf(n)
 	return l + f.lengthOff, ok
 }
@@ -415,7 +420,8 @@ func TestPutEncodeFailure(t *testing.T) {
 
 // A pin whose body differs from the length it declared, or whose descriptors
 // differ by chunk from those the header's census learned, fails the put with
-// remote.ErrInvalid and stores nothing.
+// remote.ErrInvalid and stores nothing, whether the census was learned from
+// the first chunk alone or, for a store taking a CRC32C, from every chunk.
 func TestPutRefusesABodyOffThePlan(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -428,19 +434,21 @@ func TestPutRefusesABodyOffThePlan(t *testing.T) {
 		{"descriptors other than the census", func(a transform.Attempt) *faultyPin { return &faultyPin{Attempt: a, versionOff: 1} }, "other transforms or material"},
 		{"fewer descriptors than the census", func(a transform.Attempt) *faultyPin { return &faultyPin{Attempt: a, dropped: true} }, "other transforms or material"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newRig(t, []string{aesGCM}, nil, nil)
-			pin := tc.pin(r.pin(t))
-			cs := chunks(2, 100)
-			name := nameOf(pin, cs)
-			err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{})
-			if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), tc.msg) {
-				t.Errorf("Attempt = %v, want remote.ErrInvalid naming %q", err, tc.msg)
-			}
-			if r.object(t, name) != nil {
-				t.Errorf("block %x was stored", name)
-			}
-		})
+		for _, kind := range []remote.Checksum{remote.ChecksumNone, remote.ChecksumCRC32C} {
+			t.Run(fmt.Sprintf("%s in mode %s", tc.name, modeName(kind)), func(t *testing.T) {
+				r := newMeasureRig(t, kind, aesGCM)
+				pin := tc.pin(r.pin)
+				cs := chunks(2, 100)
+				name := nameOf(pin, cs)
+				err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{})
+				if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), tc.msg) {
+					t.Errorf("Attempt = %v, want remote.ErrInvalid naming %q", err, tc.msg)
+				}
+				if r.st.holds(t, name) {
+					t.Errorf("block %x was stored", name)
+				}
+			})
+		}
 	}
 }
 
