@@ -53,8 +53,9 @@ var upcase = func() *[1 << 16]uint16 {
 	return &t
 }()
 
-// Fold is name's key under rule. Bytes that are not valid UTF-8 are kept as
-// they are, so a name the posix rule admits still has one key.
+// Fold is name's key under rule. Bytes that are not valid UTF-8, which
+// ValidateName refuses on a share folded by FoldUpcase, are kept as they
+// are, so every name still has one key.
 func (r FoldRule) Fold(name []byte) []byte {
 	if r != FoldUpcase {
 		return name

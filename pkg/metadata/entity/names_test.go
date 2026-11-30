@@ -32,11 +32,37 @@ func TestValidateName(t *testing.T) {
 		{"...", nil, ErrInvalidName},
 		{strings.Repeat("x", 256), ErrNameTooLong, ErrNameTooLong},
 	} {
-		if got := ValidateName([]byte(c.name), NamesPOSIX, 255); got != c.posix {
+		if got := ValidateName([]byte(c.name), NamesPOSIX, FoldIdentity, 255); got != c.posix {
 			t.Errorf("posix %q: %v, want %v", c.name, got, c.posix)
 		}
-		if got := ValidateName([]byte(c.name), NamesWindows, 255); got != c.windows {
-			t.Errorf("windows %q: %v, want %v", c.name, got, c.windows)
+		for _, fold := range FoldRules {
+			if got := ValidateName([]byte(c.name), NamesWindows, fold, 255); got != c.windows {
+				t.Errorf("windows, fold %v, %q: %v, want %v", fold, c.name, got, c.windows)
+			}
+		}
+	}
+}
+
+// On a case-insensitive share the posix rule refuses a name that is not
+// valid UTF-8, as the windows rule does, and admits every valid one it
+// admits on a case-sensitive share, which keeps such a name (RFC 7 §3.8).
+func TestACaseInsensitiveShareRefusesNamesThatAreNotUTF8(t *testing.T) {
+	for _, c := range []struct {
+		name              string
+		sensitive, folded error
+	}{
+		{"\xff", nil, ErrInvalidName},
+		{"not\xc3(utf-8", nil, ErrInvalidName},
+		{"Straße.docx", nil, nil},
+		{"CON", nil, nil},
+		{"a?b", nil, nil},
+		{"a/b", ErrInvalidName, ErrInvalidName},
+	} {
+		if got := ValidateName([]byte(c.name), NamesPOSIX, FoldIdentity, 255); got != c.sensitive {
+			t.Errorf("posix, case-sensitive, %q: %v, want %v", c.name, got, c.sensitive)
+		}
+		if got := ValidateName([]byte(c.name), NamesPOSIX, FoldUpcase, 255); got != c.folded {
+			t.Errorf("posix, case-insensitive, %q: %v, want %v", c.name, got, c.folded)
 		}
 	}
 }

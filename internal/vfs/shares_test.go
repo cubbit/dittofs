@@ -1316,11 +1316,11 @@ func TestStatFSReportsWhereAShareIsMounted(t *testing.T) {
 	}
 }
 
-// UTF8Only is true under the windows name rule alone, the one rule that
-// refuses a name that is not UTF-8, whatever the case rule: a share under the
-// posix rule stores such a name, a case-insensitive one included, and
-// reports it may hold one (RFC 17 §3.0, RFC 21 §7.3).
-func TestUTF8OnlyFollowsTheNameRule(t *testing.T) {
+// UTF8Only is false on a case-sensitive share under the posix name rule
+// alone, the one share that stores a name that is not UTF-8: the windows
+// rule refuses such a name, and so does a case-insensitive share under
+// either rule (RFC 17 §3.0, RFC 7 §3.8, RFC 21 §7.3).
+func TestUTF8OnlyFollowsTheNameAndCaseRules(t *testing.T) {
 	s := newShares(t, nil, nil)
 	admin := proven(s.fs.Admin.Principal, inLab)
 	for i, c := range []struct {
@@ -1330,7 +1330,7 @@ func TestUTF8OnlyFollowsTheNameRule(t *testing.T) {
 	}{
 		{entity.FoldIdentity, entity.NamesPOSIX, false},
 		{entity.FoldIdentity, entity.NamesWindows, true},
-		{entity.FoldUpcase, entity.NamesPOSIX, false},
+		{entity.FoldUpcase, entity.NamesPOSIX, true},
 		{entity.FoldUpcase, entity.NamesWindows, true},
 	} {
 		name := "s" + strconv.Itoa(i)
@@ -1342,6 +1342,36 @@ func TestUTF8OnlyFollowsTheNameRule(t *testing.T) {
 		_, err = s.Create(t.Context(), admin, root, []byte("not\xffutf-8"), vfs.CreateArgs{Kind: vfs.CreateRegular})
 		if stored := err == nil; stored == c.want {
 			t.Errorf("fold %v, names %v: a name that is not UTF-8 stored %v (%v), where UTF8Only is %v", c.fold, c.names, stored, err, c.want)
+		}
+	}
+}
+
+// A name that is not valid UTF-8 is refused ErrInvalid on a case-insensitive
+// share under the posix rule by every call that takes a name, Create, Link,
+// Rename, Lookup and Unlink, as the windows rule refuses it, and accepted by
+// each on a case-sensitive one (RFC 7 §3.8).
+func TestANameThatIsNotUTF8OnlyOnACaseSensitiveShare(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	bad, moved := []byte("not\xffutf-8"), []byte("moved\xff")
+	for _, c := range []struct {
+		name  string
+		fold  entity.FoldRule
+		taken bool
+	}{{"sensitive", entity.FoldIdentity, true}, {"insensitive", entity.FoldUpcase, false}} {
+		_, root := s.mountShare(t, entity.Share{Name: c.name, Path: "/" + c.name, Fold: c.fold, Names: entity.NamesPOSIX}, entity.ExportPolicy{})
+		f, err := s.Create(ctx, admin, root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular})
+		s.must(t, err)
+		_, created := s.Create(ctx, admin, root, bad, vfs.CreateArgs{Kind: vfs.CreateRegular})
+		_, linked := s.Link(ctx, admin, root, []byte("link\xff"), f.Handle)
+		_, _, looked := s.Lookup(ctx, admin, root, bad)
+		_, renamed := s.Rename(ctx, admin, vfs.Target{H: root}, []byte("f"), root, moved, false)
+		_, unlinked := s.Unlink(ctx, admin, vfs.Target{H: root}, bad)
+		for call, err := range map[string]error{"Create": created, "Link": linked, "Lookup": looked, "Rename": renamed, "Unlink": unlinked} {
+			if c.taken && err != nil || !c.taken && !errors.Is(err, vfs.ErrInvalid) {
+				t.Errorf("%s on a case-%s posix share: %v, want taken %v", call, c.name, err, c.taken)
+			}
 		}
 	}
 }

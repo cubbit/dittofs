@@ -300,18 +300,13 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 	if err != nil {
 		return vfs.FilesystemInfo{}, err
 	}
-	// decision: UTF8Only follows the name rule alone, though RFC 17 §3.0
-	// has a case-insensitive share report it too: only the windows rule
-	// refuses a name that is not UTF-8 (RFC 7 §3.8), and the upcase fold
-	// keeps such bytes as they are, so a case-insensitive share under the
-	// posix rule can hold one. Follow the RFC once a case-insensitive share
-	// refuses such names.
+	caseSensitive := a.share.Fold == entity.FoldIdentity
 	return vfs.FilesystemInfo{
 		Share: a.share.ID,
 		Capabilities: vfs.Capabilities{
-			CaseSensitive: a.share.Fold == entity.FoldIdentity, CasePreserving: true, MaxNameBytes: 255,
+			CaseSensitive: caseSensitive, CasePreserving: true, MaxNameBytes: 255,
 			ACLs: true, Xattrs: true, Streams: true, Links: true, TimeGranularity: 1,
-			UTF8Only: a.share.Names == entity.NamesWindows,
+			UTF8Only: !caseSensitive || a.share.Names == entity.NamesWindows,
 		},
 		Usage:     u,
 		Quota:     q,
