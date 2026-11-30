@@ -1077,3 +1077,37 @@ func TestStartTLSEstablishedStopsTheAcceptTimeTimer(t *testing.T) {
 		}
 	})
 }
+
+// TLS says what the connection holds, the state a stage reads to tell a call
+// in the clear from one over the upgrade: false while the reader reads
+// plaintext, false still once a call's ask was withdrawn and the connection
+// read on, and true only after a handshake ended (RFC 20 section 5.5).
+func TestTLSReadsWhatTheConnectionHolds(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		r := newTLSRig(t, nil, nil)
+
+		if r.conn.TLS() {
+			t.Error("the plaintext connection reads as holding TLS")
+		}
+
+		// A call the router refuses withdraws its ask, and the withdrawn ask
+		// leaves the connection reading on in plaintext.
+		tlsSend(t, r.c, testproto.Msg{Op: testproto.OpUpgrade, Version: 3, ID: 10})
+
+		if rs := tlsRecv(t, r.c); len(rs) != 1 || rs[0].ID != 10 ||
+			rs[0].Status != testproto.StatusVersion {
+			t.Fatalf("the refused upgrade is answered %+v, want the version refusal", rs)
+		}
+		if r.conn.TLS() {
+			t.Error("the withdrawn ask reads as holding TLS")
+		}
+
+		tlsEcho(t, r.c, 11, "in the clear")
+
+		r.upgraded(t)
+
+		if !r.conn.TLS() {
+			t.Error("the handshake's connection reads as plaintext")
+		}
+	})
+}

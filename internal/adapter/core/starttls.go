@@ -168,6 +168,19 @@ func (c *Conn) handoff(up *upgrade) net.Conn {
 	return tc
 }
 
+// TLS reports whether the connection reads over its handshake: true once a
+// call's upgrade ended in a handshake, false while the reader reads plaintext,
+// an ask merely queued among them. A stage reads it to tell a call in the
+// clear from one over the upgrade, since the asking call can still be refused
+// after it asked and the ask withdrawn, which leaves the connection in
+// plaintext reading on (RFC 20 section 5.5).
+func (c *Conn) TLS() bool {
+	c.upMu.Lock()
+	defer c.upMu.Unlock()
+
+	return c.tlsOn
+}
+
 // heldConn is the socket with the bytes the reader had already read past the
 // call that asked for TLS put back in front of it, so crypto/tls reads them
 // first and they are never cut as records.
