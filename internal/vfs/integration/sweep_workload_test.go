@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -40,6 +41,10 @@ const (
 	sweepAppendWrite = 64 << 10
 	sweepAppendStep  = 16 << 20 // the clock steps by a quarter of offload.max_age each time this many bytes are appended
 )
+
+// The append steps the clock after the write that ends on a multiple of
+// sweepAppendStep, so each step must end a write.
+var _ [0]struct{} = [sweepAppendStep % sweepAppendWrite]struct{}{}
 
 // sweepOp is a range of the workload's file, Len bytes at Off: Corpus's bytes
 // from From, or, with Corpus empty, the seeded stream's from From. A caller
@@ -94,26 +99,32 @@ func nextRelease(treeLen, nextLen int64) sweepWorkload {
 // pages overwrites 256 distinct 4 KiB-aligned pages of the VM image, chosen
 // by the seed, each with fresh seeded bytes.
 func pages(seed uint64, imageLen int64) sweepWorkload {
-	return sweepWorkload{Name: workloadPages, Seed: seed, Phases: overwriteRounds(seed, imageLen, 1)}
+	return sweepWorkload{Name: workloadPages, Seed: seed, Phases: overwriteRounds(drawer(workloadPages, seed), imageLen, 1)}
 }
 
 // sustained is sixteen rounds of 256 pages, each offloaded before the next.
 // Each round draws its own pages, so a page may be overwritten in more than
 // one round, each time with bytes no other round wrote.
 func sustained(seed uint64, imageLen int64) sweepWorkload {
-	return sweepWorkload{Name: workloadSustained, Seed: seed, Phases: overwriteRounds(seed, imageLen, sweepRounds)}
+	return sweepWorkload{Name: workloadSustained, Seed: seed, Phases: overwriteRounds(drawer(workloadSustained, seed), imageLen, sweepRounds)}
+}
+
+// drawer is a workload's seeded source of offsets, keyed by its name as its
+// byte stream is, so two workloads at one seed draw apart.
+func drawer(name string, seed uint64) *rand.Rand {
+	key := sha256.Sum256([]byte(name))
+	return rand.New(rand.NewPCG(seed, binary.BigEndian.Uint64(key[:8])))
 }
 
 // overwriteRounds is the image whole, then n rounds of distinct whole pages
-// inside it, the seeded stream read on from one page to the next and one round
-// to the next.
-func overwriteRounds(seed uint64, imageLen int64, n int) []sweepPhase {
+// inside it, drawn from r, the seeded stream read on from one page to the next
+// and one round to the next.
+func overwriteRounds(r *rand.Rand, imageLen int64, n int) []sweepPhase {
 	whole := imageLen / sweepPage
 	if whole < sweepPages {
 		panic(fmt.Sprintf("overwriteRounds: an image of %d bytes holds %d whole pages, fewer than %d", imageLen, whole, sweepPages))
 	}
 
-	r := rand.New(rand.NewPCG(seed, 0))
 	phases := []sweepPhase{original(corpusImage, imageLen)}
 
 	var stream int64
@@ -147,7 +158,7 @@ func inserts(seed uint64, treeLen int64) sweepWorkload {
 		panic(fmt.Sprintf("inserts: a file of %d bytes has fewer than %d offsets", treeLen, sweepInserts))
 	}
 
-	r := rand.New(rand.NewPCG(seed, 0))
+	r := drawer(workloadInserts, seed)
 	drawn := make(map[int64]bool, sweepInserts)
 	at := make([]int64, 0, sweepInserts)
 
@@ -190,7 +201,7 @@ func streamingAppend(filmLen int64) sweepWorkload {
 		ops = append(ops, sweepOp{Off: off, Len: n, Corpus: corpusFilm, From: off, Step: (off+n)%sweepAppendStep == 0})
 	}
 
-	return sweepWorkload{Name: workloadAppend, Phases: []sweepPhase{{Held: true}, {Ops: ops, Size: filmLen}}}
+	return sweepWorkload{Name: workloadAppend, Phases: []sweepPhase{{}, {Ops: ops, Size: filmLen}}}
 }
 
 // open returns a reader of o's bytes, read lazily: the corpus file's range
@@ -224,7 +235,8 @@ func (w sweepWorkload) open(dir string, o sweepOp) (io.ReadCloser, error) {
 
 // layout is the file once phases 0 to k are written: the ranges it is made
 // of, in order, each a piece of one operation, tiling the file from 0 to
-// phase k's size. It panics on a gap, which no workload leaves.
+// phase k's size. It panics on a gap, or a file that ends short of that size,
+// which no workload leaves.
 func (w sweepWorkload) layout(k int) []sweepOp {
 	var segs []sweepOp
 
@@ -244,6 +256,10 @@ func (w sweepWorkload) layout(k int) []sweepOp {
 		}
 
 		at += s.Len
+	}
+
+	if at != w.Phases[k].Size {
+		panic(fmt.Sprintf("layout of %s at phase %d: the file ends at %d, short of its size %d", w.Name, k, at, w.Phases[k].Size))
 	}
 
 	return segs
@@ -298,9 +314,16 @@ type layoutReader struct {
 	dir  string
 	segs []sweepOp
 	cur  io.ReadCloser
+	left int64 // bytes cur has still to yield
 }
 
+// Read fails a range that ends short of its length, as a corpus file shrunk
+// after it was opened leaves it, rather than shifting the bytes after it.
 func (r *layoutReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+
 	for {
 		if r.cur == nil {
 			if len(r.segs) == 0 {
@@ -312,12 +335,17 @@ func (r *layoutReader) Read(p []byte) (int, error) {
 				return 0, err
 			}
 
-			r.cur, r.segs = rc, r.segs[1:]
+			r.cur, r.left, r.segs = rc, r.segs[0].Len, r.segs[1:]
 		}
 
 		n, err := r.cur.Read(p)
+		r.left -= int64(n)
+
 		if err == io.EOF {
 			err = r.Close()
+			if err == nil && r.left != 0 {
+				err = fmt.Errorf("%s: a range ended %d bytes short: %w", r.w.Name, r.left, io.ErrUnexpectedEOF)
+			}
 		}
 
 		if n > 0 || err != nil {
@@ -432,7 +460,7 @@ func offsets(w sweepWorkload) []int64 {
 }
 
 // One seed gives the same operations and bytes on every run; another seed
-// gives other offsets. The first offsets of seed 7 are pinned, so a change of
+// gives other offsets, as another workload at the same seed does. The first offsets of seed 7 are pinned, so a change of
 // the generator that would make two toolchains' reports differ fails here.
 func TestWorkloadSeedRepeats(t *testing.T) {
 	again, other := seededWorkloads(7), seededWorkloads(8)
@@ -458,7 +486,11 @@ func TestWorkloadSeedRepeats(t *testing.T) {
 		}
 	}
 
-	if got, want := offsets(pages(7, testImageLen))[1:4], []int64{386785280, 1884946432, 20254720}; !slices.Equal(got, want) {
+	if p, s := pages(7, testImageLen).Phases[1].Ops, sustained(7, testImageLen).Phases[1].Ops; slices.Equal(p, s) {
+		t.Errorf("pages and the sustained workload's first round at seed 7 overwrite the same pages, want each workload to draw its own")
+	}
+
+	if got, want := offsets(pages(7, testImageLen))[1:4], []int64{618631168, 1128017920, 823541760}; !slices.Equal(got, want) {
 		t.Errorf("the first pages of seed 7: %v, want %v", got, want)
 	}
 }
@@ -686,6 +718,33 @@ func TestWorkloadOpen(t *testing.T) {
 	}
 }
 
+// content reads nothing into an empty buffer without blocking, and fails,
+// rather than shifting what follows, when a corpus file shrinks under a range
+// it has opened.
+func TestWorkloadContentShortRange(t *testing.T) {
+	dir := t.TempDir()
+	writeCorpus(t, dir, corpusFilm, make([]byte, 2*sweepAppendWrite))
+
+	rc := streamingAppend(2*sweepAppendWrite).content(dir, 1)
+	defer func() { _ = rc.Close() }()
+
+	if n, err := rc.Read(nil); n != 0 || err != nil {
+		t.Fatalf("Read of an empty buffer: %d, %v; want 0, nil", n, err)
+	}
+
+	if _, err := rc.Read(make([]byte, 1)); err != nil {
+		t.Fatalf("Read of the first byte: %v", err)
+	}
+
+	if err := os.Truncate(filepath.Join(dir, filepath.FromSlash(corpusFilm)), 10); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := io.ReadAll(rc); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("reading on after the film shrank to 10 bytes: %v, want io.ErrUnexpectedEOF", err)
+	}
+}
+
 // content is the file each phase leaves, checked against the file built by
 // applying the same operations to a buffer: the original, each round of pages
 // over the one before, the inserted tree, the next release truncated, and the
@@ -733,7 +792,12 @@ func TestWorkloadContent(t *testing.T) {
 			want = want[:p.Size]
 
 			if got := readAll(t, w.content(dir, k), w.Name); !slices.Equal(got, want) {
-				t.Errorf("%s after phase %d: %d bytes, want the %d the operations write", w.Name, k, len(got), len(want))
+				at := 0
+				for at < min(len(got), len(want)) && got[at] == want[at] {
+					at++
+				}
+
+				t.Errorf("%s after phase %d: %d bytes, first differing at %d; want the %d the operations write", w.Name, k, len(got), at, len(want))
 			}
 		}
 	}

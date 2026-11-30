@@ -2,7 +2,7 @@
 // <dir>/<kind>/<name>, fetching only the files missing there or changed
 // since, and refusing one whose hashes do not match. Most entries are
 // downloaded; the two Linux trees are built by git archive from their tags,
-// which needs git 2.42 or later and git.kernel.org, and the corpus takes
+// which needs git 2.40 or later and git.kernel.org, and the corpus takes
 // about 6.6 GB. Point
 // DITTOFS_CORPUS_DIR at the directory to run the checks that read it.
 //

@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ type Entry struct {
 
 	// Tag, when set, builds the file rather than downloading it: git archive
 	// of the tag's tree from the repository at URL, under archivePrefix and
-	// archiveMtime, which needs git 2.42 or later on PATH. Download is then
+	// archiveMtime, which needs git 2.40 or later on PATH. Download is then
 	// zero, since what the fetch receives is a git pack, and Stored pins the
 	// tar, so a git whose tar format differs is refused by its hash.
 	Tag string
@@ -128,7 +129,8 @@ func sum(h string) [32]byte {
 // there already has its stored hash, and refuses one whose hashes do not
 // match. A stored file that differs is removed before it is fetched again, so
 // a refused entry leaves no file under its name; the other entries are still
-// fetched, and every refusal is returned.
+// fetched, and every refusal is returned. Once ctx is cancelled, no further
+// entry is fetched.
 func Fetch(ctx context.Context, client *http.Client, dir string, entries []Entry) error {
 	var errs []error
 
@@ -252,10 +254,15 @@ func download(ctx context.Context, client *http.Client, e Entry, f *os.File) err
 // which the next fetch removes; it is removed once the tar is written. git
 // runs with no user or system configuration, no templates and none of the
 // caller's GIT_ variables, so neither a setting nor an attributes file outside
-// the tree changes the tar, and the umask is pinned at git's default. A
-// transfer slower than 1 KB/s for a minute fails the fetch rather than
-// hanging it, as the download's header timeout does.
+// the tree changes the tar, and the umask is pinned at git's default. git
+// speaks only https, or file for a local repository, and asks no one for a
+// password. A transfer slower than 1 KB/s for a minute fails the fetch rather
+// than hanging it, as the download's header timeout does.
 func archive(ctx context.Context, e Entry, f *os.File) error {
+	if err := checkGit(); err != nil {
+		return err
+	}
+
 	repo := filepath.Join(filepath.Dir(f.Name()), "."+e.Name+".git")
 	if err := os.RemoveAll(repo); err != nil {
 		return err
@@ -264,9 +271,9 @@ func archive(ctx context.Context, e Entry, f *os.File) error {
 	defer func() { _ = os.RemoveAll(repo) }()
 
 	env := []string{"HOME=" + repo, "XDG_CONFIG_HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
-		"GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME=60"}
+		"GIT_ALLOW_PROTOCOL=https:file", "GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME=60"}
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
+		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") && !strings.HasPrefix(kv, "SSH_ASKPASS=") {
 			env = append(env, kv)
 		}
 	}
@@ -283,7 +290,7 @@ func archive(ctx context.Context, e Entry, f *os.File) error {
 				return ctx.Err()
 			}
 
-			return fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+			return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 		}
 
 		return nil
@@ -312,6 +319,29 @@ func archive(ctx context.Context, e Entry, f *os.File) error {
 	}
 
 	return f.Sync()
+}
+
+// checkGit refuses a git missing from PATH, or older than 2.40, the first
+// whose archive takes --mtime, naming what building from a tag needs.
+func checkGit() error {
+	out, err := exec.Command("git", "version").Output()
+	if err != nil {
+		return fmt.Errorf("building an entry from a tag needs git 2.40 or later on PATH: %w", err)
+	}
+
+	// "git version 2.39.5 (Apple Git-154)"
+	v := strings.Fields(string(out))
+	if len(v) >= 3 {
+		if n := strings.SplitN(v[2], ".", 3); len(n) >= 2 {
+			major, err1 := strconv.Atoi(n[0])
+			minor, err2 := strconv.Atoi(n[1])
+			if err1 == nil && err2 == nil && (major > 2 || major == 2 && minor >= 40) {
+				return nil
+			}
+		}
+	}
+
+	return fmt.Errorf("building an entry from a tag needs git 2.40 or later, have %q", strings.TrimSpace(string(out)))
 }
 
 // hashFile returns the SHA-256 of the file at path.

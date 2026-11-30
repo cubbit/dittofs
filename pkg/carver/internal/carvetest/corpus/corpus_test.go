@@ -206,7 +206,8 @@ func TestFetchRefuses(t *testing.T) {
 	}
 }
 
-// Fetch stops at a cancelled context and stores nothing.
+// Fetch stops at a cancelled context and stores nothing, and so does a
+// download under one, so the request carries the context.
 func TestFetchCancelled(t *testing.T) {
 	f := newFixture(t)
 	dir := t.TempDir()
@@ -216,6 +217,10 @@ func TestFetchCancelled(t *testing.T) {
 
 	if err := Fetch(ctx, http.DefaultClient, dir, []Entry{f.film}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("fetch under a cancelled context: %v, want context.Canceled", err)
+	}
+
+	if err := fetch(ctx, http.DefaultClient, dir, f.film); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a download under a cancelled context: %v, want context.Canceled", err)
 	}
 
 	if _, err := os.Stat(filepath.Join(dir, f.film.Kind, f.film.Name)); !os.IsNotExist(err) {
@@ -302,24 +307,31 @@ func TestEntries(t *testing.T) {
 	}
 }
 
-// gitIn runs git in dir with a fixed identity, no user configuration and none
-// of the caller's GIT_ variables, which a git hook running the tests would set.
+// gitIn runs git in dir with a fixed identity, an empty home, no user or
+// system configuration or attributes and none of the caller's GIT_ variables,
+// which a git hook running the tests would set, as Fetch runs it. It returns
+// stdout only, so a warning never reaches what it returns.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 
+	home := t.TempDir()
+
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_") {
+		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
 
-	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+	cmd.Env = append(cmd.Env, "HOME="+home, "XDG_CONFIG_HOME="+home, "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@a", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@a")
 
-	out, err := cmd.CombinedOutput()
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("git %v: %v: %s", args, err, out)
+		t.Fatalf("git %v: %v: %s", args, err, stderr.String())
 	}
 
 	return string(out)
@@ -372,8 +384,8 @@ type tarFile struct {
 // hash does not match is refused and leaves no file, nor the repository it
 // was built from.
 func TestFetchBuildsFromATag(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not on PATH: building an entry from a tag needs it")
+	if err := checkGit(); err != nil {
+		t.Skip(err)
 	}
 
 	src := t.TempDir()
@@ -393,7 +405,7 @@ func TestFetchBuildsFromATag(t *testing.T) {
 
 	// The pins: the tag's tree archived as the entry's contract states.
 	entry := func(tag string) Entry {
-		out := gitIn(t, src, "archive", "--format=tar", "--prefix="+archivePrefix, "--mtime="+archiveMtime, tag+"^{tree}")
+		out := gitIn(t, src, "-c", "tar.umask=0002", "archive", "--format=tar", "--prefix="+archivePrefix, "--mtime="+archiveMtime, tag+"^{tree}")
 		return Entry{Kind: "source", Name: tag + ".tar", URL: "file://" + src, Tag: tag, Stored: sha256.Sum256([]byte(out))}
 	}
 	v1, v2 := entry("v1"), entry("v2")
@@ -427,6 +439,13 @@ func TestFetchBuildsFromATag(t *testing.T) {
 	if same, changed := archivePrefix+"same.c", archivePrefix+"changed.c"; a[same].body != "kept" || !reflect.DeepEqual(a[same], b[same]) || a[changed].body != "old" || b[changed].body != "new" {
 		t.Errorf("the releases' tars: same.c %+v and %+v, changed.c %q and %q; want same.c's header and bytes alike in both, changed.c old then new",
 			a[same], b[same], a[changed].body, b[changed].body)
+	}
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := fetch(cancelled, http.DefaultClient, t.TempDir(), v1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a build from a tag under a cancelled context: %v, want context.Canceled", err)
 	}
 
 	bad := v2
