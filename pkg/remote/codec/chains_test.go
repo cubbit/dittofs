@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"testing"
 
@@ -52,10 +53,15 @@ func newFaultRig(t *testing.T, n int) (g *getRig, f *decodeFault, cs []remote.Ch
 	return g, f, cs, name, reads
 }
 
+// notCorrupt is every sentinel a plain ErrCorrupt must not reach: the other
+// store sentinels, ErrMalformed (never re-got, unlike ErrCorrupt), and the
+// transform errors the codec must not let through.
+var notCorrupt = []error{remote.ErrMalformed, remote.ErrNotFound, remote.ErrInvalid, remote.ErrDenied, remote.ErrTransient, transform.ErrTooLarge, transform.ErrMalformed}
+
 // failsEveryChunk asserts that a read of want (nil: the whole block of cs)
-// yields, per chunk asked and in order, one ErrCorrupt reaching no transform
-// error, carrying the chunk's hash and no byte, recorded as one verification
-// failure of kind and none verified.
+// yields, per chunk asked and in order, one ErrCorrupt reaching nothing in
+// notCorrupt, carrying the chunk's hash and no byte, recorded as one
+// verification failure of kind and none verified.
 func failsEveryChunk(t *testing.T, g *getRig, name remote.Name, want []remote.ChunkRange, cs []remote.Chunk, kind string) {
 	t.Helper()
 	var hashes [][32]byte
@@ -74,8 +80,13 @@ func failsEveryChunk(t *testing.T, g *getRig, name remote.Name, want []remote.Ch
 		if err == nil || len(c.Bytes) != 0 {
 			t.Errorf("Get(%v): yielded chunk %x with %d bytes and error %v, want no byte and an error", want, c.Hash, len(c.Bytes), err)
 		}
-		if !errors.Is(err, remote.ErrCorrupt) || errors.Is(err, transform.ErrTooLarge) || errors.Is(err, transform.ErrMalformed) {
-			t.Errorf("Get(%v): yielded %v, want ErrCorrupt reaching no transform error", want, err)
+		if !errors.Is(err, remote.ErrCorrupt) {
+			t.Errorf("Get(%v): yielded %v, want ErrCorrupt", want, err)
+		}
+		for _, other := range notCorrupt {
+			if errors.Is(err, other) {
+				t.Errorf("Get(%v): yielded %v, which reaches %v, want plain ErrCorrupt alone", want, err, other)
+			}
 		}
 		got = append(got, c.Hash)
 	}
@@ -123,6 +134,19 @@ func TestGetTooLargeIsCorrupt(t *testing.T) {
 	g, f, cs, name, reads := newFaultRig(t, 2)
 	readsBack(t, g, name, cs)
 	f.tooLarge = true
+	first := reads[2][0]
+	rc, _, err := g.mem.Get(t.Context(), name, first.Range)
+	if err != nil {
+		t.Fatalf("Get(%x, %+v) from the store: %v", name, first.Range, err)
+	}
+	body, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil {
+		t.Fatalf("reading the stored body of chunk %x: %v", first.Hash, err)
+	}
+	if _, err := f.Decode(t.Context(), testNS, nil, first.Hash, body, g.s.cfg.MaxChunk, g.recs.m[name]); !errors.Is(err, transform.ErrTooLarge) {
+		t.Fatalf("cue on: decoding chunk %x through the chain gave %v, want transform.ErrTooLarge", first.Hash, err)
+	}
 	for _, want := range reads {
 		failsEveryChunk(t, g, name, want, cs, "malformed")
 	}
