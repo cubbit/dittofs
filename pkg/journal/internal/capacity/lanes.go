@@ -176,6 +176,7 @@ func (c *Capacity) topUp(ln *lane, tag core.ShareTag) {
 // attempt into its section so the check runs once per take: the index counts
 // its own refusals.
 type indexCheck struct {
+	ran  bool // the lane asked the index; the fields below are its answer
 	adds int64
 	err  error
 }
@@ -201,16 +202,16 @@ type indexCheck struct {
 // has room for. Overturned by a profile of limited shares where the section
 // shows; the upgrade is one per-tag figure of the two together, moved in one
 // add, with leased share bytes.
-func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, *indexCheck, error) {
+func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck, error) {
 	ln := c.laneOf(r.Stream)
 	if ln == nil || r.Fill || r.ShareLimit > 0 || r.Payload <= 0 {
-		return nil, nil, nil
+		return nil, indexCheck{}, nil
 	}
 	// A lane with no version to give, or a limit lowered below the held
 	// versions, sends the take to the section before the index is asked, so
 	// the version limit is checked first, as the section's order says.
 	if ln.versions.Load() == 0 || c.cfg.VersionsLeft() < c.heldVersions.Load() {
-		return nil, nil, nil
+		return nil, indexCheck{}, nil
 	}
 	// The pre-check takes the file index's lock, which the lane's leaf
 	// promise keeps out from under it.
@@ -226,7 +227,7 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, *indexCheck
 	// Overturned by an index check that does not count, which the lane would
 	// call in its place.
 	adds, ierr := c.cfg.CheckIndex(r.File, r.Extent)
-	pre := &indexCheck{adds: adds, err: ierr}
+	pre := indexCheck{ran: true, adds: adds, err: ierr}
 	ln.mu.Lock()
 	// The lane's version passes the version limit while the limit still
 	// leaves every held version: a limit lowered below them sends the take to
@@ -240,9 +241,9 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, *indexCheck
 		// The version limit passes, so the index's refusal is the first the
 		// section would name.
 		if ns := asNoSpace(ierr); ns != nil {
-			return nil, nil, c.refuse(ctx, *ns)
+			return nil, indexCheck{}, c.refuse(ctx, *ns)
 		}
-		return nil, nil, ierr
+		return nil, indexCheck{}, ierr
 	}
 	if !versionOK || adds <= 0 || adds > ln.entries.Load() ||
 		c.cfg.EntriesLeft() < c.heldEntries.Load()+c.pendingEntries.Load() {
@@ -279,5 +280,5 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, *indexCheck
 	return &Grant{
 		c: c, tag: r.Tag, stream: r.Stream, lane: ln, bytes: bytes, left: bytes,
 		roomPart: roomPart, version: v, heldEntries: adds,
-	}, nil, nil
+	}, indexCheck{}, nil
 }

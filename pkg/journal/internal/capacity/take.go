@@ -567,7 +567,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		check = c.cfg.CheckFillIndex
 	}
 	adds, err := int64(0), error(nil)
-	if pre != nil {
+	if pre.ran {
 		adds, err = pre.adds, pre.err
 	} else {
 		adds, err = check(r.File, r.Extent)
