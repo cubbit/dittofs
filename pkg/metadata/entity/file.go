@@ -193,6 +193,11 @@ const (
 	AttrAccess
 	AttrModify
 	AttrSize
+	// AttrAccessNow and AttrModifyNow are set beside AttrAccess and
+	// AttrModify by a change to the server's time: Apply sets the time from
+	// the store's clock, not from the value Attrs carries.
+	AttrAccessNow
+	AttrModifyNow
 )
 
 // LinkCount is what an adapter reports as a directory's link count: 2 plus
@@ -226,15 +231,21 @@ func (a Attrs) WithAccess(t time.Time) Attrs { a.Access, a.Mask = t, a.Mask|Attr
 func (a Attrs) WithModify(t time.Time) Attrs { a.Modify, a.Mask = t, a.Mask|AttrModify; return a }
 func (a Attrs) WithSize(n int64) Attrs       { a.Size, a.Mask = n, a.Mask|AttrSize; return a }
 
+// WithAccessNow and WithModifyNow set the time to the server's, which Apply
+// draws from the store's clock.
+func (a Attrs) WithAccessNow() Attrs { a.Mask |= AttrAccess | AttrAccessNow; return a }
+func (a Attrs) WithModifyNow() Attrs { a.Mask |= AttrModify | AttrModifyNow; return a }
+
 // Changes reports whether a changes every field in m.
 func (a Attrs) Changes(m AttrMask) bool { return a.Mask&m == m }
 
 // Apply is the File a SetAttrs of a would produce, before the store stamps
-// Change and Version. A change of a regular file's owner or group clears
+// Change and Version, now being the store's time. A time a names is stored as
+// given; one set to the server's is ServerTime(now, its current value). A change of a regular file's owner or group clears
 // setuid, and setgid where group execute is set, whoever makes it: a program
 // given away keeps no privilege. Every SetAttrs clears the exclusive-create
 // verifier.
-func (f File) Apply(a Attrs) File {
+func (f File) Apply(a Attrs, now time.Time) File {
 	if a.Changes(AttrMode) {
 		f.Mode = a.Mode & ModePerm
 	}
@@ -255,10 +266,16 @@ func (f File) Apply(a Attrs) File {
 	if a.Changes(AttrBirth) {
 		f.Birth = a.Birth
 	}
-	if a.Changes(AttrAccess) {
+	switch {
+	case a.Changes(AttrAccessNow):
+		f.Access = ServerTime(now, f.Access)
+	case a.Changes(AttrAccess):
 		f.Access = a.Access
 	}
-	if a.Changes(AttrModify) {
+	switch {
+	case a.Changes(AttrModifyNow):
+		f.Modify = ServerTime(now, f.Modify)
+	case a.Changes(AttrModify):
 		f.Modify = a.Modify
 	}
 	if a.Changes(AttrSize) {
@@ -266,6 +283,16 @@ func (f File) Apply(a Attrs) File {
 	}
 	f.CreateVerifier = nil
 	return f
+}
+
+// ServerTime is a time the server chooses for a field holding prev: now, or
+// one microsecond past prev where now is not later, so a clock behind the one
+// that wrote prev never moves the field backward (RFC 7 section 9.4).
+func ServerTime(now, prev time.Time) time.Time {
+	if next := prev.Add(time.Microsecond); !now.After(next) {
+		return next
+	}
+	return now
 }
 
 // clearSetID clears setuid, and setgid when group execute is set: without
