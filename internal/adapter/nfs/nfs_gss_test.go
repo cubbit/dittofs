@@ -141,7 +141,8 @@ func (x *runCount) IsZero() bool           { return x.n == 0 }
 
 // gssFixture is memory's service holding the test realm's keytab for nfs/,
 // behind a fault wrapper, the budgets every adapter over it shares, leak
-// checked, and the context table's clock, an hour before every ticket ends.
+// checked, the context table's clock, thirty days before every ticket ends,
+// and how many contexts its clients set up and have not destroyed.
 type gssFixture struct {
 	svc    *memory.Service
 	faults *vfstest.FaultService
@@ -149,6 +150,7 @@ type gssFixture struct {
 	b      *resources.Budgets
 	clock  *gssClock
 	cusec  int
+	live   int
 }
 
 // newGSSFixture is a fixture whose connection-state budget holds conn bytes.
@@ -164,7 +166,7 @@ func newGSSFixture(t *testing.T, conn int64) *gssFixture {
 	adaptertest.CheckLeaks(t, b)
 	realm := identitytest.NewRealm(gssRealm, gssService, "cifs/nas.test")
 	svc := memory.WithKeytab(t, realm.Keytab())
-	return &gssFixture{svc: svc, faults: vfstest.Faults(svc), realm: realm, b: b, clock: &gssClock{now: ticketEnd.Add(-time.Hour)}}
+	return &gssFixture{svc: svc, faults: vfstest.Faults(svc), realm: realm, b: b, clock: &gssClock{now: ticketEnd.Add(-30 * 24 * time.Hour)}}
 }
 
 // gssServer is one adapter over the fixture's service, its rows and the
@@ -201,8 +203,12 @@ func (f *gssFixture) serve(t *testing.T, opts ...protocol.Option) *gssServer {
 
 // sweep evicts every context s holds: past the idle time, each call on an
 // unknown handle evicts up to sixteen idle contexts, and is answered
-// CREDPROBLEM. No test holds more than 128.
+// CREDPROBLEM. No test holds more than 128. A test that destroyed every
+// context it set up needs none.
 func (f *gssFixture) sweep(t *testing.T, s *gssServer) {
+	if f.live == 0 {
+		return
+	}
 	f.clock.advance(gssIdle + time.Hour)
 	c, err := nfsclient.Dial(context.Background(), s.addr)
 	if err != nil {
@@ -263,12 +269,13 @@ func (f *gssFixture) initiator(t *testing.T, o identitytest.TicketOpts) (*gsstes
 func (f *gssFixture) setUp(t *testing.T, c *nfsclient.Client, client string) *nfsclient.GSS {
 	t.Helper()
 	init, tok := f.initiator(t, identitytest.TicketOpts{Client: client})
-	return establish(t, c, init, tok)
+	return f.establish(t, c, init, tok)
 }
 
 // establish sends an INIT of tok and completes init with its answer.
-func establish(t *testing.T, c *nfsclient.Client, init *gsstest.KerberosInitiator, tok []byte) *nfsclient.GSS {
+func (f *gssFixture) establish(t *testing.T, c *nfsclient.Client, init *gsstest.KerberosInitiator, tok []byte) *nfsclient.GSS {
 	t.Helper()
+	f.live++
 	g, rep, err := c.InitGSS(within(t), tok)
 	if err != nil || g == nil {
 		t.Fatalf("INIT = %+v, %v; want an accepted rpc_gss_init_res", rep, err)
@@ -400,6 +407,7 @@ func TestEveryRefusedINITIsCredProblem(t *testing.T) {
 	if err != nil || g == nil {
 		t.Fatalf("the first INIT of the AP-REQ = %v; want a context", err)
 	}
+	f.live++
 	built := s.b.Connection.Reserved()
 	token := func(o identitytest.TicketOpts) func() []byte {
 		return func() []byte {
@@ -551,6 +559,7 @@ func TestAContextEndsAtItsTicketsEndAndAtMAXSEQ(t *testing.T) {
 	s := f.serve(t)
 	c := client(t, s.addr)
 
+	f.clock.set(ticketEnd.Add(-time.Hour))
 	g := f.setUp(t, c, "admin")
 	now := f.clock.Now()
 	f.clock.set(ticketEnd)
@@ -706,4 +715,393 @@ func TestAnOversizeINITIsADefectiveToken(t *testing.T) {
 	if got := s.b.Connection.Reserved(); got != connCharge {
 		t.Errorf("the connection-state budget holds %d bytes, want the connection's %d alone", got, connCharge)
 	}
+}
+
+// readReply reads c's next reply and decodes it.
+func readReply(t *testing.T, c *nfsclient.Client) (nfsclient.Reply, error) {
+	t.Helper()
+	rec, err := c.Read(within(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return nfsclient.Decode(rec)
+}
+
+// sendGSS sends one call on g at seq, its header checksum altered by alter
+// where non-nil, and reads its reply.
+func sendGSS(t *testing.T, c *nfsclient.Client, g *nfsclient.GSS, proc uint32, call nfsclient.Call, seq uint32, alter func([]byte)) (nfsclient.Reply, error) {
+	t.Helper()
+	b := g.Encode(call, proc, nfsclient.GSSSvcNone, seq)
+	if alter != nil {
+		alter(b)
+	}
+	if err := c.Send(b); err != nil {
+		t.Fatal(err)
+	}
+	return readReply(t, c)
+}
+
+// corruptVerifier flips a byte of a call's header checksum, the last byte of
+// its RPCSEC_GSS verifier, which ends where its arguments begin.
+func corruptVerifier(args int) func([]byte) {
+	return func(b []byte) { b[len(b)-args-1] ^= 1 }
+}
+
+// destroy ends g with a valid DESTROY, failing t unless it is served.
+func (f *gssFixture) destroy(t *testing.T, c *nfsclient.Client, g *nfsclient.GSS) {
+	t.Helper()
+	f.live--
+	seq := g.NextSeq()
+	rep, err := sendGSS(t, c, g, nfsclient.GSSDestroy, nfsclient.Call{Prog: progNFS, Vers: 3}, seq, nil)
+	served(t, "DESTROY", rep, err)
+	var s [4]byte
+	binary.BigEndian.PutUint32(s[:], seq)
+	if err := g.Context.VerifyMIC(s[:], rep.Verf.Body); err != nil {
+		t.Errorf("DESTROY's reply verifier: %v", err)
+	}
+}
+
+// The context table's row over loopback: a DESTROY whose header checksum is
+// corrupted is CREDPROBLEM and the context still serves; a call above the
+// window whose checksum fails is CREDPROBLEM and the window stays where it
+// was, so a call just past the old top still runs; and a context survives a
+// reconnect, keyed by its handle, not its connection. No forged call reaches
+// the service. Catches an unauthenticated teardown, a window moved by a
+// forgery, and a context keyed by its connection.
+func TestTheContextTableRow(t *testing.T) {
+	f := newGSSFixture(t, 1<<20)
+	s := f.serve(t)
+	c := client(t, s.addr)
+	g := f.setUp(t, c, "admin")
+	f.svc.Reset()
+
+	rep, err := sendGSS(t, c, g, nfsclient.GSSDestroy, nfsclient.Call{Prog: progNFS, Vers: 3}, g.NextSeq(), corruptVerifier(0))
+	deniedGSS(t, "a DESTROY with a corrupted checksum", rep, err, authCredProblem)
+	rep, err = c.DoGSS(within(t), g, nfsclient.GSSSvcNone, getattr)
+	served(t, "a call after the forged DESTROY", rep, err)
+
+	top := g.NextSeq() // the window's top
+	rep, err = sendGSS(t, c, g, nfsclient.GSSData, create("forged"), top+1000, corruptVerifier(len("forged")))
+	deniedGSS(t, "a call above the window with a corrupted checksum", rep, err, authCredProblem)
+	rep, err = sendGSS(t, c, g, nfsclient.GSSData, getattr, top, nil)
+	served(t, "a call at the old window's top", rep, err)
+	if ops := f.svc.Ops(); len(ops) != 0 {
+		t.Errorf("the forged calls reached the service with %v, want nothing", ops)
+	}
+
+	again := client(t, s.addr)
+	rep, err = again.DoGSS(within(t), g, nfsclient.GSSSvcNone, getattr)
+	served(t, "the context's call on a new connection", rep, err)
+	s.rows.take()
+}
+
+// At the count cap, set to four here with a budget that holds every context,
+// a principal opening a fifth evicts its own least recently used context,
+// never another principal's, though that one is older. Catches eviction by
+// insertion order alone, which lets one principal looping INIT evict
+// everyone else.
+func TestAPrincipalAtTheCapEvictsItsOwn(t *testing.T) {
+	f := newGSSFixture(t, 1<<20)
+	s := f.serve(t, protocol.GSSContexts(4))
+	c := client(t, s.addr)
+	carol := entity.User{Principal: entity.NewUser(), Name: "carol", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeKerberos, Value: "carol@" + gssRealm}}}
+	if _, err := f.svc.Store.Store.ControlPlane().PutUser(t.Context(), carol, 0, entity.Alloc{}); err != nil {
+		t.Fatal(err)
+	}
+	other := f.setUp(t, c, "carol")
+	var own []*nfsclient.GSS
+	for range 4 {
+		own = append(own, f.setUp(t, c, "admin"))
+	}
+	rep, err := c.DoGSS(within(t), own[0], nfsclient.GSSSvcNone, getattr)
+	deniedGSS(t, "the evicting principal's oldest context", rep, err, authCredProblem)
+	rep, err = c.DoGSS(within(t), other, nfsclient.GSSSvcNone, getattr)
+	served(t, "the other principal's older context", rep, err)
+	for i, g := range own[1:] {
+		rep, err = c.DoGSS(within(t), g, nfsclient.GSSSvcNone, getattr)
+		served(t, "the evicting principal's context "+string(rune('2'+i)), rep, err)
+	}
+	s.rows.take()
+}
+
+// gssSizes are a context's trimmed charge and one INIT's bound for an admin
+// ticket of the fixture's realm, read back from a roomy budget: a built
+// context's charge, and what an INIT held in SignIn has reserved.
+func gssSizes(t *testing.T) (trimmed, bound int64, tokenLen int) {
+	t.Helper()
+	// A subtest of its own, so its adapter is stopped and its leak check
+	// done before the caller's begins.
+	t.Run("sizes", func(t *testing.T) { trimmed, bound, tokenLen = measureGSS(t) })
+	if t.Failed() {
+		t.FailNow()
+	}
+	return trimmed, bound, tokenLen
+}
+
+func measureGSS(t *testing.T) (trimmed, bound int64, tokenLen int) {
+	f := newGSSFixture(t, 1<<20)
+	s := f.serve(t)
+	c := client(t, s.addr)
+	g := f.setUp(t, c, "admin")
+	trimmed = s.b.Connection.Reserved() - connCharge
+	hold := f.faults.Hold(vfs.OpSignIn)
+	_, tok := f.initiator(t, identitytest.TicketOpts{Client: "admin"})
+	xid := uint32(0x4000)
+	if err := c.Send(nfsclient.Encode(xid, initCall(tok))); err != nil {
+		t.Fatal(err)
+	}
+	<-hold.Reached()
+	bound = s.b.Connection.Reserved() - connCharge - trimmed
+	hold.Release()
+	if _, err := readReply(t, c); err != nil {
+		t.Fatal(err)
+	}
+	f.live++ // the held INIT's context, which the sweep evicts
+	f.destroy(t, c, g)
+	return trimmed, bound, len(tok)
+}
+
+// initCall is an INIT of tok to NFSv3's NULL, with the empty AUTH_NONE
+// verifier it must carry.
+func initCall(tok []byte) nfsclient.Call {
+	cred := binary.BigEndian.AppendUint32(nil, 1)
+	cred = binary.BigEndian.AppendUint32(cred, nfsclient.GSSInit)
+	cred = binary.BigEndian.AppendUint32(cred, 0)
+	cred = binary.BigEndian.AppendUint32(cred, nfsclient.GSSSvcNone)
+	cred = binary.BigEndian.AppendUint32(cred, 0) // no handle
+	args := binary.BigEndian.AppendUint32(nil, uint32(len(tok)))
+	args = append(append(args, tok...), make([]byte, (4-len(tok)%4)%4)...)
+	return nfsclient.Call{Prog: progNFS, Vers: 3, Cred: nfsclient.Auth{Flavour: nfsclient.AuthGSS, Body: cred}, Args: args}
+}
+
+// With the connection-state budget at the connection's fixed cost, one
+// context's trimmed charge and one INIT's bound, and a context already
+// built: an INIT held in SignIn holds the bound, a third INIT is answered
+// MSG_DENIED AUTH_ERROR AUTH_REJECTEDCRED at once, charged nothing and
+// evicting nothing, the built context still serves; the held INIT, once
+// released, builds its context, the budget at two trimmed charges; both
+// destroyed, the budget is back to the connection's own; the refused INIT's
+// own bytes sent again then build a context, so its AP-REQ never reached
+// SignIn's replay cache; and a fresh INIT after that builds one too.
+// Catches a refusal that evicts a context or loses the built one, an INIT
+// refused by timing rather than by the budget, an INIT dropped unanswered,
+// a context held uncharged, and a charge taken after SignIn.
+func TestAStarvedPoolRefusesAnINITAndEvictsNothing(t *testing.T) {
+	trimmed, bound, tokenLen := gssSizes(t)
+	f := newGSSFixture(t, connCharge+trimmed+bound)
+	s := f.serve(t)
+	c := client(t, s.addr)
+	built := f.setUp(t, c, "admin")
+
+	hold := f.faults.Hold(vfs.OpSignIn)
+	heldInit, heldTok := f.initiator(t, identitytest.TicketOpts{Client: "admin"})
+	refusedInit, refusedTok := f.initiator(t, identitytest.TicketOpts{Client: "admin"})
+	if len(heldTok) != tokenLen || len(refusedTok) != tokenLen {
+		t.Fatalf("tokens of %d and %d bytes, want the measured %d", len(heldTok), len(refusedTok), tokenLen)
+	}
+	heldXID := uint32(0x4100)
+	if err := c.Send(nfsclient.Encode(heldXID, initCall(heldTok))); err != nil {
+		t.Fatal(err)
+	}
+	<-hold.Reached()
+
+	g, rep, err := c.InitGSS(within(t), refusedTok)
+	if g != nil {
+		t.Fatal("an INIT the budget had no room for set up a context")
+	}
+	deniedGSS(t, "an INIT past the budget", rep, err, authRejectedCred)
+	if got, want := s.b.Connection.Reserved(), connCharge+trimmed+bound; got != want {
+		t.Errorf("the budget holds %d bytes after the refusal, want %d", got, want)
+	}
+	rep, err = c.DoGSS(within(t), built, nfsclient.GSSSvcNone, getattr)
+	served(t, "the built context after the refusal", rep, err)
+
+	hold.Release()
+	rep, err = readReply(t, c)
+	if err != nil || rep.XID != heldXID || rep.Denied || rep.Stat != 0 {
+		t.Fatalf("the held INIT's reply = %+v, %v; want its accepted success", rep, err)
+	}
+	r := initRes(t, rep)
+	if _, done, err := heldInit.Step(context.Background(), r.Token); err != nil || !done {
+		t.Fatalf("the held INIT's AP-REP: %v, done %v", err, done)
+	}
+	r.Context = heldInit.Context()
+	f.live++
+	if got, want := s.b.Connection.Reserved(), connCharge+2*trimmed; got != want {
+		t.Errorf("the budget holds %d bytes with two contexts, want %d", got, want)
+	}
+	f.destroy(t, c, built)
+	f.destroy(t, c, r)
+	if got := s.b.Connection.Reserved(); got != connCharge {
+		t.Errorf("the budget holds %d bytes with no context, want %d", got, connCharge)
+	}
+
+	g, rep, err = c.InitGSS(within(t), refusedTok)
+	if err != nil || g == nil || g.Major != 0 {
+		t.Fatalf("the refused INIT's bytes sent again = %+v, %v; want a context: it was refused before SignIn", rep, err)
+	}
+	if _, done, err := refusedInit.Step(context.Background(), g.Token); err != nil || !done {
+		t.Fatalf("the resent INIT's AP-REP: %v, done %v", err, done)
+	}
+	g.Context = refusedInit.Context()
+	f.live++
+	f.destroy(t, c, g)
+	fresh := f.setUp(t, c, "admin")
+	f.destroy(t, c, fresh)
+	s.rows.take()
+}
+
+// initRes decodes rep's rpc_gss_init_res, as InitGSS does.
+func initRes(t *testing.T, rep nfsclient.Reply) *nfsclient.GSS {
+	t.Helper()
+	b := rep.Body
+	word := func() uint32 {
+		if len(b) < 4 {
+			t.Fatalf("rpc_gss_init_res cut short: %x", rep.Body)
+		}
+		w := binary.BigEndian.Uint32(b)
+		b = b[4:]
+		return w
+	}
+	opaque := func() []byte {
+		n := int(word())
+		v := append([]byte(nil), b[:n]...)
+		b = b[n+(4-n%4)%4:]
+		return v
+	}
+	g := &nfsclient.GSS{Handle: opaque()}
+	g.Major, g.Minor, g.Window = word(), word(), word()
+	g.Token = opaque()
+	return g
+}
+
+// With the budget at the connection's fixed cost, four contexts' trimmed
+// charges and one INIT's bound, five INITs build five contexts, the budget
+// read back at five trimmed charges: each context's charge is trimmed from
+// its bound once SignIn answers. Catches a charge never trimmed, which
+// refuses the second INIT already.
+func TestEachContextsChargeIsTrimmed(t *testing.T) {
+	trimmed, bound, _ := gssSizes(t)
+	f := newGSSFixture(t, connCharge+4*trimmed+bound)
+	s := f.serve(t)
+	c := client(t, s.addr)
+	var tokens [][]byte
+	var inits []*gsstest.KerberosInitiator
+	var gs []*nfsclient.GSS
+	for range 5 {
+		init, tok := f.initiator(t, identitytest.TicketOpts{Client: "admin"})
+		inits, tokens = append(inits, init), append(tokens, tok)
+	}
+	for i := range 5 {
+		gs = append(gs, f.establish(t, c, inits[i], tokens[i]))
+	}
+	if got, want := s.b.Connection.Reserved(), connCharge+5*trimmed; got != want {
+		t.Errorf("the budget holds %d bytes with five contexts, want %d", got, want)
+	}
+	for _, g := range gs {
+		f.destroy(t, c, g)
+	}
+}
+
+// One call's bytes sent twice, then a fresh call: the second send is dropped
+// unanswered and runs nothing, so the next reply read is the fresh call's;
+// and it does not move the context's idle time, so a context idle since the
+// first send is evicted at the idle limit though its replay came later. The
+// fresh call is another context's, whose reply also says the replay has
+// been unwrapped: one connection's calls are unwrapped in order. Catches a
+// replayed sequence number run or answered, and one that keeps a context
+// alive.
+func TestAReplayedSequenceNumberIsDropped(t *testing.T) {
+	f := newGSSFixture(t, 1<<20)
+	s := f.serve(t)
+	c := client(t, s.addr)
+	g, other := f.setUp(t, c, "admin"), f.setUp(t, c, "admin")
+	f.svc.Reset()
+	xid := uint32(0x6000)
+	call := create("once")
+	call.XID = &xid
+	b := g.Encode(call, nfsclient.GSSData, nfsclient.GSSSvcNone, g.NextSeq())
+	if err := c.Send(b); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := readReply(t, c)
+	ran(t, "the first send", rep, err)
+
+	f.clock.advance(gssIdle - time.Minute)
+	if err := c.Send(b); err != nil {
+		t.Fatal(err)
+	}
+	fresh := uint32(0x6001)
+	call = getattr
+	call.XID = &fresh
+	rep, err = c.DoGSS(within(t), other, nfsclient.GSSSvcNone, call)
+	if err != nil || rep.XID != fresh {
+		t.Fatalf("the reply read after the replay = %+v, %v; want the fresh call's, xid %#x", rep, err, fresh)
+	}
+	served(t, "the fresh call", rep, err)
+	f.clock.advance(2 * time.Minute)
+	rep, err = c.DoGSS(within(t), g, nfsclient.GSSSvcNone, getattr)
+	deniedGSS(t, "a call on the context idle since the first send", rep, err, authCredProblem)
+	if ops := f.svc.Ops(); len(ops) != 1 || ops[0] != vfs.OpCreate {
+		t.Errorf("the service served %v, want the one Create", ops)
+	}
+	s.rows.take()
+}
+
+// The duplicate-request cache keys a call by its context: two contexts
+// sending one xid and the same arguments both run; one context resending
+// its call under a new sequence number runs it once and is answered the
+// first reply, signed under the new number; and so is a CREATE resent under
+// a new sequence number on a new connection from another port of the same
+// address. Catches a key without the context, which answers one principal
+// another's reply, and one that misses a retransmission, the port kept in
+// it included.
+func TestTheReplayCacheKeysAGSSCallByItsContext(t *testing.T) {
+	f := newGSSFixture(t, 1<<20)
+	s := f.serve(t)
+	c := client(t, s.addr)
+	g1, g2 := f.setUp(t, c, "admin"), f.setUp(t, c, "admin")
+	f.svc.Reset()
+	xid := uint32(0x7000)
+	call := create("shared")
+	call.XID = &xid
+	rep, err := c.DoGSS(within(t), g1, nfsclient.GSSSvcNone, call)
+	served(t, "the first context's CREATE", rep, err)
+	rep, err = c.DoGSS(within(t), g2, nfsclient.GSSSvcNone, call)
+	served(t, "the second context's CREATE of the same xid", rep, err)
+	if ops := f.svc.Ops(); len(ops) != 2 {
+		t.Errorf("two contexts' calls of one xid reached the service with %v, want two Creates", ops)
+	}
+
+	f.svc.Reset()
+	xid = 0x7001
+	call = create("resent")
+	call.XID = &xid
+	rep, err = c.DoGSS(within(t), g1, nfsclient.GSSSvcNone, call)
+	first := ran(t, "a CREATE", rep, err)
+	rep, err = c.DoGSS(within(t), g1, nfsclient.GSSSvcNone, call)
+	if again := ran(t, "its retransmission under a new sequence number", rep, err); again != first {
+		t.Errorf("the retransmission answered run %d, want the first reply's %d", again, first)
+	}
+	if ops := f.svc.Ops(); len(ops) != 1 {
+		t.Errorf("a retransmission reached the service with %v, want the one Create", ops)
+	}
+
+	f.svc.Reset()
+	xid = 0x7002
+	call = create("reconnected")
+	call.XID = &xid
+	lost := client(t, s.addr)
+	rep, err = lost.DoGSS(within(t), g1, nfsclient.GSSSvcNone, call)
+	first = ran(t, "a CREATE on a connection then closed", rep, err)
+	_ = lost.Close()
+	next := client(t, s.addr)
+	rep, err = next.DoGSS(within(t), g1, nfsclient.GSSSvcNone, call)
+	if again := ran(t, "its retransmission on a new connection", rep, err); again != first {
+		t.Errorf("the retransmission on a new connection answered run %d, want the first reply's %d", again, first)
+	}
+	if ops := f.svc.Ops(); len(ops) != 1 {
+		t.Errorf("the retransmission on a new connection reached the service with %v, want the one Create", ops)
+	}
+	s.rows.take()
 }
