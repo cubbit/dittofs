@@ -192,7 +192,10 @@ scope.** Recorded as deferred work in §12.
 
 | Item | Measured / estimated | Gate |
 | --- | --- | --- |
-| Unit upload | 4.3 s, 2.4 MB sent (4.6 MB profile), on a 20.9 min cell | passes; keep |
+| Unit upload (the retired per-push step) | 4.3 s, 2.4 MB sent (4.6 MB profile), on a 20.9 min cell — kept as history; the per-push upload is replaced | retired |
+| PR-side upload (`flags: pull`) | the ~4.6 MB changed-packages profile plus the tagged suites' profiles, per PR | keep |
+| Tagged suites on PRs | `engine-conformance` runs on every non-docs PR, `-race`, so its instrumented recompile is PR-path cost | measure in the trial |
+| Weekly job total | the named suite list at nightly-tier budgets — journal-model 110 min, journal-soak, perf-night 3 h are excluded by the list, but unit+integration+e2e+conformance is several hours | budget question, §11's third bullet |
 | Plan limits | public repo, free Codecov tier; no seat or private-repo cost | passes |
 | Integration `-coverprofile` | integration cell 3.4 min baseline; profiling re-instruments and recompiles the packages under test (separate build-cache keys); the profile is weekly-job-only (§8.2), so PRs pay nothing — measure the weekly run | weekly budget |
 | `-coverpkg` | the measured figures — profile ~6× per binary (611 KB → 4 MB, three packages), `internal/vfs -short -race` 87.6 s → 104.4 s, extrapolated 150–250 MB — are the **whole-tree** scope, which runs only in the weekly job; the changed-packages scope the PR unit cell uses is **unmeasured** | whole-tree: weekly budget; changed-packages: measure in the trial |
@@ -244,51 +247,66 @@ component_management:
     # reads old against new — the pattern §3(a) records.
     - component_id: engine
       name: engine + journal
+      flag_regexes: ['^full$']
       paths: [pkg/engine/**, pkg/journal/**]
     - component_id: remote
       name: remote tier + syncer
+      flag_regexes: ['^full$']
       paths: [pkg/remote/**, pkg/syncer/**]
     - component_id: carver
       name: carver
+      flag_regexes: ['^full$']
       paths: [pkg/carver/**]
     - component_id: transform
       name: transform + workqueue
+      flag_regexes: ['^full$']
       paths: [pkg/transform/**, pkg/workqueue/**]
     - component_id: vfs
       name: vfs
+      flag_regexes: ['^full$']
       paths: [pkg/vfs/**, internal/vfs/**]
     - component_id: openstate
       name: open state
+      flag_regexes: ['^full$']
       paths: [pkg/openstate/**]
     - component_id: metadata
       name: metadata
+      flag_regexes: ['^full$']
       paths: [pkg/metadata/**]
     - component_id: controlplane
       name: control plane
+      flag_regexes: ['^full$']
       paths: [pkg/node/**, pkg/settings/**, internal/node/**]
     - component_id: bootstrap
       name: bootstrap + keys
+      flag_regexes: ['^full$']
       paths: [pkg/bootstrap/**, pkg/secrets/**, pkg/keyprovider/**]
     - component_id: identity
       name: identity
+      flag_regexes: ['^full$']
       paths: [pkg/identity/**, internal/identity/**]
     - component_id: adapter-core
       name: adapter core
+      flag_regexes: ['^full$']
       paths: [internal/adapter/core/**]
     - component_id: adapters-nfs
       name: adapters/nfs
+      flag_regexes: ['^full$']
       paths: [internal/adapter/nfs/**, pkg/adapter/nfs/**]
     - component_id: adapters-smb
       name: adapters/smb
+      flag_regexes: ['^full$']
       paths: [internal/adapter/smb/**, pkg/adapter/smb/**]
     # deliberate overlap with the two protocol cards: this card carries the
     # adapter tree neither of them names (sidecar, settings, gss, adaptertest,
     # common, pool, testruntime, internal/sidecar)
     - component_id: adapters-plumbing
       name: adapters + plumbing
+      flag_regexes: ['^full$']
       paths: [internal/adapter/**, pkg/adapter/**, internal/sidecar/**]
 
-comment: false                  # no PR upload exists to comment on; see §9
+comment: false                  # PR uploads exist for the patch status; a
+                                # comment thread is the surface this keeps off
 
 github_checks:
   annotations: false
@@ -325,7 +343,8 @@ Deliberate omissions:
    update `CODECOV_TOKEN`; confirm the upload log prints the `cubbit` slug and
    the commit appears in the API — the new upload pins it: `slug:
    cubbit/dittofs` on the action, the action itself pinned by SHA,
-   `disable_search: true`, so a future slug regression cannot quietly drift
+   `disable_search: true` (the repo runs `codecov/codecov-action@v7` today;
+   the pin lands with this config), so a future slug regression cannot quietly drift
    back to `marmos91/dittofs` as §2's failure did for 22 days behind
    `continue-on-error: true`. One branch, one copy of everything: the
    `feat/storage-v2` port this document once required is gone — #6654 merged
@@ -339,7 +358,16 @@ Deliberate omissions:
    of its own — and everything below keys on that switch, never on a tier.
    With the switch on, dt adds the coverage flags itself (it already owns the
    unit `-coverprofile`); with it off, every suite's command stays exactly what
-   it is today:
+   it is today. The cron fires on the default branch — a scheduled workflow
+   runs `develop`, which is the only branch there is now — and the switched-on
+   run names its **suite list** (unit, integration, e2e, the tagged suites,
+   conformance) rather than taking the nightly tier wholesale, so journal-model
+   (110 min), journal-soak and perf-night (3 h) hours are not bought for cards
+   they cannot feed. The merged upload also unifies `-covermode`: unit and the
+   tagged suites run `-race` (atomic) while e2e's `-cover` build writes set —
+   either the non-race cells take `-covermode=atomic` or the profiles merge per
+   mode, because a mixed-mode file the tool half-ignores is the silent-partial
+   class §2 diagnosed.
    - unit and integration write `-coverprofile={out}/coverage.txt` with dt
      adding the flag, because an `args` item goes to `go test` verbatim with
      no placeholder substitution and integration's `cmd` carries no `{args}`.
@@ -363,16 +391,25 @@ Deliberate omissions:
        `suites.yaml` itself. The flag applies only when `--changed` ran and
        did not fall back; any other cell skips it and those lines read
        uncovered until the weekly run. It still credits a changed line
-       reached through another changed package's tests, because
-       `changedPackages` runs no reverse dependents. And it needs dt work:
+       reached through another changed package's tests. What the narrowing
+       loses — a changed line covered only by an *unchanged* package's
+       tests, since `changedPackages` runs no reverse dependents — is what
+       the weekly whole-tree run restores. And it needs dt work:
        `{packages}` expands one argument per item (spaces) and `-coverpkg`
        takes commas, so dt gains a comma-joined form (§10).
      - **PR tagged suites:** the packages they exercise, e.g.
        `-coverpkg=./pkg/engine/...,./pkg/journal/...` for
        `engine-conformance`.
+   The retry guard travels with the uploads: a retried cell rewrites its profile
+   with the retried tests' hits alone, and the weekly run retries
+   (`RETRY: 1` on schedule) over cells with hours-long timeouts — so the weekly
+   upload keeps the `hashFiles('go-test-*-retry-*.json') == ''` check per cell,
+   a retried cell contributes no profile that week, and the partial week is
+   recorded rather than merged and pinned by `carryforward`.
    Per-push unit uploads stop feeding the cards: a changed-packages report
    between two full ones is exactly the jump the single data source exists to
-   prevent. The weekly job's budget is its own, not the merge path's.
+   prevent. The saving is the per-push upload alone; the weekly job is new
+   scheduled cost, budgeted for what it buys.
 3. **e2e coverage runs in that weekly job, off the merge path.** The plumbing
    goes through `dt`, not the workflow:
    - `buildBin` skips the build whenever `{bin}/dfs` already exists ("an
@@ -418,27 +455,36 @@ Deliberate omissions:
    cost makes even a weekly job unaffordable.
 4. **PR-side uploads feed the patch status only.** On `pull_request`, upload
    the changed-packages profiles the unit cell already writes **plus the
-   tagged suites that run on that PR** (a PR whose paths filter in
-   `engine-conformance` carries its profile too — without it, code whose
+   tagged suites that ran on that PR** — `engine-conformance` has no paths
+   filter and runs on every non-docs PR, so its instrumented `-race` recompile
+   lands on the PR path and needs a §7 row of its own — without it, code whose
    coverage comes from a tagged suite reads as uncovered when it lands, the
-   noise #3483 silenced), `flags: pull`. Patch coverage reads only the changed
-   lines, so a changed-packages report is sufficient data there; `carryforward`
-   keeps the rest from reading as a drop. Nothing else comes to the PR: no
-   comment (`comment: false`), no project status, one informational check.
+   noise #3483 silenced. `flags: pull`. Two gates on the step: GitHub
+   withholds `secrets.CODECOV_TOKEN` from forks, so the step checks
+   `github.event.pull_request.head.repo.fork == false` (a tokenless fork
+   upload is not accepted; the patch check just shows "no report"), and a
+   docs-only PR — `dt plan` names no cells — skips the step outright rather
+   than letting an empty file list vanish. Patch coverage reads only the
+   changed lines, so a changed-packages report is sufficient data there;
+   `carryforward` keeps the rest from reading as a drop. Nothing else comes to
+   the PR: no comment (`comment: false`), no project status, one informational
+   check.
    The push-side unit upload step is **replaced by the weekly run**, which
    retires the tier/ref-gate argument for the card feed entirely.
 5. **Hardening, before the `ci:` PR lands:** a check that no package matching
    `./pkg/...` or `./internal/...` falls outside every card; the
    `go-test-*-retry-*.json` retry-glob is dt's naming and follows it if it
-   changes; and a scheduled step, beside §12's row, that fails when the weekly
-   commit does not appear in the Codecov API — `continue-on-error` hid §2's
-   failure for 22 days, and `carryforward` would now freeze the cards instead
-   of emptying them.
+   changes; and the scheduled Codecov-API check — fail when the weekly commit
+   is absent, and when the uploaded report carries fewer cells than the run —
+   owned by §12's deferral row, not here: `continue-on-error` hid §2's failure
+   for 22 days, and `carryforward` would now freeze a silent partial week
+   instead of emptying the cards.
 
 ## 9. Trial (what makes this a recommendation rather than a guess)
 
-Run for **one week after ingestion is fixed**: the weekly full-coverage run
-lands (twice, over a week), and every PR that merges in that week.
+Run for **two weeks after ingestion is fixed**: a weekly cron gives one
+full-coverage run per week, so two runs is the smallest window that shows a
+trend, plus every PR that merges in that fortnight.
 
 - Data lands for `cubbit/dittofs`: the weekly run appears in the API and the
   component cards populate — one stable trend line, not a per-push zig-zag.
@@ -532,15 +578,16 @@ Per-package aggregation, with the prefix rollup and percentages that build the
 current tip — the provenance line above names both):
 
 ```python
-import collections, glob, os, sys
-path = (sys.argv[1:] or glob.glob("*-*/unit/coverage.txt"))[0]
+import collections, glob, os, re, sys
+profile = (sys.argv[1:] or glob.glob("*-*/unit/coverage.txt"))[0]
+LINE = re.compile(r"^(.*):(\d+\.\d+),(\d+\.\d+) (\d+) (\d+)$")
 cov = collections.defaultdict(lambda: [0, 0])   # statements, hit
-for line in open(path):
-    if line.startswith("mode:") or not line.strip():
+for line in open(profile):
+    m = LINE.match(line.rstrip("\n"))
+    if not m:
         continue
-    f, rest = line.rsplit(":", 1)
-    path = f.removeprefix("github.com/cubbit/dittofs/")   # trim the module prefix
-    stmts, count = rest.split()[-2:]
+    path = m.group(1).removeprefix("github.com/cubbit/dittofs/")
+    stmts, count = m.group(4), m.group(5)
     cov[os.path.dirname(path)][0] += int(stmts)
     if int(count) > 0:
         cov[os.path.dirname(path)][1] += int(stmts)
@@ -549,15 +596,15 @@ GROUPS = ["pkg/block", "pkg/metadata", "pkg/controlplane",
           "pkg/adapter", "internal/adapter/nfs", "internal/adapter/smb",
           "cmd"]
 for g in GROUPS:
-    t = h = 0
-    for d, (st, hit) in cov.items():
+    total = hit = 0
+    for d, (stmts, got) in cov.items():
         if d.startswith(g):
-            t, h = t + st, h + hit
-    if t == 0:                       # the group does not exist on this commit
+            total, hit = total + stmts, hit + got
+    if total == 0:                       # the group does not exist on this commit
         continue
-    print(f"{100*h/t:6.2f}%  {h:6}/{t:<6} {g}")
-t = sum(v[0] for v in cov.values()); h = sum(v[1] for v in cov.values())
-print(f"TOTAL {100*h/t:.2f}% ({h}/{t}) over {len(cov)} packages")
+    print(f"{100*hit/total:6.2f}%  {hit:6}/{total:<6} {g}")
+total = sum(v[0] for v in cov.values()); hit = sum(v[1] for v in cov.values())
+print(f"TOTAL {100*hit/total:.2f}% ({hit}/{total}) over {len(cov)} packages")
 ```
 
 The §3(b) count (directories with Go files and no `_test.go`, excluding
