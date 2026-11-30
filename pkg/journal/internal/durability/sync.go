@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"sync"
@@ -875,7 +876,21 @@ func (d *Durability) Sink(no uint32) segment.Sink {
 
 // enterStopped is the stop consumer Start registers: it hands the stopping
 // error to the read-only entry.
+//
+// decision: a stop whose failure chains fs.ErrClosed is the journal's own
+// closing — every call after a crash or a close fails with that error — so
+// the stream it stopped names no refusal of the device, and entering
+// read-only over it would fail the open window and leave the directory's
+// failed list saying a device refused what the journal itself closed; the
+// next journal over the directory would drop those records at open on the
+// word of a death. A stop with any other cause reaches the entry, EIO
+// included: withdrawn only if a real device ever presents ErrClosed, which
+// would mean the read-only entry is entered on an error it cannot tell from
+// its own close.
 func (d *Durability) enterStopped(err error) {
+	if errors.Is(err, fs.ErrClosed) {
+		return
+	}
 	if d.readOnly != nil {
 		d.readOnly(err)
 	}

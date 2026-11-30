@@ -3,12 +3,15 @@ package durability
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // TestPartReportsAFailedSyncFollowedByAGoodSpareAsWritable covers the two
@@ -84,5 +87,29 @@ func TestAStopNoEventCarriesStillEntersReadOnly(t *testing.T) {
 	}
 	if ro := r.d.Stats().ReadOnly; !errors.Is(ro.Err, syscall.EIO) || ro.SpareMade {
 		t.Fatalf("Stats().ReadOnly = %+v, want read-only naming EIO with no spare made", ro)
+	}
+}
+
+// TestAStopOnTheJournalSOwnClosingEntersNothing covers the consumer's own
+// line between deaths: every call a journal makes after its crash simulator
+// abandons the seam fails with an error matching fs.ErrClosed, so a stream
+// that stops over such a failure — a re-append's roll meeting the closed
+// files while the journal dies — names its own journal's closing, never a
+// refusal of the device, and must not enter the read-only state the next
+// journal over the directory reads. A stop with any other cause still does.
+func TestAStopOnTheJournalSOwnClosingEntersNothing(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRigConfigured(t, 1, func(*Config) {})
+	r.d.Start(r.streams)
+
+	r.d.enterStopped(fmt.Errorf("%w: write 00000000000000000005.seg: %w", segment.ErrStreamStopped, fs.ErrClosed))
+	if got := r.d.Admit(); got != nil {
+		t.Fatalf("Admit() = %v after a stop over the journal's own closed files, want nil", got)
+	}
+
+	r.d.enterStopped(fmt.Errorf("%w: write 00000000000000000005.seg: %w", segment.ErrStreamStopped, syscall.EIO))
+	got := r.d.Admit()
+	if !errors.Is(got, core.ErrJournalReadOnly) || !errors.Is(got, syscall.EIO) {
+		t.Fatalf("Admit() = %v after a stop over an EIO write, want ErrJournalReadOnly wrapping EIO", got)
 	}
 }
