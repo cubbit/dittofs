@@ -29,6 +29,17 @@ const (
 	RoleKeys                   // the namespace's key records, wrapped; a non-encrypting namespace's chunk-ID key in the clear (RFC 5 Appendix B.2)
 )
 
+// MaxControl is the largest control object body a store puts or reads, the
+// profile's constant (RFC 4 §4.13): RFC 3's small-body cap, so a control call
+// always fits one small transfer. Every store refuses a body over it as
+// ErrInvalid, so a body one store accepts no other refuses.
+//
+// ponytail: the keys object grows with each rotation and stops at this cap,
+// about 1,300 key records (580 at the longest IDs), where PutControl turns
+// ErrInvalid. Raise it, which migrates nothing, before a namespace nears it,
+// and move the keys object's put off the small-body path past RFC 3's cap.
+const MaxControl = 256 << 10
+
 // String is the role's name as RFC 4 §4.13 writes it. A store keys a control
 // object by this name, never by the role's number.
 func (r Role) String() string {

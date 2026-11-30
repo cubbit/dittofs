@@ -30,7 +30,7 @@ func TestControlRefusesBeforeAnyRequest(t *testing.T) {
 		{"no role", crc, false, remote.Role(0), 1, true},
 		{"a role outside the set", crc, false, remote.Role(math.MaxUint8), 1, true},
 		{"a closed store", crc, true, remote.RoleClaim, 1, true},
-		{"a body over the cap", crc, false, remote.RoleKeys, maxControl + 1, false},
+		{"a body over the cap", crc, false, remote.RoleKeys, remote.MaxControl + 1, false},
 		{"nothing proved", choice{}, false, remote.RoleClaim, 1, false},
 	} {
 		s, rec := storeOn(t, srv, tc.ch, nil)
@@ -63,13 +63,13 @@ func TestControlRefusesBeforeAnyRequest(t *testing.T) {
 
 	// A body of exactly the cap is sent.
 	s, rec := storeOn(t, srv, crc, nil)
-	if err := s.PutControl(t.Context(), remote.RoleKeys, make([]byte, maxControl)); err != nil {
+	if err := s.PutControl(t.Context(), remote.RoleKeys, make([]byte, remote.MaxControl)); err != nil {
 		t.Errorf("PutControl of the cap = %v, want nil", err)
 	}
 	if got := n.Load(); got != 1 {
 		t.Errorf("PutControl of the cap sent %d requests, want 1", got)
 	}
-	if got := rec.all(); len(got) != 1 || got[0] != (recordedCall{"put_control", "ok", "", maxControl}) {
+	if got := rec.all(); len(got) != 1 || got[0] != (recordedCall{"put_control", "ok", "", remote.MaxControl}) {
 		t.Errorf("PutControl of the cap recorded %+v, want one put_control, ok, of the cap", got)
 	}
 }
@@ -93,8 +93,8 @@ func TestGetControlJudgesTheCapFromTheDeclaredLength(t *testing.T) {
 		want error
 		rec  recordedCall
 	}{
-		{maxControl, nil, recordedCall{"get_control", "ok", "", maxControl}},
-		{maxControl + 1, remote.ErrInvalid, recordedCall{"get_control", "invalid", "", 0}},
+		{remote.MaxControl, nil, recordedCall{"get_control", "ok", "", remote.MaxControl}},
+		{remote.MaxControl + 1, remote.ErrInvalid, recordedCall{"get_control", "invalid", "", 0}},
 	} {
 		size.Store(tc.size)
 		s, rec := storeOn(t, srv, choice{proved: true, sum: remote.ChecksumNone}, nil)

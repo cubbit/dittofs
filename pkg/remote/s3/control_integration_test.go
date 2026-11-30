@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/s3/s3fault"
@@ -22,6 +23,27 @@ func (r *lsRig) rawPut(t *testing.T, key string, b []byte) {
 
 	if _, err := r.admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.bucket, Key: &key, Body: bytes.NewReader(b)}); err != nil {
 		t.Fatalf("PutObject %s: %v", key, err)
+	}
+}
+
+// rawPutParts stores b at key beneath the store in a one-part multipart
+// upload, whose ETag is no MD5.
+func (r *lsRig) rawPutParts(t *testing.T, key string, b []byte) {
+	t.Helper()
+
+	up, err := r.admin.CreateMultipartUpload(t.Context(), &s3.CreateMultipartUploadInput{Bucket: &r.bucket, Key: &key})
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload %s: %v", key, err)
+	}
+
+	part, err := r.admin.UploadPart(t.Context(), &s3.UploadPartInput{Bucket: &r.bucket, Key: &key, UploadId: up.UploadId, PartNumber: new(int32(1)), Body: bytes.NewReader(b)})
+	if err != nil {
+		t.Fatalf("UploadPart %s: %v", key, err)
+	}
+
+	done := &types.CompletedMultipartUpload{Parts: []types.CompletedPart{{ETag: part.ETag, PartNumber: new(int32(1))}}}
+	if _, err := r.admin.CompleteMultipartUpload(t.Context(), &s3.CompleteMultipartUploadInput{Bucket: &r.bucket, Key: &key, UploadId: up.UploadId, MultipartUpload: done}); err != nil {
+		t.Fatalf("CompleteMultipartUpload %s: %v", key, err)
 	}
 }
 
@@ -91,21 +113,36 @@ func TestControlRoundTripsEachRole(t *testing.T) {
 	}
 }
 
-// A byte flipped in a control put's body is caught in transit in each mode;
-// one flipped in a control get's reply fails the read.
+// A byte flipped in a control put's body is caught in transit in each mode,
+// and in ETag mode, where the service stored it, put once more; one flipped in
+// a control get's reply fails the read in each mode.
 func TestControlOfAFlippedByte(t *testing.T) {
 	r := newGetRig(t)
 
 	for _, m := range modes {
 		t.Run(m.name, func(t *testing.T) {
 			s, tr, _, l := r.open(t, "", m.ch)
+			etag := m.ch.sum == remote.ChecksumNone
 
 			for _, role := range []remote.Role{remote.RoleClaim, remote.RoleKeys} {
 				b := randomBytes(4000)
+				key := s.prefix + "control/" + role.String()
 
 				tr.Inject(s3fault.Rule{Op: "PutObject", Times: 1}, s3fault.FlipByte(5))
-				if err := s.PutControl(t.Context(), role, b); !errors.Is(err, remote.ErrCorrupt) {
+				err := s.PutControl(t.Context(), role, b)
+				if raw, _ := r.stored(t, key); etag && (err != nil || !bytes.Equal(raw, b)) {
+					t.Fatalf("PutControl %v through one flipped put = %v, LocalStack holds %d bytes; want nil and the body put again", role, err, len(raw))
+				}
+				if !etag && !errors.Is(err, remote.ErrCorrupt) {
 					t.Fatalf("the flipped PutControl %v = %v, want ErrCorrupt", role, err)
+				}
+
+				if etag {
+					// Two flipped puts in a row: the one retry is spent.
+					tr.Inject(s3fault.Rule{Op: "PutObject", Times: 2}, s3fault.FlipByte(5))
+					if err := s.PutControl(t.Context(), role, b); !errors.Is(err, remote.ErrCorrupt) {
+						t.Fatalf("PutControl %v through two flipped puts = %v, want ErrCorrupt", role, err)
+					}
 				}
 
 				var warns []map[string]any
@@ -114,26 +151,20 @@ func TestControlOfAFlippedByte(t *testing.T) {
 						warns = append(warns, rec)
 					}
 				}
-				if len(warns) != 1 {
-					t.Errorf("logged %d Warns naming the role %v, want 1", len(warns), role)
+				// ETag mode: one for the first retry, one for each of the second's two puts.
+				if want := map[bool]int{false: 1, true: 3}[etag]; len(warns) != want {
+					t.Errorf("logged %d Warns naming the role %v, want %d", len(warns), role, want)
 				}
 
 				if err := s.PutControl(t.Context(), role, b); err != nil {
 					t.Fatalf("PutControl %v without the fault: %v", role, err)
 				}
-				if raw, _ := r.stored(t, s.prefix+"control/"+role.String()); !bytes.Equal(raw, b) {
+				if raw, _ := r.stored(t, key); !bytes.Equal(raw, b) {
 					t.Errorf("LocalStack holds %d bytes for %v after the put without the fault, want its %d", len(raw), role, len(b))
 				}
 
-				if m.ch.sum == remote.ChecksumMD5 {
-					// The service returns no checksum to an object put with
-					// Content-MD5, and this mode compares no ETag on a get, so
-					// nothing checks the reply in transit.
-					continue
-				}
-
 				tr.Inject(s3fault.Rule{Op: "GetObject", Times: 1}, s3fault.FlipByte(5))
-				if m.ch.sum == remote.ChecksumNone {
+				if etag {
 					tr.Inject(s3fault.Rule{Op: "GetObject", Times: 1}, s3fault.StripHeaders("X-Amz-Checksum-Mode"))
 				}
 
@@ -149,20 +180,40 @@ func TestControlOfAFlippedByte(t *testing.T) {
 	}
 }
 
+// A control object stored in parts beneath the store has a multipart ETag
+// and no CRC32C, so no check covers its reply: each mode refuses it.
+func TestControlGetRefusesAReplyNoCheckCovers(t *testing.T) {
+	r := newGetRig(t)
+
+	for _, m := range modes {
+		t.Run(m.name, func(t *testing.T) {
+			s, _, rec, _ := r.open(t, "", m.ch)
+			r.rawPutParts(t, s.prefix+"control/claim", randomBytes(1000))
+
+			if got, _, err := s.GetControl(t.Context(), remote.RoleClaim); !errors.Is(err, remote.ErrTransient) || got != nil {
+				t.Errorf("GetControl of an object no check covers = %d bytes, %v; want nothing, ErrTransient", len(got), err)
+			}
+			if got := rec.all(); !slices.Equal(got, []recordedCall{{"get_control", "transient", "", 0}}) {
+				t.Errorf("GetControl of an object no check covers recorded %+v, want one get_control, transient, of 0 bytes", got)
+			}
+		})
+	}
+}
+
 // The cap from both sides: a body over it is never sent; an object stored
 // beneath the store longer than it is refused, one of exactly it read.
 func TestControlCap(t *testing.T) {
 	r := newGetRig(t)
 	s, tr, rec, _ := r.open(t, "", crc)
 
-	if err := s.PutControl(t.Context(), remote.RoleKeys, make([]byte, maxControl+1)); !errors.Is(err, remote.ErrInvalid) {
+	if err := s.PutControl(t.Context(), remote.RoleKeys, make([]byte, remote.MaxControl+1)); !errors.Is(err, remote.ErrInvalid) {
 		t.Errorf("PutControl of the cap + 1 = %v, want ErrInvalid", err)
 	}
 	if reqs := tr.Requests(); len(reqs) != 0 {
 		t.Errorf("PutControl of the cap + 1 sent %+v, want nothing", reqs)
 	}
 
-	at := randomBytes(maxControl)
+	at := randomBytes(remote.MaxControl)
 	if err := s.PutControl(t.Context(), remote.RoleKeys, at); err != nil {
 		t.Fatalf("PutControl of the cap: %v", err)
 	}
