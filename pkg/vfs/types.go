@@ -276,6 +276,7 @@ type ShareRef struct {
 // ShareInfo is what a share tells a client about itself.
 type ShareInfo struct {
 	Name          string
+	Path          string // the share's NFS path, absolute and normalised, which MOUNT's EXPORT lists and MNT takes
 	Flavors       []AuthFlavor
 	Comment       string
 	Hidden        bool
