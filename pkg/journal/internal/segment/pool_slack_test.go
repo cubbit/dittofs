@@ -1,0 +1,180 @@
+package segment
+
+import (
+	"runtime"
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+)
+
+// slackPool builds a started pool of n content spares over its own seam and
+// set, and waits until its refill has every one of them ready: the pool a
+// slack test starts from. The cap is the segment cap the maker builds at.
+func slackPool(t *testing.T, content int, cap int64) *Pool {
+	t.Helper()
+
+	seam, err := kit.NewSeam(t.TempDir())
+	if err != nil {
+		t.Fatalf("the seam could not be made: %v", err)
+	}
+	set := NewSet(cap, nil)
+	maker := NewMaker(seam.FS(), set, 1<<62, 0, nil)
+	pool := NewPool(maker, Targets{Content: content}, nil, nil)
+	pool.Start()
+	t.Cleanup(func() { pool.Stop() })
+	yieldFor(t, "the pool to ready its content target", func() bool {
+		return pool.Counters().Spares == int64(content)
+	})
+	return pool
+}
+
+// yieldFor polls cond until it holds, over a bounded count of scheduler
+// yields: the refill runs on its own worker, so the condition is real work
+// the scheduler finishes, never time the test waits out. The bound is the
+// assertion — a condition the pool cannot reach fails the test.
+func yieldFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+
+	for range 100000 {
+		if cond() {
+			return
+		}
+		runtime.Gosched()
+	}
+	t.Fatalf("%s: the condition never held", what)
+}
+
+// TestHoldSlackLedger checks the borrowed slack rides the hold's own books
+// exactly: a Hold of two with one slack spends the hold's genuine portion
+// before the slack (a take of the split's own portion leaves the slack
+// counted, for the piece it insures may still draw), consumes the slack on
+// the next take, keeps it below a Replace that raises only the genuine
+// portion, and returns the whole of what is left at Close so the pool's
+// figures end where they began.
+func TestHoldSlackLedger(t *testing.T) {
+	pool := slackPool(t, 2, 16<<10)
+	h, err := pool.Hold(2, 1)
+	if err != nil {
+		t.Fatalf("Hold(2,1): %v", err)
+	}
+
+	pool.mu.Lock()
+	if h.left != 2 || h.slack != 1 {
+		t.Fatalf("the hold opened at left %d slack %d, want 2 and 1", h.left, h.slack)
+	}
+	if pool.held.Load() != 2 || pool.slack != 1 {
+		t.Fatalf("the pool holds %d with %d slack, want 2 and 1", pool.held.Load(), pool.slack)
+	}
+	pool.mu.Unlock()
+
+	if _, err := h.Take(); err != nil {
+		t.Fatalf("the hold's first take: %v", err)
+	}
+	pool.mu.Lock()
+	if h.left != 1 || h.slack != 1 {
+		t.Fatalf("after the genuine take left %d slack %d, want 1 and 1: the slack is consumed last", h.left, h.slack)
+	}
+	if pool.slack != 1 {
+		t.Fatalf("the pool's slack fell to %d on the genuine take, want 1 held", pool.slack)
+	}
+	pool.mu.Unlock()
+
+	if _, err := h.Take(); err != nil {
+		t.Fatalf("the hold's second take: %v", err)
+	}
+	pool.mu.Lock()
+	if h.left != 0 || h.slack != 0 {
+		t.Fatalf("after the slack take left %d slack %d, want 0 and 0", h.left, h.slack)
+	}
+	if pool.slack != 0 || pool.held.Load() != 0 {
+		t.Fatalf("the pool holds %d with slack %d after both takes, want 0 and 0", pool.held.Load(), pool.slack)
+	}
+	pool.mu.Unlock()
+
+	// A replacement raises the genuine portion alone: the spare it stands
+	// for is one a roll the reservation did not draw took, never the slack.
+	h.Replace()
+	pool.mu.Lock()
+	if h.left != 1 || h.slack != 0 {
+		t.Fatalf("after the replace left %d slack %d, want 1 and 0: the slack rides below the replace", h.left, h.slack)
+	}
+	if pool.slack != 0 {
+		t.Fatalf("the pool's slack rose to %d on the replace, want 0", pool.slack)
+	}
+	pool.mu.Unlock()
+
+	h.Close()
+	pool.mu.Lock()
+	if h.left != 0 || h.slack != 0 {
+		t.Fatalf("after the close left %d slack %d, want 0 and 0", h.left, h.slack)
+	}
+	if pool.slack != 0 || pool.held.Load() != 0 {
+		t.Fatalf("the pool holds %d with slack %d after the close, want 0 and 0", pool.held.Load(), pool.slack)
+	}
+	pool.mu.Unlock()
+}
+
+// TestARefusedHoldRetriesBesideOutstandingSlack checks the borrowed slack
+// cannot starve a refused hold's retry: the goal's target term gives the
+// borrow back to the figure a demand has to reach, so a hold refused beside
+// an open slack hold — its demand recorded above the reduced target — is
+// served once the refill has made the demand's own spares beside the slack
+// the outstanding hold carries.
+func TestARefusedHoldRetriesBesideOutstandingSlack(t *testing.T) {
+	pool := slackPool(t, 2, 16<<10)
+	a, err := pool.Hold(2, 1)
+	if err != nil {
+		t.Fatalf("Hold(2,1) over the pool's two spares: %v", err)
+	}
+	defer a.Close()
+	// The goal names the reduced target beside the hold: one spare over the
+	// two the column holds, ready for the hold's own takes.
+	yieldFor(t, "the refill to serve the goal the slack hold names", func() bool {
+		return pool.Counters().Spares == 3
+	})
+
+	// The second hold cannot be served at the settled goal: one ready spare
+	// stands beside the two held. Its refusal records the two it asked.
+	_, err = pool.Hold(2, 0)
+	if err == nil {
+		t.Fatal("Hold(2,0) was served beside the slack hold, want the spare refusal")
+	}
+	ns, ok := err.(*core.NoSpaceError)
+	if !ok || ns.Limit != core.LimitSpare {
+		t.Fatalf("the refusal beside the slack hold = %v, want the spare limit", err)
+	}
+	// The demand raises the target term back to its own ask — the slack
+	// borrows against the target, never against a refused hold's demand —
+	// and the refill makes the spares the retry needs.
+	yieldFor(t, "the refill to serve the refused hold's demand", func() bool {
+		return pool.Counters().Spares == 4
+	})
+	b, rerr := pool.Hold(2, 0)
+	if rerr != nil {
+		t.Fatalf("the refused hold's retry: %v, want nil", rerr)
+	}
+	b.Close()
+}
+
+// TestUnreservedTakesBorrowAgainstAnOpenSlackHold pins the trade the slack
+// makes explicit on the unreserved side: with the column at one spare, a
+// slack hold of it leaves an unreserved take nothing — the pool's last free
+// spare is the one the slack borrowed, and the refill makes none back while
+// the borrow stands. The take is served the moment the hold goes home.
+func TestUnreservedTakesBorrowAgainstAnOpenSlackHold(t *testing.T) {
+	pool := slackPool(t, 1, 16<<10)
+	a, err := pool.Hold(1, 1)
+	if err != nil {
+		t.Fatalf("Hold(1,1) over the pool's one spare: %v", err)
+	}
+	if _, err := pool.Take(Content); err == nil {
+		t.Fatal("an unreserved take was served beside the open slack hold, want the spare refusal")
+	} else if ns, ok := err.(*core.NoSpaceError); !ok || ns.Limit != core.LimitSpare {
+		t.Fatalf("the unreserved refusal beside the slack hold = %v, want the spare limit", err)
+	}
+	a.Close()
+	if _, err := pool.Take(Content); err != nil {
+		t.Fatalf("the unreserved take after the hold went home: %v", err)
+	}
+}

@@ -229,7 +229,7 @@ func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation,
 	// reservation back whole; the pool's own refusal counts and spans like
 	// every other, and an error that is not a limit's own — the filesystem's
 	// ENOSPC among them — passes through as itself.
-	hold, err := c.cfg.Hold(spares)
+	hold, err := c.cfg.Hold(spares, 0)
 	if err != nil {
 		c.releaseAsk(r.Tag, r.Bytes, r.Bytes+footer, idx, versions)
 		if ns := asNoSpace(err); ns != nil {

@@ -885,6 +885,12 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		// landing ahead of it would leave that record a roll its hold never
 		// counted. The roller lifts the gate and reserves under one hold of
 		// the lock, so this park ends with the roller's record in place.
+		// The one window the gate leaves: a seal can take the lock between
+		// the roll's install returning and the roller relocking — it seals
+		// the fresh empty segment, rollSettle lifts the gate, and the roller
+		// re-rolls onto another spare (its open empty segment published zero,
+		// below). That costs one roll past the install, covered by the same
+		// hold the roller's writes run under, and fails closed.
 		if s.rollerFirst {
 			gate := s.rolling
 			s.appendMu.Unlock()
@@ -1482,6 +1488,11 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	// reading the empty segment's room would claim what the roller's piece
 	// is about to fill and size its own write one spare short. A take that
 	// reads zero here holds a spare it may not need, which fails closed.
+	// The zero also outlives a roller that never reserves — closed, stopped
+	// on its way back — leaving the open empty segment publishing zero
+	// until the next append's own reservation, exactly as a sealed or ended
+	// segment does: the figure errs low, never high, and the spare the
+	// segment holds unborrowed returns by its recycle.
 	s.rollerFirst = true
 	s.room.Store(0)
 	// The new segment's own second-refusal state: the roll left a segment

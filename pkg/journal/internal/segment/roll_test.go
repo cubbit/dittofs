@@ -929,7 +929,7 @@ func TestRollAReservedRollTakesTheHoldsSpareAnUnreservedIsRefused(t *testing.T) 
 	awaitCounters(t, "the content spare ready", e.pool,
 		func(c segment.PoolCounters) bool { return c.Spares == 1 })
 
-	hold, err := e.pool.Hold(1)
+	hold, err := e.pool.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("the Hold: %v", err)
 	}
@@ -1709,7 +1709,7 @@ func TestRollTheConstructorGuardsAndTheBadRollOptions(t *testing.T) {
 	if got, want := e.pool.Counters().Spares, int64(5); got != want {
 		t.Fatalf("Spares = %d before the bad rolls, want %d: the target's four and the opening spare", got, want)
 	}
-	hold, err := e.pool.Hold(1)
+	hold, err := e.pool.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("the Hold: %v", err)
 	}

@@ -198,7 +198,7 @@ func TestAClosedHoldFreesTheParkedWindow(t *testing.T) {
 	// all leaves an unreserved take nothing to draw.
 	awaitSpares(t, c, 0)
 	seam.Hold(t, kit.OpCreate, "*.spare.tmp")
-	hold, err := c.pool.Hold(int(c.pool.Counters().Spares))
+	hold, err := c.pool.Hold(int(c.pool.Counters().Spares), 0)
 	if err != nil {
 		var ns *core.NoSpaceError
 		if errors.As(err, &ns) {
