@@ -143,9 +143,6 @@ func parseHeader(r io.Reader, alloc func(int) []byte) (*header, error) {
 		return nil, malformed("chunk count %d is outside [1, %d]", chunks, maxChunks)
 	}
 	entries := int(binary.LittleEndian.Uint16(fixed[11:13]))
-	if entries > maxCensus {
-		return nil, malformed("census count %d is above %d", entries, maxCensus)
-	}
 	if entries > chunks*censusStages {
 		return nil, malformed("census count %d is above %d for %d chunks", entries, chunks*censusStages, chunks)
 	}
