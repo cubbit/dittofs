@@ -36,6 +36,13 @@ func TestAppendParkedAtTheLoopTopWaitsARunningSeal(t *testing.T) {
 	pool := NewPool(maker, Targets{Content: 1}, nil, nil)
 	pool.Start()
 	t.Cleanup(pool.Stop)
+	// The roll the append runs after the seal settles takes a spare, and the
+	// pool makes it in the background: a roll that comes before the make has
+	// landed is refused at the spare limit instead of installing the
+	// successor, so wait for the pool to settle before an append can reach it.
+	if err := pool.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("the pool did not ready its spare: %v", err)
+	}
 	cache := NewDescriptors(seam.FS(), format.SegmentName, core.NewDescriptorBudget(8))
 	t.Cleanup(func() {
 		if err := cache.Shutdown(); err != nil {
