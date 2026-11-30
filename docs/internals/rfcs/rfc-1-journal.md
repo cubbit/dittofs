@@ -3562,7 +3562,7 @@ sync pattern. The targets are proposed, and the first run replaces them under
 
 | # | Measures | Setup | Proposed target |
 | --- | --- | --- | --- |
-| J1 | write path | `WriteAt` sequential and random, 4 KiB to 1 MiB, with and without a `Sync` after each write ([§5.2](#5.2%20Syncing)), 16 writers; and a mixed case of one writer syncing every 4 KiB write beside one streaming 256 MiB files synced at their end, on one stream | sequential ≥ 256 KiB: ≥ 95% of the filesystem; random 4 KiB: ≥ 90% of its IOPS with an `fsync` per write; `WriteAt` excluding sync and copy: p99 ≤ 20 µs |
+| J1 | write path | `WriteAt` sequential and random, 4 KiB to 1 MiB, with and without a `Sync` after each write ([§5.2](#5.2%20Syncing)), 16 writers; and a mixed case of one writer syncing every 4 KiB write beside one streaming 256 MiB files synced at their end, on one stream | sequential ≥ 256 KiB: ≥ 95% of the filesystem; random 4 KiB: ≥ 90% of its IOPS with an `fsync` per write; `WriteAt` excluding sync and copy: p99 ≤ 20 µs at one writer per stream; at 16 writers, p99 reported beside the raw twin's at the same writer count, with no target until the reference host's first run |
 | J2 | write scaling | 1, 4, 16 and 64 files written concurrently | rises to within 5% of the filesystem, then stays there to 64 |
 | J3 | read path | `ReadAt` over held extents, index at 10^3 to 10^6 extents ([§4.1](#4.1%20What%20it%20must%20answer)) | point lookup ≤ 1 µs at 10^6; warm 1 MiB `ReadAt` ≥ 2 GB/s single stream |
 | J4 | offload offer | `Offload` over files of many small extents and of few large ones, `fn` returning at once | ≤ 1 µs per offered extent; index insertion at 10^6 ≤ 2 µs |
@@ -3573,6 +3573,13 @@ sync pattern. The targets are proposed, and the first run replaces them under
 J6, J7 and J9 measure recovery, reseed and the journal's shape, and are
 [RFC 28 §4.3](rfc-28-journal-format.md#4.3%20Benchmarks)'s; the setup and method here apply to
 them too.
+
+J1's per-call p99 at 16 writers is a queue, not a cost: with no storage at all
+(every write, sync and allocation answering at once), 4 KiB writes measured p99
+10–20 µs at one writer and 420–790 µs at 16, on one stream or on 16, on a
+10-core and a 4-core box, so the figure is the wait for a core and for the
+stream's lock rather than any one write's work, and a bound on it would bound
+the scheduler.
 
 Method: run J1 and J5 long enough to exhaust the device's write cache and report
 the rate after it; state each row's queue depth; repeat J1 with more data than
