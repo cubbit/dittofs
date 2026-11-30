@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // envDir names the environment variable holding the corpus directory.
@@ -50,8 +51,9 @@ type Entry struct {
 
 	// Tag, when set, builds the file rather than downloading it: git archive
 	// of the tag's tree from the repository at URL, under archivePrefix and
-	// archiveMtime. Download is then zero, since what the fetch receives is a
-	// git pack, and Stored pins the tar.
+	// archiveMtime, which needs git 2.42 or later on PATH. Download is then
+	// zero, since what the fetch receives is a git pack, and Stored pins the
+	// tar, so a git whose tar format differs is refused by its hash.
 	Tag string
 }
 
@@ -131,6 +133,11 @@ func Fetch(ctx context.Context, client *http.Client, dir string, entries []Entry
 	var errs []error
 
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+
 		if err := fetch(ctx, client, dir, e); err != nil {
 			errs = append(errs, fmt.Errorf("corpus %s/%s: %w", e.Kind, e.Name, err))
 		}
@@ -171,12 +178,13 @@ func fetch(ctx context.Context, client *http.Client, dir string, e Entry) error 
 
 	defer func() { _ = os.Remove(tmp.Name()) }() // a no-op once renamed
 
-	get := download
 	if e.Tag != "" {
-		get = func(ctx context.Context, _ *http.Client, e Entry, f *os.File) error { return archive(ctx, e, f) }
+		err = archive(ctx, e, tmp)
+	} else {
+		err = download(ctx, client, e, tmp)
 	}
 
-	if err := get(ctx, client, e, tmp); err != nil {
+	if err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -240,18 +248,23 @@ func download(ctx context.Context, client *http.Client, e Entry, f *os.File) err
 
 // archive writes e's tar to f, built by git archive from the tree of e's tag,
 // and checks its stored hash. The tag is fetched into a bare repository beside
-// f, removed once the tar is written. git runs with no user or system
-// configuration and none of the caller's GIT_ variables, so neither a setting
-// such as tar.umask nor an attributes file outside the tree changes the tar.
+// f under one name per entry, so a fetch killed part-way leaves at most one,
+// which the next fetch removes; it is removed once the tar is written. git
+// runs with no user or system configuration, no templates and none of the
+// caller's GIT_ variables, so neither a setting nor an attributes file outside
+// the tree changes the tar, and the umask is pinned at git's default. A
+// transfer slower than 1 KB/s for a minute fails the fetch rather than
+// hanging it, as the download's header timeout does.
 func archive(ctx context.Context, e Entry, f *os.File) error {
-	repo, err := os.MkdirTemp(filepath.Dir(f.Name()), "."+e.Name+".git")
-	if err != nil {
+	repo := filepath.Join(filepath.Dir(f.Name()), "."+e.Name+".git")
+	if err := os.RemoveAll(repo); err != nil {
 		return err
 	}
 
 	defer func() { _ = os.RemoveAll(repo) }()
 
-	env := []string{"HOME=" + repo, "XDG_CONFIG_HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
+	env := []string{"HOME=" + repo, "XDG_CONFIG_HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+		"GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME=60"}
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
 			env = append(env, kv)
@@ -263,6 +276,7 @@ func archive(ctx context.Context, e Entry, f *os.File) error {
 
 		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
 		cmd.Env, cmd.Stdout, cmd.Stderr = env, stdout, &stderr
+		cmd.WaitDelay = 10 * time.Second // a helper git started keeps the pipes open after a cancel
 
 		if err := cmd.Run(); err != nil {
 			if ctx.Err() != nil {
@@ -275,7 +289,11 @@ func archive(ctx context.Context, e Entry, f *os.File) error {
 		return nil
 	}
 
-	if err := git(nil, "init", "-q", "--bare"); err != nil {
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		return err
+	}
+
+	if err := git(nil, "init", "-q", "--bare", "--template="); err != nil {
 		return err
 	}
 

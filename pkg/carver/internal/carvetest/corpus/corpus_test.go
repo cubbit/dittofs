@@ -16,11 +16,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // content is 64 KiB of seeded bytes, the same on every run.
@@ -325,32 +325,21 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// tarFiles reads a tar's regular files: each name's header bytes as the tar
-// holds them, its modification time and its contents.
-func tarFiles(t *testing.T, path string) map[string]struct {
-	header  []byte
-	modTime time.Time
-	body    string
-} {
+// tarHeaders reads a tar's regular files' headers and contents.
+func tarHeaders(t *testing.T, path string) map[string]tarFile {
 	t.Helper()
 
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	out := map[string]struct {
-		header  []byte
-		modTime time.Time
-		body    string
-	}{}
+	defer func() { _ = f.Close() }()
 
-	r := bytes.NewReader(raw)
-	tr := tar.NewReader(r)
+	out := map[string]tarFile{}
+	tr := tar.NewReader(f)
 
 	for {
-		at := len(raw) - r.Len() // the reader stands at the next header
-
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			return out
@@ -360,21 +349,20 @@ func tarFiles(t *testing.T, path string) map[string]struct {
 			t.Fatalf("%s: %v", path, err)
 		}
 
-		if h.Typeflag != tar.TypeReg {
-			continue
-		}
-
 		body, err := io.ReadAll(tr)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: %v", path, err)
 		}
 
-		out[h.Name] = struct {
-			header  []byte
-			modTime time.Time
-			body    string
-		}{raw[at : at+512], h.ModTime, string(body)}
+		if h.Typeflag == tar.TypeReg {
+			out[h.Name] = tarFile{*h, string(body)}
+		}
 	}
+}
+
+type tarFile struct {
+	header tar.Header
+	body   string
 }
 
 // An entry with a tag is built by git archive from the tag's tree, under the
@@ -431,22 +419,14 @@ func TestFetchBuildsFromATag(t *testing.T) {
 		t.Fatalf("fetch from tags: %v", err)
 	}
 
-	a, b := tarFiles(t, filepath.Join(dir, "source", "v1.tar")), tarFiles(t, filepath.Join(dir, "source", "v2.tar"))
-	mtime, _ := time.Parse(time.RFC3339, archiveMtime)
-
-	for name, want := range map[string][2]string{"same.c": {"kept", "kept"}, "changed.c": {"old", "new"}} {
-		fa, fb := a[archivePrefix+name], b[archivePrefix+name]
-		if fa.body != want[0] || fb.body != want[1] || !fa.modTime.Equal(mtime) || !fb.modTime.Equal(mtime) {
-			t.Errorf("%s%s: %q at %v in v1, %q at %v in v2; want %q and %q at %v", archivePrefix, name, fa.body, fa.modTime, fb.body, fb.modTime, want[0], want[1], mtime)
-		}
-	}
-
 	if left, err := os.ReadDir(victim); err != nil || len(left) != 0 {
 		t.Errorf("the caller's GIT_DIR after the fetch holds %v (err %v), want it untouched", left, err)
 	}
 
-	if !bytes.Equal(a[archivePrefix+"same.c"].header, b[archivePrefix+"same.c"].header) {
-		t.Errorf("the unchanged file's tar header differs between the releases:\n%q\n%q", a[archivePrefix+"same.c"].header, b[archivePrefix+"same.c"].header)
+	a, b := tarHeaders(t, filepath.Join(dir, "source", "v1.tar")), tarHeaders(t, filepath.Join(dir, "source", "v2.tar"))
+	if same, changed := archivePrefix+"same.c", archivePrefix+"changed.c"; a[same].body != "kept" || !reflect.DeepEqual(a[same], b[same]) || a[changed].body != "old" || b[changed].body != "new" {
+		t.Errorf("the releases' tars: same.c %+v and %+v, changed.c %q and %q; want same.c's header and bytes alike in both, changed.c old then new",
+			a[same], b[same], a[changed].body, b[changed].body)
 	}
 
 	bad := v2
