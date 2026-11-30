@@ -323,7 +323,7 @@ func (r *rig) awaitReady(t *testing.T, n int) {
 
 // hold is the capacity's Hold func: a recording wrapper around the pool's
 // Hold, with the spy and the fault the test set.
-func (r *rig) hold(n int) (*segment.Hold, error) {
+func (r *rig) hold(n, slack int) (*segment.Hold, error) {
 	r.holds.Add(1)
 	if spy := r.holdSpy; spy != nil {
 		spy(n)
@@ -333,7 +333,7 @@ func (r *rig) hold(n int) (*segment.Hold, error) {
 			return nil, err
 		}
 	}
-	return r.pool.Hold(n)
+	return r.pool.Hold(n, slack)
 }
 
 // failHolds makes the next times holds fail with err in place of the pool,
@@ -2040,5 +2040,63 @@ func TestTake_ShareRefusalStaleFigureLeavesOutHeldCopies(t *testing.T) {
 				t.Fatalf("Stale = %d with a held copy of 600 and a drift of %d, want %d", ns.Stale, tt.drift, tt.drift)
 			}
 		})
+	}
+}
+
+// TestTake_HoldsTheSlackBesideTheSplit checks a partly covered write the
+// pool can serve whole holds the borrowed slack beside the split's own
+// pieces: the spare insures the one piece another writer's landing can push
+// the write's first cut into, and the pool is asked for both.
+func TestTake_HoldsTheSlackBesideTheSplit(t *testing.T) {
+	o := std()
+	o.spares, o.room = 2, testCap/2
+	r := newRig(t, o)
+
+	var asked atomic.Int64
+	r.holdSpy = func(n int) {
+		if n != 2 {
+			t.Errorf("the pool was asked for %d spares, want the split's 1 beside the slack 1", n)
+		}
+		asked.Add(1)
+	}
+	q := req()
+	// A write whose rest over the room crosses one segment: the split's
+	// one piece, the slack's one beside it.
+	q.Payload = r.room() + 100
+	g := r.grant(t, q)
+	if asked.Load() != 1 {
+		t.Fatalf("the pool was asked %d times, want the one hold", asked.Load())
+	}
+	if g.Hold() == nil {
+		t.Fatal("the grant over a served pool carries no hold, want the split's beside the slack")
+	}
+	g.Release()
+}
+
+// TestTake_TheShortPoolWaivesTheSlackNotTheDemand pins the wave-off's figure:
+// a pool whose ready set cannot serve the slack takes the write back to the
+// split's own pieces — the hold asks one, not two, and the refusal that
+// still meets it names the demand's own one spare, never the slack the
+// tight regime declined to borrow.
+func TestTake_TheShortPoolWaivesTheSlackNotTheDemand(t *testing.T) {
+	o := std()
+	o.spares, o.room = 0, testCap/2
+	r := newRig(t, o)
+
+	var asked atomic.Int64
+	r.holdSpy = func(n int) {
+		if n != 1 {
+			t.Errorf("the pool was asked for %d spares, want the split's 1 with the slack waived", n)
+		}
+		asked.Add(1)
+	}
+	q := req()
+	q.Payload = r.room() + 100
+	ns := r.refused(t, q, core.LimitSpare)
+	if asked.Load() != 1 {
+		t.Fatalf("the pool was asked %d times, want the one hold", asked.Load())
+	}
+	if ns.Missing != 1 {
+		t.Fatalf("the short pool's refusal names %d missing, want the demand's own 1: the slack changes no figure the tight regime answers with", ns.Missing)
 	}
 }

@@ -94,9 +94,11 @@ type Config struct {
 	// the ready ones less those owed to open holds.
 	ReadySpares func() int
 
-	// Hold takes n content spares from the pool, held for the grant and
-	// returned to it when the write no longer needs them.
-	Hold func(n int) (*segment.Hold, error)
+	// Hold reserves n content spares from the pool for the grant, returned
+	// when the write no longer needs them; slack of them are borrowed —
+	// held without the pool's content goal making a segment for them (see
+	// Pool.Hold).
+	Hold func(n, slack int) (*segment.Hold, error)
 
 	// BelowHalf reports whether the headroom's drawing side — its size
 	// without the open reserve — has fallen below half while the journal
@@ -568,7 +570,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// Wrote, and the section's grants below are what keep two takes on one
 	// stream from claiming one window. The read stays honest against a roll a
 	// landing is still making only because the stream publishes no room
-	// between a fresh segment's install and the first reservation after it:
+	// between a fresh segment's install and the roller's own reservation:
 	// the record that rolled owns that window. A stream that published it
 	// here hands a take a window its own pending record consumes, and the
 	// grant sizes its hold a spare short of the rolls its write makes.
@@ -612,7 +614,8 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	roomLeft := roomNow - c.grantedRoom[r.Stream]
 	var (
 		roomPart int64 // the room bytes this grant covers
-		sparesN  int   // the spares the pieces beyond the room need
+		sparesN  int   // the spares the pieces beyond the room need, slack included
+		slack    int   // the spares of them beyond the split: held, never seated against the maximum
 	)
 	switch {
 	case r.Payload <= roomLeft:
@@ -626,12 +629,73 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		// The spare count and the journal-maximum seats below keep no
 		// slack either: the piece a displaced write draws beyond them is
 		// the unreserved roll of the window above.
+		//
+		// decision: a covered write keeps no slack. A spare-holding
+		// writer can place into its claim and leave it one unreserved
+		// roll, which a pool that cannot refill refuses mid-write —
+		// the window this and every other covered claim leaves, named
+		// here rather than closed, for a slack spare per covered write
+		// would hold one over every small same-stream write. Withdrawn
+		// when placement stops a grant at its claim.
 		roomPart = min64(bytes+format.CatalogEntrySize, max(roomLeft, 0))
 	case roomLeft > 0:
 		roomPart = roomLeft
-		sparesN = sparesBeyondRoom(r.Payload, roomLeft, c.cfg.SegmentCap)
+		// The hold carries the pieces the split draws past the claimable
+		// room, and one spare more: the piece a displaced write draws
+		// beyond them. The room between this take and this write's appends
+		// can be spent by more than the room's own writers (see the split's
+		// comment above): whatever spent it, only the write's first cut
+		// moves, so its appends draw at most one piece beyond the split —
+		// an unreserved roll when the hold carries exactly the split's
+		// pieces, which on a pool the pool cannot refill meets the write
+		// mid-flight, past the pieces it already landed. The extra spare
+		// is held for that one piece and returns with the grant's at
+		// Release when nothing displaced the write; a held spare costs
+		// the pool only while the write is in flight. The whole-record
+		// covered case above keeps none: a claim the room covers whole
+		// dies only with the segment whole, and the window that leaves —
+		// its piece landing after a seal — draws on the spare pool at the
+		// moment it landed, an amount the sealer's own accounting names
+		// and no admission can hold for the write in flight.
+		//
+		// The slack spare is held but never seated against the journal's
+		// maximum below: the pool excludes it from its content goal, so the
+		// refill builds no segment for it and it borrows one of the ready
+		// set instead — a spare whose cap the footprint already counts —
+		// and the piece it insures may never draw, so no segment the
+		// maximum must afford exists on its account. A hold that cannot
+		// serve the slack answers with the pool's own refusal at once.
+		sparesN = sparesBeyondRoom(r.Payload, roomLeft, c.cfg.SegmentCap) + 1
+		slack = 1
 	default:
 		sparesN = sparesBeyondRoom(r.Payload, 0, c.cfg.SegmentCap)
+	}
+	if slack > 0 {
+		// decision: the slack spare rides the hold only while the pool's
+		// snapshot says it can serve the whole of it. A pool that cannot —
+		// the tight regime at a share's or the journal's limit, where the
+		// ready set runs exactly at the split's pieces — answers the write
+		// exactly as before, and its displaced writes can still meet the
+		// pool's refusal mid-flight; the narrower waives the guarantee for
+		// the one regime that already refuses whole writes at the hold, and
+		// is withdrawn when an admission may take the slack from holds
+		// ahead of an unreserved take instead.
+		//
+		// decision: the check reads the snapshot taken before the
+		// section, while the Hold itself runs outside the section after
+		// it, so two takes on one pool can both pass it on the same
+		// snapshot and the second hold is then refused whole — although
+		// sparesN-1 would have been served. Both halves fail closed: the
+		// refused write answers at once and is retried, and it carries no
+		// slack past a hold that could not serve it whole.
+		cover := readySnap - c.pendingSeats
+		if cover < 0 {
+			cover = 0
+		}
+		if readySpares(cover, sparesN) < sparesN {
+			sparesN--
+			slack = 0
+		}
 	}
 
 	// The pieces the write will publish: one record per segment its split can
@@ -777,6 +841,13 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		if cover < 0 {
 			cover = 0
 		}
+		// The need the maximum sees is the split's pieces alone: the slack
+		// spare is an already-ready segment the footprint counts, held by
+		// the pool's own answer below rather than seated here.
+		// The need is the split's pieces alone — slack never seats: the
+		// wave-off above established cover ≥ sparesN before slack counted,
+		// so the whole hold, slack included, finds ready coverage whenever
+		// the need below is nonzero.
 		if uncovered := sparesN - readySpares(cover, sparesN); uncovered > 0 {
 			seats = uncovered
 			// The reserved need is k whole segments at the cap, the
@@ -858,7 +929,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// limit's own, the filesystem's ENOSPC among them, passes through as
 	// itself and neither counts nor spans.
 	if sparesN > 0 {
-		hold, err := c.cfg.Hold(sparesN)
+		hold, err := c.cfg.Hold(sparesN, slack)
 		c.clearSeats(seats)
 		if err != nil {
 			c.releaseReservation(r.Tag, r.Stream, roomPart, bytes)

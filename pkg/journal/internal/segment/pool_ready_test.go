@@ -26,7 +26,7 @@ func TestPoolReadyContent(t *testing.T) {
 
 	// A hold of one owes a spare: what an unreserved take can reach is the
 	// one left.
-	h, err := p.Hold(1)
+	h, err := p.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("Hold(1) over two ready spares: %v", err)
 	}
@@ -37,7 +37,7 @@ func TestPoolReadyContent(t *testing.T) {
 
 	// A hold for both spares leaves nothing an unreserved take can reach,
 	// while two still sit ready.
-	h2, err := p.Hold(2)
+	h2, err := p.Hold(2, 0)
 	if err != nil {
 		t.Fatalf("Hold(2) over two ready spares: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestPoolReadyContent(t *testing.T) {
 	// spares stand ready as before. The maximum holds exactly the two, so a
 	// hold of one more than the class holds is refused by the pool, with the
 	// spares it fell short by named.
-	_, err = p.Hold(3)
+	_, err = p.Hold(3, 0)
 	if err == nil {
 		t.Fatal("a Hold of 3 over 2 ready spares was not refused")
 	}

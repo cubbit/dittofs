@@ -1,8 +1,10 @@
 package segment_test
 
 import (
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -71,8 +73,8 @@ func TestStreamRoom(t *testing.T) {
 // TestStreamRoomFollowsTheSegmentsLife checks the room Room reads without the
 // append lock against every section that moves it: a reservation lowers it to
 // the stream's own fit figure, a seal and an end of the segment by a failed
-// write zero it, and the segment that takes over after a seal reports its own
-// room from its first record on.
+// write zero it, the segment a roll installs reads zero until the roller's
+// record is reserved, and it reports its own room from that record on.
 func TestStreamRoomFollowsTheSegmentsLife(t *testing.T) {
 	e := streamOver(t, streamCap, func(streamEnv) {})
 	fid := streamFileID(1)
@@ -94,19 +96,14 @@ func TestStreamRoomFollowsTheSegmentsLife(t *testing.T) {
 	}
 
 	// The roll the next append makes installs a segment before the append
-	// relocks for its reservation: Room read in that gap is the zero the
-	// seal left, not the fresh segment's own figure. The record the roll
-	// was for owns that room — it reserves it in a moment — so a read that
-	// published it early would hand the admission a stale-high window its
-	// grant would size its spares short of; the first record's reservation
-	// is what publishes the segment's room.
+	// relocks for its reservation: Room read in that gap is zero.
 	installed := int64(-1)
 	e.s.SetRolledHook(func() { installed = e.s.Room() })
 	h, body = streamWriteHeader(fid, 1000, make([]byte, 1000), 0, core.Version{Counter: 2})
 	second := streamAppendWrite(t, e, h, body)
 	e.s.SetRolledHook(nil)
 	if installed != 0 {
-		t.Fatalf("after the roll installed a segment, before its first reservation, Room = %d, want 0", installed)
+		t.Fatalf("after the roll installed a segment, before the roller's reservation, Room = %d, want 0", installed)
 	}
 	if second.Loc.Segment == first.Loc.Segment {
 		t.Fatalf("the append after the seal landed in the sealed segment %d", first.Loc.Segment)
@@ -124,5 +121,75 @@ func TestStreamRoomFollowsTheSegmentsLife(t *testing.T) {
 	}
 	if got := e.s.Room(); got != 0 {
 		t.Fatalf("after a failed write ended the segment, Room = %d, want 0", got)
+	}
+}
+
+// TestStreamRollerRecordLandsFirstInItsSegment checks that the segment a roll
+// installs takes its roller's record before any other append's: the roller's
+// admission sized its pieces for that segment, so an append landing there
+// first would leave the roller's record a roll its hold never counted. The
+// roller is parked between the install and its reservation, and an append
+// that fits the new segment is sent meanwhile: it must park behind the
+// roller, and land after its record once the roller goes on.
+func TestStreamRollerRecordLandsFirstInItsSegment(t *testing.T) {
+	e := streamOver(t, streamCap, func(streamEnv) {})
+	h, body := streamWriteHeader(streamFileID(1), 0, make([]byte, 1000), 0, core.Version{Counter: 1})
+	streamAppendWrite(t, e, h, body)
+	if _, err := e.s.Seal(false); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+
+	type result struct {
+		p   segment.Placed
+		err error
+	}
+	installed, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	e.s.SetRolledHook(func() { close(installed); <-release })
+	parked := make(chan struct{}, 1)
+	e.s.SetRollerFirstHook(func() {
+		select {
+		case parked <- struct{}{}:
+		default:
+		}
+	})
+
+	roller := make(chan result, 1)
+	go func() {
+		h, b := streamWriteHeader(streamFileID(1), 1000, make([]byte, 1000), 0, core.Version{Counter: 2})
+		p, err := e.s.Append(h, b)
+		roller <- result{p, err}
+	}()
+	select {
+	case <-installed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the roll never installed its segment")
+	}
+
+	other := make(chan result, 1)
+	go func() {
+		h, b := streamWriteHeader(streamFileID(2), 0, make([]byte, 100), 0, core.Version{Counter: 3})
+		p, err := e.s.Append(h, b)
+		other <- result{p, err}
+	}()
+	select {
+	case <-parked:
+	case r := <-other:
+		t.Fatalf("an append landed at offset %d of segment %d (err %v) before the roller's record, want it parked behind the roller", r.p.Loc.Off, r.p.Loc.Segment, r.err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the second append neither landed nor parked")
+	}
+	once.Do(func() { close(release) })
+
+	a, b := <-roller, <-other
+	if a.err != nil || b.err != nil {
+		t.Fatalf("roller err %v, other err %v, want both nil", a.err, b.err)
+	}
+	if a.p.Loc.Off != format.SegmentHeaderSize {
+		t.Fatalf("the roller's record landed at offset %d of its segment, want %d, the first slot", a.p.Loc.Off, format.SegmentHeaderSize)
+	}
+	if b.p.Loc.Segment != a.p.Loc.Segment || b.p.Loc.Off <= a.p.Loc.Off {
+		t.Fatalf("the other append landed at %d:%d, want after the roller's record at %d:%d", b.p.Loc.Segment, b.p.Loc.Off, a.p.Loc.Segment, a.p.Loc.Off)
 	}
 }

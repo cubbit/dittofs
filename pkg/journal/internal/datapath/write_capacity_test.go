@@ -14,6 +14,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
@@ -706,7 +707,7 @@ func TestWriteAt_SpareThenRetrySucceeds(t *testing.T) {
 		return c.pool.Counters().Spares >= 2*testStreams+testOpeningSpares
 	})
 	gate(true)
-	hold, err := c.pool.Hold(2*testStreams + testOpeningSpares)
+	hold, err := c.pool.Hold(2*testStreams+testOpeningSpares, 0)
 	if err != nil {
 		t.Fatalf("Hold: %v", err)
 	}
@@ -1194,6 +1195,149 @@ func TestWriteAt_SameStreamWritersNeverMeetMidWriteRefusal(t *testing.T) {
 	}
 }
 
+// TestWriteAt_DisplacedRoomSpendsTheHoldsOwnSpare pins the guarantee a plain
+// write's admission makes: whatever spends the room it claimed between its
+// take and its appends — another writer whose grant holds spares placing its
+// first piece there among them — the write still answers whole, on the
+// spare its own hold carried for the one piece the displacement draws
+// beyond its split, never on the pool's ready set: a take-refusal
+// mid-flight, past the pieces a write already landed, is the failure
+// TestWriteAt_SameStreamWritersNeverMeetMidWriteRefusal forbids.
+//
+// The staging is event-ordered, no timer: the claiming write parks between
+// its admission and its pieces, the spare-holding write runs wholly inside
+// that window and places its piece in the claimed room, parks after the
+// piece with its grant — and its held spare — still open, and every ready
+// spare left over is held aside before the claimer's pieces go, so the one
+// spare that can still answer for its displacement is the one the
+// admission itself named.
+func TestWriteAt_DisplacedRoomSpendsTheHoldsOwnSpare(t *testing.T) {
+	// Both parked writes leave whatever the test's own path: any failed
+	// assertion releases them, or the core's cleanup would wait on writes
+	// nothing answers. Defers, not t.Cleanup registrations, so they run
+	// before the core's own registered cleanup can wait on the writes.
+	var armed, seenBefore, seenAfter atomic.Bool
+	claimed, holderPiece := make(chan struct{}), make(chan struct{})
+	var releaseClaim, releaseHolder sync.Once
+	claimGo, holderGo := make(chan struct{}), make(chan struct{})
+	letClaim := func() { releaseClaim.Do(func() { close(claimGo) }) }
+	letHolder := func() { releaseHolder.Do(func() { close(holderGo) }) }
+	defer letClaim()
+	defer letHolder()
+
+	c, seam := newTestCore(t, func(o *coreOptions) {
+		// The first append past the arm parks: the claiming write's, and
+		// only it, before any of its pieces. The first piece that lands
+		// after the arm parks its write: the holder's, and only it, with
+		// its grant — and the spare its hold carries — still open.
+		o.beforeAppend = func() {
+			if armed.Load() && seenBefore.CompareAndSwap(false, true) {
+				close(claimed)
+				<-claimGo
+			}
+		}
+		o.afterAppend = func() {
+			if armed.Load() && seenAfter.CompareAndSwap(false, true) {
+				close(holderPiece)
+				<-holderGo
+			}
+		}
+	})
+	s := mustShare(t, c, 1)
+	warm, claimer, holder := testFile(1), testFile(3), testFile(5)
+	files := []core.FileID{warm, claimer, holder}
+	for _, f := range files {
+		if streamOf(c, f) != streamOf(c, files[0]) {
+			t.Fatal("the fixture's files must share one stream")
+		}
+	}
+	ctx := context.Background()
+	// The fresh pool readies the content target beside its opening spare.
+	awaitSettledSpares(t, c, 2*testStreams+testOpeningSpares)
+	// One small record warms the stream's active segment, so it publishes
+	// a room window a later take can claim. The roll spends the opening
+	// spare, so the pool settles back at its content target alone.
+	if _, err := c.WriteAt(ctx, s, warm, 0, make([]byte, 8), 1); err != nil {
+		t.Fatalf("the warm-up write: %v", err)
+	}
+	awaitSettledSpares(t, c, 2*testStreams)
+	room := c.Streams().For(warm).Room()
+	if room <= 0 {
+		t.Fatalf("the warmed stream publishes a room of %d, want one a grant can claim", room)
+	}
+
+	// The maker makes nothing while the writes run, so no refill hides the
+	// figure the leftover drain leaves.
+	if err := seam.Schedule(kit.Failing(kit.OpAllocate, "*", 0, errMakeSpares)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	// The claiming write: its split puts its first cut inside the published
+	// window and a 700-byte tail past it, one piece in the room. The
+	// spare-holding write: roomless at its take, a piece that fits the
+	// claimed window with room to spare. The claimer's own writes draw
+	// first below, once the leftover ready set is drained.
+	claimAsk := room + 700
+	holderAsk := room - 600
+
+	armed.Store(true)
+	claimerErr := make(chan error, 1)
+	go func() {
+		_, err := c.WriteAt(ctx, s, claimer, 0, make([]byte, claimAsk), 1)
+		claimerErr <- err
+	}()
+	<-claimed
+
+	holderErr := make(chan error, 1)
+	go func() {
+		_, err := c.WriteAt(ctx, s, holder, 0, make([]byte, holderAsk), 1)
+		holderErr <- err
+	}()
+	<-holderPiece // its piece landed in the claimed window; its grant holds.
+
+	// Every ready spare neither write's own hold took is drained, so the
+	// claimer's displaced piece answers on its hold's spare or not at all.
+	// The drain closes before the settled check below, for the figure it
+	// holds is a fixture's, not a write's.
+	// The drain guards the empty pool: a Hold of nothing is a caller bug
+	// that panics, and a fixture whose two writes took everything must
+	// fail on its own figure, not on the drain's.
+	var leftover *segment.Hold
+	if n := int(c.pool.ReadyContent()); n > 0 {
+		drain, derr := c.pool.Hold(n, 0)
+		if derr != nil {
+			t.Fatalf("draining the leftover ready spares: %v", derr)
+		}
+		leftover = drain
+	}
+	if leftover != nil {
+		defer leftover.Close()
+	}
+
+	letClaim() // the claimer's pieces go; the stolen window stands between them.
+	errClaim := <-claimerErr
+	if errClaim != nil {
+		// A refused claimer met the drain mid-flight: the spare-refusal
+		// naming it, past the piece it already landed — the exact failure
+		// the slack exists to prevent.
+		t.Fatalf("the claiming write: %v, want nil", errClaim)
+	}
+	letHolder()
+	if err := <-holderErr; err != nil {
+		t.Fatalf("the spare-holding write: %v", err)
+	}
+	// Both answers whole: the claimer's pieces read back, its tail past the
+	// stolen window and its slack spare back with the pool.
+	readBack(t, c, claimer, 0, claimAsk)
+	readBack(t, c, holder, 0, holderAsk)
+	if leftover != nil {
+		leftover.Close()
+	}
+	waitIn(t, 5*time.Second, "the pool to hold nothing more", func() bool {
+		pc := c.pool.Counters()
+		return pc.Held == 0
+	})
+}
+
 // errChain yields every NoSpaceError inside err, joined or wrapped.
 func errChain(err error) map[*core.NoSpaceError]struct{} {
 	out := map[*core.NoSpaceError]struct{}{}
@@ -1439,7 +1583,7 @@ func TestWriteAtLimitNamesHeadroomOverSpare(t *testing.T) {
 
 	// Drain the ready content spares, so the write's own hold would be the
 	// pool's refusal: only the order the refusal names is left to observe.
-	hold, err := c.pool.Hold(2)
+	hold, err := c.pool.Hold(2, 0)
 	if err != nil {
 		t.Fatalf("draining the pool's ready spares: %v", err)
 	}
@@ -1613,5 +1757,90 @@ func TestWriteAt_FullDeviceHoldAnswersENOSPC(t *testing.T) {
 	}
 	if got := c.ReservationRefused(); got != beforeRefused {
 		t.Fatalf("ReservationRefused rose to %d, want the %d it was", got, beforeRefused)
+	}
+}
+
+// TestWriteAt_ThePoolReturnsToItsTargetAfterABorrowedSpare checks the slack
+// spare costs the pool nothing once the write it insured is home: a partly
+// covered write borrows one spare for the piece a displacement could draw,
+// and with the maker running the whole time, nothing in its hold raises the
+// pool's content goal, no segment is made for the borrowed one and its
+// return leaves the pool exactly at the target the refill keeps.
+//
+// The staging is what makes the row's red deterministic: the write parks
+// between its take and its appends — its grant's hold open, the maker free —
+// until the refill has served whatever goal the hold names, so the extra
+// segment a goal-counted slack builds is really standing when the write
+// goes home. The parked write leaves on the close whatever the test's own
+// path, for a failed assertion must not strand a write on the seam (a
+// defer, before the core's own cleanup can wait on it).
+func TestWriteAt_ThePoolReturnsToItsTargetAfterABorrowedSpare(t *testing.T) {
+	var armed, parked atomic.Bool
+	held, release := make(chan struct{}), make(chan struct{})
+	var letWrite sync.Once
+	letOut := func() { letWrite.Do(func() { close(release) }) }
+	defer letOut()
+
+	c, _ := newTestCore(t, func(o *coreOptions) {
+		o.beforeAppend = func() {
+			if armed.Load() && parked.CompareAndSwap(false, true) {
+				close(held)
+				<-release
+			}
+		}
+	})
+	s := mustShare(t, c, 1)
+	ctx := context.Background()
+	// The fresh pool readies the content target beside its opening spare.
+	awaitSettledSpares(t, c, 2*testStreams+testOpeningSpares)
+	// One small record warms the stream's active segment, spending the
+	// opening spare, so a room window the next take can claim is published
+	// and the pool settles at its content target alone.
+	if _, err := c.WriteAt(ctx, s, testFile(1), 0, make([]byte, 8), 1); err != nil {
+		t.Fatalf("the warm-up write: %v", err)
+	}
+	awaitSettledSpares(t, c, 2*testStreams)
+	target := 2 * testStreams
+
+	// One partly covered write — the room the warmup published carries its
+	// head, the rest rolls — with nothing displacing it: its grant borrows
+	// the slack spare, spends none of it, and returns it at Release.
+	room := c.Streams().For(testFile(1)).Room()
+	if room <= 0 {
+		t.Fatalf("the warmed stream publishes a room of %d, want one a grant can claim", room)
+	}
+	f := testFile(3)
+	armed.Store(true)
+	writeErr := make(chan error, 1)
+	go func() {
+		_, err := c.WriteAt(ctx, s, f, 0, make([]byte, room+64), 1)
+		writeErr <- err
+	}()
+	<-held // the write's grant holds; the maker is free to serve the goal.
+	// Wait until the refill has carried the ready set past the target: the
+	// goal a slack-excluding hold names lands the pool at the target and one
+	// genuine spare, exactly what the write's tail will take — while a goal
+	// that counted the slack has an extra standing by now, the residue the
+	// write's return leaves parked.
+	waitIn(t, 5*time.Second, "the refill to serve the goal the hold names", func() bool {
+		return c.pool.Counters().Spares > int64(target)
+	})
+	letOut() // the write lands its pieces and returns its grant's borrow.
+
+	if err := <-writeErr; err != nil {
+		t.Fatalf("the partly covered write: %v", err)
+	}
+	// The borrow is home and the maker is free: the pool settles exactly at
+	// its target with nothing held. The bound is the assertion — the pool a
+	// goal-counted slack parks at has its extra already standing.
+	waitIn(t, 5*time.Second, "the pool to settle back at its target", func() bool {
+		pc := c.pool.Counters()
+		return pc.Spares == int64(target) && pc.Held == 0
+	})
+	if got := c.pool.Counters().Held; got != 0 {
+		t.Fatalf("the pool holds %d spares after the write, want none: %+v", got, c.pool.Counters())
+	}
+	if got := c.pool.Counters().Spares; got != int64(target) {
+		t.Fatalf("the pool settled at %d ready spares, want its target %d: the borrowed spare grew the ready set", got, target)
 	}
 }

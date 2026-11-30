@@ -197,6 +197,13 @@ type Pool struct {
 	// conditions that read it beside the ready lengths, and is an atomic so
 	// Counters reads it without the lock.
 	held atomic.Int64
+	// slack is the part of the holds' spares the capacity's admission holds
+	// for a piece a room displacement may never draw and the pool's content
+	// goal must not make a segment for: a slack spare borrows from the
+	// ready set, and returning it leaves the pool at its target, never one
+	// over. Per-hold figures under mu keep it exact (see Hold). Guarded by
+	// mu, like held.
+	slack int64
 	// readyN mirrors len(ready) per class, stored under mu at every change, so
 	// Counters reads it without the lock.
 	readyN    [Reserve + 1]atomic.Int64
@@ -587,9 +594,19 @@ func (p *Pool) TakeReserveAbove(floor core.SegmentID) (core.SegmentID, error) {
 // pool for the reservation" — holding them ahead of need: the spares it holds
 // are not available to unreserved takes, so a reserved write never meets the
 // no-spare refusal while the pool can be refilled. n must be positive.
-func (p *Pool) Hold(n int) (*Hold, error) {
+//
+// slack of them are the borrow an admission holds for a piece its write's
+// room being spent may draw and may not: the pool's content goal excludes
+// them (see contentGoalLocked), so the refill builds no segment for one —
+// it is served and returned from the ready set the target readies, and its
+// return leaves the pool at its goal. slack above n or below zero is a
+// caller bug and panics, like n itself.
+func (p *Pool) Hold(n int, slack int) (*Hold, error) {
 	if n <= 0 {
 		panic(fmt.Sprintf("segment: a hold of %d spares reserves nothing a roll could take", n))
+	}
+	if slack < 0 || slack > n {
+		panic(fmt.Sprintf("segment: a hold of %d spares cannot count %d of them slack", n, slack))
 	}
 	defer p.Kick()
 
@@ -608,6 +625,16 @@ func (p *Pool) Hold(n int) (*Hold, error) {
 	// rather than inside it — the target exists so every stream can roll
 	// once without waiting for a spare — so the refill is what keeps an open
 	// reservation from consuming the spares the unreserved rolls need.
+	//
+	// decision: the slack part of a hold does not ride above the target —
+	// the goal subtracts it from the target's own term — so beside an open
+	// slack hold of K, unreserved takes find Content−K free spares and the
+	// refill does not make them back: the borrow is the slack's whole job,
+	// the take that insures a write against its room being spent takes the
+	// free spare another write would have rolled onto. The admission asks
+	// for slack only while the pool can serve the hold whole, so the figure
+	// an unreserved take fails on names its own shortfall, and the last
+	// free spare stands until the insuring write goes home.
 	//
 	// The demand is a level, the largest ask a refused Hold made, never a
 	// running sum: the same hold refused ten times before a make lands is
@@ -629,6 +656,11 @@ func (p *Pool) Hold(n int) (*Hold, error) {
 			// blames a shortage past the hold it refuses: capped at n.
 			missing = int64(n)
 		}
+		// The ask records the whole n, a slack portion included: through the
+		// admission a refused hold carries no slack — its wave-off drops the
+		// slack before it asks a pool short of the whole hold — so this
+		// makes nothing beyond a direct caller's ask, and that transient
+		// extra a make built goes to the next take that finds it.
 		if n > p.pending {
 			p.pending = n
 		}
@@ -640,8 +672,9 @@ func (p *Pool) Hold(n int) (*Hold, error) {
 	}
 	p.pending = 0
 	p.held.Add(int64(n))
+	p.slack += int64(slack)
 	p.mu.Unlock()
-	return &Hold{p: p, left: n}, nil
+	return &Hold{p: p, left: n, slack: slack}, nil
 }
 
 // Hold is a reservation's share of the pool's content spares. Its Take is a
@@ -651,8 +684,13 @@ func (p *Pool) Hold(n int) (*Hold, error) {
 // its Take returns core.ErrClosed, its Replace a no-op. The hold's fields
 // are guarded by its pool's mu, the capacity domain its type names.
 type Hold struct {
-	p      *Pool
-	left   int
+	p    *Pool
+	left int
+	// slack is the part of left the admission borrowed for a piece its
+	// write may never draw: consumed last by the hold's takes — the slack
+	// portion is the hold's trail — so what Close returns of it is the
+	// pool's borrowed-target figure back.
+	slack  int
 	closed bool
 }
 
@@ -695,6 +733,15 @@ func (h *Hold) Take() (core.SegmentID, error) {
 		// ahead of every unreserved write.
 		h.left--
 		h.p.held.Add(-1)
+		if h.slack > 0 && h.left < h.slack {
+			// This take draws the trail of the hold — the slack portion is
+			// its last spares — so the pool's slack figure goes with it
+			// and the content goal keeps naming only what the write still
+			// genuinely owes: a take of the split's own portion leaves the
+			// slack counted, for a displaced write may still draw it.
+			h.slack--
+			h.p.slack--
+		}
 		id, claimed := h.p.popLocked(Content)
 		h.p.mu.Unlock()
 		awaitRelease(claimed)
@@ -762,6 +809,8 @@ func (h *Hold) Close() {
 	}
 	h.closed = true
 	h.p.held.Add(-int64(h.left))
+	h.p.slack -= int64(h.slack)
+	h.slack = 0
 	h.left = 0
 	h.p.mu.Unlock()
 
@@ -1680,7 +1729,17 @@ func (p *Pool) contentGoalLocked() int {
 	if p.opening {
 		opening = 1
 	}
-	return max(p.t.Content, p.pending) + max(int(p.held.Load()), opening)
+	// The slack part of the holds — the spare an admission holds for a
+	// piece its write may never draw — is subtracted from the target term,
+	// not from the holds': the refill makes no segment for it, so the spare
+	// it borrows is one the reduced target readies and its return leaves
+	// the pool at its goal, never one over. The holds' own term keeps the
+	// whole of held including slack, so a refused hold's demand stays
+	// serviceable: the retry waits on ready − held, and held still names
+	// every spare the pool owes — subtracting slack there would have made
+	// ready − held fall short of the recorded demand by exactly the slack
+	// and the refill settle there, never serving the retry.
+	return max(p.t.Content-int(p.slack), p.pending) + max(int(p.held.Load()), opening)
 }
 
 // addOpening keeps the opening spare in the content goal for a stream built

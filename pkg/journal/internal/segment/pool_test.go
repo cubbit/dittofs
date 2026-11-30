@@ -356,7 +356,7 @@ func TestPoolHoldKeepsSparesFromUnreservedTake(t *testing.T) {
 	awaitCounters(t, "the two content spares ready", p,
 		func(c segment.PoolCounters) bool { return c.Spares == 2 })
 
-	h, err := p.Hold(2)
+	h, err := p.Hold(2, 0)
 	if err != nil {
 		t.Fatalf("Hold(2) over two ready spares: %v", err)
 	}
@@ -387,9 +387,9 @@ func TestPoolHoldKeepsSparesFromUnreservedTake(t *testing.T) {
 	// maximum holds nothing more, so the pool stands at 0 ready and a
 	// Hold(1) is a whole hold short: 1 missing. A Hold(3) over nothing is
 	// short 3.
-	_, err = p.Hold(1)
+	_, err = p.Hold(1, 0)
 	assertSpareRefusal(t, "the hold of 1 over none ready", err, 1)
-	_, err = p.Hold(3)
+	_, err = p.Hold(3, 0)
 	assertSpareRefusal(t, "the hold of 3 over none ready", err, 3)
 	if c := p.Counters(); c.Held != 0 {
 		t.Fatalf("after the refused holds the pool owes %d spares, want none: a refusal changes nothing", c.Held)
@@ -419,7 +419,7 @@ func TestPoolHoldReplaceGoesAheadOfUnreserved(t *testing.T) {
 	// refills until the last one is freed.
 	h := seam.HoldFirst(t, kit.OpCreate, "*")
 
-	hold, err := p.Hold(1)
+	hold, err := p.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("Hold(1) over the ready spare: %v", err)
 	}
@@ -550,7 +550,7 @@ func TestPoolAdoptCountsTowardClassAtCap(t *testing.T) {
 	// Before Start, nothing is taken: the directory sync has not returned.
 	_, err := p.Take(segment.Content)
 	assertSpareRefusal(t, "the take before Start", err, 1)
-	if _, err := p.Hold(1); err == nil {
+	if _, err := p.Hold(1, 0); err == nil {
 		t.Fatal("a hold before Start succeeded, want the spare refusal")
 	} else {
 		assertSpareRefusal(t, "the hold before Start", err, 1)
@@ -909,7 +909,7 @@ func TestPoolStopJoinsWorkerAndKeepsSpares(t *testing.T) {
 	if _, err := p.Take(segment.Content); !errors.Is(err, core.ErrClosed) {
 		t.Fatalf("the take after Stop: %v, want ErrClosed", err)
 	}
-	if _, err := p.Hold(1); !errors.Is(err, core.ErrClosed) {
+	if _, err := p.Hold(1, 0); !errors.Is(err, core.ErrClosed) {
 		t.Fatalf("the hold after Stop: %v, want ErrClosed", err)
 	}
 	p.Stop()
@@ -968,7 +968,7 @@ func TestPoolRaceTakesHoldsAndRefill(t *testing.T) {
 						mu.Unlock()
 					}
 				case 1:
-					h, err := p.Hold(1)
+					h, err := p.Hold(1, 0)
 					if err == nil {
 						id, terr := h.Take()
 						var ns *core.NoSpaceError
@@ -1026,7 +1026,7 @@ func TestPoolHoldCloseReturnsSparesToUnreservedTakes(t *testing.T) {
 		awaitCounters(t, "the two content spares ready", p,
 			func(c segment.PoolCounters) bool { return c.Spares == 2 })
 
-		h, err := p.Hold(2)
+		h, err := p.Hold(2, 0)
 		if err != nil {
 			t.Fatalf("Hold(2) over two ready spares: %v", err)
 		}
@@ -1058,7 +1058,7 @@ func TestPoolHoldCloseReturnsSparesToUnreservedTakes(t *testing.T) {
 		awaitCounters(t, "the three content spares ready", p,
 			func(c segment.PoolCounters) bool { return c.Spares == 3 })
 
-		h, err := p.Hold(1)
+		h, err := p.Hold(1, 0)
 		if err != nil {
 			t.Fatalf("Hold(1) over three ready spares: %v", err)
 		}
@@ -1080,7 +1080,7 @@ func TestPoolHoldCloseReturnsSparesToUnreservedTakes(t *testing.T) {
 		// over it would be — and, like every refusal, takes nothing. A spent
 		// hold that took the reserved branch would steal the other hold's
 		// spare and eat its debt: the counters here are what catch that.
-		h2, err := p.Hold(1)
+		h2, err := p.Hold(1, 0)
 		if err != nil {
 			t.Fatalf("Hold(1) over the last spare: %v", err)
 		}
@@ -1105,7 +1105,7 @@ func TestPoolHoldCloseReturnsSparesToUnreservedTakes(t *testing.T) {
 		// shortage one the pool's own debt doubles: ready stands below held,
 		// and the refusal still blames no more than the hold it refused.
 		h.Replace()
-		if _, err := p.Hold(1); err == nil {
+		if _, err := p.Hold(1, 0); err == nil {
 			t.Fatal("a Hold over a pool owing more than it holds succeeded, want the refusal")
 		} else {
 			assertSpareRefusal(t, "the Hold the replaced debt refused", err, 1)
@@ -1131,7 +1131,7 @@ func TestPoolHoldTakeAfterStopRefused(t *testing.T) {
 	awaitCounters(t, "the content spare ready", p,
 		func(c segment.PoolCounters) bool { return c.Spares == 1 })
 
-	hold, err := p.Hold(1)
+	hold, err := p.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("Hold(1) over the ready spare: %v", err)
 	}
@@ -1217,7 +1217,7 @@ func TestPoolSpentHoldTakesAnUnowedSpare(t *testing.T) {
 	awaitCounters(t, "the two content spares ready", p,
 		func(c segment.PoolCounters) bool { return c.Spares == 2 })
 
-	h, err := p.Hold(1)
+	h, err := p.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("Hold(1) over two ready spares: %v", err)
 	}
@@ -1262,7 +1262,7 @@ func TestPoolHoldAboveTheTargetIsSatisfiableOnRetry(t *testing.T) {
 		func(c segment.PoolCounters) bool { return c.Spares == 2 })
 
 	// The first ask falls one spare short and is refused with what it lacked.
-	_, err := p.Hold(3)
+	_, err := p.Hold(3, 0)
 	assertSpareRefusal(t, "the Hold(3) above the target", err, 1)
 
 	// The refused ask is demand the refill makes up: the retry must find the
@@ -1276,7 +1276,7 @@ func TestPoolHoldAboveTheTargetIsSatisfiableOnRetry(t *testing.T) {
 	var h *segment.Hold
 	for range poolAttempts {
 		var herr error
-		h, herr = p.Hold(3)
+		h, herr = p.Hold(3, 0)
 		if herr == nil {
 			break
 		}
@@ -1327,7 +1327,7 @@ func TestPoolHoldShortByMoreThanOneIsSatisfiableOnRetry(t *testing.T) {
 			var h *segment.Hold
 			for range poolAttempts {
 				var err error
-				if h, err = p.Hold(ask); err == nil {
+				if h, err = p.Hold(ask, 0); err == nil {
 					break
 				}
 				var ns *core.NoSpaceError
@@ -1360,7 +1360,7 @@ func TestPoolOpenHoldDoesNotStarveUnreservedRolls(t *testing.T) {
 	awaitCounters(t, "the target's two spares ready", p,
 		func(c segment.PoolCounters) bool { return c.Spares == 2 })
 
-	h, err := p.Hold(2)
+	h, err := p.Hold(2, 0)
 	if err != nil {
 		t.Fatalf("Hold(2) over two ready spares: %v", err)
 	}
@@ -1403,11 +1403,11 @@ func TestPoolReservedTakeServesAReadySpareItOwesMoreThan(t *testing.T) {
 	awaitCounters(t, "the two content spares ready", p,
 		func(c segment.PoolCounters) bool { return c.Spares == 2 })
 
-	h1, err := p.Hold(1)
+	h1, err := p.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("the first Hold(1): %v", err)
 	}
-	h2, err := p.Hold(1)
+	h2, err := p.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("the second Hold(1): %v", err)
 	}
@@ -1451,7 +1451,7 @@ func TestPoolReplaceAloneWakesTheRefill(t *testing.T) {
 	awaitCounters(t, "the first spare ready", p,
 		func(c segment.PoolCounters) bool { return c.Spares == 1 && seam.Calls(kit.OpCreate) == 1 })
 
-	h, err := p.Hold(1)
+	h, err := p.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("Hold(1) over the ready spare: %v", err)
 	}
@@ -1539,7 +1539,7 @@ func TestPoolRefusedHoldRetriesDoNotAccumulateDemand(t *testing.T) {
 	// The same hold is refused ten times — the ask is 3 over a pool holding
 	// 2, short one spare each time.
 	for i := 1; i <= 10; i++ {
-		_, err := p.Hold(3)
+		_, err := p.Hold(3, 0)
 		assertSpareRefusal(t, fmt.Sprintf("the refused Hold(3), ask %d of 10", i), err, 1)
 	}
 
@@ -1566,7 +1566,7 @@ func TestPoolRefusedHoldRetriesDoNotAccumulateDemand(t *testing.T) {
 
 	// The retried hold is served, its three takes go through, and its close
 	// returns the pool to its target's shape.
-	h, err := p.Hold(3)
+	h, err := p.Hold(3, 0)
 	if err != nil {
 		t.Fatalf("the retried Hold(3): %v", err)
 	}
@@ -1599,7 +1599,7 @@ func TestPoolAHoldClosedDuringAMakeLeavesTheTarget(t *testing.T) {
 	// The hold is served; the refill, now wanting the target plus what the
 	// hold demands, starts its make and parks at the create.
 	park := seam.Hold(t, kit.OpCreate, "*")
-	h, err := p.Hold(1)
+	h, err := p.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("Hold(1) over two ready spares: %v", err)
 	}
@@ -1886,7 +1886,7 @@ func TestPoolARecycledContentSpareClearsTheDemandLevel(t *testing.T) {
 	// recycle landed would find the level paid and make nothing, and the
 	// parked make this test is about would never exist.
 	park := seam.Hold(t, kit.OpCreate, "*")
-	_, err := p.Hold(2)
+	_, err := p.Hold(2, 0)
 	assertSpareRefusal(t, "the Hold(2) over one ready spare", err, 1)
 	if got := p.PendingForTest(); got != 2 {
 		t.Fatalf("the refused Hold recorded the demand level %d, want its ask of 2", got)
@@ -2256,7 +2256,7 @@ func TestPoolWaitSparesCountsAnOpenHoldsSparesBesideTheTarget(t *testing.T) {
 	// The pass the hold's own kick queues is parked at its first create, so
 	// the wait below can only answer short of the goal or park for it.
 	holdMake := seam.HoldFirst(t, kit.OpCreate, "*")
-	holdSpares, err := p.Hold(1)
+	holdSpares, err := p.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("Hold(1) over the two ready spares: %v", err)
 	}
@@ -2374,7 +2374,7 @@ func TestPoolAnAbandonedAskIsClearedByTheSpareThatCoversIt(t *testing.T) {
 		func(c segment.PoolCounters) bool { return c.Spares == 2 })
 
 	// Refused once and never retried: the caller gave up.
-	_, err := p.Hold(4)
+	_, err := p.Hold(4, 0)
 	assertSpareRefusal(t, "the Hold(4) over two ready spares", err, 2)
 	awaitCounters(t, "the refill made up the ask", p,
 		func(c segment.PoolCounters) bool { return c.Spares == 4 })
@@ -2906,7 +2906,7 @@ func TestPoolCheckAfterAMakeLandsPastStop(t *testing.T) {
 	// answers ErrClosed from that mark on: the landing below is past it.
 	closed := false
 	for range poolAttempts {
-		hold, err := p.Hold(1)
+		hold, err := p.Hold(1, 0)
 		if errors.Is(err, core.ErrClosed) {
 			closed = true
 			break
@@ -2948,7 +2948,7 @@ func TestPoolHoldOnFullDevice(t *testing.T) {
 		p.Start()
 		t.Cleanup(p.Stop)
 		awaitDeviceFull(t, true, p)
-		_, err := p.Hold(1)
+		_, err := p.Hold(1, 0)
 		if !errors.Is(err, syscall.ENOSPC) {
 			t.Fatalf("Hold on a full device = %v, want the device's ENOSPC", err)
 		}
@@ -2967,7 +2967,7 @@ func TestPoolHoldOnFullDevice(t *testing.T) {
 		p.Start()
 		t.Cleanup(p.Stop)
 		awaitLogged(t, h, slog.LevelWarn, "did not make a spare", 1)
-		_, err := p.Hold(1)
+		_, err := p.Hold(1, 0)
 		var ns *core.NoSpaceError
 		if !errors.As(err, &ns) || ns.Limit != core.LimitSpare {
 			t.Fatalf("Hold over an EIO pool = %v, want the spare limit's NoSpaceError", err)
@@ -2985,18 +2985,18 @@ func TestPoolHoldOnFullDevice(t *testing.T) {
 		if err := seam.Schedule(kit.Failing(kit.OpAllocate, "*", 0, syscall.ENOSPC)); err != nil {
 			t.Fatalf("Schedule: %v", err)
 		}
-		held, err := p.Hold(1)
+		held, err := p.Hold(1, 0)
 		if err != nil {
 			t.Fatalf("a hold over the ready spare: %v", err)
 		}
 		// The hold rode above the target, so the refill tried to make it up
 		// and found the device full.
 		awaitDeviceFull(t, true, p)
-		if _, err := p.Hold(1); !errors.Is(err, syscall.ENOSPC) {
+		if _, err := p.Hold(1, 0); !errors.Is(err, syscall.ENOSPC) {
 			t.Fatalf("a hold over the spare the other hold keeps: %v, want the device's ENOSPC", err)
 		}
 		held.Close()
-		if _, err := p.Hold(1); err != nil {
+		if _, err := p.Hold(1, 0); err != nil {
 			t.Fatalf("a hold over a ready spare on a full device: %v, want it served", err)
 		}
 	})

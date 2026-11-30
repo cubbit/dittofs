@@ -50,7 +50,7 @@ func TestRefusedFirstRollKeepsTheOpeningSpare(t *testing.T) {
 	// does: the hold is for the opening spare, so the pool, its makes parked
 	// again, settles at once with nothing to make.
 	seam.Hold(t, kit.OpCreate, "*.spare.tmp")
-	hold, err := pool.Hold(1)
+	hold, err := pool.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("Hold(1) over the target and the opening spare: %v", err)
 	}
