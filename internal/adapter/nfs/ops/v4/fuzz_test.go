@@ -91,8 +91,9 @@ type codec interface {
 // FuzzCodec decodes an input's bytes past its first two as the struct its
 // first picks among every struct the generator wrote a codec for, at the
 // minor version its second names: what decodes takes no more than the bytes,
-// and re-encodes to bytes that decode, whole, to the same value (RFC 20
-// section 5.4). Seeded with every golden file for every struct. A round trip
+// and re-encodes to bytes that decode, whole, to the same value, but for a
+// fattr naming an attribute not served, which the decode keeps for the
+// handler to refuse and no encoder writes (RFC 20 section 5.4). Seeded with every golden file for every struct. A round trip
 // alone passes where encoder and decoder share a bug: the generator's runtime
 // is held to a second decoder by wire's own FuzzCodec, and these structs'
 // bytes by the golden files the loopback tests compare.
@@ -116,6 +117,9 @@ func FuzzCodec(f *testing.F) {
 		if n < 0 || n > len(b) {
 			t.Fatalf("%T at %d: took %d bytes of %d", got, v, n, len(b))
 		}
+		if a, ok := got.(*fattr); ok && a.unsupported(v) != nil {
+			return
+		}
 		out := &resources.Buf{}
 		if err := got.EncodeWire(v, out); err != nil {
 			t.Fatalf("%T at %d: a decoded value does not encode: %v", got, v, err)
@@ -128,9 +132,10 @@ func FuzzCodec(f *testing.F) {
 }
 
 // FuzzAttrs decodes an input's bytes past its first as fattr4 at the minor
-// version its first names: what decodes takes no more than the bytes, came
-// with a mask of at most eight words, and re-encodes to bytes that decode,
-// whole, to the same value (RFC 20 section 5.4, RFC 21 section 11). Seeded
+// version its first names: what decodes takes no more than the bytes and came
+// with a mask of at most eight words; one naming an attribute not served holds
+// no attribute read; any other re-encodes to bytes that decode, whole, to the
+// same value (RFC 20 section 5.4, RFC 21 section 11). Seeded
 // with every 4-byte-aligned tail of knfsd's captured GETATTR and SETATTR calls
 // and replies, at their minor version, so each fattr4 they carry starts a
 // seed, and with a mask of nine words.
@@ -163,6 +168,12 @@ func FuzzAttrs(f *testing.F) {
 		}
 		if count := binary.BigEndian.Uint32(b); count > 8 {
 			t.Fatalf("at %d: a mask of %d words decoded", v, count)
+		}
+		if a.unsupported(v) != nil {
+			if !reflect.DeepEqual(a, fattr{Mask: a.Mask}) {
+				t.Fatalf("at %d: an attribute read beside one not served: %+v", v, a)
+			}
+			return
 		}
 		out := &resources.Buf{}
 		if err := a.EncodeWire(v, out); err != nil {

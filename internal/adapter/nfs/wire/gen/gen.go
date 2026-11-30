@@ -302,6 +302,10 @@ func (g *gen) parse(s *strct, st *ast.StructType) {
 					g.errorf(id.Pos(), "%s: a bitmap with no maximum: tag it max=N", at)
 					continue
 				}
+				if tg.max < t.n {
+					g.errorf(id.Pos(), "%s: a bitmap of %d words, past its max of %d", at, t.n, tg.max)
+					continue
+				}
 				t, took = &xtype{kind: kBitmap, n: t.n, max: tg.max, elem: t.elem}, true
 			}
 			if tg.max > 0 && !took {
@@ -526,8 +530,9 @@ func (g *gen) bounds() {
 // Every other field is an attribute, numbered inside the mask's bits and above
 // the one before it, so the fields are declared in the order attrlist4 holds
 // them, each held by value with no lent segment inside, since the encoder
-// writes attrlist4's length after its attributes, into the bytes before them
-// (RFC 8881 section 3.3.7).
+// writes attrlist4's length after its attributes, into the bytes before them;
+// a bitmap attribute holds every word its max allows, so a value the client
+// sent is kept whole, as a comparison of it needs (RFC 8881 section 3.3.7).
 func (g *gen) attrs() {
 	for _, s := range g.structs {
 		if !s.bitmap {
@@ -552,6 +557,8 @@ func (g *gen) attrs() {
 				g.errorf(f.pos, "%s: attribute %d after attribute %d: declare attributes in bit order", at, f.attr, prev)
 			case f.t.kind == kOptional || f.t.kind == kArm || f.t.kind == kSegment:
 				g.errorf(f.pos, "%s: an attribute held by pointer, never by value", at)
+			case f.t.kind == kBitmap && f.t.n < f.t.max:
+				g.errorf(f.pos, "%s: a bitmap attribute of %d words, short of its max of %d: a value the client sent is kept whole", at, f.t.n, f.t.max)
 			case g.lends(f.t):
 				g.errorf(f.pos, "%s: an attribute holding a lent segment", at)
 			}

@@ -4,8 +4,8 @@ import "errors"
 
 // errAttrNotSupp is a value the client sent naming an attribute this server
 // does not serve at the request's minor version, or that no minor version
-// defines: NFS4ERR_ATTRNOTSUPP (RFC 8881 section 15.1). fattr's generated
-// decode refuses with it.
+// defines: NFS4ERR_ATTRNOTSUPP (RFC 8881 section 15.1). unsupported answers
+// it.
 var errAttrNotSupp = errors.New("nfs4: an attribute this server does not serve")
 
 // fattr is fattr4 (RFC 8881 section 3.3.7): its attrmask, and one field per
@@ -18,10 +18,17 @@ var errAttrNotSupp = errors.New("nfs4: an attribute this server does not serve")
 // values in a fattr held by value, and an owner string is a slice of the
 // receive buffer, or of the reply's storage. The mask holds every attribute
 // number up to NFSv4.2's highest, 82; a client's mask may run to eight words,
-// those past the third zero.
+// those past the third zero. A bitmap attribute holds all eight, so a value
+// the client sent is kept whole for a comparison of it.
+//
+// A value the client sent naming an attribute not served at the request's
+// minor version decodes with that bit kept in the mask and no attribute read,
+// and the handler answers it errAttrNotSupp, through unsupported, before it
+// reads a field: a refusal by the decode would reach the client as
+// NFS4ERR_BADXDR, since a member's decode error loses its cause.
 type fattr struct {
 	Mask              [3]uint32   `xdr:"bitmap,max=8"`
-	SupportedAttrs    [3]uint32   `xdr:"attr=0,bitmap,max=8"`
+	SupportedAttrs    [8]uint32   `xdr:"attr=0,bitmap,max=8"`
 	Type              uint32      `xdr:"attr=1"` // nfs_ftype4
 	FHExpireType      uint32      `xdr:"attr=2"`
 	Change            uint64      `xdr:"attr=3"`
@@ -73,11 +80,24 @@ type fattr struct {
 	TimeModify        nfsTime     `xdr:"attr=53"`
 	TimeModifySet     setTime     `xdr:"attr=54"`
 	MountedOnFileid   uint64      `xdr:"attr=55"`
-	SuppattrExclcreat [3]uint32   `xdr:"attr=75,bitmap,max=8,since=1"`
+	SuppattrExclcreat [8]uint32   `xdr:"attr=75,bitmap,max=8,since=1"`
 	FSCharsetCap      uint32      `xdr:"attr=76,since=1"`
 	CloneBlksize      uint32      `xdr:"attr=77,since=2"`
 	ChangeAttrType    uint32      `xdr:"attr=79,since=2"` // change_attr_type4
 	XattrSupport      bool        `xdr:"attr=82,since=2"`
+}
+
+// unsupported is errAttrNotSupp where f's mask names an attribute no field
+// holds at minor version v, which the decode keeps for the handler, and nil
+// where it names none.
+func (f *fattr) unsupported(v uint32) error {
+	m := f.servedXDR(v)
+	for i, w := range f.Mask {
+		if w&^m[i] != 0 {
+			return errAttrNotSupp
+		}
+	}
+	return nil
 }
 
 // fsid is fsid4 (RFC 8881 section 3.3.5).
@@ -103,25 +123,27 @@ type setTime struct {
 // fsLocations is fs_locations4 (RFC 7530 section 2.2.7): the filesystem's
 // root path and the servers it is found on.
 //
-// decision: a path holds at most 32 names of at most 255 bytes, and the list
-// at most 4 locations of 4 servers each, far below RFC 21 section 2.3's
-// transfer size, since this server lists no location (RFC 21 section 7.4)
-// and a client, which cannot set the attribute, sends it only to compare it;
-// a longer one does not decode. Raise the bounds when this server lists
-// locations.
+// decision: a name holds RFC 21 section 2.3's 1 MiB, but a path holds at most
+// 32 names and the list at most 16 locations of 16 servers each, far fewer
+// than 1 MiB of names would allow: multiplied out, these counts keep the
+// attribute's largest encoding near 800 MiB, under the generator's 2^31-byte
+// bound with room for every struct that holds a fattr. This server lists no
+// location (RFC 21 section 7.4) and a client, which cannot set the attribute,
+// sends it only to compare it; a longer one does not decode. Raise the counts
+// when this server lists locations or a client is seen sending more.
 type fsLocations struct {
 	Root      []component  `xdr:"max=32"`
-	Locations []fsLocation `xdr:"max=4"`
+	Locations []fsLocation `xdr:"max=16"`
 }
 
 // fsLocation is fs_location4 (RFC 7530 section 2.2.6).
 type fsLocation struct {
-	Server   []component `xdr:"max=4"` // utf8str_cis server<>
+	Server   []component `xdr:"max=16"` // utf8str_cis server<>
 	Rootpath []component `xdr:"max=32"`
 }
 
 // component is a component4, a name in a path, or one server's name (RFC 7530
-// section 2.1), bounded as fsLocations says.
+// section 2.1).
 type component struct {
-	Name []byte `xdr:"max=255"`
+	Name []byte `xdr:"max=1048576"`
 }

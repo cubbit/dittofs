@@ -811,28 +811,30 @@ func (x *Attrs) EncodeWire(v uint32, out *resources.Buf) error {
 }
 
 func (x *Attrs) decodeXDR(d *wire.Decoder, v uint32) {
+	*x = Attrs{}
+	var past uint32
 	for i, n := 0, d.Count(8, 4); i < n; i++ {
 		if w := d.Uint32(); i < 3 {
 			x.Mask[i] = w
-		} else if w != 0 && d.Err == nil {
-			d.Err = errAttrNotSupp
+		} else {
+			past |= w
 		}
 	}
 	list := d.Opaque((*Attrs)(nil).MaxWire(v) - 20)
+	if d.Err == nil && past != 0 {
+		d.Err = fmt.Errorf("nfs/wire: attrmask bits %#x past word 2, where no attribute is numbered", past)
+	}
 	if d.Err != nil {
 		return
 	}
 	if m := x.servedXDR(v); x.Mask[0]&^m[0] != 0 || x.Mask[1]&^m[1] != 0 || x.Mask[2]&^m[2] != 0 {
-		d.Err = errAttrNotSupp
 		return
 	}
 	in := d
 	d = &wire.Decoder{B: list}
 	if x.Mask[0]&(1<<0) != 0 {
 		for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
-			if w := d.Uint32(); i0 < 3 {
-				x.SupportedAttrs[i0] = w
-			}
+			x.SupportedAttrs[i0] = d.Uint32()
 		}
 	}
 	if x.Mask[0]&(1<<1) != 0 {
@@ -906,9 +908,7 @@ func (x *Attrs) decodeXDR(d *wire.Decoder, v uint32) {
 	}
 	if x.Mask[2]&(1<<11) != 0 {
 		for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
-			if w := d.Uint32(); i0 < 3 {
-				x.SuppattrExclcreat[i0] = w
-			}
+			x.SuppattrExclcreat[i0] = d.Uint32()
 		}
 	}
 	if d.Err == nil && d.N != len(d.B) {
@@ -919,8 +919,10 @@ func (x *Attrs) decodeXDR(d *wire.Decoder, v uint32) {
 
 func (x *Attrs) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	if m := x.servedXDR(v); x.Mask[0]&^m[0] != 0 || x.Mask[1]&^m[1] != 0 || x.Mask[2]&^m[2] != 0 {
-		if e.Err == nil {
-			e.Err = errAttrNotSupp
+		for n := range 96 {
+			if e.Err == nil && x.Mask[n/32]&^m[n/32]&(1<<(n%32)) != 0 {
+				e.Err = fmt.Errorf("nfs/wire: attribute %d has no field at minor version %d", n, v)
+			}
 		}
 		return
 	}
@@ -938,7 +940,7 @@ func (x *Attrs) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	e.Uint32(0)
 	if x.Mask[0]&(1<<0) != 0 {
 		{
-			n := 3
+			n := 8
 			for n > 0 && x.SupportedAttrs[n-1] == 0 {
 				n--
 			}
@@ -1019,7 +1021,7 @@ func (x *Attrs) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	}
 	if x.Mask[2]&(1<<11) != 0 {
 		{
-			n := 3
+			n := 8
 			for n > 0 && x.SuppattrExclcreat[n-1] == 0 {
 				n--
 			}
@@ -1042,7 +1044,7 @@ func (*Attrs) servedXDR(v uint32) [3]uint32 {
 }
 
 func (*Attrs) MaxWire(v uint32) int {
-	n := 1144
+	n := 1164
 	n += (*FSID)(nil).MaxWire(v)
 	n += (*ACL)(nil).MaxWire(v)
 	n += (*NFSTime)(nil).MaxWire(v)
@@ -1051,14 +1053,14 @@ func (*Attrs) MaxWire(v uint32) int {
 	n += (*NFSTime)(nil).MaxWire(v)
 	n += (*SetTime)(nil).MaxWire(v)
 	if v >= 1 {
-		n += 16
+		n += 36
 	}
 	return n
 }
 
 func (x *Attrs) IsZero() bool {
 	return x.Mask == [3]uint32{} &&
-		x.SupportedAttrs == [3]uint32{} &&
+		x.SupportedAttrs == [8]uint32{} &&
 		x.Type == 0 &&
 		x.FHExpireType == 0 &&
 		x.Change == 0 &&
@@ -1082,7 +1084,7 @@ func (x *Attrs) IsZero() bool {
 		x.TimeModify.IsZero() &&
 		x.TimeModifySet.IsZero() &&
 		x.MountedOnFileID == 0 &&
-		x.SuppattrExclcreat == [3]uint32{}
+		x.SuppattrExclcreat == [8]uint32{}
 }
 
 func (x *FSID) DecodeWire(b []byte, v uint32) (int, error) {
@@ -1121,6 +1123,54 @@ func (*FSID) MaxWire(v uint32) int {
 func (x *FSID) IsZero() bool {
 	return x.Major == 0 &&
 		x.Minor == 0
+}
+
+func (x *AttrRequest) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *AttrRequest) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(AttrRequest)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *AttrRequest) decodeXDR(d *wire.Decoder, v uint32) {
+	for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
+		if w := d.Uint32(); i0 < 3 {
+			x.Request[i0] = w
+		}
+	}
+}
+
+func (x *AttrRequest) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	{
+		n := 3
+		for n > 0 && x.Request[n-1] == 0 {
+			n--
+		}
+		e.Count(n, 8)
+		for _, w := range x.Request[:n] {
+			e.Uint32(w)
+		}
+	}
+}
+
+func (*AttrRequest) MaxWire(v uint32) int {
+	return 16
+}
+
+func (x *AttrRequest) IsZero() bool {
+	return x.Request == [3]uint32{}
 }
 
 func (x *Sample) DecodeWire(b []byte, v uint32) (int, error) {

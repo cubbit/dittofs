@@ -55,6 +55,8 @@ func TestGenerateRefuses(t *testing.T) {
 		{"type S struct { M [3]uint32 `xdr:\"bitmap\"` }", "S.M: a bitmap with no maximum"},
 		{"type S struct { M []uint32 `xdr:\"bitmap,max=8\"` }", "S.M: bitmap on a type other than a fixed-length array of uint32"},
 		{"type S struct { M [3]uint64 `xdr:\"bitmap,max=8\"` }", "S.M: bitmap on a type other than a fixed-length array of uint32"},
+		{"type S struct { M [9]uint32 `xdr:\"bitmap,max=8\"` }", "S.M: a bitmap of 9 words, past its max of 8"},
+		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A [3]uint32 `xdr:\"attr=0,bitmap,max=8\"` }", "S.A: a bitmap attribute of 3 words, short of its max of 8"},
 		{"type S struct { A uint32 `xdr:\"attr=x\"` }", `S.A: attr="x" is not an attribute number`},
 		{"type S struct { A uint32 `xdr:\"attr=1\"` }", "S.A: an attribute outside a bitmap struct"},
 		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8,since=1\"`; A uint32 `xdr:\"attr=1\"` }", "S.A: an attribute outside a bitmap struct"},
@@ -141,12 +143,14 @@ func TestCountsBoundElementsAtTheirLeast(t *testing.T) {
 	}
 }
 
-// A bitmap struct is fattr4's codec (RFC 8881 section 3.3.7): its decode
-// refuses a word of the mask past the array that is not zero, bounds
-// attrlist4 by the most its attributes served at the version encode to, and
-// reads each attribute under its bit's test, in bit order; the bits it serves
-// grow with each since; and the file imports fmt for the error naming bytes
-// left in attrlist4.
+// A bitmap struct is fattr4's codec (RFC 8881 section 3.3.7). Its decode
+// zeroes the struct first; takes attrlist4 before it refuses a word of the
+// mask past the array that is not zero; bounds attrlist4 by the most its
+// attributes served at the version encode to; ends with no error, reading no
+// attribute, at a bit it does not serve; and reads each attribute under its
+// bit's test, in bit order. The bits it serves grow with each since; its
+// encode refuses a bit it does not serve, naming it; and the file imports fmt
+// for the errors that name what is wrong.
 func TestGenerateBitmapStruct(t *testing.T) {
 	dir := t.TempDir()
 	src := "package p\n\ntype S struct {\n" +
@@ -164,9 +168,12 @@ func TestGenerateBitmapStruct(t *testing.T) {
 	}
 	for _, want := range []string{
 		"import (\n\t\"fmt\"\n",
-		"if w := d.Uint32(); i < 3 {\n\t\t\tx.Mask[i] = w\n\t\t} else if w != 0 && d.Err == nil {\n\t\t\td.Err = errAttrNotSupp",
-		"list := d.Opaque((*S)(nil).MaxWire(v) - 20)",
+		"decodeXDR(d *wire.Decoder, v uint32) {\n\t*x = S{}\n",
+		"if w := d.Uint32(); i < 3 {\n\t\t\tx.Mask[i] = w\n\t\t} else {\n\t\t\tpast |= w\n",
+		"list := d.Opaque((*S)(nil).MaxWire(v) - 20)\n\tif d.Err == nil && past != 0 {\n\t\td.Err = fmt.Errorf(",
+		"x.Mask[2]&^m[2] != 0 {\n\t\treturn\n\t}\n\tin := d\n",
 		"m := [3]uint32{0x00000012, 0x00000002, 0x00000000}\n\tif v >= 1 {\n\t\tm[2] |= 0x00001000\n\t}",
+		"e.Err = fmt.Errorf(\"nfs/wire: attribute %d has no field at minor version %d\", n, v)",
 	} {
 		if !bytes.Contains(out, []byte(want)) {
 			t.Errorf("no %q in:\n%s", want, out)

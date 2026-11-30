@@ -29,28 +29,30 @@ func (x *fattr) EncodeWire(v uint32, out *resources.Buf) error {
 }
 
 func (x *fattr) decodeXDR(d *wire.Decoder, v uint32) {
+	*x = fattr{}
+	var past uint32
 	for i, n := 0, d.Count(8, 4); i < n; i++ {
 		if w := d.Uint32(); i < 3 {
 			x.Mask[i] = w
-		} else if w != 0 && d.Err == nil {
-			d.Err = errAttrNotSupp
+		} else {
+			past |= w
 		}
 	}
 	list := d.Opaque((*fattr)(nil).MaxWire(v) - 20)
+	if d.Err == nil && past != 0 {
+		d.Err = fmt.Errorf("nfs/wire: attrmask bits %#x past word 2, where no attribute is numbered", past)
+	}
 	if d.Err != nil {
 		return
 	}
 	if m := x.servedXDR(v); x.Mask[0]&^m[0] != 0 || x.Mask[1]&^m[1] != 0 || x.Mask[2]&^m[2] != 0 {
-		d.Err = errAttrNotSupp
 		return
 	}
 	in := d
 	d = &wire.Decoder{B: list}
 	if x.Mask[0]&(1<<0) != 0 {
 		for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
-			if w := d.Uint32(); i0 < 3 {
-				x.SupportedAttrs[i0] = w
-			}
+			x.SupportedAttrs[i0] = d.Uint32()
 		}
 	}
 	if x.Mask[0]&(1<<1) != 0 {
@@ -208,9 +210,7 @@ func (x *fattr) decodeXDR(d *wire.Decoder, v uint32) {
 	}
 	if x.Mask[2]&(1<<11) != 0 {
 		for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
-			if w := d.Uint32(); i0 < 3 {
-				x.SuppattrExclcreat[i0] = w
-			}
+			x.SuppattrExclcreat[i0] = d.Uint32()
 		}
 	}
 	if x.Mask[2]&(1<<12) != 0 {
@@ -233,8 +233,10 @@ func (x *fattr) decodeXDR(d *wire.Decoder, v uint32) {
 
 func (x *fattr) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	if m := x.servedXDR(v); x.Mask[0]&^m[0] != 0 || x.Mask[1]&^m[1] != 0 || x.Mask[2]&^m[2] != 0 {
-		if e.Err == nil {
-			e.Err = errAttrNotSupp
+		for n := range 96 {
+			if e.Err == nil && x.Mask[n/32]&^m[n/32]&(1<<(n%32)) != 0 {
+				e.Err = fmt.Errorf("nfs/wire: attribute %d has no field at minor version %d", n, v)
+			}
 		}
 		return
 	}
@@ -252,7 +254,7 @@ func (x *fattr) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	e.Uint32(0)
 	if x.Mask[0]&(1<<0) != 0 {
 		{
-			n := 3
+			n := 8
 			for n > 0 && x.SupportedAttrs[n-1] == 0 {
 				n--
 			}
@@ -417,7 +419,7 @@ func (x *fattr) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	}
 	if x.Mask[2]&(1<<11) != 0 {
 		{
-			n := 3
+			n := 8
 			for n > 0 && x.SuppattrExclcreat[n-1] == 0 {
 				n--
 			}
@@ -455,7 +457,7 @@ func (*fattr) servedXDR(v uint32) [3]uint32 {
 }
 
 func (*fattr) MaxWire(v uint32) int {
-	n := 2097548
+	n := 2097568
 	n += (*fsid)(nil).MaxWire(v)
 	n += (*fsLocations)(nil).MaxWire(v)
 	n += (*specData)(nil).MaxWire(v)
@@ -467,7 +469,7 @@ func (*fattr) MaxWire(v uint32) int {
 	n += (*nfsTime)(nil).MaxWire(v)
 	n += (*setTime)(nil).MaxWire(v)
 	if v >= 1 {
-		n += 16
+		n += 36
 	}
 	if v >= 1 {
 		n += 4
@@ -486,7 +488,7 @@ func (*fattr) MaxWire(v uint32) int {
 
 func (x *fattr) IsZero() bool {
 	return x.Mask == [3]uint32{} &&
-		x.SupportedAttrs == [3]uint32{} &&
+		x.SupportedAttrs == [8]uint32{} &&
 		x.Type == 0 &&
 		x.FHExpireType == 0 &&
 		x.Change == 0 &&
@@ -538,7 +540,7 @@ func (x *fattr) IsZero() bool {
 		x.TimeModify.IsZero() &&
 		x.TimeModifySet.IsZero() &&
 		x.MountedOnFileid == 0 &&
-		x.SuppattrExclcreat == [3]uint32{} &&
+		x.SuppattrExclcreat == [8]uint32{} &&
 		x.FSCharsetCap == 0 &&
 		x.CloneBlksize == 0 &&
 		x.ChangeAttrType == 0 &&
@@ -695,7 +697,7 @@ func (x *fsLocations) decodeXDR(d *wire.Decoder, v uint32) {
 			x.Root[i0].decodeXDR(d, v)
 		}
 	}
-	if n0 := d.Count(4, 8); n0 > 0 {
+	if n0 := d.Count(16, 8); n0 > 0 {
 		x.Locations = make([]fsLocation, n0)
 		for i0 := range x.Locations {
 			x.Locations[i0].decodeXDR(d, v)
@@ -708,7 +710,7 @@ func (x *fsLocations) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	for i0 := range x.Root {
 		x.Root[i0].encodeXDR(e, out, v)
 	}
-	e.Count(len(x.Locations), 4)
+	e.Count(len(x.Locations), 16)
 	for i0 := range x.Locations {
 		x.Locations[i0].encodeXDR(e, out, v)
 	}
@@ -717,7 +719,7 @@ func (x *fsLocations) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 func (*fsLocations) MaxWire(v uint32) int {
 	n := 0
 	n += 4 + 32*(*component)(nil).MaxWire(v)
-	n += 4 + 4*(*fsLocation)(nil).MaxWire(v)
+	n += 4 + 16*(*fsLocation)(nil).MaxWire(v)
 	return n
 }
 
@@ -746,7 +748,7 @@ func (x *fsLocation) EncodeWire(v uint32, out *resources.Buf) error {
 }
 
 func (x *fsLocation) decodeXDR(d *wire.Decoder, v uint32) {
-	if n0 := d.Count(4, 4); n0 > 0 {
+	if n0 := d.Count(16, 4); n0 > 0 {
 		x.Server = make([]component, n0)
 		for i0 := range x.Server {
 			x.Server[i0].decodeXDR(d, v)
@@ -761,7 +763,7 @@ func (x *fsLocation) decodeXDR(d *wire.Decoder, v uint32) {
 }
 
 func (x *fsLocation) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
-	e.Count(len(x.Server), 4)
+	e.Count(len(x.Server), 16)
 	for i0 := range x.Server {
 		x.Server[i0].encodeXDR(e, out, v)
 	}
@@ -773,7 +775,7 @@ func (x *fsLocation) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 
 func (*fsLocation) MaxWire(v uint32) int {
 	n := 0
-	n += 4 + 4*(*component)(nil).MaxWire(v)
+	n += 4 + 16*(*component)(nil).MaxWire(v)
 	n += 4 + 32*(*component)(nil).MaxWire(v)
 	return n
 }
@@ -803,15 +805,15 @@ func (x *component) EncodeWire(v uint32, out *resources.Buf) error {
 }
 
 func (x *component) decodeXDR(d *wire.Decoder, v uint32) {
-	x.Name = d.Opaque(255)
+	x.Name = d.Opaque(1048576)
 }
 
 func (x *component) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
-	e.Opaque(x.Name, 255)
+	e.Opaque(x.Name, 1048576)
 }
 
 func (*component) MaxWire(v uint32) int {
-	return 260
+	return 1048580
 }
 
 func (x *component) IsZero() bool {

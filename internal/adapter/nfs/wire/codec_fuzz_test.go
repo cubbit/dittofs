@@ -11,11 +11,13 @@ import (
 
 // xr is the second decoder's cursor: RFC 4506's encodings read by hand, from
 // the specification, sharing no code with the generator or wire's runtime. A
-// read that does not fit sets bad, and every read after it returns zero.
+// read that does not fit sets bad, and every read after it returns zero. held
+// marks a value decoded for its caller to refuse, which no encoder writes.
 type xr struct {
-	b   []byte
-	at  int
-	bad bool
+	b    []byte
+	at   int
+	bad  bool
+	held bool
 }
 
 // next is the next n bytes, which with their padding to a multiple of four
@@ -157,38 +159,69 @@ func readNFSTime(r *xr) NFSTime {
 	return NFSTime{Seconds: int64(r.hyper()), NSeconds: r.word()}
 }
 
-// readBitmap reads a bitmap4, a uint32<> of at most eight words here, into
-// three, dropping the words past them (RFC 8881 section 3.2).
-func readBitmap(r *xr) [3]uint32 {
-	var m [3]uint32
+// readBitmap reads a bitmap4, a uint32<> of at most eight words here, whole
+// (RFC 8881 section 3.2).
+func readBitmap(r *xr) [8]uint32 {
+	var m [8]uint32
 	for i, n := 0, r.count(8); i < n && !r.bad; i++ {
-		if w := r.word(); i < 3 {
-			m[i] = w
-		}
+		m[i] = r.word()
 	}
 	return m
 }
 
+// readAttrRequest reads GETATTR4args' bitmap4 of at most eight words into
+// three, dropping the words past them.
+func readAttrRequest(r *xr, _ uint32) AttrRequest {
+	var a AttrRequest
+	for i, n := 0, r.count(8); i < n && !r.bad; i++ {
+		if w := r.word(); i < 3 {
+			a.Request[i] = w
+		}
+	}
+	return a
+}
+
+// attrKnown reports whether Attrs has a field for attribute n at minor
+// version v.
+func attrKnown(n int, v uint32) bool {
+	switch n {
+	case 0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 13, 16, 17, 20, 33, 35, 36, 45, 47, 48, 52, 53, 54, 55:
+		return true
+	case 75:
+		return v >= 1
+	}
+	return false
+}
+
 // readAttrs reads fattr4 by hand (RFC 8881 section 3.3.7): the attrmask, of
-// at most eight words, those past the third zero; attr_vals, an opaque; then,
-// from attr_vals alone, for each bit set from bit 0 up, bit n mod 32 of word
-// n / 32 for attribute n, the attribute it numbers (RFC 8881 sections 5.6 and
-// 5.7), refusing one Attrs has no field for at v, and any byte left after the
-// last.
+// at most eight words, and attr_vals, an opaque, refusing then a mask word
+// past the third that is not zero. A mask naming an attribute Attrs has no
+// field for at v is held, its attributes unread. Otherwise, from attr_vals
+// alone, for each bit set from bit 0 up, bit n mod 32 of word n / 32 for
+// attribute n, it reads the attribute that bit numbers (RFC 8881 sections 5.6
+// and 5.7), refusing any byte left after the last.
 func readAttrs(r *xr, v uint32) Attrs {
 	var a Attrs
+	var past uint32
 	for i, n := 0, r.count(8); i < n && !r.bad; i++ {
 		if w := r.word(); i < 3 {
 			a.Mask[i] = w
-		} else if w != 0 {
-			r.bad = true
+		} else {
+			past |= w
 		}
 	}
-	if r.bad {
+	l := &xr{b: r.opaque(1 << 31)}
+	if r.bad || past != 0 {
+		r.bad = true
 		return a
 	}
-	l := &xr{b: r.opaque(1 << 31)}
-	for n := 0; n < 96 && !r.bad && !l.bad; n++ {
+	for n := range 96 {
+		if a.Mask[n/32]&(1<<(n%32)) != 0 && !attrKnown(n, v) {
+			r.held = true
+			return a
+		}
+	}
+	for n := 0; n < 96 && !l.bad; n++ {
 		if a.Mask[n/32]&(1<<(n%32)) == 0 {
 			continue
 		}
@@ -242,16 +275,10 @@ func readAttrs(r *xr, v uint32) Attrs {
 		case 55:
 			a.MountedOnFileID = l.hyper()
 		case 75:
-			if v < 1 {
-				r.bad = true
-			} else {
-				a.SuppattrExclcreat = readBitmap(l)
-			}
-		default:
-			r.bad = true
+			a.SuppattrExclcreat = readBitmap(l)
 		}
 	}
-	r.bad = r.bad || l.bad || l.at != len(l.b)
+	r.bad = l.bad || l.at != len(l.b)
 	return a
 }
 
@@ -298,8 +325,9 @@ type generated[T any] interface {
 
 // against checks T's generated decoder against its second decoder on b at v:
 // both accept or both refuse, and the accepted reads the same bytes into the
-// same value, which encodes, within MaxWire, to bytes the second decoder reads
-// back to that value (RFC 20 section 5.4).
+// same value, which, unless the second decoder held it for its caller to
+// refuse, encodes, within MaxWire, to bytes the second decoder reads back to
+// that value (RFC 20 section 5.4).
 func against[T any, P generated[T]](hand func(*xr, uint32) T) func(*testing.T, []byte, uint32) {
 	return func(t *testing.T, b []byte, v uint32) {
 		var got T
@@ -314,6 +342,9 @@ func against[T any, P generated[T]](hand func(*xr, uint32) T) func(*testing.T, [
 		}
 		if n != r.at || !reflect.DeepEqual(got, want) {
 			t.Fatalf("%T at %d: the generated decoder read %d bytes into\n  %+v\nthe second %d into\n  %+v", got, v, n, got, r.at, want)
+		}
+		if r.held {
+			return
 		}
 		var out resources.Buf
 		if err := P(&got).EncodeWire(v, &out); err != nil {
@@ -348,6 +379,7 @@ var targets = []func(*testing.T, []byte, uint32){
 	against[Sample](readSample),
 	against[Segmented](readSegmented),
 	against[Attrs](readAttrs),
+	against[AttrRequest](readAttrRequest),
 }
 
 // readSegmented reads a READ reply's shape by hand: an eof, and the data's
@@ -376,13 +408,13 @@ func readSegmented(r *xr, v uint32) Segmented {
 // first names, at the minor version its second names, with the generated
 // decoder and the second decoder, and fails on any disagreement, a panic, or a
 // decoded value that does not encode back (RFC 20 section 5.4). Seeded with
-// every golden vector and the capture's calls, and for Attrs with every
-// 4-byte-aligned tail of knfsd's captured GETATTR and SETATTR calls and
-// replies, at their minor version, and of codec-setattr-args, so each fattr4
-// they carry starts a seed.
+// every golden vector and the capture's calls, and for Attrs and AttrRequest
+// with every 4-byte-aligned tail of knfsd's captured GETATTR and SETATTR calls
+// and replies, at their minor version, and of codec-setattr-args, so each
+// fattr4 and bitmap4 they carry starts a seed.
 func FuzzCodec(f *testing.F) {
 	kinds := map[reflect.Type]byte{}
-	for i, c := range []any{SetClientIDArgs{}, SetattrArgs{}, ACL{}, OpenClaim{}, SetTime{}, PostOpFH{}, Write4Args{}, Sample{}, Segmented{}, Attrs{}} {
+	for i, c := range []any{SetClientIDArgs{}, SetattrArgs{}, ACL{}, OpenClaim{}, SetTime{}, PostOpFH{}, Write4Args{}, Sample{}, Segmented{}, Attrs{}, AttrRequest{}} {
 		kinds[reflect.TypeOf(c)] = byte(i)
 	}
 	for _, c := range vectors(f) {
@@ -405,6 +437,7 @@ func FuzzCodec(f *testing.F) {
 		b := readGoldenFile(f, path)
 		for at := 0; at < len(b); at += 4 {
 			f.Add(append([]byte{kinds[reflect.TypeOf(Attrs{})], v}, b[at:]...))
+			f.Add(append([]byte{kinds[reflect.TypeOf(AttrRequest{})], v}, b[at:]...))
 		}
 	}
 	f.Fuzz(func(t *testing.T, in []byte) {

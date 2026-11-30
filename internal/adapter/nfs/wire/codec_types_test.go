@@ -1,10 +1,6 @@
 package wire_test
 
-import (
-	"errors"
-
-	"github.com/cubbit/dittofs/pkg/resources"
-)
+import "github.com/cubbit/dittofs/pkg/resources"
 
 //go:generate go run ./gen -o codec_gen_test.go codec_types_test.go
 
@@ -141,17 +137,13 @@ type Segmented struct {
 	Data *resources.Buf `xdr:"max=1048576"`
 }
 
-// errAttrNotSupp is the refusal a bitmap struct's generated decode names,
-// which the struct's package declares: here, the suite's.
-var errAttrNotSupp = errors.New("an attribute Attrs has no field for at this minor version")
-
 // Attrs is fattr4 (RFC 8881 section 3.3.7) decoded by its attrmask, each
 // attribute numbered as RFC 8881 sections 5.6 and 5.7 number it: those
 // knfsd's captured GETATTR and SETATTR carry, codec-setattr-args' ACL, mode
 // and owner, and suppattr_exclcreat on the wire from minor version 1.
 type Attrs struct {
 	Mask              [3]uint32 `xdr:"bitmap,max=8"`
-	SupportedAttrs    [3]uint32 `xdr:"attr=0,bitmap,max=8"`
+	SupportedAttrs    [8]uint32 `xdr:"attr=0,bitmap,max=8"`
 	Type              uint32    `xdr:"attr=1"`
 	FHExpireType      uint32    `xdr:"attr=2"`
 	Change            uint64    `xdr:"attr=3"`
@@ -175,13 +167,19 @@ type Attrs struct {
 	TimeModify        NFSTime   `xdr:"attr=53"`
 	TimeModifySet     SetTime   `xdr:"attr=54"`
 	MountedOnFileID   uint64    `xdr:"attr=55"`
-	SuppattrExclcreat [3]uint32 `xdr:"attr=75,bitmap,max=8,since=1"`
+	SuppattrExclcreat [8]uint32 `xdr:"attr=75,bitmap,max=8,since=1"`
 }
 
 // FSID is fsid4.
 type FSID struct {
 	Major uint64
 	Minor uint64
+}
+
+// AttrRequest is GETATTR4args (RFC 8881 section 18.7.1): an attribute
+// request, a bitmap4 held in three words, those past them dropped.
+type AttrRequest struct {
+	Request [3]uint32 `xdr:"bitmap,max=8"`
 }
 
 // Sample is no protocol's: a fixed-length array of three uint32, a bool, a

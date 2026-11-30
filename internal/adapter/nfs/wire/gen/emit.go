@@ -141,8 +141,14 @@ func (g *gen) decode(b *bytes.Buffer, lv string, t *xtype, depth int) {
 	case kStruct:
 		fmt.Fprintf(b, "%s.decodeXDR(d, v)\n", lv)
 	case kBitmap:
-		// The count is checked against the bytes left before a word is read;
-		// a word past the array's is read and dropped.
+		// The count is checked against the bytes left before a word is read.
+		// An array of the max holds every word; a narrower one, an attribute
+		// request's, drops those past it.
+		if t.n == t.max {
+			fmt.Fprintf(b, "for i%[1]d, n%[1]d := 0, d.Count(%[2]d, 4); i%[1]d < n%[1]d; i%[1]d++ {\n%[3]s[i%[1]d] = d.Uint32()\n}\n",
+				depth, t.max, lv)
+			break
+		}
 		fmt.Fprintf(b, "for i%[1]d, n%[1]d := 0, d.Count(%[2]d, 4); i%[1]d < n%[1]d; i%[1]d++ {\nif w := d.Uint32(); i%[1]d < %[3]d {\n%[4]s[i%[1]d] = w\n}\n}\n",
 			depth, t.max, t.n, lv)
 	}
@@ -320,28 +326,35 @@ func unserved(mask string, words int) string {
 }
 
 // decodeAttrs writes a bitmap struct's decode, fattr4's (RFC 8881 section
-// 3.3.7): the mask, each word past the array's refused unless zero; then
-// attrlist4, whole, as an opaque bounded by the most the attributes served at
-// the version encode to; then, from attrlist4 alone, each attribute whose bit
-// is set, in bit order, refusing bytes left after the last.
+// 3.3.7): the struct zeroed, so a reused value holds nothing the client did
+// not send; the mask; attrlist4, whole, as an opaque bounded by the most the
+// attributes served at the version encode to; then, from attrlist4 alone,
+// each attribute whose bit is set, in bit order, refusing bytes left after
+// the last.
 //
 // decision: a bit with no field, or one whose field is not on the wire at the
-// version, refuses the value with errAttrNotSupp, which the package declares,
-// before any attribute is read. It is never skipped: attrlist4 holds no
-// attribute's length, so skipping one would read the next from the wrong
-// bytes. Overturned when a caller must answer such a bit with a status of its
-// own, which a caller that wraps every decode error as one cannot tell from
-// bytes that do not decode: the decode would then stop at the same place with
-// no error, attrlist4 already consumed and the mask kept as sent, for the
-// caller to compare with servedXDR.
+// version, is kept in the mask and no attribute is read, the decode ending
+// past attrlist4 with no error: attrlist4 holds no attribute's length, so the
+// decode cannot skip one and read the next, and the caller answers such a bit
+// as an attribute it does not serve, which a decode error cannot carry, since
+// the caller wraps every member's decode error as one. Overturned if that
+// wrapping carries the decode's own cause: the decode could then refuse such
+// a bit itself.
+//
+// decision: a word of the mask past the array that is not zero is a decode
+// error, raised once attrlist4 is taken, as its other faults are: no RFC
+// numbers an attribute past the array's bits, and the array could not keep it
+// for the caller. Overturned when one is numbered there: widen the array.
 func (g *gen) decodeAttrs(b *bytes.Buffer, s *strct) {
 	mask := s.fields[0]
 	lv := "x." + mask.name
-	fmt.Fprintf(b, "for i, n := 0, d.Count(%[1]d, 4); i < n; i++ {\nif w := d.Uint32(); i < %[2]d {\n%[3]s[i] = w\n} else if w != 0 && d.Err == nil {\nd.Err = errAttrNotSupp\n}\n}\n",
+	fmt.Fprintf(b, "*x = %s{}\nvar past uint32\n", s.name)
+	fmt.Fprintf(b, "for i, n := 0, d.Count(%[1]d, 4); i < n; i++ {\nif w := d.Uint32(); i < %[2]d {\n%[3]s[i] = w\n} else {\npast |= w\n}\n}\n",
 		mask.t.max, mask.t.n, lv)
 	// MaxWire less the mask's count and words and attrlist4's length.
-	fmt.Fprintf(b, "list := d.Opaque((*%s)(nil).MaxWire(v) - %d)\nif d.Err != nil {\nreturn\n}\n", s.name, 4+4*mask.t.n+4)
-	fmt.Fprintf(b, "if m := x.servedXDR(v); %s {\nd.Err = errAttrNotSupp\nreturn\n}\n", unserved(lv, mask.t.n))
+	fmt.Fprintf(b, "list := d.Opaque((*%s)(nil).MaxWire(v) - %d)\n", s.name, 4+4*mask.t.n+4)
+	fmt.Fprintf(b, "if d.Err == nil && past != 0 {\nd.Err = fmt.Errorf(\"nfs/wire: attrmask bits %%#x past word %d, where no attribute is numbered\", past)\n}\n", mask.t.n-1)
+	fmt.Fprintf(b, "if d.Err != nil {\nreturn\n}\nif m := x.servedXDR(v); %s {\nreturn\n}\n", unserved(lv, mask.t.n))
 	fmt.Fprintf(b, "in := d\nd = &%sDecoder{B: list}\n", g.q)
 	for _, f := range s.fields[1:] {
 		fmt.Fprintf(b, "if %s {\n", bit(lv, f))
@@ -354,12 +367,14 @@ func (g *gen) decodeAttrs(b *bytes.Buffer, s *strct) {
 // encodeAttrs writes a bitmap struct's encode: the mask, then attrlist4 of
 // each attribute whose bit is set, in bit order, its length written last,
 // into the word before them. A bit with no field, or one whose field is not
-// on the wire at the version, refuses the value with errAttrNotSupp, since no
-// decoder would read it and MaxWire does not count it.
+// on the wire at the version, is refused naming it, an error of the encoder's
+// own, never the one a caller answers a client's such bit with: the server
+// filled it, and MaxWire does not count it.
 func (g *gen) encodeAttrs(b *bytes.Buffer, s *strct) {
 	mask := s.fields[0]
 	lv := "x." + mask.name
-	fmt.Fprintf(b, "if m := x.servedXDR(v); %s {\nif e.Err == nil {\ne.Err = errAttrNotSupp\n}\nreturn\n}\n", unserved(lv, mask.t.n))
+	fmt.Fprintf(b, "if m := x.servedXDR(v); %[1]s {\nfor n := range %[2]d {\nif e.Err == nil && %[3]s[n/32]&^m[n/32]&(1<<(n%%32)) != 0 {\ne.Err = fmt.Errorf(\"nfs/wire: attribute %%d has no field at minor version %%d\", n, v)\n}\n}\nreturn\n}\n",
+		unserved(lv, mask.t.n), 32*mask.t.n, lv)
 	g.encode(b, lv, mask.t, 0)
 	b.WriteString("at := len(e.B)\ne.Uint32(0)\n")
 	for _, f := range s.fields[1:] {
