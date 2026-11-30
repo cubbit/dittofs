@@ -25,6 +25,7 @@ const (
 	opRestoreFH       = 31 // OP_RESTOREFH
 	opSaveFH          = 32 // OP_SAVEFH
 	opSecInfo         = 33 // OP_SECINFO
+	opSetClientID     = 35 // OP_SETCLIENTID
 	opExchangeID      = 42 // OP_EXCHANGE_ID
 	opCreateSession   = 43 // OP_CREATE_SESSION
 	opSecInfoNoName   = 52 // OP_SECINFO_NO_NAME
@@ -60,6 +61,14 @@ func Table(h *Handlers) *core.OpTable {
 	sequenceRow.Role = core.RoleContext
 	reclaimCompleteRow := from(1, core.Row[reclaimCompleteArgs, reclaimCompleteRes](opReclaimComplete, "RECLAIM_COMPLETE", core.NeedsSession, h.ReclaimComplete))
 	reclaimCompleteRow.Cacheable = true
+	// decision: SETCLIENTID is an NFSv4.0 operation, and NFSv4.1 replaced it with
+	// EXCHANGE_ID (RFC 8881 section 18.35), so a COMPOUND at minor version 1
+	// that carries it is NFS4ERR_NOTSUPP, which its handler answers; at minor
+	// version 2 it is NFS4ERR_OP_ILLEGAL, from the row's versions, as any
+	// operation the minor version does not define. Overturned by a minor
+	// version of NFSv4.1 that RFC 8881 says serves SETCLIENTID.
+	setClientIDRow := from(0, core.Row[setClientIDArgs, setClientIDRes](opSetClientID, "SETCLIENTID", core.NeedsNothing, h.SetClientID))
+	setClientIDRow.Versions.Last = 1
 	members := core.NewOpTable(memberErrors(), false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
@@ -76,6 +85,7 @@ func Table(h *Handlers) *core.OpTable {
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
 		sequenceRow,
 		reclaimCompleteRow,
+		setClientIDRow,
 	)
 	members.ReadOp, members.EncodeResult = readOp, encodeResult
 	t := core.NewOpTable(compoundErrors(), false, nullRow, &core.Op{
