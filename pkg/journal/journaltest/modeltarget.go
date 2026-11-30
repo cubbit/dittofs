@@ -318,6 +318,16 @@ func reopened(err error) error {
 	return err
 }
 
+// Draw and SetVersionLimit go to the journal as they are: the limit set is
+// the sequence's own, and the fixture raises its window again at every open.
+func (x *fixtureTarget) Draw() (journal.Version, error) { return x.f.J.Draw() }
+
+func (x *fixtureTarget) NextVersion() journal.Version { return x.f.J.NextVersion() }
+
+func (x *fixtureTarget) SetVersionLimit(mark journal.Version) error {
+	return x.f.J.SetVersionLimit(mark)
+}
+
 func (x *fixtureTarget) Floor() journal.Version { return x.f.Floor() }
 
 // streams returns how many append streams hold the records the journal's

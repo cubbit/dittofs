@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 )
@@ -110,10 +111,18 @@ func (m *Model) Reserve(tag shareTag, n int64, writes int, err error) (*Reserved
 			return nil, m.mismatch(op, fileID{}, "returned %v for an ask of %d bytes and %d writes, want ErrInvalidExtent", err, n, writes)
 		}
 		return nil, nil
+	case limitRefused(err):
+		_, mis := m.versionAnswer(op, fileID{}, err, m.heldVersions(), uint64(writes))
+		return nil, mis
 	case err != nil:
 		return nil, unexpected(m, op, fileID{}, err)
 	}
-	return &Reserved{tag: tag, versions: writes, lo: n, hi: n, exact: true}, nil
+	if _, mis := m.versionAnswer(op, fileID{}, nil, m.heldVersions(), uint64(writes)); mis != nil {
+		return nil, mis
+	}
+	r := &Reserved{tag: tag, versions: writes, lo: n, hi: n, exact: true}
+	m.reservations = append(slices.DeleteFunc(m.reservations, func(r *Reserved) bool { return r.state != reservedLive }), r)
+	return r, nil
 }
 
 // ReservationWrite applies a write of p at off of file id through r, to which
@@ -152,12 +161,16 @@ func (m *Model) ReservationWrite(r *Reserved, id fileID, off int64, p []byte, mt
 			return m.mismatch(op, id, "returned ErrReservationExhausted for a write the reservation holds, or that is refused or draws nothing first")
 		}
 		return nil
+	case limitRefused(err) && n > 0 && (r.state != reservedLive || r.certainlyShort(n)):
+		// The journal judges the reservation's own state, bytes and versions
+		// before it draws a version, so no limit refusal answers one of those.
+		return m.mismatch(op, id, "refused for the version limit a write the reservation refuses first: state %d, %d versions, %d to %d record bytes left", r.state, r.versions, r.lo, r.hi)
 	case err == nil && n > 0 && r.state == reservedClosed:
 		return m.mismatch(op, id, "accepted a write through a reservation its Close released")
 	case err == nil && n > 0 && r.certainlyShort(n):
 		return m.mismatch(op, id, "accepted a write of %d bytes the reservation no longer holds: %d versions, %d to %d record bytes left", n, r.versions, r.lo, r.hi)
 	}
-	if err := m.WriteAt(r.tag, id, off, p, mtime, v, err); err != nil {
+	if err := m.writeAt(0, r.tag, id, off, p, mtime, v, err); err != nil {
 		return err
 	}
 	if err == nil && n > 0 {

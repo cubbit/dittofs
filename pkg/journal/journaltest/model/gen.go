@@ -13,6 +13,7 @@ var weights = [...]int{
 	OpWrite: 30, OpSync: 8, OpRead: 10, OpFill: 6, OpStaleFill: 3, OpOffload: 8, OpRelease: 6,
 	OpTruncate: 3, OpDeallocate: 3, OpClone: 1, OpDelete: 1, OpSettle: 3, OpRepack: 2, OpCrash: 3, OpReopen: 1, OpForget: 2,
 	OpReserve: 1, OpReservationWrite: 1, OpReservationClose: 1,
+	OpDraw: 1, OpSetVersionLimit: 1,
 }
 
 // recordHeader is the size of a record's header on disk. A torn crash cuts

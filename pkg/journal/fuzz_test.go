@@ -76,6 +76,9 @@ var (
 	// 4096 boundaries the writes and deallocates meet.
 	jDst  = fuzz.Enum("dst", 0, 2047, 2048, 4095, 4096)
 	jSeed = fuzz.Enum("seed", 1, 2, 3, 7, 11, 127)
+	// jAbove is how far above the highest version issued a version limit is
+	// set: 0 is at it, where every draw is refused.
+	jAbove = fuzz.Enum("above", 0, 1, 2, 4, 8)
 	// jAsk is the record bytes a reservation asks for: 64 cover no write, since
 	// a record of a payload of 64 is 176, and 1024 several small ones.
 	jAsk    = fuzz.Enum("bytes", 64, 256, 1024)
@@ -84,7 +87,7 @@ var (
 
 var jParams = map[string]fuzz.Param{
 	"share": jShare, "file": jFile, "off": jOff, "len": jLen, "pattern": jPattern, "pick": jPick,
-	"bytes": jBytes, "seed": jSeed, "dst": jDst, "ask": jAsk, "writes": jWrites,
+	"bytes": jBytes, "seed": jSeed, "dst": jDst, "above": jAbove, "ask": jAsk, "writes": jWrites,
 }
 
 // jop is one operation of the table: the model step it maps to, built from
@@ -181,6 +184,19 @@ var jops = []jop{
 
 		return s
 	}},
+	// The epoch refusal of SetVersionLimit is not reachable from these inputs
+	// (a mark is the counter plus a small number) and is held by the model's
+	// own tests only.
+	//
+	// The mark is relative to the run, since versions grow without bound: the
+	// run takes it above the highest version issued when the step runs, and
+	// the model decides every refusal that follows, so no input is illegal.
+	{"set_version_limit", 1, "above", "Journal.SetVersionLimit", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpSetVersionLimit, Off: int64(a.Int("above"))}
+	}},
+	// A draw appends nothing; the counter it moves is what NextVersion reads,
+	// which the step checks against the model's counter after every draw.
+	{"draw", 1, "", "Journal.Draw Journal.NextVersion", func(fuzz.Args) model.Step { return model.Step{Op: model.OpDraw} }},
 	{"reservation_close", 1, "", "Reservation.Close", func(fuzz.Args) model.Step {
 		return model.Step{Op: model.OpReservationClose}
 	}},
@@ -282,9 +298,6 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Journal.SyncMarks", Why: "not driven as an operation yet"},
 			{Name: "journal.Journal.MarksRecorded", Why: "not driven as an operation yet"},
 			{Name: "journal.Journal.Strand", Why: "not driven as an operation yet"},
-			{Name: "journal.Journal.Draw", Why: "not driven as an operation yet"},
-			{Name: "journal.Journal.NextVersion", Why: "not driven as an operation yet"},
-			{Name: "journal.Journal.SetVersionLimit", Why: "not driven as an operation yet"},
 			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; not driven as an operation yet"},
 			{Name: "journal.Journal.Stats", Why: "not checked: counters only, no state the model owns"},
 			{Name: "journal.Journal.Losses", Why: "not checked: published events the model does not consume"},
@@ -579,6 +592,69 @@ clone(share=1, file=0, dst=0, len=8)
 read(share=0, file=0, off=0, len=8)`,
 }
 
+// versionSeeds join journalSeeds below.
+var versionSeeds = []string{
+	// A draw moves the counter: the write after it is above the drawn version,
+	// and the read reports the file's change at the write's.
+	`draw()
+write(share=0, file=0, off=0, len=64, pattern=0x81)
+read(share=0, file=0, off=0, len=64)`,
+
+	// A limit one above the counter leaves one version: the first write takes
+	// it, the next is refused and changes nothing, and a draw is refused too.
+	`write(share=0, file=0, off=0, len=64, pattern=0x82)
+set_version_limit(above=1)
+write(share=0, file=0, off=66, len=64, pattern=0x83)
+write(share=0, file=0, off=140, len=64, pattern=0x84)
+draw()
+truncate(share=0, file=0, off=1)
+read(share=0, file=0, off=0, len=512)`,
+
+	// The limit is the run's alone: a restart drops it, and the writes and
+	// draws after it are not refused.
+	`write(share=0, file=0, off=0, len=64, pattern=0x85)
+sync(share=0, file=0)
+set_version_limit(above=2)
+crash()
+write(share=0, file=0, off=66, len=64, pattern=0x86)
+draw()
+draw()
+draw()
+read(share=0, file=0, off=0, len=512)`,
+
+	// A limit at the counter refuses every draw and every write, and a higher
+	// one lifts the refusal.
+	`write(share=0, file=0, off=0, len=64, pattern=0x87)
+set_version_limit(above=0)
+draw()
+write(share=0, file=0, off=66, len=64, pattern=0x88)
+set_version_limit(above=8)
+draw()
+write(share=0, file=0, off=66, len=64, pattern=0x88)
+read(share=0, file=0, off=0, len=512)`,
+
+	// Several draws stack: each exceeds the one before, and a limit just above
+	// them refuses the next.
+	`draw()
+draw()
+draw()
+set_version_limit(above=1)
+write(share=0, file=0, off=0, len=64, pattern=0x89)
+write(share=0, file=0, off=0, len=64, pattern=0x8a)
+sync(share=0, file=0)
+read(share=0, file=0, off=0, len=64)`,
+
+	// A reservation holds its versions against the limit: a plain write is
+	// refused while the reservation's own writes land.
+	`set_version_limit(above=4)
+reserve(bytes=1024, writes=2)
+write(share=0, file=0, off=0, len=64, pattern=0x8b)
+write(share=0, file=0, off=140, len=64, pattern=0x8b)
+reservation_write(share=0, file=0, off=0, len=64, pattern=0x8c)
+reservation_write(share=0, file=0, off=66, len=64, pattern=0x8d)
+read(share=0, file=0, off=0, len=512)`,
+}
+
 // reservationSeeds join journalSeeds below.
 var reservationSeeds = []string{
 	// A reservation of 64 record bytes cannot cover a write of 64 payload bytes
@@ -649,7 +725,7 @@ reservation_write(share=0, file=0, off=0, len=0, pattern=0x64)`,
 // a failing program itself.
 func FuzzJournal(f *testing.F) {
 	target := journalTarget()
-	for _, s := range append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...) {
+	for _, s := range append(append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...), versionSeeds...) {
 		f.Add(fuzz.Seed(target, s))
 	}
 
@@ -660,7 +736,7 @@ func FuzzJournal(f *testing.F) {
 // runs.
 func TestJournalSeedsRunTheSameTwice(t *testing.T) {
 	target := journalTarget()
-	for _, s := range append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...) {
+	for _, s := range append(append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...), versionSeeds...) {
 		fuzz.Deterministic(t, target, fuzz.Seed(target, s))
 	}
 }
@@ -679,6 +755,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"crash": model.OpCrash, "crash_torn": model.OpCrash, "crash_reordered": model.OpCrash,
 		"reserve": model.OpReserve, "reservation_write": model.OpReservationWrite,
 		"reservation_close": model.OpReservationClose,
+		"set_version_limit": model.OpSetVersionLimit, "draw": model.OpDraw,
 	}
 	type crashWant struct {
 		kind model.CrashKind
@@ -706,7 +783,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"len":     {0, 1, 2, 512, 1024, 2048, 2049},
 		"pattern": {0, 1, 255}, "pick": {0, 1, 2, 3, 7, 31, 63, 127, 128, 255},
 		"bytes": {1, 8, 64, 1024}, "seed": {1, 2, 3, 7, 11, 127},
-		"ask": {64, 256, 1024}, "writes": {1, 2, 4},
+		"ask": {64, 256, 1024}, "writes": {1, 2, 4}, "above": {0, 1, 2, 4, 8},
 	}
 	lenOne := []string{"read", "fill", "stale_fill", "deallocate", "clone"}
 
@@ -758,6 +835,8 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 				t.Errorf("%s: len %d, want at least 1", text, s.Len)
 			case o.name == "clone" && (s.Off != int64(c[2]) || s.Len != int64(max(c[3], 1))):
 				t.Errorf("%s: step %+v, want the destination %d and its length", text, s, c[2])
+			case o.name == "set_version_limit" && (s.Off != int64(c[0]) || s.Share != 0 || s.File != 0):
+				t.Errorf("%s: step %+v, want the offset above the counter %d and no place", text, s, c[0])
 			case o.name == "reserve" && (s.Off != int64(c[0]) || s.Len != int64(c[1])):
 				t.Errorf("%s: asks %d bytes for %d writes, want %d and %d", text, s.Off, s.Len, c[0], c[1])
 			case o.name == "reservation_write" && (s.Share != c[0] || s.File != c[1] || s.Off != int64(c[2]) || s.Len != int64(c[3]) || int(s.Byte) != c[4]):

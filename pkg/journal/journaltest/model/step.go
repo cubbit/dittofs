@@ -74,6 +74,14 @@ const (
 	// source offset the runner fixes.
 	OpClone
 
+	// OpDraw draws a version from the journal, which appends nothing.
+	OpDraw
+	// OpSetVersionLimit sets the version limit Off above the highest version
+	// the journal has issued: a mark relative to the run, as versions grow
+	// without bound. An Off of zero sets it at that version, where every
+	// draw is refused.
+	OpSetVersionLimit
+
 	opEnd
 )
 
@@ -82,6 +90,7 @@ var opNames = [...]string{
 	OpOffload: "offload", OpRelease: "release", OpTruncate: "truncate", OpDeallocate: "deallocate",
 	OpDelete: "delete", OpSettle: "settle", OpRepack: "repack", OpCrash: "crash", OpReopen: "reopen", OpForget: "forget",
 	OpReserve: "reserve", OpReservationWrite: "reservation_write", OpReservationClose: "reservation_close", OpClone: "clone",
+	OpDraw: "draw", OpSetVersionLimit: "set_version_limit",
 }
 
 func (o Op) String() string {

@@ -225,10 +225,34 @@ func (p *played) must(err error) {
 }
 
 // issue returns the next version the journal issues: above every version it
-// issued, every version on disk and the floor.
-func (p *played) issue() journal.Version {
-	j := p.j
-	return journal.Version{Counter: maxVersion(maxVersion(j.issued, j.onDisk()), j.floor).Counter + 1}
+// issued, every version on disk and the floor. held is the versions the call
+// may not spend; the error is the refusal for the version limit when it
+// leaves fewer.
+func (p *played) issue(held uint64) (journal.Version, error) {
+	if p.j.owed(held, 1) {
+		return journal.Version{}, &journal.NoSpaceError{Limit: journal.LimitVersion, Missing: 1, Unit: journal.UnitVersions}
+	}
+	return journal.Version{Counter: p.j.Issued().Counter + 1}, nil
+}
+
+// Draw issues a version, as the journal does beside the reservations' held.
+func (p *played) Draw() (journal.Version, error) {
+	v, err := p.issue(p.j.heldVersions())
+	p.must(p.j.Draw(v, err))
+	return v, err
+}
+
+func (p *played) NextVersion() journal.Version {
+	return journal.Version{Counter: p.j.Issued().Counter + 1}
+}
+
+func (p *played) SetVersionLimit(mark journal.Version) error {
+	var err error
+	if mark.Epoch != 0 {
+		err = journal.ErrUnknownFormat
+	}
+	p.must(p.j.SetVersionLimit(mark, err))
+	return err
 }
 
 type playedHandle struct {
@@ -243,7 +267,7 @@ func (h playedHandle) WriteAt(_ context.Context, id journal.FileID, off int64, b
 	case err == nil && len(b) == 0:
 		err = journal.ErrZeroLength
 	case err == nil:
-		v = h.p.issue()
+		v, err = h.p.issue(h.p.j.heldVersions())
 	}
 	h.p.must(h.p.j.WriteAt(h.tag, id, off, b, mtime, v, err))
 	return v, err
@@ -335,7 +359,7 @@ func (h playedHandle) remove(id journal.FileID, zero bool, apply func(v journal.
 	case err == nil && zero:
 		err = journal.ErrZeroLength
 	case err == nil:
-		v = h.p.issue()
+		v, err = h.p.issue(h.p.j.heldVersions())
 	}
 	h.p.must(apply(v, err))
 	return v, err
@@ -361,11 +385,14 @@ func (h playedHandle) Settle(id journal.FileID, v journal.Version) {
 	h.p.must(h.p.j.Settle(h.tag, id, v))
 }
 
-// Reserve grants every ask of something: the played journal has no limit.
+// Reserve grants every ask of something the version limit leaves versions for.
 func (h playedHandle) Reserve(n int64, writes int) (Reservation, error) {
 	var err error
 	if n <= 0 || writes <= 0 {
 		err = journal.ErrInvalidExtent
+	}
+	if err == nil && h.p.j.owed(h.p.j.heldVersions(), uint64(writes)) {
+		err = &journal.NoSpaceError{Limit: journal.LimitVersion, Missing: 1, Unit: journal.UnitVersions}
 	}
 	r, mis := h.p.j.Reserve(h.tag, n, writes, err)
 	h.p.must(mis)
@@ -398,7 +425,7 @@ func (r playedReservation) WriteAt(_ context.Context, id journal.FileID, off int
 	case r.r.certainlyShort(n):
 		err = journal.ErrReservationExhausted
 	default:
-		v = r.h.p.issue()
+		v, err = r.h.p.issue(0)
 	}
 	r.h.p.must(r.h.p.j.ReservationWrite(r.r, id, off, b, mtime, v, err))
 	return v, err

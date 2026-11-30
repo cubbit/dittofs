@@ -142,6 +142,14 @@ type Model struct {
 	// offers is the offer each file's running callback was given.
 	offers map[fileID]*offer
 
+	// limit is the version limit the run set, in force while limited; a
+	// restart drops it.
+	limit   version
+	limited bool
+
+	// reservations are the ones Reserve granted, live or not.
+	reservations []*Reserved
+
 	// crashed is set between Crash and Reopen.
 	crashed bool
 }

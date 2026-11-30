@@ -53,7 +53,10 @@ func (m *Model) claim(f *file, tag shareTag, id fileID) *file {
 // before it, every version on disk, a fill's included, and the floor of the
 // last reopen.
 func (m *Model) issue(op string, id fileID, v version) error {
-	if bound := maxVersion(maxVersion(m.issued, m.onDisk()), m.floor); v.Compare(bound) <= 0 {
+	if m.limited && v.Compare(m.limit) >= 0 {
+		return m.mismatch(op, id, "assigned version %v, at or above the version limit %v: no version is issued there", v, m.limit)
+	}
+	if bound := m.Issued(); v.Compare(bound) <= 0 {
 		return m.mismatch(op, id, "assigned version %v, not above %v, the highest version issued, on disk or in the floor: every version assigned must exceed them", v, bound)
 	}
 	m.issued = v
@@ -96,6 +99,12 @@ func unexpected(m *Model, op string, id fileID, err error) error {
 // it holds nothing, is not counted as a change of the file and answers the
 // zero version.
 func (m *Model) WriteAt(tag shareTag, id fileID, off int64, p []byte, mtime int64, v version, err error) error {
+	return m.writeAt(m.heldVersions(), tag, id, off, p, mtime, v, err)
+}
+
+// writeAt is WriteAt for a write that may not spend held versions: the
+// versions open reservations hold, or none for a write through one of them.
+func (m *Model) writeAt(held uint64, tag shareTag, id fileID, off int64, p []byte, mtime int64, v version, err error) error {
 	const op = "write"
 	if cancelled(err) {
 		return m.known(op, id)
@@ -118,8 +127,14 @@ func (m *Model) WriteAt(tag shareTag, id fileID, off int64, p []byte, mtime int6
 			return m.mismatch(op, id, "returned version %v for a zero-length write, not the zero version: no version is drawn for it", v)
 		}
 		return nil
+	case len(p) > 0 && limitRefused(err):
+		_, mis := m.versionAnswer(op, id, err, held, 1)
+		return mis
 	case !proceed:
 		return unexpected(m, op, id, err)
+	}
+	if _, err := m.versionAnswer(op, id, nil, held, 1); err != nil {
+		return err
 	}
 	if err := m.issue(op, id, v); err != nil {
 		return err
@@ -301,10 +316,16 @@ func (m *Model) removeSpec(op string, kind recordKind, tag shareTag, id fileID, 
 		return nil
 	case zero && errors.Is(err, journal.ErrZeroLength):
 		return nil
+	case !zero && limitRefused(err):
+		_, mis := m.versionAnswer(op, id, err, m.heldVersions(), 1)
+		return mis
 	case !proceed:
 		return unexpected(m, op, id, err)
 	case zero:
 		return m.mismatch(op, id, "accepted a zero-length extent")
+	}
+	if _, err := m.versionAnswer(op, id, nil, m.heldVersions(), 1); err != nil {
+		return err
 	}
 	if err := m.issue(op, id, v); err != nil {
 		return err

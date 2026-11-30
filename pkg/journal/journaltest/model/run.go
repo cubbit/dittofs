@@ -53,6 +53,12 @@ type Target interface {
 	// Reopen closes the journal cleanly and opens it again, returning a
 	// ReopenError when it does not open.
 	Reopen() error
+	// Draw is the journal's Draw.
+	Draw() (journal.Version, error)
+	// NextVersion is the journal's NextVersion.
+	NextVersion() journal.Version
+	// SetVersionLimit is the journal's SetVersionLimit.
+	SetVersionLimit(mark journal.Version) error
 	// Floor returns the floor the journal open now was opened with.
 	Floor() journal.Version
 }
@@ -245,6 +251,10 @@ func payload(s Step) []byte {
 	return p
 }
 
+// Issued returns the highest version the journal's counter stands at, as the
+// model has it: what a mark relative to the run is taken above.
+func (r *Run) Issued() journal.Version { return r.m.Issued() }
+
 // Skipped reports whether the last Step did nothing: a fill below a release,
 // a crash or reopen a file's settled markers made too large to search, or a
 // forget the headroom refused. A trace that shows such a step as done would
@@ -391,6 +401,25 @@ func (r *Run) step(s Step) error {
 		}
 		err := r.res.call.Close()
 		return m.ReservationClose(r.res.m, err)
+
+	case OpDraw:
+		v, err := r.tgt.Draw()
+		r.s.seen("Draw", err)
+		if err := m.Draw(v, err); err != nil {
+			return err
+		}
+		// The counter the model follows is the one NextVersion reads: the
+		// version a draw would issue next, whether or not the limit allows it.
+		if got, want := r.tgt.NextVersion(), (journal.Version{Counter: m.Issued().Counter + 1}); got != want {
+			return m.mismatch("next version", journal.FileID{}, "returned %v after a draw, want %v: one above the highest version issued", got, want)
+		}
+		return nil
+
+	case OpSetVersionLimit:
+		mark := journal.Version{Counter: r.Issued().Counter + uint64(s.Off)}
+		err := r.tgt.SetVersionLimit(mark)
+		r.s.seen("SetVersionLimit", err)
+		return m.SetVersionLimit(mark, err)
 
 	case OpForget:
 		err := r.tgt.Forget(ctx, s.Share)
