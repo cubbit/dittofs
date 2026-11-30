@@ -5,6 +5,7 @@ package s3
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -433,7 +434,12 @@ func TestOpenReadsEachSettingsReply(t *testing.T) {
 func TestOpenHandsBackTheClaim(t *testing.T) {
 	t.Run("stored", func(t *testing.T) {
 		r := newOpenRig(t, nil)
-		r.rawPut(t, openNS+"control/claim", []byte("the claim"))
+		// Under its CRC32C, as PutControl stores it: a control get refuses a
+		// reply no checksum covers.
+		if _, err := r.admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.bucket, Key: aws.String(openNS + "control/claim"),
+			Body: strings.NewReader("the claim"), ChecksumCRC32C: aws.String(base64.StdEncoding.EncodeToString(crc32cOf([]byte("the claim"))))}); err != nil {
+			t.Fatalf("PutObject the claim: %v", err)
+		}
 
 		_, claim, err := r.open(t)
 		if err != nil || claim.Err != nil || string(claim.Body) != "the claim" {
@@ -530,9 +536,10 @@ func TestOpenCancelledCleansUp(t *testing.T) {
 
 // A step 1 that proves nothing leaves steps 2 to 4 unverified and unnamed,
 // while step 5 still runs: a refused encryption read is named beside it.
+// CRC32C, proved small, is broken at the largest object, so nothing is proved.
 func TestOpenWithNothingProved(t *testing.T) {
 	r := newOpenRig(t, nil)
-	r.tr.Inject(s3fault.Rule{Op: "PutObject"}, s3fault.Answer(400, "InvalidRequest", nil))
+	r.tr.Inject(s3fault.Rule{Op: "PutObject", MinBody: openBlock / 2}, s3fault.StripHeaders("X-Amz-Checksum-Crc32c", "X-Amz-Sdk-Checksum-Algorithm"))
 	r.tr.Inject(s3fault.Rule{Op: "GetBucketEncryption"}, s3fault.Answer(403, "AccessDenied", nil))
 
 	s, _, err := r.open(t)
