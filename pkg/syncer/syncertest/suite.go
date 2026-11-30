@@ -35,8 +35,19 @@ type Opener func(t *testing.T, m Mode) (e Env, ok bool)
 
 // Mode is what a row asks of the chain the opener builds.
 type Mode struct {
-	Checksum remote.Checksum // the put's up-front checksum; zero takes the store's own
-	Encrypt  bool            // the chain encrypts
+	Checksum     remote.Checksum // the put's up-front checksum, read only when PickChecksum is set
+	PickChecksum bool            // the row picks Checksum, None included; false takes the store's own
+	Encrypt      bool            // the chain encrypts
+}
+
+// Sum is the up-front checksum the opener's chain puts with in mode m, given
+// own, the store's own: Checksum when the row picks it, own otherwise.
+func (m Mode) Sum(own remote.Checksum) remote.Checksum {
+	if m.PickChecksum {
+		return m.Checksum
+	}
+
+	return own
 }
 
 // Env is one row's syncer and the stores beneath it.
@@ -165,7 +176,12 @@ func readBackName(m Mode) string {
 		return readBackPrefix
 	}
 
-	return fmt.Sprintf("%s_checksum%d_encrypt%v", readBackPrefix, m.Checksum, m.Encrypt)
+	sum := "own"
+	if m.PickChecksum {
+		sum = fmt.Sprint(m.Checksum)
+	}
+
+	return fmt.Sprintf("%s_checksum%s_encrypt%v", readBackPrefix, sum, m.Encrypt)
 }
 
 // readBackPrefix begins every read-back subtest's name, so no row may.
@@ -230,12 +246,17 @@ func within(t *testing.T, run func(*testing.T, func(*testing.T)), f func(*testin
 // check panics when a row names a fault Faults has no field for, before any
 // row runs, so a mode the opener refuses cannot hide the mistake; when two
 // rows share a subtest name, which the test runner would quietly number
-// apart; and when a row's name begins as the read-back check's do.
+// apart; when a row's name begins as the read-back check's do; and when a
+// row names a Checksum it does not pick, which the opener would ignore.
 func check(rs []row) {
 	seen := map[string]bool{}
 
 	for _, r := range rs {
 		lacking(Faults{}, r.needs)
+
+		if r.mode.Checksum != remote.ChecksumNone && !r.mode.PickChecksum {
+			panic("syncertest: row " + r.name + " names a Checksum without PickChecksum")
+		}
 
 		// The runner writes a space in a subtest's name as an underscore.
 		sub := strings.ReplaceAll(r.name, " ", "_")

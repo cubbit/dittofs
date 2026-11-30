@@ -111,7 +111,7 @@ func TestRefusalNamesTheRowAndWhatItLacks(t *testing.T) {
 		want     []string // each a part of the message; none means no refusal
 	}{
 		{"served", row{name: "retries", needs: []string{"Fail"}}, true, fail, nil},
-		{"mode refused", row{name: "sealed", mode: Mode{Encrypt: true}, needs: []string{"Lose"}}, false, Faults{}, []string{"row sealed skipped", "mode {Checksum:0 Encrypt:true}", "cannot select"}},
+		{"mode refused", row{name: "sealed", mode: Mode{Encrypt: true}, needs: []string{"Lose"}}, false, Faults{}, []string{"row sealed skipped", "mode {Checksum:0 PickChecksum:false Encrypt:true}", "cannot select"}},
 		{"faults lacking", row{name: "lost reply", needs: []string{"Fail", "Lose", "Drop"}}, true, fail, []string{"row lost reply skipped", `faults ["Lose" "Drop"]`, "cannot give"}},
 	} {
 		got := refusal(tc.r, tc.selected, tc.f)
@@ -139,6 +139,7 @@ func TestCheckRefusesAMisspeltFaultAndADuplicateRow(t *testing.T) {
 		{"duplicate name", []row{{name: "a"}, {name: "a"}}, "two rows are named a"},
 		{"duplicate once spaces are underscores", []row{{name: "lost reply"}, {name: "lost_reply"}}, "two rows are named lost_reply"},
 		{"named as the read-back check", []row{{name: "ReadBack"}}, "named as Run's read-back check"},
+		{"a checksum not picked", []row{{name: "a", mode: Mode{Checksum: remote.ChecksumCRC32C}}}, "names a Checksum without PickChecksum"},
 	} {
 		func() {
 			defer func() {
@@ -241,11 +242,56 @@ func TestGivenSkipsARefusedCase(t *testing.T) {
 // a mode the opener ignores cannot pass unchecked.
 func TestModesListsEachModeOnceZeroFirst(t *testing.T) {
 	enc := Mode{Encrypt: true}
-	sum := Mode{Checksum: remote.ChecksumCRC32C}
-	rs := []row{{name: "a", mode: enc}, {name: "b"}, {name: "c", mode: sum}, {name: "d", mode: enc}}
+	sum := Mode{Checksum: remote.ChecksumCRC32C, PickChecksum: true}
+	none := Mode{PickChecksum: true}
+	rs := []row{{name: "a", mode: enc}, {name: "b"}, {name: "c", mode: sum}, {name: "d", mode: enc}, {name: "e", mode: none}}
 
-	if got, want := modes(rs), []Mode{{}, enc, sum}; !slices.Equal(got, want) {
+	if got, want := modes(rs), []Mode{{}, enc, sum, none}; !slices.Equal(got, want) {
 		t.Errorf("modes = %+v, want %+v", got, want)
+	}
+
+	names := map[string]Mode{}
+	for _, m := range []Mode{{}, enc, sum, none, {Encrypt: true, PickChecksum: true}} {
+		if prev, ok := names[readBackName(m)]; ok {
+			t.Errorf("readBackName(%+v) = %q, also the name of %+v", m, readBackName(m), prev)
+		}
+
+		names[readBackName(m)] = m
+	}
+}
+
+// A row that picks remote.ChecksumNone reaches the opener as None, though
+// None is the zero of remote.Checksum; a row that picks none takes the
+// store's own. The opener here reads what each row's mode puts with.
+func TestARowPickingNoneReachesTheOpenerAsNone(t *testing.T) {
+	const own = remote.ChecksumCRC32C
+
+	got := map[string]remote.Checksum{}
+	open := func(t *testing.T, m Mode) (Env, bool) {
+		got[t.Name()] = m.Sum(own)
+		return wholeEnv(), true
+	}
+
+	body := func(*testing.T, Env) {}
+	rs := []row{
+		{name: "none", mode: Mode{PickChecksum: true, Checksum: remote.ChecksumNone}, body: body},
+		{name: "md5", mode: Mode{PickChecksum: true, Checksum: remote.ChecksumMD5}, body: body},
+		{name: "own", body: body},
+	}
+	runRows(t, open, func(t *testing.T, f func(*testing.T)) { f(t) }, rs, func(Mode) bool { return true })
+
+	for _, tc := range []struct {
+		row  string
+		want remote.Checksum
+	}{
+		{"none", remote.ChecksumNone},
+		{"md5", remote.ChecksumMD5},
+		{"own", own},
+	} {
+		name := t.Name() + "/" + tc.row
+		if s, ok := got[name]; !ok || s != tc.want {
+			t.Errorf("row %s: the opener put with checksum %d (opened %v), want %d", name, s, ok, tc.want)
+		}
 	}
 }
 

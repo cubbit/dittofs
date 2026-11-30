@@ -386,9 +386,14 @@ pkg/syncer/surface_test.go    T2.3  syncertest's frozen exports
   type Opener func(t *testing.T, m Mode) (e Env, ok bool)
 
   type Mode struct {
-      Checksum remote.Checksum // the put's up-front checksum; zero takes the store's own
-      Encrypt  bool            // the chain encrypts
+      Checksum     remote.Checksum // the put's up-front checksum, read only when PickChecksum is set
+      PickChecksum bool            // the row picks Checksum, None included; false takes the store's own
+      Encrypt      bool            // the chain encrypts
   }
+
+  // Sum is the up-front checksum the opener's chain puts with in mode m,
+  // given own, the store's own: Checksum when the row picks it, own otherwise.
+  func (m Mode) Sum(own remote.Checksum) remote.Checksum
 
   type Env struct {
       Syncer syncer.Syncer
