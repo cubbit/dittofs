@@ -1692,8 +1692,9 @@ and adds no export of its own:
   "underlying directory"), so a client sees a mount crossing there and two
   shares side by side report different values; the service answers it as
   `StatFS`'s `FilesystemInfo.MountedOn`
-  ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), and an object that is
-  no filesystem's root reports its `fileid`;
+  ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), which for a handle
+  inside a snapshot is the browse directory's number (§7.1), and an object
+  that is no filesystem's root reports its `fileid`;
 - `SECINFO` on a pseudo directory answers every flavour admitted by a share at
   or below it whose state and client rules admit the caller, whatever its
   `MinProof` and `MinProtection`; on a share's path, the share's `Flavors`.
@@ -2259,10 +2260,11 @@ Authentication and principal mapping are
 > client is shown to handle `AUTH_TOOWEAK` worse than `NFS3ERR_ACCES`.
 
 > decision: over NFSv4, `ErrWrongSecurity` is `NFS4ERR_WRONGSEC` on whichever
-> operation meets it, a departure from RFC 8881 §2.6.3.1, which confines that
-> status to the operations where a client is expected to choose its flavour
-> again, the put-filehandle operations, `LOOKUP`, `LOOKUPP` and `OPEN` among
-> them, and a `GETATTR` or a `READ` not among them. The departure follows from
+> operation meets it. RFC 8881 §2.6.3.1.1.7 has the put-filehandle operation
+> answer a flavour mismatch itself, and allows the status on no operation but
+> those, `LOOKUP`, `LOOKUPP` and `OPEN` by name (and `LINK` and `RENAME` for
+> their saved filehandle, §2.6.3.1.2), so a `GETATTR` or a `READ` after a
+> `PUTFH` may not carry it there. The departure follows from
 > [RFC 20 §4.10](rfc-20-adapters.md#4.10%20Reaching%20a%20share): `PUTFH` makes
 > no call, so a share's minimums are met by the call of the operation after
 > it, and the refusal surfaces there; a flavour check at the put-filehandle
@@ -2275,9 +2277,9 @@ Authentication and principal mapping are
 > lookup, gives the application `EPERM` there. §13's `HostCall` row already
 > expects `NFS4ERR_WRONGSEC` on a `LOCK`, which RFC 8881 does not list. The
 > alternative, `NFS4ERR_ACCESS` on every operation RFC 8881 does not list,
-> keeps to RFC 8881 and gives the application `EACCES`; it is not taken
-> because it needs an error row keyed by operation for no gain in what the
-> application can do, and because the status would blame the file's
+> keeps to RFC 8881's list and gives the application `EACCES`; it is not
+> taken because it needs an error row keyed by operation for no gain in what
+> the application can do, and because the status would blame the file's
 > permissions rather than the flavour, the diagnostic the decision above keeps
 > for NFSv3. Revisit if a supported client is shown to fail on
 > `NFS4ERR_WRONGSEC` from an operation RFC 8881 does not list worse than by
@@ -2769,8 +2771,9 @@ empty list.
 | `ErrExist` | `NFS4ERR_EXIST` | `NFS3ERR_EXIST` |
 | `ErrNotEmpty` | `NFS4ERR_NOTEMPTY` | `NFS3ERR_NOTEMPTY` |
 | `ErrNotDir`, `ErrIsDir` | `NFS4ERR_NOTDIR`, `NFS4ERR_ISDIR` | `NFS3ERR_NOTDIR`, `NFS3ERR_ISDIR` |
-| `ErrNotDir` or `ErrInvalid` as a `TypeError` naming a symbolic link: a call refused because a file its handle names is one, a `LOOKUP` from a symlink's handle, or I/O or a size set on one ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_SYMLINK`, on every minor version (RFC 8881 §15.1.2) | the sentinel's row, since NFSv3 has no such status: `NFS3ERR_NOTDIR`, `NFS3ERR_INVAL` |
-| `ErrInvalid` as a `TypeError` naming no symbolic link: I/O, or a size set, on a device, a FIFO or a socket | `NFS4ERR_WRONG_TYPE` from NFSv4.1 (RFC 8881 §15.1.2); `NFS4ERR_INVAL` over NFSv4.0, which has no such status | `NFS3ERR_INVAL` |
+| `ErrNotDir` as a `TypeError`: a directory the call needs, named by one of its handles, is not one ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | by operation, as RFC 8881 §15.2 and RFC 7530 §13.2 list each one's valid errors: for a symbolic link, `NFS4ERR_SYMLINK` on `LOOKUP`, `LOOKUPP` and `OPEN` on every minor version, and on `LINK` from NFSv4.1; `NFS4ERR_NOTDIR` on every other operation, `LINK` over NFSv4.0, `CREATE`, `REMOVE`, `RENAME`, `READDIR` and `SECINFO` among them, and for any other type | `NFS3ERR_NOTDIR` |
+| `ErrInvalid` as a `TypeError`: a call on content, I/O or a size set among them, on a file that holds none and is no directory | from NFSv4.1, by operation: on `READ`, `WRITE` and `COMMIT`, `NFS4ERR_SYMLINK` for a symbolic link and `NFS4ERR_WRONG_TYPE` for another type (RFC 8881 §18.22.3, §18.32.3); on a `SETATTR` of `size`, `NFS4ERR_WRONG_TYPE` for either, its valid errors holding no `NFS4ERR_SYMLINK`; on another operation, `NFS4ERR_SYMLINK` for a symbolic link where RFC 8881 §15.2 lists it for that operation, and `NFS4ERR_WRONG_TYPE` otherwise. Over NFSv4.0, `NFS4ERR_INVAL` for every type, as RFC 7530 §16.23.4 and §16.36.5 answer I/O on a file neither regular nor a directory, and its §13.2 lists no `NFS4ERR_SYMLINK` for `SETATTR` | `NFS3ERR_INVAL` |
+| `ErrIsDir` as a `TypeError`: the call's handle names a directory where it needs content | `NFS4ERR_ISDIR`, but `NFS4ERR_WRONG_TYPE` on a `SETATTR` of `size` from NFSv4.1, whose valid errors in RFC 8881 §15.2 hold no `NFS4ERR_ISDIR` | `NFS3ERR_ISDIR` |
 | `ErrAccess`, the read-only marker's refusals included, a delete's `ReadOnly` cause too ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES` |
 | a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | `NFS4ERR_STALE` | `NFS3ERR_STALE` |
 | `ErrCross` (`CrossShare`) — a `RENAME` or `LINK` between shares | `NFS4ERR_XDEV` | `NFS3ERR_XDEV` |
@@ -2782,7 +2785,7 @@ empty list.
 | `ErrNoSpace` — a permanent capacity refusal, as [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s one table classes it | `NFS4ERR_NOSPC`, at once | `NFS3ERR_NOSPC` |
 | `ErrIncomplete` — a read, through a snapshot or a copy made from one, of a file the snapshot's cut lists as incomplete ([RFC 12 §2.3](rfc-12-snapshots.md#2.3%20The%20cut%20is%20one%20transaction%20behind%20a%20brief%20gate)), or a `COPY` or `CLONE` from such a file, refused before anything changes ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)) | `NFS4ERR_IO` | `NFS3ERR_IO` |
 | `ErrQuota` — a logical quota, its scope named ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_NOSPC` for a share-wide or project quota, `NFS4ERR_DQUOT` for a user or group one | `NFS3ERR_NOSPC` and `NFS3ERR_DQUOT` likewise |
-| `ErrInvalid` — a name RFC 7 refuses (§7.3); a rename into its own descendant; a `COPY` or `CLONE` of overlapping ranges of one file, or a `CLONE` longer than `clone_max_len` (§9.3) | by operation, since the error does not say which argument it refused: `NFS4ERR_BADNAME` on `LOOKUP`, `LINK`, `REMOVE` and `SECINFO`, whose one argument it can refuse is the name; `NFS4ERR_INVAL` on every other operation, a `CREATE`'s or a `RENAME`'s refused name included (a `CREATE`'s may be its attributes, a `RENAME`'s a move into its own descendant), which §7.3 allows for a name. An `ErrInvalid` that is a `TypeError` is answered by the rows above | `NFS3ERR_INVAL` |
+| `ErrInvalid` — a name RFC 7 refuses (§7.3); a rename into its own descendant; a `COPY` or `CLONE` of overlapping ranges of one file, or a `CLONE` longer than `clone_max_len` (§9.3) | by operation, since the error does not say which argument it refused: `NFS4ERR_BADNAME` on `LOOKUP`, `LINK`, `REMOVE` and `SECINFO`, whose one argument it can refuse is the name; `NFS4ERR_INVAL` on every other operation, a `CREATE`'s or a `RENAME`'s refused name included (a `CREATE`'s may be its attributes, a `RENAME`'s a move into its own descendant), which §7.3 allows for a name. An `ErrInvalid` that is a `TypeError` is answered by its own row above | `NFS3ERR_INVAL` |
 | `ErrGuardFailed` — [RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)'s ctime guard that no longer holds, wrapping `ErrInvalid`, matched ahead of it so any other invalid change on a guarded `SETATTR` stays `NFS3ERR_INVAL` and is not resent after a re-read of ctime that cannot help it | never met: NFSv4's `SETATTR` carries no ctime guard; a client guards with `VERIFY`, whose comparison is the adapter's (Appendix D) | `NFS3ERR_NOT_SYNC` (RFC 1813 §3.3.2), on `SETATTR` |
 | a `size3` past the largest file, 2^63 − 1 bytes, which the service's `int64` sizes hold — a `SETATTR` naming the size, refused by the translation before any call and never converted to a negative `int64`, so a caller the share refuses learns the size was too large before it learns it was refused | — | `NFS3ERR_FBIG` (RFC 1813 §3.3.2), on `SETATTR` |
 | `ErrReadOnly` — a mutation where only reading is admitted ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_ROFS` | `NFS3ERR_ROFS` |
@@ -3379,12 +3382,12 @@ method then calls below is
 | `PUTROOTFH`, `PUTPUBFH` | `Root` with the zero `ShareRef` | |
 | `PUTFH`, `GETFH`, `SAVEFH`, `RESTOREFH` | none (adapter only) | the next operation's call admits the handle |
 | `LOOKUP`, `LOOKUPP` | `Lookup` (`..` for `LOOKUPP`) | |
-| `GETATTR`, `VERIFY`, `NVERIFY` | `GetAttr` (and `GetACL` for the `acl` attribute) | the comparison is the adapter's |
+| `GETATTR`, `VERIFY`, `NVERIFY` | `GetAttr` (and `GetACL` for the `acl` attribute; `StatFS` for a filesystem attribute, and for a share root's `mounted_on_fileid`; `Quota` for a quota attribute) | the comparison is the adapter's |
 | `SETATTR` | `SetAttr` (and `SetACL` for `acl`) | |
 | `ACCESS` | `Access` | |
 | `CREATE` | `Create` | |
 | `LINK`, `REMOVE`, `RENAME` | `Link`, `Unlink`, `Rename` | `change_info4` from the `WCC` |
-| `READDIR` | `ReadDir` | |
+| `READDIR` | `ReadDir` (and `StatFS` once per share its entries name, for a filesystem attribute, and for a share root's `mounted_on_fileid`) | |
 | `READLINK` | `GetAttr` | |
 | `OPEN` | `Open` | create, claim types and reclaim are `OpenRequest` fields ([RFC 17 §2.2](rfc-17-vfs.md#2.2%20Who%20owns%20open%20state%20and%20locks)); `OPEN4_RESULT_CONFIRM` is `OpenResult.Confirm`; an NFSv4.0 `OPEN` reads `Record` first, as `RENEW` does |
 | `OPEN_CONFIRM` | `ConfirmOpen` | NFSv4.0; the reply's stateid carries the seqid it returns |
