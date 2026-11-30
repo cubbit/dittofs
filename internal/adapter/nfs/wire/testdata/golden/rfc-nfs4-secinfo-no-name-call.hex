@@ -1,5 +1,5 @@
-# An NFSv4.1 COMPOUND with no SEQUENCE, by hand from RFC 8881 sections 16.2 and 18.45:
-# PUTROOTFH, LOOKUP of "data", then SECINFO_NO_NAME of the parent, SECINFO_STYLE4_PARENT.
+# An NFSv4.1 COMPOUND with no SEQUENCE, by hand from RFC 8881 sections 16.2 and 18.45: PUTROOTFH,
+# SECINFO_NO_NAME of the current filehandle, SECINFO_STYLE4_CURRENT_FH, then GETFH.
 00000042  # xid
 00000000  # CALL
 00000002  # RPC version 2
@@ -12,7 +12,6 @@
 00000001  # minor version 1
 00000003  # three operations
 00000018  # OP_PUTROOTFH, no arguments
-0000000f  # OP_LOOKUP
-00000004 64617461  # objname "data"
 00000034  # OP_SECINFO_NO_NAME
-00000001  # SECINFO_STYLE4_PARENT
+00000000  # SECINFO_STYLE4_CURRENT_FH
+0000000a  # OP_GETFH, no arguments

@@ -100,36 +100,52 @@ func TestSecInfoAnswersWhatTheCallerCanMeet(t *testing.T) {
 	}
 }
 
-// SECINFO_NO_NAME of the current filehandle answers a share's flavours as
-// knfsd answered one admitting AUTH_SYS alone, and of the parent, from a
-// pseudo directory, the pseudo-root's, every flavour of the shares below it;
-// each success consumes the current filehandle; a style that is neither is
-// NFS4ERR_INVAL (RFC 8881 sections 18.45 and 2.6.3.1.1.8).
+// SECINFO_NO_NAME is SecInfo of the current filehandle with an empty name
+// for SECINFO_STYLE4_CURRENT_FH and with ".." for SECINFO_STYLE4_PARENT, each
+// as its hand-written result lays it out: at the pseudo-root the pseudo-root's
+// own flavours, every flavour of the shares below, never NFS4ERR_NOENT; from a
+// share's root the flavours of the pseudo directory it is mounted in, not the
+// share's own, which the current style answers there as knfsd answered a
+// share admitting AUTH_SYS alone. Each success consumes the current
+// filehandle, NeedsFH lowered so core refuses a GETFH after it. A style that
+// is neither is NFS4ERR_INVAL before any call: the current filehandle names
+// nothing, so a call would have answered NFS4ERR_STALE (RFC 8881 sections
+// 18.45 and 2.6.3.1.1.8).
 func TestSecInfoNoNameStyles(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	admin := rn.Mem.Admin()
-	share, root := rn.Mem.AddShare(t, "s", "/only/s")
-	rn.Mem.Admit(t, share, memory.Policy{Flavors: []string{"sys"}})
+	s1, root := rn.Mem.AddShare(t, "s1", "/two/s1")
+	rn.Mem.Admit(t, s1, memory.Policy{Flavors: []string{"sys"}})
+	s2, _ := rn.Mem.AddShare(t, "s2", "/two/s2")
+	rn.Mem.Admit(t, s2, memory.Policy{Flavors: []string{"sys", "kerberos"}})
 	captured := golden(t, "knfsd-nfs4-nfs41-secinfononame-reply")
+	for _, c := range []struct {
+		name  string
+		put   func(c *compound)
+		style uint32
+		want  []byte
+	}{
+		{"the pseudo-root", func(c *compound) { c.want("PUTROOTFH", codePutRootFH, nil, statusOK) },
+			0, golden(t, "rfc-nfs4-secinfo-no-name-current-result")},
+		{"the parent of /two/s1's root", func(c *compound) { c.want("PUTFH", codePutFH, opaque(root), statusOK) },
+			1, golden(t, "rfc-nfs4-secinfo-no-name-parent-result")},
+		{"/two/s1's root", func(c *compound) { c.want("PUTFH", codePutFH, opaque(root), statusOK) },
+			0, captured[len(captured)-16:]},
+	} {
+		in := newCompound(t, rn, admin, 1)
+		c.put(in)
+		if got := in.do(codeSecInfoNoName, words(c.style)); !bytes.Equal(got, c.want) {
+			t.Errorf("SECINFO_NO_NAME of %s answered %x, want %x", c.name, got, c.want)
+		}
+		if in.state().Cur.FH != nil || in.r.Level&core.NeedsFH != 0 {
+			t.Errorf("SECINFO_NO_NAME of %s left the current filehandle %x, Level %#x, want none", c.name, in.state().Cur.FH, in.r.Level)
+		}
+	}
 
 	c := newCompound(t, rn, admin, 1)
-	c.want("PUTFH of the share's root", codePutFH, opaque(root), statusOK)
-	if got, want := c.do(codeSecInfoNoName, words(0)), captured[len(captured)-16:]; !bytes.Equal(got, want) {
-		t.Errorf("SECINFO_NO_NAME of the current filehandle answered %x, knfsd %x", got, want)
-	}
-	if c.state().Cur.FH != nil || c.r.Level&core.NeedsFH != 0 {
-		t.Errorf("SECINFO_NO_NAME left the current filehandle %x, Level %#x, want none", c.state().Cur.FH, c.r.Level)
-	}
-
-	// Above /only/s and /data, the pseudo-root lists AUTH_SYS first from
-	// either share, then the rest of /data's.
-	c = newCompound(t, rn, admin, 1)
-	c.want("PUTROOTFH", codePutRootFH, nil, statusOK)
-	c.want(`LOOKUP "only"`, codeLookup, opaque([]byte("only")), statusOK)
-	if got, want := c.do(codeSecInfoNoName, words(1)), golden(t, "rfc-nfs4-secinfo-result"); !bytes.Equal(got[8:], want[8:]) || statusOf(got) != statusOK {
-		t.Errorf("SECINFO_NO_NAME of the parent answered %x, want %x past the head", got, want)
-	}
+	c.state().Cur.FH = vfs.Handle("names nothing")
 	c.want("SECINFO_NO_NAME of a style that is none", codeSecInfoNoName, words(2), statusInval)
+	c.want("SECINFO_NO_NAME of a filehandle naming nothing", codeSecInfoNoName, words(0), statusStale)
 }
 
 // Every flavour the service answers is a secinfo4 or a named refusal: the
