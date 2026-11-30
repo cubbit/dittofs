@@ -103,6 +103,11 @@ var credentialFields = [2]string{"access_key_id", "secret_access_key"}
 // empty or repeated field, or says the value holds another field or is not
 // such an object, and never holds the value, a field name outside the two or
 // the decoder's text, any of which could carry the key or the secret.
+//
+// ponytail: the decoder copies value into its buffer and the two results are
+// strings, none of which a caller can clear, so a caller's clear of value
+// leaves those copies to the collector. Scan value in place, returning
+// slices of it, when a credential must leave no copy behind.
 func ParseCredential(value []byte) (accessKeyID, secretAccessKey string, err error) {
 	notObject := errors.New("remote credential: the value is not a JSON object of access_key_id and secret_access_key")
 	// The decoder would replace invalid UTF-8 with U+FFFD and accept a

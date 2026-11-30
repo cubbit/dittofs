@@ -258,12 +258,10 @@ var storeCredentials = secretSetting{
 // could not use, as a field error on field, so a value the capability check
 // would refuse 409 is refused 400 first; with no CheckCredential, 503.
 //
-// decision: the callers' clear of v wipes the request's buffer only. The
-// node's check parses v with encoding/json, which copies it into the
-// decoder's buffer and into the key and secret strings it returns, none of
-// which can be cleared, so those copies stay in the API's memory until the
-// collector reuses it. Parse v in place, with a scanner that keeps no copy,
-// if a credential must leave no trace once its write returns.
+// decision: a caller's clear of v reaches v alone. The request's decode
+// (checkKeys's token walk) and the node's check (ParseCredential) each copy
+// the value into strings and buffers no one clears, left to the collector.
+// Leaving no copy needs both to scan the bytes in place.
 func remoteCredential(d Deps, v []byte, field string) error {
 	if d.CheckCredential == nil {
 		return errNoCredentialCheck
