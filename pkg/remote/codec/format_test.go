@@ -333,9 +333,12 @@ func fixedPartValid(b []byte) (length int, ok bool) {
 		return 0, false
 	}
 	length = int(binary.LittleEndian.Uint32(b[5:]))
-	chunks := binary.LittleEndian.Uint16(b[9:])
-	census := binary.LittleEndian.Uint16(b[11:])
-	return length, length >= fixedLen && length <= 1_036_381 && chunks >= 1 && chunks <= 1024 && census <= 3072
+	chunks := int(binary.LittleEndian.Uint16(b[9:]))
+	census := int(binary.LittleEndian.Uint16(b[11:]))
+	// The counts bound the length: 40 bytes an index entry, 37 to 324 a census entry.
+	least := 93 + 40*chunks + 37*census
+	return length, length >= least && length <= least+287*census && length <= 1_036_381 &&
+		chunks >= 1 && chunks <= 1024 && census <= 3*chunks
 }
 
 // firstDiff is the first offset at which a and b differ.
