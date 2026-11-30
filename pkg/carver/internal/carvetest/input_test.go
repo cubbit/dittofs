@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"math"
 	"runtime"
 	"runtime/debug"
 	"testing"
@@ -179,15 +180,16 @@ func TestSeededPrefix(t *testing.T) {
 // test. The counts are taken over the whole stream rather than per call, so a
 // reader that allocates on some reads only is caught too. MemStats counts the
 // whole process, and a collection in the window can add an allocation to it,
-// so the test counts on one P with the collector off, which holds only while
-// GOMEMLIMIT is unset. Both settings are process-wide, so it must never call
-// t.Parallel.
+// so the test counts on one P with the collector off and no memory limit,
+// under which the collector would run again. All three settings are
+// process-wide, so it must never call t.Parallel.
 func TestAllocsSeededInput(t *testing.T) {
 	if prof.RaceEnabled {
 		t.Skip("allocation counts are taken without the race detector")
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(math.MaxInt64))
 
 	buf := make([]byte, 1<<20)
 	for _, k := range kinds {
