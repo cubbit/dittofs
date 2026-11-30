@@ -125,6 +125,10 @@ type Run struct {
 	// skipped is whether the last Step did nothing.
 	skipped bool
 
+	// maxRestarts is the most restarts the run makes; zero is no limit.
+	// restarts counts the crash and reopen steps that restarted the journal.
+	maxRestarts, restarts int
+
 	// remote is, per file, what offloads of it reported.
 	remote [numFiles][]remoteExtent
 
@@ -211,6 +215,12 @@ func RunDataPath(ctx context.Context, tgt Target, steps []Step) error {
 	_, _, err := runDataPath(ctx, tgt, steps)
 	return err
 }
+
+// LimitRestarts caps the crash and reopen steps that restart the journal at
+// n: once n have, a further one does nothing, as an idle restart does, so
+// the model and the journal stay in step and Skipped reports it. Zero, the
+// default, is no limit.
+func (r *Run) LimitRestarts(n int) { r.maxRestarts = n }
 
 // StartRun starts a run of tgt against m. Step applies one step and Compare
 // checks the model against the target's views; the caller validates steps.
@@ -730,6 +740,12 @@ func (r *Run) restart(s Step) error {
 			return nil
 		}
 	}
+
+	if r.maxRestarts > 0 && r.restarts >= r.maxRestarts {
+		r.idle.restarts++
+		return nil
+	}
+	r.restarts++
 
 	if err := m.Crash(); err != nil {
 		return err

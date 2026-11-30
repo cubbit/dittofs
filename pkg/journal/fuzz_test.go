@@ -281,6 +281,12 @@ func paramsOf(o jop) []fuzz.Param {
 	return ps
 }
 
+// maxRestartsPerInput is the most crash and reopen steps of one input that
+// restart the journal. One restart costs about as much as eighteen writes, so
+// eight of them with 56 writes after stay a fraction of a second of CPU, a
+// small part of the worker's limit even under coverage instrumentation.
+const maxRestartsPerInput = 8
+
 // decision: no op advances the injected clock, so SyncBound never fires and
 // the journal makes data durable only through an explicit sync op; a program
 // that never syncs shows a crash nothing to keep.
@@ -318,6 +324,15 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 		NewModel: func() *model.Model { return model.New() },
 		Link: func(_ *fuzz.Env, w *world, m *model.Model) {
 			w.run = model.StartRun(w.ctx, w.tgt, m, true)
+			// decision: an input restarts the journal at most
+			// maxRestartsPerInput times; every later crash or reopen step is
+			// skipped. Go's fuzz worker kills an input that runs past 10
+			// seconds, each restart reopens every segment (as much work as
+			// eighteen plain steps), and the fuzzer mutates runs of dozens of crash steps; a skipped
+			// step costs nothing and leaves every input valid. Withdraw it if
+			// the toolchain lifts the per-input limit, or if opening a
+			// journal gets cheap enough that 64 restarts fit well inside it.
+			w.run.LimitRestarts(maxRestartsPerInput)
 		},
 		Compare: func(_ fuzz.Step, _ fuzz.Result, w *world, _ *model.Model) error {
 			return w.run.Compare()
@@ -793,6 +808,120 @@ since(share=1, file=0, pick=0)
 extents(share=1, file=1)`,
 }
 
+// restartCapSeeds join journalSeeds below: runs of restart steps longer than
+// maxRestartsPerInput, which the run skips past the cap. The second is the
+// input that once ran the worker out of time, as its trace printed it.
+var restartCapSeeds = []string{
+	`write(share=0, file=0, off=0, len=2048, pattern=0x41)
+write(share=1, file=1, off=0, len=2048, pattern=0x42)
+sync(share=0, file=0)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)`,
+
+	`reservation_close()
+write(share=1, file=0, off=0, len=0, pattern=0x00)
+write(share=0, file=2, off=58947, len=230, pattern=0x01)
+write(share=1, file=0, off=6143, len=0, pattern=0x02)
+write(share=0, file=0, off=0, len=2048, pattern=0xec)
+reopen()
+write(share=0, file=2, off=1, len=4, pattern=0x15)
+write(share=1, file=3, off=2048, len=2048, pattern=0xec)
+write(share=0, file=2, off=4095, len=2048, pattern=0x42)
+read(share=0, file=2, off=18254, len=2048)
+write(share=0, file=0, off=6143, len=1, pattern=0x01)
+write(share=0, file=0, off=0, len=1, pattern=0x01)
+clone(share=0, file=1, dst=2047, len=1)
+set_version_limit(above=1)
+write(share=0, file=0, off=3, len=12, pattern=0x00)
+write(share=0, file=3, off=512, len=12, pattern=0x01)
+write(share=0, file=0, off=1, len=0, pattern=0x02)
+write(share=0, file=0, off=0, len=2, pattern=0x00)
+write(share=0, file=1, off=0, len=2, pattern=0x00)
+write(share=0, file=1, off=2048, len=58, pattern=0x90)
+write(share=0, file=3, off=54, len=1022, pattern=0x00)
+write(share=0, file=2, off=3, len=2, pattern=0x00)
+write(share=0, file=0, off=0, len=0, pattern=0x01)
+write(share=0, file=1, off=1, len=0, pattern=0x03)
+read(share=0, file=0, off=3, len=4)
+write(share=1, file=1, off=3, len=503, pattern=0x40)
+write(share=0, file=2, off=0, len=2048, pattern=0x00)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)`,
+}
+
 // farSeeds join journalSeeds below: the far offset, written, read across and
 // read near 0.
 var farSeeds = []string{
@@ -865,7 +994,7 @@ reservation_write(share=0, file=0, off=0, len=0, pattern=0x64)`,
 // allJournalSeeds is every seed group, shared by the fuzz target and the
 // determinism test so a new group cannot reach one and not the other.
 func allJournalSeeds() []string {
-	return slices.Concat(journalSeeds, reservationSeeds, cloneSeeds, versionSeeds, marksSeeds, readSeeds, farSeeds)
+	return slices.Concat(journalSeeds, reservationSeeds, cloneSeeds, versionSeeds, marksSeeds, readSeeds, farSeeds, restartCapSeeds)
 }
 
 // FuzzJournal runs random programs of journal calls against the model. To
@@ -1028,6 +1157,32 @@ fill(share=0, file=0, off=0, len=4, pick=0, pattern=0x42)`)
 		got := target.Ops[prog[i].Op].Real(env, w, prog[i].Args)
 		if got.String() != want {
 			t.Fatalf("step %d (%s): answered %q, want %q", i, prog[i].Name, got, want)
+		}
+	}
+}
+
+// TestJournalRestartsPastTheCapAreSkipped holds the restart steps past
+// maxRestartsPerInput to the answer skipped, where those within it answer ok.
+func TestJournalRestartsPastTheCapAreSkipped(t *testing.T) {
+	target := journalTarget()
+	env := &fuzz.Env{T: t, TempDir: t.TempDir(), Cleanup: t.Cleanup}
+	w, err := target.NewReal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.Link(env, w, target.NewModel())
+
+	prog, err := fuzz.Parse(target, "write(share=0, file=0, off=0, len=8, pattern=0x41)\n"+strings.Repeat("crash_reordered(seed=3)\n", maxRestartsPerInput+3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, st := range prog {
+		want := "ok"
+		if i > maxRestartsPerInput {
+			want = "skipped"
+		}
+		if got := target.Ops[st.Op].Real(env, w, st.Args); got.String() != want {
+			t.Fatalf("step %d (%s): answered %q, want %q", i, st.Name, got, want)
 		}
 	}
 }
