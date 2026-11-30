@@ -41,7 +41,8 @@ const (
 	kOptional // *T, T a struct: optional data
 	kArm      // *T, T a struct, tagged arm: a reply's arm its status selects
 	kStruct
-	kVoid // struct{}: a void arm
+	kVoid   // struct{}: a void arm
+	kBitmap // [N]uint32, tagged bitmap,max=M: a bitmap4 (uint32<M>) held in N words
 )
 
 var basics = map[string]kind{"uint32": kUint32, "uint64": kUint64, "int64": kInt64, "bool": kBool}
@@ -51,6 +52,7 @@ type xtype struct {
 	kind kind
 	name string // a struct's name, or the named type a basic kind converts to
 	n    int    // a fixed length, or a variable one's maximum
+	max  int    // a bitmap's most words on the wire; n is the words its array holds
 	elem *xtype
 }
 
@@ -59,13 +61,16 @@ type field struct {
 	t     *xtype
 	since int    // on the wire from this minor version on; 0 in every one
 	arm   string // a union arm's case value or "default"; "" for any other field
+	attr  int    // an attribute's number in a bitmap struct; -1 for any other field
 	pos   token.Pos
 }
 
 type strct struct {
-	name   string
-	union  bool // its first field is the discriminant, every other an arm
-	fields []field
+	name     string
+	union    bool   // its first field is the discriminant, every other an arm
+	bitmap   bool   // a field is tagged attr: its first field is the mask, every other an attribute
+	unserved *field // a bitmap struct's field tagged unserved, on no wire, so in no fields
+	fields   []field
 }
 
 type gen struct {
@@ -100,6 +105,13 @@ func generate(dir string, files []string) ([]byte, error) {
 		strings.Join(files, " "),
 		pkg,
 	)
+	// A bitmap struct's decode names the bytes left after its last attribute.
+	for _, s := range g.structs {
+		if s.bitmap {
+			b.WriteString("\"fmt\"\n\n")
+			break
+		}
+	}
 	// Inside package wire the runtime is the package itself: an import of it
 	// would be a package importing itself.
 	if pkg == "wire" {
@@ -186,6 +198,9 @@ func load(dir string, files []string) (*gen, string, error) {
 		g.cycles()
 	}
 	if len(g.errs) == 0 {
+		g.attrs()
+	}
+	if len(g.errs) == 0 {
 		g.bounds()
 	}
 	if len(g.errs) > 0 {
@@ -196,13 +211,14 @@ func load(dir string, files []string) (*gen, string, error) {
 
 // tag is a field's xdr tag, read.
 type tag struct {
-	max, since            int
-	union, def, statusArm bool
-	arm                   string
+	max, since                              int
+	union, def, statusArm, bitmap, unserved bool
+	arm                                     string
+	attr                                    int // -1 for none
 }
 
 func readTag(lit *ast.BasicLit) (tag, error) {
-	var t tag
+	t := tag{attr: -1}
 	s := ""
 	if lit != nil {
 		raw, _ := strconv.Unquote(lit.Value)
@@ -236,6 +252,16 @@ func readTag(lit *ast.BasicLit) (tag, error) {
 			t.def = true
 		case "arm":
 			t.statusArm = true
+		case "bitmap":
+			t.bitmap = true
+		case "unserved":
+			t.unserved = true
+		case "attr":
+			n, err := strconv.ParseUint(val, 10, 32)
+			if err != nil {
+				return t, fmt.Errorf("attr=%q is not an attribute number", val)
+			}
+			t.attr = int(n)
 		case "case":
 			// decision: an arm names one value. XDR lets several cases share
 			// an arm (RFC 4506 section 6.3); each is an arm of its own until a
@@ -270,8 +296,34 @@ func (g *gen) parse(s *strct, st *ast.StructType) {
 				g.errorf(id.Pos(), "%s: %v", at, err)
 				continue
 			}
+			if tg.bitmap {
+				if t.kind != kVector || t.elem.kind != kUint32 || t.elem.name != "" {
+					g.errorf(id.Pos(), "%s: bitmap on a type other than a fixed-length array of uint32", at)
+					continue
+				}
+				if tg.max == 0 {
+					g.errorf(id.Pos(), "%s: a bitmap with no maximum: tag it max=N", at)
+					continue
+				}
+				if tg.max < t.n {
+					g.errorf(id.Pos(), "%s: a bitmap of %d words, past its max of %d", at, t.n, tg.max)
+					continue
+				}
+				t, took = &xtype{kind: kBitmap, n: t.n, max: tg.max, elem: t.elem}, true
+			}
 			if tg.max > 0 && !took {
 				g.errorf(id.Pos(), "%s: max on a type of fixed length", at)
+			}
+			if tg.unserved {
+				switch {
+				case t.kind != kBool || t.name != "" || tg.attr >= 0 || tg.since > 0 || tg.bitmap || tg.union || tg.def || tg.statusArm || tg.arm != "":
+					g.errorf(id.Pos(), "%s: unserved on a field other than a bool with no other tag", at)
+				case s.unserved != nil:
+					g.errorf(id.Pos(), "%s: a second field tagged unserved", at)
+				default:
+					s.unserved = &field{name: id.Name, t: t, attr: -1, pos: id.Pos()}
+				}
+				continue
 			}
 			if tg.statusArm {
 				if t.kind != kOptional {
@@ -280,7 +332,8 @@ func (g *gen) parse(s *strct, st *ast.StructType) {
 				}
 				t.kind = kArm
 			}
-			fd := field{name: id.Name, t: t, since: tg.since, arm: tg.arm, pos: id.Pos()}
+			fd := field{name: id.Name, t: t, since: tg.since, arm: tg.arm, attr: tg.attr, pos: id.Pos()}
+			s.bitmap = s.bitmap || tg.attr >= 0
 			if tg.def {
 				fd.arm = "default"
 			}
@@ -419,8 +472,8 @@ func (g *gen) bounds() {
 				n = add(n, size(f.t))
 			}
 		}
-		if s.union {
-			n = add(4, n)
+		if s.union || s.bitmap {
+			n = add(4, n) // the discriminant, or attrlist4's length
 		}
 		memo[s.name] = n
 		return n
@@ -447,6 +500,8 @@ func (g *gen) bounds() {
 			return str(g.byName[t.name])
 		case kVoid:
 			return 0
+		case kBitmap:
+			return 4 + 4*uint64(t.n)
 		}
 		panic(fmt.Sprintf("gen: bounds has no size for kind %d", t.kind))
 	}
@@ -482,6 +537,75 @@ func (g *gen) bounds() {
 			}
 		}
 	}
+}
+
+// attrs refuses a bitmap struct the generator cannot honour. Its first field
+// is the mask: a bitmap on the wire in every version, no attribute itself.
+// Every other field is an attribute, numbered inside the mask's bits and above
+// the one before it, so the fields are declared in the order attrlist4 holds
+// them, each held by value with no lent segment inside, since the encoder
+// writes attrlist4's length after its attributes, into the bytes before them;
+// a bitmap attribute holds every word its max allows, so a value the client
+// sent is kept whole, as a comparison of it needs. A bitmap struct, and only
+// one, has a bool tagged unserved, where its decode notes an attribute it has
+// no field for (RFC 8881 section 3.3.7).
+func (g *gen) attrs() {
+	for _, s := range g.structs {
+		if !s.bitmap {
+			if s.unserved != nil {
+				g.errorf(s.unserved.pos, "%s.%s: unserved outside a bitmap struct", s.name, s.unserved.name)
+			}
+			continue
+		}
+		if s.unserved == nil {
+			g.errorf(s.fields[0].pos, "%s: a bitmap struct with no bool tagged unserved, where its decode notes an attribute it has no field for", s.name)
+		}
+		mask, prev := s.fields[0], -1
+		for i, f := range s.fields {
+			at := s.name + "." + f.name
+			switch {
+			case f.attr >= 0 && s.union:
+				g.errorf(f.pos, "%s: an attribute in a union", at)
+			case f.attr >= 0 && (mask.t.kind != kBitmap || mask.attr >= 0 || mask.since > 0):
+				g.errorf(f.pos, "%s: an attribute outside a bitmap struct, whose first field is its mask: tagged bitmap, with no attr and no since", at)
+			case i == 0:
+			case f.attr < 0:
+				g.errorf(f.pos, "%s: a bitmap struct's field with no attr", at)
+			case f.attr >= 32*mask.t.n:
+				g.errorf(f.pos, "%s: attribute %d past the mask's %d bits", at, f.attr, 32*mask.t.n)
+			case f.attr == prev:
+				g.errorf(f.pos, "%s: a second field for attribute %d", at, f.attr)
+			case f.attr < prev:
+				g.errorf(f.pos, "%s: attribute %d after attribute %d: declare attributes in bit order", at, f.attr, prev)
+			case f.t.kind == kOptional || f.t.kind == kArm || f.t.kind == kSegment:
+				g.errorf(f.pos, "%s: an attribute held by pointer, never by value", at)
+			case f.t.kind == kBitmap && f.t.n < f.t.max:
+				g.errorf(f.pos, "%s: a bitmap attribute of %d words, short of its max of %d: a value the client sent is kept whole", at, f.t.n, f.t.max)
+			case g.lends(f.t):
+				g.errorf(f.pos, "%s: an attribute holding a lent segment", at)
+			}
+			if i > 0 && f.attr > prev {
+				prev = f.attr
+			}
+		}
+	}
+}
+
+// lends reports whether t holds a lent segment, through an array or a struct.
+func (g *gen) lends(t *xtype) bool {
+	for ; t != nil; t = t.elem {
+		switch t.kind {
+		case kSegment:
+			return true
+		case kStruct:
+			for _, f := range g.byName[t.name].fields {
+				if g.lends(f.t) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // cycles refuses a type that holds itself.

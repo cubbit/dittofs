@@ -1,0 +1,10 @@
+# fattr4 (RFC 8881 section 3.3.7) holding attributes 1, 4 and 33, written by hand
+# from RFC 8881 sections 3.3.7, 5.6 and 5.7: attribute n is bit n mod 32 of the
+# attrmask's word n / 32, and attr_vals holds the attributes in bit order.
+00000002                               # attrmask, bitmap4: 2 words
+00000012                               # word 0: bits 1 (type) and 4 (size)
+00000002                               # word 1: bit 1, attribute 33 (mode)
+00000010                               # attr_vals, attrlist4: 16 bytes
+00000001                               # type, nfs_ftype4: NF4REG
+00000000 00001000                      # size, uint64_t: 4096
+000001a4                               # mode, mode4: 0644

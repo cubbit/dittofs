@@ -3,6 +3,8 @@
 package wire_test
 
 import (
+	"fmt"
+
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
@@ -787,6 +789,394 @@ func (*Segmented) MaxWire(v uint32) int {
 func (x *Segmented) IsZero() bool {
 	return !x.EOF &&
 		x.Data == nil
+}
+
+func (x *Attrs) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *Attrs) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(Attrs)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *Attrs) decodeXDR(d *wire.Decoder, v uint32) {
+	*x = Attrs{}
+	var past uint32
+	for i, n := 0, d.Count(8, 4); i < n; i++ {
+		if w := d.Uint32(); i < 3 {
+			x.Mask[i] = w
+		} else {
+			past |= w
+		}
+	}
+	list := d.Opaque((*Attrs)(nil).MaxWire(v) - 20)
+	if d.Err != nil {
+		return
+	}
+	if m := x.servedXDR(v); past != 0 || x.Mask[0]&^m[0] != 0 || x.Mask[1]&^m[1] != 0 || x.Mask[2]&^m[2] != 0 {
+		x.Mask = [3]uint32{}
+		x.unserved = true
+		return
+	}
+	in := d
+	d = &wire.Decoder{B: list}
+	if x.Mask[0]&(1<<0) != 0 {
+		for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
+			x.SupportedAttrs[i0] = d.Uint32()
+		}
+	}
+	if x.Mask[0]&(1<<1) != 0 {
+		x.Type = d.Uint32()
+	}
+	if x.Mask[0]&(1<<2) != 0 {
+		x.FHExpireType = d.Uint32()
+	}
+	if x.Mask[0]&(1<<3) != 0 {
+		x.Change = d.Uint64()
+	}
+	if x.Mask[0]&(1<<4) != 0 {
+		x.Size = d.Uint64()
+	}
+	if x.Mask[0]&(1<<5) != 0 {
+		x.LinkSupport = d.Bool()
+	}
+	if x.Mask[0]&(1<<6) != 0 {
+		x.SymlinkSupport = d.Bool()
+	}
+	if x.Mask[0]&(1<<8) != 0 {
+		x.FSID.decodeXDR(d, v)
+	}
+	if x.Mask[0]&(1<<10) != 0 {
+		x.LeaseTime = d.Uint32()
+	}
+	if x.Mask[0]&(1<<12) != 0 {
+		x.ACL.decodeXDR(d, v)
+	}
+	if x.Mask[0]&(1<<13) != 0 {
+		x.ACLSupport = d.Uint32()
+	}
+	if x.Mask[0]&(1<<16) != 0 {
+		x.CaseInsensitive = d.Bool()
+	}
+	if x.Mask[0]&(1<<17) != 0 {
+		x.CasePreserving = d.Bool()
+	}
+	if x.Mask[0]&(1<<20) != 0 {
+		x.FileID = d.Uint64()
+	}
+	if x.Mask[1]&(1<<1) != 0 {
+		x.Mode = d.Uint32()
+	}
+	if x.Mask[1]&(1<<3) != 0 {
+		x.NumLinks = d.Uint32()
+	}
+	if x.Mask[1]&(1<<4) != 0 {
+		x.Owner = d.Opaque(1024)
+	}
+	if x.Mask[1]&(1<<13) != 0 {
+		x.SpaceUsed = d.Uint64()
+	}
+	if x.Mask[1]&(1<<15) != 0 {
+		x.TimeAccess.decodeXDR(d, v)
+	}
+	if x.Mask[1]&(1<<16) != 0 {
+		x.TimeAccessSet.decodeXDR(d, v)
+	}
+	if x.Mask[1]&(1<<20) != 0 {
+		x.TimeMetadata.decodeXDR(d, v)
+	}
+	if x.Mask[1]&(1<<21) != 0 {
+		x.TimeModify.decodeXDR(d, v)
+	}
+	if x.Mask[1]&(1<<22) != 0 {
+		x.TimeModifySet.decodeXDR(d, v)
+	}
+	if x.Mask[1]&(1<<23) != 0 {
+		x.MountedOnFileID = d.Uint64()
+	}
+	if x.Mask[2]&(1<<11) != 0 {
+		for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
+			x.SuppattrExclcreat[i0] = d.Uint32()
+		}
+	}
+	if d.Err == nil && d.N != len(d.B) {
+		d.Err = fmt.Errorf("nfs/wire: %d bytes of attrlist4 past its last attribute", len(d.B)-d.N)
+	}
+	in.Err = d.Err
+}
+
+func (x *Attrs) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	if x.unserved {
+		if e.Err == nil {
+			e.Err = fmt.Errorf("nfs/wire: a Attrs naming an attribute it has no field for")
+		}
+		return
+	}
+	if m := x.servedXDR(v); x.Mask[0]&^m[0] != 0 || x.Mask[1]&^m[1] != 0 || x.Mask[2]&^m[2] != 0 {
+		for n := range 96 {
+			if e.Err == nil && x.Mask[n/32]&^m[n/32]&(1<<(n%32)) != 0 {
+				e.Err = fmt.Errorf("nfs/wire: attribute %d has no field at minor version %d", n, v)
+			}
+		}
+		return
+	}
+	{
+		n := 3
+		for n > 0 && x.Mask[n-1] == 0 {
+			n--
+		}
+		e.Count(n, 8)
+		for _, w := range x.Mask[:n] {
+			e.Uint32(w)
+		}
+	}
+	at := len(e.B)
+	e.Uint32(0)
+	if x.Mask[0]&(1<<0) != 0 {
+		{
+			n := 8
+			for n > 0 && x.SupportedAttrs[n-1] == 0 {
+				n--
+			}
+			e.Count(n, 8)
+			for _, w := range x.SupportedAttrs[:n] {
+				e.Uint32(w)
+			}
+		}
+	}
+	if x.Mask[0]&(1<<1) != 0 {
+		e.Uint32(x.Type)
+	}
+	if x.Mask[0]&(1<<2) != 0 {
+		e.Uint32(x.FHExpireType)
+	}
+	if x.Mask[0]&(1<<3) != 0 {
+		e.Uint64(x.Change)
+	}
+	if x.Mask[0]&(1<<4) != 0 {
+		e.Uint64(x.Size)
+	}
+	if x.Mask[0]&(1<<5) != 0 {
+		e.Bool(x.LinkSupport)
+	}
+	if x.Mask[0]&(1<<6) != 0 {
+		e.Bool(x.SymlinkSupport)
+	}
+	if x.Mask[0]&(1<<8) != 0 {
+		x.FSID.encodeXDR(e, out, v)
+	}
+	if x.Mask[0]&(1<<10) != 0 {
+		e.Uint32(x.LeaseTime)
+	}
+	if x.Mask[0]&(1<<12) != 0 {
+		x.ACL.encodeXDR(e, out, v)
+	}
+	if x.Mask[0]&(1<<13) != 0 {
+		e.Uint32(x.ACLSupport)
+	}
+	if x.Mask[0]&(1<<16) != 0 {
+		e.Bool(x.CaseInsensitive)
+	}
+	if x.Mask[0]&(1<<17) != 0 {
+		e.Bool(x.CasePreserving)
+	}
+	if x.Mask[0]&(1<<20) != 0 {
+		e.Uint64(x.FileID)
+	}
+	if x.Mask[1]&(1<<1) != 0 {
+		e.Uint32(x.Mode)
+	}
+	if x.Mask[1]&(1<<3) != 0 {
+		e.Uint32(x.NumLinks)
+	}
+	if x.Mask[1]&(1<<4) != 0 {
+		e.Opaque(x.Owner, 1024)
+	}
+	if x.Mask[1]&(1<<13) != 0 {
+		e.Uint64(x.SpaceUsed)
+	}
+	if x.Mask[1]&(1<<15) != 0 {
+		x.TimeAccess.encodeXDR(e, out, v)
+	}
+	if x.Mask[1]&(1<<16) != 0 {
+		x.TimeAccessSet.encodeXDR(e, out, v)
+	}
+	if x.Mask[1]&(1<<20) != 0 {
+		x.TimeMetadata.encodeXDR(e, out, v)
+	}
+	if x.Mask[1]&(1<<21) != 0 {
+		x.TimeModify.encodeXDR(e, out, v)
+	}
+	if x.Mask[1]&(1<<22) != 0 {
+		x.TimeModifySet.encodeXDR(e, out, v)
+	}
+	if x.Mask[1]&(1<<23) != 0 {
+		e.Uint64(x.MountedOnFileID)
+	}
+	if x.Mask[2]&(1<<11) != 0 {
+		{
+			n := 8
+			for n > 0 && x.SuppattrExclcreat[n-1] == 0 {
+				n--
+			}
+			e.Count(n, 8)
+			for _, w := range x.SuppattrExclcreat[:n] {
+				e.Uint32(w)
+			}
+		}
+	}
+	n := uint32(len(e.B) - at - 4)
+	e.B[at], e.B[at+1], e.B[at+2], e.B[at+3] = byte(n>>24), byte(n>>16), byte(n>>8), byte(n)
+}
+
+func (*Attrs) servedXDR(v uint32) [3]uint32 {
+	m := [3]uint32{0x0013357f, 0x00f1a01a, 0x00000000}
+	if v >= 1 {
+		m[2] |= 0x00000800
+	}
+	return m
+}
+
+func (*Attrs) MaxWire(v uint32) int {
+	n := 1164
+	n += (*FSID)(nil).MaxWire(v)
+	n += (*ACL)(nil).MaxWire(v)
+	n += (*NFSTime)(nil).MaxWire(v)
+	n += (*SetTime)(nil).MaxWire(v)
+	n += (*NFSTime)(nil).MaxWire(v)
+	n += (*NFSTime)(nil).MaxWire(v)
+	n += (*SetTime)(nil).MaxWire(v)
+	if v >= 1 {
+		n += 36
+	}
+	return n
+}
+
+func (x *Attrs) IsZero() bool {
+	return x.Mask == [3]uint32{} &&
+		x.SupportedAttrs == [8]uint32{} &&
+		x.Type == 0 &&
+		x.FHExpireType == 0 &&
+		x.Change == 0 &&
+		x.Size == 0 &&
+		!x.LinkSupport &&
+		!x.SymlinkSupport &&
+		x.FSID.IsZero() &&
+		x.LeaseTime == 0 &&
+		x.ACL.IsZero() &&
+		x.ACLSupport == 0 &&
+		!x.CaseInsensitive &&
+		!x.CasePreserving &&
+		x.FileID == 0 &&
+		x.Mode == 0 &&
+		x.NumLinks == 0 &&
+		len(x.Owner) == 0 &&
+		x.SpaceUsed == 0 &&
+		x.TimeAccess.IsZero() &&
+		x.TimeAccessSet.IsZero() &&
+		x.TimeMetadata.IsZero() &&
+		x.TimeModify.IsZero() &&
+		x.TimeModifySet.IsZero() &&
+		x.MountedOnFileID == 0 &&
+		x.SuppattrExclcreat == [8]uint32{} &&
+		!x.unserved
+}
+
+func (x *FSID) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *FSID) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(FSID)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *FSID) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Major = d.Uint64()
+	x.Minor = d.Uint64()
+}
+
+func (x *FSID) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Uint64(x.Major)
+	e.Uint64(x.Minor)
+}
+
+func (*FSID) MaxWire(v uint32) int {
+	return 16
+}
+
+func (x *FSID) IsZero() bool {
+	return x.Major == 0 &&
+		x.Minor == 0
+}
+
+func (x *AttrRequest) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *AttrRequest) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(AttrRequest)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *AttrRequest) decodeXDR(d *wire.Decoder, v uint32) {
+	for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
+		if w := d.Uint32(); i0 < 3 {
+			x.Request[i0] = w
+		}
+	}
+}
+
+func (x *AttrRequest) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	{
+		n := 3
+		for n > 0 && x.Request[n-1] == 0 {
+			n--
+		}
+		e.Count(n, 8)
+		for _, w := range x.Request[:n] {
+			e.Uint32(w)
+		}
+	}
+}
+
+func (*AttrRequest) MaxWire(v uint32) int {
+	return 16
+}
+
+func (x *AttrRequest) IsZero() bool {
+	return x.Request == [3]uint32{}
 }
 
 func (x *Sample) DecodeWire(b []byte, v uint32) (int, error) {

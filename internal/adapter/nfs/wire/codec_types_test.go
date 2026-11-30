@@ -137,6 +137,53 @@ type Segmented struct {
 	Data *resources.Buf `xdr:"max=1048576"`
 }
 
+// Attrs is fattr4 (RFC 8881 section 3.3.7) decoded by its attrmask, each
+// attribute numbered as RFC 8881 sections 5.6 and 5.7 number it: those
+// knfsd's captured GETATTR and SETATTR carry, codec-setattr-args' ACL, mode
+// and owner, and suppattr_exclcreat on the wire from minor version 1; and
+// unserved, set where a value names an attribute it has no field for.
+type Attrs struct {
+	Mask              [3]uint32 `xdr:"bitmap,max=8"`
+	SupportedAttrs    [8]uint32 `xdr:"attr=0,bitmap,max=8"`
+	Type              uint32    `xdr:"attr=1"`
+	FHExpireType      uint32    `xdr:"attr=2"`
+	Change            uint64    `xdr:"attr=3"`
+	Size              uint64    `xdr:"attr=4"`
+	LinkSupport       bool      `xdr:"attr=5"`
+	SymlinkSupport    bool      `xdr:"attr=6"`
+	FSID              FSID      `xdr:"attr=8"`
+	LeaseTime         uint32    `xdr:"attr=10"`
+	ACL               ACL       `xdr:"attr=12"`
+	ACLSupport        uint32    `xdr:"attr=13"`
+	CaseInsensitive   bool      `xdr:"attr=16"`
+	CasePreserving    bool      `xdr:"attr=17"`
+	FileID            uint64    `xdr:"attr=20"`
+	Mode              uint32    `xdr:"attr=33"`
+	NumLinks          uint32    `xdr:"attr=35"`
+	Owner             []byte    `xdr:"attr=36,max=1024"`
+	SpaceUsed         uint64    `xdr:"attr=45"`
+	TimeAccess        NFSTime   `xdr:"attr=47"`
+	TimeAccessSet     SetTime   `xdr:"attr=48"`
+	TimeMetadata      NFSTime   `xdr:"attr=52"`
+	TimeModify        NFSTime   `xdr:"attr=53"`
+	TimeModifySet     SetTime   `xdr:"attr=54"`
+	MountedOnFileID   uint64    `xdr:"attr=55"`
+	SuppattrExclcreat [8]uint32 `xdr:"attr=75,bitmap,max=8,since=1"`
+	unserved          bool      `xdr:"unserved"`
+}
+
+// FSID is fsid4.
+type FSID struct {
+	Major uint64
+	Minor uint64
+}
+
+// AttrRequest is GETATTR4args (RFC 8881 section 18.7.1): an attribute
+// request, a bitmap4 held in three words, those past them dropped.
+type AttrRequest struct {
+	Request [3]uint32 `xdr:"bitmap,max=8"`
+}
+
 // Sample is no protocol's: a fixed-length array of three uint32, a bool, a
 // string and an array whose vectors sit at their bounds, and a field on the
 // wire from minor version 1.

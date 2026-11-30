@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -92,6 +93,9 @@ func vectors(t testing.TB) []struct {
 		{"codec-segmented", 0, &Segmented{EOF: true, Data: &resources.Buf{B: []byte("segment")}}},
 		{"codec-sample-v0", 0, &sample},
 		{"codec-sample-v1", 1, &sampleV1},
+		{"codec-attrs", 0, &Attrs{Mask: [3]uint32{1<<1 | 1<<4, 1 << 1}, Type: 1, Size: 4096, Mode: 0o644}},
+		{"codec-attrs-supported", 0, &Attrs{Mask: [3]uint32{1}, SupportedAttrs: [8]uint32{0xf, 0, 0, 1}}},
+		{"codec-attr-request", 0, &AttrRequest{Request: [3]uint32{0x0010010a, 0x00b0a008}}},
 	}
 }
 
@@ -232,6 +236,63 @@ func TestCodecRefusals(t *testing.T) {
 	}
 }
 
+// A mask bit Attrs has no field for, one whose field is on the wire only from
+// a later minor version, or any in a word past the third decodes with
+// unserved set, the mask cleared and no attribute read, attrlist4 skipped by
+// its length, for the caller to refuse; the later version's field decodes at
+// that version, and a zero word past the third decodes too. A mask past its
+// eight words, and an attrlist4 longer or shorter than its attributes,
+// whatever bytes follow it, do not decode. IsZero holds of a decoded value
+// only where it is the zero value (RFC 8881 section 3.3.7).
+func TestCodecAttrs(t *testing.T) {
+	attrs := readGolden(t, "codec-attrs")
+	mask, list := attrs[:12], attrs[16:] // attrlist4's length between them, 16
+	for _, c := range []struct {
+		name string
+		b    []byte
+		v    uint32
+		want *Attrs // nil where the bytes do not decode
+	}{
+		{"a bit with no field", word(1, 1<<1|1<<7, 4, 2), 0, &Attrs{unserved: true}}, // type unread beside named_attr
+		{"a field from minor version 1 at 0", word(3, 0, 0, 1<<11, 8, 1, 5), 0, &Attrs{unserved: true}},
+		{"a field from minor version 1 at 1", word(3, 0, 0, 1<<11, 8, 1, 5), 1, &Attrs{Mask: [3]uint32{0, 0, 1 << 11}, SuppattrExclcreat: [8]uint32{5}}},
+		{"a word past the third that is not zero", word(4, 1<<1, 0, 0, 1, 4, 2), 0, &Attrs{unserved: true}}, // attribute 96
+		{"a word past the third that is zero", word(4, 0, 0, 0, 0, 0), 0, &Attrs{}},
+		{"a mask of nine words", word(9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 0, nil},
+		{"an attrlist4 longer than its attributes", slices.Concat(mask, word(20), list, word(0)), 0, nil},
+		{"an attrlist4 shorter than its attributes, before more bytes", slices.Concat(mask, word(12), list[:12], word(9)), 0, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got Attrs
+			n, err := got.DecodeWire(c.b, c.v)
+			switch {
+			case c.want == nil && err == nil:
+				t.Errorf("at %d: decoded %d bytes into %+v", c.v, n, got)
+			case c.want != nil && (err != nil || n != len(c.b)):
+				t.Errorf("at %d: decoded %d of %d bytes: %v", c.v, n, len(c.b), err)
+			case c.want != nil && !reflect.DeepEqual(got, *c.want):
+				t.Errorf("at %d: decoded\n  %+v\nwant\n  %+v", c.v, got, *c.want)
+			case c.want != nil && got.IsZero() != reflect.DeepEqual(got, Attrs{}):
+				t.Errorf("at %d: IsZero is %v of %+v", c.v, got.IsZero(), got)
+			}
+		})
+	}
+}
+
+// A value decoded into one used before holds only what it carries: no
+// attribute of the first, and none read for a bit the client did not send.
+func TestCodecAttrsDecodeIntoAUsedValue(t *testing.T) {
+	var got Attrs
+	if _, err := got.DecodeWire(readGolden(t, "codec-attrs"), 0); err != nil {
+		t.Fatal(err)
+	}
+	second := word(1, 1<<1, 4, 2) // type alone: NF4DIR
+	n, err := got.DecodeWire(second, 0)
+	if want := (Attrs{Mask: [3]uint32{1 << 1}, Type: 2}); err != nil || n != len(second) || !reflect.DeepEqual(got, want) {
+		t.Errorf("decoded %d of %d bytes (%v) into\n  %+v\nwant\n  %+v", n, len(second), err, got, want)
+	}
+}
+
 // A refusal of a claimed length or count costs less than 4 KiB: it is checked
 // against the bytes left before anything is made (RFC 20 section 5.2).
 func TestCodecClaimedLengths(t *testing.T) {
@@ -271,6 +332,8 @@ func TestCodecEncodeRefusals(t *testing.T) {
 		{"an array past its bound", &Sample{Mask: []uint32{1, 2, 3, 4}}},
 		{"an opaque past its bound", &PostOpFH{Handle: &FH3{Data: make([]byte, 65)}}},
 		{"a discriminant with no arm", &OpenClaim{Claim: 7}},
+		{"an attribute bit with no field", &Attrs{Mask: [3]uint32{1 << 7}}},
+		{"a value naming an attribute it has no field for", &Attrs{unserved: true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out := resources.Buf{B: []byte("before")}
@@ -289,6 +352,10 @@ func TestCodecEncodeRefusals(t *testing.T) {
 // opaque's length word and its bytes padded to 4 (RFC 20 section 4.7).
 func TestCodecMaxWire(t *testing.T) {
 	const ace = 3*4 + 4 + 1024
+	// The mask's count and three words, attrlist4's length, and each
+	// attribute at its most, in bit order.
+	const attrs = 4 + 3*4 + 4 + (4 + 8*4) + 4 + 4 + 8 + 8 + 4 + 4 + 16 + 4 + (4 + 65536*ace) + 4 + 4 + 4 + 8 + 4 + 4 +
+		(4 + 1024) + 8 + 12 + (4 + 12) + 12 + 12 + (4 + 12) + 8
 	for _, c := range []struct {
 		of     codec
 		v0, v1 int
@@ -301,6 +368,8 @@ func TestCodecMaxWire(t *testing.T) {
 		{&PostOpFH{}, 4 + 4 + 64, 4 + 4 + 64},
 		{&Write4Args{}, 16 + 8 + 4 + 4 + 1<<20, 16 + 8 + 4 + 4 + 1<<20},
 		{&Sample{}, 3*4 + 4 + 4 + 8 + 4 + 3*4, 3*4 + 4 + 4 + 8 + 4 + 3*4 + 8},
+		{&Attrs{}, attrs, attrs + 4 + 8*4}, // suppattr_exclcreat from 1
+		{&AttrRequest{}, 4 + 3*4, 4 + 3*4},
 	} {
 		if n := c.of.MaxWire(0); n != c.v0 {
 			t.Errorf("%T at 0: %d, want %d", c.of, n, c.v0)
@@ -337,13 +406,13 @@ func TestCodecIsZero(t *testing.T) {
 			t.Fatalf("no value set for a %s", v.Type())
 		}
 	}
-	for _, c := range []codec{&SetClientIDArgs{}, &SetattrArgs{}, &ACL{}, &OpenClaim{}, &SetTime{}, &PostOpFH{}, &Write4Args{}, &Void{}, &Sample{}, &Segmented{}} {
+	for _, c := range []codec{&SetClientIDArgs{}, &SetattrArgs{}, &ACL{}, &OpenClaim{}, &SetTime{}, &PostOpFH{}, &Write4Args{}, &Void{}, &Sample{}, &Segmented{}, &Attrs{}, &AttrRequest{}} {
 		if !fresh(c).IsZero() {
 			t.Errorf("a zero %T is not zero", c)
 		}
 		typ := reflect.TypeOf(c).Elem()
 		for i := range typ.NumField() {
-			if typ.Field(i).Name == "_" {
+			if typ.Field(i).Name == "_" || !typ.Field(i).IsExported() {
 				continue
 			}
 			x := fresh(c)
@@ -359,7 +428,7 @@ func TestCodecIsZero(t *testing.T) {
 // a nil reply, the answer of a request refused before its call, and writes its
 // fail arm whole from an empty one.
 func TestCodecNilEncodesAsEmpty(t *testing.T) {
-	for _, c := range []codec{&SetClientIDArgs{}, &SetattrArgs{}, &ACL{}, &OpenClaim{}, &SetTime{}, &PostOpFH{}, &Write4Args{}, &Void{}, &Sample{}, &Segmented{}} {
+	for _, c := range []codec{&SetClientIDArgs{}, &SetattrArgs{}, &ACL{}, &OpenClaim{}, &SetTime{}, &PostOpFH{}, &Write4Args{}, &Void{}, &Sample{}, &Segmented{}, &Attrs{}, &AttrRequest{}} {
 		var empty, null resources.Buf
 		if err := fresh(c).EncodeWire(1, &empty); err != nil {
 			t.Fatalf("%T: the empty one: %v", c, err)

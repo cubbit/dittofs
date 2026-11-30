@@ -1,0 +1,8 @@
+# fattr4 (RFC 8881 section 3.3.7) holding supported_attrs alone, a bitmap4 of
+# four words whose fourth is not zero, written by hand from RFC 8881 sections
+# 3.2, 3.3.7 and 5.6: a bitmap4 attribute is kept whole, every word sent.
+00000001                               # attrmask, bitmap4: 1 word
+00000001                               # word 0: bit 0 (supported_attrs)
+00000014                               # attr_vals, attrlist4: 20 bytes
+00000004                               # supported_attrs, bitmap4: 4 words
+0000000f 00000000 00000000 00000001    # attributes 0 to 3, and 96

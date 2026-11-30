@@ -18,8 +18,19 @@
 // each must carry; union, on a union's discriminant, a uint32 and its struct's
 // first field, every other field an arm tagged case=V or default, a void arm a
 // blank field of type struct{}; since=N, a field or arm on the wire from minor
-// version N on. A field it cannot honour fails generation, naming the field,
-// and nothing is written.
+// version N on; bitmap, with max=N, on a [W]uint32, W at most N, a bitmap4 of
+// at most N words held in W, a word past them read and dropped, and as many
+// written as the highest one set; attr=N, on every field of a struct but its
+// first, a bitmap, makes the struct fattr4 (RFC 8881 section 3.3.7): the first
+// field its attrmask, each other the attribute of bit N, declared in bit
+// order, held by value and present when its bit is set, its since the minor
+// version it is served from, a bitmap attribute holding all N words; and one
+// bool tagged unserved, on no wire. Such a struct also gets servedXDR, the
+// bits it has a field for at a version. Where its decode meets any other bit,
+// past W too, it sets that bool, clears the mask and reads no attribute, for
+// the caller to refuse; its encode refuses such a value, and such a bit. A
+// field it cannot honour fails generation, naming the field, and nothing is
+// written.
 package main
 
 import (
