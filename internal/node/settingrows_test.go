@@ -489,7 +489,10 @@ func TestWiredNTLMBackOn(t *testing.T) {
 			w.h.Clock().Advance(sweepInterval)
 			awaitSweep(t, swept)
 		}
-		// The 8 days expired the admin's token, so sign in again at the new time.
+		// The 8 days expired the admin's token. The loop can leave the clock
+		// minutes ahead of the store's time, which a token is issued at, so
+		// sign in again once the store has caught up.
+		storeReached(t, w.h, w.h.Clock().Now())
 		admin := account{p: w.admin.p, token: w.tokens(t, "admin", adminPassword).Access}
 		if r := w.putSetting(t, admin, ntlm, "true"); r.status != http.StatusOK {
 			t.Errorf("PUT identity.ntlm on once the deletion completed and was swept: answered %d %s, want 200", r.status, r.body)

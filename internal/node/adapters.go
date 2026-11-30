@@ -146,6 +146,9 @@ type slot[S shape] struct {
 	taken  []uint16        // the API's and the metrics listener's ports
 	clock  engine.Clock    // what a drain's idle reports wait on
 	drains context.Context // what a drain runs under: the node's, which stop step 2 ends
+	// waiting, when set, is called each time a wait on a drain has set its
+	// next idle report on clock.
+	waiting func()
 
 	// want is what apply hands the slot, nil while nothing sets it: the
 	// adapter disabled.
@@ -320,13 +323,17 @@ func (s *slot[S]) stop(ctx context.Context, loop *health.Loop) error {
 	done := make(chan error, 1)
 	go func(a adapter.Adapter) { done <- s.runner.Stop(s.drains, s.name, a) }(s.running)
 	for {
+		idle := s.clock.After(drainIdle)
+		if s.waiting != nil {
+			s.waiting()
+		}
 		select {
 		case err := <-done:
 			s.running = nil
 			return err
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-s.clock.After(drainIdle):
+		case <-idle:
 			loop.Idle()
 		}
 	}

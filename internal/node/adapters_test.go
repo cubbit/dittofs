@@ -572,27 +572,59 @@ func TestTheAdaptersDrainUntilTheDeadline(t *testing.T) {
 // so 90 s into the drain the node is live; once the drain ends SMB serves on
 // the new port (RFC 25 §3.5, RFC 23 §2.3). NFS stays disabled: an accept
 // loop reports on the runtime's clock, which the test does not move.
+//
+// Before each move of the clock every watched loop is parked on it: the drain
+// wait, the runner, the status writer and the sweep have each set their next
+// wait since the last move. A loop that set its wait only after a move would
+// be due at a later move than the one the liveness check follows.
 func TestARebuildWaitingOnADrainKeepsTheNodeLive(t *testing.T) {
 	h := nodetest.New(t, nodetest.Watch())
 	stoppedSMB, release := make(chan struct{}, 4), make(chan struct{})
-	h.Node().OnAdapter(func(_ string, a adapter.Adapter) adapter.Adapter { return heldStop{a, stoppedSMB, release} })
-	from, to := freePort(t), freePort(t)
+	var b built
+	h.Node().OnAdapter(func(p string, a adapter.Adapter) adapter.Adapter { return b.keep(p, heldStop{a, stoppedSMB, release}) })
+	// Where each loop last set its wait, on the clock's Elapsed; -1 before.
+	var drain, runner, status, sweep atomic.Int64
+	for _, at := range []*atomic.Int64{&drain, &runner, &status, &sweep} {
+		at.Store(-1)
+	}
+	set := func(at *atomic.Int64) { at.Store(int64(h.Clock().Elapsed())) }
+	h.Node().OnDrainWait(func() { set(&drain) })
+	h.Node().OnRunnerTurn(func(context.Context) { set(&runner) })
+	h.Node().OnStatus(func(entity.NodeStatus, bool) { set(&status) })
+	h.Node().OnSweep(func([]kvstore.Swept) { set(&sweep) })
+	// The new port is 0, read back once bound, so no other socket can take it
+	// during the drain.
+	from := freePort(t)
 	putSettings(t, h, adapterRows("adapters.smb", true, from))
 	started(t, h)
 	end := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(end)
 
-	rebuild(t, h, to)
+	rebuild(t, h, 0)
 	hears(t, stoppedSMB, "the rebuild")
 	api, _ := h.Node().Addrs()
-	for i := range 9 {
+	base := int64(h.Clock().Elapsed())
+	wait(t, "every loop parked as the drain starts", func() bool {
+		return drain.Load() == base && runner.Load() == base && status.Load() >= 0 && sweep.Load() >= 0
+	})
+	// The sweep waits 30 s from its turn, the others less than a move: each of
+	// them turns at every move, the sweep within the last 30 s.
+	for i := 1; i <= 9; i++ {
 		h.Clock().Advance(10 * time.Second)
-		wait(t, fmt.Sprintf("liveness %d s into the drain", 10*(i+1)), func() bool {
-			return get(t, api, "/health/live") == answer{http.StatusOK, "live"}
+		at := base + int64(i)*int64(10*time.Second)
+		wait(t, fmt.Sprintf("the drain wait, runner and status writer parked at %v and the sweep after %v, %d s into the drain",
+			time.Duration(at), time.Duration(at)-sweepInterval, 10*i), func() bool {
+			return drain.Load() == at && runner.Load() == at && status.Load() == at && sweep.Load() > at-int64(sweepInterval)
 		})
+		if got := get(t, api, "/health/live"); got != (answer{http.StatusOK, "live"}) {
+			t.Fatalf("liveness %d s into the drain: got %v, want 200 live", 10*i, got)
+		}
 	}
 	end()
-	wait(t, "SMB serving on its new port", func() bool { return listens(to) })
+	wait(t, "SMB serving on its new port", func() bool {
+		at := b.last("smb").Addrs()[adapter.Socket{Service: "smb", Network: "tcp"}]
+		return len(at) == 1 && at[0].Port() != from && listens(at[0].Port())
+	})
 	if listens(from) {
 		t.Errorf("after the rebuild SMB's old port %d takes a dial", from)
 	}

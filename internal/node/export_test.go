@@ -260,6 +260,10 @@ func (n *Node) Wake() {
 	}
 }
 
+// OnDrainWait has each adapter slot call waiting whenever a wait on a drain
+// has set its next idle report on the node's clock. Call it before Start.
+func (n *Node) OnDrainWait(waiting func()) { n.nfs.waiting, n.smb.waiting = waiting, waiting }
+
 // OnRunnerTurn has the operation runner call turned after each turn, with
 // the runner's context, once the wait for the next, if any, is set on the
 // node's clock. Call it before Start.
