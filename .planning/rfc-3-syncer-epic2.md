@@ -394,7 +394,7 @@ pkg/syncer/surface_test.go    T2.3  syncertest's frozen exports
       Syncer syncer.Syncer
       Store  syncer.Store // the codec over Remote, which the rows register
       Remote remote.Store // the store itself, read back by the rows
-      NewPut func(name remote.Name, src iter.Seq2[remote.Chunk, error]) Put
+      NewPut func(src iter.Seq2[remote.Chunk, error]) Put // mints the block's name as production does
       Chunk  func(plain []byte) remote.Chunk // its Hash is the one the codec verifies
       Wait   func(done <-chan struct{})      // returns once done closes, letting the syncer's time pass
       Faults Faults
@@ -405,6 +405,7 @@ pkg/syncer/surface_test.go    T2.3  syncertest's frozen exports
   const End int64 = -1
 
   type Put struct {
+      Name    remote.Name // the name NewPut minted
       Attempt func(ctx context.Context, m remote.Meter) error
       Stored  func() []remote.ChunkRange // once an Attempt has returned nil
   }

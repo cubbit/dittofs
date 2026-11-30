@@ -15,6 +15,7 @@ import (
 	"iter"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +29,8 @@ import (
 // opened, the block Run's read-back check puts included, and every goroutine
 // and descriptor, idle connections too, since each row runs under a leak
 // check. ok is false when it cannot select m; every opener selects the zero
-// Mode.
+// Mode. Its codec's Config.Census answers for each block its puts store,
+// since Put.Stored carries only the ranges.
 type Opener func(t *testing.T, m Mode) (e Env, ok bool)
 
 // Mode is what a row asks of the chain the opener builds.
@@ -43,9 +45,10 @@ type Env struct {
 	Store  syncer.Store // the codec over Remote, which the rows register
 	Remote remote.Store // the store itself, read back by the rows
 
-	// NewPut builds the put of block name from src through the codec, so a
-	// row builds an upload's attempt without importing it.
-	NewPut func(name remote.Name, src iter.Seq2[remote.Chunk, error]) Put
+	// NewPut builds the put of src's block through the codec, under a name
+	// it mints as production does, from a fresh nonce, the chain and the
+	// chunk IDs, so a row builds an upload's attempt without importing it.
+	NewPut func(src iter.Seq2[remote.Chunk, error]) Put
 
 	// Chunk makes a chunk of plain whose Hash is the one the codec verifies.
 	Chunk func(plain []byte) remote.Chunk
@@ -63,6 +66,7 @@ const End int64 = -1
 
 // Put is one block's put, built by Env.NewPut.
 type Put struct {
+	Name    remote.Name // the block's name, which NewPut minted
 	Attempt func(ctx context.Context, m remote.Meter) error
 	Stored  func() []remote.ChunkRange // once an Attempt has returned nil
 }
@@ -104,34 +108,74 @@ var rows []row
 func Run(t *testing.T, open Opener, run func(*testing.T, func(*testing.T))) {
 	check(rows)
 
-	ok := t.Run("ReadBack", func(t *testing.T) {
-		prof.Watch(t, prof.Options{})
-		within(t, run, "", func(t *testing.T) string {
-			e, ok := open(t, Mode{})
-			if !ok {
-				t.Fatal("the opener cannot select the zero Mode, which every opener must")
-			}
+	read := map[Mode]bool{}
 
-			whole(t, e)
+	for _, m := range modes(rows) {
+		t.Run(readBackName(m), func(t *testing.T) {
+			prof.Watch(t, prof.Options{})
+			within(t, run, func(t *testing.T) string {
+				e, ok := open(t, m)
+				if !ok {
+					if m == (Mode{}) {
+						t.Fatal("the opener cannot select the zero Mode, which every opener must")
+					}
 
-			if err := readBack(t.Context(), e); err != nil {
-				t.Fatal(err)
-			}
+					return fmt.Sprintf("%s skipped: the opener cannot select mode %+v", readBackName(m), m)
+				}
 
-			return ""
+				whole(t, e)
+
+				if err := readBack(t.Context(), e, m); err != nil {
+					t.Fatal(err)
+				}
+
+				// Set only once the check passed: a -run filter that leaves it
+				// out, or a skip, leaves it unset, and the rows of m skip.
+				read[m] = true
+
+				return ""
+			})
 		})
-	})
-	if ok {
-		runRows(t, open, run, rows)
-	} else {
-		t.Log("no row run: the read-back check failed")
 	}
+
+	if !read[Mode{}] {
+		t.Log("no row run: the read-back check of the zero Mode did not pass; a -run filter must keep ReadBack")
+		return
+	}
+
+	runRows(t, open, run, rows, func(m Mode) bool { return read[m] })
 }
+
+// modes is the zero Mode, then each other Mode of rs once, in row order.
+func modes(rs []row) []Mode {
+	ms := []Mode{{}}
+
+	for _, r := range rs {
+		if !slices.Contains(ms, r.mode) {
+			ms = append(ms, r.mode)
+		}
+	}
+
+	return ms
+}
+
+// readBackName is the subtest name of the read-back check in mode m.
+func readBackName(m Mode) string {
+	if m == (Mode{}) {
+		return readBackPrefix
+	}
+
+	return fmt.Sprintf("%s_checksum%d_encrypt%v", readBackPrefix, m.Checksum, m.Encrypt)
+}
+
+// readBackPrefix begins every read-back subtest's name, so no row may.
+const readBackPrefix = "ReadBack"
 
 // runRows runs each of rs as Run does, without the read-back check: a row
 // whose mode or faults the opener cannot give is skipped before the Env's
-// own fields are read, which Run's read-back check has held whole.
-func runRows(t *testing.T, open Opener, run func(*testing.T, func(*testing.T)), rs []row) {
+// own fields are read, which Run's read-back check has held whole, and so is
+// a row whose mode read reports not read back.
+func runRows(t *testing.T, open Opener, run func(*testing.T, func(*testing.T)), rs []row, read func(Mode) bool) {
 	check(rs)
 
 	for _, r := range rs {
@@ -139,10 +183,14 @@ func runRows(t *testing.T, open Opener, run func(*testing.T, func(*testing.T)), 
 			// decision: the watch sits outside run, since its settle waits in
 			// real time, which a synctest bubble's clock would void.
 			prof.Watch(t, prof.Options{})
-			within(t, run, r.name, func(t *testing.T) string {
+			within(t, run, func(t *testing.T) string {
 				e, ok := open(t, r.mode)
 				if reason := refusal(r, ok, e.Faults); reason != "" {
 					return reason
+				}
+
+				if !read(r.mode) {
+					return skipped(r.name, fmt.Sprintf("mode %+v read back first, which its check did not pass", r.mode))
 				}
 
 				whole(t, e)
@@ -158,7 +206,7 @@ func runRows(t *testing.T, open Opener, run func(*testing.T, func(*testing.T)), 
 // when f skipped the T run handed it. synctest.Test runs f on a T of its own
 // and reports only its failure back, so a skip left on that T would read as a
 // pass (RFC 3 §7). A run that never calls f fails t.
-func within(t *testing.T, run func(*testing.T, func(*testing.T)), name string, f func(*testing.T) string) {
+func within(t *testing.T, run func(*testing.T, func(*testing.T)), f func(*testing.T) string) {
 	var (
 		inner  *testing.T
 		reason string
@@ -175,24 +223,31 @@ func within(t *testing.T, run func(*testing.T, func(*testing.T)), name string, f
 	case reason != "":
 		t.Skip(reason)
 	case inner.Skipped():
-		t.Skip(skipped(name, "a case the opener refuses, logged above"))
+		t.Skip("skipped inside run, the reason logged above")
 	}
 }
 
 // check panics when a row names a fault Faults has no field for, before any
-// row runs, so a mode the opener refuses cannot hide the mistake, and when two
-// rows share a name, which the test runner would quietly number apart.
+// row runs, so a mode the opener refuses cannot hide the mistake; when two
+// rows share a subtest name, which the test runner would quietly number
+// apart; and when a row's name begins as the read-back check's do.
 func check(rs []row) {
 	seen := map[string]bool{}
 
 	for _, r := range rs {
 		lacking(Faults{}, r.needs)
 
-		if seen[r.name] {
-			panic("syncertest: two rows are named " + r.name)
+		// The runner writes a space in a subtest's name as an underscore.
+		sub := strings.ReplaceAll(r.name, " ", "_")
+		if strings.HasPrefix(sub, readBackPrefix) {
+			panic("syncertest: row " + r.name + " is named as Run's read-back check")
 		}
 
-		seen[r.name] = true
+		if seen[sub] {
+			panic("syncertest: two rows are named " + sub)
+		}
+
+		seen[sub] = true
 	}
 }
 
@@ -280,9 +335,10 @@ func lacking(f Faults, needs []string) []string {
 }
 
 // readBack puts a block of two chunks through e.NewPut, reads them back
-// through e.Store and finds the block in e.Remote (RFC 3 §1.4), returning
-// what differed.
-func readBack(ctx context.Context, e Env) error {
+// through e.Store and finds the block in e.Remote (RFC 3 §1.4), where, in an
+// encrypting mode m, neither chunk's plain bytes show; it returns what
+// differed.
+func readBack(ctx context.Context, e Env, m Mode) error {
 	plain := [][]byte{[]byte("syncertest read back, first"), []byte("syncertest read back, second")}
 
 	want := make([]remote.Chunk, len(plain))
@@ -294,9 +350,7 @@ func readBack(ctx context.Context, e Env) error {
 		return fmt.Errorf("Env.Chunk gave two different chunks the one hash %x", want[0].Hash)
 	}
 
-	name := remote.Name{'s', 'y', 'n', 'c', 'e', 'r', 't', 'e', 's', 't'}
-
-	p := e.NewPut(name, func(yield func(remote.Chunk, error) bool) {
+	p := e.NewPut(func(yield func(remote.Chunk, error) bool) {
 		for _, c := range want {
 			if !yield(c, nil) {
 				return
@@ -306,6 +360,8 @@ func readBack(ctx context.Context, e Env) error {
 	if p.Attempt == nil || p.Stored == nil {
 		return fmt.Errorf("Env.NewPut returned a Put with no Attempt or no Stored")
 	}
+
+	name := p.Name
 
 	if err := p.Attempt(ctx, remote.Meter{}); err != nil {
 		return fmt.Errorf("the put through Env.NewPut failed: %w", err)
@@ -341,13 +397,29 @@ func readBack(ctx context.Context, e Env) error {
 		return fmt.Errorf("the block put is not found in Env.Remote: %w", err)
 	}
 
-	_, err = io.Copy(io.Discard, body)
+	raw, err := io.ReadAll(body)
 	if cerr := body.Close(); err == nil {
 		err = cerr
 	}
 
 	if err != nil {
 		return fmt.Errorf("reading the block from Env.Remote: %w", err)
+	}
+
+	return sealed(raw, plain, m)
+}
+
+// sealed is why raw, a block's bytes in the remote store, shows one of plain
+// in mode m, which encrypts, or nil.
+func sealed(raw []byte, plain [][]byte, m Mode) error {
+	if !m.Encrypt {
+		return nil
+	}
+
+	for i, b := range plain {
+		if bytes.Contains(raw, b) {
+			return fmt.Errorf("chunk %d's plain bytes show in Env.Remote's block in mode %+v, which encrypts", i, m)
+		}
 	}
 
 	return nil

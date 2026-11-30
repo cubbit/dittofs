@@ -21,7 +21,7 @@ func wholeEnv() Env {
 		Syncer: struct{ syncer.Syncer }{},
 		Store:  struct{ syncer.Store }{},
 		Remote: struct{ remote.Store }{},
-		NewPut: func(remote.Name, iter.Seq2[remote.Chunk, error]) Put { panic("wholeEnv's NewPut called") },
+		NewPut: func(iter.Seq2[remote.Chunk, error]) Put { panic("wholeEnv's NewPut called") },
 		Chunk:  func([]byte) remote.Chunk { panic("wholeEnv's Chunk called") },
 		Wait:   func(<-chan struct{}) { panic("wholeEnv's Wait called") },
 	}
@@ -137,6 +137,8 @@ func TestCheckRefusesAMisspeltFaultAndADuplicateRow(t *testing.T) {
 	}{
 		{"misspelt fault behind a refused mode", []row{{name: "a", mode: Mode{Encrypt: true}, needs: []string{"Faill"}}}, "Faults has no field Faill"},
 		{"duplicate name", []row{{name: "a"}, {name: "a"}}, "two rows are named a"},
+		{"duplicate once spaces are underscores", []row{{name: "lost reply"}, {name: "lost_reply"}}, "two rows are named lost_reply"},
+		{"named as the read-back check", []row{{name: "ReadBack"}}, "named as Run's read-back check"},
 	} {
 		func() {
 			defer func() {
@@ -189,7 +191,7 @@ func TestARowTheOpenerCannotServeIsSkipped(t *testing.T) {
 			}
 
 			subs := map[string]*testing.T{}
-			runRows(t, open, func(t *testing.T, f func(*testing.T)) { subs[t.Name()] = t; runner.run(t, f) }, rs)
+			runRows(t, open, func(t *testing.T, f func(*testing.T)) { subs[t.Name()] = t; runner.run(t, f) }, rs, func(Mode) bool { return true })
 
 			for _, tc := range []struct {
 				row     string
@@ -232,5 +234,59 @@ func TestGivenSkipsARefusedCase(t *testing.T) {
 		if sub.Skipped() == ok || reached != ok {
 			t.Errorf("given(ok %v): skipped %v, went on %v; want skipped %v, went on %v", ok, sub.Skipped(), reached, !ok, ok)
 		}
+	}
+}
+
+// Each Mode the rows use is read back once, the zero Mode first, so a row in
+// a mode the opener ignores cannot pass unchecked.
+func TestModesListsEachModeOnceZeroFirst(t *testing.T) {
+	enc := Mode{Encrypt: true}
+	sum := Mode{Checksum: remote.ChecksumCRC32C}
+	rs := []row{{name: "a", mode: enc}, {name: "b"}, {name: "c", mode: sum}, {name: "d", mode: enc}}
+
+	if got, want := modes(rs), []Mode{{}, enc, sum}; !slices.Equal(got, want) {
+		t.Errorf("modes = %+v, want %+v", got, want)
+	}
+}
+
+// A block read back in an encrypting mode fails when a chunk's plain bytes
+// show in the remote store; a plain mode does not look.
+func TestSealedRefusesPlainBytesWhenEncrypting(t *testing.T) {
+	plain := [][]byte{[]byte("first"), []byte("second")}
+	leak := []byte("header first index")
+
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		m    Mode
+		fail bool
+	}{
+		{"encrypting, plain shows", leak, Mode{Encrypt: true}, true},
+		{"encrypting, sealed", []byte("\x8a\x01\xfe"), Mode{Encrypt: true}, false},
+		{"plain mode", leak, Mode{}, false},
+	} {
+		if err := sealed(tc.raw, plain, tc.m); (err != nil) != tc.fail {
+			t.Errorf("%s: sealed = %v, want failure %v", tc.name, err, tc.fail)
+		}
+	}
+}
+
+// A row whose mode was not read back, because a -run filter left the check
+// out or it was skipped, is skipped and its body never runs.
+func TestARowWhoseModeWasNotReadBackIsSkipped(t *testing.T) {
+	open := func(*testing.T, Mode) (Env, bool) { return wholeEnv(), true }
+	ran := false
+	subs := map[string]*testing.T{}
+
+	runRows(t, open, func(t *testing.T, f func(*testing.T)) { subs[t.Name()] = t; f(t) },
+		[]row{{name: "unread", body: func(*testing.T, Env) { ran = true }}}, func(Mode) bool { return false })
+
+	sub := subs[t.Name()+"/unread"]
+	if sub == nil {
+		t.Fatal("row unread never ran through run")
+	}
+
+	if !sub.Skipped() || ran {
+		t.Errorf("row unread: skipped %v, body ran %v; want skipped true, body ran false", sub.Skipped(), ran)
 	}
 }
