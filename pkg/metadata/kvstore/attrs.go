@@ -178,8 +178,7 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 		// alone, as utimensat's UTIME_NOW allows a writer, is refused too,
 		// though Attrs now says when a time is the server's (AttrModifyNow):
 		// the service asks write attributes of every time change before this
-		// runs. Allow it here and there together once a client is seen
-		// refused a touch it may make.
+		// runs. Allow it here and in rightsOf together (#7009).
 		ok, err := aclGrants(r, id, f, entity.WriteAttributes)
 		if err != nil {
 			return err
