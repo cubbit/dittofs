@@ -367,8 +367,8 @@ def encode_header_v1(name, nonce, chain, index, census):
     "id" (bytes, both empty for an entry with no material), written sorted
     by transform, version, kind, ID and fingerprint.
     """
-    if not 1 <= len(index) <= 1024 or len(census) > 3072:
-        raise ValueError("1 to 1,024 index entries and at most 3,072 census entries")
+    if not 1 <= len(index) <= 1024 or len(census) > 3 * len(index):
+        raise ValueError("1 to 1,024 index entries and at most one census entry per stage per chunk")
     census = sorted(census, key=census_key)
     if len({census_key(e) for e in census}) != len(census):
         raise ValueError("a census entry appears twice")
@@ -422,10 +422,11 @@ def block_v1():
 
 def census_header_v1():
     """A version 1 header alone whose census holds an entry with no material
-    and one with material, which the empty chain cannot produce. Its one index
-    entry is never read against a body: the header stands alone."""
+    and one with material, which the empty chain cannot produce. Its three
+    index entries, enough to bound a census of seven at one entry per stage
+    per chunk, are never read against a body: the header stands alone."""
     name, nonce, chain = pattern(32, 0x01), pattern(16, 0x21), pattern(32, 0x31)
-    cid = pattern(32, 0x41)
+    cids = [pattern(32, 0x41), pattern(32, 0x61), pattern(32, 0x81)]
     def entry(transform, version, fingerprint=bytes(32), kind=b"", mid=b""):
         return {"transform": transform, "version": version, "fingerprint": fingerprint, "kind": kind, "id": mid}
 
@@ -442,8 +443,8 @@ def census_header_v1():
         entry(ENCRYPT_ID, 1),
         entry(ZSTD_ID, 1),
     ]
-    length = len(encode_header_v1(name, nonce, chain, [(cid, 0, 0)], census))
-    index = [(cid, length, 10)]
+    length = len(encode_header_v1(name, nonce, chain, [(c, 0, 0) for c in cids], census))
+    index = [(c, length + 10 * k, 10) for k, c in enumerate(cids)]
     header = encode_header_v1(name, nonce, chain, index, census)
     ordered = sorted(census, key=census_key)
     return header, {
