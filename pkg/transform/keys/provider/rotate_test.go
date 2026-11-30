@@ -1,0 +1,321 @@
+package provider
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
+	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	"github.com/cubbit/dittofs/pkg/sim"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
+	"github.com/cubbit/dittofs/pkg/transform/keystest"
+)
+
+// dataKeyRows is ns's data-key rows by state.
+func dataKeyRows(t *testing.T, records KeyRecords, ns entity.NamespaceID) map[string][]string {
+	t.Helper()
+	out := make(map[string][]string)
+	for _, r := range loadRows(t, records, ns) {
+		if r.Kind == keys.KindDataKey {
+			out[r.State] = append(out[r.State], r.ID)
+		}
+	}
+	return out
+}
+
+// A rotation gives new pins a new chain ID while a body sealed under the
+// first pin still decodes, serves the old key by its ID, and leaves the
+// chunk-ID and chunking keys as they were. A rotation that keeps the chain
+// ID, drops the old key or touches a key that never rotates fails here.
+func TestRotateDataKeyChangesTheChainIDAndKeepsOldBodies(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	before := currentIDs(t, f.p, ns, encryptingKinds)
+	c := encrypting(t, f.p)
+
+	a, err := c.Pin(ctx, ns)
+	if err != nil {
+		t.Fatalf("Pin before the rotation: %v", err)
+	}
+	hash, plain := [32]byte{7}, []byte("a body sealed before the rotation")
+	body, census, err := a.Encode(ctx, nil, hash, plain)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	first := a.ID()
+	a.Release()
+
+	got, err := f.p.RotateDataKey(ctx, ns)
+	if err != nil {
+		t.Fatalf("RotateDataKey: %v", err)
+	}
+	after := currentIDs(t, f.p, ns, encryptingKinds)
+	if got.ID != after[keys.KindDataKey] || got.ID == before[keys.KindDataKey] {
+		t.Errorf("rotation returned data key %x, current is %x, the old one %x; want the new current one", got.ID, after[keys.KindDataKey], before[keys.KindDataKey])
+	}
+	for _, kind := range []string{keys.KindChunkIDKey, keys.KindChunkingKey, kindExportKey} {
+		if after[kind] != before[kind] {
+			t.Errorf("%s after the rotation = %x, want %x, unchanged", kind, after[kind], before[kind])
+		}
+	}
+	if _, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: before[keys.KindDataKey]}); err != nil {
+		t.Errorf("Get of the retired data key: %v", err)
+	}
+
+	b, err := c.Pin(ctx, ns)
+	if err != nil {
+		t.Fatalf("Pin after the rotation: %v", err)
+	}
+	second := b.ID()
+	b.Release()
+	if first == second {
+		t.Errorf("chain ID after the rotation = %x, want one other than before", second)
+	}
+	out, err := c.Decode(ctx, ns, nil, hash, body, len(plain), census)
+	if err != nil || !bytes.Equal(out, plain) {
+		t.Errorf("Decode of a body sealed before the rotation = %q, %v; want the body", out, err)
+	}
+	if o := f.object(t, ns); !sameRows(o.rows, loadRows(t, f.records, ns)) {
+		t.Errorf("keys object after the rotation holds %s, want the records", rowNames(o.rows))
+	}
+}
+
+// A namespace with no data key is ErrUnknownMaterial and gains none; one
+// whose data key a destroy marking left destroyed is ErrMaterialDestroyed and
+// its row stays destroyed; neither wraps. A rotation that gives a
+// non-encrypting namespace a data key, rewrites a lost key retired, or spends
+// a wrap on a refusal fails here.
+func TestRotateDataKeyRefusals(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+
+	plain := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, plain, false); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	rows, count := loadRows(t, f.records, plain), wrapCount(t, f.records, f.p.kf.masterKeyFP[:])
+	if _, err := f.p.RotateDataKey(ctx, plain); !isOnly(err, keys.ErrUnknownMaterial) {
+		t.Errorf("RotateDataKey of a non-encrypting namespace = %v, want ErrUnknownMaterial alone", err)
+	}
+	if after := loadRows(t, f.records, plain); !sameRows(after, rows) {
+		t.Errorf("rows after the refused rotation = %s, want %s", rowNames(after), rowNames(rows))
+	}
+
+	lost := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, lost, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	id := currentIDs(t, f.p, lost, []string{keys.KindDataKey})[keys.KindDataKey]
+	if err := f.p.update(ctx, lost, func([]Row) ([]Row, error) {
+		return []Row{{Kind: keys.KindDataKey, ID: id, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
+	}); err != nil {
+		t.Fatalf("mark the data key destroyed: %v", err)
+	}
+	if _, err := f.p.RotateDataKey(ctx, lost); !isOnly(err, keys.ErrMaterialDestroyed) {
+		t.Errorf("RotateDataKey of a destroyed data key = %v, want ErrMaterialDestroyed alone", err)
+	}
+	if got := dataKeyRows(t, f.records, lost); !slices.Equal(got[stateDestroyed], []string{id}) || len(got) != 1 {
+		t.Errorf("data-key rows after the refused rotation = %x, want only %x destroyed", got, id)
+	}
+	if got := wrapCount(t, f.records, f.p.kf.masterKeyFP[:]); got != count+4 {
+		t.Errorf("wrap count after the refused rotations = %d, want %d, the encrypting namespace's creation alone", got, count+4)
+	}
+}
+
+// With the escrow gate shut, a rotation of an encrypting namespace is
+// ErrNotEscrowed naming the key, and wraps and writes nothing. A wrap under
+// an unescrowed key fails here.
+func TestRotateDataKeyEscrowGate(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	cfg := f.cfg
+	cfg.Escrowed = nil
+	if err := f.p.Reconfigure(ctx, cfg); err != nil {
+		t.Fatalf("Reconfigure without the pass: %v", err)
+	}
+	rows, count := loadRows(t, f.records, ns), wrapCount(t, f.records, f.p.kf.masterKeyFP[:])
+	if _, err := f.p.RotateDataKey(ctx, ns); !isNotEscrowed(f.p, err) {
+		t.Errorf("RotateDataKey with the gate shut = %v, want ErrNotEscrowed naming the key", err)
+	}
+	if after := loadRows(t, f.records, ns); !sameRows(after, rows) {
+		t.Errorf("rows after the refused rotation = %s, want %s", rowNames(after), rowNames(rows))
+	}
+	if got := wrapCount(t, f.records, f.p.kf.masterKeyFP[:]); got != count {
+		t.Errorf("wrap count after the refused rotation = %d, want %d", got, count)
+	}
+}
+
+// Eight rotations of one namespace at once, on two providers over one view
+// and one store: one current data key, the first and seven new ones retired,
+// the last object holding all nine, and the wrap count raised once per
+// rotation. Two current keys, a dropped record or a rotation that wraps again
+// when it restarts fails here.
+func TestConcurrentRotationsLeaveOneCurrentKey(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	const n = 8
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	f := newWriterFixture(t, records, Deps{})
+	second, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	if err != nil {
+		t.Fatalf("New of the second provider: %v", err)
+	}
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	count := wrapCount(t, records, f.p.kf.masterKeyFP[:])
+
+	providers := []*Provider{f.p, second}
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Go(func() {
+			_, err := providers[i%2].RotateDataKey(ctx, ns)
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("RotateDataKey: %v", err)
+		}
+	}
+
+	got := dataKeyRows(t, records, ns)
+	if len(got[stateCurrent]) != 1 || len(got[stateRetired]) != n || len(got) != 2 {
+		t.Errorf("data-key rows after %d rotations: %d current, %d retired, states %v; want 1 current and %d retired", n, len(got[stateCurrent]), len(got[stateRetired]), len(got), n)
+	}
+	if o := f.object(t, ns); !sameRows(o.rows, loadRows(t, records, ns)) || len(o.rows) != len(encryptingKinds)+n {
+		t.Errorf("the last object holds %d rows, want the %d records", len(o.rows), len(encryptingKinds)+n)
+	}
+	if got := wrapCount(t, records, f.p.kf.masterKeyFP[:]); got != count+n {
+		t.Errorf("wrap count after %d rotations = %d, want %d: one wrap each", n, got, count+n)
+	}
+}
+
+// With the bucket's put refused, the old data key stays current while the
+// rotation keeps trying, and once its context ends the rotation fails and
+// the old key is still current. A key made current before its put fails
+// here.
+func TestRotateDataKeyWithAFailedPut(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(context.Background(), ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	old := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
+
+	f.buckets.of(ns).SetReadOnly(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	armed := clock.Armed(putBackoffMin)
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.p.RotateDataKey(ctx, ns)
+		done <- err
+	}()
+	select {
+	case <-armed:
+	case err := <-done:
+		t.Fatalf("RotateDataKey over a bucket refusing puts returned %v, want it to keep trying", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("RotateDataKey over a bucket refusing puts set no backoff timer")
+	}
+	if got := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]; got != old {
+		t.Errorf("current data key while the put is refused = %x, want the old %x", got, old)
+	}
+
+	cancel()
+	if err := waitDone(t, done); !errors.Is(err, context.Canceled) {
+		t.Errorf("RotateDataKey once its context ended = %v, want context.Canceled", err)
+	}
+	if got := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]; got != old {
+		t.Errorf("current data key after the failed rotation = %x, want the old %x", got, old)
+	}
+}
+
+// On kvstore over Badger, a rotation whose final commit fails leaves the old
+// key current for a fresh provider over the reopened store, and a second
+// rotation succeeds. A torn rotation that leaves no current key, or two,
+// fails here.
+func TestATornRotationLeavesTheOldKeyCurrent(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	dir := t.TempDir()
+	inner := openBadger(t, dir)
+	db := kvtest.NewFaultKV(inner)
+	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+		t.Fatalf("kvstore.Init: %v", err)
+	}
+	f := newWriterFixture(t, storeOver(t, db), Deps{})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	old := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
+
+	// The claim's one write, the key lock, passes; the commit's first record
+	// write fails.
+	failCommit, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖*", From: 2, Action: sim.FaultAction{Err: errCommit}})
+	if err != nil {
+		t.Fatalf("the commit fault: %v", err)
+	}
+	db.SetFault(failCommit)
+	if _, err := f.p.RotateDataKey(ctx, ns); !errors.Is(err, errCommit) {
+		t.Fatalf("RotateDataKey whose commit fails = %v, want the injected failure", err)
+	}
+	db.SetFault(nil)
+	if err := inner.Close(); err != nil {
+		t.Fatalf("close Badger: %v", err)
+	}
+
+	reopened := storeOver(t, openBadger(t, dir))
+	fresh, err := New(ctx, f.cfg, Deps{Records: reopened, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	if err != nil {
+		t.Fatalf("New over the reopened store: %v", err)
+	}
+	if got := dataKeyRows(t, reopened, ns); !slices.Equal(got[stateCurrent], []string{old}) || len(got) != 1 {
+		t.Errorf("data-key rows after the torn rotation = %x, want only %x current", got, old)
+	}
+	if got := currentIDs(t, fresh, ns, []string{keys.KindDataKey})[keys.KindDataKey]; got != old {
+		t.Errorf("current data key after the torn rotation = %x, want the old %x", got, old)
+	}
+	mid, err := fresh.RotateDataKey(ctx, ns)
+	if err != nil {
+		t.Fatalf("a second rotation: %v", err)
+	}
+	if got := currentIDs(t, fresh, ns, []string{keys.KindDataKey})[keys.KindDataKey]; got != mid.ID || got == old {
+		t.Errorf("current data key after the second rotation = %x, want the new %x", got, mid.ID)
+	}
+}
