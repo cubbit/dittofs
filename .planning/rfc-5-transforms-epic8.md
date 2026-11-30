@@ -290,8 +290,9 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
                   records" taken over the records field's bytes
   ```
 
-  The rows are written in the order of their kind byte and then ID, so one set of records is one
-  byte string. A decode refuses an unknown version, a namespace other than the one asked for, a
+  The rows are written in the byte-wise order of their kind's name (`data-key`, not the store's
+  kind byte) and then ID, so one set of records is one byte string and the provider needs none of
+  the store's key encoding. A decode refuses an unknown version, a namespace other than the one asked for, a
   length past the end and trailing bytes; it checks the MAC where the export key is given, which
   the writer always gives, so it trusts no sequence it cannot authenticate (D4). The object is at
   most 256 KiB (R6): a write that would exceed it is refused before any put, naming the namespace and the count, and
