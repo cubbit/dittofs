@@ -41,7 +41,7 @@ func TestRotateDataKeyChangesTheChainIDAndKeepsOldBodies(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -105,7 +105,7 @@ func TestRotateDataKeyRefusals(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 
 	plain := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, plain, false); err != nil {
@@ -154,7 +154,7 @@ func TestRotateDataKeyEscrowGate(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -186,8 +186,8 @@ func TestReadOvertakenByRotationsSeesOneCurrentKey(t *testing.T) {
 
 	ctx := context.Background()
 	records := &faultyLoad{Records: keystest.NewRecords()}
-	f := newWriterFixture(t, records, Deps{})
-	second, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	f := newWriterFixture(t, records, Deps{Store: testStore})
+	second, err := New(ctx, f.cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
 	if err != nil {
 		t.Fatalf("New of the second provider: %v", err)
 	}
@@ -246,8 +246,8 @@ func TestConcurrentRotationsLeaveOneCurrentKey(t *testing.T) {
 	const n = 8
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	f := newWriterFixture(t, records, Deps{})
-	second, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	f := newWriterFixture(t, records, Deps{Store: testStore})
+	second, err := New(ctx, f.cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
 	if err != nil {
 		t.Fatalf("New of the second provider: %v", err)
 	}
@@ -326,7 +326,7 @@ func TestRotateDataKeyWithAFailedPut(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, After: clock.After})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(context.Background(), ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -382,7 +382,7 @@ func TestATornRotationLeavesTheOldKeyCurrent(t *testing.T) {
 	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatalf("kvstore.Init: %v", err)
 	}
-	f := newWriterFixture(t, storeOver(t, db), Deps{})
+	f := newWriterFixture(t, storeOver(t, db), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -411,7 +411,7 @@ func TestATornRotationLeavesTheOldKeyCurrent(t *testing.T) {
 	}
 
 	reopened := storeOver(t, openBadger(t, dir))
-	fresh, err := New(ctx, f.cfg, Deps{Records: reopened, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	fresh, err := New(ctx, f.cfg, Deps{Store: testStore, Records: reopened, Rand: rand.Reader, KeysObjects: f.buckets.objects})
 	if err != nil {
 		t.Fatalf("New over the reopened store: %v", err)
 	}
@@ -440,8 +440,8 @@ func TestAnOvertakenRotationWrapsOnce(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	f := newWriterFixture(t, records, Deps{})
-	second, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	f := newWriterFixture(t, records, Deps{Store: testStore})
+	second, err := New(ctx, f.cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
 	if err != nil {
 		t.Fatalf("New of the second provider: %v", err)
 	}
@@ -494,7 +494,7 @@ func TestAPinTakenBeforeARotationOutlivesIt(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -538,7 +538,7 @@ func TestARotationStampsCurrentSince(t *testing.T) {
 	var mu sync.Mutex
 	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{Now: clock})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, Now: clock})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -589,7 +589,7 @@ func TestANewWrapIsOpenedBeforeItIsUsed(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)

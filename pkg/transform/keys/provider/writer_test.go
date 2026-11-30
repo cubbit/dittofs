@@ -192,7 +192,7 @@ func TestACreatedNamespacesKeysObject(t *testing.T) {
 
 	ctx := context.Background()
 	for _, encrypts := range []bool{true, false} {
-		f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+		f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 		ns := entity.NewNamespaceID()
 		if err := f.p.CreateKeys(ctx, ns, encrypts); err != nil {
 			t.Fatalf("CreateKeys with encrypts %v: %v", encrypts, err)
@@ -227,7 +227,7 @@ func TestAFailedPutLeavesTheKeysUnserved(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel) // ends a creation still trying when the test fails
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, After: clock.After})
 	pinned, refused, third := entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, pinned, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -283,7 +283,7 @@ func TestALatePutIsRepaired(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -328,8 +328,8 @@ func TestTwoWritersOnTwoProviders(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	f := newWriterFixture(t, records, Deps{})
-	second, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	f := newWriterFixture(t, records, Deps{Store: testStore})
+	second, err := New(ctx, f.cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
 	if err != nil {
 		t.Fatalf("New of the second provider: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestAPutOverwrittenBeforeItsReadBack(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel) // ends a write still trying when the test fails
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, After: clock.After})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -450,7 +450,7 @@ func TestABucketAheadOfTheKeyLock(t *testing.T) {
 		t.Fatalf("kvstore.Init: %v", err)
 	}
 	var log bytes.Buffer
-	f := newWriterFixture(t, storeOver(t, db), Deps{Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	f := newWriterFixture(t, storeOver(t, db), Deps{Store: testStore, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -507,7 +507,7 @@ func TestAnObjectOverTheBoundIsRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -542,7 +542,7 @@ func TestAnUnauthenticatedObjectIsWrittenOver(t *testing.T) {
 	t.Cleanup(cancel) // ends a write still waiting when the test fails
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	var log bytes.Buffer
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, After: clock.After, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -625,9 +625,24 @@ func waitFor(t *testing.T, ch <-chan struct{}, what string) {
 func TestNewNeedsKeysObjects(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	_, err := New(context.Background(), escrowedConfig(t), Deps{Records: keystest.NewRecords(), Rand: rand.Reader})
+	_, err := New(context.Background(), escrowedConfig(t), Deps{Store: testStore, Records: keystest.NewRecords(), Rand: rand.Reader})
 	if err == nil || !strings.Contains(err.Error(), "KeysObjects") {
 		t.Errorf("New without KeysObjects = %v, want it refused naming KeysObjects", err)
+	}
+}
+
+// testStore is the scope ID of the remote store every test's provider serves.
+var testStore = [16]byte{0xd1, 0x77, 0x0f}
+
+// New refuses Deps without the remote store's scope ID, since a walk of the
+// namespaces under a zero one would find none of them. A New that accepts a
+// zero Store fails here.
+func TestNewNeedsStore(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	_, err := New(context.Background(), escrowedConfig(t), Deps{Records: keystest.NewRecords(), Rand: rand.Reader, KeysObjects: newBuckets().objects})
+	if err == nil || !strings.Contains(err.Error(), "Store") {
+		t.Errorf("New without Store = %v, want it refused naming Store", err)
 	}
 }
 
@@ -642,8 +657,8 @@ func TestARetriedPutYieldsToANewerWriter(t *testing.T) {
 	t.Cleanup(cancel) // ends a write still waiting when the test fails
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	records := keystest.NewRecords()
-	f := newWriterFixture(t, records, Deps{After: clock.After})
-	second, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects, After: clock.After})
+	f := newWriterFixture(t, records, Deps{Store: testStore, After: clock.After})
+	second, err := New(ctx, f.cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects, After: clock.After})
 	if err != nil {
 		t.Fatalf("New of the second provider: %v", err)
 	}
@@ -725,7 +740,7 @@ func TestAnInvalidRequestIsNotRetried(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 			clock := sim.NewTestClock(time.Unix(0, 0))
-			f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After})
+			f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, After: clock.After})
 			ns := entity.NewNamespaceID()
 			if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 				t.Fatalf("CreateKeys: %v", err)
@@ -768,7 +783,7 @@ func TestTheLastSequenceIsRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -800,7 +815,7 @@ func TestADestroyedExportKeyIsRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -878,7 +893,7 @@ func TestAReadBackComparesThePutsOwnBytes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, After: clock.After})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -925,7 +940,7 @@ func TestACommitAfterAnotherClaimStartsAgain(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -955,8 +970,8 @@ func TestAClaimOverChangedRowsStartsAgain(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	f := newWriterFixture(t, records, Deps{})
-	second, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	f := newWriterFixture(t, records, Deps{Store: testStore})
+	second, err := New(ctx, f.cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
 	if err != nil {
 		t.Fatalf("New of the second provider: %v", err)
 	}
@@ -998,7 +1013,7 @@ func TestTheBackoffGrowsAcrossFailedReadBacks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After, Logger: slog.New(slog.DiscardHandler)})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, After: clock.After, Logger: slog.New(slog.DiscardHandler)})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -1054,7 +1069,7 @@ func TestAnEmptyChangeRepairsTheBucket(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -1090,7 +1105,7 @@ func TestAnObjectUnderAnotherExportKeyIsAWarning(t *testing.T) {
 
 	ctx := context.Background()
 	var log bytes.Buffer
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -1126,8 +1141,8 @@ func TestACreationThatLostTheRaceReadsNoBucket(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
-	late, err := New(ctx, f.cfg, Deps{Records: f.records, KeysObjects: f.buckets.objects, Rand: rand.Reader})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
+	late, err := New(ctx, f.cfg, Deps{Store: testStore, Records: f.records, KeysObjects: f.buckets.objects, Rand: rand.Reader})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

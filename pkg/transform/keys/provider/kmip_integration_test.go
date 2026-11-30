@@ -341,7 +341,7 @@ func wrapCounts(t *testing.T, db kv.KV) int {
 // newKMIP is a provider of cfg's key service over records.
 func newKMIP(t *testing.T, cfg KMIPConfig, records KeyRecords, storage ...StorageKey) *Provider {
 	t.Helper()
-	p, err := New(context.Background(), Config{KMIP: cfg}, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, StorageKeys: storage})
+	p, err := New(context.Background(), Config{KMIP: cfg}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, StorageKeys: storage})
 	if err != nil {
 		t.Fatalf("New over the key service: %v", err)
 	}
@@ -671,7 +671,7 @@ func TestKMIPOpenFailures(t *testing.T) {
 	t.Run("the server's certificate expired on the client's clock", func(t *testing.T) {
 		// The custody's TLS checks read Deps.Now.
 		at := func(now time.Time) *Provider {
-			p, err := New(ctx, Config{KMIP: l.config(name)}, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Now: func() time.Time { return now }})
+			p, err := New(ctx, Config{KMIP: l.config(name)}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Now: func() time.Time { return now }})
 			if err != nil {
 				t.Fatalf("New over the key service: %v", err)
 			}

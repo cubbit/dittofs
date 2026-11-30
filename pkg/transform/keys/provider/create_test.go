@@ -50,7 +50,7 @@ func escrowedConfig(t *testing.T) Config {
 func newOver(t *testing.T, cfg Config, records KeyRecords) *Provider {
 	t.Helper()
 
-	p, err := New(context.Background(), cfg, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader})
+	p, err := New(context.Background(), cfg, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestCreateKeysDrawsFromDepsRand(t *testing.T) {
 	var sets [][]Row
 	for range 2 {
 		records := keystest.NewRecords()
-		p, err := New(context.Background(), cfg, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: mrand.NewChaCha8([32]byte{7}), Now: func() time.Time { return at }})
+		p, err := New(context.Background(), cfg, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: records, Rand: mrand.NewChaCha8([32]byte{7}), Now: func() time.Time { return at }})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -338,7 +338,7 @@ func TestConcurrentCreateKeysLeaveOneSet(t *testing.T) {
 	records, buckets := keystest.NewRecords(), newBuckets()
 	var providers []*Provider
 	for range 2 {
-		p, err := New(ctx, cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: buckets.objects})
+		p, err := New(ctx, cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: buckets.objects})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -439,7 +439,7 @@ func TestCreateKeysFailedAndCommittedOnTheStore(t *testing.T) {
 	}
 	records := storeOver(t, db)
 	buckets := newBuckets()
-	p, err := New(ctx, cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: buckets.objects})
+	p, err := New(ctx, cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: buckets.objects})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

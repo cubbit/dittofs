@@ -113,11 +113,9 @@ type Deps struct {
 	// Store is the scope ID of the remote store whose configuration the
 	// provider serves, the store a walk of KeyRecords.Namespaces names.
 	//
-	// decision: New accepts a zero Store, since nothing reads it yet. A walk
-	// of KeyRecords.Namespaces under a zero Store answers without an error and
-	// lists only namespaces whose record is gone, so the walk that first reads
-	// this field must refuse a zero Store rather than report every namespace
-	// done. Refuse it in New instead once every caller sets it.
+	// New refuses a zero Store: KeyRecords.Namespaces under it answers
+	// without an error and lists only namespaces whose record is gone, so a
+	// walk over it would report every namespace done.
 	Store [16]byte
 }
 
@@ -252,6 +250,9 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 	}
 	if deps.Records == nil || deps.Rand == nil || deps.KeysObjects == nil {
 		return nil, errors.New("provider: Deps needs Records, Rand and KeysObjects")
+	}
+	if deps.Store == ([16]byte{}) {
+		return nil, errors.New("provider: Deps needs Store, the remote store's scope ID")
 	}
 	if cfg.KMIP.Endpoint != "" {
 		c, err := newKeyService(cfg.KMIP, deps.StorageKeys, deps.Now)
