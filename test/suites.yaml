@@ -326,6 +326,20 @@ suites:
     cmd:
       - { sh: 'go test -count=10 -run ^$ -bench ^BenchmarkVersionLimitProbe$ ./pkg/engine > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
     tier: manual
+  # The compressors' throughput, ratio and bound, RFC 5 §8.3's rows for them, over seeded random
+  # bytes and the corpus in DITTOFS_CORPUS_DIR (filled by
+  # go run ./pkg/carver/internal/carvetest/corpus/fetch <dir>); without it the corpus inputs skip,
+  # naming the variable, and the random ones still run. Compare with benchstat over the ten counts on
+  # one quiet machine. A body past Attempt.MaxEncodedLen fails the cell; its b.Fatalf line is in
+  # bench.txt. No -race: it changes the figures. An explicit -timeout, as go test would otherwise
+  # stop a benchmark binary at 10 minutes: each count encodes the whole corpus fifteen times.
+  # decision: format exit (the default), not go-json: go test -json sends no pass event for a
+  # passing benchmark, which a go-json cell grades as failed.
+  compress-bench:
+    cmd:
+      - { sh: 'go test -count=10 -timeout=230m -run ^$ -bench . ./pkg/transform/compress/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
+    tier: manual
+    timeout: { test: 240m, cell: 250m }
   # The commit rate of eight concurrent Seal and PutSecret writers with the settings generation's
   # raise and without it, to read RFC 13's plan §4.3 trigger (the raise under half the baseline's
   # rate). Compare with benchstat -col /mode on bench.txt. No -race and the default -benchtime, as a

@@ -1175,9 +1175,9 @@ corpus, chunk size distribution and CPU with each result.
 corpora of the chain's decode fuzz target, FuzzChainDecode, of the encryption transform's,
 FuzzAESGCMDecode, of zstd's, FuzzZstdDecode, of LZ4's, FuzzLZ4Decode, of the provider's,
 FuzzStoredWrap, FuzzKeyRecord, FuzzKMIPWrap and FuzzKeysObject, and of the KMIP transport's,
-FuzzReadMessage. §8.1's key-management row runs in `integration`, against its KMIP server. No
-suite runs yet §8.3's benchmarks, fuzzing past the seed corpus, or T13's removal with two nodes
-holding the key.
+FuzzReadMessage. §8.1's key-management row runs in `integration`, against its KMIP server. The
+compressors' rows of §8.3 run by hand in `compress-bench`. No suite runs yet the rest of §8.3's
+benchmarks, fuzzing past the seed corpus, or T13's removal with two nodes holding the key.
 
 ## 9. Open questions
 
