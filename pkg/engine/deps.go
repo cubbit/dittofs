@@ -8,7 +8,6 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // Deps is what the composition root hands New. Each interface holds exactly
@@ -100,14 +99,14 @@ type Reservation interface {
 
 // Existence is block metadata's existence view, as the engine calls it.
 type Existence interface {
-	Commit(ctx context.Context, pending []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error)
+	Commit(ctx context.Context, pending []entity.PendingExistence, marks *entity.MarksWrite) (map[entity.FileID]error, error)
 	Overwrites(ctx context.Context, share entity.ShareID, file entity.FileID, runs []entity.Extent) (bool, error)
 	Applied(ctx context.Context, share entity.ShareID, file entity.FileID) (entity.JournalVersion, error)
 	Size(ctx context.Context, share entity.ShareID, file entity.FileID) (int64, error)
 	Allocation(ctx context.Context, share entity.ShareID, file entity.FileID, off int64) (run entity.Extent, hole bool, err error)
-	Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error
-	Clone(ctx context.Context, op kvstore.CloneOp, pending []kvstore.PendingOp) error
-	CloneFree(ctx context.Context, op kvstore.CloneOp) error
+	Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op entity.RemoveOp, pending []entity.PendingOp) error
+	Clone(ctx context.Context, op entity.CloneOp, pending []entity.PendingOp) error
+	CloneFree(ctx context.Context, op entity.CloneOp) error
 }
 
 // Content is block metadata's content view, as the engine calls it.
@@ -117,7 +116,7 @@ type Content interface {
 	// batch committed and the cursor moved, whether or not err is set.
 	Resume(ctx context.Context, share entity.ShareID, file entity.FileID) (advanced bool, err error)
 	PruneRemovals(ctx context.Context, share entity.ShareID, file entity.FileID, atOrBelow entity.JournalVersion) error
-	UnfinishedRemovals(ctx context.Context, share entity.ShareID, shard uint64) iter.Seq2[kvstore.UnfinishedRemoval, error]
+	UnfinishedRemovals(ctx context.Context, share entity.ShareID, shard uint64) iter.Seq2[entity.UnfinishedRemoval, error]
 	VersionFloor(ctx context.Context, shares []entity.ShareID) (entity.JournalVersion, error)
 }
 
@@ -132,7 +131,7 @@ type Content interface {
 // identifier of its own.
 type Lifecycle interface {
 	JournalID(ctx context.Context, node entity.NodeID, device entity.JournalDir) ([16]byte, error)
-	SyncMarks(ctx context.Context, j [16]byte) ([]entity.SyncMark, kvstore.OpenGen, error)
+	SyncMarks(ctx context.Context, j [16]byte) ([]entity.SyncMark, entity.OpenGen, error)
 	Tags(ctx context.Context) (map[entity.ShareID]entity.TagRecord, error)
 	VersionLimits(ctx context.Context, shares []entity.ShareID) (map[entity.ShareID]entity.JournalVersion, error)
 	RaiseVersionLimits(ctx context.Context, to map[entity.ShareID]entity.JournalVersion) error

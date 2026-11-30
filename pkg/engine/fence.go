@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -105,7 +105,7 @@ func (f *fence) end(ctx context.Context, err error, items ...any) {
 	case callerEnded(ctx):
 	case storeFailed(err) && !ownRecord(err, items):
 		var failed []any
-		if !kvstore.FileRecordUndecodable(err) {
+		if !merrs.FileRecordUndecodable(err) {
 			failed = items
 		}
 		f.lastErr.Store(&err)
@@ -140,7 +140,7 @@ func ownRecord(err error, items []any) bool {
 			n++
 		}
 	}
-	return n == 1 && kvstore.FileRecordUndecodable(err)
+	return n == 1 && merrs.FileRecordUndecodable(err)
 }
 
 // marksItem is a marks write's item, failing at the store apart from the
@@ -197,11 +197,11 @@ func (f *fence) committed() {
 // error of the whole call, counts here as the store's; end counts it as the
 // file's once a call carries that file alone.
 func storeFailed(err error) bool {
-	return !errors.Is(err, kvstore.ErrConflict) &&
+	return !errors.Is(err, merrs.ErrTxnConflict) &&
 		!errors.Is(err, context.Canceled) &&
 		!errors.Is(err, entity.ErrStale) &&
-		!errors.Is(err, kvstore.ErrOpenGenMoved) &&
-		!kvstore.Refused(err)
+		!errors.Is(err, entity.ErrOpenGenMoved) &&
+		!merrs.IsInvalidArgumentError(err)
 }
 
 // holds evaluates the fence now: it holds while a write transaction is
@@ -318,7 +318,7 @@ type fencedExistence struct {
 	f *fence
 }
 
-func (x fencedExistence) Commit(ctx context.Context, pending []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+func (x fencedExistence) Commit(ctx context.Context, pending []entity.PendingExistence, marks *entity.MarksWrite) (map[entity.FileID]error, error) {
 	// decision: a marks write carrying no marks sets no key, and a store
 	// commits it without writing, so it is no write transaction: counted,
 	// it would restart the fence's clock on a store that refuses every write.
@@ -341,14 +341,14 @@ func (x fencedExistence) Commit(ctx context.Context, pending []kvstore.PendingEx
 	return m, err
 }
 
-func (x fencedExistence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error {
+func (x fencedExistence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op entity.RemoveOp, pending []entity.PendingOp) error {
 	x.f.begin()
 	err := x.Existence.Remove(ctx, share, file, epoch, op, pending)
 	x.f.end(ctx, err, file)
 	return err
 }
 
-func (x fencedExistence) Clone(ctx context.Context, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+func (x fencedExistence) Clone(ctx context.Context, op entity.CloneOp, pending []entity.PendingOp) error {
 	x.f.begin()
 	err := x.Existence.Clone(ctx, op, pending)
 	x.f.end(ctx, err, op.File)
@@ -398,7 +398,7 @@ type fencedLifecycle struct {
 	f *fence
 }
 
-func (l fencedLifecycle) SyncMarks(ctx context.Context, j [16]byte) ([]entity.SyncMark, kvstore.OpenGen, error) {
+func (l fencedLifecycle) SyncMarks(ctx context.Context, j [16]byte) ([]entity.SyncMark, entity.OpenGen, error) {
 	l.f.begin()
 	marks, gen, err := l.Lifecycle.SyncMarks(ctx, j)
 	l.f.end(ctx, err)

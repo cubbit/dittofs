@@ -8,7 +8,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 )
 
 // replay is start step 3 (RFC 8 §2.5): for every file each served share's
@@ -401,7 +401,7 @@ func (r *replayer) commit(ctx context.Context) error {
 		return nil
 	}
 
-	ops := make([]kvstore.PendingOp, len(r.batch))
+	ops := make([]entity.PendingOp, len(r.batch))
 
 	for i, op := range r.batch {
 		ops[i] = storeOp(op, r.mtimes[i])
@@ -417,7 +417,7 @@ func (r *replayer) commit(ctx context.Context) error {
 		return err
 	}
 
-	pending := []kvstore.PendingExistence{
+	pending := []entity.PendingExistence{
 		{
 			Share: r.b.share.ID,
 			File:  r.f,
@@ -485,7 +485,7 @@ func (r *replayer) remove(
 		return err
 	}
 
-	op := kvstore.RemoveOp{
+	op := entity.RemoveOp{
 		Version: entity.JournalVersion(s.version.Bytes()),
 		Kind:    kind,
 		Extent:  x,
@@ -502,12 +502,12 @@ func (r *replayer) remove(
 	// answers it for a file it still holds.
 	switch {
 	case err == nil, errors.Is(err, entity.ErrStale):
-	case kind == entity.RemoveRelease && errors.Is(err, kvstore.ErrHeld):
+	case kind == entity.RemoveRelease && errors.Is(err, entity.ErrFileHeld):
 		r.e.d.Logger.Error(
 			"a release aborted by a holder before the restart: content not offloaded reads lost",
 			"file", r.f,
 		)
-	case kvstore.Refused(err):
+	case merrs.IsInvalidArgumentError(err):
 		r.e.d.Logger.Error(
 			"removal ended unapplied, its journal marker settled",
 			"file", r.f,

@@ -14,7 +14,6 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -121,7 +120,7 @@ func (e *Engine) openJournal(ctx context.Context, shares []Share, u *undo) (open
 	// refuses it: reading them would only raise the zero identity's open
 	// generation.
 	var recorded []entity.SyncMark
-	var gen kvstore.OpenGen
+	var gen entity.OpenGen
 	if id != ([16]byte{}) {
 		if recorded, gen, err = e.d.Lifecycle.SyncMarks(ctx, id); err != nil {
 			return opened{}, fmt.Errorf("engine: start: read the sync marks of %s: %w", dir, err)

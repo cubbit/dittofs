@@ -48,7 +48,7 @@ cites the RFC rather than restating it.
 ### 1.1 In scope
 
 §3's requirements, through §6's subtasks; the `kvstore` changes they need (`Existence.Size`,
-the truncate above the File record's size, `kvstore.Refused`, the holder read) and `Delete`'s
+the truncate above the File record's size, its refusal as an `ErrInvalidArgument` store error, the holder read) and `Delete`'s
 retry channel with `vfserr.ErrFileOpen`, landed from `feat/enginev2-delete-retry`.
 
 ### 1.2 Out of scope
@@ -298,7 +298,7 @@ Only what the RFC leaves to the code. Ids are stable; a missing number became a 
   `decision:` marker at the claim.
 - **D9, a phase 1 that fails after the journal step** is RFC 8 §8.1's "Once its journal step
   is done, a removal does not fail"; the retry is a loop item (D5) that keeps the guard.
-- **D10, terminal failures** (RFC 8 §8.1): `ErrStale` and `kvstore.Refused` end phase 1, in
+- **D10, terminal failures** (RFC 8 §8.1): `ErrStale` and an `ErrInvalidArgument` store error end phase 1, in
   the call or in the loop. The loop ending or the share dropped ends a retried phase 1 too;
   at `Close`, as RFC 8 §2.5's stop step 2 gives.
 
@@ -323,7 +323,7 @@ pkg/vfs/
   errors.go         T5.4  Errors() omits ErrFileOpen
 pkg/metadata/kvstore/
   existence.go      T5.1  Existence.Size (D4)
-  removal.go        T5.1  a truncate above the size as a hole (RFC 6 §6.2), Refused
+  removal.go        T5.1  a truncate above the size as a hole (RFC 6 §6.2), refused as `ErrInvalidArgument`
                     T5.4  the holders read before Remove commits (D6)
 test/engine/known.yaml  T5.1, T5.2, T5.3, T5.5  their entries
 ```
@@ -357,7 +357,7 @@ listed test fails on the regression it names (after "catches").
   (D10), the file's other pending existence committed first as RFC 8 §8.1 gives. In
   `groupcommit.go`, the capture's skip and `commitThrough`'s wait (D1, D2). The wait
   on T8.1a's admitted-write count (D2). `Existence.Size` in `kvstore` and `Deps` (D4);
-  `kvstore`'s truncate above the File record's size (RFC 6 §6.2) and `kvstore.Refused`. The
+  `kvstore`'s truncate above the File record's size (RFC 6 §6.2) and its refusal as an `ErrInvalidArgument` store error. The
   version the journal step returns is passed to epic 6's `issued`, as `Write` and `Draw` do
   (RFC 8 §2.7).
 - **Rows:** §8.1 terminal failure, the call's half, over the real journal, `kvstore` and E2's

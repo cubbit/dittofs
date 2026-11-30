@@ -19,6 +19,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -1441,7 +1442,7 @@ func TestStartSettlesARemovalTheStoreRefuses(t *testing.T) {
 
 	// The store's own refusal of a removal it cannot take, harvested from it.
 	refused := r.fs.Store.Existence().Remove(t.Context(), r.one.ID, f, 0, kvstore.RemoveOp{}, nil)
-	if !kvstore.Refused(refused) {
+	if !merrs.IsInvalidArgumentError(refused) {
 		t.Fatalf("the store answered %v to an invalid removal, want a refusal", refused)
 	}
 

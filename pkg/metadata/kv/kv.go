@@ -10,6 +10,8 @@ import (
 	"iter"
 	"math/rand/v2"
 	"time"
+
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 )
 
 // KV is a backend. Update and View each run fn in one transaction against one
@@ -124,13 +126,15 @@ type TxnLimits struct {
 var (
 	ErrNotFound = errors.New("kv: key not found")
 	// ErrConflict is a serialisation conflict. Update retries it; it reaches a
-	// caller only joined with ctx's error, once ctx is done.
-	ErrConflict = errors.New("kv: transaction conflict")
+	// caller only joined with ctx's error, once ctx is done. It is the metadata
+	// error contract's, so a caller tells it apart without importing kv.
+	ErrConflict = merrs.ErrTxnConflict
 	ErrTooLarge = errors.New("kv: transaction exceeds limits")
 	// ErrUncommittedVersion is Versions of a key the transaction wrote.
 	ErrUncommittedVersion = errors.New("kv: version of a key written in this transaction")
-	// ErrClosed is a call on a store after its Close.
-	ErrClosed = errors.New("kv: store closed")
+	// ErrClosed is a call on a store after its Close; the metadata error
+	// contract's.
+	ErrClosed = merrs.ErrClosed
 )
 
 // Retry runs attempt until it returns anything but ErrConflict or ctx is done,

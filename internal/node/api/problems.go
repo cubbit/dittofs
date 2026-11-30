@@ -85,6 +85,11 @@ var components = []struct {
 	// another raise already passed.
 	{entity.ErrRecordChanged, answerOf{http.StatusConflict, "record_changed", true}},
 	{entity.ErrNSMNotRaised, answerOf{http.StatusConflict, "nsm_not_raised", false}},
+	// The write path's answers: a release of a held file, and a sync marks
+	// write another journal open replaced or that kept conflicting.
+	{entity.ErrFileHeld, answerOf{http.StatusConflict, "file_held", false}},
+	{entity.ErrOpenGenMoved, answerOf{http.StatusConflict, "open_gen_moved", false}},
+	{entity.ErrSyncMarks, answerOf{http.StatusServiceUnavailable, "sync_marks", true}},
 
 	{vfserr.ErrNotFound, answerOf{http.StatusNotFound, "not_found", false}},
 	{vfserr.ErrExist, answerOf{http.StatusConflict, "exist", false}},
@@ -188,10 +193,15 @@ var components = []struct {
 	// is the store's conflict, answered as its code is above: the same
 	// request, once the contention passes, may succeed.
 	{kv.ErrConflict, answerOf{http.StatusConflict, "conflict", true}},
+	// decision: the metadata contract's name for kv's conflict, the same
+	// value, answers kv's code, so one conflict has one code whichever name a
+	// caller wrapped. Withdraw this if the two ever become distinct values.
+	{merrs.ErrTxnConflict, answerOf{http.StatusConflict, "conflict", true}},
 	{kv.ErrTooLarge, answerOf{http.StatusBadRequest, "too_large", false}},
 	{kv.ErrUncommittedVersion, answerOf{http.StatusInternalServerError, "uncommitted_version", false}},
 	// A closed store is a node stopping, which a restarted one answers.
 	{kv.ErrClosed, answerOf{http.StatusServiceUnavailable, "closed", true}},
+	{merrs.ErrClosed, answerOf{http.StatusServiceUnavailable, "closed", true}},
 
 	// A request whose client went away, or whose deadline passed, is
 	// refused as the node being unable to answer it now.
