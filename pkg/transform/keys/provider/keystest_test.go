@@ -76,7 +76,7 @@ func (h harness) sealed(ns entity.NamespaceID, kind, id string, fp [32]byte, mat
 	if err != nil {
 		h.t.Fatalf("wrap: %v", err)
 	}
-	return h.record(fp, h.masterKeyID[:], w[0])
+	return h.record(fp, h.kf.masterKeyID[:], w[0])
 }
 
 // Give writes material as the current record of kind, marking retired the

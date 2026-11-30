@@ -19,10 +19,15 @@ const kindEscrowCheck = "escrow-check"
 
 // setConfig makes cfg the provider's configuration, keeping its own copy of
 // the escrow passes so the caller's slice can change after, and the proof a
-// pass needs under cfg's passphrase; key is the master key.
+// pass needs under cfg's passphrase; key is the key-file master key, nil over
+// a key service, whose gate needs no pass.
 func (p *Provider) setConfig(cfg Config, key []byte) {
 	cfg.Escrowed = slices.Clone(cfg.Escrowed)
-	p.cfg.Store(&config{Config: cfg, proof: escrowProof(key, p.masterKeyID, cfg.Passphrase)})
+	c := &config{Config: cfg}
+	if p.kf != nil {
+		c.proof = escrowProof(key, p.kf.masterKeyID, cfg.Passphrase)
+	}
+	p.cfg.Store(c)
 }
 
 // VerifyEscrow checks copy, an off-host copy of the master key's file handed
@@ -42,8 +47,11 @@ func (p *Provider) setConfig(cfg Config, key []byte) {
 // survives a restart; RFC 16 has no row for it. Withdraw this split if RFC 16
 // gains a row the provider writes itself.
 func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error) {
+	if p.kf == nil {
+		return Escrow{}, errors.New("provider: a key-service master key lives off the host and has no key file to escrow")
+	}
 	notEscrowed := func(why error) error {
-		return fmt.Errorf("%w: master key %x: %w", keys.ErrNotEscrowed, p.masterKeyID, why)
+		return fmt.Errorf("%w: master key %x: %w", keys.ErrNotEscrowed, p.kf.masterKeyID, why)
 	}
 
 	passphrase := p.cfg.Load().Passphrase
@@ -56,7 +64,7 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	if err != nil {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy: %w", err))
 	}
-	if copyID != p.masterKeyID {
+	if copyID != p.kf.masterKeyID {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy holds master key %x", copyID))
 	}
 	// copied serves only its unwrap and its fingerprint.
@@ -64,7 +72,7 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	if err != nil {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy: %w", err))
 	}
-	if copied.masterKeyFP != p.masterKeyFP {
+	if copied.kf.masterKeyFP != p.kf.masterKeyFP {
 		return Escrow{}, notEscrowed(errors.New("the copy's fingerprint is not the master key's"))
 	}
 
@@ -85,13 +93,13 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 
 	// The unwrap is RFC 5's test-record check of the copy's key bytes, beside
 	// the fingerprint compared above.
-	got, err := copied.unwrap(stored[0], aad)
+	got, err := copied.unwrap(ctx, stored[0], aad)
 	if err != nil {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy does not unwrap the test record: %w", err))
 	}
 	clear(got)
 
-	return Escrow{MasterKeyID: id, Fingerprint: copied.masterKeyFP, Proof: escrowProof(key, copyID, passphrase)}, nil
+	return Escrow{MasterKeyID: id, Fingerprint: copied.kf.masterKeyFP, Proof: escrowProof(key, copyID, passphrase)}, nil
 }
 
 // checkEscrow is the escrow gate: nil when a pass naming the master key's ID
@@ -99,32 +107,53 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 // Config last given to New or Reconfigure, and ErrNotEscrowed naming the key
 // otherwise. A pass made under an older passphrase opens nothing, since the
 // copy it vouches for no longer opens.
+// A key-service master key lives off the host and passes it (RFC 5 Appendix
+// B.2).
 func (p *Provider) checkEscrow() error {
+	if p.kf == nil {
+		return nil
+	}
 	// ValidateConfig admits only a UUID's canonical text, so text compares.
-	id := uuid.UUID(p.masterKeyID).String()
+	id := uuid.UUID(p.kf.masterKeyID).String()
 	cfg := p.cfg.Load()
 	for _, e := range cfg.Escrowed {
-		if e.MasterKeyID == id && e.Fingerprint == p.masterKeyFP && hmac.Equal(e.Proof[:], cfg.proof[:]) {
+		if e.MasterKeyID == id && e.Fingerprint == p.kf.masterKeyFP && hmac.Equal(e.Proof[:], cfg.proof[:]) {
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: master key %x has no passed escrow check", keys.ErrNotEscrowed, p.masterKeyID)
+	return fmt.Errorf("%w: master key %x has no passed escrow check", keys.ErrNotEscrowed, p.kf.masterKeyID)
 }
 
 // Reconfigure takes a changed configuration without a restart: it checks
-// cfg's shape, reads the key file cfg names, and replaces the passphrase and
-// the escrow passes; after a passphrase change, a pass made under the old one
-// no longer opens the gate. A key file holding another master key is refused,
-// naming both IDs, and a refused call changes nothing. Calls take effect in
+// cfg's shape and, over a key file, reads the key file cfg names and replaces
+// the passphrase and the escrow passes, a pass made under an old passphrase no
+// longer opening the gate; a key file holding another master key is refused,
+// naming both IDs. Over a key service it takes the new way to reach the
+// server, refusing a new client whose primary-version read fails, and an
+// unchanged one is taken without a call. A refused call changes nothing.
+// Calls take effect in
 // the order they return, so the caller makes them in its commits' order.
 //
 // decision: Reconfigure never changes the master key. Every key record is
 // wrapped under the one the provider holds, so a swap here would leave them
 // under a key it no longer has; a master-key rotation, which re-wraps them,
 // is the one path to another. Withdraw the refusal only for that rotation.
-func (p *Provider) Reconfigure(_ context.Context, cfg Config) error {
+func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 	if err := ValidateConfig(cfg); err != nil {
 		return err
+	}
+	if ks, ok := p.custody.(*keyService); ok {
+		if cfg.KeyFile != "" {
+			return errors.New("provider: a key-service master key cannot move to a key file; a rotation changes master key")
+		}
+		if err := ks.reconfigure(ctx, cfg.KMIP); err != nil {
+			return err
+		}
+		p.setConfig(cfg, nil)
+		return nil
+	}
+	if cfg.KMIP.Endpoint != "" {
+		return errors.New("provider: a key-file master key cannot move to a key service; a rotation changes master key")
 	}
 	_, masterKeyID, key, err := openKeyFile(cfg)
 	if err != nil {
@@ -132,10 +161,10 @@ func (p *Provider) Reconfigure(_ context.Context, cfg Config) error {
 	}
 	defer clear(key)
 	switch {
-	case masterKeyID != p.masterKeyID:
-		return fmt.Errorf("provider: key file %s holds master key %x, not %x, the one the key records are wrapped under; a rotation changes master key", cfg.KeyFile, masterKeyID, p.masterKeyID)
-	case fingerprint(key) != p.masterKeyFP:
-		return fmt.Errorf("provider: key file %s holds other bytes under master key %x, whose fingerprint they do not match; a rotation changes master key", cfg.KeyFile, p.masterKeyID)
+	case masterKeyID != p.kf.masterKeyID:
+		return fmt.Errorf("provider: key file %s holds master key %x, not %x, the one the key records are wrapped under; a rotation changes master key", cfg.KeyFile, masterKeyID, p.kf.masterKeyID)
+	case fingerprint(key) != p.kf.masterKeyFP:
+		return fmt.Errorf("provider: key file %s holds other bytes under master key %x, whose fingerprint they do not match; a rotation changes master key", cfg.KeyFile, p.kf.masterKeyID)
 	}
 
 	p.setConfig(cfg, key)

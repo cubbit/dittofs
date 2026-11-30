@@ -19,8 +19,8 @@ var _ keys.SalvageWrapper = (*Provider)(nil)
 // the key wrap's associated data over an empty namespace ID: namespace ID
 // (length 0) ‖ salvage-key ‖ export. Every namespace ID is 16 bytes, so the
 // wrap never unwraps as a namespace key's, and it unwraps only with its own
-// export's bytes. It raises the master key's wrap count by one and writes
-// no key record, since a salvage key belongs to no namespace.
+// export's bytes. Under a key file it raises the master key's wrap count by
+// one. It writes no key record, since a salvage key belongs to no namespace.
 //
 // decision: the master key is this provider's, its store configuration's
 // current one, where RFC 5 Appendix B.2 says "the installation's current

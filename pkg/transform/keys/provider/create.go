@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -35,10 +36,11 @@ var ErrOtherKeys = errors.New("provider: namespace already holds keys of other k
 // CreateKeys writes nothing, returning nil when they are of the kinds encrypts
 // asks for and ErrOtherKeys otherwise. That is decided from the records first,
 // before the escrow gate and any draw or wrap, so a repeat needs no open gate
-// and spends no wraps. Keys and IDs are drawn next, then the wrap count is
-// raised once by the number of wrapped keys and every wrap made, all before
-// the records are written, so only a creation that fails or loses a race
-// overcounts, and no wrap is in use without its committed record.
+// and spends no wraps. Keys and IDs are drawn next, then every wrap is made,
+// all before the records are written; under a key file the wrap count is
+// first raised once by the number of wrapped keys, so only a creation that
+// fails or loses a race overcounts, and no wrap is in use without its
+// committed record.
 func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encrypts bool) error {
 	kinds := []string{keys.KindChunkIDKey, kindExportKey}
 	if encrypts {
@@ -106,7 +108,13 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 	w := 0
 	for i := range rows {
 		if rows[i].Record == nil {
-			rows[i].Record = p.record(fingerprint(made[i]), p.masterKeyID[:], wraps[w])
+			// The record names the master key its wrap was made under, which
+			// a key service reads at each wrap and may retarget between two.
+			s, err := parseStoredWrap(wraps[w])
+			if err != nil {
+				return err
+			}
+			rows[i].Record = p.record(fingerprint(made[i]), bytes.Clone(s.masterKeyID), wraps[w])
 			w++
 		}
 	}

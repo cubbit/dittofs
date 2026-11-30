@@ -32,6 +32,19 @@ const keySize = 32
 // unreachable key.
 var ErrKeyLength = errors.New("kmip: key is not an AES-256 key")
 
+// StatusError is a server's answer that an operation failed: its result
+// status, reason and message.
+type StatusError struct {
+	Op      kmip14.Operation
+	Status  kmip14.ResultStatus
+	Reason  kmip14.ResultReason
+	Message string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("kmip: %v failed: status=%v reason=%v message=%q", e.Op, e.Status, e.Reason, e.Message)
+}
+
 // Client reaches one KMIP server. It holds no connection: each call dials
 // its own.
 type Client struct {
@@ -137,8 +150,7 @@ func decodeResponse(op kmip14.Operation, msg ttlv.TTLV) (ttlv.TTLV, error) {
 	}
 	item := resp.BatchItem[0]
 	if item.ResultStatus != kmip14.ResultStatusSuccess {
-		return nil, fmt.Errorf("kmip: %v failed: status=%v reason=%v message=%q",
-			op, item.ResultStatus, item.ResultReason, item.ResultMessage)
+		return nil, &StatusError{Op: op, Status: item.ResultStatus, Reason: item.ResultReason, Message: item.ResultMessage}
 	}
 	raw, ok := item.ResponsePayload.(ttlv.TTLV)
 	if !ok {

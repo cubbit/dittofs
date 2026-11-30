@@ -161,8 +161,15 @@ func TestCreateKeysGivesTheKeyTable(t *testing.T) {
 				}
 				if !clearKey {
 					wrappedKeys++
-					if !bytes.Equal(rec.masterKeyID, p.masterKeyID[:]) {
-						t.Errorf("%s record names master key %x, want %x", row.Kind, rec.masterKeyID, p.masterKeyID)
+					if !bytes.Equal(rec.masterKeyID, p.kf.masterKeyID[:]) {
+						t.Errorf("%s record names master key %x, want %x", row.Kind, rec.masterKeyID, p.kf.masterKeyID)
+					}
+					s, err := parseStoredWrap(rec.key)
+					if err != nil {
+						t.Fatalf("parse the %s record's stored wrap: %v", row.Kind, err)
+					}
+					if !bytes.Equal(rec.masterKeyID, s.masterKeyID) {
+						t.Errorf("%s record names master key %x, its stored wrap %x", row.Kind, rec.masterKeyID, s.masterKeyID)
 					}
 				}
 			}
@@ -172,7 +179,7 @@ func TestCreateKeysGivesTheKeyTable(t *testing.T) {
 			if !slices.Equal(view.ns, []uint64{wrappedKeys}) {
 				t.Errorf("CreateKeys raised the wrap count by %v, want one raise by %d, the wrapped keys", view.ns, wrappedKeys)
 			}
-			if got := wrapCount(t, records, p.masterKeyID[:]); got != wrappedKeys {
+			if got := wrapCount(t, records, p.kf.masterKeyID[:]); got != wrappedKeys {
 				t.Errorf("wrap count after CreateKeys = %d, want %d, one per wrapped key", got, wrappedKeys)
 			}
 
@@ -273,7 +280,7 @@ func TestCreateKeysIsIdempotent(t *testing.T) {
 	}
 	before := loadRows(t, records, ns)
 	ids := currentIDs(t, p, ns, encryptingKinds)
-	wraps := wrapCount(t, records, p.masterKeyID[:])
+	wraps := wrapCount(t, records, p.kf.masterKeyID[:])
 
 	if err := p.Reconfigure(ctx, Config{KeyFile: cfg.KeyFile, Passphrase: cfg.Passphrase}); err != nil {
 		t.Fatalf("Reconfigure withdrawing the pass: %v", err)
@@ -281,7 +288,7 @@ func TestCreateKeysIsIdempotent(t *testing.T) {
 	if err := p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("the second CreateKeys, the pass withdrawn: %v", err)
 	}
-	if got := wrapCount(t, records, p.masterKeyID[:]); got != wraps {
+	if got := wrapCount(t, records, p.kf.masterKeyID[:]); got != wraps {
 		t.Errorf("wrap count after the second CreateKeys = %d, want %d unchanged", got, wraps)
 	}
 	if after := loadRows(t, records, ns); !sameRows(before, after) {
@@ -387,7 +394,7 @@ func TestConcurrentCreateKeysLeaveOneSet(t *testing.T) {
 			t.Errorf("provider %d reads IDs %x, want the one set's %x", i, got, want)
 		}
 	}
-	if got, want := wrapCount(t, records, providers[0].masterKeyID[:]), uint64(n*len(encryptingKinds)); got != want {
+	if got, want := wrapCount(t, records, providers[0].kf.masterKeyID[:]), uint64(n*len(encryptingKinds)); got != want {
 		t.Errorf("wrap count = %d, want %d: every creation's wraps counted", got, want)
 	}
 }
@@ -456,7 +463,7 @@ func TestCreateKeysFailedAndCommittedOnTheStore(t *testing.T) {
 			}
 		}
 	}
-	if got := wrapCount(t, records, p.masterKeyID[:]); got != uint64(len(encryptingKinds)) {
+	if got := wrapCount(t, records, p.kf.masterKeyID[:]); got != uint64(len(encryptingKinds)) {
 		t.Errorf("wrap count after the failed creation = %d, want %d: its wraps counted", got, len(encryptingKinds))
 	}
 
@@ -499,7 +506,7 @@ func TestCreateKeysEscrowGate(t *testing.T) {
 	if rows := loadRows(t, records, ns); len(rows) != 0 {
 		t.Errorf("rows after the refused creation = %v, want none", rows)
 	}
-	if got := wrapCount(t, records, p.masterKeyID[:]); got != 0 {
+	if got := wrapCount(t, records, p.kf.masterKeyID[:]); got != 0 {
 		t.Errorf("wrap count after the refused creation = %d, want 0", got)
 	}
 
