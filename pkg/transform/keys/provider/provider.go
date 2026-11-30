@@ -38,7 +38,8 @@ type KeyRecords interface {
 	// Update runs fn on ns's key records in one transaction that conflicts
 	// with any other write of them, and writes the rows fn returns, each
 	// replacing the record of its kind and ID. It deletes nothing. fn may run
-	// more than once and must have no other effect.
+	// more than once and must have no other effect; an error from fn ends the
+	// call with that error and writes nothing.
 	Update(ctx context.Context, ns entity.NamespaceID, fn func(rows []Row) ([]Row, error)) error
 	// RaiseWrapCount adds n to masterKeyID's wrap count if the sum stays at
 	// most limit, and reports whether it did.

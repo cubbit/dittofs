@@ -55,18 +55,24 @@ type cache struct {
 }
 
 // Open loads ns's key records and unwraps and checks every current one,
-// returning the first that cannot be served as Get would return it, so a
-// namespace whose keys cannot be reached does not open. The content wiring
-// calls it as it opens each namespace.
+// returning the first that cannot be served as Get would return it, or a kind
+// with two current records, which Current refuses, so a namespace whose keys
+// cannot be reached does not open. The content wiring calls it as it opens
+// each namespace.
 func (p *Provider) Open(ctx context.Context, ns entity.NamespaceID) error {
 	set, err := p.load(ctx, ns)
 	if err != nil {
 		return err
 	}
+	kinds := make(map[string]bool)
 	for _, e := range set {
 		if e.row.State != stateCurrent {
 			continue
 		}
+		if kinds[e.row.Kind] {
+			return twoCurrent(ns, e.row.Kind)
+		}
+		kinds[e.row.Kind] = true
 		if _, _, err := p.serve(ns, set, e); err != nil {
 			return err
 		}
@@ -79,13 +85,36 @@ func (p *Provider) Open(ctx context.Context, ns entity.NamespaceID) error {
 // it holds a destroyed one, since a current record is replaced only by a
 // destroyed one or by a newer current one; otherwise it is ErrUnknownMaterial.
 // Both are answered from the cache: a kind is given only through the
-// provider's own update, which refreshes it.
+// provider's own update, which refreshes it. A current record whose last serve
+// failed reloads the namespace once first, so a right record written back over
+// it is found.
 func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind string) (keys.MaterialID, error) {
 	set, err := p.set(ctx, ns)
 	if err != nil {
 		return keys.MaterialID{}, err
 	}
+	cur, err := currentOf(ns, set, kind)
+	if err != nil {
+		return keys.MaterialID{}, err
+	}
+	if p.failing(cur) {
+		if set, err = p.load(ctx, ns); err != nil {
+			return keys.MaterialID{}, err
+		}
+		if cur, err = currentOf(ns, set, kind); err != nil {
+			return keys.MaterialID{}, err
+		}
+	}
 
+	_, fp, err := p.serve(ns, set, cur)
+	if err != nil {
+		return keys.MaterialID{}, err
+	}
+	return keys.MaterialID{Namespace: ns, Kind: kind, ID: cur.row.ID, Fingerprint: fp}, nil
+}
+
+// currentOf is the one current record of kind in set, the records of ns.
+func currentOf(ns entity.NamespaceID, set map[slot]*entry, kind string) (*entry, error) {
 	var cur *entry
 	destroyed := false
 	for s, e := range set {
@@ -99,28 +128,37 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 			continue
 		}
 		if cur != nil {
-			return keys.MaterialID{}, fmt.Errorf("provider: namespace %s holds two current %s records: %w", ns, kind, keys.ErrMaterialUnavailable)
+			return nil, twoCurrent(ns, kind)
 		}
 		cur = e
 	}
 	if cur == nil && destroyed {
-		return keys.MaterialID{}, fmt.Errorf("provider: the current %s of namespace %s is destroyed: %w", kind, ns, keys.ErrMaterialDestroyed)
+		return nil, fmt.Errorf("provider: the current %s of namespace %s is destroyed: %w", kind, ns, keys.ErrMaterialDestroyed)
 	}
 	if cur == nil {
-		return keys.MaterialID{}, fmt.Errorf("provider: namespace %s holds no current %s: %w", ns, kind, keys.ErrUnknownMaterial)
+		return nil, fmt.Errorf("provider: namespace %s holds no current %s: %w", ns, kind, keys.ErrUnknownMaterial)
 	}
+	return cur, nil
+}
 
-	_, fp, err := p.serve(ns, set, cur)
-	if err != nil {
-		return keys.MaterialID{}, err
-	}
-	return keys.MaterialID{Namespace: ns, Kind: kind, ID: cur.row.ID, Fingerprint: fp}, nil
+// twoCurrent is the refusal of ns holding two current records of kind.
+func twoCurrent(ns entity.NamespaceID, kind string) error {
+	return fmt.Errorf("provider: namespace %s holds two current %s records: %w", ns, kind, keys.ErrMaterialUnavailable)
+}
+
+// failing reports whether e's last serve failed.
+func (p *Provider) failing(e *entry) bool {
+	p.cache.mu.RLock()
+	defer p.cache.mu.RUnlock()
+	return e.failing
 }
 
 // Get returns a copy of the content of id, looked up by its namespace, kind
 // and ID; id.Fingerprint is not consulted, since the record's own is checked.
 // An ID the cached records lack reloads the namespace once before it is
-// ErrUnknownMaterial, so a record another writer added is found.
+// ErrUnknownMaterial, so a record another writer added is found, and so does
+// a cached record whose last serve failed, so a right record written back over
+// it is found.
 func (p *Provider) Get(ctx context.Context, id keys.MaterialID) ([]byte, error) {
 	s := slot{id.Kind, id.ID}
 
@@ -129,9 +167,9 @@ func (p *Provider) Get(ctx context.Context, id keys.MaterialID) ([]byte, error) 
 	p.cache.mu.RUnlock()
 
 	e := set[s]
-	if e == nil {
-		// One load either way: the first of a namespace never read, or the
-		// reload of one whose cached rows lack the ID.
+	if e == nil || p.failing(e) {
+		// One load in each case: the first of a namespace never read, or the
+		// reload of one whose cached rows lack the ID or hold it failing.
 		var err error
 		if set, err = p.load(ctx, id.Namespace); err != nil {
 			return nil, err
@@ -207,17 +245,19 @@ func newSet(rows []Row, old map[slot]*entry) map[slot]*entry {
 
 // update runs fn on ns's key records through the view's Update and then makes
 // the cached rows those fn last saw with the rows it returned written over
-// them, as Update wrote them. After an error ns's rows are dropped, since the
-// commit may have happened. Every write of a key record by the provider goes
+// them, as Update wrote them. After an error of the view's ns's rows are
+// dropped, since the commit may have happened; fn's own error committed
+// nothing, so the rows stay. Every write of a key record by the provider goes
 // through update.
 func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(rows []Row) ([]Row, error)) error {
 	p.cache.updateMu.Lock()
 	defer p.cache.updateMu.Unlock()
 
 	var seen, out []Row
+	var fnErr error
 	err := p.records.Update(ctx, ns, func(rows []Row) ([]Row, error) {
 		o, err := fn(rows)
-		seen, out = rows, o
+		seen, out, fnErr = rows, o, err
 		return o, err
 	})
 
@@ -226,7 +266,9 @@ func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(ro
 
 	p.cache.epochs[ns]++
 	if err != nil {
-		delete(p.cache.sets, ns)
+		if fnErr == nil {
+			delete(p.cache.sets, ns)
+		}
 		return err
 	}
 	p.cache.sets[ns] = newSet(append(seen[:len(seen):len(seen)], out...), p.cache.sets[ns])
