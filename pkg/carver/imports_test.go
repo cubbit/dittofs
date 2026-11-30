@@ -11,23 +11,24 @@ import (
 // RFC 0 §1.2): the root, the contract, its own settings value and the entity
 // package; the settings value nothing; the chunker the settings value alone;
 // carve and the fold the root, with the settings value it brings, and the
-// entity package with the libraries it imports, BLAKE3 among them; the settings
-// section the root, carve and what they reach, and the size type, never a
-// settings package, and
-// no carver package imports the section. Never another component's
-// implementation, never v1's carver. The corpus and its fetch command the
-// standard library alone. Besides the package it tests, a test may reach the
-// architecture tests' support and carvetest, the carver's test components,
-// which no production row admits; carvetest reaches the standard library
-// alone, and its tests BLAKE3, internal/blake3 and internal/prof besides. A row is an upper
-// bound: a package that reaches less passes.
+// entity package with the libraries it imports, BLAKE3 among them. carve also
+// reaches internal/blake3, whose guts backing is among the entity package's
+// libraries. The settings section reaches the root, carve and what they reach,
+// and the size type, never a settings package, and no carver package imports
+// the section. Never another component's implementation, never v1's carver.
+// The corpus and its fetch command reach the standard library alone. Besides
+// the package it tests, a test may reach the architecture tests' support and
+// carvetest, the carver's test components, which no production row admits;
+// carvetest reaches the standard library alone, and its tests BLAKE3,
+// internal/blake3 and internal/prof besides. A row is an upper bound: a
+// package that reaches less passes.
 var table = []archtest.Row{
 	{Pkg: "pkg/carver", Reach: []string{"pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/params", Tests: carverTests},
-	{Pkg: "pkg/carver/carve", Reach: []string{"pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
+	{Pkg: "pkg/carver/carve", Reach: []string{"internal/blake3", "pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/chunker", Reach: []string{"pkg/carver/internal/params"}, Tests: chunkerTests, TestLibs: archtest.EntityLibs()},
 	{Pkg: "pkg/carver/assembler", Reach: []string{"pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
-	{Pkg: "pkg/carver/section", Reach: []string{"internal/bytesize", "pkg/carver", "pkg/carver/carve", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
+	{Pkg: "pkg/carver/section", Reach: []string{"internal/blake3", "internal/bytesize", "pkg/carver", "pkg/carver/carve", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/carvetest", Tests: []string{"internal/prof", "internal/blake3"}, TestLibs: blake3Libs},
 	// No other row admits the corpus or its fetch command.
 	{Pkg: "pkg/carver/internal/carvetest/corpus"},
@@ -40,7 +41,7 @@ var carverTests = append(slices.Clone(archtest.Support), "pkg/carver/internal/ca
 // chunkerTests is what the chunker's tests may reach besides: the carver's
 // tests' reach, and carve with what it reaches, so a test cuts under the
 // settings the carver's constructor builds.
-var chunkerTests = append(slices.Clone(carverTests), "pkg/carver", "pkg/carver/carve", "pkg/metadata/entity")
+var chunkerTests = append(slices.Clone(carverTests), "internal/blake3", "pkg/carver", "pkg/carver/carve", "pkg/metadata/entity")
 
 // blake3Libs is lukechampine.com/blake3 with what it imports, guts among
 // them, which internal/blake3 is backed by: the entity package's libraries but

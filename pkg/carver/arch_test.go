@@ -396,3 +396,39 @@ func TestChunkerImportsTheSettingsValueAlone(t *testing.T) {
 		}
 	}
 }
+
+// carve's production files hash through internal/blake3, never through the
+// library's own API, whose Write allocates and starts goroutines on a long
+// chunk; a planted call to the library is caught.
+func TestCarveHashesThroughInternalBlake3(t *testing.T) {
+	const dir = "carve"
+
+	s := surfaces[slices.IndexFunc(surfaces, func(s surface) bool { return s.dir == dir })]
+
+	for _, tc := range []struct {
+		planted string
+		want    []string
+	}{
+		{"", nil},
+		{"hashes.go", []string{"lukechampine.com/blake3"}},
+	} {
+		var planted []string
+		if tc.planted != "" {
+			planted = s.planted(tc.planted)
+		}
+
+		got, err := imports(dir, planted...)
+		if err != nil {
+			t.Fatalf("%s with %q: %v", dir, tc.planted, err)
+		}
+
+		// guts, which internal/blake3 is built on, is the one part of the
+		// library carve may name: the gear table is derived through it.
+		lib := slices.DeleteFunc(got, func(p string) bool {
+			return !strings.HasPrefix(p, "lukechampine.com/blake3") || p == "lukechampine.com/blake3/guts"
+		})
+		if !slices.Equal(lib, tc.want) {
+			t.Errorf("%s with %q: imports %q of lukechampine.com/blake3, want %q", dir, tc.planted, lib, tc.want)
+		}
+	}
+}
