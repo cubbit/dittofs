@@ -41,7 +41,11 @@ func escrowedConfig(t *testing.T) Config {
 	t.Helper()
 
 	path, id, key := keyFile(t)
-	return Config{KeyFile: path, Passphrase: passphrase, Escrowed: []Escrow{{MasterKeyID: id, Fingerprint: fingerprint(key)}}}
+	mk, err := parseMasterKeyID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Config{KeyFile: path, Passphrase: passphrase, Escrowed: []Escrow{{MasterKeyID: id, Fingerprint: fingerprint(key), Proof: escrowProof(key, mk, passphrase)}}}
 }
 
 func newOver(t *testing.T, cfg Config, records KeyRecords) *Provider {
