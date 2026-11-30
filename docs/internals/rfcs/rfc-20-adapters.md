@@ -3637,10 +3637,12 @@ What follows from the service owning it:
   operation's call admits it. A stale or refused handle is reported on that
   operation, with the status the error table gives — as RFC 8881 allows,
   since a server need not validate a handle until it is used.
-- **Mount-crossing attributes are formatted, not computed.** `fsid`,
-  `mounted_on_fileid` and the pseudo directory's change attribute come back
-  in the `vfs.File` the service returns; the attribute encoder writes
-  them.
+- **Mount-crossing attributes are formatted, not computed.** `fsid` and the
+  pseudo directory's change attribute come back in the `vfs.File` the service
+  returns, and a share root's `mounted_on_fileid` in the `vfs.FilesystemInfo`
+  its `StatFS` returns (`MountedOn`,
+  [RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)); the attribute encoder
+  writes them.
 - **No share list in the adapter.** A share added, removed or re-pathed reaches
   every protocol through the service's next call, with nothing to refresh,
   subscribe to or invalidate here.
