@@ -18,6 +18,13 @@ import (
 // the default chunk Max, 1 MiB (RFC 3 §2.2, RFC 2 §3.2).
 const minMax = 1 << 20
 
+// minBlockTarget and maxBlockTarget bound Config.BlockTarget: a block target is
+// 1 MiB to 64 MiB (RFC 2 §5.2).
+const (
+	minBlockTarget = 1 << 20
+	maxBlockTarget = 64 << 20
+)
+
 // errNotBuilt is what every call answers until its behaviour is written.
 var errNotBuilt = errors.New("syncer: not built yet")
 
@@ -45,7 +52,8 @@ type Config struct {
 	// at 1 MiB by the caller.
 	Max int64
 
-	// MaxDecodeLen is MaxDecodeLen(Max) over every registered transform.
+	// MaxDecodeLen is MaxDecodeLen(Max) over every registered transform, so
+	// never less than Max.
 	MaxDecodeLen int64
 
 	// HeaderCap is the block format's header cap.
@@ -68,12 +76,12 @@ func (c Config) check() error {
 		return fmt.Errorf("Config.FetchWorkers is %d, want at least 1", c.FetchWorkers)
 	case c.Max < minMax:
 		return fmt.Errorf("Config.Max is %d, want at least %d", c.Max, minMax)
-	case c.MaxDecodeLen <= 0:
-		return fmt.Errorf("Config.MaxDecodeLen is %d, want more than 0", c.MaxDecodeLen)
+	case c.MaxDecodeLen < c.Max:
+		return fmt.Errorf("Config.MaxDecodeLen is %d, want at least Max, %d", c.MaxDecodeLen, c.Max)
 	case c.HeaderCap <= 0:
 		return fmt.Errorf("Config.HeaderCap is %d, want more than 0", c.HeaderCap)
-	case c.BlockTarget <= 0:
-		return fmt.Errorf("Config.BlockTarget is %d, want more than 0", c.BlockTarget)
+	case c.BlockTarget < minBlockTarget || c.BlockTarget > maxBlockTarget:
+		return fmt.Errorf("Config.BlockTarget is %d, want %d to %d", c.BlockTarget, minBlockTarget, maxBlockTarget)
 	case c.Clock == nil:
 		return errors.New("Config.Clock is nil")
 	case c.Logger == nil:
