@@ -1397,11 +1397,10 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 		// ends below with no event, for no record was ever reserved in it.
 		// The old segment's own event may not have gone yet — the header
 		// write runs before the roll waits out the end's record, so an
-		// append still writing there holds it back — and then it carries
-		// Stopped, for the notifier reads the stream's stop when it
-		// snapshots; an event already handed over said Stopped false, and
-		// the stop reaches the consumer through the stream's stop
-		// notification either way. The stream keeps its stopped error for
+		// append still writing there holds it back — which says nothing
+		// of the stop either way: the stop reaches the consumer through
+		// the stream's stop notification, whenever it was handed over and
+		// whenever the event goes. The stream keeps its stopped error for
 		// the append loop's top to answer every later append with.
 		// Withdrawn together with the endTaken exemption the day a take
 		// unwinds a segment the stream had already appended to.
