@@ -466,7 +466,7 @@ pkg/vfs/                     the contract adapters build against
   service.go                 Service, composed of one interface per area (§3.1)
   types.go open.go           Handle, Identity, Call, OpenRef, Target, WCC, … and the aliases of metadata types (§3.0)
   ids.go                     the codecs of every client-held name (§3.4)
-  errors.go                  Errors() (§4.3), and every value of vfserr re-exported as an alias
+  errors.go                  Errors() (§4.3), every value of vfserr re-exported as an alias, and ErrGuardFailed
   vfserr/                    the filesystem's error values: sentinels, *Delay, *QuotaError, *StateError,
                              *CrossError, all of DelayCause and CrossKind, and Extent; standard library only
   callbacks.go               Callbacks, Revocation (§3.2)
@@ -652,10 +652,13 @@ Every type an adapter passes or receives is in `pkg/vfs`. Types the metadata
 store and open state define — `ClientID`, `OpenID`, `GrantID`, `WatchID`,
 `SessionRef`, `StateRef`, `OpenRef`, `RefKind`, `Seqs`, `ClientStatus`, `GraceRef`, `Revocation`, `RevokeReason`, `LockOwner`, `ByteRange`, `LockRange`, `Lock`, `LockedError`, `LockSequence`, `File`, `Attrs`, `ACL`,
 `Xattr`, `Principal`, `FilesystemInfo`, `Usage`, `Quota`, `CachingGrant`,
-`LockWaiter`, `ChangeMask`, `ShareID` — are re-declared there as aliases
+`LockWaiter`, `ChangeMask`, `ShareID`, `FileType` — are re-declared there as aliases
 (`type File = metadata.File`), so an adapter imports one package and the
 import rule of [RFC 20 §2.3](rfc-20-adapters.md#2.3%20What%20an%20adapter%20may%20import)
-holds.
+holds. `FileType`'s values are re-declared beside it as constants, `TypeRegular`,
+`TypeDirectory`, `TypeSymlink`, `TypeBlockDevice`, `TypeCharDevice`, `TypeFIFO`,
+`TypeSocket` and `TypeStream`, so an adapter names a `File`'s `Type` from
+`pkg/vfs` too.
 
 | Type | What it is |
 | --- | --- |
@@ -667,7 +670,7 @@ holds.
 | `Cursor` | where a listing resumes: the 63-bit digest of the last entry returned ([RFC 7 §3.5](rfc-7-namespace-metadata.md#3.5%20A%20cookie%20survives%20concurrent%20mutation)), zero to start |
 | `DirEntry`, `Page`, `EntryFields` | one listed entry — name, handle, its digest as cursor, and its `File` when asked; a page `{Entries []DirEntry; Next Cursor; EOF bool}`; which fields a listing fills |
 | `OpenRequest`, `OpenResult` | disposition, access, deny, the caching grant wanted, durability, delete on close, `Backup` (the open asks for backup or restore intent: it is marked privileged when the caller is privileged, [RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved), and otherwise opens unprivileged), `MaximumAllowed` in its access (SMB's `MAXIMUM_ALLOWED`, which the service resolves to `G`, with the open's privilege on a backup intent, [RFC 19 §3.4](rfc-19-authorization.md#3.4%20Maximal%20access%20and%20an%20open%27s%20grant)), `WantOpenID` and `GrantBelongsToOpen`, read from the call's `Caps` (below), create GUID and app instance, reclaim, the owner of opens and its sequence, a reconnect's match, a snapshot token, the parent and name it resolves through, `CreateArgs` for a create / the `OpenRef`, the `File`, `MaximalAccess`, the grant given, `Confirm` (the owner must confirm first, [RFC 14 §2.8](rfc-14-open-state.md#2.8%20Owner%20sequences)), `Created`, and the parent's `WCC` when it created |
-| `AttrChange` | `metadata.Attrs` plus `Guard *time.Time` (a ctime guard, [RFC 20 §2.4](rfc-20-adapters.md#2.4%20Protocol%20details%20that%20stay%20in%20the%20adapter)), `DeleteOnClose *bool` and `Suspend`, `Resume` time masks — the last two only through an open |
+| `AttrChange` | `metadata.Attrs` plus `Guard *time.Time` (a ctime guard, [RFC 20 §2.4](rfc-20-adapters.md#2.4%20Protocol%20details%20that%20stay%20in%20the%20adapter); one that no longer holds is `ErrGuardFailed`, §4.3), `DeleteOnClose *bool` and `Suspend`, `Resume` time masks — the last two only through an open. `Attrs` sets the access or the modify time either to a time the caller gives (`WithAccess`, `WithModify`) or to the server's time (`WithAccessNow`, `WithModifyNow`, which set `AttrAccessNow` or `AttrModifyNow` beside `AttrAccess` or `AttrModify` and carry no time): the server's is the metadata store's clock when it applies the change, clamped one microsecond past the time the file holds ([RFC 7 §9.4](rfc-7-namespace-metadata.md#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)), never the adapter's clock |
 | `Access` | an access mask in RFC 7's terms ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)), plus `MaximumAllowed` (`0x02000000`, SMB's `MAXIMUM_ALLOWED`), which only `OpenRequest.Access` carries and §5.3 resolves to `G` before any check |
 | `WCC` | `{Before *File; After File}`: one object's attributes either side of a mutation, from one hold of its accept lock; when `Before` is nil is [§5.7](#5.7%20GetAttr)'s |
 | `CreateResult`, `UnlinkResult`, `RenameResult` | `{Handle; File; Dir WCC}`; `{Dir WCC}`; `{From, To WCC; Moved *WCC}` — `Moved` when the moved file's own attributes changed |
@@ -1540,7 +1543,7 @@ belongs to is shared across nodes
 
 ### 4.3 Errors are neutral values
 
-The service returns the errors below. They are declared once, in
+The service returns the errors below. All but one are declared once, in
 `pkg/vfs/vfserr`, a leaf package that imports only the standard library: every
 sentinel and typed kind, all of `DelayCause` and `CrossKind`, and `Extent`. The
 engine returns `ErrDelay` with its causes and `ErrCross` with its kinds, and Go
@@ -1551,8 +1554,11 @@ the engine. So the engine imports `vfserr` and never `pkg/vfs`, nor open state
 through it, and `pkg/vfs` re-exports every value as an alias but one:
 `ErrFileOpen`, a release a holder aborted, which only the engine's `Delete`
 returns and only the service reads ([§5.3](#5.3%20Open%20and%20close)), so no
-adapter receives it. `vfs.Errors()` stays in `pkg/vfs` and returns every other
-sentinel and one value of every typed kind, so an adapter's error table can be
+adapter receives it. One error is declared in `pkg/vfs` itself, since the engine
+never returns it: `ErrGuardFailed`, which only the service's `SetAttr` returns
+and which wraps `ErrInvalid`. `vfs.Errors()` stays in `pkg/vfs` and returns every other
+sentinel but `ErrGuardFailed`, which matches `ErrInvalid`'s sentinel as well as
+its own, and one value of every typed kind, so an adapter's error table can be
 checked total
 ([RFC 20 §7.3](rfc-20-adapters.md#7.3%20The%20error%20tables%20are%20total)).
 How each reaches the wire is
@@ -1569,6 +1575,7 @@ adapters' tables ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20
 | `ErrReadOnly` | a mutation where only reading is admitted: a share or a client rule narrowed to read-only ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)), a snapshot ([RFC 12](rfc-12-snapshots.md)), the pseudo-filesystem, a journal whose filesystem turned read-only ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)) | — |
 | `ErrNameTooLong` | a name past the share's length limit ([RFC 7 §3.2](rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)), or an extended attribute's name past the store's bound for one (below); any other name the store refuses is `ErrInvalid` | — |
 | `ErrInvalid` | the arguments cannot be honoured as given: a name the store refuses, an overlapping copy or clone within one file, a clone longer than `clone_max_len`, a deny entry naming a well-known principal [RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)'s table lacks, an extended attribute's value past its bound (below) | `*InvalidError{Cause}`: `TooBig` for the last; absent otherwise |
+| `ErrGuardFailed` | a `SetAttr` whose ctime guard (`AttrChange.Guard`) no longer holds. It wraps `ErrInvalid`, so a table with no row of its own answers it as `ErrInvalid`, and one that tells the guard apart matches it ahead of `ErrInvalid`; a guarded `SetAttr` refused for any other cause, a size change of a file that is not regular say, is plain `ErrInvalid` | — |
 | `ErrNoSpace` | a permanent capacity refusal: no space comes without operator action ([RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s second row), including bytes held unread after a failed bounded retry; or a new extended attribute on a file already holding as many as its bound allows (below); answered at once | — |
 | `ErrQuota` | a logical quota refused; answered at once | `*QuotaError{Scope}`: `QuotaShare`, `QuotaProject`, `QuotaUser`, `QuotaGroup`, the first exceeded in that order — four, though adapters map only two classes, because the metric label and the refusal's message name the scope |
 | `ErrLocked` | a byte-range lock others hold conflicts | `*LockedError{Holder}`, RFC 14's aliased ([RFC 14 §2.3](rfc-14-open-state.md#2.3%20Lock)): `Holder` is the conflicting `Lock`, its range and its owner, which a protocol's denial reports. Of who holds it, it carries only the owner's `Client` and `Name`, which an NFSv4 `LOCK4denied` and an NLM `holder` return in a denial anyway; never the holder's principal |
@@ -3096,7 +3103,7 @@ something the ones above it cannot.
 
 | Tier | What runs | Proves | Runs |
 | --- | --- | --- | --- |
-| unit | `admit`, `pseudofs`, `quota`, `lockorder` and `pkg/vfs`, each over the in-memory store behind the few reads it declares | admission over (share, identity) and its cache key; pseudo-filesystem determinism (V14); quota arithmetic; the lock-order sorter; the ID codecs decode RFC 21's and RFC 22's golden bytes and refuse malformed ones; `vfs.Errors()` lists every declared error an adapter can receive | per change |
+| unit | `admit`, `pseudofs`, `quota`, `lockorder` and `pkg/vfs`, each over the in-memory store behind the few reads it declares | admission over (share, identity) and its cache key; pseudo-filesystem determinism (V14); quota arithmetic; the lock-order sorter; the ID codecs decode RFC 21's and RFC 22's golden bytes and refuse malformed ones; `vfs.Errors()` lists every declared error an adapter can receive but `ErrGuardFailed`, which matches `ErrInvalid` (§4.3) | per change |
 | unit | `*vfs.Filesystem` from `vfs.New`, with an in-memory `Content` that passes the `Content` conformance suite (below), and in-memory metadata | §5's orders by what each refusal leaves unchanged (V3) | per change |
 | integration | `suite.Run` over `vfs.New` with the real engine on a temporary journal, the in-memory store, real open state and a fake clock, and no node | §5's orders, admission on every entry path, the cross-protocol rules and the V-rows of §6; with fault injection below the real components (a key-value store under the metadata store, RFC 16's `KV`; a remote tier and a small journal under the engine, RFC 8; `Callbacks` under a fault wrapper; the fake clock); a model of lock, write, open and unlink interleaved under `-race`; the fuzz targets below | per change; 10⁴ interleavings and each fuzz target for 10 minutes nightly |
 | multi-node | two `node.New` over a control-plane store on the in-memory `KV` ([RFC 16](rfc-16-metadata-store.md)'s KV conformance suite holds it) and the network `Transport` on 127.0.0.1, with changes driven by writing to the store, and a fault wrapper around the transport: a lost reply, a duplicate send, a stale epoch | `suite.Run` through one node's gateway; the route envelope, the fence and dedup (V4, V11, V41), cursor safety | per change, once the cluster ships |
