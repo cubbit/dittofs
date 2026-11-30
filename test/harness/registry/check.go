@@ -206,10 +206,15 @@ func checkUnit(root string, u *Suite) []error {
 		// decision: a fixture's users are UIDs from 1 to 65534. Root is what
 		// squash decides, not a user to create, and the fixture's own test
 		// users take the first two UIDs above that range, so none shares one.
+		seen := map[string]bool{}
 		for _, u := range f.Users {
-			if uid, err := strconv.Atoi(u); u != "self" && (err != nil || uid < 1 || uid > 65534) {
-				fail("fixture users: %s is not self or a UID from 1 to 65534", u)
+			if _, err := UserUID(u); u != "self" && err != nil {
+				fail("fixture users: %v", err)
 			}
+			if seen[u] {
+				fail("fixture users: %s is listed twice", u)
+			}
+			seen[u] = true
 		}
 		switch {
 		case f.Client != "" && f.Client != "namespace":
@@ -583,4 +588,14 @@ func (m Matrix) values(axis string) []string {
 		}
 	}
 	return nil
+}
+
+// UserUID is the UID a fixture user other than self names: a decimal from 1
+// to 65534, with no sign and no leading zero, so each UID has one spelling.
+func UserUID(u string) (uint32, error) {
+	n, err := strconv.ParseUint(u, 10, 32)
+	if err != nil || n < 1 || n > 65534 || strconv.FormatUint(n, 10) != u {
+		return 0, fmt.Errorf("%s is not self or a UID from 1 to 65534", u)
+	}
+	return uint32(n), nil
 }

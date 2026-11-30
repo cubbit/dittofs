@@ -85,14 +85,16 @@ func fakeFixture(t *testing.T, start func(ctx context.Context) (fixtureServer, e
 
 const fixtureSuite = `suites:
   f:
-    cmd: ["echo {server}:{nfs-port} {user}", "test {password} = s3cret"]
+    cmd: ["echo {server}:{nfs-port} {user}", "test {password} = s3cret", "grep -qx pw=s3cret {out}/config/a.conf"]
+    templates: "t/*.template"
     matrix: { p: [memory, badger-s3, badger-gcs] }
     fixture: { profile: "{p}", nfs: export, lease: 30s }
 `
 
 // A cell with a fixture has {bin} built, its server started with the cell's
 // values before its first test, its placeholders filled, and its server
-// stopped after its last test; {password} never reaches the log. An S3
+// stopped after its last test; {password} never reaches the log, and is in
+// a template's file only while the cell runs. An S3
 // profile's fixture is given the variables of the S3 service it needs. A
 // cell whose fixture dt can't set up yet doesn't run, and starts nothing.
 func TestFixtureCell(t *testing.T) {
@@ -103,7 +105,7 @@ func TestFixtureCell(t *testing.T) {
 	t.Setenv("LOCALSTACK_ENDPOINT", s3.URL)
 	server := &fakeServer{}
 	start, asked := fakeFixture(t, func(context.Context) (fixtureServer, error) { return server, nil })
-	root, r := repo(t, fixtureSuite, withBins(map[string]string{"go.mod": goModule["go.mod"]}))
+	root, r := repo(t, fixtureSuite, withBins(map[string]string{"go.mod": goModule["go.mod"], "t/a.conf.template": "pw={password}\n"}))
 	rep, out := runTarget(t, root, r, "f", false, start)
 	if len(rep.Outcomes) != 3 || rep.Outcomes[0].Result != report.Passed || rep.Outcomes[1].Result != report.Passed {
 		t.Fatalf("outcomes %+v\n%s", rep.Outcomes, out)
@@ -126,6 +128,9 @@ func TestFixtureCell(t *testing.T) {
 	log, _ := os.ReadFile(filepath.Join(rep.Dir, "logs", "f-memory.log"))
 	if !strings.Contains(out, "[dt] $ echo 10.0.0.9:40001 dt-user\n") || strings.Contains(string(log), "s3cret") {
 		t.Errorf("the command as shown:\n%s\nlog:\n%s", out, log)
+	}
+	if got, want := readFile(t, filepath.Join(rep.Dir, "f-memory", "config", "a.conf")), "pw={password}\n"; got != want {
+		t.Errorf("a.conf after the cell: %q, want %q", got, want)
 	}
 }
 
@@ -159,7 +164,7 @@ func TestFixtureSetupFails(t *testing.T) {
 	start, _ := fakeFixture(t, func(context.Context) (fixtureServer, error) {
 		return nil, errors.New("dfs exited before its API answered")
 	})
-	root, r := repo(t, fixtureSuite, withBins(map[string]string{"go.mod": goModule["go.mod"]}))
+	root, r := repo(t, fixtureSuite, withBins(map[string]string{"go.mod": goModule["go.mod"], "t/a.conf.template": "pw={password}\n"}))
 	rep, out := runTarget(t, root, r, "f/memory", false, start)
 	if o := rep.Outcomes[0]; o.Result != report.NotRun || o.Note != "the fixture: dfs exited before its API answered" || strings.Contains(out, "[dt] $ echo") {
 		t.Errorf("a failed setup: %+v\n%s", o, out)
@@ -183,7 +188,7 @@ func TestFixtureSetupFails(t *testing.T) {
 func TestFixtureServerEnds(t *testing.T) {
 	server := &fakeServer{err: errors.New("dfs exited before its cell ended: exit status 2")}
 	start, _ := fakeFixture(t, func(context.Context) (fixtureServer, error) { return server, nil })
-	root, r := repo(t, fixtureSuite, withBins(map[string]string{"go.mod": goModule["go.mod"]}))
+	root, r := repo(t, fixtureSuite, withBins(map[string]string{"go.mod": goModule["go.mod"], "t/a.conf.template": "pw={password}\n"}))
 	rep, _ := runTarget(t, root, r, "f/memory", false, start)
 	if o := rep.Outcomes[0]; o.Result != report.Failed || o.Note != "the fixture: dfs exited before its cell ended: exit status 2" {
 		t.Errorf("outcome %+v", o)
@@ -273,10 +278,10 @@ func TestCommandOnTheClient(t *testing.T) {
 // {bin}; Blocked, which dt list reads, says the same.
 func TestUnservedFixtureNotRun(t *testing.T) {
 	root, r := repo(t, `suites:
-  u: { cmd: "true", fixture: { profile: memory, nfs: export } }
+  u: { cmd: "true", fixture: { profile: memory, smb: true } }
 `, withBins(map[string]string{"go.mod": goModule["go.mod"]}))
 	rep, out := runTarget(t, root, r, "u", false)
-	want := "dt serves no NFS or SMB through the node yet"
+	want := "dt serves no SMB through the node yet"
 	if o := rep.Outcomes[0]; o.Result != report.NotRun || !strings.HasPrefix(o.Note, want) {
 		t.Errorf("outcome %+v, want not run naming %q\n%s", o, want, out)
 	}

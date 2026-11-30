@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -43,8 +44,9 @@ const installedText = "the installation is already initialised"
 
 // Start initialises an installation under out/dfs with dfs init from bin,
 // starts it there with dfs start, its output in out/dfs.log, and configures
-// it through the API as f asks: the users User and User2, the share Share
-// with the grants RFC 29 gives on it, applied on the node. It refuses a
+// it through the API as f asks: the users User and User2 and the fixture's
+// users, the share Share with the grants RFC 29 gives on it, applied on the
+// node, and, for a fixture serving NFS, the NFS adapter. It refuses a
 // fixture Unsupported names, before anything starts. It makes one attempt:
 // when a step fails, or ctx ends first, it stops what it started and returns
 // why. w gets dt's lines on the setup, and never a credential.
@@ -54,6 +56,12 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 	}
 	// A server only the API reaches listens on loopback, so a host with no
 	// other address runs it too.
+	//
+	// decision: a server that serves binds its adapters to the routable
+	// {server}, as knfsd does, but its share's empty client rules admit every
+	// client, where knfsd exports to {server} alone. That is harmless while
+	// the NFS adapter answers only NULL and session setup; narrow the share's
+	// client rules to {server} once it serves a file operation.
 	server := "127.0.0.1"
 	if f.NFS.Serves() || f.SMB.Enabled {
 		var err error
@@ -62,7 +70,7 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 		}
 	}
 	s := &Server{f: f, data: filepath.Join(out, "dfs"), server: server, shares: []string{strings.TrimPrefix(Share, "/")},
-		out: w, bin: bin, password: secret(), users: map[string]string{}, shareIDs: map[string]string{}}
+		out: w, bin: bin, password: secret(), userPassword: secret(), users: map[string]string{}, shareIDs: map[string]string{}}
 	var err error
 	if s.log, err = os.Create(filepath.Join(out, "dfs.log")); err != nil {
 		return nil, err
@@ -300,15 +308,36 @@ func (s *Server) signIn(ctx context.Context) error {
 	return err
 }
 
-// discover reads what a start decides that the placeholders carry: each
-// adapter's bound port, which a restart can move.
-//
-// ponytail: no fixture that serves a protocol starts (Unserved), so no
-// adapter's port is read yet and the ports stay unset. Read each adapter's
-// port from its status here once dt enables an adapter.
-func (s *Server) discover(context.Context) error {
+// discover reads what a start decides that the placeholders carry: the NFS
+// adapter's bound port, which a restart can move. While the adapter is
+// enabled it waits until the node reports it serving, its port with it, or
+// dfs exits, or ctx ends; an adapter not enabled, as before configure enables
+// it, leaves the port unset.
+func (s *Server) discover(ctx context.Context) error {
 	s.nfsPort, s.smbPort = 0, 0
-	return nil
+	var last apiv1.AdapterStatus // the status the last answered read held
+	for {
+		a, err := s.client.Adapters().Get(ctx, "nfs")
+		if err == nil && !a.Spec.Enabled {
+			return nil
+		}
+		if err == nil {
+			last = a.Status
+			for _, n := range a.Status.Nodes {
+				if n.State == apiv1.AdapterServing && n.Port > 0 {
+					s.nfsPort = int(n.Port)
+					return nil
+				}
+			}
+		}
+		select {
+		case <-s.exited:
+			return fmt.Errorf("dfs exited before its NFS adapter served (%v); its output is %s", s.err, s.log.Name())
+		case <-ctx.Done():
+			return fmt.Errorf("the NFS adapter never served (last status %+v, last read %v): %w", last, err, ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // session is the administrator's token, signed in again when the server
@@ -339,10 +368,27 @@ func (t *session) Refresh(ctx context.Context, _ string) (string, error) {
 	return tk.Access, nil
 }
 
-// configure creates the users User and User2, with their UIDs, and each of
-// the fixture's shares with its grants.
+// configure creates the users User and User2, with their UIDs, and the
+// fixture's users, each with its UID, all with the password {password}
+// names; each of the fixture's shares with its grants; and, for a fixture
+// serving NFS, enables the NFS adapter on a port the system picks, and reads
+// that port.
 func (s *Server) configure(ctx context.Context) error {
-	for _, u := range []apiv1.UserSpec{{Name: User, UID: new(UserUID)}, {Name: User2, UID: new(User2UID)}} {
+	users := []apiv1.UserSpec{{Name: User, UID: new(UserUID)}, {Name: User2, UID: new(User2UID)}}
+	for _, u := range s.f.Users {
+		uid := uint32(os.Getuid())
+		if u != "self" {
+			var err error
+			if uid, err = registry.UserUID(u); err != nil {
+				return fmt.Errorf("the fixture user %s: %w", u, err)
+			}
+		} else if uid == 0 {
+			// The API refuses UID 0 as root's, and root is what squash decides.
+			return errors.New("the fixture user self needs an ordinary user's UID, and dt runs as root")
+		}
+		users = append(users, apiv1.UserSpec{Name: fixtureUser(u), UID: &uid})
+	}
+	for _, u := range users {
 		res, err := s.client.Users().Create(ctx, u)
 		if err != nil {
 			return fmt.Errorf("creating the user %s: %w", u.Name, err)
@@ -351,28 +397,59 @@ func (s *Server) configure(ctx context.Context) error {
 			return fmt.Errorf("creating the user %s started an operation", u.Name)
 		}
 		s.users[u.Name] = res.Resource.ID
+		if err := s.client.Users().SetPassword(ctx, res.Resource.ID, []byte(s.userPassword)); err != nil {
+			return fmt.Errorf("setting the password of %s: %w", u.Name, err)
+		}
 	}
 	for _, name := range s.shares {
 		if err := s.addShare(ctx, name); err != nil {
 			return err
 		}
 	}
+	if !s.f.NFS.Serves() {
+		return nil
+	}
+	a, err := s.client.Adapters().Get(ctx, "nfs")
+	if err != nil {
+		return fmt.Errorf("reading the NFS adapter: %w", err)
+	}
+	// Port 0 lets the system pick, so cells run beside each other and beside
+	// a server already on the default port.
+	//
+	// decision: the fixture's lease is not set, since the node has no lease
+	// setting, and while the adapter answers no file operation no client
+	// holds a lease it could shorten. Set it once the node takes one.
+	spec := apiv1.AdapterSpec{Enabled: true, Settings: map[string]json.RawMessage{"port": json.RawMessage("0")}}
+	if _, err := s.client.Adapters().Put(ctx, "nfs", spec, a.ETag); err != nil {
+		return fmt.Errorf("enabling the NFS adapter: %w", err)
+	}
+	if err := s.discover(ctx); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(s.out, "[dt] fixture: NFS serves %s at %s:%d\n", Share, s.server, s.nfsPort)
 	return nil
 }
 
+// fixtureUser is the name of the fixture user u, a UID or self, names.
+func fixtureUser(u string) string { return "dt-uid-" + u }
+
 // grants is the access each fixture user holds on every share of fixture f,
-// by the user's name, as RFC 29 §4.2 gives it: on a shares file's shares,
-// {user} holds admin; on the default share, {user} holds read-write when the
-// fixture mounts it over SMB, since the mount is {user}'s; otherwise no
-// user, {user2} included, holds a grant.
+// by the user's name, as RFC 29 §4.2 gives it: each of the fixture's users
+// holds read-write; on a shares file's shares, {user} holds admin; on the
+// default share, {user} holds read-write when the fixture mounts it over SMB,
+// since the mount is {user}'s; otherwise {user} and {user2} hold none.
 func grants(f registry.Fixture) map[string]string {
+	g := map[string]string{}
+	for _, u := range f.Users {
+		g[fixtureUser(u)] = "read-write"
+	}
 	switch {
 	case f.Shares != "":
-		return map[string]string{User: "admin"}
+		g[User] = "admin"
 	case f.SMB.Mount:
-		return map[string]string{User: "read-write"}
+		g[User] = "read-write"
 	}
-	return map[string]string{}
+	return g
 }
 
 // addShare creates the share name, admitting every client with the
@@ -456,7 +533,7 @@ func (s *Server) Reset(ctx context.Context, name string) error {
 // Placeholders returns what the server gives a cell's commands, by name, as
 // its current start decided them.
 func (s *Server) Placeholders() map[string]string {
-	vals := map[string]string{"server": s.server, "share": s.shares[0], "user": User, "user2": User2, "password": ""}
+	vals := map[string]string{"server": s.server, "share": s.shares[0], "user": User, "user2": User2, "password": s.userPassword}
 	if s.nfsPort > 0 {
 		vals["nfs-port"] = strconv.Itoa(s.nfsPort)
 	}

@@ -22,28 +22,30 @@ func Unsupported(f *registry.Fixture, goos string) string {
 // Unserved says what of fixture f the DittoFS server dt starts can't serve
 // yet, or returns "".
 //
-// decision: a DittoFS fixture that serves NFS or SMB, and so one with
-// namespaced clients, is refused, since dt enables no adapter through the
-// API and reads no port a cell could reach from the adapter's status; one on
-// the S3 profile, since dt seeds no remote store a share's blocks could reach; one naming a
-// shares file, since a share's settings are written only through the
-// settings API, which refuses them while the node's settings table declares
-// no section at a share's scope; and
-// one naming users, since without an adapter dt enables nothing they could
-// be created for is served. Each such cell would otherwise run against a server
-// answering none of its tests. Withdraw each refusal once its part serves.
+// decision: a DittoFS fixture that serves SMB is refused, since dt enables
+// no SMB adapter; one that mounts the share over NFS, and so one with
+// namespaced clients, since the node's NFS adapter answers no MOUNT and no
+// file operation, only NULL and NFSv4.1's session setup, so no mount could
+// succeed and dt makes none; one on the S3 profile, since dt seeds no remote
+// store a share's blocks could reach; and one naming a shares file, since a
+// share's settings are written only through the settings API, which refuses
+// them while the node's settings table declares no section at a share's
+// scope. Each such cell would otherwise run against a server answering none
+// of its tests. A fixture that serves NFS without mounting it starts, with
+// its users, on every other profile. Withdraw each refusal once its part
+// serves.
 func Unserved(f *registry.Fixture) string {
 	switch {
 	case f.Server == "knfsd":
 		return ""
-	case f.NFS.Serves() || f.SMB.Enabled || f.Client != "":
-		return "dt serves no NFS or SMB through the node yet: it enables no adapter, and reads no port from the adapter's status"
+	case f.SMB.Enabled:
+		return "dt serves no SMB through the node yet: it enables no SMB adapter"
+	case f.NFS.Mounts() || f.Client != "":
+		return "dt mounts no NFS share through the node yet: its NFS adapter serves no MOUNT and no file operation"
 	case f.Profile == "badger-s3":
 		return "dt seeds no remote store yet, so it sets up no S3 profile"
 	case f.Shares != "":
 		return "dt sets no share settings yet, so it reads no shares file"
-	case len(f.Users) > 0:
-		return "dt creates no fixture users yet, as it enables no adapter they could reach"
 	}
 	return ""
 }
@@ -79,8 +81,7 @@ func NotSetUp(f *registry.Fixture, goos string) string {
 }
 
 // Placeholders names what fixture f gives a cell's commands, besides {bin}:
-// {server}, {share}, {user}, {user2} and {password}, which a DittoFS
-// fixture leaves empty until a route sets a user's password, {nfs-port}
+// {server}, {share}, {user}, {user2} and {password}, their password, {nfs-port}
 // when it serves NFS, {smb-port} when it serves SMB, {mount} when it mounts the
 // share, {bucket} on an S3 profile, {client2} with a second client, and
 // {realm} and {krb5-conf} with Kerberos.

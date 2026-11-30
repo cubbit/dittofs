@@ -24,8 +24,7 @@ import (
 const Share = "/export"
 
 // User is {user} and User2 is {user2}: the test users every DittoFS fixture
-// creates, each with its UID as its GID too, and no password yet, since no
-// route sets one.
+// creates, each with its UID as its GID too, and the password {password}.
 const (
 	User     = "dt-user"
 	UserUID  = uint32(65535)
@@ -56,16 +55,17 @@ type Server struct {
 	clients *clients  // its namespaced clients, when it has them
 	out     io.Writer // dt's lines on the setup and the teardown
 
-	bin        string            // the directory holding dfs
-	config     string            // the bootstrap's path
-	home       string            // the children's HOME, under which their XDG directories are
-	passphrase string            // the storage key's
-	password   string            // the administrator's
-	node       [16]byte          // the node's identity, which the bootstrap names
-	namespace  string            // the ID of the namespace the shares are in
-	users      map[string]string // each fixture user's ID, by name
-	shareIDs   map[string]string // each share's ID, by name
-	log        *os.File          // dfs.log, dfs init's and dfs start's output
+	bin          string            // the directory holding dfs
+	config       string            // the bootstrap's path
+	home         string            // the children's HOME, under which their XDG directories are
+	passphrase   string            // the storage key's
+	password     string            // the administrator's
+	userPassword string            // {password}: the fixture users' own
+	node         [16]byte          // the node's identity, which the bootstrap names
+	namespace    string            // the ID of the namespace the shares are in
+	users        map[string]string // each fixture user's ID, by name
+	shareIDs     map[string]string // each share's ID, by name
+	log          *os.File          // dfs.log, dfs init's and dfs start's output
 
 	cmd     *exec.Cmd // dfs start, while it runs
 	exited  chan struct{}

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +21,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 	"github.com/cubbit/dittofs/test/harness/registry"
 )
 
@@ -79,7 +83,7 @@ func TestServer(t *testing.T) {
 		t.Errorf("Restart of a running dfs: accepted, want it refused")
 	}
 
-	first := configured(t, s, "after the start")
+	first := configured(t, s, "after the start", nil) // RFC 29 §4.2: no grant on the default share
 	// A password is sealed with an NT hash under the protocol key, which
 	// the fixture's bootstrap must name for the write to be accepted.
 	if err := s.client.Users().SetPassword(ctx, s.users[User], []byte(secret())); err != nil {
@@ -94,7 +98,7 @@ func TestServer(t *testing.T) {
 	if err := s.Reset(ctx, strings.TrimPrefix(Share, "/")); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
-	reset := configured(t, s, "after Reset")
+	reset := configured(t, s, "after Reset", nil)
 	if reset == first {
 		t.Errorf("after Reset the share is still %s, want it recreated under a new ID", first)
 	}
@@ -110,7 +114,7 @@ func TestServer(t *testing.T) {
 	if err := s.Reset(ctx, strings.TrimPrefix(Share, "/")); err != nil {
 		t.Fatalf("Reset of a share already removing: %v", err)
 	}
-	again := configured(t, s, "after Reset of a share already removing")
+	again := configured(t, s, "after Reset of a share already removing", nil)
 	if again == reset {
 		t.Errorf("after Reset of a share already removing the share is still %s, want it recreated", reset)
 	}
@@ -129,7 +133,7 @@ func TestServer(t *testing.T) {
 	if err := s.Restart(ctx); err != nil {
 		t.Fatalf("Restart: %v", err)
 	}
-	if got := configured(t, s, "after Kill and Restart"); got != reset {
+	if got := configured(t, s, "after Kill and Restart", nil); got != reset {
 		t.Errorf("after Kill and Restart the share is %s, want %s, the one before", got, reset)
 	}
 	if after := state(t, s, "after the second dfs init"); !slices.Equal(after, before) {
@@ -141,6 +145,88 @@ func TestServer(t *testing.T) {
 	if err := s.Restart(ctx); err == nil {
 		t.Errorf("Restart after Stop: accepted, want it refused")
 	}
+}
+
+// A fixture serving NFS with users starts: {nfs-port} is the port the node
+// reports its NFS adapter bound, read back through the client, and dials;
+// {user}, {user2} and each fixture user hold their UIDs and sign in with
+// {password}. After Kill and Restart, {nfs-port} is the port the new start
+// bound, and dials.
+func TestServerServesNFS(t *testing.T) {
+	bin := buildDfs(t)
+	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	out := t.TempDir()
+	var w strings.Builder
+	s, err := Start(ctx, registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Users: []string{"1"}}, bin, out, &w)
+	if err != nil {
+		log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
+		t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
+	}
+	t.Cleanup(func() { _ = s.Stop() })
+	vals := s.Placeholders()
+	// The messages never print the password itself.
+	if pw := vals["password"]; pw == "" {
+		t.Errorf("{password} is empty, want a password")
+	} else if strings.Contains(w.String(), pw) {
+		t.Errorf("dt's lines hold {password}, want them never to:\n%s", strings.ReplaceAll(w.String(), pw, "{password}"))
+	}
+	served(t, s, "after the start")
+	want := map[string]string{"dt-uid-1": "read-write"}
+	configured(t, s, "after the start", want)
+
+	uids := map[string]uint32{}
+	for u, err := range s.client.Users().List(ctx, nil) {
+		if err != nil {
+			t.Fatalf("listing the users: %v", err)
+		}
+		if u.Spec.UID != nil {
+			uids[u.Spec.Name] = *u.Spec.UID
+		}
+	}
+	bare, err := client.New(s.api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, uid := range map[string]uint32{vals["user"]: UserUID, vals["user2"]: User2UID, "dt-uid-1": 1} {
+		if got, ok := uids[name]; !ok || got != uid {
+			t.Errorf("the user %s has UID %d (held: %v), want %d", name, got, ok, uid)
+		}
+		if _, err := bare.SignIn(ctx, name, []byte(vals["password"])); err != nil {
+			t.Errorf("signing in as %s with {password}: %v, want it signed in", name, err)
+		}
+	}
+
+	if err := s.Kill(); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	if err := s.Restart(ctx); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	served(t, s, "after Kill and Restart")
+	configured(t, s, "after Kill and Restart", want)
+}
+
+// served checks that {nfs-port} is the port the node reports its NFS
+// adapter serving on, read through the client, and that {server}:{nfs-port}
+// accepts a connection.
+func served(t *testing.T, s *Server, when string) {
+	t.Helper()
+	vals := s.Placeholders()
+	a, err := s.client.Adapters().Get(t.Context(), "nfs")
+	if err != nil {
+		t.Fatalf("%s: reading the NFS adapter: %v", when, err)
+	}
+	if len(a.Status.Nodes) != 1 || a.Status.Nodes[0].State != apiv1.AdapterServing || fmt.Sprint(a.Status.Nodes[0].Port) != vals["nfs-port"] {
+		t.Errorf("%s: {nfs-port} is %q, want the port of the one node serving NFS in %+v", when, vals["nfs-port"], a.Status.Nodes)
+	}
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(vals["server"], vals["nfs-port"]), 10*time.Second)
+	if err != nil {
+		t.Errorf("%s: dialling {server}:{nfs-port}: %v, want a connection", when, err)
+		return
+	}
+	_ = c.Close()
 }
 
 // A dfs that crashes under the fixture, here killed from outside it, is
@@ -167,9 +253,10 @@ func TestServerCrash(t *testing.T) {
 }
 
 // configured checks, through the client, that the server holds User and
-// User2 with their UIDs, the share Share alone, applied on the node, and no
-// grant on it, and returns the share's ID.
-func configured(t *testing.T, s *Server, when string) string {
+// User2 with their UIDs, the share Share alone, applied on the node, and
+// exactly the grants want on it, access by user name, and returns the
+// share's ID.
+func configured(t *testing.T, s *Server, when string, want map[string]string) string {
 	t.Helper()
 	ctx := t.Context()
 	uids, ids := map[string]uint32{}, map[string]string{}
@@ -213,10 +300,8 @@ func configured(t *testing.T, s *Server, when string) string {
 		}
 		got[ids[g.ID]] = g.Spec.Access
 	}
-	// RFC 29 §4.2: on the default share no user holds a grant, {user2}
-	// included, unless the fixture mounts it over SMB, which this one doesn't.
-	if len(got) != 0 {
-		t.Errorf("%s: the grants on %s are %v, by user, want none", when, Share, got)
+	if !maps.Equal(got, want) {
+		t.Errorf("%s: the grants on %s are %v, by user, want %v", when, Share, got, want)
 	}
 	return id
 }
