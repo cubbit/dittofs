@@ -1,0 +1,426 @@
+package codec
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/memory"
+	"github.com/cubbit/dittofs/pkg/transform"
+	_ "github.com/cubbit/dittofs/pkg/transform/compress/zstd" // registers zstd
+)
+
+// zstd is the registered compressor's name: a transform that declares no
+// length, so every put under it measures.
+const zstd = "zstd"
+
+// faulty wraps the in-memory store, passing every call through. It keeps
+// each put's body as the codec sent it and, as faults set per put by its
+// number from 0, holds a put once its body is read until a channel closes,
+// flips the body's last byte on its way to the store, or fails the put.
+type faulty struct {
+	*memory.Store
+
+	mu     sync.Mutex
+	bodies [][]byte
+	hold   map[int]chan struct{}
+	flip   map[int]bool
+	fail   map[int]error
+	read   chan int // each put's number once its body is read, when set
+}
+
+func (f *faulty) Put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	n := len(f.bodies)
+	f.bodies = append(f.bodies, b)
+	hold, flip, fail := f.hold[n], f.flip[n], f.fail[n]
+	f.mu.Unlock()
+	if f.read != nil {
+		f.read <- n
+	}
+	if hold != nil {
+		<-hold
+	}
+	if fail != nil {
+		return fail
+	}
+	if flip {
+		b = bytes.Clone(b)
+		b[len(b)-1] ^= 1
+	}
+	return f.Store.Put(ctx, name, bytes.NewReader(b), size, sum)
+}
+
+// holds reports whether the store holds block name.
+func (f *faulty) holds(t *testing.T, name remote.Name) bool {
+	t.Helper()
+	rc, _, err := f.Get(t.Context(), name, remote.Range{})
+	if errors.Is(err, remote.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		t.Fatalf("Get of block %x from the store: %v", name, err)
+	}
+	_ = rc.Close()
+	return true
+}
+
+func (f *faulty) puts() [][]byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bodies
+}
+
+// measureRig is a codec over a faulty in-memory store in checksum mode kind,
+// under a real chain of the named transforms, with the sinks and pin of a rig
+// over the same chain.
+type measureRig struct {
+	*rig
+	s   *Store
+	st  *faulty
+	pin transform.Attempt
+}
+
+func newMeasureRig(t *testing.T, kind remote.Checksum, names ...string) *measureRig {
+	t.Helper()
+	r := &measureRig{rig: newRig(t, names, nil, nil), st: &faulty{Store: memory.New(time.Now, kind)}}
+	var err error
+	r.s, err = New(r.st, r.rig.s.cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: r.rec, CPU: tokens{r.tr}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	r.pin = r.rig.pin(t)
+	return r
+}
+
+// measured is the count of measuring passes recorded.
+func (s *series) measured() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.measuring
+}
+
+// within is the next value from ch, failing the test if none comes within a
+// generous backstop.
+func within[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(time.Minute):
+		t.Fatalf("waited a minute for %s", what)
+		return *new(T)
+	}
+}
+
+// counted ranges src, counting each range in n.
+func counted(n *atomic.Int32, src iter.Seq2[remote.Chunk, error]) iter.Seq2[remote.Chunk, error] {
+	return func(yield func(remote.Chunk, error) bool) {
+		n.Add(1)
+		src(yield)
+	}
+}
+
+// modeName names a checksum kind in a test's output.
+func modeName(k remote.Checksum) string {
+	return [...]string{"None", "CRC32C", "MD5"}[k]
+}
+
+// In each checksum mode, under the empty chain, whose lengths are declared,
+// and under zstd, whose are not, a block is stored: the in-memory store checks
+// the sum and refuses a wrong one, so a stored block proves it, header
+// included.
+func TestPutStoresInEveryChecksumMode(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, names := range [][]string{nil, {zstd}} {
+		for _, kind := range []remote.Checksum{remote.ChecksumNone, remote.ChecksumCRC32C, remote.ChecksumMD5} {
+			t.Run(fmt.Sprintf("%q in mode %s", names, modeName(kind)), func(t *testing.T) {
+				r := newMeasureRig(t, kind, names...)
+				cs := chunks(5, 3000)
+				name := nameOf(r.pin, cs)
+				if err := r.s.NewPut(name, testNonce, r.pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
+					t.Fatalf("Attempt: %v", err)
+				}
+				if n := r.st.Load().Puts[name]; n != 1 {
+					t.Fatalf("the store took %d puts of the block, want 1", n)
+				}
+				h, err := parseHeader(bytes.NewReader(r.st.puts()[0]), makeBuf)
+				if err != nil {
+					t.Fatalf("parsing the stored header: %v", err)
+				}
+				if names != nil && h.index[0].length >= 3000 {
+					t.Errorf("zstd's first body is %d bytes, want it compressed below the chunk's 3000", h.index[0].length)
+				}
+			})
+		}
+	}
+}
+
+// A Put keeps its plan: a second Attempt ranges src once, only to send. The
+// first ranges it twice, planning and sending, or three times when the store
+// takes an MD5 and the lengths had to be measured first; a measuring pass is
+// counted once per plan.
+func TestPutRangesSrcOnceOnARetry(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, tc := range []struct {
+		names         []string
+		kind          remote.Checksum
+		first, second int32
+		measuring     int
+	}{
+		{nil, remote.ChecksumNone, 2, 1, 0},
+		{nil, remote.ChecksumCRC32C, 2, 1, 1},
+		{nil, remote.ChecksumMD5, 3, 1, 1},
+		{[]string{zstd}, remote.ChecksumNone, 2, 1, 1},
+		{[]string{zstd}, remote.ChecksumCRC32C, 2, 1, 1},
+		{[]string{zstd}, remote.ChecksumMD5, 3, 1, 1},
+	} {
+		t.Run(fmt.Sprintf("%q in mode %s", tc.names, modeName(tc.kind)), func(t *testing.T) {
+			r := newMeasureRig(t, tc.kind, tc.names...)
+			cs := chunks(3, 2000)
+			var n atomic.Int32
+			p := r.s.NewPut(nameOf(r.pin, cs), testNonce, r.pin, counted(&n, seq(cs)))
+			for i, want := range []int32{tc.first, tc.second} {
+				n.Store(0)
+				if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+					t.Fatalf("Attempt %d: %v", i+1, err)
+				}
+				if got := n.Load(); got != want {
+					t.Errorf("Attempt %d ranged src %d times, want %d", i+1, got, want)
+				}
+			}
+			if got := r.rec.measured(); got != tc.measuring {
+				t.Errorf("%d measuring passes recorded over two Attempts, want %d", got, tc.measuring)
+			}
+		})
+	}
+}
+
+// An Attempt the store fails with remote.ErrCorrupt drops the plan, so the
+// next measures again and stores.
+func TestPutMeasuresAgainAfterCorruption(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newMeasureRig(t, remote.ChecksumCRC32C, zstd)
+	r.st.flip = map[int]bool{0: true}
+	cs := chunks(3, 2000)
+	name := nameOf(r.pin, cs)
+	var n atomic.Int32
+	p := r.s.NewPut(name, testNonce, r.pin, counted(&n, seq(cs)))
+	if err := p.Attempt(t.Context(), remote.Meter{}); !errors.Is(err, remote.ErrCorrupt) {
+		t.Fatalf("Attempt with a byte flipped in transit = %v, want remote.ErrCorrupt", err)
+	}
+	n.Store(0)
+	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+		t.Fatalf("Attempt after the corruption: %v", err)
+	}
+	if got := r.rec.measured(); got != 2 {
+		t.Errorf("%d measuring passes recorded, want 2: one per plan", got)
+	}
+	if got := n.Load(); got != 2 {
+		t.Errorf("the Attempt after the corruption ranged src %d times, want 2: measure and send", got)
+	}
+	if !r.st.holds(t, name) {
+		t.Errorf("block %x not stored after the second Attempt", name)
+	}
+}
+
+// doneSignal is a ctx that reports the first call of its Done: an Attempt
+// calls it as it enters the wait for the Put's slot, before anything else.
+type doneSignal struct {
+	context.Context
+	once   sync.Once
+	called chan struct{}
+}
+
+func (c *doneSignal) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.called) })
+	return c.Context.Done()
+}
+
+// Two Attempts of one Put that overlap measure once: the second waits for the
+// first's plan rather than measuring beside it, and both send the same bytes.
+func TestOverlappingAttemptsMeasureOnceAndSendTheSameBytes(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newMeasureRig(t, remote.ChecksumMD5, zstd)
+	cs := chunks(3, 2000)
+	p := r.s.NewPut(nameOf(r.pin, cs), testNonce, r.pin, seq(cs))
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	p.onPlanning(func() { entered <- struct{}{}; <-release })
+
+	errs := make(chan error, 2)
+	go func() { errs <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, entered, "the first Attempt to start planning")
+	ctx := &doneSignal{Context: t.Context(), called: make(chan struct{})}
+	go func() { errs <- p.Attempt(ctx, remote.Meter{}) }()
+	select {
+	case <-ctx.called:
+	case <-entered:
+		t.Error("a second Attempt started a plan while the first was measuring")
+	case <-time.After(time.Minute):
+		t.Fatal("waited a minute for the second Attempt to wait for the slot")
+	}
+	close(release)
+	for range 2 {
+		if err := within(t, errs, "an Attempt to return"); err != nil {
+			t.Errorf("Attempt: %v", err)
+		}
+	}
+
+	if got := r.rec.measured(); got != 1 {
+		t.Errorf("%d measuring passes recorded, want 1", got)
+	}
+	if b := r.st.puts(); len(b) != 2 || !bytes.Equal(b[0], b[1]) {
+		t.Errorf("the two Attempts sent %d bodies, want 2 equal ones", len(b))
+	}
+}
+
+// A slow Attempt failing late with remote.ErrCorrupt drops only the plan it
+// sent: a plan measured since, after another Attempt dropped the first, is
+// kept, so the next Attempt does not measure.
+func TestALateCorruptionDropsOnlyThePlanItSent(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newMeasureRig(t, remote.ChecksumCRC32C)
+	hold := make(chan struct{})
+	r.st.hold = map[int]chan struct{}{0: hold}
+	r.st.flip = map[int]bool{0: true, 1: true}
+	r.st.read = make(chan int, 8)
+	cs := chunks(3, 2000)
+	p := r.s.NewPut(nameOf(r.pin, cs), testNonce, r.pin, seq(cs))
+
+	first := make(chan error, 1)
+	go func() { first <- p.Attempt(t.Context(), remote.Meter{}) }() // plan A, held once sent
+	within(t, r.st.read, "the first Attempt's body to be read")
+	if err := p.Attempt(t.Context(), remote.Meter{}); !errors.Is(err, remote.ErrCorrupt) { // plan A, dropped
+		t.Fatalf("second Attempt = %v, want remote.ErrCorrupt", err)
+	}
+	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil { // plan B, stored
+		t.Fatalf("third Attempt: %v", err)
+	}
+	close(hold)
+	if err := within(t, first, "the first Attempt to return"); !errors.Is(err, remote.ErrCorrupt) {
+		t.Fatalf("first Attempt = %v, want remote.ErrCorrupt", err)
+	}
+	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+		t.Fatalf("fourth Attempt: %v", err)
+	}
+	if got := r.rec.measured(); got != 2 {
+		t.Errorf("%d measuring passes recorded, want 2: plans A and B, and none for the fourth Attempt", got)
+	}
+}
+
+// A src that yields another chunk than the plan holds on a later pass fails
+// the put with remote.ErrInvalid, and the store holds no block: on the MD5
+// pass, and on a retry that reuses the kept plan, as the body's read error.
+func TestAPutRefusesASrcThatChanged(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, tc := range []struct {
+		name     string
+		names    []string
+		kind     remote.Checksum
+		changeAt int32 // the range from which src yields another chunk 1
+		attempts int   // the last one is refused
+	}{
+		{"on the MD5 pass", []string{zstd}, remote.ChecksumMD5, 2, 1},
+		{"on a retry's send", nil, remote.ChecksumNone, 3, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMeasureRig(t, tc.kind, tc.names...)
+			r.st.fail = map[int]error{0: remote.ErrTransient} // the first put, when a retry follows
+			cs := chunks(3, 2000)
+			other := chunks(4, 2000)[3] // as long as the chunk it replaces, so only its hash tells
+			var n atomic.Int32
+			src := func(yield func(remote.Chunk, error) bool) {
+				ranged := n.Add(1)
+				for i, c := range cs {
+					if ranged >= tc.changeAt && i == 1 {
+						c = other
+					}
+					if !yield(c, nil) {
+						return
+					}
+				}
+			}
+			name := nameOf(r.pin, cs)
+			p := r.s.NewPut(name, testNonce, r.pin, src)
+			for i := 1; i < tc.attempts; i++ {
+				if err := p.Attempt(t.Context(), remote.Meter{}); !errors.Is(err, remote.ErrTransient) {
+					t.Fatalf("Attempt %d = %v, want the store's remote.ErrTransient", i, err)
+				}
+			}
+			if err := p.Attempt(t.Context(), remote.Meter{}); !errors.Is(err, remote.ErrInvalid) {
+				t.Errorf("Attempt over a src that changed = %v, want remote.ErrInvalid", err)
+			}
+			if r.st.holds(t, name) {
+				t.Errorf("the store holds block %x, want none", name)
+			}
+		})
+	}
+}
+
+// oddSum is a fault around the in-memory store: it reports a checksum kind
+// the codec does not know.
+type oddSum struct{ *memory.Store }
+
+func (oddSum) Checksum() remote.Checksum { return remote.ChecksumMD5 + 1 }
+
+// A store taking a checksum kind the codec does not know is refused before
+// the put, with remote.ErrInvalid.
+func TestPutRefusesAnUnknownChecksumKind(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newRig(t, nil, nil, nil)
+	st := oddSum{memory.New(time.Now, remote.ChecksumNone)}
+	s, err := New(st, r.s.cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: r.rec, CPU: tokens{r.tr}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	pin := r.pin(t)
+	cs := chunks(2, 100)
+	name := nameOf(pin, cs)
+	if err := s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); !errors.Is(err, remote.ErrInvalid) {
+		t.Errorf("Attempt over a store taking checksum kind %d = %v, want remote.ErrInvalid", st.Checksum(), err)
+	}
+	if n := st.Load().Puts[name]; n != 0 {
+		t.Errorf("%d puts reached the store, want none", n)
+	}
+}
+
+// A pin whose body differs from the length it declared is refused in the
+// planning pass too, where a CRC32C has every chunk encoded: the measured
+// length never stands in for the declared one.
+func TestAMeasuringPassRefusesALengthOtherThanDeclared(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newMeasureRig(t, remote.ChecksumCRC32C, aesGCM)
+	pin := &faultyPin{Attempt: r.pin, lengthOff: 1}
+	cs := chunks(1, 100)
+	name := nameOf(pin, cs)
+	err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{})
+	if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), "its transforms declared") {
+		t.Errorf("Attempt = %v, want remote.ErrInvalid naming the declared length", err)
+	}
+	if r.st.holds(t, name) {
+		t.Errorf("block %x was stored", name)
+	}
+}

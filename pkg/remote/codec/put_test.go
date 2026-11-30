@@ -286,47 +286,63 @@ func TestPutCancelledDropsItsBuffers(t *testing.T) {
 	}
 }
 
-// The CPU token is taken once per chunk hashed and once per chunk encoded,
-// the planning pass's census encode included, and each is released before
-// the store's next read of the body.
+// The CPU token is taken once per chunk on each pass over src that hashes or
+// encodes it, measuring passes included, and once more for a CRC32C's
+// combine, and each is released before the store's next read of the body.
 func TestPutTakesTheTokenPerChunk(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	r := newRig(t, []string{aesGCM}, nil, nil)
-	pin := r.pin(t)
-	cs := chunks(4, 1000)
-	if err := r.s.NewPut(nameOf(pin, cs), testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
-		t.Fatalf("Attempt: %v", err)
-	}
+	const n = 4
+	for _, tc := range []struct {
+		names []string
+		kind  remote.Checksum
+		want  int
+	}{
+		{[]string{aesGCM}, remote.ChecksumNone, 2 * n}, // planning, sending
+		{nil, remote.ChecksumCRC32C, 2*n + 1},          // measuring, sending, the combine
+		{[]string{zstd}, remote.ChecksumNone, 2 * n},   // measuring, sending
+		{[]string{zstd}, remote.ChecksumMD5, 3 * n},    // measuring, the MD5 pass, sending
+		{nil, remote.ChecksumMD5, 3 * n},               // planning, the MD5 pass, sending
+	} {
+		t.Run(fmt.Sprintf("%q in mode %s", tc.names, modeName(tc.kind)), func(t *testing.T) {
+			r := newRig(t, tc.names, nil, nil)
+			r.mem = memory.New(time.Now, tc.kind)
+			r.st.Store = r.mem
+			pin := r.pin(t)
+			cs := chunks(n, 1000)
+			if err := r.s.NewPut(nameOf(pin, cs), testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
+				t.Fatalf("Attempt: %v", err)
+			}
 
-	ev := r.tr.events()
-	held, acquires := false, 0
-	for i, e := range ev {
-		switch e {
-		case "acquire":
-			if held {
-				t.Fatalf("event %d: a second acquire while the token is held: %q", i, ev)
+			ev := r.tr.events()
+			held, acquires := false, 0
+			for i, e := range ev {
+				switch e {
+				case "acquire":
+					if held {
+						t.Fatalf("event %d: a second acquire while the token is held: %q", i, ev)
+					}
+					held = true
+					acquires++
+				case "release":
+					held = false
+				case "read":
+					if held {
+						t.Fatalf("event %d: the store read the body while the token was held: %q", i, ev)
+					}
+				}
 			}
-			held = true
-			acquires++
-		case "release":
-			held = false
-		case "read":
-			if held {
-				t.Fatalf("event %d: the store read the body while the token was held: %q", i, ev)
+			if acquires != tc.want {
+				t.Errorf("%d acquires, want %d", acquires, tc.want)
 			}
-		}
-	}
-	// 4 hashes and the census encode in the planning pass, 4 encodes sending.
-	if want := 2*len(cs) + 1; acquires != want {
-		t.Errorf("%d acquires, want %d: one per chunk hashed and per chunk encoded", acquires, want)
+		})
 	}
 }
 
 // faultyPin is a fault around a real pin: from Encode call failAt on it
 // returns err in place of the pin's answer, lies about every length by
-// lengthOff and about every census's version by versionOff from call 2 on,
-// and adds extra to every Encode's descriptors.
+// lengthOff, from call 2 on about every census's version by versionOff, or
+// drops the census when dropped, and adds extra to every Encode's descriptors.
 type faultyPin struct {
 	transform.Attempt
 	failAt     int
@@ -334,6 +350,7 @@ type faultyPin struct {
 	lengthOff  int
 	versionOff uint8
 	extra      []transform.Encoded
+	dropped    bool
 	calls      int
 }
 
@@ -351,6 +368,9 @@ func (f *faultyPin) Encode(ctx context.Context, dst []byte, hash [32]byte, plain
 	if f.calls > 1 {
 		for i := range encs {
 			encs[i].Version += f.versionOff
+		}
+		if f.dropped {
+			encs = encs[:0]
 		}
 	}
 	return body, append(encs, f.extra...), err
@@ -406,6 +426,7 @@ func TestPutRefusesABodyOffThePlan(t *testing.T) {
 	}{
 		{"a length other than declared", func(a transform.Attempt) *faultyPin { return &faultyPin{Attempt: a, lengthOff: 1} }, "not the 145 its transforms declared"},
 		{"descriptors other than the census", func(a transform.Attempt) *faultyPin { return &faultyPin{Attempt: a, versionOff: 1} }, "other transforms or material"},
+		{"fewer descriptors than the census", func(a transform.Attempt) *faultyPin { return &faultyPin{Attempt: a, dropped: true} }, "other transforms or material"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, []string{aesGCM}, nil, nil)
@@ -549,29 +570,6 @@ func TestPutReturnsTheSrcError(t *testing.T) {
 		// Range 1 is the planning pass, which records no time; range 2 is the send.
 		if got := len(r.rec.tooks()); got != failOn-1 {
 			t.Errorf("src failing on range %d: %d Took calls, want %d", failOn, got, failOn-1)
-		}
-	}
-}
-
-// A store that needs a checksum needs a measuring pass the codec does not run
-// yet: refused, nothing put.
-func TestPutRefusesAMeasuringPass(t *testing.T) {
-	prof.Watch(t, prof.Options{})
-
-	for _, sum := range []remote.Checksum{remote.ChecksumCRC32C, remote.ChecksumMD5} {
-		r := newRig(t, nil, nil, nil)
-		r.st.Store = memory.New(time.Now, sum)
-		pin := r.pin(t)
-		cs := chunks(1, 10)
-		name := nameOf(pin, cs)
-		if err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); !errors.Is(err, remote.ErrInvalid) {
-			t.Errorf("checksum kind %d: Attempt = %v, want remote.ErrInvalid", sum, err)
-		}
-		if n := r.st.Store.Load().Puts[name]; n != 0 {
-			t.Errorf("checksum kind %d: %d puts reached the store, want none", sum, n)
-		}
-		if got := r.rec.tooks(); len(got) != 0 {
-			t.Errorf("checksum kind %d: Took calls %v, want none for a refused Attempt", sum, got)
 		}
 	}
 }
