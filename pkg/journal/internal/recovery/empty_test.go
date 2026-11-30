@@ -574,6 +574,15 @@ func TestDeferredLossWrittenIntoTheCopy(t *testing.T) {
 	if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
 	}
+	// The emptying's copy took the pool's one reserve spare, and the refill
+	// the take kicked is making the next one while this test reads the
+	// directory: a make renames the spare's file into place before the
+	// directory sync proves it, so a scan between the two lists a spare
+	// whose crash image does not exist yet. Wait for the pool to settle
+	// before reading one.
+	if err := h.pool.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares before the scan: %v", err)
+	}
 
 	if slices.Contains(r.listing(), format.SegmentName(4)) {
 		t.Errorf("the ended segment holding the deferred drop is still on disk, want it unlinked by the emptying")
@@ -666,6 +675,14 @@ func TestADeferralIsNotEndedByAnUnsealedRowsLossRecord(t *testing.T) {
 	h.deps.EndDeferral = dur.EndDeferral
 	if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
+	}
+	// The emptying's copy took the pool's one reserve spare, and the take
+	// kicked the refill that is making the next one: a make renames the
+	// spare's file into place before the directory sync proves it, so the
+	// scan below could list a mid-make file whose crash image does not
+	// exist yet. Wait for the pool to settle before scanning.
+	if err := h.pool.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares before the scan: %v", err)
 	}
 	sealed := 0
 	for _, name := range r.listing() {
