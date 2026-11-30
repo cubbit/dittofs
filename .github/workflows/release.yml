@@ -15,7 +15,8 @@ permissions: {}
 # it itself, right before it does, so a re-run of a failed job decides again
 # against the tags of that moment. hotfix.sh releases only the next patch of
 # the newest final release, so this is a safety net against a lower tag pushed
-# out of order. The versioned artifacts always publish.
+# out of order. The versioned artifacts always publish. The operator and docs
+# jobs wait for release, so a failed release publishes neither.
 #
 # decision: release runs one at a time, so the tag comparison and the uploads
 # it gates happen in the same serialized run, and two tags pushed close
@@ -72,6 +73,7 @@ jobs:
 
       # Read by .goreleaser.yml's latest conditions and the steps below.
       - name: Decide whether this is the latest version
+        shell: bash  # -eo pipefail: a failed tag listing fails the step
         run: git tag --list 'v*' | scripts/release-latest.sh "${GITHUB_REF#refs/tags/}" >> "$GITHUB_ENV"
 
       - name: Set up Go
@@ -174,8 +176,9 @@ jobs:
               --acl public-read
           done
 
-          # The version marker the install script reads, and the install
-          # script itself, go only with the latest version.
+          # The S3 version marker and the install script go only with the
+          # latest version. install.sh itself finds the version through
+          # GitHub's releases/latest redirect, not through this marker.
           if [ "${IS_LATEST}" = true ]; then
             echo "${VERSION}" | aws s3 cp - "s3://${S3_BUCKET}/latest" \
               --endpoint-url "${S3_ENDPOINT}" \
@@ -434,6 +437,7 @@ jobs:
 
   operator:
     name: Build Operator Image
+    needs: [release]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -450,6 +454,7 @@ jobs:
           go-version-file: k8s/dittofs-operator/go.mod
 
       - name: Decide whether this is the latest version
+        shell: bash  # -eo pipefail: a failed tag listing fails the step
         run: git ls-remote --tags --refs origin 'v*' | scripts/release-latest.sh "${GITHUB_REF#refs/tags/}" >> "$GITHUB_ENV"
 
       - name: Get version from tag
@@ -494,6 +499,7 @@ jobs:
 
   sync-docs:
     name: Sync docs to website
+    needs: [release]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -504,6 +510,7 @@ jobs:
           persist-credentials: false
 
       - name: Decide whether this is the latest version
+        shell: bash  # -eo pipefail: a failed tag listing fails the step
         run: git ls-remote --tags --refs origin 'v*' | scripts/release-latest.sh "${GITHUB_REF#refs/tags/}" >> "$GITHUB_ENV"
 
       - name: Trigger dittofs-web docs refresh

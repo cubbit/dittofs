@@ -610,8 +610,8 @@ refuses unless it is at the branch's head, approved by someone other than its au
 green. Once `main` reaches its head, GitHub marks it merged.
 
 "Latest" goes only to the highest version, as a safety net against a tag pushed out of order.
-Docker `:latest`, the Homebrew casks, the Scoop manifests, the APT and YUM index, the install
-script's `latest` file and GitHub's latest release move only when the tag is the highest final
+Docker `:latest`, the Homebrew casks, the Scoop manifests, the APT and YUM index, the S3
+`latest` file and GitHub's latest release move only when the tag is the highest final
 version (`vX.Y.Z`) in the repository; Docker's major and minor tags only when it is the highest
 of its major or minor. Each job that publishes decides this itself, right before it does, so a
 re-run of a failed job decides again. Releases run one at a time, so two tags pushed together

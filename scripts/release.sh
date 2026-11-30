@@ -24,7 +24,7 @@ git fetch -q origin develop main --tags
 [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/develop)" ]] || die "develop is not in sync with origin/develop"
 # A hotfix (scripts/hotfix.sh) moves main past develop until its back-merge lands.
 git merge-base --is-ancestor origin/main HEAD ||
-  die "origin/main is not an ancestor of develop: a hotfix was not merged back. Merge it first: git switch --detach origin/develop && git merge -S origin/main (add -s ours if the fix does not apply to develop) && git push origin HEAD:develop"
+  die "origin/main is not an ancestor of develop: a hotfix was not merged back. Merge it first: git switch --detach origin/develop && git merge -S --no-ff origin/main, then set flake.nix's version line back to develop's (git show HEAD^1:flake.nix), git commit -S --amend --no-edit flake.nix and git push origin HEAD:develop. If the fix does not apply to develop, merge with git merge -S --no-ff -s ours origin/main instead, copy the hotfix's section of CHANGELOG.md from origin/main, git commit -S --amend --no-edit CHANGELOG.md and push the same way"
 ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || die "tag $tag already exists"
 
 # decision: a release candidate may ship without a changelog section; its notes
@@ -64,7 +64,7 @@ fi
 echo
 echo "Committed $sha and tagged $tag locally. Pushing will:"
 echo "  $moves, then push $tag (triggers release.yml)"
-read -r -p "Push? [y/N] " ok
+read -r -p "Push? [y/N] " ok || ok=""
 if [[ "$ok" != [yY] ]]; then
   echo "Not pushed. To undo: git tag -d $tag && git reset --hard origin/develop"
   exit 0
