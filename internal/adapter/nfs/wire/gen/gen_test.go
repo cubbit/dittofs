@@ -11,8 +11,9 @@ import (
 
 // A field the generator cannot honour fails generation, naming the field,
 // and nothing is written: a variable-length field with no maximum, a tag it
-// does not know or that does not fit the field, and a type it cannot bound
-// (RFC 20 sections 5.1 and 5.2).
+// does not know or that does not fit the field, a type it cannot bound, and
+// an attribute outside a well-formed bitmap struct or two on one bit (RFC 20
+// sections 5.1 and 5.2).
 func TestGenerateRefuses(t *testing.T) {
 	for _, c := range []struct{ src, want string }{
 		{"type S struct { Name string }", "S.Name: a string with no maximum"},
@@ -51,6 +52,19 @@ func TestGenerateRefuses(t *testing.T) {
 		{"type S struct { A uint32 `xdr:\"since=4294967296\"` }", `S.A: since="4294967296" is past a minor version`},
 		{"type S struct { A []T `xdr:\"max=65536\"` }\ntype T struct { B []byte `xdr:\"max=65536\"` }", "S.A: a largest encoding past 2147483647 bytes"},
 		{"type U struct { D uint32 `xdr:\"union\"`; A []byte `xdr:\"case=1,max=2147483640\"` }", "U.A: a largest encoding past 2147483647 bytes"},
+		{"type S struct { M [3]uint32 `xdr:\"bitmap\"` }", "S.M: a bitmap with no maximum"},
+		{"type S struct { M []uint32 `xdr:\"bitmap,max=8\"` }", "S.M: bitmap on a type other than a fixed-length array of uint32"},
+		{"type S struct { M [3]uint64 `xdr:\"bitmap,max=8\"` }", "S.M: bitmap on a type other than a fixed-length array of uint32"},
+		{"type S struct { A uint32 `xdr:\"attr=x\"` }", `S.A: attr="x" is not an attribute number`},
+		{"type S struct { A uint32 `xdr:\"attr=1\"` }", "S.A: an attribute outside a bitmap struct"},
+		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8,since=1\"`; A uint32 `xdr:\"attr=1\"` }", "S.A: an attribute outside a bitmap struct"},
+		{"type U struct { D uint32 `xdr:\"union\"`; A uint32 `xdr:\"case=1,attr=1\"` }", "U.A: an attribute in a union"},
+		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A uint32 `xdr:\"attr=1\"`; B uint32 }", "S.B: a bitmap struct's field with no attr"},
+		{"type S struct { M [1]uint32 `xdr:\"bitmap,max=8\"`; A uint32 `xdr:\"attr=32\"` }", "S.A: attribute 32 past the mask's 32 bits"},
+		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A uint32 `xdr:\"attr=1\"`; B uint64 `xdr:\"attr=1\"` }", "S.B: a second field for attribute 1"},
+		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A uint32 `xdr:\"attr=4\"`; B uint32 `xdr:\"attr=1\"` }", "S.B: attribute 1 after attribute 4"},
+		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; P *T `xdr:\"attr=1\"` }\ntype T struct{ X uint32 }", "S.P: an attribute held by pointer"},
+		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A T `xdr:\"attr=1\"` }\ntype T struct { B *resources.Buf `xdr:\"max=8\"` }", "S.A: an attribute holding a lent segment"},
 	} {
 		t.Run(c.want, func(t *testing.T) {
 			dir := t.TempDir()
@@ -96,14 +110,18 @@ func TestTheLargestBound(t *testing.T) {
 // A count is checked against the bytes left at its elements' least, never more
 // than an element takes: a struct's fields on the wire in every version, a
 // hyper, a fixed-length opaque or a fixed-length array at its size and any
-// other at a word, and a union's discriminant alone, since its arm may be void.
+// other at a word, a union's discriminant alone, since its arm may be void,
+// and a bitmap struct's mask count and attrlist4 length, since it may hold no
+// attribute.
 func TestCountsBoundElementsAtTheirLeast(t *testing.T) {
 	dir := t.TempDir()
 	src := "package p\n\n" +
 		"type S struct {\n\tA []E `xdr:\"max=2\"`\n\tB []U `xdr:\"max=2\"`\n\tC []F `xdr:\"max=2\"`\n}\n" +
 		"type E struct {\n\tX uint32\n\tY uint64 `xdr:\"since=1\"`\n\tZ [8]byte\n}\n" +
 		"type U struct {\n\tD uint32 `xdr:\"union\"`\n\tX uint64 `xdr:\"case=1\"`\n}\n" +
-		"type F struct {\n\tH uint64\n\tI int64\n\tW [3]uint32\n}\n"
+		"type F struct {\n\tH uint64\n\tI int64\n\tW [3]uint32\n}\n" +
+		"type G struct {\n\tA []B `xdr:\"max=2\"`\n}\n" +
+		"type B struct {\n\tM [3]uint32 `xdr:\"bitmap,max=8\"`\n\tX uint64 `xdr:\"attr=1\"`\n}\n"
 	if err := os.WriteFile(filepath.Join(dir, "in.go"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -115,10 +133,57 @@ func TestCountsBoundElementsAtTheirLeast(t *testing.T) {
 		"d.Count(2, 12); n0 > 0 {\n\t\tx.A = make([]E, n0)",
 		"d.Count(2, 4); n0 > 0 {\n\t\tx.B = make([]U, n0)",
 		"d.Count(2, 28); n0 > 0 {\n\t\tx.C = make([]F, n0)",
+		"d.Count(2, 8); n0 > 0 {\n\t\tx.A = make([]B, n0)",
 	} {
 		if !bytes.Contains(out, []byte(want)) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
+	}
+}
+
+// A bitmap struct is fattr4's codec (RFC 8881 section 3.3.7): its decode
+// refuses a word of the mask past the array that is not zero, bounds
+// attrlist4 by the most its attributes served at the version encode to, and
+// reads each attribute under its bit's test, in bit order; the bits it serves
+// grow with each since; and the file imports fmt for the error naming bytes
+// left in attrlist4.
+func TestGenerateBitmapStruct(t *testing.T) {
+	dir := t.TempDir()
+	src := "package p\n\ntype S struct {\n" +
+		"\tMask [3]uint32 `xdr:\"bitmap,max=8\"`\n" +
+		"\tType uint32 `xdr:\"attr=1\"`\n" +
+		"\tSize uint64 `xdr:\"attr=4\"`\n" +
+		"\tMode uint32 `xdr:\"attr=33\"`\n" +
+		"\tCap uint32 `xdr:\"attr=76,since=1\"`\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, "in.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := generate(dir, []string{"in.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"import (\n\t\"fmt\"\n",
+		"if w := d.Uint32(); i < 3 {\n\t\t\tx.Mask[i] = w\n\t\t} else if w != 0 && d.Err == nil {\n\t\t\td.Err = errAttrNotSupp",
+		"list := d.Opaque((*S)(nil).MaxWire(v) - 20)",
+		"m := [3]uint32{0x00000012, 0x00000002, 0x00000000}\n\tif v >= 1 {\n\t\tm[2] |= 0x00001000\n\t}",
+	} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	at := -1
+	for _, read := range []string{
+		"if x.Mask[0]&(1<<1) != 0 {\n\t\tx.Type = d.Uint32()",
+		"if x.Mask[0]&(1<<4) != 0 {\n\t\tx.Size = d.Uint64()",
+		"if x.Mask[1]&(1<<1) != 0 {\n\t\tx.Mode = d.Uint32()",
+		"if x.Mask[2]&(1<<12) != 0 {\n\t\tx.Cap = d.Uint32()",
+	} {
+		i := bytes.Index(out, []byte(read))
+		if i <= at {
+			t.Fatalf("%q at %d, not after the attribute before it at %d, in:\n%s", read, i, at, out)
+		}
+		at = i
 	}
 }
 

@@ -1,7 +1,9 @@
 package wire_test
 
 import (
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/resources"
@@ -146,10 +148,111 @@ func readOpenClaim(r *xr, v uint32) OpenClaim {
 func readSetTime(r *xr, _ uint32) SetTime {
 	s := SetTime{How: r.word()}
 	if s.How == 1 {
-		s.Time.Seconds = int64(r.hyper())
-		s.Time.NSeconds = r.word()
+		s.Time = readNFSTime(r)
 	}
 	return s
+}
+
+func readNFSTime(r *xr) NFSTime {
+	return NFSTime{Seconds: int64(r.hyper()), NSeconds: r.word()}
+}
+
+// readBitmap reads a bitmap4, a uint32<> of at most eight words here, into
+// three, dropping the words past them (RFC 8881 section 3.2).
+func readBitmap(r *xr) [3]uint32 {
+	var m [3]uint32
+	for i, n := 0, r.count(8); i < n && !r.bad; i++ {
+		if w := r.word(); i < 3 {
+			m[i] = w
+		}
+	}
+	return m
+}
+
+// readAttrs reads fattr4 by hand (RFC 8881 section 3.3.7): the attrmask, of
+// at most eight words, those past the third zero; attr_vals, an opaque; then,
+// from attr_vals alone, for each bit set from bit 0 up, bit n mod 32 of word
+// n / 32 for attribute n, the attribute it numbers (RFC 8881 sections 5.6 and
+// 5.7), refusing one Attrs has no field for at v, and any byte left after the
+// last.
+func readAttrs(r *xr, v uint32) Attrs {
+	var a Attrs
+	for i, n := 0, r.count(8); i < n && !r.bad; i++ {
+		if w := r.word(); i < 3 {
+			a.Mask[i] = w
+		} else if w != 0 {
+			r.bad = true
+		}
+	}
+	if r.bad {
+		return a
+	}
+	l := &xr{b: r.opaque(1 << 31)}
+	for n := 0; n < 96 && !r.bad && !l.bad; n++ {
+		if a.Mask[n/32]&(1<<(n%32)) == 0 {
+			continue
+		}
+		switch n {
+		case 0:
+			a.SupportedAttrs = readBitmap(l)
+		case 1:
+			a.Type = l.word()
+		case 2:
+			a.FHExpireType = l.word()
+		case 3:
+			a.Change = l.hyper()
+		case 4:
+			a.Size = l.hyper()
+		case 5:
+			a.LinkSupport = l.flag()
+		case 6:
+			a.SymlinkSupport = l.flag()
+		case 8:
+			a.FSID = FSID{Major: l.hyper(), Minor: l.hyper()}
+		case 10:
+			a.LeaseTime = l.word()
+		case 12:
+			a.ACL = readACL(l, v)
+		case 13:
+			a.ACLSupport = l.word()
+		case 16:
+			a.CaseInsensitive = l.flag()
+		case 17:
+			a.CasePreserving = l.flag()
+		case 20:
+			a.FileID = l.hyper()
+		case 33:
+			a.Mode = l.word()
+		case 35:
+			a.NumLinks = l.word()
+		case 36:
+			a.Owner = l.opaque(1024)
+		case 45:
+			a.SpaceUsed = l.hyper()
+		case 47:
+			a.TimeAccess = readNFSTime(l)
+		case 48:
+			a.TimeAccessSet = readSetTime(l, v)
+		case 52:
+			a.TimeMetadata = readNFSTime(l)
+		case 53:
+			a.TimeModify = readNFSTime(l)
+		case 54:
+			a.TimeModifySet = readSetTime(l, v)
+		case 55:
+			a.MountedOnFileID = l.hyper()
+		case 75:
+			if v < 1 {
+				r.bad = true
+			} else {
+				a.SuppattrExclcreat = readBitmap(l)
+			}
+		default:
+			r.bad = true
+		}
+	}
+	r.bad = r.bad || l.bad || l.at != len(l.b)
+	return a
 }
 
 func readPostOpFH(r *xr, _ uint32) PostOpFH {
@@ -244,6 +347,7 @@ var targets = []func(*testing.T, []byte, uint32){
 	against[Write4Args](readWrite4Args),
 	against[Sample](readSample),
 	against[Segmented](readSegmented),
+	against[Attrs](readAttrs),
 }
 
 // readSegmented reads a READ reply's shape by hand: an eof, and the data's
@@ -272,10 +376,13 @@ func readSegmented(r *xr, v uint32) Segmented {
 // first names, at the minor version its second names, with the generated
 // decoder and the second decoder, and fails on any disagreement, a panic, or a
 // decoded value that does not encode back (RFC 20 section 5.4). Seeded with
-// every golden vector and the capture's calls.
+// every golden vector and the capture's calls, and for Attrs with every
+// 4-byte-aligned tail of knfsd's captured GETATTR and SETATTR calls and
+// replies, at their minor version, and of codec-setattr-args, so each fattr4
+// they carry starts a seed.
 func FuzzCodec(f *testing.F) {
 	kinds := map[reflect.Type]byte{}
-	for i, c := range []any{SetClientIDArgs{}, SetattrArgs{}, ACL{}, OpenClaim{}, SetTime{}, PostOpFH{}, Write4Args{}, Sample{}, Segmented{}} {
+	for i, c := range []any{SetClientIDArgs{}, SetattrArgs{}, ACL{}, OpenClaim{}, SetTime{}, PostOpFH{}, Write4Args{}, Sample{}, Segmented{}, Attrs{}} {
 		kinds[reflect.TypeOf(c)] = byte(i)
 	}
 	for _, c := range vectors(f) {
@@ -284,6 +391,20 @@ func FuzzCodec(f *testing.F) {
 	for _, name := range []string{"nfsv4-compound-call", "nfsv4-null-call", "mount-v3-null-call"} {
 		for i := range targets {
 			f.Add(append([]byte{byte(i), 0}, readGolden(f, name)...))
+		}
+	}
+	captures, err := filepath.Glob("testdata/golden/knfsd-nfs4-nfs4?-*etattr*.hex")
+	if err != nil || len(captures) == 0 {
+		f.Fatalf("no GETATTR or SETATTR capture found: %v", err)
+	}
+	for _, path := range append(captures, "testdata/golden/codec-setattr-args.hex") {
+		v := byte(0)
+		if minor, ok := strings.CutPrefix(filepath.Base(path), "knfsd-nfs4-nfs4"); ok {
+			v = minor[0] - '0'
+		}
+		b := readGoldenFile(f, path)
+		for at := 0; at < len(b); at += 4 {
+			f.Add(append([]byte{kinds[reflect.TypeOf(Attrs{})], v}, b[at:]...))
 		}
 	}
 	f.Fuzz(func(t *testing.T, in []byte) {

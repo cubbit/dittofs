@@ -1,6 +1,10 @@
 package wire_test
 
-import "github.com/cubbit/dittofs/pkg/resources"
+import (
+	"errors"
+
+	"github.com/cubbit/dittofs/pkg/resources"
+)
 
 //go:generate go run ./gen -o codec_gen_test.go codec_types_test.go
 
@@ -135,6 +139,49 @@ type Void struct{}
 type Segmented struct {
 	EOF  bool
 	Data *resources.Buf `xdr:"max=1048576"`
+}
+
+// errAttrNotSupp is the refusal a bitmap struct's generated decode names,
+// which the struct's package declares: here, the suite's.
+var errAttrNotSupp = errors.New("an attribute Attrs has no field for at this minor version")
+
+// Attrs is fattr4 (RFC 8881 section 3.3.7) decoded by its attrmask, each
+// attribute numbered as RFC 8881 sections 5.6 and 5.7 number it: those
+// knfsd's captured GETATTR and SETATTR carry, codec-setattr-args' ACL, mode
+// and owner, and suppattr_exclcreat on the wire from minor version 1.
+type Attrs struct {
+	Mask              [3]uint32 `xdr:"bitmap,max=8"`
+	SupportedAttrs    [3]uint32 `xdr:"attr=0,bitmap,max=8"`
+	Type              uint32    `xdr:"attr=1"`
+	FHExpireType      uint32    `xdr:"attr=2"`
+	Change            uint64    `xdr:"attr=3"`
+	Size              uint64    `xdr:"attr=4"`
+	LinkSupport       bool      `xdr:"attr=5"`
+	SymlinkSupport    bool      `xdr:"attr=6"`
+	FSID              FSID      `xdr:"attr=8"`
+	LeaseTime         uint32    `xdr:"attr=10"`
+	ACL               ACL       `xdr:"attr=12"`
+	ACLSupport        uint32    `xdr:"attr=13"`
+	CaseInsensitive   bool      `xdr:"attr=16"`
+	CasePreserving    bool      `xdr:"attr=17"`
+	FileID            uint64    `xdr:"attr=20"`
+	Mode              uint32    `xdr:"attr=33"`
+	NumLinks          uint32    `xdr:"attr=35"`
+	Owner             []byte    `xdr:"attr=36,max=1024"`
+	SpaceUsed         uint64    `xdr:"attr=45"`
+	TimeAccess        NFSTime   `xdr:"attr=47"`
+	TimeAccessSet     SetTime   `xdr:"attr=48"`
+	TimeMetadata      NFSTime   `xdr:"attr=52"`
+	TimeModify        NFSTime   `xdr:"attr=53"`
+	TimeModifySet     SetTime   `xdr:"attr=54"`
+	MountedOnFileID   uint64    `xdr:"attr=55"`
+	SuppattrExclcreat [3]uint32 `xdr:"attr=75,bitmap,max=8,since=1"`
+}
+
+// FSID is fsid4.
+type FSID struct {
+	Major uint64
+	Minor uint64
 }
 
 // Sample is no protocol's: a fixed-length array of three uint32, a bool, a

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -13,8 +14,10 @@ func pad4(n int) int { return n + (4-n%4)%4 }
 // which bounds a claimed count by the bytes left before the array is made: its
 // size for a hyper, a fixed-length opaque or a fixed-length array; a word for
 // any other kind but a struct, every XDR item taking at least one (RFC 4506
-// section 3); a union's discriminant for a union, whose arm may be void; and
-// for any other struct, its fields' on the wire in every version.
+// section 3); a union's discriminant for a union, whose arm may be void; the
+// mask's count and attrlist4's length for a bitmap struct, whose attributes
+// may be none; and for any other struct, its fields' on the wire in every
+// version.
 func (g *gen) least(t *xtype) int {
 	switch t.kind {
 	case kUint64, kInt64, kFixed, kVector:
@@ -24,6 +27,9 @@ func (g *gen) least(t *xtype) int {
 		s := g.byName[t.name]
 		if s.union {
 			return 4
+		}
+		if s.bitmap {
+			return 8
 		}
 		n := 0
 		for _, f := range s.fields {
@@ -64,6 +70,8 @@ func (g *gen) size(t *xtype) (int, string) {
 		return g.size(t.elem)
 	case kStruct:
 		return 0, fmt.Sprintf("(*%s)(nil).MaxWire(v)", t.name)
+	case kBitmap:
+		return 4 + 4*t.n, "" // the encoder writes no more words than the array holds
 	}
 	return 4, ""
 }
@@ -84,7 +92,7 @@ func goType(t *xtype) string {
 		return "*resources.Buf"
 	case t.kind == kFixed:
 		return fmt.Sprintf("[%d]byte", t.n)
-	case t.kind == kVector:
+	case t.kind == kVector || t.kind == kBitmap:
 		return fmt.Sprintf("[%d]%s", t.n, goType(t.elem))
 	case t.kind == kArray:
 		return "[]" + goType(t.elem)
@@ -132,6 +140,11 @@ func (g *gen) decode(b *bytes.Buffer, lv string, t *xtype, depth int) {
 		b.WriteString("d.StatusArm()\n")
 	case kStruct:
 		fmt.Fprintf(b, "%s.decodeXDR(d, v)\n", lv)
+	case kBitmap:
+		// The count is checked against the bytes left before a word is read;
+		// a word past the array's is read and dropped.
+		fmt.Fprintf(b, "for i%[1]d, n%[1]d := 0, d.Count(%[2]d, 4); i%[1]d < n%[1]d; i%[1]d++ {\nif w := d.Uint32(); i%[1]d < %[3]d {\n%[4]s[i%[1]d] = w\n}\n}\n",
+			depth, t.max, t.n, lv)
 	}
 }
 
@@ -168,6 +181,10 @@ func (g *gen) encode(b *bytes.Buffer, lv string, t *xtype, depth int) {
 		fmt.Fprintf(b, "if %[1]s != nil {\n%[1]s.encodeXDR(e, out, v)\n}\n", lv)
 	case kStruct:
 		fmt.Fprintf(b, "%s.encodeXDR(e, out, v)\n", lv)
+	case kBitmap:
+		// As many words as the highest one set, none when none is.
+		fmt.Fprintf(b, "{\nn := %[1]d\nfor n > 0 && %[2]s[n-1] == 0 {\nn--\n}\ne.Count(n, %[3]d)\nfor _, w := range %[2]s[:n] {\ne.Uint32(w)\n}\n}\n",
+			t.n, lv, t.max)
 	}
 }
 
@@ -179,7 +196,7 @@ func zero(lv string, t *xtype) string {
 		return lv + ` == ""`
 	case kOpaque, kArray:
 		return "len(" + lv + ") == 0"
-	case kFixed, kVector:
+	case kFixed, kVector, kBitmap:
 		return lv + " == " + goType(t) + "{}"
 	case kOptional, kArm, kSegment:
 		return lv + " == nil"
@@ -242,8 +259,12 @@ func (x *%[1]s) EncodeWire(v uint32, out *resources.Buf) error {
 	}
 
 	fmt.Fprintf(b, "\nfunc (x *%s) decodeXDR(d *%sDecoder, v uint32) {\n", s.name, g.q)
-	for _, f := range fields {
-		since(b, f.since, func() { g.decode(b, "x."+f.name, f.t, 0) })
+	if s.bitmap {
+		g.decodeAttrs(b, s)
+	} else {
+		for _, f := range fields {
+			since(b, f.since, func() { g.decode(b, "x."+f.name, f.t, 0) })
+		}
 	}
 	if s.union {
 		g.arms(b, s, "d", func(f field) { g.decode(b, "x."+f.name, f.t, 0) })
@@ -251,13 +272,21 @@ func (x *%[1]s) EncodeWire(v uint32, out *resources.Buf) error {
 	b.WriteString("}\n")
 
 	fmt.Fprintf(b, "\nfunc (x *%s) encodeXDR(e *%sEncoder, out *resources.Buf, v uint32) {\n", s.name, g.q)
-	for _, f := range fields {
-		since(b, f.since, func() { g.encode(b, "x."+f.name, f.t, 0) })
+	if s.bitmap {
+		g.encodeAttrs(b, s)
+	} else {
+		for _, f := range fields {
+			since(b, f.since, func() { g.encode(b, "x."+f.name, f.t, 0) })
+		}
 	}
 	if s.union {
 		g.arms(b, s, "e", func(f field) { g.encode(b, "x."+f.name, f.t, 0) })
 	}
 	b.WriteString("}\n")
+
+	if s.bitmap {
+		g.served(b, s)
+	}
 
 	fmt.Fprintf(b, "\nfunc (*%s) MaxWire(v uint32) int {\n", s.name)
 	g.maxWire(b, s)
@@ -273,6 +302,110 @@ func (x *%[1]s) EncodeWire(v uint32, out *resources.Buf) error {
 		terms = []string{"true"} // a void struct, always its zero
 	}
 	fmt.Fprintf(b, "\nfunc (x *%s) IsZero() bool {\nreturn %s\n}\n", s.name, strings.Join(terms, " &&\n"))
+}
+
+// bit is the test of attribute f's bit in mask: bit f.attr%32 of word
+// f.attr/32 (RFC 8881 section 3.3.7).
+func bit(mask string, f field) string {
+	return fmt.Sprintf("%s[%d]&(1<<%d) != 0", mask, f.attr/32, f.attr%32)
+}
+
+// unserved is the test that mask holds a bit outside m, servedXDR's answer.
+func unserved(mask string, words int) string {
+	terms := make([]string, words)
+	for i := range terms {
+		terms[i] = fmt.Sprintf("%s[%d]&^m[%d] != 0", mask, i, i)
+	}
+	return strings.Join(terms, " || ")
+}
+
+// decodeAttrs writes a bitmap struct's decode, fattr4's (RFC 8881 section
+// 3.3.7): the mask, each word past the array's refused unless zero; then
+// attrlist4, whole, as an opaque bounded by the most the attributes served at
+// the version encode to; then, from attrlist4 alone, each attribute whose bit
+// is set, in bit order, refusing bytes left after the last.
+//
+// decision: a bit with no field, or one whose field is not on the wire at the
+// version, refuses the value with errAttrNotSupp, which the package declares,
+// before any attribute is read. It is never skipped: attrlist4 holds no
+// attribute's length, so skipping one would read the next from the wrong
+// bytes. Overturned when a caller must answer such a bit with a status of its
+// own, which a caller that wraps every decode error as one cannot tell from
+// bytes that do not decode: the decode would then stop at the same place with
+// no error, attrlist4 already consumed and the mask kept as sent, for the
+// caller to compare with servedXDR.
+func (g *gen) decodeAttrs(b *bytes.Buffer, s *strct) {
+	mask := s.fields[0]
+	lv := "x." + mask.name
+	fmt.Fprintf(b, "for i, n := 0, d.Count(%[1]d, 4); i < n; i++ {\nif w := d.Uint32(); i < %[2]d {\n%[3]s[i] = w\n} else if w != 0 && d.Err == nil {\nd.Err = errAttrNotSupp\n}\n}\n",
+		mask.t.max, mask.t.n, lv)
+	// MaxWire less the mask's count and words and attrlist4's length.
+	fmt.Fprintf(b, "list := d.Opaque((*%s)(nil).MaxWire(v) - %d)\nif d.Err != nil {\nreturn\n}\n", s.name, 4+4*mask.t.n+4)
+	fmt.Fprintf(b, "if m := x.servedXDR(v); %s {\nd.Err = errAttrNotSupp\nreturn\n}\n", unserved(lv, mask.t.n))
+	fmt.Fprintf(b, "in := d\nd = &%sDecoder{B: list}\n", g.q)
+	for _, f := range s.fields[1:] {
+		fmt.Fprintf(b, "if %s {\n", bit(lv, f))
+		g.decode(b, "x."+f.name, f.t, 0)
+		b.WriteString("}\n")
+	}
+	b.WriteString("if d.Err == nil && d.N != len(d.B) {\nd.Err = fmt.Errorf(\"nfs/wire: %d bytes of attrlist4 past its last attribute\", len(d.B)-d.N)\n}\nin.Err = d.Err\n")
+}
+
+// encodeAttrs writes a bitmap struct's encode: the mask, then attrlist4 of
+// each attribute whose bit is set, in bit order, its length written last,
+// into the word before them. A bit with no field, or one whose field is not
+// on the wire at the version, refuses the value with errAttrNotSupp, since no
+// decoder would read it and MaxWire does not count it.
+func (g *gen) encodeAttrs(b *bytes.Buffer, s *strct) {
+	mask := s.fields[0]
+	lv := "x." + mask.name
+	fmt.Fprintf(b, "if m := x.servedXDR(v); %s {\nif e.Err == nil {\ne.Err = errAttrNotSupp\n}\nreturn\n}\n", unserved(lv, mask.t.n))
+	g.encode(b, lv, mask.t, 0)
+	b.WriteString("at := len(e.B)\ne.Uint32(0)\n")
+	for _, f := range s.fields[1:] {
+		fmt.Fprintf(b, "if %s {\n", bit(lv, f))
+		g.encode(b, "x."+f.name, f.t, 0)
+		b.WriteString("}\n")
+	}
+	b.WriteString("n := uint32(len(e.B) - at - 4)\ne.B[at], e.B[at+1], e.B[at+2], e.B[at+3] = byte(n>>24), byte(n>>16), byte(n>>8), byte(n)\n")
+}
+
+// served writes a bitmap struct's servedXDR: the bits of its mask a field
+// stands for at a version, each from the version its since names.
+func (g *gen) served(b *bytes.Buffer, s *strct) {
+	words := s.fields[0].t.n
+	from := map[int][]uint32{} // the bits each since adds
+	var sinces []int
+	for _, f := range s.fields[1:] {
+		if from[f.since] == nil {
+			from[f.since] = make([]uint32, words)
+			sinces = append(sinces, f.since)
+		}
+		from[f.since][f.attr/32] |= 1 << (f.attr % 32)
+	}
+	slices.Sort(sinces)
+	base := from[0]
+	if base == nil {
+		base = make([]uint32, words)
+	}
+	lits := make([]string, words)
+	for i, w := range base {
+		lits[i] = fmt.Sprintf("0x%08x", w)
+	}
+	fmt.Fprintf(b, "\nfunc (*%s) servedXDR(v uint32) [%d]uint32 {\nm := [%d]uint32{%s}\n", s.name, words, words, strings.Join(lits, ", "))
+	for _, n := range sinces {
+		if n == 0 {
+			continue
+		}
+		fmt.Fprintf(b, "if v >= %d {\n", n)
+		for i, w := range from[n] {
+			if w != 0 {
+				fmt.Fprintf(b, "m[%d] |= 0x%08x\n", i, w)
+			}
+		}
+		b.WriteString("}\n")
+	}
+	b.WriteString("return m\n}\n")
 }
 
 // arms writes a union's switch on its discriminant: an arm is chosen only in
@@ -331,6 +464,9 @@ func (g *gen) maxWire(b *bytes.Buffer, s *strct) {
 	head := 0
 	if s.union {
 		head = 4
+	}
+	if s.bitmap {
+		fixed += 4 // attrlist4's length
 	}
 	if len(lines) == 0 {
 		fmt.Fprintf(b, "return %d\n", head+fixed)
