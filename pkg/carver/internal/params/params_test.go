@@ -1,6 +1,10 @@
 package params_test
 
 import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/carver/internal/params"
@@ -10,5 +14,37 @@ func TestZeroSettingsReadsZero(t *testing.T) {
 	var s params.Settings
 	if s.Target() != 0 || s.Min() != 0 || s.Max() != 0 {
 		t.Fatalf("zero Settings: got Target %d, Min %d, Max %d, want 0, 0, 0", s.Target(), s.Min(), s.Max())
+	}
+}
+
+// A printed or logged Settings shows none of its chunk-ID key's bytes, in any
+// verb or slog handler.
+func TestSettingsPrintsNoChunkIDKey(t *testing.T) {
+	var key [32]byte
+	for i := range key {
+		key[i] = 0xA5
+	}
+	s := params.WithChunkIDKey(params.New(1<<20, &[256]uint64{}), key)
+
+	var text, js bytes.Buffer
+	slog.New(slog.NewTextHandler(&text, nil)).Info("settings", "s", s)
+	slog.New(slog.NewJSONHandler(&js, nil)).Info("settings", "s", s)
+	outputs := map[string]string{
+		"%v":        fmt.Sprintf("%v", s),
+		"%+v":       fmt.Sprintf("%+v", s),
+		"%#v":       fmt.Sprintf("%#v", s),
+		"slog text": text.String(),
+		"slog json": js.String(),
+	}
+	needles := []string{"165 165", "a5a5", "A5A5", "0xa5, 0xa5", "pWlp"}
+	for form, out := range outputs {
+		for _, n := range needles {
+			if strings.Contains(out, n) {
+				t.Errorf("Settings printed as %s: got %q, want no chunk-ID key bytes (%q)", form, out, n)
+			}
+		}
+	}
+	if got := params.ChunkIDKey(s); got != key {
+		t.Fatalf("ChunkIDKey: got %x, want %x", got, key)
 	}
 }

@@ -7,13 +7,15 @@ package params
 // Min and Max derived from it, the gear table it cuts under, how many top
 // bits of the fingerprint the boundary test reads before Target and from it on,
 // and the key its chunk IDs are hashed under.
-// The table is held by pointer, so == tells two values apart by table identity:
-// two values built from the same Target and chunking key are not equal.
+// The table and the key are held by pointer, so == tells two values apart by
+// their identity: two values built from the same Target and keys are not equal.
+// The pointer also keeps the key out of a printed or logged value: fmt and slog
+// print a nested pointer as its address.
 type Settings struct {
 	target, min, max int
 	before, after    int
 	gear             *[256]uint64
-	idKey            [32]byte
+	idKey            *[32]byte
 }
 
 // New builds the value for an accepted target over gear: Min is target/4, Max
@@ -26,8 +28,8 @@ type Settings struct {
 // fuzzed. The ceiling is the seal's: code inside pkg/carver can still build a
 // value over a table no key produced, or over any target CheckTarget refuses,
 // and is trusted not to. Over such a target the value is wrong, not refused:
-// below 8 the bit counts reach zero or go negative, so every byte passes the
-// test, and from 1<<62 on the loop below never ends.
+// below 16 the after count is zero or less, so every byte from Target on
+// passes the test, and from 1<<62 on the loop below never ends.
 //
 // decision: the value holds the two bit counts, never masks, and no start-up
 // check compares a mask with Target. The chunker tests fp>>(64−m) == 0 with m
@@ -59,12 +61,17 @@ func New(target int, gear *[256]uint64) Settings {
 // production caller, carve.NewSettings, refuses a zero key first. Hold a
 // pre-keyed state instead if a profile shows the conversion beside the hash.
 func WithChunkIDKey(s Settings, key [32]byte) Settings {
-	s.idKey = key
+	s.idKey = &key
 	return s
 }
 
 // ChunkIDKey is the chunk-ID key s holds; zero on the zero value.
-func ChunkIDKey(s Settings) [32]byte { return s.idKey }
+func ChunkIDKey(s Settings) [32]byte {
+	if s.idKey == nil {
+		return [32]byte{}
+	}
+	return *s.idKey
+}
 
 // Gear is the table s cuts under; nil on the zero value.
 func Gear(s Settings) *[256]uint64 { return s.gear }
