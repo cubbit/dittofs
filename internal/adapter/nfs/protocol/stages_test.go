@@ -648,6 +648,32 @@ func TestTheProbeReplyCarriesTheRFCBody(t *testing.T) {
 	}
 }
 
+// A probe the error table answers with a program-layer failure carries the
+// ordinary accepted reply, never the STARTTLS verifier: a client upgrades its
+// connection on that verifier alone (RFC 9289 section 4.1), and the upgrade
+// was refused, so both sides stay in plaintext (RFC 20 section 5.5). The
+// NULL's own reply holds no status word, so the ordinary reply is the bare
+// accepted header.
+func TestAFailedProbeCarriesItsReplyNotTheVerifier(t *testing.T) {
+	s := stageOf(settings.VersionRange{Min: "3", Max: "4.2"})
+	h, err := decode(t, s, probeCall())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hd := probeHeader{header: h.(header)}
+	out := &resources.Buf{}
+	if err := s.Encode(hd, core.Status(wire.NFS3ErrServerFault), out); err != nil {
+		t.Fatal(err)
+	}
+	want := wire.AppendAccepted(nil, hd.call().XID(), wire.AcceptSuccess)
+	if bytes.Contains(out.B, []byte("STARTTLS")) {
+		t.Fatalf("the failed probe's reply carries the STARTTLS verifier %x", out.B)
+	}
+	if !bytes.Equal(out.B, want) {
+		t.Fatalf("the failed probe's reply is %x; want the accepted header %x", out.B, want)
+	}
+}
+
 // The probe's reply is 8 bytes of verifier body on an accepted header, and
 // ReplyLen holds them: the reply writes its whole bound. A plain NULL's bound
 // is untouched by the probe, and the reply it writes fits as before.

@@ -200,9 +200,9 @@ func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 // result begins with one, NLM's cookie ahead of it, nothing for a void
 // result; the procedure's encoder writes the rest, a successful COMPOUND's
 // status, tag and results among them. A probe's reply is the accepted
-// STARTTLS verifier alone (RFC 9289 section 4.1), whatever its status, since
-// the probe's row answers success and a refusal it reaches carries the
-// flavour's or the verifier's own state, no verifier body.
+// STARTTLS verifier alone (RFC 9289 section 4.1) when the probe is answered
+// success; a failure the error table answers it with takes the ordinary
+// reply, no verifier, so no client upgrades on a refusal (RFC 20 section 5.5).
 func (s *stage) Encode(h core.Header, st core.Status, out *resources.Buf) error {
 	hd, gh, ok := headerOf(h)
 	_, probe := h.(probeHeader)
@@ -217,11 +217,14 @@ func (s *stage) Encode(h core.Header, st core.Status, out *resources.Buf) error 
 	xid, layer := c.XID(), uint32(st)&wire.StatusCodeMask
 	switch wire.StatusLayer(uint32(st)) {
 	case wire.StatusProgram:
-		if probe {
+		if probe && layer == 0 {
 			// The STARTTLS verifier is written only here, where the probe is
-			// answered success: a client upgrades on that verifier alone
-			// (RFC 9289 section 4.1), so a refusal must not carry it, and it
-			// keeps the layer's own reply below (RFC 21 section 2.2).
+			// answered success, the layer's status word zero: a client
+			// upgrades on that verifier alone (RFC 9289 section 4.1), so a
+			// probe the error table answers with a failure must not carry it,
+			// and it falls to the ordinary reply below, the upgrade
+			// withdrawn, both sides staying in plaintext (RFC 20 section 5.5,
+			// RFC 21 section 2.2).
 			out.B = wire.AppendAcceptedStartTLS(out.B, xid)
 			return nil
 		}
