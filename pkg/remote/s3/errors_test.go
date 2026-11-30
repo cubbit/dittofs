@@ -454,3 +454,31 @@ func noSDKType(t *testing.T, name string, err error) {
 		}
 	}
 }
+
+// A probe's reply is judged by its control call's rows and named health: every
+// input classifies to the control call's error, with only the op renamed.
+func TestClassifyJudgesAProbeAsItsControlCall(t *testing.T) {
+	codes := slices.AppendSeq([]string{"", "NotACodeAnyServiceSends"}, maps.Keys(codeStatus))
+	recs := []recorded{{}, {400, "InvalidRequest"}}
+
+	for _, pair := range [][2]opKind{{opHealthPut, opPutControl}, {opHealthGet, opGetControl}} {
+		probe, ride := pair[0], pair[1]
+		for status := 0; status <= 599; status++ {
+			for _, code := range codes {
+				for _, rec := range recs {
+					got, want := classify(probe, status, code, rec), classify(ride, status, code, rec)
+					if got == nil || want == nil {
+						if got != want {
+							t.Fatalf("classify(%v, %d, %q) = %v, want %v as %v", probe, status, code, got, want, ride)
+						}
+						continue
+					}
+
+					if w := strings.Replace(want.Error(), ride.String(), "health", 1); got.Error() != w {
+						t.Fatalf("classify(%v, %d, %q) = %q, want %q", probe, status, code, got, w)
+					}
+				}
+			}
+		}
+	}
+}
