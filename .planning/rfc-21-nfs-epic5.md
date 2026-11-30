@@ -5,8 +5,8 @@ hook, §5.1's `lease_time`, §5.2's two special stateids that name no open (all 
 §7.1, §7.2 and §7.3 for NFSv4, §7.4's single-node part, §8 other than the ACL attributes, §9.1 and
 §9.2's NFSv4 rules, §11's decoding paragraph for `fattr4` and the `READ` and `WRITE` data,
 §11.3's NFSv4 column and rules other than exclusive create, the ACL paragraphs and `mode_umask`,
-§11.5's rows for the service errors this epic's operations meet and the drain roles of its
-operations, §11.6's golden vectors for the NFSv4 attribute table and for those rows, §12's N7, N8,
+§10's ruling on `NFS4ERR_WRONGSEC`, §11.5's rows for the service errors this epic's operations
+meet and the drain roles of its operations, §11.6's golden vectors for the NFSv4 attribute table and for those rows, §12's N7, N8,
 N9, N16's ctime half, N17's and N23's adapter halves, N19's NFSv4 half, N20's not-supported rows and
 N26 for its translations, §13's rows named in §3 below, Appendix B other than its ACL rows and
 `mode_umask`, Appendix C's layout row, and Appendix D's NFSv4 file-handle, name, attribute, listing
@@ -16,7 +16,8 @@ and I/O rows;
 NFSv4 entry points and their files, §5.3's data path, §5.4's vectors and fuzzing for this epic's
 codecs, §6.10's 0-allocation gates for NFSv4 `READ`, `WRITE` and `GETATTR`, and §7.1's call-site
 rule for `Root` and `SecInfo`;
-[RFC 17](../docs/internals/rfcs/rfc-17-vfs.md) §4.9's sentence that the service returns the
+[RFC 17](../docs/internals/rfcs/rfc-17-vfs.md) §3.0's `FilesystemInfo.MountedOn` and
+`Capabilities.UTF8Only`, §4.3's `TypeError`, §4.9's sentence that the service returns the
 pseudo-filesystem's `fsid`, change attribute and mount crossings, and §5.10's `LOOKUPP` at a
 share's root, for the service's half (T5.2);
 [RFC 18](../docs/internals/rfcs/rfc-18-identity.md) §4.5, for the owner strings this epic puts on
@@ -25,7 +26,7 @@ of RFC changes.
 Cited, not owned: RFC 8881, RFC 7530 and RFC 7862 for the bytes, attribute numbers and status
 values; RFC 20 §2.5's layout of `ops/`.
 **Track:** C.
-**Epic 5 estimate: 9 subtasks, 26.25 man-days.**
+**Epic 5 estimate: 9 subtasks, 26.5 man-days.**
 **Depends on:** **S2**, NFS's test foundations in CI: E1's request state (`protocol.State`,
 `SetFH`) and NFSv4 table with its members' table, E2's `nfsharness` and knfsd's captures cut into
 golden files, S0's `vfstest.Mutations` and golden helper. Beyond S2, pieces of three epics broken
@@ -80,8 +81,8 @@ The generator's bitmap-selected attributes, with a second decoder (its linked li
 not-supported rows of `OPENATTR`, `DELEGPURGE`, `SET_SSV` and the layout and device operations,
 each with its drain role; the NFSv4 error rows of every service error these operations meet, with
 their golden file; the import test's NFS entry files for `Root` and `SecInfo`; the service's half
-of the pseudo-filesystem's mount crossing, capabilities and `SECINFO` styles, and `LOOKUPP` at a
-share's root (T5.2); a tearing fault in `vfstest.Faults`; golden files for every row; the loopback
+of the pseudo-filesystem's mount crossing, capabilities and `SECINFO` styles, `LOOKUPP` at a
+share's root, and the `TypeError` its type refusals carry (T5.2); a tearing fault in `vfstest.Faults`; golden files for every row; the loopback
 rows named in §3.
 
 ### 1.2 Out of scope
@@ -161,15 +162,15 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies | T5.1, T5.3 to T5.9 | golden files cut from knfsd's captures where E2's areas hold the operation, written by hand from RFC 8881 and RFC 7530 under epic 1's naming where they do not; real TCP over loopback through `core` |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T5.1 to T5.8 | each decision of §4 leaves the marker it names; RFC 21 §2.3's `ponytail:` on one transfer size at `maxread`'s and `maxwrite`'s constant, and its `decision:` on an unclamped `READDIR` at `READDIR`'s hook; the `ponytail:` notes on a `GetAttr` of the directory for the cookie verifier (T5.7, D9) and on one `Spell` per owner and group (T5.4, D4) |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer; a golden vector is cut from a capture or written from the RFC, never from the encoder under test |
-| rule 11, a symbol is exported only if an interface uses it | T5.2, T5.8 | no export in `nfs/wire`: the generated code uses the runtime's existing `Bool` and arrays; exported: T5.2's two `pkg/vfs` fields, for every adapter, and T5.8's `Tear` on `vfstest.Faults`, for every adapter's tests. Every handler, the attribute struct and the translations stay unexported in `ops/v4` |
+| rule 11, a symbol is exported only if an interface uses it | T5.2, T5.8 | no export in `nfs/wire`: the generated code uses the runtime's existing `Bool` and arrays; exported: T5.2's two `pkg/vfs` fields and `vfserr.TypeError`, for every adapter, and T5.8's `Tear` on `vfstest.Faults`, for every adapter's tests. Every handler, the attribute struct and the translations stay unexported in `ops/v4` |
 | rule 12, each subtask creates only what it declares | all | each row lands with its handler, error rows, golden files and tests; the generator's bitmap kind with its first consumer named by id (T5.3's struct); `stateid.go` with its first consumer, `SETATTR` (T5.5); nothing for an operation another epic owns |
-| rule 13, translate, never decide | all | each handler makes the calls Appendix D names, at most one mutating, and maps their errors; no handler branches on a file's mode, owner or ACL, or on whether a handle is a pseudo directory's; what the service lacked (the mount crossing, a pseudo directory's capabilities, `SECINFO`'s two styles, `LOOKUPP` at a share's root) is added to the service by T5.2, not composed in a handler; `READLINK`'s refusal of a non-symlink and `VERIFY`'s comparison are the protocol's encodings, each with its `decision:` (D7, D10) |
+| rule 13, translate, never decide | all | each handler makes the calls Appendix D names, at most one mutating, and maps their errors; no handler branches on a file's mode, owner or ACL, or on whether a handle is a pseudo directory's; what the service lacked (the mount crossing, a pseudo directory's capabilities, `SECINFO`'s two styles, `LOOKUPP` at a share's root, a type refusal naming a symbolic link) is added to the service by T5.2, not composed in a handler; `READLINK`'s refusal of a non-symlink and `VERIFY`'s comparison are the protocol's encodings, each with its `decision:` (D7, D10) |
 | rule 14, nothing deferred is lost | all | §1.2 names the owner of each part of an obligation this epic leaves out; D3's interim answer names E9 |
 
 ## 3. Requirements and invariants
 
 Every MUST and MUST NOT that RFC 21, RFC 20 and RFC 17 place on this epic, numbered so that
-subtasks and tests can cite them. R69 to R71 were added after review and sit with their topic, so
+subtasks and tests can cite them. R69 to R73 were added after review and sit with their topic, so
 the numbers are not in order and no number is missing.
 
 **Decoding and the generator**
@@ -190,10 +191,10 @@ the numbers are not in order and no number is missing.
 | R7 | `PUTFH`, `GETFH`, `SAVEFH` and `RESTOREFH` make no service call; the next operation's call admits the handle, and a stale or refused one is reported there | MUST | RFC 20 §4.10; RFC 21 App. D | T5.1 |
 | R8 | `PUTROOTFH` and `PUTPUBFH` are each one `Root` with the zero `ShareRef`; `SECINFO` and `SECINFO_NO_NAME` are `SecInfo`; `Root` and `SecInfo` are called from `putrootfh.go`, `putpubfh.go` and `secinfo.go` and from no other file of the adapter's NFSv4 code | MUST | RFC 20 §4.10, §7.1; RFC 21 App. D | T5.1 |
 | R9 | `LOOKUP` is `Lookup`, and `LOOKUPP` is `Lookup` of `..` | MUST | RFC 21 App. D | T5.1 |
-| R10 | `LOOKUPP` at a share's root answers the pseudo directory the share sits in, as the service computes it for a call whose `Caps` has `SeesPseudoFS`, which `NFSv4Caps` sets, while NFSv3's `..` at a share's root, under `NFSv3Caps`, which does not, stays the root; no rule reads `Call.Protocol` (§9, point 11). Where that node is itself an enclosing share's mount (shares nest, `/a` and `/a/b`), the answer is the enclosing share's root, through that share's admission, never a pseudo handle for a share's mount, which no share admits | MUST | RFC 17 §3.0 (as #5735 and #5736 amend it), §5.10; RFC 21 App. D | T5.2, T5.9 |
+| R10 | `LOOKUPP` at a share's root answers the pseudo directory the share sits in, as the service computes it for a call whose `Caps` has `SeesPseudoFS`, which `NFSv4Caps` sets, while NFSv3's `..` at a share's root, under `NFSv3Caps`, which does not, stays the root; no rule reads `Call.Protocol` (§9, point 11). That node is never another share's mount, since no share's path is an ancestor of another's, so the answer is always a pseudo directory's handle; at the pseudo-root `LOOKUPP` is `NFS4ERR_NOENT` (D12) | MUST | RFC 17 §3.0 (as #5735 and #5736 amend it), §5.10; RFC 16 §2.3.1; RFC 21 App. D | T5.2, T5.9 |
 | R11 | `SECINFO` answers the flavours `SecInfo` returns, encoded and none added: on a pseudo directory every flavour admitted by a share at or below it whose state and client rules admit the caller, whatever its `MinProof` and `MinProtection`, and on a share's path the share's `Flavors` | MUST | RFC 21 §7.4, App. D | T5.1, T5.2 |
 | R12 | A pseudo handle whose path no longer leads to a share is `ErrStale`, answered `NFS4ERR_STALE`; a pseudo-filesystem `LOOKUP` of a removed share's path is `NFS4ERR_NOENT` | MUST | RFC 21 §7.4, §11.5 (`ErrStale`) | T5.1 |
-| R13 | A share's root reports the share's own `fsid`, and `mounted_on_fileid` the numeric id of the pseudo-filesystem node it is mounted on, that node's own `Number`, never its parent's, so two shares mounted side by side report different values (RFC 8881 §5.8.2.23: "the fileid of the underlying directory", read); the service computes both, and the attribute encoder formats them. RFC 17 §4.9 and RFC 20 §4.10 say the crossing comes back in the `File`; D12 has it come back from `StatFS` and amends both sentences (§9, point 1) | MUST | RFC 21 §7.4; RFC 17 §4.9; RFC 20 §4.10 | T5.2, T5.4, T5.7 |
+| R13 | A share's root reports the share's own `fsid`, and `mounted_on_fileid` the numeric id of the pseudo-filesystem node it is mounted on, that node's own `Number`, never its parent's, so two shares mounted side by side report different values (RFC 8881 §5.8.2.23: "the fileid of the underlying directory", read); the service computes both, `fsid` from the `File` and `mounted_on_fileid` as `StatFS`'s `FilesystemInfo.MountedOn`, and the attribute encoder formats them (D12; §9, point 1) | MUST | RFC 21 §7.4; RFC 17 §3.0, §4.9; RFC 20 §4.10 | T5.2, T5.4, T5.7 |
 | R14 | A pseudo directory's `fsid` is one reserved value, never a share's, and its change attribute is `ShareList.Version`, as its `File` reports | MUST | RFC 21 §7.4 | T5.4 |
 | R15 | `fs_locations` lists no location on a single node and never names a server outside the installation; `fs_locations_info` is not supported | MUST NOT | RFC 21 §7.4, §12 (N9) | T5.4 |
 
@@ -213,7 +214,7 @@ the numbers are not in order and no number is missing.
 | R24 | `owner` and `owner_group` are RFC 18 §4.5's owner strings for the call's proof kind, `name@domain` with proof `Secret` or above and the decimal uid or gid with `Claimed` or `None`, and the decimal form on any proof for a principal minted without a name; a principal `Spell` cannot spell is never an error | MUST | RFC 21 §11.3, §11.5 (`ErrUnknownPrincipal`), App. B; RFC 18 §4.5 | T5.4 |
 | R69 | An owner or group is written `65534` only when it has neither a name nor a uid or gid: one the name scheme cannot spell is written in its decimal form first. A `SETATTR` sending back the `owner` or `owner_group` a `GETATTR` gives for the file's current owner or group leaves it unchanged, `65534` included | MUST | RFC 18 §4.5; RFC 21 §11.3 | T5.4, T5.5 |
 | R25 | The share's attributes come from where Appendix B says: `case_insensitive`, `case_preserving`, `maxname`, `maxlink`, `no_trunc`, `chown_restricted` and `cansettime` from `Capabilities` and the share's case rule; `time_delta` from `Capabilities.TimeGranularity`; `files_*`, `space_avail`, `space_free` and `space_total` from `StatFS`; `quota_avail_hard`, `quota_avail_soft` and `quota_used` from `Quota` for the caller's principal, found as D19 says; `xattr_support` true where `Capabilities.Xattrs`; `clone_blksize` 0; `suppattr_exclcreat` the part of its list this epic serves | MUST | RFC 21 App. B | T5.4 |
-| R26 | `fs_charset_cap` follows the share's name rule: on a case-sensitive `posix` share `FSCHARSET_CAP4_CONTAINS_NON_UTF8` set and `FSCHARSET_CAP4_ALLOWS_ONLY_UTF8` clear; under the `windows` rule or on any case-insensitive share the reverse | MUST | RFC 21 §7.3, App. B | T5.2, T5.4 |
+| R26 | `fs_charset_cap` follows the share's name rule: on a case-sensitive `posix` share `FSCHARSET_CAP4_CONTAINS_NON_UTF8` set and `FSCHARSET_CAP4_ALLOWS_ONLY_UTF8` clear; under the `windows` rule or on any case-insensitive share the reverse, read from `Capabilities.UTF8Only` | MUST | RFC 21 §7.3, App. B; RFC 17 §3.0 | T5.2, T5.4 |
 | R27 | `lease_time` is 90 s | MUST | RFC 21 §5.1 | T5.4 |
 | R28 | `time_metadata` reports the file's `Change`, which moves on every change whatever an SMB client suspended on its own open | invariant | RFC 21 §8.1, §11.3, §12 (N16) | T5.4, T5.9 |
 | R29 | `GETATTR`, `VERIFY` and `NVERIFY` are `GetAttr`, and the comparison is the adapter's | MUST | RFC 21 App. D | T5.4, T5.5 |
@@ -240,7 +241,7 @@ the numbers are not in order and no number is missing.
 | R44 | An NFS `RENAME` of a directory, or `REMOVE` of an empty one, is not refused because a file below it is open: the adapter adds no check of its own | MUST NOT | RFC 21 §7.3 | T5.6 |
 | R45 | `READDIR` is `ReadDir`, asking for each entry's `File` and handle when attributes are asked | MUST | RFC 21 §11.3 (listings), App. D | T5.7 |
 | R46 | The cookie is the service's cursor, the digest RFC 7 orders the last entry returned by, unchanged, so a resume on any node returns the entries after it; its top bit is clear, and it is never 0, 1 or 2, the cookies NFS reserves, which the service's digest never takes | MUST | RFC 21 §7.2, §12 (N8); RFC 7 §3.5; RFC 17 §3.0 (`Cursor`) | T5.7 |
-| R72 | A cookie the client sends that the service never hands out, 1, 2 or one with its top bit set, is `NFS4ERR_BAD_COOKIE` with no `ReadDir`; any other non-zero cookie is passed to the service as a cursor, and one never issued resumes after the position its digest names, which lists only what the caller may list from there | protocol rule | RFC 8881 §18.23.3 ("cookie values of one and two SHOULD NOT be used", read), §15.1.1.2 (`NFS4ERR_BAD_COOKIE`, read); no RFC 21 text (§9, point 7) | T5.7 |
+| R72 | A cookie the client sends that the service never hands out, 1, 2 or one with its top bit set, is `NFS4ERR_BAD_COOKIE` with no `ReadDir`; any other non-zero cookie is passed to the service as a cursor, and one never issued resumes after the position its digest names, which lists only what the caller may list from there | MUST | RFC 21 §7.2; RFC 8881 §18.23.3 ("cookie values of one and two SHOULD NOT be used", read), §15.1.1.2 (`NFS4ERR_BAD_COOKIE`, read) | T5.7 |
 | R47 | A reply never ends inside a collision chain: it ends before the chain or holds all of it, and a chain that does not fit the client's `maxcount` at all is `NFS4ERR_TOOSMALL` | MUST NOT | RFC 21 §7.2, §12 (N8) | T5.7 |
 | R48 | The cookie verifier is a constant of the share; one other than the share's is `NFS4ERR_NOT_SAME`, and a zero verifier with a non-zero cookie is accepted | MUST | RFC 21 §7.2, §12 (N8) | T5.7 |
 | R49 | A `READDIR`'s `maxcount` is not clamped to the room, as a `READ`'s count is: a compound whose `READDIR`, with the operations around it, would pass the cap is refused | MUST NOT | RFC 21 §2.3 (`READDIR` decision) | T5.7, T5.9 |
@@ -250,7 +251,7 @@ the numbers are not in order and no number is missing.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R51 | The all-zeros stateid, `other` and `seqid` both zero, is an anonymous open, `Read` and `Write` on `vfs.Anonymous(h)`, checked per operation against deny modes; the all-ones stateid, `other` and `seqid` both all ones, is anonymous for `READ` only and refused for `WRITE`; any other stateid whose `other` is all zeros or all ones is `NFS4ERR_BAD_STATEID`, the current stateid (`other` zero, `seqid` one) among them until E9 serves it. This epic departs from RFC 21's "anonymous for `READ` only" for a `SETATTR` not setting `size`, anonymous under all ones as RFC 8881 has it (D3), a departure §9, point 7's RFC pull request carries | MUST | RFC 21 §5.2 (special stateids), App. D; RFC 8881 §8.2.3 (read) | T5.5, T5.8 |
+| R51 | The all-zeros stateid, `other` and `seqid` both zero, is an anonymous open, `Read` and `Write` on `vfs.Anonymous(h)`, checked per operation against deny modes; the all-ones stateid, `other` and `seqid` both all ones, is anonymous for `READ` and for a `SETATTR` not setting `size`, as RFC 8881 has it, and refused for `WRITE` and for a `SETATTR` setting `size` (D3); any other stateid whose `other` is all zeros or all ones is `NFS4ERR_BAD_STATEID`, the current stateid (`other` zero, `seqid` one) among them until E9 serves it | MUST | RFC 21 §5.2 (special stateids), App. D; RFC 8881 §8.2.3 (read) | T5.5, T5.8 |
 | R52 | A `READ` is clamped by its row's `Bound` hook to what is left of the record cap, answered as a short read, never below one byte; in a session the hook also lowers its room by what the session's `ca_maxresponsesize`, copied into `Request.State`, falls short of the cap | MUST | RFC 21 §2.3; RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T5.8 |
 | R53 | A `READ`'s data is its own segment of the reply, lent by `Attach`, never copied; a `WRITE`'s is a slice of the receive buffer | MUST | RFC 21 §11 (decoding); RFC 20 §5.3 | T5.8 |
 | R54 | An `UNSTABLE4` write is `Write` with unstable stability; `DATA_SYNC` and `FILE_SYNC` are both a stable write, and the reply says `FILE_SYNC`; `COMMIT` is `Commit` | MUST | RFC 21 §9.1 | T5.8 |
@@ -266,7 +267,8 @@ the numbers are not in order and no number is missing.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R62 | Each service error this epic's operations meet has its NFSv4 row: `ErrNotFound`, `ErrExist`, `ErrNotEmpty`, `ErrNotDir`, `ErrIsDir`, `ErrAccess`, `ErrStale` (`ErrWrongShare` included), `ErrCross` (`CrossShare`, `CrossProject`) as `NFS4ERR_XDEV`, `ErrDelay` of every cause, `ErrNoSpace`, `ErrIncomplete`, `ErrQuota`, `ErrInvalid`, `ErrReadOnly`, `ErrNameTooLong`, `ErrInconsistent`, `ErrPerm`, `ErrIO`, `ErrGrace`, `ErrDeletePending`, `ErrUnknownPrincipal` and `ErrWrongSecurity` (`NFS4ERR_WRONGSEC`), each as §11.5 answers it | MUST | RFC 21 §11.5; RFC 20 §4.5 | T5.1, T5.4, T5.5, T5.6, T5.8 |
+| R62 | Each service error this epic's operations meet has its NFSv4 row: `ErrNotFound`, `ErrExist`, `ErrNotEmpty`, `ErrNotDir`, `ErrIsDir`, `ErrAccess`, `ErrStale` (`ErrWrongShare` included), `ErrCross` (`CrossShare`, `CrossProject`) as `NFS4ERR_XDEV`, `ErrDelay` of every cause, `ErrNoSpace`, `ErrIncomplete`, `ErrQuota`, `ErrInvalid`, `ErrReadOnly`, `ErrNameTooLong`, `ErrInconsistent`, `ErrPerm`, `ErrIO`, `ErrGrace`, `ErrDeletePending`, `ErrUnknownPrincipal` and `ErrWrongSecurity` (`NFS4ERR_WRONGSEC` on whichever operation meets it, D23), each as §11.5 answers it | MUST | RFC 21 §10, §11.5; RFC 20 §4.5 | T5.1, T5.4, T5.5, T5.6, T5.8 |
+| R73 | A call refused for the type of a file one of its handles names, the error a `vfs.TypeError`, is answered from the error alone: `NFS4ERR_SYMLINK` where it names a symbolic link, on every minor version, and for an `ErrInvalid` naming any other type `NFS4ERR_WRONG_TYPE` from NFSv4.1 and `NFS4ERR_INVAL` over NFSv4.0; the adapter never reads the file's type to choose | MUST | RFC 21 §11.5 (the `TypeError` rows); RFC 17 §4.3 (`TypeError`) | T5.1, T5.2, T5.5, T5.8 |
 | R63 | Each NFSv4.1 operation code this epic adds a row for, sent under NFSv4.0, is answered `NFS4ERR_OP_ILLEGAL` | MUST | RFC 21 §11.5 (`core`'s own refusals) | T5.9 |
 | R64 | Each row declares its drain role: `PUTFH` and `GETATTR` context, `COMMIT` a flush, `LAYOUTRETURN` a release, and every other row of this epic none, so the drain refuses it | MUST | RFC 21 §11.5 (what runs while draining); RFC 20 §4.7 (`Role`) | T5.1, T5.4, T5.8 |
 
@@ -326,7 +328,7 @@ snapshots (§1.2).
   §8.2.3 (read) tells them apart: all zeros is `other` zero and `seqid` 0, all ones `other` all ones
   and `seqid` all ones; `other` zero with `seqid` 1 is NFSv4.1's current stateid, which E9 serves, and
   every other `seqid` beside a reserved `other` is `NFS4ERR_BAD_STATEID`, as §8.2.3 requires. RFC 8881 §8.2.3 treats all ones in `WRITE` and `SETATTR` as the anonymous
-  value, and RFC 21 §5.2 departs from it for `WRITE` alone; a `SETATTR` setting `size` changes data
+  value, and RFC 21 §5.2 departs from it where data changes: a `SETATTR` setting `size` changes data
   as a `WRITE` does (RFC 8881 §18.30.3 gives it `WRITE`'s locking), so under all ones it is refused
   as `WRITE` is, and a `SETATTR` not setting `size` treats all ones as anonymous, as RFC 8881 does.
   A second `decision:` marker at that branch names the departure and its ceiling: overturned if a
@@ -417,28 +419,27 @@ snapshots (§1.2).
   a pseudo handle answers the zero `FilesystemInfo`; `SecInfo` of a pseudo directory with an empty
   name is `ErrNotFound`, and of a share's root with `..` the share's own flavours; a pseudo
   directory's `File` has its `Nlink` but no `Subdirs`; and `Capabilities` carries no name rule for
-  `fs_charset_cap`. Rule 13 makes each a service change, never a sequence in a handler. Pending the
-  user's answer (§9, point 1), the recommended shape: `vfs.FilesystemInfo` gains `MountedOn uint64`,
+  `fs_charset_cap`. Rule 13 makes each a service change, never a sequence in a handler. The shape,
+  which the user chose (§9, point 1): `vfs.FilesystemInfo` gains `MountedOn uint64`,
   the number of the pseudo-filesystem node the share is mounted on (its own `Number()`, RFC 8881
   §5.8.2.23's underlying directory), which `StatFS` answers and the adapter
   writes as a share root's `mounted_on_fileid` (a `File` whose `Parent` is itself), and as `fileid`
   everywhere else and wherever it is zero; `vfs.File` is the store's record (`entity.File`), so no
-  field that is never stored is added there, and RFC 17 §4.9's and RFC 20 §4.10's sentences that
-  the crossing comes back "in the `File`" are amended to name `StatFS`. `Capabilities` gains
+  field that is never stored is added there; RFC 17 §3.0 names both fields, and RFC 17 §4.9's and
+  RFC 20 §4.10's sentences that the crossing comes back "in the `File`" are amended to name
+  `StatFS`, in the pull request §9, point 7 names. `Capabilities` gains
   `UTF8Only bool`, which the service computes from the name rule and the case rule, so the adapter
   reads one bit and decides nothing. `StatFS` of a pseudo directory answers the installation's
   fixed capabilities: case-sensitive and case-preserving, 255-byte names, `UTF8Only`, and a time
   granularity of 1 ns. `Lookup` of `..` at a share's root, from a call whose `Caps` has
   `SeesPseudoFS`, the bit `NFSv4Caps` sets (RFC 17 §3.0 as #5735 and #5736 amend it, which lets no
   rule read `Call.Protocol`; §9, point 11), answers the pseudo directory above it, and at the pseudo-root
-  `ErrNotFound`; without it, the root itself, as today. Shares nest (`pseudofs.Build` gives one node
-  a `Share` and `Children`), so the node above a share's root can be an enclosing share's mount:
-  there `..` crosses into that share as `pseudoLookup` crosses down, through its admission, and
-  answers its root as the caller may read it, refused with its admission error, never that node's
-  pseudo handle, which `admitHandleFor` admits to no share and which would let `GETATTR`, `READDIR`
-  and `SECINFO` run on a share that is disabled or excludes the client (CLAUDE.md's invariant 2). `SecInfo` with an
+  `ErrNotFound`; without it, the root itself, as today. The node above a share's root is never
+  another share's mount: no share's path is an ancestor of another's (RFC 16 §2.3.1, RFC 7 §2.8),
+  which the store's share index refuses at create, so `..` there always answers a pseudo
+  directory's handle, and RFC 17 §5.10 says so. `SecInfo` with an
   empty name answers the directory's own flavours, and with `..` at a share's root the pseudo
-  directory's, or, where the node above is an enclosing share's mount, that share's `Flavors`. A pseudo directory's `File` reports `Subdirs` as its children, so `numlinks` is 2 +
+  directory's. A pseudo directory's `File` reports `Subdirs` as its children, so `numlinks` is 2 +
   `Subdirs` there with no branch. Changing `MountedOn`'s shape once E5 and RFC 22's adapter read it
   costs both adapters' encoders; no marker, since the amended RFCs state the rule.
 - **D13. One not-supported handler.** `OPENATTR`, `DELEGPURGE`, `SET_SSV` and the layout and
@@ -447,15 +448,16 @@ snapshots (§1.2).
   E1's mapping; their shared argument type takes the rest of the compound, as `ILLEGAL`'s does.
   Prior art: knfsd's operation table points unsupported operations at one stub (from memory). No
   marker.
-- **D14. `ErrInvalid` is answered by operation, since it names no cause.** RFC 21 §11.5 answers
+- **D14. `ErrInvalid` is answered by operation, since it names no cause.** RFC 21 §11.5 answered
   `ErrInvalid` `NFS4ERR_BADNAME` "for the name" and `NFS4ERR_INVAL` otherwise, but the service's
   `ErrInvalid` does not say which: a `CREATE`'s may come from its `createattrs`, and a `RENAME`'s
   from a rename into its own descendant. The row answers `NFS4ERR_BADNAME` for `LOOKUP`, `LINK`,
   `REMOVE` and `SECINFO`, whose only argument it can refuse is a name, and `NFS4ERR_INVAL` for every
   other operation, `CREATE` and `RENAME` included, which RFC 21 §7.3 allows for a name RFC 7
-  refuses. This departs from §11.5's split for `CREATE` and `RENAME`, pending the user's answer
-  (§9, point 2). Prior art: none found. A `decision:` marker at the row, overturned when RFC 17
-  splits `ErrInvalid` by cause.
+  refuses; the user chose this over an RFC 17 cause naming the name (§9, point 2), and §11.5's row
+  is amended to say so. An `ErrInvalid` carrying RFC 17's `TypeError` is not this row's: R73's rows
+  answer it. Prior art: none found. A `decision:` marker at the row, overturned when RFC 17 gives
+  `ErrInvalid` a cause naming a refused name.
 - **D15. A `change_info4` whose `before` the service did not capture.** `WCC.Before` is nil where
   the service cannot capture the directory atomically or the caller may not read it; the adapter
   then writes `before` as 0, with `atomic` false as always, so the client revalidates the
@@ -530,6 +532,18 @@ snapshots (§1.2).
   (T5.8) are `Cacheable`, the non-idempotent set E4's D13 gives NFSv3, and every other row of this
   epic is not. Each subtask's role test reads the column beside `Role`. Prior art: knfsd's NFSv3
   cache types (from memory). No marker: the column is the record.
+- **D23. `ErrWrongSecurity` is `NFS4ERR_WRONGSEC` on whichever operation meets it.** `PUTFH` makes
+  no call (RFC 20 §4.10), so a share's flavour minimums are met by the next operation's call, a
+  `GETATTR` or a `READ` as well as a `LOOKUP`, and the row answers `NFS4ERR_WRONGSEC` there, though
+  RFC 8881 §2.6.3.1 allows it only on the put-filehandle operations, `LOOKUP`, `LOOKUPP` and `OPEN`.
+  RFC 21 §10 rules that this departure follows from RFC 20 §4.10, as the user chose (§9, point 8),
+  and its §13 row on `HostCall` already expects `NFS4ERR_WRONGSEC` on a `LOCK`. One row for every
+  operation, none keyed by operation; `SECINFO`'s two styles never meet it, since T5.2 admits them
+  without the share's minimums. Prior art: knfsd answers `NFS4ERR_WRONGSEC` at the put-filehandle
+  operation itself unless the next operation may answer it (from memory, `need_wrongsec_check`), a
+  gate at entry RFC 20 §4.10 rules out. A `decision:` marker at the
+  row names the departure and its trigger: a supported client seen to fail on `NFS4ERR_WRONGSEC`
+  from such an operation worse than with the `EPERM` Linux reports.
 
 ## 5. Target tree
 
@@ -564,9 +578,11 @@ internal/adapter/adaptertest/
   imports_test.go              T5.1  NFS's entry files for Root and SecInfo
 pkg/vfs/
   types.go                     T5.2  FilesystemInfo.MountedOn, Capabilities.UTF8Only (D12, §9 point 1)
+  vfserr/vfserr.go, errors.go  T5.2  TypeError, aliased in pkg/vfs and listed in Errors() (R73, §9 point 9)
   vfstest/faults.go            T5.8  Tear: the call reaches the service, its answer cut short, then an error
 internal/vfs/
   pseudo.go, names.go, shares.go   T5.2  StatFS's MountedOn, UTF8Only and a pseudo directory's capabilities; LOOKUPP; SecInfo's two styles; Subdirs
+  names.go, data.go, attrs.go      T5.2  a refusal for a handle's file type returned as TypeError
 ```
 
 ## 6. Subtasks
@@ -576,7 +592,7 @@ internal/vfs/
 **Subtask T5.1 estimate: 3.25 man-days.**
 
 - **Track:** C. **Depends on:** S2.
-- **Covers:** R1, R5, R6, R7, R8, R9, R11, R12, R23, R39, R62, R64.
+- **Covers:** R1, R5, R6, R7, R8, R9, R11, R12, R23, R39, R62, R64, R73.
 - **Deliverables:** rows and handlers in `ops/v4`: `PUTFH`, `GETFH`, `SAVEFH` and `RESTOREFH`
   over `protocol.State` with no service call; `PUTROOTFH` and `PUTPUBFH`, one `Root` with the zero
   `ShareRef` each, setting the current filehandle through `SetFH`; `LOOKUP` (`Lookup`) and
@@ -589,8 +605,9 @@ internal/vfs/
   rather than answered an empty handle; `SECINFO` over NFSv4.1 and `SECINFO_NO_NAME` call it (D11).
   `RESTOREFH` refuses a nil saved filehandle before copying it: `NFS4ERR_RESTOREFH` over NFSv4.0
   (RFC 7530 §16.29.4, read) and `NFS4ERR_NOFILEHANDLE` from NFSv4.1 (RFC 8881 §18.27.3 and
-  §15.1.16.4, read). The error rows these meet: `ErrNotFound`, `ErrNotDir`, `ErrAccess`, `ErrStale`,
-  `ErrInvalid` (D14), `ErrNameTooLong`, `ErrDelay`, `ErrWrongSecurity`. The import test's NFS entry
+  §15.1.16.4, read). The error rows these meet: `ErrNotFound`, `ErrNotDir`, `ErrNotDir` with a
+  `TypeError` naming a symbolic link (R73), `ErrAccess`, `ErrStale`, `ErrInvalid` (D14),
+  `ErrNameTooLong`, `ErrDelay`, `ErrWrongSecurity` (D23). The import test's NFS entry
   files for `Root` and `SecInfo` (`putrootfh.go`, `putpubfh.go`, `secinfo.go`), added to S0's
   call-site list. Golden files: knfsd's captures where they hold an operation, by hand from RFC 8881
   for `PUTPUBFH`, `LOOKUPP` and `SECINFO` where they do not. Consumed by T5.8 (the current
@@ -615,7 +632,10 @@ internal/vfs/
   path `NFS4ERR_NOENT` (catches an adapter-side pseudo table, R6, R12); `SECINFO` on a pseudo
   directory above a Kerberos-only share and one admitting `AUTH_SYS`, the reply listing both
   flavours (catches a flavour dropped or added, R11); each error row through `vfstest.Faults` on
-  `Lookup` and `SecInfo`, the reply's status checked (catches an unmapped error, R62); each row's
+  `Lookup` and `SecInfo`, the reply's status checked (catches an unmapped error, R62), among them
+  `Lookup` answering `ErrNotDir` with a `TypeError` naming a symbolic link, `NFS4ERR_SYMLINK` over
+  NFSv4.0 and NFSv4.1, beside a plain `ErrNotDir`, `NFS4ERR_NOTDIR` (catches the cause ignored, R73);
+  each row's
   `Role` read from the table (catches `PUTFH` refused while draining, R64), and each row's
   `Cacheable` against D22 here and in T5.5, T5.6 and T5.8 (catches a mutating member left out of
   E3's cache). The import test's new
@@ -641,31 +661,37 @@ internal/vfs/
   passed to the service and refused there (catch a client name read as a service sentinel, D20,
   R39). No test double
   beyond those.
-- **Rules:** rule 9: D11's, D14's and D20's `decision:` markers.
+- **Rules:** rule 9: D11's, D14's, D20's and D23's `decision:` markers.
 
-### T5.2 The service's half: the mount crossing, a pseudo directory's answers and `LOOKUPP`
+### T5.2 The service's half: the mount crossing, a pseudo directory's answers, `LOOKUPP` and type refusals
 
 **Subtask T5.2 estimate: 2.25 man-days.**
 
 - **Track:** C. **Depends on:** S2; `vfs.Caps` with `SeesPseudoFS` (#5735, #5736 for the text,
   #5734 for the code).
-- **Covers:** R10, R11, R13, R21, R26, R38.
-- **Deliverables:** as D12 recommends, pending the user's answer (§9, point 1), in the service:
+- **Covers:** R10, R11, R13, R21, R26, R38, R73.
+- **Deliverables:** as D12 has it (§9, point 1), in the service:
   `vfs.FilesystemInfo.MountedOn uint64`, which `StatFS` fills with the number of the
   pseudo-filesystem node the share is mounted on; `vfs.Capabilities.UTF8Only bool`, from the share's name rule and
   case rule; `StatFS` of a pseudo directory answering D12's fixed capabilities; a pseudo
   directory's `File` with `Subdirs` as its children; the `SeesPseudoFS` bit of `vfs.Caps`, which
   #5734 declares in `NFSv4Caps` and E3's route states on every NFSv4 call (§9, point 11), read in
   one named place, and `Lookup` of `..` at a share's
-  root from a call that sets it answering that pseudo directory, or the enclosing share's root
-  through its admission where that node is a share's mount (D12), and at the pseudo-root
+  root from a call that sets it answering that pseudo directory, and at the pseudo-root
   `ErrNotFound`; `SecInfo` with
   an empty name answering the directory's own flavours, and with `..` at a share's root the pseudo
-  directory's, or the enclosing share's `Flavors` where that node is a share's mount, both styles admitted as today's `SecInfo` is, without the share's minimums
-  (`secure` false), so `SECINFO_NO_NAME` never meets `ErrWrongSecurity`. RFC 17 §3.0's value-type table names the two fields, and RFC 17 §4.9's and RFC 20
-  §4.10's sentences on the `File` name `StatFS`, in the RFC pull request §9, point 7 names. Consumed by T5.4's
+  directory's, both styles admitted as today's `SecInfo` is, without the share's minimums
+  (`secure` false), so `SECINFO_NO_NAME` never meets `ErrWrongSecurity`. And, as RFC 17 §4.3
+  declares it (§9, point 9): `vfserr.TypeError{Err, Symlink}`, aliased in `pkg/vfs` and one value of
+  it in `vfs.Errors()`, which the service returns for `ErrNotDir`, `ErrIsDir` and `ErrInvalid`
+  whenever it refuses a call for the type of a file one of its handles names: `Lookup` in a handle
+  that is no directory, and I/O or a size set on a file neither regular nor a directory, `Symlink`
+  set for a symbolic link. RFC 17 §3.0's value-type table names the two fields, RFC 17 §4.9's and
+  RFC 20 §4.10's sentences on the `File` name `StatFS`, and RFC 17 §4.3 declares `TypeError`, in
+  the RFC pull request §9, point 7 names. Consumed by T5.4's
   encoder (`mounted_on_fileid`, `numlinks`, `fs_charset_cap`, a pseudo directory's attributes),
-  T5.1's `LOOKUPP` and `SECINFO_NO_NAME`, and RFC 22's adapter, which reads the same `StatFS`.
+  T5.1's `LOOKUPP` and `SECINFO_NO_NAME`, R73's rows in T5.1 and T5.5, and RFC 22's adapter, which
+  reads the same `StatFS` and maps `TypeError` by its sentinel.
 - **Acceptance criteria:**
   - `StatFS` of a share mounted at `/a/b` reports `MountedOn` equal to `/a/b`'s own `Number`, and
     of a second share at `/a/c` `/a/c`'s, the two different, and
@@ -680,27 +706,27 @@ internal/vfs/
   - `SecInfo` of `/a` with an empty name answers what it answers for `a` from the pseudo-root; of
     the share's root with `..`, `/a`'s flavours.
   - `/a`'s `File` with two shares below it reports `Subdirs` 2.
-  - With shares at `/a` and `/a/b`, `Lookup` of `..` at `/a/b`'s root under `NFSv4Caps` answers
-    `/a`'s share root handle, `entity.NewHandle` of share `a`, when share `a` admits the caller, and
-    share `a`'s admission error when it is disabled (`ErrDelay`) or its client rules exclude the
-    caller (`ErrAccess`); never `/a`'s pseudo handle. `SecInfo` with `..` at `/a/b`'s root answers
-    share `a`'s `Flavors`, never `/a`'s pseudo directory's.
+  - `Lookup` in a symbolic link's handle is a `TypeError` of `ErrNotDir` with `Symlink` set, and in a
+    regular file's with it clear; `Read` of a symbolic link and of a FIFO, and a size set on either,
+    are a `TypeError` of `ErrInvalid` with `Symlink` set and clear; `Read` of a directory is a
+    `TypeError` of `ErrIsDir`; each still matches its sentinel under `errors.Is`.
 - **Tests:** in `internal/vfs`, beside the pseudo-filesystem's tests: each criterion above, each
   failing with its change reverted (catch a crossing not reported, R13, a name rule ignored, R26, a
   pseudo directory's zero capabilities, R38, `SECINFO_NO_NAME` failing at the pseudo-root, R11,
-  `Subdirs` not counted, R21, and `LOOKUPP` answering the root, R10); the `..` cases under every
+  `Subdirs` not counted, R21, `LOOKUPP` answering the root, R10, and a type refusal returned as a
+  bare sentinel, R73); the `..` cases under every
   protocol label and the zero one, and under each profile, each answering by `SeesPseudoFS` alone
   (catches the rule keyed on the protocol or the bit missing from `NFSv4Caps`, R10); `Lookup` of `..` and
   `SecInfo` with `..` from inside a quiesced share and a client-rule-restricted one, refused
   (`ErrDelay`, `ErrAccess`), each beside the same call on an admitted share, with T5.1's caller, and
   either `SecInfo` style on a Kerberos-only share at `Claimed` answering its flavours (catch the
-  new styles admitted unlike `SecInfo`); the nested pair `/a` and `/a/b`, with T5.1's caller, `..`
-  from `/a/b`'s root on `a` admitting it, quiesced and client-rule-restricted, then `GetAttr` of the
-  handle answered when admitted (catches a pseudo handle for an enclosing share's mount handed out,
-  admitted to no share, R10); `MountedOn` of two sibling shares compared (catches the parent's
-  number written for every share, R13). The adapter's reading of each
-  is tested where it is encoded, in T5.4 and T5.9. No test double.
-- **Rules:** rule 13: the service decides the crossing, so no handler composes it.
+  new styles admitted unlike `SecInfo`); `MountedOn` of two sibling shares compared (catches the parent's
+  number written for every share, R13); a rename of a directory over a symbolic link's entry,
+  answered without a `TypeError` naming it (catches the cause set for an entry met by name, which
+  no handle names, R73). The adapter's reading of each
+  is tested where it is encoded, in T5.1, T5.4, T5.5 and T5.9. No test double.
+- **Rules:** rule 13: the service decides the crossing and the type refusal, so no handler
+  composes either.
 
 ### T5.3 `fattr4` in the generator
 
@@ -795,7 +821,10 @@ internal/vfs/
   user scheme, R24). `AllocsPerRun` at 0 for decode and encode (catches an allocation, R60). A share
   whose limit is set below its usage on `memory.New` (catches the free figures wrapping, R25);
   `GETATTR` of `quota_used` over `AUTH_SYS` for a minted uid and for an unknown one (catches the
-  zero principal passed and the whole `GETATTR` failing, R25). `GETATTR` of `filehandle` after
+  zero principal passed and the whole `GETATTR` failing, R25). `PUTFH` of a Kerberos-only share's
+  root then `GETATTR` over `AUTH_SYS`, `PUTFH` answered `NFS4_OK` and `GETATTR` `NFS4ERR_WRONGSEC`
+  (catches the refusal moved to `PUTFH`, or answered `NFS4ERR_ACCESS` off the operations RFC 8881
+  lists, D23, R62). `GETATTR` of `filehandle` after
   `PUTFH` compared with the `PUTFH` bytes (catches the attribute left out or taken from the
   `File`, R16). The `Bound` hook's answers above, each failing when the hook is removed and the
   reply's `MaxWire` stands in (catches the default bound, R71); the compound cases are T5.9's. No
@@ -805,11 +834,11 @@ internal/vfs/
 
 ### T5.5 `SETATTR`, `VERIFY`, `NVERIFY` and `ACCESS`
 
-**Subtask T5.5 estimate: 2.75 man-days.**
+**Subtask T5.5 estimate: 3 man-days.**
 
 - **Track:** C. **Depends on:** T5.4, T4.4, T4.8, T7.2. T7.2 only for the `owner` and `owner_group`
   rows.
-- **Covers:** R5, R29, R30, R31, R32, R33, R34, R35, R36, R51, R62, R69, R70.
+- **Covers:** R5, R29, R30, R31, R32, R33, R34, R35, R36, R51, R62, R69, R70, R73.
 - **Deliverables:** `attrs.go`'s translation from the decoded `fattr4` to `vfs.Attrs`, total, a
   read-only attribute's set refused `NFS4ERR_INVAL` and an unserved one `NFS4ERR_ATTRNOTSUPP`,
   `SET_TO_SERVER_TIME4` through E4's server-time choice (T4.4), owner strings through `Find` (D4), which RFC 20 §4.3 leaves outside the one-call rule and E2's runner
@@ -819,7 +848,9 @@ internal/vfs/
   share mapped through E4's `translate` access-mask table (T4.8, E4's D8), and in `ops/v4` only what
   NFSv4 adds: the xattr bits by minor version and no bit reported without a right on the file's
   type. The
-  error rows of `ErrPerm` and `ErrUnknownPrincipal`. Golden files from knfsd's captures, by hand
+  error rows of `ErrPerm`, `ErrUnknownPrincipal`, and `ErrInvalid` with a `TypeError` (R73), whose
+  first operation is a `SETATTR` of `size`: `NFS4ERR_SYMLINK` for a symbolic link, and for another
+  type `NFS4ERR_WRONG_TYPE` from NFSv4.1 and `NFS4ERR_INVAL` over NFSv4.0. Golden files from knfsd's captures, by hand
   from RFC 8881 for `VERIFY` and `NVERIFY` where they hold none. Consumed by T5.6
   (`createattrs`), T5.8 (the
   stateid function), T5.9, E6, which adds the ACL attributes to the translation, and E9, which
@@ -839,6 +870,8 @@ internal/vfs/
     `EXECUTE`; of a file, never `LOOKUP` or `DELETE`; `XAREAD` only at minor version 2.
   - `VERIFY` of the file's own `size` succeeds, of another `NFS4ERR_NOT_SAME`; `NVERIFY` the
     reverse; either naming `time_modify_set` or `rdattr_error` is `NFS4ERR_INVAL`.
+  - A `SETATTR` of `size` on a symbolic link is `NFS4ERR_SYMLINK` at minor versions 0 and 1; on a
+    FIFO, `NFS4ERR_WRONG_TYPE` at 1 and `NFS4ERR_INVAL` at 0.
 - **Tests:** on `nfsharness` against `memory.New`: each case above, the one-call rule checked by
   the harness, `Find` exempted by the request's owner string (catches a second mutating call, R30);
   the stateid cases (catches `SETATTR` under a stateid read as anonymous, R51); a property test of
@@ -856,7 +889,9 @@ internal/vfs/
   `owner`: `"1000"`, `"007"`, `"+5"`, `"4294967296"`, `"-1"`, `"alice@DOMAIN"` beside
   `"alice@domain"`, each answered as `Find` under D4's scheme answers it, a string no principal
   holds `NFS4ERR_BADOWNER` and nothing changed (catches the adapter parsing a number or folding a
-  domain itself, R32, R33). No test double.
+  domain itself, R32, R33); the `SETATTR` of `size` above on a symbolic link and a FIFO made
+  through the service, at minor versions 0 and 1 (catches the cause ignored, or `NFS4ERR_WRONG_TYPE`
+  sent to an NFSv4.0 client, which has no such status, R73). No test double.
 - **Rules:** rule 9: D3's and D7's markers; rule 13: `ACCESS` reports the service's answer, never
   a mode check of its own.
 
@@ -947,7 +982,7 @@ internal/vfs/
 **Subtask T5.8 estimate: 3.5 man-days.**
 
 - **Track:** C. **Depends on:** T5.1, T5.5, T4.2.
-- **Covers:** R5, R36, R51, R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62, R64.
+- **Covers:** R5, R36, R51, R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62, R64, R73.
 - **Deliverables:** `read.go` with its `Bound` hook (R52: the room, lowered by `protocol.State`'s
   `MaxReply` when set; `ok` false where the room cannot hold one byte, as RFC 20 §4.7's `Bound`
   says) and its data a `resources.Buf` segment through `Attach` (E4's T4.2); `write.go` with
@@ -985,7 +1020,9 @@ internal/vfs/
   `NFS4ERR_SHARE_DENIED` leaking to I/O, R59); `WRITE` to a file the read-only marker holds,
   `NFS4ERR_ACCESS` (R36); the `READ` reply's data segment the very buffer `Read` filled (catches a
   copy, R53); each row's `Role` (R64); the error-row golden file read as a pure table (catches a row
-  answered differently at one minor version, R5, R62); `AllocsPerRun` at 0 (R60). The case of a
+  answered differently at one minor version, R5, R62); `READ` and `WRITE` of a symbolic link and of
+  a FIFO made through the service, at minor versions 0 and 1, answered by T5.5's `TypeError` row
+  (catches I/O mapped apart from `SETATTR`, R73); `AllocsPerRun` at 0 (R60). The case of a
   `COMMIT` after a real loss needs a loss below the service, and is E16's "§9.1 loss verifier" row.
   The edges of a 64-bit offset, as E4's D15 sets them for NFSv3: a `WRITE` whose offset plus count
   passes `maxfilesize` and a `SETATTR` of `size` 2^63 answered `NFS4ERR_FBIG`, a `COMMIT` whose
@@ -1000,7 +1037,7 @@ internal/vfs/
 **Subtask T5.9 estimate: 2.5 man-days.**
 
 - **Track:** C. **Depends on:** T5.1, T5.2, T5.4, T5.6, T5.7, T5.8, T3.2, T3.4, T7.1, and for its
-  R63 cases the `core` change of §9, point 10.
+  R63 cases E1's T1.4, `core`'s check of a member's `Versions` before its decode (§9, point 10).
 - **Covers:** R10, R28, R49, R63, R65, R66, R67, R68, R71.
 - **Deliverables:** `ops/v4/loopback_test.go`, through `core` over loopback on `memory.New`, sent
   by E3's scripted client (T3.2: `nfsclient.Dial`, then `Do` under `nfsclient.AuthSys`, each
@@ -1047,7 +1084,7 @@ flowchart TD
   E4(["E4: T4.2 READ segment, T4.4 translate and server time, T4.6 linked lists, T4.8 access masks, T4.11 Fit"]):::sync
   E3(["E3: T3.2 scripted client, T3.4 core's refusals"]):::sync
   E7(["E7: T7.1 Claimed callers, T7.2 owner schemes"]):::sync
-  CV(["core: a member's Versions checked before its decode (§9, point 10)"]):::sync
+  CV(["E1: T1.4 core checks a member's Versions before its decode (§9, point 10)"]):::sync
   S2 --> T5_1["T5.1 File-handle operations, pseudo walk, SECINFO"]
   S2 --> T5_2["T5.2 The service's half"]
   S2 --> T5_3["T5.3 fattr4 in the generator"]
@@ -1085,40 +1122,41 @@ the translation, and E9 can extend `stateid.go`; after T5.9, S4's namespace half
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
 | 1 | T5.1 | 3.25 | — | the walk into a share, the blocker of E9 and S4 |
-| 2 | T5.2 | 2.25 | the user's answer on D12 | a service change, reviewed by the service's owners apart from the adapter |
+| 2 | T5.2 | 2.25 | the RFC pull request of §9, point 7 | a service change, reviewed by the service's owners apart from the adapter |
 | 3 | T5.3, T5.4 | 6.5 | PR 2 | `fattr4` and its first consumer, `GETATTR`, with the allocation gate and the attribute table's golden file |
-| 4 | T5.5, T5.6 | 5.5 | PR 3, E4's T4.4, and E4's T4.8 unless T5.5 writes the table first (§9, point 3) | the attribute translation, the stateid function, and the operations that set attributes and names |
-| 5 | T5.7, T5.8, T5.9 | 8.75 | PR 1, PR 4, E4's T4.2 and T4.6, E4's T4.11 unless T5.7 writes `Fit` and the fixture first (§9, point 3), E3's T3.2 and T3.4, E7's T7.1, and for T5.9's R63 cases §9, point 10's `core` change | listings and I/O, then every row over loopback |
+| 4 | T5.5, T5.6 | 5.75 | PR 3, E4's T4.4, and E4's T4.8 unless T5.5 writes the table first (§9, point 3) | the attribute translation, the stateid function, and the operations that set attributes and names |
+| 5 | T5.7, T5.8, T5.9 | 8.75 | PR 1, PR 4, E4's T4.2 and T4.6, E4's T4.11 unless T5.7 writes `Fit` and the fixture first (§9, point 3), E3's T3.2 and T3.4, E7's T7.1, and for T5.9's R63 cases E1's T1.4 (§9, point 10) | listings and I/O, then every row over loopback |
 
 A suggestion only: one pull request per subtask works as well. PRs 1 and 2 can be open at once.
 
 ## 9. Open points
 
-1. **The service's half (E5's D12, T5.2), pending the user's answer.** E5's D12 is this document's,
-   not the plan's D12. RFC 17 §4.9 and §5.10 have the
-   service report a share root's mount crossing and answer NFSv4's `LOOKUPP` there, and RFC 21
-   §7.3 has `fs_charset_cap` follow the name rule, but `feat/storage-v2`'s service does neither
-   and has no field for them. Options: (a) as E5's D12 recommends, `FilesystemInfo.MountedOn` answered
-   by `StatFS`, `Capabilities.UTF8Only`, a pseudo directory's capabilities, `LOOKUPP` and
-   `SecInfo`'s two styles, built in T5.2, 2 man-days, with RFC 17 §3.0 naming the fields and RFC
-   17 §4.9 and RFC 20 §4.10 amended from "in the `File`" to `StatFS`, since `vfs.File` is the stored
-   record; (b) the pseudo-filesystem's own accessor, such as `MountedOn(ctx, c, h) (uint64, error)`
-   on `Shares`, one more method every implementation of `vfs.Service` and its conformance suite
-   would carry; (c) an RFC 21 §7.4 amendment reporting `mounted_on_fileid` equal to `fileid`
-   everywhere, as RFC 8881 allows for an object that is no mount point (from memory), and `LOOKUPP`
-   at a share's root answering the root as NFSv3's `..` does, so T5.2 keeps only `UTF8Only`, a
-   pseudo directory's capabilities, `SecInfo`'s styles and `Subdirs`, about 1.25 man-days, and R10's
-   and R13's rows change through the amendment. (a) is recommended: it is closest to what RFC 17
-   §4.9 already says, costs a call only when the attribute is asked, and Linux's `ls -i` in a pseudo
-   directory then shows the junction's number (from memory, knfsd reports `mounted_on_fileid` at its
-   export roots). The document is written for (a).
-2. **`ErrInvalid` for `CREATE` and `RENAME` (E5's D14), pending the user's answer.** RFC 21 §11.5 answers
-   a name `NFS4ERR_BADNAME`, but the service's one `ErrInvalid` cannot say whether a `CREATE`'s or a
-   `RENAME`'s refusal was its name. Options: (a) as E5's D14, `NFS4ERR_INVAL` for both, which §7.3
-   allows, with §11.5's row amended to say so; (b) RFC 17 splits `ErrInvalid` by cause, an
-   `*InvalidError` naming the name, which T5.6 then maps, about 0.5 man-days more and a change to
-   the service's error set. (a) is recommended: Linux turns both statuses into `EINVAL` (from
-   memory), and no client is known to treat them apart.
+1. **Settled: the service's half (E5's D12, T5.2).** E5's D12 is this document's, not the plan's
+   D12. RFC 17 §4.9 and §5.10 have the service report a share root's mount crossing and answer
+   NFSv4's `LOOKUPP` there, and RFC 21 §7.3 has `fs_charset_cap` follow the name rule, but
+   `feat/storage-v2`'s service does neither and has no field for them. Decided (Lucian, 30 Nov
+   2026): option (a), E5's D12: `FilesystemInfo.MountedOn` answered by `StatFS`,
+   `Capabilities.UTF8Only`, a pseudo directory's capabilities, `LOOKUPP` and `SecInfo`'s two
+   styles, built in T5.2, with RFC 17 §3.0 naming the fields and RFC 17 §4.9 and RFC 20 §4.10
+   amended from "in the `File`" to `StatFS`, since `vfs.File` is the stored record, in point 7's
+   pull request. It is closest to what RFC 17 §4.9 already said, costs a call only when the
+   attribute is asked, and Linux's `ls -i` in a pseudo directory then shows the junction's number
+   (from memory, knfsd reports `mounted_on_fileid` at its export roots). Not taken: (b) the
+   pseudo-filesystem's own accessor, such as `MountedOn(ctx, c, h) (uint64, error)` on `Shares`,
+   one more method every implementation of `vfs.Service` and its conformance suite would carry;
+   (c) an RFC 21 §7.4 amendment reporting `mounted_on_fileid` equal to `fileid` everywhere and
+   `LOOKUPP` at a share's root answering the root, as NFSv3's `..` does, which would have dropped
+   R10's and R13's rows and about 1 man-day from T5.2. The node above a share's root is never
+   another share's mount (RFC 16 §2.3.1), so D12 has no crossing into an enclosing share, and
+   T5.2's figure prices none.
+2. **Settled: `ErrInvalid` for `CREATE` and `RENAME` (E5's D14).** RFC 21 §11.5 answered a name
+   `NFS4ERR_BADNAME`, but the service's one `ErrInvalid` cannot say whether a `CREATE`'s or a
+   `RENAME`'s refusal was its name. Decided (Lucian, 30 Nov 2026): option (a), E5's D14,
+   `NFS4ERR_INVAL` for both, which §7.3 allows, with RFC 21 §11.5's `ErrInvalid` row amended to say
+   so in point 7's pull request; Linux turns both statuses into `EINVAL` (from memory), and no
+   client is known to treat them apart. Not taken: (b) RFC 17 splitting `ErrInvalid` by cause, an
+   `*InvalidError` naming the name, which T5.6 would map, about 0.5 man-days more and a change to
+   the service's error set.
 3. **What this epic takes from E3, E4 and E7, settled with their documents.**
    - E4: `Attach` and the `READ` reply segment (T4.2, consumed by T5.8); the `translate` package,
      its server-time choice and the `ShareID` fold (T4.4, consumed by T5.5 and T5.7); the
@@ -1161,61 +1199,79 @@ A suggestion only: one pull request per subtask works as well. PRs 1 and 2 can b
 6. **`SECINFO`'s current filehandle over NFSv4.0, settled.** RFC 7530 §16.31: "On success, the
    current filehandle retains its value", so over NFSv4.0 `SECINFO` keeps it, and over NFSv4.1 and
    NFSv4.2 it consumes it (D11); T5.1's test asserts both.
-7. **Which pull request carries which RFC amendment.** None is written yet. Recommended, as E4's
-   §9, point 10: one RFC pull request against `develop`, written once points 1, 2, 8 and 9 are
-   answered, carrying E5's D12's RFC 17 §3.0 fields (`FilesystemInfo.MountedOn`,
-   `Capabilities.UTF8Only`; point 11's `SeesPseudoFS` is #5735's and #5736's) and the RFC 17 §4.9 and RFC 20 §4.10 sentences, E5's D14's RFC 21
-   §11.5 `ErrInvalid` row, RFC 21 §5.2's special-stateid text for R51's `SETATTR` under all ones and
-   the stateids matched by `seqid`, RFC 21 §7.2's `NFS4ERR_BAD_COOKIE` for R72, RFC 17 §5.10's `..`
-   at a share's root nested in another share (D12), and E4's texts, merged before T5.2 starts. The other epics' amendments
+7. **Settled: which pull request carries which RFC amendment.** One RFC pull request against
+   `develop`, merged before T5.2 starts, as E4's §9, point 10 recommends, carries this epic's texts,
+   each written as the RFC's own normative text: RFC 17 §3.0's `FilesystemInfo.MountedOn` and
+   `Capabilities.UTF8Only` (point 1; point 11's `SeesPseudoFS` is #5735's and #5736's); RFC 17
+   §4.9's and RFC 20 §4.10's sentences naming `StatFS`, with RFC 21 §7.4's and Appendix B's
+   `mounted_on_fileid` and `fs_charset_cap` to match (R13, R26); RFC 17 §5.10's `..` at a share's
+   root and at the pseudo-root, the node above a share's root never another share's mount (D12,
+   R10); RFC 21 §11.5's `ErrInvalid` row (D14, point 2); RFC 21 §10's ruling on `NFS4ERR_WRONGSEC`,
+   which §11.5's `ErrWrongSecurity` row cites (D23, point 8); RFC 17 §4.3's `TypeError` and RFC 21
+   §11.5's `NFS4ERR_SYMLINK` and `NFS4ERR_WRONG_TYPE` rows (R73, point 9); RFC 21 §5.2's special
+   stateids, matched by `other` and `seqid`, all ones anonymous for a `SETATTR` not setting `size`
+   (R51, D3); and RFC 21 §7.2's `NFS4ERR_BAD_COOKIE` (R72). E4's texts (its own §9, point 10) are
+   its owner's to write: whichever of the two lands second adds its own beside the other's.
+   The other epics' amendments
    touch other fields and rows: E4's RFC 17 §3.0 fields (`CreateArgs`, `ShareInfo`, `DirEntry`) and
    RFC 7 additions (`entity.Attrs`' server time, the entry row's number) and RFC 21 §11.5 and Appendix D texts, E6's ACL
    amendment (`GetACL`, `AttrChange`, `CreateArgs`), E7's RFC 18 schemes; none edits the
    `FilesystemInfo` or `Capabilities` lines this epic's does. E4's D10 and D17 here share one future
    field, a capacity on `FilesystemInfo`, which neither proposes now.
-8. **Pending the user's answer: `NFS4ERR_WRONGSEC` outside the operations RFC 8881 allows it on.**
-   R62 maps `ErrWrongSecurity` to `NFS4ERR_WRONGSEC`, and since `PUTFH` makes no call (RFC 20
-   §4.10) it surfaces on whatever operation follows, `GETATTR` or `READ` among them. RFC 8881
-   §2.6.3.1 forbids `NFS4ERR_WRONGSEC` on any operation but the put-filehandle operations, `LOOKUP`,
-   `LOOKUPP` and `OPEN`, and from `SECINFO` and `SECINFO_NO_NAME`; RFC 21 is silent. `SECINFO`'s two
-   styles are already admitted without the minimums (T5.2), so they never meet it. Linux, checked
-   in `fs/nfs/nfs4proc.c` at v6.12 (read): only `LOOKUP` and the root lookup renegotiate on
+8. **Settled: `NFS4ERR_WRONGSEC` outside the operations RFC 8881 allows it on (D23).** R62 maps
+   `ErrWrongSecurity` to `NFS4ERR_WRONGSEC`, and since `PUTFH` makes no call (RFC 20 §4.10) it
+   surfaces on whatever operation follows, `GETATTR` or `READ` among them. RFC 8881 §2.6.3.1
+   forbids `NFS4ERR_WRONGSEC` on any operation but the put-filehandle operations, `LOOKUP`,
+   `LOOKUPP` and `OPEN`, and from `SECINFO` and `SECINFO_NO_NAME`; RFC 21 was silent. `SECINFO`'s two styles are
+   admitted without the minimums (T5.2), so they never meet it. Linux, checked in
+   `fs/nfs/nfs4proc.c` at v6.12 (read): only `LOOKUP` and the root lookup renegotiate on
    `NFS4ERR_WRONGSEC` (`nfs4_proc_lookup_common` calls `nfs4_negotiate_security`); on any other
-   operation `nfs4_map_errors` turns it into `EPERM` for the application. The options:
-   (a) an RFC 21 ruling that the departure is RFC 20 §4.10's consequence, with a `decision:` marker
-   at the row: a client then reads `EPERM` from a `GETATTR` or `READ`, never renegotiating, which
-   is what a client walking in by `LOOKUP` never meets, since the `LOOKUP` into the share is refused
-   first and renegotiates; (b) **contrary to CLAUDE.md's architecture invariant 2, so not
-   offered**: a flavour check at the put-filehandle operations, which CLAUDE.md rules out because
-   `NFS4ERR_WRONGSEC` at `PUTFH` sends the client to `SECINFO` rather than to a stronger flavour;
-   (c) `ErrWrongSecurity` answered `NFS4ERR_ACCESS` off the operations RFC 8881 allows
-   `NFS4ERR_WRONGSEC` on, which keeps to RFC 8881 and gives the application `EACCES` where (a)
-   gives `EPERM`; it needs a row the members' table can key by operation, and its own RFC 21 §11.5
-   text. Recommended: (c), now that (a)'s premise, renegotiation from any operation, is checked
-   false; (a) if a per-operation row is not wanted.
-9. **Pending the user's answer: wrong-type statuses.** RFC 21 §11.5 has no row for
-   `NFS4ERR_SYMLINK` (a `LOOKUP` from a symlink, I/O on one) or `NFS4ERR_WRONG_TYPE` (I/O on a
-   file that is not regular, NFSv4.1 on), and the service answers such a case `ErrNotDir`,
-   `ErrIsDir` or `ErrInvalid`, which names no type, so the adapter cannot tell a symlink without a
-   branch on the file's type (rule 13). Recommended: an RFC 17 cause on those errors naming a
-   symlink, and RFC 21 §11.5 rows mapping it, `NFS4ERR_INVAL` on NFSv4.0 for `WRONG_TYPE`, with
-   point 7's texts; until then R62's rows stand and a client reads `NFS4ERR_NOTDIR` or
-   `NFS4ERR_INVAL`, which Linux turns into `ENOTDIR` and `EINVAL` (from memory).
-10. **Pending the user's answer: `core` decodes a member before checking its `Versions`.**
+   operation `nfs4_map_errors` turns it into `EPERM` for the application. Decided (Lucian, 30 Nov
+   2026): option (a), not the (c) this point recommended. `ErrWrongSecurity` stays
+   `NFS4ERR_WRONGSEC` on whatever operation meets it; RFC 21 §10 rules that the departure from RFC
+   8881 §2.6.3.1 follows from RFC 20 §4.10, §11.5's row cites the ruling, and the code carries a
+   `decision:` marker at the row (D23). A client walking in by `LOOKUP` is refused at the `LOOKUP`
+   into the share and renegotiates; only one presenting a handle it already holds meets the status
+   on another operation, and reads `EPERM`. RFC 21 §13's `HostCall` row already expects
+   `NFS4ERR_WRONGSEC` on a `LOCK`, which is not among RFC 8881's operations. Not taken: (b),
+   **contrary to CLAUDE.md's architecture invariant 2, so never offered**: a flavour check at the
+   put-filehandle operations, which CLAUDE.md rules out because `NFS4ERR_WRONGSEC` at `PUTFH` sends
+   the client to `SECINFO` rather than to a stronger flavour; (c) `ErrWrongSecurity` answered
+   `NFS4ERR_ACCESS` off the operations RFC 8881 allows `NFS4ERR_WRONGSEC` on, which keeps to RFC
+   8881 and gives the application `EACCES` where (a) gives `EPERM`. (c) is not taken because it
+   needs a row the members' table keys by operation and its own §11.5 text for no gain in what the
+   application can do, it would turn §13's `LOCK` row into `NFS4ERR_ACCESS`, and the status would
+   blame the file's permissions rather than the flavour, the diagnostic RFC 21 §10 keeps for NFSv3
+   with `AUTH_TOOWEAK`. No change to any figure: R62's row already answered `NFS4ERR_WRONGSEC`.
+9. **Settled: wrong-type statuses (R73).** RFC 21 §11.5 had no row for `NFS4ERR_SYMLINK` (a
+   `LOOKUP` from a symlink, I/O on one) or `NFS4ERR_WRONG_TYPE` (I/O on a file that is not regular,
+   NFSv4.1 on), and the service answers such a case `ErrNotDir`, `ErrIsDir` or `ErrInvalid`, which
+   names no type, so the adapter could not tell a symlink without a branch on the file's type (rule
+   13). Decided (Lucian, 30 Nov 2026): as this point recommended, an RFC 17 cause on those errors
+   naming a symlink, RFC 17 §4.3's `TypeError{Err, Symlink}`, which the service returns whenever it
+   refuses a call for the type of a file one of its handles names (T5.2), and RFC 21 §11.5 rows
+   mapping it: `NFS4ERR_SYMLINK` for a symbolic link on every minor version, and for any other type
+   `NFS4ERR_WRONG_TYPE` from NFSv4.1 and `NFS4ERR_INVAL` over NFSv4.0, in point 7's pull request.
+   The rows land in T5.1 (`ErrNotDir`, for `LOOKUP`) and T5.5 (`ErrInvalid`, first for a `SETATTR`
+   of `size`, then `READ` and `WRITE` in T5.8). Figures: T5.2 holds the service's `TypeError` in the
+   0.25 man-days the nested-share case no longer takes (point 1), and T5.5's row adds 0.25
+   man-days to the epic's figure.
+10. **Settled: `core` decodes a member before checking its `Versions`.**
     `core`'s `members()` decodes every member with `op.Decode(rest, v)` before any runs
     (`internal/adapter/core/compound.go`), and `check()`, which answers `ErrVersion`, runs later,
     per member, at run time. E1's D6 has a code of a later minor version reach its row and be
     refused there by `Versions`, but a row with arguments of its own, `SECINFO_NO_NAME` here, is
     decoded first: under NFSv4.0 with too few bytes or a style that is no enum value, `Decode`
     fails and the member is answered `NFS4ERR_BADXDR`, not R63's `NFS4ERR_OP_ILLEGAL`. D13's
-    not-supported rows are safe, since their argument type takes the rest of the compound. The
-    change: `members()` checks `op.Versions` against `v` before `Decode`, and treats a mismatch as
-    E1's D5 treats `ILLEGAL`, the member taking the rest of the compound, and refused with `core`'s
-    version error, which the protocol's members' table answers (NFSv4's row: `NFS4ERR_OP_ILLEGAL`),
-    so `core` names no NFS status and SMB's compounds, which run through the same `members()`, keep
-    their own table's answer. Recommended owner: E1, by an amendment to its D6, whose statement the
-    change makes true, priced there (about 0.25 man-days, estimated); the alternative is RFC 20's
-    plan, which owns `core`. Not in this epic's figure. T5.9's R63 cases wait for it.
+    not-supported rows are safe, since their argument type takes the rest of the compound.
+    Decided (Lucian, 30 Nov 2026): as this point recommended, `members()` checks `op.Versions`
+    against `v` before `Decode`, and treats a mismatch as E1's D5 treats `ILLEGAL`, the member
+    taking the rest of the compound, refused with `core`'s version error, which the protocol's
+    members' table answers (NFSv4's row: `NFS4ERR_OP_ILLEGAL`), so `core` names no NFS status and
+    SMB's compounds, which run through the same `members()`, keep their own table's answer. E1
+    owns it, by an amendment to its D6, whose statement the change makes true, priced there as
+    T1.4 (0.25 man-days), outside this epic's figure; the alternative was RFC 20's plan, which owns
+    `core`. T5.9's R63 cases wait for T1.4.
 11. **Settled: what `LOOKUPP` at a share's root reads.** RFC 17 §3.0 has no rule of the service
     read `Call.Protocol` (#5726), while §5.10's `Lookup` answered `..` at a share's root by
     protocol. Decided (Marco): neither a separate `Call` field nor dropping the walk up, but one
