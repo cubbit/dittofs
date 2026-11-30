@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -98,3 +99,191 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 	}
 	return keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: id, Fingerprint: fp}, nil
 }
+
+// errStaleRewrap ends a re-wrap's change that found a record wrapped under
+// another master key with no new wrap made for it yet.
+var errStaleRewrap = errors.New("provider: a record to re-wrap has no wrap yet")
+
+// RotateMasterKey re-wraps, under the custody's primary master key, every key
+// record of every namespace of the configuration whose stored wrap names
+// another master key, through the writer, so each re-wrapped record is in its
+// namespace's keys object before it commits (RFC 5 Appendix B.3). It changes
+// no key and no stored body, and leaves a clear chunk-ID key and a destroyed
+// record as they are. Each re-wrap is made once and counted once as a wrap;
+// a namespace whose records another writer changes meanwhile re-wraps only
+// what changed. A namespace already re-wrapped is skipped, so a rotation cut
+// short is finished by running it again. With the key-file escrow gate shut,
+// a configuration where any namespace encrypts is ErrNotEscrowed before any
+// wrap; a re-wrap the primary's wrap count refuses is keys.ErrWrapLimit, the
+// namespaces not reached staying under the master key they were under.
+func (p *Provider) RotateMasterKey(ctx context.Context) error {
+	primary, err := p.custody.primary(ctx)
+	if err != nil {
+		return fmt.Errorf("provider: read the primary master key: %w", err)
+	}
+	type nsRows struct {
+		ns   entity.NamespaceID
+		rows []Row
+	}
+	var todo []nsRows
+	encrypting := false
+	err = p.walk(ctx, func(ns entity.NamespaceID, rows []Row) error {
+		todo = append(todo, nsRows{ns, rows})
+		encrypting = encrypting || encrypts(newSet(rows, nil))
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := p.wrapGate(encrypting); err != nil {
+		return err
+	}
+	for _, t := range todo {
+		if err := p.rewrap(ctx, t.ns, t.rows, primary); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// walk calls fn with the key records of every namespace of the
+// configuration, those KeyRecords.Namespaces lists for Deps.Store, stopping at
+// fn's first error.
+//
+// ponytail: loads every namespace of the configuration, one Load each, for
+// every master-key rotation and every Reconfigure that drops a key file.
+// Index the records by master key ID when a rotation over the namespaces
+// shows the walk in a profile.
+func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows []Row) error) error {
+	if p.store == ([16]byte{}) {
+		return errors.New("provider: Deps.Store names no remote store, so the configuration's namespaces cannot be walked")
+	}
+	nss, err := p.records.Namespaces(ctx, p.store)
+	if err != nil {
+		return fmt.Errorf("provider: list the namespaces of the configuration: %w", err)
+	}
+	for _, ns := range nss {
+		rows, err := p.records.Load(ctx, ns)
+		if err != nil {
+			return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		}
+		if err := fn(ns, rows); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rewrap re-wraps under primary every record of ns, whose rows were last
+// read as rows, that names another master key, through the writer. made
+// keeps each new record by the old one it replaces, so a change run again on
+// unchanged records wraps nothing more; a record the change finds with no new
+// one is wrapped on the next try, against the rows then read.
+func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte) error {
+	made := make(map[string][]byte)
+	for {
+		if err := p.wrapAgain(ctx, ns, rows, primary, made); err != nil {
+			return err
+		}
+		err := p.write(ctx, ns, func(rows []Row) ([]Row, error) {
+			var out []Row
+			for _, row := range rows {
+				stale, _, err := p.stale(ns, row, primary)
+				if err != nil {
+					return nil, err
+				}
+				if !stale {
+					continue
+				}
+				rec, ok := made[rewrapKey(row)]
+				if !ok {
+					return nil, errStaleRewrap
+				}
+				out = append(out, Row{Kind: row.Kind, ID: row.ID, State: row.State, Record: rec})
+			}
+			return out, nil
+		})
+		if !errors.Is(err, errStaleRewrap) {
+			return err
+		}
+		if rows, err = p.records.Load(ctx, ns); err != nil {
+			return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		}
+	}
+}
+
+// wrapAgain makes, in one wrap under primary, the new record of every row of
+// ns that names another master key and has none in made yet, and adds them to
+// made.
+func (p *Provider) wrapAgain(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte, made map[string][]byte) error {
+	var todo []Row
+	var recs []keyRecord
+	var seals []sealIn
+	defer func() {
+		for _, s := range seals {
+			clear(s.key)
+		}
+	}()
+	for _, row := range rows {
+		stale, rec, err := p.stale(ns, row, primary)
+		if err != nil {
+			return err
+		}
+		if !stale || made[rewrapKey(row)] != nil {
+			continue
+		}
+		aad := wrapAAD(ns[:], row.Kind, row.ID)
+		key, err := p.unwrap(ctx, rec.key, aad)
+		if err != nil {
+			return fmt.Errorf("provider: %s %x of namespace %s: %w: %w", row.Kind, row.ID, ns, keys.ErrMaterialUnavailable, err)
+		}
+		if fingerprint(key) != rec.fingerprint {
+			clear(key)
+			return fmt.Errorf("provider: %s %x of namespace %s no longer matches its recorded fingerprint: %w", row.Kind, row.ID, ns, keys.ErrMaterialUnavailable)
+		}
+		todo, recs, seals = append(todo, row), append(recs, rec), append(seals, sealIn{aad: aad, key: key})
+	}
+	if len(seals) == 0 {
+		return nil
+	}
+	wraps, err := p.wrap(ctx, seals...)
+	if err != nil {
+		return err
+	}
+	for i, row := range todo {
+		s, err := parseStoredWrap(wraps[i])
+		if err != nil {
+			return err
+		}
+		rec := recs[i]
+		rec.masterKeyID, rec.key = bytes.Clone(s.masterKeyID), wraps[i]
+		made[rewrapKey(row)] = rec.encode()
+	}
+	return nil
+}
+
+// stale reports whether row, one of ns's records, is wrapped under a master
+// key other than primary, and returns its record. A clear key and a destroyed
+// record are never stale.
+//
+// decision: under a key file, a record wrapped under a master key no key file
+// held holds is not stale: it is a record of another configuration, which
+// the listing reaches when its namespace record is gone, and this provider
+// must never wrap it under its own key. Its own records are under keys it
+// holds, since Reconfigure refuses to drop one that still wraps a record.
+func (p *Provider) stale(ns entity.NamespaceID, row Row, primary []byte) (bool, keyRecord, error) {
+	if row.State == stateDestroyed {
+		return false, keyRecord{}, nil
+	}
+	rec, err := decodeKeyRecord(row.Record)
+	if err != nil {
+		return false, keyRecord{}, fmt.Errorf("provider: %s %x of namespace %s: %w: %w", row.Kind, row.ID, ns, keys.ErrMaterialUnavailable, err)
+	}
+	if len(rec.masterKeyID) == 0 || bytes.Equal(rec.masterKeyID, primary) || (p.kf != nil && !p.kf.holds(rec.masterKeyID)) {
+		return false, rec, nil
+	}
+	return true, rec, nil
+}
+
+// rewrapKey names a record a re-wrap replaces: its kind, ID and bytes.
+func rewrapKey(row Row) string { return row.Kind + "\x00" + row.ID + "\x00" + string(row.Record) }

@@ -257,6 +257,7 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 		if p.cache.epochs[ns] == epoch {
 			set := newSet(rows, p.cache.sets[ns])
 			p.cache.sets[ns] = set
+			p.noteEncrypting(set)
 			p.cache.mu.Unlock()
 			return set, nil
 		}
@@ -337,6 +338,7 @@ func (p *Provider) commit(ctx context.Context, ns entity.NamespaceID, fn func(se
 		return err
 	}
 	p.cache.sets[ns] = newSet(append(seen[:len(seen):len(seen)], out...), p.cache.sets[ns])
+	p.noteEncrypting(p.cache.sets[ns])
 	return nil
 }
 
@@ -496,4 +498,12 @@ func encrypts(set map[slot]*entry) bool {
 		}
 	}
 	return false
+}
+
+// noteEncrypting records that a namespace of the configuration encrypts once
+// set, one namespace's records, holds a data or chunking key.
+func (p *Provider) noteEncrypting(set map[slot]*entry) {
+	if encrypts(set) {
+		p.encrypting.Store(true)
+	}
 }

@@ -61,10 +61,8 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 	if len(existing) > 0 {
 		return holds(ns, existing, kinds, encrypts)
 	}
-	if encrypts {
-		if err := p.checkEscrow(); err != nil {
-			return err
-		}
+	if err := p.wrapGate(encrypts); err != nil {
+		return err
 	}
 
 	made := make([][]byte, len(kinds))

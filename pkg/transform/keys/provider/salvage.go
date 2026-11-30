@@ -30,6 +30,9 @@ var _ keys.SalvageWrapper = (*Provider)(nil)
 // configuration ID when they span several, none when none has a master key.
 // Revisit when RFC 5 states which master key it means.
 func (p *Provider) WrapSalvageKey(ctx context.Context, export []byte) (key, wrap []byte, err error) {
+	if err := p.wrapGate(false); err != nil {
+		return nil, nil, err
+	}
 	key = make([]byte, 32)
 	if _, err := io.ReadFull(p.rand, key); err != nil {
 		clear(key)
