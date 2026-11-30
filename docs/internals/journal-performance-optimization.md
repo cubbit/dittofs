@@ -729,6 +729,53 @@ does not help, so the lever may be the completion section's length (`Track`, its
 ledger) rather than the count of crossings; a batch shortens both. Prototype it behind the warm
 bench at w16-s1 on the reference host before any RFC question.
 
+**Built and refuted (2026-11-30).** The prototype, commits `acbd865a0` and `fa398b00d`, reverted
+right after them, kept each writer's encode and `pwrite` outside the lock. A writer queued its
+section, either a reservation or a successful completion, on a lock-free stack. The goroutine
+that won the combiner role by compare-and-swap ran every queued section in one hold of
+`appendMu`. It then woke each waiter on its own buffered channel and handed the role to the next
+batch, or stored false and checked the queue again. The uncontended path ran from the caller's
+own stack, with no allocation.
+
+The combiner served only the plain fit. A closed or stopped stream, a seal in flight, a roll
+already started, or a record that had to be split or rolled went back to the append's own loop.
+Failed writes kept their own locked completion. Three tests held the combiner role to put a whole
+batch in its queue: a roll in the middle of a batch, a close while requests were queued, and a
+failed write inside a batch. Each failed on its assertion when its guard was removed. An
+independent review found no lost wake-up, pool-reuse or invariant bug. It did find that a writer
+the combiner served never takes `appendMu` itself, so the lock-order recorder stops checking that
+writer's held locks.
+
+What it did:
+
+- **Lock delay fell, wall time did not.** The VM mutex profile at 4 KiB, w16-s1 and 200,000 writes
+  showed total delay down from 9.6 s to 6.9 s. Combining the completion alone halved it, from
+  7.5 s to 3.9 s. The CPU stayed at about 230–280% of 400%.
+- **Medians rose and the p99 fell: writers waited for a batch instead of for the lock.** On both
+  boxes, the n=20 runs alternated which build went first in each pair:
+
+| Row (n=20) | VM ns/op | VM p50 | VM p99 | Mac ns/op | Mac p50 | Mac p99 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 4k w1-s1 | 2.50 → 2.49 µs (~) | ~ | ~ | 1.90 → 1.94 µs (+2.1%, p=0.050) | ~ | ~ |
+| 4k w16-s1 | 3.66 → 3.88 µs (~, p=0.19) | +86% (p=0.000) | **−20% (p=0.002)** | 2.75 → 2.88 µs (**+4.9%, p=0.011**) | +40% | **−21% (p=0.000)** |
+| 4k w16-s16 | ~ | ~ | ~ | ~ | ~ | ~ |
+| 64k w1-s1 | ~ | ~ | ~ | ~ | ~ | ~ |
+| 64k w16-s1 | 5.09 → 5.37 µs (~, p=0.063) | +157% | **−36% (p=0.000)** | 3.18 → 3.61 µs (**+13.6%, p=0.000**) | +53% | ~ |
+| 64k w16-s16 | ~ | ~ | ~ | ~ | ~ | ~ |
+
+The issue's gate needs 1.25× in ns at 4 KiB, 16 writers. Neither box comes close, and the Mac
+is slower. Load during the runs: the VM's own load average was 0.6–2.6 on 4 vCPUs, while its
+host carried other work. The Mac was at 7.6–9.3 on 10 cores. The spreads were ±3–32%.
+
+This confirms what the leave experiment above suggested. The append lock's hand-offs are not
+the serial time at 16 writers: they can be removed, and every write still costs the same.
+Whatever caps the w16 rows lies elsewhere. The Ps stay half idle, so the next places to measure
+are the scheduler's park and wake, the capacity sections and the publish. **Reopen** only with a
+profile where the time between the append lock's sections, measured by a trace rather than by
+the mutex profile's delay, is a large share of the wall time per write. One example is the
+reference host, with more cores and a cheaper `pwrite`. The prototype commits still exist in the
+branch's history for that run.
+
 **Not checked**: the reference host, where more cores and a cheaper `pwrite` change both the
 queue and the Go share; a quiet box (every figure here carries other work's noise); Linux
 amd64.
