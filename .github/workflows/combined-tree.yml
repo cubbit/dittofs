@@ -50,7 +50,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # decision: go.mod's toolchain release, as tests.yml has, rather than a
       # floating 1.26.x, which resolves to whichever 1.26 the machine already has.
@@ -77,7 +77,7 @@ jobs:
       # Shallow on purpose: selection reads the GitHub API and touches no
       # history, and most runs end at the next step.
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
 

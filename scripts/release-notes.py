@@ -11,6 +11,33 @@ Usage: release-notes.py vX.Y.Z < body.md > new-body.md
 import re
 import sys
 
+# GitHub refuses a release body over 125,000 characters; stay below it.
+LIMIT = 124_000
+
+
+FOOTER = "---\n\n**Full Changelog**"
+
+
+def capped(text, tag):
+    """Cuts text to LIMIT characters, so the edit that writes it cannot be
+    refused. The cut takes the end of the commit list and keeps GoReleaser's
+    footer (the compare link, the verification steps, the image list); a note
+    in its place links the changelog."""
+    if len(text) <= LIMIT:
+        return text
+    i = text.rfind(FOOTER)
+    head, footer = (text[:i], text[i:]) if i >= 0 else (text, "")
+    note = (f"\n\n_These notes were cut to fit GitHub's release size limit. "
+            f"See [CHANGELOG.md](https://github.com/cubbit/dittofs/blob/{tag}/CHANGELOG.md) "
+            f"and the commits of [{tag}](https://github.com/cubbit/dittofs/commits/{tag})._\n\n")
+    room = LIMIT - len(note) - len(footer)
+    head = head[:max(room, 0)]
+    # Never end inside a code fence: an odd count of fences leaves one open.
+    if head.count("```") % 2:
+        head = head[:head.rfind("```")]
+    return (head.rstrip() + note + footer)[:LIMIT]
+
+
 tag = sys.argv[1]
 version = tag.removeprefix("v")
 body = sys.stdin.read()
@@ -27,7 +54,7 @@ for line in open("CHANGELOG.md", encoding="utf-8"):
 
 if not section:
     # No curated entry for this version: leave the commit-generated body alone.
-    sys.stdout.write(body)
+    sys.stdout.write(capped(body, tag))
     sys.exit(0)
 
 # GitHub keeps single line breaks in release notes, so join the hard-wrapped
@@ -50,4 +77,4 @@ notes = re.sub(r"\]\(((?:docs|cmd|pkg|internal)/[^)]+)\)",
 notes = f"## What's new\n\n{notes}\n\n"
 marker = "### Installation"
 i = body.find(marker)
-sys.stdout.write(body[:i] + notes + body[i:] if i >= 0 else notes + body)
+sys.stdout.write(capped(body[:i] + notes + body[i:] if i >= 0 else notes + body, tag))

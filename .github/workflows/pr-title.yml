@@ -7,7 +7,7 @@ name: PR title
 
 on:
   pull_request:
-    branches: [develop, main, feat/storage-v2]
+    branches: [develop, main]
     types: [opened, edited, reopened, synchronize]
   # So the check can be required: a required check a merge queue run never
   # reports holds every group until it times out. In the queue the squashed
@@ -33,7 +33,7 @@ jobs:
       # Full history: the check diffs the branch against its merge base.
       - name: Checkout
         if: github.event_name == 'pull_request'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
