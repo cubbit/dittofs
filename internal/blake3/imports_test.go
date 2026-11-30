@@ -42,7 +42,7 @@ func TestImportRule(t *testing.T) {
 		t.Error(v)
 	}
 
-	unwalked, err := archtest.Unwalked(".")
+	unwalked, err := archtest.Unwalked(".", true)
 	if err != nil {
 		t.Fatal(err)
 	}
