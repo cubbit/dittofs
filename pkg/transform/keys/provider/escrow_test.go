@@ -211,11 +211,14 @@ func TestReconfigure(t *testing.T) {
 		t.Fatalf("wrap before Reconfigure: %v", err)
 	}
 
+	if err := p.CreateKeys(ctx, entity.NewNamespaceID(), false); err != nil {
+		t.Fatalf("CreateKeys of a namespace the master key wraps: %v", err)
+	}
 	if err := p.Reconfigure(ctx, Config{KeyFile: path}); err == nil || !strings.Contains(err.Error(), "no key-file passphrase") {
 		t.Errorf("Reconfigure with no passphrase = %v, want ValidateConfig's refusal", err)
 	}
 	for _, tc := range []struct{ name, path, want string }{
-		{"another key file, dropping the master key with no store to check its records", otherPath, fmt.Sprintf("master key %s of key file %s cannot be dropped", hexID(id), path)},
+		{"another key file, dropping the master key while it wraps a record", otherPath, fmt.Sprintf("key file %s cannot be dropped: master key %s still wraps", path, hexID(id))},
 		{"other bytes under the master key's ID", relabel(t, otherPath, id), "other bytes under master key " + hexID(id)},
 	} {
 		err := p.Reconfigure(ctx, Config{KeyFile: tc.path, Passphrase: passphrase, Escrowed: []Escrow{pass}})

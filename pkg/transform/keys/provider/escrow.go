@@ -265,9 +265,6 @@ func (p *Provider) stillWrapping(ctx context.Context, dropped []*fileKey) error 
 	if len(dropped) == 0 {
 		return nil
 	}
-	if p.store == ([16]byte{}) {
-		return fmt.Errorf("provider: master key %x of key file %s cannot be dropped: Deps.Store names no remote store whose records could be checked", dropped[0].id, dropped[0].file)
-	}
 	return p.walk(ctx, func(ns entity.NamespaceID, rows []Row) error {
 		for _, row := range rows {
 			rec, live, err := liveWrap(ns, row)

@@ -471,23 +471,6 @@ func TestAnUnescrowedKeyFileWrapsNothingWhileANamespaceEncrypts(t *testing.T) {
 	}
 }
 
-// A provider whose Deps name no remote store refuses to rotate, rather than
-// walking no namespace and reporting every record re-wrapped. A walk over the
-// zero store fails here.
-func TestRotateMasterKeyNeedsAStore(t *testing.T) {
-	prof.Watch(t, prof.Options{})
-
-	records := keystest.NewRecords()
-	a := newMasterKey(t)
-	p, err := New(context.Background(), configOf(a, nil, a.pass), Deps{Records: records, Rand: rand.Reader, KeysObjects: newBuckets().objects})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if err := p.RotateMasterKey(context.Background()); err == nil || !strings.Contains(err.Error(), "Deps.Store") {
-		t.Errorf("RotateMasterKey with no store = %v, want it refused naming Deps.Store", err)
-	}
-}
-
 // On kvstore over Badger, 2,500 encrypting namespaces, 10⁴ records, under A;
 // the rotation's commit of one namespace failed beneath kvstore; then a
 // reopened store, a fresh provider and RotateMasterKey again: every record

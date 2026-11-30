@@ -184,9 +184,6 @@ func (p *Provider) anyStale(ns entity.NamespaceID, rows []Row, primary []byte) (
 // Index the records by master key ID when a rotation over the namespaces
 // shows the walk in a profile.
 func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows []Row) error) error {
-	if p.store == ([16]byte{}) {
-		return errors.New("provider: Deps.Store names no remote store, so the configuration's namespaces cannot be walked")
-	}
 	nss, err := p.records.Namespaces(ctx, p.store)
 	if err != nil {
 		return fmt.Errorf("provider: list the namespaces of the configuration: %w", err)
