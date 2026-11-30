@@ -566,7 +566,12 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// refused roll after their versions are drawn. Inside the section the
 	// read is ordered against every other take's grant and every landing's
 	// Wrote, and the section's grants below are what keep two takes on one
-	// stream from claiming one window.
+	// stream from claiming one window. The read stays honest against a roll a
+	// landing is still making only because the stream publishes no room
+	// between a fresh segment's install and its first record's reservation:
+	// the record that rolled owns that window. A stream that published it
+	// here hands a take a window its own pending record consumes, and the
+	// grant sizes its hold a spare short of the rolls its write makes.
 	roomNow := c.cfg.Room(r.Stream)
 	// The record bytes the write will append: the payload's split drawn
 	// from the room the section just read — the first record at most the
