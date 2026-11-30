@@ -21,8 +21,9 @@ there.
 import test, for T3.1 and T3.2. **S2**, epic 2's test foundations: the fault wrapper's `Inject`,
 `Hold` and `Link` over RFC 4's in-memory store and its record of calls in flight, and
 `syncertest`'s frame, for T3.5 onward. **RFC 4 plan epic 6**, `codec.Store` with working bodies,
-for T3.6 and T3.7 only: registering a store through `Register` and fetching need one, and RFC 4
-plan epic 1's stub `codec.New` builds none. **RFC 2 plan epic 2**, which registers the nightly
+for T3.6 and T3.7 only: registering a store through `Register` and fetching need one, and
+`codec.New` builds one from epic 6's T6.3, where `Get` and `Health` are real, and refuses every
+configuration before it. **RFC 2 plan epic 2**, which registers the nightly
 `fuzz` suite, for T3.8's fuzz command. `internal/prof` and Go 1.26's `testing/synctest` are
 already on `feat/storage-v2`.
 **Blocks:** E4, which runs its attempt loop on T3.5's single-attempt path and adds the throttle
@@ -1132,10 +1133,11 @@ A suggestion only: one pull request per subtask works as well.
   judged against the quantum used. §2.10 says nothing is gained above the figure, not that more is
   wrong; an exact maximum costs O(log s) per change of the waiting set.
 - **E3's pool checks wait on RFC 4 plan epic 6 for `Register`.** The RFC 3 plan's §3.3 lets the
-  scheduler's checks run on uploads before `codec.Store` lands, but `Register` takes a `Store` and
-  RFC 4 plan epic 1's stub `codec.New` builds none. So T3.2, T3.5, T3.9 and T3.10 test the
-  unexported registry and halves through `export_test.go`, and only T3.6 and T3.7 go through
-  `Register`.
+  scheduler's checks run on uploads before `codec.Store` lands, but `Register` takes a `Store`, and
+  `codec.New` builds one only from RFC 4 plan epic 6's T6.3, the working codec whose `Get` and
+  `Health` are real; before it, `New` refuses every configuration. So T3.2, T3.5, T3.9 and T3.10
+  test the unexported registry and halves through `export_test.go`, and only T3.6 and T3.7 go
+  through `Register`.
 - **The plan's epic 3 outline moved in four places**, which is why this epic has 10 subtasks and
   33.25 man-days against the plan's 11 and 35. E3 writes only the fixed values it reads (D9); the
   hook for E4's throttle limit is the per-store bound's gate, whose setter E4 adds; joins in the
