@@ -222,6 +222,9 @@ func TestARecordAppendedWhileArmedIsSyncedWithinItsBound(t *testing.T) {
 	r.clock.Advance(core.SyncBound * 2 / 5)
 	b := r.appendWrite(t, file(2), 0, "b") // arrives at 0.9 bound, in the next segment
 	r.clock.Advance(core.SyncBound / 10)   // the timer armed for a fires
+	// The fire's pass arms b's timer before the clock moves again, so the arm
+	// reads the clock where the fire left it.
+	r.armed(t, r.clock.Pending())
 	r.clock.Advance(core.SyncBound * 9 / 10)
 	eventually(t, "b to be synced by 1.9 bounds, a bound after it arrived", func() bool { return r.d.Durable(b) })
 	if !r.survives(t, b) {
@@ -252,11 +255,12 @@ func TestBoundSyncsStayABoundApart(t *testing.T) {
 	h := r.seam.HoldFirst(t, kit.OpSync, format.SegmentName(a.Segment))
 	slow.Store(true)
 	r.clock.Advance(core.SyncBound) // the fire at 1 bound issues its sync at 1.2
+	fired := r.clock.Pending()
 	<-h.Reached()
 	c := r.appendWrite(t, file(2), 0, "c")
 	h.Release()
 	eventually(t, "a's bound sync", func() bool { return r.d.Durable(a) })
-	r.stamped(t, 0)
+	r.armed(t, fired) // c's timer, armed before the clock moves again
 	base := r.syncsOf(a.Segment)
 	r.clock.Advance(core.SyncBound - time.Nanosecond) // just short of 2.2 bounds
 	r.quiet(t, a.Segment, base)
@@ -283,9 +287,14 @@ func TestARecordAfterAnIdleStreamGetsAWholeBound(t *testing.T) {
 	eventually(t, "a's bound sync", func() bool { return r.d.Durable(a) && r.ledgerLen(0) == 0 })
 
 	r.clock.Advance(10 * core.SyncBound)
-	base := r.syncsOf(a.Segment)
+	base, mid := r.syncsOf(a.Segment), r.clock.Pending()
 	b := r.appendWrite(t, file(1), 8, "b")
-	r.stamped(t, 0)
+	// The worker arms b's timer, or syncs at once a b stamped from before
+	// the idle time; the clock moves only after either, so the arm reads it
+	// where b arrived.
+	eventually(t, "b's timer to arm or its sync", func() bool {
+		return r.clock.Pending() > mid || r.syncsOf(a.Segment) > base
+	})
 	r.clock.Advance(core.SyncBound - time.Nanosecond)
 	r.quiet(t, b.Segment, base)
 	if r.d.Durable(b) {
