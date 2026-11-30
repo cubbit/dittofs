@@ -28,7 +28,7 @@ var table = []archtest.Row{
 	{Pkg: "pkg/carver/carve", Reach: []string{"internal/blake3", "pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/chunker", Reach: []string{"pkg/carver/internal/params"}, Tests: chunkerTests, TestLibs: archtest.EntityLibs()},
 	{Pkg: "pkg/carver/assembler", Reach: []string{"pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
-	{Pkg: "pkg/carver/section", Reach: []string{"internal/bytesize", "pkg/carver", "pkg/carver/carve", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
+	{Pkg: "pkg/carver/section", Reach: []string{"internal/blake3", "internal/bytesize", "pkg/carver", "pkg/carver/carve", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/carvetest", Tests: []string{"internal/prof", "internal/blake3"}, TestLibs: blake3Libs},
 	// No other row admits the corpus or its fetch command.
 	{Pkg: "pkg/carver/internal/carvetest/corpus"},
