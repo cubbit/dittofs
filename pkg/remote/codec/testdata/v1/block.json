@@ -14,5 +14,19 @@
     "59d40e151df9e68c40d44554d2f4cd03e1ac11285dc72c9750e4aa3f92921c98",
     "f4ad0e214a34f467feac6a9a211d64906fbd76f201953fd709b689befd4ae7d1"
   ],
-  "name": "7bbc5e67ba316f4c22eb171b89c2ec6738925869ab8d921474d744b712a130d1"
+  "name": "7bbc5e67ba316f4c22eb171b89c2ec6738925869ab8d921474d744b712a130d1",
+  "index": [
+    {
+      "offset": 213,
+      "length": 7
+    },
+    {
+      "offset": 220,
+      "length": 1502
+    },
+    {
+      "offset": 1722,
+      "length": 302
+    }
+  ]
 }

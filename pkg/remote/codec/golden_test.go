@@ -5,18 +5,24 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/transform"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
-// The fixtures under testdata/ are written by the carver's golden-vector
-// script, an implementation of RFC 4 §3.2's layout this package does not
-// share, so a layout change that the encoder and the parser make together
-// fails here even though their round trip still agrees.
+// The fixtures under testdata/v<version>/ are written by
+// pkg/carver/internal/carvetest/gen_vectors.py (run it with `uv run` from the
+// repository root), an implementation of RFC 4 §3.2's layout this package
+// does not share, so a layout change that the encoder and the parser make
+// together fails here even though their round trip still agrees. Each
+// version's directory holds a block with its inputs (block.bin, block.json)
+// and a header alone with its fields (header.bin, header.json).
 
 // unhex decodes a fixture's hex field.
 func unhex(t *testing.T, s string) []byte {
@@ -33,11 +39,21 @@ func readJSON(t *testing.T, path string, v any) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("reading fixture: %v", err)
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
-		t.Fatalf("%s: %v", path, err)
+		t.Fatalf("decoding %s: %v", path, err)
 	}
+}
+
+// readBin is the fixture file at path.
+func readBin(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading fixture: %v", err)
+	}
+	return b
 }
 
 // goldenBlock is a fixture block's inputs, from block.json.
@@ -50,113 +66,144 @@ type goldenBlock struct {
 	Chunks     []string
 	IDs        []string
 	Name       string
+	Index      []struct{ Offset, Length int64 }
+}
+
+// goldenHeader is a fixture header's fields, from header.json.
+type goldenHeader struct {
+	Version uint8
+	Name    string
+	Nonce   string
+	ChainID string `json:"chain_id"`
+	Index   []struct {
+		ID             string
+		Offset, Length uint32
+	}
+	Census []struct {
+		Transform   uint16
+		Version     uint8
+		Fingerprint string
+		Kind        string
+		ID          string
+	}
 }
 
 // goldenRig is a codec under the empty chain whose chunk-ID function and name
 // are keyed by the fixture's chunk-ID key and scope, writing its version.
 func goldenRig(t *testing.T, in goldenBlock) *rig {
+	t.Helper()
 	key, scope := [32]byte(unhex(t, in.ChunkIDKey)), [16]byte(unhex(t, in.Scope))
 	return newRig(t, nil, nil, func(c *Config) {
 		c.ChunkID = func(plain []byte) [32]byte { return chunkIDUnder(key, plain) }
 		c.Name = func(nonce [16]byte, chain [32]byte, ids [][32]byte) remote.Name {
 			return nameUnder(scope, nonce, chain, ids)
 		}
+		// The empty chain's block record holds an empty census.
 		c.Census = func(context.Context, remote.Name) ([]transform.Encoded, error) { return nil, nil }
 		c.Version = in.Version
 	})
 }
 
-// Every stored block fixture decodes through Get to its chunks, and encoding
-// its inputs gives its bytes exactly (RFC 4 §3.5: readers accept every
-// version that may still be stored).
-func TestEveryGoldenBlockDecodesAndItsInputsEncodeToIt(t *testing.T) {
-	dirs, err := filepath.Glob(filepath.Join("testdata", "v*"))
+// Every version's fixtures: its block decodes through Get, whole and by each
+// chunk's range, to its chunks, and encoding its inputs gives its bytes and
+// ranges exactly; its header parses to its fields and re-encodes to its bytes
+// (RFC 4 §3.5: readers accept every version that may still be stored).
+func TestEveryGoldenFixtureDecodesAndReencodes(t *testing.T) {
+	dirs, err := filepath.Glob(filepath.Join("testdata", "v[0-9]*"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(dirs) == 0 {
-		t.Fatal("no fixture under testdata/v*")
+		t.Fatal("no fixture under testdata/v<version>/")
 	}
 	for _, dir := range dirs {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
-			var in goldenBlock
-			readJSON(t, filepath.Join(dir, "block.json"), &in)
-			block, err := os.ReadFile(filepath.Join(dir, "block.bin"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			name := remote.Name(unhex(t, in.Name))
-			cs := make([]remote.Chunk, len(in.Chunks))
-			for i, c := range in.Chunks {
-				cs[i] = remote.Chunk{Hash: [32]byte(unhex(t, in.IDs[i])), Bytes: unhex(t, c)}
-			}
-
-			t.Run("decode", func(t *testing.T) {
-				r := goldenRig(t, in)
-				if err := r.mem.Put(t.Context(), name, bytes.NewReader(block), int64(len(block)), nil); err != nil {
-					t.Fatal(err)
-				}
-				var got []remote.Chunk
-				for c, err := range r.s.Get(t.Context(), name, nil, remote.Meter{}) {
-					if err != nil {
-						t.Fatalf("Get of the golden block: %v", err)
-					}
-					got = append(got, remote.Chunk{Hash: c.Hash, Bytes: bytes.Clone(c.Bytes)})
-				}
-				if len(got) != len(cs) {
-					t.Fatalf("Get yielded %d chunks, want the fixture's %d", len(got), len(cs))
-				}
-				for i := range cs {
-					if got[i].Hash != cs[i].Hash || !bytes.Equal(got[i].Bytes, cs[i].Bytes) {
-						t.Errorf("chunk %d: got hash %x and %d bytes, want the fixture's %x and %d bytes", i, got[i].Hash, len(got[i].Bytes), cs[i].Hash, len(cs[i].Bytes))
-					}
-				}
-			})
-
-			t.Run("encode", func(t *testing.T) {
-				r := goldenRig(t, in)
-				pin := r.pin(t)
-				if id := pin.ID(); hex.EncodeToString(id[:]) != in.ChainID {
-					t.Fatalf("the empty chain's ID %x, want the fixture's %s", id, in.ChainID)
-				}
-				if err := r.s.NewPut(name, [16]byte(unhex(t, in.Nonce)), pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
-					t.Fatalf("Attempt of the golden inputs: %v", err)
-				}
-				if got := r.object(t, name); !bytes.Equal(got, block) {
-					t.Errorf("encoded block differs from the golden one:\n got %x\nwant %x", got, block)
-				}
-			})
+			t.Run("block", func(t *testing.T) { goldenBlockRows(t, dir) })
+			t.Run("header", func(t *testing.T) { goldenHeaderRows(t, dir) })
 		})
 	}
 }
 
-// The golden header, whose census holds an entry with no material and one
-// with material, parses to the fixture's fields and re-encodes to its bytes.
-func TestTheGoldenCensusHeaderParsesAndReencodes(t *testing.T) {
-	var want struct {
-		Version uint8
-		Name    string
-		Nonce   string
-		ChainID string `json:"chain_id"`
-		Index   []struct {
-			ID             string
-			Offset, Length uint32
-		}
-		Census []struct {
-			Transform   uint16
-			Version     uint8
-			Fingerprint string
-			Kind        string
-			ID          string
-		}
+func goldenBlockRows(t *testing.T, dir string) {
+	var in goldenBlock
+	readJSON(t, filepath.Join(dir, "block.json"), &in)
+	block := readBin(t, filepath.Join(dir, "block.bin"))
+	if len(in.IDs) != len(in.Chunks) || len(in.Index) != len(in.Chunks) {
+		t.Fatalf("block.json: %d chunks, %d IDs and %d index entries, want one of each per chunk", len(in.Chunks), len(in.IDs), len(in.Index))
 	}
-	readJSON(t, filepath.Join("testdata", "v1", "header.json"), &want)
-	raw, err := os.ReadFile(filepath.Join("testdata", "v1", "header.bin"))
-	if err != nil {
-		t.Fatal(err)
+	name := remote.Name(unhex(t, in.Name))
+	cs := make([]remote.Chunk, len(in.Chunks))
+	ranges := make([]remote.ChunkRange, len(in.Chunks))
+	for i, c := range in.Chunks {
+		cs[i] = remote.Chunk{Hash: [32]byte(unhex(t, in.IDs[i])), Bytes: unhex(t, c)}
+		ranges[i] = remote.ChunkRange{Hash: cs[i].Hash, Range: remote.Range{Off: in.Index[i].Offset, Len: in.Index[i].Length}}
 	}
 
-	h, err := parseHeader(bytes.NewReader(raw), func(n int) []byte { return make([]byte, n) })
+	t.Run("decode", func(t *testing.T) {
+		r := goldenRig(t, in)
+		if err := r.mem.Put(t.Context(), name, bytes.NewReader(block), int64(len(block)), nil); err != nil {
+			t.Fatalf("storing the golden block: %v", err)
+		}
+		reads := []struct {
+			what string
+			want []remote.ChunkRange
+			exp  []remote.Chunk
+		}{{"whole", nil, cs}}
+		for i, cr := range ranges {
+			reads = append(reads, struct {
+				what string
+				want []remote.ChunkRange
+				exp  []remote.Chunk
+			}{fmt.Sprintf("range of chunk %d", i), []remote.ChunkRange{cr}, cs[i : i+1]})
+		}
+		for _, rd := range reads {
+			what, exp := rd.what, rd.exp
+			var got []remote.Chunk
+			for c, err := range r.s.Get(t.Context(), name, rd.want, remote.Meter{}) {
+				if err != nil {
+					t.Fatalf("Get, %s, of the golden block: %v", what, err)
+				}
+				got = append(got, remote.Chunk{Hash: c.Hash, Bytes: bytes.Clone(c.Bytes)})
+			}
+			if len(got) != len(exp) {
+				t.Fatalf("Get, %s, yielded %d chunks, want %d", what, len(got), len(exp))
+			}
+			for i := range exp {
+				if got[i].Hash != exp[i].Hash || !bytes.Equal(got[i].Bytes, exp[i].Bytes) {
+					t.Errorf("Get, %s, chunk %d: got hash %x and %d bytes, want the fixture's %x and %d bytes", what, i, got[i].Hash, len(got[i].Bytes), exp[i].Hash, len(exp[i].Bytes))
+				}
+			}
+		}
+	})
+
+	t.Run("encode", func(t *testing.T) {
+		r := goldenRig(t, in)
+		if !writeVersion(in.Version, r.s.known) {
+			t.Skipf("format version %d is read, not written, by this binary", in.Version)
+		}
+		pin := r.pin(t)
+		if id := pin.ID(); hex.EncodeToString(id[:]) != in.ChainID {
+			t.Fatalf("the empty chain's ID %x, want the fixture's %s", id, in.ChainID)
+		}
+		put := r.s.NewPut(name, [16]byte(unhex(t, in.Nonce)), pin, seq(cs))
+		if err := put.Attempt(t.Context(), remote.Meter{}); err != nil {
+			t.Fatalf("Attempt of the golden inputs: %v", err)
+		}
+		if got := r.object(t, name); !bytes.Equal(got, block) {
+			t.Errorf("encoded block differs from the golden one:\n got %x\nwant %x", got, block)
+		}
+		if got, _ := put.Stored(); !slices.Equal(got, ranges) {
+			t.Errorf("Stored ranges %v, want the golden index %v", got, ranges)
+		}
+	})
+}
+
+func goldenHeaderRows(t *testing.T, dir string) {
+	var want goldenHeader
+	readJSON(t, filepath.Join(dir, "header.json"), &want)
+	raw := readBin(t, filepath.Join(dir, "header.bin"))
+
+	h, err := parseHeader(bytes.NewReader(raw), makeBuf)
 	if err != nil {
 		t.Fatalf("parseHeader of the golden header: %v", err)
 	}
@@ -187,5 +234,26 @@ func TestTheGoldenCensusHeaderParsesAndReencodes(t *testing.T) {
 	}
 	if got := encodeHeader(nil, h); !bytes.Equal(got, raw) {
 		t.Errorf("re-encoded header differs from the golden one:\n got %x\nwant %x", got, raw)
+	}
+
+	// The put's census, built from the entries in reverse, writes the same
+	// bytes: its order and its no-material entries are D1's.
+	s := &Store{cfg: Config{Namespace: testNS}}
+	var encs []transform.Encoded
+	for _, w := range slices.Backward(want.Census) {
+		e := transform.Encoded{ID: transform.ID(w.Transform), Applied: true, Version: w.Version}
+		if w.Kind != "" {
+			e.Material = []keys.MaterialID{{Namespace: testNS, Kind: w.Kind, ID: string(unhex(t, w.ID)), Fingerprint: [32]byte(unhex(t, w.Fingerprint))}}
+		}
+		encs = append(encs, e)
+	}
+	census, err := s.censusOf(encs)
+	if err != nil {
+		t.Fatalf("censusOf of the golden census: %v", err)
+	}
+	put := *h
+	put.census = census
+	if got := encodeHeader(nil, &put); !bytes.Equal(got, raw) {
+		t.Errorf("header with the put's census differs from the golden one:\n got %x\nwant %x", got, raw)
 	}
 }

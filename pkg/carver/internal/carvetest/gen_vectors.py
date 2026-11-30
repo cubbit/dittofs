@@ -354,6 +354,11 @@ def rfc5_vectors():
     }
 
 
+def census_key(e):
+    """D1's census order: transform ID, version, kind, ID, fingerprint."""
+    return (e["transform"], e["version"], e["kind"], e["id"], e["fingerprint"])
+
+
 def encode_header_v1(name, nonce, chain, index, census):
     """RFC 4 §3.2's header in format version 1: fixed-width, little-endian.
 
@@ -364,11 +369,15 @@ def encode_header_v1(name, nonce, chain, index, census):
     """
     if not 1 <= len(index) <= 1024 or len(census) > 3072:
         raise ValueError("1 to 1,024 index entries and at most 3,072 census entries")
-    census = sorted(census, key=lambda e: (e["transform"], e["version"], e["kind"], e["id"], e["fingerprint"]))
+    census = sorted(census, key=census_key)
+    if len({census_key(e) for e in census}) != len(census):
+        raise ValueError("a census entry appears twice")
     entries = bytearray()
     for e in census:
         if len(e["kind"]) > 32 or len(e["id"]) > 255 or len(e["fingerprint"]) != 32:
             raise ValueError("a kind is at most 32 bytes, an ID 255, a fingerprint 32")
+        if not e["kind"] and (e["id"] or any(e["fingerprint"])):
+            raise ValueError("an entry with no kind has no material: no ID and a zero fingerprint")
         entries += struct.pack("<HB", e["transform"], e["version"]) + e["fingerprint"]
         entries += bytes([len(e["kind"])]) + e["kind"] + bytes([len(e["id"])]) + e["id"]
     rows = b"".join(cid + struct.pack("<II", off, n) for cid, off, n in index)
@@ -407,6 +416,7 @@ def block_v1():
         "chunks": [c.hex() for c in chunks],
         "ids": [i.hex() for i in ids],
         "name": name.hex(),
+        "index": [{"offset": o, "length": n} for _, o, n in index],
     }
 
 
@@ -416,16 +426,26 @@ def census_header_v1():
     entry is never read against a body: the header stands alone."""
     name, nonce, chain = pattern(32, 0x01), pattern(16, 0x21), pattern(32, 0x31)
     cid = pattern(32, 0x41)
+    def entry(transform, version, fingerprint=bytes(32), kind=b"", mid=b""):
+        return {"transform": transform, "version": version, "fingerprint": fingerprint, "kind": kind, "id": mid}
+
+    # Given in reverse of D1's order, and with neighbours that tie on every
+    # field but one, so each step of the order is pinned: transform ID,
+    # version, kind (none before any), ID (bytewise, so "ab" before "b"),
+    # then fingerprint.
     census = [
-        # Given out of order, so the writer's sort is pinned.
-        {"transform": ENCRYPT_ID, "version": 1, "fingerprint": pattern(32, 0x61),
-         "kind": b"data-key", "id": b"data-key-1"},
-        {"transform": ZSTD_ID, "version": 1, "fingerprint": bytes(32), "kind": b"", "id": b""},
+        entry(ENCRYPT_ID, 2, pattern(32, 0x01), b"data-key", b"b"),
+        entry(ENCRYPT_ID, 1, pattern(32, 0x62), b"data-key", b"b"),
+        entry(ENCRYPT_ID, 1, pattern(32, 0x61), b"data-key", b"b"),
+        entry(ENCRYPT_ID, 1, pattern(32, 0x61), b"data-key", b"ab"),
+        entry(ENCRYPT_ID, 1, pattern(32, 0x61), b"chunk-id-key", b"z"),
+        entry(ENCRYPT_ID, 1),
+        entry(ZSTD_ID, 1),
     ]
     length = len(encode_header_v1(name, nonce, chain, [(cid, 0, 0)], census))
     index = [(cid, length, 10)]
     header = encode_header_v1(name, nonce, chain, index, census)
-    ordered = sorted(census, key=lambda e: (e["transform"], e["version"], e["kind"], e["id"], e["fingerprint"]))
+    ordered = sorted(census, key=census_key)
     return header, {
         "version": 1,
         "name": name.hex(),
