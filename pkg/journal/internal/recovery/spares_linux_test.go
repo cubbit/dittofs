@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/platform"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
@@ -58,7 +60,7 @@ func TestSparesPhaseUnlinksASpareWithAnAllocatedHole(t *testing.T) {
 	}
 
 	// The spare: created, allocated whole and synced, so the device holds
-	// every byte of it written.
+	// every byte of it allocated.
 	id := core.SegmentID(6)
 	name := format.SegmentName(id)
 	if f, err = fs.Create(name); err != nil {
@@ -150,5 +152,92 @@ func TestSparesPhaseUnlinksASpareWithAnAllocatedHole(t *testing.T) {
 	}
 	if slices.Contains(names, name) {
 		t.Errorf("spares: the holed spare %s is still in the directory %v, want it unlinked", name, names)
+	}
+}
+
+// TestSparesPhaseConditionsEachAllocatedSpare plants three spares of the cap
+// over the operating system's own storage, each as the pool may leave one:
+// allocated and never written, as the maker makes it; written with zeros end
+// to end and synced, as the conditioning leaves it; and written over its first
+// half only, as a crash in the middle of its conditioning leaves it. The phase
+// adopts all three and unlinks none — an unwritten extent reads as zeros and
+// is no hole — and conditions the two it reads allocated before adopting
+// them, so every spare the open hands the pool is conditioned and every block
+// of it written.
+func TestSparesPhaseConditionsEachAllocatedSpare(t *testing.T) {
+	dir := t.TempDir()
+	fs := platform.NewOS(dir)
+
+	f, err := fs.Create(format.FormatFileName)
+	if err != nil {
+		t.Fatalf("fixture: create %s: %v", format.FormatFileName, err)
+	}
+	if _, err := f.WriteAt(
+		format.AppendFormatFile(nil, format.FormatFile{Identity: journalID, Installation: install}),
+		0,
+	); err != nil {
+		t.Fatalf("fixture: write %s: %v", format.FormatFileName, err)
+	}
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+		t.Fatalf("fixture: %s: %v", format.FormatFileName, err)
+	}
+
+	const allocated, conditioned, half = core.SegmentID(6), core.SegmentID(7), core.SegmentID(8)
+	for _, s := range []struct {
+		id      core.SegmentID
+		written int64
+	}{{allocated, 0}, {conditioned, testCap}, {half, testCap / 2}} {
+		name := format.SegmentName(s.id)
+		f, err := fs.Create(name)
+		if err != nil {
+			t.Fatalf("fixture: create %s: %v", name, err)
+		}
+		if err := f.Allocate(0, testCap); err != nil {
+			t.Fatalf("fixture: allocate %s: %v", name, err)
+		}
+		if s.written > 0 {
+			if _, err := f.WriteAt(make([]byte, s.written), 0); err != nil {
+				t.Fatalf("fixture: write %s: %v", name, err)
+			}
+		}
+		if err := errors.Join(f.Sync(), f.Close()); err != nil {
+			t.Fatalf("fixture: %s: %v", name, err)
+		}
+	}
+	if err := fs.SyncDir(); err != nil {
+		t.Fatalf("fixture: sync dir: %v", err)
+	}
+
+	st, err := Run(context.Background(), Deps{
+		FS:         fs,
+		Clock:      kit.NewStopwatchClock(),
+		SegmentCap: testCap,
+	}, core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run over the three spares: %v", err)
+	}
+	want := []AdoptedSpare{
+		{ID: allocated, Class: segment.Content, Grade: segment.Conditioned},
+		{ID: conditioned, Class: segment.Content, Grade: segment.Conditioned},
+		{ID: half, Class: segment.Content, Grade: segment.Conditioned},
+	}
+	if got := st.Spares.Adopted; !slices.Equal(got, want) {
+		t.Errorf("spares: the adoptions are %+v, want %+v: every spare whole, and conditioned by the open", got, want)
+	}
+	for _, id := range []core.SegmentID{allocated, conditioned, half} {
+		f, err := fs.Open(format.SegmentName(id))
+		if err != nil {
+			t.Fatalf("open spare %d: %v", id, err)
+		}
+		written, werr := f.(gradeProber).Written()
+		if err := errors.Join(werr, f.Close()); err != nil {
+			t.Fatalf("the grade of spare %d: %v", id, err)
+		}
+		if !written {
+			t.Errorf("spares: spare %d holds an unwritten extent after the open, want every block written", id)
+		}
+	}
+	if len(st.Spares.Unlinked) != 0 {
+		t.Errorf("spares: the phase unlinked %v, want none: an unwritten extent is allocated, never a hole", st.Spares.Unlinked)
 	}
 }
