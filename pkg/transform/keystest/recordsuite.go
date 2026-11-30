@@ -115,8 +115,18 @@ func pair(ctx context.Context, v view, a, b entity.NamespaceID, fa, fb update) (
 	var ra, rb atomic.Int32
 	errs := make(chan error, 2)
 
-	go func() { errs <- v.Update(ctx, a, hold(&ra, fa)) }()
-	go func() { errs <- v.Update(ctx, b, hold(&rb, fb)) }()
+	// An Update that returns without running fn never arrives, so it is
+	// counted as arrived once it returns: the other stops holding at once,
+	// and the goroutine waiting on both ends.
+	run := func(ns entity.NamespaceID, runs *atomic.Int32, f update) {
+		err := v.Update(ctx, ns, hold(runs, f))
+		if runs.Load() == 0 {
+			arrived.Done()
+		}
+		errs <- err
+	}
+	go run(a, &ra, fa)
+	go run(b, &rb, fb)
 
 	err = errors.Join(<-errs, <-errs)
 
