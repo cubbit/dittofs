@@ -29,7 +29,7 @@ const proxyHTML413 = "<html>\r\n<head><title>413 Request Entity Too Large</title
 func faulted(t *testing.T, effect s3fault.Effect) (*s3.Client, *s3fault.Bucket) {
 	t.Helper()
 
-	b := s3fault.FreshBucket(t)
+	b := s3fault.FreshBucket(t, s3fault.Emulator(t))
 	body := []byte("block bytes")
 	var sum [4]byte
 	binary.BigEndian.PutUint32(sum[:], crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli)))

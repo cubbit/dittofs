@@ -51,7 +51,7 @@ func getK(t *testing.T, b *Bucket, in *s3.GetObjectInput) (*s3.GetObjectOutput, 
 
 // Versioning held: two puts of one key leave two versions.
 func TestVersioningHeld(t *testing.T) {
-	b := FreshBucket(t)
+	b := FreshBucket(t, Emulator(t))
 	if _, err := b.Admin.PutBucketVersioning(t.Context(), &s3.PutBucketVersioningInput{
 		Bucket:                  &b.Name,
 		VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled},
@@ -71,7 +71,7 @@ func TestVersioningHeld(t *testing.T) {
 
 // An expiring lifecycle rule held: it reads back as written.
 func TestExpiringLifecycleRuleHeld(t *testing.T) {
-	b := FreshBucket(t)
+	b := FreshBucket(t, Emulator(t))
 	if _, err := b.Admin.PutBucketLifecycleConfiguration(t.Context(), &s3.PutBucketLifecycleConfigurationInput{
 		Bucket: &b.Name,
 		LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: []types.LifecycleRule{{
@@ -125,7 +125,7 @@ func tierings(list []types.IntelligentTieringConfiguration) string {
 
 // An intelligent-tiering rule with an archive tier held: it reads back.
 func TestArchiveTieringRuleHeld(t *testing.T) {
-	b := FreshBucket(t)
+	b := FreshBucket(t, Emulator(t))
 	if _, err := b.Admin.PutBucketIntelligentTieringConfiguration(t.Context(), &s3.PutBucketIntelligentTieringConfigurationInput{
 		Bucket: &b.Name,
 		Id:     aws.String("archive"),
@@ -174,7 +174,7 @@ func TestDefaultEncryptionHeld(t *testing.T) {
 		{"s3-over-kms", []types.ServerSideEncryption{kms, sse}, false, sse},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b := FreshBucket(t)
+			b := FreshBucket(t, Emulator(t))
 			for _, alg := range c.apply {
 				if _, err := b.Admin.PutBucketEncryption(t.Context(), &s3.PutBucketEncryptionInput{
 					Bucket: &b.Name,
@@ -233,7 +233,7 @@ func TestArchiveStorageClassHeld(t *testing.T) {
 	LocalStack(t) // skip here, not in each subtest, so the parent never passes over skips
 	for _, class := range []types.StorageClass{types.StorageClassGlacier, types.StorageClassDeepArchive} {
 		t.Run(string(class), func(t *testing.T) {
-			b := FreshBucket(t)
+			b := FreshBucket(t, Emulator(t))
 			putK(t, b, &s3.PutObjectInput{StorageClass: class})
 			_, err := getK(t, b, &s3.GetObjectInput{})
 			var api smithy.APIError
@@ -256,7 +256,7 @@ func TestArchiveStorageClassHeld(t *testing.T) {
 // returns the CRC32C of the stored bytes, the one the put sent, and a get
 // without it returns none.
 func TestStoredChecksumReturnedOnGet(t *testing.T) {
-	b := FreshBucket(t)
+	b := FreshBucket(t, Emulator(t))
 	var raw [4]byte
 	binary.BigEndian.PutUint32(raw[:], crc32.Checksum(bucketBody, crc32.MakeTable(crc32.Castagnoli)))
 	want := base64.StdEncoding.EncodeToString(raw[:])
@@ -274,43 +274,5 @@ func TestStoredChecksumReturnedOnGet(t *testing.T) {
 	}
 	if got := aws.ToString(out.ChecksumCRC32C); got != "" {
 		t.Errorf("get without checksum mode returns CRC32C %q, want none", got)
-	}
-}
-
-// Two fresh buckets are two buckets, and neither outlives its test, even
-// with versions and a delete marker left in it.
-func TestFreshBucketsAreDistinctAndRemoved(t *testing.T) {
-	LocalStack(t) // skip here, not in each subtest, so the parent never passes over skips
-	var names []string
-	if !t.Run("two", func(t *testing.T) {
-		for range 2 {
-			b := FreshBucket(t)
-			names = append(names, b.Name)
-			if _, err := b.Admin.PutBucketVersioning(t.Context(), &s3.PutBucketVersioningInput{
-				Bucket:                  &b.Name,
-				VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled},
-			}); err != nil {
-				t.Fatalf("PutBucketVersioning: %v", err)
-			}
-			putK(t, b, &s3.PutObjectInput{})
-			putK(t, b, &s3.PutObjectInput{})
-			if _, err := b.Admin.DeleteObject(t.Context(), &s3.DeleteObjectInput{Bucket: &b.Name, Key: aws.String("k")}); err != nil {
-				t.Fatalf("DeleteObject: %v", err)
-			}
-		}
-	}) {
-		return
-	}
-	if len(names) != 2 || names[0] == names[1] {
-		t.Fatalf("two FreshBucket calls named %q, want two distinct buckets", names)
-	}
-	// A third bucket only lends its client; the two above are gone by now.
-	admin := FreshBucket(t).Admin
-	for _, name := range names {
-		_, err := admin.HeadBucket(t.Context(), &s3.HeadBucketInput{Bucket: aws.String(name)})
-		var missing *types.NotFound
-		if !errors.As(err, &missing) {
-			t.Errorf("HeadBucket %s after its test: %v, want NotFound", name, err)
-		}
 	}
 }

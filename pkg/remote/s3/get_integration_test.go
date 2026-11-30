@@ -34,7 +34,7 @@ func newGetRig(t *testing.T) *lsRig {
 	// Before the watch, as newLSRig says.
 	endpoint, transport := s3fault.LocalStack(t)
 	prof.Watch(t, prof.Options{})
-	b := s3fault.FreshBucket(t)
+	b := s3fault.FreshBucket(t, s3fault.Emulator(t))
 
 	tr := transport()
 	t.Cleanup(tr.CloseIdleConnections)

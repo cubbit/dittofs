@@ -51,7 +51,7 @@ func newListRig(t *testing.T) *listRig {
 
 	tr := transport()
 
-	return &listRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, dial: tr.DialContext, b: s3fault.FreshBucket(t)}
+	return &listRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, dial: tr.DialContext, b: s3fault.FreshBucket(t, s3fault.Emulator(t))}
 }
 
 // replies is a pass-through wrapper that keeps the size of each reply body
