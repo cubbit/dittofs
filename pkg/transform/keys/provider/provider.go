@@ -278,11 +278,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 	}
 	defer clear(key)
 
-	p, err := build(set.cur.id, key, deps)
-	if err != nil {
-		return nil, err
-	}
-	p.kf.keys.Store(set)
+	p := overKeys(set, deps)
 	var inc [4]byte
 	if _, err := io.ReadFull(deps.Rand, inc[:]); err != nil {
 		return nil, fmt.Errorf("provider: draw the notice's incarnation: %w", err)
@@ -292,21 +288,21 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 	return p, nil
 }
 
-// openKeyFile reads and opens cfg's key file, returning its master key ID as
-// the file records it and as 16 bytes, its master key, which the caller
-// clears, and the cost the file records.
-func openKeyFile(cfg Config) (id string, masterKeyID [16]byte, key []byte, cost keyfile.Cost, err error) {
-	raw, err := os.ReadFile(cfg.KeyFile)
+// openKeyFile reads and opens the key file at path under passphrase,
+// returning its master key ID as the file records it and as 16 bytes, and its
+// master key, which the caller clears.
+func openKeyFile(path, passphrase string) (id string, masterKeyID [16]byte, key []byte, err error) {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return "", masterKeyID, nil, cost, fmt.Errorf("provider: read the key file: %w", err)
 	}
-	id, key, err = keyfile.Open(raw, cfg.Passphrase)
+	id, key, err = keyfile.Open(raw, passphrase)
 	if err != nil {
-		return "", masterKeyID, nil, cost, fmt.Errorf("provider: open key file %s: %w", cfg.KeyFile, err)
+		return "", masterKeyID, nil, fmt.Errorf("provider: open key file %s: %w", path, err)
 	}
 	if masterKeyID, err = parseMasterKeyID(id); err != nil {
 		clear(key)
-		return "", masterKeyID, nil, cost, fmt.Errorf("provider: key file %s: %w: %w", cfg.KeyFile, keyfile.ErrCorrupt, err)
+		return "", masterKeyID, nil, fmt.Errorf("provider: key file %s: %w: %w", path, keyfile.ErrCorrupt, err)
 	}
 	// Open has decoded raw, so this cannot fail.
 	cost, _ = keyfile.CostOf(raw)
@@ -321,7 +317,7 @@ func openKeys(cfg Config, storage []StorageKey) (*keySet, []byte, error) {
 	set := &keySet{held: make(map[[16]byte]*fileKey)}
 	var cur []byte
 	for i, path := range append([]string{cfg.KeyFile}, cfg.RetiredKeyFiles...) {
-		id, masterKeyID, key, err := openKeyFile(Config{KeyFile: path, Passphrase: cfg.Passphrase})
+		id, masterKeyID, key, err := openKeyFile(path, cfg.Passphrase)
 		if err != nil {
 			clear(cur)
 			return nil, nil, err
@@ -371,11 +367,16 @@ func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	return overKeys(&keySet{cur: fk, held: map[[16]byte]*fileKey{masterKeyID: fk}}, deps), nil
+}
+
+// overKeys is the key-file provider holding set, over deps.
+func overKeys(set *keySet, deps Deps) *Provider {
 	kf := &fileCustody{records: deps.Records, rand: deps.Rand, storage: deps.StorageKeys}
-	kf.keys.Store(&keySet{cur: fk, held: map[[16]byte]*fileKey{masterKeyID: fk}})
+	kf.keys.Store(set)
 	p := over(kf, deps)
 	p.kf = kf
-	return p, nil
+	return p
 }
 
 // over is the provider over c and deps.

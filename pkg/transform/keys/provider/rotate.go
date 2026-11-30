@@ -42,7 +42,8 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 	// keys from wrapping, and this wrap was made after the gate was read
 	// open. Read it again at the commit if a shut gate must ever stop a wrap
 	// already made.
-	if err := p.checkEscrow(); err != nil {
+	judged, err := p.escrowed()
+	if err != nil {
 		return keys.MaterialID{}, err
 	}
 
@@ -56,7 +57,7 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 		return keys.MaterialID{}, fmt.Errorf("provider: mint a data key ID for namespace %s: %w", ns, err)
 	}
 	id := string(u[:])
-	wraps, err := p.wrapOpened(ctx, sealIn{aad: wrapAAD(ns[:], keys.KindDataKey, id), key: key})
+	wraps, err := p.wrapOpened(ctx, judged, sealIn{aad: wrapAAD(ns[:], keys.KindDataKey, id), key: key})
 	if err != nil {
 		return keys.MaterialID{}, err
 	}
@@ -116,34 +117,62 @@ var errStaleRewrap = errors.New("provider: a record to re-wrap has no wrap yet")
 // a configuration where any namespace encrypts is ErrNotEscrowed before any
 // wrap; a re-wrap the primary's wrap count refuses is keys.ErrWrapLimit, the
 // namespaces not reached staying under the master key they were under.
+//
+// The primary is read once, after the walk: under a key file it is the key
+// the gate judged, and a Reconfigure during the rotation changes neither, so
+// the rotation finishes under the key it started with and a run after it
+// moves what that left behind.
 func (p *Provider) RotateMasterKey(ctx context.Context) error {
-	primary, err := p.custody.primary(ctx)
-	if err != nil {
-		return fmt.Errorf("provider: read the primary master key: %w", err)
-	}
 	type nsRows struct {
 		ns   entity.NamespaceID
 		rows []Row
 	}
-	var todo []nsRows
+	var all []nsRows
 	encrypting := false
-	err = p.walk(ctx, func(ns entity.NamespaceID, rows []Row) error {
-		todo = append(todo, nsRows{ns, rows})
+	err := p.walk(ctx, func(ns entity.NamespaceID, rows []Row) error {
+		all = append(all, nsRows{ns, rows})
 		encrypting = encrypting || encrypts(newSet(rows, nil))
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if err := p.wrapGate(encrypting); err != nil {
+	mk, err := p.wrapGate(encrypting)
+	if err != nil {
 		return err
 	}
-	for _, t := range todo {
-		if err := p.rewrap(ctx, t.ns, t.rows, primary); err != nil {
+	var primary []byte
+	if mk != nil {
+		primary = bytes.Clone(mk.id[:])
+	} else if primary, err = p.custody.primary(ctx); err != nil {
+		return fmt.Errorf("provider: read the primary master key: %w", err)
+	}
+	for _, t := range all {
+		// A namespace with nothing to re-wrap is not written, so a rotation
+		// run again opens no keys object of a namespace it finished.
+		stale, err := p.anyStale(t.ns, t.rows, primary)
+		if err != nil {
+			return err
+		}
+		if !stale {
+			continue
+		}
+		if err := p.rewrap(ctx, t.ns, t.rows, primary, mk); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// anyStale reports whether a row of rows, ns's records, is stale.
+func (p *Provider) anyStale(ns entity.NamespaceID, rows []Row, primary []byte) (bool, error) {
+	for _, row := range rows {
+		stale, _, err := p.stale(ns, row, primary)
+		if err != nil || stale {
+			return stale, err
+		}
+	}
+	return false, nil
 }
 
 // walk calls fn with the key records of every namespace of the
@@ -175,14 +204,18 @@ func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows
 }
 
 // rewrap re-wraps under primary every record of ns, whose rows were last
-// read as rows, that names another master key, through the writer. made
-// keeps each new record by the old one it replaces, so a change run again on
-// unchanged records wraps nothing more; a record the change finds with no new
-// one is wrapped on the next try, against the rows then read.
-func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte) error {
+// read as rows, that names another master key, through the writer, wrapping
+// under mk as wrapWith does. made keeps each new record by the old one it
+// replaces, so a change run again on unchanged records wraps nothing more; a
+// record the change finds with no new one is wrapped on the next try, against
+// the rows then read, until ctx ends.
+func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte, mk *fileKey) error {
 	made := make(map[string][]byte)
 	for {
-		if err := p.wrapAgain(ctx, ns, rows, primary, made); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := p.wrapAgain(ctx, ns, rows, primary, mk, made); err != nil {
 			return err
 		}
 		err := p.write(ctx, ns, func(rows []Row) ([]Row, error) {
@@ -215,7 +248,7 @@ func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row
 // wrapAgain makes, in one wrap under primary, the new record of every row of
 // ns that names another master key and has none in made yet, and adds them to
 // made.
-func (p *Provider) wrapAgain(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte, made map[string][]byte) error {
+func (p *Provider) wrapAgain(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte, mk *fileKey, made map[string][]byte) error {
 	var todo []Row
 	var recs []keyRecord
 	var seals []sealIn
@@ -246,7 +279,7 @@ func (p *Provider) wrapAgain(ctx context.Context, ns entity.NamespaceID, rows []
 	if len(seals) == 0 {
 		return nil
 	}
-	wraps, err := p.wrap(ctx, seals...)
+	wraps, err := p.wrapWith(ctx, mk, seals...)
 	if err != nil {
 		return err
 	}
@@ -271,18 +304,33 @@ func (p *Provider) wrapAgain(ctx context.Context, ns entity.NamespaceID, rows []
 // the listing reaches when its namespace record is gone, and this provider
 // must never wrap it under its own key. Its own records are under keys it
 // holds, since Reconfigure refuses to drop one that still wraps a record.
+// RotateMasterKey skips such a record without a word and returns nil, so a
+// record of this configuration under a key no longer held, as a wrap racing
+// a drop leaves, is not reported either; report the records skipped if that
+// must be told apart.
 func (p *Provider) stale(ns entity.NamespaceID, row Row, primary []byte) (bool, keyRecord, error) {
-	if row.State == stateDestroyed {
-		return false, keyRecord{}, nil
+	rec, live, err := liveWrap(ns, row)
+	if err != nil || !live {
+		return false, rec, err
 	}
-	rec, err := decodeKeyRecord(row.Record)
-	if err != nil {
-		return false, keyRecord{}, fmt.Errorf("provider: %s %x of namespace %s: %w: %w", row.Kind, row.ID, ns, keys.ErrMaterialUnavailable, err)
-	}
-	if len(rec.masterKeyID) == 0 || bytes.Equal(rec.masterKeyID, primary) || (p.kf != nil && !p.kf.holds(rec.masterKeyID)) {
+	if bytes.Equal(rec.masterKeyID, primary) || (p.kf != nil && !p.kf.holds(rec.masterKeyID)) {
 		return false, rec, nil
 	}
 	return true, rec, nil
+}
+
+// liveWrap decodes row, one of ns's records, and reports whether it holds a
+// wrap under a master key: a destroyed record and a clear key do not, and a
+// destroyed record is not decoded.
+func liveWrap(ns entity.NamespaceID, row Row) (keyRecord, bool, error) {
+	if row.State == stateDestroyed {
+		return keyRecord{}, false, nil
+	}
+	rec, err := decodeKeyRecord(row.Record)
+	if err != nil {
+		return keyRecord{}, false, fmt.Errorf("provider: %s %x of namespace %s: %w: %w", row.Kind, row.ID, ns, keys.ErrMaterialUnavailable, err)
+	}
+	return rec, len(rec.masterKeyID) > 0, nil
 }
 
 // rewrapKey names a record a re-wrap replaces: its kind, ID and bytes.

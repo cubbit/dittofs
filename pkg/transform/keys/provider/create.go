@@ -61,7 +61,8 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 	if len(existing) > 0 {
 		return holds(ns, existing, kinds, encrypts)
 	}
-	if err := p.wrapGate(encrypts); err != nil {
+	mk, err := p.wrapGate(encrypts)
+	if err != nil {
 		return err
 	}
 
@@ -101,7 +102,7 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 		seals = append(seals, sealIn{aad: wrapAAD(ns[:], kind, rows[i].ID), key: made[i]})
 	}
 
-	wraps, err := p.wrapOpened(ctx, seals...)
+	wraps, err := p.wrapOpened(ctx, mk, seals...)
 	if err != nil {
 		return err
 	}

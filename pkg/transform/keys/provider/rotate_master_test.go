@@ -118,9 +118,11 @@ func allUnder(t *testing.T, records KeyRecords, mk [16]byte, nss ...entity.Names
 // made current: RotateMasterKey re-wraps every wrapped record of the
 // configuration under B, B's count rises by exactly the records re-wrapped,
 // the clear chunk-ID key, a destroyed record and the other configuration's
-// records are untouched, and a provider holding only B serves every key. A
-// record left under A, a clear key wrapped, an uncounted re-wrap, or a walk
-// reaching another configuration fails here.
+// records are untouched, A drops through Reconfigure though the destroyed
+// record still names it, and a provider holding only B serves every key. A
+// record left under A, a clear key wrapped, an uncounted re-wrap, a walk
+// reaching another configuration, a destroyed record pinning A, or a second
+// run writing a namespace it finished fails here.
 func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -163,28 +165,48 @@ func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
 		if row.Kind != keys.KindChunkIDKey {
 			continue
 		}
-		i := slicesIndex(clearBefore, row)
+		i := rowIndex(clearBefore, row)
 		if i < 0 {
 			t.Errorf("the clear chunk-ID key's record changed: %x", row.Record)
 		}
 	}
-	for _, row := range loadRows(t, records, enc1) {
-		if row.ID == "gone" && (row.State != stateDestroyed || !bytes.Equal(row.Record, gone.Record)) {
-			t.Errorf("the destroyed record after the rotation = %s %x, want it as it was", row.State, row.Record)
-		}
+	if rowIndex(loadRows(t, records, enc1), gone) < 0 {
+		t.Errorf("the destroyed record is missing or changed after the rotation, want it as it was")
 	}
 	if after := loadRows(t, records, other); !sameRows(after, otherBefore) {
 		t.Errorf("another configuration's records changed: %s, want %s", rowNames(after), rowNames(otherBefore))
 	}
 
+	// A second run finds nothing stale, so it opens no namespace's keys
+	// objects; the pass-through records each namespace whose store it opens.
+	var opened []entity.NamespaceID
+	again, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, Store: r.store,
+		KeysObjects: func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
+			opened = append(opened, ns)
+			return r.buckets.objects(ctx, ns)
+		}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := again.RotateMasterKey(ctx); err != nil {
+		t.Fatalf("RotateMasterKey run again: %v", err)
+	}
+	if len(opened) != 0 {
+		t.Errorf("RotateMasterKey run again opened the keys objects of %v, want none with nothing to re-wrap", opened)
+	}
+
+	if err := p.Reconfigure(ctx, configOf(b, nil, b.pass)); err != nil {
+		t.Errorf("Reconfigure dropping A after the rotation = %v, want nil", err)
+	}
 	onlyB := r.provider(t, configOf(b, nil, b.pass))
 	currentIDs(t, onlyB, enc1, encryptingKinds)
 	currentIDs(t, onlyB, enc2, encryptingKinds)
 	currentIDs(t, onlyB, plain, plainKinds)
 }
 
-// slicesIndex is the index of the row of rows equal to row in every field.
-func slicesIndex(rows []Row, row Row) int {
+// rowIndex is the index of the row of rows equal to row in every field, -1
+// when none is.
+func rowIndex(rows []Row, row Row) int {
 	for i, r := range rows {
 		if r.Kind == row.Kind && r.ID == row.ID && r.State == row.State && bytes.Equal(r.Record, row.Record) {
 			return i
@@ -195,42 +217,86 @@ func slicesIndex(rows []Row, row Row) int {
 
 // A second writer's claim landing between a namespace's re-wrap put and its
 // commit restarts the re-wrap; the count still rises by that namespace's
-// records once, beside the second writer's own wrap. A restart that wraps
-// and counts again fails here.
+// records once, plus one for the second writer's record when it is under A
+// and so needs a re-wrap of its own. A restart that wraps and counts again,
+// or one that commits without re-wrapping the record it found, fails here.
 func TestARestartedRewrapCountsOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, tc := range []struct {
+		name   string
+		underA bool
+		want   uint64
+	}{
+		{"the second writer's record under B", false, 4},
+		{"the second writer's record under A", true, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			records := keystest.NewRecords()
+			r := newRotation(records)
+			a, b := newMasterKey(t), newMasterKey(t)
+			ns := entity.NewNamespaceID()
+			underA := r.provider(t, configOf(a, nil, a.pass))
+			create(t, underA, records, ns, r.store, true)
+
+			cfg := configOf(b, []masterKey{a}, a.pass, b.pass)
+			p, second := r.provider(t, cfg), r.provider(t, cfg)
+			extra := wrapped(t, second, ns, keys.KindDataKey, "extra", "retired", key32(5))
+			if tc.underA {
+				extra = wrapped(t, underA, ns, keys.KindDataKey, "extra", "retired", key32(5))
+			}
+			var once sync.Once
+			var secondErr error
+			p.pauseAfterPut(func() {
+				once.Do(func() {
+					secondErr = second.write(ctx, ns, func([]Row) ([]Row, error) { return []Row{extra}, nil })
+				})
+			})
+			before := wrapCount(t, records, b.fp[:])
+			if err := p.RotateMasterKey(ctx); err != nil {
+				t.Fatalf("RotateMasterKey: %v", err)
+			}
+			if secondErr != nil {
+				t.Fatalf("the second writer: %v", secondErr)
+			}
+			if _, ok := wrappedUnder(t, records, ns)[keys.KindDataKey+" "+fmt.Sprintf("%x", "extra")]; !ok {
+				t.Fatal("the second writer's record is missing, so the re-wrap never restarted")
+			}
+			allUnder(t, records, b.id, ns)
+			if got := wrapCount(t, records, b.fp[:]); got != before+tc.want {
+				t.Errorf("B's wrap count rose by %d, want %d", got-before, tc.want)
+			}
+		})
+	}
+}
+
+// A namespace whose namespace record is gone, its records wrapped under a key
+// file C no held key file holds, is reached by the walk: RotateMasterKey
+// returns nil and leaves its records as they were. A rotation that tries to
+// open them, or wraps them under this configuration's key, fails here.
+func TestRotateMasterKeyLeavesAnotherConfigurationsRecords(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
 	r := newRotation(records)
-	a, b := newMasterKey(t), newMasterKey(t)
-	ns := entity.NewNamespaceID()
+	a, b, c := newMasterKey(t), newMasterKey(t), newMasterKey(t)
+	ns, orphan := entity.NewNamespaceID(), entity.NewNamespaceID()
 	create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+	// No AddNamespace: the listing reaches orphan through its key records.
+	if err := r.provider(t, configOf(c, nil, c.pass)).CreateKeys(ctx, orphan, true); err != nil {
+		t.Fatalf("CreateKeys of the orphan namespace under C: %v", err)
+	}
+	before := loadRows(t, records, orphan)
 
-	cfg := configOf(b, []masterKey{a}, a.pass, b.pass)
-	p, second := r.provider(t, cfg), r.provider(t, cfg)
-	extra := wrapped(t, second, ns, keys.KindDataKey, "extra", "retired", key32(5))
-	var once sync.Once
-	var secondErr error
-	p.pauseAfterPut(func() {
-		once.Do(func() {
-			secondErr = second.write(ctx, ns, func([]Row) ([]Row, error) { return []Row{extra}, nil })
-		})
-	})
-	before := wrapCount(t, records, b.fp[:])
-	if err := p.RotateMasterKey(ctx); err != nil {
-		t.Fatalf("RotateMasterKey: %v", err)
+	if err := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass)).RotateMasterKey(ctx); err != nil {
+		t.Fatalf("RotateMasterKey with an orphan namespace under C = %v, want nil", err)
 	}
-	if secondErr != nil {
-		t.Fatalf("the second writer: %v", secondErr)
-	}
-	if slicesIndex(loadRows(t, records, ns), extra) < 0 {
-		t.Fatal("the second writer's record is missing, so the re-wrap never restarted")
+	if after := loadRows(t, records, orphan); !sameRows(after, before) {
+		t.Errorf("the orphan namespace's records after the rotation = %s, want them unchanged", rowNames(after))
 	}
 	allUnder(t, records, b.id, ns)
-	if got := wrapCount(t, records, b.fp[:]); got != before+4 {
-		t.Errorf("B's wrap count rose by %d, want 4: the namespace's records once", got-before)
-	}
 }
 
 // On one running provider, no restart: B added as retired, VerifyEscrow with

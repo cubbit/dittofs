@@ -82,11 +82,18 @@ func (k *fileCustody) current() *fileKey { return k.keys.Load().cur }
 
 // holds reports whether masterKeyID names a key the custody holds.
 func (k *fileCustody) holds(masterKeyID []byte) bool {
-	if len(masterKeyID) != 16 {
-		return false
-	}
-	_, ok := k.keys.Load().held[[16]byte(masterKeyID)]
+	_, ok := k.held(masterKeyID)
 	return ok
+}
+
+// held is the key masterKeyID names, read from one load of the held keys, and
+// whether the custody holds it.
+func (k *fileCustody) held(masterKeyID []byte) (*fileKey, bool) {
+	if len(masterKeyID) != 16 {
+		return nil, false
+	}
+	mk, ok := k.keys.Load().held[[16]byte(masterKeyID)]
+	return mk, ok
 }
 
 func (*fileCustody) kind() byte { return kindKeyFile }

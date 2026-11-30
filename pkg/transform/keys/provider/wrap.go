@@ -107,12 +107,12 @@ func (p *Provider) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
 	return wraps, nil
 }
 
-// wrapOpened wraps each key of in as wrap does, then opens each wrap once
+// wrapOpened wraps each key of in as wrapWith does under mk, then opens each wrap once
 // and requires the key it sealed, so a custody that seals but cannot open,
 // such as a key service whose primary version encrypts but does not decrypt,
 // is caught before any record holds the wrap. It costs one unwrap per key.
-func (p *Provider) wrapOpened(ctx context.Context, in ...sealIn) ([][]byte, error) {
-	wraps, err := p.wrap(ctx, in...)
+func (p *Provider) wrapOpened(ctx context.Context, mk *fileKey, in ...sealIn) ([][]byte, error) {
+	wraps, err := p.wrapWith(ctx, mk, in...)
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +128,17 @@ func (p *Provider) wrapOpened(ctx context.Context, in ...sealIn) ([][]byte, erro
 		}
 	}
 	return wraps, nil
+}
+
+// wrapWith wraps each key of in under mk, the key-file master key the escrow
+// gate judged, so a Reconfigure between the gate and the wrap cannot move the
+// wrap to a key the gate never passed; with mk nil, a key service's, it wraps
+// through the custody.
+func (p *Provider) wrapWith(ctx context.Context, mk *fileKey, in ...sealIn) ([][]byte, error) {
+	if mk == nil {
+		return p.wrap(ctx, in...)
+	}
+	return p.kf.wrapUnder(ctx, mk, in...)
 }
 
 // unwrap opens stored, a stored wrap of the provider's custody, with
@@ -190,10 +201,10 @@ func (k *fileCustody) unwrap(_ context.Context, stored, aad []byte) ([]byte, err
 	if s.kind != kindKeyFile {
 		return nil, fmt.Errorf("provider: stored wrap of provider kind %#x, not the key file's", s.kind)
 	}
-	if !k.holds(s.masterKeyID) {
+	mk, ok := k.held(s.masterKeyID)
+	if !ok {
 		return nil, fmt.Errorf("provider: stored wrap under master key %x, which no key file held holds", s.masterKeyID)
 	}
-	mk := k.keys.Load().held[[16]byte(s.masterKeyID)]
 	if len(s.wrap) < nonceLen+tagLen {
 		return nil, fmt.Errorf("%w: key-file wrap of %d bytes, shorter than its nonce and tag", errStoredWrap, len(s.wrap))
 	}

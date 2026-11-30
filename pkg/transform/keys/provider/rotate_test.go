@@ -449,7 +449,7 @@ func TestAnOvertakenRotationWrapsOnce(t *testing.T) {
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
-	count := wrapCount(t, records, f.p.kf.masterKeyFP[:])
+	count := wrapCount(t, records, f.p.kf.current().fp[:])
 
 	paused, release := make(chan struct{}), make(chan struct{})
 	var first, once sync.Once
@@ -481,7 +481,7 @@ func TestAnOvertakenRotationWrapsOnce(t *testing.T) {
 	if got := dataKeyRows(t, records, ns); len(got[stateCurrent]) != 1 || len(got[stateRetired]) != 2 || len(got) != 2 {
 		t.Errorf("data-key rows after an overtaken rotation = %x, want 1 current and 2 retired", got)
 	}
-	if got := wrapCount(t, records, f.p.kf.masterKeyFP[:]); got != count+2 {
+	if got := wrapCount(t, records, f.p.kf.current().fp[:]); got != count+2 {
 		t.Errorf("wrap count after two rotations, one restarted = %d, want %d: one wrap each", got, count+2)
 	}
 }
