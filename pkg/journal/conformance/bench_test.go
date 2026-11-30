@@ -291,6 +291,9 @@ type jbJournal struct {
 	pool journaltest.SparesWait
 	// files names writer w's file; nil is journaltest.File(w).
 	files []journal.FileID
+	// refused counts the writes the journal refused for want of a spare,
+	// each retried; nil counts nothing.
+	refused *atomic.Int64
 }
 
 func (s jbJournal) file(w int) journal.FileID {
@@ -303,7 +306,38 @@ func (s jbJournal) file(w int) journal.FileID {
 // jbJournalOpen builds the journal sink, handle and pool wait together.
 func jbJournalOpen(b *testing.B, streams int) jbJournal {
 	h, pool := jbOpen(b, streams)
-	return jbJournal{b: b, h: h, pool: pool}
+	return jbJournal{b: b, h: h, pool: pool, refused: new(atomic.Int64)}
+}
+
+// jbWarmFile is the file the warm-up writes: no writer's, at any row's count.
+var jbWarmFile = journaltest.File(1 << 30)
+
+// jbJournalJ1 opens J1's one-stream journal for spec. A sync row's stream is
+// warmed before the timer: one write and Sync of a file no writer uses takes
+// the stream's first segment, and the pool's refill behind that take is
+// waited out, so the burst times steady-state Syncs, as its raw twin does,
+// rather than a fresh stream's spare refusals and the refill. A streamed row
+// keeps its first take inside the burst, as first recorded; the 128 MiB burst
+// carries it.
+func jbJournalJ1(b *testing.B, spec jbSpec) jbJournal {
+	b.Helper()
+
+	s := jbJournalOpen(b, 1)
+	if !spec.syncEach {
+		return s
+	}
+	warm := s
+	warm.files = []journal.FileID{jbWarmFile}
+	if _, err := warm.write(0, 0, make([]byte, 4<<10)); err != nil {
+		b.Fatalf("bench: warm the stream: %v", err)
+	}
+	if err := warm.sync(0); err != nil {
+		b.Fatalf("bench: sync the warm-up: %v", err)
+	}
+	if err := s.pool.WaitSpares(b.Context()); err != nil {
+		b.Fatalf("bench: the pool's refill behind the warm-up: %v", err)
+	}
+	return s
 }
 
 // jbProbeOff is where the placed rows' untimed probe record sits in each file:
@@ -407,25 +441,26 @@ func jbRetrySpareSustained(ctx context.Context, pool journaltest.SparesWait, op 
 // cannot see: the last attempt alone (took, comparable with p99-write-µs, sync
 // and the pool's wait excluded), the whole call from first attempt to success
 // (waited — the latency whose refusals RFC 1 §9.6's method asks timed in), and
-// how many attempts the journal refused for want of a spare, and the time and
-// count of the pool waits between them (parked, waits). Only the last attempt
-// is timed as took: a refusal, refused at once, is the pool's wait, not the
-// write's, and waited is the wait's own measure.
-func (s jbJournal) writeAll(w int, off int64, p []byte) (took, waited time.Duration, refusals int64, parked time.Duration, waits int64, err error) {
+// the time and count of the pool waits between attempts (parked, waits). Each
+// attempt refused for want of a spare is counted where write counts it, in
+// s.refused. Only the last attempt is timed as took: a refusal, refused at
+// once, is the pool's wait, not the write's, and waited is the wait's own
+// measure.
+func (s jbJournal) writeAll(w int, off int64, p []byte) (took, waited, parked time.Duration, waits int64, err error) {
 	start := time.Now()
 	parked, waits, err = jbRetrySpareSustained(s.b.Context(), s.pool, func() error {
 		attempt := time.Now()
 		_, e := s.h.WriteAt(s.b.Context(), s.file(w), off, p, 0)
 		took = time.Since(attempt)
-		if e != nil {
+		if e != nil && s.refused != nil {
 			var ns *journal.NoSpaceError
 			if errors.As(e, &ns) && ns.Limit == journal.LimitSpare {
-				refusals++
+				s.refused.Add(1)
 			}
 		}
 		return e
 	})
-	return took, time.Since(start), refusals, parked, waits, err
+	return took, time.Since(start), parked, waits, err
 }
 
 func (s jbJournal) write(w int, off int64, p []byte) (took time.Duration, err error) {
@@ -433,9 +468,26 @@ func (s jbJournal) write(w int, off int64, p []byte) (took time.Duration, err er
 		start := time.Now()
 		_, err := s.h.WriteAt(s.b.Context(), s.file(w), off, p, 0)
 		took = time.Since(start)
+		// ns is declared on an error alone, so a successful write allocates
+		// nothing for the count.
+		if err != nil && s.refused != nil {
+			var ns *journal.NoSpaceError
+			if errors.As(err, &ns) && ns.Limit == journal.LimitSpare {
+				s.refused.Add(1)
+			}
+		}
 		return err
 	})
 	return took, err
+}
+
+// spareRefusals is how many writes the journal has refused for want of a
+// spare so far.
+func (s jbJournal) spareRefusals() int64 {
+	if s.refused == nil {
+		return 0
+	}
+	return s.refused.Load()
 }
 
 func (s jbJournal) sync(w int) error {
@@ -542,7 +594,8 @@ func jbParallel(b *testing.B, n int, fn func(w int) error) {
 // jbBurst runs b.N bursts of spec through sink and reports the bytes written,
 // and the p99 of one write call, sync and the timer's own work excluded: the
 // durations are collected into slices made before the timer starts and
-// sorted after it stops.
+// sorted after it stops. Over the journal it also reports the writes refused
+// for want of a spare inside the timed bursts, per iteration.
 func jbBurst(b *testing.B, sink jbSink, spec jbSpec) {
 	b.Helper()
 	b.ReportAllocs()
@@ -617,6 +670,12 @@ func jbBurst(b *testing.B, sink jbSink, spec jbSpec) {
 		}
 	}
 
+	counted, overJournal := sink.(interface{ spareRefusals() int64 })
+	var refusedBefore int64
+	if overJournal {
+		refusedBefore = counted.spareRefusals()
+	}
+
 	b.ResetTimer()
 	for iter := range b.N {
 		base := int64(iter) * spec.span
@@ -659,6 +718,9 @@ func jbBurst(b *testing.B, sink jbSink, spec jbSpec) {
 	b.StopTimer()
 
 	jbReportP99(b, took, "p99-write-µs")
+	if overJournal {
+		b.ReportMetric(float64(counted.spareRefusals()-refusedBefore)/float64(b.N), "spare-refusals/iter")
+	}
 }
 
 // jbReportP99 reports the 99th percentile of every duration of all as unit.
@@ -706,7 +768,7 @@ var jbPatterns = []string{"nosync", "sync"}
 // at more streams follow.
 func BenchmarkJ1_WriteSequential(b *testing.B) {
 	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
-		jbBurst(b, jbJournalOpen(b, 1), spec)
+		jbBurst(b, jbJournalJ1(b, spec), spec)
 	})
 }
 
@@ -714,11 +776,12 @@ func BenchmarkJ1_WriteSequential(b *testing.B) {
 // 1, 4 or 16 streams, the writers placed evenly over every stream and each
 // stream's first segment taken before the timer (jbJournalOver). A stream
 // appends to one segment file, so the count is how many files the writers
-// share: 16, 4 or 1 writers per file. WriteSequential above stays the one
-// stream as it was first recorded, its first take and the refill behind it
-// inside the timed burst; Streams1 is that row with both moved out, so the
-// three counts differ in the count alone. The twins are RawSequentialOneFile
-// for one stream and RawSequential, a file per writer, for 4 and 16.
+// share: 16, 4 or 1 writers per file. WriteSequential's streamed rows above
+// stay the one stream as first recorded, its first take and the refill behind
+// it inside the timed burst (its sync rows warm first, jbJournalJ1); Streams1
+// is that row with both moved out, so the three counts differ in the count
+// alone. The twins are RawSequentialOneFile for one stream and RawSequential,
+// a file per writer, for 4 and 16.
 func jbWriteSequentialOver(b *testing.B, streams int) {
 	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
 		jbBurst(b, jbJournalOver(b, streams, spec.writers), spec)
@@ -732,7 +795,7 @@ func BenchmarkJ1_WriteSequentialStreams16(b *testing.B) { jbWriteSequentialOver(
 func BenchmarkJ1_WriteRandom(b *testing.B) {
 	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
 		spec.random = true
-		jbBurst(b, jbJournalOpen(b, 1), spec)
+		jbBurst(b, jbJournalJ1(b, spec), spec)
 	})
 }
 
@@ -767,13 +830,13 @@ func jbOverwrite(spec jbSpec, random bool) jbSpec {
 // overwrite sync rows read against RawSequential's same-named ones.
 func BenchmarkJ1_OverwriteSequential(b *testing.B) {
 	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
-		jbBurst(b, jbJournalOpen(b, 1), jbOverwrite(spec, false))
+		jbBurst(b, jbJournalJ1(b, spec), jbOverwrite(spec, false))
 	})
 }
 
 func BenchmarkJ1_OverwriteRandom(b *testing.B) {
 	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
-		jbBurst(b, jbJournalOpen(b, 1), jbOverwrite(spec, true))
+		jbBurst(b, jbJournalJ1(b, spec), jbOverwrite(spec, true))
 	})
 }
 
@@ -879,10 +942,11 @@ func jbLarge(b *testing.B, sink jbSink, block int, span int64) {
 	ops := int(span) / block
 	took := make([]time.Duration, 0, ops*b.N)
 	waited := make([]time.Duration, 0, ops*b.N)
-	var refusals, waits int64
+	var refusedBefore, waits int64
 	var parked time.Duration
 	all, overJournal := sink.(interface {
-		writeAll(w int, off int64, p []byte) (time.Duration, time.Duration, int64, time.Duration, int64, error)
+		writeAll(w int, off int64, p []byte) (time.Duration, time.Duration, time.Duration, int64, error)
+		spareRefusals() int64
 	})
 
 	if p, ok := sink.(interface{ prepare(span int64) error }); ok {
@@ -893,19 +957,21 @@ func jbLarge(b *testing.B, sink jbSink, block int, span int64) {
 
 	p := make([]byte, block)
 	b.SetBytes(span)
+	if overJournal {
+		refusedBefore = all.spareRefusals()
+	}
 	b.ResetTimer()
 	for iter := range b.N {
 		base := int64(iter) * span
 		for i := range ops {
 			off := base + int64(i*block)
 			if overJournal {
-				last, whole, ref, park, n, err := all.writeAll(0, off, p)
+				last, whole, park, n, err := all.writeAll(0, off, p)
 				if err != nil {
 					b.Fatalf("bench: write at %d: %v", off, err)
 				}
 				took = append(took, last)
 				waited = append(waited, whole)
-				refusals += ref
 				parked += park
 				waits += n
 			} else {
@@ -925,7 +991,7 @@ func jbLarge(b *testing.B, sink jbSink, block int, span int64) {
 	jbReportP99(b, [][]time.Duration{took}, "p99-write-µs")
 	if overJournal {
 		jbReportP99(b, [][]time.Duration{waited}, "p99-write-waited-µs")
-		b.ReportMetric(float64(refusals)/float64(b.N), "spare-refusals/iter")
+		b.ReportMetric(float64(all.spareRefusals()-refusedBefore)/float64(b.N), "spare-refusals/iter")
 		b.ReportMetric(float64(parked.Microseconds())/1e3/float64(b.N), "spare-wait-ms/iter")
 		b.ReportMetric(float64(waits)/float64(b.N), "spare-waits/iter")
 	}

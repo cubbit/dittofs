@@ -82,19 +82,32 @@ Notes on what a row measures:
 - `p99-write-µs` is the 99th percentile of one `WriteAt` call, sync excluded. The call includes
   the copy of the payload, which the journal cannot report apart, so the figure is an upper
   bound for RFC 1's "excluding sync and copy". It drops attempts refused for want of a spare,
-  so it can understate when a roll happens inside the burst. The large-file row reports the
-  complement beside it: `p99-write-waited-µs`, the whole call from first attempt to success, so
-  every spare refusal's wait is timed in, and `spare-refusals/iter` counts the refusals. Its MB/s
-  is the average over the whole stream, the cache-absorbed start included; the rate past the
+  so it can understate when a roll happens inside the burst. Every J1 and J2 row over the
+  journal but the mixed case reports `spare-refusals/iter`, the writes refused for want of a
+  spare inside the timed window. The large-file row reports the complement beside it:
+  `p99-write-waited-µs`, the whole call from first attempt to success, so every spare
+  refusal's wait is timed in. Its MB/s is the average over the whole stream, the cache-absorbed start included; the rate past the
   device's write cache is a separate figure no row reports yet.
 - `BenchmarkJ1_LargeSequential` is the customer-shaped write: one writer, one file tens of
   gigabytes long (30 GiB at the full sizes), 1 MiB blocks, one sync at the file's end (its report
   is this list's rows above: MB/s, `p99-write-µs`, `p99-write-waited-µs`, `spare-refusals/iter`).
-  It is the only row over more than a couple of segment caps, so it is where rolls and spare
-  refusals show. Its twin is flattering beside it: the twin's prepare spends the device's write
+  It is the only row over more than a couple of segment caps, so it is where rolls show and
+  where spare refusals sustain past the first take. Its twin is flattering beside it: the twin's prepare spends the device's write
   cache zero-filling the full file right before its timed stream, while the journal row starts
   after its spares' own writes, and the twin overwrites a file it owns where the journal appends
   new segments — read the fraction with that.
+- The J1 rows with a sync after each write (`WriteSequential`, `WriteRandom`, `OverwriteSequential`
+  and `OverwriteRandom`, `-sync`) time steady-state Syncs on a warmed stream: before the timer, one
+  write and `Sync` of a file no writer uses takes the stream's first segment, and the pool's refill
+  behind that take is waited out, as the raw twin's own preparation runs untimed; their
+  `spare-refusals/iter` reads 0. RFC 1 §9.6's J1 target is judged on this warmed form for the
+  sync pattern. **Recorded runs before this change timed a cold stream** — the
+  first writes refused for want of a spare (87 to 884 refusals per iteration) and, on Linux, the
+  refill's 256 MiB zero-fill and flush inside the burst (the overwrite rows' untimed create pass
+  already took the first segment, so only the refill could land in theirs) — so a sync row of the host tables below
+  is not comparable with a later one. The streamed (`-nosync`) rows keep their first take inside
+  the burst, as first recorded. A fresh journal's first second is a product question of its own,
+  not a row here.
 - `BenchmarkJ1_OverwriteSequential` and `BenchmarkJ1_OverwriteRandom` are the rewrite rows of
   RFC 1 §9.6's "create and overwrite reported apart": a create pass writes and syncs each
   writer's span untimed, then the timed pass rewrites the same blocks, so the first write's
@@ -139,8 +152,9 @@ Notes on what a row measures:
   count (16, 4 or 1 writers per segment file), each file's sync mark is checked against that
   before the timer and fails the row when it differs, and each stream takes its first segment,
   and the pool refills behind it, before the timer.
-  `WriteSequential` keeps its first take and that refill inside the burst, as it was first recorded,
-  so `Streams1` is the one-stream figure the other two compare with. `RawSequentialOneFile` is
+  `WriteSequential`'s streamed rows keep their first take and that refill inside the burst, as
+  first recorded (its sync rows warm first, the bullet above), so `Streams1` is the one-stream
+  figure the other two compare with. `RawSequentialOneFile` is
   `RawSequential` with its 16 writers sharing one file, each at its own region: the twin of the
   one-stream rows, so a filesystem's per-file cost (ext4 serialises buffered writes to one file)
   reads apart from the journal's. The 4- and 16-stream rows read against `RawSequential`.
