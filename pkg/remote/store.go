@@ -23,8 +23,9 @@ type Store interface {
 	// Checksum is not None. sum is the raw digest of the store's checksum kind,
 	// as hash.Hash's Sum returns it (4 bytes for CRC32C, 16 for MD5), never hex
 	// or base64; a store encodes it for its wire itself. A sum missing or of the
-	// wrong length for the kind is the caller's error, ErrInvalid, before any
-	// byte is sent; a sum that does not match the bytes is ErrCorrupt. It
+	// wrong length for the kind, or a nil body, is the caller's error,
+	// ErrInvalid, before any byte is sent; a sum that does not match the bytes
+	// is ErrCorrupt. It
 	// returns nil only once the block is stored (RFC 4 §4.3).
 	Put(ctx context.Context, name Name, body io.Reader, size int64, sum []byte) error
 

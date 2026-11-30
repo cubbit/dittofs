@@ -206,6 +206,12 @@ func failed(effs []Effect) error {
 }
 
 func (w *Wrapper) put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
+	// No body is refused before any fault, as before any byte is sent, and
+	// records the call.
+	if body == nil {
+		return w.s.Put(ctx, name, body, size, sum)
+	}
+
 	effs := w.fire(Match{Op: "put", Dir: remote.DirPut, Name: name}, remote.Range{})
 	if err := failed(effs); err != nil {
 		return err

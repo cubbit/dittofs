@@ -644,3 +644,14 @@ func TestAnEmptyRangeRefusesBeforeAFault(t *testing.T) {
 		}
 	}
 }
+
+// A put with no body is refused before any fault, as before any byte is
+// sent: a Fail on every call does not hide ErrInvalid.
+func TestNoPutBodyRefusesBeforeAFault(t *testing.T) {
+	_, w := wrapped()
+	w.Inject(memory.Rule{}, memory.Fail(remote.ErrTransient))
+
+	if err := w.Put(t.Context(), blockA, nil, 0, nil); !errors.Is(err, remote.ErrInvalid) || errors.Is(err, remote.ErrTransient) {
+		t.Errorf("put with no body under Fail: %v, want ErrInvalid alone", err)
+	}
+}

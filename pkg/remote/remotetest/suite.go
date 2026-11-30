@@ -108,6 +108,7 @@ func Run(t *testing.T, open func(t *testing.T) Subject) {
 		fn   func(*testing.T, Subject)
 	}{
 		{"PutThenGet", testPutThenGet},
+		{"PutNoBody", testPutNoBody},
 		{"GetRanges", testGetRanges},
 		{"GetAbsent", testGetAbsent},
 		{"GetEmptyRange", testGetEmptyRange},
@@ -222,6 +223,22 @@ func testPutThenGet(t *testing.T, sub Subject) {
 
 	if !bytes.Equal(got, want) {
 		t.Fatalf("Get of the whole block: %d bytes, want the %d bytes put (first difference at %d)", len(got), len(want), firstDiff(got, want))
+	}
+}
+
+// A put with no body is ErrInvalid, of any size, and stores nothing.
+func testPutNoBody(t *testing.T, sub Subject) {
+	n := name("put-no-body")
+
+	for _, size := range []int64{0, 16} {
+		body := block("put-no-body", int(size))
+		if err := sub.Store.Put(t.Context(), n, nil, size, sum(t, sub.Store.Checksum(), body)); !only(err, remote.ErrInvalid) {
+			t.Errorf("Put of %d bytes with no body: error %v, want ErrInvalid and no other sentinel", size, err)
+		}
+	}
+
+	if got, err := get(t, sub.Store, n, remote.Range{}); !only(err, remote.ErrNotFound) {
+		t.Errorf("Get after Puts with no body: %d bytes and error %v, want ErrNotFound and no other sentinel", len(got), err)
 	}
 }
 

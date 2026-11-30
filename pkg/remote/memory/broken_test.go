@@ -36,6 +36,18 @@ func (s servesEmpty) Get(ctx context.Context, n remote.Name, r remote.Range) (io
 	return s.Store.Get(ctx, n, r)
 }
 
+// putsNoBodyAsEmpty is a fault around the in-memory store: a put with no body
+// puts an empty stream instead of being refused.
+type putsNoBodyAsEmpty struct{ *memory.Store }
+
+func (s putsNoBodyAsEmpty) Put(ctx context.Context, n remote.Name, body io.Reader, size int64, sum []byte) error {
+	if body == nil {
+		body = bytes.NewReader(nil)
+	}
+
+	return s.Store.Put(ctx, n, body, size, sum)
+}
+
 // checksBeforeRange is a fault around the in-memory store: a get looks at the
 // context and the block before it refuses a range of no bytes.
 type checksBeforeRange struct{ *memory.Store }
@@ -65,7 +77,7 @@ func (s readsAfterBodyClose) Get(ctx context.Context, n remote.Name, r remote.Ra
 	if err != nil {
 		return nil, sum, err
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 
 	b, err := io.ReadAll(body)
 	if err != nil {
@@ -334,6 +346,10 @@ func (s controlUnderBlocks) PutControl(ctx context.Context, r remote.Role, body 
 type storesRefusedPut struct{ *memory.Store }
 
 func (s storesRefusedPut) Put(ctx context.Context, n remote.Name, body io.Reader, size int64, sum []byte) error {
+	if body == nil {
+		return s.Store.Put(ctx, n, body, size, sum)
+	}
+
 	b, err := io.ReadAll(body)
 	if err != nil {
 		return err
@@ -461,6 +477,7 @@ var broken = map[string]struct {
 }{
 	"serves-empty":           {func(s *memory.Store) remote.Store { return servesEmpty{s} }, "GetEmptyRange", "of a 16-byte block: 0 bytes and error <nil>"},
 	"serves-after-close":     {func(s *memory.Store) remote.Store { return servesAfterClose{s} }, "AfterClose", "Put after Close: error <nil>"},
+	"puts-no-body-as-empty":  {func(s *memory.Store) remote.Store { return putsNoBodyAsEmpty{s} }, "PutNoBody", "Put of 0 bytes with no body: error <nil>"},
 	"checks-before-range":    {func(s *memory.Store) remote.Store { return checksBeforeRange{s} }, "GetEmptyRange", "Get of an empty range of a name never put: error"},
 	"reads-after-body-close": {func(s *memory.Store) remote.Store { return readsAfterBodyClose{s} }, "ReadAfterBodyClose", "after its Close: 16 bytes and error <nil>"},
 	"fails-absent-delete":    {func(s *memory.Store) remote.Store { return failsAbsentDelete{s} }, "DeleteTwice", "the first Delete: result 1 is"},
@@ -591,6 +608,10 @@ func (s retriesPut) Put(ctx context.Context, n remote.Name, body io.Reader, size
 type readsBodyFirst struct{ *memory.Wrapper }
 
 func (s readsBodyFirst) Put(ctx context.Context, n remote.Name, body io.Reader, size int64, sum []byte) error {
+	if body == nil {
+		return s.Wrapper.Put(ctx, n, body, size, sum)
+	}
+
 	b, err := io.ReadAll(body)
 	if err != nil {
 		return err
