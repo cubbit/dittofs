@@ -464,10 +464,11 @@ docs/internals/rfcs/rfc-5-transforms.md  T7.2  §8.3's suites line names the two
     missing its endpoint, key or certificate, as `pkg/keyprovider` does, and dials nothing at
     construction; E6's `Open(ctx, ns)` dials it as it unwraps each current record. Consumed by the
     content wiring and by E9's `materials` row, which fills it.
-  - `reconfigure(cfg KMIPConfig) error` on the KMIP custody, the KMIP part of E6's
+  - `reconfigure(ctx context.Context, cfg KMIPConfig) error` on the KMIP custody, the KMIP part of E6's
     `(*Provider).Reconfigure(ctx, cfg Config) error` (its R53, #5976), which E9's remote section's
     apply calls (D10): it
-    refuses a changed `Key`, a missing field, or a certificate, key or CA that does not load,
+    refuses a changed `Key`, a missing field, a certificate, key or CA that does not load, or a
+    new client whose probe, one primary-version Locate, fails (a certificate the server refuses),
     leaving the running client in force; otherwise it builds the new `*kmip.Client` and swaps it in
     under the custody's lock, so a call in flight finishes on the old one and the next uses the new.
     A changed `ServerName`, or an endpoint changed with no `ServerName` set, changes the

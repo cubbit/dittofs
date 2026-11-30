@@ -219,6 +219,10 @@ func TestDecodeResponse(t *testing.T) {
 					t.Fatalf("decodeResponse: error %q does not name %q", err, w)
 				}
 			}
+			var st *StatusError
+			if isStatus := errors.As(err, &st); isStatus != (tc.name == "failed status") || isStatus && st.Reason != kmip14.ResultReasonItemNotFound {
+				t.Fatalf("decodeResponse: error %v is a StatusError %v (%+v), want one with reason ItemNotFound only for a failed status", err, isStatus, st)
+			}
 		})
 	}
 }
