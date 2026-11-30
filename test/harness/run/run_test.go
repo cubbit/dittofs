@@ -871,7 +871,7 @@ func TestFirstScenarioLimit(t *testing.T) {
 // lacks. A cell dtc can't run doesn't move it, and keeps it here when it runs
 // here. The tests set hostOS to darwin. The fixtures are judged as a start of
 // a test's own judges them, by what dt itself sets up, since the DittoFS
-// server serves none of them yet; through Container, an NFS cell stays here.
+// server mounts none of them yet; through Container, an NFS cell stays here.
 func TestContainer(t *testing.T) {
 	was := hostOS
 	hostOS = "darwin"

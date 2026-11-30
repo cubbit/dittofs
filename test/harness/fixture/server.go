@@ -44,8 +44,9 @@ const installedText = "the installation is already initialised"
 
 // Start initialises an installation under out/dfs with dfs init from bin,
 // starts it there with dfs start, its output in out/dfs.log, and configures
-// it through the API as f asks: the users User and User2, the share Share
-// with the grants RFC 29 gives on it, applied on the node. It refuses a
+// it through the API as f asks: the users User and User2 and the fixture's
+// users, the share Share with the grants RFC 29 gives on it, applied on the
+// node, and, for a fixture serving NFS, the NFS adapter. It refuses a
 // fixture Unsupported names, before anything starts. It makes one attempt:
 // when a step fails, or ctx ends first, it stops what it started and returns
 // why. w gets dt's lines on the setup, and never a credential.
@@ -55,6 +56,12 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 	}
 	// A server only the API reaches listens on loopback, so a host with no
 	// other address runs it too.
+	//
+	// decision: a server that serves binds its adapters to the routable
+	// {server}, as knfsd does, but its share's empty client rules admit every
+	// client, where knfsd exports to {server} alone. That is harmless while
+	// the NFS adapter answers only NULL and session setup; narrow the share's
+	// client rules to {server} once it serves a file operation.
 	server := "127.0.0.1"
 	if f.NFS.Serves() || f.SMB.Enabled {
 		var err error
@@ -308,12 +315,14 @@ func (s *Server) signIn(ctx context.Context) error {
 // it, leaves the port unset.
 func (s *Server) discover(ctx context.Context) error {
 	s.nfsPort, s.smbPort = 0, 0
+	var last apiv1.AdapterStatus // the status the last answered read held
 	for {
 		a, err := s.client.Adapters().Get(ctx, "nfs")
 		if err == nil && !a.Spec.Enabled {
 			return nil
 		}
 		if err == nil {
+			last = a.Status
 			for _, n := range a.Status.Nodes {
 				if n.State == apiv1.AdapterServing && n.Port > 0 {
 					s.nfsPort = int(n.Port)
@@ -325,7 +334,7 @@ func (s *Server) discover(ctx context.Context) error {
 		case <-s.exited:
 			return fmt.Errorf("dfs exited before its NFS adapter served (%v); its output is %s", s.err, s.log.Name())
 		case <-ctx.Done():
-			return fmt.Errorf("the NFS adapter never served (status %+v, %v): %w", a.Status, err, ctx.Err())
+			return fmt.Errorf("the NFS adapter never served (last status %+v, last read %v): %w", last, err, ctx.Err())
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
@@ -369,11 +378,13 @@ func (s *Server) configure(ctx context.Context) error {
 	for _, u := range s.f.Users {
 		uid := uint32(os.Getuid())
 		if u != "self" {
-			n, err := strconv.ParseUint(u, 10, 32)
-			if err != nil {
+			var err error
+			if uid, err = registry.UserUID(u); err != nil {
 				return fmt.Errorf("the fixture user %s: %w", u, err)
 			}
-			uid = uint32(n)
+		} else if uid == 0 {
+			// The API refuses UID 0 as root's, and root is what squash decides.
+			return errors.New("the fixture user self needs an ordinary user's UID, and dt runs as root")
 		}
 		users = append(users, apiv1.UserSpec{Name: fixtureUser(u), UID: &uid})
 	}
@@ -404,6 +415,10 @@ func (s *Server) configure(ctx context.Context) error {
 	}
 	// Port 0 lets the system pick, so cells run beside each other and beside
 	// a server already on the default port.
+	//
+	// decision: the fixture's lease is not set, since the node has no lease
+	// setting, and while the adapter answers no file operation no client
+	// holds a lease it could shorten. Set it once the node takes one.
 	spec := apiv1.AdapterSpec{Enabled: true, Settings: map[string]json.RawMessage{"port": json.RawMessage("0")}}
 	if _, err := s.client.Adapters().Put(ctx, "nfs", spec, a.ETag); err != nil {
 		return fmt.Errorf("enabling the NFS adapter: %w", err)

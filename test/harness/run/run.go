@@ -537,9 +537,17 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 	// The templates take the fixture's placeholders, so they're filled once
 	// it's up.
 	if c.Unit.Templates != "" {
-		if err := renderTemplates(o.Root, c.Unit.Templates, filepath.Join(out, "config"), vals, lists); err != nil {
+		config := filepath.Join(out, "config")
+		if err := renderTemplates(o.Root, c.Unit.Templates, config, vals, lists); err != nil {
 			return didntRun("the templates: " + err.Error())
 		}
+		// The files the cell read stay among its results, without the
+		// credential they held while it ran.
+		defer func() {
+			if err := scrub(config, vals["password"]); err != nil {
+				_, _ = fmt.Fprintf(w, "[dt] scrubbing {password} from %s: %v\n", config, err)
+			}
+		}()
 	}
 	if c.Unit.Image != "" {
 		if err := pull(setup, c.Unit.Image, o.Root, os.Environ(), w); err != nil {

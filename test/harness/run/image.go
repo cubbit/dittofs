@@ -143,3 +143,25 @@ func renderTemplates(root, glob, dir string, vals map[string]string, lists map[s
 	}
 	return nil
 }
+
+// scrub replaces pw with {password} in each file in dir.
+func scrub(dir, pw string) error {
+	if pw == "" {
+		return nil
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		name := filepath.Join(dir, f.Name())
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(name, []byte(strings.ReplaceAll(string(data), pw, "{password}")), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
