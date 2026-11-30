@@ -630,14 +630,15 @@ func TestCensusBoundsDistinctEntries(t *testing.T) {
 	}
 }
 
-// The put refuses a census past what the reader allows for the block's chunk
-// count, three entries per chunk, so it never stores a header no read accepts.
+// The put refuses a census past three entries, the per-chunk bound, at any
+// chunk count, since every chunk carries the whole census; it refuses before
+// any byte moves, so it never stores a header no read accepts.
 func TestPutBoundsTheCensusByChunks(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	r := newRig(t, nil, nil, nil)
-	cs := chunks(1, 100)
-	_, encs, err := r.pin(t).Encode(t.Context(), nil, cs[0].Hash, cs[0].Bytes)
+	one := chunks(1, 100)
+	_, encs, err := r.pin(t).Encode(t.Context(), nil, one[0].Hash, one[0].Bytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -648,28 +649,36 @@ func TestPutBoundsTheCensusByChunks(t *testing.T) {
 	if len(base) >= censusStages {
 		t.Fatalf("the rig's pin has %d census entries, want fewer than %d to pad", len(base), censusStages)
 	}
-	for _, entries := range []int{censusStages, censusStages + 1} {
-		r := newRig(t, nil, nil, nil)
-		pin := &faultyPin{Attempt: r.pin(t)}
-		for i := len(base); i < entries; i++ {
-			pin.extra = append(pin.extra, transform.Encoded{ID: transform.ID(0xff00 + i)})
-		}
-		name := nameOf(pin, cs)
-		err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{})
-		if entries == censusStages {
-			if err != nil {
-				t.Fatalf("one chunk with %d census entries: Attempt = %v, want nil", entries, err)
+	for _, n := range []int{1, 2} {
+		cs := chunks(n, 100)
+		for _, entries := range []int{censusStages, censusStages + 1} {
+			r := newRig(t, nil, nil, nil)
+			pin := &faultyPin{Attempt: r.pin(t)}
+			for i := len(base); i < entries; i++ {
+				pin.extra = append(pin.extra, transform.Encoded{ID: transform.ID(0xff00 + i)})
 			}
-			if _, err := parseHeader(bytes.NewReader(r.object(t, name)), makeBuf); err != nil {
-				t.Errorf("one chunk with %d census entries: stored header parses to %v, want nil", entries, err)
+			name := nameOf(pin, cs)
+			if entries == censusStages {
+				if err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
+					t.Fatalf("%d chunks with %d census entries: Attempt = %v, want nil", n, entries, err)
+				}
+				if _, err := parseHeader(bytes.NewReader(r.object(t, name)), makeBuf); err != nil {
+					t.Errorf("%d chunks with %d census entries: stored header parses to %v, want nil", n, entries, err)
+				}
+				continue
 			}
-			continue
-		}
-		if !errors.Is(err, remote.ErrInvalid) {
-			t.Errorf("one chunk with %d census entries: Attempt = %v, want remote.ErrInvalid", entries, err)
-		}
-		if r.object(t, name) != nil {
-			t.Errorf("one chunk with %d census entries: block %x stored, want nothing", entries, name)
+			m := remote.Meter{
+				Moved: func(b int64) {
+					t.Errorf("%d chunks with %d census entries: Moved(%d), want no byte moved", n, entries, b)
+				},
+				Sent: func() { t.Errorf("%d chunks with %d census entries: Sent, want nothing sent", n, entries) },
+			}
+			if err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), m); !errors.Is(err, remote.ErrInvalid) {
+				t.Errorf("%d chunks with %d census entries: Attempt = %v, want remote.ErrInvalid", n, entries, err)
+			}
+			if r.object(t, name) != nil {
+				t.Errorf("%d chunks with %d census entries: block %x stored, want nothing", n, entries, name)
+			}
 		}
 	}
 }

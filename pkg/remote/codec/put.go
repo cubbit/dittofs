@@ -164,8 +164,11 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 	if len(h.index) == 0 {
 		return nil, fmt.Errorf("codec: a block of no chunk: %w", remote.ErrInvalid)
 	}
-	if len(h.census) > len(h.index)*censusStages {
-		return nil, fmt.Errorf("codec: a census of %d entries, past the %d a header of %d chunks holds: %w", len(h.census), len(h.index)*censusStages, len(h.index), remote.ErrInvalid)
+	// Every chunk is encoded under the whole census, so RFC 4 §3.2's per-chunk
+	// bound is the census's own, at any chunk count; it also meets the
+	// reader's bound of censusStages per chunk.
+	if len(h.census) > censusStages {
+		return nil, fmt.Errorf("codec: a census of %d entries, past the %d each chunk carries: %w", len(h.census), censusStages, remote.ErrInvalid)
 	}
 	ids := make([][32]byte, len(h.index))
 	for i, e := range h.index {
