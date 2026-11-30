@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
@@ -180,6 +181,16 @@ func TestLane_ATakeRecallsTheEntriesAnotherLaneLeased(t *testing.T) {
 func TestLane_ConcurrentTakesAreGrantedExactlyTheVersionsLeft(t *testing.T) {
 	r := newRig(t, std())
 	ctx := context.Background()
+	// Stream 0 takes a segment of its own first, so both lanes' writers fit
+	// their streams' room and no take rolls onto a spare the other lane's
+	// writers race for.
+	seq := r.seq.Add(1)
+	if _, err := r.streams.Stream(0).AppendRoll(format.RecordHeader{
+		Kind: format.KindWrite, File: r.file(), Seq: core.Seq(seq),
+		Version: core.Version{Counter: seq}, Tag: tagOther,
+	}, format.RecordBody{MTime: 1}, segment.Roll{}); err != nil {
+		t.Fatalf("priming stream 0: %v", err)
+	}
 	const k = 300
 	used := limitBig - r.ctr.VersionsLeft()
 	if err := r.ctr.SetVersionLimit(core.Version{Counter: used + k}); err != nil {
