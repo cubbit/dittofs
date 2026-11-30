@@ -875,6 +875,7 @@ type Clients interface {
 	Record(ctx context.Context, c Call, cl ClientID) (ClientRecord, error) // the record as written, its adapter bytes included; changes nothing
 	ClientByName(ctx context.Context, c Call, p Protocol, name []byte) (rec ClientRecord, found, sameOwner bool, err error) // the confirmed record held under (p, name), found false when there is none; sameOwner is whether the call's mapped principal ([RFC 18 §6.1](rfc-18-identity.md#6.1%20From%20Identity%20to%20caller)) is the record's `Owner`, or the record has none, and the record comes back either way, so the caller reads its verifier and `Protect` before it answers a principal (RFC 21 §3.5). No proposal is made or replaced. Changes nothing
 	Renew(ctx context.Context, c Call, cl ClientID) (ClientStatus, error)
+	Owns(ctx context.Context, c Call, cl ClientID) (bool, error) // whether cl's record has Protect set and the call's mapped principal (RFC 18 §6.1) is its Owner: NFSv4.1's SP4_MACH_CRED check, which the adapter makes after its own check of the call's proof, before each operation the client's state protection names; StateError StaleClient for a record ended or gone; changes nothing
 	ChannelDown(ctx context.Context, c Call, cl ClientID) error // the node holding cl's back channel, when that connection goes: sets RFC 14 §4.1's Reach.Down if the record's Reach.Callback names this node, and changes nothing otherwise; cl is offered no grant until a Connect re-registers the channel (§3.2); StateError StaleClient once the record is released
 	Disconnect(ctx context.Context, c Call, cl ClientID, s SessionRef, end SessionEnd) (uint64, error) // ends one session: SMB LOGOFF, a failed re-authentication's teardown or the last channel's end; NFSv4.1 DESTROY_SESSION, whose session names no open, with Last only. Last removes this node's Reach.Sessions entry in the same step, only at end.Gen, and otherwise returns the entry's newer Gen, on which the adapter decides again; StateError StaleClient once the record is released, which the adapter counts as success; its closes reach Sink.Closed (RFC 14 §2.1, §11.1)
 	Destroy(ctx context.Context, c Call, cl ClientID) error                   // DESTROY_CLIENTID; StateError ClientBusy while held state remains, revoked references not counted
@@ -990,7 +991,7 @@ So no handler follows a mutation with a `GetAttr`
 
 **Which calls change state.** These change nothing — no file, open state,
 client record or lease — and a handler may make any number of them:
-`Propose`, `Record`, `ClientByName`, `TestState`, `Lookup`, `ReadDir`, `GetAttr`, `GetACL`,
+`Propose`, `Record`, `ClientByName`, `Owns`, `TestState`, `Lookup`, `ReadDir`, `GetAttr`, `GetACL`,
 `Xattrs`, `Streams`, `Access`, `Read`, `Seek`, `TestLock`, `Root`, `SecInfo`,
 `ListShares`, `StatFS`, `Quota`, `Snapshots`, `MoveTarget` and `Spell`. Every other method may change
 state, and RFC 20 §4.3 allows a handler one. `vfs.Mutates(op Op) bool` answers
@@ -1452,6 +1453,7 @@ qualified so as not to read as the store's `metadata.Clients`, and a bare
 | --- | --- | --- | --- |
 | `Propose` | `openstate.Clients.Propose`, which looks the (protocol, name) up through the table, never the store's `metadata.Clients`: an existing client's ID, or `ErrClientInUse` for another principal ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) | — | lease owner; it holds the `Client.Pending` proposal in memory, so the confirm must reach the same node |
 | `ClientByName` | `openstate.Clients.ByName`, passing the call's mapped principal, which looks the (protocol, name) up through the table and compares that principal with `Owner`, as `Propose` does, never through the store's `metadata.Clients`; a name held only by a `Client.Pending` is not found, since a proposal is out of the index ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) | none | the node that answers: it reads the record and holds nothing |
+| `Owns` | `openstate.Clients.Record`, the call's mapped principal compared with the record's `Owner` when `Protect` is set, as `ClientByName` compares it | none | lease owner |
 | `Connect`, `AddSession`, `Renew`, `Destroy` | `openstate.Clients.Connect` (and `Rebind`), `AddSession`, `Renew`, `Destroy` | — | lease owner, which keeps the callback registry |
 | `ChannelDown` | `openstate.Clients.ChannelDown`, where the record's `Reach.Callback` names the calling node | — | lease owner |
 | `Disconnect` | `openstate.Clients.Disconnect` | — | each primary holding the client's state, through `Peers.ClientState`, then the lease owner, whose step, which unlists the node, runs only once every primary has acknowledged ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) |
