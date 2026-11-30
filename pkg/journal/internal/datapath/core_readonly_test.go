@@ -127,22 +127,24 @@ func TestCore_SecondRefusedSpareDirSyncTurnsJournalReadOnly(t *testing.T) {
 	// pool's own read-only check stops every later make before any storage,
 	// so the seam's calls stand.
 	if _, err := c.pool.Take(segment.Content); err == nil {
-		t.Fatal("a take over the emptied pool succeeded, want the spare refusal that kicks the second make")
+		t.Fatal("a take over the emptied pool succeeded, want the spare refusal; the second refused make, whichever pass runs it, follows")
 	}
 	waitIn(t, 30e9, "the journal to turn read-only on the second refused spare in a row", func() bool {
 		st := c.Durability().ReadOnlyState()
 		return st.ReadOnly && errors.Is(st.Err, syscall.EIO) && errors.Is(st.Err, segment.ErrDirSyncRefused)
 	})
 	syncs := seam.Calls(kit.OpSyncDir)
-	if got := syncs - dirs; got < 2 {
-		t.Fatalf("the journal turned read-only after %d refused directory syncs, want 2", got)
+	if got, want := syncs-dirs, 2; got != want {
+		t.Fatalf("the journal turned read-only after %d refused directory syncs, want %d", got, want)
 	}
 	if _, err := c.pool.Take(segment.Content); err == nil {
 		t.Fatal("a take after the journal turned read-only succeeded, want the spare refusal")
 	}
 	// WaitSpares is parked by the pass the take's kick queued and answered
 	// by that pass's settle, so its return is the event that the kicked
-	// read-only pass finished — the one pass that could have touched storage.
+	// read-only pass finished — the one pass that could have touched storage
+	// once the second refused make, whichever pass ran it, turned the journal
+	// read-only.
 	// The bound is the test's own: a pass that never settles must fail the
 	// test, not park it forever.
 	settled := make(chan error, 1)
