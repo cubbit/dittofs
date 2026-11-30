@@ -110,6 +110,15 @@ type Deps struct {
 	// After returns a channel closed once d has passed, the wait between two
 	// tries of a keys object's put; a timer of the real clock when nil.
 	After func(d time.Duration) <-chan struct{}
+	// Store is the scope ID of the remote store whose configuration the
+	// provider serves, the store a walk of KeyRecords.Namespaces names.
+	//
+	// decision: New accepts a zero Store, since nothing reads it yet. A walk
+	// of KeyRecords.Namespaces under a zero Store answers without an error and
+	// lists only namespaces whose record is gone, so the walk that first reads
+	// this field must refuse a zero Store rather than report every namespace
+	// done. Refuse it in New instead once every caller sets it.
+	Store [16]byte
 }
 
 // Provider is the material provider of one store configuration. It is safe
@@ -121,6 +130,7 @@ type Provider struct {
 	now     func() time.Time
 	after   func(time.Duration) <-chan struct{}
 	objects func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
+	store   [16]byte // Deps.Store, the store whose namespaces a walk names
 	writers writers
 	cache   cache
 	calls   atomic.Uint64 // Current and Get calls, failing ones included
@@ -323,7 +333,7 @@ func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
 
 // over is the provider over c and deps.
 func over(c custody, deps Deps) *Provider {
-	p := &Provider{records: deps.Records, rand: deps.Rand, log: deps.Logger, now: deps.Now, after: deps.After, objects: deps.KeysObjects, custody: c}
+	p := &Provider{records: deps.Records, rand: deps.Rand, log: deps.Logger, now: deps.Now, after: deps.After, objects: deps.KeysObjects, store: deps.Store, custody: c}
 	if p.after == nil {
 		p.after = realAfter
 	}
