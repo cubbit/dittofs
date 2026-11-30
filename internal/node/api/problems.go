@@ -250,7 +250,7 @@ func problemOf(err error) (apiv1.Problem, bool) {
 	case errors.As(err, &f):
 		p.Field, p.Detail = f.field, f.detail
 	case errors.As(err, &comp):
-		p.Field, p.Detail = comp.field, comp.detail
+		p.Field, p.Rule, p.Detail = comp.field, comp.rule, comp.detail
 	case errors.As(err, &running):
 		p.Detail, p.Names = "an operation of this kind runs on this target", []string{idString(running.ID)}
 	}

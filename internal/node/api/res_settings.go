@@ -31,19 +31,26 @@ type settingsTable interface {
 var _ settingsTable = settings.Table{}
 
 // componentError is a write a component refused, naming the field it
-// refused and, in a fixed text, what refused it; the component's error is
-// what the problem table answers.
+// refused, the rule it broke when the component names one, and, in text for
+// a person, what refused it; the component's error is what the problem table
+// answers.
 type componentError struct {
-	field, detail string
-	err           error
+	field, rule, detail string
+	err                 error
 }
 
 func (e *componentError) Error() string { return e.field + ": " + e.err.Error() }
 func (e *componentError) Unwrap() error { return e.err }
 
-// refusedKey is key refused by the settings table with err.
+// refusedKey is key refused by the settings table with err, naming the rule
+// it broke when err is the table's refusal of a value.
 func refusedKey(key string, err error) error {
-	return &componentError{key, "refused by the settings table", err}
+	rule := settings.Rule(err)
+	detail := "refused by the settings table"
+	if rule != "" {
+		detail += ": " + rule
+	}
+	return &componentError{field: key, rule: rule, detail: detail, err: err}
 }
 
 // errNoTable refuses a settings-backed write on a node that hands in no
