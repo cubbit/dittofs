@@ -6,36 +6,32 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/transform"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
 // records is the census lookup the content wiring builds over block records,
 // here over the censuses the test's own Stored calls returned: an input
-// derived from the code's output. It counts its lookups.
+// derived from the code's output. It counts its lookups, which Get makes on
+// the caller's goroutine, and answers an absent record with missing.
 type records struct {
-	mu    sync.Mutex
-	m     map[remote.Name][]transform.Encoded
-	calls int
-	err   error // answered instead, when set
+	m       map[remote.Name][]transform.Encoded
+	calls   int
+	missing error
 }
 
 func (r *records) lookup(_ context.Context, name remote.Name) ([]transform.Encoded, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.calls++
-	if r.err != nil {
-		return nil, r.err
-	}
 	c, ok := r.m[name]
 	if !ok {
-		return nil, fmt.Errorf("no block record for %x: %w", name, remote.ErrNotFound)
+		return nil, r.missing
 	}
 	return c, nil
 }
@@ -49,7 +45,7 @@ type getRig struct {
 
 func newGetRig(t *testing.T, names []string, edit func(*Config)) *getRig {
 	t.Helper()
-	recs := &records{m: map[remote.Name][]transform.Encoded{}}
+	recs := &records{m: map[remote.Name][]transform.Encoded{}, missing: fmt.Errorf("no block record: %w", remote.ErrNotFound)}
 	r := newRig(t, names, nil, func(c *Config) {
 		c.Census = recs.lookup
 		if edit != nil {
@@ -69,24 +65,16 @@ func (g *getRig) put(t *testing.T, cs []remote.Chunk) (remote.Name, []remote.Chu
 		t.Fatalf("Attempt: %v", err)
 	}
 	ranges, census := p.Stored()
-	g.recs.mu.Lock()
 	g.recs.m[name] = census
-	g.recs.mu.Unlock()
 	return name, ranges
 }
 
-// replace stores b under name in place of what is there, and records census
-// for name when it has none.
-func (g *getRig) replace(t *testing.T, name remote.Name, b []byte, census []transform.Encoded) {
+// replace stores b under name in place of what is there.
+func (g *getRig) replace(t *testing.T, name remote.Name, b []byte) {
 	t.Helper()
 	if err := g.mem.Put(t.Context(), name, bytes.NewReader(b), int64(len(b)), nil); err != nil {
 		t.Fatal(err)
 	}
-	g.recs.mu.Lock()
-	if _, ok := g.recs.m[name]; !ok {
-		g.recs.m[name] = census
-	}
-	g.recs.mu.Unlock()
 }
 
 // result is what one Get yielded.
@@ -141,7 +129,11 @@ func TestGetWholeBlock(t *testing.T) {
 		g := newGetRig(t, chain, nil)
 		cs := chunks(4, 500)
 		name, _ := g.put(t, cs)
-		r := g.get(t, name, nil)
+		var moved int64
+		r := collect(g.s.Get(t.Context(), name, nil, remote.Meter{Moved: func(n int64) { moved += n }}))
+		if obj := g.object(t, name); moved != int64(len(obj)) {
+			t.Errorf("chain %q: Moved summed to %d, the block holds %d", chain, moved, len(obj))
+		}
 		if len(r.errs) != 0 {
 			t.Fatalf("chain %q: Get yielded errors %v", chain, r.errs)
 		}
@@ -173,11 +165,11 @@ func TestGetFlipEveryByte(t *testing.T) {
 		for i := range obj {
 			bad := bytes.Clone(obj)
 			bad[i] ^= 0x40
-			g.replace(t, name, bad, nil)
+			g.replace(t, name, bad)
 			for _, want := range [][]remote.ChunkRange{nil, ranges} {
 				r := g.get(t, name, want)
 				for _, c := range r.chunks {
-					if testChunkID(c.Bytes) != c.Hash {
+					if testChunkID(c.Bytes) != c.Hash || !slices.ContainsFunc(cs, func(w remote.Chunk) bool { return w.Hash == c.Hash }) {
 						t.Fatalf("chain %q, byte %d flipped, ranged %v: Get yielded a chunk that does not match its hash", chain, i, want != nil)
 					}
 				}
@@ -189,8 +181,9 @@ func TestGetFlipEveryByte(t *testing.T) {
 	}
 }
 
-// A block stored under another name fails the name check before any chunk is
-// yielded, counted once as kind name and logged at Warn with the block.
+// A block stored under another name, or whose header's name field names
+// another, fails the name check before any chunk is yielded, counted once as
+// kind name and logged at Warn with the block.
 func TestGetRefusesABlockUnderAnotherName(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -199,7 +192,17 @@ func TestGetRefusesABlockUnderAnotherName(t *testing.T) {
 	name, _ := g.put(t, cs)
 	other := name
 	other[31] ^= 1
-	g.replace(t, other, g.object(t, name), g.recs.m[name])
+	g.replace(t, other, g.object(t, name))
+	g.recs.m[other] = g.recs.m[name]
+
+	field := g.object(t, name)
+	field[13] ^= 1 // the header's name field
+	g.replace(t, name, field)
+	if r := g.get(t, name, nil); len(r.chunks) != 0 || len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) {
+		t.Errorf("Get of a header naming another block yielded %d chunks and %v, want no chunk and one ErrCorrupt", len(r.chunks), r.errs)
+	}
+	g.rec.failed, g.logs = nil, &bytes.Buffer{}
+	g.s.log = slog.New(slog.NewTextHandler(g.logs, nil)).With("component", "codec")
 
 	r := g.get(t, other, nil)
 	if len(r.chunks) != 0 || len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) {
@@ -223,7 +226,7 @@ func TestGetUnknownVersion(t *testing.T) {
 	name, _ := g.put(t, chunks(2, 100))
 	bad := g.object(t, name)
 	bad[4] = 2
-	g.replace(t, name, bad, nil)
+	g.replace(t, name, bad)
 
 	r := g.get(t, name, nil)
 	if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) || !strings.Contains(r.errs[0].Error(), "version 2") {
@@ -269,7 +272,7 @@ func TestGetOneCorruptBodyLosesOneChunk(t *testing.T) {
 	for _, i := range []int{1, 3} {
 		bad[ranges[i].Range.Off+ranges[i].Range.Len-1] ^= 1 // past the envelope
 	}
-	g.replace(t, name, bad, nil)
+	g.replace(t, name, bad)
 
 	r := g.get(t, name, nil)
 	if len(r.chunks) != 2 || r.chunks[0].Hash != cs[0].Hash || r.chunks[1].Hash != cs[2].Hash {
@@ -287,12 +290,12 @@ func TestGetOneCorruptBodyLosesOneChunk(t *testing.T) {
 		t.Errorf("failures %q, want two hash", f)
 	}
 
-	before := g.gets(name)
+	g.st.gets = nil
 	if r := g.get(t, name, ranges[2:3]); len(r.errs) != 0 || len(r.chunks) != 1 || !bytes.Equal(r.chunks[0].Bytes, cs[2].Bytes) {
 		t.Errorf("a ranged get of body 2 yielded %d chunks and %v, want chunk 2", len(r.chunks), r.errs)
 	}
-	if n := g.gets(name) - before; n != 1 {
-		t.Errorf("a ranged get of one body made %d gets, want 1, the header unread", n)
+	if !slices.Equal(g.st.gets, []remote.Range{ranges[2].Range}) {
+		t.Errorf("a ranged get of body 2 asked the store for %v, want its range alone, the header unread", g.st.gets)
 	}
 }
 
@@ -312,7 +315,7 @@ func TestGetBoundsABodyBeforeAllocating(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.index[1].length = uint32(bound + 1)
-	g.replace(t, name, append(encodeHeader(nil, h), obj[h.size():]...), nil)
+	g.replace(t, name, append(encodeHeader(nil, h), obj[h.size():]...))
 
 	rec := &allocRecord{}
 	g.s.alloc = rec.alloc
@@ -336,6 +339,23 @@ func TestGetBoundsABodyBeforeAllocating(t *testing.T) {
 	}
 }
 
+// A range whose end overflows an offset is the caller's mistake, ErrInvalid,
+// and reaches no store.
+func TestGetRefusesARangePastTheLargestOffset(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	g := newGetRig(t, nil, nil)
+	name, ranges := g.put(t, chunks(1, 100))
+	g.st.gets = nil
+	r := g.get(t, name, []remote.ChunkRange{{Hash: ranges[0].Hash, Range: remote.Range{Off: math.MaxInt64 - 5, Len: 10}}})
+	if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrInvalid) || errors.Is(r.errs[0], remote.ErrCorrupt) {
+		t.Errorf("Get of an overflowing range yielded %v, want one ErrInvalid", r.errs)
+	}
+	if len(g.st.gets) != 0 {
+		t.Errorf("an overflowing range reached the store as %v", g.st.gets)
+	}
+}
+
 // A ranged read one byte off, or one byte short, is ErrCorrupt from one get:
 // the codec reads nothing else to find the chunk.
 func TestGetWrongRangeIsCorrupt(t *testing.T) {
@@ -348,13 +368,13 @@ func TestGetWrongRangeIsCorrupt(t *testing.T) {
 		{Hash: ranges[1].Hash, Range: remote.Range{Off: ranges[1].Range.Off + 1, Len: ranges[1].Range.Len}},
 		{Hash: ranges[1].Hash, Range: remote.Range{Off: ranges[1].Range.Off, Len: ranges[1].Range.Len - 1}},
 	} {
-		before := g.gets(name)
+		g.st.gets = nil
 		r := g.get(t, name, []remote.ChunkRange{w})
 		if len(r.chunks) != 0 || len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) {
 			t.Errorf("range %+v: Get yielded %d chunks and %v, want one ErrCorrupt", w.Range, len(r.chunks), r.errs)
 		}
-		if n := g.gets(name) - before; n != 1 {
-			t.Errorf("range %+v: %d gets, want 1", w.Range, n)
+		if !slices.Equal(g.st.gets, []remote.Range{w.Range}) {
+			t.Errorf("range %+v: the store was asked for %v, want that range alone", w.Range, g.st.gets)
 		}
 	}
 }
@@ -375,43 +395,73 @@ func TestGetRangePastTheEndIsMalformed(t *testing.T) {
 	if _, f := g.rec.snapshot(); !slices.Equal(f, []string{"malformed"}) {
 		t.Errorf("failures %q, want one malformed", f)
 	}
+
+	// A run of adjacent ranges whose last runs past the end is the run's
+	// failure, pinned on none of its chunks.
+	r = g.get(t, name, []remote.ChunkRange{ranges[0], {Hash: ranges[1].Hash, Range: remote.Range{Off: ranges[1].Range.Off, Len: ranges[1].Range.Len + 1}}})
+	if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrMalformed) || r.hashes[0] != ([32]byte{}) {
+		t.Errorf("a run past the end yielded %v with hashes %x, want one ErrMalformed with no chunk's hash", r.errs, r.hashes)
+	}
 }
 
-// An absent block and a census lookup answering ErrNotFound are ErrNotFound
-// unchanged; any other lookup error is returned as itself, and the lookup is
-// called once per Get.
+// An absent block is the store's ErrNotFound; the census lookup's error, its
+// ErrNotFound for a block with no record or any other, is returned as itself;
+// the lookup is called once per Get, and nothing counts as a verification
+// failure.
 func TestGetNotFoundAndTheLookup(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	g := newGetRig(t, nil, nil)
-	name, ranges := g.put(t, chunks(2, 100))
-	absent := name
-	absent[0] ^= 1
 	boom := errors.New("the metadata store is down")
 	for _, tc := range []struct {
-		what  string
-		name  remote.Name
-		setup func()
-		want  error
+		name   string
+		stored bool  // the block is in the store
+		record bool  // its record is in the lookup
+		fault  error // the lookup fails with this instead
+		same   bool  // the error is the lookup's own value
 	}{
-		{"no block record", absent, func() {}, remote.ErrNotFound},
-		{"a record but no block", absent, func() { g.recs.m[absent] = nil }, remote.ErrNotFound},
-		{"a lookup failure", name, func() { g.recs.err = boom }, boom},
+		{name: "no block record", stored: true, same: true},
+		{name: "a record but no block", record: true},
+		{name: "a lookup failure", stored: true, record: true, fault: boom, same: true},
 	} {
-		tc.setup()
-		for _, want := range [][]remote.ChunkRange{nil, ranges} {
-			calls := g.recs.calls
-			r := g.get(t, tc.name, want)
-			if len(r.errs) != 1 || !errors.Is(r.errs[0], tc.want) || len(r.chunks) != 0 {
-				t.Errorf("%s, ranged %v: Get yielded %d chunks and %v, want one %v", tc.what, want != nil, len(r.chunks), r.errs, tc.want)
-			}
-			if n := g.recs.calls - calls; n != 1 {
-				t.Errorf("%s, ranged %v: the lookup was called %d times, want 1", tc.what, want != nil, n)
-			}
+		for _, ranged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, ranged %v", tc.name, ranged), func(t *testing.T) {
+				g := newGetRig(t, nil, nil)
+				name, ranges := g.put(t, chunks(2, 100))
+				if !tc.stored {
+					name[0] ^= 1
+					g.recs.m[name] = nil
+				}
+				if !tc.record {
+					delete(g.recs.m, name)
+				}
+				want, lookup := g.recs.missing, g.recs.lookup
+				if tc.fault != nil {
+					want = tc.fault
+					g.s.cfg.Census = func(ctx context.Context, n remote.Name) ([]transform.Encoded, error) {
+						_, _ = lookup(ctx, n)
+						return nil, tc.fault
+					}
+				}
+				if !tc.same {
+					want = remote.ErrNotFound
+				}
+				var w []remote.ChunkRange
+				if ranged {
+					w = ranges
+				}
+				calls := g.recs.calls
+				r := g.get(t, name, w)
+				if len(r.errs) != 1 || len(r.chunks) != 0 || (tc.same && r.errs[0] != want) || !errors.Is(r.errs[0], want) {
+					t.Errorf("Get yielded %d chunks and %v, want one %v", len(r.chunks), r.errs, want)
+				}
+				if n := g.recs.calls - calls; n != 1 {
+					t.Errorf("the lookup was called %d times, want 1", n)
+				}
+				if _, f := g.rec.snapshot(); len(f) != 0 {
+					t.Errorf("failures %q, want none", f)
+				}
+			})
 		}
-	}
-	if _, f := g.rec.snapshot(); len(f) != 0 {
-		t.Errorf("failures %q, want none: an absent block is no verification failure", f)
 	}
 }
 
@@ -432,6 +482,9 @@ func TestGetAdjacentRangesAreOneRequest(t *testing.T) {
 	if n := g.gets(name) - before; n != 1 {
 		t.Errorf("three adjacent ranges took %d gets, want 1", n)
 	}
+	if got := g.rec.tooks(); !slices.Equal(got, []remote.Direction{remote.DirPut, remote.DirGet}) {
+		t.Errorf("Took calls %v, want the put's and one DirGet", got)
+	}
 	if want := ranges[3].Range.Off + ranges[3].Range.Len - ranges[1].Range.Off; moved != want {
 		t.Errorf("Moved summed to %d, want the %d bytes read", moved, want)
 	}
@@ -445,41 +498,53 @@ func TestGetAdjacentRangesAreOneRequest(t *testing.T) {
 	}
 }
 
-// A header whose census drops the entry a body names, its name still
-// matching, fails each body as malformed.
+// A header whose census drops the entry a body names, or holds it under
+// another fingerprint or version, its name still matching, fails each body as
+// malformed, and the read asks the provider nothing.
 func TestGetChecksTheHeaderCensus(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	g := newGetRig(t, []string{aesGCM}, nil)
-	cs := chunks(2, 100)
-	name, _ := g.put(t, cs)
-	obj := g.object(t, name)
-	h, err := parseHeader(bytes.NewReader(obj), makeBuf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(h.census) != 1 {
-		t.Fatalf("the header's census has %d entries, want 1", len(h.census))
-	}
-	bodies := obj[h.size():]
-	h.census = nil
-	at := uint32(h.size())
-	for i := range h.index {
-		h.index[i].off = at
-		at += h.index[i].length
-	}
-	g.replace(t, name, append(encodeHeader(nil, h), bodies...), nil)
+	for _, tc := range []struct {
+		name string
+		edit func(*header)
+	}{
+		{"the entry dropped", func(h *header) { h.census = nil }},
+		{"another fingerprint", func(h *header) { h.census[0].fingerprint[0] ^= 1 }},
+		{"another version", func(h *header) { h.census[0].version++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGetRig(t, []string{aesGCM}, nil)
+			cs := chunks(2, 100)
+			name, _ := g.put(t, cs)
+			obj := g.object(t, name)
+			h, err := parseHeader(bytes.NewReader(obj), makeBuf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(h.census) != 1 {
+				t.Fatalf("the header's census has %d entries, want 1", len(h.census))
+			}
+			bodies := obj[h.size():]
+			tc.edit(h)
+			at := uint32(h.size())
+			for i := range h.index {
+				h.index[i].off = at
+				at += h.index[i].length
+			}
+			g.replace(t, name, append(encodeHeader(nil, h), bodies...))
 
-	calls := g.keys.Calls()
-	r := g.get(t, name, nil)
-	if len(r.chunks) != 0 || len(r.errs) != len(cs) {
-		t.Fatalf("Get yielded %d chunks and %v, want an error per chunk", len(r.chunks), r.errs)
-	}
-	if _, f := g.rec.snapshot(); !slices.Equal(f, []string{"malformed", "malformed"}) {
-		t.Errorf("failures %q, want two malformed", f)
-	}
-	if n := g.keys.Calls() - calls; n != 0 {
-		t.Errorf("the read asked the provider %d times, want none", n)
+			calls := g.keys.Calls()
+			r := g.get(t, name, nil)
+			if len(r.chunks) != 0 || len(r.errs) != len(cs) {
+				t.Fatalf("Get yielded %d chunks and %v, want an error per chunk", len(r.chunks), r.errs)
+			}
+			if _, f := g.rec.snapshot(); !slices.Equal(f, []string{"malformed", "malformed"}) {
+				t.Errorf("failures %q, want two malformed", f)
+			}
+			if n := g.keys.Calls() - calls; n != 0 {
+				t.Errorf("the read asked the provider %d times, want none", n)
+			}
+		})
 	}
 }
 
@@ -492,7 +557,7 @@ func TestGetTransformErrorIsCorrupt(t *testing.T) {
 	name, ranges := g.put(t, chunks(2, 100))
 	bad := g.object(t, name)
 	bad[ranges[0].Range.Off] ^= 0xff // the envelope's version
-	g.replace(t, name, bad, nil)
+	g.replace(t, name, bad)
 
 	for _, want := range [][]remote.ChunkRange{nil, ranges[:1]} {
 		r := g.get(t, name, want)
@@ -526,11 +591,46 @@ func TestGetRefusesAStreamThatDoesNotTile(t *testing.T) {
 			return append(encodeHeader(nil, h), obj[h.size():]...)
 		}()},
 	} {
-		g.replace(t, name, tc.bytes, nil)
-		r := g.get(t, name, nil)
-		if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) {
-			t.Errorf("%s: Get yielded %v, want one ErrCorrupt", tc.what, r.errs)
+		t.Run(tc.what, func(t *testing.T) {
+			g.rec.failed = nil
+			g.replace(t, name, tc.bytes)
+			r := g.get(t, name, nil)
+			if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) {
+				t.Errorf("Get yielded %v, want one ErrCorrupt", r.errs)
+			}
+			if _, f := g.rec.snapshot(); !slices.Equal(f, []string{"malformed"}) {
+				t.Errorf("failures %q, want one malformed", f)
+			}
+		})
+	}
+}
+
+// A body whose material the provider has destroyed reads as
+// keys.ErrMaterialDestroyed, whole and ranged: not corruption, and counted as
+// no verification failure.
+func TestGetMaterialErrorsAreReturnedAsTheyAre(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	g := newGetRig(t, []string{aesGCM}, nil)
+	name, ranges := g.put(t, chunks(2, 100))
+	id, err := g.keys.Current(t.Context(), testNS, keys.KindDataKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.keys.Destroy(id)
+	for _, want := range [][]remote.ChunkRange{nil, ranges} {
+		r := g.get(t, name, want)
+		if len(r.errs) != len(ranges) || len(r.chunks) != 0 {
+			t.Fatalf("ranged %v: Get yielded %d chunks and %v, want an error per chunk", want != nil, len(r.chunks), r.errs)
 		}
+		for _, err := range r.errs {
+			if !errors.Is(err, keys.ErrMaterialDestroyed) || errors.Is(err, remote.ErrCorrupt) {
+				t.Errorf("ranged %v: %v, want keys.ErrMaterialDestroyed and not ErrCorrupt", want != nil, err)
+			}
+		}
+	}
+	if _, f := g.rec.snapshot(); len(f) != 0 {
+		t.Errorf("failures %q, want none", f)
 	}
 }
 

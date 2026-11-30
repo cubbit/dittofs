@@ -192,3 +192,9 @@ func MaxHeaderLen(v uint8) (n int, ok bool) {
 	}
 	return 0, false
 }
+
+// Health is the remote store's probe of direction d, passed straight through
+// (RFC 4 §4.7).
+func (s *Store) Health(ctx context.Context, d remote.Direction) error {
+	return s.st.Health(ctx, d)
+}

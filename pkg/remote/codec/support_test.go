@@ -177,7 +177,13 @@ type tap struct {
 	tr          *trace
 	cancelAfter int
 	cancel      context.CancelFunc
-	last        io.Reader // the last put's body, read on the test's goroutine
+	last        io.Reader      // the last put's body, read on the test's goroutine
+	gets        []remote.Range // each get's range, in order
+}
+
+func (w *tap) Get(ctx context.Context, name remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
+	w.gets = append(w.gets, r)
+	return w.Store.Get(ctx, name, r)
 }
 
 func (w *tap) Put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
