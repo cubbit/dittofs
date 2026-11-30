@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
@@ -25,7 +27,7 @@ const (
 	opGetControl                   // a control object's get
 	opDelete                       // a one-name DeleteObject
 	opList                         // a ListObjectsV2 page
-	opDeleteKey                    // one key's error inside a DeleteObjects reply
+	opDeleteKey                    // one key's error inside a DeleteObjects reply, labelled delete
 )
 
 func (o opKind) String() string {
@@ -38,12 +40,10 @@ func (o opKind) String() string {
 		return "get"
 	case opGetControl:
 		return "get_control"
-	case opDelete:
+	case opDelete, opDeleteKey:
 		return "delete"
 	case opList:
 		return "list"
-	case opDeleteKey:
-		return "delete_key"
 	}
 
 	return fmt.Sprintf("opKind(%d)", uint8(o))
@@ -195,7 +195,9 @@ func classify(op opKind, status int, code string, rec recorded) error {
 
 	// status is never 0 here, so a zero rec matches nothing. A recorded 413 or
 	// EntityTooLarge is taken by the size row above: quota and size come first.
-	if (op == opPut || op == opPutControl) && rec == (recorded{status, code}) {
+	// A recorded status outside 4xx, or a denial or throttle, is ignored, so a
+	// real refusal of a put is never read as its checksum's.
+	if (op == opPut || op == opPutControl) && rec == (recorded{status, code}) && checksumRejection(status) {
 		return wrap(op, status, code, remote.ErrCorrupt)
 	}
 
@@ -228,13 +230,22 @@ func classify(op opKind, status int, code string, rec recorded) error {
 	return wrap(op, status, code, remote.ErrTransient)
 }
 
+// checksumRejection says whether a recorded rejection of status can be the
+// service refusing a checksum: a 4xx, but neither a denial nor a throttle.
+func checksumRejection(status int) bool {
+	return status >= 400 && status < 500 && status != http.StatusUnauthorized &&
+		status != http.StatusForbidden && status != http.StatusTooManyRequests
+}
+
 // fromSDK maps what an SDK call returned to the store's error. local is what a
 // put's stream guard recorded, the body reader's own error or the guard's
 // refusal; it comes back as itself, as does ctx's error once ctx has ended. A
-// reply goes through classify; anything else, a network failure, a timeout, a
-// certificate the client cannot verify, a failure reading a reply body (the
-// SDK's checksum validation among them), is ErrTransient. The SDK's error is
-// never wrapped.
+// reply goes through classify. A request the SDK refused before sending it
+// (unsent) is ErrInvalid:
+// it would fail the same way again. Anything else, a network failure, a
+// timeout, a certificate the client cannot verify, a failure reading a reply
+// body (the SDK's checksum validation among them), is ErrTransient. The SDK's
+// error is never wrapped.
 func fromSDK(ctx context.Context, op opKind, rec recorded, local, err error) error {
 	switch {
 	case local != nil:
@@ -248,11 +259,29 @@ func fromSDK(ctx context.Context, op opKind, rec recorded, local, err error) err
 	}
 
 	status, code := reply(err)
-	if status == 0 {
+	switch {
+	case status == 0 && unsent(err):
+		return wrap(op, 0, "", remote.ErrInvalid)
+	case status == 0:
 		return wrap(op, 0, "", remote.ErrTransient)
 	}
 
 	return classify(op, status, code, rec)
+}
+
+// unsent says whether err is the SDK refusing a request before sending it:
+// its input validation, its serialization, its signing, or static
+// credentials that are empty. A credential provider that fails to fetch is
+// not among them, since a later fetch may succeed.
+func unsent(err error) bool {
+	var (
+		params smithy.InvalidParamsError
+		ser    *smithy.SerializationError
+		sign   *v4.SigningError
+		empty  *credentials.StaticCredentialsEmptyError
+	)
+
+	return errors.As(err, &params) || errors.As(err, &ser) || errors.As(err, &sign) || errors.As(err, &empty)
 }
 
 // reply is the status and code of the reply behind an SDK error, status 0 when

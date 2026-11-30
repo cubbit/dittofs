@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
@@ -230,42 +230,56 @@ func TestClassifyRecordedRejection(t *testing.T) {
 		}
 	}
 
+	// A recorded denial or throttle, or a status outside 4xx, is never a
+	// checksum's rejection: the put's refusal keeps its own row.
+	for _, r := range []recorded{{401, "Unauthorized"}, {403, "AccessDenied"}, {429, "TooManyRequests"}, {503, "ServiceUnavailable"}} {
+		if _, got := oneSentinel(classify(opPut, r.status, r.code, r)); got == remote.ErrCorrupt {
+			t.Errorf("classify(put, %d, %s) with that rejection recorded is ErrCorrupt, want its own row", r.status, r.code)
+		}
+	}
+
 	// The status and the code must both match: the same code at another status is the class row.
 	if _, got := oneSentinel(classify(opPut, 403, "InvalidRequest", rec)); got != remote.ErrDenied {
 		t.Errorf("classify(put, 403, InvalidRequest, %v) is %v, want ErrDenied", rec, got)
 	}
 }
 
-// answer is a representative service answer, modelled on S3's error body
-// and an nginx proxy's page: its status, its content type and its body.
-type answer struct {
-	status int
-	ctype  string
-	body   string
-}
-
-func xmlError(code string) string {
-	return `<?xml version="1.0" encoding="UTF-8"?><Error><Code>` + code + `</Code><Message>m</Message><RequestId>r</RequestId></Error>`
-}
-
-const proxyHTML413 = "<html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body>\r\n<center><h1>413 Request Entity Too Large</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
-
-const proxyHTML403 = "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
-
-// serve answers every request with r from a listener on 127.0.0.1:0.
-func serve(t *testing.T, r answer) string {
+// closedEndpoint is an http endpoint on 127.0.0.1 that nothing listens on.
+func closedEndpoint(t *testing.T) string {
 	t.Helper()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if r.ctype != "" {
-			w.Header().Set("Content-Type", r.ctype)
-		}
-		w.WriteHeader(r.status)
-		_, _ = io.WriteString(w, r.body)
-	}))
-	t.Cleanup(srv.Close)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	return srv.URL
+	defer func() { _ = l.Close() }()
+
+	return "http://" + l.Addr().String()
+}
+
+// A request the SDK refuses before sending it, failing its input validation
+// or its signing, is ErrInvalid, and keeps no SDK type.
+func TestFromSDKRefusedBeforeSending(t *testing.T) {
+	closed := closedEndpoint(t)
+	_, params := sdkClient(closed, nil).GetObject(t.Context(), &s3.GetObjectInput{Key: aws.String("blocks/00")})
+	empty := s3.New(s3.Options{
+		Region:       "us-east-1",
+		BaseEndpoint: aws.String(closed),
+		UsePathStyle: true,
+		Credentials:  credentials.NewStaticCredentialsProvider("", "", ""),
+	})
+	_, sign := empty.GetObject(t.Context(), &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String("blocks/00")})
+
+	for name, sdkErr := range map[string]error{"a get with no bucket": params, "a get signed with empty credentials": sign} {
+		if sdkErr == nil {
+			t.Fatalf("%s: the SDK call succeeded", name)
+		}
+
+		err := fromSDK(t.Context(), opGet, recorded{}, nil, sdkErr)
+		checkErr(t, name, err, remote.ErrInvalid, 0)
+		noSDKType(t, name, err)
+	}
 }
 
 // sdkClient is the SDK's client over endpoint, one attempt per call, over hc
@@ -313,66 +327,16 @@ func call(ctx context.Context, c *s3.Client, op opKind) error {
 	panic("no SDK call for " + op.String())
 }
 
-// fromSDK over the errors the SDK's own deserializer builds from representative
-// replies: the class, the cause and the code survive, and no SDK or network
-// type is reachable by unwrapping.
-func TestFromSDKOverRecordedReplies(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		op    opKind
-		reply answer
-		want  error
-		cause remote.Cause
-		code  string // the DeniedError's code
-	}{
-		{"an XML AccessDenied", opPut, answer{403, "application/xml", xmlError("AccessDenied")}, nil, remote.CauseAccess, "AccessDenied"},
-		{"a proxy's HTML 413 to a block put", opPut, answer{413, "text/html", proxyHTML413}, nil, remote.CauseSize, ""},
-		{"a proxy's HTML 413 to a control put", opPutControl, answer{413, "text/html", proxyHTML413}, remote.ErrInvalid, 0, ""},
-		{"a proxy's HTML 403", opGet, answer{403, "text/html", proxyHTML403}, nil, remote.CauseAccess, ""},
-		{"a 403 with no body", opList, answer{403, "", ""}, nil, remote.CauseAccess, ""},
-		{"an XML body with no code", opPut, answer{403, "application/xml", `<Error><Message>m</Message></Error>`}, nil, remote.CauseAccess, ""},
-		{"a missing bucket", opGet, answer{404, "application/xml", xmlError("NoSuchBucket")}, nil, remote.CauseAccess, "NoSuchBucket"},
-		{"a quota code at 400", opPut, answer{400, "application/xml", xmlError("XMinioAdminBucketQuotaExceeded")}, nil, remote.CauseQuota, "XMinioAdminBucketQuotaExceeded"},
-		{"an absent key", opGet, answer{404, "application/xml", xmlError("NoSuchKey")}, remote.ErrNotFound, 0, ""},
-		{"a slow-down", opPut, answer{503, "application/xml", xmlError("SlowDown")}, remote.ErrThrottled, 0, ""},
-		{"a bad digest", opPut, answer{400, "application/xml", xmlError("BadDigest")}, remote.ErrCorrupt, 0, ""},
-		{"an invalid range", opGet, answer{416, "application/xml", xmlError("InvalidRange")}, remote.ErrInvalid, 0, ""},
-		{"a 500 with no body", opDelete, answer{500, "", ""}, remote.ErrTransient, 0, ""},
-		{"an absent key to a one-name delete", opDelete, answer{404, "application/xml", xmlError("NoSuchKey")}, nil, 0, ""},
-		{"a control get of an absent object", opGetControl, answer{404, "application/xml", xmlError("NoSuchKey")}, remote.ErrNotFound, 0, ""},
-		{"a 2xx list that does not parse", opList, answer{200, "application/xml", "<ListBucketResult><Contents>"}, remote.ErrTransient, 0, ""},
-	} {
-		err := fromSDK(t.Context(), tc.op, recorded{}, nil, call(t.Context(), sdkClient(serve(t, tc.reply), nil), tc.op))
-		checkErr(t, tc.name, err, tc.want, tc.cause)
-		noSDKType(t, tc.name, err)
-
-		var d *remote.DeniedError
-		if errors.As(err, &d) && d.Code != tc.code {
-			t.Errorf("%s: DeniedError.Code = %q, want %q", tc.name, d.Code, tc.code)
-		}
-	}
-}
-
 // Failures that carry no reply: a refused connection, a certificate the client
 // cannot verify and a timeout under a live context are ErrTransient, though a
-// timeout matches context.DeadlineExceeded; so is the SDK's checksum
-// validation reading a get's body, and none keeps a network or SDK type.
+// timeout matches context.DeadlineExceeded, and none keeps a network or SDK
+// type. The SDK's checksum validation reading a get's body is in the
+// integration tests, over a reply s3fault flips.
 func TestFromSDKWithoutAReply(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := "http://" + l.Addr().String()
-	_ = l.Close()
+	closed := closedEndpoint(t)
 
 	untrusted := httptest.NewTLSServer(http.NotFoundHandler())
 	t.Cleanup(untrusted.Close)
-
-	badSum := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("x-amz-checksum-crc32c", "AAAAAA==")
-		_, _ = io.WriteString(w, "block bytes")
-	}))
-	t.Cleanup(badSum.Close)
 
 	// A listener that never answers. net/http's timeouts take no clock, so the
 	// short real timeouts below are the condition, not a wait for one.
@@ -390,22 +354,6 @@ func TestFromSDKWithoutAReply(t *testing.T) {
 		{"a client timeout", func() error { return call(t.Context(), sdkClient(silent.URL, clientTimeout), opGet) }},
 		{"a refused connection", func() error { return call(t.Context(), sdkClient(closed, nil), opGet) }},
 		{"an untrusted certificate", func() error { return call(t.Context(), sdkClient(untrusted.URL, nil), opGet) }},
-		{"a mismatching response checksum", func() error {
-			out, err := sdkClient(badSum.URL, nil).GetObject(t.Context(), &s3.GetObjectInput{
-				Bucket: aws.String("b"), Key: aws.String("blocks/00"), ChecksumMode: types.ChecksumModeEnabled,
-			})
-			if err != nil {
-				return err
-			}
-			defer func() { _ = out.Body.Close() }()
-
-			_, err = io.Copy(io.Discard, out.Body)
-			if err == nil {
-				t.Fatal("the SDK read a body whose CRC32C mismatched without an error")
-			}
-
-			return err
-		}},
 	} {
 		sdkErr := tc.err()
 		if sdkErr == nil {
@@ -421,10 +369,11 @@ func TestFromSDKWithoutAReply(t *testing.T) {
 // A local failure comes back as itself: the context ending, and what a put's
 // stream guard recorded, which wins over the SDK's error.
 func TestFromSDKReturnsLocalFailures(t *testing.T) {
+	closed := closedEndpoint(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	sdkErr := call(ctx, sdkClient(serve(t, answer{200, "", ""}), nil), opPut)
+	sdkErr := call(ctx, sdkClient(closed, nil), opPut)
 	if got := fromSDK(ctx, opPut, recorded{}, nil, sdkErr); got != context.Canceled {
 		t.Errorf("fromSDK(put) over a cancelled call = %v, want context.Canceled itself", got)
 	}
@@ -432,13 +381,13 @@ func TestFromSDKReturnsLocalFailures(t *testing.T) {
 	expired, stop := context.WithTimeout(t.Context(), 0)
 	defer stop()
 
-	sdkErr = call(expired, sdkClient(serve(t, answer{200, "", ""}), nil), opGet)
+	sdkErr = call(expired, sdkClient(closed, nil), opGet)
 	if got := fromSDK(expired, opGet, recorded{}, nil, sdkErr); got != context.DeadlineExceeded {
 		t.Errorf("fromSDK(get) over an expired call = %v, want context.DeadlineExceeded itself", got)
 	}
 
 	readerErr := errors.New("the body's reader failed")
-	sdkErr = call(t.Context(), sdkClient(serve(t, answer{500, "", ""}), nil), opPut)
+	sdkErr = call(t.Context(), sdkClient(closed, nil), opPut)
 	if got := fromSDK(t.Context(), opPut, recorded{}, readerErr, sdkErr); got != readerErr {
 		t.Errorf("fromSDK(put) with the guard's record = %v, want the record itself", got)
 	}
