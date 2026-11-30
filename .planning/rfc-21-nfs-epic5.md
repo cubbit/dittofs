@@ -303,9 +303,13 @@ snapshots (§1.2).
   field is present when its bit is set, so filling a reply sets bits and values in a struct the
   handler holds by value, and the codec moves nothing to the heap (R60's gate covers the codec;
   `core`'s own request and reply per call are `core`'s); a variable-length value (an owner string)
-  is a slice into the receive buffer on decode and into the reply's storage on encode. A word of the
-  mask past the third is read and must be zero in a value the client sent (else `errAttrNotSupp`),
-  and is dropped from an attribute request; the tag is `xdr:"bitmap,max=8"`, so a mask of more
+  is a slice into the receive buffer on decode and into the reply's storage on encode, and a
+  `bitmap4` value inside `fattr4` (`supported_attrs`, `suppattr_exclcreat`) is a fixed array held
+  at the decoder's maximum of eight words, never cut to three, so a `VERIFY` or `NVERIFY` value
+  holding one is never truncated. A word of the
+  mask past the third is read and must be zero in a value the client sent, else `ErrDecode`, since
+  no RFC defines an attribute that high, and is dropped from an attribute request; the tag is
+  `xdr:"bitmap,max=8"`, so a mask of more
   than eight words is `ErrDecode` and its count is checked against the bytes left before a word is
   read (RFC 20 §5.2). An attribute request (`GETATTR`'s and `READDIR`'s `bitmap4`) decodes into the
   same fixed `[3]uint32` under the same bound, never a slice, so `GETATTR`'s decode allocates
@@ -313,13 +317,20 @@ snapshots (§1.2).
   test codec's `FAttr`, a `[]uint32` mask, is test data and stays as it is. The generator writes its decode as the mask,
   then `attrlist4`'s length, then each field whose bit is set, in bit order, the bit test inline in
   the generated code, and its encode the reverse, setting a bit for each field present. In a value
-  the client sent (`SETATTR`, `CREATE`, `VERIFY`), a bit with no field, or one not served at the
-  request's minor version, is a named refusal, `errAttrNotSupp`, never skipped, and bytes left in
-  `attrlist4` after the last field are `ErrDecode`; an attribute request (`GETATTR`, `READDIR`'s)
-  is a plain `bitmap4`, never this struct, and drops what it does not serve (R37). Prior art:
-  knfsd's `nfsd4_decode_fattr` decodes by hand, bit by bit (from memory). A `decision:` marker at
-  the generated decode names why an unknown bit is refused rather than skipped: skipping it would
-  read the next attribute from the wrong bytes.
+  the client sent (`SETATTR`, `CREATE`, `VERIFY`, `NVERIFY`), a bit with no field, or one not served
+  at the request's minor version, is not a decode error: the decode keeps the mask as sent, skips
+  `attrlist4` whole by its length, reads no attribute and returns no error, and each consumer
+  (T5.5's `SETATTR`, `VERIFY`, `NVERIFY` and the `createattrs` translation T5.6 calls, later E9's
+  `OPEN`) answers `errAttrNotSupp` from the mask against the bits served at its minor version,
+  through one method of the struct, before it reads a field. With every bit served, bytes left in
+  `attrlist4` after the last field, or too few for it, are `ErrDecode`; an attribute request
+  (`GETATTR`, `READDIR`'s) is a plain `bitmap4`, never this struct, and drops what it does not
+  serve (R37). Prior art: knfsd's `nfsd4_decode_fattr` decodes by hand, bit by bit (from memory). A
+  `decision:` marker at the generated decode names why an unserved bit is kept for the consumer
+  rather than refused by the decode, and why no attribute is read then: `core` wraps every member's
+  decode error into `ErrDecode`, which a client reads as `NFS4ERR_BADXDR`, never
+  `NFS4ERR_ATTRNOTSUPP`, and reading past an attribute whose layout the decode does not know would
+  read the next one from the wrong bytes.
 - **D3. Until E9, a stateid other than the two special ones is `NFS4ERR_BAD_STATEID`.** `READ`,
   `WRITE` and `SETATTR` turn the stateid into an `OpenRef` through one function in `stateid.go`,
   which maps all zeros to `vfs.Anonymous(h)`, all ones to the same for `READ` and to
@@ -737,23 +748,31 @@ internal/vfs/
 - **Deliverables:** the generator's `xdr:"bitmap"` kind with its fields tagged `attr=N` and
   `since=` (D2), the bit tests inline in the generated code, no new runtime; a bitmap type in
   `wire`'s `codec_types_test.go`; `ops/v4`'s `attrs.go` declaring the `fattr4` struct with a field
-  for every attribute T5.4 encodes and T5.5 decodes, by value with the mask in a fixed array (D2),
-  with `errAttrNotSupp`; `FuzzAttrs` in `ops/v4` over the decode; `codec_test.go`, which parses
+  for every attribute T5.4 encodes and T5.5 decodes, by value with the mask in a fixed array and
+  the `bitmap4` values in eight-word arrays (D2); `FuzzAttrs` in `ops/v4` over the decode; `codec_test.go`, which parses
   `ops/v4` and fails on a method of the generated codec's names declared outside the generated
   file, naming it. Consumed by T5.4, T5.5 (the translation, and `FuzzAttrs`' second leg), T5.6
   (`createattrs`), T5.7 (an entry's attributes), and E6 and E12, which add their fields.
 - **Acceptance criteria:**
   - Decoding a mask with bits 1, 4 and 33 set reads three fields in that order, and encoding them
     writes the same mask and `attrlist4`.
-  - A bit with no field, or one not served at the request's minor version, is `errAttrNotSupp`; an
-    `attrlist4` longer or shorter than its fields is `ErrDecode`.
+  - A mask holding a bit with no field, or one not served at the request's minor version, decodes
+    with no error, the mask kept as sent, `attrlist4` skipped by its length and no field read.
+  - A non-zero mask word past the third, or, with every bit served, an `attrlist4` longer or
+    shorter than its fields, is `ErrDecode`.
+  - A `supported_attrs` value of four words decodes whole and encodes back to the same bytes.
 - **Tests:** in `gen_test.go`, a bitmap struct generated and one whose `attr` numbers repeat
   refused (catches two fields on one bit). In `wire`'s `codec_fuzz_test.go`, the bitmap type's
-  generated codec against a second decoder written by hand from RFC 8881 §3.3.15 and §7, seeded with
+  generated codec against a second decoder written by hand from RFC 8881 §3.2, §3.3.7, §5.6 and
+  §5.7, seeded with
   the `GETATTR` and `SETATTR` arguments and replies of knfsd's captures and `wire`'s
   `codec-setattr-args.hex` (catches a field read out of bit order, R2, R4). `FuzzAttrs`' decode leg:
   no panic, every read inside the bytes, and decode → encode → decode yields the same value (R4);
-  a mask of nine words refused (catches the bound missing, D2). `codec_test.go` with a handler of its test data
+  a mask of nine words refused (catches the bound missing, D2); a mask with an unserved bit and
+  a non-empty `attrlist4` decoded with no error and no field set (catches the decode refusing it,
+  which `core` would answer `NFS4ERR_BADXDR`, or reading on from the wrong bytes, D2); a
+  four-word `supported_attrs` round trip (catches a nested `bitmap4` cut to three words, D2).
+  `codec_test.go` with a handler of its test data
   declaring its own decode, failing and naming the file (catches a procedure with a codec of its
   own, R3); T5.7's `dirlist4` is the first consumer of a generated list kind it guards. No test
   double.
@@ -839,8 +858,11 @@ internal/vfs/
 - **Track:** C. **Depends on:** T5.4, T4.4, T4.8, T7.2. T7.2 only for the `owner` and `owner_group`
   rows.
 - **Covers:** R5, R29, R30, R31, R32, R33, R34, R35, R36, R51, R62, R69, R70, R73.
-- **Deliverables:** `attrs.go`'s translation from the decoded `fattr4` to `vfs.Attrs`, total, a
-  read-only attribute's set refused `NFS4ERR_INVAL` and an unserved one `NFS4ERR_ATTRNOTSUPP`,
+- **Deliverables:** in `attrs.go`, `errAttrNotSupp` and the struct's one method that compares a
+  decoded mask with the bits served at a minor version (D2), which `SETATTR`, `VERIFY`, `NVERIFY`
+  and the translation call before they read a field, and E9's `OPEN` after them; the translation
+  from the decoded `fattr4` to `vfs.Attrs`, total, an unserved bit refused `errAttrNotSupp` by
+  that method and a read-only attribute's set `NFS4ERR_INVAL`,
   `SET_TO_SERVER_TIME4` through E4's server-time choice (T4.4), owner strings through `Find` (D4), which RFC 20 §4.3 leaves outside the one-call rule and E2's runner
   exempts by request; `FuzzAttrs`' second leg through the translation; `stateid.go` (D3);
   `setattr.go`: one `SetAttr` on `vfs.Target{H: current}`, its stateid through `stateid.go`, and its
@@ -848,7 +870,8 @@ internal/vfs/
   share mapped through E4's `translate` access-mask table (T4.8, E4's D8), and in `ops/v4` only what
   NFSv4 adds: the xattr bits by minor version and no bit reported without a right on the file's
   type. The
-  error rows of `ErrPerm`, `ErrUnknownPrincipal`, and `ErrInvalid` with a `TypeError` (R73), whose
+  error rows of `errAttrNotSupp`, `NFS4ERR_ATTRNOTSUPP`, of `ErrPerm`, `ErrUnknownPrincipal`, and
+  `ErrInvalid` with a `TypeError` (R73), whose
   first operation is a `SETATTR` of `size`: `NFS4ERR_SYMLINK` for a symbolic link, and for another
   type `NFS4ERR_WRONG_TYPE` from NFSv4.1 and `NFS4ERR_INVAL` over NFSv4.0. Golden files from knfsd's captures, by hand
   from RFC 8881 for `VERIFY` and `NVERIFY` where they hold none. Consumed by T5.6
@@ -872,6 +895,10 @@ internal/vfs/
     reverse; either naming `time_modify_set` or `rdattr_error` is `NFS4ERR_INVAL`.
   - A `SETATTR` of `size` on a symbolic link is `NFS4ERR_SYMLINK` at minor versions 0 and 1; on a
     FIFO, `NFS4ERR_WRONG_TYPE` at 1 and `NFS4ERR_INVAL` at 0.
+  - A `SETATTR`, `VERIFY` or `NVERIFY` whose mask holds `sec_label`, or `change_attr_type` at minor
+    version 1, which serves it only from 2, beside `mode`, is `NFS4ERR_ATTRNOTSUPP` with no service
+    call; a `SETATTR` of `change_attr_type` at minor version 2 is `NFS4ERR_INVAL`, a read-only
+    attribute.
 - **Tests:** on `nfsharness` against `memory.New`: each case above, the one-call rule checked by
   the harness, `Find` exempted by the request's owner string (catches a second mutating call, R30);
   the stateid cases (catches `SETATTR` under a stateid read as anonymous, R51); a property test of
@@ -891,7 +918,10 @@ internal/vfs/
   holds `NFS4ERR_BADOWNER` and nothing changed (catches the adapter parsing a number or folding a
   domain itself, R32, R33); the `SETATTR` of `size` above on a symbolic link and a FIFO made
   through the service, at minor versions 0 and 1 (catches the cause ignored, or `NFS4ERR_WRONG_TYPE`
-  sent to an NFSv4.0 client, which has no such status, R73). No test double.
+  sent to an NFSv4.0 client, which has no such status, R73); the `NFS4ERR_ATTRNOTSUPP` cases above,
+  nothing in the call record and the reply's status read (catches a consumer reading the fields of
+  a value whose decode read none, or the refusal left to the decode, which `core` answers
+  `NFS4ERR_BADXDR`, D2). No test double.
 - **Rules:** rule 9: D3's and D7's markers; rule 13: `ACCESS` reports the service's answer, never
   a mode check of its own.
 
