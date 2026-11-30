@@ -3,6 +3,7 @@ package gss
 import (
 	"bytes"
 	"context"
+	"encoding/asn1"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -20,6 +21,10 @@ const (
 	tokAPRep uint16 = 0x0200
 )
 
+// ErrWrongMechanism is an initial context token naming a mechanism other than
+// Kerberos. Step's error matches it and ErrLogonFailure.
+var ErrWrongMechanism = errors.New("gss: not the Kerberos mechanism")
+
 // Kerberos is the Kerberos mechanism's acceptor. It accepts one initial
 // context token: the AP-REQ inside it goes to svc.SignIn with step's Service,
 // Transport and Client, and the AP-REP SignIn returns comes back framed. It
@@ -36,7 +41,13 @@ type kerberos struct {
 }
 
 // Step takes the initiator's one token. Every error, SignIn's and the
-// mechanism's own, is ErrLogonFailure, and leaves no Context.
+// mechanism's own, is ErrLogonFailure, and leaves no Context. It also keeps
+// its cause, which RFC 21 §10 reads for the GSS major status and SMB does
+// not (RFC 20 §4.4): SignIn's error is wrapped, a token the framing refuses
+// is ErrInvalid, and one naming another mechanism is ErrWrongMechanism. A
+// caller picking by cause tests these before ErrLogonFailure. core's error
+// label lists ErrInvalid and ErrUnavailable first, so a Step error counted
+// there must be mapped to logon_failure before.
 func (k *kerberos) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 	if k.stepped {
 		return nil, false, logonFailure(errors.New("a token after the first"))
@@ -44,6 +55,9 @@ func (k *kerberos) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 	k.stepped = true
 	apReq, err := unframe(in, tokAPReq)
 	if err != nil {
+		if !errors.Is(err, ErrWrongMechanism) {
+			err = fmt.Errorf("%w: %w", vfs.ErrInvalid, err)
+		}
 		return nil, false, logonFailure(err)
 	}
 	step := k.step
@@ -73,7 +87,7 @@ func (k *kerberos) Context() *Context { return k.ctx }
 
 // logonFailure is err as the one failure an exchange answers.
 func logonFailure(err error) error {
-	return fmt.Errorf("%w: gss: kerberos: %v", vfs.ErrLogonFailure, err)
+	return fmt.Errorf("%w: gss: kerberos: %w", vfs.ErrLogonFailure, err)
 }
 
 // unframe is the Kerberos message inside tok, an RFC 2743 §3.1 initial
@@ -102,7 +116,14 @@ func unframe(tok []byte, id uint16) ([]byte, error) {
 		return nil, fmt.Errorf("token length %d, %d bytes follow", n, len(body))
 	}
 	if !bytes.HasPrefix(body, krb5OID) {
-		return nil, errors.New("not the Kerberos mechanism")
+		// Another mechanism is named only by an OID encoding/asn1 reads, which
+		// bounds an arc to 31 bits: other bytes are the framing's fault.
+		var other asn1.ObjectIdentifier
+		if _, err := asn1.Unmarshal(body, &other); err != nil {
+			return nil, fmt.Errorf("no mechanism OID: %w", err)
+		}
+
+		return nil, ErrWrongMechanism
 	}
 	body = body[len(krb5OID):]
 	if len(body) < 2 {

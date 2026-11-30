@@ -10,6 +10,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // flowCap is how many requests a connection has in flight at once, counted at
@@ -27,15 +28,11 @@ type recorded interface {
 }
 
 // secured is a header whose call arrived under RPCSEC_GSS: the principal and
-// the service it was protected under, which a caller's key holds.
-//
-// decision: no production header implements it yet, because the RPCSEC_GSS
-// unwrap that sets the principal and the service does not exist; the key holds
-// both at once, so a reply stored under one protection is no hit for a retry
-// under another, and the tests give it headers that carry them. Overturned if
-// the unwrap passes the identity to the key another way.
+// the service it was protected under, which a caller's key holds, so a reply
+// stored under one protection is no hit for a retry under another. The GSS
+// stage's header implements it for a data call it verified.
 type secured interface {
-	gssIdentity() (principal string, service uint32)
+	gssIdentity() (principal vfs.Principal, service uint32)
 }
 
 // callerKey is the hash of who sent the request: the flavour, the AUTH_SYS uid,
@@ -79,7 +76,8 @@ func callerKey(h core.Header) uint64 {
 		principal, service := g.gssIdentity()
 		binary.BigEndian.PutUint32(b[:], service)
 		_, _ = m.Write(b[:])
-		_, _ = m.WriteString(principal)
+		_ = m.WriteByte(byte(principal.Kind))
+		_, _ = m.Write(principal.ID[:])
 	}
 
 	return m.Sum64()

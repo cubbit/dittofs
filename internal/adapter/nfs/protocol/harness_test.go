@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsharness"
@@ -99,7 +100,7 @@ var errRefused = errors.New("refused")
 // call's cookie ahead of its stat.
 func TestRowLaysOutTheStatusAsTheStage(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
-	stg := protocol.New(protocol.Tables{}, nil, nil).NewConn(nil).Header
+	stg := protocol.New(protocol.Tables{}, nil, nil, epoch{}).NewConn(nil).Header
 	var args resources.Buf // nlm4_lockargs's cookie, "abcd", which an ACCESS4args reads as its one word
 	args.B = append(binary.BigEndian.AppendUint32(nil, 4), "abcd"...)
 	for _, c := range []struct {
@@ -146,3 +147,9 @@ func TestRowLaysOutTheStatusAsTheStage(t *testing.T) {
 		})
 	}
 }
+
+// epoch is a clock stopped at the Unix epoch, for a protocol whose GSS
+// contexts a test never reaches.
+type epoch struct{}
+
+func (epoch) Now() time.Time { return time.Unix(0, 0) }

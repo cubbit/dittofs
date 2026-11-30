@@ -7,6 +7,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // framer is RFC 5531 section 11's record marking: a record comes in fragments,
@@ -23,11 +24,15 @@ func (framer) Frame(dst []byte, body int) []byte      { return wire.AppendRecord
 // each connection's header stage and router, and the tables they route to
 // (RFC 20 sections 4.7 and 4.8).
 type Protocol struct {
-	tables Tables
-	errs   *core.ErrorTable // the stages' error table, which every connection shares
-	cache  *replayCache     // the one duplicate-request cache every connection shares
-	limit  int64            // the cache's byte bound
-	reg    *Sessions        // the node's sessions, which the slots of a SEQUENCE belong to
+	tables  Tables
+	errs    *core.ErrorTable // the stages' error table, which every connection shares
+	cache   *replayCache     // the one duplicate-request cache every connection shares
+	limit   int64            // the cache's byte bound
+	reg     *Sessions        // the node's sessions, which the slots of a SEQUENCE belong to
+	gss     *gssTable        // the RPCSEC_GSS contexts every connection shares
+	maxGSS  int              // the context table's cap
+	control *core.OpTable    // RPCSEC_GSS's control procedures
+	svc     vfs.Service      // what an INIT signs in through
 }
 
 // Option changes how New builds the protocol.
@@ -40,14 +45,30 @@ func ReplayBytes(n int64) Option {
 	return func(p *Protocol) { p.limit = n }
 }
 
+// GSSContexts sets the RPCSEC_GSS context table's cap, which is 10 000 when
+// New is given no such option. A test sets a small one to see eviction with
+// few contexts.
+func GSSContexts(n int) Option {
+	return func(p *Protocol) { p.maxGSS = n }
+}
+
+// SignIn sets the service an RPCSEC_GSS INIT signs a client in through.
+// Without it every INIT is answered GSS_S_FAILURE.
+func SignIn(svc vfs.Service) Option {
+	return func(p *Protocol) { p.svc = svc }
+}
+
 // New is the protocol over t, which holds every table its router may return;
 // a connection serves each pair its settings' range names whose table t holds.
 // Its duplicate-request cache answers from the reply budget b hands, pooled
 // for the fresh copies a retransmission reads; with none the cache is not
 // built and no reply is ever answered from another call's bytes. reg is the
-// node's sessions, whose slots answer a SEQUENCE's retries; nil: none.
-func New(t Tables, b *resources.Budgets, reg *Sessions, opts ...Option) *Protocol {
-	p := &Protocol{tables: t, errs: newErrors(), reg: reg, limit: replayBytes}
+// node's sessions, whose slots answer a SEQUENCE's retries; nil: none. Its
+// RPCSEC_GSS contexts are charged to b's connection-state budget, and read
+// c for their idle time and their tickets' ends; with no such budget every
+// context's charge is refused.
+func New(t Tables, b *resources.Budgets, reg *Sessions, c Clock, opts ...Option) *Protocol {
+	p := &Protocol{tables: t, errs: newErrors(), reg: reg, limit: replayBytes, maxGSS: gssMaxContexts}
 	for _, o := range opts {
 		o(p)
 	}
@@ -57,6 +78,16 @@ func New(t Tables, b *resources.Budgets, reg *Sessions, opts ...Option) *Protoco
 	if b != nil && b.Reply != nil {
 		p.cache = newReplayCache(resources.NewBufPool(b.Reply), p.limit)
 	}
+	// ponytail: nothing releases the contexts a stopped adapter still holds,
+	// since core gives a protocol no hook at Stop, so their charges never
+	// come back to the connection-state budget. Release the table at Stop
+	// when core has that hook.
+	conn := resources.NewBudget("connection", 0)
+	if b != nil && b.Connection != nil {
+		conn = b.Connection
+	}
+	p.gss = newGSSTable(conn, c, p.maxGSS)
+	p.control = newControl(p.gss, p.svc)
 
 	return p
 }
@@ -72,13 +103,22 @@ func (p *Protocol) Framer() core.Framer { return framer{} }
 // core's defaults; the replay stage is built over the connection's own
 // address and the shared cache, so one cache answers every connection.
 func (p *Protocol) NewConn(c *core.Conn) core.Stages {
-	s := &stage{errs: p.errs, conn: c, sessions: p.reg}
+	s := &stage{errs: p.errs, conn: c, sessions: p.reg, control: p.control}
 	if c != nil {
 		s.served = newServed(c.Settings().(settings.NFS).Versions, p.tables)
 		s.bound = new(Bound)
 	}
 
-	st := core.Stages{Header: s, Router: s, Errors: p.errs, Protocol: "nfs3", Flow: NewFlow(p.reg)}
+	// decision: the GSS stage is set on every connection, and passes a call of
+	// any other flavour unchanged at one flavour compare, since stages are
+	// fixed per connection at accept and one connection carries both: a
+	// client's NULL pings and an nconnect peer's calls may be AUTH_SYS while
+	// its user's calls are RPCSEC_GSS, as knfsd chooses its authenticator per
+	// request. Overturned if core ever lets a stage be chosen per message.
+	st := core.Stages{
+		Header: s, Router: s, Errors: p.errs, Security: &gssStage{table: p.gss},
+		Protocol: "nfs3", Flow: NewFlow(p.reg),
+	}
 	if p.cache != nil {
 		st.Replay = &replayStage{stage: s, cache: p.cache}
 	}
@@ -94,7 +134,7 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 
 // Tables is every non-nil table New was given.
 func (p *Protocol) Tables() []*core.OpTable {
-	var ts []*core.OpTable
+	ts := []*core.OpTable{p.control}
 	for _, t := range []*core.OpTable{p.tables.V3, p.tables.V4, p.tables.Mount, p.tables.NLM, p.tables.NSM} {
 		if t != nil {
 			ts = append(ts, t)

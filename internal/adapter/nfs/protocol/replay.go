@@ -35,13 +35,13 @@ const (
 const replayTLS = false
 
 // identityKeyed names the fields of vfs.Identity a call's key is built from,
-// and identityLeftOut the ones it is not: Protection and Evidence are
-// constant over the two flavours served, AUTH_NONE and AUTH_SYS, and vary
-// only under RPCSEC_GSS, which the adapter refuses and never caches.
-// A field of vfs.Identity found in neither list breaks the reflection test.
+// and identityLeftOut the ones it is not: Protection and Evidence are keyed
+// through an RPCSEC_GSS call's service and context handle, which fix both,
+// and are constant under AUTH_NONE and AUTH_SYS. A field of vfs.Identity
+// found in neither list breaks the reflection test.
 var (
-	identityKeyed   = []string{"Proof", "Claims", "Client"}
-	identityLeftOut = []string{"Protection", "Evidence"}
+	identityKeyed   = []string{"Proof", "Claims", "Client", "Protection", "Evidence"}
+	identityLeftOut = []string{}
 )
 
 // errReplaying names a request that runs while its own retransmission
@@ -59,6 +59,19 @@ var replaySeed = maphash.MakeSeed()
 // are not part of it: two calls that differ in them alone are one client
 // retrying one call. Its TLS bit names the shape the reply may be answered
 // in, plaintext or TLS.
+//
+// decision: an RPCSEC_GSS call is known by its context's handle, which fixes
+// the principal, and its credential's service, beside the address, the xid
+// and the target, and by its arguments as the GSS stage left them, without
+// the sequence number, which a client changes on every retransmission. So a
+// retransmission hits, and a call from another context with the same xid
+// runs. The address stays in the key though the handle alone fixes the
+// principal, as it does for every flavour; it is the IP address with no
+// port, so a retransmission after a reconnect still hits. The cache holds a
+// reply before the GSS stage signs it, and the stage signs each answer under
+// the retransmission's own sequence number, as knfsd's cache sits after its
+// GSS layer. Overturned if a retransmission is shown to change what the key
+// holds.
 type retryIdentity struct {
 	addr    netip.Addr
 	xid     uint32
@@ -70,6 +83,8 @@ type retryIdentity struct {
 	gid     uint32
 	gids    [16]uint32
 	gidsN   int
+	handle  [gssHandleLen]byte // an RPCSEC_GSS call's context
+	service uint32             // an RPCSEC_GSS call's service
 	tls     bool
 }
 
@@ -85,16 +100,16 @@ type replayKey struct {
 	hash uint64
 }
 
-// keyOf is id's key, hashing id's fields beside the address and the xid, its
+// keyOf is id's key, hashing id's fields beside the address and the xid, the
 // arguments' length and their first prefixBound bytes, so the hash tells
 // retransmissions of the call from its neighbours without comparing any
 // byte of the call again. It allocates nothing: every write goes
 // into the hash from the record's own bytes.
-func keyOf(id retryIdentity, c wire.Call) replayKey {
+func keyOf(id retryIdentity, args []byte) replayKey {
 	var h maphash.Hash
 	h.SetSeed(replaySeed)
 
-	words := [...]uint32{id.prog, id.vers, id.proc, id.flavour, id.uid, id.gid, uint32(id.gidsN)}
+	words := [...]uint32{id.prog, id.vers, id.proc, id.flavour, id.uid, id.gid, uint32(id.gidsN), id.service}
 
 	var b [4]byte
 
@@ -108,7 +123,7 @@ func keyOf(id retryIdentity, c wire.Call) replayKey {
 		_, _ = h.Write(b[:])
 	}
 
-	args := c.Args()
+	_, _ = h.Write(id.handle[:])
 
 	binary.BigEndian.PutUint32(b[:], uint32(len(args)))
 
@@ -223,44 +238,51 @@ type replayStage struct {
 // refusals come before the map, so a retransmission answered RPC_MISMATCH or
 // AUTH_ERROR is refused its own answer again, never one the cache kept for
 // a call that ran.
-func (r *replayStage) retryOf(hd recorded) (retryIdentity, wire.Call, bool) {
+func (r *replayStage) retryOf(h core.Header) (retryIdentity, []byte, bool) {
+	hd, gh, ok := headerOf(h)
+	if !ok {
+		return retryIdentity{}, nil, false
+	}
 	c := hd.call()
 
 	if _, err := wire.ParseCall(c); errors.Is(err, wire.ErrNotCall) {
-		return retryIdentity{}, c, false
+		return retryIdentity{}, nil, false
 	}
 
 	if c.RPCVersion() != 2 {
-		return retryIdentity{}, c, false
+		return retryIdentity{}, nil, false
 	}
 
 	flavour, sys, err := checkAuth(c)
-	if err != nil {
-		return retryIdentity{}, c, false
+	if err != nil || flavour == wire.AuthGSS && (gh == nil || gh.ctx == nil || gh.control()) {
+		// Only a data call the GSS stage verified is cached under RPCSEC_GSS:
+		// the control procedures go through their own table, so an INIT
+		// resent with its xid runs again.
+		return retryIdentity{}, nil, false
 	}
 
 	if c.Program() != wire.ProgNFS {
-		return retryIdentity{}, c, false
+		return retryIdentity{}, nil, false
 	}
 
-	if minor, compound := c.MinorVersion(); compound {
+	if minor, _, compound := prefix(hd, gh); compound {
 		if minor != 0 {
-			return retryIdentity{}, c, false
+			return retryIdentity{}, nil, false
 		}
 	} else {
 		if c.Version() != wire.VersNFS3 {
-			return retryIdentity{}, c, false
+			return retryIdentity{}, nil, false
 		}
 
 		table := r.served.table(wire.ProgNFS, wire.VersNFS3)
 
 		if table == nil {
-			return retryIdentity{}, c, false
+			return retryIdentity{}, nil, false
 		}
 
 		row, ok := table.Ops[c.Procedure()]
 		if !ok || !row.Cacheable {
-			return retryIdentity{}, c, false
+			return retryIdentity{}, nil, false
 		}
 	}
 
@@ -270,13 +292,23 @@ func (r *replayStage) retryOf(hd recorded) (retryIdentity, wire.Call, bool) {
 		addr = r.conn.Remote()
 	}
 
-	return retryIdentityOf(c, flavour, &sys, addr, replayTLS), c, true
+	id := retryIdentityOf(c, flavour, &sys, addr, replayTLS)
+	if gh != nil {
+		id.handle, id.service = gh.ctx.handle, gh.cred.Service
+		return id, gh.args, true
+	}
+	return id, c.Args(), true
 }
 
 // slotOf is the session and the SEQUENCE a call answered from its slot opens
 // with: a COMPOUND of minor version 1 or more, past the judgement Route makes
 // of its header, whose first operation is SEQUENCE on a session the node holds.
-func (r *replayStage) slotOf(hd recorded) (*Session, wire.Sequence, bool) {
+func (r *replayStage) slotOf(h core.Header) (*Session, wire.Sequence, bool) {
+	hd, gh, ok := headerOf(h)
+	if !ok {
+		return nil, wire.Sequence{}, false
+	}
+
 	c := hd.call()
 
 	_, err := wire.ParseCall(c)
@@ -284,15 +316,18 @@ func (r *replayStage) slotOf(hd recorded) (*Session, wire.Sequence, bool) {
 		return nil, wire.Sequence{}, false
 	}
 
-	if _, _, err := checkAuth(c); err != nil {
+	// Under RPCSEC_GSS only a data call the GSS stage verified has a slot, as
+	// only one has a cache entry in retryOf.
+	if flavour, _, err := checkAuth(c); err != nil ||
+		flavour == wire.AuthGSS && (gh == nil || gh.ctx == nil || gh.control()) {
 		return nil, wire.Sequence{}, false
 	}
 
-	if minor, ok := c.MinorVersion(); !ok || !r.served.minor(core.Version(minor)) {
+	if minor, _, ok := prefix(hd, gh); !ok || !r.served.minor(core.Version(minor)) {
 		return nil, wire.Sequence{}, false
 	}
 
-	return sequenceOf(r.sessions, hd.(core.Header))
+	return sequenceOf(r.sessions, h)
 }
 
 // lookupSlot answers the reply the slot keeps for hd's retry, as a fresh copy
@@ -330,6 +365,10 @@ func (r *replayStage) lookupSlot(
 		addr = r.conn.Remote()
 	}
 
+	if _, ok := hd.(*gssHeader); ok {
+		n += gssVerfRoom // the verifier the GSS stage signs the copy with
+	}
+
 	buf, err := r.cache.pool.Get(ctx, addr, n)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -363,23 +402,27 @@ func (r *replayStage) lookupSlot(
 // and the call just started, marking it in progress so a retransmission
 // running the same call twice is answered nothing.
 func (r *replayStage) Lookup(ctx context.Context, h core.Header) (*resources.Buf, error) {
-	hd, ok := h.(recorded)
+	hd, gh, ok := headerOf(h)
 	if !ok {
 		return nil, errors.New("nfs: a replay lookup for a header of another protocol")
 	}
 
-	if sess, seq, ok := r.slotOf(hd); ok {
-		return r.lookupSlot(ctx, hd, sess, seq)
+	if sess, seq, ok := r.slotOf(h); ok {
+		return r.lookupSlot(ctx, h.(recorded), sess, seq)
 	}
 
-	id, c, serve := r.retryOf(hd)
+	id, args, serve := r.retryOf(h)
 
 	if !serve {
 		return nil, nil
 	}
 
-	key := keyOf(id, c)
-	_, compound := c.MinorVersion()
+	key := keyOf(id, args)
+	_, _, compound := prefix(hd, gh)
+	room := 0
+	if gh != nil {
+		room = gssVerfRoom // the verifier the GSS stage signs the copy with
+	}
 
 	r.cache.mu.Lock()
 
@@ -420,7 +463,7 @@ func (r *replayStage) Lookup(ctx context.Context, h core.Header) (*resources.Buf
 	// retries on a fresh connection, which RFC 7530 section 3.1.1 allows
 	// where a silent drop on TCP is forbidden. Overturned if a COMPOUND's
 	// retransmission must wait for the reply pool like an NFSv3 call's.
-	buf, err := r.cache.pool.Get(ctx, id.addr, len(reply))
+	buf, err := r.cache.pool.Get(ctx, id.addr, len(reply)+room)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			if compound && r.conn != nil {
@@ -445,24 +488,19 @@ func (r *replayStage) Lookup(ctx context.Context, h core.Header) (*resources.Buf
 // with segments lent to it, whose mark it clears without keeping anything: the
 // copy holds reply.B alone, which such a reply would leave short of the message.
 func (r *replayStage) Store(h core.Header, reply *resources.Buf) {
-	hd, ok := h.(recorded)
-	if !ok {
-		return
-	}
-
-	if sess, seq, ok := r.slotOf(hd); ok {
-		sess.Commit(seq.Slot, hd.record(), reply.B, seq.CacheThis)
+	if sess, seq, ok := r.slotOf(h); ok {
+		sess.Commit(seq.Slot, h.(recorded).record(), reply.B, seq.CacheThis)
 
 		return
 	}
 
-	id, c, serve := r.retryOf(hd)
+	id, args, serve := r.retryOf(h)
 
 	if !serve {
 		return
 	}
 
-	key := keyOf(id, c)
+	key := keyOf(id, args)
 
 	b := reply.B
 
@@ -513,19 +551,14 @@ func (r *replayStage) Store(h core.Header, reply *resources.Buf) {
 // ends without one, so the mark cannot hold its retransmission answering
 // nothing forever.
 func (r *replayStage) Drop(h core.Header) {
-	hd, ok := h.(recorded)
-	if !ok {
-		return
-	}
-
 	// A slot's mark is cleared by the flow's release, not here.
-	id, c, serve := r.retryOf(hd)
+	id, args, serve := r.retryOf(h)
 
 	if !serve {
 		return
 	}
 
-	key := keyOf(id, c)
+	key := keyOf(id, args)
 
 	r.cache.mu.Lock()
 

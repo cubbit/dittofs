@@ -219,7 +219,7 @@ func TestTheRetryIdentityKeysEveryFieldItNames(t *testing.T) {
 	here := retryIdentityOf(c, flavour, &sys, netip.MustParseAddr("127.0.0.1"), false)
 
 	there := retryIdentityOf(c, flavour, &sys, netip.MustParseAddr("127.0.0.2"), false)
-	if keyOf(here, c) == keyOf(there, c) {
+	if keyOf(here, c.Args()) == keyOf(there, c.Args()) {
 		t.Error("two identities of different addresses share one key")
 	}
 }
@@ -240,14 +240,14 @@ func TestTheTLSBitSeparatesTheKeys(t *testing.T) {
 	clear := retryIdentityOf(c, flavour, &sys, netip.Addr{}, false)
 
 	tls := retryIdentityOf(c, flavour, &sys, netip.Addr{}, true)
-	if keyOf(clear, c) == keyOf(tls, c) {
+	if keyOf(clear, c.Args()) == keyOf(tls, c.Args()) {
 		t.Fatal("the identities of the two TLS states share one key")
 	}
 
 	w.Store(headOf(call), &resources.Buf{B: []byte("plaintext")})
 	w.cache.mu.Lock()
-	_, plainKept := w.cache.m[keyOf(clear, c)]
-	_, tlsKept := w.cache.m[keyOf(tls, c)]
+	_, plainKept := w.cache.m[keyOf(clear, c.Args())]
+	_, tlsKept := w.cache.m[keyOf(tls, c.Args())]
 	w.cache.mu.Unlock()
 
 	if !plainKept || tlsKept {
@@ -284,9 +284,10 @@ func TestTheArgumentsAreKeyedToTheirPrefix(t *testing.T) {
 	}
 }
 
-// A call under RPCSEC_GSS is held nowhere in the cache: the adapter refuses
-// the flavour, and a retransmission that carries it is answered no bytes any
-// cache kept for another call.
+// A call under RPCSEC_GSS that no GSS stage verified is held nowhere in the
+// cache: the stage hands Route and the cache a header of its own for each
+// call it verified, and a header that carries the flavour without one is
+// answered no bytes any cache kept for another call.
 func TestAReplyUnderRPCSECGSSIsHeldNowhere(t *testing.T) {
 	w, _ := replayed(1 << 20)
 	// An RPCSEC_GSS credential body (RFC 2203 section 5.3.3.1): a context
@@ -720,7 +721,7 @@ func TestEachKeyedIdentityFieldChangesTheKey(t *testing.T) {
 	none := nullCall(wire.ProgNFS, wire.VersNFS3, 0, wire.AuthNone, nil, wire.AuthNone, nil, nil)
 	binary.BigEndian.PutUint32(none, 0x53)
 
-	keyFor := func(call []byte, addr netip.Addr) replayKey {
+	keyWith := func(call []byte, addr netip.Addr, set func(*retryIdentity)) replayKey {
 		t.Helper()
 
 		c := wire.Call(call)
@@ -730,7 +731,15 @@ func TestEachKeyedIdentityFieldChangesTheKey(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		return keyOf(retryIdentityOf(c, flavour, &sys, addr, false), c)
+		id := retryIdentityOf(c, flavour, &sys, addr, false)
+		set(&id)
+
+		return keyOf(id, c.Args())
+	}
+	keyFor := func(call []byte, addr netip.Addr) replayKey {
+		t.Helper()
+
+		return keyWith(call, addr, func(*retryIdentity) {})
 	}
 
 	want := keyFor(base, here)
@@ -766,6 +775,18 @@ func TestEachKeyedIdentityFieldChangesTheKey(t *testing.T) {
 		},
 		"Client": {
 			func() replayKey { return keyFor(base, there) },
+		},
+		// an RPCSEC_GSS call's service fixes its Protection, and its
+		// context's handle the Evidence the context proved.
+		"Protection": {
+			func() replayKey {
+				return keyWith(base, here, func(id *retryIdentity) { id.service = wire.GSSSvcIntegrity })
+			},
+		},
+		"Evidence": {
+			func() replayKey {
+				return keyWith(base, here, func(id *retryIdentity) { id.handle[0] = 1 })
+			},
 		},
 	}
 
@@ -928,7 +949,7 @@ func TestTheCacheHoldsSixtySecondsOfTheWriteMix(t *testing.T) {
 // from another call's bytes.
 func TestNewWiresTheOneCacheOverEveryConnection(t *testing.T) {
 	ts, _ := tables()
-	p := New(ts, &resources.Budgets{Reply: resources.NewWaitBudget("reply", 1<<20)}, nil)
+	p := New(ts, &resources.Budgets{Reply: resources.NewWaitBudget("reply", 1<<20)}, nil, &testClock{now: start})
 	a, z := p.NewConn(nil), p.NewConn(nil)
 	ra, okA := a.Replay.(*replayStage)
 
@@ -939,7 +960,7 @@ func TestNewWiresTheOneCacheOverEveryConnection(t *testing.T) {
 	}
 
 	for _, none := range []*resources.Budgets{nil, {}} {
-		if st := New(ts, none, nil).NewConn(nil); st.Replay != nil {
+		if st := New(ts, none, nil, &testClock{now: start}).NewConn(nil); st.Replay != nil {
 			t.Errorf("a cache built without a reply budget wires %v", st.Replay)
 		}
 	}
