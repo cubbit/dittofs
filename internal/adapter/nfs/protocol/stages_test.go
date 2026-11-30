@@ -1089,3 +1089,23 @@ func TestTheFirstRoutedCallEstablishes(t *testing.T) {
 		t.Error("the second routed call establishes the connection again")
 	}
 }
+
+// Under require a probe whose ask core refuses is closed like any call in the
+// clear: no upgrade began, and a reply in the clear would tell the client its
+// bytes were served protected when they were not (RFC 21 section 2.2). The
+// stage is read with the reader's decode window shut, the one refusal core
+// hands a stage deterministically here: through the reader the window is
+// open whenever a first record decodes.
+func TestTheRefusedAskClosesUnderRequire(t *testing.T) {
+	pin := stageOf(settings.VersionRange{Min: "3", Max: "4.2"})
+	pin.mode, pin.cfg, pin.conn, pin.readFirst = tlsRequire, &tls.Config{}, &core.Conn{}, true
+
+	h, err := pin.Decode(&resources.Buf{B: probeCall()}, 0)
+	if h != nil || !errors.Is(err, errRequireTLS) {
+		t.Fatalf(
+			"the probe whose ask was refused decoded to %v, %v, want no header and the clear's refusal",
+			h,
+			err,
+		)
+	}
+}

@@ -285,10 +285,18 @@ func (r *replayStage) retryOf(h core.Header) (retryIdentity, []byte, bool) {
 		addr = r.conn.Remote()
 	}
 
-	// The connection's own upgraded mark is the identity's TLS bit, so a reply
-	// kept over the upgrade answers no retransmission in the clear, and one
-	// kept in the clear answers nothing sent protected (RFC 21 section 2.6).
-	id := retryIdentityOf(c, flavour, &sys, addr, r.upgraded.Load())
+	// The connection's own TLS state is the identity's bit, the state a
+	// handshake alone turned on, so a reply kept over the upgrade answers no
+	// retransmission in the clear, and one kept in the clear answers nothing
+	// sent protected: an ask whose call was refused after it was made was
+	// withdrawn and the connection kept reading in plaintext, keyed there
+	// (RFC 20 section 5.5, RFC 21 section 2.6).
+	var tlsOn bool
+	if r.conn != nil {
+		tlsOn = r.conn.TLS()
+	}
+
+	id := retryIdentityOf(c, flavour, &sys, addr, tlsOn)
 	if gh != nil {
 		id.handle, id.service = gh.ctx.handle, gh.cred.Service
 		return id, gh.args, true

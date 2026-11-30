@@ -495,6 +495,22 @@ func TestRefusedProbeThenPlaintextNull(t *testing.T) {
 	expectReply(t, "the NULL after the refused probe", c, 2, nullCall(), nfsclient.Reply{})
 }
 
+// A probe whose verifier body is not empty is refused as the probe's own
+// shape demands, and the refusal starts no handshake: the NULL that follows
+// on the same connection is answered in the clear (RFC 9289 section 3.1).
+func TestRefusedProbeWithVerifierThenPlaintextNull(t *testing.T) {
+	s, _ := tlsSettings(t, "opportunistic", nil)
+	srv := serve(t, leakChecked(t), s)
+	c := client(t, nfsAddr(t, srv))
+
+	probe := probeCall()
+	probe.Verf.Body = []byte{1}
+
+	expectReply(t, "the probe of a non-empty verifier", c, 1, probe,
+		nfsclient.Reply{Denied: true, Stat: authBadVerf})
+	expectReply(t, "the NULL after the refused probe", c, 2, nullCall(), nfsclient.Reply{})
+}
+
 // Under require a refused probe counts as no upgrade: the probe of a
 // non-empty credential is answered AUTH_BADCRED, and the NULL after it is
 // closed with no reply, since the connection never began an upgrade (RFC 21
@@ -513,6 +529,35 @@ func TestRequireRefusedProbeThenPlaintext(t *testing.T) {
 	if got, err := c.Do(within(t), nullCall()); !errors.Is(err, io.EOF) {
 		t.Errorf(
 			"the NULL after the refused probe answered %+v, %v, want the connection closed",
+			got,
+			err,
+		)
+	}
+}
+
+// Under require a probe whose row core refuses after admission counts as no
+// upgrade: the ask it queued is withdrawn when its call ends refused, so the
+// connection reads on in plaintext, and the call after it is closed with no
+// reply (RFC 20 section 5.5, RFC 21 section 2.2).
+func TestRequireClosesAfterAWithdrawnAsk(t *testing.T) {
+	s, _ := tlsSettings(t, "require", nil)
+	s.DisabledOperations = []string{"null"}
+	srv := serve(t, leakChecked(t), s)
+	c := client(t, nfsAddr(t, srv))
+
+	// The probe is answered, by a row the operator switched off: whatever the
+	// refusal says, the ask it queued is withdrawn, and only a handshake would
+	// count.
+	if got, err := c.Do(within(t), probeCall()); err != nil {
+		t.Fatalf("the probe of the switched-off row answered %+v, %v", got, err)
+	}
+
+	call := nullCall()
+	call.Proc = 1 // GETATTR, a procedure the probe's NULL is not
+
+	if got, err := c.Do(within(t), call); !errors.Is(err, io.EOF) {
+		t.Errorf(
+			"the call in the clear after the withdrawn ask answered %+v, %v, want the connection closed",
 			got,
 			err,
 		)
@@ -763,6 +808,83 @@ func TestCacheableCallResentPlaintext(t *testing.T) {
 	wantCreates(t, "the plaintext resend", mem, 2)
 	if got := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3"); got != hits {
 		t.Errorf("the cache counted %v hits, want none", got-hits)
+	}
+}
+
+// The reply cache keys a call by its connection's TLS state, the state the
+// handshake alone turns on. Two connections of one client share the key's
+// address, so a reply kept over the upgrade answers no retransmission of the
+// same bytes in the clear, and one kept in the clear answers nothing sent
+// protected: each runs again (RFC 20 section 5.5, RFC 21 section 2.6).
+func TestTheCacheKeyTellsTheTLSStatesApart(t *testing.T) {
+	set, leaf := tlsSettings(t, "opportunistic", nil)
+	mem, d, srv := replayingTLS(t, allVersions, set.TLS, nil)
+	addr := serving(t, srv)
+
+	up := client(t, addr)
+	if err := up.StartTLS(within(t), clientCfg(leaf, nil)); err != nil {
+		t.Fatalf("the upgrade: %v", err)
+	}
+	// The probe runs the row once, the upgrade that admits it.
+	wantCreates(t, "the probe of the upgrade", mem, 1)
+
+	seven := uint32(7)
+	eight := uint32(8)
+	over := nullCall()
+	over.XID = &seven
+	inTheClear := nullCall()
+	inTheClear.XID = &eight
+
+	if _, err := up.Do(within(t), over); err != nil {
+		t.Fatal(err)
+	}
+	wantCreates(t, "the call over the upgrade", mem, 2)
+
+	hits := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3")
+
+	// The control: the retransmission over the same upgrade is the same call
+	// under the same key, answered from the cache.
+	if _, err := up.Do(within(t), over); err != nil {
+		t.Fatal(err)
+	}
+	wantCreates(t, "the retransmission over the upgrade", mem, 2)
+	if got := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3"); got != hits+1 {
+		t.Errorf("the retransmission over the upgrade counted %v hits, want one", got-hits)
+	}
+	cached := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3")
+
+	// The same bytes from the same client's plaintext connection carry the
+	// other state: the protected reply answers nothing in the clear, and the
+	// call runs again.
+	clear := client(t, addr)
+	if _, err := clear.Do(within(t), over); err != nil {
+		t.Fatal(err)
+	}
+	wantCreates(t, "the retransmission in the clear", mem, 3)
+	if got := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3"); got != cached {
+		t.Errorf(
+			"the retransmission in the clear counted %v hits, want none: "+
+				"the protected reply stayed behind its key",
+			got-cached,
+		)
+	}
+
+	// The other direction: a reply kept in the clear answers nothing the
+	// same client sends protected.
+	if _, err := clear.Do(within(t), inTheClear); err != nil {
+		t.Fatal(err)
+	}
+	wantCreates(t, "the call in the clear", mem, 4)
+
+	if _, err := up.Do(within(t), inTheClear); err != nil {
+		t.Fatal(err)
+	}
+	wantCreates(t, "the protected retransmission", mem, 5)
+	if got := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3"); got != cached {
+		t.Errorf(
+			"the protected retransmission counted %v hits, want none: the clear reply stayed behind its key",
+			got-cached,
+		)
 	}
 }
 

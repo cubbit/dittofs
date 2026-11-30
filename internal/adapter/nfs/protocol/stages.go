@@ -132,7 +132,6 @@ type stage struct {
 	mode        tlsMode
 	cfg         *tls.Config
 	readFirst   bool
-	upgraded    atomic.Bool
 }
 
 // Decode reads the call at offset 0 in rec, the only one an RPC record holds:
@@ -167,7 +166,11 @@ func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 	// nothing is served before the upgrade (RFC 21 section 2.2), and a reply
 	// in the clear would tell a client its bytes were served protected when
 	// they were not. The probe alone passes, its whole purpose the upgrade.
-	if s.mode == tlsRequire && !s.upgraded.Load() && !probe {
+	// The upgrade is known from the connection itself, which only a handshake
+	// turned on: an ask whose call was refused after it was made is withdrawn
+	// and the connection reads on in plaintext, still refused here (RFC 20
+	// section 5.5).
+	if s.mode == tlsRequire && (s.conn == nil || !s.conn.TLS()) && !probe {
 		return nil, errRequireTLS
 	}
 	if probe {
@@ -305,10 +308,12 @@ func (s *stage) ReplyLen(h core.Header) int {
 // The probe is judged instead of the flavour it carries (RFC 9289 sections
 // 3 and 4.1): an AUTH_TLS credential with an empty body and an empty
 // AUTH_NONE verifier, and the request it rides is served as an AUTH_NONE
-// NULL, whose row answers the accepted STARTTLS. Admission is where the
-// upgrade is counted: the mark is set only here, never at the decode, so a
-// probe whose ask was withdrawn after it was made cannot read as upgraded
-// and let a later call in the clear through under require.
+// NULL, whose row answers the accepted STARTTLS. Admission counts no
+// upgrade: the connection's own TLS state is the one thing the require
+// screen and the reply cache's key read, and a handshake alone sets it, so
+// a probe admitted here whose call core refuses afterwards has its ask
+// withdrawn and the connection keeps reading in plaintext, refused under
+// require and keyed in the clear (RFC 20 section 5.5).
 func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
 	hd, gh, ok := headerOf(h)
 	if !ok {
@@ -365,12 +370,9 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 	if compound && !s.served.minor(core.Version(minor)) {
 		return table, nil, core.ErrVersion
 	}
-	// The upgraded mark is set at admission alone (see above), and the probe
-	// is not a served call: it leaves the established mark to the first call
-	// over the upgrade, which core counts at its own handoff.
-	if probe {
-		s.upgraded.Store(true)
-	} else if s.conn != nil && s.established.CompareAndSwap(false, true) {
+	// The probe is not a served call: it leaves the established mark to the
+	// first call over the upgrade, which core counts at its own handoff.
+	if !probe && s.conn != nil && s.established.CompareAndSwap(false, true) {
 		s.conn.Established()
 	}
 
