@@ -189,6 +189,15 @@ func forbiddenToAnAdapter(dir, name string, test bool, imp string) string {
 	if why, ruled := forbiddenByGSS(dir, name, test, wire, imp); ruled {
 		return why
 	}
+	// translate sits below the adapters with neutral types only, so every
+	// adapter may import it and it imports none of them (RFC 20 sections 2.5
+	// and 4.9).
+	if name == "translate" {
+		if standard(imp) || local && p == "pkg/vfs" {
+			return ""
+		}
+		return "translate imports only the standard library and pkg/vfs"
+	}
 	switch {
 	// decision: a wire package's test files may import fileIO, since a codec's
 	// test reads its vectors from files and the rule keeps the codec pure, not
@@ -213,7 +222,8 @@ func forbiddenToAnAdapter(dir, name string, test bool, imp string) string {
 		return "the service's test components and the profiler reach an adapter through its tests and adaptertest only"
 	case under(p, "internal/adapter/adaptertest"):
 		return "" // forbidden has refused it to a non-test file outside adaptertest
-	case under(p, "internal/adapter/"+name), p == "internal/adapter/core" && !under(dir, "pkg"):
+	case under(p, "internal/adapter/"+name), p == "internal/adapter/core" && !under(dir, "pkg"),
+		p == "internal/adapter/translate" && !under(dir, "pkg"):
 		return ""
 	case under(p, "internal/adapter"):
 		// decision: a protocol's harness or scripted client,
@@ -564,6 +574,8 @@ func TestImportCheckReportsEachSeededViolation(t *testing.T) {
 		"internal/adapter/nfs/rpc/doc.go: a package at internal/adapter/nfs/rpc, a path the first adapters used",
 		"internal/adapter/nfs/service.go: imports github.com/cubbit/dittofs/pkg/vfs/vfstest: the service's test components and the profiler reach an adapter through its tests and adaptertest only",
 		"internal/adapter/nfs/vfs_test.go: imports github.com/cubbit/dittofs/internal/vfs: an adapter imports, of the module, only pkg/vfs, pkg/adapter, pkg/adapter/settings, pkg/resources, pkg/metrics, internal/tlsconfig, core and its own packages",
+		"internal/adapter/translate/core.go: imports github.com/cubbit/dittofs/internal/adapter/core: translate imports only the standard library and pkg/vfs",
+		"internal/adapter/translate/core.go: imports github.com/cubbit/dittofs/pkg/resources: translate imports only the standard library and pkg/vfs",
 		"internal/adapter/nfs/vfsx.go: imports github.com/cubbit/dittofs/pkg/vfsx: an adapter imports, of the module, only pkg/vfs, pkg/adapter, pkg/adapter/settings, pkg/resources, pkg/metrics, internal/tlsconfig, core and its own packages",
 		"internal/adapter/nfs/wire/errgroup.go: imports golang.org/x/sync/errgroup: a wire package imports only the standard library and pkg/resources",
 		"internal/adapter/nfs/wire/file.go: imports os: a wire package does no file or network I/O",
