@@ -2,8 +2,10 @@ package s3
 
 import (
 	"context"
+	"io"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -375,4 +377,31 @@ func TestSettingRead(t *testing.T) {
 	if got := settingRead(featLifecycle, readSetting(cancelled, c, featLifecycle)); got != settingFailed {
 		t.Errorf("settingRead(no reply) = %s, want failed", outcomeNames[got])
 	}
+}
+
+// answer is a representative service answer, modelled on S3's error body
+// and an nginx proxy's page: its status, its content type and its body.
+type answer struct {
+	status int
+	ctype  string
+	body   string
+}
+
+// proxyHTML403 is an nginx proxy's 403 page, which carries no S3 error code.
+const proxyHTML403 = "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>\r\n<center><h1>403 Forbidden</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
+
+// serve answers every request with r from a listener on 127.0.0.1:0.
+func serve(t *testing.T, r answer) string {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if r.ctype != "" {
+			w.Header().Set("Content-Type", r.ctype)
+		}
+		w.WriteHeader(r.status)
+		_, _ = io.WriteString(w, r.body)
+	}))
+	t.Cleanup(srv.Close)
+
+	return srv.URL
 }
