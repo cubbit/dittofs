@@ -296,6 +296,10 @@ func TestParseHeaderReads(t *testing.T) {
 	if !errors.Is(err, remote.ErrTransient) || errors.Is(err, remote.ErrCorrupt) {
 		t.Errorf("parseHeader over a reader failing with a wrapped short read: %v, want its ErrTransient and not ErrCorrupt", err)
 	}
+	_, err = parseHeader(io.MultiReader(bytes.NewReader(raw[:fixedLen]), iotest.ErrReader(io.ErrUnexpectedEOF)), makeBuf)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, remote.ErrCorrupt) {
+		t.Errorf("parseHeader over a reader failing with a bare io.ErrUnexpectedEOF: %v, want its error and not ErrCorrupt", err)
+	}
 	lost := errors.New("connection reset")
 	_, err = parseHeader(iotest.ErrReader(lost), makeBuf)
 	if !errors.Is(err, lost) || errors.Is(err, remote.ErrCorrupt) {

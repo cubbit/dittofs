@@ -6,14 +6,13 @@
 // never a transform, the carver, the engine or a store: the node's content
 // wiring hands it the chain, the name derivation, the chunk-ID function and a
 // census lookup (RFC 4 §1.2, §4.3). It declares no error of its own and returns
-// RFC 4 §4.8's set, and the transforms' material errors, as they are.
+// RFC 4 §4.8's set, the transforms' material errors, and the ctx's, src's and
+// census lookup's errors, as they are.
 //
-// The surface is fixed ahead of its bodies, and each doc states the contract
-// the body keeps once written. Until then New, Get, Health and Attempt refuse
-// with remote.ErrInvalid, NewPut returns a Put whose Attempt refuses and Stored
-// returns nothing; MaxHeaderLen answers format version 1. New refuses every
-// configuration, so no caller holds a Store whose stub could answer in a real
-// one's place, Health's included.
+// The put runs only where no measuring pass is needed: every transform of the
+// pin declares its length and the store takes no checksum. Get and Health are
+// not written yet and refuse with remote.ErrInvalid, and New refuses every
+// configuration until they are.
 package codec
 
 import (
@@ -22,6 +21,7 @@ import (
 	"io"
 	"iter"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -108,14 +108,75 @@ type store interface {
 
 // Store is the block codec over one remote store (RFC 4 §4.3). It is the
 // syncer's Store as it is (RFC 3 §1.3).
-type Store struct{}
+type Store struct {
+	st    store
+	cfg   Config
+	log   *slog.Logger
+	rec   Recorder
+	cpu   CPU
+	known []uint8 // the format versions this binary knows
+}
 
 // New builds the codec over st. It refuses a nil store, chain, function,
 // Logger, Recorder or CPU, and a MaxChunk below 1, rather than default them
 // (RFC 0 §1.2). An unknown Version is not refused: such a codec refuses to
-// write and still reads (RFC 4 §3.5).
+// write and still reads (RFC 4 §3.5). For now New refuses every codec once
+// its fields check out: see the decision below.
 func New(st store, cfg Config, d Deps) (*Store, error) {
-	return nil, unimplemented("New")
+	if err := check(st, cfg, d); err != nil {
+		return nil, err
+	}
+	// decision: New refuses every codec while Get and Health still answer
+	// with a refusal, so nothing outside the package's tests holds a Store
+	// whose stub Health a syncer's probe would record as the store's verdict.
+	// Remove this refusal once Get and Health are real.
+	return nil, fmt.Errorf("codec: New refuses until Get and Health are implemented: %w", remote.ErrInvalid)
+}
+
+// newStore is New's build over the format versions known. The package's
+// tests build through it while New refuses, and widen known to show a write
+// version below the newest one known.
+func newStore(st store, cfg Config, d Deps, known []uint8) (*Store, error) {
+	if err := check(st, cfg, d); err != nil {
+		return nil, err
+	}
+	s := &Store{st: st, cfg: cfg, log: d.Logger.With("component", "codec"), rec: d.Recorder, cpu: d.CPU, known: known}
+	if !writeVersion(cfg.Version, known) {
+		s.log.Error("the block format version to write is unknown: every put is refused, reads go on", "version", cfg.Version, "known", fmt.Sprintf("%d", known))
+	}
+	return s, nil
+}
+
+// check refuses a nil store, chain, function, Logger, Recorder or CPU, and a
+// MaxChunk below 1, naming the field.
+func check(st store, cfg Config, d Deps) error {
+	for _, f := range []struct {
+		name  string
+		unset bool
+	}{
+		{"store", st == nil},
+		{"Config.Chain", cfg.Chain == nil},
+		{"Config.ChunkID", cfg.ChunkID == nil},
+		{"Config.Name", cfg.Name == nil},
+		{"Config.Census", cfg.Census == nil},
+		{"Deps.Logger", d.Logger == nil},
+		{"Deps.Recorder", d.Recorder == nil},
+		{"Deps.CPU", d.CPU == nil},
+	} {
+		if f.unset {
+			return fmt.Errorf("codec: New with no %s: %w", f.name, remote.ErrInvalid)
+		}
+	}
+	if cfg.MaxChunk < 1 {
+		return fmt.Errorf("codec: New with Config.MaxChunk %d, below 1: %w", cfg.MaxChunk, remote.ErrInvalid)
+	}
+	return nil
+}
+
+// writeVersion reports whether v is a format version the codec may write: one
+// of the versions known. The unset version, 0, is never one (RFC 4 §3.5).
+func writeVersion(v uint8, known []uint8) bool {
+	return slices.Contains(known, v)
 }
 
 // Get reads the chunks named in want, or the whole block when want is empty.
