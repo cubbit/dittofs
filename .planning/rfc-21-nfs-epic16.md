@@ -1039,7 +1039,7 @@ suites on, and the burn-down is planned after E15.
 
 Gaps, not questions:
 
-1. **This epic's figure is 51.5 man-days against the plan's 25.5.** The rows the middle epics'
+1. **This epic's figure is 51.5 man-days against the plan's earlier 25.5.** The rows the middle epics'
    documents hand here (E3's composed-node refused credentials, E4's composed-node stability rows
    and NFSv3 hold step, E5's "§8.1 ctime", E6's RFC 19 halves through both adapters and its
    administrator steps, E7's Kerberos and NFSv4 halves, E8's Kerberos machine principal, E10's
@@ -1048,8 +1048,7 @@ Gaps, not questions:
    through both adapters account for most of the difference. Not in the figure, each moving it only
    if it happens: Q6(b), 0.5 man-days; the totality helper if T16.11 builds it (point 6), at RFC
    22's implementation plan's figure; `nodetest`'s keytab option if S5 lacks it (T16.3), 0.5; and
-   E13's T13.8 rows with their figure. The plan's figure moves by a pull request against it, if
-   the user asks.
+   E13's T13.8 rows with their figure. The plan's figure now follows this epic's.
 2. **What the middle epics hand here, and where each lands.** Accepted, by subtask: E3's
    refused credentials on the composed node, T16.3 (R26); E4's §9.1 rows on the composed node, T16.2
    (R17 to R19), its NFSv3 hold step, T16.14 (R41), its close-to-open step, T16.7 (R55), its
