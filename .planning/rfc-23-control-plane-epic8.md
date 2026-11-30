@@ -6,7 +6,7 @@ half), "§7 CLI"'s second-user form, and the suites paragraph; §3.2's create, �
 and §10's CP9 and CP14 for what those rows hold; RFC 23's plan §1.5 rule 8, D9 and §5 epic 8; epic
 7's D4 and §9 (the items handed here).
 **Track:** the team.
-**Epic 8 estimate: 9 subtasks, 15.5 man-days.**
+**Epic 8 estimate: 10 subtasks, 15.5 man-days.**
 **Depends on:** E4 (the client, `pkg/node/apiv1/client`); E7 (the server fixture, its T7.1,
 landed; the CLI from a child, its T7.4, #4414, open) for T8.2. S3 for NFS for T8.5, T8.6 and T8.9,
 for NFS Kerberos for T8.8. S3 has not been reached (§9): RFC 20's plan's epic 7 starts the
@@ -15,7 +15,7 @@ handlers on the filesystem service, RFC 21's and RFC 22's plans, are at their fi
 no client can mount yet. Outside RFC 23's plan as well: #5394 (an adapter's status names the port
 it bound, as `port` on each node of `GET /adapters/{protocol}` while the adapter serves) for T8.5;
 the RFC 18 plan's epic 5 (Kerberos and the PAC, closed) and epic 9 (the e2e Kerberos helper mended) for T8.8; the RFC 13 plan's epic 6 for `dt stack` in T8.4; RFC 8's second
-part for the `badger-s3` profile (T8.5, T8.9).
+part, the offload plan's epic 21 (the node composes offload), for the `badger-s3` profile (T8.10).
 **Blocks:** nothing in RFC 23's plan. RFC 21's plan's epic 16, RFC 22's plan's epic 16 and the RFC 18
 plan's epic 9 write their e2e tests on T8.1's helpers and T8.5's fixture; RFC 22's plan's epics 15
 and 16 add their SMB parts (§1.2).
@@ -44,8 +44,8 @@ deferred (§1.2).
 
 ### 1.1 In scope
 
-The e2e helpers; `§7 CLI`'s second-user form; the fixture's refusals of NFS, of fixture users and
-of the S3 profile withdrawn; the mount rows of RFC 23 §12 over NFS, `AUTH_SYS` and Kerberos;
+The e2e helpers; `§7 CLI`'s second-user form; the fixture's refusals of NFS, of fixture users and,
+in v1.1, of the S3 profile withdrawn; the mount rows of RFC 23 §12 over NFS, `AUTH_SYS` and Kerberos;
 `test/suites.yaml`'s e2e paths and the planner's test; the setup scripts D9 names that still
 exist; the filter entries D2 gives this epic.
 
@@ -258,7 +258,8 @@ test/harness/env.sh                       T8.4  stack_dev_user on the new CLI
 test/scenarios/setup.sh, lib/tools/       T8.4
 test/scenarios/*.sh                       T8.4  calls with a v2 command rewritten
 test/harness/fixture/                     T8.5  spec.go's NFS refusals withdrawn; server.go reads the
-                                                NFS adapter's port, creates fixture users, seeds S3
+                                                NFS adapter's port, creates fixture users
+                                          T8.10 spec.go's S3-profile refusal withdrawn; seeds S3
 test/e2e/admission_nfs_test.go            T8.6  §3.2, §3.5, §5.1 over NFS
 test/e2e/admission_kerberos_test.go       T8.8  §3.2, §3.5, §5.1 NFS Kerberos flavours
 test/posix/known.yaml                     T8.9  rewritten for v2
@@ -359,16 +360,16 @@ test/posix/known.yaml                     T8.9  rewritten for v2
 
 ### T8.5 The fixture serves its cells
 
-**Subtask T8.5 estimate: 1.5 man-days.**
+**Subtask T8.5 estimate: 1 man-days.**
 
-- **Track:** the team. **Depends on:** none. S3 for NFS, #5394 for the port an adapter bound; RFC
-  8's second part for the `badger-s3` profile.
+- **Track:** the team. **Depends on:** none. S3 for NFS; #5394 for the port an adapter bound
+  (landed).
 - **Covers:** R1.
-- **Deliverables:** `fixture.Unserved`'s refusals withdrawn as each part serves: a fixture serving
-  NFS, or with namespaced clients, once the server reads the adapter's port from its status
-  (#5394) and fills `{nfs-port}`; fixture users, created with a uid and a password; the
-  `badger-s3` profile once a remote store can be seeded. The refusal of SMB and `{smb-port}` stay
-  for the SMB fixture's row, and the shares-file refusal stays (§1.2). The `decision:` marker
+- **Deliverables:** `fixture.Unserved`'s refusals withdrawn as each part serves, on the `badger`
+  profile: a fixture serving NFS, or with namespaced clients, once the server reads the adapter's
+  port from its status (#5394) and fills `{nfs-port}`; fixture users, created with a uid and a
+  password. The `badger-s3` profile's refusal stays, for T8.10. The refusal of SMB and `{smb-port}`
+  stay for the SMB fixture's row, and the shares-file refusal stays (§1.2). The `decision:` marker
   narrowed to what is left. Consumed by T8.6, T8.8 and T8.9 and by the protocol plans' suites.
 - **Acceptance criteria:**
   - A fixture serving NFS with users starts, and `{nfs-port}`, `{user}` and `{password}` reach a
@@ -436,20 +437,41 @@ test/posix/known.yaml                     T8.9  rewritten for v2
 
 ### T8.9 The data-path cells back on
 
-**Subtask T8.9 estimate: 2 man-days.**
+**Subtask T8.9 estimate: 1.5 man-days.**
 
 - **Track:** the team. **Depends on:** T8.5. S3 for NFS for `pjdfstest` and `fio-verify`, and the
-  data path each suite exercises; RFC 8's second part for the `badger-s3` profile `pjdfstest` and
-  `fio-verify` run on.
-- **Covers:** R11 (`pjdfstest`, `fio-verify`, `bench-smoke`); `clients` is the SMB fixture and
-  `clients` row's (§1.2).
-- **Deliverables:** `tests.yml`: each entry out of the filter once its cell passes against the new
-  server; `test/posix/known.yaml` rewritten for v2, each entry naming the issue of the epic that
-  fixes it in RFC 17's, RFC 21's or RFC 22's plan.
+  data path each suite exercises.
+- **Covers:** R11 (`pjdfstest`, `fio-verify`, `bench-smoke`), on the `badger` profile; their
+  `badger-s3` cells are T8.10's; `clients` is the SMB fixture and `clients` row's (§1.2).
+- **Deliverables:** `tests.yml`: each entry out of the filter once its `badger` cell passes against
+  the new server; `test/posix/known.yaml` rewritten for v2, each entry naming the issue of the epic
+  that fixes it in RFC 17's, RFC 21's or RFC 22's plan.
 - **Acceptance criteria:**
-  - Each cell is green on `feat/storage-v2`, `pjdfstest` at its rewritten known failures.
+  - Each cell is green on `develop` on the `badger` profile, `pjdfstest` at its rewritten
+    known failures.
 - **Tests:** the suites themselves; a known failure that passes fails the run (RFC 29 §4.7), so the
   file cannot keep a stale entry.
+
+### T8.10 The same cells on `badger-s3`, with offload
+
+**Subtask T8.10 estimate: 1 man-days.**
+
+- **Release:** v1.1, with RFC 8's second part.
+- **Track:** the team. **Depends on:** T8.5, T8.6, T8.9; RFC 8's second part, the offload plan's
+  epic 21 (the node composes offload, and the remote store's settings section that `store create`
+  writes through the API).
+- **Covers:** R1, R11, on the `badger-s3` profile.
+- **Deliverables:** `fixture.Unserved`'s refusal of the `badger-s3` profile withdrawn: `dt` seeds a
+  remote store through the API (`store create` against the S3 endpoint `dt services` starts) and
+  binds the fixture's shares to it; T8.5's, T8.6's and T8.9's scenarios run on that profile, the
+  `pjdfstest` and `fio-verify` cells on `badger-s3` out of the filter. The `decision:` marker
+  narrowed to what is left.
+- **Acceptance criteria:**
+  - A fixture on `badger-s3` serving NFS starts with its remote store seeded through the API, and
+    T8.6's rows and T8.9's cells pass on it.
+- **Tests:** `fixture/server_test.go`: a `badger-s3` fixture's remote store read back through the
+  client (catches a store seeded through the metadata store, or a share left on the in-memory
+  remote); the rows and suites themselves.
 
 ## 7. Order of work
 
@@ -465,13 +487,15 @@ flowchart TD
   T8_6 --> T8_8["T8.8 NFS Kerberos flavours, e2e/kerberos on"]
   T8_5 --> T8_9["T8.9 Data-path cells on"]
   T8_6 --> C1(["after T8.6: the protocol plans can land e2e tests"])
+  E21(["RFC 8 offload's epic 21"]) --> T8_10["T8.10 The cells on badger-s3"]
+  T8_6 & T8_9 --> T8_10
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
-  class T74,S3 sync
+  class T74,S3,E21 sync
 ```
 
 T8.1, T8.3 and T8.4 can be done now (5.5 man-days), T8.2 once E7's T7.4 lands. T8.5, T8.6, T8.8 and
-T8.9 wait for S3 for NFS, T8.8 for NFS Kerberos. T8.7 holds no work here and is not drawn: it moved
-to v1.1 (§1.2).
+T8.9 wait for S3 for NFS, T8.8 for NFS Kerberos. T8.10 waits for RFC 8's second part and ships in
+v1.1. T8.7 holds no work here and is not drawn: it moved to v1.1 (§1.2).
 
 ## 8. Suggested pull requests
 
@@ -481,7 +505,8 @@ to v1.1 (§1.2).
 | 2 | T8.3, T8.4 | 3.5 | — | the suites' paths and the scripts: no Go, no mount |
 | 3 | T8.1, T8.5, T8.6 | 6 | S3 for NFS, #5394 | the helpers, the fixture serving, and their first consumer |
 | 4 | T8.8 | 3 | PR 3, S3 for Kerberos | the server's NFS principal, the NFS Kerberos flavours and their cell |
-| 5 | T8.9 | 2 | PR 3, S3 | the data-path cells, burned down as their data path lands |
+| 5 | T8.9 | 1.5 | PR 3, S3 | the data-path cells, burned down as their data path lands |
+| 6 | T8.10 | 1 | PRs 3 and 5, RFC 8 offload's epic 21 | the same cells on `badger-s3`, in v1.1 |
 
 PRs 1 and 2 can be open together, now. T8.7, at 0 man-days, needs no pull request here (§1.2).
 A suggestion only: one pull request per subtask works as well.
@@ -493,7 +518,8 @@ A suggestion only: one pull request per subtask works as well.
   but `internal/adapter/nfs` holds only the NFSv4 `COMPOUND` scaffold and `internal/adapter/smb` no
   handler: RFC 21's plan has its epics 1 and 2 open (#5637, #5641) and RFC 22's plan none issued, and
   each plan's own S7 ("the node serves" its protocol) is far off. T8.1, T8.3 and T8.4 (5.5 man-days)
-  can start now, T8.2 (1 man-day) after #4414; T8.5, T8.6, T8.8 and T8.9 (9 man-days) wait. What each needs
+  can start now, T8.2 (1 man-day) after #4414; T8.5, T8.6, T8.8 and T8.9 (8 man-days) wait, and
+  T8.10 (1 man-day) waits for RFC 8's second part as well. What each needs
   from S3 is named at the subtask, by the RFC 21 and RFC 22 plans' epics; their interfaces are not
   assumed here.
 - RFC 21's and RFC 22's epics 15 say they take their rows of `e2e`, `e2e/kerberos` and
@@ -512,8 +538,13 @@ A suggestion only: one pull request per subtask works as well.
   listened"; adding NFS's port there is RFC 20's plan's, once NFS serves.
 - T8.9's burn-down is sized blind: `pjdfstest`'s v2 failures are unknown until the data path serves.
   The estimate covers the rewrite of the known file and the filter change, not fixing what it
-  lists. Whether `fio-verify` and `bench-smoke` can run on the journal-only engine before RFC 8's
-  second part, on a profile with no remote store, is open; if they can, T8.9 drops that dependency.
+  lists.
+- **The `badger-s3` profile moves to v1.1 (2026-11-30).** RFC 8's second part, which a remote store
+  seeded through the API needs, ships in v1.1, while T8.5's, T8.6's and T8.9's NFS rows are v1.0's.
+  So T8.5 and T8.9 run on `badger` alone, which drops their dependency on RFC 8's second part, and
+  T8.10 runs the same scenarios on `badger-s3` in v1.1; 1 man-day moved from T8.5 and T8.9 to it,
+  the epic's total unchanged. RFC 21's plan's epic 16, written on T8.5's fixture, no longer waits
+  on anything in v1.1 through it.
 - T8.4 cannot be run end to end until `dt stack` serves a v2 node or `system` comes back on; until
   then only `shellcheck` and the `rg` check hold it.
 - **SMB ships in v1.1 (the user's decision, 2026-11-25).** T8.7's work, and the SMB parts of T8.1,
