@@ -13,7 +13,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node/step"
 	"github.com/cubbit/dittofs/pkg/engine"
-	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
@@ -101,7 +101,7 @@ func (r *runner) progressOf(ctx context.Context, op entity.Operation) apiv1.Prog
 // called once per batch of a deletion. No turn starts once ctx has ended, so
 // a Stop ends the runner after the step it interrupts, however much work is
 // left.
-func (r *runner) run(ctx context.Context, loop *health.Loop) {
+func (r *runner) run(ctx context.Context, loop *monitor.Loop) {
 	now := make(chan struct{})
 	close(now)
 	full := r.clock.Elapsed() - runInterval

@@ -97,7 +97,8 @@ checks.
   T14.3.
 - §6.1's "rebuild" check's snapshot-held version: RFC 12, deferred in the offload plan's ledger
   ("Snapshot-hold ordering"); its reseed figure: epic 19.
-- Cutting the engine's existing `pkg/health` import (`health.go`'s conditions): #5775.
+- The engine's `pkg/health` import (`health.go`'s conditions): #5775 made `pkg/health` the
+  contract, with the evaluator and watchdog in `pkg/health/monitor`.
 
 ### 1.3 Names used here
 

@@ -68,7 +68,11 @@ type secretSetting struct {
 	// record, when set, is the key whose setting at the scope is the record
 	// the secret belongs to: a set on a scope without it is 404.
 	record string
-	check  func(ctx context.Context, d Deps, value []byte) (inTx func(entity.ControlPlaneTx) error, err error)
+	// vet, when set, refuses a value its secret can never be, before the
+	// held check, so a bad value is refused alike on a record that holds the
+	// secret and on one that does not.
+	vet   func(d Deps, value []byte) error
+	check func(ctx context.Context, d Deps, value []byte) (inTx func(entity.ControlPlaneTx) error, err error)
 }
 
 // sealedSecret is a secret's pre-write step's result: the sealed version,
@@ -146,6 +150,15 @@ func (ss secretSetting) seal(ctx context.Context, rq request[apiv1.Credential]) 
 		}
 	}
 
+	if len(v) == 0 {
+		return sealedSecret{}, &fieldError{field: "spec.value", detail: "a secret states its value"}
+	}
+	if ss.vet != nil {
+		if err := ss.vet(rq.d, v); err != nil {
+			return sealedSecret{}, err
+		}
+	}
+
 	_, held, err := rq.d.Store.Setting(ctx, scope, ss.key)
 	if err != nil {
 		return sealedSecret{}, err
@@ -153,9 +166,6 @@ func (ss secretSetting) seal(ctx context.Context, rq request[apiv1.Credential]) 
 
 	if held {
 		return sealedSecret{}, ss.rotation()
-	}
-	if len(v) == 0 {
-		return sealedSecret{}, &fieldError{field: "spec.value", detail: "a secret states its value"}
 	}
 	var out sealedSecret
 	if ss.check != nil {
@@ -240,7 +250,26 @@ var storeCredentials = secretSetting{
 	kind:    entity.SecretRemoteCredential,
 	auditAs: "credential",
 	record:  storeEndpoint,
+	vet:     func(d Deps, v []byte) error { return remoteCredential(d, v, "spec.value") },
 	check:   capabilityCheck,
+}
+
+// remoteCredential refuses a remote store's credential value the client
+// could not use, as a field error on field, so a value the capability check
+// would refuse 409 is refused 400 first; with no CheckCredential, 503.
+//
+// decision: a caller's clear of v reaches v alone. The request's decode
+// (checkKeys's token walk) and the node's check (ParseCredential) each copy
+// the value into strings and buffers no one clears, left to the collector.
+// Leaving no copy needs both to scan the bytes in place.
+func remoteCredential(d Deps, v []byte, field string) error {
+	if d.CheckCredential == nil {
+		return errNoCredentialCheck
+	}
+	if err := d.CheckCredential(v); err != nil {
+		return &fieldError{field: field, detail: err.Error()}
+	}
+	return nil
 }
 
 // capabilityCheck is a remote store's capability check, run on every set of

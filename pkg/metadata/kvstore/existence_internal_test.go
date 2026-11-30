@@ -771,3 +771,19 @@ func TestLifecycleSyncMarksReadsTheRecordedMarksAndRaisesTheGeneration(t *testin
 		t.Errorf("the second SyncMarks raised the open generation to %d, want 2", gen)
 	}
 }
+
+// The engine tells a conflict and a closed store apart by the metadata
+// contract's errors, so the store's must be those very values.
+func TestErrorsAreTheContracts(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		got, want error
+	}{
+		{"kvstore.ErrConflict", ErrConflict, merrs.ErrTxnConflict},
+		{"kvstore.ErrClosed", ErrClosed, merrs.ErrClosed},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %q, want the contract's %q itself", c.name, c.got, c.want)
+		}
+	}
+}

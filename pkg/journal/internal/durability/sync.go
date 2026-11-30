@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"sync"
@@ -420,24 +421,12 @@ type Durability struct {
 
 	// readOnly is the journal's read-only entry, handed the failure that
 	// stopped a stream. New installs Enter; it is replaceable before Start.
-	//
-	// decision: it is reached only through an EndEvent carrying Stopped, but
-	// the stream also stops without an event, for example on a failed
-	// successor header write after a failed sync (or one carrying EROFS on
-	// any roll), whose stop travels through later appends' ErrStreamStopped;
-	// on End of an already ended segment with EROFS; and on a straggler
-	// write's EROFS after the segment's event was handed over. So a stream
-	// can stop with readOnly uncalled, as when segment 1's sync fails and
-	// then the spare's header write fails on the roll; unless Observe saw an
-	// EROFS on the way, Admit then keeps answering nil while the stream's
-	// appends fail with ErrStreamStopped. Removed by a stop
-	// notification from the stream stack, raised on every stop whatever path
-	// it took and routed to readOnly with the stopping error, after which a
-	// stopped stream always reaches it.
+	// The stream stack's stop notification reaches it on every stop, whatever
+	// path the stop took.
 	readOnly func(cause error)
 
 	// mu guards made, started and stopped. It is not held across a stream
-	// call, except that Start registers the layer's end consumer under it:
+	// call, except that Start registers the layer's end and stop consumers under it:
 	// nothing takes mu below a stream's own locks, so that cannot deadlock.
 	//
 	// decision: mu is a leaf mutex outside the six lock domains, never held
@@ -885,8 +874,31 @@ func (d *Durability) Sink(no uint32) segment.Sink {
 	}
 }
 
+// enterStopped is the stop consumer Start registers: it hands the stopping
+// error to the read-only entry.
+//
+// decision: a stop whose failure chains fs.ErrClosed is the journal's own
+// closing — every call after a crash or a close fails with that error — so
+// the stream it stopped names no refusal of the device, and entering
+// read-only over it would fail the open window and leave the directory's
+// failed list saying a device refused what the journal itself closed; the
+// next journal over the directory would drop those records at open on the
+// word of a death. A stop with any other cause reaches the entry, EIO
+// included. It fails open on one path: a journal bug that closes a file
+// under a running stream stops it with no read-only entry. Check the
+// journal's own closing state instead once the kill fixture can signal it.
+func (d *Durability) enterStopped(err error) {
+	if errors.Is(err, fs.ErrClosed) {
+		return
+	}
+	if d.readOnly != nil {
+		d.readOnly(err)
+	}
+}
+
 // Start binds the streams, whose count must equal the number of sinks made,
-// registers the layer for their end events and launches one worker per stream.
+// registers the layer for their end events and stop notifications, and launches
+// one worker per stream.
 // It is idempotent and a no-op after Stop. It must run before any stream's
 // first append: the stream panics on a consumer registered after one.
 func (d *Durability) Start(streams *segment.Streams) {
@@ -911,6 +923,7 @@ func (d *Durability) Start(streams *segment.Streams) {
 	d.streams.Store(streams)
 	d.workers.Store(&started)
 	streams.OnEnd(d.onEnd)
+	streams.OnStop(d.enterStopped)
 	for _, st := range started {
 		d.wg.Add(1)
 		go d.run(st)

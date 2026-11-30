@@ -9,7 +9,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -202,7 +202,7 @@ func (e *Engine) Truncate(ctx context.Context, s entity.ShareID, f entity.FileID
 		e.release(r, false)
 		return err
 	}
-	return e.phase1(ctx, r, kvstore.RemoveOp{Kind: entity.RemoveTruncate, Extent: r.x})
+	return e.phase1(ctx, r, entity.RemoveOp{Kind: entity.RemoveTruncate, Extent: r.x})
 }
 
 // Deallocate makes [off, off+n) of file f a hole: the journal stops holding
@@ -245,7 +245,7 @@ func (e *Engine) Deallocate(ctx context.Context, s entity.ShareID, f entity.File
 		e.release(r, false)
 		return err
 	}
-	return e.phase1(ctx, r, kvstore.RemoveOp{Kind: entity.RemoveDeallocate, Extent: r.x})
+	return e.phase1(ctx, r, entity.RemoveOp{Kind: entity.RemoveDeallocate, Extent: r.x})
 }
 
 // Delete is file f's release, never the journal's eviction: the guard, the
@@ -296,13 +296,13 @@ func (e *Engine) Delete(ctx context.Context, s entity.ShareID, f entity.FileID) 
 	}
 	r.v = v
 	e.issued(b.vl, v)
-	op := kvstore.RemoveOp{Kind: entity.RemoveRelease, Extent: r.x, Version: entity.JournalVersion(v.Bytes()), Time: r.at}
+	op := entity.RemoveOp{Kind: entity.RemoveRelease, Extent: r.x, Version: entity.JournalVersion(v.Bytes()), Time: r.at}
 	switch err := e.tryPhase1(ctx, r, op); {
 	case err == nil:
 		return nil, nil
 	case undid(err):
 		return nil, e.undone(r, err)
-	case errors.Is(err, kvstore.ErrHeld):
+	case errors.Is(err, entity.ErrFileHeld):
 		return nil, e.abort(r)
 	case errors.Is(err, entity.ErrStale):
 		e.unstage(r, err)
@@ -531,7 +531,7 @@ func replaySize(committed int64, ops []pendingOp) (size int64, byWrite bool) {
 // pending: the store's Remove skips a removal at or below the version the
 // file has applied, so committing an operation above it first would lose the
 // removal. Withdraw it if the store ever applies a removal below applied.
-func (e *Engine) phase1(ctx context.Context, r *removal, op kvstore.RemoveOp) error {
+func (e *Engine) phase1(ctx context.Context, r *removal, op entity.RemoveOp) error {
 	op.Version, op.Time, op.Suspend = entity.JournalVersion(r.v.Bytes()), r.at, r.suspend
 	err := e.tryPhase1(ctx, r, op)
 	switch {
@@ -549,7 +549,7 @@ func (e *Engine) phase1(ctx context.Context, r *removal, op kvstore.RemoveOp) er
 	// found gone, or a removal the store refuses as invalid, ends it, its
 	// marker settled without the removal (RFC 8 §8.1).
 	e.retryLater(r, op, nil)
-	if errors.Is(err, kvstore.ErrConflict) {
+	if errors.Is(err, merrs.ErrTxnConflict) {
 		return &vfserr.Delay{Cause: vfserr.DelayConflict}
 	}
 	if errors.Is(err, errSyncRefused) {
@@ -562,7 +562,7 @@ func (e *Engine) phase1(ctx context.Context, r *removal, op kvstore.RemoveOp) er
 // then, once it commits, the held operations and the removal's own out
 // of the entry, r finished and the Dones run. A failure releases the hold
 // and keeps the guard.
-func (e *Engine) tryPhase1(ctx context.Context, r *removal, op kvstore.RemoveOp) error {
+func (e *Engine) tryPhase1(ctx context.Context, r *removal, op entity.RemoveOp) error {
 	e.holdBelow(r)
 	if err := e.sync(ctx, r.b, fileID(r.f)); err != nil {
 		e.unhold(r)
@@ -598,7 +598,7 @@ func (e *Engine) undone(r *removal, err error) error {
 // terminal reports a phase 1 failure that retrying cannot change: the file
 // gone, or the removal refused as invalid.
 func terminal(err error) bool {
-	return errors.Is(err, entity.ErrStale) || kvstore.Refused(err)
+	return errors.Is(err, entity.ErrStale) || merrs.IsInvalidArgumentError(err)
 }
 
 // terminalErr answers a call whose phase 1 ended on err, terminal: the file
@@ -659,7 +659,7 @@ func (e *Engine) commitBelow(ctx context.Context, r *removal) bool {
 	err := e.sync(ctx, r.b, fileID(r.f))
 	if ops := e.held(r); err == nil && len(ops) > 0 {
 		var failed map[entity.FileID]error
-		failed, err = e.d.Existence.Commit(ctx, []kvstore.PendingExistence{{Share: r.b.share.ID, File: r.f, Ops: ops}}, nil)
+		failed, err = e.d.Existence.Commit(ctx, []entity.PendingExistence{{Share: r.b.share.ID, File: r.f, Ops: ops}}, nil)
 		if err == nil {
 			err = failed[r.f]
 		}
@@ -674,7 +674,7 @@ func (e *Engine) commitBelow(ctx context.Context, r *removal) bool {
 		e.unhold(r)
 		e.release(r, true)
 		return true
-	case kvstore.Refused(err):
+	case merrs.IsInvalidArgumentError(err):
 		// The store refuses these operations themselves, so committing them
 		// again fails the same way: they leave the entry, logged as lost, and
 		// the journal settles through r without them.
@@ -723,10 +723,10 @@ func (e *Engine) holdBelow(r *removal) {
 
 // held is r's held operations as the store commits them, read after
 // the sync, so a loss its drain marked commits lost.
-func (e *Engine) held(r *removal) []kvstore.PendingOp {
+func (e *Engine) held(r *removal) []entity.PendingOp {
 	fe := e.files.lockFor(r.f)
 	defer e.files.unlock(r.f, fe)
-	var out []kvstore.PendingOp
+	var out []entity.PendingOp
 	for i, op := range fe.ops {
 		if !op.held || op.dropped {
 			continue

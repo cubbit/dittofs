@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"iter"
 	"slices"
-	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
@@ -68,15 +67,6 @@ func putRemoval(tx kv.Txn, share entity.ShareID, file entity.FileID, m entity.Re
 // between the two still leaves recovery the prune to resume.
 func removalKeys(share entity.ShareID, file entity.FileID, m entity.Removal) [][]byte {
 	return [][]byte{removalKey(share, file, m.Version), removalIndexKey(share, m.Shard, file, m.Version)}
-}
-
-// UnfinishedRemoval names a removal record not yet pruned, and carries the
-// record, so a recovery can tell a clone from a plain removal and one done
-// from one not done.
-type UnfinishedRemoval struct {
-	File    entity.FileID
-	Version entity.JournalVersion
-	Removal entity.Removal
 }
 
 // UnfinishedRemovals lists the removals in one shard of a share that are not
@@ -180,16 +170,6 @@ func (ms masks) span(longest int64) int64 {
 		return 0
 	}
 	return max(1, longest)
-}
-
-// RemoveOp is a removal the write path makes: a truncate down to Extent's
-// offset, a deallocate of Extent, or a release of the whole file.
-type RemoveOp struct {
-	Version entity.JournalVersion
-	Kind    entity.RemovalKind // RemoveTruncate or RemoveDeallocate
-	Extent  entity.Extent      // a truncate's runs to the end of file
-	Time    time.Time
-	Suspend entity.TimeMask // the times it leaves alone: Time moves the modification time unless this names it
 }
 
 // Remove applies phase 1 of a removal, after the file's pending existence
@@ -962,3 +942,9 @@ func (c Content) PruneRemovals(ctx context.Context, share entity.ShareID, file e
 	}
 	return c.s.pruneReleased(ctx, share, file, *released)
 }
+
+// RemoveOp and UnfinishedRemoval are the metadata contract's.
+type (
+	RemoveOp          = entity.RemoveOp
+	UnfinishedRemoval = entity.UnfinishedRemoval
+)

@@ -42,11 +42,14 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("nfs: %s required", strings.Join(missing, ", "))
 	}
+
+	h := handlers(d)
+
 	return core.NewServer(d, s, core.Listener{
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
 		Port:     s.Port,
-		Protocol: protocol.New(tables(d), d.Budgets),
+		Protocol: protocol.New(tables(h), d.Budgets, h.Sessions, hostClock{}, protocol.SignIn(d.VFS)),
 	})
 }
 
@@ -54,17 +57,20 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 // from their ops packages, labelled nfs4 and nfs3, and the auxiliary
 // programs' under nfs3, the label of NFSv3 and its auxiliary programs (RFC 20
 // section 10.1).
-func tables(d adapter.Deps) protocol.Tables {
+//
+// The tables are built over the handlers h, whose sessions the protocol's slots
+// share: a caller holds h and gives the same value to protocol.New.
+func tables(h *v4.Handlers) protocol.Tables {
 	return protocol.Tables{
 		V3:    v3.Table(),
-		V4:    v4.Table(handlers(d)),
+		V4:    v4.Table(h),
 		Mount: mount.Table(),
 		NLM:   nlm.Table(),
 		NSM:   nsm.Table(),
 	}
 }
 
-// hostClock is the pending table's clock: the host's.
+// hostClock is the pending table's clock and the GSS contexts': the host's.
 type hostClock struct{}
 
 // Now is the host's time.

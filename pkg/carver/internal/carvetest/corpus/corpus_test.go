@@ -1,17 +1,23 @@
 package corpus
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -200,7 +206,8 @@ func TestFetchRefuses(t *testing.T) {
 	}
 }
 
-// Fetch stops at a cancelled context and stores nothing.
+// Fetch stops at a cancelled context and stores nothing, and so does a
+// download under one, so the request carries the context.
 func TestFetchCancelled(t *testing.T) {
 	f := newFixture(t)
 	dir := t.TempDir()
@@ -210,6 +217,10 @@ func TestFetchCancelled(t *testing.T) {
 
 	if err := Fetch(ctx, http.DefaultClient, dir, []Entry{f.film}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("fetch under a cancelled context: %v, want context.Canceled", err)
+	}
+
+	if err := fetch(ctx, http.DefaultClient, dir, f.film); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a download under a cancelled context: %v, want context.Canceled", err)
 	}
 
 	if _, err := os.Stat(filepath.Join(dir, f.film.Kind, f.film.Name)); !os.IsNotExist(err) {
@@ -260,26 +271,202 @@ func TestDir(t *testing.T) {
 	}
 }
 
-// The pinned corpus is one entry of each kind, source, vm and media; only the
-// VM image, with its zero runs, is repetitive; and a .gz is stored
-// decompressed, so its two hashes differ.
+// The pinned corpus is three source trees, a VM image and a film; only the
+// VM image, with its zero runs, is repetitive; a .gz is stored decompressed,
+// so its two hashes differ; and a tree built from a tag pins only the tar it
+// stores, the target sweep's two releases among them.
 func TestEntries(t *testing.T) {
-	kinds := map[string]bool{}
+	kinds := map[string]int{}
+	tags := map[string]string{}
 
 	for _, e := range Entries {
-		kinds[e.Kind] = true
+		kinds[e.Kind]++
 
 		if e.Repetitive != (e.Kind == "vm") {
 			t.Errorf("entry %s/%s: repetitive %v, want %v", e.Kind, e.Name, e.Repetitive, e.Kind == "vm")
 		}
 
-		if gz := strings.HasSuffix(e.URL, ".gz"); gz == (e.Download == e.Stored) {
-			t.Errorf("entry %s/%s from %s: download and stored hashes equal %v, want %v", e.Kind, e.Name, e.URL, e.Download == e.Stored, !gz)
+		switch {
+		case e.Tag != "":
+			tags[e.Name] = e.Tag
+
+			if e.Download != ([32]byte{}) || e.Stored == ([32]byte{}) {
+				t.Errorf("entry %s/%s from tag %s: download hash %x, stored %x; want none downloaded and the tar pinned", e.Kind, e.Name, e.Tag, e.Download, e.Stored)
+			}
+		case strings.HasSuffix(e.URL, ".gz") == (e.Download == e.Stored):
+			t.Errorf("entry %s/%s from %s: download and stored hashes equal %v, want %v", e.Kind, e.Name, e.URL, e.Download == e.Stored, !strings.HasSuffix(e.URL, ".gz"))
 		}
 	}
 
-	if len(Entries) != 3 || !kinds["source"] || !kinds["vm"] || !kinds["media"] {
-		t.Errorf("pinned kinds %v over %d entries, want one each of source, vm and media", kinds, len(Entries))
+	if want := map[string]int{"source": 3, "vm": 1, "media": 1}; !maps.Equal(kinds, want) {
+		t.Errorf("pinned kinds %v, want %v", kinds, want)
+	}
+
+	if want := map[string]string{"linux-6.6-git.tar": "v6.6", "linux-6.6.1-git.tar": "v6.6.1"}; !maps.Equal(tags, want) {
+		t.Errorf("entries built from a tag %v, want %v", tags, want)
+	}
+}
+
+// gitIn runs git in dir with a fixed identity, an empty home, no user or
+// system configuration or attributes and none of the caller's GIT_ variables,
+// which a git hook running the tests would set, as Fetch runs it. It returns
+// stdout only, so a warning never reaches what it returns.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+
+	home := t.TempDir()
+
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+
+	cmd.Env = append(cmd.Env, "HOME="+home, "XDG_CONFIG_HOME="+home, "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@a", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@a")
+
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, stderr.String())
+	}
+
+	return string(out)
+}
+
+// tarHeaders reads a tar's regular files' headers and contents.
+func tarHeaders(t *testing.T, path string) map[string]tarFile {
+	t.Helper()
+
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	out := map[string]tarFile{}
+	tr := tar.NewReader(f)
+
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+
+		if h.Typeflag == tar.TypeReg {
+			out[h.Name] = tarFile{*h, string(body)}
+		}
+	}
+}
+
+type tarFile struct {
+	header tar.Header
+	body   string
+}
+
+// An entry with a tag is built by git archive from the tag's tree, under the
+// one prefix and modification time every such entry shares, so a file two
+// releases hold unchanged has the same header and bytes in both tars; the
+// caller's git variables and configuration do not reach it; and a tar whose
+// hash does not match is refused and leaves no file, nor the repository it
+// was built from.
+func TestFetchBuildsFromATag(t *testing.T) {
+	if err := checkGit(); err != nil {
+		t.Skip(err)
+	}
+
+	src := t.TempDir()
+	gitIn(t, src, "init", "-q")
+
+	for _, release := range []struct{ tag, changed string }{{"v1", "old"}, {"v2", "new"}} {
+		for name, body := range map[string]string{"same.c": "kept", "changed.c": release.changed} {
+			if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		gitIn(t, src, "add", ".")
+		gitIn(t, src, "commit", "-q", "-m", release.tag)
+		gitIn(t, src, "tag", "-a", "-m", release.tag, release.tag)
+	}
+
+	// The pins: the tag's tree archived as the entry's contract states.
+	entry := func(tag string) Entry {
+		out := gitIn(t, src, "-c", "tar.umask=0002", "archive", "--format=tar", "--prefix="+archivePrefix, "--mtime="+archiveMtime, tag+"^{tree}")
+		return Entry{Kind: "source", Name: tag + ".tar", URL: "file://" + src, Tag: tag, Stored: sha256.Sum256([]byte(out))}
+	}
+	v1, v2 := entry("v1"), entry("v2")
+
+	// A caller whose git would leave changed.c out of every archive and would
+	// work in another repository, as a hook running the tests does.
+	home, victim := t.TempDir(), t.TempDir()
+	attrs := filepath.Join(home, "attributes")
+
+	if err := os.WriteFile(attrs, []byte("changed.c export-ignore\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[core]\n\tattributesFile = "+attrs+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_DIR", victim)
+
+	dir := t.TempDir()
+	if err := Fetch(t.Context(), http.DefaultClient, dir, []Entry{v1, v2}); err != nil {
+		t.Fatalf("fetch from tags: %v", err)
+	}
+
+	if left, err := os.ReadDir(victim); err != nil || len(left) != 0 {
+		t.Errorf("the caller's GIT_DIR after the fetch holds %v (err %v), want it untouched", left, err)
+	}
+
+	a, b := tarHeaders(t, filepath.Join(dir, "source", "v1.tar")), tarHeaders(t, filepath.Join(dir, "source", "v2.tar"))
+	if same, changed := archivePrefix+"same.c", archivePrefix+"changed.c"; a[same].body != "kept" || !reflect.DeepEqual(a[same], b[same]) || a[changed].body != "old" || b[changed].body != "new" {
+		t.Errorf("the releases' tars: same.c %+v and %+v, changed.c %q and %q; want same.c's header and bytes alike in both, changed.c old then new",
+			a[same], b[same], a[changed].body, b[changed].body)
+	}
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := fetch(cancelled, http.DefaultClient, t.TempDir(), v1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a build from a tag under a cancelled context: %v, want context.Canceled", err)
+	}
+
+	bad := v2
+	bad.Name, bad.Stored[0] = "bad.tar", bad.Stored[0]^1
+
+	if err := Fetch(t.Context(), http.DefaultClient, dir, []Entry{bad}); err == nil || !strings.Contains(err.Error(), "stored SHA-256") {
+		t.Fatalf("fetch of a tar that does not match: %v, want the stored hash refusal", err)
+	}
+
+	left, err := os.ReadDir(filepath.Join(dir, "source"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var names []string
+	for _, e := range left {
+		names = append(names, e.Name())
+	}
+
+	if !slices.Equal(names, []string{"v1.tar", "v2.tar"}) {
+		t.Errorf("files under source after the refusal: %v, want only v1.tar and v2.tar", names)
 	}
 }
 

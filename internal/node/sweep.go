@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
-	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/prometheus/client_golang/prometheus"
@@ -22,7 +22,7 @@ const (
 	// sweepInterval is the sweep's wait between turns, counted from the start
 	// of the turn before: the watchdog's idle period, so the wait itself keeps
 	// the loop live.
-	sweepInterval = health.IdleEvery
+	sweepInterval = monitor.IdleEvery
 	// stepSweep names the sweep's loop.
 	stepSweep = "sweep"
 )
@@ -85,7 +85,7 @@ func newSweeper() sweeper {
 //
 // sweepLoop runs a sweep turn at once and then one every sweepInterval on
 // the node's clock until ctx ends, reporting each to loop.
-func (n *Node) sweepLoop(ctx context.Context, loop *health.Loop) {
+func (n *Node) sweepLoop(ctx context.Context, loop *monitor.Loop) {
 	for {
 		next := n.cfg.Clock.After(sweepInterval)
 		n.sweepTurn(ctx, loop)
@@ -111,7 +111,7 @@ func (n *Node) sweepLoop(ctx context.Context, loop *health.Loop) {
 //
 // ponytail: a stopped sweep is visible in its incident logs. Raise a health
 // condition once an operator must see a stuck sweep from the health call.
-func (n *Node) sweepTurn(ctx context.Context, loop *health.Loop) {
+func (n *Node) sweepTurn(ctx context.Context, loop *monitor.Loop) {
 	w := &n.sweep
 	var calls []kvstore.Swept
 	if w.turned != nil {

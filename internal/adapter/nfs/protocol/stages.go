@@ -51,6 +51,12 @@ type header struct{ rec *resources.Buf }
 
 func (h header) call() wire.Call { return wire.Call(h.rec.B) }
 
+// record is the buffer the call came in, which names the request that holds a
+// slot's mark (RFC 21 section 3.1).
+func (h header) record() *resources.Buf {
+	return h.rec
+}
+
 func (h header) Op() uint32 { return h.call().Procedure() }
 
 // Version is the call's version, but for NFS version 4: a COMPOUND's minor
@@ -69,12 +75,6 @@ func (h header) Version() core.Version {
 func (h header) Next() int     { return 0 }
 func (h header) Related() bool { return false }
 
-// compound reports whether h is an NFSv4 COMPOUND.
-func (h header) compound() bool {
-	_, ok := h.call().MinorVersion()
-	return ok
-}
-
 // stage is one connection's header stage and router: the served set with its
 // tables, the stages' error table, the connection a reply goes through, and
 // whether a call on it has been routed yet.
@@ -82,7 +82,9 @@ type stage struct {
 	served      served
 	errs        *core.ErrorTable
 	conn        *core.Conn
-	bound       *Bound // the connection's sessions; nil without a connection
+	bound       *Bound        // the connection's sessions; nil without a connection
+	sessions    *Sessions     // the node's sessions, which a SEQUENCE's slot is found in; nil: none
+	control     *core.OpTable // RPCSEC_GSS's control procedures
 	established atomic.Bool
 }
 
@@ -98,9 +100,10 @@ func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 		return nil, err
 	}
 	if errors.Is(err, wire.ErrNotCall) {
-		return header{rec}, nil
+		return header{rec: rec}, nil
 	}
-	return header{rec}, err
+
+	return header{rec: rec}, err
 }
 
 // Encode writes the reply for s, the two high bits telling a program's status
@@ -111,7 +114,7 @@ func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 // result; the procedure's encoder writes the rest, a successful COMPOUND's
 // status, tag and results among them.
 func (s *stage) Encode(h core.Header, st core.Status, out *resources.Buf) error {
-	hd, ok := h.(header)
+	hd, _, ok := headerOf(h)
 	if !ok {
 		return fmt.Errorf("nfs: a header of another protocol")
 	}
@@ -139,11 +142,14 @@ func (s *stage) Encode(h core.Header, st core.Status, out *resources.Buf) error 
 func (s *stage) Chain(out *resources.Buf, prev int) error { return nil }
 
 // Args is the call's bytes past its verifier, which for a COMPOUND begin at its
-// tag.
+// tag, or for an RPCSEC_GSS call the arguments as the GSS stage left them.
 func (s *stage) Args(rec *resources.Buf, h core.Header) []byte {
-	hd, ok := h.(header)
-	if !ok {
+	hd, gh, ok := headerOf(h)
+	switch {
+	case !ok:
 		return nil
+	case gh != nil:
+		return gh.args
 	}
 	return hd.call().Args()
 }
@@ -153,16 +159,21 @@ func (s *stage) Args(rec *resources.Buf, h core.Header) []byte {
 // with what wire.AppendStatus writes, an NLM cookie's bytes among them; for a
 // COMPOUND, its status, its tag as it came and its results count, with the
 // one result's head a reply that fails before or at a member writes beside
-// the members' bounds (RFC 20 section 4.7).
+// the members' bounds (RFC 20 section 4.7). An RPCSEC_GSS call's reply also
+// has room for the verifier the GSS stage signs it with.
 func (s *stage) ReplyLen(h core.Header) int {
-	hd, ok := h.(header)
+	hd, gh, ok := headerOf(h)
 	if !ok {
 		return wire.MaxReplyHeaderLen
 	}
-	if hd.compound() {
-		return wire.AcceptedLen + wire.StatusLen(hd.call()) + wire.ResultHeadLen
+	room := 0
+	if gh != nil {
+		room = gssVerfRoom
 	}
-	return max(wire.MaxReplyHeaderLen, wire.AcceptedLen+wire.StatusLen(hd.call()))
+	if _, tag, compound := prefix(hd, gh); compound {
+		return room + wire.AcceptedLen + wire.CompoundStatusLen(len(tag)) + wire.ResultHeadLen
+	}
+	return room + max(wire.MaxReplyHeaderLen, wire.AcceptedLen+wire.StatusLen(hd.call()))
 }
 
 // Route chooses the table and builds the request, one of the call's own, in
@@ -174,7 +185,7 @@ func (s *stage) ReplyLen(h core.Header) int {
 // call's carries one. The connection's first routed call ends its handshake
 // deadline.
 func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
-	hd, ok := h.(header)
+	hd, gh, ok := headerOf(h)
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: a header of another protocol", core.ErrDecode)
 	}
@@ -186,9 +197,16 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 		return nil, nil, errRPCMismatch
 	}
 
+	if gh != nil && gh.control() {
+		return s.routeControl(gh)
+	}
 	flavour, sys, err := checkAuth(c)
 	if err != nil {
 		return nil, nil, err
+	}
+	if flavour == wire.AuthGSS && (gh == nil || gh.g == nil) {
+		// Only a data call the GSS stage verified is routed.
+		return nil, nil, errAuthCred
 	}
 	prog, vers := c.Program(), c.Version()
 	if !s.served.has(prog) {
@@ -198,7 +216,7 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 	if table == nil {
 		return nil, nil, core.ErrVersion
 	}
-	minor, compound := c.MinorVersion()
+	minor, _, compound := prefix(hd, gh)
 	if compound && !s.served.minor(core.Version(minor)) {
 		return table, nil, core.ErrVersion
 	}
@@ -216,26 +234,102 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 		// until the compound's last member has run. Overturned if core ever
 		// releases a request before its compound's members finish with the
 		// state.
+		//
+		// decision: Route sets the level a compound starts at, from its minor
+		// version alone, so every member is judged against the same start and
+		// only the SEQUENCE member raises it (see compoundLevel). Overturned if
+		// the level must depend on the call's credential.
 		cr := &compoundRequest{
-			req: core.Request{Version: hd.Version(), Level: core.NeedsNothing, Conn: s.conn},
+			req: core.Request{Version: h.Version(), Level: compoundLevel(minor), Conn: s.conn},
 		}
 		cr.req.State = &cr.state
 
 		cr.state.Bound = s.bound
-		if err := s.build(&cr.req, &cr.gids, flavour, parms, c); err != nil {
+		if err := s.build(&cr.req, &cr.gids, flavour, parms, c, gh); err != nil {
 			return nil, nil, err
 		}
+
+		s.sequence(&cr.req, &cr.state, h)
+
 		return table, &cr.req, nil
 	}
 
 	r := &callRequest{
-		req: core.Request{Version: hd.Version(), Level: core.NeedsNothing, Conn: s.conn},
+		req: core.Request{Version: h.Version(), Level: core.NeedsNothing, Conn: s.conn},
 	}
-	if err := s.build(&r.req, &r.gids, flavour, parms, c); err != nil {
+	if err := s.build(&r.req, &r.gids, flavour, parms, c, gh); err != nil {
 		return nil, nil, err
 	}
 
 	return table, &r.req, nil
+}
+
+// routeControl routes an RPCSEC_GSS control procedure to the control table,
+// whatever the program it names (RFC 2203 section 5.2): its request proves
+// nothing, and carries the header, which INIT signs its reply through.
+func (s *stage) routeControl(gh *gssHeader) (*core.OpTable, *core.Request, error) {
+	if s.conn != nil && s.established.CompareAndSwap(false, true) {
+		s.conn.Established()
+	}
+	var addr netip.Addr
+	if s.conn != nil {
+		addr = s.conn.Remote()
+	}
+	c := gh.call()
+	r := &core.Request{Level: core.NeedsNothing, Conn: s.conn, State: gh, Protocol: callProtocol(c.Program(), c.Version())}
+	r.Call = vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofNone, Protection: vfs.ProtectionNone, Client: addr}}
+	return s.control, r, nil
+}
+
+// compoundLevel is the level a COMPOUND of minor version minor starts at: an
+// NFSv4.0 call has no session to open and is at the session level; an NFSv4.1
+// call is negotiated, and reaches the session level through its SEQUENCE (RFC
+// 21 section 11.5).
+//
+// decision: an NFSv4.0 compound starts at the session level and an NFSv4.1 one
+// at the negotiated level, where its SEQUENCE raises it, so a member that needs
+// a session before SEQUENCE is refused NFS4ERR_OP_NOT_IN_SESSION; one that
+// needs a negotiation or a tree, which no NFSv4 row does, is the fault.
+// Overturned if an NFSv4 row needs a tree, or if NFSv4.0 gains a session.
+func compoundLevel(minor int) core.Needs {
+	if minor == 0 {
+		return core.NeedsSession
+	}
+
+	return core.NeedsNegotiated
+}
+
+// sequence reads what the SEQUENCE a COMPOUND of minor version 1 or more opens
+// with names, for that member to judge: the caller's key and the buffer that
+// holds the slot's mark, and, where the node holds the session, the call's
+// session and client (RFC 21 sections 3.1 and 11.5). A session the node does
+// not hold leaves them zero, which SEQUENCE answers BADSESSION.
+//
+// decision: the header reads SEQUENCE's fields, because the duplicate-request
+// lookup and the flow admit take only the header, and the SEQUENCE member alone
+// judges them and answers each sequence error as its own result, so the reply
+// carries SEQUENCE's result and never a status alone. Overturned if Lookup or
+// Admit are given the call's request in the header's place.
+//
+// The caller's key is read from h as the GSS stage left it, so an RPCSEC_GSS
+// call's carries its principal and service, as the flow's mark does.
+func (s *stage) sequence(r *core.Request, st *State, h core.Header) {
+	hd, _, _ := headerOf(h)
+
+	seq, ok := hd.call().Sequence()
+	if !ok {
+		return
+	}
+
+	st.SeqFirst, st.SeqKey, st.SeqOwner = true, callerKey(h), hd.rec
+
+	if s.sessions == nil {
+		return
+	}
+
+	if sess, ok := s.sessions.Get(seq.Session); ok {
+		r.Call.Session, r.Call.Client = sess.Ref, sess.Client
+	}
 }
 
 // callRequest is a call's request and the group list its Identity's claims
@@ -258,21 +352,30 @@ type compoundRequest struct {
 	gids  [16]uint32
 }
 
-// build sets r's Call and Protocol from the decoded credential and the call's
-// program, version and procedure.
+// build sets r's Call and Protocol from the decoded credential, or the
+// context the GSS stage verified, and the call's program, version and
+// procedure. The Identity of an RPCSEC_GSS call is built afresh for each
+// request, from its context, by gss.Identity (RFC 20 section 4.4).
 func (s *stage) build(
 	r *core.Request,
 	gids *[16]uint32,
 	flavour uint32,
 	sys *wire.AuthSysParms,
 	c wire.Call,
+	gh *gssHeader,
 ) error {
 	var addr netip.Addr
 	if s.conn != nil {
 		addr = s.conn.Remote()
 	}
 
-	id, err := identity(flavour, sys, addr, gids)
+	var id vfs.Identity
+	var err error
+	if gh != nil {
+		id, err = gssIdentity(gh, addr)
+	} else {
+		id, err = identity(flavour, sys, addr, gids)
+	}
 	if err != nil {
 		return err
 	}
@@ -286,8 +389,9 @@ func (s *stage) build(
 
 // checkAuth judges the credential and the verifier: AUTH_NONE or a whole
 // AUTH_SYS credential, and a verifier of an empty AUTH_NONE, everything else
-// refused (RFC 21 section 11.1). It returns the credential's flavour and, for
-// AUTH_SYS, the credential it decoded.
+// refused (RFC 21 section 11.1), but RPCSEC_GSS, whose credential and
+// verifier the GSS stage judged at unwrap. It returns the credential's
+// flavour and, for AUTH_SYS, the credential it decoded.
 func checkAuth(c wire.Call) (flavour uint32, sys wire.AuthSysParms, err error) {
 	flavour, body := c.Credential()
 	switch flavour {
@@ -299,13 +403,9 @@ func checkAuth(c wire.Call) (flavour uint32, sys wire.AuthSysParms, err error) {
 		if sys, err = wire.DecodeAuthSys(body); err != nil {
 			return 0, sys, errAuthCred
 		}
+	case wire.AuthGSS:
+		return flavour, sys, nil
 	default:
-		// decision: RPCSEC_GSS is refused AUTH_BADCRED with every flavour not
-		// served. RFC 21 section 10 has a GSS stage take it at unwrap, before
-		// Route; with no such stage, the router meets it as any flavour it does
-		// not serve and answers it as RFC 21 section 11.1 answers those.
-		// Withdrawn by that stage, which the deferral ledger's row "RPCSEC_GSS
-		// context table and window; NFSv4.1 slots and reply cache" brings.
 		return 0, sys, errAuthCred
 	}
 	vflavour, vbody := c.Verifier()
@@ -342,6 +442,9 @@ func newErrors() *core.ErrorTable {
 		core.ErrorRow{Err: core.ErrVersion, Status: statusProgMismatch},
 		core.ErrorRow{Err: errAuthCred, Status: statusAuthCred},
 		core.ErrorRow{Err: errAuthVerf, Status: statusAuthVerf},
+		core.ErrorRow{Err: errGSSCredProblem, Status: core.Status(wire.StatusAuth | wire.AuthCredProblem)},
+		core.ErrorRow{Err: errGSSCtxProblem, Status: core.Status(wire.StatusAuth | wire.AuthCtxProblem)},
+		core.ErrorRow{Err: errGSSDropped, NoReply: true},
 		core.ErrorRow{
 			Err:    core.ErrDecode,
 			Status: core.Status(wire.StatusAccept | wire.AcceptGarbageArgs),

@@ -13,7 +13,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -73,7 +73,7 @@ type groupCommit struct {
 // matches.
 type marks struct {
 	journal   [16]byte          // the journal's identity
-	gen       kvstore.OpenGen   // the open generation of the journal's current open
+	gen       entity.OpenGen    // the open generation of the journal's current open
 	recorded  []entity.SyncMark // what the last committed marks write recorded
 	reads     uint64            // the marks reads made so far
 	readAt    uint64            // the read whose marks are recorded
@@ -144,10 +144,10 @@ type captured struct {
 // batch's return drops the mark with the operation: the window is one store
 // call long. Close it with a loss path for committed, unoffloaded content,
 // which records such a loss against the File once its write has committed.
-func (e *Engine) pending(c captured) kvstore.PendingExistence {
+func (e *Engine) pending(c captured) entity.PendingExistence {
 	e.files.lock(c.fe)
 	defer c.fe.mu.Unlock()
-	p := kvstore.PendingExistence{Share: c.b.share.ID, File: c.f}
+	p := entity.PendingExistence{Share: c.b.share.ID, File: c.f}
 	for i, op := range c.fe.ops {
 		if !op.claimed || op.dropped {
 			continue
@@ -187,16 +187,16 @@ func superseded(ops []pendingOp, i int) []entity.Extent {
 
 // storeOp is op as the store commits it: a write, with the runs of it the
 // journal lost, all of it for a write lost whole, or a truncate up.
-func storeOp(op pendingOp, mtime time.Time) kvstore.PendingOp {
-	o := kvstore.PendingOp{
+func storeOp(op pendingOp, mtime time.Time) entity.PendingOp {
+	o := entity.PendingOp{
 		Version: entity.JournalVersion(op.version.Bytes()),
-		Kind:    kvstore.OpWrite,
+		Kind:    entity.OpWrite,
 		Extent:  entity.Extent{Offset: op.extent.Off, Length: op.extent.Len},
 		Mtime:   mtime,
 		Ctime:   op.at,
 	}
 	if op.grow {
-		o.Kind, o.Extent, o.Size = kvstore.OpGrow, entity.Extent{}, op.extent.Off
+		o.Kind, o.Extent, o.Size = entity.OpGrow, entity.Extent{}, op.extent.Off
 	} else {
 		o.Lost = op.lost
 	}
@@ -673,7 +673,7 @@ func (g *groupCommit) commit(ctx context.Context, files []taken, last bool) {
 	for _, err := range failed {
 		if storeWide(err) {
 			wide = err
-			timedOut = timedOut || (ctx.Err() == nil && !errors.Is(err, kvstore.ErrClosed))
+			timedOut = timedOut || (ctx.Err() == nil && !errors.Is(err, merrs.ErrClosed))
 		}
 	}
 	var shared time.Time
@@ -777,7 +777,7 @@ func (g *groupCommit) outcome(b *binding, f entity.FileID, err error, alone bool
 		}
 		g.failing[f] = fl
 	}
-	fl.conflict = errors.Is(err, kvstore.ErrConflict)
+	fl.conflict = errors.Is(err, merrs.ErrTxnConflict)
 	if !alone {
 		fl.alone = true
 		return time.Time{}
@@ -908,11 +908,11 @@ func (e *Engine) syncAndCommit(ctx context.Context, g *groupCommit, batch []capt
 			return failed, alone, err
 		}
 	}
-	pending := make([]kvstore.PendingExistence, len(batch))
+	pending := make([]entity.PendingExistence, len(batch))
 	for i, c := range batch {
 		pending[i] = e.pending(c)
 	}
-	var mw *kvstore.MarksWrite
+	var mw *entity.MarksWrite
 	var read uint64
 	if withMarks {
 		mw, read = g.readMarks()
@@ -932,7 +932,7 @@ func (e *Engine) syncAndCommit(ctx context.Context, g *groupCommit, batch []capt
 // readMarks is the journal's sync marks as a marks write of its current
 // open, and the number of the read, which answers a stability point's ask
 // made before it; nil once marks are stopped.
-func (g *groupCommit) readMarks() (*kvstore.MarksWrite, uint64) {
+func (g *groupCommit) readMarks() (*entity.MarksWrite, uint64) {
 	g.mu.Lock()
 	if g.marks.stopped {
 		g.mu.Unlock()
@@ -942,12 +942,12 @@ func (g *groupCommit) readMarks() (*kvstore.MarksWrite, uint64) {
 	g.marks.reads++
 	m := g.marks
 	g.mu.Unlock()
-	return &kvstore.MarksWrite{Journal: m.journal, Gen: m.gen, Marks: g.j.SyncMarks()}, m.reads
+	return &entity.MarksWrite{Journal: m.journal, Gen: m.gen, Marks: g.j.SyncMarks()}, m.reads
 }
 
 // recorded notes mw's marks, of the read-th read, as recorded, then hands
 // them to the journal.
-func (g *groupCommit) recorded(mw *kvstore.MarksWrite, read uint64) {
+func (g *groupCommit) recorded(mw *entity.MarksWrite, read uint64) {
 	g.mu.Lock()
 	g.marks.recorded, g.marks.readAt = mw.Marks, read
 	g.marks.backoff, g.marks.notBefore = 0, time.Time{}
@@ -960,10 +960,10 @@ func (g *groupCommit) recorded(mw *kvstore.MarksWrite, read uint64) {
 // open's generation another open replaced this one, so marks stop. Any other
 // failure retries marks alone once a backoff, doubling as a failing file's
 // does, has passed.
-func (g *groupCommit) marksFailed(mw *kvstore.MarksWrite, err error) {
+func (g *groupCommit) marksFailed(mw *entity.MarksWrite, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if errors.Is(err, kvstore.ErrOpenGenMoved) {
+	if errors.Is(err, entity.ErrOpenGenMoved) {
 		if mw.Gen == g.marks.gen && !g.marks.stopped {
 			// decision: a process another open replaced stops recording
 			// marks but goes on committing existence for the journal,
@@ -1060,7 +1060,7 @@ func (g *groupCommit) awaitMarks(ctx context.Context, read uint64) error {
 // fuzzed: it parses nothing, and its inputs are the store's answers. Fuzz it
 // if the store's failure shapes grow beyond a file in the map and a whole
 // call.
-func (e *Engine) commitSplit(ctx context.Context, pending []kvstore.PendingExistence, mw *kvstore.MarksWrite, failed map[entity.FileID]error, alone map[entity.FileID]bool) (recorded bool, err error) {
+func (e *Engine) commitSplit(ctx context.Context, pending []entity.PendingExistence, mw *entity.MarksWrite, failed map[entity.FileID]error, alone map[entity.FileID]bool) (recorded bool, err error) {
 	bound := time.Duration(e.conflictBound.Load())
 	if len(pending) > 1 {
 		bound = min(bound, batchConflictBound)
@@ -1071,11 +1071,11 @@ func (e *Engine) commitSplit(ctx context.Context, pending []kvstore.PendingExist
 // splitUnder is commitSplit with each store call cut at bound, the batch's
 // own for every call of its split, the leaves' included, so a leaf that keeps
 // conflicting holds the half after it no longer than any other call.
-func (e *Engine) splitUnder(ctx context.Context, bound time.Duration, pending []kvstore.PendingExistence, mw *kvstore.MarksWrite, failed map[entity.FileID]error, alone map[entity.FileID]bool) (recorded bool, err error) {
+func (e *Engine) splitUnder(ctx context.Context, bound time.Duration, pending []entity.PendingExistence, mw *entity.MarksWrite, failed map[entity.FileID]error, alone map[entity.FileID]bool) (recorded bool, err error) {
 	cctx, cancel := context.WithTimeoutCause(ctx, bound, errBoundCut)
 	m, err := e.d.Existence.Commit(cctx, pending, mw)
 	cancel()
-	if mw != nil && (errors.Is(err, kvstore.ErrOpenGenMoved) || errors.Is(err, kvstore.ErrSyncMarks)) {
+	if mw != nil && (errors.Is(err, entity.ErrOpenGenMoved) || errors.Is(err, entity.ErrSyncMarks)) {
 		_, _ = e.splitUnder(ctx, bound, pending, nil, failed, alone) // no marks: it reports through failed
 		return false, err
 	}
@@ -1088,7 +1088,7 @@ func (e *Engine) splitUnder(ctx context.Context, bound time.Duration, pending []
 		}
 		return mw != nil, nil
 	}
-	if mw != nil && ctx.Err() == nil && !errors.Is(err, kvstore.ErrConflict) {
+	if mw != nil && ctx.Err() == nil && !errors.Is(err, merrs.ErrTxnConflict) {
 		// A whole-call failure that is no conflict, a store-wide one
 		// included, sends the marks alone, once, at once, and the files go on
 		// without them, so none is backed off without having been tried
@@ -1119,7 +1119,7 @@ func (e *Engine) splitUnder(ctx context.Context, bound time.Duration, pending []
 
 // commitMarksAlone writes mw in a call with no pending existence, under the
 // bound every existence commit runs under.
-func (e *Engine) commitMarksAlone(ctx context.Context, mw *kvstore.MarksWrite) error {
+func (e *Engine) commitMarksAlone(ctx context.Context, mw *entity.MarksWrite) error {
 	cctx, cancel := e.bounded(ctx)
 	defer cancel()
 	_, err := e.d.Existence.Commit(cctx, nil, mw)
@@ -1196,8 +1196,8 @@ func ownerOf(ctx context.Context) *ownerState {
 // the whole call, a conflict or one file's record the store cannot decode, is
 // split until the file it belongs to stands alone.
 func storeWide(err error) bool {
-	return errors.Is(err, kvstore.ErrClosed) ||
-		(errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, kvstore.ErrConflict))
+	return errors.Is(err, merrs.ErrClosed) ||
+		(errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, merrs.ErrTxnConflict))
 }
 
 // bounded is ctx cut at the conflict bound, which bounds each store call the

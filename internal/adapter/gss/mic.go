@@ -23,6 +23,10 @@ const (
 	micTokenLen         = micHeaderLen + hmacSHA1Size
 )
 
+// MICTokenLen is the length of every token MIC makes, the room a protocol
+// reserves for the verifier it carries.
+const MICTokenLen = micTokenLen
+
 // RFC 4121 §4.2.2's flags.
 const (
 	flagSentByAcceptor byte = 0x01

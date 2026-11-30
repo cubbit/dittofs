@@ -418,12 +418,22 @@ func TestCredentialSetOverOneRefused(t *testing.T) {
 		t.Fatalf("put secret: %v", err)
 	}
 	before := s.written(t, scope)
-	r := s.do(t, http.MethodPut, "/api/v1/stores/"+st.String()+"/credential", `{"spec":{"value":"bmV3"}}`, "If-Match", `"1"`)
+	r := s.do(t, http.MethodPut, "/api/v1/stores/"+st.String()+"/credential", `{"spec":{"value":"eyJhY2Nlc3Nfa2V5X2lkIjoiQUtJREZBS0UiLCJzZWNyZXRfYWNjZXNzX2tleSI6InMzLXNlY3JldCJ9"}}`, "If-Match", `"1"`)
 	if p := r.problem(t); r.status != http.StatusConflict || p.Code != "exist" || p.Field != "remote.credential" {
 		t.Fatalf("PUT credential over one: answered %d %s, want 409 exist naming remote.credential", r.status, r.body)
 	}
 	if after := s.written(t, scope); after != before {
 		t.Errorf("a refused credential set changed the store:\n got %s\nwant %s", after, before)
+	}
+	// A value no credential can be is refused 400 first, as PATCH refuses it.
+	for _, w := range []struct{ method, path, body string }{
+		{http.MethodPut, "/credential", `{"spec":{"value":"bmV3"}}`},
+		{http.MethodPatch, "", `{"spec":{"settings":{"remote.endpoint":"https://s3.example.com"},"credential":{"value":"bmV3"}}}`},
+	} {
+		r := s.do(t, w.method, "/api/v1/stores/"+st.String()+w.path, w.body, "If-Match", `"1"`)
+		if r.status != http.StatusBadRequest {
+			t.Errorf("%s a malformed credential over one: answered %d %s, want 400", w.method, r.status, r.body)
+		}
 	}
 	if sec, err := s.store.Secret(t.Context(), ref, 0); err != nil || sec.Version != 1 {
 		t.Errorf("the credential after a refused set: version %d, %v; want 1", sec.Version, err)
@@ -530,7 +540,7 @@ func TestCredentialSetRunsTheCapabilityCheck(t *testing.T) {
 				}
 			}
 			before := s.written(t, scope)
-			r := s.do(t, http.MethodPut, path, `{"spec":{"value":"aHVudGVyMi1zM2NyM3Q="}}`, "If-None-Match", "*")
+			r := s.do(t, http.MethodPut, path, `{"spec":{"value":"eyJhY2Nlc3Nfa2V5X2lkIjoiQUtJREZBS0UiLCJzZWNyZXRfYWNjZXNzX2tleSI6Imh1bnRlcjItczNjcjN0In0="}}`, "If-None-Match", "*")
 			if r.status != http.StatusConflict {
 				t.Fatalf("PUT credential: answered %d %s, want 409", r.status, r.body)
 			}
@@ -545,7 +555,7 @@ func TestCredentialSetRunsTheCapabilityCheck(t *testing.T) {
 				t.Fatalf("audit records %q, want the refusal last", outcomes(recs))
 			}
 			b, _ := json.Marshal(recs[len(recs)-1])
-			for _, v := range []string{"aHVudGVyMi1zM2NyM3Q=", "hunter2-s3cr3t"} {
+			for _, v := range []string{"eyJhY2Nlc3Nfa2V5X2lkIjoiQUtJREZBS0UiLCJzZWNyZXRfYWNjZXNzX2tleSI6Imh1bnRlcjItczNjcjN0In0=", "hunter2-s3cr3t"} {
 				if bytes.Contains(b, []byte(v)) {
 					t.Errorf("the refusal's audit record %s holds the value", b)
 				}

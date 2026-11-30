@@ -774,7 +774,7 @@ N7, N8, N17's reply half, N19's NFSv3 half, N23 on `memory.New`.
   `LINK`.
 - `READDIR` and `READDIRPLUS`: cookies, chains kept whole, `TOOSMALL`, the verifier (D16).
 - `FSSTAT`, `FSINFO`, `PATHCONF`.
-- MOUNT: `MNT`, `EXPORT` with its linked-list reply, `DUMP`, `UMNT`, `UMNTALL`; the import test's
+- MOUNT: `MNT`, `EXPORT` with its linked-list reply cut to 64 KiB, `DUMP`, `UMNT`, `UMNTALL`; the import test's
   NFS entry files for `Root` and `ListShares`.
 - After S2b, A3's service half: `internal/vfs` admission lowering the minimums for a call that sets
   `HostCall`, to `Claimed` for a lock call or an NLM share reservation's `Open` and `Close`, and to none for

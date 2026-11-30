@@ -23,65 +23,29 @@ type Existence struct{ s *Store }
 
 func (s *Store) Existence() Existence { return Existence{s} }
 
-// OpKind is a journal operation an existence commit applies.
-type OpKind uint8
-
-const (
-	// OpWrite is a write of Extent.
-	OpWrite OpKind = iota + 1
-	// OpGrow is a truncate up to Size. A truncate down is a removal.
-	OpGrow
+// The write path's operations and the store's answers to them are the
+// metadata contract's, declared with the records they change.
+type (
+	PendingOp        = entity.PendingOp
+	PendingExistence = entity.PendingExistence
+	OpenGen          = entity.OpenGen
+	MarksWrite       = entity.MarksWrite
+	OpKind           = entity.OpKind
 )
 
-// PendingOp is one journal operation of a file whose existence is not yet
-// committed, at the version the journal assigned it.
-type PendingOp struct {
-	Version entity.JournalVersion
-	Kind    OpKind
-	Extent  entity.Extent // OpWrite
-	Size    int64         // OpGrow
-	Mtime   time.Time     // the modification time it sets; zero when its open suspended it
-	Ctime   time.Time     // the change time it sets
-	// Over is, for an OpWrite, the runs where it overlaps an earlier
-	// write of the file pending in the same commit, which an overwrite record
-	// at its version covers: content committed before the commit is found by
-	// the store itself (RFC 8 §5.1). A replay after a crash takes them from the
-	// journal's Since, as Change.Over, since the earlier write may have left
-	// the journal's index by then (RFC 1 §3.10).
-	Over []entity.Extent
-	// Lost is, for an OpWrite, the runs of Extent the journal dropped after
-	// they were synced, in offset order and disjoint: they exist and
-	// supersede as the rest of the write does, and charge nothing, so only
-	// they read as lost. The write stays one operation at its version, so
-	// no key budget can commit part of it. A write the journal lost whole
-	// has the one run Extent. Offload needs no check of its own: a lost run
-	// is not held by the journal, so an offload that uploads what the
-	// journal holds skips it.
-	Lost []entity.Extent
-}
+const (
+	OpWrite = entity.OpWrite
+	OpGrow  = entity.OpGrow
+)
 
-// PendingExistence is one file's operations to commit, in version order.
-type PendingExistence struct {
-	Share entity.ShareID
-	File  entity.FileID
-	Epoch uint64 // the primary's epoch the journal holds them under
-	Ops   []PendingOp
-}
-
-// ErrConflict is a transaction conflict, as a view's call answers it once the
-// call's context ended while the store was still retrying it: joined with the
-// context's error, never alone.
-var ErrConflict = kv.ErrConflict
-
-// ErrClosed is a view's call on a store whose backend closed.
-var ErrClosed = kv.ErrClosed
-
-// Refused reports that the store refused a call as invalid: the same call
-// fails the same way, so retrying it changes nothing.
-func Refused(err error) bool {
-	var s *merrs.StoreError
-	return errors.As(err, &s) && s.Code == merrs.ErrInvalidArgument
-}
+// The store's answers are the metadata contract's, ErrConflict and ErrClosed
+// through kv: a conflict reaches a caller only joined with its context's error.
+var (
+	ErrConflict     = kv.ErrConflict
+	ErrClosed       = kv.ErrClosed
+	ErrOpenGenMoved = entity.ErrOpenGenMoved
+	ErrSyncMarks    = entity.ErrSyncMarks
+)
 
 // ErrNotContent is an existence commit for a file that holds no content.
 var ErrNotContent = errors.New("kvstore: file holds no content")
@@ -149,6 +113,17 @@ func (e Existence) Commit(ctx context.Context, pending []PendingExistence, marks
 			return nil
 		})
 		if err != nil {
+			// decision: the store answers ErrSyncMarks only when it knows the marks
+			// keys conflicted. In a call of marks alone that is always so. Beside
+			// files it would be only on a backend that names the keys a conflict was
+			// on; kv names none, so there a conflict is a file's, and the engine's
+			// split narrows the call until the marks go alone, where a conflict on
+			// them still ends here. Answering on every conflict would be wrong: only
+			// this journal's group commit writes the marks keys, and an open reading
+			// them raises og, which answers ErrOpenGenMoved, so a conflict beside
+			// files is a file's, and answering it ErrSyncMarks would back off the
+			// marks and give stable overwrites ErrDelay on each file conflict.
+			// Revisit if kv comes to name a conflict's keys.
 			if marks != nil && len(pending) == 0 && errors.Is(err, ErrConflict) {
 				return nil, fmt.Errorf("%w: %w", ErrSyncMarks, err)
 			}
@@ -170,45 +145,6 @@ func (e Existence) Commit(ctx context.Context, pending []PendingExistence, marks
 		next = progress
 	}
 }
-
-// OpenGen is a journal's open generation, J‖journal‖og: every open of the
-// journal raises it, and a marks write commits only while it still holds the
-// value the open whose marks it carries wrote.
-type OpenGen uint64
-
-// MarksWrite is one group commit's sync marks for journal Journal, as the
-// open whose generation is Gen read them, each keyed J‖journal‖sm‖stream by
-// the stream it names. Each mark replaces its stream's stored one
-// unconditionally, and the write deletes nothing: a stream it does not carry,
-// one dropped at a restart among them, keeps its stored mark, the only proof
-// of its last segment's tail. It commits only while J‖journal‖og, read
-// tracked, still equals Gen; an og never raised reads as 0.
-type MarksWrite struct {
-	Journal [16]byte
-	Gen     OpenGen
-	Marks   []entity.SyncMark
-}
-
-var (
-	// ErrOpenGenMoved is a marks write whose generation is no longer the
-	// journal's: another open replaced the one that read the marks.
-	ErrOpenGenMoved = errors.New("kvstore: open generation moved")
-	// ErrSyncMarks is a marks write still conflicting at its deadline, when
-	// the store knows the conflict was on the marks keys.
-	//
-	// decision: the store answers ErrSyncMarks only when it knows the marks
-	// keys conflicted. In a call of marks alone that is always so. Beside
-	// files it would be only on a backend that names the keys a conflict was
-	// on; kv names none, so there a conflict is a file's, and the engine's
-	// split narrows the call until the marks go alone, where a conflict on
-	// them still ends here. Answering on every conflict would be wrong: only
-	// this journal's group commit writes the marks keys, and an open reading
-	// them raises og, which answers ErrOpenGenMoved, so a conflict beside
-	// files is a file's, and answering it ErrSyncMarks would back off the
-	// marks and give stable overwrites ErrDelay on each file conflict.
-	// Revisit if kv comes to name a conflict's keys.
-	ErrSyncMarks = errors.New("kvstore: sync marks not written")
-)
 
 // writeMarks writes m in tx once the journal's open generation, read
 // tracked, is m.Gen, and refuses with ErrOpenGenMoved otherwise. It answers

@@ -1,0 +1,101 @@
+# NFSv3's error table: each service and core error -> the status it is
+# answered with, on a procedure where the procedures differ, then -> the
+# error back where that error alone reaches the status (RFC 21 section
+# 11.5). Rewrite with go test -update, and review the diff against the RFC.
+
+vfs: no such entry -> NFS3ERR_NOENT -> vfs: no such entry
+vfs: entry exists -> NFS3ERR_EXIST -> vfs: entry exists
+vfs: directory not empty -> NFS3ERR_NOTEMPTY -> vfs: directory not empty
+vfs: not a directory -> NFS3ERR_NOTDIR -> vfs: not a directory
+vfs: is a directory -> NFS3ERR_ISDIR -> vfs: is a directory
+vfs: access denied -> NFS3ERR_ACCES
+vfs: not permitted whatever the caller's access -> NFS3ERR_PERM -> vfs: not permitted whatever the caller's access
+vfs: handle names nothing -> NFS3ERR_STALE -> vfs: handle names nothing
+vfs: mutation where only reading is admitted -> NFS3ERR_ROFS -> vfs: mutation where only reading is admitted
+vfs: name too long -> NFS3ERR_NAMETOOLONG -> vfs: name too long
+vfs: arguments cannot be honoured as given -> NFS3ERR_INVAL
+vfs: no space without operator action -> NFS3ERR_NOSPC
+vfs: quota exceeded -> NFS3ERR_NOSPC
+vfs: range locked by another -> NFS3ERR_ACCES
+vfs: unlock of a range the owner does not hold -> NFS3ERR_SERVERFAULT
+vfs: deny mode conflict -> NFS3ERR_ACCES
+vfs: file is delete pending -> NFS3ERR_ACCES
+vfs: in grace period -> NFS3ERR_JUKEBOX
+vfs: retry shortly -> NFS3ERR_JUKEBOX
+vfs: lock waits, granted through LockWaitOver -> NFS3ERR_SERVERFAULT
+vfs: flavour not admitted by the share -> AUTH_ERROR AUTH_TOOWEAK -> vfs: flavour not admitted by the share
+vfs: state cannot be used as given -> NFS3ERR_SERVERFAULT
+vfs: call spans what cannot be spanned -> NFS3ERR_SERVERFAULT
+vfs: file incomplete in its snapshot -> NFS3ERR_IO
+vfs: store invariant broken -> NFS3ERR_IO
+vfs: acknowledged writes lost (on otherwise) -> NFS3ERR_SERVERFAULT
+vfs: acknowledged writes lost (on READ) -> NFS3ERR_IO
+vfs: acknowledged writes lost (on WRITE) -> NFS3ERR_SERVERFAULT
+vfs: acknowledged writes lost (on COMMIT) -> NFS3ERR_SERVERFAULT
+vfs: unavailable (on otherwise) -> NFS3ERR_SERVERFAULT
+vfs: unavailable (on READ) -> NFS3ERR_JUKEBOX
+vfs: unavailable (on WRITE) -> NFS3ERR_SERVERFAULT
+vfs: unavailable (on COMMIT) -> NFS3ERR_SERVERFAULT
+vfs: content corrupt (on otherwise) -> NFS3ERR_SERVERFAULT
+vfs: content corrupt (on READ) -> NFS3ERR_IO
+vfs: content corrupt (on WRITE) -> NFS3ERR_SERVERFAULT
+vfs: content corrupt (on COMMIT) -> NFS3ERR_SERVERFAULT
+vfs: the local device failed a read (on otherwise) -> NFS3ERR_SERVERFAULT
+vfs: the local device failed a read (on READ) -> NFS3ERR_IO
+vfs: the local device failed a read (on WRITE) -> NFS3ERR_IO
+vfs: the local device failed a read (on COMMIT) -> NFS3ERR_IO
+vfs: offset at or past the end of the file -> NFS3ERR_SERVERFAULT
+vfs: sign-in credential wrong, or its account cannot sign in -> NFS3ERR_SERVERFAULT
+vfs: no principal holds the spelling, or none in the scheme asked -> NFS3ERR_INVAL
+vfs: access denied: read-only -> NFS3ERR_ACCES
+vfs: quota exceeded: share -> NFS3ERR_NOSPC
+vfs: quota exceeded: project -> NFS3ERR_NOSPC
+vfs: quota exceeded: user -> NFS3ERR_DQUOT
+vfs: quota exceeded: group -> NFS3ERR_DQUOT
+vfs: retry shortly: recall -> NFS3ERR_JUKEBOX
+vfs: retry shortly: clone -> NFS3ERR_JUKEBOX
+vfs: retry shortly: conflict -> NFS3ERR_JUKEBOX
+vfs: retry shortly: frozen -> NFS3ERR_JUKEBOX
+vfs: retry shortly: capacity -> NFS3ERR_JUKEBOX
+vfs: retry shortly: commit -> NFS3ERR_JUKEBOX
+vfs: retry shortly: resources -> NFS3ERR_JUKEBOX
+vfs: retry shortly: journal -> NFS3ERR_JUKEBOX
+vfs: retry shortly: frozen, moved away -> NFS3ERR_JUKEBOX
+vfs: state cannot be used as given: client in use -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: client busy -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: record changed -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: adapter version -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: stale client -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: stale state -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: old state -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: bad state -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: no reclaim -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: no grace -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: reclaim conflict -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: locks held -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: bad seqid -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: no recall -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: create in use -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: not yours -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: revoked -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: revoked by an administrator -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: not yours, created on a session, presented without one -> NFS3ERR_SERVERFAULT
+vfs: call spans what cannot be spanned: namespace -> NFS3ERR_SERVERFAULT
+vfs: call spans what cannot be spanned: share -> NFS3ERR_XDEV
+vfs: call spans what cannot be spanned: project -> NFS3ERR_XDEV
+vfs: call spans what cannot be spanned: other shard -> NFS3ERR_SERVERFAULT
+core: operation not supported -> PROC_UNAVAIL -> core: operation not supported
+core: version not served -> NFS3ERR_SERVERFAULT
+core: not negotiated -> NFS3ERR_SERVERFAULT
+core: no session -> NFS3ERR_SERVERFAULT
+core: no tree -> NFS3ERR_SERVERFAULT
+core: no current filehandle -> NFS3ERR_SERVERFAULT
+core: compound past its cap -> NFS3ERR_SERVERFAULT
+core: reply past a quarter of the reply pool -> NFS3ERR_IO
+core: credential expired -> NFS3ERR_SERVERFAULT
+core: not the last member of a chain -> NFS3ERR_SERVERFAULT
+core: too many pending requests -> NFS3ERR_SERVERFAULT
+core: cannot decode -> GARBAGE_ARGS -> core: cannot decode
+core: cancelled by its client -> NFS3ERR_SERVERFAULT
+core: moved -> no reply
+core: draining -> no reply

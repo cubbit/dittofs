@@ -274,3 +274,65 @@ func TestStateSetNarrowsToTheObservation(t *testing.T) {
 		mustHold(t, err, "no disk")
 	})
 }
+
+func TestLinkRunsOnceBetweenTheConstructorsAndTheFirstStep(t *testing.T) {
+	var events []string
+
+	target := registerTarget(register{})
+	newReal, newModel, write := target.NewReal, target.NewModel, target.Ops[0].Real
+	target.NewReal = func(env *Env) (*register, error) {
+		events = append(events, "real")
+
+		return newReal(env)
+	}
+	target.NewModel = func() belief {
+		events = append(events, "model")
+
+		return newModel()
+	}
+	target.Ops[0].Real = func(env *Env, r *register, a Args) Result {
+		events = append(events, "step")
+
+		return write(env, r, a)
+	}
+	target.Link = func(_ *Env, r *register, m belief) {
+		events = append(events, fmt.Sprintf("link(%d,%d)", r.value, m.value))
+	}
+
+	if _, err := runText(target, "write(v=1)\nwrite(v=2)"); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	want := []string{"real", "model", "link(0,0)", "step", "step"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("order of events = %v, want %v", events, want)
+	}
+}
+
+func TestLinkPanicFailsTheInputLikeAStepPanic(t *testing.T) {
+	target := registerTarget(register{})
+	target.Link = func(*Env, *register, belief) {
+		panic("link broke")
+	}
+
+	_, err := runText(target, "write(v=1)")
+	mustHold(t, err, "panic: link broke")
+
+	var failed *stepFailure
+	if !errors.As(err, &failed) || failed.check != "panic" {
+		t.Fatalf("failure = %v, want a stepFailure with check %q", err, "panic")
+	}
+}
+
+func TestNilLinkRunsUnchanged(t *testing.T) {
+	target := registerTarget(register{})
+
+	got, err := runText(target, "write(v=1)")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	if want := []string{"1/0"}; !slices.Equal(got, want) {
+		t.Fatalf("states = %v, want %v", got, want)
+	}
+}

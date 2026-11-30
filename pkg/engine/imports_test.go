@@ -22,10 +22,14 @@ const module = "github.com/cubbit/dittofs/"
 // starts and stops it with the engine, are the fixture's and the unit
 // tests', which run them for real.
 var allowed = map[string][]string{
-	module + "pkg/journal":          {"*"},
-	module + "pkg/health":           {"*"},
-	module + "pkg/metadata/entity":  {"*"},
-	module + "pkg/metadata/kvstore": {"*"},
+	module + "pkg/journal":         {"*"},
+	module + "pkg/health":          {"*"},
+	module + "pkg/metadata/entity": {"*"},
+	module + "pkg/metadata/errors": {"*"},
+	// The metadata store's implementation is the tests' alone, the
+	// conformance suite's tagged test files among them: the engine takes its
+	// views' types and errors from the metadata contract.
+	module + "pkg/metadata/kvstore": {"enginetest", "conformance", unitTests, internalTests},
 	// The syncer's contract alone, for the store a share names: never its
 	// implementation. pkg/syncer's TestImportRule holds the contract, through
 	// everything it reaches, to the remote tier's contract and the standard
@@ -50,6 +54,7 @@ var allowed = map[string][]string{
 	module + "pkg/metadata/kv/kvtest":           {"enginetest", unitTests},
 	module + "pkg/metadata/kvstore/kvstoretest": {"enginetest", unitTests},
 	module + "pkg/sim":                          {"enginetest", unitTests, internalTests},
+	module + "internal/archtest":                {internalTests},
 	// The operation sequence harness that the engine's fuzz target runs under.
 	module + "test/fuzz": {unitTests},
 	// The engine reads a full device's free space on Windows through the
@@ -115,7 +120,8 @@ func TestImportRule(t *testing.T) {
 
 // TestImportRuleRefusesFilesystemAndOpenState pins the rule's edges: the
 // filesystem's packages, the journal's test kit, open state, the node's
-// content wiring and the syncer's implementation are refused, while the
+// content wiring, the metadata store's implementation, the health monitor
+// and the syncer's implementation are refused, while the
 // metadata packages the engine needs, the syncer's contract and the
 // filesystem's errors are allowed.
 func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
@@ -130,12 +136,15 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 		{module + "pkg/journal", true},
 		{module + "pkg/engine/enginetest", true},
 		{module + "pkg/metadata/entity", true},
-		{module + "pkg/metadata/kvstore", true},
+		{module + "pkg/metadata/errors", true},
+		{module + "pkg/metadata/kvstore", false},
 		{module + "pkg/openstate", false},
 		{module + "internal/node/content", false},
 		{module + "pkg/vfs/vfserr", true},
 		{module + "pkg/syncer", true},
 		{module + "pkg/syncer/pool", false},
+		{module + "pkg/health", true},
+		{module + "pkg/health/monitor", false},
 		{module + "pkg/workqueue", true},
 		{"context", true},
 	} {

@@ -26,7 +26,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/bootstrap"
 	"github.com/cubbit/dittofs/pkg/engine"
-	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -86,8 +86,8 @@ type Node struct {
 	rec      reconciler
 	status   statusWriter
 	sweep    sweeper
-	health   *health.Evaluator
-	watchdog *health.Watchdog
+	health   *monitor.Evaluator
+	watchdog *monitor.Watchdog
 	api      *api.Server
 	life     lifecycle
 	budgets  *resources.Budgets
@@ -330,7 +330,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	if err := reg.Register(n.sweep.idempotency); err != nil {
 		return nil, fmt.Errorf("node: sweep series: %w", err)
 	}
-	n.health = &health.Evaluator{}
+	n.health = &monitor.Evaluator{}
 	n.health.Add(&engineConditions{snap: snap, subject: n.subject()})
 	n.health.Add(&nodeConditions{n})
 	p, err := n.openSecrets(context.Background())
@@ -365,7 +365,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	steps[string(apiv1.OpTestDirectory)] = stepRow{run: n.identity.TestDirectoryStep, progress: n.identity.TestDirectoryProgress}
 	steps[string(apiv1.OpNTHashDelete)] = stepRow{run: n.identity.NTHashDeleteStep, progress: n.identity.NTHashDeleteProgress}
 	n.runner = newRunner(n.meta.ControlPlane(), cfg.Clock, cfg.Bootstrap.Node.ID, cfg.Logger, steps)
-	n.watchdog = health.NewWatchdog(cfg.Clock)
+	n.watchdog = monitor.NewWatchdog(cfg.Clock)
 	n.sidecars = sidecar.New()
 	inst, err := n.meta.Installation(context.Background())
 	if err != nil {
@@ -418,6 +418,10 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		Directory:    n.identity,
 		Joins:        n.identity,
 		Sealer:       providerSealer{p},
+		CheckCredential: func(v []byte) error {
+			_, _, err := content.ParseCredential(v)
+			return err
+		},
 	})
 	return n, nil
 }

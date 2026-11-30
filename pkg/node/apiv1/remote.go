@@ -6,8 +6,9 @@ import "encoding/json"
 // and its credential's reference.
 type Store = Resource[StoreSpec, struct{}]
 
-// StoreCredential is a remote store's credential: its value, which only a
-// create takes and no answer ever carries, and its secret's reference and
+// StoreCredential is a remote store's credential: its value, base64 of a
+// JSON object of access_key_id and secret_access_key, which only a create or
+// a patch takes and no answer ever carries, and its secret's reference and
 // current version, which every read answers and the value never joins.
 type StoreCredential struct {
 	Ref     string `json:"ref,omitempty"`

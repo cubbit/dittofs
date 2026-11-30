@@ -232,11 +232,6 @@ func (d *Durability) takeWindow(st *stream, ev segment.EndEvent) {
 		// Nothing is held from the segment, so there is nothing to fail.
 		d.resolve(st, w)
 	}
-	// A stopped stream is a refused one, whatever stopped it, and takes no
-	// further segment, so no later event reaches here.
-	if ev.Stopped && d.readOnly != nil {
-		d.readOnly(ev.Err)
-	}
 }
 
 // resolve marks the window's records no longer pending: it drops the window

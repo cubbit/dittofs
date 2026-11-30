@@ -398,24 +398,24 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   package content // internal/node/content/remote_metrics.go
 
   // remoteRecorder implements s3.Recorder for one store configuration (RFC 4 §4.12).
-  func newRemoteRecorder(m *metrics.Metrics, store string) *remoteRecorder
+  // release releases the caller's hold once, however often it is called; the last deletes every series carrying this store.
+  func newRemoteRecorder(m *metrics.Metrics, store string) (r *remoteRecorder, release func())
   func (r *remoteRecorder) Call(op, result, cause string, took time.Duration, bytes int64)
   func (r *remoteRecorder) ConnOpened()
   func (r *remoteRecorder) ForeignKey()
   func (r *remoteRecorder) Capability(prefix, feature string, present bool)
   // bind names the namespace a prefix's capability series carry; unbind deletes them.
   func (r *remoteRecorder) bind(prefix, namespace string) (unbind func())
-  func (r *remoteRecorder) close() // deletes every series carrying this store
 
   // codecRecorder implements codec.Recorder for one codec.Store, under the name the syncer registers it by.
-  func newCodecRecorder(m *metrics.Metrics, store string) *codecRecorder
-  func (r *codecRecorder) close()
+  func newCodecRecorder(m *metrics.Metrics, store string) (r *codecRecorder, release func())
   ```
 
   The constructor resolves every combination of the closed sets into arrays indexed by each
   value's position, so a call indexes and adds (RFC 25 §2.9): for `remote_requests_total` the
   seven v1.1 `op`s (E4's six and E5's `health`) by `ok`, the five sentinels other than `denied`,
-  `local`, and `denied` with each of its three causes. A binding's `remote_capability` children
+  `local`, and `denied` with each of its three causes and with none, under which a denial naming no
+  cause in the set counts, so no denied call goes uncounted. A binding's `remote_capability` children
   are resolved on its first `Capability` of each feature, not at `bind`, so a namespace whose open
   returned before the check exports no capability series: 0 would read as absent (RFC 4 §4.12).
   `bind` and `unbind` publish a new prefix map behind an `atomic.Pointer`, copied on write, and
@@ -432,7 +432,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 
   Recorders and bindings are counted per label value: a constructor called for a `store` value
   already live returns that recorder with its count raised, `bind` of a bound prefix raises the
-  binding's count, and `close` and `unbind` delete only on the last release, with the vectors'
+  binding's count, and each `release` and `unbind`, once-guarded per holder so a second call by
+  one holder takes nothing from another, delete only on the last release, with the vectors'
   `DeletePartialMatch` (client_golang 1.25) on `store`, or on `store` and `namespace`. A live-key
   change makes epic 21 open a new client and re-bind before it releases the old one, and the
   vectors' children are shared per label value, so a delete on the first release would detach the
@@ -440,8 +441,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   RFC 3 registers each namespace's `codec.Store` under its own name and labels its series by it
   (RFC 3 §1.3, §2.12), and the alert joins the two on `store` (D10). The architect pass proposed
   one per namespace too. Prior art: the RFC 5 plan's D2 (#5532), the same recorder shape.
-- **D9. The labels.** `remote_requests_total{store, op, result, cause}`, `cause` empty except on
-  `denied`; `remote_request_seconds{store, op}`; `remote_bytes_total{store, op}`;
+- **D9. The labels.** `remote_requests_total{store, op, result, cause}`, `cause` empty except on a
+  `denied` naming one; `remote_request_seconds{store, op}`; `remote_bytes_total{store, op}`;
   `remote_connections_opened_total{store}`; `remote_list_foreign_total{store}`;
   `remote_capability{store, namespace, feature}`; `codec_chunks_verified_total{store}`;
   `codec_measuring_passes_total{store}`; `codec_verify_failures_total{store, kind}`;
@@ -681,21 +682,21 @@ test/suites.yaml                 T7.4  unit's remote-allocs option widened to ./
 - **Acceptance criteria:**
   - Over a `metrics.New` registry, every combination D8 resolves is in the scrape at 0 after
     construction, and each `Call` adds to exactly its series: for every `op` and `result` E4's D3
-    constants hold, `local` and the three `denied` causes among them; `put_control` and
+    constants hold, `local`, the three `denied` causes and a `denied` with none among them; `put_control` and
     `get_control` land on the histogram's `other`.
   - A bound `Capability` sets its `{store, namespace, feature}` gauge, `conditional_put` among the
     features; an unbound one and an `op` outside the set record nothing and do not panic; a bound namespace
     with no `Capability` yet exports no `remote_capability` series.
-  - Building the recorder for one `store` twice, or binding one namespace twice, then closing or
-    unbinding the first, leaves the second's series in the scrape and recording.
+  - Building the recorder for one `store` twice, or binding one namespace twice, then releasing or
+    unbinding the first, leaves the second's series in the scrape and recording, also when the first releases twice.
   - Under `-race`, a `bind` of namespace B while A's `Capability` runs reports no race.
-  - `close` leaves no series with its `store` and the other store's intact; `unbind` leaves no
+  - The last `release` leaves no series with its `store` and the other store's intact; `unbind` leaves no
     `remote_capability` series with its namespace and the other namespace's intact.
   - `Call`, `ConnOpened`, `ForeignKey` and a bound `Capability` allocate 0 per call.
 - **Tests:** in `unit`, at the scrape, what an operator reads, calling the recorder with the values RFC 4 §4.8,
   §4.12 and C.1 name, restated since E4's and E5's constants are unexported (catches a value mapped to the wrong series, `local` folded into
   `transient`, or the histogram's fold missing, R22–R24, R27); the capability cases (R25); every
-  metric and label name read back against D9's set (R28); `close` and `unbind` with a second store
+  metric and label name read back against D9's set (R28); the last `release` and `unbind` with a second store
   and namespace beside them (R31); `testing.AllocsPerRun` in `remote-allocs` (R30). That the store
   hands the right value for each S3 outcome is E4's D3, tested at its sink. No double: the
   registry is real.
@@ -717,7 +718,7 @@ test/suites.yaml                 T7.4  unit's remote-allocs option widened to ./
   - A block put and got whole through `codec.Store` over E2's in-memory store, then got again after
     one byte of the stored object is flipped, shows the verified chunks, one `hash` failure and an
     `encode` and a `decode` observation of `codec_seconds`.
-  - Recording allocates 0 per call; `close` leaves no series with its `store`.
+  - Recording allocates 0 per call; the last `release` leaves no series with its `store`.
     - Two namespaces on one store configuration, each `codec.Store` registered with the syncer under
     its own name and given a `codecRecorder` of that name: every metric name and every label name
     and value in `verifyAlert`, `half="fetch"` among them, is in the scrape under both names.

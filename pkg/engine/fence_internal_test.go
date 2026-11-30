@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
@@ -275,7 +276,7 @@ func TestFenceRecordsEveryWriteTransaction(t *testing.T) {
 func TestFenceNotFailingOnACallsOwnError(t *testing.T) {
 	// The store refuses a clone of nothing before it reads a key.
 	refused := kvstore.Existence{}.Clone(context.Background(), kvstore.CloneOp{}, nil)
-	if !kvstore.Refused(refused) {
+	if !merrs.IsInvalidArgumentError(refused) {
 		t.Fatalf("a clone of nothing answered %v, want the store's refusal", refused)
 	}
 	for name, err := range map[string]error{

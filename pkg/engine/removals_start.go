@@ -9,7 +9,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 )
 
 // cloneRemovalFunc is called with the share, the file and the record of a
@@ -57,7 +57,7 @@ func (e *Engine) collectRemovals(ctx context.Context, o *opened) error {
 // collectShard lists one share's shard. The entries of one file are adjacent
 // in the index, so a file's are held while it is read and no more.
 func (e *Engine) collectShard(ctx context.Context, o *opened, b *binding) error {
-	var file []kvstore.UnfinishedRemoval
+	var file []entity.UnfinishedRemoval
 
 	for u, err := range e.d.Content.UnfinishedRemovals(ctx, b.share.ID, uint64(b.share.Shard)) {
 		if err != nil {
@@ -88,7 +88,7 @@ func (e *Engine) collectShard(ctx context.Context, o *opened, b *binding) error 
 
 // collectFile hands the clones among one file's removals to the rebuild, or
 // keeps the file's one item.
-func (e *Engine) collectFile(o *opened, b *binding, entries []kvstore.UnfinishedRemoval) error {
+func (e *Engine) collectFile(o *opened, b *binding, entries []entity.UnfinishedRemoval) error {
 	f := entries[0].File
 
 	var (
@@ -170,7 +170,7 @@ func (e *Engine) prune(r *removal) *loopItem {
 			switch {
 			case err == nil:
 				res, a = runDone, itemDone
-			case errors.Is(err, kvstore.ErrConflict):
+			case errors.Is(err, merrs.ErrTxnConflict):
 				res = runConflict
 			}
 

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"slices"
-	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
@@ -16,21 +15,6 @@ import (
 // content in every namespace the source's share does: its refs could not
 // adopt their chunks, and the client copies the bytes itself.
 var ErrCrossNamespace = errors.New("kvstore: clone across namespaces")
-
-// CloneOp is one clone of [SrcOff, SrcOff+Len) of the spec's source onto
-// the destination at DstOff, at the destination journal's version Version.
-// Copied is the newest version of the source's journal-held runs the engine
-// staged and synced into the destination above Version, zero if none.
-type CloneOp struct {
-	Share   entity.ShareID // the destination's
-	File    entity.FileID
-	Epoch   uint64
-	Spec    entity.CloneSpec
-	Version entity.JournalVersion
-	Copied  entity.JournalVersion
-	Time    time.Time
-	Suspend entity.TimeMask // the times it leaves alone: Time moves the modification time unless this names it
-}
 
 // Clone applies phase 1 of a clone, after the destination's pending
 // existence below it. In one transaction, O(1) keys whatever the source
@@ -411,3 +395,6 @@ func (n shareNamespaces) generation(ns entity.NamespaceID) (uint32, error) {
 	}
 	return 0, ErrCrossNamespace
 }
+
+// CloneOp is the metadata contract's.
+type CloneOp = entity.CloneOp
