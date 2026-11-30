@@ -185,11 +185,12 @@ type Capacity struct {
 	mu lockorder.Mutex
 
 	// reserved is the record bytes open grants hold and their records have
-	// not yet filled — the ReservedBytes gauge (RFC 1 §3.7). It moves under mu
-	// with the admission checks that read it, and is an atomic so a stats
-	// read takes no lock; the same holds for reservedTagged and refused.
-	// The two gauges are separate atomics that every writer moves under mu and
-	// a stats read loads one after the other, so no bound between them is
+	// not yet filled — the ReservedBytes gauge (RFC 1 §3.7). A take moves it
+	// under mu with the admission checks that read it; a lane grant's Wrote
+	// and Release move it with no lock. It is an atomic so a stats read takes
+	// no lock; the same holds for reservedTagged and refused.
+	// The two gauges are separate atomics a stats read loads one after the
+	// other, so no bound between them is
 	// promised: the one bound promised, ReservedBytes >= 0, holds whatever order they
 	// move in, since a release returns only what its reservation took.
 	reserved atomic.Int64
@@ -199,9 +200,9 @@ type Capacity struct {
 	reservedTagged core.TagTally
 
 	// shareTally is the share's record-byte figure this package owns,
-	// seeded once per tag from the set's settled bytes and moved only
-	// under mu: raised by Wrote as records land, lowered by Retired as
-	// the retirement of a segment frees the tag's record bytes.
+	// seeded once per tag from the set's settled bytes: raised by Wrote as
+	// records land (under mu only for a limited share's grant), lowered by
+	// Retired as the retirement of a segment frees the tag's record bytes.
 	shareTally core.TagTally
 
 	// seeded names the tags whose figure has been seeded from the set
@@ -298,8 +299,9 @@ type Capacity struct {
 	// production wiring can set it.
 	hook func()
 
-	// wroteHook is a test seam that runs inside Wrote's section with the
-	// reserved figure after the move. Nil outside tests.
+	// wroteHook is a test seam that runs in Wrote after the move, with the
+	// reserved figure: inside mu for a limited share's grant, with no lock
+	// for a lane grant. Nil outside tests.
 	wroteHook func(stream int, n, reserved int64)
 }
 
@@ -497,8 +499,8 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// The share's settled figure is seeded once per tag, read from the set
 	// before the section — the set's lock is of this same domain, so the
 	// seed never runs under mu — and every move after the seed is this
-	// package's own, under mu: Wrote raises it, Retired lowers it, the
-	// admission adds its ask. A landing concurrent with the seed is whole
+	// package's own: Wrote raises it (under mu only for a limited share's
+	// grant), Retired lowers it, the admission adds its ask. A landing concurrent with the seed is whole
 	// the moment its own Wrote runs. The read is a pair — the tag's
 	// settled bytes beside its cumulative retired bytes, under the set's
 	// one lock — so every retirement the seed takes into account it takes
