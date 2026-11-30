@@ -6,7 +6,6 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -194,7 +193,7 @@ func uncovered(runs []journal.Held, kept []journal.Extent) []journal.Held {
 // receives lists. Withdraw it when a source's shard can have another primary
 // than its destination's, when open state's recovery must hand the engine the
 // record.
-func (e *Engine) rebuildRemoval(o *opened, b *binding, f entity.FileID, u kvstore.UnfinishedRemoval) error {
+func (e *Engine) rebuildRemoval(o *opened, b *binding, f entity.FileID, u entity.UnfinishedRemoval) error {
 	s := u.Removal.Clone
 	if s == nil {
 		return fmt.Errorf("engine: start: rebuild the clone into file %v: its removal at %v names no clone", f, u.Version)

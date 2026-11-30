@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -513,7 +513,7 @@ func phase2Result(advanced bool, err error) (runResult, answer) {
 		return runDone, itemDone
 	case advanced:
 		return runAdvanced, itemAdvanced
-	case errors.Is(err, kvstore.ErrConflict):
+	case errors.Is(err, merrs.ErrTxnConflict):
 		return runConflict, itemRetry
 	default:
 		return runError, itemRetry
@@ -662,7 +662,7 @@ func (e *Engine) finish(r *removal) {
 // (RFC 8 §2.5 step 2). A caller waiting on the guard waits to its own
 // deadline. Withdraw it if the loop can ever end while the engine still
 // serves the file.
-func (e *Engine) retryLater(r *removal, op kvstore.RemoveOp, outcome func(error)) {
+func (e *Engine) retryLater(r *removal, op entity.RemoveOp, outcome func(error)) {
 	tell := func(err error) {
 		if outcome != nil {
 			outcome(err)
@@ -677,7 +677,7 @@ func (e *Engine) retryLater(r *removal, op kvstore.RemoveOp, outcome func(error)
 			case err == nil:
 				tell(nil)
 				return itemDone
-			case errors.Is(err, kvstore.ErrHeld):
+			case errors.Is(err, entity.ErrHeld):
 				tell(e.abort(r))
 				return itemDone
 			case undid(err):

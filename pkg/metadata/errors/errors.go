@@ -343,3 +343,44 @@ func IsAccessDeniedError(err error) bool {
 func IsConflictError(err error) bool {
 	return hasCode(err, ErrConflict)
 }
+
+// IsInvalidArgumentError reports that the store refused a call as invalid:
+// the same call fails the same way, so retrying it changes nothing.
+func IsInvalidArgumentError(err error) bool {
+	return hasCode(err, ErrInvalidArgument)
+}
+
+var (
+	// ErrTxnConflict is a serialisation conflict. A store retries it; it
+	// reaches a caller only joined with the call's context error, once that
+	// context is done. It is not the ErrConflict code, and IsConflictError
+	// does not match it. The text keeps kv's prefix, where it is declared.
+	ErrTxnConflict = goerrors.New("kv: transaction conflict")
+	// ErrClosed is a call on a store after its Close.
+	ErrClosed = goerrors.New("kv: store closed")
+)
+
+// fileRecordError is one of a file's own ref, hole, overwrite or removal
+// records, its value or its key, that does not decode.
+type fileRecordError struct{ error }
+
+func (e fileRecordError) Unwrap() error { return e.error }
+
+// FileRecord marks err, a decode of one of a file's own records, as that
+// file's; nil stays nil.
+func FileRecord(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fileRecordError{err}
+}
+
+// FileRecordUndecodable reports that err is one of a file's own ref, hole,
+// overwrite or removal records, or its key, that does not decode: every call
+// reading it fails the same way until the record is repaired, whatever the
+// store's health, and no other file's call reads it. A record shared by
+// files, a journal's open generation or a share's namespaces, is not one.
+func FileRecordUndecodable(err error) bool {
+	var fe fileRecordError
+	return goerrors.As(err, &fe)
+}

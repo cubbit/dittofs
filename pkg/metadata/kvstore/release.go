@@ -12,11 +12,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 )
 
-// ErrHeld is a release of a file something still holds: an entry, a durable
-// open of it or of one of its streams, or no pending release recorded. The
-// release changes nothing.
-var ErrHeld = errors.New("kvstore: file still held")
-
 // releasePhase1 is a release's first transaction. It re-checks the file's
 // holders inside itself — no entry, its pending release recorded, no durable
 // open of it or of a stream, no clone onto it not done, the open and removal
@@ -257,3 +252,6 @@ func releasedKeys(r kv.Reader, share entity.ShareID, file entity.FileID, v entit
 	}
 	return ks, nil
 }
+
+// ErrHeld is the metadata contract's: a release of a file something still holds.
+var ErrHeld = entity.ErrHeld

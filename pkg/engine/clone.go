@@ -11,7 +11,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -573,7 +573,7 @@ func (e *Engine) prepare(ctx context.Context, c *cloneRun, x vfserr.Extent) erro
 	// The store's phase 1 delays a clone while one not done still writes
 	// into the destination or over the source extent; read here, it delays
 	// the call instead, as nothing may refuse the clone past its journal step.
-	if err := e.d.Existence.CloneFree(ctx, kvstore.CloneOp{Share: c.db.share.ID, File: c.dst,
+	if err := e.d.Existence.CloneFree(ctx, entity.CloneOp{Share: c.db.share.ID, File: c.dst,
 		Spec: entity.CloneSpec{SrcShare: c.sb.share.ID, Src: c.src, SrcOff: x.SrcOff, DstOff: x.DstOff, Len: x.Len}}); err != nil {
 		return e.storeErr(err)
 	}
@@ -767,7 +767,7 @@ func (e *Engine) attempt(ctx context.Context, c *cloneRun, r *removal) answer {
 		e.d.Logger.Error("a clone's source went after its journal step: retried", "src", c.src, "dst", c.dst, "err", err)
 	case errors.Is(err, entity.ErrDelay):
 		e.d.Logger.Warn("a clone's phase 1 was delayed by a clone not done: retried", "src", c.src, "dst", c.dst, "err", err)
-	case kvstore.Refused(err):
+	case merrs.IsInvalidArgumentError(err):
 		e.d.Logger.Error("a clone's phase 1 was refused after its journal step: retried", "src", c.src, "dst", c.dst, "err", err)
 	}
 	return itemRetry
@@ -867,7 +867,7 @@ func (e *Engine) tryClonePhase1(ctx context.Context, c *cloneRun, r *removal) er
 		e.unhold(r)
 		return err
 	}
-	op := kvstore.CloneOp{Share: c.db.share.ID, File: c.dst, Version: entity.JournalVersion(r.v.Bytes()),
+	op := entity.CloneOp{Share: c.db.share.ID, File: c.dst, Version: entity.JournalVersion(r.v.Bytes()),
 		Copied: entity.JournalVersion(c.newest.Bytes()), Time: r.at, Suspend: c.suspend,
 		Spec: entity.CloneSpec{SrcShare: c.sb.share.ID, Src: c.src, SrcOff: c.spec.SrcOff, DstOff: c.spec.DstOff,
 			Len: c.spec.Len, AsOf: entity.JournalVersion(c.spec.AsOf.Bytes())}}
