@@ -63,10 +63,13 @@ var (
 	jLen     = fuzz.Choice("len", 0, 1, 2, 512, 1024, 2048, 2049)
 	jPattern = fuzz.Pattern("pattern")
 	jPick    = fuzz.Choice("pick", 0, 1, 2, 3, 7, 31, 63, 127, 128, 255)
+	jBytes   = fuzz.Enum("bytes", 1, 8, 64, 1024)
+	jSeed    = fuzz.Enum("seed", 1, 2, 3, 7, 11, 127)
 )
 
 var jParams = map[string]fuzz.Param{
 	"share": jShare, "file": jFile, "off": jOff, "len": jLen, "pattern": jPattern, "pick": jPick,
+	"bytes": jBytes, "seed": jSeed,
 }
 
 // jop is one operation of the table: the model step it maps to, built from
@@ -135,6 +138,15 @@ var jops = []jop{
 		return model.Step{Op: model.OpForget, Share: a.Int("share")}
 	}},
 	{"reopen", 1, "", func(fuzz.Args) model.Step { return model.Step{Op: model.OpReopen} }},
+	// The run syncs before a crash, and a torn or reordered one the seam
+	// refuses for want of an unsynced write becomes the plain crash.
+	{"crash", 1, "", func(fuzz.Args) model.Step { return model.CrashStep(model.CrashLost, 0) }},
+	{"crash_torn", 1, "bytes", func(a fuzz.Args) model.Step {
+		return model.CrashStep(model.CrashTorn, uint64(a.Int("bytes")))
+	}},
+	{"crash_reordered", 1, "seed", func(a fuzz.Args) model.Step {
+		return model.CrashStep(model.CrashReordered, uint64(a.Int("seed")))
+	}},
 }
 
 // pickFill is a self-fed fill: its bytes come from the pick, and the run
@@ -274,6 +286,35 @@ write(share=1, file=3, off=0, len=2, pattern=0xed)
 fill(share=0, file=0, off=1, len=2, pick=1)
 fill(share=0, file=3, off=0, len=512, pick=127)
 sync(share=1, file=3)`,
+
+	// An unsynced write meets a plain crash: the model allows keep or loss and
+	// narrows by what the read sees.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x01)
+crash()
+read(share=0, file=0, off=0, len=2048)`,
+
+	// The synced bytes survive a torn unsynced tail.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x01)
+sync(share=0, file=0)
+write(share=0, file=0, off=2048, len=2048, pattern=0x02)
+crash_torn(bytes=64)
+read(share=0, file=0, off=0, len=2049)
+read(share=0, file=0, off=2048, len=2049)`,
+
+	// Three unsynced writes, a seeded subset of them kept.
+	`write(share=0, file=0, off=0, len=512, pattern=0x01)
+write(share=0, file=0, off=2048, len=512, pattern=0x02)
+write(share=0, file=0, off=4096, len=512, pattern=0x03)
+crash_reordered(seed=2)
+read(share=0, file=0, off=0, len=2048)
+read(share=0, file=0, off=2048, len=2048)
+read(share=0, file=0, off=4096, len=2048)`,
+
+	// A torn crash with nothing unsynced to tear is refused by the seam and
+	// runs as the plain crash.
+	`crash_torn(bytes=8)
+write(share=0, file=0, off=0, len=512, pattern=0x04)
+read(share=0, file=0, off=0, len=512)`,
 }
 
 // FuzzJournal runs random programs of journal calls against the model. To
@@ -312,12 +353,14 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"fill": model.OpFill, "stale_fill": model.OpStaleFill, "truncate": model.OpTruncate,
 		"deallocate": model.OpDeallocate, "delete": model.OpDelete, "settle": model.OpSettle,
 		"repack": model.OpRepack, "forget": model.OpForget, "reopen": model.OpReopen,
+		"crash": model.OpCrash, "crash_torn": model.OpCrash, "crash_reordered": model.OpCrash,
 	}
 	domains := map[string][]int{
 		"share": {0, 1}, "file": {0, 1, 2, 3},
 		"off":     {0, 1, 2047, 2048, 4095, 4096, 6143, 8191, 8192, 16384},
 		"len":     {0, 1, 2, 512, 1024, 2048, 2049},
 		"pattern": {0, 1, 255}, "pick": {0, 1, 2, 3, 7, 31, 63, 127, 128, 255},
+		"bytes": {1, 8, 64, 1024}, "seed": {1, 2, 3, 7, 11, 127},
 	}
 	lenOne := []string{"read", "fill", "stale_fill", "deallocate"}
 

@@ -105,11 +105,13 @@ func generate(seed uint64, n int, ws *[opEnd]int) []Step {
 			s.Off = 0 // a truncate to zero, after which the file is written again
 		}
 		if s.Op == OpCrash {
-			s.Off = r.Int64N(recordHeader + 8 + 64) // the bytes a torn write keeps
-			if k, _ := s.crash(); k == CrashReordered {
-				s.Off = r.Int64N(math.MaxInt64) // the seed of the reordering
+			k, _ := s.crash()
+			arg := uint64(r.Int64N(recordHeader + 8 + 64)) // the bytes a torn write keeps
+			if k == CrashReordered {
+				arg = uint64(r.Int64N(math.MaxInt64)) // the seed of the reordering
 			}
-			s.Len = 0
+			c := CrashStep(k, arg)
+			s.Pick, s.Off, s.Len = c.Pick, c.Off, 0
 		}
 		steps[i] = s
 	}
