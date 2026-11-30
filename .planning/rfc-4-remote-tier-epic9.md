@@ -20,7 +20,7 @@ is `develop`'s text. The code lands on `develop`, and the paths below are paths 
 settings LocalStack 4.13.1 holds, D7's signature pin); E4's client (`ClientConfig`, `NewClient`,
 `Open`, the connection counters its `export_test.go` reads), its `*_integration_test.go` rows and
 `FuzzContentRange`; E5's check inside `Open`, `Health`, and the rows it sends here (its R37, R38
-and R42); E6's `codec.Store`, `FuzzHeader`, `FuzzBlock` and `FuzzBody`; E2's `remotetest`. **E7**,
+and R42); E6's `codec.Store`, `FuzzHeader` and `FuzzGet`; E2's `remotetest`. **E7**,
 ordered before this epic: nothing of its surface is used here (§9, point 1). **The RFC
 2 plan's epic 2**, T2.4: the nightly `fuzz` suite T9.7 adds lines to.
 **Blocks:** no other epic of RFC 4's. It feeds RFC 4 Appendix B the production columns that decide
@@ -52,7 +52,7 @@ there too; §7.5's benchmarks run after every merge; and the decoders' fuzz targ
   its raw-client twin, naming service, region, block size and pool size in every result line, and
   fails only on a count: the steady-load connection bound, one request per ranged chunk, and one
   page held by a listing.
-- `dt run fuzz` fuzzes `FuzzContentRange`, `FuzzHeader`, `FuzzBlock` and `FuzzBody`.
+- `dt run fuzz` fuzzes `FuzzContentRange`, `FuzzHeader` and `FuzzGet`.
 
 ### 1.1 In scope
 
@@ -325,7 +325,7 @@ pkg/remote/codec/
   bench_test.go         T9.4  encode, decode and plaintext hash
   bench_s3_test.go      T9.4  put with and without a measuring pass, behind integration
 test/suites.yaml        T9.3  remote-service, the remote group, remote_service in lint-go's vet
-                        T9.4  remote-bench; T9.7 four lines and the timeouts of fuzz
+                        T9.4  remote-bench; T9.7 two lines and the timeouts of fuzz
 docs/internals/rfcs/rfc-4-remote-tier.md
                         T9.6  Appendix B's columns measured again, and one service's benchmark run
                         T9.7  §7.5's suites paragraph
@@ -556,16 +556,17 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
 
 - **Track:** the team. **Depends on:** T9.3, T9.4; the RFC 2 plan's epic 2, T2.4.
 - **Covers:** R26, R27.
-- **Deliverables:** four lines of the `fuzz` suite, `go test -run=^$ -fuzz=^<Name>$ -fuzztime=10m`
-  for `FuzzContentRange` in `./pkg/remote/s3/` and `FuzzHeader`, `FuzzBlock` and `FuzzBody` in
-  `./pkg/remote/codec/`, each preceded by a check that `go test -list` finds its target, so a
-  renamed target fails rather than fuzzing nothing, and all placed before the suite's last
-  command, which copies crashers into `{out}`; `timeout.test` and `timeout.cell` raised by 40
+- **Deliverables:** two lines of the `fuzz` suite, `go test -run=^$ -fuzz=^<Name>$ -fuzztime=10m`
+  for `FuzzContentRange` in `./pkg/remote/s3/` and `FuzzHeader` in `./pkg/remote/codec/`, beside
+  the `FuzzGet` line E6's T6.3 already added, each of the three preceded by a check that
+  `go test -list` finds its target, so a renamed target fails rather than fuzzing nothing, and
+  all placed before the suite's last
+  command, which copies crashers into `{out}`; `timeout.test` and `timeout.cell` raised by 20
   minutes each (the RFC 2 plan's D6); RFC 4 §7.5's suites paragraph naming `remote-service` (by
   hand), `remote-bench` (after each merge) and `fuzz` (nightly) in place of "no suite runs yet",
   which `dt docs --check` holds to the registry.
 - **Acceptance criteria:**
-  - `dt run fuzz` fuzzes each of the four for ten minutes, a crasher landing in `{out}`.
+  - `dt run fuzz` fuzzes each of the three for ten minutes, a crasher landing in `{out}`.
   - A target renamed in a scratch branch fails its line.
   - `dt docs --check` passes.
 - **Tests:** none of its own: the targets are E4's and E6's, their seeds already in `unit`;

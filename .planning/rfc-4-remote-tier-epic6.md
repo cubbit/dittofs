@@ -127,7 +127,7 @@ cited by number and title and not copied.
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | the layout, the bound, the gate and the CRC32C combine are pure functions with table and property tests; `codec.Store` runs over E2's in-memory store (kind 2), in each checksum mode, with real chains built by `chain.NewChain` over RFC 5's registered transforms and `keystest`'s in-memory provider (kind 2, D11). Fault wrappers around the in-memory store stall, fail or flip a call on cue (kind 3); pass-through wrappers record what reached the store, the `src` and the CPU token (D11); the `Recorder` and the logger are sinks of outputs. No double answers in a dependency's place |
-| rule 2, fuzz tests where relevant ([`CLAUDE.md`, "By kind"](../CLAUDE.md#by-kind)) | T6.1, T6.6 | `FuzzHeader` (T6.1), `FuzzBlock` and `FuzzBody` (T6.6): no panic, every length read inside the buffer, no allocation past the header bound before the header is validated and none past `MaxDecodeLen(MaxChunk)` for a body, and a parsed header re-encodes to the bytes it came from; the golden block and header agree with the independent script (T6.7). Planted seeds are `f.Add` calls built in code; crashers go in `testdata/fuzz/<FuzzName>/`; E9 joins the targets to the nightly `fuzz` suite |
+| rule 2, fuzz tests where relevant ([`CLAUDE.md`, "By kind"](../CLAUDE.md#by-kind)) | T6.1, T6.3, T6.6 | `FuzzHeader` (T6.1) and `FuzzGet` (T6.3, widened by T6.6): no panic, every length read inside the buffer, no allocation past the header bound before the header is validated and none past `MaxDecodeLen(MaxChunk)` for a body, and a parsed header re-encodes to the bytes it came from; the golden block and header agree with the independent script (T6.7). Planted seeds are `f.Add` calls built in code; crashers go in `testdata/fuzz/<FuzzName>/`; E9 joins the targets to the nightly `fuzz` suite |
 | rule 3, observability follows RFC 25 | T6.2, T6.3, T6.4 | `New` narrows `Deps.Logger` with `With("component", "codec")`; the four series go through `Deps.Recorder` (D7) and no package here imports `pkg/metrics`; a verification failure logs at `Warn` with the block name, an unknown write version once at `Error` from `New`, nothing else per call; no span |
 | rule 4, profiling | T6.2, T6.3, T6.8 | every test runs under `internal/prof`'s goroutine and heap checks; T6.8 registers `unit`'s `remote-allocs` option (no `-race`) for the per-chunk encode and verify counts and the bytes allocated per `Attempt` and per `Get` at two block sizes |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | the internal functions are tested directly, and the behaviour through `codec.Store` under `-race`; a checksum is asserted where the in-memory store checks it and refuses a mismatch, not where the codec computes it; a whole-block read's name check is asserted through `Get` |
@@ -363,11 +363,10 @@ pkg/remote/codec/
   support_test.go     T6.2  the test name and chunk-ID functions and their golden check, the
                             pass-through wrappers (D11)
   get.go              T6.3  Get, whole and ranged; the verification and its kinds
-  get_test.go         T6.3
+  get_test.go         T6.3  FuzzGet, which T6.6 widens
   crc32c.go           T6.4  the combine (D10)
   crc32c_test.go      T6.4
   chains_test.go      T6.5  D11's configurations and the transform rows
-  fuzz_test.go        T6.6  FuzzBlock, FuzzBody
   golden_test.go      T6.7  the fixture rows
   testdata/v1/        T6.7  the golden block, its inputs and the census header
   allocs_test.go      T6.8  the allocation gates, skipped under -race
@@ -588,21 +587,22 @@ test/suites.yaml      T6.8  unit's remote-allocs option
 - **Rules:** rule 8: no codec-local transform; a configuration's rows land once its RFC 5 epic
   has.
 
-### T6.6 The decoder's fuzz targets
+### T6.6 The decoder's fuzz target
 
 **Subtask T6.6 estimate: 1 man-days.**
 
 - **Track:** A. **Depends on:** T6.3, T6.4.
 - **Covers:** R3, R4, R40.
-- **Deliverables:** `fuzz_test.go`: `FuzzBlock`, a whole-block decode of the input through `Get`'s
-  decoder over a reader, and `FuzzBody`, the headerless path over one range; both under the empty
-  chain and zstd, with T6.1's allocator hook; seeds by `f.Add`: T6.2's blocks, an over-long
-  header, a body one byte over `MaxDecodeLen(MaxChunk)`. Consumed by E9.
-- **Acceptance criteria:** neither target panics or reads past its input; before the header is
+- **Deliverables:** `FuzzGet`, which T6.3 lands in `get_test.go` and the nightly `fuzz` suite: a
+  whole-block decode of the input through `Get` and the headerless path over the put's ranges,
+  under the empty chain and aes-gcm, with T6.1's allocator hook; seeds by `f.Add`: T6.2's blocks,
+  an over-long header, a body one byte over `MaxDecodeLen(MaxChunk)`. T6.6 adds zstd to its chains
+  once zstd is registered. Consumed by E9.
+- **Acceptance criteria:** the target never panics or reads past its input; before the header is
   validated no request exceeds the fixed part, after it none exceeds `MaxHeaderLen(1)`, and no
   body request exceeds `MaxDecodeLen(MaxChunk)`; an accepted header re-encodes to its bytes
   (R3, R4, R40).
-- **Tests:** the targets, whose seeds run in `unit`; each bound's check fails on its seed when the
+- **Tests:** the target, whose seeds run in `unit`; each bound's check fails on its seed when the
   decoder is broken once to allocate the declared length first (catches a target that asserts
   nothing).
 - **Rules:** rule 2 is this subtask.
@@ -672,7 +672,7 @@ flowchart TD
   R5E4(["RFC 5 plan epic 4: compression"]):::sync --> T6_4
   T6_3 & T6_4 --> T6_5["T6.5 Every transform configuration"]
   R5E5(["RFC 5 plan epic 5: encryption"]):::sync --> T6_5
-  T6_3 & T6_4 --> T6_6["T6.6 Fuzz targets"]
+  T6_3 & T6_4 --> T6_6["T6.6 Fuzz target"]
   T6_3 --> T6_7["T6.7 Golden block and header"]
   R2E2(["RFC 2 plan epic 2: the script"]):::sync --> T6_7
   T6_3 & T6_4 --> T6_8["T6.8 Allocation gates"]

@@ -148,12 +148,14 @@ func (g *get) block(r io.Reader, record []transform.Encoded) {
 			return
 		}
 	}
+	// decision: once every body has verified, only a byte past the last one
+	// fails the read; any other error of the read past it, a store's
+	// whole-object sum at the body's end, a reset after the last byte or the
+	// ctx's, is dropped, as the codec's own check decides on its path (RFC 4
+	// §4.4) and every chunk has already been yielded verified.
 	var one [1]byte
-	switch _, err := io.ReadFull(r, one[:]); {
-	case err == nil:
+	if _, err := io.ReadFull(r, one[:]); err == nil {
 		g.fail(remote.Chunk{}, "malformed", fmt.Errorf("codec: block %x holds bytes past its last body: %w", g.name, remote.ErrCorrupt))
-	case err != io.EOF:
-		g.yield(remote.Chunk{}, err)
 	}
 }
 

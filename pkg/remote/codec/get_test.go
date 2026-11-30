@@ -726,7 +726,6 @@ func TestGetTransferFailureInsideABodyIsNotMalformed(t *testing.T) {
 		{"a run of four, inside body 2", ranges, ranges[2].Range.Off - ranges[0].Range.Off + 10, [32]byte{}},
 		{"one range", ranges[1:2], 10, ranges[1].Hash},
 		{"two ranges apart", []remote.ChunkRange{ranges[0], ranges[2]}, 10, [32]byte{}},
-		{"whole, after the last body", nil, int64(len(g.object(t, name))), [32]byte{}},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
 			rec := &series{}
@@ -788,50 +787,111 @@ func TestGetUnavailableMaterialEndsTheRead(t *testing.T) {
 	}
 }
 
-// FuzzGet: a whole-block and a ranged read, at the put's ranges, of any stored
-// bytes never panic, ask the codec's allocator for nothing past the header's
-// bound or the chain's body bound, and yield only chunks that match their hash
-// and the block's index.
-func FuzzGet(f *testing.F) {
-	g := newGetRig(f, []string{aesGCM}, nil)
-	cs := chunks(3, 100)
-	name, ranges := g.put(f, cs)
-	census := g.recs.m[name]
-	obj := g.object(f, name)
-	f.Add(obj)
-	f.Add(obj[:len(obj)-1])
-	f.Add(append(slices.Clone(obj), 0))
-	f.Add(obj[:ranges[1].Range.Off])
-	for _, i := range []int64{5, 9, 11, ranges[0].Range.Off - 1, ranges[1].Range.Off} {
-		bad := slices.Clone(obj)
-		bad[i] ^= 0xff
-		f.Add(bad)
-	}
+// A store error, or the ctx's, after the last body of a whole block, every
+// chunk verified, leaves the read a success counting no verification failure:
+// the codec's check decides on its path.
+func TestGetVerifiedBlockOutlastsAStoreErrorAfterIt(t *testing.T) {
+	prof.Watch(t, prof.Options{})
 
-	for _, want := range [][]remote.ChunkRange{nil, ranges} {
-		if r := g.get(f, name, want); len(r.chunks) != len(cs) || len(r.errs) != 0 {
-			f.Fatalf("ranged %v: the stored block yielded %d chunks and %v, want all %d", want != nil, len(r.chunks), r.errs, len(cs))
+	g := newGetRig(t, nil, nil)
+	cs := chunks(3, 100)
+	name, _ := g.put(t, cs)
+	end := int64(len(g.object(t, name)))
+	for _, cancelled := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		cut := cutStore{g.st, end, fmt.Errorf("whole-object sum mismatch: %w", remote.ErrTransient), nil}
+		if cancelled {
+			cut.err, cut.cancel = io.ErrUnexpectedEOF, cancel
+		}
+		rec := &series{}
+		s, err := New(cut, g.s.cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: tokens{&trace{}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := collect(s.Get(ctx, name, nil, remote.Meter{})); len(r.errs) != 0 || len(r.chunks) != len(cs) {
+			t.Errorf("cancelled %v: Get yielded %d chunks and %v, want all %d chunks and no error", cancelled, len(r.chunks), r.errs, len(cs))
+		}
+		if _, f := rec.snapshot(); len(f) != 0 {
+			t.Errorf("cancelled %v: failures %q, want none", cancelled, f)
+		}
+		cancel()
+	}
+}
+
+// fuzzBlock is one chain's stored block for FuzzGet.
+type fuzzBlock struct {
+	chain  []string
+	cs     []remote.Chunk
+	name   remote.Name
+	ranges []remote.ChunkRange
+	census []transform.Encoded
+}
+
+// FuzzGet: under the empty chain and under encryption, a whole-block and a
+// ranged read, at the put's ranges, of any stored bytes never panic; ask the
+// codec's allocator first for no more than the header's bound and then for
+// nothing past the chain's body bound, a ranged read for nothing past the
+// body bound at all; and yield only chunks that match their hash and the
+// block's index.
+func FuzzGet(f *testing.F) {
+	var blocks []fuzzBlock
+	for i, chain := range [][]string{nil, {aesGCM}} {
+		g := newGetRig(f, chain, nil)
+		cs := chunks(3, 100)
+		name, ranges := g.put(f, cs)
+		for _, want := range [][]remote.ChunkRange{nil, ranges} {
+			if r := g.get(f, name, want); len(r.chunks) != len(cs) || len(r.errs) != 0 {
+				f.Fatalf("chain %q, ranged %v: the stored block yielded %d chunks and %v, want all %d", chain, want != nil, len(r.chunks), r.errs, len(cs))
+			}
+		}
+		blocks = append(blocks, fuzzBlock{chain, cs, name, ranges, g.recs.m[name]})
+
+		obj := g.object(f, name)
+		h, err := parseHeader(bytes.NewReader(obj), makeBuf)
+		if err != nil {
+			f.Fatal(err)
+		}
+		h.index[len(h.index)-1].length = uint32(g.s.cfg.Chain.MaxDecodeLen(g.s.cfg.MaxChunk) + 1)
+		long := append(encodeHeader(nil, h), obj[h.size():]...)
+		enc := i == 1
+		f.Add(enc, obj)
+		f.Add(enc, long)
+		f.Add(enc, obj[:len(obj)-1])
+		f.Add(enc, append(slices.Clone(obj), 0))
+		f.Add(enc, obj[:ranges[1].Range.Off])
+		for _, at := range []int64{5, 9, 11, ranges[0].Range.Off - 1, ranges[1].Range.Off, ranges[1].Range.Off + ranges[1].Range.Len - 1} {
+			bad := slices.Clone(obj)
+			bad[at] ^= 0xff
+			f.Add(enc, bad)
 		}
 	}
 
-	f.Fuzz(func(t *testing.T, data []byte) {
-		g := newGetRig(t, []string{aesGCM}, nil)
-		g.recs.m[name] = census
-		g.replace(t, name, data)
+	f.Fuzz(func(t *testing.T, enc bool, data []byte) {
+		b := blocks[0]
+		if enc {
+			b = blocks[1]
+		}
+		g := newGetRig(t, b.chain, nil)
+		g.recs.m[b.name] = b.census
+		g.replace(t, b.name, data)
 		var rec allocRecord
 		g.s.alloc = rec.alloc
-		bound := max(maxHeaderLenV1, g.s.cfg.Chain.MaxDecodeLen(g.s.cfg.MaxChunk))
-		for _, want := range [][]remote.ChunkRange{nil, ranges} {
+		body := g.s.cfg.Chain.MaxDecodeLen(g.s.cfg.MaxChunk)
+		for _, want := range [][]remote.ChunkRange{nil, b.ranges} {
 			rec.sizes = nil
-			r := g.get(t, name, want)
-			for _, n := range rec.sizes {
+			r := g.get(t, b.name, want)
+			for i, n := range rec.sizes {
+				bound := body
+				if i == 0 && want == nil {
+					bound = maxHeaderLenV1
+				}
 				if n > bound {
-					t.Fatalf("ranged %v: allocated %d bytes, past the bound of %d", want != nil, n, bound)
+					t.Fatalf("chain %q, ranged %v: allocation %d asked for %d bytes, past its bound of %d", b.chain, want != nil, i, n, bound)
 				}
 			}
 			for _, c := range r.chunks {
-				if testChunkID(c.Bytes) != c.Hash || !slices.ContainsFunc(cs, func(w remote.Chunk) bool { return w.Hash == c.Hash }) {
-					t.Fatalf("ranged %v: yielded a chunk that does not match its hash or the block's index", want != nil)
+				if testChunkID(c.Bytes) != c.Hash || !slices.ContainsFunc(b.cs, func(w remote.Chunk) bool { return w.Hash == c.Hash }) {
+					t.Fatalf("chain %q, ranged %v: yielded a chunk that does not match its hash or the block's index", b.chain, want != nil)
 				}
 			}
 		}
