@@ -80,9 +80,9 @@ func realAfter(d time.Duration) <-chan struct{} {
 // effect; no rows means nothing to write, and write returns at once.
 //
 // Each pass reads the object's sequence, claims the next one in the key
-// lock, puts the whole object at it, reads it back and commits the change
-// only while the lock still holds the claim; a pass that finds the bucket
-// behind the lock first puts the committed records again, at the next
+// lock, puts the whole object at it, reads back its own bytes and commits the
+// change only while the lock still holds the claim; a pass that finds the
+// bucket behind the lock first puts the committed records again, at the next
 // sequence. A put or read that fails is tried again, waiting from 1 s up to
 // 5 minutes between tries, until it succeeds or ctx ends, and a pass another
 // writer overtook starts again. A failure anywhere before the commit leaves
@@ -99,64 +99,61 @@ func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func
 		return fmt.Errorf("provider: the remote store of namespace %s: %w", ns, err)
 	}
 
-	b := backoff{d: putBackoffMin}
+	wait := putBackoffMin
 	for {
-		done, err := p.pass(ctx, ns, store, change, &b)
-		switch {
-		case errors.Is(err, errAgain):
-		case err != nil:
+		if err := p.pass(ctx, ns, store, change, &wait); !errors.Is(err, errAgain) {
 			return err
-		case done:
-			return nil
 		}
 	}
 }
 
-// pass is one pass of write: it reports done once change has committed or
-// had nothing to write, and errAgain when a writer overtook it or the bucket
-// failed and was waited out, so write starts again. A pass that repairs a
-// bucket behind the lock reports neither, and write runs another.
-func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store ControlStore, change func([]Row) ([]Row, error), b *backoff) (bool, error) {
+// pass is one pass of write: nil once change has committed or had nothing to
+// write, errAgain when write is to start again: a writer overtook it, the
+// bucket failed and was waited out, or it repaired a bucket behind the lock.
+// wait is the delay before the bucket's next try.
+func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store ControlStore, change func([]Row) ([]Row, error), wait *time.Duration) error {
 	rows, err := p.records.Load(ctx, ns)
 	if err != nil {
-		return false, fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
 	}
 	out, err := change(rows)
 	if err != nil || len(out) == 0 {
-		return true, err
+		return err
 	}
 	merged, err := apply(ns, rows, out)
 	if err != nil {
-		return false, err
+		return err
 	}
 
-	// The object read back is authenticated under the committed export key,
-	// and the next one written under the export key current once the change
-	// commits. A namespace with no export key yet has no object to read.
+	// The object in the bucket is authenticated under the committed export
+	// key, and the change's object written under the export key current once
+	// it commits. A namespace with no export key yet has no object to read.
 	cur, err := currentExport(ns, rows)
 	if err != nil && !errors.Is(err, keys.ErrUnknownMaterial) {
-		return false, err
+		return err
 	}
 	hasCur := err == nil
 	next, err := currentExport(ns, merged)
 	if err != nil {
-		return false, err
+		return err
 	}
 	nextKey, err := p.exportKey(ctx, ns, next)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer clear(nextKey)
 
 	var f uint64 // the sequence of the object the bucket holds
-	var curKey []byte
+	curKey := nextKey
 	if hasCur {
-		if curKey, err = p.exportKey(ctx, ns, cur); err != nil {
-			return false, err
+		if cur.ID != next.ID {
+			if curKey, err = p.exportKey(ctx, ns, cur); err != nil {
+				return err
+			}
+			defer clear(curKey)
 		}
-		defer clear(curKey)
 		if f, err = p.readSeq(ctx, ns, store, cur, curKey); err != nil {
-			return false, b.again(ctx, p, ns, err)
+			return p.again(ctx, ns, wait, err)
 		}
 	}
 
@@ -197,7 +194,7 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 		if !errors.Is(err, errAgain) {
 			err = fmt.Errorf("provider: claim the keys object of namespace %s: %w", ns, err)
 		}
-		return false, err
+		return err
 	}
 
 	for {
@@ -205,35 +202,33 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 		if err == nil {
 			break
 		}
-		if err := b.wait(ctx, p, ns, err); err != nil {
-			return false, err
+		if err := p.wait(ctx, ns, wait, err); err != nil {
+			return err
 		}
 		// A put retried over a newer writer's would roll the bucket back.
-		if seq, err := p.recordedSeq(ctx, ns); err != nil || seq != claim {
-			if err != nil {
-				return false, fmt.Errorf("provider: read the key lock of namespace %s: %w", ns, err)
-			}
-			return false, errAgain
+		if err := p.stillClaimed(ctx, ns, claim); err != nil {
+			return err
 		}
 	}
+	*wait = putBackoffMin
 	if p.afterPut != nil {
 		p.afterPut()
 	}
 
-	readBy, readKey := next, nextKey
-	if repair {
-		readBy, readKey = cur, curKey
+	// Only the put's own bytes show it landed: another writer holding the
+	// same claim, after a claim's commit was lost, puts the same sequence.
+	got, _, err := store.GetControl(ctx, remote.RoleKeys)
+	if err != nil || !bytes.Equal(got, body) {
+		if lerr := p.stillClaimed(ctx, ns, claim); lerr != nil {
+			return lerr
+		}
+		if err == nil {
+			err = fmt.Errorf("provider: the keys object of namespace %s reads back other bytes than its put at sequence %d", ns, claim)
+		}
+		return p.again(ctx, ns, wait, err)
 	}
-	got, err := p.readSeq(ctx, ns, store, readBy, readKey)
-	switch {
-	case err != nil:
-		return false, b.again(ctx, p, ns, err)
-	case got > claim:
-		return false, errAgain
-	case got < claim:
-		return false, b.again(ctx, p, ns, fmt.Errorf("provider: the keys object of namespace %s reads back at sequence %d, not %d", ns, got, claim))
-	case repair:
-		return false, nil
+	if repair {
+		return errAgain
 	}
 
 	err = p.commit(ctx, ns, func(seq uint64, now []Row) (uint64, []Row, error) {
@@ -243,9 +238,22 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 		return seq, out, nil
 	})
 	if err != nil && !errors.Is(err, errAgain) {
-		return false, fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
+		return fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
 	}
-	return err == nil, err
+	return err
+}
+
+// stillClaimed is nil while ns's key lock holds claim, and errAgain once
+// another writer has moved it.
+func (p *Provider) stillClaimed(ctx context.Context, ns entity.NamespaceID, claim uint64) error {
+	seq, err := p.recordedSeq(ctx, ns)
+	if err != nil {
+		return fmt.Errorf("provider: read the key lock of namespace %s: %w", ns, err)
+	}
+	if seq != claim {
+		return errAgain
+	}
+	return nil
 }
 
 // readSeq is the sequence of ns's keys object in store, authenticated under
@@ -289,7 +297,12 @@ func (p *Provider) exportKey(ctx context.Context, ns entity.NamespaceID, row Row
 	// decides a clear record.
 	key, _, err := p.open(ctx, ns, nil, row)
 	if err != nil {
-		return nil, fmt.Errorf("provider: export key %x of namespace %s: %w: %w", row.ID, ns, keys.ErrMaterialUnavailable, err)
+		// A caller that gave up says nothing of the key, and a material
+		// error already names its class.
+		if ctx.Err() == nil && !errors.Is(err, keys.ErrMaterialUnavailable) && !errors.Is(err, keys.ErrMaterialDestroyed) {
+			err = fmt.Errorf("%w: %w", keys.ErrMaterialUnavailable, err)
+		}
+		return nil, fmt.Errorf("provider: export key %x of namespace %s: %w", row.ID, ns, err)
 	}
 	return key, nil
 }
@@ -334,28 +347,25 @@ func sameRows(a, b []Row) bool {
 	})
 }
 
-// backoff is the wait before a write's next try of its bucket, doubling up
-// to putBackoffMax.
-type backoff struct{ d time.Duration }
-
-// again waits out b's delay and returns errAgain, so the write starts again,
-// or the error wait returns.
-func (b *backoff) again(ctx context.Context, p *Provider, ns entity.NamespaceID, cause error) error {
-	if err := b.wait(ctx, p, ns, cause); err != nil {
+// again waits out *d, as wait does, and returns errAgain, so the write starts
+// again, or the error wait returns.
+func (p *Provider) again(ctx context.Context, ns entity.NamespaceID, d *time.Duration, cause error) error {
+	if err := p.wait(ctx, ns, d, cause); err != nil {
 		return err
 	}
 	return errAgain
 }
 
-// wait waits out b's delay on p's clock after the bucket failed with cause,
-// or returns an error naming cause once ctx ends first.
-func (b *backoff) wait(ctx context.Context, p *Provider, ns entity.NamespaceID, cause error) error {
-	p.log.Warn("keys object not written; trying again", "namespace", ns.String(), "after", b.d, "err", cause)
+// wait waits out *d on p's clock after ns's bucket failed with cause, then
+// doubles *d up to putBackoffMax, or returns an error naming cause once ctx
+// ends first.
+func (p *Provider) wait(ctx context.Context, ns entity.NamespaceID, d *time.Duration, cause error) error {
+	p.log.Warn("keys object not written; trying again", "namespace", ns.String(), "after", *d, "err", cause)
 	select {
-	case <-p.after(b.d):
+	case <-p.after(*d):
 	case <-ctx.Done():
 		return fmt.Errorf("provider: write the keys object of namespace %s: %w, after %w", ns, ctx.Err(), cause)
 	}
-	b.d = min(2*b.d, putBackoffMax)
+	*d = min(2**d, putBackoffMax)
 	return nil
 }

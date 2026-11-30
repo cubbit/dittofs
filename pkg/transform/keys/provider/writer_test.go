@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"slices"
@@ -71,6 +72,9 @@ const seqAt = 1 + 4 + 16
 func (s *bucket) PutControl(ctx context.Context, role remote.Role, body []byte) error {
 	if err := s.Wrapper.PutControl(ctx, role, body); err != nil {
 		return err
+	}
+	if len(body) < seqAt+8 {
+		return fmt.Errorf("a keys object of %d bytes, too short for its sequence", len(body))
 	}
 	s.mu.Lock()
 	s.puts = append(s.puts, binary.BigEndian.Uint64(body[seqAt:]))
@@ -196,7 +200,7 @@ func TestACreatedNamespacesKeysObject(t *testing.T) {
 		for _, r := range o.rows {
 			rec, err := decodeKeyRecord(r.Record)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("decode the object's %s record: %v", r.Kind, err)
 			}
 			if clear := len(rec.masterKeyID) == 0; clear != (r.Kind == keys.KindChunkIDKey && !encrypts) {
 				t.Errorf("encrypts %v: the object's %s in the clear %v", encrypts, r.Kind, clear)
@@ -237,13 +241,17 @@ func TestAFailedPutLeavesTheKeysUnserved(t *testing.T) {
 	if _, err := f.p.Current(ctx, refused, keys.KindDataKey); !isOnly(err, keys.ErrUnknownMaterial) {
 		t.Errorf("Current of the namespace whose put is refused = %v, want ErrUnknownMaterial alone", err)
 	}
-	a, err := encrypting(t, f.p).Pin(ctx, pinned)
+	// Bounded, so a writer holding readers or other namespaces fails here
+	// rather than hanging the run.
+	bounded, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
+	a, err := encrypting(t, f.p).Pin(bounded, pinned)
 	if err != nil {
 		t.Errorf("Pin of another namespace while a put is refused: %v", err)
 	} else {
 		a.Release()
 	}
-	if err := f.p.CreateKeys(ctx, third, false); err != nil {
+	if err := f.p.CreateKeys(bounded, third, false); err != nil {
 		t.Errorf("CreateKeys of a third namespace while a put is refused: %v", err)
 	}
 
@@ -282,7 +290,7 @@ func TestALatePutIsRepaired(t *testing.T) {
 		if i == 7 {
 			var err error
 			if seven, _, err = b.GetControl(ctx, remote.RoleKeys); err != nil {
-				t.Fatal(err)
+				t.Fatalf("read the object at 7: %v", err)
 			}
 		}
 	}
@@ -306,8 +314,8 @@ func TestALatePutIsRepaired(t *testing.T) {
 // Two writers of one namespace on two providers over one view and one store,
 // the first paused after its put while the second runs to the end: the first
 // reads back the second's sequence and starts again, both changes end in the
-// last version, and no sequence is put twice. A missing read-back after the
-// put, or a writer that drops another's record, fails here.
+// last version, and no sequence is put twice. A writer that drops another's
+// record, or commits a claim another writer moved, fails here.
 func TestTwoWritersOnTwoProviders(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -316,7 +324,7 @@ func TestTwoWritersOnTwoProviders(t *testing.T) {
 	f := newWriterFixture(t, records, Deps{})
 	second, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("New of the second provider: %v", err)
 	}
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
@@ -333,8 +341,9 @@ func TestTwoWritersOnTwoProviders(t *testing.T) {
 			<-release
 		})
 	})
+	firstChange := adding(t, f.p, ns, "first")
 	done := make(chan error, 1)
-	go func() { done <- f.p.write(ctx, ns, adding(t, f.p, ns, "first")) }()
+	go func() { done <- f.p.write(ctx, ns, firstChange) }()
 	select {
 	case <-paused:
 	case <-time.After(30 * time.Second):
@@ -344,7 +353,7 @@ func TestTwoWritersOnTwoProviders(t *testing.T) {
 		t.Fatalf("the second writer: %v", err)
 	}
 	once.Do(func() { close(release) })
-	if err := <-done; err != nil {
+	if err := waitDone(t, done); err != nil {
 		t.Fatalf("the first writer: %v", err)
 	}
 
@@ -380,7 +389,7 @@ func TestAPutOverwrittenBeforeItsReadBack(t *testing.T) {
 	b := f.buckets.of(ns)
 	older, _, err := b.GetControl(ctx, remote.RoleKeys)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the object before the change: %v", err)
 	}
 	b.putSeqs()
 
@@ -393,8 +402,9 @@ func TestAPutOverwrittenBeforeItsReadBack(t *testing.T) {
 		})
 	})
 	armed := clock.Armed(putBackoffMin)
+	change := adding(t, f.p, ns, "x")
 	done := make(chan error, 1)
-	go func() { done <- f.p.write(ctx, ns, adding(t, f.p, ns, "x")) }()
+	go func() { done <- f.p.write(ctx, ns, change) }()
 	select {
 	case <-armed:
 	case err := <-done:
@@ -408,7 +418,7 @@ func TestAPutOverwrittenBeforeItsReadBack(t *testing.T) {
 	}
 
 	clock.Advance(putBackoffMin)
-	if err := <-done; err != nil {
+	if err := waitDone(t, done); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if got := b.putSeqs(); !slices.Equal(got, []uint64{2, 3, 4}) {
@@ -419,10 +429,11 @@ func TestAPutOverwrittenBeforeItsReadBack(t *testing.T) {
 	}
 }
 
-// On kvstore over Badger, a bucket ahead of the key lock, as a claim whose
-// commit was lost after its put landed leaves it, is taken up by the next
-// writer, which writes above it. A namespace locked for good by a bucket
-// ahead of its lock, or a sequence put twice, fails here.
+// On kvstore over Badger, the bucket put at the next sequence, as a claim
+// whose commit was lost after its put landed leaves it, and then a claim
+// failed beneath kvstore, which puts nothing: the next writer takes the
+// bucket's sequence and writes above it. A namespace locked for good by a
+// bucket ahead of its lock, or a sequence put twice, fails here.
 func TestABucketAheadOfTheKeyLock(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -442,21 +453,21 @@ func TestABucketAheadOfTheKeyLock(t *testing.T) {
 	ahead.seq = 2
 	exp, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: kindExportKey, ID: string(ahead.exportKeyID)})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Get of the export key: %v", err)
 	}
 	body, err := encodeKeysObject(ahead, exp)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("encode the object ahead: %v", err)
 	}
 	b := f.buckets.of(ns)
 	if err := b.Wrapper.PutControl(ctx, remote.RoleKeys, body); err != nil {
-		t.Fatal(err)
+		t.Fatalf("put the object ahead: %v", err)
 	}
 	b.putSeqs()
 
 	failClaim, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖*", Count: 1, Action: sim.FaultAction{Err: errCommit}})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the claim fault: %v", err)
 	}
 	db.SetFault(failClaim)
 	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "lost")); !errors.Is(err, errCommit) {
@@ -512,9 +523,11 @@ func TestAnObjectOverTheBoundIsRefused(t *testing.T) {
 func TestAnUnauthenticatedObjectIsWrittenOver(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	ctx := context.Background()
-	var log syncBuffer
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel) // ends a write still waiting when the test fails
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	var log bytes.Buffer
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -525,7 +538,7 @@ func TestAnUnauthenticatedObjectIsWrittenOver(t *testing.T) {
 	forged.seq = math.MaxUint64
 	forgedBody, err := encodeKeysObject(forged, key32(9))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("encode the forged object: %v", err)
 	}
 	for _, tc := range []struct {
 		name string
@@ -535,13 +548,24 @@ func TestAnUnauthenticatedObjectIsWrittenOver(t *testing.T) {
 		{"that does not decode", []byte("not a keys object")},
 	} {
 		if err := b.Wrapper.PutControl(ctx, remote.RoleKeys, tc.body); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: put it: %v", tc.name, err)
 		}
 		r := f.seq(t, ns)
 		b.putSeqs()
 		log.Reset()
-		if err := f.p.write(ctx, ns, adding(t, f.p, ns, tc.name)); err != nil {
-			t.Fatalf("%s: write: %v", tc.name, err)
+		armed := clock.Armed(putBackoffMin)
+		change := adding(t, f.p, ns, tc.name)
+		done := make(chan error, 1)
+		go func() { done <- f.p.write(ctx, ns, change) }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s: write: %v", tc.name, err)
+			}
+		case <-armed:
+			t.Fatalf("%s: the writer waited on an object it cannot authenticate, rather than writing over it", tc.name)
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s: write did not return", tc.name)
 		}
 		if got := b.putSeqs(); !slices.Equal(got, []uint64{r + 1, r + 2}) {
 			t.Errorf("%s: puts at %v, want [%d %d]: the committed records, then the change", tc.name, got, r+1, r+2)
@@ -552,26 +576,27 @@ func TestAnUnauthenticatedObjectIsWrittenOver(t *testing.T) {
 	}
 }
 
-// syncBuffer is a bytes.Buffer safe for the logger's concurrent writes.
-type syncBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
+// waitDone is the error a write sends on done, failing the test if none
+// comes within a generous backstop.
+func waitDone(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(30 * time.Second):
+		t.Fatal("the write did not return")
+		return nil
+	}
 }
 
-func (s *syncBuffer) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.Write(p)
-}
+// New refuses Deps without the remote store of a namespace's keys object,
+// which every write of key records puts. A provider built without it, whose
+// first write would fail, fails here.
+func TestNewNeedsKeysObjects(t *testing.T) {
+	prof.Watch(t, prof.Options{})
 
-func (s *syncBuffer) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.String()
-}
-
-func (s *syncBuffer) Reset() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.b.Reset()
+	_, err := New(context.Background(), escrowedConfig(t), Deps{Records: keystest.NewRecords(), Rand: rand.Reader})
+	if err == nil || !strings.Contains(err.Error(), "KeysObjects") {
+		t.Errorf("New without KeysObjects = %v, want it refused naming KeysObjects", err)
+	}
 }

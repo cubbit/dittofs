@@ -335,8 +335,15 @@ func TestConcurrentCreateKeysLeaveOneSet(t *testing.T) {
 	const n = 8
 	ctx := context.Background()
 	cfg := escrowedConfig(t)
-	records := keystest.NewRecords()
-	providers := []*Provider{newOver(t, cfg, records), newOver(t, cfg, records)}
+	records, buckets := keystest.NewRecords(), newBuckets()
+	var providers []*Provider
+	for range 2 {
+		p, err := New(ctx, cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: buckets.objects})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		providers = append(providers, p)
+	}
 
 	var wrapped sync.WaitGroup
 	wrapped.Add(n)
@@ -431,12 +438,17 @@ func TestCreateKeysFailedAndCommittedOnTheStore(t *testing.T) {
 		t.Fatalf("kvstore.Init: %v", err)
 	}
 	records := storeOver(t, db)
-	p := newOver(t, cfg, records)
+	buckets := newBuckets()
+	p, err := New(ctx, cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: buckets.objects})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	ns := entity.NewNamespaceID()
 
-	// Every write of a key record, NS‖ns‖key‖…, fails, so the records'
+	// The claim's one write, the key lock, passes and the keys object is
+	// put; every write of a key record after it fails, so the records'
 	// transaction commits nothing.
-	failRecords, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖*", Action: sim.FaultAction{Err: errCommit}})
+	failRecords, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖*", From: 2, Action: sim.FaultAction{Err: errCommit}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,6 +457,9 @@ func TestCreateKeysFailedAndCommittedOnTheStore(t *testing.T) {
 		t.Fatalf("CreateKeys whose commit fails = %v, want the injected failure", err)
 	}
 	db.SetFault(nil)
+	if got := buckets.of(ns).putSeqs(); !slices.Equal(got, []uint64{1}) {
+		t.Fatalf("puts of the creation whose commit failed at %v, want [1]: its object put before the commit", got)
+	}
 
 	for name, q := range map[string]*Provider{"the creating provider": p, "a fresh provider": newOver(t, cfg, records)} {
 		for _, kind := range encryptingKinds {
