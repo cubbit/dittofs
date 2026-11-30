@@ -135,11 +135,14 @@ type Provider struct {
 	cfg atomic.Pointer[config]
 
 	// beforeCreate, nil but in tests, runs in CreateKeys after its wraps and
-	// before its update.
+	// before its write.
 	beforeCreate func()
 	// afterPut, nil but in tests, runs in a write after its keys object's
 	// put and before the read-back.
 	afterPut func()
+	// beforeCommit, nil but in tests, runs in a write after its read-back
+	// matched and before the change's commit.
+	beforeCommit func()
 }
 
 // config is a Config with the escrow proof its passphrase gives the master

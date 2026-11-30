@@ -30,8 +30,13 @@ var ErrOtherKeys = errors.New("provider: namespace already holds keys of other k
 // key and an export key of generation 1, and, when encrypts, a data key and a
 // chunking key, each 32 bytes from Deps.Rand under a minted ID, written
 // current through the writer, so they are served only once the namespace's
-// keys object holds them. An encrypting namespace's keys are refused with ErrNotEscrowed,
-// before any wrap, until the master key's escrow check has passed.
+// keys object holds them. An encrypting namespace's keys are refused with
+// ErrNotEscrowed, before any wrap, until the master key's escrow check has
+// passed.
+//
+// The writer retries a bucket that refuses its put until ctx ends, so the
+// caller bounds ctx, holds no metadata transaction across the call, and has
+// made the namespace's remote store reachable through Deps.KeysObjects.
 //
 // It is idempotent: a namespace that already holds key records keeps them and
 // CreateKeys writes nothing, returning nil when they are of the kinds encrypts
@@ -40,8 +45,8 @@ var ErrOtherKeys = errors.New("provider: namespace already holds keys of other k
 // and spends no wraps. Keys and IDs are drawn next, then every wrap is made,
 // all before the records are written; under a key file the wrap count is
 // first raised once by the number of wrapped keys, so only a creation that
-// fails, is given up or loses a race overcounts, and no wrap is in use without its
-// committed record.
+// fails, is given up or loses a race overcounts, and no wrap is in use
+// without its committed record.
 func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encrypts bool) error {
 	kinds := []string{keys.KindChunkIDKey, kindExportKey}
 	if encrypts {

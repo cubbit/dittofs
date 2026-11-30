@@ -43,8 +43,9 @@ type buckets struct {
 // object put that succeeded, in order.
 type bucket struct {
 	*memory.Wrapper
-	mu   sync.Mutex
-	puts []uint64
+	mu      sync.Mutex
+	puts    []uint64
+	failPut error // when set, every keys object put fails with it, reaching no store
 }
 
 func newBuckets() *buckets { return &buckets{stores: make(map[entity.NamespaceID]*bucket)} }
@@ -70,6 +71,12 @@ func (b *buckets) objects(_ context.Context, ns entity.NamespaceID) (ControlStor
 const seqAt = 1 + 4 + 16
 
 func (s *bucket) PutControl(ctx context.Context, role remote.Role, body []byte) error {
+	s.mu.Lock()
+	fail := s.failPut
+	s.mu.Unlock()
+	if fail != nil {
+		return fail
+	}
 	if err := s.Wrapper.PutControl(ctx, role, body); err != nil {
 		return err
 	}
@@ -570,7 +577,7 @@ func TestAnUnauthenticatedObjectIsWrittenOver(t *testing.T) {
 		if got := b.putSeqs(); !slices.Equal(got, []uint64{r + 1, r + 2}) {
 			t.Errorf("%s: puts at %v, want [%d %d]: the committed records, then the change", tc.name, got, r+1, r+2)
 		}
-		if got := log.String(); !strings.Contains(got, "keys object cannot be authenticated") || !strings.Contains(got, ns.String()) {
+		if got := log.String(); !strings.Contains(got, "keys object cannot be authenticated under the current export key") || !strings.Contains(got, ns.String()) {
 			t.Errorf("%s: log %q, want the object named unauthenticated for namespace %s", tc.name, got, ns)
 		}
 	}
@@ -598,5 +605,476 @@ func TestNewNeedsKeysObjects(t *testing.T) {
 	_, err := New(context.Background(), escrowedConfig(t), Deps{Records: keystest.NewRecords(), Rand: rand.Reader})
 	if err == nil || !strings.Contains(err.Error(), "KeysObjects") {
 		t.Errorf("New without KeysObjects = %v, want it refused naming KeysObjects", err)
+	}
+}
+
+// A put waiting out its backoff while another writer claims, puts and
+// commits is dropped once it wakes: the writer starts again above the other
+// writer's sequence, and its stale version is never put over the newer one.
+// A writer that retries its put without re-reading the key lock fails here.
+func TestARetriedPutYieldsToANewerWriter(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel) // ends a write still waiting when the test fails
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	records := keystest.NewRecords()
+	f := newWriterFixture(t, records, Deps{After: clock.After})
+	second, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects, After: clock.After})
+	if err != nil {
+		t.Fatalf("New of the second provider: %v", err)
+	}
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	b := f.buckets.of(ns)
+	b.putSeqs()
+
+	b.SetReadOnly(true)
+	armed := clock.Armed(putBackoffMin)
+	firstChange := adding(t, f.p, ns, "first")
+	done := make(chan error, 1)
+	go func() { done <- f.p.write(ctx, ns, firstChange) }()
+	select {
+	case <-armed:
+	case err := <-done:
+		t.Fatalf("the first writer returned %v over a bucket refusing puts, want it waiting", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first writer set no backoff timer")
+	}
+
+	b.SetReadOnly(false)
+	if err := second.write(ctx, ns, adding(t, second, ns, "second")); err != nil {
+		t.Fatalf("the second writer: %v", err)
+	}
+	clock.Advance(putBackoffMin)
+	if err := waitDone(t, done); err != nil {
+		t.Fatalf("the first writer: %v", err)
+	}
+
+	if got := b.putSeqs(); !slices.Equal(got, []uint64{3, 4, 5}) {
+		t.Errorf("puts at %v, want [3 4 5]: the second writer's repair and change, then the first's above them, never its stale 2", got)
+	}
+	o := f.object(t, ns)
+	for _, id := range []string{"first", "second"} {
+		if !slices.ContainsFunc(o.rows, func(r Row) bool { return r.ID == id }) {
+			t.Errorf("the last version, at %d, lacks the %q writer's record", o.seq, id)
+		}
+	}
+}
+
+// A bucket refusing a request as invalid, as a closed store does, or a put
+// failing with an error no store class names, ends the write with that error
+// rather than retrying a request that cannot succeed. A writer that retries
+// every error until its context ends fails here.
+func TestAnInvalidRequestIsNotRetried(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	errLocal := errors.New("injected: a local failure no store class names")
+	for _, tc := range []struct {
+		name    string
+		want    error
+		breakIt func(b *bucket) error
+	}{
+		{"a closed bucket", remote.ErrInvalid, func(b *bucket) error { return b.Close() }},
+		{"a put refused as invalid", remote.ErrInvalid, func(b *bucket) error {
+			b.mu.Lock()
+			b.failPut = fmt.Errorf("injected: %w", remote.ErrInvalid)
+			b.mu.Unlock()
+			return nil
+		}},
+		{"a put failing locally", errLocal, func(b *bucket) error {
+			b.mu.Lock()
+			b.failPut = errLocal
+			b.mu.Unlock()
+			return nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			clock := sim.NewTestClock(time.Unix(0, 0))
+			f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After})
+			ns := entity.NewNamespaceID()
+			if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+				t.Fatalf("CreateKeys: %v", err)
+			}
+			if err := tc.breakIt(f.buckets.of(ns)); err != nil {
+				t.Fatalf("break the bucket: %v", err)
+			}
+
+			armed := clock.Armed(putBackoffMin)
+			change := adding(t, f.p, ns, "x")
+			done := make(chan error, 1)
+			go func() { done <- f.p.write(ctx, ns, change) }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, tc.want) {
+					t.Errorf("write over %s = %v, want %v", tc.name, err, tc.want)
+				}
+			case <-armed:
+				t.Fatalf("write over %s waited to try again, want %v at once", tc.name, tc.want)
+			case <-time.After(30 * time.Second):
+				t.Fatalf("write over %s did not return", tc.name)
+			}
+		})
+	}
+}
+
+// A key lock at the last sequence refuses the next claim, naming the
+// namespace, and nothing is put or committed. A claim that wraps to 0 fails
+// here.
+func TestTheLastSequenceIsRefused(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	if err := f.records.Update(ctx, ns, func(uint64, []Row) (uint64, []Row, error) { return math.MaxUint64, nil, nil }); err != nil {
+		t.Fatalf("set the key lock to the last sequence: %v", err)
+	}
+	b := f.buckets.of(ns)
+	b.putSeqs()
+	before := loadRows(t, f.records, ns)
+
+	err := f.p.write(ctx, ns, adding(t, f.p, ns, "x"))
+	if err == nil || !strings.Contains(err.Error(), "last sequence") || !strings.Contains(err.Error(), ns.String()) {
+		t.Errorf("write at the last sequence = %v, want it refused naming the namespace", err)
+	}
+	if got := b.putSeqs(); len(got) != 0 {
+		t.Errorf("puts at the last sequence at %v, want none", got)
+	}
+	if after := loadRows(t, f.records, ns); !sameRows(after, before) || f.seq(t, ns) != math.MaxUint64 {
+		t.Errorf("rows %s and key lock %d after the refusal, want them unchanged", rowNames(after), f.seq(t, ns))
+	}
+}
+
+// A namespace whose current export key is destroyed is refused
+// ErrMaterialDestroyed before anything is claimed or put: no version of its
+// object could be authenticated. A writer that claims or puts first fails
+// here.
+func TestADestroyedExportKeyIsRefused(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	exp, err := currentExport(ns, loadRows(t, f.records, ns))
+	if err != nil {
+		t.Fatalf("the current export key: %v", err)
+	}
+	if err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
+		return []Row{{Kind: kindExportKey, ID: exp.ID, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
+	}); err != nil {
+		t.Fatalf("mark the export key destroyed: %v", err)
+	}
+	b := f.buckets.of(ns)
+	b.putSeqs()
+
+	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "x")); !isOnly(err, keys.ErrMaterialDestroyed) {
+		t.Errorf("write under a destroyed export key = %v, want ErrMaterialDestroyed alone", err)
+	}
+	if got := b.putSeqs(); len(got) != 0 || f.seq(t, ns) != 1 {
+		t.Errorf("puts %v and key lock %d after the refusal, want none and 1", got, f.seq(t, ns))
+	}
+}
+
+// plant puts, past the bucket's record of puts, ns's committed records at seq
+// under its current export key, as another writer's put at seq leaves them.
+func (f writerFixture) plant(t *testing.T, ns entity.NamespaceID, seq uint64) {
+	t.Helper()
+	ctx := context.Background()
+	rows := loadRows(t, f.records, ns)
+	exp, err := currentExport(ns, rows)
+	if err != nil {
+		t.Fatalf("the current export key: %v", err)
+	}
+	key, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: kindExportKey, ID: exp.ID})
+	if err != nil {
+		t.Fatalf("Get of the export key: %v", err)
+	}
+	body, err := encodeKeysObject(keysObject{ns: ns, seq: seq, exportKeyID: []byte(exp.ID), rows: rows}, key)
+	if err != nil {
+		t.Fatalf("encode the planted object: %v", err)
+	}
+	if err := f.buckets.of(ns).Wrapper.PutControl(ctx, remote.RoleKeys, body); err != nil {
+		t.Fatalf("put the planted object: %v", err)
+	}
+}
+
+// claimed moves ns's key lock one sequence on, as another writer's claim
+// does, and returns the new sequence.
+func (f writerFixture) claimed(t *testing.T, ns entity.NamespaceID) uint64 {
+	t.Helper()
+	var next uint64
+	if err := f.records.Update(context.Background(), ns, func(seq uint64, _ []Row) (uint64, []Row, error) {
+		next = seq + 1
+		return next, nil, nil
+	}); err != nil {
+		t.Fatalf("move the key lock: %v", err)
+	}
+	return next
+}
+
+// hasRow reports whether o holds a row of id.
+func hasRow(o keysObject, id string) bool {
+	return slices.ContainsFunc(o.rows, func(r Row) bool { return r.ID == id })
+}
+
+// A put that reads back another object at its own sequence, as a second
+// writer holding the same claim puts, leaves the change unserved: the writer
+// waits, starts again above that sequence and commits only once the bucket
+// holds its own bytes. A read-back that compares the sequence alone fails
+// here.
+func TestAReadBackComparesThePutsOwnBytes(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	b := f.buckets.of(ns)
+	b.putSeqs()
+
+	var once sync.Once
+	f.p.pauseAfterPut(func() { once.Do(func() { f.plant(t, ns, 2) }) })
+	armed := clock.Armed(putBackoffMin)
+	change := adding(t, f.p, ns, "x")
+	done := make(chan error, 1)
+	go func() { done <- f.p.write(ctx, ns, change) }()
+	select {
+	case <-armed:
+	case err := <-done:
+		t.Fatalf("write whose put was replaced at its own sequence returned %v before waiting", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("write whose put was replaced at its own sequence set no backoff timer")
+	}
+	x := keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "x"}
+	if _, err := f.p.Get(ctx, x); !isOnly(err, keys.ErrUnknownMaterial) {
+		t.Errorf("Get of the change's record while the bucket holds another object at its sequence = %v, want ErrUnknownMaterial alone", err)
+	}
+
+	clock.Advance(putBackoffMin)
+	if err := waitDone(t, done); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got := b.putSeqs(); !slices.Equal(got, []uint64{2, 3}) {
+		t.Errorf("puts at %v, want [2 3]: the change, then the change again above the other object", got)
+	}
+	if o := f.object(t, ns); o.seq != 3 || !hasRow(o, "x") {
+		t.Errorf("object at %d holding x %v, want at 3 holding the change", o.seq, hasRow(o, "x"))
+	}
+}
+
+// A writer whose read-back matched commits only while the key lock still
+// holds its claim: another writer that claimed and put the committed records
+// meanwhile sends it round again, above that writer's sequence. A commit that
+// skips the lock check leaves the change committed while the bucket's last
+// version lacks it, and fails here.
+func TestACommitAfterAnotherClaimStartsAgain(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	b := f.buckets.of(ns)
+	b.putSeqs()
+
+	var once sync.Once
+	f.p.pauseBeforeCommit(func() { once.Do(func() { f.plant(t, ns, f.claimed(t, ns)) }) })
+	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "x")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got := b.putSeqs(); !slices.Equal(got, []uint64{2, 4}) {
+		t.Errorf("puts at %v, want [2 4]: the change, then the change again above the other writer's 3", got)
+	}
+	if o := f.object(t, ns); o.seq != 4 || f.seq(t, ns) != 4 || !hasRow(o, "x") {
+		t.Errorf("object at %d holding x %v, key lock at %d; want both at 4, holding the change", o.seq, hasRow(o, "x"), f.seq(t, ns))
+	}
+}
+
+// A claim made after another writer committed since the pass loaded its rows
+// is refused, so the pass starts again before it puts anything: no object
+// lacking the other writer's record is ever put. A claim that does not
+// compare the rows puts such an object and fails here.
+func TestAClaimOverChangedRowsStartsAgain(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	f := newWriterFixture(t, records, Deps{})
+	second, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	if err != nil {
+		t.Fatalf("New of the second provider: %v", err)
+	}
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	b := f.buckets.of(ns)
+	b.putSeqs()
+
+	other := adding(t, second, ns, "second")
+	mine := adding(t, f.p, ns, "first")
+	var once sync.Once
+	change := func(rows []Row) ([]Row, error) {
+		var err error
+		once.Do(func() { err = second.write(ctx, ns, other) })
+		if err != nil {
+			return nil, fmt.Errorf("the second writer: %w", err)
+		}
+		return mine(rows)
+	}
+	if err := f.p.write(ctx, ns, change); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got := b.putSeqs(); !slices.Equal(got, []uint64{2, 3}) {
+		t.Errorf("puts at %v, want [2 3]: the second writer's, then the first's above it, nothing stale between", got)
+	}
+	if o := f.object(t, ns); o.seq != 3 || !hasRow(o, "first") || !hasRow(o, "second") {
+		t.Errorf("object at %d, want at 3 holding both writers' records", o.seq)
+	}
+}
+
+// A read-back that keeps failing grows the backoff as a failing put does:
+// the second wait is twice the first. A writer that resets the backoff after
+// each put that succeeded fails here.
+func TestTheBackoffGrowsAcrossFailedReadBacks(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After, Logger: slog.New(slog.DiscardHandler)})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	b := f.buckets.of(ns)
+
+	var mu sync.Mutex
+	spoil := 2
+	f.p.pauseAfterPut(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if spoil > 0 {
+			spoil--
+			if err := b.Wrapper.PutControl(ctx, remote.RoleKeys, []byte("not a keys object")); err != nil {
+				t.Errorf("spoil the put: %v", err)
+			}
+		}
+	})
+	first := clock.Armed(putBackoffMin)
+	change := adding(t, f.p, ns, "x")
+	done := make(chan error, 1)
+	go func() { done <- f.p.write(ctx, ns, change) }()
+	select {
+	case <-first:
+	case err := <-done:
+		t.Fatalf("write whose read-back failed returned %v before waiting", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("write whose read-back failed set no backoff timer")
+	}
+	reset, doubled := clock.Armed(putBackoffMin), clock.Armed(2*putBackoffMin)
+	clock.Advance(putBackoffMin)
+	select {
+	case <-doubled:
+	case <-reset:
+		t.Fatalf("the second wait after a failed read-back = %v, want %v", putBackoffMin, 2*putBackoffMin)
+	case <-time.After(30 * time.Second):
+		t.Fatal("write whose second read-back failed set no backoff timer")
+	}
+	clock.Advance(2 * putBackoffMin)
+	if err := waitDone(t, done); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if o := f.object(t, ns); !hasRow(o, "x") {
+		t.Errorf("object at %d lacks the change", o.seq)
+	}
+}
+
+// A write with no change still repairs a bucket behind the key lock, as a
+// writer that died after its claim leaves it, by putting the committed
+// records one above the lock; over a current bucket it puts nothing. A write
+// that returns at once on no change fails here.
+func TestAnEmptyChangeRepairsTheBucket(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	b := f.buckets.of(ns)
+	b.putSeqs()
+	r := f.claimed(t, ns)
+	none := func([]Row) ([]Row, error) { return nil, nil }
+
+	if err := f.p.write(ctx, ns, none); err != nil {
+		t.Fatalf("write with no change over a bucket behind: %v", err)
+	}
+	if got := b.putSeqs(); !slices.Equal(got, []uint64{r + 1}) {
+		t.Errorf("puts at %v, want [%d]: the committed records above the lock", got, r+1)
+	}
+	if o := f.object(t, ns); o.seq != r+1 || f.seq(t, ns) != r+1 {
+		t.Errorf("object at %d, key lock at %d; want both at %d", o.seq, f.seq(t, ns), r+1)
+	}
+	if err := f.p.write(ctx, ns, none); err != nil {
+		t.Fatalf("write with no change over a current bucket: %v", err)
+	}
+	if got := b.putSeqs(); len(got) != 0 {
+		t.Errorf("puts over a current bucket at %v, want none", got)
+	}
+}
+
+// An object under another export-key row of the namespace, a put under an
+// export key since replaced, is logged at Warn, not Error, and written over.
+// A writer that reports every object it cannot authenticate at Error fails
+// here.
+func TestAnObjectUnderAnotherExportKeyIsAWarning(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	var log bytes.Buffer
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	old := wrapped(t, f.p, ns, kindExportKey, "old", "retiring", key32(5))
+	if err := f.p.update(ctx, ns, func([]Row) ([]Row, error) { return []Row{old}, nil }); err != nil {
+		t.Fatalf("add a retiring export key: %v", err)
+	}
+	body, err := encodeKeysObject(keysObject{ns: ns, seq: 1, exportKeyID: []byte("old"), rows: loadRows(t, f.records, ns)}, key32(5))
+	if err != nil {
+		t.Fatalf("encode the object under the retiring export key: %v", err)
+	}
+	if err := f.buckets.of(ns).Wrapper.PutControl(ctx, remote.RoleKeys, body); err != nil {
+		t.Fatalf("put it: %v", err)
+	}
+	log.Reset()
+	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "x")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got := log.String(); !strings.Contains(got, "level=WARN") || strings.Contains(got, "level=ERROR") {
+		t.Errorf("log %q, want the object under the retiring export key at Warn and nothing at Error", got)
+	}
+	if o := f.object(t, ns); !hasRow(o, "x") {
+		t.Errorf("object at %d lacks the change", o.seq)
 	}
 }

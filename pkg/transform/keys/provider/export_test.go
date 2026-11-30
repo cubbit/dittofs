@@ -61,3 +61,7 @@ func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(ro
 // pauseAfterPut makes p's writer call fn after each keys object's put and
 // before its read-back.
 func (p *Provider) pauseAfterPut(fn func()) { p.afterPut = fn }
+
+// pauseBeforeCommit makes fn run in each of p's writes after the read-back
+// matched and before the change's commit.
+func (p *Provider) pauseBeforeCommit(fn func()) { p.beforeCommit = fn }
