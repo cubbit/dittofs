@@ -224,6 +224,8 @@ func TestDecodeResponse(t *testing.T) {
 		{"not TTLV", ttlv.TTLV{1, 2, 3}, []string{"unmarshal Get response"}},
 		{"another operation", response(t, kmip14.OperationLocate, kmip14.ResultStatusSuccess, 0, kmip.GetResponsePayload{UniqueIdentifier: "uid-1"}),
 			[]string{"Get response names operation Locate"}},
+		{"failed status naming no operation", response(t, 0, kmip14.ResultStatusOperationFailed, kmip14.ResultReasonItemNotFound, nil),
+			[]string{"Get failed", "reason=ItemNotFound"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := decodeResponse(kmip14.OperationGet, tc.msg)
@@ -236,7 +238,7 @@ func TestDecodeResponse(t *testing.T) {
 				}
 			}
 			var st *StatusError
-			if isStatus := errors.As(err, &st); isStatus != (tc.name == "failed status") || isStatus && st.Reason != kmip14.ResultReasonItemNotFound {
+			if isStatus := errors.As(err, &st); isStatus != strings.HasPrefix(tc.name, "failed status") || isStatus && st.Reason != kmip14.ResultReasonItemNotFound {
 				t.Fatalf("decodeResponse: error %v is a StatusError %v (%+v), want one with reason ItemNotFound only for a failed status", err, isStatus, st)
 			}
 		})

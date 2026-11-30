@@ -79,6 +79,13 @@ func TestVerifyEscrow(t *testing.T) {
 		t.Errorf("gate after a pass not handed back = %v, want ErrNotEscrowed naming the key", err)
 	}
 
+	// A copy at another cost under a passphrase that does not open it is
+	// refused for its cost, so the cost is compared before the KDF runs.
+	_, err = p.VerifyEscrow(ctx, readFile(t, rewrap(t, path, "not the passphrase", 16*1024)))
+	if !isNotEscrowed(p, err) || !strings.Contains(err.Error(), "KDF cost is not the key file's") {
+		t.Errorf("VerifyEscrow of a copy at another cost that the passphrase does not open = %v, want ErrNotEscrowed naming the cost", err)
+	}
+
 	for _, tc := range []struct {
 		name string
 		copy []byte
@@ -250,7 +257,7 @@ func TestReconfigure(t *testing.T) {
 	}
 
 	const newPassphrase = "a new passphrase for the same key"
-	newPath := repassphrase(t, path, newPassphrase)
+	newPath := rewrap(t, path, newPassphrase, 0)
 	if err := p.Reconfigure(ctx, Config{KeyFile: newPath, Passphrase: newPassphrase, Escrowed: []Escrow{pass}}); err != nil {
 		t.Fatalf("Reconfigure with a new passphrase and the old pass = %v, want nil", err)
 	}
@@ -270,17 +277,23 @@ func TestReconfigure(t *testing.T) {
 	if err := p.checkEscrow(); err != nil {
 		t.Errorf("gate with the pass made under the new passphrase = %v, want open", err)
 	}
+
+	// A key file re-protected at another cost: its copy passes, and a copy at
+	// the old cost no longer does.
+	costlier := rewrap(t, path, passphrase, 16*1024)
+	if err := p.Reconfigure(ctx, Config{KeyFile: costlier, Passphrase: passphrase}); err != nil {
+		t.Fatalf("Reconfigure to the key file at another cost = %v, want nil", err)
+	}
+	if _, err := p.VerifyEscrow(ctx, readFile(t, costlier)); err != nil {
+		t.Errorf("VerifyEscrow of the key file at its new cost = %v, want nil", err)
+	}
+	if _, err := p.VerifyEscrow(ctx, readFile(t, path)); !isNotEscrowed(p, err) {
+		t.Errorf("VerifyEscrow of a copy at the cost before Reconfigure = %v, want ErrNotEscrowed", err)
+	}
 }
 
 // hexID is a UUID's canonical text as the provider's errors print it.
 func hexID(id string) string { return strings.ReplaceAll(id, "-", "") }
-
-// repassphrase copies the key file at path with its master key re-wrapped
-// under passphrase, keeping its ID, salt and cost.
-func repassphrase(t *testing.T, path, newPassphrase string) string {
-	t.Helper()
-	return rewrap(t, path, newPassphrase, 0)
-}
 
 // rewrap copies the key file at path with its master key re-wrapped under
 // passphrase and, when memoryKiB is not 0, at that Argon2id memory cost,

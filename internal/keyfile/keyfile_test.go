@@ -180,3 +180,47 @@ func FuzzOpen(f *testing.F) {
 		}
 	})
 }
+
+// CostOf returns the cost a file records, and refuses as ErrCorrupt what
+// Open refuses as ErrCorrupt before the KDF runs.
+func TestCostOf(t *testing.T) {
+	raw, err := Generate(testPassphrase, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := CostOf(raw)
+	if want := (Cost{Time: minTime, MemoryKiB: minMemoryKiB, Threads: threads}); err != nil || got != want {
+		t.Fatalf("CostOf of a weak file = %+v, %v; want %+v", got, err, want)
+	}
+
+	block, _ := pem.Decode(raw)
+	for _, tc := range []struct {
+		name  string
+		field string
+		value any
+	}{
+		{"time above its bound", "time", maxTime + 1},
+		{"memory above its bound", "memory_kib", maxMemoryKiB + 1},
+		{"no threads", "threads", 0},
+	} {
+		var body map[string]any
+		if err := json.Unmarshal(block.Bytes, &body); err != nil {
+			t.Fatal(err)
+		}
+		body["kdf"].(map[string]any)[tc.field] = tc.value
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad := pem.EncodeToMemory(&pem.Block{Type: pemType, Bytes: b})
+		if _, err := CostOf(bad); !errors.Is(err, ErrCorrupt) {
+			t.Errorf("CostOf of a file with %s = %v, want ErrCorrupt", tc.name, err)
+		}
+		if _, _, err := Open(bad, testPassphrase); !errors.Is(err, ErrCorrupt) {
+			t.Errorf("Open of a file with %s = %v, want ErrCorrupt", tc.name, err)
+		}
+	}
+	if _, err := CostOf([]byte("not a key file")); !errors.Is(err, ErrCorrupt) {
+		t.Errorf("CostOf of bytes that are no key file = %v, want ErrCorrupt", err)
+	}
+}

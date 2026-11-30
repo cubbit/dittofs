@@ -144,7 +144,9 @@ func (c *Client) Do(ctx context.Context, op kmip14.Operation, payload any) (ttlv
 
 // decodeResponse returns the payload of the one batch item a response
 // message carries, or the failure the item reports, by its status and
-// reason names. An item that names another operation than op is refused.
+// reason names. A successful item that names an operation other than op is
+// refused; a failed one is its failure, since a server may leave its
+// operation out.
 func decodeResponse(op kmip14.Operation, msg ttlv.TTLV) (ttlv.TTLV, error) {
 	var resp kmip.ResponseMessage
 	if err := unmarshal(msg, &resp); err != nil {
@@ -154,11 +156,11 @@ func decodeResponse(op kmip14.Operation, msg ttlv.TTLV) (ttlv.TTLV, error) {
 		return nil, fmt.Errorf("kmip: %v response has no batch items", op)
 	}
 	item := resp.BatchItem[0]
-	if item.Operation != op {
-		return nil, fmt.Errorf("kmip: %v response names operation %v", op, item.Operation)
-	}
 	if item.ResultStatus != kmip14.ResultStatusSuccess {
 		return nil, &StatusError{Op: op, Status: item.ResultStatus, Reason: item.ResultReason, Message: item.ResultMessage}
+	}
+	if item.Operation != op {
+		return nil, fmt.Errorf("kmip: %v response names operation %v", op, item.Operation)
 	}
 	raw, ok := item.ResponsePayload.(ttlv.TTLV)
 	if !ok {
@@ -167,11 +169,18 @@ func decodeResponse(op kmip14.Operation, msg ttlv.TTLV) (ttlv.TTLV, error) {
 	return raw, nil
 }
 
-// GetSymmetricKey asks the server for the object stored under uid and
-// returns its key material, refusing any key that is not 32 bytes with
+// getRequest is a Get that names the key format, which the KMIP library's
+// payload cannot.
+type getRequest struct {
+	UniqueIdentifier string
+	KeyFormatType    kmip14.KeyFormatType
+}
+
+// GetSymmetricKey asks the server for the object stored under uid in the Raw
+// format and returns its key material, refusing any key that is not 32 bytes with
 // ErrKeyLength.
 func (c *Client) GetSymmetricKey(ctx context.Context, uid string) ([]byte, error) {
-	raw, err := c.Do(ctx, kmip14.OperationGet, kmip.GetRequestPayload{UniqueIdentifier: uid})
+	raw, err := c.Do(ctx, kmip14.OperationGet, getRequest{UniqueIdentifier: uid, KeyFormatType: kmip14.KeyFormatTypeRaw})
 	if err != nil {
 		return nil, fmt.Errorf("get key %s: %w", uid, err)
 	}
