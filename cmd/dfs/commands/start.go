@@ -19,7 +19,7 @@ import (
 )
 
 func newStartCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start the DittoFS server",
 		Long: `Start the DittoFS server in the foreground with the specified configuration.
@@ -29,6 +29,12 @@ zero once every part stopped. A start that fails for its own reason exits
 non-zero, even when a signal arrived while it failed. Run it under a
 process supervisor (systemd, Docker) to keep it in the background.
 
+With --initialise-if-empty, for development and tests only, a start over
+storage holding nothing, no metadata store and every journal directory
+present and empty, first runs dfs init's step, the administrator's password
+flags included, then starts. Over any other storage the start answers as
+without it.
+
 Examples:
   # Start with the default configuration
   dfs start
@@ -37,10 +43,44 @@ Examples:
   DITTOFS_LOGGING_LEVEL=debug dfs start
 
   # Start with a custom config file
-  dfs start --config /etc/dittofs/config.yaml`,
+  dfs start --config /etc/dittofs/config.yaml
+
+  # Development only: initialise empty storage, then start
+  dfs start --initialise-if-empty`,
 		Args: cobra.NoArgs,
 		RunE: runStart,
 	}
+	// decision: the option is for development and tests only, and off by
+	// default, as RFC 13 §2.2 requires. It acts only on the start check's
+	// "not initialised" verdict with every journal directory present and
+	// empty, and answers any other storage as a start without it does: the
+	// check reads a journal directory holding a stray file, or missing, as no
+	// journal too, and initialising there would leave a key file and a
+	// half-initialised store that the journal's own init then refuses. A
+	// present store, even one an interrupted init left, is never initialised:
+	// a late-mounted volume or someone else's install must not be finished by
+	// a start; the install itself refuses a store that gained an installation
+	// after the check (install.Deps.FreshOnly). The ceiling: a volume that is
+	// not mounted yet leaves its mount point an empty directory, so while the
+	// other paths are empty too the option installs on the root filesystem
+	// beneath it, and the volume hides that installation once mounted; a
+	// freshly formatted ext4 volume holds lost+found and is refused, other
+	// filesystems have an empty root. Withdrawn if a deployment needs it in
+	// production, which RFC 13 §2.2 forbids. The verdict it keys on is
+	// overturned if the start check gains a verdict of its own for empty
+	// journal directories: the option then keys on it alone.
+	cmd.Flags().Bool("initialise-if-empty", false,
+		"development and tests only: "+
+			"initialise the node when its storage holds nothing, then start")
+	cmd.Flags().String("admin-password-file", "",
+		"with --initialise-if-empty: "+
+			"file holding the administrator's first password, at most 4 KiB")
+	cmd.Flags().String("admin-password-env", "",
+		"with --initialise-if-empty: "+
+			"environment variable holding the administrator's first password")
+	cmd.MarkFlagsMutuallyExclusive("admin-password-file", "admin-password-env")
+
+	return cmd
 }
 
 // runStart reads the bootstrap, refuses v1's control-plane database, runs the
@@ -51,6 +91,18 @@ Examples:
 // Each error names the step that failed.
 func runStart(cmd *cobra.Command, _ []string) error {
 	configPath, _ := cmd.Flags().GetString("config")
+
+	initEmpty, _ := cmd.Flags().GetBool("initialise-if-empty")
+	for _, flag := range []string{"admin-password-file", "admin-password-env"} {
+		if cmd.Flags().Changed(flag) && !initEmpty {
+			return fmt.Errorf("--%s is read only with --initialise-if-empty", flag)
+		}
+	}
+
+	file, env, err := adminPasswordFlags(cmd)
+	if err != nil {
+		return err
+	}
 	// The handler is installed first, so a signal while the store opens or
 	// the node is built stops the start rather than killing the process;
 	// Start then returns at once and the node is stopped.
@@ -60,7 +112,7 @@ func runStart(cmd *cobra.Command, _ []string) error {
 	// Once a signal arrived, a second one ends the process at once.
 	context.AfterFunc(ctx, unnotify)
 
-	cfg, err := bootstrap.MustLoad(configPath, os.Environ())
+	cfg, err := bootstrap.MustLoad(configPath, hostEnvWithout(env))
 	if err != nil {
 		return err
 	}
@@ -130,6 +182,30 @@ func runStart(cmd *cobra.Command, _ []string) error {
 	stage(base, stagePreflight, ctx)
 	err = node.Preflight(ctx, storeDir, open, v1ProbeRoot(cfg.Metadata.Badger.Path, devices), devices, clock)
 	stage(base, stagePreflightReturned, ctx)
+
+	if initEmpty && errors.Is(err, node.ErrNotInitialised) && emptyDirs(devices) {
+		// The store the check opened, FoundationDB's, is initialised in place;
+		// a Badger store opens here, and either goes on to the node.
+		openOnce := func(ctx context.Context) (kv.KV, error) {
+			if store != nil {
+				return store, nil
+			}
+
+			return openStore(ctx, base, cfg, clock)
+		}
+		// A failure before the open returns no store: the one the check
+		// opened stays in store, for the return to close.
+		var initialised kv.KV
+
+		initialised, err = initialise(ctx, cmd.OutOrStdout(), cfg, clock, openOnce, file, env, true)
+		if initialised != nil {
+			store = initialised
+		}
+
+		if err != nil {
+			return fmt.Errorf("initialising the node: %w", err)
+		}
+	}
 	if err != nil {
 		// A check the signal cancelled, its store's open included, ends the
 		// start on the signal: the only thing open is a store with no
@@ -145,7 +221,7 @@ func runStart(cmd *cobra.Command, _ []string) error {
 	// The tracing provider is built after the start's refusals, so a refused
 	// start builds no exporter, and before a Badger store opens, so a start
 	// refused on its endpoint opens no store directory; a store opened before
-	// the check is closed by the return.
+	// the check, as --initialise-if-empty opens one, is closed by the return.
 	tracer, stopTracing, err := devTracing()
 	if err != nil {
 		return fmt.Errorf("building the tracing provider: %w", err)
@@ -202,6 +278,17 @@ func runStart(cmd *cobra.Command, _ []string) error {
 		slog.Info("dfs: stopped")
 	}
 	return answer(startErr, ended, stopErr)
+}
+
+// emptyDirs reports whether every directory in dirs exists and holds nothing.
+func emptyDirs(dirs []string) bool {
+	for _, dir := range dirs {
+		if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+			return false
+		}
+	}
+
+	return true
 }
 
 // openStore opens the metadata store's KV, answering ctx's error for an open

@@ -26,3 +26,5 @@ func (n *Node) helper() {}
 func Extra() {}
 
 func Preflight() {}
+
+var ErrNotInitialised error

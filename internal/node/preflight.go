@@ -59,8 +59,12 @@ var (
 	errUnidentifiable  = errors.New("the node's storage cannot be identified")
 	errDevicesDisagree = errors.New("the devices name different installations")
 	errStoreLost       = errors.New("the metadata store is lost")
-	errNotInitialised  = errors.New("the node is not initialised")
 )
+
+// ErrNotInitialised is the start check's verdict over storage holding no
+// store and no journal on any device. It is the one verdict exported, as a
+// caller acts on it: a start may initialise the node on it, never on another.
+var ErrNotInitialised = errors.New("the node is not initialised")
 
 // The wiring errors, answered before any storage is read: a start whose own
 // caller misconfigured it names the missing piece, never a storage verdict,
@@ -185,7 +189,7 @@ const storeReadTimeout = 30 * time.Second
 
 // probeKV classifies kvstore.Open's answer over db, a store with no
 // directory that its host opened, read within limit on clock: a store present;
-// ErrNotInitialised absent; ErrForeignStore and ErrFormatRecord
+// kvstore.ErrNotInitialised absent; ErrForeignStore and ErrFormatRecord
 // unidentifiable, returned with that error. Any other error, a transport's,
 // a read that outlived limit, or the backend's limits', is no verdict on the
 // store: it is returned as failed, with the state unidentifiable, and
@@ -370,7 +374,9 @@ func decide(f startFacts) error {
 		}
 	}
 	if first == nil {
-		return fmt.Errorf("%w: no device holds a journal and no store holds one; check that each volume is mounted where the configuration's mount paths point, then run dfs init to initialise the node", errNotInitialised)
+		return fmt.Errorf("%w: no device holds a journal and no store holds one; "+
+			"check that each volume is mounted where the configuration's mount paths point, "+
+			"then run dfs init to initialise the node", ErrNotInitialised)
 	}
 	held := ""
 	if segments {

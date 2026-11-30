@@ -368,6 +368,12 @@ zero once every part stopped. A start that fails for its own reason exits
 non-zero, even when a signal arrived while it failed. Run it under a
 process supervisor (systemd, Docker) to keep it in the background.
 
+With --initialise-if-empty, for development and tests only, a start over
+storage holding nothing, no metadata store and every journal directory
+present and empty, first runs dfs init's step, the administrator's password
+flags included, then starts. Over any other storage the start answers as
+without it.
+
 ```
 dfs start [flags]
 ```
@@ -383,6 +389,17 @@ DITTOFS_LOGGING_LEVEL=debug dfs start
 
 # Start with a custom config file
 dfs start --config /etc/dittofs/config.yaml
+
+# Development only: initialise empty storage, then start
+dfs start --initialise-if-empty
+```
+
+Flags:
+
+```
+      --admin-password-env string          with --initialise-if-empty: environment variable holding the administrator's first password
+      --admin-password-file string         with --initialise-if-empty: file holding the administrator's first password, at most 4 KiB
+      --initialise-if-empty[=true|false]   development and tests only: initialise the node when its storage holds nothing, then start
 ```
 
 Global flags:

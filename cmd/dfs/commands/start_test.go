@@ -41,6 +41,12 @@ const childEnv = "DFS_START_CHILD_ARGS"
 // on: the signal lands at a known stage, at no particular timing.
 const signalAtEnv = "DFS_START_CHILD_SIGTERM_AT"
 
+// plantEnv, when set to a store directory, makes the child initialise a
+// store there as an interrupted dfs init does, once the start's check has
+// returned and before it opens the store: the installation the check never
+// saw.
+const plantEnv = "DFS_START_CHILD_PLANT"
+
 // holdEnv, when set to an operation, a key as keys.Describe renders it, a
 // count and an arming prefix in hex, one per line, makes the child hold the
 // count-th store call of the operation on the key made once the store holds
@@ -165,6 +171,26 @@ func TestStartChild(t *testing.T) {
 				os.Exit(2)
 			}
 			<-signal.Done()
+		})
+	}
+	if dir := os.Getenv(plantEnv); dir != "" {
+		ctx = context.WithValue(ctx, stageKey{}, func(name string, _ context.Context) {
+			if name != stagePreflightReturned {
+				return
+			}
+
+			db, err := badgerkv.Open(badgerkv.Options{Dir: dir, NodeID: testNode})
+			if err == nil {
+				err = errors.Join(
+					kvstore.Init(context.Background(), db, [16]byte{'o', 't', 'h', 'e', 'r'}),
+					db.Close(),
+				)
+			}
+
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: planting the installation: %v\n", err)
+				os.Exit(2)
+			}
 		})
 	}
 	if hold := os.Getenv(holdEnv); hold != "" {
