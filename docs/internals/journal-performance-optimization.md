@@ -620,6 +620,9 @@ conclusions above are all they supported.
 
 ## Iteration 4 — 2026-11-30: the write path's shared crossings
 
+*Iteration 5 overturned "Not built" (e) below: stream-local admission was built, as capacity
+lanes, and the tracker's ring with it.*
+
 **Context.** Measured at `65aa93af3` on `develop`, where #6704 had already moved `Stream.Room` to
 a published atomic (the issue's option a), so `Take` no longer nests the stream's append lock in
 the capacity mutex. The question was whether the remaining shared crossings per write could bring
@@ -908,3 +911,160 @@ row slows down as cores are added. (4) `nanotime` is cheap there, which would dr
 **Not checked:** the host itself; a quiet Mac; whether the extra CPU outside the lock calls
 falls once `c.mu` stops bouncing, or belongs to other shared lines (`reserved`, the tag tallies,
 the stream's state).
+
+## Iteration 5 — 2026-11-30: the tracker's ring and the capacity lanes
+
+**Context.** Levers 1 and 2 of the trace above, built on `e8e2dde10`. The rows are
+`BenchmarkWriteCostNull` at `-benchtime 50000x`, three builds interleaved n=20 with the order
+alternating each round (base `e8e2dde10`, the ring alone, the ring and the lanes), on the Mac
+(10 Ps) and on the VM (4 Ps). Both ran while the Mac carried other work at load 19–32, so the
+VM's absolute figures are 2–4× its quiet ones and the spreads run ±10–100%: only p ≤ 0.05 counts.
+
+### Built and kept: a real ring in `segment.tracker`
+
+The tracker's in-flight slots are now a power-of-two ring with a moving head: a pop moves the
+head and nothing else, and a growth unrolls the ring so the oldest slot lands at index 0. The
+`ponytail:` that named this trigger is gone. `TestStreamTrackerAPopMovesNoOtherSlot` (a pop
+leaves the waiting slot where it was; fails on the shifting slice) and
+`TestStreamTrackerPrefixMatchesTheModelAcrossWrapAndGrowth` (20 seeds, the prefix against a
+plain model while the slots wrap and grow wrapped; fails on a lost head offset or a broken
+unroll) hold it.
+
+The quadratic burst needs a deep in-flight queue, which 50,000 writes rarely build: at
+50,000 writes, n=20, `-cpu 1,4`, no row moved on either box. At 400,000 writes it shows:
+
+| 4k w16-s1, 400,000 writes, n=20 | ns/op `-cpu 1` | ns/op `-cpu 4` |
+| --- | --- | --- |
+| VM | 8.39 → **3.05 µs (−64%, p=0.000)** | 4.07 → 4.16 µs (~) |
+| Mac | 8.18 → **2.96 µs (−64%, p=0.000)** | 3.55 → 3.53 µs (~) |
+
+Single runs at `-cpu 1` on the VM read 4.7–12.6 µs before and 2.2–2.8 µs after: the bimodal
+runs are gone. p50 and p99 did not move; the burst lands on whole runs, not on the tail.
+
+### Built and kept: capacity lanes (option (e), the admission half included)
+
+Each append stream has a lane (`capacity/lanes.go`): the room granted on the stream (the old
+`grantedRoom` map), and version and index-entry credit leased from the journal-wide figures. A
+plain write of a share with no limit, a seeded tag, that fits its stream's room is admitted
+under the lane's own leaf lock: it spends one version and its entries from the lane, draws its
+version with the counter's compare-and-swap, and moves the room. Its `Wrote`, `Claimed` and
+`Release` take no capacity lock either. The capacity section refills a lane after each take it
+admits (64 versions, up to 128 entries, never more than the figures leave free).
+
+What keeps it exact:
+
+- **The credit stays counted.** Leased versions sit in `heldVersions`, leased entries in
+  `pendingEntries`, as a reservation's do, so no other admission can spend them. What a lane
+  drew or its grants claimed stays counted until the lane is folded, so the figures only ever
+  stand above the truth between folds: every check against them fails closed.
+- **Every refusal recalls first.** Before a version or index refusal, in `Take`, `Reserve` and
+  `DrawVersion`, every lane is folded and its credit recalled under the capacity mutex, then
+  the check runs again. Leased credit never refuses a write the bound has room for.
+- **The share's figures.** `shareTally` is a per-tag atomic now. A share with a limit keeps the
+  section on every take and its landing under the mutex, where the limit reads tally and
+  reserved bytes as one. A lane's landing adds the tally before it lowers the reservation, so a
+  limit set while it is in flight sees the figure high, never low.
+- **The index's count.** `Claimed` no longer serialises on the mutex, so a fold can leave
+  nothing pending while a publish has spent the entries a pre-check counted. The section names
+  the pre-check's count against the index again whenever nothing is held. An independent review
+  found this as a confirmed bug in the first build (a write granted with the index full);
+  `TestLane_TheSectionChecksTheBoundAfterAFoldLeftNothingPending` holds it.
+- **Lock order.** The lane lock is an unranked leaf: nothing is acquired under it outside the
+  capacity mutex, and only a holder of that mutex holds two lanes. RFC 1 §8.3's one-lock-per-
+  domain rule needs a sentence for it, proposed in this branch.
+- **`Stats` is unchanged.** `ReservedBytes` and the per-share reserved figures move per write, as
+  before; nothing reported lags. `PendingEntries` folds and leaves out lane credit.
+
+Nothing on disk moved, so durability and crash behaviour are unchanged and no crash test applies:
+the capacity figures are memory, rebuilt at open.
+
+Tests: the whole capacity suite runs with lanes on (its rig's in-section `Room` check now accepts
+the lane's section), plus five lane tests, each seen failing on its assertion with its guard
+removed: a covered write is admitted, landed, claimed and released while the test holds the
+capacity mutex; a take on one lane recalls the versions another leased; a reservation recalls a
+lane's entries; a take recalls another lane's entries; 16 writers on two lanes are granted exactly
+the versions the limit leaves.
+
+Loaded hour (Mac load 19–32), the first build (with one allocation more per write, below):
+
+| n=20, base → ring+lanes | VM ns/op | VM p99 | Mac ns/op | Mac p99 |
+| --- | --- | --- | --- | --- |
+| 4k w1-s1 | ~ | ~ | ~ | ~ |
+| 4k w16-s1 | ~ | ~ | ~ (3.62 → 2.77 µs, p=0.096) | ~ |
+| 4k w16-s16 | **5.45 → 3.37 µs (−38%, p=0.000)** | **1,344 → 560 µs (−58%, p=0.000)** | **2.70 → 1.28 µs (−53%, p=0.001)** | **439 → 231 µs (−47%, p=0.017)** |
+| 64k w1-s1 | 37.3 → 30.0 µs (−19%, p=0.046) | −33% (p=0.049) | ~ | ~ |
+| 64k w16-s1 | ~ | ~ | ~ | ~ |
+| 64k w16-s16 | ~ | ~ (p=0.075) | ~ | ~ |
+
+The ring alone moved no row at 50,000 writes. The issue's gate, 1.25× in ns and p99 at 4 KiB and
+16 writers, is met on 16 streams on both boxes and not on one stream: there the stream's append
+lock holds the other half of the blocked time, as the trace predicted, and the combining append
+is the lever left for it.
+
+**Where the contention moved.** The VM, 4 KiB, w16-s16, one traced run of 50,000 writes each,
+analysed as in the trace section above:
+
+| Per write (sum over 16 writers) | Ring alone | Ring and lanes |
+| --- | --- | --- |
+| Wall | 2,143 ns | 948 ns |
+| Running | 7,680 ns | 3,557 ns |
+| Waiting | 3,862 ns | 821 ns |
+| Waiting on `c.mu` (`Wrote`, `Claimed`, `Take`) | 1,250 + 1,234 + 973 ns | 0 (the lane lock: 1 ns) |
+| Waiting on the dirty list in `Core.Account` | 266 ns | 485 ns |
+| Waiting on `Set.AddRecord`'s mutex | 93 ns | 304 ns |
+| Unblocks of writers | 41,730 | 2,065 |
+
+The capacity mutex is gone from the write path, and the CPU per write halves with it, as the
+trace section predicted. The two journal-wide locks left on every write, the dirty list and the
+set's record ledger, are the next shared crossings; both are now the whole of the waiting. The
+Ps stay busy (3.8 of 4 executing), so the row is still CPU-bound, at half the CPU.
+
+**An allocation the first build added.** The first build carried the index's answer from the lane
+into the section in a pointer that escaped, one more allocation per write on every row (2 → 3).
+The counted-allocation pin is 5 per write, so it did not catch it; a separate commit passes the
+answer by value. The n=20 rows above were measured with that allocation; the confirmation runs
+below are of the final head.
+
+**The final head, confirmed.** VM, base against `ea229fb0e`, n=20 interleaved, a quieter hour (VM
+load 0.1–1.5, the Mac host still busy):
+
+| Row | ns/op | p99 |
+| --- | --- | --- |
+| 4k w1-s1 | ~ | ~ |
+| 4k w16-s1 | ~ | ~ (355 → 410 µs, p=0.11) |
+| 4k w16-s16 | **2.42 → 1.18 µs (−51%, p=0.000)** | ~ (309 → 445 µs, p=0.13) |
+| 64k w1-s1 | ~ | ~ |
+| 64k w16-s1 | ~ | **756 → 871 µs (+15%, p=0.026)** |
+| 64k w16-s16 | **4.84 → 3.65 µs (−25%, p=0.000)** | **966 → 653 µs (−32%, p=0.043)** |
+
+allocs/op 2 → 2 on every row. The p99 at 4k w16-s16 fell 47–58% in the loaded runs and did not
+move in this one. With the CPU halved the writers rarely block, and a writer that does waits for
+a P behind fifteen CPU-bound ones: the trace's runnable→running p99 after an unblock rose from
+149 µs to 1.3 ms while the unblocks fell twentyfold. The tail is then the run queue, and it is
+measured only on boxes with more writers than Ps. The 64k w16-s1 p99 rise appears in this run
+only (the loaded n=20 read ~ for it), with one row of twelve at p=0.026.
+
+**J1 on a real file, no regression.** `BenchmarkJ1_WriteSequential` 4k-nosync and 64k-nosync,
+`DITTOFS_BENCH_SCALE=small`, a bench directory on disk, base against the final head:
+
+- VM, n=20 (with Streams1/4/16 as well): no row moved in ns. p99 fell on Streams4 64k (−42%,
+  p=0.000) and Streams16 64k (−21%, p=0.049), and read +37% on Streams1 4k (p=0.007). A targeted
+  rerun of that row, n=20 with the ring alone beside it, read ~ (682 → 797 µs, p=0.091; the ring
+  alone 882 µs, p=0.53).
+- Mac, n=30, quiet of this round's other work: 4k 27.2 → 27.0 ms (~, p=0.51), 64k ~ (p=0.59); p99
+  ~ on both. An earlier n=20 run that overlapped the VM's test run read 4k +69% (p=0.046); the
+  samples were trimodal (about 17, 35 and 60 ms) and the clean rerun does not reproduce it.
+
+B/op rose 1–8% on every row (the grant carries the lane and a flag); allocs did not move.
+
+**Kept.** Both changes: each beats noise where it was aimed and no row regresses on a rerun.
+
+**Not checked:** the reference host (more cores and a cheaper `pwrite`; whether w16-s1 is then
+the stream lock alone, and whether the run-queue tail above shows there); a quiet Mac; Linux
+amd64; a profile of limited shares, which still take the section on every write (the lane's
+`ponytail:` names the upgrade).
+
+**Next levers.** At w16-s16 the dirty list in `Core.Account` and `Set.AddRecord`'s mutex are the
+whole of the waiting; both are journal-wide and crossed on every write. At w16-s1 the stream's
+append lock caps the row: the combining append (above) is the lever, now that `c.mu` no longer
+sits beside it.
