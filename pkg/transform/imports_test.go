@@ -94,8 +94,8 @@ func violations(graphs ...archtest.Graph) []string {
 }
 
 // Every package under pkg/transform reaches, through its production code,
-// only what its row allows, on every platform the walk lists, and every file
-// under it is built for one of them.
+// only what its row allows, on every platform the walk lists, and every
+// production file under it is built for one of them.
 //
 // decision: the walk lists production files only, since amended RFC 0 §1.2
 // binds production code and lets tests import implementations, so a test here
@@ -119,7 +119,7 @@ func TestImportRule(t *testing.T) {
 		t.Error(v)
 	}
 
-	unwalked, err := archtest.Unwalked(".")
+	unwalked, err := archtest.Unwalked(".", false)
 	if err != nil {
 		t.Fatal(err)
 	}

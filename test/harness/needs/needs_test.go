@@ -229,17 +229,39 @@ func TestLocalstackHealth(t *testing.T) {
 	}
 }
 
+// LocalStack's HTTPS endpoint is a need of its own: set alone it reaches the
+// cell, which the plain need's variables leave out, and no other LOCALSTACK_
+// variable does; and an HTTPS endpoint that nothing answers at leaves the
+// need unmet.
+func TestLocalstackHTTPSEndpoint(t *testing.T) {
+	t.Setenv("LOCALSTACK_ENDPOINT", "")
+	t.Setenv("LOCALSTACK_HTTPS_ENDPOINT", "https://127.0.0.1:"+refusedPort)
+	t.Setenv("LOCALSTACK_AUTH_TOKEN", "secret")
+	if env, want := ServiceEnv("", []string{"service:localstack-https"}), []string{"LOCALSTACK_HTTPS_ENDPOINT=https://127.0.0.1:" + refusedPort}; !slices.Equal(env, want) {
+		t.Errorf("service:localstack-https env %q, want %q", env, want)
+	}
+	if env, want := ServiceEnv("", []string{"service:localstack"}), []string{"LOCALSTACK_ENDPOINT=http://127.0.0.1:4566"}; !slices.Equal(env, want) {
+		t.Errorf("service:localstack env %q, want %q", env, want)
+	}
+	if err := Check("", "service:localstack-https"); err == nil || !strings.Contains(err.Error(), "nothing answers at 127.0.0.1:"+refusedPort) {
+		t.Errorf("service:localstack-https with its endpoint refused: %v, want nothing answers at it", err)
+	}
+}
+
 // With its address unset, a service falls back to the local service's values,
 // as dt services starts it: written here for localstack, read
 // from the file it writes for KMIP. None of them is dialled here but KMIP's,
 // which points at a listener of the test's own.
 func TestServiceFallback(t *testing.T) {
-	for _, k := range []string{"LOCALSTACK_ENDPOINT", "DITTOFS_TEST_KMIP", "DITTOFS_TEST_KMIP_ENDPOINT"} {
+	for _, k := range []string{"LOCALSTACK_ENDPOINT", "LOCALSTACK_HTTPS_ENDPOINT", "DITTOFS_TEST_KMIP", "DITTOFS_TEST_KMIP_ENDPOINT"} {
 		t.Setenv(k, "")
 	}
 	root := t.TempDir()
 	if got, _ := serviceVars(root, "localstack"); !slices.Equal(got, []string{"LOCALSTACK_ENDPOINT=http://127.0.0.1:4566"}) {
 		t.Errorf("localstack: %q", got)
+	}
+	if got, _ := serviceVars(root, "localstack-https"); !slices.Equal(got, []string{"LOCALSTACK_HTTPS_ENDPOINT=https://localhost.localstack.cloud:4566"}) {
+		t.Errorf("localstack-https: %q", got)
 	}
 	if err := Check(root, "service:kmip"); err == nil || !strings.Contains(err.Error(), "test/harness/state/kmip.env") {
 		t.Errorf("kmip without its file: %v", err)
