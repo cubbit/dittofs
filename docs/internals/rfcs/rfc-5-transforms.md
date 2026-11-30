@@ -677,7 +677,9 @@ type Chain interface {
 	// each kind a transform declares, and passes that material to the transform's
 	// MaxEncodedLen, LengthOf and Encode. It fails with the provider's error when
 	// the current material cannot be read, or when a key service holds the master
-	// key that wraps it in any state but active (Appendix B.1).
+	// key that wraps it in any state but active (Appendix B.1). In a namespace
+	// that encrypts, it refuses a chain with no encrypt stage with
+	// ErrNoEncryptStage before reading any material (§3.2).
 	Pin(ctx context.Context, ns entity.NamespaceID) (Attempt, error)
 
 	// Decode undoes the envelope's transforms. census is the block record's
@@ -720,6 +722,11 @@ type Config struct {
 var (
 	ErrMalformed = errors.New("transform: malformed body")
 	ErrTooLarge  = errors.New("transform: output exceeds its bound")
+
+	// ErrNoEncryptStage is Pin's refusal of a chain with no encrypt stage in
+	// a namespace that encrypts (§3.2): the configuration's fault, which no
+	// retry clears.
+	ErrNoEncryptStage = errors.New("transform: chain has no encrypt stage")
 )
 ```
 
@@ -828,7 +835,9 @@ add or remove the encrypt stage **MUST** be refused while any namespace of the
 configuration holds content; one that replaces the encryption transform by
 another of the same stage ([§5.4](#5.4%20Changing%20an%20algorithm%20is%20adding%20a%20transform)) is allowed. In an encrypting namespace the
 encrypt stage is implicitly in `require`, so a body without it is `ErrMalformed`
-and no plaintext body can be planted or survive there. A namespace that must
+and no plaintext body can be planted or survive there; and `Pin` **MUST** refuse
+a chain with no encrypt stage there with `ErrNoEncryptStage`, since every body
+it wrote would be refused on read. A namespace that must
 start or stop encrypting is re-homed into a new one ([RFC 27 §2.7](rfc-27-namespace-migration.md#2.7%20Moving%20one%20share%20out%20of%20a%20shared%20namespace)).
 
 **Compression and encryption together are an explicit choice.** A chain with an

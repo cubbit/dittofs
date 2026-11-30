@@ -112,7 +112,8 @@ type Chain interface {
 	// be read, or when a key service holds the master key that wraps ns's
 	// current data key in any state but active (RFC 5 Appendix B.1). In a
 	// namespace that encrypts, a chain with no encrypt stage is refused with
-	// ErrNoEncryptStage, since a read requires the stage there (RFC 5 §3.2).
+	// ErrNoEncryptStage before any material is read, since a read requires the
+	// stage there (RFC 5 §3.2).
 	Pin(ctx context.Context, ns entity.NamespaceID) (Attempt, error)
 
 	// Decode undoes the transforms a body's envelope lists, looked up in the
