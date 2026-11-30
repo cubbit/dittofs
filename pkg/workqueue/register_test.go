@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
@@ -81,7 +81,7 @@ func newScheduler(t *testing.T) *workqueue.Scheduler {
 	t.Helper()
 
 	clk := sim.NewTestClock(time.Unix(0, 0))
-	loop := health.NewWatchdog(clk).Loop("workqueue")
+	loop := monitor.NewWatchdog(clk).Loop("workqueue")
 	t.Cleanup(loop.Close)
 
 	return workqueue.New(clk, loop)
@@ -90,7 +90,7 @@ func newScheduler(t *testing.T) *workqueue.Scheduler {
 // New refuses a nil Clock or Loop, which the first dispatch would dereference.
 func TestNewRefusesNilArguments(t *testing.T) {
 	clk := sim.NewTestClock(time.Unix(0, 0))
-	loop := health.NewWatchdog(clk).Loop("workqueue")
+	loop := monitor.NewWatchdog(clk).Loop("workqueue")
 	t.Cleanup(loop.Close)
 
 	for _, c := range []struct {

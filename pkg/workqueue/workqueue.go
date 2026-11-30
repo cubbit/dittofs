@@ -115,7 +115,7 @@ type Clock interface {
 }
 
 // Loop is the watchdog turn the scheduler reports (RFC 25 §3.5), declared here
-// so the package imports no implementation; RFC 25's *health.Loop satisfies it
+// so the package imports no implementation; the health monitor's *Loop satisfies it
 // as it is. Whoever took the loop from the watchdog closes it once Stop has
 // returned.
 type Loop interface {

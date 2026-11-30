@@ -14,7 +14,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node/api"
 	"github.com/cubbit/dittofs/internal/prof"
-	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/prometheus/client_golang/prometheus"
@@ -24,7 +24,7 @@ import (
 // watched loop, and a registry holding a series labelled with a share's name.
 type node struct {
 	clock         *sim.TestClock
-	loop          *health.Loop
+	loop          *monitor.Loop
 	ready         atomic.Value // the node's readiness word
 	addr, metrics string
 }
@@ -33,7 +33,7 @@ func start(t *testing.T) *node {
 	t.Helper()
 	n := &node{clock: sim.NewTestClock(time.Unix(0, 0))}
 	n.ready.Store("ready")
-	wd := health.NewWatchdog(n.clock)
+	wd := monitor.NewWatchdog(n.clock)
 	n.loop = wd.Loop("reconcile")
 	reg := metrics.New("test", "test")
 	share := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "dittofs_engine_test_bytes", Help: "a share's figure"}, []string{"share"})
@@ -124,7 +124,7 @@ func TestHealthAnswers(t *testing.T) {
 func TestStalledWatchdog(t *testing.T) {
 	n := start(t)
 	for range 4 {
-		n.clock.Advance(health.IdleEvery)
+		n.clock.Advance(monitor.IdleEvery)
 		n.loop.Idle()
 	}
 	if got := raw(t, n.addr, "/health/ready"); got != answer("200 OK", "ready") {

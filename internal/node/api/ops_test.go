@@ -17,6 +17,7 @@ import (
 	"github.com/cubbit/dittofs/internal/node/api"
 	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/google/uuid"
@@ -563,7 +564,7 @@ func (r *raised) Conditions(dst []health.Condition) []health.Condition {
 // conditions the evaluator holds, each with its cause, as they are set and
 // cleared, while /health/ready stays one word.
 func TestHealthDetail(t *testing.T) {
-	var ev health.Evaluator
+	var ev monitor.Evaluator
 	src := &raised{}
 	ev.Add(src)
 	var word atomic.Value
