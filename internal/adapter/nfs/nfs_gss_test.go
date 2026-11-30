@@ -600,8 +600,8 @@ func TestAContextLivesInItsAdapterAlone(t *testing.T) {
 }
 
 // The principal SignIn bound is the context's for its life: once the
-// Kerberos name moves to another record, the next call on the context still
-// acts as the first, while a new INIT binds the second. Catches a name
+// Kerberos name moves to another record and a new INIT binds the second,
+// the next call on the first context still acts as the first. Catches a name
 // mapped again on a call.
 func TestAContextKeepsThePrincipalItSignedInAs(t *testing.T) {
 	f := newGSSFixture(t, 1<<20)
@@ -625,9 +625,9 @@ func TestAContextKeepsThePrincipalItSignedInAs(t *testing.T) {
 	if _, err := cp.PutUser(ctx, dave, 0, entity.Alloc{}); err != nil {
 		t.Fatal(err)
 	}
+	moved := f.setUp(t, c, "carol")
 	rep, err := c.DoGSS(within(t), g, nfsclient.GSSSvcNone, getattr)
 	served(t, "a call on carol's context", rep, err)
-	moved := f.setUp(t, c, "carol")
 	rep, err = c.DoGSS(within(t), moved, nfsclient.GSSSvcNone, getattr)
 	served(t, "a call on the new context", rep, err)
 	got := s.rows.take()
