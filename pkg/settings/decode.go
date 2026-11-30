@@ -97,22 +97,6 @@ func (r *refusal) Unwrap() error {
 	return r.kind
 }
 
-// Rule is the rule a refusal of the table names, after the object member it
-// sits in when there is one: its line without the scope and key, printable
-// as the line is (RFC 13 §6). It is empty for any other error.
-func Rule(err error) string {
-	var r *refusal
-	if !errors.As(err, &r) {
-		return ""
-	}
-
-	if r.fault.name != "" {
-		return r.fault.name + ": " + r.fault.rule
-	}
-
-	return r.fault.rule
-}
-
 // fault is what a value broke: the name of the innermost object member it
 // sits in, quoted, or none for the row's value itself, and the rule, worded
 // by the decode and never by a decoder it calls.
