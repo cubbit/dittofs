@@ -218,7 +218,7 @@ numbered so that subtasks and tests can cite them.
 | R12 | One record kind for both minor versions: a `SETCLIENTID` for a name `EXCHANGE_ID` confirmed, or the reverse, is a new `Boot`, a reboot confirmed as any is | MUST | RFC 21 §3.5 (one record kind) | T8.3, T8.10 |
 | R67 | An `EXCHANGE_ID` with `EXCHGID4_FLAG_UPD_CONFIRMED_REC_A` makes no proposal: with no confirmed record for the owner it is `NFS4ERR_NOENT`, with another verifier `NFS4ERR_NOT_SAME`, from another principal `NFS4ERR_PERM`, and otherwise answers the confirmed client ID as R7 does, `eir_sequenceid` included | MUST | RFC 8881 §18.35.4, items 6 to 9; pynfs `EID6` to `EID6h` | T8.3 |
 | R76 | An `EXCHANGE_ID` or a `SETCLIENTID` naming an owner whose confirmed record has `Protect` set runs Q4's proof check before principals are compared; a caller that fails it is another principal, so R9 answers it `NFS4ERR_CLID_INUSE` whatever its verifier, and under `UPD_CONFIRMED_REC_A` R67 answers it `NFS4ERR_PERM`, or `NFS4ERR_NOT_SAME` with another verifier, which item 8 answers any principal; none leaves a `Pending` or a mutating call, the new-verifier case too: open state refuses a protected name to a caller that does not prove it, at `Propose` and again at the `Connect` that confirms, so `NFS4ERR_NOT_SAME` of `UPD_CONFIRMED_REC_A` is the by-name read's. `SETCLIENTID_CONFIRM` needs no check of its own: a failing caller's proposal, if it has one, is refused at the `Connect` (one made before the record was protected too), as is a `Connect` with no proposal; the protected client's own ID is NFSv4.1's, which R74 refuses it | MUST | RFC 8881 §18.35.3 (`SP4_MACH_CRED`: "MUST also use the same machine credential"), §18.35.4, items 8 and 9 | T8.3, T8.10 |
-| R13 | The client fields map as §11.4 says: `Name` from `co_ownerid` or the `nfs_client_id4` id, `Boot` from the verifier, the adapter's own confirm (D3), drawn before `Propose` and kept in the proposal's bytes, sent as the NFSv4.0 confirm verifier or, its low 32 bits, as `eir_sequenceid` (§11.4's two `Pending.Confirm` rows amended, §9), `Protect` set for `SP4_MACH_CRED`, and `Recovery` the adapter's pick, `RecoverStatus` for NFSv4.1 and `RecoverRefusal` for NFSv4.0, since `Connect` refuses a zero one `ErrInvalid` and `ReclaimComplete` acts only for `RecoverStatus` | MUST | RFC 21 §4.1, §11.4 (client table, amended); RFC 17 §3.0 (`ClientInfo.Recovery`); RFC 14 §2.9 (`Pending.Adapter`) | T8.3, T8.4, T8.10 |
+| R13 | The client fields map as §11.4 says: `Name` from `co_ownerid` or the `nfs_client_id4` id, `Boot` derived from the verifier and the call it came by (§11.4), the adapter's own confirm (D3), drawn before `Propose` and kept in the proposal's bytes, sent as the NFSv4.0 confirm verifier or, its low 32 bits, as `eir_sequenceid` (§11.4's two `Pending.Confirm` rows amended, §9), `Protect` set for `SP4_MACH_CRED`, and `Recovery` the adapter's pick, `RecoverStatus` for NFSv4.1 and `RecoverRefusal` for NFSv4.0, since `Connect` refuses a zero one `ErrInvalid` and `ReclaimComplete` acts only for `RecoverStatus` | MUST | RFC 21 §4.1, §11.4 (client table, amended); RFC 17 §3.0 (`ClientInfo.Recovery`); RFC 14 §2.9 (`Pending.Adapter`) | T8.3, T8.4, T8.10 |
 | R14 | `SP4_NONE` and `SP4_MACH_CRED` are accepted (`SP4_MACH_CRED` over a flavor other than `RPCSEC_GSS` as Q5 settles); `SP4_SSV` is refused `NFS4ERR_ENCR_ALG_UNSUPP` | MUST | RFC 21 §3.3 | T8.3 |
 | R15 | Under `SP4_MACH_CRED`, an operation in `spo_must_enforce` from any caller but `Owner` proved under `RPCSEC_GSS` integrity or privacy is `NFS4ERR_ACCESS` (an `AUTH_SYS` caller whose uid maps to `Owner` included), `CREATE_SESSION` on its new and its replay path included, which the reply's `spo_must_enforce` names whatever the client sent (RFC 8881 §18.35.3: the result may differ from the request), and `EXCHANGE_ID` answered as R76 says; whatever the bitmap, `DESTROY_SESSION` and `DESTROY_CLIENTID` are refused `NFS4ERR_WRONG_CRED`, the status RFC 8881's error table lists for each, and `BIND_CONN_TO_SESSION` `NFS4ERR_ACCESS` (where the check runs as Q4 settles) | MUST | RFC 21 §11.4 (`Adapter` bytes, `Protect`); RFC 8881 §18.34.3, §18.37.3 ("using RPCSEC_GSS privacy or integrity"), §15.2; for `DESTROY_CLIENTID`, open state's `Destroy`, which checks `Owner` whatever the bitmap (R52) | T8.3, T8.4, T8.9 |
 | R16 | Every gateway node returns the same `server_scope` and `so_major_id`, the installation's, and a `so_minor_id` of its own (single-node half); the node fills `Deps.Server` at build | MUST | RFC 21 §3.3, §12 (N2); RFC 16 §2.3 (`Installation`) | T8.3 |
@@ -231,9 +231,9 @@ numbered so that subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R21 | The fore channel offers at most 64 slots and the back channel 16; `CREATE_SESSION` grants the lesser of the ask and these, fewer where the pool cannot charge them, at least one, and where it cannot charge one answers `NFS4ERR_DELAY` | MUST | RFC 21 §3.1; RFC 24 §4.5 | T8.4 |
-| R22 | A session is charged to the connection-state pool its fixed session cost, a fixed slot cost per slot of each channel and its fore channel's reply cache, slots times the cached size, decided on the sum; every slot the client retires releases its charge, which under D8 never happens: a client retires slots only after the server lowers `sr_target_highest_slotid` (RFC 8881 §2.10.6.1), so the charge is held for the session's life | MUST | RFC 24 §4.5 | T8.4, T8.5 |
-| R23 | `ca_maxoperations` is the lesser of the ask and the compound cap of 128; a `COMPOUND` on the session longer than granted is refused `NFS4ERR_TOO_MANY_OPS` before any of its operations runs | MUST | RFC 21 §3.1, §11.5 (the compound cap) | T8.4, T8.7 |
+| R21 | The fore channel offers at most 64 slots; `CREATE_SESSION` grants the lesser of the ask and that, fewer where the pool cannot charge them, at least one, and where it cannot charge one answers `NFS4ERR_DELAY`; the back channel's `ca_maxrequests` and `ca_maxoperations` echo the client's offer, the node's limit of 16 callbacks in flight bounding only what it sends (R7 of E10) | MUST | RFC 21 §3.1; RFC 8881 §18.36.3; RFC 24 §4.5 | T8.4 |
+| R22 | A session is charged to the connection-state pool its fixed session cost, a fixed slot cost per slot of each channel (the back channel at most 16 slots, its echo never reduced) and its fore channel's reply cache, slots times the cached size, decided on the sum; every slot the client retires releases its charge, which under D8 never happens: a client retires slots only after the server lowers `sr_target_highest_slotid` (RFC 8881 §2.10.6.1), so the charge is held for the session's life | MUST | RFC 24 §4.5 | T8.4, T8.5 |
+| R23 | A fore channel's `ca_maxoperations` is the lesser of the ask and the compound cap of 128; a `COMPOUND` on the session longer than granted is refused `NFS4ERR_TOO_MANY_OPS` before any of its operations runs | MUST | RFC 21 §3.1, §11.5 (the compound cap) | T8.4, T8.7 |
 | R24 | `ca_maxresponsesize_cached` is the lesser of the ask and 8 KiB, so a session's fore-channel cache never exceeds 64 × 8 KiB | bound | RFC 21 §3.1, §12 (N11) | T8.4 |
 | R25 | `ca_maxrequestsize` and `ca_maxresponsesize` derive from the one transfer size: at most the record cap, `1 MiB + 4 KiB` | MUST | RFC 21 §2.3 | T8.4 |
 | R26 | `CREATE_SESSION` is sequenced by the record's one-slot replay: a `csa_sequence` equal to the stored one is answered the stored reply and writes nothing; an equal one with no stored reply, a fresh record's, is `NFS4ERR_SEQ_MISORDERED`; one more builds the session and calls `AddSession` with the bytes read and the new sequence and reply in one step, the confirming case comparing the `Pending` proposal's sequence; `RecordChanged` drops the built session and decides again over the record it was handed, at most twice per request (D3); any other is `NFS4ERR_SEQ_MISORDERED` | MUST | RFC 21 §3.5, §11.4 (`AddSession`), §11.5 (`RecordChanged`); RFC 8881 §18.36.4 | T8.4 |
@@ -441,8 +441,7 @@ reclaims themselves and stale stateids (E9); the lease owner and `Reach.Sessions
   never a status alone. On success it marks the slot's next sequence, which `Store` commits with
   the caller's key and, under `sa_cachethis`, the reply: the slot advances whether or not the reply
   is kept (R73). `core` calls `Store` for a `COMPOUND` only when a member that ran has a `Cacheable`
-  row (E3's D5, R26 and Q5, the condition RFC 20 §4.7's amendment in E3's Q2's pull request
-  carries), and the `COMPOUND` row is
+  row (E3's D5, R26 and Q5, the condition RFC 20 §4.7 now carries, merged in #6239), and the `COMPOUND` row is
   not `Cacheable`, so the `SEQUENCE` row is: every compound whose `SEQUENCE` ran reaches `Store`,
   whatever its later members answer, since E3 counts a member that ran, not the compound's last
   status, and so a `CREATE` stored before a later delay is still stored there too. `Store` commits
@@ -870,7 +869,7 @@ internal/adapter/nfs/
     T8.1's value; `Create`; `AddSession` with the bytes read and the new sequence and reply;
     `RecordChanged` ending the session and deciding again, at most twice, then `NFS4ERR_DELAY`, and
     any other `AddSession` error ending the built session, its charge released (D3);
-    `NFS4ERR_TOOSMALL` for a `ca_maxoperations` of 0 or a `ca_maxresponsesize` below a lone
+    `NFS4ERR_TOOSMALL` for a fore channel `ca_maxoperations` of 0 or a `ca_maxresponsesize` below a lone
     `SEQUENCE` reply (R71); the grants of R21 to R25 with RFC 21
     §3.1's two `ponytail:` notes; the back channel's security (D11) and, under
     `CONN_BACK_CHAN`, `Bind` and then `Connect` again before the reply; drain role none. `nfs.go` builds the registry
@@ -883,8 +882,9 @@ internal/adapter/nfs/
     `BackChannel`, and E12's T12.4 (`Fore.Slots`).
 - **Acceptance criteria:**
   - A confirming `CREATE_SESSION` calls `Connect` with the proposal and T8.1's value, then
-    `AddSession`, and its reply grants min(ask, 64) fore slots, min(ask, 16) back slots,
-    min(ask, 8 KiB) cached, min(ask, 128) operations, min(ask, `1 MiB + 4 KiB`) for each size.
+    `AddSession`, and its reply grants min(ask, 64) fore slots,
+    min(ask, 8 KiB) cached, min(ask, 128) fore operations, min(ask, `1 MiB + 4 KiB`) for each size,
+    and echoes the back channel's `ca_maxrequests` and `ca_maxoperations` unchanged.
   - With the connection-state pool holding room for three slots, a session asking 64 is granted
     three; with room for none, `NFS4ERR_DELAY` and nothing written.
   - A replay of the same `csa_sequence` answers the stored reply byte for byte and calls nothing
@@ -901,7 +901,7 @@ internal/adapter/nfs/
   - A confirm whose `Connect` is answered `ErrStaleClient` on every call, no record holding the ID,
     is `NFS4ERR_STALE_CLIENTID` after exactly one `Connect`, and its resend calls none.
   - A resend of a fresh record's `csa_sequence`, `eir_sequenceid` − 1, is `NFS4ERR_SEQ_MISORDERED`.
-  - `ca_maxoperations` 0, or a `ca_maxresponsesize` below a lone `SEQUENCE` reply, is
+  - A fore channel `ca_maxoperations` of 0, or a `ca_maxresponsesize` below a lone `SEQUENCE` reply, is
     `NFS4ERR_TOOSMALL` with nothing written.
   - `csa_sequence` 0 after a stored 0xFFFFFFFF is "one more" and builds the session.
   - A `CREATE_SESSION` naming a client ID `SETCLIENTID_CONFIRM` confirmed, or one a `SETCLIENTID`
@@ -1526,7 +1526,7 @@ Gaps and assumptions, not questions:
   for a retransmission from another user (R69, T8.5) and §18.37.3's `DESTROY_SESSION` last in its
   own session's compound (R70, T8.9), none of which RFC 21 names.
 - **The slot's commit rides on E3's per-member `Store` condition** (its D5, R26 and Q5, carried
-  by RFC 20 §4.7's amendment in E3's Q2's pull request): with the `SEQUENCE` row `Cacheable`, it needs
+  by RFC 20 §4.7's text, merged in #6239): with the `SEQUENCE` row `Cacheable`, it needs
   no further `core` change or RFC text. Were that amendment to judge a `COMPOUND` by its last
   status instead, a compound whose later member answered `NFS4ERR_DELAY` would skip `Store` and
   break R73, so the amendment's text keeps "a member that ran".
@@ -1569,10 +1569,9 @@ Gaps and assumptions, not questions:
   own, D13), is exported by E9's T9.7.
 - **E11's Q5, `priv`.** E11 asks whether RFC 21 drops `priv` from §6.2 and §11.4. T8.2 keeps the
   field as RFC 21 has it; if the answer drops it, T8.2 drops it before any record is written.
-- **Which pull request carries which RFC amendment.** Q1's `Deps.Server`, Q2's `Invocation.Bound`,
-  and Q3's `Conn.SetSession` go in the programme's one RFC 20 pull request, which E3's Q2 opens
-  for `Conn.Remote` and E11's Q2 joins with `Conn.Local`; if that one has merged, this epic's
-  document pull request opens the next and later epics join it. Q4's `Clients.Owns` goes in an
+- **Which pull request carries which RFC amendment.** Q1's `Deps.Server` merged in #6637 and E3's `Conn.Remote` in #6239. Q2's `Invocation.Bound` returning an error and Q3's `Conn.SetSession`
+  go in the next RFC 20 pull request, not opened yet, which E11's Q2 joins with `Conn.Local` and
+  later epics join. Q4's `Clients.Owns` goes in an
   RFC 17 pull request (with RFC 14's under (b)); Q5's RFC 21 §3.3 sentence, Q6's RFC 24 §4.5 one,
   the §13 row and the §3.5 gaps above, and §14's rows for §1.2's two counters, go in batch two's
   one RFC 21 pull request (RFC 24's

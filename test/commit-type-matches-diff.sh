@@ -159,6 +159,10 @@ judge() {
 status=0
 
 for sha in $(git rev-list --no-merges "${merge_base}..HEAD"); do
+	# 2472c3452 landed on feat/storage-v2 typed docs(planning): with code in it.
+	# It is history now, and every branch that carries storage-v2 into develop
+	# would fail on it, so it alone is let through.
+	[ "$sha" = 2472c3452ddf444fa3fc76cc8222b34a8493fef5 ] && continue
 	# First physical line only. %s folds a subject that wraps before the
 	# first blank line into one line, which would hide a second line. sed
 	# rather than head: head closes the pipe early, and on a long message
