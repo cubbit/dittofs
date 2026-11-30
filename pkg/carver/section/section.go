@@ -6,8 +6,10 @@
 package section
 
 import (
+	"math"
 	"strings"
 
+	"github.com/cubbit/dittofs/internal/bytesize"
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/carver/carve"
 )
@@ -21,9 +23,11 @@ import (
 const Prefix = "carver"
 
 // Settings is a namespace's Target, bound once the namespace holds content,
-// since a new Target cuts the same bytes into other chunks (RFC 2 §3.6).
+// since a new Target cuts the same bytes into other chunks (RFC 2 §3.6). It is
+// a size, so it is written as RFC 13 Appendix B writes every size: a whole
+// number and a unit (256KiB), or a JSON integer of bytes.
 type Settings struct {
-	Target int `json:"target" class:"bound"`
+	Target bytesize.ByteSize `json:"target" class:"bound"`
 }
 
 // Default is the section's value where no row sets the key: RFC 13 Appendix
@@ -37,7 +41,12 @@ func Default() Settings {
 // carver.ErrInvalidSettings and its text names the field, target, since the
 // settings table prints it under the section's key, carver.
 func (s Settings) Validate() error {
-	if err := carve.CheckTarget(s.Target); err != nil {
+	// A size past int's range wraps negative, which CheckTarget refuses.
+	target := -1
+	if s.Target <= math.MaxInt {
+		target = int(s.Target)
+	}
+	if err := carve.CheckTarget(target); err != nil {
 		return refusal{err}
 	}
 
@@ -45,11 +54,11 @@ func (s Settings) Validate() error {
 }
 
 // refusal is CheckTarget's error, its text keyed by the field rather than by
-// the carver's sentinel.
+// the carver's sentinel, and naming the field once.
 type refusal struct{ err error }
 
 func (r refusal) Error() string {
-	return "target: " + strings.TrimPrefix(r.err.Error(), carver.ErrInvalidSettings.Error()+": ")
+	return "target: " + strings.TrimPrefix(r.err.Error(), carver.ErrInvalidSettings.Error()+": Target ")
 }
 
 func (r refusal) Unwrap() error { return r.err }

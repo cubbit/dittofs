@@ -2,10 +2,12 @@ package section_test
 
 import (
 	"errors"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/bytesize"
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/carver/carve"
 	"github.com/cubbit/dittofs/pkg/carver/internal/carvetest"
@@ -18,20 +20,20 @@ import (
 // section's key, which a second "carver:" would repeat.
 func TestValidate(t *testing.T) {
 	for _, target := range carvetest.Targets {
-		if err := (section.Settings{Target: target}).Validate(); err != nil {
+		if err := (section.Settings{Target: bytesize.ByteSize(target)}).Validate(); err != nil {
 			t.Errorf("Validate(Target %d) = %v, want nil", target, err)
 		}
 	}
 
-	for _, target := range []int{48 << 10, 96 << 10, 32 << 10, 8 << 20, 0, -1, 64<<10 + 1, 3 << 20, 1 << 30} {
+	for _, target := range []bytesize.ByteSize{48 << 10, 96 << 10, 32 << 10, 8 << 20, 0, 64<<10 + 1, 3 << 20, 1 << 30, 1<<63 + 256<<10, math.MaxUint64} {
 		err := (section.Settings{Target: target}).Validate()
 		if !errors.Is(err, carver.ErrInvalidSettings) {
 			t.Errorf("Validate(Target %d) = %v, want ErrInvalidSettings", target, err)
 			continue
 		}
 
-		if msg := err.Error(); !strings.HasPrefix(msg, "target: ") || strings.Contains(msg, "carver") {
-			t.Errorf("Validate(Target %d) says %q, want it keyed by target and not naming the section", target, msg)
+		if msg := err.Error(); !strings.HasPrefix(msg, "target: ") || strings.Contains(msg, "carver") || strings.Contains(msg, "Target") {
+			t.Errorf("Validate(Target %d) says %q, want it keyed by target once and not naming the section", target, msg)
 		}
 	}
 }
@@ -45,7 +47,10 @@ func TestValidateAgreesWithCheckTarget(t *testing.T) {
 	}
 
 	for _, target := range targets {
-		got := errors.Is((section.Settings{Target: target}).Validate(), carver.ErrInvalidSettings)
+		if target < 0 {
+			continue
+		}
+		got := errors.Is((section.Settings{Target: bytesize.ByteSize(target)}).Validate(), carver.ErrInvalidSettings)
 		want := errors.Is(carve.CheckTarget(target), carver.ErrInvalidSettings)
 		if got != want {
 			t.Errorf("Target %d: Validate refuses %v, CheckTarget refuses %v", target, got, want)
@@ -70,8 +75,11 @@ func TestDefault(t *testing.T) {
 // names no location, so no store gate applies.
 func TestTargetTags(t *testing.T) {
 	typ := reflect.TypeFor[section.Settings]()
-	if typ.NumField() != 1 || typ.Field(0).Name != "Target" {
-		t.Fatalf("Settings has %d fields, the first %q, want exactly Target", typ.NumField(), typ.Field(0).Name)
+	if typ.NumField() != 1 {
+		t.Fatalf("Settings has %d fields, want exactly Target", typ.NumField())
+	}
+	if typ.Field(0).Name != "Target" {
+		t.Fatalf("Settings' one field is %q, want Target", typ.Field(0).Name)
 	}
 
 	f := typ.Field(0)
