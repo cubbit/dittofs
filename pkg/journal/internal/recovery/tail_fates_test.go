@@ -275,7 +275,7 @@ func TestTailsClassifyEverySegmentFate(t *testing.T) {
 	// synced-through, and its sole wrong end cuts as a torn tail below
 	// which no acknowledged record sits, as the pinning row at this file's
 	// end holds.
-	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: 2, Class: segment.Content}}; !slices.Equal(got, want) {
+	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: 2, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Errorf("the re-adopted spares got %v, want %v", got, want)
 	}
 	if len(st.Tails.Fates) != 2 || len(st.Tails.Damaged) != 0 {
@@ -294,7 +294,7 @@ func TestTheTopologyIgnoresNamesOfSegmentsNotOnDisk(t *testing.T) {
 	// Segment 6's claim of a predecessor no directory holds seals nothing,
 	// and its record-less take is the spares phase's: re-adopted, so it
 	// keeps no fate.
-	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: 6, Class: segment.Content}}; !slices.Equal(got, want) {
+	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: 6, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Errorf("the re-adopted spares got %v, want %v", got, want)
 	}
 }
@@ -374,7 +374,7 @@ func TestTwoSuccessorsMayNameOnePredecessor(t *testing.T) {
 	// unnamed segment's tail proven on the device, its synced drops still
 	// corrupt by their own synced-through — the pinning row beside the
 	// classing's own test holds.
-	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: 2, Class: segment.Content}, {ID: 3, Class: segment.Content}}; !slices.Equal(got, want) {
+	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: 2, Class: segment.Content, Grade: segment.Allocated}, {ID: 3, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Errorf("the re-adopted spares got %v, want %v", got, want)
 	}
 }
@@ -489,7 +489,7 @@ func TestTheOpenAfterAZeroedNamingSuccessorNamesThePredecessorTruthfully(t *test
 	// wrong with its end, so it is damaged and sealed; the synced drop it
 	// holds is corrupt; and W is adopted with its two slots zeroed.
 	st := runTails(t, r)
-	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: 2, Class: segment.Content}}; !slices.Equal(got, want) {
+	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: 2, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Fatalf("spares: the take naming P got adoptions %v, want %v", got, want)
 	}
 	if wq := r.fileBytes(format.SegmentName(2)); anyHeaderByte(wq) {
@@ -526,7 +526,7 @@ func TestTheOpenAfterAZeroedNamingSuccessorNamesThePredecessorTruthfully(t *test
 	// W is a zero-header spare again — a candidate that re-adopts clean —
 	// and nothing but the predecessor's cut wrote: the rest of the
 	// directory is the one the first open left.
-	if got, want := st2.Spares.Adopted, []AdoptedSpare{{ID: 2, Class: segment.Content}}; !slices.Equal(got, want) {
+	if got, want := st2.Spares.Adopted, []AdoptedSpare{{ID: 2, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Errorf("spares: the re-open's adoptions got %v, want %v", got, want)
 	}
 	for name, was := range before {
@@ -568,7 +568,7 @@ func TestATrailerProvenPredecessorReleasesItsTake(t *testing.T) {
 	plantTake(r, 2, 1) // W: the record-less take whose header names P
 
 	st := runTails(t, r)
-	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: 2, Class: segment.Content}}; !slices.Equal(got, want) {
+	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: 2, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Fatalf("spares: the take naming a trailer-proven predecessor got adoptions %v, want %v: the trailer settles P's end on its own bytes", got, want)
 	}
 	if got := st.Spares.Held; len(got) != 0 {
@@ -591,7 +591,7 @@ func TestATrailerProvenPredecessorReleasesItsTake(t *testing.T) {
 	if len(st2.Tails.Damaged) != 0 {
 		t.Errorf("tails: the second open's Damaged got %v, want none: the unnamed re-prove cuts the rotted marker as a torn tail, never a damage report", st2.Tails.Damaged)
 	}
-	if got, want := st2.Spares.Adopted, []AdoptedSpare{{ID: 2, Class: segment.Content}}; !slices.Equal(got, want) {
+	if got, want := st2.Spares.Adopted, []AdoptedSpare{{ID: 2, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Errorf("spares: the re-open's adoptions got %v, want %v: W is a zero-header spare again, adopting clean", got, want)
 	}
 	for name, was := range before {

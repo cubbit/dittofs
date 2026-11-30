@@ -171,6 +171,15 @@ func spareCandidates(att Attached, scans []segmentScan, named map[core.SegmentID
 // unseen.
 type allocProber interface{ Allocated() (bool, error) }
 
+// gradeProber is the platform's optional grade query, asserted beside
+// allocProber: whether every byte of a whole candidate lies in a written
+// extent, the conditioned grade, or some extent is still unwritten, the
+// allocated grade. The Linux platform's file answers it from the same
+// extent report, and the phase conditions a whole candidate it answers
+// allocated before adopting it (conditionSpare); a file that answers nothing
+// is adopted allocated, its platform keeping one grade.
+type gradeProber interface{ Written() (bool, error) }
+
 // Spares is what the spares phase did with the candidates it re-adopted:
 // each adoption, naming the id the allocator owns again and the class of the
 // pool's thirds a take draws it from, each id the phase unlinked, and each
@@ -205,11 +214,12 @@ type Spares struct {
 }
 
 // AdoptedSpare is one re-adopted spare: the id the allocator may take again,
-// and the class of the pool's thirds a take draws it from, recorded by the
-// spares phase from the pool's own targets.
+// the class of the pool's thirds a take draws it from, recorded by the
+// spares phase from the pool's own targets, and the grade its extents show.
 type AdoptedSpare struct {
 	ID    core.SegmentID
 	Class segment.Class // segment.Content | segment.Headroom | segment.Reserve
+	Grade segment.Grade // segment.Allocated | segment.Conditioned
 }
 
 // runSpares re-adopts the segments no verifying record of this journal
@@ -297,6 +307,7 @@ func runSpares(ctx context.Context, deps Deps, rd *reader, st *State, _ core.Jou
 		return err
 	}
 	take := make([]core.SegmentID, 0, len(cand)) // the whole candidates staged for zeroing
+	grades := make(map[core.SegmentID]segment.Grade, len(cand))
 	adopted := make([]AdoptedSpare, 0, len(cand))
 	var unlinked []core.SegmentID
 	for _, id := range cand {
@@ -312,7 +323,7 @@ func runSpares(ctx context.Context, deps Deps, rd *reader, st *State, _ core.Jou
 			unlinked = append(unlinked, id) // candidates ascend, so unlinked does too
 			continue
 		}
-		whole, qerr := spareWholeOnDisk(deps, id)
+		whole, grade, qerr := spareWholeOnDisk(deps, id)
 		if qerr != nil {
 			return qerr
 		}
@@ -320,6 +331,7 @@ func runSpares(ctx context.Context, deps Deps, rd *reader, st *State, _ core.Jou
 			unlinked = append(unlinked, id)
 			continue
 		}
+		grades[id] = grade
 		// candidates ascend, so take does too, and the i-th class is the
 		// i-th id's below.
 		take = append(take, id)
@@ -363,7 +375,16 @@ func runSpares(ctx context.Context, deps Deps, rd *reader, st *State, _ core.Jou
 				// themselves.
 				return err
 			}
-			adopted = append(adopted, AdoptedSpare{ID: id})
+			if grades[id] == segment.Allocated {
+				conditioned, err := conditionSpare(ctx, deps, id, sizes[id])
+				if err != nil {
+					return err
+				}
+				if conditioned {
+					grades[id] = segment.Conditioned
+				}
+			}
+			adopted = append(adopted, AdoptedSpare{ID: id, Grade: grades[id]})
 		}
 	}
 	// The removals run unproved by the sync: a power cut may resurrect a
@@ -423,15 +444,20 @@ func unlinkSpare(deps Deps, id core.SegmentID) error {
 
 // spareWholeOnDisk asks, where the platform reports the allocation of its
 // files, whether the device holds every byte of the candidate id's file
-// allocated and written: a cap-sized file whose middle a recycle's punch left
-// a hole in reads back zeros no size can tell from a made spare, and adopting
-// it would take writes a crash would lose into the hole. The file is opened
-// only for the query and no byte of it is read, written or zeroed: what it
-// fails the unlink answers, never a slot.
-func spareWholeOnDisk(deps Deps, id core.SegmentID) (bool, error) {
+// allocated: a cap-sized file whose middle a recycle's punch left a hole in
+// reads back zeros no size can tell from a made spare, and adopting it would
+// take writes a crash would lose into the hole. An unwritten extent is no
+// hole: it is allocated, reads as zeros, and a write into it needs no new
+// space, so a spare the maker left unwritten, or one a crash caught part-way
+// through its conditioning, is whole, of the allocated grade. A whole file's
+// grade is asked next, where the platform answers it: conditioned when every
+// extent is written, allocated otherwise or when nothing answers. The file is
+// opened only for the queries and no byte of it is read, written or zeroed:
+// what they fail the unlink answers, never a slot.
+func spareWholeOnDisk(deps Deps, id core.SegmentID) (bool, segment.Grade, error) {
 	f, err := deps.FS.Open(format.SegmentName(id))
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 
 	// ponytail: the Linux platform's file answers the allocation query by
@@ -446,6 +472,13 @@ func spareWholeOnDisk(deps Deps, id core.SegmentID) (bool, error) {
 	if p, ok := f.(allocProber); ok {
 		whole, err = p.Allocated()
 	}
+	grade := segment.Allocated
+	if p, ok := f.(gradeProber); ok && whole && err == nil {
+		var written bool
+		if written, err = p.Written(); written {
+			grade = segment.Conditioned
+		}
+	}
 
 	if err == nil {
 		err = f.Close()
@@ -456,7 +489,42 @@ func spareWholeOnDisk(deps Deps, id core.SegmentID) (bool, error) {
 	// A query the device refused fails the open naming the spare, as its
 	// own reads elsewhere do: adopting over a file whose allocation the
 	// device never answered would take a hole the open chose not to see.
-	return whole, err
+	return whole, grade, err
+}
+
+// conditionSpare writes zeros over every byte of the re-adopted spare id,
+// size bytes long, and syncs it, where its file answers the grade query: a
+// spare the maker left unwritten, or one a crash caught part-way through its
+// conditioning, is adopted conditioned, as the pool's stock is made. It
+// reports whether it wrote; a file that answers no grade is left as it is,
+// for its platform keeps one grade. A cancelled ctx stops the zeros between
+// two chunks. A failure or a cancellation fails the open, as a slot's
+// zeroing does, and the next open finds the spare allocated still and
+// conditions it again.
+//
+// decision: a re-adopted spare of the allocated grade is conditioned here, at
+// open, before the journal serves, rather than left to the pool's
+// conditioner: a stream's first segment is then conditioned whatever the
+// crash left, at a cost of one cap of writes per such spare in the open's
+// time. Overturned by opens seen waiting on many such spares, which would
+// leave them to the conditioner and condition only the ones a stream's first
+// take reaches.
+func conditionSpare(ctx context.Context, deps Deps, id core.SegmentID, size int64) (bool, error) {
+	f, err := deps.FS.Open(format.SegmentName(id))
+	if err != nil {
+		return false, err
+	}
+	_, graded := f.(gradeProber)
+	if graded {
+		err = segment.WriteZeros(ctx, f, size)
+		if err == nil {
+			err = f.Sync()
+		}
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return graded && err == nil, err
 }
 
 // zeroSpareSlots zeroes the two slots of the candidate id, file size bytes

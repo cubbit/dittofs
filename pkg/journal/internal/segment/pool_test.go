@@ -517,7 +517,7 @@ func TestPoolAdoptCountsTowardClassAtCap(t *testing.T) {
 		{ids[2], segment.Reserve},
 	}
 	for _, tc := range classes {
-		if err := p.Adopt(tc.id, tc.cls); err != nil {
+		if err := p.Adopt(tc.id, tc.cls, segment.Allocated); err != nil {
 			t.Fatalf("the adoption of %d into %s over the lowered maximum: %v", tc.id, tc.cls, err)
 		}
 	}
@@ -536,14 +536,14 @@ func TestPoolAdoptCountsTowardClassAtCap(t *testing.T) {
 
 	// The ids the file already holds are refused by the ledger, not the
 	// pool's classes: a spare is never adopted twice.
-	if err := p.Adopt(ids[0], segment.Content); !errors.Is(err, segment.ErrDuplicateID) {
+	if err := p.Adopt(ids[0], segment.Content, segment.Allocated); !errors.Is(err, segment.ErrDuplicateID) {
 		t.Fatalf("the second adoption of %d: %v, want ErrDuplicateID", ids[0], err)
 	}
-	if err := p.Adopt(0, segment.Content); !errors.Is(err, segment.ErrBadID) {
+	if err := p.Adopt(0, segment.Content, segment.Allocated); !errors.Is(err, segment.ErrBadID) {
 		t.Fatalf("the adoption of the null id: %v, want ErrBadID", err)
 	}
 	var bad segment.Class
-	if err := p.Adopt(core.SegmentID(7), bad); !errors.Is(err, segment.ErrBadClass) {
+	if err := p.Adopt(core.SegmentID(7), bad, segment.Allocated); !errors.Is(err, segment.ErrBadClass) {
 		t.Fatalf("the adoption of a bad class: %v, want ErrBadClass", err)
 	}
 
@@ -557,7 +557,7 @@ func TestPoolAdoptCountsTowardClassAtCap(t *testing.T) {
 	}
 
 	p.Start()
-	if err := p.Adopt(core.SegmentID(9), segment.Content); !errors.Is(err, segment.ErrStarted) {
+	if err := p.Adopt(core.SegmentID(9), segment.Content, segment.Allocated); !errors.Is(err, segment.ErrStarted) {
 		t.Fatalf("the adoption after Start: %v, want ErrStarted", err)
 	}
 
@@ -1737,7 +1737,7 @@ func TestPoolWantRecycleReservesTheShortestClassFirst(t *testing.T) {
 		// so the test carries that step too: the spare the recycle answers is
 		// adopted into the ledger, then handed to the pool.
 		id := core.SegmentID(99)
-		if err := p.Adopt(id, segment.Content); err != nil && !errors.Is(err, segment.ErrStarted) {
+		if err := p.Adopt(id, segment.Content, segment.Allocated); err != nil && !errors.Is(err, segment.ErrStarted) {
 			t.Fatalf("the adopted landing of the recycled spare: %v", err)
 		}
 		p.RecycledForTest(id, segment.Content)
@@ -2757,7 +2757,7 @@ func lowReservePool(t *testing.T) (*kit.Seam, *segment.Set, *segment.Pool) {
 	if err := errors.Join(f.Truncate(segCap), f.Sync(), f.Close(), seam.SyncDir()); err != nil {
 		t.Fatalf("write the adopted spare's file: %v", err)
 	}
-	if err := p.Adopt(3, segment.Reserve); err != nil {
+	if err := p.Adopt(3, segment.Reserve, segment.Allocated); err != nil {
 		t.Fatalf("Adopt(3, Reserve): %v", err)
 	}
 	p.Start()
@@ -2850,7 +2850,7 @@ func TestPoolHeadroomShortCountsTheSparesAnOpenBorrowed(t *testing.T) {
 
 	_, _, m := maker(t, 4, noMax)
 	p := segment.NewPool(m, segment.Targets{Headroom: 3}, nil, nil)
-	if err := p.Adopt(id, segment.Headroom); err != nil {
+	if err := p.Adopt(id, segment.Headroom, segment.Allocated); err != nil {
 		t.Fatalf("adopt: %v", err)
 	}
 	if got := p.Counters().HeadroomSparesShort; got != 0 {

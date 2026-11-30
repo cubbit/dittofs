@@ -61,6 +61,12 @@ type Deps struct {
 	// core whose wiring never named one; a negative threshold is a setting
 	// bug the sealer's constructor panics on.
 	IdleSealBytes int64
+	// ConditionSpares makes the pool condition its spares off the write
+	// path, measuring when it pays on Clock: true where the platform's
+	// allocation leaves a spare's extents unwritten
+	// (platform.ConditionsSpares). False keeps one grade, which is the
+	// behaviour of a core whose wiring named none.
+	ConditionSpares bool
 	// Check runs the checks open makes of the journal's mount and directory,
 	// which the read-only probe runs before it makes its spare. Nil runs
 	// none, which is right only for a core whose directory no open checked.
@@ -122,10 +128,12 @@ type OpenState struct {
 	BorrowedHeadroom int
 }
 
-// AdoptedSpare is one spare the open re-adopted and the class it fills.
+// AdoptedSpare is one spare the open re-adopted, the class it fills and the
+// grade its extents showed.
 type AdoptedSpare struct {
 	ID    core.SegmentID
 	Class segment.Class
+	Grade segment.Grade
 }
 
 // coreOptions are the test-only adjustments newCore applies before the layers
@@ -657,6 +665,9 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// retried when the spare is there rather than at the worker's next
 	// tick: a waiter on that window parks on the tick alone otherwise.
 	c.pool.OnSpare(d.SpareLanded)
+	if deps.ConditionSpares {
+		c.pool.SetConditioner(deps.Clock)
+	}
 	c.cache = segment.NewDescriptors(fs, format.SegmentName, budget)
 	if c.rec != nil {
 		c.pool.SetRecorder(c.rec)
@@ -669,7 +680,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// to stop.
 	if state.Open != nil {
 		for _, a := range state.Open.Spares {
-			if err := c.pool.Adopt(a.ID, a.Class); err != nil {
+			if err := c.pool.Adopt(a.ID, a.Class, a.Grade); err != nil {
 				return nil, err
 			}
 		}

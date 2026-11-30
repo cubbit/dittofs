@@ -797,7 +797,7 @@ func TestRollAHeadroomTakeTheLedgerRefusedIsNotAnsweredAsHeadroom(t *testing.T) 
 	targets := segment.Targets{Content: 0, Headroom: 1}
 	e := rollBuildMax(t, streamCap, targets, rollTargetsMax(streamCap, targets), adopted, func(e rollEnv) {
 		id := adopted
-		if err := e.pool.Adopt(id, segment.Headroom); err != nil {
+		if err := e.pool.Adopt(id, segment.Headroom, segment.Allocated); err != nil {
 			t.Fatalf("adopting the spare into the headroom class, accounted in the ledger: %v", err)
 		}
 		if _, derr := e.set.DropSpare(id); derr != nil {

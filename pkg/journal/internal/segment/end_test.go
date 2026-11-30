@@ -524,7 +524,7 @@ func TestEndARecycledSegmentsFailedAppend(t *testing.T) {
 
 	// The pool's Adopt accounts the spare in the ledger itself, the way
 	// open's re-adoption does.
-	if err := pool.Adopt(adopted, segment.Content); err != nil {
+	if err := pool.Adopt(adopted, segment.Content, segment.Allocated); err != nil {
 		t.Fatalf("the pool's Adopt: %v", err)
 	}
 

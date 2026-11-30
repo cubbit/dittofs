@@ -334,7 +334,7 @@ func TestSparesPhaseWithholdsACandidateASyncMarkNames(t *testing.T) {
 		t.Fatalf("spares: the open under a sync mark: %v", err)
 	}
 
-	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: plain, Class: segment.Content}}; !slices.Equal(got, want) {
+	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: plain, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Errorf("spares: under a mark naming %d the adoptions got %v, want %v: a candidate a mark names is withheld", marked, got, want)
 	}
 	if len(st.Spares.Unlinked) != 0 {
@@ -409,7 +409,7 @@ func TestSparesPhaseUnlinksAShortSpare(t *testing.T) {
 	if got, want := st.Spares.Unlinked, []core.SegmentID{half, empty}; !slices.Equal(got, want) {
 		t.Errorf("spares: the short spares' unlinking got %v, want %v, ascending by id", got, want)
 	}
-	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: whole, Class: segment.Content}}; !slices.Equal(got, want) {
+	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: whole, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Errorf("spares: the whole spare beside the short ones got adoptions %v, want %v", got, want)
 	}
 	for _, id := range []core.SegmentID{empty, half} {
@@ -492,7 +492,7 @@ func TestSparesPhaseUnlinksAnOverCapSpare(t *testing.T) {
 			if got, want := st.Spares.Unlinked, []core.SegmentID{over}; !slices.Equal(got, want) {
 				t.Errorf("spares: the over-cap spare's unlinking got %v, want %v", got, want)
 			}
-			if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: whole, Class: segment.Content}}; !slices.Equal(got, want) {
+			if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: whole, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 				t.Errorf("spares: the whole spare beside the over-cap one got adoptions %v, want %v", got, want)
 			}
 			if slices.Contains(r.listing(), format.SegmentName(over)) {
@@ -656,7 +656,7 @@ func TestSparesPhaseZeroesBothSlotsOfAnInterruptedRecycle(t *testing.T) {
 	if got, want := st.Rebuilt.Index.SegmentBytes(y), (index.SegmentBytes{}); got != want {
 		t.Errorf("spares: the rebuilt index holds bytes of the candidate %d, got %+v, want none: its old life verifies nowhere under the new id", y, got)
 	}
-	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: y, Class: segment.Content}}; !slices.Equal(got, want) {
+	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: y, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Errorf("spares: the re-adopted spares got %v, want %v", got, want)
 	}
 }
@@ -683,7 +683,7 @@ func TestSparesPhaseLeavesCleanSlotsUnwritten(t *testing.T) {
 	if got := r.seam.CallsFor(kit.OpSync, name); got != syncs {
 		t.Errorf("spares: a clean spare was synced, got %d syncs, want %d, the count before the run", got, syncs)
 	}
-	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: id, Class: segment.Content}}; !slices.Equal(got, want) {
+	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: id, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Errorf("spares: the all-zero spare was not adopted, got %v, want %v", got, want)
 	}
 	for _, f := range st.Tails.Fates {
@@ -743,7 +743,7 @@ func TestSparesPhaseFailsTheOpenWhenTheDirectorySyncFails(t *testing.T) {
 	// The fault is spent: the run takes the spares under a passing sync.
 	st := r.runCandidates()
 
-	want := []AdoptedSpare{{ID: ids[0], Class: segment.Content}, {ID: ids[1], Class: segment.Content}, {ID: ids[2], Class: segment.Content}}
+	want := []AdoptedSpare{{ID: ids[0], Class: segment.Content, Grade: segment.Allocated}, {ID: ids[1], Class: segment.Content, Grade: segment.Allocated}, {ID: ids[2], Class: segment.Content, Grade: segment.Allocated}}
 	if got := st.Spares.Adopted; !slices.Equal(got, want) {
 		t.Errorf("spares: the re-run's adoptions got %v, want %v, every whole candidate under a passing sync", got, want)
 	}
@@ -842,13 +842,13 @@ func TestSparesPhaseClassesAdoptedSparesIntoTheThreeClasses(t *testing.T) {
 			// class — the content target's two and every extra beside.
 			want := make([]AdoptedSpare, len(row.ids))
 			if len(row.ids) > 0 {
-				want[0] = AdoptedSpare{ID: row.ids[0], Class: segment.Reserve}
+				want[0] = AdoptedSpare{ID: row.ids[0], Class: segment.Reserve, Grade: segment.Allocated}
 			}
 			if len(row.ids) > 1 {
-				want[1] = AdoptedSpare{ID: row.ids[1], Class: segment.Headroom}
+				want[1] = AdoptedSpare{ID: row.ids[1], Class: segment.Headroom, Grade: segment.Allocated}
 			}
 			for i := 2; i < len(row.ids); i++ {
-				want[i] = AdoptedSpare{ID: row.ids[i], Class: segment.Content}
+				want[i] = AdoptedSpare{ID: row.ids[i], Class: segment.Content, Grade: segment.Allocated}
 			}
 			if got := st.Spares.Adopted; !slices.Equal(got, want) {
 				t.Errorf("spares: the adoptions' classes got %v, want %v, the fill order reserve, headroom, content over ids ascending", got, want)
@@ -1100,7 +1100,7 @@ func TestSparesPhaseUnlinksACandidateTheQueryAnswersNotWhole(t *testing.T) {
 	if got, want := st.Spares.Unlinked, []core.SegmentID{holed}; !slices.Equal(got, want) {
 		t.Errorf("spares: the not-whole candidate's unlinking got %v, want %v: the query, not the bytes or the size alone, is what finds it", got, want)
 	}
-	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: whole, Class: segment.Content}}; !slices.Equal(got, want) {
+	if got, want := st.Spares.Adopted, []AdoptedSpare{{ID: whole, Class: segment.Content, Grade: segment.Allocated}}; !slices.Equal(got, want) {
 		t.Errorf("spares: the whole spare beside it got adoptions %v, want %v", got, want)
 	}
 	if slices.Contains(r.listing(), format.SegmentName(holed)) {
@@ -1370,9 +1370,9 @@ func TestTheHeldTakesCountAheadOfTheAdoptedClasses(t *testing.T) {
 		want    []AdoptedSpare
 	}{
 		{"one held take occupies the headroom's only slot", []core.SegmentID{2}, 5,
-			[]AdoptedSpare{{ID: 5, Class: segment.Reserve}}},
+			[]AdoptedSpare{{ID: 5, Class: segment.Reserve, Grade: segment.Allocated}}},
 		{"a hold past the headroom consumes no deeper class", []core.SegmentID{2, 3}, 6,
-			[]AdoptedSpare{{ID: 6, Class: segment.Reserve}}},
+			[]AdoptedSpare{{ID: 6, Class: segment.Reserve, Grade: segment.Allocated}}},
 	} {
 		t.Run(leg.name, func(t *testing.T) {
 			r := newRig(t)
