@@ -6,9 +6,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -440,11 +442,10 @@ func allZero(b []byte) bool {
 }
 
 // The numbers the tests below read, from RFC 5531 section 9, RFC 7530
-// section 13 and RFC 8881 sections 15.1.2.4 and 15.1.2.5.
+// section 13 and RFC 8881 section 15.1.2.4.
 const (
 	serverFault = 10006 // NFS3ERR_SERVERFAULT and NFS4ERR_SERVERFAULT
 	nfs4Moved   = 10019 // NFS4ERR_MOVED
-	nfs4NoFH    = 10020 // NFS4ERR_NOFILEHANDLE
 	authTooWeak = 5     // AUTH_TOOWEAK
 )
 
@@ -652,7 +653,7 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 	// the refused flavour after its silence. No clock can be injected into a
 	// TCP read, so the read's deadline is the assertion that nothing is
 	// answered.
-	for _, tc := range []struct {
+	silence := []struct {
 		name string
 		call []byte
 	}{
@@ -668,21 +669,57 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 		{"an NFSv4 member's draining", call(79, progNFS, 4, 1, none, compound(9)...)},
 		{"NFSv4's procedure 6 moved", call(80, progNFS, 4, 6, none)},
 		{"NFSv4's procedure 7 draining", call(81, progNFS, 4, 7, none)},
-	} {
-		silent := dial(t, srv)
+	}
+	silents := make([]net.Conn, len(silence))
 
-		if _, err := silent.Write(fragments(tc.call, 1)); err != nil {
+	// Every call is written first and the twelve reads run side by side under
+	// one deadline, so the silences wait out 2 s once instead of twelve times
+	// in a row. A read that runs after the deadline passed would fail at once
+	// even with an answer queued, so none waits on another.
+	for i, tc := range silence {
+		silents[i] = dial(t, srv)
+
+		if _, err := silents[i].Write(fragments(tc.call, 1)); err != nil {
 			t.Fatal(err)
 		}
+	}
 
-		if err := silent.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
-			t.Fatal(err)
-		}
+	deadline := time.Now().Add(2 * time.Second)
 
-		var b [256]byte
+	type heard struct {
+		n   int
+		err error
+	}
 
-		if n, err := silent.Read(b[:]); !errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Errorf("%s: %d bytes %v, want nothing", tc.name, n, err)
+	heards := make([]heard, len(silence))
+
+	var wg sync.WaitGroup
+
+	for i := range silence {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			var b [256]byte
+
+			if err := silents[i].SetReadDeadline(deadline); err != nil {
+				heards[i].err = err
+
+				return
+			}
+
+			heards[i].n, heards[i].err = silents[i].Read(b[:])
+		}()
+	}
+
+	wg.Wait()
+
+	for i, tc := range silence {
+		silent := silents[i]
+
+		if !errors.Is(heards[i].err, os.ErrDeadlineExceeded) {
+			t.Errorf("%s: %d bytes %v, want nothing", tc.name, heards[i].n, heards[i].err)
 			continue // the connection is derailed by the answer itself
 		}
 
@@ -748,9 +785,7 @@ func TestACompoundWithNoFilehandleAnswersNoFileHandle(t *testing.T) {
 
 	start(t, srv)
 
-	tag := opaque([]byte("abcde"))
-
-	want := append(append(accepted(0x30, 0, nfs4NoFH), tag...), words(1, opAccess, nfs4NoFH)...)
+	want := golden(t, "rfc-nfs4-nofh-reply")
 
 	if got := ask(t, dial(t, srv), golden(t, "rfc-nfs4-nofh-call")); !bytes.Equal(got, want) {
 		t.Errorf("the COMPOUND answered %x, want %x", got, want)
