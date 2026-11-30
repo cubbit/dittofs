@@ -288,6 +288,9 @@ type Stream struct {
 	// holding no lock, before the append relocks for its reservation: the
 	// one point the new segment's room is read with no record reserved.
 	rolledHook func()
+	// rollerFirstHook runs, with no lock held, when an append parks behind a
+	// roller whose segment awaits its record. Nil outside the check that sets it.
+	rollerFirstHook func()
 
 	// decision: every field below is guarded by appendMu, the segment append
 	// domain of RFC 1 §8.2 — next, count, entries, the tracker, the active
@@ -304,13 +307,16 @@ type Stream struct {
 	count    int64 // records reserved in the active segment
 	// entries are the catalog entries of the segment's records, kept in
 	// completion order for the seal, which sorts them by offset.
-	entries  []format.CatalogEntry
-	tracker  tracker
-	id       core.SegmentID // 0 until a roll installs its segment
-	ref      Ref
-	rolling  chan struct{} // armed while one caller runs a roll for all
-	closed   bool
-	inflight sync.WaitGroup // the appends, syncs and seals Close waits for, added to under the lock
+	entries []format.CatalogEntry
+	tracker tracker
+	id      core.SegmentID // 0 until a roll installs its segment
+	ref     Ref
+	rolling chan struct{} // armed while one caller runs a roll for all
+	// rollerFirst says the segment a roll installed waits for its roller's
+	// record: set at the install, cleared when the roll's gate is lifted.
+	rollerFirst bool
+	closed      bool
+	inflight    sync.WaitGroup // the appends, syncs and seals Close waits for, added to under the lock
 
 	// readClosed is set by Close and read by ReadAt without a lock, so a read
 	// never takes appendMu: the flag lives outside the append domain on
@@ -331,8 +337,8 @@ type Stream struct {
 	// very section that moves any of its inputs (a reservation, a segment
 	// taking over, a seal's start, an end), so at every release of the lock
 	// it equals what the lock-held formula gives — except between a roll's
-	// install and the roller's own reservation, where it is zero: that room
-	// is the roller's record's before anyone else's.
+	// install and the roller's own reservation (rollerFirst), where it is
+	// zero: that room is the roller's record's before anyone else's.
 	room atomic.Int64
 
 	// idleClock is the clock the idle sealer installed, boxed so the
@@ -872,6 +878,21 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		// seal and refuses nothing for an ended segment either.
 		if s.sealState == sealSealing {
 			s.drained.Wait()
+			continue
+		}
+		// A segment a roll just installed takes its roller's record first:
+		// the roller's admission sized its pieces for it, and an append
+		// landing ahead of it would leave that record a roll its hold never
+		// counted. The roller lifts the gate and reserves under one hold of
+		// the lock, so this park ends with the roller's record in place.
+		if s.rollerFirst {
+			gate := s.rolling
+			s.appendMu.Unlock()
+			if s.rollerFirstHook != nil {
+				s.rollerFirstHook()
+			}
+			<-gate
+			s.appendMu.Lock()
 			continue
 		}
 
@@ -1456,11 +1477,12 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	s.tracker.reset(format.SegmentHeaderSize)
 	s.sealState = sealOpen
 	s.openSeg.Store(uint64(id))
-	// The new segment's room is the roller's first: the roll gate keeps every
-	// other append parked until the roller's own reservation, which stores
-	// the room it leaves. Published now, an admission would claim room the
-	// roller's already-admitted piece is about to fill, and size its own
-	// write one spare short.
+	// Zero until the roller's own reservation stores the room it leaves:
+	// rollerFirst parks every other append until then, and an admission
+	// reading the empty segment's room would claim what the roller's piece
+	// is about to fill and size its own write one spare short. A take that
+	// reads zero here holds a spare it may not need, which fails closed.
+	s.rollerFirst = true
 	s.room.Store(0)
 	// The new segment's own second-refusal state: the roll left a segment
 	// the stream ended — the one this segment replaces, whatever ended it,
@@ -1548,11 +1570,13 @@ var appendParkHook func()
 // the last such section to store it, which is the snapshot a read under the
 // lock would have taken at that instant and which an append may move on from
 // right after, exactly as it could once a locked read returned. Within one
-// segment the figure only falls, so a load that races a reservation returns
-// the larger, earlier figure: the room an append measured from it either
-// fills or rolls past, never exceeds, the ceiling the appends keep under
-// the lock. A seal or an end stores zero before its section releases the
-// lock, so no load after it returns the sealed segment's room.
+// segment the figure only falls once its roller's record is in, so a load
+// that races a reservation returns the larger, earlier figure: the room an
+// append measured from it either fills or rolls past, never exceeds, the
+// ceiling the appends keep under the lock. Before that record it reads zero,
+// the smaller figure, which only makes an admission hold a spare more. A
+// seal or an end stores zero before its section releases the lock, so no
+// load after it returns the sealed segment's room.
 func (s *Stream) Room() int64 {
 	return s.room.Load()
 }
@@ -1589,6 +1613,7 @@ func (s *Stream) rollSettle() {
 		close(s.rolling)
 		s.rolling = nil
 	}
+	s.rollerFirst = false
 }
 
 // Sync makes the writes of the active segment durable and advances the
