@@ -361,15 +361,6 @@ func notStorageKey(id string, fp [32]byte, storage []StorageKey) error {
 	return nil
 }
 
-// build is the provider of the master key key, named masterKeyID, over deps.
-func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
-	fk, err := newFileKey(masterKeyID, key, "")
-	if err != nil {
-		return nil, err
-	}
-	return overKeys(&keySet{cur: fk, held: map[[16]byte]*fileKey{masterKeyID: fk}}, deps), nil
-}
-
 // overKeys is the key-file provider holding set, over deps.
 func overKeys(set *keySet, deps Deps) *Provider {
 	kf := &fileCustody{records: deps.Records, rand: deps.Rand, storage: deps.StorageKeys}

@@ -276,7 +276,7 @@ func (p *Provider) wrapAgain(ctx context.Context, ns entity.NamespaceID, rows []
 	if len(seals) == 0 {
 		return nil
 	}
-	wraps, err := p.wrapWith(ctx, mk, seals...)
+	wraps, err := p.wrapOpened(ctx, mk, seals...)
 	if err != nil {
 		return err
 	}

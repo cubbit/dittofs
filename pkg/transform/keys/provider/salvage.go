@@ -40,7 +40,7 @@ func (p *Provider) WrapSalvageKey(ctx context.Context, export []byte) (key, wrap
 		return nil, nil, fmt.Errorf("provider: draw a salvage key: %w", err)
 	}
 
-	wraps, err := p.wrapWith(ctx, mk, sealIn{aad: wrapAAD(nil, kindSalvageKey, string(export)), key: key})
+	wraps, err := p.wrapOpened(ctx, mk, sealIn{aad: wrapAAD(nil, kindSalvageKey, string(export)), key: key})
 	if err != nil {
 		clear(key)
 		return nil, nil, err

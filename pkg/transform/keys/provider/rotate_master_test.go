@@ -555,3 +555,53 @@ func loadDataKeyID(t *testing.T, records KeyRecords, ns entity.NamespaceID) stri
 	t.Fatalf("namespace %s has no data key", ns)
 	return ""
 }
+
+// opensUnder is a fault over a real custody: a data key's wrap under master
+// key mk opens to another key than it sealed, as a new key file's custody
+// that seals but cannot open would leave it. Export keys open as they should,
+// so the writer's own unwrap of the keys object's export key does not catch
+// it.
+type opensUnder struct {
+	custody
+	mk [16]byte
+}
+
+func (o opensUnder) unwrap(ctx context.Context, stored, aad []byte) ([]byte, error) {
+	k, err := o.custody.unwrap(ctx, stored, aad)
+	if s, perr := parseStoredWrap(stored); err == nil && perr == nil && bytes.Equal(s.masterKeyID, o.mk[:]) && bytes.Contains(aad, []byte(keys.KindDataKey)) {
+		k[0] ^= 0xff
+	}
+	return k, err
+}
+
+// A rotation onto a master key whose wraps do not open to the keys they
+// sealed fails before it writes, and every record stays as it was, under the
+// old key. A re-wrap that commits wraps it never opened fails here.
+func TestARewrapUnderAKeyThatDoesNotOpenChangesNothing(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	p := r.provider(t, configOf(a, []masterKey{b}, a.pass))
+	ns := entity.NewNamespaceID()
+	create(t, p, records, ns, r.store, true)
+	pass, err := p.VerifyEscrow(ctx, readFile(t, b.path))
+	if err != nil {
+		t.Fatalf("VerifyEscrow of B's copy: %v", err)
+	}
+	if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass, pass)); err != nil {
+		t.Fatalf("Reconfigure making B current: %v", err)
+	}
+	before := loadRows(t, records, ns)
+	p.setCustody(opensUnder{custody: p.custody, mk: b.id})
+
+	if err := p.RotateMasterKey(ctx); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateMasterKey onto a key whose wraps do not open = %v, want ErrMaterialUnavailable", err)
+	}
+	if after := loadRows(t, records, ns); !sameRows(after, before) {
+		t.Errorf("records after the refused rotation = %s, want %s, unchanged", rowNames(after), rowNames(before))
+	}
+	allUnder(t, records, a.id, ns)
+}
