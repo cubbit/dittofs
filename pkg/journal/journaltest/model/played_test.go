@@ -148,6 +148,9 @@ type played struct {
 	// dropped holds the files a repack ran over after they held nothing:
 	// their records are gone, and another share may claim them.
 	dropped map[journal.FileID]bool
+
+	// reservations are the model's records of the reservations granted.
+	reservations []*Reserved
 }
 
 func newPlayed(t testing.TB) *played {
@@ -168,6 +171,7 @@ func (p *played) refuse(id journal.FileID, tag journal.ShareTag) error {
 
 // Forget drops every file of the share's tag, as a journal does.
 func (p *played) Forget(_ context.Context, i int) error {
+	p.lose(tagOf(i))
 	for _, id := range p.j.Forget(tagOf(i)) {
 		delete(p.dropped, id)
 	}
@@ -184,6 +188,16 @@ func (p *played) Repack(context.Context) error {
 	return nil
 }
 
+// lose drops every reservation of share i's tag, or of every share, as the
+// handle closing does.
+func (p *played) lose(tag journal.ShareTag) {
+	for _, r := range p.reservations {
+		if tag == 0 || r.tag == tag {
+			r.Lose()
+		}
+	}
+}
+
 func (p *played) Share(i int) Handle                  { return playedHandle{p, tagOf(i)} }
 func (p *played) View(i int) View                     { return modelView{p.j, tagOf(i)} }
 func (p *played) Floor() journal.Version              { return p.floor }
@@ -193,6 +207,7 @@ func (p *played) Crash(_ CrashKind, arg uint64) error { return p.restart(arg) }
 // restart crashes the journal and reopens it with a floor above every version
 // issued, keeping a state the crash allows that seed chooses.
 func (p *played) restart(seed uint64) error {
+	p.lose(0)
 	p.must(p.j.Crash())
 	p.floor = journal.Version{Counter: p.j.issued.Counter + 1}
 	p.must(p.j.Reopen(p.floor))
@@ -340,4 +355,56 @@ func (h playedHandle) Delete(_ context.Context, id journal.FileID) (journal.Vers
 
 func (h playedHandle) Settle(id journal.FileID, v journal.Version) {
 	h.p.must(h.p.j.Settle(h.tag, id, v))
+}
+
+// Reserve grants every ask of something: the played journal has no limit.
+func (h playedHandle) Reserve(n int64, writes int) (Reservation, error) {
+	var err error
+	if n <= 0 || writes <= 0 {
+		err = journal.ErrInvalidExtent
+	}
+	r, mis := h.p.j.Reserve(h.tag, n, writes, err)
+	h.p.must(mis)
+	if err != nil {
+		return nil, err
+	}
+	h.p.reservations = append(h.p.reservations, r)
+	return playedReservation{h, r}, nil
+}
+
+type playedReservation struct {
+	h playedHandle
+	r *Reserved
+}
+
+// WriteAt answers as the journal does, in its order: a dropped reservation
+// first, then another share's file, a zero-length write, a closed
+// reservation, and last the reservation's own holding, where it takes the
+// write whenever the model allows it.
+func (r playedReservation) WriteAt(_ context.Context, id journal.FileID, off int64, b []byte, mtime int64) (journal.Version, error) {
+	var v journal.Version
+	err := r.h.p.refuse(id, r.r.tag)
+	n := int64(len(b))
+	switch {
+	case r.r.state == reservedGone:
+		err = journal.ErrClosed
+	case err != nil || n == 0:
+	case r.r.state == reservedClosed:
+		err = journal.ErrClosed
+	case r.r.certainlyShort(n):
+		err = journal.ErrReservationExhausted
+	default:
+		v = r.h.p.issue()
+	}
+	r.h.p.must(r.h.p.j.ReservationWrite(r.r, id, off, b, mtime, v, err))
+	return v, err
+}
+
+func (r playedReservation) Close() error {
+	var err error
+	if r.r.state != reservedLive {
+		err = journal.ErrClosed
+	}
+	r.h.p.must(r.h.p.j.ReservationClose(r.r, err))
+	return err
 }

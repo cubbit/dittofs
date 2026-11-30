@@ -12,6 +12,7 @@ import (
 var weights = [...]int{
 	OpWrite: 30, OpSync: 8, OpRead: 10, OpFill: 6, OpStaleFill: 3, OpOffload: 8, OpRelease: 6,
 	OpTruncate: 3, OpDeallocate: 3, OpDelete: 1, OpSettle: 3, OpRepack: 2, OpCrash: 3, OpReopen: 1, OpForget: 2,
+	OpReserve: 1, OpReservationWrite: 1, OpReservationClose: 1,
 }
 
 // recordHeader is the size of a record's header on disk. A torn crash cuts
@@ -98,8 +99,13 @@ func generate(seed uint64, n int, ws *[opEnd]int) []Step {
 			w -= ws[s.Op]
 		}
 		s.Off, s.Len = extentFor(r)
-		if (s.Op == OpWrite || s.Op == OpDeallocate) && r.IntN(50) == 0 {
+		if (s.Op == OpWrite || s.Op == OpDeallocate || s.Op == OpReservationWrite) && r.IntN(50) == 0 {
 			s.Len = 0 // a zero-length call, which the journal may refuse
+		}
+		if s.Op == OpReserve {
+			// The asks and write counts the fuzz target draws too: 64 bytes
+			// cover no write, 1 KiB several.
+			s.Off, s.Len = [...]int64{64, 256, 1024}[r.IntN(3)], [...]int64{1, 2, 4}[r.IntN(3)]
 		}
 		if s.Op == OpTruncate && r.IntN(4) == 0 {
 			s.Off = 0 // a truncate to zero, after which the file is written again

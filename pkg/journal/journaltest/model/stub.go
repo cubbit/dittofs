@@ -92,6 +92,32 @@ func (h stubHandle) Delete(ctx context.Context, id journal.FileID) (journal.Vers
 	return v, err
 }
 
+func (h stubHandle) Reserve(n int64, writes int) (Reservation, error) {
+	res, err := h.Handle.Reserve(n, writes)
+	h.s.seen("Reserve", err)
+	if err != nil {
+		return nil, err
+	}
+	return stubReservation{res, h.s}, nil
+}
+
+type stubReservation struct {
+	Reservation
+	s *stubs
+}
+
+func (r stubReservation) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (journal.Version, error) {
+	v, err := r.Reservation.WriteAt(ctx, id, off, p, mtime)
+	r.s.seen("Reservation.WriteAt", err)
+	return v, err
+}
+
+func (r stubReservation) Close() error {
+	err := r.Reservation.Close()
+	r.s.seen("Reservation.Close", err)
+	return err
+}
+
 type stubView struct {
 	View
 	s *stubs

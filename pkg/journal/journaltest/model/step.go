@@ -57,6 +57,17 @@ const (
 	// dropped, with its removal markers, and a later call claims the files
 	// afresh. A forget the headroom refuses does nothing.
 	OpForget
+	// OpReserve reserves Off record bytes for Len writes through the share's
+	// handle, after closing the reservation the run holds, if it holds one.
+	OpReserve
+	// OpReservationWrite writes Len bytes, made from Byte, at Off of the file
+	// through the reservation the run holds, whatever share the step names:
+	// the reservation is its handle's. It does nothing when none was ever
+	// reserved.
+	OpReservationWrite
+	// OpReservationClose closes the reservation the run holds, which a closed
+	// or dropped one refuses, and does nothing when none was ever reserved.
+	OpReservationClose
 
 	opEnd
 )
@@ -65,6 +76,7 @@ var opNames = [...]string{
 	OpWrite: "write", OpSync: "sync", OpRead: "read", OpFill: "fill", OpStaleFill: "stalefill",
 	OpOffload: "offload", OpRelease: "release", OpTruncate: "truncate", OpDeallocate: "deallocate",
 	OpDelete: "delete", OpSettle: "settle", OpRepack: "repack", OpCrash: "crash", OpReopen: "reopen", OpForget: "forget",
+	OpReserve: "reserve", OpReservationWrite: "reservation_write", OpReservationClose: "reservation_close",
 }
 
 func (o Op) String() string {

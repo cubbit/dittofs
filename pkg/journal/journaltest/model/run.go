@@ -25,9 +25,10 @@ type Handle interface {
 	Deallocate(ctx context.Context, id journal.FileID, e journal.Extent) (journal.Version, error)
 	Delete(ctx context.Context, id journal.FileID) (journal.Version, error)
 	Settle(id journal.FileID, v journal.Version)
+	// Reserve is *journal.Handle's, with the reservation it grants named by
+	// what a step calls on it; a refusal returns no reservation.
+	Reserve(n int64, writes int) (Reservation, error)
 }
-
-var _ Handle = (*journal.Handle)(nil)
 
 // Target is a journal the model-based test runs a sequence against, with two
 // shares attached: share i under tag i+1.
@@ -113,6 +114,19 @@ type Run struct {
 
 	// remote is, per file, what offloads of it reported.
 	remote [numFiles][]remoteExtent
+
+	// res is the one reservation the run holds, the last reserved, closed or
+	// not: a call of it after its Close or its handle's, which a restart or a
+	// forget of its share closes, is what the journal must refuse.
+	res *heldReservation
+}
+
+// heldReservation is a reservation the run reserved: the model's record of
+// it, the journal's and the share it was reserved through.
+type heldReservation struct {
+	m     *Reserved
+	call  Reservation
+	share int
 }
 
 // errStop ends an offload callback because the model found a divergence
@@ -146,6 +160,9 @@ type idle struct {
 	fills int
 	// forgets are the forget steps the headroom refused.
 	forgets int
+	// reservations are the reservation write and close steps that found no
+	// reservation ever reserved.
+	reservations int
 }
 
 // runCounting is runSteps that also counts the steps that did nothing.
@@ -339,9 +356,34 @@ func (r *Run) step(s Step) error {
 	case OpCrash, OpReopen:
 		return r.restart(s)
 
+	case OpReserve:
+		return r.reserve(s, h, tag)
+
+	case OpReservationWrite:
+		if r.res == nil {
+			r.idle.reservations++
+			return nil
+		}
+		p := payload(s)
+		v, err := r.res.call.WriteAt(ctx, id, s.Off, p, int64(s.Byte))
+		return m.ReservationWrite(r.res.m, id, s.Off, p, int64(s.Byte), v, err)
+
+	case OpReservationClose:
+		if r.res == nil {
+			r.idle.reservations++
+			return nil
+		}
+		err := r.res.call.Close()
+		return m.ReservationClose(r.res.m, err)
+
 	case OpForget:
 		err := r.tgt.Forget(ctx, s.Share)
 		r.s.seen("Forget", err)
+		// The handle closes first, and with it the reservation through it,
+		// whether or not the forget goes on.
+		if r.res != nil && r.res.share == s.Share {
+			r.res.m.Lose()
+		}
 		var ns *journal.NoSpaceError
 		if errors.As(err, &ns) {
 			// The headroom is spent: the tag stays whole, as the journal says.
@@ -361,6 +403,26 @@ func (r *Run) step(s Step) error {
 		return nil
 	}
 	return fmt.Errorf("model: no operation %v: %w", s.Op, ErrMisuse)
+}
+
+// reserve closes the reservation the run holds, as one open at a time keeps
+// the sequences small, and reserves s.Off record bytes for s.Len writes
+// through h. The close is a step of its own to the model: a reservation a
+// restart dropped answers it ErrClosed.
+func (r *Run) reserve(s Step, h Handle, tag journal.ShareTag) error {
+	if r.res != nil {
+		err := r.res.call.Close()
+		if err := r.m.ReservationClose(r.res.m, err); err != nil {
+			return err
+		}
+	}
+	call, err := h.Reserve(s.Off, int(s.Len))
+	res, mis := r.m.Reserve(tag, s.Off, int(s.Len), err)
+	if mis != nil || res == nil {
+		return mis
+	}
+	r.res = &heldReservation{m: res, call: call, share: s.Share}
+	return nil
 }
 
 // dataPathFill fills what its own step draws: the extent [s.Off, s.Off+s.Len)
@@ -559,6 +621,10 @@ func (r *Run) restart(s Step) error {
 
 	if err := m.Crash(); err != nil {
 		return err
+	}
+	// Closing the journal released every reservation, and a crash drops them.
+	if r.res != nil {
+		r.res.m.Lose()
 	}
 	var err error
 	if s.Op == OpCrash {

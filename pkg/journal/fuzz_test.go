@@ -73,11 +73,15 @@ var (
 	jPick    = fuzz.Choice("pick", 0, 1, 2, 3, 7, 31, 63, 127, 128, 255)
 	jBytes   = fuzz.Enum("bytes", 1, 8, 64, 1024)
 	jSeed    = fuzz.Enum("seed", 1, 2, 3, 7, 11, 127)
+	// jAsk is the record bytes a reservation asks for: 64 cover no write, since
+	// a record of a payload of 64 is 176, and 1024 several small ones.
+	jAsk    = fuzz.Enum("bytes", 64, 256, 1024)
+	jWrites = fuzz.Enum("writes", 1, 2, 4)
 )
 
 var jParams = map[string]fuzz.Param{
 	"share": jShare, "file": jFile, "off": jOff, "len": jLen, "pattern": jPattern, "pick": jPick,
-	"bytes": jBytes, "seed": jSeed,
+	"bytes": jBytes, "seed": jSeed, "ask": jAsk, "writes": jWrites,
 }
 
 // jop is one operation of the table: the model step it maps to, built from
@@ -145,6 +149,24 @@ var jops = []jop{
 	{"repack", 1, "", "Journal.Repack", func(fuzz.Args) model.Step { return model.Step{Op: model.OpRepack} }},
 	{"forget", 1, "share", "Journal.Forget", func(a fuzz.Args) model.Step {
 		return model.Step{Op: model.OpForget, Share: a.Int("share")}
+	}},
+	// One reservation is held at a time: a reserve closes the held one first,
+	// and the run records what that close and the reserve answered. A write or
+	// a close with none ever reserved does nothing, and one on a closed or
+	// dropped reservation is called for real: the journal must refuse it.
+	{"reserve", 1, "ask writes", "Handle.Reserve", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpReserve, Off: int64(a.Int("bytes")), Len: int64(a.Int("writes"))}
+	}},
+	{"reservation_write", 1, "share file off len pattern", "Reservation.WriteAt", func(a fuzz.Args) model.Step {
+		// The write goes through the reservation's own share, whatever share
+		// the step names; the share only picks which share's file it is.
+		s := place(model.OpReservationWrite, a)
+		s.Off, s.Len, s.Byte = int64(a.Int("off")), int64(a.Int("len")), byte(a.Int("pattern"))
+
+		return s
+	}},
+	{"reservation_close", 1, "", "Reservation.Close", func(fuzz.Args) model.Step {
+		return model.Step{Op: model.OpReservationClose}
 	}},
 	{"reopen", 1, "", "Journal.Close Handle.Close Journal.Share", func(fuzz.Args) model.Step { return model.Step{Op: model.OpReopen} }},
 	// The run syncs before a crash, and a torn or reordered one the seam
@@ -225,7 +247,7 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			return w.run.Compare()
 		},
 		Key:    func(m *model.Model) string { return fmt.Sprint(m) },
-		Covers: []fuzz.Surface{fuzz.Interface[*journal.Handle](), fuzz.Interface[*journal.Journal]()},
+		Covers: []fuzz.Surface{fuzz.Interface[*journal.Handle](), fuzz.Interface[*journal.Journal](), fuzz.Interface[*journal.Reservation]()},
 		Uncovered: []fuzz.Omission{
 			{Name: "journal.Handle.Hold", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Unhold", Why: "stub: returns ErrNotImplemented"},
@@ -236,7 +258,6 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Handle.MarkOffloaded", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Unmark", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Release", Why: "stub: returns ErrNotImplemented"},
-			{Name: "journal.Handle.Reserve", Why: "not driven as an operation yet"},
 			{Name: "journal.Handle.CloneTarget", Why: "not driven as an operation yet"},
 			{Name: "journal.Handle.Since", Why: "read by Compare after every step; not driven as an operation yet"},
 			{Name: "journal.Handle.Extents", Why: "read by Compare after every step; not driven as an operation yet"},
@@ -393,8 +414,9 @@ truncate(share=0, file=0, off=0)
 write(share=0, file=0, off=0, len=8, pattern=0x61)
 read(share=0, file=0, off=0, len=32)`,
 
-	// Converted from the retired FuzzModelRepack crasher 2917a8dbe11d208f, decoded over the
-	// repack operations, crashes on the losing kind; a far-window offset moved to 16384.
+	// The case of the retired FuzzModelRepack crasher 2917a8dbe11d208f, decoded over the
+	// repack operations, crashes on the losing kind; its binary seed is gone, as
+	// the op table moved under it, and this text keeps the case; a far-window offset moved to 16384.
 	`truncate(share=0, file=0, off=4960)
 settle(share=0, file=2, pick=7)
 reopen()
@@ -412,8 +434,9 @@ write(share=1, file=1, off=79, len=16, pattern=0x93)
 sync(share=1, file=1)
 crash()`,
 
-	// Converted from the retired FuzzModelRepack crasher 429fa7441c08b060, decoded over the
-	// repack operations, crashes on the losing kind; a far-window offset moved to 16384.
+	// The case of the retired FuzzModelRepack crasher 429fa7441c08b060, decoded over the
+	// repack operations, crashes on the losing kind; its binary seed is gone, as
+	// the op table moved under it, and this text keeps the case; a far-window offset moved to 16384.
 	`truncate(share=0, file=0, off=96)
 settle(share=0, file=2, pick=7)
 reopen()
@@ -431,8 +454,9 @@ write(share=1, file=1, off=79, len=16, pattern=0x93)
 sync(share=1, file=1)
 write(share=0, file=2, off=16384, len=0, pattern=0x4a)`,
 
-	// Converted from the retired FuzzModelRepack crasher 53ee2bc383a68d81, decoded over the
-	// repack operations, crashes on the losing kind.
+	// The case of the retired FuzzModelRepack crasher 53ee2bc383a68d81, decoded over the
+	// repack operations, crashes on the losing kind; its binary seed is gone, as
+	// the op table moved under it, and this text keeps the case.
 	`truncate(share=1, file=3, off=28929)
 write(share=1, file=0, off=39170, len=579, pattern=0x01)
 write(share=1, file=2, off=9986, len=710, pattern=0x00)
@@ -450,8 +474,9 @@ stale_fill(share=0, file=0, off=512, len=573, pick=0, pattern=0x00)
 sync(share=0, file=0)
 deallocate(share=0, file=1, off=256, len=803)`,
 
-	// Converted from the retired FuzzModelRepack crasher 93513f540bf210de, decoded over the
-	// repack operations, crashes on the losing kind.
+	// The case of the retired FuzzModelRepack crasher 93513f540bf210de, decoded over the
+	// repack operations, crashes on the losing kind; its binary seed is gone, as
+	// the op table moved under it, and this text keeps the case.
 	`truncate(share=1, file=3, off=26)
 fill(share=1, file=2, off=54, len=519, pick=128, pattern=0x50)
 write(share=0, file=2, off=58190, len=1016, pattern=0xd9)
@@ -468,8 +493,9 @@ stale_fill(share=0, file=0, off=0, len=512, pick=0, pattern=0x14)
 delete(share=0, file=1)
 repack()`,
 
-	// Converted from the retired FuzzModelRepack crasher fddc9ce72bca8392, decoded over the
-	// repack operations, crashes on the losing kind.
+	// The case of the retired FuzzModelRepack crasher fddc9ce72bca8392, decoded over the
+	// repack operations, crashes on the losing kind; its binary seed is gone, as
+	// the op table moved under it, and this text keeps the case.
 	`truncate(share=1, file=3, off=26)
 fill(share=0, file=2, off=54, len=519, pick=128, pattern=0x50)
 write(share=0, file=0, off=58190, len=1016, pattern=0xd9)
@@ -486,6 +512,67 @@ delete(share=0, file=1)
 repack()`,
 }
 
+// reservationSeeds join journalSeeds below.
+var reservationSeeds = []string{
+	// A reservation of 64 record bytes cannot cover a write of 64 payload bytes
+	// (a record of 176): the model decides the refusal. The reservation is
+	// closed, and a plain write supersedes the range.
+	`reserve(bytes=64, writes=1)
+reservation_write(share=0, file=0, off=0, len=64, pattern=0x11)
+read(share=0, file=0, off=0, len=64)
+reservation_close()
+write(share=0, file=0, off=0, len=64, pattern=0x22)
+read(share=0, file=0, off=0, len=64)`,
+
+	// A reserved write lands, and after the close the journal refuses the next.
+	`reserve(bytes=1024, writes=2)
+reservation_write(share=0, file=0, off=0, len=64, pattern=0x11)
+read(share=0, file=0, off=0, len=64)
+reservation_close()
+reservation_write(share=0, file=0, off=66, len=64, pattern=0x12)
+reservation_close()`,
+
+	// The reservation is memory only: a crash drops it, and its calls answer
+	// closed.
+	`reserve(bytes=1024, writes=2)
+reservation_write(share=0, file=0, off=0, len=8, pattern=0x31)
+crash()
+reservation_write(share=0, file=0, off=8, len=8, pattern=0x32)
+reservation_close()
+read(share=0, file=0, off=0, len=16)`,
+
+	// Four writes spend the reservation, a fifth is refused, and one read spans
+	// what landed.
+	`reserve(bytes=1024, writes=4)
+reservation_write(share=0, file=0, off=0, len=63, pattern=0x41)
+reservation_write(share=0, file=0, off=66, len=63, pattern=0x42)
+reservation_write(share=0, file=0, off=140, len=63, pattern=0x43)
+reservation_write(share=0, file=0, off=209, len=63, pattern=0x44)
+reservation_write(share=0, file=0, off=256, len=63, pattern=0x45)
+reservation_close()
+read(share=0, file=0, off=0, len=512)`,
+
+	// A reserve closes the one held; a reopen and a forget of its share drop
+	// the held one too.
+	`reserve(bytes=256, writes=1)
+reserve(bytes=1024, writes=2)
+reopen()
+reservation_write(share=0, file=1, off=0, len=8, pattern=0x51)
+reserve(bytes=1024, writes=2)
+forget(share=0)
+reservation_close()
+reservation_write(share=0, file=1, off=0, len=8, pattern=0x52)`,
+
+	// Another share's file is refused before the reservation is consulted, and
+	// none open does nothing.
+	`reservation_write(share=0, file=0, off=0, len=8, pattern=0x61)
+reservation_close()
+write(share=1, file=1, off=0, len=8, pattern=0x62)
+reserve(bytes=1024, writes=1)
+reservation_write(share=0, file=1, off=0, len=8, pattern=0x63)
+reservation_write(share=0, file=0, off=0, len=0, pattern=0x64)`,
+}
+
 // FuzzJournal runs random programs of journal calls against the model. To
 // fuzz locally:
 //
@@ -495,7 +582,7 @@ repack()`,
 // a failing program itself.
 func FuzzJournal(f *testing.F) {
 	target := journalTarget()
-	for _, s := range journalSeeds {
+	for _, s := range append(slices.Clone(journalSeeds), reservationSeeds...) {
 		f.Add(fuzz.Seed(target, s))
 	}
 
@@ -506,7 +593,7 @@ func FuzzJournal(f *testing.F) {
 // runs.
 func TestJournalSeedsRunTheSameTwice(t *testing.T) {
 	target := journalTarget()
-	for _, s := range journalSeeds {
+	for _, s := range append(slices.Clone(journalSeeds), reservationSeeds...) {
 		fuzz.Deterministic(t, target, fuzz.Seed(target, s))
 	}
 }
@@ -523,6 +610,8 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"deallocate": model.OpDeallocate, "delete": model.OpDelete, "settle": model.OpSettle,
 		"repack": model.OpRepack, "forget": model.OpForget, "reopen": model.OpReopen,
 		"crash": model.OpCrash, "crash_torn": model.OpCrash, "crash_reordered": model.OpCrash,
+		"reserve": model.OpReserve, "reservation_write": model.OpReservationWrite,
+		"reservation_close": model.OpReservationClose,
 	}
 	type crashWant struct {
 		kind model.CrashKind
@@ -549,6 +638,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"len":     {0, 1, 2, 512, 1024, 2048, 2049},
 		"pattern": {0, 1, 255}, "pick": {0, 1, 2, 3, 7, 31, 63, 127, 128, 255},
 		"bytes": {1, 8, 64, 1024}, "seed": {1, 2, 3, 7, 11, 127},
+		"ask": {64, 256, 1024}, "writes": {1, 2, 4},
 	}
 	lenOne := []string{"read", "fill", "stale_fill", "deallocate"}
 
@@ -571,10 +661,14 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		for _, c := range combos {
 			parts := make([]string, len(c))
 			for i, v := range c {
-				if names[i] == "pattern" {
-					parts[i] = fmt.Sprintf("%s=0x%02x", names[i], v)
+				name := names[i]
+				if name == "ask" {
+					name = "bytes" // jAsk's own name: "bytes" is taken in the table by the torn crash's
+				}
+				if name == "pattern" {
+					parts[i] = fmt.Sprintf("%s=0x%02x", name, v)
 				} else {
-					parts[i] = fmt.Sprintf("%s=%d", names[i], v)
+					parts[i] = fmt.Sprintf("%s=%d", name, v)
 				}
 			}
 			text := o.name + "(" + strings.Join(parts, ", ") + ")"
@@ -594,6 +688,10 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 				t.Errorf("%s: off %d len %d, want neither negative", text, s.Off, s.Len)
 			case slices.Contains(lenOne, o.name) && s.Len < 1:
 				t.Errorf("%s: len %d, want at least 1", text, s.Len)
+			case o.name == "reserve" && (s.Off != int64(c[0]) || s.Len != int64(c[1])):
+				t.Errorf("%s: asks %d bytes for %d writes, want %d and %d", text, s.Off, s.Len, c[0], c[1])
+			case o.name == "reservation_write" && (s.Share != c[0] || s.File != c[1] || s.Off != int64(c[2]) || s.Len != int64(c[3]) || int(s.Byte) != c[4]):
+				t.Errorf("%s: step %+v, want the write's own share, file, offset, length and pattern, a zero length included", text, s)
 			}
 		}
 	}

@@ -422,3 +422,28 @@ func (h spareRetry) Settle(id journal.FileID, v journal.Version) {
 	h.saw(id)
 	h.Handle.Settle(id, v)
 }
+
+// Reserve retries a refusal for want of a spare, as a write does: a reserve
+// holds the spares its bytes roll into, and one asked while the pool is still
+// refilling is refused until they are made.
+func (h spareRetry) Reserve(n int64, writes int) (model.Reservation, error) {
+	var res *journal.Reservation
+	err := h.f.RetrySpare(func() (err error) { res, err = h.Handle.Reserve(n, writes); return err })
+	if err != nil {
+		return nil, err
+	}
+	return spareRetryReservation{res, h}, nil
+}
+
+// spareRetryReservation is a reservation whose writes are retried and counted
+// as the handle's are.
+type spareRetryReservation struct {
+	*journal.Reservation
+	h spareRetry
+}
+
+func (r spareRetryReservation) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (v journal.Version, err error) {
+	r.h.saw(id)
+	err = r.h.f.RetrySpare(func() error { v, err = r.Reservation.WriteAt(ctx, id, off, p, mtime); return err })
+	return v, err
+}
