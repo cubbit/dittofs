@@ -373,3 +373,40 @@ func TestNewChainRefusesKindsTheChainIDCannotCount(t *testing.T) {
 		})
 	}
 }
+
+// TestPinRefusesAnEncryptingNamespaceWithoutEncryptStage holds RFC 5 §3.2's
+// implicit require on the write side: a chain with no encrypt stage pins no
+// block of a namespace that encrypts, and still
+// pins one of a namespace that does not; a chain with one pins both.
+func TestPinRefusesAnEncryptingNamespaceWithoutEncryptStage(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	ctx := context.Background()
+	p := keystest.NewMemory()
+	p.Give(ns, keys.KindDataKey, "d1", span(0, 32))
+	p.Give(otherNS, keys.KindDataKey, "d1", span(32, 64))
+	for _, tc := range []struct {
+		cfg     []string
+		ns      entity.NamespaceID
+		refused bool
+	}{
+		{[]string{"parity"}, ns, true},
+		{[]string{"plain"}, ns, true},
+		{[]string{"parity"}, otherNS, false},
+		{[]string{"seal", "parity"}, ns, false},
+		{[]string{"seal2"}, ns, false},
+	} {
+		d := depsFor()
+		d.Encrypts = func(n entity.NamespaceID) bool { return n == ns }
+		c, err := censusRegistry().NewChain(ctx, names(tc.cfg...), p, d)
+		if err != nil {
+			t.Fatalf("NewChain(%v): %v", tc.cfg, err)
+		}
+		a, err := c.Pin(ctx, tc.ns)
+		switch {
+		case tc.refused && (err == nil || a != nil):
+			t.Errorf("Pin(%v) of namespace %s = %v, %v, want a refusal and no attempt", tc.cfg, tc.ns, a, err)
+		case !tc.refused && err != nil:
+			t.Errorf("Pin(%v) of namespace %s = %v, want an attempt", tc.cfg, tc.ns, err)
+		}
+	}
+}
