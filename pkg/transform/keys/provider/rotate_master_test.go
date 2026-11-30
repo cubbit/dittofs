@@ -1,0 +1,504 @@
+package provider
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
+	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	"github.com/cubbit/dittofs/pkg/sim"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
+	"github.com/cubbit/dittofs/pkg/transform/keystest"
+)
+
+// masterKey is one key file a test rotates between: its path, its master key
+// ID as bytes, and the escrow pass a check of it returns.
+type masterKey struct {
+	path string
+	id   [16]byte
+	fp   [32]byte
+	pass Escrow
+}
+
+// newMasterKey writes a fresh key file under t.TempDir().
+func newMasterKey(t *testing.T) masterKey {
+	t.Helper()
+	path, id, key := keyFile(t)
+	mk, err := parseMasterKeyID(id)
+	if err != nil {
+		t.Fatalf("parse the key file's ID: %v", err)
+	}
+	return masterKey{path: path, id: mk, fp: fingerprint(key), pass: Escrow{MasterKeyID: id, Fingerprint: fingerprint(key), Proof: escrowProof(key, mk, passphrase)}}
+}
+
+// configOf is a Config naming cur as the key file, retired as retired files,
+// and the passes given.
+func configOf(cur masterKey, retired []masterKey, passes ...Escrow) Config {
+	cfg := Config{KeyFile: cur.path, Passphrase: passphrase, Escrowed: passes}
+	for _, r := range retired {
+		cfg.RetiredKeyFiles = append(cfg.RetiredKeyFiles, r.path)
+	}
+	return cfg
+}
+
+// rotation is a provider of one store configuration, the scope ID store, over
+// records and buckets.
+type rotation struct {
+	records KeyRecords
+	buckets *buckets
+	store   [16]byte
+}
+
+func newRotation(records KeyRecords) rotation {
+	return rotation{records: records, buckets: newBuckets(), store: uuid.New()}
+}
+
+// provider is a provider of cfg over r.
+func (r rotation) provider(t *testing.T, cfg Config) *Provider {
+	t.Helper()
+	p, err := New(context.Background(), cfg, Deps{Records: r.records, Rand: rand.Reader, KeysObjects: r.buckets.objects, Store: r.store})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return p
+}
+
+// create gives ns its keys through p and records ns under store.
+func create(t *testing.T, p *Provider, records *keystest.Records, ns entity.NamespaceID, store [16]byte, encrypts bool) {
+	t.Helper()
+	if err := records.AddNamespace(ns, store); err != nil {
+		t.Fatalf("AddNamespace: %v", err)
+	}
+	if err := p.CreateKeys(context.Background(), ns, encrypts); err != nil {
+		t.Fatalf("CreateKeys of namespace %s: %v", ns, err)
+	}
+}
+
+// wrappedUnder is the master key ID each wrapped record of ns names, by its
+// kind and ID; clear records are left out.
+func wrappedUnder(t *testing.T, records KeyRecords, ns entity.NamespaceID) map[string][]byte {
+	t.Helper()
+	out := make(map[string][]byte)
+	for _, row := range loadRows(t, records, ns) {
+		rec, err := decodeKeyRecord(row.Record)
+		if err != nil {
+			t.Fatalf("decode %s %x: %v", row.Kind, row.ID, err)
+		}
+		if row.State != stateDestroyed && len(rec.masterKeyID) > 0 {
+			out[row.Kind+" "+fmt.Sprintf("%x", row.ID)] = rec.masterKeyID
+		}
+	}
+	return out
+}
+
+// allUnder fails the test unless every wrapped record of each of nss names mk.
+func allUnder(t *testing.T, records KeyRecords, mk [16]byte, nss ...entity.NamespaceID) {
+	t.Helper()
+	for _, ns := range nss {
+		for name, id := range wrappedUnder(t, records, ns) {
+			if !bytes.Equal(id, mk[:]) {
+				t.Errorf("namespace %s: %s wrapped under %x, want %x", ns, name, id, mk)
+			}
+		}
+	}
+}
+
+// Two encrypting namespaces and one non-encrypting under key file A, and an
+// encrypting one of another configuration; B added as retired, escrowed, then
+// made current: RotateMasterKey re-wraps every wrapped record of the
+// configuration under B, B's count rises by exactly the records re-wrapped,
+// the clear chunk-ID key, a destroyed record and the other configuration's
+// records are untouched, and a provider holding only B serves every key. A
+// record left under A, a clear key wrapped, an uncounted re-wrap, or a walk
+// reaching another configuration fails here.
+func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	p := r.provider(t, configOf(a, nil, a.pass))
+	enc1, enc2, plain, other := entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()
+	create(t, p, records, enc1, r.store, true)
+	create(t, p, records, enc2, r.store, true)
+	create(t, p, records, plain, r.store, false)
+	create(t, p, records, other, uuid.New(), true)
+	gone, _ := destroyedRow(p, enc1, keys.KindDataKey, "gone", key32(3))
+	if err := p.update(ctx, enc1, func([]Row) ([]Row, error) { return []Row{gone}, nil }); err != nil {
+		t.Fatalf("write a destroyed record: %v", err)
+	}
+	clearBefore := loadRows(t, records, plain)
+	otherBefore := loadRows(t, records, other)
+
+	if err := p.Reconfigure(ctx, configOf(a, []masterKey{b}, a.pass, b.pass)); err != nil {
+		t.Fatalf("Reconfigure adding B as retired: %v", err)
+	}
+	if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass, b.pass)); err != nil {
+		t.Fatalf("Reconfigure making B current: %v", err)
+	}
+	for _, ns := range []entity.NamespaceID{enc1, enc2} {
+		currentIDs(t, p, ns, encryptingKinds) // still served under A, retired
+	}
+	if err := p.RotateMasterKey(ctx); err != nil {
+		t.Fatalf("RotateMasterKey: %v", err)
+	}
+
+	allUnder(t, records, b.id, enc1, enc2, plain)
+	if got := wrapCount(t, records, b.fp[:]); got != 4+4+1 {
+		t.Errorf("B's wrap count = %d, want 9, one per record re-wrapped", got)
+	}
+	for _, row := range loadRows(t, records, plain) {
+		if row.Kind != keys.KindChunkIDKey {
+			continue
+		}
+		i := slicesIndex(clearBefore, row)
+		if i < 0 {
+			t.Errorf("the clear chunk-ID key's record changed: %x", row.Record)
+		}
+	}
+	for _, row := range loadRows(t, records, enc1) {
+		if row.ID == "gone" && (row.State != stateDestroyed || !bytes.Equal(row.Record, gone.Record)) {
+			t.Errorf("the destroyed record after the rotation = %s %x, want it as it was", row.State, row.Record)
+		}
+	}
+	if after := loadRows(t, records, other); !sameRows(after, otherBefore) {
+		t.Errorf("another configuration's records changed: %s, want %s", rowNames(after), rowNames(otherBefore))
+	}
+
+	onlyB := r.provider(t, configOf(b, nil, b.pass))
+	currentIDs(t, onlyB, enc1, encryptingKinds)
+	currentIDs(t, onlyB, enc2, encryptingKinds)
+	currentIDs(t, onlyB, plain, plainKinds)
+}
+
+// slicesIndex is the index of the row of rows equal to row in every field.
+func slicesIndex(rows []Row, row Row) int {
+	for i, r := range rows {
+		if r.Kind == row.Kind && r.ID == row.ID && r.State == row.State && bytes.Equal(r.Record, row.Record) {
+			return i
+		}
+	}
+	return -1
+}
+
+// A second writer's claim landing between a namespace's re-wrap put and its
+// commit restarts the re-wrap; the count still rises by that namespace's
+// records once, beside the second writer's own wrap. A restart that wraps
+// and counts again fails here.
+func TestARestartedRewrapCountsOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	ns := entity.NewNamespaceID()
+	create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+
+	cfg := configOf(b, []masterKey{a}, a.pass, b.pass)
+	p, second := r.provider(t, cfg), r.provider(t, cfg)
+	extra := wrapped(t, second, ns, keys.KindDataKey, "extra", "retired", key32(5))
+	var once sync.Once
+	var secondErr error
+	p.pauseAfterPut(func() {
+		once.Do(func() {
+			secondErr = second.write(ctx, ns, func([]Row) ([]Row, error) { return []Row{extra}, nil })
+		})
+	})
+	before := wrapCount(t, records, b.fp[:])
+	if err := p.RotateMasterKey(ctx); err != nil {
+		t.Fatalf("RotateMasterKey: %v", err)
+	}
+	if secondErr != nil {
+		t.Fatalf("the second writer: %v", secondErr)
+	}
+	allUnder(t, records, b.id, ns)
+	if got := wrapCount(t, records, b.fp[:]); got != before+4 {
+		t.Errorf("B's wrap count rose by %d, want 4: the namespace's records once", got-before)
+	}
+}
+
+// On one running provider, no restart: B added as retired, VerifyEscrow with
+// B's copy passes; B made current without that pass: RotateMasterKey is
+// ErrNotEscrowed; with the pass: CreateKeys wraps under B and RotateMasterKey
+// re-wraps the rest; the swap handed back: wraps go under A again and every
+// record still serves. A file or a swap taken up only at restart, or a gate
+// opened by VerifyEscrow itself, fails here.
+func TestARotationThroughReconfigure(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	p := r.provider(t, configOf(a, nil, a.pass))
+	first, second, third := entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()
+	create(t, p, records, first, r.store, true)
+
+	if err := p.Reconfigure(ctx, configOf(a, []masterKey{b}, a.pass)); err != nil {
+		t.Fatalf("Reconfigure adding B as retired: %v", err)
+	}
+	pass, err := p.VerifyEscrow(ctx, readFile(t, b.path))
+	if err != nil {
+		t.Fatalf("VerifyEscrow of B's copy: %v", err)
+	}
+	if pass.Fingerprint != b.fp {
+		t.Errorf("VerifyEscrow of B's copy passed fingerprint %x, want B's %x", pass.Fingerprint, b.fp)
+	}
+
+	if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass)); err != nil {
+		t.Fatalf("Reconfigure making B current without its pass: %v", err)
+	}
+	if err := p.RotateMasterKey(ctx); !isNotEscrowed(p, err) {
+		t.Fatalf("RotateMasterKey without B's pass = %v, want ErrNotEscrowed naming B", err)
+	}
+	allUnder(t, records, a.id, first)
+
+	if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass, pass)); err != nil {
+		t.Fatalf("Reconfigure handing B's pass over: %v", err)
+	}
+	create(t, p, records, second, r.store, true)
+	allUnder(t, records, b.id, second)
+	if err := p.RotateMasterKey(ctx); err != nil {
+		t.Fatalf("RotateMasterKey with B's pass: %v", err)
+	}
+	allUnder(t, records, b.id, first, second)
+
+	if err := p.Reconfigure(ctx, configOf(a, []masterKey{b}, a.pass, pass)); err != nil {
+		t.Fatalf("Reconfigure handing the swap back: %v", err)
+	}
+	create(t, p, records, third, r.store, true)
+	allUnder(t, records, a.id, third)
+	for _, ns := range []entity.NamespaceID{first, second, third} {
+		currentIDs(t, p, ns, encryptingKinds)
+	}
+}
+
+// Through Reconfigure, an unreadable file, a storage key's file, and A
+// dropped while a record it wraps remains are each refused, naming the file,
+// and the provider keeps the keys and the configuration it had. A partial
+// swap that strands records fails here.
+func TestReconfigureRefusesAKeySetThatStrandsRecords(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b, storageKey := newMasterKey(t), newMasterKey(t), newMasterKey(t)
+	p, err := New(ctx, configOf(a, nil, a.pass), Deps{Records: records, Rand: rand.Reader, KeysObjects: r.buckets.objects, Store: r.store,
+		StorageKeys: []StorageKey{{ID: uuid.UUID(storageKey.id).String()}}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ns := entity.NewNamespaceID()
+	create(t, p, records, ns, r.store, true)
+	missing := masterKey{path: t.TempDir() + "/absent.key"}
+
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"an unreadable retired file", configOf(a, []masterKey{missing}, a.pass), "read the key file"},
+		{"a storage key's file", configOf(a, []masterKey{storageKey}, a.pass), "storage wrapping key"},
+		{"A dropped while it wraps a record", configOf(b, nil, b.pass), "key file " + a.path + " cannot be dropped"},
+	} {
+		if err := p.Reconfigure(ctx, tc.cfg); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Reconfigure with %s = %v, want a refusal containing %q", tc.name, err, tc.want)
+		}
+		if got := p.kf.current().id; got != a.id || len(p.kf.keys.Load().held) != 1 {
+			t.Errorf("after the refused Reconfigure with %s: current key %x and %d held, want A %x alone", tc.name, got, len(p.kf.keys.Load().held), a.id)
+		}
+		if got := p.cfg.Load().KeyFile; got != a.path {
+			t.Errorf("after the refused Reconfigure with %s: KeyFile %s, want A's %s", tc.name, got, a.path)
+		}
+	}
+	currentIDs(t, p, ns, encryptingKinds)
+}
+
+// B current without its escrow check, an encrypting namespace under A: the
+// rotation is ErrNotEscrowed naming B and changes no record; with only
+// non-encrypting namespaces the same rotation succeeds. A rotation under an
+// unescrowed key, or a gate on the wrong namespaces, fails here.
+func TestRotateMasterKeyEscrowGate(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	for _, encrypts := range []bool{true, false} {
+		records := keystest.NewRecords()
+		r := newRotation(records)
+		a, b := newMasterKey(t), newMasterKey(t)
+		ns := entity.NewNamespaceID()
+		create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, encrypts)
+		before := loadRows(t, records, ns)
+
+		p := r.provider(t, configOf(b, []masterKey{a}, a.pass))
+		err := p.RotateMasterKey(ctx)
+		if encrypts {
+			if !isNotEscrowed(p, err) {
+				t.Errorf("RotateMasterKey under an unescrowed B with an encrypting namespace = %v, want ErrNotEscrowed naming B", err)
+			}
+			if after := loadRows(t, records, ns); !sameRows(after, before) {
+				t.Errorf("records after the refused rotation = %s, want them unchanged", rowNames(after))
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("RotateMasterKey under an unescrowed B with only a non-encrypting namespace = %v, want nil", err)
+		}
+		allUnder(t, records, b.id, ns)
+	}
+}
+
+// KeyFile swapped to an unescrowed B while an encrypting namespace exists:
+// CreateKeys of a non-encrypting namespace and WrapSalvageKey are
+// ErrNotEscrowed naming B, and B's count is unchanged; with only
+// non-encrypting namespaces, both wrap under B. A wrap under an unescrowed key
+// by a path other than rotation fails here.
+func TestAnUnescrowedKeyFileWrapsNothingWhileANamespaceEncrypts(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	for _, encrypts := range []bool{true, false} {
+		records := keystest.NewRecords()
+		r := newRotation(records)
+		a, b := newMasterKey(t), newMasterKey(t)
+		p := r.provider(t, configOf(a, nil, a.pass))
+		create(t, p, records, entity.NewNamespaceID(), r.store, encrypts)
+		if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass)); err != nil {
+			t.Fatalf("Reconfigure to an unescrowed B: %v", err)
+		}
+
+		plainErr := p.CreateKeys(ctx, entity.NewNamespaceID(), false)
+		_, _, salvageErr := p.WrapSalvageKey(ctx, []byte("export"))
+		count := wrapCount(t, records, b.fp[:])
+		if encrypts {
+			if !isNotEscrowed(p, plainErr) || !isNotEscrowed(p, salvageErr) {
+				t.Errorf("with a namespace encrypting: CreateKeys %v and WrapSalvageKey %v, want both ErrNotEscrowed naming B", plainErr, salvageErr)
+			}
+			if count != 0 {
+				t.Errorf("B's wrap count = %d, want 0", count)
+			}
+			continue
+		}
+		if plainErr != nil || salvageErr != nil {
+			t.Errorf("with no namespace encrypting: CreateKeys %v and WrapSalvageKey %v, want both nil", plainErr, salvageErr)
+		}
+		if count != 2 {
+			t.Errorf("B's wrap count = %d, want 2: the export key and the salvage key", count)
+		}
+	}
+}
+
+// A provider whose Deps name no remote store refuses to rotate, rather than
+// walking no namespace and reporting every record re-wrapped. A walk over the
+// zero store fails here.
+func TestRotateMasterKeyNeedsAStore(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	records := keystest.NewRecords()
+	a := newMasterKey(t)
+	p, err := New(context.Background(), configOf(a, nil, a.pass), Deps{Records: records, Rand: rand.Reader, KeysObjects: newBuckets().objects})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := p.RotateMasterKey(context.Background()); err == nil || !strings.Contains(err.Error(), "Deps.Store") {
+		t.Errorf("RotateMasterKey with no store = %v, want it refused naming Deps.Store", err)
+	}
+}
+
+// On kvstore over Badger, 2,500 encrypting namespaces, 10⁴ records, under A;
+// the rotation's commit of one namespace failed beneath kvstore; then a
+// reopened store, a fresh provider and RotateMasterKey again: every record
+// under B, and B's count risen by 10⁴ plus the failed namespace's four. A
+// resume that re-wraps finished namespaces, or misses one, fails here.
+func TestARotationCutShortIsFinished(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	if testing.Short() {
+		t.Skip("2,500 namespaces on Badger; runs without -short")
+	}
+
+	const n = 2500
+	ctx := context.Background()
+	dir := t.TempDir()
+	inner := openBadger(t, dir)
+	db := kvtest.NewFaultKV(inner)
+	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+		t.Fatalf("kvstore.Init: %v", err)
+	}
+	s, err := kvstore.Open(ctx, db)
+	if err != nil {
+		t.Fatalf("kvstore.Open: %v", err)
+	}
+	r := newRotation(s.KeyRecords())
+	a, b := newMasterKey(t), newMasterKey(t)
+	p := r.provider(t, configOf(a, nil, a.pass))
+	nss := make([]entity.NamespaceID, n)
+	for i := range nss {
+		nss[i] = entity.NewNamespaceID()
+		if _, err := s.ControlPlane().PutNamespace(ctx, entity.Namespace{ID: nss[i], Store: r.store}, 0); err != nil {
+			t.Fatalf("PutNamespace: %v", err)
+		}
+		if err := p.CreateKeys(ctx, nss[i], true); err != nil {
+			t.Fatalf("CreateKeys of namespace %d: %v", i, err)
+		}
+	}
+
+	// Each namespace's re-wrap sets its key lock in the claim, then its four
+	// records in the commit; the 1,000th's commit fails.
+	failCommit, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖*", From: 999*5 + 2, Count: 1, Action: sim.FaultAction{Err: errCommit}})
+	if err != nil {
+		t.Fatalf("the commit fault: %v", err)
+	}
+	db.SetFault(failCommit)
+	cfg := configOf(b, []masterKey{a}, a.pass, b.pass)
+	if err := r.provider(t, cfg).RotateMasterKey(ctx); !errors.Is(err, errCommit) {
+		t.Fatalf("RotateMasterKey whose 1,000th commit fails = %v, want the injected failure", err)
+	}
+	db.SetFault(nil)
+	if err := inner.Close(); err != nil {
+		t.Fatalf("close Badger: %v", err)
+	}
+
+	reopened := storeOver(t, openBadger(t, dir))
+	r.records = reopened
+	underB := 0
+	for _, ns := range nss {
+		if bytes.Equal(wrappedUnder(t, reopened, ns)[keys.KindDataKey+" "+fmt.Sprintf("%x", loadDataKeyID(t, reopened, ns))], b.id[:]) {
+			underB++
+		}
+	}
+	if underB != 999 {
+		t.Fatalf("%d namespaces under B after the cut rotation, want 999, those before the failed one", underB)
+	}
+	if err := r.provider(t, cfg).RotateMasterKey(ctx); err != nil {
+		t.Fatalf("RotateMasterKey resumed: %v", err)
+	}
+	allUnder(t, reopened, b.id, nss...)
+	if got := wrapCount(t, reopened, b.fp[:]); got != 4*n+4 {
+		t.Errorf("B's wrap count = %d, want %d: each record once, and the failed namespace's four again", got, 4*n+4)
+	}
+}
+
+// loadDataKeyID is the ID of ns's data key.
+func loadDataKeyID(t *testing.T, records KeyRecords, ns entity.NamespaceID) string {
+	t.Helper()
+	for _, row := range loadRows(t, records, ns) {
+		if row.Kind == keys.KindDataKey {
+			return row.ID
+		}
+	}
+	t.Fatalf("namespace %s has no data key", ns)
+	return ""
+}
