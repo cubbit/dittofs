@@ -155,11 +155,10 @@ services:
   bootstrap:
     image: curlimages/curl:8.11.1
     restart: "no"
-    # decision: runs as root to read the 0600 admin-password file the init
-    # one-shot wrote into the state volume (the curl image's own user is
-    # 100:101). It reads nothing else and writes nowhere, so the pair stays
-    # the only privilege it uses.
-    user: "0:0"
+    # The dittofs image's user (65532), the one the init one-shot runs as, so it
+    # reads the 0600 admin-password file that one-shot wrote into the state
+    # volume without root (the curl image's own user is 100:101).
+    user: "65532:65532"
     environment:
       PROFILE: ${COMPOSE_PROFILES:-default}
     volumes:
