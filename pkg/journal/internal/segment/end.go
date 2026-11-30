@@ -86,6 +86,10 @@ type endRec struct {
 func (s *Stream) stopLocked(err error) {
 	if s.stopped == nil {
 		s.stopped = fmt.Errorf("%w: %w", ErrStreamStopped, err)
+		// Runs with appendMu held: the consumer must not wait on the stream.
+		if fn := s.onStop; fn != nil {
+			fn(s.stopped)
+		}
 	}
 }
 
@@ -239,6 +243,21 @@ func (s *Stream) OnEnd(fn func(EndEvent)) {
 		panic("segment: OnEnd after the stream started: the consumer is registered before the first append")
 	}
 	s.onEnd = fn
+}
+
+// OnStop registers the consumer of the stream's stop: fn gets the stopped
+// error, ErrStreamStopped wrapping the first cause, once, whichever path
+// stopped the stream — including the stops no end event carries. It runs
+// synchronously with the stream's append lock held, so it must not wait on
+// the stream. It must be called before the first append, and panics past one,
+// as OnEnd does. A nil consumer (the default) drops the stops.
+func (s *Stream) OnStop(fn func(error)) {
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	if s.started {
+		panic("segment: OnStop after the stream started: the consumer is registered before the first append")
+	}
+	s.onStop = fn
 }
 
 // End ends segment seg at the durability code's request after a failed sync,

@@ -486,6 +486,66 @@ func TestEndAFailedSuccessorHeaderStopsTheStream(t *testing.T) {
 	}
 }
 
+// TestEndAStopWithNoEventStillNotifiesTheStopConsumer checks that the stream
+// tells its stop consumer about a stop whichever path made it: a failed
+// successor header write stops the stream and the spare it took ends with no
+// event, so the stop notification is the only word the consumer gets. The
+// notification carries the first cause wrapped in ErrStreamStopped, and a
+// later EROFS request over the ended segment neither fires it again nor
+// replaces the cause.
+func TestEndAStopWithNoEventStillNotifiesTheStopConsumer(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	e, rec := endStopBuilder(t)
+	var mu sync.Mutex
+	var stops []error
+	e.s.OnStop(func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		stops = append(stops, err)
+	})
+	stopped := func() []error {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]error(nil), stops...)
+	}
+
+	seg := endStopEndsSegment(t, e, rec, syscall.EIO)
+	if got := stopped(); len(got) != 0 {
+		t.Fatalf("stop notifications after a failure the stream rolls past = %v, want none", got)
+	}
+	if err := e.seam.Schedule(kit.Failing(kit.OpWrite, streamSegName(2), 1, syscall.EIO)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	ch, cbody := streamWriteHeader(streamFileID(3), 0, streamTestBody(64, 0x7d), 7, core.Version{Counter: 3})
+	if _, err := e.s.Append(ch, cbody); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("the Append whose successor header write failed = %v, want the fault's EIO", err)
+	}
+	if err := e.seam.Schedule(); err != nil {
+		t.Fatalf("disarming the write fault: %v", err)
+	}
+
+	got := stopped()
+	if len(got) != 1 {
+		t.Fatalf("stop notifications after the failed successor header = %v, want exactly one", got)
+	}
+	if !errors.Is(got[0], segment.ErrStreamStopped) || !errors.Is(got[0], syscall.EIO) {
+		t.Fatalf("the stop notification = %v, want ErrStreamStopped wrapping the header write's EIO", got[0])
+	}
+	endEventsStable(t, rec, "the spare the failed header write ended")
+	if n := rec.count(); n != 1 {
+		t.Fatalf("end events = %d, want 1: the spare ends with no event", n)
+	}
+
+	if err := e.s.End(seg, syscall.EROFS); err != nil {
+		t.Fatalf("End over the ended segment = %v, want nil", err)
+	}
+	got = stopped()
+	if len(got) != 1 || !errors.Is(got[0], syscall.EIO) || errors.Is(got[0], syscall.EROFS) {
+		t.Fatalf("stop notifications after a second stop = %v, want the one first EIO notification alone", got)
+	}
+}
+
 // TestEndRequestedSecondFailureStops checks the requested end's half of the
 // stop: the durability code ends a segment whose Sync failed, in the spare
 // the stream took to leave a failed segment, before any sync of that spare

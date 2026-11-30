@@ -412,6 +412,9 @@ type Stream struct {
 	// cannot be registered anymore.
 	onEnd   func(EndEvent)
 	started bool
+	// onStop is the consumer of the stream's stop, fired once with the
+	// stop's wrapped cause.
+	onStop func(error)
 	// opened says the stream has installed its first content segment, so its
 	// rolls no longer ask the pool for the opening spare.
 	opened bool
