@@ -164,19 +164,21 @@ func (g *get) block(r io.Reader, record []transform.Encoded) {
 // read fills b from r, and reports whether it did. A stream that ends early
 // is a block or range shorter than its index says, malformed, described by
 // short; the ctx's error, or any other read error, is the transfer's, yielded
-// as itself with c, and ends the read. Only io.ReadFull's own EOF counts as an
-// early end, never a store's error wrapping one (RFC 4 §4.8).
+// as itself with c, and ends the read. Only r's own end counts as an early
+// end, never a store's error that is or wraps io.ErrUnexpectedEOF (RFC 4
+// §4.8).
 func (g *get) read(r io.Reader, c remote.Chunk, b []byte, short func() string) bool {
-	_, err := io.ReadFull(r, b)
+	src := &sourceReader{r: r}
+	_, err := io.ReadFull(src, b)
 	switch {
 	case err == nil:
 		return true
 	case g.ctx.Err() != nil:
 		g.yield(c, g.ctx.Err())
-	case err == io.EOF || err == io.ErrUnexpectedEOF:
-		g.fail(c, "malformed", fmt.Errorf("codec: block %x %s: %w", g.name, short(), remote.ErrCorrupt))
+	case src.err != nil:
+		g.yield(c, src.err)
 	default:
-		g.yield(c, err)
+		g.fail(c, "malformed", fmt.Errorf("codec: block %x %s: %w", g.name, short(), remote.ErrCorrupt))
 	}
 	return false
 }

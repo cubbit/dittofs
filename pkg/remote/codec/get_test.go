@@ -705,9 +705,9 @@ func (c cutStore) Get(ctx context.Context, name remote.Name, r remote.Range) (io
 	}{io.MultiReader(io.LimitReader(rc, c.after), cut{c.err, c.cancel}), rc}, sum, nil
 }
 
-// A transfer that fails inside a body with an error wrapping
-// io.ErrUnexpectedEOF is the transfer's failure, yielded as itself and not as
-// a malformed block, and counted as no verification failure; it carries a
+// A transfer that fails inside a body with io.ErrUnexpectedEOF, bare or
+// wrapped, is the transfer's failure, yielded as itself and not as a
+// malformed block, and counted as no verification failure; it carries a
 // chunk's hash only when the request was for that chunk alone.
 func TestGetTransferFailureInsideABodyIsNotMalformed(t *testing.T) {
 	prof.Watch(t, prof.Options{})
@@ -716,34 +716,36 @@ func TestGetTransferFailureInsideABodyIsNotMalformed(t *testing.T) {
 	cs := chunks(4, 100)
 	name, ranges := g.put(t, cs)
 	blip := fmt.Errorf("body ended early: %w: %w", remote.ErrTransient, io.ErrUnexpectedEOF)
-	for _, tc := range []struct {
-		what  string
-		want  []remote.ChunkRange
-		after int64 // bytes the get serves before it fails
-		hash  [32]byte
-	}{
-		{"whole, inside body 2", nil, ranges[2].Range.Off + 10, [32]byte{}},
-		{"a run of four, inside body 2", ranges, ranges[2].Range.Off - ranges[0].Range.Off + 10, [32]byte{}},
-		{"one range", ranges[1:2], 10, ranges[1].Hash},
-		{"two ranges apart", []remote.ChunkRange{ranges[0], ranges[2]}, 10, [32]byte{}},
-	} {
-		t.Run(tc.what, func(t *testing.T) {
-			rec := &series{}
-			s, err := New(cutStore{g.st, tc.after, blip, nil}, g.s.cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: tokens{&trace{}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			r := collect(s.Get(t.Context(), name, tc.want, remote.Meter{}))
-			if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrTransient) || errors.Is(r.errs[0], remote.ErrCorrupt) {
-				t.Fatalf("Get yielded %v, want one ErrTransient and no ErrCorrupt", r.errs)
-			}
-			if r.hashes[0] != tc.hash {
-				t.Errorf("the failure carried hash %x, want %x", r.hashes[0], tc.hash)
-			}
-			if _, f := rec.snapshot(); len(f) != 0 {
-				t.Errorf("failures %q, want none", f)
-			}
-		})
+	for _, fail := range []error{blip, io.ErrUnexpectedEOF} {
+		for _, tc := range []struct {
+			what  string
+			want  []remote.ChunkRange
+			after int64 // bytes the get serves before it fails
+			hash  [32]byte
+		}{
+			{"whole, inside body 2", nil, ranges[2].Range.Off + 10, [32]byte{}},
+			{"a run of four, inside body 2", ranges, ranges[2].Range.Off - ranges[0].Range.Off + 10, [32]byte{}},
+			{"one range", ranges[1:2], 10, ranges[1].Hash},
+			{"two ranges apart", []remote.ChunkRange{ranges[0], ranges[2]}, 10, [32]byte{}},
+		} {
+			t.Run(fmt.Sprintf("%s, %v", tc.what, fail), func(t *testing.T) {
+				rec := &series{}
+				s, err := New(cutStore{g.st, tc.after, fail, nil}, g.s.cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: tokens{&trace{}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := collect(s.Get(t.Context(), name, tc.want, remote.Meter{}))
+				if len(r.errs) != 1 || !errors.Is(r.errs[0], fail) || errors.Is(r.errs[0], remote.ErrCorrupt) {
+					t.Fatalf("Get yielded %v, want one %v and no ErrCorrupt", r.errs, fail)
+				}
+				if r.hashes[0] != tc.hash {
+					t.Errorf("the failure carried hash %x, want %x", r.hashes[0], tc.hash)
+				}
+				if _, f := rec.snapshot(); len(f) != 0 {
+					t.Errorf("failures %q, want none", f)
+				}
+			})
+		}
 	}
 }
 
