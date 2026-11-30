@@ -45,6 +45,7 @@ var answeredAs = map[string]string{
 	"vfserr.ErrLogonFailure": "unauthenticated",
 	"settings.ErrBound":      "bound_setting",
 	"entity.ErrLocalName":    "invalid",
+	"merrs.ErrTxnConflict":   "conflict",
 }
 
 // Every error and code the covered packages declare, read from their source,
@@ -212,7 +213,7 @@ func TestProblemAnswers(t *testing.T) {
 		{status: 409}: {"managed", "not_cancellable", "last_admin", "not_a_copy", "joined", "stale", "cross_project", "tags_exhausted", "exist",
 			"not_empty", "read_only", "no_space", "quota", "range_not_locked", "delete_pending", "state", "cross", "incomplete",
 			"already_exists", "quota_exceeded", "stale_handle", "newer_schema", "bound_setting", "format_version",
-			"unproven", "wrong_kind", "kind_changed", "nsm_not_raised"},
+			"unproven", "wrong_kind", "kind_changed", "nsm_not_raised", "held", "open_gen_moved"},
 		{status: 409, retryable: true}: {"operation_running", "record_changed", "delay", "moving", "rehoming", "locked", "share_violation", "blocked",
 			"deadlock", "lock_conflict", "conflict"},
 		{status: 412}:                  {"generation_mismatch"},
@@ -220,7 +221,7 @@ func TestProblemAnswers(t *testing.T) {
 		{status: 428}:                  {"precondition_required"},
 		{status: 429, retryable: true}: {"throttled"},
 		{status: 500}:                  {"inconsistent", "bad_row", "lost", "corrupt", "io", "file_open", "io_error", "uncommitted_version", "wrong_role"},
-		{status: 503, retryable: true}: {"starting", "unavailable", "grace", "grace_period", "closed"},
+		{status: 503, retryable: true}: {"starting", "unavailable", "grace", "grace_period", "closed", "sync_marks"},
 	}
 	byCode := map[apiv1.Code]answerOf{}
 	for a, codes := range want {
