@@ -31,7 +31,7 @@ func FuzzNextBoundary(f *testing.F) {
 		twiceMax             = 2 // 2 × Max
 	)
 
-	const p64K, p256K, p1M, p4M = 0, 2, 4, 6
+	const p64K, p128K, p256K, p512K, p1M, p2M, p4M = 0, 1, 2, 3, 4, 5, 6
 
 	seeds := []struct {
 		seed   uint64
@@ -61,6 +61,18 @@ func FuzzNextBoundary(f *testing.F) {
 		{18, carvetest.RandomRepeat, 8 << 20, p1M, keyed, maxWin},
 		{19, carvetest.Random, 1 << 20, p64K, ones, maxWin},
 		{20, carvetest.Text44, 4 << 20, p1M, ones, twiceMax},
+		// RFC 2 §10.2's stretch edges: exactly Min, Max and Max + 1 bytes.
+		{21, carvetest.Random, 64 << 10, p256K, unkeyed, maxWin},
+		{22, carvetest.Random, 1 << 20, p256K, keyed, maxWin1},
+		{23, carvetest.Random, 1<<20 + 1, p256K, unkeyed, twiceMax},
+		// Zeros and the all-ones table with a short tail after the last
+		// whole chunk.
+		{24, carvetest.Zeros, 1<<20 + 5000, p64K, unkeyed, maxWin},
+		{25, carvetest.Random, 1<<20 + 100, p64K, ones, maxWin1},
+		// The profiles no seed above reaches.
+		{26, carvetest.Random, 2 << 20, p128K, keyed, maxWin},
+		{27, carvetest.Text44, 8 << 20, p512K, unkeyed, maxWin1},
+		{28, carvetest.Random, 16 << 20, p2M, keyed, twiceMax},
 	}
 	for _, s := range seeds {
 		f.Add(s.seed, uint8(s.kind), s.length, s.target, s.table, s.window)
@@ -92,12 +104,14 @@ func FuzzNextBoundary(f *testing.F) {
 		name := fmt.Sprintf("Target %d, kind %d, seed %d, %d bytes, table %d, window %d", tg, k, seed, n, table, buf)
 
 		got := Ends(s, bytes.NewReader(p), buf)
-		if want := carvetest.Boundaries(g, tg, p); !slices.Equal(got, want) {
-			t.Fatalf("%s: %d ends, first difference at chunk %s; want the reference's %d ends", name, len(got), firstDiff(got, want), len(want))
+		// The bounds are the Target's own, not the ones the chunker cuts to,
+		// so a wrong Min or Max fails here even when the reference shares it.
+		if err := tiles(tg/4, 4*tg, n, got); err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
 
-		if err := tiles(s, n, got); err != nil {
-			t.Fatalf("%s: %v", name, err)
+		if want := carvetest.Boundaries(g, tg, p); !slices.Equal(got, want) {
+			t.Fatalf("%s: %d ends, first difference at chunk %s; want the reference's %d ends", name, len(got), firstDiff(got, want), len(want))
 		}
 	})
 }
@@ -114,14 +128,14 @@ func randomTable(seed uint64) *[256]uint64 {
 }
 
 // tiles reports the first way ends fails to tile [0, n) within RFC 2 §8 C4's
-// bounds under s: every chunk longer than zero and at most Max, and every one
-// but the last at least Min.
-func tiles(s params.Settings, n int, ends []int) error {
+// bounds lo and hi: every chunk longer than zero and at most hi, and every
+// one but the last at least lo.
+func tiles(lo, hi, n int, ends []int) error {
 	start := 0
 	for i, end := range ends {
 		l := end - start
-		if l <= 0 || l > s.Max() || (i < len(ends)-1 && l < s.Min()) {
-			return fmt.Errorf("chunk %d is %d bytes, want %d to %d (the last may be shorter)", i, l, s.Min(), s.Max())
+		if l <= 0 || l > hi || (i < len(ends)-1 && l < lo) {
+			return fmt.Errorf("chunk %d is %d bytes, want %d to %d (the last may be shorter)", i, l, lo, hi)
 		}
 
 		start = end
