@@ -47,6 +47,11 @@ type Deps struct {
 	// fault transport is passed here by every test that runs a fault row
 	// (RFC 4 §7.2).
 	Transport func(http.RoundTripper) http.RoundTripper
+	// Dial opens the TCP connection under each TLS connection to the
+	// endpoint; nil in production, where the client dials the endpoint's
+	// address itself. A test passes one that reaches only the address it
+	// trusts.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // Client is the S3 client one store configuration shares across the
@@ -61,6 +66,9 @@ type Client struct {
 
 	clock clock     // what the capability check's re-list waits on; a test sets its own
 	rand  io.Reader // what the check namespace is drawn from; a test seeds its own
+
+	// rawDial opens the TCP connection a TLS connection runs over.
+	rawDial func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	// peerClosed counts the connections the service closed, each once: a reply
 	// carrying Connection: close, or a read or write that saw the service end
@@ -111,7 +119,10 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 		cfg.StorageClass = "STANDARD"
 	}
 
-	c := &Client{cfg: cfg, log: d.Logger.With("component", "remote"), rec: d.Recorder, clock: realClock{}, rand: rand.Reader}
+	c := &Client{cfg: cfg, log: d.Logger.With("component", "remote"), rec: d.Recorder, clock: realClock{}, rand: rand.Reader, rawDial: d.Dial}
+	if c.rawDial == nil {
+		c.rawDial = (&net.Dialer{Timeout: dialTimeout}).DialContext
+	}
 
 	// decision: one attempt per call holds above net/http only. Its transport
 	// resends a request by itself, for as long as each attempt fails on a
@@ -191,7 +202,7 @@ func (c *Client) dial(ctx context.Context, network, addr string) (net.Conn, erro
 		return nil, err
 	}
 
-	raw, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, network, addr)
+	raw, err := c.rawDial(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}

@@ -15,6 +15,7 @@ import (
 	"hash/crc32"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"runtime"
 	"slices"
@@ -38,6 +39,7 @@ import (
 type lsRig struct {
 	endpoint string
 	roots    *x509.CertPool
+	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
 	bucket   string
 	admin    *s3.Client
 }
@@ -56,7 +58,7 @@ func newLSRig(t *testing.T) *lsRig {
 	tr := transport()
 	t.Cleanup(tr.CloseIdleConnections)
 
-	r := &lsRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, admin: s3.New(s3.Options{
+	r := &lsRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, dial: tr.DialContext, admin: s3.New(s3.Options{
 		Region:       "us-east-1",
 		BaseEndpoint: aws.String(endpoint),
 		UsePathStyle: true,
@@ -117,6 +119,7 @@ func (r *lsRig) open(t *testing.T, class string, ch choice) (*store, *s3fault.Tr
 	}, Deps{
 		Logger:    slog.New(slog.NewJSONHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Recorder:  rec,
+		Dial:      r.dial,
 		Transport: func(rt http.RoundTripper) http.RoundTripper { tr = s3fault.New(rt, nil); return tr },
 	})
 	if err != nil {
