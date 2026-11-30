@@ -1,0 +1,779 @@
+commit: v0.36.0-1170-g7e3505d0e
+memory: 64926820 kB
+device: /dev/md2
+filesystem: ext4
+mount-options: rw,relatime
+kernel: linux 7.0.0-44-generic
+device-raw: write-4KiB-overwrite-flush p50=1.387353ms p99=1.609982ms
+bench-dir: /var/tmp/dittofs-journal-bench
+sync-bound: 1s
+segment-cap-bytes: 268435456
+large-stream-bytes: 32212254720
+writers: 16
+scale: full
+goos: linux
+goarch: amd64
+pkg: github.com/cubbit/dittofs/pkg/journal/conformance
+cpu: AMD Ryzen 7 PRO 8700GE w/ Radeon 780M Graphics 
+BenchmarkJ1_WriteSequential/4k-nosync-16         	       1	 792144967 ns/op	 169.44 MB/s	      1490 p99-write-µs	47507968 B/op	  232505 allocs/op
+BenchmarkJ1_WriteSequential/4k-nosync-16         	       1	 782851093 ns/op	 171.45 MB/s	      1479 p99-write-µs	47181816 B/op	  231339 allocs/op
+BenchmarkJ1_WriteSequential/4k-nosync-16         	       1	 772143457 ns/op	 173.82 MB/s	      1453 p99-write-µs	47182232 B/op	  231355 allocs/op
+BenchmarkJ1_WriteSequential/4k-nosync-16         	       1	 777729199 ns/op	 172.58 MB/s	      1478 p99-write-µs	47171896 B/op	  231245 allocs/op
+BenchmarkJ1_WriteSequential/4k-nosync-16         	       1	 788748054 ns/op	 170.17 MB/s	      1497 p99-write-µs	47182896 B/op	  231287 allocs/op
+BenchmarkJ1_WriteSequential/4k-nosync-16         	       1	 784303906 ns/op	 171.13 MB/s	      1477 p99-write-µs	47139560 B/op	  231161 allocs/op
+BenchmarkJ1_WriteSequential/4k-nosync-16         	       1	 783716699 ns/op	 171.26 MB/s	      1492 p99-write-µs	47172736 B/op	  231224 allocs/op
+BenchmarkJ1_WriteSequential/4k-nosync-16         	       1	 782670874 ns/op	 171.49 MB/s	      1486 p99-write-µs	47180856 B/op	  231206 allocs/op
+BenchmarkJ1_WriteSequential/4k-nosync-16         	       1	 776327816 ns/op	 172.89 MB/s	      1457 p99-write-µs	47185776 B/op	  231377 allocs/op
+BenchmarkJ1_WriteSequential/4k-nosync-16         	       1	 789361611 ns/op	 170.03 MB/s	      1462 p99-write-µs	47180496 B/op	  231228 allocs/op
+BenchmarkJ1_WriteSequential/4k-sync-16           	       1	2337186706 ns/op	   7.18 MB/s	       150.1 p99-write-µs	 4725680 B/op	   75913 allocs/op
+BenchmarkJ1_WriteSequential/4k-sync-16           	       1	2126260848 ns/op	   7.89 MB/s	       216.3 p99-write-µs	 4835024 B/op	   76141 allocs/op
+BenchmarkJ1_WriteSequential/4k-sync-16           	       1	2039994942 ns/op	   8.22 MB/s	       205.4 p99-write-µs	 4749336 B/op	   75997 allocs/op
+BenchmarkJ1_WriteSequential/4k-sync-16           	       1	2214077156 ns/op	   7.58 MB/s	       185.1 p99-write-µs	 4823120 B/op	   75984 allocs/op
+BenchmarkJ1_WriteSequential/4k-sync-16           	       1	2151044393 ns/op	   7.80 MB/s	       167.3 p99-write-µs	 4753496 B/op	   76110 allocs/op
+BenchmarkJ1_WriteSequential/4k-sync-16           	       1	2168836633 ns/op	   7.74 MB/s	       169.6 p99-write-µs	 4753408 B/op	   76056 allocs/op
+BenchmarkJ1_WriteSequential/4k-sync-16           	       1	1482758776 ns/op	  11.31 MB/s	       166.6 p99-write-µs	 4821720 B/op	   75879 allocs/op
+BenchmarkJ1_WriteSequential/4k-sync-16           	       1	2057229575 ns/op	   8.16 MB/s	       164.2 p99-write-µs	 4773456 B/op	   75932 allocs/op
+BenchmarkJ1_WriteSequential/4k-sync-16           	       1	2071516433 ns/op	   8.10 MB/s	       185.2 p99-write-µs	 4819216 B/op	   75921 allocs/op
+BenchmarkJ1_WriteSequential/4k-sync-16           	       1	2232537893 ns/op	   7.51 MB/s	       185.4 p99-write-µs	 4742480 B/op	   76113 allocs/op
+BenchmarkJ1_WriteSequential/64k-nosync-16        	       1	  20557147 ns/op	6529.01 MB/s	      1150 p99-write-µs	 4112272 B/op	   15036 allocs/op
+BenchmarkJ1_WriteSequential/64k-nosync-16        	       1	  19777821 ns/op	6786.27 MB/s	       761.7 p99-write-µs	 3985192 B/op	   14949 allocs/op
+BenchmarkJ1_WriteSequential/64k-nosync-16        	       1	  20456857 ns/op	6561.01 MB/s	       936.6 p99-write-µs	 3749184 B/op	   14890 allocs/op
+BenchmarkJ1_WriteSequential/64k-nosync-16        	       1	  16808595 ns/op	7985.07 MB/s	       662.7 p99-write-µs	 4341648 B/op	   15174 allocs/op
+BenchmarkJ1_WriteSequential/64k-nosync-16        	       1	  20017119 ns/op	6705.15 MB/s	       747.5 p99-write-µs	 3529376 B/op	   14897 allocs/op
+BenchmarkJ1_WriteSequential/64k-nosync-16        	       1	  19916710 ns/op	6738.95 MB/s	       728.9 p99-write-µs	 3782032 B/op	   14883 allocs/op
+BenchmarkJ1_WriteSequential/64k-nosync-16        	       1	  19796960 ns/op	6779.71 MB/s	       799.8 p99-write-µs	 3688888 B/op	   15068 allocs/op
+BenchmarkJ1_WriteSequential/64k-nosync-16        	       1	  20164539 ns/op	6656.13 MB/s	       783.5 p99-write-µs	 3873680 B/op	   15004 allocs/op
+BenchmarkJ1_WriteSequential/64k-nosync-16        	       1	  20171528 ns/op	6653.82 MB/s	      1012 p99-write-µs	 4203552 B/op	   15033 allocs/op
+BenchmarkJ1_WriteSequential/64k-nosync-16        	       1	  20007760 ns/op	6708.28 MB/s	       738.4 p99-write-µs	 3425456 B/op	   14977 allocs/op
+BenchmarkJ1_WriteSequential/64k-sync-16          	       1	 871078666 ns/op	  19.26 MB/s	       610.9 p99-write-µs	 2327216 B/op	    5225 allocs/op
+BenchmarkJ1_WriteSequential/64k-sync-16          	       1	 870511558 ns/op	  19.27 MB/s	       774.3 p99-write-µs	 1662512 B/op	    5391 allocs/op
+BenchmarkJ1_WriteSequential/64k-sync-16          	       1	 835137257 ns/op	  20.09 MB/s	       888.3 p99-write-µs	 1363496 B/op	    5293 allocs/op
+BenchmarkJ1_WriteSequential/64k-sync-16          	       1	 787589486 ns/op	  21.30 MB/s	      1072 p99-write-µs	 1367232 B/op	    5159 allocs/op
+BenchmarkJ1_WriteSequential/64k-sync-16          	       1	 933218663 ns/op	  17.98 MB/s	       553.9 p99-write-µs	 1214696 B/op	    5151 allocs/op
+BenchmarkJ1_WriteSequential/64k-sync-16          	       1	 938500186 ns/op	  17.88 MB/s	       906.9 p99-write-µs	 1065584 B/op	    5134 allocs/op
+BenchmarkJ1_WriteSequential/64k-sync-16          	       1	 731513458 ns/op	  22.93 MB/s	       875.6 p99-write-µs	 1066392 B/op	    5245 allocs/op
+BenchmarkJ1_WriteSequential/64k-sync-16          	       1	 799771055 ns/op	  20.98 MB/s	       771.7 p99-write-µs	 1439392 B/op	    5373 allocs/op
+BenchmarkJ1_WriteSequential/64k-sync-16          	       1	 922537947 ns/op	  18.19 MB/s	       555.2 p99-write-µs	 1954832 B/op	    5165 allocs/op
+BenchmarkJ1_WriteSequential/64k-sync-16          	       1	 333703530 ns/op	  50.28 MB/s	       614.9 p99-write-µs	 1978328 B/op	    6074 allocs/op
+BenchmarkJ1_WriteSequential/256k-nosync-16       	       1	  16844425 ns/op	7968.08 MB/s	      3272 p99-write-µs	 5417392 B/op	    4312 allocs/op
+BenchmarkJ1_WriteSequential/256k-nosync-16       	       1	  16610787 ns/op	8080.15 MB/s	      3125 p99-write-µs	 5413728 B/op	    4315 allocs/op
+BenchmarkJ1_WriteSequential/256k-nosync-16       	       1	  17124864 ns/op	7837.59 MB/s	      3159 p99-write-µs	 5951480 B/op	    4236 allocs/op
+BenchmarkJ1_WriteSequential/256k-nosync-16       	       1	  16979564 ns/op	7904.66 MB/s	      3393 p99-write-µs	 5698984 B/op	    4690 allocs/op
+BenchmarkJ1_WriteSequential/256k-nosync-16       	       1	  17584082 ns/op	7632.91 MB/s	      3429 p99-write-µs	 5947840 B/op	    4130 allocs/op
+BenchmarkJ1_WriteSequential/256k-nosync-16       	       1	  17070884 ns/op	7862.38 MB/s	      1982 p99-write-µs	 5415376 B/op	    4128 allocs/op
+BenchmarkJ1_WriteSequential/256k-nosync-16       	       1	  16764885 ns/op	8005.88 MB/s	      4430 p99-write-µs	 5137320 B/op	    4088 allocs/op
+BenchmarkJ1_WriteSequential/256k-nosync-16       	       1	  16848415 ns/op	7966.19 MB/s	      3876 p99-write-µs	 5410576 B/op	    4203 allocs/op
+BenchmarkJ1_WriteSequential/256k-nosync-16       	       1	  17094094 ns/op	7851.70 MB/s	      3428 p99-write-µs	 5408400 B/op	    4113 allocs/op
+BenchmarkJ1_WriteSequential/256k-nosync-16       	       1	  16381468 ns/op	8193.27 MB/s	      3735 p99-write-µs	 5136816 B/op	    4060 allocs/op
+BenchmarkJ1_WriteSequential/256k-sync-16         	       1	 544793748 ns/op	  30.80 MB/s	       903.5 p99-write-µs	 3933080 B/op	    1827 allocs/op
+BenchmarkJ1_WriteSequential/256k-sync-16         	       1	 560436489 ns/op	  29.94 MB/s	      1289 p99-write-µs	 3925448 B/op	    1632 allocs/op
+BenchmarkJ1_WriteSequential/256k-sync-16         	       1	 978324056 ns/op	  17.15 MB/s	      1040 p99-write-µs	 3652680 B/op	    1621 allocs/op
+BenchmarkJ1_WriteSequential/256k-sync-16         	       1	 391459029 ns/op	  42.86 MB/s	      1015 p99-write-µs	 4471624 B/op	    1806 allocs/op
+BenchmarkJ1_WriteSequential/256k-sync-16         	       1	 247599384 ns/op	  67.76 MB/s	       897.1 p99-write-µs	 3926592 B/op	    1733 allocs/op
+BenchmarkJ1_WriteSequential/256k-sync-16         	       1	 468506782 ns/op	  35.81 MB/s	       946.2 p99-write-µs	 3653472 B/op	    1666 allocs/op
+BenchmarkJ1_WriteSequential/256k-sync-16         	       1	 156238914 ns/op	 107.38 MB/s	       945.3 p99-write-µs	 3933576 B/op	    1731 allocs/op
+BenchmarkJ1_WriteSequential/256k-sync-16         	       1	 562290299 ns/op	  29.84 MB/s	       925.8 p99-write-µs	 3651840 B/op	    1631 allocs/op
+BenchmarkJ1_WriteSequential/256k-sync-16         	       1	 468344073 ns/op	  35.82 MB/s	       907.7 p99-write-µs	 3922960 B/op	    1606 allocs/op
+BenchmarkJ1_WriteSequential/256k-sync-16         	       1	 437415618 ns/op	  38.36 MB/s	      1063 p99-write-µs	 3921616 B/op	    1593 allocs/op
+BenchmarkJ1_WriteSequential/1m-nosync-16         	       1	  21406682 ns/op	6269.90 MB/s	      8083 p99-write-µs	19203496 B/op	    1661 allocs/op
+BenchmarkJ1_WriteSequential/1m-nosync-16         	       1	  22776766 ns/op	5892.75 MB/s	      5612 p99-write-µs	17092288 B/op	    1616 allocs/op
+BenchmarkJ1_WriteSequential/1m-nosync-16         	       1	  19668962 ns/op	6823.83 MB/s	      7221 p99-write-µs	18147240 B/op	    1355 allocs/op
+BenchmarkJ1_WriteSequential/1m-nosync-16         	       1	  21486111 ns/op	6246.72 MB/s	      8554 p99-write-µs	20254280 B/op	    1469 allocs/op
+BenchmarkJ1_WriteSequential/1m-nosync-16         	       1	  20098929 ns/op	6677.85 MB/s	      7865 p99-write-µs	20252672 B/op	    1347 allocs/op
+BenchmarkJ1_WriteSequential/1m-nosync-16         	       1	  22224558 ns/op	6039.16 MB/s	      7655 p99-write-µs	19198824 B/op	    1505 allocs/op
+BenchmarkJ1_WriteSequential/1m-nosync-16         	       1	  21528071 ns/op	6234.55 MB/s	      7284 p99-write-µs	18145024 B/op	    1585 allocs/op
+BenchmarkJ1_WriteSequential/1m-nosync-16         	       1	  20795105 ns/op	6454.29 MB/s	      8303 p99-write-µs	18142464 B/op	    1359 allocs/op
+BenchmarkJ1_WriteSequential/1m-nosync-16         	       1	  22205888 ns/op	6044.24 MB/s	      7196 p99-write-µs	18142008 B/op	    1333 allocs/op
+BenchmarkJ1_WriteSequential/1m-nosync-16         	       1	  21261053 ns/op	6312.84 MB/s	      7920 p99-write-µs	19198472 B/op	    1518 allocs/op
+BenchmarkJ1_WriteSequential/1m-sync-16           	       1	 353594220 ns/op	  47.45 MB/s	      4370 p99-write-µs	16991432 B/op	     657 allocs/op
+BenchmarkJ1_WriteSequential/1m-sync-16           	       1	  22791935 ns/op	 736.10 MB/s	      3048 p99-write-µs	15943512 B/op	     802 allocs/op
+BenchmarkJ1_WriteSequential/1m-sync-16           	       1	 513087767 ns/op	  32.70 MB/s	      3025 p99-write-µs	15940624 B/op	     763 allocs/op
+BenchmarkJ1_WriteSequential/1m-sync-16           	       1	  39967058 ns/op	 419.78 MB/s	      3422 p99-write-µs	14884384 B/op	     779 allocs/op
+BenchmarkJ1_WriteSequential/1m-sync-16           	       1	  42696575 ns/op	 392.94 MB/s	      2795 p99-write-µs	17001704 B/op	     782 allocs/op
+BenchmarkJ1_WriteSequential/1m-sync-16           	       1	 103455870 ns/op	 162.17 MB/s	      2909 p99-write-µs	15944560 B/op	     692 allocs/op
+BenchmarkJ1_WriteSequential/1m-sync-16           	       1	  40627566 ns/op	 412.95 MB/s	      3184 p99-write-µs	14894944 B/op	     954 allocs/op
+BenchmarkJ1_WriteSequential/1m-sync-16           	       1	  43163953 ns/op	 388.69 MB/s	      2923 p99-write-µs	13824624 B/op	     663 allocs/op
+BenchmarkJ1_WriteSequential/1m-sync-16           	       1	  46090998 ns/op	 364.00 MB/s	      3068 p99-write-µs	10660064 B/op	     930 allocs/op
+BenchmarkJ1_WriteSequential/1m-sync-16           	       1	 233513785 ns/op	  71.85 MB/s	      3223 p99-write-µs	14890872 B/op	     732 allocs/op
+BenchmarkJ1_WriteRandom/4k-nosync-16             	       1	 790752810 ns/op	 169.73 MB/s	      1511 p99-write-µs	47833960 B/op	  231888 allocs/op
+BenchmarkJ1_WriteRandom/4k-nosync-16             	       1	 782771790 ns/op	 171.46 MB/s	      1496 p99-write-µs	47622216 B/op	  231594 allocs/op
+BenchmarkJ1_WriteRandom/4k-nosync-16             	       1	 788592861 ns/op	 170.20 MB/s	      1505 p99-write-µs	47628464 B/op	  231476 allocs/op
+BenchmarkJ1_WriteRandom/4k-nosync-16             	       1	 791969753 ns/op	 169.47 MB/s	      1493 p99-write-µs	47615776 B/op	  231474 allocs/op
+BenchmarkJ1_WriteRandom/4k-nosync-16             	       1	 801129238 ns/op	 167.54 MB/s	      1535 p99-write-µs	47623408 B/op	  231456 allocs/op
+BenchmarkJ1_WriteRandom/4k-nosync-16             	       1	 792804649 ns/op	 169.29 MB/s	      1480 p99-write-µs	47682720 B/op	  231539 allocs/op
+BenchmarkJ1_WriteRandom/4k-nosync-16             	       1	 793354816 ns/op	 169.18 MB/s	      1484 p99-write-µs	47647760 B/op	  231412 allocs/op
+BenchmarkJ1_WriteRandom/4k-nosync-16             	       1	 798479731 ns/op	 168.09 MB/s	      1518 p99-write-µs	47647560 B/op	  231532 allocs/op
+BenchmarkJ1_WriteRandom/4k-nosync-16             	       1	 795351707 ns/op	 168.75 MB/s	      1501 p99-write-µs	47679112 B/op	  231573 allocs/op
+BenchmarkJ1_WriteRandom/4k-nosync-16             	       1	 787576545 ns/op	 170.42 MB/s	      1456 p99-write-µs	47635024 B/op	  231545 allocs/op
+BenchmarkJ1_WriteRandom/4k-sync-16               	       1	2068603558 ns/op	   8.11 MB/s	       153.3 p99-write-µs	 4800392 B/op	   75926 allocs/op
+BenchmarkJ1_WriteRandom/4k-sync-16               	       1	2150182598 ns/op	   7.80 MB/s	       158.3 p99-write-µs	 4811360 B/op	   75952 allocs/op
+BenchmarkJ1_WriteRandom/4k-sync-16               	       1	2301847954 ns/op	   7.29 MB/s	       173.0 p99-write-µs	 4775136 B/op	   75938 allocs/op
+BenchmarkJ1_WriteRandom/4k-sync-16               	       1	1635937256 ns/op	  10.26 MB/s	       215.9 p99-write-µs	 4783840 B/op	   75931 allocs/op
+BenchmarkJ1_WriteRandom/4k-sync-16               	       1	2115436862 ns/op	   7.93 MB/s	       215.7 p99-write-µs	 4765904 B/op	   75949 allocs/op
+BenchmarkJ1_WriteRandom/4k-sync-16               	       1	1937554488 ns/op	   8.66 MB/s	       192.7 p99-write-µs	 4846224 B/op	   76045 allocs/op
+BenchmarkJ1_WriteRandom/4k-sync-16               	       1	2194855522 ns/op	   7.64 MB/s	       168.2 p99-write-µs	 4833608 B/op	   75982 allocs/op
+BenchmarkJ1_WriteRandom/4k-sync-16               	       1	1621181410 ns/op	  10.35 MB/s	       155.5 p99-write-µs	 4849800 B/op	   76023 allocs/op
+BenchmarkJ1_WriteRandom/4k-sync-16               	       1	2258618311 ns/op	   7.43 MB/s	       179.6 p99-write-µs	 4852840 B/op	   75973 allocs/op
+BenchmarkJ1_WriteRandom/4k-sync-16               	       1	2030621549 ns/op	   8.26 MB/s	       237.6 p99-write-µs	 4787672 B/op	   76049 allocs/op
+BenchmarkJ1_WriteRandom/64k-nosync-16            	       1	  20205828 ns/op	6642.53 MB/s	       838.1 p99-write-µs	 3900592 B/op	   14881 allocs/op
+BenchmarkJ1_WriteRandom/64k-nosync-16            	       1	  20196128 ns/op	6645.72 MB/s	       770.8 p99-write-µs	 4049168 B/op	   14931 allocs/op
+BenchmarkJ1_WriteRandom/64k-nosync-16            	       1	  20057879 ns/op	6691.52 MB/s	       829.3 p99-write-µs	 3533328 B/op	   15024 allocs/op
+BenchmarkJ1_WriteRandom/64k-nosync-16            	       1	  20161908 ns/op	6657.00 MB/s	       866.4 p99-write-µs	 3852168 B/op	   15134 allocs/op
+BenchmarkJ1_WriteRandom/64k-nosync-16            	       1	  20055309 ns/op	6692.38 MB/s	       829.4 p99-write-µs	 3691584 B/op	   14907 allocs/op
+BenchmarkJ1_WriteRandom/64k-nosync-16            	       1	  19643011 ns/op	6832.85 MB/s	      1054 p99-write-µs	 3839720 B/op	   14975 allocs/op
+BenchmarkJ1_WriteRandom/64k-nosync-16            	       1	  20149219 ns/op	6661.19 MB/s	       664.4 p99-write-µs	 3839136 B/op	   14978 allocs/op
+BenchmarkJ1_WriteRandom/64k-nosync-16            	       1	  19574582 ns/op	6856.74 MB/s	       875.8 p99-write-µs	 3681512 B/op	   14978 allocs/op
+BenchmarkJ1_WriteRandom/64k-nosync-16            	       1	  20347838 ns/op	6596.17 MB/s	       743.8 p99-write-µs	 3714232 B/op	   14875 allocs/op
+BenchmarkJ1_WriteRandom/64k-nosync-16            	       1	  16846345 ns/op	7967.17 MB/s	       704.9 p99-write-µs	 3617432 B/op	   14888 allocs/op
+BenchmarkJ1_WriteRandom/64k-sync-16              	       1	 626482898 ns/op	  26.78 MB/s	       684.2 p99-write-µs	 1368328 B/op	    5534 allocs/op
+BenchmarkJ1_WriteRandom/64k-sync-16              	       1	 556382980 ns/op	  30.15 MB/s	       852.6 p99-write-µs	 1358504 B/op	    5288 allocs/op
+BenchmarkJ1_WriteRandom/64k-sync-16              	       1	 736450413 ns/op	  22.78 MB/s	       805.1 p99-write-µs	 1065488 B/op	    5225 allocs/op
+BenchmarkJ1_WriteRandom/64k-sync-16              	       1	 753059089 ns/op	  22.28 MB/s	       480.1 p99-write-µs	 1503256 B/op	    5217 allocs/op
+BenchmarkJ1_WriteRandom/64k-sync-16              	       1	 676033637 ns/op	  24.82 MB/s	       652.0 p99-write-µs	 1214808 B/op	    5262 allocs/op
+BenchmarkJ1_WriteRandom/64k-sync-16              	       1	 630238068 ns/op	  26.62 MB/s	       406.9 p99-write-µs	 1360872 B/op	    5223 allocs/op
+BenchmarkJ1_WriteRandom/64k-sync-16              	       1	 767042449 ns/op	  21.87 MB/s	       941.4 p99-write-µs	 1354984 B/op	    5191 allocs/op
+BenchmarkJ1_WriteRandom/64k-sync-16              	       1	 811048017 ns/op	  20.69 MB/s	       794.9 p99-write-µs	 1278152 B/op	    5104 allocs/op
+BenchmarkJ1_WriteRandom/64k-sync-16              	       1	 726325794 ns/op	  23.10 MB/s	       733.6 p99-write-µs	 1133608 B/op	    5202 allocs/op
+BenchmarkJ1_WriteRandom/64k-sync-16              	       1	 763725056 ns/op	  21.97 MB/s	       682.6 p99-write-µs	 1432104 B/op	    5137 allocs/op
+BenchmarkJ1_WriteRandom/256k-nosync-16           	       1	  13852160 ns/op	9689.30 MB/s	      1364 p99-write-µs	 4855888 B/op	    4046 allocs/op
+BenchmarkJ1_WriteRandom/256k-nosync-16           	       1	  17478192 ns/op	7679.15 MB/s	      1986 p99-write-µs	 5409896 B/op	    4223 allocs/op
+BenchmarkJ1_WriteRandom/256k-nosync-16           	       1	  17686911 ns/op	7588.53 MB/s	      2041 p99-write-µs	 5137536 B/op	    4096 allocs/op
+BenchmarkJ1_WriteRandom/256k-nosync-16           	       1	  16360008 ns/op	8204.01 MB/s	      2318 p99-write-µs	 5137464 B/op	    4121 allocs/op
+BenchmarkJ1_WriteRandom/256k-nosync-16           	       1	  16490017 ns/op	8139.33 MB/s	      5380 p99-write-µs	 5406512 B/op	    4066 allocs/op
+BenchmarkJ1_WriteRandom/256k-nosync-16           	       1	  16863115 ns/op	7959.25 MB/s	      2925 p99-write-µs	 5134208 B/op	    4043 allocs/op
+BenchmarkJ1_WriteRandom/256k-nosync-16           	       1	  15601201 ns/op	8603.04 MB/s	      3207 p99-write-µs	 4860296 B/op	    4078 allocs/op
+BenchmarkJ1_WriteRandom/256k-nosync-16           	       1	  16909855 ns/op	7937.25 MB/s	      5506 p99-write-µs	 5407920 B/op	    4115 allocs/op
+BenchmarkJ1_WriteRandom/256k-nosync-16           	       1	  16991415 ns/op	7899.15 MB/s	      3645 p99-write-µs	 5139952 B/op	    4207 allocs/op
+BenchmarkJ1_WriteRandom/256k-nosync-16           	       1	  16503427 ns/op	8132.72 MB/s	      5115 p99-write-µs	 5409520 B/op	    4166 allocs/op
+BenchmarkJ1_WriteRandom/256k-sync-16             	       1	 391895918 ns/op	  42.81 MB/s	      1180 p99-write-µs	 4733344 B/op	    1669 allocs/op
+BenchmarkJ1_WriteRandom/256k-sync-16             	       1	 548820017 ns/op	  30.57 MB/s	       967.2 p99-write-µs	 3111032 B/op	    1585 allocs/op
+BenchmarkJ1_WriteRandom/256k-sync-16             	       1	 626597277 ns/op	  26.78 MB/s	      1339 p99-write-µs	 3653960 B/op	    1676 allocs/op
+BenchmarkJ1_WriteRandom/256k-sync-16             	       1	 538217381 ns/op	  31.17 MB/s	      1042 p99-write-µs	 4192248 B/op	    1646 allocs/op
+BenchmarkJ1_WriteRandom/256k-sync-16             	       1	 469242518 ns/op	  35.75 MB/s	      1141 p99-write-µs	 5546944 B/op	    1754 allocs/op
+BenchmarkJ1_WriteRandom/256k-sync-16             	       1	 683709678 ns/op	  24.54 MB/s	      1188 p99-write-µs	 3382528 B/op	    1688 allocs/op
+BenchmarkJ1_WriteRandom/256k-sync-16             	       1	 344280357 ns/op	  48.73 MB/s	      1417 p99-write-µs	 4196312 B/op	    1576 allocs/op
+BenchmarkJ1_WriteRandom/256k-sync-16             	       1	 627037734 ns/op	  26.76 MB/s	      1448 p99-write-µs	 5004336 B/op	    1621 allocs/op
+BenchmarkJ1_WriteRandom/256k-sync-16             	       1	  48632535 ns/op	 344.98 MB/s	      1630 p99-write-µs	 4464976 B/op	    1542 allocs/op
+BenchmarkJ1_WriteRandom/256k-sync-16             	       1	 472868110 ns/op	  35.48 MB/s	      1090 p99-write-µs	 3387144 B/op	    1825 allocs/op
+BenchmarkJ1_WriteRandom/1m-nosync-16             	       1	  21672731 ns/op	6192.93 MB/s	      7405 p99-write-µs	19195168 B/op	    1314 allocs/op
+BenchmarkJ1_WriteRandom/1m-nosync-16             	       1	  21245363 ns/op	6317.51 MB/s	      7209 p99-write-µs	19201504 B/op	    1457 allocs/op
+BenchmarkJ1_WriteRandom/1m-nosync-16             	       1	  20626716 ns/op	6506.98 MB/s	      7609 p99-write-µs	18139912 B/op	    1375 allocs/op
+BenchmarkJ1_WriteRandom/1m-nosync-16             	       1	  21076164 ns/op	6368.22 MB/s	      8399 p99-write-µs	17082848 B/op	    1371 allocs/op
+BenchmarkJ1_WriteRandom/1m-nosync-16             	       1	  21620691 ns/op	6207.84 MB/s	     10427 p99-write-µs	20256016 B/op	    1353 allocs/op
+BenchmarkJ1_WriteRandom/1m-nosync-16             	       1	  21518902 ns/op	6237.20 MB/s	      7538 p99-write-µs	20260608 B/op	    1537 allocs/op
+BenchmarkJ1_WriteRandom/1m-nosync-16             	       1	  21157553 ns/op	6343.73 MB/s	      9545 p99-write-µs	18144560 B/op	    1380 allocs/op
+BenchmarkJ1_WriteRandom/1m-nosync-16             	       1	  21618612 ns/op	6208.43 MB/s	      7321 p99-write-µs	18145608 B/op	    1610 allocs/op
+BenchmarkJ1_WriteRandom/1m-nosync-16             	       1	  21326043 ns/op	6293.61 MB/s	      6402 p99-write-µs	20255992 B/op	    1517 allocs/op
+BenchmarkJ1_WriteRandom/1m-nosync-16             	       1	  21087525 ns/op	6364.79 MB/s	      7422 p99-write-µs	18141288 B/op	    1415 allocs/op
+BenchmarkJ1_WriteRandom/1m-sync-16               	       1	  27009574 ns/op	 621.16 MB/s	      2953 p99-write-µs	16997960 B/op	     771 allocs/op
+BenchmarkJ1_WriteRandom/1m-sync-16               	       1	  39830270 ns/op	 421.22 MB/s	      3068 p99-write-µs	15942520 B/op	     823 allocs/op
+BenchmarkJ1_WriteRandom/1m-sync-16               	       1	  32502697 ns/op	 516.18 MB/s	      3099 p99-write-µs	16994496 B/op	     625 allocs/op
+BenchmarkJ1_WriteRandom/1m-sync-16               	       1	  29738510 ns/op	 564.16 MB/s	      2636 p99-write-µs	15940768 B/op	     692 allocs/op
+BenchmarkJ1_WriteRandom/1m-sync-16               	       1	  21339813 ns/op	 786.19 MB/s	      3142 p99-write-µs	15937992 B/op	     657 allocs/op
+BenchmarkJ1_WriteRandom/1m-sync-16               	       1	  55638249 ns/op	 301.54 MB/s	      2870 p99-write-µs	14882392 B/op	     666 allocs/op
+BenchmarkJ1_WriteRandom/1m-sync-16               	       1	  51895719 ns/op	 323.29 MB/s	      2456 p99-write-µs	15939624 B/op	     676 allocs/op
+BenchmarkJ1_WriteRandom/1m-sync-16               	       1	  37448932 ns/op	 448.00 MB/s	      3327 p99-write-µs	14884976 B/op	     786 allocs/op
+BenchmarkJ1_WriteRandom/1m-sync-16               	       1	  35251123 ns/op	 475.93 MB/s	      3269 p99-write-µs	16996304 B/op	     739 allocs/op
+BenchmarkJ1_WriteRandom/1m-sync-16               	       1	  53236232 ns/op	 315.15 MB/s	      3095 p99-write-µs	14886624 B/op	     860 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-nosync-16     	       1	 235262756 ns/op	 285.25 MB/s	      1188 p99-write-µs	29443408 B/op	  115448 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-nosync-16     	       1	 242626649 ns/op	 276.59 MB/s	      1206 p99-write-µs	29316976 B/op	  115301 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-nosync-16     	       1	 231093056 ns/op	 290.40 MB/s	      1219 p99-write-µs	29297624 B/op	  115237 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-nosync-16     	       1	 232458449 ns/op	 288.69 MB/s	      1183 p99-write-µs	29302496 B/op	  115242 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-nosync-16     	       1	 236840338 ns/op	 283.35 MB/s	      1199 p99-write-µs	29308488 B/op	  115267 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-nosync-16     	       1	 228416880 ns/op	 293.80 MB/s	      1171 p99-write-µs	29322632 B/op	  115298 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-nosync-16     	       1	 234397050 ns/op	 286.30 MB/s	      1190 p99-write-µs	29341616 B/op	  115265 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-nosync-16     	       1	 229761674 ns/op	 292.08 MB/s	      1179 p99-write-µs	29330568 B/op	  115294 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-nosync-16     	       1	 229115617 ns/op	 292.90 MB/s	      1191 p99-write-µs	29332464 B/op	  115281 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-nosync-16     	       1	 235511995 ns/op	 284.95 MB/s	      1201 p99-write-µs	29337624 B/op	  115354 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-sync-16       	       1	1505399213 ns/op	  11.14 MB/s	       223.6 p99-write-µs	 5975528 B/op	   88039 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-sync-16       	       1	1537702620 ns/op	  10.91 MB/s	       199.2 p99-write-µs	 5920432 B/op	   88006 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-sync-16       	       1	1463531073 ns/op	  11.46 MB/s	       239.7 p99-write-µs	 5930432 B/op	   87992 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-sync-16       	       1	1522447657 ns/op	  11.02 MB/s	       189.7 p99-write-µs	 5912160 B/op	   88064 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-sync-16       	       1	1526808084 ns/op	  10.99 MB/s	       217.8 p99-write-µs	 5928664 B/op	   88034 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-sync-16       	       1	1567563299 ns/op	  10.70 MB/s	       196.3 p99-write-µs	 5939920 B/op	   88090 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-sync-16       	       1	1540360167 ns/op	  10.89 MB/s	       176.2 p99-write-µs	 5941424 B/op	   88045 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-sync-16       	       1	1561574530 ns/op	  10.74 MB/s	       195.3 p99-write-µs	 5901136 B/op	   88030 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-sync-16       	       1	1582897593 ns/op	  10.60 MB/s	       185.3 p99-write-µs	 5940440 B/op	   88114 allocs/op
+BenchmarkJ1_OverwriteSequential/4k-sync-16       	       1	1567889988 ns/op	  10.70 MB/s	       160.5 p99-write-µs	 5931968 B/op	   88013 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-nosync-16    	       1	   9400933 ns/op	7138.53 MB/s	       881.9 p99-write-µs	 2442400 B/op	    7557 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-nosync-16    	       1	   9533502 ns/op	7039.27 MB/s	       919.3 p99-write-µs	 2767896 B/op	    7563 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-nosync-16    	       1	   9331783 ns/op	7191.43 MB/s	       754.3 p99-write-µs	 2509440 B/op	    7531 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-nosync-16    	       1	   9201924 ns/op	7292.92 MB/s	       797.7 p99-write-µs	 2618440 B/op	    7572 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-nosync-16    	       1	   9165214 ns/op	7322.13 MB/s	       793.3 p99-write-µs	 2762752 B/op	    7551 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-nosync-16    	       1	   9325843 ns/op	7196.01 MB/s	       702.2 p99-write-µs	 2474368 B/op	    7551 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-nosync-16    	       1	   9416783 ns/op	7126.52 MB/s	       718.6 p99-write-µs	 2558552 B/op	    7531 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-nosync-16    	       1	   9107785 ns/op	7368.30 MB/s	       669.6 p99-write-µs	 2760592 B/op	    7561 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-nosync-16    	       1	   9157764 ns/op	7328.08 MB/s	       732.0 p99-write-µs	 2538040 B/op	    7539 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-nosync-16    	       1	   9370173 ns/op	7161.97 MB/s	       704.3 p99-write-µs	 2398032 B/op	    7572 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-sync-16      	       1	 132335135 ns/op	 126.78 MB/s	       183.7 p99-write-µs	  909080 B/op	    5720 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-sync-16      	       1	 141655567 ns/op	 118.44 MB/s	       620.2 p99-write-µs	  979224 B/op	    5691 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-sync-16      	       1	 114548664 ns/op	 146.46 MB/s	       374.1 p99-write-µs	 1341888 B/op	    5695 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-sync-16      	       1	 123150950 ns/op	 136.23 MB/s	       389.0 p99-write-µs	  897784 B/op	    5702 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-sync-16      	       1	  93095092 ns/op	 180.22 MB/s	       211.0 p99-write-µs	  822152 B/op	    5679 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-sync-16      	       1	 112719293 ns/op	 148.84 MB/s	       203.1 p99-write-µs	  679736 B/op	    5694 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-sync-16      	       1	 124129955 ns/op	 135.16 MB/s	       236.9 p99-write-µs	  905048 B/op	    5732 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-sync-16      	       1	 109860337 ns/op	 152.71 MB/s	       218.8 p99-write-µs	 1208752 B/op	    5776 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-sync-16      	       1	 129568647 ns/op	 129.49 MB/s	       435.2 p99-write-µs	  750904 B/op	    5689 allocs/op
+BenchmarkJ1_OverwriteSequential/64k-sync-16      	       1	  93790528 ns/op	 178.88 MB/s	       192.8 p99-write-µs	 1049048 B/op	    5702 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-nosync-16   	       1	   7600222 ns/op	8829.86 MB/s	      1781 p99-write-µs	 4598712 B/op	    2095 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-nosync-16   	       1	   6928105 ns/op	9686.47 MB/s	      1191 p99-write-µs	 4599080 B/op	    2100 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-nosync-16   	       1	   6811146 ns/op	9852.80 MB/s	      1454 p99-write-µs	 4340544 B/op	    2111 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-nosync-16   	       1	   7344384 ns/op	9137.44 MB/s	      1292 p99-write-µs	 4599752 B/op	    2106 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-nosync-16   	       1	   6955615 ns/op	9648.16 MB/s	      1186 p99-write-µs	 4870000 B/op	    2107 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-nosync-16   	       1	   7447932 ns/op	9010.40 MB/s	      1742 p99-write-µs	 4599480 B/op	    2104 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-nosync-16   	       1	   7517112 ns/op	8927.48 MB/s	      1889 p99-write-µs	 4070328 B/op	    2111 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-nosync-16   	       1	   7098094 ns/op	9454.49 MB/s	       740.1 p99-write-µs	 4871088 B/op	    2121 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-nosync-16   	       1	   7368932 ns/op	9107.00 MB/s	      1444 p99-write-µs	 5141720 B/op	    2107 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-nosync-16   	       1	   7075145 ns/op	9485.16 MB/s	      1428 p99-write-µs	 6503520 B/op	    2130 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-sync-16     	       1	  49201672 ns/op	 340.99 MB/s	       529.8 p99-write-µs	 3064912 B/op	    1559 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-sync-16     	       1	  50789364 ns/op	 330.33 MB/s	       624.0 p99-write-µs	 3336088 B/op	    1570 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-sync-16     	       1	  34015259 ns/op	 493.23 MB/s	       899.0 p99-write-µs	 3334792 B/op	    1559 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-sync-16     	       1	  51137412 ns/op	 328.08 MB/s	      1349 p99-write-µs	 3605776 B/op	    1567 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-sync-16     	       1	  47000274 ns/op	 356.96 MB/s	       419.9 p99-write-µs	 2520952 B/op	    1564 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-sync-16     	       1	  55157193 ns/op	 304.17 MB/s	       590.8 p99-write-µs	 3606992 B/op	    1580 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-sync-16     	       1	  48806055 ns/op	 343.75 MB/s	       945.8 p99-write-µs	 3067168 B/op	    1585 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-sync-16     	       1	  56982543 ns/op	 294.43 MB/s	       637.1 p99-write-µs	 2518360 B/op	    1540 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-sync-16     	       1	  53954269 ns/op	 310.95 MB/s	      1162 p99-write-µs	 3335480 B/op	    1569 allocs/op
+BenchmarkJ1_OverwriteSequential/256k-sync-16     	       1	  41374102 ns/op	 405.50 MB/s	       655.8 p99-write-µs	 3338504 B/op	    1598 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-nosync-16     	       1	   9005215 ns/op	7452.22 MB/s	      4809 p99-write-µs	18040784 B/op	     693 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-nosync-16     	       1	   9883151 ns/op	6790.23 MB/s	      4979 p99-write-µs	16983368 B/op	     682 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-nosync-16     	       1	   8557817 ns/op	7841.82 MB/s	      5874 p99-write-µs	18043760 B/op	     712 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-nosync-16     	       1	   9286523 ns/op	7226.48 MB/s	      7668 p99-write-µs	16985928 B/op	     696 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-nosync-16     	       1	   8592797 ns/op	7809.90 MB/s	      4511 p99-write-µs	18040960 B/op	     693 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-nosync-16     	       1	   8620497 ns/op	7784.80 MB/s	      5439 p99-write-µs	18043424 B/op	     708 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-nosync-16     	       1	   8204359 ns/op	8179.66 MB/s	      7204 p99-write-µs	12754280 B/op	     651 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-nosync-16     	       1	   9552212 ns/op	7025.48 MB/s	      5021 p99-write-µs	19114592 B/op	     726 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-nosync-16     	       1	   8756486 ns/op	7663.90 MB/s	      6508 p99-write-µs	15928416 B/op	     687 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-nosync-16     	       1	   8768276 ns/op	7653.60 MB/s	      7444 p99-write-µs	18043328 B/op	     706 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-sync-16       	       1	  37160983 ns/op	 451.47 MB/s	      2682 p99-write-µs	14857480 B/op	     547 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-sync-16       	       1	  31874590 ns/op	 526.35 MB/s	      1994 p99-write-µs	12744968 B/op	     550 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-sync-16       	       1	  25648231 ns/op	 654.13 MB/s	      3098 p99-write-µs	10627992 B/op	     509 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-sync-16       	       1	  31346442 ns/op	 535.22 MB/s	      2704 p99-write-µs	13800416 B/op	     540 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-sync-16       	       1	  22367477 ns/op	 750.07 MB/s	      2388 p99-write-µs	11685744 B/op	     526 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-sync-16       	       1	  20889925 ns/op	 803.12 MB/s	      2516 p99-write-µs	13801248 B/op	     554 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-sync-16       	       1	  30717575 ns/op	 546.18 MB/s	      2204 p99-write-µs	13801040 B/op	     548 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-sync-16       	       1	  30668165 ns/op	 547.06 MB/s	      2375 p99-write-µs	12743336 B/op	     537 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-sync-16       	       1	  28519976 ns/op	 588.26 MB/s	      2474 p99-write-µs	14856568 B/op	     536 allocs/op
+BenchmarkJ1_OverwriteSequential/1m-sync-16       	       1	  37067084 ns/op	 452.62 MB/s	      2060 p99-write-µs	13800912 B/op	     545 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-nosync-16         	       1	 245714153 ns/op	 273.12 MB/s	      1233 p99-write-µs	29415136 B/op	  115339 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-nosync-16         	       1	 241282506 ns/op	 278.13 MB/s	      1213 p99-write-µs	29330760 B/op	  115297 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-nosync-16         	       1	 241446074 ns/op	 277.95 MB/s	      1240 p99-write-µs	29320288 B/op	  115307 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-nosync-16         	       1	 232073972 ns/op	 289.17 MB/s	      1202 p99-write-µs	29306192 B/op	  115261 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-nosync-16         	       1	 237744443 ns/op	 282.27 MB/s	      1186 p99-write-µs	29311840 B/op	  115226 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-nosync-16         	       1	 238775288 ns/op	 281.05 MB/s	      1219 p99-write-µs	29311680 B/op	  115228 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-nosync-16         	       1	 238650839 ns/op	 281.20 MB/s	      1198 p99-write-µs	29297208 B/op	  115226 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-nosync-16         	       1	 239169936 ns/op	 280.59 MB/s	      1222 p99-write-µs	29323280 B/op	  115250 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-nosync-16         	       1	 240157811 ns/op	 279.44 MB/s	      1200 p99-write-µs	29320064 B/op	  115310 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-nosync-16         	       1	 236131621 ns/op	 284.20 MB/s	      1218 p99-write-µs	29317344 B/op	  115244 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-sync-16           	       1	1607491558 ns/op	  10.44 MB/s	       191.2 p99-write-µs	 6005680 B/op	   88178 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-sync-16           	       1	1562730574 ns/op	  10.74 MB/s	       216.3 p99-write-µs	 5871280 B/op	   87954 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-sync-16           	       1	1600325655 ns/op	  10.48 MB/s	       205.2 p99-write-µs	 5953088 B/op	   88121 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-sync-16           	       1	1586038067 ns/op	  10.58 MB/s	       315.0 p99-write-µs	 5897976 B/op	   87988 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-sync-16           	       1	1582297385 ns/op	  10.60 MB/s	       204.5 p99-write-µs	 5941296 B/op	   88062 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-sync-16           	       1	1527123214 ns/op	  10.99 MB/s	       165.5 p99-write-µs	 5908520 B/op	   87959 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-sync-16           	       1	1526176838 ns/op	  10.99 MB/s	       165.6 p99-write-µs	 5861312 B/op	   87966 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-sync-16           	       1	1539325002 ns/op	  10.90 MB/s	       206.5 p99-write-µs	 5915128 B/op	   88049 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-sync-16           	       1	1484585867 ns/op	  11.30 MB/s	       165.4 p99-write-µs	 5927032 B/op	   88005 allocs/op
+BenchmarkJ1_OverwriteRandom/4k-sync-16           	       1	1581097422 ns/op	  10.61 MB/s	       179.4 p99-write-µs	 5902624 B/op	   88052 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-nosync-16        	       1	   9317933 ns/op	7202.12 MB/s	       747.1 p99-write-µs	 2618936 B/op	    7575 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-nosync-16        	       1	   9044025 ns/op	7420.24 MB/s	       756.3 p99-write-µs	 2464320 B/op	    7537 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-nosync-16        	       1	   8921265 ns/op	7522.35 MB/s	       856.9 p99-write-µs	 2389480 B/op	    7523 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-nosync-16        	       1	   9376353 ns/op	7157.25 MB/s	       935.4 p99-write-µs	 2616792 B/op	    7550 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-nosync-16        	       1	   9399273 ns/op	7139.79 MB/s	      1049 p99-write-µs	 2469784 B/op	    7551 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-nosync-16        	       1	   8970315 ns/op	7481.22 MB/s	       881.5 p99-write-µs	 2243864 B/op	    7544 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-nosync-16        	       1	  10197468 ns/op	6580.93 MB/s	      1010 p99-write-µs	 2472328 B/op	    7546 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-nosync-16        	       1	   8909075 ns/op	7532.64 MB/s	       863.7 p99-write-µs	 2769600 B/op	    7563 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-nosync-16        	       1	   9572551 ns/op	7010.55 MB/s	       729.2 p99-write-µs	 2855816 B/op	    7567 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-nosync-16        	       1	   9382373 ns/op	7152.65 MB/s	       822.3 p99-write-µs	 2391048 B/op	    7543 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-sync-16          	       1	  96517464 ns/op	 173.83 MB/s	       486.1 p99-write-µs	 1128216 B/op	    5710 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-sync-16          	       1	 110746013 ns/op	 151.49 MB/s	       332.5 p99-write-µs	 1048840 B/op	    5703 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-sync-16          	       1	 128443014 ns/op	 130.62 MB/s	       210.0 p99-write-µs	  898496 B/op	    5672 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-sync-16          	       1	 112933941 ns/op	 148.56 MB/s	       325.5 p99-write-µs	  829424 B/op	    5713 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-sync-16          	       1	 103669139 ns/op	 161.83 MB/s	       319.2 p99-write-µs	  756552 B/op	    5713 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-sync-16          	       1	 126200595 ns/op	 132.94 MB/s	       400.4 p99-write-µs	 1268128 B/op	    5688 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-sync-16          	       1	 145097299 ns/op	 115.63 MB/s	       525.2 p99-write-µs	 1047096 B/op	    5674 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-sync-16          	       1	 139667077 ns/op	 120.12 MB/s	       589.1 p99-write-µs	 1273696 B/op	    5698 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-sync-16          	       1	 106400255 ns/op	 157.68 MB/s	       182.1 p99-write-µs	 1267984 B/op	    5687 allocs/op
+BenchmarkJ1_OverwriteRandom/64k-sync-16          	       1	 136474223 ns/op	 122.93 MB/s	       377.5 p99-write-µs	  819784 B/op	    5661 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-nosync-16       	       1	   7458303 ns/op	8997.87 MB/s	      1120 p99-write-µs	 4598440 B/op	    2091 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-nosync-16       	       1	   7453153 ns/op	9004.09 MB/s	      1707 p99-write-µs	 5150776 B/op	    2109 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-nosync-16       	       1	   7814871 ns/op	8587.33 MB/s	      1477 p99-write-µs	 5409408 B/op	    2096 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-nosync-16       	       1	   7869891 ns/op	8527.29 MB/s	      1728 p99-write-µs	 4880080 B/op	    2104 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-nosync-16       	       1	   7599022 ns/op	8831.25 MB/s	      1800 p99-write-µs	 5145592 B/op	    2120 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-nosync-16       	       1	   7006225 ns/op	9578.46 MB/s	      1377 p99-write-µs	 4600488 B/op	    2098 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-nosync-16       	       1	   7186944 ns/op	9337.61 MB/s	      1136 p99-write-µs	 5151448 B/op	    2117 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-nosync-16       	       1	   7034515 ns/op	9539.94 MB/s	      2009 p99-write-µs	 5151320 B/op	    2115 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-nosync-16       	       1	   7511062 ns/op	8934.67 MB/s	       972.6 p99-write-µs	 4328384 B/op	    2091 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-nosync-16       	       1	   7108464 ns/op	9440.70 MB/s	      1364 p99-write-µs	 5412160 B/op	    2109 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-sync-16         	       1	  55207293 ns/op	 303.89 MB/s	       535.7 p99-write-µs	 1978704 B/op	    1548 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-sync-16         	       1	  51905009 ns/op	 323.23 MB/s	       801.2 p99-write-µs	 2788528 B/op	    1544 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-sync-16         	       1	  77917836 ns/op	 215.32 MB/s	      1007 p99-write-µs	 2524304 B/op	    1563 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-sync-16         	       1	  38262877 ns/op	 438.47 MB/s	       944.9 p99-write-µs	 3334680 B/op	    1560 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-sync-16         	       1	  45360012 ns/op	 369.87 MB/s	       621.6 p99-write-µs	 3607440 B/op	    1589 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-sync-16         	       1	  44865365 ns/op	 373.95 MB/s	       811.3 p99-write-µs	 2524800 B/op	    1564 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-sync-16         	       1	  49337032 ns/op	 340.05 MB/s	       710.9 p99-write-µs	 3609536 B/op	    1608 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-sync-16         	       1	  53783670 ns/op	 311.94 MB/s	       718.6 p99-write-µs	 4687568 B/op	    1579 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-sync-16         	       1	  49802219 ns/op	 336.88 MB/s	       956.9 p99-write-µs	 2796184 B/op	    1578 allocs/op
+BenchmarkJ1_OverwriteRandom/256k-sync-16         	       1	  49348451 ns/op	 339.97 MB/s	       613.9 p99-write-µs	 3336408 B/op	    1575 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-nosync-16         	       1	   9117264 ns/op	7360.64 MB/s	      5714 p99-write-µs	15926880 B/op	     684 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-nosync-16         	       1	   9764341 ns/op	6872.85 MB/s	      4924 p99-write-µs	19097192 B/op	     688 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-nosync-16         	       1	   9563541 ns/op	7017.16 MB/s	      7772 p99-write-µs	18042352 B/op	     694 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-nosync-16         	       1	   8683356 ns/op	7728.45 MB/s	      3598 p99-write-µs	19097928 B/op	     699 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-nosync-16         	       1	   9099164 ns/op	7375.28 MB/s	      6288 p99-write-µs	15928208 B/op	     681 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-nosync-16         	       1	   9077515 ns/op	7392.87 MB/s	      8132 p99-write-µs	16984744 B/op	     680 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-nosync-16         	       1	   9491962 ns/op	7070.07 MB/s	      4684 p99-write-µs	16984184 B/op	     693 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-nosync-16         	       1	   9241514 ns/op	7261.67 MB/s	      4394 p99-write-µs	18042064 B/op	     708 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-nosync-16         	       1	   8331528 ns/op	8054.81 MB/s	      5506 p99-write-µs	18042096 B/op	     712 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-nosync-16         	       1	   8479048 ns/op	7914.67 MB/s	      4113 p99-write-µs	16985160 B/op	     706 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-sync-16           	       1	  28930915 ns/op	 579.91 MB/s	      3209 p99-write-µs	12743984 B/op	     549 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-sync-16           	       1	  22888844 ns/op	 732.99 MB/s	      2198 p99-write-µs	13799760 B/op	     539 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-sync-16           	       1	  36124668 ns/op	 464.43 MB/s	      2366 p99-write-µs	13801952 B/op	     558 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-sync-16           	       1	  36423696 ns/op	 460.61 MB/s	      2740 p99-write-µs	14856488 B/op	     538 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-sync-16           	       1	  43568631 ns/op	 385.08 MB/s	      2190 p99-write-µs	13799096 B/op	     528 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-sync-16           	       1	  31446451 ns/op	 533.52 MB/s	      2813 p99-write-µs	14855688 B/op	     528 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-sync-16           	       1	  21242563 ns/op	 789.79 MB/s	      2695 p99-write-µs	15911616 B/op	     519 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-sync-16           	       1	  43549181 ns/op	 385.25 MB/s	      3284 p99-write-µs	11686560 B/op	     535 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-sync-16           	       1	  40651245 ns/op	 412.71 MB/s	      2480 p99-write-µs	14856472 B/op	     538 allocs/op
+BenchmarkJ1_OverwriteRandom/1m-sync-16           	       1	  20843325 ns/op	 804.92 MB/s	      3118 p99-write-µs	12742200 B/op	     525 allocs/op
+BenchmarkRawOverwriteSequential/4k-nosync-16     	       1	   4257318 ns/op	15763.18 MB/s	         4.850 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/4k-nosync-16     	       1	   4578417 ns/op	14657.66 MB/s	         5.960 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/4k-nosync-16     	       1	   3811350 ns/op	17607.64 MB/s	         4.290 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/4k-nosync-16     	       1	   4028540 ns/op	16658.36 MB/s	         5.650 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/4k-nosync-16     	       1	   5697271 ns/op	11779.12 MB/s	         6.270 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/4k-nosync-16     	       1	   3967890 ns/op	16912.98 MB/s	         5.009 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/4k-nosync-16     	       1	   4192119 ns/op	16008.34 MB/s	         7.170 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/4k-nosync-16     	       1	   3773321 ns/op	17785.09 MB/s	         5.060 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteSequential/4k-nosync-16     	       1	   4094180 ns/op	16391.28 MB/s	         6.660 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteSequential/4k-nosync-16     	       1	   3675681 ns/op	18257.53 MB/s	         5.140 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/64k-nosync-16    	       1	   2576487 ns/op	26046.65 MB/s	        43.36 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/64k-nosync-16    	       1	   3566682 ns/op	18815.49 MB/s	        88.20 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/64k-nosync-16    	       1	   3339783 ns/op	20093.78 MB/s	        57.28 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/64k-nosync-16    	       1	   3214314 ns/op	20878.13 MB/s	        83.32 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/64k-nosync-16    	       1	   2382559 ns/op	28166.72 MB/s	        54.19 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/64k-nosync-16    	       1	   3184544 ns/op	21073.30 MB/s	        83.93 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/64k-nosync-16    	       1	   3226854 ns/op	20796.99 MB/s	       108.9 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/64k-nosync-16    	       1	   2990436 ns/op	22441.16 MB/s	       109.3 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/64k-nosync-16    	       1	   2762397 ns/op	24293.71 MB/s	        62.07 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteSequential/64k-nosync-16    	       1	   2987855 ns/op	22460.55 MB/s	        56.41 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteSequential/256k-nosync-16   	       1	   3142344 ns/op	21356.31 MB/s	       201.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/256k-nosync-16   	       1	   2978065 ns/op	22534.39 MB/s	       254.2 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteSequential/256k-nosync-16   	       1	   3082835 ns/op	21768.56 MB/s	       475.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/256k-nosync-16   	       1	   2514507 ns/op	26688.68 MB/s	       230.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/256k-nosync-16   	       1	   3107914 ns/op	21592.90 MB/s	       303.8 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteSequential/256k-nosync-16   	       1	   3721491 ns/op	18032.79 MB/s	       454.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/256k-nosync-16   	       1	   4798076 ns/op	13986.62 MB/s	       559.9 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteSequential/256k-nosync-16   	       1	   6005480 ns/op	11174.60 MB/s	      1879 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/256k-nosync-16   	       1	   2671997 ns/op	25115.62 MB/s	       211.8 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/256k-nosync-16   	       1	   2589577 ns/op	25914.99 MB/s	       159.0 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/1m-nosync-16     	       1	   3065765 ns/op	21889.76 MB/s	      2454 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/1m-nosync-16     	       1	   4120169 ns/op	16287.89 MB/s	      1823 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/1m-nosync-16     	       1	   3229414 ns/op	20780.51 MB/s	      1086 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/1m-nosync-16     	       1	   3252483 ns/op	20633.12 MB/s	      1533 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteSequential/1m-nosync-16     	       1	   2471628 ns/op	27151.68 MB/s	       677.6 p99-write-µs	    2576 B/op	      22 allocs/op
+BenchmarkRawOverwriteSequential/1m-nosync-16     	       1	   3449372 ns/op	19455.39 MB/s	      1102 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/1m-nosync-16     	       1	   2790416 ns/op	24049.77 MB/s	       949.1 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteSequential/1m-nosync-16     	       1	   3815211 ns/op	17589.82 MB/s	      1837 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteSequential/1m-nosync-16     	       1	   3127154 ns/op	21460.04 MB/s	      1053 p99-write-µs	    7744 B/op	      32 allocs/op
+BenchmarkRawOverwriteSequential/1m-nosync-16     	       1	   2942875 ns/op	22803.84 MB/s	       638.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-nosync-16         	       1	   3893980 ns/op	17234.00 MB/s	         6.609 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-nosync-16         	       1	   3800140 ns/op	17659.58 MB/s	         5.930 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-nosync-16         	       1	   3902100 ns/op	17198.14 MB/s	         6.550 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-nosync-16         	       1	   5346543 ns/op	12551.82 MB/s	         8.450 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-nosync-16         	       1	   4108129 ns/op	16335.63 MB/s	         9.710 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-nosync-16         	       1	   4186929 ns/op	16028.18 MB/s	        12.05 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-nosync-16         	       1	   4062689 ns/op	16518.34 MB/s	         6.350 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-nosync-16         	       1	   4132929 ns/op	16237.60 MB/s	         6.820 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-nosync-16         	       1	   4538057 ns/op	14788.02 MB/s	        10.77 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-nosync-16         	       1	   4101370 ns/op	16362.55 MB/s	        11.93 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-sync-16           	       1	6459523247 ns/op	   2.60 MB/s	        55.83 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-sync-16           	       1	5990334398 ns/op	   2.80 MB/s	        64.95 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-sync-16           	       1	6320959913 ns/op	   2.65 MB/s	        62.88 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-sync-16           	       1	6013602431 ns/op	   2.79 MB/s	        64.45 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-sync-16           	       1	6280861996 ns/op	   2.67 MB/s	        54.01 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-sync-16           	       1	6029137363 ns/op	   2.78 MB/s	        54.67 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-sync-16           	       1	6325342802 ns/op	   2.65 MB/s	        51.19 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-sync-16           	       1	6117576577 ns/op	   2.74 MB/s	        55.98 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-sync-16           	       1	6191390966 ns/op	   2.71 MB/s	        57.90 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/4k-sync-16           	       1	6206012593 ns/op	   2.70 MB/s	        58.88 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-nosync-16        	       1	   2900765 ns/op	23134.88 MB/s	       146.3 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteRandom/64k-nosync-16        	       1	   3202794 ns/op	20953.23 MB/s	       154.7 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteRandom/64k-nosync-16        	       1	   1717451 ns/op	39074.69 MB/s	        75.50 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-nosync-16        	       1	   2486157 ns/op	26993.01 MB/s	       188.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-nosync-16        	       1	   2296419 ns/op	29223.27 MB/s	       116.8 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-nosync-16        	       1	   3018425 ns/op	22233.07 MB/s	       130.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-nosync-16        	       1	   2042769 ns/op	32851.91 MB/s	        80.10 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-nosync-16        	       1	   2032260 ns/op	33021.79 MB/s	        72.43 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-nosync-16        	       1	   2819606 ns/op	23800.79 MB/s	       108.6 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-nosync-16        	       1	   2153789 ns/op	31158.51 MB/s	        79.24 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-sync-16          	       1	 323867510 ns/op	  51.80 MB/s	        69.12 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-sync-16          	       1	 351751609 ns/op	  47.70 MB/s	        43.76 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-sync-16          	       1	 294833676 ns/op	  56.90 MB/s	        57.63 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-sync-16          	       1	 300865695 ns/op	  55.76 MB/s	        47.59 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-sync-16          	       1	 264875137 ns/op	  63.34 MB/s	        69.78 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-sync-16          	       1	 326774855 ns/op	  51.34 MB/s	        64.42 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-sync-16          	       1	 312432058 ns/op	  53.70 MB/s	        45.96 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-sync-16          	       1	 311679380 ns/op	  53.83 MB/s	        45.93 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-sync-16          	       1	 289249104 ns/op	  58.00 MB/s	        88.94 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/64k-sync-16          	       1	 322288978 ns/op	  52.06 MB/s	        73.76 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-nosync-16       	       1	   1795081 ns/op	37384.87 MB/s	       175.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-nosync-16       	       1	   2796736 ns/op	23995.42 MB/s	       310.5 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-nosync-16       	       1	   2733037 ns/op	24554.69 MB/s	       340.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-nosync-16       	       1	   3966599 ns/op	16918.49 MB/s	       462.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-nosync-16       	       1	   3264013 ns/op	20560.23 MB/s	       551.0 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-nosync-16       	       1	   1719121 ns/op	39036.73 MB/s	       181.3 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-nosync-16       	       1	   4568297 ns/op	14690.13 MB/s	       441.8 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-nosync-16       	       1	   2867976 ns/op	23399.38 MB/s	       449.5 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-nosync-16       	       1	   3221374 ns/op	20832.37 MB/s	       457.5 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-nosync-16       	       1	   2003030 ns/op	33503.67 MB/s	       180.1 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteRandom/256k-sync-16         	       1	  87408390 ns/op	 191.94 MB/s	        58.95 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-sync-16         	       1	 100928392 ns/op	 166.23 MB/s	        88.21 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-sync-16         	       1	  96576795 ns/op	 173.72 MB/s	        95.08 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-sync-16         	       1	  85004702 ns/op	 197.37 MB/s	        53.98 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-sync-16         	       1	  91921527 ns/op	 182.52 MB/s	        47.71 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-sync-16         	       1	  73990238 ns/op	 226.75 MB/s	       168.6 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-sync-16         	       1	 100282606 ns/op	 167.30 MB/s	        53.01 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-sync-16         	       1	  95372930 ns/op	 175.91 MB/s	        93.66 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-sync-16         	       1	 105898157 ns/op	 158.43 MB/s	        56.03 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/256k-sync-16         	       1	  92193016 ns/op	 181.98 MB/s	        93.53 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-nosync-16         	       1	   2198869 ns/op	30519.72 MB/s	       770.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-nosync-16         	       1	   2768766 ns/op	24237.82 MB/s	      1469 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteRandom/1m-nosync-16         	       1	   2599017 ns/op	25820.86 MB/s	      1013 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-nosync-16         	       1	   2728907 ns/op	24591.85 MB/s	      1357 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-nosync-16         	       1	   2898606 ns/op	23152.12 MB/s	      1074 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteRandom/1m-nosync-16         	       1	   2686886 ns/op	24976.45 MB/s	      1055 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-nosync-16         	       1	   2143709 ns/op	31305.03 MB/s	       511.3 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteRandom/1m-nosync-16         	       1	   2311068 ns/op	29038.03 MB/s	       634.3 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteRandom/1m-nosync-16         	       1	   2792015 ns/op	24036.00 MB/s	      1418 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawOverwriteRandom/1m-nosync-16         	       1	   2752396 ns/op	24381.98 MB/s	      1029 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-sync-16           	       1	  24268108 ns/op	 691.33 MB/s	       266.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-sync-16           	       1	  24202568 ns/op	 693.20 MB/s	       719.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-sync-16           	       1	  84149996 ns/op	 199.37 MB/s	       213.0 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-sync-16           	       1	  23450952 ns/op	 715.42 MB/s	       133.5 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-sync-16           	       1	  26354537 ns/op	 636.60 MB/s	       137.5 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-sync-16           	       1	  21734511 ns/op	 771.92 MB/s	       109.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-sync-16           	       1	  23672081 ns/op	 708.73 MB/s	       119.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-sync-16           	       1	  24344248 ns/op	 689.17 MB/s	       192.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-sync-16           	       1	  24126368 ns/op	 695.39 MB/s	       102.0 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawOverwriteRandom/1m-sync-16           	       1	  25590301 ns/op	 655.61 MB/s	       425.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkJ1_MixedDurability-16                   	       1	 527828054 ns/op	 508.57 MB/s	    385344 p99-sync-write-µs	58556160 B/op	 2288112 allocs/op
+BenchmarkJ1_MixedDurability-16                   	       1	1485924341 ns/op	 180.65 MB/s	   1049499 p99-sync-write-µs	134790176 B/op	 5461418 allocs/op
+BenchmarkJ1_MixedDurability-16                   	       1	 538032662 ns/op	 498.92 MB/s	    489584 p99-sync-write-µs	 2560720 B/op	    2617 allocs/op
+BenchmarkJ1_MixedDurability-16                   	       1	 801396466 ns/op	 334.96 MB/s	    605596 p99-sync-write-µs	17421544 B/op	  576691 allocs/op
+BenchmarkJ1_MixedDurability-16                   	       1	 804177382 ns/op	 333.80 MB/s	    546224 p99-sync-write-µs	86373936 B/op	 3446509 allocs/op
+BenchmarkJ1_MixedDurability-16                   	       1	 591035675 ns/op	 454.18 MB/s	    375048 p99-sync-write-µs	51213160 B/op	 1983263 allocs/op
+BenchmarkJ1_MixedDurability-16                   	       1	1165031563 ns/op	 230.41 MB/s	   1045142 p99-sync-write-µs	 3618136 B/op	    2628 allocs/op
+BenchmarkJ1_MixedDurability-16                   	       1	 493950887 ns/op	 543.45 MB/s	    432640 p99-sync-write-µs	 3624400 B/op	    2643 allocs/op
+BenchmarkJ1_MixedDurability-16                   	       1	 739376283 ns/op	 363.06 MB/s	    448338 p99-sync-write-µs	69859768 B/op	 2759369 allocs/op
+BenchmarkJ1_MixedDurability-16                   	       1	 918668702 ns/op	 292.20 MB/s	    755746 p99-sync-write-µs	66023912 B/op	 2599742 allocs/op
+BenchmarkJ1_LargeSequential-16                   	       1	165589810011 ns/op	 194.53 MB/s	       389.8 p99-write-waited-µs	       384.8 p99-write-µs	       111.0 spare-refusals/iter	97883408 B/op	  417376 allocs/op
+BenchmarkJ1_LargeSequential-16                   	       1	165823124608 ns/op	 194.26 MB/s	       355.7 p99-write-waited-µs	       354.8 p99-write-µs	       108.0 spare-refusals/iter	72711400 B/op	  416233 allocs/op
+BenchmarkJ1_LargeSequential-16                   	       1	172570405119 ns/op	 186.66 MB/s	       433.2 p99-write-waited-µs	       429.1 p99-write-µs	       113.0 spare-refusals/iter	68853256 B/op	  417070 allocs/op
+BenchmarkJ1_LargeSequential-16                   	       1	151161442743 ns/op	 213.10 MB/s	       372.1 p99-write-waited-µs	       371.2 p99-write-µs	       100.0 spare-refusals/iter	64458168 B/op	  413580 allocs/op
+BenchmarkJ1_LargeSequential-16                   	       1	162730562685 ns/op	 197.95 MB/s	       370.6 p99-write-waited-µs	       368.3 p99-write-µs	        94.00 spare-refusals/iter	84119728 B/op	  414372 allocs/op
+BenchmarkJ1_LargeSequential-16                   	       1	156324454188 ns/op	 206.06 MB/s	       352.6 p99-write-waited-µs	       350.1 p99-write-µs	        90.00 spare-refusals/iter	76728944 B/op	  415139 allocs/op
+BenchmarkJ1_LargeSequential-16                   	       1	166483836463 ns/op	 193.49 MB/s	       408.7 p99-write-waited-µs	       404.7 p99-write-µs	       107.0 spare-refusals/iter	80263000 B/op	  415777 allocs/op
+BenchmarkJ1_LargeSequential-16                   	       1	164859224778 ns/op	 195.39 MB/s	       358.8 p99-write-waited-µs	       357.2 p99-write-µs	       113.0 spare-refusals/iter	88920888 B/op	  415777 allocs/op
+BenchmarkJ1_LargeSequential-16                   	       1	162691464537 ns/op	 198.00 MB/s	       363.8 p99-write-waited-µs	       361.1 p99-write-µs	       107.0 spare-refusals/iter	70956496 B/op	  414236 allocs/op
+BenchmarkJ1_LargeSequential-16                   	       1	147618811375 ns/op	 218.21 MB/s	       357.1 p99-write-waited-µs	       355.8 p99-write-µs	       102.0 spare-refusals/iter	87499200 B/op	  412029 allocs/op
+BenchmarkJ2_WriteScaling1-16                     	       1	 363075933 ns/op	 369.67 MB/s	       440.3 p99-write-µs	 1191112 B/op	    1292 allocs/op
+BenchmarkJ2_WriteScaling1-16                     	       1	 406056479 ns/op	 330.54 MB/s	       427.9 p99-write-µs	 1188792 B/op	    1290 allocs/op
+BenchmarkJ2_WriteScaling1-16                     	       1	 209459954 ns/op	 640.78 MB/s	       440.8 p99-write-µs	 1189032 B/op	    1293 allocs/op
+BenchmarkJ2_WriteScaling1-16                     	       1	 314606074 ns/op	 426.62 MB/s	       429.1 p99-write-µs	 1189176 B/op	    1295 allocs/op
+BenchmarkJ2_WriteScaling1-16                     	       1	 259621915 ns/op	 516.97 MB/s	       434.5 p99-write-µs	 1189416 B/op	    1298 allocs/op
+BenchmarkJ2_WriteScaling1-16                     	       1	 296646989 ns/op	 452.45 MB/s	       441.9 p99-write-µs	 1189032 B/op	    1292 allocs/op
+BenchmarkJ2_WriteScaling1-16                     	       1	 323736530 ns/op	 414.59 MB/s	       439.6 p99-write-µs	 1194128 B/op	    1302 allocs/op
+BenchmarkJ2_WriteScaling1-16                     	       1	 298272801 ns/op	 449.98 MB/s	       441.6 p99-write-µs	 1189016 B/op	    1292 allocs/op
+BenchmarkJ2_WriteScaling1-16                     	       1	 232718744 ns/op	 576.74 MB/s	       436.0 p99-write-µs	 1189032 B/op	    1292 allocs/op
+BenchmarkJ2_WriteScaling1-16                     	       1	 191854247 ns/op	 699.58 MB/s	       446.3 p99-write-µs	 1188808 B/op	    1290 allocs/op
+BenchmarkJ2_WriteScaling4-16                     	       1	 392218305 ns/op	 342.20 MB/s	      2036 p99-write-µs	 5457088 B/op	    1591 allocs/op
+BenchmarkJ2_WriteScaling4-16                     	       1	 302636811 ns/op	 443.49 MB/s	      2115 p99-write-µs	 4400008 B/op	    1586 allocs/op
+BenchmarkJ2_WriteScaling4-16                     	       1	 404087790 ns/op	 332.15 MB/s	      2602 p99-write-µs	 6513264 B/op	    1586 allocs/op
+BenchmarkJ2_WriteScaling4-16                     	       1	 266652152 ns/op	 503.34 MB/s	      2302 p99-write-µs	 6513536 B/op	    1591 allocs/op
+BenchmarkJ2_WriteScaling4-16                     	       1	 612362868 ns/op	 219.18 MB/s	      1632 p99-write-µs	 5457480 B/op	    1593 allocs/op
+BenchmarkJ2_WriteScaling4-16                     	       1	 371658892 ns/op	 361.13 MB/s	      2444 p99-write-µs	 4399096 B/op	    1577 allocs/op
+BenchmarkJ2_WriteScaling4-16                     	       1	 381347377 ns/op	 351.96 MB/s	      1509 p99-write-µs	 6514272 B/op	    1593 allocs/op
+BenchmarkJ2_WriteScaling4-16                     	       1	 534588277 ns/op	 251.07 MB/s	      2593 p99-write-µs	 6513904 B/op	    1592 allocs/op
+BenchmarkJ2_WriteScaling4-16                     	       1	 346574681 ns/op	 387.27 MB/s	      2577 p99-write-µs	 5456976 B/op	    1592 allocs/op
+BenchmarkJ2_WriteScaling4-16                     	       1	 354176105 ns/op	 378.96 MB/s	      1738 p99-write-µs	 5456984 B/op	    1591 allocs/op
+BenchmarkJ2_WriteScaling16-16                    	       1	 511105129 ns/op	 262.60 MB/s	      6209 p99-write-µs	18244264 B/op	    2323 allocs/op
+BenchmarkJ2_WriteScaling16-16                    	       1	 544346608 ns/op	 246.57 MB/s	      5919 p99-write-µs	21414760 B/op	    2345 allocs/op
+BenchmarkJ2_WriteScaling16-16                    	       1	 542159854 ns/op	 247.56 MB/s	      3963 p99-write-µs	19298648 B/op	    2304 allocs/op
+BenchmarkJ2_WriteScaling16-16                    	       1	 499619513 ns/op	 268.64 MB/s	      5637 p99-write-µs	17189824 B/op	    2334 allocs/op
+BenchmarkJ2_WriteScaling16-16                    	       1	 543490129 ns/op	 246.96 MB/s	      4973 p99-write-µs	18246840 B/op	    2353 allocs/op
+BenchmarkJ2_WriteScaling16-16                    	       1	 458990155 ns/op	 292.42 MB/s	      4624 p99-write-µs	19299696 B/op	    2325 allocs/op
+BenchmarkJ2_WriteScaling16-16                    	       1	 436476013 ns/op	 307.50 MB/s	      4790 p99-write-µs	17185912 B/op	    2314 allocs/op
+BenchmarkJ2_WriteScaling16-16                    	       1	 275774648 ns/op	 486.69 MB/s	      5827 p99-write-µs	18242712 B/op	    2320 allocs/op
+BenchmarkJ2_WriteScaling16-16                    	       1	 477289580 ns/op	 281.21 MB/s	      4780 p99-write-µs	20357400 B/op	    2330 allocs/op
+BenchmarkJ2_WriteScaling16-16                    	       1	 318551329 ns/op	 421.34 MB/s	      4468 p99-write-µs	18247160 B/op	    2360 allocs/op
+BenchmarkJ2_WriteScaling64-16                    	       1	 309735595 ns/op	 433.33 MB/s	     15372 p99-write-µs	23008816 B/op	   10026 allocs/op
+BenchmarkJ2_WriteScaling64-16                    	       1	 200113516 ns/op	 670.71 MB/s	     22959 p99-write-µs	21817648 B/op	    4977 allocs/op
+BenchmarkJ2_WriteScaling64-16                    	       1	 564770516 ns/op	 237.65 MB/s	     17849 p99-write-µs	22980520 B/op	    9242 allocs/op
+BenchmarkJ2_WriteScaling64-16                    	       1	 437427540 ns/op	 306.83 MB/s	     17053 p99-write-µs	29270696 B/op	    7278 allocs/op
+BenchmarkJ2_WriteScaling64-16                    	       1	 611303665 ns/op	 219.56 MB/s	     12090 p99-write-µs	17774648 B/op	   13212 allocs/op
+BenchmarkJ2_WriteScaling64-16                    	       1	 816139187 ns/op	 164.45 MB/s	     16183 p99-write-µs	34895568 B/op	   21784 allocs/op
+BenchmarkJ2_WriteScaling64-16                    	       1	 246119377 ns/op	 545.34 MB/s	     20134 p99-write-µs	18614984 B/op	    3736 allocs/op
+BenchmarkJ2_WriteScaling64-16                    	       1	 642918579 ns/op	 208.76 MB/s	     17404 p99-write-µs	27070112 B/op	    3769 allocs/op
+BenchmarkJ2_WriteScaling64-16                    	       1	 478355646 ns/op	 280.58 MB/s	     17079 p99-write-µs	19674832 B/op	    3798 allocs/op
+BenchmarkJ2_WriteScaling64-16                    	       1	 382162227 ns/op	 351.21 MB/s	     15807 p99-write-µs	25995000 B/op	   46926 allocs/op
+BenchmarkJ3_PointLookup/extents=1e3-16           	       1	 225394760 ns/op	      2254 ns/lookup	36840048 B/op	  700046 allocs/op
+BenchmarkJ3_PointLookup/extents=1e3-16           	       1	 226676066 ns/op	      2267 ns/lookup	36846120 B/op	  700067 allocs/op
+BenchmarkJ3_PointLookup/extents=1e3-16           	       1	 220326145 ns/op	      2203 ns/lookup	36845304 B/op	  700057 allocs/op
+BenchmarkJ3_PointLookup/extents=1e3-16           	       1	 222689738 ns/op	      2227 ns/lookup	36847672 B/op	  700060 allocs/op
+BenchmarkJ3_PointLookup/extents=1e3-16           	       1	 221182653 ns/op	      2212 ns/lookup	36845008 B/op	  700053 allocs/op
+BenchmarkJ3_PointLookup/extents=1e3-16           	       1	 229517887 ns/op	      2295 ns/lookup	36845648 B/op	  700060 allocs/op
+BenchmarkJ3_PointLookup/extents=1e3-16           	       1	 226282208 ns/op	      2263 ns/lookup	36845896 B/op	  700065 allocs/op
+BenchmarkJ3_PointLookup/extents=1e3-16           	       1	 220032976 ns/op	      2200 ns/lookup	36845584 B/op	  700060 allocs/op
+BenchmarkJ3_PointLookup/extents=1e3-16           	       1	 220345535 ns/op	      2203 ns/lookup	36845360 B/op	  700057 allocs/op
+BenchmarkJ3_PointLookup/extents=1e3-16           	       1	 222914297 ns/op	      2229 ns/lookup	36845136 B/op	  700056 allocs/op
+BenchmarkJ3_PointLookup/extents=1e4-16           	       1	 237904252 ns/op	      2379 ns/lookup	36823968 B/op	  700032 allocs/op
+BenchmarkJ3_PointLookup/extents=1e4-16           	       1	 226619836 ns/op	      2266 ns/lookup	36814616 B/op	  700024 allocs/op
+BenchmarkJ3_PointLookup/extents=1e4-16           	       1	 227696073 ns/op	      2277 ns/lookup	36814256 B/op	  700018 allocs/op
+BenchmarkJ3_PointLookup/extents=1e4-16           	       1	 228659950 ns/op	      2287 ns/lookup	36814256 B/op	  700018 allocs/op
+BenchmarkJ3_PointLookup/extents=1e4-16           	       1	 223017406 ns/op	      2230 ns/lookup	36814736 B/op	  700025 allocs/op
+BenchmarkJ3_PointLookup/extents=1e4-16           	       1	 228354031 ns/op	      2284 ns/lookup	36814672 B/op	  700024 allocs/op
+BenchmarkJ3_PointLookup/extents=1e4-16           	       1	 231356602 ns/op	      2314 ns/lookup	36814136 B/op	  700016 allocs/op
+BenchmarkJ3_PointLookup/extents=1e4-16           	       1	 237745833 ns/op	      2377 ns/lookup	36814616 B/op	  700023 allocs/op
+BenchmarkJ3_PointLookup/extents=1e4-16           	       1	 224453572 ns/op	      2245 ns/lookup	36814016 B/op	  700014 allocs/op
+BenchmarkJ3_PointLookup/extents=1e4-16           	       1	 224857882 ns/op	      2249 ns/lookup	36816808 B/op	  700024 allocs/op
+BenchmarkJ3_PointLookup/extents=1e5-16           	       1	 243487035 ns/op	      2435 ns/lookup	37659424 B/op	  718796 allocs/op
+BenchmarkJ3_PointLookup/extents=1e5-16           	       1	 248573740 ns/op	      2486 ns/lookup	38023312 B/op	  726979 allocs/op
+BenchmarkJ3_PointLookup/extents=1e5-16           	       1	 244303603 ns/op	      2443 ns/lookup	38490592 B/op	  738947 allocs/op
+BenchmarkJ3_PointLookup/extents=1e5-16           	       1	 247722102 ns/op	      2477 ns/lookup	38595192 B/op	  741248 allocs/op
+BenchmarkJ3_PointLookup/extents=1e5-16           	       1	 247126204 ns/op	      2471 ns/lookup	38304104 B/op	  733629 allocs/op
+BenchmarkJ3_PointLookup/extents=1e5-16           	       1	 248123312 ns/op	      2481 ns/lookup	38179592 B/op	  731035 allocs/op
+BenchmarkJ3_PointLookup/extents=1e5-16           	       1	 247565453 ns/op	      2476 ns/lookup	38385208 B/op	  735703 allocs/op
+BenchmarkJ3_PointLookup/extents=1e5-16           	       1	 244938391 ns/op	      2449 ns/lookup	38032112 B/op	  727690 allocs/op
+BenchmarkJ3_PointLookup/extents=1e5-16           	       1	 245501329 ns/op	      2455 ns/lookup	37998328 B/op	  726631 allocs/op
+BenchmarkJ3_PointLookup/extents=1e5-16           	       1	 245978738 ns/op	      2460 ns/lookup	37981032 B/op	  726380 allocs/op
+BenchmarkJ3_PointLookup/extents=1e6-16           	       1	 258151521 ns/op	      2582 ns/lookup	37061104 B/op	  705649 allocs/op
+BenchmarkJ3_PointLookup/extents=1e6-16           	       1	 276593093 ns/op	      2766 ns/lookup	39592568 B/op	  764488 allocs/op
+BenchmarkJ3_PointLookup/extents=1e6-16           	       1	 270815032 ns/op	      2708 ns/lookup	39006352 B/op	  748244 allocs/op
+BenchmarkJ3_PointLookup/extents=1e6-16           	       1	 269117128 ns/op	      2691 ns/lookup	38668464 B/op	  740853 allocs/op
+BenchmarkJ3_PointLookup/extents=1e6-16           	       1	 271330450 ns/op	      2713 ns/lookup	39338496 B/op	  757950 allocs/op
+BenchmarkJ3_PointLookup/extents=1e6-16           	       1	 275437786 ns/op	      2754 ns/lookup	39454680 B/op	  760075 allocs/op
+BenchmarkJ3_PointLookup/extents=1e6-16           	       1	 268770868 ns/op	      2688 ns/lookup	39113440 B/op	  751628 allocs/op
+BenchmarkJ3_PointLookup/extents=1e6-16           	       1	 263236567 ns/op	      2632 ns/lookup	38071920 B/op	  728773 allocs/op
+BenchmarkJ3_PointLookup/extents=1e6-16           	       1	 264556933 ns/op	      2646 ns/lookup	38248640 B/op	  733616 allocs/op
+BenchmarkJ3_PointLookup/extents=1e6-16           	       1	 268798919 ns/op	      2688 ns/lookup	38522544 B/op	  738494 allocs/op
+BenchmarkJ3_WarmRead1m-16                        	       1	   5223012 ns/op	12848.69 MB/s	   23552 B/op	     448 allocs/op
+BenchmarkJ3_WarmRead1m-16                        	       1	   5202823 ns/op	12898.55 MB/s	   23552 B/op	     448 allocs/op
+BenchmarkJ3_WarmRead1m-16                        	       1	   5183393 ns/op	12946.90 MB/s	   23552 B/op	     448 allocs/op
+BenchmarkJ3_WarmRead1m-16                        	       1	   5230673 ns/op	12829.87 MB/s	   23552 B/op	     448 allocs/op
+BenchmarkJ3_WarmRead1m-16                        	       1	   5212522 ns/op	12874.55 MB/s	   23552 B/op	     448 allocs/op
+BenchmarkJ3_WarmRead1m-16                        	       1	   5176422 ns/op	12964.33 MB/s	   23552 B/op	     448 allocs/op
+BenchmarkJ3_WarmRead1m-16                        	       1	   5204202 ns/op	12895.13 MB/s	   23552 B/op	     448 allocs/op
+BenchmarkJ3_WarmRead1m-16                        	       1	   5257833 ns/op	12763.60 MB/s	   23552 B/op	     448 allocs/op
+BenchmarkJ3_WarmRead1m-16                        	       1	   5276933 ns/op	12717.40 MB/s	   23552 B/op	     448 allocs/op
+BenchmarkJ3_WarmRead1m-16                        	       1	   5316842 ns/op	12621.94 MB/s	   23552 B/op	     448 allocs/op
+BenchmarkRawSequential/4k-nosync-16              	       1	   6932186 ns/op	19361.53 MB/s	         5.791 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/4k-nosync-16              	       1	   7554915 ns/op	17765.62 MB/s	         4.610 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/4k-nosync-16              	       1	   7630734 ns/op	17589.10 MB/s	         4.470 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawSequential/4k-nosync-16              	       1	   7678984 ns/op	17478.58 MB/s	         4.740 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/4k-nosync-16              	       1	   7193666 ns/op	18657.76 MB/s	         4.759 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawSequential/4k-nosync-16              	       1	   7725264 ns/op	17373.87 MB/s	         4.490 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawSequential/4k-nosync-16              	       1	   7102466 ns/op	18897.34 MB/s	         6.120 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawSequential/4k-nosync-16              	       1	   6708057 ns/op	20008.44 MB/s	         4.470 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawSequential/4k-nosync-16              	       1	   6749557 ns/op	19885.41 MB/s	         4.900 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawSequential/4k-nosync-16              	       1	   6535587 ns/op	20536.45 MB/s	         4.380 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/4k-sync-16                	       1	6099763536 ns/op	   2.75 MB/s	        69.09 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawSequential/4k-sync-16                	       1	6525687097 ns/op	   2.57 MB/s	        57.63 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawSequential/4k-sync-16                	       1	6506277262 ns/op	   2.58 MB/s	        49.49 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawSequential/4k-sync-16                	       1	6609782834 ns/op	   2.54 MB/s	        62.65 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/4k-sync-16                	       1	6435173151 ns/op	   2.61 MB/s	        64.41 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawSequential/4k-sync-16                	       1	6181053544 ns/op	   2.71 MB/s	        62.35 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawSequential/4k-sync-16                	       1	6544152555 ns/op	   2.56 MB/s	        61.63 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/4k-sync-16                	       1	6631570782 ns/op	   2.53 MB/s	        57.44 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/4k-sync-16                	       1	6354863180 ns/op	   2.64 MB/s	        65.81 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/4k-sync-16                	       1	6545585880 ns/op	   2.56 MB/s	        51.70 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-nosync-16             	       1	   4962504 ns/op	27046.37 MB/s	        61.23 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-nosync-16             	       1	   6143539 ns/op	21846.97 MB/s	        93.96 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-nosync-16             	       1	   4996213 ns/op	26863.89 MB/s	        54.56 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-nosync-16             	       1	   5057102 ns/op	26540.44 MB/s	        53.61 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-nosync-16             	       1	   5136023 ns/op	26132.62 MB/s	        52.78 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-nosync-16             	       1	   5248652 ns/op	25571.85 MB/s	        56.40 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-nosync-16             	       1	   5876090 ns/op	22841.33 MB/s	        84.37 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-nosync-16             	       1	   4996793 ns/op	26860.77 MB/s	        55.84 p99-write-µs	    7264 B/op	      31 allocs/op
+BenchmarkRawSequential/64k-nosync-16             	       1	   5287212 ns/op	25385.35 MB/s	        56.66 p99-write-µs	    8704 B/op	      34 allocs/op
+BenchmarkRawSequential/64k-nosync-16             	       1	   4910073 ns/op	27335.18 MB/s	        58.21 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-sync-16               	       1	 330415362 ns/op	  50.78 MB/s	        98.45 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-sync-16               	       1	 356584444 ns/op	  47.05 MB/s	        92.90 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-sync-16               	       1	 343490299 ns/op	  48.84 MB/s	        92.60 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-sync-16               	       1	 268807369 ns/op	  62.41 MB/s	       143.5 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-sync-16               	       1	 314169506 ns/op	  53.40 MB/s	        89.44 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-sync-16               	       1	 292663809 ns/op	  57.33 MB/s	       114.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-sync-16               	       1	 282184893 ns/op	  59.45 MB/s	        89.33 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-sync-16               	       1	 329443035 ns/op	  50.93 MB/s	       103.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-sync-16               	       1	 298693149 ns/op	  56.17 MB/s	       102.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/64k-sync-16               	       1	 353371475 ns/op	  47.48 MB/s	        62.96 p99-write-µs	    1984 B/op	      20 allocs/op
+BenchmarkRawSequential/256k-nosync-16            	       1	   5582862 ns/op	24041.03 MB/s	       344.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-nosync-16            	       1	   5217112 ns/op	25726.44 MB/s	       243.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-nosync-16            	       1	   6168009 ns/op	21760.30 MB/s	       318.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-nosync-16            	       1	   5848200 ns/op	22950.26 MB/s	       327.8 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-nosync-16            	       1	   6018089 ns/op	22302.38 MB/s	       422.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-nosync-16            	       1	   5705221 ns/op	23525.42 MB/s	       248.3 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-nosync-16            	       1	   6128830 ns/op	21899.40 MB/s	       470.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-nosync-16            	       1	   5407101 ns/op	24822.49 MB/s	       254.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-nosync-16            	       1	   5521112 ns/op	24309.91 MB/s	       255.0 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-nosync-16            	       1	   5498591 ns/op	24409.48 MB/s	       324.6 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-sync-16              	       1	 129654415 ns/op	 129.40 MB/s	       153.0 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-sync-16              	       1	 148737241 ns/op	 112.80 MB/s	       174.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-sync-16              	       1	 138211156 ns/op	 121.39 MB/s	       122.8 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-sync-16              	       1	  98417570 ns/op	 170.47 MB/s	       163.6 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-sync-16              	       1	  92166811 ns/op	 182.03 MB/s	       121.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-sync-16              	       1	  96158238 ns/op	 174.48 MB/s	        92.31 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-sync-16              	       1	  98948568 ns/op	 169.55 MB/s	       191.6 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-sync-16              	       1	  84712516 ns/op	 198.05 MB/s	       155.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-sync-16              	       1	  95483580 ns/op	 175.71 MB/s	        97.39 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/256k-sync-16              	       1	 114029787 ns/op	 147.13 MB/s	       133.6 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-nosync-16              	       1	   5288453 ns/op	25379.39 MB/s	       810.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-nosync-16              	       1	   6877357 ns/op	19515.89 MB/s	      1107 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-nosync-16              	       1	   7032867 ns/op	19084.35 MB/s	      1264 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-nosync-16              	       1	   7985584 ns/op	16807.50 MB/s	      1722 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-nosync-16              	       1	   6690357 ns/op	20061.37 MB/s	      1132 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-nosync-16              	       1	   7087076 ns/op	18938.38 MB/s	      1115 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-nosync-16              	       1	   6837246 ns/op	19630.38 MB/s	      1093 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawSequential/1m-nosync-16              	       1	   6526258 ns/op	20565.80 MB/s	      1112 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-nosync-16              	       1	   7865744 ns/op	17063.58 MB/s	      1253 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-nosync-16              	       1	   7218446 ns/op	18593.72 MB/s	      1086 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-sync-16                	       1	  41188052 ns/op	 407.33 MB/s	       938.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-sync-16                	       1	  27300039 ns/op	 614.55 MB/s	       853.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-sync-16                	       1	  80812409 ns/op	 207.61 MB/s	       354.3 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-sync-16                	       1	  24459147 ns/op	 685.93 MB/s	       853.3 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-sync-16                	       1	  23187872 ns/op	 723.53 MB/s	       668.5 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-sync-16                	       1	  23313301 ns/op	 719.64 MB/s	       659.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-sync-16                	       1	  26230922 ns/op	 639.60 MB/s	       343.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-sync-16                	       1	  22387345 ns/op	 749.41 MB/s	       737.3 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-sync-16                	       1	  25011646 ns/op	 670.78 MB/s	       585.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawSequential/1m-sync-16                	       1	  26196743 ns/op	 640.43 MB/s	       467.8 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawLargeSequential-16                   	       1	38591351809 ns/op	 834.70 MB/s	     10555 p99-write-µs	       0 B/op	       0 allocs/op
+BenchmarkRawLargeSequential-16                   	       1	35077018675 ns/op	 918.33 MB/s	      9549 p99-write-µs	       0 B/op	       0 allocs/op
+BenchmarkRawLargeSequential-16                   	       1	36599050103 ns/op	 880.14 MB/s	     10550 p99-write-µs	       0 B/op	       0 allocs/op
+BenchmarkRawLargeSequential-16                   	       1	34202835765 ns/op	 941.80 MB/s	      9547 p99-write-µs	       0 B/op	       0 allocs/op
+BenchmarkRawLargeSequential-16                   	       1	32976342274 ns/op	 976.83 MB/s	      9514 p99-write-µs	       0 B/op	       0 allocs/op
+BenchmarkRawLargeSequential-16                   	       1	34681315638 ns/op	 928.81 MB/s	     10675 p99-write-µs	       0 B/op	       0 allocs/op
+BenchmarkRawLargeSequential-16                   	       1	36379092278 ns/op	 885.46 MB/s	      9580 p99-write-µs	       0 B/op	       0 allocs/op
+BenchmarkRawLargeSequential-16                   	       1	37795771887 ns/op	 852.27 MB/s	     10787 p99-write-µs	       0 B/op	       0 allocs/op
+BenchmarkRawLargeSequential-16                   	       1	35662935060 ns/op	 903.24 MB/s	      9510 p99-write-µs	       0 B/op	       0 allocs/op
+BenchmarkRawLargeSequential-16                   	       1	42463938783 ns/op	 758.58 MB/s	      9455 p99-write-µs	       0 B/op	       0 allocs/op
+BenchmarkRawRandom/4k-nosync-16                  	       1	   7760533 ns/op	17294.91 MB/s	        10.30 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-nosync-16                  	       1	   8034412 ns/op	16705.36 MB/s	         8.580 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-nosync-16                  	       1	  10289724 ns/op	13043.86 MB/s	         9.080 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-nosync-16                  	       1	   7602113 ns/op	17655.32 MB/s	         8.850 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-nosync-16                  	       1	   7451824 ns/op	18011.39 MB/s	         8.671 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-nosync-16                  	       1	   7679393 ns/op	17477.65 MB/s	         9.160 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-nosync-16                  	       1	  11344719 ns/op	11830.86 MB/s	         8.110 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-nosync-16                  	       1	   8016971 ns/op	16741.70 MB/s	        12.00 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-nosync-16                  	       1	   7756793 ns/op	17303.25 MB/s	        11.66 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-nosync-16                  	       1	   7454374 ns/op	18005.23 MB/s	         8.190 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-sync-16                    	       1	4139094899 ns/op	   4.05 MB/s	        42.00 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-sync-16                    	       1	3915884915 ns/op	   4.28 MB/s	        35.21 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-sync-16                    	       1	5397319087 ns/op	   3.11 MB/s	        57.49 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-sync-16                    	       1	5402901387 ns/op	   3.11 MB/s	        62.91 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-sync-16                    	       1	5861354601 ns/op	   2.86 MB/s	        64.59 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-sync-16                    	       1	6339412288 ns/op	   2.65 MB/s	        60.84 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-sync-16                    	       1	6254449207 ns/op	   2.68 MB/s	        55.23 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-sync-16                    	       1	6144743724 ns/op	   2.73 MB/s	        53.09 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-sync-16                    	       1	6530094776 ns/op	   2.57 MB/s	        54.93 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/4k-sync-16                    	       1	6299122581 ns/op	   2.66 MB/s	        63.54 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-nosync-16                 	       1	   5916379 ns/op	22685.79 MB/s	       126.8 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-nosync-16                 	       1	   5704500 ns/op	23528.39 MB/s	       132.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-nosync-16                 	       1	   5385141 ns/op	24923.72 MB/s	       106.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-nosync-16                 	       1	   5262011 ns/op	25506.93 MB/s	       118.9 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-nosync-16                 	       1	   5296661 ns/op	25340.06 MB/s	       118.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-nosync-16                 	       1	   5884820 ns/op	22807.45 MB/s	       122.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-nosync-16                 	       1	   5184862 ns/op	25886.46 MB/s	       111.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-nosync-16                 	       1	   5538171 ns/op	24235.03 MB/s	       118.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-nosync-16                 	       1	   5378891 ns/op	24952.68 MB/s	       105.6 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-nosync-16                 	       1	   5945039 ns/op	22576.43 MB/s	       133.9 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-sync-16                   	       1	 331244143 ns/op	  50.65 MB/s	        69.27 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawRandom/64k-sync-16                   	       1	 278258270 ns/op	  60.29 MB/s	        72.80 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-sync-16                   	       1	 308006315 ns/op	  54.47 MB/s	        61.00 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-sync-16                   	       1	 313945884 ns/op	  53.44 MB/s	        68.10 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-sync-16                   	       1	 330413756 ns/op	  50.78 MB/s	        64.80 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-sync-16                   	       1	 329438680 ns/op	  50.93 MB/s	        83.84 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-sync-16                   	       1	 288572924 ns/op	  58.14 MB/s	        77.31 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-sync-16                   	       1	 332535939 ns/op	  50.45 MB/s	       100.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-sync-16                   	       1	 323723369 ns/op	  51.83 MB/s	        74.23 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/64k-sync-16                   	       1	 319058096 ns/op	  52.58 MB/s	        92.49 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-nosync-16                	       1	   6322058 ns/op	21230.07 MB/s	       399.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-nosync-16                	       1	   5766099 ns/op	23277.04 MB/s	       291.5 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-nosync-16                	       1	   5132342 ns/op	26151.36 MB/s	       269.5 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-nosync-16                	       1	   6331898 ns/op	21197.08 MB/s	       545.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-nosync-16                	       1	   5745809 ns/op	23359.24 MB/s	       280.6 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-nosync-16                	       1	   5511421 ns/op	24352.65 MB/s	       298.3 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-nosync-16                	       1	   5135882 ns/op	26133.34 MB/s	       288.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-nosync-16                	       1	   5152622 ns/op	26048.43 MB/s	       257.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-nosync-16                	       1	   5955299 ns/op	22537.53 MB/s	       456.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-nosync-16                	       1	   6280128 ns/op	21371.81 MB/s	       367.8 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-sync-16                  	       1	  86784724 ns/op	 193.32 MB/s	       111.2 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawRandom/256k-sync-16                  	       1	  95581633 ns/op	 175.53 MB/s	       468.3 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-sync-16                  	       1	  91387338 ns/op	 183.58 MB/s	        84.99 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-sync-16                  	       1	  94155588 ns/op	 178.19 MB/s	       137.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-sync-16                  	       1	  88206200 ns/op	 190.20 MB/s	       175.6 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-sync-16                  	       1	  95297774 ns/op	 176.05 MB/s	       110.8 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-sync-16                  	       1	  81846182 ns/op	 204.98 MB/s	       119.9 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawRandom/256k-sync-16                  	       1	  89054107 ns/op	 188.39 MB/s	       107.3 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-sync-16                  	       1	 105819687 ns/op	 158.55 MB/s	       148.9 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/256k-sync-16                  	       1	  82492539 ns/op	 203.38 MB/s	       190.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-nosync-16                  	       1	   5768199 ns/op	23268.57 MB/s	       961.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-nosync-16                  	       1	   6548967 ns/op	20494.49 MB/s	      1310 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-nosync-16                  	       1	   6179128 ns/op	21721.14 MB/s	      1002 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-nosync-16                  	       1	   6490968 ns/op	20677.61 MB/s	      1651 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-nosync-16                  	       1	   6121278 ns/op	21926.42 MB/s	      1269 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-nosync-16                  	       1	   6102619 ns/op	21993.46 MB/s	      1275 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-nosync-16                  	       1	   6334618 ns/op	21187.98 MB/s	      1022 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-nosync-16                  	       1	   6761586 ns/op	19850.04 MB/s	      2482 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-nosync-16                  	       1	   7527564 ns/op	17830.17 MB/s	      1738 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-nosync-16                  	       1	   7315564 ns/op	18346.87 MB/s	      1254 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-sync-16                    	       1	  37029950 ns/op	 453.07 MB/s	       286.7 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-sync-16                    	       1	  41151655 ns/op	 407.69 MB/s	       998.1 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-sync-16                    	       1	  36814920 ns/op	 455.72 MB/s	       382.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-sync-16                    	       1	  35875494 ns/op	 467.65 MB/s	      1412 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-sync-16                    	       1	  37159690 ns/op	 451.49 MB/s	       480.4 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-sync-16                    	       1	  39274192 ns/op	 427.18 MB/s	       330.3 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-sync-16                    	       1	  47675022 ns/op	 351.91 MB/s	       341.6 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-sync-16                    	       1	  33822850 ns/op	 496.03 MB/s	       704.6 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-sync-16                    	       1	  36934660 ns/op	 454.24 MB/s	       588.6 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawRandom/1m-sync-16                    	       1	  39568231 ns/op	 424.01 MB/s	      1150 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawScaling/1-16                         	       1	 254836672 ns/op	 526.68 MB/s	        90.16 p99-write-µs	     304 B/op	       4 allocs/op
+BenchmarkRawScaling/1-16                         	       1	 255250012 ns/op	 525.83 MB/s	        87.20 p99-write-µs	     304 B/op	       4 allocs/op
+BenchmarkRawScaling/1-16                         	       1	 262982915 ns/op	 510.37 MB/s	        93.33 p99-write-µs	     304 B/op	       4 allocs/op
+BenchmarkRawScaling/1-16                         	       1	 261331150 ns/op	 513.59 MB/s	       176.0 p99-write-µs	     416 B/op	       5 allocs/op
+BenchmarkRawScaling/1-16                         	       1	 234947822 ns/op	 571.27 MB/s	        86.47 p99-write-µs	     304 B/op	       4 allocs/op
+BenchmarkRawScaling/1-16                         	       1	 233153198 ns/op	 575.66 MB/s	       207.5 p99-write-µs	     304 B/op	       4 allocs/op
+BenchmarkRawScaling/1-16                         	       1	 235130702 ns/op	 570.82 MB/s	       150.7 p99-write-µs	     416 B/op	       5 allocs/op
+BenchmarkRawScaling/1-16                         	       1	 249642650 ns/op	 537.64 MB/s	        91.60 p99-write-µs	     304 B/op	       4 allocs/op
+BenchmarkRawScaling/1-16                         	       1	 224260970 ns/op	 598.49 MB/s	        93.70 p99-write-µs	     304 B/op	       4 allocs/op
+BenchmarkRawScaling/1-16                         	       1	 209712711 ns/op	 640.01 MB/s	       132.2 p99-write-µs	     304 B/op	       4 allocs/op
+BenchmarkRawScaling/4-16                         	       1	 233500117 ns/op	 574.81 MB/s	       557.4 p99-write-µs	     544 B/op	       7 allocs/op
+BenchmarkRawScaling/4-16                         	       1	 238587470 ns/op	 562.55 MB/s	       224.5 p99-write-µs	     544 B/op	       7 allocs/op
+BenchmarkRawScaling/4-16                         	       1	 210217599 ns/op	 638.47 MB/s	       278.2 p99-write-µs	     544 B/op	       7 allocs/op
+BenchmarkRawScaling/4-16                         	       1	 213815647 ns/op	 627.73 MB/s	       591.6 p99-write-µs	     544 B/op	       7 allocs/op
+BenchmarkRawScaling/4-16                         	       1	 207821188 ns/op	 645.83 MB/s	       573.7 p99-write-µs	     544 B/op	       7 allocs/op
+BenchmarkRawScaling/4-16                         	       1	 205246337 ns/op	 653.93 MB/s	       595.1 p99-write-µs	     544 B/op	       7 allocs/op
+BenchmarkRawScaling/4-16                         	       1	 126605804 ns/op	1060.12 MB/s	       288.7 p99-write-µs	     544 B/op	       7 allocs/op
+BenchmarkRawScaling/4-16                         	       1	 127576101 ns/op	1052.06 MB/s	       609.8 p99-write-µs	     544 B/op	       7 allocs/op
+BenchmarkRawScaling/4-16                         	       1	 128714357 ns/op	1042.76 MB/s	       262.3 p99-write-µs	     544 B/op	       7 allocs/op
+BenchmarkRawScaling/4-16                         	       1	 131094629 ns/op	1023.82 MB/s	       217.8 p99-write-µs	     544 B/op	       7 allocs/op
+BenchmarkRawScaling/16-16                        	       1	 182208918 ns/op	 736.61 MB/s	       886.2 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawScaling/16-16                        	       1	 139409669 ns/op	 962.76 MB/s	      1142 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawScaling/16-16                        	       1	 134335487 ns/op	 999.12 MB/s	      1154 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawScaling/16-16                        	       1	 178337212 ns/op	 752.61 MB/s	      1233 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawScaling/16-16                        	       1	 169052484 ns/op	 793.94 MB/s	      1254 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawScaling/16-16                        	       1	 162520308 ns/op	 825.85 MB/s	      1147 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawScaling/16-16                        	       1	 141927860 ns/op	 945.68 MB/s	      1247 p99-write-µs	    1616 B/op	      20 allocs/op
+BenchmarkRawScaling/16-16                        	       1	 143430314 ns/op	 935.77 MB/s	      1137 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawScaling/16-16                        	       1	 134068338 ns/op	1001.11 MB/s	      1152 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawScaling/16-16                        	       1	 161212332 ns/op	 832.55 MB/s	      1175 p99-write-µs	    1504 B/op	      19 allocs/op
+BenchmarkRawScaling/64-16                        	       1	 143025476 ns/op	 938.42 MB/s	      2000 p99-write-µs	  181032 B/op	     265 allocs/op
+BenchmarkRawScaling/64-16                        	       1	 151336787 ns/op	 886.88 MB/s	      2191 p99-write-µs	   16112 B/op	      79 allocs/op
+BenchmarkRawScaling/64-16                        	       1	 153472859 ns/op	 874.54 MB/s	      1377 p99-write-µs	    5472 B/op	      67 allocs/op
+BenchmarkRawScaling/64-16                        	       1	 147873819 ns/op	 907.65 MB/s	      2693 p99-write-µs	    5472 B/op	      67 allocs/op
+BenchmarkRawScaling/64-16                        	       1	 269633180 ns/op	 497.78 MB/s	      1661 p99-write-µs	    5472 B/op	      67 allocs/op
+BenchmarkRawScaling/64-16                        	       1	 200286595 ns/op	 670.13 MB/s	      2158 p99-write-µs	    5472 B/op	      67 allocs/op
+BenchmarkRawScaling/64-16                        	       1	 146461254 ns/op	 916.40 MB/s	      1128 p99-write-µs	    5472 B/op	      67 allocs/op
+BenchmarkRawScaling/64-16                        	       1	 136260020 ns/op	 985.01 MB/s	      2062 p99-write-µs	    5472 B/op	      67 allocs/op
+BenchmarkRawScaling/64-16                        	       1	 151666635 ns/op	 884.95 MB/s	      1336 p99-write-µs	   15552 B/op	      88 allocs/op
+BenchmarkRawScaling/64-16                        	       1	 139700608 ns/op	 960.75 MB/s	      1822 p99-write-µs	   16224 B/op	      80 allocs/op
+PASS
+ok  	github.com/cubbit/dittofs/pkg/journal/conformance	5900.475s
