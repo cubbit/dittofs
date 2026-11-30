@@ -315,10 +315,10 @@ the second because this plan takes over rows of two other plans' ledgers.
 | E1 ⛔ | NFS surface | request state; `ops/v4`'s handler set, `COMPOUND` row and members' table | 3 | 3.75 | team | all |
 | E2 ⛔ | Test foundations | the shared test pieces (S0); the handler runner and NFS's harness over it; knfsd captures; the service's `NoGrace` | 6 | 13.5 | team | E3 to E14 |
 | E3 | The RPC layer | credentials to `Identity` and `Call`, `NULL`, NFS over TLS, the stages' and programs' tables, status layers, the scripted client, the `Replay` stage and its duplicate-request cache (D10) | 6 | 22 | A | E8, E13, E14; S3 and S4 |
-| E4 | NFSv3 and MOUNT | every NFSv3 procedure, `fattr3`, `sattr3` and WCC, cookies, stability, `FSINFO`, MOUNT; A3's service half after S2b | 10 | 26 | B | S3; E11, partly; E16 |
-| E5 | NFSv4 namespace, attributes and data | file-handle operations, the pseudo-filesystem, `SECINFO`, `fattr4` and Appendix B, `ACCESS`, name operations, `READDIR`, stateless I/O | 8 | 23 | C | E6, E9; E12, partly; S4 |
-| E6 | NFSv4 ACL attributes | `translate`'s NFSv4 functions, `acl`, `dacl`, `sacl`, `aclsupport`, `who`, `mode_umask` | 5 | 12 | C | E16 |
-| E7 | Identity's NFS side | `AUTH_SYS` and `AUTH_NONE` resolution, uid and gid mapping and mints, owner strings, `ManageGIDs`, RFC 18 §10's NFS rows | 5 | 16 | B | E6, partly; E16 |
+| E4 | NFSv3 and MOUNT | every NFSv3 procedure, `fattr3`, `sattr3` and WCC, cookies, stability, `FSINFO`, MOUNT; A3's service half after S2b | 12 | 28.25 | B | S3; E11, partly; E16 |
+| E5 | NFSv4 namespace, attributes and data | file-handle operations, the pseudo-filesystem, `SECINFO`, `fattr4` and Appendix B, `ACCESS`, name operations, `READDIR`, stateless I/O | 9 | 26.25 | C | E6, E9; E12, partly; S4 |
+| E6 | NFSv4 ACL attributes | `translate`'s NFSv4 functions, `acl`, `dacl`, `sacl`, `aclsupport`, `who`, `mode_umask` | 5 | 18.25 | C | E16 |
+| E7 | Identity's NFS side | `AUTH_SYS` and `AUTH_NONE` resolution, uid and gid mapping and mints, owner strings, `ManageGIDs`, RFC 18 §10's NFS rows | 6 | 19.5 | B | E6, partly; E16 |
 | E8 🔀 | Clients and sessions | the callbacks value and the `Adapter` bytes first; `EXCHANGE_ID`, `SETCLIENTID`, confirms, `CREATE_SESSION`, `SEQUENCE`'s slots and reply cache, the session registry, lease and reclaim signals; A1's runner change after S2b | 10 | 31 | A | E10; E9, E11 and E12, partly; S4 |
 | E9 | Opens, stateids and locks | `OPEN` and its claims, stateid rules, NFSv4.0 owner sequences, `LOCK`, `LOCKT`, `LOCKU`, `TEST_STATEID`, `FREE_STATEID`, drain roles per request | 11 | 31.25 | C | E10 and E12, partly; E16 |
 | E10 | Delegations and the back channel | the back channel's calls, delegations offered, recalled, returned and revoked, administrator's revoke, path down with A2's service half after S2b, the drain test | 9 | 28.75 | A | E16 |
@@ -327,10 +327,10 @@ the second because this plan takes over rows of two other plans' ledgers.
 | E13 🔀 | RPCSEC_GSS | `gss`'s Kerberos side (S6c); the context table as NFS's `Security` stage over it, `krb5`, `krb5i`, `krb5p` | 12 | 28 | B | E16; RFC 22's plan's epic 4 |
 | E14 🔀 | Capture diffs against knfsd | NFS scripts over `pcap-diff.sh`, the divergence entries; the two-client conflict captures, from a recording host with client namespaces, deferred in §6.6 | 4 | 11.5 | A | E16 |
 | E15 🔀 | Integration with the node | settings, the NFS suites turned on | none | planned after S7 | team | E16, partly |
-| E16 🔀 | E2E green | in-process and restart rows, cross-protocol rows, e2e, benchmarks, soak, the totality test, pins; the burn-down after E15 | 8 | 25.5 | team | none |
-| | **Total** | | **117** | **329.5** | | |
+| E16 🔀 | E2E green | in-process and restart rows, cross-protocol rows, e2e, benchmarks, soak, the totality test, pins; the burn-down after E15 | 14 | 51.5 | team | none |
+| | **Total** | | **127** | **370.75** | | |
 
-**Plan estimate: 117 subtasks, 329.5 man-days, not counting epic 15.**
+**Plan estimate: 127 subtasks, 370.75 man-days, not counting epic 15.**
 
 Nor E16's burn-down of the four NFS and POSIX suites, which waits for E15 as E15 waits for S7 (§6.2, point
 6), nor the rows parked in §6.6's deferral ledger.
@@ -476,22 +476,24 @@ Figures are man-days from S2.
   man-days in, at 21, before track C's E9 needs them and well before track B's E11 at 42. E10 starts
   at 45, as track C's E9 brings `OPEN`. E14's scripts use E3's scripted client against knfsd and its
   DittoFS side waits for S5; the track ends at 71, nine before track B, and fills with E16's
-  in-process rows as their epics allow. 93.25 man-days by its epics' rows; the start and end
-  figures above predate the epic breakdowns and are not yet moved.
+  in-process rows as their epics allow. 93.25 man-days by its epics' rows.
 - **Track B: E4, E7, E11, E13.** NFSv3 and MOUNT, then identity's NFS side, then NLM and NSM, then
   RPCSEC_GSS. E4 comes first so S3 holds at 26 (D12); E7 follows, ending at 42, before track C reaches
   E6 at 48; E13 starts at 64, builds S6c, `gss`'s Kerberos side, itself, and needs S6b for its signed-in rows,
-  which, if late, leave E13's table and refusals done and its sign-in rows waiting. 106.75 man-days.
+  which, if late, leave E13's table and refusals done and its sign-in rows waiting. 112.5 man-days.
 - **Track C: E5, E9, E6, E12.** The NFSv4 namespace and data path, then opens, stateids and locks on
   it, then ACL attributes, then NFSv4.2. E9 runs on `memory.New` from 23, after E8's callbacks value
   at 21, and its loopback rows wait for S4 at 45; E6 starts at 48 with E7 done; E12 last, with E8's
-  slot count and E9's stateids in. 86.75 man-days.
-- **The team.** E1 and E2 before the tracks; E15 at S7; E16 after the tracks. E1, E2 and E16, 42.75
-  man-days, are the difference between the tracks' 286.75 and the plan's 329.5.
+  slot count and E9's stateids in. 96.25 man-days.
+- **The team.** E1 and E2 before the tracks; E15 at S7; E16 after the tracks. E1, E2 and E16, 68.75
+  man-days, are the difference between the tracks' 302 and the plan's 370.75.
 
-**The first mount.** By D12, an NFSv3 mount over `AUTH_SYS` comes first: E1 to E4 and E7, about 81.25
-man-days of plan work, the critical path E1 → E2 → E4 → E7, 59.25 man-days in series, then S5, S7 and
-E15 for `dfs`. An NFSv4.1 mount, Linux's default, needs E1, E2, E3, E5, E7, E8 and E9, about 140.5
+The start and end figures of the three tracks and of the first-mount paths below (at 21, 26, 42, 45, 48,
+64, 71) predate the epic breakdowns and are not moved with the sums above.
+
+**The first mount.** By D12, an NFSv3 mount over `AUTH_SYS` comes first: E1 to E4 and E7, about 87
+man-days of plan work, the critical path E1 → E2 → E4 → E7, 65 man-days in series, then S5, S7 and
+E15 for `dfs`. An NFSv4.1 mount, Linux's default, needs E1, E2, E3, E5, E7, E8 and E9, about 147.25
 man-days, E7 included since a `Claimed` caller answers `ErrAccess` on the composed node without it
 (§6.3, point 2); its critical path runs through track A to S4 at 45 and track C's E9 to 48, from S2.
 
@@ -746,7 +748,7 @@ over loopback being E4's.
 
 ### Epic 4 — NFSv3 and MOUNT
 
-**Epic 4 estimate: 10 subtasks, 26 man-days.**
+**Epic 4 estimate: 12 subtasks, 28.25 man-days.**
 
 Every NFSv3 procedure and MOUNT v3, on no state: an NFSv3 client mounts, lists, reads, writes and
 renames. Opens S3 with E3.
@@ -782,7 +784,7 @@ N7, N8, N17's reply half, N19's NFSv3 half, N23 on `memory.New`.
 
 ### Epic 5 — NFSv4 namespace, attributes and data
 
-**Epic 5 estimate: 8 subtasks, 23 man-days.**
+**Epic 5 estimate: 9 subtasks, 26.25 man-days.**
 
 The NFSv4 operations that need no client state: the file handle, the pseudo-filesystem, attributes,
 names, listings and I/O under the anonymous stateids.
@@ -819,7 +821,7 @@ table; N7, N9, N16's ctime half, N19's NFSv4 half.
 
 ### Epic 6 — NFSv4 ACL attributes
 
-**Epic 6 estimate: 5 subtasks, 12 man-days.**
+**Epic 6 estimate: 5 subtasks, 18.25 man-days.**
 
 The NFSv4 spelling of RFC 19's one ACL, through `translate`, and the gates on each ACL attribute.
 
@@ -842,7 +844,7 @@ ACL spelling, round trips and the owner fold; RFC 21 N16's audit half.
 
 ### Epic 7 — Identity's NFS side
 
-**Epic 7 estimate: 5 subtasks, 16 man-days.**
+**Epic 7 estimate: 6 subtasks, 19.5 man-days.**
 
 The NFS half of RFC 18 that RFC 18's plan defers here (its O2): what identity does with an
 `AUTH_SYS` or `AUTH_NONE` caller and with an NFSv4 owner string. Service code, in `internal/identity`
@@ -1135,7 +1137,7 @@ the cutover's (§6.6).
 
 ### Epic 16 — E2E green 🔀
 
-**Epic 16 estimate: 8 subtasks, 25.5 man-days.**
+**Epic 16 estimate: 14 subtasks, 51.5 man-days.**
 
 `pjdfstest`, `pynfs`, `cthon04` and `nfstest` burned down to RFC 21 §13's expected failures (after
 E15, counted in neither figure; RFC 21 §13's release goal, and the epic is not done until all four

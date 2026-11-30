@@ -784,8 +784,8 @@ A suggestion only: one pull request per subtask works as well.
    operation carrying it, and a create naming it with `mode`, is `NFS4ERR_INVAL` (R34, R50). RFC
    21 says only "settable at create only"; the ACL amendment's pull request may add both
    sentences to Appendix B's row.
-8. **The figure against the plan's.** The plan prices this epic at 5 subtasks and 12 man-days
-   without the service half. The 18.25 here are those 12, T6.1's 5.25, 0.5 for the RFC 19 §9
+8. **The figure against the plan's.** The plan priced this epic at 5 subtasks and 12 man-days
+   without the service half, and now carries 5 and 18.25. The 18.25 here are those 12, T6.1's 5.25, 0.5 for the RFC 19 §9
    halves T6.3 carries, and 0.5 for the misplaced-entry refusal (R47) and the create's mode taken
    from its ACL (R49) in T6.2 and T6.4. The plan's figure, its blockers (T6.1 on the amendment,
    T6.2 on E4's T4.4 and E7's T7.2 and T7.3), `GetACL` and `SetACL` replaced (D1) and

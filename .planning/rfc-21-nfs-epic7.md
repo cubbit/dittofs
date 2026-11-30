@@ -929,7 +929,7 @@ RFC text of T7.2, T7.3 and T7.5 goes in one RFC pull request on `develop` (§9, 
      E5's attributes, rather than running E4 first in full as the RFC 21 implementation plan's D12
      orders.
    - Pending the user's answer. The epic's figure, 6 subtasks and 19.5 man-days with T7.3, also
-     differs from the plan's 5 and 16; the plan is changed only if the user asks.
+     differed from the plan's 5 and 16, which the plan now follows.
 2. **One RFC pull request on `develop`.** It carries:
    - D2's `SchemeOwnerGroup`, in RFC 18 §2.2 and §4.1;
    - D13's `SchemeWho` and `SchemeWhoGroup`, in RFC 18 §2.2, §4.1 and §4.5, which E6's D4 asked
