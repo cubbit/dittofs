@@ -950,9 +950,12 @@ below, refusals included, and only a granted lock creates the new owner's
 unlock of that owner carries its own number alone.
 
 Every in-sequence answer advances `Next`, refusals included, except
-`ErrStaleClient`, `ErrStaleState`, `ErrBadState` and `ErrBadSeqID`, which
-advance nothing; a request naming a record the primary does not hold therefore
-never advances an owner's sequence. The adapter maps the protocol's own exempt
+`ErrStaleClient`, `ErrStaleState`, `ErrBadState`, `ErrBadSeqID` and
+`ErrNotYours`, which advance nothing; a request naming a record the primary does
+not hold, or state another client or principal holds, therefore never advances
+an owner's sequence. A refusal the service makes before the step, and one an
+adapter makes before any call because a request's arguments do not translate,
+advance it as the step's own answer would, through `Opens.Refused` (§11.3). The adapter maps the protocol's own exempt
 list onto these ([RFC 21 §4.2](rfc-21-nfs.md#4.2%20Owner%20sequence%20IDs)).
 
 **No refused request creates a `Sequence`**, of either kind: the first granted
@@ -1943,10 +1946,17 @@ revoked, starts no fence, and a late delivery caused by the server's own
 backlog never counts against the client.
 
 **The revoked set.** A primary keeps, per client, the references it revoked:
-the client's **revoked set**, (reference, shard) of each, volatile with the
-client's other state there. Until the client frees one with `FreeState`, which
-answers success and removes it, the reference is answered `ErrRevoked`; the
-renewal flag clears when the set is empty. A failover loses the set with the
+the client's **revoked set**, (reference, shard, principal) of each, volatile
+with the client's other state there. The principal is the one the revoked open
+was granted to, a lock state's open's for a lock state, and none for a grant,
+which no principal holds (§2.4). Until the client frees one with `FreeState`,
+which answers success and removes it, the reference is answered `ErrRevoked`;
+the renewal flag clears when the set is empty. A call judged by its holder
+(`Caller.ByHolder`, §11.3) that presents a revoked reference is judged as the
+entry's client, and is answered `ErrRevoked` only when its principal is the
+entry's, or the client's `Owner` for a call its `Protect` names (§2.1); any
+other principal is answered `ErrNotYours`. A call presenting a revoked reference counts as no
+activity of its client (§4.1). A failover loses the set with the
 grants, and grace then signals the loss as a lost shard's state (§4.4).
 
 ![A recall that is never answered: the conflicting open is answered ErrDelay at once; at the deadline the delegation is revoked, the retried open is granted and the holder's later write is refused ErrRevoked; the holder is fenced from grants for 90 s, while an SMB holder would have its lease cut to none at 35 s and keep its opens.](img/rfc14-recall-deadline.svg)
@@ -3053,6 +3063,7 @@ type Caller struct {
 	Client             ClientID  // as the adapter proved it for the call (§2.2); for NLM the host's client record; zero for an NFSv3 call that names no lock
 	Principal          Principal // mapped, never squashed
 	Sessioned          bool      // the call has a session (RFC 17's Call.Session set); false: refused state created on one (§2.2)
+	ByHolder           bool      // RFC 17's Call.ByHolder: with no session and a zero Client, the call is judged as the client of the state each reference resolves to (below)
 	Caps               caps.Caps // pkg/vfs/caps, a leaf package pkg/vfs aliases; the adapter's capabilities, whole (RFC 17 §3.0): OpenFilesKeepNames adds CheckChange's §9.5 refusal and its refusal of a rename over an open file; WantOpenID issues each open an OpenID that names it from then on (§2.2); GrantBelongsToOpen makes a grant asked with no Lease key the open's own, an oplock, where unset it is the client's, a delegation, never a handle grant (§2.4, §5.1)
 }
 
@@ -3085,6 +3096,7 @@ type Opens interface {
 	ConfirmOpen(ctx, who Caller, o OpenRef, q Seqs) (seq uint32, err error)                   // §2.8; the open's new Seq
 	Update(ctx, who Caller, o OpenID, u OpenUpdate) error                   // delete on close and suspended times, through the open (§2.2, §9.4)
 	Close(ctx, who Caller, o OpenRef, q Seqs) (CloseResult, error)          // CloseResult{Orphan bool; Unlink *PendingUnlink}: open state never unlinks; the service runs it
+	Refused(ctx, who Caller, ref OpenRef, o LockOwner, q Seqs, cause error) error // §2.8: a refusal of a numbered request made before the step, the service's or an adapter's, judged at the owner's home primary and advancing Next as the step's answer cause would; an exempt cause advances nothing, and an owner with no Sequence stays new; ref names the open or lock state when o is zero
 	Abandon(ctx, who Caller, o OpenRef, prior *OpenPrior) (CloseResult, error) // §2.2: undoes an open whose answer failed, unsequenced: one the owner held goes back to prior, Seq included; a new one closes with its delete on close dropped
 	Flushed(ctx, who Caller, o OpenID, loss uint64) error                   // ErrLost once per loss (§8.1)
 	Durable(ctx, f FileKey) (recs []entity.OpenRecord, commit func(committed bool), err error) // §9.1: the unlink writes recs in its transaction
@@ -3102,7 +3114,7 @@ type Locks interface {
 	CancelLock(ctx, who Caller, f FileKey, o LockOwner, r ByteRange) (granted bool, err error)
 	WaitAnswered(ctx, who Caller, w LockWaiter, refused bool) error         // the client's answer to LockWaitOver; w.File names the file
 	TestLock(ctx, who Caller, f FileKey, o LockOwner, r ByteRange, exclusive bool) (*Lock, error)
-	Unlock(ctx, who Caller, f FileKey, ref OpenRef, o LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (seq uint32, err error) // the lock state's new Seq; replay: as LockReq.Replay (§8.1)
+	Unlock(ctx, who Caller, f FileKey, ref OpenRef, o *LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (seq uint32, err error) // the lock state's new Seq; replay: as LockReq.Replay (§8.1); nil o: the owner of the lock state ref names, ErrBadState for any other ref
 	ReleaseLockOwner(ctx, who Caller, o LockOwner) error                    // every file of the owner at this primary; ErrLocksHeld, changing nothing, while it holds a lock
 }
 
@@ -3208,13 +3220,14 @@ type Proposal struct {
 
 // LockReq is one lock request: every range in one step, all or none (§2.3).
 type LockReq struct {
-	Owner   LockOwner
-	Open    OpenRef
-	Ranges  []LockRange
-	Wait    WaitKind
-	Reclaim bool
-	Replay  *LockSequence // an SMB lock sequence (§8.1); nil: none
-	Seqs    Seqs
+	Owner      LockOwner
+	StateOwner bool // act for the owner of the lock state Open names, Owner unread; ErrBadState when Open is no lock state's
+	Open       OpenRef
+	Ranges     []LockRange
+	Wait       WaitKind
+	Reclaim    bool
+	Replay     *LockSequence // an SMB lock sequence (§8.1); nil: none
+	Seqs       Seqs
 }
 
 // LockRange is one range of a LockReq; one request may mix shared and
@@ -3263,6 +3276,22 @@ with `ErrDeletePending`, and an SMB rename or delete of a directory with
 `ErrShareViolation` while any open was made through it
 ([§7](#7.%20Conflicts%20across%20protocols),
 [§9.5](#9.5%20Open%20children%20refuse%20an%20SMB%20rename%20or%20delete%20of%20their%20directory)).
+
+**A caller marked `ByHolder` is judged by the holder.** §2.2 makes an NFSv4.0
+call's client the one on the state its stateid resolves to, and a stateid-only
+request names none. So a `Caller` with `ByHolder` set, `Sessioned` clear and a
+zero `Client` is judged, for each reference it presents, as the client that
+holds the state, a revoked reference as its revoked entry's client and
+principal (§5.3), and the `ErrNotYours` rule compares that client and the
+call's principal as for any caller: the session mark, the opener's principal and
+`Protect` are checked unchanged. A `Caller` with no session, no client and no
+mark is judged as naming no client, so a reference to held state is
+`ErrNotYours`; the mark is never read from a zero `Client`. With
+`LockReq.StateOwner`, or a nil owner to `Unlock`, a lock acts for the owner of
+the lock state its reference names, which a stateid-only `LOCK` or `LOCKU`
+names no other way. A call judged by its holder counts as that client's
+activity, reported to its lease owner as §4.1 has a serving node report it, and
+one refused for its reference or principal counts as none.
 
 > decision: the seven views are views of one component, built by one `New`,
 > because the areas share per-file state that must change in one step: a deny
