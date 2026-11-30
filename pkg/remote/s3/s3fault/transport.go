@@ -14,8 +14,9 @@ import (
 
 // Fault decides each request's fault; *sim.Schedule satisfies it as it is.
 // It is called once per request, with the request's op and key, before the
-// request is sent. At waits out any delay itself, on its own clock, and the
-// transport only reads the delay it returns. Zero results pass; err alone drops the request unsent and
+// request is sent, unless the request's context has already ended. At waits out any delay itself, on its own clock, and the
+// transport ignores the delay it returns, since At has already waited it
+// out. Zero results pass; err alone drops the request unsent and
 // returns err; tearAfter > 0 with err set, on a PutObject only, sends that
 // many bytes of a body longer than that, then cuts it and returns err. Every
 // other tear, and a loss (tearAfter < 0), panics, naming the op. A panic
@@ -111,17 +112,29 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	var effects []Effect
+	// An effect whose before left the request as it was acts only on the
+	// reply, so its claim is handed back and taken again only when its after
+	// runs: a request answered, failed or ended before then never spends it.
+	type selected struct {
+		in      *injected
+		claimed bool
+	}
+	var effects []selected
 	for _, in := range t.selecting(req, op, key) {
 		if !t.claim(in) {
 			continue
 		}
-		effects = append(effects, in.effect)
-		var resp *http.Response
-		if req, resp = in.effect.before(req, op, key); resp != nil {
-			closeBody(req)
+		next, resp := in.effect.before(req, op, key)
+		if resp != nil {
+			closeBody(next)
 			return resp, nil
 		}
+		acted := next != req
+		if !acted {
+			t.unclaim(in)
+		}
+		req = next
+		effects = append(effects, selected{in, acted})
 	}
 
 	resp, err := t.next.RoundTrip(req)
@@ -131,7 +144,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.replied(n, resp)
 
 	for _, e := range effects {
-		if resp, err = e.after(resp); err != nil {
+		if !e.claimed && !t.claim(e.in) {
+			continue
+		}
+		if resp, err = e.in.effect.after(resp); err != nil {
 			return nil, err
 		}
 	}
@@ -157,6 +173,11 @@ func (t *Transport) at(req *http.Request, op, key string) (tearAfter int, err er
 		tearAfter int
 		err       error
 	}
+	// A request already ended neither consults the fault nor spends a call
+	// of its schedule.
+	if err := req.Context().Err(); err != nil {
+		return 0, err
+	}
 	done := make(chan result, 1)
 	go func() {
 		_, tearAfter, err := t.fault.At(op, []byte(key))
@@ -164,6 +185,11 @@ func (t *Transport) at(req *http.Request, op, key string) (tearAfter int, err er
 	}()
 	select {
 	case r := <-done:
+		// A context that ended while At ran leaves both cases ready, and
+		// select picks one at random: its error wins either way.
+		if err := req.Context().Err(); err != nil {
+			return 0, err
+		}
 		return r.tearAfter, r.err
 	case <-req.Context().Done():
 		return 0, req.Context().Err()

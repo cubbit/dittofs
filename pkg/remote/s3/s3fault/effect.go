@@ -26,8 +26,9 @@ type Rule struct {
 type Effect interface {
 	// before acts on the request, of op on key, before it is sent, and
 	// returns it, or a clone it changed: never req changed in place, which
-	// the client still holds. A response it returns answers the request,
-	// which is then never sent.
+	// the client still holds. Returning req itself says it did not act, so
+	// the request counts against its Times only once its after runs. A
+	// response it returns answers the request, which is then never sent.
 	before(req *http.Request, op, key string) (*http.Request, *http.Response)
 	// after acts on the service's reply.
 	after(resp *http.Response) (*http.Response, error)
@@ -88,9 +89,20 @@ func (t *Transport) claim(in *injected) bool {
 	return true
 }
 
+// unclaim hands back a request claim counted against in's Times.
+func (t *Transport) unclaim(in *injected) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if in.rule.Times != 0 {
+		in.left++
+	}
+}
+
 // Answer answers the request with status and code without sending it. A nil
 // body is an S3 error document carrying code; any other body is sent as given,
-// so a test can answer one that does not parse.
+// so a test can answer one that does not parse. A HEAD gets the status alone,
+// as the service answers one, so the SDK reads its code from the status and
+// code never reaches it.
 //
 // decision: a 2xx status panics. The transport never answers a request in the
 // service's place with a success, since a success it made up would report a

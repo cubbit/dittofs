@@ -45,8 +45,8 @@ type rig struct {
 func newRig(t *testing.T, fault Fault) *rig {
 	t.Helper()
 	// Before the watch: its handshake is the process's first connection to
-	// the endpoint, which on macOS leaves a descriptor open for the life of
-	// the process.
+	// the endpoint, which can leave a descriptor open for the life of the
+	// process.
 	endpoint, roots := LocalStack(t)
 	prof.Watch(t, prof.Options{})
 	https := func() *http.Transport {

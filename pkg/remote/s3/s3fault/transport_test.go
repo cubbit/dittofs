@@ -2,6 +2,7 @@ package s3fault
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -203,6 +204,61 @@ func TestAnAnsweredRequestSpendsNoLaterEffect(t *testing.T) {
 	}
 }
 
+// A reply-side effect counts a request only once its reply comes: a request
+// a later effect answers leaves its one request for the next.
+func TestAnAnsweredRequestSpendsNoReplyEffect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("body"))
+	}))
+	t.Cleanup(srv.Close)
+	tr := New(http.DefaultTransport, nil)
+	tr.Inject(Rule{Op: "GetObject", Times: 1}, LoseReply())
+	tr.Inject(Rule{Op: "GetObject", Times: 1}, Answer(http.StatusServiceUnavailable, "SlowDown", nil))
+	client := rawClient(srv.URL, tr)
+	get := func() error {
+		out, err := client.GetObject(t.Context(), &s3.GetObjectInput{Bucket: aws.String("bucket"), Key: aws.String("key")})
+		if err == nil {
+			_ = out.Body.Close()
+		}
+		return err
+	}
+	if got := code(get()); got != "SlowDown" {
+		t.Errorf("first get answered %q, want SlowDown", got)
+	}
+	if err := get(); !errors.Is(err, errReplyLost) {
+		t.Errorf("second get: %v, want its reply lost: the answered first get spent LoseReply", err)
+	}
+}
+
+// A request whose context is already done returns the context's error
+// without consulting the fault, so the next request still meets its one call.
+func TestADoneRequestSpendsNoFault(t *testing.T) {
+	fault, err := sim.NewSchedule(1, nil, sim.Rule{Op: "*", Key: "*", Count: 1, Action: sim.FaultAction{Err: errors.New("fault")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := New(http.DefaultTransport, fault)
+	get := func(ctx context.Context) error {
+		req, err := http.NewRequestWithContext(awsmiddleware.SetOperationName(ctx, "GetObject"), http.MethodGet, service(t)+"/bucket/key", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := get(done); !errors.Is(err, context.Canceled) {
+		t.Errorf("get with a done context: %v, want context.Canceled", err)
+	}
+	if err := get(t.Context()); err == nil || err.Error() != "fault" {
+		t.Errorf("next get: %v, want the fault's error: the done get spent its call", err)
+	}
+}
+
 // A HEAD answered with an error carries no body, as the service sends it, so
 // the SDK reads the status alone.
 func TestAnAnsweredHeadCarriesNoBody(t *testing.T) {
@@ -275,7 +331,7 @@ func TestKeyOf(t *testing.T) {
 	}
 }
 
-// rawClient is an aws-sdk-go-v2 client set up as Appendix C.3 says, through
+// rawClient is an aws-sdk-go-v2 client set up as RFC 4's Appendix C.3 says, through
 // rt: retries off, WhenRequired checksums, UNSIGNED-PAYLOAD, path-style.
 func rawClient(endpoint string, rt http.RoundTripper) *s3.Client {
 	return s3.New(s3.Options{
