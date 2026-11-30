@@ -156,6 +156,10 @@ func encodeKeysObject(o keysObject, exportKey []byte) ([]byte, error) {
 // or row it returns is unauthenticated. It refuses what parseKeysObject
 // refuses, a keys MAC that does not verify, and an object naming another
 // export key ID than exportKeyID.
+//
+// decision: the caller passes the ID it looked exportKey up by, never one read
+// from the object, so a version is ranked only by the key that verified it.
+// Only tests call it until the import path lands; that caller must keep this.
 func decodeKeysObject(b []byte, ns entity.NamespaceID, exportKeyID, exportKey []byte) (keysObject, error) {
 	o, records, err := parseKeysObject(b, ns)
 	if err != nil {

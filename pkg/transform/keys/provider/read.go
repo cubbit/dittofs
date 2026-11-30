@@ -11,7 +11,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
-// keyLen is the length of every namespace key (RFC 5 Appendix B.2).
+// keyLen is the length of every key a key record holds, of every kind (RFC 5
+// Appendix B.2).
 const keyLen = 32
 
 // The key record states the read path tells apart (RFC 5 Appendix B.2).
@@ -252,23 +253,24 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 
 // newSet builds a set of rows, a later row replacing an earlier one of its
 // kind and ID, carries over from old the key of every row whose state and
-// bytes are unchanged, and clears every other key old held. cache.mu must be
-// held.
+// bytes are unchanged, and clears every key of old it does not carry over.
+// cache.mu must be held.
 func newSet(rows []Row, old map[slot]*entry) map[slot]*entry {
-	last := make(map[slot]Row, len(rows))
+	set := make(map[slot]*entry, len(rows))
 	for _, row := range rows {
-		last[slot{row.Kind, row.ID}] = row
-	}
-	set := make(map[slot]*entry, len(last))
-	for s, row := range last {
+		s := slot{row.Kind, row.ID}
 		e := &entry{row: row}
 		if o := old[s]; o != nil && o.row.State == row.State && bytes.Equal(o.row.Record, row.Record) {
 			e.key, e.fp, e.failing = o.key, o.fp, o.failing
-			o.key = nil // now e's
 		}
 		set[s] = e
 	}
-	clearKeys(old)
+	// A new entry holds a key only by carrying it over, sharing old's slice.
+	for s, o := range old {
+		if e := set[s]; e == nil || e.key == nil {
+			clear(o.key)
+		}
+	}
 	return set
 }
 
@@ -366,6 +368,7 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 	// A key is cached only in an installed entry, so a set that replaced e
 	// meanwhile, and cleared what it dropped, leaves no key behind in e.
 	if p.cache.sets[ns][slot{e.row.Kind, e.row.ID}] == e {
+		clear(e.key) // a concurrent serve's, which readers only copy under the lock
 		e.key, e.fp, e.failing = key, fp, false
 		key = bytes.Clone(key)
 	}

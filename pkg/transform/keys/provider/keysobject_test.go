@@ -237,8 +237,7 @@ func TestDecodeKeysObjectRefuses(t *testing.T) {
 	r := fixtureObject.rows
 	mutate := func(f func(b []byte) []byte) []byte { return f(bytes.Clone(fixture)) }
 
-	// An object the fixture's export key authenticates whose ID is another
-	// export key's.
+	// An object naming an export key ID other than the verifying key's.
 	other := fixtureObject
 	other.exportKeyID = []byte("export-2")
 	other.rows = append(slices.Clone(r[:3]), Row{Kind: "export-key", ID: "export-2", State: "current"})
@@ -267,7 +266,7 @@ func TestDecodeKeysObjectRefuses(t *testing.T) {
 		{"past the bound", make([]byte, maxKeysObject+1), fixtureNS, fixtureExportKey, "more than"},
 		{"a MAC that does not verify", mutate(func(b []byte) []byte { b[len(b)-1] ^= 1; return b }), fixtureNS, fixtureExportKey, "keys MAC does not verify"},
 		{"another export key", fixture, fixtureNS, make([]byte, 32), "keys MAC does not verify"},
-		{"another export key's ID, under the right key", otherID, fixtureNS, fixtureExportKey, "not 6578706f72742d31"},
+		{"another export key ID than the verifying key's", otherID, fixtureNS, fixtureExportKey, "the one it was verified under"},
 		{"rows out of order", withRows(fixture, r[0], r[2], r[1], r[3]), fixtureNS, fixtureExportKey, "row 2 out of order or repeated"},
 		{"a row repeated", withRows(fixture, r[0], r[1], r[1], r[3]), fixtureNS, fixtureExportKey, "row 2 out of order or repeated"},
 	} {
@@ -314,6 +313,12 @@ func FuzzKeysObject(f *testing.F) {
 	}
 
 	f.Add(empty)
+
+	other, err := encodeKeysObject(keysObject{ns: fixtureNS, exportKeyID: []byte("export-2"), rows: []Row{{Kind: "export-key", ID: "export-2", State: "current"}}}, fixtureExportKey)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(other)
 	f.Add(fixture[:len(fixture)-keysMACLen-1])
 	f.Add(fixture[:len(fixture)-1])
 
@@ -347,6 +352,12 @@ func FuzzKeysObject(f *testing.F) {
 
 		if !bytes.Equal(enc[:len(enc)-keysMACLen], b[:len(b)-keysMACLen]) {
 			t.Fatalf("re-encoded as\n%x\nfrom\n%x", enc, b)
+		}
+
+		// Under the fixture's ID, a decode verifies only bytes naming it.
+		macOK := bytes.Equal(b[len(b)-keysMACLen:], mac)
+		if _, err := decodeKeysObject(b, fixtureNS, fixtureObject.exportKeyID, fixtureExportKey); (err == nil) != (macOK && bytes.Equal(o.exportKeyID, fixtureObject.exportKeyID)) {
+			t.Fatalf("decode under ID %q of an object naming %q, MAC verifying %v: error %v", fixtureObject.exportKeyID, o.exportKeyID, macOK, err)
 		}
 
 		again, err := decodeKeysObject(enc, fixtureNS, o.exportKeyID, fixtureExportKey)

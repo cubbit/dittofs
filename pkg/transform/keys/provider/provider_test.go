@@ -688,9 +688,8 @@ func TestALoadOverlappingAnUpdateInstallsNothing(t *testing.T) {
 	}
 }
 
-// A record whose key is not 32 bytes long is refused, though its fingerprint
-// matches: a wrapped key and a clear chunk-ID key alike. A read that serves a
-// key of any length fails here.
+// A key record of the wrong length is refused, wrapped or clear. A read that
+// serves a key of any length fails here.
 func TestAKeyOfAnotherLengthIsRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -705,8 +704,8 @@ func TestAKeyOfAnotherLengthIsRefused(t *testing.T) {
 			{Namespace: wrappedNS, Kind: keys.KindDataKey, ID: "k"},
 			{Namespace: clearNS, Kind: keys.KindChunkIDKey, ID: "k"},
 		} {
-			if got, err := f.p.Get(ctx, id); !isOnly(err, keys.ErrMaterialUnavailable) || got != nil {
-				t.Errorf("Get of a %d-byte %s = %x, %v; want no bytes and ErrMaterialUnavailable alone", n, id.Kind, got, err)
+			if got, err := f.p.Get(ctx, id); !isOnly(err, keys.ErrMaterialUnavailable) || got != nil || !strings.Contains(err.Error(), "not 32 bytes") {
+				t.Errorf("Get of a %d-byte %s = %x, %v; want no bytes and ErrMaterialUnavailable alone, for its length", n, id.Kind, got, err)
 			}
 			if _, err := f.p.Current(ctx, id.Namespace, id.Kind); !isOnly(err, keys.ErrMaterialUnavailable) {
 				t.Errorf("Current of a %d-byte %s = %v, want ErrMaterialUnavailable alone", n, id.Kind, err)
@@ -764,6 +763,50 @@ func TestADroppedKeyIsCleared(t *testing.T) {
 			tc.drop(t, f, ns, row)
 			if !bytes.Equal(held, make([]byte, keyLen)) {
 				t.Errorf("the dropped key's bytes = %x, want all zero", held)
+			}
+		})
+	}
+}
+
+// A cached key whose record is unchanged stays served, and cached, across a
+// reload and across the provider's own update of other rows: the key carried
+// into the new set is not cleared with the old one. A cache that clears what
+// it carried over fails here.
+func TestAKeptKeyIsStillServed(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		keep func(t *testing.T, f readFixture, ns entity.NamespaceID)
+	}{
+		{"a reload finding another record", func(t *testing.T, f readFixture, ns entity.NamespaceID) {
+			put(t, f.records, ns, wrapped(t, f.p, ns, keys.KindDataKey, "j", "retired", key32(2)))
+			if _, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "j"}); err != nil {
+				t.Fatalf("Get of a record the cache lacks: %v", err)
+			}
+		}},
+		{"the provider's update of another record", func(t *testing.T, f readFixture, ns entity.NamespaceID) {
+			j := wrapped(t, f.p, ns, keys.KindDataKey, "j", "retired", key32(2))
+			if err := f.p.update(ctx, ns, func([]Row) ([]Row, error) { return []Row{j}, nil }); err != nil {
+				t.Fatalf("update: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReadFixture(t)
+			ns := entity.NewNamespaceID()
+			id := keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "k"}
+			put(t, f.records, ns, wrapped(t, f.p, ns, id.Kind, id.ID, stateCurrent, key32(1)))
+			if _, err := f.p.Get(ctx, id); err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			tc.keep(t, f, ns)
+			if held := f.p.cachedKey(ns, id.Kind, id.ID); !bytes.Equal(held, key32(1)) {
+				t.Errorf("cached key after the cache kept its record = %x, want the key", held)
+			}
+			if got, err := f.p.Get(ctx, id); err != nil || !bytes.Equal(got, key32(1)) {
+				t.Errorf("Get after the cache kept its record = %x, %v; want the key", got, err)
 			}
 		})
 	}

@@ -376,7 +376,7 @@ func TestNewChainRefusesKindsTheChainIDCannotCount(t *testing.T) {
 
 // TestPinRefusesAnEncryptingNamespaceWithoutEncryptStage holds RFC 5 §3.2's
 // implicit require on the write side: a chain with no encrypt stage pins no
-// block of a namespace that encrypts, and still
+// block of a namespace that encrypts, before any material is read, and still
 // pins one of a namespace that does not; a chain with one pins both.
 func TestPinRefusesAnEncryptingNamespaceWithoutEncryptStage(t *testing.T) {
 	prof.Watch(t, prof.Options{})
@@ -401,12 +401,15 @@ func TestPinRefusesAnEncryptingNamespaceWithoutEncryptStage(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewChain(%v): %v", tc.cfg, err)
 		}
+		before := p.Calls()
 		a, err := c.Pin(ctx, tc.ns)
 		switch {
-		case tc.refused && (err == nil || a != nil):
-			t.Errorf("Pin(%v) of namespace %s = %v, %v, want a refusal and no attempt", tc.cfg, tc.ns, a, err)
-		case !tc.refused && err != nil:
-			t.Errorf("Pin(%v) of namespace %s = %v, want an attempt", tc.cfg, tc.ns, err)
+		case tc.refused && (err == nil || a != nil || !strings.Contains(err.Error(), "no encrypt stage")):
+			t.Errorf("Pin(%v) of namespace %s = %v, %v, want no attempt and the refusal for its missing encrypt stage", tc.cfg, tc.ns, a, err)
+		case tc.refused && p.Calls() != before:
+			t.Errorf("Pin(%v) of namespace %s asked the provider %d times before its refusal, want none", tc.cfg, tc.ns, p.Calls()-before)
+		case !tc.refused && (err != nil || a == nil):
+			t.Errorf("Pin(%v) of namespace %s = %v, %v, want an attempt", tc.cfg, tc.ns, a, err)
 		}
 	}
 }

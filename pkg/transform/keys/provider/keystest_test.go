@@ -396,6 +396,7 @@ func TestConcurrentCurrentAndGet(t *testing.T) {
 // encodings are the forms a secret could be formatted into a message in.
 func encodings(secret []byte) map[string]string {
 	q := strconv.Quote(string(secret))
+	qq := strconv.Quote(q[1 : len(q)-1])
 	return map[string]string{
 		"raw":               string(secret),
 		"hex":               hex.EncodeToString(secret),
@@ -409,7 +410,8 @@ func encodings(secret []byte) map[string]string {
 		// slog's TextHandler quotes a value or message holding bytes it
 		// cannot print, so the secret shows in it escaped, between other
 		// text's quotes.
-		"quoted": q[1 : len(q)-1],
+		"quoted":       q[1 : len(q)-1],
+		"quoted twice": qq[1 : len(qq)-1],
 	}
 }
 
@@ -651,5 +653,31 @@ func TestStatusUnknownThenRefused(t *testing.T) {
 	st := f.p.Status()
 	if len(st.Unknown) != 0 || !slices.Equal(st.Unavailable, []keys.MaterialID{id}) {
 		t.Errorf("Status() after an unknown ID was found refused = %+v, want it in Unavailable alone", st)
+	}
+}
+
+// encodings finds a key in what slog's text handler writes for it, as an
+// attribute and formatted into a message, so the leak test's search covers
+// that handler's escaping. A form missing from encodings fails here.
+func TestEncodingsFindATextHandlersKey(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	secret := []byte{0x07, 'a', 0x9f, ' ', 0x00, 'b', 0xff, '"'}
+	for name, write := range map[string]func(*slog.Logger){
+		"a []byte attribute": func(l *slog.Logger) { l.Info("m", "k", secret) },
+		"%s in a message":    func(l *slog.Logger) { l.Info(fmt.Sprintf("key %s", secret)) },
+		"%q in a message":    func(l *slog.Logger) { l.Info(fmt.Sprintf("key %q", secret)) },
+		"%q in an attribute": func(l *slog.Logger) { l.Info("m", "k", fmt.Sprintf("key %q", secret)) },
+		"a string attribute": func(l *slog.Logger) { l.Info("m", "k", string(secret)) },
+	} {
+		var out bytes.Buffer
+		write(slog.New(slog.NewTextHandler(&out, nil)))
+		found := false
+		for _, needle := range encodings(secret) {
+			found = found || strings.Contains(out.String(), needle)
+		}
+		if !found {
+			t.Errorf("%s: no form of encodings found the key in %q", name, out.String())
+		}
 	}
 }
