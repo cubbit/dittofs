@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -286,10 +288,39 @@ func TestParseHeaderReads(t *testing.T) {
 			t.Errorf("parseHeader of %d of %d bytes: %v, want a truncated header", n, len(raw), err)
 		}
 	}
+	wrapped := fmt.Errorf("store read: %w: %w", io.ErrUnexpectedEOF, remote.ErrTransient)
+	_, err := parseHeader(io.MultiReader(bytes.NewReader(raw[:fixedLen]), iotest.ErrReader(wrapped)), makeBuf)
+	if !errors.Is(err, remote.ErrTransient) || errors.Is(err, remote.ErrCorrupt) {
+		t.Errorf("parseHeader over a reader failing with a wrapped short read: %v, want its ErrTransient and not ErrCorrupt", err)
+	}
 	lost := errors.New("connection reset")
-	_, err := parseHeader(iotest.ErrReader(lost), makeBuf)
+	_, err = parseHeader(iotest.ErrReader(lost), makeBuf)
 	if !errors.Is(err, lost) || errors.Is(err, remote.ErrCorrupt) {
 		t.Errorf("parseHeader over a failing reader: %v, want its error and not ErrCorrupt", err)
+	}
+}
+
+// An allocator handing back a larger buffer than asked for, as a pool does,
+// parses the same header, the bytes past the header left unread.
+func TestParseHeaderLargerBuffer(t *testing.T) {
+	raw := validHeader().bytes()
+	r := bytes.NewReader(append(slices.Clone(raw), "body"...))
+	if _, err := parseHeader(r, func(n int) []byte { return make([]byte, n+64) }); err != nil {
+		t.Fatalf("parseHeader with a buffer larger than the header: %v, want it parsed", err)
+	}
+	if r.Len() != len("body") {
+		t.Errorf("parseHeader left %d bytes unread, want the body's %d", r.Len(), len("body"))
+	}
+}
+
+// An unknown version comes back with its version, so a caller labels it a
+// version failure without reading the message.
+func TestParseHeaderUnknownVersion(t *testing.T) {
+	h := validHeader()
+	h.version = 2
+	got, err := parseHeader(bytes.NewReader(h.bytes()), makeBuf)
+	if !errors.Is(err, remote.ErrCorrupt) || got == nil || got.version != 2 {
+		t.Errorf("parseHeader of version 2 = %+v, %v; want a header of version 2 and ErrCorrupt", got, err)
 	}
 }
 
@@ -323,9 +354,13 @@ func TestParseHeaderCensusOrder(t *testing.T) {
 		{entry(2, 7, "k", "a"), entry(2, 7, "k", "b")},
 		{entry(2, 7, "k", "a"), entry(2, 8, "k", "a")},
 		{entry(2, 7, "k", ""), entry(2, 7, "k", "a")},
+		{entry(2, 8, "k", "a"), entry(2, 7, "k", "a")}, // versions 1 then 2: version orders before the fingerprint
 	} {
 		h := validHeader()
 		h.census = census
+		if census[0].fp == 8 {
+			h.census[1].v = 2
+		}
 		if _, err := parseHeader(bytes.NewReader(h.bytes()), makeBuf); err != nil {
 			t.Errorf("census %+v in ascending order refused: %v", census, err)
 		}

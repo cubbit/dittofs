@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 
@@ -78,7 +77,8 @@ func (h *header) size() int {
 // encodeHeader appends h's bytes to dst. The caller has already held h to the
 // format's bounds and its canonical census (sorted, distinct, kinds of at
 // most maxKindLen and IDs of at most maxIDLen bytes): encodeHeader checks
-// nothing, so a header out of bounds encodes to bytes parseHeader refuses.
+// nothing, and narrows each count and length to its field's width, so a
+// header out of bounds can encode to bytes that parse as a different header.
 // It writes h.version as given in version 1's layout: the write-version gate,
 // not the encoder, decides that the version is one this codec writes.
 func encodeHeader(dst []byte, h *header) []byte {
@@ -107,15 +107,17 @@ func encodeHeader(dst []byte, h *header) []byte {
 	return dst
 }
 
-// parseHeader reads one header from r, taking its buffer from alloc. Every
-// bound of the fixed part is checked before alloc is asked for anything, and
-// then alloc is asked once, for the header length, which is at most
-// MaxHeaderLen of the header's version (RFC 4 §3.2). r is read up to the
-// header's end and no further.
+// parseHeader reads one version 1 header from r, taking its buffer from
+// alloc. Every bound of the fixed part is checked before alloc is asked for
+// anything, and then alloc is asked once, for the header length, which is at
+// most MaxHeaderLen(1) (RFC 4 §3.2); alloc returns a buffer of at least that
+// capacity, of which parseHeader uses exactly the header length. r is read up
+// to the header's end and no further.
 //
-// Every refusal is remote.ErrCorrupt naming the field that failed; an unknown
-// version's message names the version, so it reads as a version error and not
-// a parse error. A read error other than a short read is returned as itself.
+// Every refusal is remote.ErrCorrupt naming the field that failed, with a nil
+// header, but for a version other than 1: its error names the version, and
+// the header returned with it holds that version alone, so a caller tells a
+// version error from a parse error without reading the message. A read error other than a short read is returned as itself.
 func parseHeader(r io.Reader, alloc func(int) []byte) (*header, error) {
 	var fixed [fixedLen]byte
 	if err := readFull(r, fixed[:]); err != nil {
@@ -125,16 +127,15 @@ func parseHeader(r io.Reader, alloc func(int) []byte) (*header, error) {
 		return nil, malformed("marker %q is not %q", fixed[0:4], marker)
 	}
 	h := &header{version: fixed[4]}
-	bound, ok := MaxHeaderLen(h.version)
-	if !ok {
+	if h.version != 1 {
 		// decision: an unknown version is ErrCorrupt, as RFC 4 §3.5's gate
-		// means no reader meets one unless a newer binary wrote past it; the
-		// message names the version so it is not mistaken for a parse error.
-		return nil, fmt.Errorf("codec: block format version %d is unknown: %w", h.version, remote.ErrCorrupt)
+		// means no reader meets one unless a newer binary wrote past it; it
+		// returns the version so it is not mistaken for a parse error.
+		return h, fmt.Errorf("codec: block format version %d is unknown: %w", h.version, remote.ErrCorrupt)
 	}
 	length := binary.LittleEndian.Uint32(fixed[5:9])
-	if length < fixedLen || length > uint32(bound) {
-		return nil, malformed("header length %d is outside [%d, %d]", length, fixedLen, bound)
+	if length < fixedLen || length > maxHeaderLenV1 {
+		return nil, malformed("header length %d is outside [%d, %d]", length, fixedLen, maxHeaderLenV1)
 	}
 	chunks := int(binary.LittleEndian.Uint16(fixed[9:11]))
 	if chunks < 1 || chunks > maxChunks {
@@ -145,7 +146,7 @@ func parseHeader(r io.Reader, alloc func(int) []byte) (*header, error) {
 		return nil, malformed("census count %d is above %d", entries, maxCensus)
 	}
 
-	buf := alloc(int(length))
+	buf := alloc(int(length))[:length:length]
 	copy(buf, fixed[:])
 	if err := readFull(r, buf[fixedLen:]); err != nil {
 		return nil, err
@@ -154,6 +155,10 @@ func parseHeader(r io.Reader, alloc func(int) []byte) (*header, error) {
 	copy(h.nonce[:], buf[45:61])
 	copy(h.chain[:], buf[61:93])
 
+	// ponytail: the index and census are allocated outside alloc, about
+	// 311 KB beyond MaxHeaderLen(1) for a header at every bound, which a
+	// budget counting only alloc's bytes misses. Parse them as views over buf,
+	// or ask alloc for them, when a budget must count every byte a decode holds.
 	at := fixedLen
 	if at+chunks*indexEntryLen > len(buf) {
 		return nil, malformed("index of %d entries does not fit a header of %d bytes", chunks, length)
@@ -233,7 +238,7 @@ func compareCensus(a, b *censusEntry) int {
 // other read error is r's, returned as itself.
 func readFull(r io.Reader, p []byte) error {
 	_, err := io.ReadFull(r, p)
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if err == io.EOF || err == io.ErrUnexpectedEOF { // io.ReadFull's own, never r's wrapping one
 		return malformed("header is truncated")
 	}
 	if err != nil {
