@@ -263,7 +263,10 @@ func (l *lender) close() {
 //
 // decision: a move back to a lent port reuses the socket rather than closing
 // and binding it again, so a test over a lent port cannot catch an adapter
-// that leaks its listener. Lend no port to a test that checks a close.
+// that leaks its listener. Lend no port to a test that checks a close. The
+// next bind clears the deadline Close set, which holds only because every
+// bind waits for the last adapter's accept loops to end; lend none to a test
+// that stops waiting on a drain either.
 type lentListener struct {
 	*net.TCPListener
 	closed chan struct{}
@@ -293,7 +296,7 @@ func (l *lentListener) Accept() (net.Conn, error) {
 func (l *lentListener) Close() error {
 	l.once.Do(func() {
 		close(l.closed)
-		_ = l.TCPListener.SetDeadline(time.Now())
+		_ = l.SetDeadline(time.Now())
 	})
 	return nil
 }
