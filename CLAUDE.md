@@ -25,7 +25,7 @@ Two binaries: `dfs` (server, `cmd/dfs/`) and `dfsctl` (REST client, `cmd/dfsctl/
 - `docs/internals/debugging.md` — SMB/NFS pcap-diff interop playbook
 - `docs/guide/faq.md` — known limitations (ETXTBSY, POSIX gaps, single-node)
 - `docs/internals/contributing.md` — dev workflow
-- `.planning/` — implementation plans and epic breakdowns (RFC → plan → epics). New planning documents go here, never under `docs/`
+- `.planning/` — implementation plans and epic breakdowns (RFC → plan → epics). New planning documents go here, never under `docs/`. Plans written before 2026-11-30 name `feat/storage-v2`: it was merged into `develop` and deleted, so read it as `develop`
 
 ## Finding your way around the code
 
