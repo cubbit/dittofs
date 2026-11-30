@@ -32,10 +32,6 @@ type EndEvent struct {
 	// Err is the failure that ended the segment: the write's error, the
 	// seal's, End's cause.
 	Err error
-	// Stopped says the stream had stopped by the time the event was handed
-	// over, by this end or by a failure that met the segment after it was
-	// ended, and will take no further spare.
-	Stopped bool
 }
 
 // EndCause names why a segment was ended rather than sealed.
@@ -74,9 +70,6 @@ type endRec struct {
 	// reservation the segment holds, and the lower bound of the window the
 	// durability code reads for it.
 	next int64
-	// stopped says the stream stopped with this end: it will take no
-	// further spare.
-	stopped bool
 }
 
 // stopLocked marks the stream stopped with the failure that stopped it. The
@@ -86,6 +79,10 @@ type endRec struct {
 func (s *Stream) stopLocked(err error) {
 	if s.stopped == nil {
 		s.stopped = fmt.Errorf("%w: %w", ErrStreamStopped, err)
+		// Runs with appendMu held: the consumer must not wait on the stream.
+		if fn := s.onStop; fn != nil {
+			fn(s.stopped)
+		}
 	}
 }
 
@@ -120,14 +117,12 @@ func (s *Stream) endLocked(cause EndCause, err error) (core.SegmentID, bool) {
 	// leave an ended one — before any sync of it has succeeded — is the
 	// second segment in a row (RFC 1 §5.4). Either way the stream stops:
 	// its later appends fail at once, reserving nothing and taking no
-	// spare, and the event this end hands over says so.
+	// spare, and its stop notification hands the failure to its consumer.
 	if errors.Is(err, syscall.EROFS) || (s.leftFailed && !s.syncedOnce) {
 		s.stopLocked(err)
 	}
-	// The stop travels with the end's record, so the one event the ended
-	// segment hands its consumer says whether the stream stopped with it.
 	if s.ending == nil {
-		s.ending = &endRec{id: id, cause: cause, err: err, next: s.next, stopped: s.stopped != nil}
+		s.ending = &endRec{id: id, cause: cause, err: err, next: s.next}
 		s.inflight.Add(1)
 		// The owed end is recorded here, in the step that owns the end and
 		// starts the notifier, not by the notifier: the window this end
@@ -195,10 +190,6 @@ func (s *Stream) notifyEnd() {
 		Segment: rec.id,
 		Cause:   rec.cause,
 		Err:     rec.err,
-		// The stop the end itself made, or one a straggler's EROFS made
-		// while the event waited for it: the event says whether the stream
-		// has stopped by the time it is handed over.
-		Stopped: rec.stopped || s.stopped != nil,
 		// No write of the segment failed — a sync's failure, a requested
 		// end — so the end is the end of every reservation the segment
 		// held: the record's own next.
@@ -239,6 +230,21 @@ func (s *Stream) OnEnd(fn func(EndEvent)) {
 		panic("segment: OnEnd after the stream started: the consumer is registered before the first append")
 	}
 	s.onEnd = fn
+}
+
+// OnStop registers the consumer of the stream's stop: fn gets the stopped
+// error, ErrStreamStopped wrapping the first cause, once, whichever path
+// stopped the stream — including the stops no end event carries. It runs
+// synchronously with the stream's append lock held, so it must not wait on
+// the stream. It must be called before the first append, and panics past one,
+// as OnEnd does. A nil consumer (the default) drops the stops.
+func (s *Stream) OnStop(fn func(error)) {
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	if s.started {
+		panic("segment: OnStop after the stream started: the consumer is registered before the first append")
+	}
+	s.onStop = fn
 }
 
 // End ends segment seg at the durability code's request after a failed sync,

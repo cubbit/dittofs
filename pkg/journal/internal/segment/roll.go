@@ -126,6 +126,15 @@ func (ss *Streams) OnEnd(fn func(EndEvent)) {
 	}
 }
 
+// OnStop registers fn as the consumer of every stream's stop, as Stream.OnStop
+// does: fn can see the stop of any stream, and the call panics past the first
+// append of any.
+func (ss *Streams) OnStop(fn func(error)) {
+	for _, s := range ss.s {
+		s.OnStop(fn)
+	}
+}
+
 // Close closes every stream. It answers nil today, for a stream's close has no
 // failure of its own; the error stays in the signature for the group's close
 // to join.
