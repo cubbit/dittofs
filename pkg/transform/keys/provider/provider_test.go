@@ -86,7 +86,7 @@ func newReadFixture(t *testing.T) readFixture {
 func (f readFixture) fresh(t *testing.T) *Provider {
 	t.Helper()
 
-	p, err := New(context.Background(), Config{KeyFile: f.path, Passphrase: passphrase}, Deps{Records: f.records, Rand: rand.Reader})
+	p, err := New(context.Background(), Config{KeyFile: f.path, Passphrase: passphrase}, Deps{KeysObjects: newBuckets().objects, Records: f.records, Rand: rand.Reader})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -496,7 +496,7 @@ func TestAnUnservableRecordIsLoggedOnce(t *testing.T) {
 	records := keystest.NewRecords()
 	var log bytes.Buffer
 	p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{
-		Records: records, Rand: rand.Reader, Logger: slog.New(slog.NewTextHandler(&log, nil)),
+		KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Logger: slog.New(slog.NewTextHandler(&log, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)

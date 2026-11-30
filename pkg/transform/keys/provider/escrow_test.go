@@ -33,7 +33,7 @@ func escrowProvider(t *testing.T) (p *Provider, records *keystest.Records, path,
 
 	path, id, key = keyFile(t)
 	records = keystest.NewRecords()
-	p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{Records: records, Rand: rand.Reader})
+	p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestEscrowGateFromConfig(t *testing.T) {
 		{"the ID and fingerprint with no proof", []Escrow{{MasterKeyID: id, Fingerprint: pass.Fingerprint}}, false},
 		{"the ID and fingerprint with another proof", []Escrow{{MasterKeyID: id, Fingerprint: pass.Fingerprint, Proof: [32]byte{1}}}, false},
 	} {
-		fresh, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase, Escrowed: tc.escrowed}, Deps{Records: keystest.NewRecords(), Rand: rand.Reader})
+		fresh, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase, Escrowed: tc.escrowed}, Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader})
 		if err != nil {
 			t.Fatalf("New with %s: %v", tc.name, err)
 		}

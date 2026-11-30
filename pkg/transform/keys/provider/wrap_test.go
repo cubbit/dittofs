@@ -63,7 +63,7 @@ func newProvider(t *testing.T, rnd io.Reader) (*Provider, *keystest.Records, str
 
 	path, id, _ := keyFile(t)
 	records := keystest.NewRecords()
-	p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{Records: records, Rand: rnd})
+	p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rnd})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestStoredWrapVector(t *testing.T) {
 	nonce, ns, keyID, key := span(0xA0, 0xAC), span(0x30, 0x40), string(span(0x40, 0x50)), span(0x50, 0x70)
 
 	rnd := bytes.NewReader(nonce)
-	p, err := build(masterKeyID, span(0x00, 0x20), Deps{Records: keystest.NewRecords(), Rand: rnd})
+	p, err := build(masterKeyID, span(0x00, 0x20), Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rnd})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,13 +316,13 @@ func TestNewRefuses(t *testing.T) {
 		{"a retired storage key's bytes", valid, []StorageKey{{ID: otherID, Fingerprint: otherFP}, {ID: "retired", Fingerprint: fp}}, isStorage},
 		{"the master key's ID with a zero fingerprint", valid, []StorageKey{{ID: id}}, isStorage},
 	} {
-		deps := Deps{Records: keystest.NewRecords(), Rand: rand.Reader, StorageKeys: tc.storage}
+		deps := Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader, StorageKeys: tc.storage}
 		if p, err := New(context.Background(), tc.cfg, deps); !tc.want(err) {
 			t.Errorf("New with %s = %v, %v; want its refusal", tc.name, p, err)
 		}
 	}
 
-	deps := Deps{Records: keystest.NewRecords(), Rand: rand.Reader, StorageKeys: []StorageKey{{ID: otherID, Fingerprint: otherFP}, {ID: "unread"}}}
+	deps := Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader, StorageKeys: []StorageKey{{ID: otherID, Fingerprint: otherFP}, {ID: "unread"}}}
 	if _, err := New(context.Background(), valid, deps); err != nil {
 		t.Errorf("New beside storage keys that differ by ID and bytes = %v, want nil", err)
 	}
@@ -380,7 +380,7 @@ func TestStoredWrapRefusals(t *testing.T) {
 
 	var masterKeyID [16]byte
 	copy(masterKeyID[:], id)
-	p, err := build(masterKeyID, make([]byte, 32), Deps{Records: keystest.NewRecords(), Rand: rand.Reader})
+	p, err := build(masterKeyID, make([]byte, 32), Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader})
 	if err != nil {
 		t.Fatal(err)
 	}
