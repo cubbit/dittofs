@@ -25,7 +25,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote"
 )
 
-var allOps = []opKind{opPut, opPutControl, opGet, opGetControl, opDelete, opList, opDeleteKey}
+var allOps = []opKind{opPut, opPutControl, opGet, opGetControl, opDelete, opList, opDeleteKey, opDeleteBatch}
 
 // sentinels are the closed set, ErrThrottled apart from the ErrTransient it
 // also matches.
@@ -147,6 +147,7 @@ func TestClassifyRows(t *testing.T) {
 		{opList, 404, "NoSuchVersion", invalid, 0},
 		{opDelete, 404, "NoSuchKey", nil, 0},
 		{opDeleteKey, 0, "NoSuchKey", nil, 0},
+		{opDeleteBatch, 404, "NoSuchKey", transient, 0},
 		// access: a missing bucket is the store's failure, not a block's
 		{opGet, 404, "NoSuchBucket", nil, access},
 		{opGet, 401, "", nil, access},

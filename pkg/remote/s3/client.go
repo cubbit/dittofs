@@ -160,6 +160,10 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 		APIOptions:                  []func(*middleware.Stack) error{v4.SwapComputePayloadSHA256ForUnsignedPayloadMiddleware},
 	})
 
+	if err := checkDeleteStack(c.api, contentMD5); err != nil {
+		return nil, fmt.Errorf("remote/s3: this SDK's DeleteObjects cannot be made to carry Content-MD5 alone: %v: %w", err, remote.ErrInvalid)
+	}
+
 	return c, nil
 }
 

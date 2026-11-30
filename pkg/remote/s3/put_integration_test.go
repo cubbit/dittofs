@@ -74,15 +74,18 @@ func newLSRig(t *testing.T) *lsRig {
 	}
 
 	t.Cleanup(func() {
+		// t.Context has ended by now, so keysUnder's listing cannot run here.
 		ctx := context.Background()
-		list, err := r.admin.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &r.bucket})
-		if err != nil {
-			t.Errorf("listing %s to delete it: %v", r.bucket, err)
-			return
-		}
-		for _, o := range list.Contents {
-			if _, err := r.admin.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &r.bucket, Key: o.Key}); err != nil {
-				t.Errorf("DeleteObject %s: %v", *o.Key, err)
+		for p := s3.NewListObjectsV2Paginator(r.admin, &s3.ListObjectsV2Input{Bucket: &r.bucket}); p.HasMorePages(); {
+			page, err := p.NextPage(ctx)
+			if err != nil {
+				t.Errorf("listing %s to delete it: %v", r.bucket, err)
+				return
+			}
+			for _, o := range page.Contents {
+				if _, err := r.admin.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &r.bucket, Key: o.Key}); err != nil {
+					t.Errorf("DeleteObject %s: %v", *o.Key, err)
+				}
 			}
 		}
 		if _, err := r.admin.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &r.bucket}); err != nil {

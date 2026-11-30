@@ -21,13 +21,14 @@ import (
 type opKind uint8
 
 const (
-	opPut        opKind = iota + 1 // a block put
-	opPutControl                   // a control object's put
-	opGet                          // a block's get
-	opGetControl                   // a control object's get
-	opDelete                       // a one-name DeleteObject
-	opList                         // a ListObjectsV2 page
-	opDeleteKey                    // one key's error inside a DeleteObjects reply, labelled delete
+	opPut         opKind = iota + 1 // a block put
+	opPutControl                    // a control object's put
+	opGet                           // a block's get
+	opGetControl                    // a control object's get
+	opDelete                        // a one-name DeleteObject
+	opList                          // a ListObjectsV2 page
+	opDeleteKey                     // one key's error inside a DeleteObjects reply, labelled delete
+	opDeleteBatch                   // a whole DeleteObjects request, which names no key
 )
 
 func (o opKind) String() string {
@@ -40,7 +41,7 @@ func (o opKind) String() string {
 		return "get"
 	case opGetControl:
 		return "get_control"
-	case opDelete, opDeleteKey:
+	case opDelete, opDeleteKey, opDeleteBatch:
 		return "delete"
 	case opList:
 		return "list"
@@ -204,6 +205,10 @@ func classify(op opKind, status int, code string, rec recorded) error {
 	switch {
 	case status == http.StatusNotFound && code == "NoSuchKey" && (op == opDelete || op == opDeleteKey):
 		return nil
+	case status == http.StatusNotFound && code == "NoSuchKey" && op == opDeleteBatch:
+		// An absent key is the name deleted for one key; to a whole batch it
+		// states nothing of any key.
+		return wrap(op, status, code, remote.ErrTransient)
 	case status == http.StatusNotFound && (code == "NoSuchKey" || code == "NoSuchVersion" && (op == opGet || op == opGetControl)):
 		return wrap(op, status, code, remote.ErrNotFound)
 	case status >= 300 && status < 400,
