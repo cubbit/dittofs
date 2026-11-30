@@ -396,8 +396,7 @@ are the authenticator's and already tested at its Tier 1; `SECINFO`'s flavours (
   `rpc_gss_init_res` carrying a GSS major status, never `CREDPROBLEM`.** RFC 2203 §5.2.3.2 forbids
   `RPCSEC_GSS_CREDPROBLEM` and `RPCSEC_GSS_CTXPROBLEM` in responses to context creation requests,
   and §5.2.3.1 has a failed accept answered with a NULL handle and token and the major status. #6968
-  is the RFC change this decision waits for: it puts the rule in RFC 21 §10 and RFC 20 §4.4's
-  failure row, and until it lands that row still reads GSS `CREDPROBLEM`. The rule covers every
+  put the rule in RFC 21 §10 and RFC 20 §4.4's failure row. The rule covers every
   failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`. The reply is accepted, its
   verifier `AUTH_NONE`, `gss_minor` 0, and no `GSS_S_CONTINUE_NEEDED` bit, which would make the
   client send a `CONTINUE_INIT`. The status names the cause, in RFC 2203's appendix values:
