@@ -19,8 +19,9 @@ import (
 //
 // ponytail: the keys object grows with each rotation and stops at this cap,
 // about 1,300 key records (580 at the longest IDs), where PutControl turns
-// ErrInvalid. Raise it, which migrates nothing, before a namespace nears it,
-// and move the keys object's put off the small-body path past RFC 3's cap.
+// ErrInvalid. Raise it, with the in-memory store's maxControl, which must stay
+// equal, and migrates nothing, before a namespace nears it, and move the keys
+// object's put off the small-body path past RFC 3's cap.
 const maxControl = 256 << 10
 
 // PutControl stores body as role's control object at <prefix>control/<role>,
@@ -111,6 +112,11 @@ func (s *store) getControl(ctx context.Context, role remote.Role) ([]byte, error
 
 	body, err := io.ReadAll(b)
 	_ = b.Close() // ReadAll read to the reader's end, so its error is err
+
+	if errors.Is(err, remote.ErrTransient) {
+		// The body failed in transit or failed its check, which reads the same.
+		s.c.log.Warn("remote control get failed reading or checking the body", "role", role.String(), "err", err)
+	}
 
 	if err != nil {
 		return nil, err

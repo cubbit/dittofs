@@ -3,6 +3,7 @@ package s3
 import (
 	"bytes"
 	"errors"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -27,7 +28,7 @@ func TestControlRefusesBeforeAnyRequest(t *testing.T) {
 		get    bool // GetControl is refused too
 	}{
 		{"no role", crc, false, remote.Role(0), 1, true},
-		{"a role outside the set", crc, false, remote.RoleKeys + 1, 1, true},
+		{"a role outside the set", crc, false, remote.Role(math.MaxUint8), 1, true},
 		{"a closed store", crc, true, remote.RoleClaim, 1, true},
 		{"a body over the cap", crc, false, remote.RoleKeys, maxControl + 1, false},
 		{"nothing proved", choice{}, false, remote.RoleClaim, 1, false},
@@ -109,5 +110,24 @@ func TestGetControlJudgesTheCapFromTheDeclaredLength(t *testing.T) {
 		if got := rec.all(); len(got) != 1 || got[0] != tc.rec {
 			t.Errorf("GetControl of %d bytes recorded %+v, want %+v", tc.size, got, tc.rec)
 		}
+	}
+}
+
+// A control get whose body fails its check logs a Warn naming the role.
+func TestGetControlWarnsOfAFailedCheck(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	srv := tlsServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("ETag", md5ETag([]byte("the stored claim")))
+		_, _ = w.Write([]byte("the stoned claim"))
+	}, false, nil)
+	l := &logs{}
+	s, _ := storeOn(t, srv, choice{proved: true, sum: remote.ChecksumNone}, l)
+
+	if _, _, err := s.GetControl(t.Context(), remote.RoleClaim); !errors.Is(err, remote.ErrTransient) {
+		t.Fatalf("GetControl of a flipped body = %v, want ErrTransient", err)
+	}
+
+	if got := l.records(t); len(got) != 1 || got[0]["level"] != "WARN" || got[0]["role"] != "claim" {
+		t.Errorf("GetControl of a flipped body logged %v, want one Warn naming role claim", got)
 	}
 }
