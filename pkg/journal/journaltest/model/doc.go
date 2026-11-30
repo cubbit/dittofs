@@ -66,7 +66,8 @@
 // version limit, sync marks and the four read-backs. It leaves out snapshot
 // holds and stamps, and offers, their reports, releases and the offloaded
 // marks (all stubs in the journal until the offload path lands), a clone
-// target's refused specs, Strand, capacity and its refusals, failed sync
+// target's refused specs, Strand, capacity limits other than the version
+// limit and a reservation's own, failed sync
 // windows and loss records, and Stats. Each is checked by the conformance
 // tests that own it. Add one here when the model-based test needs to drive
 // it.

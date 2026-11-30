@@ -51,6 +51,10 @@ func (m *Model) Crash() error {
 
 	m.crashed = true
 	m.offers = nil
+	// Closing the journal released every reservation, and a crash drops them.
+	for _, r := range m.reservations {
+		r.Lose()
+	}
 	for _, f := range m.files {
 		for _, r := range f.recs {
 			if !r.durable {

@@ -96,14 +96,16 @@ func (r *Reserved) draw(n int64) {
 // tag, to which the journal returned err. It returns the reservation, nil
 // when the journal refused.
 //
-// decision: the only refusals the model has a rule for are an ask of nothing,
-// ErrInvalidExtent, and a cancelled context. A limit's refusal is reported:
-// the sequences' shares have no limit, the journal's maximum is a thousand
-// times what a sequence appends, the version limit is a window no sequence
-// draws, and the spare refusal is retried by the target as it is for any
-// write, so none is reachable. Give the model each limit's rule, with the
-// share's tally and the held figures it reads, when a sequence's shares are
-// given a limit or its maximum is made small.
+// decision: the refusals the model has a rule for are an ask of nothing,
+// ErrInvalidExtent, a cancelled context, and the version limit, decided
+// against the versions the live reservations hold plus writes (the
+// set_version_limit step draws it). The other limits' refusals are reported
+// but not decided: the sequences' shares have no limit, the journal's maximum
+// is a thousand times what a sequence appends, and the spare refusal is
+// retried by the target as it is for any write, so none is reachable. Give the
+// model each such limit's rule, with the share's tally and the held figures it
+// reads, when a sequence's shares are given a limit or its maximum is made
+// small.
 func (m *Model) Reserve(tag shareTag, n int64, writes int, err error) (*Reserved, error) {
 	const op = "reserve"
 	if m.crashed {

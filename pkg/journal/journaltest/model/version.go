@@ -13,10 +13,6 @@ import (
 // decision: the counter is taken to stand at that maximum, which holds while
 // the target opens with a floor above every version on disk, as the fixture
 // does; a draw step checks it against the journal's NextVersion.
-//
-// ponytail: reservations are pruned only when Reserve grants one, so the list
-// is as long as the run's reserves. Prune on close if a run reserves without
-// bound.
 func (m *Model) Issued() version {
 	return maxVersion(maxVersion(m.issued, m.onDisk()), m.floor)
 }

@@ -90,7 +90,7 @@ var (
 	jWhich = fuzz.Enum("which", 0, 1, 2)
 	// jAsk is the record bytes a reservation asks for: 64 cover no write, since
 	// a record of a payload of 64 is 176, and 1024 several small ones.
-	jAsk    = fuzz.Enum("bytes", 64, 256, 1024)
+	jAsk    = fuzz.Enum("ask", 64, 256, 1024)
 	jWrites = fuzz.Enum("writes", 1, 2, 4)
 )
 
@@ -183,7 +183,7 @@ var jops = []jop{
 	// a close with none ever reserved does nothing, and one on a closed or
 	// dropped reservation is called for real: the journal must refuse it.
 	{"reserve", 1, "ask writes", "Handle.Reserve", func(a fuzz.Args) model.Step {
-		return model.Step{Op: model.OpReserve, Off: int64(a.Int("bytes")), Len: int64(a.Int("writes"))}
+		return model.Step{Op: model.OpReserve, Off: int64(a.Int("ask")), Len: int64(a.Int("writes"))}
 	}},
 	{"reservation_write", 1, "share file off len pattern", "Reservation.WriteAt", func(a fuzz.Args) model.Step {
 		// The write goes through the reservation's own share, whatever share
@@ -221,11 +221,7 @@ var jops = []jop{
 	}},
 	// The read-back calls Compare also reads after every step, drawn as steps
 	// on a chosen share and file: the answer is checked inside the step and
-	// its count shows in the result.
-	//
-	// decision: DirtyFiles is held to its set of files, not its write times:
-	// the model keeps no write time to decide them by, and the fuzz clock never
-	// advances. Overturned by a model that records when each record was written.
+	// its count shows in the result. DirtyFiles' decision is at readBack.
 	{"since", 1, "share file pick", "Handle.Since", func(a fuzz.Args) model.Step {
 		s := place(model.OpSince, a)
 		s.Pick = uint8(a.Int("pick"))
@@ -689,7 +685,7 @@ read(share=0, file=0, off=0, len=64)`,
 	// A reservation holds its versions against the limit: a plain write is
 	// refused while the reservation's own writes land.
 	`set_version_limit(above=4)
-reserve(bytes=1024, writes=2)
+reserve(ask=1024, writes=2)
 write(share=0, file=0, off=0, len=64, pattern=0x8b)
 write(share=0, file=0, off=140, len=64, pattern=0x8b)
 reservation_write(share=0, file=0, off=0, len=64, pattern=0x8c)
@@ -810,7 +806,7 @@ var reservationSeeds = []string{
 	// A reservation of 64 record bytes cannot cover a write of 64 payload bytes
 	// (a record of 176): the model decides the refusal. The reservation is
 	// closed, and a plain write supersedes the range.
-	`reserve(bytes=64, writes=1)
+	`reserve(ask=64, writes=1)
 reservation_write(share=0, file=0, off=0, len=64, pattern=0x11)
 read(share=0, file=0, off=0, len=64)
 reservation_close()
@@ -818,7 +814,7 @@ write(share=0, file=0, off=0, len=64, pattern=0x22)
 read(share=0, file=0, off=0, len=64)`,
 
 	// A reserved write lands, and after the close the journal refuses the next.
-	`reserve(bytes=1024, writes=2)
+	`reserve(ask=1024, writes=2)
 reservation_write(share=0, file=0, off=0, len=64, pattern=0x11)
 read(share=0, file=0, off=0, len=64)
 reservation_close()
@@ -827,7 +823,7 @@ reservation_close()`,
 
 	// The reservation is memory only: a crash drops it, and its calls answer
 	// closed.
-	`reserve(bytes=1024, writes=2)
+	`reserve(ask=1024, writes=2)
 reservation_write(share=0, file=0, off=0, len=8, pattern=0x31)
 crash()
 reservation_write(share=0, file=0, off=8, len=8, pattern=0x32)
@@ -836,7 +832,7 @@ read(share=0, file=0, off=0, len=16)`,
 
 	// Four writes spend the reservation, a fifth is refused, and one read spans
 	// what landed.
-	`reserve(bytes=1024, writes=4)
+	`reserve(ask=1024, writes=4)
 reservation_write(share=0, file=0, off=0, len=63, pattern=0x41)
 reservation_write(share=0, file=0, off=66, len=63, pattern=0x42)
 reservation_write(share=0, file=0, off=140, len=63, pattern=0x43)
@@ -847,11 +843,11 @@ read(share=0, file=0, off=0, len=512)`,
 
 	// A reserve closes the one held; a reopen and a forget of its share drop
 	// the held one too.
-	`reserve(bytes=256, writes=1)
-reserve(bytes=1024, writes=2)
+	`reserve(ask=256, writes=1)
+reserve(ask=1024, writes=2)
 reopen()
 reservation_write(share=0, file=1, off=0, len=8, pattern=0x51)
-reserve(bytes=1024, writes=2)
+reserve(ask=1024, writes=2)
 forget(share=0)
 reservation_close()
 reservation_write(share=0, file=1, off=0, len=8, pattern=0x52)`,
@@ -861,9 +857,15 @@ reservation_write(share=0, file=1, off=0, len=8, pattern=0x52)`,
 	`reservation_write(share=0, file=0, off=0, len=8, pattern=0x61)
 reservation_close()
 write(share=1, file=1, off=0, len=8, pattern=0x62)
-reserve(bytes=1024, writes=1)
+reserve(ask=1024, writes=1)
 reservation_write(share=0, file=1, off=0, len=8, pattern=0x63)
 reservation_write(share=0, file=0, off=0, len=0, pattern=0x64)`,
+}
+
+// allJournalSeeds is every seed group, shared by the fuzz target and the
+// determinism test so a new group cannot reach one and not the other.
+func allJournalSeeds() []string {
+	return slices.Concat(journalSeeds, reservationSeeds, cloneSeeds, versionSeeds, marksSeeds, readSeeds, farSeeds)
 }
 
 // FuzzJournal runs random programs of journal calls against the model. To
@@ -875,7 +877,7 @@ reservation_write(share=0, file=0, off=0, len=0, pattern=0x64)`,
 // a failing program itself.
 func FuzzJournal(f *testing.F) {
 	target := journalTarget()
-	for _, s := range slices.Concat(journalSeeds, reservationSeeds, cloneSeeds, versionSeeds, marksSeeds, readSeeds, farSeeds) {
+	for _, s := range allJournalSeeds() {
 		f.Add(fuzz.Seed(target, s))
 	}
 
@@ -886,7 +888,7 @@ func FuzzJournal(f *testing.F) {
 // runs.
 func TestJournalSeedsRunTheSameTwice(t *testing.T) {
 	target := journalTarget()
-	for _, s := range slices.Concat(journalSeeds, reservationSeeds, cloneSeeds, versionSeeds, marksSeeds, readSeeds, farSeeds) {
+	for _, s := range allJournalSeeds() {
 		fuzz.Deterministic(t, target, fuzz.Seed(target, s))
 	}
 }
@@ -959,9 +961,6 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 			parts := make([]string, len(c))
 			for i, v := range c {
 				name := names[i]
-				if name == "ask" {
-					name = "bytes" // jAsk's own name: "bytes" is taken in the table by the torn crash's
-				}
 				if name == "pattern" {
 					parts[i] = fmt.Sprintf("%s=0x%02x", name, v)
 				} else {

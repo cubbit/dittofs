@@ -43,12 +43,17 @@ func TestALiveReservationIsNotClosed(t *testing.T) {
 	diverged(t, m.ReservationClose(r, journal.ErrClosed))
 }
 
-// A restart drops the reservation: every call of it, a zero-length write
-// included, answers ErrClosed.
+// A restart drops the reservation: the model's Crash marks it gone itself, and
+// every call of it, a zero-length write included, answers ErrClosed.
 func TestARestartDropsAReservation(t *testing.T) {
 	m := New()
 	r := reserved(t, m, 1024, 1)
-	r.Lose()
+	if err := m.Crash(); err != nil {
+		t.Fatalf("Crash: %v", err)
+	}
+	if err := m.Reopen(journal.Version{}); err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
 	ok(t, m.ReservationWrite(r, fid(1), 0, nil, 0, journal.Version{}, journal.ErrClosed))
 	diverged(t, m.ReservationWrite(r, fid(1), 0, nil, 0, journal.Version{}, nil))
 	diverged(t, m.ReservationWrite(r, fid(1), 0, fill('A', 8), 0, ver(1), nil))

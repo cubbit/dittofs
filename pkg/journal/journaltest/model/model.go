@@ -148,6 +148,10 @@ type Model struct {
 	limited bool
 
 	// reservations are the ones Reserve granted, live or not.
+	//
+	// ponytail: reservations are pruned only when Reserve grants one, so the
+	// list is as long as the run's reserves. Prune on close if a run reserves
+	// without bound.
 	reservations []*Reserved
 
 	// crashed is set between Crash and Reopen.

@@ -734,10 +734,6 @@ func (r *Run) restart(s Step) error {
 	if err := m.Crash(); err != nil {
 		return err
 	}
-	// Closing the journal released every reservation, and a crash drops them.
-	if r.res != nil {
-		r.res.m.Lose()
-	}
 	var err error
 	if s.Op == OpCrash {
 		err = r.tgt.Crash(s.crash())
