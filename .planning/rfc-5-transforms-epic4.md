@@ -152,7 +152,7 @@ them. `Source` is RFC 5.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R19 | Each transform's encode and decode, in MB/s per core, reported per transform against the previous run | test row | §8.3 | T4.3 |
-| R20 | The compression ratio per corpus, the compressor's own body over its input, a declined chunk counting at its own length and the chain's envelope left out, over random bytes, a text and source tree and a mixed VM image, recorded with the corpus, the chunk size distribution and the CPU | test row | §8.3 | T4.3 |
+| R20 | The compression ratio per corpus, the compressor's own body over its input, the chain's envelope left out and a declined chunk counting at its own length, over random bytes, a text and source tree and a mixed VM image, recorded with the corpus, the chunk size distribution and the CPU | test row | §8.3 | T4.3 |
 | R21 | `Attempt.MaxEncodedLen` against the largest body seen is at most 1 on every corpus | bound | §8.3 | T4.1, T4.2, T4.3 |
 
 **Mapping of what this epic does not own.** Appendix A's "compresses only where its compress
@@ -261,8 +261,8 @@ round-trip input (E2's R2), and T4.3's corpus check reports it on real files.
   (a mixed Debian raw image) and `media` (the RFC 2 plan's epic 2, its D8), and skips, naming
   the variable, when it is unset. Random bytes come from a seeded source (kind 1). Files
   are cut at fixed chunk sizes up to the chunk maximum, and the distribution is recorded with the
-  result. The ratio is the compressor's own body over its input: a declined chunk counts at its
-  own length, and the chain's envelope, 2 + 2n bytes whatever the transform, is left out, so the
+  result. The ratio is the compressor's own body over its input: the chain's envelope, 2 bytes
+  plus 2 per applied transform (RFC 5 §2.4), is left out, and a declined chunk counts at its own length, so the
   figure compares compressors rather than chains. Prior art: the RFC 2 plan's own `manual` corpus option.
 
 ## 5. Target tree
