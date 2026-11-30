@@ -278,27 +278,35 @@ func TestPutRefusesBeforeAnyRequest(t *testing.T) {
 		closed bool
 		size   int64
 		sum    []byte
+		noBody bool
 	}{
-		{"nothing proved", choice{}, false, 1, nil},
-		{"nothing proved, with a sum", choice{sum: remote.ChecksumCRC32C}, false, 1, []byte{1, 2, 3, 4}},
-		{"a closed store", crc, true, 1, []byte{1, 2, 3, 4}},
-		{"a negative size", crc, false, -1, []byte{1, 2, 3, 4}},
-		{"no CRC32C", crc, false, 1, nil},
-		{"a short CRC32C", crc, false, 1, []byte{1, 2, 3}},
-		{"a CRC32C as hex", crc, false, 1, []byte("e3069283")},
-		{"no MD5", mdc, false, 1, nil},
-		{"a long MD5", mdc, false, 1, make([]byte, 17)},
-		{"a checksum kind no check proves", choice{proved: true, sum: remote.Checksum(9)}, false, 1, []byte{1, 2, 3, 4}},
+		{"nothing proved", choice{}, false, 1, nil, false},
+		{"nothing proved, with a sum", choice{sum: remote.ChecksumCRC32C}, false, 1, []byte{1, 2, 3, 4}, false},
+		{"a closed store", crc, true, 1, []byte{1, 2, 3, 4}, false},
+		{"a negative size", crc, false, -1, []byte{1, 2, 3, 4}, false},
+		{"no CRC32C", crc, false, 1, nil, false},
+		{"a short CRC32C", crc, false, 1, []byte{1, 2, 3}, false},
+		{"a CRC32C as hex", crc, false, 1, []byte("e3069283"), false},
+		{"no MD5", mdc, false, 1, nil, false},
+		{"a long MD5", mdc, false, 1, make([]byte, 17), false},
+		{"a checksum kind no check proves", choice{proved: true, sum: remote.Checksum(9)}, false, 1, []byte{1, 2, 3, 4}, false},
 		// The SDK sends no body for a length of 0, so the store reads the
 		// stream itself.
-		{"a byte for a size of 0", crc, false, 0, []byte{0, 0, 0, 0}},
+		{"a byte for a size of 0", crc, false, 0, []byte{0, 0, 0, 0}, false},
+		{"no body", crc, false, 1, []byte{1, 2, 3, 4}, true},
+		{"no body for a size of 0", crc, false, 0, []byte{0, 0, 0, 0}, true},
 	} {
 		s, rec := storeOn(t, srv, tc.ch, nil)
 		if tc.closed {
 			_ = s.Close()
 		}
 
-		err := s.Put(t.Context(), remote.Name{1}, strings.NewReader("x"), tc.size, tc.sum)
+		var body io.Reader = strings.NewReader("x")
+		if tc.noBody {
+			body = nil
+		}
+
+		err := s.Put(t.Context(), remote.Name{1}, body, tc.size, tc.sum)
 		if !errors.Is(err, remote.ErrInvalid) {
 			t.Errorf("Put [%s] = %v, want ErrInvalid", tc.why, err)
 		}
