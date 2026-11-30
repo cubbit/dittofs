@@ -53,6 +53,19 @@ func Deterministic[R, M any](t *testing.T, target Target[R, M], data []byte) {
 	}
 }
 
+// Exec runs one input, without shrinking or logging it, and returns why it
+// failed, with its trace, instead of failing t. A failure the input's own test
+// records, through Env.T or a cleanup, still fails t, as any subtest does. A
+// test that expects an input to fail, such as one that proves a target finds a
+// planted bug, checks the error.
+func Exec[R, M any](t *testing.T, target Target[R, M], data []byte) error {
+	t.Helper()
+
+	_, err := execute(t, target, Decode(target, data))
+
+	return err
+}
+
 func deterministic[R, M any](t *testing.T, target Target[R, M], data []byte) error {
 	program := Decode(target, data)
 	first, firstErr := execute(t, target, program)
