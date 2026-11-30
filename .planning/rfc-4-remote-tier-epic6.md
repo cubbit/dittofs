@@ -317,7 +317,9 @@ above by the row named in its `Source`.
   so an overlapping `Attempt` waits for the measurement rather than repeating it, and gives up
   when its `ctx` ends, which a mutex cannot. An `Attempt` ending in `ErrCorrupt` drops the plan
   only if the held `*plan` is still the one it sent, so a slow try cannot drop the plan a later try
-  measured. The marker sits at the drop. Each `Attempt` ranges `src` itself, relying on RFC 4
+  measured, and only if that plan has stored nothing: a plan whose bytes the store took and
+  checked is right, so an older try's corruption in transit does not cost the next try a
+  measuring pass (the user's ruling of 2026-11-30). The marker sits at the drop. Each `Attempt` ranges `src` itself, relying on RFC 4
   §4.3's "each range over `src` yields the block's chunks again from the first" together with its
   rule that two `Attempt`s may overlap. Prior art: `singleflight`'s one call per key (read the
   code), without its shared error.
@@ -552,7 +554,10 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   each put's body shows both bodies equal (catches two measurements racing to install, R28, R29).
   A first `Attempt` paused after it sent, a second that drops nothing and stores, then the first
   ending in `ErrCorrupt` from a fault wrapper: a third `Attempt` does not measure (catches a drop
-  that removes a plan it did not send, D8). D11's token recorder shows one acquire per chunk on
+  of a plan that stored the block, D8). A first `Attempt` paused after it sent, a second ending in
+  `ErrCorrupt` that drops the plan, a third that measures again and stores, then the first ending
+  in `ErrCorrupt`: a fourth `Attempt` does not measure (catches a drop that removes a plan it did
+  not send, D8). D11's token recorder shows one acquire per chunk on
   each measuring pass (R34). A second `Attempt` whose `src` yields another chunk than the plan
   holds: `ErrInvalid` as the body reader's error, and the in-memory store holds no object for the
   name (catches a retry that trusts its kept plan, R33).

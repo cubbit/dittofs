@@ -424,3 +424,42 @@ func TestAMeasuringPassRefusesALengthOtherThanDeclared(t *testing.T) {
 		t.Errorf("block %x was stored", name)
 	}
 }
+
+// A plan that has stored the block survives a later remote.ErrCorrupt from
+// an older Attempt that sent it: the first Attempt, paused after it sent, a
+// second that stores, then the first failing with a byte flipped in transit,
+// and a third Attempt does not measure.
+func TestAStoredPlanSurvivesALateCorruption(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newMeasureRig(t, remote.ChecksumCRC32C)
+	hold := make(chan struct{})
+	r.st.hold = map[int]chan struct{}{0: hold}
+	r.st.flip = map[int]bool{0: true}
+	r.st.read = make(chan int, 8)
+	cs := chunks(3, 2000)
+	name := nameOf(r.pin, cs)
+	var n atomic.Int32
+	p := r.s.NewPut(name, testNonce, r.pin, counted(&n, seq(cs)))
+
+	first := make(chan error, 1)
+	go func() { first <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the first Attempt's body to be read")
+	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+		t.Fatalf("second Attempt: %v", err)
+	}
+	close(hold)
+	if err := within(t, first, "the first Attempt to return"); !errors.Is(err, remote.ErrCorrupt) {
+		t.Fatalf("first Attempt = %v, want remote.ErrCorrupt", err)
+	}
+	n.Store(0)
+	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+		t.Fatalf("third Attempt: %v", err)
+	}
+	if got := r.rec.measured(); got != 1 {
+		t.Errorf("%d measuring passes recorded, want 1: the stored plan kept", got)
+	}
+	if got := n.Load(); got != 1 {
+		t.Errorf("the third Attempt ranged src %d times, want 1: only to send", got)
+	}
+}

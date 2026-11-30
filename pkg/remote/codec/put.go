@@ -107,11 +107,11 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	if errors.Is(err, remote.ErrCorrupt) {
 		// decision: the plan is dropped only while it is still the one this
 		// Attempt sent, so a slow try failing late cannot drop a plan a later
-		// try measured after an earlier drop. A plan that has already stored
-		// the block is dropped too; keep it once stored if a late try's
-		// corruption in transit must not cost the next try a measuring pass.
+		// try measured after an earlier drop, and only while it has stored
+		// nothing: a plan whose bytes the store took and checked is right, so
+		// an older try's corruption in transit says nothing against it.
 		p.mu.Lock()
-		if p.plan == pl {
+		if p.plan == pl && p.stored != pl.h {
 			p.plan = nil
 		}
 		p.mu.Unlock()
