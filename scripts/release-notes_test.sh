@@ -29,6 +29,16 @@ notes() {
 out=$(notes short 1.2.3 10)
 if [[ "$out" == *"- The change."* && "$out" != *"cut to fit"* ]]; then ok "a short body keeps its section, uncut"; else fail "a short body: $out"; fi
 
+# A long body keeps GoReleaser's footer whole, after the cut.
+out=$({ echo "### Installation"; yes '* abcdef0 feat: a commit subject of a fair length (#1234)' | head -n 5000
+	printf -- '---\n\n**Full Changelog**: https://example/compare/v1.2.2...v1.2.3\n\n### Docker Images\n\n- the end\n'; } |
+	python3 "$SCRIPT" v1.2.3)
+if [[ "$out" == *"**Full Changelog**"* && "$out" == *"- the end" && "${#out}" -le 125000 ]]; then
+	ok "a long body keeps the footer"
+else
+	fail "a long body lost the footer: ${#out} characters, ends ${out: -80}"
+fi
+
 for v in 1.2.3 9.9.9; do
 	out=$(notes long "$v" 5000)
 	if [ "${#out}" -gt 125000 ]; then

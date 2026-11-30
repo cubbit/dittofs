@@ -15,14 +15,27 @@ import sys
 LIMIT = 124_000
 
 
+FOOTER = "---\n\n**Full Changelog**"
+
+
 def capped(text, tag):
-    """Cuts text to LIMIT characters, ending it with a note that links the
-    changelog, so the edit that writes it cannot be refused."""
+    """Cuts text to LIMIT characters, so the edit that writes it cannot be
+    refused. The cut takes the end of the commit list and keeps GoReleaser's
+    footer (the compare link, the verification steps, the image list); a note
+    in its place links the changelog."""
     if len(text) <= LIMIT:
         return text
-    note = (f"\n\n---\n\n_These notes were cut to fit GitHub's release size limit. "
-            f"See [CHANGELOG.md](https://github.com/cubbit/dittofs/blob/{tag}/CHANGELOG.md)._\n")
-    return text[:LIMIT - len(note)] + note
+    i = text.rfind(FOOTER)
+    head, footer = (text[:i], text[i:]) if i >= 0 else (text, "")
+    note = (f"\n\n_These notes were cut to fit GitHub's release size limit. "
+            f"See [CHANGELOG.md](https://github.com/cubbit/dittofs/blob/{tag}/CHANGELOG.md) "
+            f"and the commits of [{tag}](https://github.com/cubbit/dittofs/commits/{tag})._\n\n")
+    room = LIMIT - len(note) - len(footer)
+    head = head[:max(room, 0)]
+    # Never end inside a code fence: an odd count of fences leaves one open.
+    if head.count("```") % 2:
+        head = head[:head.rfind("```")]
+    return (head.rstrip() + note + footer)[:LIMIT]
 
 
 tag = sys.argv[1]

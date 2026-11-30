@@ -10,11 +10,18 @@
 # out) is not supported here; it would need a maintenance branch, release/X.Y.
 #
 # Run it on hotfix/X.Y.Z, a branch cut from that tag that holds the fix and a
-# "## [X.Y.Z]" section in CHANGELOG.md, pushed to origin. Refuses unless the tree
-# is clean and in sync with origin/hotfix/X.Y.Z, the tag is new locally and on
-# origin, the branch contains origin/main, X.Y.Z is that next patch and the
-# changelog section exists. Everything up to the push is local; the push asks
-# first.
+# "## [X.Y.Z]" section in CHANGELOG.md, pushed to origin, with a pull request of
+# it into main. Refuses unless the tree is clean and in sync with
+# origin/hotfix/X.Y.Z, the tag is new locally and on origin, the branch
+# contains origin/main and nothing of develop past it, X.Y.Z is that next
+# patch, the changelog section exists, and that pull request, at this head, is
+# approved by someone else and green. Everything up to the push is local; the
+# push asks first.
+#
+# The pull request is where the fix is reviewed and tested: a push to
+# hotfix/** runs no workflow, and the pushes below go through the admin's
+# ruleset bypass. It is never merged by hand; GitHub marks it merged once main
+# reaches its head.
 #
 # The back-merge keeps main an ancestor of develop, which release.sh needs. A
 # v1 fix rarely applies to develop's code, so --ours records the merge with
@@ -73,9 +80,36 @@ hotfix_check() {
     die "origin/main is not at $latest, the newest final release, so it holds no release to patch; hotfix.sh patches only the release main holds"
   want="$(next_patch "$latest")"
   [[ "$version" == "$want" ]] || die "$version is not the next patch of $latest; want $want"
+  # A branch cut from develop also contains main; only one cut from the tag
+  # shares nothing else with develop.
+  [[ "$(git merge-base HEAD origin/develop)" == "$(git rev-parse origin/main)" ]] ||
+    die "$branch holds develop's commits past main; cut it from the $latest tag"
 
   grep -q "^## \[$version\]" CHANGELOG.md ||
     die "CHANGELOG.md has no '## [$version]' section; add it on $branch first"
+}
+
+# pr_gate HEAD reads, on stdin, gh pr list's JSON for the open pull requests
+# of the hotfix branch into main (author, headRefOid, latestReviews,
+# statusCheckRollup), and prints why the release may not go ahead, or nothing.
+# It needs one pull request, at HEAD, approved by someone other than its
+# author with no change request left, and every check on it finished green.
+pr_gate() {
+  jq -r --arg head "$1" '
+    if length != 1 then "no single open pull request of the branch into main: open one, for review and CI"
+    else .[0] as $p
+      | ($p.latestReviews // []) as $r
+      | ([$p.statusCheckRollup // [] | .[]
+          | if .__typename == "StatusContext" then {name: .context, ok: (.state == "SUCCESS"), done: (.state != "PENDING" and .state != "EXPECTED")}
+            else {name: .name, ok: (.conclusion == "SUCCESS" or .conclusion == "SKIPPED" or .conclusion == "NEUTRAL"), done: (.status == "COMPLETED")} end]) as $c
+      | if $p.headRefOid != $head then "pull request #\($p.number) is at \($p.headRefOid[0:9]), not at this head; push the branch and wait for its checks"
+        elif any($r[]; .state == "CHANGES_REQUESTED") then "pull request #\($p.number) has a change request"
+        elif (any($r[]; .state == "APPROVED" and .author.login != $p.author.login) | not) then "pull request #\($p.number) is not approved by anyone but its author"
+        elif ($c | length) == 0 then "pull request #\($p.number) has no check run yet"
+        elif any($c[]; .done | not) then "pull request #\($p.number) has checks still running: \([$c[] | select(.done | not) | .name] | join(", "))"
+        elif any($c[]; .ok | not) then "pull request #\($p.number) has checks that did not pass: \([$c[] | select(.ok | not) | .name] | join(", "))"
+        else empty end
+    end'
 }
 
 # changelog_add VERSION PREV FROM writes FROM's "## [VERSION]" section of
@@ -116,20 +150,13 @@ main() {
   local prev
   prev="$(latest_final_tag)"
 
-  # CI on the commit being released. Not a gate, as in release.sh: it is listed
-  # for the confirmation below to weigh. A push to hotfix/** runs no workflow,
-  # so the runs come from a pull request of the branch into main, if one is open.
-  local runs not_green
-  runs="$(gh run list --commit "$(git rev-parse HEAD)" --limit 100 --json name,status,conclusion 2>/dev/null)" || runs=""
-  echo "CI on $(git rev-parse --short HEAD):"
-  if [[ -z "$runs" ]]; then
-    echo "  (could not ask gh)"
-  elif [[ "$(jq length <<<"$runs")" == 0 ]]; then
-    echo "  no CI run on this commit: open a pull request of $branch into main to run it"
-  else
-    not_green="$(jq -r '.[] | select(.conclusion != "success" and .conclusion != "skipped") | "  \(.name): \(if .conclusion == "" then .status else .conclusion end)"' <<<"$runs" | sort -u)"
-    echo "${not_green:-  all green}"
-  fi
+  # The fix's review and CI, on the pull request into main, gate the release.
+  local prs why
+  prs="$(gh pr list --head "$branch" --base main --state open \
+    --json number,author,headRefOid,latestReviews,statusCheckRollup)" || die "could not ask gh for $branch's pull request"
+  why="$(pr_gate "$(git rev-parse HEAD)" <<<"$prs")"
+  [[ -z "$why" ]] || die "$why"
+  echo "Pull request of $branch into main: approved, every check green."
 
   sed -i.bak -E "s/^( *version = \")[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?(\";)$/\1$version\3/" flake.nix
   rm flake.nix.bak
@@ -144,7 +171,7 @@ main() {
   echo "Committed $sha and tagged $tag locally. Pushing will:"
   echo "  push $branch and fast-forward main to $sha, then push $tag (triggers release.yml)"
   echo "  then merge main into develop$([[ -n "$ours" ]] && echo " with -s ours, develop's tree unchanged") and push develop"
-  read -r -p "Push? [y/N] " ok
+  read -r -p "Push? [y/N] " ok || ok=""
   if [[ "$ok" != [yY] ]]; then
     echo "Not pushed. To undo: git tag -d $tag && git reset --hard origin/$branch"
     exit 0

@@ -380,7 +380,8 @@ gh pr create --base develop
 ```
 
 `main` holds final releases only. Each release fast-forwards `main` to `develop` and tags it
-there, so final tags live on `main` and `main` is always an ancestor of `develop`. A release
+there, so final tags live on `main` and `main` stays an ancestor of `develop`. A hotfix moves
+`main` off `develop` until `hotfix.sh` merges it back, and `release.sh` refuses until then. A release
 candidate is tagged on `develop` alone and leaves `main` where it is:
 
 ```bash
@@ -389,8 +390,10 @@ scripts/release.sh 0.38.0          # on an up-to-date develop
 
 A hotfix patches the release `main` holds, the newest final release, and is made on `main`, not
 through `develop`. An older line, such as v0.37 once a later release is out, is not supported:
-it would need a maintenance branch (`release/X.Y`). Cut `hotfix/X.Y.Z` from `main`'s tag, add the fix and its `## [X.Y.Z]` changelog section, push the branch, and
-run `scripts/hotfix.sh`. It tags the release, fast-forwards `main`, and merges `main` back into
+it would need a maintenance branch (`release/X.Y`). Cut `hotfix/X.Y.Z` from `main`'s tag, add
+the fix and its `## [X.Y.Z]` changelog section, push the branch, open a pull request of it into
+`main`, and once someone else has approved it and its checks are green, run
+`scripts/hotfix.sh`. It tags the release, fast-forwards `main`, and merges `main` back into
 `develop` so the next `release.sh` finds `main` an ancestor. Pass `--ours` when the fix does not
 apply to `develop`'s code; the merge is then recorded, `develop`'s tree stays as it is, and only
 the hotfix's CHANGELOG.md section is added to it.
@@ -399,18 +402,22 @@ the hotfix's CHANGELOG.md section is added to it.
 git switch -c hotfix/0.37.1 v0.37.0
 # commit the fix and the CHANGELOG.md section, then
 git push -u origin hotfix/0.37.1
-gh pr create --base main --draft --title "fix: hotfix 0.37.1"   # for CI only, never merged
-scripts/hotfix.sh --ours 0.37.1
+gh pr create --base main --title "fix: hotfix 0.37.1"   # review and CI; never merged by hand
+scripts/hotfix.sh --ours 0.37.1        # once it is approved and green
 ```
 
-A push to `hotfix/**` runs no workflow, so the draft pull request into `main` is what runs CI on
-the fix; `hotfix.sh` lists its result before it asks to push. Once `main` reaches the branch's
-head, GitHub marks the pull request merged.
+A push to `hotfix/**` runs no workflow, and the script's pushes go through the admin's ruleset
+bypass, so the pull request into `main` is where the fix is reviewed and tested: `hotfix.sh`
+refuses unless it is at the branch's head, approved by someone other than its author, and
+green. Once `main` reaches its head, GitHub marks it merged.
 
-"Latest" goes only to the highest version, as a safety net against a tag pushed out of order:
-Docker `:latest`, the Homebrew casks, the Scoop manifests, the install script's `latest` file
-and GitHub's latest release move only when the tag is the highest final version (`vX.Y.Z`) in the
-repository. Releases run one at a time, so two tags pushed together cannot both claim it.
+"Latest" goes only to the highest version, as a safety net against a tag pushed out of order.
+Docker `:latest`, the Homebrew casks, the Scoop manifests, the APT and YUM index, the install
+script's `latest` file and GitHub's latest release move only when the tag is the highest final
+version (`vX.Y.Z`) in the repository; Docker's major and minor tags only when it is the highest
+of its major or minor. Each job that publishes decides this itself, right before it does, so a
+re-run of a failed job decides again. Releases run one at a time, so two tags pushed together
+cannot both claim it.
 
 Long-lived feature branches are avoided. If one is ever needed, it goes through the same
 rulesets as `develop`. `feat/storage-v2`, the v2 line, was merged into `develop` on 2026-11-30

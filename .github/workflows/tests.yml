@@ -88,7 +88,7 @@ jobs:
       # ALLGREEN nothing merges until every group ahead has passed, so gate
       # never passes on code nobody tested.
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -197,7 +197,7 @@ jobs:
 
     steps: &cell
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Restores on every run; a step at the job's end saves, on a push only.
       - name: Set up Go
@@ -383,7 +383,7 @@ jobs:
     steps:
       - &checkout
         name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Its Go problem matcher turns vet and golangci-lint findings in dt's
       # output into annotations on the pull request.
@@ -460,7 +460,7 @@ jobs:
       # merge base. On a push that base is the commit before it, which is
       # how commits pushed straight to develop are checked too.
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -531,7 +531,7 @@ jobs:
       # A pull request's run compares with origin/<base>, which only a full
       # checkout has.
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
 
@@ -745,7 +745,7 @@ jobs:
       issues: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
         uses: actions/setup-go@v7

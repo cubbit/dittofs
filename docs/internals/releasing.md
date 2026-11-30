@@ -2,40 +2,34 @@
 
 DittoFS uses [Semantic Versioning](https://semver.org/) and automated releases via GoReleaser.
 
-## Branching Strategy
+## Branches, releases and hotfixes
 
-- **`develop`** - Active development (all CI runs here)
-- **`main`** - Release-ready only (merge from develop when ready to release)
+The branching strategy, the release steps and the hotfix steps are in
+[contributing.md, "Branches and releases"](contributing.md#branches-and-releases). In short:
 
-## Creating a Release
+- **`develop`** is the one development branch; every pull request targets it.
+- **`main`** holds final releases only. `scripts/release.sh X.Y.Z`, on an up-to-date
+  `develop`, bumps `flake.nix`, makes the signed release commit and tag, fast-forwards `main`
+  and pushes the tag. An rc is tagged on `develop` alone.
+- **A hotfix** of the newest release goes through `scripts/hotfix.sh [--ours] X.Y.Z` on a
+  `hotfix/X.Y.Z` branch cut from its tag, once a pull request of it into `main` is approved
+  and green. It tags on `main` and merges `main` back into `develop`.
 
-1. **Ensure CI is green** on `develop` branch
+Never tag by hand, and never merge `develop` into `main`: `main` only fast-forwards.
 
-2. **Merge develop into main**:
-   ```bash
-   git checkout main
-   git pull origin main
-   git merge develop
-   git push origin main
-   ```
+The tag push runs `.github/workflows/release.yml`, which:
 
-3. **Create and push a tag**:
-   ```bash
-   git tag -a v0.1.0 -m "Release v0.1.0"
-   git push origin v0.1.0
-   ```
+- tests the tree in a job that holds no secret;
+- builds binaries for Linux, macOS and Windows (amd64, arm64, arm), with checksums signed by
+  Sigstore cosign (keyless OIDC);
+- creates the GitHub Release, with the version's CHANGELOG.md section in its notes;
+- builds multi-arch Docker images via `dockers_v2` (amd64 + arm64);
+- publishes the Homebrew casks, the Scoop manifests, the APT and YUM repositories and the S3
+  `latest` marker, and moves Docker `:latest`, only when the tag is the highest final version
+  (`scripts/release-latest.sh`); the versioned artifacts always publish;
+- checks that every uploaded artifact is publicly readable.
 
-4. **GitHub Actions automatically**:
-   - Builds binaries for Linux, macOS, Windows (amd64, arm64, arm)
-   - Generates checksums and signs them with Sigstore cosign (keyless OIDC)
-   - Creates GitHub Release with artifacts
-   - Builds multi-arch Docker images via `dockers_v2` (amd64 + arm64)
-   - Publishes Homebrew casks and Scoop manifests
-   - Publishes Linux packages (deb, rpm, archlinux) to APT/YUM repos
-   - Uploads packages and version marker to S3
-   - Verifies all uploaded artifacts are publicly accessible
-
-5. **Verify** at https://github.com/cubbit/dittofs/releases
+Verify the result at https://github.com/cubbit/dittofs/releases.
 
 ## Versioning
 
@@ -44,26 +38,13 @@ DittoFS uses [Semantic Versioning](https://semver.org/) and automated releases v
 - `v1.x.0` - Minor version (new features, backward compatible)
 - `v1.x.y` - Patch version (bug fixes only)
 - `v2.0.0` - Major version (breaking changes)
-- `v1.2.3-beta.1` - Pre-release (auto-marked on GitHub)
+- `v1.2.3-rc1` - Release candidate (auto-marked as a pre-release on GitHub)
 
 ## Testing Locally
 
 ```bash
 goreleaser release --snapshot --clean
 ls -la dist/
-```
-
-## Hotfix
-
-```bash
-git checkout -b hotfix/v1.2.4 v1.2.3
-# Make fixes
-git commit -am "fix: critical issue"
-git tag -a v1.2.4 -m "Hotfix v1.2.4"
-git push origin v1.2.4
-git checkout main
-git merge hotfix/v1.2.4
-git push origin main
 ```
 
 ## Verifying Signatures
@@ -90,7 +71,7 @@ brew install cubbit/tap/dfsctl   # Client CLI
 
 ### How It Works
 
-GoReleaser's `homebrew_casks` section generates cask files and pushes them to the tap repository on each non-prerelease tag push. The `skip_upload: auto` setting prevents prerelease versions (e.g., `v1.0.0-beta.1`) from being published to the tap.
+GoReleaser's `homebrew_casks` section generates cask files and pushes them to the tap repository when the tag is the highest final version: its `skip_upload` reads release.yml's `IS_LATEST`, so an rc or a lower tag pushed out of order is not published to the tap.
 
 Each cask:
 - Downloads the correct archive for the user's OS/architecture
@@ -136,7 +117,7 @@ scoop install dfsctl    # Client CLI
 
 ### How It Works
 
-GoReleaser's `scoops` section generates JSON manifest files and pushes them to the bucket repository on each non-prerelease tag push. The `skip_upload: auto` setting prevents prerelease versions from being published.
+GoReleaser's `scoops` section generates JSON manifest files and pushes them to the bucket repository when the tag is the highest final version, gated by `IS_LATEST` as the casks are.
 
 ### Prerequisites
 

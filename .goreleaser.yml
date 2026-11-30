@@ -7,8 +7,8 @@ before:
   hooks:
     # Ensure dependencies are up to date
     - go mod tidy
-    # Run tests before building
-    - go test -short ./...
+    # The tests run in release.yml's test job, which holds no secret, not
+    # here beside the publish tokens.
 
 builds:
   - id: dfs
@@ -189,17 +189,16 @@ dockers_v2:
     images:
       - "marmos91c/dittofs"
     # decision: latest moves only when release.yml's IS_LATEST says this tag is
-    # the highest non-rc version, and the major tag only when IS_LATEST_MAJOR
-    # says it is the highest of its major. hotfix.sh patches only the newest
+    # the highest final version, the major tag only when IS_LATEST_MAJOR says it
+    # is the highest of its major, and the minor tag only when IS_LATEST_MINOR
+    # says it is the highest of its minor. hotfix.sh patches only the newest
     # final release, so these are a safety net against a tag pushed out of
-    # order, not a way to release an older line. The minor tag stays: a hotfix
-    # is the newest patch
-    # of its minor. Empty tags are dropped.
+    # order, not a way to release an older line. Empty tags are dropped.
     tags:
       - "{{ .Tag }}"
       - '{{ if eq (index .Env "IS_LATEST") "true" }}latest{{ end }}'
       - '{{ if eq (index .Env "IS_LATEST_MAJOR") "true" }}v{{ .Major }}{{ end }}'
-      - "{{ if not .Prerelease }}v{{ .Major }}.{{ .Minor }}{{ end }}"
+      - '{{ if eq (index .Env "IS_LATEST_MINOR") "true" }}v{{ .Major }}.{{ .Minor }}{{ end }}'
     platforms:
       - linux/amd64
       - linux/arm64
@@ -454,5 +453,7 @@ release:
     {{- if eq (index .Env "IS_LATEST_MAJOR") "true" }}
     - `marmos91c/dittofs:v{{ .Major }}` - Latest v{{ .Major }}.x.x
     {{- end }}
+    {{- if eq (index .Env "IS_LATEST_MINOR") "true" }}
     - `marmos91c/dittofs:v{{ .Major }}.{{ .Minor }}` - Latest v{{ .Major }}.{{ .Minor }}.x
+    {{- end }}
     - `marmos91c/dittofs:{{ .Tag }}-foundationdb` - This version, built with the FoundationDB metadata backend

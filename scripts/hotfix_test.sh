@@ -72,6 +72,18 @@ run() {
 	judge "$name" "$?" "$want" "$out" "$msg"
 }
 
+# gate NAME WANT_MESSAGE JSON: runs pr_gate for head "h" on JSON and checks
+# its output holds WANT_MESSAGE, or is empty when WANT_MESSAGE is "".
+gate() {
+	local name="$1" want="$2" out
+	out=$(bash -c 'source "$1" && pr_gate h' bash "$SCRIPT" <<<"$3" 2>&1)
+	if [ -z "$want" ] && [ -z "$out" ] || [ -n "$want" ] && [[ "$out" == *"$want"* ]]; then
+		ok "$name"
+	else
+		fail "$name: output '$out', want '$want'"
+	fi
+}
+
 judge() {
 	local name="$1" got="$2" want="$3" out="$4" msg="$5"
 	if [ "$got" -ne "$want" ]; then
@@ -137,6 +149,14 @@ repo taggedlocal
 git tag v0.37.1
 check "the tag is local only" 1 0.37.1 "exists here but not on origin"
 
+# A branch cut from develop also contains main, and would release develop's
+# unreleased code.
+repo fromdevelop
+git checkout -q -B hotfix/0.37.1 origin/develop
+printf '## [0.37.1]\n\nthe fix.\n\n## [0.38.0-rc1]\n' >CHANGELOG.md
+git commit -q -am "fix: on develop" && git push -q -f origin hotfix/0.37.1 && git fetch -q origin
+check "a branch cut from develop" 1 0.37.1 "holds develop's commits past main"
+
 # With no vX.Y.Z tag on origin the check says so, rather than exit silently on
 # grep's status under pipefail.
 repo nofinal
@@ -180,6 +200,23 @@ else
 		ok "--ours back-merge"
 	fi
 fi
+
+cd "$WORK" || exit 2
+
+# The pull request gate. A is the author, B a reviewer.
+OKCHECK='{"__typename":"CheckRun","name":"gate","status":"COMPLETED","conclusion":"SUCCESS"}'
+APPROVED='{"state":"APPROVED","author":{"login":"B"}}'
+pr() { echo "[{\"number\":7,\"author\":{\"login\":\"A\"},\"headRefOid\":\"$1\",\"latestReviews\":[$2],\"statusCheckRollup\":[$3]}]"; }
+gate "approved and green" "" "$(pr h "$APPROVED" "$OKCHECK")"
+gate "no pull request" "no single open pull request" "[]"
+gate "the pull request at another head" "not at this head" "$(pr old "$APPROVED" "$OKCHECK")"
+gate "no approval" "not approved by anyone but its author" "$(pr h "" "$OKCHECK")"
+gate "only the author approved" "not approved by anyone but its author" "$(pr h '{"state":"APPROVED","author":{"login":"A"}}' "$OKCHECK")"
+gate "a change request" "has a change request" "$(pr h "$APPROVED,{\"state\":\"CHANGES_REQUESTED\",\"author\":{\"login\":\"C\"}}" "$OKCHECK")"
+gate "no check" "no check run yet" "$(pr h "$APPROVED" "")"
+gate "a check running" "checks still running: tests" "$(pr h "$APPROVED" "$OKCHECK,{\"__typename\":\"CheckRun\",\"name\":\"tests\",\"status\":\"IN_PROGRESS\",\"conclusion\":\"\"}")"
+gate "a failed check" "did not pass: tests" "$(pr h "$APPROVED" "$OKCHECK,{\"__typename\":\"CheckRun\",\"name\":\"tests\",\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\"}")"
+gate "a failed status" "did not pass: ci/x" "$(pr h "$APPROVED" "$OKCHECK,{\"__typename\":\"StatusContext\",\"context\":\"ci/x\",\"state\":\"FAILURE\"}")"
 
 echo
 echo "$ASSERTIONS passed, $FAILURES failed"
