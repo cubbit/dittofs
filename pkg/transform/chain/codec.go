@@ -25,7 +25,9 @@ import (
 // Encode runs the configured transforms in stage order, each under its pinned
 // material, writes the envelope listing those that applied, and returns the
 // body with one Encoded per applied transform (RFC 5 §2.4, §3.1). A declined
-// chunk passes to the next step unchanged and is absent from the envelope.
+// chunk passes to the next step unchanged and is absent from the envelope,
+// except that an encrypt stage declining one in a namespace that encrypts
+// fails the put, since Decode requires the stage there (RFC 5 §3.2).
 // The chain fills each Encoded's ID, and a copy of its pinned Material, so a
 // transform cannot misreport either to the census nor reach the pin through
 // it. It fails the put when a transform reports another Version than its
@@ -62,6 +64,9 @@ func (a *attempt) Encode(ctx context.Context, dst []byte, hash [32]byte, plain [
 			return nil, nil, fmt.Errorf("chain: encoding with transform %#04x: %w", t.ID(), err)
 		}
 		if !enc.Applied {
+			if t.Stage() == transform.StageEncrypt && a.c.encrypts(a.ns) {
+				return nil, nil, fmt.Errorf("chain: transform %#04x declined a chunk of namespace %s, which encrypts, so its body would be refused on read", t.ID(), a.ns)
+			}
 			// A declined chunk passes on unchanged, so its bytes out are
 			// its bytes in.
 			a.c.series.byID[t.ID()].Encoded(false, len(in), len(in), took)

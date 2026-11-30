@@ -508,7 +508,8 @@ knowing the plaintext already.
   ([RFC 3 §1.3](rfc-3-syncer.md#1.3%20Interface)). Folding a destroyed key into `ErrCorrupt` would raise a
   corruption alert for every chunk under a key the operator retired on purpose,
   and hide which loss was a key and which was the bucket.
-- **`Encode` errors** fail the put. A declined chunk is not an error.
+- **`Encode` errors** fail the put. A declined chunk is not an error, except at
+  the encrypt stage of a namespace that encrypts ([§3.2](#3.2%20Configuration)).
 
 A transform's own error types **MUST NOT** cross the codec. Callers see only the
 codec's errors, so nothing above it can tell which transforms are configured.
@@ -837,7 +838,8 @@ another of the same stage ([§5.4](#5.4%20Changing%20an%20algorithm%20is%20addin
 encrypt stage is implicitly in `require`, so a body without it is `ErrMalformed`
 and no plaintext body can be planted or survive there; and `Pin` **MUST** refuse
 a chain with no encrypt stage there with `ErrNoEncryptStage`, since every body
-it wrote would be refused on read. A namespace that must
+it wrote would be refused on read; for the same reason an encrypt stage that
+declines a chunk there **MUST** fail the put. A namespace that must
 start or stop encrypting is re-homed into a new one ([RFC 27 §2.7](rfc-27-namespace-migration.md#2.7%20Moving%20one%20share%20out%20of%20a%20shared%20namespace)).
 
 **Compression and encryption together are an explicit choice.** A chain with an
@@ -1123,7 +1125,7 @@ alike. A new transform gets it by registering.
 | T11 | A chain listing transforms out of stage order, two of one stage, or one twice fails to build, and nothing is written. |
 | T3 | Write under chain A, reconfigure to chain B (a transform removed, another added), read everything back. |
 | T3 | A declined chunk's envelope omits the transform, and decodes. |
-| T15 | With a namespace holding content, remove the encryption transform from its configuration's chain, and add one to a non-encrypting configuration: both refused, nothing written. Replace AES-256-GCM by a second encryption transform: allowed, and every older body still decodes. Plant a body without the encrypt stage in an encrypting namespace: `ErrMalformed`. |
+| T15 | With a namespace holding content, remove the encryption transform from its configuration's chain, and add one to a non-encrypting configuration: both refused, nothing written. Replace AES-256-GCM by a second encryption transform: allowed, and every older body still decodes. Plant a body without the encrypt stage in an encrypting namespace: `ErrMalformed`. In an encrypting namespace, `Pin` of a chain with no encrypt stage: `ErrNoEncryptStage`, with no provider call; an encode whose encrypt stage declines the chunk: the put fails. |
 | T16 | Build a chain of compression and encryption without `with_encryption: accept`: refused. With it: built. The default chain of an encrypting namespace has no compress stage. |
 | T17 | The same file written into two namespaces yields disjoint chunk IDs; the IDs in a block header, chunk record and export match no unkeyed hash of the plaintext; a golden vector pins the keyed derivation. |
 | T14 | Two namespaces on one store configuration: a read in one asking for a material ID of the other gets `ErrMalformed` from the census view, and the provider records no call; `Current` of one never returns the other's key. |

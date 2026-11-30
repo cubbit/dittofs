@@ -44,9 +44,10 @@ type entry struct {
 // provider's own update and from the reload a miss or a failing record
 // causes, so a record another writer marks destroyed keeps being served from
 // a key already cached here until a reload or a restart. That holds while one
-// node writes a store's key records. Invalidate across writers, by a watch on
-// the records or a check of their version on each read, before a second
-// writer of one store's key records can run.
+// node serves a store's key records, since any second node serving them,
+// writer or not, keeps a key the other destroyed. Invalidate across nodes, by
+// a watch on the records or a check of their version on each read, before a
+// second node serves one store's key records (RFC 5 §8.2 T13).
 //
 // ponytail: never evicts, so every namespace's rows and every unwrapped key
 // stay until stop, about 250 bytes per key: its row, record and key. Replace
@@ -265,11 +266,14 @@ func newSet(rows []Row, old map[slot]*entry) map[slot]*entry {
 		}
 		set[s] = e
 	}
-	// A new entry holds a key only by carrying it over, sharing old's slice.
+	// A new entry holds a key only by carrying it over, taking old's slice, so
+	// every old entry gives up its key: a reader still holding one opens it
+	// again rather than serving bytes cleared here or by a later drop.
 	for s, o := range old {
 		if e := set[s]; e == nil || e.key == nil {
 			clear(o.key)
 		}
+		o.key = nil
 	}
 	return set
 }
@@ -335,6 +339,11 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 		return key, fp, nil
 	}
 
+	// decision: a reader holding an entry a new set replaced opens its record
+	// again, so a serve that began before an update destroyed the record may
+	// still return its key, as it would had it finished first: a destroy
+	// orders against serves that start after it returns. Withdraw this if a
+	// destroy must also fail serves already under way.
 	// ponytail: concurrent cold reads of one key each open it, so with a key
 	// service each pays its own TLS dial and Decrypt, and with the service
 	// down each waits out the timeout. Put a per-entry singleflight around

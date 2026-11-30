@@ -110,6 +110,7 @@ func (t *aesGCM) Encode(ctx context.Context, ns entity.NamespaceID, m []keys.Mat
 	if err != nil {
 		return transform.Encoded{}, fmt.Errorf("aesgcm: reading data key %q of namespace %s: %s", m[0].ID, ns, err)
 	}
+	defer clear(key) // Get's copy is ours
 	if len(key) != 32 {
 		return transform.Encoded{}, fmt.Errorf("aesgcm: data key %q of namespace %s is %d bytes, want 32", m[0].ID, ns, len(key))
 	}
@@ -163,6 +164,7 @@ func (*aesGCM) Decode(ctx context.Context, ns entity.NamespaceID, dst []byte, ha
 	if err != nil {
 		return nil, materialErr(err)
 	}
+	defer clear(key) // Get's copy is ours
 	if len(key) != 32 {
 		return nil, fmt.Errorf("%w: aesgcm: data key %q of namespace %s is %d bytes, want 32", keys.ErrMaterialUnavailable, keyID, ns, len(key))
 	}

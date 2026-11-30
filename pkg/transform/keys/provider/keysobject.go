@@ -87,11 +87,11 @@ func compareRows(a, b Row) int {
 	return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID))
 }
 
-// namesExportRow reports whether o's export key ID names a current or
+// namesExportRow reports whether o's export key ID is set and names a current or
 // retiring export-key row of o, the one a reader holding only the object
 // unwraps to authenticate it.
 func namesExportRow(o keysObject) bool {
-	return slices.ContainsFunc(o.rows, func(r Row) bool {
+	return len(o.exportKeyID) > 0 && slices.ContainsFunc(o.rows, func(r Row) bool {
 		return r.Kind == kindExportKey && r.ID == string(o.exportKeyID) && (r.State == stateCurrent || r.State == stateRetiring)
 	})
 }

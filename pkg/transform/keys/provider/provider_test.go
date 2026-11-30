@@ -717,7 +717,9 @@ func TestAKeyOfAnotherLengthIsRefused(t *testing.T) {
 // A cached key is cleared once the cache drops it: when the provider's own
 // update marks its record destroyed, when a reload finds its record rewritten,
 // and when an update fails in the view, which drops the namespace's records.
-// A cache that lets a dropped key's bytes stand fails here.
+// A reader still holding the dropped entry is served the key again, never the
+// cleared bytes. A cache that lets a dropped key's bytes stand, or that leaves
+// them in the entry a reader holds, fails here.
 func TestADroppedKeyIsCleared(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -740,6 +742,18 @@ func TestADroppedKeyIsCleared(t *testing.T) {
 				t.Fatalf("Get of a record the cache lacks: %v", err)
 			}
 		}},
+		{"carried over by a reload, then destroyed", func(t *testing.T, f readFixture, ns entity.NamespaceID, row Row) {
+			put(t, f.records, ns, row, wrapped(t, f.p, ns, row.Kind, "j", "retired", key32(2)))
+			if _, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: "j"}); err != nil {
+				t.Fatalf("Get of a record the cache lacks: %v", err)
+			}
+			err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
+				return []Row{{Kind: row.Kind, ID: row.ID, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
+			})
+			if err != nil {
+				t.Fatalf("update: %v", err)
+			}
+		}},
 		{"dropped by an update the view failed", func(t *testing.T, f readFixture, ns entity.NamespaceID, row Row) {
 			f.records.failUpdate.Store(true)
 			defer f.records.failUpdate.Store(false)
@@ -760,9 +774,13 @@ func TestADroppedKeyIsCleared(t *testing.T) {
 			if !bytes.Equal(held, key32(1)) {
 				t.Fatalf("cached key = %x, want the key Get served", held)
 			}
+			staleSet, stale := f.p.cachedEntry(ns, row.Kind, row.ID)
 			tc.drop(t, f, ns, row)
 			if !bytes.Equal(held, make([]byte, keyLen)) {
 				t.Errorf("the dropped key's bytes = %x, want all zero", held)
+			}
+			if got, _, err := f.p.serve(ctx, ns, staleSet, stale); err != nil || !bytes.Equal(got, key32(1)) {
+				t.Errorf("serve of the dropped entry = %x, %v; want the record's key", got, err)
 			}
 		})
 	}

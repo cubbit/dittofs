@@ -388,8 +388,10 @@ func TestKeysObjectNamesItsExportKeyRow(t *testing.T) {
 		{"a retired export key", "export-0", false},
 		{"a retiring export key", "export-r", true},
 		{"a data key's ID", "d1", false},
+		{"an empty ID, though a row has it", "", false},
 	} {
 		o := keysObject{ns: fixtureNS, seq: 1, exportKeyID: []byte(tc.id), rows: []Row{
+			{Kind: "export-key", ID: "", State: "current"},
 			{Kind: "export-key", ID: "export-0", State: "retired"},
 			{Kind: "export-key", ID: "export-1", State: "current"},
 			{Kind: "export-key", ID: "export-r", State: "retiring"},

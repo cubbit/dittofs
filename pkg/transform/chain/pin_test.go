@@ -391,13 +391,18 @@ func TestPinRefusesAnEncryptingNamespaceWithoutEncryptStage(t *testing.T) {
 	}{
 		{[]string{"parity"}, ns, true},
 		{[]string{"plain"}, ns, true},
+		{[]string{"keyed"}, ns, true},
 		{[]string{"parity"}, otherNS, false},
 		{[]string{"seal", "parity"}, ns, false},
 		{[]string{"seal2"}, ns, false},
 	} {
 		d := depsFor()
 		d.Encrypts = func(n entity.NamespaceID) bool { return n == ns }
-		c, err := censusRegistry().NewChain(ctx, names(tc.cfg...), p, d)
+		r := censusRegistry()
+		// A keyed step outside the encrypt stage, so a refusal made after the
+		// material is read shows as a provider call.
+		r.Register(idC+0x10, "keyed", pad{id: idC + 0x10, stage: transform.StageRedundancy, kinds: []string{keys.KindDataKey}}.factory())
+		c, err := r.NewChain(ctx, names(tc.cfg...), p, d)
 		if err != nil {
 			t.Fatalf("NewChain(%v): %v", tc.cfg, err)
 		}
@@ -410,6 +415,37 @@ func TestPinRefusesAnEncryptingNamespaceWithoutEncryptStage(t *testing.T) {
 			t.Errorf("Pin(%v) of namespace %s asked the provider %d times before its refusal, want none", tc.cfg, tc.ns, p.Calls()-before)
 		case !tc.refused && (err != nil || a == nil):
 			t.Errorf("Pin(%v) of namespace %s = %v, %v, want an attempt", tc.cfg, tc.ns, a, err)
+		}
+	}
+}
+
+// TestEncodeRefusesADeclinedEncryptStageInAnEncryptingNamespace holds RFC 5
+// §3.2 on the write side past Pin: an encrypt stage that declines a chunk
+// fails the put in a namespace that encrypts, since Decode would refuse the
+// body, and passes the chunk on in one that does not.
+func TestEncodeRefusesADeclinedEncryptStageInAnEncryptingNamespace(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	ctx := context.Background()
+	r := chain.NewRegistry()
+	r.Register(idB, "skip", decline{id: idB, stage: transform.StageEncrypt}.factory())
+	d := depsFor()
+	d.Encrypts = func(n entity.NamespaceID) bool { return n == ns }
+	c, err := r.NewChain(ctx, names("skip"), keystest.NewMemory(), d)
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+	for _, tc := range []struct {
+		ns      entity.NamespaceID
+		refused bool
+	}{{ns, true}, {otherNS, false}} {
+		a, err := c.Pin(ctx, tc.ns)
+		if err != nil {
+			t.Fatalf("Pin of namespace %s: %v", tc.ns, err)
+		}
+		body, _, err := a.Encode(ctx, nil, hash, []byte("chunk"))
+		refused := err != nil && body == nil && strings.Contains(err.Error(), "declined a chunk")
+		if tc.refused != refused || !tc.refused && err != nil {
+			t.Errorf("Encode of a declined chunk in namespace %s = %x, %v; want refused %v", tc.ns, body, err, tc.refused)
 		}
 	}
 }

@@ -55,6 +55,9 @@ func FuzzKeyRecordRow(f *testing.F) {
 			t.Fatalf("key %x value %x: unnamed error %v", suffix, value, err)
 		}
 
+		if len(suffix) == 0 {
+			t.Fatalf("value %x: decoded as kind %q from a key with no suffix", value, row.Kind)
+		}
 		if b, ok := keyRecordKinds[row.Kind]; !ok || b != suffix[0] {
 			t.Fatalf("key %x: kind %q, want the name of kind byte %#x", suffix, row.Kind, suffix[0])
 		}
