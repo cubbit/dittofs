@@ -1068,3 +1068,103 @@ amd64; a profile of limited shares, which still take the section on every write 
 whole of the waiting; both are journal-wide and crossed on every write. At w16-s1 the stream's
 append lock caps the row: the combining append (above) is the lever, now that `c.mu` no longer
 sits beside it.
+
+### The reference host: one stream's tail is the stream's lock, not the lane
+
+The reference host (linux/amd64, 16 Ps, n=10 interleaved) bisected the PR's code commits: the
+lanes alone raised the one-stream tail while lowering its ns/op.
+
+| p99, base → lanes | `WriteCostNull` 4k w16-s1 | 64k w16-s1 | J1 `WriteSequential` 4k-nosync | J1 `Streams1` 4k-nosync |
+| --- | --- | --- | --- | --- |
+| reference host | 124 → 140 µs (+13%) | 184 → 273 µs (+48%, p=0.000) | 376 → 624 µs (+66%) | 334 → 554 µs (+66%) |
+
+A `GOMAXPROCS` sweep of 4k w16-s1 on the same host put the rise at every count but one: +60% at
+2 Ps (320 → 520 µs), +70% at 4 (106 → 180), +20% at 8 and 16, none at 1.
+
+**The lane is not where the tail waits.** The host's execution traces of 4k w16-s1, each wait
+of a writer counted from its block to its next run, by the site it blocked at (50,000 writes):
+
+| Blocks over 100 µs | base | lanes |
+| --- | --- | --- |
+| `c.mu` (`Take`, `Wrote`, `Claimed`) | 38 | 0 |
+| the lane's lock (`takeLane`) | — | 7 |
+| `appendMu` at the reservation | 158 | 253 |
+| `appendMu` at the completion | 17 | 63 |
+| `appendMu` in `leaveDrain` | 21 | 102 |
+
+Counted per write on the Mac at 50,000 writes, 4k w16-s1: 98% of takes are admitted on the
+lane, the lane refills once per 65 writes, 800–900 takes per run find it dry and take the
+section, and no take recalls credit (`reclaim` ran 0 times). w16-s16 refills at the same rate.
+The hypotheses about the lane itself — a refill held under its lock, its mutex starving, the
+fast path failing on one stream, a convoy with `appendMu` — each predicts waits at the lane's
+lock or at `c.mu`, and the trace has neither.
+
+**What moved.** With the capacity mutex off the write path, `appendMu` is the one lock every
+write of the stream crosses, three times: at the reservation, at the completion, and in
+`leaveDrain`. Its blocks rose 45% (16,616 → 24,058 at the three sites) and those over 100 µs
+2.1× (196 → 418). Of the time in those stalls, 85–95% at each site is spent waiting for the lock, not for a P
+once woken: the unfair `sync.Mutex` lets running writers take it ahead of a woken waiter, so the mean
+falls while the tail grows. The leave's own crossing only drops a count a seal waits on; its
+comment said it "costs nothing the completion did not already pay", which the trace refutes
+under the lanes.
+
+It is not the crossings of `c.mu` alone that kept base's tail short. Two diagnostic builds of
+the head put empty `c.mu` crossings back, on the VM, n=20, 4k w16-s1 p99: in `Wrote` and
+`Claimed`, 771 µs (base 600, head 768); in those and after a lane's take, 818 µs (base 572, head
+737). Neither returns to base. What base still had ahead of `AppendRoll` is the whole section
+under `c.mu`, not an empty crossing; that is not tested.
+
+**Built: the drain's leave takes no lock above zero.** `Stream.pending` is an atomic; it rises
+under `appendMu` as before, and a leave drops it with no lock, taking `appendMu` only when it
+empties the drain, to broadcast. A seal and the end's notifier read the count under the lock
+and park in the same hold, so the broadcast, which waits for that lock, finds them parked: no
+wake is lost. A drained seal's `Load` of zero is ordered after every leave's `Add`, so it sees
+what each append did before leaving. One writer per stream leaves at zero every time and
+crosses as before; sixteen leave above zero almost always, two crossings per write instead of
+three. `TestStreamDrainLeaveAboveZeroTakesNoLock` (fails on the old leave, which waits for the
+lock the test holds) and `TestStreamDrainLastLeaveWakesTheWaiter` (2,000 rounds of a waiter and
+two racing leaves; fails when the last leave never broadcasts) hold it.
+
+**Measured locally.** With sixteen writers on 10 or 4 Ps the local one-stream p99 sits at
+0.5–3 ms, run-queue and scheduler noise well above the host's 124–273 µs: the Mac shows no
+rise, the VM shows it on 4k w16-s1 alone. Base, the PR head and the fix, interleaved n=20 (`WriteCostNull` at
+50,000 writes; J1 4k-nosync, one write burst each; the Mac and the VM ran at the same time,
+so both were loaded):
+
+| Mac, n=20 | ns/op base → head → fix | p99 base → head → fix |
+| --- | --- | --- |
+| 4k w16-s1 | 15.2 → 10.4 (−31%) → 12.5 µs (−18%, p=0.035) | ~ (574 → 618 → 645 µs) |
+| 4k w16-s16 | 10.7 → 8.3 (−22%) → 8.8 µs (−17%, p=0.002) | 452 → 150 (−67%) → 196 µs (−57%, p=0.000) |
+| 64k w16-s1, 64k w16-s16 | ~ | ~ |
+| J1 `Streams1` 4k-nosync | 1.26 → 0.95 (−24%) → 1.01 s (−20%, p=0.030) | ~ |
+| J1 `Streams16` 4k-nosync | ~ | ~ |
+
+| VM, n=20 | ns/op base → head → fix | p99 base → head → fix |
+| --- | --- | --- |
+| 4k w16-s1 | ~ | 641 → 858 (+34%, p=0.004) → 778 µs (+21%, p=0.023) |
+| 4k w16-s16 | ~ | 557 → 44 (−92%) → 39 µs (−93%, p=0.000) |
+| 64k w16-s1 | 59.6 → 67.5 (~) → 78.9 µs (+32%, p=0.015) | ~ |
+| 64k w16-s16 | ~ | 2,205 → 486 (−78%) → 680 µs (−69%, p=0.000) |
+| J1 4k-nosync, all three | ~ | ~ |
+
+The VM's 4k w16-s1 is the one local row that shows the host's rise. The fix takes a third of it
+back, and against the head it reads ~ (858 → 778 µs, p=0.43); a second VM run of the w16-s1
+rows alone, n=20, read base 600, head 768 (+28%, p=0.027) and fix 694 µs (~ against base,
+p=0.36). Both boxes read 4k w1-s1 slower in ns/op on the head and the fix than on base (Mac
++78% and +54%, VM +37% and +43%, p ≤ 0.009) while its p99 did not rise, which the host's
+bisection did not report.
+
+On the Mac the fix against the head moved no row in ns/op and none in p99 but 4k w1-s1 (9.2 → 16.3 µs,
+p=0.007; base 14.8 µs, ~ against it), a row whose leave always empties the drain and so
+crosses the lock exactly as before. The mechanism shows in traces of 4k w16-s1 on the Mac,
+three runs each: blocks in `leaveDrain` fall from 1,100–2,300 per run to 19, and the blocks at
+the three `appendMu` sites from a mean of 4,500 to 3,300 (base 3,500).
+
+Pooling the two VM runs, n=40, 4k w16-s1 p99: base 589, head 756 (+28%, p=0.000), fix 694 µs
+(+18% against base, p=0.047; −8% against the head, p=0.033). The fix takes back about a third
+of the rise; it does not reach base.
+
+**Owed: the reference host**, n=10 interleaved, base, head, fix and the two diagnostic builds.
+If the fix also falls short there, what is left is the two crossings of `appendMu` a write cannot
+drop on its own; the combining append (iteration 4) is the lever that removes them, one
+crossing for a batch of same-stream writes.
