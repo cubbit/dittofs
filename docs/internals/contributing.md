@@ -421,7 +421,7 @@ cannot both claim it.
 
 Long-lived feature branches are avoided. If one is ever needed, it goes through the same
 rulesets as `develop`. `feat/storage-v2`, the v2 line, was merged into `develop` on 2026-11-30
-and is read-only.
+and deleted.
 
 ## Submitting Changes
 
