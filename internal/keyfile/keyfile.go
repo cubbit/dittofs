@@ -167,6 +167,24 @@ func Open(raw []byte, passphrase string) (id string, key []byte, err error) {
 	return kf.MasterKeyID, plain, nil
 }
 
+// Cost is what opening a key file costs: the Argon2id parameters it records.
+type Cost struct {
+	Time      uint32
+	MemoryKiB uint32
+	Threads   uint8
+}
+
+// CostOf decodes raw, a key file, and returns the cost it records, running
+// no KDF. A file Open would refuse as ErrCorrupt before Argon2 runs is
+// ErrCorrupt here too.
+func CostOf(raw []byte) (Cost, error) {
+	kf, err := decode(raw)
+	if err != nil {
+		return Cost{}, err
+	}
+	return Cost{Time: kf.KDF.Time, MemoryKiB: kf.KDF.MemoryKiB, Threads: kf.KDF.Threads}, nil
+}
+
 func decode(raw []byte) (*file, error) {
 	block, _ := pem.Decode(raw)
 	if block == nil || block.Type != pemType {

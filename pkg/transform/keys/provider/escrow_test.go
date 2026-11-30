@@ -57,7 +57,8 @@ func isNotEscrowed(p *Provider, err error) bool {
 
 // A copy of the master key's file passes and returns its ID, fingerprint and a proof;
 // a copy of another key file, a copy under the master key's ID holding other
-// bytes, and an unreadable copy each fail with ErrNotEscrowed naming the key.
+// bytes, an unreadable copy and a copy recording another KDF cost than the key
+// file each fail with ErrNotEscrowed naming the key.
 // No check, passed or failed, opens the gate. A check of the ID alone, or one
 // that never unwraps, fails here.
 func TestVerifyEscrow(t *testing.T) {
@@ -85,6 +86,9 @@ func TestVerifyEscrow(t *testing.T) {
 		{"another key file", readFile(t, otherPath)},
 		{"other bytes under the master key's ID", readFile(t, relabel(t, otherPath, id))},
 		{"unreadable bytes", []byte("not a key file")},
+		// The master key's own bytes and ID under the configured passphrase,
+		// at another cost than the key file records.
+		{"the master key at another KDF cost", readFile(t, rewrap(t, path, passphrase, 16*1024))},
 	} {
 		got, err := p.VerifyEscrow(ctx, tc.copy)
 		if !isNotEscrowed(p, err) {
@@ -275,6 +279,14 @@ func hexID(id string) string { return strings.ReplaceAll(id, "-", "") }
 // under passphrase, keeping its ID, salt and cost.
 func repassphrase(t *testing.T, path, newPassphrase string) string {
 	t.Helper()
+	return rewrap(t, path, newPassphrase, 0)
+}
+
+// rewrap copies the key file at path with its master key re-wrapped under
+// passphrase and, when memoryKiB is not 0, at that Argon2id memory cost,
+// keeping its ID and salt.
+func rewrap(t *testing.T, path, newPassphrase string, memoryKiB uint32) string {
+	t.Helper()
 
 	raw := readFile(t, path)
 	_, key, err := keyfile.Open(raw, passphrase)
@@ -300,6 +312,10 @@ func repassphrase(t *testing.T, path, newPassphrase string) string {
 	salt, err := base64.StdEncoding.DecodeString(body.KDF.Salt)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if memoryKiB != 0 {
+		body.KDF.MemoryKiB = memoryKiB
+		fields["kdf"].(map[string]any)["memory_kib"] = memoryKiB
 	}
 	c, err := aes.NewCipher(argon2.IDKey([]byte(newPassphrase), salt, body.KDF.Time, body.KDF.MemoryKiB, body.KDF.Threads, 32))
 	if err != nil {
