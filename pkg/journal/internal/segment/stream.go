@@ -328,9 +328,11 @@ type Stream struct {
 	// room is Room's answer, published for a read without appendMu: the
 	// payload bytes one more write record takes in the active segment, zero
 	// while no segment takes appends. It is stored under appendMu in the
-	// very section that moves any of its inputs (a reservation, a segment
-	// taking over, a seal's start, an end), so at every release of the lock
-	// it equals what the lock-held formula gives.
+	// very section that moves any of its inputs (a reservation, a seal's
+	// start, an end), so at every release of the lock it equals what the
+	// lock-held formula gives — apart from a fresh segment's install, whose
+	// room the first reservation after the install publishes: the gap reads
+	// the zero the seal or the end left.
 	room atomic.Int64
 
 	// idleClock is the clock the idle sealer installed, boxed so the
@@ -1455,16 +1457,16 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	s.sealState = sealOpen
 	s.openSeg.Store(uint64(id))
 	// The room the installed segment holds is not published here: the record
-	// this roll runs for owns it, and reserves it in the section below, which
+	// this roll runs for owns it, and the first reservation after the install
 	// is what stores the figure. Publishing it at the install instead would
 	// let the admission of a concurrent same-stream writer read, claim and
 	// size its spares against a window that record then consumes whole: its
 	// hold would come one spare short of the rolls its write finds itself
 	// making, and against a pool that cannot refill those, the unreserved
 	// roll refuses the write mid-flight, past the pieces it already landed.
-	// Until the first record reserves, the published figure stays at the zero
-	// the seal or the end of the predecessor left, so a read racing the roll
-	// errs low, never high.
+	// Until that reservation, the published figure stays at the zero the seal
+	// or the end of the predecessor left, so a read racing the roll errs low,
+	// never high.
 	// The new segment's own second-refusal state: the roll left a segment
 	// the stream ended — the one this segment replaces, whatever ended it,
 	// its own failure or its own seal's — so a failure in the new one
@@ -1556,7 +1558,7 @@ var appendParkHook func()
 // fills or rolls past, never exceeds, the ceiling the appends keep under
 // the lock. A seal or an end stores zero before its section releases the
 // lock, so no load after it returns the sealed segment's room, and a load
-// between the install of a fresh segment and its first record's reservation
+// between the install of a fresh segment and the first reservation after it
 // reads that same zero rather than the fresh room: the record the roll was
 // for owns it, and errs low, never high — the direction an admission's grant
 // needs (see the install).

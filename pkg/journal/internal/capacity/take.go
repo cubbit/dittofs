@@ -568,7 +568,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// Wrote, and the section's grants below are what keep two takes on one
 	// stream from claiming one window. The read stays honest against a roll a
 	// landing is still making only because the stream publishes no room
-	// between a fresh segment's install and its first record's reservation:
+	// between a fresh segment's install and the first reservation after it:
 	// the record that rolled owns that window. A stream that published it
 	// here hands a take a window its own pending record consumes, and the
 	// grant sizes its hold a spare short of the rolls its write makes.
