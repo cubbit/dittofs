@@ -830,7 +830,7 @@ func TestStoreCreatedWithItsCredential(t *testing.T) {
 	}
 
 	r = s.do(t, http.MethodPut, "/api/v1/stores/"+st+"/credential",
-		`{"spec":{"value":"bmV3"}}`, "If-Match", `"1"`)
+		`{"spec":{"value":"eyJhY2Nlc3Nfa2V5X2lkIjoiQUtJREZBS0UiLCJzZWNyZXRfYWNjZXNzX2tleSI6InMzLXNlY3JldCJ9"}}`, "If-Match", `"1"`)
 	if p := r.problem(t); r.status != http.StatusConflict || p.Code != "exist" ||
 		p.Field != "remote.credential" {
 		t.Fatalf(

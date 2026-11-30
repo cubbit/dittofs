@@ -2763,7 +2763,7 @@ dfsctl store set-credential <id> [flags]
 Flags:
 
 ```
-      --credential-file string   File holding the credential (prompts without it)
+      --credential-file string   File holding the store's credential, {"access_key_id": ..., "secret_access_key": ...} (prompts without it)
 ```
 
 Global flags:

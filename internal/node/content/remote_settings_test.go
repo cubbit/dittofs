@@ -55,7 +55,10 @@ func TestParseCredential(t *testing.T) {
 		{"the key missing", `{"secret_access_key":"` + testSecret + `"}`, "access_key_id is missing"},
 		{"a value after the object", `{"access_key_id":"` + testKey + `","secret_access_key":"` + testSecret + `"} x`, "something after the object"},
 		{"invalid UTF-8 in the key", "{\"access_key_id\":\"" + testKey + "\xff\",\"secret_access_key\":\"" + testSecret + "\"}", "not valid UTF-8"},
-		{"a lone surrogate in the secret", `{"access_key_id":"` + testKey + `","secret_access_key":"` + testSecret + `\ud800"}`, "secret_access_key is not valid UTF-8"},
+		{"a lone surrogate in the secret", `{"access_key_id":"` + testKey + `","secret_access_key":"` + testSecret + `\ud800"}`, "secret_access_key holds U+FFFD or a lone surrogate"},
+		{"a newline ending the key", `{"access_key_id":"` + testKey + `\n","secret_access_key":"` + testSecret + `"}`, "access_key_id holds a control character"},
+		{"a NUL in the secret", `{"access_key_id":"` + testKey + `","secret_access_key":"` + testSecret + `\u0000"}`, "secret_access_key holds a control character"},
+		{"a DEL in the key", "{\"access_key_id\":\"" + testKey + "\x7f\",\"secret_access_key\":\"" + testSecret + "\"}", "access_key_id holds a control character"},
 		{"a second object", `{"access_key_id":"` + testKey + `","secret_access_key":"` + testSecret + `"}{}`, "something after the object"},
 	}
 	for _, c := range cases {

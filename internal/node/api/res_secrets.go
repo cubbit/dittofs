@@ -68,7 +68,11 @@ type secretSetting struct {
 	// record, when set, is the key whose setting at the scope is the record
 	// the secret belongs to: a set on a scope without it is 404.
 	record string
-	check  func(ctx context.Context, d Deps, value []byte) (inTx func(entity.ControlPlaneTx) error, err error)
+	// vet, when set, refuses a value its secret can never be, before the
+	// held check, so a bad value is refused alike on a record that holds the
+	// secret and on one that does not.
+	vet   func(d Deps, value []byte) error
+	check func(ctx context.Context, d Deps, value []byte) (inTx func(entity.ControlPlaneTx) error, err error)
 }
 
 // sealedSecret is a secret's pre-write step's result: the sealed version,
@@ -146,6 +150,15 @@ func (ss secretSetting) seal(ctx context.Context, rq request[apiv1.Credential]) 
 		}
 	}
 
+	if len(v) == 0 {
+		return sealedSecret{}, &fieldError{field: "spec.value", detail: "a secret states its value"}
+	}
+	if ss.vet != nil {
+		if err := ss.vet(rq.d, v); err != nil {
+			return sealedSecret{}, err
+		}
+	}
+
 	_, held, err := rq.d.Store.Setting(ctx, scope, ss.key)
 	if err != nil {
 		return sealedSecret{}, err
@@ -153,9 +166,6 @@ func (ss secretSetting) seal(ctx context.Context, rq request[apiv1.Credential]) 
 
 	if held {
 		return sealedSecret{}, ss.rotation()
-	}
-	if len(v) == 0 {
-		return sealedSecret{}, &fieldError{field: "spec.value", detail: "a secret states its value"}
 	}
 	var out sealedSecret
 	if ss.check != nil {
@@ -240,12 +250,8 @@ var storeCredentials = secretSetting{
 	kind:    entity.SecretRemoteCredential,
 	auditAs: "credential",
 	record:  storeEndpoint,
-	check: func(ctx context.Context, d Deps, v []byte) (func(entity.ControlPlaneTx) error, error) {
-		if err := remoteCredential(d, v, "spec.value"); err != nil {
-			return nil, err
-		}
-		return capabilityCheck(ctx, d, v)
-	},
+	vet:     func(d Deps, v []byte) error { return remoteCredential(d, v, "spec.value") },
+	check:   capabilityCheck,
 }
 
 // remoteCredential refuses a remote store's credential value the client

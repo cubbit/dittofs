@@ -507,7 +507,7 @@ reach it; each namespace on the store adds the prefix its objects live under.
 > with `unknown_key`, as the note above shows. This section describes the keys and
 > the credential as the node takes them once it does.
 
-#### The keys
+#### Remote store keys
 
 | Key | Scope | Class | Default | What it is |
 | --- | --- | --- | --- | --- |
@@ -586,10 +586,10 @@ version `set-credential` is refused `409 unproven`, since a credential set there
 must first pass the store's capability check, which the API does not run yet.
 
 A value that is not this object is refused when it is written, with `400 invalid`
-on the credential, and again when the node builds the store's client. The names are
-matched exactly, in lower case; each must appear once with a non-empty string of
-valid UTF-8; and
-nothing but whitespace may follow the object. So `KEY:SECRET`, a third field such
+on the credential. The node will check it again when it builds the store's client,
+which this version does not do yet. The names are matched exactly, in lower case; each must
+appear once with a non-empty string of valid UTF-8 and no control character, such
+as a trailing newline; and nothing but whitespace may follow the object. So `KEY:SECRET`, a third field such
 as a session token, `"Access_Key_Id"` or an empty secret are all refused. The
 refusal names the field that is missing, empty or repeated, and never prints the
 value.

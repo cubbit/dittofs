@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/cubbit/dittofs/internal/bytesize"
@@ -143,8 +144,13 @@ func ParseCredential(value []byte) (accessKeyID, secretAccessKey string, err err
 		case v == "":
 			return "", "", fmt.Errorf("remote credential: %s is empty", name)
 		case strings.ContainsRune(v, utf8.RuneError):
-			// A lone surrogate escape decodes to U+FFFD, as invalid UTF-8 would.
-			return "", "", fmt.Errorf("remote credential: %s is not valid UTF-8", name)
+			// A lone surrogate escape decodes to U+FFFD, so a decoded U+FFFD
+			// may stand for a character the value never held.
+			return "", "", fmt.Errorf("remote credential: %s holds U+FFFD or a lone surrogate", name)
+		case strings.ContainsFunc(v, unicode.IsControl):
+			// A key or secret holding one, a trailing newline say, is a
+			// configuration mistake no request can carry.
+			return "", "", fmt.Errorf("remote credential: %s holds a control character", name)
 		}
 		got[i] = v
 	}

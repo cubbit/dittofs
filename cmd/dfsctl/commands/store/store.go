@@ -243,6 +243,6 @@ secret_access_key. The server proves the credential before it writes it.`,
 			return cmdutil.PrintOutput(cmd, ref, false, "", cmdutil.Table{{"REF", "VERSION"}, {ref.Ref, fmt.Sprint(ref.Version)}})
 		},
 	}
-	cmd.Flags().String("credential-file", "", "File holding the credential (prompts without it)")
+	cmd.Flags().String("credential-file", "", `File holding the store's credential, {"access_key_id": ..., "secret_access_key": ...} (prompts without it)`)
 	return cmd
 }
