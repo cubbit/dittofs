@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/gemalto/kmip-go/kmip14"
+
+	"github.com/cubbit/dittofs/internal/kmip"
 )
 
 // writeKeyFileAt stages a fresh key file at a caller-chosen name so a
@@ -248,6 +253,24 @@ func TestLoadRetiredKeys_ZeroesOnRejection(t *testing.T) {
 		})
 		if !errors.Is(err, ErrInvalidConfig) {
 			t.Fatalf("error = %v, want ErrInvalidConfig", err)
+		}
+		assertAllZeroed(t, issued)
+	})
+
+	// A retired key the server holds as another kind of key fails the start,
+	// as a configuration error, rather than being skipped.
+	t.Run("retired key of the wrong kind", func(t *testing.T) {
+		load, issued := newStub("retired-ok")
+		shape := fmt.Errorf("%w: key %q is wrapped", kmip.ErrKeyShape, "b")
+		_, err := loadRetiredKeys("current", []string{"a", "b"}, func(ref string) (string, []byte, error) {
+			if ref == "b" {
+				key, err := retiredKMIPKey(ref, kmip14.StateActive, nil, shape)
+				return ref, key, err
+			}
+			return load(ref)
+		})
+		if !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, kmip.ErrKeyShape) {
+			t.Fatalf("loadRetiredKeys with a retired key of the wrong kind: error = %v, want ErrInvalidConfig wrapping ErrKeyShape", err)
 		}
 		assertAllZeroed(t, issued)
 	})

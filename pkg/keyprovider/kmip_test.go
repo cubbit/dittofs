@@ -157,9 +157,9 @@ func writeClientCert(t *testing.T, dir string) (certPath, keyPath string) {
 // package's prefix or sentinel.
 func TestKMIPKeyErr(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	length := fmt.Errorf("%w: key %q has unexpected length 16", kmip.ErrKeyLength, "uid-1")
-	if err := kmipKeyErr(length); !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, kmip.ErrKeyLength) {
-		t.Fatalf("kmipKeyErr(wrong length) = %v, want ErrInvalidConfig wrapping ErrKeyLength", err)
+	length := fmt.Errorf("%w: key %q has unexpected length 16", kmip.ErrKeyShape, "uid-1")
+	if err := kmipKeyErr(length); !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, kmip.ErrKeyShape) {
+		t.Fatalf("kmipKeyErr(wrong length) = %v, want ErrInvalidConfig wrapping ErrKeyShape", err)
 	}
 	other := errors.New("kmip: dial 127.0.0.1:1: connection refused")
 	err := kmipKeyErr(other)
@@ -174,7 +174,7 @@ func TestKMIPKeyErr(t *testing.T) {
 // state loads the key.
 func TestRetiredKMIPKey(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	length := fmt.Errorf("%w: key %q has unexpected length 16", kmip.ErrKeyLength, "uid-1")
+	length := fmt.Errorf("%w: key %q has unexpected length 16", kmip.ErrKeyShape, "uid-1")
 	for _, tc := range []struct {
 		name    string
 		state   kmip14.State

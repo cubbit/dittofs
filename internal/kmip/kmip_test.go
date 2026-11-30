@@ -253,28 +253,47 @@ func TestDecodeSymmetricKey(t *testing.T) {
 		t.Fatalf("decodeSymmetricKey: got %x, %v; want %x", got, err, material)
 	}
 
-	if _, err := decodeSymmetricKey("uid-1", getPayload(t, kmip14.ObjectTypeSymmetricKey, make([]byte, 16))); !errors.Is(err, ErrKeyLength) {
-		t.Fatalf("decodeSymmetricKey of a 16-byte key: error %v, want ErrKeyLength", err)
+	if _, err := decodeSymmetricKey("uid-1", getPayload(t, kmip14.ObjectTypeSymmetricKey, make([]byte, 16))); !errors.Is(err, ErrKeyShape) {
+		t.Fatalf("decodeSymmetricKey of a 16-byte key: error %v, want ErrKeyShape", err)
 	}
+	// A key block may leave the algorithm to its Key Value's attributes.
+	for name, kb := range map[string]func(*kmip.KeyBlock){
+		"no algorithm": func(kb *kmip.KeyBlock) { kb.CryptographicAlgorithm = 0 },
+		"algorithm in the Key Value": func(kb *kmip.KeyBlock) {
+			kb.CryptographicAlgorithm = 0
+			kb.KeyValue.Attribute = []kmip.Attribute{kmip.NewAttributeFromTag(kmip14.TagCryptographicAlgorithm, 0, kmip14.CryptographicAlgorithmAES)}
+		},
+	} {
+		if got, err := decodeSymmetricKey("uid-1", symmetric(t, kb)); err != nil || !bytes.Equal(got, material) {
+			t.Fatalf("decodeSymmetricKey of a key block with %s: got %x, %v; want %x", name, got, err, material)
+		}
+	}
+
+	// A key of the wrong kind is ErrKeyShape; a malformed answer is not.
 	for _, tc := range []struct {
-		name string
-		raw  ttlv.TTLV
-		want string
+		name  string
+		raw   ttlv.TTLV
+		want  string
+		shape bool
 	}{
-		{"not a symmetric key", getPayload(t, kmip14.ObjectTypeSecretData, material), "is not a symmetric key"},
-		{"no SymmetricKey", getPayload(t, kmip14.ObjectTypeSymmetricKey, nil), "missing SymmetricKey"},
+		{"not a symmetric key", getPayload(t, kmip14.ObjectTypeSecretData, material), "is not a symmetric key", true},
+		{"no SymmetricKey", getPayload(t, kmip14.ObjectTypeSymmetricKey, nil), "missing SymmetricKey", false},
 		{"another UID", getPayloadOf(t, kmip.GetResponsePayload{ObjectType: kmip14.ObjectTypeSymmetricKey, UniqueIdentifier: "uid-2",
-			SymmetricKey: &kmip.SymmetricKey{KeyBlock: rawAES(material)}}), `names UID "uid-2"`},
-		{"not Raw", symmetric(t, func(kb *kmip.KeyBlock) { kb.KeyFormatType = kmip14.KeyFormatTypeTransparentSymmetricKey }), "want Raw"},
+			SymmetricKey: &kmip.SymmetricKey{KeyBlock: rawAES(material)}}), `names UID "uid-2"`, false},
+		{"not Raw", symmetric(t, func(kb *kmip.KeyBlock) { kb.KeyFormatType = kmip14.KeyFormatTypeTransparentSymmetricKey }), "want Raw", true},
 		{"wrapped", symmetric(t, func(kb *kmip.KeyBlock) {
 			kb.KeyWrappingData = &kmip.KeyWrappingData{WrappingMethod: kmip14.WrappingMethodEncrypt}
-		}), "is wrapped"},
-		{"not AES", symmetric(t, func(kb *kmip.KeyBlock) { kb.CryptographicAlgorithm = kmip14.CryptographicAlgorithmDES3 }), "want AES"},
+		}), "is wrapped", true},
+		{"not AES", symmetric(t, func(kb *kmip.KeyBlock) { kb.CryptographicAlgorithm = kmip14.CryptographicAlgorithmDES3 }), "want AES", true},
+		{"not AES in the Key Value", symmetric(t, func(kb *kmip.KeyBlock) {
+			kb.CryptographicAlgorithm = 0
+			kb.KeyValue.Attribute = []kmip.Attribute{kmip.NewAttributeFromTag(kmip14.TagCryptographicAlgorithm, 0, kmip14.CryptographicAlgorithmDES3)}
+		}), "want AES", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := decodeSymmetricKey("uid-1", tc.raw)
-			if err == nil || errors.Is(err, ErrKeyLength) || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "uid-1") {
-				t.Fatalf("decodeSymmetricKey: error %v, want one naming %q and the uid", err, tc.want)
+			if err == nil || errors.Is(err, ErrKeyShape) != tc.shape || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "uid-1") {
+				t.Fatalf("decodeSymmetricKey: error %v, want one naming %q and the uid, ErrKeyShape %v", err, tc.want, tc.shape)
 			}
 		})
 	}

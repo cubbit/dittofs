@@ -27,10 +27,10 @@ const defaultTimeout = 5 * time.Second
 // providers wrap under.
 const keySize = 32
 
-// ErrKeyLength reports a symmetric key whose material is not 32 bytes, the
-// one failure a caller treats as a configuration error rather than an
-// unreachable key.
-var ErrKeyLength = errors.New("kmip: key is not an AES-256 key")
+// ErrKeyShape reports a Get whose object is not a raw, unwrapped AES-256
+// symmetric key: the one failure a caller treats as a configuration error
+// rather than an unreachable key.
+var ErrKeyShape = errors.New("kmip: key is not a raw, unwrapped AES-256 key")
 
 // StatusError is a server's answer that an operation failed: its result
 // status, reason and message.
@@ -177,8 +177,9 @@ type getRequest struct {
 }
 
 // GetSymmetricKey asks the server for the object stored under uid in the Raw
-// format and returns its key material, refusing any key that is not 32 bytes with
-// ErrKeyLength.
+// format and returns its key material, refusing any object that is not a raw,
+// unwrapped AES-256 key with ErrKeyShape. The UID the server answers with must
+// equal uid byte for byte, so uid is spelled as the server reports it.
 func (c *Client) GetSymmetricKey(ctx context.Context, uid string) ([]byte, error) {
 	raw, err := c.Do(ctx, kmip14.OperationGet, getRequest{UniqueIdentifier: uid, KeyFormatType: kmip14.KeyFormatTypeRaw})
 	if err != nil {
@@ -188,8 +189,10 @@ func (c *Client) GetSymmetricKey(ctx context.Context, uid string) ([]byte, error
 }
 
 // decodeSymmetricKey reads the key material out of a Get response payload,
-// refusing a payload of another UID than uid and a key that is not a raw,
-// unwrapped AES key.
+// refusing a payload of another UID than uid, and with ErrKeyShape a key that
+// is not a raw, unwrapped AES-256 key. A key block may leave its algorithm to
+// its Key Value's attributes (KMIP 1.4 §2.1.3); only an algorithm named, in
+// either place, that is not AES is refused.
 func decodeSymmetricKey(uid string, raw ttlv.TTLV) ([]byte, error) {
 	var payload kmip.GetResponsePayload
 	if err := unmarshal(raw, &payload); err != nil {
@@ -199,7 +202,7 @@ func decodeSymmetricKey(uid string, raw ttlv.TTLV) ([]byte, error) {
 		return nil, fmt.Errorf("kmip: Get response of key %s names UID %q", uid, payload.UniqueIdentifier)
 	}
 	if payload.ObjectType != kmip14.ObjectTypeSymmetricKey {
-		return nil, fmt.Errorf("kmip: key %s is not a symmetric key (got object type %v)", uid, payload.ObjectType)
+		return nil, fmt.Errorf("%w: key %s is not a symmetric key (got object type %v)", ErrKeyShape, uid, payload.ObjectType)
 	}
 	if payload.SymmetricKey == nil {
 		return nil, fmt.Errorf("kmip: Get response of key %s missing SymmetricKey", uid)
@@ -207,11 +210,27 @@ func decodeSymmetricKey(uid string, raw ttlv.TTLV) ([]byte, error) {
 	kb := payload.SymmetricKey.KeyBlock
 	switch {
 	case kb.KeyFormatType != kmip14.KeyFormatTypeRaw:
-		return nil, fmt.Errorf("kmip: key %s has key format %v, want Raw", uid, kb.KeyFormatType)
+		return nil, fmt.Errorf("%w: key %s has key format %v, want Raw", ErrKeyShape, uid, kb.KeyFormatType)
 	case kb.KeyWrappingData != nil:
-		return nil, fmt.Errorf("kmip: key %s is wrapped", uid)
-	case kb.CryptographicAlgorithm != kmip14.CryptographicAlgorithmAES:
-		return nil, fmt.Errorf("kmip: key %s has algorithm %v, want AES", uid, kb.CryptographicAlgorithm)
+		return nil, fmt.Errorf("%w: key %s is wrapped", ErrKeyShape, uid)
+	}
+	algs := []kmip14.CryptographicAlgorithm{kb.CryptographicAlgorithm}
+	if kb.KeyValue != nil {
+		for _, a := range kb.KeyValue.Attribute {
+			if a.AttributeName != kmip14.TagCryptographicAlgorithm.CanonicalName() {
+				continue
+			}
+			alg, ok := a.AttributeValue.(ttlv.EnumValue)
+			if !ok {
+				return nil, fmt.Errorf("%w: key %s has an algorithm attribute of type %T, want an enumeration", ErrKeyShape, uid, a.AttributeValue)
+			}
+			algs = append(algs, kmip14.CryptographicAlgorithm(alg))
+		}
+	}
+	for _, alg := range algs {
+		if alg != 0 && alg != kmip14.CryptographicAlgorithmAES {
+			return nil, fmt.Errorf("%w: key %s has algorithm %v, want AES", ErrKeyShape, uid, alg)
+		}
 	}
 	key, err := extractSymmetricKeyMaterial(kb.KeyValue)
 	if err != nil {
@@ -219,7 +238,7 @@ func decodeSymmetricKey(uid string, raw ttlv.TTLV) ([]byte, error) {
 	}
 	if len(key) != keySize {
 		clear(key)
-		return nil, fmt.Errorf("%w: key %q has unexpected length %d (want %d for AES-256)", ErrKeyLength, uid, len(key), keySize)
+		return nil, fmt.Errorf("%w: key %q has unexpected length %d (want %d for AES-256)", ErrKeyShape, uid, len(key), keySize)
 	}
 	return key, nil
 }

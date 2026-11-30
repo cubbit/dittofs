@@ -143,10 +143,10 @@ func fetchKMIPKey(ctx context.Context, client *kmip.Client, uid string) ([]byte,
 	return key, nil
 }
 
-// kmipKeyErr maps a failed Get: a key of the wrong length is a
+// kmipKeyErr maps a failed Get: a key of the wrong kind or length is a
 // configuration error, anything else a fetch failure.
 func kmipKeyErr(err error) error {
-	if errors.Is(err, kmip.ErrKeyLength) {
+	if errors.Is(err, kmip.ErrKeyShape) {
 		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	return fmt.Errorf("keyprovider: %w", err)
