@@ -566,6 +566,20 @@ jobs:
       - *download
       - *build
 
+      # The runner's root mount has nobarrier, which the journal's platform
+      # check refuses, so every test that starts a journal skips there. An
+      # ext4 image mounted with the default options passes the check; TMPDIR
+      # points the tests' directories at it.
+      - name: Mount a journal-grade temp directory
+        run: |
+          img="$RUNNER_TEMP/journal.img"
+          truncate -s 2G "$img"
+          mkfs.ext4 -q -F "$img"
+          sudo mkdir -p /mnt/journal-tmp
+          sudo mount -o loop "$img" /mnt/journal-tmp
+          sudo chown "$(id -u):$(id -g)" /mnt/journal-tmp
+          echo "TMPDIR=/mnt/journal-tmp" >> "$GITHUB_ENV"
+
       # decision: a pull request tests only the packages it changed; the merge
       # queue and a push test every one, so nothing lands untested.
       - name: Run the suite
