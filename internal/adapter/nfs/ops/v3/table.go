@@ -2,7 +2,7 @@
 // 21 section 11).
 package v3
 
-//go:generate go run ../../wire/gen -o codec_gen.go table.go null.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
