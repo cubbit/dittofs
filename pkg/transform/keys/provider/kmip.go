@@ -370,7 +370,8 @@ func (ks *keyService) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) 
 }
 
 // unwrap asks the server to open stored, a key-service stored wrap, under the
-// UID its master-key ID names and the associated data aad.
+// UID its master-key ID names and the associated data aad. A UID that is a
+// storage key's is refused before any call.
 //
 // decision: every failure of an unwrap is unavailable, never destroyed,
 // whatever the server answers: a failed Decrypt cannot tell a destroyed key
@@ -389,6 +390,9 @@ func (ks *keyService) unwrap(ctx context.Context, stored, aad []byte) ([]byte, e
 	what := fmt.Sprintf("Decrypt under master key %q", s.masterKeyID)
 	_, uid, err := splitID(s.masterKeyID)
 	if err != nil {
+		return nil, unavailable(conn, what, err)
+	}
+	if err := notStorage(uid, ks.storage); err != nil {
 		return nil, unavailable(conn, what, err)
 	}
 	iv, tag, data, err := parseKMIPWrap(s.wrap)

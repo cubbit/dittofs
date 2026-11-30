@@ -203,6 +203,22 @@ func TestNotStorage(t *testing.T) {
 	}
 }
 
+// An unwrap under a storage key's UID is refused as unavailable before the
+// custody calls the server: the endpoint refuses every dial, so only the
+// refusal names the storage key.
+func TestUnwrapUnderAStorageKeyIsRefused(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ks, err := newKeyService(kmipConfig(t, closedEndpoint(t)), []StorageKey{{ID: "3"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ks.unwrap(context.Background(), mustHex(t, kmipVectorStored), mustHex(t, vectorAAD))
+	if !errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), "UID 3 is a storage wrapping key") {
+		t.Errorf("unwrap of a record under storage key UID 3 = %v, want ErrMaterialUnavailable naming the storage key", err)
+	}
+}
+
 // clientPEMs writes a self-signed client certificate under t.TempDir() and
 // returns its path and its key's PEM.
 func clientPEMs(t *testing.T) (certPath string, keyPEM []byte) {
