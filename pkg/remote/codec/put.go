@@ -170,11 +170,7 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 	if len(h.census) > censusStages {
 		return nil, fmt.Errorf("codec: a census of %d entries, past the %d each chunk carries: %w", len(h.census), censusStages, remote.ErrInvalid)
 	}
-	ids := make([][32]byte, len(h.index))
-	for i, e := range h.index {
-		ids[i] = e.id
-	}
-	if s.cfg.Name(p.nonce, h.chain, ids) != p.name {
+	if s.cfg.Name(p.nonce, h.chain, h.ids()) != p.name {
 		return nil, fmt.Errorf("codec: block name %x does not match its nonce, chain ID and chunks: %w", p.name, remote.ErrInvalid)
 	}
 	size := int64(h.size())
@@ -186,6 +182,15 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 		return nil, fmt.Errorf("codec: a block of %d bytes, past the 4 GiB a body offset addresses: %w", size, remote.ErrInvalid)
 	}
 	return &plan{h: h, size: size}, nil
+}
+
+// ids is the header's chunk IDs, in index order: what the name derives from.
+func (h *header) ids() [][32]byte {
+	ids := make([][32]byte, len(h.index))
+	for i, e := range h.index {
+		ids[i] = e.id
+	}
+	return ids
 }
 
 // censusOf is the census entries of one chunk's encodes, in the census's

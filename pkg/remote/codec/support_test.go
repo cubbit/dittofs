@@ -118,7 +118,7 @@ func (discard) Decoded(int, int, time.Duration)       {}
 func (discard) DecodeFailed(chain.FailureReason)      {}
 
 // newChain builds a real chain of the named registered transforms over m.
-func newChain(t *testing.T, m keys.Provider, names ...string) transform.Chain {
+func newChain(t testing.TB, m keys.Provider, names ...string) transform.Chain {
 	t.Helper()
 	var cfg []transform.Config
 	for _, n := range names {
@@ -177,7 +177,13 @@ type tap struct {
 	tr          *trace
 	cancelAfter int
 	cancel      context.CancelFunc
-	last        io.Reader // the last put's body, read on the test's goroutine
+	last        io.Reader      // the last put's body, read on the test's goroutine
+	gets        []remote.Range // each get's range, in order
+}
+
+func (w *tap) Get(ctx context.Context, name remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
+	w.gets = append(w.gets, r)
+	return w.Store.Get(ctx, name, r)
 }
 
 func (w *tap) Put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
@@ -244,7 +250,7 @@ type rig struct {
 // newRig builds a codec in checksum mode None over chain's transforms, with
 // MaxChunk 64 KiB and write version 1, as edit changes them, over the format
 // versions known (nil: New's).
-func newRig(t *testing.T, names []string, known []uint8, edit func(*Config)) *rig {
+func newRig(t testing.TB, names []string, known []uint8, edit func(*Config)) *rig {
 	t.Helper()
 	r := &rig{mem: memory.New(time.Now, remote.ChecksumNone), tr: &trace{}, rec: &series{}, logs: &bytes.Buffer{}, keys: keystest.NewMemory()}
 	r.keys.Give(testNS, keys.KindDataKey, "data-key-1", bytes.Repeat([]byte{9}, 32))
@@ -265,19 +271,20 @@ func newRig(t *testing.T, names []string, known []uint8, edit func(*Config)) *ri
 		edit(&cfg)
 	}
 	d := Deps{Logger: slog.New(slog.NewTextHandler(r.logs, nil)), Recorder: r.rec, CPU: tokens{r.tr}}
-	if known == nil {
-		known = []uint8{1}
-	}
 	var err error
-	r.s, err = newStore(r.st, cfg, d, known)
+	if known == nil {
+		r.s, err = New(r.st, cfg, d)
+	} else {
+		r.s, err = newStore(r.st, cfg, d, known)
+	}
 	if err != nil {
-		t.Fatalf("newStore: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	return r
 }
 
 // pin pins the rig's chain for the test's namespace, released at cleanup.
-func (r *rig) pin(t *testing.T) transform.Attempt {
+func (r *rig) pin(t testing.TB) transform.Attempt {
 	t.Helper()
 	a, err := r.chain.Pin(t.Context(), testNS)
 	if err != nil {
@@ -319,7 +326,7 @@ func nameOf(pin transform.Attempt, cs []remote.Chunk) remote.Name {
 
 // object is the stored bytes of block name, read whole from the in-memory
 // store, or nil when it holds none.
-func (r *rig) object(t *testing.T, name remote.Name) []byte {
+func (r *rig) object(t testing.TB, name remote.Name) []byte {
 	t.Helper()
 	rc, _, err := r.mem.Get(context.Background(), name, remote.Range{})
 	if err != nil {

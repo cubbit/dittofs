@@ -218,10 +218,8 @@ func TestPutWritesTheWriteVersion(t *testing.T) {
 	}
 }
 
-// New refuses each missing field and a MaxChunk below 1, naming it, and,
-// while Get and Health are stubs, a complete configuration too; an unknown
-// write version is not refused, only logged once at Error (shown through
-// newStore, New's build, while New refuses).
+// New refuses each missing field and a MaxChunk below 1, naming it; an
+// unknown write version is not refused, only logged once at Error.
 func TestNewRefusesAMissingField(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -249,21 +247,7 @@ func TestNewRefusesAMissingField(t *testing.T) {
 		}
 	}
 
-	// A complete configuration is refused too, while Get and Health are stubs.
-	r := newRig(t, nil, nil, nil)
-	if got, err := New(r.st, r.s.cfg, Deps{Logger: r.s.log, Recorder: r.rec, CPU: r.s.cpu}); got != nil || !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), "Get and Health") {
-		t.Errorf("New with every field set = %v, %v; want nil and remote.ErrInvalid naming Get and Health", got, err)
-	}
-
-	// New refuses before it logs, so an unknown write version logs nothing.
-	r = newRig(t, nil, nil, nil)
-	cfg9 := r.s.cfg
-	cfg9.Version = 9
-	if _, err := New(r.st, cfg9, Deps{Logger: r.s.log, Recorder: r.rec, CPU: r.s.cpu}); !errors.Is(err, remote.ErrInvalid) || len(r.logLines()) != 0 {
-		t.Errorf("New with write version 9 = %v and logged %q; want remote.ErrInvalid and nothing", err, r.logLines())
-	}
-
-	r = newRig(t, nil, nil, func(c *Config) { c.Version = 9 })
+	r := newRig(t, nil, nil, func(c *Config) { c.Version = 9 })
 	if lines := r.logLines(); len(lines) != 1 || !strings.Contains(lines[0], "level=ERROR") || !strings.Contains(lines[0], "version=9") || !strings.Contains(lines[0], "known=[1]") {
 		t.Errorf("New with write version 9 logged %q, want one Error line naming version 9 and known=[1]", lines)
 	}
@@ -511,7 +495,7 @@ func TestPutDistrustsAStoreThatDidNotRead(t *testing.T) {
 	cs := chunks(2, 100)
 	cfg, d := r.s.cfg, Deps{Logger: r.s.log, Recorder: r.rec, CPU: r.s.cpu}
 
-	lazy, err := newStore(&storeFaults{tap: r.st, lazy: true}, cfg, d, []uint8{1})
+	lazy, err := New(&storeFaults{tap: r.st, lazy: true}, cfg, d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +507,7 @@ func TestPutDistrustsAStoreThatDidNotRead(t *testing.T) {
 		t.Errorf("Stored = %v after a put the store never read, want nil", ranges)
 	}
 
-	panicky, err := newStore(&storeFaults{tap: r.st, panicAfter: 2}, cfg, d, []uint8{1})
+	panicky, err := New(&storeFaults{tap: r.st, panicAfter: 2}, cfg, d)
 	if err != nil {
 		t.Fatal(err)
 	}
