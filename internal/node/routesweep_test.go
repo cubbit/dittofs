@@ -662,10 +662,14 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 		}
 		cred := store + "/credential"
 		// Credential values in the form the node's check reads, so each row
-		// reaches the refusal it waits on.
+		// reaches the refusal it waits on. A copied JSON value has its quotes
+		// escaped inside a marshalled record, so each row also looks for the
+		// secret part alone.
 		const (
-			storeSecret = `{"access_key_id":"AKIDFAKE","secret_access_key":"a store's secret key"}`
-			newSecret   = `{"access_key_id":"AKIDFAKE","secret_access_key":"a new credential"}`
+			storeKey    = "a store's secret key"
+			newKey      = "a new credential"
+			storeSecret = `{"access_key_id":"AKIDFAKE","secret_access_key":"` + storeKey + `"}`
+			newSecret   = `{"access_key_id":"AKIDFAKE","secret_access_key":"` + newKey + `"}`
 			badSecret   = "AKIDFAKE:a malformed secret"
 		)
 		// A store holding no credential, for a first credential's write.
@@ -676,7 +680,7 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 			// keeps no idempotency record (RFC 23 §4.5).
 			waitingWrite{wiredWrite: wiredWrite{route: "POST /api/v1/stores", path: "/api/v1/stores", body: map[string]any{"spec": apiv1.StoreSpec{
 				Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example"`), "remote.bucket": json.RawMessage(`"b"`)},
-				Credential: &apiv1.StoreCredential{Value: []byte(storeSecret)}}}, secrets: secretForms(storeSecret)},
+				Credential: &apiv1.StoreCredential{Value: []byte(storeSecret)}}}, secrets: append(secretForms(storeSecret), storeKey)},
 				status: http.StatusBadRequest, code: "unknown_key", why: "the settings table"},
 			waitingWrite{wiredWrite: wiredWrite{route: "PATCH /api/v1/stores/{id}", path: store, body: json.RawMessage(`{"spec":{"settings":{"remote.region":"eu"}}}`), hdr: match(store)},
 				status: http.StatusBadRequest, code: "unknown_key", why: "the settings table"},
@@ -685,7 +689,7 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 			waitingWrite{wiredWrite: wiredWrite{route: "PATCH /api/v1/stores/{id}", path: bare, body: map[string]any{"spec": apiv1.StoreSpec{
 				Credential: &apiv1.StoreCredential{Value: []byte(badSecret)}}}, hdr: match(bare), secrets: secretForms(badSecret)},
 				status: http.StatusBadRequest, code: "invalid", why: "the node's credential check"},
-			waitingWrite{wiredWrite: wiredWrite{route: "PUT /api/v1/stores/{id}/credential", path: bare + "/credential", body: map[string]any{"spec": apiv1.CredentialSpec{Value: []byte(newSecret)}}, hdr: []string{"If-None-Match", "*"}, secrets: secretForms(newSecret)},
+			waitingWrite{wiredWrite: wiredWrite{route: "PUT /api/v1/stores/{id}/credential", path: bare + "/credential", body: map[string]any{"spec": apiv1.CredentialSpec{Value: []byte(newSecret)}}, hdr: []string{"If-None-Match", "*"}, secrets: append(secretForms(newSecret), newKey)},
 				status: http.StatusConflict, code: "unproven", why: "the store's capability check"},
 			waitingWrite{wiredWrite: wiredWrite{route: "DELETE /api/v1/stores/{id}/credential", path: cred, hdr: append([]string{"If-Match", `"1"`}, idemKey()...)}, status: http.StatusBadRequest, code: "unknown_key", why: "the settings table"},
 			waitingWrite{wiredWrite: wiredWrite{route: "POST /api/v1/namespaces", path: "/api/v1/namespaces", body: json.RawMessage(`{"spec":{"store":"` + uuid.UUID(storeA).String() + `","settings":{"remote.prefix":"p/"}}}`), hdr: idemKey()}, status: http.StatusBadRequest, code: "unknown_key", why: "the settings table"},

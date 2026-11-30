@@ -132,7 +132,8 @@ func sealStore(ctx context.Context, rq request[storeDoc]) (sealedStore, error) {
 	c := rq.Body.Spec.Credential
 
 	// The value clears from here on, on every path out of the step, so a
-	// refusal for its reference or its version clears it too.
+	// refusal for its reference or its version clears it too. The check's
+	// own copies are not cleared: remoteCredential names that ceiling.
 	defer clear(c.Value)
 
 	if err := credentialValue(rq.d, c); err != nil {
