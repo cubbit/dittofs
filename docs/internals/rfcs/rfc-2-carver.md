@@ -1332,9 +1332,11 @@ The unit, property and fault tests **MUST** reach these.
   the last chunk is exactly `Max` rather than short;
 - `base` at zero, at an odd offset, and near the largest file offset: offsets are
   file offsets and **MUST NOT** overflow;
-- an artificial end on a stretch shorter than `Max` with no boundary in it, which
-  emits nothing and consumes zero; and one landing exactly on a boundary, which
-  holds nothing back ([§2.4](#2.4%20An%20artificial%20end%20leaves%20the%20tail%20uncut)).
+- an artificial end on a stretch shorter than `Max`, which emits nothing and
+  consumes zero, whether it holds no boundary or content boundaries, which are
+  held too since the chunker is never asked about them without `final`; and one
+  landing exactly on a boundary found with `Max` bytes in view, which holds
+  nothing back ([§2.4](#2.4%20An%20artificial%20end%20leaves%20the%20tail%20uncut)).
 
 **The buffer edge**
 
