@@ -225,7 +225,7 @@ and compare the two with `benchstat`; never against a number from another host. 
 
 `scripts/monitoring.sh` is a one-command local monitoring stack for dev and bench
 machines: [grafana/docker-otel-lgtm](https://github.com/grafana/docker-otel-lgtm)
-plus `prom/node-exporter`, both run through Docker. It collects node-exporter
+plus `prom/node-exporter`, run as containers by Docker or podman. It collects node-exporter
 metrics only for now: the stack's Prometheus scrapes only the node exporter.
 DittoFS's own series follow once the v2 components land and add panels to these
 dashboards ([RFC 25](rfcs/rfc-25-observability.md)). To watch a running dev
@@ -236,52 +236,66 @@ hand-started `otel-lgtm` container with OTLP published,
 Grafana is on port 3000 in both, so run only one at a time (or change
 `MONITORING_GRAFANA_PORT`).
 
-Prerequisites: Linux, Docker, and your user in the `docker` group; the script
-also needs `openssl`, `curl`, `flock` and `sha256sum` (coreutils; bash 4.4+ for the array handling).
+Prerequisites: Linux and a rootful container runtime, Docker or podman 4+ (see
+below); the script also needs `openssl`, `curl`, `flock`, `ip` and `sha256sum`
+(bash 4.4+ for the array handling).
 
 ```bash
 scripts/monitoring.sh start          # start; pulls images on first run (may take a few minutes)
-scripts/monitoring.sh start --pull   # start, refreshing the pinned images first (a no-op
-                                    # if the stack is already running)
 scripts/monitoring.sh stop           # stop, keeping metric history
 scripts/monitoring.sh stop --purge   # also wipe the data volume and the generated password
 scripts/monitoring.sh status         # show container state
 ```
 
+Both images are pinned by digest, so there is nothing to refresh: a newer image
+is a change to the script.
+
 Dashboard JSON edits hot-reload within ~10 s while the stack runs; changes to
-the Prometheus template, the provisioning file, ports or the `docker run`
-flags need a `stop` and `start` (a running `start` warns about the older
-config). Note: Docker `userns-remap` setups can't read the bind-mounted
-password file (a subordinate uid can't read a mode-600 file owned by you).
+the Prometheus template, the provisioning file, the ports, the data directory,
+the checkout the stack was started from or the script's `run` flags need a
+`stop` and `start` (a running `start` warns about the older config).
 
 Ports can be overridden with `MONITORING_GRAFANA_PORT` (default `3000`)
-and `MONITORING_NODE_EXPORTER_PORT` (default `9100`).
+and `MONITORING_NODE_EXPORTER_PORT` (default `9100`). If the host already runs
+a node exporter of its own on `9100`, ours cannot bind and `start` fails saying
+so: give ours another port.
 
-**Rootful podman** works too, through its API socket (the CLI then runs in
-remote mode against the local host — the unprivileged `podman` binary alone is
-always rootless and **refused**, since it would show a user namespace, not the
-host):
+**The runtime is detected**, in this order; `MONITORING_RUNTIME=docker|podman`
+overrides it:
 
-```bash
-sudo systemctl enable --now podman.socket
-sudo systemctl edit podman.socket        # [Socket] SocketGroup=<your group>
-export MONITORING_RUNTIME=podman
-export CONTAINER_HOST=unix:///run/podman/podman.sock
-scripts/monitoring.sh start
-```
+1. a real Docker daemon that answers (the `podman-docker` shim is recognised
+   and skipped);
+2. podman, when the script runs as root: `sudo scripts/monitoring.sh start`
+   needs no other setup, root's podman being rootful by definition;
+3. podman through its rootful API socket, when your user can write to
+   `/run/podman/podman.sock` — the script then points podman at the socket
+   itself, nothing to export:
 
-The socket group is exactly as privileged as the `docker` group: members are
-root-equivalent on the host — prefer a dedicated group over a shared one
-(`SocketGroup=docker` reuses the group you already have, at the same trust
-level). The Docker path was never SELinux-adapted — the `label=disable`
-handling below is podman-only. Non-socket, non-root podman is refused
-(require `CONTAINER_HOST` as above), and so is a leftover `CONTAINER_CONNECTION`
-remote mode.
+   ```bash
+   sudo systemctl enable --now podman.socket
+   sudo systemctl edit podman.socket        # [Socket] SocketGroup=<group>
+   sudo systemctl restart podman.socket     # then log in again if the group is new to you
+   scripts/monitoring.sh start
+   ```
 
-The script also refuses a podman machine or an `ssh://` connection (the
-hostname and kernel it reports would not match the host) and a non-netavark
-network backend. Podman's volume lives under `/var/lib/containers` — same
-advice about the disk under test, and `MONITORING_DATA_DIR` applies equally.
+Under `sudo` the state directory is still the invoking user's (`SUDO_USER`), in
+their home and written as them, so a later run without `sudo` reads the same
+password file; a plain root login keeps it in root's home.
+
+Being in the socket's group is exactly as privileged as being in the `docker`
+group — root-equivalent on the host — so prefer a dedicated group over a shared
+one. Neither is more than `sudo` gives: the three ways in reach the same
+rootful runtime.
+
+Only a rootful runtime on this very host shows node-exporter the host, so the
+script refuses, by name, everything else: rootless Docker and rootless podman
+(a user namespace), Docker Desktop and a podman machine or `ssh://` connection
+(a VM or another host), a Docker daemon with `userns-remap` (it denies a
+container the host's network and PID namespaces), and a podman on a
+non-netavark network backend. The Docker path was never SELinux-adapted — the
+`label=disable` handling below is podman-only. Podman's volume lives under
+`/var/lib/containers` — same advice about the disk under test, and
+`MONITORING_DATA_DIR` applies equally.
 
 **One podman caveat the Docker path does not have:** netavark publishes
 `127.0.0.1:3000` with a plain DNAT rule and no loopback-guard, so unlike
@@ -313,7 +327,14 @@ choose (bind-mounted) instead of the default named volume: by default it lives
 wherever the Docker daemon puts volumes, which on a bench box is often the disk
 under test, and the stack's TSDB writes will show up in the disk and iowait
 panels during benchmarks. The stack's processes write the directory's contents
-as root, and `stop --purge` does not delete it — remove it with sudo yourself.
+as root, and `stop --purge` does not delete it: it says so, and keeps the
+password file, which is still the way into the Grafana database in there.
+`sudo rm -rf` the directory and purge again to start over. `stop` remembers the
+directory of the stack it stops, so the variable only matters to `start`.
+
+The image's components log into the container's log (`docker logs
+dittofs-monitoring-lgtm`), size-capped by the script; a `start` that fails prints
+the errors from it.
 
 **One stack per host.** Container, network and volume names are global to the
 runtime's storage, while the lock and the password file are per user: any
@@ -331,32 +352,41 @@ ssh -L 3000:localhost:3000 <host>
 Log in as `admin`. On the first start the script generates a random password,
 prints it **once**, and stores it at
 `${XDG_STATE_HOME:-$HOME/.local/state}/dittofs/monitoring/grafana-admin-password`
-(mode 600) for later starts.
+(mode 600; under `podman/` in that directory for a podman stack) for later
+starts.
 
 > **Grafana cannot force a password change at first login.** Its change prompt is
 > skippable and only appears for the literal password `admin`. The script instead
-> enables Grafana's password policy for the change, warns on every `start` while
+> enables Grafana's password policy for the change, warns on `start` while
 > the generated password still works, and keeps Grafana bound to localhost.
 > Change the generated password under **Profile → Change password** at first
-> login. To reset a forgotten one:
+> login. The check is a login with the generated password, and Grafana locks
+> `admin` out after five failed logins in five minutes; so once it fails — the
+> password was changed — `start` does not try again for ten minutes, however
+> often it runs. To reset a forgotten password (`podman exec` for a podman
+> stack):
 >
 > ```bash
-> docker exec -i dittofs-monitoring-lgtm /otel-lgtm/grafana/bin/grafana cli \
->   --homepath /otel-lgtm/grafana admin reset-admin-password --password-from-stdin
+> docker exec -i -e GF_PATHS_DATA=/data/grafana/data dittofs-monitoring-lgtm \
+>   /otel-lgtm/grafana/bin/grafana cli --homepath /otel-lgtm/grafana \
+>   admin reset-admin-password --password-from-stdin
 > ```
 >
 > (The new password is read from stdin, so it never appears in `ps` or shell
-> history.) Note the password protects the **Grafana UI only**: the metrics
+> history. `GF_PATHS_DATA` is not optional: without it the CLI reports success
+> on a database of its own and the running Grafana keeps the old password.)
+> Note the password protects the **Grafana UI only**: the metrics
 > endpoints inside the stack (Prometheus, Loki, Tempo, Pyroscope) accept any
 > request that can reach the container network, which means any local user.
 
 Two dashboards (`Node Overview` and `Performance`) are provisioned from
 `scripts/monitoring/grafana/dashboards/` into the "DittoFS" folder — no manual
-import. Filesystem panels deliberately exclude NFS/SMB mounts: a DittoFS mount
-under benchmark doesn't get FSSTAT'd on every scrape and can't hang a scrape on a
+import. NFS and SMB mounts are deliberately left out, by the flags our node
+exporter is started with rather than by the panels: a DittoFS mount under
+benchmark doesn't get FSSTAT'd on every scrape and can't hang a scrape on a
 stuck mount.
 
-node-exporter binds to the gateway of a dedicated Docker bridge (`dfsmon0`), so
+node-exporter binds to the gateway of a dedicated bridge (`dfsmon0`), so
 it is not bound on any LAN interface — but that is a routing property, not a
 firewall: a LAN peer that adds a route to the bridge subnet, and any local
 container, can reach host metrics (and node-exporter's `/debug/pprof/`). On a
@@ -368,11 +398,13 @@ sudo ufw allow in on dfsmon0
 ```
 
 `stop` and `start` keep metric history (data lives in the
-`dittofs-monitoring-data` named volume). There is no restart-after-reboot: run
-`start` again.
+`dittofs-monitoring-data` named volume, or in `MONITORING_DATA_DIR`). There is
+no restart-after-reboot: run `start` again.
 
 Prometheus (`9090`, which collides with DittoFS's own default metrics port) and
-the OTLP ports (nothing exports traces yet) are intentionally not published.
+the OTLP ports are intentionally not published: a dev node's traces
+(`DITTOFS_OTLP_ENDPOINT`) go to the [debugging.md](debugging.md#viewing-metrics-and-traces)
+recipe's container, not to this stack.
 
 ## Common Development Tasks
 

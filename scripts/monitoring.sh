@@ -4,19 +4,21 @@
 # machines. One command, idempotent, no manual import step.
 #
 # Usage:
-#   scripts/monitoring.sh start [--pull]   bring the stack up (no-op if up)
+#   scripts/monitoring.sh start            bring the stack up (no-op if up)
 #   scripts/monitoring.sh stop [--purge]   tear it down (--purge wipes data)
-#   scripts/monitoring.sh status          show containers and Grafana URL
+#   scripts/monitoring.sh status           show containers and Grafana URL
 #
 #   Ports: MONITORING_GRAFANA_PORT (default 3000),
 #          MONITORING_NODE_EXPORTER_PORT (default 9100),
 #   Data:  MONITORING_DATA_DIR (default: the dittofs-monitoring-data volume,
-#          wherever the Docker daemon puts it — set it to keep the stack's
-#          time series off the disk under benchmark).
+#          wherever the container runtime puts it — set it to keep the
+#          stack's time series off the disk under benchmark).
 #
-#   Runtime: rootful Docker, or rootful podman via its API socket
-#   (MONITORING_RUNTIME=podman + CONTAINER_HOST=unix:///run/podman/podman.sock;
-#   rootless podman is refused — it would show a user namespace, not the host).
+#   Runtime: detected. A real, rootful Docker daemon if one answers; else
+#   rootful podman — directly when run as root (sudo), or through
+#   /run/podman/podman.sock when your user can write to it.
+#   MONITORING_RUNTIME=docker|podman overrides the detection. Rootless
+#   engines are refused: they would show a user namespace, not the host.
 #
 #   Grafana listens on 127.0.0.1 only; on a remote host reach it with
 #   ssh -L 3000:localhost:3000 <host>. A random admin password is printed
@@ -28,19 +30,26 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MONITORING_DIR="$REPO/scripts/monitoring"
-RUNTIME="${MONITORING_RUNTIME:-docker}"
+RUNTIME=""   # set by detect_runtime
+PODMAN_SOCKET="/run/podman/podman.sock"
 GRAFANA_PORT="${MONITORING_GRAFANA_PORT:-3000}"
 NODE_EXPORTER_PORT="${MONITORING_NODE_EXPORTER_PORT:-9100}"
 # Set to keep the stack's time series off the disk under test: the default
 # named volume lives wherever the Docker daemon puts it (often the bench disk).
 DATA_DIR="${MONITORING_DATA_DIR:-}"
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dittofs/monitoring"
-# Per runtime: a Docker stack and a podman stack on the same host must not see
-# or purge each other's password or rendered config; the lock stays shared.
-STATE_R="$STATE/$RUNTIME"
-if [ "$RUNTIME" = "docker" ]; then STATE_R="$STATE"; fi   # docker keeps its long-standing location
+# Set by resolve_state, once the runtime is known. Under sudo the state is the
+# invoking user's, in their home and written as them (STATE_USER), so the
+# password file is theirs to read and a later run without sudo finds it.
+STATE=""
+STATE_R=""
+STATE_USER=""
+PASSWORD_FILE=""
+PROBE_MARKER=""
+DATA_DIR_RECORD=""
 SELINUX_ENABLED=false   # set only by podman_prechecks' probe, never inherited
-PASSWORD_FILE="$STATE_R/grafana-admin-password"
+# How long a failed password probe is not repeated. Longer than the window
+# Grafana counts failed logins in, so the probe alone can never lock admin out.
+PROBE_BACKOFF_SECONDS=600
 
 LABEL="io.dittofs.monitoring=1"
 NETWORK="dittofs-monitoring"
@@ -65,61 +74,165 @@ die()   { error "$@"; exit 1; }
 
 usage() { awk 'NR>1 { if (!/^#/) exit; if (/^# /) {sub(/^# ?/,""); print} else print "" }' "$0"; }
 
-runt() { "$RUNTIME" "$@"; }
+# The lock descriptor is closed for every runtime child: bash does not open
+# it close-on-exec, and what local podman forks (conmon, netavark,
+# aardvark-dns) outlives the script and would hold the lock for good.
+runt() {
+    if [ -n "${lockfd:-}" ]; then
+        "$RUNTIME" "$@" {lockfd}>&-
+    else
+        "$RUNTIME" "$@"
+    fi
+}
+
+# Every curl from the host goes straight to the loopback address: no curlrc,
+# no proxy (curl has no loopback exception, and a proxy would be handed the
+# admin credential or answer the health check itself), and a short timeout.
+hcurl() { curl -q --noproxy '*' -s --max-time 5 "$@"; }
+
+# State files are written as the user who owns the state directory.
+as_state_user() {
+    if [ -n "$STATE_USER" ]; then
+        runuser -u "$STATE_USER" -- "$@"
+    else
+        "$@"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Runtime and state
+# ---------------------------------------------------------------------------
+is_real_docker() {
+    command -v docker >/dev/null 2>&1 || return 1
+    local banner
+    banner="$(docker --version 2>/dev/null || true)"
+    case "${banner,,}" in
+        *podman*) return 1 ;;   # the podman-docker shim, a symlink or a wrapper script
+    esac
+    return 0
+}
+
+# MONITORING_RUNTIME wins. Otherwise: a real Docker daemon that answers; else
+# podman as root, which is rootful by definition; else podman through the
+# rootful socket, when this user can write to it.
+detect_runtime() {
+    if [ -n "${MONITORING_RUNTIME:-}" ]; then
+        RUNTIME="$MONITORING_RUNTIME"
+        case "$RUNTIME" in
+            docker|podman) ;;
+            *) die "MONITORING_RUNTIME='$RUNTIME' is not supported; use docker or podman, or leave it unset to detect." ;;
+        esac
+    elif is_real_docker && docker info >/dev/null 2>&1; then
+        RUNTIME=docker
+    elif command -v podman >/dev/null 2>&1 && [ "$(id -u)" -eq 0 ]; then
+        RUNTIME=podman
+    elif command -v podman >/dev/null 2>&1 && [ -w "$PODMAN_SOCKET" ]; then
+        RUNTIME=podman
+    else
+        die "no usable container runtime found. Tried: a real Docker daemon (none answered — is it running, and is your user in the docker group?), then rootful podman (needs root, or write access to $PODMAN_SOCKET). For podman either run this script with sudo, or: sudo systemctl enable --now podman.socket, then give your group the socket (sudo systemctl edit podman.socket: [Socket] SocketGroup=<group>) and log in again."
+    fi
+    # Without root, the rootful socket is the only way to rootful podman.
+    if [ "$RUNTIME" = "podman" ] && [ "$(id -u)" -ne 0 ] \
+       && [ -z "${CONTAINER_HOST:-}" ] && [ -z "${CONTAINER_CONNECTION:-}" ] \
+       && [ -w "$PODMAN_SOCKET" ]; then
+        export CONTAINER_HOST="unix://$PODMAN_SOCKET"
+    fi
+}
+
+resolve_state() {
+    local state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+        local sudo_home
+        sudo_home="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)"
+        if [ -z "$sudo_home" ] || [ ! -d "$sudo_home" ]; then
+            die "cannot find the home directory of SUDO_USER='$SUDO_USER' to keep the state in."
+        fi
+        STATE_USER="$SUDO_USER"
+        state_home="$sudo_home/.local/state"
+    fi
+    STATE="$state_home/dittofs/monitoring"
+    # Per runtime: a Docker stack and a podman stack on the same host must not
+    # see or purge each other's password or rendered config; the lock is shared.
+    STATE_R="$STATE/$RUNTIME"
+    if [ "$RUNTIME" = "docker" ]; then STATE_R="$STATE"; fi   # docker keeps its long-standing location
+    PASSWORD_FILE="$STATE_R/grafana-admin-password"
+    PROBE_MARKER="$STATE_R/password-probe-failed"
+    DATA_DIR_RECORD="$STATE_R/data-dir"
+}
+
+valid_port() {
+    local name="$1" value="$2"
+    case "$value" in
+        ''|*[!0-9]*) die "$name='$value' is not a port number." ;;
+    esac
+    # Length first: a value too long for the shell's arithmetic must not pass.
+    if [ "${#value}" -gt 5 ] || [ "$((10#$value))" -lt 1 ] || [ "$((10#$value))" -gt 65535 ]; then
+        die "$name='$value' is out of range; a port is 1-65535."
+    fi
+}
 
 # ---------------------------------------------------------------------------
 # Preconditions
 # ---------------------------------------------------------------------------
-prechecks() {
-    if [ "$(id -u)" -eq 0 ]; then
-        die "run as your own user, not root: the state directory must stay in your home. Re-run without sudo (members of the docker group need no sudo)."
-    fi
+# Read-only checks of the runtime: what `status` runs too.
+runtime_prechecks() {
     [ "$(uname -s)" = "Linux" ] || die "The monitoring stack supports Linux only."
-    case "$RUNTIME" in
-        docker|podman) ;;
-        *) die "MONITORING_RUNTIME='$RUNTIME' is not supported; use docker (rootful) or podman (rootful, via its API socket)." ;;
-    esac
-    command -v "$RUNTIME" >/dev/null 2>&1 \
-        || die "$RUNTIME is not installed."
-    # The podman-docker shim answers to "docker" and only fails later, at the
-    # bridge gateway, with a cryptic template error — refuse it for what it is.
-    # Some distros ship it as a wrapper binary rather than a symlink to
-    # /usr/bin/podman, so its version banner names it too.
+    command -v "$RUNTIME" >/dev/null 2>&1 || die "$RUNTIME is not installed."
     if [ "$RUNTIME" = "docker" ]; then
-        if readlink -f "$(command -v docker)" 2>/dev/null | grep -q podman \
-           || runt version 2>/dev/null | grep -q "Podman Engine"; then
-            die "\`docker\` is the podman-docker shim; only real Docker is supported (rootful — a rootless daemon would show a user namespace, not the host). Install docker.io, or use MONITORING_RUNTIME=podman with its socket."
-        fi
-    fi
-    if [ "$RUNTIME" = "podman" ]; then
-        # Connection shape before the daemon probe, so a remote mode is named
-        # for what it is instead of failing the probe with a confusing dial.
-        if [ -n "${CONTAINER_CONNECTION:-}" ]; then
-            die "podman's CONTAINER_CONNECTION='$CONTAINER_CONNECTION' remote mode cannot give node-exporter the host's view; unset it and export CONTAINER_HOST=unix:///run/podman/podman.sock."
-        fi
-        case "${CONTAINER_HOST:-}" in
-            unix://*) ;;
-            *) die "export CONTAINER_HOST=unix:///run/podman/podman.sock — an unset CONTAINER_HOST would dial the (refused) rootless session or an undeclared remote." ;;
+        # The podman-docker shim answers to "docker" and only fails later, at
+        # the bridge gateway, with a cryptic template error.
+        is_real_docker \
+            || die "\`docker\` here is the podman-docker shim, not Docker. Unset MONITORING_RUNTIME to let the script use podman, or install Docker."
+        runt info >/dev/null 2>&1 \
+            || die "the docker daemon is not reachable (is it running, and is your user in the docker group?)."
+        # The daemon has to be the host's own, rootful one: each of these would
+        # show node-exporter something other than this machine, or refuse it
+        # the host's namespaces.
+        local dinfo
+        dinfo="$(runt info --format '{{.SecurityOptions}}|{{.OperatingSystem}}' 2>/dev/null || true)"
+        case "$dinfo" in
+            *name=rootless*) die "rootless Docker is not supported: node-exporter would see a user namespace, not the host. Use the rootful daemon." ;;
+            *name=userns*) die "a Docker daemon with userns-remap is not supported: it refuses a container the host's network and PID namespaces, which node-exporter needs." ;;
+            *"Docker Desktop"*) die "Docker Desktop is not supported: its containers run in a VM, so the dashboards would show the VM, not this host." ;;
         esac
+    else
+        if [ "$(id -u)" -ne 0 ]; then
+            # Without root, plain podman is rootless; only the rootful socket
+            # on this machine gives node-exporter the host.
+            if [ -n "${CONTAINER_CONNECTION:-}" ]; then
+                die "podman's CONTAINER_CONNECTION='$CONTAINER_CONNECTION' remote mode cannot give node-exporter the host's view; unset it."
+            fi
+            case "${CONTAINER_HOST:-}" in
+                unix://*) ;;
+                "") die "rootful podman is not reachable as $(id -un): no write access to $PODMAN_SOCKET. Either run this script with sudo, or: sudo systemctl enable --now podman.socket, then give your group the socket (sudo systemctl edit podman.socket: [Socket] SocketGroup=<group>) and log in again." ;;
+                *) die "CONTAINER_HOST='$CONTAINER_HOST' is not a local unix socket; only this machine's rootful podman gives node-exporter the host's view." ;;
+            esac
+        fi
+        runt info >/dev/null 2>&1 \
+            || die "podman is not reachable${CONTAINER_HOST:+ at $CONTAINER_HOST} (sudo systemctl enable --now podman.socket; the socket's group is set with sudo systemctl edit podman.socket: [Socket] SocketGroup=<group>)."
+        podman_prechecks
     fi
-    runt info >/dev/null 2>&1 || {
-        local hint="the $RUNTIME daemon is not reachable."
-        [ "$RUNTIME" = "podman" ] && hint="the podman daemon (or its API socket) is not reachable: sudo systemctl enable --now podman.socket, give your group access to /run/podman/podman.sock (systemctl edit podman.socket: SocketGroup=...), then export CONTAINER_HOST=unix:///run/podman/podman.sock."
-        die "$hint"
-    }
-    [ "$RUNTIME" = "podman" ] && podman_prechecks
-    # Numeric ports up front: a bad value must die before anything starts.
-    case "$GRAFANA_PORT:$NODE_EXPORTER_PORT" in
-        *[!0-9:]*) die "GRAFANA_PORT and NODE_EXPORTER_PORT must be numeric ports" ;;
-    esac
+}
+
+prechecks() {
+    runtime_prechecks
+    # Real ports up front: a bad value must die before anything starts.
+    valid_port MONITORING_GRAFANA_PORT "$GRAFANA_PORT"
+    valid_port MONITORING_NODE_EXPORTER_PORT "$NODE_EXPORTER_PORT"
     # Checked up front, so a missing tool is a clear error, not a half-start.
     local tool
-    for tool in openssl curl flock sha256sum hostname ip; do
+    for tool in openssl curl flock sha256sum hostname ip ${STATE_USER:+runuser}; do
         command -v "$tool" >/dev/null 2>&1 || die "$tool is required but not installed."
     done
-    install -d -m 700 "$STATE"   # GNU install applies -m to the leaf only; the leaf is all that matters
-    exec 9>"$STATE/lock"
-    flock -n 9 || die "another monitoring.sh is already running; wait for it."
+    # Both with the mode: for Docker they are one directory, and install
+    # sets the mode of a directory that is already there too.
+    as_state_user install -d -m 700 "$STATE"
+    as_state_user install -d -m 700 "$STATE_R"
+    # Opened for reading: the lock needs no more, and a run as root then
+    # never writes through whatever the path names.
+    as_state_user touch "$STATE/lock"
+    exec {lockfd}<"$STATE/lock"
+    flock -n "$lockfd" || die "another monitoring.sh is already running; wait for it."
 }
 
 # Rootful-only podman: one `info` call answers whether this is rootless,
@@ -127,11 +240,6 @@ prechecks() {
 # network backend is in use. Run BEFORE anything is created, so a refused
 # start leaves nothing behind.
 podman_prechecks() {
-    # The connection shape first, so a broken remote dies with its own message,
-    # not as mismatched "host data". An unset CONTAINER_HOST has no legitimate
-    # path: local non-root podman is always rootless, which is refused below —
-    # so requiring the explicit socket only closes CONTAINER_CONNECTION and
-    # [engine] remote=true indirection.
     local f
     f="$(runt info --format '{{.Host.Security.Rootless}}|{{.Host.Hostname}}|{{.Host.Kernel}}|{{.Host.NetworkBackend}}|{{.Host.Security.SELinuxEnabled}}' 2>/dev/null || true)"
     # exactly one line, exactly the five fields. podman info already answered
@@ -141,7 +249,7 @@ podman_prechecks() {
         die "this podman did not report the fields the stack needs; podman 4+ with the netavark backend is required."
     fi
     if [ "${f%%|*}" = "true" ]; then
-        die "rootless podman is not supported: node-exporter needs the host's network and PID namespaces and a real host bridge, and rootless podman runs everything inside a user namespace. Use rootful podman: sudo systemctl enable --now podman.socket, give your group access to /run/podman/podman.sock (systemctl edit podman.socket: SocketGroup=...), then export CONTAINER_HOST=unix:///run/podman/podman.sock."
+        die "rootless podman is not supported: node-exporter needs the host's network and PID namespaces and a real host bridge, and rootless podman runs everything inside a user namespace. Use rootful podman: run this script with sudo, or enable the rootful socket (sudo systemctl enable --now podman.socket) and give your group access to $PODMAN_SOCKET (sudo systemctl edit podman.socket: [Socket] SocketGroup=<group>)."
     fi
     local info_host info_kernel backend
     info_host="$(cut -d'|' -f2 <<<"$f")"
@@ -178,17 +286,17 @@ render_prometheus_config() {
     escaped="${host//\\/\\\\}"   # \ is a sed replacement metachar
     escaped="${escaped//&/\\&}"     # so is &
     escaped="${escaped//|/\\|}"     # and | is the delimiter
-    install -d "$STATE_R"
+    # shellcheck disable=SC2016  # $1 is the inner shell's
     sed -e "s|@NODE_EXPORTER_TARGET@|$target|" \
         -e "s|@HOSTNAME@|$escaped|" \
-        "$MONITORING_DIR/prometheus.yaml.tmpl" > "$STATE_R/prometheus.yaml"
-    chmod 644 "$STATE_R/prometheus.yaml"
+        "$MONITORING_DIR/prometheus.yaml.tmpl" \
+        | as_state_user sh -c 'umask 022; cat > "$1"' sh "$STATE_R/prometheus.yaml"
 }
 
 config_hash() {
     # Hash of everything a rebuild depends on — the repo files (never the
-    # rendered state file, which can be missing while the stack runs) and the
-    # ports. Stored as a container label, so a second `start` can warn about a
+    # rendered state file, which can be missing while the stack runs), the
+    # ports, where the data lives and which checkout is mounted. Stored as a container label, so a second `start` can warn about a
     # stale config without restarting (a second start must be a no-op).
     sha256sum "$MONITORING_DIR/prometheus.yaml.tmpl" \
         "$MONITORING_DIR/grafana/provisioning/dashboards/dittofs.yaml" \
@@ -197,6 +305,8 @@ config_hash() {
     echo "$LGTM_IMAGE $NODE_EXPORTER_IMAGE"
     echo "ports $GRAFANA_PORT $NODE_EXPORTER_PORT"
     echo "host $(hostname)"
+    echo "data ${DATA_DIR:-volume:$VOLUME}"
+    echo "dir $MONITORING_DIR"
 }
 
 lgtm_running()   { [ "$(runt container inspect -f '{{.State.Running}}' "$LGTM_CONTAINER" 2>/dev/null)" = "true" ]; }
@@ -217,13 +327,7 @@ grafana_admin_password_args() {
 both_running() { lgtm_running && exporter_running; }
 
 cmd_start() {
-    local pull=()
-    case "${1:-}" in
-        "") ;;
-        --pull) pull=(--pull always) ;;
-        *) die "unknown flag for start: $1 (only --pull is supported)" ;;
-    esac
-    [ "$#" -le 1 ] || die "start takes at most one flag (--pull)"
+    [ "$#" -eq 0 ] || die "start takes no flags (got: $*)"
 
     if both_running; then
         local running_port
@@ -285,17 +389,26 @@ cmd_start() {
         install -d "$DATA_DIR"
         data_mount=(--mount "type=bind,src=$DATA_DIR,target=/data")
     fi
+    # The components' logs are on (the image discards them otherwise, and a
+    # failed start then has nothing to show), so the log is bounded. The
+    # driver is named because the size option belongs to it.
+    local log_args=(--log-driver json-file --log-opt max-size=10m --log-opt max-file=3)
+    [ "$RUNTIME" = "podman" ] && log_args=(--log-driver k8s-file --log-opt max-size=10mb)
 
     info "starting the stack (first run pulls images, can take a few minutes)..."
     # The password is generated before the containers start, so a fresh
     # volume and its password are always created together — an aborted first
     # start can never leave a Grafana with the default 'admin' credentials.
     generate_password
+    # Remembered for stop: --purge has to know where this Grafana's database
+    # is, also when it is run without MONITORING_DATA_DIR in the environment.
+    # shellcheck disable=SC2016  # $1 is the inner shell's
+    printf '%s' "$DATA_DIR" | as_state_user sh -c 'cat > "$1"' sh "$DATA_DIR_RECORD"
     local password_args=()
     readarray -t password_args < <(grafana_admin_password_args)
 
     runt run -d --name "$LGTM_CONTAINER" \
-        --network "$NETWORK" "${selinux_args[@]}" "${net_caps[@]}" \
+        --network "$NETWORK" "${selinux_args[@]}" "${net_caps[@]}" "${log_args[@]}" \
         --label "$LABEL" \
         --label "io.dittofs.monitoring.config=$cfg_hash" \
         -p "127.0.0.1:$GRAFANA_PORT:3000" \
@@ -310,8 +423,8 @@ cmd_start() {
         -e GF_ANALYTICS_REPORTING_ENABLED=false \
         -e GF_ANALYTICS_CHECK_FOR_UPDATES=false \
         -e GF_METRICS_ENABLED=false \
+        -e ENABLE_LOGS_ALL=true \
         -e GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/otel-lgtm/dittofs-dashboards/node-overview.json \
-        "${pull[@]}" \
         "$LGTM_IMAGE" >/dev/null \
         || { teardown; die "failed to start $LGTM_IMAGE — port $GRAFANA_PORT busy, or $RUNTIME failed; everything that was started has been cleaned up."; }
 
@@ -330,7 +443,6 @@ cmd_start() {
         --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
         --label "$LABEL" \
         -v /proc:/host/proc:ro -v /sys:/host/sys:ro -v /:/rootfs:ro,rslave \
-        "${pull[@]}" \
         "$NODE_EXPORTER_IMAGE" \
         --path.procfs=/host/proc --path.sysfs=/host/sys --path.rootfs=/rootfs \
         --path.udev.data=/rootfs/run/udev/data \
@@ -340,19 +452,23 @@ cmd_start() {
         >/dev/null \
         || { teardown; die "failed to start $NODE_EXPORTER_IMAGE; everything that was started has been cleaned up."; }
 
-    wait_for_grafana || { warn "diagnostics from $LGTM_CONTAINER:"; runt logs --tail 50 "$LGTM_CONTAINER" || true; teardown; die "the stack did not come up; everything was cleaned up."; }
+    wait_for_grafana || { lgtm_diagnostics; teardown; die "the stack did not come up; everything was cleaned up."; }
+    require_exporter_running
     wait_for_node_target || warn "the node exporter target is not up: a host firewall may block $BRIDGE_NAME — on ufw default-deny hosts: sudo ufw allow in on $BRIDGE_NAME"
+    # Again after the wait: a target that answers proves nothing by itself,
+    # another exporter on the same port answers as well.
+    require_exporter_running
 
-    if [ "${VOLUME_WITHOUT_PASSWORD:-}" = 1 ]; then
+    if [ "${DATA_WITHOUT_PASSWORD:-}" = 1 ]; then
         local code
-        code="$(curl -s -o /dev/null -w '%{http_code}' -K - \
+        code="$(hcurl -o /dev/null -w '%{http_code}' -K - \
             "http://127.0.0.1:$GRAFANA_PORT/api/user" 2>/dev/null <<EOF2 || true
 user = "admin:admin"
 EOF2
 )"
         if [ "$code" = "200" ]; then
             teardown
-            die "Grafana accepted the DEFAULT admin:admin credentials (its volume was initialised without a password). Re-run with 'stop --purge' to start over. The containers were stopped; the volume was left alone."
+            die "Grafana accepted the DEFAULT admin:admin credentials (its data was initialised without a password). The containers were stopped and the data left alone: wipe it ($(data_location)) to start over."
         fi
     fi
 
@@ -360,46 +476,102 @@ EOF2
     password_status
 }
 
+# Where Grafana's database lives, and whether one is already there. Grafana
+# takes the admin password it is given only while its user table is empty, so
+# a password file and a database are made, kept and removed together.
+data_location() {
+    if [ -n "$DATA_DIR" ]; then echo "the directory $DATA_DIR"; else echo "the $VOLUME volume"; fi
+}
+
+data_exists() {
+    if [ -n "$DATA_DIR" ]; then
+        [ -e "$DATA_DIR/grafana" ]
+    else
+        runt volume inspect "$VOLUME" >/dev/null 2>&1
+    fi
+}
+
+reset_hint() {
+    # GF_PATHS_DATA: the image sets it for the server only, and without it the
+    # CLI changes the password in a database of its own and reports success.
+    echo "$RUNTIME exec -i -e GF_PATHS_DATA=/data/grafana/data $LGTM_CONTAINER /otel-lgtm/grafana/bin/grafana cli --homepath /otel-lgtm/grafana admin reset-admin-password --password-from-stdin"
+}
+
+# Why the stack did not come up. Every component logs into the one container
+# log, and the one that failed is hundreds of lines above the end by the time
+# the others have shut down: so the errors, oldest first, not the tail.
+lgtm_diagnostics() {
+    local logs errors
+    logs="$(runt logs "$LGTM_CONTAINER" 2>&1 || true)"
+    errors="$(grep -iE 'level=(error|fatal)|^(error|panic)' <<<"$logs" | sed -n '1,30p' || true)"
+    warn "diagnostics from $LGTM_CONTAINER:"
+    if [ -n "$errors" ]; then
+        echo "$errors"
+    else
+        tail -n 40 <<<"$logs"
+    fi
+}
+
+require_exporter_running() {
+    exporter_running && return 0
+    warn "diagnostics from $NODE_EXPORTER_CONTAINER:"
+    runt logs --tail 20 "$NODE_EXPORTER_CONTAINER" || true
+    teardown
+    die "the node exporter exited right after starting — most often because port $NODE_EXPORTER_PORT is already taken (a node exporter of the host's own on 0.0.0.0:$NODE_EXPORTER_PORT?). Set MONITORING_NODE_EXPORTER_PORT to a free port. Everything was cleaned up."
+}
+
 generate_password() {
     if [ -f "$PASSWORD_FILE" ]; then
         info "Grafana admin password: kept (first run printed it); file: $PASSWORD_FILE"
         return
     fi
-    if runt volume inspect "$VOLUME" >/dev/null 2>&1; then
-        warn "data volume $VOLUME already exists without a password file: the admin password is whatever that Grafana already has (admin:admin if the Grafana inside was never initialised with one). To reset: $RUNTIME exec -i $LGTM_CONTAINER /otel-lgtm/grafana/bin/grafana cli --homepath /otel-lgtm/grafana admin reset-admin-password --password-from-stdin"
-        VOLUME_WITHOUT_PASSWORD=1
+    if data_exists; then
+        warn "$(data_location) already holds data, and there is no password file: the admin password is whatever that Grafana already has (admin:admin if it was never given one). To set a new one, once the stack is up: $(reset_hint)"
+        DATA_WITHOUT_PASSWORD=1
         return
     fi
     local password
     # hex, not a tr|head pipeline: with pipefail, head closing the pipe
     # after 32 chars kills tr with SIGPIPE and fails the whole command.
     password="$(openssl rand -hex 16)"
-    (umask 077; printf '%s' "$password" > "$PASSWORD_FILE")
-    chmod 600 "$PASSWORD_FILE"
+    # shellcheck disable=SC2016  # $1 is the inner shell's
+    printf '%s' "$password" | as_state_user sh -c 'umask 077; cat > "$1"' sh "$PASSWORD_FILE"
+    as_state_user rm -f "$PROBE_MARKER"
     info "Grafana 'admin' password (printed once, kept at $PASSWORD_FILE): $password"
 }
 
-# One unauthenticated probe per start, always re-done: a 401 can also be
-# Grafana's brute-force lockout, so its result is never persisted as a marker.
-# The probe reads the port the container really publishes (docker port), so
-# the credential is never handed to whatever else sits on the env-var port.
+# Says whether the generated password still logs in, by trying it. A 401 is
+# either a changed password or Grafana's lockout after failed logins, and
+# Grafana answers both the same way; so a failure is neither repeated at once
+# (each try counts towards that lockout: five in five minutes lock admin out,
+# also for the right password) nor remembered for good (a lockout somebody
+# else caused would then silence the warning). It is retried after
+# PROBE_BACKOFF_SECONDS. The probe reads the port the container really
+# publishes, so the credential is never handed to whatever else sits on the
+# port the environment names.
 password_status() {
     [ -f "$PASSWORD_FILE" ] || return 0
+    if [ -e "$PROBE_MARKER" ]; then
+        local failed_at now
+        failed_at="$(stat -c %Y "$PROBE_MARKER" 2>/dev/null || echo 0)"
+        now="$(date +%s)"
+        [ "$((now - failed_at))" -lt "$PROBE_BACKOFF_SECONDS" ] && return 0
+    fi
     local real_port
-    real_port="$(runt port "$LGTM_CONTAINER" 3000/tcp 2>/dev/null || true)"
-    real_port="$(printf '%s' "$real_port" | sed -n '1p' | cut -d: -f2)"
-    real_port="${real_port%%[[:space:]]*}"
+    real_port="$(grafana_url_port)"
     real_port="${real_port:-$GRAFANA_PORT}"
     local code
-    code="$(curl -s -o /dev/null -w '%{http_code}' -K - \
+    code="$(hcurl -o /dev/null -w '%{http_code}' -K - \
         "http://127.0.0.1:$real_port/api/user" 2>/dev/null <<EOF || true
 user = "admin:$(cat "$PASSWORD_FILE")"
 EOF
 )"
     if [ "$code" = "200" ]; then
+        as_state_user rm -f "$PROBE_MARKER"
         warn "the generated admin password is still active — change it in Grafana (Profile → Change password). The password policy is enforced there."
     elif [ "$code" = "401" ]; then
-        info "the generated admin password no longer logs in (changed, or lockout after failed attempts elsewhere)."
+        as_state_user touch "$PROBE_MARKER"
+        info "the generated admin password does not log in (changed — or admin is locked out after failed logins). Not checked again for $((PROBE_BACKOFF_SECONDS / 60)) minutes."
     fi
     return 0   # an unexpected probe result must never fail the start
 }
@@ -408,7 +580,10 @@ wait_for_grafana() {
     info "waiting for Grafana to come up..."
     local _i # loop counter
     for _i in $(seq 1 90); do
-        [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GRAFANA_PORT/api/health" 2>/dev/null || true)" = "200" ] && return 0
+        [ "$(hcurl -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GRAFANA_PORT/api/health" 2>/dev/null || true)" = "200" ] && return 0
+        # The container exits when a component dies: waiting further would
+        # only delay the logs that say why.
+        lgtm_running || return 1
         sleep 2
     done
     return 1
@@ -416,21 +591,28 @@ wait_for_grafana() {
 
 wait_for_node_target() {
     info "waiting for the node exporter target..."
-    local _i # loop counter
+    local _i targets # loop counter; Prometheus's answer
     for _i in $(seq 1 15); do
-        if runt exec "$LGTM_CONTAINER" curl -s 'localhost:9090/api/v1/targets' 2>/dev/null \
-            | grep '"job":"node"' >/dev/null \
-            && runt exec "$LGTM_CONTAINER" curl -s 'localhost:9090/api/v1/targets' 2>/dev/null \
-            | grep '"health":"up"' >/dev/null; then
-            return 0
-        fi
+        targets="$(runt exec "$LGTM_CONTAINER" curl -s --max-time 5 'localhost:9090/api/v1/targets?state=active' 2>/dev/null || true)"
+        case "$targets" in
+            *'"job":"node"'*'"health":"up"'*) return 0 ;;
+        esac
         sleep 2
     done
     return 1
 }
 
+# Empty when the container is gone, which a caller has to expect: the stack
+# can be stopped by someone else between two commands of this script.
 grafana_url_port() {
-    runt port "$LGTM_CONTAINER" 3000/tcp 2>/dev/null | sed -n '1p' | cut -d: -f2
+    local published
+    published="$(runt port "$LGTM_CONTAINER" 3000/tcp 2>/dev/null || true)"
+    published="${published%%$'\n'*}"
+    published="${published##*:}"
+    case "$published" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    echo "$published"
 }
 
 print_urls() {
@@ -459,25 +641,31 @@ cmd_stop() {
         *) die "unknown flag for stop: $1 (only --purge is supported)" ;;
     esac
     [ "$#" -le 1 ] || die "stop takes at most one flag (--purge)"
+    # Where the stack that is being stopped kept its data, as its start
+    # recorded it; the environment only speaks for a stack never started here.
+    if [ -f "$DATA_DIR_RECORD" ]; then
+        DATA_DIR="$(cat "$DATA_DIR_RECORD")"
+    fi
     local had_any
     had_any="$(runt ps -a --filter "label=$LABEL" --format '{{.Names}}' 2>/dev/null | head -1 || true)"
     teardown
     if [ -n "$had_any" ]; then
-        info "stopped. Metric history is kept in the $VOLUME volume."
+        info "stopped. Metric history is kept in $(data_location)."
     else
         info "not running."
     fi
     if [ "${1:-}" = "--purge" ]; then
         runt volume rm "$VOLUME" >/dev/null 2>&1 || true
+        # The password goes only with the database it opens: while either
+        # place still holds a Grafana, the file is the way into it.
         if runt volume inspect "$VOLUME" >/dev/null 2>&1; then
             warn "the $VOLUME volume could not be removed (in use?); the password file was kept, since that Grafana still uses it."
+        elif [ -n "$DATA_DIR" ] && [ -e "$DATA_DIR/grafana" ]; then
+            warn "the data in $DATA_DIR was NOT deleted: the stack wrote it as root, into a directory you chose. The password file was kept, since that Grafana still uses it. To wipe everything: sudo rm -rf '$DATA_DIR', then 'stop --purge' again."
         else
-            rm -f "$PASSWORD_FILE" "$STATE_R/prometheus.yaml"
-            rmdir "$STATE_R" 2>/dev/null || true   # leave no empty per-runtime dir behind
-            info "purged: password removed; the next start generates a fresh one."
-            if [ -n "$DATA_DIR" ]; then
-                info "monitoring data was bind-mounted at $DATA_DIR — that directory was NOT deleted; remove it yourself if you want the history gone."
-            fi
+            as_state_user rm -f "$PASSWORD_FILE" "$PROBE_MARKER" "$DATA_DIR_RECORD" "$STATE_R/prometheus.yaml"
+            [ "$STATE_R" = "$STATE" ] || as_state_user rmdir "$STATE_R" 2>/dev/null || true   # leave no empty per-runtime dir behind
+            info "purged: data and password removed; the next start generates a fresh password."
         fi
     fi
     exit 0
@@ -501,14 +689,16 @@ cmd_status() {
 main() {
     local cmd="${1:-}"; shift || true
     case "$cmd" in
-        start)   prechecks 1; cmd_start "$@" ;;
-        stop)    prechecks 1; cmd_stop "$@" ;;
-        status)  [ "$(uname -s)" = "Linux" ] || die "The monitoring stack supports Linux only."
-                 command -v "$RUNTIME" >/dev/null 2>&1 || die "$RUNTIME is not installed."
-                 runt info >/dev/null 2>&1 || die "the $RUNTIME daemon is not reachable."
-                 cmd_status ;;
-        -h|--help|help|'') usage ;;
-        *)       error "unknown command: $cmd"; usage; exit 1 ;;
+        start|stop|status) ;;
+        -h|--help|help|'') usage; exit 0 ;;
+        *) error "unknown command: $cmd"; usage; exit 1 ;;
+    esac
+    detect_runtime
+    resolve_state
+    case "$cmd" in
+        start)  prechecks; cmd_start "$@" ;;
+        stop)   prechecks; cmd_stop "$@" ;;
+        status) runtime_prechecks; cmd_status ;;
     esac
 }
 main "$@"
