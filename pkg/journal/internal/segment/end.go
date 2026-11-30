@@ -181,7 +181,7 @@ func (s *Stream) notifyEnd() {
 		notifyParkHook()
 	}
 	s.appendMu.Lock()
-	for s.apending > 0 || s.pending > 0 {
+	for s.apending > 0 || s.pending.Load() > 0 {
 		s.drained.Wait()
 	}
 	rec := s.ending
