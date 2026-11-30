@@ -489,12 +489,11 @@ func TestWiredNTLMBackOn(t *testing.T) {
 			w.h.Clock().Advance(sweepInterval)
 			awaitSweep(t, swept)
 		}
-		// The 8 days expired the admin's token, so sign in again at the new
-		// time, once the store's time has reached it. A sweep call that
-		// outlived its bound leaves the turns above returning at once, so
-		// the loop can move the clock minutes past the store's time, which
-		// follows it only on real time; a token issued at the store's time
-		// then reads as expired against the clock.
+		// The 8 days expired the admin's token, so sign in again once the
+		// store's time reaches the clock: a sweep call past its bound lets the
+		// loop above run the clock minutes ahead of the store's time, whose
+		// ceiling rises once a real second, and a token issued at the store's
+		// time would read as expired.
 		storeReached(t, w.h, w.h.Clock().Now())
 		admin := account{p: w.admin.p, token: w.tokens(t, "admin", adminPassword).Access}
 		if r := w.putSetting(t, admin, ntlm, "true"); r.status != http.StatusOK {

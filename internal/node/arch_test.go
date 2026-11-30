@@ -666,9 +666,9 @@ var shippedTargets = [][2]string{
 // it starts a child process: the child holds a copy of each of this
 // binary's open files from its fork to its exec, a closed Badger
 // directory's lock among them, so a parallel test that stops a node and
-// opens its store again finds the directory locked. Go runs a serial test
-// while no parallel one runs. Overturned once the children start before
-// the tests, or a reopen waits out the forks.
+// opens its store again finds the directory locked. Go runs a serial
+// top-level test while no parallel one runs. Overturned once the children
+// start before the tests, or a reopen waits out the forks.
 func linkedTestPackages(root string) ([]string, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -1054,6 +1054,9 @@ func parsePackage(fset *token.FileSet, dir string) ([]*ast.File, error) {
 // import is loaded once. It reads the export data the go command compiled for
 // each package: type-checking the node's dependencies from source instead
 // takes over a minute under the race detector.
+//
+// decision: every test that reaches it stays serial, as its first use starts
+// a child process; see linkedTestPackages.
 var exportImporter = sync.OnceValues(func() (*token.FileSet, types.Importer) {
 	fset := token.NewFileSet()
 	exports := sync.OnceValues(exportFiles)
@@ -1070,7 +1073,7 @@ var exportImporter = sync.OnceValues(func() (*token.FileSet, types.Importer) {
 })
 
 // lockedImporter imports one package at a time: the gc importer fills a
-// package map with no lock of its own, and the arch tests run in parallel.
+// package map with no lock of its own, and every check shares it.
 type lockedImporter struct {
 	mu  sync.Mutex
 	imp types.Importer
@@ -1087,9 +1090,6 @@ func (l *lockedImporter) Import(path string) (*types.Package, error) {
 // by import path. The go command compiles what the build cache lacks, with
 // the race detector when this binary has it, so the build of this binary
 // already cached them.
-//
-// decision: every test that reaches it stays serial, as it starts a child
-// process; see linkedTestPackages.
 func exportFiles() (map[string]string, error) {
 	args := []string{"list", "-export", "-deps", "-f", "{{.ImportPath}}={{.Export}}"}
 	if prof.RaceEnabled {
@@ -1950,8 +1950,7 @@ var apiClosureBanned = []string{"pkg/metadata/kvstore", "pkg/keyprovider"}
 // allowed package brings in, as the secret provider would.
 //
 // decision: it stays serial, as go/build's Import runs go list for each
-// package; see linkedTestPackages for why a test that starts a child
-// process never runs in parallel.
+// package (see linkedTestPackages).
 func TestAPIClosure(t *testing.T) {
 	seen := map[string]string{} // each package reached, and the one that imported it
 	var walk func(imp, from string)
