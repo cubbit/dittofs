@@ -164,10 +164,16 @@ type Request struct {
 // the pool's lock is of the same domain, and no two locks of it are held
 // at once (RFC 1 §8.3).
 //
-// ponytail: every write on the journal crosses this one mutex for a few
-// counter updates. Upgrade to per-share atomics with a compare-and-swap
-// loop on the journal-wide counter once a 64-file benchmark shows the
-// mutex in a profile.
+// A plain write of a share with no limit that fits its stream's room is
+// admitted, landed and claimed under its stream's lane instead (lanes.go): the
+// lane leases versions and index entries from the figures below, under mu, and
+// spends them under its own leaf lock, so such a write crosses mu once per
+// lease rather than three times per write.
+//
+// ponytail: a write of a share with a limit, a fill, and a write that rolls
+// still take mu on every Take, and a limited share's landing on every Wrote.
+// Upgrade to leased share bytes over one per-tag figure of tally and reserved
+// bytes together once a profile of limited shares shows the mutex.
 type Capacity struct {
 	cfg Config
 
@@ -196,7 +202,7 @@ type Capacity struct {
 	// seeded once per tag from the set's settled bytes and moved only
 	// under mu: raised by Wrote as records land, lowered by Retired as
 	// the retirement of a segment frees the tag's record bytes.
-	shareTally map[core.ShareTag]int64
+	shareTally core.TagTally
 
 	// seeded names the tags whose figure has been seeded from the set
 	// already, so the seed happens once per tag, before its first take's
@@ -226,9 +232,10 @@ type Capacity struct {
 	copies   map[core.SegmentID]map[core.ShareTag]int64
 	copyHeld map[core.ShareTag]int64
 
-	// grantedRoom is the room bytes granted per stream and not yet
-	// appended: the room a later take sees is what remains after these.
-	grantedRoom map[int]int64
+	// lanes is every stream's lane, by stream index, made by the first take
+	// on the stream under mu and read without it; see lanes.go. A lane holds
+	// the room granted on its stream.
+	lanes atomic.Pointer[[]*lane]
 
 	// refused is the reservation_refused counter: every refusal Take
 	// returns, its own and the injected checks', counted exactly once
@@ -237,8 +244,10 @@ type Capacity struct {
 
 	// heldEntries is the placement index entries open reservations hold and
 	// no write of theirs has drawn yet: Take and Reserve size their own asks
-	// against what the index has left after these.
-	heldEntries int64
+	// against what the index has left after these. It, pendingEntries and
+	// heldVersions move only under mu; they are atomics so a lane's take can
+	// check them against a lowered bound without it.
+	heldEntries atomic.Int64
 
 	// pendingEntries is the index entries admitted plain grants hold and have
 	// not yet handed to the index by publishing a piece. A plain Take reserves
@@ -249,11 +258,11 @@ type Capacity struct {
 	// over piece by piece as the index admits the publishes, and Release
 	// returns what a failed or shortened write never published. Take and
 	// Reserve both size against heldEntries + pendingEntries.
-	pendingEntries int64
+	pendingEntries atomic.Int64
 
 	// heldVersions is the versions open reservations hold and no write of
 	// theirs has drawn yet, counted beside VersionsLeft the same way.
-	heldVersions uint64
+	heldVersions atomic.Uint64
 
 	// reservedAsk is the journal-side bytes open reservations hold that the
 	// footprint does not: their payload bytes and the footer entry per piece
@@ -308,12 +317,10 @@ func New(cfg Config) *Capacity {
 	}
 	return &Capacity{
 		cfg:         cfg,
-		shareTally:  make(map[core.ShareTag]int64),
 		seeded:      make(map[core.ShareTag]bool),
 		seeding:     make(map[core.ShareTag]bool),
 		seedPending: make(map[core.ShareTag]int64),
 		retiredSeen: make(map[core.ShareTag]int64),
-		grantedRoom: make(map[int]int64),
 	}
 }
 
@@ -351,6 +358,14 @@ type Grant struct {
 	c      *Capacity
 	tag    core.ShareTag
 	stream int
+
+	// lane is the stream's lane for an admitted write's grant, nil for a
+	// drawn one: it holds the room the grant claimed, and takes back the
+	// entries the write claims or never publishes.
+	lane *lane
+	// limited reports a grant of a share with a limit: its landing moves
+	// the share's figures under mu, where the limit's check reads them.
+	limited bool
 
 	// bytes is the record bytes the grant reserved: the split's.
 	bytes int64
@@ -459,8 +474,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// pool then refuses whole, and both directions fail closed. The
 	// deadlocked alternative — holding c.mu across the pool's or the
 	// set's own lock — is what the ordering forbids.
-	readySnap := c.cfg.ReadySpares()
-	footSnap := c.cfg.Footprint()
+	//
 	// The headroom's gate reads the set's footprint without a lock, and a
 	// read in the middle of a recycle errs high, never low, so the gate fails
 	// closed; it joins the snapshots all the same: never under the section.
@@ -472,6 +486,14 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	if belowHalf {
 		return nil, c.refuse(ctx, *refuseHeadroom(1))
 	}
+	// A write its stream's lane covers is admitted there, without the
+	// section; pre carries the index's answer when the lane asked it.
+	g, pre, err := c.takeLane(ctx, r)
+	if g != nil || err != nil {
+		return g, err
+	}
+	readySnap := c.cfg.ReadySpares()
+	footSnap := c.cfg.Footprint()
 	// The share's settled figure is seeded once per tag, read from the set
 	// before the section — the set's lock is of this same domain, so the
 	// seed never runs under mu — and every move after the seed is this
@@ -527,7 +549,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// content lands under the version the caller read at — so the version
 	// limit does not gate it. Withdraw the skip if a fill ever draws one.
 	if !r.Fill {
-		if left := c.cfg.VersionsLeft(); left < c.heldVersions+1 {
+		if c.versionsShort(1) {
 			c.mu.Unlock()
 			return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitVersion, Missing: 1, Unit: core.UnitVersions})
 		}
@@ -544,7 +566,12 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	if r.Fill {
 		check = c.cfg.CheckFillIndex
 	}
-	adds, err := check(r.File, r.Extent)
+	adds, err := int64(0), error(nil)
+	if pre != nil {
+		adds, err = pre.adds, pre.err
+	} else {
+		adds, err = check(r.File, r.Extent)
+	}
 	if err != nil {
 		c.mu.Unlock()
 		if ns := asNoSpace(err); ns != nil {
@@ -552,6 +579,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		}
 		return nil, err
 	}
+	checked := adds // the pre-check's own count, before the pieces below
 
 	// The room grant and the spares. The room is read inside the section,
 	// through the injected Room func: it loads the figure the stream
@@ -574,6 +602,10 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// the record that rolled owns that window. A stream that published it
 	// here hands a take a window its own pending record consumes, and the
 	// grant sizes its hold a spare short of the rolls its write makes.
+	// The stream's lane is held from the room's read to the grant's move, so
+	// a take on the lane alone cannot claim the window this one reads.
+	ln := c.ensureLane(r.Stream)
+	ln.mu.Lock()
 	roomNow := c.cfg.Room(r.Stream)
 	// The record bytes the write will append: the payload's split drawn
 	// from the room the section just read — the first record at most the
@@ -611,7 +643,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// claimed, record bytes against a payload figure, so the room this
 	// write's appends find never falls below roomLeft and its rolls never
 	// exceed the pieces sized here.
-	roomLeft := roomNow - c.grantedRoom[r.Stream]
+	roomLeft := roomNow - ln.room.Load()
 	var (
 		roomPart int64 // the room bytes this grant covers
 		sparesN  int   // the spares the pieces beyond the room need, slack included
@@ -744,7 +776,27 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// nothing else: an index that cannot reserve against held entries cannot be
 	// made to. Overturned by the index exposing a reserve against the held and
 	// pending figures, or by a stream promising the room it measured.
-	if c.heldEntries > 0 || c.pendingEntries > 0 {
+	// The lanes' leased credit sits in the pending figure: before a refusal
+	// it is recalled, so only what reservations and grants in flight hold
+	// refuses.
+	held, pending := c.heldEntries.Load(), c.pendingEntries.Load()
+	if (held > 0 || pending > 0) && (adds == 0 || c.cfg.EntriesLeft()-held-pending < adds) {
+		c.reclaim(ln)
+		held, pending = c.heldEntries.Load(), c.pendingEntries.Load()
+	}
+	// With nothing held, the pre-check's own count is named against the
+	// index's again, under the section: a publish since the pre-check — taken
+	// by the lane, or here, with a grant's claim reaching its lane and not this
+	// mutex — may have spent the entries it counted, and the fold above then
+	// left nothing pending to stand for them.
+	if held == 0 && pending == 0 && checked > 0 {
+		if left := c.cfg.EntriesLeft(); left < checked {
+			ln.mu.Unlock()
+			c.mu.Unlock()
+			return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitIndex, Missing: checked - left, Unit: core.UnitEntries})
+		}
+	}
+	if held > 0 || pending > 0 {
 		// The entries open reservations hold, and those other plain grants have
 		// admitted but not yet published, are not the write's to spend: the
 		// pre-check sized the write's own entries against the index's count,
@@ -765,17 +817,19 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		// its adds against the room the held and pending entries leave, after
 		// the pre-check's own test named them against the whole count; the
 		// stricter refusal answers.
-		left := c.cfg.EntriesLeft() - c.heldEntries - c.pendingEntries
+		left := c.cfg.EntriesLeft() - held - pending
 		if adds == 0 {
 			missing := int64(1)
 			if left < 0 {
 				missing = 1 - left
 			}
+			ln.mu.Unlock()
 			c.mu.Unlock()
 			return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitIndex, Missing: missing, Unit: core.UnitEntries})
 		}
 		if left < adds {
 			missing := adds - left
+			ln.mu.Unlock()
 			c.mu.Unlock()
 			return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitIndex, Missing: missing, Unit: core.UnitEntries})
 		}
@@ -798,9 +852,10 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// charge. Overturned by a stream that can promise the room it
 	// measured, which no interleaving caller can.
 	if r.ShareLimit > 0 {
-		if held := c.shareTally[r.Tag] + c.reservedTagged.Get(r.Tag) + bytes; held > r.ShareLimit {
+		if held := c.shareTally.Get(r.Tag) + c.reservedTagged.Get(r.Tag) + bytes; held > r.ShareLimit {
 			missing := held - r.ShareLimit
-			tally, copies := c.shareTally[r.Tag], c.copyHeld[r.Tag]
+			tally, copies := c.shareTally.Get(r.Tag), c.copyHeld[r.Tag]
+			ln.mu.Unlock()
 			c.mu.Unlock()
 			return nil, c.refuse(ctx, core.NoSpaceError{
 				Limit: core.LimitShare, Missing: missing, Unit: core.UnitBytes,
@@ -864,6 +919,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 				if missing < 0 {
 					missing = int64(math.MaxInt64)
 				}
+				ln.mu.Unlock()
 				c.mu.Unlock()
 				return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitJournal, Missing: missing, Unit: core.UnitBytes})
 			}
@@ -887,6 +943,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	if !r.Fill {
 		var err error
 		if v, err = c.cfg.DrawVersion(); err != nil {
+			ln.mu.Unlock()
 			c.mu.Unlock()
 			if ns := asNoSpace(err); ns != nil {
 				// Counted and spanned for the caller; the error returned is
@@ -905,7 +962,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	if h := c.hook; h != nil {
 		h()
 	}
-	c.grantedRoom[r.Stream] += roomPart
+	ln.room.Add(roomPart)
 	c.reserved.Add(bytes)
 	c.reservedTagged.Add(r.Tag, bytes)
 	c.pendingSeats += seats
@@ -914,8 +971,12 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// write can never be refused LimitIndex by a plain write's late publish. A
 	// write that adds nothing holds nothing.
 	if adds > 0 {
-		c.pendingEntries += adds
+		c.pendingEntries.Add(adds)
 	}
+	// The lane's credit is refilled while the section is held, so the
+	// stream's next writes are admitted on the lane.
+	c.topUp(ln, r.Tag)
+	ln.mu.Unlock()
 	c.mu.Unlock()
 
 	// The spares the bytes need, held after the section released. A granted
@@ -932,15 +993,12 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		hold, err := c.cfg.Hold(sparesN, slack)
 		c.clearSeats(seats)
 		if err != nil {
-			c.releaseReservation(r.Tag, r.Stream, roomPart, bytes)
+			c.releaseReservation(ln, r.Tag, roomPart, bytes, r.ShareLimit > 0)
 			// The entries this take admitted are refused with it: they never
 			// reach a grant, so this is the only place to give them back.
 			if adds > 0 {
 				c.mu.Lock()
-				c.pendingEntries -= adds
-				if c.pendingEntries < 0 {
-					c.pendingEntries = 0
-				}
+				c.pendingEntries.Store(max(c.pendingEntries.Load()-adds, 0))
 				c.mu.Unlock()
 			}
 			if ns := asNoSpace(err); ns != nil {
@@ -951,15 +1009,15 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 			return nil, err
 		}
 		return &Grant{
-			c: c, tag: r.Tag, stream: r.Stream, bytes: bytes, left: bytes,
-			roomPart: roomPart, spares: sparesN, hold: hold, version: v,
-			heldEntries: adds,
+			c: c, tag: r.Tag, stream: r.Stream, lane: ln, limited: r.ShareLimit > 0,
+			bytes: bytes, left: bytes, roomPart: roomPart, spares: sparesN, hold: hold,
+			version: v, heldEntries: adds,
 		}, nil
 	}
 
 	return &Grant{
-		c: c, tag: r.Tag, stream: r.Stream, bytes: bytes, left: bytes,
-		roomPart: roomPart, version: v, heldEntries: adds,
+		c: c, tag: r.Tag, stream: r.Stream, lane: ln, limited: r.ShareLimit > 0,
+		bytes: bytes, left: bytes, roomPart: roomPart, version: v, heldEntries: adds,
 	}, nil
 }
 
@@ -1024,7 +1082,7 @@ func (c *Capacity) seedFor(tag core.ShareTag) {
 	settled += c.seedPending[tag]
 	delete(c.seeding, tag)
 	delete(c.seedPending, tag)
-	c.shareTally[tag] = settled
+	c.shareTally.Set(tag, settled)
 	if c.retiredSeen[tag] < retired {
 		c.retiredSeen[tag] = retired
 	}
@@ -1065,10 +1123,7 @@ func (c *Capacity) Retired(tag core.ShareTag) {
 	c.mu.Lock()
 	if c.seeded[tag] {
 		if delta := retired - c.retiredSeen[tag]; delta > 0 {
-			c.shareTally[tag] -= delta
-			if c.shareTally[tag] < 0 {
-				c.shareTally[tag] = 0
-			}
+			c.shareTally.SubFloor(tag, delta)
 		}
 	}
 	if c.retiredSeen[tag] < retired {
@@ -1136,11 +1191,20 @@ func (g *Grant) Wrote(n int64) {
 	// which Release returns whole. The tally takes the whole n — the bytes
 	// the segment counted — while the reservation and the gauge give up only
 	// what the grant held.
-	g.c.mu.Lock()
+	//
+	// A share with a limit, or a reservation's grant, moves the two under
+	// mu, where the limit's check reads them as one. Any other grant moves
+	// them with no lock, the tally first: a check of the tag's limit — which
+	// only a limit set while this write was in flight can make — sees the
+	// share's figure at or above the truth, never below it.
+	locked := g.limited || g.lane == nil
+	if locked {
+		g.c.mu.Lock()
+	}
 	g.left -= left
+	g.c.shareTally.Add(g.tag, n)
 	g.c.reserved.Add(-left)
 	g.c.reservedTagged.Add(g.tag, -left)
-	g.c.shareTally[g.tag] += n
 	// The room the landing consumed — the record's bytes and the footer
 	// entry it also takes from Room, the two the claim covers — leaves the
 	// stream's grant, so a take beside this landing sees the room the stream
@@ -1149,13 +1213,15 @@ func (g *Grant) Wrote(n int64) {
 	// claimed.
 	if g.roomPart > 0 {
 		eat := min64(n+format.CatalogEntrySize, g.roomPart)
-		g.c.grantedRoom[g.stream] -= eat
+		g.lane.room.Add(-eat)
 		g.roomPart -= eat
 	}
 	if h := g.c.wroteHook; h != nil {
 		h(g.stream, n, g.c.reserved.Load())
 	}
-	g.c.mu.Unlock()
+	if locked {
+		g.c.mu.Unlock()
+	}
 }
 
 // Landed takes into the share's figure n record bytes of a record that
@@ -1191,7 +1257,7 @@ func (c *Capacity) Landed(tag core.ShareTag, n int64) {
 	}
 	c.mu.Lock()
 	if c.seeded[tag] {
-		c.shareTally[tag] += n
+		c.shareTally.Add(tag, n)
 	} else if c.seeding[tag] {
 		c.seedPending[tag] += n
 	}
@@ -1214,7 +1280,7 @@ func (g *Grant) Release() {
 		g.releaseDrawn()
 		return
 	}
-	g.c.releaseReservation(g.tag, g.stream, g.roomPart, g.left)
+	g.c.releaseReservation(g.lane, g.tag, g.roomPart, g.left, g.limited)
 	if g.hold != nil {
 		g.hold.Close()
 		g.hold = nil
@@ -1279,20 +1345,19 @@ func (g *Grant) Claimed(entries int64) {
 	if entries > g.heldEntries {
 		entries = g.heldEntries
 	}
-	g.c.mu.Lock()
 	g.heldEntries -= entries
 	// The entry leaves the figure that holds it: a drawn grant's from the
 	// reservation's held entries, an admitted grant's from the pending ones.
 	// They are different counters, and a plain write must never lower a
-	// reservation's.
+	// reservation's. An admitted grant's leaves at its lane's next fold: the
+	// pending figure stands above the truth until then, which fails closed,
+	// and a refusal folds first.
 	if g.reservation == nil {
-		g.c.pendingEntries -= entries
-		if g.c.pendingEntries < 0 {
-			g.c.pendingEntries = 0
-		}
-	} else {
-		g.c.heldEntries -= entries
+		g.lane.claimed.Add(entries)
+		return
 	}
+	g.c.mu.Lock()
+	g.c.heldEntries.Add(-entries)
 	g.c.mu.Unlock()
 }
 
@@ -1306,19 +1371,16 @@ func (g *Grant) releaseEntries() {
 	if g.heldEntries <= 0 {
 		return
 	}
-	g.c.mu.Lock()
 	back := g.heldEntries
 	g.heldEntries = 0
 	if g.reservation == nil {
-		// An admitted grant's entries go back to the pending figure a
-		// reservation or another plain write now finds free again.
-		g.c.pendingEntries -= back
-		if g.c.pendingEntries < 0 {
-			g.c.pendingEntries = 0
-		}
-		g.c.mu.Unlock()
+		// An admitted grant's entries stay in the pending figure as its
+		// lane's credit, which the lane's next write spends or a refusal
+		// recalls for a reservation or another plain write.
+		g.lane.entries.Add(back)
 		return
 	}
+	g.c.mu.Lock()
 	// The held figure counts what the reservation may still spend — its own
 	// leftEntries beside every drawn grant's unclaimed heldEntries — so an
 	// entry handed back to an open reservation stays held and only moves to
@@ -1326,7 +1388,7 @@ func (g *Grant) releaseEntries() {
 	// released returned what its writes had not drawn and took no more, so the
 	// entry goes straight back to the bound here.
 	if g.reservation.released {
-		g.c.heldEntries -= back
+		g.c.heldEntries.Add(-back)
 	} else {
 		g.reservation.leftEntries += back
 	}
@@ -1359,7 +1421,11 @@ func (g *Grant) NeedsSpares() int {
 // room of the stream's grant. The caller has already decided the figures;
 // this runs under the mutex, and is the one place a reservation is given
 // back.
-func (c *Capacity) releaseReservation(tag core.ShareTag, stream int, room, bytes int64) {
+//
+// Each figure moves in one atomic step, which a take reading it orders before
+// or after as a whole, so only a share with a limit takes the mutex, as its
+// landing does.
+func (c *Capacity) releaseReservation(ln *lane, tag core.ShareTag, room, bytes int64, limited bool) {
 	if room < 0 {
 		room = 0
 	}
@@ -1371,11 +1437,13 @@ func (c *Capacity) releaseReservation(tag core.ShareTag, stream int, room, bytes
 	if room == 0 && bytes == 0 {
 		return
 	}
-	c.mu.Lock()
-	c.grantedRoom[stream] -= room
+	if limited {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+	}
+	ln.room.Add(-room)
 	c.reserved.Add(-bytes)
 	c.reservedTagged.Add(tag, -bytes)
-	c.mu.Unlock()
 }
 
 // clearSeats returns the segments an admitted take reserved against the
@@ -1414,7 +1482,7 @@ func (c *Capacity) ReservedBytes() int64 {
 // by a limit, not Take's alone.
 func (c *Capacity) DrawVersion(ctx context.Context) (core.Version, error) {
 	c.mu.Lock()
-	if left := c.cfg.VersionsLeft(); left <= c.heldVersions {
+	if c.versionsShort(1) {
 		c.mu.Unlock()
 		return core.Version{}, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitVersion, Missing: 1, Unit: core.UnitVersions})
 	}
@@ -1428,15 +1496,26 @@ func (c *Capacity) DrawVersion(ctx context.Context) (core.Version, error) {
 func (c *Capacity) HeldEntries() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.heldEntries
+	return c.heldEntries.Load()
 }
 
 // PendingEntries returns the index entries admitted plain grants hold and have
 // not yet handed to the index: the figure a test reads to check nothing leaks.
+// It folds every lane first and leaves out the credit the lanes hold, which no
+// grant does.
 func (c *Capacity) PendingEntries() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.pendingEntries
+	var credit int64
+	if ls := c.lanes.Load(); ls != nil {
+		for _, ln := range *ls {
+			ln.mu.Lock()
+			c.fold(ln)
+			credit += ln.entries.Load()
+			ln.mu.Unlock()
+		}
+	}
+	return c.pendingEntries.Load() - credit
 }
 
 // ReservedByTag returns a copy of what open reservations hold per share tag,

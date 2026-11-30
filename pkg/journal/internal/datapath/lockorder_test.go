@@ -294,11 +294,12 @@ func TestRecorder_ReadOfAIgnoresWriteOfB(t *testing.T) {
 
 // TestRecorder_TakeRunsUnderAppendOnly checks the admission runs under the
 // file append domain alone: the core takes a tagged write's domain, then
-// the admission decides under its mutex, and inside that decision section
-// the calling goroutine holds exactly the file append and capacity ranks. A
-// Take that ran with the file index held — a capacity lock taken under
-// it, the order RFC 1 §8.3 forbids — or under any lock besides the write's
-// own domain, fails the exact-equality below. The hook is set through the
+// the admission decides under its mutex, or under its stream's lane — an
+// unranked leaf of the capacity domain — and inside that decision section
+// the calling goroutine holds exactly the file append and capacity ranks, or
+// the file append rank alone. A Take that ran with the file index held — a
+// capacity lock taken under it, the order RFC 1 §8.3 forbids — or under any
+// lock besides the write's own domain, fails the exact-equality below. The hook is set through the
 // core's options, so it is in place before the core starts; it answers only
 // the test's own write, once the fixture's publishes have finished and the
 // recorder is armed, and the test waits on the answer it sends.
@@ -327,8 +328,10 @@ func TestRecorder_TakeRunsUnderAppendOnly(t *testing.T) {
 		t.Fatalf("WriteAt under the take hook: %v", err)
 	}
 	held := recordedJoin(t, c, "the admission's decision-section report", heldInside)
-	if want := []lockorder.Rank{lockorder.FileAppend, lockorder.Capacity}; !slices.Equal(held, want) {
-		t.Fatalf("ranks held inside the admission's decision section = %v, want %v: the admission ran under a lock besides the write's own append domain", held, want)
+	section := []lockorder.Rank{lockorder.FileAppend, lockorder.Capacity}
+	lane := []lockorder.Rank{lockorder.FileAppend}
+	if !slices.Equal(held, section) && !slices.Equal(held, lane) {
+		t.Fatalf("ranks held inside the admission's decision section = %v, want %v or, on the stream's lane, %v: the admission ran under a lock besides the write's own append domain", held, section, lane)
 	}
 	assertNoRecordedViolations(t, rec, "the recorded admission")
 }
