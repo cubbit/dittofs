@@ -1074,7 +1074,10 @@ and a second `CREATE_SESSION` pass, and `Peers` calls, which carry no `Call`,
 are exempt. The service **MUST** then authorise the call as for an
 anonymous open: the `Identity`'s principal against the file
 and the share grant ([§4.6](#4.6%20One%20chokepoint)), and against the deny
-modes held. The delegation lends no access.
+modes held. The delegation lends no access. A `Delegated` reference to a read
+grant is refused a `Write`, and a `SetAttr` of the size, with `StateError`
+`OpenMode` before that authorisation: the grant's mode allows no writing,
+whatever the caller may do to the file (RFC 8881 §9.1.2).
 
 > decision: `Unlink` removes any entry, an empty directory included, and `Rmdir`
 > only a directory. NFSv4 `REMOVE` and an SMB delete name an entry without its
@@ -1104,7 +1107,7 @@ modes held. The delegation lends no access.
 // Callbacks is implemented by each adapter and registered per client at
 // Connect. The service calls up through it and never imports an adapter.
 type Callbacks interface {
-	RecallGrant(ctx context.Context, s SessionRef, openers []Principal, g CachingGrant, to GrantKind) (sent bool, err error) // NFS CB_RECALL on the client's back channel, s zero, openers nil; SMB lease or oplock break on s, a session holding one of g's opens, which the service picked and the adapter only delivers to; s zero and openers given: every open of g is disconnected, and the adapter sends on one of its own sessions of the client signed in now as one of openers, or on none; sent: whether it sent
+	RecallGrant(ctx context.Context, s SessionRef, openers []Principal, g CachingGrant, h Handle, to GrantKind) (sent bool, err error) // NFS CB_RECALL on the client's back channel, s zero, openers nil, h the grant's file, which CB_RECALL names and the service mints from g's File and Share, since no adapter mints a handle (§4.4); SMB ignores h; SMB lease or oplock break on s, a session holding one of g's opens, which the service picked and the adapter only delivers to; s zero and openers given: every open of g is disconnected, and the adapter sends on one of its own sessions of the client signed in now as one of openers, or on none; sent: whether it sent
 	Notify(ctx context.Context, w WatchID, changes []Change) error      // SMB CHANGE_NOTIFY, NFS directory notifications
 	Revoked(ctx context.Context, what Revocation)                       // state ended without the client asking: the adapter answers what it holds pending on it
 	LockWaitOver(ctx context.Context, w LockWaiter, granted bool) (refused bool, err error) // NLM_GRANTED, SMB lock completion (granted); NFSv4.1 CB_NOTIFY_LOCK, optional; refused: the NLM host refused the grant, and the primary releases the lock
@@ -1149,7 +1152,11 @@ state restarted its grace) with `Reclaim`, the (shard, grace instance) pairs it
 owes, which the adapter keeps per session and hands back to `ReclaimComplete`
 ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)), `AdminRevoked` and `RecallableRevoked` (a stateid of
 that cause is in its revoked set, not yet freed), the lease owner's aggregate of
-what each primary reports ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)).
+what each primary reports ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)),
+and `ChannelDown`, the client's back channel lost (`Reach.Down`), read from
+what this node's open state holds in memory, which `ChannelDown` sets and a
+rebinding `Connect` clears, so it costs no read; **(cluster)** another node's
+report is not seen there ([RFC 14 §4.1](rfc-14-open-state.md#4.1%20A%20client%20lease)).
 
 `LockWaitOver` returns an error when the client gave no answer by the call's
 deadline. For an NLM grant the service then calls it again, and keeps the lock:
@@ -1602,9 +1609,10 @@ it still holds locks; a live open or grant freed), `BadSeqID` (an
 NFSv4.0 owner sequence out of order), `NoRecall` (an acknowledgement of a lease
 or oplock with no recall in flight), `CreateInUse` (an SMB create naming a create
 ID another open of its client holds, [RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), `NotYours` (state another client or
-principal holds, §3.1) and `Revoked` (the call names state in its client's
-revoked set, not yet freed; `Admin` tells an administrator's revoke from a
-recall missed).
+principal holds, §3.1), `OpenMode` (a reference whose access mode does not
+allow the call: a write through a read grant, §3.1) and `Revoked` (the call
+names state in its client's revoked set, not yet freed; `Admin` tells an
+administrator's revoke from a recall missed).
 
 ```go
 // InvalidError is ErrInvalid's typed value when the refusal has a cause an
@@ -3288,6 +3296,8 @@ tree working:
    | RFC 20 §4.4 | an NFSv4.0 row's `Resolve` still sets `Client` to "the client on the state its stateid resolves to", where §3.0 has a stateid-only operation leave `Client` zero and set `ByHolder` |
    | RFC 21 §5.2, rule 4 | still checks `CLOSE`, `OPEN_DOWNGRADE` and `LOCKU` against "the client ID in the open or lock owner", which those operations do not carry; they are judged by their state's holder (§3.0) |
    | RFC 21 §11.5 | no cells for the extended attribute operations' refusals: `NFS4ERR_NOXATTR` for `ErrNotFound` from `SetXattr` and `RemoveXattr`, `NFS4ERR_INVAL` for a refused name, `NFS4ERR_XATTR2BIG` for `ErrInvalid` with `TooBig` (§4.3) |
+   | RFC 21 §11.5 | no row for `StateError` `OpenMode`, a write through a read delegation, which is `NFS4ERR_OPENMODE` on `WRITE` and `SETATTR` (§3.1) |
+   | RFC 22 §16.5 | no row for `StateError` `OpenMode`, which SMB never meets, since it presents no `Delegated` reference, and which its total table still maps |
    | RFC 21 §9.3 | still passes `WithHold` with zero past the session's count and lists no read among the held calls, where §5.9 counts waits through the gate, a `READ`, `READ_PLUS` or `SEEK` of a clone's destination waits, and a release is deferred, never held |
 
 5. **Watches and placement across shards.** A recursive watch over a subtree

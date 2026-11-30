@@ -749,6 +749,7 @@ type CachingGrant struct {
 	V2        bool      // a v2 lease: Epoch is counted and sent; fixed when the lease is created
 	Recall    *Recall   // a recall in flight; nil: none (§5.3)
 	Parent    LeaseKey  // a v2 lease's parent key, as its first request named it, written with a persistent open; never read here
+	Share     ShareID   // the share of the open that made it, from which the service mints the file's handle for a recall (RFC 17 §3.2)
 }
 
 type Recall struct {
@@ -3257,6 +3258,7 @@ type ClientStatus struct {
 	RecallableRevoked bool       // a grant revoked at its recall deadline is
 	ReclaimNeeded     bool       // a shard of its state is in a grace instance it has not finished (§4.4)
 	Reclaim           []GraceRef // those instances, which the adapter keeps per session for ReclaimComplete
+	ChannelDown       bool       // the back channel is lost (Reach.Down), as this node holds it in memory, set by ChannelDown and cleared by Rebind; (cluster) another node's report is not seen (§4.1)
 }
 ```
 
@@ -3339,6 +3341,7 @@ var (
 	ErrDelay           = errors.New("openstate: retry later")
 	ErrNotYours        = errors.New("openstate: state held by another client or principal")
 	ErrNotYoursSessioned = fmt.Errorf("%w: state created on a session, presented without one", ErrNotYours) // §2.2
+	ErrOpenMode        = errors.New("openstate: the reference's access mode does not allow the call") // CheckIO: a write through a read grant, before any authorisation (§2.4)
 	ErrDeletePending   = errors.New("openstate: file is delete pending")
 	ErrFileOpen        = errors.New("openstate: the file has an open") // §9.1: Releasing on a file any open holds, a clone's hold included
 	ErrReleasing       = errors.New("openstate: the file is being released") // §9.1: an open, or a second Releasing, while the mark is set; the service answers it stale
