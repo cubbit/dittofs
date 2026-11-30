@@ -320,6 +320,29 @@ func TestGetBodyClosesOnce(t *testing.T) {
 	}
 }
 
+// A body read to its end and closed yields no byte and fails every later
+// read with ErrInvalid, rather than repeating io.EOF.
+func TestGetBodyReadAfterCloseAtEnd(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	srv := serving(t, []byte("a good block"))
+	s, _ := storeOn(t, srv, choice{}, nil)
+
+	rc, _, err := s.Get(t.Context(), remote.Name{1}, remote.Range{})
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	if _, err := io.ReadAll(rc); err != nil {
+		t.Fatalf("read to the end: %v", err)
+	}
+	if err := rc.Close(); err != nil {
+		t.Fatalf("Close after the end = %v, want nil", err)
+	}
+	if n, err := rc.Read(make([]byte, 16)); n != 0 || !errors.Is(err, remote.ErrInvalid) {
+		t.Errorf("read after Close at the end = %d bytes, %v; want 0 bytes and ErrInvalid", n, err)
+	}
+}
+
 // serving answers every request with body and its MD5 as the ETag.
 func serving(t *testing.T, body []byte) *httptest.Server {
 	t.Helper()

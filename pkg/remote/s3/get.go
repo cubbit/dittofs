@@ -290,8 +290,10 @@ func (b *getBody) Close() error {
 	b.closed = true
 	b.record()
 
+	// Every read after Close fails, after a body read to its end too, whose
+	// reads would otherwise keep returning io.EOF.
 	end := b.err
-	if b.err == nil {
+	if end == nil || end == io.EOF {
 		b.err = fmt.Errorf("remote/s3: %s: read after Close: %w", b.op, remote.ErrInvalid)
 	}
 
