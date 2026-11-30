@@ -72,6 +72,28 @@ func TestImportWalkRefuses(t *testing.T) {
 	}
 }
 
+// The contract keeps no state (RFC 0 §1.2): it declares no package-level
+// variable, so a planted one is reported and the files as they are report
+// nothing.
+func TestContractKeepsNoState(t *testing.T) {
+	for _, tc := range []struct {
+		planted []string
+		want    []string
+	}{
+		{nil, nil},
+		{[]string{filepath.Join("testdata", "arch", "state.go")}, []string{"var planted is state"}},
+	} {
+		got, err := archtest.Impurities(archtest.ExportImporter("."), archtest.Module+"pkg/health", ".",
+			archtest.Purity{Funcs: true, Interfaces: true}, tc.planted...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("planted %q: impurities %q, want %q", tc.planted, got, tc.want)
+		}
+	}
+}
+
 // monitorImporters returns each non-test .go file under root, testdata
 // skipped, that imports the monitor from outside dir node, the one package
 // that may.

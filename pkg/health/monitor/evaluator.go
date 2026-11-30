@@ -18,7 +18,8 @@ import (
 // watchdog covers only the loops the node starts; the engine's work scheduler
 // and an evaluator loop of its own are not watched, and conditions carry no
 // severity or since. Ceiling: RFC 25's full registry. Upgrade path: RFC 25's
-// own plan, which extends this package without changing what is built here.
+// own plan, which adds severity and since to the contract's Condition and
+// extends this package without changing what is built here.
 type Evaluator struct {
 	mu      sync.Mutex
 	sources []health.Source

@@ -15,15 +15,22 @@ const (
 	ScopeInstallation                  // the installation
 )
 
-// scopeNames is each scope's name, as RFC 25 spells it.
-var scopeNames = [...]string{ScopeStore: "store", ScopeNamespace: "namespace", ScopeJournal: "journal",
-	ScopeShare: "share", ScopeNode: "node", ScopeInstallation: "installation"}
-
 // String is the scope's name, as RFC 25 spells it; a scope it does not
 // define reads as its number.
 func (s Scope) String() string {
-	if int(s) < len(scopeNames) && scopeNames[s] != "" {
-		return scopeNames[s]
+	switch s {
+	case ScopeStore:
+		return "store"
+	case ScopeNamespace:
+		return "namespace"
+	case ScopeJournal:
+		return "journal"
+	case ScopeShare:
+		return "share"
+	case ScopeNode:
+		return "node"
+	case ScopeInstallation:
+		return "installation"
 	}
 	return fmt.Sprintf("scope(%d)", s)
 }
