@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -112,6 +113,9 @@ func TestSetattrVector(t *testing.T) {
 // GETATTR's arguments decode, and its reply encodes into a buffer with room,
 // with no allocation (RFC 20 section 6.10).
 func TestGetattrCodecAllocatesNothing(t *testing.T) {
+	if prof.RaceEnabled {
+		t.Skip("the allocation count says nothing under the detector")
+	}
 	b := args(t, "knfsd-nfs3-nfs3-getattr-call")
 	var a getattr3Args
 	if n := testing.AllocsPerRun(100, func() { _, _ = a.DecodeWire(b, wire.VersNFS3) }); n != 0 {
