@@ -290,7 +290,7 @@ func checkService(root, name string) error {
 }
 
 // localstackS3 asks Localstack's health check at endpoint, as dt services
-// does when it starts Localstack: S3 must be available or running.
+// does when it starts Localstack: S3 and KMS must be available or running.
 func localstackS3(endpoint string) error {
 	health := strings.TrimSuffix(endpoint, "/") + "/_localstack/health"
 	resp, err := (&http.Client{Timeout: 3 * time.Second}).Get(health)
@@ -304,8 +304,10 @@ func localstackS3(endpoint string) error {
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&answer) != nil {
 		return fmt.Errorf("%s answered %d, not with Localstack's health", health, resp.StatusCode)
 	}
-	if s3 := answer.Services["s3"]; s3 != "available" && s3 != "running" {
-		return fmt.Errorf("%s says S3 is %q, not available or running", health, s3)
+	for _, svc := range []string{"s3", "kms"} {
+		if state := answer.Services[svc]; state != "available" && state != "running" {
+			return fmt.Errorf("%s says %s is %q, not available or running", health, strings.ToUpper(svc), state)
+		}
 	}
 	return nil
 }

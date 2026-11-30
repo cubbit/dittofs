@@ -97,7 +97,7 @@ const fixtureSuite = `suites:
 // cell whose fixture dt can't set up yet doesn't run, and starts nothing.
 func TestFixtureCell(t *testing.T) {
 	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { // what the need's check asks
-		_, _ = io.WriteString(w, `{"services": {"s3": "running"}}`)
+		_, _ = io.WriteString(w, `{"services": {"s3": "running", "kms": "running"}}`)
 	}))
 	t.Cleanup(s3.Close)
 	t.Setenv("LOCALSTACK_ENDPOINT", s3.URL)
