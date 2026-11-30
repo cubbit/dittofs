@@ -195,7 +195,8 @@ scope.** Recorded as deferred work in §12.
 | --- | --- | --- |
 | Unit upload | 4.3 s, 2.4 MB sent (4.6 MB profile), on a 20.9 min cell | passes; keep |
 | Plan limits | public repo, free Codecov tier; no seat or private-repo cost | passes |
-| Integration `-coverprofile` | integration cell 3.4 min baseline; profiling re-instruments and recompiles the packages under test (separate build-cache keys), so cost is **estimated** at seconds to ~1 min, not the baseline; the flag is tier-scoped (§8.2), so the profile is only written on merge and nightly runs — measure those | write the flag at all, then measure in the trial |
+| Integration `-coverprofile` | integration cell 3.4 min baseline; profiling re-instruments and recompiles the packages under test (separate build-cache keys); the profile is weekly-job-only (§8.2), so PRs pay nothing — measure the weekly run | weekly budget |
+| `-coverpkg` on the **PR** unit cell (changed packages only) | reviewer-measured on three packages: per-binary profile ~6× (611 KB → 4 MB), `internal/vfs -short -race` 87.6 s → 104.4 s (one run); the whole-tree variant, rejected, extrapolates to a 150–250 MB profile — an estimate, not measured end to end | changed-packages scope passes; whole-tree never runs on PRs |
 | e2e `go build -cover` | binary 78.3 MB vs 76.3 MB; the build is **in addition to** the plain `dfs`+`dfsctl` one, not instead of it; measured like for like on this host: warm **+0.06 s** (0.34 vs 0.28), cold **+2.9 s** (70.5 vs 67.6), separate GOCACHEs. CI runs `setup-go` with `cache: false`, so the **cold** figure is the CI number | weekly budget: ~3 s per covered build |
 | e2e runtime instrumentation | e2e cell **13.1 min**; rule-of-thumb coverage overhead is 5–15% CPU (no benchmark source), and e2e is dominated by mount/setup/IO, so **≈0.7–2.0 min estimated** | borderline: measure in the trial; if > 2–3 min, nightly-only or drop |
 | `GOCOVERDIR` collection | mechanism verified: built `dfs -cover`, ran a command, `go tool covdata percent` read the data; 581 KB meta per run | passes |
@@ -384,14 +385,30 @@ Deliberate omissions:
      `test/harness/results/*/integration/coverage.txt`, the same pattern as
      unit's. A cmd-level flag runs in every tier that runs the suite,
      including PRs, whose recompilation cost the §7 row already measures.
-   - the tagged suites and the unit cell need
-     `-coverpkg=./pkg/...,./internal/...` beside the profile flag: without it
-     Go credits coverage only to the packages under test, so `pkg/engine`
-     exercised by `engine-conformance`'s tests still reads as uncovered — the
-     #3483 noise this item exists to avoid. The same widening applies to the
-     weekly merged upload, or the cards under-count cross-package tests. Its
-     cost is real: more packages recompile with instrumentation and the
-     profile grows; the trial measures it.
+   - `-coverpkg` scopes to what reads it — a whole-tree flag on the unit cell
+     instruments every PR for a patch status that reads only the changed
+     lines. Measured by the reviewer: the per-binary profile grows ~6×
+     (611 KB → 4 MB for three packages) and `internal/vfs -short -race` went
+     87.6 s → 104.4 s, which extrapolates to a 150–250 MB unit profile —
+     an estimate, nothing measured end to end. So:
+     - **weekly job (the cards' feed):** `-coverpkg=./pkg/...,./internal/...`
+       on all of its profiles — this is where the cross-package credit
+       belongs; without it `pkg/engine` exercised by
+       `engine-conformance`'s tests reads uncovered, the #3483 noise.
+     - **PR unit cell:** `-coverpkg` = the **changed packages** only. It
+       still credits a changed line reached through another changed
+       package's tests, because dt's `changedPackages` runs no reverse
+       dependents — but it needs dt work: `{packages}` expands one argument
+       per item (spaces), and `-coverpkg` takes a comma-joined list, so dt
+       gains a comma-joined form of the list (§10).
+     - **PR tagged suites:** the packages they exercise, e.g.
+       `-coverpkg=./pkg/engine/...,./pkg/journal/...` for
+       `engine-conformance`.
+     - **integration on PRs:** no profile at all — item 4 never uploads it,
+       and a cmd-level flag writes one on every PR and discards it. The
+       integration profile becomes a weekly-job-only setting, which the cmd
+       cannot express; that is the second half of the dt work in §10 (a
+       tier-scoped profile field, since `args` carries no placeholders).
    Per-push unit uploads stop feeding the cards: a changed-packages report
    between two full ones is exactly the jump the single data source exists to
    prevent. The weekly job's budget is its own, not the merge path's.
@@ -500,7 +517,7 @@ one informational check, no comment thread, no annotations.
 | | Drop | Reshape (chosen) | Replace with `dt` |
 | --- | --- | --- | --- |
 | Work | delete step + `codecov.yml`, document the `dt` recipe | fix token/slug, config on both branches, a weekly full-coverage workflow, PR-side uploads, the dt e2e plumbing | per-package floors in `test/suites.yaml`, a `dt` coverage check over its own profile, trend in `dt history`; profile-diff for duplicates |
-| Cost | ~zero | ~1 day config + 1–2 days e2e collection **in `dt`** (the name-keyed `-cover` build, the base-cell-only `GOCOVERDIR`, the teardown wait raised to `shutdown_timeout`, and the post-cell `covdata textfmt` step) — estimates | new Go in the harness (Go 1.26), floors that must not fire while a component is half-built, and a trend view that does not exist in `dt history` today; an estimate of 1–2 weeks |
+| Cost | ~zero | ~1 day config + 1–2 days e2e collection **in `dt`** (the name-keyed `-cover` build, the base-cell-only `GOCOVERDIR`, the teardown wait raised to `shutdown_timeout`, the post-cell `covdata textfmt` step, a **comma-joined `{packages}`** list for `-coverpkg`, and a **tier-scoped profile field** for integration's weekly-only profile — `args` carries no placeholders) — estimates | new Go in the harness (Go 1.26), floors that must not fire while a component is half-built, and a trend view that does not exist in `dt history` today; an estimate of 1–2 weeks |
 | Keeps | nothing | per-component trend, third party, no repo code | everything in-repo, one tool, one registry (RFC 29's shape) |
 | Loses | the only cheap answer to (a) | a dependency and a second place coverage is defined | the cheapest route to (a) now; duplicates still need the O(tests) scan |
 | When it wins | the trial fails | decision (a) stays live through the rewrites | the team wants coverage defined beside the suites and is willing to build it |
