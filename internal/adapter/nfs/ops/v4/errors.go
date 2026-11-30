@@ -56,6 +56,13 @@ var (
 // ErrInvalid for is a name, so their ErrInvalid is NFS4ERR_BADNAME.
 var nameOps = []uint32{opLookup, opSecInfo}
 
+// The refusals RECLAIM_COMPLETE answers that no service error stands for (RFC
+// 8881 section 18.51.3).
+var (
+	errNoFileHandle    = errors.New("nfs4: a per-file-system completion with no current filehandle")
+	errCompleteAlready = errors.New("nfs4: a completion the client already sent")
+)
+
 // minor40 is NFSv4.0 alone.
 var minor40 = &core.Range{First: 0, Last: 0}
 
@@ -177,6 +184,8 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errBadSession, Status: core.Status(wire.NFS4ErrBadSession)},
 		core.ErrorRow{Err: errBadSlot, Status: core.Status(wire.NFS4ErrBadSlot)},
 		core.ErrorRow{Err: errMisordered, Status: core.Status(wire.NFS4ErrSeqMisordered)},
+		core.ErrorRow{Err: errNoFileHandle, Status: core.Status(wire.NFS4ErrNoFileHandle)},
+		core.ErrorRow{Err: errCompleteAlready, Status: core.Status(wire.NFS4ErrCompleteAlready)},
 		core.ErrorRow{Err: errFalseRetry, Status: core.Status(wire.NFS4ErrSeqFalseRetry)},
 		core.ErrorRow{
 			Err: protocol.ErrRetryUncached, Status: core.Status(wire.NFS4ErrRetryUncachedRep),
@@ -197,6 +206,10 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{
 			Err:    &vfs.StateError{Kind: vfs.StateClientInUse},
 			Status: core.Status(wire.NFS4ErrClientIDInUse),
+		},
+		core.ErrorRow{
+			Err:    &vfs.StateError{Kind: vfs.StateNotYours},
+			Status: core.Status(wire.NFS4ErrWrongCred),
 		},
 		core.ErrorRow{
 			Err:    &vfs.Delay{Cause: vfs.DelayResources},

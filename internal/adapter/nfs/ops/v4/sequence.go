@@ -168,10 +168,10 @@ func (h *Handlers) Sequence(
 			return sequenceRes{}, err
 		}
 
-		h.Sessions.Settled(sess, at, &status)
+		settled := h.Sessions.Settled(sess, at, &status)
 
-		flags = statusFlags(&status)
-		sess.Shown(&status)
+		flags = statusFlags(settled)
+		sess.Shown(settled)
 	} else if kept != nil {
 		flags = statusFlags(kept)
 		sess.Shown(kept)

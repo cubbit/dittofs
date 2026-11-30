@@ -16,18 +16,19 @@ const (
 	opLast    = 75    // OP_REMOVEXATTR
 	opIllegal = 10044 // OP_ILLEGAL
 
-	opGetFH         = 10 // OP_GETFH
-	opLookup        = 15 // OP_LOOKUP
-	opLookupp       = 16 // OP_LOOKUPP
-	opPutFH         = 22 // OP_PUTFH
-	opPutPubFH      = 23 // OP_PUTPUBFH
-	opPutRootFH     = 24 // OP_PUTROOTFH
-	opRestoreFH     = 31 // OP_RESTOREFH
-	opSaveFH        = 32 // OP_SAVEFH
-	opSecInfo       = 33 // OP_SECINFO
-	opExchangeID    = 42 // OP_EXCHANGE_ID
-	opCreateSession = 43 // OP_CREATE_SESSION
-	opSequence      = 53 // OP_SEQUENCE
+	opGetFH           = 10 // OP_GETFH
+	opLookup          = 15 // OP_LOOKUP
+	opLookupp         = 16 // OP_LOOKUPP
+	opPutFH           = 22 // OP_PUTFH
+	opPutPubFH        = 23 // OP_PUTPUBFH
+	opPutRootFH       = 24 // OP_PUTROOTFH
+	opRestoreFH       = 31 // OP_RESTOREFH
+	opSaveFH          = 32 // OP_SAVEFH
+	opSecInfo         = 33 // OP_SECINFO
+	opExchangeID      = 42 // OP_EXCHANGE_ID
+	opCreateSession   = 43 // OP_CREATE_SESSION
+	opSequence        = 53 // OP_SEQUENCE
+	opReclaimComplete = 58 // OP_RECLAIM_COMPLETE
 )
 
 // lastMinor is the highest minor version the table serves: NFSv4.2.
@@ -56,6 +57,8 @@ func Table(h *Handlers) *core.OpTable {
 	sequenceRow := from(1, core.Row[sequenceArgs, sequenceRes](opSequence, "SEQUENCE", core.NeedsNothing, h.Sequence))
 	sequenceRow.Cacheable = true
 	sequenceRow.Role = core.RoleContext
+	reclaimCompleteRow := from(1, core.Row[reclaimCompleteArgs, reclaimCompleteRes](opReclaimComplete, "RECLAIM_COMPLETE", core.NeedsSession, h.ReclaimComplete))
+	reclaimCompleteRow.Cacheable = true
 	// decision: SECINFO_NO_NAME has no row, so it is NFS4ERR_NOTSUPP, on
 	// which a client falls back to the flavours it would use anyway, until
 	// the service answers SecInfo of a pseudo directory with an empty name:
@@ -76,6 +79,7 @@ func Table(h *Handlers) *core.OpTable {
 		from(1, core.Row[exchangeIDArgs, exchangeIDRes](opExchangeID, "EXCHANGE_ID", core.NeedsNothing, h.ExchangeID)),
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
 		sequenceRow,
+		reclaimCompleteRow,
 	)
 	members.ReadOp, members.EncodeResult = readOp, encodeResult
 	t := core.NewOpTable(compoundErrors(), false, nullRow, &core.Op{
