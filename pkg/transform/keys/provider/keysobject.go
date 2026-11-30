@@ -152,9 +152,11 @@ func encodeKeysObject(o keysObject, exportKey []byte) ([]byte, error) {
 }
 
 // decodeKeysObject reads one version of ns's keys object and verifies its keys
-// MAC under exportKey, so no sequence or row it returns is unauthenticated.
-// It refuses what parseKeysObject refuses and a keys MAC that does not verify.
-func decodeKeysObject(b []byte, ns entity.NamespaceID, exportKey []byte) (keysObject, error) {
+// MAC under exportKey, the export key whose ID is exportKeyID, so no sequence
+// or row it returns is unauthenticated. It refuses what parseKeysObject
+// refuses, a keys MAC that does not verify, and an object naming another
+// export key ID than exportKeyID.
+func decodeKeysObject(b []byte, ns entity.NamespaceID, exportKeyID, exportKey []byte) (keysObject, error) {
 	o, records, err := parseKeysObject(b, ns)
 	if err != nil {
 		return keysObject{}, err
@@ -167,6 +169,10 @@ func decodeKeysObject(b []byte, ns entity.NamespaceID, exportKey []byte) (keysOb
 
 	if !hmac.Equal(b[len(b)-keysMACLen:], want) {
 		return keysObject{}, fmt.Errorf("%w: namespace %s: keys MAC does not verify", errKeysObjectInvalid, ns)
+	}
+
+	if !bytes.Equal(o.exportKeyID, exportKeyID) {
+		return keysObject{}, fmt.Errorf("%w: namespace %s: names export key %x, not %x, the one it was verified under", errKeysObjectInvalid, ns, o.exportKeyID, exportKeyID)
 	}
 
 	return o, nil
