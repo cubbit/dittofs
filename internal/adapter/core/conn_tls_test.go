@@ -26,6 +26,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
+	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
 
@@ -153,6 +154,7 @@ type tlsRig struct {
 	echoed *tlsEchoed
 	server *tls.Config
 	client *tls.Config
+	m      *metrics.Registry
 }
 
 // inBubble runs f in a synctest bubble: a stuck handshake or a reader that reads
@@ -195,12 +197,53 @@ func newTLSRigOpts(
 ) *tlsRig {
 	t.Helper()
 
+	r := newTLSRigBuild(t, snap, gate, edit, noCfg, twice, nil)
+
+	for _, m := range []testproto.Msg{
+		{Op: testproto.OpNegotiate, Version: 1, ID: 1},
+		{Op: testproto.OpSession, Version: 1, ID: 2, Session: 7},
+	} {
+		tlsSend(t, r.c, m)
+
+		if rs := tlsRecv(t, r.c); len(rs) != 1 || rs[0].Status != testproto.StatusOK {
+			t.Fatalf("setting the connection up: %+v", rs)
+		}
+	}
+
+	return r
+}
+
+// newTLSRigBare is a rig whose connection runs none of the protocol's setup:
+// no Negotiate, no Session, so the handshake's deadline accept armed is still
+// live, which the session's Established alone would end. It wires a metrics
+// registry, so a test reads the connection's states with scrape. Run it in a
+// bubble.
+func newTLSRigBare(t *testing.T) *tlsRig {
+	t.Helper()
+
+	return newTLSRigBuild(t, settings.DefaultNFS(), nil, nil, false, false, metrics.New("v", "c"))
+}
+
+// newTLSRigBuild is the server and connection every TLS rig is built of: the
+// upgrade ask gated on gate (nil: not gated), its stages edited where edit is
+// not nil, and the metrics registry m, where the test reads gauges from.
+func newTLSRigBuild(
+	t *testing.T,
+	snap settings.NFS,
+	gate func(),
+	edit func(*core.Conn, *core.Stages),
+	noCfg, twice bool,
+	m *metrics.Registry,
+) *tlsRig {
+	t.Helper()
+
 	b := budgets()
 	adaptertest.CheckLeaks(t, b)
 	r := &tlsRig{
 		b:      b,
 		asked:  &tlsAsked{},
 		echoed: &tlsEchoed{},
+		m:      m,
 	}
 	r.server, r.client = tlsConfigs(t)
 
@@ -221,7 +264,7 @@ func newTLSRigOpts(
 
 	l := core.Listener{Services: []string{"test"}, Network: "tcp", Protocol: p}
 
-	srv, err := core.NewServer(adapter.Deps{Budgets: b}, snap, l)
+	srv, err := core.NewServer(adapter.Deps{Budgets: b, Metrics: m}, snap, l)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,18 +274,7 @@ func newTLSRigOpts(
 	r.clk = newManualClock()
 	core.SetServerClock(srv, r.clk)
 	r.conn, r.peer = servedConn(t, srv, &l)
-
 	r.c = testproto.NewClient(r.peer)
-	for _, m := range []testproto.Msg{
-		{Op: testproto.OpNegotiate, Version: 1, ID: 1},
-		{Op: testproto.OpSession, Version: 1, ID: 2, Session: 7},
-	} {
-		tlsSend(t, r.c, m)
-
-		if rs := tlsRecv(t, r.c); len(rs) != 1 || rs[0].Status != testproto.StatusOK {
-			t.Fatalf("setting the connection up: %+v", rs)
-		}
-	}
 
 	return r
 }
@@ -1002,5 +1034,46 @@ func TestStartTLSHandshakeDeadlineEndsWithTheHandshake(t *testing.T) {
 		}
 
 		tlsEcho(t, r.c, 12, "past the deadline")
+	})
+}
+
+// A handshake that succeeds ends the deadline accept armed, without a session
+// call to do it first: on a connection that ran no setup the clock passes
+// handshake_timeout and the connection stays open, its state established
+// (RFC 20 sections 6.4 and 10.1).
+func TestStartTLSEstablishedStopsTheAcceptTimeTimer(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		r := newTLSRigBare(t)
+
+		// The bare connection is counted at accept, in the handshake state
+		// alone, before any upgrade touches it.
+		values, _ := scrape(t, r.m)
+		if got := values["adapter_connections{protocol="+testproto.Name+",state=handshake}"]; got != 1 {
+			t.Fatalf("the connection holds %v handshake states, want 1 at accept", got)
+		}
+
+		tlsSend(t, r.c, upgradeMsg(10, 0))
+
+		if rs := tlsRecv(t, r.c); len(rs) != 1 || rs[0].ID != 10 {
+			t.Fatalf("the upgrade's reply is %+v", rs)
+		}
+
+		tlsHandshake(t, r.c, r.client)
+		tlsEcho(t, r.c, 11, "over the bare upgrade")
+
+		handshake, _ := deadlines(r.conn)
+		r.clk.Advance(handshake + time.Second)
+
+		if tlsClosed(r) {
+			t.Fatal("the deadline accept armed closed a connection whose handshake had succeeded")
+		}
+
+		values, _ = scrape(t, r.m)
+		if got := values["adapter_connections{protocol="+testproto.Name+",state=established}"]; got != 1 {
+			t.Fatalf("the connection holds %v established states, want 1 after the upgrade", got)
+		}
+		if got := values["adapter_connections{protocol="+testproto.Name+",state=handshake}"]; got != 0 {
+			t.Fatalf("the connection holds %v handshake states, want 0 after the upgrade", got)
+		}
 	})
 }

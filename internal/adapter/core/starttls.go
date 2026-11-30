@@ -158,6 +158,13 @@ func (c *Conn) handoff(up *upgrade) net.Conn {
 	up.conn = tc
 	up.finish()
 
+	// The handshake that just succeeded is also the proof the connection is
+	// live: the deadline accept armed ends here and the connection moves to
+	// its established state, rather than waiting for a first call that never
+	// comes and closing a live connection at accept plus the handshake
+	// timeout (RFC 20 sections 6.4 and 10.1).
+	c.Established()
+
 	return tc
 }
 
