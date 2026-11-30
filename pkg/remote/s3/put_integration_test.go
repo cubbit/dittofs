@@ -49,7 +49,7 @@ func newLSRig(t *testing.T) *lsRig {
 	t.Helper()
 
 	// Before the watch: its handshake is the process's first connection to
-	// the endpoint, which on macOS leaves a descriptor open for the life of
+	// the endpoint, which on some platforms leaves a descriptor open for the life of
 	// the process.
 	endpoint, roots := s3fault.LocalStack(t)
 	prof.Watch(t, prof.Options{})

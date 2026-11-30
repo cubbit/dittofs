@@ -326,6 +326,30 @@ func TestPutComparesTheETag(t *testing.T) {
 	}
 }
 
+// A reader whose own error wraps a remote sentinel is the caller's failure:
+// Put returns that error as it was, records it local and logs nothing.
+func TestPutOfAReaderErrorWrappingASentinel(t *testing.T) {
+	for _, sentinel := range []error{remote.ErrInvalid, remote.ErrCorrupt} {
+		srv, _ := counting(t, md5ETag)
+		l := &logs{}
+		s, rec := storeOn(t, srv, choice{proved: true}, l)
+		errBody := fmt.Errorf("the encoder's chunk: %w", sentinel)
+
+		err := s.Put(t.Context(), remote.Name{7}, io.MultiReader(bytes.NewReader([]byte("abc")), iotest.ErrReader(errBody)), 10, nil)
+		if err != errBody {
+			t.Errorf("Put of a reader failing %v = %v, want the reader's error itself", sentinel, err)
+		}
+
+		if got := rec.all(); len(got) != 1 || got[0].result != "local" {
+			t.Errorf("Put of a reader failing %v recorded %+v, want one put, local", sentinel, got)
+		}
+
+		if got := l.records(t); len(got) != 0 {
+			t.Errorf("Put of a reader failing %v logged %v, want nothing", sentinel, got)
+		}
+	}
+}
+
 func TestPutMatchesTheRecordedRejectionOnlyWhenItCarriedTheChecksum(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	srv := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -493,6 +517,7 @@ func TestOutcome(t *testing.T) {
 		{context.Canceled, "local", ""},
 		{context.DeadlineExceeded, "local", ""},
 		{errReader, "local", ""},
+		{fmt.Errorf("x: %w", &sourceError{fmt.Errorf("a chunk's ID: %w", remote.ErrInvalid)}), "local", ""},
 	} {
 		if r, c := outcome(tc.err); r != tc.result || c != tc.cause {
 			t.Errorf("outcome(%v) = %q, %q; want %q, %q", tc.err, r, c, tc.result, tc.cause)

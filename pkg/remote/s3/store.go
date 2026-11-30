@@ -172,6 +172,8 @@ func outcome(err error) (result, cause string) {
 	switch {
 	case err == nil:
 		return "ok", ""
+	case errors.As(err, new(*sourceError)):
+		return "local", ""
 	case errors.As(err, &d):
 		return "denied", d.Cause.String()
 	case errors.Is(err, remote.ErrDenied):

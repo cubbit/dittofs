@@ -35,12 +35,24 @@ func (s *store) Put(ctx context.Context, name remote.Name, body io.Reader, size 
 	n, err := s.put(ctx, opPut, s.blockKey(name), body, size, sum)
 	s.record(opPut, err, time.Since(start), n)
 
+	// The reader's own error is the caller's, whatever sentinel it wraps.
+	if se, ok := errors.AsType[*sourceError](err); ok {
+		return se.err
+	}
+
 	if errors.Is(err, remote.ErrCorrupt) {
 		s.c.log.Warn("remote put corrupt in transit", "block", hex.EncodeToString(name[:]), "err", err)
 	}
 
 	return err
 }
+
+// sourceError is a put body reader's own error, as the guard records it, so
+// the put is recorded as local whatever sentinel the error wraps.
+type sourceError struct{ err error }
+
+func (e *sourceError) Error() string { return e.err.Error() }
+func (e *sourceError) Unwrap() error { return e.err }
 
 // put is a put of op under key, returning the body bytes the request read.
 func (s *store) put(ctx context.Context, op opKind, key string, body io.Reader, size int64, sum []byte) (int64, error) {
@@ -189,7 +201,7 @@ func (g *guard) Read(p []byte) (int, error) {
 			// At most left-1 bytes were asked for, so at least one is missing.
 			g.err = fmt.Errorf("remote/s3: put body ended %d bytes short of its size: %w", g.left, remote.ErrInvalid)
 		case err != nil:
-			g.err = err
+			g.err = &sourceError{err}
 		}
 
 		return n, g.err
@@ -210,7 +222,7 @@ func (g *guard) Read(p []byte) (int, error) {
 	case err == io.EOF || err == io.ErrUnexpectedEOF:
 		g.err = fmt.Errorf("remote/s3: put body ended %d bytes short of its size: %w", g.left, remote.ErrInvalid)
 	default:
-		g.err = err
+		g.err = &sourceError{err}
 	}
 
 	return 0, g.err
