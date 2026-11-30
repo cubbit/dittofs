@@ -259,15 +259,19 @@ func (v clients) Propose(ctx context.Context, c Client, from netip.Addr) (Propos
 	}
 	p := Pending{Boot: rec.Boot, Owner: rec.Owner, Adapter: rec.Adapter}
 	known := false
+	// Under the client step, as ByName reads: an expiry between the record
+	// read and the lease read would leave a deleted record with no lease.
+	t.cstep.Lock()
 	cur, found, err := t.byName(ctx, rec)
 	if err == nil && found && cur.Recovery.RenewsLease() && len(cur.Shards) == 0 {
 		// a record with no shard mark, which no serve lists, holds no lease
 		// here until now; one with a mark is leased by its shard's serve
-		if err = t.adopt(ctx, cur.ID); errors.Is(err, ErrStaleClient) {
+		if err = t.adoptLocked(ctx, cur.ID); errors.Is(err, ErrStaleClient) {
 			found, err = false, nil // gone since it was read
 		}
 	}
 	found = found && !t.lapsed(cur.ID) // its confirm expires it first
+	t.cstep.Unlock()
 	switch {
 	case err != nil:
 		return Proposal{}, err
@@ -535,12 +539,17 @@ func (v clients) Record(ctx context.Context, c entity.ClientID) (Client, error) 
 
 // ByName reads the record as Propose does, a lapsed lease counting as no
 // record, and compares who with its Owner by the same rule: the anonymous
-// principal is the zero one.
+// principal is the zero one. It reads the record and its lease under the
+// client step, as adopt does: an expiry deletes the record and then drops the
+// lease, and between the two a record read before would show no lease, which
+// reads as one that never lapses.
 func (v clients) ByName(ctx context.Context, p entity.Protocol, name []byte, who entity.Principal) (Client, bool, bool, error) {
 	t := v.t
 	if _, err := t.running(); err != nil {
 		return Client{}, false, false, err
 	}
+	t.cstep.Lock()
+	defer t.cstep.Unlock()
 	cur, found, err := t.byName(ctx, entity.ClientRecord{Protocol: p, Name: name})
 	if err != nil || !found {
 		return Client{}, false, false, err
@@ -636,6 +645,11 @@ func (t *Table) status(c entity.ClientID) ClientStatus {
 func (t *Table) adopt(ctx context.Context, c entity.ClientID) error {
 	t.cstep.Lock()
 	defer t.cstep.Unlock()
+	return t.adoptLocked(ctx, c)
+}
+
+// adoptLocked is adopt for a caller holding the client step.
+func (t *Table) adoptLocked(ctx context.Context, c entity.ClientID) error {
 	rec, err := t.d.Clients.Get(ctx, c)
 	if err != nil {
 		return staleIfGone(err)
@@ -1091,6 +1105,9 @@ func (t *Table) nextClientID(ctx context.Context) (entity.ClientID, error) {
 // byName finds the record rec's protocol and name, if there is one.
 func (t *Table) byName(ctx context.Context, rec entity.ClientRecord) (entity.ClientRecord, bool, error) {
 	cur, err := t.d.Clients.ByName(ctx, rec.Protocol, rec.Name)
+	if t.nameRead != nil {
+		t.nameRead()
+	}
 	if merrs.IsNotFoundError(err) {
 		return entity.ClientRecord{}, false, nil
 	}

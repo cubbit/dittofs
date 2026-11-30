@@ -239,3 +239,6 @@ func checked(t *testing.T, tab *Table) {
 func (t *Table) mint(e *entry, c entity.ClientID, s ShardID, typ StateType) (StateRef, error) {
 	return t.mintUnder(e, c, false, s, typ, nil)
 }
+
+// onNameRead runs f after each record read by name, before its lease is read.
+func (t *Table) onNameRead(f func()) { t.nameRead = f }

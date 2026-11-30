@@ -1253,3 +1253,38 @@ func TestByNameIgnoresProposalsOtherProtocolsAndLapsedLeases(t *testing.T) {
 		t.Errorf("a record whose lease lapsed: found %v, %v; want not found", found, err)
 	}
 }
+
+// An expiry is seen whole or not at all: one that could run between a read
+// by name and the lease read would leave the record with no lease, which
+// reads as one that never lapses.
+func TestByNameAndProposeNeverSeeAnExpiryHalfDone(t *testing.T) {
+	f := newFixture(t)
+	alice, bob := entity.NewUser(), entity.NewUser()
+	id := f.connect(t, nfs("host-a", 1, alice))
+	// A shard mark keeps Propose from adopting, and so re-reading, the record.
+	if err := f.markShard(ctx, id, testShards[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	// The lease lapses with no timer fired, so only the hook expires it.
+	f.clock.mu.Lock()
+	f.clock.now += leasePeriod + time.Second
+	f.clock.mu.Unlock()
+	f.onNameRead(func() {
+		// The sweep can expire the client here only if the client step is free.
+		if !f.cstep.TryLock() {
+			return
+		}
+		f.cstep.Unlock()
+		if _, err := f.expireLapsed(ctx, f.sink, id); err != nil {
+			t.Errorf("expireLapsed: %v", err)
+		}
+	})
+
+	if _, found, _, err := f.ByName(ctx, entity.ProtocolNFSv4, []byte("host-a"), alice); err != nil || found {
+		t.Errorf("ByName during an expiry: found %v, %v; want not found", found, err)
+	}
+	if _, err := f.Propose(ctx, nfs("host-a", 1, bob), addr); err != nil {
+		t.Errorf("another principal's Propose during an expiry: %v; want a proposal", err)
+	}
+}
