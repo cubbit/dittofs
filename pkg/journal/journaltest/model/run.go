@@ -59,6 +59,13 @@ type Target interface {
 	NextVersion() journal.Version
 	// SetVersionLimit is the journal's SetVersionLimit.
 	SetVersionLimit(mark journal.Version) error
+	// RecordMarks is the caller recording marks durably and telling the
+	// journal's MarksRecorded. Every crash and reopen after it opens the
+	// journal with the latest mark recorded of each stream, and with none for
+	// a run that recorded none.
+	RecordMarks(marks []journal.SyncMark)
+	// SyncMarks is the journal's SyncMarks.
+	SyncMarks() []journal.SyncMark
 	// Floor returns the floor the journal open now was opened with.
 	Floor() journal.Version
 }
@@ -126,6 +133,10 @@ type Run struct {
 	// not: a call of it after its Close or its handle's, which a restart or a
 	// forget of its share closes, is what the journal must refuse.
 	res *heldReservation
+
+	// synced are the marks of the last two syncs that returned any, the last
+	// first: what a marks_recorded step records.
+	synced [2][]journal.SyncMark
 }
 
 // heldReservation is a reservation the run reserved: the model's record of
@@ -170,6 +181,9 @@ type idle struct {
 	// reservations are the reservation write and close steps that found no
 	// reservation ever reserved.
 	reservations int
+	// marks are the marks_recorded steps that found no sync to take marks
+	// from.
+	marks int
 }
 
 // runCounting is runSteps that also counts the steps that did nothing.
@@ -222,6 +236,40 @@ func runMode(ctx context.Context, tgt Target, steps []Step, dataPath bool) (ran 
 		}
 	}
 	return len(steps), idle{}, nil
+}
+
+// sync syncs file id through share i and applies the answer to the model.
+// The marks it returns are ordered by stream, and the journal's SyncMarks
+// names each stream marked, in the same segment synced through at least as
+// far: it follows the marks Sync returns. A sync that returns marks is kept
+// for a marks_recorded step.
+//
+// ponytail: a mark in another segment than the figure's entry is accepted
+// as the journal's own decision, so a sync whose figure lags across a
+// segment roll goes unseen. Compare the two as the journal's markNewer does
+// when a lagging figure is seen in the field.
+func (r *Run) sync(i int, id journal.FileID) error {
+	marks, err := r.share(i).Sync(r.ctx, id)
+	if err := r.m.Sync(tagOf(i), []journal.FileID{id}, err); err != nil {
+		return err
+	}
+	if err != nil || len(marks) == 0 {
+		return nil
+	}
+	for k := 1; k < len(marks); k++ {
+		if marks[k].Stream <= marks[k-1].Stream {
+			return r.m.mismatch("sync", id, "returned marks %+v, not in order of stream, one per stream", marks)
+		}
+	}
+	held := r.tgt.SyncMarks()
+	for _, mk := range marks {
+		at := slices.IndexFunc(held, func(h journal.SyncMark) bool { return h.Stream == mk.Stream })
+		if at < 0 || held[at].Segment == mk.Segment && held[at].Through < mk.Through {
+			return r.m.mismatch("sync marks", id, "after a sync that returned %+v, SyncMarks is %+v: want an entry for the stream, synced through at least as far in the same segment", mk, held)
+		}
+	}
+	r.synced = [2][]journal.SyncMark{marks, r.synced[0]}
+	return nil
 }
 
 // share returns the handle of share i, reporting its stubs to the step.
@@ -280,8 +328,22 @@ func (r *Run) step(s Step) error {
 		return m.WriteAt(tag, id, s.Off, p, int64(s.Byte), v, err)
 
 	case OpSync:
-		_, err := h.Sync(ctx, id)
-		return m.Sync(tag, []journal.FileID{id}, err)
+		return r.sync(s.Share, id)
+
+	case OpMarksRecorded:
+		var marks []journal.SyncMark
+		switch s.Pick % 3 {
+		case 1:
+			marks = r.synced[0]
+		case 2:
+			marks = r.synced[1]
+		}
+		if s.Pick%3 != 0 && len(marks) == 0 {
+			r.idle.marks++
+			return nil
+		}
+		r.tgt.RecordMarks(marks)
+		return nil
 
 	case OpRead:
 		_, _, _, asOf, err := h.ReadAt(ctx, id, s.Off, make([]byte, max(s.Len, 1)))
@@ -647,15 +709,14 @@ func notOffered(o journal.Offer) journal.Extent {
 // way shows it; draw fewer removals per file if that count is often above
 // zero.
 func (r *Run) restart(s Step) error {
-	ctx, m := r.ctx, r.m
+	m := r.m
 	for _, id := range sortedIDs(m) {
 		f := m.files[id]
 		if uncertainAt(f) <= crashSearchable {
 			continue
 		}
 		i := int(f.tag) - 1
-		_, err := r.share(i).Sync(ctx, id)
-		if err := m.Sync(f.tag, []journal.FileID{id}, err); err != nil {
+		if err := r.sync(i, id); err != nil {
 			return err
 		}
 		if uncertainAt(f) > crashSearchable {

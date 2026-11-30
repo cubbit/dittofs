@@ -79,6 +79,11 @@ var (
 	// jAbove is how far above the highest version issued a version limit is
 	// set: 0 is at it, where every draw is refused.
 	jAbove = fuzz.Enum("above", 0, 1, 2, 4, 8)
+	// jWhich is which marks the caller records at this step: none, the last
+	// sync's, or the sync before it, which later writes have outgrown. The
+	// recorded set only grows, so 0 records nothing now and leaves what an
+	// earlier step recorded.
+	jWhich = fuzz.Enum("which", 0, 1, 2)
 	// jAsk is the record bytes a reservation asks for: 64 cover no write, since
 	// a record of a payload of 64 is 176, and 1024 several small ones.
 	jAsk    = fuzz.Enum("bytes", 64, 256, 1024)
@@ -87,7 +92,7 @@ var (
 
 var jParams = map[string]fuzz.Param{
 	"share": jShare, "file": jFile, "off": jOff, "len": jLen, "pattern": jPattern, "pick": jPick,
-	"bytes": jBytes, "seed": jSeed, "dst": jDst, "above": jAbove, "ask": jAsk, "writes": jWrites,
+	"bytes": jBytes, "seed": jSeed, "dst": jDst, "above": jAbove, "which": jWhich, "ask": jAsk, "writes": jWrites,
 }
 
 // jop is one operation of the table: the model step it maps to, built from
@@ -125,7 +130,7 @@ var jops = []jop{
 	{"read", 6, "share file off len", "Handle.ReadAt", func(a fuzz.Args) model.Step {
 		return ranged(model.OpRead, a)
 	}},
-	{"sync", 4, "share file", "Handle.Sync", func(a fuzz.Args) model.Step {
+	{"sync", 4, "share file", "Handle.Sync Journal.SyncMarks", func(a fuzz.Args) model.Step {
 		return place(model.OpSync, a)
 	}},
 	{"fill", 3, "share file off len pick pattern", "Handle.Fill", func(a fuzz.Args) model.Step {
@@ -193,6 +198,22 @@ var jops = []jop{
 	// the model decides every refusal that follows, so no input is illegal.
 	{"set_version_limit", 1, "above", "Journal.SetVersionLimit", func(a fuzz.Args) model.Step {
 		return model.Step{Op: model.OpSetVersionLimit, Off: int64(a.Int("above"))}
+	}},
+	// The caller records marks durably and hands the journal's MarksRecorded
+	// the same; the crash or reopen after it opens the journal with the latest
+	// mark recorded of each stream, and the recorded set only grows: which=0
+	// records nothing at this step, it does not clear an earlier recording.
+	//
+	// decision: each recording class buys the open's acceptance under that
+	// recorded set and the SyncMarks consistency check after every sync, never
+	// a differing read. It holds because a crash in this alphabet touches only
+	// unsynced writes, so every synced record verifies by its own checksums
+	// with or without a mark, and the model judges reads by what they show.
+	// Overturned by fault ops that damage synced bytes, a failed sync window or
+	// a torn write of a synced record: there a record the marks do not prove
+	// reads torn and is cut, and the classes must differ in what a read shows.
+	{"marks_recorded", 1, "which", "Journal.MarksRecorded", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpMarksRecorded, Pick: uint8(a.Int("which"))}
 	}},
 	// A draw appends nothing; the counter it moves is what NextVersion reads,
 	// which the step checks against the model's counter after every draw.
@@ -295,8 +316,6 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Handle.Extents", Why: "read by Compare after every step; not driven as an operation yet"},
 			{Name: "journal.Handle.Files", Why: "read by Compare after every step; not driven as an operation yet"},
 			{Name: "journal.Handle.DirtyFiles", Why: "read by Compare after every step; not driven as an operation yet"},
-			{Name: "journal.Journal.SyncMarks", Why: "not driven as an operation yet"},
-			{Name: "journal.Journal.MarksRecorded", Why: "not driven as an operation yet"},
 			{Name: "journal.Journal.Strand", Why: "not driven as an operation yet"},
 			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; not driven as an operation yet"},
 			{Name: "journal.Journal.Stats", Why: "not checked: counters only, no state the model owns"},
@@ -655,6 +674,66 @@ reservation_write(share=0, file=0, off=66, len=64, pattern=0x8d)
 read(share=0, file=0, off=0, len=512)`,
 }
 
+// marksSeeds join journalSeeds below. A crash keeps every synced byte, so
+// the marks a run recorded decide nothing a read shows: each seed asserts
+// that the journal serves the synced tail after the crash or reopen, whatever
+// the run recorded. That the open was handed the marks is held by the
+// conformance test over the real journal, not by these seeds.
+var marksSeeds = []string{
+	// The caller recorded the sync's marks: the synced tail is proven, and
+	// the unsynced write after it is lost.
+	`write(share=0, file=0, off=0, len=64, pattern=0x91)
+sync(share=0, file=0)
+marks_recorded(which=1)
+write(share=0, file=0, off=66, len=64, pattern=0x92)
+crash()
+read(share=0, file=0, off=0, len=512)`,
+
+	// The caller recorded none: the synced tail is still served, since its own
+	// bytes verify.
+	`write(share=0, file=0, off=0, len=64, pattern=0x93)
+sync(share=0, file=0)
+crash()
+read(share=0, file=0, off=0, len=512)`,
+
+	// The recorded marks are the older sync's: the writes synced after it are
+	// outside them and still served after the crash and a reopen.
+	`write(share=0, file=0, off=0, len=64, pattern=0x94)
+sync(share=0, file=0)
+write(share=1, file=1, off=0, len=64, pattern=0x95)
+sync(share=1, file=1)
+write(share=0, file=0, off=66, len=64, pattern=0x96)
+sync(share=0, file=0)
+marks_recorded(which=2)
+write(share=0, file=0, off=140, len=64, pattern=0x97)
+crash()
+read(share=0, file=0, off=0, len=512)
+read(share=1, file=1, off=0, len=64)
+reopen()
+read(share=0, file=0, off=0, len=512)`,
+
+	// Nothing was ever synced: recording any of the three is a step that does
+	// nothing or records none, and the empty journal opens.
+	`marks_recorded(which=0)
+marks_recorded(which=1)
+marks_recorded(which=2)
+crash()
+read(share=0, file=0, off=0, len=64)`,
+
+	// Marks recorded over segments that roll and are repacked away: the open
+	// finds a mark whose segment is gone, a retirement, not a lost tail.
+	`write(share=0, file=0, off=0, len=1024, pattern=0x98)
+write(share=0, file=0, off=0, len=1024, pattern=0x99)
+sync(share=0, file=0)
+marks_recorded(which=1)
+write(share=0, file=0, off=0, len=1024, pattern=0x9a)
+sync(share=0, file=0)
+delete(share=0, file=0)
+repack()
+crash()
+read(share=0, file=0, off=0, len=512)`,
+}
+
 // reservationSeeds join journalSeeds below.
 var reservationSeeds = []string{
 	// A reservation of 64 record bytes cannot cover a write of 64 payload bytes
@@ -725,7 +804,7 @@ reservation_write(share=0, file=0, off=0, len=0, pattern=0x64)`,
 // a failing program itself.
 func FuzzJournal(f *testing.F) {
 	target := journalTarget()
-	for _, s := range append(append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...), versionSeeds...) {
+	for _, s := range append(append(append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...), versionSeeds...), marksSeeds...) {
 		f.Add(fuzz.Seed(target, s))
 	}
 
@@ -736,7 +815,7 @@ func FuzzJournal(f *testing.F) {
 // runs.
 func TestJournalSeedsRunTheSameTwice(t *testing.T) {
 	target := journalTarget()
-	for _, s := range append(append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...), versionSeeds...) {
+	for _, s := range append(append(append(append(slices.Clone(journalSeeds), reservationSeeds...), cloneSeeds...), versionSeeds...), marksSeeds...) {
 		fuzz.Deterministic(t, target, fuzz.Seed(target, s))
 	}
 }
@@ -756,6 +835,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"reserve": model.OpReserve, "reservation_write": model.OpReservationWrite,
 		"reservation_close": model.OpReservationClose,
 		"set_version_limit": model.OpSetVersionLimit, "draw": model.OpDraw,
+		"marks_recorded": model.OpMarksRecorded,
 	}
 	type crashWant struct {
 		kind model.CrashKind
@@ -783,7 +863,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"len":     {0, 1, 2, 512, 1024, 2048, 2049},
 		"pattern": {0, 1, 255}, "pick": {0, 1, 2, 3, 7, 31, 63, 127, 128, 255},
 		"bytes": {1, 8, 64, 1024}, "seed": {1, 2, 3, 7, 11, 127},
-		"ask": {64, 256, 1024}, "writes": {1, 2, 4}, "above": {0, 1, 2, 4, 8},
+		"ask": {64, 256, 1024}, "writes": {1, 2, 4}, "above": {0, 1, 2, 4, 8}, "which": {0, 1, 2},
 	}
 	lenOne := []string{"read", "fill", "stale_fill", "deallocate", "clone"}
 
@@ -837,6 +917,8 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 				t.Errorf("%s: step %+v, want the destination %d and its length", text, s, c[2])
 			case o.name == "set_version_limit" && (s.Off != int64(c[0]) || s.Share != 0 || s.File != 0):
 				t.Errorf("%s: step %+v, want the offset above the counter %d and no place", text, s, c[0])
+			case o.name == "marks_recorded" && (int(s.Pick) != c[0] || s.Share != 0 || s.File != 0):
+				t.Errorf("%s: step %+v, want the pick %d and no place", text, s, c[0])
 			case o.name == "reserve" && (s.Off != int64(c[0]) || s.Len != int64(c[1])):
 				t.Errorf("%s: asks %d bytes for %d writes, want %d and %d", text, s.Off, s.Len, c[0], c[1])
 			case o.name == "reservation_write" && (s.Share != c[0] || s.File != c[1] || s.Off != int64(c[2]) || s.Len != int64(c[3]) || int(s.Byte) != c[4]):

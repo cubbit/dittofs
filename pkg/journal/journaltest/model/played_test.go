@@ -3,6 +3,7 @@ package model
 import (
 	"cmp"
 	"context"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -151,10 +152,17 @@ type played struct {
 
 	// reservations are the model's records of the reservations granted.
 	reservations []*Reserved
+
+	// figure is the mark of each stream's last sync, as SyncMarks serves
+	// them; recorded is what the caller recorded, the latest of each stream,
+	// which a restart hands the open. Both keep what they were given.
+	figure   map[uint32]journal.SyncMark
+	recorded map[uint32]journal.SyncMark
+	seq      uint64
 }
 
 func newPlayed(t testing.TB) *played {
-	return &played{t: t, j: New(), dropped: map[journal.FileID]bool{}}
+	return &played{t: t, j: New(), dropped: map[journal.FileID]bool{}, figure: map[uint32]journal.SyncMark{}, recorded: map[uint32]journal.SyncMark{}}
 }
 
 // refuse is the journal's answer to a call through tag on id when another
@@ -246,6 +254,30 @@ func (p *played) NextVersion() journal.Version {
 	return journal.Version{Counter: p.j.Issued().Counter + 1}
 }
 
+// RecordMarks keeps the latest mark of each stream, as a caller does.
+func (p *played) RecordMarks(marks []journal.SyncMark) {
+	for _, m := range marks {
+		if m.Sequence > p.recorded[m.Stream].Sequence {
+			p.recorded[m.Stream] = m
+		}
+	}
+}
+
+func (p *played) SyncMarks() []journal.SyncMark {
+	return slices.SortedFunc(maps.Values(p.figure), func(a, b journal.SyncMark) int { return cmp.Compare(a.Stream, b.Stream) })
+}
+
+// mark is the mark a sync of a file through tag returns: the share's own
+// stream, its one segment, and a position that grows with every sync. The
+// double always uses segment 1, so the consistency check's cross-segment
+// branch is never exercised by it; the journal-side rows cover that.
+func (p *played) mark(tag journal.ShareTag) journal.SyncMark {
+	p.seq++
+	m := journal.SyncMark{Stream: uint32(tag), Segment: 1, Through: int64(p.seq) * 8, Offset: int64(p.seq) * 8, Sequence: p.seq}
+	p.figure[m.Stream] = m
+	return m
+}
+
 func (p *played) SetVersionLimit(mark journal.Version) error {
 	var err error
 	if mark.Epoch != 0 {
@@ -282,7 +314,7 @@ func (h playedHandle) Sync(_ context.Context, ids ...journal.FileID) ([]journal.
 	if err != nil {
 		return nil, err
 	}
-	return nil, nil
+	return []journal.SyncMark{h.p.mark(h.tag)}, nil
 }
 
 func (h playedHandle) ReadAt(ctx context.Context, id journal.FileID, off int64, b []byte) (int, []journal.Extent, []journal.Held, journal.Version, error) {

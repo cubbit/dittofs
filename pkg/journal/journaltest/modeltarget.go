@@ -41,6 +41,9 @@ type Reach struct {
 	// reached the journal, not the ones that found uncertain records and
 	// did nothing.
 	Crashes int
+	// Recorded is the crashes and reopens the sequences ran with marks
+	// recorded: the opens they made were handed marks.
+	Recorded int
 }
 
 // recorder counts what the calls through the handles reached — the distinct
@@ -266,6 +269,7 @@ func (x *fixtureTarget) Crash(kind model.CrashKind, arg uint64) error {
 		opts = append(opts, kit.Reordered(arg))
 	}
 	x.reach.Crashes++
+	x.countRecorded()
 	return reopened(x.tb.guard(func() {
 		err := x.f.TryCrash(opts...)
 		if errors.Is(err, kit.ErrCrashRefused) {
@@ -291,11 +295,19 @@ func (x *fixtureTarget) Crash(kind model.CrashKind, arg uint64) error {
 }
 
 func (x *fixtureTarget) Reopen() error {
+	x.countRecorded()
 	return reopened(x.tb.guard(func() {
 		x.f.Reopen()
 		// As for a crash: the pool settles before the sequence runs on.
 		x.f.WaitSpares()
 	}))
+}
+
+// countRecorded counts a restart the fixture opens with recorded marks.
+func (x *fixtureTarget) countRecorded() {
+	if len(x.f.Marks) > 0 {
+		x.reach.Recorded++
+	}
 }
 
 // journalFailures are the prefixes of the fixture's failures, during a crash
@@ -327,6 +339,17 @@ func (x *fixtureTarget) NextVersion() journal.Version { return x.f.J.NextVersion
 func (x *fixtureTarget) SetVersionLimit(mark journal.Version) error {
 	return x.f.J.SetVersionLimit(mark)
 }
+
+// RecordMarks is the caller recording marks durably and telling the journal:
+// the fixture hands every later open, a crash's or a reopen's, the latest it
+// holds of each stream, so recovery checks the scanned tails against exactly
+// what the sequence recorded. A sequence that records none opens with none.
+func (x *fixtureTarget) RecordMarks(marks []journal.SyncMark) {
+	x.f.Record(marks)
+	x.f.J.MarksRecorded(marks)
+}
+
+func (x *fixtureTarget) SyncMarks() []journal.SyncMark { return x.f.J.SyncMarks() }
 
 func (x *fixtureTarget) Floor() journal.Version { return x.f.Floor() }
 

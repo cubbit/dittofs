@@ -82,6 +82,14 @@ const (
 	// draw is refused.
 	OpSetVersionLimit
 
+	// OpMarksRecorded has the caller record sync marks durably, as Pick says:
+	// by its remainder over three, nothing at this step (the recorded set only
+	// grows, so an earlier recording stands), the marks of the last sync that
+	// returned any, or the marks of the one before it, which the run's later
+	// writes have outgrown. A crash or reopen then opens the journal with the
+	// marks recorded so far.
+	OpMarksRecorded
+
 	opEnd
 )
 
@@ -90,7 +98,7 @@ var opNames = [...]string{
 	OpOffload: "offload", OpRelease: "release", OpTruncate: "truncate", OpDeallocate: "deallocate",
 	OpDelete: "delete", OpSettle: "settle", OpRepack: "repack", OpCrash: "crash", OpReopen: "reopen", OpForget: "forget",
 	OpReserve: "reserve", OpReservationWrite: "reservation_write", OpReservationClose: "reservation_close", OpClone: "clone",
-	OpDraw: "draw", OpSetVersionLimit: "set_version_limit",
+	OpDraw: "draw", OpSetVersionLimit: "set_version_limit", OpMarksRecorded: "marks_recorded",
 }
 
 func (o Op) String() string {
