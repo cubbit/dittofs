@@ -37,6 +37,11 @@ KMIP_NAME=dittofs-pykmip
 # tests assert about without any change on this side.
 KMIP_IMAGE=docker.io/library/python:3.11-slim
 KMIP_VERSION=0.10.0
+# PyKMIP 0.10.0 opens a database session per request and never closes the one
+# before it. SQLAlchemy 2 pools a file database's connections, so a burst of
+# requests exhausts the pool and the server stops answering; 1.4 opens one
+# connection per session, as PyKMIP was written for.
+KMIP_SQLALCHEMY=1.4.54
 SERVICES=(localstack kmip)
 
 # --- output ----------------------------------------------------------------------
@@ -124,22 +129,32 @@ localstack_ready() {
 # PyKMIP for the KMIP interop tests: its certificates, the pinned server, its
 # readiness, the keys the tests read, and their environment file. The port is
 # published on 127.0.0.1 only, never on every interface of a laptop's network.
+# The server logs at DEBUG, which prints responses, to a file under the state
+# directory that a test reads as the server's audit and that no CI job uploads.
 svc_kmip_up() {
-    # Reuse a running server only with its environment complete and its
-    # certificates, which live two days, good for another hour.
-    if container_running "$KMIP_NAME" && [[ -s "$STATE/kmip.env" ]] &&
+    local kdir="$REPO/test/kmip" certs="$STATE/kmip-certs" logs="$STATE/kmip-log"
+    # Reuse a running server only when it mounts this checkout's certificates
+    # and log, since every checkout shares its name, with its environment
+    # complete, its log and CA key among it, and its certificates, which live
+    # two days, good for another hour.
+    if container_running "$KMIP_NAME" && kmip_mounts_ours "$certs" "$logs" && [[ -s "$STATE/kmip.env" ]] &&
+        grep -q '^DITTOFS_TEST_KMIP_LOG=' "$STATE/kmip.env" &&
+        grep -q '^DITTOFS_TEST_KMIP_CA_KEY=' "$STATE/kmip.env" && [[ -f "$STATE/kmip-log/server.log" ]] &&
         openssl x509 -checkend 3600 -noout -in "$STATE/kmip-certs/server-cert.pem" >/dev/null 2>&1; then
         info "pykmip already running"; return
     fi
     rm -f "$STATE/kmip.env"
     if dockerhost_port_busy 5696 && ! container_running "$KMIP_NAME"; then die "port 5696 is taken by something else"; fi
-    local kdir="$REPO/test/kmip" certs="$STATE/kmip-certs"
     kmip_certs "$certs"
+    # Owner-only: the log holds every response, unwrapped keys among them.
+    rm -rf "$logs" || die "cannot remove $logs"
+    mkdir -p "$logs" || die "cannot create $logs"
+    chmod 0700 "$logs" || die "cannot make $logs owner-only"
     docker rm -f "$KMIP_NAME" >/dev/null 2>&1 || true
     docker_pull "$KMIP_IMAGE"
     docker run -d --name "$KMIP_NAME" -p 127.0.0.1:5696:5696 \
-        -v "$certs:/certs:ro" -v "$kdir:/work:ro" "$KMIP_IMAGE" \
-        sh -c "pip install --no-cache-dir pykmip==$KMIP_VERSION && mkdir -p /etc/pykmip/policies && exec pykmip-server -f /work/server.conf" \
+        -v "$certs:/certs:ro" -v "$kdir:/work:ro" -v "$logs:/log" "$KMIP_IMAGE" \
+        sh -c "pip install --no-cache-dir pykmip==$KMIP_VERSION sqlalchemy==$KMIP_SQLALCHEMY && mkdir -p /etc/pykmip/policies && exec pykmip-server -f /work/server.conf -l /log/server.log" \
         >/dev/null
     wait_for "pykmip" 60 docker exec "$KMIP_NAME" python -c \
         'import socket,sys; s=socket.socket(); sys.exit(s.connect_ex(("127.0.0.1",5696)))'
@@ -151,10 +166,20 @@ svc_kmip_up() {
         echo "DITTOFS_TEST_KMIP_CERT=$certs/client-cert.pem"
         echo "DITTOFS_TEST_KMIP_KEY=$certs/client-key.pem"
         echo "DITTOFS_TEST_KMIP_CA=$certs/ca-cert.pem"
+        echo "DITTOFS_TEST_KMIP_CA_KEY=$certs/ca-key.pem"
+        echo "DITTOFS_TEST_KMIP_LOG=$logs/server.log"
         docker exec "$KMIP_NAME" python /work/provision.py
     } >"$STATE/kmip.env.tmp"
     mv "$STATE/kmip.env.tmp" "$STATE/kmip.env"
     info "pykmip $KMIP_VERSION on 127.0.0.1:5696 only (environment: $STATE/kmip.env)"
+}
+
+# kmip_mounts_ours CERTS LOGS: whether the running PyKMIP container mounts
+# CERTS and LOGS, so it is this checkout's server and not another's.
+kmip_mounts_ours() {
+    local mounts
+    mounts=$(docker inspect -f '{{range .Mounts}}{{.Source}}|{{end}}' "$KMIP_NAME" 2>/dev/null) || return 1
+    [[ "|$mounts" == *"|$1|"* && "|$mounts" == *"|$2|"* ]]
 }
 
 # kmip_certs DIR: the CA, server and client certificates PyKMIP and the Go
@@ -221,7 +246,7 @@ cmd_services() {
         down)
             for s in "${which[@]}"; do
                 docker rm -f "$(svc_name "$s")" >/dev/null 2>&1 || true
-                [[ "$s" == kmip ]] && rm -f "$STATE/kmip.env"
+                [[ "$s" == kmip ]] && rm -rf "$STATE/kmip.env" "$STATE/kmip-log"
                 info "stopped $s"
             done ;;
         status) svc_status ;;
