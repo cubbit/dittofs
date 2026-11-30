@@ -329,8 +329,10 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
      check period, until it succeeds or the context ends (R9). Before each retry, re-read the
      recorded sequence: once another writer has moved it past `r + 1`, drop this put and start
      again from 1, so a stale put never retries over a newer one.
-  5. `GetControl` again and require `r + 1` under a MAC that verifies (R11); anything else starts
-     again from 1.
+  5. `GetControl` again and require the bytes this writer put (R11): a claim whose commit was
+     lost lets a second writer claim and put the same sequence, so the sequence alone does not
+     show this writer's put landed. Anything else re-reads the recorded sequence: moved past
+     `r + 1`, start again from 1 at once; still `r + 1`, wait as step 4 does, then start again.
   6. In `Update`, require the recorded sequence to still be `r + 1` and write the change; another
      writer having moved it starts again from 1, recomputing the change against what is then
      current.
@@ -661,9 +663,13 @@ docs/internals/rfcs/rfc-5-transforms.md  T8.3  §8.3's suites line names FuzzKey
     skips the repair, R10).
   - Two writers of one namespace on two providers over one `Records` and one store, the first
     paused after its put while the second runs to the end, then released: the first's read-back
-    finds the second's sequence and starts again, both changes end in the last version, and no
-    sequence was put twice (catches a missing second read-back, or a writer that drops another's
-    record, R1, R2, R11).
+    finds the second's object and starts again, both changes end in the last version, and no
+    sequence was put twice (catches a writer that drops another's record, or commits a claim
+    another writer moved, R1, R2).
+  - The writer's own put overwritten by an older version before its read-back: the change is not
+    served while the bucket holds the older version, and the writer waits, repairs and puts the
+    change again before it commits (catches a writer that commits without reading back its own
+    bytes, R11).
   - The claim's commit lost after its put landed, by `kvtest.FaultKV` failing the claim's `Update`
     beneath `kvstore` over `badgerkv` after the test has put the object at the next sequence
     itself: the next writer takes the bucket's sequence and writes above it (catches a namespace
