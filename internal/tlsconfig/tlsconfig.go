@@ -223,6 +223,14 @@ func (r *CertReloader) reload() (certMod, keyMod time.Time, err error) {
 // reparsed at most once a second, so neither a file a platform is mid-copy
 // into (whose tick the finished file can share) nor a deleted one burns a
 // parse and a log line on every handshake.
+//
+// decision: the once-a-second cap applies to a parse that would succeed
+// too, so a rotation lands on the pair a later handshake inside that second
+// still holds: the old pair verifies against every client that has not
+// rotated with it, and the cap is what keeps a mid-copy file from burning a
+// parse on every handshake. Overturned if a rotation must reach the first
+// handshake after it with no window: then a changed pair is parsed on every
+// handshake, and the mid-copy cost comes back with it.
 func (r *CertReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if r.changed() && r.due() {
 		r.attempt()
