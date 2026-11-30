@@ -30,7 +30,7 @@ suites:
       - go vet ./...
       # Tagged tests compile in no other check, so one could stop compiling without anything
       # going red. None of these tags excludes another.
-      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,adapter_conformance,init_rows_pending,foundationdb ./...
+      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,adapter_conformance,init_rows_pending,foundationdb ./...
       # The adapters run on every platform a node does, and their socket code differs by
       # platform, so they are vetted for Windows and macOS beside the host's own.
       - { sh: 'for os in windows darwin; do GOOS=$os go vet ./pkg/adapter/... ./pkg/resources/... ./internal/adapter/... || exit 1; done' }
@@ -113,12 +113,15 @@ suites:
           - go test -timeout=5m -run=^TestRegisterUnregisterAllocations$ ./pkg/journal/internal/reclaim/
       # The index built with a bug planted in its split and the truncate marker with one planted
       # past its size, which the model fuzz and the model's runs must find. The planted builds
-      # break the packages' other tests by design, so only these tests run.
+      # break the packages' other tests by design, so only these tests run. The journal fuzz's
+      # planted row wraps the model target's view to flip a read-back byte after a sync, and
+      # needs its tag only to keep that file out of untagged runs.
       journal-plant:
         cmd:
           - go test -tags=journal_plant_split -timeout=2m -run=^TestFuzzFindsPlantedSplit$ ./pkg/journal/internal/index/
           - go test -tags=journal_plant_split,journal_conformance -timeout=10m -run=^TestModelDataPathFindsPlantedSupersession$ ./pkg/journal/conformance/
           - go test -tags=journal_plant_truncate,journal_conformance,journal_model -timeout=10m -run=^TestModelManySeedsFindsPlantedTruncate$ ./pkg/journal/conformance/
+          - go test -tags=journal_plant_fuzz -count=1 -timeout=2m -run=^TestJournalFuzzFindsPlantedBug$ ./pkg/journal/
       # The journal's allocation checks, which the race detector makes unmeasurable, so the race
       # leg of journal-conformance excludes them with -skip and this cell enforces them instead:
       # the counted calls of RFC 1 §9.7, running without -race, where allocation counting works,
@@ -141,6 +144,9 @@ suites:
       # The transforms' allocation checks, which skip under -race, run by name.
       transform-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./pkg/transform/...
+      # The remote tier recorders' allocation checks, which skip under -race.
+      remote-allocs:
+        cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/
       # The architecture rules, the CLI reference check and the scan for environment names the
       # start refuses read the whole module, so a change anywhere can break them, and the OpenAPI
       # document check reads openapi.json, a file that is no Go package's; with no {packages},
@@ -164,8 +170,10 @@ suites:
       - go test -run=^$ -fuzz=^FuzzLZ4Decode$ -fuzztime=10m ./pkg/transform/compress/lz4/
       - go test -run=^$ -fuzz=^FuzzZstdDecode$ -fuzztime=10m ./pkg/transform/compress/zstd/
       - go test -run=^$ -fuzz=^FuzzGet$ -fuzztime=10m ./pkg/remote/codec/
-      - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
-    timeout: { test: 45m, cell: 50m }
+      - go test -run=^$ -fuzz=^FuzzJournal$ -fuzztime=10m -fuzzminimizetime=0 ./pkg/journal/
+      - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s
+" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
+    timeout: { test: 55m, cell: 60m }
   # The journal's conformance checks, behind their own tag: they fail until the journal they
   # check is written, and each failure is a known one, so the unit suite would turn red on them.
   journal-conformance:

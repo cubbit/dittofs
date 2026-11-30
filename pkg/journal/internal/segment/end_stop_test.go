@@ -66,8 +66,8 @@ func endStopEndsSegment(t *testing.T, e rollEnv, rec *endRecorder, fail error) c
 
 // TestEndASecondFailureInARowStopsTheStream checks RFC 1 §5.4's stop: a
 // stream that took its spare to leave a failed segment meets a failure in
-// it before any sync there has succeeded, and the stream stops — the
-// second segment's event names the stop, every later Append answers
+// it before any sync there has succeeded, and the stream stops — every
+// later Append answers
 // ErrStreamStopped wrapping the second failure, and no third spare is
 // taken: the pool's ready count and the seam's create and write counts are
 // exactly what the two takes left them.
@@ -123,7 +123,7 @@ func TestEndASecondFailureInARowStopsTheStream(t *testing.T) {
 	if state, err := e.set.State(2); err != nil || state != segment.Ended {
 		t.Fatalf("the second segment's state is %v, %v, want Ended", state, err)
 	}
-	// The second segment's event names the stop; the first segment's own
+	// The second segment's event follows the first segment's own, which
 	// stands in the recorder ahead of it.
 	evs := rec.awaitCount(t, 2, "the end of the second failed append")
 	ev := evs[len(evs)-1]
@@ -132,9 +132,6 @@ func TestEndASecondFailureInARowStopsTheStream(t *testing.T) {
 	}
 	if !errors.Is(ev.Err, syscall.EIO) {
 		t.Fatalf("the event's error is %v, want the fault's EIO", ev.Err)
-	}
-	if !ev.Stopped {
-		t.Fatal("the event does not name the stream stopped, want Stopped: a second segment in a row failed before any sync in it succeeded")
 	}
 
 	// Every later Append answers ErrStreamStopped, wrapping the second
@@ -220,14 +217,12 @@ func TestEndAFailureAfterTheSparesFirstSyncRolls(t *testing.T) {
 		t.Fatalf("disarming the write fault: %v", err)
 	}
 
-	// The event is handed over, and it names no stop.
+	// The event is handed over, and the stream rolls: the spare's first sync
+	// succeeded before the failure, so the failure is no second refusal.
 	evs := rec.awaitCount(t, 2, "the end of the synced spare's failed append")
 	ev := evs[len(evs)-1]
 	if ev.Segment != core.SegmentID(2) {
 		t.Fatalf("the event names segment %d, want the second segment 2", ev.Segment)
-	}
-	if ev.Stopped {
-		t.Fatal("the event names the stream stopped, want it rolling: the spare's first sync succeeded before the failure")
 	}
 
 	// The next append rolls to a third segment, and is served.
@@ -275,9 +270,6 @@ func TestEndASealWhoseRecordSyncSucceededInTheSpareIsNotASecondRefusal(t *testin
 	if ev.Segment != 2 || ev.Cause != segment.EndSeal {
 		t.Fatalf("the event is %+v, want the seal's end of segment 2", ev)
 	}
-	if ev.Stopped {
-		t.Fatal("the event names the stream stopped, want it rolling: the seal's record sync succeeded in the spare")
-	}
 	nh, nbody := streamWriteHeader(streamFileID(5), 0, streamTestBody(64, 0x13), 7, core.Version{Counter: 5})
 	if p := streamAppendWrite(t, endStopStreamEnv(e), nh, nbody); p.Loc.Segment != 3 {
 		t.Fatalf("the append after the seal landed in segment %d, want 3", p.Loc.Segment)
@@ -286,7 +278,7 @@ func TestEndASealWhoseRecordSyncSucceededInTheSpareIsNotASecondRefusal(t *testin
 
 // TestEndEROFSStopsTheStream checks the read-only half of RFC 1 §5.4: a
 // failure an EROFS carries, wherever it lands, stops the stream with the
-// end — the event says so — and the next append takes no spare at all.
+// end, and the next append takes no spare at all.
 func TestEndEROFSStopsTheStream(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -313,17 +305,13 @@ func TestEndEROFSStopsTheStream(t *testing.T) {
 		t.Fatalf("disarming the write fault: %v", err)
 	}
 
-	// The event names the stop: an EROFS failure ends the stream's rolling
-	// wherever it met it.
+	// The EROFS failure ends the stream's rolling wherever it met it.
 	ev := rec.awaitOne(t, "the end of the EROFS append")
 	if ev.Segment != landed.Loc.Segment {
 		t.Fatalf("the event names segment %d, want the ended one 1", ev.Segment)
 	}
 	if !errors.Is(ev.Err, syscall.EROFS) {
 		t.Fatalf("the event's error is %v, want the fault's EROFS", ev.Err)
-	}
-	if !ev.Stopped {
-		t.Fatal("the event does not name the stream stopped, want Stopped: an EROFS says the journal calls would keep failing")
 	}
 
 	// The next Append answers ErrStreamStopped with the EROFS wrapped in it,
@@ -358,8 +346,8 @@ func TestEndEROFSStopsTheStream(t *testing.T) {
 // TestEndASealThatFoundAnEROFSSyncStopsTheStream checks RFC 1 §5.4's
 // read-only rule against a seal that finds the failure: a Sync failed with
 // EROFS, and the Seal that follows ends the segment before any End request
-// arrives. The seal's event carries the sync's EROFS and names the stop, and
-// the next append takes no spare.
+// arrives. The seal's event carries the sync's EROFS, and the next append
+// takes no spare.
 func TestEndASealThatFoundAnEROFSSyncStopsTheStream(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -388,9 +376,6 @@ func TestEndASealThatFoundAnEROFSSyncStopsTheStream(t *testing.T) {
 	if !errors.Is(ev.Err, syscall.EROFS) {
 		t.Fatalf("the event's error is %v, want the sync's EROFS in its chain", ev.Err)
 	}
-	if !ev.Stopped {
-		t.Fatal("the event does not name the stream stopped, want Stopped: an EROFS says the journal calls would keep failing")
-	}
 	ch, cb := streamWriteHeader(streamFileID(3), 0, streamTestBody(64, 0x66), 7, core.Version{Counter: 3})
 	if _, err := e.s.Append(ch, cb); !errors.Is(err, segment.ErrStreamStopped) {
 		t.Fatalf("the Append after the EROFS = %v, want ErrStreamStopped", err)
@@ -406,9 +391,6 @@ func TestEndAnEROFSRequestStopsTheStreamOverAnAlreadyEndedSegment(t *testing.T) 
 
 	e, rec := endStopBuilder(t)
 	seg := endStopEndsSegment(t, e, rec, syscall.EIO)
-	if ev := rec.one(t); ev.Stopped {
-		t.Fatal("the first end names the stream stopped, want it rolling after an EIO")
-	}
 	if err := e.s.End(seg, syscall.EROFS); err != nil {
 		t.Fatalf("End over the ended segment = %v, want nil", err)
 	}
@@ -486,10 +468,70 @@ func TestEndAFailedSuccessorHeaderStopsTheStream(t *testing.T) {
 	}
 }
 
+// TestEndAStopWithNoEventStillNotifiesTheStopConsumer checks that the stream
+// tells its stop consumer about a stop whichever path made it: a failed
+// successor header write stops the stream and the spare it took ends with no
+// event, so the stop notification is the only word the consumer gets. The
+// notification carries the first cause wrapped in ErrStreamStopped, and a
+// later EROFS request over the ended segment neither fires it again nor
+// replaces the cause.
+func TestEndAStopWithNoEventStillNotifiesTheStopConsumer(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	e, rec := endStopBuilder(t)
+	var mu sync.Mutex
+	var stops []error
+	e.s.OnStop(func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		stops = append(stops, err)
+	})
+	stopped := func() []error {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]error(nil), stops...)
+	}
+
+	seg := endStopEndsSegment(t, e, rec, syscall.EIO)
+	if got := stopped(); len(got) != 0 {
+		t.Fatalf("stop notifications after a failure the stream rolls past = %v, want none", got)
+	}
+	if err := e.seam.Schedule(kit.Failing(kit.OpWrite, streamSegName(2), 1, syscall.EIO)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	ch, cbody := streamWriteHeader(streamFileID(3), 0, streamTestBody(64, 0x7d), 7, core.Version{Counter: 3})
+	if _, err := e.s.Append(ch, cbody); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("the Append whose successor header write failed = %v, want the fault's EIO", err)
+	}
+	if err := e.seam.Schedule(); err != nil {
+		t.Fatalf("disarming the write fault: %v", err)
+	}
+
+	got := stopped()
+	if len(got) != 1 {
+		t.Fatalf("stop notifications after the failed successor header = %v, want exactly one", got)
+	}
+	if !errors.Is(got[0], segment.ErrStreamStopped) || !errors.Is(got[0], syscall.EIO) {
+		t.Fatalf("the stop notification = %v, want ErrStreamStopped wrapping the header write's EIO", got[0])
+	}
+	endEventsStable(t, rec, "the spare the failed header write ended")
+	if n := rec.count(); n != 1 {
+		t.Fatalf("end events = %d, want 1: the spare ends with no event", n)
+	}
+
+	if err := e.s.End(seg, syscall.EROFS); err != nil {
+		t.Fatalf("End over the ended segment = %v, want nil", err)
+	}
+	got = stopped()
+	if len(got) != 1 || !errors.Is(got[0], syscall.EIO) || errors.Is(got[0], syscall.EROFS) {
+		t.Fatalf("stop notifications after a second stop = %v, want the one first EIO notification alone", got)
+	}
+}
+
 // TestEndRequestedSecondFailureStops checks the requested end's half of the
 // stop: the durability code ends a segment whose Sync failed, in the spare
 // the stream took to leave a failed segment, before any sync of that spare
-// has succeeded, and the requested end's event says the stream stopped.
+// has succeeded, and the requested end stops the stream.
 func TestEndRequestedSecondFailureStops(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -520,7 +562,7 @@ func TestEndRequestedSecondFailureStops(t *testing.T) {
 		t.Fatalf("the requested End of the sync-failed spare = %v, want nil", err)
 	}
 
-	// The requested end's event names the stop: no sync of the spare
+	// The requested end stops the stream: no sync of the spare
 	// succeeded before the failure, so the end is the second refusal the
 	// stream met in a row.
 	evs := rec.awaitCount(t, 2, "the requested end of the unsynced spare")
@@ -533,9 +575,6 @@ func TestEndRequestedSecondFailureStops(t *testing.T) {
 	}
 	if !errors.Is(ev.Err, syscall.EIO) {
 		t.Fatalf("the event's error is %v, want the caller's EIO", ev.Err)
-	}
-	if !ev.Stopped {
-		t.Fatal("the event does not name the stream stopped, want Stopped: the spare's first sync failed before any succeeded")
 	}
 
 	// The later appends answer the stop, and take nothing.
@@ -613,10 +652,7 @@ func TestEndAppenderAlreadyInsideTheRollIsStoppedAtTheLoopTop(t *testing.T) {
 	if err := e.seam.Schedule(); err != nil {
 		t.Fatal(err)
 	}
-	evs := rec.awaitCount(t, 2, "the second refusal's end")
-	if !evs[len(evs)-1].Stopped {
-		t.Fatal("the second refusal's event does not name the stop")
-	}
+	rec.awaitCount(t, 2, "the second refusal's end")
 
 	// Y wakes at the loop top and must answer the stop, not take a third
 	// spare: no further take happens, and segment 3 stays a spare.
@@ -760,9 +796,8 @@ func endStopHeldPair(t *testing.T, second error) (e rollEnv, rec *endRecorder, b
 // TestEndAnEROFSOnAStragglerOfAnEndedSegmentStopsTheStream checks RFC 1
 // §5.4's read-only rule for a write that fails after its segment was already
 // ended: C's EIO ends segment 1 with B still writing, then B's write fails
-// with EROFS. The device is read-only whichever write met it first, so the
-// one event the segment hands over names the stop and the next Append
-// answers ErrStreamStopped, with no spare taken.
+// with EROFS. The device is read-only whichever write met it first, so
+// the next Append answers ErrStreamStopped, with no spare taken.
 func TestEndAnEROFSOnAStragglerOfAnEndedSegmentStopsTheStream(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -774,9 +809,6 @@ func TestEndAnEROFSOnAStragglerOfAnEndedSegmentStopsTheStream(t *testing.T) {
 	}
 	if !errors.Is(ev.Err, syscall.EIO) {
 		t.Fatalf("the event's error is %v, want the first failure's EIO: the end is the first failure's", ev.Err)
-	}
-	if !ev.Stopped {
-		t.Fatal("the event does not name the stop, want Stopped: a straggler's EROFS says the device is read-only")
 	}
 
 	sparesBefore := e.pool.Counters().Spares
@@ -805,17 +837,14 @@ func TestEndAnEROFSOnAStragglerOfAnEndedSegmentStopsTheStream(t *testing.T) {
 // TestEndANonEROFSStragglerFailureDoesNotStopTheStream is the mirror: a
 // second write failing with EIO on a segment already ended is the same end,
 // not a second refusal — the rule counts segments the stream took, and a
-// straggler's write is in the segment the first failure ended. The event is
-// not Stopped and the next Append rolls onto a spare.
+// straggler's write is in the segment the first failure ended. The next
+// Append rolls onto a spare.
 func TestEndANonEROFSStragglerFailureDoesNotStopTheStream(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	e, rec, _, _ := endStopHeldPair(t, syscall.EIO)
 
-	ev := rec.awaitOne(t, "the end of the segment both failures met")
-	if ev.Stopped {
-		t.Fatal("the event names the stop, want it not Stopped: a second EIO in the same segment is no second refusal")
-	}
+	rec.awaitOne(t, "the end of the segment both failures met")
 
 	dh, dbody := streamWriteHeader(streamFileID(4), 0, streamTestBody(64, 0x66), 7, core.Version{Counter: 4})
 	p, err := e.s.Append(dh, dbody)
@@ -891,7 +920,7 @@ func TestEndSyncInFlightAcrossAFailureRollOwnsItsOwnSegment(t *testing.T) {
 
 	// The straddling sync's success does not reach the second-refusal word
 	// either: a failure in segment 2 before any sync of it has succeeded is
-	// the second refusal in a row, and the event must say the stream stopped.
+	// the second refusal in a row, and the stream stops.
 	if err := e.seam.Schedule(kit.Failing(kit.OpWrite, streamSegName(2), 1, syscall.EIO)); err != nil {
 		t.Fatal(err)
 	}
@@ -901,9 +930,13 @@ func TestEndSyncInFlightAcrossAFailureRollOwnsItsOwnSegment(t *testing.T) {
 	if err := e.seam.Schedule(); err != nil {
 		t.Fatal(err)
 	}
-	evs := rec.awaitCount(t, 2, "the second failure's end")
-	if ev := evs[len(evs)-1]; !ev.Stopped {
-		t.Fatalf("the event after a failure in the unsynced spare says Stopped=false, want true: the straddling sync proved nothing of segment 2 durable")
+	rec.awaitCount(t, 2, "the second failure's end")
+	// The straddling sync proved nothing of segment 2 durable, so the
+	// failure in the unsynced spare is the second refusal: the stopped
+	// stream answers a later append with the stop.
+	zh, zb := streamWriteHeader(streamFileID(7), 0, streamTestBody(64, 0x44), 7, core.Version{Counter: 7})
+	if _, err := e.s.Append(zh, zb); !errors.Is(err, segment.ErrStreamStopped) {
+		t.Fatalf("the Append after the second refusal = %v, want ErrStreamStopped", err)
 	}
 }
 
@@ -1037,9 +1070,6 @@ func TestEndSyncedSegmentBeforeItsFailureStopsOnTheSecondRefusal(t *testing.T) {
 	ev := evs[len(evs)-1]
 	if ev.Segment != core.SegmentID(2) {
 		t.Fatalf("the event names segment %d, want the second segment 2", ev.Segment)
-	}
-	if !ev.Stopped {
-		t.Fatal("the event does not name the stop, want Stopped: the first segment's sync proved nothing of the second one durable")
 	}
 
 	// The stopped stream answers every later append and takes no spare.

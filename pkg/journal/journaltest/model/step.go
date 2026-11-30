@@ -156,6 +156,13 @@ func (s Step) offer() (limit, widen int64) {
 	return offerLimits[s.Pick>>3%4], offerWidens[s.Pick>>5%4]
 }
 
+// CrashStep returns the crash step that simulates kind with arg: the bytes a
+// torn write keeps, or the seed of a reordering. It is the one packing of a
+// crash into a step, which crash reads back.
+func CrashStep(kind CrashKind, arg uint64) Step {
+	return Step{Op: OpCrash, Pick: uint8(kind), Off: int64(arg)}
+}
+
 // crash returns the crash a crash step simulates, and its argument: the bytes
 // a torn write keeps, or the seed of a reordering.
 func (s Step) crash() (CrashKind, uint64) {

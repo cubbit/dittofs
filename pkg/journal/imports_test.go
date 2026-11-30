@@ -19,6 +19,7 @@ const (
 	profPath    = modulePath + "/internal/prof"
 	simPath     = modulePath + "/pkg/sim"
 	xsysPath    = "golang.org/x/sys"
+	fuzzPath    = modulePath + "/test/fuzz"
 )
 
 // TestImportRule walks every package under this directory, internal, test and
@@ -40,6 +41,7 @@ const (
 //     test-clock and fault package in journaltest and conformance, whose
 //     checks build fault rules; they reach the clock only through the
 //     fixture;
+//   - the generic fuzz harness is allowed in test files only;
 //   - anything else is forbidden.
 //
 // Test files are checked like any other file, and so are files built only for
@@ -181,6 +183,11 @@ func forbidden(rel, kind, path string) string {
 			return ""
 		}
 		return "the set's clock package is allowed in journaltest only"
+	case within(path, fuzzPath):
+		if strings.Contains(kind, "test import") {
+			return ""
+		}
+		return "the fuzz harness is allowed in test files only"
 	case isStdlib(path):
 		return ""
 	default:

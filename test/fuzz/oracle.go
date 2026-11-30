@@ -29,8 +29,29 @@ func run[R, M any](t Target[R, M], env *Env, program Program) ([]M, string, erro
 		return nil, "", fmt.Errorf("fuzz: %s: new real component: %w", t.Name, err)
 	}
 
-	states := []M{t.NewModel()}
+	model := t.NewModel()
+	states := []M{model}
 	bound := cmp.Or(t.StepBound, defaultStepBound)
+
+	if t.Link != nil {
+		where := fmt.Sprintf("fuzz: %s: link", t.Name)
+
+		err := guard(bound, where, func() error {
+			t.Link(env, component, model)
+
+			return nil
+		})
+		if err != nil {
+			failed := &stepFailure{op: "link", err: fmt.Errorf("%s: %w", where, err)}
+
+			var by *stepFailure
+			if errors.As(err, &by) {
+				failed.check = by.check
+			}
+
+			return nil, "", failed
+		}
+	}
 
 	var trace strings.Builder
 	for i, step := range program {

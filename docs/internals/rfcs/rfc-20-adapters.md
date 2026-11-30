@@ -364,8 +364,9 @@ store, the health package (liveness reaches an adapter as `Deps.Watch`, §3.7),
 or another adapter. Two adapters that need the same helper — the ACL translation between a
 security descriptor or an NFSv4 ACL and the neutral ACL
 ([RFC 19 §5.1](rfc-19-authorization.md#5.1%20One%20translation%2C%20two%20spellings)),
-a time conversion — take it from a shared translation package that itself
-imports only neutral types.
+a time conversion — take it from the shared translation package,
+`internal/adapter/translate` (§4.9), which any adapter package may import and
+which itself imports only the standard library and `pkg/vfs`.
 
 A test **MUST** enforce this list from the import graph, and fail naming the
 package and the forbidden import (§7.1). A rule nobody checks drifts the first
@@ -4453,7 +4454,10 @@ generated `codec_gen.go` that imports more than those and its protocol's
 `wire.Decoder`, `wire.Encoder` or any function of that `wire`, imports that
 `wire` with a dot, or imports `encoding/binary`, since a command file touches
 no bytes (§5.1; an `ops` package's test files are held by neither rule); it
-may name `wire`'s other types, its constants and its variables. Once the
+may name `wire`'s other types, its constants and its variables. It fails
+`internal/adapter/translate` importing anything but the standard library and
+`pkg/vfs`, and lets every adapter package import it (§2.3, §4.9); a constructor
+under `pkg/` reaches it only through its protocol's packages. Once the
 plan's ledger rows for them land, it will also fail an `ops` file that calls
 a method of a `wire` type that reads or writes bytes, and a call of an entry
 method (`Root`, `SecInfo`, `ListShares`) outside the
