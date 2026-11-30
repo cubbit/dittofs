@@ -7,10 +7,9 @@ package params
 // Min and Max derived from it, the gear table it cuts under, how many top
 // bits of the fingerprint the boundary test reads before Target and from it on,
 // and the key its chunk IDs are hashed under.
-// The table and the key are held by pointer, so == tells two values apart by
-// their identity: two values built from the same Target and keys are not equal.
-// The pointer also keeps the key out of a printed or logged value: fmt and slog
-// print a nested pointer as its address.
+// The table and the key are held by pointer: == compares their identity, so two
+// values built from the same Target and keys are not equal, and fmt and slog
+// print the key as an address.
 type Settings struct {
 	target, min, max int
 	before, after    int

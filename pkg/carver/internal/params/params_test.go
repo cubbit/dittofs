@@ -36,7 +36,7 @@ func TestSettingsPrintsNoChunkIDKey(t *testing.T) {
 		"slog text": text.String(),
 		"slog json": js.String(),
 	}
-	needles := []string{"165 165", "a5a5", "A5A5", "0xa5, 0xa5", "pWlp"}
+	needles := []string{"165 165", "a5a5", "A5A5", "0xa5, 0xa5", "paWl"}
 	for form, out := range outputs {
 		for _, n := range needles {
 			if strings.Contains(out, n) {

@@ -1086,17 +1086,10 @@ func (t tester) run(test string, limit time.Duration) testRun {
 	return r
 }
 
-// withheld are the variables of dt's own environment that only the services it
-// starts read, never a test: a credential among them stays out of every cell.
-var withheld = []string{"LOCALSTACK_AUTH_TOKEN"}
-
-// cellEnviron is environ, as NAME=value, without the withheld variables: the
-// environment a cell inherits from dt.
+// cellEnviron is environ, as NAME=value, as a cell inherits it from dt: without
+// LOCALSTACK_AUTH_TOKEN, a credential for LocalStack itself that no test reads.
 func cellEnviron(environ []string) []string {
-	return slices.DeleteFunc(environ, func(kv string) bool {
-		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains(withheld, name)
-	})
+	return slices.DeleteFunc(environ, func(kv string) bool { return strings.HasPrefix(kv, "LOCALSTACK_AUTH_TOKEN=") })
 }
 
 // asRoot reports whether a cell's commands run as root through sudo: those of

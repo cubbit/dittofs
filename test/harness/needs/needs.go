@@ -209,8 +209,8 @@ var services = map[string]struct {
 	// neither 127.0.0.1 nor localhost when it downloaded its certificate.
 	// It is its own need, so only a suite that reads it needs that name to
 	// resolve, and each endpoint is named whole, so no other LOCALSTACK_
-	// variable is passed on, nor reaches a root cell's sudo command line;
-	// the run withholds LOCALSTACK_AUTH_TOKEN from every cell's environment.
+	// variable is passed on; the run withholds LOCALSTACK_AUTH_TOKEN from a
+	// cell's test commands.
 	"localstack-https": {prefixes: []string{"LOCALSTACK_HTTPS_ENDPOINT="}, address: "LOCALSTACK_HTTPS_ENDPOINT",
 		local: []string{"LOCALSTACK_HTTPS_ENDPOINT=https://localhost.localstack.cloud:4566"}, parse: urlAddress},
 	"kmip": {prefixes: []string{"DITTOFS_TEST_KMIP"}, address: "DITTOFS_TEST_KMIP_ENDPOINT", enabled: "DITTOFS_TEST_KMIP",

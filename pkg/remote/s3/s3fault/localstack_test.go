@@ -76,4 +76,16 @@ func TestLocalStackPinsTheProbedAddress(t *testing.T) {
 		_ = conn.Close()
 		t.Errorf("DialContext of %s, another address: connected, want it refused", other.Listener.Addr())
 	}
+
+	// A name no resolver answers still reaches the probed peer: the dial
+	// never resolves it again.
+	peer := srv.Listener.Addr().String()
+	conn, err := pinnedDial("pinned.invalid:4566", peer)(t.Context(), "tcp", "pinned.invalid:4566")
+	if err != nil {
+		t.Fatalf("pinned dial of pinned.invalid:4566: %v, want a connection to %s", err, peer)
+	}
+	if got := conn.RemoteAddr().String(); got != peer {
+		t.Errorf("pinned dial of pinned.invalid:4566 reached %s, want %s", got, peer)
+	}
+	_ = conn.Close()
 }

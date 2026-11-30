@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
@@ -51,13 +50,13 @@ func newLSRig(t *testing.T) *lsRig {
 	// Before the watch: its handshake is the process's first connection to
 	// the endpoint, which on some platforms leaves a descriptor open for the life of
 	// the process.
-	endpoint, roots := s3fault.LocalStack(t)
+	endpoint, transport := s3fault.LocalStack(t)
 	prof.Watch(t, prof.Options{})
 
-	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}
+	tr := transport()
 	t.Cleanup(tr.CloseIdleConnections)
 
-	r := &lsRig{endpoint: endpoint, roots: roots, admin: s3.New(s3.Options{
+	r := &lsRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, admin: s3.New(s3.Options{
 		Region:       "us-east-1",
 		BaseEndpoint: aws.String(endpoint),
 		UsePathStyle: true,

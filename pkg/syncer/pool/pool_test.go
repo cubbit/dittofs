@@ -40,21 +40,17 @@ func newSyncer(t *testing.T) syncer.Syncer {
 	return s
 }
 
-func TestNewAcceptsAConfigAtEachFloor(t *testing.T) {
+func TestNewAcceptsAConfigAtEachBound(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	cfg := validConfig()
 	cfg.FetchWorkers, cfg.Max, cfg.MaxDecodeLen, cfg.HeaderCap, cfg.BlockTarget = 1, 1<<20, 1<<20, 1, 1<<20
 	if s, err := pool.New(cfg); err != nil || s == nil {
 		t.Fatalf("New(%+v) = %v, %v; want a syncer and nil", cfg, s, err)
 	}
-}
 
-func TestNewAcceptsTheLargestBlockTarget(t *testing.T) {
-	prof.Watch(t, prof.Options{})
-	cfg := validConfig()
 	cfg.BlockTarget = 64 << 20
 	if s, err := pool.New(cfg); err != nil || s == nil {
-		t.Fatalf("New with BlockTarget %d = %v, %v; want a syncer and nil", cfg.BlockTarget, s, err)
+		t.Fatalf("New with the largest BlockTarget, %d = %v, %v; want a syncer and nil", cfg.BlockTarget, s, err)
 	}
 }
 

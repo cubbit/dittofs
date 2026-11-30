@@ -97,10 +97,10 @@ func pair(ctx context.Context, v view, a, b entity.NamespaceID, fa, fb update) (
 	both := make(chan struct{})
 	go func() { arrived.Wait(); close(both) }()
 
-	hold := func(runs *atomic.Int32, f update) func(uint64, []record) (uint64, []record, error) {
+	hold := func(runs *atomic.Int32, arrive func(), f update) func(uint64, []record) (uint64, []record, error) {
 		return func(seq uint64, rows []record) (uint64, []record, error) {
 			if runs.Add(1) == 1 {
-				arrived.Done()
+				arrive()
 				select {
 				case <-both:
 				case <-time.After(backstop):
@@ -115,14 +115,13 @@ func pair(ctx context.Context, v view, a, b entity.NamespaceID, fa, fb update) (
 	var ra, rb atomic.Int32
 	errs := make(chan error, 2)
 
-	// An Update that returns without running fn never arrives, so it is
-	// counted as arrived once it returns: the other stops holding at once,
-	// and the goroutine waiting on both ends.
+	// An Update that returns without running fn never arrives, so it arrives
+	// once it returns: the other stops holding at once, and the goroutine
+	// waiting on both ends. Each side arrives once, whichever comes first.
 	run := func(ns entity.NamespaceID, runs *atomic.Int32, f update) {
-		err := v.Update(ctx, ns, hold(runs, f))
-		if runs.Load() == 0 {
-			arrived.Done()
-		}
+		arrive := sync.OnceFunc(arrived.Done)
+		err := v.Update(ctx, ns, hold(runs, arrive, f))
+		arrive()
 		errs <- err
 	}
 	go run(a, &ra, fa)

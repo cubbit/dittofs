@@ -22,6 +22,10 @@ import (
 // certificate the endpoint served, and dials only the loopback address that
 // served it: the endpoint's name is resolved once, here, never again.
 //
+// decision: the pin holds only for transports built here. The S3 store's own
+// client dials the endpoint's name itself, trusting the pool alone, so a test
+// that hands it the pool gets no pin; pinning it needs a dial its Deps take.
+//
 // decision: with the variable unset it skips only outside CI. When CI is set
 // it fails, so a cell that lost its LocalStack can't stay green with every
 // test that needs it skipped. A root cell's sudo passes no CI, so this holds
