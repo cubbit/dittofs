@@ -625,3 +625,8 @@ func TestClientSendsNoExpressSession(t *testing.T) {
 		t.Errorf("the server saw %q (get: %v), want %q", seen, err, want)
 	}
 }
+
+// xmlError is an S3 error body carrying code, as a service answers a refused request.
+func xmlError(code string) string {
+	return `<?xml version="1.0" encoding="UTF-8"?><Error><Code>` + code + `</Code><Message>m</Message><RequestId>r</RequestId></Error>`
+}
