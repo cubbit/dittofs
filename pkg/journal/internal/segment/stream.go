@@ -330,7 +330,9 @@ type Stream struct {
 	// while no segment takes appends. It is stored under appendMu in the
 	// very section that moves any of its inputs (a reservation, a segment
 	// taking over, a seal's start, an end), so at every release of the lock
-	// it equals what the lock-held formula gives.
+	// it equals what the lock-held formula gives — except between a roll's
+	// install and the roller's own reservation, where it is zero: that room
+	// is the roller's record's before anyone else's.
 	room atomic.Int64
 
 	// idleClock is the clock the idle sealer installed, boxed so the
@@ -1454,7 +1456,12 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	s.tracker.reset(format.SegmentHeaderSize)
 	s.sealState = sealOpen
 	s.openSeg.Store(uint64(id))
-	s.room.Store(WriteRoom(s.set.cap, s.next, s.count))
+	// The new segment's room is the roller's first: the roll gate keeps every
+	// other append parked until the roller's own reservation, which stores
+	// the room it leaves. Published now, an admission would claim room the
+	// roller's already-admitted piece is about to fill, and size its own
+	// write one spare short.
+	s.room.Store(0)
 	// The new segment's own second-refusal state: the roll left a segment
 	// the stream ended — the one this segment replaces, whatever ended it,
 	// its own failure or its own seal's — so a failure in the new one
@@ -1531,8 +1538,8 @@ var appendParkHook func()
 // bytes the records took and the header before them, less the seal's reserve
 // over all the records the segment holds — this one included, were it appended
 // — rounded down to the 8-byte record grid, less a record's own header and body
-// bytes. Zero when the stream holds no active segment or nothing more fits;
-// never negative.
+// bytes. Zero when the stream holds no active segment or nothing more fits,
+// and while a roll's new segment waits for its roller's record; never negative.
 //
 // The read takes no lock and makes no I/O: it loads the figure each section
 // of appendMu that moves it stored before releasing the lock (see room), so

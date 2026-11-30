@@ -71,8 +71,8 @@ func TestStreamRoom(t *testing.T) {
 // TestStreamRoomFollowsTheSegmentsLife checks the room Room reads without the
 // append lock against every section that moves it: a reservation lowers it to
 // the stream's own fit figure, a seal and an end of the segment by a failed
-// write zero it, and the segment that takes over after a seal reports its own
-// room from its first record on.
+// write zero it, the segment a roll installs reads zero until the roller's
+// record is reserved, and it reports its own room from that record on.
 func TestStreamRoomFollowsTheSegmentsLife(t *testing.T) {
 	e := streamOver(t, streamCap, func(streamEnv) {})
 	fid := streamFileID(1)
@@ -94,15 +94,16 @@ func TestStreamRoomFollowsTheSegmentsLife(t *testing.T) {
 	}
 
 	// The roll the next append makes installs a segment before the append
-	// relocks for its reservation: Room read in that gap is the empty
-	// segment's own figure, which only the install stores.
+	// relocks for its reservation: Room read in that gap is zero, for the
+	// empty segment's room is the roller's record's first, and an admission
+	// reading it there would claim room that record is about to fill.
 	installed := int64(-1)
 	e.s.SetRolledHook(func() { installed = e.s.Room() })
 	h, body = streamWriteHeader(fid, 1000, make([]byte, 1000), 0, core.Version{Counter: 2})
 	second := streamAppendWrite(t, e, h, body)
 	e.s.SetRolledHook(nil)
-	if want := streamRoomOf(streamCap, format.SegmentHeaderSize, 1); installed != want {
-		t.Fatalf("after the roll installed a segment, before its first reservation, Room = %d, want %d", installed, want)
+	if installed != 0 {
+		t.Fatalf("after the roll installed a segment, before the roller's reservation, Room = %d, want 0", installed)
 	}
 	if second.Loc.Segment == first.Loc.Segment {
 		t.Fatalf("the append after the seal landed in the sealed segment %d", first.Loc.Segment)

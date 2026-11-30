@@ -30,9 +30,12 @@ func TestACloneReservesItsCopiesRecordBytes(t *testing.T) {
 	_, dst := f.File("dst")
 	want := bytes.Repeat([]byte{'s'}, n)
 	// Stop the refill so the clone has to finish with the spares it started
-	// with: the first make, the one the clone's hold kicks, parks here, and
-	// the pool's one worker makes nothing past it.
-	refill := f.Seam.HoldFirst(t, "allocate", "*")
+	// with: the first make parks here, and the pool's one worker makes nothing
+	// past it. Whether a make starts at all is the pool's call, not the
+	// clone's: the clone's hold raises the pool's goal only while it is open,
+	// and a clone whose copies fit the active segment takes no spare, so a
+	// pass the worker runs after the hold closed finds the pool at its goal.
+	f.Seam.HoldFirst(t, "allocate", "*")
 	if _, err := f.E.Write(t.Context(), f.Share.ID, src, 0, want, engine.WriteOpts{Done: func() {}}); err != nil {
 		t.Fatalf("write the source: %v", err)
 	}
@@ -40,13 +43,6 @@ func TestACloneReservesItsCopiesRecordBytes(t *testing.T) {
 	defer cancel()
 	if err := f.E.Clone(ctx, f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: n}); err != nil {
 		t.Fatalf("Clone of %d journal-held bytes: %v, want nil", n, err)
-	}
-	// The clone ran with the refill held: the make its hold kicked is parked
-	// at the seam, so the spares it rolled onto were the ones it started with.
-	select {
-	case <-refill.Reached():
-	case <-ctx.Done():
-		t.Fatalf("no spare make reached the held seam by the clone's end: %v", ctx.Err())
 	}
 	got := make([]byte, n)
 	if read, err := f.E.Read(ctx, f.Share.ID, dst, 0, got); read != n || err != nil {

@@ -110,20 +110,24 @@ func TestCore_SecondRefusedSpareDirSyncTurnsJournalReadOnly(t *testing.T) {
 	}
 
 	// Take every spare the pool readied, so the later refused take kicks a
-	// refill whose make meets the refused directory sync. Each make ends its
-	// pass at the failure, so at least one kicked make landed by the time
-	// the drained pool's first refused sync below is observed.
+	// refill whose make meets the refused directory sync. The takes' kicks
+	// coalesce into one running pass and one queued, and each make ends its
+	// pass at the failure, so the refill may already have met both refused
+	// syncs, and turned read-only, before the takes' loop returns: the count
+	// is read before the takes, not after, so the wait below sees the first
+	// refused sync whichever side of the loop's end it fell on.
+	dirs := seam.Calls(kit.OpSyncDir)
 	for range 2*testStreams + testOpeningSpares {
 		_, _ = c.pool.Take(segment.Content)
 	}
-	dirs := seam.Calls(kit.OpSyncDir)
 	waitIn(t, 30e9, "the first refused spare's directory sync", func() bool {
 		return seam.Calls(kit.OpSyncDir) > dirs
 	})
 
-	// The take over the emptied pool is refused and sends the kick whose
-	// make is the second refused spare in a row; the journal enters
-	// read-only with the device's refusal, which the state then names, and
+	// The take over the emptied pool is refused and sends a kick; the second
+	// refused spare in a row is that kick's make or the queued pass's that
+	// came before it, and the journal enters read-only with the device's
+	// refusal, which the state then names, and
 	// the pool's own read-only check stops every later make before any
 	// storage, so the seam's calls stand.
 	if _, err := c.pool.Take(segment.Content); err == nil {
