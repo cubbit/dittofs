@@ -1,0 +1,129 @@
+//go:build integration
+
+package codec
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/s3"
+	"github.com/cubbit/dittofs/pkg/remote/s3/s3fault"
+	"github.com/cubbit/dittofs/pkg/transform"
+	"github.com/cubbit/dittofs/pkg/transform/keystest"
+)
+
+// noCalls is an S3 Recorder that keeps nothing: the test asserts on the
+// codec's chunks and series, not the store's.
+type noCalls struct{}
+
+func (noCalls) Call(string, string, string, time.Duration, int64) {}
+func (noCalls) ConnOpened()                                       {}
+func (noCalls) ForeignKey()                                       {}
+func (noCalls) Capability(string, string, bool)                   {}
+
+// openS3 opens the S3 store on a fresh LocalStack bucket, every request
+// through the fault transport, with each put checksum stripped so the
+// capability check chooses the ETag and the store takes no checksum, as the
+// codec's put needs.
+func openS3(t *testing.T) (remote.Store, *s3fault.Transport) {
+	t.Helper()
+	endpoint, roots := s3fault.LocalStack(t)
+	b := s3fault.FreshBucket(t)
+
+	var tr *s3fault.Transport
+	c, err := s3.NewClient(s3.ClientConfig{
+		Endpoint:        endpoint,
+		Bucket:          b.Name,
+		AccessKeyID:     "test",
+		SecretAccessKey: "test",
+		TrustRoots:      roots,
+		Limit:           4,
+		MaxBlockSize:    256 << 10,
+	}, s3.Deps{
+		Logger:    slog.New(slog.DiscardHandler),
+		Recorder:  noCalls{},
+		Transport: func(rt http.RoundTripper) http.RoundTripper { tr = s3fault.New(rt, nil); return tr },
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	// ponytail: strips every put checksum so the store chooses the ETag,
+	// because the codec's put refuses a store that takes a checksum. Drop the
+	// strip and the ChecksumNone check once that put serves such a store, so
+	// the row runs on the checksum LocalStack itself offers.
+	tr.Inject(s3fault.Rule{Op: "PutObject"}, s3fault.StripHeaders("Content-Md5", "X-Amz-Sdk-Checksum-Algorithm",
+		"X-Amz-Checksum-Crc32", "X-Amz-Checksum-Crc32c", "X-Amz-Checksum-Crc64nvme", "X-Amz-Checksum-Sha1", "X-Amz-Checksum-Sha256"))
+
+	st, _, err := s3.Open(t.Context(), c, "ns/", remote.Mutable)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if got := st.Checksum(); got != remote.ChecksumNone {
+		t.Fatalf("the store takes checksum kind %v, want ChecksumNone, the ETag", got)
+	}
+	return st, tr
+}
+
+// A byte flipped past the envelope in a ranged get's reply from the S3 store
+// fails the chunk ErrCorrupt, counted as a hash failure, and yields no chunk;
+// the same get without the flip yields the chunk.
+func TestRangedGetOfAFlippedBodyOverS3(t *testing.T) {
+	st, tr := openS3(t)
+
+	recs := &records{m: map[remote.Name][]transform.Encoded{}, missing: fmt.Errorf("no block record: %w", remote.ErrNotFound)}
+	ch := newChain(t, keystest.NewMemory())
+	rec := &series{}
+	s, err := New(st, Config{
+		Namespace: testNS,
+		Chain:     ch,
+		ChunkID:   testChunkID,
+		Name:      testName,
+		Census:    recs.lookup,
+		MaxChunk:  64 << 10,
+		Version:   1,
+	}, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: tokens{&trace{}}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	pin, err := ch.Pin(t.Context(), testNS)
+	if err != nil {
+		t.Fatalf("Pin: %v", err)
+	}
+	t.Cleanup(pin.Release)
+	cs := chunks(4, 1000)
+	name := nameOf(pin, cs)
+	p := s.NewPut(name, testNonce, pin, seq(cs))
+	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+		t.Fatalf("Attempt: %v", err)
+	}
+	ranges, census := p.Stored()
+	recs.m[name] = census
+	want := ranges[2:3]
+
+	tr.Inject(s3fault.Rule{Op: "GetObject", Times: 1}, s3fault.FlipByte(want[0].Range.Len-1))
+	r := collect(s.Get(t.Context(), name, want, remote.Meter{}))
+	if len(r.chunks) != 0 || len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) {
+		t.Errorf("a ranged get of body 2, its last byte flipped, yielded %d chunks and %v, want no chunk and one ErrCorrupt", len(r.chunks), r.errs)
+	}
+	if _, f := rec.snapshot(); !slices.Equal(f, []string{"hash"}) {
+		t.Errorf("verification failures %q, want one hash", f)
+	}
+
+	r = collect(s.Get(t.Context(), name, want, remote.Meter{}))
+	if len(r.errs) != 0 || len(r.chunks) != 1 || r.chunks[0].Hash != cs[2].Hash || !bytes.Equal(r.chunks[0].Bytes, cs[2].Bytes) {
+		t.Errorf("the same ranged get unflipped yielded %d chunks and %v, want chunk 2", len(r.chunks), r.errs)
+	}
+	if _, f := rec.snapshot(); !slices.Equal(f, []string{"hash"}) {
+		t.Errorf("verification failures after the unflipped get %q, want still one hash", f)
+	}
+}
