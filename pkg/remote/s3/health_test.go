@@ -2,6 +2,7 @@ package s3
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -81,5 +82,31 @@ func TestHealthErrorsNameHealth(t *testing.T) {
 
 	if want := []string{"remote health put corrupt in transit"}; !slices.Equal(warns, want) {
 		t.Errorf("Warn records %q, want %q", warns, want)
+	}
+}
+
+// A get probe in MD5 mode, of a reply with no CRC32C, is checked as a control
+// get is, by its ETag's MD5: a healthy store reads healthy, and a body its ETag
+// does not hash is ErrTransient.
+func TestHealthGetInMD5ModeChecksTheETag(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, tc := range []struct {
+		why  string
+		body []byte
+		want error
+	}{
+		{"the body its ETag hashes", healthBody, nil},
+		{"a body its ETag does not hash", []byte("dittofs-health\n"), remote.ErrTransient},
+	} {
+		srv := tlsServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("ETag", md5ETag(healthBody))
+			_, _ = w.Write(tc.body)
+		}, false, nil)
+		s, _ := storeOn(t, srv, choice{proved: true, sum: remote.ChecksumMD5}, nil)
+
+		if err := s.Health(t.Context(), remote.DirGet); !errors.Is(err, tc.want) {
+			t.Errorf("Health(DirGet) in MD5 mode of %s, with no CRC32C = %v, want %v", tc.why, err, tc.want)
+		}
 	}
 }
