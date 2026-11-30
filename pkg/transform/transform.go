@@ -111,8 +111,8 @@ type Chain interface {
 	// with the provider's error, unchanged, when the current material cannot
 	// be read, or when a key service holds the master key that wraps ns's
 	// current data key in any state but active (RFC 5 Appendix B.1). In a
-	// namespace that encrypts, a chain with no encrypt stage is refused, since
-	// a read requires the stage there (RFC 5 §3.2).
+	// namespace that encrypts, a chain with no encrypt stage is refused with
+	// ErrNoEncryptStage, since a read requires the stage there (RFC 5 §3.2).
 	Pin(ctx context.Context, ns entity.NamespaceID) (Attempt, error)
 
 	// Decode undoes the transforms a body's envelope lists, looked up in the
@@ -170,3 +170,7 @@ var (
 	// ErrTooLarge is an output that would exceed its bound.
 	ErrTooLarge = errors.New("transform: output exceeds its bound")
 )
+
+// ErrNoEncryptStage is Chain.Pin's refusal of a chain with no encrypt stage in
+// a namespace that encrypts: the configuration's fault, which no retry clears.
+var ErrNoEncryptStage = errors.New("transform: chain has no encrypt stage")

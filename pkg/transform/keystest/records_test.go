@@ -173,15 +173,15 @@ func (v onePerKind) Update(ctx context.Context, ns entity.NamespaceID, fn func(u
 // the limit included.
 type raisesWhileBelow struct{ *Records }
 
-func (v raisesWhileBelow) RaiseWrapCount(_ context.Context, masterKeyID []byte, n, limit uint64) (bool, error) {
+func (v raisesWhileBelow) RaiseWrapCount(_ context.Context, masterKeyFP []byte, n, limit uint64) (bool, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	if v.counts[string(masterKeyID)] >= limit {
+	if v.counts[string(masterKeyFP)] >= limit {
 		return false, nil
 	}
 
-	v.counts[string(masterKeyID)] += n
+	v.counts[string(masterKeyFP)] += n
 
 	return true, nil
 }

@@ -15,7 +15,7 @@ import (
 
 // KeyRecords is the key provider's view of each namespace's key records,
 // NS‖ns‖key‖kind‖keyID, its key lock, NS‖ns‖keyseq‖target, each master
-// key's wrap count, MKW‖masterKeyID, and the store index NSR‖store‖ns
+// key's wrap count, MKW‖masterKeyFP, and the store index NSR‖store‖ns
 // (RFC 16 §4.2). A record's kind and state travel as RFC 5
 // Appendix B.2 names them and are stored as bytes; the rest of the record is
 // the provider's, stored as given. The state is a byte of its own so a block
@@ -76,8 +76,8 @@ func keySeqKey(ns entity.NamespaceID) []byte {
 	return keys.String(append(keys.ID([]byte{keys.KindNS}, ns[:]), keys.NSKeyseq), nil)
 }
 
-func wrapCountKey(masterKeyID []byte) []byte {
-	return keys.String([]byte{keys.KindMKW}, masterKeyID)
+func wrapCountKey(masterKeyFP []byte) []byte {
+	return keys.String([]byte{keys.KindMKW}, masterKeyFP)
 }
 
 // encodeKeyRecord returns a row's key and value: the value is the version,
@@ -297,11 +297,11 @@ func deletedWithKeys(r kv.Reader) ([]entity.NamespaceID, error) {
 	}
 }
 
-// RaiseWrapCount adds n to masterKeyID's wrap count if the sum stays at most
+// RaiseWrapCount adds n to masterKeyFP's wrap count if the sum stays at most
 // limit, and reports whether it did. The count is read tracked, so two raises
 // that race conflict and the loser runs again on the winner's count.
-func (k KeyRecords) RaiseWrapCount(ctx context.Context, masterKeyID []byte, n, limit uint64) (bool, error) {
-	key := wrapCountKey(masterKeyID)
+func (k KeyRecords) RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error) {
+	key := wrapCountKey(masterKeyFP)
 	var raised bool
 	err := k.s.kv.Update(ctx, func(tx kv.Txn) error {
 		raised = false

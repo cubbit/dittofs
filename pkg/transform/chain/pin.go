@@ -20,7 +20,7 @@ import (
 // every body it wrote would lack the stage Decode requires there (RFC 5 §3.2).
 func (c *chain) Pin(ctx context.Context, ns entity.NamespaceID) (transform.Attempt, error) {
 	if c.encrypts(ns) && !slices.ContainsFunc(c.steps, func(t transform.Transform) bool { return t.Stage() == transform.StageEncrypt }) {
-		return nil, fmt.Errorf("chain: namespace %s encrypts and the chain has no encrypt stage", ns)
+		return nil, fmt.Errorf("chain: namespace %s: %w", ns, transform.ErrNoEncryptStage)
 	}
 	current := make(map[string]keys.MaterialID)
 	material := make([][]keys.MaterialID, len(c.steps))

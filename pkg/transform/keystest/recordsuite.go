@@ -22,7 +22,7 @@ import (
 type view = interface {
 	Load(ctx context.Context, ns entity.NamespaceID) ([]record, error)
 	Update(ctx context.Context, ns entity.NamespaceID, fn func(seq uint64, rows []record) (uint64, []record, error)) error
-	RaiseWrapCount(ctx context.Context, masterKeyID []byte, n, limit uint64) (bool, error)
+	RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error)
 	Namespaces(ctx context.Context, store [16]byte) ([]entity.NamespaceID, error)
 }
 

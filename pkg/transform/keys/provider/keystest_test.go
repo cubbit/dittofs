@@ -416,19 +416,19 @@ func encodings(secret []byte) map[string]string {
 }
 
 // countedIDs passes every call through to the view beneath it and keeps the
-// master key IDs whose wrap counts were raised, the one value of the view a
-// test cannot read back.
+// master key fingerprints whose wrap counts were raised, the one value of the
+// view a test cannot read back.
 type countedIDs struct {
 	*faultyLoad
 	mu  sync.Mutex
 	ids [][]byte
 }
 
-func (c *countedIDs) RaiseWrapCount(ctx context.Context, masterKeyID []byte, n, limit uint64) (bool, error) {
+func (c *countedIDs) RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error) {
 	c.mu.Lock()
-	c.ids = append(c.ids, bytes.Clone(masterKeyID))
+	c.ids = append(c.ids, bytes.Clone(masterKeyFP))
 	c.mu.Unlock()
-	return c.faultyLoad.RaiseWrapCount(ctx, masterKeyID, n, limit)
+	return c.faultyLoad.RaiseWrapCount(ctx, masterKeyFP, n, limit)
 }
 
 // A planted data key, chunking key, master key and passphrase never reach a
@@ -552,10 +552,10 @@ func TestPlantedKeyNeverLeaks(t *testing.T) {
 		}
 	}
 	if len(records.ids) == 0 {
-		t.Fatal("no wrap count was raised, want its master key IDs to search")
+		t.Fatal("no wrap count was raised, want its master key fingerprints to search")
 	}
 	for i, id := range records.ids {
-		places[fmt.Sprintf("wrap count %d's master key ID", i)] = string(id)
+		places[fmt.Sprintf("wrap count %d's master key fingerprint", i)] = string(id)
 	}
 
 	for secret, b := range map[string][]byte{"the data key": dataKey, "the chunking key": chunkingKey, "the master key": master, "the passphrase": []byte(passphrase)} {

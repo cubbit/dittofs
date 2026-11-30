@@ -817,7 +817,7 @@ describes it. The record holds:
 | --- | --- |
 | `transforms` | the transforms, each a registered name and its settings, at most one per stage and listed in stage order ([§2.3](#2.3%20The%20chain%20order%20is%20fixed)) |
 | `materials` | the material provider and how to reach it; a reference to secret material, never the material itself ([RFC 13](rfc-13-configuration.md)). Required on every store configuration, since every namespace has an export key wrapped under a master key; where the master key must live is the key table's ([Appendix B.2](#B.2%20Keys)) |
-| `require` | transforms every body must carry ([§2.5](#2.5%20Reading%20needs%20no%20configuration%2C%20only%20material)); optional |
+| `require` | transforms every body must carry ([§2.5](#2.5%20Reading%20needs%20no%20configuration%2C%20only%20material)); optional. Every name it holds **MUST** be one of `transforms`, since a body carries only the transforms its chain applied ([§5.4](#5.4%20Changing%20an%20algorithm%20is%20adding%20a%20transform) on replacing one) |
 
 A change to the record governs the next write only ([§5.1](#5.1%20Configuration%20governs%20the%20next%20write)), with one exception.
 
@@ -1011,7 +1011,11 @@ A transform ID names an algorithm and its body format, not a library. So:
   later — registers a
   transform with a new ID, in the same stage, and its own material kind. The move is then [§5.1](#5.1%20Configuration%20governs%20the%20next%20write)
   and [§5.3](#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census): put it in the chain, and old bodies stay readable through their
-  envelopes until relocation retires the old transform.
+  envelopes until relocation retires the old transform. A `require` naming the
+  old transform drops it in the same change, since the chain no longer
+  configures it ([§3.2](#3.2%20Configuration)), and names the new one only once the census shows no
+  body lacks it ([§2.5](#2.5%20Reading%20needs%20no%20configuration%2C%20only%20material)). An encrypting namespace's implicit requirement is of
+  the stage, so it holds throughout.
 - **A new library for the same algorithm is not a change.** Replacing the
   library that implements AES-256-GCM (Go's `crypto/cipher`) keeps the ID, provided it produces
   identical bodies. The transform's fixtures ([§4](#4.%20Writing%20a%20custom%20transform), item 7) decide, and a library
@@ -1466,9 +1470,10 @@ invocations. The key-file provider enforces it inside the wrap call itself: ever
 under a master key first raises that key's count of wraps by a conditional
 write, before the wrap's bytes are used, so a crash can only overcount, and the
 call refuses a wrap at 2³² with an error asking for a master-key rotation
-([B.3](#B.3%20Rotation)). The count is one server-wide row per master-key
-version (`MKW‖masterKeyID`, [RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)), not one per namespace, so the wraps of
-every namespace under one key add up. Every wrap counts: each key record written
+([B.3](#B.3%20Rotation)). The count is one server-wide row per master key,
+keyed by the key's fingerprint ([§2.5](#2.5%20Reading%20needs%20no%20configuration%2C%20only%20material)), so it belongs to the key's bytes
+(`MKW‖masterKeyFP`, [RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)), and not one per namespace, so the wraps
+of every namespace under one key add up. Every wrap counts: each key record written
 (a key created, a data key rotated, a master key re-wrapping every record), a
 salvage key's wrap, and the escrow check's test record ([B.2](#B.2%20Keys)).
 At 10⁴ namespaces with a few keys each, every write retried, and salvage

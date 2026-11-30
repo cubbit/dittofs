@@ -215,18 +215,18 @@ func (r *Records) commitLocked(ns entity.NamespaceID, seen, seq uint64, out []re
 	return true
 }
 
-// RaiseWrapCount adds n to masterKeyID's wrap count if the sum stays at most
+// RaiseWrapCount adds n to masterKeyFP's wrap count if the sum stays at most
 // limit, and reports whether it did.
-func (r *Records) RaiseWrapCount(_ context.Context, masterKeyID []byte, n, limit uint64) (bool, error) {
+func (r *Records) RaiseWrapCount(_ context.Context, masterKeyFP []byte, n, limit uint64) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	count := r.counts[string(masterKeyID)]
+	count := r.counts[string(masterKeyFP)]
 	if n > limit || count > limit-n {
 		return false, nil
 	}
 
-	r.counts[string(masterKeyID)] = count + n
+	r.counts[string(masterKeyFP)] = count + n
 
 	return true, nil
 }

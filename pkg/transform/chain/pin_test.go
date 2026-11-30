@@ -404,8 +404,8 @@ func TestPinRefusesAnEncryptingNamespaceWithoutEncryptStage(t *testing.T) {
 		before := p.Calls()
 		a, err := c.Pin(ctx, tc.ns)
 		switch {
-		case tc.refused && (err == nil || a != nil || !strings.Contains(err.Error(), "no encrypt stage")):
-			t.Errorf("Pin(%v) of namespace %s = %v, %v, want no attempt and the refusal for its missing encrypt stage", tc.cfg, tc.ns, a, err)
+		case tc.refused && (a != nil || !errors.Is(err, transform.ErrNoEncryptStage)):
+			t.Errorf("Pin(%v) of namespace %s = %v, %v, want no attempt and transform.ErrNoEncryptStage", tc.cfg, tc.ns, a, err)
 		case tc.refused && p.Calls() != before:
 			t.Errorf("Pin(%v) of namespace %s asked the provider %d times before its refusal, want none", tc.cfg, tc.ns, p.Calls()-before)
 		case !tc.refused && (err != nil || a == nil):
