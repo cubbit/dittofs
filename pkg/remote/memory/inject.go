@@ -235,8 +235,9 @@ func (w *Wrapper) put(ctx context.Context, name remote.Name, body io.Reader, siz
 }
 
 func (w *Wrapper) get(ctx context.Context, name remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
-	// A closed store refuses before any fault, and records the call.
-	if w.s.closed.Load() {
+	// A closed store, and a range of no bytes, refuse before any fault, as
+	// before any request, and record the call.
+	if w.s.closed.Load() || emptyRange(r) {
 		return w.s.Get(ctx, name, r)
 	}
 

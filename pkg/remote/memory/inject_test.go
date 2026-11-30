@@ -631,3 +631,16 @@ func TestConformanceUnderARuleThatNeverFires(t *testing.T) {
 		return sub
 	})
 }
+
+// A range of no bytes is refused before any fault, as before any request: a
+// Fail on every call does not hide ErrInvalid.
+func TestAnEmptyRangeRefusesBeforeAFault(t *testing.T) {
+	_, w := wrapped()
+	w.Inject(memory.Rule{}, memory.Fail(remote.ErrTransient))
+
+	for _, r := range []remote.Range{{Off: 1}, {Off: -1, Len: 1}} {
+		if _, _, err := w.Get(t.Context(), blockA, r); !errors.Is(err, remote.ErrInvalid) || errors.Is(err, remote.ErrTransient) {
+			t.Errorf("get of %+v under Fail: %v, want ErrInvalid alone", r, err)
+		}
+	}
+}

@@ -194,7 +194,7 @@ func (s *Store) Get(ctx context.Context, name remote.Name, r remote.Range) (_ io
 
 	// A range of no bytes is the caller's error, refused before the block or
 	// the context is looked at, as a store refuses it before any request.
-	if r != (remote.Range{}) && (r.Off < 0 || r.Len <= 0) {
+	if emptyRange(r) {
 		return nil, remote.StoredSum{}, fmt.Errorf("memory: get of %+v: %w", r, remote.ErrInvalid)
 	}
 
@@ -221,6 +221,12 @@ func (s *Store) Get(ctx context.Context, name remote.Name, r remote.Range) (_ io
 	}
 
 	return &reader{r: bytes.NewReader(bytes.Clone(b)), done: done}, remote.StoredSum{}, nil
+}
+
+// emptyRange reports whether r asks for no bytes, or for bytes before the
+// block's start: never the zero Range, which is the whole block.
+func emptyRange(r remote.Range) bool {
+	return r != (remote.Range{}) && (r.Off < 0 || r.Len <= 0)
 }
 
 // Close marks the store closed: every later call but Close is refused with
