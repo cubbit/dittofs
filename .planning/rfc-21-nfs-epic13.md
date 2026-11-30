@@ -156,7 +156,7 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies | T13.1, T13.2, T13.9, T13.12, T13.3, T13.6 | knfsd's captures with the Linux client and a real KDC, decrypted under the test realm's committed keytab (D13); RFC 2203's layouts written by hand; RFC 4121's tokens checked against the Linux client's and knfsd's; real TCP over loopback. A real KDC with a kernel client runs at `e2e/kerberos`, E16's |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T13.10, T13.12, T13.3, T13.4, T13.5, T13.7 | RFC 21 §10's `ponytail:` on the cap and idle timeout at the table's constants; the `decision:` markers of §4 at their sites; `stages.go`'s marker on `RPCSEC_GSS` removed with the refusal it explains |
 | rule 10, a test must be able to fail | all | each test names the break it catches; a forged call is asserted on the table's state and on the service never called, not only on the status |
-| rule 11, a symbol is exported only if an interface uses it | T13.2, T13.9, T13.10, T13.11, T13.12, T13.3, T13.5 | `gss`'s `Mechanism`, `Context`, `Kerberos`, `Exchanges` and `Identity` (RFC 20 §4.4), and `gsstest`'s initiator, for `nfs/protocol`, `nfsclient` and SMB's sign-in; `gss.Context`'s `MIC`, `VerifyMIC`, `Wrap` and `Unwrap` for `nfs/protocol` (RFC 20 §4.4, Q3); `gss`'s `WrapHeadroom` and `WrapTailroom`, the room `Wrap` seals a message in, for T13.6's `ReplyLen` (R26); `wire`'s GSS codec for `nfs/protocol` and `nfsclient`; `nfsclient`'s GSS calls for every later Kerberos row; nothing else |
+| rule 11, a symbol is exported only if an interface uses it | T13.2, T13.9, T13.10, T13.11, T13.12, T13.3, T13.5 | `gss`'s `Mechanism`, `Context`, `Kerberos`, `Exchanges` and `Identity` (RFC 20 §4.4), and `gsstest`'s initiator, for `nfs/protocol`, `nfsclient` and SMB's sign-in; `gss`'s wrong-mechanism sentinel for `nfs/protocol` (D10); `gss.Context`'s `MIC`, `VerifyMIC`, `Wrap` and `Unwrap` for `nfs/protocol` (RFC 20 §4.4, Q3); `gss`'s `WrapHeadroom` and `WrapTailroom`, the room `Wrap` seals a message in, for T13.6's `ReplyLen` (R26); `wire`'s GSS codec for `nfs/protocol` and `nfsclient`; `nfsclient`'s GSS calls for every later Kerberos row; nothing else |
 | rule 12, each subtask creates only what it declares | all | `gss.Context` gains `MIC` and `VerifyMIC` with T13.12 and `Wrap` and `Unwrap` with T13.3, each with its vectors; the codec lands with its fuzz target and its first consumer's vectors; the table with its state-machine tests before the stage that drives it; the control table with `INIT`, its first row |
 | rule 13, translate, never decide | T13.11, T13.5, T13.7 | a GSS call becomes a neutral `Identity` by a pure function of the context and the client's address, `gss.Identity`, the protocol setting `Protection` (R16, R46, D9); the adapter maps no principal and decides no privilege, and §8.1's answers come from resolution (R19) |
 | rule 14, nothing deferred is lost | all | §1.2 names the owner of each part of an obligation this epic leaves out, §9 the assumptions and gaps |
@@ -205,7 +205,7 @@ subtasks and tests can cite them.
 | --- | --- | --- | --- | --- |
 | R11 | The `RPCSEC_GSS` control procedures, `INIT`, `CONTINUE_INIT` and `DESTROY`, are routed by the RPC router, `INIT` and `CONTINUE_INIT` to `gss.Exchanges`; the context table and sequence window are the NFS adapter's, in `nfs/protocol`, in memory only | MUST | RFC 20 §4.4 (the pieces table) | T13.4, T13.5 |
 | R12 | The ticket reaches the service's `SignIn` as an AP-REQ for the NFS service name with the connection's address as its `Client`; the adapter holds only the result, opens no connection to a KDC and reads no keytab. A ticket for another service name, `cifs/` over NFS among them, is refused by `SignIn` and answered as R13 says | MUST | RFC 20 §4.4; RFC 18 §3.1, §3.3 | T13.5 |
-| R13 | Every error `SignIn` returns, `ErrLogonFailure`, `ErrInvalid` or `ErrUnavailable`, is answered by an accepted `rpc_gss_init_res` carrying the GSS major status D10 maps it to, and never becomes an anonymous or guest context | MUST NOT | RFC 20 §4.4 (failure handling); RFC 18 §3.1; RFC 21 §11.5 (`ErrLogonFailure`) | T13.5 |
+| R13 | Every failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`, whether `SignIn` returned `ErrLogonFailure`, `ErrInvalid` or `ErrUnavailable` or the exchange itself refused it, is answered by an accepted `rpc_gss_init_res` carrying the GSS major status D10 maps it to, and never becomes an anonymous or guest context | MUST NOT | RFC 20 §4.4 (failure handling); RFC 18 §3.1; RFC 21 §11.5 (`ErrLogonFailure`) | T13.5 |
 | R14 | The evidence `SignIn` returned is the context's for its life: every call on the context acts as that principal, and the adapter never maps the name again | MUST NOT | RFC 18 §3.1 (evidence is bound) | T13.5 |
 | R15 | Nothing of a GSS context reaches the core but the `Identity` `SignIn` returned: its keys and window stay on the node | invariant | RFC 21 §11.1 (GSS contexts); RFC 20 §4.4 | T13.5 |
 
@@ -218,7 +218,7 @@ subtasks and tests can cite them.
 | R18 | Any cache keyed on identity carries every field the `Identity` has: the duplicate-request cache never answers one context's call with another context's reply | MUST | RFC 20 §4.4 | T13.5 |
 | R19 | The adapter maps no principal to IDs, applies no squash and decides no privilege: over `RPCSEC_GSS`, an `admin` grant and a Kerberos name linked to root reach privilege only through resolution | MUST NOT | RFC 20 §4.4; RFC 21 §8.1 (which NFS callers are privileged) | T13.5, T13.7 |
 | R20 | The credential is decoded with the RPC header only as its `opaque_auth` envelope; an `RPCSEC_GSS` credential's body is judged by the GSS stage, at unwrap | MUST | RFC 21 §11 (decoding), §11.1 (where they are judged) | T13.2, T13.5 |
-| R21 | An `RPCSEC_GSS` credential whose body does not decode inside its opaque is rejected `AUTH_BADCRED` and runs nothing, never treated as anonymous; the scaffold's refusal of every `RPCSEC_GSS` credential is withdrawn | MUST | RFC 21 §11.1 (refused credentials) | T13.5 |
+| R21 | An `RPCSEC_GSS` credential whose body does not decode inside its opaque, or whose version is not 1, on every call, context creation included, is rejected `AUTH_BADCRED` and runs nothing, never treated as anonymous; the scaffold's refusal of every `RPCSEC_GSS` credential is withdrawn | MUST | RFC 21 §11.1 (refused credentials), §10 (the version decision) | T13.5 |
 | R40 | A machine principal (`host/` or `nfs/`, no record) sets up a context as any principal does, and its calls act on files as the share's anonymous principal through resolution, the adapter adding nothing (R19) | test row | RFC 18 §2.4 (machine principal); E8's §1.2 | T13.5 |
 
 **Integrity, privacy and their answers**
@@ -247,7 +247,7 @@ subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R34 | "§10 context table": a `DESTROY` with a corrupted header MIC refused and the context still usable; a call above the window whose verifier fails `CREDPROBLEM` and the window unchanged, so a call at the old window's top still runs; a call at `MAXSEQ` `CTXPROBLEM` and the context gone; with the table's count cap set to four and a pool that holds every context, one principal opening a fifth evicts its own oldest, never another's; with the pool at the fixed cost plus one `INIT`'s bound, a second `INIT` while the first is held in `SignIn` answered `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` (nothing charged; the held `INIT`, once released, still builds, since it was admitted, not retried) and nothing evicted; with the pool at the fixed cost plus four trimmed sizes plus one bound, a fifth `INIT` on the same ticket built; a reconnect on a new TCP connection keeps its context | test row | RFC 21 §13 (§10 context table *(1 node)*) | T13.5 |
+| R34 | "§10 context table": a `DESTROY` with a corrupted header MIC refused and the context still usable; a call above the window whose verifier fails `CREDPROBLEM` and the window unchanged, so a call at the old window's top still runs; a call at `MAXSEQ` `CTXPROBLEM` and the context gone; with the table's count cap set to four and a pool that holds every context, one principal opening a fifth evicts its own oldest, never another's; with the pool at the fixed cost plus one built context's trimmed size plus one `INIT`'s bound, a second `INIT` while the first is held in `SignIn` answered `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` (nothing charged; the held `INIT`, once released, still builds, since it was admitted, not retried), nothing evicted and the built context still answering; with the pool at the fixed cost plus four trimmed sizes plus one bound, a fifth `INIT` on the same ticket built; an `INIT` token past 64 KiB `GSS_S_DEFECTIVE_TOKEN` in an accepted `rpc_gss_init_res`, nothing charged; `SignIn` failing `ErrLogonFailure`, `ErrInvalid` and `ErrUnavailable` through a fault-injection wrapper, an `INIT` whose token names another mechanism's OID, an `INIT` whose token lacks the `0x60` tag, and a `CONTINUE_INIT` naming an established context each answered by an accepted `rpc_gss_init_res` with a NULL handle and token, carrying `GSS_S_FAILURE`, `GSS_S_DEFECTIVE_TOKEN`, `GSS_S_FAILURE`, `GSS_S_BAD_MECH`, `GSS_S_DEFECTIVE_TOKEN` and `GSS_S_NO_CONTEXT` in that order, with no context added, no guest call served, the connection-state pool's reserved bytes back to their value before the call, and the established context still answering; a reconnect on a new TCP connection keeps its context | test row | RFC 21 §13 (§10 context table *(1 node)*) | T13.5 |
 | R35 | "§6.3 `MNT` on a Kerberos-only share"'s `sec=krb5` step: a `GETATTR` with the handle an `AUTH_SYS` `MNT` returned, over `sec=krb5`, answered | test row | RFC 21 §13 (§6.3 `MNT` on a Kerberos-only share *(1 node)*) | T13.7 |
 | R36 | "§8.1 privilege"'s Kerberos steps: over Kerberos as the `admin` principal, `chown` of another user's file and a read of a mode-0600 file of another user both succeed; on a `sec=krb5` export, a principal the mapping links to uid 0 restores other owners with `no_root_squash`, and with `root_squash` is squashed and refused `NFS4ERR_PERM` | test row | RFC 21 §13 (§8.1 privilege *(1 node)*), §8.1 | T13.7 |
 | R37 | "expiry": over `sec=krb5`, a context kept open past its ticket's `Expires` has its next request refused with the expired-credential answer | test row | RFC 18 §10 (expiry), §3.1 | T13.5, T13.8 |
@@ -281,8 +281,9 @@ are the authenticator's and already tested at its Tier 1; `SECINFO`'s flavours (
   only, so an `INIT` whose token names SPNEGO's or NTLM's OID is refused `GSS_S_BAD_MECH` (D10).
   Kerberos completes in one leg, so no exchange is ever pending: a `CONTINUE_INIT` reaches
   `Exchanges.Step` with a handle naming none, an established context's included, and is refused
-  `GSS_S_NO_CONTEXT` with the table unchanged. The table's error rows answer `SignIn`'s three
-  errors and an exchange `gss` refuses with the status D10 maps each to (R13). Prior art: knfsd's `svcauth_gss_accept`
+  `GSS_S_NO_CONTEXT` with the table unchanged. The table's error rows answer every error of the
+  exchange, `SignIn`'s three, the mechanism's own refusals and `ErrNoExchange`, with the status
+  D10 maps each to (R13). Prior art: knfsd's `svcauth_gss_accept`
   switches on the control procedure before dispatch and refuses one on a procedure other than
   `NULL` `AUTH_BADCRED` (from memory). A `decision:` marker at the `NULL`-only refusal, and one at
   the Kerberos-only mechanism list, overturned if a client is shown to need another mechanism over
@@ -290,7 +291,8 @@ are the authenticator's and already tested at its Tier 1; `SECINFO`'s flavours (
 - **D3. A context handle is 16 bytes from `crypto/rand`.** A node that restarts must never hand out
   a handle a client still holds for an old context (R1): with a counter, a restarted node's new
   context could take an old handle, and only the header MIC would then tell them apart. A handle of
-  another length is unknown, `CREDPROBLEM`. Prior art: RFC 2203 leaves the handle opaque; knfsd
+  another length is unknown, `CREDPROBLEM` on a data call or a `DESTROY`; a `CONTINUE_INIT` is
+  refused whatever its handle (D2). Prior art: RFC 2203 leaves the handle opaque; knfsd
   draws it from a counter seeded at boot (from memory). No marker: the code says it.
 - **D4. The table: one mutex over a map, a global list and a list per principal.** `Insert`, `Get`
   and `Delete` are O(1): the map by handle, a `container/list` least-recently-used list over every
@@ -368,10 +370,11 @@ are the authenticator's and already tested at its Tier 1; `SECINFO`'s flavours (
   plus a bound on its evidence's name and SIDs computed from the `INIT` token's length, since both are
   decoded from the ticket inside it; once `SignIn` returns, the reservation is trimmed to the
   evidence's real size, and it is released when the context is deleted or the exchange fails. A
-  refused reservation is answered `MSG_DENIED` `AUTH_REJECTEDCRED` (RFC 5531 §9, #6774) before its AP-REQ reaches `SignIn`, evicting
-  nothing, since no principal is known until `SignIn` decrypts the ticket, and the pool is shared
-  with other connection state, so a starved pool must not cost another principal a context; R4's
-  eviction at the cap runs in `insert`, after `SignIn`. Dropping it would not
+  refused reservation is answered `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` (RFC 5531 §9, #6774)
+  before its AP-REQ reaches `SignIn`, evicting nothing, since no principal is known until `SignIn`
+  decrypts the ticket, and the pool is shared with other connection state, so a starved pool must
+  not cost another principal a context; R4's eviction at the cap runs in `insert`, after `SignIn`.
+  Dropping it would not
   bring a retry of the same AP-REQ: over TCP, `rpc.gssd` sends the `INIT` from its own RPC client
   once and waits its RPC timeout, 5 s by default (`rpc_timeout` in nfs-utils' `gssd.c`), then
   answers the kernel's upcall with `-EACCES` (`do_error_downcall` in `gssd_proc.c`), and the
@@ -380,7 +383,7 @@ are the authenticator's and already tested at its Tier 1; `SECINFO`'s flavours (
   the same refusal plus the timeout, and a stalled mount, while an answer lets the kernel's next
   upcall succeed as soon as the pool frees. Refusing before `SignIn` still matters for the cost: a
   starved pool spends no ticket decryption or replay-cache entry on an `INIT` it cannot keep.
-  Prior art: knfsd answers a failed accept with the GSS major status and a NULL verifier
+  Prior art: knfsd's legacy `rpc.svcgssd` path answers a failed accept with the GSS major status and a NULL verifier
   (`svcauth_gss_proc_init_verf`, net/sunrpc/auth_gss/svcauth_gss.c:1026-1039) rather than dropping
   it; for a resource failure it answers nothing, closing the connection (`SVC_CLOSE`, :1194-1197),
   which the answered `AUTH_REJECTEDCRED` here departs from. A `decision:` marker at the refusal,
@@ -389,26 +392,48 @@ are the authenticator's and already tested at its Tier 1; `SECINFO`'s flavours (
   `gss.Identity`, T13.11's, with the context `Unwrap` attached to the header and sets
   `Protection` from the credential's service; `AUTH_SYS` never reaches it (E3's Q1 (a)). Prior art:
   RFC 20 §4.4. No marker: it is the RFC's text.
-- **D10. A failed `INIT` or `CONTINUE_INIT` is an accepted `rpc_gss_init_res` carrying a GSS major
-  status, never `CREDPROBLEM`.** RFC 2203 §5.2.3.2 forbids `RPCSEC_GSS_CREDPROBLEM` and
-  `RPCSEC_GSS_CTXPROBLEM` in responses to context creation requests, and §5.2.3.1 has a failed
-  accept answered with a NULL handle and token and the major status. RFC 21 §10 and RFC 20 §4.4
-  say the same. The reply is accepted, its verifier `AUTH_NONE`, `gss_minor` 0, and no
-  `GSS_S_CONTINUE_NEEDED` bit, which would make the client send a `CONTINUE_INIT`. The status
-  follows RFC 2743 §2.2.2's meanings, with RFC 2203's appendix values:
+- **D10. An `INIT` or `CONTINUE_INIT` that fails in the exchange is answered by an accepted
+  `rpc_gss_init_res` carrying a GSS major status, never `CREDPROBLEM`.** RFC 2203 §5.2.3.2 forbids
+  `RPCSEC_GSS_CREDPROBLEM` and `RPCSEC_GSS_CTXPROBLEM` in responses to context creation requests,
+  and §5.2.3.1 has a failed accept answered with a NULL handle and token and the major status. #6968
+  is the RFC change this decision waits for: it puts the rule in RFC 21 §10 and RFC 20 §4.4's
+  failure row, and until it lands that row still reads GSS `CREDPROBLEM`. The rule covers every
+  failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`. The reply is accepted, its
+  verifier `AUTH_NONE`, `gss_minor` 0, and no `GSS_S_CONTINUE_NEEDED` bit, which would make the
+  client send a `CONTINUE_INIT`. The status names the cause, in RFC 2203's appendix values:
 
   | Cause | Status |
   | --- | --- |
   | `SignIn`'s `ErrLogonFailure` | `GSS_S_FAILURE` (`0x000d0000`) |
   | `SignIn`'s `ErrInvalid` | `GSS_S_DEFECTIVE_TOKEN` (`0x00090000`) |
   | `SignIn`'s `ErrUnavailable` | `GSS_S_FAILURE` (`0x000d0000`) |
-  | a token naming another mechanism's OID | `GSS_S_BAD_MECH` (`0x00010000`) |
+  | a token the mechanism's own framing refuses: no `0x60` tag, a DER length that does not cover the bytes that follow, an empty token, a token ID other than AP-REQ | `GSS_S_DEFECTIVE_TOKEN` (`0x00090000`) |
+  | a token naming a mechanism other than Kerberos | `GSS_S_BAD_MECH` (`0x00010000`) |
+  | the mechanism's other refusals: a second token, a context key of a length no per-message token is built for (D11) | `GSS_S_FAILURE` (`0x000d0000`) |
   | a `CONTINUE_INIT`, since no exchange is ever pending | `GSS_S_NO_CONTEXT` (`0x00080000`) |
 
-  `GSS_S_DEFECTIVE_CREDENTIAL` is not used: RFC 2743 keeps it for the acceptor's own credential,
-  and a bad client ticket is not that. Two refusals before the accept keep D8's answers: an
-  oversize token answers `GSS_S_DEFECTIVE_TOKEN` in an accepted `rpc_gss_init_res`, and a
-  pool-refused `INIT` answers `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED`. A data call keeps
+  A refused ticket and a store or keytab fault share `GSS_S_FAILURE` on purpose, so the reply does
+  not tell the two apart. `GSS_S_DEFECTIVE_CREDENTIAL` is not used: RFC 2743 §2.2.2 keeps it for a
+  failure of the acceptor's own credential, and a bad client ticket is not that. A failed
+  `CONTINUE_INIT` leaves an established context its handle names as it was.
+
+  For the major status, `gss.Kerberos.Step` keeps the cause of a failure, not its text alone: it
+  wraps `SignIn`'s error with `%w`, so `SignIn`'s sentinel survives and the error stays
+  `ErrLogonFailure`, and marks a token its own framing refuses `ErrInvalid` and one naming
+  another mechanism with a wrong-mechanism sentinel of `gss`'s own. T13.5 makes this change to
+  T13.9's mechanism. Every error of `Step` is `ErrLogonFailure` as well, so the control table
+  matches the cause first, before `ErrLogonFailure`. SMB still answers `STATUS_LOGON_FAILURE` for every failure of
+  `Step` (RFC 20 §4.4).
+
+  Outside the rule: an `rpc_gss_init_arg` that does not decode is `GARBAGE_ARGS`, from `core`'s
+  `ErrDecode` row (RFC 20 §4.7), and an `RPCSEC_GSS` credential whose body does not decode is
+  rejected `AUTH_BADCRED` (R21). So is a credential whose `RPCSEC_GSS` version is not 1, on
+  every call, context creation included, although RFC 2203 §5.1 and §5.2.3.2 name
+  `AUTH_REJECTEDCRED` for a creation request: RFC 21 §10 records the departure and its reasons,
+  and it is overturned if a client is found that retries with version 1 only on
+  `AUTH_REJECTEDCRED`. A `decision:` marker at the stage's refusal. An oversize token answers
+  `GSS_S_DEFECTIVE_TOKEN` in an accepted `rpc_gss_init_res`, and a pool-refused `INIT` answers
+  `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` (D8). A data call keeps
   `CREDPROBLEM` and `CTXPROBLEM` (RFC 2203 §5.3.3). No failed `INIT` is retried by the client:
   libtirpc gives a GSS client no auth refresh (`clnt_vc.c` sets its refresh count to zero for
   one) and answers every failed context reply `FALSE` at once, `rpc.gssd` fails the upcall
@@ -449,8 +474,10 @@ are the authenticator's and already tested at its Tier 1; `SECINFO`'s flavours (
   reaches `gss`: the identity server's `SignIn` already refuses a ticket session key or an
   authenticator subkey of any other type, an RFC 8009 subkey (19, 20) included (its
   `verifyAPReq`). `vfs.Keys` carries no key type, so T13.9's mechanism checks only the context
-  key's length, 16 or 32 bytes, and refuses another, `CREDPROBLEM`. The direction is a parameter, so `gsstest`'s initiator uses the same code with the
-  initiator's key usages. `VerifyMIC` is Q3's. Prior art: `develop`'s `rpc/gss/privacy.go` for the layout; MIT's
+  key's length, 16 or 32 bytes, and refuses another, a failed `INIT` that NFS answers
+  `GSS_S_FAILURE` (D10). The direction is a parameter, so `gsstest`'s initiator uses the same code
+  with the initiator's key usages. `VerifyMIC` is Q3's. Prior art: `develop`'s `rpc/gss/privacy.go`
+  for the layout; MIT's
   `k5sealv3iov.c` and `k5unsealiov.c`, which encrypt and checksum IOVs in place (from memory). A
   `decision:` marker at `mic.go` and one at `wrap.go` that the lifted code keeps `develop`'s token layout but not its
   `gokrb5` crypto calls, which copy the message per call (R23), overturned if `gokrb5` gains
@@ -487,8 +514,8 @@ are the authenticator's and already tested at its Tier 1; `SECINFO`'s flavours (
 ```text
 internal/adapter/gss/
   gss.go                  T13.9  Mechanism, Context (Evidence, Keys); T13.12 MIC, VerifyMIC; T13.3 Wrap, Unwrap
-  krb5.go                 T13.9  Kerberos: RFC 2743 §3.1's framing lifted from develop's rpc/gss/framework.go, the AP-REQ to SignIn, the AP-REP from Keys
-  krb5_test.go            T13.9  the exchange through memory.New, SignIn's errors, the capture's tokens
+  krb5.go                 T13.9  Kerberos: RFC 2743 §3.1's framing lifted from develop's rpc/gss/framework.go, the AP-REQ to SignIn, the AP-REP from Keys; T13.5  each failure's cause kept (D10)
+  krb5_test.go            T13.9  the exchange through memory.New, SignIn's errors, the capture's tokens; T13.5  each refusal's cause
   exchanges.go            T13.10 Exchanges over one leg
   identity.go             T13.11 Identity from a context
   mic.go                  T13.12 MIC, VerifyMIC (RFC 4121 §4.2.6.1), lifted from develop's verifier.go and integrity.go (Q3)
@@ -585,7 +612,7 @@ test/pcap-corpus/
   - Each captured credential and body decodes to the fields `tshark` reads in it.
   - A credential of version other than 1, a handle running past its opaque, bytes left after the
     handle, and a body whose length runs past the arguments are refused before anything is
-    allocated.
+    allocated. The stage answers the credential's refusals `AUTH_BADCRED` (R21).
   - A `service` outside 1 to 3, and an `INIT` credential with a non-empty handle, are refused, which the stage answers `AUTH_BADCRED` (R21),
     so an out-of-range service never falls through to `rpc_gss_svc_none`.
 - **Tests:** at the decoders T13.5 calls: the capture's golden files, and hand-written ones from
@@ -856,9 +883,10 @@ test/pcap-corpus/
   - `protocol/gss.go`: the stage implementing `core.Security`, set on every connection (D1). Its
     `Unwrap` decodes the credential, finds the context, checks the header MIC through `VerifyMIC`,
     then the window and ends through `check`, and attaches the context and service to the header,
-    or refuses: `AUTH_BADCRED` for a body that does not decode (R21), `CREDPROBLEM` with no verifier
-    for an unknown handle or a failed MIC, `CTXPROBLEM` for an ended context, a drop through a
-    no-reply row of `Stages.Errors`; its `Wrap` writes the reply verifier, the `MIC` of the
+    or refuses: `AUTH_BADCRED` for a body that does not decode or a version other than 1 (R21),
+    `CREDPROBLEM` with no verifier for an unknown handle or a failed MIC, `CTXPROBLEM` for an ended
+    context, a drop through a no-reply row of `Stages.Errors`; its `Wrap` writes the reply verifier,
+    the `MIC` of the
     sequence number. T13.2's `ParseCall` passes a protected body whole, so for a `COMPOUND` at
     `krb5i` or `krb5p` the stage reads its minor version and tag from `Unwrap`'s output, through a
     `wire` helper, and sets them on the header before `Route`; without it such an NFSv4.1 call
@@ -868,10 +896,12 @@ test/pcap-corpus/
     Kerberos mechanism, whose `SignIn` names the NFS service, the NFS transport and the
     connection's address; on success a context in T13.4's table and RFC 2203's `rpc_gss_init_res`
     with the window 128 and the AP-REP, its verifier the `MIC` of the window; `DESTROY` deleting the
-    verified context once its reply is wrapped; every failed `INIT` or `CONTINUE_INIT` an accepted
-    `rpc_gss_init_res` with the major status D10 maps it to, but D8's pool refusal, which answers
-    `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED`; an oversize token answers
-    `GSS_S_DEFECTIVE_TOKEN` in the same shape.
+    verified context once its reply is wrapped; every failed `INIT` or `CONTINUE_INIT` whose token
+    reached `gss.Exchanges` an accepted `rpc_gss_init_res` with the major status D10 maps it to; an
+    oversize token `GSS_S_DEFECTIVE_TOKEN` in the same shape; D8's pool refusal `MSG_DENIED`
+    `AUTH_ERROR` `AUTH_REJECTEDCRED`; an `rpc_gss_init_arg` that does not decode `GARBAGE_ARGS`.
+  - `gss/krb5.go`: `Step` keeping each failure's cause as D10 has it, a change to T13.9's mechanism
+    made here, inside this subtask's figure, since the control table is what reads the cause.
   - `stages.go`: `checkAuth` passing an `RPCSEC_GSS` credential to the stage, its `decision:`
     marker removed; `Route` building the `Identity` by `gss.Identity` (D9).
   - `replay.go`: D7's key.
@@ -889,20 +919,27 @@ test/pcap-corpus/
   - An `INIT` with a ticket of `identitytest.Realm` for `nfs/` answers a handle, the window 128 and
     an AP-REP the initiator accepts; a `GETATTR` at `krb5` then reaches its handler with `Ticket`,
     `None`, the ticket's principal, no claims and `127.0.0.1`.
-  - A `cifs/` ticket, a replayed AP-REQ, a ticket under a key the service lacks, an `INIT` token
-    naming NTLM's or SPNEGO's OID (framed with the OID), and `SignIn` failing `ErrInvalid` or
-    `ErrUnavailable` are each an accepted `rpc_gss_init_res` with the status D10 maps them to,
-    never `CREDPROBLEM`, with no context added and no guest call served.
+  - A `cifs/` ticket, a replayed AP-REQ and a ticket under a key the service lacks are each
+    `GSS_S_FAILURE`; an `INIT` token naming NTLM's or SPNEGO's OID (framed with the OID) is
+    `GSS_S_BAD_MECH`; `SignIn` failing `ErrInvalid` is `GSS_S_DEFECTIVE_TOKEN` and failing
+    `ErrUnavailable` is `GSS_S_FAILURE`. Each is an accepted `rpc_gss_init_res`, never
+    `CREDPROBLEM`, with no context added and no guest call served.
+  - `Step`'s error is `ErrLogonFailure` in every case and keeps its cause (D10): `SignIn`'s
+    `ErrInvalid` or `ErrUnavailable` for `SignIn`'s two, `ErrInvalid` for a token the framing
+    refuses, and the wrong-mechanism sentinel for another mechanism's OID; every other refusal
+    matches none of the three.
+  - An `rpc_gss_init_arg` that does not decode is `GARBAGE_ARGS`, and a credential of a version
+    other than 1 is `AUTH_BADCRED` on an `INIT`, a `CONTINUE_INIT` and a data call.
   - A call whose XID, program, version, procedure or credential service is changed under an intact
     header MIC is `CREDPROBLEM`; a `CONTINUE_INIT` is `GSS_S_NO_CONTEXT` in an accepted
-    `rpc_gss_init_res`, an established context it names left usable.
+    `rpc_gss_init_res`, an established context it names left as it was.
   - An `INIT` as `host/<fqdn>@REALM` with no record sets up a context whose calls act as the
     share's anonymous principal on files (R40).
   - §13's context-table row holds over loopback (R34).
   - With the test clock at or past the ticket's end, the next call is `CTXPROBLEM` and the handle is
     then unknown, `CREDPROBLEM`.
-  - A second adapter over the same `memory.New` answers the first's handle `CREDPROBLEM`, and no
-    `INIT` adds a call to `vfstest.Mutations` other than its one `OpSignIn`.
+  - A second adapter over the same `memory.New` answers a data call on the first's handle
+    `CREDPROBLEM`, and no `INIT` adds a call to `vfstest.Mutations` other than its one `OpSignIn`.
   - An `AUTH_SYS` call on the same connection as `krb5` calls is served as before.
   - A protected NFSv4.1 `COMPOUND`'s header carries the minor version and tag read from its
     unwrapped body when it reaches `Route`, once T13.6 protects the body.
@@ -913,10 +950,10 @@ test/pcap-corpus/
   `Reset` after its `INIT`s:
   - the `Identity` on that `r.Call` (catches a principal or protection dropped between the stage and
     the handler, R16, R17, R39);
-  - R34's other five steps, each asserting the reply and the table's state read back, the forged calls
-    leaving `vfstest.Mutations` empty (catch an unauthenticated teardown, R10, a window moved by a
-    forgery, R7, one principal evicting another, R4, a context keyed by connection, R2, a dropped or
-    rejected call run, R8);
+  - R34's `DESTROY`, window, `MAXSEQ`, count cap and reconnect steps, each asserting the reply and
+    the table's state read back, the forged calls leaving `vfstest.Mutations` empty (catch an
+    unauthenticated teardown, R10, a window moved by a forgery, R7, one principal evicting another,
+    R4, a context keyed by connection, R2, a dropped or rejected call run, R8);
   - one call's bytes sent twice, then a fresh call: the only reply read is the fresh call's, and
     `vfstest.Mutations` holds one entry, and the context's idle time read back after the replay is
     the first send's (catches a replayed sequence number run or answered, R6, R8, or one that keeps
@@ -938,7 +975,8 @@ test/pcap-corpus/
     up a context; an `INIT` token built past 64 KiB answered by an accepted `rpc_gss_init_res`
     whose major is `GSS_S_DEFECTIVE_TOKEN` with its context handle and token NULL and its
     verifier `AUTH_NONE` with no body (RFC 2203 §5.2.3.1), nothing
-    charged and no `OpSignIn` recorded, so the refusal is answered before `SignIn` (#6774, D8);
+    charged and no `OpSignIn` recorded, so the refusal is answered before `SignIn` (#6774, D8),
+    that reply asserted whole as in R34's failed cases;
   - the row's fifth case: five tokens built first, each `INIT` carrying its own authenticator so
     its own bound, the pool sized at the fixed cost F plus the four contexts' trimmed sizes plus
     the fifth token's own bound, T read back from one context built on a roomy `Budget` first, all
@@ -951,22 +989,35 @@ test/pcap-corpus/
     another source port of the same address: one entry, and the retransmission answered the first
     reply (catch a cache key without the context, R18, or one that misses a retransmission, the
     port kept in it included, D7); these replace E3's T3.3 case where a GSS call is never cached;
-  - the three refused tickets and a `SignIn` refusal from a principal with no record (catch an error
+  - the three refused tickets and a `SignIn` refusal from a principal with no record, each
+    `GSS_S_FAILURE`, each reply asserted whole as in R34's failed cases (catch an error
     answered as a guest, R13, R39, or a ticket for another service, R12);
-  - `SignIn` failing `ErrInvalid`, then `ErrUnavailable`, through `vfstest.Faults` around
-    `memory.New` (kind 3): `GSS_S_DEFECTIVE_TOKEN`, then `GSS_S_FAILURE`, each in an accepted
-    `rpc_gss_init_res` with a NULL handle and token, no context added, no guest call served (catch
-    either error answered as a guest, or as `CREDPROBLEM`, R13);
-  - an `INIT` whose token, framed with the OID, names NTLM's, then SPNEGO's OID: `GSS_S_BAD_MECH`,
-    no context added (catches a mechanism other than Kerberos accepted over NFS, D2);
+  - R34's failed cases, on a table holding one established context: `SignIn` failing
+    `ErrLogonFailure`, `ErrInvalid`, then `ErrUnavailable`, through `vfstest.Faults` around
+    `memory.New` (kind 3); an `INIT` whose token, framed with the OID, names NTLM's, then SPNEGO's
+    OID; an `INIT` whose token lacks the `0x60` tag; and a `CONTINUE_INIT` naming the established
+    context. In that order the majors are `GSS_S_FAILURE`, `GSS_S_DEFECTIVE_TOKEN`,
+    `GSS_S_FAILURE`, `GSS_S_BAD_MECH` for both OIDs, `GSS_S_DEFECTIVE_TOKEN` and
+    `GSS_S_NO_CONTEXT`. Each reply is asserted whole: accepted, its context handle and token NULL,
+    its verifier `AUTH_NONE` with no body and its `gss_minor` 0. After each, no context is added,
+    no guest call is served, the `Budget`'s reserved bytes read back at their value before the
+    call, and a call on the established context is then served (catches a failure answered as a
+    guest or as `CREDPROBLEM`, R13, a cause lost on the way to the status, a mechanism other than
+    Kerberos accepted over NFS, D2, a charge kept by a failed exchange, D8, or a continuation that
+    resets or replaces a context, D2);
+  - an `rpc_gss_init_arg` that does not decode: `GARBAGE_ARGS`; a credential of version 2 on an
+    `INIT`, a `CONTINUE_INIT` and a data call: `AUTH_BADCRED` (catches a decode failure or a
+    version answered by an `rpc_gss_init_res`, R21);
+  - at `Mechanism.Step`, which the control table calls: T13.9's refusal table in `krb5_test.go`,
+    with a case for each framing refusal D10 lists. Its assertion that no failure also matches
+    `ErrInvalid` or `ErrUnavailable` becomes a want per case: of those two and the wrong-mechanism
+    sentinel, the error matches its cause and no other (catches a cause kept only as text, which
+    would answer every failure `GSS_S_FAILURE`);
   - a valid call re-encoded with each of its XID, program, version, procedure, credential
     service, credential `seq_num`, `gss_proc` (`DATA` rewritten to `DESTROY`) and handle changed,
     the header MIC left intact: `CREDPROBLEM`, `vfstest.Mutations` empty and the
     window unchanged (catches a MIC over less than RFC 2203 §5.3.1's span, or a `krb5i` call
     downgraded to `krb5`, R22);
-  - a `CONTINUE_INIT` naming an established context, then a call on that context: `GSS_S_NO_CONTEXT`
-    in an accepted `rpc_gss_init_res`, then served (catches a continuation that resets or replaces
-    a context, D2);
   - an `INIT` as `host/<fqdn>@REALM` with no record, then a `GETATTR` and a `CREATE`: the `r.Call`
     carries the machine principal, and the file is created as the share's anonymous owner (catches
     a machine name refused or mapped in the adapter, R40);
@@ -977,7 +1028,8 @@ test/pcap-corpus/
   - every `CREDPROBLEM` reply to a data call decoded as a denied reply, `AUTH_ERROR` with its
     `auth_stat`, which carries no verifier (RFC 5531 §9), and nothing after it (catches a refusal
     sent as an accepted reply or signed under a key nothing proved, R25); a failed `INIT` or
-    `CONTINUE_INIT` is the other shape, an accepted reply whose verifier is `AUTH_NONE`.
+    `CONTINUE_INIT` whose token reached `gss.Exchanges` is the other shape, an accepted reply whose
+    verifier is `AUTH_NONE`.
   - R12's clause that no adapter package reads a keytab is held by RFC 20's import test, which
     refuses `internal/identity` to every NFS package; R15's that no key reaches the core, by
     `Identity`, which has no key field.
@@ -985,7 +1037,8 @@ test/pcap-corpus/
     control procedure on a procedure other than `NULL` `AUTH_BADCRED` (R21, D2).
   - Each ends with `adaptertest.CheckLeaks`. No test double: tickets are the test realm's, accepted
     by the real identity server (§9, assumption 1).
-- **Rules:** rule 9's `decision:` markers for D1, D2, D7, D8 and D10, and `stages.go`'s removed;
+- **Rules:** rule 9's `decision:` markers for D1, D2, D7, D8 and D10 (D10's two: the control
+  table's rows and the version refusal), and `stages.go`'s removed;
   rule 11's exports above.
 
 ### T13.6 `krb5i` and `krb5p`
