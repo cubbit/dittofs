@@ -1,6 +1,7 @@
 package s3
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"encoding/base64"
@@ -84,10 +85,15 @@ func (s *store) getRequest(ctx context.Context, op opKind, key string, r remote.
 	if !whole {
 		off, n, _, ok := parseContentRange(aws.ToString(out.ContentRange))
 		raw, _ := awsmiddleware.GetRawResponse(out.ResultMetadata).(*smithyhttp.Response)
-		if !ok || off != r.Off || n != r.Len || raw == nil || raw.StatusCode != http.StatusPartialContent {
-			// A 200, or no Content-Range, is the whole object, a service
-			// ignoring Range; any other range is one past the end the service
-			// clamped.
+		// A 200 for a range from 0 whose declared length is the range's is the
+		// whole object and exactly the bytes asked for, as RFC 9110 lets a
+		// server answer a range covering the whole representation.
+		whole200 := raw != nil && raw.StatusCode == http.StatusOK && out.ContentRange == nil &&
+			r.Off == 0 && aws.ToInt64(out.ContentLength) == r.Len
+		if !whole200 && (!ok || off != r.Off || n != r.Len || raw == nil || raw.StatusCode != http.StatusPartialContent) {
+			// Any other 200, or no Content-Range, is the whole object, a
+			// service ignoring Range; any other range is one past the end the
+			// service clamped.
 			_ = out.Body.Close()
 			return nil, remote.StoredSum{}, fmt.Errorf("remote/s3: %s of %d bytes at %d answered with another range, or the whole object: %w", op, r.Len, r.Off, remote.ErrInvalid)
 		}
@@ -128,7 +134,8 @@ func (s *store) getRequest(ctx context.Context, op opKind, key string, r remote.
 		if etag, ok := etagMD5(out.ETag); ok {
 			b.md5, b.etag = md5.New(), etag
 			if sum.Kind == remote.ChecksumNone {
-				sum = remote.StoredSum{Kind: remote.ChecksumMD5, Sum: etag}
+				// The caller's copy, so nothing it does to it reaches the check.
+				sum = remote.StoredSum{Kind: remote.ChecksumMD5, Sum: bytes.Clone(etag)}
 			}
 		}
 	}
@@ -169,6 +176,7 @@ type getBody struct {
 
 	err      error
 	recorded bool
+	closed   bool
 }
 
 func (b *getBody) Read(p []byte) (int, error) {
@@ -272,7 +280,14 @@ func (b *getBody) record() {
 // nothing; the checksum of a whole block read so is never checked, which the
 // caller that stopped did not need. Record such a call apart if a caller is
 // ever seen stopping early to hide a failure.
+//
+// A Close after the first returns nil.
 func (b *getBody) Close() error {
+	if b.closed {
+		return nil
+	}
+
+	b.closed = true
 	b.record()
 
 	end := b.err
@@ -294,6 +309,13 @@ func (b *getBody) Close() error {
 // anything else: an unsatisfied
 // range ("bytes */total"), an unknown total, last before first or not before
 // total, a sign, a space or a leading zero in a number, and a value past int64.
+//
+// decision: stricter than RFC 9110's grammar, which lets the unit be any case
+// and a number carry leading zeros: only the one canonical form S3 and the
+// profile's services write is read, so its fuzz target can hold every header
+// accepted to what a formatter writes. A gateway writing another form makes
+// every ranged get ErrInvalid, which fails closed; accept the grammar, with
+// an independent decoder for the fuzz target, if one is ever seen.
 func parseContentRange(h string) (off, n, total int64, ok bool) {
 	rest, found := strings.CutPrefix(h, "bytes ")
 	if !found {

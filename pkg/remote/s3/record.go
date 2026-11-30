@@ -8,7 +8,8 @@ import "time"
 // sentinel's name or local, and cause is a denial's cause, empty otherwise.
 type Recorder interface {
 	// Call records one call: its outcome, how long it took and the body bytes
-	// it moved.
+	// it moved. A get takes until its reader ends or is closed, so its time
+	// includes the caller's own reading of the body.
 	Call(op, result, cause string, took time.Duration, bytes int64)
 	// ConnOpened records one connection the client opened.
 	ConnOpened()

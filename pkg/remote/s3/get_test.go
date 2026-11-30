@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 
@@ -127,6 +128,9 @@ func TestGetOfAReplyOtherThanDeclared(t *testing.T) {
 		{"ranged, longer", http.StatusPartialContent, map[string]string{"Content-Range": "bytes 0-9/100"}, remote.Range{Off: 0, Len: 10}, nil, "0123456789", remote.ErrTransient},
 		{"ranged, answered 200", http.StatusOK, map[string]string{"Content-Range": "bytes 5-9/100"}, remote.Range{Off: 5, Len: 5}, remote.ErrInvalid, "", nil},
 		{"whole, chunked", http.StatusOK, nil, remote.Range{}, remote.ErrTransient, "", nil},
+		{"ranged over the whole block, answered 200", http.StatusOK, nil, remote.Range{Off: 0, Len: 20}, nil, string(body), nil},
+		{"ranged from 0 short of the block, answered 200", http.StatusOK, nil, remote.Range{Off: 0, Len: 10}, remote.ErrInvalid, "", nil},
+		{"ranged past 0 over the rest, answered 200", http.StatusOK, nil, remote.Range{Off: 1, Len: 20}, remote.ErrInvalid, "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := tlsServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -266,4 +270,62 @@ func TestGetOfANonMD5ETagChecksNothing(t *testing.T) {
 	if _, err := io.ReadAll(rc); err != nil || sum.Kind != remote.ChecksumNone {
 		t.Errorf("read ended %v with the stored sum %v, want nil and none", err, sum.Kind)
 	}
+}
+
+// The stored sum a get returns is the caller's own: zeroing it before the
+// body is read leaves a good block good.
+func TestGetsStoredSumIsTheCallers(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	srv := serving(t, []byte("a good block"))
+	s, _ := storeOn(t, srv, choice{proved: true, sum: remote.ChecksumNone}, nil)
+
+	rc, sum, err := s.Get(t.Context(), remote.Name{1}, remote.Range{})
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	defer func() { _ = rc.Close() }()
+
+	if sum.Kind != remote.ChecksumMD5 {
+		t.Fatalf("stored sum kind %v, want MD5", sum.Kind)
+	}
+	clear(sum.Sum)
+
+	if _, err := io.ReadAll(rc); err != nil {
+		t.Errorf("read of a good block after zeroing its stored sum: %v, want nil", err)
+	}
+}
+
+// A reader closed before its end closes once: every later Close returns nil,
+// and a read still fails.
+func TestGetBodyClosesOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	srv := serving(t, []byte("a good block"))
+	s, _ := storeOn(t, srv, choice{}, nil)
+
+	rc, _, err := s.Get(t.Context(), remote.Name{1}, remote.Range{})
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	if _, err := rc.Read(make([]byte, 1)); err != nil {
+		t.Fatalf("first read: %v", err)
+	}
+	for i := range 2 {
+		if err := rc.Close(); err != nil {
+			t.Errorf("Close %d after stopping early = %v, want nil", i+1, err)
+		}
+	}
+	if _, err := rc.Read(make([]byte, 1)); !errors.Is(err, remote.ErrInvalid) {
+		t.Errorf("read after Close = %v, want ErrInvalid", err)
+	}
+}
+
+// serving answers every request with body and its MD5 as the ETag.
+func serving(t *testing.T, body []byte) *httptest.Server {
+	t.Helper()
+
+	return tlsServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("ETag", md5ETag(body))
+		_, _ = w.Write(body)
+	}, false, nil)
 }
