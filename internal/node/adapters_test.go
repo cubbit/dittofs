@@ -572,10 +572,25 @@ func TestTheAdaptersDrainUntilTheDeadline(t *testing.T) {
 // so 90 s into the drain the node is live; once the drain ends SMB serves on
 // the new port (RFC 25 §3.5, RFC 23 §2.3). NFS stays disabled: an accept
 // loop reports on the runtime's clock, which the test does not move.
+//
+// Before each move of the clock every watched loop is parked on it: the drain
+// wait, the runner, the status writer and the sweep have each set their next
+// wait since the last move. A loop that set its wait only after a move would
+// be due at a later move than the one the liveness check follows.
 func TestARebuildWaitingOnADrainKeepsTheNodeLive(t *testing.T) {
 	h := nodetest.New(t, nodetest.Watch())
 	stoppedSMB, release := make(chan struct{}, 4), make(chan struct{})
 	h.Node().OnAdapter(func(_ string, a adapter.Adapter) adapter.Adapter { return heldStop{a, stoppedSMB, release} })
+	// Where each loop last set its wait, on the clock's Elapsed; -1 before.
+	var drain, runner, status, sweep atomic.Int64
+	for _, at := range []*atomic.Int64{&drain, &runner, &status, &sweep} {
+		at.Store(-1)
+	}
+	set := func(at *atomic.Int64) { at.Store(int64(h.Clock().Elapsed())) }
+	h.Node().OnDrainWait(func() { set(&drain) })
+	h.Node().OnRunnerTurn(func(context.Context) { set(&runner) })
+	h.Node().OnStatus(func(entity.NodeStatus, bool) { set(&status) })
+	h.Node().OnSweep(func([]kvstore.Swept) { set(&sweep) })
 	from, to := freePort(t), freePort(t)
 	putSettings(t, h, adapterRows("adapters.smb", true, from))
 	started(t, h)
@@ -585,11 +600,23 @@ func TestARebuildWaitingOnADrainKeepsTheNodeLive(t *testing.T) {
 	rebuild(t, h, to)
 	hears(t, stoppedSMB, "the rebuild")
 	api, _ := h.Node().Addrs()
-	for i := range 9 {
+	base := int64(h.Clock().Elapsed())
+	wait(t, "every loop parked as the drain starts", func() bool {
+		return drain.Load() == base && runner.Load() == base && status.Load() >= 0 && sweep.Load() >= 0
+	})
+	// The sweep waits 30 s from its turn, the others less than a move.
+	swept := sweep.Load()
+	const every = int64(30 * time.Second)
+	for i := 1; i <= 9; i++ {
 		h.Clock().Advance(10 * time.Second)
-		wait(t, fmt.Sprintf("liveness %d s into the drain", 10*(i+1)), func() bool {
-			return get(t, api, "/health/live") == answer{http.StatusOK, "live"}
+		at := base + int64(i)*int64(10*time.Second)
+		wantSweep := swept + (at-swept)/every*every
+		wait(t, fmt.Sprintf("every loop parked %d s into the drain", 10*i), func() bool {
+			return drain.Load() == at && runner.Load() == at && status.Load() == at && sweep.Load() == wantSweep
 		})
+		if got := get(t, api, "/health/live"); got != (answer{http.StatusOK, "live"}) {
+			t.Fatalf("liveness %d s into the drain: got %v, want 200 live", 10*i, got)
+		}
 	}
 	end()
 	wait(t, "SMB serving on its new port", func() bool { return listens(to) })
