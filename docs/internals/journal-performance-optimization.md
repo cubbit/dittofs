@@ -779,3 +779,132 @@ branch's history for that run.
 **Not checked**: the reference host, where more cores and a cheaper `pwrite` change both the
 queue and the Go share; a quiet box (every figure here carries other work's noise); Linux
 amd64.
+
+### Where the time goes at 16 writers: an execution trace (2026-11-30)
+
+**Method.** `BenchmarkWriteCostNull` at 4 KiB, rows w1-s1, w16-s1 and w16-s16, at `4f859738d`.
+Each row ran once with `-benchtime 50000x -trace` on the Mac (10 Ps, load 3.5–4.2) and on the
+VM (4 Ps, own load 0.0–0.8, quiet host). The traced ns/op matched the untraced runs within the
+usual spread, so the tracer did not distort the rows. A small `golang.org/x/exp/trace` program,
+not in the repo, took the timed pass's 16 writer goroutines: the last ones the bench's `pass`
+closure created. Within that pass's window it summed each writer's time in Running, Runnable
+and Waiting, and keyed each wait by the stack that blocked. It also recorded who woke each
+writer, the Runnable→Running latencies, and the time-weighted count of Ps and goroutines
+executing. CPU profiles of 400,000 writes per row, and a `-cpu 1,2,4` sweep on the VM, cover
+what the trace cannot: what the Running time is spent on.
+
+**Writer time per write.** These are sums over all 16 writers, so they add up to 16× the wall
+time per write. "Ps busy" means goroutines executing, averaged over the window.
+
+| Row | Wall | Running | Runnable | Blocked: `c.mu` | Blocked: stream append lock | Blocked: other | Ps busy |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Mac w1-s1 | 1.72 µs | 1.61 (94%) | 0.08 | — | — | 0.01 | 1.1 of 10 |
+| Mac w16-s1 | 2.13 µs | 15.8 (47%) | 10.5 (31%) | 3.38 (10%) | 3.72 (11%) | 0.45 | 7.5 of 10 |
+| Mac w16-s16 | 1.82 µs | 15.1 (53%) | 10.1 (35%) | 3.18 (11%) | 0.03 | 0.17 | 8.4 of 10 |
+| VM w1-s1 | 1.88 µs | 1.78 (95%) | 0.09 | — | — | 0.01 | 1.05 of 4 |
+| VM w16-s1 | 2.51 µs | 8.9 (23%) | 26.2 (66%) | 1.81 (5%) | 2.36 (6%) | 0.15 | 3.6 of 4 |
+| VM w16-s16 | 1.86 µs | 6.7 (23%) | 19.3 (66%) | 3.27 (11%) | 0.02 | 0.09 | 3.6 of 4 |
+
+`c.mu` is the capacity mutex, taken at `Take` (`take.go:516`), `Grant.Wrote` and
+`Grant.Claimed`. The stream append lock is `AppendRoll`'s reservation (`stream.go:781`) and
+completion sections, `leaveDrain`, and the roll's `Cond.Wait`. Runnable→Running after an
+unblock took p50 4–7 µs, p90 22–48 µs and p99 57–97 µs. The writers outnumber the Ps, so this is
+the queue for a P, not scheduler latency.
+
+### Discovered
+
+- **The w16 rows are CPU-bound, and the Ps are not idle.** In the timed window the VM's 4 Ps
+  run goroutines 91% of the time (3.63 of 4), and the Mac's run 7.5–8.4 of 10. Iteration 4's
+  "197–280% of 400%" came from CPU profiles. Their percentage covers the whole run (open,
+  spares, the warm pass and its sync, the b.N=1 round), not the timed pass. The limit is CPU
+  per write: a writer's Running time per write grows from 1.6–1.8 µs at w1 to 6.7–8.9 µs on the
+  VM and about 15 µs on the Mac. That is about as fast as the Ps grow, so the w16 rows stay near
+  w1. The VM sweep shows the same shape: w1 costs 2.3–2.6 µs at `GOMAXPROCS` 1, 2 and 4, and
+  w16-s16 costs 2.1–3.3 µs at each of them.
+- **The extra CPU is contention, mostly on `c.mu`.** VM, w16-s16 against w1 (diffed profiles,
+  equal write counts): 4.0 s of extra CPU in 0.8 M writes, about 5 µs per write. Of that, 45% is
+  under `Take`, `Wrote` and `Claimed`, and 96% of all `sync.Mutex` lock and unlock CPU is at those
+  three sites. The rest: the slow paths' `semacquire`/`semrelease` with the sema-root
+  `runtime.lock2` and futex, the contended fast-path CAS, spinning, and the starvation clock's
+  `nanotime`, which is costly on this VM. The journal's own code also runs 2.5× slower per write
+  (1.6 → 4.1 µs), spread thinly over many functions. That spread is the signature of
+  shared cache lines moving between cores, not of a hot spot. On the Mac, the same slow paths
+  run through Darwin's `runtime.lock2`, which sleeps on a pthread condition variable: 40–44% of
+  all CPU, plus 16–20% in the scheduler's `runqgrab` spin. Darwin inflates the cost of
+  contention about 2× over Linux, so decisions go by the Linux figures.
+- **Sixteen streams share `c.mu`, and that is enough to cap them.** At w16-s16 the capacity
+  mutex is the only contended lock. It holds 97% of the writers' blocked time on both boxes,
+  and its unlocks are 95% of all wake-ups (`Take`'s unlock alone 50%). Next come the dirty list
+  in `Core.Account` (55–68 ns per write) and `Set.AddRecord` (16–76 ns). The durability worker
+  ran under 1% of one P, the bench harness shares no lock, and the null storage takes no lock.
+  So w16-s16 does not scale because every write crosses one journal-wide mutex three times. This
+  revises iteration 4's 5% ceiling for (c) and (e). That figure was `c.mu`'s share of the
+  *mutex profile's delay* at w16-s1, where the stream lock hid it. Its share of the CPU is what
+  caps the row.
+- **This is why removing the stream lock's hand-offs did not move ns/op.** At w16-s1 both
+  locks are contended, each holding about half the blocked time. Combining the append lock's
+  sections left the three `c.mu` crossings, which by the row above are enough to keep the box
+  CPU-bound on their own.
+- **GC is not a factor.** Mark ran during 1–3% of the window, writer assists cost at most
+  51 ns per write, and there were 2 allocations per write.
+- **At w16-s1 on the VM, 19% of writes were refused for want of a spare** and retried through
+  `RetrySpare`'s `Gosched` (9,631 of 50,000; on the Mac 1,256). Each refusal pays a `Take` and
+  a release under `c.mu`. That is 6.6% of the writers' time, which the row charges to the pool
+  rather than to the write path.
+- **The tracker's completion shift is quadratic when a head writer is descheduled.** At
+  `GOMAXPROCS=1` with 16 writers on one stream, 58% of all CPU was `memmove` in
+  `segment.(*tracker).complete` (`stream.go:197`). A writer preempted between its reservation and
+  its completion holds the head slot while the others keep reserving. When it completes, each
+  pop copies the whole remaining slice. The row read 2.8 µs in one run and 3.9–5.6 µs in
+  others, depending on whether a preemption landed in that window. At 4 Ps it is 0.5% of the
+  CPU. The `ponytail:` on `tracker` names exactly this trigger ("if the in-flight depth of a
+  real journal makes the shift show in a profile"), and a server with more writers than Ps
+  meets it.
+- **The bench harness is cheap but not free.** `time.Now`/`time.Since` per write, together with
+  `jbClock.Now`, which the journal reads in `publishPiece`, cost 4–6% of the CPU on the VM. Each
+  writer's `took[w] = append(...)` stores a slice header into one shared array, so neighbouring
+  writers false-share a cache line on every write. That costs well under one 2% step.
+
+### Levers, ranked (estimates are for Linux at 4 KiB, 16 writers)
+
+1. **Take `c.mu` off the per-write path:** stream-local admission (iteration 4's (e)), with
+   `Wrote`/`Claimed` settled per stream and reconciled journal-wide in batches, or at least
+   (c), one settle per write. At w16-s16 this removes up to 45% of the extra CPU. That is about
+   2.3 µs of CPU per write, so on 4 Ps roughly 1.86 → 1.2–1.4 µs (−25 to −35%), if nothing else
+   takes over as the contended line. (c) alone removes one of the three crossings: −8 to −12%.
+   At w16-s1 the stream lock then caps the row, so pair it with a revisit of the combining
+   append. It needs RFC 1 §6's ruling, as (c) and (e) already noted.
+2. **A real ring in `segment.tracker`** (moving head, unrolled only on growth), as its `ponytail:`
+   says. It removes the quadratic burst: on the VM at one P, about 4.4 → 2.8 µs per write, with
+   no bimodal runs. It does nothing at 4 Ps in this bench. Production carries more writers than
+   Ps, so it matters there. About 20 lines, no RFC question.
+3. **The w16-s1 bench's spare refusals.** Give the row's pool enough spares, or measure the
+   row with refusals counted separately, so the write path's cost is not mixed with the pool's.
+   About −5% on the VM row; this is about measurement, not production.
+4. **The clock reads per write** (`publishPiece`'s clock, `sync.Mutex`'s starvation clock,
+   which fewer contended crossings also remove). 0.3 µs of CPU per write on the VM, less where
+   `nanotime` is a cheap counter read.
+5. **The harness's shared `took` headers:** keep each writer's samples in a local slice and
+   store it once. Under 2%; bench-only.
+
+**What a host trace should confirm.** Build on the Mac and copy to the reference host:
+
+```bash
+GOTOOLCHAIN=go1.26.10 GOOS=linux GOARCH=amd64 go test -c -tags 'journal_conformance journal_bench' \
+  -o conf.amd64 ./pkg/journal/conformance
+# on the host, TMPDIR on disk:
+for r in w1-s1 w16-s1 w16-s16; do
+  ./conf.amd64 -test.run '^$' -test.bench "BenchmarkWriteCostNull/^4k\$/^$r\$" -test.benchtime 50000x -test.trace $r.trace
+  ./conf.amd64 -test.run '^$' -test.bench "BenchmarkWriteCostNull/^4k\$/^$r\$" -test.benchtime 400000x -test.cpuprofile $r.cpu
+done
+./conf.amd64 -test.run '^$' -test.bench 'BenchmarkWriteCostNull/^4k$/^w16' -test.benchtime 200000x -test.count 5 -test.cpu 1,2,4,8,16
+```
+
+It should confirm four things. (1) In the timed window, the goroutines executing are close to
+`GOMAXPROCS`. (2) At w16-s16, `c.mu`'s three sites hold most of the blocked time and most of the
+wake-ups. (3) Running time per write grows with the Ps. If it grows faster than on 4 Ps, the
+row slows down as cores are added. (4) `nanotime` is cheap there, which would drop lever 4.
+
+**Not checked:** the host itself; a quiet Mac; whether the extra CPU outside the lock calls
+falls once `c.mu` stops bouncing, or belongs to other shared lines (`reserved`, the tag tallies,
+the stream's state).
