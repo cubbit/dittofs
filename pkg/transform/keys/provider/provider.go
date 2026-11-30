@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -77,7 +78,7 @@ type Deps struct {
 	StorageKeys []StorageKey // every storage key the node holds, current and retired
 	Logger      *slog.Logger
 	Now         func() time.Time
-	Rand        io.Reader // keys, nonces and IDs, safe for concurrent use; crypto/rand.Reader in production
+	Rand        io.Reader // keys, nonces, IDs and the notice's incarnation, safe for concurrent use; crypto/rand.Reader in production
 }
 
 // Provider is the material provider of one store configuration. It is safe
@@ -90,6 +91,7 @@ type Provider struct {
 	cache   cache
 	calls   atomic.Uint64 // Current and Get calls, failing ones included
 	misses  misses
+	notice  notice
 
 	// masterKeyID names the key-file master key; aead holds the key itself,
 	// which never leaves this process.
@@ -208,6 +210,11 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	var inc [4]byte
+	if _, err := io.ReadFull(deps.Rand, inc[:]); err != nil {
+		return nil, fmt.Errorf("provider: draw the notice's incarnation: %w", err)
+	}
+	p.notice.incarnation = binary.BigEndian.Uint32(inc[:])
 	p.setConfig(cfg, key)
 	return p, nil
 }
@@ -253,5 +260,6 @@ func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
 	p.cache.epochs = make(map[entity.NamespaceID]uint64)
 	p.misses.unknown = make(map[keys.MaterialID]struct{})
 	p.misses.unavailable = make(map[keys.MaterialID]struct{})
+	p.notice.listed = make(map[keys.MaterialID]struct{})
 	return p, nil
 }

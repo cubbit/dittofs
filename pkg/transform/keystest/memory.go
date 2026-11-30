@@ -52,17 +52,24 @@ type Memory struct {
 	masterID []byte
 	master   cipher.AEAD // AES-256-GCM under the master key
 
-	mu      sync.Mutex
-	entries map[slot]*entry
-	current map[current]slot
+	incarnation uint32 // the notice cursor's high 32 bits, drawn at NewMemory
+
+	mu        sync.Mutex
+	entries   map[slot]*entry
+	current   map[current]slot
+	destroyed []keys.MaterialID // in the order Destroy marked them, for DestroyedSince
+	listed    map[slot]bool     // the names in destroyed, each listed once for good
 }
 
 var (
-	_ keys.Provider       = (*Memory)(nil)
-	_ keys.SalvageWrapper = (*Memory)(nil)
+	_ keys.Provider        = (*Memory)(nil)
+	_ keys.SalvageWrapper  = (*Memory)(nil)
+	_ keys.DestroyedNotice = (*Memory)(nil)
 )
 
-// NewMemory returns a Memory holding no material, with a fresh master key.
+// NewMemory returns a Memory holding no material, with a fresh master key and
+// a notice incarnation of its own drawn from crypto/rand, never 0, so a cursor
+// from another Memory reads from the start as one from another provider does.
 func NewMemory() *Memory {
 	// Neither call fails for a 32-byte key and the standard nonce size.
 	block, err := aes.NewCipher(random(32))
@@ -75,11 +82,16 @@ func NewMemory() *Memory {
 		panic(err)
 	}
 
+	var b [4]byte
+	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails
+
 	return &Memory{
-		masterID: random(16),
-		master:   master,
-		entries:  make(map[slot]*entry),
-		current:  make(map[current]slot),
+		masterID:    random(16),
+		master:      master,
+		incarnation: max(binary.BigEndian.Uint32(b[:]), 1),
+		entries:     make(map[slot]*entry),
+		current:     make(map[current]slot),
+		listed:      make(map[slot]bool),
 	}
 }
 
@@ -150,8 +162,9 @@ func (m *Memory) read(id keys.MaterialID) ([]byte, error) {
 
 // Give stores a copy of material as id of kind in ns, records its fingerprint
 // and makes it current for kind in ns. Giving an ID again replaces it whole,
-// fingerprint and destruction included. The ID is the caller's, since a
-// fixture's body names one.
+// fingerprint and destruction included; an ID DestroyedSince listed stays
+// listed, as a provider's notice keeps every name it found destroyed. The ID
+// is the caller's, since a fixture's body names one.
 func (m *Memory) Give(ns entity.NamespaceID, kind, id string, material []byte) keys.MaterialID {
 	s := slot{ns, kind, id}
 	e := &entry{content: slices.Clone(material), fingerprint: fingerprint(material)}
@@ -175,13 +188,54 @@ func (m *Memory) Replace(id keys.MaterialID, material []byte) {
 	m.entry(id).content = slices.Clone(material)
 }
 
-// Destroy marks id lost for good, so it is ErrMaterialDestroyed from then on.
-// It panics on an ID never given, a mistake in the test.
-func (m *Memory) Destroy(id keys.MaterialID) {
+// Destroy marks id lost for good, so it is ErrMaterialDestroyed from then on,
+// and lists it for DestroyedSince, by the fingerprint Give recorded, unless
+// its name is listed already. It panics on an ID never given, a mistake in
+// the test.
+func (m *Memory) Destroy(id keys.MaterialID) { m.destroy(id, false) }
+
+// DestroyUndecodable is Destroy listing id with a zero fingerprint, as a
+// provider lists a destroyed record that no longer decodes, so a consumer
+// meets the case: it must match a listed ID by namespace, kind and ID.
+func (m *Memory) DestroyUndecodable(id keys.MaterialID) { m.destroy(id, true) }
+
+func (m *Memory) destroy(id keys.MaterialID, undecodable bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.entry(id).destroyed = true
+	e := m.entry(id)
+	e.destroyed = true
+	s := slot{id.Namespace, id.Kind, id.ID}
+	if m.listed[s] {
+		return
+	}
+	m.listed[s] = true
+	listed := keys.MaterialID{Namespace: id.Namespace, Kind: id.Kind, ID: id.ID, Fingerprint: e.fingerprint}
+	if undecodable {
+		listed.Fingerprint = [32]byte{}
+	}
+	m.destroyed = append(m.destroyed, listed)
+}
+
+// memoryBatch is the most IDs one DestroyedSince returns, the provider's bound.
+const memoryBatch = 256
+
+// DestroyedSince returns, at most 256 at a time, the IDs Destroy marked after
+// cursor, each once, and the cursor to pass next, with the cursor a provider
+// gives: an incarnation in its high 32 bits and an index into the list in its
+// low 32 bits. A cursor of another incarnation, or past the list's end, reads
+// from the start.
+func (m *Memory) DestroyedSince(_ context.Context, cursor uint64) ([]keys.MaterialID, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	i := uint64(0)
+	if uint32(cursor>>32) == m.incarnation && uint32(cursor) <= uint32(len(m.destroyed)) {
+		i = uint64(uint32(cursor))
+	}
+	j := min(i+memoryBatch, uint64(len(m.destroyed)))
+
+	return slices.Clone(m.destroyed[i:j]), uint64(m.incarnation)<<32 | j, nil
 }
 
 // entry returns id's entry, panicking on an ID never given. m.mu must be held.

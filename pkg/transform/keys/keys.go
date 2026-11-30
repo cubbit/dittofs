@@ -90,10 +90,13 @@ type SalvageWrapper interface {
 // DestroyedNotice reports material the provider has found destroyed, so the
 // engine can mark what was stored under it lost (RFC 5 §2.7).
 type DestroyedNotice interface {
-	// DestroyedSince returns the material found destroyed after cursor, and
-	// the cursor to pass next. The cursor is derived from the provider's
-	// durable records, so it means the same after a restart. A call may return
-	// a bounded batch; the caller polls again until a call returns none.
+	// DestroyedSince returns the material found destroyed after cursor, each
+	// once, and the cursor to pass next. A cursor the provider does not
+	// recognise, 0 or one from before a restart included, reads from the
+	// start, so the caller skips nothing and may see an ID again. A call may
+	// return a bounded batch; the caller polls again until a call returns
+	// none. Match a returned ID by its namespace, kind and ID: its fingerprint
+	// is the one its record kept, or zero for a record that no longer decodes.
 	DestroyedSince(ctx context.Context, cursor uint64) (ids []MaterialID, next uint64, err error)
 }
 
