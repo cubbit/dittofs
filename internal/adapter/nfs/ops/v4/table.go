@@ -22,6 +22,7 @@ const (
 	opPutFH           = 22 // OP_PUTFH
 	opPutPubFH        = 23 // OP_PUTPUBFH
 	opPutRootFH       = 24 // OP_PUTROOTFH
+	opRenew           = 30 // OP_RENEW
 	opRestoreFH       = 31 // OP_RESTOREFH
 	opSaveFH          = 32 // OP_SAVEFH
 	opSecInfo         = 33 // OP_SECINFO
@@ -72,6 +73,14 @@ func Table(h *Handlers) *core.OpTable {
 	setClientIDRow.Versions.Last = 1
 	setClientIDConfirmRow := from(0, core.Row[setClientIDConfirmArgs, setClientIDConfirmRes](opSetClientIDConf, "SETCLIENTID_CONFIRM", core.NeedsNothing, h.SetClientIDConfirm))
 	setClientIDConfirmRow.Versions.Last = 1
+	// decision: RENEW is an NFSv4.0 operation too, which NFSv4.1 replaced by
+	// SEQUENCE's renewal, so it answers as SETCLIENTID does at each minor
+	// version. It is served while the node drains, so a client that holds its
+	// lease through the drain reads where the share went (RFC 21 section 7.4).
+	// Overturned by a minor version of NFSv4.1 that RFC 8881 says serves RENEW.
+	renewRow := from(0, core.Row[renewArgs, renewRes](opRenew, "RENEW", core.NeedsNothing, h.Renew))
+	renewRow.Versions.Last = 1
+	renewRow.Role = core.RoleContext
 	members := core.NewOpTable(memberErrors(), false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
@@ -90,6 +99,7 @@ func Table(h *Handlers) *core.OpTable {
 		reclaimCompleteRow,
 		setClientIDRow,
 		setClientIDConfirmRow,
+		renewRow,
 	)
 	members.ReadOp, members.EncodeResult = readOp, encodeResult
 	t := core.NewOpTable(compoundErrors(), false, nullRow, &core.Op{
