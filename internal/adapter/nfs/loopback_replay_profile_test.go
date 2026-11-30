@@ -12,6 +12,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
 
@@ -27,7 +28,9 @@ const maxReplayWindow = 64
 
 // maxReplayCalls is the most calls a connection may send. The cache keeps
 // every reply, about 270 bytes a call, and the leak check's heap slack is
-// 16 MiB, which the 64 connections fill at about 950 calls each.
+// 16 MiB, which the 64 connections fill at about 950 calls each. At 800 they
+// hold about 13 MiB, leaving about 3 MiB of margin that nothing re-checks: the
+// unit run is under the race detector, where the heap check does not run.
 const maxReplayCalls = 800
 
 // minReplayCalls is the fewest calls a connection may send: the eviction test
@@ -35,9 +38,10 @@ const maxReplayCalls = 800
 const minReplayCalls = 3
 
 // replayCalls is the number of calls each connection sends. The default keeps
-// the tests in the normal run; a profile run raises it, as
+// the tests in the normal run; a profile run raises it, as below (-v shows the
+// "load phase" line, which go test hides for a passing test)
 //
-//	go test -run 'TestReplay(|Hits|Evicts)Under64Connections' \
+//	go test -v -run 'TestReplay(|Hits|Evicts)Under64Connections' \
 //	  -mutexprofile m.out -blockprofile b.out ./internal/adapter/nfs/ \
 //	  -replaycalls 300 -replaywindow 64
 var replayCalls = flag.Int(
@@ -197,6 +201,9 @@ func replayLoad(
 			})
 			if err != nil {
 				t.Errorf("connection %d: %v", i, err)
+				// The others would wait out the deadline for replies this
+				// failure may have kept from them.
+				cancel()
 			}
 		}()
 	}
@@ -212,16 +219,19 @@ func replayLoad(
 // replayServed starts the server whose NULL is row, over budgets that hold the
 // 64 connections the test opens, and dials them. tune may change the shape
 // before the server starts.
-func replayServed(t *testing.T, row *core.Op, tune func(*replayShape)) []*nfsclient.Client {
+func replayServed(
+	t *testing.T, row *core.Op, tune func(*replayShape),
+) ([]*nfsclient.Client, adapter.Deps) {
 	t.Helper()
 
 	row.Cacheable = true
 	row.Versions = core.Range{First: 3, Last: 3}
 
-	_, _, srv := replaying(t, allVersions, func(s *replayShape) {
+	_, d, srv := replaying(t, allVersions, func(s *replayShape) {
 		// The connection budget leakChecked gives holds 16 connections, core
 		// charging each 64 KiB (connCharge); this one holds the 64 the test
-		// opens at twice that.
+		// opens at twice that. A charge past 128 KiB fails the dial of a
+		// connection, with an error that does not name this budget.
 		s.budgets.Connection = resources.NewBudget("connection", replayConns*128<<10)
 		s.ts.V3 = s.replace(s.ts.V3, row)
 
@@ -236,7 +246,7 @@ func replayServed(t *testing.T, row *core.Op, tune func(*replayShape)) []*nfscli
 		conns[i] = client(t, addr)
 	}
 
-	return conns
+	return conns, d
 }
 
 // countingNull is a NULL row that does no work of the service's and counts
@@ -265,16 +275,42 @@ func TestReplayUnder64Connections(t *testing.T) {
 
 	var ran atomic.Int64
 
-	conns := replayServed(t, countingNull(&ran), nil)
+	conns, d := replayServed(t, countingNull(&ran), nil)
 
 	plans := make([][]replayStep, replayConns)
 	for i := range plans {
 		plans[i] = freshSteps(i, 0, calls)
 	}
 
+	hits := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3")
+
 	took := replayLoad(t, conns, window, plans, func(int, replayStep, nfsclient.Reply) {})
 
+	// A failed connection leaves calls unsent: the checks and the log below
+	// would only repeat its failure.
+	if t.Failed() {
+		return
+	}
+
 	t.Logf("load phase: %d calls, window %d, in %v", replayConns*calls, window, took)
+
+	if got := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3") - hits; got != 0 {
+		t.Errorf("hits during the load = %v, want 0: every call a miss", got)
+	}
+
+	// A retransmission of an answered call hits without a run, so the load did
+	// reach the cache. The key holds the address without the port, so any
+	// connection's retransmission matches.
+	x := replayXID(0, 0)
+	call := nfsclient.Call{XID: &x, Prog: progNFS, Vers: 3, Proc: 0}
+
+	if _, err := conns[0].Do(t.Context(), call); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3") - hits; got != 1 {
+		t.Errorf("hits after one retransmission = %v, want 1", got)
+	}
 
 	if got, want := ran.Load(), int64(replayConns*calls); got != want {
 		t.Errorf("the row ran %d times, want %d: one for each call", got, want)
@@ -302,7 +338,7 @@ func TestReplayHitsUnder64Connections(t *testing.T) {
 
 	var ran atomic.Int64
 
-	conns := replayServed(t, countingNull(&ran), nil)
+	conns, _ := replayServed(t, countingNull(&ran), nil)
 
 	first := make([][]replayStep, replayConns)
 	mixed := make([][]replayStep, replayConns)
@@ -399,7 +435,7 @@ func TestReplayEvictsUnder64Connections(t *testing.T) {
 			return stamped{run: uint64(ran.Add(1))}, nil
 		})
 
-	conns := replayServed(t, row, func(s *replayShape) {
+	conns, _ := replayServed(t, row, func(s *replayShape) {
 		s.replayBytes = int64(calls-2) * replayBodyLen
 		// Every reply of every window is in flight at once, none yet written
 		// and released: the budget the leak check gives holds 8 MiB.
@@ -485,7 +521,7 @@ func TestReplayWindowIsInFlight(t *testing.T) {
 			return void{}, nil
 		})
 
-	conns := replayServed(t, row, nil)
+	conns, _ := replayServed(t, row, nil)
 	// The row is released before the server stops, so a failed test does not
 	// hang its Stop behind calls waiting for companions.
 	t.Cleanup(func() { once.Do(func() { close(all) }) })
