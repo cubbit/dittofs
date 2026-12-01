@@ -2964,6 +2964,13 @@ existing file in a directory it may not write. A size the call names is then
 set as a `SetAttr` of the file answered, judged as one is; no other attribute
 is applied to a file that already existed.
 
+**A device.** A character or block device (`CreateChar`, `CreateBlock`) is made
+only for a caller privileged on the share (RFC 18 §6.5), as POSIX's `mknod(2)`
+and Linux's, which knfsd's `MKNOD` reaches, ask privilege for one; any other
+caller is refused `ErrPerm` once the add right on the parent is decided, and
+nothing is created. A FIFO or a socket needs only the add right. A share letting
+its users make devices would be a share setting, not a lighter rule here.
+
 ### 5.11 Locks
 
 ```go

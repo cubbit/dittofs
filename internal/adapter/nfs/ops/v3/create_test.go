@@ -240,6 +240,29 @@ func TestMknodRefusesOtherTypes(t *testing.T) {
 	}
 }
 
+// A MKNOD of NF3CHR or NF3BLK by a caller who may add to the directory but
+// is not privileged is NFS3ERR_PERM, the name left free; NF3FIFO by the same
+// caller is made.
+func TestMknodOfADeviceNeedsPrivilege(t *testing.T) {
+	g := newRig(t)
+	open := g.create(t, g.rn.Mem.Store.Root, "open", vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: vfs.Attrs{}.WithMode(0o777)})
+	user := readWriter(t, g)
+	where := func(name string) diropargs3 { return diropargs3{Dir: nfsFH3{Data: open}, Name: []byte(name)} }
+	for _, w := range []mknoddata3{{Type: nf3Chr}, {Type: nf3Blk}} {
+		name := fmt.Sprintf("dev%d", w.Type)
+		got := g.callAs(t, user, procMknod, &mknod3Args{Where: where(name), What: w}, creating)
+		if want := refused(1); !bytes.Equal(got, want) { // NFS3ERR_PERM
+			t.Errorf("an unprivileged MKNOD of ftype3 %d answered %x, want %x", w.Type, got, want)
+		}
+		if _, _, err := g.rn.Mem.Lookup(t.Context(), g.admin, open, []byte(name)); err == nil {
+			t.Errorf("a refused MKNOD of ftype3 %d left its name", w.Type)
+		}
+	}
+	if got := g.callAs(t, user, procMknod, &mknod3Args{Where: where("p"), What: mknoddata3{Type: nf3Fifo}}, creating); !bytes.Equal(got[:4], words(0)) {
+		t.Errorf("an unprivileged MKNOD of NF3FIFO answered %x, want NFS3_OK", got)
+	}
+}
+
 // Each create passes the name to the service as sent: one RFC 7 refuses is
 // NFS3ERR_INVAL, and one past the share's limit NFS3ERR_NAMETOOLONG, both
 // with the directory's wcc_data absent.

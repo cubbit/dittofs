@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"slices"
 	"sync"
@@ -398,6 +399,36 @@ func TestAnUncheckedCreateAnswersARegularFileThere(t *testing.T) {
 		if _, err := n.Create(ctx, n.admin, n.fs.Root, []byte("f"), ca); !errors.Is(err, vfs.ErrInvalid) {
 			t.Errorf("an unchecked create of kind %d with verifier %v: %v, want ErrInvalid", ca.Kind, ca.Verifier, err)
 		}
+	}
+}
+
+// A character or block device is made only for a privileged caller: an
+// unprivileged one who may add to the directory is refused ErrPerm and
+// nothing is named, while a FIFO and a socket need only the add right.
+func TestADeviceIsMadeOnlyForAPrivilegedCaller(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	alice := proven(n.user(t, "alice", "", n.share, entity.AccessReadWrite).Principal, inLab)
+	r, err := n.Create(ctx, n.admin, n.fs.Root, []byte("open"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(0o777)})
+	n.must(t, err)
+	dir := r.Handle
+	for _, k := range []vfs.CreateKind{vfs.CreateChar, vfs.CreateBlock} {
+		name := []byte(fmt.Sprintf("dev%d", k))
+		ca := vfs.CreateArgs{Kind: k, Attrs: entity.Attrs{}.WithMode(0o666), Dev: 1<<32 | 3}
+		if _, err := n.Create(ctx, alice, dir, name, ca); !errors.Is(err, vfs.ErrPerm) {
+			t.Errorf("an unprivileged create of kind %d: %v, want ErrPerm", k, err)
+		}
+		if _, _, err := n.Lookup(ctx, n.admin, dir, name); !errors.Is(err, vfs.ErrNotFound) {
+			t.Errorf("after a refused create of kind %d, Lookup of its name: %v, want ErrNotFound", k, err)
+		}
+		r, err := n.Create(ctx, n.admin, dir, name, ca)
+		n.must(t, err)
+		if r.File.Device != (entity.DeviceID{Major: 1, Minor: 3}) {
+			t.Errorf("a privileged create of kind %d made device %+v, want 1:3", k, r.File.Device)
+		}
+	}
+	for _, k := range []vfs.CreateKind{vfs.CreateFifo, vfs.CreateSocket} {
+		n.create(t, alice, dir, fmt.Sprintf("special%d", k), k)
 	}
 }
 

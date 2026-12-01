@@ -3283,7 +3283,7 @@ method then calls below is
 | `READLINK` | `GetAttr` | the stored target, `File.Target` |
 | `READ` | `Read` on `vfs.Anonymous(h)` | |
 | `WRITE` | `Write` on `vfs.Anonymous(h)` | `WriteResult` gives count, verifier and `wcc_data` |
-| `CREATE`, `MKDIR`, `SYMLINK`, `MKNOD` | `Create` | `EXCLUSIVE` carries `CreateArgs.Verifier`; `UNCHECKED` sets `CreateArgs.Unchecked` |
+| `CREATE`, `MKDIR`, `SYMLINK`, `MKNOD` | `Create` | `EXCLUSIVE` carries `CreateArgs.Verifier`; `UNCHECKED` sets `CreateArgs.Unchecked`; a `MKNOD` of `NF3CHR` or `NF3BLK` by an unprivileged caller is `ErrPerm`, `NFS3ERR_PERM` |
 | `REMOVE` | `Unlink` | |
 | `RMDIR` | `Rmdir` | |
 | `RENAME` | `Rename` | |

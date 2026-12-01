@@ -132,7 +132,8 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 // Create makes a new file named name in dir: the add right on dir decided
 // first, then open state's refusal of a delete-pending dir, then the store's
 // create, which validates the name, sets the owner and group, inherits the
-// ACL and answers an exclusive create's retry with the file it made. An
+// ACL and answers an exclusive create's retry with the file it made. A
+// character or block device is made only for a privileged caller. An
 // unchecked create naming a size sets it once the create has answered, as a
 // SetAttr of the file it answered, so it is judged as one: the write right
 // on the file, open state, and an unprivileged caller's setuid cleared.
@@ -199,6 +200,16 @@ func (fs *Filesystem) createLocked(ctx context.Context, a *admitted, c vfs.Call,
 	d, err := fs.addable(ctx, a, c, op, dir, name, addRight(nf.Type), &r.Dir)
 	if err != nil {
 		return r, err
+	}
+	// decision: a character or block device is made only for a privileged
+	// caller, refused ErrPerm after the add right on dir is decided, as
+	// POSIX's mknod(2) and Linux's vfs_mknod, which knfsd's MKNOD reaches,
+	// ask privilege for one; a FIFO or socket needs only the add right. The
+	// privilege is the share's, as every other privileged change here takes
+	// it. Overturned if a share is to let its users make devices, which would
+	// be a share setting, not a lighter rule here.
+	if (nf.Type == entity.CharDevice || nf.Type == entity.BlockDevice) && !a.caller.Privileged {
+		return r, vfs.ErrPerm
 	}
 	eh, ef, err := fs.meta.Namespace().Lookup(ctx, a.caller.Identity, dir, name)
 	added := err != nil
