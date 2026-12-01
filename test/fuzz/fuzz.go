@@ -20,6 +20,14 @@ type Target[R, M any] struct {
 	NewReal  func(env *Env) (R, error)
 	NewModel func() M
 
+	// Link, when set, is called once after NewReal and NewModel, with the
+	// component and the initial model state, before the first step. It is the
+	// one sanctioned way for R to reach M before the run starts; targets whose
+	// steps are joint (a model-driven component run) wire themselves here. It
+	// must not change what the component shows; it wires, it never drives. It cannot fail: a panic in it fails the
+	// input like a step panic.
+	Link func(env *Env, r R, m M)
+
 	// Compare reports whether what the component shows after a step matches
 	// one candidate model state.
 	Compare func(step Step, got Result, real R, model M) error

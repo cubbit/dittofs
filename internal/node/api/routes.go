@@ -234,7 +234,11 @@ var baseRoutes = []route{
 	{method: http.MethodGet, pattern: "/api/v1/stores/{id}", kind: entity.ResourceRemoteStore, right: auth.View, serve: watch(store)},
 	{method: http.MethodPatch, pattern: "/api/v1/stores/{id}", kind: entity.ResourceRemoteStore, right: auth.Stores, serve: write(stores, prepareStorePatch, patchStore)},
 	{method: http.MethodDelete, pattern: "/api/v1/stores/{id}", kind: entity.ResourceRemoteStore, right: auth.Stores, serve: write(tagsOf(stores), settingKeys(storeScope), deleteStore)},
-	{method: http.MethodPut, pattern: "/api/v1/stores/{id}/credential", kind: entity.ResourceRemoteStore, right: auth.Stores, serve: write(credentials, storeCredentials.seal, storeCredentials.put)},
+	{
+		method: http.MethodPut, pattern: "/api/v1/stores/{id}/credential", kind: entity.ResourceRemoteStore, right: auth.Stores,
+		desc:  "Seals the store's credential: its value is base64 of a JSON object of access_key_id and secret_access_key, refused 400 otherwise.",
+		serve: write(credentials, storeCredentials.seal, storeCredentials.put),
+	},
 	{method: http.MethodDelete, pattern: "/api/v1/stores/{id}/credential", kind: entity.ResourceRemoteStore, right: auth.Stores, serve: write(tagsOf(credentials), nil, storeCredentials.remove)},
 	// decision: the keytab's writes take the installation right, an admin's,
 	// as join-domain and rotate-machine-password do, rather than the

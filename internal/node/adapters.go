@@ -21,6 +21,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/adapter/smb"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
@@ -117,7 +118,7 @@ func listenPort(addr string) uint16 {
 // that moves the node's clock past 60 s while an adapter serves finds
 // liveness failed, so the node's tests serve none while they do. Overturned
 // when a test must, and then by a clock in Deps.
-func adapterDeps(fs vfs.Service, server adapter.Server, b *resources.Budgets, m *metrics.Registry, log *slog.Logger, w *health.Watchdog) adapter.Deps {
+func adapterDeps(fs vfs.Service, server adapter.Server, b *resources.Budgets, m *metrics.Registry, log *slog.Logger, w *monitor.Watchdog) adapter.Deps {
 	return adapter.Deps{
 		VFS:     fs,
 		Server:  server,
@@ -189,7 +190,7 @@ type desired[S shape] struct {
 
 // applyWanted is apply with what the slot is to run, read at settings
 // generation gen.
-func (s *slot[S]) applyWanted(ctx context.Context, loop *health.Loop, gen uint64) *refusal {
+func (s *slot[S]) applyWanted(ctx context.Context, loop *monitor.Loop, gen uint64) *refusal {
 	var w desired[S]
 	if p := s.want.Load(); p != nil {
 		w = *p
@@ -211,7 +212,7 @@ func newSlots(d adapter.Deps, r *sidecar.Runner, addrs []netip.Addr, taken []uin
 // an adapter served on are refused again, untouched, so a call repeated on
 // the same records does nothing; with nothing serving, a repeated call tries
 // again. Every other call leaves its outcome in last.
-func (s *slot[S]) apply(ctx context.Context, loop *health.Loop, gen uint64, enabled bool, next S) *refusal {
+func (s *slot[S]) apply(ctx context.Context, loop *monitor.Loop, gen uint64, enabled bool, next S) *refusal {
 	next = withAddrs(next, s.addrs)
 	if enabled && s.running != nil && s.refusal != nil && reflect.DeepEqual(next, s.refused) {
 		return s.refusal
@@ -240,7 +241,7 @@ func (s *slot[S]) apply(ctx context.Context, loop *health.Loop, gen uint64, enab
 // new adapter, and only once New accepted next drains and stops the old one
 // and starts the new, starting one with the settings that last served if the
 // new one's start fails.
-func (s *slot[S]) move(ctx context.Context, loop *health.Loop, enabled bool, next S) error {
+func (s *slot[S]) move(ctx context.Context, loop *monitor.Loop, enabled bool, next S) error {
 	switch {
 	case !enabled:
 		if s.running == nil {
@@ -318,7 +319,7 @@ func (s *slot[S]) start(ctx context.Context, next S) error {
 // stops it with the others, and its Stop, called again, returns once the
 // first has stopped it (RFC 20 §3.4, RFC 23 §2.2). Overturned if a drain
 // must end with the change that started it.
-func (s *slot[S]) stop(ctx context.Context, loop *health.Loop) error {
+func (s *slot[S]) stop(ctx context.Context, loop *monitor.Loop) error {
 	s.last.Store(&outcome{running: s.running, draining: true, generation: s.gen})
 	done := make(chan error, 1)
 	go func(a adapter.Adapter) { done <- s.runner.Stop(s.drains, s.name, a) }(s.running)
@@ -383,7 +384,7 @@ func withAddrs[S shape](s S, addrs []netip.Addr) S {
 
 // applyAdapters calls each slot with what it is to run, and returns their
 // refusals, each at settings generation gen, which the caller read.
-func (n *Node) applyAdapters(ctx context.Context, loop *health.Loop, gen uint64) []refusal {
+func (n *Node) applyAdapters(ctx context.Context, loop *monitor.Loop, gen uint64) []refusal {
 	var refusals []refusal
 	for _, r := range []*refusal{n.nfs.applyWanted(ctx, loop, gen), n.smb.applyWanted(ctx, loop, gen)} {
 		if r != nil {

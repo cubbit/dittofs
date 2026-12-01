@@ -367,3 +367,49 @@ func TestTheDefaultSequenceRunsItsCrashesAndFills(t *testing.T) {
 		t.Fatalf("%d of %d fill steps filled, want at least 10", fills-n.fills, fills)
 	}
 }
+
+// StartRun drives the same step dispatch the classic runner does: an honest
+// journal follows write, sync, crash and read with a clean comparison after
+// each, and a journal returning a wrong byte fails the comparison.
+func TestStartRun(t *testing.T) {
+	steps := []Step{{Op: OpWrite, File: 1, Share: 1, Len: 4}, {Op: OpSync, File: 1, Share: 1}, {Op: OpCrash}, {Op: OpRead, File: 1, Share: 1, Len: 4}}
+	drive := func(tgt Target) (int, error) {
+		r := StartRun(t.Context(), tgt, New(), false)
+		for i, s := range steps {
+			if err := r.Step(s); err != nil {
+				return i, err
+			}
+			if err := r.Compare(); err != nil {
+				return i, err
+			}
+		}
+		return len(steps), nil
+	}
+	if n, err := drive(newPlayed(t)); err != nil {
+		t.Fatalf("honest journal: step %d: %v, want a clean run", n, err)
+	}
+	if _, err := drive(flipTarget{newPlayed(t)}); !errors.Is(err, ErrDiverged) {
+		t.Fatalf("flipping journal: got %v, want ErrDiverged", err)
+	}
+}
+
+// Skipped says what the last Step did: a fill drawn before anything was
+// offloaded does nothing, a write does something, and a step after a skipped
+// one reports for itself.
+func TestSkippedReportsTheLastStep(t *testing.T) {
+	r := StartRun(t.Context(), newPlayed(t), New(), false)
+	for i, c := range []struct {
+		s    Step
+		want bool
+	}{
+		{Step{Op: OpFill, Len: 4}, true},
+		{Step{Op: OpWrite, Len: 4}, false},
+		{Step{Op: OpFill, Len: 4}, true},
+		{Step{Op: OpRead, Len: 4}, false},
+	} {
+		ok(t, r.Step(c.s))
+		if got := r.Skipped(); got != c.want {
+			t.Fatalf("step %d (%s): Skipped() = %v, want %v", i, fmtStep(c.s), got, c.want)
+		}
+	}
+}

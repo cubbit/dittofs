@@ -1,4 +1,4 @@
-// Package corpus is the carver's pinned corpus of real files: a source tree,
+// Package corpus is the carver's pinned corpus of real files: source trees,
 // a VM image and a film, fetched once into one directory and pinned by their
 // hashes, so a run over them reads the bytes the last run read. Only tests and
 // its fetch command import it; no per-change check needs it, and one that does
@@ -18,9 +18,12 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // envDir names the environment variable holding the corpus directory.
@@ -46,7 +49,22 @@ type Entry struct {
 	Kind, Name, URL  string
 	Download, Stored [32]byte // SHA-256 of what is downloaded and of the file stored
 	Repetitive       bool     // has repetitive regions, such as zero runs
+
+	// Tag, when set, builds the file rather than downloading it: git archive
+	// of the tag's tree from the repository at URL, under archivePrefix and
+	// archiveMtime, which needs git 2.40 or later on PATH. Download is then
+	// zero, since what the fetch receives is a git pack, and Stored pins the
+	// tar, so a git whose tar format differs is refused by its hash.
+	Tag string
 }
+
+// Every tar built from a tag shares one prefix and one modification time, so
+// a file two releases hold unchanged has the same tar header and bytes in
+// both; the release's own tarballs differ in every header.
+const (
+	archivePrefix = "linux/"
+	archiveMtime  = "2023-11-28T00:00:00Z"
+)
 
 // Entries is the pinned corpus. An entry whose URL ends in .gz is stored
 // decompressed.
@@ -58,6 +76,22 @@ var Entries = []Entry{
 		URL:      "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.tar.gz",
 		Download: sum("3c88ff4648122e81832b7067be6456ef28e119b64649a29e84f7f04691e489f9"),
 		Stored:   sum("f7e99bfe7afbfca53b1beab2bcde4614d1d98b2a6bcc46ef7eec8ff482eb7b4e"),
+	},
+
+	{
+		// Linux 6.6 and its next patch release, 6.6.1, built alike from their
+		// tags, so the unchanged files of the next release repeat byte for byte.
+		Kind: "source", Name: "linux-6.6-git.tar",
+		URL:    linuxStable,
+		Tag:    "v6.6",
+		Stored: sum("3f252bc31cb4ecacd2d1304865ac15bb2e395666441e6a8c7fb64fd838fc80a5"),
+	},
+
+	{
+		Kind: "source", Name: "linux-6.6.1-git.tar",
+		URL:    linuxStable,
+		Tag:    "v6.6.1",
+		Stored: sum("0b91dd18623ccdf2bed465e6affe0c2479212f62ea07a351d185422ff81f6cc7"),
 	},
 	{
 		// A dated Debian 12 generic cloud raw image: zero runs, filesystem
@@ -77,6 +111,10 @@ var Entries = []Entry{
 	},
 }
 
+// linuxStable is the Linux stable tree, which holds both the mainline and the
+// patch release tags.
+const linuxStable = "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git"
+
 // sum decodes a pinned SHA-256 written in hex.
 func sum(h string) [32]byte {
 	var s [32]byte
@@ -91,11 +129,17 @@ func sum(h string) [32]byte {
 // there already has its stored hash, and refuses one whose hashes do not
 // match. A stored file that differs is removed before it is fetched again, so
 // a refused entry leaves no file under its name; the other entries are still
-// fetched, and every refusal is returned.
+// fetched, and every refusal is returned. Once ctx is cancelled, no further
+// entry is fetched.
 func Fetch(ctx context.Context, client *http.Client, dir string, entries []Entry) error {
 	var errs []error
 
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+
 		if err := fetch(ctx, client, dir, e); err != nil {
 			errs = append(errs, fmt.Errorf("corpus %s/%s: %w", e.Kind, e.Name, err))
 		}
@@ -136,7 +180,13 @@ func fetch(ctx context.Context, client *http.Client, dir string, e Entry) error 
 
 	defer func() { _ = os.Remove(tmp.Name()) }() // a no-op once renamed
 
-	if err := download(ctx, client, e, tmp); err != nil {
+	if e.Tag != "" {
+		err = archive(ctx, e, tmp)
+	} else {
+		err = download(ctx, client, e, tmp)
+	}
+
+	if err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -196,6 +246,102 @@ func download(ctx context.Context, client *http.Client, e Entry, f *os.File) err
 	}
 
 	return f.Sync()
+}
+
+// archive writes e's tar to f, built by git archive from the tree of e's tag,
+// and checks its stored hash. The tag is fetched into a bare repository beside
+// f under one name per entry, so a fetch killed part-way leaves at most one,
+// which the next fetch removes; it is removed once the tar is written. git
+// runs with no user or system configuration, no templates and none of the
+// caller's GIT_ variables, so neither a setting nor an attributes file outside
+// the tree changes the tar, and the umask is pinned at git's default. git
+// speaks only https, or file for a local repository, and asks no one for a
+// password. A transfer slower than 1 KB/s for a minute fails the fetch rather
+// than hanging it, as the download's header timeout does.
+func archive(ctx context.Context, e Entry, f *os.File) error {
+	if err := checkGit(); err != nil {
+		return err
+	}
+
+	repo := filepath.Join(filepath.Dir(f.Name()), "."+e.Name+".git")
+	if err := os.RemoveAll(repo); err != nil {
+		return err
+	}
+
+	defer func() { _ = os.RemoveAll(repo) }()
+
+	env := []string{"HOME=" + repo, "XDG_CONFIG_HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+		"GIT_ALLOW_PROTOCOL=https:file", "GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME=60"}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") && !strings.HasPrefix(kv, "SSH_ASKPASS=") {
+			env = append(env, kv)
+		}
+	}
+
+	git := func(stdout io.Writer, args ...string) error {
+		var stderr strings.Builder
+
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+		cmd.Env, cmd.Stdout, cmd.Stderr = env, stdout, &stderr
+		cmd.WaitDelay = 10 * time.Second // a helper git started keeps the pipes open after a cancel
+
+		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		}
+
+		return nil
+	}
+
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		return err
+	}
+
+	if err := git(nil, "init", "-q", "--bare", "--template="); err != nil {
+		return err
+	}
+
+	if err := git(nil, "fetch", "-q", "--depth=1", "--no-tags", e.URL, "refs/tags/"+e.Tag); err != nil {
+		return err
+	}
+
+	stored := sha256.New()
+	if err := git(io.MultiWriter(f, stored), "-c", "tar.umask=0002", "archive", "--format=tar",
+		"--prefix="+archivePrefix, "--mtime="+archiveMtime, "FETCH_HEAD^{tree}"); err != nil {
+		return err
+	}
+
+	if got := [32]byte(stored.Sum(nil)); got != e.Stored {
+		return fmt.Errorf("stored SHA-256 %x, want %x", got, e.Stored)
+	}
+
+	return f.Sync()
+}
+
+// checkGit refuses a git missing from PATH, or older than 2.40, the first
+// whose archive takes --mtime, naming what building from a tag needs.
+func checkGit() error {
+	out, err := exec.Command("git", "version").Output()
+	if err != nil {
+		return fmt.Errorf("building an entry from a tag needs git 2.40 or later on PATH: %w", err)
+	}
+
+	// "git version 2.39.5 (Apple Git-154)"
+	v := strings.Fields(string(out))
+	if len(v) >= 3 {
+		if n := strings.SplitN(v[2], ".", 3); len(n) >= 2 {
+			major, err1 := strconv.Atoi(n[0])
+			minor, err2 := strconv.Atoi(n[1])
+			if err1 == nil && err2 == nil && (major > 2 || major == 2 && minor >= 40) {
+				return nil
+			}
+		}
+	}
+
+	return fmt.Errorf("building an entry from a tag needs git 2.40 or later, have %q", strings.TrimSpace(string(out)))
 }
 
 // hashFile returns the SHA-256 of the file at path.

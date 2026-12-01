@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"iter"
-	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
@@ -26,15 +25,8 @@ const (
 // just past its current value, so a clock behind the last writer's never
 // moves it back, and Version is drawn above the file's.
 func changed(tx kv.Txn, f *entity.File) {
-	f.Change = laterOf(tx.Now(), f.Change)
+	f.Change = entity.ServerTime(tx.Now(), f.Change)
 	f.Version = nextFileVersion(tx, f.Version)
-}
-
-func laterOf(now, prev time.Time) time.Time {
-	if next := prev.Add(time.Microsecond); !now.After(next) {
-		return next
-	}
-	return now
 }
 
 // SetAttrs changes the attributes a names. Only a privileged caller changes
@@ -53,9 +45,10 @@ func laterOf(now, prev time.Time) time.Time {
 // A size change is refused: it goes through an existence commit, which
 // needs the write path.
 //
-// ponytail: an explicit Modify or Access is written to the record here. Once
-// writes are staged by the engine it must go through an existence commit
-// after them, or a staged write's commit would overwrite the time.
+// An explicit Modify is written to the record here, and a pending write's
+// existence commit keeps the later of it and the write's mtime, so a caller
+// setting it commits the file's pending existence first, as the filesystem's
+// SetAttr does.
 func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle, a entity.Attrs) (entity.File, error) {
 	if a.Changes(entity.AttrSize) {
 		return entity.File{}, merrs.NewInvalidArgumentError("a size change goes through the write path")
@@ -85,7 +78,7 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 				return err
 			}
 		}
-		next := file.Apply(a)
+		next := file.Apply(a, tx.Now())
 		if a.Changes(entity.AttrMode) && !file.IsDir() && next.Mode&entity.ModeSetgid != 0 && !id.Privileged && !id.InGroup(next.Group) {
 			next.Mode &^= entity.ModeSetgid // a non-member cannot make a setgid program of a group it is not in
 		}
@@ -183,9 +176,10 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 		// time the client gives.
 		//
 		// decision: setting the times to the server's time with write data
-		// alone, as utimensat's UTIME_NOW allows a writer, is refused too:
-		// Attrs carries a time, not whether it is the server's. Allow it once
-		// the call can say so.
+		// alone, as utimensat's UTIME_NOW allows a writer, is refused too,
+		// though Attrs now says when a time is the server's (AttrModifyNow):
+		// the service asks write attributes of every time change before this
+		// runs. Allow it here and in rightsOf together (#7009).
 		ok, err := aclGrants(r, id, f, entity.WriteAttributes)
 		if err != nil {
 			return err
@@ -199,7 +193,7 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 
 // times are the attributes a non-owner may set with write attributes from
 // an ACL entry.
-const times = entity.AttrBirth | entity.AttrAccess | entity.AttrModify
+const times = entity.AttrBirth | entity.AttrAccess | entity.AttrModify | entity.AttrAccessNow | entity.AttrModifyNow
 
 // ClearSetID clears setuid and setgid on a regular file, as an unprivileged
 // caller's write clears them, and changes nothing else: unlike a chmod, it

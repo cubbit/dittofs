@@ -3,7 +3,6 @@ package vfs
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
@@ -82,8 +81,8 @@ func (fs *Filesystem) file(ctx context.Context, a *admitted, h vfs.Handle) (vfs.
 // decision: the times and the version are the later of the overlay's and the
 // record's, not the overlay's alone: a metadata change committed after a
 // staged write stamps the record later than the overlay, and the overlay's
-// would move ctime and the change attribute backward. So an explicit mtime
-// older than a staged write's reads as the write's until that write commits.
+// would move ctime and the change attribute backward. An explicit mtime is
+// not overtaken by it, as SetAttr commits the writes staged before it first.
 // Overturned once metadata changes draw from the engine's version counter and
 // are replayed by the overlay in order.
 //
@@ -118,16 +117,8 @@ func later(a, b time.Time) time.Time {
 	return a
 }
 
-// errGuard answers a SetAttr whose ctime guard no longer holds.
-//
-// decision: a failed guard is ErrInvalid, as the service has no sentinel of
-// its own for it; the NFSv3 adapter, the one caller that sends a guard, maps
-// ErrInvalid on a guarded SETATTR to NOT_SYNC. Overturned by a second cause
-// of ErrInvalid on a guarded SetAttr that the adapter must tell apart.
-var errGuard = fmt.Errorf("vfs: the ctime guard no longer holds: %w", vfs.ErrInvalid)
-
 // SetAttr changes t's attributes as ch names them. It admits the change,
-// then, for an owner or group change, commits the file's pending existence,
+// then, for an owner, group or mtime change, commits the file's pending existence,
 // then takes t's admission and accept locks and runs, under them, the ctime
 // guard, the rights the change asks, decided through authz, open state, for
 // an owner or group change the file's charge reserved against the new owner
@@ -164,16 +155,21 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	// An owner or group change, once admitted, commits the file's pending
 	// existence, so the file's Charged holds every write staged before it
 	// rather than leaving them to charge the new owner at their own commit.
-	// The commit joins the group commit, so it runs before the admission
-	// lock is taken.
+	// So does an explicit mtime, so it is written after the staged writes'
+	// times rather than overtaken by them, in the overlay and at their
+	// commit, which each keep the later time. The commit joins the group
+	// commit, so it runs before the admission lock is taken.
 	//
-	// decision: the commit runs for any admitted change naming the owner or
-	// group, before the change is authorised and whether or not it moves the
-	// charge, as the file is read only under the locks. It writes nothing a
-	// caller's COMMIT could not, so it grants nothing. Overturned if an
-	// existence commit is ever found to be visible to a client, or a caller
-	// allowed on the share is seen forcing journal syncs with refused chowns.
-	if ch.Mask&(entity.AttrOwner|entity.AttrGroup) != 0 {
+	// decision: the commit runs for any admitted change naming the owner,
+	// the group or the mtime, before the change is authorised and whether or
+	// not it moves the charge, as the file is read only under the locks. It
+	// writes nothing a caller's COMMIT could not, so it grants nothing. A
+	// write staged between the commit and the locks overlaps the call, and
+	// its later mtime reads as that write ordered after the change.
+	// Overturned if an existence commit is ever found to be visible to a
+	// client, or a caller allowed on the share is seen forcing journal syncs
+	// with refused chowns or time sets.
+	if ch.Mask&(entity.AttrOwner|entity.AttrGroup|entity.AttrModify) != 0 {
 		if err := fs.engine.CommitExistence(ctx, a.share.ID, fileOf(t.H)); err != nil {
 			release()
 			return vfs.WCC{}, storeErr(err)
@@ -185,7 +181,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	}
 	defer release()
 	if ch.Guard != nil && !ch.Guard.Equal(f.Change) {
-		return vfs.WCC{}, errGuard
+		return vfs.WCC{}, vfs.ErrGuardFailed
 	}
 	viaOpen := ch.DeleteOnClose != nil || ch.Suspend|ch.Resume != 0
 	if viaOpen && (t.Open == nil || t.Open.Open == 0) {
@@ -248,6 +244,9 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}
 		if suspended, err = fs.suspended(ctx, a, f, ref); err != nil {
 			return vfs.WCC{}, err
+		}
+		if ch.Changes(entity.AttrModify) {
+			suspended |= entity.TimeModify // the truncate staged after it keeps the mtime set with it
 		}
 	}
 	// An owner or group change moves the file's charge, its bytes and one
@@ -341,7 +340,7 @@ func (fs *Filesystem) truncate(ctx context.Context, a *admitted, h vfs.Handle, f
 }
 
 // attrTimes are the attributes that are times.
-const attrTimes = entity.AttrBirth | entity.AttrAccess | entity.AttrModify
+const attrTimes = entity.AttrBirth | entity.AttrAccess | entity.AttrModify | entity.AttrAccessNow | entity.AttrModifyNow
 
 // rightsOf is what an attribute change asks of the chokepoint, each
 // attribute its own right: a size write data; a mode write the ACL; an owner

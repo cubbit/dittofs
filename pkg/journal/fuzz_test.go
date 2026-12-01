@@ -1,0 +1,627 @@
+package journal_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/model"
+	"github.com/cubbit/dittofs/test/fuzz"
+)
+
+// world is the real side of one input: a journal over the model fixture and
+// the model's own run over it.
+type world struct {
+	ctx context.Context
+	tgt model.Target
+
+	// run is set by Link, which the harness calls before the first step.
+	run *model.Run
+}
+
+func newWorld(env *fuzz.Env) (*world, error) {
+	prof.Watch(env.T, prof.Options{})
+
+	open, _ := journaltest.ModelTargets(env.T)
+	tgt, done, err := open()
+	if err != nil {
+		return nil, err
+	}
+	env.Cleanup(done)
+
+	return &world{ctx: context.Background(), tgt: tgt}, nil
+}
+
+// jResult is the outcome of one whole step: the model's error, or none.
+type jResult struct {
+	ok   bool
+	text string
+}
+
+func (r jResult) String() string { return r.text }
+
+// modelOk allows the one state the run already applied the step to: the run
+// holds the model, so a step the model refused comes back as the error.
+func modelOk(m *model.Model, _ fuzz.Args, got fuzz.Result) ([]*model.Model, error) {
+	r, is := got.(jResult)
+	if !is {
+		return nil, fmt.Errorf("answer %v is not a step outcome", got)
+	}
+	if !r.ok {
+		return nil, errors.New(r.text)
+	}
+
+	return []*model.Model{m}, nil
+}
+
+var (
+	jShare = fuzz.Enum("share", 0, 1)
+	jFile  = fuzz.Enum("file", 0, 1, 2, 3)
+	// decision: the far window (the end of the largest file, where an offset
+	// plus a length nears the int64 limit) is deliberately not drawn: the offsets
+	// stay within the segment cap, like the converted corpora. The boundary
+	// overflow side stays with the classic conformance draws for now.
+	jOff     = fuzz.Choice("off", 0, 1, 3, 8, 16, 24, 26, 30, 54, 66, 78, 79, 96, 140, 155, 209, 232, 256, 512, 769, 2047, 2048, 3732, 4095, 4096, 4960, 6143, 8191, 8192, 9986, 16384, 18254, 28929, 29953, 39170, 42470, 58070, 58078, 58190, 58947, 59392, 65378)
+	jLen     = fuzz.Choice("len", 0, 1, 2, 4, 8, 9, 12, 16, 23, 32, 42, 58, 60, 63, 64, 165, 230, 250, 255, 503, 512, 519, 573, 579, 634, 687, 710, 803, 987, 1016, 1022, 1024, 2048, 2049)
+	jPattern = fuzz.Pattern("pattern")
+	jPick    = fuzz.Choice("pick", 0, 1, 2, 3, 7, 31, 63, 127, 128, 255)
+	jBytes   = fuzz.Enum("bytes", 1, 8, 64, 1024)
+	jSeed    = fuzz.Enum("seed", 1, 2, 3, 7, 11, 127)
+)
+
+var jParams = map[string]fuzz.Param{
+	"share": jShare, "file": jFile, "off": jOff, "len": jLen, "pattern": jPattern, "pick": jPick,
+	"bytes": jBytes, "seed": jSeed,
+}
+
+// jop is one operation of the table: the model step it maps to, built from
+// its arguments so that the model accepts it.
+type jop struct {
+	name   string
+	weight int
+	params string // the parameter names, in order
+	covers string // the methods it drives, as "Handle.WriteAt Journal.Repack"
+	build  func(a fuzz.Args) model.Step
+}
+
+// place reads the share and file every file operation names.
+func place(op model.Op, a fuzz.Args) model.Step {
+	return model.Step{Op: op, Share: a.Int("share"), File: a.Int("file")}
+}
+
+// ranged is place with the extent, whose length is at least one byte: a zero
+// length is what a write alone may carry.
+func ranged(op model.Op, a fuzz.Args) model.Step {
+	s := place(op, a)
+	s.Off, s.Len = int64(a.Int("off")), int64(max(a.Int("len"), 1))
+
+	return s
+}
+
+var jops = []jop{
+	{"write", 8, "share file off len pattern", "Handle.WriteAt", func(a fuzz.Args) model.Step {
+		s := place(model.OpWrite, a)
+		// A zero-length write is legal and the model decides it.
+		s.Off, s.Len, s.Byte = int64(a.Int("off")), int64(a.Int("len")), byte(a.Int("pattern"))
+
+		return s
+	}},
+	{"read", 6, "share file off len", "Handle.ReadAt", func(a fuzz.Args) model.Step {
+		return ranged(model.OpRead, a)
+	}},
+	{"sync", 4, "share file", "Handle.Sync", func(a fuzz.Args) model.Step {
+		return place(model.OpSync, a)
+	}},
+	{"fill", 3, "share file off len pick pattern", "Handle.Fill", func(a fuzz.Args) model.Step {
+		return pickFill(model.OpFill, a)
+	}},
+	{"stale_fill", 1, "share file off len pick pattern", "Handle.Fill", func(a fuzz.Args) model.Step {
+		return pickFill(model.OpStaleFill, a)
+	}},
+	{"truncate", 2, "share file off", "Handle.Truncate", func(a fuzz.Args) model.Step {
+		s := place(model.OpTruncate, a)
+		s.Off = int64(a.Int("off"))
+
+		return s
+	}},
+	{"deallocate", 2, "share file off len", "Handle.Deallocate", func(a fuzz.Args) model.Step {
+		return ranged(model.OpDeallocate, a)
+	}},
+	{"delete", 1, "share file", "Handle.Delete", func(a fuzz.Args) model.Step {
+		return place(model.OpDelete, a)
+	}},
+	{"settle", 2, "share file pick", "Handle.Settle", func(a fuzz.Args) model.Step {
+		s := place(model.OpSettle, a)
+		s.Pick = uint8(a.Int("pick"))
+
+		return s
+	}},
+	{"repack", 1, "", "Journal.Repack", func(fuzz.Args) model.Step { return model.Step{Op: model.OpRepack} }},
+	{"forget", 1, "share", "Journal.Forget", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpForget, Share: a.Int("share")}
+	}},
+	{"reopen", 1, "", "Journal.Close Handle.Close Journal.Share", func(fuzz.Args) model.Step { return model.Step{Op: model.OpReopen} }},
+	// The run syncs before a crash, and a torn or reordered one the seam
+	// refuses for want of an unsynced write becomes the plain crash.
+	{"crash", 1, "", "", func(fuzz.Args) model.Step { return model.CrashStep(model.CrashLost, 0) }},
+	{"crash_torn", 1, "bytes", "", func(a fuzz.Args) model.Step {
+		return model.CrashStep(model.CrashTorn, uint64(a.Int("bytes")))
+	}},
+	{"crash_reordered", 1, "seed", "", func(a fuzz.Args) model.Step {
+		return model.CrashStep(model.CrashReordered, uint64(a.Int("seed")))
+	}},
+}
+
+// pickFill is a self-fed fill: its bytes come from the pattern, and the run
+// chooses the version it is offered at from the pick.
+func pickFill(op model.Op, a fuzz.Args) model.Step {
+	s := ranged(op, a)
+	s.Pick = uint8(a.Int("pick"))
+	s.Byte = byte(a.Int("pattern"))
+
+	return s
+}
+
+// coversOf names the methods an op drives as the surfaces do.
+func coversOf(o jop) []string {
+	var names []string
+	for _, m := range strings.Fields(o.covers) {
+		names = append(names, "journal."+m)
+	}
+
+	return names
+}
+
+func paramsOf(o jop) []fuzz.Param {
+	var ps []fuzz.Param
+	for _, n := range strings.Fields(o.params) {
+		ps = append(ps, jParams[n])
+	}
+
+	return ps
+}
+
+// decision: no op advances the injected clock, so SyncBound never fires and
+// the journal makes data durable only through an explicit sync op; a program
+// that never syncs shows a crash nothing to keep.
+func journalTarget() fuzz.Target[*world, *model.Model] {
+	ops := make([]fuzz.Op[*world, *model.Model], len(jops))
+	for i, o := range jops {
+		ops[i] = fuzz.Op[*world, *model.Model]{
+			Name:   o.name,
+			Weight: o.weight,
+			Covers: coversOf(o),
+			Params: paramsOf(o),
+			Real: func(_ *fuzz.Env, w *world, a fuzz.Args) fuzz.Result {
+				if err := w.run.Step(o.build(a)); err != nil {
+					return jResult{false, err.Error()}
+				}
+
+				if w.run.Skipped() {
+					return jResult{true, "skipped"}
+				}
+
+				return jResult{true, "ok"}
+			},
+			Model: modelOk,
+		}
+	}
+
+	return fuzz.Target[*world, *model.Model]{
+		Name:     "journal",
+		Ops:      ops,
+		NewReal:  newWorld,
+		NewModel: func() *model.Model { return model.New() },
+		Link: func(_ *fuzz.Env, w *world, m *model.Model) {
+			w.run = model.StartRun(w.ctx, w.tgt, m, true)
+		},
+		Compare: func(_ fuzz.Step, _ fuzz.Result, w *world, _ *model.Model) error {
+			return w.run.Compare()
+		},
+		Key:    func(m *model.Model) string { return fmt.Sprint(m) },
+		Covers: []fuzz.Surface{fuzz.Interface[*journal.Handle](), fuzz.Interface[*journal.Journal]()},
+		Uncovered: []fuzz.Omission{
+			{Name: "journal.Handle.Hold", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Unhold", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Held", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Stamp", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Offload", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.OffloadMany", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.MarkOffloaded", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Unmark", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Release", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Reserve", Why: "not driven as an operation yet"},
+			{Name: "journal.Handle.CloneTarget", Why: "not driven as an operation yet"},
+			{Name: "journal.Handle.Since", Why: "read by Compare after every step; not driven as an operation yet"},
+			{Name: "journal.Handle.Extents", Why: "read by Compare after every step; not driven as an operation yet"},
+			{Name: "journal.Handle.Files", Why: "read by Compare after every step; not driven as an operation yet"},
+			{Name: "journal.Handle.DirtyFiles", Why: "read by Compare after every step; not driven as an operation yet"},
+			{Name: "journal.Journal.SyncMarks", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.MarksRecorded", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.Strand", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.Draw", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.NextVersion", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.SetVersionLimit", Why: "not driven as an operation yet"},
+			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; not driven as an operation yet"},
+			{Name: "journal.Journal.Stats", Why: "not checked: counters only, no state the model owns"},
+			{Name: "journal.Journal.Losses", Why: "not checked: published events the model does not consume"},
+		},
+		MaxSteps: 64,
+	}
+}
+
+// journalSeeds are the programs every plain go test runs.
+var journalSeeds = []string{
+	// A synced write, read back.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x01)
+sync(share=0, file=0)
+read(share=0, file=0, off=0, len=2048)`,
+
+	// The second write supersedes the first where they overlap, and one read
+	// spans both.
+	`write(share=0, file=0, off=0, len=1024, pattern=0x01)
+write(share=0, file=0, off=1, len=1024, pattern=0x02)
+read(share=0, file=0, off=0, len=2048)`,
+
+	// A written file is cut short, punched and removed, read between.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x03)
+sync(share=0, file=0)
+truncate(share=0, file=0, off=1)
+read(share=0, file=0, off=0, len=512)
+deallocate(share=0, file=0, off=0, len=1)
+read(share=0, file=0, off=0, len=512)
+delete(share=0, file=0)
+read(share=0, file=0, off=0, len=512)`,
+
+	// model.Generate(1, 64) with offload, release and crash steps left out,
+	// each offset and length moved to the nearest of jOff and jLen below it
+	// (under 128 to 0, under 256 to 1, and so on up; length under 8 to 1,
+	// under 32 to 2, else 512), each pick to one of jPick, the pattern the
+	// step's byte.
+	`repack()
+reopen()
+write(share=0, file=2, off=0, len=512, pattern=0x3a)
+read(share=1, file=1, off=0, len=512)
+sync(share=0, file=2)
+forget(share=0)
+write(share=1, file=3, off=0, len=512, pattern=0xb4)
+write(share=0, file=2, off=1, len=512, pattern=0x15)
+sync(share=0, file=2)
+write(share=1, file=3, off=0, len=2, pattern=0xf6)
+stale_fill(share=0, file=2, off=1, len=2, pick=128, pattern=0x80)
+sync(share=1, file=1)
+write(share=0, file=1, off=1, len=512, pattern=0x92)
+deallocate(share=1, file=1, off=1, len=2)
+deallocate(share=1, file=1, off=1, len=512)
+stale_fill(share=1, file=0, off=0, len=2, pick=63, pattern=0x3f)
+write(share=0, file=2, off=0, len=512, pattern=0xe9)
+truncate(share=1, file=3, off=0)
+settle(share=0, file=2, pick=255)
+stale_fill(share=0, file=2, off=0, len=512, pick=63, pattern=0x3f)
+write(share=1, file=1, off=1, len=512, pattern=0x93)
+fill(share=0, file=2, off=0, len=512, pick=128, pattern=0x80)
+read(share=0, file=0, off=1, len=2)
+read(share=0, file=2, off=1, len=2)
+read(share=0, file=0, off=1, len=2)
+write(share=1, file=1, off=0, len=512, pattern=0x5d)
+read(share=0, file=0, off=2047, len=512)
+write(share=1, file=1, off=1, len=2, pattern=0x79)
+read(share=0, file=0, off=0, len=2)
+stale_fill(share=0, file=0, off=1, len=2, pick=255, pattern=0xff)
+write(share=1, file=1, off=1, len=512, pattern=0x77)
+settle(share=0, file=0, pick=128)
+write(share=0, file=2, off=1, len=2, pattern=0x5d)
+write(share=0, file=2, off=1, len=512, pattern=0xe2)
+stale_fill(share=1, file=3, off=0, len=512, pick=31, pattern=0x1f)
+read(share=1, file=1, off=0, len=2)
+fill(share=1, file=3, off=0, len=512, pick=128, pattern=0x80)
+truncate(share=0, file=0, off=1)
+write(share=0, file=0, off=1, len=512, pattern=0x33)
+write(share=1, file=3, off=0, len=2, pattern=0x34)
+write(share=0, file=2, off=0, len=512, pattern=0xfb)
+read(share=0, file=0, off=0, len=512)
+sync(share=0, file=2)
+read(share=0, file=2, off=0, len=2)
+sync(share=0, file=2)
+sync(share=1, file=3)
+write(share=0, file=2, off=0, len=2, pattern=0xc0)
+forget(share=0)
+sync(share=0, file=0)
+write(share=1, file=3, off=0, len=2, pattern=0xed)
+fill(share=0, file=0, off=1, len=2, pick=1, pattern=0x01)
+fill(share=0, file=3, off=0, len=512, pick=127, pattern=0x7f)
+sync(share=1, file=3)`,
+
+	// An unsynced write meets a plain crash: the model allows keep or loss and
+	// narrows by what the read sees.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x01)
+crash()
+read(share=0, file=0, off=0, len=2048)`,
+
+	// The synced bytes survive a torn unsynced tail.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x01)
+sync(share=0, file=0)
+write(share=0, file=0, off=2048, len=2048, pattern=0x02)
+crash_torn(bytes=64)
+read(share=0, file=0, off=0, len=2049)
+read(share=0, file=0, off=2048, len=2049)`,
+
+	// Three unsynced writes, a seeded subset of them kept.
+	`write(share=0, file=0, off=0, len=512, pattern=0x01)
+write(share=0, file=0, off=2048, len=512, pattern=0x02)
+write(share=0, file=0, off=4096, len=512, pattern=0x03)
+crash_reordered(seed=2)
+read(share=0, file=0, off=0, len=2048)
+read(share=0, file=0, off=2048, len=2048)
+read(share=0, file=0, off=4096, len=2048)`,
+
+	// A torn crash with nothing unsynced to tear is refused by the seam and
+	// runs as the plain crash.
+	`crash_torn(bytes=8)
+write(share=0, file=0, off=0, len=512, pattern=0x04)
+read(share=0, file=0, off=0, len=512)`,
+
+	// Converted from conformance/testdata/model-datapath/settle-delete.txt; picks moved to
+	// the nearest of jPick, a far-window offset to 16384.
+	`write(share=1, file=1, off=0, len=32, pattern=0x61)
+truncate(share=1, file=1, off=8)
+write(share=1, file=1, off=8, len=8, pattern=0x78)
+deallocate(share=1, file=1, off=16, len=4)
+read(share=1, file=1, off=0, len=64)
+settle(share=1, file=1, pick=128)
+fill(share=1, file=1, off=24, len=8, pick=0, pattern=0xc8)
+read(share=1, file=1, off=0, len=64)
+delete(share=1, file=1)
+settle(share=1, file=1, pick=255)
+read(share=1, file=1, off=0, len=64)`,
+
+	// Converted from conformance/testdata/model-datapath/superseded-split-left-remainder.txt; picks moved to
+	// the nearest of jPick, a far-window offset to 16384.
+	`write(share=0, file=2, off=66, len=60, pattern=0xe9)
+write(share=0, file=2, off=78, len=1, pattern=0x6a)`,
+
+	// Converted from conformance/testdata/model-datapath/truncate-to-zero.txt; picks moved to
+	// the nearest of jPick, a far-window offset to 16384.
+	`write(share=0, file=0, off=0, len=32, pattern=0x41)
+truncate(share=0, file=0, off=0)
+write(share=0, file=0, off=0, len=8, pattern=0x61)
+read(share=0, file=0, off=0, len=32)`,
+
+	// Converted from the retired FuzzModelRepack crasher 2917a8dbe11d208f, decoded over the
+	// repack operations, crashes on the losing kind; a far-window offset moved to 16384.
+	`truncate(share=0, file=0, off=4960)
+settle(share=0, file=2, pick=7)
+reopen()
+crash()
+fill(share=1, file=0, off=140, len=1, pick=63, pattern=0x3c)
+delete(share=0, file=2)
+sync(share=1, file=3)
+read(share=0, file=0, off=16384, len=23)
+write(share=0, file=2, off=232, len=9, pattern=0x06)
+write(share=1, file=3, off=209, len=12, pattern=0x5e)
+deallocate(share=1, file=1, off=30, len=42)
+read(share=1, file=3, off=155, len=9)
+write(share=1, file=2, off=26, len=63, pattern=0x7c)
+write(share=1, file=1, off=79, len=16, pattern=0x93)
+sync(share=1, file=1)
+crash()`,
+
+	// Converted from the retired FuzzModelRepack crasher 429fa7441c08b060, decoded over the
+	// repack operations, crashes on the losing kind; a far-window offset moved to 16384.
+	`truncate(share=0, file=0, off=96)
+settle(share=0, file=2, pick=7)
+reopen()
+crash()
+fill(share=1, file=0, off=140, len=1, pick=63, pattern=0x3c)
+delete(share=0, file=2)
+sync(share=1, file=3)
+read(share=0, file=0, off=16384, len=23)
+write(share=0, file=2, off=232, len=9, pattern=0x06)
+write(share=1, file=3, off=209, len=12, pattern=0x5e)
+deallocate(share=1, file=1, off=30, len=42)
+read(share=1, file=3, off=155, len=9)
+write(share=1, file=2, off=26, len=63, pattern=0x7c)
+write(share=1, file=1, off=79, len=16, pattern=0x93)
+sync(share=1, file=1)
+write(share=0, file=2, off=16384, len=0, pattern=0x4a)`,
+
+	// Converted from the retired FuzzModelRepack crasher 53ee2bc383a68d81, decoded over the
+	// repack operations, crashes on the losing kind.
+	`truncate(share=1, file=3, off=28929)
+write(share=1, file=0, off=39170, len=579, pattern=0x01)
+write(share=1, file=2, off=9986, len=710, pattern=0x00)
+reopen()
+fill(share=1, file=0, off=769, len=634, pick=0, pattern=0x00)
+repack()
+reopen()
+crash()
+truncate(share=0, file=0, off=0)
+truncate(share=0, file=2, off=29953)
+read(share=1, file=0, off=3, len=58)
+read(share=1, file=2, off=1, len=687)
+stale_fill(share=0, file=1, off=0, len=230, pick=0, pattern=0x03)
+stale_fill(share=0, file=0, off=512, len=573, pick=0, pattern=0x00)
+sync(share=0, file=0)
+deallocate(share=0, file=1, off=256, len=803)`,
+
+	// Converted from the retired FuzzModelRepack crasher 93513f540bf210de, decoded over the
+	// repack operations, crashes on the losing kind.
+	`truncate(share=1, file=3, off=26)
+fill(share=1, file=2, off=54, len=519, pick=128, pattern=0x50)
+write(share=0, file=2, off=58190, len=1016, pattern=0xd9)
+write(share=0, file=0, off=65378, len=255, pattern=0x05)
+write(share=0, file=1, off=42470, len=1022, pattern=0xb3)
+write(share=1, file=0, off=18254, len=255, pattern=0x00)
+write(share=0, file=1, off=58070, len=250, pattern=0x57)
+write(share=0, file=2, off=0, len=0, pattern=0xd6)
+repack()
+delete(share=1, file=3)
+reopen()
+repack()
+stale_fill(share=0, file=0, off=0, len=512, pick=0, pattern=0x14)
+delete(share=0, file=1)
+repack()`,
+
+	// Converted from the retired FuzzModelRepack crasher fddc9ce72bca8392, decoded over the
+	// repack operations, crashes on the losing kind.
+	`truncate(share=1, file=3, off=26)
+fill(share=0, file=2, off=54, len=519, pick=128, pattern=0x50)
+write(share=0, file=0, off=58190, len=1016, pattern=0xd9)
+write(share=0, file=0, off=65378, len=255, pattern=0x05)
+write(share=0, file=1, off=42470, len=1022, pattern=0xb3)
+write(share=1, file=0, off=18254, len=255, pattern=0x00)
+write(share=0, file=1, off=58078, len=0, pattern=0x57)
+settle(share=0, file=0, pick=0)
+deallocate(share=0, file=0, off=58947, len=165)
+write(share=0, file=3, off=3732, len=503, pattern=0x5f)
+write(share=0, file=3, off=59392, len=987, pattern=0x00)
+write(share=0, file=0, off=0, len=512, pattern=0x14)
+delete(share=0, file=1)
+repack()`,
+}
+
+// FuzzJournal runs random programs of journal calls against the model. To
+// fuzz locally:
+//
+//	TMPDIR=/dev/shm go test -run '^$' -fuzz '^FuzzJournal$' -fuzzminimizetime=0 ./pkg/journal/
+//
+// -fuzzminimizetime=0 turns off the fuzzer's minimization: the harness shrinks
+// a failing program itself.
+func FuzzJournal(f *testing.F) {
+	target := journalTarget()
+	for _, s := range journalSeeds {
+		f.Add(fuzz.Seed(target, s))
+	}
+
+	fuzz.Fuzz(f, target)
+}
+
+// TestJournalSeedsRunTheSameTwice holds every seed to the same trace in two
+// runs.
+func TestJournalSeedsRunTheSameTwice(t *testing.T) {
+	target := journalTarget()
+	for _, s := range journalSeeds {
+		fuzz.Deterministic(t, target, fuzz.Seed(target, s))
+	}
+}
+
+// TestJournalOpsBuildValidSteps holds every operation, over every corner of
+// its parameters, to the step the model accepts: a place the model has, an
+// offset and length not negative, and the length a call needs at least one
+// byte, which only a write may leave at zero.
+func TestJournalOpsBuildValidSteps(t *testing.T) {
+	target := journalTarget()
+	opOf := map[string]model.Op{
+		"write": model.OpWrite, "read": model.OpRead, "sync": model.OpSync,
+		"fill": model.OpFill, "stale_fill": model.OpStaleFill, "truncate": model.OpTruncate,
+		"deallocate": model.OpDeallocate, "delete": model.OpDelete, "settle": model.OpSettle,
+		"repack": model.OpRepack, "forget": model.OpForget, "reopen": model.OpReopen,
+		"crash": model.OpCrash, "crash_torn": model.OpCrash, "crash_reordered": model.OpCrash,
+	}
+	type crashWant struct {
+		kind model.CrashKind
+		arg  func(c []int, names []string) uint64
+	}
+	argOf := func(param string) func([]int, []string) uint64 {
+		return func(c []int, names []string) uint64 {
+			for i, n := range names {
+				if n == param {
+					return uint64(c[i])
+				}
+			}
+			return 0
+		}
+	}
+	crashOf := map[string]*crashWant{
+		"crash":           {model.CrashLost, argOf("")},
+		"crash_torn":      {model.CrashTorn, argOf("bytes")},
+		"crash_reordered": {model.CrashReordered, argOf("seed")},
+	}
+	domains := map[string][]int{
+		"share": {0, 1}, "file": {0, 1, 2, 3},
+		"off":     {0, 1, 66, 2047, 2048, 4095, 4096, 6143, 8191, 8192, 16384, 65378},
+		"len":     {0, 1, 2, 512, 1024, 2048, 2049},
+		"pattern": {0, 1, 255}, "pick": {0, 1, 2, 3, 7, 31, 63, 127, 128, 255},
+		"bytes": {1, 8, 64, 1024}, "seed": {1, 2, 3, 7, 11, 127},
+	}
+	lenOne := []string{"read", "fill", "stale_fill", "deallocate"}
+
+	if len(jops) != len(opOf) {
+		t.Fatalf("table has %d operations, want %d", len(jops), len(opOf))
+	}
+	for _, o := range jops {
+		names := strings.Fields(o.params)
+		// every combination of the parameters' corners
+		combos := [][]int{{}}
+		for _, n := range names {
+			var next [][]int
+			for _, c := range combos {
+				for _, v := range domains[n] {
+					next = append(next, append(slices.Clone(c), v))
+				}
+			}
+			combos = next
+		}
+		for _, c := range combos {
+			parts := make([]string, len(c))
+			for i, v := range c {
+				if names[i] == "pattern" {
+					parts[i] = fmt.Sprintf("%s=0x%02x", names[i], v)
+				} else {
+					parts[i] = fmt.Sprintf("%s=%d", names[i], v)
+				}
+			}
+			text := o.name + "(" + strings.Join(parts, ", ") + ")"
+			prog, err := fuzz.Parse(target, text)
+			if err != nil {
+				t.Fatalf("%s: %v", text, err)
+			}
+			s := o.build(prog[0].Args)
+			switch {
+			case s.Op != opOf[o.name]:
+				t.Errorf("%s: op %v, want %v", text, s.Op, opOf[o.name])
+			case crashOf[o.name] != nil && s != model.CrashStep(crashOf[o.name].kind, crashOf[o.name].arg(c, names)):
+				t.Errorf("%s: step %+v, want the crash step of %v", text, s, crashOf[o.name].kind)
+			case s.Share < 0 || s.Share > 1 || s.File < 0 || s.File > 3:
+				t.Errorf("%s: share %d file %d, want share 0 or 1, file 0 to 3", text, s.Share, s.File)
+			case s.Off < 0 || s.Len < 0:
+				t.Errorf("%s: off %d len %d, want neither negative", text, s.Off, s.Len)
+			case slices.Contains(lenOne, o.name) && s.Len < 1:
+				t.Errorf("%s: len %d, want at least 1", text, s.Len)
+			}
+		}
+	}
+}
+
+// TestJournalSkippedStepsSurface holds a step the run deliberately did
+// nothing for to its own answer: a fill below a settled removal answers
+// skipped, where the write before it answers ok.
+func TestJournalSkippedStepsSurface(t *testing.T) {
+	target := journalTarget()
+	env := &fuzz.Env{T: t, TempDir: t.TempDir(), Cleanup: t.Cleanup}
+	w, err := target.NewReal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.Link(env, w, target.NewModel())
+
+	prog, err := fuzz.Parse(target, `write(share=0, file=0, off=0, len=8, pattern=0x41)
+deallocate(share=0, file=0, off=0, len=8)
+settle(share=0, file=0, pick=255)
+fill(share=0, file=0, off=0, len=4, pick=0, pattern=0x42)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"ok", "ok", "ok", "skipped"} {
+		got := target.Ops[prog[i].Op].Real(env, w, prog[i].Args)
+		if got.String() != want {
+			t.Fatalf("step %d (%s): answered %q, want %q", i, prog[i].Name, got, want)
+		}
+	}
+}

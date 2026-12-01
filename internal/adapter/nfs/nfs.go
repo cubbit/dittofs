@@ -49,7 +49,7 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
 		Port:     s.Port,
-		Protocol: protocol.New(tables(d, h), d.Budgets, h.Sessions),
+		Protocol: protocol.New(tables(d, h), d.Budgets, h.Sessions, hostClock{}, protocol.SignIn(d.VFS)),
 	})
 }
 
@@ -63,7 +63,7 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 // handlers call d's service and log to d's logger.
 func tables(d adapter.Deps, h *v4.Handlers) protocol.Tables {
 	return protocol.Tables{
-		V3:    v3.Table(),
+		V3:    v3.Table(&v3.Handlers{VFS: h.VFS}),
 		V4:    v4.Table(h),
 		Mount: mount.Table(&mount.Handlers{VFS: d.VFS, Log: d.Logger}),
 		NLM:   nlm.Table(),
@@ -71,7 +71,7 @@ func tables(d adapter.Deps, h *v4.Handlers) protocol.Tables {
 	}
 }
 
-// hostClock is the pending table's clock: the host's.
+// hostClock is the pending table's clock and the GSS contexts': the host's.
 type hostClock struct{}
 
 // Now is the host's time.

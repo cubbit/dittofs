@@ -613,9 +613,17 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: '"$RUNNER_TEMP/dt" run unit/carver-allocs --tier "$TIER" --ci --retry "$RETRY"'
 
+      - name: Run unit/carver-rows
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: '"$RUNNER_TEMP/dt" run unit/carver-rows --tier "$TIER" --ci --retry "$RETRY"'
+
       - name: Run unit/transform-allocs
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: '"$RUNNER_TEMP/dt" run unit/transform-allocs --tier "$TIER" --ci --retry "$RETRY"'
+
+      - name: Run unit/remote-allocs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: '"$RUNNER_TEMP/dt" run unit/remote-allocs --tier "$TIER" --ci --retry "$RETRY"'
 
       - name: Run unit/whole-tree
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

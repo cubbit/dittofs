@@ -498,7 +498,7 @@ func TestANullRowAnswersAsTheReferenceServer(t *testing.T) {
 	d := leakChecked(t)
 	srv, err := core.NewServer(d, nfsSettings(allVersions), core.Listener{
 		Services: []string{"nfs"}, Network: "tcp",
-		Protocol: protocol.New(protocol.Tables{V4: tables(d, handlers(d)).V4}, d.Budgets, nil),
+		Protocol: protocol.New(protocol.Tables{V4: tables(d, handlers(d)).V4}, d.Budgets, nil, hostClock{}),
 	})
 	if err != nil {
 		t.Fatal(err)

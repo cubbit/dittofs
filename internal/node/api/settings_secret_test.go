@@ -912,7 +912,7 @@ func TestOwnSecretRoutesKeepTheir409(t *testing.T) {
 		)
 
 		r := prov.do(t, http.MethodPut, "/api/v1/stores/"+st+"/credential",
-			`{"spec":{"value":"bmV3"}}`, "If-None-Match", "*")
+			`{"spec":{"value":"eyJhY2Nlc3Nfa2V5X2lkIjoiQUtJREZBS0UiLCJzZWNyZXRfYWNjZXNzX2tleSI6InMzLXNlY3JldCJ9"}}`, "If-None-Match", "*")
 
 		if p := r.problem(t); r.status != http.StatusConflict || string(p.Code) != "exist" ||
 			p.Field != "remote.credential" {

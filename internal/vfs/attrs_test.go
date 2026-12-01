@@ -243,8 +243,10 @@ func TestAChangeWaitsOutAConflictingGrant(t *testing.T) {
 	}
 }
 
-// A ctime guard that no longer holds refuses the change, which then changes
-// nothing; one that holds lets it through.
+// A ctime guard that no longer holds refuses the change ErrGuardFailed, an
+// ErrInvalid, and the change then changes nothing; one that holds lets it
+// through, and a guarded change refused for another reason is ErrInvalid but
+// not ErrGuardFailed, so NFSv3 answers it INVAL, not NOT_SYNC.
 func TestAStaleGuardChangesNothing(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -252,8 +254,14 @@ func TestAStaleGuardChangesNothing(t *testing.T) {
 	h := s.file(t, "f", s.alice.Principal, 0o644)
 	stale := s.record(t, h).Change.Add(-time.Second)
 	ch := vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o600), Guard: &stale}
-	if _, err := s.SetAttr(ctx, admin, vfs.Target{H: h}, ch); !errors.Is(err, vfs.ErrInvalid) {
-		t.Errorf("a stale guard: %v, want ErrInvalid", err)
+	if _, err := s.SetAttr(ctx, admin, vfs.Target{H: h}, ch); !errors.Is(err, vfs.ErrGuardFailed) || !errors.Is(err, vfs.ErrInvalid) {
+		t.Errorf("a stale guard: %v, want ErrGuardFailed, an ErrInvalid", err)
+	}
+	link, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "l", kvstore.Symlink("f"))
+	held := s.record(t, link).Change
+	sized := vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(0), Guard: &held}
+	if _, err := s.SetAttr(ctx, admin, vfs.Target{H: link}, sized); !errors.Is(err, vfs.ErrInvalid) || errors.Is(err, vfs.ErrGuardFailed) {
+		t.Errorf("a symlink's size under a guard that holds: %v, want ErrInvalid and not ErrGuardFailed", err)
 	}
 	if m := s.record(t, h).Mode; m != 0o644 {
 		t.Errorf("a stale guard's change left mode %o", m)

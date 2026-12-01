@@ -21,7 +21,7 @@ NODE="$(dfsctl node list -o json | jq -er '.[0].id')"
 dfs-store opts --setting remote.compression=zstd >/tmp/o1.out 2>&1 || echo "exit $?" >/tmp/o1.rc
 dfsctl setting set "node:$NODE" upload_workers 4 >/tmp/o2.out 2>&1 || echo "exit $?" >/tmp/o2.rc
 S="$(dfs-store opts)"
-dfsctl namespace create --store "$S" --setting namespace.prefix=o3/ --setting namespace.encrypts=true >/tmp/o3.out 2>&1 || echo "exit $?" >/tmp/o3.rc
+dfsctl namespace create --store "$S" --setting remote.prefix=o3/ --setting namespace.encrypts=true >/tmp/o3.out 2>&1 || echo "exit $?" >/tmp/o3.rc
 dfsctl store list -o json >/tmp/stores.json
 dfsctl namespace list -o json >/tmp/namespaces.json
 dfsctl setting get "node:$NODE" upload_workers -o json >/tmp/workers.json || true
@@ -34,16 +34,16 @@ dfs-store opts --setting remote.compresion=zstd >/tmp/b4.out 2>&1 || echo "exit 
 
 # 3. A namespace with content: its store's bucket and its prefix must not change
 S="$(dfs-store opts)"
-N="$(dfsctl namespace create --store "$S" --setting namespace.prefix=used/ -o json | jq -r .id)"
+N="$(dfsctl namespace create --store "$S" --setting remote.prefix=used/ -o json | jq -r .id)"
 dfsctl share create used --path /used --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write
 dfsctl grant set used --user tester --access read-write
 head -c 8M /dev/urandom >/tmp/u.bin
 smbclient //127.0.0.1/used -c 'lcd /tmp; put u.bin'
 dfsctl system drain-uploads
 dfsctl store update "$S" --setting remote.bucket=other >/tmp/e1.out 2>&1 || echo "exit $?" >/tmp/e1.rc
-dfsctl setting set "namespace:$N" namespace.prefix moved/ >/tmp/e2.out 2>&1 || echo "exit $?" >/tmp/e2.rc
+dfsctl setting set "namespace:$N" remote.prefix moved/ >/tmp/e2.out 2>&1 || echo "exit $?" >/tmp/e2.rc
 dfsctl store get "$S" -o json | jq -c '.spec.settings["remote.bucket"]' | tee /tmp/bucket.json
-dfsctl namespace get "$N" -o json | jq -c '.spec.settings["namespace.prefix"]' | tee /tmp/prefix.json
+dfsctl namespace get "$N" -o json | jq -c '.spec.settings["remote.prefix"]' | tee /tmp/prefix.json
 dfs-server stop
 dfs-server start
 timeout 120 smbclient //127.0.0.1/used -c 'get u.bin /tmp/back.bin' || true

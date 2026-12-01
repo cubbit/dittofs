@@ -84,7 +84,7 @@ func mutating(t *testing.T, versions settings.VersionRange) (*memory.Service, ne
 			"mount",
 			"nlm",
 			"nsm",
-		}, Network: "tcp", Protocol: protocol.New(ts, d.Budgets, nil),
+		}, Network: "tcp", Protocol: protocol.New(ts, d.Budgets, nil, hostClock{}),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -564,7 +564,7 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 			"mount",
 			"nlm",
 			"nsm",
-		}, Network: "tcp", Protocol: protocol.New(ts, d.Budgets, nil),
+		}, Network: "tcp", Protocol: protocol.New(ts, d.Budgets, nil, hostClock{}),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -777,7 +777,7 @@ func TestACompoundWithNoFilehandleAnswersNoFileHandle(t *testing.T) {
 			"mount",
 			"nlm",
 			"nsm",
-		}, Network: "tcp", Protocol: protocol.New(ts, d.Budgets, nil),
+		}, Network: "tcp", Protocol: protocol.New(ts, d.Budgets, nil, hostClock{}),
 	})
 	if err != nil {
 		t.Fatal(err)

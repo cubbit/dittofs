@@ -52,9 +52,9 @@ var treeLibs = archtest.EntityLibs(
 //   - pkg/transform/keys, the material contract, never reaches pkg/transform.
 //   - production code never reaches the conformance suites.
 //
-// Left out on purpose, since each is or holds an implementation: pkg/settings,
-// pkg/metrics and pkg/health, which keep a contract and its implementation
-// together; pkg/keyprovider, RFC 13's provider; pkg/metadata/kvstore, a store;
+// Left out on purpose, since each is or holds an implementation: pkg/settings
+// and pkg/metrics, which keep a contract and its implementation together;
+// pkg/health/monitor, the health evaluator; pkg/keyprovider, RFC 13's provider; pkg/metadata/kvstore, a store;
 // and pkg/remote/s3, the remote tier's implementation.
 //
 // A row is an upper bound: a package that reaches less passes.

@@ -13,7 +13,8 @@ type Credential struct {
 	Spec CredentialSpec `json:"spec"`
 }
 
-// CredentialSpec is a secret's value, base64 in JSON.
+// CredentialSpec is a secret's value, base64 in JSON. A remote store's is a
+// JSON object of access_key_id and secret_access_key, refused 400 otherwise.
 type CredentialSpec struct {
 	Value []byte `json:"value"`
 }

@@ -91,7 +91,7 @@ func recording(t *testing.T) (*recorder, netip.AddrPort) {
 			"mount",
 			"nlm",
 			"nsm",
-		}, Network: "tcp", Protocol: protocol.New(ts, d.Budgets, nil),
+		}, Network: "tcp", Protocol: protocol.New(ts, d.Budgets, nil, hostClock{}),
 	})
 	if err != nil {
 		t.Fatal(err)

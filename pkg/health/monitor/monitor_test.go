@@ -1,10 +1,11 @@
-package health_test
+package monitor_test
 
 import (
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -13,31 +14,31 @@ import (
 func TestWatchdogLive(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		run  func(c *sim.TestClock, l *health.Loop)
+		run  func(c *sim.TestClock, l *monitor.Loop)
 		want bool
 	}{
-		{"silent 60 s", func(c *sim.TestClock, _ *health.Loop) { c.Advance(60 * time.Second) }, true},
-		{"silent 60 s and 1 ns", func(c *sim.TestClock, _ *health.Loop) { c.Advance(60*time.Second + time.Nanosecond) }, false},
-		{"closed, then silent an hour", func(c *sim.TestClock, l *health.Loop) {
+		{"silent 60 s", func(c *sim.TestClock, _ *monitor.Loop) { c.Advance(60 * time.Second) }, true},
+		{"silent 60 s and 1 ns", func(c *sim.TestClock, _ *monitor.Loop) { c.Advance(60*time.Second + time.Nanosecond) }, false},
+		{"closed, then silent an hour", func(c *sim.TestClock, l *monitor.Loop) {
 			l.Close()
 			c.Advance(time.Hour)
 		}, true},
-		{"idle every 30 s for an hour", func(c *sim.TestClock, l *health.Loop) {
+		{"idle every 30 s for an hour", func(c *sim.TestClock, l *monitor.Loop) {
 			for range 120 {
-				c.Advance(health.IdleEvery)
+				c.Advance(monitor.IdleEvery)
 				l.Idle()
 			}
 		}, true},
-		{"a turn 59 s ago", func(c *sim.TestClock, l *health.Loop) {
+		{"a turn 59 s ago", func(c *sim.TestClock, l *monitor.Loop) {
 			c.Advance(50 * time.Second)
 			l.Turn()
 			c.Advance(59 * time.Second)
 		}, true},
-		{"a wall-clock step of a day", func(c *sim.TestClock, _ *health.Loop) { c.Jump(24 * time.Hour) }, true},
+		{"a wall-clock step of a day", func(c *sim.TestClock, _ *monitor.Loop) { c.Jump(24 * time.Hour) }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := sim.NewTestClock(time.Unix(0, 0))
-			w := health.NewWatchdog(c)
+			w := monitor.NewWatchdog(c)
 			tc.run(c, w.Loop("reconcile"))
 			w.Loop("runner").Turn() // a second loop, always fresh
 			if got := w.Live(); got != tc.want {
@@ -50,7 +51,7 @@ func TestWatchdogLive(t *testing.T) {
 // A loop asked for twice by name is one loop: its report counts for both.
 func TestWatchdogLoopByName(t *testing.T) {
 	c := sim.NewTestClock(time.Unix(0, 0))
-	w := health.NewWatchdog(c)
+	w := monitor.NewWatchdog(c)
 	w.Loop("sweep")
 	c.Advance(61 * time.Second)
 	w.Loop("sweep").Idle()
@@ -63,7 +64,7 @@ func TestWatchdogLoopByName(t *testing.T) {
 // watched.
 func TestWatchdogCloseOldLoop(t *testing.T) {
 	c := sim.NewTestClock(time.Unix(0, 0))
-	w := health.NewWatchdog(c)
+	w := monitor.NewWatchdog(c)
 	old := w.Loop("runner")
 	old.Close()
 	w.Loop("runner")
@@ -87,7 +88,7 @@ func (c *conditions) Conditions(dst []health.Condition) []health.Condition {
 func TestEvaluatorSources(t *testing.T) {
 	a := &conditions{{Name: "journal_full"}}
 	b := &conditions{{Name: "node_fenced"}, {Name: "journal_lost"}}
-	var e health.Evaluator
+	var e monitor.Evaluator
 	e.Add(a)
 	e.Add(b)
 	if got := names(e.Conditions(nil)); got != "journal_full,node_fenced,journal_lost" {
@@ -112,16 +113,4 @@ func names(cs []health.Condition) string {
 		s += c.Name
 	}
 	return s
-}
-
-// Each scope reads as RFC 25's name for it, and one it does not define as
-// its number.
-func TestScopeString(t *testing.T) {
-	for s, want := range map[health.Scope]string{health.ScopeStore: "store", health.ScopeNamespace: "namespace",
-		health.ScopeJournal: "journal", health.ScopeShare: "share", health.ScopeNode: "node",
-		health.ScopeInstallation: "installation", 0: "scope(0)", 7: "scope(7)"} {
-		if got := s.String(); got != want {
-			t.Errorf("Scope(%d).String(): got %q, want %q", uint8(s), got, want)
-		}
-	}
 }

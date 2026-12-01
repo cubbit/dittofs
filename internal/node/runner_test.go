@@ -16,7 +16,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node/step"
 	"github.com/cubbit/dittofs/internal/prof"
-	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
@@ -778,7 +778,7 @@ func TestRunTurnsOnTheClock(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.run(ctx, health.NewWatchdog(b.clock).Loop("runner"))
+		r.run(ctx, monitor.NewWatchdog(b.clock).Loop("runner"))
 	}()
 	waitFor(t, "the loop to wait on its clock", func() bool { return b.clock.Pending() > 0 })
 	op := b.operation(entity.Operation{Kind: "k", Target: aShare, State: entity.OpPending})
@@ -851,7 +851,7 @@ func TestRunTurnsAtOnceWhileAStepHasWorkLeft(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.run(ctx, health.NewWatchdog(b.clock).Loop("runner"))
+		r.run(ctx, monitor.NewWatchdog(b.clock).Loop("runner"))
 	}()
 	select {
 	case <-waited:
@@ -900,7 +900,7 @@ func TestRunWithWorkLeftReturnsWhenItsContextEnds(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.run(ctx, health.NewWatchdog(b.clock).Loop("runner"))
+		r.run(ctx, monitor.NewWatchdog(b.clock).Loop("runner"))
 	}()
 	select {
 	case <-done:
@@ -947,7 +947,7 @@ func TestRunKeepsFullTurnsAnIntervalApart(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.run(ctx, health.NewWatchdog(b.clock).Loop("runner"))
+		r.run(ctx, monitor.NewWatchdog(b.clock).Loop("runner"))
 	}()
 	select {
 	case <-waits:
