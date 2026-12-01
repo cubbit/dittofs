@@ -79,6 +79,11 @@ type record struct {
 	// whether it survived.
 	uncertain bool
 
+	// dropped marks a content record a failed sync window dropped: the journal
+	// holds none of its bytes, and serves what it superseded again. It still
+	// counts in the file's change version.
+	dropped bool
+
 	// settled, for a removal, records that Settle covered its marker.
 	settled bool
 
@@ -156,6 +161,16 @@ type Model struct {
 
 	// crashed is set between Crash and Reopen.
 	crashed bool
+
+	// forgotten are, per file a forget dropped, the versions of its unsynced
+	// writes and fills: records the journal's segment still holds, which a
+	// failed window drops and reports as it does any other, until a restart.
+	forgotten map[fileID][]version
+
+	// unreported are the files a failed sync window dropped a write of, until
+	// the next Sync that names one returns the failure. It is the file's, not
+	// the share's: forgetting a share's tag does not clear it.
+	unreported map[fileID]bool
 }
 
 // New returns a model of an empty journal.
@@ -279,6 +294,8 @@ func derive(f *file, keep func(*record) bool) *fileState {
 	var marks []*record
 	for _, r := range recs {
 		switch {
+		case r.dropped:
+			// Held nowhere, but counted below.
 		case r.kind == kindWrite || r.kind == kindFill:
 			if len(r.data) == 0 {
 				break

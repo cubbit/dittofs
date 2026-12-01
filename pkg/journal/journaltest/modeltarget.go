@@ -44,6 +44,10 @@ type Reach struct {
 	// Recorded is the crashes and reopens the sequences ran with marks
 	// recorded: the opens they made were handed marks.
 	Recorded int
+	// Losses is the loss events of failed sync windows the sequences' journals
+	// reported to the runs reading them: each a piece of a write a window
+	// dropped.
+	Losses int
 }
 
 // recorder counts what the calls through the handles reached — the distinct
@@ -220,6 +224,9 @@ type fixtureTarget struct {
 	// resSpent is how many versions the reservation's refused attempts spent
 	// since it was last taken: see ReservationSpent.
 	resSpent int
+	// lossSeen is the highest sequence number of a loss event Losses has
+	// counted in Reach.
+	lossSeen uint64
 }
 
 func (x *fixtureTarget) Share(i int) model.Handle {
@@ -371,6 +378,19 @@ func (x *fixtureTarget) SetVersionLimit(mark journal.Version) error {
 func (x *fixtureTarget) RecordMarks(marks []journal.SyncMark) {
 	x.f.Record(marks)
 	x.f.J.MarksRecorded(marks)
+}
+
+// Losses are the events the journal's Stats reports; unlike the journal's
+// Losses, reading them marks none served.
+func (x *fixtureTarget) Losses() []journal.LossEvent {
+	events := x.f.J.Stats().Losses
+	for _, ev := range events {
+		if ev.SeqNum > x.lossSeen && !ev.AtOpen && ev.Reason == journal.LossFailedWindow {
+			x.reach.Losses++
+		}
+		x.lossSeen = max(x.lossSeen, ev.SeqNum)
+	}
+	return events
 }
 
 // FailWindow arms the fixture's window failure: the one fault a sequence

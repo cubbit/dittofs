@@ -213,9 +213,12 @@ var jops = []jop{
 	// a differing read. It holds because a crash in this alphabet touches only
 	// unsynced writes, so every synced record verifies by its own checksums
 	// with or without a mark, and the model judges reads by what they show.
-	// Overturned by fault ops that damage synced bytes, a failed sync window or
-	// a torn write of a synced record: there a record the marks do not prove
-	// reads torn and is cut, and the classes must differ in what a read shows.
+	// Overturned by fault ops that damage synced bytes, such as a torn write
+	// of a synced record: there a record the marks do not prove reads torn and
+	// is cut, and the classes must differ in what a read shows. A failed sync
+	// window is not one: it drops only records no Sync returned for, and its
+	// failed Sync returns no marks, so no recorded mark proves or cuts a
+	// record it touches.
 	{"marks_recorded", 1, "which", "Journal.MarksRecorded", func(a fuzz.Args) model.Step {
 		return model.Step{Op: model.OpMarksRecorded, Pick: uint8(a.Int("which"))}
 	}},

@@ -1,0 +1,152 @@
+package model
+
+import (
+	"errors"
+	"slices"
+
+	"github.com/cubbit/dittofs/pkg/journal"
+)
+
+// Lose applies one loss event the journal reported for a failed sync window:
+// the records it names are dropped from what the journal holds, at once, and
+// what they superseded is held again. A failed window drops exactly the
+// unsynced content records of its segment, and each dropped piece is one
+// event naming its extent and the version of its record.
+//
+// The model cannot see which records share a segment, so which of its
+// unsynced writes and fills a window held is the journal's to say, through
+// these events. What it checks is what the contract holds the journal to:
+// a record that a Sync returned for is never lost, an event names bytes an
+// unsynced record of that version holds, and no byte is lost twice. What the
+// journal then serves is checked by Compare, byte by byte, so a record the
+// journal dropped without an event, or an event for one it still serves, is
+// seen there.
+//
+// A dropped record still counts in the file's change version, which a read
+// reports and a stale fill is refused against: the journal does not lower it.
+// The file is owed one report: the next Sync that names it returns the
+// failure, even after the share's tag was forgotten, which drops the file's
+// content and not what its writer is owed.
+func (m *Model) Lose(ev journal.LossEvent) error {
+	const op = "loss"
+	f := m.files[ev.File]
+	if slices.Contains(m.forgotten[ev.File], ev.Version) && (f == nil || !slices.ContainsFunc(f.recs, func(r *record) bool { return r.ver == ev.Version })) {
+		// A forget drops a file from the index and not the records its segment
+		// holds, so a window holding one drops it all the same, and the file is
+		// owed the report as any other.
+		m.owe(ev.File)
+		return nil
+	}
+	switch {
+	case f == nil:
+		return m.mismatch(op, ev.File, "the journal reports %s at %v lost, of a file the model never wrote", fmtExtent(ev.Extent), ev.Version)
+	case ev.Share != f.tag:
+		return m.mismatch(op, ev.File, "the journal reports %s at %v lost under share %d, the file's share is %d", fmtExtent(ev.Extent), ev.Version, ev.Share, f.tag)
+	case ev.Reason != journal.LossFailedWindow || ev.Synced:
+		return m.misuse(op, ev.File, "a loss of reason %d, synced %t: the model decides failed windows only", ev.Reason, ev.Synced)
+	case ev.Extent.Len <= 0:
+		return m.mismatch(op, ev.File, "the journal reports an empty extent %s lost", fmtExtent(ev.Extent))
+	}
+
+	var recs []*record
+	var covered []extent
+	for _, r := range f.recs {
+		x, hit := intersect(r.ext, ev.Extent)
+		if r.dropped || (r.kind != kindWrite && r.kind != kindFill) || len(r.data) == 0 || r.ver != ev.Version || !hit {
+			recs = append(recs, r)
+			continue
+		}
+		if r.durable {
+			return m.mismatch(op, ev.File, "the journal reports %s lost of a %s at %v that a Sync returned for: a window loses only what was not synced", fmtExtent(x), r.kind, ev.Version)
+		}
+		lo, hi := int(x.Off-r.ext.Off), int(end(x)-r.ext.Off)
+		if lo > 0 {
+			recs = append(recs, r.piece(0, lo))
+		}
+		d := r.piece(lo, hi)
+		d.dropped = true
+		recs = append(recs, d)
+		if hi < len(r.data) {
+			recs = append(recs, r.piece(hi, len(r.data)))
+		}
+		covered = append(covered, x)
+	}
+	if got := merge(covered); len(got) != 1 || got[0] != ev.Extent {
+		return m.mismatch(op, ev.File, "the journal reports %s at %v lost, but the model holds an unsynced write or fill at that version only over %v: a byte is lost once, and only from a record that holds it", ev.Extent, ev.Version, got)
+	}
+	f.recs = recs
+	m.owe(ev.File)
+	return nil
+}
+
+// owe makes the file owed the report of its failed window.
+func (m *Model) owe(id fileID) {
+	if m.unreported == nil {
+		m.unreported = map[fileID]bool{}
+	}
+	m.unreported[id] = true
+}
+
+// forget keeps the versions of the unsynced writes and fills of f, a file a
+// forget drops, for the loss events a failed window may still report of them.
+func (m *Model) forget(f *file) {
+	for _, r := range f.recs {
+		if !r.durable && !r.dropped && (r.kind == kindWrite || r.kind == kindFill) && len(r.data) > 0 {
+			if m.forgotten == nil {
+				m.forgotten = map[fileID][]version{}
+			}
+			m.forgotten[f.id] = append(m.forgotten[f.id], r.ver)
+		}
+	}
+}
+
+// unreportedAmong returns the files among ids whose failed window no Sync has
+// yet reported, in the order of ids, that share tag may name: not a file
+// another share holds.
+func (m *Model) unreportedAmong(tag shareTag, ids []fileID) []fileID {
+	var out []fileID
+	for _, id := range ids {
+		if f := m.files[id]; m.unreported[id] && (f == nil || f.tag == tag) && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// reported judges a Sync of ids through tag that returned err, for the files
+// owed a report. The next Sync naming a file whose window failed returns the
+// failure and names it, once: the Sync after it reports only what happened
+// since, and a file the window did not hold is not told. So a Sync returns a
+// SyncError naming exactly the files among its own that are owed one, or none
+// when none is. A Sync that fails marks nothing durable, since what it
+// returned does not say which of its files a sync reached.
+func (m *Model) reported(tag shareTag, ids []fileID, err error) (failed bool, mis error) {
+	const op = "sync"
+	owed := m.unreportedAmong(tag, ids)
+	var se *journal.SyncError
+	switch {
+	case err == nil && len(owed) > 0:
+		return false, m.mismatch(op, owed[0], "returned success, but the sync window of the file's writes failed and no Sync has reported it: the next Sync naming the file must")
+	case err == nil:
+		return false, nil
+	case !errors.As(err, &se) || !errors.Is(err, journal.ErrSyncFailed):
+		return false, m.mismatch(op, fileID{}, "returned %v, which the model has no rule for: no other share holds a file named, and a failed window is reported as a SyncError", err)
+	case len(owed) == 0:
+		return true, m.mismatch(op, fileID{}, "returned %v, but no file it names lost a write to a failed window", err)
+	}
+	named := slices.Clone(se.Files)
+	for _, id := range owed {
+		at := slices.Index(named, id)
+		if at < 0 {
+			return true, m.mismatch(op, id, "returned a SyncError that omits the file, whose window failed and was not yet reported: it names %d files", len(se.Files))
+		}
+		named = slices.Delete(named, at, at+1)
+	}
+	if len(named) > 0 {
+		return true, m.mismatch(op, named[0], "returned a SyncError naming the file, which lost no write to a failed window or was already told")
+	}
+	for _, id := range owed {
+		delete(m.unreported, id)
+	}
+	return true, nil
+}

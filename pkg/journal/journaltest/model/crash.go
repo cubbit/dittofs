@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // maxUncertain bounds the records of one file a crash may leave uncertain.
@@ -51,11 +52,19 @@ func (m *Model) Crash() error {
 
 	m.crashed = true
 	m.offers = nil
+	// A restart forgets which files are owed the report of a failed window:
+	// the marks live in memory.
+	m.unreported, m.forgotten = nil, nil
 	// Closing the journal released every reservation, and a crash drops them.
 	for _, r := range m.reservations {
 		r.Lose()
 	}
 	for _, f := range m.files {
+		// A record a failed window dropped does not come back. The Sync that
+		// fails the window returns only once the loss records naming the
+		// dropped records are durable, and the failed segment holds no write a
+		// crash may still keep, so no crash or reopen finds one whole.
+		f.recs = slices.DeleteFunc(f.recs, func(r *record) bool { return r.dropped })
 		for _, r := range f.recs {
 			if !r.durable {
 				r.uncertain = true

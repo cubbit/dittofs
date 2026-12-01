@@ -146,8 +146,9 @@ func (m *Model) writeAt(held uint64, tag shareTag, id fileID, off int64, p []byt
 
 // Sync applies a Sync of ids through share tag, to which the journal returned
 // err. Returned nil, every operation on those files that returned before it is
-// durable. A failed sync window is outside the model, so any error is one it
-// has no rule for.
+// durable. A Sync naming a file whose sync window failed returns that failure
+// once, and makes nothing durable; any other error is one the model has no rule
+// for.
 func (m *Model) Sync(tag shareTag, ids []fileID, err error) error {
 	const op = "sync"
 	for _, id := range ids {
@@ -172,8 +173,8 @@ func (m *Model) Sync(tag shareTag, ids []fileID, err error) error {
 			return m.mismatch(op, id, "synced through share %d a file share %d holds", tag, f.tag)
 		}
 	}
-	if err != nil {
-		return m.mismatch(op, fileID{}, "returned %v, which the model has no rule for: no other share holds a file named, and a failed sync window is outside the model", err)
+	if failed, mis := m.reported(tag, ids, err); mis != nil || failed {
+		return mis
 	}
 	for _, id := range ids {
 		f := m.files[id]
@@ -181,7 +182,8 @@ func (m *Model) Sync(tag shareTag, ids []fileID, err error) error {
 			continue
 		}
 		for _, r := range f.recs {
-			r.durable = true
+			// A later sync never covers a write a failed window dropped.
+			r.durable = r.durable || !r.dropped
 		}
 	}
 	return nil
@@ -346,6 +348,7 @@ func (m *Model) Forget(tag shareTag) []fileID {
 	for id, f := range m.files {
 		if f.tag == tag {
 			dropped = append(dropped, id)
+			m.forget(f)
 			delete(m.files, id)
 			delete(m.offers, id)
 		}

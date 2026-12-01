@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -76,6 +77,9 @@ type Target interface {
 	SyncMarks() []journal.SyncMark
 	// Floor returns the floor the journal open now was opened with.
 	Floor() journal.Version
+	// Losses returns the loss events the journal holds, oldest first, as
+	// Stats reports them: reading them takes none away.
+	Losses() []journal.LossEvent
 	// FailWindow arms the segment of the newest write held to fail its next
 	// fsync and serve its durable image, so the window that fsync closes
 	// fails whole rather than being re-appended. It returns false, arming
@@ -156,6 +160,13 @@ type Run struct {
 	// first: what a marks_recorded step records.
 	synced [2][]journal.SyncMark
 
+	// armed is whether a fail_window step armed a window no loss has shown
+	// the failure of yet, so the target's losses are read after each step.
+	armed bool
+	// lost is the highest sequence number of a loss event the run has taken
+	// from the target.
+	lost uint64
+
 	// note is what the last step's read-back call answered, in counts.
 	note string
 }
@@ -179,10 +190,10 @@ var errStop = errors.New("model: the step failed inside the offload callback")
 // cannot follow, a stubError when a journal call it made is not written yet,
 // or the target's own error.
 //
-// decision: a sequence injects no storage fault but its crashes, so a sync
-// never fails and no loss is ever recorded, and the model takes any Sync
-// error as a divergence. Failed sync windows and losses are checked by the
-// conformance tests that own them, each against its fault.
+// A sequence injects no storage fault but its crashes and the one window
+// failure a fail_window step arms, so a Sync fails only to report that window
+// and a loss is recorded only for it: the model takes any other Sync error as
+// a divergence, and any other loss as one it has no rule for.
 func runSteps(ctx context.Context, tgt Target, steps []Step) (int, error) {
 	n, _, err := runCounting(ctx, tgt, steps)
 	return n, err
@@ -279,10 +290,25 @@ func runMode(ctx context.Context, tgt Target, steps []Step, dataPath bool) (ran 
 // when a lagging figure is seen in the field.
 func (r *Run) sync(i int, id journal.FileID) error {
 	marks, err := r.share(i).Sync(r.ctx, id)
+	// The window this sync failed is known from its losses, before its answer
+	// is judged: the sync that reaches the armed fsync is the one that reports
+	// the failure, and a file the window held but the call did not name is
+	// reported by a later one.
+	if mis := r.drain(); mis != nil {
+		return mis
+	}
 	if err := r.m.Sync(tagOf(i), []journal.FileID{id}, err); err != nil {
 		return err
 	}
-	if err != nil || len(marks) == 0 {
+	if err != nil {
+		// A failed sync returns no marks, since a mark would prove records the
+		// sync lost, and moves nothing the run keeps of them.
+		if len(marks) > 0 {
+			return r.m.mismatch("sync", id, "failed with %v and returned marks %+v: a failure returns none, since a mark would prove records the sync lost", err, marks)
+		}
+		return nil
+	}
+	if len(marks) == 0 {
 		return nil
 	}
 	for k := 1; k < len(marks); k++ {
@@ -357,8 +383,37 @@ func (r *Run) Step(s Step) error {
 		return err
 	}
 	err := r.step(s)
+	if err == nil {
+		err = r.drain()
+	}
 	r.skipped = r.idle != before
 	return err
+}
+
+// drain takes the losses the target reported since the last step and applies
+// them to the model, whichever call the failed window failed in: the sync that
+// reached its segment's fsync, or the write that rolled the segment and sealed
+// it. It reads them only while a window is armed, since no other step loses a
+// record.
+func (r *Run) drain() error {
+	if !r.armed {
+		return nil
+	}
+	events := r.tgt.Losses()
+	slices.SortFunc(events, func(a, b journal.LossEvent) int { return cmp.Compare(a.SeqNum, b.SeqNum) })
+	for _, ev := range events {
+		if ev.SeqNum <= r.lost {
+			continue
+		}
+		r.lost = ev.SeqNum
+		if ev.AtOpen {
+			continue
+		}
+		if err := r.m.Lose(ev); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Run) step(s Step) error {
@@ -384,7 +439,9 @@ func (r *Run) step(s Step) error {
 		// by a journal that can fail a window no write opened.
 		if !r.tgt.FailWindow() {
 			r.idle.windows++
+			return nil
 		}
+		r.armed = true
 		return nil
 
 	case OpMarksRecorded:
@@ -822,6 +879,12 @@ func (r *Run) restart(s Step) error {
 		return m.mismatch(s.Op.String(), journal.FileID{}, "the journal did not open again: %v", reopen.Err)
 	case err != nil:
 		return fmt.Errorf("model: %s: %w", s.Op, err)
+	}
+	// A restart disarms the window and starts the journal's loss events over:
+	// the ones it holds now were found at open, and are none of the run's.
+	r.armed, r.lost = false, 0
+	for _, ev := range r.tgt.Losses() {
+		r.lost = max(r.lost, ev.SeqNum)
 	}
 	return m.Reopen(r.tgt.Floor())
 }

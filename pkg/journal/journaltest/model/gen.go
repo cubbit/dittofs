@@ -17,9 +17,7 @@ var weights = [...]int{
 	OpReserve: 1, OpReservationWrite: 1, OpReservationClose: 1,
 	OpDraw: 1, OpSetVersionLimit: 1, OpMarksRecorded: 1,
 	OpSince: 1, OpExtents: 1, OpFiles: 1, OpDirtyFiles: 1,
-	// An armed window fails a sync the model does not yet decide, so no
-	// sequence draws the arm.
-	OpFailWindow: 0,
+	OpFailWindow: 2,
 }
 
 // recordHeader is the size of a record's header on disk. A torn crash cuts
