@@ -44,6 +44,9 @@ var (
 	// the current export key more than maxAhead above the key lock, unless
 	// the write installs an export key of a higher generation.
 	errKeysObjectAhead = errors.New("provider: the keys object is further ahead of the key lock than lost commits leave it")
+	// ErrKeysObjectNotAhead refuses ClearAheadKeysObject on a namespace whose
+	// keys object is not the one a write refuses with errKeysObjectAhead.
+	ErrKeysObjectNotAhead = errors.New("provider: the keys object is not further ahead of the key lock than lost commits leave it")
 )
 
 // maxAhead is how far above the key lock a write takes the sequence of the
@@ -128,6 +131,29 @@ func realAfter(d time.Duration) <-chan struct{} {
 // committed, and a write with no change returns at once, leaving them; the
 // next write with a change puts over them.
 func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func(rows []Row) ([]Row, error)) error {
+	return p.run(ctx, ns, change, false)
+}
+
+// ClearAheadKeysObject puts ns's committed key records over a keys object a
+// write refuses with errKeysObjectAhead: one that authenticates under the
+// current export key more than maxAhead above the key lock. It puts them, as
+// write repairs a bucket behind the lock, under the current export key at the
+// lock's next sequence, which it claims, so the next write goes on from there.
+// It logs the clear at Warn. Any other state is refused with
+// ErrKeysObjectNotAhead, putting nothing: no export key, an object that does
+// not authenticate under the current key, one at or behind the lock or within
+// maxAhead of it, which a write takes as it is.
+//
+// decision: reachable only from Go until the provider is wired into the node,
+// where the management API is to reach it. It keeps the export key the
+// planted version was made under, so whoever holds that key can plant again;
+// rotating the export key is the recovery that also revokes it.
+func (p *Provider) ClearAheadKeysObject(ctx context.Context, ns entity.NamespaceID) error {
+	return p.run(ctx, ns, func([]Row) ([]Row, error) { return nil, nil }, true)
+}
+
+// run is write, or ClearAheadKeysObject when clearAhead is set and change has no rows.
+func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(rows []Row) ([]Row, error), clearAhead bool) error {
 	unlock, err := p.writers.lock(ctx, ns)
 	if err != nil {
 		return fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
@@ -147,7 +173,7 @@ func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func
 		}
 	}()
 	for {
-		if err := p.pass(ctx, ns, store, change, held, wait); !errors.Is(err, errAgain) {
+		if err := p.pass(ctx, ns, store, change, clearAhead, held, wait); !errors.Is(err, errAgain) {
 			return err
 		}
 	}
@@ -160,8 +186,8 @@ type heldKey struct{ id, record string }
 // write, errAgain when write is to start again: a writer overtook it, or the
 // bucket failed and was waited out. held keeps the export keys write has
 // unwrapped, so a pass restarted unwraps none again; wait is the delay before
-// the bucket's next try.
-func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store ControlStore, change func([]Row) ([]Row, error), held map[heldKey][]byte, wait *backoff) error {
+// the bucket's next try. clearAhead makes the pass ClearAheadKeysObject's.
+func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store ControlStore, change func([]Row) ([]Row, error), clearAhead bool, held map[heldKey][]byte, wait *backoff) error {
 	rows, err := p.loadRecords(ctx, ns)
 	if err != nil {
 		return err
@@ -183,6 +209,9 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 		return err
 	}
 	hasCur := err == nil
+	if clearAhead && !hasCur {
+		return fmt.Errorf("%w: namespace %s has no export key", ErrKeysObjectNotAhead, ns)
+	}
 	if len(out) == 0 && !hasCur {
 		return nil // no change, and no object to repair
 	}
@@ -240,6 +269,11 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			r := seq
 			lockSeq, adopted = seq, false
 			switch {
+			case clearAhead:
+				if f <= r || f-r <= maxAhead {
+					return 0, nil, fmt.Errorf("%w: namespace %s, object at %d, key lock at %d", ErrKeysObjectNotAhead, ns, f, r)
+				}
+				// The lock stays: the repair below claims the sequence above it.
 			case newGen:
 				// The old generation's sequence bounds nothing in the new.
 			case f > r && f-r <= maxAhead:
@@ -254,7 +288,7 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 				// namespace whose writers crash more than maxAhead times
 				// between a put and its commit is refused for good too,
 				// until a rotation of its export key starts a new generation
-				// or an operator repairs it.
+				// or ClearAheadKeysObject clears the object.
 				// Refuse here too once a recovery import or a move can put
 				// another installation's versions in the bucket.
 				r, adopted = f, true
@@ -264,7 +298,7 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			// A namespace with no export key committed has no version to
 			// repair, and a new generation's object supersedes any: the
 			// change's object, written whole, goes over whatever is there.
-			repair = f < r && hasCur && !newGen
+			repair = (f < r || clearAhead) && hasCur && !newGen
 			if !repair && len(out) == 0 {
 				return 0, nil, errCurrent
 			}
@@ -295,9 +329,9 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 		}
 		if errors.Is(err, errKeysObjectAhead) {
 			// Every key write of ns fails here until a rotation to a higher
-			// export-key generation writes over the object, or an operator
-			// removes it, so the operator is told why.
-			p.log.ErrorContext(ctx, "keys object is further ahead of the key lock than lost commits leave it; key writes are refused until the export key rotates or an operator removes the object", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq)
+			// export-key generation writes over the object, or
+			// ClearAheadKeysObject clears it, so the operator is told why.
+			p.log.ErrorContext(ctx, "keys object is further ahead of the key lock than lost commits leave it; key writes are refused until the export key rotates or the keys object is cleared", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq)
 		}
 		if err != nil {
 			if !errors.Is(err, errAgain) {
@@ -355,6 +389,10 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 				err = fmt.Errorf("provider: the keys object of namespace %s reads back other bytes than its put at sequence %d", ns, objSeq)
 			}
 			return p.again(ctx, ns, wait, err)
+		}
+		if clearAhead {
+			p.log.WarnContext(ctx, "keys object further ahead of the key lock than lost commits leave it is cleared; the committed key records are put at the lock's next sequence", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq)
+			return nil
 		}
 		if repair {
 			f = claim
