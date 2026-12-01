@@ -725,10 +725,11 @@ var createTypes = map[vfs.CreateKind]entity.FileType{
 
 // newFile is what the store creates for ca: its mode from ca's attributes, a
 // symlink's 0777 where they name none, and a device number's major in its
-// high 32 bits, as NFS's specdata pairs them.
+// high 32 bits, as NFS's specdata pairs them. A symlink with no target is
+// invalid.
 func newFile(ca vfs.CreateArgs) (kvstore.NewFile, error) {
 	t, ok := createTypes[ca.Kind]
-	if !ok || ca.Unchecked && (ca.Kind != vfs.CreateRegular || ca.Verifier != nil) {
+	if !ok || ca.Unchecked && (ca.Kind != vfs.CreateRegular || ca.Verifier != nil) || t == entity.Symlink && len(ca.Target) == 0 {
 		return kvstore.NewFile{}, vfs.ErrInvalid
 	}
 	nf := kvstore.NewFile{

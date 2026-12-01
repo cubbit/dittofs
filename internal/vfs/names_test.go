@@ -432,6 +432,14 @@ func TestADeviceIsMadeOnlyForAPrivilegedCaller(t *testing.T) {
 	}
 }
 
+// A symlink with no target is ErrInvalid, refused before the store.
+func TestASymlinkWithNoTargetIsInvalid(t *testing.T) {
+	n := newNames(t)
+	if _, err := n.Create(t.Context(), n.admin, n.fs.Root, []byte("link"), vfs.CreateArgs{Kind: vfs.CreateSymlink}); !errors.Is(err, vfs.ErrInvalid) {
+		t.Errorf("a symlink with no target: %v, want ErrInvalid", err)
+	}
+}
+
 // V31: creates racing in one directory each answer a Before and After from
 // one hold of its lock: in commit order, each one's After is the next one's
 // Before, and no two share a Before.

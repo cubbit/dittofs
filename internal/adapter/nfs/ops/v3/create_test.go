@@ -263,6 +263,20 @@ func TestMknodOfADeviceNeedsPrivilege(t *testing.T) {
 	}
 }
 
+// A SYMLINK with an empty target is NFS3ERR_INVAL, as knfsd answers it, and
+// leaves no name.
+func TestSymlinkWithAnEmptyTargetIsInval(t *testing.T) {
+	g := newRig(t)
+	root := g.rn.Mem.Store.Root
+	args := &symlink3Args{Where: diropargs3{Dir: nfsFH3{Data: root}, Name: []byte("l")}}
+	if got, want := g.call(t, procSymlink, args, creating), refused(22); !bytes.Equal(got, want) { // NFS3ERR_INVAL
+		t.Errorf("SYMLINK with an empty target answered %x, want %x", got, want)
+	}
+	if _, _, err := g.rn.Mem.Lookup(t.Context(), g.admin, root, []byte("l")); err == nil {
+		t.Errorf("a refused SYMLINK left its name")
+	}
+}
+
 // Each create passes the name to the service as sent: one RFC 7 refuses is
 // NFS3ERR_INVAL, and one past the share's limit NFS3ERR_NAMETOOLONG, both
 // with the directory's wcc_data absent.
