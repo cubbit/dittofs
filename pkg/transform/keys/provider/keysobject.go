@@ -68,6 +68,7 @@ func keysMAC(exportKey []byte, ns entity.NamespaceID, seq uint64, exportKeyID, r
 	if err != nil {
 		return nil, err
 	}
+	defer clear(key)
 
 	sum := sha256.Sum256(records)
 	m := hmac.New(sha256.New, key)

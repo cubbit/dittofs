@@ -92,7 +92,10 @@ func realAfter(d time.Duration) <-chan struct{} {
 // writer overtook starts again. A bucket error that cannot clear by itself or
 // by an operator, ErrInvalid among them, ends the write at once. A failure
 // anywhere before the commit leaves the change uncommitted, and the next writer
-// repairs the bucket.
+// repairs the bucket, with one gap: after a crash between a put and its
+// commit, the bucket sits at the lock's own sequence holding rows never
+// committed, and a write with no change returns at once, leaving them; the
+// next write with a change puts over them.
 func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func(rows []Row) ([]Row, error)) error {
 	unlock, err := p.writers.lock(ctx, ns)
 	if err != nil {
@@ -190,16 +193,16 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 	// repaired a bucket behind the lock leaves the bucket at its claim and
 	// goes on to the change's own round.
 	for {
-		var claim uint64
-		var repair bool
+		var claim, lockSeq uint64
+		var repair, adopted bool
 		var body []byte
 		err = p.records.Update(ctx, ns, func(seq uint64, now []Row) (uint64, []Row, error) {
 			if !sameRows(now, rows) {
 				return 0, nil, errAgain
 			}
 			r := seq
+			lockSeq, adopted = seq, f > seq
 			if f > r {
-				p.log.WarnContext(ctx, "keys object is ahead of the key lock; its sequence is adopted", "namespace", ns.String(), "object_seq", f, "lock_seq", seq)
 				// decision: a bucket ahead of the key lock is a claim whose
 				// commit was lost after its put landed, the one way it gets
 				// ahead while only this installation writes the object, so
@@ -238,6 +241,10 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 				err = fmt.Errorf("provider: claim the keys object of namespace %s: %w", ns, err)
 			}
 			return err
+		}
+		// Logged once the claim commits: Update's fn may run more than once.
+		if adopted {
+			p.log.WarnContext(ctx, "keys object is ahead of the key lock; its sequence is adopted", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq)
 		}
 		for {
 			err := store.PutControl(ctx, remote.RoleKeys, body)
@@ -330,8 +337,12 @@ func (p *Provider) stillClaimed(ctx context.Context, ns entity.NamespaceID, clai
 // naming another held row is logged at Warn too; either way it is written over.
 //
 // decision: a version that fails authentication is written over rather than
-// refused, so a corrupt or planted object cannot wedge the namespace's key
-// writes, and its sequence is never adopted, so it cannot steer one either.
+// refused, so a corrupt or planted object the store serves cannot wedge the
+// namespace's key writes, and its sequence is never adopted, so it cannot
+// steer one either. An object the store refuses to serve is not covered: one
+// past the store's control-object bound fails GetControl as ErrInvalid, which
+// is not retried, so every key write of the namespace fails until an operator
+// removes it.
 // The cost is that tampering is only logged. Refuse instead if the bucket can
 // ever hold a version this installation must keep, as an import would.
 func (p *Provider) readSeq(ctx context.Context, ns entity.NamespaceID, store ControlStore, rows []Row, by Row, exportKey []byte) (uint64, error) {
@@ -348,7 +359,9 @@ func (p *Provider) readSeq(ctx context.Context, ns entity.NamespaceID, store Con
 		attrs := []any{"namespace", ns.String(), "err", err}
 		if po, _, perr := parseKeysObject(b, ns); perr == nil {
 			// What the object claims, unauthenticated, for whoever investigates.
-			attrs = append(attrs, "claimed_seq", po.seq, "claimed_export_key", fmt.Sprintf("%x", po.exportKeyID))
+			// The ID is unauthenticated and of any length, so its hex is cut.
+			id := po.exportKeyID[:min(len(po.exportKeyID), maxLoggedKeyID)]
+			attrs = append(attrs, "claimed_seq", po.seq, "claimed_export_key", fmt.Sprintf("%x", id), "claimed_export_key_len", len(po.exportKeyID))
 			if string(po.exportKeyID) != by.ID && slices.ContainsFunc(rows, func(r Row) bool {
 				return r.Kind == kindExportKey && r.ID == string(po.exportKeyID)
 			}) {
@@ -360,6 +373,10 @@ func (p *Provider) readSeq(ctx context.Context, ns entity.NamespaceID, store Con
 	}
 	return o.seq, nil
 }
+
+// maxLoggedKeyID caps the bytes of an unauthenticated export-key ID a log
+// line carries.
+const maxLoggedKeyID = 64
 
 // recordedSeq is the sequence ns's key lock records.
 func (p *Provider) recordedSeq(ctx context.Context, ns entity.NamespaceID) (uint64, error) {
@@ -451,7 +468,7 @@ func (p *Provider) again(ctx context.Context, ns entity.NamespaceID, d *time.Dur
 // doubles *d up to putBackoffMax, or returns an error naming cause once ctx
 // ends first.
 func (p *Provider) wait(ctx context.Context, ns entity.NamespaceID, d *time.Duration, cause error) error {
-	p.log.Warn("keys object write failed a step; trying again", "namespace", ns.String(), "after", *d, "err", cause)
+	p.log.WarnContext(ctx, "keys object write failed a step; trying again", "namespace", ns.String(), "after", *d, "err", cause)
 	select {
 	case <-p.after(*d):
 	case <-ctx.Done():
