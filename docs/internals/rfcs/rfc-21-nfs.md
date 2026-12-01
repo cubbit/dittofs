@@ -348,7 +348,15 @@ serves the four, and a range of only 4.x serves none of them.
 `AUTH_TLS` flavour; the server answers and upgrades the same TCP connection to
 TLS before any other request. With `mode: opportunistic` a client that does not
 probe is served in plaintext; with `mode: require` any call before the upgrade
-but the probe is refused and the connection closed. The adapter loads the
+but the probe is refused and the connection closed with no reply, except an
+`AUTH_TLS` call on a procedure other than `NULL`. That call is to be answered
+`MSG_DENIED` with `AUTH_ERROR` and `AUTH_BADCRED`, which RFC 9289 section 4.1
+requires whatever the server's mode, and then the connection closes. How a
+refusal's reply is sent before a close is not specified yet: it is a pending change
+to RFC 20 section 4.7. Until that change lands, the denial cannot be delivered and
+that call is closed with no reply. RFC 9289 section 4.1 is silent on the other
+refused calls, so local policy decides.
+The adapter loads the
 certificate files `adapters.nfs.tls` names when it is built, and again before a
 `Reconfigure` that names others applies, refusing it when they do not load. The
 settings are `adapters.nfs.tls`
