@@ -856,10 +856,11 @@ func TestTheFlowConforms(t *testing.T) {
 	adaptertest.FlowConformance(t, newFlow, header{}, 64) // the cap's number, not flowCap
 }
 
-// An RPCSEC_GSS call's reply head carries the room of the verifier the GSS
-// stage signs it with, which an AUTH_NONE reply's does not (RFC 21 section
-// 2.3: the reply stays within the session's grant).
-func TestSequenceAddsTheGSSVerifierToTheReplyHead(t *testing.T) {
+// An RPCSEC_GSS call's reply head carries the room the GSS stage grows the reply
+// by: the verifier it signs it with, and for integrity or privacy the room of
+// the service's transform too, which an AUTH_NONE reply's does not (RFC 21
+// section 2.3: the reply stays within the session's grant).
+func TestSequenceAddsTheGSSRoomToTheReplyHead(t *testing.T) {
 	s := newSlotted(t)
 	b := s.call(1, 1, 0, false, 1000)
 
@@ -871,12 +872,17 @@ func TestSequenceAddsTheGSSVerifierToTheReplyHead(t *testing.T) {
 		t.Errorf("an AUTH_NONE call's reply head is %d, want %d", plain.ReplyHead, want)
 	}
 
-	var gss State
+	for _, service := range []uint32{wire.GSSSvcNone, wire.GSSSvcIntegrity, wire.GSSSvcPrivacy} {
+		gh := secure(b, principal(1), service)
 
-	s.w.sequence(&core.Request{}, &gss, secure(b, principal(1), 1))
+		var gss State
 
-	if gss.ReplyHead != plain.ReplyHead+gssVerfRoom {
-		t.Errorf("an RPCSEC_GSS call's reply head is %d, want %d with the verifier's %d bytes",
-			gss.ReplyHead, plain.ReplyHead+gssVerfRoom, gssVerfRoom)
+		s.w.sequence(&core.Request{}, &gss, gh)
+
+		room := gssReplyRoom(gh.cred)
+		if gss.ReplyHead != plain.ReplyHead+room {
+			t.Errorf("service %d: the reply head is %d, want %d with the GSS room's %d bytes",
+				service, gss.ReplyHead, plain.ReplyHead+room, room)
+		}
 	}
 }

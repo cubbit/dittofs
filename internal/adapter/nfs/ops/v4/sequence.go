@@ -41,12 +41,16 @@ type sequenceResOk struct {
 // judges the slot the call named, which the connection's flow already marked in
 // flight for this request, and raises the request to the session level. A
 // refusal is its status alone and leaves the slot as it was: the refusals that
-// come before the slot's verdict hold no mark, and the one after the mark was
-// taken, a connection not bound to the session, frees it, so the cache stores
-// nothing in the slot (RFC 8881 section 2.10.6.1.2). The reply of a request that
-// ran is stored, with the slot's sequence ID, by the cache once the whole reply
-// is encoded. The retry of a request whose reply was not kept is the one
-// exception: SEQUENCE is answered as it was and the members after it refuse.
+// come before the slot's verdict hold no mark, and the ones after the mark was
+// taken free it, so the cache stores nothing in the slot (RFC 8881 section
+// 2.10.6.1.2): a connection not bound to the session, a compound of more
+// operations than the session was granted (NFS4ERR_TOO_MANY_OPS), a SEQUENCE
+// result with its head over the session's reply size (NFS4ERR_REP_TOO_BIG),
+// and one over the cached size under sa_cachethis (NFS4ERR_REP_TOO_BIG_TO_CACHE).
+// The reply of a request that ran is stored, with the slot's sequence ID, by
+// the cache once the whole reply is encoded. The retry of a request whose reply
+// was not kept is the one exception: SEQUENCE is answered as it was and the
+// members after it refuse.
 //
 // ponytail: both highest slot IDs the reply carries are the highest slot the
 // session was granted, whatever sa_highest_slotid says: that field is the

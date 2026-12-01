@@ -724,6 +724,35 @@ func TestAMemberAfterAClampingRowIsNotRefused(t *testing.T) {
 	}
 }
 
+// A clamping row lowers its reply to the grant alone: under sa_cachethis the
+// cached size is still debited by it, and a member after it that passes what is
+// left of the cached size is refused before it runs, so the reply is never kept
+// as uncached (RFC 8881 section 2.10.6.4). A cached size of 300 leaves
+// 300 - 88 = 212 after SEQUENCE (24 + 12 + 44, and 8 kept for a refused member's
+// head): a READ of 40 debits 8 + 8 + 40 = 56, leaving 156, and a member of 160
+// debits 168.
+func TestAMemberAfterAClampingRowIsHeldToTheCachedSize(t *testing.T) {
+	var sized, clamps atomic.Int32
+
+	n := budgetNode(t,
+		wrapBound(sizedRow(opSized, "sized", &sized), false),
+		wrapBound(readRow(opReadish, "readish", &clamps), true))
+	id := n.session(t, fore(1<<20, 300, 8))
+
+	n.do(t, "", seqOp(id, 1, true), readOp25(40), sizedOp(160)).
+		want(t, statusRepTooBig, statusOK, statusOK, statusRepTooBig)
+
+	if clamps.Load() != 1 || sized.Load() != 0 {
+		t.Errorf(
+			"the READ ran %d times and the member %d, want 1 and 0: the member passes the cached size left",
+			clamps.Load(), sized.Load(),
+		)
+	}
+
+	n.do(t, "", seqOp(id, 2, true), readOp25(40), sizedOp(148)).
+		want(t, statusOK, statusOK, statusOK, statusOK)
+}
+
 // The grant at the floor, 80 bytes, carries a lone SEQUENCE and nothing more:
 // a COMPOUND of more operations keeps one result head in reserve for the member
 // a budget refuses, and 80 bytes leave no room for it, so SEQUENCE answers

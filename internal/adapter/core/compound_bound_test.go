@@ -2,13 +2,17 @@ package core_test
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/testproto"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/adapter"
+	"github.com/cubbit/dittofs/pkg/metrics"
+	"github.com/cubbit/dittofs/pkg/resources"
 )
 
 // asked is what the hooks saw: for each of the two Echo members, the room and the
@@ -22,15 +26,23 @@ type asked struct {
 // member's call is counted, and whose second member's hook refuses the ask made
 // after the first member ran: a member before it that lowered what is left, as a
 // SEQUENCE's budget does. Each hook records every ask. The spy is the test's own
-// protocol, not a double of the code under test.
-func boundSpy(t *testing.T, a *asked, first *int) *served {
+// protocol, not a double of the code under test. With over set, the second
+// member's hook does not refuse: it answers one byte more than it reserved at its
+// third ask.
+func boundSpy(t *testing.T, a *asked, first *int, m *metrics.Registry, over bool) *served {
 	t.Helper()
 	var (
 		seen int
 		s    *served
 	)
 
-	s = newServedOn(t, 1<<20, adapter.Deps{}, echoMember(func(inv core.Invocation) core.Invocation {
+	// The watch starts before the connection does, so what the close frees, and
+	// every goroutine the server starts, is checked.
+	b := adaptertest.Budgets()
+	b.Reply = resources.NewWaitBudget("reply", 1<<20)
+	adaptertest.CheckLeaks(t, b)
+
+	s = newServedOn(t, 1<<20, adapter.Deps{Budgets: b, Metrics: m}, echoMember(func(inv core.Invocation) core.Invocation {
 		i := seen % 2
 		seen++
 
@@ -48,6 +60,14 @@ func boundSpy(t *testing.T, a *asked, first *int) *served {
 			a.reserved[i] = append(a.reserved[i], s.budgets.Reply.Reserved())
 
 			n, ok := bound(r, room)
+
+			if over {
+				if i == 1 && len(a.rooms[i]) == 3 {
+					n++
+				}
+
+				return n, ok
+			}
 
 			return n, ok && (i == 0 || *first == 0)
 		}
@@ -68,8 +88,8 @@ func TestAMembersHookIsAskedAgainBeforeItRuns(t *testing.T) {
 		first int
 	)
 
-	s := boundSpy(t, &a, &first)
-	adaptertest.CheckLeaks(t, s.budgets)
+	m := metrics.New("v", "c")
+	s := boundSpy(t, &a, &first, m, false)
 
 	s.compound(1, testproto.Msg{Op: testproto.OpPutFH, Handle: s.root}, echo, echo)
 
@@ -86,6 +106,14 @@ func TestAMembersHookIsAskedAgainBeforeItRuns(t *testing.T) {
 
 	if first != 1 {
 		t.Errorf("the first Echo ran %d times, want its effect kept once", first)
+	}
+
+	// The refusal counts under reply_too_big, not resolve_ids (RFC 20 section 10.1).
+	got, _ := scrape(t, m)
+	for stage, want := range map[string]float64{"reply_too_big": 1, "resolve_ids": 0} {
+		if k := "adapter_refusals_total{protocol=" + testproto.Name + ",stage=" + stage + "}"; got[k] != want {
+			t.Errorf("%s = %v, want %v", k, got[k], want)
+		}
 	}
 
 	for i, rooms := range a.rooms {
@@ -135,8 +163,8 @@ func TestTheThirdAskLeavesTheReplyReservationAsItWas(t *testing.T) {
 		first int
 	)
 
-	s := boundSpy(t, &a, &first)
-	adaptertest.CheckLeaks(t, s.budgets)
+	s := boundSpy(t, &a, &first, nil, false)
+	settled(t, s)
 
 	s.compound(1, testproto.Msg{Op: testproto.OpPutFH, Handle: s.root}, echo, echo)
 	s.results()
@@ -155,5 +183,49 @@ func TestTheThirdAskLeavesTheReplyReservationAsItWas(t *testing.T) {
 			third0,
 			third1,
 		)
+	}
+}
+
+// settled waits until the reply budget holds nothing: the replies to the setup
+// calls are released by the connection as it writes them, and a reservation
+// read while they are still held is not the compound's alone.
+func settled(t *testing.T, s *served) {
+	t.Helper()
+
+	for deadline := time.Now().Add(10 * time.Second); s.budgets.Reply.Reserved() != 0; runtime.Gosched() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the reply budget still holds %d bytes of the setup replies", s.budgets.Reply.Reserved())
+		}
+	}
+}
+
+// A hook that answers more than it reserved at its third ask is refused like one
+// with no byte left, and alone: the compound's reservation is not grown (RFC 20
+// section 4.3).
+func TestAHookThatAnswersMoreThanItReservedIsRefused(t *testing.T) {
+	var (
+		a     asked
+		first int
+	)
+
+	m := metrics.New("v", "c")
+	s := boundSpy(t, &a, &first, m, true)
+
+	s.compound(1, testproto.Msg{Op: testproto.OpPutFH, Handle: s.root}, echo, echo)
+
+	st, rs := s.results()
+	if st != testproto.StatusReplyTooBig || !slices.Equal(rs, []core.Status{
+		testproto.StatusOK, testproto.StatusOK, testproto.StatusReplyTooBig,
+	}) {
+		t.Fatalf("the compound is answered %d with %v, want its second Echo refused alone", st, rs)
+	}
+
+	if first != 1 {
+		t.Errorf("the first Echo ran %d times, want 1", first)
+	}
+
+	got, _ := scrape(t, m)
+	if k := "adapter_refusals_total{protocol=" + testproto.Name + ",stage=reply_too_big}"; got[k] != 1 {
+		t.Errorf("%s = %v, want 1", k, got[k])
 	}
 }

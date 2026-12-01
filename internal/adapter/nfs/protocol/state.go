@@ -38,9 +38,11 @@ type State struct {
 
 	// SeqOps is the compound's operation count and ReplyHead the bytes its reply
 	// carries before the first result, the accepted header and the compound's
-	// status head, which SEQUENCE reads from Route's call. The accepted header is
+	// status head, which SEQUENCE reads from the stage's ReplyLen less the one
+	// result head it keeps beside the members' bounds. The accepted header is
 	// the AUTH_NONE verifier's 24 bytes, and an RPCSEC_GSS call's adds the room
-	// of the verifier the GSS stage signs its reply with.
+	// the GSS stage grows its reply by: the verifier and, at integrity or
+	// privacy, the service's transform.
 	SeqOps    uint32
 	ReplyHead int
 

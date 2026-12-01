@@ -458,7 +458,7 @@ func (p *pipeline) member(
 	tr *track, mts *tableSeries, errs *ErrorTable, m member,
 	r *Request, v Version, drained error, sum *sums,
 ) (s Status, send, notFailure, ran, cut, closed bool, err error) {
-	var called bool
+	var called, tooBig bool
 	err = p.check(m.op, r)
 	sum.add(stageRoute, p.since(tr))
 	if err != nil {
@@ -466,8 +466,14 @@ func (p *pipeline) member(
 	} else {
 		err = m.inv.Resolve(r)
 		if err == nil && !m.refused {
-			if _, ok := m.inv.Bound(r, m.room); !ok {
+			// A count is only ever lowered: a hook that answers more than it
+			// reserved is refused like one with no byte left (RFC 20 §4.3).
+			if b, ok := m.inv.Bound(r, m.room); !ok {
 				err = fmt.Errorf("%w: a member has no byte of room left", ErrReplyTooBig)
+				tooBig = true
+			} else if b > m.bound {
+				err = fmt.Errorf("%w: a member's bound passes what it reserved", ErrReplyTooBig)
+				tooBig = true
 			}
 		}
 		if err == nil && p.expired(r) && !m.op.Expired && roleOf(m.op, m.inv, r) != RoleRelease {
@@ -476,8 +482,13 @@ func (p *pipeline) member(
 		if err == nil && m.refused {
 			err = drained
 		}
-		if err != nil {
+		switch {
+		case tooBig:
+			mts.refused(stageReplyTooBig)
+		case err != nil:
 			mts.refused(stageResolveIDs)
+		}
+		if err != nil {
 			sum.add(stageResolveIDs, p.since(tr))
 		}
 	}

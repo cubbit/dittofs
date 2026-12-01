@@ -493,7 +493,6 @@ func (s *stage) sequence(r *core.Request, st *State, h core.Header) {
 	st.SeqFirst, st.SeqKey, st.SeqOwner = true, slotKey(h, s.conn), rh.record()
 	st.SeqOps, st.ReplyHead = seq.Ops, s.ReplyLen(h)-wire.ResultHeadLen
 
-
 	if s.sessions == nil {
 		return
 	}

@@ -91,9 +91,13 @@ type Invocation struct {
 	// ReplyLen(h). A READ's row clamps its count in its hook so the bound
 	// fits room, never lowered below one byte, and reports ok false where
 	// room cannot hold one byte, which refuses the compound (RFC 20 §4.3).
-	// Every other row ignores room and reports ok. core first calls it with
-	// the record cap less ReplyLen(h), and a compound's runner again with
-	// each member's room, so a count is only ever lowered.
+	// An NFSv4.1 member's row also reports ok false where a budget a member
+	// before it left in r.State has no room for it. Every other row ignores
+	// room and reports ok. core first calls it with the record cap less
+	// ReplyLen(h), and a compound's runner again with each member's room,
+	// before any member runs, and a third time with that room just before the
+	// member runs, when ok false refuses that member alone, after the members
+	// before it ran; so a count is only ever lowered.
 	Bound   func(r *Request, room int) (n int, ok bool)
 	Resolve func(r *Request) error                      // wire IDs to service values
 	Call    func(ctx context.Context, r *Request) error // the handler

@@ -221,6 +221,11 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errSequencePos, Status: core.Status(wire.NFS4ErrSequencePos)},
 		core.ErrorRow{Err: errConnNotBound, Status: core.Status(wire.NFS4ErrConnNotBound)},
 		core.ErrorRow{Err: core.ErrReplyTooBig, Status: core.Status(wire.NFS4ErrRepTooBig)},
+		core.ErrorRow{
+			Err:      core.ErrReplyTooBig,
+			Versions: minor40,
+			Status:   core.Status(wire.NFS4ErrResource),
+		},
 		core.ErrorRow{Err: errRepTooBigToCache, Status: core.Status(wire.NFS4ErrRepTooBigToCache)},
 		core.ErrorRow{Err: errTooManyOps, Status: core.Status(wire.NFS4ErrTooManyOps)},
 		core.ErrorRow{Err: core.ErrNoSession, Status: core.Status(wire.NFS4ErrOpNotInSession)},
