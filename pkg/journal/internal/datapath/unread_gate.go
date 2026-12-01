@@ -153,15 +153,15 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 		return true, nil // another access cleared the record's ref whole
 	}
 	if ref.Verified && ref.OpenFed {
-		// decision: a verified ref of a record the open fed is already
-		// applied — the scan's feed applied its removal and registered its
-		// liveness, and the proof's read verified the bytes — so it clears
-		// without a second read and apply. The apply would be idempotent
-		// (a repeated removal re-notes the same extent into the merged drop
-		// ranges, leaves the marker at its version, moves no extent and
-		// answers a zero delta), so the guard saves the read and keeps the
-		// question closed rather than fixing a divergence. A verified ref
-		// the open did not feed (a clone target) still applies below.
+		// decision: a verified ref of a record the open fed is one the open
+		// has settled either way — applied by the rebuild when the device
+		// re-read verified, or excluded as torn and never written — so
+		// clearing it without a second read and apply matches the rebuilt
+		// state in both cases. A repeated apply is not relied on to be
+		// harmless: a marker settled in between would be inserted again.
+		// Overturned by a path that marks an OpenFed ref Verified without
+		// the open having settled it. A verified ref the open did not feed
+		// (a clone target) still applies below.
 		return true, nil
 	}
 	r, err := c.streams.For(ref.File).AcquireRead(ref.Segment)

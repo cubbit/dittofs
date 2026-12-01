@@ -163,7 +163,8 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 // direct read marks it unread and answers ErrUnreadable.
 //
 // decision: a Direct ref whose device bytes read but do not verify is marked
-// unread (the file refuses, the segment stays suspect until the next open)
+// unread (the file refuses, the segment stays suspect until the next open or
+// a later runtime direct read that verifies and clears it)
 // rather than taking the buffered corrupt path, and resolveUnread's verdict
 // over the same bytes (torn, or corrupt below a mark's Through) is not
 // reached. RFC 28 section 3.3's tail rule lets nothing but verifying device

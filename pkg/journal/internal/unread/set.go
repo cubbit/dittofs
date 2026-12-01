@@ -54,8 +54,9 @@ type Ref struct {
 	// so a double would leave a stale unit behind one release and the
 	// segment would never retire.
 	OpenFed bool
-	// Verified says the record's bytes HAVE read and verified since the
-	// mark: its unread (suspect) state has ended, while its file or tag
+	// Verified says the record's bytes HAVE read since the mark and the
+	// read was judged — verifying at run time, or resolved by the open's tail
+	// proof whatever its verdict: its unread (suspect) state has ended, while its file or tag
 	// GATE stands until its effect applies — nowhere, at run time, for the
 	// kinds with no runtime application rule, which the next open's scan
 	// owns. RFC 28 section 3.3 ends the unread state on the read ("until
