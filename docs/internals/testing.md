@@ -403,6 +403,15 @@ fails, or skips, for a reason someone has written down:
 When several entries match a test, an exact name wins over a pattern, and otherwise the first in
 the file.
 
+**A `message:` must hold on every run.** It is matched as a substring, so it names one failure,
+and that failure has to be the one the test reaches each time. A test that can stop at more than
+one point depending on scheduling, such as two unwritten calls reached in either order, is new
+whenever the other point comes first. Make the order deterministic where you can. Where you
+can't, because the test is about a race between two goroutines and both calls are still
+unwritten, have the test report both stops under one name, so the failure prints the same text
+whichever comes first. A bare `stub:` is not that name: it matches any stub, and the known-file
+checks refuse it.
+
 | What happened | Grade | Effect on the cell |
 |---|---|---|
 | A failure no entry covers (or whose message doesn't match) | `new` | fails it |
