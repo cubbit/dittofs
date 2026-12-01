@@ -34,9 +34,10 @@ Cited, not owned: RFC 2203 for the RPCSEC_GSS messages, RFC 4121 for the per-mes
   resolves.
 - E3's T3.1 (`Route` builds `r.Call`), T3.2 (the scripted client), T3.3 (the duplicate-request
   cache) and T3.4 (every table's shared rows), which T13.5 and T13.7a extend.
-- For T13.7a's rows only: E4's T4.4 and T4.6 (`GETATTR`, `MNT`), E7's T7.2 (the owner schemes a
-  `chown` parses under), E11's T11.1 (NLM's and NSM's error tables, which T13.7a adds rows to).
-- For T13.7b's rows only: E5's T5.1, T5.4, T5.5 and T5.8 (`PUTFH`, `GETATTR`, `SETATTR`, `READ`).
+- For T13.7a's rows only: E4's T4.4 and T4.6 (`GETATTR`, `MNT`), E11's T11.1 (NLM's and NSM's error
+  tables, which T13.7a adds rows to).
+- For T13.7b's rows only: E5's T5.1, T5.4, T5.5 and T5.8 (`PUTFH`, `GETATTR`, `SETATTR`, `READ`), E7's
+  T7.2 (the owner schemes a `chown` parses under).
 - **S5**, the composed in-process node, for T13.8 only.
 
 **Blocks:** E16, which runs `e2e/kerberos` with the Linux kernel client once E15 has turned the
@@ -1081,7 +1082,7 @@ test/pcap-corpus/
 
 **Subtask T13.7a estimate: 1.75 man-days.**
 
-- **Track:** B. **Depends on:** T13.6, E4's T4.4 and T4.6, T7.2, T11.1. Nothing of NFSv4's
+- **Track:** B. **Depends on:** T13.6, E4's T4.4 and T4.6, T11.1. Nothing of NFSv4's
   namespace or data path: T13.7b holds the rows that need it.
 - **Covers:** R29 (its NFSv3 half), R30, R35.
 - **Deliverables:**
@@ -1111,7 +1112,7 @@ test/pcap-corpus/
 
 **Subtask T13.7b estimate: 1 man-days.**
 
-- **Track:** B. **Depends on:** T13.7a, E5's T5.1, T5.4, T5.5 and T5.8.
+- **Track:** B. **Depends on:** T13.7a, E5's T5.1, T5.4, T5.5 and T5.8, E7's T7.2.
 - **Covers:** R19, R29 (its NFSv4.0 half), R36.
 - **Deliverables:** loopback rows in `nfs_gss_test.go`, on T13.7a's realm and shares: a `krb5`
   call on a share whose `MinProtection` is `Integrity` over NFSv4.0, and the same at `krb5i`;
@@ -1167,9 +1168,9 @@ flowchart TD
   T13_5 --> T13_6["T13.6 krb5i and krb5p"]
   T13_6 --> T13_7a["T13.7a Rows a Kerberos caller meets: tables and NFSv3"]
   E11(["E11 T11.1 NLM and NSM tables"]):::sync --> T13_7a
-  Eops(["E4: T4.4, T4.6; E7: T7.2"]):::sync --> T13_7a
+  Eops(["E4: T4.4, T4.6"]):::sync --> T13_7a
   T13_7a --> T13_7b["T13.7b Rows a Kerberos caller meets: NFSv4.0"]
-  E5ops(["E5: T5.1, T5.4, T5.5, T5.8"]):::sync --> T13_7b
+  E5ops(["E5: T5.1, T5.4, T5.5, T5.8; E7: T7.2"]):::sync --> T13_7b
   T13_5 --> T13_8["T13.8 RFC 18's rows on the composed node"]
   S5(["S5 composed in-process node"]):::sync --> T13_8
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
