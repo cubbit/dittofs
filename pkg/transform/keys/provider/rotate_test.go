@@ -641,10 +641,12 @@ func (s emptiesOne) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
 }
 
 // A custody answering another number of wraps than keys it was given, or the
-// right number with one empty, is refused by wrap itself,
-// ErrMaterialUnavailable alone, so every caller, the escrow check's and the
-// salvage wrap's among them, is covered. A wrap that hands such an answer on
-// fails here.
+// right number with one empty, is refused by wrapWith, ErrMaterialUnavailable
+// alone, so every wrap a record or a salvage key keeps is covered; the escrow
+// check's test record goes through wrapUnder alone and is opened at once. A
+// key file's wrapUnder makes one encoded wrap per key, which no fault here
+// reaches, so only the custody's branch is driven. A wrapWith that hands such
+// an answer on fails here.
 func TestACustodyWrapCountMismatchIsRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -658,8 +660,8 @@ func TestACustodyWrapCountMismatchIsRefused(t *testing.T) {
 		"an empty wrap": emptiesOne{real},
 	} {
 		f.p.setCustody(c)
-		if wraps, err := f.p.wrap(ctx, in...); !isOnly(err, keys.ErrMaterialUnavailable) || wraps != nil {
-			t.Errorf("%s: wrap of %d keys = %d wraps, %v; want none and ErrMaterialUnavailable alone", name, len(in), len(wraps), err)
+		if wraps, err := f.p.wrapWith(ctx, nil, in...); !isOnly(err, keys.ErrMaterialUnavailable) || wraps != nil {
+			t.Errorf("%s: wrapWith of %d keys = %d wraps, %v; want none and ErrMaterialUnavailable alone", name, len(in), len(wraps), err)
 		}
 	}
 }

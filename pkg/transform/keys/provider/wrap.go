@@ -95,22 +95,9 @@ func parseStoredWrap(b []byte) (storedWrap, error) {
 type sealIn struct{ aad, key []byte }
 
 // wrap wraps each key of in under the provider's master key, through its
-// custody, returning each one's stored wrap in order. A custody answering
-// another number of wraps than keys, or an empty one, is
-// ErrMaterialUnavailable, so no caller indexes past its answer or keeps a wrap
-// that holds nothing.
+// custody, returning its answer unchecked; wrapWith checks it.
 func (p *Provider) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
-	wraps, err := p.custody.wrap(ctx, in...)
-	if err != nil {
-		return nil, err
-	}
-	if len(wraps) != len(in) {
-		return nil, fmt.Errorf("provider: a custody returned %d wraps for %d keys: %w", len(wraps), len(in), keys.ErrMaterialUnavailable)
-	}
-	if slices.ContainsFunc(wraps, func(w []byte) bool { return len(w) == 0 }) {
-		return nil, fmt.Errorf("provider: a custody returned an empty wrap: %w", keys.ErrMaterialUnavailable)
-	}
-	return wraps, nil
+	return p.custody.wrap(ctx, in...)
 }
 
 // wrapOpened wraps each key of in as wrapWith does under mk, then opens each wrap once
@@ -140,11 +127,29 @@ func (p *Provider) wrapOpened(ctx context.Context, mk *fileKey, in ...sealIn) ([
 // gate judged, so a Reconfigure between the gate and the wrap cannot move the
 // wrap to a key the gate never passed; with mk nil, a key service's, it wraps
 // through the custody.
+//
+// An answer of another number of wraps than keys, or holding an empty one,
+// is ErrMaterialUnavailable, so no caller indexes past it or keeps a wrap that
+// holds nothing. Only a key service's answer can be so today: wrapUnder makes
+// one encoded wrap per key; it is checked the same, so that stays true.
 func (p *Provider) wrapWith(ctx context.Context, mk *fileKey, in ...sealIn) ([][]byte, error) {
+	var wraps [][]byte
+	var err error
 	if mk == nil {
-		return p.wrap(ctx, in...)
+		wraps, err = p.wrap(ctx, in...)
+	} else {
+		wraps, err = p.kf.wrapUnder(ctx, mk, in...)
 	}
-	return p.kf.wrapUnder(ctx, mk, in...)
+	if err != nil {
+		return nil, err
+	}
+	if len(wraps) != len(in) {
+		return nil, fmt.Errorf("provider: %d wraps made for %d keys: %w", len(wraps), len(in), keys.ErrMaterialUnavailable)
+	}
+	if slices.ContainsFunc(wraps, func(w []byte) bool { return len(w) == 0 }) {
+		return nil, fmt.Errorf("provider: an empty wrap made: %w", keys.ErrMaterialUnavailable)
+	}
+	return wraps, nil
 }
 
 // unwrap opens stored, a stored wrap of the provider's custody, with
