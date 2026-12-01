@@ -54,14 +54,17 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	if p.kf == nil {
 		return Escrow{}, errors.New("provider: a key-service master key lives off the host and has no key file to escrow")
 	}
+	// One config is read, so the key a failure names and the passphrase the
+	// copy opens under are of one Reconfigure.
+	cfg := p.cfg.Load()
 	// named is the master key a failure names: the key file's until the
 	// copy is found to hold one of the held keys, then that key.
-	named := p.kf.current().id
+	named := cfg.cur.id
 	notEscrowed := func(why error) error {
 		return fmt.Errorf("%w: master key %x: %w", keys.ErrNotEscrowed, named, why)
 	}
 
-	passphrase := p.cfg.Load().Passphrase
+	passphrase := cfg.Passphrase
 	// decision: a copy whose recorded cost is no held key file's is refused
 	// before its KDF runs, so the copy's bytes never choose what a check
 	// costs; once opened, its cost must be the very file's whose key it
@@ -152,12 +155,12 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 // On a pass it returns the key-file master key it judged, nil over a key
 // service.
 func (p *Provider) escrowed() (*fileKey, error) {
-	if p.kf == nil {
+	cfg := p.cfg.Load()
+	cur := cfg.cur
+	if cur == nil {
 		return nil, nil
 	}
 	// ValidateConfig admits only a UUID's canonical text, so text compares.
-	cfg := p.cfg.Load()
-	cur := cfg.cur
 	id := uuid.UUID(cur.id).String()
 	for _, e := range cfg.Escrowed {
 		if e.MasterKeyID == id && e.Fingerprint == cur.fp && hmac.Equal(e.Proof[:], cfg.proof[:]) {
@@ -183,10 +186,7 @@ func (p *Provider) escrowed() (*fileKey, error) {
 // through wrapWith, nil over a key service.
 func (p *Provider) wrapGate(encrypts bool) (*fileKey, error) {
 	if !encrypts && !p.encrypting.Load() {
-		if p.kf == nil {
-			return nil, nil
-		}
-		return p.kf.current(), nil
+		return p.cfg.Load().cur, nil
 	}
 	return p.escrowed()
 }
@@ -257,6 +257,12 @@ func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 		return err
 	}
 
+	// decision: the held keys are stored before the config, so a wrap judged
+	// between the two is judged by the old config and made under its key,
+	// which the new held keys either still hold or, dropped, make newWrapsHeld
+	// refuse at the commit: the window fails closed. Swap the order only with
+	// a check that keeps a new config's key from being judged before the held
+	// keys that open its wraps are in place.
 	p.kf.keys.Store(set)
 	p.setConfig(cfg, key)
 	return nil

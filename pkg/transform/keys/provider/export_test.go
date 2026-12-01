@@ -70,13 +70,16 @@ func (p *Provider) pauseBeforeCommit(fn func()) { p.beforeCommit = fn }
 // setCustody replaces p's custody, so a test can wrap the real one in a fault.
 func (p *Provider) setCustody(c custody) { p.custody = c }
 
-// build is the provider of the master key `key`, named masterKeyID, over deps.
+// build is the provider of the master key `key`, named masterKeyID, over deps,
+// under an empty Config.
 func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
 	fk, err := newFileKey(masterKeyID, key, "")
 	if err != nil {
 		return nil, err
 	}
-	return overKeys(&keySet{cur: fk, held: map[[16]byte]*fileKey{masterKeyID: fk}}, deps), nil
+	p := overKeys(&keySet{cur: fk, held: map[[16]byte]*fileKey{masterKeyID: fk}}, deps)
+	p.setConfig(Config{}, key)
+	return p, nil
 }
 
 // checkEscrow is escrowed's verdict alone.

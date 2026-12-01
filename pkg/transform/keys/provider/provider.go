@@ -178,7 +178,9 @@ type Provider struct {
 // escrow proof its passphrase gives that key, which a pass must carry to open
 // the gate. The gate reads both from one config, so a Reconfigure between its
 // swap of the held keys and of the config never pairs one's key with the
-// other's passes.
+// other's passes: in that window the gate still judges, and passes, the old
+// key, and a wrap made under it that the Reconfigure dropped is refused at its
+// commit by newWrapsHeld, so the window fails closed.
 type config struct {
 	Config
 	cur   *fileKey // nil over a key service

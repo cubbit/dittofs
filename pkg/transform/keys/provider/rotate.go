@@ -93,6 +93,11 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 		// new key is current from when the old one stops being. The stamps are
 		// in the keys object's bytes, which the put must match, so they run
 		// ahead of the commit by as long as the bucket refuses the put.
+		//
+		// decision: so a rotation whose put the bucket refuses for a while can
+		// commit after a later-stamped one, and Status's CurrentSince can move
+		// backwards. Nothing orders by the stamp today; stamp at the commit,
+		// or refuse a stamp older than the current one's, once something does.
 		now := p.now().UnixNano() // one reading, so the two stamps cannot invert
 		rec.since = now
 		fresh := Row{Kind: keys.KindDataKey, ID: id, State: stateCurrent, Record: keyRecord{fingerprint: fp, since: now, masterKeyID: mk, key: wraps[0]}.encode()}
@@ -296,24 +301,23 @@ func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows
 	if err := p.listsServed(ctx, served, nss); err != nil {
 		return err
 	}
-	foreign, undecoded := 0, 0
+	foreign := 0
 	for _, ns := range nss {
 		rows, err := p.loadRecords(ctx, ns)
 		if err != nil {
 			return err
 		}
+		// A record that does not decode is left to fn: RotateMasterKey fails
+		// on it here or in anyStale or rewrap, and stillWrapping in liveWrap.
 		owned, ownErr := p.ownsAny(ns, rows)
-		switch {
-		case ownErr != nil:
-			undecoded++
-		case !owned:
+		if ownErr == nil && !owned {
 			foreign++
 		}
 		if err := fn(ns, rows, owned, ownErr); err != nil {
 			return err
 		}
 	}
-	p.log.DebugContext(ctx, "walked the namespaces of the configuration", "store", fmt.Sprintf("%x", p.store), "namespaces", len(nss), "not_owned", foreign, "undecoded", undecoded)
+	p.log.DebugContext(ctx, "walked the namespaces of the configuration", "store", fmt.Sprintf("%x", p.store), "namespaces", len(nss), "not_owned", foreign)
 	return nil
 }
 
