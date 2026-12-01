@@ -807,6 +807,32 @@ func (st *stream) wake() {
 	}
 }
 
+// SyncedThrough returns the offset stream no's syncs have reached in segment
+// seg, the figure covered reads, while the stream still owes a sync to a
+// record of seg: one in its ledger that no sync has completed, or one in a
+// pending window. A ledger record a sync covered before it completed lies
+// below the figure, so the figure answers it. It returns -1 when the stream
+// owes seg's records nothing, so no failure, a read-only pass's included, can
+// take one of them: every sealed segment, every segment whose records a sync
+// completed, and every segment no stream of this layer holds.
+func (d *Durability) SyncedThrough(no uint32, seg core.SegmentID) int64 {
+	for _, st := range d.snapshot() {
+		if st.no != no {
+			continue
+		}
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		owed := slices.ContainsFunc(st.ledger, func(e entry) bool {
+			return e.w.Loc.Segment == seg && !e.done
+		}) || slices.ContainsFunc(st.windows, func(w *window) bool { return w.seg == seg && len(w.entries) > 0 })
+		if !owed {
+			return -1
+		}
+		return st.synced[seg]
+	}
+	return -1
+}
+
 // covered reports whether a sync has reached the end of the record. The caller
 // holds mu.
 func (st *stream) covered(loc segment.Location) bool {
