@@ -1,0 +1,17 @@
+# The reply to rfc-nfs3-fsstat-call, written from RFC 1813 section 3.3.18 and
+# RFC 5531 section 9: a share with a quota of 1 GiB and 1000 files, none of its
+# bytes and 3 of its files used, and no attributes.
+12345679  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+00000000  # NFS3_OK
+00000000  # obj_attributes: post_op_attr, absent
+00000000 40000000  # tbytes
+00000000 40000000  # fbytes
+00000000 40000000  # abytes
+00000000 000003e8  # tfiles
+00000000 000003e5  # ffiles
+00000000 000003e5  # afiles
+00000000  # invarsec

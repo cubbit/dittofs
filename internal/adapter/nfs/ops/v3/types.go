@@ -11,6 +11,12 @@ type nfsFH3 struct {
 // handle is the handle's bytes as the service minted them: never parsed here.
 func (fh *nfsFH3) handle() (vfs.Handle, bool) { return vfs.Handle(fh.Data), true }
 
+// fsroot3Args is FSSTAT3args, FSINFO3args and PATHCONF3args (RFC 1813
+// sections 3.3.18 to 3.3.20): each one handle, which the service admits.
+type fsroot3Args struct {
+	Object nfsFH3
+}
+
 // diropargs3 is diropargs3 (RFC 1813 section 3.3.3): a directory's handle and
 // a name in it, its bytes as the client sent them.
 //
