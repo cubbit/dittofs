@@ -52,7 +52,7 @@ func (x *readData) EncodeWire(_ core.Version, out *resources.Buf) error {
 	return nil
 }
 func (x *readData) MaxWire(core.Version) int { return 4 + int(x.n) }
-func (x *readData) IsZero() bool           { return false }
+func (x *readData) IsZero() bool             { return false }
 
 // mount is MOUNT's table with the test rows' MNT, procedure 1, which records
 // the call its handler receives and answers MNT3_OK with no body.

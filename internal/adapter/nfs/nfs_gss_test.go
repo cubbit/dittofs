@@ -109,7 +109,7 @@ func (g *gssRows) table(old *core.OpTable) *core.OpTable {
 	read := core.Row[readCount, readData](procRead, "read", core.NeedsNothing,
 		func(_ context.Context, r *core.Request, a readCount) (readData, error) {
 			g.record(r.Call)
-			return readData{n: a.n}, nil
+			return readData(a), nil
 		}, core.Hooks[readCount]{Bound: readBound})
 	for _, op := range []*core.Op{getattr, create, read} {
 		op.Versions = core.Range{First: 3, Last: 3}
