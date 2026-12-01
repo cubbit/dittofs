@@ -691,6 +691,13 @@ the wire:
   record — sent to another node, after that node restarted, or late — is
   `NFS4ERR_STALE_CLIENTID`, and the client sends `SETCLIENTID` or
   `EXCHANGE_ID` again.
+- A `SETCLIENTID_CONFIRM` that finds no proposal, but names a confirmed NFSv4.0
+  record and carries that record's confirm verifier, from the record's
+  principal, is a retransmission of the confirm that confirmed it, one the
+  duplicate-request cache (§11.2) did not answer, sent on a new connection or
+  after its entry was evicted. It **MUST** be answered `NFS4_OK` and write
+  nothing (RFC 7530 §16.34.5), never `NFS4ERR_STALE_CLIENTID`. The record's
+  NFSv4.0 bytes keep the confirm verifier for this (§11.4).
 - **One record kind for both minor versions.** NFSv4.0 and NFSv4.1 clients are
   one protocol kind ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)), and the
   minor version that confirmed a record is kept in its `Adapter` bytes. A
@@ -2685,7 +2692,7 @@ in RFC 14's durable client record
 | --- | --- | --- |
 | `Name`, indexed by (protocol, name) | the owner string: `co_ownerid` (`EXCHANGE_ID`), the `nfs_client_id4` id (`SETCLIENTID`); for an NLM host its `caller_name` with the source address it sends from (§6.1) | an `EXCHANGE_ID` / `SETCLIENTID` from a client that rebooted or reconnected through another node finds its record, and `Boot` tells which |
 | `Boot` | for an NFSv4 client, the first 8 bytes of the SHA-256 of its 8-byte verifier followed by one byte, 0 for `SETCLIENTID` and 1 for `EXCHANGE_ID` (whether its `COMPOUND` is minor version 1 or 2), so one verifier sent by each call is a new `Boot`; for an NLM host its NSM state number, big-endian in the low four bytes, so the bytes order as the numbers do | a new `Boot` under the same name is a new client instance |
-| `Pending` | an unconfirmed `SETCLIENTID` or `EXCHANGE_ID`: nothing durable, held at the node that answered, `Confirm` sent as the NFSv4.0 confirm verifier or, low 32 bits, as the NFSv4.1 `eir_sequenceid` ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) | `SETCLIENTID_CONFIRM`, or NFSv4.1's first `CREATE_SESSION`, at that node (§3.5) |
+| `Pending` | an unconfirmed `SETCLIENTID` or `EXCHANGE_ID`: nothing durable, held at the node that answered. The NFSv4.0 confirm verifier and, its low 32 bits, the NFSv4.1 `eir_sequenceid` are the adapter's own confirm, drawn before `Propose` and kept in the proposal's `Adapter` bytes, since [RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation) makes the proposal's bytes the record's and draws `Pending.Confirm` only after taking them; `Pending.Confirm` still binds the confirm to this node's proposal | `SETCLIENTID_CONFIRM`, or NFSv4.1's first `CREATE_SESSION`, at that node (§3.5) |
 | `Owner` | the principal that created the client ID, mapped before squashing; zero for an NLM host, whose `Connect` sets `ClientIsMachine` | an `EXCHANGE_ID` or `SETCLIENTID` for the same name from another principal is `NFS4ERR_CLID_INUSE` (RFC 8881 §18.35.5) and leaves no `Pending` |
 | `Protect` | set for `SP4_MACH_CRED`, false for `SP4_NONE`; `spo_must_allow` stays in the adapter's bytes, and the adapter refuses a machine-credential call outside it before calling the service; a caller that fails the proof check on an `EXCHANGE_ID` or `SETCLIENTID` for the owner is another principal (§3.5) | each node admits the machine principal the same way |
 | `Reach.Callback`, `Reach.Down` | the node holding the back channel, and whether it is lost (§3.4) | callbacks, `SEQ4_STATUS_CB_PATH_DOWN` |
@@ -2706,7 +2713,8 @@ with a version byte, and hold:
   `spo_must_allow`, which the adapter checks before it calls the service: an
   operation in `spo_must_enforce` from any principal but `Owner` is
   `NFS4ERR_ACCESS`;
-- for NFSv4.0, the callback address and program (`cb_client4`,
+- for NFSv4.0, the confirm verifier the client confirmed with, which answers a
+  retransmitted `SETCLIENTID_CONFIRM` (§3.5), and the callback address and program (`cb_client4`,
   `callback_ident`), taken from the `Pending` proposal's `Adapter` by the
   confirm (§4.1);
 - for an NLM host, where its restart notice goes: `mon_name`, the `priv`
@@ -2729,7 +2737,7 @@ so a renewal — every `SEQUENCE`, every NFSv4.0 `RENEW` — writes no record.
 
 | RFC 14 field or call | ← NFS | Kept in `Adapter` bytes | Where |
 | --- | --- | --- | --- |
-| `Client.Pending`, `Pending.Confirm` | `SETCLIENTID` / `EXCHANGE_ID` before its confirm; the confirm verifier, the `eir_sequenceid` | the NFSv4.0 callback address, until the confirm takes it | §3.5, §4.1 |
+| `Client.Pending`, `Pending.Confirm` | `SETCLIENTID` / `EXCHANGE_ID` before its confirm; `Pending.Confirm` binds the confirm to this node's proposal, while the confirm verifier and the `eir_sequenceid` are the adapter's own confirm, drawn before `Propose` | the adapter's own confirm, and the NFSv4.0 callback address, until the confirm takes them | §3.5, §4.1 |
 | `AddSession` | `CREATE_SESSION` | its sequence and last reply, which answer a replay | §3.5 |
 | `SessionEnd.Last`, `Gen` | the node's last `DESTROY_SESSION` of the client, with the node entry's latest `Gen`: on each `AddSession`'s success, a re-list's included, the adapter reads its node's entry's `Gen` from the record returned, and decides again then, sending `Disconnect` with `Last` and that `Gen` if the node holds no session of the client, as on a newer `Gen` from `Disconnect` | — | §5.1 |
 | `StateRef{Type, Shard, Instance, Token, Seq}` | stateid: `other` (shard, grace-instance bits, token), `seqid`; `seqid` 0 is `Seq` 0, current | — | §5.2 |
@@ -3186,7 +3194,7 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §9.2 close-to-open and WCC *(1 node)* | Two clients on the one node: one writes and closes, the other opens and reads the new data. Two NFSv3 clients write one file in parallel, 10^4 writes each; for every reply that carries `before`, assert it equals the previous write's `after`. | `change` or `before` read outside the accept-lock hold |
 | §8.1 privilege *(1 node)* | An export with `Squash=root` admitting `AUTH_SYS`, and a share grant naming uid 1500 `admin`: over `AUTH_SYS` as uid 1500, `chown` another user's file and read a mode-0600 file of another user; assert `NFS4ERR_PERM` and `NFS4ERR_ACCESS`. As root: assert squashed. Over Kerberos as the `admin` principal: assert both succeed. On a `sec=krb5` export, a principal the ID mapping maps to uid 0 runs `tar xpf` of an archive with other owners: with `no_root_squash` assert the owners restored; with `root_squash` assert squashed and `NFS4ERR_PERM`. | an `admin` grant honoured on an asserted uid, or root over Kerberos treated otherwise than root over `AUTH_SYS` |
 | §3.5 replay through another node | `CREATE_SESSION` on P1, drop the reply, restart P1, replay the same `csa_sequence` through P2: assert the stored reply from `Adapter` and one session; `csa_sequence` + 2: `NFS4ERR_SEQ_MISORDERED`. Race two `CREATE_SESSION`s of one sequence on P1 and P2: one session, both answered with its reply. | |
-| §3.3 one name, two principals *(1 node)* | Two principals send `EXCHANGE_ID` with one `co_ownerid`: the second is `NFS4ERR_CLID_INUSE` and leaves no `Pending`; over NFSv4.0 the same with `SETCLIENTID`. | |
+| §3.3 one name, two principals *(1 node)* | A principal sends `EXCHANGE_ID` with a `co_ownerid` and confirms it with `CREATE_SESSION`; a second principal then sends `EXCHANGE_ID` with the same `co_ownerid`: assert `NFS4ERR_CLID_INUSE` and no `Pending` left. Before any confirm, a second principal's `EXCHANGE_ID` for a new `co_ownerid` replaces the first's proposal ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation), rule 2): assert it is answered with a client ID, not `NFS4ERR_CLID_INUSE`. Over NFSv4.0 the same with `SETCLIENTID` and `SETCLIENTID_CONFIRM`. | |
 | §3.3 reboot racing renew *(1 node)* | An NFSv4.0 client holds a lock; send `SETCLIENTID` with a new verifier and, before its confirm, `RENEW` under the old client ID: assert the renewal succeeds and the lock is held; confirm: the old ID's state released and its `RENEW` `NFS4ERR_STALE_CLIENTID`. | |
 
 **Release goal.** Four suites are the end-to-end layer over §11.6's rows and
@@ -3256,6 +3264,8 @@ shown without the `dittofs_` prefix the exporter adds.
 | sessions held per node | `nfs_sessions` | gauge |
 | slot-table saturation | `nfs_slots_in_use{channel}` | gauge |
 | `NFS4ERR_BADSESSION` answered — clients recovering a session lost with a node | `nfs_badsession_total` | counter |
+| `NFS4ERR_CONN_NOT_BOUND_TO_SESSION` answered, a refused bind or a `DESTROY_SESSION` among them, so a systematic over-refusal shows | `nfs_conn_not_bound_total` | counter |
+| `NFS4ERR_RETRY_UNCACHED_REP` answered, a resend of a compound whose reply a closed connection dropped among them, since the slot cannot tell a reply never sent from one lost on the way | `nfs_retry_uncached_total` | counter |
 | callbacks with no live back channel | `nfs_cb_path_down_total` | counter |
 | GSS contexts held per node | `nfs_gss_contexts` | gauge |
 | NLM blocked waiters | `nfs_nlm_waiters` | gauge |
