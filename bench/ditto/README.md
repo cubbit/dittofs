@@ -15,6 +15,8 @@ the next.
 - **DittoFS**: a Badger metadata store and the local journal. The block store is S3, since a share
   needs one, at an endpoint nothing answers: the server starts with it unhealthy, the sync to it
   stays paused and every write stays in the journal. So the night measures the frontend only.
+  Until the node's settings table declares the remote store's section, the store create is
+  refused: the start is recorded as `refused` and DittoFS has no figure.
 - **Samba**: its own `smbd`, from `smb.conf` here, started for the run on its own port.
 
 On each target, every step in its own time box:
@@ -134,7 +136,10 @@ On the dedicated host, `dt` runs the night as the `perf-night` suite
 cron rather than `setup.sh cron`'s. There the checkout is `dt`'s, at develop's latest commit, so
 `night.sh` runs it as it is, with no fetch and no hand-over, and also leaves `summary.json` and
 `slack.txt` in the cell's results. A step that fails or times out, or a night that can't be
-scored, makes `night.sh` exit 1, which fails the cell; a flag doesn't.
+scored, makes `night.sh` exit 1, which fails the cell; a flag doesn't. A night whose only failure
+is DittoFS's start refused at its store create, with Samba's points all there in every repeat,
+exits 3, the one failure `known.yaml` excuses; any other status its `exited 3` would match (3,
+or 30 to 39) leaves as 1.
 
 `setup.sh remove` takes it all away again, apart from the packages, unless a run holds the lock.
 `setup.sh split-drive DEV --yes`
