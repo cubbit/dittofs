@@ -419,7 +419,7 @@ internal/vfs/integration/
   compose_test.go            T6.3  compose takes the share limit as a parameter
 pkg/engine/enginetest/
   fixture.go                 T6.3  WithTarget; the control that holds offload dispatch
-pkg/carver/internal/carvetest/corpus/
+pkg/carver/corpus/
   corpus.go                  T6.2  two pinned entries built with git archive,
                                    source/linux-6.6-git.tar and source/linux-6.6.1-git.tar
 test/suites.yaml             T6.3  carver-sweep, tier manual; target_sweep in lint-go's vet tags

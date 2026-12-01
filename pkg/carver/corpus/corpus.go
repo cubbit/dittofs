@@ -38,7 +38,7 @@ func Dir(tb testing.TB) string {
 	dir := os.Getenv(envDir)
 	if dir == "" {
 		tb.Skip(envDir + " is not set: fill a directory with " +
-			"go run ./pkg/carver/internal/carvetest/corpus/fetch <dir> and set " + envDir + " to it")
+			"go run ./pkg/carver/corpus/fetch <dir> and set " + envDir + " to it")
 	}
 
 	return dir
@@ -360,6 +360,24 @@ func checkGit() error {
 	}
 
 	return fmt.Errorf("building an entry from a tag needs git 2.40 or later, have %q", strings.TrimSpace(string(out)))
+}
+
+// Check refuses the file at <dir>/<kind>/<name> unless its bytes have e's
+// stored hash, so a reader of the corpus measures the bytes the pin names
+// rather than a stale or swapped file of the same length.
+func Check(dir string, e Entry) error {
+	path := filepath.Join(dir, e.Kind, e.Name)
+
+	got, err := hashFile(path)
+	if err != nil {
+		return err
+	}
+
+	if got != e.Stored {
+		return fmt.Errorf("corpus %s/%s: SHA-256 %x, want %x", e.Kind, e.Name, got, e.Stored)
+	}
+
+	return nil
 }
 
 // hashFile returns the SHA-256 of the file at path.
