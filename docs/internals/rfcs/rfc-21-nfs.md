@@ -1840,7 +1840,12 @@ write each, and how their entries are spelled are §11.3's.
   grant; `owner_group` needs the owner, or a caller with that right, naming a
   group it belongs to, or the privileged flag
   ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved));
-  anything else is `ErrPerm`, answered `NFS4ERR_PERM` / `NFS3ERR_PERM`. Root on
+  anything else is `ErrPerm`, answered `NFS4ERR_PERM` / `NFS3ERR_PERM`. These
+  rules decide the value once the change's right is granted: a `chown` by a
+  caller other than the file's owner first asks the change-the-owner right, and
+  a caller without it is refused `ErrAccess`, answered `NFS4ERR_ACCESS` /
+  `NFS3ERR_ACCES`, before they are read
+  ([RFC 19 §3.1](rfc-19-authorization.md#3.1%20One%20request%2C%20in%20order)). Root on
   an export that leaves it unsquashed is privileged, so `chown` and `tar x` as
   root work as on a local disk.
 - **Which NFS callers are privileged** is
