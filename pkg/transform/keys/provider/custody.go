@@ -64,7 +64,7 @@ type fileKey struct {
 	file string
 }
 
-// newFileKey is the master key key, named id and read from file.
+// newFileKey is the master key `key`, named id and read from file.
 func newFileKey(id [16]byte, key []byte, file string) (*fileKey, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {

@@ -89,7 +89,7 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	}
 	held, ok := p.kf.held(copyID[:])
 	if !ok {
-		return Escrow{}, notEscrowed(fmt.Errorf("the copy holds master key %x, which no key file held holds", copyID))
+		return Escrow{}, notEscrowed(fmt.Errorf("the copy holds master key %x, which no held key file holds", copyID))
 	}
 	named = copyID
 	if fingerprint(key) != held.fp {
@@ -241,6 +241,12 @@ func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 	// before the walk is seen by it, and one after the swap is refused by
 	// commit when its new wrap names a key no longer held.
 	//
+	// decision: the lock and newWrapsHeld's commit-time refusal judge only
+	// this provider's held keys, so a second provider over the same
+	// configuration still holds a dropped key and can commit a wrap under it
+	// mid-walk. It holds while one provider serves one configuration; share
+	// the keys being dropped across instances when that stops being true.
+	//
 	// ponytail: holds every key-record commit of the process for the whole
 	// walk when a drop is asked. Mark the keys being dropped and refuse only
 	// the commits naming them once a drop's walk shows in a profile.
@@ -266,8 +272,7 @@ func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 // steps that name the key file they need; refuse such a drop once the
 // provider can list the export wraps it made. Another configuration's live
 // namespaces, which the walk does not reach, do not pin a key either: a drop
-// across configurations strands their wraps without a word, where a rotation
-// at least logs the ones it leaves.
+// across configurations strands their wraps without a word.
 func (p *Provider) stillWrapping(ctx context.Context, dropped []*fileKey) error {
 	if len(dropped) == 0 {
 		return nil

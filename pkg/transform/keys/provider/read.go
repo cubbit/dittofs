@@ -357,6 +357,11 @@ func (p *Provider) newWrapsHeld(ns entity.NamespaceID, rows, out []Row) error {
 	}
 	for _, row := range out {
 		rec, live, err := liveWrap(ns, row)
+		// decision: a row that does not decode passes, since no writer mints
+		// a record except through keyRecord.encode, so such a row is
+		// committed bytes passed through, and stillWrapping fails closed on
+		// it, so no drop completes while one exists. Refuse here too if a
+		// writer can ever hand in bytes of its own.
 		if err != nil || !live || p.kf.holds(rec.masterKeyID) {
 			continue
 		}

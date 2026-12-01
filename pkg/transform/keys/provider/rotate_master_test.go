@@ -794,6 +794,47 @@ func TestARotationStopsWhenItsKeyIsReplaced(t *testing.T) {
 	}
 }
 
+// One namespace under A; a rotation to B whose first put is followed by a
+// Reconfigure that makes C current and withdraws B's pass, and by a second
+// provider rotating the namespace's data key under C. The rotation's change
+// then finds that new key with no wrap made for it and tries again: that
+// retry reads the gate again and stops, errRotationKeyChanged, wrapping
+// nothing under B. A retry that wraps under a key whose pass is gone fails
+// here.
+func TestARewrapRetryReadsTheGateAgain(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b, c := newMasterKey(t), newMasterKey(t), newMasterKey(t)
+	ns := entity.NewNamespaceID()
+	create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+
+	p := r.provider(t, configOf(b, []masterKey{a, c}, a.pass, b.pass, c.pass))
+	q := r.provider(t, configOf(c, []masterKey{a, b}, a.pass, b.pass, c.pass))
+	var once sync.Once
+	var hookErr error
+	p.pauseAfterPut(func() {
+		once.Do(func() {
+			if hookErr = p.Reconfigure(ctx, configOf(c, []masterKey{a, b}, a.pass, c.pass)); hookErr == nil {
+				_, hookErr = q.RotateDataKey(ctx, ns)
+			}
+		})
+	})
+	if err := p.RotateMasterKey(ctx); !errors.Is(err, errRotationKeyChanged) {
+		t.Errorf("RotateMasterKey whose retry follows B's replacement = %v, want errRotationKeyChanged", err)
+	}
+	if hookErr != nil {
+		t.Fatalf("Reconfigure to C, then the second provider's rotation: %v", hookErr)
+	}
+	for id, mk := range wrappedUnder(t, records, ns) {
+		if bytes.Equal(mk, b.id[:]) {
+			t.Errorf("record %s wrapped under B after B's pass was withdrawn", id)
+		}
+	}
+}
+
 // A data-key record naming A whose wrap is under B, which a read refuses, is
 // refused by the rotation too, and left as it was. A re-wrap that opens a
 // record a read would refuse, and so turns it into one a read serves, fails

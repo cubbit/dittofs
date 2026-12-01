@@ -204,7 +204,7 @@ func (k *fileCustody) unwrap(_ context.Context, stored, aad []byte) ([]byte, err
 	}
 	mk, ok := k.held(s.masterKeyID)
 	if !ok {
-		return nil, fmt.Errorf("provider: stored wrap under master key %x, which no key file held holds", s.masterKeyID)
+		return nil, fmt.Errorf("provider: stored wrap under master key %x, which no held key file holds", s.masterKeyID)
 	}
 	if len(s.wrap) < nonceLen+tagLen {
 		return nil, fmt.Errorf("%w: key-file wrap of %d bytes, shorter than its nonce and tag", errStoredWrap, len(s.wrap))

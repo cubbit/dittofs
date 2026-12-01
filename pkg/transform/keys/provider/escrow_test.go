@@ -185,8 +185,9 @@ func TestEscrowGateFromConfig(t *testing.T) {
 	}
 }
 
-// Reconfigure refuses a key file holding another master key, by ID or by
-// bytes under the same ID, naming both IDs, and changes nothing: the provider
+// Reconfigure refuses dropping the key file whose master key still wraps a
+// record, and a key file holding other bytes under the same master key ID,
+// and changes nothing: the provider
 // still wraps and unwraps under its own key and its gate stays as it was. A
 // pass added opens the gate and a pass dropped shuts it. A new passphrase
 // voids the pass made under the old one: the gate stays shut until a check of

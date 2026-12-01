@@ -188,7 +188,7 @@ func fingerprint(material []byte) (f [32]byte) {
 const escrowPassLabel = "dittofs escrow pass v1"
 
 // escrowProof is HMAC-SHA256(key, "dittofs escrow pass v1" ‖ masterKeyID ‖
-// passphrase): the proof of a pass for the master key key, named masterKeyID,
+// passphrase): the proof of a pass for the master key `key`, named masterKeyID,
 // whose copy opens under passphrase.
 func escrowProof(key []byte, masterKeyID [16]byte, passphrase string) (f [32]byte) {
 	m := hmac.New(sha256.New, key)
@@ -248,8 +248,8 @@ func ValidateConfig(cfg Config) error {
 
 // New builds the provider of cfg. With a key file, it reads and unwraps the
 // master key from it and from every retired key file cfg names, and fails if
-// it cannot, so a store whose master keys are unreadable does not open; it refuses a master key that is one of the
-// storage keys in deps. With a key service, it loads the client's
+// it cannot, so a store whose master keys are unreadable does not open; it
+// refuses a master key that is one of the storage keys in deps. With a key service, it loads the client's
 // certificates and dials nothing: the service is first reached as a
 // namespace opens.
 func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {

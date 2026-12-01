@@ -193,14 +193,10 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 		// key it started with, and no namespace after it starts. The gate
 		// judges the current key, so once a Reconfigure has made another key
 		// current it no longer speaks for mk, and the rotation stops too.
-		judged, err := p.wrapGate(encrypting)
-		if err != nil {
+		if err := p.rotationGate(encrypting, mk); err != nil {
 			return err
 		}
-		if judged != nil && mk != nil && judged.id != mk.id {
-			return fmt.Errorf("%w: master key %x, under which the rotation wraps, is no longer current; run RotateMasterKey again", errRotationKeyChanged, mk.id)
-		}
-		if err := p.rewrap(ctx, t.ns, t.rows, primary, mk); err != nil {
+		if err := p.rewrap(ctx, t.ns, t.rows, primary, mk, encrypting); err != nil {
 			return err
 		}
 	}
@@ -247,7 +243,9 @@ func (p *Provider) anyStale(ns entity.NamespaceID, rows []Row, primary []byte) (
 // shows the walk in a profile.
 func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows []Row) error) error {
 	// The served namespaces are read before the listing, so one whose first
-	// records commit in between is in the listing as well.
+	// records commit in between is in the listing as well. A namespace cached
+	// empty before the snapshot whose first records commit after the listing
+	// is still refused: that fails closed, and a rerun passes.
 	p.cache.mu.RLock()
 	served := slices.Collect(maps.Keys(p.cache.sets))
 	p.cache.mu.RUnlock()
@@ -321,21 +319,43 @@ func (p *Provider) unowned(ns entity.NamespaceID, rows []Row) (int, []string, er
 	return n, ids, nil
 }
 
+// rotationGate is the escrow gate a rotation reads before each wrap under
+// mk: shut, it refuses as wrapGate does, and once a Reconfigure has made
+// another key current it refuses with errRotationKeyChanged, since the gate
+// then judges that key and no longer mk.
+func (p *Provider) rotationGate(encrypting bool, mk *fileKey) error {
+	judged, err := p.wrapGate(encrypting)
+	if err != nil {
+		return err
+	}
+	if judged != nil && mk != nil && judged.id != mk.id {
+		return fmt.Errorf("%w: master key %x, under which the rotation wraps, is no longer current; run RotateMasterKey again", errRotationKeyChanged, mk.id)
+	}
+	return nil
+}
+
 // rewrap re-wraps under primary every record of ns, whose rows were last
 // read as rows, that names another master key, through the writer, wrapping
 // under mk as wrapWith does. made keeps each new record by the old one it
 // replaces, so a change run again on unchanged records wraps nothing more; a
 // record the change finds with no new one is wrapped on the next try, against
 // the rows then read, until ctx ends.
-func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte, mk *fileKey) error {
+func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte, mk *fileKey, encrypting bool) error {
 	made := make(map[rewrapID][]byte)
 	// ponytail: an errStaleRewrap retry starts again at once, each spin
 	// opening the keys object and raising the wrap count for what it wraps;
 	// made keeps progress monotone, so the spins end once writers stop
 	// changing ns. Wait as write's backoff does if a profile shows spins.
-	for {
+	for first := true; ; first = false {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		// A retry wraps again, so the gate is read again before it, as
+		// before each namespace.
+		if !first {
+			if err := p.rotationGate(encrypting, mk); err != nil {
+				return err
+			}
 		}
 		if err := p.wrapAgain(ctx, ns, rows, primary, mk, made); err != nil {
 			return err
