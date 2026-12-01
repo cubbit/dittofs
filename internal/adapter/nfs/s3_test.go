@@ -219,7 +219,7 @@ func TestS3MountsWritesAndReadsOverLoopback(t *testing.T) {
 	for _, s := range spans.Ended() {
 		names = append(names, s.Name())
 		for _, kv := range s.Attributes() {
-			if strings.Contains(kv.Value.Emit(), knfsdExport) {
+			if strings.Contains(kv.Value.String(), knfsdExport) {
 				t.Errorf("span %s carries the export's path in %s", s.Name(), kv.Key)
 			}
 		}
@@ -277,6 +277,15 @@ func TestTwoWritersRepliesChainBeforeToAfter(t *testing.T) {
 				}
 				a := r.OK.Wcc.After
 				links[w] = append(links[w], link{*r.OK.Wcc.Before, wccAttr{Size: a.Size, Mtime: a.Mtime, Ctime: a.Ctime}})
+				// The in-memory content folds every pending write on each one,
+				// so the writes are committed to the file's record as the
+				// engine's flush would, while the other writer runs.
+				if w == 0 && i%256 == 255 {
+					if err := mem.Content.CommitExistence(ctx, mem.Store.Share.ID, file.File.ID); err != nil {
+						t.Errorf("committing after write %d: %v", i, err)
+						return
+					}
+				}
 			}
 		})
 	}
