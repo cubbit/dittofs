@@ -41,6 +41,7 @@ const (
 	StatusIO                         // vfs.ErrIO: an Echo whose payload is JoinedIO, its NotFailure error joined to ErrIO
 	StatusOverflow                   // a parked Park whose name its reply's buffer cannot hold
 	StatusMoved                      // core.ErrMoved on version 1's Create: the move signal
+	StatusRefused                    // an OpRefuse's header, refused as it decodes
 )
 
 // NotFailure is the Echo payload that asks for StatusNotFailure, a status
@@ -166,7 +167,7 @@ func New(d adapter.Deps) *Protocol {
 		p.pool = resources.NewBufPool(d.Budgets.Reply)
 	}
 	p.tables = sync.OnceValue(p.build)
-	p.errs = stagesErrors()
+	p.errs = stagesErrors(false)
 
 	return p
 }
@@ -400,20 +401,6 @@ func (p *Protocol) errorRows(holds bool) []core.ErrorRow {
 	}
 
 	return rows
-}
-
-// stagesErrors is the stages' own table, which answers with no operation a
-// refusal before Route returns a table: a header's decode error, a bad
-// checksum or a message sent clear under a session, an overdraw, a version
-// the router serves no table of, and the replay copy's delay.
-func stagesErrors() *core.ErrorTable {
-	return core.NewErrorTable(StatusFault,
-		core.ErrorRow{Err: core.ErrDecode, Status: StatusDecode},
-		core.ErrorRow{Err: errChecksum, Status: StatusChecksum},
-		core.ErrorRow{Err: errOverdraw, Status: StatusOverdraw},
-		core.ErrorRow{Err: core.ErrVersion, Status: StatusVersion},
-		core.ErrorRow{Err: &vfs.Delay{Cause: vfs.DelayResources}, Status: StatusDelay},
-	)
 }
 
 // ops is the rows both tables hold, each with the versions it is served in:
