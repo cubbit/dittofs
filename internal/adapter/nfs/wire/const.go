@@ -78,11 +78,15 @@ const (
 	NFS4ErrPerm              uint32 = 1     // NFS4ERR_PERM
 	NFS4ErrNoEnt             uint32 = 2     // NFS4ERR_NOENT
 	NFS4ErrAccess            uint32 = 13    // NFS4ERR_ACCESS
+	NFS4ErrNotDir            uint32 = 20    // NFS4ERR_NOTDIR
 	NFS4ErrInval             uint32 = 22    // NFS4ERR_INVAL
+	NFS4ErrNameTooLong       uint32 = 63    // NFS4ERR_NAMETOOLONG
+	NFS4ErrStale             uint32 = 70    // NFS4ERR_STALE
 	NFS4ErrNotSupp           uint32 = 10004 // NFS4ERR_NOTSUPP
 	NFS4ErrTooSmall          uint32 = 10005 // NFS4ERR_TOOSMALL
 	NFS4ErrServerFault       uint32 = 10006 // NFS4ERR_SERVERFAULT
 	NFS4ErrDelay             uint32 = 10008 // NFS4ERR_DELAY
+	NFS4ErrWrongSec          uint32 = 10016 // NFS4ERR_WRONGSEC
 	NFS4ErrClientIDInUse     uint32 = 10017 // NFS4ERR_CLID_INUSE
 	NFS4ErrResource          uint32 = 10018 // NFS4ERR_RESOURCE
 	NFS4ErrMoved             uint32 = 10019 // NFS4ERR_MOVED
@@ -90,7 +94,9 @@ const (
 	NFS4ErrMinorVersMismatch uint32 = 10021 // NFS4ERR_MINOR_VERS_MISMATCH
 	NFS4ErrStaleClientID     uint32 = 10022 // NFS4ERR_STALE_CLIENTID
 	NFS4ErrNotSame           uint32 = 10027 // NFS4ERR_NOT_SAME
+	NFS4ErrRestoreFH         uint32 = 10030 // NFS4ERR_RESTOREFH
 	NFS4ErrBadXDR            uint32 = 10036 // NFS4ERR_BADXDR
+	NFS4ErrBadName           uint32 = 10041 // NFS4ERR_BADNAME
 	NFS4ErrOpIllegal         uint32 = 10044 // NFS4ERR_OP_ILLEGAL
 	NFS4ErrBadSession        uint32 = 10052 // NFS4ERR_BADSESSION
 	NFS4ErrBadSlot           uint32 = 10053 // NFS4ERR_BADSLOT

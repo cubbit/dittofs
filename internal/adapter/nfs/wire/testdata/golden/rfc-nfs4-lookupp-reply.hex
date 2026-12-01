@@ -1,0 +1,16 @@
+# The reply to rfc-nfs4-lookupp-call, by hand from RFC 8881 sections 16.2.3, 18.13 and 18.14:
+# every operation succeeds, and GETFH answers the directory LOOKUPP went up to from "p", the
+# pseudo-root. The file ends before that handle, which the service mints from the
+# installation's identity: the test appends it.
+00000041  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+00000000  # NFS4_OK
+00000000  # tag: empty
+00000004  # four results
+00000018 00000000  # OP_PUTROOTFH, NFS4_OK
+0000000f 00000000  # OP_LOOKUP, NFS4_OK
+00000010 00000000  # OP_LOOKUPP, NFS4_OK
+0000000a 00000000  # OP_GETFH, NFS4_OK; GETFH4resok's nfs_fh4 follows

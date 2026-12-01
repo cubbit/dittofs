@@ -65,6 +65,8 @@ func FuzzReadMessage(f *testing.F) {
 		}
 		if raw, err := decodeResponse(kmip14.OperationGet, got); err == nil {
 			_, _ = decodeSymmetricKey("uid-1", raw)
+		}
+		if raw, err := decodeResponse(kmip14.OperationGetAttributes, got); err == nil {
 			_, _ = decodeState("uid-1", raw)
 		}
 		_, _ = decodeSymmetricKey("uid-1", got)

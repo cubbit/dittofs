@@ -1,0 +1,16 @@
+# The reply to rfc-nfs4-secinfo-v1-call, by hand from RFC 8881 sections 16.2.3, 18.29.3 and
+# 2.6.3.1.1.8: SECINFO succeeds, answering no flavour, since the share below "p" admits no
+# AUTH_NONE caller, and consumes the current filehandle, so GETFH, and the COMPOUND with it, is
+# NFS4ERR_NOFILEHANDLE.
+00000044  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+00002724  # NFS4ERR_NOFILEHANDLE
+00000000  # tag: empty
+00000003  # three results
+00000018 00000000  # OP_PUTROOTFH, NFS4_OK
+00000021 00000000  # OP_SECINFO, NFS4_OK
+00000000  # SECINFO4resok: no flavour
+0000000a 00002724  # OP_GETFH, NFS4ERR_NOFILEHANDLE
