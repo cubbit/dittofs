@@ -229,16 +229,20 @@ func (p *Provider) set(ctx context.Context, ns entity.NamespaceID) (map[slot]*en
 // and another provider's commit can land after it, and a mix of the two can
 // hold a retired record as current beside its successor.
 func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*entry, error) {
-	// ponytail: rereads with no cap, so a load keeps reading while updates of
-	// ns keep reaching commit during each read, refused and failed ones
-	// included, since commit raises the epoch whatever its outcome: a caller
-	// retrying rotations the commit refuses makes loads reread too, though a
-	// refusal before the commit raises nothing. Each reread waits on
-	// a Load and follows a commit, and rotations are rare enough that it
-	// settles in a pass or two. Cap the rereads and return an error, or take
-	// the namespace's writer lock for the read, once a profile shows loads
-	// spinning under a stream of updates.
-	for {
+	// ponytail: rereads with no cap, so a load keeps reading while commits of
+	// ns keep landing during each read: any commit raises the epoch whatever
+	// its outcome, one an overtaking writer refuses included, though a write
+	// refused before its commit raises nothing. Each reread waits on a Load
+	// and follows a commit, and key writes are rare enough that it settles in
+	// a pass or two. Cap the rereads and return an error, or hold
+	// cache.updateMu across the read, which closes the window without waiting
+	// on a bucket, once a profile shows loads spinning under a stream of
+	// commits.
+	for first := true; ; first = false {
+		// A Load need not notice an ended ctx, so a reread checks it.
+		if err := ctx.Err(); !first && err != nil {
+			return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+		}
 		p.cache.mu.RLock()
 		epoch := p.cache.epochs[ns]
 		p.cache.mu.RUnlock()

@@ -94,9 +94,18 @@ func parseStoredWrap(b []byte) (storedWrap, error) {
 type sealIn struct{ aad, key []byte }
 
 // wrap wraps each key of in under the provider's master key, through its
-// custody, returning each one's stored wrap in order.
+// custody, returning each one's stored wrap in order. A custody answering
+// another number of wraps than keys is ErrMaterialUnavailable, so no caller
+// indexes past its answer.
 func (p *Provider) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
-	return p.custody.wrap(ctx, in...)
+	wraps, err := p.custody.wrap(ctx, in...)
+	if err != nil {
+		return nil, err
+	}
+	if len(wraps) != len(in) {
+		return nil, fmt.Errorf("provider: a custody returned %d wraps for %d keys: %w", len(wraps), len(in), keys.ErrMaterialUnavailable)
+	}
+	return wraps, nil
 }
 
 // wrapOpened wraps each key of in as wrap does, then opens each wrap once
@@ -107,9 +116,6 @@ func (p *Provider) wrapOpened(ctx context.Context, in ...sealIn) ([][]byte, erro
 	wraps, err := p.wrap(ctx, in...)
 	if err != nil {
 		return nil, err
-	}
-	if len(wraps) != len(in) {
-		return nil, fmt.Errorf("provider: a custody returned %d wraps for %d keys: %w", len(wraps), len(in), keys.ErrMaterialUnavailable)
 	}
 	for i, w := range wraps {
 		got, err := p.unwrap(ctx, w, in[i].aad)

@@ -679,7 +679,7 @@ func TestALoadOverlappingAnUpdateReadsAgain(t *testing.T) {
 			_, err := f.p.Get(ctx, id)
 			done <- err
 		}()
-		<-h.reached
+		waitFor(t, h.reached, "the held Load")
 
 		f.records.failUpdate.Store(failCommit)
 		err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
@@ -690,7 +690,7 @@ func TestALoadOverlappingAnUpdateReadsAgain(t *testing.T) {
 			t.Fatalf("update with a failed commit %v: %v", failCommit, err)
 		}
 		close(h.resume)
-		if err := <-done; !isOnly(err, keys.ErrMaterialDestroyed) {
+		if err := waitDone(t, done); !isOnly(err, keys.ErrMaterialDestroyed) {
 			t.Errorf("failed commit %v: the held Get = %v, want ErrMaterialDestroyed alone, read again after the update", failCommit, err)
 		}
 
@@ -1068,5 +1068,39 @@ func TestAStaleSuccessKeepsTheInstalledRecordsMiss(t *testing.T) {
 	}
 	if got := f.p.Status().Unavailable; !slices.Contains(got, id) {
 		t.Errorf("Status().Unavailable = %+v, want it to keep %+v: the installed record still fails", got, id)
+	}
+}
+
+// A load whose ctx ended while an update overtook its read returns the ctx's
+// error, ErrMaterialUnavailable, rather than reading again: a Load need not
+// notice an ended ctx, so a reread loop that never checks it waits on the
+// update stream instead of its caller's deadline, and fails here.
+func TestAnOvertakenLoadStopsAtAnEndedContext(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ns := entity.NewNamespaceID()
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	put(t, f.records, ns, row)
+	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := &loadHold{reached: make(chan struct{}), resume: make(chan struct{})}
+	f.records.hold.Store(h)
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.p.Get(ctx, id)
+		done <- err
+	}()
+	waitFor(t, h.reached, "the held Load")
+
+	cancel()
+	if err := f.p.update(context.Background(), ns, func([]Row) ([]Row, error) { return nil, nil }); err != nil {
+		t.Fatalf("update overtaking the load: %v", err)
+	}
+	close(h.resume)
+	if err := waitDone(t, done); !errors.Is(err, keys.ErrMaterialUnavailable) || !errors.Is(err, context.Canceled) {
+		t.Errorf("Get whose ctx ended while overtaken = %v, want ErrMaterialUnavailable and context.Canceled", err)
 	}
 }
