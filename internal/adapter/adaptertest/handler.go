@@ -1,6 +1,7 @@
 package adaptertest
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -37,8 +38,15 @@ type Runner struct {
 // the leak check is process-wide. Its subtests share the runner.
 func NewRunner(t *testing.T) *Runner {
 	t.Helper()
+	return NewRunnerOver(t, memory.New)
+}
+
+// NewRunnerOver is NewRunner over the filesystem newMem builds, such as
+// memory.NewCaseInsensitive.
+func NewRunnerOver(t *testing.T, newMem func(*testing.T) *memory.Service) *Runner {
+	t.Helper()
 	CheckLeaks(t, nil)
-	mem := memory.New(t)
+	mem := newMem(t)
 	faults := vfstest.Faults(mem)
 	return &Runner{Mem: mem, Faults: faults, Rec: vfstest.RecordMutations(faults)}
 }
@@ -126,10 +134,12 @@ func (rn *Runner) run(t testing.TB, tab *core.OpTable, code uint32, r *core.Requ
 	if err := inv.Encode(&out, r.Version); err != nil {
 		t.Fatalf("adaptertest: row %s: encode: %v", op.Name, err)
 	}
-	if len(out.B) > bound {
-		t.Errorf("adaptertest: row %s encoded %d bytes past the %d its Bound reserves", op.Name, len(out.B), bound)
+	// A reply whose encoder lent a segment (a READ's data) is read through
+	// its parts, as the writer sends it.
+	body := bytes.Join(out.AppendBuffers(nil), nil)
+	if len(body) > bound {
+		t.Errorf("adaptertest: row %s encoded %d bytes past the %d its Bound reserves", op.Name, len(body), bound)
 	}
-	body := out.B
 	if body == nil {
 		body = []byte{}
 	}

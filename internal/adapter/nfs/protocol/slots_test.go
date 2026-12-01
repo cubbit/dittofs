@@ -89,6 +89,7 @@ func secure(b []byte, p vfs.Principal, service uint32) *gssHeader {
 		ctx:    &gssContext{principal: p},
 	}
 	gh.tag, gh.minor, gh.compound = wire.CompoundPrefix(gh.args)
+	gh.seqArgs, gh.seqArgsOK = wire.CompoundSequence(gh.args)
 
 	return gh
 }
