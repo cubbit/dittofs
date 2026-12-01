@@ -1491,13 +1491,21 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	// completions of the new segment append under appendMu without regrowing
 	// the slice from nothing — a regrowth copies every entry so far under the
 	// lock, once per doubling, each segment. The seal cloned the entries
-	// before this reset, so nothing aliases the reused array. The cost is
-	// memory held for good: the largest segment's entries per stream, 72
-	// pointer-free bytes per record, which the stream already held at that
-	// segment's peak — about 4.6 MB for a 256 MiB segment of 4 KiB writes,
-	// some 186 MB for one of header-only records. Shrink the slice at the
-	// roll past a bound if a stream's held entries ever show in a footprint.
-	s.entries = s.entries[:0]
+	// before this reset, so nothing aliases the reused array. The array is
+	// kept only when the ended segment held no more records than a segment of
+	// the smallest pooled record class can, cap >> minRecordClass: every
+	// record of a 4 KiB or larger write is bigger than 1<<minRecordClass, so a
+	// stream of such writes always reuses it, holding at most append's
+	// growth past that count, about 1.25 times its 4.7 MB at the 256 MiB cap
+	// and 72 bytes an entry. A segment of smaller records drops the array, so a stream of
+	// header-only records, some 186 MB of entries a segment, regrows it each
+	// segment as before rather than holding it for good. Raise the bound if a
+	// workload of sub-4 KiB writes shows the regrowth under appendMu.
+	if int64(len(s.entries)) > s.set.cap>>minRecordClass {
+		s.entries = nil
+	} else {
+		s.entries = s.entries[:0]
+	}
 	s.tracker.reset(format.SegmentHeaderSize)
 	s.sealState = sealOpen
 	s.openSeg.Store(uint64(id))
