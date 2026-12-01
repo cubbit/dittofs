@@ -240,7 +240,9 @@ func parseKeysObject(b []byte, ns entity.NamespaceID) (keysObject, []byte, error
 	}
 
 	if !namesExportRow(o) {
-		return bad(fmt.Sprintf("export key %x names no current or retiring export-key row", o.exportKeyID))
+		// The ID is unauthenticated and of any length, so its hex is cut.
+		id := o.exportKeyID[:min(len(o.exportKeyID), maxLoggedKeyID)]
+		return bad(fmt.Sprintf("export key %x (%d bytes) names no current or retiring export-key row", id, len(o.exportKeyID)))
 	}
 
 	return o, body[recordsAt:], nil

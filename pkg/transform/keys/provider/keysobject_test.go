@@ -403,8 +403,10 @@ func TestKeysObjectNamesItsExportKeyRow(t *testing.T) {
 		}
 	}
 
-	// Bytes naming no row, as another writer could put them, decode refused.
-	o := keysObject{ns: fixtureNS, seq: 1, exportKeyID: []byte("names-no-row"), rows: []Row{{Kind: "data-key", ID: "d1", State: "current"}}}
+	// Bytes naming no row, as another writer could put them, decode refused,
+	// the long ID they name cut in the error, which a log carries.
+	long := bytes.Repeat([]byte{0xab}, 4096)
+	o := keysObject{ns: fixtureNS, seq: 1, exportKeyID: long, rows: []Row{{Kind: "data-key", ID: "d1", State: "current"}}}
 	records, err := encodeRecords(o)
 	if err != nil {
 		t.Fatal(err)
@@ -418,6 +420,8 @@ func TestKeysObjectNamesItsExportKeyRow(t *testing.T) {
 	b = append(append(lenPrefixed(b, o.exportKeyID), records...), mac...)
 	if _, err := decodeKeysObject(b, fixtureNS, fixtureObject.exportKeyID, fixtureExportKey); err == nil || !strings.Contains(err.Error(), "names no current or retiring export-key row") {
 		t.Errorf("decode of an object naming no export-key row: error %v, want it refused", err)
+	} else if n := len(err.Error()); n > 1024 {
+		t.Errorf("decode of an object naming a %d-byte export key ID: an error of %d bytes, want the ID cut", len(long), n)
 	}
 }
 
