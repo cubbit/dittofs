@@ -1449,14 +1449,19 @@ client, are RFC 14's.
   `NLMPROC4_GRANTED_MSG` and its `NLMPROC4_GRANTED_RES`) is sent, each send
   bounded by the 35 s callback deadline, and sent again 10 s after each send
   that ends unanswered, until the host acknowledges it, refuses it
-  (`NLM4_DENIED` or another error in the reply), cancels the lock or restarts,
+  (`NLM4_DENIED`), cancels the lock or restarts,
   or the lock is released by an administrator's revoke or by `DropShare`
   ([RFC 14 §2.10](rfc-14-open-state.md#2.10%20Lock%20waiters)). Each send is one
   `LockWaitOver` call, which returns the host's answer — `refused` false for an
   acknowledgement, true for a refusal — or an error when the host said nothing by the call's deadline,
   after which the service calls again and the lock stays granted
   ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)). A refusal releases the lock
-  as an unlock would, and the next waiter is considered. The lock is never
+  as an unlock would, and the next waiter is considered. Only `NLM4_DENIED`
+  refuses a grant: it is what a host answers for a grant it holds no blocked
+  request for. Any other status in the reply — `NLM4_DENIED_GRACE_PERIOD` from
+  a host in its own grace, `NLM4_DENIED_NOLOCKS`, `NLM4_FAILED` — says "not
+  now", so it is an error, answered as a silence is, and the grant is sent
+  again. The lock is never
   released for a silence: the host may already be writing under a grant whose
   acknowledgement alone was lost. The resending is a timer and holds no worker.
 - **Grace.** NLM shares RFC 14's per-shard grace with NFSv4: during it a
@@ -1472,7 +1477,9 @@ client, are RFC 14's.
   is reported with client ID 0 and an empty owner (§5.5). In the other
   direction, an `NLMPROC4_TEST` refused by an NFSv4 or SMB lock reports a holder
   with `svid` 0 and an empty `oh`, for the same reason: an internal owner
-  never reaches the wire.
+  never reaches the wire. A lock held by another NLM host is reported the same
+  way: a holder's `svid` and `oh` reach the wire only in replies to the host
+  that sent them, so no owner is ever decoded from another client's bytes.
 - **A host whose record just went is connected afresh.** RFC 14 deletes an
   NLM host's record with its last unlock, and refuses a lock racing that step
   `ErrState` (`StaleClient`)
@@ -1483,7 +1490,12 @@ client, are RFC 14's.
   resends.
 - `NLMPROC4_FREE_ALL` from the host's own address expires the client.
 - The asynchronous procedures (`*_MSG` / `*_RES`) are accepted over TCP and
-  answered on the client's NLM callback service, from the floating address.
+  UDP, and answered on the client's NLM callback service, from the floating
+  address. A `*_MSG` call's own reply is empty; its result waits as a record in
+  one queue of 256 per adapter, at most one per host, sent by a fixed set of
+  workers. A result that finds its host's already queued, the queue full, or
+  its host unreachable is dropped and counted, and the host's own timer resends
+  its `*_MSG`.
 - An NLM lock request from another host on a file under a delegation recalls
   the delegation first, and is answered meanwhile as §5.3 says: `NLM4_BLOCKED`
   with a waiter if blocking, `NLM4_DENIED_GRACE_PERIOD` if not, never
@@ -1500,9 +1512,13 @@ client, are RFC 14's.
 
 ### 6.2 NSM
 
-The server monitors clients as its peers expect: a host's first NLM call
-registers it for restart notification, its `mon_name` and `priv` cookie and the
-two addresses (§11.4) kept in the client record's `Adapter` bytes (§3.3); `SM_MON` and `SM_UNMON` are calls a server makes to its
+The server monitors clients as its peers expect: a host's first lock or share
+reservation registers it for restart notification, its `mon_name` and `priv` cookie and the
+two addresses (§11.4) kept in the client record's `Adapter` bytes (§3.3), and
+each later lock or share reservation writes them again where they differ, since
+the host's calls may arrive on another floating address. A call that leaves nothing held — a
+`TEST`, `UNLOCK`, `CANCEL` or `UNSHARE` from a host with no record — registers
+nothing and writes no record. `SM_MON` and `SM_UNMON` are calls a server makes to its
 own monitor, never requests a peer sends it
 ([RFC 14 §4.5](rfc-14-open-state.md#4.5%20NLM%20locks%20and%20restart%20notification)).
 
@@ -1515,7 +1531,17 @@ own monitor, never requests a peer sends it
   to send `SM_NOTIFY` to every NLM host whose record names the shard, at the
   address its `Adapter` bytes hold, which the `Revoked` report carries, naming the server name the client monitored — the floating
   address's name, not a node's — with the new state number, so the client's
-  statd reclaims locks.
+  statd reclaims locks. The name sent is the floating address itself in text
+  form, dotted for IPv4 and colon-separated for IPv6: the client monitors the
+  name it mounted by, which the server never sees, and statd matches a
+  notice's name against a monitored one by resolving both to addresses, so the
+  address matches any hostname that resolves to it.
+- `SM_NOTIFY` is resent every 10 s until the host's monitor answers. At most
+  one notice per host is pending, a later report replacing its state number,
+  and one still unanswered 15 minutes after the report that set its state
+  number is dropped and counted, as every pending notice is when the adapter
+  stops. The notices have workers of their own, so a silent host never holds
+  one a `*_RES` needs.
 - `SM_NOTIFY` is sent by UDP, as statd peers listen for it. Apart from the port
   mapper's answers and the NLM and NSM replies served over UDP for parity
   (§2.2), it is the only UDP the server sends, and it carries no file operation.
@@ -2881,7 +2907,8 @@ NSM's.
 **What runs while draining** is each operation's `Role`
 ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)):
 releases are `CLOSE`, `DELEGRETURN`, `LOCKU`, `FREE_STATEID`, `LAYOUTRETURN`,
-`DESTROY_SESSION`, `DESTROY_CLIENTID`, and NLM's `UNLOCK` and `CANCEL`;
+`DESTROY_SESSION`, `DESTROY_CLIENTID`, and NLM's `UNLOCK` and `CANCEL` and
+their asynchronous forms, `UNLOCK_MSG` and `CANCEL_MSG`;
 flushes are `COMMIT`, and per request a `WRITE` or `LOCK` whose explicit
 stateid names state under a delegation or a recall (one naming the current
 stateid is refused, as RFC 20 §4.7 judges a compound before it runs) and an `OPEN` with `CLAIM_DELEGATE_CUR` or `CLAIM_DELEG_CUR_FH`,
@@ -3303,8 +3330,8 @@ method then calls below is
 | NLM `SHARE`, `UNSHARE` | `Open`, `Close` of an anonymous-owner open with a deny mode | |
 | NLM `FREE_ALL` | `HostRestarted` | from the host's own address only |
 | NLM `*_MSG`, `*_RES` | as their synchronous forms | answered on the host's callback service |
-| NSM `SM_NOTIFY` (received) | `HostRestarted` | |
-| NSM `SM_MON`, `SM_UNMON` | none (adapter only) | sent by the server to its own monitor, never received from a peer; a host is registered for restart notification by its first NLM call, which is `Connect` with its `caller_name` as monitor name (§6.2) |
+| NSM `SM_NOTIFY` (received) | `HostRestarted` | from the host's own address only (§6.1); ends the record of the host it names, one held under state 0 included, and writes none for a host that has none |
+| NSM `SM_MON`, `SM_UNMON` | none (adapter only) | sent by the server to its own monitor, never received from a peer; a host is registered for restart notification by its first lock or share reservation, which is `Connect` with its `caller_name` as monitor name (§6.2) |
 | rquota `GETQUOTA` | none: not served | rquota is not among the programs §2.1 serves, so a call is answered `PROG_UNAVAIL`; serving it is a row of the RFC 20 plan's deferral ledger |
 
 **NFSv4.0, 4.1 and 4.2.** `COMPOUND` runs its operations as sequences of these.
