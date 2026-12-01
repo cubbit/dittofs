@@ -1,0 +1,16 @@
+# A FREE_ALL call to NLM version 4 under AUTH_NONE, written by hand from RFC 1813
+# section 6.2 (NLMPROC4_FREE_ALL is procedure 23, its argument nlm4_notify) and
+# X/Open XNFS's nlm_notify, since the knfsd captures hold no FREE_ALL: xid,
+# CALL, RPC version 2, the program NLM, version 4, procedure FREE_ALL, an empty
+# AUTH_NONE credential and verifier, then the host's name, "host1" as a string
+# padded to a word, and its new NSM state, 3.
+00000056  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186b5  # program NLM
+00000004  # version 4
+00000017  # procedure FREE_ALL
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000005 686f7374 31000000  # name: "host1"
+00000003  # state
