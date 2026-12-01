@@ -132,9 +132,9 @@ func (w *wired) shareIDs(t *testing.T) []string {
 	return ids
 }
 
-// namespaceOn writes a namespace on store through the store, as the
-// installation's namespaces are seeded while the node's settings table
-// declares no namespace section, and the API refuses their create.
+// namespaceOn writes a namespace on store through the store, with no
+// setting at its scope, which the API's create would refuse for the prefix
+// the node's settings table requires of a namespace.
 func namespaceOn(t *testing.T, h *nodetest.Harness, store [16]byte) entity.NamespaceID {
 	t.Helper()
 	ns := entity.Namespace{ID: entity.NewNamespaceID(), Store: store}

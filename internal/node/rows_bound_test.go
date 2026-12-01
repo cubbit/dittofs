@@ -70,9 +70,9 @@ type boundCase struct {
 // Catches a bound change committed under content, a check wired to puts
 // only, and a check that reads every scope as holding content.
 //
-// decision: the loop skips the bound keys another task's rows run: a
-// namespace's encrypts, and a store's location keys, remote.bucket and
-// remote.prefix, which the settings gate refuses with or without content.
+// decision: the loop skips the bound keys other rows run, a store's
+// location keys, remote.bucket and remote.prefix, which the settings gate
+// refuses with or without content.
 // A store's credential reference is no bound key in the table today, which
 // the exact set of keys the loop asserts shows.
 // Diff lists a section with one value per namespace, store or share only
@@ -81,10 +81,11 @@ type boundCase struct {
 // namespace, store or share section the table gains fails that check until
 // it has a seed (an installation's or a node's is listed without one), and
 // the loop then asserts the exact set of bound keys it runs, so a new bound
-// key fails it until the key has a case here. Skip none once the store
-// location rows and the chain encryption rows run them.
+// key fails it until the key has a case here, and a skipped key the table
+// no longer lists fails it too. Skip none once a store's location change is
+// proven rather than refused.
 func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
-	skipped := []string{"encrypts", "remote.bucket", "remote.prefix"}
+	skipped := []string{"remote.bucket", "remote.prefix"}
 
 	onBackends(t, func(t *testing.T, memory bool) {
 		w := newWiredThen(t, memory, nil, func(h *nodetest.Harness) {
@@ -243,6 +244,14 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 		for _, c := range changes {
 			if c.Class == settings.Bound && !slices.Contains(skipped, c.Key) {
 				bound = append(bound, c)
+			}
+		}
+
+		// A skipped key the table no longer lists as a bound one is a skip
+		// that hides nothing, and goes.
+		for _, key := range skipped {
+			if !slices.ContainsFunc(changes, func(c settings.Change) bool { return c.Key == key && c.Class == settings.Bound }) {
+				t.Errorf("the skipped key %s is no bound key the snapshot lists; drop it from the skips", key)
 			}
 		}
 
