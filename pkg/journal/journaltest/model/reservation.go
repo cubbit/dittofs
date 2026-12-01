@@ -144,8 +144,10 @@ func (m *Model) Reserve(tag shareTag, n int64, writes int, err error) (*Reserved
 // A write the reservation's handle no longer has is refused ErrClosed before
 // anything else. Otherwise it is a write through the reservation's share —
 // refused ErrOtherShare as any is, a zero-length one accepted drawing
-// nothing — and then the reservation's: ErrClosed once its own Close ran, and
-// ErrReservationExhausted when it no longer holds a version or the record
+// nothing — and then the journal's own refusal comes first: a stopped
+// stream's read-only journal refuses it before the reservation is asked,
+// drawing nothing. Then the reservation's: ErrClosed once its own Close ran,
+// and ErrReservationExhausted when it no longer holds a version or the record
 // bytes of the write. Between what surely fits and what surely does not, the
 // record's landing decides and either answer is the journal's.
 //

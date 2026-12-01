@@ -88,7 +88,10 @@ func (c *Core) WriteReserved(ctx context.Context, s *Share, r *capacity.Reservat
 	// append can answer the read-only refusal instead, since the stream
 	// fires its stop consumer, which enters the state, under the lock its
 	// appends read the stop under, and an append on another stream would
-	// need the check under that stream's own append lock.
+	// need the check under that stream's own append lock. A stop whose
+	// cause chains fs.ErrClosed enters nothing — the journal's own close,
+	// which every later call answers its own way — so for that cause alone
+	// this gate holds nothing to refuse.
 	if err := c.dur.Admit(); err != nil {
 		return core.Version{}, err
 	}
