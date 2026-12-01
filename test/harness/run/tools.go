@@ -64,7 +64,7 @@ func toolOut(ctx context.Context, root, name string, w io.Writer) (string, error
 		shown := strings.Join(argv, " ")
 		_, _ = fmt.Fprintf(w, "[dt] $ %s\n", shown)
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		cmd.Dir, cmd.Env, cmd.Stderr = root, needs.Environ(), w
+		cmd.Dir, cmd.Env, cmd.Stderr = root, append(needs.Environ(), "PWD="+root), w // os/exec sets PWD from Dir only when Env is nil
 		printed, err := cmd.Output()
 		switch code, err := exitCode(err); {
 		case errors.Is(err, exec.ErrNotFound):
