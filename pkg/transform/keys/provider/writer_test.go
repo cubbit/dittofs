@@ -1247,10 +1247,13 @@ func TestANewExportKeyWritesOverABucketFarAhead(t *testing.T) {
 	if err := b.Wrapper.PutControl(ctx, remote.RoleKeys, body); err != nil {
 		t.Fatalf("put the object at the last sequence: %v", err)
 	}
+	b.putSeqs()
 	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "x")); !errors.Is(err, errKeysObjectAhead) {
 		t.Fatalf("write keeping the export key = %v, want errKeysObjectAhead", err)
 	}
-	b.putSeqs()
+	if got := b.putSeqs(); len(got) != 0 || f.seq(t, ns) != 1 {
+		t.Fatalf("refused write put at %v with key lock %d, want no put and the lock at 1", got, f.seq(t, ns))
+	}
 
 	cur, err := currentExport(ns, loadRows(t, f.records, ns))
 	if err != nil {
