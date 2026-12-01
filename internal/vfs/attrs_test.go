@@ -535,6 +535,43 @@ func TestOnlyAnAdminReadsOrWritesTheAuditList(t *testing.T) {
 	}
 }
 
+// A chown by a caller other than the file's owner asks change the owner
+// first (RFC 19 §3.1), refused ErrAccess without it; holding it from an ACL
+// entry, an unprivileged caller may take the file and may not give it to
+// another principal, refused ErrPerm (RFC 7 §7.4).
+func TestAChownHoldingTheRightNamesOnlyTheCaller(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, bob := proven(s.fs.Admin.Principal, inLab), proven(s.bob.Principal, inLab)
+	carol := s.user(t, "carol", "", s.share, entity.AccessReadWrite)
+	for _, row := range []struct {
+		name  string
+		right entity.AccessMask
+		to    entity.Principal
+		want  error
+		owner entity.Principal
+	}{
+		{"bob holding change the owner gives alice's file to carol", entity.WriteOwner, carol.Principal, vfs.ErrPerm, s.alice.Principal},
+		{"bob holding change the owner takes alice's file", entity.WriteOwner, s.bob.Principal, nil, s.bob.Principal},
+		{"bob without change the owner gives alice's file to carol", 0, carol.Principal, vfs.ErrAccess, s.alice.Principal},
+	} {
+		h := s.file(t, row.name, s.alice.Principal, 0o644)
+		acl := entity.ACL{Entries: []entity.ACE{
+			{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes | row.right, Who: s.bob.Principal},
+			{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteData | entity.ReadAttributes | entity.WriteAttributes, Who: entity.Owner},
+		}}
+		_, err := s.SetACL(ctx, admin, vfs.Target{H: h}, acl)
+		s.must(t, err)
+		_, err = s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithOwner(row.to)})
+		if row.want == nil && err != nil || row.want != nil && !errors.Is(err, row.want) {
+			t.Errorf("%s: %v, want %v", row.name, err, row.want)
+		}
+		if got := s.record(t, h).Owner; got != row.owner {
+			t.Errorf("%s: the file is owned by %v after, want %v", row.name, got, row.owner)
+		}
+	}
+}
+
 // A truncate's clear of setuid and setgid changes the mode alone: a named
 // entry of the stored ACL, which a chmod would merge, is kept as it was.
 func TestATruncatesSetIDClearKeepsTheACL(t *testing.T) {

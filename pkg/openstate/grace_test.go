@@ -1728,6 +1728,7 @@ func TestRevokeRetriedAfterLandedDeleteReleases(t *testing.T) {
 	if err := f.Revoke(ctx, h1.Client); !errors.Is(err, ErrStaleClient) {
 		t.Errorf("the retried revoke: %v, want ErrStaleClient", err)
 	}
+	h2 = f.host(t, "h2", 1) // its refused lock left it holding nothing, which ended its record
 	if _, err := f.lock(h2, file, LockReq{Owner: owner(h2, "p"), Ranges: []LockRange{x(0, 10)}}); err != nil {
 		t.Errorf("another host's lock after the retried revoke: %v, want granted", err)
 	}

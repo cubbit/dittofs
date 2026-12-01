@@ -1286,6 +1286,7 @@ func (v opens) Close(ctx context.Context, who Caller, ref OpenRef, q Seqs) (Clos
 		return nil
 	})
 	out.raise(t, sink)
+	t.dropIdle(ctx, who.Client) // a notice client's last open closed leaves no record
 	return res, err
 }
 

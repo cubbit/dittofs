@@ -20,8 +20,7 @@ func status(s uint32) core.Status { return core.Status(s) }
 // while the client still owes reclaims, and a client that went stale again
 // on the retry the handler makes are NLM4_DENIED_GRACE_PERIOD, which a host
 // waits on and resends, never NLM4_DENIED, which it takes as a conflict.
-// So is a call naming no state from a host this node has not connected
-// (hosts.go), which the host sends again. A reclaim with nothing left to
+// A reclaim with nothing left to
 // reclaim, or conflicting with one already made, is NLM4_DENIED in grace and
 // after.
 //
@@ -41,7 +40,6 @@ func errorTable() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrGrace, Status: grace},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNoReclaim}, Status: grace},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateStaleClient}, Status: grace},
-		core.ErrorRow{Err: errNoHost, Status: grace},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNoGrace}, Status: denied},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateReclaimConflict}, Status: denied},
 		core.ErrorRow{Err: vfs.ErrBlocked, Status: status(nlm4Blocked)},

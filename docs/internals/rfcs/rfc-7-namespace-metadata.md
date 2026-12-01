@@ -665,9 +665,10 @@ Three rules, in order of how much they cost to get wrong:
 // are RFC 19's. This component stores it, keeps Mode in agreement with it, and
 // evaluates it only at the one chokepoint (§7.1).
 type ACL struct {
-	Entries []ACE
-	Flags   ACLFlags // protected, auto-inherited, …
-	Audit   []ACE    // audit and alarm entries: never grant or deny; they select audit events (§7.6)
+	Entries    []ACE
+	Flags      ACLFlags // the access list's: protected, auto-inherited, defaulted (RFC 19 §2.6)
+	Audit      []ACE    // audit and alarm entries: never grant or deny; they select audit events (§7.6)
+	AuditFlags ACLFlags // the audit list's own, the same three
 }
 
 type ACE struct {
@@ -676,7 +677,40 @@ type ACE struct {
 	Mask  AccessMask
 	Who   Principal
 }
+
+// ACLParts names the parts of an ACL a read returns or a set changes
+// (RFC 19 §5.1). RFC 19 §5.1's owner, group and inheritance parts, which an
+// SMB request's security information names, join these with the fields they set.
+type ACLParts uint8
+
+const (
+	ACLAccess      ACLParts = 1 << iota // the access list's entries
+	ACLAudit                            // the audit list's entries: the system-security right (RFC 19 §3.5)
+	ACLAuditIfHeld                      // a read only: the audit list's entries where the caller holds that right, left out otherwise
+	ACLListFlags                        // the flags of each list named; a set without it keeps them as stored
+)
+
+// ACLSet is a set by parts: the parts named are taken from ACL and applied in
+// one transaction, and every part not named is left as stored.
+type ACLSet struct {
+	ACL   ACL
+	Parts ACLParts
+}
 ```
+
+**Each list has its own flags, and a call names the parts it reads or sets.**
+The access list's flags and the audit list's are kept apart, each holding
+[RFC 19 §2.6](rfc-19-authorization.md#2.6%20ACL%20flags%2C%20null%20and%20empty)'s
+three, defaulted among them, so a set of one list's flags never changes the
+other's. A read returns the parts it names and nothing else; a call carrying an `ACLSet`
+changes the parts it names and leaves every other part as stored, so no caller reads a part
+to write it back
+([RFC 19 §5.1](rfc-19-authorization.md#5.1%20One%20translation%2C%20two%20spellings)).
+A part named needs the right RFC 19 gives it: the audit list needs the
+system-security right, and a call naming `ACLAudit` without it is refused
+`ErrAccess`, while a read naming `ACLAuditIfHeld` leaves the audit list out
+instead ([RFC 19 §3.5](rfc-19-authorization.md#3.5%20Privilege%20and%20the%20system-security%20right)).
+A set naming `ACLAuditIfHeld` is `ErrInvalid`.
 
 **`Mode` and the ACL always agree, and neither is updated alone.**
 
@@ -684,12 +718,20 @@ type ACE struct {
   component returns the one `Mode` implies (`ACLFromMode`,
   [RFC 19 §4.1](rfc-19-authorization.md#4.1%20The%20ACL%20a%20mode%20implies)),
   so there is always an ACL to evaluate and never a flag to check first.
-- Setting an ACL writes the ACL and the `Mode` it implies in one transaction.
+- Setting an ACL writes the parts the set names and the `Mode` the resulting
+  access list implies in one transaction. A set naming the access list that
+  carries the mode too stores the list as sent and takes only setuid, setgid
+  and sticky from the mode ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)),
+  and a mode applied under a mask changes only the bits the mask names, as a
+  `chmod` of those bits.
 - `chmod` on a file with an ACL **merges** into it — it limits entries and never
   replaces the ACL ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL))
   — and stores the ACL and `Mode` in one transaction.
-- A new file whose parent has inheritable entries gets its ACL and the `Mode` it
-  implies in the create's transaction
+- A new file gets the entries it inherits from its parent, or the access list
+  its create carries in their place, and the `Mode` that list implies, in the
+  create's transaction. A umask the create carries apart from the mode is
+  applied to the mode only when the new file inherits no entry and the create
+  carries no access list
   ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)).
 - `Mode` lives on the File, so `GetAttr` never reads the ACL.
 - **Rights arrive mapped.** A requested mask, and an entry's mask a client sets,
@@ -2459,7 +2501,7 @@ type Namespace interface {
 	// File's, from the journal of the primary that will serve it (§9.4).
 	// A call whose stored Version is at or above the one drawn for it is
 	// refused with ErrVersionBehind, and the service re-draws (§9.4).
-	Create(ctx context.Context, id Identity, v Versions, dir Handle, name []byte, file FileID, a Attrs) (Handle, File, error) // guards dir (§3.6); a new File takes file, which the caller drew with NewFileID before its locks (RFC 17 §5.10); ErrExist if a File already has it
+	Create(ctx context.Context, id Identity, v Versions, dir Handle, name []byte, file FileID, a Attrs, umask uint32, acl *ACLSet) (Handle, File, error) // guards dir (§3.6); a new File takes file, which the caller drew with NewFileID before its locks (RFC 17 §5.10); ErrExist if a File already has it; umask and acl, when set, applied in the create's transaction as §2.6 says
 	Link(ctx context.Context, id Identity, v Versions, dir Handle, name []byte, target Handle) error // refuses a target with Nlink zero (§4.5)
 	// Unlink and Rename report a file whose last entry they removed; its
 	// pending release is already written (§4.3), and the filesystem service
@@ -2496,14 +2538,14 @@ type Files interface {
 	Get(ctx context.Context, id Identity, h Handle) (File, error) // GetAttr: cost as §2.5 states
 	// open, on SetAttrs, SetACL, SetXattr and RemoveXattr: the open the
 	// request came through, as for Rename; nil for a request on no open.
-	SetAttrs(ctx context.Context, id Identity, v JournalVersion, h Handle, a Attrs, open *OpenGrant) (File, error) // v: as for Namespace's mutating calls
+	SetAttrs(ctx context.Context, id Identity, v JournalVersion, h Handle, a Attrs, modeMask *uint32, acl *ACLSet, open *OpenGrant) (File, error) // v: as for Namespace's mutating calls; modeMask, when set: a's Mode applies only to the bits it names, a zero mask to none; acl, when set: applied with a in one transaction (§2.6)
 	// SetProject makes the empty directory h a new project's root (§2.8):
 	// ErrNotEmpty for a directory with an entry, ErrInvalid for one inside a
 	// project it is not the root of or not a directory, ErrPerm for a caller
 	// not privileged (§7.4). On a project's root it returns that project.
 	SetProject(ctx context.Context, id Identity, v JournalVersion, h Handle) (ProjectID, error)
-	ACL(ctx context.Context, id Identity, h Handle) (ACL, error) // synthesised from Mode if none stored (§2.6)
-	SetACL(ctx context.Context, id Identity, v JournalVersion, h Handle, acl ACL, open *OpenGrant) (File, error) // ErrInvalid for a deny naming a well-known principal with no row in RFC 18 §2.1's table (RFC 19 §2.8)
+	ACL(ctx context.Context, id Identity, h Handle, parts ACLParts) (ACL, error) // the parts named (§2.6), synthesised from Mode if none stored
+	SetACL(ctx context.Context, id Identity, v JournalVersion, h Handle, acl ACL, open *OpenGrant) (File, error) // ErrInvalid for an entry naming a well-known principal with no row in RFC 18 §2.1's table (RFC 19 §2.8)
 	Xattrs(ctx context.Context, id Identity, h Handle) iter.Seq2[Xattr, error]
 	SetXattr(ctx context.Context, id Identity, v JournalVersion, h Handle, x Xattr, open *OpenGrant) error
 	RemoveXattr(ctx context.Context, id Identity, v JournalVersion, h Handle, name []byte, open *OpenGrant) error
@@ -2615,7 +2657,7 @@ here. Each adapter maps every row through its one error table
 | `ErrNotDir`, `ErrIsDir` | a directory operation on a non-directory, or the reverse; a rename pairing a directory with a non-directory ([§5.4](#5.4%20Rename%20over%20an%20existing%20entry)) |
 | `ErrAccess` | the share grant, the mode or the ACL refuses the caller ([§7](#7.%20Permissions)); the read-only marker refuses a write or a delete ([§7.9](#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)), with its cause `ReadOnly` on a delete |
 | `ErrPerm` | refused whatever the caller's access: the flags of [§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint); an owner, group, mode-bit or marker change only the owner or a privileged caller may make ([§7.4](#7.4%20The%20identity%20arrives%20resolved)); `SetProject` by an unprivileged caller |
-| `ErrInvalid` | a name [§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary) or the share's name rule ([§3.8](#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use)) refuses; a rename of a directory into its own descendant ([§5.2](#5.2%20The%20loop%20check%20is%20inside%20the%20transaction)); a deny naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)); `SetProject` on a non-directory or inside another project |
+| `ErrInvalid` | a name [§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary) or the share's name rule ([§3.8](#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use)) refuses; a rename of a directory into its own descendant ([§5.2](#5.2%20The%20loop%20check%20is%20inside%20the%20transaction)); an entry naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)); a set naming `ACLAuditIfHeld` ([§2.6](#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); `SetProject` on a non-directory or inside another project |
 | `ErrNameTooLong` | a name past the share's `MaxNameBytes` ([§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)) |
 | `ErrStale` | a handle whose file was released ([§6.3](#6.3%20Staleness%20is%20reported%2C%20never%20guessed)); an open or link by handle of a file being released ([§4.5](#4.5%20A%20release%20re-checks%20its%20holders%20inside%20its%20own%20transaction)) |
 | `ErrWrongShare` | a handle of another share than the one asked ([§6.3](#6.3%20Staleness%20is%20reported%2C%20never%20guessed)) |
