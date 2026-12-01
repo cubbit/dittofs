@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
 
 // tailRecord is one record the tail proof hands to the re-append phase:
@@ -489,10 +490,31 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 	heldEnd := heldBelow
 	torn, tornAt := false, int64(0)
 	syncedCorrupt := false // a first-read failure a mark proved synced
+	// unreadCands holds the records whose first read failed: each is held as
+	// unread and never torn, refused or re-appended from nothing, and the
+	// flow re-reads it on the device after the segment's sync below.
+	var unreadCands []format.RecordHeader
+	// unreadRemains reports whether any first-read-unread candidate is still
+	// unread after its device re-read: such a segment is left intact below.
+	var unreadRemains bool
 	for _, h := range cands {
 		rec, ok, err := tailFirst(rd, expect, sc.ID, name, h.Offset)
+		if err == nil {
+			// The first read answered the record — verified or torn — so any
+			// hold an earlier phase left on it is settled and released.
+			rd.releaseHeld(sc.ID, map[int64]bool{h.Offset: true})
+		}
 		if err != nil {
-			return err
+			if isContextErr(err) {
+				return err
+			}
+			// A read that failed is not a record that does not verify: the
+			// record is held unread, its extents held and its segment
+			// suspect, and re-read on the device below. Never a torn verdict,
+			// never a loss record, never a refusal of the open.
+			rd.hold(proofUnread(h))
+			unreadCands = append(unreadCands, h)
+			continue
 		}
 		if !ok {
 			// The feed raised the marks' map for this placement judged by
@@ -559,6 +581,82 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 		heldEnd = max(heldEnd, h.Offset+h.Size())
 	}
 
+	// resolveUnread re-reads each first-read-unread candidate on the device,
+	// bypassing the page cache, as RFC 28 section 3.3's tail rule names: bytes
+	// that verify re-append the record from them; bytes that read and do not
+	// verify are torn — or, below a mark's Through, corruption the mark
+	// proves; a read that fails again leaves the record unread, holding
+	// nothing proven and judging nothing. Every resolved record leaves the
+	// unread set; the ones still failing stay in it.
+	resolveUnread := func(f storage.File) error {
+		var resolved = make(map[int64]bool, len(unreadCands))
+		unreadRemains = false
+		for _, h := range unreadCands {
+			buf := make([]byte, h.Size())
+			n, refused, rerr := rd.ReadAtDirect(f, name, buf, h.Offset)
+			if isContextErr(rerr) {
+				return rerr
+			}
+			if refused || rerr != nil || int64(n) < h.Size() {
+				unreadRemains = true // still unread: nothing proven, no verdict, no append
+				continue
+			}
+			hd, derr := format.DecodeRecordHeader(buf[:format.RecordHeaderSize], expect, sc.ID, h.Offset)
+			if derr == nil {
+				if _, verr := format.VerifyRecordBody(buf[format.RecordHeaderSize:n], expect, hd); verr == nil {
+					// The record verified on the device: re-appended from these
+					// bytes, its file serving once the re-append's copy is synced.
+					//
+					// decision: the record keeps its numbers and is re-appended
+					// whole from these bytes, as RFC 28 section 3.3's tail rule
+					// names; the re-append phase repoints the index to the synced
+					// copy, so the file serves only once that copy is synced. The
+					// segment's fate is left below (an unread record keeps it
+					// intact); ending it would make the emptying read the very
+					// record the buffered read could not. Overturned by a device
+					// whose direct read verifies while a buffered read of the
+					// same bytes never does.
+					st.Proof.Reappends = append(st.Proof.Reappends, tailRecord{Segment: sc.ID, At: h.Offset, Header: hd, First: buf[:n]})
+					verifiedAt[h.Offset] = true
+					heldEnd = max(heldEnd, h.Offset+h.Size())
+					resolved[h.Offset] = true
+					continue
+				}
+			}
+			resolved[h.Offset] = true
+			if h.Offset < through {
+				// Bytes that read and do not verify below a mark's Through are
+				// corruption the mark proves, not a tear: a synced corrupt
+				// drop, its segment damaged. The placement excludes nothing in
+				// the second pass and never lowered the marks' map, so no
+				// takeBack rides it.
+				st.Tails.Corrupt = append(st.Tails.Corrupt, corruptRecord{
+					Segment: sc.ID,
+					Drop: droppedRecord{Header: h, Synced: true,
+						Err: fmt.Errorf("%w: segment %d: the %s at %d fails its re-read below a mark's sync through %d",
+							core.ErrCorrupt, sc.ID, h.Kind, h.Offset, through)},
+				})
+				markDamaged(st, sc.ID)
+				syncedCorrupt = true
+				continue
+			}
+			// Torn: never written, no loss record, no damage. Its placement is
+			// excluded from the feed so the rebuilt state holds nothing of it.
+			tornSoFar[index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}] = true
+			if h.Kind > format.KindUnmark {
+				sc.Aside = slices.DeleteFunc(sc.Aside, func(a asideRecord) bool {
+					return a.Header.Offset == h.Offset
+				})
+			}
+			if !torn || h.Offset < tornAt {
+				tornAt = h.Offset
+			}
+			torn = true
+		}
+		rd.releaseHeld(sc.ID, resolved)
+		return nil
+	}
+
 	lost := false
 	windowFailed := false
 	switch marker {
@@ -579,6 +677,21 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 		}
 		st.Proof.Reappends = append(st.Proof.Reappends, verified...)
 		windowFailed = true
+		// A first-read-unread record is not part of the failed window — the
+		// sync that failed is the open's own, not the one that may have
+		// covered the record — so it is re-read on the device here and
+		// re-appended only if those bytes verify.
+		if len(unreadCands) > 0 {
+			f, ferr := rd.openSegment(sc.ID)
+			if ferr != nil {
+				return refusedRead(rd, ferr)
+			}
+			rerr := resolveUnread(f)
+			_ = f.Close()
+			if rerr != nil {
+				return rerr
+			}
+		}
 	default:
 		if len(cands) == 0 {
 			// A segment with no proof records takes no second sync: the
@@ -612,19 +725,25 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 			return serr
 		}
 		if serr != nil {
-			_ = f.Close()
 			// decision: a sync that fails hands the window over only through
 			// the records whose first read verified — a record that failed
 			// verification there has no copy the re-append could keep its
 			// numbers from, so it is torn wherever the window lands, and only
 			// the verified ones re-enter the journal as re-appends. Overturned
 			// if the failed-window rule is ever ruled to re-append from an
-			// unverifiable copy.
+			// unverifiable copy. A record whose first read failed is re-read on
+			// the device here and re-appended only if those bytes verify, as
+			// the window never covered it.
 			if !slices.Contains(st.Proof.FailedWindows, sc.ID) {
 				st.Proof.FailedWindows = append(st.Proof.FailedWindows, sc.ID)
 			}
 			st.Proof.Reappends = append(st.Proof.Reappends, verified...)
 			windowFailed = true
+			rerr := resolveUnread(f)
+			_ = f.Close()
+			if rerr != nil {
+				return rerr
+			}
 		} else {
 			// The sync carried the tail's bytes to the device: each record
 			// that verified at the first read is re-read there and checked
@@ -643,7 +762,11 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 					lost = true
 				}
 			}
+			rerr := resolveUnread(f)
 			_ = f.Close()
+			if rerr != nil {
+				return rerr
+			}
 		}
 	}
 
@@ -658,7 +781,11 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 
 	if !torn && !lost && !windowFailed && !syncedCorrupt {
 		// Everything proved whole, the sync carried: zero changes — the
-		// fate the classing wrote stands.
+		// fate the classing wrote stands, save that a segment still holding
+		// an unread record is left intact for the reason below.
+		if unreadRemains {
+			fate.Kind, fate.Offset = fateIntact, 0
+		}
 		return nil
 	}
 
@@ -722,6 +849,19 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 		off = min(off, fate.Offset)
 	}
 	fate.Kind, fate.Offset = kind, off
+	// decision: a segment still holding an unread record is left intact —
+	// never sealed (the seal would prove the record synced, which no read
+	// did), never cut as a torn tail and never ended and emptied (a cut or
+	// the emptying would take the unread record off, and a read of it may
+	// yet return its bytes). The records the flow judged lost or torn in it
+	// are still re-appended or excluded, and the re-append phase repoints
+	// the index to their copies; the stream continues in a new segment, for
+	// no stream appends into a scanned segment after open. Overturned by a
+	// reconciling pass that can carry a segment forward around an unread
+	// record.
+	if unreadRemains {
+		fate.Kind, fate.Offset = fateIntact, 0
+	}
 	return nil
 }
 
@@ -800,28 +940,47 @@ func tailCandidates(rd *reader, expect core.JournalID, sc segmentScan, withheld 
 	return out, heldBelow, nil
 }
 
+// proofUnread spells the unread ref of a proof record whose first read
+// failed: a content kind's extent stays held, and a header-only or aside
+// kind makes its file serve no read until the body reads.
+func proofUnread(h format.RecordHeader) unread.Ref {
+	kind := unread.Content
+	if h.Kind > format.KindUnmark {
+		kind = unread.HeaderOnly
+	}
+	return unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: h.Segment, Off: h.Offset, Len: h.Size()},
+		Kind:         kind,
+		File:         h.File,
+	}
+}
+
 // tailFirst reads one proof record's whole bytes through the open's reader —
 // the header at the record's own offset to learn the body's length, then the
 // body, both checksums checked — and keeps them as the copy a later re-append
 // writes back from. It reports whether the record verified whole (a record
-// whose bytes read and do not verify is torn); a read the bound did not clear
-// refuses the open, exactly as tailCandidates' walk answers its own.
+// whose bytes read and do not verify is torn). A read no bounded attempt
+// completes returns as itself and holds nothing and judges nothing: the
+// caller holds the record as unread (the RFC 28 section 3.3 tail rule) and
+// re-reads it on the device, for a read that failed is not a record that
+// does not verify. Only a cancellation is the caller's own answer.
 func tailFirst(rd *reader, expect core.JournalID, seg core.SegmentID, name string, at int64) (rec tailRecord, verified bool, err error) {
 	head := make([]byte, format.RecordHeaderSize)
-	n, rerr := rd.ReadAt(name, head, at)
+	n, rerr := rd.readBody(name, head, at)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
 		// A short read is a read to the file's own end: its bytes go to the
-		// decoders, which judge them; every other error is the open's.
-		return tailRecord{}, false, refusedRead(rd, rerr)
+		// decoders, which judge them; every other error is a read that
+		// failed, answered as itself for the caller to hold unread.
+		return tailRecord{}, false, rerr
 	}
 	h, derr := format.DecodeRecordHeader(head[:n], expect, seg, at)
 	if derr != nil {
 		return tailRecord{}, false, nil
 	}
 	body := make([]byte, h.BodySize())
-	nb, rerr := rd.ReadAt(name, body, at+format.RecordHeaderSize)
+	nb, rerr := rd.readBody(name, body, at+format.RecordHeaderSize)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
-		return tailRecord{}, false, refusedRead(rd, rerr)
+		return tailRecord{}, false, rerr
 	}
 	if _, verr := format.VerifyRecordBody(body[:nb], expect, h); verr != nil {
 		return tailRecord{}, false, nil

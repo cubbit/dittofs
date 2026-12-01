@@ -7,6 +7,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
 
 // droppedRecord is one catalogue entry the tail's proof will judge: the
@@ -156,6 +157,13 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 				if confine(h, herr) {
 					continue
 				}
+				if !errors.Is(herr, core.ErrUnknownFormat) && !isContextErr(herr) {
+					// A read no bounded attempt returned, over a record the
+					// verified footer names: held as unread and skipped, the
+					// scan resuming past it.
+					catalogHold(rd, info.ID, e)
+					continue
+				}
 				return sc, false, herr
 			}
 			rec, rerr := contentRecord(rd, identity, h)
@@ -190,13 +198,23 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 			// neighbours all verified, once an open-time profile shows the
 			// catalogue path paying for it.
 			h, herr := readRecordHeaderAt(rd, identity, info.ID, e.RecordOffset)
+			held := false
 			switch {
 			case herr == nil:
 				if merr := entryMatchesHeader(e, h); merr != nil {
 					return segmentScan{ID: info.ID, Size: size}, false, nil
 				}
-			case !errors.Is(herr, core.ErrCorrupt):
+			case errors.Is(herr, core.ErrUnknownFormat), isContextErr(herr):
 				return sc, false, herr
+			case !errors.Is(herr, core.ErrCorrupt):
+				// A read no bounded attempt returned, over a record the
+				// verified footer names: held as unread, the scan resuming
+				// past it. Only a header that read is held to the entry.
+				catalogHold(rd, info.ID, e)
+				held = true
+			}
+			if held {
+				continue
 			}
 			rec, rerr := contentRecord(rd, identity, headerFromEntry(info.ID, e))
 			if rerr != nil {
@@ -222,6 +240,12 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 					return segmentScan{ID: info.ID, Size: size}, false, nil
 				}
 				if confine(h, herr) {
+					continue
+				}
+				if !errors.Is(herr, core.ErrUnknownFormat) && !isContextErr(herr) {
+					// A read no bounded attempt returned, over a record the
+					// verified footer names: held as unread and skipped.
+					catalogHold(rd, info.ID, e)
 					continue
 				}
 				return sc, false, herr
@@ -265,20 +289,38 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 	return sc, true, nil
 }
 
+// catalogHold holds the record a verified footer entry names as unread, its
+// header read failing with no attempt returning its bytes: the entry names
+// its file and extent, so the record's extents stay held and its segment
+// suspect, and a header-only or aside kind makes its file serve no read
+// until the record reads. No range is collected — the entry names it.
+func catalogHold(rd *reader, seg core.SegmentID, e format.CatalogEntry) {
+	kind := unread.Content
+	if e.Kind > format.KindUnmark {
+		kind = unread.HeaderOnly
+	}
+	rd.hold(unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: seg, Off: e.RecordOffset, Len: format.RecordSize(e.Kind, e.Extent.Len)},
+		Kind:         kind,
+		File:         e.File,
+	})
+}
+
 // readRecordHeaderAt reads and decodes one record header at the offset a
 // catalogue entry names, whole through the open's bound: an entry carries
 // no checksum of the record it names, so the header is the record's own
 // word wherever the two disagree. A read error the bound did not clear
-// returns as itself; a header that does not verify, was written somewhere
-// else, or names a kind of another format refuses as the scan's own
-// refusals do, and a version of a later epoch as a format this binary does
-// not read.
+// returns as itself and collects nothing — the entry names the record, so its
+// caller holds it unread rather than refusing on an unnamed range; a header
+// that does not verify, was written somewhere else, or names a kind of
+// another format refuses as the scan's own refusals do, and a version of a
+// later epoch as a format this binary does not read.
 func readRecordHeaderAt(rd *reader, identity core.JournalID, segID core.SegmentID, off int64) (format.RecordHeader, error) {
 	b := make([]byte, format.RecordHeaderSize)
-	n, rerr := rd.ReadAt(format.SegmentName(segID), b, off)
+	n, rerr := rd.readBody(format.SegmentName(segID), b, off)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
 		// A read the bound did not clear is the caller's error, answered as
-		// itself: the open refuses on the collected range, or with the
+		// itself: the caller holds the record unread, or answers with the
 		// context's own error for a cancellation.
 		return format.RecordHeader{}, rerr
 	}

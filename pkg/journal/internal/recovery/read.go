@@ -314,3 +314,19 @@ func (r *reader) Unreadable() []core.SegmentRange {
 func (r *reader) Held() []unread.Ref {
 	return r.held
 }
+
+// releaseHeld drops the holds the tail proof settled on segment seg — the
+// records whose bytes it read, verified or judged. Only a content record's
+// hold goes: its extents the index holds, so a read serves them now that
+// they read. A header-only record's hold stays, whatever the proof read of
+// it, for the record's effect was skipped this open — the scan fed nothing
+// of it — and its file serves no read until the record reads in a phase
+// that applies it, or the next open does.
+func (r *reader) releaseHeld(seg core.SegmentID, offs map[int64]bool) {
+	if len(offs) == 0 {
+		return
+	}
+	r.held = slices.DeleteFunc(r.held, func(ref unread.Ref) bool {
+		return ref.Kind == unread.Content && ref.Segment == seg && offs[ref.Off]
+	})
+}
