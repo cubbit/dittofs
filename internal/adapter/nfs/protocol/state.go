@@ -58,6 +58,19 @@ type State struct {
 	SeqKey   uint64
 	SeqOwner *resources.Buf
 
+	// Sole is set by Route where the COMPOUND's operation count is one, so its
+	// only member is the sole operation. DESTROY_SESSION, DESTROY_CLIENTID and
+	// BIND_CONN_TO_SESSION read it: RFC 8881 has DESTROY_SESSION and
+	// DESTROY_CLIENTID without a leading SEQUENCE, and BIND_CONN_TO_SESSION
+	// always, be the only operation. False where the count could not be read.
+	Sole bool
+
+	// Last is set, just before it runs, by a member that must be the COMPOUND's
+	// last operation (DESTROY_SESSION after a SEQUENCE that names its session):
+	// no byte of the COMPOUND follows it. It is false for every other member,
+	// which never reads it.
+	Last bool
+
 	// Uncached is set by SEQUENCE when the compound is the retry of a request
 	// whose reply the slot did not keep: every member after it is answered
 	// NFS4ERR_RETRY_UNCACHED_REP, or refused as its row would, and runs nothing

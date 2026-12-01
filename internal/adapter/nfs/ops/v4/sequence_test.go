@@ -56,6 +56,20 @@ func newSeqNode(t *testing.T, slots uint32, protect bool) *seqNode {
 func newSeqNodeClock(t *testing.T, slots uint32, protect bool, clk protocol.Clock) *seqNode {
 	t.Helper()
 
+	return newSeqNodeEnforcing(t, slots, protect, []uint32{0}, clk)
+}
+
+// newSeqNodeEnforcing is newSeqNodeClock whose SP4_MACH_CRED client names the
+// operations of enforce in must_enforce.
+func newSeqNodeEnforcing(
+	t *testing.T,
+	slots uint32,
+	protect bool,
+	enforce []uint32,
+	clk protocol.Clock,
+) *seqNode {
+	t.Helper()
+
 	rn := adaptertest.NewRunner(t)
 	n := newNode(t, rn, 7)
 	s := &seqNode{node: n, pool: n.withClock(clk), foreign: new(resources.Buf)}
@@ -66,7 +80,7 @@ func newSeqNodeClock(t *testing.T, slots uint32, protect bool, clk protocol.Cloc
 
 	if protect {
 		s.call = protected(rn, vfs.ProtectionIntegrity)
-		got := n.do(t, s.call, args("c1", verifier2, 0, spMach([]uint32{0}, []uint32{0})))
+		got := n.do(t, s.call, args("c1", verifier2, 0, spMach(enforce, []uint32{0})))
 		wantStatus(t, got, statusOK)
 
 		cl, seq = clientID(got), field(got, offSeq)

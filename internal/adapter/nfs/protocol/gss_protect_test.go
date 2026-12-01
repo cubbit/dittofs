@@ -541,3 +541,54 @@ func TestTheReplyRoomIsWhatWrapGrowsAReplyBy(t *testing.T) {
 		})
 	}
 }
+
+// Sole under RPCSEC_GSS comes from the operation count of the arguments Unwrap
+// leaves, under every service: a COMPOUND of two operations is no sole
+// operation, one of one is, and a record cut before its count is none (RFC
+// 8881 section 18.34.3). Catches a count read from the wrapped record, or one
+// the stage does not set.
+func TestSoleUnderEachGSSService(t *testing.T) {
+	for _, sv := range gssServices {
+		for _, c := range []struct {
+			name string
+			args []byte
+			want bool
+		}{
+			{"one operation", append(opaque(nil, []byte("t")), 0, 0, 0, 1, 0, 0, 0, 1), true},
+			{"two operations", append(opaque(nil, []byte("t")), 0, 0, 0, 1, 0, 0, 0, 2), false},
+			{"none", append(opaque(nil, []byte("t")), 0, 0, 0, 1, 0, 0, 0, 0), false},
+			{"cut before its count", append(opaque(nil, []byte("t")), 0, 0, 0, 1), false},
+		} {
+			t.Run(sv.name+"/"+c.name, func(t *testing.T) {
+				tbl, _, _ := newTable(1<<20, gssMaxContexts)
+				st := &gssStage{table: tbl}
+				s := stageOf(settings.VersionRange{Min: "3", Max: "4.2"})
+				handle, client := gssPair(t, tbl)
+				g := &nfsclient.GSS{Handle: handle[:], Context: client}
+				xid := uint32(0x52)
+
+				h, err := decode(t, s, g.Encode(nfsclient.Call{
+					XID: &xid, Prog: wire.ProgNFS, Vers: wire.VersNFS4, Proc: wire.ProcCompound,
+					Args: c.args,
+				}, nfsclient.GSSData, sv.svc, 7))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				u, err := st.Unwrap(h, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				_, r, err := s.Route(u, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if got := r.State.(*State).Sole; got != c.want {
+					t.Errorf("Sole is %t, want %t", got, c.want)
+				}
+			})
+		}
+	}
+}

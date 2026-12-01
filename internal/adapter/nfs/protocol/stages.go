@@ -118,6 +118,12 @@ func (h header) Version() core.Version {
 // record.
 func (h header) sequence() (wire.Sequence, bool) { return h.call().Sequence() }
 
+// opCount is the operation count the call's arguments open with, read from the
+// record.
+func (h header) opCount() (uint32, bool) {
+	return h.call().Ops()
+}
+
 func (h header) Next() int     { return 0 }
 func (h header) Related() bool { return false }
 
@@ -499,6 +505,9 @@ func (s *stage) sequence(r *core.Request, st *State, h core.Header) {
 	if !ok {
 		return
 	}
+
+	n, known := rh.opCount()
+	st.Sole = known && n == 1
 
 	seq, ok := rh.sequence()
 	if !ok {

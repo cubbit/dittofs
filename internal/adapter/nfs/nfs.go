@@ -181,6 +181,11 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	h.Stopped = func() bool {
+		return srv.Health().State == adapter.StateStopped
+	}
+
 	return &Server{Server: srv, vfs: d.VFS, notices: nh.Callbacks(0, vfs.ProtocolNLM), tls: tls}, nil
 }
 
@@ -390,7 +395,8 @@ func (hostClock) After(d time.Duration) <-chan struct{} {
 // constructor of the callbacks value Connect registers per client (RFC 20
 // section 3.3), the table of proposals EXCHANGE_ID holds until their confirm
 // and the node's sessions, which that constructor's value ends at a lease's
-// expiry, and what the node is called to a client.
+// expiry, what the node is called to a client, and the node's retrier and
+// logger, which repeat and report the Disconnect of a session's end.
 //
 // ponytail: nothing sweeps the proposals but the calls that touch the table,
 // since core gives a protocol no hook at Stop to end a ticker with; an idle
@@ -406,5 +412,7 @@ func handlers(d adapter.Deps) *v4.Handlers {
 		Callbacks: newCallbacks(sessions),
 		Sessions:  sessions,
 		Server:    v4.Server(d.Server),
+		Retry:     d.Retry,
+		Log:       d.Logger,
 	}
 }

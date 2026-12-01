@@ -1798,6 +1798,7 @@ func newSessionUnder(
 		Protocol: vfs.ProtocolNFSv4,
 		Name:     []byte("loopback"),
 		Boot:     [8]byte{'l', 'o', 'o', 'p', 'b', 'a', 'c', 'k'},
+		Protect:  protect,
 		Recovery: recoverStatus,
 	}
 

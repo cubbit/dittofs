@@ -1,0 +1,21 @@
+# An NFSv4.1 COMPOUND of one BACKCHANNEL_CTL, code 40, with its BACKCHANNEL_CTL4args (RFC 8881 section 18.33.1).
+00000032  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000005 61626364 65000000  # tag "abcde", 5 bytes and its padding
+00000001  # minor version 1
+00000001  # one operation
+00000028  # OP_BACKCHANNEL_CTL
+40000000  # bca_cb_program
+00000001  # bca_sec_parms<>: one entry
+00000001  # cb_secflavor: AUTH_SYS
+00000001  # stamp
+00000004 686f7374  # machinename "host"
+000003e8  # uid 1000
+000003e8  # gid 1000
+00000000  # gids<>: none

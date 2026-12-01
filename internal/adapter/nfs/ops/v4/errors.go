@@ -127,6 +127,18 @@ var (
 	errCompleteAlready = errors.New("nfs4: a completion the client already sent")
 )
 
+// The refusal DESTROY_SESSION, DESTROY_CLIENTID and BIND_CONN_TO_SESSION answer
+// when they are not where RFC 8881 requires them (sections 18.34.3, 18.37.3
+// and 18.50.3).
+var errNotOnlyOp = errors.New("nfs4: an operation that must be alone or last, with others")
+
+// The refusals BIND_CONN_TO_SESSION and BACKCHANNEL_CTL answer that no service
+// error stands for (RFC 8881 section 18.34.4 and section 18.33.4).
+var (
+	errBadBack    = errors.New("nfs4: a direction or callback the session cannot take")
+	errNoCallback = errors.New("nfs4: no callback security the node can call under")
+)
+
 // minor40 is NFSv4.0 alone.
 var minor40 = &core.Range{First: 0, Last: 0}
 
@@ -321,6 +333,9 @@ func memberErrors() *core.ErrorTable {
 		},
 		core.ErrorRow{Err: errRepTooBigToCache, Status: core.Status(wire.NFS4ErrRepTooBigToCache)},
 		core.ErrorRow{Err: errTooManyOps, Status: core.Status(wire.NFS4ErrTooManyOps)},
+		core.ErrorRow{Err: errBadBack, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errNoCallback, Status: core.Status(wire.NFS4ErrNoEnt)},
+		core.ErrorRow{Err: errNotOnlyOp, Status: core.Status(wire.NFS4ErrNotOnlyOp)},
 		core.ErrorRow{Err: core.ErrNoSession, Status: core.Status(wire.NFS4ErrOpNotInSession)},
 		core.ErrorRow{Err: core.ErrNotNegotiated, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: core.ErrNoTree, Status: core.Status(wire.NFS4ErrServerFault)},
@@ -336,13 +351,16 @@ func memberErrors() *core.ErrorTable {
 			Err:    &vfs.StateError{Kind: vfs.StateClientInUse},
 			Status: core.Status(wire.NFS4ErrClientIDInUse),
 		},
-		// RECLAIM_COMPLETE alone: RFC 21 section 11.5 answers NotYours
-		// NFS4ERR_BAD_STATEID (NFS4ERR_ACCESS for NFSv4.0 READ, WRITE and
-		// SETATTR) on the other members, and RFC 8881's error table lists
-		// NFS4ERR_WRONG_CRED for this one.
+		// RECLAIM_COMPLETE and the three operations that end or bind a session
+		// or a client under machine credentials: RFC 21 section 11.5 answers
+		// NotYours NFS4ERR_BAD_STATEID (NFS4ERR_ACCESS for NFSv4.0 READ, WRITE
+		// and SETATTR) on the other members, and RFC 8881's error table lists
+		// NFS4ERR_WRONG_CRED for these.
 		core.ErrorRow{
-			Err:    &vfs.StateError{Kind: vfs.StateNotYours},
-			Ops:    []uint32{opReclaimComplete},
+			Err: &vfs.StateError{Kind: vfs.StateNotYours},
+			Ops: []uint32{
+				opReclaimComplete, opBindConnToSession, opDestroySession, opDestroyClientID,
+			},
 			Status: core.Status(wire.NFS4ErrWrongCred),
 		},
 		core.ErrorRow{

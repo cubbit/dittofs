@@ -18,6 +18,7 @@ const (
 	flagBackChan = 0x00000002 // CREATE_SESSION4_FLAG_CONN_BACK_CHAN
 	flavourNone  = 0
 	flavourSys   = 1
+	flavourGSS   = 6
 )
 
 // The shortest fore channel a session may be granted: the reply to a lone
@@ -307,7 +308,7 @@ func (h *Handlers) build(
 
 	h.Sessions.Drop(cl, b.confirm)
 
-	if err := h.settle(ctx, r, cl, sess.Ref, stored.Reach.Gen); err != nil {
+	if err := h.settle(ctx, r.Call, cl, sess.Ref, stored.Reach.Gen); err != nil {
 		return createSessionRes{}, false, err
 	}
 
@@ -365,7 +366,7 @@ func (h *Handlers) spec(a createSessionArgs, b base) protocol.Spec {
 	}
 
 	if a.Flags&flagBackChan != 0 {
-		sp.Callback = callbackOf(a)
+		sp.Callback = callbackOf(a.Program, a.SecParms)
 	}
 
 	return sp
@@ -390,8 +391,8 @@ func channelOf(c channelAttrs) protocol.Channel {
 // RPCSEC_GSS handles are not used, and the client may bind a back channel
 // later with BIND_CONN_TO_SESSION (RFC 8881 section 18.36.3). Overturned when
 // the adapter calls under RPCSEC_GSS.
-func callbackOf(a createSessionArgs) *protocol.Callback {
-	for _, sp := range a.SecParms {
+func callbackOf(program uint32, secs []callbackSecParms) *protocol.Callback {
+	for _, sp := range secs {
 		if sp.Flavour != flavourSys {
 			continue
 		}
@@ -403,15 +404,15 @@ func callbackOf(a createSessionArgs) *protocol.Callback {
 
 		return &protocol.Callback{
 			Minor:   1,
-			Program: a.Program,
+			Program: program,
 			Flavour: flavourSys,
 			Cred:    buf.B,
 		}
 	}
 
-	for _, sp := range a.SecParms {
+	for _, sp := range secs {
 		if sp.Flavour == flavourNone {
-			return &protocol.Callback{Minor: 1, Program: a.Program, Flavour: flavourNone}
+			return &protocol.Callback{Minor: 1, Program: program, Flavour: flavourNone}
 		}
 	}
 
@@ -470,7 +471,9 @@ func (h *Handlers) next(
 
 // settle sends the Disconnect the service asks for when, once the record
 // lists this node, the node holds no session of the client: its last ended
-// while the call ran. It repeats while the service answers a newer entry.
+// while the call ran. It repeats while the service answers a newer entry, and
+// stops at one once the adapter has stopped: a Connect since then lists a
+// session another adapter holds, whose registry this one cannot read.
 //
 // The entry's Gen is the record's Reach.Gen: the record AddSession returns
 // lists this node last with the Gen the service just took, so the two are the
@@ -478,19 +481,23 @@ func (h *Handlers) next(
 // to read it by.
 func (h *Handlers) settle(
 	ctx context.Context,
-	r *core.Request,
+	call vfs.Call,
 	cl vfs.ClientID,
 	ref vfs.SessionRef,
 	gen uint64,
 ) error {
 	for gen != 0 && !h.Sessions.Holds(cl) {
-		next, err := h.VFS.Disconnect(ctx, r.Call, cl, ref, vfs.SessionEnd{Last: true, Gen: gen})
+		next, err := h.VFS.Disconnect(ctx, call, cl, ref, vfs.SessionEnd{Last: true, Gen: gen})
 		if errors.Is(err, &vfs.StateError{Kind: vfs.StateStaleClient}) {
 			return nil
 		}
 
 		if err != nil {
 			return err
+		}
+
+		if next != gen && h.Stopped != nil && h.Stopped() {
+			return nil
 		}
 
 		gen = next

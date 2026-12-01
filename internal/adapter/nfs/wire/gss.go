@@ -256,6 +256,21 @@ func CompoundSequence(args []byte) (s Sequence, ok bool) {
 	return readSequence(&r, minor)
 }
 
+// CompoundOps reads the operation count of a COMPOUND from args, as
+// CompoundPrefix reads them; ok is false as Call.Ops's is.
+func CompoundOps(args []byte) (n uint32, ok bool) {
+	r := reader{b: args}
+	if _, _, err := r.opaque(); err != nil {
+		return 0, false
+	}
+
+	if _, ok := r.u32(); !ok {
+		return 0, false
+	}
+
+	return r.u32()
+}
+
 // PutReplyVerifier puts verf, under flavour, in place of the empty AUTH_NONE
 // verifier AppendAccepted wrote in reply, shifting what follows it, and
 // returns the reply. It grows reply within its capacity and fails where the

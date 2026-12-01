@@ -575,3 +575,58 @@ func FuzzAuthSys(f *testing.F) {
 		}
 	})
 }
+
+// FuzzCompoundOps fuzzes the operation count read from the arguments of a
+// COMPOUND that RPCSEC_GSS protected: no panic; CompoundOps accepts exactly
+// what a decoder written by hand from RFC 8881 section 16.2.1 accepts, to the
+// same count (the word after the tag and the minor version); and for the same
+// arguments in a clear call, Call.Ops reads the same.
+func FuzzCompoundOps(f *testing.F) {
+	goldens := []string{
+		"rfc-nfs4-bind-conn-to-session-call",
+		"rfc-nfs4-backchannel-ctl-call",
+	}
+	for _, name := range goldens {
+		c, err := wire.ParseCall(readGolden(f, name))
+		if err != nil {
+			f.Fatalf("%s: %v", name, err)
+		}
+
+		f.Add(c.Args())
+	}
+
+	f.Add(seqCall("", 1, 1, nil)[40:])
+	f.Add(seqCall("tag", 1, 2, seqOp([16]byte{1}, 1, 0, 0, false))[40:])
+	f.Add([]byte{})
+
+	header := seqCall("", 0, 0, nil)[:40]
+
+	f.Fuzz(func(t *testing.T, args []byte) {
+		got, ok := wire.CompoundOps(args)
+
+		// compound4args: the tag, the minor version, the count.
+		var want uint32
+
+		_, next, wantOK := handOpaque(args, 0)
+		if wantOK && next+8 <= len(args) {
+			want = binary.BigEndian.Uint32(args[next+4:])
+		} else {
+			wantOK = false
+		}
+
+		if ok != wantOK || ok && got != want {
+			t.Fatalf("CompoundOps reads %d (%v), the hand decoder %d (%v): %x",
+				got, ok, want, wantOK, args)
+		}
+
+		c, err := wire.ParseCall(append(slices.Clone(header), args...))
+		if err != nil {
+			return
+		}
+
+		if n, clear := c.Ops(); clear != ok || clear && n != got {
+			t.Fatalf("Call.Ops reads %d (%v), CompoundOps %d (%v): %x",
+				n, clear, got, ok, args)
+		}
+	})
+}
