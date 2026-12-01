@@ -19,7 +19,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
@@ -537,19 +536,23 @@ func TestARotationCutShortIsFinished(t *testing.T) {
 		}
 	}
 
-	// Each namespace's re-wrap sets its key lock in the claim, then its four
-	// records in the commit; the 1,000th's commit fails.
-	// The rotation moves past it, so every other namespace is re-wrapped.
-	failCommit, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖*", From: 999*5 + 2, Count: 1, Action: sim.FaultAction{Err: errCommit}})
-	if err != nil {
-		t.Fatalf("the commit fault: %v", err)
-	}
-	db.SetFault(failCommit)
+	// The run is cut short as an interrupted one is: its ctx ends just
+	// before the 1,000th namespace's commit, which still lands, since a
+	// commit does not look at ctx, and the rotation starts no namespace
+	// after it.
 	cfg := configOf(b, []masterKey{a}, a.pass, b.pass)
-	if err := r.provider(t, cfg).RotateMasterKey(ctx); !errors.Is(err, errCommit) {
-		t.Fatalf("RotateMasterKey whose 1,000th commit fails = %v, want the injected failure", err)
+	cut, cancel := context.WithCancel(ctx)
+	defer cancel()
+	first := r.provider(t, cfg)
+	commits := 0
+	first.pauseBeforeCommit(func() {
+		if commits++; commits == 1000 {
+			cancel()
+		}
+	})
+	if err := first.RotateMasterKey(cut); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RotateMasterKey cut short at its 1,000th commit = %v, want context.Canceled", err)
 	}
-	db.SetFault(nil)
 	if err := inner.Close(); err != nil {
 		t.Fatalf("close Badger: %v", err)
 	}
@@ -562,15 +565,15 @@ func TestARotationCutShortIsFinished(t *testing.T) {
 			underB++
 		}
 	}
-	if underB != n-1 {
-		t.Fatalf("%d namespaces under B after the rotation whose 1,000th commit failed, want %d, every one but the failed one", underB, n-1)
+	if underB != 1000 {
+		t.Fatalf("%d namespaces under B after the rotation cut short at its 1,000th commit, want 1000", underB)
 	}
 	if err := r.provider(t, cfg).RotateMasterKey(ctx); err != nil {
 		t.Fatalf("RotateMasterKey resumed: %v", err)
 	}
 	allUnder(t, reopened, b.id, nss...)
-	if got := wrapCount(t, reopened, b.fp[:]); got != 4*n+4 {
-		t.Errorf("B's wrap count = %d, want %d: each record once, and the failed namespace's four again", got, 4*n+4)
+	if got := wrapCount(t, reopened, b.fp[:]); got != 4*n {
+		t.Errorf("B's wrap count = %d, want %d: each record once, none for a namespace the cut run never started", got, 4*n)
 	}
 }
 
@@ -1082,8 +1085,8 @@ func TestARotationStopsAtTheWrapLimit(t *testing.T) {
 		t.Fatalf("raise B's wrap count to two short of the limit = %v, %v", ok, err)
 	}
 
-	if err := p.RotateMasterKey(ctx); !errors.Is(err, keys.ErrWrapLimit) {
-		t.Fatalf("RotateMasterKey with room for two wraps under B = %v, want ErrWrapLimit", err)
+	if err := p.RotateMasterKey(ctx); !errors.Is(err, keys.ErrWrapLimit) || !strings.Contains(err.Error(), nss[0].String()) {
+		t.Fatalf("RotateMasterKey with room for two wraps under B = %v, want ErrWrapLimit naming namespace %s", err, nss[0])
 	}
 	allUnder(t, r.records, a.id, nss...)
 }
@@ -1106,8 +1109,8 @@ func TestACancelledRotationStops(t *testing.T) {
 	t.Cleanup(cancel)
 	p.pauseAfterPut(cancel)
 
-	if err := p.RotateMasterKey(ctx); !errors.Is(err, context.Canceled) || len(joined(err)) != 1 {
-		t.Fatalf("RotateMasterKey cancelled after its first put = %v, want the cancellation, once", err)
+	if err := p.RotateMasterKey(ctx); !errors.Is(err, context.Canceled) || len(joined(err)) != 1 || !strings.Contains(err.Error(), "rotation stopped before namespace") {
+		t.Fatalf("RotateMasterKey cancelled after its first put = %v, want the cancellation, once, as a stop before a namespace", err)
 	}
 }
 

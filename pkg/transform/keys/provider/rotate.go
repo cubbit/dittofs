@@ -185,7 +185,9 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 	//
 	// ponytail: a failure every namespace shares, a key service or a records
 	// store that is down, is met once per namespace and every failure is
-	// joined, however many. Stop after a run of failures of one cause, and
+	// joined, however many, and each namespace failing after its wraps (a
+	// keys store that does not open, a commit that fails) spends them again on
+	// every run. Stop after a run of failures of one cause, and
 	// cap what is joined, once a rotation over the namespaces meets one.
 	var failed []error
 	for _, t := range all {
@@ -193,7 +195,7 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 		// by rewrap, whichever reaches it first. The master keys tell another
 		// configuration's draining namespace from this one's records under a
 		// key file left out of Config.
-		if n, ids, err := p.unowned(t.ns, t.rows); err == nil && n > 0 {
+		if n, ids := p.unowned(t.ns, t.rows); n > 0 {
 			p.log.WarnContext(ctx, "key records under a master key this provider does not own are left as they are", "namespace", t.ns.String(), "records", n, "master_keys", ids)
 		}
 		// A namespace with nothing to re-wrap is not written, so a rotation
@@ -215,14 +217,19 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 			failed = append(failed, fmt.Errorf("provider: re-wrap namespace %s: %w", t.ns, err))
 			return errors.Join(failed...)
 		}
+		// An ended ctx stops the rotation before the next namespace starts,
+		// so that namespace is named as never started.
+		if err := ctx.Err(); err != nil {
+			failed = append(failed, fmt.Errorf("provider: rotation stopped before namespace %s: %w", t.ns, err))
+			return errors.Join(failed...)
+		}
 		if err := p.rewrap(ctx, t.ns, t.rows, primary, mk, encrypting); err != nil {
-			// Named, since a joined ctx or wrap-count error names no namespace.
+			// Named, since a joined ctx or wrap-count error names no
+			// namespace; a ctx that ends inside it fails this namespace.
 			failed = append(failed, fmt.Errorf("provider: re-wrap namespace %s: %w", t.ns, err))
 			// The primary at its wrap limit stops the rotation rather than
 			// spend its last wraps on a smaller namespace further on; an
-			// ended ctx would fail every namespace after it. Either is met
-			// only here, at a namespace with a stale record, so its entry
-			// names a namespace no wrap was tried for when ctx ended first.
+			// ended ctx would fail every namespace after it.
 			if errors.Is(err, keys.ErrWrapLimit) || ctx.Err() != nil {
 				return errors.Join(failed...)
 			}
@@ -327,24 +334,23 @@ func (p *Provider) listsServed(ctx context.Context, served, nss []entity.Namespa
 
 // unowned counts the rows of rows, ns's records, holding a wrap the custody
 // does not own, by owns, and returns the distinct master key IDs those wraps
-// name, in hex, in the order first met.
-func (p *Provider) unowned(ns entity.NamespaceID, rows []Row) (int, []string, error) {
+// name, in hex, in the order first met. A row that does not decode is
+// skipped: the rotation reports it on its own.
+func (p *Provider) unowned(ns entity.NamespaceID, rows []Row) (int, []string) {
 	n := 0
 	var ids []string
 	for _, row := range rows {
 		rec, live, err := liveWrap(ns, row)
-		if err != nil {
-			return 0, nil, err
+		if err != nil || !live || p.owns(rec) {
+			continue
 		}
-		if live && !p.owns(rec) {
-			n++
-			// The ID is read from the store and of any length, so its hex is cut.
-			if id := fmt.Sprintf("%x", rec.masterKeyID[:min(len(rec.masterKeyID), maxLoggedKeyID)]); !slices.Contains(ids, id) {
-				ids = append(ids, id)
-			}
+		n++
+		// The ID is read from the store and of any length, so its hex is cut.
+		if id := fmt.Sprintf("%x", rec.masterKeyID[:min(len(rec.masterKeyID), maxLoggedKeyID)]); !slices.Contains(ids, id) {
+			ids = append(ids, id)
 		}
 	}
-	return n, ids, nil
+	return n, ids
 }
 
 // rotationGate is the escrow gate a rotation reads before each wrap under
