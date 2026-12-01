@@ -1215,6 +1215,34 @@ func TestARotationFailsOnARecordThatDoesNotDecodeFirstInTheFirstEncryptingNamesp
 	}
 }
 
+// A stale namespace whose records all read in a state RFC 5 does not name is
+// re-wrapped into nothing: its re-wrap opens each record as a read does,
+// refuses the state, and fails ErrMaterialUnavailable naming the namespace
+// before any wrap, every record still under A and B's wrap count unchanged. A
+// rotation that re-wraps a record no read would serve fails here.
+func TestARotationRefusesARecordInAnUnnamedState(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	a, b := newMasterKey(t), newMasterKey(t)
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	ns := entity.NewNamespaceID()
+	create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+	pending := rotation{records: statesAs{records, "pending"}, buckets: r.buckets, store: r.store}
+	p := pending.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+	used := wrapCount(t, records, b.fp[:])
+
+	err := p.RotateMasterKey(ctx)
+	if !isOnly(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), "re-wrap namespace "+ns.String()) {
+		t.Fatalf("RotateMasterKey over namespace %s read as pending = %v, want ErrMaterialUnavailable alone naming its re-wrap", ns, err)
+	}
+	allUnder(t, records, a.id, ns)
+	if got := wrapCount(t, records, b.fp[:]); got != used {
+		t.Errorf("B's wrap count after the refused re-wrap = %d, want %d, unchanged", got, used)
+	}
+}
+
 // The first namespace listed needs four wraps and the second one, with room
 // for two left under B: the rotation is keys.ErrWrapLimit and stops, so the
 // second stays under A though its one wrap would fit. A rotation that moves
