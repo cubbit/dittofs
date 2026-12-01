@@ -313,7 +313,9 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
      taken as lagging and step 2's repair puts over it, and no planted sequence is ever adopted.
   2. In `Update`, read the recorded sequence `r`. If `r < f <= r + 16`, a claim's commit was lost
      after its put landed, the one way the bucket gets ahead in v1.1: take `f` as `r`. Further
-     ahead, refuse, naming the namespace and putting nothing. If `f < r`, a put
+     ahead, refuse, logged at `Error`, naming the namespace and putting nothing; a change that
+     installs a new export key instead claims 1, its generation's first sequence (Appendix B.1),
+     whatever the bucket holds under the old key. If `f < r`, a put
      landed late or a writer died after its claim: run a pass with an empty change first, which
      puts the whole object of the committed records at `r + 1` (R10), then go on in the same
      pass with `f = r + 1`, so the change claims `r + 2`: starting again, without reading again.

@@ -34,7 +34,8 @@ var (
 	// already holds the key lock's sequence: there is nothing to put.
 	errCurrent = errors.New("provider: the keys object is current")
 	// errKeysObjectAhead refuses a write whose bucket holds a version under
-	// the current export key more than maxAhead above the key lock.
+	// the current export key more than maxAhead above the key lock, unless
+	// the write installs a new export key.
 	errKeysObjectAhead = errors.New("provider: the keys object is further ahead of the key lock than lost commits leave it")
 )
 
@@ -102,7 +103,10 @@ func realAfter(d time.Duration) <-chan struct{} {
 // bucket behind the lock first puts the committed records again, at the next
 // sequence. A bucket ahead of the lock by at most maxAhead is a lost commit's
 // put, and its sequence is taken as the lock's; one further ahead is refused
-// with errKeysObjectAhead, naming the namespace and putting nothing. A put or
+// with errKeysObjectAhead, logged at Error, naming the namespace and putting
+// nothing. A change installing a new export key starts a generation and
+// claims sequence 1 (RFC 5 Appendix B.1), whatever the bucket holds under the
+// old key, so it writes over a version planted ahead. A put or
 // read that fails is tried again, waiting from 1 s up to 5 minutes between
 // tries, until it succeeds or ctx ends, and a pass another
 // writer overtook starts again. A bucket error that cannot clear by itself or
@@ -190,6 +194,10 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 	if err != nil {
 		return err
 	}
+	// A change installing a new export key starts its generation: its first
+	// version is sequence 1 (RFC 5 Appendix B.1), whatever the bucket holds
+	// under the old key, so a rotation writes over a version planted ahead.
+	newGen := hasCur && next.ID != cur.ID
 
 	var f uint64 // the sequence of the object the bucket holds
 	var curKey []byte
@@ -219,6 +227,8 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			r := seq
 			lockSeq, adopted = seq, false
 			switch {
+			case f > r && newGen:
+				// The old generation's sequence bounds nothing in the new.
 			case f > r && f-r <= maxAhead:
 				// decision: a bucket ahead of the key lock is a claim whose
 				// commit was lost after its put landed, the one way it gets
@@ -243,6 +253,19 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			}
 			// An object adopted at the last sequence lands here too, and
 			// wedges the namespace's key writes as the lock at it does.
+			// decision: a new generation's claim is 1 whatever the lock holds,
+			// so two processes rotating one namespace at once both claim 1 and
+			// may both put it; the read-back and the commit's check of the rows
+			// keep the committed records right, and the loser's pass, or the
+			// next writer, repairs the bucket, as for any put that lands late.
+			// Claim above the lock within a generation number once rotations
+			// from several processes must not overwrite each other's put.
+			if newGen && !repair {
+				claim = 1
+				var err error
+				body, err = encodeKeysObject(keysObject{ns: ns, seq: claim, exportKeyID: []byte(next.ID), rows: merged}, nextKey)
+				return claim, nil, err
+			}
 			if r == math.MaxUint64 {
 				return 0, nil, fmt.Errorf("provider: the keys object of namespace %s is at the last sequence, %d", ns, r)
 			}
@@ -260,6 +283,11 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 		})
 		if errors.Is(err, errCurrent) {
 			return nil
+		}
+		if errors.Is(err, errKeysObjectAhead) {
+			// Every key write of ns fails here until a rotation of its export
+			// key writes over the object, so the operator is told why.
+			p.log.ErrorContext(ctx, "keys object is further ahead of the key lock than lost commits leave it; key writes are refused until the export key rotates", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq)
 		}
 		if err != nil {
 			if !errors.Is(err, errAgain) {
