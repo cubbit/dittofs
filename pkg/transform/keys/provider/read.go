@@ -75,7 +75,7 @@ type cache struct {
 func (p *Provider) Open(ctx context.Context, ns entity.NamespaceID) error {
 	set, err := p.load(ctx, ns)
 	if err != nil {
-		p.misses.miss(keys.MaterialID{Namespace: ns}, false)
+		p.missUnlessCancelled(ctx, keys.MaterialID{Namespace: ns})
 		return err
 	}
 	p.listDestroyed(ns, set)
@@ -110,7 +110,7 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 
 	set, err := p.set(ctx, ns)
 	if err != nil {
-		p.misses.miss(keys.MaterialID{Namespace: ns}, false)
+		p.missUnlessCancelled(ctx, keys.MaterialID{Namespace: ns})
 		return keys.MaterialID{}, err
 	}
 	cur, err := currentOf(ns, set, kind)
@@ -194,7 +194,7 @@ func (p *Provider) Get(ctx context.Context, id keys.MaterialID) ([]byte, error) 
 		// reload of one whose cached rows lack the ID or hold it failing.
 		var err error
 		if set, err = p.load(ctx, id.Namespace); err != nil {
-			p.misses.miss(id, false)
+			p.missUnlessCancelled(ctx, id)
 			return nil, err
 		}
 		if e = set[s]; e == nil {
@@ -261,6 +261,15 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 			return set, nil
 		}
 		p.cache.mu.Unlock()
+	}
+}
+
+// missUnlessCancelled records id unavailable after a failed load, unless the
+// load stopped because ctx ended: a caller's cancel says nothing of the
+// material, and must not reach the health condition.
+func (p *Provider) missUnlessCancelled(ctx context.Context, id keys.MaterialID) {
+	if ctx.Err() == nil {
+		p.misses.miss(id, false)
 	}
 }
 

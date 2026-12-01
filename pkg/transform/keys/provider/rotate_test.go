@@ -630,29 +630,23 @@ func (s dropsWraps) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
 }
 
 // A custody answering another number of wraps than keys it was given is
-// refused, ErrMaterialUnavailable, and the rotation changes nothing. A
-// provider that indexes the wraps by the keys it sealed panics here.
+// refused by wrap itself, ErrMaterialUnavailable alone, so every caller, the
+// escrow check's and the salvage wrap's among them, is covered. A wrap that
+// hands a miscounted answer on fails here.
 func TestACustodyWrapCountMismatchIsRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	for name, wrapWith := range map[string]func(custody) custody{
-		"more wraps":  func(c custody) custody { return wrapsTwice{c} },
-		"fewer wraps": func(c custody) custody { return dropsWraps{c} },
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	ctx := context.Background()
+	in := []sealIn{{aad: []byte("a"), key: key32(1)}, {aad: []byte("b"), key: key32(2)}}
+	real := f.p.custody
+	for name, c := range map[string]custody{
+		"more wraps":  wrapsTwice{real},
+		"fewer wraps": dropsWraps{real},
 	} {
-		f := newWriterFixture(t, keystest.NewRecords(), Deps{})
-		ctx := context.Background()
-		ns := entity.NewNamespaceID()
-		if err := f.p.CreateKeys(ctx, ns, true); err != nil {
-			t.Fatalf("%s: CreateKeys: %v", name, err)
-		}
-		old := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
-		f.p.setCustody(wrapWith(f.p.custody))
-
-		if _, err := f.p.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
-			t.Errorf("%s: RotateDataKey = %v, want ErrMaterialUnavailable", name, err)
-		}
-		if got := dataKeyRows(t, f.records, ns); !slices.Equal(got[stateCurrent], []string{old}) || len(got) != 1 {
-			t.Errorf("%s: data-key rows after the refused rotation = %x, want only %x current", name, got, old)
+		f.p.setCustody(c)
+		if wraps, err := f.p.wrap(ctx, in...); !isOnly(err, keys.ErrMaterialUnavailable) || wraps != nil {
+			t.Errorf("%s: wrap of %d keys = %d wraps, %v; want none and ErrMaterialUnavailable alone", name, len(in), len(wraps), err)
 		}
 	}
 }
