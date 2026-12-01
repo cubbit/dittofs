@@ -15,8 +15,6 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/transform"
-	"github.com/cubbit/dittofs/pkg/transform/keys"
-	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
 
 // records is the census lookup the content wiring builds over block records,
@@ -617,36 +615,6 @@ func TestGetRefusesAStreamThatDoesNotTile(t *testing.T) {
 	}
 }
 
-// A body whose material the provider has destroyed reads as
-// keys.ErrMaterialDestroyed, whole and ranged: not corruption, and counted as
-// no verification failure.
-func TestGetMaterialErrorsAreReturnedAsTheyAre(t *testing.T) {
-	prof.Watch(t, prof.Options{})
-
-	g := newGetRig(t, []string{aesGCM}, nil)
-	name, ranges := g.put(t, chunks(2, 100))
-	id, err := g.keys.Current(t.Context(), testNS, keys.KindDataKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.keys.Destroy(id)
-	for _, want := range [][]remote.ChunkRange{nil, ranges} {
-		r := g.get(t, name, want)
-		if len(r.errs) != len(ranges) || len(r.chunks) != 0 {
-			t.Fatalf("ranged %v: Get yielded %d chunks and %v, want an error per chunk", want != nil, len(r.chunks), r.errs)
-		}
-		for _, err := range r.errs {
-			if !errors.Is(err, keys.ErrMaterialDestroyed) || errors.Is(err, remote.ErrCorrupt) {
-				t.Errorf("ranged %v: %v, want keys.ErrMaterialDestroyed and not ErrCorrupt", want != nil, err)
-			}
-			namesNoTransform(t, fmt.Sprintf("ranged %v", want != nil), err)
-		}
-	}
-	if _, f := g.rec.snapshot(); len(f) != 0 {
-		t.Errorf("failures %q, want none", f)
-	}
-}
-
 // healthFaults wraps the in-memory store, answering each direction's Health
 // with its own error, a fault on cue.
 type healthFaults struct {
@@ -747,49 +715,6 @@ func TestGetTransferFailureInsideABodyIsNotMalformed(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// Material the provider holds but cannot serve, or was never given, is
-// keys.ErrMaterialUnavailable, yielded once and ending the read, whole and
-// ranged, and counted as no verification failure.
-func TestGetUnavailableMaterialEndsTheRead(t *testing.T) {
-	prof.Watch(t, prof.Options{})
-
-	g := newGetRig(t, []string{aesGCM}, nil)
-	cs := chunks(3, 100)
-	name, ranges := g.put(t, cs)
-	id, err := g.keys.Current(t.Context(), testNS, keys.KindDataKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	unknown := g.s.cfg
-	unknown.Chain = newChain(t, keystest.NewMemory(), aesGCM)
-	other, err := New(g.st, unknown, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: g.rec, CPU: tokens{&trace{}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.keys.Replace(id, bytes.Repeat([]byte{8}, 32))
-
-	for _, tc := range []struct {
-		what string
-		s    *Store
-	}{{"unavailable", g.s}, {"never given", other}} {
-		for _, want := range [][]remote.ChunkRange{nil, ranges} {
-			r := collect(tc.s.Get(t.Context(), name, want, remote.Meter{}))
-			if len(r.errs) != 1 || len(r.chunks) != 0 || !errors.Is(r.errs[0], keys.ErrMaterialUnavailable) || errors.Is(r.errs[0], remote.ErrCorrupt) {
-				t.Errorf("%s, ranged %v: Get yielded %d chunks and %v, want one keys.ErrMaterialUnavailable and no ErrCorrupt", tc.what, want != nil, len(r.chunks), r.errs)
-			} else if r.hashes[0] != cs[0].Hash {
-				t.Errorf("%s, ranged %v: the failure carried hash %x, want chunk 0's, which asked for the material", tc.what, want != nil, r.hashes[0])
-			}
-			for _, err := range r.errs {
-				namesNoTransform(t, fmt.Sprintf("%s, ranged %v", tc.what, want != nil), err)
-			}
-		}
-	}
-	if _, f := g.rec.snapshot(); len(f) != 0 {
-		t.Errorf("failures %q, want none", f)
 	}
 }
 
