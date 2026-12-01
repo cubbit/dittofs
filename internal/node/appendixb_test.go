@@ -924,11 +924,12 @@ var refusingSeeds = []entity.Setting{
 		Key: "identity.netbios_name", Value: []byte(`"not a netbios name"`)},
 	{Scope: entity.SettingScope{Kind: entity.ScopeInstallation},
 		Key: "identity.directory.realm", Value: []byte(`"example.test"`)},
+	{Scope: probeRemote, Key: "remote.block_target", Value: []byte(`"128MiB"`)},
 }
 
 // No section of the node's table prints a reference field's value in a
 // refusal, each section holding one refused, and the reference fields found
-// are the two RFC 18 and Appendix B name.
+// are the three RFC 18 and Appendix B name.
 func TestNoRefusalPrintsAReference(t *testing.T) {
 	t.Parallel()
 
@@ -939,6 +940,7 @@ func TestNoRefusalPrintsAReference(t *testing.T) {
 	want := map[string][]string{
 		"identity":           {"identity.keytab"},
 		"identity.directory": {"identity.directory.bind_credential"},
+		"remote":             {"remote.credential"},
 	}
 	if !maps.EqualFunc(refs, want, slices.Equal) {
 		t.Errorf("reference fields found %v, want %v", refs, want)

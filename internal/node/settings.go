@@ -6,6 +6,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
+	"github.com/cubbit/dittofs/internal/node/content"
 	asettings "github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
@@ -187,11 +188,13 @@ func checkPortsFor[T asettings.Settings](
 
 // newTable is the node's one settings table: every section the node declares,
 // which reconcile reads and the API's write check judges a write by. Each
-// component's section joins it with the component; the adapters' sections
-// carry the port rule, which judges a written port against the other
-// adapter's on the node serving the API (RFC 13 section 6).
+// component's section joins it with the component, but the remote tier's
+// (content.Sections), which join ahead of the remote store so its records
+// can be written (newReaches); the adapters' sections carry the port rule,
+// which judges a written port against the other adapter's on the node
+// serving the API (RFC 13 section 6).
 func newTable(node entity.NodeID) settings.Table {
-	return settings.Table{
+	return append(settings.Table{
 		settings.Of("api", settings.At(entity.ScopeInstallation), apisettings.Defaults(),
 			settings.WriteRole(entity.RoleAdmin)),
 		settings.Of("audit", settings.At(entity.ScopeInstallation), apisettings.AuditDefaults(),
@@ -208,7 +211,7 @@ func newTable(node entity.NodeID) settings.Table {
 			settings.CheckTx(checkPortsFor[smbSection](node))),
 		settings.Of(connectionLimitKey, settings.At(entity.ScopeNode),
 			connLimitSection{Limit: connectionLimit}, settings.SelfKey()),
-	}
+	}, content.Sections()...)
 }
 
 // reach is how the component of one declared section reaches each change of
@@ -271,6 +274,20 @@ func rebuilt() reach {
 // snapshot as they land, are its readers, and mapping it nowhere would
 // refuse every api.* change as applied by nothing while it publishes.
 // Overturned once the api section gains a component the node applies.
+//
+// decision: remote and remote.prefix are read at use though the node
+// composes no remote store, so nothing reads them. A store's client and a
+// namespace's location are built from the published snapshot when the node
+// builds them, and it builds none, so a change has no component to reach,
+// and mapping the sections nowhere would report every store and namespace
+// written refused for a fault no operator can mend. Their bound keys, the
+// bucket and the prefix, are held by the write check alone, and a
+// credential's new version reads as held while no client holds any.
+// Overturned when the node composes the remote store: the store's live keys
+// and its credential's version then need an apply that hands them to the
+// store's one client, so that applied means the client runs them and the
+// version reported is the one it resolved. remote.block_format_version
+// holds one next-write key, which needs no way.
 func newReaches() map[string]reach {
 	return map[string]reach{
 		"api":       usedAt(),
@@ -279,5 +296,8 @@ func newReaches() map[string]reach {
 		adaptersSMB: rebuilt(),
 
 		connectionLimitKey: usedAt(),
+
+		"remote":        usedAt(),
+		"remote.prefix": usedAt(),
 	}
 }
