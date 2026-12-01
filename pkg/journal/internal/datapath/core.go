@@ -294,8 +294,13 @@ type Core struct {
 	filledBytes           atomic.Uint64
 	fillRefused           atomic.Uint64
 	repackedBytes         atomic.Uint64
-	tracer                core.Tracer
-	accountSpy            func(index.HeldDelta)
+	// offeredBytes and markedBytes are the offload counters: the bytes the
+	// offers handed the callers and the bytes the reports marked, the
+	// figures Stats carries and the pass's span names.
+	offeredBytes atomic.Uint64
+	markedBytes  atomic.Uint64
+	tracer       core.Tracer
+	accountSpy   func(index.HeldDelta)
 
 	// stepSpy is a test seam that stands between Account's counter updates, so
 	// a test can read the counters with one applied and the next not.
@@ -1175,6 +1180,14 @@ func (c *Core) FilledBytes() uint64 { return c.filledBytes.Load() }
 // FillRefused returns how many fills were refused as stale since the core was
 // built: the fill_refused counter.
 func (c *Core) FillRefused() uint64 { return c.fillRefused.Load() }
+
+// OfferedBytes returns the dirty bytes the journal's offers have handed their
+// callbacks since the core was built: the offered_bytes counter.
+func (c *Core) OfferedBytes() uint64 { return c.offeredBytes.Load() }
+
+// MarkedBytes returns the bytes the reports inside the journal's offers have
+// marked offloaded since the core was built: the marked_bytes counter.
+func (c *Core) MarkedBytes() uint64 { return c.markedBytes.Load() }
 
 // ReservedBytes returns what open reservations hold and their records have
 // not yet filled: the gauge of the writes a limit admitted and whose pieces

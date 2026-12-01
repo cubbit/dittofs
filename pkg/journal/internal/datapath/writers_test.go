@@ -27,6 +27,7 @@ var taggedWriters = map[string]struct {
 	"internal/datapath/write.go":      {1, "Grant.Wrote", []string{"TestGrant_WroteAndRelease"}},
 	"internal/datapath/fill.go":       {1, "Grant.Wrote", []string{"TestGrant_WroteAndRelease"}},
 	"internal/datapath/removals.go":   {1, "Capacity.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},
+	"internal/datapath/offer.go":      {1, "Capacity.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},
 	"internal/datapath/forget.go":     {1, "Capacity.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},
 	"internal/datapath/offload.go":    {1, "Capacity.Landed", []string{"TestMarkOffloadedAppendsARecordAboveHalf"}},
 	"internal/durability/reappend.go": {1, "durability Config.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},

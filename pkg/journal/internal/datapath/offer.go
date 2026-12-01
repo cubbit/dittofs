@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
 
+	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
@@ -232,6 +234,11 @@ type offloadCall struct {
 	pinned []core.SegmentID
 	ended  *atomic.Bool
 	files  map[core.FileID]*offerFile
+	// offered is the dirty bytes the call's offers carry, and marked the
+	// bytes its reports have marked: the figures the pass's span names.
+	// marked is atomic for the reports the callback may run concurrently.
+	offered int64
+	marked  atomic.Int64
 }
 
 // OffloadMany offers the dirty content of the captured files in one callback
@@ -254,7 +261,7 @@ type offloadCall struct {
 // its Through — no existence commit reached it — is left out of the call
 // whole: it assembles nothing, pins nothing, and the call syncs and offers
 // the rest (RFC 28 section 3.3 stops the offload of the file, not the call).
-func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit, widen int64, fn func(ctx context.Context, offers []Offer, report func(id core.FileID, offloaded []core.Extent) error) error) error {
+func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit, widen int64, fn func(ctx context.Context, offers []Offer, report func(id core.FileID, offloaded []core.Extent) error) error) (err error) {
 	exit, err := beginCall(ctx, s)
 	if err != nil {
 		return err
@@ -306,6 +313,21 @@ func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit
 			syncIDs = append(syncIDs, f.ID)
 		}
 	}
+	for i := range offers {
+		for _, d := range offers[i].Dirty {
+			oc.offered += d.Extent.Len
+		}
+	}
+	if oc.offered > 0 {
+		c.offeredBytes.Add(uint64(oc.offered))
+	}
+	// The pass ends here whatever follows: the reader and every report left
+	// refuse after, and the span carries the pass's figures with the error
+	// it ended on.
+	defer func() {
+		oc.ended.Store(true)
+		c.spanOffloadPass(ctx, oc, err)
+	}()
 
 	// The offered records are synced before the callback is called, so a
 	// crash while the callback runs cannot lose the bytes it was offered.
@@ -324,8 +346,27 @@ func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit
 	err = fn(ctx, offers, func(id core.FileID, offloaded []core.Extent) error {
 		return oc.report(id, offloaded)
 	})
-	oc.ended.Store(true)
 	return err
+}
+
+// spanOffloadPass ends one offload pass with its span, when a tracer is
+// wired: one offload_pass naming the files the pass offered, the bytes it
+// offered and the bytes its reports marked, ending with the error the pass
+// returned.
+//
+// decision: like Repack's, the span opens with the pass's outcome rather
+// than around its work, because a tracer takes its attributes at the span's
+// start and the marked bytes exist only at the end. Overturned by a tracer
+// whose ending carries its attributes, which would wrap the callback instead.
+func (c *Core) spanOffloadPass(ctx context.Context, oc *offloadCall, err error) {
+	if c.tracer == nil {
+		return
+	}
+	_, end := c.tracer(ctx, core.SpanOffloadPass,
+		slog.Int("files", len(oc.files)),
+		slog.Int64("offered_bytes", oc.offered),
+		slog.Int64("marked_bytes", oc.marked.Load()))
+	end(err)
 }
 
 // assemble gathers one captured file's offer: the dirty extents at or below
@@ -770,8 +811,20 @@ func (oc *offloadCall) release() {
 // which the offer covers is rejected with ErrNotOffered, and the whole
 // report is judged before it marks anything, so a refused one marks nothing
 // and one accepted later does not depend on it. A report marking k extents
-// costs O(k log n) loads over a file holding n extents, never a walk of the
-// file's others. Once the callback has returned it fails with ErrOfferEnded.
+// costs O(k log n) over a file holding n extents, through the index, and
+// finds each reported extent in the offer by a search of the placements it
+// was given — never a walk of the offer's or the file's other extents. A
+// placement whose record the assembly found corrupt answers unoffered, so no
+// report ever marks it. Once the callback has returned it fails with
+// ErrOfferEnded.
+//
+// Marking appends one offloaded record per extent it marks, naming the file,
+// the extent and the newest version it marks there. The record is drawn on
+// the reserved headroom and is not synced on write: a crash may lose it and
+// the bits with it, the safe direction, the extents offered again. Below
+// half the headroom it appends none and sets the bits in memory only, and so
+// it does on a read-only journal, over which offload goes on uploading. A
+// failed append answers its error and marks nothing.
 func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	if oc.ended.Load() {
 		return core.ErrOfferEnded
@@ -780,57 +833,153 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	if !ok {
 		return core.ErrNotOffered // a file the call never captured
 	}
-	// covered holds the offer's touching ground, in offset order: its dirty
-	// extents at their versions, and its neighbours, which a report names
-	// but never marks.
-	type covered struct {
-		e         core.Extent
-		v         core.Version
-		neighbour bool
+	marks, err := intersected(f.served, offloaded)
+	if err != nil || len(marks) == 0 {
+		return err
 	}
-	var cover []covered
-	for i := range f.served {
-		p := &f.served[i]
-		cover = append(cover, covered{p.extent, p.version, !p.dirty})
-	}
-	slices.SortFunc(cover, func(a, b covered) int { return cmp.Compare(a.e.Off, b.e.Off) })
+	c := oc.c
+	// Marking holds the file's append domain, so the deltas of one file
+	// apply in one order with its writes' and the dirty-file list keeps its
+	// entry. No sync and no wait runs under the domain.
+	unlock := c.domains.Lock(id)
+	defer unlock()
 
-	var mark []covered
+	// Every record is appended before any bit is set, so a report whose
+	// append fails marks nothing, as its contract reads.
+	//
+	// decision: the records that landed before a later append failed stay
+	// on disk with nothing marked in memory, and a crash folds them as
+	// marks — the safe direction: the block had committed, or the callback
+	// would not have reported it, so its extents become evictable rather
+	// than lost. Overturned by a caller that re-uploads an extent whose
+	// report failed and needs its re-offer to include what an earlier
+	// failed report's records cover.
+	for i := range marks {
+		if err := c.appendOffloaded(oc, id, marks[i]); err != nil {
+			return err
+		}
+	}
+	var marked int64
+	for i := range marks {
+		hd, n, err := c.index.MarkOffered(id, marks[i].e, marks[i].v, marks[i].v)
+		if err != nil {
+			return err // unreachable: the marking's update never refuses
+		}
+		c.Account(hd)
+		marked += n
+	}
+	if marked > 0 {
+		c.markedBytes.Add(uint64(marked))
+		oc.marked.Add(marked)
+	}
+	return nil
+}
+
+// appendOffloaded writes the offloaded record of one mark the report is about
+// to apply: one extent of file id, at the version the mark names, on the
+// caller's own stream. A headroom below half answers the admission with no
+// record to append, and a read-only journal with its own refusal; both leave
+// the bits to be set in memory alone, as the report's rule reads. The record
+// is registered with the liveness tracker at its placement, so a repack
+// carries it forward while it decides the bit of a held or retained extent,
+// and counts in its share's used bytes like any header-only record. A refused
+// or failed append refunds what it drew and answers its error, having marked
+// nothing: the caller has not set the bits yet.
+func (c *Core) appendOffloaded(oc *offloadCall, id core.FileID, m reportMark) error {
+	draw, err := c.headroom.Admit(capacity.Offloaded)
+	if err != nil {
+		if errors.Is(err, core.ErrJournalReadOnly) {
+			return nil // the bits in memory only: offload goes on read-only
+		}
+		return err
+	}
+	if !draw.Append {
+		return nil // below half the headroom: no record, the bits in memory
+	}
+	seq, err := c.counters.NextSeq()
+	if err != nil {
+		c.headroom.Refund(draw)
+		return err
+	}
+	pl, err := c.streams.For(id).Append(format.RecordHeader{
+		Kind:    format.KindOffloaded,
+		File:    id,
+		Extent:  m.e,
+		Seq:     seq,
+		Version: m.v,
+		Tag:     oc.s.Tag,
+	}, format.RecordBody{})
+	if err != nil {
+		c.headroom.Refund(draw)
+		return err
+	}
+	c.headroom.Drawn(draw, pl.Loc.Segment)
+	c.cap.Landed(oc.s.Tag, pl.Loc.Len)
+	c.liveness.Register(reclaim.Rec{
+		Kind: format.KindOffloaded,
+		File: id,
+		Seg:  pl.Loc.Segment,
+		Ext:  m.e,
+		// The pair the drop test compares this record by, and its own
+		// sequence number: the liveness of an offloaded record is its
+		// deciding of a bit, and its registration reaches the copy a repack
+		// carries through the place its append reported.
+		Pair: index.Numbers{Version: m.v, Seq: seq},
+		Seq:  seq,
+		Tag:  oc.s.Tag,
+		Loc:  pl.Loc,
+	})
+	return nil
+}
+
+// reportMark is one extent a report marks, at the version the offer carried
+// where it lies.
+type reportMark struct {
+	e core.Extent
+	v core.Version
+}
+
+// intersected returns the marks a report of offloaded makes over the offer's
+// served placements, or core.ErrNotOffered for an extent none of them
+// covers: the parts of each reported extent that overlap a dirty placement,
+// at that placement's version. The placements are disjoint and sorted by
+// offset, so each reported extent finds its first overlap by a binary search
+// and walks only the placements it cuts — never the offer's others, however
+// many it holds. A placement whose record did not verify is passed over as
+// unoffered: no byte of it was ever served, and no report may mark it.
+func intersected(served []offerPlacement, offloaded []core.Extent) ([]reportMark, error) {
+	var marks []reportMark
 	for _, r := range offloaded {
 		if r.Len <= 0 {
 			continue // nothing to mark: the caller's own tautology
 		}
+		end := r.Off + r.Len
+		i, _ := slices.BinarySearchFunc(served, r.Off,
+			func(p offerPlacement, off int64) int { return cmp.Compare(p.extent.Off+p.extent.Len, off) })
 		touched := false
-		for _, c := range cover {
-			lo, hi := max(r.Off, c.e.Off), min(r.Off+r.Len, c.e.Off+c.e.Len)
+		for ; i < len(served) && served[i].extent.Off < end; i++ {
+			p := &served[i]
+			if p.bad {
+				continue // unoffered: the record does not verify
+			}
+			lo, hi := max(r.Off, p.extent.Off), min(end, p.extent.Off+p.extent.Len)
 			if lo >= hi {
+				// The placement only touches the report's edge. The search
+				// starts here rather than past it, and a covering placement
+				// may sit flush at either end.
 				continue
 			}
 			touched = true
-			if !c.neighbour {
-				mark = append(mark, covered{core.Extent{Off: lo, Len: hi - lo}, c.v, false})
+			if !p.dirty {
+				continue // a neighbour: touched but never marked
 			}
+			marks = append(marks, reportMark{e: core.Extent{Off: lo, Len: hi - lo}, v: p.version})
 		}
 		if !touched {
-			return core.ErrNotOffered
+			return nil, core.ErrNotOffered
 		}
 	}
-	if len(mark) == 0 {
-		return nil
-	}
-	// Marking holds the file's append domain, so the deltas of one file
-	// apply in one order with its writes' and the dirty-file list keeps its
-	// entry. The marking is index work alone: no I/O runs under the domain.
-	unlock := oc.c.domains.Lock(id)
-	defer unlock()
-	for _, m := range mark {
-		hd, err := oc.c.index.MarkOffered(id, m.e, m.v, m.v)
-		if err != nil {
-			return err
-		}
-		oc.c.Account(hd)
-	}
-	return nil
+	return marks, nil
 }
 
 // PinnedSegments is the number of segments running offers pin, once per

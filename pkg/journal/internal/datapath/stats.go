@@ -173,6 +173,7 @@ func (c *Core) Stats() Stats {
 
 	s.Counters = Counters{
 		WrittenBytes: c.WrittenBytes(), FilledBytes: c.FilledBytes(), FillRefused: c.FillRefused(),
+		OfferedBytes: c.OfferedBytes(), MarkedBytes: c.MarkedBytes(),
 		FreedBytes:         c.retirer.Counters().FreedBytes,
 		RepackedBytes:      c.repackedBytes.Load(),
 		ReservationRefused: c.cap.RefusedCount(),
