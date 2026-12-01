@@ -179,7 +179,7 @@ type Locking interface {
 	// TestLock is the lock that would refuse o's lock of r, or nil. A zero
 	// Client, in c and in o, is a caller that holds nothing: it needs no
 	// record, meets every lock over r as another's and still meets grace's
-	// refusal.
+	// refusal. While a recall the lock would make runs, it is ErrDelay.
 	TestLock(ctx context.Context, c Call, ref OpenRef, o LockOwner, r ByteRange, exclusive bool) (*Lock, error)
 	// Unlock releases o's rs in order, stopping at the first range not
 	// held with ErrRangeNotLocked, and answers the lock state's new seqid;
