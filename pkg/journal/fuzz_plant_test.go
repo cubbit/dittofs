@@ -82,6 +82,12 @@ const plantSeed = `write(share=0, file=0, off=0, len=2048, pattern=0x01)
 sync(share=0, file=0)
 read(share=0, file=0, off=0, len=2048)`
 
+// plantCrashSeed syncs a write and loses the journal's unsynced storage: what
+// the sync proved must come back.
+const plantCrashSeed = `write(share=0, file=0, off=0, len=2048, pattern=0x01)
+sync(share=0, file=0)
+crash()`
+
 // plantChild marks the process that runs the corrupted program and is meant
 // to fail.
 const plantChild = "JOURNAL_FUZZ_PLANTED_CHILD"
@@ -125,6 +131,25 @@ type faultyFootprint struct {
 	model.Target
 	fault string
 	reads int
+}
+
+// Share serves a handle whose sync answers without making anything durable,
+// under the skipped_sync fault.
+func (f *faultyFootprint) Share(i int) model.Handle {
+	h := f.Target.Share(i)
+	if f.fault == "skipped_sync" {
+		return skippedSyncHandle{h}
+	}
+
+	return h
+}
+
+// skippedSyncHandle is a handle whose Sync reports success and does nothing:
+// the model holds the synced bytes as durable, the journal does not.
+type skippedSyncHandle struct{ model.Handle }
+
+func (skippedSyncHandle) Sync(context.Context, ...journal.FileID) ([]journal.SyncMark, error) {
+	return nil, nil
 }
 
 func (f *faultyFootprint) Footprint() (int64, int64, int64, error) {
@@ -191,7 +216,11 @@ func plantedFootprint(fault string) fuzz.Target[*world, *model.Model] {
 func TestJournalFuzzInvariantsFindPlantedFaults(t *testing.T) {
 	if fault := os.Getenv(plantChild); fault != "" {
 		bad := plantedFootprint(fault)
-		fuzz.Deterministic(t, bad, fuzz.Seed(bad, plantSeed))
+		seed := plantSeed
+		if fault == "skipped_sync" {
+			seed = plantCrashSeed
+		}
+		fuzz.Deterministic(t, bad, fuzz.Seed(bad, seed))
 
 		return
 	}
@@ -201,6 +230,7 @@ func TestJournalFuzzInvariantsFindPlantedFaults(t *testing.T) {
 		"storage_total": "a segment file is left outside the journal's accounts",
 		"losses_order":  "each event is reported once, in order",
 		"losses_reread": "a read takes none away",
+		"skipped_sync":  "held by a synced write at v1, but the journal reports them missing: a synced write was lost",
 	} {
 		t.Run(fault, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestJournalFuzzInvariantsFindPlantedFaults$", "-test.timeout=2m")
@@ -209,7 +239,8 @@ func TestJournalFuzzInvariantsFindPlantedFaults(t *testing.T) {
 			if err == nil {
 				t.Fatalf("the planted %s fault was not found: the program passed:\n%s", fault, out)
 			}
-			if !strings.Contains(string(out), "invariant: ") || !strings.Contains(string(out), want) {
+			// The skipped sync is the content comparison's to find, the rest an invariant's.
+			if (fault != "skipped_sync" && !strings.Contains(string(out), "invariant: ")) || !strings.Contains(string(out), want) {
 				t.Errorf("the failure output does not name the invariant's %q:\n%s", want, out)
 			}
 			t.Logf("the corrupted program failed as planted:\n%s", out)
