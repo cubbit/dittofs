@@ -41,10 +41,6 @@ const (
 	maxKeysObject = 256 << 10
 )
 
-// stateRetiring is an export key a rotation has replaced while a location
-// still holds objects under it (RFC 5 Appendix B.3).
-const stateRetiring = "retiring"
-
 var (
 	errKeysObjectTooLarge = errors.New("provider: keys object too large")
 	errKeysObjectInvalid  = errors.New("provider: keys object invalid")

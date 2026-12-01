@@ -15,10 +15,13 @@ import (
 // Appendix B.2).
 const keyLen = 32
 
-// The key record states the read path tells apart (RFC 5 Appendix B.2).
-// retiring and retired records are served by Get like current ones.
+// The key record states RFC 5 Appendix B.2 names. Retired records, and
+// retiring export keys, are served by Get like current ones.
 const (
-	stateCurrent   = "current"
+	stateCurrent = "current"
+	// stateRetiring is an export key a rotation has replaced while a location
+	// still holds objects under it (RFC 5 Appendix B.3); no other kind holds it.
+	stateRetiring  = "retiring"
 	stateRetired   = "retired" // replaced by a rotation, still served to decode what it sealed
 	stateDestroyed = "destroyed"
 )
@@ -502,12 +505,13 @@ func installedFor(set map[slot]*entry, e *entry) *entry {
 // open decodes row's record of ns, whose records are set, and returns its key,
 // unwrapped when it is wrapped, and its recorded fingerprint, which the key
 // must match. A state RFC 5 does not name, corrupted or written by a later
-// version, opens nothing.
+// version, opens nothing, nor does retiring on any kind but an export key.
 func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot]*entry, row Row) ([]byte, [32]byte, error) {
-	switch row.State {
-	case stateCurrent, stateRetiring, stateRetired:
+	switch {
+	case row.State == stateCurrent, row.State == stateRetired:
+	case row.State == stateRetiring && row.Kind == kindExportKey:
 	default:
-		return nil, [32]byte{}, fmt.Errorf("%w: a record in state %q", errKeyRecord, row.State)
+		return nil, [32]byte{}, fmt.Errorf("%w: a %s in state %q", errKeyRecord, row.Kind, row.State)
 	}
 	rec, err := decodeKeyRecord(row.Record)
 	if err != nil {

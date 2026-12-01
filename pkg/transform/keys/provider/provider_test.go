@@ -1126,10 +1126,11 @@ func (v statesAs) Load(ctx context.Context, ns entity.NamespaceID) ([]Row, error
 	return rows, err
 }
 
-// A record in a state RFC 5 does not name is never served: Get answers
+// A record in a state RFC 5 does not name, or a data key in retiring, which
+// only an export key holds, is never served: Get answers
 // ErrMaterialUnavailable alone and no key, while the same record read as
-// retired or retiring is served. A provider that serves any state but
-// destroyed fails here.
+// retired is served. A provider that serves any state but destroyed fails
+// here.
 func TestARecordInAnUnnamedStateIsNotServed(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -1144,7 +1145,7 @@ func TestARecordInAnUnnamedStateIsNotServed(t *testing.T) {
 		serve bool
 	}{
 		{stateRetired, true},
-		{stateRetiring, true},
+		{stateRetiring, false},
 		{"pending", false},
 		{"", false},
 	} {
