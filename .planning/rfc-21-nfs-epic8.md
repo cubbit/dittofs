@@ -134,7 +134,7 @@ Also in scope, since the maintainer settled them here:
   Their producers here are T8.4 (`nfs_sessions`, `adapter_record_replays_total`), T8.5
   (`nfs_slots_in_use`, `nfs_badsession_total`) and T8.2 (`adapter_record_decode_failures_total`);
   each adds its series once that settles, about 0.5 man-days each, inside its figure. Two counters
-  RFC 21 §14 does not name sit beside `core`'s `adapter_replay_hits_total{protocol="nfs3"}`, so a
+  RFC 21 §14 now names sit beside `core`'s `adapter_replay_hits_total{protocol="nfs3"}`, so a
   systematic over-refusal shows: `nfs_conn_not_bound_total`, every
   `NFS4ERR_CONN_NOT_BOUND_TO_SESSION` answered (T8.5's bind refusals, T8.9's `DESTROY_SESSION`),
   and `nfs_retry_uncached_total`, every `NFS4ERR_RETRY_UNCACHED_REP` answered, a resend of a
@@ -225,7 +225,7 @@ numbered so that subtasks and tests can cite them.
 | R17 | `EXCHANGE_ID` sets `EXCHGID4_FLAG_USE_NON_PNFS` and, on a single node, never `EXCHGID4_FLAG_USE_PNFS_MDS` or `EXCHGID4_FLAG_USE_PNFS_DS` | MUST NOT | RFC 21 §3.3, §12 (N20) | T8.3 |
 | R18 | Everything `EXCHANGE_ID`, `SETCLIENTID` and `DESTROY_CLIENTID` decide is in the durable client record, never in one node's memory, a proposal before its confirm excepted | MUST | RFC 21 §3.3, §11.4, §12 (N18) | T8.3, T8.9 |
 | R19 | §13's "§3.5 confirm *(1 node)*": a confirm from another principal `NFS4ERR_CLID_INUSE` over both minor versions, an `EXCHANGE_ID` for a confirmed owner from another principal `NFS4ERR_CLID_INUSE`, and a confirmed NFSv4.0 client's repeated `SETCLIENTID` with a new callback confirmed with its client ID unchanged and the callback taken; and the single-node steps of "§3.5 confirm", 10^4 confirm verifiers all distinct among them | test row | RFC 21 §13 | T8.3, T8.4, T8.10 |
-| R20 | §13's "§3.3 one name, two principals *(1 node)*", over `EXCHANGE_ID` and over `SETCLIENTID`, as batch two's RFC 21 pull request amends it (§9): the first principal's proposal confirmed, then the second's `NFS4ERR_CLID_INUSE` with no `Pending`; before a confirm, a second principal's proposal for a new name replaces the first's (D3) | test row | RFC 21 §13; RFC 14 §2.9 (rule 2), L38 | T8.3, T8.10 |
+| R20 | §13's "§3.3 one name, two principals *(1 node)*", over `EXCHANGE_ID` and over `SETCLIENTID`, as batch two's RFC 21 pull request amends it (§9): the first principal's proposal confirmed, then the second's `NFS4ERR_CLID_INUSE` with no `Pending`; before a confirm, a second principal's proposal for a new name replaces the first's (D3), whose `CREATE_SESSION` or `SETCLIENTID_CONFIRM` is then `NFS4ERR_STALE_CLIENTID` | test row | RFC 21 §13; RFC 14 §2.9 (rule 2), L38 | T8.3, T8.10 |
 
 **Sessions and `CREATE_SESSION`**
 

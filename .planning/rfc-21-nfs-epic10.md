@@ -723,7 +723,7 @@ internal/adapter/adaptertest/nfsclient/
   - "§5.2 delegation stateid" over a delegation `OPEN` offered: the `READ`, `WRITE` and `SETATTR`
     arm for a stateid of the grant type is E9's T9.9, `vfs.Delegated(g, fh)` with the current
     filehandle and no other check in the adapter (R18); this subtask runs the row over it, with
-    bob's refused `WRITE` under a write delegation rather than the RFC row's read one (Q4).
+    bob's refused `WRITE` under a write delegation, as the RFC row now has it (Q4).
   - A `WRITE`, or a `SETATTR` of the size, under a read delegation's stateid refused
     `NFS4ERR_OPENMODE` before any authorisation (R37): RFC 17 §3.1's `StateError` `OpenMode`, Q4's (a).
   - `ops/v4/errors.go`: `ErrState` (`NoRecall`) at `NFS4ERR_SERVERFAULT`, by its own row.
@@ -1048,7 +1048,7 @@ request making their RFC 21 text. Each recommended option is written in place ab
     to open state and two RFCs. Another node's `ChannelDown` never reaches this copy, which is
     loaded when the client becomes known here and changed only by this node: single-node only, its
     refresh from the record in the cluster row (D5).
-  - Under (a) or (b) `SEQUENCE` answers from a cached copy, and RFC 21 §11.4 ends "the adapter reads
+  - Under (a) or (b) `SEQUENCE` answers from a cached copy, and RFC 21 §11.4 ended "the adapter reads
     the record through the service on every decision that needs it and never answers from a copy it
     holds", so either needs a sentence in RFC 21 §3.4, which batch two's RFC 21 pull request writes
     for (b): under (a), the flag up to one renewal interval stale from another node; under (b), the flag
