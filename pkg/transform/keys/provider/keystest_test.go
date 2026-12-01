@@ -402,7 +402,11 @@ func encodings(secret []byte) map[string]string {
 	var jb bytes.Buffer
 	slog.New(slog.NewJSONHandler(&jb, nil)).Info("", "k", string(secret))
 	out := strings.TrimSpace(jb.String())
-	j := out[strings.Index(out, `"k":"`)+len(`"k":"`) : len(out)-len(`"}`)]
+	i := strings.Index(out, `"k":"`)
+	if i < 0 {
+		panic("slog's JSONHandler wrote no k attribute: " + out)
+	}
+	j := out[i+len(`"k":"`) : len(out)-len(`"}`)]
 	return map[string]string{
 		"raw":               string(secret),
 		"hex":               hex.EncodeToString(secret),
@@ -664,14 +668,14 @@ func TestStatusUnknownThenRefused(t *testing.T) {
 	}
 }
 
-// encodings finds a key in what slog's text handler writes for it, as an
-// attribute and formatted into a message, so the leak test's search covers
-// that handler's escaping. A form missing from encodings fails here.
-func TestEncodingsFindATextHandlersKey(t *testing.T) {
+// encodings finds a key in what slog's text and JSON handlers write for it, as
+// an attribute and formatted into a message, so the leak test's search covers
+// both handlers' escaping. A form missing from encodings fails here.
+func TestEncodingsFindAHandlersKey(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	found := func(out string, secret []byte) bool {
-		for _, needle := range encodings(secret) {
+	found := func(out string, needles map[string]string) bool {
+		for _, needle := range needles {
 			if strings.Contains(out, needle) {
 				return true
 			}
@@ -695,7 +699,7 @@ func TestEncodingsFindATextHandlersKey(t *testing.T) {
 		for h, handler := range handlers {
 			var out bytes.Buffer
 			write(slog.New(handler(&out)))
-			if !found(out.String(), secret) {
+			if !found(out.String(), encodings(secret)) {
 				t.Errorf("%s through the %s handler: no form of encodings found the key in %q", name, h, out.String())
 			}
 		}
@@ -707,10 +711,11 @@ func TestEncodingsFindATextHandlersKey(t *testing.T) {
 		if _, err := rand.Read(k); err != nil {
 			t.Fatal(err)
 		}
+		needles := encodings(k)
 		for h, handler := range handlers {
 			var out bytes.Buffer
 			slog.New(handler(&out)).Info("m", "k", string(k))
-			if !found(out.String(), k) {
+			if !found(out.String(), needles) {
 				t.Fatalf("random key %d through the %s handler: no form of encodings found %x in %q", i, h, k, out.String())
 			}
 		}
