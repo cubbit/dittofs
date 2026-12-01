@@ -393,12 +393,6 @@ func (n *Node) keepSettings(
 		withheld[prefix] = true
 	}
 
-	for prefix, path := range r.reaches {
-		if path.unheld {
-			withheld[prefix] = true
-		}
-	}
-
 	for _, f := range identityRefusals {
 		if prefix := n.sectionOf(f.rec.Record); prefix != "" {
 			withheld[prefix] = true

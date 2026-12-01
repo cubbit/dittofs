@@ -1118,14 +1118,13 @@ func TestAReferenceTheSectionNoLongerNamesLeavesTheStatus(t *testing.T) {
 	}
 }
 
-// A remote store whose credential does not open runs no value and its rows
-// are reported refused. Catches a store published over a credential that
-// cannot be read. A second store whose credential opens is held and
-// refused with it, the ceiling the secrets pass names: the pass refuses by
-// section, and the remote store's section holds every store. Want none
-// refused and its value run, once the pass refuses one store alone
-// (RFC 13 §6).
-func TestAStoreCredentialThatDoesNotOpenRefusesEveryStore(t *testing.T) {
+// A remote store whose credential does not open stops no store: no row of it
+// or of a second store, whose credential opens, is refused, and both run
+// their values, since no client holds a store's credential and the secrets
+// pass does not read one nobody holds. Catches one store's broken secret
+// stopping every store (RFC 13 section 6), and a pass that reads, and so
+// reports or marks moved, a secret no component resolves.
+func TestAStoreCredentialThatDoesNotOpenStopsNoStore(t *testing.T) {
 	h := nodetest.New(t)
 	started(t, h)
 
@@ -1181,14 +1180,23 @@ func TestAStoreCredentialThatDoesNotOpenRefusesEveryStore(t *testing.T) {
 	}
 
 	for _, st := range [][16]byte{bad, good} {
-		if got := slices.Sorted(slices.Values(refused[st])); !slices.Equal(got, []string{"remote.bucket", "remote.credential", "remote.endpoint"}) {
-			t.Errorf("the rows refused of store %c: %v, want its three", st[0], got)
+		if got := refused[st]; len(got) != 0 {
+			t.Errorf("the rows refused of store %c: %v, want none", st[0], got)
 		}
 	}
 
+	runs := map[[16]byte]bool{}
 	for _, ch := range settings.Diff(nil, h.Node().Settings()) {
-		if ch.Section == "remote" {
-			t.Errorf("the snapshot runs %s of store %c, want no store run while one's credential does not open", ch.Key, ch.Scope.ID[0])
+		if ch.Key == "remote.endpoint" {
+			runs[ch.Scope.ID] = true
 		}
+	}
+
+	if !runs[good] || !runs[bad] {
+		t.Errorf("the stores whose endpoint the snapshot runs: the one that opens %v, the one that does not %v; want both", runs[good], runs[bad])
+	}
+
+	if got := h.Node().ReportedSecrets(); len(got) != 0 {
+		t.Errorf("the node reports %d secrets held, want none: no client holds a store's credential", len(got))
 	}
 }

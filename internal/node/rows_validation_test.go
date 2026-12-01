@@ -115,9 +115,9 @@ func under(prefix, named, value, fragment string) rowFixture {
 // naming no secret passes the reconcile today, the password is resolved only at
 // each dial, and the API cannot build one, so the row asserts nothing the
 // develop tree fails over code this test does not own. The remote store's
-// credential is pinned by no fragment either, for the keytab's reason, and
-// its endpoint and credential are refused at the API by the setting route
-// itself, which leaves both to the store's own routes, as the keytab's is.
+// credential holds none for the same reason, and its endpoint and credential
+// are refused at the API by the setting route itself, which leaves both to
+// the store's own routes, as the keytab's is.
 // Every other key of the remote store is refused by its section's Validate,
 // which names the field by its json name and never the row, so the detail is
 // asked for that name; the bucket's and the prefix's rules are judged before
@@ -389,7 +389,8 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "remote", key: "remote.credential", at: entity.ScopeRemote,
-		out:   rowFixture{value: `[26,0,0,0,0,0,0,0,0,0,0,0,0,0,0,27]`},
+		out: rowFixture{none: "a reference naming no secret passes the reconcile today " +
+			"(no client holds a store's credential, so no pass reads it, and the API cannot build one)"},
 		wrong: is(`7`, "must be a secret reference"),
 	},
 	{

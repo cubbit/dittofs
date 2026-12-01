@@ -245,8 +245,8 @@ type reach struct {
 	// restart.
 	rebuilds bool
 	// unheld is set when no component holds the section's secrets: the
-	// versions the secrets pass reads of them are never reported held, so
-	// no older version is pruned on this node's word.
+	// secrets pass does not read them, so no version is reported held and
+	// no older one is pruned on this node's word.
 	unheld bool
 }
 
@@ -284,14 +284,17 @@ func rebuilt() reach {
 // Overturned once the api section gains a component the node applies.
 //
 // decision: remote and remote.prefix are read at use, and remote's
-// credential is reported held by nobody, because the node composes no remote
-// store: no client exists for a change to reach, and mapping the sections
-// nowhere would report every store and namespace refused for a fault no
-// operator can mend. The write check alone holds the bucket and the prefix.
-// Overturned when the node composes the remote store: every key but the
-// next-write ones then needs an apply to the store's one client, a bucket or
-// prefix changed on a store holding nothing among them, and the credential
-// is reported at the version that client resolved.
+// credential is read by no pass and reported held by nobody, because the
+// node composes no remote store: no client exists for a change to reach,
+// and mapping the sections nowhere would report every store and namespace
+// refused for a fault no operator can mend. The write check alone holds the
+// bucket and the prefix, and a credential is judged only where it is sealed.
+// Overturned when the node composes the remote store, or a live key a
+// component must run joins remote: every key but the next-write ones then
+// needs an apply to the store's one client, a bucket or prefix changed on a
+// store holding nothing among them, and the pass reads each store's
+// credential again, refusing one that does not open for its store alone and
+// reporting the version that client resolved.
 // remote.block_format_version holds one next-write key and needs no way.
 func newReaches() map[string]reach {
 	return map[string]reach{
