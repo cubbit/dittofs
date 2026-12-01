@@ -703,9 +703,11 @@ func TestRotateDataKeyRefusesAKeyDestroyedMidWrite(t *testing.T) {
 	}
 }
 
-// A rotation whose records cannot be read is ErrMaterialUnavailable alone,
-// carrying the view's error, as a read of the same records is. A rotation that
-// returns the view's error unclassified fails here.
+// A rotation of either kind, or a creation, whose records cannot be read is
+// ErrMaterialUnavailable alone, carrying the view's error, as a read of the
+// same records is; one whose ctx has ended is that ctx's error, unclassed. A
+// call that returns the view's error unclassified, or reports a caller's
+// cancel as missing material, fails here.
 func TestARotationOverUnreadableRecordsIsUnavailable(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -717,10 +719,21 @@ func TestARotationOverUnreadableRecordsIsUnavailable(t *testing.T) {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := f.p.RotateDataKey(ended, ns); !errors.Is(err, context.Canceled) || errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateDataKey with an ended ctx = %v, want context.Canceled and not ErrMaterialUnavailable", err)
+	}
+
 	records.fail.Store(true)
 	_, rotateErr := f.p.RotateDataKey(ctx, ns)
 	_, getErr := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "absent"})
-	for name, err := range map[string]error{"RotateDataKey": rotateErr, "Get": getErr} {
+	for name, err := range map[string]error{
+		"RotateDataKey":   rotateErr,
+		"Get":             getErr,
+		"RotateMasterKey": f.p.RotateMasterKey(ctx),
+		"CreateKeys":      f.p.CreateKeys(ctx, entity.NewNamespaceID(), true),
+	} {
 		if !isOnly(err, keys.ErrMaterialUnavailable) || !errors.Is(err, errOutage) {
 			t.Errorf("%s over records that cannot be read = %v, want ErrMaterialUnavailable alone and the outage", name, err)
 		}

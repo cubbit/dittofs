@@ -263,6 +263,27 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 	}
 }
 
+// loadRecords is ns's key records. A failed read is ErrMaterialUnavailable,
+// unless ctx has ended: a caller's cancel says nothing of the material, so its
+// error is returned unclassed.
+//
+// decision: load keeps classing a cancelled read ErrMaterialUnavailable beside
+// the ctx error, as Get and Current have always answered, and does not use
+// this; missUnlessCancelled keeps that cancel out of Status. Move load onto
+// it if a read's caller must ever tell a cancel from missing material by the
+// class alone.
+func (p *Provider) loadRecords(ctx context.Context, ns entity.NamespaceID) ([]Row, error) {
+	rows, err := p.records.Load(ctx, ns)
+	switch {
+	case err == nil:
+		return rows, nil
+	case ctx.Err() != nil:
+		return nil, fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+	default:
+		return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+	}
+}
+
 // missUnlessCancelled records id unavailable after a failed load, unless the
 // load stopped because ctx ended: a caller's cancel says nothing of the
 // material, and must not reach the health condition.

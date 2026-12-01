@@ -25,16 +25,16 @@ import (
 // A namespace with no data key, a non-encrypting one, is ErrUnknownMaterial
 // and gains none; one whose data key is destroyed is ErrMaterialDestroyed and
 // its record stays destroyed; with the key-file escrow gate shut it is
-// ErrNotEscrowed; records that cannot be read are ErrMaterialUnavailable, as a
-// read classes them. Each is refused before any wrap when the records show it
+// ErrNotEscrowed; records that cannot be read are ErrMaterialUnavailable, and
+// an ended ctx its own error, as loadRecords classes them. Each is refused before any wrap when the records show it
 // at the call; a data key destroyed after that is refused by the write, its
 // wrap counted, as the wrap count allows. A new wrap that does not open to its
 // key is ErrMaterialUnavailable and writes no record; under a key file its
 // wrap is still counted.
 func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (keys.MaterialID, error) {
-	rows, err := p.records.Load(ctx, ns)
+	rows, err := p.loadRecords(ctx, ns)
 	if err != nil {
-		return keys.MaterialID{}, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+		return keys.MaterialID{}, err
 	}
 	if _, err := currentOf(ns, newSet(rows, nil), keys.KindDataKey); err != nil {
 		return keys.MaterialID{}, err
@@ -298,9 +298,9 @@ func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows
 	}
 	foreign, undecoded := 0, 0
 	for _, ns := range nss {
-		rows, err := p.records.Load(ctx, ns)
+		rows, err := p.loadRecords(ctx, ns)
 		if err != nil {
-			return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+			return err
 		}
 		owned, ownErr := p.ownsAny(ns, rows)
 		switch {
@@ -330,9 +330,9 @@ func (p *Provider) listsServed(ctx context.Context, served, nss []entity.Namespa
 		if _, ok := listed[ns]; ok {
 			continue
 		}
-		rows, err := p.records.Load(ctx, ns)
+		rows, err := p.loadRecords(ctx, ns)
 		if err != nil {
-			return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+			return err
 		}
 		if len(rows) > 0 {
 			return fmt.Errorf("provider: namespace %s whose keys this provider serves is not listed under store %x", ns, p.store)
@@ -428,8 +428,8 @@ func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row
 		if !errors.Is(err, errStaleRewrap) {
 			return err
 		}
-		if rows, err = p.records.Load(ctx, ns); err != nil {
-			return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		if rows, err = p.loadRecords(ctx, ns); err != nil {
+			return err
 		}
 	}
 }

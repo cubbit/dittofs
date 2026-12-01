@@ -57,9 +57,9 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 		kinds = append(kinds, keys.KindDataKey, keys.KindChunkingKey)
 	}
 
-	existing, err := p.records.Load(ctx, ns)
+	existing, err := p.loadRecords(ctx, ns)
 	if err != nil {
-		return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		return err
 	}
 	if len(existing) > 0 {
 		return holds(ns, existing, kinds, encrypts)
