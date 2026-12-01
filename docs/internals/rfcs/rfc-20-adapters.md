@@ -3196,6 +3196,11 @@ func (c *Conn) Keep() (release func())
 // duplicate-request cache keys on.
 func (c *Conn) Remote() netip.Addr
 
+// Local is the address the client reached, unmapped and without its port:
+// the address the socket was accepted on, on a listener bound to the
+// unspecified address too. A callback leaves from it (§3.3).
+func (c *Conn) Local() netip.Addr
+
 // Settings is the settings snapshot this connection loaded at accept, the
 // protocol's whole shape (§3.6); NewConn reads its own from it.
 func (c *Conn) Settings() settings.Settings

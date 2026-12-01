@@ -46,11 +46,12 @@ type Deps struct {
 	// loop reports to until it closes the Loop at unbind. nil watches
 	// nothing, as in a test.
 	Watch func(loop string) Loop
-	// DialClient opens a connection back to a client, for a callback (an
-	// NFSv4.0 recall, NLM's GRANTED), from the local address the client
-	// reached, so a floating address keeps working after a takeover. nil: a
-	// net.Dialer bound to from. A test supplies one returning a pipe.
-	DialClient func(ctx context.Context, from netip.Addr, to netip.AddrPort) (net.Conn, error)
+	// DialClient opens a connection back to a client, for a callback (NLM's
+	// GRANTED over "tcp", NSM's SM_NOTIFY over "udp"), from the local address
+	// the client reached, so a floating address keeps working after a
+	// takeover. network is "tcp" or "udp". nil is a net.Dialer bound to that
+	// address, dialing network; a test supplies one dialing its own peer.
+	DialClient func(ctx context.Context, network string, from netip.Addr, to netip.AddrPort) (net.Conn, error)
 	// Listen opens the socket each bind names, network "tcp4" or "tcp6" at
 	// addr. nil opens it with RFC 20 §6.7's keepalive; one a caller supplies
 	// replaces that opener whole. No caller in production supplies one; a

@@ -33,6 +33,7 @@ type Conn struct {
 	series     *labelSeries // its connection series, resolved at accept from its listener's label (§10.1)
 	remote     netip.Addr
 	remoteAddr netip.AddrPort         // the client's address as it reached this node
+	local      netip.Addr             // the address the client reached, unmapped
 	accept     *bound                 // the bound socket that accepted it, whose removal closes it; a hook's connection names none
 	service    string                 // the first service its listener names, which the client list reports
 	since      time.Time              // accepted at
@@ -277,6 +278,14 @@ func (c *Conn) Remote() netip.Addr {
 	return c.remote
 }
 
+// Local is the address the client reached, without its port and unmapped:
+// the address the socket was accepted on, a listener bound to the unspecified
+// address included. A callback to the client leaves from it, so a floating
+// address keeps working after a takeover.
+func (c *Conn) Local() netip.Addr {
+	return c.local
+}
+
 // Settings is the settings snapshot this connection loaded at accept, the
 // protocol's whole shape; NewConn reads its own from it.
 func (c *Conn) Settings() settings.Settings { return c.snap }
@@ -424,6 +433,7 @@ func (s *Server) serveConn(nc net.Conn, l *Listener, b *bound, count *resources.
 		series:     s.sh.label(l.label),
 		remote:     remote,
 		remoteAddr: port,
+		local:      localOf(nc),
 		accept:     b,
 		service:    l.Services[0],
 		since:      time.Now(),
@@ -591,6 +601,15 @@ func (c *Conn) release() {
 	if c.count != nil {
 		c.count.Release(c.remote)
 	}
+}
+
+// localOf is nc's local address, unmapped; the zero one for a socket that has
+// none, as a test's pipe.
+func localOf(nc net.Conn) netip.Addr {
+	if a, ok := nc.LocalAddr().(*net.TCPAddr); ok {
+		return a.AddrPort().Addr().Unmap()
+	}
+	return netip.Addr{}
 }
 
 // remoteOf is nc's remote address, which its records are charged to, and the
