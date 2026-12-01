@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -85,8 +86,8 @@ func (s *Server) enter(rt *route) (release func(), err error) {
 // with f still running. It then drops f's answer and calls late once f
 // returns; left reports that, so the caller gives back nothing late does.
 // The request's context ends once its handler returns, which is what then
-// reaches a store call of f's that honours it. A panic of f is logged
-// with its stack, and is the caller's too when f answered in time.
+// reaches a store call of f's that honours it. A panic of f is the caller's,
+// with f's stack in it, when f answered in time, and is logged otherwise.
 //
 // decision: a call past its bound is answered and left running, never
 // killed. A store call that honours its context returns at once; one that
@@ -121,14 +122,17 @@ func (s *Server) bounded(late func(), f func() (answer, error)) (a answer, left 
 	go func() {
 		var r result
 		defer func() {
-			// The stack is logged here: the panic handed on is raised
-			// again from the caller's goroutine, whose stack is not this one.
-			if r.panicked = recover(); r.panicked != nil {
-				s.d.Logger.Error("node api: a call panicked", "panic", r.panicked, "stack", string(debug.Stack()))
+			// The panic handed on carries this goroutine's stack, since it
+			// is raised again from the caller's, whose stack is not this one.
+			if p := recover(); p != nil {
+				r.panicked = fmt.Errorf("%v\n%s", p, debug.Stack())
 			}
 			select {
 			case out <- r:
 			case <-gone:
+				if r.panicked != nil {
+					s.d.Logger.Error("node api: a call past its bound panicked", "panic", r.panicked)
+				}
 				late()
 			}
 		}()

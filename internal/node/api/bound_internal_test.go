@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -20,8 +21,11 @@ func TestBoundedHandsAPanicOn(t *testing.T) {
 
 	t.Run("in time", func(t *testing.T) {
 		defer func() {
-			if p := recover(); p != "in time" {
-				t.Errorf("bounded with its call panicking: recovered %v, want the call's own panic", p)
+			if p := recover(); p == nil || !strings.Contains(fmt.Sprint(p), "in time") || !strings.Contains(fmt.Sprint(p), "bound_internal_test.go") {
+				t.Errorf("bounded with its call panicking: recovered %v, want the call's own panic with the call's stack", p)
+			}
+			if log.Len() != 0 {
+				t.Errorf("the log after a call panicked in time: %q, want nothing, since its caller has the panic", log.String())
 			}
 		}()
 		_, _, _ = s.bounded(func() { t.Error("late called for a call that answered in time") }, func() (answer, error) { panic("in time") })
