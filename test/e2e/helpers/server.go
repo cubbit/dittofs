@@ -54,6 +54,9 @@ func Run(m *testing.M, f registry.Fixture) int {
 	return code
 }
 
+// dataRoot is the directory every server's data goes under.
+const dataRoot = "/tmp/dittofs-e2e"
+
 func run(m *testing.M, f registry.Fixture) (int, error) {
 	// decision: the binary and the server's data go under /tmp, which every
 	// user can traverse, rather than under TMPDIR, which a developer shell
@@ -70,7 +73,12 @@ func run(m *testing.M, f registry.Fixture) (int, error) {
 	if err := buildDfs(binPath); err != nil {
 		return 0, err
 	}
-	out, err := os.MkdirTemp("/tmp", "dittofs-e2e-server-")
+	// The server's data has a parent of its own, so a host whose /tmp is on
+	// a mount the journal refuses can mount one it accepts there.
+	if err := os.MkdirAll(dataRoot, 0o755); err != nil {
+		return 0, err
+	}
+	out, err := os.MkdirTemp(dataRoot, "server-")
 	if err != nil {
 		return 0, err
 	}

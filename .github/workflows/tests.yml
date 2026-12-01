@@ -223,7 +223,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y krb5-user rpcbind nfs4-acl-tools attr
 
-      # The kernel NFS client, for a cell whose fixture mounts the share.
+      # The runner's root mount has nobarrier, which the journal's platform
+      # check refuses, so the server the e2e tests start would not install.
+      # An ext4 image mounted with the default options passes the check, at
+      # the directory the tests put every server's data under.
+      - name: Mount a journal-grade directory for the e2e server's data
+        if: matrix.suite == 'e2e' && matrix.name != 'e2e/second-user'
+        run: |
+          img="$RUNNER_TEMP/e2e-data.img"
+          truncate -s 12G "$img"
+          mkfs.ext4 -q -F "$img"
+          sudo mkdir -p /tmp/dittofs-e2e
+          sudo mount -o loop "$img" /tmp/dittofs-e2e
+          sudo chmod 755 /tmp/dittofs-e2e
+
       - name: Install NFS client utilities
         if: contains(matrix.needs, 'nfs-client')
         run: |
