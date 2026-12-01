@@ -1117,6 +1117,104 @@ func TestARotationMovesPastARecordThatDoesNotDecode(t *testing.T) {
 	allUnder(t, r.records, b.id, nss[0], nss[2])
 }
 
+// withJunk writes into ns a record that does not decode, of kind and ID, and
+// fails the test unless the store lists it at index at among ns's rows.
+func withJunk(t *testing.T, records KeyRecords, ns entity.NamespaceID, kind, id string, at int) {
+	t.Helper()
+	junk := Row{Kind: kind, ID: id, State: stateRetired, Record: []byte{0xff}}
+	if err := records.Update(context.Background(), ns, func(seq uint64, _ []Row) (uint64, []Row, error) { return seq, []Row{junk}, nil }); err != nil {
+		t.Fatalf("write a record that does not decode: %v", err)
+	}
+	rows := loadRows(t, records, ns)
+	if at < 0 {
+		at += len(rows)
+	}
+	if rows[at].ID != id {
+		t.Fatalf("namespace %s lists %s, want the record that does not decode at %d", ns, rowNames(rows), at)
+	}
+}
+
+// liveUnder is the master key ID each decoding wrapped record of ns names, by
+// its kind and ID, leaving out the record id.
+func liveUnder(t *testing.T, records KeyRecords, ns entity.NamespaceID, id string) map[string][]byte {
+	t.Helper()
+	out := make(map[string][]byte)
+	for _, row := range loadRows(t, records, ns) {
+		if row.ID == id {
+			continue
+		}
+		rec, err := decodeKeyRecord(row.Record)
+		if err != nil {
+			t.Fatalf("decode %s %x: %v", row.Kind, row.ID, err)
+		}
+		if row.State != stateDestroyed && len(rec.masterKeyID) > 0 {
+			out[row.Kind+" "+fmt.Sprintf("%x", row.ID)] = rec.masterKeyID
+		}
+	}
+	return out
+}
+
+// A namespace listing its records stale under A first and one that does not
+// decode last: the walk finds it encrypting from its first record and the
+// rotation finds it stale, then its re-wrap meets the record that does not
+// decode before it wraps anything. The rotation returns
+// ErrMaterialUnavailable naming the namespace, which keeps every record
+// under A, spends no wrap of B on it, and moves on to re-wrap the next
+// namespace under B. A rotation that commits part of the namespace, spends
+// B's wraps on it, or stops before the next namespace, fails here.
+func TestARotationOverAStaleNamespaceWithARecordThatDoesNotDecodeLast(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	a, b := newMasterKey(t), newMasterKey(t)
+	r, nss := badgerRotation(t, nsSpec{under: a, encrypts: true}, nsSpec{under: a, encrypts: true})
+	junkID := strings.Repeat("\xff", 16)
+	withJunk(t, r.records, nss[0], keys.KindDataKey, junkID, -1)
+	p := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+	used := wrapCount(t, r.records, b.fp[:])
+
+	err := p.RotateMasterKey(ctx)
+	if !errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), "re-wrap namespace "+nss[0].String()) {
+		t.Fatalf("RotateMasterKey over namespace %s, stale then a record that does not decode = %v, want ErrMaterialUnavailable naming its re-wrap", nss[0], err)
+	}
+	for name, id := range liveUnder(t, r.records, nss[0], junkID) {
+		if !bytes.Equal(id, a.id[:]) {
+			t.Errorf("namespace %s: %s wrapped under %x, want A %x", nss[0], name, id, a.id)
+		}
+	}
+	allUnder(t, r.records, b.id, nss[1])
+	if got, want := wrapCount(t, r.records, b.fp[:])-used, uint64(len(wrappedUnder(t, r.records, nss[1]))); got != want {
+		t.Errorf("B's wraps spent by the rotation = %d, want %d, the second namespace's records alone", got, want)
+	}
+}
+
+// The first namespace listed encrypts and lists a record that does not decode
+// before any it owns: the walk, deciding whether the configuration encrypts,
+// meets it first, and the whole rotation fails before any wrap,
+// ErrMaterialUnavailable naming that namespace, so the second namespace stays
+// under A and B spends nothing. A walk that skips the record and rotates the
+// rest fails here.
+func TestARotationFailsOnARecordThatDoesNotDecodeFirstInTheFirstEncryptingNamespace(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	a, b := newMasterKey(t), newMasterKey(t)
+	r, nss := badgerRotation(t, nsSpec{under: a, encrypts: true}, nsSpec{under: a, encrypts: true})
+	junkID := strings.Repeat("\x00", 16)
+	withJunk(t, r.records, nss[0], keys.KindChunkIDKey, junkID, 0)
+	p := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+	used := wrapCount(t, r.records, b.fp[:])
+
+	err := p.RotateMasterKey(ctx)
+	if !errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), "of namespace "+nss[0].String()) || strings.Contains(err.Error(), "re-wrap namespace") {
+		t.Fatalf("RotateMasterKey with a record that does not decode first in namespace %s = %v, want the walk's ErrMaterialUnavailable naming it and no re-wrap", nss[0], err)
+	}
+	allUnder(t, r.records, a.id, nss[1])
+	if got := wrapCount(t, r.records, b.fp[:]); got != used {
+		t.Errorf("B's wrap count after the failed walk = %d, want %d, unchanged", got, used)
+	}
+}
+
 // The first namespace listed needs four wraps and the second one, with room
 // for two left under B: the rotation is keys.ErrWrapLimit and stops, so the
 // second stays under A though its one wrap would fit. A rotation that moves
