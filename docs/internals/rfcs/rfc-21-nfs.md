@@ -590,10 +590,12 @@ refused with `NFS4ERR_ENCR_ALG_UNSUPP`. `SP4_MACH_CRED` is accepted only on an
 `EXCHANGE_ID` sent under `RPCSEC_GSS` with integrity or privacy (`Ticket` proof
 with `Integrity` protection or more,
 [RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), as RFC 8881 §18.35.3 has
-the client send it. One sent under any other flavour, `AUTH_SYS` included,
-**MUST** be refused `NFS4ERR_INVAL`, and the client falls back to `SP4_NONE`:
-over `AUTH_SYS` the machine credential would be a uid any host can claim, a
-protection promised that does not exist.
+the client send it. One sent under any other flavour or protection, `AUTH_SYS`
+and `RPCSEC_GSS` with authentication alone (`krb5`) included, **MUST** be
+refused `NFS4ERR_INVAL`: over `AUTH_SYS` the machine credential would be a uid
+any host can claim, a protection promised that does not exist. Linux asks for
+`SP4_MACH_CRED` only under `krb5i` or `krb5p`, and after any refusal of it
+sends its `EXCHANGE_ID` again with `SP4_NONE`.
 
 **What the client record carries for NFS.** Every node answers `EXCHANGE_ID`,
 `SETCLIENTID` and `DESTROY_CLIENTID` for any client, so everything those calls
@@ -1238,6 +1240,17 @@ asks for a delegation with `OPEN`'s want flags. **No `CB_GETATTR` is sent**, and
 the `open_arguments` attribute is not offered: another client's `GETATTR` of a
 file under a write delegation is answered from what the server holds, never by
 asking the holder.
+
+> decision: no `CB_GETATTR`. RFC 8881 §10.4.3 has the server use `CB_GETATTR`
+> to interrogate a write delegation's holder for the size and change it has
+> cached; this server does not, so another client's `size` and `change` can lag
+> the holder's cached writes until they are flushed or the delegation is
+> recalled. Serving it needs a callback method through
+> [RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks) and
+> [RFC 20 §3.3](rfc-20-adapters.md#3.3%20Callbacks%20are%20the%20adapter%27s%20to%20deliver),
+> and a `GETATTR` that waits on another client's answer. Serve it, with
+> `open_arguments`, if an application on a supported client is shown to act on
+> those stale attributes.
 
 **Directory delegations are not offered.** A request for one
 (`GET_DIR_DELEGATION`) returns `GDD4_UNAVAIL` with `will_signal_deleg_avail`
@@ -2132,7 +2145,8 @@ copied. On the wire:
 - a `COPY` or `CLONE` between shares in different namespaces **MUST** be
   `NFS4ERR_XDEV` (`ErrCross` (`CrossNamespace`)) and change nothing, so the client falls
   back to reading and writing: no chunk can be adopted across namespaces;
-- a call that would change a running clone's source or destination range — a
+- a call that would change a running clone's source or destination range, or
+  read its destination range — a
   `COPY` chunk's included — is held at the service until that clone or chunk
   ends and then runs, and is answered `NFS4ERR_DELAY` / `NFS3ERR_JUKEBOX` only
   if its own deadline passes first
@@ -2805,7 +2819,8 @@ neutral calls and the opaque `Adapter` bytes. Slot tables, reply caches and GSS
 contexts stay volatile on the gateway (§3.2, §10). The bytes' first byte is the
 adapter's own version, so a node that cannot read a version refuses the request
 rather than misreading it; the adapter reads the record through the service on
-every decision that needs it and never answers from a copy it holds.
+every decision that needs it and never answers from a copy it holds but §3.4's
+back-channel flag.
 
 ### 11.5 Errors
 
@@ -2892,7 +2907,7 @@ empty list.
 | `ErrInvalid` from `SetXattr`: with cause `TooBig`, a value past the share's value bound; with none, a name the service refuses, empty or holding a NUL ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | in a row naming `SETXATTR` that wins there: `NFS4ERR_XATTR2BIG` for `TooBig`, and `NFS4ERR_INVAL` otherwise, never `NFS4ERR_BADNAME`, which is for an entry's name and is not among RFC 8276's `SETXATTR` errors. A name past the store's bound for one (`ErrNameTooLong`) and a new attribute on a file at its count bound (`ErrNoSpace`) keep their rows, `NFS4ERR_NAMETOOLONG` and `NFS4ERR_NOSPC` | never met: NFSv3 and NLM have no extended attribute operations |
 | `ErrUnknownPrincipal`: a `who`, `owner` or `owner_group` a set names that no principal holds | `NFS4ERR_BADOWNER` (§11.3, [RFC 18 §4.5](rfc-18-identity.md#4.5%20NFSv4%20owner%20strings)); a principal `Spell` cannot spell is never an error, and is shown as §11.3 and RFC 18 §4.5 say | `NFS3ERR_INVAL` for a `sattr3` naming a `uid` or `gid` no principal holds, since NFSv3 has no `BADOWNER` (RFC 21's plan, D4; [RFC 18 §4.3](rfc-18-identity.md#4.3%20uid%20and%20gid) covers only a credential's uid and gids and a principal `Spell` cannot spell, shown as 65534); NLM never names an owner |
 | `ErrLogonFailure` | never met by an operation: only an `RPCSEC_GSS` context's creation signs in (§10, §11.1), and it runs no operation; the fault, `NFS4ERR_SERVERFAULT`, should one arrive | likewise: `NFS3ERR_SERVERFAULT`; NLM: `SYSTEM_ERR` |
-| `ErrExpired`: a ticket that ended after the call's header verified (§10) | `NFS4ERR_ACCESS`: the client does not resend, so the members before it never run twice, and its next call meets the expired context at unwrap | the RPC is rejected `RPCSEC_GSS_CTXPROBLEM`; NLM likewise |
+| `ErrExpired`: a ticket that ended after the call's header verified (§10) | `NFS4ERR_ACCESS`: the client does not resend, so the members before it never run twice, and its next call meets the expired context at unwrap | the RPC is rejected `RPCSEC_GSS_CTXPROBLEM`; NLM, NSM and MOUNT likewise |
 | `ErrState` (`AdapterVersion`) | never met: a node writes only an `Adapter` version every node of the installation reads ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)); the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
 | `ErrState` (`NoRecall`) | never met: it answers an acknowledgement, with no recall in flight, of a grant that covers opens, a lease or an oplock ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)); a delegation covers none, so an unasked `DELEGRETURN` is a return; the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
 | `ErrState` (`CreateInUse`) | never met: it answers an SMB create naming a create ID another open of its client holds ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), and an NFS open carries none; the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
@@ -3233,7 +3248,7 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §9.2 close-to-open and WCC *(1 node)* | Two clients on the one node: one writes and closes, the other opens and reads the new data. Two NFSv3 clients write one file in parallel, 10^4 writes each; for every reply that carries `before`, assert it equals the previous write's `after`. | `change` or `before` read outside the accept-lock hold |
 | §8.1 privilege *(1 node)* | An export with `Squash=root` admitting `AUTH_SYS`, and a share grant naming uid 1500 `admin`: over `AUTH_SYS` as uid 1500, `chown` another user's file and read a mode-0600 file of another user; assert `NFS4ERR_PERM` and `NFS4ERR_ACCESS`. As root: assert squashed. Over Kerberos as the `admin` principal: assert both succeed. On a `sec=krb5` export, a principal the ID mapping maps to uid 0 runs `tar xpf` of an archive with other owners: with `no_root_squash` assert the owners restored; with `root_squash` assert squashed and `NFS4ERR_PERM`. | an `admin` grant honoured on an asserted uid, or root over Kerberos treated otherwise than root over `AUTH_SYS` |
 | §3.5 replay through another node | `CREATE_SESSION` on P1, drop the reply, restart P1, replay the same `csa_sequence` through P2: assert the stored reply from `Adapter` and one session; `csa_sequence` + 2: `NFS4ERR_SEQ_MISORDERED`. Race two `CREATE_SESSION`s of one sequence on P1 and P2: one session, both answered with its reply. | |
-| §3.3 one name, two principals *(1 node)* | A principal sends `EXCHANGE_ID` with a `co_ownerid` and confirms it with `CREATE_SESSION`; a second principal then sends `EXCHANGE_ID` with the same `co_ownerid`: assert `NFS4ERR_CLID_INUSE` and no `Pending` left. Before any confirm, a second principal's `EXCHANGE_ID` for a new `co_ownerid` replaces the first's proposal ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation), rule 2): assert it is answered with a client ID, not `NFS4ERR_CLID_INUSE`. Over NFSv4.0 the same with `SETCLIENTID` and `SETCLIENTID_CONFIRM`. | |
+| §3.3 one name, two principals *(1 node)* | A principal sends `EXCHANGE_ID` with a `co_ownerid` and confirms it with `CREATE_SESSION`; a second principal then sends `EXCHANGE_ID` with the same `co_ownerid`: assert `NFS4ERR_CLID_INUSE` and no `Pending` left. With a new `co_ownerid`, a principal sends `EXCHANGE_ID`, and before its confirm a second principal sends `EXCHANGE_ID` for the same, still unconfirmed `co_ownerid`, which replaces the first's proposal ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation), rule 2): assert the second is answered with a client ID, not `NFS4ERR_CLID_INUSE`, and the first principal's `CREATE_SESSION` then `NFS4ERR_STALE_CLIENTID`. Over NFSv4.0 the same with `SETCLIENTID` and `SETCLIENTID_CONFIRM`. | |
 | §3.3 reboot racing renew *(1 node)* | An NFSv4.0 client holds a lock; send `SETCLIENTID` with a new verifier and, before its confirm, `RENEW` under the old client ID: assert the renewal succeeds and the lock is held; confirm: the old ID's state released and its `RENEW` `NFS4ERR_STALE_CLIENTID`. | |
 
 **Release goal.** Four suites are the end-to-end layer over §11.6's rows and
