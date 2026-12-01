@@ -1266,9 +1266,9 @@ func TestRFC1B_OffloadedRecordsBelowHalfTheHeadroom(t *testing.T) {
 	}
 
 	err := h.Hold(t.Context(), journal.ShareID{1}, 1, map[journal.FileID]journal.Version{id: through})
-	refusal(t, err, "a hold below half the headroom", journal.LimitHeadroom)
+	refusal(t, err, "Hold below half the headroom", journal.LimitHeadroom)
 	err = h.Stamp(t.Context(), id, through, 1)
-	refusal(t, err, "a stamp below half the headroom", journal.LimitHeadroom)
+	refusal(t, err, "Stamp below half the headroom", journal.LimitHeadroom)
 	evict(t, other, ws[:2])
 	_, err = other.Truncate(t.Context(), journaltest.File(10), 0)
 	stub(t, "Truncate", err)

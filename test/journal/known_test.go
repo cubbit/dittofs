@@ -66,6 +66,7 @@ var classOwner = map[string]string{
 	"MarkOffloaded":  "#3379",
 	"Offload":        "#3379",
 	"Release":        "#3379",
+	"Unmark":         "#3379",
 	"Hold":           "#3379",
 	"Stamp":          "#3379",
 	"Restamp":        "#3596",
@@ -109,7 +110,9 @@ var testOwner = map[string]string{
 	// The v6-not-served row: the journal's open half is done and the
 	// fail-open is pinned by the withdrawal marker at the classing; the
 	// gate that turns it green is the engine's start reconcile.
-	"TestRFC28Reconcile_V6NeverServed": "#6315",
+	"TestRFC28Reconcile_V6NeverServed":      "#6315",
+	"TestRFC1B_RemovalsDoNotWaitOnOffload":  "#3379",
+	"TestRFC1C_HeaderOnlyRecordsReappended": "#3379",
 }
 
 // owner returns the open issue that owns e's failure, and whether any table

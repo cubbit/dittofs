@@ -86,7 +86,7 @@ rfc1 / 9.4 / A / "a failed window is reported once":
 rfc1 / 9.4 / A / "a re-append keeps its numbers":
   tests: [TestRFC1A_ReappendKeepsItsNumbers]
 rfc1 / 9.4 / A / "no pin on a segment under repack":
-  tests: [TestRFC1A_NoPinOnSegmentUnderRepack]
+  tests: [TestRFC1A_NoPinOnSegmentUnderRepack, TestOffload_NoPinOnSegmentUnderRepack]
 rfc1 / 9.4 / B / "reservation":
   tests: [TestRFC1B_Reservation]
 rfc1 / 9.4 / B / "reserve ahead":
@@ -110,7 +110,7 @@ rfc1 / 9.4 / B / "repack beside a share at its limit":
 rfc1 / 9.4 / B / "headroom is allocated":
   tests: [TestRFC1B_HeadroomIsAllocated]
 rfc1 / 9.4 / B / "pinned segments bounded":
-  tests: [TestRFC1B_PinnedSegmentsBounded]
+  tests: [TestRFC1B_PinnedSegmentsBounded, TestOffload_PerOfferPinBound]
 rfc1 / 9.4 / B / "a failed window does not wedge":
   tests: [TestRFC1B_FailedWindowDoesNotWedge, TestRFC28C_AFailedWindowAtTheMaximumIsFailedWhole]
 rfc1 / 9.4 / B / "floor buckets":
@@ -147,7 +147,7 @@ rfc1 / 9.4 / B / "repack aimed at a share":
 rfc1 / 9.4 / B / "segment and record accounting":
   tests: [TestRFC1B_SegmentAndRecordAccounting]
 rfc1 / 9.4 / B / "pins bounded across offers":
-  tests: [TestRFC1B_PinsBoundedAcrossOffers]
+  tests: [TestRFC1B_PinsBoundedAcrossOffers, TestOffload_PinsBoundedAcrossOffers]
 rfc1 / 9.4 / C / "reseed after repack":
   tests: [TestRFC1C_ReseedAfterRepack]
 rfc1 / 9.4 / C / "release survives restart":

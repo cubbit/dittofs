@@ -14,7 +14,7 @@
   category: feature
   reason: 'The journal opens; the check fails on a stub call. Needs the data path, offload, release, repack and recovery.'
   issue: '#3379'
-  message: 'stub: Offload; running fill-racing-write.txt: step 1, offload s=1 f=1: stub: Offload'
+  message: 'stub: Release; running fill-racing-write.txt: step 2, release s=1 f=1: stub: Release'
 
 - test: TestRFC1A_FillSetsTheBit
   status: fail
@@ -64,21 +64,13 @@
   issue: '#3379'
   message: 'stub: Stamp'
 
-- test: TestRFC1A_OfferedBytesVerified
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs offers whose reader verifies whole records, and corrupt drops.'
-  issue: '#3379'
-  message: 'stub: Offload'
-
 - test: TestRFC1A_PartialReleaseKeepsRecordWhole
   status: fail
   fix: planned
   category: feature
   reason: 'The journal opens; the check fails on the Offload stub, which its release legs reach. Needs offload, release, sealing with catalogs and recovery by catalog and by scan.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Release'
 
 - test: TestRFC1A_Refusal
   status: fail
@@ -96,14 +88,6 @@
   issue: '#3379'
   message: 'stub: Release'
 
-- test: TestRFC1A_RemovalDuringOffload
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs offers frozen across Truncate and Delete.'
-  issue: '#3379'
-  message: 'stub: Offload'
-
 - test: TestRFC1A_UnlinkUnderRead
   status: fail
   fix: planned
@@ -118,7 +102,7 @@
   category: feature
   reason: 'The journal opens; the check fails on a stub call. Needs offload and its report, and Release refusing dirty extents.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Release'
 
 - test: TestRFC1B_BackgroundJoined
   status: fail
@@ -135,14 +119,6 @@
   reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded, release, and repack coalescing adjacent extents into one record.'
   issue: '#3379'
   message: 'stub: Release'
-
-- test: TestRFC1B_FailedWindowDoesNotWedge
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs failed sync windows resolved, loss events and offload.'
-  issue: '#3379'
-  message: 'stub: Offload'
 
 - test: TestRFC1B_FreedMeansFreed
   status: fail
@@ -190,7 +166,7 @@
   category: feature
   reason: 'Stats serves HeadroomBytes; the check now stops on a stub call after it reads it. Needs the data path, the headroom half rule, offload, holds, stamps and recovery of offloaded bits.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Hold below half the headroom'
 
 - test: TestRFC1B_PinnedSegmentsBounded
   status: fail
@@ -199,14 +175,6 @@
   reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
   message: 'stub: Release'
-
-- test: TestRFC1B_PinsBoundedAcrossOffers
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on the Offload stub, which its offload pins need. Needs idle sealing and offload, with pins bounded across running offers.'
-  issue: '#3379'
-  message: 'stub: Offload'
 
 - test: TestRFC1B_ReclaimNotStarved
   status: fail
@@ -238,7 +206,7 @@
   category: feature
   reason: 'The journal opens; the check fails on a stub call. Needs offload, removals that never wait on its callback, and repack.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'repack kept freeing storage after 256 passes'
 
 - test: TestRFC1B_RepackAimedAtShare
   status: fail
@@ -278,7 +246,7 @@
   category: feature
   reason: 'The journal opens and the leg''s write runs; the leg stops at the offload, still a stub, before it can take the append away from the done context.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Release'
 
 - test: TestRFC1C_FileIsItsSharesShare
   status: fail
@@ -286,7 +254,7 @@
   category: feature
   reason: 'The journal opens; every failing leg of the check fails on a stub call. Needs files owned by the share whose records built them, the cross-share refusals, tag-conflict recovery and forget.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Release'
 
 - test: TestRFC1C_FileIsItsSharesShare/a_planted_second_tag_surfaces_a_conflict
   status: fail
@@ -294,7 +262,7 @@
   category: feature
   reason: 'The journal opens; the check plants a second tag and reopens, and a journal that has run cannot be reopened until recovery lands. Needs tag-conflict recovery.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Release'
 
 - test: TestRFC1C_FillBeatsOlderWrite
   status: fail
@@ -302,7 +270,7 @@
   category: feature
   reason: 'The journal opens; the check fails on a stub call. Needs the data path keeping a filled extent over the released offloaded content it covers, across recovery.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Release'
 
 - test: TestRFC1C_HeaderOnlyRecordsReappended
   status: fail
@@ -310,7 +278,7 @@
   category: feature
   reason: 'The journal opens; the check fails on a stub call. Needs the failed-sync re-append of records without payload bytes, and the failed segment never sealed.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'B''s offloaded extent is held from segment 5, want A''s 4 so one window can hold both records'
 
 - test: TestRFC1C_IncrementalReport
   status: fail
@@ -318,7 +286,7 @@
   category: feature
   reason: 'The journal seals both writes idle and the check then stops at the stub call it reaches. Needs Offload with the incremental report, which the offload epic writes.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Release'
 
 - test: TestRFC1C_Monotonicity
   status: fail
@@ -326,7 +294,7 @@
   category: feature
   reason: 'The journal opens and the row reads its segments, then fails on the Offload stub. Waits for Offload and the MarkOffloaded it feeds.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Release'
 
 - test: TestRFC1C_ReleaseRecordLost
   status: fail
@@ -334,7 +302,7 @@
   category: feature
   reason: 'The journal opens; the check fails on a stub call. Needs release records holding a segment from being unlinked until they sync, and the released extent staying held after the crash.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Release'
 
 - test: TestRFC1C_ReleaseSurvivesRestart
   status: fail
@@ -342,7 +310,7 @@
   category: feature
   reason: 'The journal opens; the check fails on a stub call. Needs the placement index rebuilt without a released extent, with no resurrection of the older offloaded content.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Release'
 
 - test: TestRFC1C_ReseedAfterRepack
   status: fail
@@ -350,7 +318,7 @@
   category: feature
   reason: 'The journal opens; the check fails on a stub call. Needs the offloaded bits and release permissions reseeded from the index after a repack moved the record.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Unmark'
 
 - test: TestRFC1C_RestampAfterLostStore
   status: fail
@@ -366,15 +334,7 @@
   category: feature
   reason: 'The journal opens; its leg that staleness-tests a fill beside a write stops at the Offload stub that write runs first, and its truncate leg passes. Needs the offload the write runs before it can fill over released content.'
   issue: '#3379'
-  message: 'stub: Offload'
-
-- test: TestRFC1C_UnclaimedTagsAreTheCallersToName
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs unattached tags kept and reported, served once their share attaches, and forgotten only when the caller names them.'
-  issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Release'
 
 - test: TestRFC1D_NamedInequalitiesHold
   status: fail
@@ -568,6 +528,157 @@
   issue: '#3596'
   message: 'stub: Restamp'
 
+- test: TestDamage_BitFlip/record_header/magic
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/kind
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/reserved_5
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/segment_id
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/file_id
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/file_offset
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/length
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/sequence_number
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/version_epoch
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/version_counter
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/share_tag
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/synced_through
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/payload_checksum
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/own_offset
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/record_header/header_checksum
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/write_body/modification_time
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/write_body/payload
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/write_body/payload_of_offloaded_record
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
+
+- test: TestDamage_BitFlip/write_body/header_checksum_of_offloaded_record
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and catalogs.'
+  issue: '#3379'
+  message: 'stub: MarkOffloaded'
 
 - test: TestDamage_DirectoryRestored
   status: fail
@@ -584,14 +695,6 @@
   reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
   message: 'stub: Release'
-
-- test: TestEdge_OffloadReportsUnofferedOrNone
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs Offload reports against the offer.'
-  issue: '#3379'
-  message: 'stub: Offload'
 
 - test: TestEdge_ReleasePartlyOffloaded
   status: fail
