@@ -109,7 +109,7 @@ title and not copied.
 | rule 4, profiling | T2.2, T2.4 | the seeded reader allocates nothing per `Read` (`TestAllocsSeededInput`), so the counts E3, E4 and E7 take over it count only the carver; it is `carver-allocs`'s first test. No component starts a goroutine or holds a descriptor; the corpus fetch, which does, runs in no per-change check |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | T2.1, T2.3 | the vectors and the golden boundaries are checked where E3 and E4 read them, through `LoadVectors` and `LoadBoundaries`, not only where the script writes them |
 | rule 6, known failures shrink | none | `unit` and `fuzz` keep no `known.yaml`; every test lands green |
-| rule 7, v2 ignores v1, and imports only what RFC 0 §1.2 allows | T2.1, T2.3, T2.5 | `carvetest` imports the standard library alone, and its tests BLAKE3 and `internal/prof` besides; every carver package's tests may import `carvetest` and `internal/prof`, a row T2.1 widens; `carvetest/corpus` and its fetch import the standard library alone; no production package of the carver imports either. Each row lands in E1's `imports_test.go` with its package. v1's `pkg/block/chunker` and its tests are not read for the reference (§1.5 rule 7) |
+| rule 7, v2 ignores v1, and imports only what RFC 0 §1.2 allows | T2.1, T2.3, T2.5 | `carvetest` imports the standard library alone, and its tests BLAKE3 and `internal/prof` besides; every carver package's tests may import `carvetest` and `internal/prof`, a row T2.1 widens; `pkg/carver/corpus` and its fetch import the standard library alone; no production package of the carver imports either. Each row lands in E1's `imports_test.go` with its package. v1's `pkg/block/chunker` and its tests are not read for the reference (§1.5 rule 7) |
 | rule 8, real dependencies for properties of those dependencies | T2.1, T2.5 | BLAKE3's properties are checked against BLAKE3's own published vectors and its team's Python binding, not against a fake; K4 and K5 run on real files of the kinds §9.1 names, fetched and pinned. The second architecture is E7's |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T2.3, T2.5 | D3's `decision:` at the reference chunker; D8's `ponytail:` at the fetch |
 | rule 10, a test must be able to fail | all | each test names the planted break that turns it red: a vector byte changed, a reference clause moved by one, the seed stream changed, a hash mismatch served by the test server |
@@ -269,7 +269,7 @@ stability (E3, E4); §10.6's benchmarks, full-size sweep, second architecture an
 - **D8, the corpus: one directory, three kinds, one fetch.** The cache is the directory named by
   `DITTOFS_CORPUS_DIR`; each file sits at `$DITTOFS_CORPUS_DIR/<kind>/<name>`, with the kinds
   `source`, `vm` and `media`. That layout is the contract other plans read: the RFC 5 plan's epic 4
-  reads the files directly, since `carvetest` is internal to the carver. `corpus.Dir(tb)`
+  reads the files directly, since pkg/transform's import rule does not admit `pkg/carver/corpus`. `corpus.Dir(tb)`
   skips when the variable is unset, naming it; a file missing from a set directory fails the
   test that opens it. The fetch command, `go run ./pkg/carver/corpus/fetch`,
   fills the directory. Each entry pins two SHA-256s, of what is downloaded and of the file stored;

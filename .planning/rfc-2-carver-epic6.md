@@ -19,8 +19,8 @@ which the sweep runs as the engine does them. Every citation is `develop`'s text
 carved, packed, put through a flow to RFC 4's in-memory store, committed and reported offloaded,
 over E4's `Cut` and E5's fold (the RFC 8 offload plan's epic 16, over its S5 and S6). **E4**'s
 `Cut`, which T6.1 calls directly for the whole-file twin. **E2**'s
-corpus: its layout `$DITTOFS_CORPUS_DIR/<kind>/<name>`, which the sweep reads directly, since
-`carvetest` is internal to the carver, and its fetch, to whose pinned entries this epic adds one. **E3**'s `pkg/carver/section`, whose `Default()` this epic sets to the frozen
+corpus, `pkg/carver/corpus`: its layout `$DITTOFS_CORPUS_DIR/<kind>/<name>`, which the sweep reads
+after hashing each file it reads against the package's pins, and its fetch, to whose pinned entries this epic adds one. **E3**'s `pkg/carver/section`, whose `Default()` this epic sets to the frozen
 value.
 **Blocks:** the release: no release writes content before this epic lands (RFC 2 §3.6, held as a
 v1.1 release gate in the programme, #5488). E7 closes once the default is frozen, and nothing else

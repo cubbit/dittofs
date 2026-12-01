@@ -207,8 +207,10 @@ func streamingAppend(filmLen int64) sweepWorkload {
 	return sweepWorkload{Name: workloadAppend, Phases: []sweepPhase{{}, {Ops: ops, Size: filmLen}}}
 }
 
-// corpusDir is a corpus directory whose files the workloads read have been
-// checked against their pins, so no workload reads a file it did not check.
+// corpusDir is a corpus directory as checkCorpus returns it. The type marks
+// the intent and does not enforce it: an untyped constant or a conversion
+// still yields one, so the sweep's run must call checkCorpus itself before
+// any workload reads.
 type corpusDir string
 
 // checkCorpus hashes each corpus file the workloads read, once, against its
