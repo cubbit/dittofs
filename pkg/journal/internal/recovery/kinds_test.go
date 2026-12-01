@@ -943,6 +943,7 @@ func TestRunHoldsAReadTheVerifyCannotComplete(t *testing.T) {
 		Kind:         unread.Content,
 		File:         kindsFile(1),
 		Tag:          7,
+		Direct:       true,
 	}
 	found := false
 	for _, ref := range st.Unread {
@@ -1043,6 +1044,7 @@ func TestRunHoldsAReadTheAsideBodyCannotComplete(t *testing.T) {
 		Kind:         unread.HeaderOnly,
 		File:         file,
 		Tag:          7,
+		Direct:       true,
 	}
 	found := false
 	for _, ref := range st.Unread {

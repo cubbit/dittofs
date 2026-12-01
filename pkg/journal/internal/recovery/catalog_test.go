@@ -1438,6 +1438,7 @@ func TestCatalogHoldsARecordItsHeaderReadCannotReturn(t *testing.T) {
 		Kind:         unread.Content,
 		File:         kindsFile(1),
 		Tag:          7,
+		OpenFed:      true, // the catalog fed the record on its entry's word
 	}
 	if held := rd.Held(); len(held) != 1 || held[0] != want {
 		t.Errorf("the held unread records are %+v, want exactly %+v", held, want)

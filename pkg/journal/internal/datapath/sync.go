@@ -47,6 +47,18 @@ func (c *Core) Sync(ctx context.Context, s *Share, ids ...core.FileID) ([]core.S
 		if c.unread.FilesUnread(id) || c.unread.TagsUnread(s.Tag) {
 			return nil, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
 		}
+		// A content record is applied by the read of its own extent, so a
+		// Sync naming its file does not wait for anyone to re-apply it:
+		// the applied notion its gate would serve is metadata's, which a
+		// durability-marked Sync cannot answer while the journal can name
+		// no record metadata could (the applied-source split the Since site
+		// names). The reference calls Sync over what the index holds — so
+		// an unread record it names does not exist — and a Sync naming such
+		// a file defers, in line with its read's ErrUnreadable, because the
+		// content-codec cannot mark what whose bytes it cannot transfer.
+		if c.unread.FilesHoldingContentUnread(id) {
+			return nil, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
+		}
 	}
 	// decision: a read-only journal adds no refusal of its own here; the
 	// layer's answers are RFC 1's. A file whose header-only record the

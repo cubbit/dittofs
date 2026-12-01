@@ -323,6 +323,10 @@ func TestOpenUnreadFileAtStart(t *testing.T) {
 	}
 }
 
+// want is the bytes TestOpenUnreadFileKeepsItsOrder's last read expects:
+// v1 over [0,4) and the post-truncate write over [4,16).
+var want = append(append([]byte(nil), bytes.Repeat([]byte{0x11}, 4)...), bytes.Repeat([]byte{0x22}, 12)...)
+
 // TestOpenUnreadFileKeepsItsOrder is RFC 28 section 4.2 A's "an unread file
 // keeps its order": a write landed after the unread record still names a
 // version above it, a Sync naming the file fails with ErrUnreadable while
@@ -371,7 +375,3 @@ func TestOpenUnreadFileKeepsItsOrder(t *testing.T) {
 		t.Errorf("ReadAt over [0,16) served %d bytes %x with missing %+v, want v1 below the size and the post-truncate write above", n2, p2, missing2)
 	}
 }
-
-// want is the bytes TestOpenUnreadFileKeepsItsOrder's last read expects:
-// v1 over [0,4) and the post-truncate write over [4,16).
-var want = append(append([]byte(nil), bytes.Repeat([]byte{0x11}, 4)...), bytes.Repeat([]byte{0x22}, 12)...)

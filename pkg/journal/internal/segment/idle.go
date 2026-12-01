@@ -207,14 +207,16 @@ func (w *IdleSealer) pass() time.Duration {
 			continue
 		}
 
-		// A segment still holding an unread record never seals, however
-		// idle and however far past its catalogued point: the seal marker
-		// would prove the record synced that no read did, and the next open
-		// would report the crash as corruption. The check is outside any
-		// stream lock, holding nothing the writer of the unread state could
-		// wait on; a record that reads between the check and the seal is
-		// sealed by the next pass, and the stream is re-read as the admit
-		// check below is.
+		// This stream's own active segment still holding an unread record
+		// never seals, however idle and however far past its catalogued
+		// point: the seal marker would prove the record synced that no read
+		// did, and the next open would report the crash as corruption. The
+		// guard reaches only the segment a seal could touch — the stream's
+		// open one — for it is the only segment whose options this pass
+		// holds; the check runs outside any stream lock, holding nothing
+		// the writer of the unread state could wait on. A record that reads
+		// between the check and the seal is sealed by the next pass, and
+		// the stream is re-read as the admit check below is.
 		if w.unread != nil {
 			if id, ok := s.OpenSegment(); ok && w.unread(id) {
 				continue

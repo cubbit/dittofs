@@ -374,8 +374,17 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		// proves, and no later seal, recycle or stats read takes it for a
 		// segment that appends.
 		if t := st.Proof.ReappendTarget; t != 0 {
-			if err := state.Set.Seal(t, true); err != nil {
-				return nil, err
+			// The seed already rows a target the copier made and sealed —
+			// a maker-drawn one, adopted Sealed by the assembly — so the
+			// seal here serves the shape the copier's throwaway set left
+			// nowhere: a scanned spare's id carries an Active row from its
+			// all-zero scan, which is what this seal turns. An id the set
+			// answers Sealed needs nothing; anything else keeps its own
+			// refusal.
+			if st, err := state.Set.State(t); err == nil && st == segment.Active {
+				if err := state.Set.Seal(t, true); err != nil {
+					return nil, err
+				}
 			}
 		}
 		// The open's own loss records: appended and synced before the open

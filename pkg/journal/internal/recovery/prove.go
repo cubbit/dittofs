@@ -494,9 +494,20 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 	// unread and never torn, refused or re-appended from nothing, and the
 	// flow re-reads it on the device after the segment's sync below.
 	var unreadCands []format.RecordHeader
-	// unreadRemains reports whether any first-read-unread candidate is still
-	// unread after its device re-read: such a segment is left intact below.
-	var unreadRemains bool
+	// unreadRemains covers two sights of the same rule: any candidate still
+	// unread after its device re-read, and any record an EARLIER phase of
+	// this open already holds unread (the catalog's header hold, the kinds
+	// fold's, the scan's aside bodies and clone specs). Either names a
+	// segment no pass of this open may empty or cut — the emptying would
+	// read a record its own buffered read could not and judge it a rot, and
+	// no unread record may be appended a loss record or reported as damage.
+	// selfHeld collects the placements this proof itself holds, so the
+	// question below never mistakes its own candidates for an earlier
+	// phase's record.
+	var (
+		unreadRemains bool
+		selfHeld      = make(map[int64]bool, len(cands))
+	)
 	for _, h := range cands {
 		rec, ok, err := tailFirst(rd, expect, sc.ID, name, h.Offset)
 		if err == nil {
@@ -513,6 +524,7 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 			// suspect, and re-read on the device below. Never a torn verdict,
 			// never a loss record, never a refusal of the open.
 			rd.hold(proofUnread(h))
+			selfHeld[h.Offset] = true
 			unreadCands = append(unreadCands, h)
 			continue
 		}
@@ -590,7 +602,15 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 	// unread set; the ones still failing stay in it.
 	resolveUnread := func(f storage.File) error {
 		var resolved = make(map[int64]bool, len(unreadCands))
-		unreadRemains = false
+		// Only this proof's own holds resolve here: the question the fate
+		// reads is whether an EARLIER phase — the catalog's header hold,
+		// the kinds fold's, the scan's aside bodies — still holds a record
+		// of this segment, for those are the ones the RFC bars this open's
+		// emptying from touching. This proof's own candidates are judged
+		// below, torn or re-appended. The heldAt keys recorded by this
+		// phase of earlier holds: rd.holdsUnread reads every hold, so
+		// re-read from the set minus the candidates.
+		unreadRemains = rd.holdsUnreadExcept(sc.ID, selfHeld)
 		for _, h := range unreadCands {
 			buf := make([]byte, h.Size())
 			n, refused, rerr := rd.ReadAtDirect(f, name, buf, h.Offset)
@@ -965,6 +985,10 @@ func proofUnread(h format.RecordHeader) unread.Ref {
 		Kind:         unreadKindFor(h.Kind),
 		File:         h.File,
 		Tag:          h.Tag,
+		// The unproven tail's first read is the buffered one, so only the
+		// device's own bytes — a direct read — may clear or re-apply the
+		// record (RFC 28 section 3.3's tail rule).
+		Direct: true,
 	}
 }
 

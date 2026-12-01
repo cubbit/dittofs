@@ -19,7 +19,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
-	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
@@ -708,12 +707,14 @@ func TestRunRebuildASizeReadThatFailsIsUnreadableRanges(t *testing.T) {
 // TestRunHoldsACloneSpecReadThatFails: a clone target's spec — the other read
 // the walk's own does not make — that no bounded attempt returns is held as
 // an unread record rather than refusing the open: its verified header names
-// the file and the extent it covers, so the rebuild skips it, the file the
-// record names serves no read until the spec reads, and the open succeeds
-// over it once the device answers again, the record held as unread on the
-// state. The fault fails exactly the spec read's own three attempts — the
-// attach pass's header read and the walk's two reads of the record's slot
-// before it pass — so every read after the bound's answers again.
+// the file and the extent it covers. The scan holds it, the rebuild skips
+// it, and the tail proof — whose candidate first read is the next read of
+// the record after the fault is spent — reads it whole, re-appends it and
+// re-verifies it on the device, which releases the hold: the file the
+// record names serves once the re-appended copy is synced, and the open
+// hands the served journal no gate for it (a hold released by a verifying
+// read no longer names ErrUnreadable, the RFC's own "until the record
+// reads... by whatever access").
 func TestRunHoldsACloneSpecReadThatFails(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
@@ -724,17 +725,20 @@ func TestRunHoldsACloneSpecReadThatFails(t *testing.T) {
 
 	st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
 	if err != nil {
-		t.Fatalf("Run over a spec read no attempt returned got err %v, want the open to succeed holding the record unread", err)
+		t.Fatalf("Run over a spec read no attempt returned got err %v, want the open to succeed", err)
 	}
-	want := unread.Ref{
-		SegmentRange: core.SegmentRange{Segment: 2, Off: format.SegmentHeaderSize,
-			Len: format.RecordSize(format.KindCloneTarget, 3)},
-		Kind: unread.HeaderOnly,
-		File: core.NewFileID(rec(uint8(format.KindCloneTarget), nil).FileID),
-		Tag:  7,
+	if len(st.Unread) != 0 {
+		t.Errorf("Run: the held unread records are %+v, want none: the tail proof read the record's whole bytes and released the hold", st.Unread)
 	}
-	if len(st.Unread) != 1 || st.Unread[0] != want {
-		t.Errorf("Run: the held unread records are %+v, want exactly %+v", st.Unread, want)
+	// And the clone target's own effect served: the record re-appended (or
+	// verified in place), certainly not dropped as torn with a loss record.
+	for _, lo := range st.Kinds.Losses {
+		if lo.Ev.File == core.NewFileID(rec(uint8(format.KindCloneTarget), nil).FileID) {
+			t.Errorf("Run: a loss record was appended for the clone target (%+v), want none: unread is never a loss", lo.Ev)
+		}
+	}
+	if len(st.Proof.FailedWindows) != 0 || len(st.Tails.Damaged) != 0 {
+		t.Errorf("Run: the open reported failed windows %v damaged %v, want none for a read that failed and then verified", st.Proof.FailedWindows, st.Tails.Damaged)
 	}
 }
 

@@ -965,24 +965,12 @@ func (e *emptying) readWhole(id core.SegmentID, off int64) (bytes []byte, refuse
 // the reader collected.
 func readRecordWhole(rd *reader, identity core.JournalID, id core.SegmentID, off int64) (b []byte, h format.RecordHeader, rot bool, refused error) {
 	name := format.SegmentName(id)
-	// A record an earlier phase of this open already holds as unread is
-	// never its own refusal: the emptying reads this record only because
-	// the open ends the segment holding it, and a device that refused it
-	// there refuses it here. The open keeps the record held — its gate
-	// answer stands — and the copy legs judge it like a rot: the served
-	// pieces take their loss leg, exactly as a record whose bytes read and
-	// do not verify does, rather than the open refusing over bytes nobody
-	// returned.
-	rotUnlessHeld := func(err error) bool {
-		_, held := rd.heldAt(id, off)
-		return held
-	}
+	// A segment holding a record this open found unread never reaches the
+	// emptying: the tail proof leaves such a segment intact, so the copy
+	// legs below never read a record whose own buffered read could not.
 	hdr := make([]byte, format.RecordHeaderSize)
 	n, rerr := rd.ReadAt(name, hdr, off)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
-		if rotUnlessHeld(rerr) {
-			return nil, h, true, nil
-		}
 		return nil, h, false, unreadRefusal(rd, rerr)
 	}
 	if int64(n) < format.RecordHeaderSize {
@@ -995,9 +983,6 @@ func readRecordWhole(rd *reader, identity core.JournalID, id core.SegmentID, off
 	full := make([]byte, format.RecordHeaderSize+int64(h.BodySize()))
 	fn, rerr := rd.ReadAt(name, full, off)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
-		if rotUnlessHeld(rerr) {
-			return nil, h, true, nil
-		}
 		return nil, h, false, unreadRefusal(rd, rerr)
 	}
 	if int64(fn) < format.RecordHeaderSize+int64(h.BodySize()) {

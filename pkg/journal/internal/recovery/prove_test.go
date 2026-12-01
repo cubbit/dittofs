@@ -1025,6 +1025,7 @@ func TestAnUnprovenTailRecordsFirstReadFailedStaysUnreadWhenTheDeviceDoesNotAnsw
 		Kind:         unread.Content,
 		File:         tailFile(),
 		Tag:          7,
+		Direct:       true,
 	}
 	if len(st.Unread) != 1 || st.Unread[0] != want {
 		t.Errorf("Unread got %+v, want exactly %+v: a record whose first read failed is held", st.Unread, want)

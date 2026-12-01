@@ -297,11 +297,16 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 // suspect, and a header-only or aside kind makes its file serve no read
 // until the record reads. No range is collected — the entry names it.
 func catalogHold(rd *reader, seg core.SegmentID, e format.CatalogEntry) {
+	// OpenFed names the record the open fed itself: a removal read on its
+	// entry's word is one whose liveness the feed's own Rec registration
+	// already covers, and a runtime re-apply of it must not register a
+	// second unit over the same record.
 	rd.hold(unread.Ref{
 		SegmentRange: core.SegmentRange{Segment: seg, Off: e.RecordOffset, Len: format.RecordSize(e.Kind, e.Extent.Len)},
 		Kind:         unreadKindFor(e.Kind),
 		File:         e.File,
 		Tag:          e.Tag,
+		OpenFed:      true,
 	})
 }
 

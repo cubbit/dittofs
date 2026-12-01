@@ -39,6 +39,20 @@ type Ref struct {
 	Kind Kind
 	File core.FileID
 	Tag  core.ShareTag
+	// Direct says the journal must read this record's bytes bypassing the
+	// page cache alone: a hold whose origin is an unproven-tail first read,
+	// whose bytes the cache may show whole while the device holds nothing
+	// of them. The recovery seat sets it on the records the tail proof
+	// held; a runtime gate that reads a Direct ref may apply its effect
+	// only from a direct read's bytes.
+	Direct bool
+	// OpenFed says the open's own feed registered this record's liveness
+	// (a removal the catalog fed on its entry's word is one the open's Rec
+	// registration covers). A runtime re-apply of the record must not
+	// register it again: the liveness tracker counts every registration,
+	// so a double would leave a stale unit behind one release and the
+	// segment would never retire.
+	OpenFed bool
 }
 
 // Set holds the journal's records whose bytes no read attempt returned,
@@ -131,6 +145,47 @@ func (s *Set) TagsUnread(tag core.ShareTag) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.tags[tag] > 0
+}
+
+// FileRefs returns every HeaderOnly ref gating file id or its share tag, in
+// the order the marks landed. A runtime mark enters the set through Mark as
+// the open's seed enters through Seed, so a caller retrying the file's gates
+// reads the refs from the set — the one home the two paths share.
+func (s *Set) FileRefs(id core.FileID, tag core.ShareTag) []Ref {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Ref
+	for _, offs := range s.entries {
+		for _, ref := range offs {
+			if ref.Kind != HeaderOnly {
+				continue
+			}
+			if ref.File == id || (ref.File == (core.FileID{}) && ref.Tag != 0 && ref.Tag == tag) {
+				out = append(out, ref)
+			}
+		}
+	}
+	return out
+}
+
+// FilesHoldingContentUnread reports whether file id has any Content record
+// the set holds unread: its own read names it, so a read of its extent answers
+// ErrUnreadable; a Sync or a Since naming the file defers on the same record,
+// for the metadata an applied version would carry names its bytes.
+func (s *Set) FilesHoldingContentUnread(id core.FileID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Content refs are keyed by segment and offset, so the file's own scan
+	// of its segments asks: the set is small in practice (one hold per
+	// unread record); upgrade to a per-file index once Stats shows one.
+	for _, offs := range s.entries {
+		for _, ref := range offs {
+			if ref.Kind == Content && ref.File == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Try reads ref's bytes through the bound's retries and keeps the custody
@@ -259,8 +314,14 @@ func (s *Set) PruneDead(seg core.SegmentID, offs []int64) {
 			delete(m, off)
 		}
 	}
+	// m may be nil here — a concurrent clear can have emptied the segment
+	// between the caller judged its records dead and this drop — and an
+	// empty-or-nil m means the last entry is gone, so the suspect count
+	// moves once, never below zero.
 	if len(m) == 0 {
-		delete(s.entries, seg)
+		if m != nil {
+			delete(s.entries, seg)
+		}
 		s.suspect.Add(-1)
 	}
 }

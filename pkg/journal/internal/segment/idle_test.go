@@ -785,8 +785,8 @@ func TestTheIdleSealNeverSealsAnUnreadSegment(t *testing.T) {
 	r := idleRigOver(t, 1, 64<<10, 8, nil)
 	s := r.stream(0)
 	w := idleAppend(t, s, 64, 0)
-	unread := map[core.SegmentID]bool{w.Loc.Segment: true}
-	r = r.withUnread(func(id core.SegmentID) bool { return unread[id] })
+	stillUnread := map[core.SegmentID]bool{w.Loc.Segment: true}
+	r = r.withUnread(func(id core.SegmentID) bool { return stillUnread[id] })
 	r.worker.Start()
 
 	// Idle past the age with the segment named: no seal, the state open.
@@ -800,7 +800,7 @@ func TestTheIdleSealNeverSealsAnUnreadSegment(t *testing.T) {
 	}
 
 	// The record reads: the next pass seals the segment.
-	delete(unread, w.Loc.Segment)
+	delete(stillUnread, w.Loc.Segment)
 	r.advance(t, core.IdleSealAge+time.Second)
 	r.sealed(t, 1)
 	if state := idleState(s); state != sealSealed {

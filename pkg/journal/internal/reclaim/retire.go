@@ -61,6 +61,26 @@ type Worker struct {
 	tr   *Tracker
 	gate Gate
 	exec Executor
+	// unread names the segments still holding a record no read returned.
+	// A segment holding one is never retired: the unlink would drop the
+	// unread set's entries with it — the Retired hook below clears the very
+	// gates that keep the record's effect from being silently lost — and
+	// the record's bytes may read again on the segment itself, which an
+	// unlink would take away. The selector's own unreadLive check already
+	// keeps a reclamation-selected segment with a live unread record out;
+	// this re-read guards the worker against one an open seeded but the
+	// reclamation pass never judged — a header-only record fed nowhere,
+	// which a runtime overwrite of its file can empty around. Nil retires
+	// as the worker always did, for callers holding no unread records.
+	//
+	// decision: the callback answers Suspect alone rather than the
+	// selector's full liveness rule, for the worker may retire segments the
+	// selector never looked at (the tick scan's not-held finds), and over
+	// those no liveness ruling exists beyond this one: any unread record
+	// the open seeded is one an access retries, and none may be unlinked
+	// out from under it. Overturned by an unread record that is provably
+	// dead at worker time.
+	unread func(core.SegmentID) bool
 
 	// decision: mu is a leaf: it guards the queue below. It is the one lock
 	// Emptied and Prompt take, and it is never held across a Set, Tracker,
@@ -177,6 +197,14 @@ func (w *Worker) Prompt(seg core.SegmentID) {
 	}
 	w.mu.Unlock()
 	w.kickWorker()
+}
+
+// SetUnread names the segments still holding a record no read returned, the
+// answer the worker refuses a retirement over (see the unread field): the
+// core wires the journal's unread set here once it builds the worker. A nil
+// answer retires as the worker always did.
+func (w *Worker) SetUnread(f func(core.SegmentID) bool) {
+	w.unread = f
 }
 
 // AfterTick makes the worker call fn each time a tick's scan and pass have
@@ -370,6 +398,19 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	if w.tr.Held(id) {
 		w.segs.Release(id)
 		w.drop(id)
+		return
+	}
+
+	// A segment still holding an unread record never retires: the record
+	// is one an access retries, and nothing may unlink it out from under
+	// the read that may yet return its bytes (the field comment above
+	// carries the whole rule). The check runs under the claim like the
+	// tracker's; a record that reads between it and the unlink is a race
+	// the unread set's own clear resolves, and the next offer takes the
+	// segment then.
+	if w.unread != nil && w.unread(id) {
+		w.segs.Release(id)
+		w.requeue(id)
 		return
 	}
 

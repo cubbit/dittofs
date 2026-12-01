@@ -3,6 +3,7 @@ package recovery
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -162,6 +163,22 @@ func runAssemble(_ context.Context, deps Deps, _ *reader, st *State, _ core.Jour
 		tags, over := tagCharges(st.Kinds.Charging[sc.ID])
 		if err := set.AdoptRebuilt(sc.ID, size, state, full, tags, over); err != nil {
 			return fmt.Errorf("the rebuilt seed of segment %d: %w", sc.ID, err)
+		}
+	}
+
+	// The re-append's target: a segment the copier made, wrote and sealed
+	// after the scans this seed walks, so it owns no scan row — no seed row
+	// means the continuation's own Seal of it names nothing, and the answer
+	// is the set's refusal. It is a full seal at the cap (a take sized by
+	// the cap and sealed by the copier), accounted as one.
+	if t := st.Proof.ReappendTarget; t != 0 && !adopted[t] {
+		// State answers ErrNotInSet for an unseeded row, the exact question
+		// this adoption answers: a target the copier drew from a scanned
+		// spare's id (a planted one the open also scanned) is already in.
+		if _, err := set.State(t); errors.Is(err, segment.ErrNotInSet) {
+			if err := set.AdoptRebuilt(t, deps.SegmentCap, segment.Sealed, true, nil, nil); err != nil {
+				return fmt.Errorf("the rebuilt seed of the re-appended target %d: %w", t, err)
+			}
 		}
 	}
 

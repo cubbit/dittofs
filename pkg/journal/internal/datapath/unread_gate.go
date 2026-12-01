@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -19,24 +18,21 @@ import (
 // of it — and the file takes writes but serves no read until the record
 // reads. Every gated read, Sync and Since retries the record
 // (retryGatedUnread), and a record whose bytes read and verify is re-applied
-// right there for the kinds the running journal itself applies: the three
-// removals, whose whole effect is the marker their bytes carry. The kinds no
-// runtime path applies keep their gate, per the decision at reapplyUnread.
+// right there for the kinds the running journal itself applies anywhere else;
+// a verifying read of any other kind still CLEARS the unread state (RFC 28
+// section 3.3 ends it "once the device reads again, by whatever access"),
+// while the kinds below keep their gate, per the reapplyUnread decision.
 
 // retryGatedUnread retries each unread record gating file id of share tag —
 // its own, and the forget-shaped ones of the tag — re-applying the ones that
 // read and verify. It answers nil where a record stays unread: the gate
 // answers that, never an error. An index refusal on a re-apply is returned,
-// for the caller to fail its own call with.
-//
-// A forget-shaped ref names no file to serialise on and applies through no
-// runtime rule, so it is never retried here: its gate lifts at the next open,
-// whose scan reads the record and its kinds' rules consume it.
+// for the caller to fail its own call with. Content records are not gates:
+// their own extent's read (readRecordHeld) retries and refuses them.
 func (c *Core) retryGatedUnread(ctx context.Context, id core.FileID, tag core.ShareTag) error {
-	// Nothing seeds the gates until an open hands the core unread refs, and
-	// the unread set alone answers a live gate without them, so the query
-	// runs before any list work: a journal with no unread records costs one
-	// FilesUnread and one TagsUnread.
+	// Nothing gates until the set holds a header-only ref of the file or its
+	// tag, so the fast path runs before any list work: a journal with no
+	// unread records costs one FilesUnread and one TagsUnread.
 	if !c.unread.FilesUnread(id) && !c.unread.TagsUnread(tag) {
 		return nil
 	}
@@ -45,7 +41,13 @@ func (c *Core) retryGatedUnread(ctx context.Context, id core.FileID, tag core.Sh
 			return err
 		}
 		if ref.File == (core.FileID{}) {
-			continue // a forget's gate: no file to re-apply on, and no rule to
+			// A forget's gate: every access retries the record too —
+			// "until the record reads, by whatever access" applies to a
+			// forget like any kind — but the file's caller owns no
+			// distinct target: the retry reads the record by its own
+			// placement and clears the unread state when its bytes verify.
+			c.retryForgetUnread(ref)
+			continue
 		}
 		// The file's append domain serialises re-applies of its records
 		// against each other and against writes: two readers of a gated file
@@ -59,74 +61,87 @@ func (c *Core) retryGatedUnread(ctx context.Context, id core.FileID, tag core.Sh
 		}
 		if cleared {
 			c.unread.Clear(ref)
-			c.dropGate(ref)
 		}
 		unlock()
 	}
 	return nil
 }
 
-// gatesFor returns the seeded header-only refs gating file id — its own, and
-// the forget-shaped ones of its tag — under gateMu, so the re-applies below
-// read a stable list while other files' retries run beside them.
+// retryForgetUnread reads one forget-shaped ref and, when its bytes verify,
+// clears the unread state alone: the segment stops being suspect, and the
+// next open's kinds pass consumes the record's effect — the tag gate the
+// set's TagsUnread answers stays until then, the RFC's own split between the
+// unread state (ends at the read) and a kind's effect (ends at the phase
+// that owns it; the running journal drops nothing on a read). A read that
+// fails changes nothing.
+func (c *Core) retryForgetUnread(ref unread.Ref) {
+	if !c.unread.Unread(ref) {
+		return // another access cleared it
+	}
+	r, err := c.streams.Stream(0).AcquireRead(ref.Segment)
+	if err != nil {
+		return
+	}
+	defer r.Release()
+	if ref.Len < format.RecordHeaderSize {
+		return
+	}
+	b := make([]byte, ref.Len)
+	read := func() (int, error) {
+		if ref.Direct {
+			return r.ReadAtDirect(b, ref.Off)
+		}
+		return r.ReadAt(b, ref.Off)
+	}
+	n, rerr := read()
+	if rerr != nil || int64(n) < ref.Len {
+		return // still unread
+	}
+	h, derr := format.DecodeRecordHeader(b[:format.RecordHeaderSize], c.identity, ref.Segment, ref.Off)
+	if derr != nil || h.Kind != format.KindForget || h.Size() != ref.Len {
+		return // bytes that are not the record's own
+	}
+	if _, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:], c.identity, h); verr != nil {
+		return
+	}
+	c.unread.Clear(ref)
+}
+
+// gatesFor returns the header-only refs gating file id — its own, and the
+// forget-shaped ones of its tag. The set is the one home the open's seed and
+// a runtime mark share, so it answers; no second list is kept.
 func (c *Core) gatesFor(id core.FileID, tag core.ShareTag) []unread.Ref {
-	c.gateMu.Lock()
-	defer c.gateMu.Unlock()
-	var out []unread.Ref
-	for _, ref := range c.unreadGates {
-		if ref.File == id || (ref.File == (core.FileID{}) && ref.Tag != 0 && ref.Tag == tag) {
-			out = append(out, ref)
-		}
-	}
-	return out
-}
-
-// dropGate takes a re-applied ref out of the gate list, under gateMu alone:
-// the caller holds the file's append domain, never this leaf, so the drop
-// never blocks another file's retry.
-func (c *Core) dropGate(ref unread.Ref) {
-	c.gateMu.Lock()
-	defer c.gateMu.Unlock()
-	c.unreadGates = slices.DeleteFunc(c.unreadGates, func(o unread.Ref) bool {
-		return o.Segment == ref.Segment && o.Off == ref.Off && o.File == ref.File && o.Tag == ref.Tag
-	})
-}
-
-// seedGates keeps the header-only refs of the open's seed — the gate list the
-// re-applies read. Content refs are not kept: a read retries those on its
-// own record (readRecordHeld) and re-applies nothing.
-func (c *Core) seedGates(refs []unread.Ref) {
-	for _, ref := range refs {
-		if ref.Kind == unread.HeaderOnly {
-			c.unreadGates = append(c.unreadGates, ref)
-		}
-	}
+	return c.unread.FileRefs(id, tag)
 }
 
 // reapplyUnread reads one gated record whole — header and body, both
-// checksums checked against the identity the cores records verify under —
-// and, when it verifies, applies its effect to the index exactly as the
-// open's rebuild would have fed it: a truncate, deallocate or delete leaves
-// its marker, its bytes standing now for what they say. It answers whether
-// the gate cleared; the caller holds the record file's append domain, and
-// both the reads and the index call run under it, as the file's appends do.
+// checksums checked against the identity the core's records verify under,
+// through the direct path when the ref records the unproven tail's origin
+// (its first read was the buffered one, so only the device's own bytes may
+// clear it) — and, when it verifies, applies its effect to the index exactly
+// as the open's rebuild would have fed it. It answers whether the gate
+// cleared; the caller holds the record file's append domain, and both the
+// reads and the index call run under it, as the file's appends do.
 //
 // A read that fails — the device not answering again — clears nothing and
 // errors nothing: the record stays unread, the gate with it. Bytes that read
 // and do not verify keep the gate too: that is damage the journal does not
 // serve past, and the next open's scan judges it there.
 //
-// decision: only the three removals re-apply at run time, for they are the
-// kinds whose effect the running journal itself applies anywhere else — the
-// append paths' ApplyRemoval — so a record applied here is applied by the
-// one rule that already exists. Every other held kind keeps its gate: no
-// runtime path applies a loss, a release, an offloaded or unmark record
-// (Release and MarkOffloaded are stubs; the holds', stamps' and clone's rules
-// are the open's own), and a gate cleared without an apply would serve a
-// file whose record had changed nothing it says it did. Those gates lift at
-// the next open, whose scan reads the record and feeds its kinds' rules;
-// overturned by the runtime record-application path a later subtask builds
-// for them.
+// decision: a kind whose runtime application exists re-applies here — the
+// three removals and the clone target all run through the append paths'
+// ApplyRemoval, the one rule the running journal already has — and every
+// verifying read CLEARS the unread state, whatever the kind: RFC 28 section
+// 3.3 ends it "until the record reads... by whatever access", so once the
+// bytes verify the file serves again and the segment stops being suspect,
+// the effect of the kinds no runtime rule applies (a loss, a release, an
+// offloaded or unmark record — Release and MarkOffloaded are stubs — and
+// the snapshot holds, unholds and stamps) landing at the next open, whose
+// scan reads the record and feeds its kinds' rules. Nothing is served
+// before the read, and the read's clearing IS the gate lifting: the set is
+// the gate's one source, so no second list exists to outlive it. Overturned
+// by a kind whose unapplied effect is unsafe to defer — its runtime
+// application is the subtask that builds it.
 func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 	if !c.unread.Unread(ref) {
 		return true, nil // another reader re-applied it while this one queued
@@ -140,7 +155,16 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 		return false, nil // a shape the seed never spells: judge nothing
 	}
 	b := make([]byte, ref.Len)
-	n, rerr := r.ReadAt(b, ref.Off)
+	read := func(b []byte) (int, error) {
+		if ref.Direct {
+			// The tail rule's origin: only the device's own bytes may
+			// clear or re-apply a record whose first read was the buffered
+			// one, for the cache can hold whole what the device dropped.
+			return r.ReadAtDirect(b, ref.Off)
+		}
+		return r.ReadAt(b, ref.Off)
+	}
+	n, rerr := read(b)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
 		return false, nil // still unread: the device did not answer
 	}
@@ -154,31 +178,43 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 	if h.File != ref.File || h.Tag != ref.Tag || h.Offset != ref.Off || h.Size() != ref.Len {
 		return false, nil // another record's bytes, or a changed shape
 	}
-	if _, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:], c.identity, h); verr != nil {
+	vb, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:], c.identity, h)
+	if verr != nil {
 		return false, nil
 	}
-	ap, ok := kindRemovalOf(h)
+	ap, ok := kindApplyOf(h, vb)
 	if !ok {
-		return false, nil // the decision above names the kinds' ceiling
+		// The kinds with no runtime application still clear on a verifying
+		// read: RFC 28 section 3.3 ends the unread state on the read itself,
+		// whatever kind it holds. The gate — what the caller answers with —
+		// stays for these kinds; the caller's FilesUnread keeps it until the
+		// next open's kinds pass consumes the record.
+		return true, nil
 	}
 
 	loc := segment.Location{Segment: ref.Segment, Off: ref.Off, Len: ref.Len}
 	// The liveness registration precedes the marker, as the append path's own
 	// ordering does: a marker cutting the last content of the record's
 	// segment must not let the worker retire it before this record's
-	// registration holds it.
-	c.liveness.Register(reclaim.Rec{
-		Kind: h.Kind,
-		File: h.File,
-		Seg:  ref.Segment,
-		Ext:  ap.Extent,
-		Pair: index.Numbers{Version: h.Version, Seq: h.Seq},
-		Seq:  h.Seq,
-		Tag:  h.Tag,
-		Loc:  loc,
-	})
+	// registration holds it. A record the open itself fed — OpenFed — is
+	// already registered once by the open's seed: the tracker counts every
+	// registration, so a second unit would leave a stale one behind the
+	// first release and the segment would never retire. The open's
+	// registration is the one that stands.
+	if !ref.OpenFed {
+		c.liveness.Register(reclaim.Rec{
+			Kind: h.Kind,
+			File: h.File,
+			Seg:  ref.Segment,
+			Ext:  ap.Extent,
+			Pair: index.Numbers{Version: h.Version, Seq: h.Seq},
+			Seq:  h.Seq,
+			Tag:  h.Tag,
+			Loc:  loc,
+		})
+	}
 	hd, moved, aerr := c.index.ApplyRemoval(h.Tag, h.File, ap.Change, ap.Marker, h.Version, h.Seq,
-		index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}, nil)
+		index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}, ap.Clone)
 	if aerr != nil {
 		// The registration stands: the record is on disk and the next
 		// rebuild learns its effect from it, whatever this run cannot apply.
@@ -194,21 +230,26 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 }
 
 // removalApply is what one gated removal's re-apply needs: the change the
-// index applies, and the two extents the record carries — the header's own,
+// index applies, the two extents the record carries — the header's own,
 // which the liveness registration notes, and the marker's, which the removal
-// stops holding.
+// stops holding — and a clone target's spec, which its marker carries.
 type removalApply struct {
 	Change core.ChangeKind
-	Extent core.Extent // the header extent the record carries
-	Marker core.Extent // the extent the removal stops holding
+	Extent core.Extent     // the header extent the record carries
+	Marker core.Extent     // the extent the removal stops holding
+	Clone  *core.CloneSpec // the clone target's spec, its marker carried facts
 }
 
-// kindRemovalOf carries one removal record's header onto the apply's facts.
-// Only the three removals answer true — reapplyUnread's decision names the
-// ceiling; a truncate writes its size with length 0 and its marker runs from
-// the size to the end of the file, a deallocate writes and carries its extent,
-// and a delete writes no extent and its marker covers the whole file.
-func kindRemovalOf(h format.RecordHeader) (removalApply, bool) {
+// kindApplyOf carries one gated record's verified header and body onto the
+// apply's facts. The three removals and the clone target answer true — the
+// four kinds whose effect the running journal itself applies anywhere else
+// (the append paths' ApplyRemoval, the clone target among them: its marker
+// carries the spec, so a restart resumes the clone the record names) — and a
+// truncate writes its size with length 0 and its marker runs from the size
+// to the end of the file, a deallocate writes and carries its extent, a
+// delete writes no extent and its marker covers the whole file, and a clone
+// target's body is the spec its marker carries.
+func kindApplyOf(h format.RecordHeader, vb format.RecordBody) (removalApply, bool) {
 	switch h.Kind {
 	case format.KindTruncate:
 		if h.Extent.Len != 0 {
@@ -222,6 +263,24 @@ func kindRemovalOf(h format.RecordHeader) (removalApply, bool) {
 			return removalApply{}, false
 		}
 		return removalApply{Change: core.ChangeDelete, Extent: h.Extent, Marker: toEnd(0)}, true
+	case format.KindCloneTarget:
+		// The record's body IS the spec — a clone target's fixed body the
+		// verifying read decoded — so presence is a shape question on the
+		// decoded fields, not a nil one.
+		if h.Extent.Len == 0 {
+			return removalApply{}, false
+		}
+		if vb.Clone == (format.CloneSource{}) {
+			return removalApply{}, false
+		}
+		spec := core.CloneSpec{
+			SrcShare: vb.Clone.Share, Src: vb.Clone.File,
+			SrcOff: vb.Clone.Off, DstOff: h.Extent.Off,
+			Len:  h.Extent.Len,
+			AsOf: vb.Clone.AsOf,
+		}
+		return removalApply{Change: core.ChangeCloneTarget, Extent: h.Extent,
+			Marker: h.Extent, Clone: &spec}, true
 	}
 	return removalApply{}, false
 }

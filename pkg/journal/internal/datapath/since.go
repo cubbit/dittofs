@@ -84,6 +84,16 @@ func (c *Core) Since(ctx context.Context, s *Share, id core.FileID, from core.Ve
 			yield(core.Change{}, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes()))
 			return
 		}
+		// The content-half of the same gate: an unread CONTENT record of
+		// the file carries the modification time Since yields, so yielding
+		// past it would name a version metadata can wrong by, and the
+		// historical marker below (per record) says the same for the
+		// record itself. Like Sync, the split is honest here: the
+		// header-only half answers one error above already.
+		if c.unread.FilesHoldingContentUnread(id) {
+			yield(core.Change{}, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes()))
+			return
+		}
 		changes := c.index.Since(id, from)
 		sr := sinceRead{reading: reading{c: c, ctx: ctx, id: id, st: c.streams.For(id)}, from: from, dropped: map[index.RecordAt]bool{}, seen: map[lossKey]bool{}}
 		for _, ch := range changes {

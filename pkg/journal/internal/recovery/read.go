@@ -316,17 +316,19 @@ func (r *reader) ReadAtDirect(f storage.File, name string, buf []byte, off int64
 	return n, true, err
 }
 
-// heldAt reports the unread ref an earlier phase of this open holds for the
-// record at off of segment id. The emptying asks before its own read of a
-// record fails, to keep the open judging bytes nobody returned rather than
-// collecting the record's range as one nothing names.
-func (r *reader) heldAt(id core.SegmentID, off int64) (unread.Ref, bool) {
+// holdsUnreadExcept reports whether this open holds any unread ref on segment id:
+// the tail proof reads it before settling a segment's fate, for a segment
+// holding a record no read returned is never emptied or cut by this open —
+// its lose and loss legs would judge bytes nobody returned. except names the
+// offsets the proof itself holds, which its own verdicts settle, so the
+// question answers over the earlier phases' holds alone.
+func (r *reader) holdsUnreadExcept(id core.SegmentID, except map[int64]bool) bool {
 	for _, ref := range r.held {
-		if ref.Segment == id && ref.Off == off {
-			return ref, true
+		if ref.Segment == id && !except[ref.Off] {
+			return true
 		}
 	}
-	return unread.Ref{}, false
+	return false
 }
 
 // Unreadable returns each byte range no bounded read completed, in the
@@ -344,17 +346,17 @@ func (r *reader) Held() []unread.Ref {
 }
 
 // releaseHeld drops the holds the tail proof settled on segment seg — the
-// records whose bytes it read, verified or judged. Only a content record's
-// hold goes: its extents the index holds, so a read serves them now that
-// they read. A header-only record's hold stays, whatever the proof read of
-// it, for the record's effect was skipped this open — the scan fed nothing
-// of it — and its file serves no read until the record reads in a phase
-// that applies it, or the next open does.
+// records whose bytes it read and judged, whatever the verdict: verified
+// records are re-appended from a durable copy, torn and corrupt ones are
+// judged, and in every case the hold's own question — did the read answer
+// this record's bytes? — is settled for this open. The record the proof did
+// not resolve keeps its hold, and with it the gate the served journal
+// reads; the next open re-holds it if its bytes still fail.
 func (r *reader) releaseHeld(seg core.SegmentID, offs map[int64]bool) {
 	if len(offs) == 0 {
 		return
 	}
 	r.held = slices.DeleteFunc(r.held, func(ref unread.Ref) bool {
-		return ref.Kind == unread.Content && ref.Segment == seg && offs[ref.Off]
+		return ref.Segment == seg && offs[ref.Off]
 	})
 }
