@@ -943,6 +943,57 @@ func TestARotationMovesPastAFailedNamespace(t *testing.T) {
 	}
 }
 
+// The first two namespaces the rotation writes cannot reach their remote
+// store: the rotation returns both failures joined, in the walk's order and
+// each naming its namespace, both stay under A, and the third is re-wrapped
+// under B. A rotation that joins only one failure, or the last, fails here.
+func TestARotationJoinsEveryFailedNamespace(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()}
+	for _, ns := range nss {
+		create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+	}
+
+	// The fault fires on the first two stores opened, in the listing's order.
+	errStoreDown := errors.New("the remote store is down")
+	var down []entity.NamespaceID
+	p, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, Store: r.store,
+		KeysObjects: func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
+			if len(down) < 2 && !slices.Contains(down, ns) {
+				down = append(down, ns)
+			}
+			if slices.Contains(down, ns) {
+				return nil, errStoreDown
+			}
+			return r.buckets.objects(ctx, ns)
+		}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	err = p.RotateMasterKey(ctx)
+	js := joined(err)
+	if len(js) != 2 {
+		t.Fatalf("RotateMasterKey with two stores down joined %d failures, want 2: %v", len(js), err)
+	}
+	for i, ns := range down {
+		if !errors.Is(js[i], errStoreDown) || !strings.Contains(js[i].Error(), ns.String()) {
+			t.Errorf("joined failure %d = %v, want the store's failure naming namespace %s", i, js[i], ns)
+		}
+	}
+	for _, ns := range nss {
+		want := b.id
+		if slices.Contains(down, ns) {
+			want = a.id
+		}
+		allUnder(t, records, want, ns)
+	}
+}
+
 // nsSpec is a namespace a test creates: the key file its keys are wrapped
 // under, held with retired as retired files, and whether it encrypts.
 type nsSpec struct {

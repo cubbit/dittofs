@@ -124,10 +124,12 @@ var errStaleRewrap = errors.New("provider: a record to re-wrap has no wrap yet")
 // joined. With the key-file escrow gate shut, a configuration where any
 // namespace encrypts is ErrNotEscrowed before any wrap. A re-wrap the
 // primary's wrap count refuses, keys.ErrWrapLimit, and an ended ctx stop the
-// rotation at once, the namespaces not reached keeping their master key. The
-// move-on covers only failures after the walk: a Load or a record that does
-// not decode during the walk fails the whole rotation, and a bucket error the
-// writer retries holds the rotation on that namespace until ctx ends.
+// rotation at the next namespace with a stale record, the namespaces not
+// reached keeping their master key; each failing namespace before that may
+// have spent wraps of the primary's count. The move-on covers only failures
+// after the walk: a Load, or a record that does not decode before the walk
+// finds a namespace encrypting, fails the whole rotation, and a bucket error
+// the writer retries holds the rotation on that namespace until ctx ends.
 //
 // The primary is read once, after the walk: under a key file it is the key
 // the gate judged, and the rotation wraps under it to the end. The gate is
@@ -187,9 +189,10 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 	// cap what is joined, once a rotation over the namespaces meets one.
 	var failed []error
 	for _, t := range all {
-		// A record that does not decode is anyStale's to report, below. The
-		// master keys tell another configuration's draining namespace from
-		// this one's records under a key file left out of Config.
+		// A record that does not decode is reported below, by anyStale or
+		// by rewrap, whichever reaches it first. The master keys tell another
+		// configuration's draining namespace from this one's records under a
+		// key file left out of Config.
 		if n, ids, err := p.unowned(t.ns, t.rows); err == nil && n > 0 {
 			p.log.WarnContext(ctx, "key records under a master key this provider does not own are left as they are", "namespace", t.ns.String(), "records", n, "master_keys", ids)
 		}
@@ -217,7 +220,9 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 			failed = append(failed, fmt.Errorf("provider: re-wrap namespace %s: %w", t.ns, err))
 			// The primary at its wrap limit stops the rotation rather than
 			// spend its last wraps on a smaller namespace further on; an
-			// ended ctx would fail every namespace after it.
+			// ended ctx would fail every namespace after it. Either is met
+			// only here, at a namespace with a stale record, so its entry
+			// names a namespace no wrap was tried for when ctx ended first.
 			if errors.Is(err, keys.ErrWrapLimit) || ctx.Err() != nil {
 				return errors.Join(failed...)
 			}
