@@ -13,8 +13,8 @@ import (
 
 // gated is every NFSv3 procedure past NULL that ops/v3 serves, with the
 // capture whose call's arguments the gate sends, MNT's handle in place of
-// the capture's. The removes and renames, and READDIR and READDIRPLUS, add
-// their rows as ops/v3 comes to serve them.
+// the capture's. READDIR and READDIRPLUS add their rows as ops/v3 comes to
+// serve them.
 var gated = map[uint32]string{
 	1:  "knfsd-nfs3-nfs3-getattr-call",  // GETATTR
 	2:  "rfc-nfs3-setattr-call",         // SETATTR
@@ -27,6 +27,10 @@ var gated = map[uint32]string{
 	9:  "rfc-nfs3-mkdir-call",           // MKDIR
 	10: "rfc-nfs3-symlink-call",         // SYMLINK
 	11: "rfc-nfs3-mknod-call",           // MKNOD
+	12: "knfsd-nfs3-nfs3-remove-call",   // REMOVE
+	13: "rfc-nfs3-rmdir-call",           // RMDIR
+	14: "rfc-nfs3-rename-call",          // RENAME
+	15: "rfc-nfs3-link-call",            // LINK
 	18: "rfc-nfs3-fsstat-call",          // FSSTAT
 	19: "knfsd-nfs3-nfs3-fsinfo-call",   // FSINFO
 	20: "knfsd-nfs3-nfs3-pathconf-call", // PATHCONF
@@ -66,7 +70,14 @@ func TestMNTsHandleIsGatedOnAKerberosOnlyShare(t *testing.T) {
 		}
 	}
 	for code, call := range gated {
-		got, err := c.Do(within(t), nfsclient.Call{Prog: progNFS, Vers: 3, Proc: code, Cred: cred, Args: withHandle(goldenArgs(t, call), mnt.OK.Handle)})
+		args := withHandle(goldenArgs(t, call), mnt.OK.Handle)
+		if code == 15 {
+			// LINK's directory, the handle after its file's, is the one
+			// the service admits first, so it carries MNT's handle too.
+			fh := opaque(mnt.OK.Handle)
+			args = append(fh, withHandle(args[len(fh):], mnt.OK.Handle)...)
+		}
+		got, err := c.Do(within(t), nfsclient.Call{Prog: progNFS, Vers: 3, Proc: code, Cred: cred, Args: args})
 		if err != nil {
 			t.Errorf("procedure %d: %v", code, err)
 			continue
