@@ -315,11 +315,11 @@ func (b *Buf) Charge() int64 {
 
 // Attach ends b's current segment and lends seg as the next one (RFC 20
 // §5.3): a READ's data joins its reply as a segment of its own, never copied.
-// The reply it builds is for the writer's gather alone: nothing else reads a
-// message whole — join it, cache it, wrap it, count it as the span's sent
-// bytes, or rewrite a compound's head in place over reply.B — until the
-// segments ride a copy of their own, as a replay cache must before a
-// cachethis READ lends.
+// The reply it builds is for the writer's gather, and for a security stage
+// through Head, GrowHead and Join: nothing else reads a message whole — cache
+// it, count it as the span's sent bytes, or rewrite a compound's head in
+// place over reply.B — until the segments ride a copy of their own, as a
+// replay cache must before a cachethis READ lends.
 // The bytes b held at the call end as one part, seg's follow it, and what the
 // caller appends to b afterwards — the padding and any later result — starts
 // b's bytes over past the part just ended, in b's own charged bytes: appending
@@ -357,6 +357,86 @@ func (b *Buf) AppendBuffers(dst net.Buffers) net.Buffers {
 		dst = append(dst, b.B)
 	}
 	return dst
+}
+
+// Head is b's first part: the bytes it held before its first Attach, or b.B
+// when it never attached. A reply's header lies in it, which a security stage
+// signs there.
+func (b *Buf) Head() []byte {
+	if len(b.ended) == 0 {
+		return b.B
+	}
+	return b.ended[0]
+}
+
+// GrowHead lengthens b's first part by n bytes, the n past its end, moving
+// the bytes b holds after it, up to its tail b.B, n further along its array;
+// no lent segment moves. It reports false, changing nothing, when the array's
+// capacity cannot hold n more, or b's own bytes no longer lie in one array, as
+// they stop doing when b.B is appended past its capacity.
+func (b *Buf) GrowHead(n int) bool {
+	if len(b.ended) == 0 {
+		if cap(b.B)-len(b.B) < n {
+			return false
+		}
+		b.B = b.B[:len(b.B)+n]
+		return true
+	}
+	head := b.ended[0]
+	end := cap(head) - cap(b.B) + len(b.B) // b's own bytes end with its tail
+	if !sameArray(head, b.B) || cap(head)-end < n {
+		return false
+	}
+	all := head[:cap(head)]
+	copy(all[len(head)+n:], all[len(head):end])
+	b.ended[0] = all[:len(head)+n]
+	// Every own part between two segments moves with the tail.
+	for i := 2; i < len(b.ended); i += 2 {
+		off := cap(head) - cap(b.ended[i]) + n
+		b.ended[i] = all[off : off+len(b.ended[i])]
+	}
+	off := cap(head) - cap(b.B) + n
+	b.B = all[off : off+len(b.B)]
+	return true
+}
+
+// Join makes b one part, b.B: every lent segment, and each of b's own parts,
+// copied after its first part in its array, in send order. The segments stay
+// retained until b's last Release. It reports false, changing nothing, when
+// the array's capacity cannot hold the whole, or b's own bytes no longer lie
+// in one array.
+func (b *Buf) Join() bool {
+	if len(b.ended) == 0 {
+		return true
+	}
+	head := b.ended[0]
+	total := len(b.B)
+	for _, part := range b.ended {
+		total += len(part)
+	}
+	if !sameArray(head, b.B) || cap(head) < total {
+		return false
+	}
+	all := head[:total]
+	// From the back: each own part lands at or past where it lies, so one
+	// moved never overwrites one not yet moved.
+	end := total - copy(all[total-len(b.B):], b.B)
+	for i := len(b.ended) - 1; i > 0; i-- {
+		end -= copy(all[end-len(b.ended[i]):], b.ended[i])
+	}
+	b.B = all
+	clear(b.ended)
+	b.ended = b.ended[:0]
+	return true
+}
+
+// sameArray reports whether a and b, each running to the end of its array's
+// capacity, are slices of one array.
+func sameArray(a, b []byte) bool {
+	if cap(a) == 0 || cap(b) == 0 {
+		return cap(a) == cap(b)
+	}
+	return &a[:cap(a)][cap(a)-1] == &b[:cap(b)][cap(b)-1]
 }
 
 // Release drops a borrower; the last release returns the bytes and the

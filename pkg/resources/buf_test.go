@@ -715,3 +715,68 @@ func TestAttachSegmentsReleaseWithTheBuf(t *testing.T) {
 		t.Errorf("after the reply's release %d is still reserved, want the segments' %d gone", r, held)
 	}
 }
+
+// segmented is a literal reply "head", a segment "A", "mid", a segment "B"
+// and the tail "tail", its own bytes in one array of capacity c.
+func segmented(c int) *Buf {
+	b := &Buf{B: append(make([]byte, 0, c), "head"...)}
+	b.Attach(&Buf{B: []byte("A")})
+	b.B = append(b.B, "mid"...)
+	b.Attach(&Buf{B: []byte("B")})
+	b.B = append(b.B, "tail"...)
+	return b
+}
+
+// joined is b's parts in send order, one slice.
+func joined(b *Buf) []byte { return bytes.Join(b.AppendBuffers(nil), nil) }
+
+// GrowHead lengthens the first part where a security stage signs a reply's
+// header, and every part after it keeps its bytes and its place in the send;
+// what is appended next still follows the tail. With no room for the growth
+// in the array, it reports false and the reply reads as it did. Catches a
+// middle part or the tail left where the grown head overwrites it.
+func TestGrowHeadMovesTheOwnPartsAfterIt(t *testing.T) {
+	b := segmented(4 + 3 + 4 + 2)
+	if b.GrowHead(3) {
+		t.Errorf("GrowHead(3) with 2 bytes of room = true, want false")
+	}
+	if got := string(joined(b)); got != "headAmidBtail" {
+		t.Errorf("the reply after a refused GrowHead reads %q, want it unchanged", got)
+	}
+	b = segmented(4 + 3 + 4 + 3)
+	if !b.GrowHead(3) {
+		t.Fatal("GrowHead(3) with 3 bytes of room = false, want true")
+	}
+	copy(b.Head()[4:], "+++")
+	if got := string(b.Head()); got != "head+++" {
+		t.Errorf("the head after GrowHead(3) = %q, want \"head+++\"", got)
+	}
+	if got := string(joined(b)); got != "head+++AmidBtail" {
+		t.Errorf("the reply after GrowHead(3) reads %q, want \"head+++AmidBtail\"", got)
+	}
+}
+
+// Join makes the reply one part, the parts in send order, in its own array,
+// and leaves the segments retained until its release. With no room for the
+// segments in the array, it reports false and the reply reads as it did.
+// Catches a part overwritten before it was moved, and a segment released at
+// the join.
+func TestJoinCopiesThePartsIntoTheReply(t *testing.T) {
+	b := segmented(4 + 3 + 4 + 1)
+	if b.Join() {
+		t.Errorf("Join with room for one of the two segments = true, want false")
+	}
+	if got := string(joined(b)); got != "headAmidBtail" {
+		t.Errorf("the reply after a refused Join reads %q, want it unchanged", got)
+	}
+	b = segmented(4 + 3 + 4 + 2)
+	if !b.Join() {
+		t.Fatal("Join with room for both segments = false, want true")
+	}
+	if parts := b.AppendBuffers(nil); len(parts) != 1 || string(parts[0]) != "headAmidBtail" || string(b.Head()) != "headAmidBtail" {
+		t.Errorf("the joined reply's parts = %q, head %q; want one part \"headAmidBtail\"", parts, b.Head())
+	}
+	if len(b.segs) != 2 {
+		t.Errorf("the joined reply holds %d segments, want both until its release", len(b.segs))
+	}
+}
