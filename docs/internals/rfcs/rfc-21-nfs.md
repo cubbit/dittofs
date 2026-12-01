@@ -586,7 +586,14 @@ sessions, because a session's slots live in one node's memory (§3.2).
 For state protection — whether only the machine that created a client ID may
 act on it — `SP4_NONE` (no check) and `SP4_MACH_CRED` (the machine's
 credential is checked) are accepted; `SP4_SSV` (a secret negotiated in-band) is
-refused with `NFS4ERR_ENCR_ALG_UNSUPP`.
+refused with `NFS4ERR_ENCR_ALG_UNSUPP`. `SP4_MACH_CRED` is accepted only on an
+`EXCHANGE_ID` sent under `RPCSEC_GSS` with integrity or privacy (`Ticket` proof
+with `Integrity` protection or more,
+[RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), as RFC 8881 §18.35.3 has
+the client send it. One sent under any other flavour, `AUTH_SYS` included,
+**MUST** be refused `NFS4ERR_INVAL`, and the client falls back to `SP4_NONE`:
+over `AUTH_SYS` the machine credential would be a uid any host can claim, a
+protection promised that does not exist.
 
 **What the client record carries for NFS.** Every node answers `EXCHANGE_ID`,
 `SETCLIENTID` and `DESTROY_CLIENTID` for any client, so everything those calls
