@@ -522,10 +522,8 @@ func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot
 // chunking key, which only an encrypting namespace has.
 //
 // decision: state-blind, so a namespace whose only data key is destroyed
-// still encrypts here, and shuts the escrow gate on the load and commit path,
-// though a rotation's own gate, through ownsAny, and its stale skip the
-// destroyed records. It fails closed; read the states if such a
-// namespace must ever wrap ungated.
+// still encrypts here, and shuts the escrow gate. It fails closed; read the
+// states if such a namespace must ever wrap ungated.
 func encrypts(set map[slot]*entry) bool {
 	for s := range set {
 		if s.kind == keys.KindDataKey || s.kind == keys.KindChunkingKey {

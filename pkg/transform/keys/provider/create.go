@@ -30,10 +30,12 @@ var ErrOtherKeys = errors.New("provider: namespace already holds keys of other k
 // key and an export key of generation 1, and, when encrypts, a data key and a
 // chunking key, each 32 bytes from Deps.Rand under a minted ID, written
 // current through the writer, so they are served only once the namespace's
-// keys object holds them. An encrypting namespace's keys are refused with
-// ErrNotEscrowed, before any wrap, until the master key's escrow check has
-// passed. A new wrap that does not open to its key is ErrMaterialUnavailable
-// and writes no record; under a key file every new wrap is still counted.
+// keys object holds them. Under a key file, an encrypting namespace's keys,
+// and once any namespace of the configuration encrypts any namespace's, are
+// refused with ErrNotEscrowed, before any wrap, until the master key's escrow
+// check has passed. A new wrap that does not open to its key is
+// ErrMaterialUnavailable and writes no record; under a key file every new wrap
+// is still counted.
 //
 // The writer retries a bucket that refuses its put until ctx ends, so the
 // caller bounds ctx, holds no metadata transaction across the call, and has

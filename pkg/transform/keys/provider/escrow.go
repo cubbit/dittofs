@@ -221,6 +221,11 @@ func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer clear(key)
+	// The commit lock is taken before the held keys are read, so a
+	// Reconfigure between that read and the walk cannot add a key whose
+	// records the walk then misses.
+	p.cache.updateMu.Lock()
+	defer p.cache.updateMu.Unlock()
 	var dropped []*fileKey
 	for id, old := range p.kf.keys.Load().held {
 		k, ok := set.held[id]
@@ -239,10 +244,6 @@ func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 	// ponytail: holds every key-record commit of the process for the whole
 	// walk when a drop is asked. Mark the keys being dropped and refuse only
 	// the commits naming them once a drop's walk shows in a profile.
-	if len(dropped) > 0 {
-		p.cache.updateMu.Lock()
-		defer p.cache.updateMu.Unlock()
-	}
 	if err := p.stillWrapping(ctx, dropped); err != nil {
 		return err
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 
 	"github.com/google/uuid"
@@ -245,11 +246,16 @@ func (p *Provider) anyStale(ns entity.NamespaceID, rows []Row, primary []byte) (
 // Index the records by master key ID when a rotation over the namespaces
 // shows the walk in a profile.
 func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows []Row) error) error {
+	// The served namespaces are read before the listing, so one whose first
+	// records commit in between is in the listing as well.
+	p.cache.mu.RLock()
+	served := slices.Collect(maps.Keys(p.cache.sets))
+	p.cache.mu.RUnlock()
 	nss, err := p.records.Namespaces(ctx, p.store)
 	if err != nil {
 		return fmt.Errorf("provider: list the namespaces of the configuration: %w", err)
 	}
-	if err := p.listsServed(ctx, nss); err != nil {
+	if err := p.listsServed(ctx, served, nss); err != nil {
 		return err
 	}
 	foreign := 0
@@ -270,21 +276,18 @@ func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows
 }
 
 // listsServed refuses nss, a listing of the configuration's namespaces, when
-// it leaves out a namespace whose keys this provider has loaded and whose
-// records are not gone: a drained namespace may stay cached, and holds
-// nothing a walk must reach. It runs without the commit lock, so a
-// namespace whose first records commit between the listing and its Load is
-// refused too: that fails closed, and the rotation run again passes.
-func (p *Provider) listsServed(ctx context.Context, nss []entity.NamespaceID) error {
-	p.cache.mu.RLock()
-	var missing []entity.NamespaceID
-	for ns := range p.cache.sets {
-		if !slices.Contains(nss, ns) {
-			missing = append(missing, ns)
-		}
+// it leaves out one of served, the namespaces whose keys this provider had
+// loaded before the listing, whose records are not gone: a drained namespace
+// may stay cached, and holds nothing a walk must reach.
+func (p *Provider) listsServed(ctx context.Context, served, nss []entity.NamespaceID) error {
+	listed := make(map[entity.NamespaceID]struct{}, len(nss))
+	for _, ns := range nss {
+		listed[ns] = struct{}{}
 	}
-	p.cache.mu.RUnlock()
-	for _, ns := range missing {
+	for _, ns := range served {
+		if _, ok := listed[ns]; ok {
+			continue
+		}
 		rows, err := p.records.Load(ctx, ns)
 		if err != nil {
 			return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)

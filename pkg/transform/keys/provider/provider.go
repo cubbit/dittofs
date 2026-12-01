@@ -247,8 +247,8 @@ func ValidateConfig(cfg Config) error {
 }
 
 // New builds the provider of cfg. With a key file, it reads and unwraps the
-// master key from it, and fails if it cannot, so a store whose master key is
-// unreadable does not open; it refuses a master key that is one of the
+// master key from it and from every retired key file cfg names, and fails if
+// it cannot, so a store whose master keys are unreadable does not open; it refuses a master key that is one of the
 // storage keys in deps. With a key service, it loads the client's
 // certificates and dials nothing: the service is first reached as a
 // namespace opens.
