@@ -36,7 +36,7 @@ var (
 	errCurrent = errors.New("provider: the keys object is current")
 	// errKeysObjectAhead refuses a write whose bucket holds a version under
 	// the current export key more than maxAhead above the key lock, unless
-	// the write installs a new export key.
+	// the write installs an export key of a higher generation.
 	errKeysObjectAhead = errors.New("provider: the keys object is further ahead of the key lock than lost commits leave it")
 )
 
@@ -106,9 +106,11 @@ func realAfter(d time.Duration) <-chan struct{} {
 // sequence. A bucket ahead of the lock by at most maxAhead is a lost commit's
 // put, and its sequence is taken as the lock's; one further ahead is refused
 // with errKeysObjectAhead, logged at Error, naming the namespace and putting
-// nothing. A change installing a new export key starts a generation and
-// claims sequence 1 (RFC 5 Appendix B.1), whatever the bucket holds under the
-// old key, so it writes over a version planted ahead. A put or
+// nothing. A change installing an export key of a higher generation claims
+// above the lock as any writer does, puts its object at sequence 1, its
+// generation's first (RFC 5 Appendix B.1), whatever the bucket holds under
+// the old key, and records 1 in the lock at its commit, so it writes over a
+// version planted ahead. A put or
 // read that fails is tried again, waiting from 1 s up to 5 minutes between
 // tries, until it succeeds or ctx ends, and a pass another
 // writer overtook starts again. A bucket error that cannot clear by itself or
@@ -285,8 +287,9 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			return nil
 		}
 		if errors.Is(err, errKeysObjectAhead) {
-			// Every key write of ns fails here until a rotation of its export
-			// key writes over the object, so the operator is told why.
+			// Every key write of ns fails here until a rotation to a higher
+			// export-key generation writes over the object, or an operator
+			// removes it, so the operator is told why.
 			p.log.ErrorContext(ctx, "keys object is further ahead of the key lock than lost commits leave it; key writes are refused until the export key rotates or an operator removes the object", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq)
 		}
 		if err != nil {
@@ -317,7 +320,7 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			// A put retried after another writer moved the lock would roll
 			// the bucket back; one that lands between this check and its
 			// put still can, and the next writer repairs it.
-			if err := p.stillClaimed(ctx, ns, claim, wait); err != nil {
+			if err := p.stillClaimed(ctx, ns, claim, rows, wait); err != nil {
 				return err
 			}
 		}
@@ -338,11 +341,11 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			}
 		}
 		if err != nil || !bytes.Equal(got, body) {
-			if lerr := p.stillClaimed(ctx, ns, claim, wait); lerr != nil {
+			if lerr := p.stillClaimed(ctx, ns, claim, rows, wait); lerr != nil {
 				return lerr
 			}
 			if err == nil {
-				err = fmt.Errorf("provider: the keys object of namespace %s reads back other bytes than its put at sequence %d", ns, claim)
+				err = fmt.Errorf("provider: the keys object of namespace %s reads back other bytes than its put at sequence %d", ns, objSeq)
 			}
 			return p.again(ctx, ns, wait, err)
 		}
@@ -369,16 +372,22 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 	}
 }
 
-// stillClaimed is nil while ns's key lock holds claim, and errAgain once
-// another writer has moved it, or once a failed read of the lock was waited
-// out as wait does, so a claim already committed is not given up on one
-// failed read.
-func (p *Provider) stillClaimed(ctx context.Context, ns entity.NamespaceID, claim uint64, wait *time.Duration) error {
-	seq, err := p.recordedSeq(ctx, ns)
-	if err != nil {
+// stillClaimed is nil while ns's key lock holds claim and its records are
+// still rows, those the claim was made over, and errAgain once another writer
+// has moved either, or once a failed read was waited out as wait does, so a
+// claim already committed is not given up on one failed read. The rows are
+// checked too since a rotation's commit sets the lock back to 1, so the lock
+// can climb back to a stale claim after a newer generation committed.
+func (p *Provider) stillClaimed(ctx context.Context, ns entity.NamespaceID, claim uint64, rows []Row, wait *time.Duration) error {
+	var held bool
+	err := p.records.Update(ctx, ns, func(seq uint64, now []Row) (uint64, []Row, error) {
+		held = seq == claim && sameRows(now, rows)
+		return 0, nil, errPeek
+	})
+	if err != nil && !errors.Is(err, errPeek) {
 		return p.again(ctx, ns, wait, fmt.Errorf("provider: read the key lock of namespace %s: %w", ns, err))
 	}
-	if seq != claim {
+	if !held {
 		return errAgain
 	}
 	return nil
