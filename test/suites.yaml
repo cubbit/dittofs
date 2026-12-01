@@ -520,7 +520,6 @@ suites:
           - pkg/node/**
           - test/e2e/framework/**             # the mount and fixture code the option runs on
 
-  # Conformance runs the production profile, badger-s3, only.
   pjdfstest:
     format: tap
     cmd: prove -v {test}

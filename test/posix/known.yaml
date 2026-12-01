@@ -1,7 +1,8 @@
 # pjdfstest's known failures against the v2 node, each as a run showed it. Only the NFSv3 cell
 # on the badger profile runs; the NFSv4 cells' entries are written when those cells first run.
-# Each message is the suite's own line for the file's first failing case, so a file that starts
-# to fail another way is a new failure.
+# Each message is part of the suite's line for one failing case of the file. An entry excuses
+# its file while any case fails with that text, so a second case failing the same way is not
+# seen; a file that passes fails the run until its entry is removed.
 - test: chown/00.t
   status: fail
   fix: planned

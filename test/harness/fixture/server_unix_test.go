@@ -3,6 +3,7 @@
 package fixture
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -515,7 +516,7 @@ func TestServerGrantsEveryoneOnAShareThatSquashesNobody(t *testing.T) {
 	bin := buildDfs(t)
 	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
 	for squash, want := range map[string]string{"none": "read-write", "": ""} {
-		t.Run("squash "+squash, func(t *testing.T) {
+		t.Run("squash "+cmp.Or(squash, "unset"), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
 			out := t.TempDir()

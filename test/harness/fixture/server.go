@@ -61,9 +61,11 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 	//
 	// decision: a server that serves binds its adapters to the routable
 	// {server}, as knfsd does, but its share's empty client rules admit every
-	// client, where knfsd exports to {server} alone. That is harmless while
-	// the NFS adapter answers only NULL and session setup; narrow the share's
-	// client rules to {server} once it serves a file operation.
+	// client, where knfsd exports to {server} alone. So while a cell runs,
+	// any host that reaches the machine can mount the share, and on a share
+	// that squashes nobody write to it as root. That is a cell's own runner
+	// today; narrow the share's client rules to {server} before a fixture
+	// runs on a machine others reach.
 	server := "127.0.0.1"
 	if f.NFS.Serves() || f.SMB.Enabled {
 		var err error
@@ -426,8 +428,7 @@ func (s *Server) configure(ctx context.Context) error {
 	// a server already on the default port.
 	//
 	// decision: the fixture's lease is not set, since the node has no lease
-	// setting, and while the adapter answers no file operation no client
-	// holds a lease it could shorten. Set it once the node takes one.
+	// setting. Set it once the node takes one.
 	spec := apiv1.AdapterSpec{Enabled: true, Settings: map[string]json.RawMessage{"port": json.RawMessage("0")}}
 	if _, err := s.client.Adapters().Put(ctx, "nfs", spec, a.ETag); err != nil {
 		return fmt.Errorf("enabling the NFS adapter: %w", err)
@@ -446,7 +447,9 @@ func fixtureUser(u string) string { return "dt-uid-" + u }
 // by the user's name, as RFC 29 §4.2 gives it: each of the fixture's users
 // holds read-write; on a shares file's shares, {user} holds admin; on the
 // default share, {user} holds read-write when the fixture mounts it over SMB,
-// since the mount is {user}'s; otherwise {user} and {user2} hold none.
+// since the mount is {user}'s; otherwise {user} and {user2} hold none of
+// their own, and are admitted only by the grant addShare gives everyone on a
+// share that squashes nobody.
 func grants(f registry.Fixture) map[string]string {
 	g := map[string]string{}
 	for _, u := range f.Users {
@@ -581,7 +584,12 @@ func (s *Server) Kill() error {
 }
 
 // Restart starts dfs again over the installation a Kill left, and signs in
-// again. It refuses a dfs that Kill didn't end, or a server Stop ended, so it
+// again.
+//
+// ponytail: a mounted share is left as it was. The node binds a new NFS
+// port, so the mount still names the old one, as it does a dead server after
+// Kill, and Reset's new share has new handles. No cell mounts and then kills
+// or resets; remount in each once one does. It refuses a dfs that Kill didn't end, or a server Stop ended, so it
 // never leaves a dfs that nothing stops.
 func (s *Server) Restart(ctx context.Context) error {
 	if !s.killed || s.stopDone {
