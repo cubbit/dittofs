@@ -76,6 +76,12 @@ func changes[R any](differ func(first, now R) bool) func(string) (time.Duration,
 // per-second read of the store's counters. The parking set is first come,
 // first served, so one account can hold every parked slot; upgrade to a
 // per-account share of the set when accounts contend for it.
+//
+// ponytail: only a poll's first read is held to the call's bound. A re-read
+// the store does not answer holds the parked poll until the store lets it
+// go, its caller leaves or its connection's write deadline passes, with no
+// 503. Bound each re-read as the first is once a store that can stop
+// answering under a node that keeps serving, a clustered one, backs the API.
 func watch[R any](w watching[R]) adapter {
 	return adapter{form: formWatch, out: reflect.TypeFor[R](), words: w.words, refuses: w.refuses, run: func(ctx context.Context, s *Server, r *http.Request, _ *route, id [16]byte) (answer, error) {
 		var wait time.Duration
