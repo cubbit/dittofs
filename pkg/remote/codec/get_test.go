@@ -775,17 +775,23 @@ type fuzzBlock struct {
 	census []transform.Encoded
 }
 
-// FuzzGet: under the empty chain and under encryption, a whole-block and a
-// ranged read, at the put's ranges, of any stored bytes never panic; ask the
-// codec's allocator first for no more than the header's bound and then for
-// nothing past the chain's body bound, a ranged read for nothing past the
-// body bound at all; and yield only chunks that match their hash and the
-// block's index.
+// FuzzGet: under the empty chain, encryption, zstd, and zstd then
+// encryption, the last two of whose lengths are measured rather than
+// declared, a whole-block and a ranged read, at the put's ranges, of any
+// stored bytes never panic; ask the codec's allocator first for no more than
+// the header's bound and then for nothing past the chain's body bound, a
+// ranged read for nothing past the body bound at all; and yield only chunks
+// that match their hash and the block's index. Each chain's seeds include a
+// header length past the header's bound and a last body one byte past the
+// body bound.
 func FuzzGet(f *testing.F) {
 	var blocks []fuzzBlock
-	for i, chain := range [][]string{nil, {aesGCM}} {
+	for i, chain := range [][]string{nil, {aesGCM}, {zstd}, {zstd, aesGCM}} {
 		g := newGetRig(f, chain, nil)
 		cs := chunks(3, 100)
+		if slices.Contains(chain, zstd) {
+			cs = mixed(3, 3000) // zstd declines body 0 and compresses body 1, an undeclared length each
+		}
 		name, ranges := g.put(f, cs)
 		for _, want := range [][]remote.ChunkRange{nil, ranges} {
 			if r := g.get(f, name, want); len(r.chunks) != len(cs) || len(r.errs) != 0 {
@@ -801,24 +807,21 @@ func FuzzGet(f *testing.F) {
 		}
 		h.index[len(h.index)-1].length = uint32(g.s.cfg.Chain.MaxDecodeLen(g.s.cfg.MaxChunk) + 1)
 		long := append(encodeHeader(nil, h), obj[h.size():]...)
-		enc := i == 1
-		f.Add(enc, obj)
-		f.Add(enc, long)
-		f.Add(enc, obj[:len(obj)-1])
-		f.Add(enc, append(slices.Clone(obj), 0))
-		f.Add(enc, obj[:ranges[1].Range.Off])
-		for _, at := range []int64{5, 9, 11, ranges[0].Range.Off - 1, ranges[1].Range.Off, ranges[1].Range.Off + ranges[1].Range.Len - 1} {
+		which := uint8(i)
+		f.Add(which, obj)
+		f.Add(which, long)
+		f.Add(which, obj[:len(obj)-1])
+		f.Add(which, append(slices.Clone(obj), 0))
+		f.Add(which, obj[:ranges[1].Range.Off])
+		for _, at := range []int64{5, 7, 9, 11, ranges[0].Range.Off - 1, ranges[1].Range.Off, ranges[1].Range.Off + ranges[1].Range.Len - 1} {
 			bad := slices.Clone(obj)
 			bad[at] ^= 0xff
-			f.Add(enc, bad)
+			f.Add(which, bad)
 		}
 	}
 
-	f.Fuzz(func(t *testing.T, enc bool, data []byte) {
-		b := blocks[0]
-		if enc {
-			b = blocks[1]
-		}
+	f.Fuzz(func(t *testing.T, which uint8, data []byte) {
+		b := blocks[int(which)%len(blocks)]
 		g := newGetRig(t, b.chain, nil)
 		g.recs.m[b.name] = b.census
 		g.replace(t, b.name, data)
