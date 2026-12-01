@@ -514,9 +514,9 @@ rfc28 / 4.2 / C / "a recovery seal holds no catalog of a range":
   owner: epic 7
   reason: 'the metadata reconcile, DropOlder and Reconciled are not built yet'
 rfc28 / 4.2 / C / "a mark proves only up to `Through`":
-  tests: [TestRFC1A_SyncMarksNameTheRecordsTheyProve, TestRFC28C_AMarkProvesOnlyUpToThrough, TestRFC1A_StatsSyncMarksCoverWhatSyncReturned]
+  tests: [TestRFC1A_SyncMarksNameTheRecordsTheyProve, TestRFC28C_AMarkProvesOnlyUpToThrough, TestRFC1A_StatsSyncMarksCoverWhatSyncReturned, TestModel_RecordedMarksReachTheOpen]
   owner: epic 7
-  reason: 'Sync names its marks, and the journal serves each stream''s last one as Stats.SyncMarks, which follows the last sync that named a file of the stream, and takes MarksRecorded; the tests check what each mark claims and that the served entry covers what Sync returned. What remains is the open''s use of a recorded mark -- cutting a scanned tail at `Through`, counting a lost tail, running the reconcile -- which is epic 7''s recovery.'
+  reason: 'Sync names its marks, and the journal serves each stream''s last one as Stats.SyncMarks, which follows the last sync that named a file of the stream, and takes MarksRecorded; the first three tests check what each mark claims and that the served entry covers what Sync returned. TestModel_RecordedMarksReachTheOpen runs the model target with the caller''s marks recorded in every shape an operation picks, and asserts the open takes that recorded set and every synced byte still serves. What remains is recovery''s use of a recorded mark past accepting it -- cutting a scanned tail at `Through`, counting a lost tail, running the reconcile -- asserted once a fault can damage synced bytes.'
 rfc28 / 4.2 / C / "a counted range is not counted again":
   owner: epic 7
   reason: 'the metadata reconcile, DropOlder and Reconciled are not built yet'

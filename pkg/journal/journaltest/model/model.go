@@ -40,10 +40,11 @@ const (
 	kindTruncate
 	kindDeallocate
 	kindDelete
+	kindCloneTarget
 )
 
 func (k recordKind) removal() bool {
-	return k == kindTruncate || k == kindDeallocate || k == kindDelete
+	return k == kindTruncate || k == kindDeallocate || k == kindDelete || k == kindCloneTarget
 }
 
 // changes reports whether a record of kind k changes the file's extents and so
@@ -52,7 +53,7 @@ func (k recordKind) removal() bool {
 func (k recordKind) changes() bool { return k == kindWrite || k.removal() }
 
 func (k recordKind) String() string {
-	return [...]string{"", "write", "fill", "release", "mark", "truncate", "deallocate", "delete"}[k]
+	return [...]string{"", "write", "fill", "release", "mark", "truncate", "deallocate", "delete", "clone target"}[k]
 }
 
 // record is one thing the journal appended for a file, as the caller can
@@ -64,6 +65,9 @@ type record struct {
 	seq   uint64 // the model's own append order: calls are applied in order
 	data  []byte // a write's or a fill's bytes, ext.Len of them
 	mtime int64
+
+	// clone, for a clone target, is the spec its record and marker carry.
+	clone journal.CloneSpec
 
 	// durable is set once a Sync covering the record returns, on return for
 	// a removal, when an offer captures the record's bytes, and when a crash
@@ -137,6 +141,18 @@ type Model struct {
 
 	// offers is the offer each file's running callback was given.
 	offers map[fileID]*offer
+
+	// limit is the version limit the run set, in force while limited; a
+	// restart drops it.
+	limit   version
+	limited bool
+
+	// reservations are the ones Reserve granted, live or not.
+	//
+	// ponytail: reservations are pruned only when Reserve grants one, so the
+	// list is as long as the run's reserves. Prune on close if a run reserves
+	// without bound.
+	reservations []*Reserved
 
 	// crashed is set between Crash and Reopen.
 	crashed bool

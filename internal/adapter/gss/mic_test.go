@@ -44,6 +44,24 @@ func kerberosContext(t testing.TB, keys vfs.Keys, initiator bool) *gss.Context {
 	return c
 }
 
+// A MIC over a message's parts is the MIC over the parts joined: the
+// initiator's first MIC over "message" split at every place, an empty part
+// among them, is MIT's token, byte for byte. Catches a part skipped, read out
+// of order or checksummed apart from the rest.
+func TestMICOverPartsIsTheMICOfTheJoinedMessage(t *testing.T) {
+	splits := [][][]byte{
+		{mitMsg[:3], mitMsg[3:]},
+		{mitMsg[:1], nil, mitMsg[1:5], mitMsg[5:]},
+		{nil, mitMsg, nil},
+	}
+	for _, parts := range splits {
+		tok, err := kerberosContext(t, vfs.Keys{Session: mitKey}, true).MIC(parts...)
+		if err != nil || !bytes.Equal(tok, mitMIC) {
+			t.Errorf("the initiator's first MIC over %q = %x, %v; want MIT's token %x", parts, tok, err, mitMIC)
+		}
+	}
+}
+
 // MIT's published token verifies at the acceptor, and the initiator's first
 // MIC over the same message is that token, byte for byte. Catches a wrong key
 // usage, a checksum over the wrong bytes, a header laid out otherwise, and a

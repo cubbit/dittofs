@@ -57,7 +57,8 @@ func isNotEscrowed(p *Provider, err error) bool {
 
 // A copy of the master key's file passes and returns its ID, fingerprint and a proof;
 // a copy of another key file, a copy under the master key's ID holding other
-// bytes, and an unreadable copy each fail with ErrNotEscrowed naming the key.
+// bytes, an unreadable copy and a copy recording another KDF cost than the key
+// file each fail with ErrNotEscrowed naming the key.
 // No check, passed or failed, opens the gate. A check of the ID alone, or one
 // that never unwraps, fails here.
 func TestVerifyEscrow(t *testing.T) {
@@ -78,6 +79,13 @@ func TestVerifyEscrow(t *testing.T) {
 		t.Errorf("gate after a pass not handed back = %v, want ErrNotEscrowed naming the key", err)
 	}
 
+	// A copy at another cost under a passphrase that does not open it is
+	// refused for its cost, so the cost is compared before the KDF runs.
+	_, err = p.VerifyEscrow(ctx, readFile(t, rewrap(t, path, "not the passphrase", 16*1024)))
+	if !isNotEscrowed(p, err) || !strings.Contains(err.Error(), "KDF cost is not the key file's") {
+		t.Errorf("VerifyEscrow of a copy at another cost that the passphrase does not open = %v, want ErrNotEscrowed naming the cost", err)
+	}
+
 	for _, tc := range []struct {
 		name string
 		copy []byte
@@ -85,6 +93,9 @@ func TestVerifyEscrow(t *testing.T) {
 		{"another key file", readFile(t, otherPath)},
 		{"other bytes under the master key's ID", readFile(t, relabel(t, otherPath, id))},
 		{"unreadable bytes", []byte("not a key file")},
+		// The master key's own bytes and ID under the configured passphrase,
+		// at another cost than the key file records.
+		{"the master key at another KDF cost", readFile(t, rewrap(t, path, passphrase, 16*1024))},
 	} {
 		got, err := p.VerifyEscrow(ctx, tc.copy)
 		if !isNotEscrowed(p, err) {
@@ -246,7 +257,7 @@ func TestReconfigure(t *testing.T) {
 	}
 
 	const newPassphrase = "a new passphrase for the same key"
-	newPath := repassphrase(t, path, newPassphrase)
+	newPath := rewrap(t, path, newPassphrase, 0)
 	if err := p.Reconfigure(ctx, Config{KeyFile: newPath, Passphrase: newPassphrase, Escrowed: []Escrow{pass}}); err != nil {
 		t.Fatalf("Reconfigure with a new passphrase and the old pass = %v, want nil", err)
 	}
@@ -266,14 +277,28 @@ func TestReconfigure(t *testing.T) {
 	if err := p.checkEscrow(); err != nil {
 		t.Errorf("gate with the pass made under the new passphrase = %v, want open", err)
 	}
+
+	// A key file re-protected at another cost: its copy passes, and a copy at
+	// the old cost no longer does.
+	costlier := rewrap(t, path, passphrase, 16*1024)
+	if err := p.Reconfigure(ctx, Config{KeyFile: costlier, Passphrase: passphrase}); err != nil {
+		t.Fatalf("Reconfigure to the key file at another cost = %v, want nil", err)
+	}
+	if _, err := p.VerifyEscrow(ctx, readFile(t, costlier)); err != nil {
+		t.Errorf("VerifyEscrow of the key file at its new cost = %v, want nil", err)
+	}
+	if _, err := p.VerifyEscrow(ctx, readFile(t, path)); !isNotEscrowed(p, err) {
+		t.Errorf("VerifyEscrow of a copy at the cost before Reconfigure = %v, want ErrNotEscrowed", err)
+	}
 }
 
 // hexID is a UUID's canonical text as the provider's errors print it.
 func hexID(id string) string { return strings.ReplaceAll(id, "-", "") }
 
-// repassphrase copies the key file at path with its master key re-wrapped
-// under passphrase, keeping its ID, salt and cost.
-func repassphrase(t *testing.T, path, newPassphrase string) string {
+// rewrap copies the key file at path with its master key re-wrapped under
+// passphrase and, when memoryKiB is not 0, at that Argon2id memory cost,
+// keeping its ID and salt.
+func rewrap(t *testing.T, path, newPassphrase string, memoryKiB uint32) string {
 	t.Helper()
 
 	raw := readFile(t, path)
@@ -300,6 +325,10 @@ func repassphrase(t *testing.T, path, newPassphrase string) string {
 	salt, err := base64.StdEncoding.DecodeString(body.KDF.Salt)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if memoryKiB != 0 {
+		body.KDF.MemoryKiB = memoryKiB
+		fields["kdf"].(map[string]any)["memory_kib"] = memoryKiB
 	}
 	c, err := aes.NewCipher(argon2.IDKey([]byte(newPassphrase), salt, body.KDF.Time, body.KDF.MemoryKiB, body.KDF.Threads, 32))
 	if err != nil {

@@ -13,18 +13,24 @@ import (
 
 // gated is every NFSv3 procedure past NULL that ops/v3 serves, with the
 // capture whose call's arguments the gate sends, MNT's handle in place of
-// the capture's. FSSTAT, FSINFO and PATHCONF; the creates; the removes and
-// renames; READDIR and READDIRPLUS add their rows as ops/v3 comes to serve
-// them.
+// the capture's. The removes and renames, and READDIR and READDIRPLUS, add
+// their rows as ops/v3 comes to serve them.
 var gated = map[uint32]string{
-	1:  "knfsd-nfs3-nfs3-getattr-call", // GETATTR
-	2:  "rfc-nfs3-setattr-call",        // SETATTR
-	3:  "knfsd-nfs3-nfs3-lookup-call",  // LOOKUP
-	4:  "knfsd-nfs3-nfs3-access-call",  // ACCESS
-	5:  "rfc-nfs3-readlink-call",       // READLINK
-	6:  "knfsd-nfs3-nfs3-read-call",    // READ
-	7:  "knfsd-nfs3-nfs3-write-call",   // WRITE
-	21: "rfc-nfs3-commit-call",         // COMMIT
+	1:  "knfsd-nfs3-nfs3-getattr-call",  // GETATTR
+	2:  "rfc-nfs3-setattr-call",         // SETATTR
+	3:  "knfsd-nfs3-nfs3-lookup-call",   // LOOKUP
+	4:  "knfsd-nfs3-nfs3-access-call",   // ACCESS
+	5:  "rfc-nfs3-readlink-call",        // READLINK
+	6:  "knfsd-nfs3-nfs3-read-call",     // READ
+	7:  "knfsd-nfs3-nfs3-write-call",    // WRITE
+	8:  "knfsd-nfs3-nfs3-create-call",   // CREATE
+	9:  "rfc-nfs3-mkdir-call",           // MKDIR
+	10: "rfc-nfs3-symlink-call",         // SYMLINK
+	11: "rfc-nfs3-mknod-call",           // MKNOD
+	18: "rfc-nfs3-fsstat-call",          // FSSTAT
+	19: "knfsd-nfs3-nfs3-fsinfo-call",   // FSINFO
+	20: "knfsd-nfs3-nfs3-pathconf-call", // PATHCONF
+	21: "rfc-nfs3-commit-call",          // COMMIT
 }
 
 // On a share whose MinProof is Ticket, MNT over AUTH_SYS is answered the

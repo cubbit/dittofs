@@ -417,6 +417,7 @@ var exempt = map[string]string{
 	"RoleNone":   "the zero role: a row that sets none has it",
 	"RoleFlush":  "a role Echo carries from its arguments, never names",
 	"Remote":     "the client's address, which a router reads; testproto's has no address rule",
+	"Local":      "the address a callback leaves from; testproto makes no callbacks",
 }
 
 // Every exported name of core, and every method of Conn and Request, is

@@ -31,6 +31,10 @@ var served *fixture.Server
 // read, which Run creates on the server it starts.
 var mounter Group
 
+// binPath is the dfs Run built, which a test that runs a dfs command of its
+// own reads through Binary.
+var binPath string
+
 // Server is the running server as a test reaches it.
 type Server struct {
 	Addr    string         // the address an NFS client mounts from
@@ -59,10 +63,11 @@ func run(m *testing.M, f registry.Fixture) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = os.RemoveAll(bin) }()
+	binPath = filepath.Join(bin, "dfs")
 	if err := os.Chmod(bin, 0o755); err != nil {
 		return 0, err
 	}
-	if err := buildDfs(filepath.Join(bin, "dfs")); err != nil {
+	if err := buildDfs(binPath); err != nil {
 		return 0, err
 	}
 	out, err := os.MkdirTemp("/tmp", "dittofs-e2e-server-")
@@ -107,6 +112,17 @@ func buildDfs(path string) error {
 		return err
 	}
 	return os.WriteFile(path, b, 0o755)
+}
+
+// Binary is the dfs Run built, for a test that runs a dfs command of its
+// own against a configuration the running server's does not hold; it fails
+// t when none was built.
+func Binary(t *testing.T) string {
+	t.Helper()
+	if binPath == "" {
+		t.Fatal("no dfs binary: the package's TestMain must call helpers.Run")
+	}
+	return binPath
 }
 
 // Start returns the server Run started, as it runs now, failing t when

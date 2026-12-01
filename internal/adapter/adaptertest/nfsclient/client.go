@@ -1,9 +1,10 @@
 // Package nfsclient is the scripted client every NFS loopback test is written
 // on: one TCP connection that sends exactly the bytes a test gives it, a whole
-// call, a record, or raw bytes, and reads back what the server wrote. It
-// holds its own call encoder and reply decoder, written from RFC 5531 and not
-// taken from the adapter's wire package, so a mistake of that package is not
-// repeated by the client that tests it.
+// call, a record, or raw bytes, and reads back what the server wrote. Its call
+// encoder and reply decoder are the adapter's own, wire.AppendCall and
+// wire.ParseReply, which the server's callbacks send and read with too: wire's
+// FuzzParseReply holds the decoder to a second one written from RFC 5531, and
+// the golden calls and replies hold both to bytes no encoder here made.
 package nfsclient
 
 import (
@@ -15,6 +16,8 @@ import (
 	"net/netip"
 	"sync/atomic"
 	"time"
+
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 )
 
 // Record marking (RFC 5531 section 11): a record is fragments, each behind a
@@ -29,10 +32,7 @@ const (
 )
 
 // Auth is an opaque_auth: a flavour and its body.
-type Auth struct {
-	Flavour uint32
-	Body    []byte
-}
+type Auth = wire.Auth
 
 // Call is one RPC call (RFC 5531 section 9), every field the test sets, sent
 // as it is.
@@ -44,14 +44,7 @@ type Call struct {
 }
 
 // Reply is one RPC reply, decoded.
-type Reply struct {
-	XID       uint32
-	Denied    bool   // MSG_DENIED
-	Stat      uint32 // the accept state, or the reject state's auth_stat or RPC_MISMATCH
-	Verf      Auth   // an accepted reply's verifier
-	Low, High uint32 // PROG_MISMATCH's or RPC_MISMATCH's range
-	Body      []byte // an accepted success's results
-}
+type Reply = wire.Reply
 
 // Client is one TCP connection and the XID its next call takes. A test uses it
 // from one goroutine at a time.

@@ -20,10 +20,11 @@ const kindEscrowCheck = "escrow-check"
 // setConfig makes cfg the provider's configuration, keeping its own copy of
 // the escrow passes so the caller's slice can change after, and the proof a
 // pass needs under cfg's passphrase; key is the key-file master key, nil over
-// a key service, whose gate needs no pass.
-func (p *Provider) setConfig(cfg Config, key []byte) {
+// a key service, whose gate needs no pass, and cost the key file's cost,
+// which an escrow copy must match.
+func (p *Provider) setConfig(cfg Config, key []byte, cost keyfile.Cost) {
 	cfg.Escrowed = slices.Clone(cfg.Escrowed)
-	c := &config{Config: cfg}
+	c := &config{Config: cfg, cost: cost}
 	if p.kf != nil {
 		c.proof = escrowProof(key, p.kf.masterKeyID, cfg.Passphrase)
 	}
@@ -31,8 +32,9 @@ func (p *Provider) setConfig(cfg Config, key []byte) {
 }
 
 // VerifyEscrow checks copy, an off-host copy of the master key's file handed
-// back by the operator (RFC 5 Appendix B.2): it opens the copy with the
-// configured passphrase, compares the copy's ID and fingerprint with the
+// back by the operator (RFC 5 Appendix B.2): it refuses a copy whose recorded
+// KDF cost is not the key file's, opens the copy with the configured
+// passphrase, compares the copy's ID and fingerprint with the
 // master key's, then wraps a fresh test record under the master key it holds
 // and unwraps it with the copy's key under the copy's ID. On a pass it returns
 // the ID, the fingerprint and the pass's proof; a copy that fails any step is
@@ -54,7 +56,23 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 		return fmt.Errorf("%w: master key %x: %w", keys.ErrNotEscrowed, p.kf.masterKeyID, why)
 	}
 
-	passphrase := p.cfg.Load().Passphrase
+	cfg := p.cfg.Load()
+	passphrase := cfg.Passphrase
+	// decision: a copy whose recorded cost is not the key file's is refused
+	// before its KDF runs, so the copy's bytes never choose what a check
+	// costs. An escrow copy is the key file's bytes, so it records the same
+	// cost; a copy re-protected at another cost is refused, and the operator
+	// hands back the file as it is. Withdraw it if escrow ever accepts a copy
+	// in another form, and cap the cost on this path instead. The bound is
+	// per call: concurrent checks each run one KDF at that cost, so a caller
+	// that exposes VerifyEscrow bounds how many run at once.
+	cost, err := keyfile.CostOf(copy)
+	if err != nil {
+		return Escrow{}, notEscrowed(fmt.Errorf("the copy does not open: %w", err))
+	}
+	if cost != cfg.cost {
+		return Escrow{}, notEscrowed(errors.New("the copy's KDF cost is not the key file's"))
+	}
 	id, key, err := keyfile.Open(copy, passphrase)
 	if err != nil {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy does not open: %w", err))
@@ -149,13 +167,13 @@ func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 		if err := ks.reconfigure(ctx, cfg.KMIP); err != nil {
 			return err
 		}
-		p.setConfig(cfg, nil)
+		p.setConfig(cfg, nil, keyfile.Cost{})
 		return nil
 	}
 	if cfg.KMIP.Endpoint != "" {
 		return errors.New("provider: a key-file master key cannot move to a key service; a rotation changes master key")
 	}
-	_, masterKeyID, key, err := openKeyFile(cfg)
+	_, masterKeyID, key, cost, err := openKeyFile(cfg)
 	if err != nil {
 		return err
 	}
@@ -167,6 +185,6 @@ func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("provider: key file %s holds other bytes under master key %x, whose fingerprint they do not match; a rotation changes master key", cfg.KeyFile, p.kf.masterKeyID)
 	}
 
-	p.setConfig(cfg, key)
+	p.setConfig(cfg, key, cost)
 	return nil
 }

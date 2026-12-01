@@ -9,6 +9,7 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs/quota"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -261,13 +262,10 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	// has applied the change, and reverted, the writes moved back, when it
 	// did not. A privileged caller is held to the limit as any other.
 	//
-	// decision: an unprivileged caller's change of owner, which the store
-	// refuses with ErrPerm (RFC 7 §7.4), is not rehomed, so the quota of the
-	// owner it names neither answers it nor shows through it. It reads the
-	// store's rule here. Overturned once those rules are a read-only check
-	// this can call, or when the store lets a caller holding change the owner
-	// take ownership, a change that must be rehomed.
-	refused := ch.Changes(entity.AttrOwner) && ch.Owner != f.Owner && !id.Privileged
+	// A change of owner or group the store refuses with ErrPerm (RFC 7 §7.4)
+	// is not rehomed, judged here by the store's own rule, so the quota of
+	// the owner or group it names neither answers it nor shows through it.
+	refused := kvstore.JudgeOwnerChange(id, f, ch.Attrs) != nil
 	applied := false
 	if mv, scopes := moved(f, ch.Attrs); len(scopes) > 0 && !refused {
 		res, err := fs.rehome(ctx, a, mv, entity.Usage{Bytes: f.Charged, Files: 1}, scopes...)

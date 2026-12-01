@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math/bits"
 	"slices"
 	"strings"
 
@@ -24,10 +23,12 @@ type Handle interface {
 	Truncate(ctx context.Context, id journal.FileID, size int64) (journal.Version, error)
 	Deallocate(ctx context.Context, id journal.FileID, e journal.Extent) (journal.Version, error)
 	Delete(ctx context.Context, id journal.FileID) (journal.Version, error)
+	CloneTarget(ctx context.Context, id journal.FileID, spec journal.CloneSpec) (journal.Version, error)
 	Settle(id journal.FileID, v journal.Version)
+	// Reserve is *journal.Handle's, with the reservation it grants named by
+	// what a step calls on it; a refusal returns no reservation.
+	Reserve(n int64, writes int) (Reservation, error)
 }
-
-var _ Handle = (*journal.Handle)(nil)
 
 // Target is a journal the model-based test runs a sequence against, with two
 // shares attached: share i under tag i+1.
@@ -51,6 +52,28 @@ type Target interface {
 	// Reopen closes the journal cleanly and opens it again, returning a
 	// ReopenError when it does not open.
 	Reopen() error
+	// Draw is the journal's Draw.
+	Draw() (journal.Version, error)
+	// NextVersion is the journal's NextVersion.
+	NextVersion() journal.Version
+	// Spent returns the highest version a call the target retried drew in an
+	// attempt the journal refused, the zero Version when none has: a version
+	// issued to no file, which the call's caller never saw.
+	Spent() journal.Version
+	// ReservationSpent returns how many versions the attempts of the last
+	// reservation write the target retried spent from the reservation's held
+	// versions before the journal refused them, and forgets them: each is one
+	// version the reservation no longer holds, which its retry then lacks.
+	ReservationSpent() int
+	// SetVersionLimit is the journal's SetVersionLimit.
+	SetVersionLimit(mark journal.Version) error
+	// RecordMarks is the caller recording marks durably and telling the
+	// journal's MarksRecorded. Every crash and reopen after it opens the
+	// journal with the latest mark recorded of each stream, and with none for
+	// a run that recorded none.
+	RecordMarks(marks []journal.SyncMark)
+	// SyncMarks is the journal's SyncMarks.
+	SyncMarks() []journal.SyncMark
 	// Floor returns the floor the journal open now was opened with.
 	Floor() journal.Version
 }
@@ -111,8 +134,32 @@ type Run struct {
 	// skipped is whether the last Step did nothing.
 	skipped bool
 
+	// maxRestarts is the most restarts the run makes; zero is no limit.
+	// restarts counts the crash and reopen steps that restarted the journal.
+	maxRestarts, restarts int
+
 	// remote is, per file, what offloads of it reported.
 	remote [numFiles][]remoteExtent
+
+	// res is the one reservation the run holds, the last reserved, closed or
+	// not: a call of it after its Close or its handle's, which a restart or a
+	// forget of its share closes, is what the journal must refuse.
+	res *heldReservation
+
+	// synced are the marks of the last two syncs that returned any, the last
+	// first: what a marks_recorded step records.
+	synced [2][]journal.SyncMark
+
+	// note is what the last step's read-back call answered, in counts.
+	note string
+}
+
+// heldReservation is a reservation the run reserved: the model's record of
+// it, the journal's and the share it was reserved through.
+type heldReservation struct {
+	m     *Reserved
+	call  Reservation
+	share int
 }
 
 // errStop ends an offload callback because the model found a divergence
@@ -146,6 +193,12 @@ type idle struct {
 	fills int
 	// forgets are the forget steps the headroom refused.
 	forgets int
+	// reservations are the reservation write and close steps that found no
+	// reservation ever reserved.
+	reservations int
+	// marks are the marks_recorded steps that found no sync to take marks
+	// from.
+	marks int
 }
 
 // runCounting is runSteps that also counts the steps that did nothing.
@@ -171,6 +224,12 @@ func RunDataPath(ctx context.Context, tgt Target, steps []Step) error {
 	_, _, err := runDataPath(ctx, tgt, steps)
 	return err
 }
+
+// LimitRestarts caps the crash and reopen steps that restart the journal at
+// n: once n have, a further one restarts nothing, as an idle restart does, so
+// the model and the journal stay in step and Skipped reports it. Zero, the
+// default, is no limit.
+func (r *Run) LimitRestarts(n int) { r.maxRestarts = n }
 
 // StartRun starts a run of tgt against m. Step applies one step and Compare
 // checks the model against the target's views; the caller validates steps.
@@ -200,6 +259,47 @@ func runMode(ctx context.Context, tgt Target, steps []Step, dataPath bool) (ran 
 	return len(steps), idle{}, nil
 }
 
+// sync syncs file id through share i and applies the answer to the model.
+// The marks it returns are ordered by stream, and the journal's SyncMarks
+// names each stream marked, in the same segment synced through at least as
+// far: it follows the marks Sync returns. A sync that returns marks is kept
+// for a marks_recorded step.
+//
+// ponytail: a mark in another segment than the figure's entry is accepted
+// as the journal's own decision, so a sync whose figure lags across a
+// segment roll goes unseen. Compare the two as the journal's markNewer does
+// when a lagging figure is seen in the field.
+func (r *Run) sync(i int, id journal.FileID) error {
+	marks, err := r.share(i).Sync(r.ctx, id)
+	if err := r.m.Sync(tagOf(i), []journal.FileID{id}, err); err != nil {
+		return err
+	}
+	if err != nil || len(marks) == 0 {
+		return nil
+	}
+	for k := 1; k < len(marks); k++ {
+		if marks[k].Stream <= marks[k-1].Stream {
+			return r.m.mismatch("sync", id, "returned marks %+v, not in order of stream, one per stream", marks)
+		}
+	}
+	held := r.tgt.SyncMarks()
+	for _, mk := range marks {
+		at := slices.IndexFunc(held, func(h journal.SyncMark) bool { return h.Stream == mk.Stream })
+		if at < 0 || held[at].Segment == mk.Segment && held[at].Through < mk.Through {
+			return r.m.mismatch("sync marks", id, "after a sync that returned %+v, SyncMarks is %+v: want an entry for the stream, synced through at least as far in the same segment", mk, held)
+		}
+	}
+	r.synced = [2][]journal.SyncMark{marks, r.synced[0]}
+	return nil
+}
+
+// spent hands the model the versions the target's retried attempts spent, so
+// a call's answer is judged against the counter where the journal holds it.
+// A step takes them before it runs, for the calls of earlier steps, and each
+// call the target retries that draws a version takes them again before the
+// model judges its answer.
+func (r *Run) spent() error { return r.m.Spent(r.tgt.Spent()) }
+
 // share returns the handle of share i, reporting its stubs to the step.
 func (r *Run) share(i int) Handle { return stubHandle{r.tgt.Share(i), &r.s} }
 
@@ -227,6 +327,14 @@ func payload(s Step) []byte {
 	return p
 }
 
+// Issued returns the highest version the journal's counter stands at, as the
+// model has it: what a mark relative to the run is taken above.
+func (r *Run) Issued() journal.Version { return r.m.Issued() }
+
+// Note returns what the last Step's read-back call answered, as counts such as
+// "changes=3", or "" for a step that reads nothing back.
+func (r *Run) Note() string { return r.note }
+
 // Skipped reports whether the last Step did nothing: a fill below a release,
 // a crash or reopen a file's settled markers made too large to search, or a
 // forget the headroom refused. A trace that shows such a step as done would
@@ -236,6 +344,10 @@ func (r *Run) Skipped() bool { return r.skipped }
 // Step applies one step to the target and the model.
 func (r *Run) Step(s Step) error {
 	before := r.idle
+	r.note = ""
+	if err := r.spent(); err != nil {
+		return err
+	}
 	err := r.step(s)
 	r.skipped = r.idle != before
 	return err
@@ -249,15 +361,32 @@ func (r *Run) step(s Step) error {
 	case OpWrite:
 		p := payload(s)
 		v, err := h.WriteAt(ctx, id, s.Off, p, int64(s.Byte))
+		if mis := r.spent(); mis != nil {
+			return mis
+		}
 		return m.WriteAt(tag, id, s.Off, p, int64(s.Byte), v, err)
 
 	case OpSync:
-		_, err := h.Sync(ctx, id)
-		return m.Sync(tag, []journal.FileID{id}, err)
+		return r.sync(s.Share, id)
+
+	case OpMarksRecorded:
+		var marks []journal.SyncMark
+		switch s.Pick % 3 {
+		case 1:
+			marks = r.synced[0]
+		case 2:
+			marks = r.synced[1]
+		}
+		if s.Pick%3 != 0 && len(marks) == 0 {
+			r.idle.marks++
+			return nil
+		}
+		r.tgt.RecordMarks(marks)
+		return nil
 
 	case OpRead:
 		_, _, _, asOf, err := h.ReadAt(ctx, id, s.Off, make([]byte, max(s.Len, 1)))
-		if err := r.readRefusal(tag, id, err); err != nil {
+		if err := r.readRefusal("read", tag, id, err); err != nil {
 			return err
 		}
 		if err == nil {
@@ -310,23 +439,48 @@ func (r *Run) step(s Step) error {
 
 	case OpTruncate:
 		v, err := h.Truncate(ctx, id, s.Off)
+		if mis := r.spent(); mis != nil {
+			return mis
+		}
 		return m.Truncate(tag, id, s.Off, v, err)
 
 	case OpDeallocate:
 		e := journal.Extent{Off: s.Off, Len: s.Len}
 		v, err := h.Deallocate(ctx, id, e)
+		if mis := r.spent(); mis != nil {
+			return mis
+		}
 		return m.Deallocate(tag, id, e, v, err)
+
+	case OpClone:
+		// The step names the destination range. The journal keeps the rest of
+		// the spec for a restart and reads no source, so the source is another
+		// file of the sequence, and the source offset and the version the
+		// clone is as of are derived from the step: nonzero and varying, so a
+		// journal that drops or zeroes either shows in the marker Compare
+		// reads. Both are legal for every step: the shape rules refuse only a
+		// negative or overflowing SrcOff and an AsOf with an epoch.
+		spec := journal.CloneSpec{
+			Src: fileOf((s.File + 1) % numFiles), SrcOff: s.Len, DstOff: s.Off, Len: s.Len,
+			AsOf: journal.Version{Counter: uint64(s.Off) + 1},
+		}
+		v, err := h.CloneTarget(ctx, id, spec)
+		return m.CloneTarget(tag, id, spec, v, err)
 
 	case OpDelete:
 		v, err := h.Delete(ctx, id)
+		if mis := r.spent(); mis != nil {
+			return mis
+		}
 		return m.Delete(tag, id, v, err)
 
 	case OpSettle:
-		v := m.maxSeen
-		hi, lo := bits.Mul64(v.Counter, uint64(s.Pick))
-		v.Counter, _ = bits.Div64(hi, lo, 255)
+		v := scaled(m.maxSeen, s.Pick)
 		h.Settle(id, v)
 		return m.Settle(tag, id, v)
+
+	case OpSince, OpExtents, OpFiles, OpDirtyFiles:
+		return r.readBack(s)
 
 	case OpRepack:
 		err := r.tgt.Repack(ctx)
@@ -339,9 +493,57 @@ func (r *Run) step(s Step) error {
 	case OpCrash, OpReopen:
 		return r.restart(s)
 
+	case OpReserve:
+		return r.reserve(s, h, tag)
+
+	case OpReservationWrite:
+		if r.res == nil {
+			r.idle.reservations++
+			return nil
+		}
+		p := payload(s)
+		v, err := r.res.call.WriteAt(ctx, id, s.Off, p, int64(s.Byte))
+		if mis := r.spent(); mis != nil {
+			return mis
+		}
+		r.m.ReservationSpent(r.res.m, r.tgt.ReservationSpent())
+		return m.ReservationWrite(r.res.m, id, s.Off, p, int64(s.Byte), v, err)
+
+	case OpReservationClose:
+		if r.res == nil {
+			r.idle.reservations++
+			return nil
+		}
+		err := r.res.call.Close()
+		return m.ReservationClose(r.res.m, err)
+
+	case OpDraw:
+		v, err := r.tgt.Draw()
+		r.s.seen("Draw", err)
+		if err := m.Draw(v, err); err != nil {
+			return err
+		}
+		// The counter the model follows is the one NextVersion reads: the
+		// version a draw would issue next, whether or not the limit allows it.
+		if got, want := r.tgt.NextVersion(), (journal.Version{Counter: m.Issued().Counter + 1}); got != want {
+			return m.mismatch("next version", journal.FileID{}, "returned %v after a draw, want %v: one above the highest version issued", got, want)
+		}
+		return nil
+
+	case OpSetVersionLimit:
+		mark := journal.Version{Counter: r.Issued().Counter + uint64(s.Off)}
+		err := r.tgt.SetVersionLimit(mark)
+		r.s.seen("SetVersionLimit", err)
+		return m.SetVersionLimit(mark, err)
+
 	case OpForget:
 		err := r.tgt.Forget(ctx, s.Share)
 		r.s.seen("Forget", err)
+		// The handle closes first, and with it the reservation through it,
+		// whether or not the forget goes on.
+		if r.res != nil && r.res.share == s.Share {
+			r.res.m.Lose()
+		}
 		var ns *journal.NoSpaceError
 		if errors.As(err, &ns) {
 			// The headroom is spent: the tag stays whole, as the journal says.
@@ -361,6 +563,29 @@ func (r *Run) step(s Step) error {
 		return nil
 	}
 	return fmt.Errorf("model: no operation %v: %w", s.Op, ErrMisuse)
+}
+
+// reserve closes the reservation the run holds, as one open at a time keeps
+// the sequences small, and reserves s.Off record bytes for s.Len writes
+// through h. The close is a step of its own to the model: a reservation a
+// restart dropped answers it ErrClosed.
+func (r *Run) reserve(s Step, h Handle, tag journal.ShareTag) error {
+	if r.res != nil {
+		err := r.res.call.Close()
+		if err := r.m.ReservationClose(r.res.m, err); err != nil {
+			return err
+		}
+	}
+	call, err := h.Reserve(s.Off, int(s.Len))
+	if mis := r.spent(); mis != nil {
+		return mis
+	}
+	res, mis := r.m.Reserve(tag, s.Off, int(s.Len), err)
+	if mis != nil || res == nil {
+		return mis
+	}
+	r.res = &heldReservation{m: res, call: call, share: s.Share}
+	return nil
 }
 
 // dataPathFill fills what its own step draws: the extent [s.Off, s.Off+s.Len)
@@ -393,9 +618,7 @@ func (r *Run) dataPathFill(s Step) error {
 	if s.Op == OpStaleFill {
 		asOf = r.asOf[s.File][1]
 	}
-	v := m.maxSeen
-	hi, lo := bits.Mul64(v.Counter, uint64(s.Pick))
-	v.Counter, _ = bits.Div64(hi, lo, 255)
+	v := scaled(m.maxSeen, s.Pick)
 	p := payload(s)
 	if droppableAbove(m.files[id], extent{Off: s.Off, Len: int64(len(p))}, v) != nil {
 		// A caller never fills content older than what it released or
@@ -424,7 +647,7 @@ func (r *Run) fillFile(s Step) (int, bool) {
 // file, or of a file no share holds, is never refused, and one through
 // another share is refused with ErrOtherShare while that share holds the
 // file, as every call naming it is, and may be once it holds nothing.
-func (r *Run) readRefusal(tag journal.ShareTag, id journal.FileID, err error) error {
+func (r *Run) readRefusal(op string, tag journal.ShareTag, id journal.FileID, err error) error {
 	f := r.m.files[id]
 	other := f != nil && f.tag != tag
 	switch {
@@ -433,9 +656,9 @@ func (r *Run) readRefusal(tag journal.ShareTag, id journal.FileID, err error) er
 	case other && errors.Is(err, journal.ErrOtherShare):
 		return nil
 	case err != nil:
-		return r.m.mismatch("read", id, "returned %v", err)
+		return r.m.mismatch(op, id, "returned %v", err)
 	case other && f.holdsAnything():
-		return r.m.mismatch("read", id, "read through share %d a file share %d holds", tag, f.tag)
+		return r.m.mismatch(op, id, "%s through share %d a file share %d holds", op, tag, f.tag)
 	}
 	return nil
 }
@@ -463,6 +686,9 @@ func (r *Run) offload(s Step, h Handle) error {
 		if s.Pick&1 != 0 && s.Len > 0 {
 			p := payload(s)
 			v, err := h.WriteAt(ctx, id, s.Off, p, int64(s.Byte))
+			if mis := r.spent(); mis != nil { // as OpWrite does
+				return fail(mis)
+			}
 			if err := m.WriteAt(tag, id, s.Off, p, int64(s.Byte), v, err); err != nil {
 				return fail(err)
 			}
@@ -540,15 +766,14 @@ func notOffered(o journal.Offer) journal.Extent {
 // way shows it; draw fewer removals per file if that count is often above
 // zero.
 func (r *Run) restart(s Step) error {
-	ctx, m := r.ctx, r.m
+	m := r.m
 	for _, id := range sortedIDs(m) {
 		f := m.files[id]
 		if uncertainAt(f) <= crashSearchable {
 			continue
 		}
 		i := int(f.tag) - 1
-		_, err := r.share(i).Sync(ctx, id)
-		if err := m.Sync(f.tag, []journal.FileID{id}, err); err != nil {
+		if err := r.sync(i, id); err != nil {
 			return err
 		}
 		if uncertainAt(f) > crashSearchable {
@@ -556,6 +781,12 @@ func (r *Run) restart(s Step) error {
 			return nil
 		}
 	}
+
+	if r.maxRestarts > 0 && r.restarts >= r.maxRestarts {
+		r.idle.restarts++
+		return nil
+	}
+	r.restarts++
 
 	if err := m.Crash(); err != nil {
 		return err

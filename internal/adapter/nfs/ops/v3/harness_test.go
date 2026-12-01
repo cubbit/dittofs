@@ -11,6 +11,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // rig is a table over the runner's recording service, and the share's
@@ -21,8 +22,11 @@ type rig struct {
 	admin vfs.Call
 }
 
-func newRig(t *testing.T) *rig {
-	rn := adaptertest.NewRunner(t)
+func newRig(t *testing.T) *rig { return newRigOver(t, memory.New) }
+
+// newRigOver is newRig over the filesystem newMem builds.
+func newRigOver(t *testing.T, newMem func(*testing.T) *memory.Service) *rig {
+	rn := adaptertest.NewRunnerOver(t, newMem)
 	admin := rn.Mem.Admin()
 	admin.Caps = vfs.NFSv3Caps
 	return &rig{rn: rn, tab: Table(&Handlers{VFS: rn.Rec}), admin: admin}

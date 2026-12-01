@@ -55,7 +55,8 @@ func charged(f vfs.File) quota.Charge {
 // new file will have, never d's own. The owner is the caller, or the one
 // the create names; the group the one it names, else d's when d has setgid,
 // else the credential's, else the caller's primary group, else the caller
-// itself, a group of one.
+// itself, a group of one. An owner or group the caller may not name refuses
+// the create, by the store's own rule, before any quota is consulted.
 //
 // ponytail: the store decides the new file's group again, by the same rule,
 // in the create's transaction, so a change to one rule and not the other
@@ -64,12 +65,7 @@ func charged(f vfs.File) quota.Charge {
 func (fs *Filesystem) newOwner(ctx context.Context, a *admitted, d vfs.File, ca vfs.CreateArgs) (quota.Charge, error) {
 	id := a.caller.Identity
 	c := quota.Charge{Share: d.Share, Owner: id.Principal, Group: id.Group, Project: d.Project}
-	if ca.Attrs.Changes(entity.AttrOwner) {
-		c.Owner = ca.Attrs.Owner
-	}
 	switch {
-	case ca.Attrs.Changes(entity.AttrGroup):
-		c.Group = ca.Attrs.Group
 	case d.Mode&entity.ModeSetgid != 0 && !d.Group.IsZero():
 		c.Group = d.Group
 	case c.Group.IsZero() && id.Principal.Kind == entity.PrincipalUser:
@@ -81,6 +77,18 @@ func (fs *Filesystem) newOwner(ctx context.Context, a *admitted, d vfs.File, ca 
 	}
 	if c.Group.IsZero() {
 		c.Group = id.Principal
+	}
+	// The store refuses an owner or group the caller may not name, so the
+	// create is judged here first: the quota of one it may not name never
+	// answers it, as a change of owner the store refuses is never rehomed.
+	if err := kvstore.JudgeNamedOwner(id, c.Owner, c.Group, ca.Attrs); err != nil {
+		return c, storeErr(err)
+	}
+	if ca.Attrs.Changes(entity.AttrOwner) {
+		c.Owner = ca.Attrs.Owner
+	}
+	if ca.Attrs.Changes(entity.AttrGroup) {
+		c.Group = ca.Attrs.Group
 	}
 	return c, nil
 }

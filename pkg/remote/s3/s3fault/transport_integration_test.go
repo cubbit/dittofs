@@ -47,14 +47,12 @@ func newRig(t *testing.T, fault Fault) *rig {
 	// Before the watch: its handshake is the process's first connection to
 	// the endpoint, which can leave a descriptor open for the life of the
 	// process.
-	endpoint, roots := LocalStack(t)
+	endpoint, transport := LocalStack(t)
 	prof.Watch(t, prof.Options{})
 	https := func() *http.Transport {
-		tr := &http.Transport{
-			TLSClientConfig: &tls.Config{RootCAs: roots},
-			// HTTP/1.1 only, as the store's client is.
-			TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
-		}
+		tr := transport()
+		// HTTP/1.1 only, as the store's client is.
+		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 		t.Cleanup(tr.CloseIdleConnections)
 		return tr
 	}

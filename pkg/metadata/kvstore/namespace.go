@@ -373,16 +373,28 @@ func applyRequested(id entity.Identity, f entity.File, a entity.Attrs) (entity.F
 		}
 	}
 	a.Mask &= entity.AttrOwner | entity.AttrGroup | entity.AttrBirth | entity.AttrAccess | entity.AttrModify
-	if a.Changes(entity.AttrOwner) && a.Owner != f.Owner && !id.Privileged {
-		return f, merrs.NewPermissionDeniedError("owner of a new file")
-	}
-	if a.Changes(entity.AttrGroup) && a.Group != f.Group && !id.Privileged && !id.InGroup(a.Group) {
-		return f, merrs.NewPermissionDeniedError("group of a new file")
+	if err := JudgeNamedOwner(id, f.Owner, f.Group, a); err != nil {
+		return f, err
 	}
 	verifier := f.CreateVerifier
 	f = f.Apply(a, f.Change)
 	f.CreateVerifier = verifier // the create's own verifier is not a SetAttrs
 	return f, nil
+}
+
+// JudgeNamedOwner refuses the owner and group a create request a names for
+// a new file whose own would be owner and group: a different owner only by a
+// privileged caller, a different group only by a privileged caller or one in
+// it. It reads nothing, so a caller may judge a create before charging the
+// owner and group it names.
+func JudgeNamedOwner(id entity.Identity, owner, group entity.Principal, a entity.Attrs) error {
+	if a.Changes(entity.AttrOwner) && a.Owner != owner && !id.Privileged {
+		return merrs.NewPermissionDeniedError("owner of a new file")
+	}
+	if a.Changes(entity.AttrGroup) && a.Group != group && !id.Privileged && !id.InGroup(a.Group) {
+		return merrs.NewPermissionDeniedError("group of a new file")
+	}
+	return nil
 }
 
 // dirCount is 1 for a directory, the change one entry naming f makes to its
