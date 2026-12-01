@@ -107,7 +107,7 @@ func TestSalvageWrapBindsItsExport(t *testing.T) {
 		t.Errorf("unwrap under another key file's master key = %x, nil; want an error", got)
 	}
 
-	sameID, err := build(p.kf.masterKeyID, make([]byte, 32), Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader})
+	sameID, err := build(p.kf.current().id, make([]byte, 32), Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestSalvageWrapCountsAndWritesNoRecord(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	if ok, err := records.RaiseWrapCount(ctx, p.kf.masterKeyFP[:], 1<<32-2, 1<<32); !ok || err != nil {
+	if ok, err := records.RaiseWrapCount(ctx, p.kf.current().fp[:], 1<<32-2, 1<<32); !ok || err != nil {
 		t.Fatalf("raise the count to 2³² − 2 = %v, %v; want true, nil", ok, err)
 	}
 

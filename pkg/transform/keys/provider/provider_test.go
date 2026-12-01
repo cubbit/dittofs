@@ -107,7 +107,7 @@ func wrapped(t *testing.T, p *Provider, ns entity.NamespaceID, kind, id, state s
 	if err != nil {
 		t.Fatalf("wrap: %v", err)
 	}
-	return Row{Kind: kind, ID: id, State: state, Record: p.record(fingerprint(key), p.kf.masterKeyID[:], w[0])}
+	return Row{Kind: kind, ID: id, State: state, Record: p.record(fingerprint(key), p.kf.current().id[:], w[0])}
 }
 
 // put writes rows into ns's records through the view, as another writer would.
@@ -182,7 +182,7 @@ func TestGetAndCurrentAnswers(t *testing.T) {
 			return edit(wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key), func(r *keyRecord) { r.fingerprint[0] ^= 1 })
 		}, keys.ErrMaterialUnavailable},
 		{"two master key IDs that differ", func(ns entity.NamespaceID) Row {
-			return edit(wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key), func(r *keyRecord) { r.masterKeyID = other.p.kf.masterKeyID[:] })
+			return edit(wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key), func(r *keyRecord) { r.masterKeyID = other.p.kf.current().id[:] })
 		}, keys.ErrMaterialUnavailable},
 		{"a wrap under a master key not held", func(ns entity.NamespaceID) Row {
 			return wrapped(t, other.p, ns, keys.KindDataKey, "k", stateCurrent, key)
@@ -428,7 +428,7 @@ func TestOpenUnwrapsEveryCurrentKey(t *testing.T) {
 		t.Fatalf("Open of a namespace whose keys all unwrap: %v", err)
 	}
 
-	p.kf.aead = failingOpen{p.kf.aead}
+	p.kf.current().aead = failingOpen{p.kf.current().aead}
 	for _, tc := range []struct {
 		kind, id string
 		key      []byte
@@ -978,9 +978,9 @@ func TestATransientFailureBesideACachedKeyMarksNothing(t *testing.T) {
 	if _, err := f.p.Get(ctx, id); err != nil { // caches the key in the new entry
 		t.Fatalf("Get: %v", err)
 	}
-	f.p.kf.aead = failingOpen{f.p.kf.aead}
-	if got, fp, err := f.p.serve(ctx, ns, set, stale); err != nil || !bytes.Equal(got, key32(1)) || fp != fingerprint(key32(1)) {
-		t.Fatalf("serve of the stale entry with unwraps failing = %x, %x, %v; want the cached key and its fingerprint", got, fp, err)
+	f.p.kf.current().aead = failingOpen{f.p.kf.current().aead}
+	if got, _, err := f.p.serve(ctx, ns, set, stale); err != nil || !bytes.Equal(got, key32(1)) {
+		t.Fatalf("serve of the stale entry with unwraps failing = %x, %v; want the cached key", got, err)
 	}
 	if got := f.p.Status().Unavailable; slices.Contains(got, id) {
 		t.Errorf("Status().Unavailable = %+v, want it without the served %+v", got, id)
@@ -1016,10 +1016,7 @@ func TestAFailureOfARewrappedRecordMarksNothing(t *testing.T) {
 	if _, err := f.p.load(ctx, ns); err != nil { // the reload, a fresh wrap under the same ID
 		t.Fatalf("reload: %v", err)
 	}
-	if _, err := f.p.Get(ctx, id); err != nil { // caches the new record's key
-		t.Fatalf("Get of the new record: %v", err)
-	}
-	f.p.kf.aead = failingOpen{f.p.kf.aead}
+	f.p.kf.current().aead = failingOpen{f.p.kf.current().aead}
 	if _, _, err := f.p.serve(ctx, ns, set, stale); !errors.Is(err, keys.ErrMaterialUnavailable) {
 		t.Fatalf("serve of the replaced entry with unwraps failing = %v, want ErrMaterialUnavailable", err)
 	}

@@ -52,7 +52,7 @@ func readFile(t *testing.T, path string) []byte {
 
 // isNotEscrowed reports whether err is ErrNotEscrowed naming p's master key.
 func isNotEscrowed(p *Provider, err error) bool {
-	return errors.Is(err, keys.ErrNotEscrowed) && strings.Contains(err.Error(), fmt.Sprintf("%x", p.kf.masterKeyID))
+	return errors.Is(err, keys.ErrNotEscrowed) && strings.Contains(err.Error(), fmt.Sprintf("%x", p.kf.current().id))
 }
 
 // A copy of the master key's file passes and returns its ID, fingerprint and a proof;
@@ -119,7 +119,7 @@ func TestVerifyEscrowCountsOneWrap(t *testing.T) {
 	p, records, path, id, _ := escrowProvider(t)
 	otherPath, _, _ := keyFile(t)
 	ctx := context.Background()
-	if ok, err := records.RaiseWrapCount(ctx, p.kf.masterKeyFP[:], 1<<32-2, 1<<32); !ok || err != nil {
+	if ok, err := records.RaiseWrapCount(ctx, p.kf.current().fp[:], 1<<32-2, 1<<32); !ok || err != nil {
 		t.Fatalf("raise the count to 2³² − 2 = %v, %v; want true, nil", ok, err)
 	}
 
@@ -185,19 +185,20 @@ func TestEscrowGateFromConfig(t *testing.T) {
 	}
 }
 
-// Reconfigure refuses a key file holding another master key, by ID or by
-// bytes under the same ID, naming both IDs, and changes nothing: the provider
-// still wraps and unwraps under its own key and its gate stays as it was. A
-// pass added opens the gate and a pass dropped shuts it. A new passphrase
-// voids the pass made under the old one: the gate stays shut until a check of
-// the copy under the new passphrase passes and its pass is handed back. A
-// master key swapped at run time, a live change that needs a restart, passes
-// merged across calls, or an old pass outliving its passphrase, fails here.
+// Reconfigure refuses dropping the key file whose master key still wraps a
+// record, and a key file holding other bytes under the same master key ID, and
+// changes nothing: the provider still wraps and unwraps under its own key and
+// its gate stays as it was. A pass added opens the gate and a pass dropped
+// shuts it. A new passphrase voids the pass made under the old one: the gate
+// stays shut until a check of the copy under the new passphrase passes and its
+// pass is handed back. A master key swapped at run time, a live change that
+// needs a restart, passes merged across calls, or an old pass outliving its
+// passphrase, fails here.
 func TestReconfigure(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	p, _, path, id, _ := escrowProvider(t)
-	otherPath, otherID, _ := keyFile(t)
+	otherPath, _, _ := keyFile(t)
 	ctx := context.Background()
 	pass, err := p.VerifyEscrow(ctx, readFile(t, path))
 	if err != nil {
@@ -211,11 +212,14 @@ func TestReconfigure(t *testing.T) {
 		t.Fatalf("wrap before Reconfigure: %v", err)
 	}
 
+	if err := p.CreateKeys(ctx, entity.NewNamespaceID(), false); err != nil {
+		t.Fatalf("CreateKeys of a namespace the master key wraps: %v", err)
+	}
 	if err := p.Reconfigure(ctx, Config{KeyFile: path}); err == nil || !strings.Contains(err.Error(), "no key-file passphrase") {
 		t.Errorf("Reconfigure with no passphrase = %v, want ValidateConfig's refusal", err)
 	}
 	for _, tc := range []struct{ name, path, want string }{
-		{"another key file", otherPath, fmt.Sprintf("master key %s, not %s", hexID(otherID), hexID(id))},
+		{"another key file, dropping the master key while it wraps a record", otherPath, fmt.Sprintf("key file %s cannot be dropped: master key %s still wraps", path, hexID(id))},
 		{"other bytes under the master key's ID", relabel(t, otherPath, id), "other bytes under master key " + hexID(id)},
 	} {
 		err := p.Reconfigure(ctx, Config{KeyFile: tc.path, Passphrase: passphrase, Escrowed: []Escrow{pass}})
@@ -234,8 +238,8 @@ func TestReconfigure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("wrap after the refused Reconfigures: %v", err)
 	}
-	if !bytes.Contains(after[0], p.kf.masterKeyID[:]) {
-		t.Errorf("wrap after the refused Reconfigures does not name master key %x", p.kf.masterKeyID)
+	if !bytes.Contains(after[0], p.kf.current().id[:]) {
+		t.Errorf("wrap after the refused Reconfigures does not name master key %x", p.kf.current().id)
 	}
 	if _, err := p.unwrap(context.Background(), after[0], aad); err != nil {
 		t.Errorf("unwrap, after the refused Reconfigures, of a wrap made after them: %v", err)
