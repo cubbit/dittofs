@@ -224,6 +224,35 @@ func (s *shares) pass(t *testing.T, d time.Duration, keep ...vfs.Call) {
 	}
 }
 
+// A lock test, as NLM's TEST makes it with a zero client, on a file whose
+// delegation is being recalled is ErrDelay(DelayRecall), as a lock is, and
+// once the holder returns the delegation it reports no lock.
+func TestATestLockDuringARecallIsDelayed(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
+	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o666))
+	holder, _ := s.connected(t, s.as(t, 1000, inLab), vfs.ClientInfo{Protocol: entity.ProtocolNFSv4, Name: []byte("host"), Boot: [8]byte{1}, Recovery: entity.RecoverStatus})
+	holder.Session = vfs.SessionRef{ID: 1}
+	r, err := s.Open(ctx, holder, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData, Want: openstate.GrantRead})
+	s.must(t, err)
+	if r.Grant == nil {
+		t.Fatal("the open was offered no delegation")
+	}
+	tester := s.as(t, 1000, inLab)
+	if _, err := s.Write(ctx, tester, vfs.Anonymous(h), 0, []byte("x"), vfs.Unstable); !errors.Is(err, vfs.ErrDelay) {
+		t.Fatalf("a write under another client's delegation: %v, want ErrDelay starting the recall", err)
+	}
+	var delay *vfs.Delay
+	if l, err := s.TestLock(ctx, tester, vfs.Anonymous(h), vfs.LockOwner{}, vfs.ByteRange{Length: 1}, true); !errors.As(err, &delay) || delay.Cause != vfs.DelayRecall || l != nil {
+		t.Errorf("a lock test while the recall runs: %+v, %v; want ErrDelay(DelayRecall)", l, err)
+	}
+	s.must(t, s.AckRecall(ctx, holder, r.Grant.ID, openstate.GrantNone))
+	if l, err := s.TestLock(ctx, tester, vfs.Anonymous(h), vfs.LockOwner{}, vfs.ByteRange{Length: 1}, true); err != nil || l != nil {
+		t.Errorf("a lock test once the recall ended: %+v, %v; want none", l, err)
+	}
+}
+
 // V6: a write conflicting with a delegation is ErrDelay at once, with no
 // worker waiting on the recall; the recall missing its deadline revokes the
 // delegation, which the holder is told of by name and its renewal reports,
