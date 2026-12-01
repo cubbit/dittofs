@@ -3032,8 +3032,9 @@ NSM's.
 **What runs while draining** is each operation's `Role`
 ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)):
 releases are `CLOSE`, `DELEGRETURN`, `LOCKU`, `FREE_STATEID`, `LAYOUTRETURN`,
-`DESTROY_SESSION`, `DESTROY_CLIENTID`, and NLM's `UNLOCK` and `CANCEL` and
-their asynchronous forms, `UNLOCK_MSG` and `CANCEL_MSG`;
+`DESTROY_SESSION`, `DESTROY_CLIENTID`, and NLM's `UNLOCK`, `CANCEL` and
+`UNSHARE` and the asynchronous forms of the first two, `UNLOCK_MSG` and
+`CANCEL_MSG`;
 flushes are `COMMIT`, and per request a `WRITE` or `LOCK` whose explicit
 stateid names state under a delegation or a recall (one naming the current
 stateid is refused, as RFC 20 §4.7 judges a compound before it runs) and an `OPEN` with `CLAIM_DELEGATE_CUR` or `CLAIM_DELEG_CUR_FH`,
