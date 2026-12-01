@@ -77,7 +77,9 @@ func run(m *testing.M, f registry.Fixture) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	if served, err = fixture.Start(ctx, f, bin, out, os.Stderr); err != nil {
-		return 0, fmt.Errorf("starting the server: %w; its log is %s", err, filepath.Join(out, "dfs.log"))
+		// The log is printed, since nothing keeps out once the run ends.
+		log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
+		return 0, fmt.Errorf("starting the server: %w; its log:\n%s", err, log)
 	}
 	g, err := served.Client().Groups().Create(ctx, apiv1.GroupSpec{Name: "mount"})
 	if err != nil || g.Spec.GID == nil {
