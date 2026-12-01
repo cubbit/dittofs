@@ -115,7 +115,8 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 			// a key service reads at each wrap and may retarget between two.
 			s, err := parseStoredWrap(wraps[w])
 			if err != nil {
-				return err
+				// As RotateDataKey: wrapOpened has just opened this wrap.
+				return fmt.Errorf("provider: a new wrap of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
 			}
 			rows[i].Record = p.record(fingerprint(made[i]), bytes.Clone(s.masterKeyID), wraps[w])
 			w++

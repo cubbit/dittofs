@@ -592,14 +592,14 @@ func TestANewWrapIsOpenedBeforeItIsUsed(t *testing.T) {
 	old := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
 	f.p.setCustody(sealsAnother{f.p.custody})
 
-	if _, err := f.p.RotateDataKey(ctx, ns); !errors.Is(err, keys.ErrMaterialUnavailable) {
+	if _, err := f.p.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
 		t.Errorf("RotateDataKey whose wrap opens to another key = %v, want ErrMaterialUnavailable", err)
 	}
 	if got := dataKeyRows(t, f.records, ns); !slices.Equal(got[stateCurrent], []string{old}) || len(got) != 1 {
 		t.Errorf("data-key rows after the refused rotation = %x, want only %x current", got, old)
 	}
 	fresh := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, fresh, true); !errors.Is(err, keys.ErrMaterialUnavailable) {
+	if err := f.p.CreateKeys(ctx, fresh, true); !isOnly(err, keys.ErrMaterialUnavailable) {
 		t.Errorf("CreateKeys whose wraps open to other keys = %v, want ErrMaterialUnavailable", err)
 	}
 	if rows := loadRows(t, f.records, fresh); len(rows) != 0 {
@@ -644,11 +644,50 @@ func TestACustodyWrapCountMismatchIsRefused(t *testing.T) {
 		old := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
 		f.p.setCustody(wrapWith(f.p.custody))
 
-		if _, err := f.p.RotateDataKey(ctx, ns); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		if _, err := f.p.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
 			t.Errorf("%s: RotateDataKey = %v, want ErrMaterialUnavailable", name, err)
 		}
 		if got := dataKeyRows(t, f.records, ns); !slices.Equal(got[stateCurrent], []string{old}) || len(got) != 1 {
 			t.Errorf("%s: data-key rows after the refused rotation = %x, want only %x current", name, got, old)
 		}
+	}
+}
+
+// A data key destroyed after the rotation wrapped its successor, between the
+// put of the rotation's keys object and its commit, is refused by the write:
+// ErrMaterialDestroyed alone, the wrap counted once, and the key's row still
+// destroyed with no successor and no retirement recorded. A rotation that
+// retires a destroyed key, or commits its successor beside it, fails here.
+func TestRotateDataKeyRefusesAKeyDestroyedMidWrite(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	id := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
+	count := wrapCount(t, f.records, f.p.kf.masterKeyFP[:])
+
+	var once sync.Once
+	f.p.pauseAfterPut(func() {
+		once.Do(func() {
+			if err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
+				return []Row{{Kind: keys.KindDataKey, ID: id, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
+			}); err != nil {
+				t.Errorf("mark the data key destroyed mid-write: %v", err)
+			}
+		})
+	})
+
+	if _, err := f.p.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialDestroyed) {
+		t.Errorf("RotateDataKey whose key is destroyed mid-write = %v, want ErrMaterialDestroyed alone", err)
+	}
+	if got := wrapCount(t, f.records, f.p.kf.masterKeyFP[:]); got != count+1 {
+		t.Errorf("wrap count after the refused rotation = %d, want %d: the successor's one wrap", got, count+1)
+	}
+	if got := dataKeyRows(t, f.records, ns); !slices.Equal(got[stateDestroyed], []string{id}) || len(got) != 1 {
+		t.Errorf("data-key rows after the refused rotation = %x, want only %x destroyed", got, id)
 	}
 }
