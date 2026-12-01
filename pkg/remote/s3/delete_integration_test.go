@@ -67,10 +67,10 @@ func requestsOf(tr *s3fault.Transport, op string) []s3fault.Request {
 }
 
 // A batch with a never-written name deletes, every result nil, and so does
-// the same batch again; each DeleteObjects LocalStack accepted carried
+// the same batch again; each DeleteObjects the service accepted carried
 // Content-MD5 and no other checksum header.
 func TestDeleteTwiceWithANeverWrittenName(t *testing.T) {
-	r := newLSRig(t)
+	r := newLSRig(t, s3fault.Service)
 	s, tr, _, _ := r.open(t, "", deleting)
 	ns := names(3)
 	r.putAll(t, s, ns[:2])
@@ -100,7 +100,7 @@ func TestDeleteTwiceWithANeverWrittenName(t *testing.T) {
 
 // A batch of 2,500 goes in three requests and every block is gone.
 func TestDeleteABatchOf2500(t *testing.T) {
-	r := newLSRig(t)
+	r := newLSRig(t, s3fault.Service)
 	s, tr, _, _ := r.open(t, "", deleting)
 	ns := names(2500)
 	r.putAll(t, s, ns)
@@ -122,7 +122,7 @@ func TestDeleteABatchOf2500(t *testing.T) {
 // One key refused inside a batch: exactly that name fails, with the
 // refusal's class, and stays stored; the others are gone.
 func TestDeleteOneKeyFailedInsideABatch(t *testing.T) {
-	r := newLSRig(t)
+	r := newLSRig(t, s3fault.Service)
 	s, tr, _, _ := r.open(t, "", deleting)
 	ns := names(3)
 	r.putAll(t, s, ns)
@@ -146,7 +146,7 @@ func TestDeleteOneKeyFailedInsideABatch(t *testing.T) {
 // A batch whose reply is lost: the service applied its one request, and
 // every result is ErrTransient.
 func TestDeleteABatchWhoseReplyIsLost(t *testing.T) {
-	r := newLSRig(t)
+	r := newLSRig(t, s3fault.Service)
 	s, tr, _, _ := r.open(t, "", deleting)
 	ns := names(3)
 	r.putAll(t, s, ns)
@@ -169,7 +169,7 @@ func TestDeleteABatchWhoseReplyIsLost(t *testing.T) {
 // A refusal of the whole request fails every name of it with that refusal;
 // a 404 NoSuchKey to the request states nothing of any key.
 func TestDeleteAppliesABatchRefusalToEveryName(t *testing.T) {
-	r := newLSRig(t)
+	r := newLSRig(t, s3fault.Service)
 
 	for _, tc := range []struct {
 		status int
@@ -195,7 +195,7 @@ func TestDeleteAppliesABatchRefusalToEveryName(t *testing.T) {
 // a never-written name among them answered nil, as is one the service
 // answers 404 NoSuchKey.
 func TestDeleteOneKeyPerRequest(t *testing.T) {
-	r := newLSRig(t)
+	r := newLSRig(t, s3fault.Service)
 	s, tr, _, _ := r.open(t, "", crc)
 	ns := names(4)
 	r.putAll(t, s, []remote.Name{ns[0], ns[2]})

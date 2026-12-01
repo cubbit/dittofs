@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -30,61 +29,89 @@ import (
 // of it each open makes stay cheap.
 const openBlock = 320 << 10
 
-// openNS is the prefix every open test opens.
-const openNS = "ns/"
+// checkSeed is the random source the tests seed the check namespace from,
+// and checkDrawn the name it draws.
+var checkSeed = []byte{0, 1, 2, 3, 4, 5, 6, 7}
 
-// checkSeed is the random source the tests seed the check namespace from, and
-// checkNS the namespace it draws.
-var (
-	checkSeed = []byte{0, 1, 2, 3, 4, 5, 6, 7}
-	checkNS   = openNS + "check/0001020304050607/"
-)
+const checkDrawn = "check/0001020304050607/"
 
-// openRig is a client on a fresh LocalStack bucket, every request through a
-// recording fault transport, its recorder and its log kept.
+// openRig is a client on the row's target, every request through a recording
+// fault transport, its recorder and its log kept, and the namespace it opens,
+// with the check namespace the seeded source draws under it.
 type openRig struct {
 	*lsRig
-	c   *Client
-	tr  *s3fault.Transport
-	rec *calls
-	log *logs
+	c       *Client
+	tr      *s3fault.Transport
+	rec     *calls
+	log     *logs
+	ns      string
+	checkNS string
+	// lacks are the features the target itself lacks, missing from every
+	// open on it however the row faults it.
+	lacks []feature
 }
 
-// newOpenRig builds the rig over a fresh bucket; mod changes the client's
+// newOpenRig builds the rig over the target; mod changes the client's
 // configuration before it is built.
-func newOpenRig(t *testing.T, mod func(*ClientConfig)) *openRig {
+func newOpenRig(t *testing.T, target targetOf, mod func(*ClientConfig)) *openRig {
 	t.Helper()
 
-	r := &openRig{lsRig: newGetRig(t), rec: &calls{}, log: &logs{}}
+	r := &openRig{lsRig: newLSRig(t, target), rec: &calls{}, log: &logs{}}
+	r.ns = r.tg.Namespace(t)
+	r.checkNS = r.ns + checkDrawn
 
-	cfg := ClientConfig{
-		Endpoint:        r.endpoint,
-		Bucket:          r.bucket,
-		AccessKeyID:     "test",
-		SecretAccessKey: "test",
-		TrustRoots:      r.roots,
-		Limit:           4,
-		MaxBlockSize:    openBlock,
-	}
+	cfg := r.config()
+	cfg.MaxBlockSize = openBlock
 	if mod != nil {
 		mod(&cfg)
 	}
 
-	c, err := NewClient(cfg, Deps{
-		Dial:      r.dial,
-		Logger:    slog.New(slog.NewJSONHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Recorder:  r.rec,
-		Transport: func(rt http.RoundTripper) http.RoundTripper { r.tr = s3fault.New(rt, nil); return r.tr },
-	})
+	if r.tg.Production() {
+		r.lacks = r.lacking(t, cfg)
+	}
+
+	c, err := NewClient(cfg, r.deps(slog.New(slog.NewJSONHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})), r.rec, &r.tr, nil))
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	c.setCheckSources(nil, bytes.NewReader(checkSeed))
+	r.c = c
+
+	return r
+}
+
+// lacking is the features the target lacks: those a checked open of cfg on
+// a namespace of its own, with no fault, records missing. LocalStack holds
+// every one, so a row there asserts that it does.
+func (r *openRig) lacking(t *testing.T, cfg ClientConfig) []feature {
+	t.Helper()
+
+	var tr *s3fault.Transport
+	rec := &calls{}
+
+	c, err := NewClient(cfg, r.deps(slog.New(slog.DiscardHandler), rec, &tr, nil))
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
 
-	c.setCheckSources(nil, bytes.NewReader(checkSeed))
-	r.c = c
+	s, _, err := Open(t.Context(), c, r.tg.Namespace(t), remote.Mutable)
+	if err != nil {
+		t.Fatalf("Open on %s with no fault: %v", r.tg, err)
+	}
+	_ = s.Close()
 
-	return r
+	var out []feature
+	for _, cp := range rec.capabilities() {
+		for f := range featureCount {
+			if !cp.present && cp.feature == f.String() {
+				out = append(out, f)
+			}
+		}
+	}
+
+	return out
 }
 
 // capabilities is every feature verdict the sink was told of.
@@ -95,12 +122,12 @@ func (c *calls) capabilities() []capability {
 	return append([]capability(nil), c.caps...)
 }
 
-// open opens openNS through Open, the call the node makes, closing the store
+// open opens the rig's namespace through Open, the call the node makes, closing the store
 // at cleanup.
 func (r *openRig) open(t *testing.T) (remote.Store, Claim, error) {
 	t.Helper()
 
-	s, claim, err := Open(t.Context(), r.c, openNS, remote.Mutable)
+	s, claim, err := Open(t.Context(), r.c, r.ns, remote.Mutable)
 	if s != nil {
 		t.Cleanup(func() { _ = s.Close() })
 	}
@@ -113,13 +140,14 @@ func (r *openRig) open(t *testing.T) (remote.Store, Claim, error) {
 func (r *openRig) leftUnderCheck(t *testing.T) {
 	t.Helper()
 
-	if keys := r.rawKeys(t, openNS+"check/"); len(keys) != 0 {
+	if keys := r.rawKeys(t, r.ns+"check/"); len(keys) != 0 {
 		t.Errorf("the service holds %v under the check namespace, want nothing", keys)
 	}
 }
 
 // capabilities checks the recorder holds exactly one verdict per feature, all
-// for openNS, each present unless it is named in missing.
+// for the rig's namespace, each present unless it is named in missing or
+// the target lacks it.
 func (r *openRig) capabilities(t *testing.T, missing ...feature) {
 	t.Helper()
 
@@ -129,7 +157,7 @@ func (r *openRig) capabilities(t *testing.T, missing ...feature) {
 	}
 
 	for f := range featureCount {
-		want := capability{openNS, f.String(), !slices.Contains(missing, f)}
+		want := capability{r.ns, f.String(), !slices.Contains(missing, f) && !slices.Contains(r.lacks, f)}
 		if n := slices.Index(got, want); n < 0 {
 			t.Errorf("no capability record %+v among %+v", want, got)
 		}
@@ -178,7 +206,7 @@ func (r *openRig) refused(t *testing.T, s remote.Store, err error, named []featu
 // check ran in the namespace its source drew, sent its one conditional request
 // there, recorded every feature present and logged one Info line.
 func TestOpenOnLocalStack(t *testing.T) {
-	r := newOpenRig(t, nil)
+	r := newOpenRig(t, s3fault.Emulator, nil)
 
 	s, claim, err := r.open(t)
 	if err != nil {
@@ -189,7 +217,7 @@ func TestOpenOnLocalStack(t *testing.T) {
 		t.Errorf("claim %+v, want no body and ErrNotFound", claim)
 	}
 
-	if b, ok := r.stored(t, openNS+"control/health"); !ok || !bytes.Equal(b, healthBody) {
+	if b, ok := r.stored(t, r.ns+"control/health"); !ok || !bytes.Equal(b, healthBody) {
 		t.Errorf("health object %q, held %v; want %q", b, ok, healthBody)
 	}
 
@@ -201,17 +229,17 @@ func TestOpenOnLocalStack(t *testing.T) {
 	}
 
 	for _, q := range r.tr.Requests() {
-		if q.Op != "PutObject" || strings.HasPrefix(q.Key, openNS+"control/") || q.Key == (&store{prefix: openNS}).blockKey(remote.Name{9}) {
+		if q.Op != "PutObject" || strings.HasPrefix(q.Key, r.ns+"control/") || q.Key == (&store{prefix: r.ns}).blockKey(remote.Name{9}) {
 			continue
 		}
 
-		if !strings.HasPrefix(q.Key, checkNS) {
-			t.Errorf("the check put %s, outside the namespace %s its source drew", q.Key, checkNS)
+		if !strings.HasPrefix(q.Key, r.checkNS) {
+			t.Errorf("the check put %s, outside the namespace %s its source drew", q.Key, r.checkNS)
 		}
 	}
 
-	if c := conditional(r.tr.Requests()); len(c) != 1 || !strings.HasPrefix(c[0].Key, checkNS) {
-		t.Errorf("conditional requests %+v, want one, under %s", c, checkNS)
+	if c := conditional(r.tr.Requests()); len(c) != 1 || !strings.HasPrefix(c[0].Key, r.checkNS) {
+		t.Errorf("conditional requests %+v, want one, under %s", c, r.checkNS)
 	}
 
 	r.capabilities(t)
@@ -231,9 +259,9 @@ func TestOpenOnLocalStack(t *testing.T) {
 	}
 
 	order := []int{
-		at("PutObject", checkNS+"integrity/"), slices.IndexFunc(reqs, func(q s3fault.Request) bool { return q.Header.Get("If-None-Match") != "" }),
+		at("PutObject", r.checkNS+"integrity/"), slices.IndexFunc(reqs, func(q s3fault.Request) bool { return q.Header.Get("If-None-Match") != "" }),
 		at("GetBucketVersioning", ""), at("GetBucketEncryption", ""),
-		at("GetObject", openNS+"control/claim"), at("PutObject", openNS+"control/health"), cleanupAt,
+		at("GetObject", r.ns+"control/claim"), at("PutObject", r.ns+"control/health"), cleanupAt,
 	}
 	if order[0] != 0 || !slices.IsSorted(order) || slices.Contains(order, -1) {
 		t.Errorf("the check's steps reached the service at %v, want 0 first and every step after the one before", order)
@@ -252,7 +280,7 @@ func TestOpenOnLocalStack(t *testing.T) {
 
 // A one-zone class is reported with its failure domain.
 func TestOpenReportsAOneZoneClass(t *testing.T) {
-	r := newOpenRig(t, func(c *ClientConfig) { c.StorageClass = "ONEZONE_IA" })
+	r := newOpenRig(t, s3fault.Emulator, func(c *ClientConfig) { c.StorageClass = "ONEZONE_IA" })
 
 	if _, _, err := r.open(t); err != nil {
 		t.Fatalf("Open: %v", err)
@@ -275,82 +303,112 @@ func expiring(prefix string) types.LifecycleRule {
 
 // kms sets the bucket's default encryption to a KMS key, under which an ETag
 // is not the MD5 of the stored bytes.
-func kms(t *testing.T, b *s3fault.Bucket) {
-	if _, err := b.Admin.PutBucketEncryption(t.Context(), &s3.PutBucketEncryptionInput{
-		Bucket: &b.Name,
+func kms(t *testing.T, r *openRig) {
+	t.Helper()
+
+	_, err := r.admin.PutBucketEncryption(t.Context(), &s3.PutBucketEncryptionInput{
+		Bucket: &r.bucket,
 		ServerSideEncryptionConfiguration: &types.ServerSideEncryptionConfiguration{Rules: []types.ServerSideEncryptionRule{{
 			ApplyServerSideEncryptionByDefault: &types.ServerSideEncryptionByDefault{SSEAlgorithm: types.ServerSideEncryptionAwsKms},
 		}}},
-	}); err != nil {
-		t.Fatalf("PutBucketEncryption: %v", err)
+	})
+	r.applied(t, "a KMS default encryption", err)
+}
+
+// applied fails t on err, the answer to setting what on the rig's bucket; on
+// a production service it skips t instead, naming the service and the
+// setting.
+//
+// decision: a setting a production service refuses skips its row, the
+// refusal named in the skip, rather than failing it: the row cannot run on
+// a bucket that does not hold its setting, and passing it would claim a
+// verdict nobody reached. The same row runs on LocalStack, which holds every
+// setting these rows apply, so the row still runs in a tier. Withdraw it if
+// a service is found to accept a setting and ignore it, which this skip does
+// not see.
+func (r *openRig) applied(t *testing.T, what string, err error) {
+	t.Helper()
+
+	switch {
+	case err == nil:
+	case r.tg.Production():
+		t.Skipf("%s refuses %s: %v", r.tg.Service, what, err)
+	default:
+		t.Fatalf("setting %s: %v", what, err)
 	}
 }
 
-// Each bucket setting set for real refuses the open naming its feature, two at
-// once both; settings that cannot reach the prefix, and a KMS default under a
-// checksum the service checks, open.
+// Each bucket setting set for real, on a bucket of the row's own, refuses the
+// open naming its feature, two at once both; settings that cannot reach the
+// prefix open, and so does a KMS default under the CRC32C LocalStack's check
+// chooses.
 func TestOpenJudgesEachBucketSetting(t *testing.T) {
-	versioning := func(st types.BucketVersioningStatus) func(*testing.T, *s3fault.Bucket) {
-		return func(t *testing.T, b *s3fault.Bucket) {
-			if _, err := b.Admin.PutBucketVersioning(t.Context(), &s3.PutBucketVersioningInput{
-				Bucket: &b.Name, VersioningConfiguration: &types.VersioningConfiguration{Status: st},
-			}); err != nil {
-				t.Fatalf("PutBucketVersioning %s: %v", st, err)
-			}
+	versioning := func(st types.BucketVersioningStatus) func(*testing.T, *openRig) {
+		return func(t *testing.T, r *openRig) {
+			_, err := r.admin.PutBucketVersioning(t.Context(), &s3.PutBucketVersioningInput{
+				Bucket: &r.bucket, VersioningConfiguration: &types.VersioningConfiguration{Status: st},
+			})
+			r.applied(t, "versioning "+string(st), err)
 		}
 	}
 
-	lifecycle := func(rules ...types.LifecycleRule) func(*testing.T, *s3fault.Bucket) {
-		return func(t *testing.T, b *s3fault.Bucket) {
-			if _, err := b.Admin.PutBucketLifecycleConfiguration(t.Context(), &s3.PutBucketLifecycleConfigurationInput{
-				Bucket: &b.Name, LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: rules},
-			}); err != nil {
-				t.Fatalf("PutBucketLifecycleConfiguration: %v", err)
-			}
+	lifecycle := func(rules func(ns string) []types.LifecycleRule) func(*testing.T, *openRig) {
+		return func(t *testing.T, r *openRig) {
+			_, err := r.admin.PutBucketLifecycleConfiguration(t.Context(), &s3.PutBucketLifecycleConfigurationInput{
+				Bucket: &r.bucket, LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: rules(r.ns)},
+			})
+			r.applied(t, "a lifecycle rule", err)
 		}
 	}
 
-	tiering := func(t *testing.T, b *s3fault.Bucket) {
-		if _, err := b.Admin.PutBucketIntelligentTieringConfiguration(t.Context(), &s3.PutBucketIntelligentTieringConfigurationInput{
-			Bucket: &b.Name, Id: aws.String("archive"),
+	expiringOn := func(ns string) []types.LifecycleRule { return []types.LifecycleRule{expiring(ns)} }
+
+	tiering := func(t *testing.T, r *openRig) {
+		_, err := r.admin.PutBucketIntelligentTieringConfiguration(t.Context(), &s3.PutBucketIntelligentTieringConfigurationInput{
+			Bucket: &r.bucket, Id: aws.String("archive"),
 			IntelligentTieringConfiguration: &types.IntelligentTieringConfiguration{
 				Id: aws.String("archive"), Status: types.IntelligentTieringStatusEnabled,
 				Tierings: []types.Tiering{{AccessTier: types.IntelligentTieringAccessTierArchiveAccess, Days: aws.Int32(90)}},
 			},
-		}); err != nil {
-			t.Fatalf("PutBucketIntelligentTieringConfiguration: %v", err)
-		}
+		})
+		r.applied(t, "an archive tiering configuration", err)
 	}
 
-	transition := types.LifecycleRule{
-		ID: aws.String("archive"), Status: types.ExpirationStatusEnabled,
-		Filter:      &types.LifecycleRuleFilter{Prefix: aws.String("")},
-		Transitions: []types.Transition{{Days: aws.Int32(30), StorageClass: types.TransitionStorageClassGlacier}},
+	transition := func(string) []types.LifecycleRule {
+		return []types.LifecycleRule{{
+			ID: aws.String("archive"), Status: types.ExpirationStatusEnabled,
+			Filter:      &types.LifecycleRuleFilter{Prefix: aws.String("")},
+			Transitions: []types.Transition{{Days: aws.Int32(30), StorageClass: types.TransitionStorageClassGlacier}},
+		}}
 	}
 
 	for _, tc := range []struct {
-		name    string
-		set     []func(*testing.T, *s3fault.Bucket)
+		name string
+		// target is the row's: a bucket of its own on the service, but for a
+		// verdict that follows the mechanism LocalStack's check chooses
+		target  targetOf
+		set     []func(*testing.T, *openRig)
 		missing []feature
 	}{
-		{"versioning_enabled", []func(*testing.T, *s3fault.Bucket){versioning(types.BucketVersioningStatusEnabled)}, []feature{featVersioning}},
-		{"versioning_suspended", []func(*testing.T, *s3fault.Bucket){
+		{"versioning_enabled", freshService, []func(*testing.T, *openRig){versioning(types.BucketVersioningStatusEnabled)}, []feature{featVersioning}},
+		{"versioning_suspended", freshService, []func(*testing.T, *openRig){
 			versioning(types.BucketVersioningStatusEnabled), versioning(types.BucketVersioningStatusSuspended),
 		}, []feature{featVersioning}},
-		{"expiring_on_the_prefix", []func(*testing.T, *s3fault.Bucket){lifecycle(expiring(openNS))}, []feature{featLifecycle}},
-		{"transition_on_every_key", []func(*testing.T, *s3fault.Bucket){lifecycle(transition)}, []feature{featLifecycle}},
-		{"archive_tiering", []func(*testing.T, *s3fault.Bucket){tiering}, []feature{featTiering}},
-		{"versioning_and_expiring", []func(*testing.T, *s3fault.Bucket){
-			versioning(types.BucketVersioningStatusEnabled), lifecycle(expiring(openNS)),
+		{"expiring_on_the_prefix", freshService, []func(*testing.T, *openRig){lifecycle(expiringOn)}, []feature{featLifecycle}},
+		{"transition_on_every_key", freshService, []func(*testing.T, *openRig){lifecycle(transition)}, []feature{featLifecycle}},
+		{"archive_tiering", freshService, []func(*testing.T, *openRig){tiering}, []feature{featTiering}},
+		{"versioning_and_expiring", freshService, []func(*testing.T, *openRig){
+			versioning(types.BucketVersioningStatusEnabled), lifecycle(expiringOn),
 		}, []feature{featVersioning, featLifecycle}},
-		{"expiring_on_another_prefix", []func(*testing.T, *s3fault.Bucket){lifecycle(expiring("other/"))}, nil},
-		{"kms_under_crc32c", []func(*testing.T, *s3fault.Bucket){kms}, nil},
+		{"expiring_on_another_prefix", freshService, []func(*testing.T, *openRig){
+			lifecycle(func(string) []types.LifecycleRule { return expiringOn("other/") }),
+		}, nil},
+		{"kms_under_crc32c", s3fault.Emulator, []func(*testing.T, *openRig){kms}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newOpenRig(t, nil)
-			b := &s3fault.Bucket{Name: r.bucket, Admin: r.admin}
+			r := newOpenRig(t, tc.target, nil)
 			for _, set := range tc.set {
-				set(t, b)
+				set(t, r)
 			}
 
 			s, _, err := r.open(t)
@@ -368,7 +426,7 @@ func TestOpenJudgesEachBucketSetting(t *testing.T) {
 
 			r.refused(t, s, err, tc.missing)
 
-			if _, ok := r.stored(t, openNS+"control/health"); ok {
+			if _, ok := r.stored(t, r.ns+"control/health"); ok {
 				t.Error("a refused open put the health object")
 			}
 		})
@@ -397,7 +455,7 @@ func TestOpenReadsEachSettingsReply(t *testing.T) {
 			}
 
 			t.Run(fmt.Sprintf("%s_%d", read.op, tc.status), func(t *testing.T) {
-				r := newOpenRig(t, nil)
+				r := newOpenRig(t, s3fault.Service, nil)
 				r.tr.Inject(s3fault.Rule{Op: read.op}, s3fault.Answer(tc.status, tc.code, nil))
 
 				s, _, err := r.open(t)
@@ -434,10 +492,10 @@ func TestOpenReadsEachSettingsReply(t *testing.T) {
 // error.
 func TestOpenHandsBackTheClaim(t *testing.T) {
 	t.Run("stored", func(t *testing.T) {
-		r := newOpenRig(t, nil)
+		r := newOpenRig(t, s3fault.Service, nil)
 		// Under its CRC32C, as PutControl stores it: a control get refuses a
 		// reply no checksum covers.
-		if _, err := r.admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.bucket, Key: aws.String(openNS + "control/claim"),
+		if _, err := r.admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.bucket, Key: aws.String(r.ns + "control/claim"),
 			Body: strings.NewReader("the claim"), ChecksumCRC32C: aws.String(base64.StdEncoding.EncodeToString(crc32cOf([]byte("the claim"))))}); err != nil {
 			t.Fatalf("PutObject the claim: %v", err)
 		}
@@ -449,8 +507,8 @@ func TestOpenHandsBackTheClaim(t *testing.T) {
 	})
 
 	t.Run("unreadable", func(t *testing.T) {
-		r := newOpenRig(t, nil)
-		r.tr.Inject(s3fault.Rule{Op: "GetObject", KeyPrefix: openNS + "control/claim"}, s3fault.Answer(503, "ServiceUnavailable", nil))
+		r := newOpenRig(t, s3fault.Service, nil)
+		r.tr.Inject(s3fault.Rule{Op: "GetObject", KeyPrefix: r.ns + "control/claim"}, s3fault.Answer(503, "ServiceUnavailable", nil))
 
 		s, claim, err := r.open(t)
 		if err != nil || s == nil || claim.Body != nil || !errors.Is(claim.Err, remote.ErrTransient) {
@@ -462,16 +520,16 @@ func TestOpenHandsBackTheClaim(t *testing.T) {
 // A cleanup that fails, with batch delete unsupported and every one-key delete
 // under the check namespace failing, opens anyway and logs one Warn line.
 func TestOpenSurvivesAFailedCleanup(t *testing.T) {
-	r := newOpenRig(t, nil)
+	r := newOpenRig(t, s3fault.Service, nil)
 	r.tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(501, "NotImplemented", nil))
-	r.tr.Inject(s3fault.Rule{Op: "DeleteObject", KeyPrefix: checkNS}, s3fault.Answer(500, "InternalError", nil))
+	r.tr.Inject(s3fault.Rule{Op: "DeleteObject", KeyPrefix: r.checkNS}, s3fault.Answer(500, "InternalError", nil))
 
 	if _, _, err := r.open(t); err != nil {
 		t.Fatalf("Open: %v, want a failed cleanup not to fail it", err)
 	}
 
-	if w := r.lines(t, "WARN"); len(w) != 1 || w[0]["left"] != float64(len(checkKeys(checkNS))) {
-		t.Errorf("Warn lines %v, want one with left %d", w, len(checkKeys(checkNS)))
+	if w := r.lines(t, "WARN"); len(w) != 1 || w[0]["left"] != float64(len(checkKeys(r.checkNS))) {
+		t.Errorf("Warn lines %v, want one with left %d", w, len(checkKeys(r.checkNS)))
 	}
 
 	if n := len(requestsOf(r.tr, "DeleteObject")); n != 1 {
@@ -483,27 +541,27 @@ func TestOpenSurvivesAFailedCleanup(t *testing.T) {
 	// The keys left show the size step 1 proved its mechanism at: the larger
 	// of the client's largest block, the bound Put enforces, and a control
 	// object's bound, here the block.
-	if b, ok := r.stored(t, checkNS+"integrity/large"); !ok || len(b) != openBlock {
+	if b, ok := r.stored(t, r.checkNS+"integrity/large"); !ok || len(b) != openBlock {
 		t.Errorf("the largest-block proof stored %d bytes, held %v; want %d, the client's largest block", len(b), ok, openBlock)
 	}
 }
 
 // A cleanup whose batch fails logs every key left, and the open stands.
 func TestCleanupOfAFailedBatch(t *testing.T) {
-	r := newOpenRig(t, nil)
+	r := newOpenRig(t, s3fault.Service, nil)
 	r.tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(500, "InternalError", nil))
 
-	cleanup(t.Context(), r.c, openNS, checkNS, true)
+	cleanup(t.Context(), r.c, r.ns, r.checkNS, true)
 
-	if w := r.lines(t, "WARN"); len(w) != 1 || w[0]["left"] != float64(len(checkKeys(checkNS))) {
-		t.Errorf("Warn lines %v, want one with left %d", w, len(checkKeys(checkNS)))
+	if w := r.lines(t, "WARN"); len(w) != 1 || w[0]["left"] != float64(len(checkKeys(r.checkNS))) {
+		t.Errorf("Warn lines %v, want one with left %d", w, len(checkKeys(r.checkNS)))
 	}
 }
 
 // An open cancelled while step 4 waits on a lagging listing still deletes
 // everything the check wrote.
 func TestOpenCancelledCleansUp(t *testing.T) {
-	r := newOpenRig(t, nil)
+	r := newOpenRig(t, s3fault.Service, nil)
 	r.tr.Inject(s3fault.Rule{}, s3fault.HoldNewKeys(relists+1))
 
 	clk := sim.NewTestClock(time.Unix(0, 0))
@@ -515,7 +573,7 @@ func TestOpenCancelledCleansUp(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := Open(ctx, r.c, openNS, remote.Mutable)
+		_, _, err := Open(ctx, r.c, r.ns, remote.Mutable)
 		done <- err
 	}()
 
@@ -539,7 +597,7 @@ func TestOpenCancelledCleansUp(t *testing.T) {
 // while step 5 still runs: a refused encryption read is named beside it.
 // CRC32C, proved small, is broken at the largest object, so nothing is proved.
 func TestOpenWithNothingProved(t *testing.T) {
-	r := newOpenRig(t, nil)
+	r := newOpenRig(t, s3fault.Emulator, nil)
 	r.tr.Inject(s3fault.Rule{Op: "PutObject", MinBody: openBlock / 2}, s3fault.StripHeaders("X-Amz-Checksum-Crc32c", "X-Amz-Sdk-Checksum-Algorithm"))
 	r.tr.Inject(s3fault.Rule{Op: "GetBucketEncryption"}, s3fault.Answer(403, "AccessDenied", nil))
 
@@ -554,7 +612,7 @@ func TestOpenWithNothingProved(t *testing.T) {
 // real, refuses naming encryption.
 func TestOpenUnderCubbitDS3(t *testing.T) {
 	t.Run("opens_with_the_etag", func(t *testing.T) {
-		r := newOpenRig(t, nil)
+		r := newOpenRig(t, s3fault.Emulator, nil)
 		cubbit(r.tr)
 
 		s, _, err := r.open(t)
@@ -571,8 +629,8 @@ func TestOpenUnderCubbitDS3(t *testing.T) {
 	})
 
 	t.Run("refused_under_kms", func(t *testing.T) {
-		r := newOpenRig(t, nil)
-		kms(t, &s3fault.Bucket{Name: r.bucket, Admin: r.admin})
+		r := newOpenRig(t, s3fault.Emulator, nil)
+		kms(t, r)
 		cubbit(r.tr)
 
 		s, _, err := r.open(t)
@@ -587,7 +645,7 @@ func TestOpenUnderCubbitDS3(t *testing.T) {
 func TestOpenRefusesAWrongSecret(t *testing.T) {
 	const key, secret, signature = "AKIDOPENCHECKKEY", "the-wrong-secret-value", "5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"
 
-	r := newOpenRig(t, func(c *ClientConfig) { c.AccessKeyID, c.SecretAccessKey = key, secret })
+	r := newOpenRig(t, s3fault.Service, func(c *ClientConfig) { c.AccessKeyID, c.SecretAccessKey = key, secret })
 
 	body := []byte(`<?xml version="1.0" encoding="UTF-8"?>` +
 		`<Error><Code>SignatureDoesNotMatch</Code><Message>The request signature we calculated does not match the signature you provided.</Message>` +
@@ -627,32 +685,31 @@ func TestOpenChecksAtTheControlBound(t *testing.T) {
 	small := func(cfg *ClientConfig) { cfg.MaxBlockSize = block }
 
 	t.Run("lifecycle", func(t *testing.T) {
-		r := newOpenRig(t, small)
+		r := newOpenRig(t, freshService, small)
 
-		rule := expiring(openNS)
+		rule := expiring(r.ns)
 		rule.Filter = &types.LifecycleRuleFilter{And: &types.LifecycleRuleAndOperator{
-			Prefix: aws.String(openNS), ObjectSizeGreaterThan: aws.Int64(64 << 10),
+			Prefix: aws.String(r.ns), ObjectSizeGreaterThan: aws.Int64(64 << 10),
 		}}
-		if _, err := r.admin.PutBucketLifecycleConfiguration(t.Context(), &s3.PutBucketLifecycleConfigurationInput{
+		_, err := r.admin.PutBucketLifecycleConfiguration(t.Context(), &s3.PutBucketLifecycleConfigurationInput{
 			Bucket: &r.bucket, LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: []types.LifecycleRule{rule}},
-		}); err != nil {
-			t.Fatalf("PutBucketLifecycleConfiguration: %v", err)
-		}
+		})
+		r.applied(t, "a lifecycle rule above 64 KiB", err)
 
 		s, _, err := r.open(t)
 		r.refused(t, s, err, []feature{featLifecycle})
 	})
 
 	t.Run("integrity", func(t *testing.T) {
-		r := newOpenRig(t, small)
+		r := newOpenRig(t, s3fault.Service, small)
 		r.tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(501, "NotImplemented", nil))
-		r.tr.Inject(s3fault.Rule{Op: "DeleteObject", KeyPrefix: checkNS}, s3fault.Answer(500, "InternalError", nil))
+		r.tr.Inject(s3fault.Rule{Op: "DeleteObject", KeyPrefix: r.checkNS}, s3fault.Answer(500, "InternalError", nil))
 
 		if _, _, err := r.open(t); err != nil {
 			t.Fatalf("Open: %v", err)
 		}
 
-		if b, ok := r.stored(t, checkNS+"integrity/large"); !ok || len(b) != remote.MaxControl {
+		if b, ok := r.stored(t, r.checkNS+"integrity/large"); !ok || len(b) != remote.MaxControl {
 			t.Errorf("the largest-object proof stored %d bytes, held %v; want %d, the control bound over a %d-byte block", len(b), ok, remote.MaxControl, block)
 		}
 	})

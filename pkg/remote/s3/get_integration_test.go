@@ -4,9 +4,7 @@ package s3
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -26,22 +24,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote/s3/s3fault"
 )
 
-// newGetRig watches the test for leaked goroutines and descriptors, then
-// makes a fresh bucket of its own.
-func newGetRig(t *testing.T) *lsRig {
-	t.Helper()
-
-	// Before the watch, as newLSRig says.
-	endpoint, transport := s3fault.LocalStack(t)
-	prof.Watch(t, prof.Options{})
-	e := s3fault.Emulator(t)
-
-	tr := transport()
-	t.Cleanup(tr.CloseIdleConnections)
-
-	return &lsRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, dial: tr.DialContext, bucket: e.Bucket, admin: e.Admin}
-}
-
 // openFaulted is lsRig.open in the default class with f scheduling each
 // request's fault; it returns the store and the transport.
 func (r *lsRig) openFaulted(t *testing.T, ch choice, f s3fault.Fault) (*store, *s3fault.Transport) {
@@ -49,29 +31,13 @@ func (r *lsRig) openFaulted(t *testing.T, ch choice, f s3fault.Fault) (*store, *
 
 	var tr *s3fault.Transport
 
-	c, err := NewClient(ClientConfig{
-		Endpoint:        r.endpoint,
-		Bucket:          r.bucket,
-		AccessKeyID:     "test",
-		SecretAccessKey: "test",
-		TrustRoots:      r.roots,
-		Limit:           4,
-		MaxBlockSize:    testMaxBlock,
-	}, Deps{
-		Logger:    slog.New(slog.DiscardHandler),
-		Recorder:  &calls{},
-		Dial:      r.dial,
-		Transport: func(rt http.RoundTripper) http.RoundTripper { tr = s3fault.New(rt, f); return tr },
-	})
+	c, err := NewClient(r.config(), r.deps(slog.New(slog.DiscardHandler), &calls{}, &tr, f))
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
 
-	var p [4]byte
-	_, _ = rand.Read(p[:])
-
-	s, err := open(c, "ns-"+hex.EncodeToString(p[:])+"/", remote.Mutable, ch)
+	s, err := open(c, r.tg.Namespace(t), remote.Mutable, ch)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -117,7 +83,7 @@ func read(t *testing.T, s *store, name remote.Name, r remote.Range) ([]byte, rem
 	return b, sum, err
 }
 
-// serviceSum is the checksum LocalStack holds for key, as a whole-block get
+// serviceSum is the checksum the service holds for key, as a whole-block get
 // in mode ch must report it: its CRC32C when it holds one, else the ETag's MD5
 // when the store compares ETags, else none.
 func (r *lsRig) serviceSum(t *testing.T, key string, ch choice) remote.StoredSum {
@@ -152,7 +118,7 @@ func (r *lsRig) serviceSum(t *testing.T, key string, ch choice) remote.StoredSum
 func sameSum(a, b remote.StoredSum) bool { return a.Kind == b.Kind && bytes.Equal(a.Sum, b.Sum) }
 
 func TestGetReturnsWhatThePutStored(t *testing.T) {
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Service)
 
 	for _, m := range modes {
 		t.Run(m.name, func(t *testing.T) {
@@ -168,7 +134,7 @@ func TestGetReturnsWhatThePutStored(t *testing.T) {
 
 			want := r.serviceSum(t, s.blockKey(name), m.ch)
 			if !sameSum(sum, want) {
-				t.Errorf("stored sum %v %x, want LocalStack's %v %x", sum.Kind, sum.Sum, want.Kind, want.Sum)
+				t.Errorf("stored sum %v %x, want the service's %v %x", sum.Kind, sum.Sum, want.Kind, want.Sum)
 			}
 
 			if m.ch.sum == remote.ChecksumCRC32C && !bytes.Equal(sum.Sum, crc32cOf(b)) {
@@ -207,7 +173,7 @@ func TestGetReturnsWhatThePutStored(t *testing.T) {
 }
 
 func TestGetOfEachRange(t *testing.T) {
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Service)
 	s, _, _, _ := r.open(t, "", crc)
 	name := remote.Name{1}
 	b := randomBytes(100)
@@ -232,7 +198,7 @@ func TestGetOfEachRange(t *testing.T) {
 // LocalStack clamps a range ending past the block's end, as some services do,
 // and answers with the bytes it has.
 func TestGetOfAClampedRangeIsInvalid(t *testing.T) {
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Emulator)
 	s, _, _, _ := r.open(t, "", crc)
 	name := remote.Name{1}
 	put(t, s, name, randomBytes(100), crc32cOf)
@@ -256,10 +222,10 @@ func TestGetOfAClampedRangeIsInvalid(t *testing.T) {
 	}
 }
 
-// LocalStack itself answers a get whose Range was stripped with the whole
+// The service itself answers a get whose Range was stripped with the whole
 // object, as a service that ignores Range does.
 func TestGetOfAnIgnoredRangeIsInvalid(t *testing.T) {
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Service)
 	s, tr, _, _ := r.open(t, "", crc)
 	name := remote.Name{1}
 	put(t, s, name, randomBytes(100), crc32cOf)
@@ -272,7 +238,7 @@ func TestGetOfAnIgnoredRangeIsInvalid(t *testing.T) {
 }
 
 func TestGetOfATruncatedBodyIsTransient(t *testing.T) {
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Service)
 	s, tr, rec, _ := r.open(t, "", crc)
 	name := remote.Name{1}
 	b := randomBytes(1000)
@@ -302,7 +268,7 @@ func TestGetOfATruncatedBodyIsTransient(t *testing.T) {
 }
 
 func TestGetAfterAPutAnsweredNotFound(t *testing.T) {
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Service)
 	s, tr, _, _ := r.open(t, "", crc)
 	name := remote.Name{1}
 	b := randomBytes(100)
@@ -326,7 +292,7 @@ func TestGetAfterAPutAnsweredNotFound(t *testing.T) {
 // response checksum, or under the ETag the store compares: every byte is
 // yielded, then the reader fails, its error reaching no SDK type.
 func TestGetOfAFlippedWholeBlock(t *testing.T) {
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Service)
 
 	for _, m := range []int{0, 2} { // crc32c and etag
 		mode := modes[m]
@@ -357,7 +323,7 @@ func TestGetOfAFlippedWholeBlock(t *testing.T) {
 			}
 
 			if ss := r.serviceSum(t, s.blockKey(name), mode.ch); !sameSum(sum, ss) || sum.Kind == remote.ChecksumNone {
-				t.Errorf("stored sum %v %x, want LocalStack's %v %x", sum.Kind, sum.Sum, ss.Kind, ss.Sum)
+				t.Errorf("stored sum %v %x, want the service's %v %x", sum.Kind, sum.Sum, ss.Kind, ss.Sum)
 			}
 		})
 	}
@@ -394,7 +360,7 @@ func awsType(err error) string {
 }
 
 func TestGetAfterAPutCutOffFindsNothing(t *testing.T) {
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Service)
 	b := randomBytes(64 << 10)
 	name := remote.Name{1}
 
@@ -431,11 +397,13 @@ func TestGetAfterAPutCutOffFindsNothing(t *testing.T) {
 // stored nothing; under the ETag compared, the corrupt object is stored until
 // a put without the fault replaces it.
 func TestGetAfterAFlippedPut(t *testing.T) {
-	r := newGetRig(t)
-
-	for _, m := range modes {
+	for _, m := range wrongSumRuns(t, modes) {
 		t.Run(m.name, func(t *testing.T) {
-			s, tr, _, _ := r.open(t, "", m.ch)
+			if m.skip != "" {
+				t.Skip(m.skip)
+			}
+
+			s, tr, _, _ := m.rig.open(t, "", m.ch)
 			name := remote.Name{1}
 			b := randomBytes(64 << 10)
 			tr.Inject(s3fault.Rule{Op: "PutObject", Times: 1}, s3fault.FlipByte(5))
@@ -474,7 +442,7 @@ func TestGetAllocatesFlat(t *testing.T) {
 		t.Skip("the race detector's allocations make the count meaningless")
 	}
 
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Service)
 	s, _, _, _ := r.open(t, "", crc)
 	buf := make([]byte, 32<<10)
 

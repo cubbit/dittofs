@@ -19,8 +19,8 @@ import (
 // largestBlock is the largest encoded block the integrity tests prove at.
 const largestBlock = 1 << 20
 
-// checkRig is a client on a fresh LocalStack bucket, every request through a
-// recording fault transport, and a check namespace under a fresh prefix.
+// checkRig is a client on the row's target, every request through a
+// recording fault transport, and a check namespace under a fresh namespace.
 type checkRig struct {
 	*lsRig
 	c  *Client
@@ -28,10 +28,10 @@ type checkRig struct {
 	ns string
 }
 
-func newCheckRig(t *testing.T) *checkRig {
+func newCheckRig(t *testing.T, target targetOf) *checkRig {
 	t.Helper()
 
-	r := newGetRig(t)
+	r := newLSRig(t, target)
 	s, tr := r.openFaulted(t, choice{}, nil)
 
 	return &checkRig{lsRig: r, c: s.c, tr: tr, ns: s.prefix + "check/0011223344556677/"}
@@ -88,7 +88,7 @@ func TestProveIntegrityChoosesEachProfilesMechanism(t *testing.T) {
 			[]string{"integrity/md5-wrong", "integrity/large-wrong"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newCheckRig(t)
+			r := newCheckRig(t, s3fault.Emulator)
 			tc.compose(r.tr)
 			if tc.plant != "" {
 				r.rawPut(t, r.ns+tc.plant, []byte("planted"))
@@ -135,7 +135,7 @@ func TestProveIntegrityChoosesEachProfilesMechanism(t *testing.T) {
 // The wrong value a refusal is recorded for was sent, as a header that is not
 // the body's digest.
 func TestProveIntegritySendsTheWrongValue(t *testing.T) {
-	r := newCheckRig(t)
+	r := newCheckRig(t, s3fault.Service)
 
 	if _, _, err := proveIntegrity(t.Context(), r.c, r.ns, largestBlock); err != nil {
 		t.Fatalf("proveIntegrity: %v", err)
@@ -190,7 +190,7 @@ func TestProveIntegrityAtTheLargestBlock(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newCheckRig(t)
+			r := newCheckRig(t, s3fault.Emulator)
 			tc.compose(r.tr, r.ns)
 
 			ch, v, err := proveIntegrity(t.Context(), r.c, r.ns, largestBlock)
@@ -226,7 +226,7 @@ func TestProveIntegrityFailsOnALaterFailedCall(t *testing.T) {
 			s3fault.Answer(http.StatusForbidden, "AccessDenied", nil), remote.ErrDenied, "integrity/crc32c-wrong"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newCheckRig(t)
+			r := newCheckRig(t, s3fault.Emulator)
 			r.tr.Inject(tc.rule, tc.eff)
 
 			ch, v, err := proveIntegrity(t.Context(), r.c, r.ns, largestBlock)
@@ -254,7 +254,7 @@ func TestProveIntegrityAllocatesFlat(t *testing.T) {
 		t.Skip("the race detector's allocations make the count meaningless")
 	}
 
-	r := newCheckRig(t)
+	r := newCheckRig(t, s3fault.Service)
 
 	perCheck := func(size int64) uint64 {
 		check := func() {

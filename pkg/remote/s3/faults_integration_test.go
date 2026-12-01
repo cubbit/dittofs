@@ -18,7 +18,7 @@ import (
 )
 
 // faultRig is one namespace's store in batch and in one-name delete modes,
-// over a fresh LocalStack bucket holding one block and the health object, its
+// over a fresh namespace of the target holding one block and the health object, its
 // every request passing through one fault transport and one armed fault.
 // Every request it sends is checked for its signing when the test ends.
 type faultRig struct {
@@ -34,7 +34,7 @@ func newFaultRig(t *testing.T) *faultRig {
 	t.Helper()
 
 	r := &faultRig{f: &armed{}, block: remote.Name{0xfa}}
-	r.batch, r.tr = newGetRig(t).openFaulted(t, deleting, r.f)
+	r.batch, r.tr = newLSRig(t, s3fault.Service).openFaulted(t, deleting, r.f)
 	t.Cleanup(func() { checkSigned(t, []*s3fault.Transport{r.tr}, 0) })
 
 	var err error

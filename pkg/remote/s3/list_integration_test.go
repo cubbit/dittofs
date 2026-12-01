@@ -6,13 +6,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"runtime"
 	"slices"
@@ -31,27 +29,18 @@ import (
 // smallBodyCap is RFC 3 §2.10's cap on a small call's reply.
 const smallBodyCap = 256 << 10
 
-// listRig is a fresh bucket on LocalStack and what opens stores over it.
+// listRig is the row's target and what opens stores over its bucket.
 type listRig struct {
-	endpoint string
-	roots    *x509.CertPool
-	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
-	b        *s3fault.Bucket
+	*lsRig
 }
 
 // newListRig watches the test for leaked goroutines and descriptors, then
-// makes a fresh bucket, whose cleanup closes its connections before the
-// watch's check.
+// takes the target, whose cleanups close its connections before the watch's
+// check.
 func newListRig(t *testing.T) *listRig {
 	t.Helper()
 
-	// Before the watch, for the reason newLSRig gives.
-	endpoint, transport := s3fault.LocalStack(t)
-	prof.Watch(t, prof.Options{})
-
-	tr := transport()
-
-	return &listRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, dial: tr.DialContext, b: emulatorBucket(t)}
+	return &listRig{newLSRig(t, s3fault.Service)}
 }
 
 // replies is a pass-through wrapper that keeps the size of each reply body
@@ -103,23 +92,15 @@ func (r *listRig) openAt(t *testing.T, prefix string, rp *replies) (*store, *s3f
 	var tr *s3fault.Transport
 	rec, l := &calls{}, &logs{}
 
-	c, err := NewClient(ClientConfig{
-		Endpoint:        r.endpoint,
-		Bucket:          r.b.Name,
-		AccessKeyID:     "test",
-		SecretAccessKey: "test",
-		TrustRoots:      r.roots,
-		Limit:           4,
-		MaxBlockSize:    testMaxBlock,
-	}, Deps{
+	c, err := NewClient(r.config(), Deps{
 		Logger:   slog.New(slog.NewJSONHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Recorder: rec,
-		Dial:     r.dial,
+		Dial:     r.tg.Transport.DialContext,
 		Transport: func(rt http.RoundTripper) http.RoundTripper {
 			if rp != nil {
 				rp.next, rt = rt, rp
 			}
-			tr = s3fault.New(rt, nil)
+			tr = r.tg.New(rt, nil)
 			return tr
 		},
 	})
@@ -136,12 +117,8 @@ func (r *listRig) openAt(t *testing.T, prefix string, rp *replies) (*store, *s3f
 	return s, tr, rec, l
 }
 
-func freshPrefix() string {
-	var p [4]byte
-	_, _ = rand.Read(p[:])
-
-	return "ns-" + hex.EncodeToString(p[:]) + "/"
-}
+// freshPrefix is a fresh namespace of the rig's target.
+func (r *listRig) freshPrefix(t *testing.T) string { return r.tg.Namespace(t) }
 
 // plant puts body under each key straight through the bucket's own client,
 // beneath the store, as many at once as the pool allows.
@@ -153,7 +130,7 @@ func (r *listRig) plant(t *testing.T, keys []string, body func(i int) []byte) {
 
 	for i, k := range keys {
 		g.Go(func() error {
-			_, err := r.b.Admin.PutObject(ctx, &s3.PutObjectInput{Bucket: &r.b.Name, Key: &k, Body: bytes.NewReader(body(i))})
+			_, err := r.admin.PutObject(ctx, &s3.PutObjectInput{Bucket: &r.bucket, Key: &k, Body: bytes.NewReader(body(i))})
 			if err != nil {
 				return fmt.Errorf("PutObject %s: %w", k, err)
 			}
@@ -185,7 +162,7 @@ func listsSent(reqs []s3fault.Request) int {
 // Walked again in pages of 500, no reply exceeds the small-body cap.
 func TestListWalksResumably(t *testing.T) {
 	r := newListRig(t)
-	prefix := freshPrefix()
+	prefix := r.freshPrefix(t)
 	s, tr, rec, _ := r.openAt(t, prefix, nil)
 
 	const total = 2500
@@ -290,7 +267,7 @@ func TestListWalksResumably(t *testing.T) {
 // and still advances, and each foreign key is counted and logged once.
 func TestListSkipsForeignKeys(t *testing.T) {
 	r := newListRig(t)
-	prefix := freshPrefix()
+	prefix := r.freshPrefix(t)
 	s, tr, rec, l := r.openAt(t, prefix, nil)
 
 	block := remote.Name{0xff, 1}
@@ -349,7 +326,7 @@ func TestListSkipsForeignKeys(t *testing.T) {
 // block is listed.
 func TestListSkipsAKeyXMLCannotCarry(t *testing.T) {
 	r := newListRig(t)
-	prefix := freshPrefix()
+	prefix := r.freshPrefix(t)
 	s, _, rec, l := r.openAt(t, prefix, nil)
 
 	block := remote.Name{0xff, 1}
@@ -358,7 +335,7 @@ func TestListSkipsAKeyXMLCannotCarry(t *testing.T) {
 	// The bucket's removal lists and batch-deletes in XML, which cannot carry
 	// this key, so it is deleted first, by its URL.
 	t.Cleanup(func() {
-		if _, err := r.b.Admin.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: &r.b.Name, Key: &junk}); err != nil {
+		if _, err := r.admin.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: &r.bucket, Key: &junk}); err != nil {
 			t.Errorf("DeleteObject %q: %v", junk, err)
 		}
 	})
@@ -392,7 +369,8 @@ func TestListSkipsAKeyXMLCannotCarry(t *testing.T) {
 // percent-encoded bytes, whose keys the store must match byte for byte.
 func TestListOfAnEncodedPrefix(t *testing.T) {
 	r := newListRig(t)
-	prefix := "ns-ü%2F" + freshPrefix()
+	ns := r.freshPrefix(t)
+	prefix := ns + "ü%2F" + "x/"
 	s, _, rec, _ := r.openAt(t, prefix, nil)
 
 	want := []remote.Name{{1}, {2}, {3}}
@@ -402,7 +380,7 @@ func TestListOfAnEncodedPrefix(t *testing.T) {
 	}
 	// A key the prefix would hold were it decoded, which this store must not
 	// list.
-	keys = append(keys, "ns-ü/"+prefix[len("ns-ü%2F"):]+"blocks/"+hex.EncodeToString(want[0][:]))
+	keys = append(keys, ns+"ü/x/blocks/"+hex.EncodeToString(want[0][:]))
 	r.plant(t, keys, func(int) []byte { return []byte("x") })
 
 	p, _, done, err := s.List(t.Context(), "", 10)
@@ -426,8 +404,8 @@ func TestListOfAnEncodedPrefix(t *testing.T) {
 // prefix's walk is refused before any request reaches the transport.
 func TestListOfACursorOutsideItsBlocksSendsNothing(t *testing.T) {
 	r := newListRig(t)
-	a, _, _, _ := r.openAt(t, freshPrefix(), nil)
-	b, tr, _, _ := r.openAt(t, freshPrefix(), nil)
+	a, _, _, _ := r.openAt(t, r.freshPrefix(t), nil)
+	b, tr, _, _ := r.openAt(t, r.freshPrefix(t), nil)
 
 	r.plant(t, []string{a.blockKey(remote.Name{1})}, func(int) []byte { return []byte("x") })
 
@@ -451,7 +429,7 @@ func TestListCancelledMidPage(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	s, _, rec, _ := r.openAt(t, freshPrefix(), &replies{onReply: cancel})
+	s, _, rec, _ := r.openAt(t, r.freshPrefix(t), &replies{onReply: cancel})
 	r.plant(t, []string{s.blockKey(remote.Name{1}), s.blockKey(remote.Name{2})}, func(int) []byte { return []byte("x") })
 
 	p, next, done, err := s.List(ctx, "", 10)
@@ -470,7 +448,7 @@ func TestListAllocatesFlat(t *testing.T) {
 	}
 
 	r := newListRig(t)
-	s, tr, _, _ := r.openAt(t, freshPrefix(), nil)
+	s, tr, _, _ := r.openAt(t, r.freshPrefix(t), nil)
 
 	keys := make([]string, 1000)
 	for i := range keys {
@@ -513,10 +491,4 @@ func TestListAllocatesFlat(t *testing.T) {
 	}
 
 	t.Logf("bytes allocated per page of 1,000: %d", perPage)
-}
-
-// emulatorBucket is the fresh bucket of an Emulator target.
-func emulatorBucket(t *testing.T) *s3fault.Bucket {
-	e := s3fault.Emulator(t)
-	return &s3fault.Bucket{Name: e.Bucket, Admin: e.Admin}
 }

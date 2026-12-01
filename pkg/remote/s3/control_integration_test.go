@@ -47,7 +47,7 @@ func (r *lsRig) rawPutParts(t *testing.T, key string, b []byte) {
 	}
 }
 
-// rawKeys lists every key LocalStack holds under prefix.
+// rawKeys lists every key the service holds under prefix.
 func (r *lsRig) rawKeys(t *testing.T, prefix string) []string {
 	t.Helper()
 
@@ -65,7 +65,7 @@ func (r *lsRig) rawKeys(t *testing.T, prefix string) []string {
 }
 
 func TestControlRoundTripsEachRole(t *testing.T) {
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Service)
 
 	for _, m := range modes {
 		t.Run(m.name, func(t *testing.T) {
@@ -89,7 +89,7 @@ func TestControlRoundTripsEachRole(t *testing.T) {
 				}
 
 				if raw, ok := r.stored(t, s.prefix+"control/"+role.String()); !ok || !bytes.Equal(raw, second) {
-					t.Errorf("LocalStack holds %d bytes at %scontrol/%v, want the second put's", len(raw), s.prefix, role)
+					t.Errorf("the service holds %d bytes at %scontrol/%v, want the second put's", len(raw), s.prefix, role)
 				}
 			}
 
@@ -117,10 +117,13 @@ func TestControlRoundTripsEachRole(t *testing.T) {
 // and in ETag mode, where the service stored it, put once more; one flipped in
 // a control get's reply fails the read in each mode.
 func TestControlOfAFlippedByte(t *testing.T) {
-	r := newGetRig(t)
-
-	for _, m := range modes {
+	for _, m := range wrongSumRuns(t, modes) {
 		t.Run(m.name, func(t *testing.T) {
+			if m.skip != "" {
+				t.Skip(m.skip)
+			}
+
+			r := m.rig
 			s, tr, _, l := r.open(t, "", m.ch)
 			etag := m.ch.sum == remote.ChecksumNone
 
@@ -131,7 +134,7 @@ func TestControlOfAFlippedByte(t *testing.T) {
 				tr.Inject(s3fault.Rule{Op: "PutObject", Times: 1}, s3fault.FlipByte(5))
 				err := s.PutControl(t.Context(), role, b)
 				if raw, _ := r.stored(t, key); etag && (err != nil || !bytes.Equal(raw, b)) {
-					t.Fatalf("PutControl %v through one flipped put = %v, LocalStack holds %d bytes; want nil and the body put again", role, err, len(raw))
+					t.Fatalf("PutControl %v through one flipped put = %v, the service holds %d bytes; want nil and the body put again", role, err, len(raw))
 				}
 				if !etag && !errors.Is(err, remote.ErrCorrupt) {
 					t.Fatalf("the flipped PutControl %v = %v, want ErrCorrupt", role, err)
@@ -160,7 +163,7 @@ func TestControlOfAFlippedByte(t *testing.T) {
 					t.Fatalf("PutControl %v without the fault: %v", role, err)
 				}
 				if raw, _ := r.stored(t, key); !bytes.Equal(raw, b) {
-					t.Errorf("LocalStack holds %d bytes for %v after the put without the fault, want its %d", len(raw), role, len(b))
+					t.Errorf("the service holds %d bytes for %v after the put without the fault, want its %d", len(raw), role, len(b))
 				}
 
 				tr.Inject(s3fault.Rule{Op: "GetObject", Times: 1}, s3fault.FlipByte(5))
@@ -183,7 +186,7 @@ func TestControlOfAFlippedByte(t *testing.T) {
 // A control object stored in parts beneath the store has a multipart ETag
 // and no CRC32C, so no check covers its reply: each mode refuses it.
 func TestControlGetRefusesAReplyNoCheckCovers(t *testing.T) {
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Service)
 
 	for _, m := range modes {
 		t.Run(m.name, func(t *testing.T) {
@@ -203,7 +206,7 @@ func TestControlGetRefusesAReplyNoCheckCovers(t *testing.T) {
 // The cap from both sides: a body over it is never sent; an object stored
 // beneath the store longer than it is refused, one of exactly it read.
 func TestControlCap(t *testing.T) {
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Service)
 	s, tr, rec, _ := r.open(t, "", crc)
 
 	if err := s.PutControl(t.Context(), remote.RoleKeys, make([]byte, remote.MaxControl+1)); !errors.Is(err, remote.ErrInvalid) {
@@ -233,7 +236,7 @@ func TestControlCap(t *testing.T) {
 // Control objects beside blocks sit outside blocks/, so no block listing
 // holds one, and the store writes nothing else under its prefix.
 func TestControlKeysAreNoBlocks(t *testing.T) {
-	r := newGetRig(t)
+	r := newLSRig(t, s3fault.Service)
 	s, _, _, _ := r.open(t, "", crc)
 
 	var blocks []string

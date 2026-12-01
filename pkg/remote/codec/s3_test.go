@@ -29,45 +29,48 @@ func (noCalls) ConnOpened()                                       {}
 func (noCalls) ForeignKey()                                       {}
 func (noCalls) Capability(string, string, bool)                   {}
 
-// openS3 opens the S3 store on a fresh LocalStack bucket, every request
-// through the fault transport, with each put checksum stripped so the
-// capability check chooses the ETag and the store takes no checksum, as the
-// codec's put needs.
+// openS3 opens the S3 store on a fresh namespace of the target Service names,
+// every request through the target's fault transport, with each put checksum
+// stripped so the capability check chooses the ETag and the store takes no
+// checksum, as the codec's put needs.
 func openS3(t *testing.T) (remote.Store, *s3fault.Transport) {
 	t.Helper()
-	endpoint, transport := s3fault.LocalStack(t)
+	// Before the watch: its handshake is the process's first connection to
+	// the endpoint, which on some platforms leaves a descriptor open for the
+	// life of the process.
+	s3fault.LocalStack(t)
 	prof.Watch(t, prof.Options{})
-	bucket := s3fault.Emulator(t).Bucket
-	ls := transport()
-	t.Cleanup(ls.CloseIdleConnections)
+	tg := s3fault.Service(t)
 
 	var tr *s3fault.Transport
 	c, err := s3.NewClient(s3.ClientConfig{
-		Endpoint:        endpoint,
-		Bucket:          bucket,
-		AccessKeyID:     "test",
-		SecretAccessKey: "test",
-		TrustRoots:      ls.TLSClientConfig.RootCAs,
+		Endpoint:        tg.Endpoint,
+		Region:          tg.Region,
+		Bucket:          tg.Bucket,
+		AccessKeyID:     tg.AccessKeyID.Value(),
+		SecretAccessKey: tg.SecretAccessKey.Value(),
+		TrustRoots:      tg.Transport.TLSClientConfig.RootCAs,
 		Limit:           4,
 		MaxBlockSize:    256 << 10,
 	}, s3.Deps{
 		Logger:    slog.New(slog.DiscardHandler),
-		Dial:      ls.DialContext,
+		Dial:      tg.Transport.DialContext,
 		Recorder:  noCalls{},
-		Transport: func(rt http.RoundTripper) http.RoundTripper { tr = s3fault.New(rt, nil); return tr },
+		Transport: func(rt http.RoundTripper) http.RoundTripper { tr = tg.New(rt, nil); return tr },
 	})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
+
 	// ponytail: strips every put checksum so the store chooses the ETag,
 	// because the codec's put refuses a store that takes a checksum. Drop the
 	// strip and the ChecksumNone check once that put serves such a store, so
-	// the row runs on the checksum LocalStack itself offers.
+	// the row runs on the checksum the service itself offers.
 	tr.Inject(s3fault.Rule{Op: "PutObject"}, s3fault.StripHeaders("Content-Md5", "X-Amz-Sdk-Checksum-Algorithm",
 		"X-Amz-Checksum-Crc32", "X-Amz-Checksum-Crc32c", "X-Amz-Checksum-Crc64nvme", "X-Amz-Checksum-Sha1", "X-Amz-Checksum-Sha256"))
 
-	st, _, err := s3.Open(t.Context(), c, "ns/", remote.Mutable)
+	st, _, err := s3.Open(t.Context(), c, tg.Namespace(t), remote.Mutable)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

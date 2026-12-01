@@ -77,7 +77,7 @@ func firstListKey(ns string) string { return (&store{prefix: ns}).blockKey(remot
 // Content-MD5 and no SDK checksum, and the one conditional request goes to a
 // key of the check namespace.
 func TestProbePassesOnLocalStack(t *testing.T) {
-	r := newCheckRig(t)
+	r := newCheckRig(t, s3fault.Emulator)
 
 	ch, v, err := probe(t.Context(), r.c, r.ns, lsChoice)
 	if err != nil {
@@ -166,7 +166,7 @@ func TestProbeNamesEachWrongAnswer(t *testing.T) {
 		}, []feature{featBatchDelete}, nil, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newCheckRig(t)
+			r := newCheckRig(t, s3fault.Emulator)
 			tc.inject(r.tr, r.ns)
 
 			ch, v, err := probe(t.Context(), r.c, r.ns, lsChoice)
@@ -192,7 +192,7 @@ func TestProbeNamesEachWrongAnswer(t *testing.T) {
 // A service that ignores If-None-Match is measured, conditional_put 0, and
 // refused for nothing; the one conditional request is still sent.
 func TestProbeMeasuresConditionalPut(t *testing.T) {
-	r := newCheckRig(t)
+	r := newCheckRig(t, s3fault.Emulator)
 	cubbit(r.tr)
 
 	_, v, err := probe(t.Context(), r.c, r.ns, cubbitChoice)
@@ -221,7 +221,7 @@ func TestProbeRelistsWithinTheBound(t *testing.T) {
 		ok   bool
 	}{{5, true}, {6, false}} {
 		t.Run("held_"+strconv.Itoa(tc.held), func(t *testing.T) {
-			r := newCheckRig(t)
+			r := newCheckRig(t, s3fault.Emulator)
 			// Under the zero rule: the effect learns its keys from the puts.
 			r.tr.Inject(s3fault.Rule{}, s3fault.HoldNewKeys(tc.held))
 
@@ -276,7 +276,7 @@ func TestProbeRelistsWithinTheBound(t *testing.T) {
 // A context ended during a re-list wait ends the probe at once, with its
 // error, and no clock advance.
 func TestProbeRelistWaitEndsWithTheContext(t *testing.T) {
-	r := newCheckRig(t)
+	r := newCheckRig(t, s3fault.Service)
 	r.tr.Inject(s3fault.Rule{}, s3fault.HoldNewKeys(6))
 
 	clk := sim.NewTestClock(time.Unix(0, 0))
@@ -350,7 +350,7 @@ func TestProbeFailsOnAFailedCall(t *testing.T) {
 			nil, remote.ErrDenied, func(ns string) s3fault.Effect { return s3fault.FailBatchKey(ns+"delete/a", "AccessDenied") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newCheckRig(t)
+			r := newCheckRig(t, s3fault.Service)
 			if tc.name == "list_throttled" {
 				r.tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(http.StatusNotImplemented, "NotImplemented", nil))
 			}
