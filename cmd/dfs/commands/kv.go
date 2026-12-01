@@ -29,9 +29,12 @@ func checkKV(cfg *bootstrap.Bootstrap) error {
 		// only a Bootstrap built without Load.
 		return errors.New("metadata.badger.path is not set")
 	}
-	// ponytail: node.id must be written in the bootstrap, as nothing else
-	// names the node yet. The node's identity read at start, from the
-	// journal directories' node-id copies and node.id, replaces this check.
+	// ponytail: node.id must be written in the bootstrap, for every command:
+	// dfs init and dfs reset-admin read the identity from nowhere else, and
+	// dfs start, which reads it from the journal directories' node-id copies
+	// too, is still refused here first when node.id is unset. Drop the check
+	// for the start, leaving that read to refuse a host with no copy and no
+	// node.id, when a bootstrap written without node.id must start.
 	if cfg.Node.ID == [16]byte{} {
 		return errors.New("node.id is not set")
 	}

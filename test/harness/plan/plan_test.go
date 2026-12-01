@@ -45,7 +45,7 @@ func TestPRTier(t *testing.T) {
 		"unit", "unit/windows", "unit/journal-index", "unit/journal-plant", "unit/journal-conformance-norace", "unit/adapter-allocs", "unit/carver-allocs", "unit/carver-rows", "unit/transform-allocs", "unit/remote-allocs", "unit/whole-tree",
 		"journal-conformance",
 		"engine-conformance", "engine-soak", "settings-scan-smoke", "reconcile-settings-smoke",
-		"adapter-conformance", "init-rows-pending",
+		"adapter-conformance",
 		"integration", "integration/portmap", "integration/kerberos", "integration/s3-allocs",
 		"operator",
 		"e2e/second-user", "e2e/kerberos", "e2e/cross-protocol",

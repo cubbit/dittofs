@@ -79,16 +79,33 @@ func installTwo(t *testing.T, node string) twoDevices {
 	return in
 }
 
-// journals is every file of the two journal directories with its bytes.
-func (in twoDevices) journals(t *testing.T) map[string]string {
+// namesBoth fails t unless the start over in refused, its first error naming
+// both journal directories and holding want, and every file under the
+// installation, the store's included, byte-equal to before.
+func (in twoDevices) namesBoth(t *testing.T, config, want string, before map[string]string) {
 	t.Helper()
 
-	files := snapshot(t, in.first)
-	for k, v := range snapshot(t, in.second) {
-		files[k] = v
+	code, _, log := refusedWith(t, config)
+
+	if line := firstError(log); code == 0 || !strings.Contains(line, want) ||
+		!strings.Contains(line, in.first) || !strings.Contains(line, in.second) {
+		t.Errorf(
+			"dfs start: exit %d, error %q\nwant non-zero, %q, naming %s and %s",
+			code,
+			line,
+			want,
+			in.first,
+			in.second,
+		)
 	}
 
-	return files
+	if after := snapshot(t, in.dir); !maps(before, after) {
+		t.Errorf(
+			"files under the installation changed by the refusal: %d before, %d after",
+			len(before),
+			len(after),
+		)
+	}
 }
 
 // nodeIDCopy is the node-id file in journal directory dir.
@@ -264,8 +281,9 @@ func TestInitRowNoCopyAndNoIdentityRefuses(t *testing.T) {
 	// id before any journal or the store is opened, so the refusal of the
 	// copies' own read ("no node-id copy and no node identity in the host
 	// file", pkg/bootstrap/nodeid.go) is never reached here. Assert that
-	// refusal; withdraw this for the copies' own once the node's identity
-	// is read at start from the copies, which replaces that validation.
+	// refusal; withdraw this for the copies' own once the start no longer
+	// runs that validation before it reads the node's identity from the
+	// copies.
 	if line := firstError(log); code == 0 ||
 		!strings.Contains(line, "node.id is not set") {
 		t.Errorf(
@@ -324,8 +342,9 @@ func TestInitRowStoreUnmountedReportsItLost(t *testing.T) {
 // directory, and is never written over: one 23 bytes long, one 25 bytes long,
 // one with another magic and one with a byte of its identity flipped, so its
 // checksum fails, the last in the second directory too, so a check that reads
-// only the first directory fails. The other directory's copy is left as it
-// was too.
+// only the first directory fails. The start refuses before anything is
+// opened: every file under the installation, the store's included, is
+// byte-equal before and after.
 func TestInitRowBadCopyRefuses(t *testing.T) {
 	good := encodedNodeID(uuid.MustParse(nodeUUID))
 	for _, tc := range []struct {
@@ -351,7 +370,7 @@ func TestInitRowBadCopyRefuses(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			before := in.journals(t)
+			before := snapshot(t, in.dir)
 
 			code, _, log := refusedWith(t, in.config)
 
@@ -370,15 +389,87 @@ func TestInitRowBadCopyRefuses(t *testing.T) {
 				)
 			}
 
-			if after := in.journals(t); !maps(before, after) {
+			if after := snapshot(t, in.dir); !maps(before, after) {
 				t.Errorf(
-					"journal directories changed by the refusal: %d files before, %d after",
+					"files under the installation changed by the refusal: %d before, %d after",
 					len(before),
 					len(after),
 				)
 			}
 		})
 	}
+}
+
+// A node-id that is a symbolic link to a file holding a well-formed copy of
+// the node's own identity refuses the start, naming its directory: the link
+// is not followed, so its target is never taken as the copy, and every file
+// under the installation, the link included, is as it was.
+func TestInitRowLinkedCopyRefuses(t *testing.T) {
+	in := installTwo(t, nodeUUID)
+	link := filepath.Join(in.second, "node-id")
+	target := filepath.Join(in.dir, "elsewhere")
+
+	if err := os.Rename(link, target); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	before := snapshot(t, in.dir)
+
+	code, _, log := refusedWith(t, in.config)
+
+	if line := firstError(log); code == 0 ||
+		!strings.Contains(line, "node-id copy cannot be read") ||
+		!strings.Contains(line, in.second) || !strings.Contains(line, "symbolic link") {
+		t.Errorf(
+			"dfs start with a link to a copy at node-id: exit %d, error %q\n"+
+				"want non-zero, cannot be read, a symbolic link, naming %s",
+			code,
+			line,
+			in.second,
+		)
+	}
+
+	if got, err := os.Readlink(link); err != nil || got != target {
+		t.Errorf("node-id in %s after the refusal: link to %q, %v, want %q", in.second, got, err, target)
+	}
+
+	if after := snapshot(t, in.dir); !maps(before, after) {
+		t.Errorf(
+			"files under the installation changed by the refusal: %d before, %d after",
+			len(before),
+			len(after),
+		)
+	}
+}
+
+// Two journal directories whose node-id copies differ, both well formed:
+// the start refuses, naming both directories, and leaves every file as it
+// was.
+func TestInitRowTwoCopiesDifferRefuses(t *testing.T) {
+	in := installTwo(t, nodeUUID)
+
+	other := encodedNodeID(uuid.MustParse(otherNode))
+	if err := os.WriteFile(filepath.Join(in.second, "node-id"), other, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	in.namesBoth(t, in.config, "node-id copies differ", snapshot(t, in.dir))
+}
+
+// The node's identity changed in the bootstrap, both copies naming the old
+// one: the start refuses, naming the directories, and leaves every copy, and
+// every other file, as it was.
+func TestInitRowIdentityChangedRefuses(t *testing.T) {
+	in := installTwo(t, nodeUUID)
+	b := in.b
+	b.node = otherNode
+	config := withJournals(t, in.dir, b, in.first, in.second)
+
+	in.namesBoth(t, config, "node-id copy differs from the host file", snapshot(t, in.dir))
 }
 
 // dfs init with the identity 00..0f in the bootstrap writes RFC 28 §2.1's 24

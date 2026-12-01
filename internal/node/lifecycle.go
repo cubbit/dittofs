@@ -304,7 +304,10 @@ func (n *Node) started(name string, stop func(context.Context) error, uses ...st
 // writes to it. A device holding no journal is left to the engine, which
 // refuses it at its own start. Then it writes a missing node-id copy beside
 // each journal the store records for this node and device, and beside no
-// other (RFC 23 §2.2 step 1).
+// other (RFC 23 §2.2 step 1). The copies were compared with one another and
+// with the bootstrap's identity before the store opened, by the command that
+// built the node, so a copy this step finds naming another identity changed
+// since, and its refusal names that one directory.
 func (n *Node) refuse(ctx context.Context) error {
 	in, err := n.meta.Installation(ctx)
 	if err != nil {
