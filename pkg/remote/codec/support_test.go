@@ -118,7 +118,7 @@ func (discard) Decoded(int, int, time.Duration)       {}
 func (discard) DecodeFailed(chain.FailureReason)      {}
 
 // newChain builds a real chain of the named registered transforms over m, in
-// a namespace that encrypts when aes-gcm is among them. A compressor listed
+// a namespace that encrypts when aes-gcm is among them. A transform listed
 // before aes-gcm accepts compressing beside it.
 func newChain(t testing.TB, m keys.Provider, names ...string) transform.Chain {
 	t.Helper()

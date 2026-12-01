@@ -263,22 +263,19 @@ func sameChunks(got, want []remote.Chunk) bool {
 }
 
 // Random chunk sets, 1 byte to the chunk maximum, read back whole and ranged
-// under every configuration as they were put, and as the empty chain, with
-// transforms off, yields them.
+// under every configuration as they were put. Every configuration is held to
+// the same chunks the empty chain, transforms off, is held to, so a read
+// yields the same chunks with transforms on and off.
 func TestEveryConfigurationRoundTrips(t *testing.T) {
-	// zstd's encoder is the process's, kept for good once a chunk of the
-	// chunk maximum has warmed it, so it is warmed before the watch starts.
-	warm, err := newChain(t, keystest.NewMemory(), zstd).Pin(t.Context(), testNS)
-	if err != nil {
+	// The first zstd encode of a chunk of the chunk maximum builds the
+	// process's encoder and its tables, kept for good, so it runs before the
+	// watch starts.
+	warm := newRig(t, []string{zstd}, nil, nil)
+	if _, _, err := warm.pin(t).Encode(t.Context(), nil, [32]byte{}, compressible(0, warm.s.cfg.MaxChunk).Bytes); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := warm.Encode(t.Context(), nil, [32]byte{}, compressible(0, 64<<10).Bytes); err != nil {
-		t.Fatal(err)
-	}
-	warm.Release()
 	prof.Watch(t, prof.Options{})
 
-	var off map[int][]remote.Chunk // what each set's whole read yields with transforms off
 	for _, c := range configurations {
 		t.Run(c.name, func(t *testing.T) {
 			g := newGetRig(t, c.names, nil)
@@ -288,15 +285,6 @@ func TestEveryConfigurationRoundTrips(t *testing.T) {
 					r := g.get(t, name, want)
 					if len(r.errs) != 0 || !sameChunks(r.chunks, cs) {
 						t.Errorf("set %d, ranged %v: Get yielded %d chunks and %v, want the %d chunks put", i, want != nil, len(r.chunks), r.errs, len(cs))
-					}
-					switch {
-					case c.names == nil && want == nil:
-						if off == nil {
-							off = map[int][]remote.Chunk{}
-						}
-						off[i] = r.chunks
-					case off != nil && !sameChunks(r.chunks, off[i]):
-						t.Errorf("set %d, ranged %v: Get yielded %d chunks, not the %d it yields with transforms off", i, want != nil, len(r.chunks), len(off[i]))
 					}
 				}
 			}
@@ -343,10 +331,18 @@ func stdSum(kind remote.Checksum, b []byte) []byte {
 	return nil
 }
 
-// Under every configuration, one block put from declared lengths and put
-// again after a measuring pass, in each checksum mode, sends the same bytes,
-// header included; each put's declared size is the bytes it streamed, and
-// its checksum is the standard library's over them.
+// Under every configuration, one block put through the chain's own pin and
+// put again through a pin that declares no length, in each checksum mode,
+// sends the same bytes, header included; each put's declared size is the
+// bytes it streamed, and its checksum is the standard library's over them.
+// Each put takes the measuring passes its lengths and mode call for: a put
+// in mode None under the empty chain or aes-gcm, which declare every length,
+// takes none, so those two cells compare a declared put with a measured one.
+//
+// decision: a compressor declares no length, so under zstd, lz4, and zstd
+// with aes-gcm both puts measure, and the row checks only that the bytes
+// agree across checksum modes. A declared put under a compressor would need
+// a transform that declares its output length, which none does.
 func TestDeclaredAndMeasuredPutsAgree(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -356,20 +352,37 @@ func TestDeclaredAndMeasuredPutsAgree(t *testing.T) {
 			pin := r.pin(t)
 			cs := mixed(4, 3000)
 			name := nameOf(pin, cs)
+			_, declares := pin.LengthOf(3000)
 			var first []byte
 			for _, kind := range []remote.Checksum{remote.ChecksumNone, remote.ChecksumCRC32C, remote.ChecksumMD5} {
 				st := &sends{Store: memory.New(time.Now, kind)}
-				s, err := New(st, r.s.cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: &series{}, CPU: tokens{&trace{}}})
+				rec := &series{}
+				s, err := New(st, r.s.cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: tokens{&trace{}}})
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, p := range []transform.Attempt{pin, undeclared{pin}} {
-					if err := s.NewPut(name, testNonce, p, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
-						t.Fatalf("mode %s, %T: Attempt: %v", modeName(kind), p, err)
+				puts := []struct {
+					what     string
+					pin      transform.Attempt
+					measures int
+				}{
+					{"the chain's pin", pin, map[bool]int{true: 0, false: 1}[declares && kind == remote.ChecksumNone]},
+					{"a pin declaring no length", undeclared{pin}, 1},
+				}
+				for i, p := range puts {
+					before := rec.measured()
+					if err := s.NewPut(name, testNonce, p.pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
+						t.Fatalf("mode %s, %s: Attempt: %v", modeName(kind), p.what, err)
+					}
+					if got := rec.measured() - before; got != p.measures {
+						t.Errorf("mode %s, %s: took %d measuring passes, want %d", modeName(kind), p.what, got, p.measures)
+					}
+					if len(st.got) != i+1 {
+						t.Fatalf("mode %s, %s: the store received %d puts, want %d", modeName(kind), p.what, len(st.got), i+1)
 					}
 				}
 				for i, got := range st.got {
-					how := fmt.Sprintf("mode %s, %s", modeName(kind), [...]string{"declared", "measured"}[i])
+					how := fmt.Sprintf("mode %s, %s", modeName(kind), puts[i].what)
 					if got.size != int64(len(got.body)) {
 						t.Errorf("%s: declared a size of %d, streamed %d bytes", how, got.size, len(got.body))
 					}
@@ -379,7 +392,7 @@ func TestDeclaredAndMeasuredPutsAgree(t *testing.T) {
 					if first == nil {
 						first = got.body
 					} else if !bytes.Equal(got.body, first) {
-						t.Errorf("%s: sent %d bytes that differ from mode None's declared put's %d", how, len(got.body), len(first))
+						t.Errorf("%s: sent %d bytes that differ from mode None's put through the chain's pin, of %d", how, len(got.body), len(first))
 					}
 				}
 			}
@@ -390,18 +403,22 @@ func TestDeclaredAndMeasuredPutsAgree(t *testing.T) {
 // A block decodes after the chain is rebuilt with another configuration,
 // whole and ranged, and after the transform it was written under is removed
 // from the chain, since a body names its transforms and the chain decodes
-// with every registered one.
+// with every registered one. A body without encryption read in a namespace
+// that encrypts fails every chunk as malformed instead.
 func TestABlockDecodesUnderAnotherConfiguration(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	for _, tc := range []struct {
 		wrote, reads []string
+		malformed    bool
 	}{
-		{[]string{zstd}, []string{lz4}},
-		{[]string{lz4}, nil},
-		{nil, []string{zstd}},
-		{[]string{aesGCM}, []string{zstd, aesGCM}},
-		{[]string{zstd, aesGCM}, []string{aesGCM}},
+		{[]string{zstd}, []string{lz4}, false},
+		{[]string{lz4}, nil, false},
+		{nil, []string{zstd}, false},
+		{[]string{aesGCM}, []string{zstd, aesGCM}, false},
+		{[]string{zstd, aesGCM}, []string{aesGCM}, false},
+		{nil, []string{aesGCM}, true},
+		{[]string{zstd}, []string{zstd, aesGCM}, true},
 	} {
 		t.Run(fmt.Sprintf("written under %q, read under %q", tc.wrote, tc.reads), func(t *testing.T) {
 			g := newGetRig(t, tc.wrote, nil)
@@ -412,9 +429,17 @@ func TestABlockDecodesUnderAnotherConfiguration(t *testing.T) {
 			}
 			cfg := g.s.cfg
 			cfg.Chain = newChain(t, g.keys, tc.reads...)
-			s, err := New(g.st, cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: &series{}, CPU: tokens{&trace{}}})
+			s, err := New(g.st, cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: g.rec, CPU: tokens{&trace{}}})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.malformed {
+				reader := *g.rig
+				reader.s = s
+				for _, want := range [][]remote.ChunkRange{nil, ranges} {
+					failsEveryChunk(t, &getRig{rig: &reader, recs: g.recs, pin: g.pin}, name, want, cs, "malformed")
+				}
+				return
 			}
 			for _, want := range [][]remote.ChunkRange{nil, ranges} {
 				if r := collect(s.Get(t.Context(), name, want, remote.Meter{})); len(r.errs) != 0 || !sameChunks(r.chunks, cs) {
@@ -494,6 +519,14 @@ func TestGetMaterialErrorsAreReturnedAsTheyAre(t *testing.T) {
 				for _, err := range r.errs {
 					if !errors.Is(err, keys.ErrMaterialDestroyed) || errors.Is(err, remote.ErrCorrupt) {
 						t.Errorf("ranged %v: %v, want keys.ErrMaterialDestroyed and not ErrCorrupt", want != nil, err)
+					}
+					for _, other := range notCorrupt {
+						if errors.Is(other, keys.ErrMaterialDestroyed) || errors.Is(other, keys.ErrMaterialUnavailable) || errors.Is(other, keys.ErrUnknownMaterial) {
+							continue
+						}
+						if errors.Is(err, other) {
+							t.Errorf("ranged %v: %v reaches %v, want keys.ErrMaterialDestroyed alone", want != nil, err, other)
+						}
 					}
 					namesNoTransform(t, fmt.Sprintf("ranged %v", want != nil), err)
 				}
@@ -584,7 +617,7 @@ func TestAnEncryptingBlockShowsOnlyItsLayout(t *testing.T) {
 			}
 
 			var starts []int64
-			for at := range obj {
+			for at := h.size(); at < len(obj); at++ {
 				if bytes.HasPrefix(obj[at:], envelope(c.names...)) || bytes.HasPrefix(obj[at:], envelope(aesGCM)) {
 					starts = append(starts, int64(at))
 				}
@@ -603,8 +636,9 @@ func TestAnEncryptingBlockShowsOnlyItsLayout(t *testing.T) {
 				}
 			}
 
+			none := keystest.NewMemory()
 			bare := g.s.cfg
-			bare.Chain = newChain(t, keystest.NewMemory(), c.names...)
+			bare.Chain = newChain(t, none, c.names...)
 			rec := &series{}
 			s, err := New(g.st, bare, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: tokens{&trace{}}})
 			if err != nil {
@@ -613,6 +647,19 @@ func TestAnEncryptingBlockShowsOnlyItsLayout(t *testing.T) {
 			r := collect(s.Get(t.Context(), name, nil, remote.Meter{}))
 			if _, f := rec.snapshot(); len(f) != 0 || len(r.errs) != 1 || !errors.Is(r.errs[0], keys.ErrMaterialUnavailable) || r.hashes[0] != cs[0].Hash {
 				t.Errorf("with no material: Get yielded %v with hashes %x and failures %q, want the name checked and chunk 0's keys.ErrMaterialUnavailable", r.errs, r.hashes, f)
+			}
+			// The same bytes under another name, its census recorded, fail
+			// the name check with no material asked for.
+			moved := remote.Name{0xee}
+			g.replace(t, moved, obj)
+			g.recs.m[moved] = g.recs.m[name]
+			calls := none.Calls()
+			r = collect(s.Get(t.Context(), moved, nil, remote.Meter{}))
+			if _, f := rec.snapshot(); !slices.Equal(f, []string{"name"}) || len(r.chunks) != 0 || len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) {
+				t.Errorf("with no material, under another name: Get yielded %d chunks and %v with failures %q, want one ErrCorrupt of kind name", len(r.chunks), r.errs, f)
+			}
+			if n := none.Calls() - calls; n != 0 {
+				t.Errorf("with no material, under another name: the read asked the provider %d times, want none", n)
 			}
 
 			verified, _ := g.rec.snapshot()
