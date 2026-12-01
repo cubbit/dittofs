@@ -578,10 +578,10 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
     error)`, which the content wiring builds over `chain.StageOf`, so the API imports no `chain`.
   - Namespaces created before this subtask, through `POST /namespaces` while the table declared
     only `remote.prefix` (the `decision:` at `createNamespace`), hold no `encrypts` row: once the
-    key is required their section is refused at every settings walk. This subtask writes each
-    one's value, whether its store's chain then encrypts, in the change that declares the key (a
-    required key's first value passes the bound gate, `pkg/settings/gates.go`), and withdraws that
-    `decision:`.
+    key is required their section is refused at every settings walk. This subtask sets each
+    one's `encrypts` once, as false, in the change that declares the key, so none is left refused
+    or behind a `409 bound_setting` (a required key's first value passes the bound gate,
+    `pkg/settings/gates.go`), and withdraws that `decision:`.
   - Every existing namespace create made to state `encrypts`: the API's and the client's tests, the
     fixtures under `internal/node/testdata`, `clisuite`'s rows, and `dfsctl namespace create`, which
     gains `--encrypts`; `go run ./cmd/gendocs`; `docs/guide/configuration.md`'s entry.

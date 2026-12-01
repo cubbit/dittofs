@@ -45,10 +45,11 @@ var namespaces = writing[namespaceDoc]{kind: entity.ResourceNamespace, raises: t
 // only under different prefixes (RFC 4 C.2), or one nested in another's,
 // whose listing would then walk both. Nothing puts under a prefix yet. The
 // rule is the namespace claim's to hold (RFC 27 section 2.1): the store's
-// open refuses a prefix another namespace's claim holds. Withdrawn before
-// the node's first put under a namespace's prefix: by that claim, written
-// and proven at the open, or, if the put comes first, by a check here
-// against the prefixes of the bucket's other namespaces.
+// open refuses a prefix another namespace's claim holds. Withdrawn in the
+// release that ships the remote tier's first put, v1.1, which must ship
+// that claim, written and proven at the open, with it; if the put would
+// ship first, by a check here against the prefixes of the bucket's other
+// namespaces.
 //
 // decision: the create requires only the keys the table declares, the
 // prefix, though RFC 13 section 4.2 also requires whether the namespace's
