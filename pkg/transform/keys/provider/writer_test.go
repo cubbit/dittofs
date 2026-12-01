@@ -589,7 +589,7 @@ func TestAnUnauthenticatedObjectIsWrittenOver(t *testing.T) {
 		if got := log.String(); !strings.Contains(got, "keys object cannot be authenticated under the current export key") || !strings.Contains(got, ns.String()) {
 			t.Errorf("%s: log %q, want the object named unauthenticated for namespace %s", tc.name, got, ns)
 		}
-		if got := log.String(); tc.claimed == "" && strings.Contains(got, "claimed_") || !strings.Contains(got, tc.claimed) {
+		if got := log.String(); (tc.claimed == "" && strings.Contains(got, "claimed_")) || !strings.Contains(got, tc.claimed) {
 			t.Errorf("%s: log %q, want the object's claims %q", tc.name, got, tc.claimed)
 		}
 	}

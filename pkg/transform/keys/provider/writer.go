@@ -50,6 +50,11 @@ type writers struct {
 
 // lock takes ns's lock, or returns ctx's error once it ends first.
 func (w *writers) lock(ctx context.Context, ns entity.NamespaceID) (unlock func(), err error) {
+	// A select with both cases ready picks either, so an ended ctx is
+	// checked first and never takes the lock.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	w.mu.Lock()
 	ch := w.held[ns]
 	if ch == nil {
@@ -218,6 +223,8 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			if !repair && len(out) == 0 {
 				return 0, nil, errCurrent
 			}
+			// An object adopted at the last sequence lands here too, and
+			// wedges the namespace's key writes as the lock at it does.
 			if r == math.MaxUint64 {
 				return 0, nil, fmt.Errorf("provider: the keys object of namespace %s is at the last sequence, %d", ns, r)
 			}
@@ -474,6 +481,6 @@ func (p *Provider) wait(ctx context.Context, ns entity.NamespaceID, d *time.Dura
 	case <-ctx.Done():
 		return fmt.Errorf("provider: write the keys object of namespace %s: %w, after %w", ns, ctx.Err(), cause)
 	}
-	*d = min(2**d, putBackoffMax)
+	*d = min(*d*2, putBackoffMax)
 	return nil
 }
