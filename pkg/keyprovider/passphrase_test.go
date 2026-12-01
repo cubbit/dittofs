@@ -3,6 +3,7 @@ package keyprovider
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 )
 
@@ -29,6 +30,21 @@ func TestNewProviderWithPassphrase(t *testing.T) {
 
 	if p.CurrentMasterKeyID() == "" {
 		t.Error("CurrentMasterKeyID: got the empty id, want the key file's id")
+	}
+}
+
+// A failed open answers a nil provider, never the nil of the concrete type
+// wrapped in the interface: a caller comparing against nil must read the
+// failure.
+func TestNewProviderWithPassphraseFailsWithNoProvider(t *testing.T) {
+	t.Parallel()
+
+	if p, err := NewProviderWithPassphrase(
+		context.Background(),
+		Config{Kind: KindLocal, File: filepath.Join(t.TempDir(), "missing.key")},
+		testPassphrase,
+	); err == nil || p != nil {
+		t.Fatalf("NewProviderWithPassphrase of a missing file = %v, %v; want a nil provider and an error", p, err)
 	}
 }
 
