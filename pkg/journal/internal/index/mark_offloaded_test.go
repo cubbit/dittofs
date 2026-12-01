@@ -65,6 +65,11 @@ func TestMarkOffloadedSetsOnlyTheBandNeverClears(t *testing.T) {
 	if len(stale) != 0 {
 		t.Fatalf("a mark with oldest at v1 dropped %+v as stale, want nothing: nothing is older than v1", stale)
 	}
+	if stale, marked, _, err := ix.MarkOffloaded(testTag, testFile, []core.Extent{ext(0, 12)}, ver(1), ver(2)); err != nil {
+		t.Fatalf("the same mark again: %v", err)
+	} else if len(stale) != 0 || marked[0].Count != 0 || marked[0].Newest != (core.Version{}) {
+		t.Fatalf("a mark over content whose bits are set answered %+v, %+v: it has nothing to name, and what the caller sees already-marked names no record", stale, marked)
+	}
 	if len(marked) != 1 || marked[0].Count != 1 || marked[0].Newest != ver(2) {
 		t.Fatalf("mark at v2 = %+v, want one extent with one piece at v2", marked)
 	}

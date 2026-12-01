@@ -44,6 +44,12 @@ func (c *Core) MarkOffloaded(ctx context.Context, s *Share, id core.FileID, exte
 			return err
 		}
 	}
+	// decision: the RFC names no rule for a band whose oldest lies above its
+	// newest. It is refused whole rather than read as empty, which would drop
+	// every held piece below oldest as stale content, for the same reason a
+	// marker fights a caller that cannot have meant the extents it named.
+	// Overturned by the RFC naming the inverted band, or by the engine seen
+	// passing one.
 	if oldest.Compare(newest) > 0 {
 		return core.ErrInvalidSetting
 	}
@@ -61,7 +67,8 @@ func (c *Core) MarkOffloaded(ctx context.Context, s *Share, id core.FileID, exte
 	// and unowed. Overturned by a caller that must learn a stale record did
 	// not reach the disk.
 	for _, p := range stale {
-		_, _ = c.dur.Lose(context.Background(), durability.Loss{
+		synced, ext, inFlight := c.dur.LossFactsAt(id, p.Record)
+		l := durability.Loss{
 			Share:     s.Tag,
 			File:      id,
 			Extent:    p.Extent,
@@ -69,8 +76,24 @@ func (c *Core) MarkOffloaded(ctx context.Context, s *Share, id core.FileID, exte
 			Seq:       p.Seq,
 			Reason:    core.LossStale,
 			Offloaded: p.Offloaded,
-			Synced:    c.dur.SyncedAt(id, p.Record),
-		})
+			Synced:    synced,
+		}
+		if inFlight {
+			// decision: a record still in flight is named by its whole
+			// header extent, not by the piece the mark clipped. Naming the
+			// whole record is exact rather than wide: every piece of a record
+			// shares its version, so the whole record is below the ref's
+			// oldest when the mark found any of it so, and no unsynced loss
+			// reaches past the record it names. It also names what the
+			// window failure's own loss would — that loss's piece-take keys
+			// on the record's header extent, and only the same key makes the
+			// piece-take see the two as one — though the drop needs neither:
+			// the loss record's own sync resolves the record's window, so
+			// the window's failure that would append it is resolved before
+			// it can. Overturned by a loss rule keyed on the piece alone.
+			l.Extent = ext
+		}
+		_, _ = c.dur.Lose(context.Background(), l)
 	}
 	return err
 }
@@ -95,8 +118,14 @@ func (c *Core) markOffloadedLocked(s *Share, id core.FileID, extents []core.Exte
 		c.Account(hd)
 		*stale = append(*stale, pieces...)
 		if len(marked) == 0 || marked[0].Count == 0 || !draw.Append {
-			// An extent that marked nothing appends nothing, and below half
-			// the headroom the bits stand in memory alone.
+			// decision: an extent that marks nothing appends no record, so a
+			// bit a below-half mark set in memory is never counted by a later
+			// mark, however far the headroom has recovered: the piece reads
+			// already-set and nothing names the extent again, so the bit
+			// stands in memory until a crash loses it — the safe direction,
+			// a redundant re-offload, exactly as the below-half rule promises.
+			// Overturned by a per-piece recorded flag, or by callers seen
+			// retrying a mark whose first answer was below half.
 			c.headroom.Refund(draw)
 			continue
 		}

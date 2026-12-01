@@ -582,6 +582,18 @@ func (s *heldSet) unmark(e core.Extent, newest core.Version) int {
 // them, and costs O(log n) per piece. The dropped pieces are cut by their
 // record alone; the content below each one is the synced loss marker's cut,
 // which the caller leaves once its loss record is placed.
+//
+// decision: the drop is the record's pieces alone, never the corruption
+// handler's copy-and-window cascade — a lift of what the piece superseded, a
+// repoint to a copy, a take from a pending window. A piece this old is
+// content a restored segment brought back, whose record synced long before
+// its superseded content was lifted, and a reader never reaches it through a
+// copy; nothing the cascade decides can change the reach of the drop, and
+// where the record is younger than that — content of this journal's own
+// in-flight writes, a shape no ref covers — the loss record carries the
+// unsynced flag and the window's own failure owns whatever follows.
+// Overturned by a stale rule that must drop content a snapshot hold keeps,
+// which the lift's rules, not this sweep, own.
 func (s *heldSet) markSweep(e core.Extent, oldest, newest core.Version) (stale []Piece, n int, top core.Version) {
 	s.work = s.work[:0]
 	s.visit(e, func(p Piece) bool {

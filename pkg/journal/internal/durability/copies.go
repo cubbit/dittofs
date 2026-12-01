@@ -323,16 +323,48 @@ func (d *Durability) useCopy(st *stream, c Corruption, cp copyEntry) (CorruptOut
 	return CorruptOutcome{Kind: CorruptUseCopy, Copy: cp.loc}, true
 }
 
-// SyncedAt reports whether the record at r, of file, has synced, as
-// syncedAt decides it for a record of that file's stream. It answers the
-// synced flag a loss record carries for the record it drops, and changes
-// nothing; a layer not started holds no record in flight and answers true.
-func (d *Durability) SyncedAt(file core.FileID, r index.RecordAt) bool {
+// LossFactsAt returns the facts a loss record naming the record at r, of
+// file, wants: whether that record has synced, and its whole header extent
+// when it is still in flight — sitting in the stream's ledger or a pending
+// window. The synced flag is what syncedAt decides for the record; the
+// extent answers whether the record is in flight at all, and zero when it
+// synced or is gone. It changes nothing, and a layer not started holds no
+// record in flight and answers synced.
+func (d *Durability) LossFactsAt(file core.FileID, r index.RecordAt) (synced bool, ext core.Extent, inFlight bool) {
 	st := d.streamOf(file)
 	if st == nil {
-		return true
+		return true, core.Extent{}, false
 	}
-	return st.syncedAt(r)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	// A record re-appended out of its window is never synced at its old
+	// place, as syncedAt rules; the copy it became holds its extent.
+	for loc := range st.moved {
+		if loc.Segment == r.Segment && loc.Off == int64(r.Offset) {
+			return false, core.Extent{}, false
+		}
+	}
+	for i := range st.ledger {
+		if recordAt(st.ledger[i].w) == r {
+			if st.covered(st.ledger[i].w.Loc) {
+				return true, core.Extent{}, false
+			}
+			return false, st.ledger[i].w.Extent, true
+		}
+	}
+	for _, w := range st.windows {
+		for i := range w.entries {
+			if recordAt(w.entries[i].w) == r {
+				return false, w.entries[i].w.Extent, true
+			}
+		}
+	}
+	for loc := range st.lost {
+		if loc.Segment == r.Segment && loc.Off == int64(r.Offset) {
+			return false, core.Extent{}, false
+		}
+	}
+	return true, core.Extent{}, false
 }
 
 // syncedAt reports whether the record at r was synced: one in the ledger

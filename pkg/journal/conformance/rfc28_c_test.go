@@ -803,6 +803,147 @@ func TestRFC28C_StaleExtentDroppedAtMark(t *testing.T) {
 	wantBytes(t, f.Share(1), other.id, 0, other.p)
 }
 
+// TestRFC28C_StaleDropOfUnsyncedContent checks the stale rule against a
+// piece whose record has not synced: the mark drops it and its loss record
+// names the record so a crash never holds it again; the record's own window
+// failing afterwards publishes no second loss, whatever resolution the
+// journal chose.
+func TestRFC28C_StaleDropOfUnsyncedContent(t *testing.T) {
+	f := journaltest.New(t)
+	h := f.Share(0)
+	id := journaltest.File(0)
+	const size = 4096
+	e := journal.Extent{Off: 0, Len: size}
+	write(t, h, id, 0, pattern("unsynced-stale", size)) // its record in flight
+	seg := segmentOf(t, f, id, 0)
+	newer, err := f.J.Draw()
+	stub(t, "Draw", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	events := func() (stale, other int) {
+		for _, l := range f.J.Stats().Losses {
+			if l.File != id || overlap(l.Extent, e) == 0 {
+				continue
+			}
+			switch l.Reason {
+			case journal.LossStale:
+				stale++
+			default:
+				other++
+			}
+		}
+		return stale, other
+	}
+	over := func(id2 journal.FileID, span journal.Extent) (stale, other int) {
+		for _, l := range f.J.Stats().Losses {
+			if l.File != id2 || overlap(l.Extent, span) == 0 {
+				continue
+			}
+			switch l.Reason {
+			case journal.LossStale:
+				stale++
+			default:
+				other++
+			}
+		}
+		return stale, other
+	}
+
+	before := f.J.Stats()
+	if err := h.MarkOffloaded(t.Context(), id, []journal.Extent{e}, newer, newer); err != nil {
+		t.Fatalf("mark an unsynced piece stale: %v", err)
+	}
+	if stale, other := events(); stale != 1 || other != 0 {
+		t.Fatalf("the stale drop published %d stale and %d other events over the extent, want exactly the one stale event", stale, other)
+	}
+	if got := f.J.Stats().LossGeneration; got != before.LossGeneration {
+		t.Fatalf("LossGeneration = %d after the unsynced stale drop, want %d unchanged", got, before.LossGeneration)
+	}
+	wantExtentMissing(t, h, id, e)
+
+	// The record's window fails after the drop: no second loss may name it.
+	failWindow(t, f, seg)
+	_, syncErr := h.Sync(t.Context(), id)
+	stub(t, "Sync", syncErr)
+	f.Seam.SetFault(nil)
+	if stale, other := events(); stale != 1 || other != 0 {
+		t.Fatalf("after the window failed the extent carries %d stale and %d other events, want the one stale event the drop published and no second", stale, other)
+	}
+
+	wantNoHeld(t, f, id, e)
+
+	// A record stale-dropped half by half: the first half's loss names the
+	// whole unsynced record — its every piece shares its version, so all
+	// of it is below the ref's oldest when any of it is — and that loss's
+	// own sync resolves the record's window, so the second half's drop is a
+	// plain synced loss over the half it dropped. No span is reported
+	// twice, and the window can add no event of its own afterwards.
+	id2 := journaltest.File(1)
+	write(t, h, id2, 0, pattern("unsynced-part", size))
+	seg2 := segmentOf(t, f, id2, 0)
+	newer2, err := f.J.Draw()
+	stub(t, "Draw", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := journal.Extent{Off: 0, Len: size}
+	if err := h.MarkOffloaded(t.Context(), id2, []journal.Extent{{Off: size / 2, Len: size / 2}}, newer2, newer2); err != nil {
+		t.Fatalf("mark the record's second half stale: %v", err)
+	}
+	var ev1 journal.LossEvent
+	for _, l := range f.J.Stats().Losses {
+		if l.File == id2 && l.Reason == journal.LossStale {
+			ev1 = l
+		}
+	}
+	if ev1.Extent != whole || ev1.Synced {
+		t.Fatalf("the unsynced half's drop named %+v with synced %t, want the whole record %+v unsynced", ev1.Extent, ev1.Synced, whole)
+	}
+	if stale, other := over(id2, whole); stale != 1 || other != 0 {
+		t.Fatalf("the second half's stale drop published %d stale and %d other events over the record, want the one", stale, other)
+	}
+	if err := h.MarkOffloaded(t.Context(), id2, []journal.Extent{{Off: 0, Len: size / 2}}, newer2, newer2); err != nil {
+		t.Fatalf("mark the record's first half stale: %v", err)
+	}
+	if stale, other := over(id2, whole); stale != 2 || other != 0 {
+		t.Fatalf("after both halves were dropped the record carries %d stale and %d other events, want the two the drops published", stale, other)
+	}
+	failWindow(t, f, seg2)
+	_, syncErr = h.Sync(t.Context(), id2)
+	stub(t, "Sync", syncErr)
+	f.Seam.SetFault(nil)
+	if stale, other := over(id2, whole); stale != 2 || other != 0 {
+		t.Fatalf("after the window failed, the record carries %d stale and %d other events, want the two the drops published and no third", stale, other)
+	}
+	wantNoHeld(t, f, id2, whole)
+
+	// The crash: the recorded stale losses keep the unsynced content gone,
+	// whatever became of the window, and the reopen finds the records.
+	f.Crash()
+	h = f.Share(0)
+	wantExtentMissing(t, h, id, e)
+	wantNoHeld(t, f, id, e)
+	wantExtentMissing(t, h, id2, whole)
+	wantNoHeld(t, f, id2, whole)
+	var foundWhole, foundHalves int
+	for _, l := range f.J.Stats().Losses {
+		if l.Reason != journal.LossStale || !l.AtOpen {
+			continue
+		}
+		switch l.File {
+		case id:
+			foundWhole++
+		case id2:
+			foundHalves++
+		}
+	}
+	if foundWhole != 1 || foundHalves != 2 {
+		t.Fatalf("the reopen found %d and %d stale loss records for the whole and the halved record, want one and two", foundWhole, foundHalves)
+	}
+}
+
 // TestRFC28C_MarkOffloadedBandsSurviveRestart checks that a mark sets the
 // bits of the content in its version band, leaves content above it alone,
 // never clears a bit an earlier mark set, and that the bits come back after
@@ -1698,6 +1839,7 @@ func TestRFC28C_SpareIsWholeOrAbsent(t *testing.T) {
 			}
 
 			f.Crash()
+			f.WaitSpares()
 			wantWholeOrAbsent(t, f)
 
 			// A release at a full filesystem: the stream rolls into a

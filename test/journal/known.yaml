@@ -492,7 +492,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Needs a ruling or an open that makes the row''s block coverage hold.'
   issue: '#3596'
   message: 'a segment is not fully allocated'
 
@@ -500,7 +500,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Needs a ruling or an open that makes the row''s block coverage hold.'
   issue: '#3596'
   message: 'a segment is not fully allocated'
 
@@ -508,7 +508,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Needs a ruling or an open that makes the row''s block coverage hold.'
   issue: '#3596'
   message: 'a segment is not fully allocated'
 
@@ -516,7 +516,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Needs a ruling or an open that makes the row''s block coverage hold.'
   issue: '#3596'
   message: 'a segment is not fully allocated'
 
@@ -524,9 +524,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Needs a ruling or an open that makes the row''s block coverage hold.'
   issue: '#3596'
-  message: 'survive the open; it unlinks every one it finds'
+  message: 'a segment is not fully allocated'
 
 - test: TestRFC28C_SpareIsWholeOrAbsent/durable_temporary_entry
   status: fail
@@ -576,158 +576,6 @@
   issue: '#3596'
   message: 'stub: Restamp'
 
-
-- test: TestDamage_BitFlip/record_header/magic
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/kind
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/reserved_5
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/segment_id
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/file_id
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/file_offset
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/length
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/sequence_number
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/version_epoch
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/version_counter
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/share_tag
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/synced_through
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/payload_checksum
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/own_offset
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/record_header/header_checksum
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/write_body/modification_time
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/write_body/payload
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/write_body/payload_of_offloaded_record
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/write_body/header_checksum_of_offloaded_record
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header_scanned/magic
   status: fail
@@ -848,30 +696,6 @@
   reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
   issue: '#3596'
   message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/write_body_scanned/modification_time
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/write_body_scanned/payload
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
-
-- test: TestDamage_BitFlip/write_body_scanned/payload_of_offloaded_record
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/write_body_scanned/header_checksum_of_offloaded_record
   status: fail

@@ -75,3 +75,25 @@ func TestMarkOffloadedBelowHalfSetsTheBitsAndAppendsNoRecord(t *testing.T) {
 		t.Fatalf("headroom_draws = %d after a mark below half, want %d: nothing was appended", got, draws)
 	}
 }
+
+// TestMarkOffloadedAgainOverMarkedContentAppendsNoRecord pins the decision at
+// the marked-nothing rule: a mark over content whose bits are set answers
+// nothing marked, and appends no record for it — so a bit a below-half mark
+// set in memory, which never drew a record, is not counted by a later mark
+// either, and stands in memory until a crash loses it.
+func TestMarkOffloadedAgainOverMarkedContentAppendsNoRecord(t *testing.T) {
+	c, _, s, f := atTheLimit(t)
+	v := c.Index().AsOf(f)
+	e := core.Extent{Off: 0, Len: roomAfter(0) + 1}
+
+	if err := c.MarkOffloaded(context.Background(), s, f, []core.Extent{e}, v, v); err != nil {
+		t.Fatalf("the first mark: %v", err)
+	}
+	marked := c.set.ShareBytes(s.Tag)
+	if err := c.MarkOffloaded(context.Background(), s, f, []core.Extent{e}, v, v); err != nil {
+		t.Fatalf("the second mark: %v", err)
+	}
+	if after := c.set.ShareBytes(s.Tag); after != marked {
+		t.Fatalf("the tag's record bytes are %d after a second mark over marked content, want %d: no record may be appended for bits a mark cannot say it set", after, marked)
+	}
+}
