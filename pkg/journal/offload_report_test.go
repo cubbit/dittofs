@@ -1,0 +1,245 @@
+package journal
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+)
+
+// TestOffload_ReportMarksBlockByBlock is the RFC's sixteen-block example: a
+// pass over sixteen extents reports the blocks whose commits landed in the
+// order they landed — block 3 before the blocks before it — and the upload
+// of a later block then fails. Every extent reported so far stays marked
+// while the callback runs, the failure takes back nothing, the unreported
+// rest stays dirty for a later call, and the pass's counters name the bytes
+// offered and the bytes marked.
+func TestOffload_ReportMarksBlockByBlock(t *testing.T) {
+	j := newTestJournal(t)
+	withLimit(t, j)
+	h, err := j.Share(1, 0, Version{})
+	if err != nil {
+		t.Fatalf("Share: %v", err)
+	}
+	id := fileOf(1)
+
+	// Sixty-four extents of 4 KiB, one write each — sixteen blocks of four
+	// extents, the RFC's sixteen-block pass at a smaller scale — so a
+	// report's marks answer block by block.
+	const pieces, size = 64, 4 << 10
+	whole := Extent{Off: 0, Len: pieces * size}
+	var through Version
+	for i := range int64(pieces) {
+		p := bytes.Repeat([]byte{'a' + byte(i%26)}, size)
+		through = offloadWrite(t, h, id, i*size, p)
+	}
+	before := j.Stats().Counters
+
+	// block b covers [16b, 16b+16) KiB; the callback reports block 3 first,
+	// then blocks 4 to 8, and fails on block 9 before reporting it.
+	block := func(b int64) Extent { return Extent{Off: b * 4 * size, Len: 4 * size} }
+	own := errors.New("block 9's upload failed")
+	err = h.Offload(t.Context(), id, through, 0, 0, func(_ context.Context, _ Offer, report func([]Extent) error) error {
+		if err := report([]Extent{block(3)}); err != nil {
+			return fmt.Errorf("report of block 3: %w", err)
+		}
+		// Block 3 reported alone is evictable at once: its four MiB are
+		// marked while the callback still runs and nothing else is.
+		if got := markedRanges(t, j, id); !slices.Equal(got, []Extent{block(3)}) {
+			return fmt.Errorf("inside the callback the marked ranges are %+v, want block 3 alone", got)
+		}
+		for b := int64(4); b <= 8; b++ {
+			if err := report([]Extent{block(b)}); err != nil {
+				return fmt.Errorf("report of block %d: %w", b, err)
+			}
+		}
+		return own
+	})
+	if err == nil || !errors.Is(err, own) {
+		t.Fatalf("the offload that failed on block 9 returned %v, want the callback's own error", err)
+	}
+
+	// Everything reported stays marked, whatever fn returned; the rest stays
+	// dirty, and a later call offers exactly that rest.
+	if got := markedRanges(t, j, id); !slices.Equal(got, []Extent{{Off: 12 * size, Len: 24 * size}}) {
+		t.Fatalf("after the failed pass the marked ranges are %+v, want blocks 3 through 8 alone", got)
+	}
+	s := j.Stats().Counters
+	if got, want := s.OfferedBytes-before.OfferedBytes, uint64(whole.Len); got != want {
+		t.Fatalf("OfferedBytes rose by %d over the pass, want %d: one pass over the whole file", got, want)
+	}
+	if got, want := s.MarkedBytes-before.MarkedBytes, uint64(24*size); got != want {
+		t.Fatalf("MarkedBytes rose by %d over the pass, want %d: the six reported blocks alone", got, want)
+	}
+
+	var rest []OfferedExtent
+	if err := h.Offload(t.Context(), id, through, 0, 0, func(_ context.Context, o Offer, _ func([]Extent) error) error {
+		rest = o.Dirty
+		return nil
+	}); err != nil {
+		t.Fatalf("the later offload over the unreported rest: %v", err)
+	}
+	// The rest is [0,48) and [144,256) KiB, joined per version: the extents
+	// before block 3 and from block 9 on, whatever writes cut them into.
+	var span []Extent
+	for _, d := range rest {
+		span = append(span, d.Extent)
+	}
+	if got, want := joinExtentsLite(span), []Extent{{Off: 0, Len: 12 * size}, {Off: 36 * size, Len: 28 * size}}; !slices.Equal(got, want) {
+		t.Fatalf("the later offer covered %+v, want the unreported extents alone %+v", got, want)
+	}
+}
+
+// joinExtentsLite sorts es by offset and joins the ones that touch, whoever
+// sized their versions: the byte coverage a comparison of offers needs.
+func joinExtentsLite(es []Extent) []Extent {
+	out := slices.Clone(es)
+	slices.SortFunc(out, func(a, b Extent) int {
+		return cmp.Compare(a.Off, b.Off)
+	})
+	j := 0
+	for i := 1; i < len(out); i++ {
+		last := &out[j]
+		if last.Off+last.Len == out[i].Off {
+			last.Len += out[i].Len
+			continue
+		}
+		j++
+		out[j] = out[i]
+	}
+	return out[:j+1]
+}
+
+// markedRanges returns the held byte ranges of file id, in offset order and
+// joined where they touch, whose offloaded bit is set — the extents a report
+// has marked, whatever records the index cut them into.
+func markedRanges(t *testing.T, j *Journal, id FileID) []Extent {
+	t.Helper()
+	es, err := j.Inspect().File(id)
+	if err != nil {
+		t.Fatalf("inspect the file: %v", err)
+	}
+	var held []Held
+	for _, e := range es {
+		if e.Kind == EntryHeld && e.Offloaded {
+			held = append(held, Held{Extent: e.Extent})
+		}
+	}
+	return extentsOfJoin(joinHeld(held))
+}
+
+// extentsOfJoin strips the versions joinHeld keeps, for a plain extent
+// comparison.
+func extentsOfJoin(hs []Held) []Extent {
+	out := make([]Extent, len(hs))
+	for i, h := range hs {
+		out[i] = h.Extent
+	}
+	return out
+}
+
+// TestOffload_ReportAppendsOffloadedRecordSurvivingReopen checks the record
+// side of the marking: a report appends an offloaded record naming the extent
+// and the version it marked, and once the record is durable a reopen rebuilds
+// the bit from it. With the marking in memory alone — no record — a reopen
+// leaves the extent dirty.
+func TestOffload_ReportAppendsOffloadedRecordSurvivingReopen(t *testing.T) {
+	f := newAssembledJournal(t)
+	j := f.open(t)
+	withLimit(t, j)
+	h := shareOf(t, j, 1)
+	id := fileOf(9)
+	const size = 4 << 10
+	v := offloadWrite(t, h, id, 0, bytes.Repeat([]byte{'z'}, size))
+	if _, err := h.Sync(t.Context(), id); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
+	if err := h.Offload(t.Context(), id, v, 0, 0, func(_ context.Context, _ Offer, report func([]Extent) error) error {
+		return report([]Extent{{Off: 0, Len: size}})
+	}); err != nil {
+		t.Fatalf("Offload with a report: %v", err)
+	}
+	if _, err := h.Sync(t.Context(), id); err != nil {
+		t.Fatalf("Sync after the pass, making the offloaded record durable: %v", err)
+	}
+	if got := heldBits(t, j, id, Extent{Off: 0, Len: size}); !slices.Equal(got, []bool{true}) {
+		t.Fatalf("the extent is not marked in memory after its report: %v", got)
+	}
+
+	// The process ends and the next one opens the same directory: the
+	// offloaded record on disk is the only thing that can set the bit again,
+	// so the reopened journal answers from it.
+	f.killJournal(t, j)
+	j2 := f.open(t)
+	if got := heldBits(t, j2, id, Extent{Off: 0, Len: size}); !slices.Equal(got, []bool{true}) {
+		t.Fatalf("after the reopen the extent's offloaded bit is %v, want it rebuilt from the offloaded record", got)
+	}
+
+	// The reopened journal keeps the counters' meaning: they reset on open,
+	// and the record the last pass left marks no byte for this one.
+	if got := j2.Stats().Counters.MarkedBytes; got != 0 {
+		t.Fatalf("the reopened journal's MarkedBytes is %d, want 0: counters reset on open", got)
+	}
+}
+
+// TestOffload_ReportOfNothingMovesNothing checks the counters' guards: a
+// pass whose callback reports nothing offers its bytes — the counter of what
+// was handed to the caller — and marks none, and a report naming an extent
+// an earlier pass already marked never offers it, never marks again.
+func TestOffload_ReportOfNothingMovesNothing(t *testing.T) {
+	j := newTestJournal(t)
+	withLimit(t, j)
+	h, err := j.Share(1, 0, Version{})
+	if err != nil {
+		t.Fatalf("Share: %v", err)
+	}
+	id := fileOf(1)
+	const size = 8 << 10
+	v := offloadWrite(t, h, id, 0, bytes.Repeat([]byte{'q'}, size))
+
+	before := j.Stats().Counters
+	if err := h.Offload(t.Context(), id, v, 0, 0, func(context.Context, Offer, func([]Extent) error) error { return nil }); err != nil {
+		t.Fatalf("Offload reporting nothing: %v", err)
+	}
+	s := j.Stats().Counters
+	if got, want := s.OfferedBytes-before.OfferedBytes, uint64(size); got != want {
+		t.Fatalf("OfferedBytes rose by %d over a pass that offered %d bytes", got, want)
+	}
+	if s.MarkedBytes != before.MarkedBytes {
+		t.Fatalf("MarkedBytes rose by %d over a report of nothing", s.MarkedBytes-before.MarkedBytes)
+	}
+
+	// The pass that reports marks the extent whole; the one after it offers
+	// nothing of it — its bit is set — and a report naming it again is
+	// refused as unoffered, marking nothing.
+	if err := h.Offload(t.Context(), id, v, 0, 0, func(_ context.Context, _ Offer, report func([]Extent) error) error {
+		return report([]Extent{{Off: 0, Len: size}})
+	}); err != nil {
+		t.Fatalf("the offload whose report marks the extent: %v", err)
+	}
+	if got := markedRanges(t, j, id); !slices.Equal(got, []Extent{{Off: 0, Len: size}}) {
+		t.Fatalf("after the marking report the marked ranges are %+v, want the whole extent", got)
+	}
+	if err := h.Offload(t.Context(), id, v, 0, 0, func(_ context.Context, o Offer, report func([]Extent) error) error {
+		if len(o.Dirty) != 0 {
+			t.Errorf("the pass after the mark offered %+v, want nothing: the extent is offloaded", o.Dirty)
+		}
+		if err := report([]Extent{{Off: 0, Len: size}}); !errors.Is(err, ErrNotOffered) {
+			t.Errorf("a report naming the offloaded extent again = %v, want ErrNotOffered", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Offload over the already offloaded extent: %v", err)
+	}
+	s = j.Stats().Counters
+	if got, want := s.MarkedBytes-before.MarkedBytes, uint64(size); got != want {
+		t.Fatalf("MarkedBytes rose by %d over the two reports, want %d: only the first marked", got, want)
+	}
+	if got, want := s.OfferedBytes-before.OfferedBytes, 2*uint64(size); got != want {
+		t.Fatalf("OfferedBytes rose by %d over the three passes, want %d: the first two offered the extent and the third nothing", got, want)
+	}
+}
