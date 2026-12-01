@@ -1,9 +1,12 @@
 package nlm
 
 import (
+	"fmt"
+	"net/netip"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // recoverNotice is the open state's RecoverNotice: the service reads the
@@ -43,5 +46,32 @@ func TestEachRowsRole(t *testing.T) {
 		if row.Name != w.name || row.Role != w.role {
 			t.Errorf("procedure %d is %s with Role %d, want %s with Role %d", code, row.Name, row.Role, w.name, w.role)
 		}
+	}
+}
+
+// The host table holds at most maxHostsPerSource entries from one source, an
+// IPv6 /64 as one, whatever names it is given there, and a full source
+// leaves another source's entry in place.
+func TestTheHostTableIsBoundedPerSource(t *testing.T) {
+	var tab hosts
+	other := netip.MustParseAddr("192.0.2.9")
+	tab.put(other, []byte("other"), hostEntry{id: 1})
+	for i := range 10000 {
+		a := netip.MustParseAddr("192.0.2.1")
+		if i%2 == 1 {
+			a = netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: byte(i)}) // one /64, many addresses
+		}
+		tab.put(a, fmt.Appendf(nil, "host%05d", i), hostEntry{id: vfs.ClientID(i + 2)})
+	}
+	for p, names := range tab.m {
+		if len(names) > maxHostsPerSource {
+			t.Errorf("source %s holds %d entries, want at most %d", p, len(names), maxHostsPerSource)
+		}
+	}
+	if len(tab.m) != 3 {
+		t.Errorf("the table holds %d sources, want 3", len(tab.m))
+	}
+	if e, ok := tab.get(other, []byte("other")); !ok || e.id != 1 {
+		t.Errorf("another source's entry is %+v, %v after one source filled; want client 1", e, ok)
 	}
 }

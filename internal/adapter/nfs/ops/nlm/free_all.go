@@ -33,6 +33,6 @@ func (h *Handlers) freeAll(ctx context.Context, r *core.Request, a nlm4Notify) (
 	if err := h.VFS.HostRestarted(ctx, r.Call, name, a.State); err != nil {
 		return void{}, err
 	}
-	h.hosts.dropIf(name, a.State)
+	h.hosts.dropIf(r.Call.Identity.Client, name, a.State)
 	return void{}, nil
 }

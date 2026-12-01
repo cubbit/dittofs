@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"net/netip"
 	"reflect"
@@ -33,9 +34,10 @@ const (
 	nlmUnlock  = 4
 	nlmFreeAll = 23
 
-	nlmGranted = 0 // NLM4_GRANTED
-	nlmDenied  = 1 // NLM4_DENIED
-	nlmGrace   = 4 // NLM4_DENIED_GRACE_PERIOD
+	nlmGranted  = 0 // NLM4_GRANTED
+	nlmDenied   = 1 // NLM4_DENIED
+	nlmGrace    = 4 // NLM4_DENIED_GRACE_PERIOD
+	nlm4StaleFH = 7 // NLM4_STALE_FH
 )
 
 // The addresses the tests below use, each a loopback address of its own: the
@@ -639,5 +641,70 @@ func TestALocksRecordHoldsTheNoticeAddresses(t *testing.T) {
 	}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the record's Adapter bytes hold %+v, want %+v", got, want)
+	}
+}
+
+// noticePerSource is how many NLM records open state holds from one source
+// address.
+const noticePerSource = 64
+
+// LOCKs from one source address under many caller_names each make a host
+// with a record until the source holds noticePerSource, after which a LOCK
+// from a new name is NLM4_DENIED_GRACE_PERIOD and writes none; a host at
+// another address still locks and is recorded.
+func TestOneSourcesHostRecordsAreBounded(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "")
+	const names = 10000
+	granted := 0
+	for i := range names {
+		a.name = fmt.Sprintf("host%05d", i)
+		switch s := a.lock(t, lk{fh: g.f, svid: uint32(i), oh: "o", off: uint64(i), n: 1}, 1, false); s {
+		case nlmGranted:
+			granted++
+		case nlmGrace:
+		default:
+			t.Fatalf("LOCK under caller_name %s answered %d, want NLM4_GRANTED or NLM4_DENIED_GRACE_PERIOD", a.name, s)
+		}
+	}
+	if granted != noticePerSource {
+		t.Errorf("%d LOCKs from one source under distinct caller_names were granted, want %d", granted, noticePerSource)
+	}
+	records := 0
+	for i := range names {
+		if g.recorded(t, addrA, fmt.Sprintf("host%05d", i)) {
+			records++
+		}
+	}
+	if records > noticePerSource {
+		t.Errorf("one source holds %d host records, want at most %d", records, noticePerSource)
+	}
+
+	b := g.host(t, addrB, "hostB")
+	if s := b.lock(t, lk{fh: g.g, svid: 1, oh: "o", off: 0, n: 1}, 1, false); s != nlmGranted {
+		t.Errorf("a LOCK from another source answered %d, want NLM4_GRANTED", s)
+	}
+	if !g.recorded(t, addrB, "hostB") {
+		t.Error("the host at another source has no record after its LOCK")
+	}
+}
+
+// A host's first LOCK, on a handle whose file is gone, is refused before open
+// state and leaves the host no record.
+func TestAFirstLockOnAStaleHandleWritesNoRecord(t *testing.T) {
+	g := newNLMRig(t)
+	r, err := g.mem.Create(t.Context(), g.mem.Admin(), g.mem.Store.Root, []byte("gone"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	if err != nil {
+		t.Fatalf("create gone: %v", err)
+	}
+	if _, err := g.mem.Unlink(t.Context(), g.mem.Admin(), vfs.Target{H: g.mem.Store.Root}, []byte("gone")); err != nil {
+		t.Fatalf("unlink gone: %v", err)
+	}
+	a := g.host(t, addrA, "hostA")
+	if s := a.lock(t, lk{fh: r.Handle, svid: 1, oh: "o", off: 0, n: 1}, 1, false); s != nlm4StaleFH {
+		t.Fatalf("LOCK on a stale handle answered %d, want NLM4_STALE_FH", s)
+	}
+	if g.recorded(t, addrA, "hostA") {
+		t.Error("a first LOCK refused on a stale handle left the host a record")
 	}
 }
