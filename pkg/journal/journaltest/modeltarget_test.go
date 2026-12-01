@@ -343,7 +343,8 @@ var stoppedStream = []model.Step{
 }
 
 // A journal whose stream stopped refuses every later appending call as
-// read-only, through either share, until it is opened again, and the model
+// read-only, through either share and through a reservation taken before
+// the stop, until it is opened again, and the model
 // takes the first refusal as the journal entering that state.
 func TestAStoppedStreamTurnsTheJournalReadOnly(t *testing.T) {
 	open, _ := ModelTargets(t)
@@ -368,7 +369,11 @@ func TestAStoppedStreamTurnsTheJournalReadOnly(t *testing.T) {
 		{Op: model.OpReopen},
 		{Op: model.OpWrite, Share: 0, File: 0, Len: 1},
 	}
-	for i, s := range slices.Concat(stoppedStream, after) {
+	// A reservation taken before the stop is refused its write after it, as
+	// every appending call is.
+	reserve := []model.Step{{Op: model.OpReserve, Share: 1, Off: 1024, Len: 2}}
+	written := []model.Step{{Op: model.OpReservationWrite, Share: 1, File: 3, Len: 1}}
+	for i, s := range slices.Concat(stoppedStream[:9], reserve, stoppedStream[9:], written, after) {
 		if err := r.Step(s); err != nil {
 			t.Fatalf("step %d %+v: %v", i, s, err)
 		}

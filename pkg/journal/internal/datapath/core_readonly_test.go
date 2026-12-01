@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
@@ -265,4 +266,48 @@ func TestCore_ReadOnlyProbeChecksThenMakesASpare(t *testing.T) {
 	if got := segs(); got != before+1 {
 		t.Fatalf("%d segment files after the probe's spare, want %d: the one spare it keeps", got, before+1)
 	}
+}
+
+// TestCore_ReadOnlyRefusesAReservedWrite covers a reservation taken before the
+// journal turned read-only: its writes append records, so each is refused at
+// once with ErrJournalReadOnly (RFC 1 §5.4), on the stream whose stop turned
+// the journal read-only and on every other stream alike, and none draws a
+// version from the reservation.
+func TestCore_ReadOnlyRefusesAReservedWrite(t *testing.T) {
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	ctx := context.Background()
+	stopped, other := testFile(1), testFile(2)
+	for b := byte(3); streamOf(c, other) == streamOf(c, stopped); b++ {
+		other = testFile(b)
+	}
+	r := reserve(t, c, s, 4*capacity.WriteCharge(1, testSegmentCap), 4)
+
+	// A write meeting EROFS ends its segment and stops its stream, and the
+	// stop turns the journal read-only. The fault is lifted once it has
+	// fired, so nothing but the read-only state refuses what follows.
+	if err := seam.Schedule(kit.Failing(kit.OpWrite, "*", 0, syscall.EROFS)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	if _, err := c.WriteAt(ctx, s, stopped, 0, []byte("w"), 1); !errors.Is(err, syscall.EROFS) {
+		t.Fatalf("the write meeting the fault = %v, want EROFS", err)
+	}
+	if err := seam.Schedule(); err != nil {
+		t.Fatalf("lifting the fault: %v", err)
+	}
+	waitIn(t, 30e9, "the journal to turn read-only", func() bool {
+		return c.Durability().Admit() != nil
+	})
+
+	left := r.Remaining()
+	for _, f := range []core.FileID{stopped, other} {
+		_, err := c.WriteReserved(ctx, s, r, f, 0, []byte("r"), 1)
+		if !errors.Is(err, core.ErrJournalReadOnly) {
+			t.Fatalf("the reserved write on stream %d = %v, want ErrJournalReadOnly", streamOf(c, f), err)
+		}
+	}
+	if got := r.Remaining(); got != left {
+		t.Fatalf("the refused reserved writes left the reservation %d bytes, want the %d it held", got, left)
+	}
+	r.Release()
 }

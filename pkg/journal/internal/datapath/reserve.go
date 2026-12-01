@@ -47,7 +47,9 @@ func (c *Core) Reserve(ctx context.Context, s *Share, bytes int64, writes int) (
 // limit of the journal refuses it while r holds enough. A write r no longer
 // holds enough for is refused with core.ErrReservationExhausted before any
 // version is drawn or byte written. A cancelled ctx and a zero-length or
-// invalid write are refused as WriteAt refuses them, drawing nothing.
+// invalid write are refused as WriteAt refuses them, drawing nothing. A
+// valid write of any bytes on a read-only journal is refused with
+// core.ErrJournalReadOnly, drawing nothing either.
 func (c *Core) WriteReserved(ctx context.Context, s *Share, r *capacity.Reservation, id core.FileID, off int64, p []byte, mtime int64) (core.Version, error) {
 	exit, err := beginCall(ctx, s)
 	if err != nil {
@@ -68,6 +70,27 @@ func (c *Core) WriteReserved(ctx context.Context, s *Share, r *capacity.Reservat
 	// wrong tag. That is a caller bug, refused before anything is drawn.
 	if s.Tag != r.Tag() {
 		return core.Version{}, core.ErrInvalidSetting
+	}
+	// A reserved write appends a record, so a read-only journal refuses it at
+	// once, drawing nothing from the reservation (RFC 1 §5.4). The plain
+	// write's check runs inside the admission's Take, which a reserved write
+	// never reaches, so this is its only one.
+	//
+	// decision: the check runs once, before the append domain, as Take's
+	// does for a plain write, so it leaves the window every append path's
+	// check leaves: a write already past it when the journal turns read-only
+	// draws its version and goes on. On the stream whose stop turned the
+	// journal read-only it answers the stream's stopped error; on any other
+	// stream it appends as it would have a moment before. The window holds
+	// only the writes past the check at the entry; every later one is
+	// refused here. Close it for every write path at once if a caller must
+	// see ErrJournalReadOnly for every write after the entry: a stopped
+	// append can answer the read-only refusal instead, since the stream
+	// fires its stop consumer, which enters the state, under the lock its
+	// appends read the stop under, and an append on another stream would
+	// need the check under that stream's own append lock.
+	if err := c.dur.Admit(); err != nil {
+		return core.Version{}, err
 	}
 	// The append loop draws this write's version from the reservation, under
 	// the file's append domain, exactly where a plain write's Take draws its
