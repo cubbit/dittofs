@@ -60,6 +60,11 @@ type Target interface {
 	// attempt the journal refused, the zero Version when none has: a version
 	// issued to no file, which the call's caller never saw.
 	Spent() journal.Version
+	// ReservationSpent returns how many versions the attempts of the last
+	// reservation write the target retried spent from the reservation's held
+	// versions before the journal refused them, and forgets them: each is one
+	// version the reservation no longer holds, which its retry then lacks.
+	ReservationSpent() int
 	// SetVersionLimit is the journal's SetVersionLimit.
 	SetVersionLimit(mark journal.Version) error
 	// RecordMarks is the caller recording marks durably and telling the
@@ -501,6 +506,7 @@ func (r *Run) step(s Step) error {
 		if mis := r.spent(); mis != nil {
 			return mis
 		}
+		r.m.ReservationSpent(r.res.m, r.tgt.ReservationSpent())
 		return m.ReservationWrite(r.res.m, id, s.Off, p, int64(s.Byte), v, err)
 
 	case OpReservationClose:

@@ -253,6 +253,9 @@ func (p *played) Draw() (journal.Version, error) {
 // Spent is none: the played journal retries nothing.
 func (p *played) Spent() journal.Version { return journal.Version{} }
 
+// ReservationSpent is none, as Spent is.
+func (p *played) ReservationSpent() int { return 0 }
+
 func (p *played) NextVersion() journal.Version {
 	return journal.Version{Counter: p.j.Issued().Counter + 1}
 }

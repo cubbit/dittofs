@@ -217,10 +217,13 @@ type fixtureTarget struct {
 	// spent is the highest version an attempt the handles retried drew
 	// before the spare pool refused it: see Spent.
 	spent journal.Version
+	// resSpent is how many versions the reservation's refused attempts spent
+	// since it was last taken: see ReservationSpent.
+	resSpent int
 }
 
 func (x *fixtureTarget) Share(i int) model.Handle {
-	return spareRetry{x.f.Share(i), x.f, i, x.rec, &x.spent}
+	return spareRetry{x.f.Share(i), x.f, i, x.rec, &x.spent, &x.resSpent}
 }
 
 func (x *fixtureTarget) View(i int) model.View {
@@ -346,6 +349,15 @@ func (x *fixtureTarget) NextVersion() journal.Version { return x.f.J.NextVersion
 // version the journal issued to no file, and the counter stands above it.
 func (x *fixtureTarget) Spent() journal.Version { return x.spent }
 
+// ReservationSpent returns, and forgets, how many versions the attempts of
+// the reservation's write the handles retried spent: each was drawn from the
+// reservation's held versions before the spare pool refused it.
+func (x *fixtureTarget) ReservationSpent() int {
+	n := x.resSpent
+	x.resSpent = 0
+	return n
+}
+
 func (x *fixtureTarget) SetVersionLimit(mark journal.Version) error {
 	return x.f.J.SetVersionLimit(mark)
 }
@@ -407,6 +419,8 @@ type spareRetry struct {
 	share int
 	rec   *recorder
 	spent *journal.Version
+	// resSpent counts the spent versions of a reservation's attempts.
+	resSpent *int
 }
 
 // retry calls op through the fixture's RetrySpare, recording in h.spent the
@@ -421,7 +435,13 @@ type spareRetry struct {
 // call draws a version meanwhile, as in a model run, whose steps go one at a
 // time and whose journal draws no version in the background. Withdraw it if
 // a draw can happen in the background during a step.
-func (h spareRetry) retry(op func() error) error {
+func (h spareRetry) retry(op func() error) error { return h.attempt(op, false) }
+
+// attempt is retry, counting in h.resSpent too, when reserved, each attempt
+// refused for want of a spare that drew a version: a reservation's write draws
+// the version from the reservation's held ones, so the refused attempt spent
+// that as well.
+func (h spareRetry) attempt(op func() error, reserved bool) error {
 	return h.f.RetrySpare(func() error {
 		before := h.f.J.NextVersion()
 		err := op()
@@ -431,6 +451,9 @@ func (h spareRetry) retry(op func() error) error {
 				return fmt.Errorf("journaltest: multi-version burn: an attempt refused for want of a spare spent %d versions, want at most the one it draws", after.Counter-before.Counter)
 			}
 			*h.spent = journal.Version{Counter: after.Counter - 1}
+			if reserved {
+				*h.resSpent++
+			}
 		}
 		return err
 	})
@@ -519,6 +542,10 @@ type spareRetryReservation struct {
 
 func (r spareRetryReservation) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (v journal.Version, err error) {
 	r.h.saw(id)
-	err = r.h.retry(func() error { v, err = r.Reservation.WriteAt(ctx, id, off, p, mtime); return err })
+	err = r.retry(func() error { v, err = r.Reservation.WriteAt(ctx, id, off, p, mtime); return err })
 	return v, err
 }
+
+// retry retries op as the handle's calls are, counting the versions it spends
+// against the reservation.
+func (r spareRetryReservation) retry(op func() error) error { return r.h.attempt(op, true) }

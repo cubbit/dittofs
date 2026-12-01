@@ -144,13 +144,16 @@ func (m *Model) Reserve(tag shareTag, n int64, writes int, err error) (*Reserved
 // bytes of the write. Between what surely fits and what surely does not, the
 // record's landing decides and either answer is the journal's.
 //
-// decision: the write's draw of a reservation version is counted only for an
-// accepted write. Unverified: whether a reserved write the spare pool refuses
-// after its draw (the target retries it) burns a held version beyond the one
-// the retry takes; the reservation draws its version from the counter and its
-// own count before the roll, but whether that roll can find the held spares
-// short is not shown by the code. A deterministic fault on a reservation
-// write that draws and then refuses for want of a spare would verify it.
+// decision: an accepted write draws one held version, and so does an attempt
+// the spare pool refuses after its draw: the draw takes the version from the
+// reservation's own count and from the journal's held figure together, and the
+// refusal gives back its bytes and entries but not the version. The target
+// retries such an attempt and reports each as spent through ReservationSpent,
+// which the model charges to the reservation before it judges the retry, so a
+// reservation of one write whose first attempt was refused answers its retry
+// ErrReservationExhausted. It relies on every spare refusal of a reservation
+// write coming after its draw, as the journal's draw precedes its roll; withdraw
+// it if a refusal can come before the draw, which would spend nothing.
 func (m *Model) ReservationWrite(r *Reserved, id fileID, off int64, p []byte, mtime int64, v version, err error) error {
 	const op = "reservation write"
 	if cancelled(err) {
@@ -193,6 +196,15 @@ func (m *Model) ReservationWrite(r *Reserved, id fileID, off int64, p []byte, mt
 		r.draw(n)
 	}
 	return nil
+}
+
+// ReservationSpent applies n, how many versions refused attempts of the next
+// write through r spent: each left the reservation one version fewer, and the
+// versions the reservations hold with it, as the journal's twin ledgers are.
+func (m *Model) ReservationSpent(r *Reserved, n int) {
+	if r.state == reservedLive {
+		r.versions = max(r.versions-n, 0)
+	}
 }
 
 // ReservationClose applies a Close of r, to which the journal returned err:

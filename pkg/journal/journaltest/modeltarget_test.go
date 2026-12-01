@@ -189,3 +189,91 @@ func TestARefusedAttemptThatSpentTwoVersionsFailsTheStep(t *testing.T) {
 		t.Fatalf("a refused attempt that drew two versions: got %v, want a failure naming the multi-version burn", err)
 	}
 }
+
+func (h spendingHandle) Reserve(n int64, writes int) (model.Reservation, error) {
+	res, err := h.spareRetry.Reserve(n, writes)
+	if err != nil {
+		return nil, err
+	}
+	return spendingReservation{res.(spareRetryReservation), h.x}, nil
+}
+
+// spendingReservation is a reservation whose next write, once armed, has its
+// first attempt draw its held version for real and be refused for want of a
+// spare: the draw is a write of the same bytes to a file the model never
+// names, as the journal draws before the roll that the pool then refuses.
+// That write lands and is accepted, consuming its bytes and entries, where a
+// true refusal returns them; no test compares or crashes after it, so the
+// phantom record is only ever the burn.
+type spendingReservation struct {
+	spareRetryReservation
+	x *spendOnce
+}
+
+func (r spendingReservation) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (v journal.Version, err error) {
+	err = r.retry(func() error {
+		if r.x.armed {
+			r.x.armed = false
+			if _, err := r.Reservation.WriteAt(ctx, journal.NewFileID([16]byte{15: 0xEE}), 0, p, mtime); err != nil {
+				return err
+			}
+			return &journal.NoSpaceError{Limit: journal.LimitSpare, Missing: 1, Unit: journal.UnitSegments}
+		}
+		v, err = r.Reservation.WriteAt(ctx, id, off, p, mtime)
+		return err
+	})
+	return v, err
+}
+
+// spending runs steps through a spendOnce over a fresh fixture journal.
+func spending(t *testing.T) (*spendOnce, *model.Run) {
+	t.Helper()
+	open, _ := ModelTargets(t)
+	tgt, done, err := open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(done)
+	x := &spendOnce{fixtureTarget: tgt.(*fixtureTarget)}
+	return x, model.StartRun(t.Context(), x, model.New(), false)
+}
+
+func steps(t *testing.T, r *model.Run, ss ...model.Step) {
+	t.Helper()
+	for i, s := range ss {
+		if err := r.Step(s); err != nil {
+			t.Fatalf("step %d %+v: %v", i, s, err)
+		}
+	}
+}
+
+var (
+	plainWrite = model.Step{Op: model.OpWrite, Len: 8, Byte: 1}
+	reservedWr = model.Step{Op: model.OpReservationWrite, Len: 8, Byte: 2}
+)
+
+// A reservation write whose first attempt drew its held version before the
+// spare pool refused it has spent the version: the retry finds the
+// reservation exhausted, which is the journal's right answer for a
+// reservation of one write.
+func TestARefusedReservationWriteSpendsItsHeldVersion(t *testing.T) {
+	x, r := spending(t)
+	steps(t, r, model.Step{Op: model.OpReserve, Off: 1024, Len: 1})
+	x.armed = true
+	if err := r.Step(reservedWr); err != nil {
+		t.Fatalf("the retry of a reservation write whose first attempt spent the held version: %v, want ErrReservationExhausted judged right", err)
+	}
+}
+
+// The version a refused reservation write spent leaves the version limit one
+// fewer held and one more spent: a plain write after it has the version the
+// limit leaves, and the one after that is refused, both as the journal
+// answers.
+func TestASpentReservationVersionLeavesTheLimitItsHeldCount(t *testing.T) {
+	x, r := spending(t)
+	steps(t, r, plainWrite, plainWrite,
+		model.Step{Op: model.OpReserve, Off: 1024, Len: 2},
+		model.Step{Op: model.OpSetVersionLimit, Off: 4})
+	x.armed = true
+	steps(t, r, reservedWr, plainWrite, plainWrite)
+}

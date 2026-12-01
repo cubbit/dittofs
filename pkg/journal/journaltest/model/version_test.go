@@ -284,5 +284,6 @@ func TestASpentVersionBelowTheLimitLeavesAWriteItsVersion(t *testing.T) {
 	ok(t, m.SetVersionLimit(ver(4), nil))
 	ok(t, m.Spent(ver(2)))
 	diverged(t, m.WriteAt(shareA, fid(1), 4, fill('B', 4), 0, journal.Version{}, noVersions()))
+	// The accepted write carries exactly version 3, the one the spent 2 leaves.
 	ok(t, m.WriteAt(shareA, fid(1), 4, fill('B', 4), 0, ver(3), nil))
 }

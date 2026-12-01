@@ -150,3 +150,31 @@ func TestTheRunnerDrivesAReservation(t *testing.T) {
 		t.Run(name, func(t *testing.T) { ok(t, runText(t, newPlayed(t), text)) })
 	}
 }
+
+// A version a refused write of a reservation spent leaves the reservation one
+// fewer held, so the version limit owes a plain write the version it frees and
+// still refuses the one after: a journal that refuses the first diverges, and
+// so does one that accepts the second.
+func TestASpentReservationVersionIsNoLongerHeld(t *testing.T) {
+	setup := func(t *testing.T) *Model {
+		m := New()
+		ok(t, m.WriteAt(shareA, fid(1), 0, fill('A', 4), 0, ver(1), nil))
+		r := reserved(t, m, 1024, 1)
+		ok(t, m.SetVersionLimit(ver(4), nil))
+		// The limit leaves versions 2 and 3: the reservation held the first,
+		// a refused attempt of its write spent it, and its retry is exhausted.
+		m.ReservationSpent(r, 1)
+		ok(t, m.Spent(ver(2)))
+		ok(t, m.ReservationWrite(r, fid(2), 0, fill('B', 4), 0, journal.Version{}, journal.ErrReservationExhausted))
+		return m
+	}
+	t.Run("refusing the version the spend freed", func(t *testing.T) {
+		diverged(t, setup(t).WriteAt(shareA, fid(1), 4, fill('C', 4), 0, journal.Version{}, noVersions()))
+	})
+	t.Run("accepting past it", func(t *testing.T) {
+		m := setup(t)
+		ok(t, m.WriteAt(shareA, fid(1), 4, fill('C', 4), 0, ver(3), nil))
+		diverged(t, m.WriteAt(shareA, fid(1), 8, fill('D', 4), 0, ver(4), nil))
+		ok(t, m.WriteAt(shareA, fid(1), 8, fill('D', 4), 0, journal.Version{}, noVersions()))
+	})
+}
