@@ -1566,7 +1566,7 @@ func TestAWriteGivesUpAfterItsRetries(t *testing.T) {
 	var log bytes.Buffer
 	var faulty atomic.Bool
 	records := keystest.NewRecords()
-	f := newWriterFixture(t, records, Deps{After: clock.After, WriteRetries: 3, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	f := newWriterFixture(t, records, Deps{Store: testStore, After: clock.After, WriteRetries: 3, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
