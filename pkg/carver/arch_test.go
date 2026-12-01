@@ -68,6 +68,8 @@ var surfaces = []surface{
 			// No exported field: outside pkg/carver a value can be held and
 			// passed, never built with fields or read beyond these methods.
 			"type Settings = struct{}",
+			"func (params.Settings).Format(f fmt.State, _ rune)",
+			"func (params.Settings).LogValue() slog.Value",
 			"func (params.Settings).Max() int",
 			"func (params.Settings).Min() int",
 			"func (params.Settings).Target() int",
@@ -84,6 +86,8 @@ var surfaces = []surface{
 			"func New(target int, gear *[256]uint64) Settings",
 			"func WithChunkIDKey(s Settings, key [32]byte) Settings",
 			"type Settings struct{}",
+			"func (Settings).Format(f fmt.State, _ rune)",
+			"func (Settings).LogValue() slog.Value",
 			"func (Settings).Max() int",
 			"func (Settings).Min() int",
 			"func (Settings).Target() int",

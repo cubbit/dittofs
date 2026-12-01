@@ -172,7 +172,7 @@ so that subtasks and tests can cite them.
 | R2 | At least 64 bits of every `other` the adapter answers come from a random source, so no field of a stateid rises with the order its state was made | MUST | RFC 21 §5.2 rule 2, §12 (N12); RFC 14 §2.11 | T9.3, T9.11 |
 | R3 | A stateid whose record is gone is `NFS4ERR_STALE_STATEID` when its grace-instance bits name an earlier instance than the shard's or the shard is in grace, and `NFS4ERR_BAD_STATEID` otherwise; the adapter passes the bits with the lookup and never answers a stateid the loss took as bad | MUST | RFC 21 §5.2 rule 1, §5.4, §11.5 (`StaleState`, `BadState`), §12 (N24) | T9.3 |
 | R4 | `seqid` is the state's, held at the primary: an older one is `NFS4ERR_OLD_STATEID`, a newer one `NFS4ERR_BAD_STATEID`, judged by distance so that 0xFFFFFFFF against a current 1 is older, and NFSv4.1's `seqid` 0 means current, NFSv4.0's an ordinary number (T9.1 gates the service's rule to a call with a session); every reply that changes an open or a lock state carries the `seqid` the service returned | MUST | RFC 21 §5.2 rule 3, §11.4 (`StateRef`), App. D (`OPEN_CONFIRM`, `OPEN_DOWNGRADE`, `LOCK`, `LOCKU`); RFC 14 §2.2 | T9.1, T9.3, T9.4, T9.6, T9.8 |
-| R5 | A stateid of another client is `NFS4ERR_BAD_STATEID` (`ErrState` (`NotYours`)), checked against the session's client, or over NFSv4.0 against the client of the owner a sequenced operation names | MUST | RFC 21 §5.2 rule 4 | T9.1, T9.3, T9.9 |
+| R5 | A stateid of another client is `NFS4ERR_BAD_STATEID` (`ErrState` (`NotYours`)), checked against the session's client, or over NFSv4.0 against the client of the owner a sequenced operation names | MUST | RFC 21 §5.2 rule 4, as batch two's RFC 21 pull request amends it | T9.1, T9.3, T9.9 |
 | R6 | Over NFSv4.0, the call's client is the one on the state its stateid resolves to; a delegation stateid, or any stateid of state created on a session, is `NFS4ERR_BAD_STATEID` whatever the principal and changes no state | MUST | RFC 21 §5.2 rule 5; RFC 14 §2.2; RFC 17 §3.0 (`Call`), §3.1 | T9.1, T9.6, T9.9 |
 | R7 | A v4.0 `OPEN`, `LOCKT` or `RELEASE_LOCKOWNER` naming the client ID or owner of a client `EXCHANGE_ID` confirmed is `NFS4ERR_STALE_CLIENTID`, decided from the minor version the client's `Record` holds, read before the service call | MUST | RFC 21 §5.2 rule 5, App. D (`OPEN`, `LOCKT`, `RELEASE_LOCKOWNER`) | T9.4, T9.8 |
 | R8 | The credential of a v4.0 `READ`, `WRITE` or `SETATTR` names the principal that made the open (`Open.Principal`), a lock stateid checked against the principal of its open; one naming any other is `ErrState` (`NotYours`), answered `NFS4ERR_ACCESS` there, and grants nothing; a `Sessioned` refusal is `NFS4ERR_BAD_STATEID` | MUST | RFC 21 §5.2 rule 5, §11.5 (`NotYours`), §12 (N12); RFC 14 §2.2 | T9.9 |
@@ -1041,7 +1041,10 @@ A suggestion only: one pull request per subtask works as well. PRs 1 and 2 can b
    carries E12's D1, D3, D4 and D8; E8's Q4, E10's Q1, Q2 and Q4 and E11's Q1 and Q4 are in it too,
    taken by Lucian on 30 Nov 2026.
    It is opened before this epic's PR 1, which changes what `pkg/vfs` promises.
-   No RFC 21 text changes here. D6, D7, D10 and D11 decide what RFC 21 leaves open and stay at their
+   Batch two's RFC 21 pull request rewords RFC 21 §5.2 rule 4 to D1's holder rule, as RFC 17 §10's
+   gap table asked: an NFSv4.0 `CLOSE`, `OPEN_CONFIRM`, `OPEN_DOWNGRADE`, `LOCKU` or `LOCK` with an
+   existing lock owner names no owner's client and is judged by its state's holder. No other RFC 21
+   text changes here. D6, D7, D10 and D11 decide what RFC 21 leaves open and stay at their
    code sites as `decision:` markers.
 9. **A gap for RFC 21, not this epic: a v4.0 `OPEN` naming another principal's client.** RFC 21
    §5.2 rule 5 binds a principal to NFSv4.0 I/O only, and open state checks an owner's principal

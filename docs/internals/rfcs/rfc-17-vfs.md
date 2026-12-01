@@ -842,7 +842,7 @@ type Refusal uint8    // Refuse's cause: RefusedInvalid, arguments that do not t
 type GrantKind uint8  // None, Read, ReadWrite, ReadHandle, ReadWriteHandle, an NFS delegation's read or write
 type CreateKind uint8 // Dir, Symlink, Fifo, Socket, Char, Block, Regular
 
-type CreateArgs struct { Kind CreateKind; Attrs Attrs; Verifier *[8]byte; Target []byte; Dev uint64 }
+type CreateArgs struct { Kind CreateKind; Attrs Attrs; Verifier *[8]byte; Target []byte; Dev uint64; Unchecked bool } // Unchecked: NFSv3's UNCHECKED create of a regular file (RFC 1813 §3.3.8; §5.10)
 type WriteResult struct { N int; Verifier Verifier; WCC WCC }
 type Extent = vfserr.Extent // { SrcOff, DstOff, Len int64 }, declared beside the errors (§4.3) so the engine needs no pkg/vfs
 type CopyArgs struct { Src, Dst OpenRef; Extents []Extent } // Copy: in order, as copychunk's chunks; Clone: exactly one
@@ -1735,9 +1735,9 @@ of a name the file does not hold, never for the file: one gone under the call is
 absence. SMB answers them through rows it has: a set past the count is
 `ErrNoSpace`'s `STATUS_DISK_FULL` and a name past the bound `ErrNameTooLong`'s
 `STATUS_OBJECT_NAME_INVALID` ([RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors)).
-NFS needs cells for the extended attribute operations that RFC 21 §11.5 does
-not have: `NFS4ERR_NOXATTR` for an absent name, `NFS4ERR_INVAL` for a refused
-name and `NFS4ERR_XATTR2BIG` for `TooBig` (§10, fourth item). The count bound
+NFS answers them with the cells [RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors)
+gives the extended attribute operations: `NFS4ERR_NOXATTR` for an absent name,
+`NFS4ERR_INVAL` for a refused name and `NFS4ERR_XATTR2BIG` for `TooBig`. The count bound
 widens `ErrNoSpace` past RFC 8 §10.2's capacity causes rather than taking a
 cause of its own: like them it is permanent until something is removed, and
 every adapter answers it at once. An `InvalidError`'s kind is its `Cause`, as
@@ -3009,6 +3009,24 @@ func (s *Filesystem) createLocked(ctx context.Context, c Caller, dir Handle, nam
 }
 ```
 
+**An unchecked create.** `CreateArgs.Unchecked` is NFSv3's `UNCHECKED` create of
+a regular file (RFC 1813 §3.3.8); with any other kind, or with a `Verifier`, it
+is `ErrInvalid`. A name already holding a regular file answers that file, the
+directory unchanged; a name holding any other type is `ErrExist`. It is judged
+as a create even when it adds nothing, the add right on the parent included, so
+a caller who may open the file but not add to the directory is refused; judged
+as an open of the file instead if a client is seen failing an `O_CREAT` of an
+existing file in a directory it may not write. A size the call names is then
+set as a `SetAttr` of the file answered, judged as one is; no other attribute
+is applied to a file that already existed.
+
+**A device.** A character or block device (`CreateChar`, `CreateBlock`) is made
+only for a caller privileged on the share (RFC 18 §6.5), as POSIX's `mknod(2)`
+and Linux's, which knfsd's `MKNOD` reaches, ask privilege for one; any other
+caller is refused `ErrPerm` once the add right on the parent is decided, and
+nothing is created. A FIFO or a socket needs only the add right. A share letting
+its users make devices would be a share setting, not a lighter rule here.
+
 ### 5.11 Locks
 
 ```go
@@ -3364,12 +3382,7 @@ tree working:
    | RFC 8 §12.1, RFC 6 §3 | `Seek`'s limit (§5.2) reaches no layer below: the engine's `Allocation` and the store's `Existence.Allocation` take none |
    | RFC 7 §11.3 | names neither the `ErrNameTooLong` and `ErrNoSpace` its store returns for an extended attribute nor its own error for a value past its bound (§4.3) |
    | RFC 20 §4.4 | an NFSv4.0 row's `Resolve` still sets `Client` to "the client on the state its stateid resolves to", where §3.0 has a stateid-only operation leave `Client` zero and set `ByHolder` |
-   | RFC 21 §5.2, rule 4 | still checks `CLOSE`, `OPEN_DOWNGRADE` and `LOCKU` against "the client ID in the open or lock owner", which those operations do not carry; they are judged by their state's holder (§3.0) |
-   | RFC 21 §11.5 | no cells for the extended attribute operations' refusals: `NFS4ERR_NOXATTR` for `ErrNotFound` from `SetXattr` and `RemoveXattr`, `NFS4ERR_INVAL` for a refused name, `NFS4ERR_XATTR2BIG` for `ErrInvalid` with `TooBig` (§4.3) |
-   | RFC 21 §11.5 | no row for `StateError` `OpenMode`, a write through a read delegation, which is `NFS4ERR_OPENMODE` on `WRITE` and `SETATTR` (§3.1) |
    | RFC 22 §16.5 | no row for `StateError` `OpenMode`, which SMB never meets, since it presents no `Delegated` reference, and which its total table still maps |
-   | RFC 21 §6.2, Appendix D | "a host's first NLM call registers it for restart notification", and Appendix D's `SM_MON` row says the same, where `Connect` makes an NLM record only for a lock or a share reservation, every other call connecting with `Existing` set (§3.1) |
-   | RFC 21 §9.3 | still passes `WithHold` with zero past the session's count and lists no read among the held calls, where §5.9 counts waits through the gate, a `READ`, `READ_PLUS` or `SEEK` of a clone's destination waits, and a release is deferred, never held |
 
 5. **Watches and placement across shards.** A recursive watch over a subtree
    whose directories sit in several shards ([RFC 11 §2.2](rfc-11-ownership.md#2.2%20Automatic%20per-child%20shards))

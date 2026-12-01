@@ -109,3 +109,4 @@ vfs: the ctime guard no longer holds: vfs: arguments cannot be honoured as given
 vfs: the ctime guard no longer holds: vfs: arguments cannot be honoured as given (on WRITE) -> NFS3ERR_INVAL
 vfs: the ctime guard no longer holds: vfs: arguments cannot be honoured as given (on COMMIT) -> NFS3ERR_INVAL
 nfs3: a size past the largest file -> NFS3ERR_FBIG -> nfs3: a size past the largest file
+nfs3: MKNOD of a type it does not make -> NFS3ERR_BADTYPE -> nfs3: MKNOD of a type it does not make
