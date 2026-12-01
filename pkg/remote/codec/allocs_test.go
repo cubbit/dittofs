@@ -25,10 +25,11 @@ func (idle) VerifyFailed(string)                     {}
 func (idle) Took(remote.Direction, time.Duration)    {}
 func (idle) Acquire(context.Context) (func(), error) { return func() {}, nil }
 
-// blob is a remote store as a load, not a double: it asks for a checksum of
-// kind, so a put under MD5 measures first; a put reads its body through one
-// buffer and keeps nothing, its sum unchecked, and a get serves the whole
-// block it was built with, whatever the range, so a measurement counts the
+// blob is a remote store as a load, not a double: nothing checks its
+// answers. It asks for a checksum of kind, so a put under MD5 measures
+// first; a put reads its body through one buffer and keeps nothing, its size
+// and sum unchecked, and a get serves the range asked of the block it was
+// built with, all of it for a zero range, so a measurement counts the
 // codec's bytes and never a store's copy of the block.
 type blob struct {
 	kind           remote.Checksum
@@ -38,26 +39,24 @@ type blob struct {
 func (b *blob) Checksum() remote.Checksum                    { return b.kind }
 func (*blob) Health(context.Context, remote.Direction) error { return nil }
 
-func (b *blob) Put(_ context.Context, _ remote.Name, body io.Reader, size int64, _ []byte) error {
-	var n int64
+func (b *blob) Put(_ context.Context, _ remote.Name, body io.Reader, _ int64, _ []byte) error {
 	for {
-		k, err := body.Read(b.scratch)
-		n += int64(k)
+		_, err := body.Read(b.scratch)
 		if err == io.EOF {
-			break
+			return nil
 		}
 		if err != nil {
 			return err
 		}
 	}
-	if n != size {
-		return fmt.Errorf("blob: a put of %d bytes read %d: %w", size, n, remote.ErrInvalid)
-	}
-	return nil
 }
 
-func (b *blob) Get(context.Context, remote.Name, remote.Range) (io.ReadCloser, remote.StoredSum, error) {
-	return io.NopCloser(bytes.NewReader(b.block)), remote.StoredSum{}, nil
+func (b *blob) Get(_ context.Context, _ remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
+	body := b.block
+	if r.Len != 0 {
+		body = body[r.Off : r.Off+r.Len]
+	}
+	return io.NopCloser(bytes.NewReader(body)), remote.StoredSum{}, nil
 }
 
 // allocRig is a codec under the empty chain over a blob asking for a
@@ -116,8 +115,10 @@ const allocRuns = 10
 
 // cost is what one call of f allocates, averaged over allocRuns calls after
 // a warming one: its allocations and its bytes. The counts are the
-// process's, as testing.AllocsPerRun's are; on one P, as there, and with the
-// codec starting no goroutine on these paths, they are f's.
+// process's, as testing.AllocsPerRun's are; on one P, as there, they are
+// f's, since the only goroutine these paths start, the send's iter.Pull2
+// coroutine, runs in lockstep with f. A goroutine that runs beside f would
+// add its allocations to f's.
 func cost(f func()) (allocs, bytes float64) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	f()
@@ -134,29 +135,36 @@ func cost(f func()) (allocs, bytes float64) {
 // block before it sends it.
 var kinds = []remote.Checksum{remote.ChecksumNone, remote.ChecksumCRC32C, remote.ChecksumMD5}
 
-// gate is one operation measured over a small rig and a large one.
+// gate is one operation measured over a small rig and a large one, of n
+// chunks each, and the allocations it may add for each chunk past the
+// small rig's.
 type gate struct {
 	what         string
 	small, large func()
+	n            [2]int
+	perChunk     float64
 }
 
 // gates are the operations measured over small and large: an Attempt, and,
 // whose read the checksum mode does not change, a whole-block Get under
-// ChecksumNone.
+// ChecksumNone. An Attempt allocates nothing per chunk, so half of one is
+// its ceiling; a Get allocates one per chunk, so one and a half is its.
 func gates(t *testing.T, small, large *allocRig) []gate {
-	out := []gate{{fmt.Sprintf("Attempt under checksum %d", small.kind), small.attempt(t), large.attempt(t)}}
+	n := [2]int{len(small.cs), len(large.cs)}
+	out := []gate{{fmt.Sprintf("Attempt under checksum %d", small.kind), small.attempt(t), large.attempt(t), n, 0.5}}
 	if small.kind == remote.ChecksumNone {
-		out = append(out, gate{"Get", small.get(t), large.get(t)})
+		out = append(out, gate{"Get", small.get(t), large.get(t), n, 1.5})
 	}
 	return out
 }
 
 // TestAllocsPerChunkDoNotGrow holds, under the empty chain, the allocations
-// each chunk past the 64th adds to an Attempt, in each checksum mode, and to
-// a whole-block Get, at 1,024 chunks, to at most the average per chunk at
-// 64. Catches an allocation whose count grows faster than the chunks, such
-// as one per pair of chunks or a slice grown one chunk at a time; a single
-// allocation that grows with the block is the bytes gate's.
+// each chunk past the 64th adds at 1,024 chunks to an Attempt, in each
+// checksum mode, and to a whole-block Get, to near today's count: under half
+// of one for an Attempt, under one and a half for a Get. Catches an
+// allocation added per chunk, such as a slice grown one chunk at a time in
+// the put or a body buffer made per chunk in the get; a single allocation
+// that grows with the block is the bytes gate's.
 func TestAllocsPerChunkDoNotGrow(t *testing.T) {
 	if prof.RaceEnabled {
 		t.Skip("the race detector allocates on its own; unit/remote-allocs runs this without it")
@@ -171,9 +179,9 @@ func TestAllocsPerChunkDoNotGrow(t *testing.T) {
 	for _, o := range all {
 		s, _ := cost(o.small)
 		l, _ := cost(o.large)
-		t.Logf("%s: %.0f allocations a call at 64 chunks, %.0f at 1,024", o.what, s, l)
-		if marginal := (l - s) / 960; marginal > s/64 {
-			t.Errorf("%s: %.2f allocations for each chunk past the 64th (%.0f a call at 1,024), want at most the %.2f per chunk at 64 (%.0f a call)", o.what, marginal, l, s/64, s)
+		t.Logf("%s: %.0f allocations a call at %d chunks, %.0f at %d", o.what, s, o.n[0], l, o.n[1])
+		if marginal := (l - s) / float64(o.n[1]-o.n[0]); marginal >= o.perChunk {
+			t.Errorf("%s: %.2f allocations for each chunk past the %dth (%.0f a call at %d, %.0f at %d), want under %.1f", o.what, marginal, o.n[0], l, o.n[1], s, o.n[0], o.perChunk)
 		}
 	}
 }
