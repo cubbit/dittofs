@@ -1,0 +1,20 @@
+# An NFSv4.0 COMPOUND, by hand from RFC 7530 sections 15.2 and 16: PUTPUBFH, SAVEFH, LOOKUP of
+# "p", a pseudo directory in the test's tree, RESTOREFH and GETFH, which answers the public
+# filehandle saved before the LOOKUP.
+00000040  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000000  # minor version 0
+00000005  # five operations
+00000017  # OP_PUTPUBFH, no arguments
+00000020  # OP_SAVEFH, no arguments
+0000000f  # OP_LOOKUP
+00000001 70000000  # objname "p" and its padding
+0000001f  # OP_RESTOREFH, no arguments
+0000000a  # OP_GETFH, no arguments

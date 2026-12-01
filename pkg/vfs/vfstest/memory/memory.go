@@ -71,8 +71,13 @@ func NewCaseInsensitive(t *testing.T) *Service {
 // and whose SignIn holds keytab.
 func serve(t *testing.T, keytab []byte, fold entity.FoldRule) *Service {
 	t.Helper()
+	return over(t, kvstoretest.NewFoldFS(t, memKV, fold), keytab)
+}
+
+// over is the filesystem over the store fs, whose SignIn holds keytab.
+func over(t *testing.T, fs *kvstoretest.FS, keytab []byte) *Service {
+	t.Helper()
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	fs := kvstoretest.NewFoldFS(t, memKV, fold)
 	// The administrator holds a uid, so that it signs in as itself rather
 	// than as the share's anonymous principal.
 	admin := entity.User{Principal: fs.Admin.Principal, Name: "admin", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "100"}, {Scheme: entity.SchemeSID, Value: "sid-100"}}}

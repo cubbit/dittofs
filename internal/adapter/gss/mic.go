@@ -100,11 +100,12 @@ type tokenKeys struct {
 	seq          atomic.Uint64
 }
 
-// mic is msg's MIC token. It reads msg where it lies; the token is the one
-// allocation, room for the HMAC's whole sum before its truncation.
-func (m *tokenKeys) mic(msg []byte) ([]byte, error) {
+// mic is the MIC token of msg's parts joined in order. It reads each part
+// where it lies; the token is the one allocation, room for the HMAC's whole
+// sum before its truncation.
+func (m *tokenKeys) mic(msg ...[]byte) ([]byte, error) {
 	tok := appendMICHeader(make([]byte, 0, micHeaderLen+20), m.flags, m.seq.Add(1)-1)
-	return m.send.appendSum(tok, msg, tok), nil
+	return m.send.appendSumOf(tok, msg, tok), nil
 }
 
 // verify checks the peer's MIC token tok over msg: its SentByAcceptor and

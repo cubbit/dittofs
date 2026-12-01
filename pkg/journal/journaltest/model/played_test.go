@@ -3,6 +3,7 @@ package model
 import (
 	"cmp"
 	"context"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -148,10 +149,20 @@ type played struct {
 	// dropped holds the files a repack ran over after they held nothing:
 	// their records are gone, and another share may claim them.
 	dropped map[journal.FileID]bool
+
+	// reservations are the model's records of the reservations granted.
+	reservations []*Reserved
+
+	// figure is the mark of each stream's last sync, as SyncMarks serves
+	// them; recorded is what the caller recorded, the latest of each stream,
+	// which a restart hands the open. Both keep what they were given.
+	figure   map[uint32]journal.SyncMark
+	recorded map[uint32]journal.SyncMark
+	seq      uint64
 }
 
 func newPlayed(t testing.TB) *played {
-	return &played{t: t, j: New(), dropped: map[journal.FileID]bool{}}
+	return &played{t: t, j: New(), dropped: map[journal.FileID]bool{}, figure: map[uint32]journal.SyncMark{}, recorded: map[uint32]journal.SyncMark{}}
 }
 
 // refuse is the journal's answer to a call through tag on id when another
@@ -168,6 +179,7 @@ func (p *played) refuse(id journal.FileID, tag journal.ShareTag) error {
 
 // Forget drops every file of the share's tag, as a journal does.
 func (p *played) Forget(_ context.Context, i int) error {
+	p.lose(tagOf(i))
 	for _, id := range p.j.Forget(tagOf(i)) {
 		delete(p.dropped, id)
 	}
@@ -184,6 +196,16 @@ func (p *played) Repack(context.Context) error {
 	return nil
 }
 
+// lose drops every reservation of share i's tag, or of every share, as the
+// handle closing does.
+func (p *played) lose(tag journal.ShareTag) {
+	for _, r := range p.reservations {
+		if tag == 0 || r.tag == tag {
+			r.Lose()
+		}
+	}
+}
+
 func (p *played) Share(i int) Handle                  { return playedHandle{p, tagOf(i)} }
 func (p *played) View(i int) View                     { return modelView{p.j, tagOf(i)} }
 func (p *played) Floor() journal.Version              { return p.floor }
@@ -193,6 +215,7 @@ func (p *played) Crash(_ CrashKind, arg uint64) error { return p.restart(arg) }
 // restart crashes the journal and reopens it with a floor above every version
 // issued, keeping a state the crash allows that seed chooses.
 func (p *played) restart(seed uint64) error {
+	p.lose(0)
 	p.must(p.j.Crash())
 	p.floor = journal.Version{Counter: p.j.issued.Counter + 1}
 	p.must(p.j.Reopen(p.floor))
@@ -210,10 +233,64 @@ func (p *played) must(err error) {
 }
 
 // issue returns the next version the journal issues: above every version it
-// issued, every version on disk and the floor.
-func (p *played) issue() journal.Version {
-	j := p.j
-	return journal.Version{Counter: maxVersion(maxVersion(j.issued, j.onDisk()), j.floor).Counter + 1}
+// issued, every version on disk and the floor. held is the versions the call
+// may not spend; the error is the refusal for the version limit when it
+// leaves fewer.
+func (p *played) issue(held uint64) (journal.Version, error) {
+	if p.j.owed(held, 1) {
+		return journal.Version{}, &journal.NoSpaceError{Limit: journal.LimitVersion, Missing: 1, Unit: journal.UnitVersions}
+	}
+	return journal.Version{Counter: p.j.Issued().Counter + 1}, nil
+}
+
+// Draw issues a version, as the journal does beside the reservations' held.
+func (p *played) Draw() (journal.Version, error) {
+	v, err := p.issue(p.j.heldVersions())
+	p.must(p.j.Draw(v, err))
+	return v, err
+}
+
+// Spent is none: the played journal retries nothing.
+func (p *played) Spent() journal.Version { return journal.Version{} }
+
+// ReservationSpent is none, as Spent is.
+func (p *played) ReservationSpent() int { return 0 }
+
+func (p *played) NextVersion() journal.Version {
+	return journal.Version{Counter: p.j.Issued().Counter + 1}
+}
+
+// RecordMarks keeps the latest mark of each stream, as a caller does.
+func (p *played) RecordMarks(marks []journal.SyncMark) {
+	for _, m := range marks {
+		if m.Sequence > p.recorded[m.Stream].Sequence {
+			p.recorded[m.Stream] = m
+		}
+	}
+}
+
+func (p *played) SyncMarks() []journal.SyncMark {
+	return slices.SortedFunc(maps.Values(p.figure), func(a, b journal.SyncMark) int { return cmp.Compare(a.Stream, b.Stream) })
+}
+
+// mark is the mark a sync of a file through tag returns: the share's own
+// stream, its one segment, and a position that grows with every sync. The
+// double always uses segment 1, so the consistency check's cross-segment
+// branch is never exercised by it; the journal-side rows cover that.
+func (p *played) mark(tag journal.ShareTag) journal.SyncMark {
+	p.seq++
+	m := journal.SyncMark{Stream: uint32(tag), Segment: 1, Through: int64(p.seq) * 8, Offset: int64(p.seq) * 8, Sequence: p.seq}
+	p.figure[m.Stream] = m
+	return m
+}
+
+func (p *played) SetVersionLimit(mark journal.Version) error {
+	var err error
+	if mark.Epoch != 0 {
+		err = journal.ErrUnknownFormat
+	}
+	p.must(p.j.SetVersionLimit(mark, err))
+	return err
 }
 
 type playedHandle struct {
@@ -228,7 +305,7 @@ func (h playedHandle) WriteAt(_ context.Context, id journal.FileID, off int64, b
 	case err == nil && len(b) == 0:
 		err = journal.ErrZeroLength
 	case err == nil:
-		v = h.p.issue()
+		v, err = h.p.issue(h.p.j.heldVersions())
 	}
 	h.p.must(h.p.j.WriteAt(h.tag, id, off, b, mtime, v, err))
 	return v, err
@@ -243,7 +320,7 @@ func (h playedHandle) Sync(_ context.Context, ids ...journal.FileID) ([]journal.
 	if err != nil {
 		return nil, err
 	}
-	return nil, nil
+	return []journal.SyncMark{h.p.mark(h.tag)}, nil
 }
 
 func (h playedHandle) ReadAt(ctx context.Context, id journal.FileID, off int64, b []byte) (int, []journal.Extent, []journal.Held, journal.Version, error) {
@@ -320,7 +397,7 @@ func (h playedHandle) remove(id journal.FileID, zero bool, apply func(v journal.
 	case err == nil && zero:
 		err = journal.ErrZeroLength
 	case err == nil:
-		v = h.p.issue()
+		v, err = h.p.issue(h.p.j.heldVersions())
 	}
 	h.p.must(apply(v, err))
 	return v, err
@@ -334,10 +411,69 @@ func (h playedHandle) Deallocate(_ context.Context, id journal.FileID, e journal
 	return h.remove(id, e.Len == 0, func(v journal.Version, err error) error { return h.p.j.Deallocate(h.tag, id, e, v, err) })
 }
 
+func (h playedHandle) CloneTarget(_ context.Context, id journal.FileID, spec journal.CloneSpec) (journal.Version, error) {
+	return h.remove(id, spec.Len == 0, func(v journal.Version, err error) error { return h.p.j.CloneTarget(h.tag, id, spec, v, err) })
+}
+
 func (h playedHandle) Delete(_ context.Context, id journal.FileID) (journal.Version, error) {
 	return h.remove(id, false, func(v journal.Version, err error) error { return h.p.j.Delete(h.tag, id, v, err) })
 }
 
 func (h playedHandle) Settle(id journal.FileID, v journal.Version) {
 	h.p.must(h.p.j.Settle(h.tag, id, v))
+}
+
+// Reserve grants every ask of something the version limit leaves versions for.
+func (h playedHandle) Reserve(n int64, writes int) (Reservation, error) {
+	var err error
+	if n <= 0 || writes <= 0 {
+		err = journal.ErrInvalidExtent
+	}
+	if err == nil && h.p.j.owed(h.p.j.heldVersions(), uint64(writes)) {
+		err = &journal.NoSpaceError{Limit: journal.LimitVersion, Missing: 1, Unit: journal.UnitVersions}
+	}
+	r, mis := h.p.j.Reserve(h.tag, n, writes, err)
+	h.p.must(mis)
+	if err != nil {
+		return nil, err
+	}
+	h.p.reservations = append(h.p.reservations, r)
+	return playedReservation{h, r}, nil
+}
+
+type playedReservation struct {
+	h playedHandle
+	r *Reserved
+}
+
+// WriteAt answers as the journal does, in its order: a dropped reservation
+// first, then another share's file, a zero-length write, a closed
+// reservation, and last the reservation's own holding, where it takes the
+// write whenever the model allows it.
+func (r playedReservation) WriteAt(_ context.Context, id journal.FileID, off int64, b []byte, mtime int64) (journal.Version, error) {
+	var v journal.Version
+	err := r.h.p.refuse(id, r.r.tag)
+	n := int64(len(b))
+	switch {
+	case r.r.state == reservedGone:
+		err = journal.ErrClosed
+	case err != nil || n == 0:
+	case r.r.state == reservedClosed:
+		err = journal.ErrClosed
+	case r.r.certainlyShort(n):
+		err = journal.ErrReservationExhausted
+	default:
+		v, err = r.h.p.issue(0)
+	}
+	r.h.p.must(r.h.p.j.ReservationWrite(r.r, id, off, b, mtime, v, err))
+	return v, err
+}
+
+func (r playedReservation) Close() error {
+	var err error
+	if r.r.state != reservedLive {
+		err = journal.ErrClosed
+	}
+	r.h.p.must(r.h.p.j.ReservationClose(r.r, err))
+	return err
 }

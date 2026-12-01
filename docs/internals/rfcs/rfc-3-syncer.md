@@ -934,8 +934,8 @@ what the store needs before the first byte ([§3.4](#3.4%20One%20put%20per%20blo
 | The store needs | Passes per attempt | Per `Upload`, four attempts |
 | --- | --- | --- |
 | no up-front checksum, and every length declared | one: send | 4 |
-| one measuring pass: lengths measured with no checksum or a checksum that combines from parts (CRC32C); a CRC32C with every length declared; or a non-combinable checksum (MD5) with every length declared | two: measure, send | 8 |
-| lengths measured and a non-combinable checksum (MD5) | three: measure lengths, checksum the header and bodies, send | 12 |
+| one measuring pass: lengths measured with no checksum or a checksum that combines from parts (CRC32C); or a CRC32C with every length declared | two: measure, send | 8 |
+| a non-combinable checksum (MD5), lengths declared or measured | three: plan, checksum the header and bodies, send | 12 |
 
 Each pass reads the offered bytes again, usually from page cache.
 
@@ -943,8 +943,8 @@ Each pass reads the offered bytes again, usually from page cache.
 The measuring passes depend only on the offered bytes, which stay stable until
 `Upload` returns ([§3.3](#3.3%20The%20journal%20keeps%20referenced%20bytes%20stable)). So the closure `codec.Store.NewPut` returns keeps what
 its first complete measurement found, and each later call of it runs only the
-sending pass; a call that ends in `ErrCorrupt` drops it, and the next call
-measures again ([RFC 4 §4.3](rfc-4-remote-tier.md#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)). The syncer holds none of it: it calls `attempt`
+sending pass; a call that ends in `ErrCorrupt` drops it, unless it has already
+stored the block, and the next call measures again ([RFC 4 §4.3](rfc-4-remote-tier.md#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)). The syncer holds none of it: it calls `attempt`
 again and nothing else. So the table's last column bounds every `Upload`,
 throttled attempts included: each of the up to eight throttled attempts adds one
 read of `src`, and an `Upload` reads `src` at most twelve times plus one per
@@ -1737,8 +1737,8 @@ from each transform's declared length when the chain allows it, and otherwise
 from a measuring pass that encodes each chunk, keeps its length and checksum, and
 discards it; then it sends the header and encodes each chunk again as it sends
 it. A checksum that cannot be combined from parts (MD5) covers the header, which
-is known only once every length is, so where the lengths had to be measured it
-needs a second measuring pass: three reads of `src` per attempt
+is known only once every length is, so it needs a pass of its own after the
+planning pass, declared lengths included: three reads of `src` per attempt
 ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports), [RFC 4 §4.3](rfc-4-remote-tier.md#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)). Encoding is deterministic, so both passes produce the same bytes
 ([RFC 5 §2.1](rfc-5-transforms.md#2.1%20A%20transform%20acts%20on%20one%20chunk)). Each measuring pass costs an encode and a read of
 the offered bytes, usually from page cache; it costs no disk and no memory beyond
