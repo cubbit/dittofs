@@ -81,7 +81,7 @@ func (s *Server) Reconfigure(ctx context.Context, next settings.Settings) error 
 		// is bound already, so a client dialing in between waits in its
 		// backlog and the address serves from the moment the settings name it
 		// (RFC 20 section 3.6).
-		go s.acceptLoop(b)
+		go s.loop(b)
 	}
 	// A removed address's listeners close after the snapshot changes, so a
 	// moved address is never unserved between the two (RFC 20 section 3.6).
@@ -106,7 +106,7 @@ func (s *Server) Reconfigure(ctx context.Context, next settings.Settings) error 
 	// under it too, so holding it through their waits would deadlock.
 	for _, b := range off {
 		close(b.stopped)
-		_ = b.ln.Close()
+		b.close()
 	}
 	s.mu.Unlock()
 	// Each removed loop hands every connection it accepted to the registry
@@ -162,7 +162,7 @@ func (s *Server) bindAdded(ctx context.Context, as []netip.Addr) ([]*bound, erro
 			b, err := bind(ctx, s.listen, &s.ls[i], a, port)
 			if err != nil {
 				for _, ob := range opened {
-					_ = ob.ln.Close()
+					ob.close()
 				}
 				return nil, err
 			}

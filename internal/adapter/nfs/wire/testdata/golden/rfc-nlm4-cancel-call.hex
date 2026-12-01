@@ -1,0 +1,24 @@
+# A CANCEL call to NLM version 4 under AUTH_NONE, written by hand from RFC 1813
+# section 6.2 (NLMPROC4_CANCEL is procedure 3, its argument nlm4_cancargs),
+# since the knfsd captures hold no CANCEL: xid, CALL, RPC version 2, the
+# program NLM, version 4, procedure CANCEL, an empty AUTH_NONE credential and
+# verifier, then the cookie, "ck01", block and exclusive both true, and the
+# nlm4_lock cancelled: the caller_name "host1", a handle of four bytes, the
+# owner handle "oh", svid 7, offset 0 and length 10.
+00000057  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186b5  # program NLM
+00000004  # version 4
+00000003  # procedure CANCEL
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000004 636b3031  # cookie: "ck01"
+00000001  # block
+00000001  # exclusive
+00000005 686f7374 31000000  # caller_name: "host1"
+00000004 01020304  # fh
+00000002 6f680000  # oh: "oh"
+00000007  # svid
+00000000 00000000  # l_offset
+00000000 0000000a  # l_len

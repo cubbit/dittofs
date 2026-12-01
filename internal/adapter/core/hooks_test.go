@@ -399,6 +399,14 @@ func SetListen(s *Server, f func(ctx context.Context, network, addr string) (net
 	s.listen = f
 }
 
+// SetDatagramHooks sets what s's datagram loops call, before Start: taken
+// with each datagram a worker takes from its queue, before it serves it, and
+// dropped with each datagram a loop drops. A taken that blocks pauses the
+// worker, so the queue fills behind it.
+func SetDatagramHooks(s *Server, taken, dropped func()) {
+	s.onDatagram, s.onDrop = taken, dropped
+}
+
 // The connection and accept seams: what the connection's and the accept
 // loop's tests reach.
 

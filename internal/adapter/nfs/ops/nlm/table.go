@@ -15,9 +15,9 @@ import (
 const nfs3 = "nfs3"
 
 // Table is NLM version 4's table, labelled nfs3: its NULL, procedure 0, and
-// TEST, LOCK, UNLOCK and FREE_ALL, each row carrying NLM's prefix on its
+// TEST, LOCK, CANCEL, UNLOCK and FREE_ALL, each row carrying NLM's prefix on its
 // name, since core refuses two tables of one label holding one row name, nfs3
-// covering all four programs. UNLOCK releases, so it runs while draining; the
+// covering all four programs. UNLOCK and CANCEL release, so they run while draining; the
 // others are refused then with the drain's error, which NLM answers with no
 // reply (RFC 21 section 11.5). A procedure the table lacks is answered
 // PROC_UNAVAIL (RFC 5531 section 9).
@@ -33,9 +33,12 @@ func Table(h *Handlers) *core.OpTable {
 	unlock := core.Row[nlm4UnlockArgs, void](procUnlock, "NLM_UNLOCK", core.NeedsNothing, h.unlock,
 		core.Hooks[nlm4UnlockArgs]{Handle: func(a *nlm4UnlockArgs) (vfs.Handle, bool) { return a.Lock.FH, true }})
 	unlock.Role = core.RoleRelease
+	cancel := core.Row[nlm4CancArgs, void](procCancel, "NLM_CANCEL", core.NeedsNothing, h.cancel,
+		core.Hooks[nlm4CancArgs]{Handle: func(a *nlm4CancArgs) (vfs.Handle, bool) { return a.Lock.FH, true }})
+	cancel.Role = core.RoleRelease
 	freeAll := core.Row[nlm4Notify, void](procFreeAll, "NLM_FREE_ALL", core.NeedsNothing, h.freeAll)
 
-	rows := []*core.Op{nullRow, test, lock, unlock, freeAll}
+	rows := []*core.Op{nullRow, test, lock, cancel, unlock, freeAll}
 	for _, r := range rows {
 		r.Versions = core.Range{First: wire.VersNLM4, Last: wire.VersNLM4}
 	}
