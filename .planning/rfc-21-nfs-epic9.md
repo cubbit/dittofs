@@ -154,7 +154,7 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies | T9.3 to T9.11 | golden files cut from knfsd's captures where E2's areas hold the operation, by hand from RFC 8881 and RFC 7530 where they do not; real TCP over loopback through `core` (T9.11); the lease run out on `memory.New`'s own clock, never a sleep |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.1 to T9.9 | each decision of §4 leaves the marker it names; RFC 21 §5.2's `decision:` that rule 5 trusts the credential, at T9.9's principal-check mapping; RFC 21 §4.2's `decision:` on best-effort replay past the dedup window, at the owners' table (T9.7) |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer; a golden vector is cut from a capture or written from the RFC, never from the encoder under test |
-| rule 11, a symbol is exported only if an interface uses it | T9.1, T9.2, T9.7 | exported: T9.1's two marks, `vfs.Call.ByHolder` and `vfs.LockReq.StateOwner`, which `ops/v4` sets, and `Unlock`'s owner as a `*LockOwner`, a changed signature rather than a new symbol; T9.2's `vfs.Service.Refuse` and its `vfs.Refusal`, for `ops/v4`, and its `Refused` on `pkg/openstate`'s `Opens` view, which `internal/vfs` calls, beside T9.1's `Holder` on that view, which `internal/vfs` reads to name a marked call's holder in its access events (RFC 17 §3.0); T9.7's `protocol.Owners`, for `ops/v4` and `nfs.go`. Every handler and translation stays unexported in `ops/v4` |
+| rule 11, a symbol is exported only if an interface uses it | T9.1, T9.2, T9.7 | exported: T9.1's two marks, `vfs.Call.ByHolder` and `vfs.LockReq.StateOwner`, which `ops/v4` sets, and `Unlock`'s owner as a `*LockOwner`, a changed signature rather than a new symbol; T9.2's `vfs.Service.Refuse` and its `vfs.Refusal`, for `ops/v4`, and its `Refused` on `pkg/openstate`'s `Opens` view, which `internal/vfs` calls, beside T9.1's `Holder` on that view, which `internal/vfs` reads to name a marked call's holder in its access events (RFC 17 §3.0), and `Active` on the `Clients` view, which `internal/vfs`'s `Record` calls (RFC 17 §3.1); T9.7's `protocol.Owners`, for `ops/v4` and `nfs.go`. Every handler and translation stays unexported in `ops/v4` |
 | rule 12, each subtask creates only what it declares | all | each row lands with its handler, error rows, golden files and tests; the owners' table with its first consumers, the sequenced members of T9.6 and T9.4's `OPEN`, in T9.7; the want bits decoded with `OPEN` because they share `share_access`'s word, their grant mapping left to E10, which consumes them (D8) |
 | rule 13, translate, never decide | all | each handler makes the calls Appendix D names, at most one mutating; the NFSv4.0 `Record` read is read-only, and the `FreeState` after a `Revoked` answer is outside the rule (RFC 20 §4.3); who holds a stateid, which owner a lock stateid names, and whether a refused request advances its owner are the service's, added there by T9.1 and T9.2 rather than worked out in a handler |
 | rule 14, nothing deferred is lost | all | §1.2 names the owner of each part of an obligation this epic leaves out; D5's drain-role ceiling and D7's answer to a delegation reclaim after a client's restart name what would overturn them |
@@ -560,10 +560,13 @@ internal/vfs/
     sequence and creates no lock owner's.
   - `Refuse` with `RefusedInvalid` advances the owner as `Refused` does, and with
     `RefusedBadState` does not; a marked `Close` refused `NotYours` advances nothing.
-  - A numbered request refused `Revoked` finds its owner with no `Sequence`, since an
-    administrator's revoke releases the client's state as `Expire` does, its owners' sequences
-    with it (RFC 14 §11.3's `Revoke`): the owner's next request is taken at any number, as a
-    count of the refusal needs. No test can fail on it while the revoke drops the sequences.
+  - A numbered `Close` refused `Revoked`, which is outside the exempt kinds, advances its owner,
+    whether the reference's lookup or the step raised it. Not met by T9.2: RFC 14 §5.3's revoked
+    set keeps (reference, shard, principal) and no owner, so no owner can be found for a request
+    presenting a revoked reference, while RFC 14 §2.8 counts `Revoked` among the answers that
+    advance. After a revoke the owner opens again and holds a `Sequence`, and such a `Close`
+    leaves its `Next` where it was. It waits on an RFC 14 amendment (§9, point 11); the
+    `decision:` at `Refused` names the gap.
 - **Tests:** in `internal/vfs`'s tests on `memory.New`'s stores: each criterion above, read back
   by the owner's next request at the next number, served (catches a refusal that advances nothing,
   R26) and at the same number, `BadSeqID` (catches a double advance); the exempt kinds, each by its
@@ -1060,3 +1063,13 @@ A suggestion only: one pull request per subtask works as well. PRs 1 and 2 can b
     and batch two's RFC 17 pull request changed none of them, so T9.1 keeps the rule as the RFCs
     write it and NFSv4.0's 0 is current too. Judging it as an ordinary number needs an amendment
     of RFC 14 §2.2 and RFC 21 §5.2 rule 3 and §11.4 first.
+11. **A request presenting a revoked reference advances no owner, found while building T9.2.**
+    RFC 14 §2.8 counts `ErrRevoked` among the answers that advance an owner's sequence, and R26
+    has `NFS4ERR_ADMIN_REVOKED` advance it, but RFC 14 §5.3's revoked set keeps (reference,
+    shard, principal) and no owner, so neither the step nor `Refused` can find the owner to move.
+    An administrator's revoke ends the client's owners' sequences with its state, and an owner
+    that opens again holds a new one; a numbered request of it presenting the revoked stateid
+    then leaves `Next` where it was, and a client that counted `NFS4ERR_ADMIN_REVOKED` is
+    answered `NFS4ERR_BAD_SEQID` on that owner's next request. An RFC 14 amendment is asked:
+    the revoked entry keeps the owner that numbers the requests on its state, or §2.8 exempts
+    `ErrRevoked`. Until then T9.2's `Revoked` criterion is not met.
