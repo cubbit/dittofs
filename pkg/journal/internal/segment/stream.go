@@ -1566,6 +1566,12 @@ func (s *Stream) leaveDrain() {
 // appendParkHook is the test hook at Append's loop top; see the comment at
 // its call site. A check that parks there must nil it before it returns,
 // or every later append of the process parks with it.
+//
+// decision: the hook is a plain package var with no lock of its own: no test
+// in this package runs in parallel, so one setter at a time is its only
+// writer. It moves onto the stream as a per-instance field the first check
+// that needs two streams parked at once — for its clear-on-Close cleanup
+// order moves with it.
 var appendParkHook func()
 
 // Room returns the payload bytes the active segment can still take, the same
