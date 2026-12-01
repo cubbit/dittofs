@@ -162,6 +162,11 @@ type Model struct {
 	// crashed is set between Crash and Reopen.
 	crashed bool
 
+	// readOnly is set once the journal refused a call as read-only, and
+	// cleared by Reopen: the journal enters that state for good, and only
+	// closing and opening it again leaves it.
+	readOnly bool
+
 	// forgotten are, per file a forget dropped, the versions and extents of its
 	// unsynced writes and fills: records the journal's segment still holds, which a
 	// failed window drops and reports as it does any other, until a restart.

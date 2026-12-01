@@ -119,6 +119,11 @@ func (m *Model) Reserve(tag shareTag, n int64, writes int, err error) (*Reserved
 			return nil, m.mismatch(op, fileID{}, "returned %v for an ask of %d bytes and %d writes, want ErrInvalidExtent", err, n, writes)
 		}
 		return nil, nil
+	}
+	if done, mis := m.readOnlyAnswer(op, fileID{}, err); done {
+		return nil, mis
+	}
+	switch {
 	case limitRefused(err):
 		_, mis := m.versionAnswer(op, fileID{}, err, m.heldVersions(), uint64(writes))
 		return nil, mis

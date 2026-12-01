@@ -322,3 +322,58 @@ func TestAdvanceRunsTheTimersSync(t *testing.T) {
 	}
 	t.Fatal("no sync within the deadline of the clock moving: the timer never ran")
 }
+
+// stoppedStream is the shortest sequence the fuzz target found that stops a
+// stream: the tear ends one segment, the roll after it leaves the next one
+// marked as following a failure, and the failed window ends that one before
+// any sync of it succeeded, a second segment in a row, so the journal turns
+// read-only. The last write, through the other share, is refused for it.
+var stoppedStream = []model.Step{
+	{Op: model.OpWrite, Share: 0, File: 1, Len: 1},
+	{Op: model.OpReopen},
+	{Op: model.OpWrite, Share: 1, File: 3, Len: 1},
+	{Op: model.OpTornWrite, Off: 1},
+	{Op: model.OpRepack},
+	{Op: model.OpWrite, Share: 1, File: 3, Len: 1},
+	{Op: model.OpWrite, Share: 0, File: 1, Len: 1},
+	{Op: model.OpFailWindow},
+	{Op: model.OpWrite, Share: 1, File: 3, Len: 1},
+	{Op: model.OpSync, Share: 1, File: 3},
+	{Op: model.OpWrite, Share: 0, File: 0, Len: 1},
+}
+
+// A journal whose stream stopped refuses every later appending call as
+// read-only, through either share, until it is opened again, and the model
+// takes the first refusal as the journal entering that state.
+func TestAStoppedStreamTurnsTheJournalReadOnly(t *testing.T) {
+	open, _ := ModelTargets(t)
+	tgt, done, err := open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer done()
+	r := model.StartRun(t.Context(), tgt, model.New(), true)
+	after := []model.Step{
+		{Op: model.OpWrite, Share: 1, File: 3, Len: 1},
+		{Op: model.OpTruncate, Share: 0, File: 1},
+		{Op: model.OpDeallocate, Share: 0, File: 1, Len: 1},
+		{Op: model.OpClone, Share: 0, File: 1, Len: 1},
+		{Op: model.OpRead, Share: 0, File: 1, Len: 1},
+		{Op: model.OpFill, Share: 0, File: 1, Off: 4, Len: 1, Pick: 255},
+		{Op: model.OpReserve, Share: 0, Off: 1024, Len: 1},
+		{Op: model.OpDelete, Share: 0, File: 1},
+		{Op: model.OpRepack},
+		{Op: model.OpForget, Share: 1},
+		{Op: model.OpSync, Share: 0, File: 1},
+		{Op: model.OpReopen},
+		{Op: model.OpWrite, Share: 0, File: 0, Len: 1},
+	}
+	for i, s := range slices.Concat(stoppedStream, after) {
+		if err := r.Step(s); err != nil {
+			t.Fatalf("step %d %+v: %v", i, s, err)
+		}
+		if err := r.Compare(); err != nil {
+			t.Fatalf("compare after step %d %+v: %v", i, s, err)
+		}
+	}
+}

@@ -96,7 +96,7 @@ func (m *Model) Reopen(floor version) error {
 	if floor.Compare(m.issued) < 0 {
 		return m.misuse("reopen", fileID{}, "floor %v is below %v, a version already issued; pass the floor the journal opened with", floor, m.issued)
 	}
-	m.crashed = false
+	m.crashed, m.readOnly = false, false
 	m.limit, m.limited = version{}, false
 	m.floor = floor
 	for _, f := range m.files {

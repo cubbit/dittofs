@@ -619,6 +619,12 @@ func (r *Run) step(s Step) error {
 	case OpRepack:
 		err := r.tgt.Repack(ctx)
 		r.s.seen("Repack", err)
+		// A pass that re-appends a record is refused once the journal is
+		// read-only. Which records a pass moves is the journal's to see, not
+		// the caller's, so the model requires no refusal.
+		if m.refusedReadOnly(err) {
+			return nil
+		}
 		if err != nil {
 			return m.mismatch("repack", journal.FileID{}, "returned %v", err)
 		}
@@ -682,6 +688,15 @@ func (r *Run) step(s Step) error {
 		if errors.As(err, &ns) {
 			// The headroom is spent: the tag stays whole, as the journal says.
 			r.idle.forgets++
+			return nil
+		}
+		// A forget appends its record, so the journal refuses it as
+		// read-only, and the tag stays whole. A tag with no file, no record
+		// byte in any segment and no deferred loss appends none and is
+		// answered nil; whether a segment still carries the tag's records is
+		// the journal's to see, not the caller's, so the model requires no
+		// refusal.
+		if m.refusedReadOnly(err) {
 			return nil
 		}
 		if err != nil {
