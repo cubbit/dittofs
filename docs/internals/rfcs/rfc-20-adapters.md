@@ -3926,6 +3926,12 @@ encrypted SMB message, the inner one. A connection with no transform has no
 - **In place.** Encryption and signing, where a protocol wraps the whole
   message, read every byte: they are the one copy the data path makes, and both
   directions write into the buffer they read from, never a further one.
+  A reply with lent segments (§5.3) is signed in its first part, where its
+  header lies, moving only the reply's own bytes after it (`GrowHead`); a
+  checksum reads each part where it lies; a seal first joins the segments
+  into the reply's own buffer (`Join`), in the room its reservation already
+  counts for them, and seals there: the one copy, since sealing a segment
+  where it lies would encrypt a buffer the reply only borrows.
 - Each transform is tested on its own with the specifications' test vectors
   (MS-SMB2 and RFC 3961 publish them), and the pipeline's tests run every
   message kind through each transform and back.
@@ -4298,6 +4304,9 @@ func (b *Buf) Recharge(to *Budget) error                     // RFC 24 §4.3: th
 func (b *Buf) Charge() int64                                 // RFC 24 §4.3: the whole charge, class capacity and per-request overhead, which the hold floor counts
 func (b *Buf) Attach(seg *Buf)                               // §5.3: ends b's current segment and lends seg as the next one, a READ's data, never copied; what b appends after it starts a new segment
 func (b *Buf) AppendBuffers(dst net.Buffers) net.Buffers     // §6.2: b's bytes in order, its own and every segment Attach lent, appended to dst with no copy: what the writer gathers into its one net.Buffers write, the framing aside
+func (b *Buf) Head() []byte                                  // §5.5: b's first part, the bytes before its first Attach, or B when it never attached: where a reply's header lies
+func (b *Buf) GrowHead(n int) bool                           // §5.5: the first part n bytes longer, b's own bytes after it moved n along its array, no segment moved; false, nothing changed, without the room
+func (b *Buf) Join() bool                                    // §5.5: b one part, B, its segments copied into its own array in send order, still retained to its release; false, nothing changed, without the room
 ```
 
 - **Each `Server` builds its own.** `core` builds a `BufPool` over each budget
