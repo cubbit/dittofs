@@ -76,6 +76,9 @@ type plan struct {
 	size  int64
 	sum   []byte
 	exact bool
+	// stored is set, under Put.mu, once an Attempt that sent this plan
+	// returned nil: its bytes reached the store and were checked.
+	stored bool
 }
 
 // Attempt is one try: it measures when it must, then sends the header and each
@@ -112,13 +115,13 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	if errors.Is(err, remote.ErrCorrupt) {
 		// decision: the plan is dropped only while it is, by identity, still
 		// the one this Attempt sent, so a slow try failing late cannot drop a
-		// plan a later try measured after an earlier drop, and only while its
-		// header is not, by identity, the one stored: a plan whose bytes the
-		// store took and checked is right, so an older try's corruption in
+		// plan a later try measured after an earlier drop, and only while no
+		// Attempt of it has stored the block: a plan whose bytes the store took
+		// and checked is right, so an older try's corruption in
 		// transit says nothing against it. Drop it on every ErrCorrupt if a
 		// store can report a block stored that it did not check.
 		p.mu.Lock()
-		if p.plan == pl && p.stored != pl.h {
+		if p.plan == pl && !pl.stored {
 			p.plan = nil
 		}
 		p.mu.Unlock()
@@ -131,12 +134,14 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	}
 
 	p.mu.Lock()
+	pl.stored = true
 	if p.stored == nil {
 		p.stored = pl.h
 	}
 	// An older try's ErrCorrupt landing after the store took this plan's
-	// block, but before p.stored named it, dropped the plan: keep it again.
-	if p.plan == nil && p.stored == pl.h {
+	// block, but before this Attempt marked it stored, dropped the plan: keep
+	// it again, unless a later try has planned since.
+	if p.plan == nil {
 		p.plan = pl
 	}
 	p.mu.Unlock()
@@ -170,7 +175,12 @@ func (p *Put) planned(ctx context.Context, buf []byte, took *time.Duration) (*pl
 		return nil, err
 	}
 	p.mu.Lock()
-	p.plan = pl
+	// A stored plan put back while this one was measured stays the kept one.
+	if p.plan == nil {
+		p.plan = pl
+	} else {
+		pl = p.plan
+	}
 	p.mu.Unlock()
 	return pl, nil
 }

@@ -531,7 +531,7 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   into the census), run when a `LengthOf` is unknown or `Checksum` is not None; the CRC32C sum as
   the header's CRC combined with each body's; the MD5 sum over the header and the bodies, in a pass
   of its own once every length is known, declared or measured; the plan kept across `Attempt`s, behind D8's
-  slot, and dropped after `ErrCorrupt`; `MeasuringPass` once per plan measured (D7); the CPU token
+  slot, and dropped after `ErrCorrupt` unless it has already stored the block; `MeasuringPass` once per plan measured (D7); the CPU token
   on every pass. `export_test.go`'s pauses as a plan starts, holding the slot, and as an `Attempt` starts to wait for it, set per instance. Consumed by
   T6.5 and T6.8.
 - **Acceptance criteria:**
@@ -540,7 +540,7 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   - In modes None, CRC32C and MD5 of the in-memory store, under the empty chain and zstd, a
     block is stored and the store's own check of the sum passes (R25, R26).
   - A second `Attempt` ranges `src` once; after an `Attempt` ending in `ErrCorrupt` the next
-    measures again (R27).
+    measures again, unless the plan has already stored the block (R27).
   - Two `Attempt`s of one `Put` overlap under `-race` with no race reported, and both send
     identical bytes (R28, R29).
 - **Tests:** the combine: a property test over seeded random strings and every split point of

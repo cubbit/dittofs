@@ -535,8 +535,8 @@ func TestAStoredPlanSurvivesALateCorruption(t *testing.T) {
 }
 
 // A plan that stored the block is kept even when an older Attempt's
-// remote.ErrCorrupt drops it between the store taking the block and the
-// storing Attempt returning: the first Attempt held before its put, the
+// remote.ErrCorrupt drops it before the storing Attempt returns: the first
+// Attempt held before its put, the
 // second held after the store took its put, the first failing with a byte
 // flipped in transit, then the second returning, and a third Attempt does
 // not measure.
@@ -574,6 +574,55 @@ func TestAStoredPlanDroppedBeforeItsAttemptReturnsIsKept(t *testing.T) {
 	}
 }
 
+// A second plan that stored the block is kept too: the first Attempt's late
+// corruption drops plan A before its storing Attempt, the second, returns; a
+// third measures and stores plan B, returning after the second; and a fourth
+// sending B, failing with a byte flipped in transit, leaves B kept, so a
+// fifth does not measure.
+func TestASecondStoredPlanSurvivesALateCorruption(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newMeasureRig(t, remote.ChecksumCRC32C)
+	hold, after, afterB := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	r.st.hold = map[int]chan struct{}{0: hold}
+	r.st.after = map[int]chan struct{}{1: after, 2: afterB}
+	r.st.flip = map[int]bool{0: true, 3: true}
+	r.st.read = make(chan int, 8)
+	cs := chunks(3, 2000)
+	name := nameOf(r.pin, cs)
+	p := r.s.NewPut(name, testNonce, r.pin, seq(cs))
+
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the first Attempt's body to be read")
+	go func() { second <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the second Attempt's body to be read")
+	close(hold)
+	if err := within(t, first, "the first Attempt to return"); !errors.Is(err, remote.ErrCorrupt) {
+		t.Fatalf("first Attempt = %v, want remote.ErrCorrupt", err)
+	}
+	third := make(chan error, 1)
+	go func() { third <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the third Attempt's body to be read")
+	close(after)
+	if err := within(t, second, "the second Attempt to return"); err != nil {
+		t.Fatalf("second Attempt: %v", err)
+	}
+	close(afterB)
+	if err := within(t, third, "the third Attempt to return"); err != nil {
+		t.Fatalf("third Attempt: %v", err)
+	}
+	if err := p.Attempt(t.Context(), remote.Meter{}); !errors.Is(err, remote.ErrCorrupt) {
+		t.Fatalf("fourth Attempt, a byte flipped in transit = %v, want remote.ErrCorrupt", err)
+	}
+	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+		t.Fatalf("fifth Attempt: %v", err)
+	}
+	if got := r.rec.measured(); got != 2 {
+		t.Errorf("%d measuring passes recorded, want 2: plan B, stored by the third Attempt, kept", got)
+	}
+}
+
 // A chunk whose length is declared, after one whose length is not, is
 // measured too: zstd declines the random first chunk, so its census is empty,
 // and compresses the second, whose length the pin declares, so the census
@@ -587,6 +636,8 @@ func TestADeclaredChunkAfterAnUndeclaredOneIsMeasured(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Encode of chunk 1: %v", err)
 	}
+	// declare stands in for a chain that declares a length for some sizes
+	// and not others, which no registered transform is yet.
 	pin := &faultyPin{Attempt: r.pin, declare: map[int]int{2000: len(body)}}
 	name := nameOf(pin, cs)
 	if err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
