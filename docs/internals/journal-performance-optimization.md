@@ -1114,7 +1114,7 @@ the head put empty `c.mu` crossings back, on the VM, n=20, 4k w16-s1 p99: in `Wr
 737). Neither returns to base. What base still had ahead of `AppendRoll` is the whole section
 under `c.mu`, not an empty crossing; that is not tested.
 
-**Built: the drain's leave takes no lock above zero.** `Stream.pending` is an atomic; it rises
+**Built, then reverted: the drain's leave takes no lock above zero.** `Stream.pending` is an atomic; it rises
 under `appendMu` as before, and a leave drops it with no lock, taking `appendMu` only when it
 empties the drain, to broadcast. A seal and the end's notifier read the count under the lock
 and park in the same hold, so the broadcast, which waits for that lock, finds them parked: no
@@ -1164,7 +1164,75 @@ Pooling the two VM runs, n=40, 4k w16-s1 p99: base 589, head 756 (+28%, p=0.000)
 (+18% against base, p=0.047; −8% against the head, p=0.033). The fix takes back about a third
 of the rise; it does not reach base.
 
-**Owed: the reference host**, n=10 interleaved, base, head, fix and the two diagnostic builds.
-If the fix also falls short there, what is left is the two crossings of `appendMu` a write cannot
-drop on its own; the combining append (iteration 4) is the lever that removes them, one
-crossing for a batch of same-stream writes.
+**The reference host, and the revert.** n=10 interleaved, the lock-free leave against the lanes
+alone: at 16 Ps it lowered 4k w16-s1 p99 (142.9 → 124.5 µs, −13%, p=0.000) and ns/op (−10% at
+4k, −6% at 64k), and left 64k w16-s1 p99 where it was (285 → 283 µs, ~). At `-cpu 4` it raised
+the p99 it was built to lower: 4k w16-s1 179 → 211 µs (+18%), 64k 552 → 606 µs (+10%), both
+p=0.000. J1 4k-nosync moved −2% (`WriteSequential`) and +3% (`Streams1`, p=0.029). It does not
+beat the lanes alone on the rows it was aimed at, so it is reverted; the PR's code is the lanes
+and the ring again.
+
+**The refill is not the tail: refuted by tagging each write.** A temporary build (never
+committed) tagged every timed write of `WriteCostNull` 4k and 64k w16-s1 with its admission path
+(admitted on the lane, a dry lane sent to the section, a lane that fell through for another
+reason), whether its section refilled the lane, and its time in each part of the write: the
+domain lock, `Take`, `c.mu`'s wait and hold, `appendMu`'s wait and hold at the reservation and at
+the completion, a park on a running seal, a roll, and the rest. VM, 4 vCPUs, n=6 interleaved
+against base with the same instrumentation:
+
+| VM, per run of 50,000 writes | base 4k | lanes 4k | base 64k | lanes 64k |
+| --- | --- | --- | --- | --- |
+| writes admitted on the lane | — | 98.3% | — | 97.8% |
+| dry-lane writes (refills among them) | — | 1.6% (1.5%) | — | 1.6% (1.5%) |
+| chance a refilling write is in the slowest 1% | — | 0.8% | — | 1.2% |
+| dry-lane writes another writer's refill beat (share in the slowest 1%) | — | 0.12% (10%) | — | 0.04% (2%) |
+| writes whose `Take` exceeds 300 µs | 114 | 52 | 148 | 66 |
+| writes whose completion wait on `appendMu` exceeds 300 µs | 61 | 172 | 287 | 394 |
+| writes whose unlocked part of `AppendRoll` exceeds 300 µs | 185 | 416 | 616 | 870 |
+| writes whose time after `AppendRoll` (`Wrote`, publish, `Claimed`) exceeds 300 µs | 504 | 136 | 649 | 252 |
+
+A write that refills its lane is no likelier to be in the p99 set than any other write. The
+few that found the lane dry while another writer refilled it are likelier, but they are 60 writes
+a run, about six of the 500 slowest; `Take` waits less on the lanes than on base. The candidate fixes the hypothesis
+named — refilling ahead of a low-water mark, a single-flight refill — would change writes that
+are not in the tail, and are not built. The unlocked part of `AppendRoll` includes the
+`leaveDrain` crossing of `appendMu` and `Set.AddRecord`; on the VM its long values are mostly a
+writer waiting for a P (sixteen writers on four). The instrumented runs did not reproduce the
+VM's p99 rise itself (median of six, 4k: base 687, lanes 648 µs), so on this box the tagging
+locates where time moved, not why the host's p99 rose.
+
+**Where the host's tail moved: `appendMu`, as lock waits.** The host's traces of 64k w16-s1
+(one run each, 16 Ps; p99 base 196, lanes 246, lock-free leave 245 µs), stalls over 100 µs by
+site:
+
+| Stalls over 100 µs | base | lanes | lock-free leave |
+| --- | --- | --- | --- |
+| `c.mu` (`Take`, `Wrote`, `Claimed`) | 66 | 1 | 0 |
+| the lane's lock (`takeLane`) | — | 3 | 5 |
+| `appendMu` at the reservation | 400 | 457 | 559 |
+| `appendMu` at the completion | 143 | 294 | 399 |
+| `appendMu` in `leaveDrain` | 51 | 153 | — |
+| park on a running seal (cond wait, both sites) | 129 | 181 | 109 |
+
+Of the lanes' `appendMu` stalls over 100 µs at the reservation and the completion, 68–76% of the time is spent waiting for the lock, not for a
+P. The writers' unblocks fall from 41,551 to 22,439 (17,633 with the lock-free leave) while the
+p50 from an unblock to running rises from 6.5 to 10.7 µs. The hold times did not grow (tagged on
+the VM, median hold at the reservation 0.12 → 0.08 µs, at the completion 0.25 → 0.21 µs).
+
+**The reading, not yet tested on the host.** Sixteen writers on one stream form a closed
+loop whose one serial section is `appendMu`. On base a writer also queued at `c.mu`, three
+times a write, with a real hold each time; the lanes took that queue away, so the writers that
+waited there now wait at `appendMu`, the one mutex left, and `sync.Mutex` lets a running writer
+take it ahead of a woken waiter until that waiter has waited 1 ms. More waiters at an unfair
+lock lowers the mean and lengthens the tail, which is what every box shows at w16-s1. The
+lock-free leave fits the same reading: one crossing fewer makes each writer's loop faster, so
+more of them arrive at the other two crossings at once — at 16 Ps the throughput gain wins,
+at 4 the extra arrivals do. It also explains why the diagnostic builds' empty `c.mu`
+crossings returned nothing: an empty crossing holds no one, so no queue forms there.
+
+**Owed before any fix.** The per-write tagging run on the host (base and the lanes at 16 and 4
+Ps, both instrumented alike), to confirm the tail's writes there wait at `appendMu` and not on a
+refill. If it does, nothing in the admission can return the tail without putting a queue back
+in front of the stream; the lever is fewer crossings of `appendMu` per write, which is the
+combining append (iteration 4): one crossing for a batch of same-stream writes, so the queue a
+lock holds shrinks rather than moves.
