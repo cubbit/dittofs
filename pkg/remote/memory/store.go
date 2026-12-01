@@ -18,6 +18,7 @@ import (
 	"hash"
 	"hash/crc32"
 	"io"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -88,27 +89,23 @@ const readChunk = 32 << 10
 // Put reads body once, as a stream of exactly size bytes, checking ctx before
 // each read, verifies sum over it in the store's mode, and only then stores it
 // under name, replacing any block there. A put that fails stores nothing and
-// leaves a block already under name as it was. A stream shorter or longer than
-// size is remote.ErrInvalid; a sum that does not match is remote.ErrCorrupt. A
+// leaves a block already under name as it was. No body, or a stream shorter
+// or longer than size, is remote.ErrInvalid; a sum that does not match is
+// remote.ErrCorrupt. A
 // cancelled ctx or a failing reader is returned as itself. In
 // remote.ChecksumNone mode sum is not read.
 func (s *Store) Put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
 	defer s.enter("put", name)()
 
-	if size < 0 {
-		return fmt.Errorf("memory: put of %d bytes: %w", size, remote.ErrInvalid)
+	if err := s.refusePut(body, size, sum); err != nil {
+		return err
 	}
 
 	if err := s.open("Put"); err != nil {
 		return err
 	}
 
-	// A sum missing or of the wrong length is the caller's error, not a
-	// mismatch over the body, so it is refused before a byte is read.
 	h := s.hash()
-	if h != nil && len(sum) != h.Size() {
-		return fmt.Errorf("memory: put with a %d-byte checksum, want %d: %w", len(sum), h.Size(), remote.ErrInvalid)
-	}
 
 	// The buffer grows as the body is read, never from size, so a size the
 	// body does not back allocates nothing. One byte past size shows a stream
@@ -192,6 +189,12 @@ func (s *Store) Get(ctx context.Context, name remote.Name, r remote.Range) (_ io
 		return nil, remote.StoredSum{}, err
 	}
 
+	// A range of no bytes is the caller's error, refused before the block or
+	// the context is looked at, as a store refuses it before any request.
+	if emptyRange(r) {
+		return nil, remote.StoredSum{}, fmt.Errorf("memory: get of %+v: %w", r, remote.ErrInvalid)
+	}
+
 	if err := ctx.Err(); err != nil {
 		return nil, remote.StoredSum{}, err
 	}
@@ -207,14 +210,39 @@ func (s *Store) Get(ctx context.Context, name remote.Name, r remote.Range) (_ io
 	b := o.body
 	if r != (remote.Range{}) {
 		size := int64(len(b))
-		if r.Off < 0 || r.Len <= 0 || r.Len > size-r.Off {
+		if r.Len > size-r.Off {
 			return nil, remote.StoredSum{}, fmt.Errorf("memory: get of %+v of a %d-byte block: %w", r, size, remote.ErrInvalid)
 		}
 
 		b = b[r.Off : r.Off+r.Len]
 	}
 
-	return &reader{Reader: bytes.NewReader(bytes.Clone(b)), done: done}, remote.StoredSum{}, nil
+	return &reader{r: bytes.NewReader(bytes.Clone(b)), done: done}, remote.StoredSum{}, nil
+}
+
+// refusePut is the caller's error a put of body, size and sum is refused
+// with before a byte of it is read, or nil. A sum missing or of the wrong
+// length is the caller's error, not a mismatch over the body.
+func (s *Store) refusePut(body io.Reader, size int64, sum []byte) error {
+	if size < 0 {
+		return fmt.Errorf("memory: put of %d bytes: %w", size, remote.ErrInvalid)
+	}
+
+	if noBody(body) {
+		return fmt.Errorf("memory: put with no body: %w", remote.ErrInvalid)
+	}
+
+	if h := s.hash(); h != nil && len(sum) != h.Size() {
+		return fmt.Errorf("memory: put with a %d-byte checksum, want %d: %w", len(sum), h.Size(), remote.ErrInvalid)
+	}
+
+	return nil
+}
+
+// emptyRange reports whether r asks for no bytes, or for bytes before the
+// block's start: never the zero Range, which is the whole block.
+func emptyRange(r remote.Range) bool {
+	return r != (remote.Range{}) && (r.Off < 0 || r.Len <= 0)
 }
 
 // Close marks the store closed: every later call but Close is refused with
@@ -231,4 +259,13 @@ func (s *Store) open(call string) error {
 	}
 
 	return nil
+}
+
+// noBody reports whether body is missing for a put: nil, or a nil pointer.
+func noBody(body io.Reader) bool {
+	if body == nil {
+		return true
+	}
+	v := reflect.ValueOf(body)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }

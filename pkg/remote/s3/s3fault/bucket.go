@@ -3,7 +3,6 @@ package s3fault
 import (
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"fmt"
 	"net/http"
 	"strings"
@@ -31,8 +30,8 @@ type Bucket struct {
 // skips or fails as LocalStack does when the endpoint is unset.
 func FreshBucket(tb testing.TB) *Bucket {
 	tb.Helper()
-	endpoint, roots := LocalStack(tb)
-	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}
+	endpoint, transport := LocalStack(tb)
+	tr := transport()
 	tb.Cleanup(tr.CloseIdleConnections) // runs after the bucket's removal
 	b := &Bucket{
 		// rand.Text is base32, so lowered it is a valid bucket name.

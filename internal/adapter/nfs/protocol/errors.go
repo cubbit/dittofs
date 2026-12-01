@@ -8,8 +8,7 @@ import (
 
 // ErrorTable is a program's error table at fault: a procedure its table lacks
 // answered PROC_UNAVAIL, arguments that do not decode GARBAGE_ARGS, a
-// security flavour the share refuses, answered AUTH_ERROR AUTH_TOOWEAK, the
-// three with no result after the RPC header, which carries them; and
+// security flavour the share refuses, answered AUTH_ERROR AUTH_TOOWEAK; and
 // ErrMoved and ErrDraining with no reply at all: an error is final to the
 // application, and an unanswered request is replayed after the reconnect (RFC
 // 20 section 3.1).
@@ -28,9 +27,8 @@ func ErrorTable(fault core.Status, rows ...core.ErrorRow) *core.ErrorTable {
 		{
 			Err:    core.ErrNotSupported,
 			Status: core.Status(wire.StatusAccept | wire.AcceptProcUnavail),
-			Alone:  true,
 		},
-		{Err: core.ErrDecode, Status: core.Status(wire.StatusAccept | wire.AcceptGarbageArgs), Alone: true},
+		{Err: core.ErrDecode, Status: core.Status(wire.StatusAccept | wire.AcceptGarbageArgs)},
 		{Err: core.ErrMoved, NoReply: true},
 		{Err: core.ErrDraining, NoReply: true},
 		// decision: a flavour the share refuses is answered AUTH_ERROR
@@ -40,7 +38,7 @@ func ErrorTable(fault core.Status, rows ...core.ErrorRow) *core.ErrorTable {
 		// that diagnostic is the whole reason for the choice (RFC 21 section
 		// 10). Revisit if a supported NFSv3 client is shown to handle
 		// AUTH_TOOWEAK worse than NFS3ERR_ACCES.
-		{Err: vfs.ErrWrongSecurity, Status: core.Status(wire.StatusAuth | wire.AuthTooWeak), Alone: true},
+		{Err: vfs.ErrWrongSecurity, Status: core.Status(wire.StatusAuth | wire.AuthTooWeak)},
 		{Err: core.ErrNotLast, Status: fault},
 		{Err: core.ErrTooManyPending, Status: fault},
 		{Err: core.ErrCancelled, Status: fault},

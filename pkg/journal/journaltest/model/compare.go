@@ -37,14 +37,17 @@ type markerKey struct {
 	kind journal.ChangeKind
 	ext  extent
 	ver  version
+	// clone is a clone target's spec; zero for every other kind.
+	clone journal.CloneSpec
 }
 
 // String prints the marker as the caller names it: truncate [5,EOF) @v2.
 func (k markerKey) String() string {
 	name := map[journal.ChangeKind]string{
-		journal.ChangeTruncate:   "truncate",
-		journal.ChangeDeallocate: "deallocate",
-		journal.ChangeDelete:     "delete",
+		journal.ChangeTruncate:    "truncate",
+		journal.ChangeDeallocate:  "deallocate",
+		journal.ChangeDelete:      "delete",
+		journal.ChangeCloneTarget: "clone target",
 	}[k.kind]
 	if name == "" {
 		name = "marker"
@@ -63,7 +66,7 @@ type observation struct {
 	since    []sinceView // what Since yields, from each version read
 	hasIndex bool        // whether the view served the index at all
 	bits     []indexRun  // the index's held bytes, disjoint
-	idxMark  []markerKey // the index's markers, with no kind
+	idxMark  []markerKey // the index's markers: no kind, a clone target's spec
 }
 
 // heldSpan is a stretch of held bytes a read served at one version: data
@@ -272,20 +275,7 @@ func (m *Model) Compare(ctx context.Context, tag shareTag, v View) error {
 		}
 	}
 
-	wantFiles, wantDirty := map[fileID]bool{}, map[fileID]bool{}
-	for _, id := range ids {
-		f := m.files[id]
-		if f.tag != tag {
-			continue
-		}
-		st := derive(f, all)
-		if st.holds() || len(st.markers) > 0 {
-			wantFiles[id] = true
-		}
-		if st.dirty() {
-			wantDirty[id] = true
-		}
-	}
+	wantFiles, wantDirty := m.listed(tag)
 	gotFiles, gotDirty := map[fileID]bool{}, map[fileID]bool{}
 	for id := range v.Files() {
 		gotFiles[id] = true
@@ -300,6 +290,25 @@ func (m *Model) Compare(ctx context.Context, tag shareTag, v View) error {
 		return m.mismatch(op, fileID{}, "share %d: DirtyFiles %s", tag, d)
 	}
 	return nil
+}
+
+// listed returns the files of share tag the model says Files lists, and those
+// it says DirtyFiles lists.
+func (m *Model) listed(tag shareTag) (files, dirty map[fileID]bool) {
+	files, dirty = map[fileID]bool{}, map[fileID]bool{}
+	for id, f := range m.files {
+		if f.tag != tag {
+			continue
+		}
+		st := derive(f, all)
+		if st.holds() || len(st.markers) > 0 {
+			files[id] = true
+		}
+		if st.dirty() {
+			dirty[id] = true
+		}
+	}
+	return files, dirty
 }
 
 func setDiff(want, got map[fileID]bool) string {
@@ -546,7 +555,11 @@ func (o *observation) addIndex(entries []journal.IndexEntry) error {
 			exts = append(exts, e.Extent)
 			o.bits = append(o.bits, indexRun{e.Extent, indexByte{e.Version, e.Offloaded}})
 		case journal.EntryMarker:
-			o.idxMark = append(o.idxMark, markerKey{0, e.Extent, e.Version})
+			k := markerKey{ext: e.Extent, ver: e.Version}
+			if e.Clone != nil {
+				k.clone = *e.Clone
+			}
+			o.idxMark = append(o.idxMark, k)
 		}
 	}
 	slices.SortFunc(o.bits, func(a, b indexRun) int { return cmp.Compare(a.ext.Off, b.ext.Off) })
@@ -557,7 +570,9 @@ func (o *observation) addIndex(entries []journal.IndexEntry) error {
 func readSince(ctx context.Context, id fileID, v View, from version) (sinceView, error) {
 	sv := sinceView{from: from}
 	var last version
-	var named int64 // bytes the writes so far name, none twice
+	var named int64     // bytes the writes so far name, none twice
+	var extentSeen bool // an extent of version last came already
+	var lastOff int64   // the offset of the last extent of version last
 	for c, err := range v.Since(ctx, id, from) {
 		if err != nil {
 			return sv, fmt.Errorf("Since from %s: %w", fmtVersion(from), err)
@@ -565,7 +580,26 @@ func readSince(ctx context.Context, id fileID, v View, from version) (sinceView,
 		if c.Version.Compare(last) < 0 {
 			return sv, fmt.Errorf("Since from %s yields %s after %s, out of version order", fmtVersion(from), fmtVersion(c.Version), fmtVersion(last))
 		}
+		if c.Version != last {
+			extentSeen, lastOff = false, 0
+		}
 		last = c.Version
+		// Within one version the markers come before the extents, and the
+		// extents in offset order.
+		switch {
+		case c.Kind == journal.ChangeWrite && extentSeen && c.Extent.Off < lastOff:
+			return sv, fmt.Errorf("Since from %s yields %s at %s after offset %d of the same version, out of offset order", fmtVersion(from), fmtExtent(c.Extent), fmtVersion(c.Version), lastOff)
+		case c.Kind == journal.ChangeWrite:
+			extentSeen, lastOff = true, c.Extent.Off
+		// decision: a loss is exempt from the markers-first rule. The index
+		// sorts a loss held at the copy among the markers, but a record that
+		// fails to verify during the iteration is yielded as its losses in
+		// the write's place, which is after the version's earlier extents.
+		// Withdraw it if the journal yields those losses ahead of the
+		// extents of their version.
+		case extentSeen && c.Kind != journal.ChangeLoss:
+			return sv, fmt.Errorf("Since from %s yields a marker of kind %d at %s [%s] after an extent of the same version, markers come first", fmtVersion(from), c.Kind, fmtVersion(c.Version), fmtExtent(c.Extent))
+		}
 		switch c.Kind {
 		case journal.ChangeWrite:
 			if c.Extent.Len <= 0 || c.Extent.Len > maxObserved || named+c.Extent.Len > maxObserved {
@@ -584,7 +618,12 @@ func readSince(ctx context.Context, id fileID, v View, from version) (sinceView,
 			named += c.Extent.Len
 			sv.writes = append(sv.writes, sinceRun{c.Extent, sinceByte{c.Version, c.Mtime}})
 		case journal.ChangeTruncate, journal.ChangeDeallocate, journal.ChangeDelete:
-			sv.markers = append(sv.markers, markerKey{c.Kind, c.Extent, c.Version})
+			sv.markers = append(sv.markers, markerKey{kind: c.Kind, ext: c.Extent, ver: c.Version})
+		case journal.ChangeCloneTarget:
+			if c.Clone == nil {
+				return sv, fmt.Errorf("Since from %s yields a clone target at %s with no spec", fmtVersion(from), fmtVersion(c.Version))
+			}
+			sv.markers = append(sv.markers, markerKey{c.Kind, c.Extent, c.Version, *c.Clone})
 		default:
 			return sv, fmt.Errorf("Since from %s yields a change of kind %d, which the model never makes", fmtVersion(from), c.Kind)
 		}
@@ -708,7 +747,7 @@ func differ(o *observation, st *fileState, ceiling version) string {
 	}
 	var wantIdx []markerKey
 	for _, r := range st.markers {
-		wantIdx = append(wantIdx, markerKey{0, r.ext, r.ver})
+		wantIdx = append(wantIdx, markerKey{ext: r.ext, ver: r.ver, clone: r.clone})
 	}
 	if d := markersDiffer("the index", o.idxMark, wantIdx); d != "" {
 		return d
@@ -787,7 +826,7 @@ func sinceDiffers(sv sinceView, held []extent, st *fileState) string {
 	var markers []markerKey
 	for _, r := range st.markers {
 		if r.ver.Compare(sv.from) > 0 {
-			markers = append(markers, markerKey{changeKind(r.kind), r.ext, r.ver})
+			markers = append(markers, markerKey{changeKind(r.kind), r.ext, r.ver, r.clone})
 		}
 	}
 	return markersDiffer("Since from "+from, sv.markers, markers)

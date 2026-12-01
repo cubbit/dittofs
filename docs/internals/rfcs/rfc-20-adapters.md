@@ -2150,9 +2150,10 @@ it holds — the service counts nothing about holds:
 - **every call carries `vfs.WithHold`**, the most it may wait inside the service
   behind a running clone ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)):
   the request's remaining deadline for NFSv3, NFSv4.0 and NLM; for NFSv4.1, the
-  remaining deadline while fewer than the larger of 1 and a quarter of the
-  session's slots are so waiting, and zero past that, so the session keeps
-  slots moving ([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)); for
+  remaining deadline, with the session's wait gate admitting a wait while fewer
+  than the larger of 1 and a quarter of the session's slots are so waiting, so
+  the session keeps slots moving
+  ([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)); for
   SMB, what is left of the request's hold;
 - **SMB counts per connection, with a floor.** Requests held — waiting in the
   service under `WithHold`, or between re-drives, but not a parked waiting lock
@@ -2799,11 +2800,6 @@ type ErrorRow struct {
 	// attempt's time answers Status now, with no further attempt. nil:
 	// answered Status at once.
 	Hold     func(err error, start time.Time) time.Time
-	// Alone answers Status with what HeaderCodec.Encode writes for it and
-	// nothing after: the row's result is not encoded, as a status outside the
-	// operation's result carries none, an RPC rejection such as NFS's
-	// AUTH_TOOWEAK, PROC_UNAVAIL or GARBAGE_ARGS (RFC 21 §11.5).
-	Alone    bool
 	Status   Status
 }
 func NewErrorTable(fault Status, rows ...ErrorRow) *ErrorTable
@@ -3201,6 +3197,11 @@ func (c *Conn) Keep() (release func())
 // duplicate-request cache keys on.
 func (c *Conn) Remote() netip.Addr
 
+// Local is the address the client reached, unmapped and without its port:
+// the address the socket was accepted on, on a listener bound to the
+// unspecified address too. A callback leaves from it (§3.3).
+func (c *Conn) Local() netip.Addr
+
 // Settings is the settings snapshot this connection loaded at accept, the
 // protocol's whole shape (§3.6); NewConn reads its own from it.
 func (c *Conn) Settings() settings.Settings
@@ -3563,7 +3564,7 @@ is tested once, on its own.
 | --- | --- | --- | --- |
 | everything above the handler | all protocols | `core` | connections, pipeline, compound runner, held requests, middleware, metrics, spans (§2.5); buffers from `pkg/resources` (§6.8) |
 | neutral ↔ wire values | all protocols | `translate` | ACLs and security descriptors ([RFC 19 §5.1](rfc-19-authorization.md#5.1%20One%20translation%2C%20two%20spellings)), access masks, times, file types and modes, `vfs.File` to the attributes each protocol reports |
-| fitting a listing to the client's buffer | `READDIR`, `READDIRPLUS`, NFSv4 `READDIR`, SMB `QUERY_DIRECTORY` | `translate` | `Fit(entries []vfs.DirEntry, budget int, size func(vfs.DirEntry) int) int`: how many entries of the service's page fit; each protocol supplies its encoded size and resumes from the cursor of the last entry sent |
+| fitting a listing to the client's buffer | `READDIR`, `READDIRPLUS`, NFSv4 `READDIR`, SMB `QUERY_DIRECTORY` | `translate` | `Fit(entries []vfs.DirEntry, budget int, size func(vfs.DirEntry) int) int`: how many entries of the service's page fit, ending only where the cursor changes, never inside a run of entries sharing one, and 0 when the first run does not fit, which a protocol answers as a count too small (NFSv3's `NFS3ERR_TOOSMALL`, NFSv4's `NFS4ERR_TOOSMALL`); each protocol supplies its encoded size and resumes from the cursor of the last entry sent |
 | the RPC layer | NFSv3, NFSv4, the auxiliary services | `nfs/protocol`, `nfs/wire` | record marking, the hand-written RPC header (§5.1), AUTH_SYS, `RPCSEC_GSS`, routing by program and version |
 | the XDR codec | every ONC RPC program: NFSv3, NFSv4.x, MOUNT, NLM, NSM | `nfs/wire` | one generated codec (§5.1): its runtime — integers, opaques, strings, bitmaps, discriminated unions, optional data — and the generator that writes each procedure's decoder and encoder from its structs' tags |
 | the SMB2 codec | every command, every dialect | `smb/wire` | one generated codec (§5.1), MS-SMB2 §2.2's layouts: offset and length pairs, padding, chained create and negotiate contexts |
@@ -3931,6 +3932,12 @@ encrypted SMB message, the inner one. A connection with no transform has no
 - **In place.** Encryption and signing, where a protocol wraps the whole
   message, read every byte: they are the one copy the data path makes, and both
   directions write into the buffer they read from, never a further one.
+  A reply with lent segments (§5.3) is signed in its first part, where its
+  header lies, moving only the reply's own bytes after it (`GrowHead`); a
+  checksum reads each part where it lies; a seal first joins the segments
+  into the reply's own buffer (`Join`), in the room its reservation already
+  counts for them, and seals there: the one copy, since sealing a segment
+  where it lies would encrypt a buffer the reply only borrows.
 - Each transform is tested on its own with the specifications' test vectors
   (MS-SMB2 and RFC 3961 publish them), and the pipeline's tests run every
   message kind through each transform and back.
@@ -4303,6 +4310,9 @@ func (b *Buf) Recharge(to *Budget) error                     // RFC 24 §4.3: th
 func (b *Buf) Charge() int64                                 // RFC 24 §4.3: the whole charge, class capacity and per-request overhead, which the hold floor counts
 func (b *Buf) Attach(seg *Buf)                               // §5.3: ends b's current segment and lends seg as the next one, a READ's data, never copied; what b appends after it starts a new segment
 func (b *Buf) AppendBuffers(dst net.Buffers) net.Buffers     // §6.2: b's bytes in order, its own and every segment Attach lent, appended to dst with no copy: what the writer gathers into its one net.Buffers write, the framing aside
+func (b *Buf) Head() []byte                                  // §5.5: b's first part, the bytes before its first Attach, or B when it never attached: where a reply's header lies
+func (b *Buf) GrowHead(n int) bool                           // §5.5: the first part n bytes longer, b's own bytes after it moved n along its array, no segment moved; false, nothing changed, without the room
+func (b *Buf) Join() bool                                    // §5.5: b one part, B, its segments copied into its own array in send order, still retained to its release; false, nothing changed, without the room
 ```
 
 - **Each `Server` builds its own.** `core` builds a `BufPool` over each budget

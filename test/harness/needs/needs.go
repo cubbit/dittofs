@@ -208,8 +208,9 @@ var services = map[string]struct {
 	// covers localhost.localstack.cloud, a public name for 127.0.0.1, and
 	// neither 127.0.0.1 nor localhost when it downloaded its certificate.
 	// It is its own need, so only a suite that reads it needs that name to
-	// resolve, and each endpoint is named whole, so a LOCALSTACK_AUTH_TOKEN
-	// stays out of the cell, and out of a root cell's sudo command line.
+	// resolve, and each endpoint is named whole, so no other LOCALSTACK_
+	// variable is passed on; Environ withholds LocalStack's own credentials
+	// from every process a cell starts.
 	"localstack-https": {prefixes: []string{"LOCALSTACK_HTTPS_ENDPOINT="}, address: "LOCALSTACK_HTTPS_ENDPOINT",
 		local: []string{"LOCALSTACK_HTTPS_ENDPOINT=https://localhost.localstack.cloud:4566"}, parse: urlAddress},
 	"kmip": {prefixes: []string{"DITTOFS_TEST_KMIP"}, address: "DITTOFS_TEST_KMIP_ENDPOINT", enabled: "DITTOFS_TEST_KMIP",
@@ -414,4 +415,13 @@ func probe(name string, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
 	}
 	return out, nil
+}
+
+// Environ is dt's environment, as NAME=value, as every process a cell starts
+// inherits it: without the credentials only dt's services read, which no test
+// or fixture reads.
+func Environ() []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "LOCALSTACK_AUTH_TOKEN=") || strings.HasPrefix(kv, "LOCALSTACK_API_KEY=")
+	})
 }

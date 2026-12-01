@@ -272,7 +272,10 @@ func (h *gssHeader) unprotect() error {
 // refusal such as GARBAGE_ARGS carries no results, so it is signed and never
 // sealed (RFC 20 section 5.5). A denied reply carries no verifier and is
 // sent as it is, so a refusal is never signed under a key nothing proved.
-// Once a DESTROY's reply is signed, its context is deleted.
+// Once a DESTROY's reply is signed, its context is deleted. A reply with
+// lent segments, a READ's data Attach joined to it, has its header in its
+// first part, where it is signed; its segments are checksummed where they
+// lie, and sealed once joined to it.
 func (g *gssStage) Wrap(h core.Header, reply *resources.Buf) error {
 	gh, ok := h.(*gssHeader)
 	if !ok || gh.g == nil {
@@ -281,17 +284,8 @@ func (g *gssStage) Wrap(h core.Header, reply *resources.Buf) error {
 	if gh.cred.Proc == wire.GSSProcDestroy {
 		defer g.table.delete(gh.cred.Handle)
 	}
-	// decision: a reply with lent segments, a READ's data Attach joined to
-	// it, is refused under every service and its connection closed, before
-	// its tail is read as a header: its header lies in a part Wrap does not
-	// reach, and krb5i's checksum and krb5p's seal would need the parts
-	// joined, a copy of the data RFC 20 section 5.5 forbids. Overturned when
-	// a READ row lends its data under RPCSEC_GSS: gss then checksums and
-	// seals the parts where they lie.
-	if len(reply.AppendBuffers(make([][]byte, 0, 1))) != 1 {
-		return errors.New("nfs: RPCSEC_GSS: a reply with lent segments, whose header Wrap cannot sign")
-	}
-	if len(reply.B) < 12 || binary.BigEndian.Uint32(reply.B[8:]) != 0 {
+	head := reply.Head()
+	if len(head) < 12 || binary.BigEndian.Uint32(head[8:]) != 0 {
 		return nil // MSG_DENIED: no verifier to sign
 	}
 	var seq [4]byte
@@ -301,76 +295,106 @@ func (g *gssStage) Wrap(h core.Header, reply *resources.Buf) error {
 		return fmt.Errorf("nfs: RPCSEC_GSS: the reply's verifier: %w", err)
 	}
 	if gh.cred.Proc == wire.GSSProcData && gh.cred.Service != wire.GSSSvcNone &&
-		len(reply.B) >= wire.AcceptedLen && binary.BigEndian.Uint32(reply.B[wire.AcceptedLen-4:]) == wire.AcceptSuccess {
-		reply.B, err = gh.protect(reply.B, mic)
-		return err
+		len(head) >= wire.AcceptedLen && binary.BigEndian.Uint32(head[wire.AcceptedLen-4:]) == wire.AcceptSuccess {
+		return gh.protect(reply, mic)
 	}
-	reply.B, err = wire.PutReplyVerifier(reply.B, wire.AuthGSS, mic)
+	grow := len(mic) + (4-len(mic)%4)%4
+	if !reply.GrowHead(grow) {
+		return fmt.Errorf("nfs: RPCSEC_GSS: a reply with no room for its %d-byte verifier", grow)
+	}
+	head = reply.Head()
+	_, err = wire.PutReplyVerifier(head[:len(head)-grow], wire.AuthGSS, mic)
 	return err
 }
 
 // protect writes the verifier verf into reply, an accepted success under an
 // empty AUTH_NONE verifier, and protects its results at h's service, all in
-// reply's array: the results move once, to where the verifier and the
-// service's head leave them, and are then checksummed or sealed where they
-// lie (RFC 2203 section 5.3.3.4). Its capacity must hold gssReplyRoom more.
+// reply's own array: the results' first part moves once, to where the
+// verifier and the service's head leave them, and the results are then
+// checksummed or sealed (RFC 2203 section 5.3.3.4). Its capacity must hold
+// gssReplyRoom more. At integrity a lent segment is checksummed where it
+// lies; at privacy it is first joined to the reply, in the room the reply's
+// reservation already counts for it.
 //
 // ponytail: the results move once in the buffer to make room ahead of them,
 // as the verifier's own shift does at krb5. Have Encode leave that room
 // ahead of the results, so nothing moves, if a profile of a large krb5i or
 // krb5p reply shows the move.
-func (h *gssHeader) protect(reply, verf []byte) ([]byte, error) {
+//
+// ponytail: at privacy a lent segment, a READ's data, is copied once into
+// the reply's own array, since Wrap seals one contiguous message in place and
+// sealing the segment where it lies would encrypt a buffer the reply only
+// borrows. Seal across the parts, AES-CTS carried from one to the next into
+// the reply's room, if a profile of a large krb5p READ shows the copy.
+func (h *gssHeader) protect(reply *resources.Buf, verf []byte) error {
 	const at = wire.AcceptedLen // the results, past the empty verifier and the accept state
-	n, vlen := len(reply), len(verf)+(4-len(verf)%4)%4
-	results := n - at
+	vlen := len(verf) + (4-len(verf)%4)%4
 	body := at + vlen // where the protected body begins: past the verifier and the accept state
 	head, tail := 4+4, 3+4+gssVerfRoom
 	if h.cred.Service == wire.GSSSvcPrivacy {
 		head, tail = 4+gss.WrapHeadroom+4, gss.WrapTailroom+3
+		// decision: a krb5p reply whose own array cannot hold its lent
+		// segments is refused and its connection closed, never sealed in a
+		// buffer of its own: a row that lends counts the data in its Bound,
+		// as NFSv3's READ does, so its reply's reservation holds it.
+		// Overturned by a row that lends bytes its Bound does not count.
+		if !reply.Join() {
+			return errors.New("nfs: RPCSEC_GSS: a reply whose lent segments its own room cannot hold to seal")
+		}
 	}
-	if cap(reply)-n < vlen+head+tail {
-		return reply, fmt.Errorf("nfs: RPCSEC_GSS: a reply with room for %d bytes, its protection needs %d", cap(reply)-n, vlen+head+tail)
+	n := len(reply.Head())
+	if room := cap(reply.B) - len(reply.B); room < vlen+head+tail || !reply.GrowHead(vlen+head) {
+		return fmt.Errorf("nfs: RPCSEC_GSS: a reply with room for %d bytes, its protection needs %d", room, vlen+head+tail)
 	}
-	reply = reply[:body+head+results]
-	copy(reply[body+head:], reply[at:n])
-	binary.BigEndian.PutUint32(reply[12:], wire.AuthGSS)
-	binary.BigEndian.PutUint32(reply[16:], uint32(len(verf)))
-	clear(reply[20+copy(reply[20:], verf) : body])
-	binary.BigEndian.PutUint32(reply[body-4:], wire.AcceptSuccess)
-	binary.BigEndian.PutUint32(reply[body+head-4:], h.seq)
+	first := reply.Head()
+	copy(first[body+head:], first[at:n])
+	binary.BigEndian.PutUint32(first[12:], wire.AuthGSS)
+	binary.BigEndian.PutUint32(first[16:], uint32(len(verf)))
+	clear(first[20+copy(first[20:], verf) : body])
+	binary.BigEndian.PutUint32(first[body-4:], wire.AcceptSuccess)
+	binary.BigEndian.PutUint32(first[body+head-4:], h.seq)
 	if h.cred.Service == wire.GSSSvcIntegrity {
 		// rpc_gss_integ_data: databody_integ, the sequence number and the
-		// results, then its checksum.
-		data := reply[body+4:]
-		binary.BigEndian.PutUint32(reply[body:], uint32(len(data)))
-		sum, err := h.g.MIC(data)
+		// results across the reply's parts, then its checksum.
+		var parts [4][]byte
+		data := reply.AppendBuffers(parts[:0])
+		data[0] = data[0][body+4:]
+		size := 0
+		for _, part := range data {
+			size += len(part)
+		}
+		binary.BigEndian.PutUint32(first[body:], uint32(size))
+		sum, err := h.g.MIC(data...)
 		if err != nil {
-			return reply, fmt.Errorf("nfs: RPCSEC_GSS: the results' checksum: %w", err)
+			return fmt.Errorf("nfs: RPCSEC_GSS: the results' checksum: %w", err)
 		}
-		for len(reply)%4 != 0 {
-			reply = append(reply, 0)
+		for ; size%4 != 0; size++ {
+			reply.B = append(reply.B, 0)
 		}
-		return appendOpaqueIn(reply, sum), nil
+		reply.B = appendOpaqueIn(reply.B, sum)
+		return nil
 	}
 	// rpc_gss_priv_data: databody_priv, the sequence number and the results
 	// sealed in the room left around them.
-	tok, err := h.g.Wrap(reply[body+4:])
+	tok, err := h.g.Wrap(reply.B[body+4:])
 	if err != nil {
-		return reply, fmt.Errorf("nfs: RPCSEC_GSS: the results' seal: %w", err)
+		return fmt.Errorf("nfs: RPCSEC_GSS: the results' seal: %w", err)
 	}
-	binary.BigEndian.PutUint32(reply[body:], uint32(len(tok)))
-	reply = reply[:body+4+len(tok)]
-	for len(reply)%4 != 0 {
-		reply = append(reply, 0)
+	binary.BigEndian.PutUint32(reply.B[body:], uint32(len(tok)))
+	reply.B = reply.B[:body+4+len(tok)]
+	for len(reply.B)%4 != 0 {
+		reply.B = append(reply.B, 0)
 	}
-	return reply, nil
+	return nil
 }
 
-// appendOpaqueIn appends b to dst as an XDR opaque, within dst's capacity.
+// appendOpaqueIn appends b to dst as an XDR opaque, within dst's capacity,
+// padded by b's own length, since dst may be a part that does not start the
+// message.
 func appendOpaqueIn(dst, b []byte) []byte {
 	dst = binary.BigEndian.AppendUint32(dst, uint32(len(b)))
 	dst = append(dst, b...)
-	for len(dst)%4 != 0 {
+	for i := len(b); i%4 != 0; i++ {
 		dst = append(dst, 0)
 	}
 	return dst

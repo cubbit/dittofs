@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"runtime"
 	"slices"
@@ -34,6 +35,7 @@ const smallBodyCap = 256 << 10
 type listRig struct {
 	endpoint string
 	roots    *x509.CertPool
+	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
 	b        *s3fault.Bucket
 }
 
@@ -44,10 +46,12 @@ func newListRig(t *testing.T) *listRig {
 	t.Helper()
 
 	// Before the watch, for the reason newLSRig gives.
-	endpoint, roots := s3fault.LocalStack(t)
+	endpoint, transport := s3fault.LocalStack(t)
 	prof.Watch(t, prof.Options{})
 
-	return &listRig{endpoint: endpoint, roots: roots, b: s3fault.FreshBucket(t)}
+	tr := transport()
+
+	return &listRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, dial: tr.DialContext, b: s3fault.FreshBucket(t)}
 }
 
 // replies is a pass-through wrapper that keeps the size of each reply body
@@ -110,6 +114,7 @@ func (r *listRig) openAt(t *testing.T, prefix string, rp *replies) (*store, *s3f
 	}, Deps{
 		Logger:   slog.New(slog.NewJSONHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Recorder: rec,
+		Dial:     r.dial,
 		Transport: func(rt http.RoundTripper) http.RoundTripper {
 			if rp != nil {
 				rp.next, rt = rt, rp

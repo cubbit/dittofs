@@ -1064,9 +1064,6 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 		s = errs.fault
 	case err != nil:
 		s, send, notFailure = p.mapped(tr, errs, err, op, h.Version(), true)
-		if errs.alone(err, op, h.Version()) {
-			inv.Encode = nil
-		}
 	}
 	p.lap(tr, stageMapError)
 	if ctx.Err() != nil {

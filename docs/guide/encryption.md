@@ -42,6 +42,9 @@ keys:
 ```
 
 Only the block `kind` names is read: a key of the other block is refused at load.
+A KMIP key needs `server_ca`: the node never falls back to the system's CAs on
+its own. To trust them, point `server_ca` at the system's CA bundle, such as
+`/etc/ssl/certs/ca-certificates.crt`.
 
 ### Local key files
 
@@ -79,7 +82,9 @@ sealed. To rotate, move the current reference into the retired list, point
 There is no bulk re-seal, so treat a retired key as keep-forever: dropping it, or
 deleting its file, makes every secret it sealed unreadable. A retired key that
 cannot be read at start is logged and skipped rather than failing the start; two
-keys claiming the same identifier fail it.
+keys claiming the same identifier fail it, and so does a retired KMIP key that
+is not a raw, unwrapped AES-256 key, or that the server reports under another
+uid. Spell each uid exactly as the server reports it.
 
 ### KMIP key states
 
@@ -98,3 +103,4 @@ readable:
 | `Active`, `Deactivated`, `Pre-Active` | Loaded normally |
 | `Compromised` | Loaded, with a `WARN` |
 | `Destroyed` | Not loaded: what it sealed is unreadable |
+| Any state but `Destroyed`, and not a raw, unwrapped AES-256 key | The node does not start, naming the uid |

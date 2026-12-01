@@ -36,9 +36,14 @@ func newHeldFS(t *testing.T, b backend, fold entity.FoldRule) (*fs, *holding) {
 }
 
 func setupFS(t testing.TB, s *kvstore.Store, c *kv.Counting, fold entity.FoldRule) *fs {
-	cp := s.ControlPlane()
 	sh := share("data", "/data")
 	sh.Fold = fold
+	return setupShareFS(t, s, c, sh)
+}
+
+// setupShareFS is setupFS creating sh, its bound settings as sh gives them.
+func setupShareFS(t testing.TB, s *kvstore.Store, c *kv.Counting, sh entity.Share) *fs {
+	cp := s.ControlPlane()
 	must(t, errOf(CreateShare(ctx, cp, sh)))
 	admin := user("admin")
 	must(t, errOf(cp.PutUser(ctx, admin, 0, entity.Alloc{})))

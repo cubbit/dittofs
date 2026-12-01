@@ -71,3 +71,13 @@ func SetFH(r *core.Request, fh vfs.Handle) {
 	r.State.(*State).Cur = Current{FH: fh}
 	r.Level |= core.NeedsFH
 }
+
+// ClearFH leaves r with no current filehandle, as an operation that consumes
+// it does (RFC 8881 section 2.6.3.1.1.8): the current filehandle and stateid
+// zeroed and NeedsFH lowered in r.Level, whose other bits stay, so a row
+// needing a current filehandle after it is refused by core rather than
+// handed an empty one. The saved filehandle stays.
+func ClearFH(r *core.Request) {
+	r.State.(*State).Cur = Current{}
+	r.Level &^= core.NeedsFH
+}

@@ -19,6 +19,8 @@ func (c *Conn) Established()
 
 func (c *Conn) Keep() (release func())
 
+func (c *Conn) Local() netip.Addr
+
 func (c *Conn) Remote() netip.Addr
 
 func (c *Conn) Send(h Header, msg *resources.Buf, before uint64) error
@@ -92,9 +94,7 @@ type ErrorRow struct {
 
 	NotFailure bool
 
-	Hold func(err error, start time.Time) time.Time
-
-	Alone  bool
+	Hold   func(err error, start time.Time) time.Time
 	Status Status
 }
 
