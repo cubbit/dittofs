@@ -2,8 +2,6 @@ package provider
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
@@ -76,10 +74,14 @@ type ControlStore interface {
 
 // Config is a store configuration's provider settings.
 type Config struct {
-	KeyFile    string     // the master key's file
-	Passphrase string     // the key file's passphrase (RFC 13 Appendix C)
-	Escrowed   []Escrow   // the passed escrow checks the store configuration records
-	KMIP       KMIPConfig // the key service holding the master key, when KeyFile is empty
+	KeyFile string // the master key's file, under whose key every wrap is made
+	// RetiredKeyFiles are key files whose master keys still unwrap what they
+	// wrapped, opened under Passphrase, and the next key file before it
+	// becomes KeyFile (RFC 13 Appendix C's retired files).
+	RetiredKeyFiles []string
+	Passphrase      string     // the key file's passphrase (RFC 13 Appendix C)
+	Escrowed        []Escrow   // the passed escrow checks the store configuration records
+	KMIP            KMIPConfig // the key service holding the master key, when KeyFile is empty
 }
 
 // Escrow is a passed escrow check: what VerifyEscrow returns and the store
@@ -131,11 +133,15 @@ type Provider struct {
 	after   func(time.Duration) <-chan struct{}
 	objects func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
 	store   [16]byte // Deps.Store, the store whose namespaces a walk names
-	writers writers
-	cache   cache
-	calls   atomic.Uint64 // Current and Get calls, failing ones included
-	misses  misses
-	notice  notice
+	// encrypting is set once any namespace this provider has loaded or
+	// written holds a data key; the key-file escrow gate then shuts every
+	// wrap, not only an encrypting namespace's.
+	encrypting atomic.Bool
+	writers    writers
+	cache      cache
+	calls      atomic.Uint64 // Current and Get calls, failing ones included
+	misses     misses
+	notice     notice
 
 	// custody holds the master key: kf for a key file, or a key service.
 	custody custody
@@ -158,12 +164,10 @@ type Provider struct {
 }
 
 // config is a Config with the escrow proof its passphrase gives the master
-// key, which a pass must carry to open the gate, and the cost its key file
-// records, which an escrow copy must match.
+// key, which a pass must carry to open the gate.
 type config struct {
 	Config
 	proof [32]byte
-	cost  keyfile.Cost
 }
 
 // fingerprintLabel is what a fingerprint is computed over (RFC 5 §2.5).
@@ -182,7 +186,7 @@ func fingerprint(material []byte) (f [32]byte) {
 const escrowPassLabel = "dittofs escrow pass v1"
 
 // escrowProof is HMAC-SHA256(key, "dittofs escrow pass v1" ‖ masterKeyID ‖
-// passphrase): the proof of a pass for the master key key, named masterKeyID,
+// passphrase): the proof of a pass for the master key `key`, named masterKeyID,
 // whose copy opens under passphrase.
 func escrowProof(key []byte, masterKeyID [16]byte, passphrase string) (f [32]byte) {
 	m := hmac.New(sha256.New, key)
@@ -218,8 +222,8 @@ func ValidateConfig(cfg Config) error {
 		return errors.New("provider: both a key file and a key service: name one")
 	}
 	if cfg.KMIP.Endpoint != "" {
-		if cfg.Passphrase != "" || len(cfg.Escrowed) != 0 {
-			return errors.New("provider: a key service with a key-file Passphrase or Escrowed: those belong to a key file")
+		if cfg.Passphrase != "" || len(cfg.Escrowed) != 0 || len(cfg.RetiredKeyFiles) != 0 {
+			return errors.New("provider: a key service with a key-file Passphrase, Escrowed or RetiredKeyFiles: those belong to a key file")
 		}
 		return validateKMIP(cfg.KMIP)
 	}
@@ -241,11 +245,11 @@ func ValidateConfig(cfg Config) error {
 }
 
 // New builds the provider of cfg. With a key file, it reads and unwraps the
-// master key from it, and fails if it cannot, so a store whose master key is
-// unreadable does not open; it refuses a master key that is one of the
-// storage keys in deps. With a key service, it loads the client's
-// certificates and dials nothing: the service is first reached as a
-// namespace opens.
+// master key from it and from every retired key file cfg names, and fails if
+// it cannot, so a store whose master keys are unreadable does not open; it
+// refuses a master key that is one of the storage keys in deps. With a key
+// service, it loads the client's certificates and dials nothing: the service
+// is first reached as a namespace opens.
 func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 	if err := ValidateConfig(cfg); err != nil {
 		return nil, err
@@ -262,76 +266,107 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 			return nil, err
 		}
 		p := over(c, deps)
-		p.setConfig(cfg, nil, keyfile.Cost{})
+		p.setConfig(cfg, nil)
 		return p, nil
 	}
 
-	id, masterKeyID, key, cost, err := openKeyFile(cfg)
+	set, key, err := openKeys(cfg, deps.StorageKeys)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(key)
-	fp := fingerprint(key)
 
-	for _, sk := range deps.StorageKeys {
-		// decision: a storage key whose fingerprint is zero, because its
-		// bytes cannot be read here, is matched by its ID alone, so its bytes
-		// in a key file under another ID are not caught. Withdraw it once
-		// every storage key's fingerprint reaches the provider.
-		if sameID(sk.ID, id) || (sk.Fingerprint != [32]byte{} && sk.Fingerprint == fp) {
-			return nil, fmt.Errorf("provider: master key %s is a storage wrapping key, which never wraps a namespace key", id)
-		}
-	}
-
-	p, err := build(masterKeyID, key, deps)
-	if err != nil {
-		return nil, err
-	}
+	p := overKeys(set, deps)
 	var inc [4]byte
 	if _, err := io.ReadFull(deps.Rand, inc[:]); err != nil {
 		return nil, fmt.Errorf("provider: draw the notice's incarnation: %w", err)
 	}
 	p.notice.incarnation = binary.BigEndian.Uint32(inc[:])
-	p.setConfig(cfg, key, cost)
+	p.setConfig(cfg, key)
 	return p, nil
 }
 
-// openKeyFile reads and opens cfg's key file, returning its master key ID as
-// the file records it and as 16 bytes, its master key, which the caller
-// clears, and the cost the file records.
-func openKeyFile(cfg Config) (id string, masterKeyID [16]byte, key []byte, cost keyfile.Cost, err error) {
-	raw, err := os.ReadFile(cfg.KeyFile)
+// openKeyFile reads and opens the key file at path under passphrase,
+// returning its master key ID as the file records it and as 16 bytes, its
+// master key, which the caller clears, and the KDF cost the file records.
+func openKeyFile(path, passphrase string) (id string, masterKeyID [16]byte, key []byte, cost keyfile.Cost, err error) {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return "", masterKeyID, nil, cost, fmt.Errorf("provider: read the key file: %w", err)
 	}
-	id, key, err = keyfile.Open(raw, cfg.Passphrase)
+	id, key, err = keyfile.Open(raw, passphrase)
 	if err != nil {
-		return "", masterKeyID, nil, cost, fmt.Errorf("provider: open key file %s: %w", cfg.KeyFile, err)
+		return "", masterKeyID, nil, cost, fmt.Errorf("provider: open key file %s: %w", path, err)
 	}
 	if masterKeyID, err = parseMasterKeyID(id); err != nil {
 		clear(key)
-		return "", masterKeyID, nil, cost, fmt.Errorf("provider: key file %s: %w: %w", cfg.KeyFile, keyfile.ErrCorrupt, err)
+		return "", masterKeyID, nil, cost, fmt.Errorf("provider: key file %s: %w: %w", path, keyfile.ErrCorrupt, err)
 	}
 	// Open has decoded raw, so this cannot fail.
 	cost, _ = keyfile.CostOf(raw)
 	return id, masterKeyID, key, cost, nil
 }
 
-// build is the provider of the master key key, named masterKeyID, over deps.
-func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, fmt.Errorf("provider: master key %x: %w", masterKeyID, err)
+// openKeys opens cfg's key file and each of its retired key files under its
+// passphrase, refusing one that cannot be read or holds a storage key, and
+// returns the keys held and the key file's master key, which the caller
+// clears.
+func openKeys(cfg Config, storage []StorageKey) (*keySet, []byte, error) {
+	set := &keySet{held: make(map[[16]byte]*fileKey)}
+	var cur []byte
+	for i, path := range append([]string{cfg.KeyFile}, cfg.RetiredKeyFiles...) {
+		id, masterKeyID, key, cost, err := openKeyFile(path, cfg.Passphrase)
+		if err != nil {
+			clear(cur)
+			return nil, nil, err
+		}
+		fk, err := newFileKey(masterKeyID, key, path)
+		if err == nil {
+			fk.cost = cost
+			err = notStorageKey(id, fk.fp, storage)
+		}
+		if old := set.held[masterKeyID]; err == nil && old != nil && old.fp != fk.fp {
+			err = fmt.Errorf("provider: key files %s and %s hold other bytes under one master key %x", old.file, path, masterKeyID)
+		}
+		if err != nil {
+			clear(key)
+			clear(cur)
+			return nil, nil, err
+		}
+		if i == 0 {
+			set.cur, cur = fk, key
+		} else {
+			clear(key)
+		}
+		if _, ok := set.held[masterKeyID]; !ok {
+			set.held[masterKeyID] = fk
+		}
 	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("provider: master key %x: %w", masterKeyID, err)
-	}
+	return set, cur, nil
+}
 
-	kf := &fileCustody{records: deps.Records, rand: deps.Rand, masterKeyID: masterKeyID, aead: aead, masterKeyFP: fingerprint(key)}
+// notStorageKey refuses a master key, named id and of fingerprint fp, that is
+// one of the storage keys.
+func notStorageKey(id string, fp [32]byte, storage []StorageKey) error {
+	for _, sk := range storage {
+		// decision: a storage key whose fingerprint is zero, because its
+		// bytes cannot be read here, is matched by its ID alone, so its bytes
+		// in a key file under another ID are not caught. Withdraw it once
+		// every storage key's fingerprint reaches the provider.
+		if sameID(sk.ID, id) || (sk.Fingerprint != [32]byte{} && sk.Fingerprint == fp) {
+			return fmt.Errorf("provider: master key %s is a storage wrapping key, which never wraps a namespace key", id)
+		}
+	}
+	return nil
+}
+
+// overKeys is the key-file provider holding set, over deps.
+func overKeys(set *keySet, deps Deps) *Provider {
+	kf := &fileCustody{records: deps.Records, rand: deps.Rand, storage: deps.StorageKeys}
+	kf.keys.Store(set)
 	p := over(kf, deps)
 	p.kf = kf
-	return p, nil
+	return p
 }
 
 // over is the provider over c and deps.

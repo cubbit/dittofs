@@ -108,12 +108,12 @@ func (p *Provider) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
 	return wraps, nil
 }
 
-// wrapOpened wraps each key of in as wrap does, then opens each wrap once
+// wrapOpened wraps each key of in as wrapWith does under mk, then opens each wrap once
 // and requires the key it sealed, so a custody that seals but cannot open,
 // such as a key service whose primary version encrypts but does not decrypt,
 // is caught before any record holds the wrap. It costs one unwrap per key.
-func (p *Provider) wrapOpened(ctx context.Context, in ...sealIn) ([][]byte, error) {
-	wraps, err := p.wrap(ctx, in...)
+func (p *Provider) wrapOpened(ctx context.Context, mk *fileKey, in ...sealIn) ([][]byte, error) {
+	wraps, err := p.wrapWith(ctx, mk, in...)
 	if err != nil {
 		return nil, err
 	}
@@ -131,6 +131,17 @@ func (p *Provider) wrapOpened(ctx context.Context, in ...sealIn) ([][]byte, erro
 	return wraps, nil
 }
 
+// wrapWith wraps each key of in under mk, the key-file master key the escrow
+// gate judged, so a Reconfigure between the gate and the wrap cannot move the
+// wrap to a key the gate never passed; with mk nil, a key service's, it wraps
+// through the custody.
+func (p *Provider) wrapWith(ctx context.Context, mk *fileKey, in ...sealIn) ([][]byte, error) {
+	if mk == nil {
+		return p.wrap(ctx, in...)
+	}
+	return p.kf.wrapUnder(ctx, mk, in...)
+}
+
 // unwrap opens stored, a stored wrap of the provider's custody, with
 // associated data aad.
 //
@@ -144,22 +155,27 @@ func (p *Provider) unwrap(ctx context.Context, stored, aad []byte) ([]byte, erro
 	return p.custody.unwrap(ctx, stored, aad)
 }
 
-// wrap wraps each key of in under the key-file master key, returning each
-// one's stored wrap in order. It first raises the master key's wrap count by
-// len(in), so a wrap the count refuses draws no nonce and seals nothing.
+// wrap wraps each key of in under the key file's master key, returning each
+// one's stored wrap in order.
 func (k *fileCustody) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
+	return k.wrapUnder(ctx, k.current(), in...)
+}
+
+// wrapUnder wraps each key of in under mk, one of the held master keys,
+// returning each one's stored wrap in order. It first raises mk's wrap count
+// by len(in), so a wrap the count refuses draws no nonce and seals nothing.
+func (k *fileCustody) wrapUnder(ctx context.Context, mk *fileKey, in ...sealIn) ([][]byte, error) {
 	// decision: the count is raised before any nonce is drawn and committed
 	// whether or not the wraps that follow are used, so a failure or a crash
 	// between the raise and the wrap overcounts by design: RFC 5 Appendix B.1
 	// allows a crash to overcount, never to undercount. Withdraw it only if
 	// the count and the record a wrap goes into ever commit together.
-	// The count belongs to the key's bytes, so it is kept by their fingerprint.
-	ok, err := k.records.RaiseWrapCount(ctx, k.masterKeyFP[:], uint64(len(in)), wrapLimit)
+	ok, err := k.records.RaiseWrapCount(ctx, mk.fp[:], uint64(len(in)), wrapLimit)
 	if err != nil {
-		return nil, fmt.Errorf("provider: raise the wrap count of master key %x: %w", k.masterKeyID, err)
+		return nil, fmt.Errorf("provider: raise the wrap count of master key %x: %w", mk.id, err)
 	}
 	if !ok {
-		return nil, fmt.Errorf("%w: master key %x has no room for %d more of its 2³² wraps; rotate it", keys.ErrWrapLimit, k.masterKeyID, len(in))
+		return nil, fmt.Errorf("%w: master key %x has no room for %d more of its 2³² wraps; rotate it", keys.ErrWrapLimit, mk.id, len(in))
 	}
 
 	out := make([][]byte, 0, len(in))
@@ -168,16 +184,16 @@ func (k *fileCustody) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) 
 		if _, err := io.ReadFull(k.rand, nonce); err != nil {
 			return nil, fmt.Errorf("provider: draw a wrap nonce: %w", err)
 		}
-		sealed := k.aead.Seal(nonce, nonce, w.key, w.aad)
-		out = append(out, storedWrap{kind: kindKeyFile, masterKeyID: k.masterKeyID[:], wrap: sealed}.encode())
+		sealed := mk.aead.Seal(nonce, nonce, w.key, w.aad)
+		out = append(out, storedWrap{kind: kindKeyFile, masterKeyID: mk.id[:], wrap: sealed}.encode())
 	}
 
 	return out, nil
 }
 
-// unwrap opens stored, a key-file stored wrap under the key file's master
-// key, with associated data aad: a wrap of another provider kind, under
-// another master key, or bound to other associated data is refused.
+// unwrap opens stored, a key-file stored wrap under a held master key, with
+// associated data aad: a wrap of another provider kind, under a master key no
+// key file held holds, or bound to other associated data is refused.
 func (k *fileCustody) unwrap(_ context.Context, stored, aad []byte) ([]byte, error) {
 	s, err := parseStoredWrap(stored)
 	if err != nil {
@@ -186,16 +202,17 @@ func (k *fileCustody) unwrap(_ context.Context, stored, aad []byte) ([]byte, err
 	if s.kind != kindKeyFile {
 		return nil, fmt.Errorf("provider: stored wrap of provider kind %#x, not the key file's", s.kind)
 	}
-	if !bytes.Equal(s.masterKeyID, k.masterKeyID[:]) {
-		return nil, fmt.Errorf("provider: stored wrap under master key %x, not %x", s.masterKeyID, k.masterKeyID)
+	mk, ok := k.held(s.masterKeyID)
+	if !ok {
+		return nil, fmt.Errorf("provider: stored wrap under master key %x, which no held key file holds", s.masterKeyID)
 	}
 	if len(s.wrap) < nonceLen+tagLen {
 		return nil, fmt.Errorf("%w: key-file wrap of %d bytes, shorter than its nonce and tag", errStoredWrap, len(s.wrap))
 	}
 
-	key, err := k.aead.Open(nil, s.wrap[:nonceLen], s.wrap[nonceLen:], aad)
+	key, err := mk.aead.Open(nil, s.wrap[:nonceLen], s.wrap[nonceLen:], aad)
 	if err != nil {
-		return nil, fmt.Errorf("provider: unwrap under master key %x: %w", k.masterKeyID, err)
+		return nil, fmt.Errorf("provider: unwrap under master key %x: %w", mk.id, err)
 	}
 
 	return key, nil

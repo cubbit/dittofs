@@ -37,9 +37,8 @@ type harness struct {
 func newHarness(t *testing.T) keystest.Harness {
 	t.Helper()
 
-	path, _, _ := keyFile(t)
 	records := keystest.NewRecords()
-	p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader})
+	p, err := New(context.Background(), escrowedConfig(t), Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -77,7 +76,7 @@ func (h harness) sealed(ns entity.NamespaceID, kind, id string, fp [32]byte, mat
 	if err != nil {
 		h.t.Fatalf("wrap: %v", err)
 	}
-	return h.record(fp, h.kf.masterKeyID[:], w[0])
+	return h.record(fp, h.kf.current().id[:], w[0])
 }
 
 // Give writes material as the current record of kind, marking retired the

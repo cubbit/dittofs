@@ -160,8 +160,8 @@ func TestCreateKeysGivesTheKeyTable(t *testing.T) {
 				}
 				if !clearKey {
 					wrappedKeys++
-					if !bytes.Equal(rec.masterKeyID, p.kf.masterKeyID[:]) {
-						t.Errorf("%s record names master key %x, want %x", row.Kind, rec.masterKeyID, p.kf.masterKeyID)
+					if !bytes.Equal(rec.masterKeyID, p.kf.current().id[:]) {
+						t.Errorf("%s record names master key %x, want %x", row.Kind, rec.masterKeyID, p.kf.current().id)
 					}
 					s, err := parseStoredWrap(rec.key)
 					if err != nil {
@@ -178,7 +178,7 @@ func TestCreateKeysGivesTheKeyTable(t *testing.T) {
 			if !slices.Equal(view.ns, []uint64{wrappedKeys}) {
 				t.Errorf("CreateKeys raised the wrap count by %v, want one raise by %d, the wrapped keys", view.ns, wrappedKeys)
 			}
-			if got := wrapCount(t, records, p.kf.masterKeyFP[:]); got != wrappedKeys {
+			if got := wrapCount(t, records, p.kf.current().fp[:]); got != wrappedKeys {
 				t.Errorf("wrap count after CreateKeys = %d, want %d, one per wrapped key", got, wrappedKeys)
 			}
 
@@ -279,7 +279,7 @@ func TestCreateKeysIsIdempotent(t *testing.T) {
 	}
 	before := loadRows(t, records, ns)
 	ids := currentIDs(t, p, ns, encryptingKinds)
-	wraps := wrapCount(t, records, p.kf.masterKeyFP[:])
+	wraps := wrapCount(t, records, p.kf.current().fp[:])
 
 	if err := p.Reconfigure(ctx, Config{KeyFile: cfg.KeyFile, Passphrase: cfg.Passphrase}); err != nil {
 		t.Fatalf("Reconfigure withdrawing the pass: %v", err)
@@ -287,7 +287,7 @@ func TestCreateKeysIsIdempotent(t *testing.T) {
 	if err := p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("the second CreateKeys, the pass withdrawn: %v", err)
 	}
-	if got := wrapCount(t, records, p.kf.masterKeyFP[:]); got != wraps {
+	if got := wrapCount(t, records, p.kf.current().fp[:]); got != wraps {
 		t.Errorf("wrap count after the second CreateKeys = %d, want %d unchanged", got, wraps)
 	}
 	if after := loadRows(t, records, ns); !sameRows(before, after) {
@@ -297,7 +297,12 @@ func TestCreateKeysIsIdempotent(t *testing.T) {
 		t.Errorf("IDs after the second CreateKeys = %x, want %x", got, ids)
 	}
 
-	// A repeat asking for other kinds is refused, and changes nothing.
+	// A repeat asking for other kinds is refused, and changes nothing. With a
+	// namespace encrypting, the shut gate refuses every wrap, so the pass is
+	// handed back first.
+	if err := p.Reconfigure(ctx, cfg); err != nil {
+		t.Fatalf("Reconfigure handing the pass back: %v", err)
+	}
 	plain := entity.NewNamespaceID()
 	if err := p.CreateKeys(ctx, plain, false); err != nil {
 		t.Fatalf("CreateKeys of a non-encrypting namespace: %v", err)
@@ -391,7 +396,7 @@ func TestConcurrentCreateKeysLeaveOneSet(t *testing.T) {
 			t.Errorf("provider %d reads IDs %x, want the one set's %x", i, got, want)
 		}
 	}
-	if got, want := wrapCount(t, records, providers[0].kf.masterKeyFP[:]), uint64(n*len(encryptingKinds)); got != want {
+	if got, want := wrapCount(t, records, providers[0].kf.current().fp[:]), uint64(n*len(encryptingKinds)); got != want {
 		t.Errorf("wrap count = %d, want %d: every creation's wraps counted", got, want)
 	}
 }
@@ -468,7 +473,7 @@ func TestCreateKeysFailedAndCommittedOnTheStore(t *testing.T) {
 			}
 		}
 	}
-	if got := wrapCount(t, records, p.kf.masterKeyFP[:]); got != uint64(len(encryptingKinds)) {
+	if got := wrapCount(t, records, p.kf.current().fp[:]); got != uint64(len(encryptingKinds)) {
 		t.Errorf("wrap count after the failed creation = %d, want %d: its wraps counted", got, len(encryptingKinds))
 	}
 
@@ -511,7 +516,7 @@ func TestCreateKeysEscrowGate(t *testing.T) {
 	if rows := loadRows(t, records, ns); len(rows) != 0 {
 		t.Errorf("rows after the refused creation = %v, want none", rows)
 	}
-	if got := wrapCount(t, records, p.kf.masterKeyFP[:]); got != 0 {
+	if got := wrapCount(t, records, p.kf.current().fp[:]); got != 0 {
 		t.Errorf("wrap count after the refused creation = %d, want 0", got)
 	}
 

@@ -248,7 +248,7 @@ func TestWrapCountStopsAtTwoToTheThirtyTwo(t *testing.T) {
 	p, records, _ := newProvider(t, rnd)
 	ctx := context.Background()
 
-	if ok, err := records.RaiseWrapCount(ctx, p.kf.masterKeyFP[:], 1<<32-2, 1<<32); !ok || err != nil {
+	if ok, err := records.RaiseWrapCount(ctx, p.kf.current().fp[:], 1<<32-2, 1<<32); !ok || err != nil {
 		t.Fatalf("raise the count to 2³² − 2 = %v, %v; want true, nil", ok, err)
 	}
 
@@ -277,7 +277,7 @@ func TestWrapCountStopsAtTwoToTheThirtyTwo(t *testing.T) {
 	if !errors.Is(err, keys.ErrWrapLimit) {
 		t.Fatalf("the wrap past 2³² = %v, want keys.ErrWrapLimit", err)
 	}
-	if want := fmt.Sprintf("%x", p.kf.masterKeyID); !strings.Contains(err.Error(), want) {
+	if want := fmt.Sprintf("%x", p.kf.current().id); !strings.Contains(err.Error(), want) {
 		t.Errorf("ErrWrapLimit %q does not name master key %s", err, want)
 	}
 	if rnd.Len() != before {

@@ -111,7 +111,7 @@ func TestRotateDataKeyRefusals(t *testing.T) {
 	if err := f.p.CreateKeys(ctx, plain, false); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
-	rows, count := loadRows(t, f.records, plain), wrapCount(t, f.records, f.p.kf.masterKeyFP[:])
+	rows, count := loadRows(t, f.records, plain), wrapCount(t, f.records, f.p.kf.current().fp[:])
 	if _, err := f.p.RotateDataKey(ctx, plain); !isOnly(err, keys.ErrUnknownMaterial) {
 		t.Errorf("RotateDataKey of a non-encrypting namespace = %v, want ErrUnknownMaterial alone", err)
 	}
@@ -132,17 +132,17 @@ func TestRotateDataKeyRefusals(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("mark the data key destroyed: %v", err)
 	}
-	if got := wrapCount(t, f.records, f.p.kf.masterKeyFP[:]); got != count+uint64(len(encryptingKinds)) {
+	if got := wrapCount(t, f.records, f.p.kf.current().fp[:]); got != count+uint64(len(encryptingKinds)) {
 		t.Errorf("wrap count after the refused non-encrypting rotation = %d, want %d, the creation that followed alone", got, count+uint64(len(encryptingKinds)))
 	}
-	count = wrapCount(t, f.records, f.p.kf.masterKeyFP[:])
+	count = wrapCount(t, f.records, f.p.kf.current().fp[:])
 	if _, err := f.p.RotateDataKey(ctx, lost); !isOnly(err, keys.ErrMaterialDestroyed) {
 		t.Errorf("RotateDataKey of a destroyed data key = %v, want ErrMaterialDestroyed alone", err)
 	}
 	if got := dataKeyRows(t, f.records, lost); !slices.Equal(got[stateDestroyed], []string{id}) || len(got) != 1 {
 		t.Errorf("data-key rows after the refused rotation = %x, want only %x destroyed", got, id)
 	}
-	if got := wrapCount(t, f.records, f.p.kf.masterKeyFP[:]); got != count {
+	if got := wrapCount(t, f.records, f.p.kf.current().fp[:]); got != count {
 		t.Errorf("wrap count after the refused rotation of a destroyed key = %d, want %d, unchanged", got, count)
 	}
 }
@@ -164,14 +164,14 @@ func TestRotateDataKeyEscrowGate(t *testing.T) {
 	if err := f.p.Reconfigure(ctx, cfg); err != nil {
 		t.Fatalf("Reconfigure without the pass: %v", err)
 	}
-	rows, count := loadRows(t, f.records, ns), wrapCount(t, f.records, f.p.kf.masterKeyFP[:])
+	rows, count := loadRows(t, f.records, ns), wrapCount(t, f.records, f.p.kf.current().fp[:])
 	if _, err := f.p.RotateDataKey(ctx, ns); !isNotEscrowed(f.p, err) {
 		t.Errorf("RotateDataKey with the gate shut = %v, want ErrNotEscrowed naming the key", err)
 	}
 	if after := loadRows(t, f.records, ns); !sameRows(after, rows) {
 		t.Errorf("rows after the refused rotation = %s, want %s", rowNames(after), rowNames(rows))
 	}
-	if got := wrapCount(t, f.records, f.p.kf.masterKeyFP[:]); got != count {
+	if got := wrapCount(t, f.records, f.p.kf.current().fp[:]); got != count {
 		t.Errorf("wrap count after the refused rotation = %d, want %d", got, count)
 	}
 }
@@ -255,7 +255,7 @@ func TestConcurrentRotationsLeaveOneCurrentKey(t *testing.T) {
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
-	count := wrapCount(t, records, f.p.kf.masterKeyFP[:])
+	count := wrapCount(t, records, f.p.kf.current().fp[:])
 
 	providers := []*Provider{f.p, second}
 	var wg sync.WaitGroup
@@ -313,7 +313,7 @@ func TestConcurrentRotationsLeaveOneCurrentKey(t *testing.T) {
 	if o := f.object(t, ns); !sameRows(o.rows, loadRows(t, records, ns)) || len(o.rows) != len(encryptingKinds)+n {
 		t.Errorf("the last object holds %d rows, want the %d records", len(o.rows), len(encryptingKinds)+n)
 	}
-	if got := wrapCount(t, records, f.p.kf.masterKeyFP[:]); got != count+n {
+	if got := wrapCount(t, records, f.p.kf.current().fp[:]); got != count+n {
 		t.Errorf("wrap count after %d rotations = %d, want %d: one wrap each", n, got, count+n)
 	}
 }
@@ -449,7 +449,7 @@ func TestAnOvertakenRotationWrapsOnce(t *testing.T) {
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
-	count := wrapCount(t, records, f.p.kf.masterKeyFP[:])
+	count := wrapCount(t, records, f.p.kf.current().fp[:])
 
 	paused, release := make(chan struct{}), make(chan struct{})
 	var first, once sync.Once
@@ -481,7 +481,7 @@ func TestAnOvertakenRotationWrapsOnce(t *testing.T) {
 	if got := dataKeyRows(t, records, ns); len(got[stateCurrent]) != 1 || len(got[stateRetired]) != 2 || len(got) != 2 {
 		t.Errorf("data-key rows after an overtaken rotation = %x, want 1 current and 2 retired", got)
 	}
-	if got := wrapCount(t, records, f.p.kf.masterKeyFP[:]); got != count+2 {
+	if got := wrapCount(t, records, f.p.kf.current().fp[:]); got != count+2 {
 		t.Errorf("wrap count after two rotations, one restarted = %d, want %d: one wrap each", got, count+2)
 	}
 }
@@ -567,19 +567,18 @@ func TestARotationStampsCurrentSince(t *testing.T) {
 	}
 }
 
-// sealsAnother is a fault over a real custody: each wrap seals another key
-// than the one asked for, as a key service that cannot decrypt under the
-// version it encrypts with leaves a wrap no read opens to the key.
-type sealsAnother struct{ custody }
+// opensAnother is a fault over a real custody: a data key's wrap opens to
+// another key than it sealed, as under a key service that cannot decrypt
+// with the version it encrypts with. Export keys open as they should, so the
+// writer still authenticates its keys object.
+type opensAnother struct{ custody }
 
-func (s sealsAnother) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
-	other := make([]sealIn, len(in))
-	for i, x := range in {
-		k := bytes.Clone(x.key)
+func (o opensAnother) unwrap(ctx context.Context, stored, aad []byte) ([]byte, error) {
+	k, err := o.custody.unwrap(ctx, stored, aad)
+	if err == nil && bytes.Contains(aad, []byte(keys.KindDataKey)) {
 		k[0] ^= 0xff
-		other[i] = sealIn{aad: x.aad, key: k}
 	}
-	return s.custody.wrap(ctx, other...)
+	return k, err
 }
 
 // A new key whose wrap does not open to it never becomes current: a rotation
@@ -595,7 +594,7 @@ func TestANewWrapIsOpenedBeforeItIsUsed(t *testing.T) {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	old := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
-	f.p.setCustody(sealsAnother{f.p.custody})
+	f.p.setCustody(opensAnother{f.p.custody})
 
 	if _, err := f.p.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
 		t.Errorf("RotateDataKey whose wrap opens to another key = %v, want ErrMaterialUnavailable", err)
@@ -666,7 +665,7 @@ func TestRotateDataKeyRefusesAKeyDestroyedMidWrite(t *testing.T) {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	id := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
-	count := wrapCount(t, f.records, f.p.kf.masterKeyFP[:])
+	count := wrapCount(t, f.records, f.p.kf.current().fp[:])
 
 	var once sync.Once
 	f.p.pauseAfterPut(func() {
@@ -682,7 +681,7 @@ func TestRotateDataKeyRefusesAKeyDestroyedMidWrite(t *testing.T) {
 	if _, err := f.p.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialDestroyed) {
 		t.Errorf("RotateDataKey whose key is destroyed mid-write = %v, want ErrMaterialDestroyed alone", err)
 	}
-	if got := wrapCount(t, f.records, f.p.kf.masterKeyFP[:]); got != count+1 {
+	if got := wrapCount(t, f.records, f.p.kf.current().fp[:]); got != count+1 {
 		t.Errorf("wrap count after the refused rotation = %d, want %d: the successor's one wrap", got, count+1)
 	}
 	if got := dataKeyRows(t, f.records, ns); !slices.Equal(got[stateDestroyed], []string{id}) || len(got) != 1 {

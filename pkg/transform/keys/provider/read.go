@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -257,6 +258,7 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 		if p.cache.epochs[ns] == epoch {
 			set := newSet(rows, p.cache.sets[ns])
 			p.cache.sets[ns] = set
+			p.noteEncrypting(set)
 			p.cache.mu.Unlock()
 			return set, nil
 		}
@@ -321,6 +323,9 @@ func (p *Provider) commit(ctx context.Context, ns entity.NamespaceID, fn func(se
 	var fnErr error
 	err := p.records.Update(ctx, ns, func(seq uint64, rows []Row) (uint64, []Row, error) {
 		next, o, err := fn(seq, rows)
+		if err == nil {
+			err = p.newWrapsHeld(ns, rows, o)
+		}
 		seen, out, fnErr = rows, o, err
 		return next, o, err
 	})
@@ -337,6 +342,37 @@ func (p *Provider) commit(ctx context.Context, ns entity.NamespaceID, fn func(se
 		return err
 	}
 	p.cache.sets[ns] = newSet(append(seen[:len(seen):len(seen)], out...), p.cache.sets[ns])
+	p.noteEncrypting(p.cache.sets[ns])
+	return nil
+}
+
+// newWrapsHeld refuses out, the rows a commit writes over rows, ns's
+// committed records, when one holds a wrap rows lacks under a master key no
+// held key file holds, as a wrap made before a Reconfigure dropped its key
+// does: committed, it would strand its key. A record keeping its committed
+// wrap, as a retired data key does, is not judged.
+func (p *Provider) newWrapsHeld(ns entity.NamespaceID, rows, out []Row) error {
+	if p.kf == nil {
+		return nil
+	}
+	for _, row := range out {
+		rec, live, err := liveWrap(ns, row)
+		// decision: a row that does not decode passes, since no writer mints
+		// a record except through keyRecord.encode, so such a row is
+		// committed bytes passed through, and stillWrapping fails closed on
+		// it, so no drop completes while one exists. Refuse here too if a
+		// writer can ever hand in bytes of its own.
+		if err != nil || !live || p.kf.holds(rec.masterKeyID) {
+			continue
+		}
+		kept := slices.ContainsFunc(rows, func(r Row) bool {
+			old, oldLive, err := liveWrap(ns, r)
+			return err == nil && oldLive && r.Kind == row.Kind && r.ID == row.ID && bytes.Equal(old.key, rec.key)
+		})
+		if !kept {
+			return fmt.Errorf("provider: %s %x of namespace %s is wrapped under master key %x, which no held key file holds: %w", row.Kind, row.ID, ns, rec.masterKeyID, keys.ErrMaterialUnavailable)
+		}
+	}
 	return nil
 }
 
@@ -489,6 +525,10 @@ func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot
 
 // encrypts reports whether set, a namespace's records, holds a data or
 // chunking key, which only an encrypting namespace has.
+//
+// decision: state-blind, so a namespace whose only data key is destroyed
+// still encrypts here, and shuts the escrow gate. It fails closed; read the
+// states if such a namespace must ever wrap ungated.
 func encrypts(set map[slot]*entry) bool {
 	for s := range set {
 		if s.kind == keys.KindDataKey || s.kind == keys.KindChunkingKey {
@@ -496,4 +536,26 @@ func encrypts(set map[slot]*entry) bool {
 		}
 	}
 	return false
+}
+
+// noteEncrypting records that a namespace of the configuration encrypts once
+// set, one namespace's records, holds a data or chunking key.
+//
+// decision: this is the only place the provider learns that the
+// configuration encrypts, so a fresh provider learns it of a namespace only
+// once that namespace's records are loaded or committed. The latch,
+// Provider.encrypting, is per process, sticky and never persisted, so two
+// providers over one configuration gate a wrap differently until each has
+// loaded an encrypting namespace: one that has loaded none, after a restart,
+// wraps a salvage key ungated while the other refuses it. Until then wrapGate
+// lets a wrap for a non-encrypting namespace through under a key with no
+// passed escrow check, though another namespace already holds a data key. It
+// holds because the content wiring opens each namespace at start, before
+// serving. Withdraw it, with a walk at New that loads every namespace of the
+// configuration and sets encrypting before the first wrap, if a namespace
+// can be served, or a wrap made, before it has been opened.
+func (p *Provider) noteEncrypting(set map[slot]*entry) {
+	if encrypts(set) {
+		p.encrypting.Store(true)
+	}
 }
