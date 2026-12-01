@@ -3255,7 +3255,7 @@ method then calls below is
 | `READLINK` | `GetAttr` | the stored target, `File.Target` |
 | `READ` | `Read` on `vfs.Anonymous(h)` | |
 | `WRITE` | `Write` on `vfs.Anonymous(h)` | `WriteResult` gives count, verifier and `wcc_data` |
-| `CREATE`, `MKDIR`, `SYMLINK`, `MKNOD` | `Create` | `EXCLUSIVE` carries `CreateArgs.Verifier` |
+| `CREATE`, `MKDIR`, `SYMLINK`, `MKNOD` | `Create` | `EXCLUSIVE` carries `CreateArgs.Verifier`; `UNCHECKED` sets `CreateArgs.Unchecked` |
 | `REMOVE` | `Unlink` | |
 | `RMDIR` | `Rmdir` | |
 | `RENAME` | `Rename` | |
