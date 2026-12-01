@@ -13,12 +13,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// procRead is the test rows' READ, NFSv3's procedure 6, and maxRead the
-// transfer size, the data a READ answers at most.
-const (
-	procRead = 6
-	maxRead  = 1 << 20
-)
+// procRead is the test rows' READ, NFSv3's procedure 6.
+const procRead = 6
 
 // readCount is a READ's arguments here: how many bytes to answer.
 type readCount struct{ n uint32 }
@@ -27,8 +23,19 @@ func (a *readCount) DecodeWire(b []byte, _ core.Version) (int, error) {
 	if len(b) < 4 {
 		return 0, fmt.Errorf("a READ's count in %d bytes", len(b))
 	}
-	a.n = min(binary.BigEndian.Uint32(b), maxRead)
+	a.n = binary.BigEndian.Uint32(b)
 	return 4, nil
+}
+
+// readBound clamps a READ's count to the room its reply has, as a READ row
+// does: what the record cap leaves past ReplyLen, less the count's own word.
+// A READ of any larger count then fills its reservation to the byte.
+func readBound(_ *core.Request, a *readCount, room int) (int, bool) {
+	if room < 5 {
+		return 0, false
+	}
+	a.n = min(a.n, uint32(room-4))
+	return 4 + int(a.n), true
 }
 
 // readData is a READ's result here: its NFS3_OK's count, then n bytes of
@@ -44,7 +51,7 @@ func (x *readData) EncodeWire(_ core.Version, out *resources.Buf) error {
 	}
 	return nil
 }
-func (*readData) MaxWire(core.Version) int { return 4 + maxRead }
+func (x *readData) MaxWire(core.Version) int { return 4 + int(x.n) }
 func (x *readData) IsZero() bool           { return false }
 
 // mount is MOUNT's table with the test rows' MNT, procedure 1, which records
@@ -124,8 +131,9 @@ func TestEachProgramAtEachKerberosLevel(t *testing.T) {
 	}
 }
 
-// A READ of the transfer size at krb5i and krb5p is answered whole, its
-// wrapped reply inside the reservation ReplyLen made, and opens at the
+// A READ as large as the record holds at krb5i and krb5p, its count clamped
+// to the room ReplyLen leaves so the clear reply fills its reservation, is
+// answered whole: the wrapped reply fits that reservation, and opens at the
 // client to every byte. Catches a reservation short of the wrapped reply,
 // which fails Wrap and closes the connection.
 func TestALargestReadAtEachProtectedLevel(t *testing.T) {
@@ -135,10 +143,14 @@ func TestALargestReadAtEachProtectedLevel(t *testing.T) {
 			s := f.serve(t)
 			c := client(t, s.addr)
 			g := f.setUp(t, c, "admin")
-			rep, err := c.DoGSS(within(t), g, lv.svc, nfsclient.Call{Prog: progNFS, Vers: 3, Proc: procRead, Args: binary.BigEndian.AppendUint32(nil, maxRead)})
-			served(t, "a READ of the transfer size", rep, err)
-			if len(rep.Body) != 8+maxRead || binary.BigEndian.Uint32(rep.Body[4:]) != maxRead || !allByte(rep.Body[8:], readByte) {
-				t.Errorf("the READ opens to %d bytes, want NFS3_OK, the count %d and as many bytes %#x", len(rep.Body), maxRead, readByte)
+			rep, err := c.DoGSS(within(t), g, lv.svc, nfsclient.Call{Prog: progNFS, Vers: 3, Proc: procRead, Args: binary.BigEndian.AppendUint32(nil, 2<<20)})
+			served(t, "a READ as large as the record holds", rep, err)
+			if len(rep.Body) < 8 {
+				t.Fatalf("the READ opens to %x, want NFS3_OK and a count", rep.Body)
+			}
+			n := binary.BigEndian.Uint32(rep.Body[4:])
+			if n < 1<<20 || len(rep.Body) != 8+int(n) || !allByte(rep.Body[8:], readByte) {
+				t.Errorf("the READ opens to %d bytes counting %d, want NFS3_OK, a count of at least 1 MiB and as many bytes %#x", len(rep.Body), n, readByte)
 			}
 			s.rows.take()
 			f.destroy(t, c, g)
