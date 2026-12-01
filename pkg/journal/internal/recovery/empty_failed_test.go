@@ -124,6 +124,7 @@ func TestSealedHolderOfAFailedRecordIsEmptied(t *testing.T) {
 	if err := Emptying(context.Background(), h.deps, st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
 	}
+	h.settle(t)
 	f.settled(t, st)
 }
 
@@ -230,6 +231,7 @@ func TestCrashAtEveryFailedHolderEmptyingStep(t *testing.T) {
 				if err := Emptying(context.Background(), h2.deps, st2, journalID, core.Version{}, nil); err != nil {
 					t.Fatalf("the reopen's Emptying (pass %d): %v", pass, err)
 				}
+				h2.settle(t)
 				f.settled(t, st2)
 				if err := f.r.seam.Crash(); err != nil {
 					t.Fatalf("the power loss after reopen %d: %v", pass, err)
@@ -287,6 +289,7 @@ func TestAnAsideDuplicateInASealedHolderThisRunEmptiesStillSurvives(t *testing.T
 			if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
 				t.Fatalf("Emptying: %v", err)
 			}
+			h.settle(t)
 
 			survivors := 0
 			for _, name := range r.listing() {
@@ -340,6 +343,7 @@ func TestAHolderNamedRecordWithASealedDuplicateRepointsWithoutACarry(t *testing.
 	if err := Emptying(context.Background(), h.deps, st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
 	}
+	h.settle(t)
 	f.settled(t, st)
 	if placed, ok := st.Rebuilt.Index.Lookup(f.file, f.survOff); !ok || placed.Record.Segment != 3 {
 		t.Errorf("the survivor serves %+v (%v), want the standing duplicate in 3, nothing carried", placed, ok)
@@ -372,6 +376,7 @@ func TestARottenHolderCopyIsNotLostWhileAnEndedCopyVerifies(t *testing.T) {
 	if err := Emptying(context.Background(), h.deps, st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
 	}
+	h.settle(t)
 	if n := verifyingCopies(t, f.r, uint64(f.survSeq)); n != 1 {
 		t.Errorf("the survivor of seq %d verifies in %d placements, want 1: the ended segment's good copy carried", f.survSeq, n)
 	}
