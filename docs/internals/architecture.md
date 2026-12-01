@@ -142,11 +142,10 @@ else.
 
 `node.New` (`internal/node/node.go`) builds the engine and `vfs.Service` over
 it, and `vfs.Service`'s Read, Write and Commit read and write file content
-through the engine (`internal/vfs/data.go`). No protocol serves that path yet:
-the RFC 20 NFS and SMB adapters are built on `vfs.Service`, but their operation
-tables hold no file operation: NFSv3, MOUNT, NLM and NSM answer `PROC_UNAVAIL`,
-NFSv4 decodes COMPOUND with no operation but ILLEGAL, and SMB has no
-file operations until RFC 20's file operations land.
+through the engine (`internal/vfs/data.go`). NFSv3's `READ`, `WRITE` and
+`COMMIT` (`internal/adapter/nfs/ops/v3`) are the first handlers that serve that
+path; a procedure a table lacks answers `PROC_UNAVAIL`, and SMB has no file
+operations until RFC 20's file operations land.
 
 The journal devices come from the bootstrap's `journals`. A file that still
 names v1's `blockstore.journal.path` is refused, naming `journals`; at start
@@ -264,7 +263,8 @@ share, rights, open state) and reserves its quota before the engine stages a
 byte, so a write refused while it is judged or reserved changes no metadata or
 content (a conflicting grant may already be recalled); one the engine refuses
 may already have cleared setuid and setgid; a zero-count write returns once
-judged. No protocol WRITE handler calls it yet.
+judged. NFSv3's `WRITE` handler (`internal/adapter/nfs/ops/v3/write.go`) calls
+it; it refuses an offset past the largest file before the call.
 
 ## Custom Backends
 

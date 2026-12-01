@@ -72,6 +72,10 @@ func (h header) Version() core.Version {
 	return core.Version(c.Version())
 }
 
+// sequence is the SEQUENCE the call's arguments open with, read from the
+// record.
+func (h header) sequence() (wire.Sequence, bool) { return h.call().Sequence() }
+
 func (h header) Next() int     { return 0 }
 func (h header) Related() bool { return false }
 
@@ -114,7 +118,7 @@ func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 // result; the procedure's encoder writes the rest, a successful COMPOUND's
 // status, tag and results among them.
 func (s *stage) Encode(h core.Header, st core.Status, out *resources.Buf) error {
-	hd, _, ok := headerOf(h)
+	hd, gh, ok := headerOf(h)
 	if !ok {
 		return fmt.Errorf("nfs: a header of another protocol")
 	}
@@ -123,7 +127,7 @@ func (s *stage) Encode(h core.Header, st core.Status, out *resources.Buf) error 
 	switch uint32(st) >> 30 {
 	case wire.StatusProgram >> 30:
 		out.B = wire.AppendAccepted(out.B, xid, wire.AcceptSuccess)
-		out.B = wire.AppendStatus(out.B, c, layer)
+		out.B = wire.AppendStatusOf(out.B, c, argsOf(hd, gh), layer)
 	case wire.StatusAccept >> 30:
 		if layer == wire.AcceptProgMismatch {
 			out.B = wire.AppendProgMismatch(out.B, xid, uint32(s.served.low[c.Program()]), uint32(s.served.high[c.Program()]))
@@ -138,6 +142,13 @@ func (s *stage) Encode(h core.Header, st core.Status, out *resources.Buf) error 
 	return nil
 }
 
+// HasResult is true for a program's status alone, which an accepted SUCCESS
+// carries: every other accept state and every rejected reply ends at its
+// header (RFC 5531 section 9).
+func (s *stage) HasResult(st core.Status) bool {
+	return uint32(st)>>30 == wire.StatusProgram>>30
+}
+
 // Chain does nothing: an RPC record holds one message.
 func (s *stage) Chain(out *resources.Buf, prev int) error { return nil }
 
@@ -145,10 +156,16 @@ func (s *stage) Chain(out *resources.Buf, prev int) error { return nil }
 // tag, or for an RPCSEC_GSS call the arguments as the GSS stage left them.
 func (s *stage) Args(rec *resources.Buf, h core.Header) []byte {
 	hd, gh, ok := headerOf(h)
-	switch {
-	case !ok:
+	if !ok {
 		return nil
-	case gh != nil:
+	}
+	return argsOf(hd, gh)
+}
+
+// argsOf is the call's arguments: the record's, or an RPCSEC_GSS call's as
+// the GSS stage left them, in the clear once it unwrapped them.
+func argsOf(hd header, gh *gssHeader) []byte {
+	if gh != nil {
 		return gh.args
 	}
 	return hd.call().Args()
@@ -160,7 +177,8 @@ func (s *stage) Args(rec *resources.Buf, h core.Header) []byte {
 // COMPOUND, its status, its tag as it came and its results count, with the
 // one result's head a reply that fails before or at a member writes beside
 // the members' bounds (RFC 20 section 4.7). An RPCSEC_GSS call's reply also
-// has room for the verifier the GSS stage signs it with.
+// has room for the verifier the GSS stage signs it with and the transform its
+// service adds in place (RFC 20 section 4.7).
 func (s *stage) ReplyLen(h core.Header) int {
 	hd, gh, ok := headerOf(h)
 	if !ok {
@@ -168,12 +186,12 @@ func (s *stage) ReplyLen(h core.Header) int {
 	}
 	room := 0
 	if gh != nil {
-		room = gssVerfRoom
+		room = gssReplyRoom(gh.cred)
 	}
 	if _, tag, compound := prefix(hd, gh); compound {
 		return room + wire.AcceptedLen + wire.CompoundStatusLen(len(tag)) + wire.ResultHeadLen
 	}
-	return room + max(wire.MaxReplyHeaderLen, wire.AcceptedLen+wire.StatusLen(hd.call()))
+	return room + max(wire.MaxReplyHeaderLen, wire.AcceptedLen+wire.StatusLenOf(hd.call(), argsOf(hd, gh)))
 }
 
 // Route chooses the table and builds the request, one of the call's own, in
@@ -312,16 +330,21 @@ func compoundLevel(minor int) core.Needs {
 // Admit are given the call's request in the header's place.
 //
 // The caller's key is read from h as the GSS stage left it, so an RPCSEC_GSS
-// call's carries its principal and service, as the flow's mark does.
+// call's carries its principal and service, as the flow's mark does; and
+// SEQUENCE is read from the arguments the GSS stage unwrapped, never from the
+// record, whose arguments may be protected.
 func (s *stage) sequence(r *core.Request, st *State, h core.Header) {
-	hd, _, _ := headerOf(h)
-
-	seq, ok := hd.call().Sequence()
+	rh, ok := h.(recorded)
 	if !ok {
 		return
 	}
 
-	st.SeqFirst, st.SeqKey, st.SeqOwner = true, callerKey(h), hd.rec
+	seq, ok := rh.sequence()
+	if !ok {
+		return
+	}
+
+	st.SeqFirst, st.SeqKey, st.SeqOwner = true, callerKey(h), rh.record()
 
 	if s.sessions == nil {
 		return
@@ -445,6 +468,7 @@ func newErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errGSSCredProblem, Status: core.Status(wire.StatusAuth | wire.AuthCredProblem)},
 		core.ErrorRow{Err: errGSSCtxProblem, Status: core.Status(wire.StatusAuth | wire.AuthCtxProblem)},
 		core.ErrorRow{Err: errGSSDropped, NoReply: true},
+		core.ErrorRow{Err: errGSSGarbage, Status: core.Status(wire.StatusAccept | wire.AcceptGarbageArgs)},
 		core.ErrorRow{
 			Err:    core.ErrDecode,
 			Status: core.Status(wire.StatusAccept | wire.AcceptGarbageArgs),

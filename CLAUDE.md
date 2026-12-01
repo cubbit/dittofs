@@ -157,12 +157,12 @@ for NFS):
    the filesystem service can route. Handlers never parse or interpret them. They must stay stable across
    restarts for persistent backends.
 
-4. **The data path is live below the adapters; no adapter serves it yet.** `node.New`
+4. **The data path is live below the adapters; NFSv3 is the first to serve it.** `node.New`
    builds the engine, `pkg/engine` over `pkg/journal`, and `vfs.Service` over
    it (`internal/node/node.go`); `vfs.Service`'s Read, Write and Commit read and write
-   content through the engine (`internal/vfs/data.go`). The NFS and SMB adapters have no
-   file operations yet, so no client reads or writes a file (see
-   [Data path](docs/internals/architecture.md#data-path)). The adapters reach the engine
+   content through the engine (`internal/vfs/data.go`). NFSv3's READ, WRITE and COMMIT
+   (`internal/adapter/nfs/ops/v3`) are the first protocol handlers to reach it; SMB has no
+   file operations yet (see [Data path](docs/internals/architecture.md#data-path)). The adapters reach the engine
    only through `vfs.Service`, never directly. One engine per node runs over the node's
    journal devices (`bootstrap.journals`); shares bind to it at `engine.Start`. No remote
    store is wired yet.
@@ -170,8 +170,8 @@ for NFS):
 5. **WRITE judges before it stages:** `vfs.Service.Write` admits the caller and judges
    the file's type, a read-only share, the caller's rights and open state, and reserves the
    quota, before the engine stages a byte — and refuses an immutable file, or an append-only one below its end,
-   at staging (`internal/vfs/data.go`); a zero-count write returns once judged. No protocol
-   WRITE handler exists yet
+   at staging (`internal/vfs/data.go`); a zero-count write returns once judged. NFSv3's
+   WRITE (`internal/adapter/nfs/ops/v3/write.go`) reaches it only through `vfs.Service.Write`
    ([Data path](docs/internals/architecture.md#data-path)); the v1 rule lives at the v1
    release tags.
 
