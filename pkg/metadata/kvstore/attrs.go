@@ -127,6 +127,23 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 	return out, err
 }
 
+// JudgeOwnerChange refuses the owner and group a change a of f names that
+// the caller may not set: a different owner only by a privileged caller, a
+// different group only by a privileged caller or by f's owner in it. It
+// reads nothing, so a caller may judge a change before charging the owner
+// and group it names.
+func JudgeOwnerChange(id entity.Identity, f entity.File, a entity.Attrs) error {
+	switch {
+	case id.Privileged:
+		return nil
+	case a.Changes(entity.AttrOwner) && a.Owner != f.Owner:
+		return merrs.NewPrivilegeRequiredError("change owner")
+	case a.Changes(entity.AttrGroup) && a.Group != f.Group && (id.Principal != f.Owner || !id.InGroup(a.Group)):
+		return merrs.NewPermissionDeniedError("change group")
+	}
+	return nil
+}
+
 // mayChange decides whether the caller may make the attribute change a.
 func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) error {
 	// Every change is a write to the share, which a read-only grant refuses
@@ -160,13 +177,12 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 			return nil
 		}
 	}
+	if err := JudgeOwnerChange(id, f, a); err != nil {
+		return err
+	}
 	switch {
-	case a.Changes(entity.AttrOwner) && a.Owner != f.Owner:
-		return merrs.NewPrivilegeRequiredError("change owner")
 	case a.Changes(entity.AttrFlags) && (a.Flags^f.Flags)&(entity.FlagImmutable|entity.FlagAppendOnly) != 0:
 		return merrs.NewPrivilegeRequiredError("set or clear immutable or append-only")
-	case a.Changes(entity.AttrGroup) && a.Group != f.Group && (!owner || !id.InGroup(a.Group)):
-		return merrs.NewPermissionDeniedError("change group")
 	case a.Mask&^(entity.AttrOwner|entity.AttrGroup) != 0 && !owner:
 		if a.Mask&^times != 0 {
 			return merrs.NewPermissionDeniedError("only the owner changes the mode or flags")

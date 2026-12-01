@@ -595,6 +595,48 @@ func TestClientCloseUnderAWrappedTransport(t *testing.T) {
 	}
 }
 
+// Deps.Dial opens every connection the client makes: an endpoint whose name
+// resolves elsewhere is reached at the address the dial chooses, verified
+// against the name.
+func TestClientDialsThroughDepsDial(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(ok))
+	t.Cleanup(srv.Close)
+
+	// The test certificate covers example.com, which resolves to no
+	// listener of this test.
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+
+	asked := make(chan string, 1)
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		select {
+		case asked <- addr:
+		default:
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+
+	c, err := NewClient(ClientConfig{Endpoint: "https://example.com:" + port, Bucket: "b", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", TrustRoots: roots, Limit: 1, MaxBlockSize: 1},
+		Deps{Logger: slog.New(slog.DiscardHandler), Recorder: &sink{}, Dial: dial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	if err := call(t.Context(), c.api, opGet); err != nil {
+		t.Fatalf("get through Deps.Dial: %v, want it served by the dialled address", err)
+	}
+	select {
+	case got := <-asked:
+		if want := "example.com:" + port; got != want {
+			t.Errorf("Deps.Dial was asked for %q, want the endpoint's %q", got, want)
+		}
+	default:
+		t.Error("the get was served without Deps.Dial, want every connection opened by it")
+	}
+}
+
 // passThrough wraps a transport and hides its CloseIdleConnections, as a
 // wrapping test transport may.
 type passThrough struct{ next http.RoundTripper }

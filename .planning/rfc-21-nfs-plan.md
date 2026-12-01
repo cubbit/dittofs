@@ -141,9 +141,9 @@ which lands them before its other content, since E9, E10 and E11 fill or write t
 ### 1.4 What epic 2 must deliver
 
 RFC 21 §13's suites paragraph puts §11.6's translation tests, the fuzz seeds and the rows that
-inject a fault below the server in `unit`; the rows naming pynfs, cthon04 or nfstest in `pynfs`,
-`cthon04` and `nfstest`, and POSIX semantics through a mount in `pjdfstest`; the other single-node rows against a real server in `e2e`; the rows reaching
-one file over NFS and SMB in `e2e/cross-protocol`; and the Kerberos rows in `e2e/kerberos`. Every one
+inject a fault below the server or whose checks are wire answers in `unit`; the rows naming pynfs, cthon04 or nfstest in `pynfs`,
+`cthon04` and `nfstest`, and POSIX semantics through a mount in `pjdfstest`; the steps that check what a kernel client does in `e2e`; those reaching
+one file over NFS and SMB in `e2e/cross-protocol`; and the Kerberos ones in `e2e/kerberos`. Every one
 is registered already. **Epic 2 registers no red suite**: `unit` and `e2e` keep no `known.yaml`, so
 their tests land green with the epic that makes them pass, and `pjdfstest`, `pynfs`, `cthon04` and
 `nfstest` stay off under `tests.yml`'s data-path skip until the cutover, when E15 rewrites

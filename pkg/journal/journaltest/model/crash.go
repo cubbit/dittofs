@@ -51,6 +51,10 @@ func (m *Model) Crash() error {
 
 	m.crashed = true
 	m.offers = nil
+	// Closing the journal released every reservation, and a crash drops them.
+	for _, r := range m.reservations {
+		r.Lose()
+	}
 	for _, f := range m.files {
 		for _, r := range f.recs {
 			if !r.durable {
@@ -84,6 +88,7 @@ func (m *Model) Reopen(floor version) error {
 		return m.misuse("reopen", fileID{}, "floor %v is below %v, a version already issued; pass the floor the journal opened with", floor, m.issued)
 	}
 	m.crashed = false
+	m.limit, m.limited = version{}, false
 	m.floor = floor
 	for _, f := range m.files {
 		f.reopened = true

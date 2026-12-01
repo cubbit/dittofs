@@ -1,0 +1,20 @@
+# One member's result, by hand from RFC 8881 sections 18.29.2 and 16.2: OP_SECINFO, NFS4_OK and
+# SECINFO4resok for a share whose policy names no flavour, which the service answers as AUTH_SYS,
+# Kerberos V5 under privacy, integrity and no protection, and AUTH_NONE, in that order.
+00000021  # resop: OP_SECINFO (33)
+00000000  # status: NFS4_OK
+00000005  # five secinfo4
+00000001  # AUTH_SYS
+00000006  # RPCSEC_GSS
+00000009 2a864886 f7120102 02000000  # oid: 1.2.840.113554.1.2.2, Kerberos V5, and its padding
+00000000  # qop: the default
+00000003  # RPC_GSS_SVC_PRIVACY
+00000006  # RPCSEC_GSS
+00000009 2a864886 f7120102 02000000  # oid
+00000000  # qop
+00000002  # RPC_GSS_SVC_INTEGRITY
+00000006  # RPCSEC_GSS
+00000009 2a864886 f7120102 02000000  # oid
+00000000  # qop
+00000001  # RPC_GSS_SVC_NONE
+00000000  # AUTH_NONE

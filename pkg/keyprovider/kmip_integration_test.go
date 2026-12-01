@@ -28,8 +28,8 @@ func requireKMIPEnv(t *testing.T) Config {
 	key := os.Getenv("DITTOFS_TEST_KMIP_KEY")
 	ca := os.Getenv("DITTOFS_TEST_KMIP_CA")
 	uid := os.Getenv("DITTOFS_TEST_KMIP_KEY_UID")
-	if endpoint == "" || cert == "" || key == "" || uid == "" {
-		t.Fatal("DITTOFS_TEST_KMIP_{ENDPOINT,CERT,KEY,KEY_UID} all required")
+	if endpoint == "" || cert == "" || key == "" || ca == "" || uid == "" {
+		t.Fatal("DITTOFS_TEST_KMIP_{ENDPOINT,CERT,KEY,CA,KEY_UID} all required")
 	}
 	return Config{
 		Kind:       KindKMIP,

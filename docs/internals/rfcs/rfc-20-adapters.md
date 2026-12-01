@@ -2150,9 +2150,10 @@ it holds — the service counts nothing about holds:
 - **every call carries `vfs.WithHold`**, the most it may wait inside the service
   behind a running clone ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)):
   the request's remaining deadline for NFSv3, NFSv4.0 and NLM; for NFSv4.1, the
-  remaining deadline while fewer than the larger of 1 and a quarter of the
-  session's slots are so waiting, and zero past that, so the session keeps
-  slots moving ([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)); for
+  remaining deadline, with the session's wait gate admitting a wait while fewer
+  than the larger of 1 and a quarter of the session's slots are so waiting, so
+  the session keeps slots moving
+  ([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)); for
   SMB, what is left of the request's hold;
 - **SMB counts per connection, with a floor.** Requests held — waiting in the
   service under `WithHold`, or between re-drives, but not a parked waiting lock
@@ -2878,9 +2879,14 @@ they took. The runner refuses a count past the row's `MaxMembers` with
 `Count` members, each's operation code read with `Members.ReadOp` and its arguments
 with that row's `Decode`, moving on by the bytes each returned, and refuses
 bytes left after the last as the compound's decode error (§5.2), before any
-member runs. Outside a drain, a member k that does not decode — its arguments
+member runs. It checks each member's row's `Versions` against the compound's
+version before it calls that row's `Decode`: a member outside them is never
+decoded, takes every byte left in the compound, as RFC 21's `ILLEGAL` row
+takes the bytes after a code no version defines, and is refused with
+`ErrVersion`, so a code of a later version whose arguments the earlier one
+cannot parse gets the version refusal, never a decode error. Outside a drain, a member k that does not decode — its arguments
 malformed, or a code its table has no row for, which RFC 21 answers from its
-`ILLEGAL` row — is answered with that error once the members before it have
+`ILLEGAL` row — or that is refused for its version is answered with that error once the members before it have
 run; nothing past it runs, and the reply ends there. An SMB chain
 reaches the same runner from one record, each member with its own header at
 its own offset (`Decode(rec, off)`, `Header.Next`). For a single-reply
@@ -3097,7 +3103,11 @@ operation, a drain starting between its `CLOSE` and its `READ` would apply the
 `CLOSE` and leave the reply unsent, with the slot unchanged, so the
 retransmission would meet `NFS4ERR_BAD_STATEID`. An operation that does not
 decode counts as refused with a `NoReply` row; this is the only place a
-member that does not decode is judged rather than answered.
+member that does not decode is judged rather than answered. A member refused
+for its version is not one that does not decode: it takes no role, leaves the
+compound to be judged by the members before it, and where none of those is
+refused with a `NoReply` row, the compound runs to it and it is answered with
+the version refusal.
 
 Which drain error the compound's refused members get is decided once, with
 the rest. The runner hands the service each filehandle a member's decoded
@@ -3186,6 +3196,11 @@ func (c *Conn) Keep() (release func())
 // without its port: what NFS's router puts in the Identity and its
 // duplicate-request cache keys on.
 func (c *Conn) Remote() netip.Addr
+
+// Local is the address the client reached, unmapped and without its port:
+// the address the socket was accepted on, on a listener bound to the
+// unspecified address too. A callback leaves from it (§3.3).
+func (c *Conn) Local() netip.Addr
 
 // Settings is the settings snapshot this connection loaded at accept, the
 // protocol's whole shape (§3.6); NewConn reads its own from it.
@@ -3549,7 +3564,7 @@ is tested once, on its own.
 | --- | --- | --- | --- |
 | everything above the handler | all protocols | `core` | connections, pipeline, compound runner, held requests, middleware, metrics, spans (§2.5); buffers from `pkg/resources` (§6.8) |
 | neutral ↔ wire values | all protocols | `translate` | ACLs and security descriptors ([RFC 19 §5.1](rfc-19-authorization.md#5.1%20One%20translation%2C%20two%20spellings)), access masks, times, file types and modes, `vfs.File` to the attributes each protocol reports |
-| fitting a listing to the client's buffer | `READDIR`, `READDIRPLUS`, NFSv4 `READDIR`, SMB `QUERY_DIRECTORY` | `translate` | `Fit(entries []vfs.DirEntry, budget int, size func(vfs.DirEntry) int) int`: how many entries of the service's page fit; each protocol supplies its encoded size and resumes from the cursor of the last entry sent |
+| fitting a listing to the client's buffer | `READDIR`, `READDIRPLUS`, NFSv4 `READDIR`, SMB `QUERY_DIRECTORY` | `translate` | `Fit(entries []vfs.DirEntry, budget int, size func(vfs.DirEntry) int) int`: how many entries of the service's page fit, ending only where the cursor changes, never inside a run of entries sharing one, and 0 when the first run does not fit, which a protocol answers as a count too small (NFSv3's `NFS3ERR_TOOSMALL`, NFSv4's `NFS4ERR_TOOSMALL`); each protocol supplies its encoded size and resumes from the cursor of the last entry sent |
 | the RPC layer | NFSv3, NFSv4, the auxiliary services | `nfs/protocol`, `nfs/wire` | record marking, the hand-written RPC header (§5.1), AUTH_SYS, `RPCSEC_GSS`, routing by program and version |
 | the XDR codec | every ONC RPC program: NFSv3, NFSv4.x, MOUNT, NLM, NSM | `nfs/wire` | one generated codec (§5.1): its runtime — integers, opaques, strings, bitmaps, discriminated unions, optional data — and the generator that writes each procedure's decoder and encoder from its structs' tags |
 | the SMB2 codec | every command, every dialect | `smb/wire` | one generated codec (§5.1), MS-SMB2 §2.2's layouts: offset and length pairs, padding, chained create and negotiate contexts |
@@ -3637,10 +3652,12 @@ What follows from the service owning it:
   operation's call admits it. A stale or refused handle is reported on that
   operation, with the status the error table gives — as RFC 8881 allows,
   since a server need not validate a handle until it is used.
-- **Mount-crossing attributes are formatted, not computed.** `fsid`,
-  `mounted_on_fileid` and the pseudo directory's change attribute come back
-  in the `vfs.File` the service returns; the attribute encoder writes
-  them.
+- **Mount-crossing attributes are formatted, not computed.** `fsid` and the
+  pseudo directory's change attribute come back in the `vfs.File` the service
+  returns, and a share root's `mounted_on_fileid` in the `vfs.FilesystemInfo`
+  its `StatFS` returns (`MountedOn`,
+  [RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)); the attribute encoder
+  writes them.
 - **No share list in the adapter.** A share added, removed or re-pathed reaches
   every protocol through the service's next call, with nothing to refresh,
   subscribe to or invalidate here.
@@ -3915,6 +3932,12 @@ encrypted SMB message, the inner one. A connection with no transform has no
 - **In place.** Encryption and signing, where a protocol wraps the whole
   message, read every byte: they are the one copy the data path makes, and both
   directions write into the buffer they read from, never a further one.
+  A reply with lent segments (§5.3) is signed in its first part, where its
+  header lies, moving only the reply's own bytes after it (`GrowHead`); a
+  checksum reads each part where it lies; a seal first joins the segments
+  into the reply's own buffer (`Join`), in the room its reservation already
+  counts for them, and seals there: the one copy, since sealing a segment
+  where it lies would encrypt a buffer the reply only borrows.
 - Each transform is tested on its own with the specifications' test vectors
   (MS-SMB2 and RFC 3961 publish them), and the pipeline's tests run every
   message kind through each transform and back.
@@ -4287,6 +4310,9 @@ func (b *Buf) Recharge(to *Budget) error                     // RFC 24 §4.3: th
 func (b *Buf) Charge() int64                                 // RFC 24 §4.3: the whole charge, class capacity and per-request overhead, which the hold floor counts
 func (b *Buf) Attach(seg *Buf)                               // §5.3: ends b's current segment and lends seg as the next one, a READ's data, never copied; what b appends after it starts a new segment
 func (b *Buf) AppendBuffers(dst net.Buffers) net.Buffers     // §6.2: b's bytes in order, its own and every segment Attach lent, appended to dst with no copy: what the writer gathers into its one net.Buffers write, the framing aside
+func (b *Buf) Head() []byte                                  // §5.5: b's first part, the bytes before its first Attach, or B when it never attached: where a reply's header lies
+func (b *Buf) GrowHead(n int) bool                           // §5.5: the first part n bytes longer, b's own bytes after it moved n along its array, no segment moved; false, nothing changed, without the room
+func (b *Buf) Join() bool                                    // §5.5: b one part, B, its segments copied into its own array in send order, still retained to its release; false, nothing changed, without the room
 ```
 
 - **Each `Server` builds its own.** `core` builds a `BufPool` over each budget
@@ -4817,7 +4843,7 @@ measures only what happens before and after the service call.
 | Label | Values |
 | --- | --- |
 | `stage` | the pipeline's stages in their order, each §4.1 name with its spaces as underscores, `route` from its refusal table among them, and two this table defines, `reply_wait` and `reply_too_big`: `frame`, `decode_header`, `unwrap`, `admit`, `replay_check`, `route` (where `Route` chooses the table and the pipeline checks the operation's row, §4.2), `decode_args`, `reply_wait` (the request's own reply reservation, between decoding and resolving), `resolve_ids`, `call_service`, `map_error`, `encode`, `wrap`, `send`; and `reply_too_big`, which only a refusal takes. `frame` and `call_service` name §4.1's steps but are no series' value (the two rows below) |
-| `stage`, of a refusal | the stage that refused it: §4.1's table names most, and this row the rest. `route`: an operation the table lacks or an operator switched off, a version outside the row's, a need not met, and a `Route` that finds no table; a compound member whose code its table lacks among them, which the runner finds while decoding (§4.7) and counts where a request alone's would be. `decode_args`: a compound past its cap, refused before any member decodes, and a single-reply compound the drain refuses, judged whole once every member decodes and before any resolves its IDs (§4.7). `resolve_ids`: an expired credential and every other request the drain refuses before its call, both checked once its IDs are resolved. `replay_check`: the replay cache's copy, whose reply reservation answered `ErrDelay` with `DelayResources`. `reply_wait`: a request's own reply reservation that answered `ErrDelay` with `DelayResources` at its deadline. `adapter_connection_closes_total`'s `reply_wait` is another event of the same name: a connection closed because a reply carrying a status alone found no reply buffer within 30 s. `reply_too_big`: a request refused before it runs, its reply past a bound: the reply pool's ceiling; for §4.3's compound, a quarter of it or the protocol's record cap, a member left less than one byte of room within that cap among them; or, for an NFSv4.1 operation, what is left of its session's reply size or cached reply size (§4.3). `map_error`: a refusal `core` makes once the call has returned, as the answer is mapped: `Park`'s `ErrNotLast`, `ErrTooManyPending`, drain error and small-class `ErrDelay` with `DelayResources` (§4.7), a parked request the drain ends, a hold refused at `Stages.MaxPending` (§4.6), and the `ErrNotLast` that answers a held error before a chain's last member; the hold pool's refusal is `adapter_hold_refusals_total`'s alone, its one owner ([RFC 25 §2.7](rfc-25-observability.md#2.7%20One%20event%2C%20one%20owner)). `ErrCancelled` (§6.5) counts under no stage: the client ended its own request, and `core` refused nothing. `frame` and `send` refuse by closing the connection, which `adapter_connection_closes_total` counts, so neither is a refusal's stage; so does `decode_header` for a header that did not decode far enough to address a reply, which counts no refusal. `encode` and `wrap`, which §4.1's table does not list, are no refusal's stage: they run once the answer is chosen |
+| `stage`, of a refusal | the stage that refused it: §4.1's table names most, and this row the rest. `route`: an operation the table lacks or an operator switched off, a version outside the row's, a need not met, and a `Route` that finds no table; a compound member whose code its table lacks, and one whose row's `Versions` does not hold the compound's version, among them, which the runner finds while decoding (§4.7) and counts where a request alone's would be. `decode_args`: a compound past its cap, refused before any member decodes, and a single-reply compound the drain refuses, judged whole once every member decodes and before any resolves its IDs (§4.7). `resolve_ids`: an expired credential and every other request the drain refuses before its call, both checked once its IDs are resolved. `replay_check`: the replay cache's copy, whose reply reservation answered `ErrDelay` with `DelayResources`. `reply_wait`: a request's own reply reservation that answered `ErrDelay` with `DelayResources` at its deadline. `adapter_connection_closes_total`'s `reply_wait` is another event of the same name: a connection closed because a reply carrying a status alone found no reply buffer within 30 s. `reply_too_big`: a request refused before it runs, its reply past a bound: the reply pool's ceiling; for §4.3's compound, a quarter of it or the protocol's record cap, a member left less than one byte of room within that cap among them; or, for an NFSv4.1 operation, what is left of its session's reply size or cached reply size (§4.3). `map_error`: a refusal `core` makes once the call has returned, as the answer is mapped: `Park`'s `ErrNotLast`, `ErrTooManyPending`, drain error and small-class `ErrDelay` with `DelayResources` (§4.7), a parked request the drain ends, a hold refused at `Stages.MaxPending` (§4.6), and the `ErrNotLast` that answers a held error before a chain's last member; the hold pool's refusal is `adapter_hold_refusals_total`'s alone, its one owner ([RFC 25 §2.7](rfc-25-observability.md#2.7%20One%20event%2C%20one%20owner)). `ErrCancelled` (§6.5) counts under no stage: the client ended its own request, and `core` refused nothing. `frame` and `send` refuse by closing the connection, which `adapter_connection_closes_total` counts, so neither is a refusal's stage; so does `decode_header` for a header that did not decode far enough to address a reply, which counts no refusal. `encode` and `wrap`, which §4.1's table does not list, are no refusal's stage: they run once the answer is chosen |
 | `stage`, of `adapter_wire_seconds` | the stages from `decode_header` to `send`, `call_service` excepted: `decode_header`, `unwrap`, `admit`, `replay_check`, `route`, `decode_args`, `reply_wait`, `resolve_ids`, `map_error`, `encode`, `wrap` and `send`. `frame` mostly waits on the client, and the call's latency is the service's ([RFC 17 §7](rfc-17-vfs.md#7.%20Observability)). One observation is one request's time in a stage, so a stage's count is the requests that ran it, each member of an SMB chain being a request (§10.2). A stage its connection's `Stages` leave nil (§4.7), `unwrap`, `admit` or `replay_check`, runs `core`'s default and is neither timed nor observed, so the default's time, such as the cap's wait for a place (§6.3), counts under no stage, and its count is the requests a protocol's own stage ran. A stage a request runs more than once is observed once, its runs summed (the decision below). An NFSv4 compound runs the stages before its first member once, `decode_args` decoding every member before any runs (§4.7) and `reply_wait` taking its one reservation (§4.3); then `route` (each member's row checks), `resolve_ids`, `map_error` and `encode` once per member, as its runner repeats them, each run adding to its sum; then `wrap` and `send` once. A chain's members share `wrap` and `send`, observed once per record it sends, joined or split (§4.7), so their counts are records, but a record holding only an interim observes neither, as an interim alone does not. Each run is timed from the end of the step before it. The pipeline times and observes every stage; the metrics middleware (§4.7) only marks the call's start, which ends `resolve_ids`, and the call's end, from which `map_error` is timed. A parked request's `map_error` is timed from `done` (§4.7's `Park`): the wait between `Park` and `done` is the park's, never a stage's. A request refused before its call times the stage that refused it, where that stage is timed, and `map_error` from there. A status's wait, for the connection's one status wait and then for its buffer, counts under `encode`, whether a refusal's, a chain member's or a request's answered with a status alone (§4.7). Each attempt of a held request (§4.6) times its own stages from the attempt's start, adding to its sums; the wait between attempts is the hold's, which `adapter_held_requests` shows, never a stage's |
 | `error` | one value per sentinel of the service's closed error set ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)), spelled as [RFC 25 §2.4](rfc-25-observability.md#2.4%20Labels) spells an error label, such as `not_found`, `exist`, `name_too_long` or `io`: a list kept by hand, which §7.3's test keeps whole. A typed error counts under its sentinel, the only one it matches (RFC 17 §4.3). Core's own refusals are not among them: `adapter_refusals_total` counts each by its stage. An `ErrDelay` with `DelayResources` that `core` builds itself, at a reply reservation's deadline, in `Park` or at a full hold pool, is the service's sentinel and counts under `delay`. That is a second event, not the refusal counted twice ([RFC 25 §2.7](rfc-25-observability.md#2.7%20One%20event%2C%20one%20owner)): this label counts the status that reaches the wire, and the refusal is counted where `core` decided it, under its stage, or, for the hold pool's, which comes after the call, by `adapter_hold_refusals_total`. An error no row maps (§4.5) takes no value: `adapter_unmapped_errors_total` counts it. A `NoReply` row counts nothing here, since nothing reaches the wire; a refusal it answers still counts under its stage |
 | `op` | the operation's name in its table, lower-cased, such as `read` or `create_session`. Lower-cased, it is lower-case letters, digits and underscores only, and unique within its table; `NewOpTable` refuses a row that breaks either, naming it. One `protocol` and `op` pair is one series, so rows that share it count as one operation. `NewServer` refuses two tables its protocols list, of one `OpTable.Protocol`, that both hold a row name, so `New` fails at configured, not on a request (§4.7's `Protocol.Tables`), but for two cases of one operation reached two ways: two tables that both set `OpTable.Versions`, to ranges that do not overlap, as `testproto`'s two version tables do, and a compound row's `Members`, which take the compound's table's `OpTable.Protocol` and `OpTable.Versions` and whose rows may share a name with that table alone, as `testproto`'s do (the decision on comparing tables, below). NFS sets no `Versions`, so all its tables of one label compare, and its auxiliary programs name their rows apart with their program's name first, as `mount_null` and `nlm_lock`. A table two listeners list is one table, known by its pointer, so NFS's NLM and NSM tables, listed over TCP and UDP (§4.8), are checked once |

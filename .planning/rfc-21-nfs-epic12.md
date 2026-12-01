@@ -192,7 +192,7 @@ subtasks and tests can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R20 | In an NFSv4.1 or later session, a call passes `vfs.WithHold` with its remaining deadline and the session's wait gate; the gate admits a wait behind a clone while fewer than the larger of 1 and a quarter of the session's fore-channel slots are waiting, and past that refuses it, so the call meets `ErrDelay` with `DelayClone` at once | MUST | RFC 21 §9.3 (hold budget); RFC 20 §4.6; RFC 17 §5.9 | T12.4 |
-| R21 | The budget covers each call RFC 21 §9.3 says is held behind a clone: `WRITE`, `DEALLOCATE`, a `SETATTR` of `size`, a `COPY` or `CLONE` whose destination is a running clone's range, and a `REMOVE` or last `CLOSE` that would release a running clone's destination; a listed call that does not wait takes no place. The service never holds a `REMOVE` or last `CLOSE` (it defers the release, D3), so those take none; the reads that do wait there, `READ`, `READ_PLUS` and `SEEK` of a clone's destination, take one, by §9.3's amendment (§9 point 7) | MUST | RFC 21 §9.3 | T12.4 |
+| R21 | The budget covers each call RFC 21 §9.3 says is held behind a clone: `WRITE`, `DEALLOCATE`, a `SETATTR` of `size`, a `COPY` or `CLONE` whose destination is a running clone's range, and a `READ`, `READ_PLUS` or `SEEK` of a clone's destination; a listed call that does not wait takes no place. §9.3 defers a `REMOVE` or last `CLOSE` that would release a running clone's destination rather than hold it (D3), so those take none | MUST | RFC 21 §9.3 | T12.4 |
 | R22 | NFSv3 and NFSv4.0 calls pass their remaining deadline, so every held call is bounded by its own deadline and none is refused for want of a session | MUST | RFC 21 §9.3 (hold budget); RFC 20 §4.6 | T12.4 |
 | R23 | `ErrDelay` with `DelayClone`, a call held past its own deadline or past what its session lets wait, is `NFS4ERR_DELAY` | MUST | RFC 21 §11.5 (`ErrDelay`) | T12.4 |
 
@@ -203,7 +203,7 @@ subtasks and tests can cite them.
 | R24 | `GETXATTR` and `LISTXATTRS` are `Xattrs`, `SETXATTR` `SetXattr` and `REMOVEXATTR` `RemoveXattr`, in the user namespace only, reaching the same records SMB's extended attributes reach | MUST | RFC 21 §9.3, App. C, App. D | T12.6 |
 | R25 | `SETXATTR`'s option maps to `XattrMode`'s `Create`, `Replace` or `Either`; any other value is a named refusal, never a default | MUST | RFC 17 §3.0 (`XattrMode`); RFC 21 §12 (N26) | T12.6 |
 | R26 | A `LISTXATTRS`'s `lxa_maxcount` is not clamped to the room: a compound whose `LISTXATTRS`, with the operations around it, would pass the cap is refused | MUST NOT | RFC 21 §2.3 (`LISTXATTRS` decision) | T12.6 |
-| R27 | A `GETXATTR`, `SETXATTR` of `Replace` or `REMOVEXATTR` of a name the file does not hold, and a `SETXATTR` whose value passes the service's bound, are answered the statuses RFC 8276 defines for each, not `NFS4ERR_NOENT` or `NFS4ERR_INVAL`; a name the service refuses (empty, holding a NUL, past the name length limit) and a file's xattr past its count bound are each answered their own status, never `NFS4ERR_XATTR2BIG` (§9 point 2) | MUST | RFC 21 App. C; RFC 17 §3.1, §4.3, as batch two's RFC 17 pull request amends them; RFC 13 (xattr bounds); RFC 8276, cited | T12.6 |
+| R27 | A `GETXATTR`, `SETXATTR` of `Replace` or `REMOVEXATTR` of a name the file does not hold, and a `SETXATTR` whose value passes the service's bound, are answered the statuses RFC 8276 defines for each, not `NFS4ERR_NOENT` or `NFS4ERR_INVAL`; a name the service refuses (empty, holding a NUL, past the name length limit) and a file's xattr past its count bound are each answered their own status, never `NFS4ERR_XATTR2BIG` (§9 point 2) | MUST | RFC 21 App. C, §11.5, as batch two's RFC 21 pull request amends it; RFC 17 §3.1, §4.3, as batch two's RFC 17 pull request amends them; RFC 13 (xattr bounds); RFC 8276, cited | T12.6 |
 
 **Rows, versions and roles**
 
@@ -291,8 +291,8 @@ subtasks and tests can cite them.
   marker at `Session.AdmitWait` names the rule, that a refused wait is answered at once, and that
   a release takes no place because the service defers it, withdrawn if the service ever holds a
   release in the call. The fallback, an RFC 21 §9.3 amendment counting the listed calls in flight
-  (§9 point 8, (b)), was not taken. §9.3's sentence that the adapter passes `WithHold` with zero
-  past the count is reworded in batch two's RFC 21 pull request (§9 point 7). Prior art: none found;
+  (§9 point 8, (b)), was not taken. §9.3's sentence that the adapter passed `WithHold` with zero
+  past the count is reworded in batch two's RFC 21 pull request, which carries it (§9 point 7). Prior art: none found;
   knfsd holds no call behind a clone (from memory).
 - **D4. `SEEK`'s end of file comes from `Seek` (§9 point 7, settled).** `Seek`
   answers the size when it finds nothing before the end, but the adapter does not know the size,
@@ -387,8 +387,8 @@ subtasks and tests can cite them.
   `NFS4ERR_XATTR2BIG`, any other `ErrInvalid` `NFS4ERR_INVAL`, `ErrNameTooLong`
   `NFS4ERR_NAMETOOLONG` and `ErrNoSpace` `NFS4ERR_NOSPC`, all in RFC 8276's SETXATTR error list.
   Which count is right, the store's 128 or RFC 13's 1024, is §9 point 10; D8's rows hold either.
-  RFC 21 §11.5's rows gain these cells in batch two's RFC 21 pull request; until it merges, a
-  `decision:` marker at the rows names the departure.
+  RFC 21 §11.5 gains these cells as rows naming the xattr operations in batch two's RFC 21 pull
+  request; until it merges, a `decision:` marker at the rows names the departure.
 - **D9. `GETXATTR`'s reply bound is 64 KiB of value plus its result's fixed words.** A member's
   bound is fixed before it runs, and the value's size is not known before it is read; RFC 13's
   xattr value bound defaults to 64 KiB, Linux's own. The bound covers the value: the member
@@ -933,7 +933,7 @@ and PR 4 beside PR 3.
    `ErrNoSpace`; 0.25 man-days in T12.6 to retag the store's refusals and carry the cause. Marco
    agreed to (a) on 30 Nov 2026: batch two's RFC 17 pull request states those refusals in RFC 17
    §4.3, with `InvalidError{TooBig}` and `ErrNoSpace` widened to the count bound, and lists the
-   missing §11.5 cells in RFC 17 §10's gap table; the cells go in batch two's RFC 21 pull request.
+   missing §11.5 cells in RFC 17 §10's gap table; the cells are in batch two's RFC 21 pull request.
 3. **The running-clone steps on the composed node, pending the user's answer; this document's
    pull request carries the plan's edit for (a)**, in its Epic 12 and Epic 16 **Done when** and
    §7's N22 row. The plan names RFC 21 §13's "§9.3 copy and
@@ -995,10 +995,12 @@ and PR 4 beside PR 3.
    §5.2 (D4, D5), for T12.1, since the alternative, a `Read` of no byte after `Seek` in the handler,
    is the sequence rule 13 forbids; point 8's (a), the wait gate in RFC 17 §5.9, for T12.4; and
    point 2's `SetXattr` refusals in RFC 17 §4.3 (D8), for T12.6. Each subtask waits
-   for it. Point 2's §11.5 cells and §9.3's hold budget text go in
+   for it. Point 2's §11.5 cells and §9.3's hold budget text are in
    batch two's one RFC 21 pull request: under point 8's (a), the sentence passing `WithHold` with
    zero past the count becomes the gate, and the list of held calls gains `READ`, `READ_PLUS` and
-   `SEEK` and says a `REMOVE` or last `CLOSE` is deferred, not held (D3). Point 1's (b), which
+   `SEEK` and says a `REMOVE` or last `CLOSE` is deferred, not held (D3), and §13's "§9.3 hold
+   budget *(1 node)*" row counts the calls the gate admits, not those passed a non-zero hold.
+   Point 1's (b), which
    would have amended §9.3 instead, was not taken. Point 3's edit is to the RFC 21 implementation
    plan, not an RFC.
 8. **Counting the calls that wait (D3, T12.4), settled: (a).** RFC 21 §9.3 counts

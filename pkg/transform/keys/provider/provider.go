@@ -121,10 +121,12 @@ type Provider struct {
 }
 
 // config is a Config with the escrow proof its passphrase gives the master
-// key, which a pass must carry to open the gate.
+// key, which a pass must carry to open the gate, and the cost its key file
+// records, which an escrow copy must match.
 type config struct {
 	Config
 	proof [32]byte
+	cost  keyfile.Cost
 }
 
 // fingerprintLabel is what a fingerprint is computed over (RFC 5 §2.5).
@@ -220,11 +222,11 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 			return nil, err
 		}
 		p := over(c, deps)
-		p.setConfig(cfg, nil)
+		p.setConfig(cfg, nil, keyfile.Cost{})
 		return p, nil
 	}
 
-	id, masterKeyID, key, err := openKeyFile(cfg)
+	id, masterKeyID, key, cost, err := openKeyFile(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -250,27 +252,29 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 		return nil, fmt.Errorf("provider: draw the notice's incarnation: %w", err)
 	}
 	p.notice.incarnation = binary.BigEndian.Uint32(inc[:])
-	p.setConfig(cfg, key)
+	p.setConfig(cfg, key, cost)
 	return p, nil
 }
 
 // openKeyFile reads and opens cfg's key file, returning its master key ID as
-// the file records it and as 16 bytes, and its master key, which the caller
-// clears.
-func openKeyFile(cfg Config) (id string, masterKeyID [16]byte, key []byte, err error) {
+// the file records it and as 16 bytes, its master key, which the caller
+// clears, and the cost the file records.
+func openKeyFile(cfg Config) (id string, masterKeyID [16]byte, key []byte, cost keyfile.Cost, err error) {
 	raw, err := os.ReadFile(cfg.KeyFile)
 	if err != nil {
-		return "", masterKeyID, nil, fmt.Errorf("provider: read the key file: %w", err)
+		return "", masterKeyID, nil, cost, fmt.Errorf("provider: read the key file: %w", err)
 	}
 	id, key, err = keyfile.Open(raw, cfg.Passphrase)
 	if err != nil {
-		return "", masterKeyID, nil, fmt.Errorf("provider: open key file %s: %w", cfg.KeyFile, err)
+		return "", masterKeyID, nil, cost, fmt.Errorf("provider: open key file %s: %w", cfg.KeyFile, err)
 	}
 	if masterKeyID, err = parseMasterKeyID(id); err != nil {
 		clear(key)
-		return "", masterKeyID, nil, fmt.Errorf("provider: key file %s: %w: %w", cfg.KeyFile, keyfile.ErrCorrupt, err)
+		return "", masterKeyID, nil, cost, fmt.Errorf("provider: key file %s: %w: %w", cfg.KeyFile, keyfile.ErrCorrupt, err)
 	}
-	return id, masterKeyID, key, nil
+	// Open has decoded raw, so this cannot fail.
+	cost, _ = keyfile.CostOf(raw)
+	return id, masterKeyID, key, cost, nil
 }
 
 // build is the provider of the master key key, named masterKeyID, over deps.

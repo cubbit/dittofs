@@ -8,6 +8,12 @@ func (b *Buf) Attach(seg *Buf)
 
 func (b *Buf) Charge() int64
 
+func (b *Buf) GrowHead(n int) bool
+
+func (b *Buf) Head() []byte
+
+func (b *Buf) Join() bool
+
 func (b *Buf) Recharge(to *Budget) error
 
 func (b *Buf) Release()
