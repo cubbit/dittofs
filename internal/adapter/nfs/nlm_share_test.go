@@ -435,3 +435,56 @@ func TestAnUnshareWhoseCloseFailsKeepsTheEntry(t *testing.T) {
 		t.Error("an SMB open for write was refused after the resent UNSHARE")
 	}
 }
+
+// Two copies of one UNSHARE, the first held at its Close while the second
+// closes the open: the first's Close then finds the open gone, and it is
+// answered NLM4_GRANTED, as an UNSHARE with nothing left to close is.
+func TestAnUnshareWhoseOpenAnotherCopyClosedIsGranted(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	a2 := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("SHARE answered %d, want NLM4_GRANTED", s)
+	}
+	hold := g.faults.Hold(vfs.OpClose)
+	answered := make(chan uint32, 1)
+	go func() { answered <- a.unshare(t, g.f, "oh", denyWrite, accRead) }()
+	select {
+	case <-hold.Reached():
+	case <-within(t).Done():
+		t.Fatal("the first UNSHARE never reached Close")
+	}
+	if s := a2.unshare(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("the second UNSHARE answered %d, want NLM4_GRANTED", s)
+	}
+	hold.Release()
+	if s := <-answered; s != nlmGranted {
+		t.Fatalf("the first UNSHARE, whose open the second closed, answered %d, want NLM4_GRANTED", s)
+	}
+	if !g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was refused after both UNSHAREs")
+	}
+}
+
+// A SHARE after the host's LOCK under its real state connects under state
+// 0 and finds the same client, so the host's entry keeps the LOCK's state:
+// a FREE_ALL under it ends nothing and keeps the entry, and the UNLOCK after
+// it needs no Connect.
+func TestAShareKeepsTheHostEntrysLockState(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	l := lk{fh: g.g, svid: 1, oh: "o", off: 0, n: 10}
+	if s := a.lock(t, l, 7, false); s != nlmGranted {
+		t.Fatalf("LOCK under state 7 answered %d, want NLM4_GRANTED", s)
+	}
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("SHARE answered %d, want NLM4_GRANTED", s)
+	}
+	a.freeAll(t, "hostA", 7)
+	g.rec.Reset()
+	if s := a.unlock(t, l); s != nlmGranted {
+		t.Fatalf("UNLOCK answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "UNLOCK after a FREE_ALL under the LOCK's state", vfs.OpUnlock)
+}

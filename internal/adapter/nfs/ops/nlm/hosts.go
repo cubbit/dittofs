@@ -39,13 +39,14 @@ const recoverNotice vfs.RecoveryKind = 4
 // hosts is the node's host table: each NLM host's client Name, its source
 // address and caller_name (protocol.NLMHostName), with the ClientID and NSM state
 // its last Connect here got. Only LOCK carries a state, so TEST, UNLOCK,
-// SHARE and UNSHARE find their client here. It is a cache of the name's current ID, never of
+// CANCEL and UNSHARE find their client here; SHARE connects every time (RFC
+// 21 section 6.2). It is a cache of the name's current ID, never of
 // the record: a call passes the ID, which the service refuses StaleClient
 // once stale, and the handler then connects the host afresh.
 //
 // ponytail: one entry per host connected, dropped only by the host's own
 // FREE_ALL under another state, or by a call that finds the host has no
-// record, and replaced by its next LOCK, so an entry whose client the
+// record, and replaced by its next LOCK or by each SHARE, so an entry whose client the
 // service ended otherwise stays until the host's next call meets
 // StaleClient, and an idle host's entry lasts as long as the adapter. Drop
 // entries on the Revoked that ends their client, and bound the table, if host
@@ -68,11 +69,17 @@ func (t *hosts) get(name []byte) (hostEntry, bool) {
 	return e, ok
 }
 
+// put makes e name's entry, except that a state-0 Connect, which finds
+// the record whatever state it holds, keeps the state of an entry naming the
+// same client, so a later FREE_ALL under that state still keeps the entry.
 func (t *hosts) put(name []byte, e hostEntry) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.m == nil {
 		t.m = map[string]hostEntry{}
+	}
+	if old, ok := t.m[string(name)]; ok && e.state == 0 && old.id == e.id {
+		return
 	}
 	t.m[string(name)] = e
 }

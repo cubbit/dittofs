@@ -104,10 +104,15 @@ func (t *shares) get(k shareKey) (vfs.OpenRef, bool) {
 	return ref, ok
 }
 
-func (t *shares) drop(k shareKey) {
+// dropIf drops k's entry while it is still ref, judged under the table's
+// lock, so an entry a concurrent SHARE put in its place is kept. The handle
+// is the key's, so the reference's state and open name it.
+func (t *shares) dropIf(k shareKey, ref vfs.OpenRef) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.m, k)
+	if e, ok := t.m[k]; ok && e.Kind == ref.Kind && e.State == ref.State && e.Open == ref.Open {
+		delete(t.m, k)
+	}
 }
 
 // dropClient drops every entry of client cl, whose record the service ended.

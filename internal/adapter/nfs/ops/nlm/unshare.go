@@ -2,6 +2,7 @@ package nlm
 
 import (
 	"context"
+	"errors"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -12,7 +13,11 @@ import (
 // holds no open here, so its UNSHARE is answered with no call past the
 // lookup that finds no record; a repeated UNSHARE finds no open to close and
 // is answered NLM4_GRANTED too. The share table's entry goes only once its
-// Close succeeds, so a resend after a failed one finds it again.
+// Close succeeds, and only while it still names the open closed, so a resend
+// after a failed Close finds it again and a concurrent SHARE's entry stays.
+// An entry whose open is already gone, a Close refused StateBadState, as
+// when a copy of the same UNSHARE closed it first, goes too, and the
+// UNSHARE takes the miss's path.
 //
 // decision: an UNSHARE that misses the share table, as every one does after
 // an adapter stop and start, opens the file as the same owner asking no
@@ -35,19 +40,22 @@ func (h *Handlers) unshare(ctx context.Context, r *core.Request, a nlm4ShareArgs
 			return nil
 		}
 		k := shareKey{cl, string(a.Share.FH), string(a.Share.OH)}
-		ref, ok := h.shares.get(k)
-		if !ok {
-			req.Owner.Client = cl
-			res, err := h.VFS.Open(ctx, r.Call, req)
-			if err != nil {
+		if ref, ok := h.shares.get(k); ok {
+			_, err := h.VFS.Close(ctx, r.Call, ref, vfs.Seqs{})
+			gone := errors.Is(err, &vfs.StateError{Kind: vfs.StateBadState})
+			if err == nil || gone {
+				h.shares.dropIf(k, ref)
+			}
+			if !gone {
 				return err
 			}
-			ref = res.Ref
 		}
-		if _, err := h.VFS.Close(ctx, r.Call, ref, vfs.Seqs{}); err != nil {
+		req.Owner.Client = cl
+		res, err := h.VFS.Open(ctx, r.Call, req)
+		if err != nil {
 			return err
 		}
-		h.shares.drop(k)
-		return nil
+		_, err = h.VFS.Close(ctx, r.Call, res.Ref, vfs.Seqs{})
+		return err
 	})
 }
