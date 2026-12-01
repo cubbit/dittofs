@@ -155,7 +155,7 @@ subtasks and tests can cite them.
 | R7 | The order is kept as sent: the translation never reorders, merges or deduplicates entries, but for the owner fold | MUST NOT | RFC 19 §2.7; RFC 21 §11.3 ("Entries") | T6.2 |
 | R8 | An effective `OWNER@` or `GROUP@` entry with no inherit flags, directly followed by the CREATOR OWNER or CREATOR GROUP inherit-only entry RFC 22 §11 would fold with it, is stored as the one entry RFC 22 folds it to | MUST | RFC 21 §11.3 ("Owner pairs"); RFC 22 §11; RFC 19 §2.7 | T6.2 |
 | R9 | Reading an ACL through NFSv4 and writing back what was read stores the same ACL, entries naming deleted principals aside and, through `acl`, the inherited flag, for a caller allowed to see both lists; shown with the store between the write and the read | MUST | RFC 19 §5.1, §7 (Z8), §9 ("What must not stand in") | T6.2, T6.3 |
-| R10 | A set RFC 19 refuses is refused whole and nothing is stored: a `who` no principal holds is `NFS4ERR_BADOWNER`, so the translation returns the lookup's `ErrUnknownPrincipal` for it rather than `ErrInvalid`; another entry type, a list over the limit (refused before any lookup when its entries other than null-SID ones are more than twice the limit's 128, which no fold can bring within it), an allow or a deny naming a well-known principal with no ID (R22), and `acl` with `dacl` or `sacl` are `NFS4ERR_INVAL` | MUST | RFC 21 §11.3 ("Refusals"); RFC 19 §2.8 | T6.2, T6.3 |
+| R10 | A set RFC 19 refuses is refused whole and nothing is stored: a `who` no principal holds is `NFS4ERR_BADOWNER`, so the translation returns the lookup's `ErrUnknownPrincipal` for it rather than `ErrInvalid`; another entry type, a list over the limit (refused before any lookup when its entries other than null-SID ones are more than twice the limit's 128, which no fold can bring within it), an entry of any kind naming a well-known principal with no ID (R22), and `acl` with `dacl` or `sacl` are `NFS4ERR_INVAL` | MUST | RFC 21 §11.3 ("Refusals"); RFC 19 §2.8 | T6.2, T6.3 |
 | R11 | A lookup failing with an error other than "no principal holds this spelling" fails the set with that error, never `ErrInvalid`, and a `Spell` failing on a read fails the read with its error, never leaving the entry out | MUST | RFC 19 §2.8; §5.1 (`Names` passes every error through) | T6.2 |
 | R12 | A set is never accepted with an entry left out, but for an entry naming a deleted principal (the null SID), which is left out and counted | MUST NOT | RFC 19 §2.8, §5.2 | T6.2 |
 | R13 | `ACLFromNFSv4` returns what a set cleared or replaced to fit the model (`Normalised`) and a refusal's reason among `kind`, `principal`, `limit`, `deny_unmatched` and `generic`, `principal` carried by a `who` no principal holds, which still unwraps to `ErrUnknownPrincipal`, and `NFSv4FromACL` how many entries it spelled by SID, for the adapter to count as `acl_set_refused_total`, `acl_set_normalised_total` and `acl_who_sid_fallback_total` | MUST | RFC 19 §5.1, §8 | T6.2 |
@@ -173,7 +173,7 @@ subtasks and tests can cite them.
 | R19 | A user or group is RFC 18 §4.5's owner string for the call's proof kind, `name@domain` on a proven caller and the decimal uid or gid on a claimed one, with the group flag for a group | MUST | RFC 21 §11.3 (`who`); RFC 18 §4.5 | T6.2 |
 | R20 | A deleted principal is the null SID, `S-1-0-0@domain` | MUST | RFC 21 §11.3 (`who`); RFC 19 §5.2 | T6.2 |
 | R21 | On a set, a `who` of the form `S-…@domain` with a well-formed SID resolves by that SID; any other through RFC 18 §4.5's rules, in the user or group namespace the group flag says | MUST | RFC 21 §11.3 (`who`); RFC 18 §4.5 | T6.2 |
-| R22 | An allow or a deny naming `INTERACTIVE@`, `BATCH@`, `DIALUP@` or `SERVICE@` (D6), well-known principals with no row in RFC 18 §2.1, is `NFS4ERR_INVAL` | MUST | RFC 21 §11.3 (`who`, "Refusals"); RFC 19 §2.8 | T6.2 |
+| R22 | An entry of any kind, a deny, an allow or an audit or alarm entry, naming `INTERACTIVE@`, `BATCH@`, `DIALUP@` or `SERVICE@` (D6), well-known principals with no row in RFC 18 §2.1, is `NFS4ERR_INVAL` | MUST | RFC 21 §11.3 (`who`, "Refusals"); RFC 19 §2.8 | T6.2 |
 
 **The attributes and their gates**
 
@@ -191,10 +191,10 @@ subtasks and tests can cite them.
 | R30 | A set leaves as stored every part it does not name: a `SETATTR` of `dacl` the audit list, of `sacl` the access list | MUST | RFC 19 §5.1 (`ACLParts`, `ACLSet`); RFC 21 §11.3 ("ACLs" table) | T6.1, T6.3 |
 | R31 | A `SETATTR` naming `mode` (or `mode_set_masked`) and `acl` or `dacl` stores the ACL as sent and takes only setuid, setgid and sticky from the mode | MUST | RFC 21 §11.3 ("With `mode`"); RFC 19 §4.3; RFC 8881 §6.4.1.3 | T6.1, T6.3 |
 | R32 | `mode_set_masked` changes only the bits its mask names, as a `chmod` of those bits | MUST | RFC 21 §11.3 ("With `mode`") | T6.1, T6.3 |
-| R33 | An `acl` or `dacl` in an `OPEN` or `CREATE`'s attributes sets the new file's access list only; its audit list is the inherited one unless the caller holds the system-security right and sends `sacl` or audit entries | MUST | RFC 21 §11.3 ("At create"); RFC 19 §4.4 | T6.1, T6.4 |
-| R34 | `mode_umask` (NFSv4.2) is settable at create only, any other operation carrying it `NFS4ERR_INVAL`: the mode is masked by the umask when the new file inherits no allow or deny entry, and the umask ignored when it inherits one, so the create never adds an entry the inherited ACL lacked; a parent holding only directory-inherit entries gives a new file none, so its umask applies, and so does a parent whose only inheritable entries are audit entries | MUST | RFC 21 §11.3 ("umask"), Appendix B; RFC 19 §4.4; RFC 8275 §5 | T6.1, T6.4 |
+| R33 | An `acl` or `dacl` in an `OPEN` or `CREATE`'s attributes sets the new file's access list only; its audit list is the inherited one unless the create's set names the audit list, as a `sacl` always does and an `acl` holding audit entries does, which needs the system-security right, `NFS4ERR_ACCESS` without it | MUST | RFC 21 §11.3 ("At create"); RFC 19 §4.4 | T6.1, T6.4 |
+| R34 | `mode_umask` (NFSv4.2) is settable at create only, any other operation carrying it, or a `mu_umask` with a bit set outside the nine permission bits, `NFS4ERR_INVAL`: the mode is masked by the umask when the new file inherits no entry, and the umask ignored when it inherits one, so the create never adds an entry the inherited ACL lacked; a parent holding only directory-inherit entries gives a new file none, so its umask applies | MUST | RFC 21 §11.3 ("umask"), Appendix B; RFC 19 §4.4; RFC 8275 §5 | T6.1, T6.4 |
 | R49 | A create carrying `acl` or `dacl` takes the new file's permission bits from that access list, as `Mode` reads it, and only setuid, setgid and sticky from the sent `mode`, or from `mode_umask`'s `mu_mode`; `mu_umask` is ignored, so the mode and the ACL never disagree | MUST | RFC 21 §11.3 ("With `mode`", "umask", "At create"); RFC 19 §4.3, §4.4 | T6.1, T6.4 |
-| R50 | A create naming both `mode` and `mode_umask` is `NFS4ERR_INVAL`, and nothing is created | MUST | RFC 8275 §5 | T6.4 |
+| R50 | A create naming both `mode` and `mode_umask`, or a `mu_umask` with a bit set outside the nine permission bits, is `NFS4ERR_INVAL`, and nothing is created | MUST | RFC 8275 §5 | T6.4 |
 | R51 | `mode_set_masked` is served on NFSv4.1 and 4.2 only, in a `SETATTR` only, and a `SETATTR` naming it with `mode` is `NFS4ERR_INVAL` | MUST | RFC 8881 §6.2.5 | T6.3 |
 | R46 | `suppattr_exclcreat` names `mode`, `mode_umask`, `owner`, `owner_group`, `acl` and the `time_*_set` attributes, `mode_umask` on NFSv4.2 only, the one minor version it exists on; those an `EXCLUSIVE4_1` open carries are applied by the create's own transaction and leave the verifier in place | MUST | RFC 21 Appendix B, §11.3 ("Exclusive create") | T6.4 |
 | R35 | A handler makes at most one mutating service call: a `SETATTR` or a create carrying ACL attributes, with `mode`, `owner` or `owner_group` or without, is one call | MUST | RFC 20 §4.3; RFC 21 §11.3 ("With `mode`", "At create") | T6.1, T6.3, T6.4 |
@@ -242,8 +242,10 @@ which are the service's and E16's T16.10.
     names the audit list only when it changes it: `dacl` never does, `sacl` always does, and `acl`
     does when it carries audit entries, so an `acl` with none keeps the stored list for every
     caller, the administrator included, as RFC 19 §3.5 counts only "a set naming the audit list,
-    or a set of the whole ACL carrying audit entries" as writing it, and as the audit guard in
-    `internal/vfs/attrs.go` keeps it today. Its ceiling: over NFSv4.0, which has no `sacl`, an
+    or a set of the whole ACL carrying audit entries" as writing it. Today the audit guard in
+    `internal/vfs/attrs.go` keeps the stored list only for a non-administrator, whose set carries
+    no audit entries, while an administrator's ACL reaches the store whole and replaces it; the
+    amendment extends the keep to the administrator. Its ceiling: over NFSv4.0, which has no `sacl`, an
     administrator cannot empty a non-empty audit list (§9, point 1). The owner, group and
     inheritance parts are SMB's, added with their first caller;
   - `GetACL(ctx, c, h, parts)` reads the parts named, asking the read-the-ACL right;
@@ -313,8 +315,9 @@ which are the service's and E16's T16.10.
   §2.1's table, `entity.WellKnown`), so there is nothing to store. Recommended: refuse it
   `NFS4ERR_INVAL` like the deny, never drop it, with a `decision:` marker naming RFC 18 §2.1 giving
   them IDs as what overturns it. Confirmed (Marco, 30 Nov 2026), and no longer a departure: the
-  ACL amendment's pull request amends RFC 19 §2.8 to refuse such an allow, naming RFC 18 §2.1
-  as what overturns it (§9, point 3).
+  ACL amendment's pull request amends RFC 19 §2.8 to refuse an entry of any kind naming one, an
+  audit entry as much as an allow, which can neither be stored nor left out, naming RFC 18 §2.1
+  as what overturns it, and RFC 19 §8's `deny_unmatched` reason to count it (§9, point 3).
 - **D7. Where the translation is tested.** RFC 21 §11.6 tests translations as pure functions with
   no service, and RFC 19 §9 forbids a round trip without the store as evidence for Z8; both hold
   here. The tables that need no lookup (types, rights, flags, the refusals and their reasons but
@@ -447,13 +450,12 @@ func newNames(svc vfs.Service, c vfs.Call) translate.Names // unexported
     audit guard written for the parts, with its `decision:` rewritten.
   - `CreateArgs.Umask` and `CreateArgs.ACL`, passed to the store's `NewFile`, whose create applies
     the access list sent in place of the inherited one and keeps the inherited audit list unless
-    the caller holds the system-security right and sends one; with an access list sent, the mode's
+    the set names the audit list, which needs the system-security right, `ErrAccess` without it;
+    with an access list sent, the mode's
     permission bits are the list's, as `Mode` reads them, only setuid, setgid and sticky come from
     `CreateArgs.Mode`, and `Umask` is ignored (R49). A create's ACL set names the audit list only
     when it carries audit entries, so an administrator's create with an access list alone keeps
-    the inherited audit list (RFC 19 §4.4). The store's umask is ignored only when the new file
-    inherits an allow or deny entry, not for inherited audit entries alone (R34), where
-    `entity.ACL.Inherit` counts both lists today.
+    the inherited audit list (RFC 19 §4.4).
   - `memory.New`, `vfstest.Faults` and `vfstest.Mutations` following the signatures; RFC 17 §8's
     suite cases.
 
@@ -496,9 +498,7 @@ func newNames(svc vfs.Service, c vfs.Call) translate.Names // unexported
   right, R33); the administrator's create with an access list alone (catches the inherited audit
   list replaced by an empty one, R33); the create with mode, umask and a group-writable list, reading `Mode` back against
   the list (catches the umask or the sent mode applied over the list, R49). The umask itself is
-  already tested in `kvstoretest/auth.go`; a parent holding only an inheritable audit entry,
-  the new file's mode masked (catches the umask ignored for an audit entry, R34). R34's
-  `NFS4ERR_INVAL` guard runs at T6.4's consumer.
+  already tested in `kvstoretest/auth.go`; R34's guard runs at T6.4's consumer.
 - **Rules:** rule 9: the rewritten `decision:` marker; rule 13: the gates are the service's, so no
   handler needs to know who is an administrator.
 
@@ -556,7 +556,7 @@ func newNames(svc vfs.Service, c vfs.Call) translate.Names // unexported
   refusal with no reason, R13); an entry with the inherited flag read and set through `acl` and
   through `dacl` (catches the flag shown or stored through `acl`, or dropped from `dacl`, R5); the null SID at two domains on a set, left out and counted
   (catches it refused for its domain, R12); the fixed names both ways (catches a special name mapped to another
-  principal, R16, R17, an unmodelled name resolved, in an allow or a deny, R22); a `dacl` with an audit entry and a `sacl`
+  principal, R16, R17, an unmodelled name resolved, in an entry of any kind, R22); a `dacl` with an audit entry and a `sacl`
   with an allow entry, each refused with the reason `kind` (catches an entry of the other list
   dropped, R47). R14 is held by the import test's rule E4's
   T4.4 adds, which fails T6.2's pull request if `translate` imports beyond neutral types. In `ops/v4`, on `memory.New`'s
@@ -663,10 +663,8 @@ func newNames(svc vfs.Service, c vfs.Call) translate.Names // unexported
 - **Tests:** on `nfsharness` against `memory.New`: the `mode_umask` row with and without an
   inheritable parent entry (catches the umask applied over an inherited ACL or dropped, R34, R40); a file created under a
   parent holding only directory-inherit entries, its mode masked (catches the umask keyed on the
-  parent rather than on what the file inherits, R34), and under a parent holding only an
-  inheritable audit entry, likewise (catches the umask ignored for an entry that grants nothing,
-  R34); `mode` with `mode_umask` in one create,
-  `NFS4ERR_INVAL` and nothing created (R50);
+  parent rather than on what the file inherits, R34); `mode` with `mode_umask` in one create,
+  and a `mu_umask` of 01022, each `NFS4ERR_INVAL` and nothing created (R50);
   `mode_umask` under NFSv4.1 and in a `SETATTR` (catch it accepted outside 4.2 or outside a create,
   R34); an `OPEN(CREATE)` with `mode_umask` `{mu_mode: 0644, mu_umask: 022}` and a `dacl` granting `GROUP@` write
   data, its `mode` read back group-writable and its `dacl` as sent (catches the mode and the ACL
@@ -746,8 +744,10 @@ A suggestion only: one pull request per subtask works as well.
    `AttrChange.ACL` and `ModeMask`, `CreateArgs.Umask` and `ACL`, with RFC 7 §2.6 brought level
    with RFC 19 §2.6's per-list flags, and §5's edits to RFC 19 §5.1's signatures and to §2.8's
    error for an unknown `who`. With it, D1's audit-list rule: an `acl` set with no audit entries
-   keeps the stored audit list for the administrator too, as RFC 19 §3.5 and today's audit guard
-   have it, rather than replacing it with an empty one. Its ceiling, written as a `decision:` in
+   keeps the stored audit list for every caller, as RFC 19 §3.5 counts writing it, rather than
+   replacing it with an empty one. Today's audit guard keeps it only for a non-administrator,
+   and an administrator's ACL reaches the store whole, so the amendment extends the keep to the
+   administrator. Its ceiling, written as a `decision:` in
    RFC 21 §11.3 and at `SetAttr`'s audit guard: over NFSv4.0, which has no `sacl`, an
    administrator cannot empty a non-empty audit list; it is emptied over NFSv4.1 or SMB. The
    amendment is RFC text in its own docs pull request (point 6), as this plan's earlier
@@ -767,12 +767,13 @@ A suggestion only: one pull request per subtask works as well.
 3. **Settled: an allow naming `INTERACTIVE@`, `BATCH@`, `DIALUP@` or `SERVICE@`** (D6). Decided
    (Marco, 30 Nov 2026) as recommended: refused `NFS4ERR_INVAL` like the deny, until RFC 18 §2.1
    gives those principals IDs. RFC 19 §2.8 said to store it, which no ID allows; the ACL
-   amendment's pull request amends §2.8 to refuse an allow naming any well-known principal with
-   no row in RFC 18 §2.1's table, which covers SMB's SIDs of those principals too, with a
+   amendment's pull request amends §2.8 to refuse an entry of any kind naming a well-known
+   principal with no row in RFC 18 §2.1's table, since an allow or an audit entry naming one can
+   neither be stored nor left out; it covers SMB's SIDs of those principals too, with a
    `decision:` naming RFC 18 §2.1 giving them IDs as what overturns it, and RFC 21 §11.3, RFC 17
-   §4.3 and RFC 7 §11.1 and §11.3 to match. RFC 18 is untouched: its §2.1 already leaves a set
-   naming such a principal to RFC 19 §2.8. Which RFC 19 §8 reason counts the allow, whose
-   `deny_unmatched` names only the deny, waits on point 4.
+   §4.3 and RFC 7 §11.1 and §11.3 to match. RFC 19 §8's `deny_unmatched` reason is glossed as
+   such an entry, of any kind, so the refusal has a reason without waiting on point 4. RFC 18 is
+   untouched: its §2.1 already leaves a set naming such a principal to RFC 19 §2.8.
 4. **RFC 19 §8's three `acl_*` series, pending Marco.** RFC 19 §8 has the adapter count them, but
    the plan's §6.1 point 4 asks only about RFC 21's `nfs_*` series and RFC 20's three `adapter_*`
    ones. Recommended: add `acl_set_refused_total`, `acl_set_normalised_total` and
@@ -802,27 +803,29 @@ A suggestion only: one pull request per subtask works as well.
    `dacl` and `sacl`, and `CREATE` and `OPEN` carrying `CreateArgs.ACL` and `Umask`; and RFC 21
    §11.3's umask bullet and Appendix B's `mode_umask` row, with RFC 19 §4.4's umask sentence,
    keyed on whether the new file inherits an entry rather than whether the parent holds
-   inheritable ones (RFC 8275 §5, R34), and on an allow or deny entry, so that an inherited audit
-   entry alone leaves the umask applied and never a new file at its whole create mode. It also
-   carries D1's audit-list rule and its NFSv4.0 ceiling (RFC 21 §11.3), a create's mode taken
+   inheritable ones (RFC 8275 §5, R34). It also carries D1's audit-list rule and its NFSv4.0 ceiling (RFC 21 §11.3), a create's mode taken
    from the access list it carries (RFC 19 §4.4, R49), points 3, 7 and 10, and RFC 21 §13's rows
    extended to test them. E4's document pull request adds `CreateArgs.Unchecked` to RFC 17 §3.1
    beside this one's `CreateArgs` fields, and a server-time choice on `Attrs`, not on
    `AttrChange`'s new fields; whichever lands second adds its fields beside the other's. The epic
    5 amendment's pull request edits the same RFC 21 Appendix D `GETATTR` row, RFC 17 §3.0's alias
    list and §4.3's `ErrInvalid` row; whichever lands second keeps both texts. RFC 18's `who`
-   schemes are in E7's pull request (point 2); RFC 19 §8's counters wait on point 4.
+   schemes are in E7's pull request (point 2); RFC 19 §8's counters wait on point 4, all but
+   the gloss of `deny_unmatched` (point 3).
 7. **`mode_umask` outside a create, and beside `mode`.** Settled by RFC 8275 §5: any other
-   operation carrying it, and a create naming it with `mode`, is `NFS4ERR_INVAL` (R34, R50). RFC
-   21 said only "settable at create only"; the ACL amendment's pull request adds both sentences
-   to Appendix B's row, and both cases to RFC 21 §13's `mode_umask` row.
+   operation carrying it, a create naming it with `mode`, and a `mu_umask` with a bit set outside
+   the nine permission bits are `NFS4ERR_INVAL` (R34, R50). RFC 21 said only "settable at create
+   only"; the ACL amendment's pull request adds the three to Appendix B's row, and the first two
+   to RFC 21 §13's `mode_umask` row.
 8. **The figure against the plan's.** The plan priced this epic at 5 subtasks and 12 man-days
    without the service half, and now carries 5 and 18.25. The 18.25 here are those 12, T6.1's 5.25, 0.5 for the RFC 19 §9
    halves T6.3 carries, and 0.5 for the misplaced-entry refusal (R47) and the create's mode taken
    from its ACL (R49) in T6.2 and T6.4. The plan's figure, its blockers (T6.1 on the amendment,
    T6.2 on E4's T4.4 and E7's T7.2 and T7.3), `GetACL` and `SetACL` replaced (D1) and
    `FuzzOwnerString` given to E7 are departures recorded here; as E4's and E7's documents do, the
-   plan is changed only if the user asks.
+   plan is changed only if the user asks. The user asked for one: the plan's epic 6 line now has
+   the ACL attributes read through `GetACL` by parts and written through `SetAttr`'s and the
+   create's ACL set (D1), in the ACL amendment's pull request.
 9. **The SMB half of D1 has no owner.** RFC 22's plan's E12 plans whole sets through `SetACL`
    and `Open` (T12.2, T12.4), so nothing there moves `vfs.SetACL` to parts or adds RFC 19 §5.1's
    owner, group and inheritance parts, though RFC 19 §5.1 requires them for SMB's security
