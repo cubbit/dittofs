@@ -29,9 +29,10 @@ the packages they changed.
 **Reshape, don't drop and don't replace yet.** Codecov keeps two jobs, neither
 a gate:
 
-1. **A per-component team metric.** A weekly scheduled run of the whole suite
-   with coverage (unit, integration, the tagged suites, e2e and conformance via
-   a `-cover` `dfs`) is the **one** data source behind the component cards, so
+1. **A per-component team metric.** A weekly scheduled run with coverage —
+   unit, integration, the tagged suites, e2e (once the data-path skip allows
+   it) and conformance via a `-cover` `dfs` — is the **one** data source
+   behind the component cards, so
    the trend compares components with each other and cannot jump between full
    and partial runs. The v1-vs-v2 cutover comparison of §3(a) is **closed**: #6654 merged
    `feat/storage-v2` into develop and deleted the branch, so there is nothing
@@ -72,8 +73,8 @@ not `cubbit/dittofs`. The Codecov API confirms the split:
 The repository moved to the `cubbit` organisation on 2026-11-04. Since then the
 action still authenticates against the old repo slug, the upload is accepted
 asynchronously, and no commit is indexed. The only data that exists is a
-**22-day-old, pre-migration snapshot** whose history covers nine days
-(2026-10-27 to 2026-11-04): 1,127 files, 110,976 lines, **54.34%**, one flag, no
+pre-migration snapshot frozen at **2026-11-04**, covering nine days of history
+(2026-10-27 onwards): 1,127 files, 110,976 lines, **54.34%**, one flag, no
 components. Every develop run since has uploaded a 4.6 MB profile (2.4 MB
 compressed) into a void.
 
@@ -196,7 +197,7 @@ scope.** Recorded as deferred work in §12.
 | Unit upload (the retired per-push step) | 4.3 s, 2.4 MB sent (4.6 MB profile), on a 20.9 min cell — kept as history; the per-push upload is replaced | retired |
 | PR-side upload (`flags: pull`) | the ~4.6 MB changed-packages profile plus the tagged suites' profiles, per PR | keep |
 | Tagged suites on PRs | `engine-conformance` runs on every non-docs PR, `-race`, so its instrumented recompile is PR-path cost | measure in the trial |
-| Weekly job total | the named suite list at nightly-tier budgets — journal-model 110 min, journal-soak, perf-night 3 h are excluded by the list, but unit+integration+e2e+conformance is several hours | budget question, §11's third bullet |
+| Weekly job total | the named suite list at nightly-tier budgets — journal-model 110 min, journal-soak, perf-night 3 h are excluded by the list; today that leaves unit+integration+conformance, and e2e joins only when the data-path skip comes off (`tests.yml` plan-select drops the e2e cells until the adapters run on vfs.Service; `e2e/second-user` already runs) — the e2e rows below go live then | budget question, §11's third bullet |
 | Plan limits | public repo, free Codecov tier; no seat or private-repo cost | passes |
 | Integration `-coverprofile` | integration cell 3.4 min baseline; profiling re-instruments and recompiles the packages under test (separate build-cache keys); the profile is weekly-job-only (§8.2), so PRs pay nothing — measure the weekly run | weekly budget |
 | `-coverpkg` | the measured figures — profile ~6× per binary (611 KB → 4 MB, three packages), `internal/vfs -short -race` 87.6 s → 104.4 s, extrapolated 150–250 MB — are the **whole-tree** scope, which runs only in the weekly job; the changed-packages scope the PR unit cell uses is **unmeasured** | whole-tree: weekly budget; changed-packages: measure in the trial |
@@ -299,8 +300,8 @@ component_management:
       flag_regexes: ['^full$']
       paths: [internal/adapter/smb/**, pkg/adapter/smb/**]
     # deliberate overlap with the two protocol cards: this card carries the
-    # adapter tree neither of them names (sidecar, settings, gss, adaptertest,
-    # common, pool, testruntime, internal/sidecar)
+    # adapter tree neither of them names (pkg/adapter's root, settings, gss,
+    # adaptertest, internal/sidecar)
     - component_id: adapters-plumbing
       name: adapters + plumbing
       flag_regexes: ['^full$']
@@ -360,11 +361,11 @@ Deliberate omissions:
    With the switch on, dt adds the coverage flags itself (it already owns the
    unit `-coverprofile`); with it off, every suite's command stays exactly what
    it is today. The cron fires on the default branch — a scheduled workflow
-   runs `develop`, which is the only branch there is now — and the switched-on
-   run names its **suite list** (unit, integration, e2e, the tagged suites,
-   conformance) rather than taking the nightly tier wholesale, so journal-model
-   (110 min), journal-soak and perf-night (3 h) hours are not bought for cards
-   they cannot feed. The merged upload also unifies `-covermode`: unit and the
+   runs `develop` — and the switched-on run names its **suite list** (unit,
+   integration, e2e when the data-path skip allows it, journal-conformance,
+   engine-conformance, adapter-conformance) rather than taking the nightly
+   tier wholesale, so journal-model (110 min), journal-soak and perf-night
+   (3 h) are not bought for cards they cannot feed. The merged upload also unifies `-covermode`: unit and the
    tagged suites run `-race` (atomic) while e2e's `-cover` build writes set —
    either the non-race cells take `-covermode=atomic` or the profiles merge per
    mode, because a mixed-mode file the tool half-ignores is the silent-partial
@@ -426,8 +427,8 @@ Deliberate omissions:
      (`plan.RunsIn`) — a merge or nightly run would instrument the kerberos and
      stress cells for data no gate uploads. Instead the cover build, the
      `GOCOVERDIR` variable and the covdata step are **keyed to the base e2e
-     cell alone** (the unit without an option); dt passes nothing coverage-
-     related to the options. `GOCOVERDIR` points at a directory dt creates
+     cell alone** (the unit without an option); dt passes nothing
+     coverage-related to the options. `GOCOVERDIR` points at a directory dt creates
      under `{out}` — the suite runs as root through the `sudo -n env …`
      wrapper, so a workflow-level variable never reaches the server, and a
      missing directory means the runtime writes nothing.
@@ -450,10 +451,11 @@ Deliberate omissions:
      (65 s with the defaults — `pkg/adapter/settings`), so shortening it
      under the fixture's 10 s grace is not a valid config. Whenever
      `GOCOVERDIR` is set, the fixture's grace is raised past drainage —
-     per instance, through the `grace` the fixture already takes. The check is on **`covcounters.*`** — a `-cover`
-     binary writes `covmeta.*` at startup, so a directory whose every
-     server was killed still looks populated — at least one per server
-     start, read before the trial judges anything else.
+     per instance, through the `grace` the fixture already takes.
+     The check is on **`covcounters.*`** — a `-cover` binary writes
+     `covmeta.*` at startup, so a directory whose every server was killed
+     still looks populated — at least one per server start, read before the
+     trial judges anything else.
    Off the merge path, the weekly job's cost ceiling is its own runner budget;
    the trial still measures e2e with and without `-cover`, because a runaway
    cost makes even a weekly job unaffordable.
@@ -497,14 +499,15 @@ trend, plus every PR that merges in that fortnight.
   card against the new ones. Record whether the view changed the decision.
 - Tally the PR **patch** statuses, which now do fire (informational, from
   `flags: pull`): actionable (an uncovered changed line its author then covered,
-  or that blocked review) versus noise (a known failure becoming a test whose profile the upload
-  missed, v1 drift, a family the tagged suites should have carried). Comments and annotations still cannot fire.
+  or that blocked review) versus noise (a known failure becoming a test
+  whose profile the upload missed, a family the tagged suites should have
+  carried). Comments and annotations still cannot fire.
 - Measure the e2e portion of the weekly run with and without `-cover`, and
   count **`covcounters.*`** after a normal e2e teardown — at least one per
   server start, since `covmeta.*` is written even when every server was
   killed (§8.2, item 3).
 - Two sanity checks before any number is trusted: the card totals will not
-    reproduce the 59.71%/54.34% figures, because the `ignore` list drops
+  reproduce the 59.71%/54.34% figures, because the `ignore` list drops
   `cmd/**` and `test/**`; and the metadata card's `pkg/metadata/**` must match
   the whole merged tree the #6654 cutover left — the old v1/v2 are no longer
   separate subtrees.
@@ -561,7 +564,7 @@ tells us whether the question is still being asked.
 | --- | --- | --- | --- |
 | Per-package coverage floors in `test/suites.yaml`, checked by `dt` | the reshape keeps Codecov as a trend; a floor is a gate, and a gate during a rewrite fires on known failures | unowned | the trial fails, or a release needs an enforced floor |
 | Duplicate-test detection via a `dt` profile-diff scan | O(tests) suite runs; detects coverage redundancy, not assertion redundancy; Codecov cannot do it | unowned | someone asks "which tests are redundant" with a budget for the runs |
-| Per-component enforced status once a v2 component is done | a Codecov component has no "done" state; flipping it early recreates the noise the issue is about | unowned | the component's known failures are gone and the trial passed |
+| Per-component enforced status once a component is done | a Codecov component has no "done" state; flipping it early recreates the noise the issue is about | unowned | the component's known failures are gone and the trial passed |
 | PR comments and annotations | one informational patch check is the whole PR surface; a comment or annotation is the noise #3483 silenced | unowned | reviewers ask for a per-PR summary the check cannot give |
 | A scheduled check that the weekly commit appears in the Codecov API | §2's failure was invisible for 22 days behind continue-on-error, and carryforward now masks a broken upload by freezing the cards | unowned | the first weekly uploads, or before the ci PR merges |
 | A `new-package-tests.sh` guard for pre-existing packages | the script checks only directories new against the base; 32 untested directories predate it (§3b) | unowned | a rewrite touches one of the 32, or a cleanup pass adds their tests |
