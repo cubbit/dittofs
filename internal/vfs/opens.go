@@ -515,7 +515,21 @@ func (fs *Filesystem) admitRef(ctx context.Context, c vfs.Call, ref vfs.OpenRef,
 		return nil, nil, err
 	}
 	fs.through(ctx, a, c, &ref)
+	fs.heldBy(ctx, a, &ref)
 	return a, release, nil
+}
+
+// heldBy names, as the client a's access events carry, the client a call
+// judged by the holder of the state it presents is judged as: ref's holder.
+// Open state is still handed the call as it came, and judges it so itself; a
+// ref it does not find leaves the events naming none.
+func (fs *Filesystem) heldBy(ctx context.Context, a *admitted, ref *vfs.OpenRef) {
+	if ref == nil || !a.byHolder || a.sessioned || a.client != 0 {
+		return
+	}
+	if cl, err := fs.opens.Holder(ctx, a.who(), *ref); err == nil {
+		a.caller.Client = cl
+	}
 }
 
 // through gives a caller whose privilege counts only on a backup-intent open

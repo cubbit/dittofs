@@ -22,12 +22,13 @@ const maxRanges = 64
 
 // LockReq is one lock request: every range in one step, all or none.
 type LockReq struct {
-	Owner   LockOwner
-	Open    OpenRef // the open, or the owner's lock state, it is taken under; RefAnonymous: none
-	Ranges  []LockRange
-	Wait    WaitKind // only a single-range request waits
-	Seqs    Seqs
-	Reclaim bool // locks the owner held before its shard lost its state; a reclaim never waits
+	Owner      LockOwner
+	StateOwner bool    // act for the owner of the lock state Open names, Owner unread; ErrBadState when Open is no lock state's
+	Open       OpenRef // the open, or the owner's lock state, it is taken under; RefAnonymous: none
+	Ranges     []LockRange
+	Wait       WaitKind // only a single-range request waits
+	Seqs       Seqs
+	Reclaim    bool // locks the owner held before its shard lost its state; a reclaim never waits
 	// Replay is its place in its open's lock replay; nil: none. The adapter
 	// sets it only where MS-SMB2 3.3.5.14 checks the lock sequence: for a
 	// durable or resilient open, or on a connection that negotiated
@@ -67,8 +68,10 @@ type Locks interface {
 	// it holds no lock of exactly, with ErrRangeNotLocked, the ranges before
 	// it staying released; a merging owner releases whatever it holds of
 	// each. It returns the lock state's new reference sequence. replay is
-	// its place in its open's lock replay, as a lock's is; nil: none.
-	Unlock(ctx context.Context, who Caller, f FileKey, ref OpenRef, o LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (seq uint32, err error)
+	// its place in its open's lock replay, as a lock's is; nil: none. A nil
+	// o is the owner of the lock state ref names, ErrBadState for any other
+	// ref.
+	Unlock(ctx context.Context, who Caller, f FileKey, ref OpenRef, o *LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (seq uint32, err error)
 	// ReleaseLockOwner drops o's lock states at this primary, with their
 	// waiters and o's sequence; while o holds a lock, on any file, it is
 	// ErrLocksHeld and changes nothing. The waiters the release frees are
@@ -424,8 +427,9 @@ func (e *entry) lockedOut(id uint64, r ByteRange, write bool) error {
 // first listed in the client's record, for one under no open.
 func (t *Table) lockStateFor(ctx context.Context, e *entry, o LockOwner, op *open, s ShardID) (ls *lockState, minted bool, err error) {
 	var id uint64
+	var p entity.Principal
 	if op != nil {
-		id, s = op.Ref.Token, op.Ref.Shard
+		id, s, p = op.Ref.Token, op.Ref.Shard, op.Principal
 	}
 	if ls := e.lockState(o, id); ls != nil {
 		return ls, false, nil
@@ -435,7 +439,7 @@ func (t *Table) lockStateFor(ctx context.Context, e *entry, o LockOwner, op *ope
 			return nil, false, err
 		}
 	}
-	ref, err := t.mintUnder(e, o.Client, op != nil && op.sessioned(), s, StateLock, func(StateRef) error {
+	ref, err := t.mintUnder(e, o.Client, p, op != nil && op.sessioned(), s, StateLock, func(StateRef) error {
 		if !t.current(o.Client) {
 			return ErrStaleClient
 		}
@@ -703,11 +707,14 @@ func (v locks) Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (Lock
 	if err != nil {
 		return LockResult{}, err
 	}
-	if len(r.Ranges) == 0 || len(r.Ranges) > maxRanges || len(r.Owner.Name) > maxName {
+	if len(r.Ranges) == 0 || len(r.Ranges) > maxRanges || !r.StateOwner && len(r.Owner.Name) > maxName {
 		return LockResult{}, ErrInvalid
 	}
-	if r.Owner.Client != who.Client {
+	if !r.StateOwner && r.Owner.Client != who.Client {
 		return LockResult{}, ErrNotYours
+	}
+	if who, _, err = t.judge(who, r.Open); err != nil {
+		return LockResult{}, err
 	}
 	if len(r.Ranges) > 1 || r.Reclaim {
 		r.Wait = WaitNone
@@ -716,10 +723,14 @@ func (v locks) Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (Lock
 	var out outbox
 	err = t.step(f.ID, func(e *entry) error {
 		op, ls, cur, err := t.lockTarget(e, who, r.Open)
-		if err != nil {
+		switch {
+		case err != nil:
 			return err
-		}
-		if ls != nil && !sameOwner(ls.owner, r.Owner) {
+		case r.StateOwner && ls == nil:
+			return ErrBadState // the mark takes its owner from a lock state alone
+		case r.StateOwner:
+			r.Owner = ls.owner
+		case ls != nil && !sameOwner(ls.owner, r.Owner):
 			return ErrBadState
 		}
 		// A lock under an open, not yet under a lock state, introduces its
@@ -750,8 +761,12 @@ func (v locks) Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (Lock
 				t.resetLockSeq(e, op, i) // another sequence is no replay of the stored one
 			}
 			// Admitted under the step, so grace is judged as it stands when
-			// the lock is decided, and a refusal answers the owner's number.
+			// the lock is decided, and a refusal answers the owner's number;
+			// counted as the client's activity once admitted, as an open is.
 			grace, err := t.admit(who, f.Shard, r.Reclaim)
+			if err == nil {
+				err = t.active(who)
+			}
 			switch {
 			case err != nil:
 				return err
@@ -1037,6 +1052,9 @@ func (v locks) TestLock(ctx context.Context, who Caller, f FileKey, o LockOwner,
 	// meets every lock over r as another's, since none is held by client 0.
 	nobody := who.Client == 0
 	if !nobody {
+		if err := t.active(who); err != nil {
+			return nil, err
+		}
 		if err := t.staleClient(ctx, who.Client); err != nil {
 			return nil, err
 		}
@@ -1070,31 +1088,41 @@ func (v locks) TestLock(ctx context.Context, who Caller, f FileKey, o LockOwner,
 	return held, err
 }
 
-func (v locks) Unlock(ctx context.Context, who Caller, f FileKey, ref OpenRef, o LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (uint32, error) {
+func (v locks) Unlock(ctx context.Context, who Caller, f FileKey, ref OpenRef, o *LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (uint32, error) {
 	t := v.t
 	sink, err := t.running()
 	if err != nil {
 		return 0, err
 	}
-	if len(rs) > maxRanges || len(o.Name) > maxName {
+	if len(rs) > maxRanges || o != nil && len(o.Name) > maxName {
 		return 0, ErrInvalid
 	}
-	if o.Client != who.Client {
+	if o != nil && o.Client != who.Client {
 		return 0, ErrNotYours
+	}
+	if who, err = t.presents(who, ref); err != nil {
+		return 0, err
 	}
 	var seq uint32
 	var out outbox
 	err = t.step(f.ID, func(e *entry) error {
 		op, ls, cur, err := t.lockTarget(e, who, ref)
+		var owner LockOwner
 		switch {
 		case err != nil:
 			return err
+		case o == nil && ls == nil:
+			return ErrBadState // a nil owner is the lock state's alone
+		case o == nil:
+			owner = ls.owner
 		case ls == nil:
-			ls = e.lockState(o, openToken(op))
-		case !sameOwner(ls.owner, o):
+			owner, ls = *o, e.lockState(*o, openToken(op))
+		case !sameOwner(ls.owner, *o):
 			return ErrBadState
+		default:
+			owner = *o
 		}
-		return t.sequenced(locksOwner(o), q.Owner, seqOther, func(bool) error {
+		return t.sequenced(locksOwner(owner), q.Owner, seqOther, func(bool) error {
 			if err := seqErr(cur, ref.State.Seq); err != nil {
 				return err
 			}
@@ -1108,7 +1136,7 @@ func (v locks) Unlock(ctx context.Context, who Caller, f FileKey, ref OpenRef, o
 				t.resetLockSeq(e, op, i)
 			}
 			if ls == nil {
-				if o.Stack && len(rs) > 0 {
+				if owner.Stack && len(rs) > 0 {
 					return ErrRangeNotLocked
 				}
 				return nil
@@ -1152,6 +1180,9 @@ func (v locks) ReleaseLockOwner(ctx context.Context, who Caller, o LockOwner) er
 	}
 	if o.Client != who.Client {
 		return ErrNotYours
+	}
+	if err := t.active(who); err != nil {
+		return err
 	}
 	var files []entity.FileID
 	for _, h := range t.heldBy(o.Client) {

@@ -199,7 +199,7 @@ func (Null) TestLock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o vfs.Loc
 	return nil, nil
 }
 
-func (Null) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o vfs.LockOwner, rs []vfs.ByteRange, q vfs.Seqs, replay *vfs.LockSequence) (uint32, error) {
+func (Null) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o *vfs.LockOwner, rs []vfs.ByteRange, q vfs.Seqs, replay *vfs.LockSequence) (uint32, error) {
 	return 0, nil
 }
 

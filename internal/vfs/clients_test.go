@@ -887,7 +887,7 @@ func lockAndUnlock(t *testing.T, s *shares, cl vfs.ClientID) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.tab.Locks().Unlock(t.Context(), who, file, openstate.OpenRef{Kind: openstate.RefAnonymous}, o, []openstate.ByteRange{r}, openstate.Seqs{}, nil); err != nil {
+	if _, err := s.tab.Locks().Unlock(t.Context(), who, file, openstate.OpenRef{Kind: openstate.RefAnonymous}, new(o), []openstate.ByteRange{r}, openstate.Seqs{}, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1271,7 +1271,7 @@ func TestARefusedLockGrantReleasesTheLock(t *testing.T) {
 		t.Fatalf("c's lock answered %+v, %v; want it waiting", res, err)
 	}
 	if _, err := s.tab.Locks().Unlock(ctx, a, file, openstate.OpenRef{Kind: openstate.RefAnonymous},
-		openstate.LockOwner{Client: a.Client, Name: []byte("pid 1")}, []openstate.ByteRange{r}, openstate.Seqs{}, nil); err != nil {
+		new(openstate.LockOwner{Client: a.Client, Name: []byte("pid 1")}), []openstate.ByteRange{r}, openstate.Seqs{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := calls(t, cCB, 1); got[0].Method != "LockWaitOver" || got[0].Args[1] != true {

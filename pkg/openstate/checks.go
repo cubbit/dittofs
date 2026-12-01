@@ -55,6 +55,9 @@ func (v checks) CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r
 	if err != nil {
 		return err
 	}
+	if who, err = t.presents(who, o); err != nil {
+		return err
+	}
 	write := conflict.Of(want)&conflict.Write != 0
 	keeps := GrantRead | GrantHandle
 	if write {
@@ -207,6 +210,11 @@ func (v checks) CheckChange(ctx context.Context, who Caller, f FileKey, via *Ope
 	switch err := t.guarded(f.Shard); {
 	case errors.As(err, &frozen), err != nil && what&(ChangeRemove|ChangeRename) != 0:
 		return err
+	}
+	if via != nil {
+		if who, err = t.presents(who, *via); err != nil {
+			return err
+		}
 	}
 	keep := who.keepsNames()
 	var out outbox

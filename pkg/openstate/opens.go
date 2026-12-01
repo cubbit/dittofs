@@ -196,6 +196,11 @@ type Opens interface {
 	// anonymous reference; ErrBadState for a delegated one. It changes
 	// nothing.
 	Suspended(ctx context.Context, who Caller, f FileKey, o OpenRef) (entity.TimeMask, error)
+	// Holder is the client a call by who presenting o is judged as: the
+	// holder of o's state for a call judged by the holder (Caller.ByHolder),
+	// who's own client otherwise. A reference resolve refuses is answered its
+	// refusal. It changes nothing.
+	Holder(ctx context.Context, who Caller, o OpenRef) (entity.ClientID, error)
 	// Privileged reports whether the open o of f names, or a lock state's
 	// open, was granted privileged, as a backup-intent open by a privileged
 	// caller is; false for an anonymous or delegated reference. It changes
@@ -417,6 +422,11 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 		if grace, err = t.admit(who, f.Shard, r.Reclaim); err != nil {
 			return OpenResult{}, err
 		}
+	}
+	// Counted once admitted, so a reclaim from a client owing none is
+	// ErrNoGrace before anything else (RFC 14 §4.2).
+	if err := t.active(who); err != nil {
+		return OpenResult{}, err
 	}
 	var id entity.OpenID
 	if who.wantsOpenID() {
@@ -888,7 +898,7 @@ func (t *Table) upgrade(e *entry, up *open, who Caller, r OpenRequest, access, d
 // is, as the key stands at the mint, none of its openers is minted under no
 // key, so the check and the hold are one step under the index lock.
 func (t *Table) mintOpen(e *entry, o *open, s ShardID) error {
-	ref, err := t.mintUnder(e, o.Client, o.sessioned(), s, StateOpen, func(ref StateRef) error {
+	ref, err := t.mintUnder(e, o.Client, o.Principal, o.sessioned(), s, StateOpen, func(ref StateRef) error {
 		if o.Clone == nil && !t.current(o.Client) {
 			return ErrStaleClient
 		}
@@ -1165,14 +1175,24 @@ func (t *Table) ownerConfirmed(r OpenRequest) bool {
 	return ok && !t.seqs.Unconfirmed(o)
 }
 
+func (v opens) Holder(ctx context.Context, who Caller, o OpenRef) (entity.ClientID, error) {
+	who, _, err := v.t.judge(who, o)
+	return who.Client, err
+}
+
 // mayUse reports whether who may act through o.
-func (t *Table) mayUse(o *open, who Caller) bool {
-	if who.Principal == o.Principal {
+func (t *Table) mayUse(o *open, who Caller) bool { return t.mayAct(o.Client, o.Principal, who) }
+
+// mayAct reports whether who may act on state client c holds for principal
+// p: as p, or as c's owner where c protects its state. The caller may hold
+// idx.
+func (t *Table) mayAct(c entity.ClientID, p entity.Principal, who Caller) bool {
+	if who.Principal == p {
 		return true
 	}
 	t.cmu.Lock()
 	defer t.cmu.Unlock()
-	owner := t.known[o.Client].owner
+	owner := t.known[c].owner
 	return !owner.IsZero() && who.Principal == owner
 }
 
@@ -1181,8 +1201,12 @@ func (v opens) Downgrade(ctx context.Context, who Caller, ref OpenRef, q Seqs, a
 	if _, err := t.running(); err != nil {
 		return 0, err
 	}
+	who, err := t.presents(who, ref)
+	if err != nil {
+		return 0, err
+	}
 	var seq uint32
-	err := t.withOpen(who, ref, q.Owner, seqOther, func(e *entry, o *open) (err error) {
+	err = t.withOpen(who, ref, q.Owner, seqOther, func(e *entry, o *open) (err error) {
 		if access&^o.Mode.Access != 0 || deny&^o.Mode.Deny != 0 {
 			return ErrInvalid
 		}
@@ -1241,8 +1265,12 @@ func (v opens) ConfirmOpen(ctx context.Context, who Caller, ref OpenRef, q Seqs)
 	if _, err := t.running(); err != nil {
 		return 0, err
 	}
+	who, err := t.presents(who, ref)
+	if err != nil {
+		return 0, err
+	}
 	var seq uint32
-	err := t.withOpen(who, ref, q.Owner, seqConfirm, func(e *entry, o *open) error {
+	err = t.withOpen(who, ref, q.Owner, seqConfirm, func(e *entry, o *open) error {
 		k := opensOwner(o.Owner)
 		t.smu.Lock()
 		unconfirmed := t.seqs.Unconfirmed(k)
@@ -1267,6 +1295,9 @@ func (v opens) Close(ctx context.Context, who Caller, ref OpenRef, q Seqs) (Clos
 	t := v.t
 	sink, err := t.running()
 	if err != nil {
+		return CloseResult{}, err
+	}
+	if who, err = t.presents(who, ref); err != nil {
 		return CloseResult{}, err
 	}
 	var res CloseResult

@@ -432,7 +432,7 @@ func (f *FaultService) TestLock(ctx context.Context, c vfs.Call, ref vfs.OpenRef
 	return f.inner.TestLock(ctx, c, ref, o, r, exclusive)
 }
 
-func (f *FaultService) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o vfs.LockOwner, rs []vfs.ByteRange, q vfs.Seqs, replay *vfs.LockSequence) (uint32, error) {
+func (f *FaultService) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o *vfs.LockOwner, rs []vfs.ByteRange, q vfs.Seqs, replay *vfs.LockSequence) (uint32, error) {
 	if err := f.at(ctx, vfs.OpUnlock); err != nil {
 		return 0, err
 	}

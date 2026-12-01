@@ -110,7 +110,7 @@ func TestLockReplay(t *testing.T) {
 	if err := lockAs(f, 2, x(100, 10)); lockedBy(err) == "" {
 		t.Fatalf("a conflicting lock: %v", err)
 	}
-	if _, err := f.Locks().Unlock(ctx, b, file, byID(ob), smbOwner(b, ob), []ByteRange{br(100, 10)}, Seqs{}, nil); err != nil {
+	if _, err := f.Locks().Unlock(ctx, b, file, byID(ob), new(smbOwner(b, ob)), []ByteRange{br(100, 10)}, Seqs{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := lockAs(f, 2, x(100, 10)); err != nil {
@@ -140,7 +140,7 @@ func TestLockReplay(t *testing.T) {
 	// An unlock under a lock sequence is answered on its replay, not refused
 	// for the range it already released, after a failover too.
 	unlockAs := func(g *fixture) error {
-		_, err := g.Locks().Unlock(ctx, a, file, byID(o), smbOwner(a, o), []ByteRange{br(0, 10)}, Seqs{}, &LockSequence{Index: 4, Seq: 1})
+		_, err := g.Locks().Unlock(ctx, a, file, byID(o), new(smbOwner(a, o)), []ByteRange{br(0, 10)}, Seqs{}, &LockSequence{Index: 4, Seq: 1})
 		return err
 	}
 	if err := unlockAs(g); err != nil {
@@ -159,7 +159,7 @@ func TestLockReplay(t *testing.T) {
 	// One stopped at a range not held stores nothing: its retry is applied.
 	h.mustLock(t, a, file, LockReq{Owner: smbOwner(a, o), Open: byID(o), Ranges: []LockRange{x(300, 5)}})
 	partial := func() error {
-		_, err := h.Locks().Unlock(ctx, a, file, byID(o), smbOwner(a, o), []ByteRange{br(300, 5), br(500, 5)}, Seqs{}, &LockSequence{Index: 5, Seq: 1})
+		_, err := h.Locks().Unlock(ctx, a, file, byID(o), new(smbOwner(a, o)), []ByteRange{br(300, 5), br(500, 5)}, Seqs{}, &LockSequence{Index: 5, Seq: 1})
 		return err
 	}
 	if err := partial(); !errors.Is(err, ErrRangeNotLocked) {
@@ -284,7 +284,7 @@ func TestBlockingLockReplay(t *testing.T) {
 	if res, err := f.lock(a, file, req); err != nil || !res.Waiting {
 		t.Fatalf("the waiter: %+v, %v", res, err)
 	}
-	if _, err := f.Locks().Unlock(ctx, b, file, byID(ob), smbOwner(b, ob), []ByteRange{br(0, 10)}, Seqs{}, nil); err != nil {
+	if _, err := f.Locks().Unlock(ctx, b, file, byID(ob), new(smbOwner(b, ob)), []ByteRange{br(0, 10)}, Seqs{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if w := f.sink.takeWaits(); len(w) != 1 || !w[0].granted {
@@ -376,7 +376,7 @@ func TestLockSequenceMismatchInvalidates(t *testing.T) {
 	}
 
 	unlockAs := func(seq uint8, rg ByteRange) error {
-		_, err := f.Locks().Unlock(ctx, a, file, byID(o), smbOwner(a, o), []ByteRange{rg}, Seqs{}, &LockSequence{Index: 4, Seq: seq})
+		_, err := f.Locks().Unlock(ctx, a, file, byID(o), new(smbOwner(a, o)), []ByteRange{rg}, Seqs{}, &LockSequence{Index: 4, Seq: seq})
 		return err
 	}
 	if err := unlockAs(1, br(0, 10)); err != nil {

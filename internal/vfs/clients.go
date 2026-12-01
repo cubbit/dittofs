@@ -25,13 +25,14 @@ import (
 // that moves the path here, with the cluster.
 
 // who is the openstate caller c acts as for client cl: the principal its
-// Identity maps to, never squashed, on c's session if it has one.
+// Identity maps to, never squashed, on c's session if it has one, judged by
+// the holder of the state it presents where c is marked so.
 func (fs *Filesystem) who(ctx context.Context, c vfs.Call, cl vfs.ClientID) (openstate.Caller, error) {
 	r, err := fs.identity.Resolve(ctx, c.Identity, entity.SharePolicy{}, identity.ReadOnlyNotNarrowed)
 	if err != nil {
 		return openstate.Caller{}, err
 	}
-	return openstate.Caller{Client: cl, Principal: r.Mapped, Sessioned: c.Session != (vfs.SessionRef{}), Caps: c.Caps}, nil
+	return openstate.Caller{Client: cl, Principal: r.Mapped, Sessioned: c.Session != (vfs.SessionRef{}), ByHolder: c.ByHolder, Caps: c.Caps}, nil
 }
 
 // record is the client record info proposes or connects for call c, owned
@@ -148,6 +149,14 @@ func (fs *Filesystem) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protoc
 	return rec, found, same, openErr(err)
 }
 
+// Record reads the record of cl, changing nothing.
+//
+// decision: a Record with no session counts as no activity of its client,
+// though RFC 17 §3.1 names it among the calls that keep a lease: the NFSv4.0
+// adapter reads a record only before the OPEN, LOCKT or RELEASE_LOCKOWNER of
+// the same request, which counts for the client itself, so a second report
+// would renew nothing more. Count it here if an adapter is written that
+// reads a record with no such call after it.
 func (fs *Filesystem) Record(ctx context.Context, c vfs.Call, cl vfs.ClientID) (vfs.ClientRecord, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {

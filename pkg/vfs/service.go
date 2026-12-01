@@ -104,7 +104,8 @@ type Clients interface {
 	// ReclaimComplete ends only the grace instances shown, as Renew reported
 	// them.
 	ReclaimComplete(ctx context.Context, c Call, cl ClientID, shown []GraceRef) error
-	// FreeState frees a revoked reference, or a lock state holding no locks.
+	// FreeState frees a revoked reference, or a lock state holding no locks;
+	// a zero cl with c.ByHolder frees it for the reference's holder.
 	FreeState(ctx context.Context, c Call, cl ClientID, s StateRef) error
 	// TestState answers one error per reference, in order, changing nothing.
 	TestState(ctx context.Context, c Call, cl ClientID, s []StateRef) []error
@@ -172,7 +173,9 @@ type Locking interface {
 	// where the protocol names none.
 	// A conflict is ErrLocked, and a *LockedError naming the holder; a
 	// request recorded as waiting is ErrBlocked, answered through
-	// Callbacks.LockWaitOver.
+	// Callbacks.LockWaitOver. r.StateOwner acts for the owner of the lock
+	// state ref names; with a reference that is not a lock state's it is
+	// StateError BadState.
 	Lock(ctx context.Context, c Call, ref OpenRef, r LockReq) (StateRef, error)
 	// CancelLock drops o's waiter for r, or reports its lock granted first.
 	CancelLock(ctx context.Context, c Call, ref OpenRef, o LockOwner, r ByteRange) (granted bool, err error)
@@ -183,8 +186,11 @@ type Locking interface {
 	TestLock(ctx context.Context, c Call, ref OpenRef, o LockOwner, r ByteRange, exclusive bool) (*Lock, error)
 	// Unlock releases o's rs in order, stopping at the first range not
 	// held with ErrRangeNotLocked, and answers the lock state's new seqid;
-	// replay is its place in its open's lock replay, as LockReq.Replay.
-	Unlock(ctx context.Context, c Call, ref OpenRef, o LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (uint32, error)
+	// replay is its place in its open's lock replay, as LockReq.Replay. A
+	// nil o acts for the owner of the lock state ref names, as an NFSv4
+	// LOCKU names none; with a reference that is not a lock state's it is
+	// StateError BadState.
+	Unlock(ctx context.Context, c Call, ref OpenRef, o *LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (uint32, error)
 	// AckRecall answers a recall of g; to GrantNone returns it.
 	AckRecall(ctx context.Context, c Call, g GrantID, to GrantKind) error
 	Watch(ctx context.Context, c Call, w WatchSpec) (WatchID, error)

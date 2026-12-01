@@ -84,7 +84,7 @@ func (v watches) Watch(ctx context.Context, who Caller, dir FileKey, recursive b
 		// state and a grant are marked: a watch is SMB's, whose every call has
 		// a session, so the mark would never refuse one. Mark it from
 		// who.Sessioned if a protocol with no session can ever watch.
-		ref, err := t.mintUnder(e, who.Client, false, dir.Shard, StateWatch, func(StateRef) error {
+		ref, err := t.mintUnder(e, who.Client, entity.Principal{}, false, dir.Shard, StateWatch, func(StateRef) error {
 			if !t.current(who.Client) {
 				return ErrStaleClient
 			}
