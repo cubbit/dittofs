@@ -24,12 +24,14 @@ var errOutage = errors.New("injected outage")
 
 // faultyLoad wraps the in-memory view: it fails every Load while fail is set,
 // reports errOutage after each Update commits while failUpdate is set, and
-// holds the next Load, once it has read, at hold until hold's resume closes.
+// holds the next Load, once it has read, at hold until hold's resume closes,
+// or before it reads at holdBefore.
 type faultyLoad struct {
 	*keystest.Records
 	fail       atomic.Bool
 	failUpdate atomic.Bool
 	hold       atomic.Pointer[loadHold]
+	holdBefore atomic.Pointer[loadHold]
 }
 
 // loadHold is where a held Load waits: it closes reached and waits on resume.
@@ -38,6 +40,10 @@ type loadHold struct{ reached, resume chan struct{} }
 func (f *faultyLoad) Load(ctx context.Context, ns entity.NamespaceID) ([]Row, error) {
 	if f.fail.Load() {
 		return nil, errOutage
+	}
+	if h := f.holdBefore.Swap(nil); h != nil {
+		close(h.reached)
+		<-h.resume
 	}
 	rows, err := f.Records.Load(ctx, ns)
 	if h := f.hold.Swap(nil); h != nil {
