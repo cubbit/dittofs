@@ -732,8 +732,8 @@ func (f *Fixture) FailNext(op, key string, n int) {
 // page cache no evidence. The newest write is the held content of the
 // highest version in the index, a record the journal still holds, so a write
 // since overwritten whole, released or removed is not the one it names.
-// Replacing any fault set before, it arms nothing when the index holds no
-// content, and reports false: an arm with no write behind it is an arm that
+// It arms nothing when the index holds no content, keeping the fault set
+// before, and reports false: an arm with no write behind it is an arm that
 // idles, so a caller drawing it blindly never builds a state it cannot reach.
 // The failing fsync is the segment's next one, whoever asks: a Sync naming a
 // file with unsynced records in it, or the sync that seals it.

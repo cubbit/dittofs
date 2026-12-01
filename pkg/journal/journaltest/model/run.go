@@ -83,8 +83,9 @@ type Target interface {
 	// FailWindow arms the segment of the newest write held to fail its next
 	// fsync and serve its durable image, so the window that fsync closes
 	// fails whole rather than being re-appended. It returns false, arming
-	// nothing, when no write is held. A crash or reopen disarms it, and a
-	// window consumes it.
+	// nothing, when no write is held. The arm fails the next fsync a Sync
+	// asks of that segment, once; a crash or reopen disarms it, and a new
+	// arm replaces it.
 	FailWindow() bool
 }
 
@@ -161,7 +162,9 @@ type Run struct {
 	synced [2][]journal.SyncMark
 
 	// armed is whether a fail_window step armed a window no loss has shown
-	// the failure of yet, so the target's losses are read after each step.
+	// the failure of yet, so the target's losses are read after each step. Only
+	// a restart clears it: later steps read the losses of a window that has
+	// failed already, and find none new.
 	armed bool
 	// lost is the highest sequence number of a loss event the run has taken
 	// from the target.
@@ -391,10 +394,10 @@ func (r *Run) Step(s Step) error {
 }
 
 // drain takes the losses the target reported since the last step and applies
-// them to the model, whichever call the failed window failed in: the sync that
-// reached its segment's fsync, or the write that rolled the segment and sealed
-// it. It reads them only while a window is armed, since no other step loses a
-// record.
+// them to the model, from the sync that reached its segment's fsync: the fsync
+// that seals the segment when a write rolls it passes, so no write fails a
+// window. It reads them only while a window is armed, since no other step
+// loses a record.
 func (r *Run) drain() error {
 	if !r.armed {
 		return nil
@@ -902,7 +905,9 @@ func sortedIDs(m *Model) []journal.FileID {
 func uncertainAt(f *file) int {
 	n := 0
 	for _, r := range f.recs {
-		if !r.durable || crashMayDropMarker(r) {
+		// A dropped record never becomes durable and a crash deletes it, so it
+		// leaves nothing uncertain.
+		if !r.dropped && (!r.durable || crashMayDropMarker(r)) {
 			n++
 		}
 	}

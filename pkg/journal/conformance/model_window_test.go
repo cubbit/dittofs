@@ -19,8 +19,8 @@ import (
 // they superseded served again, the next Sync of each file that lost a write
 // returns the failure once and names only the files it was given, a later
 // good sync never brings a dropped write back, no loss is ever a change Since
-// yields, and a crash gives the dropped writes back as it does any unsynced
-// write, or loses them, and forgets who is owed the report.
+// yields, and no crash of any kind brings a dropped write back, while a crash
+// forgets who is owed the report.
 //
 // Files 0 and 2 append to one stream and file 1 to the other, so a window
 // armed behind a write of file 0 or 2 holds the unsynced writes of both.
@@ -61,10 +61,10 @@ func TestModel_FailedWindow(t *testing.T) {
 		{"an armed segment sealed by a roll before any sync leaves no window to fail", []model.Step{
 			w(0, 0, 1024, 1), arm, w(0, 0, 1024, 2), w(0, 0, 1024, 3), sync(0), sync(0), read(0), since(0),
 		}, false},
-		{"a crash after the failure gives the dropped writes back or loses them", []model.Step{
+		{"no crash after the failure brings a dropped write back", []model.Step{
 			w(0, 0, 64, 1), sync(0), w(0, 0, 32, 2), w(2, 0, 32, 3), arm, sync(0), crash, read(0), read(2), sync(0), sync(2),
 		}, true},
-		{"a torn crash after the failure may keep the last of the dropped writes", []model.Step{
+		{"no torn crash after the failure brings a dropped write back", []model.Step{
 			w(0, 0, 64, 1), w(2, 0, 64, 2), arm, sync(2), torn, read(0), read(2),
 		}, true},
 		{"a clean reopen after the failure", []model.Step{
@@ -93,14 +93,13 @@ func TestModel_FailedWindow(t *testing.T) {
 		}, false},
 	}
 	// A reordered crash keeps a subset of the unsynced writes its seed
-	// draws, so a window's dropped writes come back under some seeds and not
-	// under others.
+	// draws, and under no seed is a window's dropped write among them.
 	for seed := uint64(1); seed <= 12; seed++ {
 		cases = append(cases, struct {
 			name  string
 			steps []model.Step
 			lost  bool
-		}{fmt.Sprintf("a reordered crash after the failure, seed %d", seed), []model.Step{
+		}{fmt.Sprintf("no reordered crash brings a dropped write back, seed %d", seed), []model.Step{
 			w(0, 0, 8, 1), w(0, 16, 8, 2), w(2, 0, 8, 3), w(2, 16, 8, 4), arm, sync(2),
 			model.CrashStep(model.CrashReordered, seed), read(0), read(2),
 		}, true})

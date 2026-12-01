@@ -78,7 +78,7 @@ func TestGenerateReachesEveryStep(t *testing.T) {
 		}
 	}
 	for op := OpWrite; op < opEnd; op++ {
-		if !ops[op] && weights[op] > 0 {
+		if !ops[op] {
 			t.Errorf("never drew %s", op)
 		}
 	}

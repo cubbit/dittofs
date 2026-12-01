@@ -30,22 +30,50 @@ import (
 func (m *Model) Lose(ev journal.LossEvent) error {
 	const op = "loss"
 	f := m.files[ev.File]
-	if slices.Contains(m.forgotten[ev.File], ev.Version) && (f == nil || !slices.ContainsFunc(f.recs, func(r *record) bool { return r.ver == ev.Version })) {
-		// A forget drops a file from the index and not the records its segment
-		// holds, so a window holding one drops it all the same, and the file is
-		// owed the report as any other.
-		m.owe(ev.File)
-		return nil
+	switch {
+	case ev.Reason != journal.LossFailedWindow || ev.Synced:
+		return m.misuse(op, ev.File, "a loss of reason %d, synced %t: the model decides failed windows only", ev.Reason, ev.Synced)
+	case ev.Extent.Len <= 0:
+		return m.mismatch(op, ev.File, "the journal reports an empty extent %s lost", fmtExtent(ev.Extent))
+	}
+	if held := m.forgotten[ev.File]; f == nil || !slices.ContainsFunc(f.recs, func(r *record) bool { return r.ver == ev.Version }) {
+		var covered []extent
+		for _, h := range held {
+			if x, hit := intersect(h.ext, ev.Extent); hit && h.ver == ev.Version {
+				covered = append(covered, x)
+			}
+		}
+		if len(covered) > 0 {
+			if got := merge(covered); len(got) != 1 || got[0] != ev.Extent {
+				return m.mismatch(op, ev.File, "the journal reports %s at %v lost, but the forgotten file's unsynced write or fill at that version holds only %v: a byte is lost once, and only from a record that holds it", fmtExtent(ev.Extent), ev.Version, got)
+			}
+			// A forget drops a file from the index and not the records its segment
+			// holds, so a window holding one drops it all the same, and the file is
+			// owed the report as any other. The bytes are spent: a second event
+			// for them is a byte lost twice.
+			var rest []forgottenRec
+			for _, h := range held {
+				if h.ver != ev.Version {
+					rest = append(rest, h)
+					continue
+				}
+				if lo := (extent{Off: h.ext.Off, Len: min(end(h.ext), ev.Extent.Off) - h.ext.Off}); lo.Len > 0 {
+					rest = append(rest, forgottenRec{h.ver, lo})
+				}
+				if hi := end(ev.Extent); end(h.ext) > hi {
+					rest = append(rest, forgottenRec{h.ver, extent{Off: max(h.ext.Off, hi), Len: end(h.ext) - max(h.ext.Off, hi)}})
+				}
+			}
+			m.forgotten[ev.File] = rest
+			m.owe(ev.File)
+			return nil
+		}
 	}
 	switch {
 	case f == nil:
 		return m.mismatch(op, ev.File, "the journal reports %s at %v lost, of a file the model never wrote", fmtExtent(ev.Extent), ev.Version)
 	case ev.Share != f.tag:
 		return m.mismatch(op, ev.File, "the journal reports %s at %v lost under share %d, the file's share is %d", fmtExtent(ev.Extent), ev.Version, ev.Share, f.tag)
-	case ev.Reason != journal.LossFailedWindow || ev.Synced:
-		return m.misuse(op, ev.File, "a loss of reason %d, synced %t: the model decides failed windows only", ev.Reason, ev.Synced)
-	case ev.Extent.Len <= 0:
-		return m.mismatch(op, ev.File, "the journal reports an empty extent %s lost", fmtExtent(ev.Extent))
 	}
 
 	var recs []*record
@@ -79,6 +107,13 @@ func (m *Model) Lose(ev journal.LossEvent) error {
 	return nil
 }
 
+// forgottenRec is the version and extent of an unsynced write or fill of a
+// forgotten file that no loss event has yet reported.
+type forgottenRec struct {
+	ver version
+	ext extent
+}
+
 // owe makes the file owed the report of its failed window.
 func (m *Model) owe(id fileID) {
 	if m.unreported == nil {
@@ -93,9 +128,9 @@ func (m *Model) forget(f *file) {
 	for _, r := range f.recs {
 		if !r.durable && !r.dropped && (r.kind == kindWrite || r.kind == kindFill) && len(r.data) > 0 {
 			if m.forgotten == nil {
-				m.forgotten = map[fileID][]version{}
+				m.forgotten = map[fileID][]forgottenRec{}
 			}
-			m.forgotten[f.id] = append(m.forgotten[f.id], r.ver)
+			m.forgotten[f.id] = append(m.forgotten[f.id], forgottenRec{r.ver, r.ext})
 		}
 	}
 }

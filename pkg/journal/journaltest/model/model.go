@@ -162,10 +162,10 @@ type Model struct {
 	// crashed is set between Crash and Reopen.
 	crashed bool
 
-	// forgotten are, per file a forget dropped, the versions of its unsynced
-	// writes and fills: records the journal's segment still holds, which a
+	// forgotten are, per file a forget dropped, the versions and extents of its
+	// unsynced writes and fills: records the journal's segment still holds, which a
 	// failed window drops and reports as it does any other, until a restart.
-	forgotten map[fileID][]version
+	forgotten map[fileID][]forgottenRec
 
 	// unreported are the files a failed sync window dropped a write of, until
 	// the next Sync that names one returns the failure. It is the file's, not

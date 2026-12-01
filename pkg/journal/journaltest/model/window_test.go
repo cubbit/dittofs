@@ -207,7 +207,7 @@ func TestAFailedWindowTheJournalMisreportsDiverges(t *testing.T) {
 }
 
 // A Sync after the failure never makes the dropped writes durable, and the
-// model keeps them dropped: only a crash can bring them back.
+// model keeps them dropped, and no crash brings them back either.
 func TestALaterSyncNeverCoversADroppedWrite(t *testing.T) {
 	m := New()
 	id, tag := fileOf(0), tagOf(0)
@@ -299,4 +299,67 @@ func TestAFailedWindowMayLoseAForgottenFilesWrite(t *testing.T) {
 	diverged(t, lose(id, ver(7)))
 	ok(t, lose(id, ver(1)))
 	diverged(t, m.Sync(tag, []journal.FileID{id}, nil))
+}
+
+// A dropped record never becomes durable and a crash deletes it, so it is
+// nothing a crash leaves uncertain: a file holding more of them than a crash
+// search can take must not make every later restart idle.
+func TestDroppedRecordsAreNotUncertainAtARestart(t *testing.T) {
+	id, tag := fid(1), shareA
+	m := New()
+	for i := range crashSearchable + 1 {
+		off := int64(i) * 10
+		ok(t, m.WriteAt(tag, id, off, fill('A', 5), 0, ver(uint64(i+1)), nil))
+		ok(t, m.Lose(journal.LossEvent{SeqNum: uint64(i + 1), Share: tag, File: id, Extent: journal.Extent{Off: off, Len: 5}, Version: ver(uint64(i + 1)), Reason: journal.LossFailedWindow}))
+	}
+	if got := uncertainAt(m.files[id]); got > crashSearchable {
+		t.Fatalf("uncertainAt of a file of %d dropped records = %d, want at most %d: a restart would idle", crashSearchable+1, got, crashSearchable)
+	}
+}
+
+// A loss of a forgotten file's write is judged as any other: a synced one is
+// refused, and the bytes of a write are lost once, so a second event for them,
+// or one reaching past what the write held, is a divergence.
+func TestALossOfAForgottenFilesWriteIsJudgedOnce(t *testing.T) {
+	id, tag := fid(1), shareA
+	loss := func(off, n int64, mutate func(*journal.LossEvent)) journal.LossEvent {
+		ev := journal.LossEvent{SeqNum: 1, Share: tag, File: id, Extent: journal.Extent{Off: off, Len: n}, Version: ver(1), Reason: journal.LossFailedWindow}
+		if mutate != nil {
+			mutate(&ev)
+		}
+		return ev
+	}
+	refused := func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrMisuse) {
+			t.Fatalf("got %v, want a refusal as misuse", err)
+		}
+	}
+	setup := func(t *testing.T) *Model {
+		m := New()
+		ok(t, m.WriteAt(tag, id, 0, fill('A', 10), 0, ver(1), nil))
+		m.Forget(tag)
+		return m
+	}
+
+	t.Run("a synced loss is refused", func(t *testing.T) {
+		refused(t, setup(t).Lose(loss(0, 10, func(ev *journal.LossEvent) { ev.Synced = true })))
+	})
+	t.Run("a loss of another reason is refused", func(t *testing.T) {
+		refused(t, setup(t).Lose(loss(0, 10, func(ev *journal.LossEvent) { ev.Reason = journal.LossFailedWindow + 1 })))
+	})
+	t.Run("a second event for the same bytes is refused", func(t *testing.T) {
+		m := setup(t)
+		ok(t, m.Lose(loss(0, 10, nil)))
+		diverged(t, m.Lose(loss(0, 10, nil)))
+	})
+	t.Run("an event reaching past the write is refused", func(t *testing.T) {
+		diverged(t, setup(t).Lose(loss(0, 20, nil)))
+	})
+	t.Run("two events covering the write once are accepted", func(t *testing.T) {
+		m := setup(t)
+		ok(t, m.Lose(loss(0, 4, nil)))
+		ok(t, m.Lose(loss(4, 6, nil)))
+		diverged(t, m.Lose(loss(4, 6, nil)))
+	})
 }
