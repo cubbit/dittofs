@@ -258,3 +258,21 @@ func TestReservationWriteLimitRefusalFollowsTheReservationsOwnChecks(t *testing.
 	ok(t, m.SetVersionLimit(ver(1), nil))
 	diverged(t, m.ReservationWrite(r, fid(1), 0, fill('A', 64), 0, journal.Version{}, noVersions()))
 }
+
+// A spent version raises the counter the limit counts from, so a refusal
+// with no version left after it is right and an acceptance wrong; one below
+// the versions issued changes nothing, and one at or above the limit is a
+// version the journal could not have drawn.
+func TestASpentVersionCountsAgainstTheLimit(t *testing.T) {
+	m := New()
+	ok(t, m.WriteAt(shareA, fid(1), 0, fill('A', 4), 0, ver(1), nil))
+	ok(t, m.SetVersionLimit(ver(3), nil))
+	ok(t, m.Spent(journal.Version{}))
+	ok(t, m.Spent(ver(2)))
+	if got := m.Issued(); got != ver(2) {
+		t.Fatalf("Issued after spending 2: got %v, want 2", got)
+	}
+	diverged(t, m.WriteAt(shareA, fid(1), 4, fill('B', 4), 0, ver(3), nil))
+	ok(t, m.WriteAt(shareA, fid(1), 4, fill('B', 4), 0, journal.Version{}, noVersions()))
+	diverged(t, m.Spent(ver(3)))
+}

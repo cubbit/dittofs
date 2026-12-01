@@ -1,6 +1,7 @@
 package journaltest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/model"
 )
 
@@ -94,5 +96,72 @@ func TestAFailedOpenIsAReopenError(t *testing.T) {
 	crash := reopened(a.guard(func() { a.Fatalf("fixture: crash: %v", errNoJournal) }))
 	if errors.As(crash, &re) || crash == nil {
 		t.Fatalf("a failed crash returned %v", crash)
+	}
+}
+
+// spendOnce is a fixture target whose next write, once armed, has its first
+// attempt draw a version from the real journal and be refused for want of a
+// spare, as a write whose roll found the pool empty is: the fault fires
+// inside the fixture's own retry, which then calls the journal again.
+type spendOnce struct {
+	*fixtureTarget
+	armed bool
+}
+
+func (x *spendOnce) Share(i int) model.Handle {
+	return spendingHandle{x.fixtureTarget.Share(i).(spareRetry), x}
+}
+
+type spendingHandle struct {
+	spareRetry
+	x *spendOnce
+}
+
+func (h spendingHandle) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (v journal.Version, err error) {
+	err = h.retry(func() error {
+		if h.x.armed {
+			h.x.armed = false
+			if _, err := h.f.J.Draw(); err != nil {
+				return err
+			}
+			return &journal.NoSpaceError{Limit: journal.LimitSpare, Missing: 1, Unit: journal.UnitSegments}
+		}
+		v, err = h.Handle.WriteAt(ctx, id, off, p, mtime)
+		return err
+	})
+	return v, err
+}
+
+// A write whose first attempt spent a version before the spare pool refused
+// it, and whose retry the version limit then refuses, is judged against the
+// counter the spent version left: the limit leaves the write no version, so
+// the refusal is right, and the counter stands one above the spent version.
+func TestARetriedAttemptsSpentVersionCountsAgainstTheLimit(t *testing.T) {
+	open, _ := ModelTargets(t)
+	tgt, done, err := open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer done()
+	x := &spendOnce{fixtureTarget: tgt.(*fixtureTarget)}
+	r := model.StartRun(t.Context(), x, model.New(), false)
+
+	write := model.Step{Op: model.OpWrite, Len: 8, Byte: 1}
+	for i, s := range []model.Step{write, write, {Op: model.OpSetVersionLimit, Off: 2}} {
+		if err := r.Step(s); err != nil {
+			t.Fatalf("step %d %+v: %v", i, s, err)
+		}
+	}
+	// The limit is two above the highest issued: the spent attempt takes the
+	// first of the two, and the limit refuses the retry the second.
+	x.armed = true
+	if err := r.Step(write); err != nil {
+		t.Fatalf("the write whose first attempt spent a version: %v, want the limit's refusal judged right", err)
+	}
+	if got, want := x.Spent(), (journal.Version{Counter: 3}); got != want {
+		t.Fatalf("Spent() = %v, want %v, the version the refused attempt drew", got, want)
+	}
+	if err := r.Step(model.Step{Op: model.OpDraw}); err != nil {
+		t.Fatalf("a draw after the spent version: %v, want the limit's refusal and the counter one above it", err)
 	}
 }

@@ -214,9 +214,14 @@ type fixtureTarget struct {
 	rec   *recorder
 	// indexed is whether the target's views carry the journal's index.
 	indexed bool
+	// spent is the highest version an attempt the handles retried drew
+	// before the spare pool refused it: see Spent.
+	spent journal.Version
 }
 
-func (x *fixtureTarget) Share(i int) model.Handle { return spareRetry{x.f.Share(i), x.f, i, x.rec} }
+func (x *fixtureTarget) Share(i int) model.Handle {
+	return spareRetry{x.f.Share(i), x.f, i, x.rec, &x.spent}
+}
 
 func (x *fixtureTarget) View(i int) model.View {
 	v := model.HandleView{Handle: x.f.Share(i), Journal: x.f.J}
@@ -336,6 +341,11 @@ func (x *fixtureTarget) Draw() (journal.Version, error) { return x.f.J.Draw() }
 
 func (x *fixtureTarget) NextVersion() journal.Version { return x.f.J.NextVersion() }
 
+// Spent returns the highest version an attempt the handles retried drew
+// before the spare pool refused it, or the zero Version when none has: a
+// version the journal issued to no file, and the counter stands above it.
+func (x *fixtureTarget) Spent() journal.Version { return x.spent }
+
 func (x *fixtureTarget) SetVersionLimit(mark journal.Version) error {
 	return x.f.J.SetVersionLimit(mark)
 }
@@ -396,6 +406,29 @@ type spareRetry struct {
 	f     *Fixture
 	share int
 	rec   *recorder
+	spent *journal.Version
+}
+
+// retry calls op through the fixture's RetrySpare, recording in h.spent the
+// versions an attempt refused for want of a spare drew: those below the
+// counter after the attempt, when the attempt moved it.
+//
+// decision: the journal draws a call's version before the spare pool can
+// refuse the roll it needs, and the refused call spends that version rather
+// than giving it back. The retry hides the refusal from the model, so the
+// versions it spent are the target's to report. The counter is read around
+// one attempt, which attributes its moves to that attempt only while no other
+// call draws a version meanwhile, as in a model run, whose steps go one at a
+// time and whose journal draws no version in the background.
+func (h spareRetry) retry(op func() error) error {
+	return h.f.RetrySpare(func() error {
+		before := h.f.J.NextVersion()
+		err := op()
+		if after := h.f.J.NextVersion(); spareRefusal(err) && after.Counter > before.Counter {
+			*h.spent = journal.Version{Counter: after.Counter - 1}
+		}
+		return err
+	})
 }
 
 // saw counts the calls naming id, through the handle's share, before they
@@ -408,7 +441,7 @@ func (h spareRetry) saw(id ...journal.FileID) {
 
 func (h spareRetry) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (v journal.Version, err error) {
 	h.saw(id)
-	err = h.f.RetrySpare(func() error { v, err = h.Handle.WriteAt(ctx, id, off, p, mtime); return err })
+	err = h.retry(func() error { v, err = h.Handle.WriteAt(ctx, id, off, p, mtime); return err })
 	return v, err
 }
 
@@ -424,7 +457,7 @@ func (h spareRetry) ReadAt(ctx context.Context, id journal.FileID, off int64, p 
 
 func (h spareRetry) Fill(ctx context.Context, id journal.FileID, off int64, p []byte, asOf, v journal.Version) error {
 	h.saw(id)
-	return h.f.RetrySpare(func() error { return h.Handle.Fill(ctx, id, off, p, asOf, v) })
+	return h.retry(func() error { return h.Handle.Fill(ctx, id, off, p, asOf, v) })
 }
 
 func (h spareRetry) Offload(ctx context.Context, id journal.FileID, through journal.Version, limit, widen int64, fn func(ctx context.Context, o journal.Offer, report func(offloaded []journal.Extent) error) error) error {
@@ -434,24 +467,24 @@ func (h spareRetry) Offload(ctx context.Context, id journal.FileID, through jour
 
 func (h spareRetry) Release(ctx context.Context, id journal.FileID, extents []journal.Extent) error {
 	h.saw(id)
-	return h.f.RetrySpare(func() error { return h.Handle.Release(ctx, id, extents) })
+	return h.retry(func() error { return h.Handle.Release(ctx, id, extents) })
 }
 
 func (h spareRetry) Truncate(ctx context.Context, id journal.FileID, size int64) (v journal.Version, err error) {
 	h.saw(id)
-	err = h.f.RetrySpare(func() error { v, err = h.Handle.Truncate(ctx, id, size); return err })
+	err = h.retry(func() error { v, err = h.Handle.Truncate(ctx, id, size); return err })
 	return v, err
 }
 
 func (h spareRetry) Deallocate(ctx context.Context, id journal.FileID, e journal.Extent) (v journal.Version, err error) {
 	h.saw(id)
-	err = h.f.RetrySpare(func() error { v, err = h.Handle.Deallocate(ctx, id, e); return err })
+	err = h.retry(func() error { v, err = h.Handle.Deallocate(ctx, id, e); return err })
 	return v, err
 }
 
 func (h spareRetry) Delete(ctx context.Context, id journal.FileID) (v journal.Version, err error) {
 	h.saw(id)
-	err = h.f.RetrySpare(func() error { v, err = h.Handle.Delete(ctx, id); return err })
+	err = h.retry(func() error { v, err = h.Handle.Delete(ctx, id); return err })
 	return v, err
 }
 
@@ -465,7 +498,7 @@ func (h spareRetry) Settle(id journal.FileID, v journal.Version) {
 // refilling is refused until they are made.
 func (h spareRetry) Reserve(n int64, writes int) (model.Reservation, error) {
 	var res *journal.Reservation
-	err := h.f.RetrySpare(func() (err error) { res, err = h.Handle.Reserve(n, writes); return err })
+	err := h.retry(func() (err error) { res, err = h.Handle.Reserve(n, writes); return err })
 	if err != nil {
 		return nil, err
 	}
@@ -481,6 +514,6 @@ type spareRetryReservation struct {
 
 func (r spareRetryReservation) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (v journal.Version, err error) {
 	r.h.saw(id)
-	err = r.h.f.RetrySpare(func() error { v, err = r.Reservation.WriteAt(ctx, id, off, p, mtime); return err })
+	err = r.h.retry(func() error { v, err = r.Reservation.WriteAt(ctx, id, off, p, mtime); return err })
 	return v, err
 }

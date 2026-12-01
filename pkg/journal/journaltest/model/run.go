@@ -56,6 +56,10 @@ type Target interface {
 	Draw() (journal.Version, error)
 	// NextVersion is the journal's NextVersion.
 	NextVersion() journal.Version
+	// Spent returns the highest version a call the target retried drew in an
+	// attempt the journal refused, the zero Version when none has: a version
+	// issued to no file, which the call's caller never saw.
+	Spent() journal.Version
 	// SetVersionLimit is the journal's SetVersionLimit.
 	SetVersionLimit(mark journal.Version) error
 	// RecordMarks is the caller recording marks durably and telling the
@@ -284,6 +288,13 @@ func (r *Run) sync(i int, id journal.FileID) error {
 	return nil
 }
 
+// spent hands the model the versions the target's retried attempts spent, so
+// a call's answer is judged against the counter where the journal holds it.
+// A step takes them before it runs, for the calls of earlier steps, and each
+// call the target retries that draws a version takes them again before the
+// model judges its answer.
+func (r *Run) spent() error { return r.m.Spent(r.tgt.Spent()) }
+
 // share returns the handle of share i, reporting its stubs to the step.
 func (r *Run) share(i int) Handle { return stubHandle{r.tgt.Share(i), &r.s} }
 
@@ -329,6 +340,9 @@ func (r *Run) Skipped() bool { return r.skipped }
 func (r *Run) Step(s Step) error {
 	before := r.idle
 	r.note = ""
+	if err := r.spent(); err != nil {
+		return err
+	}
 	err := r.step(s)
 	r.skipped = r.idle != before
 	return err
@@ -342,6 +356,9 @@ func (r *Run) step(s Step) error {
 	case OpWrite:
 		p := payload(s)
 		v, err := h.WriteAt(ctx, id, s.Off, p, int64(s.Byte))
+		if mis := r.spent(); mis != nil {
+			return mis
+		}
 		return m.WriteAt(tag, id, s.Off, p, int64(s.Byte), v, err)
 
 	case OpSync:
@@ -417,11 +434,17 @@ func (r *Run) step(s Step) error {
 
 	case OpTruncate:
 		v, err := h.Truncate(ctx, id, s.Off)
+		if mis := r.spent(); mis != nil {
+			return mis
+		}
 		return m.Truncate(tag, id, s.Off, v, err)
 
 	case OpDeallocate:
 		e := journal.Extent{Off: s.Off, Len: s.Len}
 		v, err := h.Deallocate(ctx, id, e)
+		if mis := r.spent(); mis != nil {
+			return mis
+		}
 		return m.Deallocate(tag, id, e, v, err)
 
 	case OpClone:
@@ -441,6 +464,9 @@ func (r *Run) step(s Step) error {
 
 	case OpDelete:
 		v, err := h.Delete(ctx, id)
+		if mis := r.spent(); mis != nil {
+			return mis
+		}
 		return m.Delete(tag, id, v, err)
 
 	case OpSettle:
@@ -472,6 +498,9 @@ func (r *Run) step(s Step) error {
 		}
 		p := payload(s)
 		v, err := r.res.call.WriteAt(ctx, id, s.Off, p, int64(s.Byte))
+		if mis := r.spent(); mis != nil {
+			return mis
+		}
 		return m.ReservationWrite(r.res.m, id, s.Off, p, int64(s.Byte), v, err)
 
 	case OpReservationClose:
@@ -542,6 +571,9 @@ func (r *Run) reserve(s Step, h Handle, tag journal.ShareTag) error {
 		}
 	}
 	call, err := h.Reserve(s.Off, int(s.Len))
+	if mis := r.spent(); mis != nil {
+		return mis
+	}
 	res, mis := r.m.Reserve(tag, s.Off, int(s.Len), err)
 	if mis != nil || res == nil {
 		return mis

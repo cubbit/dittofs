@@ -12,9 +12,35 @@ import (
 //
 // decision: the counter is taken to stand at that maximum, which holds while
 // the target opens with a floor above every version on disk, as the fixture
-// does; a draw step checks it against the journal's NextVersion.
+// does, and reports through Spent the versions its retried attempts drew; a
+// draw step checks it against the journal's NextVersion.
 func (m *Model) Issued() version {
 	return maxVersion(maxVersion(m.issued, m.onDisk()), m.floor)
+}
+
+// Spent applies v, the highest version the target reports its retried
+// attempts drew and spent: the journal issued it to no file, so the counter
+// stands above it and the version limit counts from there. A v at or below
+// the versions already issued changes nothing.
+//
+// decision: a spent version is taken on the target's word, read from the
+// counter around the refused attempt, and only bounded by the limit: the
+// journal draws a write's version before the spare pool may refuse its roll
+// and does not give it back, and the target's retry hides that refusal, so
+// nothing the model sees could tell the versions apart. A journal that spends
+// versions for no refusal is caught by the draw step's check of NextVersion
+// only while no spare refusal comes between the two, since the target's word
+// covers every version below the counter after the refusal. Withdraw it if the
+// journal ever gives a refused write's version back.
+func (m *Model) Spent(v version) error {
+	if v.Compare(m.Issued()) <= 0 {
+		return nil
+	}
+	if m.limited && v.Compare(m.limit) >= 0 {
+		return m.mismatch("spent version", fileID{}, "drew version %v in a refused attempt, at or above the version limit %v: no version is issued there", v, m.limit)
+	}
+	m.issued = v
+	return nil
 }
 
 // heldVersions is how many versions the live reservations still hold.
