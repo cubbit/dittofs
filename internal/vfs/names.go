@@ -132,8 +132,26 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 // Create makes a new file named name in dir: the add right on dir decided
 // first, then open state's refusal of a delete-pending dir, then the store's
 // create, which validates the name, sets the owner and group, inherits the
-// ACL and answers an exclusive create's retry with the file it made.
+// ACL and answers an exclusive create's retry with the file it made. A
+// character or block device is made only for a privileged caller. An
+// unchecked create naming a size sets it once the create has answered, as a
+// SetAttr of the file it answered, so it is judged as one: the write right
+// on the file, open state, and an unprivileged caller's setuid cleared.
 func (fs *Filesystem) Create(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, ca vfs.CreateArgs) (vfs.CreateResult, error) {
+	r, err := fs.create(ctx, c, dir, name, ca)
+	if err != nil || !ca.Unchecked || !ca.Attrs.Changes(entity.AttrSize) || r.File.Size == ca.Attrs.Size {
+		return r, err
+	}
+	w, err := fs.SetAttr(ctx, c, vfs.Target{H: r.Handle}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(ca.Attrs.Size)})
+	if err != nil {
+		return vfs.CreateResult{}, err
+	}
+	r.File = w.After
+	return r, nil
+}
+
+// create is Create but an unchecked create's size.
+func (fs *Filesystem) create(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte, ca vfs.CreateArgs) (vfs.CreateResult, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return vfs.CreateResult{}, err
@@ -169,8 +187,9 @@ func creating(dir vfs.Handle) lockorder.Set {
 // file an exclusive create's retry made, or ErrExist, and a check for name
 // failing for any other cause fails the create; then the store's create of a
 // file with ID id, or one the store draws when id is zero. The locks held
-// keep any other call from adding name between the two. Only a create that
-// added name is reported to the watches.
+// keep any other call from adding name between the two. An unchecked create
+// of a name holding a regular file answers that file, dir unchanged. Only a
+// create that added name is reported to the watches.
 func (fs *Filesystem) createLocked(ctx context.Context, a *admitted, c vfs.Call, op vfs.Op, dir vfs.Handle, name []byte, ca vfs.CreateArgs, id entity.FileID) (vfs.CreateResult, error) {
 	nf, err := newFile(ca)
 	if err != nil {
@@ -182,8 +201,33 @@ func (fs *Filesystem) createLocked(ctx context.Context, a *admitted, c vfs.Call,
 	if err != nil {
 		return r, err
 	}
-	_, _, err = fs.meta.Namespace().Lookup(ctx, a.caller.Identity, dir, name)
+	// decision: a character or block device is made only for a privileged
+	// caller, refused ErrPerm after the add right on dir is decided, as
+	// POSIX's mknod(2) and Linux's vfs_mknod, which knfsd's MKNOD reaches,
+	// ask privilege for one; a FIFO or socket needs only the add right. The
+	// privilege is the share's, as every other privileged change here takes
+	// it. Overturned if a share is to let its users make devices, which would
+	// be a share setting, not a lighter rule here.
+	if (nf.Type == entity.CharDevice || nf.Type == entity.BlockDevice) && !a.caller.Privileged {
+		return r, vfs.ErrPerm
+	}
+	eh, ef, err := fs.meta.Namespace().Lookup(ctx, a.caller.Identity, dir, name)
 	added := err != nil
+	// decision: an unchecked create of a name already held is judged as a
+	// create, the add right on dir included, though it adds nothing, as
+	// knfsd's CREATE checks the directory before it looks the name up. A
+	// caller who may open the file but not add to dir is refused, which fails
+	// closed; a client reaching an existing name by LOOKUP first, as Linux's
+	// does, never sends it. Judge it as an open of the file if a client is
+	// seen failing an O_CREAT of an existing file in a directory it may not
+	// write.
+	if !added && ca.Unchecked && ef.IsRegular() {
+		r.Handle, r.Dir.After = eh, d
+		if r.File, err = fs.joined(ctx, ef); err != nil {
+			return vfs.CreateResult{}, err
+		}
+		return r, nil
+	}
 	if added {
 		if !merrs.IsNotFoundError(err) {
 			return vfs.CreateResult{}, storeErr(err)
@@ -681,10 +725,11 @@ var createTypes = map[vfs.CreateKind]entity.FileType{
 
 // newFile is what the store creates for ca: its mode from ca's attributes, a
 // symlink's 0777 where they name none, and a device number's major in its
-// high 32 bits, as NFS's specdata pairs them.
+// high 32 bits, as NFS's specdata pairs them. A symlink with no target is
+// invalid.
 func newFile(ca vfs.CreateArgs) (kvstore.NewFile, error) {
 	t, ok := createTypes[ca.Kind]
-	if !ok {
+	if !ok || ca.Unchecked && (ca.Kind != vfs.CreateRegular || ca.Verifier != nil) || t == entity.Symlink && len(ca.Target) == 0 {
 		return kvstore.NewFile{}, vfs.ErrInvalid
 	}
 	nf := kvstore.NewFile{

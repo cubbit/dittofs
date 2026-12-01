@@ -46,7 +46,7 @@ func fakeKnfsd(t *testing.T) (nfsd string, calls func() []string) {
 	}
 	fail := `[ "${0##*/}" != "$DT_FAKE_FAIL" ] || { echo "${0##*/} failed" >&2; exit 1; }`
 	scripts := map[string]string{
-		"sudo":     `[ "$1" = -n ] || exit 1; shift; echo "$*" >> "$DT_FAKE_LOG"; exec "$@"`,
+		"sudo":     `[ -z "$LOCALSTACK_AUTH_TOKEN$LOCALSTACK_API_KEY" ] || { echo "a LocalStack credential reached ${0##*/} $*" >&2; exit 1; }; [ "$1" = -n ] || exit 1; shift; echo "$*" >> "$DT_FAKE_LOG"; exec "$@"`,
 		"mount":    fail,
 		"exportfs": fail,
 		"umount":   `rm -rf "$1"/*`,
@@ -78,6 +78,7 @@ fi`,
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("DT_FAKE_LOG", log)
 	t.Setenv("DT_FAKE_NFSD", nfsd)
+	withholds(t)
 	t.Setenv("TMPDIR", t.TempDir())
 	realDir, realEuid := nfsdDir, geteuid
 	nfsdDir, geteuid = nfsd, func() int { return 1000 }
@@ -86,6 +87,14 @@ fi`,
 		data, _ := os.ReadFile(log)
 		return strings.Split(strings.TrimSpace(string(data)), "\n")
 	}
+}
+
+// withholds sets the credentials only dt's services read, which a fake
+// refuses to run with, so a fixture's process that inherits dt's raw
+// environment fails with "a LocalStack credential reached".
+func withholds(t *testing.T) {
+	t.Setenv("LOCALSTACK_AUTH_TOKEN", "withheld")
+	t.Setenv("LOCALSTACK_API_KEY", "withheld")
 }
 
 // listening sets knfsdPort to a port that answers until the test ends when up

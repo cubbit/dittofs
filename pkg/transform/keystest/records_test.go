@@ -2,9 +2,11 @@ package keystest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -53,6 +55,44 @@ func brokenStore(wrap func(*Records) view) RecordStore[view] {
 	r := NewRecords()
 	st := storeOf(r)
 	return RecordStore[view]{View: func() view { return wrap(r) }, AddNamespace: st.AddNamespace, DeleteNamespace: st.DeleteNamespace}
+}
+
+// dropsConcurrent returns nil, running no fn, from an Update that enters
+// while another is in flight: it loses a concurrent Update with no error.
+type dropsConcurrent struct {
+	*Records
+	inFlight *atomic.Int32
+}
+
+func (v dropsConcurrent) Update(ctx context.Context, ns entity.NamespaceID, fn func(uint64, []record) (uint64, []record, error)) error {
+	defer v.inFlight.Add(-1)
+	if v.inFlight.Add(1) > 1 {
+		return nil
+	}
+	return v.Records.Update(ctx, ns, fn)
+}
+
+// dropsConflict runs fn once and returns nil whether or not its commit
+// conflicted: it loses the second of two conflicting Updates with no error.
+type dropsConflict struct{ *Records }
+
+func (v dropsConflict) Update(_ context.Context, ns entity.NamespaceID, fn func(uint64, []record) (uint64, []record, error)) error {
+	rows, seen, seq := v.snapshot(ns)
+
+	next, out, err := fn(seq, rows)
+	if err != nil {
+		return err
+	}
+
+	for _, row := range out {
+		if err := checkNames(row); err != nil {
+			return err
+		}
+	}
+
+	v.commit(ns, seen, next, out)
+
+	return nil
 }
 
 // noConflict commits each Update over whatever committed since its snapshot.
@@ -442,6 +482,8 @@ func TestEachBrokenViewFailsItsRow(t *testing.T) {
 		{"a sequence recorded by a refused Update", func(r *Records) view { return seqOnRefusal{r} }, []string{"refusals"}},
 		{"a sequence read untracked", newSeqWritesOnly, []string{"lock"}},
 		{"an absent sequence read untracked", func(r *Records) view { return firstRaiseUntracked{r} }, []string{"conflict", "lock"}},
+		{"a concurrent Update lost with no error", func(r *Records) view { return dropsConcurrent{r, new(atomic.Int32)} }, []string{"conflict", "namespaces", "lock"}},
+		{"a conflicting commit dropped with no error", func(r *Records) view { return dropsConflict{r} }, []string{"conflict", "lock"}},
 	} {
 		var failed []string
 
@@ -494,6 +536,8 @@ func TestEachBrokenViewFailsOnItsCheck(t *testing.T) {
 		{"a sequence recorded by a refused Update", func(r *Records) view { return seqOnRefusal{r} }, onView(refusals), "left the sequence at"},
 		{"a sequence read untracked", newSeqWritesOnly, onView(locking), "its read of the sequence was not tracked"},
 		{"an absent sequence read untracked", func(r *Records) view { return firstRaiseUntracked{r} }, onView(locking), "from no sequence: two Updates each raising the sequence from 0"},
+		{"a concurrent Update lost with no error", func(r *Records) view { return dropsConcurrent{r, new(atomic.Int32)} }, onView(conflicting), "want each fn run at least once"},
+		{"a conflicting commit dropped with no error", func(r *Records) view { return dropsConflict{r} }, onView(conflicting), "its conflict was dropped"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := c.row(t.Context(), brokenStore(c.view))
@@ -527,5 +571,48 @@ func TestRecordsAddNamespaceRefusals(t *testing.T) {
 	}
 	if got, _ := r.Namespaces(t.Context(), b); len(got) != 0 {
 		t.Errorf("Namespaces(b) after the refused move = %v, want none", got)
+	}
+}
+
+// errRefusedEarly is what refusesBeforeFn answers for its namespace.
+var errRefusedEarly = errors.New("Update refused before fn")
+
+// refusesBeforeFn refuses every Update of ns without running fn, a fault on a
+// working view.
+type refusesBeforeFn struct {
+	*Records
+	ns entity.NamespaceID
+}
+
+func (v refusesBeforeFn) Update(ctx context.Context, ns entity.NamespaceID, fn func(uint64, []record) (uint64, []record, error)) error {
+	if ns == v.ns {
+		return errRefusedEarly
+	}
+	return v.Records.Update(ctx, ns, fn)
+}
+
+// When one Update of a pair returns without running fn, the other stops
+// holding its snapshot open at once, and pair returns that Update's error
+// alone, leaving no goroutine behind.
+func TestPairReleasesWhenAnUpdateReturnsBeforeFn(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := NewRecords()
+	for _, ns := range []entity.NamespaceID{namespace(1), namespace(2)} {
+		if err := r.AddNamespace(ns, [16]byte{1}); err != nil {
+			t.Fatalf("AddNamespace(%v): %v", ns, err)
+		}
+	}
+	a := record{"data-key", "a", "current", []byte("a")}
+
+	runsA, runsB, err := pair(t.Context(), refusesBeforeFn{r, namespace(2)}, namespace(1), namespace(2), onlyIfNone(a), onlyIfNone(a))
+	if !errors.Is(err, errRefusedEarly) {
+		t.Errorf("pair with namespace 2 refused: error %v, want it to wrap %v", err, errRefusedEarly)
+	}
+	if err != nil && strings.Contains(err.Error(), "never took its snapshot") {
+		t.Errorf("pair with namespace 2 refused: error %q, want no wait on an Update that ran no fn", err)
+	}
+	if runsA != 1 || runsB != 0 {
+		t.Errorf("pair with namespace 2 refused: fn ran %d and %d times, want 1 and 0", runsA, runsB)
 	}
 }

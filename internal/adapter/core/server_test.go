@@ -146,7 +146,7 @@ func TestNewServerRefusesMalformedListeners(t *testing.T) {
 		{"stages without Errors alone", set, []core.Listener{tcp(p, 0, "b", "c"), {Services: []string{"d"}, Network: "tcp", Protocol: noErrors{p}}}, "stages without Errors", false},
 		{"two listeners on one Socket", set, []core.Listener{tcp(p, 0, "a"), tcp(p, 0, "b", "a")}, "listener 1", false},
 		{"two listeners on one port", set, []core.Listener{tcp(p, 2049, "a"), tcp(p, 2049, "b")}, "listener 1", false},
-		{"a udp listener", set, []core.Listener{tcp(p, 0, "a"), {Services: []string{"b"}, Network: "udp", Protocol: p}}, "listener 1", true},
+		{"an sctp listener", set, []core.Listener{tcp(p, 0, "a"), {Services: []string{"b"}, Network: "sctp", Protocol: p}}, "listener 1", true},
 	} {
 		srv, err := core.NewServer(deps, tc.snap, tc.ls...)
 		if err == nil || srv != nil {

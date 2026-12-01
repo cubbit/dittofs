@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/cubbit/dittofs/test/harness/needs"
 )
 
 // Realm is {realm}, the realm of a fixture's KDC.
@@ -57,7 +59,7 @@ func startKDC(ctx context.Context, dir, host, password string, port int, out str
 		"-e", "KRB5_REALM="+Realm, "-e", "KDC_HOST=127.0.0.1", "-e", "KDC_PORT="+strconv.Itoa(port),
 		"-e", "DITTOFS_SPN="+k.principal(), "-e", "DITTOFS_UID="+strconv.Itoa(os.Getuid()), "-e", "DITTOFS_GID="+strconv.Itoa(os.Getgid()),
 		"-e", "USER_PRINCIPAL="+User, "-e", "USER_PASSWORD", KDCImage)
-	k.client.Env = append(os.Environ(), "USER_PASSWORD="+password)
+	k.client.Env = append(needs.Environ(), "USER_PASSWORD="+password)
 	k.client.Stdout, k.client.Stderr = k.log, k.log
 	if err := k.client.Start(); err != nil {
 		_ = k.log.Close()
@@ -96,7 +98,7 @@ func startKDC(ctx context.Context, dir, host, password string, port int, out str
 func (k *kdc) stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	_ = exec.CommandContext(ctx, "docker", "rm", "-f", k.name).Run()
+	_ = command(ctx, "docker", "rm", "-f", k.name).Run()
 	select {
 	case <-k.exited:
 	case <-time.After(stopGrace):

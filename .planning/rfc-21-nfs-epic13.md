@@ -233,7 +233,7 @@ subtasks and tests can cite them.
 | R27 | RFC 4121's `Wrap` and `Unwrap` are `gss.Context`'s, called from NFS's `Security` stage | MUST | RFC 20 §4.4 (`Context`, the pieces table) | T13.3 |
 | R28 | Each transform is tested on its own with the specifications' vectors, RFC 4121 tokens against published vectors, and the pipeline's tests run every message kind through each transform and back | test row | RFC 20 §5.5, §4.4 (tested without a domain) | T13.12, T13.3, T13.6 |
 | R29 | A call below the share's minimum level is refused by admission, `ErrWrongSecurity`, answered `NFS4ERR_WRONGSEC` over NFSv4 and by rejecting the RPC `AUTH_TOOWEAK` over NFSv3. The rows are E3's T3.4 and E5's T5.1; this epic drives them with a Kerberos caller | MUST | RFC 21 §10, §11.1 (export flavour policy), §11.5 (`ErrWrongSecurity`) | T13.7 |
-| R30 | `ErrNotNegotiated`, `ErrNoSession`, `ErrNoTree` and `ErrExpired` have rows in every NFS table, settled with the session and GSS tables; the totality test fails until they do. Their answers are Q1's | MUST | RFC 21 §11.5 (what runs while draining); RFC 20 §4.5 | T13.7 |
+| R30 | `ErrNotNegotiated`, `ErrNoSession`, `ErrNoTree` and `ErrExpired` have rows in every NFS table, settled with the session and GSS tables; the totality test fails until they do. Their answers are Q1's (b) | MUST | RFC 21 §11.5 (what runs while draining; `ErrExpired`'s row, as batch two's RFC 21 pull request adds it); RFC 20 §4.5 | T13.7 |
 
 **Decoders and vectors**
 
@@ -483,8 +483,9 @@ are the authenticator's and already tested at its Tier 1; `SECINFO`'s flavours (
   in-place calls; one on the sequence check left out, overturned if a client is ever seen asking for GSS sequence
   detection; a `ponytail:` marker on the hand-written AES-CTS, replaced if `gokrb5` or the standard
   library gains an in-place one.
-- **D12. `ErrExpired` and the session errors' rows.** **Pending the user's answer** (Q1): written
-  as Q1's recommended option, `RPCSEC_GSS_CTXPROBLEM` in the NFSv3-family tables and
+- **D12. `ErrExpired` and the session errors' rows.** **Decided** (Q1, its recommended option (b),
+  by Lucian on 1 Dec 2026 under Marco's agreement to each epic's recommended option; batch two's
+  RFC 21 pull request adds `ErrExpired`'s row to RFC 21 §11.5): written as Q1's option (b), `RPCSEC_GSS_CTXPROBLEM` in the NFSv3-family tables and
   `NFS4ERR_ACCESS` in NFSv4's, `ErrNotNegotiated`, `ErrNoSession` and `ErrNoTree` at the fault in the
   NFSv3-family tables. A `decision:` marker at each row.
 - **D13. The captures commit the test realm's keytab.** knfsd's `RPCSEC_GSS` exchanges are recorded
@@ -1085,7 +1086,7 @@ test/pcap-corpus/
 - **Deliverables:**
   - `protocol.ErrorTable`'s rows for `ErrExpired`, `ErrNotNegotiated`, `ErrNoSession` and
     `ErrNoTree` in the NFSv3, MOUNT, NLM and NSM tables, and `ErrExpired` in `ops/v4/errors.go`, as
-    D12 writes them (Q1), each with its golden reply; Q1's RFC 21 §11.5 text goes in batch two's
+    D12 writes them (Q1), each with its golden reply; Q1's RFC 21 §11.5 text is in batch two's
     one RFC 21 pull request (§9).
   - Loopback rows in `nfs_gss_test.go`, on `memory.New` with users holding Kerberos names of
     `identitytest.Realm`: §13's §6.3 `sec=krb5` step, after E4's `AUTH_SYS` `MNT`; a `krb5` call on
@@ -1184,9 +1185,13 @@ has merged, and PR 6 beside PR 5.
 
 ## 9. Open points
 
-Questions pending the user's answer. Each recommended option is written in place above.
+Questions pending the user's answer, but for Q1, decided by Lucian on 1 Dec 2026 under Marco's
+agreement to each epic's recommended option, and Q3, settled. Each recommended option is written in
+place above.
 
 - **Q1. The rows of `ErrExpired`, `ErrNoSession`, `ErrNotNegotiated` and `ErrNoTree`** (D12, R30).
+  **Decided** (Q1, its recommended option (b), by Lucian on 1 Dec 2026 under Marco's agreement to
+  each epic's recommended option; batch two's RFC 21 pull request adds the row to RFC 21 §11.5).
   RFC 21 §11.5 leaves them "settled with the session and GSS tables", and E16's totality test pins
   them. The stage refuses an expired context before `Route` (R9), so `core`'s per-member check meets
   only a ticket that ends between unwrap and a member.
@@ -1279,8 +1284,8 @@ Gaps, not questions:
   replaces E3's T3.3 case that a GSS call is never cached (D7).
 - Which pull request carries which RFC change: Q3's RFC 20 §4.4 `VerifyMIC` merged in #6239;
   `Wrap` and `Unwrap` on `gss.Context` are in RFC 20 already; PR 3 waits for no RFC change.
-  Q1's RFC 21 §11.5 row goes in batch two's one RFC 21 pull request, opened with E8's document pull
-  request, beside E8's, E11's and E12's §11.5 cells. Q2's RFC 18 §3.8 sentence goes in batch
+  Q1's RFC 21 §11.5 row is in batch two's one RFC 21 pull request, beside E10's and E12's §11.5
+  rows; E11's NLM cells are in its own pull request. Q2's RFC 18 §3.8 sentence goes in batch
   two's one RFC 18 pull request on develop, if agreed. D1 reads RFC 20 §4.7's stage-table row "GSS where the
   flavour is `RPCSEC_GSS`, else nil" per call, since the flavour is a call's and the stages a
   connection's; the row's rewording, "GSS on every connection, passing a call of another flavour

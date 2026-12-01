@@ -762,7 +762,8 @@ assumes RPC: a service on another transport — HTTP, say — is another
   fails the adapter's start, and it stops with it.
 - A datagram listener — NLM and NSM over UDP while §11's question 3 stands —
   reads into a bounded queue and drops a datagram that arrives at a full one:
-  the client retries.
+  the client retries. Each datagram queued is a `Conn` of one record, replied
+  to from its destination address (§4.7's `Listener`).
 
 **`IPC$` is SMB's, and its RPC is kept separable.** Share enumeration and
 name lookups from Windows — srvsvc's `NetShareEnum`, lsarpc's SID and name
@@ -2150,9 +2151,10 @@ it holds — the service counts nothing about holds:
 - **every call carries `vfs.WithHold`**, the most it may wait inside the service
   behind a running clone ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)):
   the request's remaining deadline for NFSv3, NFSv4.0 and NLM; for NFSv4.1, the
-  remaining deadline while fewer than the larger of 1 and a quarter of the
-  session's slots are so waiting, and zero past that, so the session keeps
-  slots moving ([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)); for
+  remaining deadline, with the session's wait gate admitting a wait while fewer
+  than the larger of 1 and a quarter of the session's slots are so waiting, so
+  the session keeps slots moving
+  ([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)); for
   SMB, what is left of the request's hold;
 - **SMB counts per connection, with a floor.** Requests held — waiting in the
   service under `WithHold`, or between re-drives, but not a parked waiting lock
@@ -3388,7 +3390,13 @@ func NewServer(d adapter.Deps, s settings.Settings, ls ...Listener) (*Server, er
 // a configured port that is taken is a refusal. An address Reconfigure adds
 // binds the port the listener already holds, or, where it holds none, one
 // picked for the addresses added together; a taken one is a refusal, since
-// picking again would drop the connections a takeover keeps.
+// picking again would drop the connections a takeover keeps. A listener on
+// "udp" reads datagrams into a bounded queue, dropping one that arrives at a
+// full queue, past the small receive class, or that the receive pool refuses
+// without waiting (§3.1); each datagram queued is a Conn of one record, its
+// source as Remote and the address it reached as Local, answered by one
+// datagram from that address, with no connection count, no connection-state
+// charge, no deadline and no place in the client list.
 //
 // decision: a listener names its services rather than holding a Socket,
 // because one port carries several: NFS's carries NFS, MOUNT, NLM and NSM,
@@ -3472,7 +3480,7 @@ decoded:
 
 | Protocol | Table chosen by | Not served is answered |
 | --- | --- | --- |
-| NFS and its auxiliary services (MOUNT, NLM, NSM) | the RPC header's (program, version): one table per pair | unknown program, or one with no version served (MOUNT under a range of only 4.x), `PROG_UNAVAIL`; known program, version not served `PROG_MISMATCH` naming the lowest and highest served; unknown procedure `PROC_UNAVAIL` |
+| NFS and its auxiliary services (MOUNT, NLM, NSM) | the RPC header's (program, version): one table per pair | unknown program, or one with no version served (MOUNT under a range of only 4.x), `PROG_UNAVAIL`, but on a UDP listener, which answers a program it does not serve with nothing; known program, version not served `PROG_MISMATCH` naming the lowest and highest served; unknown procedure `PROC_UNAVAIL` |
 | NFSv4 minor versions | one table for program 100003 version 4; `COMPOUND`'s minor version, read with its RPC header, selects each row's `Versions` column | minor version not served: `NFS4ERR_MINOR_VERS_MISMATCH`, nothing run ([RFC 21 §2.1](rfc-21-nfs.md#2.1%20Versions%20served)); an operation outside its minor versions: the status RFC 21 names |
 | SMB dialects | one table; the dialect `NEGOTIATE` fixed for the connection selects each row's `Versions` column | a command outside the dialect: `STATUS_NOT_SUPPORTED`; dialects not served are never negotiated ([RFC 22 §3.1](rfc-22-smb.md#3.1%20Dialects)) |
 

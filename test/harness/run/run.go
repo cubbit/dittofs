@@ -234,7 +234,7 @@ func prepare(ctx context.Context, cells []Cell, o Options, dir string) {
 		bin = bin || c.Unit.Fixture != nil && c.Unit.Fixture.Server != "knfsd" || c.Unit.Format == "go-json" && asRoot(c)
 	}
 	if bin {
-		if err := buildBin(ctx, o.Root, filepath.Join(dir, "bin"), os.Environ(), o.Out); err != nil {
+		if err := buildBin(ctx, o.Root, filepath.Join(dir, "bin"), needs.Environ(), o.Out); err != nil {
 			_, _ = fmt.Fprintf(o.Out, "[dt] dfs and dfsctl didn't build: %v\n", err)
 		}
 	}
@@ -478,13 +478,13 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 	}
 	var server fixtureServer
 	if c.Unit.Fixture != nil {
-		if err := buildBin(setup, o.Root, vals["bin"], os.Environ(), w); err != nil {
+		if err := buildBin(setup, o.Root, vals["bin"], needs.Environ(), w); err != nil {
 			return setupFailed("the fixture", fmt.Errorf("dfs and dfsctl didn't build: %w", err))
 		}
 		if spec.Kerberos {
 			build := []string{"docker", "build", "-q", "-t", fixture.KDCImage, filepath.Join("test", "smb-conformance", "kdc")}
 			_, _ = fmt.Fprintf(w, "[dt] $ %s\n", strings.Join(build, " "))
-			code, err := execute(setup, build, o.Root, os.Environ(), w, false)
+			code, err := execute(setup, build, o.Root, needs.Environ(), w, false)
 			if err == nil && code != 0 {
 				err = fmt.Errorf("docker build exited %d", code)
 			}
@@ -550,17 +550,17 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		}()
 	}
 	if c.Unit.Image != "" {
-		if err := pull(setup, c.Unit.Image, o.Root, os.Environ(), w); err != nil {
+		if err := pull(setup, c.Unit.Image, o.Root, needs.Environ(), w); err != nil {
 			return setupFailed("the image", err)
 		}
 	}
 	if podman {
-		if err := preparePodman(setup, o.Root, os.Environ(), w); err != nil {
+		if err := preparePodman(setup, o.Root, needs.Environ(), w); err != nil {
 			return setupFailed("podman's image", err)
 		}
 	}
 	setupDone()
-	t := tester{cell: c, ctx: cellCtx, root: o.Root, dir: workdir, inside: inside, podman: podman, env: append(os.Environ(), own...), own: own, vals: vals, lists: lists, paths: paths, lines: lines, server: server, out: w, log: log}
+	t := tester{cell: c, ctx: cellCtx, root: o.Root, dir: workdir, inside: inside, podman: podman, env: append(needs.Environ(), own...), own: own, vals: vals, lists: lists, paths: paths, lines: lines, server: server, out: w, log: log}
 	if c.Unit.Format == "go-json" {
 		result, note, tests := t.goJSON(c.Tests, o.Retry)
 		return report.Cell{Name: c.Name, Result: result, Note: note, Log: logName, Tests: tests}

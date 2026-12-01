@@ -97,10 +97,10 @@ func pair(ctx context.Context, v view, a, b entity.NamespaceID, fa, fb update) (
 	both := make(chan struct{})
 	go func() { arrived.Wait(); close(both) }()
 
-	hold := func(runs *atomic.Int32, f update) func(uint64, []record) (uint64, []record, error) {
+	hold := func(runs *atomic.Int32, arrive func(), f update) func(uint64, []record) (uint64, []record, error) {
 		return func(seq uint64, rows []record) (uint64, []record, error) {
 			if runs.Add(1) == 1 {
-				arrived.Done()
+				arrive()
 				select {
 				case <-both:
 				case <-time.After(backstop):
@@ -115,8 +115,17 @@ func pair(ctx context.Context, v view, a, b entity.NamespaceID, fa, fb update) (
 	var ra, rb atomic.Int32
 	errs := make(chan error, 2)
 
-	go func() { errs <- v.Update(ctx, a, hold(&ra, fa)) }()
-	go func() { errs <- v.Update(ctx, b, hold(&rb, fb)) }()
+	// An Update that returns without running fn never arrives, so it arrives
+	// once it returns: the other stops holding at once, and the goroutine
+	// waiting on both ends. Each side arrives once, whichever comes first.
+	run := func(ns entity.NamespaceID, runs *atomic.Int32, f update) {
+		arrive := sync.OnceFunc(arrived.Done)
+		err := v.Update(ctx, ns, hold(runs, arrive, f))
+		arrive()
+		errs <- err
+	}
+	go run(a, &ra, fa)
+	go run(b, &rb, fb)
 
 	err = errors.Join(<-errs, <-errs)
 
@@ -157,13 +166,21 @@ func writing(rows ...record) func(uint64, []record) (uint64, []record, error) {
 // Two Updates of one namespace, each writing a record only when it sees none,
 // both holding their snapshots open until the other has taken its own, leave
 // one record: the second to commit conflicts and, run again, sees the first's.
+// Each fn runs at least once and one runs twice, so neither Update is lost
+// with no error.
 func conflicting(ctx context.Context, v view) error {
 	ns := namespace(1)
 	a := record{"data-key", "a", "current", []byte("a")}
 	b := record{"data-key", "b", "current", []byte("b")}
 
-	if _, _, err := pair(ctx, v, ns, ns, onlyIfNone(a), onlyIfNone(b)); err != nil {
+	runsA, runsB, err := pair(ctx, v, ns, ns, onlyIfNone(a), onlyIfNone(b))
+	if err != nil {
 		return fmt.Errorf("two Updates of one namespace: %w", err)
+	}
+
+	// An Update that returned nil without running fn lost its write unseen.
+	if runsA < 1 || runsB < 1 {
+		return fmt.Errorf("two Updates of one namespace ran fn %d and %d times, want each fn run at least once", runsA, runsB)
 	}
 
 	rows, err := v.Load(ctx, ns)
@@ -173,6 +190,12 @@ func conflicting(ctx context.Context, v view) error {
 
 	if !sameRows(rows, []record{a}) && !sameRows(rows, []record{b}) {
 		return fmt.Errorf("two Updates of one namespace, each writing a record only if it saw none, left %q, want exactly one of them", sorted(rows))
+	}
+
+	// Both fns saw no record, so the second to commit must conflict and run
+	// again; a third run is how it shows its conflict was not dropped.
+	if runsA+runsB < 3 {
+		return fmt.Errorf("two Updates of one namespace ran fn %d and %d times, want the second to commit run again: its conflict was dropped", runsA, runsB)
 	}
 
 	return nil

@@ -33,7 +33,8 @@ import (
 // only the in-memory store keeps.
 func TestConformance(t *testing.T) {
 	// Before the suite's watch, for the reason newLSRig gives.
-	endpoint, roots := s3fault.LocalStack(t)
+	endpoint, transport := s3fault.LocalStack(t)
+	ls := transport()
 
 	for _, mode := range []struct {
 		name  string
@@ -53,8 +54,9 @@ func TestConformance(t *testing.T) {
 
 				c, err := NewClient(ClientConfig{
 					Endpoint: endpoint, Bucket: b.Name, AccessKeyID: "test", SecretAccessKey: "test",
-					TrustRoots: roots, Limit: 4, MaxBlockSize: openBlock,
+					TrustRoots: ls.TLSClientConfig.RootCAs, Limit: 4, MaxBlockSize: openBlock,
 				}, Deps{
+					Dial:      ls.DialContext,
 					Logger:    slog.New(slog.DiscardHandler),
 					Recorder:  &calls{},
 					Transport: func(rt http.RoundTripper) http.RoundTripper { tr = s3fault.New(rt, nil); return tr },

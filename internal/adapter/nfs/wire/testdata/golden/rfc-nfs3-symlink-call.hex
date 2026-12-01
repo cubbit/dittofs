@@ -1,0 +1,20 @@
+# An NFS version 3 SYMLINK under AUTH_NONE, written from RFC 1813 sections
+# 2.6 and 3.3.10 and RFC 5531 section 9: a symlink nfs3-link, no attribute
+# set, to the target nfs3-file.
+1234567c  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000003  # version 3
+0000000a  # procedure SYMLINK
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000008 01000100 92100000  # dir: nfs_fh3, 8 bytes
+00000009 6e667333 2d6c696e 6b000000  # name: "nfs3-link", padded
+00000000  # mode: not set
+00000000  # uid: not set
+00000000  # gid: not set
+00000000  # size: not set
+00000000  # atime: DONT_CHANGE
+00000000  # mtime: DONT_CHANGE
+00000009 6e667333 2d66696c 65000000  # symlink_data: "nfs3-file", padded

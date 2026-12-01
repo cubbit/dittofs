@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -33,6 +34,79 @@ func (s servesEmpty) Get(ctx context.Context, n remote.Name, r remote.Range) (io
 	}
 
 	return s.Store.Get(ctx, n, r)
+}
+
+// clampsNegativeOffset is a fault around the in-memory store: a range starting
+// before the block is read from its start instead of refused.
+type clampsNegativeOffset struct{ *memory.Store }
+
+func (s clampsNegativeOffset) Get(ctx context.Context, n remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
+	if r.Off < 0 && r.Len > 0 {
+		r.Off = 0
+	}
+
+	return s.Store.Get(ctx, n, r)
+}
+
+// missingBody reports whether body is one the store refuses unread: nil, or a
+// nil pointer.
+func missingBody(body io.Reader) bool {
+	if body == nil {
+		return true
+	}
+	v := reflect.ValueOf(body)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+// putsNoBodyAsEmpty is a fault around the in-memory store: a put with no body
+// puts an empty stream instead of being refused.
+type putsNoBodyAsEmpty struct{ *memory.Store }
+
+func (s putsNoBodyAsEmpty) Put(ctx context.Context, n remote.Name, body io.Reader, size int64, sum []byte) error {
+	if missingBody(body) {
+		body = bytes.NewReader(nil)
+	}
+
+	return s.Store.Put(ctx, n, body, size, sum)
+}
+
+// checksBeforeRange is a fault around the in-memory store: a get looks at the
+// context and the block before it refuses a range of no bytes.
+type checksBeforeRange struct{ *memory.Store }
+
+func (s checksBeforeRange) Get(ctx context.Context, n remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, remote.StoredSum{}, err
+	}
+
+	if r != (remote.Range{}) {
+		whole, _, err := s.Store.Get(ctx, n, remote.Range{})
+		if err != nil {
+			return nil, remote.StoredSum{}, err
+		}
+		_ = whole.Close()
+	}
+
+	return s.Store.Get(ctx, n, r)
+}
+
+// readsAfterBodyClose is a fault around the in-memory store: a get's body
+// keeps yielding its bytes after its Close.
+type readsAfterBodyClose struct{ *memory.Store }
+
+func (s readsAfterBodyClose) Get(ctx context.Context, n remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
+	body, sum, err := s.Store.Get(ctx, n, r)
+	if err != nil {
+		return nil, sum, err
+	}
+	defer func() { _ = body.Close() }()
+
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return nil, sum, err
+	}
+
+	return io.NopCloser(bytes.NewReader(b)), sum, nil
 }
 
 // servesAfterClose is a fault around the in-memory store: Close does not
@@ -294,6 +368,10 @@ func (s controlUnderBlocks) PutControl(ctx context.Context, r remote.Role, body 
 type storesRefusedPut struct{ *memory.Store }
 
 func (s storesRefusedPut) Put(ctx context.Context, n remote.Name, body io.Reader, size int64, sum []byte) error {
+	if missingBody(body) {
+		return s.Store.Put(ctx, n, body, size, sum)
+	}
+
 	b, err := io.ReadAll(body)
 	if err != nil {
 		return err
@@ -421,6 +499,10 @@ var broken = map[string]struct {
 }{
 	"serves-empty":           {func(s *memory.Store) remote.Store { return servesEmpty{s} }, "GetEmptyRange", "of a 16-byte block: 0 bytes and error <nil>"},
 	"serves-after-close":     {func(s *memory.Store) remote.Store { return servesAfterClose{s} }, "AfterClose", "Put after Close: error <nil>"},
+	"clamps-negative-offset": {func(s *memory.Store) remote.Store { return clampsNegativeOffset{s} }, "GetEmptyRange", "Get of {Off:-1 Len:1} of a 16-byte block: 1 bytes and error <nil>"},
+	"puts-no-body-as-empty":  {func(s *memory.Store) remote.Store { return putsNoBodyAsEmpty{s} }, "PutNoBody", "Put of 0 bytes with no body: error <nil>"},
+	"checks-before-range":    {func(s *memory.Store) remote.Store { return checksBeforeRange{s} }, "GetEmptyRange", "Get of {Off:1 Len:0} of a name never put: error"},
+	"reads-after-body-close": {func(s *memory.Store) remote.Store { return readsAfterBodyClose{s} }, "ReadAfterBodyClose", "after its Close: 16 bytes and error <nil>"},
 	"fails-absent-delete":    {func(s *memory.Store) remote.Store { return failsAbsentDelete{s} }, "DeleteTwice", "the first Delete: result 1 is"},
 	"deletes-one-page":       {func(s *memory.Store) remote.Store { return deletesOnePage{s} }, "DeleteBatch", "of them are not ErrNotFound on Get"},
 	"instance-cursor":        {func(s *memory.Store) remote.Store { return instanceCursor{s} }, "ListWalk", "unknown cursor"},
@@ -549,6 +631,10 @@ func (s retriesPut) Put(ctx context.Context, n remote.Name, body io.Reader, size
 type readsBodyFirst struct{ *memory.Wrapper }
 
 func (s readsBodyFirst) Put(ctx context.Context, n remote.Name, body io.Reader, size int64, sum []byte) error {
+	if missingBody(body) {
+		return s.Wrapper.Put(ctx, n, body, size, sum)
+	}
+
 	b, err := io.ReadAll(body)
 	if err != nil {
 		return err
@@ -570,7 +656,7 @@ func (s getReturnsCopy) Get(ctx context.Context, n remote.Name, r remote.Range) 
 	b, err := io.ReadAll(body)
 	_ = body.Close()
 
-	return io.NopCloser(bytes.NewReader(b)), stored, err
+	return &endsAtClose{r: bytes.NewReader(b)}, stored, err
 }
 
 // getNeverCloses is a fault around the wrapper: closing a get's reader leaves
@@ -583,7 +669,26 @@ func (s getNeverCloses) Get(ctx context.Context, n remote.Name, r remote.Range) 
 		return nil, stored, err
 	}
 
-	return io.NopCloser(body), stored, nil
+	return &endsAtClose{r: body}, stored, nil
+}
+
+// endsAtClose yields r's bytes until its Close, which closes nothing beneath
+// it, so a fault of the load record breaks no other row.
+type endsAtClose struct {
+	r      io.Reader
+	closed bool
+}
+
+func (e *endsAtClose) Read(p []byte) (int, error) {
+	if e.closed {
+		return 0, fmt.Errorf("read after Close: %w", remote.ErrInvalid)
+	}
+	return e.r.Read(p)
+}
+
+func (e *endsAtClose) Close() error {
+	e.closed = true
+	return nil
 }
 
 // controlBeneath is a fault around the wrapper: a control put is stored

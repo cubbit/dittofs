@@ -25,14 +25,18 @@ type Store interface {
 	// or base64; a store encodes it for its wire itself. A sum missing or of the
 	// wrong length for the kind is the caller's error, ErrInvalid, before any
 	// byte is sent; a sum that does not match the bytes is ErrCorrupt. It
-	// returns nil only once the block is stored (RFC 4 §4.3).
+	// returns nil only once the block is stored (RFC 4 §4.3). No body, a nil
+	// interface or a nil pointer, or a negative size is ErrInvalid too, before
+	// any byte is sent.
 	Put(ctx context.Context, name Name, body io.Reader, size int64, sum []byte) error
 
 	// Get returns exactly the bytes of r, or of the whole block when r is the
 	// zero Range. The reader yields exactly that many bytes or fails. stored is
 	// the service's whole-object checksum, reported with a whole-block get
-	// (RFC 4 §4.4). A range of no bytes other than the zero Range (a Len of zero
-	// or less) is ErrInvalid, refused before any request is sent.
+	// (RFC 4 §4.4). A range other than the zero Range with a Len of zero or
+	// less, or a negative Off, is ErrInvalid, refused before any request is
+	// sent. The body yields no byte after its Close: a Read then fails, with
+	// ErrInvalid, or with the failure the body already ended with.
 	Get(ctx context.Context, name Name, r Range) (body io.ReadCloser, stored StoredSum, err error)
 
 	// Delete removes blocks, as many as the caller passes. It returns one error

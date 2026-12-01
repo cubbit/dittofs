@@ -71,6 +71,7 @@ func newOpenRig(t *testing.T, mod func(*ClientConfig)) *openRig {
 	}
 
 	c, err := NewClient(cfg, Deps{
+		Dial:      r.dial,
 		Logger:    slog.New(slog.NewJSONHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Recorder:  r.rec,
 		Transport: func(rt http.RoundTripper) http.RoundTripper { r.tr = s3fault.New(rt, nil); return r.tr },
