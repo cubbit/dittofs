@@ -96,6 +96,9 @@ func TestAppendParkedAtTheLoopTopWaitsARunningSeal(t *testing.T) {
 	// segment and the append has nothing in flight the seal owes a wait
 	// to — so it must never move the position the seal's marker covers.
 	close(release)
+	// No clock reaches the stream's cond wait, so the bounded wait is the
+	// assertion: an append that failed to park would return well inside the
+	// window, while one parked on the seal holds past it by design.
 	select {
 	case err := <-first:
 		t.Fatalf("the append resumed at the loop top against a sealing stream and returned %v, want it parked until the seal settles", err)
@@ -112,6 +115,9 @@ func TestAppendParkedAtTheLoopTopWaitsARunningSeal(t *testing.T) {
 	if err := waitFor(t, first, "the append after the settled seal"); err != nil {
 		t.Fatalf("the append after the settled seal: %v", err)
 	}
+	// The same bounded window holds the negative assertion: the roll it
+	// parked on runs through in far less than it, so only the hook's second
+	// park — the loop the row forbids — carries past the window.
 	select {
 	case <-parked:
 		t.Fatalf("the append parked a second time: the one-park hook never re-arms, so a second park loops the roll")
