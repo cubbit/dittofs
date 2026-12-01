@@ -1,0 +1,26 @@
+# A CB_COMPOUND of CB_SEQUENCE and CB_RECALL_ANY under AUTH_NONE, written by hand from RFC 5531
+# section 9 and RFC 8881 sections 20.6 and 20.9: the call RFC 21 section 5.3 sends at a client's
+# grant budget, asking it to keep at most 2048 read and write delegations, where knfsd's nfs42
+# capture asks it to keep none.
+00000101  # xid
+00000000  # CALL
+00000002  # RPC version 2
+40000000  # the callback program the Linux client names in CREATE_SESSION
+00000001  # version 1
+00000001  # procedure CB_COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: none
+00000001  # minorversion 1
+00000000  # callback_ident
+00000002  # two operations
+0000000b  # OP_CB_SEQUENCE
+01020304 05060708 090a0b0c 0d0e0f10  # csa_sessionid
+00000001  # csa_sequenceid
+00000000  # csa_slotid
+00000000  # csa_highest_slotid
+00000000  # csa_cachethis: false
+00000000  # csa_referring_call_lists: none
+00000008  # OP_CB_RECALL_ANY
+00000800  # craa_objects_to_keep: 2048
+00000001 00000003  # craa_type_mask: one word, RCA4_TYPE_MASK_RDATA_DLG and RCA4_TYPE_MASK_WDATA_DLG
