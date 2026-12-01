@@ -185,6 +185,29 @@ func TestEscrowGateFromConfig(t *testing.T) {
 	}
 }
 
+// The escrow gate judges the key current under the config it reads, so
+// between a Reconfigure's swap of the held keys and its swap of the config,
+// the moment held here, a wrap is judged by the old config alone: the old key
+// under its own pass, never the new key against the old passes. A gate that
+// reads the key and the passes from two places refuses here.
+func TestTheEscrowGateReadsOneConfig(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	a, b := newMasterKey(t), newMasterKey(t)
+	p := newRotation(keystest.NewRecords()).provider(t, configOf(a, nil, a.pass))
+	next, key, err := openKeys(configOf(b, []masterKey{a}, a.pass, b.pass), nil)
+	if err != nil {
+		t.Fatalf("openKeys: %v", err)
+	}
+	clear(key)
+
+	p.kf.keys.Store(next)
+	judged, err := p.wrapGate(true)
+	if err != nil || judged == nil || judged.id != a.id {
+		t.Fatalf("gate between the swaps of the keys and the config = %v, %v; want open, judging A %x", judged, err, a.id)
+	}
+}
+
 // Reconfigure refuses dropping the key file whose master key still wraps a
 // record, and a key file holding other bytes under the same master key ID, and
 // changes nothing: the provider still wraps and unwraps under its own key and

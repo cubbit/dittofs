@@ -28,7 +28,8 @@ func (p *Provider) setConfig(cfg Config, key []byte) {
 	cfg.Escrowed = slices.Clone(cfg.Escrowed)
 	c := &config{Config: cfg}
 	if p.kf != nil {
-		c.proof = escrowProof(key, p.kf.current().id, cfg.Passphrase)
+		c.cur = p.kf.current()
+		c.proof = escrowProof(key, c.cur.id, cfg.Passphrase)
 	}
 	p.cfg.Store(c)
 }
@@ -155,9 +156,9 @@ func (p *Provider) escrowed() (*fileKey, error) {
 		return nil, nil
 	}
 	// ValidateConfig admits only a UUID's canonical text, so text compares.
-	cur := p.kf.current()
-	id := uuid.UUID(cur.id).String()
 	cfg := p.cfg.Load()
+	cur := cfg.cur
+	id := uuid.UUID(cur.id).String()
 	for _, e := range cfg.Escrowed {
 		if e.MasterKeyID == id && e.Fingerprint == cur.fp && hmac.Equal(e.Proof[:], cfg.proof[:]) {
 			return cur, nil

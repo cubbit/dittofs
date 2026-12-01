@@ -171,10 +171,14 @@ type Provider struct {
 	beforeCommit func()
 }
 
-// config is a Config with the escrow proof its passphrase gives the master
-// key, which a pass must carry to open the gate.
+// config is a Config with the key-file master key current under it and the
+// escrow proof its passphrase gives that key, which a pass must carry to open
+// the gate. The gate reads both from one config, so a Reconfigure between its
+// swap of the held keys and of the config never pairs one's key with the
+// other's passes.
 type config struct {
 	Config
+	cur   *fileKey // nil over a key service
 	proof [32]byte
 }
 
