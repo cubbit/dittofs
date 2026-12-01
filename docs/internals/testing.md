@@ -407,10 +407,13 @@ the file.
 and that failure has to be the one the test reaches each time. A test that can stop at more than
 one point depending on scheduling, such as two unwritten calls reached in either order, is new
 whenever the other point comes first. Make the order deterministic where you can. Where you
-can't, because the test is about a race between two goroutines and both calls are still
-unwritten, have the test report both stops under one name, so the failure prints the same text
-whichever comes first. A bare `stub:` is not that name: it matches any stub, and the known-file
-checks refuse it.
+can't, as in a test about a race between two goroutines whose calls are both unwritten, the
+order the calls run in is not the test's, but the order it reports them in is: a goroutine
+cannot fail the test, so its error reaches the test's goroutine after the join. Report every
+unwritten call the goroutines reached, sorted, in one failure (`stub: Hold, MarkOffloaded`),
+never the first to arrive. The message is then the same on every run, and a call nobody expected
+changes it. A bare `stub:` matches any stub, so it names no failure, and the known-file checks
+refuse it.
 
 | What happened | Grade | Effect on the cell |
 |---|---|---|

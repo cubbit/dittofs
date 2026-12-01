@@ -1740,8 +1740,8 @@ contain. A failure or skip whose message doesn't contain it is graded as if the 
 fails on a stub, with `message: "stub: <Call>"` naming the call it stops at, turns the cell red as
 soon as it fails on anything else, another stub included, so a known failure can't hide a second
 one. A bare `"stub:"` would match every stub, so it names no failure. The message must also be
-the same on every run: a test that can reach two unwritten calls in either order reports both
-under one name. An entry without `message:` matches on the name alone,
+the same on every run: a test whose goroutines can reach unwritten calls in either order reports
+them all, sorted, in one failure (`"stub: Hold, MarkOffloaded"`), never the first to arrive. An entry without `message:` matches on the name alone,
 and a pass is judged on the name alone either way. The message is what the reader keeps: a Go test's
 whole output, its logs included and its subtests' left out; JUnit's `message` attribute; TRX's
 `ErrorInfo/Message`; TAP's failing lines. So pick text only the failure prints.
