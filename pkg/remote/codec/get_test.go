@@ -783,7 +783,9 @@ type fuzzBlock struct {
 // ranged read for nothing past the body bound at all; and yield only chunks
 // that match their hash and the block's index. Each chain's seeds include a
 // header length past the header's bound and a last body one byte past the
-// body bound.
+// body bound. A transform's decoded size is its own fuzz target's to bound
+// (FuzzZstdDecode for zstd): an over-long decode here only fails its chunk's
+// hash, which this target accepts.
 func FuzzGet(f *testing.F) {
 	var blocks []fuzzBlock
 	for i, chain := range [][]string{nil, {aesGCM}, {zstd}, {zstd, aesGCM}} {
