@@ -74,8 +74,8 @@ type secretsRead struct {
 }
 
 // secretsPass reads, after each settings walk and before any section applies,
-// the version of every reference the walk's snapshot holds, but those of a
-// section no component holds the secrets of, under the role
+// the version of every reference the walk's snapshot holds, except those of a
+// section no component holds the secrets of, each under the role
 // the kind is sealed under and the owner the section's write check sealed
 // (RFC 13 §7; RFC 16 §2.3): a version moved since the last report runs its
 // section again, and a reference that does not open holds or keeps its

@@ -246,7 +246,7 @@ $ dfsctl setting set installation audit.retenton 2880h
 Error: dfsctl setting set: setting audit.retenton at installation: 400 unknown_key: Bad Request: refused by the settings table: unknown key; did you mean audit.retention? (field audit.retenton)
 ```
 
-The node declares no setting of that name, most often a misspelling: the refusal
+A set of a setting the node does not declare, most often a misspelling: the refusal
 names the closest key of its section, when that section exists. `dfsctl adapter set`, `store create` and
 `namespace create` answer the same way for a key they do not know. See
 [Configuration: The management API](configuration.md#the-management-api).

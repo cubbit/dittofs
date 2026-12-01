@@ -193,9 +193,8 @@ setup_boot() {
     done
     test "$signed_in" = yes || { echo "setup_boot: the sign-in never succeeded" >&2; exit 1; }
     # dfsctl runs every provisioning command below, each credential through a file written
-    # under the same umask 077 the admin's was. The store's settings are not declared by the
-    # component that reads them yet, so the create below is refused until they land, and the
-    # run stops loudly there instead of provisioning behind a refused key.
+    # under the same umask 077 the admin's was. The node takes the store's settings, so
+    # the create below succeeds; a refusal of it stops the run loudly there.
     printf '{"access_key_id":"perf","secret_access_key":"unreachable"}\n' >"$data/state/store-credential"
     # decision: DittoFS's start exits 3 only here, when the store create is refused unknown_key on
     # one of its remote.* keys, as it is while the node's settings table does not declare the
@@ -223,8 +222,7 @@ setup_boot() {
     # an owner, so the root is owned by nobody, mode 0755, and the perf user may not be able to
     # write under it until a way to set the owner exists. The user keeps read-write, not admin:
     # admin would make DittoFS skip the permission checks that the Samba baseline pays, which
-    # skews the comparison. The run stops earlier, at the store create, until the remote store
-    # settings are declared anyway.
+    # skews the comparison.
     dfsctl share create perf --path /perf --namespace "$ns_id" --client 0.0.0.0/0=read-write --client ::/0=read-write --squash none --flavor sys --flavor kerberos
     dfsctl grant set perf --user "$PERF_USER" --access read-write
     dfsctl adapter set nfs --enabled=false

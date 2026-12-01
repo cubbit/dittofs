@@ -492,7 +492,7 @@ These settings exist today at the `installation` scope:
 
 The NFS and SMB adapters' settings (`adapters.nfs.*`, `adapters.smb.*`) are taken
 too, through `dfsctl adapter set`, though the adapters answer no file operation on
-this version. A key the node does not declare is refused with `unknown_key`, which names
+this version. A set of a key the node does not declare is refused with `unknown_key`, which names
 the closest key of its section, when that section exists:
 
 ```console

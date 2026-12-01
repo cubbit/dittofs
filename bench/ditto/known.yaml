@@ -1,15 +1,7 @@
-# The nightly performance run's known failure, with its issue. A night that starts to pass is an
-# unexpected pass: remove the entry in the fix.
-# Until the node's settings table declares the remote store's section, DittoFS's setup stops at its
-# store create, whose remote.* keys are unknown, so DittoFS has no figure and the night none.
-# dt's message for a command's failure is its exit status alone, so night.sh narrows what exits 3:
-# only that store create refused unknown_key on a remote.* key, as the night's only failure, with
-# Samba's figures all there. Any other failure exits 1, so the entry is known only with the
-# message "exited 3", and any other failure is a new one.
-- test: bench/ditto/night.sh
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'DittoFS''s setup stops at its store create (an https endpoint, the setup stub''s certificate as its trust roots), refused with `400 unknown_key` (field remote.bucket) while the node''s settings table does not declare the remote store''s section, so the share is never made and the night has no figure. Past it come the namespace (remote.prefix), the perf user, the share and its read-write grant and SMB on its port, then the measured server''s start.'
-  issue: '#6222'
-  message: exited 3
+# The nightly performance run's known failures, each with its issue. A night that starts to pass
+# is an unexpected pass: remove the entry in the fix. An entry is added only after a night shows
+# its failure.
+# dt's message for a command's failure is its exit status alone. night.sh exits 3 only when its
+# store create is refused unknown_key on a remote.* key, which the node's settings table no
+# longer does, so no entry matches "exited 3" now.
+
