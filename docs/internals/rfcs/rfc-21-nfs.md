@@ -347,11 +347,13 @@ serves the four, and a range of only 4.x serves none of them.
 `AUTH_TLS` flavour; the server answers and upgrades the same TCP connection to
 TLS before any other request. With `mode: opportunistic` a client that does not
 probe is served in plaintext; with `mode: require` any call before the upgrade
-but the probe is refused and the connection closed. The settings are
-`adapters.nfs.tls`
-([RFC 13](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)); where
-the upgrade sits in the adapter, and why a client certificate authenticates the
-host and not the caller, is
+but the probe is refused and the connection closed. The adapter loads the
+certificate files `adapters.nfs.tls` names when it is built, and again before a
+`Reconfigure` that names others applies, refusing it when they do not load. The
+settings are `adapters.nfs.tls`
+([RFC 13](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings));
+where the upgrade sits in the adapter, and why a client certificate authenticates
+the host and not the caller, is
 [RFC 20 §5.5](rfc-20-adapters.md#5.5%20Message%20transforms)'s.
 
 ### 2.3 Transfer sizes

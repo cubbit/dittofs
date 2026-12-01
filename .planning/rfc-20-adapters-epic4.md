@@ -73,7 +73,7 @@ last-fragment flag and `Framer.MaxRecord`, as the RFC 20 amendment #4478 states 
 `core.golden` and `testproto`'s framer; `pkg/adapter`'s port sentinel, `ErrPortChanged`, with `adapter.golden` (G9, T4.6);
 `pkg/resources`' connection count, `ConnLimit` and `Budgets.Conns`, as RFC 24 §2.5 states them,
 with `resources.golden` (G1, T4.2b); `pkg/adapter/settings`' `NFS.Validate` refusing a TLS mode
-other than off until `StartTLS` (G7, T4.6); `adaptertest.Budgets` (T4.2b); the connection series beside T5.9's in `metrics.go`; the
+other than off until `StartTLS` (G7, T4.6, overturned by T3.6, PR #6975); `adaptertest.Budgets` (T4.2b); the connection series beside T5.9's in `metrics.go`; the
 three edits to epic 5's `pipeline.go` this document names, each by one subtask: the link's
 `idle` (T4.7a), the drain's call of `MoveTarget` (T4.5b) and the pipeline's own closes made
 tellable (T4.11); `internal/sidecar`; the end-to-end entry's `message` and then its removal in
@@ -96,7 +96,7 @@ epic 5 and epic 2 documents' lines §9 names, but epic 5's close order, which #4
   datagram listener" and "MOUNT, NLM, NSM, `SM_NOTIFY`; NLM and NSM over UDP". `NewServer`
   refuses a listener on another network than TCP until then (T4.1).
 - NFS over TLS and `Conn.StartTLS`: the ledger's row "NFS-over-TLS"; meanwhile `Validate`
-  refuses a TLS mode other than off, so `Reconfigure` loads no file (G7, #4533).
+  refuses a TLS mode other than off, so `Reconfigure` loads no file (G7, #4533; overturned by T3.6, PR #6975, see G7 below).
 - What the node does with an adapter (building it, the order of start and stop, reconcile,
   `adapter_refused`, the condition registry, every budget checked at zero after the adapters
   stop, the retrier behind `Deps.Retry`, `Budgets.Conns` built from `connection_limit` and its
@@ -250,7 +250,7 @@ cited by number and title, and how it applies here or why it does not.
 | R42 | `Reconfigure` refuses the other protocol's shape, any other type, and settings `Validate` refuses; a refusal leaves the adapter as it was | MUST | §3.4 (`Reconfigure`), §3.6 | T4.6 |
 | R43 | `Reconfigure` refuses a changed `port` with `adapter.ErrPortChanged`, comparing that field alone | MUST | §3.4, §3.6 | T4.6 |
 | R44 | `Reconfigure` opens the listeners of an added address, all or none, before the snapshot changes, and closes a removed address's listeners and every connection accepted on them after, returning once those are torn down; the other addresses serve on. While configured it binds nothing and replaces what `Start` will bind; while draining or stopped, or once a `Stop` has begun, it is refused | MUST | §3.1 (`Reconfigure`), §3.4, §3.6 | T4.6 |
-| R45 | `settings.NFS`'s `Validate` refuses a TLS mode other than off until `StartTLS`, naming `TLS.Mode`, so `Reconfigure` loads no TLS file (G7); the modes and the loading are the ledger's NFS-over-TLS row's | MUST | §3.6, §5.5 | T4.6 |
+| R45 | `settings.NFS`'s `Validate` refuses a TLS mode other than off until `StartTLS`, naming `TLS.Mode`, so `Reconfigure` loads no TLS file (G7); the modes and the loading are the ledger's NFS-over-TLS row's. Overturned by T3.6 (PR #6975): `Validate` accepts a live mode and reads no file, and the adapter loads the files | MUST | §3.6, §5.5 | T4.6 |
 | R46 | `core`'s tests show on `testproto` over the in-memory service that an open connection keeps its settings, a new one gets the new ones, a removed address's connections close, and a bind that fails changes nothing | test row | §3.6 | T4.6 |
 
 **TCP**
@@ -424,7 +424,7 @@ internal/adapter/core/out_test.go       E5's; T4.3: its reader of BodyLen's thre
 pkg/adapter/
   adapter.go                            T4.6: the port sentinel, ErrPortChanged (G9)
   deps.go                               T4.2b: Deps.Budgets' comment names the count
-  settings/settings.go  settings_test.go    T4.6: NFS.Validate refuses a TLS mode but off (G7)
+  settings/settings.go  settings_test.go    T4.6: NFS.Validate refuses a TLS mode but off (G7; overturned by T3.6, PR #6975: a live mode is accepted and reads no file)
 internal/adapter/core/testdata/surface/adapter.golden   T4.6: the port sentinel
 pkg/resources/
   budget.go  budget_test.go             T4.2b: ConnLimit, Budgets.Conns (G1, RFC 24 §2.5)
@@ -786,17 +786,17 @@ cut over a connection's read buffer, `serveConn(nc net.Conn, l *bound)`, the reg
 **Subtask T4.6 estimate: 2.75 man-days.**
 
 - **Track:** B. **Depends on:** T4.2a.
-- **Waits for:** nothing: #4533 settled G7 in RFC 20 §3.6 and §5.5, no TLS file loaded; G9 in
+- **Waits for:** nothing: #4533 settled G7 in RFC 20 §3.6 and §5.5, no TLS file loaded (overturned by T3.6, PR #6975); G9 in
   §3.4 and §3.6, `adapter.ErrPortChanged`; G5 in §3.1 and §3.4, `Reconfigure` while configured,
   draining or stopped.
 - **Covers:** R6 (the added and removed addresses), R12 (across a change), R42, R43, R44, R45,
   R46.
 - **Deliverables:** in `pkg/adapter/settings`, `NFS.Validate` refusing a `TLS.Mode` other
   than off until `StartTLS`, naming `TLS.Mode`, with its comment's "nfs.New loads the TLS files"
-  gone (G7, RFC 20 §3.6 and §5.5); `TestTLSModesWithFilesAccepted` becomes the refusal's test.
+  gone (G7, RFC 20 §3.6 and §5.5; overturned by T3.6, PR #6975); `TestTLSModesWithFilesAccepted` becomes the refusal's test.
   `reconfigure.go`: the other shape refused; `Validate`; the changed `port`
   refused with `ErrPortChanged` (G9) in `pkg/adapter`, with `adapter.golden`; no TLS file
-  loaded, since `Validate` refuses every mode that would need one; an added address's listeners bound all or none before the snapshot swap and
+  loaded, since `Validate` refused every mode that would need one (overturned by T3.6, PR #6975, see G7: `Validate` accepts a live mode and reads no file); an added address's listeners bound all or none before the snapshot swap and
   their accept loops started; a removed address's listeners and their connections closed after,
   and torn down before it returns; while configured, the settings `Start` will bind replaced
   with nothing bound; while draining or stopped, or once a `Stop` has begun, refused naming
@@ -806,7 +806,7 @@ cut over a connection's read buffer, `serveConn(nc net.Conn, l *bound)`, the reg
 - **Acceptance criteria:**
   - `settings.NFS` with `TLS.Mode` `opportunistic` or `require`, a certificate and a key set, is
     refused by `Validate` with an error naming `TLS.Mode`; with `off` and no file it is
-    accepted.
+    accepted. (Overturned by T3.6, PR #6975: `Validate` accepts the live modes and reads no file.)
   - `settings.SMB` handed to a `testproto` server, a `Settings` `Validate` refuses, and a
     changed `Port` are each refused, the last matching the sentinel, and `Addrs` and an open
     connection's settings are unchanged.
@@ -1203,7 +1203,9 @@ open, for Lucian to accept, change or refuse.
   until `Conn.StartTLS`. **Recommendation:** until `StartTLS` (the RFC 21 plan, the ledger's TLS
   row), `settings.NFS`'s `Validate` refuses a mode other than off, which replaces E6's D6: `New`
   then loads no file, since there is none to load; with `StartTLS`, the RFC 21 plan states how
-  `Reconfigure` loads them.
+  `Reconfigure` loads them. **Overturned** (T3.6, RFC 20 §3.6 and RFC 21 §2.2): `Validate` accepts the live modes with their
+  files, `New` loads them, and the NFS adapter's `Reconfigure` wrapper loads the next pair before core's
+  applies it (Q3 (a) of `rfc-21-nfs-epic3.md`).
   RFC 20 §3.6 and §5.5 amended, the ledger's row reworded. Blocks R45's part of T4.6.
 - **G8, `ConnInfo`'s `Protocol` and `Session`.** `ConnInfo.Protocol` is "nfs" or "smb", which
   no `core` field holds; `Session` is "the protocol's session the connection carries", which

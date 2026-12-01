@@ -26,7 +26,7 @@ runner, T6.3b and T6.4b: E4's reader brings `Framer.BodyLen`'s `last` and `MaxRe
 T5.1a and T5.9 the `Stages.Errors`, `Stages.Protocol` and `OpTable.Protocol` that `NewConn`
 and the tables set. **The RFC 20 amendment, #4478**, which settles §9's
 G1 to G10. **The RFC 20 amendment #4533**, whose G7 has `Validate` refuse a TLS mode other than
-off until `StartTLS`, for T6.4b. **Marco's amendment** (§1.3), for T6.5 and T6.6, and E5's
+off until `StartTLS`, for T6.4b (overturned by T3.6, PR #6975). **Marco's amendment** (§1.3), for T6.5 and T6.6, and E5's
 `core.Row`, beside its T5.1a, for T6.3b and T6.4b.
 **Blocks:** the RFC 22 plan: its epic 2, whose handler harness decodes T6.1's header and which
 starts at RFC 20's S2 with T6.1; its SMB scaffold point, which is RFC 20's S3 with T6.3b; its
@@ -111,7 +111,8 @@ plan and to the RFC 22 plan are made by other pull requests, not this epic.
   listener" and "MOUNT, NLM, NSM, `SM_NOTIFY`; NLM and NSM over UDP". NFS over TLS's
   `Conn.StartTLS`: the ledger's row "NFS-over-TLS"; until it, `settings.NFS`'s `Validate`
   refuses a TLS mode other than off (RFC 20 §3.6, as #4533 settles it), so `nfs.New` loads no
-  certificate file.
+  certificate file. (Overturned by T3.6, PR #6975: `Validate` accepts the live modes and reads no
+  file; the adapter loads the files.)
 - Building each request's `vfs.Call` and its `Identity` from the credential or the session
   (RFC 20 §4.4, RFC 21 §11.1, RFC 22 §16.1): no row reads `Request.Call` before the protocols'
   first handler; §9 proposes a ledger row for it.
@@ -182,7 +183,7 @@ cited by number and title, and how it applies here or why it does not.
 | rule 2, fuzz tests where relevant | T6.1, T6.2, T6.5, T6.6 | `FuzzCodec` per generated codec, checking its decoder against a second one written by hand (T6.5, T6.6); and one record-level target per `wire` package, which runs every decoder of a peer's bytes in turn: the Direct TCP header and the SMB2 headers of a chain; the record mark, the RPC call header, its credential and verifier, the `AUTH_SYS` body and the `COMPOUND` prefix. Seeded with the golden vectors and the reference captures. The property: accepted or refused, never a panic, never a length past the cap or the record accepted, and an accepted header's reply carries its IDs |
 | rule 3, observability follows RFC 25 and RFC 20 §10 | T6.3b, T6.4b | protocol code records nothing; it names the labels `core` records under: `Stages.Protocol` `smb` and `nfs3`, `OpTable.Protocol` `smb`, `nfs3` and `nfs4` (RFC 20 §10.1). Each loopback test reads one series `core` records under the label it expects |
 | rule 4, leaks and allocations | T6.3a, T6.4a, T6.3b, T6.4b | each protocol's header stage, the header codec `core` calls, decodes and encodes at 0 allocations, a chained SMB member past the first at one (D1), NFS's gate covering `Route`'s credential check too, at one allocation, its own `Request`; each gate registered in `unit/adapter-allocs` by the subtask that writes it. Every loopback test ends with `CheckLeaks` |
-| rule 5, v2 ignores v1 | all | nothing is lifted: RFC 20 Appendix B marks none of v1's framing, headers or routing keep. E1's TLS loading in `nfs.New` goes with the public stub: until `StartTLS`, `Validate` refuses every mode but off (RFC 20 §3.6), so there is nothing to load (T6.4b) |
+| rule 5, v2 ignores v1 | all | nothing is lifted: RFC 20 Appendix B marks none of v1's framing, headers or routing keep. E1's TLS loading in `nfs.New` goes with the public stub: until `StartTLS`, `Validate` refused every mode but off (RFC 20 §3.6, overturned by T3.6, PR #6975: the live modes are accepted with their files), so there was nothing to load (T6.4b) |
 | rule 6, nothing deferred is lost | T6.3b, T6.4a, T6.4b, T6.5, T6.6 | the ledger rows §1.2 cites; the row §9 proposes for each request's `Identity`; the TLS row as #4496 rewords it for #4533's G7; the six rows §9 proposes for the tag rules and the encoder's segment |
 | rule 7, code comment conventions ([`CLAUDE.md`, Code comments](../CLAUDE.md#code-comments)) | all | each decision of §4 leaves the marker it names at its code site. None of RFC 20's own notes that the rule lists is this epic's |
 | rule 8, a test must be able to fail ([`CLAUDE.md`, Writing tests](../CLAUDE.md#writing-tests)) | all | each test in §6 names the change that fails it; a golden vector is written from the specification or cut from a reference capture, never produced by the codec under test |
@@ -369,6 +370,7 @@ reads, so every loopback test fails.
   `Conn.StartTLS`, `settings.NFS`'s `Validate` refuses a TLS mode other than off (RFC 20 §3.6,
   §5.5), so `New` loads no file, and neither does `Reconfigure`, which runs the same
   `Validate`. T6.4b removes the stub's loading and makes `Validate` refuse.
+  **Overturned** by T3.6, PR #6975 (RFC 20 §3.6, RFC 21 §2.2, Q3 (a) of `rfc-21-nfs-epic3.md`): the live modes are accepted with their files.
 
 ## 5. Target tree
 
@@ -424,7 +426,7 @@ internal/adapter/nfs/
 pkg/adapter/nfs/
   nfs.go  nfs_test.go           T6.4b: New, one call into internal/adapter/nfs; E1's two tests
 pkg/adapter/settings/
-  settings.go  settings_test.go T6.4b: NFS.Validate refuses a TLS mode other than off
+  settings.go  settings_test.go T6.4b: NFS.Validate refuses a TLS mode other than off (overturned by T3.6, PR #6975)
 test/suites.yaml                T6.3a, T6.4a: each protocol package added to
                                 unit/adapter-allocs' command
 ```
@@ -1034,8 +1036,8 @@ framer's.
   `Conn.Settings()` into its served set and returns the stages with `Header`, `Router`,
   `Errors` (the stages' table) and `Protocol` `nfs3`, every other stage nil.
   `internal/adapter/nfs/nfs.go`: `New`, which validates, refuses a missing `Deps` field by name,
-  loads no TLS file (the public stub's loading removed, since `Validate` refuses every mode but
-  off until `StartTLS`, RFC 20 §3.6), builds three error tables, each mapping `ErrNotSupported` to `PROC_UNAVAIL` and
+  loads no TLS file (the public stub's loading removed, since `Validate` refused every mode but
+  off until `StartTLS`, RFC 20 §3.6, overturned by T3.6), builds three error tables, each mapping `ErrNotSupported` to `PROC_UNAVAIL` and
   `ErrDecode` to `GARBAGE_ARGS`: NFSv3's, fault `NFS3ERR_SERVERFAULT`; the auxiliary programs',
   fault `SYSTEM_ERR`; and NFSv4's, fault `NFS4ERR_SERVERFAULT`, adding `ErrVersion` to
   `NFS4ERR_MINOR_VERS_MISMATCH` (RFC 21 §11.5); and the five empty tables RFC 20 §4.8's example
@@ -1047,12 +1049,13 @@ framer's.
   `pkg/adapter/nfs/nfs_test.go` moved to a served adapter, and its third,
   `TestNewLoadsTheTLSFiles`, removed with the loading. In `pkg/adapter/settings`, `NFS.Validate`
   refuses `opportunistic` and `require`, naming `TLS.Mode`, and `TestTLSModesWithFilesAccepted`
-  becomes the test of that refusal (RFC 20 §3.6, #4533's G7).
+  becomes the test of that refusal (RFC 20 §3.6, #4533's G7; overturned by T3.6, PR #6975, so the test pins the live modes instead).
 - **Consumers:** E7; the RFC 21 plan's first loopback rows.
 - **Acceptance criteria:**
   - `New` returns an adapter in `StateConfigured` with no address bound; E1's refusals still
     hold, and a mode of `opportunistic` or `require` is refused by `Validate` naming
-    `TLS.Mode`, with files that load and with files that do not exist alike.
+    `TLS.Mode`, with files that load and with files that do not exist alike. (Overturned by
+    T3.6, PR #6975: `Validate` accepts the live modes and reads no file.)
   - With `Port` 0, `Addrs` reports `nfs`, `mount`, `nlm` and `nsm` over TCP at one port the
     system picked, neither 2049 nor 12049, and no `Socket` on `udp`.
   - Over loopback, under the default range, one call per path a refusal can take: a `NULL` to
@@ -1097,7 +1100,8 @@ framer's.
   program left off the TCP listener, R22, R30, and a UDP listener bound, R42). The labels (catch
   `V4` labeled `nfs3`, whose series merge with NFSv3's). `pkg/adapter/nfs`'s two tests (catch a
   typed nil server). The TLS modes, with missing files (catch a mode other than off accepted, and a
-  file read before the refusal, whose error would name the file).
+  file read before the refusal, whose error would name the file). (Overturned by T3.6, PR #6975:
+  the live modes are accepted and `Validate` reads no file, so this row pins that instead.)
 - **Rules:** rule 3: the labels read back; rule 6: the TLS row as #4496 rewords it; rule 9:
   `nfs.golden` unchanged; rule 10: a test in each new package. The 2.25
   man-days are for its nine criteria over loopback, the fragment cases among them, which need
@@ -1320,7 +1324,7 @@ merged as #4540.
   (G1, G3), `Args` and `ReplyLen` (G9, G10), the undefined SMB command, the refused
   `NextCommand`'s close and the NFS verifier and reply message (R36 to R41), the claimed-length
   tests, the two test-only rows, the fragment cases over loopback and the TLS modes' refusal in
-`Validate`, and about 1
+`Validate` (overturned by T3.6, PR #6975: `Validate` accepts the live modes), and about 1
   saved, by gating each protocol once at its header stage, cutting vectors from the reference
   captures already in `test/pcap-corpus`, and fuzzing each `wire` package with one target. The
   architect's decision on how a command is written adds T6.5 and T6.6, 11.5 man-days with the

@@ -554,7 +554,7 @@ internal/adapter/
   gss/                      the wire side of authentication: Kerberos, NTLM and SPNEGO mechanisms, exchanges, per-request Identity (§4.4); test initiators. Secrets and directories are internal/identity's (RFC 18 §2.7)
   adaptertest/              import test; the leak check and a test server's Budgets; testproto/, the test-only protocol `core` is proven on (§7); per protocol, its scripted client (nfsclient/, smbclient/; §8.2) and NFS's handler harness (nfsharness/)
   nfs/  smb/                one shape for both protocols:
-    nfs.go | smb.go         New: builds the stages, handler sets and operation tables; returns *core.Server
+    nfs.go | smb.go         New: builds the stages, handler sets and operation tables; returns *core.Server (NFS's adapter wraps it, §3.4)
     wire/                   the protocol's one codec, shared by every command (§5): record framing, the hand-written RPC or SMB2 header codec, the generated codecs' runtime, the generator (wire/gen/) and its output for shared body types; no file per command
     protocol/               the Protocol and its stages (§4.7): framer, header, router, security, flow, replay, session registry
     ops/                    the operation tables, one subpackage per table (§4.8): Handlers, table, errors; one file per operation, <cmd>.go, holding its request and reply structs and its handler; one generated codec_gen.go per package
@@ -974,7 +974,8 @@ The interface the node drives is in `pkg/adapter`, which both the node and
 package adapter // pkg/adapter
 
 // Adapter is what the node moves through RFC 20 §3.1's states. *core.Server
-// implements it for every protocol.
+// implements it for every protocol; NFS's adapter embeds it and wraps
+// Reconfigure to load its TLS certificates first (§3.4).
 type Adapter interface {
 	// Start moves configured to serving: every listener bound, or none, and
 	// the error names what failed. Start from any other state is refused with
@@ -1158,7 +1159,9 @@ func TraceIDFromContext(ctx context.Context) (trace.TraceID, bool) // the ID Sta
 
 Each protocol has one public constructor. It validates the settings, builds its
 stages and operation tables, and opens nothing; it returns the contract, and
-the `*core.Server` behind it stays internal:
+the `*core.Server` behind it stays internal. SMB's constructor returns core's
+server as it is. NFS's adapter embeds it and wraps its `Reconfigure`, so the
+certificate files load before a settings change applies (§3.6, RFC 21 §2.2):
 
 ```go
 func nfs.New(d adapter.Deps, s settings.NFS) (adapter.Adapter, error) // pkg/adapter/nfs; configured
@@ -1438,14 +1441,13 @@ type Settings interface {
   the control plane, which has none of its own
   ([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)). It reads no file,
   since the control plane runs it when a record is written, on a host that
-  may not hold the serving node's certificates. Until `Conn.StartTLS` is added
-  (§5.5), `settings.NFS`'s `Validate` refuses a `tls.mode` other than off, so
-  no certificate file is loaded. With `StartTLS`, the files are loaded before a
-  handshake uses them, so an unloadable certificate fails at configured or is
-  refused by `Reconfigure`, never at the first handshake (§3.1); how
-  `Reconfigure`, which reads only `Common`, reaches them is RFC 21's to state
-  with its `NULL` handler. It does not see
-  migration settings, so the rule that `pending_timeout` exceed
+  may not hold the serving node's certificates. The files are loaded by the
+  adapter, not by `Validate`: `New` loads them before it returns. Core's
+  `Reconfigure` reads only `Common`, so the NFS adapter's `Reconfigure` loads
+  the next settings' files before core's applies them (§3.4). So an
+  unloadable certificate fails at configured or is refused by `Reconfigure`,
+  never at the first handshake (§3.1); RFC 21 §2.2 states the wrapper. It does
+  not see migration settings, so the rule that `pending_timeout` exceed
   `migration.freeze_timeout` plus the break deadline is the control plane's
   cross-component check (RFC 13 §6). The package stays a leaf, importing
   nothing under `internal/`.
@@ -2263,7 +2265,8 @@ builds each adapter from it with `New(Deps, Settings)`, each time reconcile
 starts one
 (§3.4). `New` builds the protocol's stages, its handler sets — one per program
 and version for NFS, one for SMB — each holding `Deps.VFS`, and their
-tables, and returns a `*core.Server` that runs them. Nothing is looked up
+tables, and returns a `*core.Server` that runs them (NFS's adapter wraps it,
+§3.4). Nothing is looked up
 later: no registry, no global, no service in a context value. §2.5's drawing
 shows the whole.
 
@@ -3183,7 +3186,8 @@ type Conn struct{ /* unexported */ }
 func (c *Conn) Send(h Header, msg *Buf, before uint64) error
 
 // Established ends the handshake deadline (§6.4): SMB at its first
-// authenticated session, NFS at its first routed call.
+// authenticated session, NFS at its first routed call, and core itself where
+// a TLS upgrade's handshake succeeds.
 func (c *Conn) Established()
 
 // Keep marks state the client relies on — an SMB session's durable open, an
@@ -3199,6 +3203,17 @@ func (c *Conn) Remote() netip.Addr
 // Settings is the settings snapshot this connection loaded at accept, the
 // protocol's whole shape (§3.6); NewConn reads its own from it.
 func (c *Conn) Settings() settings.Settings
+
+// StartTLS asks that the connection switch to TLS, from a header stage's
+// Decode of a call's first header; a nil return means requested, not upgraded.
+// The switch happens after the call's reply is written in plaintext, and only
+// if Route admits the call and its row answers with success (§5.5).
+func (c *Conn) StartTLS(cfg *tls.Config) error
+
+// TLS reports whether the connection reads over its handshake: true once a
+// call's upgrade ended in a handshake, false while the reader reads plaintext
+// (§5.5).
+func (c *Conn) TLS() bool
 
 // Close ends the connection for a protocol violation the protocol finds: an
 // SMB message that fails decryption, a second NEGOTIATE (MS-SMB2 3.3.5.2.1.1,
@@ -3957,10 +3972,12 @@ is asked, the reader reads no further record until the probe's call has ended,
 and bytes it already holds past the probe are the first the handshake reads,
 never cut as records. A probe the router refuses, one answered from an error
 table and one that ends with no reply withdraw the request, and the reader
-reads on in plaintext. `StartTLS` is not in §4.7's list: it is added to
-`Conn` with RFC 21's `NULL` handler, a method on a concrete type that changes
-no existing signature. `Remote`, which the RPC router reads for the
-`Identity`'s address, is in it.
+reads on in plaintext. `StartTLS` and `TLS` are in §4.7's list: methods on the
+concrete `Conn` that change no existing signature. `Remote`, which the RPC
+router reads for the `Identity`'s address, is in it too. A handshake that
+succeeds also ends the handshake deadline: `core` calls `Established` (§4.7),
+since the handshake proves the connection is live, so the deadline armed at
+accept does not close it.
 
 It is configured on the NFS adapter, as today:
 
@@ -3981,10 +3998,6 @@ adapters:
 | `mode: opportunistic` | a client that sends the `AUTH_TLS` probe is upgraded; one that does not is served in plaintext | live, for connections accepted afterwards |
 | `mode: off` | no TLS, the default; `cert_file`, `key_file` or `client_ca` set with it is refused | live, as above |
 | `mode: require` | any call before the upgrade but the `AUTH_TLS` probe is refused and the connection closed | as above |
-
-Until `StartTLS` is added, `Validate` refuses `opportunistic` and `require`,
-so `off` is the only mode accepted and no certificate file is loaded (§3.6);
-the classes above apply once it is.
 
 The certificate loading and reload are the shared `tlsconfig` code the control
 plane's own listener uses ([RFC 23](rfc-23-control-plane.md)); the adapter adds
