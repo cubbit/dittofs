@@ -317,8 +317,16 @@ func newSweep(t *testing.T) *sweep {
 
 	// The private scalar is the key's secret number: a log of the key's
 	// fields would print it as a decimal or as hex, not as the DER.
-	scalar := canaryOf("the tls key's private scalar", key.D.Bytes())
-	scalar.forms = append(scalar.forms, key.D.String(), key.D.Text(16))
+	// Bytes pads to the curve's size, and a big.Int prints no leading zero, so
+	// the canary is taken from the number.
+	raw, err := key.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d := new(big.Int).SetBytes(raw)
+	scalar := canaryOf("the tls key's private scalar", d.Bytes())
+	scalar.forms = append(scalar.forms, d.String(), d.Text(16))
 
 	text := func() string {
 		b := make([]byte, 16)
