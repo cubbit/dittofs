@@ -82,6 +82,11 @@ func (n *Node) Addrs() (api, metrics string) {
 // StartFailed is the node's start_failed condition, nil unless a Start failed.
 func (n *Node) StartFailed() []health.Condition { return n.startFailed() }
 
+// AdapterDeps is the Deps the node built for its adapters.
+func (n *Node) AdapterDeps() adapter.Deps {
+	return n.nfs.deps
+}
+
 // Filesystem is the filesystem the node built.
 func (n *Node) Filesystem() *vfs.Filesystem { return n.fs }
 

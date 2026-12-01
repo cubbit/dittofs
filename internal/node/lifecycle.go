@@ -532,14 +532,17 @@ func (n *Node) drainBound() time.Duration {
 // stopAdapters is stop step 2 (RFC 23 §2.2): every sidecar is synced with
 // the empty set, then every adapter the slots hold is stopped at once under
 // the drains' context, which drainBound ends at the drain deadline, and then
-// the runner closes. An adapter a rebuild or a disable was still draining
-// when reconcile stopped is among them, its drain under the same context,
-// so it is joined and ends by the same deadline.
+// the runner closes and the retrier stops, so a Disconnect an adapter could
+// not finish is still repeated while the adapters stop. An adapter a rebuild
+// or a disable was still draining when reconcile stopped is among them, its
+// drain under the same context, so it is joined and ends by the same
+// deadline.
 func (n *Node) stopAdapters(context.Context) error {
 	held, _ := n.adaptersHeld()
 	err := n.sidecars.StopAll(n.drains, held)
 	n.endDrains()
 	n.sidecars.Close()
+	n.retry.Stop()
 	return err
 }
 

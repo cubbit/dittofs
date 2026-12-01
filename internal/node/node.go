@@ -98,6 +98,9 @@ type Node struct {
 	nfs      *slot[settings.NFS]
 	smb      *slot[settings.SMB]
 	sidecars *sidecar.Runner
+	// retry repeats the Disconnects the adapters hand it, and stops with the
+	// adapters' part.
+	retry *retrier
 	// drains is what every adapter's drain runs under, a pass's included:
 	// reconcile's stop does not end it, and stop step 2 ends it, through
 	// endDrains, at its drain deadline.
@@ -374,8 +377,9 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		return nil, fmt.Errorf("node: %w", err)
 	}
 	server := adapter.Server{Installation: inst.ID, Node: cfg.Bootstrap.Node.ID}
+	n.retry = newRetrier(cfg.Clock)
 	n.drains, n.endDrains = context.WithCancel(context.Background())
-	ad := adapterDeps(n.fs, server, n.budgets, cfg.Metrics, cfg.Logger, n.watchdog)
+	ad := adapterDeps(n.fs, server, n.budgets, cfg.Metrics, cfg.Logger, n.watchdog, n.retry.Retry)
 	ad.DialClient = in.dialClient
 	n.nfs, n.smb = newSlots(ad, n.sidecars, addrs,
 		[]uint16{listenPort(cfg.Bootstrap.API.Listen[0]), listenPort(cfg.Bootstrap.Metrics.Listen)}, cfg.Clock, n.drains)
