@@ -117,7 +117,18 @@ func TestRowLiveSettingThroughTheApiRunsInItsComponent(t *testing.T) {
 		answers <- putAnswer{r: r, err: err}
 	}()
 
-	<-called
+	select {
+	case <-called:
+	case a := <-answers:
+		t.Fatalf(
+			"the write answered %d %s, %v before its wait for the node began",
+			a.r.status,
+			a.r.body,
+			a.err,
+		)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the write's wait for the node never started within 10 s")
+	}
 
 	name, err = w.h.Node().ComputerName()
 	if err != nil || name != "DITTOFS" {
@@ -288,9 +299,11 @@ func TestRowBehindIsRaisedOverFrozenReads(t *testing.T) {
 }
 
 // §5.5 dead node. No start raises an active version: after initialisation and
-// three restarts the store's actives and its format stay what initialisation
-// wrote, the registry reports the same series, and the last restart still
-// serves, so an older binary can open the store again.
+// three restarts the store's actives stay what initialisation wrote, and so
+// does its format as read before each restart's start (the format is cached
+// when the store opens, so the last start's own is not read). The registry
+// reports the same series, and the last restart still serves, so an older
+// binary can open the store again.
 func TestRowNoStartRaisesAnActiveVersion(t *testing.T) {
 	h := nodetest.New(t, nodetest.Watch())
 
@@ -314,7 +327,7 @@ func TestRowNoStartRaisesAnActiveVersion(t *testing.T) {
 
 		if got := h.Store().Format(); got != initFormat {
 			t.Fatalf(
-				"the store format after restart %d: got %d, want %d, the one initialisation wrote",
+				"the store format before restart %d's start: got %d, want %d, the one initialisation wrote",
 				restart+1,
 				got,
 				initFormat,
