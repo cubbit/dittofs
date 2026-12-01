@@ -877,19 +877,19 @@ func TestReclaimCompleteWithOneFSIsIgnored(t *testing.T) {
 	}
 }
 
-// RECLAIM_COMPLETE's row: of no role, so a node draining refuses it, this
-// completion being no way to end a session or read state (RFC 21 section 11.5),
-// cacheable, so a retry is answered from the slot (RFC 8881 section 18.51.4),
-// and needing a session, so a compound at minor 1 whose first member it is is
-// answered OP_NOT_IN_SESSION before any of it runs, through the members' table
-// itself; it serves NFSv4.1 and later as its neighbours do.
-func TestTheReclaimCompleteRowItsRefusalAndItsDrainRole(t *testing.T) {
+// RECLAIM_COMPLETE's row: cacheable, so a retry is answered from the slot (RFC
+// 8881 section 18.51.4), and needing a session, so a compound at minor 1 whose
+// first member it is is answered OP_NOT_IN_SESSION before any of it runs,
+// through the members' table itself; it serves NFSv4.1 and later as its
+// neighbours do. That a draining node refuses it is run through a drain, in
+// the adapter package's TestReclaimCompleteIsRefusedWhileTheServerDrains.
+func TestTheReclaimCompleteRowIsCacheableAndNeedsASession(t *testing.T) {
 	s := newSeqNode(t, 1, false)
 
 	row := Table(s.h).Ops[1].Members.Ops[opReclaimComplete]
-	if row == nil || row.Role != core.RoleNone || !row.Cacheable || row.Needs != core.NeedsSession {
+	if row == nil || !row.Cacheable || row.Needs != core.NeedsSession {
 		t.Fatalf(
-			"the row at %d is %+v, want a cacheable RECLAIM_COMPLETE of no role, needing a session",
+			"the row at %d is %+v, want a cacheable RECLAIM_COMPLETE needing a session",
 			opReclaimComplete,
 			row,
 		)

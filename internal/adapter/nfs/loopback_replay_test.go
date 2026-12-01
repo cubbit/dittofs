@@ -2354,6 +2354,103 @@ func TestSequenceIsServedWhileTheServerDrains(t *testing.T) {
 	}
 }
 
+// reclaimCall is a COMPOUND of SEQUENCE on sess at seq and slot 1, then
+// RECLAIM_COMPLETE for the client (one_fs false).
+func reclaimCall(sess *protocol.Session, seq uint32) nfsclient.Call {
+	call := sessionCall(sess, seq, 1, false)
+	binary.BigEndian.PutUint32(call.Args[8:], 2)
+	call.Args = append(call.Args, words(opReclaimComplete, 0)...)
+
+	return call
+}
+
+// TestReclaimCompleteIsRefusedWhileTheServerDrains runs the real v4 table
+// under a drain begun while a request still runs: a COMPOUND of SEQUENCE and
+// RECLAIM_COMPLETE is refused as the drain's error, which over NFSv4 answers
+// nothing, so the client reads no reply; TestSequenceIsServedWhileTheServerDrains
+// is the neighbour where SEQUENCE alone is served. RECLAIM_COMPLETE is no way to end a session or read state
+// (RFC 21 section 11.5); a row given a role that serves while draining would
+// answer it here.
+func TestReclaimCompleteIsRefusedWhileTheServerDrains(t *testing.T) {
+	const opBlock = 59
+
+	entered, release := make(chan struct{}), make(chan struct{})
+
+	var once, released sync.Once
+
+	var reg *protocol.Sessions
+
+	mem, _, srv := replaying(t, allVersions, func(s *replayShape) {
+		reg = s.reg
+		row := core.Row[void, void](opBlock, "block", core.NeedsNothing,
+			func(ctx context.Context, _ *core.Request, _ void) (void, error) {
+				once.Do(func() { close(entered) })
+
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+
+				return void{}, nil
+			})
+		row.Versions = core.Range{First: 0, Last: 2}
+		s.member(opBlock, row)
+	})
+	sess := newSession(t, mem, reg)
+	addr := serving(t, srv)
+	c, running := client(t, addr), client(t, addr)
+
+	// The same compound before the drain is answered: it is well formed, so
+	// the silence below is the drain's.
+	rep, err := c.Do(within(t), reclaimCall(sess, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := sequenceStatus(t, rep); got != 0 {
+		t.Fatalf("SEQUENCE before the drain answered %d, want NFS4_OK", got)
+	}
+
+	go func() { _, _ = running.Do(context.Background(), sessionCall(sess, 1, 0, false, opBlock)) }()
+
+	// The running request is held until the end, so a t.Fatal below still
+	// frees it and lets Stop return.
+	defer released.Do(func() { close(release) })
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the blocking member never began")
+	}
+
+	stopped := make(chan error, 1)
+
+	go func() { stopped <- srv.Stop(context.Background()) }()
+
+	ctx := within(t)
+
+	for srv.Health().State != adapter.StateDraining {
+		select {
+		case <-ctx.Done():
+			t.Fatal("the server never began to drain")
+		case <-time.After(time.Millisecond):
+		}
+	}
+
+	refused, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	if rep, err := c.Do(refused, reclaimCall(sess, 2)); err == nil {
+		t.Errorf("RECLAIM_COMPLETE under the drain was answered %x, want no reply", rep.Body)
+	}
+
+	released.Do(func() { close(release) })
+
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestASecondSequenceInTheRetryOfAnUncachedRequestIsMisplaced pins what a
 // SEQUENCE after the first answers on the resend of a request whose reply was
 // not kept: its own NFS4ERR_SEQUENCE_POS, which RFC 8881 section 2.10.6.1.3

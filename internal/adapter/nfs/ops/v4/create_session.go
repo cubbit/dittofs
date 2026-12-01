@@ -238,7 +238,7 @@ func (h *Handlers) fromProposal(
 // refusal for the pool is answered before the client record is touched, then
 // confirms the proposal and writes the record's sequence ID and reply, and
 // ends the session again on any failure before the record is written, which
-// returns its charge and the limiter the session made. Once the record holds
+// returns its charge and a limiter no session used. Once the record holds
 // the reply the session stays: a replay finds it there.
 func (h *Handlers) build(
 	ctx context.Context,
