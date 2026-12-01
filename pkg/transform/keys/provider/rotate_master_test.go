@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,9 +17,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
@@ -500,10 +499,10 @@ func TestAnUnescrowedKeyFileWrapsNothingWhileANamespaceEncrypts(t *testing.T) {
 }
 
 // On kvstore over Badger, 2,500 encrypting namespaces, 10⁴ records, under A;
-// the rotation's commit of one namespace failed beneath kvstore; then a
-// reopened store, a fresh provider and RotateMasterKey again: every record
-// under B, and B's count risen by 10⁴ plus the failed namespace's four. A
-// resume that re-wraps finished namespaces, or misses one, fails here.
+// a rotation whose ctx ends at the 1,000th namespace's commit, which lands;
+// then a reopened store, a fresh provider and RotateMasterKey again: every
+// record under B, and B's count risen by exactly 10⁴. A resume that re-wraps
+// finished namespaces, or misses one, fails here.
 func TestARotationCutShortIsFinished(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	if testing.Short() {
@@ -514,11 +513,10 @@ func TestARotationCutShortIsFinished(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	inner := openBadger(t, dir)
-	db := kvtest.NewFaultKV(inner)
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+	if err := kvstore.Init(ctx, inner, uuid.New()); err != nil {
 		t.Fatalf("kvstore.Init: %v", err)
 	}
-	s, err := kvstore.Open(ctx, db)
+	s, err := kvstore.Open(ctx, inner)
 	if err != nil {
 		t.Fatalf("kvstore.Open: %v", err)
 	}
@@ -536,18 +534,18 @@ func TestARotationCutShortIsFinished(t *testing.T) {
 		}
 	}
 
-	// Each namespace's re-wrap sets its key lock in the claim, then its four
-	// records in the commit; the 1,000th's commit fails.
-	failCommit, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖*", From: 999*5 + 2, Count: 1, Action: sim.FaultAction{Err: errCommit}})
-	if err != nil {
-		t.Fatalf("the commit fault: %v", err)
-	}
-	db.SetFault(failCommit)
+	// The run is cut short as an interrupted one is: its ctx ends once the
+	// 1,000th namespace's records commit, one commit writing rows per
+	// namespace, and the rotation starts no namespace after it.
 	cfg := configOf(b, []masterKey{a}, a.pass, b.pass)
-	if err := r.provider(t, cfg).RotateMasterKey(ctx); !errors.Is(err, errCommit) {
-		t.Fatalf("RotateMasterKey whose 1,000th commit fails = %v, want the injected failure", err)
+	cut, cancel := context.WithCancel(ctx)
+	defer cancel()
+	views := r
+	views.records = &cancelAfterCommit{KeyRecords: r.records, cancel: cancel, after: 1000}
+	first := views.provider(t, cfg)
+	if err := first.RotateMasterKey(cut); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RotateMasterKey cut short at its 1,000th commit = %v, want context.Canceled", err)
 	}
-	db.SetFault(nil)
 	if err := inner.Close(); err != nil {
 		t.Fatalf("close Badger: %v", err)
 	}
@@ -560,15 +558,15 @@ func TestARotationCutShortIsFinished(t *testing.T) {
 			underB++
 		}
 	}
-	if underB != 999 {
-		t.Fatalf("%d namespaces under B after the cut rotation, want 999, those before the failed one", underB)
+	if underB != 1000 {
+		t.Fatalf("%d namespaces under B after the rotation cut short at its 1,000th commit, want 1000", underB)
 	}
 	if err := r.provider(t, cfg).RotateMasterKey(ctx); err != nil {
 		t.Fatalf("RotateMasterKey resumed: %v", err)
 	}
 	allUnder(t, reopened, b.id, nss...)
-	if got := wrapCount(t, reopened, b.fp[:]); got != 4*n+4 {
-		t.Errorf("B's wrap count = %d, want %d: each record once, and the failed namespace's four again", got, 4*n+4)
+	if got := wrapCount(t, reopened, b.fp[:]); got != 4*n {
+		t.Errorf("B's wrap count = %d, want %d: each record once, none for a namespace the cut run never started", got, 4*n)
 	}
 }
 
@@ -729,9 +727,11 @@ func TestARotationStopsWhenItsPassIsWithdrawn(t *testing.T) {
 	p.pauseAfterPut(func() {
 		once.Do(func() { withdrawn = p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass)) })
 	})
-	if err := p.RotateMasterKey(ctx); !isNotEscrowed(p, err) {
-		t.Errorf("RotateMasterKey with B's pass withdrawn during it = %v, want ErrNotEscrowed naming B", err)
+	err := p.RotateMasterKey(ctx)
+	if !isNotEscrowed(p, err) || !strings.Contains(err.Error(), "rotation stopped before namespace") {
+		t.Errorf("RotateMasterKey with B's pass withdrawn during it = %v, want ErrNotEscrowed naming B, as a stop before a namespace", err)
 	}
+	namesStopped(t, err, records, nss, a.id)
 	if withdrawn != nil {
 		t.Fatalf("Reconfigure withdrawing B's pass: %v", withdrawn)
 	}
@@ -773,9 +773,11 @@ func TestARotationStopsWhenItsKeyIsReplaced(t *testing.T) {
 	p.pauseAfterPut(func() {
 		once.Do(func() { replaced = p.Reconfigure(ctx, configOf(c, []masterKey{a, b}, a.pass, c.pass)) })
 	})
-	if err := p.RotateMasterKey(ctx); !errors.Is(err, errRotationKeyChanged) {
-		t.Errorf("RotateMasterKey with B replaced by C during it = %v, want errRotationKeyChanged", err)
+	err := p.RotateMasterKey(ctx)
+	if !errors.Is(err, errRotationKeyChanged) || !strings.Contains(err.Error(), "rotation stopped before namespace") {
+		t.Errorf("RotateMasterKey with B replaced by C during it = %v, want errRotationKeyChanged, as a stop before a namespace", err)
 	}
+	namesStopped(t, err, records, nss, a.id)
 	if replaced != nil {
 		t.Fatalf("Reconfigure making C current: %v", replaced)
 	}
@@ -881,6 +883,306 @@ func TestARewrapRetryReadsTheGateAgain(t *testing.T) {
 	}
 	if got := wrapCount(t, records, b.fp[:]); got != bWraps {
 		t.Errorf("B's wrap count = %d after its pass was withdrawn, want %d: no wrap under B", got, bWraps)
+	}
+}
+
+// cancelAfterCommit passes every call through to the view beneath it and
+// calls cancel once the after-th Update that writes rows has committed, the
+// first when after is 0.
+type cancelAfterCommit struct {
+	KeyRecords
+	mu      sync.Mutex
+	commits int
+	after   int
+	cancel  func()
+}
+
+func (c *cancelAfterCommit) Update(ctx context.Context, ns entity.NamespaceID, fn func(uint64, []Row) (uint64, []Row, error)) error {
+	wrote := false
+	err := c.KeyRecords.Update(ctx, ns, func(seq uint64, rows []Row) (uint64, []Row, error) {
+		next, out, err := fn(seq, rows)
+		wrote = err == nil && len(out) > 0
+		return next, out, err
+	})
+	if err == nil && wrote {
+		c.mu.Lock()
+		c.commits++
+		if c.commits == max(c.after, 1) {
+			c.cancel()
+		}
+		c.mu.Unlock()
+	}
+	return err
+}
+
+// namesStopped requires err to name exactly one namespace of nss, one the
+// rotation never started, still all under old.
+func namesStopped(t *testing.T, err error, records KeyRecords, nss []entity.NamespaceID, old [16]byte) {
+	t.Helper()
+	named := 0
+	for _, ns := range nss {
+		if err == nil || !strings.Contains(err.Error(), ns.String()) {
+			continue
+		}
+		named++
+		for id, mk := range wrappedUnder(t, records, ns) {
+			if !bytes.Equal(mk, old[:]) {
+				t.Errorf("error %v names namespace %s as never started, but its record %s left the old key", err, ns, id)
+			}
+		}
+	}
+	if named != 1 {
+		t.Errorf("error %v names %d namespaces, want exactly 1", err, named)
+	}
+}
+
+// joined is the errors err joins, or err alone when it joins none.
+//
+// It reads only a joiner at the top: a rotation returns errors.Join's result
+// as it is, unwrapped by nothing, which the len checks on it rely on.
+func joined(err error) []error {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		return j.Unwrap()
+	}
+	return []error{err}
+}
+
+// The first namespace the rotation writes cannot reach its remote store: the
+// rotation returns that failure and no other, the namespace stays under A,
+// and every other namespace is re-wrapped under B. A rotation that stops at
+// its first failed namespace, or drops the failure, fails here.
+func TestARotationMovesPastAFailedNamespace(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()}
+	for _, ns := range nss {
+		create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+	}
+
+	// The fault fires on the first store opened, whichever namespace the
+	// listing gives first; the rotation opens them one at a time.
+	errStoreDown := errors.New("the remote store is down")
+	var down entity.NamespaceID
+	var picked bool
+	p, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, Store: r.store,
+		KeysObjects: func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
+			if !picked {
+				down, picked = ns, true
+			}
+			if ns == down {
+				return nil, errStoreDown
+			}
+			return r.buckets.objects(ctx, ns)
+		}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	err = p.RotateMasterKey(ctx)
+	if !errors.Is(err, errStoreDown) || len(joined(err)) != 1 {
+		t.Fatalf("RotateMasterKey with namespace %s's store down = %v, want the store's failure alone", down, err)
+	}
+	for _, ns := range nss {
+		want := b.id
+		if ns == down {
+			want = a.id
+		}
+		allUnder(t, records, want, ns)
+	}
+}
+
+// The first two namespaces the rotation writes cannot reach their remote
+// store: the rotation returns both failures joined, in the walk's order and
+// each naming its namespace, both stay under A, and the third is re-wrapped
+// under B. A rotation that joins only one failure, or the last, fails here.
+func TestARotationJoinsEveryFailedNamespace(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()}
+	for _, ns := range nss {
+		create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+	}
+
+	// The fault fires on the first two stores opened, in the listing's order.
+	errStoreDown := errors.New("the remote store is down")
+	var down []entity.NamespaceID
+	p, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, Store: r.store,
+		KeysObjects: func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
+			if len(down) < 2 && !slices.Contains(down, ns) {
+				down = append(down, ns)
+			}
+			if slices.Contains(down, ns) {
+				return nil, errStoreDown
+			}
+			return r.buckets.objects(ctx, ns)
+		}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	err = p.RotateMasterKey(ctx)
+	js := joined(err)
+	if len(js) != 2 {
+		t.Fatalf("RotateMasterKey with two stores down joined %d failures, want 2: %v", len(js), err)
+	}
+	for i, ns := range down {
+		if !errors.Is(js[i], errStoreDown) || !strings.Contains(js[i].Error(), ns.String()) {
+			t.Errorf("joined failure %d = %v, want the store's failure naming namespace %s", i, js[i], ns)
+		}
+	}
+	for _, ns := range nss {
+		want := b.id
+		if slices.Contains(down, ns) {
+			want = a.id
+		}
+		allUnder(t, records, want, ns)
+	}
+}
+
+// nsSpec is a namespace a test creates: the key file its keys are wrapped
+// under, held with retired as retired files, and whether it encrypts.
+type nsSpec struct {
+	under    masterKey
+	retired  []masterKey
+	encrypts bool
+}
+
+// badgerRotation is a rotation over the metadata store on Badger, which lists
+// namespaces in ID order, with one namespace created for each of specs, in
+// that order: the first listed is made as specs[0] says.
+func badgerRotation(t *testing.T, specs ...nsSpec) (rotation, []entity.NamespaceID) {
+	t.Helper()
+	ctx := context.Background()
+	db := openBadger(t, t.TempDir())
+	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+		t.Fatalf("kvstore.Init: %v", err)
+	}
+	s, err := kvstore.Open(ctx, db)
+	if err != nil {
+		t.Fatalf("kvstore.Open: %v", err)
+	}
+	r := newRotation(s.KeyRecords())
+	nss := make([]entity.NamespaceID, len(specs))
+	for i := range nss {
+		nss[i] = entity.NewNamespaceID()
+	}
+	slices.SortFunc(nss, func(x, y entity.NamespaceID) int { return bytes.Compare(x[:], y[:]) })
+	for i, ns := range nss {
+		if _, err := s.ControlPlane().PutNamespace(ctx, entity.Namespace{ID: ns, Store: r.store}, 0); err != nil {
+			t.Fatalf("PutNamespace: %v", err)
+		}
+		sp := specs[i]
+		passes := []Escrow{sp.under.pass}
+		for _, k := range sp.retired {
+			passes = append(passes, k.pass)
+		}
+		if err := r.provider(t, configOf(sp.under, sp.retired, passes...)).CreateKeys(ctx, ns, sp.encrypts); err != nil {
+			t.Fatalf("CreateKeys of namespace %s: %v", ns, err)
+		}
+	}
+	// The tests count on the walk taking the namespaces in this order.
+	if got, err := s.KeyRecords().Namespaces(ctx, r.store); err != nil || !slices.Equal(got, nss) {
+		t.Fatalf("Namespaces = %v, %v; want %v, in ID order", got, err, nss)
+	}
+	return r, nss
+}
+
+// A record that does not decode in the second of three encrypting
+// namespaces, whose other records are already under B: the rotation returns
+// its failure, naming that namespace, and re-wraps the first and the third
+// under B. A rotation that stops at the record, so the third stays under A,
+// fails here.
+func TestARotationMovesPastARecordThatDoesNotDecode(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	a, b := newMasterKey(t), newMasterKey(t)
+	r, nss := badgerRotation(t, nsSpec{under: a, encrypts: true}, nsSpec{under: b, retired: []masterKey{a}, encrypts: true}, nsSpec{under: a, encrypts: true})
+	p := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+	junk := Row{Kind: keys.KindDataKey, ID: "junk", State: stateRetired, Record: []byte{0xff}}
+	if err := r.records.Update(ctx, nss[1], func(seq uint64, _ []Row) (uint64, []Row, error) { return seq, []Row{junk}, nil }); err != nil {
+		t.Fatalf("write a record that does not decode: %v", err)
+	}
+
+	err := p.RotateMasterKey(ctx)
+	if !errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), nss[1].String()) {
+		t.Fatalf("RotateMasterKey over a record that does not decode in namespace %s = %v, want ErrMaterialUnavailable naming it", nss[1], err)
+	}
+	allUnder(t, r.records, b.id, nss[0], nss[2])
+}
+
+// The first namespace listed needs four wraps and the second one, with room
+// for two left under B: the rotation is keys.ErrWrapLimit and stops, so the
+// second stays under A though its one wrap would fit. A rotation that moves
+// past the limit and spends the last wraps fails here.
+func TestARotationStopsAtTheWrapLimit(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	a, b := newMasterKey(t), newMasterKey(t)
+	r, nss := badgerRotation(t, nsSpec{under: a, encrypts: true}, nsSpec{under: a})
+	p := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+	used := wrapCount(t, r.records, b.fp[:])
+	if ok, err := r.records.RaiseWrapCount(ctx, b.fp[:], wrapLimit-2-used, wrapLimit); err != nil || !ok {
+		t.Fatalf("raise B's wrap count to two short of the limit = %v, %v", ok, err)
+	}
+
+	if err := p.RotateMasterKey(ctx); !errors.Is(err, keys.ErrWrapLimit) || !strings.Contains(err.Error(), nss[0].String()) {
+		t.Fatalf("RotateMasterKey with room for two wraps under B = %v, want ErrWrapLimit naming namespace %s", err, nss[0])
+	}
+	allUnder(t, r.records, a.id, nss...)
+}
+
+// The rotation's context is cancelled inside a namespace's re-wrap, after
+// its put, or once a namespace's commit lands: it returns the cancellation
+// once and starts no namespace after it. Cancelled inside, the failure names
+// that namespace as re-wrapped; cancelled once a commit lands, that
+// namespace finishes and the next, still all under A, is named as never
+// started. A rotation
+// that goes on and joins a cancellation per namespace left, or labels a
+// namespace it started as never started, fails here.
+func TestACancelledRotationStops(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, tc := range []struct {
+		name        string
+		afterCommit bool // cancel once the first namespace's records commit
+		label       string
+	}{
+		{"inside a namespace", false, "re-wrap namespace"},
+		{"before the next namespace", true, "rotation stopped before namespace"},
+	} {
+		records := keystest.NewRecords()
+		r := newRotation(records)
+		a, b := newMasterKey(t), newMasterKey(t)
+		nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()}
+		for _, ns := range nss {
+			create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		var p *Provider
+		if tc.afterCommit {
+			r.records = &cancelAfterCommit{KeyRecords: records, cancel: cancel}
+			p = r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+		} else {
+			p = r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+			p.pauseAfterPut(cancel)
+		}
+
+		err := p.RotateMasterKey(ctx)
+		if !errors.Is(err, context.Canceled) || len(joined(err)) != 1 || !strings.Contains(err.Error(), tc.label) {
+			t.Errorf("%s: RotateMasterKey cancelled = %v, want the cancellation, once, labelled %q", tc.name, err, tc.label)
+		}
+		if tc.afterCommit {
+			namesStopped(t, err, records, nss, a.id) // exactly the one never started
+		}
 	}
 }
 
@@ -1027,5 +1329,40 @@ func TestARetiredKeyFilesCopyIsCheckedAtItsOwnCost(t *testing.T) {
 	}
 	if _, err := p.VerifyEscrow(ctx, readFile(t, rewrap(t, b.path, passphrase, 16*1024))); !errors.Is(err, keys.ErrNotEscrowed) || !strings.Contains(err.Error(), "KDF cost") {
 		t.Errorf("VerifyEscrow of the key file's copy at the retired file's cost = %v, want ErrNotEscrowed naming the cost", err)
+	}
+}
+
+// A rotation whose ctx ends and whose escrow pass is withdrawn at the same
+// point, after the first namespace's put, reports its cancel: ctx is checked
+// before the gate, and the namespace not reached is labelled a stop. A gate
+// read before ctx, which reports the escrow refusal for a rotation its caller
+// had already cancelled, fails here.
+func TestACancelledRotationReportsItsCancelOverTheGate(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}
+	for _, ns := range nss {
+		create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	// The pass is withdrawn before the first namespace's commit, outside
+	// the commit lock Reconfigure takes, and ctx ends once that commit lands.
+	r.records = &cancelAfterCommit{KeyRecords: records, cancel: cancel}
+	p := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+	var once sync.Once
+	var withdrawn error
+	p.pauseBeforeCommit(func() {
+		once.Do(func() { withdrawn = p.Reconfigure(context.Background(), configOf(b, []masterKey{a}, a.pass)) })
+	})
+	err := p.RotateMasterKey(ctx)
+	if withdrawn != nil {
+		t.Fatalf("Reconfigure withdrawing B's pass: %v", withdrawn)
+	}
+	if !errors.Is(err, context.Canceled) || errors.Is(err, keys.ErrNotEscrowed) || !strings.Contains(err.Error(), "rotation stopped before namespace") {
+		t.Errorf("RotateMasterKey cancelled as its pass is withdrawn = %v, want the cancel alone, as a stop before a namespace", err)
 	}
 }

@@ -119,10 +119,17 @@ var errStaleRewrap = errors.New("provider: a record to re-wrap has no wrap yet")
 // record as they are. Each re-wrap is made once and counted once as a wrap;
 // a namespace whose records another writer changes meanwhile re-wraps only
 // what changed. A namespace already re-wrapped is skipped, so a rotation cut
-// short is finished by running it again. With the key-file escrow gate shut,
-// a configuration where any namespace encrypts is ErrNotEscrowed before any
-// wrap; a re-wrap the primary's wrap count refuses is keys.ErrWrapLimit, the
-// namespaces not reached staying under the master key they were under.
+// short is finished by running it again. A namespace whose re-wrap fails
+// keeps its master key and the rotation moves on, returning the failures
+// joined. With the key-file escrow gate shut, a configuration where any
+// namespace encrypts is ErrNotEscrowed before any wrap. A re-wrap the
+// primary's wrap count refuses, keys.ErrWrapLimit, and an ended ctx stop the
+// rotation at the next namespace with a stale record, the namespaces not
+// reached keeping their master key; each failing namespace before that may
+// have spent wraps of the primary's count. The move-on covers only failures
+// after the walk: a Load, or a record that does not decode before the walk
+// finds a namespace encrypting, fails the whole rotation, and a bucket error
+// the writer retries holds the rotation on that namespace until ctx ends.
 //
 // The primary is read once, after the walk: under a key file it is the key
 // the gate judged, and the rotation wraps under it to the end. The gate is
@@ -170,38 +177,69 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 	} else if primary, err = p.custody.primary(ctx); err != nil {
 		return fmt.Errorf("provider: read the primary master key: %w", err)
 	}
+	// decision: a namespace whose write keeps failing on its bucket, a put
+	// or a read the writer retries, holds the rotation until ctx ends, and the
+	// namespaces after it are not reached: the writer cannot tell a bucket
+	// that will recover from one that will not. Give each namespace's re-wrap
+	// its own deadline once one refusing bucket must not hold the others.
+	//
+	// ponytail: a failure every namespace shares, a key service or a records
+	// store that is down, is met once per namespace and every failure is
+	// joined, however many, and each namespace failing after its wraps (a
+	// keys store that does not open, a commit that fails) spends them again on
+	// every run. Stop after a run of failures of one cause, and
+	// cap what is joined, once a rotation over the namespaces meets one.
+	var failed []error
 	for _, t := range all {
-		n, ids, err := p.unowned(t.ns, t.rows)
-		if err != nil {
-			return err
-		}
-		if n > 0 {
-			// The master keys tell another configuration's draining namespace
-			// from this one's records under a key file left out of Config.
+		// A record that does not decode is reported below, by anyStale or
+		// by rewrap, whichever reaches it first. The master keys tell another
+		// configuration's draining namespace from this one's records under a
+		// key file left out of Config.
+		if n, ids := p.unowned(t.ns, t.rows); n > 0 {
 			p.log.WarnContext(ctx, "key records under a master key this provider does not own are left as they are", "namespace", t.ns.String(), "records", n, "master_keys", ids)
 		}
 		// A namespace with nothing to re-wrap is not written, so a rotation
 		// run again opens no keys object of a namespace it finished.
 		stale, err := p.anyStale(t.ns, t.rows, primary)
 		if err != nil {
-			return err
+			failed = append(failed, err)
+			continue
 		}
 		if !stale {
 			continue
 		}
-		// The gate is read again before each namespace, so a pass withdrawn
+		// The gate is read again before each namespace with a stale record,
+		// and before each retry of its re-wrap, so a pass withdrawn
 		// during the rotation stops it: a wrap in flight finishes under the
 		// key it started with, and no namespace after it starts. The gate
 		// judges the current key, so once a Reconfigure has made another key
 		// current it no longer speaks for mk, and the rotation stops too.
+		// An ended ctx stops the rotation before the next namespace starts,
+		// so that namespace is named as never started; checked before the
+		// gate, so a cancelled rotation reports its cancel.
+		if err := ctx.Err(); err != nil {
+			failed = append(failed, fmt.Errorf("provider: rotation stopped before namespace %s: %w", t.ns, err))
+			return errors.Join(failed...)
+		}
+		// A refusal here comes before the namespace starts, so it carries
+		// the same label as a ctx stop at this point.
 		if err := p.rotationGate(encrypting, mk); err != nil {
-			return err
+			failed = append(failed, fmt.Errorf("provider: rotation stopped before namespace %s: %w", t.ns, err))
+			return errors.Join(failed...)
 		}
 		if err := p.rewrap(ctx, t.ns, t.rows, primary, mk, encrypting); err != nil {
-			return err
+			// Named, since a joined ctx or wrap-count error names no
+			// namespace; a ctx that ends inside it fails this namespace.
+			failed = append(failed, fmt.Errorf("provider: re-wrap namespace %s: %w", t.ns, err))
+			// The primary at its wrap limit stops the rotation rather than
+			// spend its last wraps on a smaller namespace further on; an
+			// ended ctx would fail every namespace after it.
+			if errors.Is(err, keys.ErrWrapLimit) || ctx.Err() != nil {
+				return errors.Join(failed...)
+			}
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // anyStale reports whether a row of rows, ns's records, is stale.
@@ -301,23 +339,25 @@ func (p *Provider) listsServed(ctx context.Context, served, nss []entity.Namespa
 // unowned counts the rows of rows, ns's records, holding a wrap the custody
 // does not own, by owns, and returns the distinct master key IDs those wraps
 // name, in hex, in the order first met.
-func (p *Provider) unowned(ns entity.NamespaceID, rows []Row) (int, []string, error) {
+//
+// decision: a row that does not decode is skipped here, since only the Warn
+// reads this count, and anyStale or rewrap decode the same rows and fail the
+// namespace on it. Report it here too if this count ever gates anything.
+func (p *Provider) unowned(ns entity.NamespaceID, rows []Row) (int, []string) {
 	n := 0
 	var ids []string
 	for _, row := range rows {
 		rec, live, err := liveWrap(ns, row)
-		if err != nil {
-			return 0, nil, err
+		if err != nil || !live || p.owns(rec) {
+			continue
 		}
-		if live && !p.owns(rec) {
-			n++
-			// The ID is read from the store and of any length, so its hex is cut.
-			if id := fmt.Sprintf("%x", rec.masterKeyID[:min(len(rec.masterKeyID), maxLoggedKeyID)]); !slices.Contains(ids, id) {
-				ids = append(ids, id)
-			}
+		n++
+		// The ID is read from the store and of any length, so its hex is cut.
+		if id := fmt.Sprintf("%x", rec.masterKeyID[:min(len(rec.masterKeyID), maxLoggedKeyID)]); !slices.Contains(ids, id) {
+			ids = append(ids, id)
 		}
 	}
-	return n, ids, nil
+	return n, ids
 }
 
 // rotationGate is the escrow gate a rotation reads before each wrap under
