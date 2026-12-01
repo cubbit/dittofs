@@ -2,10 +2,13 @@ package nfs
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"net"
 	"net/netip"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
@@ -44,20 +47,32 @@ var (
 // nlmRig is the NFS adapter serving on the floating address over the
 // filesystem over memory, behind the fault wrapper and the record of the
 // mutating calls that reach it, with two regular files of mode 0644 to lock.
+// Its callbacks reach the scripted hosts newHost starts, and rpcclient keeps
+// its records on the filesystem's clock.
 type nlmRig struct {
 	mem    *memory.Service
 	faults *vfstest.FaultService
 	rec    *vfstest.Mutations
 	addr   netip.AddrPort
 	f, g   []byte // the files' handles
+
+	mu    sync.Mutex
+	hosts []*nfsclient.Host
 }
 
 func newNLMRig(t *testing.T) *nlmRig {
 	t.Helper()
+	return newNLMRigWith(t, nil)
+}
+
+// newNLMRigWith is newNLMRig whose adapter runs atWait, when not nil, at the
+// head of each NLM host's LockWaitOver.
+func newNLMRigWith(t *testing.T, atWait func(*callbacks, vfs.LockWaiter)) *nlmRig {
+	t.Helper()
 	b := &resources.Budgets{
 		Receive:    resources.NewWaitBudget("receive", 8<<20),
 		Reply:      resources.NewWaitBudget("reply", 8<<20),
-		Connection: resources.NewBudget("connection", 1<<20),
+		Connection: resources.NewBudget("connection", 8<<20), // 64 KiB a connection, for up to 128
 		Hold:       resources.NewBudget("hold", 1<<20),
 		Conns:      resources.NewConnLimit(1024),
 	}
@@ -67,7 +82,18 @@ func newNLMRig(t *testing.T) *nlmRig {
 	g.rec = vfstest.RecordMutations(g.faults)
 	s := nfsSettings(allVersions)
 	s.Addrs = []netip.Addr{floating}
-	srv := serve(t, adapter.Deps{VFS: g.rec, Budgets: b, Metrics: metrics.New("test", "test")}, s)
+	dial := func(ctx context.Context, network string, from netip.Addr, to netip.AddrPort) (net.Conn, error) {
+		g.mu.Lock()
+		hosts := slices.Clone(g.hosts)
+		g.mu.Unlock()
+		return nfsclient.DialHosts(hosts...)(ctx, network, from, to)
+	}
+	srv, err := build(adapter.Deps{VFS: g.rec, Budgets: b, Metrics: metrics.New("test", "test"), DialClient: dial}, s,
+		wiring{clock: g.mem.Clock, atWait: atWait})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start(t, srv)
 	g.addr = srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]
 	for name, p := range map[string]*[]byte{"f": &g.f, "g": &g.g} {
 		r, err := g.mem.Create(t.Context(), g.mem.Admin(), g.mem.Store.Root, []byte(name), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
