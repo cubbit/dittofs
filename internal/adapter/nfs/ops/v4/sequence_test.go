@@ -956,15 +956,30 @@ func TestSequenceKeepsTheNewerClaimsStatusOverASlowRenewal(t *testing.T) {
 }
 
 // A renewal that settles while the newer claim's is still out is answered the
-// status kept, which is none yet: its SEQUENCE carries no flags and shows no
-// instance, and the newer renewal's status is the one the next SEQUENCE reads
-// (RFC 8881 section 18.46.3).
+// status kept, which is none yet: its SEQUENCE carries no flags, and the newer
+// renewal's status is the one the next SEQUENCE reads (RFC 8881 section
+// 18.46.3).
 func TestSequenceSlowRenewalSettlingFirstServesNoFlags(t *testing.T) {
 	clk := &clock{}
 	s := newSeqNodeClock(t, 2, false, clk)
 
-	slowHold, cancel, slow := heldClaim(t, s)
-	defer cancel()
+	// not heldClaim, which drops the flags: the held renewal answers a reclaim,
+	// so a status of its own served would show in them.
+	slowHold := s.rn.Faults.Hold(vfs.OpRenew)
+	slowHold.AnswerRenew(reclaimShown(vfs.GraceRef{Instance: 1}))
+
+	var slowFlags uint32
+
+	slow := make(chan error, 1)
+
+	go func() {
+		var err error
+
+		slowFlags, err = sequenceOn(t.Context(), s, s.sess, 0, 1)
+		slow <- err
+	}()
+
+	waitReached(t, slowHold)
 
 	clk.advance(10 * time.Second)
 
@@ -988,6 +1003,10 @@ func TestSequenceSlowRenewalSettlingFirstServesNoFlags(t *testing.T) {
 		newer.Release()
 
 		t.Fatalf("the SEQUENCE whose renewal settled first answered %v, want NFS4_OK", err)
+	}
+
+	if slowFlags != 0 {
+		t.Errorf("the SEQUENCE whose renewal settled first answered flags %#x, want none", slowFlags)
 	}
 
 	newer.Release()

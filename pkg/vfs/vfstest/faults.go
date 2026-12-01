@@ -118,7 +118,8 @@ func (f *FaultService) arm(a *fault) {
 }
 
 // at applies the fault a call of op fires, if any: it answers the error the
-// call fails with, or waits out a hold and answers nil.
+// call fails with, or waits out a hold and answers the error the hold's Fail
+// set, nil where it set none.
 func (f *FaultService) at(ctx context.Context, op vfs.Op) error {
 	a := f.take(op)
 	switch {
