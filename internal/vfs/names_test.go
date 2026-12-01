@@ -357,6 +357,50 @@ func TestANameChangeAnswersItsDirectoriesWCC(t *testing.T) {
 	}
 }
 
+// An unchecked create of a name holding a regular file answers that file,
+// its size set to the one asked and nothing else of it changed, and the
+// directory unchanged; of a name holding a directory ErrExist; of a new name
+// a new file. Unchecked with another kind, or with a verifier, is ErrInvalid.
+func TestAnUncheckedCreateAnswersARegularFileThere(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	f := n.create(t, n.admin, n.fs.Root, "f", vfs.CreateRegular)
+	_, err := n.SetAttr(ctx, n.admin, vfs.Target{H: f.Handle}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(5)})
+	n.must(t, err)
+	n.create(t, n.admin, n.fs.Root, "d", vfs.CreateDir)
+	unchecked := vfs.CreateArgs{Kind: vfs.CreateRegular, Unchecked: true, Attrs: entity.Attrs{}.WithMode(0o600).WithSize(0)}
+
+	r, err := n.Create(ctx, n.admin, n.fs.Root, []byte("f"), unchecked)
+	n.must(t, err)
+	if !bytes.Equal(r.Handle, f.Handle) {
+		t.Errorf("an unchecked create of f answered handle %x, want f's %x", r.Handle, f.Handle)
+	}
+	if r.File.Size != 0 || r.File.Mode&0o777 != 0o755 {
+		t.Errorf("an unchecked create of f answered size %d and mode %o, want 0 and 755, its size alone set", r.File.Size, r.File.Mode&0o777)
+	}
+	if r.Dir.Before == nil || r.Dir.After.Version != r.Dir.Before.Version {
+		t.Errorf("an unchecked create of f answered the directory %+v, want it unchanged", r.Dir)
+	}
+
+	if _, err := n.Create(ctx, n.admin, n.fs.Root, []byte("d"), unchecked); !errors.Is(err, vfs.ErrExist) {
+		t.Errorf("an unchecked create of a directory's name: %v, want ErrExist", err)
+	}
+	r, err = n.Create(ctx, n.admin, n.fs.Root, []byte("g"), unchecked)
+	n.must(t, err)
+	if bytes.Equal(r.Handle, f.Handle) || r.File.Mode&0o777 != 0o600 {
+		t.Errorf("an unchecked create of a new name answered handle %x and mode %o, want a new file of mode 600", r.Handle, r.File.Mode&0o777)
+	}
+
+	for _, ca := range []vfs.CreateArgs{
+		{Kind: vfs.CreateDir, Unchecked: true},
+		{Kind: vfs.CreateRegular, Unchecked: true, Verifier: &[8]byte{1}},
+	} {
+		if _, err := n.Create(ctx, n.admin, n.fs.Root, []byte("f"), ca); !errors.Is(err, vfs.ErrInvalid) {
+			t.Errorf("an unchecked create of kind %d with verifier %v: %v, want ErrInvalid", ca.Kind, ca.Verifier, err)
+		}
+	}
+}
+
 // V31: creates racing in one directory each answer a Before and After from
 // one hold of its lock: in commit order, each one's After is the next one's
 // Before, and no two share a Before.

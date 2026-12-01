@@ -403,13 +403,18 @@ const (
 )
 
 // CreateArgs is what a create makes. Verifier is an exclusive create's;
-// Target a symlink's; Dev a device's.
+// Target a symlink's; Dev a device's. Unchecked is NFSv3's UNCHECKED create
+// of a regular file: a name already holding a regular file answers that
+// file, its size set to Attrs' where Attrs names one, and a name holding any
+// other type is still ErrExist; with any other kind, or with Verifier, it is
+// ErrInvalid.
 type CreateArgs struct {
-	Kind     CreateKind
-	Attrs    Attrs
-	Verifier *[8]byte
-	Target   []byte
-	Dev      uint64
+	Kind      CreateKind
+	Attrs     Attrs
+	Verifier  *[8]byte
+	Target    []byte
+	Dev       uint64
+	Unchecked bool
 }
 
 // WriteResult is what Write answers.
