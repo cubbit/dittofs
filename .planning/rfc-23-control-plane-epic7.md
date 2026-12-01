@@ -435,9 +435,10 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
     node hands its API its settings table (#5472), a store's and a namespace's delete are applied
     here. Since it hands its API its sealer (#5456) and the per-key write role is built (#5478),
     the keytab's `PUT` and `DELETE` are applied here too, so T7.6 no longer carries them. A
-    setting's write and delete at every scope, an adapter's write, a store's create, a namespace's
-    create and a store credential's delete are still refused `unknown_key`, the node's table
-    holding no section that reads their keys, and wait with T7.5; a store's first credential waits
+    setting's write and delete at a share's scope are still refused `unknown_key`, the node's
+    table holding no section there, and wait with T7.5 (the other scopes', an adapter's write, a
+    store's create and a namespace's create are applied since, T7.5's list below); a store
+    credential's delete waits on `400` `required`; a store's first credential waits
     on the store's capability check; `:cancel`'s waits on the first
     cancellable operation kind (§6.1 of the plan). Each waits in `sweepApplied` as a write that
     must still answer its current refusal, so it fails the day the route succeeds. The directory's
