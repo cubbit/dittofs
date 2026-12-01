@@ -160,6 +160,12 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 			}
 			rec, rerr := contentRecord(rd, identity, h)
 			if rerr != nil {
+				if errors.Is(rerr, errHeldUnread) {
+					// The spec is one no read returned: the record is held
+					// as unread — its header and the entry name it — and the
+					// clone it names is applied nowhere until it reads.
+					continue
+				}
 				if confine(h, rerr) {
 					continue
 				}
@@ -221,10 +227,16 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 				return sc, false, herr
 			}
 			// A read the bound did not clear is the open's refusal, answered
-			// as itself. None of these kinds carries a version in its body,
+			// as itself — save where the body is one no read returned, which
+			// the record's verified header names: that body is held as unread
+			// and the record skipped, its effect decided nowhere until it
+			// reads. None of these kinds carries a version in its body,
 			// so every other failure is the record's own damage.
 			vb, verr := asideBody(rd, identity, h)
 			if verr != nil {
+				if errors.Is(verr, errHeldUnread) {
+					continue
+				}
 				if !errors.Is(verr, core.ErrCorrupt) {
 					return sc, false, verr
 				}

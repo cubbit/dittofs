@@ -559,7 +559,7 @@ func continueFrom(st recovery.State, deps datapath.Deps) (datapath.Deps, datapat
 		spares[i] = datapath.AdoptedSpare{ID: a.ID, Class: a.Class, Grade: a.Grade}
 	}
 	return deps, datapath.State{
-		Index: st.Rebuilt.Index, Counters: st.Rebuilt.Counters, Set: st.Assembled.Set,
+		Index: st.Rebuilt.Index, Counters: st.Rebuilt.Counters, Set: st.Assembled.Set, Unread: st.Unread,
 		Open: &datapath.OpenState{Live: st.Assembled.Live, Forgets: st.Assembled.Forgets,
 			Unsynced: st.Assembled.Unsynced, Dirty: dirtySeed(st.Rebuilt.Index), Spares: spares,
 			BorrowedHeadroom: st.Spares.Borrowed},

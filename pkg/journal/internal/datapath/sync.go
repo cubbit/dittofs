@@ -2,6 +2,7 @@ package datapath
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -30,6 +31,17 @@ func (c *Core) Sync(ctx context.Context, s *Share, ids ...core.FileID) ([]core.S
 	for _, id := range ids {
 		if err := c.checkTag(s, id); err != nil {
 			return nil, err
+		}
+	}
+	// decision: a Sync naming a file with an unread header-only record
+	// fails with ErrUnreadable and syncs nothing: committing the file past
+	// the record could answer a write whose effect the record names, and
+	// the journal never commits or offloads an unread file. The refusal
+	// clears with the record's own read, so the caller retries. Overturned
+	// by a record kind whose effect commutes with later writes.
+	for _, id := range ids {
+		if c.unread.FilesUnread(id) {
+			return nil, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
 		}
 	}
 	// decision: a read-only journal adds no refusal of its own here; the

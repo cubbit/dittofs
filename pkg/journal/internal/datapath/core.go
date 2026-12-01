@@ -100,6 +100,12 @@ type State struct {
 	// off the registration, the dirty seed and the worker start below — the
 	// behaviour of a caller seeding the index and set by hand.
 	Open *OpenState
+	// Unread holds the records the open met unread — a verifying header or
+	// a catalog named each, and no bounded read returned its bytes. The
+	// core's unread set is seeded with them: their extents stay held, their
+	// segments stay suspect and — for a header-only record — their files
+	// serve no read, until a read returns the record's bytes.
+	Unread []unread.Ref
 }
 
 // OpenState is what a rebuild hands the open beside the rebuilt index,
@@ -863,6 +869,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// stayed sources by holding their claims, never by touching a pin, so
 	// nothing a pass does can delete an offer's.
 	pun := unread.New(deps.Clock)
+	pun.Seed(state.Unread)
 	c.unread = pun
 	pins := reclaim.NewPins()
 	c.repack = reclaim.NewPass(reclaim.PassConfig{

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
@@ -63,13 +64,52 @@ type Set struct {
 	// work, and the read a Try makes runs with it released.
 	mu      sync.Mutex
 	entries map[core.SegmentID]map[int64]Ref
-	suspect int
+	// files counts, per file, the HeaderOnly refs whose file is known: a
+	// header-only record's effect cannot be told without reading it, so a
+	// file that holds one serves no read until it reads. A content ref is
+	// not counted — its own extent is refused by the read on it, and an
+	// offloaded one resolves as Remote rather than failing the file.
+	files   map[core.FileID]int
+	suspect atomic.Int64
 	clk     core.Clock
 }
 
 // New returns an empty set reading the journal's clock.
 func New(clk core.Clock) *Set {
-	return &Set{entries: map[core.SegmentID]map[int64]Ref{}, clk: clk}
+	return &Set{entries: map[core.SegmentID]map[int64]Ref{}, files: map[core.FileID]int{}, clk: clk}
+}
+
+// Seed adds every ref a caller already holds unread — the records an open met
+// with no read returning their bytes — as if each had been marked. Seeding a
+// range the set already holds changes nothing.
+func (s *Set) Seed(refs []Ref) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ref := range refs {
+		s.markLocked(ref)
+	}
+}
+
+// Mark records ref as unread, as the journal's own read paths hold a record
+// whose bytes a read could not return. Marking a range twice counts it once.
+func (s *Set) Mark(ref Ref) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.markLocked(ref)
+}
+
+// Clear drops the range starting at ref.Off of ref.Segment, if it is unread:
+// the answer a read that returned the range's bytes gives.
+func (s *Set) Clear(ref Ref) {
+	s.clear(ref)
+}
+
+// FilesUnread reports whether file id holds a header-only record no read
+// returned: every read of the file fails until that record reads.
+func (s *Set) FilesUnread(id core.FileID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.files[id] > 0
 }
 
 // Try reads ref's bytes through the bound's retries and keeps the custody
@@ -168,38 +208,69 @@ func (s *Set) Refs(seg core.SegmentID) []Ref {
 func (s *Set) Retired(seg core.SegmentID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.entries[seg]) == 0 {
+	offs := s.entries[seg]
+	if len(offs) == 0 {
 		return
 	}
+	for _, ref := range offs {
+		s.dropFile(ref)
+	}
 	delete(s.entries, seg)
-	s.suspect--
+	s.suspect.Add(-1)
 }
 
 // SuspectSegments returns how many distinct segments hold unread ranges.
-// SuspectSegments is a maintained value, never a walk: a locked int read
-// allocates nothing.
+// SuspectSegments is a maintained value, never a walk: its atomic read takes
+// no lock, so Stats may read it while a mark or a clear holds the set's own.
 func (s *Set) SuspectSegments() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.suspect
+	return int(s.suspect.Load())
 }
 
 // mark records ref as unread. Marking a range twice counts it once.
 func (s *Set) mark(ref Ref) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if held, ok := s.entries[ref.Segment][ref.Off]; ok {
+	s.markLocked(ref)
+}
+
+// markLocked is mark under the lock the caller holds.
+func (s *Set) markLocked(ref Ref) {
+	offs := s.entries[ref.Segment]
+	if held, ok := offs[ref.Off]; ok {
 		if held.File == (core.FileID{}) && ref.File != (core.FileID{}) {
 			held.File = ref.File
-			s.entries[ref.Segment][ref.Off] = held
+			offs[ref.Off] = held
+			s.noteFile(held)
 		}
 		return
 	}
-	if s.entries[ref.Segment] == nil {
-		s.entries[ref.Segment] = map[int64]Ref{}
-		s.suspect++
+	if offs == nil {
+		offs = map[int64]Ref{}
+		s.entries[ref.Segment] = offs
+		s.suspect.Add(1)
 	}
-	s.entries[ref.Segment][ref.Off] = ref
+	offs[ref.Off] = ref
+	s.noteFile(ref)
+}
+
+// noteFile counts ref against its file when it is a HeaderOnly ref that names
+// one, the set FilesUnread reads.
+func (s *Set) noteFile(ref Ref) {
+	if ref.Kind == HeaderOnly && ref.File != (core.FileID{}) {
+		s.files[ref.File]++
+	}
+}
+
+// dropFile uncounts ref's file, when it is one noteFile counted.
+func (s *Set) dropFile(ref Ref) {
+	if ref.Kind != HeaderOnly || ref.File == (core.FileID{}) {
+		return
+	}
+	if n := s.files[ref.File]; n <= 1 {
+		delete(s.files, ref.File)
+	} else {
+		s.files[ref.File] = n - 1
+	}
 }
 
 // clear drops the range starting at ref.Off of ref.Segment, if it is unread.
@@ -210,9 +281,14 @@ func (s *Set) clear(ref Ref) {
 	if !ok {
 		return
 	}
+	held, ok := offs[ref.Off]
+	if !ok {
+		return
+	}
 	delete(offs, ref.Off)
+	s.dropFile(held)
 	if len(offs) == 0 {
 		delete(s.entries, ref.Segment)
-		s.suspect--
+		s.suspect.Add(-1)
 	}
 }

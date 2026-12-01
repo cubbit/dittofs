@@ -17,7 +17,14 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
+
+// errHeldUnread is a body read the open holds as an unread record instead of
+// answering: the caller met a record a verifying header or catalog names, so
+// the record is held (reader.hold) and the reads that consumed it skip it,
+// never judging bytes no read returned.
+var errHeldUnread = errors.New("recovery: a record held unread")
 
 // reader is the open's one reach into its directory: every read the open
 // makes goes through it, so a read the device cannot complete is retried by
@@ -34,8 +41,16 @@ type reader struct {
 	clk core.Clock
 	log *slog.Logger
 
-	// unread holds each segment range no bounded read completed.
+	// unread holds each segment range no bounded read completed that no
+	// record names: the open refuses on every range it holds, for an unread
+	// range nothing names is never truncated, cut off as torn or counted a
+	// spare.
 	unread []core.SegmentRange
+
+	// held holds one ref per record the open met unread whose bytes a
+	// verifying header or catalog names: the record's extents stay held and
+	// its segment suspect, and the journal the open serves retries it.
+	held []unread.Ref
 
 	// slot holds the handle of the file slotName names, the reader's one
 	// cached open: consecutive reads of one segment take it instead of an
@@ -77,6 +92,22 @@ func (r *reader) warnUnreadable(name string, err error) {
 // ponytail: interleaved reads of two segments still pay an open per switch.
 // Upgrade to a bounded map of handles when a profile shows that thrash.
 func (r *reader) ReadAt(name string, buf []byte, off int64) (n int, err error) {
+	return r.readAt(name, buf, off, true)
+}
+
+// readBody reads the bytes a record's verifying header or catalog names its
+// body at, through the same bound ReadAt takes, and collects nothing on a
+// failure: the record is one the open holds as unread (hold) rather than an
+// unnamed range the open refuses on, for a header that read chose this exact
+// range for a record the open must not skip.
+func (r *reader) readBody(name string, buf []byte, off int64) (int, error) {
+	return r.readAt(name, buf, off, false)
+}
+
+// readAt is ReadAt with the collect flag answering whether a failure the
+// bound did not clear names an unnamed range the open refuses on (true) or a
+// range the caller holds as an unread record (false).
+func (r *reader) readAt(name string, buf []byte, off int64, collect bool) (n int, err error) {
 	// decision: an I/O error suspends, a bad checksum discards. A failed
 	// read returned no bytes, so the device may return them later or after
 	// a repair; a record that does not verify returned wrong bytes, and no
@@ -146,6 +177,12 @@ func (r *reader) ReadAt(name string, buf []byte, off int64) (n int, err error) {
 	// truncated or reported as lost. Withdrawn when an unread record can
 	// be held instead of refused.
 	r.warnUnreadable(name, err)
+	if !collect {
+		// A body read the caller holds as an unread record names no range
+		// of the open's own: the refusal over an unread record is the
+		// record's, not a range nothing names.
+		return n, err
+	}
 	// The format file is read by ReadFormat, which answers its own failure;
 	// every name here is a segment the open reaches through the pass.
 	_, id := format.ClassifyName(name)
@@ -175,6 +212,17 @@ func (r *reader) unreadable(sr core.SegmentRange) {
 		return o.Segment == sr.Segment && o.Off <= sr.Off && sr.Off+sr.Len <= o.Off+o.Len
 	}) {
 		r.unread = append(r.unread, sr)
+	}
+}
+
+// hold collects ref as a record the open met unread: its extents stay held,
+// nothing is dropped, no loss record is appended and its segment stays
+// suspect until a read of the record returns bytes. One record is held once.
+func (r *reader) hold(ref unread.Ref) {
+	if !slices.ContainsFunc(r.held, func(o unread.Ref) bool {
+		return o.Segment == ref.Segment && o.Off == ref.Off
+	}) {
+		r.held = append(r.held, ref)
 	}
 }
 
@@ -258,4 +306,11 @@ func (r *reader) ReadAtDirect(f storage.File, name string, buf []byte, off int64
 // collected; an empty answer is an open that read everything it reached for.
 func (r *reader) Unreadable() []core.SegmentRange {
 	return r.unread
+}
+
+// Held returns each record the open held as unread, in the order the reads
+// that failed were made. A successful open hands them to the journal it
+// serves, which retries them; a refused open carries them nowhere.
+func (r *reader) Held() []unread.Ref {
+	return r.held
 }

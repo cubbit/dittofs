@@ -10,7 +10,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
 
 // recordVerdict is what reading one record whole showed.
@@ -143,6 +145,68 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 		return nil, h, 0, recordBodyBad, nil
 	}
 	return rb.Payload, h, rb.MTime, recordVerifies, nil
+}
+
+// readRecordHeld reads a record as readRecord does, through the unread set:
+// a record no read has returned yet gets the bound's full attempts, one
+// already unread gets one — it has failed — and a read that fails marks the
+// record unread and answers ErrUnreadable, never a verdict on bytes no
+// attempt returned and never the bytes of what the record superseded. A read
+// that returns bytes clears the record, whatever the verdict over them then
+// is: an unread record is not a record that does not verify, and one whose
+// bytes do not verify takes the corrupt path like any other.
+//
+// A cancellation and a retired segment answer as readRecord's and mark
+// nothing: the read was never the device's to answer, or the record has
+// moved where the caller follows it.
+func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) (payload []byte, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
+	ref := unread.Ref{SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset)},
+		Kind: unread.Content, File: id}
+	attempts := readretry.Attempts
+	if c.unread.Unread(ref) {
+		attempts = 1
+	}
+	var (
+		lastErr  error
+		complete bool
+	)
+	_, _ = readretry.Do(ctx, c.clock, attempts, func() error {
+		var rerr error
+		payload, h, mtime, verdict, rerr = c.readRecord(ctx, st, id, at, pieces, bp)
+		lastErr, complete = rerr, true
+		return rerr
+	})
+	if lastErr == nil && complete {
+		// A read ending in nil has said everything — bytes or none — and the
+		// record is cleared whatever the verdict over them is.
+		c.unread.Clear(ref)
+		return payload, h, mtime, verdict, nil
+	}
+	if isCtxErr(ctx.Err()) {
+		// The context's error is returned bare, the bound's own answer: a
+		// record whose read failed before the cancellation still failed, so
+		// it is held as unread, and nothing was marked of a read that never
+		// ran.
+		if complete && !segmentGone(lastErr) {
+			c.unread.Mark(ref)
+		}
+		return nil, format.RecordHeader{}, 0, 0, ctx.Err()
+	}
+	if lastErr != nil && segmentGone(lastErr) {
+		return nil, format.RecordHeader{}, 0, 0, lastErr
+	}
+	if complete {
+		c.unread.Mark(ref)
+		return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d: %w",
+			core.ErrUnreadable, at.Segment, at.Offset, lastErr)
+	}
+	// No attempt ran: the bound itself refused the whole read.
+	return nil, format.RecordHeader{}, 0, 0, core.ErrUnreadable
+}
+
+// isCtxErr reports whether err is a cancellation or a deadline.
+func isCtxErr(err error) bool {
+	return err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 }
 
 // coveredBody is the body a write record holding every piece of pieces needs

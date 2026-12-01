@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
@@ -1796,5 +1797,48 @@ func TestRunDeliversTwoIdenticalLossRecordsOnce(t *testing.T) {
 	}
 	if len(st.Kinds.Losses) != 1 {
 		t.Errorf("Run: State.Kinds.Losses holds %d losses for one piece, want one", len(st.Kinds.Losses))
+	}
+}
+
+// TestVerifyContentBodyHoldsAReadItCannotComplete: the verify reads a
+// record's header and body through the open's bound, and a read no bounded
+// attempt returned holds the record unread instead of confining it. A failed
+// read is not a record that does not verify, so the answer says the record
+// stands — false would confine it as a corrupt drop — the range is held with
+// the record's own file and extent, and nothing is collected as an unnamed
+// range the open must refuse on.
+func TestVerifyContentBodyHoldsAReadItCannotComplete(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	id := core.SegmentID(4)
+	r.plantSeg(id, buildSeg(id, writeRec(1, 1, 0, 32)))
+	if err := r.seam.Schedule(kit.Failing(kit.OpRead, format.SegmentName(id), 0, syscall.EIO)); err != nil {
+		t.Fatalf("fixture: schedule: %v", err)
+	}
+	rd := newReader(context.Background(), r.seam.FS(), r.clk, nil)
+	rec := index.Record{
+		Kind: index.RecWrite, File: kindsFile(1), Tag: 7,
+		Numbers: index.Numbers{Seq: 1, Version: core.Version{Counter: 1}},
+		Off:     0, Len: 32, Segment: id, At: format.SegmentHeaderSize,
+	}
+
+	ok, err := verifyContentBody(rd, journalID, rec)
+	if err != nil {
+		t.Fatalf("verifyContentBody over a read no attempt returned got err %v, want nil", err)
+	}
+	if !ok {
+		t.Fatalf("verifyContentBody over a read no attempt returned got ok=false, want true: a failed read is not a record that does not verify")
+	}
+	if got := rd.Unreadable(); len(got) != 0 {
+		t.Errorf("the held read collected unnamed ranges %v, want none: the record's own header names the range", got)
+	}
+	want := unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: id, Off: format.SegmentHeaderSize,
+			Len: format.RecordSize(format.KindWrite, 32)},
+		Kind: unread.Content,
+		File: kindsFile(1),
+	}
+	if held := rd.Held(); len(held) != 1 || held[0] != want {
+		t.Errorf("the held unread records are %+v, want exactly %+v", held, want)
 	}
 }

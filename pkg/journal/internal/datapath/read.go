@@ -3,6 +3,7 @@ package datapath
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -69,6 +70,16 @@ func (c *Core) ReadAt(ctx context.Context, s *Share, id core.FileID, off int64, 
 	asOf = c.readAsOf(id)
 	if len(p) == 0 {
 		return 0, nil, nil, asOf, nil
+	}
+	// decision: a file with an unread header-only record serves no read
+	// whole: the record's effect cannot be told without its body, so
+	// applying the file without it could serve what its loss, removal or
+	// clone changed, and the read takes writes but never serves below it.
+	// Overturned by a record kind whose effect commutes with later writes.
+	// A content record's unread payload is refused by the read on its own
+	// record alone (serveRecord), so an offloaded one resolves as Remote.
+	if c.unread.FilesUnread(id) {
+		return 0, nil, nil, asOf, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
 	}
 	if c.beforeResolve != nil {
 		c.beforeResolve()
@@ -146,22 +157,32 @@ func (r *reading) serve(placed []index.Placed, again bool) error {
 // hands it to Corrupt and serves what Corrupt answers. The record is read into
 // a pooled buffer, handed back once on return, after every payload read into
 // it was copied into p.
+//
+// The read goes through the journal's unread set (readRecordHeld): a record
+// no read has returned the bytes of is held as unread, and the read answers
+// ErrUnreadable over it — except where its own offloaded bit is set, when the
+// read reports the extent missing, so it resolves as Remote, for its ref is
+// the content the record holds.
 func (r *reading) serveRecord(g recordPieces, again bool) error {
 	bp := recordBufs.Get().(*[]byte)
 	defer recordBufs.Put(bp)
-	payload, h, _, verdict, err := r.c.readRecord(r.ctx, r.st, r.id, g.at, g.pieces, bp)
+	payload, h, _, verdict, err := r.c.readRecordHeld(r.ctx, r.st, r.id, g.at, g.pieces, bp)
 	switch {
 	case segmentGone(err):
 		return r.resolveAgain(g, again)
+	case errors.Is(err, core.ErrUnreadable):
+		if r.unreadOffloaded(g) {
+			r.miss(g.pieces)
+			return nil
+		}
+		return err
 	case err != nil:
-		// decision: an I/O error, a short read among them, is not a
+		// decision: any other I/O error — a short read among them — is not a
 		// verification failure: it shows nothing about the record, so the
 		// read returns it, serves nothing of the record, drops nothing and
-		// hands nothing to Corrupt. The ceiling: a segment truncated under a
-		// record reads short on every read of it, and so errors every read of
-		// that range, until the journal's open recovery truncates the tail
-		// it scans. Overturned by a ruling that a persistent short read or
-		// EIO drops the extent, which would then hand it to Corrupt.
+		// hands nothing to Corrupt. Overturned by a ruling that a persistent
+		// short read or EIO drops the extent, which would then hand it to
+		// Corrupt.
 		return err
 	case verdict == recordVerifies:
 		r.copyOut(payload, g.pieces)
@@ -303,6 +324,23 @@ func (r *reading) miss(pieces []index.Placed) {
 	for _, pc := range pieces {
 		r.missing = append(r.missing, pc.Extent)
 	}
+}
+
+// unreadOffloaded answers whether every piece g's record holds is offloaded:
+// a withheld unread record is then the content its ref names, so the read
+// reports the extent missing rather than failing, and it resolves as Remote
+// for as long as the device fails. A record the index holds nothing of, or
+// one whose pieces are dirty, is not offloaded: its read fails as ErrUnreadable,
+// for a missing report there would read as data loss over content whose
+// only dirty copy is the record's own.
+func (r *reading) unreadOffloaded(g recordPieces) bool {
+	pieces := r.c.index.HeldAt(r.id, g.at)
+	for _, p := range pieces {
+		if !p.Offloaded {
+			return false
+		}
+	}
+	return len(pieces) > 0
 }
 
 // byRecord groups placed by the record each piece names, in the order each

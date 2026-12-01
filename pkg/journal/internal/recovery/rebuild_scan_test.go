@@ -19,6 +19,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
@@ -670,46 +671,69 @@ func TestRunRebuildEIOEveryAttemptFailsWithUnreadableRangesNamingTheSegment(t *t
 	}
 }
 
-// TestRunRebuildASizeOrCloneSpecReadThatFailsIsUnreadableRanges: the two
-// reads the walk's own do not make — the segment's size and a clone target's
-// spec — answer a failure no attempt cleared as the unreadable range the open
-// refuses on, never as the raw I/O error. The size fault fails every open of
-// segment 2 after the attach pass's; the spec fault fails every read after
-// the attach pass's header read and the walk's two reads of the record's slot.
-func TestRunRebuildASizeOrCloneSpecReadThatFailsIsUnreadableRanges(t *testing.T) {
-	cloneSeg := func(id core.SegmentID) []byte {
-		return buildSeg(id, rec(7, func(r *raw.Record) {
-			r.Offset, r.Length = 0x100, 3
-			r.Clone = &raw.CloneBody{Share: srcShare(), File: srcFile(), Off: 0x101, AsOf: raw.Version{Counter: 9}}
-		}))
-	}
-	for _, tc := range []struct {
-		name string
-		rule kit.Rule
-		want core.SegmentRange // the range the refusal must name
-	}{
-		{"the size", kit.FailingFrom(kit.OpOpen, format.SegmentName(2), 2, 0, syscall.EIO),
-			core.SegmentRange{Segment: 2, Off: 0, Len: math.MaxInt64}},
-		{"the clone spec", kit.FailingFrom(kit.OpRead, format.SegmentName(2), 4, 0, syscall.EIO),
-			core.SegmentRange{Segment: 2, Off: format.SegmentHeaderSize + format.RecordHeaderSize, Len: 56}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newRig(t)
-			r.writeFormat()
-			r.plantSeg(2, cloneSeg(2))
-			if err := r.seam.Schedule(tc.rule); err != nil {
-				t.Fatalf("fixture: schedule: %v", err)
-			}
+// cloneSeg builds a segment holding one clone target record at the file's
+// offset 0x100, of three bytes, cloning from srcShare:srcFile at 0x101 as of
+// version 9.
+func cloneSeg(id core.SegmentID) []byte {
+	return buildSeg(id, rec(7, func(r *raw.Record) {
+		r.Offset, r.Length = 0x100, 3
+		r.Clone = &raw.CloneBody{Share: srcShare(), File: srcFile(), Off: 0x101, AsOf: raw.Version{Counter: 9}}
+	}))
+}
 
-			_, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
-			var ure *core.UnreadableRangesError
-			if !errors.As(err, &ure) {
-				t.Fatalf("Run with %s read failing got err %v, want an UnreadableRangesError", tc.name, err)
-			}
-			if !slices.Contains(ure.Ranges, tc.want) {
-				t.Errorf("Run: the refusal names ranges %v, want one to be %+v", ure.Ranges, tc.want)
-			}
-		})
+// TestRunRebuildASizeReadThatFailsIsUnreadableRanges: the segment's size, one
+// of the two reads the walk's own does not make, answers a failure no attempt
+// cleared as the unreadable range the open refuses on, never as the raw I/O
+// error. The fault fails every open of segment 2 from the attach pass's
+// second on.
+func TestRunRebuildASizeReadThatFailsIsUnreadableRanges(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, cloneSeg(2))
+	if err := r.seam.Schedule(kit.FailingFrom(kit.OpOpen, format.SegmentName(2), 2, 0, syscall.EIO)); err != nil {
+		t.Fatalf("fixture: schedule: %v", err)
+	}
+
+	_, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+	var ure *core.UnreadableRangesError
+	if !errors.As(err, &ure) {
+		t.Fatalf("Run with the size read failing got err %v, want an UnreadableRangesError", err)
+	}
+	want := core.SegmentRange{Segment: 2, Off: 0, Len: math.MaxInt64}
+	if !slices.Contains(ure.Ranges, want) {
+		t.Errorf("Run: the refusal names ranges %v, want one to be %+v", ure.Ranges, want)
+	}
+}
+
+// TestRunHoldsACloneSpecReadThatFails: a clone target's spec — the other read
+// the walk's own does not make — that no bounded attempt returns is held as
+// an unread record rather than refusing the open: its verified header names
+// the file and the extent it covers, so the rebuild skips it, the file the
+// record names serves no read until the spec reads, and the open succeeds
+// over it once the device answers again, the record held as unread on the
+// state. The fault fails exactly the spec read's own three attempts — the
+// attach pass's header read and the walk's two reads of the record's slot
+// before it pass — so every read after the bound's answers again.
+func TestRunHoldsACloneSpecReadThatFails(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, cloneSeg(2))
+	if err := r.seam.Schedule(kit.FailingFrom(kit.OpRead, format.SegmentName(2), 4, 3, syscall.EIO)); err != nil {
+		t.Fatalf("fixture: schedule: %v", err)
+	}
+
+	st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run over a spec read no attempt returned got err %v, want the open to succeed holding the record unread", err)
+	}
+	want := unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: 2, Off: format.SegmentHeaderSize,
+			Len: format.RecordSize(format.KindCloneTarget, 3)},
+		Kind: unread.HeaderOnly,
+		File: core.NewFileID(rec(uint8(format.KindCloneTarget), nil).FileID),
+	}
+	if len(st.Unread) != 1 || st.Unread[0] != want {
+		t.Errorf("Run: the held unread records are %+v, want exactly %+v", st.Unread, want)
 	}
 }
 

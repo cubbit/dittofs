@@ -17,6 +17,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
 
 // Deps is what recovery reaches the directory with. The open fills it from
@@ -150,6 +151,15 @@ type State struct {
 	// takes and the segments whose proof sync failed; the marks phase
 	// reads Reappends for its lost-tail check.
 	Proof proof
+
+	// Unread holds one ref per record the open met unread — a record whose
+	// bytes no bounded read returned while a verifying header or catalog
+	// named it. The open succeeds over them: each ref is seeded into the
+	// journal the open serves, whose unread set keeps the record's extents
+	// held, its segment suspect and its file — for a header-only record —
+	// serving no read, until a read returns its bytes. An open that refuses
+	// returns no state, so a refusal carries none of them.
+	Unread []unread.Ref
 
 	// Marks is the marks raise phase's answer: the marks themselves, the
 	// predecessor verdicts the spares phase holds takes by, and the
@@ -381,8 +391,10 @@ func Run(ctx context.Context, deps Deps, floor core.Version, expect core.Journal
 	// decision: any read the phases could not complete refuses the open
 	// before it returns State, rather than opening a journal with holes it
 	// would have to serve. The refusal names every range no bounded read
-	// completed; it is withdrawn when an unread record can be held, as the
-	// later unread set plans.
+	// completed and no record names — a header of a scanned segment, a
+	// segment header, a size or an unnamed marker — for a record a
+	// verifying header or catalog names is held as unread instead
+	// (reader.hold), and the open succeeds over it.
 	//
 	// Identity stays zero here: its rule fills it only when the caller
 	// expected no journal in particular, from the one identity every
@@ -392,6 +404,7 @@ func Run(ctx context.Context, deps Deps, floor core.Version, expect core.Journal
 	// not name, before any phase runs. So the only unreadable-format
 	// refusal that names an identity is the one ReadFormat answers, for
 	// the caller that expected none.
+	st.Unread = rd.Held()
 	ranges := rd.Unreadable()
 	if len(ranges) > 0 {
 		return State{}, &core.UnreadableRangesError{Ranges: ranges}
