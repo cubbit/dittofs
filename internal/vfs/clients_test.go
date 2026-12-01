@@ -29,18 +29,35 @@ func smbCall(c vfs.Call) vfs.Call {
 	return c
 }
 
-// calls waits up to a second for cb to have seen n callbacks, and answers
-// what it saw.
+// backstop bounds each wait on an event: far longer than any event here
+// takes, even on a loaded host, so only one that never comes reaches it.
+const backstop = 10 * time.Second
+
+// calls waits for cb to have seen n callbacks, and answers what it saw.
 func calls(t *testing.T, cb *vfstest.Callbacks, n int) []vfstest.Callback {
 	t.Helper()
-	for range 100 {
+	for end := time.Now().Add(backstop); ; time.Sleep(10 * time.Millisecond) {
 		if got := cb.Delivered(); len(got) >= n {
 			return got
 		}
-		time.Sleep(10 * time.Millisecond)
+		if time.Now().After(end) {
+			t.Fatalf("saw %d callbacks, want %d", len(cb.Delivered()), n)
+			return nil
+		}
 	}
-	t.Fatalf("saw %d callbacks, want %d", len(cb.Delivered()), n)
-	return nil
+}
+
+// settled waits for every callback fs is delivering to return, so what a
+// Callbacks has seen by then is all it is sent of them.
+func settled(t *testing.T, fs *Filesystem) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { fs.sending.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(backstop):
+		t.Fatalf("the callbacks being delivered had not returned after %v", backstop)
+	}
 }
 
 // failing is a client's path that fail answers around a Callbacks, which
@@ -50,10 +67,10 @@ func failing(fail func(context.Context, vfstest.Callback) error) (*vfstest.Callb
 	return &vfstest.CallbackFaults{Inner: cb, Fail: fail}, cb
 }
 
-// none fails if cb saw any callback within 50ms.
-func none(t *testing.T, who string, cb *vfstest.Callbacks) {
+// none fails if cb saw any callback once fs's deliveries have returned.
+func none(t *testing.T, fs *Filesystem, who string, cb *vfstest.Callbacks) {
 	t.Helper()
-	time.Sleep(50 * time.Millisecond)
+	settled(t, fs)
 	if got := cb.Delivered(); len(got) != 0 {
 		t.Errorf("%s saw %v, want nothing", who, got)
 	}
@@ -92,7 +109,7 @@ func sentAgain(t *testing.T, clock *sim.TestClock, armed, done <-chan struct{}) 
 		return true
 	case <-done:
 		return false
-	case <-time.After(10 * time.Second):
+	case <-time.After(backstop):
 		t.Fatalf("at %v the grant neither waited to be sent again nor returned", clock.Elapsed())
 		return false
 	}
@@ -114,18 +131,19 @@ func disconnect(t *testing.T, s *shares, id vfs.ClientID, sess uint64) {
 	}
 }
 
-// sentOn waits up to a second for cb to have sent n breaks, and answers
-// the session each went on.
+// sentOn waits for cb to have sent n breaks, and answers the session each
+// went on.
 func sentOn(t *testing.T, cb *vfstest.Callbacks, n int) []vfs.SessionRef {
 	t.Helper()
-	for range 100 {
+	for end := time.Now().Add(backstop); ; time.Sleep(10 * time.Millisecond) {
 		if got := breakSessions(cb); len(got) >= n {
 			return got
 		}
-		time.Sleep(10 * time.Millisecond)
+		if time.Now().After(end) {
+			t.Fatalf("sent %d breaks, want %d", len(breakSessions(cb)), n)
+			return nil
+		}
 	}
-	t.Fatalf("sent %d breaks, want %d", len(breakSessions(cb)), n)
-	return nil
 }
 
 // leased opens file for p on session sess of client cl, under lease key k
@@ -386,7 +404,7 @@ func TestADestroyedClientsPathIsDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.RecallAny(id, 0)
-	none(t, "the destroyed client", cb)
+	none(t, s.Filesystem, "the destroyed client", cb)
 }
 
 // With every open of the lease disconnected, its break names no session but
@@ -419,9 +437,11 @@ func TestAnSMBBreakOfDisconnectedOpensGoesOnlyToAnOpenersSession(t *testing.T) {
 
 // A session re-authenticated as guest is no longer one a disconnected
 // open's break goes to: the adapter's table says what it is signed in as
-// now, and with no other session of the opener the break is sent nowhere.
+// now, and with no other session of the opener the break is sent nowhere,
+// at first and when it is asked again.
 func TestABreakSkipsASessionReauthenticatedAsGuest(t *testing.T) {
-	s := newShares(t, nil, nil)
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	s := startShares(t, newFixtureOf(t, Deps{Clock: clock}), nil)
 	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
 	ctx := t.Context()
 	pc := &vfstest.Callbacks{}
@@ -433,9 +453,15 @@ func TestABreakSkipsASessionReauthenticatedAsGuest(t *testing.T) {
 	pc.SignIn(vfs.SessionRef{ID: 2}, alice.Principal)
 	disconnect(t, s, id, 1)
 	pc.SignIn(vfs.SessionRef{ID: 2}, vfs.Principal{})
+	armed := clock.Armed(grantRetry)
 	s.RecallGrant(g)
-	calls(t, pc, 1)
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-armed:
+	case <-time.After(backstop):
+		t.Fatal("a break sent nowhere did not wait a grantRetry to be asked again")
+	}
+	clock.Advance(grantRetry)
+	calls(t, pc, 2)
 	if got := breakSessions(pc); len(got) != 0 {
 		t.Errorf("the break went on sessions %v, want none", got)
 	}
@@ -571,7 +597,7 @@ func TestAFailedRecallGoesThroughTheClientsNextPath(t *testing.T) {
 	s.RecallGrant(g)
 	select {
 	case <-armed:
-	case <-time.After(10 * time.Second):
+	case <-time.After(backstop):
 		t.Fatal("a recall whose send failed did not wait a grantRetry on the filesystem's clock")
 	}
 	calls(t, lost, 1)
@@ -655,14 +681,13 @@ func TestACallbackWithNoPathIsCounted(t *testing.T) {
 func TestAFailedCallbackIsCounted(t *testing.T) {
 	s := newShares(t, nil, nil)
 	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
-	path, cb := failing(func(context.Context, vfstest.Callback) error { return errors.New("connection reset") })
+	path, _ := failing(func(context.Context, vfstest.Callback) error { return errors.New("connection reset") })
 	id, _, err := s.Connect(t.Context(), signedIn(alice.Principal, 1), smb("alice-pc", 1), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.RecallAny(id, 0)
-	calls(t, cb, 1)
-	time.Sleep(20 * time.Millisecond)
+	settled(t, s.Filesystem)
 	if n := testutil.ToFloat64(s.callbackErrors.WithLabelValues("RecallAny")); n != 1 {
 		t.Errorf("vfs_callback_errors_total{kind=RecallAny} is %v, want 1", n)
 	}
@@ -690,11 +715,11 @@ func TestARebootTellsTheEndedClientAndDropsItsPath(t *testing.T) {
 		t.Fatalf("the rebooted client saw %v, want its ID revoked", got)
 	}
 	s.RecallAny(oldID, 0)
-	time.Sleep(50 * time.Millisecond)
+	settled(t, s.Filesystem)
 	if n := len(old.Delivered()); n != 1 {
 		t.Errorf("the ended ID's path saw %d callbacks, want only its revocation", n)
 	}
-	none(t, "the new ID's path", fresh)
+	none(t, s.Filesystem, "the new ID's path", fresh)
 }
 
 // A client whose lease expired is told so through its path, which then
@@ -715,8 +740,10 @@ func TestALeaseExpiryTellsTheClientAndDropsItsPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 11 { // past the 90 s lease, one sweep at a time
-		for s.clock.Pending() == 0 {
-			time.Sleep(time.Millisecond)
+		for end := time.Now().Add(backstop); s.clock.Pending() == 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("at %v open state's sweep is not waiting on its clock", s.clock.Elapsed())
+			}
 		}
 		s.clock.Advance(10 * time.Second)
 	}
@@ -725,7 +752,7 @@ func TestALeaseExpiryTellsTheClientAndDropsItsPath(t *testing.T) {
 		t.Fatalf("the expired client saw %v, want its lease's expiry", got)
 	}
 	s.RecallAny(id, 0)
-	time.Sleep(50 * time.Millisecond)
+	settled(t, s.Filesystem)
 	if n := len(cb.Delivered()); n != 1 {
 		t.Errorf("the expired client's path saw %d callbacks, want only its expiry", n)
 	}
@@ -912,7 +939,7 @@ func TestAClientRecordKeepsItsRecoveryKind(t *testing.T) {
 		t.Fatalf("the idle host's next Connect answered %v, %v; want a new client", again, err)
 	}
 	s.RecallAny(id, 0)
-	none(t, "the idle host's ended client", old)
+	none(t, s.Filesystem, "the idle host's ended client", old)
 	if _, ok := s.reg.cb[id]; ok {
 		t.Error("the idle host's ended client keeps its path")
 	}
@@ -978,8 +1005,7 @@ func TestALockGrantUnansweredIsSentAgain(t *testing.T) {
 	}
 	w := openstate.LockWaiter{File: entity.NewFileID(), Owner: openstate.LockOwner{Client: id}, Wait: openstate.WaitCallback}
 	s.LockWaitOver(w, true)
-	calls(t, cb, 3)
-	time.Sleep(50 * time.Millisecond)
+	settled(t, s.Filesystem)
 	if n := len(cb.Delivered()); n != 3 {
 		t.Errorf("a grant unanswered twice, then answered, was sent %d times, want 3", n)
 	}
@@ -990,8 +1016,7 @@ func TestALockGrantUnansweredIsSentAgain(t *testing.T) {
 
 	silent.Store(1)
 	s.LockWaitOver(w, false)
-	calls(t, cb, 4)
-	time.Sleep(50 * time.Millisecond)
+	settled(t, s.Filesystem)
 	if n := len(cb.Delivered()); n != 4 {
 		t.Errorf("an ungranted wait's end was sent %d times, want once", n-3)
 	}
@@ -1017,6 +1042,9 @@ func TestStopEndsTheCallbacksBeingDelivered(t *testing.T) {
 	path, cb := failing(func(ctx context.Context, _ vfstest.Callback) error {
 		<-ctx.Done()
 		end()
+		// A bounded wait is the assertion: Stop gives no sign that it waits,
+		// so the callback outlasts it by 20ms, and a Stop that did not wait
+		// returns first, seeing returned false.
 		time.Sleep(20 * time.Millisecond)
 		returned.Store(true)
 		return ctx.Err()
@@ -1034,7 +1062,7 @@ func TestStopEndsTheCallbacksBeingDelivered(t *testing.T) {
 	go func() { stopped <- f.Stop() }()
 	select {
 	case <-ended:
-	case <-time.After(time.Second):
+	case <-time.After(backstop):
 		t.Fatal("Stop did not end the callback being delivered")
 	}
 	if err := <-stopped; err != nil {
@@ -1044,7 +1072,7 @@ func TestStopEndsTheCallbacksBeingDelivered(t *testing.T) {
 		t.Error("Stop returned before the callback it ended had returned")
 	}
 	f.RecallAny(id, 0)
-	time.Sleep(50 * time.Millisecond)
+	settled(t, f.Filesystem)
 	if n := len(cb.Delivered()); n != 1 {
 		t.Errorf("a callback raised after Stop was delivered: %d calls, want 1", n)
 	}
@@ -1193,7 +1221,7 @@ func TestTheLatestConnectsPathTakesTheClientsCallbacks(t *testing.T) {
 	if got := breakSessions(latest); len(got) != 1 || got[0] != (vfs.SessionRef{ID: 3}) {
 		t.Errorf("the break went to sessions %v, want 3", got)
 	}
-	none(t, "the first path", first)
+	none(t, s.Filesystem, "the first path", first)
 }
 
 // A recall carries the kind it goes to; one of a grant that is gone goes
@@ -1213,7 +1241,7 @@ func TestADelegationsRecall(t *testing.T) {
 		t.Errorf("the recall saw %v, want it to read caching, naming no session", got)
 	}
 	s.RecallGrant(openstate.CachingGrant{ID: openstate.GrantID{}, Client: id})
-	time.Sleep(50 * time.Millisecond)
+	settled(t, s.Filesystem)
 	if n := len(cb.Delivered()); n != 1 {
 		t.Errorf("a recall of a grant that is gone reached the client: %v", cb.Delivered())
 	}
@@ -1266,35 +1294,49 @@ func TestARefusedLockGrantReleasesTheLock(t *testing.T) {
 		openstate.LockOwner{Client: a.Client, Name: []byte("pid 1")}, []openstate.ByteRange{r}, openstate.Seqs{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	for range 100 {
+	for end := time.Now().Add(backstop); ; time.Sleep(10 * time.Millisecond) {
 		if _, err := lock(c, 0); err == nil {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		if time.Now().After(end) {
+			t.Fatal("the range b refused stays locked")
+		}
 	}
-	t.Error("the range b refused stays locked")
 }
 
 // A lock grant goes on being sent only while the client has Callbacks: once
 // the client ends, the grant is sent no more.
 func TestALockGrantStopsAtThePathsEnd(t *testing.T) {
-	s := newShares(t, nil, nil)
-	s.retry = time.Millisecond
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	s := startShares(t, newFixtureOf(t, Deps{Clock: clock}), nil)
 	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
 	path, cb := failing(func(context.Context, vfstest.Callback) error { return context.DeadlineExceeded })
 	id, _, err := s.Connect(t.Context(), signedIn(alice.Principal, 1), smb("alice-pc", 1), path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.LockWaitOver(openstate.LockWaiter{File: entity.NewFileID(), Owner: openstate.LockOwner{Client: id}, Wait: openstate.WaitCallback}, true)
-	calls(t, cb, 3)
-	s.ClientEnded(id, nil, openstate.RevokedLeaseExpired)
-	time.Sleep(20 * time.Millisecond)
-	n := len(cb.Delivered())
-	time.Sleep(50 * time.Millisecond)
-	if m := len(cb.Delivered()); m != n {
-		t.Errorf("the grant was sent %d times more after the client ended", m-n)
+	done := grantOnce(t, s, clock, id)
+	if !resent(t, clock, done) {
+		t.Fatal("an unanswered grant was not sent a second time")
 	}
+	s.ClientEnded(id, nil, openstate.RevokedLeaseExpired)
+	if resent(t, clock, done) {
+		t.Fatal("once the client ended its grant is still sent")
+	}
+	if n := grants(cb); n != 2 {
+		t.Errorf("the ended client's grant was sent %d times, want 2", n)
+	}
+}
+
+// grants is how many lock grants cb saw.
+func grants(cb *vfstest.Callbacks) int {
+	n := 0
+	for _, c := range cb.Delivered() {
+		if c.Method == "LockWaitOver" {
+			n++
+		}
+	}
+	return n
 }
 
 // A break that finds no session to go on is asked again: alice's only
@@ -1345,7 +1387,6 @@ func TestAFailedBreakThroughIncomparableCallbacksIsSentAgain(t *testing.T) {
 	g := leased(t, s, id, alice.Principal, 1, entity.NewFileID(), 1)
 	s.RecallGrant(g)
 	calls(t, rec, 1)
-	time.Sleep(20 * time.Millisecond)
 	disconnect(t, s, id, 1)
 	sentOn(t, rec, 2)
 	if got := breakSessions(rec); len(got) != 2 || got[1] != (vfs.SessionRef{ID: 2}) {
