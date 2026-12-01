@@ -228,8 +228,8 @@ func TestARestartNoticeEndsARecordUnderZeroWithItsShare(t *testing.T) {
 	}
 }
 
-// A notice client that closes its last open, or whose first lock is refused,
-// holds nothing and keeps no record (D5).
+// A notice client that closes its last open, or whose first lock or first
+// open is refused, holds nothing and keeps no record.
 func TestANoticeClientHoldingNothingKeepsNoRecord(t *testing.T) {
 	f := newCounted(t)
 	file := anyFile()
@@ -251,6 +251,17 @@ func TestANoticeClientHoldingNothingKeepsNoRecord(t *testing.T) {
 	if n := f.records(t); n != before {
 		t.Errorf("after a host's first lock was refused: %d client records, want %d", n, before)
 	}
+	w := f.caller(t, smb("pc"))
+	held := f.mustOpen(t, w, file, OpenRequest{Access: rd, Deny: wr})
+	before = f.records(t)
+	oc := f.connectAs(t, notice("o", 3))
+	if _, err := f.open(oc, file, OpenRequest{Access: wr, Owner: owner(oc, "share")}); !errors.Is(err, ErrShareViolation) {
+		t.Fatalf("the refused host's first open: %v, want ErrShareViolation", err)
+	}
+	if n := f.records(t); n != before {
+		t.Errorf("after a host's first open was refused: %d client records, want %d", n, before)
+	}
+	f.close(t, w, held)
 }
 
 // A TestLock with a zero client needs no record: it reports another host's
