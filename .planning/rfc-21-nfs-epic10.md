@@ -146,7 +146,7 @@ cited by number and title and not copied.
 | rule 3, observability follows RFC 25 and RFC 20 §10 | T10.2, T10.6 | no recorder in NFS code; `nfs_cb_path_down_total` waits as §1.2 says; no log line or attribute added here carries a client address, a file handle or a principal (RFC 25 §5.4) |
 | rule 4, profiling: leaks, allocations and contention | T10.2, T10.3, T10.9 | every loopback test starts with `adaptertest.CheckLeaks`; a back channel's slot table is shared by every recall to its client, so T10.2 reports its mutex profile under 16 concurrent sends; no codec gate applies, since the callback program carries no `READ`, `WRITE` or `GETATTR` |
 | rule 5, public interface and internals, at the layer that consumes a value ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | a recall asserted on the `CB_COMPOUND` bytes the client's connection receives; a delegation on the `OPEN` reply the client decodes; path down on the `SEQUENCE` reply; `ChannelDown` on the next `OPEN`'s answer, not only on the record |
-| rule 6, known failures shrink | none | no `pynfs`, `cthon04` or `nfstest` test runs before the cutover; pynfs's `DELEG*` tests under NFSv4.0 and its `GET_DIR_DELEGATION` tests stay on RFC 21 §13's known-divergence list; nfstest's `delegation` module under NFSv4.0 and pynfs `nfs4.1` `DELEG24` and `DELEG25` are not on it, named in §9 (gap 6, Q5) |
+| rule 6, known failures shrink | none | no `pynfs`, `cthon04` or `nfstest` test runs before the cutover; pynfs's `DELEG*` tests under NFSv4.0 and its `GET_DIR_DELEGATION` tests stay on RFC 21 §13's known-divergence list; nfstest's `delegation` module under NFSv4.0 and pynfs `nfs4.1` `DELEG24` and `DELEG25` join it in batch two's RFC 21 pull request (gap 6, Q5) |
 | rule 7, v2 ignores v1 | all | nothing from `develop`'s delegation or callback code; the back channel follows RFC 8881 §2.10 and §20 and RFC 21 §3.4 |
 | rule 8, real dependencies for properties of those dependencies | T10.1, T10.2, T10.4 | `CB_COMPOUND` golden files cut from knfsd's capture, or written by hand from RFC 8881 §20, never vectors the encoder under test made; real TCP over loopback for the back channel |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T10.2, T10.3, T10.4, T10.5, T10.6, T10.8 | RFC 21 §5.3's `decision:` notes, no delegations for NFSv4.0 and no directory delegations, at `OPEN`'s want mapping and `GET_DIR_DELEGATION`'s handler; the `decision:` markers §4 names; `internal/vfs/clients.go`'s `decision:` rewritten (T10.5) |
@@ -371,10 +371,10 @@ so that subtasks and tests can cite them.
   ACE (from memory). No marker: RFC 8881 gives no default for these fields, and each value is the
   one that promises the client nothing (no limit to honour, no access decided locally), which the
   `delegation` function's doc comment says.
-- **D8. `WANT_DELEGATION` is `NFS4ERR_NOTSUPP`. Pending the user's answer** (Q3). Appendix D has it
+- **D8. `WANT_DELEGATION` is `NFS4ERR_NOTSUPP`. Decided** (Q3, its recommended option (a), by Lucian on 1 Dec 2026 under Marco's agreement to each epic's recommended option; batch two's RFC 21 pull request writes RFC 21 §5.3's sentence). Appendix D has it
   "answered as this RFC says of each", but RFC 21 says nothing of it. Its row points at E5's one
   not-supported handler (T5.8). Prior art: RFC 8881 makes the operation optional, and knfsd does not
-  serve it (from memory). The document's pull request proposes the sentence for RFC 21 §5.3.
+  serve it (from memory). Batch two's RFC 21 pull request writes the sentence in RFC 21 §5.3.
 - **D9. `GET_DIR_DELEGATION` makes one service call, `GetAttr` of the current filehandle, and
   reads nothing from it.** RFC 20 §4.10 admits a share on every service call naming a handle and
   at no point of entry, so an operation that made no call would never meet the share's state, its
@@ -932,7 +932,7 @@ internal/adapter/adaptertest/nfsclient/
     its error mapped by the table, then answering `GDD4_UNAVAIL`, `will_signal_deleg_avail` false
     (D9), and RFC 21 §5.3's `decision:` on directory delegations.
   - `WANT_DELEGATION`'s row in `ops/v4`'s members' table, pointing at E5's not-supported handler
-    (D8, under Q3); both rows `Versions` 1 and 2, so NFSv4.0 meets `NFS4ERR_OP_ILLEGAL`.
+    (D8, Q3); both rows `Versions` 1 and 2, so NFSv4.0 meets `NFS4ERR_OP_ILLEGAL`.
   - The handler row of an NFSv4 lock met during a recall, and the loopback row of the grant budget.
   Consumed by E16.
 - **Acceptance criteria:**
@@ -1014,9 +1014,10 @@ A suggestion only: one pull request per subtask works as well; PR 4 and PR 5 can
 
 ## 9. Open points
 
-Questions pending the user's answer, but for Q1, Q2 and Q4, decided by Lucian on 30 Nov 2026 under Marco's agreement to each epic's recommended option: each took its
-recommended option, and batch two's RFC 17 pull request makes their RFC 17 and RFC 14 text. Each
-recommended option is written in place above.
+Every question is decided, each taking its recommended option under Marco's agreement to each
+epic's recommended option: Q1, Q2 and Q4 by Lucian on 30 Nov 2026, batch two's RFC 17 pull request
+making their RFC 17 and RFC 14 text, and Q3 and Q5 by Lucian on 1 Dec 2026, batch two's RFC 21 pull
+request making their RFC 21 text. Each recommended option is written in place above.
 
 - **Q1. How `CB_RECALL` names its file** (D1). **Decided: (a).** RFC 17 §3.2's `RecallGrant` hands a `CachingGrant`
   whose `File` is a `FileID`, and the adapter cannot mint a handle.
@@ -1054,7 +1055,7 @@ recommended option is written in place above.
     this node's own knowledge, another node's report left to the cluster's parts.
   - (c) `SEQUENCE` reads `Record` every time: exact and within RFC 21 §11.4 as written, one store
     read per compound.
-- **Q3. `WANT_DELEGATION`'s answer** (D8). RFC 21 Appendix D says "answered as this RFC says", and
+- **Q3. `WANT_DELEGATION`'s answer** (D8). **Decided: (a).** RFC 21 Appendix D says "answered as this RFC says", and
   RFC 21 does not say.
   - (a) **Recommended:** `NFS4ERR_NOTSUPP` through E5's one handler, with the sentence "`WANT_DELEGATION`
     is not supported: a client asks for a delegation with `OPEN`'s want flags" proposed for RFC 21
@@ -1086,7 +1087,9 @@ recommended option is written in place above.
   - (b) The adapter keeps each delegation stateid's type from the `OPEN` that offered it and refuses
     the write itself; no RFC 17 change, but a per-stateid map in the adapter that a stateid moved to
     another node does not carry, the same objection as Q1 (b).
-- **Q5. pynfs `nfs4.1` `DELEG24` and `DELEG25`.** Both expect a `CB_GETATTR` when a second client
+- **Q5. pynfs `nfs4.1` `DELEG24` and `DELEG25`.** **Decided** (Q5, its recommended option (a), by
+  Lucian on 1 Dec 2026 under Marco's agreement to each epic's recommended option; batch two's RFC 21
+  pull request adds the §13 row, with RFC 21 §5.3's sentence that no `CB_GETATTR` is sent). Both expect a `CB_GETATTR` when a second client
   sends `GETATTR` on a write-delegated file, and give up early unless the server supports the
   `open_arguments` attribute (pynfs `st_delegation.py`, `_testCbGetattr`). This epic sends only
   `CB_SEQUENCE`, `CB_RECALL` and `CB_RECALL_ANY`, RFC 21 says nothing of `CB_GETATTR`, and §13's
@@ -1158,6 +1161,5 @@ opened before E9's PR 1; T10.3's `pkg/vfs` change waits for it (rule 11). Q2's o
 `ChannelDown` in RFC 14 §11.3 and RFC 17 §3.2 in that same pull request, and Q4's option (a) its
 RFC 17 §3.1 sentence, `StateError` `OpenMode`, with RFC 14 §11.3's `ErrOpenMode`. Batch two's one
 RFC 21 pull request carries Q2's RFC 21 §3.4 sentence on the flag's staleness, Q4's amended §13 row
-with the §11.5 row mapping `OpenMode` to `NFS4ERR_OPENMODE`, and gap 6's widened §13 row. Q3's
-RFC 21 §5.3 sentence and, under Q5 (a), Q5's §13 row are not in it: both questions are still
-pending.
+with the §11.5 row mapping `OpenMode` to `NFS4ERR_OPENMODE`, gap 6's widened §13 row, Q3's RFC 21
+§5.3 sentence, and Q5's §13 row with §5.3's sentence that no `CB_GETATTR` is sent.
