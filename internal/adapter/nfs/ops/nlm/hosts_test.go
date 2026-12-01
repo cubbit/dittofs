@@ -27,6 +27,8 @@ func TestEachRowsRole(t *testing.T) {
 		procTest:    {"NLM_TEST", core.RoleNone},
 		procLock:    {"NLM_LOCK", core.RoleNone},
 		procUnlock:  {"NLM_UNLOCK", core.RoleRelease},
+		procShare:   {"NLM_SHARE", core.RoleNone},
+		procUnshare: {"NLM_UNSHARE", core.RoleNone},
 		procFreeAll: {"NLM_FREE_ALL", core.RoleNone},
 	}
 	ops := Table(&Handlers{}).Ops

@@ -1,0 +1,267 @@
+package nfs
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
+)
+
+// NLM's share procedures and the fsh4_mode and fsh4_access values the tests
+// below send, written from RFC 1813 sections 6.1.4 and 6.2.
+const (
+	nlmShare   = 20
+	nlmUnshare = 21
+
+	denyNone  = 0 // fsm_DN
+	denyWrite = 2 // fsm_DW
+	accRead   = 1 // fsa_R
+	accWrite  = 2 // fsa_W
+)
+
+// shareArgs is an nlm4_shareargs from h: the cookie, the nlm4_share of fh, oh,
+// mode and access, and reclaim false.
+func (h *host) shareArgs(fh []byte, oh string, mode, access uint32) []byte {
+	b := opaque(cookie)
+	b = append(b, opaque([]byte(h.name))...)
+	b = append(b, opaque(fh)...)
+	b = append(b, opaque([]byte(oh))...)
+	return append(b, words(mode, access, 0)...)
+}
+
+// shareCall sends SHARE or UNSHARE and answers its status, failing t unless
+// the nlm4_shareres carries its sequence after it.
+func (h *host) shareCall(t *testing.T, proc uint32, fh []byte, oh string, mode, access uint32) uint32 {
+	t.Helper()
+	s, rest := h.do(t, proc, h.shareArgs(fh, oh, mode, access))
+	if len(rest) != 4 {
+		t.Fatalf("procedure %d answered %x after its status, want the sequence word alone", proc, rest)
+	}
+	return s
+}
+
+func (h *host) share(t *testing.T, fh []byte, oh string, mode, access uint32) uint32 {
+	t.Helper()
+	return h.shareCall(t, nlmShare, fh, oh, mode, access)
+}
+
+func (h *host) unshare(t *testing.T, fh []byte, oh string, mode, access uint32) uint32 {
+	t.Helper()
+	return h.shareCall(t, nlmUnshare, fh, oh, mode, access)
+}
+
+// smb is a call of an SMB client connected on the rig's service, made on the
+// service directly, as the SMB adapter makes its opens.
+func (g *nlmRig) smb(t *testing.T) vfs.Call {
+	t.Helper()
+	var proto vfs.Protocol
+	var recovery vfs.RecoveryKind
+	if err := proto.UnmarshalText([]byte("smb")); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovery.UnmarshalText([]byte("reconnect")); err != nil {
+		t.Fatal(err)
+	}
+	c := g.mem.Admin()
+	c.Caps = vfs.SMBCaps
+	c.Session = vfs.SessionRef{ID: 1}
+	id, _, err := g.mem.Connect(t.Context(), c, vfs.ClientInfo{Protocol: proto, Name: []byte("pc"), Boot: [8]byte{1}, Recovery: recovery}, &vfstest.Callbacks{})
+	if err != nil {
+		t.Fatalf("the SMB client's Connect: %v", err)
+	}
+	c.Client = id
+	return c
+}
+
+// smbOpen opens fh as c with access and deny, and closes it again when
+// granted: it answers whether the open was granted, failing t on any refusal
+// but a deny mode's.
+func (g *nlmRig) smbOpen(t *testing.T, c vfs.Call, fh []byte, access, deny vfs.Access) bool {
+	t.Helper()
+	r, err := g.mem.Open(t.Context(), c, vfs.OpenRequest{H: fh, Disposition: vfs.OpenExisting, Access: access, Deny: deny})
+	if errors.Is(err, vfs.ErrShareViolation) {
+		return false
+	}
+	if err != nil {
+		t.Fatalf("the SMB open: %v", err)
+	}
+	if _, err := g.mem.Close(t.Context(), c, r.Ref, vfs.Seqs{}); err != nil {
+		t.Fatalf("the SMB close: %v", err)
+	}
+	return true
+}
+
+// A SHARE denying write refuses an SMB open for write and lets one for read
+// through, and its UNSHARE lifts it; a SHARE asking write against an SMB
+// open denying write is NLM4_DENIED. A repeated SHARE is one open, which one
+// UNSHARE closes, and the host then keeps no record.
+func TestAShareConflictsWithAnotherProtocolsDenyMode(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
+
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("SHARE denying write answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "SHARE", vfs.OpConnect, vfs.OpOpen)
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("the repeated SHARE answered %d, want NLM4_GRANTED", s)
+	}
+	if g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was granted against the SHARE denying write")
+	}
+	if !g.smbOpen(t, smb, g.f, vfs.ReadData, 0) {
+		t.Error("an SMB open for read was refused by a SHARE denying only write")
+	}
+	g.rec.Reset()
+	if s := a.unshare(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("UNSHARE answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "UNSHARE", vfs.OpClose)
+	if !g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was refused after the UNSHARE")
+	}
+	if g.recorded(t, addrA, "hostA") {
+		t.Error("the host keeps a record after the UNSHARE of all it held")
+	}
+
+	r, err := g.mem.Open(t.Context(), smb, vfs.OpenRequest{H: g.f, Disposition: vfs.OpenExisting, Access: vfs.ReadData, Deny: vfs.WriteData})
+	if err != nil {
+		t.Fatalf("the SMB open denying write: %v", err)
+	}
+	if s := a.share(t, g.f, "oh", denyNone, accWrite); s != nlmDenied {
+		t.Errorf("SHARE asking write against an SMB open denying write answered %d, want NLM4_DENIED", s)
+	}
+	if _, err := g.mem.Close(t.Context(), smb, r.Ref, vfs.Seqs{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A second SHARE that the first denies, from another host, is NLM4_DENIED.
+func TestASecondShareTheFirstDeniesIsDenied(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	b := g.host(t, addrB, "hostB")
+
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("A's SHARE answered %d, want NLM4_GRANTED", s)
+	}
+	if s := b.share(t, g.f, "oh", denyNone, accWrite); s != nlmDenied {
+		t.Errorf("B's SHARE asking write against A's denying it answered %d, want NLM4_DENIED", s)
+	}
+}
+
+// A SHARE from a host that has locked nothing, then its LOCK under its real
+// state: the LOCK adopts the record the SHARE made, so the deny mode is
+// still held, and the UNSHARE after it lifts it through the share table.
+func TestAShareOutlivesTheHostsFirstLock(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
+
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("SHARE answered %d, want NLM4_GRANTED", s)
+	}
+	if s := a.lock(t, lk{fh: g.g, svid: 1, oh: "o", off: 0, n: 10}, 7, false); s != nlmGranted {
+		t.Fatalf("LOCK under state 7 answered %d, want NLM4_GRANTED", s)
+	}
+	if g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Fatal("an SMB open for write was granted after the host's first LOCK ended its SHARE")
+	}
+	g.rec.Reset()
+	if s := a.unshare(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("UNSHARE answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "UNSHARE after the LOCK", vfs.OpClose)
+	if !g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was refused after the UNSHARE")
+	}
+}
+
+// A FREE_ALL under a state other than the record's ends the host's share
+// reservations with its record.
+func TestAFreeAllEndsTheHostsShares(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
+
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("SHARE answered %d, want NLM4_GRANTED", s)
+	}
+	a.freeAll(t, "hostA", 3)
+	if !g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was refused after the host's FREE_ALL")
+	}
+	if g.recorded(t, addrA, "hostA") {
+		t.Error("the host keeps a record after its FREE_ALL")
+	}
+}
+
+// After the adapter is stopped and started over the same service, the
+// host's UNSHARE, a miss in the new adapter's tables, finds the open its
+// SHARE took through the service and closes it.
+func TestAnUnshareAfterAnAdapterRestartLiftsTheDenyMode(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("SHARE answered %d, want NLM4_GRANTED", s)
+	}
+
+	g.restart(t)
+	a = g.host(t, addrA, "hostA")
+	if g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Fatal("an SMB open for write was granted after the adapter restart, before the UNSHARE")
+	}
+	g.rec.Reset()
+	if s := a.unshare(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("UNSHARE after the adapter restart answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "UNSHARE after the adapter restart", vfs.OpConnect, vfs.OpOpen, vfs.OpClose)
+	if !g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was refused after the UNSHARE through the restarted adapter")
+	}
+}
+
+// A restart notice under the record's own state, here a FREE_ALL, keeps the
+// record and the host's share table entry, so its UNSHARE after it closes
+// the open through the entry.
+func TestAnUnshareAfterANoticeUnderTheSameStateLiftsTheDenyMode(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("SHARE answered %d, want NLM4_GRANTED", s)
+	}
+	if s := a.lock(t, lk{fh: g.g, svid: 1, oh: "o", off: 0, n: 10}, 5, false); s != nlmGranted {
+		t.Fatalf("LOCK under state 5 answered %d, want NLM4_GRANTED", s)
+	}
+	a.freeAll(t, "hostA", 5)
+	if g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Fatal("an SMB open for write was granted after a FREE_ALL under the record's own state")
+	}
+	g.rec.Reset()
+	if s := a.unshare(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("UNSHARE answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "UNSHARE after the notice", vfs.OpClose)
+	if !g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was refused after the UNSHARE")
+	}
+}
+
+// An UNSHARE from a host with no record is NLM4_GRANTED with no call past
+// the lookup, and writes no record.
+func TestAnUnshareFromAnUnknownHostWritesNoRecord(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+
+	if s := a.unshare(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Errorf("UNSHARE from an unknown host answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "UNSHARE from an unknown host", vfs.OpConnect)
+	if g.recorded(t, addrA, "hostA") {
+		t.Error("UNSHARE from an unknown host wrote a record")
+	}
+}

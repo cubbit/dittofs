@@ -18,7 +18,7 @@ func (h *Handlers) lock(ctx context.Context, r *core.Request, a nlm4LockArgs) (v
 	if err != nil {
 		return void{}, err
 	}
-	return void{}, h.asHost(ctx, r, a.Lock.CallerName, &a.State, func(cl vfs.ClientID) error {
+	return void{}, h.asHost(ctx, r, a.Lock.CallerName, &a.State, false, func(cl vfs.ClientID) error {
 		req.Owner.Client = cl
 		_, err := h.VFS.Lock(ctx, r.Call, vfs.Anonymous(a.Lock.FH), req)
 		return err

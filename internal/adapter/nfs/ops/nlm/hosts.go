@@ -14,12 +14,14 @@ import (
 
 // Handlers is what NLM's handlers share: the service every procedure calls,
 // the constructor of the callbacks value Connect registers for a host (RFC 20
-// section 3.3), and the node's host table (hosts.go).
+// section 3.3), the node's host table (hosts.go) and its share table
+// (share.go).
 type Handlers struct {
 	VFS       vfs.Service
 	Callbacks func(vfs.ClientID, vfs.Protocol) vfs.Callbacks
 
-	hosts hosts
+	hosts  hosts
+	shares shares
 }
 
 // recoverNotice is the recovery kind of an NLM host: its loss of state is
@@ -32,8 +34,8 @@ const recoverNotice vfs.RecoveryKind = 4
 
 // hosts is the node's host table: each NLM host's client Name, its source
 // address and caller_name (protocol.NLMHostName), with the ClientID and NSM state
-// its last Connect here got. Only LOCK carries a state, so TEST and UNLOCK
-// find their client here. It is a cache of the name's current ID, never of
+// its last Connect here got. Only LOCK carries a state, so TEST, UNLOCK,
+// SHARE and UNSHARE find their client here. It is a cache of the name's current ID, never of
 // the record: a call passes the ID, which the service refuses StaleClient
 // once stale, and the handler then connects the host afresh.
 //
@@ -78,20 +80,25 @@ func (t *hosts) drop(name []byte) {
 }
 
 // dropIf drops name's entry when it was connected under a state other than
-// state, judged under the table's lock: a notice under the state the entry
-// holds ended nothing, so the entry still names the host's live client.
-func (t *hosts) dropIf(name []byte, state uint32) {
+// state, judged under the table's lock, and answers the client it named: a
+// notice under the state the entry holds ended nothing, so the entry still
+// names the host's live client.
+func (t *hosts) dropIf(name []byte, state uint32) (vfs.ClientID, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if e, ok := t.m[string(name)]; ok && e.state != state {
-		delete(t.m, string(name))
+	e, ok := t.m[string(name)]
+	if !ok || e.state == state {
+		return 0, false
 	}
+	delete(t.m, string(name))
+	return e.id, true
 }
 
 // asHost runs call, one service call, as the host caller names from the
 // request's source address, with r.Call.Client set to the host's client: a
 // LOCK, whose state is given, connects the host under it first; any other
-// call finds its client in the host table, or through the service. A call
+// call finds its client in the host table, or through the service, where
+// create, a SHARE's, makes the host's record under state 0 if it has none. A call
 // refused StaleClient connects the host afresh and runs once more; a
 // StaleClient met again is answered NLM4_DENIED_GRACE_PERIOD, never
 // NLM4_DENIED (RFC 21 section 6.1). A host with no record here runs call
@@ -103,13 +110,13 @@ func (t *hosts) dropIf(name []byte, state uint32) {
 // refused before its handler, so it connects nothing. The table does not
 // hold, so the request is never re-driven from Resolve. Overturned when
 // Resolve takes a context.
-func (h *Handlers) asHost(ctx context.Context, r *core.Request, caller []byte, state *uint32, call func(vfs.ClientID) error) error {
+func (h *Handlers) asHost(ctx context.Context, r *core.Request, caller []byte, state *uint32, create bool, call func(vfs.ClientID) error) error {
 	name, err := protocol.NLMHostName(caller, r.Call.Identity.Client)
 	if err != nil {
 		return err
 	}
 	for retry := false; ; retry = true {
-		cl, err := h.client(ctx, r, caller, name, state, retry)
+		cl, err := h.client(ctx, r, caller, name, state, create, retry)
 		if err != nil {
 			return err
 		}
@@ -123,19 +130,19 @@ func (h *Handlers) asHost(ctx context.Context, r *core.Request, caller []byte, s
 
 // client is the host's ClientID: connected under state when it is given,
 // else the table's entry. A miss, or an entry gone stale, connects under
-// state 0 with ClientInfo.Existing set, which finds the name's current
-// record, whatever state it holds, and creates none: a host with no record
-// is client 0, and its entry goes. A miss so never runs with a zero client
-// while the host holds something here, after an adapter stop and start
-// included, and a call that leaves nothing held writes no record.
-func (h *Handlers) client(ctx context.Context, r *core.Request, caller, name []byte, state *uint32, stale bool) (vfs.ClientID, error) {
+// state 0, which finds the name's current record, whatever state it holds;
+// with create unset ClientInfo.Existing is set, so it creates none: a host
+// with no record is client 0, and its entry goes. A miss so never runs with
+// a zero client while the host holds something here, after an adapter stop
+// and start included, and a call that leaves nothing held writes no record.
+func (h *Handlers) client(ctx context.Context, r *core.Request, caller, name []byte, state *uint32, create, stale bool) (vfs.ClientID, error) {
 	if state != nil {
 		return h.connect(ctx, r, caller, name, *state, false)
 	}
 	if e, ok := h.hosts.get(name); ok && !stale {
 		return e.id, nil
 	}
-	id, err := h.connect(ctx, r, caller, name, 0, true)
+	id, err := h.connect(ctx, r, caller, name, 0, !create)
 	if errors.Is(err, vfs.ErrNotFound) {
 		h.hosts.drop(name)
 		return 0, nil
