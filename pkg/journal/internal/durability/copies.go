@@ -330,6 +330,13 @@ func (d *Durability) useCopy(st *stream, c Corruption, cp copyEntry) (CorruptOut
 // extent answers whether the record is in flight at all, and zero when it
 // synced or is gone. It changes nothing, and a layer not started holds no
 // record in flight and answers synced.
+//
+// ponytail: this is syncedAt's linear walk over the ledger, the pending
+// windows, the lost set and the moves taken a third time, for each stale
+// piece of a record — a stale drop asks once per record it cut, never per
+// piece, so the walk runs once per record and stays off any write path, but
+// a profile of a mark over many records showing it is the cue to index a
+// stream's in-flight records by their place.
 func (d *Durability) LossFactsAt(file core.FileID, r index.RecordAt) (synced bool, ext core.Extent, inFlight bool) {
 	st := d.streamOf(file)
 	if st == nil {

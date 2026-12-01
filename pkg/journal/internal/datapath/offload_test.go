@@ -77,10 +77,12 @@ func TestMarkOffloadedBelowHalfSetsTheBitsAndAppendsNoRecord(t *testing.T) {
 }
 
 // TestMarkOffloadedAgainOverMarkedContentAppendsNoRecord pins the decision at
-// the marked-nothing rule: a mark over content whose bits are set answers
-// nothing marked, and appends no record for it — so a bit a below-half mark
-// set in memory, which never drew a record, is not counted by a later mark
-// either, and stands in memory until a crash loses it.
+// the marked-nothing rule: a mark over content whose bits are set finds
+// nothing newly set, answers nothing marked and appends no record for it —
+// so a bit a below-half mark set in memory, which never drew a record, is
+// not counted by a mark later however far the headroom has recovered, and
+// the bits stand relieved in memory until a crash loses them, exactly what
+// the below-half rule promises of its own bits.
 func TestMarkOffloadedAgainOverMarkedContentAppendsNoRecord(t *testing.T) {
 	c, _, s, f := atTheLimit(t)
 	v := c.Index().AsOf(f)

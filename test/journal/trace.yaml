@@ -262,7 +262,7 @@ rfc28 / 4.2 / C / "foreign segment":
 rfc28 / 4.2 / C / "version floor":
   tests: [TestRFC28C_VersionFloor]
 rfc28 / 4.2 / C / "stale extent":
-  tests: [TestRFC28C_StaleExtent, TestRFC28C_StaleExtentDroppedAtMark, TestRFC28C_StaleDropOfUnsyncedContent]
+  tests: [TestRFC28C_StaleExtent, TestRFC28C_StaleExtentDroppedAtMark, TestRFC28C_StaleDropOfASyncedRecordWhole, TestRFC28C_StaleDropOfUnsyncedContent]
 rfc28 / 4.2 / C / "unidentified directory":
   tests: [TestRFC28C_UnidentifiedDirectory]
 rfc28 / 4.2 / C / "journal gone":

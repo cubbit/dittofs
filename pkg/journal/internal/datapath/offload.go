@@ -1,7 +1,9 @@
 package datapath
 
 import (
+	"cmp"
 	"context"
+	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -66,36 +68,102 @@ func (c *Core) MarkOffloaded(ctx context.Context, s *Share, id core.FileID, exte
 	// made: refusing it for a cancelled caller would leave the loss unreported
 	// and unowed. Overturned by a caller that must learn a stale record did
 	// not reach the disk.
-	for _, p := range stale {
-		synced, ext, inFlight := c.dur.LossFactsAt(id, p.Record)
+	//
+	// One loss per record the drop cut, named by its whole header extent
+	// while the record is still in flight and by its contiguous dropped runs
+	// once synced: the drop takes the record whole, and recovery withholds
+	// the loss's seq whole whatever its extent names, so the runs carry what
+	// the caller's markers and events need, never more.
+	for _, g := range staleRecords(stale) {
+		synced, ext, inFlight := c.dur.LossFactsAt(id, g.record)
 		l := durability.Loss{
-			Share:     s.Tag,
-			File:      id,
-			Extent:    p.Extent,
-			Version:   p.Version,
-			Seq:       p.Seq,
-			Reason:    core.LossStale,
-			Offloaded: p.Offloaded,
-			Synced:    synced,
+			Share:   s.Tag,
+			File:    id,
+			Version: g.version,
+			Seq:     g.seq,
+			Reason:  core.LossStale,
+			Synced:  synced,
 		}
 		if inFlight {
 			// decision: a record still in flight is named by its whole
-			// header extent, not by the piece the mark clipped. Naming the
-			// whole record is exact rather than wide: every piece of a record
-			// shares its version, so the whole record is below the ref's
-			// oldest when the mark found any of it so, and no unsynced loss
-			// reaches past the record it names. It also names what the
-			// window failure's own loss would — that loss's piece-take keys
-			// on the record's header extent, and only the same key makes the
-			// piece-take see the two as one — though the drop needs neither:
-			// the loss record's own sync resolves the record's window, so
-			// the window's failure that would append it is resolved before
-			// it can. Overturned by a loss rule keyed on the piece alone.
-			l.Extent = ext
+			// header extent, exact rather than wide: no unsynced loss reaches
+			// past the record it names, and the loss that a failure of this
+			// record's window would append — a failure that can reach the
+			// append only when this loss record could not append at all, its
+			// own sync otherwise resolving the window — takes the same key
+			// where no piece of the record is left for it to name per piece.
+			// Where the window's failure does name a piece, both events
+			// stand: the same span is reported a redundant second time, the
+			// safe direction, a refetch, never a missing report. Overturned by
+			// a loss rule keyed on the record alone.
+			l.Extent, l.Offloaded = ext, g.offloaded
+			_, _ = c.dur.Lose(context.Background(), l)
+			continue
 		}
-		_, _ = c.dur.Lose(context.Background(), l)
+		for _, r := range g.runs {
+			l.Extent, l.Offloaded = r.extent, r.offloaded
+			_, _ = c.dur.Lose(context.Background(), l)
+		}
 	}
 	return err
+}
+
+// staleRun is one contiguous run of one record's stale-dropped pieces, with
+// the offloaded bit they carry: a bit split by an earlier mark separates one
+// record's pieces into runs of one bit each.
+type staleRun struct {
+	extent    core.Extent
+	offloaded bool
+}
+
+// staleGroup is one record the stale drop cut whole: its record's sequence
+// number, place and version, and the contiguous runs of the pieces dropped,
+// in offset order, each with the offloaded bit its pieces had.
+type staleGroup struct {
+	seq     core.Seq
+	record  index.RecordAt
+	version core.Version
+	runs    []staleRun
+
+	// offloaded is any of the group's pieces' offloaded bits.
+	offloaded bool
+}
+
+// staleRecords groups the pieces a stale drop cut, one group per record,
+// sorting by record and offset and merging the pieces that touch into single
+// runs while their offloaded bits agree. A record with a gap — content
+// between two of its drops that another record holds — keeps one run on
+// each side of the gap.
+func staleRecords(stale []index.Piece) []staleGroup {
+	slices.SortFunc(stale, func(a, b index.Piece) int {
+		return cmp.Or(cmp.Compare(a.Seq, b.Seq), cmp.Compare(a.Extent.Off, b.Extent.Off))
+	})
+	var gs []staleGroup
+	for _, p := range stale {
+		if n := len(gs); n > 0 && gs[n-1].seq == p.Seq {
+			g := &gs[n-1]
+			last := &g.runs[len(g.runs)-1]
+			if p.Offloaded == last.offloaded && p.Extent.Off == last.extent.Off+last.extent.Len {
+				last.extent.Len += p.Extent.Len
+				continue
+			}
+			g.runs = append(g.runs, staleRun{extent: p.Extent, offloaded: p.Offloaded})
+			continue
+		}
+		gs = append(gs, staleGroup{
+			seq:     p.Seq,
+			record:  p.Record,
+			version: p.Version,
+			runs:    []staleRun{{extent: p.Extent, offloaded: p.Offloaded}},
+		})
+	}
+	for i := range gs {
+		gs[i].offloaded = gs[i].runs[0].offloaded
+		for _, r := range gs[i].runs[1:] {
+			gs[i].offloaded = gs[i].offloaded || r.offloaded
+		}
+	}
+	return gs
 }
 
 // markOffloadedLocked does MarkOffloaded's marks and stale drops under the

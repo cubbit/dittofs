@@ -596,9 +596,14 @@ func (s *heldSet) unmark(e core.Extent, newest core.Version) int {
 // which the lift's rules, not this sweep, own.
 func (s *heldSet) markSweep(e core.Extent, oldest, newest core.Version) (stale []Piece, n int, top core.Version) {
 	s.work = s.work[:0]
+	var drop []core.Seq
+	seen := map[core.Seq]bool{}
 	s.visit(e, func(p Piece) bool {
 		if p.Version.Compare(oldest) < 0 {
-			stale = append(stale, clip(p, e))
+			if !seen[p.Seq] {
+				seen[p.Seq] = true
+				drop = append(drop, p.Seq)
+			}
 			return true
 		}
 		if !p.Offloaded && p.Version.Compare(newest) <= 0 {
@@ -615,10 +620,35 @@ func (s *heldSet) markSweep(e core.Extent, oldest, newest core.Version) (stale [
 	for _, q := range s.work {
 		s.put(q)
 	}
-	for _, p := range stale {
-		s.cutSeq(p.Extent, p.Seq)
+	for _, seq := range drop {
+		// decision: the drop takes the record whole, though the caller named
+		// only part of it. Every piece of a record shares its version, so a
+		// piece below oldest makes its record's every held piece stale, and
+		// recovery withholds the named seq whole in any case — a runtime cut
+		// of the named part alone would disagree with the reopen, silently
+		// losing the rest for the caller's own bytes. The stale list carries
+		// every piece the cut took, so the caller's losses report the whole
+		// drop. Overturned by a recovery that clips a stale loss to the
+		// extent it names, as it clips a superseded one.
+		for _, q := range s.piecesOfSeq(seq) {
+			stale = append(stale, q)
+			s.cutSeq(q.Extent, q.Seq)
+		}
 	}
 	return stale, n, top
+}
+
+// piecesOfSeq returns the held pieces of record seq, whole and unclipped, in
+// offset order.
+func (s *heldSet) piecesOfSeq(seq core.Seq) []Piece {
+	var out []Piece
+	s.visit(whole, func(p Piece) bool {
+		if p.Seq == seq {
+			out = append(out, p)
+		}
+		return true
+	})
+	return out
 }
 
 // unmarkAll clears the offloaded bit of every marked piece inside e and

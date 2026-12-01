@@ -167,3 +167,34 @@ func TestMarkOffloadedRefusesAnotherSharesFile(t *testing.T) {
 		t.Fatalf("a refused mark left the bits %v, want %v", got, want)
 	}
 }
+
+// TestMarkOffloadedDropsARecordWhole pins the whole-record rule: a stale drop
+// of one piece of a record takes the record's every held piece — they share
+// its version — and returns them all, so the caller's losses can report the
+// whole drop, which is what recovery's withhold of the named seq takes.
+func TestMarkOffloadedDropsARecordWhole(t *testing.T) {
+	ix := New(1 << 20)
+	writeRetained(t, ix, write(0, 8, rec(1, 0), 5))
+	if _, _, _, err := ix.MarkOffloaded(testTag, testFile, []core.Extent{ext(2, 4)}, ver(5), ver(5)); err != nil {
+		t.Fatalf("split the record's bit: %v", err)
+	}
+
+	stale, _, hd, err := ix.MarkOffloaded(testTag, testFile, []core.Extent{ext(0, 1)}, ver(6), ver(7))
+	if err != nil {
+		t.Fatalf("mark a byte of the record stale: %v", err)
+	}
+	want := []Piece{
+		{Extent: ext(0, 2), Record: rec(1, 0), Version: ver(5), Seq: 5, Tag: testTag},
+		{Extent: ext(2, 4), Record: rec(1, 0), Skip: 2, Version: ver(5), Seq: 5, Tag: testTag, Offloaded: true},
+		{Extent: ext(6, 2), Record: rec(1, 0), Skip: 6, Version: ver(5), Seq: 5, Tag: testTag},
+	}
+	if !slices.Equal(stale, want) {
+		t.Fatalf("stale = %+v, want the record's every piece %+v", stale, want)
+	}
+	if hd.HeldBytes != -8 {
+		t.Fatalf("delta.HeldBytes = %d, want -8: the whole record is gone", hd.HeldBytes)
+	}
+	if _, ok := ix.Lookup(testFile, 0); ok {
+		t.Fatal("the record's first half is still held, want the whole record dropped")
+	}
+}
