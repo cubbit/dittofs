@@ -17,8 +17,9 @@ func TestZeroSettingsReadsZero(t *testing.T) {
 	}
 }
 
-// A printed or logged Settings shows none of its chunk-ID key's bytes, in any
-// verb or slog handler.
+// A printed or logged Settings shows its target and none of its chunk-ID key's
+// bytes, under every fmt verb, by value or by pointer, and in both slog
+// handlers.
 func TestSettingsPrintsNoChunkIDKey(t *testing.T) {
 	var key [32]byte
 	for i := range key {
@@ -29,17 +30,18 @@ func TestSettingsPrintsNoChunkIDKey(t *testing.T) {
 	var text, js bytes.Buffer
 	slog.New(slog.NewTextHandler(&text, nil)).Info("settings", "s", s)
 	slog.New(slog.NewJSONHandler(&js, nil)).Info("settings", "s", s)
-	outputs := map[string]string{
-		"%v":        fmt.Sprintf("%v", s),
-		"%+v":       fmt.Sprintf("%+v", s),
-		"%#v":       fmt.Sprintf("%#v", s),
-		"slog text": text.String(),
-		"slog json": js.String(),
+	outputs := map[string]string{"slog text": text.String(), "slog json": js.String()}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d"} {
+		outputs[verb] = fmt.Sprintf(verb, s)
+		outputs["&"+verb] = fmt.Sprintf(verb, &s)
 	}
 	// The hex needles run past 16 digits, longer than any 64-bit address,
 	// so the address the key and the table print as never matches one.
-	needles := []string{"165 165", "a5a5a5a5a5a5a5a5a5a5", "A5A5A5A5A5A5A5A5A5A5", "0xa5, 0xa5", "paWl"}
+	needles := []string{"165 165", "a5a5a5a5a5a5a5a5a5a5", "A5A5A5A5A5A5A5A5A5A5", "a5 a5 a5", "A5 A5 A5", "0xa5, 0xa5", "\\xa5\\xa5", "paWl"}
 	for form, out := range outputs {
+		if !strings.Contains(out, "1048576") {
+			t.Errorf("Settings printed as %s: got %q, want its target 1048576 shown", form, out)
+		}
 		for _, n := range needles {
 			if strings.Contains(out, n) {
 				t.Errorf("Settings printed as %s: got %q, want no chunk-ID key bytes (%q)", form, out, n)

@@ -98,7 +98,7 @@ func startKDC(ctx context.Context, dir, host, password string, port int, out str
 func (k *kdc) stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	_ = exec.CommandContext(ctx, "docker", "rm", "-f", k.name).Run()
+	_ = command(ctx, "docker", "rm", "-f", k.name).Run()
 	select {
 	case <-k.exited:
 	case <-time.After(stopGrace):
