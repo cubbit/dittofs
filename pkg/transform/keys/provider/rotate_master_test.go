@@ -137,7 +137,11 @@ func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
 	create(t, p, records, enc1, r.store, true)
 	create(t, p, records, enc2, r.store, true)
 	create(t, p, records, plain, r.store, false)
-	create(t, p, records, other, uuid.New(), true)
+	// The other configuration's namespace is made by its own provider: one
+	// provider serves one configuration's namespaces.
+	otherConf := r
+	otherConf.store = uuid.New()
+	create(t, otherConf.provider(t, configOf(a, nil, a.pass)), records, other, otherConf.store, true)
 	// A destroyed record keeps the master key its wrap named.
 	gone := Row{Kind: keys.KindDataKey, ID: "gone", State: stateDestroyed, Record: p.record(fingerprint(key32(3)), a.id[:], nil)}
 	if err := p.update(ctx, enc1, func([]Row) ([]Row, error) { return []Row{gone}, nil }); err != nil {
@@ -836,4 +840,36 @@ func TestRewrapKeysDoNotAlias(t *testing.T) {
 	if rewrapKey(a) == rewrapKey(b) {
 		t.Errorf("rewrapKey of ID %q record %q = rewrapKey of ID %q record %q, want them apart", a.ID, a.Record, b.ID, b.Record)
 	}
+}
+
+// A provider whose Store names another store than its namespaces' lists
+// none of them, only the namespaces whose record is gone: a drop of the key
+// file wrapping a namespace it has served is refused all the same, naming
+// that namespace, and the key file stays held. A walk that trusts the
+// listing alone passes the drop check and strands the namespace's records.
+func TestADropUnderAWrongStoreIsRefused(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	ns := entity.NewNamespaceID()
+	create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+
+	wrong := r
+	wrong.store = uuid.New()
+	p := wrong.provider(t, configOf(a, nil, a.pass))
+	if err := p.Open(ctx, ns); err != nil {
+		t.Fatalf("Open of namespace %s: %v", ns, err)
+	}
+
+	want := fmt.Sprintf("namespace %s whose keys this provider serves is not listed", ns)
+	if err := p.Reconfigure(ctx, configOf(b, nil, b.pass)); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Reconfigure dropping A under a wrong Store = %v, want a refusal containing %q", err, want)
+	}
+	if got := p.kf.current().id; got != a.id {
+		t.Errorf("after the refused drop: current key %x, want A %x", got, a.id)
+	}
+	currentIDs(t, p, ns, encryptingKinds)
 }

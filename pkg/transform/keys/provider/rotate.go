@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -216,6 +217,17 @@ func (p *Provider) anyStale(ns entity.NamespaceID, rows []Row, primary []byte) (
 // removes them, if re-wrapping a deleted namespace's keys must ever be
 // avoided.
 //
+// The walk fails closed on a namespace this provider has loaded keys for
+// that the listing leaves out while it still holds records: a Store naming
+// another store lists only the namespaces whose record is gone, and a walk
+// over it would pass a drop check over records it never read.
+//
+// decision: the cross-check sees only the namespaces loaded since start, so
+// a fresh provider whose cache is empty, under a wrong Store, still walks
+// too little and a drop check passes. The walk at open time, which loads
+// every namespace of the configuration, closes it; until then this catches a
+// mis-wired Store on any provider that has served a namespace.
+//
 // ponytail: loads every namespace of the configuration, one Load each, for
 // every master-key rotation and every Reconfigure that drops a key file.
 // Index the records by master key ID when a rotation over the namespaces
@@ -225,13 +237,46 @@ func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows
 	if err != nil {
 		return fmt.Errorf("provider: list the namespaces of the configuration: %w", err)
 	}
+	if err := p.listsServed(ctx, nss); err != nil {
+		return err
+	}
+	foreign := 0
 	for _, ns := range nss {
 		rows, err := p.records.Load(ctx, ns)
 		if err != nil {
 			return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
 		}
+		if owned, err := p.ownsAny(ns, rows); err == nil && !owned {
+			foreign++
+		}
 		if err := fn(ns, rows); err != nil {
 			return err
+		}
+	}
+	p.log.DebugContext(ctx, "walked the namespaces of the configuration", "store", fmt.Sprintf("%x", p.store), "namespaces", len(nss), "not_owned", foreign)
+	return nil
+}
+
+// listsServed refuses nss, a listing of the configuration's namespaces, when
+// it leaves out a namespace whose keys this provider has loaded and whose
+// records are not gone: a drained namespace may stay cached, and holds
+// nothing a walk must reach.
+func (p *Provider) listsServed(ctx context.Context, nss []entity.NamespaceID) error {
+	p.cache.mu.RLock()
+	var missing []entity.NamespaceID
+	for ns := range p.cache.sets {
+		if !slices.Contains(nss, ns) {
+			missing = append(missing, ns)
+		}
+	}
+	p.cache.mu.RUnlock()
+	for _, ns := range missing {
+		rows, err := p.records.Load(ctx, ns)
+		if err != nil {
+			return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		}
+		if len(rows) > 0 {
+			return fmt.Errorf("provider: namespace %s whose keys this provider serves is not listed under store %x", ns, p.store)
 		}
 	}
 	return nil
