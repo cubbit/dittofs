@@ -622,6 +622,12 @@ func dirtyCandidates(held []index.Piece, retained []index.Retained, through core
 	})
 	var out []dirtyCandidate
 	var blocked []core.Extent
+	// decision: bytes a newer candidate blocks stay withheld even when the
+	// caller later pin-refuses that newer candidate, so the older overlap is
+	// carried by nothing this call. The withheld bytes stay dirty and a
+	// later call offers them, at whichever version leads then; carrying the
+	// older piece's copy instead would fence the newer content out of every
+	// later offer's byte range with a version the caller never chose.
 	for _, cd := range cands {
 		for _, at := range subtract(blocked, cd.cd.p.Extent) {
 			out = append(out, dirtyCandidate{at: at, p: cd.cd.p, retained: cd.retained})

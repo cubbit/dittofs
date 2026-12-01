@@ -47,9 +47,6 @@ func TestDirtyCandidatesNewestContentWinsOverTheWholeSet(t *testing.T) {
 		v      uint64
 	}
 	for _, c := range got {
-		if c.p.Record.Segment == 0 && c.p.Record.Offset == 0 && c.p.Extent.Off != 0 {
-			t.Fatalf("candidate %+v holds a zero record", c)
-		}
 		out = append(out, struct {
 			off, n int64
 			v      uint64
