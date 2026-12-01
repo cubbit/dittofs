@@ -176,7 +176,8 @@ func TestASecondShareTheFirstDeniesIsDenied(t *testing.T) {
 
 // A SHARE from a host that has locked nothing, then its LOCK under its real
 // state: the LOCK adopts the record the SHARE made, so the deny mode is
-// still held, and the UNSHARE after it lifts it through the share table.
+// still held, and the UNSHARE after it lifts it through the share table,
+// whose entry goes with it, so a repeated UNSHARE takes the miss's path.
 func TestAShareOutlivesTheHostsFirstLock(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -199,6 +200,11 @@ func TestAShareOutlivesTheHostsFirstLock(t *testing.T) {
 	if !g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
 		t.Error("an SMB open for write was refused after the UNSHARE")
 	}
+	g.rec.Reset()
+	if s := a.unshare(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("a repeated UNSHARE answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "a repeated UNSHARE, its entry gone", vfs.OpOpen, vfs.OpClose)
 }
 
 // A FREE_ALL under a state other than the record's ends the host's share

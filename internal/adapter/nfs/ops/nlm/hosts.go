@@ -46,11 +46,11 @@ const recoverNotice vfs.RecoveryKind = 4
 //
 // ponytail: one entry per host connected, dropped only by the host's own
 // FREE_ALL under another state, or by a call that finds the host has no
-// record, and replaced by its next LOCK or by each SHARE, so an entry whose client the
-// service ended otherwise stays until the host's next call meets
-// StaleClient, and an idle host's entry lasts as long as the adapter. Drop
-// entries on the Revoked that ends their client, and bound the table, if host
-// churn shows.
+// record, and replaced by its next LOCK or by a SHARE that finds another
+// client, so an entry whose client the service ended otherwise stays until
+// the host's next call meets StaleClient, and an idle host's entry lasts as
+// long as the adapter. Drop entries on the Revoked that ends their client,
+// and bound the table, if host churn shows.
 type hosts struct {
 	mu sync.Mutex
 	m  map[string]hostEntry

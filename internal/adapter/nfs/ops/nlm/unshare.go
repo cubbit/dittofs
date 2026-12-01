@@ -29,6 +29,13 @@ import (
 // instant before its Close. Overturned if an open asking nothing is ever
 // judged against deny modes or grants, then by a lookup of an owner's open
 // by file in the service.
+//
+// ponytail: the miss's path closes whatever open the owner holds on the
+// file, so an UNSHARE resend that races a new SHARE of the same owner and
+// file closes the new SHARE's open; its entry stays, and the next UNSHARE's
+// Close, refused StateBadState, drops it. Close only the open the table named
+// when the service can close an owner's open by its reference alone, if a
+// client is seen resending an UNSHARE across its own next SHARE.
 func (h *Handlers) unshare(ctx context.Context, r *core.Request, a nlm4ShareArgs) (shareReply, error) {
 	req, err := shareReq(&a.Share)
 	if err != nil {

@@ -311,8 +311,8 @@ that subtasks and tests can cite them.
   `CANCEL`, `SHARE` and `UNSHARE` cannot `Connect` with a guessed one. Each `Connect` the adapter
   makes records the host's `Name` with the `ClientID` and state it got, in memory; a call naming no
   state looks the host up there and connects afresh on `StaleClient` (R21), but a `SHARE` connects
-  every time, under state 0 (RFC 21 §6.2), and its entry is replaced by each `SHARE` too. The table is not the
-  record: a miss is any host this adapter has not connected since it started, which includes a host
+  every time, under state 0 (RFC 21 §6.2), and replaces the entry when it finds another client. The
+  table is not the record: a miss is any host this adapter has not connected since it started, which includes a host
   whose locks the service kept across an adapter stop and start or a `Reconfigure`, so a miss never
   runs with a zero `Client` (an `UNLOCK` would find nothing, be answered `NLM4_GRANTED` and leave
   the lock held). Every miss connects under state 0, which a live host never sends, but only a
