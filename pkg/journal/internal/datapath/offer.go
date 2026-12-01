@@ -1,0 +1,874 @@
+package datapath
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"sync"
+	"sync/atomic"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
+)
+
+// Capture names one file to offload and Through, the version the caller's own
+// existence commit for it covered. Nothing above Through is offered.
+type Capture struct {
+	ID      core.FileID
+	Through core.Version
+}
+
+// OfferedExtent is one extent of an offer, with the content version of its
+// bytes and the stamp of that version: the cut its existence commit read.
+// Stamped is false only for a version whose stamp was lost, refused or never
+// recorded; it is offered all the same.
+//
+// decision: no stamp is recorded yet, so every extent is offered with Stamped
+// false — the answer the lost-stamp rule itself gives, which the offload
+// commit rebuilds born from. A lookup of the file's stamps replaces the
+// constant once Stamp's records land, from the store they keep per version.
+type OfferedExtent struct {
+	Extent  core.Extent
+	Version core.Version
+	Cut     core.SnapshotCut
+	Stamped bool
+}
+
+// Offer is a frozen view of one file's dirty content, as OffloadMany's
+// callback sees it: the dirty extents offered each with its version, the
+// offloaded neighbours widen asked for, the bounds of their versions, and the
+// reader the callback reads offered bytes through. The journal package's
+// Offer carries the public documentation; this one carries the placements
+// that reader serves from.
+type Offer struct {
+	ID         core.FileID
+	Dirty      []OfferedExtent
+	Neighbours []core.Held
+	Superseded []OfferedExtent
+	Oldest     core.Version
+	Newest     core.Version
+	Offered    io.ReaderAt
+}
+
+// offerPins is the journal's book of the segments running offers pin, once per
+// segment however many offers pin it, bounded by the RFC's fixed constants.
+// Each pinned segment is held two ways beside this book: out of a repack
+// pass's selection, through the selector's own pin set, and out of the
+// retirement worker's reach, through a liveness pin, so a segment an offer
+// reads from is neither moved nor unlinked while the callback runs.
+//
+// decision: mu is unranked, as the selector's pin set's own decision names: a
+// pin asks, with mu held, whether a pass has already selected the segment, and
+// that answer walks the selector's mutex. Nothing of this core holds a ranked
+// lock while taking mu. Overturned by an offer whose pin must be taken from
+// inside a ranked lock domain.
+type offerPins struct {
+	mu   sync.Mutex
+	refs map[core.SegmentID]int
+	// pins is the selector's pin set, wired by the core's constructor; nil
+	// pins nothing and never refuses, the zero Core's own guard. tracker is
+	// the liveness tracker of the same core, and may be nil for the same
+	// reason.
+	pins    *reclaim.Pins
+	tracker *reclaim.Tracker
+	// total is len(refs), published at each change so Stats reads no lock:
+	// the gauge the RFC names PinnedSegments.
+	total atomic.Int64
+}
+
+func newOfferPins(pins *reclaim.Pins, tracker *reclaim.Tracker) *offerPins {
+	return &offerPins{refs: map[core.SegmentID]int{}, pins: pins, tracker: tracker}
+}
+
+// pin holds seg for one offer, counting it once per segment across every
+// running offer, and answers whether the offer may take an extent from it.
+// own says the offer already pinned seg, ownCount is the distinct segments it
+// pinned so far, and first says the extent in hand is the call's first taken,
+// which always fits. A repack pass that has selected the segment refuses the
+// pin: the extent is left to a later call, or taken from the record's copy
+// once the pass has repointed it.
+//
+// decision: the per-offer bound and the journal-wide one are constants of the
+// implementation, not settings. The first lets one offer gather a default
+// 4 MiB block of 64 KiB extents even when every extent sits in its own
+// segment; the second lets four such offers run at once. Neither is measured;
+// both are settled by measurement once offers run beside repack on a journal
+// held at its limit, where pins keep repack from retiring segments often
+// enough that blocks fall short of their target.
+func (p *offerPins) pin(seg core.SegmentID, own bool, ownCount int, first bool) bool {
+	if p == nil {
+		return true // the zero Core's guard: nothing pins, everything fits
+	}
+	if own {
+		// A segment the offer already pinned never counts against a bound.
+		return true
+	}
+	if ownCount >= core.OfferPins {
+		return false
+	}
+	p.mu.Lock()
+	if n := p.refs[seg]; n > 0 {
+		p.refs[seg] = n + 1
+		p.mu.Unlock()
+		return true
+	}
+	if !first && int(p.total.Load()) >= core.JournalPins {
+		p.mu.Unlock()
+		return false
+	}
+	selected := p.pins.Pin(seg)
+	if !selected {
+		p.mu.Unlock()
+		return false
+	}
+	p.refs[seg]++
+	p.total.Store(int64(len(p.refs)))
+	p.mu.Unlock()
+	// The liveness pin is raised after the count, in a window in which a
+	// retirement worker re-checking the segment finds the pin not yet up.
+	// The index still counted the offer's records when the call assembled,
+	// so the worker reaches that window only over a removal racing the
+	// assembly, and the placements the offer then reads fail as a segment
+	// gone — naming what the caller itself removed. Overturned by a caller
+	// that deletes the file it offloads during the assembly often enough to
+	// need the guarantee held, which would take this under the counting lock.
+	if p.tracker != nil {
+		p.tracker.Pin(seg)
+	}
+	return true
+}
+
+// unpin takes one offer's pin of seg back, whatever the pin was taken through.
+// An unpinned segment changes nothing.
+func (p *offerPins) unpin(seg core.SegmentID) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	n, ok := p.refs[seg]
+	if !ok || n <= 0 {
+		p.mu.Unlock()
+		return
+	}
+	if n > 1 {
+		p.refs[seg] = n - 1
+		p.mu.Unlock()
+		return
+	}
+	delete(p.refs, seg)
+	p.total.Store(int64(len(p.refs)))
+	p.mu.Unlock()
+	if p.tracker != nil {
+		p.tracker.Unpin(seg)
+	}
+	p.pins.Unpin(seg)
+}
+
+// offerPlacement is one extent the offer reads through, frozen when the
+// assembly gathered it: the file extent, the record holding its bytes, where
+// in that record's payload the extent starts, and the version and sequence
+// number the record's header must carry to serve it.
+type offerPlacement struct {
+	extent  core.Extent
+	at      index.RecordAt
+	skip    uint32
+	version core.Version
+	seq     core.Seq
+	dirty   bool // a dirty offering, as against a widened neighbour
+	// bad says the assembly read this placement's record whole and it did
+	// not verify: the corruption rule has decided on it, and a read of it
+	// fails with ErrCorrupt rather than serving a byte.
+	bad bool
+}
+
+// offerFile is one captured file's frozen offer, derived from its placements:
+// the dirty extents offered and the neighbours widen asked for, both in offset
+// order, with the bounds of their versions. The placements, not a later index
+// answer, are what the reader honours while the callback runs: a write or a
+// removal changes what ReadAt serves, never what a read over them returns.
+type offerFile struct {
+	id             core.FileID
+	served         []offerPlacement
+	oldest, newest core.Version
+}
+
+// offloadCall is one OffloadMany call: the bounds shared across its captured
+// files and their frozen offers. It lives for the callback's lifetime alone;
+// every segment it pinned is unpinned once the callback has returned.
+type offloadCall struct {
+	c   *Core
+	s   *Share
+	ctx context.Context
+	// remaining is the dirty bytes the call may still offer; negative means
+	// no bound, which is what a limit of zero or less reads as.
+	remaining int64
+	widen     int64
+	// first says no extent was taken yet: the call's first always fits.
+	first bool
+	// pinned are the segments the call took first, one entry per segment.
+	pinned []core.SegmentID
+	ended  *atomic.Bool
+	files  map[core.FileID]*offerFile
+}
+
+// errOfferedVerify is the sentinel a record read that came back with a
+// verdict other than verified answers the unread set's Try with, so the
+// caller tells a record that does not verify — the corruption rule's — from a
+// read that returned no bytes. Try marks the range unread either way, which
+// for a record the corruption rule is deciding on is exact.
+var errOfferedVerify = errors.New("datapath: the offered record does not verify")
+
+// OffloadMany offers the dirty content of the captured files in one callback
+// through s's share, and marks what the callback reports offloaded. It is the
+// offer machinery of RFC 1 §3.3; the journal package's OffloadMany carries
+// the full contract. Per captured file: only held extents whose offloaded bit
+// is unset and whose version is at or below the capture's Through are
+// offered, in offset order, the limit bounding the dirty bytes across the
+// files, an extent larger than what remains offered as a prefix ending at the
+// limit. A widen above zero carries the offloaded neighbours contiguous with
+// an offered dirty extent, up to widen bytes each side.
+//
+// The offered records are synced before the callback is called, and the
+// segments holding them pinned until it returns: no more than 64 a call, no
+// more than 256 journal-wide among running calls, a segment a running repack
+// pass has selected never pinned, and the call's first extent always fitting.
+// A record the journal met unread is tried apart when the offer assembles: it
+// is carried when it reads now and left to a later call when it does not,
+// failing no other part.
+func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit, widen int64, fn func(ctx context.Context, offers []Offer, report func(id core.FileID, offloaded []core.Extent) error) error) error {
+	exit, err := beginCall(ctx, s)
+	if err != nil {
+		return err
+	}
+	defer exit()
+	// The tag check runs over the whole call before anything is offered,
+	// pinned or synced: a file of another share's is refused before the
+	// call's own shape is looked at, claiming nothing.
+	for _, f := range files {
+		if err := c.checkTag(s, f.ID); err != nil {
+			return err
+		}
+	}
+
+	oc := &offloadCall{
+		c: c, s: s, ctx: ctx, remaining: limit, widen: widen, first: true,
+		ended: &atomic.Bool{}, files: map[core.FileID]*offerFile{},
+	}
+	if oc.remaining <= 0 {
+		// decision: a limit of zero or less bounds nothing. A bound of zero
+		// would empty every offer while dirty content remains, which no
+		// caller of an offload wants read as "offer nothing": the caller
+		// that wants nothing does not call.
+		oc.remaining = -1
+	}
+	offers := make([]Offer, 0, len(files))
+	syncIDs := make([]core.FileID, 0, len(files))
+	for _, f := range files {
+		of := oc.assemble(f)
+		offers = append(offers, oc.public(of))
+		if len(of.served) > 0 {
+			syncIDs = append(syncIDs, f.ID)
+		}
+	}
+	defer oc.release()
+
+	// The offered records are synced before the callback is called, so a
+	// crash while the callback runs cannot lose the bytes it was offered.
+	if len(syncIDs) > 0 {
+		if _, err := c.Sync(ctx, s, syncIDs...); err != nil {
+			return err
+		}
+	}
+	err = fn(ctx, offers, func(id core.FileID, offloaded []core.Extent) error {
+		return oc.report(id, offloaded)
+	})
+	oc.ended.Store(true)
+	return err
+}
+
+// assemble gathers one captured file's offer: the dirty extents at or below
+// the capture's Through that the call's limit and pins still admit, the
+// neighbours widen asks for beside them, and the placements they read
+// through. It takes no lock: the entry read is a copy, and what races it — a
+// write, a removal, a repack's repoint — changes what ReadAt serves, never
+// this snapshot.
+//
+// A retained piece a write above Through superseded is offered too, as the
+// file's live content at or below the caller's existence commit: the newer
+// write's existence has not committed, so the older bytes still are the ones
+// that count (RFC 1 §3.3). Its offloaded bit is the report's to set with the
+// held pieces'.
+func (oc *offloadCall) assemble(cap Capture) *offerFile {
+	c := oc.c
+	id, through := cap.ID, cap.Through
+	f := &offerFile{id: id}
+	held := c.index.Held(id)
+
+	// The dirty extents, in offset order, until the limit is spent. A prefix
+	// cut at the limit ends the offer with an artificial bound and its tail
+	// left dirty; an extent whose segment a running repack pass has selected
+	// or a pin bound refuses is passed over for a later call.
+	dirty := make([]offerPlacement, 0, 8)
+	for _, e := range held {
+		cut := false
+		if e.Extent.Len <= 0 || e.Offloaded || e.Version.Compare(through) > 0 {
+			continue
+		}
+		if oc.remaining == 0 {
+			break // the limit is spent: the rest stays dirty for a later call
+		}
+		p := e
+		if oc.remaining > 0 && p.Extent.Len > oc.remaining {
+			p.Extent.Len = oc.remaining
+			cut = true
+		}
+		if !oc.pin(p.Record.Segment) {
+			continue
+		}
+		if oc.remaining > 0 {
+			oc.remaining -= p.Extent.Len
+		}
+		dirty = append(dirty, offerPlacement{
+			extent: p.Extent, at: p.Record, skip: p.Skip, version: p.Version, seq: p.Seq, dirty: true,
+		})
+		if cut {
+			break
+		}
+	}
+	// The live content a write above Through superseded: the retained pieces
+	// at or below Through whose superseder is above it. Higher versions come
+	// first, so where two retained pieces overlap the newer one's bytes are
+	// the ones carried, and a part an earlier placement already carries is
+	// left out. The pieces count against the limit like the held ones, and
+	// the call's pins bind them the same way.
+	if oc.remaining != 0 {
+		retained := c.index.Retained(id)
+		slices.SortStableFunc(retained, func(a, b index.Retained) int { return b.Version.Compare(a.Version) })
+		carried := make([]core.Extent, 0, len(dirty)+8)
+		for i := range dirty {
+			carried = append(carried, dirty[i].extent)
+		}
+		slices.SortFunc(carried, func(a, b core.Extent) int { return cmp.Compare(a.Off, b.Off) })
+		cut := false
+		for _, r := range retained {
+			if cut {
+				break
+			}
+			if r.Extent.Len <= 0 || r.Offloaded || r.Version.Compare(through) > 0 || r.By.Compare(through) <= 0 {
+				continue
+			}
+			if oc.remaining == 0 {
+				break
+			}
+			for _, at := range subtract(carried, r.Extent) {
+				if oc.remaining == 0 {
+					break
+				}
+				if oc.remaining > 0 && at.Len > oc.remaining {
+					at.Len = oc.remaining
+					cut = true
+				}
+				if !oc.pin(r.Record.Segment) {
+					continue
+				}
+				if oc.remaining > 0 {
+					oc.remaining -= at.Len
+				}
+				dirty = append(dirty, offerPlacement{
+					extent: at, at: r.Record,
+					skip: r.Skip + uint32(at.Off-r.Extent.Off), version: r.Version, seq: r.Seq, dirty: true,
+				})
+				i, _ := slices.BinarySearchFunc(carried, at, func(c, x core.Extent) int { return cmp.Compare(c.Off, x.Off) })
+				carried = slices.Insert(carried, i, at)
+				if cut {
+					break
+				}
+			}
+		}
+	}
+	f.served = append(f.served, dirty...)
+
+	// The widen: the offloaded neighbours contiguous with an offered dirty
+	// extent, up to widen bytes each side of it, chained outward through
+	// pieces that touch. A piece short of what remains of the budget is
+	// taken as the part of it the budget still covers.
+	neigh := map[int64]offerPlacement{}
+	if oc.widen > 0 {
+		for i := range dirty {
+			d := &dirty[i]
+			lo, hi := d.extent.Off, d.extent.Off+d.extent.Len
+
+			// Left: the offloaded piece whose end is the dirty extent's
+			// start, then the piece whose end starts that one.
+			for budget := oc.widen; budget > 0; {
+				var n index.Piece
+				found := false
+				for i := range held {
+					e := &held[i]
+					if !e.Offloaded || e.Extent.Len <= 0 || e.Extent.Off+e.Extent.Len != lo {
+						continue
+					}
+					n, found = *e, true
+					break
+				}
+				if !found {
+					break
+				}
+				take := min(n.Extent.Len, budget)
+				sub := core.Extent{Off: n.Extent.Off + n.Extent.Len - take, Len: take}
+				lo = sub.Off
+				budget -= take
+				addNeighbour(neigh, offerPlacement{
+					extent: sub, at: n.Record,
+					skip: n.Skip + uint32(sub.Off-n.Extent.Off), version: n.Version, seq: n.Seq,
+				})
+			}
+
+			// Right: the offloaded piece whose start is the dirty extent's
+			// end, outward the same way.
+			for budget := oc.widen; budget > 0; {
+				var n index.Piece
+				found := false
+				for i := range held {
+					e := &held[i]
+					if !e.Offloaded || e.Extent.Len <= 0 || e.Extent.Off != hi {
+						continue
+					}
+					n, found = *e, true
+					break
+				}
+				if !found {
+					break
+				}
+				take := min(n.Extent.Len, budget)
+				sub := core.Extent{Off: hi, Len: take}
+				hi += take
+				budget -= take
+				addNeighbour(neigh, offerPlacement{
+					extent: sub, at: n.Record,
+					skip: n.Skip + uint32(sub.Off-n.Extent.Off), version: n.Version, seq: n.Seq,
+				})
+			}
+		}
+	}
+	for _, n := range neigh {
+		f.served = append(f.served, n)
+	}
+	slices.SortFunc(f.served, func(a, b offerPlacement) int { return cmp.Compare(a.extent.Off, b.extent.Off) })
+
+	// The version bounds over everything carried.
+	for i := range f.served {
+		v := f.served[i].version
+		if i == 0 || v.Compare(f.oldest) < 0 {
+			f.oldest = v
+		}
+		if v.Compare(f.newest) > 0 {
+			f.newest = v
+		}
+	}
+
+	// Every carried record is read whole and verified here, before the call
+	// syncs and calls the callback: a record that does not verify goes to
+	// the corruption rule, and its placements are carried as bad ones a
+	// read fails on, so no byte of it is ever served; a record the journal
+	// met unread is tried apart, and one whose bytes no read returns is left
+	// out of the offer with its bytes staying dirty. No other part of the
+	// offer fails. The corruption rule runs before the call's sync, so the
+	// loss it publishes is one the sync waits out and reads back once the
+	// call returns.
+	oc.verify(f)
+
+	oc.files[id] = f
+	return f
+}
+
+// verify reads every record the offer carries whole, before the callback is
+// called. A record that does not verify is handed to the corruption rule and
+// its placements are marked bad, which a read fails on with ErrCorrupt; a
+// record the journal met unread is tried apart through the unread set, which
+// clears the mark of one that reads now, and a record whose bytes no read
+// returned — unread or not — is dropped from the offer, its bytes staying
+// dirty for a later call. The version bounds follow the placements that stay.
+func (oc *offloadCall) verify(f *offerFile) {
+	c := oc.c
+	st := c.streams.For(f.id)
+	byRecord := map[index.RecordAt][]index.Placed{}
+	for i := range f.served {
+		p := &f.served[i]
+		byRecord[p.at] = append(byRecord[p.at], placedOf(*p))
+	}
+	dropped := map[index.RecordAt]bool{}
+	bad := map[index.RecordAt]bool{}
+	for at, pieces := range byRecord {
+		read := func() ([]byte, error) {
+			bp := recordBufs.Get().(*[]byte)
+			defer recordBufs.Put(bp)
+			return c.readOffered(oc.ctx, st, f.id, at, pieces, bp)
+		}
+		if c.unread.Unread(unread.Ref{
+			SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset), Len: format.RecordHeaderSize},
+			Kind:         unread.Content, File: f.id,
+		}) {
+			// The record has failed a read before: it gets one attempt, and
+			// the set clears its mark if this one returns its bytes.
+			_, err := c.unread.Try(oc.ctx, unread.Ref{
+				SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset), Len: format.RecordHeaderSize},
+				Kind:         unread.Content, File: f.id,
+			}, func() ([]byte, error) {
+				payload, err := read()
+				if errors.Is(err, core.ErrCorrupt) {
+					// The corruption rule has run: the record itself failed,
+					// not the attempt to reach it.
+					return nil, errOfferedVerify
+				}
+				return payload, err
+			})
+			switch {
+			case err == nil:
+			case errors.Is(err, errOfferedVerify):
+				bad[at] = true
+			default:
+				dropped[at] = true
+			}
+			continue
+		}
+		if _, err := read(); err != nil {
+			if errors.Is(err, core.ErrCorrupt) {
+				bad[at] = true
+			} else {
+				dropped[at] = true
+			}
+		}
+	}
+	if len(bad) == 0 && len(dropped) == 0 {
+		return
+	}
+	f.served = slices.DeleteFunc(f.served, func(p offerPlacement) bool { return dropped[p.at] })
+	for i := range f.served {
+		if bad[f.served[i].at] {
+			f.served[i].bad = true
+		}
+	}
+	if len(f.served) == 0 {
+		f.oldest, f.newest = core.Version{}, core.Version{}
+		return
+	}
+	f.oldest, f.newest = f.served[0].version, f.served[0].version
+	for i := range f.served {
+		v := f.served[i].version
+		if v.Compare(f.oldest) < 0 {
+			f.oldest = v
+		}
+		if v.Compare(f.newest) > 0 {
+			f.newest = v
+		}
+	}
+}
+
+// placedOf is the placement as readRecord's header check sees it.
+func placedOf(p offerPlacement) index.Placed {
+	return index.Placed{
+		Extent: p.extent, Record: p.at, Skip: p.skip, Version: p.version, Seq: p.seq,
+	}
+}
+
+// public is the frozen file as the callback sees it, reading through the
+// places the offer gathered.
+func (oc *offloadCall) public(f *offerFile) Offer {
+	o := Offer{ID: f.id, Oldest: f.oldest, Newest: f.newest}
+	for i := range f.served {
+		p := &f.served[i]
+		if p.dirty {
+			o.Dirty = append(o.Dirty, OfferedExtent{Extent: p.extent, Version: p.version})
+			continue
+		}
+		o.Neighbours = append(o.Neighbours, core.Held{Extent: p.extent, Version: p.version})
+	}
+	o.Offered = offerReader{
+		c: oc.c, id: f.id, st: oc.c.streams.For(f.id), ctx: oc.ctx,
+		served: f.served, ended: oc.ended,
+	}
+	return o
+}
+
+// subtract returns the parts of e that none of the disjoint, offset-ordered
+// extents of carried covers.
+func subtract(carried []core.Extent, e core.Extent) []core.Extent {
+	var out []core.Extent
+	at := e.Off
+	end := e.Off + e.Len
+	for _, c := range carried {
+		if c.Off+c.Len <= at {
+			continue
+		}
+		if c.Off >= end {
+			break
+		}
+		if c.Off > at {
+			out = append(out, core.Extent{Off: at, Len: c.Off - at})
+		}
+		at = max(at, c.Off+c.Len)
+		if at >= end {
+			break
+		}
+	}
+	if at < end {
+		out = append(out, core.Extent{Off: at, Len: end - at})
+	}
+	return out
+}
+
+// addNeighbour records a neighbour placement, unless its bytes overlap one
+// already recorded: two dirty extents widening into one piece from its two
+// sides can reach into it, and the union of one piece's bytes is carried once.
+// A skipped trim loses nothing a later call cannot offer: widen offers up to
+// its bound, never all of it.
+func addNeighbour(neigh map[int64]offerPlacement, p offerPlacement) {
+	for _, have := range neigh {
+		if p.extent.Off < have.extent.Off+have.extent.Len && have.extent.Off < p.extent.Off+p.extent.Len {
+			return
+		}
+	}
+	neigh[p.extent.Off] = p
+}
+
+// pin asks the call's pin book whether the offer may take an extent of seg,
+// and pins it when it may.
+func (oc *offloadCall) pin(seg core.SegmentID) bool {
+	if !oc.c.offerPins.pin(seg, slices.Contains(oc.pinned, seg), len(oc.pinned), oc.first) {
+		return false
+	}
+	if !slices.Contains(oc.pinned, seg) {
+		oc.pinned = append(oc.pinned, seg)
+	}
+	oc.first = false
+	return true
+}
+
+// release unpins every segment the call pinned, once the callback has
+// returned: the pin count falls back with them.
+func (oc *offloadCall) release() {
+	for _, seg := range oc.pinned {
+		oc.c.offerPins.unpin(seg)
+	}
+	clear(oc.pinned)
+	oc.pinned = oc.pinned[:0]
+}
+
+// report marks the extents it is given offloaded, as the callback's own
+// statement of a landed block, by intersecting them with what the offer
+// carries: the dirty extents at the versions they were offered at, the
+// neighbours not at all — their bits are already set. An extent nothing of
+// which the offer covers is rejected with ErrNotOffered, and the whole
+// report is judged before it marks anything, so a refused one marks nothing
+// and one accepted later does not depend on it. A report marking k extents
+// costs O(k log n) loads over a file holding n extents, never a walk of the
+// file's others. Once the callback has returned it fails with ErrOfferEnded.
+func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
+	if oc.ended.Load() {
+		return core.ErrOfferEnded
+	}
+	f, ok := oc.files[id]
+	if !ok {
+		return core.ErrNotOffered // a file the call never captured
+	}
+	// covered holds the offer's touching ground, in offset order: its dirty
+	// extents at their versions, and its neighbours, which a report names
+	// but never marks.
+	type covered struct {
+		e         core.Extent
+		v         core.Version
+		neighbour bool
+	}
+	var cover []covered
+	for i := range f.served {
+		p := &f.served[i]
+		cover = append(cover, covered{p.extent, p.version, !p.dirty})
+	}
+	slices.SortFunc(cover, func(a, b covered) int { return cmp.Compare(a.e.Off, b.e.Off) })
+
+	var mark []covered
+	for _, r := range offloaded {
+		if r.Len <= 0 {
+			continue // nothing to mark: the caller's own tautology
+		}
+		touched := false
+		for _, c := range cover {
+			lo, hi := max(r.Off, c.e.Off), min(r.Off+r.Len, c.e.Off+c.e.Len)
+			if lo >= hi {
+				continue
+			}
+			touched = true
+			if !c.neighbour {
+				mark = append(mark, covered{core.Extent{Off: lo, Len: hi - lo}, c.v, false})
+			}
+		}
+		if !touched {
+			return core.ErrNotOffered
+		}
+	}
+	if len(mark) == 0 {
+		return nil
+	}
+	// Marking holds the file's append domain, so the deltas of one file
+	// apply in one order with its writes' and the dirty-file list keeps its
+	// entry. The marking is index work alone: no I/O runs under the domain.
+	unlock := oc.c.domains.Lock(id)
+	defer unlock()
+	for _, m := range mark {
+		hd, err := oc.c.index.MarkOffered(id, m.e, m.v, m.v)
+		if err != nil {
+			return err
+		}
+		oc.c.Account(hd)
+	}
+	return nil
+}
+
+// PinnedSegments is the number of segments running offers pin, once per
+// segment however many offers pin it: the gauge Stats serves. It reads a
+// maintained count, never a walk.
+func (c *Core) PinnedSegments() int {
+	return c.offerPins.PinnedSegments()
+}
+
+// PinnedSegments is the number of segments running offers pin, once per
+// segment however many offers pin it: the gauge Stats serves, read from the
+// maintained count.
+func (p *offerPins) PinnedSegments() int {
+	if p == nil {
+		return 0
+	}
+	return int(p.total.Load())
+}
+
+// offerReader is the Offered reader of one file's offer: the frozen
+// placements, read through the records they name, for as long as the
+// callback runs. A read outside the offered extents fails with ErrNotOffered
+// and one after the callback returned with ErrOfferEnded, rather than
+// returning other bytes. It returns no unverified byte: before any byte of a
+// record is copied out, the record's whole payload has been read and verified
+// by this read, and a record that does not verify fails the read with
+// ErrCorrupt, after the corruption rule has had its word, whatever the rule
+// decided.
+type offerReader struct {
+	c      *Core
+	id     core.FileID
+	st     *segment.Stream
+	ctx    context.Context
+	served []offerPlacement
+	ended  *atomic.Bool
+}
+
+func (r offerReader) ReadAt(p []byte, off int64) (int, error) {
+	if r.ended.Load() {
+		return 0, core.ErrOfferEnded
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	end := off + int64(len(p))
+	if !covered(r.served, off, end) {
+		return 0, core.ErrNotOffered
+	}
+	// The distinct records the read touches, read whole and verified before
+	// any byte is copied out, each once per read.
+	pieces := map[index.RecordAt][]index.Placed{}
+	for i := range r.served {
+		p := &r.served[i]
+		if p.extent.Off < end && off < p.extent.Off+p.extent.Len {
+			if p.bad {
+				// The assembly read the record whole and it did not verify:
+				// the corruption rule has decided on it and no byte of it is
+				// served by this offer.
+				return 0, core.ErrCorrupt
+			}
+			pieces[p.at] = append(pieces[p.at], placedOf(*p))
+		}
+	}
+	if len(pieces) == 0 {
+		return 0, core.ErrNotOffered
+	}
+	bps := make([]*[]byte, 0, len(pieces))
+	defer func() {
+		for _, bp := range bps {
+			recordBufs.Put(bp)
+		}
+	}()
+	payloads := make(map[index.RecordAt][]byte, len(pieces))
+	for at, ps := range pieces {
+		bp := recordBufs.Get().(*[]byte)
+		bps = append(bps, bp)
+		payload, err := r.c.readOffered(r.ctx, r.st, r.id, at, ps, bp)
+		if err != nil {
+			return 0, err
+		}
+		payloads[at] = payload
+	}
+	n := 0
+	for i := range r.served {
+		pl := &r.served[i]
+		lo, hi := max(off, pl.extent.Off), min(end, pl.extent.Off+pl.extent.Len)
+		if lo >= hi {
+			continue
+		}
+		payload := payloads[pl.at]
+		dst := p[lo-off : hi-off]
+		src := payload[int64(pl.skip)+lo-pl.extent.Off : int64(pl.skip)+hi-pl.extent.Off]
+		n += copy(dst, src)
+	}
+	return n, nil
+}
+
+// covered reports whether the placements tile [off, end) whole, with no byte
+// outside them.
+func covered(served []offerPlacement, off, end int64) bool {
+	at := off
+	for i := range served {
+		e := &served[i].extent
+		if e.Off+e.Len <= at {
+			continue
+		}
+		if e.Off > at {
+			return false
+		}
+		at = e.Off + e.Len
+		if at >= end {
+			return true
+		}
+	}
+	return false
+}
+
+// readOffered reads one offered record whole and verifies it, handing one
+// that fails a check to the corruption rule a read hands such a record to,
+// under the sequence number the offer's placements carry. It answers the
+// record's payload, aliasing bp, or an error: an I/O failure, a segment gone,
+// or ErrCorrupt for a record the corruption rule has decided on — dropped or
+// served from a copy, this read still fails, so the callback abandons that
+// part of the pass, as the offer's own contract reads.
+func (c *Core) readOffered(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) ([]byte, error) {
+	payload, h, _, verdict, err := c.readRecord(ctx, st, id, at, pieces, bp)
+	switch {
+	case err != nil:
+		return nil, err
+	case verdict == recordVerifies:
+		return payload, nil
+	}
+	if slices.ContainsFunc(pieces, func(pc index.Placed) bool { return pc.Seq == 0 }) {
+		return nil, fmt.Errorf("datapath: index entry of file %v at %+v carries no sequence number", id, at)
+	}
+	r := reading{c: c, ctx: ctx, id: id, st: st}
+	cr := r.corruption(recordPieces{at: at, pieces: pieces}, h, verdict)
+	if _, cerr := c.dur.Corrupt(ctx, cr); cerr != nil {
+		return nil, cerr
+	}
+	return nil, core.ErrCorrupt
+}

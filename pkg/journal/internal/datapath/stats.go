@@ -135,6 +135,7 @@ func (c *Core) Stats() Stats {
 		}
 	}
 	s.OldestDirty = c.oldestDirty()
+	s.PinnedSegments = c.PinnedSegments()
 
 	sc := c.set.Counters()
 	s.UsedBytes, s.Segments, s.Sealed = sc.UsedBytes, int(sc.Segments), int(sc.Sealed)

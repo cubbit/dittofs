@@ -15,8 +15,8 @@ import (
 // returns the zero Stats, since it has no error to return.
 //
 // decision: fields whose source belongs to a later step (the offload and
-// release counters, PinnedSegments) read zero. A zero reads as nothing
-// offered; no caller may rely on those until the sources land. The open's own
+// release counters) read zero. A zero reads as nothing offered until the
+// sources land; PinnedSegments is served from the pin book the offers keep. The open's own
 // figures — Recovery, RejectedSegments, TornTails, ScanResyncs — the open
 // serves as it counted them, for the running journal raises none past its
 // open. UnreclaimedBytes is served, from the set's record bytes and overhead

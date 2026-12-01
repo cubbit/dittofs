@@ -140,6 +140,24 @@ func (s *retainedSet) add(r Retained) {
 	s.pieces = slices.Insert(s.pieces, i, r)
 }
 
+// markOffloaded turns on the offloaded bit of the retained parts inside e
+// whose version lies in [oldest, newest], cutting a piece at e's ends, and
+// returns how many it marked. It is the offload commit's statement over live
+// content a write above the caller's Through superseded: the pieces leave the
+// dirty part of the retained set, and their hold ends with the commit the
+// reader of the offer makes (the hold rules' own step).
+func (s *retainedSet) markOffloaded(e core.Extent, oldest, newest core.Version) int {
+	n := 0
+	s.edit(e, func(r Retained) bool {
+		return !r.Offloaded && r.Version.Compare(oldest) >= 0 && r.Version.Compare(newest) <= 0
+	}, func(r Retained) (Retained, bool) {
+		r.Offloaded = true
+		n++
+		return r, true
+	})
+	return n
+}
+
 // list appends every retained piece to out, in order. It costs O(r).
 func (s *retainedSet) list(out []Retained) []Retained {
 	return append(out, s.pieces...)
