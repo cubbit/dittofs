@@ -51,6 +51,12 @@ func (r *received) RoundTrip(req *http.Request) (*http.Response, error) {
 	return r.next.RoundTrip(req)
 }
 
+func (r *received) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.reqs)
+}
+
 func (r *received) only(t *testing.T) receivedRequest {
 	t.Helper()
 	r.mu.Lock()
@@ -62,11 +68,13 @@ func (r *received) only(t *testing.T) receivedRequest {
 }
 
 // signRig is a TLS listener standing for the service, which answers a put and
-// a batch delete with success, and a client of it on target's credentials
-// whose transport is target.New over a recorder of what it sends on.
+// a batch delete with success, and a client of it on the emulator's
+// credentials whose transport is Target.New, on those credentials, over a
+// recorder of what it sends on.
 type signRig struct {
 	tr     *Transport
 	rec    *received
+	url    string
 	client *s3.Client
 }
 
@@ -79,22 +87,28 @@ func newSignRig(t *testing.T) signRig {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	target := Target{Region: "us-east-1", AccessKeyID: newSecret("test"), SecretAccessKey: newSecret("test")}
+	target := Target{Region: emulatorRegion, AccessKeyID: newSecret(emulatorKeyID), SecretAccessKey: newSecret(emulatorSecret)}
 	rec := &received{next: srv.Client().Transport}
-	tr := target.New(rec, nil)
+	r := signRig{tr: target.New(rec, nil), rec: rec, url: srv.URL}
+	r.client = r.clientAs(emulatorKeyID)
+	return r
+}
+
+// clientAs is a client of the rig's service through its transport, signing
+// with the access key id.
+func (r signRig) clientAs(id string) *s3.Client {
 	// No payload-signing override: the SDK hashes a batch delete's body into
 	// its signature, so a request signed again would show it.
-	client := s3.New(s3.Options{
-		Region:                     target.Region,
-		BaseEndpoint:               aws.String(srv.URL),
+	return s3.New(s3.Options{
+		Region:                     emulatorRegion,
+		BaseEndpoint:               aws.String(r.url),
 		UsePathStyle:               true,
-		Credentials:                maskedCredentials{target.AccessKeyID, target.SecretAccessKey},
+		Credentials:                maskedCredentials{newSecret(id), newSecret(emulatorSecret)},
 		Retryer:                    aws.NopRetryer{},
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
-		HTTPClient:                 &http.Client{Transport: tr},
+		HTTPClient:                 &http.Client{Transport: r.tr},
 	})
-	return signRig{tr, rec, client}
 }
 
 // signedHeaders is the SignedHeaders list of a SigV4 Authorization.
@@ -145,17 +159,56 @@ func TestTargetNewSignsAStrippedPutAgain(t *testing.T) {
 	}
 }
 
-// Signing again a put whose headers an effect left as they were reproduces
-// the signature the SDK's own client made: same time, path, payload hash and
-// headers, so the signature is the one a validating service computes.
+// A put stripped of User-Agent, which the client sends but SigV4 does not
+// sign, is signed again to the signature the SDK's own client made: same
+// time, path, payload hash and signed headers, so the signature is the one a
+// validating service computes.
 func TestTargetNewSignsAsTheSDKDoes(t *testing.T) {
 	r := newSignRig(t)
-	r.tr.Inject(Rule{Op: "PutObject"}, StripHeaders("X-Not-Sent"))
+	r.tr.Inject(Rule{Op: "PutObject"}, StripHeaders("User-Agent"))
 	r.put(t, "a key/with+escapes", []byte("as signed"))
 
 	sent, got := r.tr.Requests()[0].Header, r.rec.only(t).header
+	if sent.Get("X-Amz-Content-Sha256") != unsignedPayload {
+		t.Fatalf("the client signed the put over %q, want UNSIGNED-PAYLOAD: the SDK's payload signing has changed, so its signature and one over UNSIGNED-PAYLOAD no longer compare", sent.Get("X-Amz-Content-Sha256"))
+	}
+	if sent.Get("User-Agent") == "" || got.Get("User-Agent") != "" {
+		t.Fatalf("the put's User-Agent was %q as built and %q as sent, want one built and stripped", sent.Get("User-Agent"), got.Get("User-Agent"))
+	}
 	if got.Get("Authorization") != sent.Get("Authorization") {
-		t.Errorf("a put signed again with its headers unchanged carries\n%s\nwant the SDK's own\n%s", got.Get("Authorization"), sent.Get("Authorization"))
+		t.Errorf("a put signed again with its signed headers unchanged carries\n%s\nwant the SDK's own\n%s", got.Get("Authorization"), sent.Get("Authorization"))
+	}
+}
+
+// A request the client signed with another access key than the target's is
+// not signed again under the target's: it fails, and nothing reaches the
+// service.
+func TestTargetNewRefusesAnotherClientsRequest(t *testing.T) {
+	r := newSignRig(t)
+	r.tr.Inject(Rule{Op: "PutObject"}, StripHeaders("User-Agent"))
+	_, err := r.clientAs("another").PutObject(t.Context(), &s3.PutObjectInput{Bucket: aws.String("bucket"), Key: aws.String("key"),
+		Body: bytes.NewReader([]byte("body"))})
+	if err == nil || !strings.Contains(err.Error(), "another access key") {
+		t.Errorf("a stripped put signed with another access key: %v, want it refused for its access key", err)
+	}
+	if n := r.rec.count(); n != 0 {
+		t.Errorf("the service received %d requests, want none", n)
+	}
+}
+
+// A flipped put body leaves its headers as the client built them, so it
+// reaches the service with the client's own signature.
+func TestTargetNewKeepsAFlippedPutsSignature(t *testing.T) {
+	r := newSignRig(t)
+	r.tr.Inject(Rule{Op: "PutObject"}, FlipByte(0))
+	r.put(t, "key", []byte("flipped"))
+
+	sent, got := r.tr.Requests()[0].Header, r.rec.only(t)
+	if string(got.body) == "flipped" {
+		t.Fatal("the put reached the service unflipped, want its first byte inverted")
+	}
+	if got.header.Get("Authorization") != sent.Get("Authorization") {
+		t.Errorf("the flipped put carries Authorization\n%s\nwant the client's own\n%s", got.header.Get("Authorization"), sent.Get("Authorization"))
 	}
 }
 
@@ -185,12 +238,13 @@ func TestTargetNewSignsARefusedBatchAgain(t *testing.T) {
 	}
 }
 
-// A batch delete no effect selects reaches the service as the client built
-// it, header for header, its signature over its hashed body included, and
-// its body is the one its Content-MD5 names.
+// A batch delete that only a reply effect selects reaches the service as the
+// client built it, header for header, its signature over its hashed body
+// included, and its body is the one its Content-MD5 names.
 func TestTargetNewSendsAnUnrewrittenRequestAsSigned(t *testing.T) {
 	r := newSignRig(t)
 	r.tr.Inject(Rule{Op: "PutObject"}, StripHeaders("Content-Md5"))
+	r.tr.Inject(Rule{Op: "DeleteObjects"}, RecodeError("NoSuchBucket", http.StatusForbidden, "AccessDenied"))
 	if _, err := r.client.DeleteObjects(t.Context(), &s3.DeleteObjectsInput{Bucket: aws.String("bucket"),
 		Delete: &types.Delete{Objects: []types.ObjectIdentifier{{Key: aws.String("a")}}}}, md5Only); err != nil {
 		t.Fatalf("DeleteObjects: %v", err)
@@ -209,39 +263,64 @@ func TestTargetNewSendsAnUnrewrittenRequestAsSigned(t *testing.T) {
 	}
 }
 
-// sign refuses a request with no X-Amz-Date, or one it cannot read, rather
-// than signing it at another time.
-func TestSignRefusesARequestWithoutItsDate(t *testing.T) {
-	creds := maskedCredentials{newSecret("test"), newSecret("test")}
-	for _, date := range []string{"", "Tue, 01 Dec 2026 10:00:00 GMT"} {
+// clientAuth is an Authorization the client signed as the emulator's key on
+// 2020-01-02 in eu-west-3, for the service named.
+func clientAuth(service string) string {
+	return "AWS4-HMAC-SHA256 Credential=" + emulatorKeyID + "/20200102/eu-west-3/" + service + "/aws4_request, SignedHeaders=host;x-amz-date, Signature=00"
+}
+
+// sign refuses what it cannot sign again as the client signed it, leaving the
+// client's Authorization as it was: no X-Amz-Date or one it cannot read, a
+// streaming payload, no SigV4 Authorization, another access key, another
+// service, and a scope dated another day.
+func TestSignRefusesWhatItCannotSignAsTheClientDid(t *testing.T) {
+	ok := map[string]string{"X-Amz-Date": "20200102T030405Z", "Authorization": clientAuth("s3")}
+	for _, c := range []struct {
+		name, header, value string
+	}{
+		{"no X-Amz-Date", "X-Amz-Date", ""},
+		{"an unreadable X-Amz-Date", "X-Amz-Date", "Thu, 02 Jan 2020 03:04:05 GMT"},
+		{"a streaming payload", "X-Amz-Content-Sha256", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"},
+		{"no Authorization", "Authorization", ""},
+		{"a SigV2 Authorization", "Authorization", "AWS test:signature"},
+		{"another access key", "Authorization", strings.Replace(clientAuth("s3"), emulatorKeyID+"/", "another/", 1)},
+		{"another service", "Authorization", clientAuth("sts")},
+		{"a scope of another day", "Authorization", strings.Replace(clientAuth("s3"), "/20200102/", "/20200103/", 1)},
+	} {
 		req := httptest.NewRequest(http.MethodPut, "https://s3.example/bucket/key", nil)
-		req.Header.Set("Authorization", "AWS4-HMAC-SHA256 the client's")
-		if date != "" {
-			req.Header.Set("X-Amz-Date", date)
+		for k, v := range ok {
+			req.Header.Set(k, v)
 		}
-		if err := sign(req, creds, "us-east-1"); err == nil {
-			t.Errorf("sign of a request with X-Amz-Date %q: no error, want one", date)
+		if c.value == "" {
+			req.Header.Del(c.header)
+		} else {
+			req.Header.Set(c.header, c.value)
 		}
-		if got := req.Header.Get("Authorization"); got != "AWS4-HMAC-SHA256 the client's" {
-			t.Errorf("sign refused X-Amz-Date %q but left Authorization %q, want the client's untouched", date, got)
+		before := req.Header.Clone()
+		if err := sign(req, maskedCredentials{newSecret(emulatorKeyID), newSecret(emulatorSecret)}); err == nil {
+			t.Errorf("sign of a request with %s: no error, want one", c.name)
+		}
+		if !maps.EqualFunc(req.Header, before, slices.Equal) {
+			t.Errorf("sign refused a request with %s but changed its header to %v, want %v", c.name, req.Header, before)
 		}
 	}
 }
 
 // sign signs at the request's own X-Amz-Date, however long ago, over
-// UNSIGNED-PAYLOAD, and with the date's scope.
-func TestSignSignsAtTheRequestsOwnDate(t *testing.T) {
+// UNSIGNED-PAYLOAD, under the region and service of the client's scope.
+func TestSignSignsAtTheRequestsOwnDateAndScope(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, "https://s3.example/bucket/key", strings.NewReader("body"))
 	req.Header.Set("X-Amz-Date", "20200102T030405Z")
 	req.Header.Set("X-Amz-Content-Sha256", "a hash of the body")
-	if err := sign(req, maskedCredentials{newSecret("test"), newSecret("test")}, "eu-west-3"); err != nil {
+	req.Header.Set("Authorization", clientAuth("s3"))
+	if err := sign(req, maskedCredentials{newSecret(emulatorKeyID), newSecret(emulatorSecret)}); err != nil {
 		t.Fatalf("sign: %v", err)
 	}
 	if got := req.Header.Get("X-Amz-Date"); got != "20200102T030405Z" {
 		t.Errorf("the signed request's X-Amz-Date is %q, want the request's own 20200102T030405Z", got)
 	}
-	if got := req.Header.Get("Authorization"); !strings.Contains(got, "Credential=test/20200102/eu-west-3/s3/aws4_request,") {
-		t.Errorf("the signed request's Authorization %q is not scoped to 20200102, eu-west-3 and s3", got)
+	if got := req.Header.Get("Authorization"); !strings.Contains(got, "Credential="+emulatorKeyID+"/20200102/eu-west-3/s3/aws4_request,") || got == clientAuth("s3") {
+		t.Errorf("the signed request's Authorization %q is not a new one scoped to 20200102, eu-west-3 and s3", got)
 	}
 	if got := req.Header.Get("X-Amz-Content-Sha256"); got != unsignedPayload {
 		t.Errorf("the signed request's X-Amz-Content-Sha256 is %q, want %s", got, unsignedPayload)

@@ -57,7 +57,7 @@ type newTransport func(next http.RoundTripper, fault Fault) *Transport
 func eachTransport(t *testing.T, row func(t *testing.T, wrap newTransport)) {
 	t.Run("New", func(t *testing.T) { row(t, New) })
 	t.Run("Target.New", func(t *testing.T) {
-		row(t, Target{Region: "us-east-1", AccessKeyID: newSecret("test"), SecretAccessKey: newSecret("test")}.New)
+		row(t, Target{Region: emulatorRegion, AccessKeyID: newSecret(emulatorKeyID), SecretAccessKey: newSecret(emulatorSecret)}.New)
 	})
 }
 

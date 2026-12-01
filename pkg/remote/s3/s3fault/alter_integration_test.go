@@ -120,8 +120,8 @@ func TestFlipByteChangesOneByteOnItsSide(t *testing.T) {
 // A strip under MinBody strips only at or above it: a put with a wrong CRC32C
 // is stored at 2 MiB, its checksum stripped, and refused at 1 KiB, its
 // checksum kept. The record keeps the stripped header as the client built it.
-// The stored put also pins that LocalStack checks no signature, since the
-// stripped header was signed.
+// Under New the stored put also pins that LocalStack checks no signature,
+// since the stripped header was signed; under Target.New it is signed again.
 func TestStripHeadersHonoursItsThreshold(t *testing.T) {
 	eachTransport(t, func(t *testing.T, wrap newTransport) {
 		r := newRigVia(t, nil, wrap)
@@ -141,7 +141,7 @@ func TestStripHeadersHonoursItsThreshold(t *testing.T) {
 			switch {
 			case c.stored && err != nil:
 				t.Errorf("a %d-byte put with a wrong CRC32C, stripped above 1 MiB: %v, want it stored; "+
-					"if the refusal is about the signature, LocalStack now checks signatures and StripHeaders needs the request signed again", c.size, err)
+					"if the refusal is about the signature under New, LocalStack now checks signatures and the row needs Target.New; under Target.New, the signature sign made is refused", c.size, err)
 			case !c.stored:
 				if status, code := refusal(err); status != 400 || code != "BadDigest" {
 					t.Errorf("a %d-byte put with a wrong CRC32C, below the 1 MiB threshold: %v, want 400 BadDigest", c.size, err)

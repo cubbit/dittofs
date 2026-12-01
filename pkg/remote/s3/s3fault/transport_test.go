@@ -335,10 +335,10 @@ func TestKeyOf(t *testing.T) {
 // rt: retries off, WhenRequired checksums, UNSIGNED-PAYLOAD, path-style.
 func rawClient(endpoint string, rt http.RoundTripper) *s3.Client {
 	return s3.New(s3.Options{
-		Region:                     "us-east-1",
+		Region:                     emulatorRegion,
 		BaseEndpoint:               aws.String(endpoint),
 		UsePathStyle:               true,
-		Credentials:                credentials.NewStaticCredentialsProvider("test", "test", ""),
+		Credentials:                credentials.NewStaticCredentialsProvider(emulatorKeyID, emulatorSecret, ""),
 		Retryer:                    aws.NopRetryer{},
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
