@@ -24,7 +24,8 @@ import (
 // its record stays destroyed; with the key-file escrow gate shut it is
 // ErrNotEscrowed. Each is refused before any wrap when the records show it
 // at the call; a data key destroyed after that is refused by the write, its
-// wrap counted, as the wrap count allows.
+// wrap counted, as the wrap count allows. A new wrap that does not open to its
+// key is ErrMaterialUnavailable, and nothing is written.
 func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (keys.MaterialID, error) {
 	rows, err := p.records.Load(ctx, ns)
 	if err != nil {
@@ -36,7 +37,8 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 	// decision: the escrow gate is read once, before the wrap, and a
 	// Reconfigure that shuts it while the write waits on its bucket still
 	// commits the key, as CreateKeys does: the gate keeps unescrowed master
-	// keys from wrapping, and this wrap was made under an open one. Read it
+	// keys from wrapping, and this wrap was made after the gate was read
+	// open. Read it
 	// again at the commit if a shut gate must ever stop a wrap already made.
 	if err := p.checkEscrow(); err != nil {
 		return keys.MaterialID{}, err
@@ -63,10 +65,11 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 	fp, mk := fingerprint(key), bytes.Clone(s.masterKeyID)
 	// decision: the wrap is made once and reused by every pass of the
 	// write, with no check at the commit that its master key is still the
-	// one wraps are made under: nothing changes the master key while the
-	// provider runs. A master-key rotation makes that change; once it runs
-	// beside this, a key wrapped under the old master key may commit after
-	// the re-wrap passed its namespace, and the next rotation re-wraps it.
+	// one wraps are made under: the key file's changes only by a master-key
+	// rotation, and the key service's whenever it rotates in place (RFC 5
+	// Appendix B.1). Once a rotation runs beside this, a key wrapped under
+	// the old master key may commit after the re-wrap passed its namespace,
+	// and the next rotation re-wraps it.
 
 	err = p.write(ctx, ns, func(rows []Row) ([]Row, error) {
 		cur, err := currentOf(ns, newSet(rows, nil), keys.KindDataKey)
