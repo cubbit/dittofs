@@ -165,12 +165,14 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 		return fmt.Errorf("provider: read the primary master key: %w", err)
 	}
 	for _, t := range all {
-		n, err := p.unowned(t.ns, t.rows)
+		n, ids, err := p.unowned(t.ns, t.rows)
 		if err != nil {
 			return err
 		}
 		if n > 0 {
-			p.log.WarnContext(ctx, "key records under a master key this provider does not hold are left as they are", "namespace", t.ns.String(), "records", n)
+			// The master keys tell another configuration's draining namespace
+			// from this one's records under a key file left out of Config.
+			p.log.WarnContext(ctx, "key records under a master key this provider does not own are left as they are", "namespace", t.ns.String(), "records", n, "master_keys", ids)
 		}
 		// A namespace with nothing to re-wrap is not written, so a rotation
 		// run again opens no keys object of a namespace it finished.
@@ -283,19 +285,24 @@ func (p *Provider) listsServed(ctx context.Context, nss []entity.NamespaceID) er
 }
 
 // unowned counts the rows of rows, ns's records, holding a wrap the custody
-// does not own, by owns.
-func (p *Provider) unowned(ns entity.NamespaceID, rows []Row) (int, error) {
+// does not own, by owns, and returns the distinct master key IDs those wraps
+// name, in hex, in the order first met.
+func (p *Provider) unowned(ns entity.NamespaceID, rows []Row) (int, []string, error) {
 	n := 0
+	var ids []string
 	for _, row := range rows {
 		rec, live, err := liveWrap(ns, row)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		if live && !p.owns(rec) {
 			n++
+			if id := fmt.Sprintf("%x", rec.masterKeyID); !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
 		}
 	}
-	return n, nil
+	return n, ids, nil
 }
 
 // rewrap re-wraps under primary every record of ns, whose rows were last

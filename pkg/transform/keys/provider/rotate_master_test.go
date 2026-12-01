@@ -308,8 +308,8 @@ func TestRotateMasterKeyLeavesAnotherConfigurationsRecords(t *testing.T) {
 	if after := loadRows(t, records, orphan); !sameRows(after, before) {
 		t.Errorf("the orphan namespace's records after the rotation = %s, want them unchanged", rowNames(after))
 	}
-	if got := log.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "namespace="+orphan.String()) || strings.Contains(got, "namespace="+ns.String()) {
-		t.Errorf("log %q, want one Warn naming the orphan namespace %s alone", got, orphan)
+	if got := log.String(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "namespace="+orphan.String()) || !strings.Contains(got, fmt.Sprintf("master_keys=[%x]", c.id)) {
+		t.Errorf("log %q, want one Warn naming the orphan namespace %s and C's master key %x", got, orphan, c.id)
 	}
 	allUnder(t, records, b.id, ns)
 }

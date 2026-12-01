@@ -665,7 +665,7 @@ func TestRotateDataKeyRefusesAKeyDestroyedMidWrite(t *testing.T) {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	id := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
-	count := wrapCount(t, f.records, f.p.kf.masterKeyFP[:])
+	count := wrapCount(t, f.records, f.p.kf.current().fp[:])
 
 	var once sync.Once
 	f.p.pauseAfterPut(func() {
@@ -681,7 +681,7 @@ func TestRotateDataKeyRefusesAKeyDestroyedMidWrite(t *testing.T) {
 	if _, err := f.p.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialDestroyed) {
 		t.Errorf("RotateDataKey whose key is destroyed mid-write = %v, want ErrMaterialDestroyed alone", err)
 	}
-	if got := wrapCount(t, f.records, f.p.kf.masterKeyFP[:]); got != count+1 {
+	if got := wrapCount(t, f.records, f.p.kf.current().fp[:]); got != count+1 {
 		t.Errorf("wrap count after the refused rotation = %d, want %d: the successor's one wrap", got, count+1)
 	}
 	if got := dataKeyRows(t, f.records, ns); !slices.Equal(got[stateDestroyed], []string{id}) || len(got) != 1 {

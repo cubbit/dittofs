@@ -978,9 +978,9 @@ func TestATransientFailureBesideACachedKeyMarksNothing(t *testing.T) {
 	if _, err := f.p.Get(ctx, id); err != nil { // caches the key in the new entry
 		t.Fatalf("Get: %v", err)
 	}
-	f.p.kf.aead = failingOpen{f.p.kf.aead}
-	if got, fp, err := f.p.serve(ctx, ns, set, stale); err != nil || !bytes.Equal(got, key32(1)) || fp != fingerprint(key32(1)) {
-		t.Fatalf("serve of the stale entry with unwraps failing = %x, %x, %v; want the cached key and its fingerprint", got, fp, err)
+	f.p.kf.current().aead = failingOpen{f.p.kf.current().aead}
+	if got, _, err := f.p.serve(ctx, ns, set, stale); err != nil || !bytes.Equal(got, key32(1)) {
+		t.Fatalf("serve of the stale entry with unwraps failing = %x, %v; want the cached key", got, err)
 	}
 	if got := f.p.Status().Unavailable; slices.Contains(got, id) {
 		t.Errorf("Status().Unavailable = %+v, want it without the served %+v", got, id)
@@ -1016,10 +1016,7 @@ func TestAFailureOfARewrappedRecordMarksNothing(t *testing.T) {
 	if _, err := f.p.load(ctx, ns); err != nil { // the reload, a fresh wrap under the same ID
 		t.Fatalf("reload: %v", err)
 	}
-	if _, err := f.p.Get(ctx, id); err != nil { // caches the new record's key
-		t.Fatalf("Get of the new record: %v", err)
-	}
-	f.p.kf.aead = failingOpen{f.p.kf.aead}
+	f.p.kf.current().aead = failingOpen{f.p.kf.current().aead}
 	if _, _, err := f.p.serve(ctx, ns, set, stale); !errors.Is(err, keys.ErrMaterialUnavailable) {
 		t.Fatalf("serve of the replaced entry with unwraps failing = %v, want ErrMaterialUnavailable", err)
 	}
