@@ -54,6 +54,7 @@ var statusNames = map[core.Status]string{
 	core.Status(wire.StatusAccept | wire.AcceptProcUnavail): "PROC_UNAVAIL",
 	core.Status(wire.StatusAccept | wire.AcceptGarbageArgs): "GARBAGE_ARGS",
 	core.Status(wire.StatusAuth | wire.AuthTooWeak):         "AUTH_ERROR AUTH_TOOWEAK",
+	core.Status(wire.StatusAuth | wire.AuthCtxProblem):      "AUTH_ERROR RPCSEC_GSS_CTXPROBLEM",
 }
 
 // answer names what the table answers err with on proc.
