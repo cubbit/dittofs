@@ -483,7 +483,8 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
 - **The data-path skip:** until the adapters serve the data path, `tests.yml` skips the suites
   that need it, on every run, a PR stacked on another branch included: the suites `pjdfstest`, `pynfs`, `wpts`,
   `smbtorture`, `cthon04`, `nfstest`, `clients`, `fio-verify`, `bench-smoke` and `system`, and the
-  cells `e2e`, `e2e/kerberos`, `e2e/cross-protocol`, `e2e/stress` and `unit/windows`.
+  cells `e2e/kerberos`, `e2e/cross-protocol`, `e2e/stress` and `unit/windows`. The `e2e` cell itself
+  runs: its rows mount over NFSv3, which the node serves.
 
 **Required to merge** into `develop`:
 
