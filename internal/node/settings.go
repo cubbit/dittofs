@@ -188,11 +188,15 @@ func checkPortsFor[T asettings.Settings](
 
 // newTable is the node's one settings table: every section the node declares,
 // which reconcile reads and the API's write check judges a write by. Each
-// component's section joins it with the component, but the remote tier's
-// (content.Sections), which join ahead of the remote store so its records
-// can be written (newReaches); the adapters' sections carry the port rule,
-// which judges a written port against the other adapter's on the node
-// serving the API (RFC 13 section 6).
+// component's section joins it with the component; the adapters' sections
+// carry the port rule, which judges a written port against the other
+// adapter's on the node serving the API (RFC 13 section 6).
+//
+// decision: the remote tier's sections (content.Sections) join ahead of the
+// remote store, which no node composes yet, so a store's and a namespace's
+// records can be written and judged before anything reads them; newReaches
+// says how their changes are reported meanwhile. Withdrawn when the remote
+// store is composed and its sections join with it as every other does.
 func newTable(node entity.NodeID) settings.Table {
 	return append(settings.Table{
 		settings.Of("api", settings.At(entity.ScopeInstallation), apisettings.Defaults(),
@@ -240,6 +244,10 @@ type reach struct {
 	// by building itself anew, so none of the section waits for the node's
 	// restart.
 	rebuilds bool
+	// unheld is set when no component holds the section's secrets: the
+	// versions the secrets pass reads of them are never reported held, so
+	// no older version is pruned on this node's word.
+	unheld bool
 }
 
 // usedAt is the reach of a section its component reads where it uses it.
@@ -275,19 +283,16 @@ func rebuilt() reach {
 // refuse every api.* change as applied by nothing while it publishes.
 // Overturned once the api section gains a component the node applies.
 //
-// decision: remote and remote.prefix are read at use though the node
-// composes no remote store, so nothing reads them. A store's client and a
-// namespace's location are built from the published snapshot when the node
-// builds them, and it builds none, so a change has no component to reach,
-// and mapping the sections nowhere would report every store and namespace
-// written refused for a fault no operator can mend. Their bound keys, the
-// bucket and the prefix, are held by the write check alone, and a
-// credential's new version reads as held while no client holds any.
-// Overturned when the node composes the remote store: the store's live keys
-// and its credential's version then need an apply that hands them to the
-// store's one client, so that applied means the client runs them and the
-// version reported is the one it resolved. remote.block_format_version
-// holds one next-write key, which needs no way.
+// decision: remote and remote.prefix are read at use, and remote's
+// credential is reported held by nobody, because the node composes no remote
+// store: no client exists for a change to reach, and mapping the sections
+// nowhere would report every store and namespace refused for a fault no
+// operator can mend. The write check alone holds the bucket and the prefix.
+// Overturned when the node composes the remote store: every key but the
+// next-write ones then needs an apply to the store's one client, a bucket or
+// prefix changed on a store holding nothing among them, and the credential
+// is reported at the version that client resolved.
+// remote.block_format_version holds one next-write key and needs no way.
 func newReaches() map[string]reach {
 	return map[string]reach{
 		"api":       usedAt(),
@@ -297,7 +302,7 @@ func newReaches() map[string]reach {
 
 		connectionLimitKey: usedAt(),
 
-		"remote":        usedAt(),
+		"remote":        {atUse: true, unheld: true},
 		"remote.prefix": usedAt(),
 	}
 }

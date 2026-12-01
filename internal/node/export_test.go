@@ -245,6 +245,10 @@ func (n *Node) Moved() <-chan struct{} {
 // Woken reports whether a wake waits for reconcile to take it.
 func (n *Node) Woken() bool { return len(n.rec.wake) == 1 }
 
+// ReportedSecrets is each reference the node reports held in its status,
+// with the version it reports.
+func (n *Node) ReportedSecrets() map[entity.SecretRef]uint64 { return n.reportedSecrets() }
+
 // Refused is the records the node refused, the shares' first.
 func (n *Node) Refused() []entity.RefusedRecord {
 	_, refused, _ := n.rec.report()

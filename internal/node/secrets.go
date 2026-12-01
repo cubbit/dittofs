@@ -111,6 +111,14 @@ func (n *Node) secretsPass(ctx context.Context, wk settingsRead) secretsRead {
 			// since the provider's error does not tell a store error from a
 			// version that does not open. Retry it on reconcile's backoff
 			// once the two can be told apart.
+			//
+			// ponytail: the refusal is the section's, so one remote store
+			// whose credential does not open holds every store at what it
+			// last ran and reports every store's rows refused, where RFC 13
+			// section 6 stops only what the record configures. Nothing reads
+			// a store yet. Refuse by section and scope, the snapshot keeping
+			// one instance and the walk naming its rows alone, before the
+			// node composes the remote store.
 			out.refused[u.Section] = err
 
 			continue
@@ -149,8 +157,9 @@ func (n *Node) secretsPass(ctx context.Context, wk settingsRead) secretsRead {
 // heldSecretsGrow is r.held shrunk to the references the published snapshot
 // names, then grown to what each section ran this pass: a section the pass or
 // the walk refused, an apply that failed, one with no way to its component or
-// identity's refusal keeps the version it last ran, and a refused reference
-// keeps its entry whole. The caller holds r.mu.
+// identity's refusal keeps the version it last ran, a section no component
+// holds the secrets of keeps none, and a refused reference keeps its entry
+// whole. The caller holds r.mu.
 func (n *Node) heldSecretsGrow(
 	pass secretsRead,
 	withheld map[string]bool,
