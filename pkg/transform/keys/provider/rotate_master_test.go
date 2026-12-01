@@ -750,6 +750,50 @@ func TestARotationStopsWhenItsPassIsWithdrawn(t *testing.T) {
 	}
 }
 
+// B current, then a Reconfigure after the first namespace's put that makes C
+// current and withdraws B's pass: the rotation stops before the second
+// namespace, which stays under A, since the gate it reads again judges C and
+// no longer B. A rotation that keeps wrapping under a key whose pass is gone
+// fails here.
+func TestARotationStopsWhenItsKeyIsReplaced(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b, c := newMasterKey(t), newMasterKey(t), newMasterKey(t)
+	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}
+	for _, ns := range nss {
+		create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+	}
+
+	p := r.provider(t, configOf(b, []masterKey{a, c}, a.pass, b.pass, c.pass))
+	var once sync.Once
+	var replaced error
+	p.pauseAfterPut(func() {
+		once.Do(func() { replaced = p.Reconfigure(ctx, configOf(c, []masterKey{a, b}, a.pass, c.pass)) })
+	})
+	if err := p.RotateMasterKey(ctx); !errors.Is(err, errRotationKeyChanged) {
+		t.Errorf("RotateMasterKey with B replaced by C during it = %v, want errRotationKeyChanged", err)
+	}
+	if replaced != nil {
+		t.Fatalf("Reconfigure making C current: %v", replaced)
+	}
+	underA := 0
+	for _, ns := range nss {
+		all := true
+		for _, id := range wrappedUnder(t, records, ns) {
+			all = all && bytes.Equal(id, a.id[:])
+		}
+		if all {
+			underA++
+		}
+	}
+	if underA != 1 {
+		t.Errorf("%d namespaces still under A, want 1: the one not reached once B was replaced", underA)
+	}
+}
+
 // A data-key record naming A whose wrap is under B, which a read refuses, is
 // refused by the rotation too, and left as it was. A re-wrap that opens a
 // record a read would refuse, and so turns it into one a read serves, fails

@@ -102,6 +102,10 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 	return keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: id, Fingerprint: fp}, nil
 }
 
+// errRotationKeyChanged stops a master-key rotation whose key a Reconfigure
+// replaced as current while it ran: the escrow gate no longer judges it.
+var errRotationKeyChanged = errors.New("provider: the master key changed during the rotation")
+
 // errStaleRewrap ends a re-wrap's change that found a record wrapped under
 // another master key with no new wrap made for it yet.
 var errStaleRewrap = errors.New("provider: a record to re-wrap has no wrap yet")
@@ -120,11 +124,11 @@ var errStaleRewrap = errors.New("provider: a record to re-wrap has no wrap yet")
 // namespaces not reached staying under the master key they were under.
 //
 // The primary is read once, after the walk: under a key file it is the key
-// the gate judged, and a Reconfigure during the rotation changes neither, so
-// the rotation finishes under the key it started with and a run after it
-// moves what that left behind. The gate is read again before each namespace,
-// so a pass withdrawn meanwhile stops the rotation at the next one,
-// ErrNotEscrowed.
+// the gate judged, and the rotation wraps under it to the end. The gate is
+// read again before each namespace, so a pass withdrawn meanwhile stops the
+// rotation at the next one, ErrNotEscrowed, and a Reconfigure that made
+// another key current stops it there too, since the gate no longer judges
+// the key under wrap; a run after it moves what that left behind.
 func (p *Provider) RotateMasterKey(ctx context.Context) error {
 	type nsRows struct {
 		ns   entity.NamespaceID
@@ -185,9 +189,15 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 		}
 		// The gate is read again before each namespace, so a pass withdrawn
 		// during the rotation stops it: a wrap in flight finishes under the
-		// key it started with, and no namespace after it starts.
-		if _, err := p.wrapGate(encrypting); err != nil {
+		// key it started with, and no namespace after it starts. The gate
+		// judges the current key, so once a Reconfigure has made another key
+		// current it no longer speaks for mk, and the rotation stops too.
+		judged, err := p.wrapGate(encrypting)
+		if err != nil {
 			return err
+		}
+		if judged != nil && mk != nil && judged.id != mk.id {
+			return fmt.Errorf("%w: master key %x, under which the rotation wraps, is no longer current; run RotateMasterKey again", errRotationKeyChanged, mk.id)
 		}
 		if err := p.rewrap(ctx, t.ns, t.rows, primary, mk); err != nil {
 			return err
@@ -262,7 +272,9 @@ func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows
 // listsServed refuses nss, a listing of the configuration's namespaces, when
 // it leaves out a namespace whose keys this provider has loaded and whose
 // records are not gone: a drained namespace may stay cached, and holds
-// nothing a walk must reach.
+// nothing a walk must reach. It runs without the commit lock, so a
+// namespace whose first records commit between the listing and its Load is
+// refused too: that fails closed, and the rotation run again passes.
 func (p *Provider) listsServed(ctx context.Context, nss []entity.NamespaceID) error {
 	p.cache.mu.RLock()
 	var missing []entity.NamespaceID
@@ -297,7 +309,8 @@ func (p *Provider) unowned(ns entity.NamespaceID, rows []Row) (int, []string, er
 		}
 		if live && !p.owns(rec) {
 			n++
-			if id := fmt.Sprintf("%x", rec.masterKeyID); !slices.Contains(ids, id) {
+			// The ID is read from the store and of any length, so its hex is cut.
+			if id := fmt.Sprintf("%x", rec.masterKeyID[:min(len(rec.masterKeyID), maxLoggedKeyID)]); !slices.Contains(ids, id) {
 				ids = append(ids, id)
 			}
 		}
@@ -458,6 +471,12 @@ func (p *Provider) ownsAny(ns entity.NamespaceID, rows []Row) (bool, error) {
 // liveWrap decodes row, one of ns's records, and reports whether it holds a
 // wrap under a master key: a destroyed record and a clear key do not, and a
 // destroyed record is not decoded.
+//
+// decision: a record that does not decode ends every walk that reaches it,
+// so a rotation and a key-file drop both refuse until that one row is
+// repaired or removed, and nothing skips it: a custody fails closed on a
+// record it cannot read. Skip and report such rows instead if an operator
+// must ever rotate past one.
 func liveWrap(ns entity.NamespaceID, row Row) (keyRecord, bool, error) {
 	if row.State == stateDestroyed {
 		return keyRecord{}, false, nil

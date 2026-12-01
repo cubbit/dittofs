@@ -263,7 +263,10 @@ func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 // export and in no key record, do not, so dropping the key file that made
 // them strands that export's keys. It holds while exports are rare operator
 // steps that name the key file they need; refuse such a drop once the
-// provider can list the export wraps it made.
+// provider can list the export wraps it made. Another configuration's live
+// namespaces, which the walk does not reach, do not pin a key either: a drop
+// across configurations strands their wraps without a word, where a rotation
+// at least logs the ones it leaves.
 func (p *Provider) stillWrapping(ctx context.Context, dropped []*fileKey) error {
 	if len(dropped) == 0 {
 		return nil
