@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -34,7 +35,7 @@ const recoverNotice vfs.RecoveryKind = 4
 var errNoHost = errors.New("nlm: a host this node has not connected")
 
 // hosts is the node's host table: each NLM host's client Name, its source
-// address and caller_name (wire.NLMHostName), with the ClientID and NSM state
+// address and caller_name (protocol.NLMHostName), with the ClientID and NSM state
 // its last Connect here got. Only LOCK carries a state, so TEST and UNLOCK
 // find their client here. It is a cache of the name's current ID, never of
 // the record: a call passes the ID, which the service refuses StaleClient
@@ -94,7 +95,7 @@ func (t *hosts) drop(name []byte) {
 // hold, so the request is never re-driven from Resolve. Overturned when
 // Resolve takes a context.
 func (h *Handlers) asHost(ctx context.Context, r *core.Request, caller []byte, state *uint32, call func(vfs.ClientID) error) error {
-	name, err := wire.NLMHostName(caller, r.Call.Identity.Client)
+	name, err := protocol.NLMHostName(caller, r.Call.Identity.Client)
 	if err != nil {
 		return err
 	}
@@ -149,7 +150,7 @@ func (h *Handlers) client(ctx context.Context, r *core.Request, caller, name []b
 // is built with no ID, which Connect has yet to answer: each Revocation
 // names its client.
 func (h *Handlers) connect(ctx context.Context, r *core.Request, caller, name []byte, state uint32) (vfs.ClientID, error) {
-	rec, err := wire.AppendClientRec(nil, &wire.ClientRec{Kind: wire.ClientRecKindNLM, NLM: wire.ClientRecNLM{
+	rec, err := protocol.WriteRecord(wire.ClientRec{Kind: wire.ClientRecKindNLM, NLM: wire.ClientRecNLM{
 		MonName: string(caller),
 		Host:    addr(r.Call.Identity.Client),
 		Server:  addr(r.Conn.Local()),

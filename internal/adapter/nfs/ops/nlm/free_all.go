@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 )
 
 // freeAll answers FREE_ALL, whose result is void: one HostRestarted of the
@@ -24,7 +24,7 @@ import (
 // current locks, or a stale notice ending a live host's locks, then by
 // comparing as newer within a window.
 func (h *Handlers) freeAll(ctx context.Context, r *core.Request, a nlm4Notify) (void, error) {
-	name, err := wire.NLMHostName(a.Name, r.Call.Identity.Client)
+	name, err := protocol.NLMHostName(a.Name, r.Call.Identity.Client)
 	if err != nil {
 		return void{}, err
 	}
