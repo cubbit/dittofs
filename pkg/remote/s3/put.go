@@ -269,6 +269,9 @@ func (g *guard) stop() (int64, error) {
 
 // noBody reports whether body is missing for a put: nil, or a nil pointer.
 func noBody(body io.Reader) bool {
+	if body == nil {
+		return true
+	}
 	v := reflect.ValueOf(body)
-	return body == nil || v.Kind() == reflect.Pointer && v.IsNil()
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }

@@ -51,8 +51,11 @@ func (s clampsNegativeOffset) Get(ctx context.Context, n remote.Name, r remote.R
 // missingBody reports whether body is one the store refuses unread: nil, or a
 // nil pointer.
 func missingBody(body io.Reader) bool {
+	if body == nil {
+		return true
+	}
 	v := reflect.ValueOf(body)
-	return body == nil || v.Kind() == reflect.Pointer && v.IsNil()
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // putsNoBodyAsEmpty is a fault around the in-memory store: a put with no body

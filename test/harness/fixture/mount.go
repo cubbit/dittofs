@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cubbit/dittofs/test/harness/needs"
 	"github.com/cubbit/dittofs/test/harness/registry"
 )
 
@@ -126,7 +127,7 @@ func (s *Server) mountedAt(dir string) (opts string, mounted bool, err error) {
 		return mountedAt(dir)
 	}
 	argv := s.root("cat", "/proc/self/mountinfo")
-	table, err := exec.Command(argv[0], argv[1:]...).Output()
+	table, err := command(context.Background(), argv...).Output()
 	if err != nil {
 		return "", false, fmt.Errorf("reading the client's mounts: %w", err)
 	}
@@ -165,6 +166,15 @@ func (s *Server) unmount() {
 // geteuid is the user dt runs as; the tests replace it.
 var geteuid = os.Geteuid
 
+// command is the process argv names, with dt's environment less the
+// credentials only dt's services read (needs.Environ): every process a
+// fixture starts with no environment of its own is started through it.
+func command(ctx context.Context, argv ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = needs.Environ()
+	return cmd
+}
+
 // asRoot is argv run as root: through sudo -n, which fails rather than ask
 // for a password, unless dt runs as root already, as in dtc.
 func asRoot(argv ...string) []string {
@@ -184,7 +194,7 @@ func runFor(ctx context.Context, limit time.Duration, argv []string) error {
 		ctx, cancel = context.WithTimeout(ctx, limit)
 		defer cancel()
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd := command(context.Background(), argv...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {

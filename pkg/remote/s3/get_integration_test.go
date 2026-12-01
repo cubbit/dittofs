@@ -213,8 +213,13 @@ func TestGetOfEachRange(t *testing.T) {
 	b := randomBytes(100)
 	put(t, s, name, b, crc32cOf)
 
+	// Every offset, with lengths 1 to 8 and the one to the block's end: the
+	// whole square is ~5,000 sequential HTTPS gets.
 	for off := int64(0); off < 100; off++ {
 		for n := int64(1); off+n <= 100; n++ {
+			if n == 9 {
+				n = 100 - off
+			}
 			got, _, err := read(t, s, name, remote.Range{Off: off, Len: n})
 			if err != nil || !bytes.Equal(got, b[off:off+n]) {
 				t.Fatalf("get of %d bytes at %d read %d bytes, %v; want exactly the range", n, off, len(got), err)

@@ -49,4 +49,9 @@ func TestSettingsPrintsNoChunkIDKey(t *testing.T) {
 	if got := params.ChunkIDKey(s); got != key {
 		t.Fatalf("ChunkIDKey: got %x, want %x", got, key)
 	}
+	// The key is held by pointer, so == compares identity, not the bytes.
+	var table [256]uint64
+	if a, b := params.WithChunkIDKey(params.New(1<<20, &table), key), params.WithChunkIDKey(params.New(1<<20, &table), key); a == b {
+		t.Errorf("two Settings built over the same table and key compare equal, want unequal: == compares the key's pointer")
+	}
 }

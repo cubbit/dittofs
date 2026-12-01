@@ -86,7 +86,7 @@ func (s *Server) mountSMBFS(ctx context.Context, server, password string) (strin
 	if err := runFor(ctx, 0, argv); err != nil {
 		return "", fmt.Errorf("mounting %s at %s: %s", hide(url), dir, hide(err.Error()))
 	}
-	out, err := exec.CommandContext(ctx, "smbutil", "statshares", "-m", dir, "-f", "json").Output()
+	out, err := command(ctx, "smbutil", "statshares", "-m", dir, "-f", "json").Output()
 	if err != nil {
 		return "", fmt.Errorf("smbutil statshares -m %s: %w", dir, err)
 	}
