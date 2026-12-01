@@ -36,6 +36,9 @@ const Other = "Other"
 type Transport struct {
 	next  http.RoundTripper
 	fault Fault
+	// sign signs a request an effect rewrote again before it is sent; nil
+	// sends it as rewritten. Target.New sets it.
+	sign func(*http.Request) error
 
 	mu       sync.Mutex
 	effects  []*injected
@@ -69,7 +72,8 @@ func (t *Transport) Requests() []Request {
 
 // RoundTrip applies the scheduled fault, then the effects whose rules select
 // the request, and sends it to the wrapped transport unless one of them
-// answers it first.
+// answers it first. A request an effect rewrote is signed again first when
+// the transport signs (Target.New); one no effect rewrote is sent as it came.
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	op := awsmiddleware.GetOperationName(req.Context())
 	if op == "" {
@@ -120,6 +124,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		claimed bool
 	}
 	var effects []selected
+	rewritten := false
 	for _, in := range t.selecting(req, op, key) {
 		if !t.claim(in) {
 			continue
@@ -133,8 +138,18 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if !acted {
 			t.unclaim(in)
 		}
+		rewritten = rewritten || acted
 		req = next
 		effects = append(effects, selected{in, acted})
+	}
+	if rewritten && t.sign != nil {
+		// A clone of its own, since an effect may have passed on a shallow
+		// copy that shares the caller's header.
+		req = req.Clone(req.Context())
+		if err := t.sign(req); err != nil {
+			closeBody(req)
+			return nil, err
+		}
 	}
 
 	resp, err := t.next.RoundTrip(req)
