@@ -325,9 +325,9 @@ serves the four, and a range of only 4.x serves none of them.
   over UDP too while [RFC 20 §11](rfc-20-adapters.md#11.%20Open%20questions)'s
   UDP question stands, for parity with the first adapters, since some clients send lock
   requests only over UDP. Over UDP nothing proves a call's source address,
-  a reach §6.1's `decision:` names. The exception is deferred until `core` has a
-  datagram listener, a row of the RFC 20 plan's deferral ledger; until then no
-  listener reads UDP.
+  a reach §6.1's `decision:` names. A UDP listener on the TCP listener's port
+  serves them, and answers any other program with nothing
+  ([RFC 20 §4.8](rfc-20-adapters.md#4.8%20Several%20versions%20of%20one%20protocol)).
 - The port mapper (the service a client asks which port each program listens
   on), where the server runs one, answers on UDP and TCP, because clients probe
   it there before choosing a transport. It reaches no file.
