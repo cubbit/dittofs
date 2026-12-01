@@ -2,7 +2,7 @@
 // 21 section 11).
 package v3
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go lookup.go access.go readlink.go read.go write.go commit.go create.go mkdir.go symlink.go mknod.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go lookup.go access.go readlink.go read.go write.go commit.go create.go mkdir.go symlink.go mknod.go remove.go rmdir.go rename.go link.go
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -24,14 +24,20 @@ const (
 	procMkdir    uint32 = 9
 	procSymlink  uint32 = 10
 	procMknod    uint32 = 11
+	procRemove   uint32 = 12
+	procRmdir    uint32 = 13
+	procRename   uint32 = 14
+	procLink     uint32 = 15
 )
 
 // Table is NFS version 3's table, labelled nfs3: its NULL, procedure 0, and
 // each procedure it serves. GETATTR is context and COMMIT a flush, so both
 // run while draining; SETATTR is kept by the duplicate-request cache, since a
 // retransmitted guarded change would otherwise find its own ctime and answer
-// NOT_SYNC, and so is WRITE, and so are CREATE, MKDIR, SYMLINK and MKNOD,
-// whose retransmission would find its own file and answer NFS3ERR_EXIST.
+// NOT_SYNC, and so is WRITE, and so are CREATE, MKDIR, SYMLINK, MKNOD and
+// LINK, whose retransmission would find its own file and answer
+// NFS3ERR_EXIST, and REMOVE, RMDIR and RENAME, whose retransmission would
+// find the name gone and answer NFS3ERR_NOENT.
 // READ's Bound clamps its count. A
 // procedure the table lacks is answered PROC_UNAVAIL (RFC 5531 section 9).
 func Table(h *Handlers) *core.OpTable {
@@ -56,7 +62,15 @@ func Table(h *Handlers) *core.OpTable {
 		core.Hooks[symlink3Args]{Handle: func(a *symlink3Args) (vfs.Handle, bool) { return a.Where.Dir.handle() }})
 	mknod := core.Row[mknod3Args, diropres3](procMknod, "MKNOD", core.NeedsNothing, h.mknod,
 		core.Hooks[mknod3Args]{Handle: func(a *mknod3Args) (vfs.Handle, bool) { return a.Where.Dir.handle() }})
-	for _, r := range []*core.Op{create, mkdir, symlink, mknod} {
+	remove := core.Row[remove3Args, remove3Res](procRemove, "REMOVE", core.NeedsNothing, h.remove,
+		core.Hooks[remove3Args]{Handle: func(a *remove3Args) (vfs.Handle, bool) { return a.Object.Dir.handle() }})
+	rmdir := core.Row[remove3Args, remove3Res](procRmdir, "RMDIR", core.NeedsNothing, h.rmdir,
+		core.Hooks[remove3Args]{Handle: func(a *remove3Args) (vfs.Handle, bool) { return a.Object.Dir.handle() }})
+	rename := core.Row[rename3Args, rename3Res](procRename, "RENAME", core.NeedsNothing, h.rename,
+		core.Hooks[rename3Args]{Handle: func(a *rename3Args) (vfs.Handle, bool) { return a.From.Dir.handle() }})
+	link := core.Row[link3Args, link3Res](procLink, "LINK", core.NeedsNothing, h.link,
+		core.Hooks[link3Args]{Handle: func(a *link3Args) (vfs.Handle, bool) { return a.File.handle() }})
+	for _, r := range []*core.Op{create, mkdir, symlink, mknod, remove, rmdir, rename, link} {
 		r.Cacheable = true
 	}
 	read := core.Row[read3Args, read3Res](procRead, "READ", core.NeedsNothing, h.read,
@@ -76,7 +90,7 @@ func Table(h *Handlers) *core.OpTable {
 	commit := core.Row[commit3Args, commit3Res](procCommit, "COMMIT", core.NeedsNothing, h.commit,
 		core.Hooks[commit3Args]{Handle: func(a *commit3Args) (vfs.Handle, bool) { return a.File.handle() }})
 	commit.Role = core.RoleFlush
-	rows := []*core.Op{nullRow, getattr, setattr, lookup, access, readlink, read, write, commit, create, mkdir, symlink, mknod}
+	rows := []*core.Op{nullRow, getattr, setattr, lookup, access, readlink, read, write, commit, create, mkdir, symlink, mknod, remove, rmdir, rename, link}
 	for _, r := range rows {
 		r.Versions = core.Range{First: wire.VersNFS3, Last: wire.VersNFS3}
 	}
