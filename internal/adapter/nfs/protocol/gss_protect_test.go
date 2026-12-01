@@ -266,7 +266,7 @@ func TestCapturedProtectedCallsUnwrap(t *testing.T) {
 			if cred.Service == wire.GSSSvcIntegrity {
 				clearBody, _, err := wire.GSSIntegBody(body)
 				if err != nil || !bytes.Equal(args, clearBody[4:]) {
-					t.Errorf("the arguments = %x, want databody_integ's past its sequence number, %x", args, clearBody)
+					t.Errorf("the arguments = %x, want databody_integ's past its sequence number, %x", args, clearBody[min(4, len(clearBody)):])
 				}
 			}
 			if !bytes.Contains(args, hello) {
