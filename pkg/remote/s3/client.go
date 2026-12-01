@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -44,17 +45,21 @@ type ClientConfig struct {
 // decision: a configuration held in an unexported field of another value
 // still prints its credentials under %v, since fmt calls no method on a value
 // it reaches that way. The client keeps its own configuration with the
-// credentials cleared, so nothing in this package holds one; withdraw this
-// if a holder keeps a configuration with its credentials, by giving them a
-// type that masks itself behind a pointer.
+// credentials cleared, and the one builder outside this package hands its
+// result straight to NewClient; withdraw this if a holder keeps a
+// configuration with its credentials, by giving them a type that masks
+// itself behind a pointer, as the fault package's test targets do. An
+// endpoint with user info, which NewClient refuses, prints it masked whole.
 func (c ClientConfig) Format(f fmt.State, _ rune) {
-	_, _ = fmt.Fprintf(f, "{Endpoint:%s Region:%s Bucket:%s StorageClass:%s AccessKeyID:%s SecretAccessKey:%s Limit:%d MaxBlockSize:%d}",
-		c.Endpoint, c.Region, c.Bucket, c.StorageClass, masked(c.AccessKeyID), masked(c.SecretAccessKey), c.Limit, c.MaxBlockSize)
+	type plain ClientConfig // no methods, so printing it does not recurse
+	p := plain(c)
+	p.AccessKeyID, p.SecretAccessKey = masked(c.AccessKeyID), masked(c.SecretAccessKey)
+	if u, err := url.Parse(c.Endpoint); err == nil && u.User != nil {
+		u.User = url.User("masked")
+		p.Endpoint = u.String()
+	}
+	_, _ = fmt.Fprintf(f, "%+v", p)
 }
-
-// LogValue is the configuration as Format prints it, so a log record under
-// either of slog's handlers names no credential.
-func (c ClientConfig) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) }
 
 // masked is a credential as the configuration prints it: whether it is set,
 // never its value.
@@ -147,7 +152,8 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 
 	// The credentials live only in the provider's closure, which fmt and
 	// encoding/json cannot reach: the client keeps its configuration without
-	// them, and the SDK holds no credentials value of its own to print.
+	// them, and the SDK, which at this version does not cache the provider,
+	// reaches them only through pointers fmt does not follow.
 	key, secret := cfg.AccessKeyID, cfg.SecretAccessKey
 	creds := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 		return aws.Credentials{AccessKeyID: key, SecretAccessKey: secret}, nil

@@ -3,6 +3,7 @@ package s3
 import (
 	"bytes"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,10 +19,11 @@ import (
 // Neither credential prints from a client built the production way, the
 // store opened on it, the store as a remote.Store, or the configuration it
 // was built from: in no verb, by value or pointer, held in a struct, slice
-// or map, under either of slog's handlers or encoding/json. A client built
-// from the same configuration signs a request carrying the access key; the
-// client printed has sent nothing, since a deep print of one whose
-// connections are live races with their goroutines.
+// or map, under either of slog's handlers or encoding/json, as itself or hex
+// encoded; nor do the SDK client's options. A client built from the same
+// configuration sends a request carrying the access key; the client printed
+// has sent nothing, since a deep print of one whose connections are live
+// races with their goroutines.
 func TestTheCredentialsNeverPrint(t *testing.T) {
 	const key, secret = "AKIDCANARYKEY", "canary-secret-value"
 	auth := make(chan string, 1)
@@ -58,7 +60,15 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 	}
 	var rs remote.Store = s
 
-	leaks := func(out string) bool { return strings.Contains(out, key) || strings.Contains(out, secret) }
+	leaks := func(out string) bool {
+		for _, v := range []string{key, secret} {
+			h := hex.EncodeToString([]byte(v))
+			if strings.Contains(out, v) || strings.Contains(out, h) || strings.Contains(out, strings.ToUpper(h)) {
+				return true
+			}
+		}
+		return false
+	}
 	// The configuration is held in an exported field: fmt calls no method on
 	// a value it reaches through an unexported one (see ClientConfig).
 	type holder struct {
@@ -70,7 +80,9 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 		c, s, rs, cfg, &cfg,
 		holder{c, rs, cfg}, &holder{c, rs, cfg},
 		[]*Client{c}, []ClientConfig{cfg}, map[string]remote.Store{"s": rs}, map[string]ClientConfig{"c": cfg},
+		c.api.Options(), c.api.Options().Credentials,
 	}
+	firstOptions := len(values) - 2
 	verbs := []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x", "%X", "%t", "%c", "%U", "%e", "%f", "%g", "%z", "%b", "%o", "% x", "%+q"}
 	for i, v := range values {
 		for _, verb := range verbs {
@@ -81,8 +93,19 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 		if out := fmt.Sprint(v) + fmt.Sprintln(v); leaks(out) {
 			t.Errorf("Sprint of value %d (%T) names a credential: %q", i, v, out)
 		}
-		if out, err := json.Marshal(v); err == nil && leaks(string(out)) {
+		// The SDK's options hold functions, which encoding/json refuses.
+		if out, err := json.Marshal(v); err != nil && i < firstOptions {
+			t.Errorf("json.Marshal of value %d (%T): %v, want it encoded", i, v, err)
+		} else if leaks(string(out)) {
 			t.Errorf("json.Marshal of value %d (%T) names a credential: %s", i, v, out)
+		}
+	}
+	// An endpoint carrying the credentials as user info, which NewClient
+	// refuses, prints redacted.
+	userInfo := ClientConfig{Endpoint: "https://" + key + ":" + secret + "@s3.example.test"}
+	for _, verb := range verbs {
+		if out := fmt.Sprintf(verb, userInfo); leaks(out) {
+			t.Errorf("Sprintf(%q) of a configuration whose endpoint has user info names a credential: %q", verb, out)
 		}
 	}
 	for name, h := range map[string]func(io.Writer) slog.Handler{

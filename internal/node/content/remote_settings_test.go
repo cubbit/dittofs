@@ -107,8 +107,16 @@ func TestClientConfigMapsEveryField(t *testing.T) {
 	}
 	want := s3.ClientConfig{Endpoint: "https://s3.example.test", Region: "us-east-1", Bucket: "bucket", StorageClass: "STANDARD",
 		AccessKeyID: testKey, SecretAccessKey: testSecret, Limit: 7, MaxBlockSize: 9 * bytesize.MiB.Int64()}
+	// The credentials are compared apart, since a configuration prints them
+	// masked.
+	if cfg.AccessKeyID != testKey {
+		t.Errorf("clientConfig: AccessKeyID differs from the credential's access key")
+	}
+	if cfg.SecretAccessKey != testSecret {
+		t.Errorf("clientConfig: SecretAccessKey differs from the credential's secret")
+	}
 	got := cfg
-	got.TrustRoots = nil
+	got.TrustRoots, got.AccessKeyID, got.SecretAccessKey = nil, want.AccessKeyID, want.SecretAccessKey
 	if got != want {
 		t.Errorf("clientConfig = %+v, want %+v", got, want)
 	}
