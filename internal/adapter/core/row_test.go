@@ -218,8 +218,8 @@ func TestRowNilBoundIsTheReplyMaxWire(t *testing.T) {
 			t.Fatalf("version %d: decode: %v", c.v, err)
 		}
 		for _, room := range []int{1 << 20, 130, 64, 13, 4, 1, 0} {
-			if n, ok := inv.Bound(&core.Request{Version: c.v}, room); n != c.want || !ok {
-				t.Errorf("version %d, room %d: Bound %d, %v; want the reply's %d, true", c.v, room, n, ok, c.want)
+			if n, err := inv.Bound(&core.Request{Version: c.v}, room); n != c.want || err != nil {
+				t.Errorf("version %d, room %d: Bound %d, %v; want the reply's %d, nil", c.v, room, n, err, c.want)
 			}
 		}
 	}
@@ -368,16 +368,16 @@ func TestRowHooksAreBinds(t *testing.T) {
 		t.Errorf("Role: Row's %v, Bind's %v", rInv.Role(rB), bInv.Role(bB))
 	}
 	for _, room := range []int{1 << 20, 155, 5, 3, 1} {
-		rn, rok := rInv.Bound(rB, room)
-		bn, bok := bInv.Bound(bB, room)
-		if rn != bn || rok != bok {
-			t.Errorf("room %d: Bound over Row %d, %v, over Bind %d, %v", room, rn, rok, bn, bok)
+		rn, rerr := rInv.Bound(rB, room)
+		bn, berr := bInv.Bound(bB, room)
+		if rn != bn || rerr != berr {
+			t.Errorf("room %d: Bound over Row %d, %v, over Bind %d, %v", room, rn, rerr, bn, berr)
 		}
 	}
 	// The sweep's smallest rooms wrote their clamp into the decoded count, so
 	// a Bound past them reads the count the room left.
-	if rn, rok := rInv.Bound(rB, 1<<20); rn != 3 || !rok {
-		t.Errorf("after the sweep Bound %d, %v, want the clamped 3, true", rn, rok)
+	if rn, rerr := rInv.Bound(rB, 1<<20); rn != 3 || rerr != nil {
+		t.Errorf("after the sweep Bound %d, %v, want the clamped 3, nil", rn, rerr)
 	}
 	rBad, _, err := row.Decode(readBytes(true, 4), 1)
 	if err != nil {

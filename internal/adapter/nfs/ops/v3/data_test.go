@@ -322,7 +322,7 @@ func TestReadDataIsItsOwnSegment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := inv.Bound(r, 1<<30); !ok {
+	if _, err := inv.Bound(r, 1<<30); err != nil {
 		t.Fatal("Bound refused a room of 1 GiB")
 	}
 	if err := inv.Call(t.Context(), r); err != nil {

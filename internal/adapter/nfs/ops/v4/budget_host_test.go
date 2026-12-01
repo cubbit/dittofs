@@ -162,8 +162,28 @@ func (budgetClock) Now() time.Time {
 // in-memory service, the sessions' registry and the pipeline, the wiring of
 // nfs.New, which package v4 cannot import.
 type budgetServer struct {
-	h *Handlers
-	c *nfsclient.Client
+	h    *Handlers
+	c    *nfsclient.Client
+	addr netip.AddrPort
+}
+
+// another dials the same node again: a second connection, bound to no session.
+func (s *budgetServer) another(t *testing.T) *budgetServer {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	t.Cleanup(cancel)
+
+	c, err := nfsclient.Dial(ctx, s.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = c.Close()
+	})
+
+	return &budgetServer{h: s.h, c: c, addr: s.addr}
 }
 
 // budgetNode serves the table with rows added to its members, before
@@ -240,7 +260,7 @@ func budgetNode(t *testing.T, rows ...*core.Op) *budgetServer {
 		_ = c.Close()
 	})
 
-	return &budgetServer{h: h, c: c}
+	return &budgetServer{h: h, c: c, addr: addr}
 }
 
 // do sends one COMPOUND of minor version 1 holding ops, under tag, and answers
@@ -537,13 +557,12 @@ func TestAReadReadsTheRemainderAfterAMemberDebited(t *testing.T) {
 	}
 }
 
-// Under sa_cachethis a member past the cached size is refused before it runs.
-// The status it is refused with is NFS4ERR_REP_TOO_BIG for now, not the
-// NFS4ERR_REP_TOO_BIG_TO_CACHE RFC 8881 section 2.10.6.4 requires: core's
-// Bound cannot yet say which budget refused. The test pins the interim, the
-// refusal itself, and that the refused reply is kept, so its resend is
-// answered from the slot and the member never runs.
-func TestACachedMemberOverTheCachedSizeAnswersRepTooBigUntilBoundReturnsAnError(t *testing.T) {
+// Under sa_cachethis a member past the cached size is refused before it runs,
+// NFS4ERR_REP_TOO_BIG_TO_CACHE (RFC 8881 section 2.10.6.4), and the refused
+// reply is kept, so its resend is answered from the slot and the member never
+// runs. A member the grant cannot hold either is NFS4ERR_REP_TOO_BIG, cached
+// or not: the grant is judged first.
+func TestACachedMemberOverTheCachedSizeAnswersRepTooBigToCache(t *testing.T) {
 	var ran atomic.Int32
 
 	n := budgetNode(t, wrapBound(sizedRow(opSized, "sized", &ran), false))
@@ -551,7 +570,7 @@ func TestACachedMemberOverTheCachedSizeAnswersRepTooBigUntilBoundReturnsAnError(
 
 	// The cached budget is 200 - 80 = 120: a member of 200 debits 208.
 	first := n.do(t, "", seqOp(id, 1, true), sizedOp(200))
-	first.want(t, statusRepTooBig, statusOK, statusRepTooBig)
+	first.want(t, statusRepTooBigToCache, statusOK, statusRepTooBigToCache)
 
 	resend := n.do(t, "", seqOp(id, 1, true), sizedOp(200))
 	if !bytes.Equal(resend.raw, first.raw) {
@@ -565,6 +584,11 @@ func TestACachedMemberOverTheCachedSizeAnswersRepTooBigUntilBoundReturnsAnError(
 	// Without sa_cachethis the same member fits the whole grant.
 	ok := n.do(t, "", seqOp(id, 2, false), sizedOp(200))
 	ok.want(t, statusOK, statusOK, statusOK)
+
+	// A member over the grant too is refused for the grant, cached or not.
+	small := n.session(t, fore(300, 200, 8))
+	n.do(t, "", seqOp(small, 1, true), sizedOp(400)).
+		want(t, statusRepTooBig, statusOK, statusRepTooBig)
 }
 
 // Under sa_cachethis the cached budget is debited by each member as the reply
@@ -580,7 +604,7 @@ func TestTheCachedBudgetIsDebitedByEachMemberAndHeldAtTheBoundary(t *testing.T) 
 	id := n.session(t, fore(1<<20, 300, 8))
 
 	two := n.do(t, "", seqOp(id, 1, true), sizedOp(110), sizedOp(110))
-	two.want(t, statusRepTooBig, statusOK, statusOK, statusRepTooBig)
+	two.want(t, statusRepTooBigToCache, statusOK, statusOK, statusRepTooBigToCache)
 
 	if ran.Load() != 1 {
 		t.Errorf("%d members ran, want 1: the first, and not the one the debit refused", ran.Load())
@@ -600,7 +624,7 @@ func TestTheCachedBudgetIsDebitedByEachMemberAndHeldAtTheBoundary(t *testing.T) 
 	ran.Store(0)
 
 	n.do(t, "", seqOp(id, 3, true), sizedOp(205)).
-		want(t, statusRepTooBig, statusOK, statusRepTooBig)
+		want(t, statusRepTooBigToCache, statusOK, statusRepTooBigToCache)
 
 	if ran.Load() != 0 {
 		t.Errorf("%d members ran, want none: one byte past the cached size left", ran.Load())
@@ -685,6 +709,38 @@ func TestMoreOperationsThanTheSessionGrantsAreRefusedAtSequence(t *testing.T) {
 	}
 }
 
+// A COMPOUND over the session's operation count binds no connection to the
+// session: SEQUENCE counts the operations before it binds, so a connection that
+// sent only the refused compound is still unbound, and binds when it sends one
+// that fits (RFC 8881 section 18.46.3).
+func TestARefusedCompoundBindsNoConnection(t *testing.T) {
+	var ran atomic.Int32
+
+	n := budgetNode(t, wrapBound(sizedRow(opSized, "sized", &ran), false))
+	id := n.session(t, fore(1<<20, 0, 8))
+	sess, _ := n.h.Sessions.Get(protocol.SessionID(id))
+	other := n.another(t)
+
+	ops := [][]byte{seqOp(id, 1, false)}
+	for range 8 {
+		ops = append(ops, sizedOp(1))
+	}
+
+	conns := n.h.Sessions.Conns(sess)
+
+	other.do(t, "", ops...).want(t, statusTooManyOps, statusTooManyOps)
+
+	if got := n.h.Sessions.Conns(sess); got != conns {
+		t.Errorf("the session lists %d connections after the refused compound, want %d", got, conns)
+	}
+
+	other.do(t, "", ops[:2]...).want(t, statusOK, statusOK, statusOK)
+
+	if got := n.h.Sessions.Conns(sess); got != conns+1 {
+		t.Errorf("the session lists %d connections after one that fits, want %d", got, conns+1)
+	}
+}
+
 // A member whose row clamps its own reply, a READ, is not followed by
 // refusals for the bytes it left, and the whole reply stays within the grant: the
 // READ's hook lowers its room by what the grant falls short of the cap and by
@@ -740,7 +796,7 @@ func TestAMemberAfterAClampingRowIsHeldToTheCachedSize(t *testing.T) {
 	id := n.session(t, fore(1<<20, 300, 8))
 
 	n.do(t, "", seqOp(id, 1, true), readOp25(40), sizedOp(160)).
-		want(t, statusRepTooBig, statusOK, statusOK, statusRepTooBig)
+		want(t, statusRepTooBigToCache, statusOK, statusOK, statusRepTooBigToCache)
 
 	if clamps.Load() != 1 || sized.Load() != 0 {
 		t.Errorf(
@@ -751,6 +807,28 @@ func TestAMemberAfterAClampingRowIsHeldToTheCachedSize(t *testing.T) {
 
 	n.do(t, "", seqOp(id, 2, true), readOp25(40), sizedOp(148)).
 		want(t, statusOK, statusOK, statusOK, statusOK)
+}
+
+// A clamping READ is held to the cached size by its own check: the READ asks
+// 4000 bytes under a cached size of 300 that leaves 212 after SEQUENCE, so it is
+// refused before it runs, and the byte-identical resend answers the same from
+// the slot.
+func TestAClampingReadAloneIsHeldToTheCachedSize(t *testing.T) {
+	var clamps atomic.Int32
+
+	n := budgetNode(t, wrapBound(readRow(opReadish, "readish", &clamps), true))
+	id := n.session(t, fore(1<<20, 300, 8))
+
+	first := n.do(t, "", seqOp(id, 1, true), readOp25(4000))
+	first.want(t, statusRepTooBigToCache, statusOK, statusRepTooBigToCache)
+
+	if clamps.Load() != 0 {
+		t.Errorf("the READ ran %d times, want 0", clamps.Load())
+	}
+
+	if resend := n.do(t, "", seqOp(id, 1, true), readOp25(4000)); !bytes.Equal(resend.raw, first.raw) {
+		t.Errorf("the resend is %x, want %x", resend.raw, first.raw)
+	}
 }
 
 // The grant at the floor, 80 bytes, carries a lone SEQUENCE and nothing more:

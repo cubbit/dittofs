@@ -1363,9 +1363,9 @@ func TestACompoundOrAChainsStageIsTimedFromTheStepBeforeIt(t *testing.T) {
 		}, time.Second, ""},
 		{"held in a member's Bound, then refused past the record cap", func(t *testing.T, d adapter.Deps, open chan struct{}) (*served, func() func()) {
 			s := newServedOn(t, 1<<20, d, echoMember(func(inv core.Invocation) core.Invocation {
-				inv.Bound = func(*core.Request, int) (int, bool) {
+				inv.Bound = func(*core.Request, int) (int, error) {
 					<-open
-					return 0, false
+					return 0, core.ErrReplyTooBig
 				}
 				return inv
 			}))

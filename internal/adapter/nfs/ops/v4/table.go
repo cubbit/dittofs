@@ -148,13 +148,15 @@ func wrapBounds(members *core.OpTable) {
 // decision: the debit is the bound the hook answers, the unit of the record cap,
 // not the bytes the reply then writes, which are never more.
 //
-// ponytail: a member refused under sa_cachethis because it does not fit the cached
-// size answers NFS4ERR_REP_TOO_BIG, where RFC 8881 section 2.10.6.4 requires
-// NFS4ERR_REP_TOO_BIG_TO_CACHE: Bound reports only ok or not. The refused member's
-// result head is the reserve SEQUENCE kept, so the reply stays within the cached
-// size and a resend is answered from the slot. Make Bound return an error in
-// RFC 20's core and map the cached refusal to errRepTooBigToCache. The wrap also
-// costs a closure per decoded member, like refuseAfterUncached's.
+// A member refused under sa_cachethis because it does not fit the cached size
+// answers NFS4ERR_REP_TOO_BIG_TO_CACHE and one the grant cannot hold
+// NFS4ERR_REP_TOO_BIG, each by the error its Bound answers (RFC 8881 section
+// 2.10.6.4). The refused member's result head is the reserve SEQUENCE kept, so
+// the reply stays within the cached size and a resend is answered from the
+// slot.
+//
+// ponytail: the wrap costs a closure per decoded member, like
+// refuseAfterUncached's.
 func wrapBound(row *core.Op, clamps bool) *core.Op {
 	decode := row.Decode
 
@@ -166,20 +168,27 @@ func wrapBound(row *core.Op, clamps bool) *core.Op {
 
 		bound := inv.Bound
 
-		inv.Bound = func(r *core.Request, room int) (int, bool) {
-			size, ok := bound(r, room)
+		inv.Bound = func(r *core.Request, room int) (int, error) {
+			size, err := bound(r, room)
 
 			st, isState := r.State.(*protocol.State)
-			if !ok || !isState || !st.Budgeted && !st.Cached {
-				return size, ok
+			if err != nil || !isState || !st.Budgeted && !st.Cached {
+				return size, err
 			}
 
 			need := wire.ResultHeadLen + size
 
+			// The grant comes first, as it does for SEQUENCE's own result: a
+			// member over it is NFS4ERR_REP_TOO_BIG whether or not the reply is
+			// cached. A clamping READ is held to the grant by its own hook.
+			if st.Budgeted && !clamps && need > st.MaxReply {
+				return 0, core.ErrReplyTooBig
+			}
+
 			// The cached size holds for every member, a clamping READ and the ones
 			// after it among them: a clamp lowers a reply to the grant alone.
-			if st.Cached && need > st.MaxCached || st.Budgeted && !clamps && need > st.MaxReply {
-				return 0, false
+			if st.Cached && need > st.MaxCached {
+				return 0, errRepTooBigToCache
 			}
 
 			if st.Cached {
@@ -192,7 +201,7 @@ func wrapBound(row *core.Op, clamps bool) *core.Op {
 				st.MaxReply -= need
 			}
 
-			return size, true
+			return size, nil
 		}
 
 		return inv, n, err

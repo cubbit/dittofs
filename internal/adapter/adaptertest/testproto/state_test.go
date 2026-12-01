@@ -292,8 +292,8 @@ func TestARefusedParkMakesNoCall(t *testing.T) {
 // error both tables answer the overflow status (RFC 20 §4.7).
 func TestParksReplyIsItsNameOrAnOverflow(t *testing.T) {
 	op, inv := row(t, 2, OpPark, "name")
-	if n, ok := inv.Bound(nil, 0); n != 4 || !ok {
-		t.Errorf("Park's bound is %d, %v; want the name's 4 bytes", n, ok)
+	if n, err := inv.Bound(nil, 0); n != 4 || err != nil {
+		t.Errorf("Park's bound is %d, %v; want the name's 4 bytes", n, err)
 	}
 	rep := &nameRep{name: []byte("name")}
 	fits := &resources.Buf{B: make([]byte, 0, 4)}

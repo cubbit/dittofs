@@ -1156,11 +1156,15 @@ func TestADrainRefusedMemberIsNotAskedItsBoundAThirdTime(t *testing.T) {
 				op.Decode = func(b []byte, v core.Version) (core.Invocation, int, error) {
 					inv, n, err := decode(b, v)
 					bound, asks := inv.Bound, 0
-					inv.Bound = func(r *core.Request, room int) (int, bool) {
+					inv.Bound = func(r *core.Request, room int) (int, error) {
 						asks++
-						size, ok := bound(r, room)
+						size, err := bound(r, room)
 
-						return size, ok && asks < 3
+						if err == nil && asks >= 3 {
+							err = core.ErrReplyTooBig
+						}
+
+						return size, err
 					}
 
 					return inv, n, err

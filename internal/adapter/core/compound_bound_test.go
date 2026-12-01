@@ -31,6 +31,14 @@ type asked struct {
 // third ask.
 func boundSpy(t *testing.T, a *asked, first *int, m *metrics.Registry, over bool) *served {
 	t.Helper()
+
+	return boundSpyRefusing(t, a, first, m, over, core.ErrReplyTooBig)
+}
+
+// boundSpyRefusing is boundSpy with the error the second member's hook refuses
+// with, one a protocol's table maps to its own status.
+func boundSpyRefusing(t *testing.T, a *asked, first *int, m *metrics.Registry, over bool, refuse error) *served {
+	t.Helper()
 	var (
 		seen int
 		s    *served
@@ -55,21 +63,25 @@ func boundSpy(t *testing.T, a *asked, first *int, m *metrics.Registry, over bool
 		}
 
 		bound := inv.Bound
-		inv.Bound = func(r *core.Request, room int) (int, bool) {
+		inv.Bound = func(r *core.Request, room int) (int, error) {
 			a.rooms[i] = append(a.rooms[i], room)
 			a.reserved[i] = append(a.reserved[i], s.budgets.Reply.Reserved())
 
-			n, ok := bound(r, room)
+			n, err := bound(r, room)
 
 			if over {
 				if i == 1 && len(a.rooms[i]) == 3 {
 					n++
 				}
 
-				return n, ok
+				return n, err
 			}
 
-			return n, ok && (i == 0 || *first == 0)
+			if err == nil && i != 0 && *first != 0 {
+				err = refuse
+			}
+
+			return n, err
 		}
 
 		return inv
@@ -222,6 +234,33 @@ func TestAHookThatAnswersMoreThanItReservedIsRefused(t *testing.T) {
 
 	if first != 1 {
 		t.Errorf("the first Echo ran %d times, want 1", first)
+	}
+
+	got, _ := scrape(t, m)
+	if k := "adapter_refusals_total{protocol=" + testproto.Name + ",stage=reply_too_big}"; got[k] != 1 {
+		t.Errorf("%s = %v, want 1", k, got[k])
+	}
+}
+
+// A hook refuses with the error its protocol's table maps, and the member is
+// answered that error's status, not NFS-style reply-too-big, while the refusal
+// still counts under reply_too_big (RFC 20 sections 4.7 and 10.1).
+func TestAHookRefusesWithTheErrorItsTableMaps(t *testing.T) {
+	var (
+		a     asked
+		first int
+	)
+
+	m := metrics.New("v", "c")
+	s := boundSpyRefusing(t, &a, &first, m, false, core.ErrExpired)
+
+	s.compound(1, testproto.Msg{Op: testproto.OpPutFH, Handle: s.root}, echo, echo)
+
+	st, rs := s.results()
+	if st != testproto.StatusExpired || !slices.Equal(rs, []core.Status{
+		testproto.StatusOK, testproto.StatusOK, testproto.StatusExpired,
+	}) {
+		t.Fatalf("the compound is answered %d with %v, want its second Echo refused with the mapped status", st, rs)
 	}
 
 	got, _ := scrape(t, m)

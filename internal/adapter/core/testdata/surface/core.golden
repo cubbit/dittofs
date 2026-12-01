@@ -156,7 +156,7 @@ type Hooks[Req any] struct {
 }
 
 type Invocation struct {
-	Bound   func(r *Request, room int) (n int, ok bool)
+	Bound   func(r *Request, room int) (n int, err error)
 	Resolve func(r *Request) error
 	Call    func(ctx context.Context, r *Request) error
 

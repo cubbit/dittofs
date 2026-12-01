@@ -1416,9 +1416,9 @@ func TestAChainSplitsAtTheRecordCap(t *testing.T) {
 						out.B = append(out.B, make([]byte, grown)...)
 						return nil
 					}
-					inv.Bound = func(r *core.Request, room int) (int, bool) {
-						n, ok := bound(r, room)
-						return n + grown, ok
+					inv.Bound = func(r *core.Request, room int) (int, error) {
+						n, err := bound(r, room)
+						return n + grown, err
 					}
 					return inv
 				}

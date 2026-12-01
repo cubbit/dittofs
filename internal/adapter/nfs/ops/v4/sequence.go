@@ -77,6 +77,17 @@ func (h *Handlers) Sequence(
 		return sequenceRes{}, errBadSession
 	}
 
+	// decision: a COMPOUND longer than the session's fore channel grants is
+	// refused before the connection is bound and before Check, so
+	// nothing of it runs and nothing of it sticks. It frees the mark the flow
+	// gave, like the refusals below, so the client's resend, once it fits, runs
+	// (RFC 8881 section 18.46.3).
+	if st.SeqOps > sess.Fore.MaxOps {
+		sess.Release(a.SlotID, st.SeqOwner)
+
+		return sequenceRes{}, errTooManyOps
+	}
+
 	if st.Bound != nil && !st.Bound.Has(sess.ID) {
 		// decision: a connection not bound to the session is bound by its
 		// SEQUENCE unless the client's record is SP4_MACH_CRED, which has it
@@ -124,7 +135,7 @@ func (h *Handlers) Sequence(
 		return sequenceRes{}, &vfs.Delay{Cause: vfs.DelayConflict}
 	}
 
-	// decision: the three refusals come after the slot's verdict and free the
+	// decision: the two refusals come after Check and free the
 	// mark it gave, like a connection not bound, so the cache stores nothing in
 	// the slot and the client's resend, once it fits, runs (RFC 8881 section
 	// 2.10.6.1.2). A reply refused here is one the session could not carry.
@@ -139,10 +150,6 @@ func (h *Handlers) Sequence(
 	}
 
 	switch {
-	case st.SeqOps > sess.Fore.MaxOps:
-		sess.Release(a.SlotID, st.SeqOwner)
-
-		return sequenceRes{}, errTooManyOps
 	case own > int(sess.Fore.MaxResponse):
 		// RFC 8881 section 2.10.6.4 lets a replier answer SEQUENCE
 		// NFS4ERR_REP_TOO_BIG, so no budget is stored negative.

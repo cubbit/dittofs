@@ -109,12 +109,12 @@ func TestEchoAnswersItsPayloadUnderItsOwnRole(t *testing.T) {
 	if got := inv.Role(nil); got != core.RoleRelease {
 		t.Errorf("Role = %d, want the role its arguments carry, %d", got, core.RoleRelease)
 	}
-	if got, ok := inv.Bound(nil, 1); got != 5 || !ok {
+	if got, err := inv.Bound(nil, 1); got != 5 || err != nil {
 		t.Errorf(
 			"Bound in a room of 1 = %d, %v; want the payload's 5 bytes, ok, "+
 				"since Echo ignores its room",
 			got,
-			ok,
+			err,
 		)
 	}
 	r, _ := request(1)

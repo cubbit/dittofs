@@ -167,9 +167,9 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 		m := &ms[i]
 		after -= m.bound
 		m.room = p.l.record - n - after
-		b, ok := m.inv.Bound(r, m.room)
-		if !ok {
-			big = fmt.Errorf("%w: member %d has no byte of room within the record cap of %d", ErrReplyTooBig, i, p.l.record)
+		b, err := m.inv.Bound(r, m.room)
+		if err != nil {
+			big = fmt.Errorf("%w: member %d has no byte of room within the record cap of %d", err, i, p.l.record)
 			break
 		}
 		if b < m.bound {
@@ -468,8 +468,8 @@ func (p *pipeline) member(
 		if err == nil && !m.refused {
 			// A count is only ever lowered: a hook that answers more than it
 			// reserved is refused like one with no byte left (RFC 20 §4.3).
-			if b, ok := m.inv.Bound(r, m.room); !ok {
-				err = fmt.Errorf("%w: a member has no byte of room left", ErrReplyTooBig)
+			if b, berr := m.inv.Bound(r, m.room); berr != nil {
+				err = fmt.Errorf("%w: a member has no byte of room left", berr)
 				tooBig = true
 			} else if b > m.bound {
 				err = fmt.Errorf("%w: a member's bound passes what it reserved", ErrReplyTooBig)

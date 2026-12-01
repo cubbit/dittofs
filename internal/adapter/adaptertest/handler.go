@@ -115,9 +115,9 @@ func (rn *Runner) run(t testing.TB, tab *core.OpTable, code uint32, r *core.Requ
 		s, _, _, _ := tab.Errors.Map(fmt.Errorf("%w: %v", core.ErrDecode, err), op, r.Version)
 		return Reply{Status: s}, rn.judge(false, e)
 	}
-	bound, ok := inv.Bound(r, room)
-	if !ok {
-		t.Fatalf("adaptertest: row %s has no byte of room in %d", op.Name, room)
+	bound, berr := inv.Bound(r, room)
+	if berr != nil {
+		t.Fatalf("adaptertest: row %s has no byte of room in %d: %v", op.Name, room, berr)
 	}
 	err = inv.Resolve(r)
 	if err == nil {
