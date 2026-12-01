@@ -330,7 +330,7 @@ the second because this plan takes over rows of two other plans' ledgers.
 | E16 🔀 | E2E green | in-process and restart rows, cross-protocol rows, e2e, benchmarks, soak, the totality test, pins; the burn-down after E15 | 14 | 51.5 | team | none |
 | | **Total** | | **127** | **370.75** | | |
 
-**Plan estimate: 127 subtasks, 370.75 man-days, not counting epic 15.**
+**Plan estimate: 128 subtasks, 370.75 man-days, not counting epic 15.**
 
 Nor E16's burn-down of the four NFS and POSIX suites, which waits for E15 as E15 waits for S7 (§6.2, point
 6), nor the rows parked in §6.6's deferral ledger.
@@ -1054,7 +1054,7 @@ translations. The steps that need a clone the engine runs, and N22's held I/O, a
 
 ### Epic 13 — RPCSEC_GSS 🔀
 
-**Epic 13 estimate: 12 subtasks, 28 man-days.**
+**Epic 13 estimate: 13 subtasks, 28 man-days.**
 
 Kerberos on NFS: `gss`'s Kerberos side (S6c), then a context table as NFS's `Security` stage over
 it, which withdraws E3's interim `AUTH_BADCRED` for `RPCSEC_GSS`.
