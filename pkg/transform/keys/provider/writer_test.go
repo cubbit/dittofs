@@ -482,6 +482,10 @@ func TestABucketAheadOfTheKeyLock(t *testing.T) {
 		t.Fatalf("write whose claim fails = %v, want the injected failure", err)
 	}
 	db.SetFault(nil)
+	if got := log.String(); strings.Contains(got, "ahead of the key lock") {
+		t.Errorf("log %q after a claim that failed, want no adoption logged: nothing was adopted", got)
+	}
+	log.Reset()
 
 	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "next")); err != nil {
 		t.Fatalf("the next write: %v", err)
@@ -554,7 +558,7 @@ func TestAnUnauthenticatedObjectIsWrittenOver(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		body    []byte
-		claimed string // what the log names of the object's claims
+		claimed string // what the log names of the object's claims; "" for none
 	}{
 		{"at the last sequence under a MAC that does not verify", forgedBody, fmt.Sprintf("claimed_seq=%d claimed_export_key=%x", uint64(math.MaxUint64), forged.exportKeyID)},
 		{"that does not decode", []byte("not a keys object"), ""},
@@ -585,7 +589,7 @@ func TestAnUnauthenticatedObjectIsWrittenOver(t *testing.T) {
 		if got := log.String(); !strings.Contains(got, "keys object cannot be authenticated under the current export key") || !strings.Contains(got, ns.String()) {
 			t.Errorf("%s: log %q, want the object named unauthenticated for namespace %s", tc.name, got, ns)
 		}
-		if got := log.String(); !strings.Contains(got, tc.claimed) {
+		if got := log.String(); tc.claimed == "" && strings.Contains(got, "claimed_") || !strings.Contains(got, tc.claimed) {
 			t.Errorf("%s: log %q, want the object's claims %q", tc.name, got, tc.claimed)
 		}
 	}
