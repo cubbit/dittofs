@@ -350,7 +350,7 @@ func fakeDfs(t *testing.T, script string) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{bin: bin, config: "c", home: data, data: filepath.Join(data, "d"), out: io.Discard, log: log}
+	s := &Server{bin: bin, config: "c", home: filepath.Join(data, "h"), data: filepath.Join(data, "d"), out: io.Discard, log: log}
 	t.Cleanup(func() { _ = s.Stop() })
 	return s
 }

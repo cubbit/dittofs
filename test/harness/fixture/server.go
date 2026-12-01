@@ -97,12 +97,16 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 // protocol key, which seals a user's NT hash when a password is set, under
 // s.data, runs dfs init over them, and seeds the namespace the share is in.
 func (s *Server) install(ctx context.Context) error {
-	s.home = filepath.Join(s.data, "home")
+	// The home is a short directory of its own, not under s.data: dfs binds
+	// a unix socket beneath it, and a socket's path is at most 107 bytes,
+	// which a results directory inside a checkout passes.
+	var err error
+	if s.home, err = os.MkdirTemp("", "dt-home-"); err != nil {
+		return err
+	}
 	journal := filepath.Join(s.data, "journal")
-	for _, dir := range []string{s.home, journal} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
+	if err := os.MkdirAll(journal, 0o700); err != nil {
+		return err
 	}
 	s.passphrase = secret()
 	for _, name := range []string{"storage.key", "protocol.key"} {
@@ -588,6 +592,7 @@ func (s *Server) Stop() error {
 		defer func() {
 			_ = s.log.Close()
 			_ = os.RemoveAll(s.data)
+			_ = os.RemoveAll(s.home)
 		}()
 		if s.cmd == nil {
 			return
