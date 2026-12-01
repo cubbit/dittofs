@@ -786,6 +786,42 @@ func TestADroppedKeyIsCleared(t *testing.T) {
 	}
 }
 
+// A reader holding an entry a new set replaced, whose record then fails to
+// open, leaves the provider's misses as the installed set has them: a
+// destroyed key served once is not reported unavailable again. A serve that
+// records the replaced entry's failure as a miss fails here.
+func TestAReplacedEntryFailingToOpenRecordsNoMiss(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newReadFixture(t)
+	ns := entity.NewNamespaceID()
+	id := keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "k"}
+	// A record wrapped under another key file's master key, which f's
+	// provider cannot unwrap.
+	put(t, f.records, ns, wrapped(t, newReadFixture(t).p, ns, id.Kind, id.ID, stateCurrent, key32(1)))
+	if _, err := f.p.Get(ctx, id); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("Get of a record under another master key = %v, want ErrMaterialUnavailable", err)
+	}
+	staleSet, stale := f.p.cachedEntry(ns, id.Kind, id.ID)
+	err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
+		return []Row{{Kind: id.Kind, ID: id.ID, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if _, err := f.p.Get(ctx, id); !errors.Is(err, keys.ErrMaterialDestroyed) {
+		t.Fatalf("Get of the destroyed record = %v, want ErrMaterialDestroyed", err)
+	}
+
+	if _, _, err := f.p.serve(ctx, ns, staleSet, stale); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("serve of the replaced entry = %v, want ErrMaterialUnavailable", err)
+	}
+	if got := f.p.Status().Unavailable; len(got) != 0 {
+		t.Errorf("Status().Unavailable after a replaced entry failed to open = %v, want none", got)
+	}
+}
+
 // A cached key whose record is unchanged stays served, and cached, across a
 // reload and across the provider's own update of other rows: the key carried
 // into the new set is not cleared with the old one. A cache that clears what

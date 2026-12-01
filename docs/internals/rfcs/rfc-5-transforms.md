@@ -302,8 +302,9 @@ A transform **MUST** be:
   ([RFC 4 §4.3](rfc-4-remote-tier.md#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)).
 
 A transform **MAY** decline a chunk: compression declines one that would not
-shrink. A declined chunk passes to the next transform unchanged, and the body
-records that the transform was not applied ([§2.4](#2.4%20Every%20body%20records%20what%20was%20applied)).
+shrink. A declined chunk passes to the next transform unchanged, except at the
+encrypt stage of a namespace that encrypts ([§3.2](#3.2%20Configuration)), and
+the body records that the transform was not applied ([§2.4](#2.4%20Every%20body%20records%20what%20was%20applied)).
 
 What does not fit, by design: a transform that loses information, one that needs
 another chunk (delta encoding against a neighbour), and one that turns a chunk

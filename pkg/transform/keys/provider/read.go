@@ -363,9 +363,17 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 		// Withdraw it if a record can ever be known lost from its bytes alone.
 		err = fmt.Errorf("provider: %s %x of namespace %s: %w: %w", e.row.Kind, e.row.ID, ns, keys.ErrMaterialUnavailable, err)
 		p.cache.mu.Lock()
-		first := !e.failing
+		replaced := p.cache.sets[ns][slot{e.row.Kind, e.row.ID}] != e
+		first := !replaced && !e.failing
 		e.failing = true
 		p.cache.mu.Unlock()
+		if replaced {
+			// A set replaced e meanwhile, such as one destroying its record or
+			// its master key, so e's failure says nothing of the record now
+			// installed: it is neither logged nor recorded as a miss, and the
+			// next read of the installed entry reports its own state.
+			return nil, [32]byte{}, err
+		}
 		if first {
 			p.log.Error("key record cannot be served", "namespace", ns.String(), "kind", e.row.Kind, "id", fmt.Sprintf("%x", e.row.ID), "err", err)
 		}

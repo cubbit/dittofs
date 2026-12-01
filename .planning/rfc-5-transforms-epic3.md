@@ -168,14 +168,14 @@ Every obligation RFC 5 places on the chain, numbered so that subtasks and tests 
 | R16 | A body is envelope version (1 byte), count (1 byte), each applied transform's ID (2 bytes, big-endian) in stage order, then the last applied transform's output; version 1 is that layout. A declined transform is absent from the list, and the body decodes | invariant | §2.4, §8.2 T3 | T3.4 |
 | R17 | A reader rejects with `ErrMalformed`, before decoding anything, an envelope with an unknown version, an unregistered ID, the same ID twice, two IDs of one stage, or IDs out of stage order | MUST | §2.4, §8.2 §2.4, T11 | T3.4 |
 | R18 | The envelope costs 2 + 2n bytes per chunk | bound | §2.4, §8.3 | T3.4 |
-| R19 | `Attempt.Encode` runs the transforms in stage order and `Chain.Decode` undoes the envelope's in reverse; a chunk a transform declines passes to the next unchanged | MUST | §2.1, §2.3 | T3.4 |
+| R19 | `Attempt.Encode` runs the transforms in stage order and `Chain.Decode` undoes the envelope's in reverse; a chunk a transform declines passes to the next unchanged, except at the encrypt stage of a namespace that encrypts (§3.2) | MUST | §2.1, §2.3 | T3.4 |
 | R20 | `Chain.Decode` gives each step the chunk maximum passed through the `MaxEncodedLen` of the steps applied before it, so a step that enlarges is not refused by the next: a chunk of exactly the maximum round-trips through a transform adding 50% before another | invariant | §3.1, §8.1 §3.1 | T3.4 |
 | R21 | No step of `Decode` produces more than the bound the chain gives it; an output above it is `ErrTooLarge` | invariant | §2.1, §2.7, §3.1, §8.1 T4, T4 | T3.4 |
 | R22 | `dst` never overlaps the input of the step it is passed to; the result may be `dst` resliced or a new slice | MUST NOT | §3.1 | T3.4 |
 | R23 | `Attempt.MaxEncodedLen` composes the transforms' bounds under the pinned material, in stage order, plus the envelope, and no body the attempt writes exceeds it | bound | §2.1, §3.1, T4 | T3.4 |
 | R24 | `Attempt.LengthOf` composes the transforms' `LengthOf` under the pinned material, false if any one is false, and is exact for the bodies the attempt encodes | MUST | §2.1, §3.1, T9 | T3.4 |
 | R25 | Within one attempt, `Encode` returns the same bytes on every call, and two chains built from one configuration encode an input to identical bodies; `Encode` returns one `Encoded` per applied transform | MUST | §2.1, §3.1, §8.1 T9, T9 | T3.4 |
-| R26 | `Chain.Decode`'s errors are RFC 5 §2.7's five; no transform's own error type crosses it. An `Encode` error fails the put; a declined chunk is not an error | MUST NOT | §2.7, §3.1, T8 | T3.4, T3.5 |
+| R26 | `Chain.Decode`'s errors are RFC 5 §2.7's five; no transform's own error type crosses it. An `Encode` error fails the put; a declined chunk is not an error, except at the encrypt stage of a namespace that encrypts (§3.2) | MUST NOT | §2.7, §3.1, T8 | T3.4, T3.5 |
 
 **Material, census and `require`**
 
