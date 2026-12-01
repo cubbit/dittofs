@@ -138,10 +138,10 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	if p.stored == nil {
 		p.stored = pl.h
 	}
-	// An older try's ErrCorrupt landing after the store took this plan's
-	// block, but before this Attempt marked it stored, dropped the plan: keep
-	// it again, unless a later try has planned since.
-	if p.plan == nil {
+	// Any try's ErrCorrupt before this Attempt marked the plan stored dropped
+	// it: keep it again while no other stored plan is held, over a later
+	// plan that never stored.
+	if p.plan == nil || !p.plan.stored {
 		p.plan = pl
 	}
 	p.mu.Unlock()

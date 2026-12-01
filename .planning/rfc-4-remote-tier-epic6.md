@@ -314,8 +314,8 @@ above by the row named in its `Source`.
   spent in `Encode`, `Decode` and the hashes for one call, excluding the store's I/O, with
   `time.Since`, since nothing asserts the value.
 - **D8. One plan per `Put`, behind a one-slot channel.** An `Attempt` takes the slot with its
-  `ctx`, measures when no plan is held, installs the plan and releases the slot before sending,
-  so an overlapping `Attempt` waits for the measurement rather than repeating it, and gives up
+  `ctx`, measures when no plan is held, installs the plan, or keeps a stored plan put back meanwhile,
+  and releases the slot before sending, so an overlapping `Attempt` waits for the measurement rather than repeating it, and gives up
   when its `ctx` ends, which a mutex cannot. An `Attempt` ending in `ErrCorrupt` drops the plan
   only if the held `*plan` is still the one it sent, so a slow try cannot drop the plan a later try
   measured, and only if that plan has stored nothing: a plan whose bytes the store took and

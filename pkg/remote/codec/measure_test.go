@@ -536,10 +536,9 @@ func TestAStoredPlanSurvivesALateCorruption(t *testing.T) {
 
 // A plan that stored the block is kept even when an older Attempt's
 // remote.ErrCorrupt drops it before the storing Attempt returns: the first
-// Attempt held before its put, the
-// second held after the store took its put, the first failing with a byte
-// flipped in transit, then the second returning, and a third Attempt does
-// not measure.
+// Attempt held before its put, the second held after the store took its put,
+// the first failing with a byte flipped in transit, then the second
+// returning, and a third Attempt does not measure.
 func TestAStoredPlanDroppedBeforeItsAttemptReturnsIsKept(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -620,6 +619,102 @@ func TestASecondStoredPlanSurvivesALateCorruption(t *testing.T) {
 	}
 	if got := r.rec.measured(); got != 2 {
 		t.Errorf("%d measuring passes recorded, want 2: plan B, stored by the third Attempt, kept", got)
+	}
+}
+
+// lateDrop starts the scenario the next two tests share: a first Attempt
+// whose put 0 is held and then flipped, a second whose put 1 the store takes
+// and then holds until after is closed, and the first returning
+// remote.ErrCorrupt, which drops plan A before the second marks it stored.
+func lateDrop(t *testing.T, r *measureRig, p *Put, after chan struct{}) (second chan error) {
+	t.Helper()
+	hold := make(chan struct{})
+	r.st.hold[0] = hold
+	r.st.after[1] = after
+	r.st.flip[0] = true
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the first Attempt's body to be read")
+	go func() { second <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the second Attempt's body to be read")
+	close(hold)
+	if err := within(t, first, "the first Attempt to return"); !errors.Is(err, remote.ErrCorrupt) {
+		t.Fatalf("first Attempt = %v, want remote.ErrCorrupt", err)
+	}
+	return second
+}
+
+// newLateDropRig is a measure rig, its fault maps ready for lateDrop.
+func newLateDropRig(t *testing.T) (*measureRig, *Put) {
+	r := newMeasureRig(t, remote.ChecksumCRC32C)
+	r.st.hold = map[int]chan struct{}{}
+	r.st.after = map[int]chan struct{}{}
+	r.st.flip = map[int]bool{}
+	r.st.read = make(chan int, 8)
+	cs := chunks(3, 2000)
+	return r, r.s.NewPut(nameOf(r.pin, cs), testNonce, r.pin, seq(cs))
+}
+
+// A stored plan put back while a later Attempt measured stays the kept one:
+// after lateDrop, a third Attempt pauses as it starts plan B, the second
+// returns and puts plan A back, then the third measures B, keeps A, and
+// sends A with a byte flipped; a fourth does not measure.
+func TestAPlannerKeepsAStoredPlanPutBackMeanwhile(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r, p := newLateDropRig(t)
+	after := make(chan struct{})
+	r.st.flip[2] = true
+	second := lateDrop(t, r, p, after)
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	p.onPlanning(func() { entered <- struct{}{}; <-release })
+	third := make(chan error, 1)
+	go func() { third <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, entered, "the third Attempt to start planning")
+	close(after)
+	if err := within(t, second, "the second Attempt to return"); err != nil {
+		t.Fatalf("second Attempt: %v", err)
+	}
+	close(release)
+	if err := within(t, third, "the third Attempt to return"); !errors.Is(err, remote.ErrCorrupt) {
+		t.Fatalf("third Attempt, a byte flipped in transit = %v, want remote.ErrCorrupt", err)
+	}
+	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+		t.Fatalf("fourth Attempt: %v", err)
+	}
+	if got := r.rec.measured(); got != 2 {
+		t.Errorf("%d measuring passes recorded, want 2: plan A, put back while B was measured, kept", got)
+	}
+}
+
+// A stored plan put back replaces a later plan that never stored: after
+// lateDrop, a third Attempt plans B and is held, then flipped; the second
+// returns, putting A back over B; the third's ErrCorrupt drops nothing, and
+// a fourth does not measure.
+func TestAStoredPlanReplacesAnUnstoredOne(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r, p := newLateDropRig(t)
+	after, holdB := make(chan struct{}), make(chan struct{})
+	r.st.hold[2] = holdB
+	r.st.flip[2] = true
+	second := lateDrop(t, r, p, after)
+	third := make(chan error, 1)
+	go func() { third <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the third Attempt's body to be read")
+	close(after)
+	if err := within(t, second, "the second Attempt to return"); err != nil {
+		t.Fatalf("second Attempt: %v", err)
+	}
+	close(holdB)
+	if err := within(t, third, "the third Attempt to return"); !errors.Is(err, remote.ErrCorrupt) {
+		t.Fatalf("third Attempt, a byte flipped in transit = %v, want remote.ErrCorrupt", err)
+	}
+	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+		t.Fatalf("fourth Attempt: %v", err)
+	}
+	if got := r.rec.measured(); got != 2 {
+		t.Errorf("%d measuring passes recorded, want 2: plan A, stored, put back over B", got)
 	}
 }
 
