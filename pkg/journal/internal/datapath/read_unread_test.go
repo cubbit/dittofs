@@ -139,6 +139,7 @@ func TestACachedReadNeverClearsAnUnprovenTailHold(t *testing.T) {
 	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(16, 2), 2); err != nil {
 		t.Fatal(err)
 	}
+	syncFiles(t, c, f) // the write reaches the device: the seam's direct read answers its bytes
 	placed := recordOf(t, c, f, 0).Record
 	name := format.SegmentName(placed.Segment)
 	if err := seam.Schedule(kit.Failing(kit.OpReadDirect, name, 0, syscall.EIO)); err != nil {
@@ -170,59 +171,74 @@ func TestACachedReadNeverClearsAnUnprovenTailHold(t *testing.T) {
 	}
 }
 
-// TestAVerifiedUnappliedHoldKeepsTheFileGate is N1's fence at the set's own
-// seam: a ref whose bytes have read and verified but whose kind has no
-// runtime application — a loss record — VERIFIES, and the two states split
-// exactly: the suspect state ends (SuspectSegments falls, the selector may
-// prune or the retirement may happen), while the file gate stands until the
-// next open's kinds pass applies the record. Were Verify a Clear, this test
-// would see FilesUnread fall and, at the call site, ReadAt serve the write
-// the held loss claims dropped.
+// TestAVerifiedUnappliedHoldKeepsTheFileGate is N1's fence over the real
+// retry path: a LOSS-kind hold planted over a live write's own record —
+// W_old beneath the gate, exactly as the open seeds such holds — with the
+// device healthy end to end. The first read verifies the record's bytes,
+// and the gate SURVIVES the verifying read (SuspectSegments falls, the
+// unread state ends; FilesUnread stands; W_old is refused), because a loss
+// has no runtime application; the second read must refuse identically —
+// the arm a presence check that answers unverified-only would lose, letting
+// the gate fall and the write beneath serve. The gate lifts at the next
+// open's kinds pass, not on any read.
 func TestAVerifiedUnappliedHoldKeepsTheFileGate(t *testing.T) {
-	set := unread.New(kit.NewStopwatchClock())
-	loss := unread.Ref{
-		SegmentRange: core.SegmentRange{Segment: 3, Off: 48, Len: format.RecordSize(format.KindLoss, 0)},
-		Kind:         unread.HeaderOnly,
-		File:         testFile(1),
-		Tag:          7,
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(4<<10, 1), 1); err != nil {
+		t.Fatal(err)
 	}
-	set.Mark(loss)
-	if !set.FilesUnread(testFile(1)) || set.SuspectSegments() != 1 {
-		t.Fatalf("marked: FilesUnread=%v SuspectSegments=%d, want true and 1", set.FilesUnread(testFile(1)), set.SuspectSegments())
+	placed := recordOf(t, c, f, 0).Record
+	// The hold: a LOSS record of the write's own shape — the kind with no
+	// runtime application — planted over the live write's placement, exactly
+	// as the open seeds such holds from disk. The file's live W record sits
+	// beneath it; a gate that drops lets the read serve it.
+	c.Unread().Mark(unread.Ref{
+		// Len is the shape of the record on disk at the placement — the
+		// write's — so the re-apply's shape check passes and the kind
+		// mapping answers (a write is not an apply kind): the hold
+		// exercises the no-apply arm of the gate over a real record.
+		SegmentRange: core.SegmentRange{Segment: placed.Segment, Off: int64(placed.Offset),
+			Len: format.RecordSize(format.KindWrite, 4<<10)},
+		Kind: unread.HeaderOnly,
+		File: f,
+		Tag:  s.Tag,
+	})
+	if !c.Unread().FilesUnread(f) {
+		t.Fatalf("FilesUnread with the held loss = false, want true")
 	}
-	// The record read and verified, its kind has no runtime rule: verify.
-	set.Verify(loss)
-	if got := set.SuspectSegments(); got != 0 {
-		t.Errorf("SuspectSegments after the verify = %d, want 0: the unread state ends on the read", got)
+	// First read: the device is healthy, the record's bytes read, but a LOSS
+	// has no runtime rule — the SUSPECT state ends (bytes returned) and the
+	// GATE stands: ErrUnreadable, never the write beneath.
+	if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, sentinels(4<<10)); !errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("first ReadAt over the held loss got err %v, want ErrUnreadable: no-apply kinds gate past a verifying read", err)
 	}
-	if !set.FilesUnread(testFile(1)) {
-		t.Errorf("FilesUnread after the verify = false, want true: the gate stands until the effect applies")
+	if got := c.Stats().SuspectSegments; got != 0 {
+		t.Errorf("SuspectSegments after the verifying read = %d, want 0: the unread state ended when the device answered", got)
 	}
-	if set.Unread(loss) {
-		// Unread answers the unverified question: a verified ref is not
-		// unread, so a re-mark of the same range through a failing read
-		// fails-closed over the verified entry.
-		t.Errorf("Unread(verified ref) = true, want false")
+	if !c.Unread().FilesUnread(f) {
+		t.Errorf("FilesUnread after the verifying read = false, want true: the gate stands until the next open's kinds pass")
 	}
-	if !set.Holds(3) {
-		t.Errorf("Holds(3) after the verify = false, want true: the segment is pinned until the gate lifts")
+	// Second read — the arm the entry check used to lose: an unfixed
+	// presence check treats the verified ref as done and the gate falls. It
+	// must refuse identically.
+	if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, sentinels(4<<10)); !errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("second ReadAt over the held loss got err %v, want ErrUnreadable: a verified no-apply hold gates as much as an unverified one", err)
 	}
-	// A Clear after the record's effect applies (the next open's pass owns
-	// it) is the only thing that ends both.
-	set.Clear(loss)
-	if set.FilesUnread(testFile(1)) || set.SuspectSegments() != 0 || set.Holds(3) {
-		t.Errorf("after the clear: FilesUnread=%v SuspectSegments=%d Holds=%v, want all clear", set.FilesUnread(testFile(1)), set.SuspectSegments(), set.Holds(3))
+	if !c.Unread().FilesUnread(f) {
+		t.Errorf("FilesUnread after the second read = false, want true: no read may drop a no-apply kind's gate")
 	}
+	_ = seam // the seam drives nothing here: the gate answers without a fault
 }
 
 // TestTheContentGateNamesOnlyLiveRefsAndGatesSyncSince tests the two halves
-// of the Sync/Since content gate: (1) a dead Content ref — one the index no
-// longer names, superseded in place — does not gate Sync or Since; a live
-// one gates both with ErrUnreadable until a read of its record answers
-// (marking verified is the read's own job, so the live arm is exercised from
-// the gate side: Sync and Since are driven on the same file); (2) Sync never
-// retries the record itself — the gate lifts only through a read (or the
-// prune of a dead ref) — so both calls answer identically back to back.
+// of the Sync/Since content gate: a dead Content ref — one the index no
+// longer names, superseded in place — gates neither call; a live one gates
+// both with ErrUnreadable, its presence the batch live-predicate's answer
+// (a fault is not needed — the gate answers while the device is healthy,
+// which is exactly the arm the review named: a gate no read of the seeded
+// record has cleared yet). Both calls answer the same way back to back,
+// evidence the gate is a refusal, not a retry.
 func TestTheContentGateNamesOnlyLiveRefsAndGatesSyncSince(t *testing.T) {
 	c, seam := newTestCore(t)
 	s := mustShare(t, c, 1)
@@ -290,6 +306,60 @@ func TestTheContentGateNamesOnlyLiveRefsAndGatesSyncSince(t *testing.T) {
 		}
 		return true
 	})
+	_ = seam
+}
+
+// TestADirectProbeThatReadsWrongBytesHoldsTheRecord is the second half of
+// B2's Critical remainder: the tail-origin probe must JUDGE the device's
+// bytes, not merely ask for them. The record's write is never synced, so
+// the buffered path serves the live view (the page cache) whole while the
+// direct path answers the durable image — zeros where the record sits, no
+// error: a device that answers over a lost write with zero bytes, the
+// review's exact shape. The probe decodes, the checksum refuses, the hold
+// stands on every access, and the file never serves the cached copy; once
+// the sync lands the device holds the bytes, the probe verifies, and the
+// read serves with no reopen.
+func TestADirectProbeThatReadsWrongBytesHoldsTheRecord(t *testing.T) {
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	// Written, never synced: the live view holds the record's bytes whole;
+	// the durable image — what ReadAtDirect serves — holds only what the
+	// segment's take left, zeros at the record's slot.
+	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(4<<10, 2), 2); err != nil {
+		t.Fatal(err)
+	}
+	placed := recordOf(t, c, f, 0).Record
+	c.Unread().Mark(unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: placed.Segment, Off: int64(placed.Offset),
+			Len: format.RecordSize(format.KindWrite, 4<<10)},
+		Kind:   unread.Content,
+		File:   f,
+		Direct: true,
+	})
+	// Two accesses over the cached-but-never-durable record: the buffered
+	// bytes would serve whole, but the probe judges the device's own
+	// zeros, refuses, and the hold stands — never W from the cache.
+	for i := 0; i < 2; i++ {
+		if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, sentinels(4<<10)); !errors.Is(err, core.ErrUnreadable) {
+			t.Fatalf("ReadAt %d over the lost device got err %v, want ErrUnreadable: the probe holds nonexistent bytes", i, err)
+		}
+	}
+	if !c.Unread().Suspect(placed.Segment) {
+		t.Errorf("the segment stopped being suspect over a record the device answers zeros for, want the hold standing")
+	}
+	// The sync lands: the device now holds the record's bytes, the probe
+	// verifies whole, and the same access serves with no reopen and
+	// clears the ref.
+	syncFiles(t, c, f)
+	p := sentinels(4 << 10)
+	n, missing, _, _, err := c.ReadAt(context.Background(), s, f, 0, p)
+	if err != nil || n != 4<<10 || len(missing) != 0 || !bytes.Equal(p, pattern(4<<10, 2)) {
+		t.Fatalf("ReadAt once the device held the bytes got err %v n %d missing %v, want the write whole", err, n, missing)
+	}
+	if c.Unread().SuspectSegments() != 0 {
+		t.Errorf("SuspectSegments once the probe verified = %d, want 0", c.Unread().SuspectSegments())
+	}
 	_ = seam
 }
 

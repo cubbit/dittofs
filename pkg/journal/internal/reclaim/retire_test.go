@@ -1146,6 +1146,10 @@ func TestAnUnreadMarkedSegmentNeverRetires(t *testing.T) {
 	if got := exec.count(); got != 0 {
 		t.Fatalf("Enqueue called %d times while the segment's record was unread, want 0: no pass may hand it over", got)
 	}
+	// A negative wait, so the assertion is its bound: the fast ticks fired
+	// many passes inside the window and each must have requeued — a
+	// retirement delivered within it is exactly the failure the fence
+	// exists to catch, so the window failing the test is correct.
 	select {
 	case id := <-f.retired:
 		t.Fatalf("retired segment %v while its record was unread, want none", id)

@@ -296,6 +296,18 @@ func (s *Set) Try(ctx context.Context, ref Ref, read func() ([]byte, error)) ([]
 	}
 }
 
+// Gated reports whether the range starting at ref.Off of ref.Segment is one
+// the set holds at all, verified or not: the runtime retry reads this, for
+// a verified gate of a no-apply kind is as much a gate as an unverified
+// one — only the record's actual apply (or the next open's kinds pass)
+// ends it, never a read alone.
+func (s *Set) Gated(ref Ref) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.entries[ref.Segment][ref.Off]
+	return ok
+}
+
 // Unread reports whether the range starting at ref.Off of ref.Segment is one
 // the open met unread and no read has answered since.
 func (s *Set) Unread(ref Ref) bool {

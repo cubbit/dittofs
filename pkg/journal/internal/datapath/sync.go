@@ -64,7 +64,9 @@ func (c *Core) Sync(ctx context.Context, s *Share, ids ...core.FileID) ([]core.S
 		// read-driven: no re-apply exists for content kinds, so the gate
 		// lifts only after a ReadAt of the file named the record and read
 		// its bytes — a Sync that finds itself gated retries nothing but
-		// fails, and the engine retries the Sync after serving the read.
+		// fails, and any retry of the Sync is the caller's own (a caller
+		// that retries after its read answers is the natural one, not a
+		// behaviour this method claims to exist).
 		if c.unread.FilesHoldingContentUnread(id, func(ats []index.RecordAt) bool {
 			if len(ats) == 0 {
 				return false

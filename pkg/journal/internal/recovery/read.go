@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"runtime/debug"
 	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -223,6 +224,8 @@ func (r *reader) Close() error {
 // that narrows a failed read to fewer bytes of the same place fails the same
 // bytes again, and the open names them once.
 func (r *reader) unreadable(sr core.SegmentRange) {
+	println("DEBUGCOLLECT seg", int(sr.Segment), "off", int(sr.Off), "len", int(sr.Len))
+	debug.PrintStack()
 	if !slices.ContainsFunc(r.unread, func(o core.SegmentRange) bool {
 		return o.Segment == sr.Segment && o.Off <= sr.Off && sr.Off+sr.Len <= o.Off+o.Len
 	}) {
@@ -323,7 +326,12 @@ func (r *reader) ReadAtDirect(f storage.File, name string, buf []byte, off int64
 // offsets the proof itself holds, which its own verdicts settle, so the
 // question answers over the earlier phases' holds alone.
 func (r *reader) holdsUnreadExcept(id core.SegmentID, except map[int64]bool) bool {
-	return false // BREAK
+	for _, ref := range r.held {
+		if ref.Segment == id && !except[ref.Off] {
+			return true
+		}
+	}
+	return false
 }
 
 // Unreadable returns each byte range no bounded read completed, in the
@@ -342,16 +350,14 @@ func (r *reader) Held() []unread.Ref {
 
 // releaseHeld answers the holds the tail proof settled — the records whose
 // bytes it read and judged, whatever the verdict: a resolved CONTENT hold
-// whose pieces the index holds reads and serves now, so the ref goes whole
-// (Clear's end); a resolved HEADER-ONLY hold keeps its GATE — its effect
-// (a removal, a clone, a loss) applies nowhere at this open, so the served
-// journal must still refuse the file until the runtime re-apply (or the
-// next open's kinds pass) consumes the record, and only the record's own
-// `applied` clear ends it (unread_gate.go). The ref ships to the state with
-// Verified set, so the journal serves its segment-customer a gate that
-// needs no second machinery to stay up. The record the proof did not
-// resolve keeps its hold unread, and the emptying's fences still spare the
-// segment on both states.
+// whose pieces the index holds clears whole, for it serves now; a resolved
+// HEADER-ONLY hold flips to Verified and stays in the held set, for its
+// effect — a removal, a clone, a loss — applies nowhere at this open and
+// the served journal must keep refusing the file until the runtime
+// re-apply of an apply kind (or the next open's kinds pass) consumes the
+// record; the record the proof did not resolve keeps its hold unread.
+// The emptying's fences read the held set either way, so a held or
+// verified record's segment is never cut or copied over by this open.
 func (r *reader) releaseHeld(seg core.SegmentID, offs map[int64]bool) {
 	if len(offs) == 0 {
 		return

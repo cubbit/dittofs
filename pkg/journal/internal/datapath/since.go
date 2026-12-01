@@ -91,10 +91,12 @@ func (c *Core) Since(ctx context.Context, s *Share, id core.FileID, from core.Ve
 		// record itself. Like Sync, the split is honest here: the
 		// header-only half answers one error above already.
 		// The content half of the same gate, the live-only arm Sync names:
-		// the ref must be one the index still serves. Since re-applies
-		// nothing for content kinds either — the gate lifts on the read of
-		// the record itself — so the iteration fails the caller until a
-		// read (or the reclaim that prunes a dead ref) answers.
+		// the ref must be one the index still serves, judged by one batch
+		// ask (the same predicate Sync answers, over the file's refs at
+		// once). Since re-applies nothing for content kinds — the gate
+		// lifts on the read of the record itself — so the iteration fails
+		// the caller until a read (or the reclaim that prunes a dead ref)
+		// answers.
 		if c.unread.FilesHoldingContentUnread(id, func(ats []index.RecordAt) bool {
 			for _, at := range ats {
 				if c.index.Names(id, at) {

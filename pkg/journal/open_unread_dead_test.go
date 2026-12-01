@@ -375,3 +375,163 @@ func TestOpenUnreadFileKeepsItsOrder(t *testing.T) {
 		t.Errorf("ReadAt over [0,16) served %d bytes %x with missing %+v, want v1 below the size and the post-truncate write above", n2, p2, missing2)
 	}
 }
+
+// TestAUnreadSyncedWriteGatesTheFileUntilItReads is row 1977's F half at the
+// open tier — the round's centerpiece, assembled from the pieces the earlier
+// fences already proved workable: a SYNCED WRITE W2 in a CATALOGUED,
+// non-newest segment (a successor names it, so the open offers its catalog,
+// whose only read of the record is its entry-header slot), an older write
+// W1 of the same file beneath it, and a measured OpRead fault armed at the
+// entry-header read's own place — the plant select_dead_test.go proved
+// stable. The open then holds the record unread and FEEDS it on its entry's
+// word (the OpenFed Content ref, the only arm RFC 28 allows — never serving
+// W1 under it). Over the served journal: ReadAt of the extent answers
+// ErrUnreadable with the sentinel buffer untouched (W1's bytes never
+// return); Sync naming the file fails ErrUnreadable; the OTHER file's read
+// serves; the fault lifts and the very next ReadAt serves W2's bytes, no
+// reopen.
+func TestAUnreadSyncedWriteGatesTheFileUntilItReads(t *testing.T) {
+	fixture := seededJournal(t)
+	file, other := fileOf(1), fileOf(2)
+
+	// Segment 2 — catalogued, sealed, successor-named below — holding W1
+	// then W2 over the same extent, the newer superseding the older.
+	w1 := rawRecordWrite(300, 1, 16, 0x11)
+	w2 := rawRecordWrite(301, 2, 16, 0x22)
+	offs := plantSealedAt(t, fixture.seam, inspectIdentity, 2, w1, w2)
+
+	// Segment 3 — the successor, newest, unsealed — holding one record of
+	// ANOTHER file (fileOf(2), not the gated one) and naming 2 as its
+	// predecessor.
+	o := rawRecordWriteOf(400, 3, 8, 0xcd, fileOf(2))
+	o.Identity = inspectIdentity
+	o.Segment = 3
+	o.RecordOffset = 48
+	b3 := raw.SegmentHeader{Identity: inspectIdentity, ID: 3, Predecessor: 2}.Bytes()
+	b3 = append(b3, o.Bytes()...)
+	name3 := format.SegmentName(3)
+	f3, err := fixture.seam.Create(name3)
+	if err != nil {
+		t.Fatalf("create the successor: %v", err)
+	}
+	if _, err := f3.WriteAt(b3, 0); err != nil {
+		t.Fatalf("write the successor: %v", err)
+	}
+	if err := errors.Join(f3.Sync(), f3.Close(), fixture.seam.SyncDir()); err != nil {
+		t.Fatalf("plant the successor: %v", err)
+	}
+
+	// The measuring open: find the catalog's own whole-header read of W2 —
+	// at W2's slot offset, the second entry's slot — over an unfaulted
+	// pass wrapped in the read recorder (the same rig every measured-arm
+	// test in this file uses).
+	name2 := format.SegmentName(2)
+	w2off := int64(offs[1])
+	measured := newEveryReadJournalFS(fixture.seam.FS())
+	opts := fixture.opts(nil)
+	opts = append(opts, WithStorage(measured))
+	j, err := Open(context.Background(), fixture.dir, Version{}, fixture.id, nil, opts...)
+	if err != nil {
+		t.Fatalf("the measuring open: %v", err)
+	}
+	if err := j.Close(); err != nil && !errors.Is(err, ErrClosed) {
+		t.Fatalf("close the measuring journal: %v", err)
+	}
+	place, seen := 0, 0
+	for _, one := range measured.reads() {
+		if one.name != name2 {
+			continue
+		}
+		seen++
+		if one.off == w2off && one.n == int64(96) {
+			place = seen
+		}
+	}
+	if place == 0 {
+		t.Fatalf("the measuring open made no whole-header read of W2 at %d, want the catalog's", w2off)
+	}
+
+	// The fault, armed: the catalog's entry-header read of W2 fails — held
+	// unread and fed on the entry's word — and every read of the name from
+	// it serves nothing; the open succeeds over it.
+	if err := fixture.seam.Schedule(kit.FailingFrom(kit.OpRead, name2, place, 0, syscall.EIO)); err != nil {
+		t.Fatalf("arm the W2 fault: %v", err)
+	}
+	j, err = Open(context.Background(), fixture.dir, Version{}, fixture.id, nil, fixture.opts(nil)...)
+	if err != nil {
+		t.Fatalf("the open over the unread synced write: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := j.Close(); err != nil && !errors.Is(err, ErrClosed) {
+			t.Errorf("close the journal: %v", err)
+		}
+	})
+	withLimit(t, j)
+	h := shareOf(t, j, 1)
+
+	// The gate over the SERVED journal: ReadAt of the superseded extent
+	// answers ErrUnreadable, the sentinel bytes untouched (never W1
+	// beneath it), and nothing was reported missing.
+	p := bytes.Repeat([]byte{0xED}, 16)
+	n, missing, _, _, err := h.ReadAt(t.Context(), file, 0, p)
+	if !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("ReadAt over the unread synced write got err %v (n %d, missing %v), want ErrUnreadable", err, n, missing)
+	}
+	if !bytes.Equal(p, bytes.Repeat([]byte{0xED}, 16)) {
+		t.Errorf("the refused read touched the sentinel buffer: got %x, want it untouched (W1 must never serve under the gate)", p)
+	}
+	if len(missing) != 0 {
+		t.Errorf("the refused read reported missing %v, want none: an unread extent is refused whole, never a hole", missing)
+	}
+
+	// Sync naming the gated file fails the same way.
+	if _, err := h.Sync(t.Context(), file); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("Sync naming the unread write's file got err %v, want ErrUnreadable", err)
+	}
+
+	// The other file serves through the same journal: the gate is F's
+	// alone.
+	p2 := make([]byte, 8)
+	n2, missing2, _, _, err2 := h.ReadAt(t.Context(), other, 0, p2)
+	if err2 != nil || n2 != 8 || len(missing2) != 0 || !bytes.Equal(p2, bytes.Repeat([]byte{0xcd}, 8)) {
+		t.Fatalf("the other file's read got err %v n %d missing %v, want its own bytes whole", err2, n2, missing2)
+	}
+
+	// The fault lifts: the very next ReadAt retries the record, the device
+	// answers, the ref clears, and W2 serves — never W1 — with no reopen.
+	fixture.seam.SetFault(nil)
+	p = bytes.Repeat([]byte{0xED}, 16)
+	n, missing, _, _, err = h.ReadAt(t.Context(), file, 0, p)
+	if err != nil || n != 16 || len(missing) != 0 {
+		t.Fatalf("ReadAt once the device answered got err %v n %d missing %v, want W2's sixteen bytes", err, n, missing)
+	}
+	if !bytes.Equal(p, bytes.Repeat([]byte{0x22}, 16)) {
+		t.Errorf("the served bytes = %x, want W2's 0x22 pattern, never W1's 0x11", p)
+	}
+	if s := j.Stats().SuspectSegments; s != 0 {
+		t.Errorf("SuspectSegments once the read retried and cleared = %d, want 0", s)
+	}
+}
+
+// rawRecordWrite builds one write record of the first test file: n bytes of
+// `pattern` with mtime 1, its own sequence number and version, under tag 1
+// (the share the open's handles attach).
+func rawRecordWrite(seq, counter uint64, n int, pattern byte) raw.Record {
+	return rawRecordWriteOf(seq, counter, n, pattern, fileOf(1))
+}
+
+// rawRecordWriteOf is rawRecordWrite for the file the caller names.
+func rawRecordWriteOf(seq, counter uint64, n int, pattern byte, file FileID) raw.Record {
+	payload := make([]byte, n)
+	for i := range payload {
+		payload[i] = pattern
+	}
+	// SyncedThrough names the offset a completed sync reached — the row's
+	// records are synced writes, so each claims its own whole record: no
+	// tail proof reads them at open, and the catalog pass is their only
+	// reader.
+	r := raw.Record{Kind: 1, FileID: file.Bytes(), Offset: 0, Length: uint64(n),
+		Seq: seq, Version: raw.Version{Counter: counter}, Tag: 1,
+		Write: &raw.WriteBody{MTime: 1, Payload: payload}}
+	return r
+}

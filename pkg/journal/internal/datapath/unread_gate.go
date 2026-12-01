@@ -14,14 +14,16 @@ import (
 )
 
 // The runtime half of an unread gate. A header-only record the open held
-// unread gates its file — its share tag, for a forget, which names every file
-// of it — and the file takes writes but serves no read until the record
-// reads. Every gated read, Sync and Since retries the record
-// (retryGatedUnread), and a record whose bytes read and verify is re-applied
-// right there for the kinds the running journal itself applies anywhere else;
-// a verifying read of any other kind still CLEARS the unread state (RFC 28
-// section 3.3 ends it "once the device reads again, by whatever access"),
-// while the kinds below keep their gate, per the reapplyUnread decision.
+// unread gates its file — its share tag, for a forget, which names every
+// file of it — and the file takes writes but serves no read until the
+// record's EFFECT applies. Every gated read, Sync and Since retries the
+// record (retryGatedUnread): the kinds the running journal itself applies
+// (the removals, the clone target) are re-applied on verifying bytes and
+// the gate clears; every other kind's read ENDS the record's SUSPECT
+// state alone (the segment stops counting as unread) while its GATE
+// stands until the next open's kinds pass consumes the effect — RFC 28
+// section 3.3's "until the record reads... by whatever access" ends what
+// the device failed to return, and the effect ends where its rule lives.
 
 // retryGatedUnread retries each unread record gating file id of share tag —
 // its own, and the forget-shaped ones of the tag — re-applying the ones that
@@ -75,8 +77,8 @@ func (c *Core) retryGatedUnread(ctx context.Context, id core.FileID, tag core.Sh
 // effect (ends at the phase that owns it). A read that fails changes
 // nothing.
 func (c *Core) retryForgetUnread(ref unread.Ref) {
-	if !c.unread.Unread(ref) {
-		return // another access cleared it
+	if !c.unread.Gated(ref) {
+		return // another access cleared the tag gate whole
 	}
 	r, err := c.streams.Stream(0).AcquireRead(ref.Segment)
 	if err != nil {
@@ -135,21 +137,20 @@ func (c *Core) gatesFor(id core.FileID, tag core.ShareTag) []unread.Ref {
 //
 // decision: a kind whose runtime application exists re-applies here — the
 // three removals and the clone target all run through the append paths'
-// ApplyRemoval, the one rule the running journal already has — and every
-// verifying read CLEARS the unread state, whatever the kind: RFC 28 section
-// 3.3 ends it "until the record reads... by whatever access", so once the
-// bytes verify the file serves again and the segment stops being suspect,
-// the effect of the kinds no runtime rule applies (a loss, a release, an
-// offloaded or unmark record — Release and MarkOffloaded are stubs — and
-// the snapshot holds, unholds and stamps) landing at the next open, whose
-// scan reads the record and feeds its kinds' rules. Nothing is served
-// before the read, and the read's clearing IS the gate lifting: the set is
-// the gate's one source, so no second list exists to outlive it. Overturned
-// by a kind whose unapplied effect is unsafe to defer — its runtime
-// application is the subtask that builds it.
+// ApplyRemoval, the one rule the running journal already has — and their
+// verifying reads clear both the ref and the gate. Every OTHER kind's
+// verifying read ends only the SUSPECT state: its GATE stands, because its
+// effect (a loss, a release, an offloaded or unmark record — Release and
+// MarkOffloaded are stubs — and the snapshot holds, unholds and stamps)
+// applies nowhere at run time, and a gate dropped on a read alone would
+// serve the write a held LOSS record claims dropped (RFC 28's rows
+// 1971/1972). The gate lifts at the next open's kinds pass, or when the
+// subtask that builds an unapplied kind's runtime rule lands. The ref
+// stays in the set for as long as it gates, Verified: the suspect gauge
+// drops, the file and retirement answers do not.
 func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
-	if !c.unread.Unread(ref) {
-		return true, nil // another reader re-applied it while this one queued
+	if !c.unread.Gated(ref) {
+		return true, nil // another access cleared the record's ref whole
 	}
 	r, err := c.streams.For(ref.File).AcquireRead(ref.Segment)
 	if err != nil {
