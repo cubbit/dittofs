@@ -32,9 +32,9 @@ func TestServiceWithoutTheVariablesIsLocalStack(t *testing.T) {
 	}
 
 	got := Service(t)
-	if got.Endpoint != endpoint || got.Roots == nil || got.Production() {
-		t.Fatalf("Service with the variables unset: endpoint %q, roots %v, production %v; want LocalStack's %q, its roots, not production",
-			got.Endpoint, got.Roots != nil, got.Production(), endpoint)
+	if got.Endpoint != endpoint || got.Transport == nil || got.Production() {
+		t.Fatalf("Service with the variables unset: endpoint %q, transport %v, production %v; want LocalStack's %q, its transport, not production",
+			got.Endpoint, got.Transport != nil, got.Production(), endpoint)
 	}
 	if !exists(t, got.Admin, got.Bucket) {
 		t.Fatalf("bucket %s on LocalStack: missing, want the target's bucket to exist", got.Bucket)

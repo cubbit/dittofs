@@ -2,8 +2,6 @@ package s3fault
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,7 +15,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
@@ -29,9 +26,12 @@ import (
 // DITTOFS_TEST_S3_* variables, or LocalStack when none of them is set.
 type Target struct {
 	Service, Endpoint, Region string
-	AccessKeyID               secret         // Value() is the credential; prints masked
-	SecretAccessKey           secret         // Value() is the credential; prints masked
-	Roots                     *x509.CertPool // nil: the system's roots
+	AccessKeyID               secret // Value() is the credential; prints masked
+	SecretAccessKey           secret // Value() is the credential; prints masked
+	// Transport is the template each client of the target clones: on
+	// LocalStack, its roots and the dial pinned to it. Nil is a plain
+	// transport over the system's roots.
+	Transport *http.Transport
 	// Bucket's disposable namespaces are fresh prefixes of it, each starting
 	// with dittofs-test-, the only keys of it the sweep deletes.
 	Bucket string
@@ -78,6 +78,17 @@ func (s secret) Value() string {
 		return ""
 	}
 	return *s.p
+}
+
+// maskedCredentials gives a client the target's credentials while holding
+// only their masked form, so a printed client, followed by fmt into its
+// options, reaches no credential in plain text, as a static provider's
+// strings would be.
+type maskedCredentials struct{ id, key secret }
+
+// Retrieve builds the credentials from the masked values on each call.
+func (c maskedCredentials) Retrieve(context.Context) (aws.Credentials, error) {
+	return aws.Credentials{AccessKeyID: c.id.Value(), SecretAccessKey: c.key.Value(), Source: "s3fault"}, nil
 }
 
 // The variables naming a production service; with none set the target is
@@ -207,10 +218,10 @@ func checkTimeout(d time.Duration) error {
 // when LocalStack's endpoint is unset.
 func Emulator(tb testing.TB) Target {
 	tb.Helper()
-	endpoint, roots := LocalStack(tb)
+	endpoint, transport := LocalStack(tb)
 	t := Target{
 		Service: "localstack", Endpoint: endpoint, Region: "us-east-1",
-		AccessKeyID: newSecret("test"), SecretAccessKey: newSecret("test"), Roots: roots,
+		AccessKeyID: newSecret("test"), SecretAccessKey: newSecret("test"), Transport: transport(),
 	}
 	t.Admin = adminClient(tb, t)
 	t.Bucket = FreshBucket(tb, t).Name
@@ -273,7 +284,10 @@ func adminClient(tb testing.TB, t Target) *s3.Client {
 // adminClientVia is adminClient with its transport wrapped by wrap, when it
 // is not nil.
 func adminClientVia(tb testing.TB, t Target, wrap func(http.RoundTripper) http.RoundTripper) *s3.Client {
-	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: t.Roots}}
+	tr := &http.Transport{}
+	if t.Transport != nil {
+		tr = t.Transport.Clone()
+	}
 	tb.Cleanup(tr.CloseIdleConnections) // runs after the cleanups registered later
 	var rt http.RoundTripper = tr
 	if wrap != nil {
@@ -283,7 +297,7 @@ func adminClientVia(tb testing.TB, t Target, wrap func(http.RoundTripper) http.R
 		Region:       t.Region,
 		BaseEndpoint: aws.String(t.Endpoint),
 		UsePathStyle: true,
-		Credentials:  credentials.NewStaticCredentialsProvider(t.AccessKeyID.Value(), t.SecretAccessKey.Value(), ""),
+		Credentials:  maskedCredentials{t.AccessKeyID, t.SecretAccessKey},
 		// The checksums a test sends are its own, as the store's are.
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,

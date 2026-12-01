@@ -120,17 +120,24 @@ func TestOlderThan(t *testing.T) {
 
 // A target names neither credential in any verb, held in another value or
 // not, nor in a log record under either of slog's handlers, and Value gives
-// each credential back.
+// each credential back. The target holds a real admin client whose
+// credentials were retrieved once, since fmt reports a verb that does not
+// fit a pointer by printing the value again and following the client into
+// its options.
 func TestATargetPrintsNoCredential(t *testing.T) {
 	const key, sec = "AKIDCANARY", "secret-canary-value"
 	tg := Target{Service: "s", Endpoint: "https://e", Region: "r", Bucket: "b", AccessKeyID: newSecret(key), SecretAccessKey: newSecret(sec)}
 	if tg.AccessKeyID.Value() != key || tg.SecretAccessKey.Value() != sec {
 		t.Fatalf("Value of the credentials: got %q and %q, want %q and %q", tg.AccessKeyID.Value(), tg.SecretAccessKey.Value(), key, sec)
 	}
+	tg.Admin = adminClient(t, tg)
+	if c, err := tg.Admin.Options().Credentials.Retrieve(t.Context()); err != nil || c.AccessKeyID != key || c.SecretAccessKey != sec {
+		t.Fatalf("the admin client's credentials: got %q and %v, want the access key %q and the secret", c.AccessKeyID, err, key)
+	}
 	leaks := func(out string) bool { return strings.Contains(out, key) || strings.Contains(out, sec) }
 	held := struct{ tg Target }{tg}
 	for _, v := range []any{tg, &tg, held, tg.AccessKeyID, tg.SecretAccessKey} {
-		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x", "%X", "%T"} {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x", "%X", "%T", "%t", "%c", "%U", "%e", "%f", "%g", "%z", "%b", "%o"} {
 			if out := fmt.Sprintf(verb, v); leaks(out) {
 				t.Errorf("Sprintf(%q, %T) = %q, want neither the access key nor the secret", verb, v, out)
 			}
