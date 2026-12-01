@@ -1218,6 +1218,10 @@ func TestABucketFarAheadOfTheKeyLock(t *testing.T) {
 	}
 }
 
+// shortID asks TestANewExportKeyWritesOverABucketFarAhead for an export-key
+// ID too short to hold a generation.
+const shortID = math.MaxUint64
+
 // exportID is an export-key ID of generation gen: 8 bytes big-endian, then
 // 16 bytes of tag.
 func exportID(gen uint64, tag byte) string {
@@ -1279,6 +1283,8 @@ func TestANewExportKeyWritesOverABucketFarAhead(t *testing.T) {
 		{"over an object 5 ahead", func(f writerFixture, ns entity.NamespaceID) { plant(t, f, ns, 9) }, 2, []uint64{1}, true},
 		{"over an object behind the lock", func(f writerFixture, ns entity.NamespaceID) { plant(t, f, ns, 2) }, 2, []uint64{1}, false},
 		{"keeping the generation", func(f writerFixture, ns entity.NamespaceID) { plant(t, f, ns, math.MaxUint64) }, 1, nil, false},
+		{"to a lower generation", func(f writerFixture, ns entity.NamespaceID) { plant(t, f, ns, math.MaxUint64) }, 0, nil, false},
+		{"to an ID too short for a generation", func(f writerFixture, ns entity.NamespaceID) { plant(t, f, ns, math.MaxUint64) }, shortID, nil, false},
 	} {
 		ctx := context.Background()
 		var log bytes.Buffer
@@ -1296,7 +1302,11 @@ func TestANewExportKeyWritesOverABucketFarAhead(t *testing.T) {
 		b := f.buckets.of(ns)
 		b.putSeqs()
 
-		err := f.p.write(ctx, ns, rotateExport(t, f, ns, exportID(tc.gen, 7), 9))
+		id := exportID(tc.gen, 7)
+		if tc.gen == shortID {
+			id = "short"
+		}
+		err := f.p.write(ctx, ns, rotateExport(t, f, ns, id, 9))
 		got := b.putSeqs()
 		if tc.want == nil {
 			if !errors.Is(err, errKeysObjectAhead) || len(got) != 0 || f.seq(t, ns) != 4 {
@@ -1427,6 +1437,77 @@ func TestConcurrentRotationsLeaveTheirObject(t *testing.T) {
 		t.Fatalf("Get of the committed export key: %v", err)
 	}
 	body, _, err := f.buckets.of(ns).GetControl(ctx, remote.RoleKeys)
+	if err != nil {
+		t.Fatalf("read the keys object: %v", err)
+	}
+	if _, err := decodeKeysObject(body, ns, []byte(cur.ID), exp); err != nil {
+		t.Errorf("the bucket's object under the committed export key %x: %v, want it to authenticate", cur.ID, err)
+	}
+}
+
+// A writer whose put waits to retry while another provider rotates the
+// export key and then writes once, which brings the key lock back up to the
+// waiting claim, does not retry: the records it claimed over have changed,
+// so it starts again rather than put its old-generation object over the new
+// generation's. A check of the lock's number alone lets the stale put land,
+// and the bucket then holds an object the committed export key does not
+// authenticate, which fails here.
+func TestAWaitingPutYieldsToANewGeneration(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	f := newWriterFixture(t, records, Deps{})
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	x, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects, After: clock.After})
+	if err != nil {
+		t.Fatalf("New of the waiting provider: %v", err)
+	}
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	b := f.buckets.of(ns)
+
+	xCtx, cancelX := context.WithCancel(ctx)
+	defer cancelX()
+	x.pauseAfterPut(cancelX) // x's first put that lands is its last
+	b.mu.Lock()
+	b.failPut = fmt.Errorf("injected: %w", remote.ErrTransient)
+	b.mu.Unlock()
+	armed := clock.Armed(putBackoffMin)
+	xDone := make(chan error, 1)
+	xChange := adding(t, x, ns, "x")
+	go func() { xDone <- x.write(xCtx, ns, xChange) }()
+	select {
+	case <-armed:
+	case err := <-xDone:
+		t.Fatalf("the waiting writer returned %v, want it waiting to retry its put", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the waiting writer set no backoff timer")
+	}
+	b.mu.Lock()
+	b.failPut = nil
+	b.mu.Unlock()
+
+	if err := f.p.write(ctx, ns, rotateExport(t, f, ns, exportID(2, 7), 9)); err != nil {
+		t.Fatalf("the rotation: %v", err)
+	}
+	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "after")); err != nil {
+		t.Fatalf("the write after the rotation: %v", err)
+	}
+	clock.Advance(putBackoffMin)
+	_ = waitDone(t, xDone) // ended by its cancel, whatever it answers
+
+	cur, err := currentExport(ns, loadRows(t, records, ns))
+	if err != nil {
+		t.Fatalf("the committed export key: %v", err)
+	}
+	exp, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: kindExportKey, ID: cur.ID})
+	if err != nil {
+		t.Fatalf("Get of the committed export key: %v", err)
+	}
+	body, _, err := b.GetControl(ctx, remote.RoleKeys)
 	if err != nil {
 		t.Fatalf("read the keys object: %v", err)
 	}
