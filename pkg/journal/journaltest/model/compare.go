@@ -328,6 +328,10 @@ func (m *Model) listed(tag shareTag) (files, dirty, retained map[fileID]bool) {
 
 // supersededWrite reports whether a write of f, held or dropped by no failed
 // window, has a byte a write of a later version covers.
+//
+// ponytail: clones and filters f.recs per file per listed call, quadratic
+// over a share's files, which is fine at fuzz sizes. Upgrade when compare
+// cost shows in a profile.
 func supersededWrite(f *file) bool {
 	writes := slices.DeleteFunc(slices.Clone(f.recs), func(r *record) bool {
 		return r.kind != kindWrite || r.dropped || len(r.data) == 0
