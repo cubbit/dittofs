@@ -228,6 +228,21 @@ func CompoundPrefix(args []byte) (tag []byte, minor uint32, ok bool) {
 	return args[at : at+n], minor, true
 }
 
+// CompoundSequence reads the SEQUENCE a COMPOUND of minor version 1 or above
+// opens with from args, as CompoundPrefix reads them; ok is false as
+// Call.Sequence's is.
+func CompoundSequence(args []byte) (s Sequence, ok bool) {
+	r := reader{b: args}
+	if _, _, err := r.opaque(); err != nil {
+		return s, false
+	}
+	minor, ok := r.u32()
+	if !ok {
+		return s, false
+	}
+	return readSequence(&r, minor)
+}
+
 // PutReplyVerifier puts verf, under flavour, in place of the empty AUTH_NONE
 // verifier AppendAccepted wrote in reply, shifting what follows it, and
 // returns the reply. It grows reply within its capacity and fails where the

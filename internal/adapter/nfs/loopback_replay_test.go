@@ -85,7 +85,7 @@ func replaying(
 	d := leakChecked(t)
 	mem := d.VFS.(*memory.Service)
 	h := handlers(d)
-	ts := tables(h)
+	ts := tables(d, h)
 
 	nfs3 := mutatingRow(mem)
 	nfs3.Cacheable = true

@@ -16,3 +16,16 @@ func (fh *nfsFH3) handle() (vfs.Handle, bool) { return vfs.Handle(fh.Data), true
 type fsroot3Args struct {
 	Object nfsFH3
 }
+
+// diropargs3 is diropargs3 (RFC 1813 section 3.3.3): a directory's handle and
+// a name in it, its bytes as the client sent them.
+//
+// decision: a filename3 is capped at 4096 bytes, the cap an nfspath3 also
+// takes, so any name under it reaches the service, which refuses one past the
+// share's limit NFS3ERR_NAMETOOLONG; only a name past 4096 bytes fails
+// decoding, GARBAGE_ARGS. RFC 1813 sets no bound. Raise the cap if a share's
+// name limit ever passes it.
+type diropargs3 struct {
+	Dir  nfsFH3
+	Name []byte `xdr:"max=4096"`
+}

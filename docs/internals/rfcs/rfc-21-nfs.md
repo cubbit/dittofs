@@ -1825,14 +1825,18 @@ both versions:
 | --- | --- | --- |
 | `READ` | read data | list |
 | `LOOKUP` | — | traverse |
-| `MODIFY` | write data | delete a child |
-| `EXTEND` | append, or write data | add a file, or add a subdirectory |
+| `MODIFY` | write data | add a file and delete a child |
+| `EXTEND` | append, or write data | add a file and add a subdirectory |
 | `DELETE` | — | delete a child |
 | `EXECUTE` | execute | — |
 | `XAREAD`, `XALIST` | read extended attributes | read extended attributes |
 | `XAWRITE` | write extended attributes | write extended attributes |
 
-A bit with no right on that file type is never reported. `XAREAD`, `XAWRITE`
+A bit with no right on that file type is never reported. On a directory a
+bit needs every right its cell names, since a client reads `MODIFY`, `EXTEND`
+and `DELETE` together as the directory's write permission, so a right granting
+one half never shows as the bit; on a file `EXTEND` needs either right, since
+either lets a write grow the file. `XAREAD`, `XAWRITE`
 and `XALIST` exist only in NFSv4.2
 ([RFC 8276](https://www.rfc-editor.org/rfc/rfc8276.html)) and are never reported
 on an earlier version.
@@ -2689,6 +2693,22 @@ and RFC 17's ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values
 Which answer makes a client retry, reclaim or give up is the protocol's choice,
 so the rows say it. NLM codes are for NFSv3 locking (§6).
 
+**MOUNT's own column.** RFC 1813 §5.1.5 gives MOUNT `mountstat3` values and no
+per-operation table; MOUNT's error table maps the service errors `MNT` and
+`EXPORT` meet to them as the NFSv3 column maps them, and answers everything
+else the fault, the RPC accept state `SYSTEM_ERR`: `ErrNotFound`
+`MNT3ERR_NOENT`, a share being removed or retired (`ErrStale`)
+`MNT3ERR_NOENT`, since `MNT` of its path finds nothing, `ErrAccess`
+`MNT3ERR_ACCES`, `ErrNotDir` `MNT3ERR_NOTDIR`, `ErrInvalid` `MNT3ERR_INVAL`,
+`ErrNameTooLong` `MNT3ERR_NAMETOOLONG`, `ErrIO` and `ErrInconsistent`
+`MNT3ERR_IO`. `ErrDelay` — a quiesced share — is answered no reply, since
+MOUNT has no retry status: the client's RPC layer retransmits until the
+quiesce ends, a mount waiting out its RPC timeout per retry; overturned if a
+client is seen giving up on the silence before the quiesce ends. Only `MNT`'s
+result carries a `mountstat3`: `EXPORT`, `DUMP` and the void procedures carry
+none, so a service error they map is answered as an empty reply — `EXPORT` an
+empty list.
+
 | Service error | NFSv4 | NFSv3 / NLM |
 | --- | --- | --- |
 | `ErrNotFound` | `NFS4ERR_NOENT` | `NFS3ERR_NOENT` |
@@ -2707,6 +2727,8 @@ so the rows say it. NLM codes are for NFSv3 locking (§6).
 | `ErrIncomplete` — a read, through a snapshot or a copy made from one, of a file the snapshot's cut lists as incomplete ([RFC 12 §2.3](rfc-12-snapshots.md#2.3%20The%20cut%20is%20one%20transaction%20behind%20a%20brief%20gate)), or a `COPY` or `CLONE` from such a file, refused before anything changes ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)) | `NFS4ERR_IO` | `NFS3ERR_IO` |
 | `ErrQuota` — a logical quota, its scope named ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_NOSPC` for a share-wide or project quota, `NFS4ERR_DQUOT` for a user or group one | `NFS3ERR_NOSPC` and `NFS3ERR_DQUOT` likewise |
 | `ErrInvalid` — a name RFC 7 refuses (§7.3); a rename into its own descendant; a `COPY` or `CLONE` of overlapping ranges of one file, or a `CLONE` longer than `clone_max_len` (§9.3) | `NFS4ERR_BADNAME` for the name; `NFS4ERR_INVAL` otherwise | `NFS3ERR_INVAL` |
+| `ErrGuardFailed` — [RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)'s ctime guard that no longer holds, wrapping `ErrInvalid`, matched ahead of it so any other invalid change on a guarded `SETATTR` stays `NFS3ERR_INVAL` and is not resent after a re-read of ctime that cannot help it | never met: NFSv4's `SETATTR` carries no ctime guard; a client guards with `VERIFY`, whose comparison is the adapter's (Appendix D) | `NFS3ERR_NOT_SYNC` (RFC 1813 §3.3.2), on `SETATTR` |
+| a `size3` past the largest file, 2^63 − 1 bytes, which the service's `int64` sizes hold — a `SETATTR` naming the size, refused by the translation before any call and never converted to a negative `int64`, so a caller the share refuses learns the size was too large before it learns it was refused | — | `NFS3ERR_FBIG` (RFC 1813 §3.3.2), on `SETATTR` |
 | `ErrReadOnly` — a mutation where only reading is admitted ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_ROFS` | `NFS3ERR_ROFS` |
 | `ErrNameTooLong` — a name past the share's length limit | `NFS4ERR_NAMETOOLONG` | `NFS3ERR_NAMETOOLONG` |
 | `ErrCross` (`CrossNamespace`) — a `COPY` or `CLONE` between shares in different namespaces (§9.3) | `NFS4ERR_XDEV` | — |
@@ -2792,7 +2814,13 @@ than one byte under it
 to `NFS4ERR_REP_TOO_BIG` (RFC 8881 §15.1.3.6) in a row naming no version, which
 RFC 20 §4.7's `NewOpTable` demands of a table with a compound row, and to
 `NFS4ERR_RESOURCE` (RFC 7530 §13.1.3.4) for NFSv4.0, which has no reply-size
-status, in a row naming it that wins there; `ErrMoved` to
+status, in a row naming it that wins there; a single NFSv3 call charged past a
+quarter of the reply pool, a large `READ` or `READDIRPLUS` where the pool is
+small among them, answers `NFS3ERR_IO`, not the fault, since a retry of the same
+call meets the same bound, so the client is told the call failed rather than
+that the server did: NFSv3 has no reply-size status, and this is revisited if a
+supported client is shown to recover better from `NFS3ERR_SERVERFAULT`;
+`ErrMoved` to
 `NFS4ERR_MOVED` for the NFSv4 operations that use the current filehandle (a
 row of NFSv4's table naming them in `Ops`; NFSv3, MOUNT and NLM each have a
 table of their own, RFC 20 §4.5), §7.4; `ErrDraining`, and `ErrMoved` for any other
@@ -3262,10 +3290,10 @@ method then calls below is
 | `LINK` | `Link` | |
 | `READDIR`, `READDIRPLUS` | `ReadDir` | `want` asks for attributes and handles for `READDIRPLUS` |
 | `FSSTAT` | `StatFS` | |
-| `FSINFO`, `PATHCONF` | none (adapter only) | constants of the adapter and the share ([§2.3](#2.3%20Transfer%20sizes)) |
+| `FSINFO`, `PATHCONF` | `StatFS` | `time_delta` (`Capabilities.TimeGranularity`), the `LINK` property (`Capabilities.Links`), and `case_insensitive`, `case_preserving` and `name_max` (`Capabilities.CaseSensitive`, `CasePreserving`, `MaxNameBytes`) are the share's, which only `StatFS` reports, so a stale handle is `NFS3ERR_STALE`; the transfer sizes are the adapter's constants ([§2.3](#2.3%20Transfer%20sizes)), `rtmult` and `wtmult` 4 KiB, `linkmax` 2^32 − 1, `no_trunc` and `chown_restricted` true |
 | `COMMIT` | `Commit` | |
-| MOUNT `MNT` | `Root` with the path | |
-| MOUNT `EXPORT` | `ListShares` | sorted by export path and cut to 64 KiB (§6.3) |
+| MOUNT `MNT` | `Root` with the path | the reply's flavours are `ShareInfo.Flavors` |
+| MOUNT `EXPORT` | `ListShares` | each entry's path is `ShareInfo.Path`; sorted by it in byte order and cut to 64 KiB (§6.3); a share with no path, or one past a `dirpath`'s 1024 bytes, cannot be mounted and is not listed |
 | MOUNT `UMNT`, `UMNTALL`, `DUMP` | none (adapter only) | no mount table ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)) |
 | NLM `TEST` | `TestLock` on an anonymous open | |
 | NLM `LOCK` | `Lock` | `Wait` callback for a blocking lock; `Reclaim` in grace ([RFC 17 §2.2](rfc-17-vfs.md#2.2%20Who%20owns%20open%20state%20and%20locks)) |

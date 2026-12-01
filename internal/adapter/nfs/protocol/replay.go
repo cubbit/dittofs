@@ -365,8 +365,8 @@ func (r *replayStage) lookupSlot(
 		addr = r.conn.Remote()
 	}
 
-	if _, ok := hd.(*gssHeader); ok {
-		n += gssVerfRoom // the verifier the GSS stage signs the copy with
+	if gh, ok := hd.(*gssHeader); ok {
+		n += gssReplyRoom(gh.cred) // the verifier and transform the GSS stage wraps the copy with
 	}
 
 	buf, err := r.cache.pool.Get(ctx, addr, n)
@@ -421,7 +421,7 @@ func (r *replayStage) Lookup(ctx context.Context, h core.Header) (*resources.Buf
 	_, _, compound := prefix(hd, gh)
 	room := 0
 	if gh != nil {
-		room = gssVerfRoom // the verifier the GSS stage signs the copy with
+		room = gssReplyRoom(gh.cred) // the verifier and transform the GSS stage wraps the copy with
 	}
 
 	r.cache.mu.Lock()

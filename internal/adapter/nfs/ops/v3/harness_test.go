@@ -34,15 +34,24 @@ func newRigOver(t *testing.T, newMem func(*testing.T) *memory.Service) *rig {
 
 // call runs procedure proc over args as the administrator and answers what
 // the client reads after the RPC header: the nfsstat3, then the result.
-func (g *rig) call(t *testing.T, proc uint32, args interface {
+func (g *rig) call(t *testing.T, proc uint32, args encoder, e adaptertest.Expect) []byte {
+	t.Helper()
+	return g.callAs(t, g.admin, proc, args, e)
+}
+
+// encoder is a procedure's generated arguments.
+type encoder interface {
 	EncodeWire(uint32, *resources.Buf) error
-}, e adaptertest.Expect) []byte {
+}
+
+// callAs is call, made as c.
+func (g *rig) callAs(t *testing.T, c vfs.Call, proc uint32, args encoder, e adaptertest.Expect) []byte {
 	t.Helper()
 	var b resources.Buf
 	if err := args.EncodeWire(wire.VersNFS3, &b); err != nil {
 		t.Fatal(err)
 	}
-	return nfsharness.Row(t, g.rn, g.tab, wire.ProgNFS, proc, &core.Request{Call: g.admin, Version: wire.VersNFS3}, b.B, e)
+	return nfsharness.Row(t, g.rn, g.tab, wire.ProgNFS, proc, &core.Request{Call: c, Version: wire.VersNFS3}, b.B, e)
 }
 
 // create makes name in the share's root as the administrator.
@@ -124,4 +133,11 @@ func wccOf(before *vfs.File, after []byte) []byte {
 		return append(b, words(0)...)
 	}
 	return append(append(b, words(1)...), after...)
+}
+
+// opaque is an XDR opaque laid out by hand: its length, its bytes, and zeros
+// to a word.
+func opaque(b []byte) []byte {
+	out := append(words(uint32(len(b))), b...)
+	return append(out, make([]byte, (4-len(b)%4)%4)...)
 }

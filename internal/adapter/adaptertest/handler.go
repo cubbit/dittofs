@@ -1,6 +1,7 @@
 package adaptertest
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -133,10 +134,12 @@ func (rn *Runner) run(t testing.TB, tab *core.OpTable, code uint32, r *core.Requ
 	if err := inv.Encode(&out, r.Version); err != nil {
 		t.Fatalf("adaptertest: row %s: encode: %v", op.Name, err)
 	}
-	if len(out.B) > bound {
-		t.Errorf("adaptertest: row %s encoded %d bytes past the %d its Bound reserves", op.Name, len(out.B), bound)
+	// A reply whose encoder lent a segment (a READ's data) is read through
+	// its parts, as the writer sends it.
+	body := bytes.Join(out.AppendBuffers(nil), nil)
+	if len(body) > bound {
+		t.Errorf("adaptertest: row %s encoded %d bytes past the %d its Bound reserves", op.Name, len(body), bound)
 	}
-	body := out.B
 	if body == nil {
 		body = []byte{}
 	}

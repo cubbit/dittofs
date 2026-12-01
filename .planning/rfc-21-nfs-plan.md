@@ -1076,7 +1076,8 @@ steps, "§6.3 `MNT` on a Kerberos-only share *(1 node)*"'s `sec=krb5` step (afte
 - `INIT` and `CONTINUE_INIT` through `gss`'s Kerberos acceptor and `SignIn`, driven in tests by
   `gsstest`'s initiator.
 - `krb5i` and `krb5p` through RFC 4121's `Wrap` and `Unwrap`, added to `gss`.
-- Header MIC verification, `DESTROY`, `CREDPROBLEM`, `CTXPROBLEM`, `MAXSEQ`, ticket expiry.
+- Header MIC verification, `DESTROY`, `CREDPROBLEM` and `CTXPROBLEM` on data calls, `MAXSEQ`,
+  ticket expiry; a failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges` answered by a GSS major status.
 - `ErrWrongSecurity` driven with a Kerberos caller through E3's `AUTH_TOOWEAK` row and E5's
   `NFS4ERR_WRONGSEC` row; the `require_kerberos` boot refusal (RFC 20's plan's ledger); the
   `ErrNotNegotiated`, `ErrNoSession`, `ErrNoTree` and `ErrExpired` rows.
