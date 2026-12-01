@@ -1218,13 +1218,118 @@ func TestABucketFarAheadOfTheKeyLock(t *testing.T) {
 	}
 }
 
-// A version under the current export key at the last sequence, which
-// refuses every write that keeps that key, is written over by a change that
-// installs a new export key: it starts the key's generation at sequence 1
-// (RFC 5 Appendix B.1), the key lock goes to 1, and a later write goes on at
-// 2. A rotation refused like any other write, which leaves the namespace's
-// key writes refused for good, fails here.
+// exportID is an export-key ID of generation gen: 8 bytes big-endian, then
+// 16 bytes of tag.
+func exportID(gen uint64, tag byte) string {
+	return string(append(binary.BigEndian.AppendUint64(nil, gen), bytes.Repeat([]byte{tag}, 16)...))
+}
+
+// rotateExport is the change installing a new current export key of ID id, the
+// current one retiring.
+func rotateExport(t *testing.T, f writerFixture, ns entity.NamespaceID, id string, key byte) func([]Row) ([]Row, error) {
+	t.Helper()
+	cur, err := currentExport(ns, loadRows(t, f.records, ns))
+	if err != nil {
+		t.Fatalf("the current export key: %v", err)
+	}
+	cur.State = stateRetiring
+	next := wrapped(t, f.p, ns, kindExportKey, id, stateCurrent, key32(key))
+	return func([]Row) ([]Row, error) { return []Row{cur, next}, nil }
+}
+
+// plant puts ns's keys object back at sequence seq under the current export
+// key, as a version the bucket gained some other way.
+func plant(t *testing.T, f writerFixture, ns entity.NamespaceID, seq uint64) {
+	t.Helper()
+	o := f.object(t, ns)
+	o.seq = seq
+	exp, err := f.p.Get(context.Background(), keys.MaterialID{Namespace: ns, Kind: kindExportKey, ID: string(o.exportKeyID)})
+	if err != nil {
+		t.Fatalf("Get of the export key: %v", err)
+	}
+	body, err := encodeKeysObject(o, exp)
+	if err != nil {
+		t.Fatalf("encode the object at %d: %v", seq, err)
+	}
+	if err := f.buckets.of(ns).Wrapper.PutControl(context.Background(), remote.RoleKeys, body); err != nil {
+		t.Fatalf("put the object at %d: %v", seq, err)
+	}
+}
+
+// With the key lock at 4, a change installing an export key of a higher
+// generation puts its object at sequence 1, its generation's first (RFC 5
+// Appendix B.1), whatever the bucket holds: an object at the last sequence,
+// one 5 ahead, which an ordinary write would adopt, or one behind, which an
+// ordinary write would repair first. The key lock goes to 1 at the commit,
+// and a later write goes on at 2. One whose ID keeps the generation is an
+// ordinary write, refused over the last sequence. A rotation refused like any
+// other write, one that adopts or repairs first, or one that restarts the
+// sequence for a row of the same generation, fails here.
 func TestANewExportKeyWritesOverABucketFarAhead(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, tc := range []struct {
+		name   string
+		bucket func(f writerFixture, ns entity.NamespaceID) // after the lock reaches 4
+		gen    uint64
+		want   []uint64 // the rotation's puts; nil: refused errKeysObjectAhead
+		warned bool     // the write over an object ahead is logged at Warn
+	}{
+		{"over the last sequence", func(f writerFixture, ns entity.NamespaceID) { plant(t, f, ns, math.MaxUint64) }, 2, []uint64{1}, true},
+		{"over an object 5 ahead", func(f writerFixture, ns entity.NamespaceID) { plant(t, f, ns, 9) }, 2, []uint64{1}, true},
+		{"over an object behind the lock", func(f writerFixture, ns entity.NamespaceID) { plant(t, f, ns, 2) }, 2, []uint64{1}, false},
+		{"keeping the generation", func(f writerFixture, ns entity.NamespaceID) { plant(t, f, ns, math.MaxUint64) }, 1, nil, false},
+	} {
+		ctx := context.Background()
+		var log bytes.Buffer
+		f := newWriterFixture(t, keystest.NewRecords(), Deps{Logger: slog.New(slog.NewTextHandler(&log, nil))})
+		ns := entity.NewNamespaceID()
+		if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+			t.Fatalf("%s: CreateKeys: %v", tc.name, err)
+		}
+		for i := range 3 {
+			if err := f.p.write(ctx, ns, adding(t, f.p, ns, fmt.Sprint("w", i))); err != nil {
+				t.Fatalf("%s: write %d: %v", tc.name, i, err)
+			}
+		}
+		tc.bucket(f, ns)
+		b := f.buckets.of(ns)
+		b.putSeqs()
+
+		err := f.p.write(ctx, ns, rotateExport(t, f, ns, exportID(tc.gen, 7), 9))
+		got := b.putSeqs()
+		if tc.want == nil {
+			if !errors.Is(err, errKeysObjectAhead) || len(got) != 0 || f.seq(t, ns) != 4 {
+				t.Errorf("%s: rotation = %v, puts %v, key lock %d; want errKeysObjectAhead, no put, the lock at 4", tc.name, err, got, f.seq(t, ns))
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: rotation: %v", tc.name, err)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: rotation put at %v, want %v", tc.name, got, tc.want)
+		}
+		if w := strings.Contains(log.String(), "the new generation writes over it"); w != tc.warned {
+			t.Errorf("%s: log %q, want the write over an object ahead logged %v", tc.name, log.String(), tc.warned)
+		}
+		if o := f.object(t, ns); string(o.exportKeyID) != exportID(tc.gen, 7) || o.seq != 1 || f.seq(t, ns) != 1 {
+			t.Errorf("%s: object under %x at %d, key lock at %d; want the new key's, both at 1", tc.name, o.exportKeyID, o.seq, f.seq(t, ns))
+		}
+		if err := f.p.write(ctx, ns, adding(t, f.p, ns, "after")); err != nil {
+			t.Fatalf("%s: write after the rotation: %v", tc.name, err)
+		}
+		if got := b.putSeqs(); !slices.Equal(got, []uint64{2}) {
+			t.Errorf("%s: write after the rotation put at %v, want [2]", tc.name, got)
+		}
+	}
+}
+
+// With the key lock and the bucket at 21, a rotation whose put fails after
+// its claim leaves the lock above the bucket, so the next ordinary write
+// repairs the bucket and goes on. A rotation that records 1 in the lock at
+// its claim leaves it behind the bucket, and the write is refused here.
+func TestAFailedRotationLeavesKeyWritesOpen(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
@@ -1233,47 +1338,99 @@ func TestANewExportKeyWritesOverABucketFarAhead(t *testing.T) {
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
-	planted := f.object(t, ns)
-	planted.seq = math.MaxUint64
-	exp, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: kindExportKey, ID: string(planted.exportKeyID)})
-	if err != nil {
-		t.Fatalf("Get of the export key: %v", err)
-	}
-	body, err := encodeKeysObject(planted, exp)
-	if err != nil {
-		t.Fatalf("encode the object at the last sequence: %v", err)
+	for i := range 20 {
+		if err := f.p.write(ctx, ns, adding(t, f.p, ns, fmt.Sprint("w", i))); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
 	}
 	b := f.buckets.of(ns)
-	if err := b.Wrapper.PutControl(ctx, remote.RoleKeys, body); err != nil {
-		t.Fatalf("put the object at the last sequence: %v", err)
+	b.mu.Lock()
+	b.failPut = fmt.Errorf("injected: %w", remote.ErrInvalid)
+	b.mu.Unlock()
+	if err := f.p.write(ctx, ns, rotateExport(t, f, ns, exportID(2, 7), 9)); !errors.Is(err, remote.ErrInvalid) {
+		t.Fatalf("rotation whose put fails = %v, want the injected failure", err)
 	}
-	b.putSeqs()
-	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "x")); !errors.Is(err, errKeysObjectAhead) {
-		t.Fatalf("write keeping the export key = %v, want errKeysObjectAhead", err)
-	}
-	if got := b.putSeqs(); len(got) != 0 || f.seq(t, ns) != 1 {
-		t.Fatalf("refused write put at %v with key lock %d, want no put and the lock at 1", got, f.seq(t, ns))
-	}
+	b.mu.Lock()
+	b.failPut = nil
+	b.mu.Unlock()
 
-	cur, err := currentExport(ns, loadRows(t, f.records, ns))
-	if err != nil {
-		t.Fatalf("the current export key: %v", err)
-	}
-	cur.State = stateRetiring
-	next := wrapped(t, f.p, ns, kindExportKey, "next", stateCurrent, key32(9))
-	if err := f.p.write(ctx, ns, func([]Row) ([]Row, error) { return []Row{cur, next}, nil }); err != nil {
-		t.Fatalf("rotation of the export key over the object at the last sequence: %v", err)
-	}
-	if got := b.putSeqs(); !slices.Equal(got, []uint64{1}) {
-		t.Errorf("rotation put at %v, want [1], the new generation's first sequence", got)
-	}
-	if o := f.object(t, ns); string(o.exportKeyID) != "next" || o.seq != 1 || f.seq(t, ns) != 1 {
-		t.Errorf("object under %q at %d, key lock at %d; want under \"next\", both at 1", o.exportKeyID, o.seq, f.seq(t, ns))
-	}
 	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "after")); err != nil {
-		t.Fatalf("write after the rotation: %v", err)
+		t.Fatalf("ordinary write after the failed rotation: %v", err)
 	}
-	if got := b.putSeqs(); !slices.Equal(got, []uint64{2}) {
-		t.Errorf("write after the rotation put at %v, want [2]", got)
+	if o := f.object(t, ns); o.seq != f.seq(t, ns) {
+		t.Errorf("object at %d, key lock at %d; want them equal", o.seq, f.seq(t, ns))
+	}
+}
+
+// Two providers rotate one namespace's export key at once: the first puts
+// its object and, before its commit, the second claims, puts and reads back
+// its own; then the first tries to commit. Each claim is its own, so the
+// first's commit sees the second's claim and starts again, and what commits
+// is what the bucket holds: the object authenticates under the committed
+// current export key. Rotations that share a claim let the first commit its
+// key while the bucket holds the second's object, and fail here.
+func TestConcurrentRotationsLeaveTheirObject(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	f := newWriterFixture(t, records, Deps{})
+	q, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	if err != nil {
+		t.Fatalf("New of the second provider: %v", err)
+	}
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	for i := range 3 {
+		if err := f.p.write(ctx, ns, adding(t, f.p, ns, fmt.Sprint("w", i))); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+	}
+	first := rotateExport(t, f, ns, exportID(2, 'a'), 9)
+	second := rotateExport(t, f, ns, exportID(2, 'b'), 8)
+
+	qCtx, cancelQ := context.WithCancel(ctx)
+	defer cancelQ()
+	reached, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	q.pauseBeforeCommit(func() {
+		once.Do(func() { close(reached) })
+		<-release
+	})
+	qDone := make(chan error, 1)
+	var started sync.Once
+	f.p.pauseBeforeCommit(func() {
+		started.Do(func() {
+			go func() { qDone <- q.write(qCtx, ns, second) }()
+			select {
+			case <-reached:
+			case <-time.After(30 * time.Second):
+				t.Error("the second rotation never reached its commit")
+			}
+		})
+	})
+	if err := f.p.write(ctx, ns, first); err != nil {
+		t.Fatalf("the first rotation: %v", err)
+	}
+	cancelQ()
+	close(release)
+	_ = waitDone(t, qDone) // ended by its cancel, whatever it answers
+
+	cur, err := currentExport(ns, loadRows(t, records, ns))
+	if err != nil {
+		t.Fatalf("the committed export key: %v", err)
+	}
+	exp, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: kindExportKey, ID: cur.ID})
+	if err != nil {
+		t.Fatalf("Get of the committed export key: %v", err)
+	}
+	body, _, err := f.buckets.of(ns).GetControl(ctx, remote.RoleKeys)
+	if err != nil {
+		t.Fatalf("read the keys object: %v", err)
+	}
+	if _, err := decodeKeysObject(body, ns, []byte(cur.ID), exp); err != nil {
+		t.Errorf("the bucket's object under the committed export key %x: %v, want it to authenticate", cur.ID, err)
 	}
 }

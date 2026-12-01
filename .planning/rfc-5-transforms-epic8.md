@@ -314,8 +314,9 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
   2. In `Update`, read the recorded sequence `r`. If `r < f <= r + 16`, a claim's commit was lost
      after its put landed, the one way the bucket gets ahead in v1.1: take `f` as `r`. Further
      ahead, refuse, logged at `Error`, naming the namespace and putting nothing; a change that
-     installs a new export key instead claims 1, its generation's first sequence (Appendix B.1),
-     whatever the bucket holds under the old key. If `f < r`, a put
+     installs an export key of a higher generation puts its object at sequence 1, its generation's
+     first (Appendix B.1), whatever the bucket holds under the old key, and records 1 in the lock
+     at its commit. If `f < r`, a put
      landed late or a writer died after its claim: run a pass with an empty change first, which
      puts the whole object of the committed records at `r + 1` (R10), then go on in the same
      pass with `f = r + 1`, so the change claims `r + 2`: starting again, without reading again.
