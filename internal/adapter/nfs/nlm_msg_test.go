@@ -87,7 +87,7 @@ func fromFloating(t *testing.T, c nfsclient.Received) {
 // NLM service from the floating address, carrying the request's own cookie
 // and the result its synchronous form answers: LOCK_MSG's grant, TEST_MSG's
 // refusal with its holder, as TEST reports it, UNLOCK_MSG's release and
-// CANCEL_MSG's NLM4_GRANTED (R10, R40).
+// CANCEL_MSG's NLM4_GRANTED.
 func TestEachMsgGetsItsResultAtTheHost(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -133,7 +133,7 @@ func TestEachMsgGetsItsResultAtTheHost(t *testing.T) {
 
 // A LOCK_MSG that conflicts and blocks gets LOCK_RES NLM4_BLOCKED, and at the
 // holder's UNLOCK its grant, NLMPROC4_GRANTED carrying the LOCK_MSG's cookie,
-// both calls to the host's NLM service from the floating address (R10, R40).
+// both calls to the host's NLM service from the floating address.
 func TestABlockedLockMsgIsGranted(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -252,7 +252,7 @@ func resendUntilAnswered(t *testing.T, h *host, hh *nfsclient.Host, ck string, l
 // hosts' results, a fifth host's TEST_MSG is answered and its result dropped,
 // and so is a queued host's second, sent while a place was free; the goroutines do not grow with the
 // calls. Released, each queued result reaches its host, and the dropped ones
-// never do (D9, R59).
+// never do.
 func TestTheResultsQueueDropsPastItsLengthAndAHostsSecond(t *testing.T) {
 	g := newNLMRigWiring(t, wiring{results: 4})
 	reached, release := g.heldDials(t)
@@ -305,7 +305,7 @@ func TestTheResultsQueueDropsPastItsLengthAndAHostsSecond(t *testing.T) {
 // answered, the goroutines are as many after as before the other 999, and
 // once released the host receives the first result and none of the 999,
 // each dropped while the first was in flight; the host's connections are one
-// per result sent (R59, D9).
+// per result sent.
 func TestAThousandTestMsgsHoldOneSend(t *testing.T) {
 	g := newNLMRig(t)
 	reached, release := g.heldDials(t)
@@ -340,7 +340,7 @@ func TestAThousandTestMsgsHoldOneSend(t *testing.T) {
 
 // While draining, LOCK_MSG is refused with no reply and makes no call, and
 // UNLOCK_MSG runs as the release it is: an empty reply, its Unlock, and its
-// UNLOCK_RES at the host (R50, D20).
+// UNLOCK_RES at the host.
 func TestWhileDrainingUnlockMsgRunsAndLockMsgDoesNot(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
