@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -117,9 +118,9 @@ var notCorrupt = []error{
 	keys.ErrMaterialUnavailable, keys.ErrMaterialDestroyed, keys.ErrUnknownMaterial,
 }
 
-// transformNames are the texts that name aes-gcm, the transform the rigs
-// configure: its name, as registered and as its errors spell it, and its ID.
-var transformNames = []string{aesGCM, "aesgcm", "0x0010"}
+// transformNames are the texts that name a transform the rigs configure:
+// each one's name, aes-gcm's as its errors spell it too, and each one's ID.
+var transformNames = []string{aesGCM, "aesgcm", "0x0010", zstd, "0x0001", lz4, "0x0002"}
 
 // namesNoTransform asserts that err, returned above the codec, names no
 // configured transform (RFC 5 §2.7).
@@ -262,23 +263,28 @@ func sameChunks(got, want []remote.Chunk) bool {
 	return slices.EqualFunc(got, want, func(a, b remote.Chunk) bool { return a.Hash == b.Hash && bytes.Equal(a.Bytes, b.Bytes) })
 }
 
-// Random chunk sets, 1 byte to the chunk maximum, read back whole and ranged
-// under every configuration as they were put. Every configuration is held to
+// Random chunk sets, 1 byte to a chunk maximum of 1 MiB, RFC 2's default,
+// read back whole and ranged under every configuration as they were put. Every configuration is held to
 // the same chunks the empty chain, transforms off, is held to, so a read
 // yields the same chunks with transforms on and off.
 func TestEveryConfigurationRoundTrips(t *testing.T) {
-	// The first zstd encode of a chunk of the chunk maximum builds the
-	// process's encoder and its tables, kept for good, so it runs before the
-	// watch starts.
-	warm := newRig(t, []string{zstd}, nil, nil)
-	if _, _, err := warm.pin(t).Encode(t.Context(), nil, [32]byte{}, compressible(0, warm.s.cfg.MaxChunk).Bytes); err != nil {
-		t.Fatal(err)
+	maxChunk := func(c *Config) { c.MaxChunk = 1 << 20 }
+	// The process's zstd encoder holds GOMAXPROCS encoders, taken in turn,
+	// and each builds its tables, kept for good, on its first encode. So one
+	// encode of a chunk of the chunk maximum per encoder runs before the
+	// watch starts, whatever the host's thread count.
+	warm := newRig(t, []string{zstd}, nil, maxChunk)
+	wp := warm.pin(t)
+	for range runtime.GOMAXPROCS(0) {
+		if _, _, err := wp.Encode(t.Context(), nil, [32]byte{}, compressible(0, warm.s.cfg.MaxChunk).Bytes); err != nil {
+			t.Fatal(err)
+		}
 	}
 	prof.Watch(t, prof.Options{})
 
 	for _, c := range configurations {
 		t.Run(c.name, func(t *testing.T) {
-			g := newGetRig(t, c.names, nil)
+			g := newGetRig(t, c.names, maxChunk)
 			for i, cs := range chunkSets(g.s.cfg.MaxChunk) {
 				name, ranges := g.put(t, cs)
 				for _, want := range [][]remote.ChunkRange{nil, ranges} {
@@ -335,14 +341,15 @@ func stdSum(kind remote.Checksum, b []byte) []byte {
 // put again through a pin that declares no length, in each checksum mode,
 // sends the same bytes, header included; each put's declared size is the
 // bytes it streamed, and its checksum is the standard library's over them.
-// Each put takes the measuring passes its lengths and mode call for: a put
-// in mode None under the empty chain or aes-gcm, which declare every length,
-// takes none, so those two cells compare a declared put with a measured one.
+// Each put takes the measuring passes its lengths and mode call for. Under
+// the empty chain and aes-gcm, which declare every length, the chain's pin
+// plans its sizes from them in modes None and MD5 (MD5's pass is only its
+// sum), so those four cells compare a declared put with a measured one.
 //
 // decision: a compressor declares no length, so under zstd, lz4, and zstd
 // with aes-gcm both puts measure, and the row checks only that the bytes
-// agree across checksum modes. A declared put under a compressor would need
-// a transform that declares its output length, which none does.
+// agree across checksum modes. The declared path under a compressor is one
+// production never takes.
 func TestDeclaredAndMeasuredPutsAgree(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -521,7 +528,7 @@ func TestGetMaterialErrorsAreReturnedAsTheyAre(t *testing.T) {
 						t.Errorf("ranged %v: %v, want keys.ErrMaterialDestroyed and not ErrCorrupt", want != nil, err)
 					}
 					for _, other := range notCorrupt {
-						if errors.Is(other, keys.ErrMaterialDestroyed) || errors.Is(other, keys.ErrMaterialUnavailable) || errors.Is(other, keys.ErrUnknownMaterial) {
+						if other == keys.ErrMaterialDestroyed {
 							continue
 						}
 						if errors.Is(err, other) {
