@@ -88,12 +88,12 @@ type DelegateCur struct {
 	File    string `xdr:"max=255"`
 }
 
-// SetTime is settime4 (RFC 7530 section 2.2): the client's time, or, by the
-// default arm, the server's.
+// SetTime is settime4 (RFC 7530 section 2.2): the client's time, or the
+// server's, and no other, its discriminant a time_how4 of these two alone.
 type SetTime struct {
 	How  uint32   `xdr:"union"`
-	Time NFSTime  `xdr:"case=1"`  // SET_TO_CLIENT_TIME4
-	_    struct{} `xdr:"default"` // SET_TO_SERVER_TIME4
+	_    struct{} `xdr:"case=0"` // SET_TO_SERVER_TIME4
+	Time NFSTime  `xdr:"case=1"` // SET_TO_CLIENT_TIME4
 }
 
 // NFSTime is nfstime4.
