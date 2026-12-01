@@ -270,6 +270,7 @@ func TestShareMode(t *testing.T) {
 		refused      bool
 	}{
 		{fsmDN, fsaNone, 0, 0, false},
+		{fsmDW, fsaNone, 0, w, false},
 		{fsmDN, fsaR, r, 0, false},
 		{fsmDR, fsaW, w, r, false},
 		{fsmDW, fsaRW, r | w, w, false},

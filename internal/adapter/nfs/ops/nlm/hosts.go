@@ -97,12 +97,14 @@ func (t *hosts) dropIf(name []byte, state uint32) {
 // asHost runs call, one service call, as the host caller names from the
 // request's source address, with r.Call.Client set to the host's client: a
 // LOCK, whose state is given, connects the host under it first; any other
-// call finds its client in the host table, or through the service, where
-// create, a SHARE's, makes the host's record under state 0 if it has none. A call
-// refused StaleClient connects the host afresh and runs once more; a
-// StaleClient met again is answered NLM4_DENIED_GRACE_PERIOD, never
-// NLM4_DENIED (RFC 21 section 6.1). A host with no record here runs call
-// with a zero client, a caller that holds nothing.
+// call finds its client in the host table, or through the service; a SHARE,
+// with create set, always connects, under state 0, which makes the host's
+// record if it has none and otherwise writes the record's addresses again
+// where they differ, as the host's call may arrive on another floating
+// address (RFC 21 section 6.2). A call refused StaleClient connects the
+// host afresh and runs once more; a StaleClient met again is answered
+// NLM4_DENIED_GRACE_PERIOD, never NLM4_DENIED (RFC 21 section 6.1). Without create, a host with no record
+// here runs call with a zero client, a caller that holds nothing.
 //
 // decision: the client is set here, at the head of the handler, and not in
 // the row's Resolve, which RFC 20 section 4.4 names for it: Resolve takes no
@@ -129,9 +131,9 @@ func (h *Handlers) asHost(ctx context.Context, r *core.Request, caller []byte, s
 }
 
 // client is the host's ClientID: connected under state when it is given,
-// else the table's entry. A miss, or an entry gone stale, connects under
-// state 0, which finds the name's current record, whatever state it holds;
-// with create unset ClientInfo.Existing is set, so it creates none: a host
+// else, without create, the table's entry. A miss, an entry gone stale, or
+// create, connects under state 0, which finds the name's current record,
+// whatever state it holds; with create unset ClientInfo.Existing is set, so it creates none: a host
 // with no record is client 0, and its entry goes. A miss so never runs with
 // a zero client while the host holds something here, after an adapter stop
 // and start included, and a call that leaves nothing held writes no record.
@@ -139,7 +141,7 @@ func (h *Handlers) client(ctx context.Context, r *core.Request, caller, name []b
 	if state != nil {
 		return h.connect(ctx, r, caller, name, *state, false)
 	}
-	if e, ok := h.hosts.get(name); ok && !stale {
+	if e, ok := h.hosts.get(name); ok && !stale && !create {
 		return e.id, nil
 	}
 	id, err := h.connect(ctx, r, caller, name, 0, !create)

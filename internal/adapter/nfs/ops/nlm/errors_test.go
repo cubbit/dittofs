@@ -70,7 +70,7 @@ func answer(tab *core.ErrorTable, err error, proc uint32) string {
 
 // refusals are the translations' named refusals, which the table maps beside
 // the service's errors.
-var refusals = []error{errFBig, errOwnerTooLong, errShareMode, wire.ErrNLMNameTooLong}
+var refusals = []error{errFBig, errOwnerTooLong, errShareMode, errNoShareOwner, wire.ErrNLMNameTooLong}
 
 // render renders every service error, core refusal and translation refusal
 // through NLM's table: one line per error, or per procedure where the
@@ -167,6 +167,7 @@ func TestNLMCells(t *testing.T) {
 		{"ErrPerm", vfs.ErrPerm, procLock, sFailed},
 		{"ErrShareViolation on LOCK", vfs.ErrShareViolation, procLock, sFailed},
 		{"an oh past 1,020 bytes", errOwnerTooLong, procLock, sFailed},
+		{"a share reservation with an empty oh", errNoShareOwner, procShare, sFailed},
 		{"a caller_name past 1,008 bytes", wire.ErrNLMNameTooLong, procLock, sFailed},
 	} {
 		if got, _, _ := tab.Map(tc.err, &core.Op{Code: tc.proc}, wire.VersNLM4); got != tc.want {

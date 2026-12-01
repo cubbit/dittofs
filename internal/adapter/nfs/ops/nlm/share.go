@@ -30,6 +30,9 @@ func (h *Handlers) share(ctx context.Context, r *core.Request, a nlm4ShareArgs) 
 		if err != nil {
 			return err
 		}
+		// Seq 0 names the open's current sequence, so the reference an
+		// earlier of two concurrent SHAREs stores is never older than the open.
+		res.Ref.State.Seq = 0
 		h.shares.put(shareKey{cl, string(a.Share.FH), string(a.Share.OH)}, res.Ref)
 		return nil
 	})
@@ -40,7 +43,16 @@ func (h *Handlers) share(ctx context.Context, r *core.Request, a nlm4ShareArgs) 
 // the caller's to set. The handle and oh are copied out of the request's
 // buffer, which is reused once the call is answered, as the share table
 // keeps the open's reference, which carries the handle.
+//
+// decision: an empty oh is refused, answered NLM4_FAILED: the service finds
+// no open again by an owner with an empty Name, so each SHARE of it would be
+// a new open and neither a repeated SHARE nor an UNSHARE after an adapter
+// stop and start could meet the one held. Overturned if a client is seen
+// sending an empty oh, then by giving such an owner a Name of its own.
 func shareReq(s *nlm4Share) (vfs.OpenRequest, error) {
+	if len(s.OH) == 0 {
+		return vfs.OpenRequest{}, errNoShareOwner
+	}
 	acc, deny, err := shareMode(s.Mode, s.Access)
 	if err != nil {
 		return vfs.OpenRequest{}, err
@@ -85,13 +97,17 @@ func (t *shares) put(k shareKey, ref vfs.OpenRef) {
 	t.m[k] = ref
 }
 
-// take removes k's entry and answers it.
-func (t *shares) take(k shareKey) (vfs.OpenRef, bool) {
+func (t *shares) get(k shareKey) (vfs.OpenRef, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	ref, ok := t.m[k]
-	delete(t.m, k)
 	return ref, ok
+}
+
+func (t *shares) drop(k shareKey) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.m, k)
 }
 
 // dropClient drops every entry of client cl, whose record the service ended.

@@ -2,8 +2,13 @@ package nfs
 
 import (
 	"errors"
+	"net/netip"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
@@ -16,8 +21,12 @@ const (
 
 	denyNone  = 0 // fsm_DN
 	denyWrite = 2 // fsm_DW
+	accNone   = 0 // fsa_NONE
 	accRead   = 1 // fsa_R
 	accWrite  = 2 // fsa_W
+	accRW     = 3 // fsa_RW
+
+	nlmFailed = 9 // NLM4_FAILED
 )
 
 // shareArgs is an nlm4_shareargs from h: the cookie, the nlm4_share of fh, oh,
@@ -290,5 +299,139 @@ func TestAReclaimingShareIsSentAsOne(t *testing.T) {
 	}
 	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
 		t.Errorf("the same SHARE not reclaiming answered %d, want NLM4_GRANTED", s)
+	}
+}
+
+// A SHARE or UNSHARE with an empty oh is NLM4_FAILED and holds nothing: the
+// file stays open to writers and the host keeps no record.
+func TestAShareWithAnEmptyOwnerIsRefused(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
+
+	if s := a.share(t, g.f, "", denyWrite, accRead); s != nlmFailed {
+		t.Errorf("SHARE with an empty oh answered %d, want NLM4_FAILED", s)
+	}
+	if !g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was refused after a SHARE with an empty oh")
+	}
+	if g.recorded(t, addrA, "hostA") {
+		t.Error("a SHARE with an empty oh left the host a record")
+	}
+	if s := a.unshare(t, g.f, "", denyWrite, accRead); s != nlmFailed {
+		t.Errorf("UNSHARE with an empty oh answered %d, want NLM4_FAILED", s)
+	}
+}
+
+// After an adapter restart, an UNSHARE whose own mode another client's later
+// deny mode would refuse still closes the host's open: once the SMB client
+// closes its own, the file is open to writers again.
+func TestAnUnshareAfterARestartIsNotRefusedByAnotherDenyMode(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("SHARE answered %d, want NLM4_GRANTED", s)
+	}
+	r, err := g.mem.Open(t.Context(), smb, vfs.OpenRequest{H: g.f, Disposition: vfs.OpenExisting, Access: vfs.ReadData, Deny: vfs.WriteData})
+	if err != nil {
+		t.Fatalf("the SMB open for read denying write: %v", err)
+	}
+
+	g.restart(t)
+	a = g.host(t, addrA, "hostA")
+	if s := a.unshare(t, g.f, "oh", denyWrite, accRW); s != nlmGranted {
+		t.Fatalf("UNSHARE asking read and write against the SMB open denying write answered %d, want NLM4_GRANTED", s)
+	}
+	if _, err := g.mem.Close(t.Context(), smb, r.Ref, vfs.Seqs{}); err != nil {
+		t.Fatalf("the SMB close: %v", err)
+	}
+	if !g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was refused after the UNSHARE: the host's open denying write is still held")
+	}
+}
+
+// A SHARE asking no access holds no deny mode, whatever fsh4_mode names: an
+// SMB open for write is granted beside it.
+func TestAShareOfNoAccessHoldsNoDenyMode(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
+
+	if s := a.share(t, g.f, "oh", denyWrite, accNone); s != nlmGranted {
+		t.Fatalf("SHARE of fsa_NONE denying write answered %d, want NLM4_GRANTED", s)
+	}
+	if !g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was refused by a SHARE of fsa_NONE")
+	}
+}
+
+// A host's later SHARE that arrives on another of the server's addresses
+// writes that address into the host's record as the one its notices leave.
+func TestALaterShareRewritesTheRecordsServerAddress(t *testing.T) {
+	other := netip.MustParseAddr("127.0.0.6")
+	g := newNLMRig(t)
+	g.set.Addrs = []netip.Addr{floating, other}
+	g.restart(t)
+	var to netip.AddrPort
+	for _, ap := range g.srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}] {
+		if ap.Addr() == other {
+			to = ap
+		}
+	}
+	if !to.IsValid() {
+		t.Fatalf("the adapter serves %v, want %v among them", g.srv.Addrs(), other)
+	}
+	a := g.host(t, addrA, "hostA")
+	c, err := nfsclient.DialFrom(within(t), addrA, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	b := &host{c: c, name: "hostA", uid: 100}
+
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("SHARE on %v answered %d, want NLM4_GRANTED", floating, s)
+	}
+	if s := b.share(t, g.g, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("SHARE on %v answered %d, want NLM4_GRANTED", other, s)
+	}
+	name, err := protocol.NLMHostName([]byte("hostA"), addrA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, found, _, err := g.mem.ClientByName(t.Context(), g.mem.Admin(), vfs.ProtocolNLM, name)
+	if err != nil || !found {
+		t.Fatalf("the host's record: found %v, %v; want it found", found, err)
+	}
+	got, err := wire.DecodeClientRec(rec.Adapter)
+	if err != nil {
+		t.Fatalf("the record's Adapter bytes: %v", err)
+	}
+	if netip.AddrFrom4([4]byte(got.NLM.Server)) != other {
+		t.Errorf("the record's server address is %v after a SHARE on %v, want %v", got.NLM.Server, other, other)
+	}
+}
+
+// An UNSHARE whose Close fails keeps the share table's entry, so its resend
+// closes the open through the entry, with no Open of its own.
+func TestAnUnshareWhoseCloseFailsKeepsTheEntry(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("SHARE answered %d, want NLM4_GRANTED", s)
+	}
+	g.faults.Fail(vfs.OpClose, vfs.ErrDelay)
+	if s := a.unshare(t, g.f, "oh", denyWrite, accRead); s != nlmGrace {
+		t.Fatalf("UNSHARE whose Close is delayed answered %d, want NLM4_DENIED_GRACE_PERIOD", s)
+	}
+	g.rec.Reset()
+	if s := a.unshare(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("the resent UNSHARE answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "the resent UNSHARE", vfs.OpClose)
+	if !g.smbOpen(t, smb, g.f, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was refused after the resent UNSHARE")
 	}
 }
