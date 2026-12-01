@@ -105,3 +105,10 @@
   reason: 'A file unlinked while open still shows one link over NFSv3: the client renames it aside until the last close, since the protocol has no open state.'
   where: {nfs: ["3"]}
   message: 'fstat 0 nlink'
+- test: utimensat/09.t
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'NFSv3 carries a time as 32-bit seconds, so a time at or past 2^32 (the year 2106) comes back as the largest it holds.'
+  where: {nfs: ["3"]}
+  message: 'expected 4294967296, got 4294967295'
