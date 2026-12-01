@@ -423,9 +423,16 @@ func (x *fixtureTarget) ReadOnly() (bool, []model.IndexPiece) {
 }
 
 // synced reports whether the record at loc is synced, by the synced point of
-// its segment in rows: a segment its stream owes nothing (-1), or one with no
-// row, holds no record a failure can take, and otherwise a record that starts
-// below the point is synced whole, since a sync reaches the end of a record.
+// its segment in rows: a segment its stream owes nothing (-1) holds no record
+// a failure can take, and otherwise a record that starts below the point is
+// synced whole, since a sync reaches the end of a record.
+//
+// decision: a segment with no row is taken as synced, failing open, because
+// rows come from the core's own registry of the journal's live segments, so
+// while the journal is open every segment an index entry names has one. A
+// journal that ever dropped a live segment from its rows would let a
+// read-only settlement pass without the loss of a record in it; make the row
+// required and refuse a missing one if that is ever built.
 func synced(loc journal.RecordRef, rows map[journal.SegmentID]int64) bool {
 	through, ok := rows[loc.Segment]
 	return !ok || through < 0 || loc.Offset < through

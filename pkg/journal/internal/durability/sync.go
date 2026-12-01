@@ -813,8 +813,10 @@ func (st *stream) wake() {
 // pending window. A ledger record a sync covered before it completed lies
 // below the figure, so the figure answers it. It returns -1 when the stream
 // owes seg's records nothing, so no failure, a read-only pass's included, can
-// take one of them: every sealed segment, every segment whose records a sync
-// completed, and every segment no stream of this layer holds.
+// take one of them. A sealed segment answers the figure, not -1, while its
+// ledger entries are still completing; a sealed segment whose entries all
+// completed, like every segment a sync finished with or one no stream of
+// this layer holds, answers -1.
 func (d *Durability) SyncedThrough(no uint32, seg core.SegmentID) int64 {
 	for _, st := range d.snapshot() {
 		if st.no != no {

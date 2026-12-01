@@ -266,8 +266,8 @@ type SegmentInfo struct {
 	// while the stream still owes a sync to one of its records: a record that
 	// starts below it is durable, and one at or above it is failed if the
 	// journal turns read-only. It is -1 when the stream owes none of the
-	// segment's records a sync, as for a sealed segment, so no failure can
-	// take one of them.
+	// segment's records a sync — which a sealed segment may still owe, until
+	// its ledger entries complete — so no failure can take one of them.
 	//
 	// decision: the per-segment synced point is exposed although Stats'
 	// SyncMarks already names one per stream, because SyncMarks follows the
