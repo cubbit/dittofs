@@ -180,7 +180,7 @@ func (f *gssFixture) serve(t *testing.T, opts ...protocol.Option) *gssServer {
 	b := f.b
 	d := adapter.Deps{VFS: f.faults, Budgets: b, Metrics: metrics.New("test", "test")}
 	rows := &gssRows{svc: f.faults, root: f.svc.Store.Root}
-	ts := tables(handlers(d))
+	ts := tables(d, handlers(d))
 	ts.V3 = rows.table(ts.V3)
 	srv, err := core.NewServer(d, nfsSettings(allVersions), core.Listener{
 		Services: []string{"nfs", "mount", "nlm", "nsm"}, Network: "tcp",

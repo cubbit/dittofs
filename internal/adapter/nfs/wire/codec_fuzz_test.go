@@ -3,6 +3,7 @@ package wire_test
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -380,6 +381,31 @@ var targets = []func(*testing.T, []byte, uint32){
 	against[Segmented](readSegmented),
 	against[Attrs](readAttrs),
 	against[AttrRequest](readAttrRequest),
+	against[Exports](readExports),
+}
+
+// readExports reads MOUNT's exports by hand (RFC 1813 Appendix I): while a
+// TRUE flag precedes it, an exportnode, its dirpath and its groupnode chain,
+// each chain ended by FALSE (RFC 4506 section 4.19), at most four nodes of
+// at most three groups each, as the test's tags bound them.
+func readExports(r *xr, _ uint32) Exports {
+	var e Exports
+	for n := 0; r.flag(); n++ {
+		if n == 4 {
+			r.bad = true
+			return e
+		}
+		node := ExportNode{Dir: string(r.opaque(1024))}
+		for g := 0; r.flag(); g++ {
+			if g == 3 {
+				r.bad = true
+				return e
+			}
+			node.Groups = append(node.Groups, GroupNode{Name: string(r.opaque(255))})
+		}
+		e.Nodes = append(e.Nodes, node)
+	}
+	return e
 }
 
 // readSegmented reads a READ reply's shape by hand: an eof, and the data's
@@ -408,13 +434,14 @@ func readSegmented(r *xr, v uint32) Segmented {
 // first names, at the minor version its second names, with the generated
 // decoder and the second decoder, and fails on any disagreement, a panic, or a
 // decoded value that does not encode back (RFC 20 section 5.4). Seeded with
-// every golden vector and the capture's calls, and for Attrs and AttrRequest
-// with every 4-byte-aligned tail of knfsd's captured GETATTR and SETATTR calls
-// and replies, at their minor version, and of codec-setattr-args, so each
-// fattr4 and bitmap4 they carry starts a seed.
+// every golden vector and the capture's calls; for Exports with a chain one
+// node, and one group, past its bounds; and for Attrs and AttrRequest with
+// every 4-byte-aligned tail of knfsd's captured GETATTR and SETATTR calls and
+// replies, at their minor version, and of codec-setattr-args, so each fattr4
+// and bitmap4 they carry starts a seed.
 func FuzzCodec(f *testing.F) {
 	kinds := map[reflect.Type]byte{}
-	for i, c := range []any{SetClientIDArgs{}, SetattrArgs{}, ACL{}, OpenClaim{}, SetTime{}, PostOpFH{}, Write4Args{}, Sample{}, Segmented{}, Attrs{}, AttrRequest{}} {
+	for i, c := range []any{SetClientIDArgs{}, SetattrArgs{}, ACL{}, OpenClaim{}, SetTime{}, PostOpFH{}, Write4Args{}, Sample{}, Segmented{}, Attrs{}, AttrRequest{}, Exports{}} {
 		kinds[reflect.TypeOf(c)] = byte(i)
 	}
 	for _, c := range vectors(f) {
@@ -425,6 +452,13 @@ func FuzzCodec(f *testing.F) {
 			f.Add(append([]byte{byte(i), 0}, readGolden(f, name)...))
 		}
 	}
+	// Exports one node, and one group, past their bounds: a list's limit is
+	// where a chain bug both halves share shows.
+	node := []byte{0, 0, 0, 1, 0, 0, 0, 1, '/', 0, 0, 0}
+	group := []byte{0, 0, 0, 1, 0, 0, 0, 1, 'g', 0, 0, 0}
+	end := []byte{0, 0, 0, 0}
+	f.Add(slices.Concat([]byte{kinds[reflect.TypeOf(Exports{})], 0}, node, end, node, end, node, end, node, end, node, end, end))
+	f.Add(slices.Concat([]byte{kinds[reflect.TypeOf(Exports{})], 0}, node, group, group, group, group, end, end))
 	captures, err := filepath.Glob("testdata/golden/knfsd-nfs4-nfs4?-*etattr*.hex")
 	if err != nil || len(captures) == 0 {
 		f.Fatalf("no GETATTR or SETATTR capture found: %v", err)
