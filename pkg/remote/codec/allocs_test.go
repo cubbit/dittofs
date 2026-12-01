@@ -29,8 +29,9 @@ func (idle) Acquire(context.Context) (func(), error) { return func() {}, nil }
 // answers. It asks for a checksum of kind, so a put under MD5 measures
 // first; a put reads its body through one buffer and keeps nothing, its size
 // and sum unchecked, and a get serves the range asked of the block it was
-// built with, all of it for a zero range, so a measurement counts the
-// codec's bytes and never a store's copy of the block.
+// built with, all of it for a zero range and an error for one past it, so
+// a measurement counts the codec's bytes and never a store's copy of the
+// block.
 type blob struct {
 	kind           remote.Checksum
 	block, scratch []byte
@@ -54,6 +55,9 @@ func (b *blob) Put(_ context.Context, _ remote.Name, body io.Reader, _ int64, _ 
 func (b *blob) Get(_ context.Context, _ remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
 	body := b.block
 	if r.Len != 0 {
+		if r.Off < 0 || r.Len < 0 || r.Off+r.Len > int64(len(body)) {
+			return nil, remote.StoredSum{}, fmt.Errorf("blob: range %d+%d past a block of %d bytes: %w", r.Off, r.Len, len(body), remote.ErrInvalid)
+		}
 		body = body[r.Off : r.Off+r.Len]
 	}
 	return io.NopCloser(bytes.NewReader(body)), remote.StoredSum{}, nil
