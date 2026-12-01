@@ -345,12 +345,12 @@ fill off=32 len=4 pick=255
 
 // The sequence the model-based test runs by default runs every one of its
 // crashes and reopens: none is skipped for a file holding more settled
-// markers than a crash may leave in doubt. And fills fill: over the default
-// seed and the five after it, a fill finds something offloaded, from its own
-// file or another, in at least ten of them. One seed's count turns on where
-// its crashes fall among its offloads, so it is the sweep that is held.
+// markers than a crash may leave in doubt. And its fills fill: a fill finds
+// something offloaded, from its own file or another, in at least ten of the
+// default seed's own. The seeds after it are held to a sum, since one seed's
+// count turns on where its crashes fall among its offloads.
 func TestTheDefaultSequenceRunsItsCrashesAndFills(t *testing.T) {
-	filled := 0
+	sum := 0
 	for seed := uint64(DefaultSeed); seed < DefaultSeed+6; seed++ {
 		steps := Generate(seed, DefaultSteps)
 		restarts, fills := 0, 0
@@ -364,13 +364,19 @@ func TestTheDefaultSequenceRunsItsCrashesAndFills(t *testing.T) {
 		}
 		_, n, err := runCounting(t.Context(), newPlayed(t), steps)
 		ok(t, err)
-		if seed == DefaultSeed && (restarts == 0 || n.restarts != 0) {
-			t.Fatalf("%d crash and reopen steps, %d skipped; want some, none skipped", restarts, n.restarts)
+		filled := fills - n.fills
+		if seed == DefaultSeed {
+			if restarts == 0 || n.restarts != 0 {
+				t.Fatalf("%d crash and reopen steps, %d skipped; want some, none skipped", restarts, n.restarts)
+			}
+			if filled < 10 {
+				t.Fatalf("default seed: %d of %d fill steps filled, want at least 10", filled, fills)
+			}
 		}
-		filled += fills - n.fills
+		sum += filled
 	}
-	if filled < 10 {
-		t.Fatalf("%d fill steps filled over the first six seeds, want at least 10", filled)
+	if sum < 60 {
+		t.Fatalf("%d fill steps filled over the first six seeds, want at least 60", sum)
 	}
 }
 

@@ -76,8 +76,9 @@ func (h tearHandle) WriteAt(ctx context.Context, id journal.FileID, off int64, p
 	return v, err
 }
 
-// A write the tear fired on must fail with the device's error: reported done,
-// or refused for any other reason, is a divergence naming the rule.
+// A write the tear fired on must fail with the device's error: one refused
+// with any other error, here as closed, is a divergence naming the rule. A tear
+// that left the write whole is judged as a whole write.
 func TestATornWriteAnsweredOtherwiseDiverges(t *testing.T) {
 	for _, c := range []struct {
 		name   string

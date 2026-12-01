@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -281,7 +283,9 @@ func TestASpentReservationVersionLeavesTheLimitItsHeldCount(t *testing.T) {
 }
 
 // Advance moves the clock past the sync bound until the journal's timer syncs
-// a segment no Sync named, and the sync is over when it returns.
+// a segment no Sync named: the one pin that the timer runs, since a single
+// advance can fire nothing before the worker has seen the record. It asserts
+// that a sync the seam counted ran, and nothing about when it ended.
 func TestAdvanceRunsTheTimersSync(t *testing.T) {
 	open, _ := ModelTargets(t)
 	tgt, done, err := open()
@@ -302,14 +306,19 @@ func TestAdvanceRunsTheTimersSync(t *testing.T) {
 	if n := x.f.Seam.CallsFor(kit.OpSync, name); n != 0 {
 		t.Fatalf("%d syncs of %s before any advance or Sync, want none", n, name)
 	}
-	// The timer is armed once the journal's worker has seen the record, which
-	// nothing signals, so the advance repeats until the sync shows: the
-	// condition is the seam's own count, polled between advances.
-	for range 100 {
+	// The timer is armed once the journal's worker has seen the record: the
+	// advance waits on the clock holding a timer, and repeats until the
+	// seam's own count shows the sync. The deadline is a backstop.
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if x.f.Pending() == 0 {
+			runtime.Gosched()
+			continue
+		}
 		tgt.Advance(1)
 		if x.f.Seam.CallsFor(kit.OpSync, name) > 0 {
 			return
 		}
 	}
-	t.Fatal("no sync within a hundred sync bounds of the clock: the timer never ran")
+	t.Fatal("no sync within the deadline of the clock moving: the timer never ran")
 }

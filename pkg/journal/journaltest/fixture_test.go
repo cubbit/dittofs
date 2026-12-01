@@ -450,3 +450,28 @@ func TestArmWriteTearsTheNextModelWriteOnce(t *testing.T) {
 		t.Fatalf("the write after the tear: %v", err)
 	}
 }
+
+// A Quiesce that runs out its bound pays it once: the fixture then skips the
+// wait, so an input of advances on a stream that never settles costs one bound. The
+// flag is a field of the fixture, so a new fixture starts without it.
+func TestQuiesceRunsOutItsBoundOnce(t *testing.T) {
+	f := New(t)
+	f.quiesceBound = 200 * time.Millisecond
+	f.settledProbe = func() bool { return false }
+
+	start := time.Now()
+	f.Quiesce()
+	if first := time.Since(start); first < f.quiesceBound {
+		t.Fatalf("first Quiesce on an unsettled journal took %v, want at least its bound %v", first, f.quiesceBound)
+	}
+	if !f.settleExhausted.Load() {
+		t.Fatal("the bound ran out and the fixture did not note it")
+	}
+	start = time.Now()
+	for range 20 {
+		f.Quiesce()
+	}
+	if rest := time.Since(start); rest >= f.quiesceBound {
+		t.Fatalf("20 later Quiesce calls took %v, want less than one bound %v: the wait was paid again", rest, f.quiesceBound)
+	}
+}

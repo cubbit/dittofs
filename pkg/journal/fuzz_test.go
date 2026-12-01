@@ -250,8 +250,6 @@ var jops = []jop{
 		return model.Step{Op: model.OpReservationClose}
 	}},
 	{"reopen", 1, "", "Journal.Close Handle.Close Journal.Share", func(fuzz.Args) model.Step { return model.Step{Op: model.OpReopen} }},
-	// The run syncs before a crash, and a torn or reordered one the seam
-	// refuses for want of an unsynced write becomes the plain crash.
 	// An arm one write behind: the window of the segment of the newest write
 	// fails at its next fsync a Sync asks, and with no write held it does
 	// nothing, which the step answers as skipped.
@@ -266,6 +264,8 @@ var jops = []jop{
 	{"advance", 1, "past", "", func(a fuzz.Args) model.Step {
 		return model.Step{Op: model.OpAdvance, Off: int64(a.Int("past"))}
 	}},
+	// The run syncs before a crash, and a torn or reordered one the seam
+	// refuses for want of an unsynced write becomes the plain crash.
 	{"crash", 1, "", "", func(fuzz.Args) model.Step { return model.CrashStep(model.CrashLost, 0) }},
 	{"crash_torn", 1, "bytes", "", func(a fuzz.Args) model.Step {
 		return model.CrashStep(model.CrashTorn, uint64(a.Int("bytes")))
@@ -1091,6 +1091,72 @@ write(share=0, file=0, off=66, len=64, pattern=0x9f)
 advance(past=1)
 crash()
 read(share=0, file=0, off=0, len=512)`,
+
+	// A fuzzer-found program of tears, forgets and clones across both shares,
+	// with the clock moved past the sync bound once: a fault meets only the
+	// write a model handle makes, and no write the journal makes on its own.
+	`        #00 torn_write(bytes=1)
+write(share=0, file=0, off=0, len=0, pattern=0x00)
+write(share=0, file=3, off=209, len=1022, pattern=0x01)
+write(share=1, file=0, off=6143, len=0, pattern=0x02)
+write(share=0, file=0, off=0, len=0, pattern=0x00)
+write(share=0, file=1, off=8, len=0, pattern=0x03)
+write(share=0, file=2, off=1, len=4, pattern=0x15)
+torn_write(bytes=64)
+write(share=0, file=2, off=18254, len=2048, pattern=0x00)
+write(share=0, file=0, off=58070, len=1, pattern=0x02)
+stale_fill(share=1, file=1, off=0, len=0, pick=0, pattern=0x00)
+write(share=1, file=1, off=8, len=42, pattern=0xc0)
+write(share=1, file=2, off=0, len=573, pattern=0x01)
+write(share=1, file=0, off=58947, len=1, pattern=0x00)
+write(share=0, file=0, off=0, len=2, pattern=0x00)
+torn_write(bytes=1)
+reservation_close()
+write(share=0, file=0, off=8, len=12, pattern=0x00)
+write(share=0, file=0, off=6143, len=1, pattern=0x01)
+write(share=1, file=0, off=0, len=2, pattern=0x00)
+write(share=0, file=0, off=0, len=1, pattern=0xff)
+write(share=1, file=3, off=16384, len=579, pattern=0x9f)
+write(share=0, file=1, off=0, len=1022, pattern=0x40)
+write(share=1, file=2, off=0, len=0, pattern=0x01)
+write(share=1, file=1, off=2048, len=0, pattern=0x00)
+write(share=0, file=0, off=1, len=1, pattern=0x01)
+truncate(share=0, file=0, off=0)
+forget(share=0)
+write(share=1, file=1, off=8, len=250, pattern=0xd8)
+write(share=0, file=0, off=0, len=0, pattern=0x00)
+write(share=0, file=1, off=0, len=0, pattern=0x02)
+write(share=0, file=0, off=1, len=4, pattern=0x00)
+write(share=0, file=1, off=1, len=0, pattern=0x02)
+clone(share=1, file=3, dst=0, len=4)
+write(share=0, file=1, off=0, len=0, pattern=0x00)
+write(share=1, file=3, off=54, len=0, pattern=0x01)
+write(share=0, file=0, off=0, len=250, pattern=0xf1)
+clone(share=0, file=2, dst=0, len=4)
+write(share=0, file=0, off=8, len=0, pattern=0x70)
+write(share=0, file=0, off=0, len=1022, pattern=0x00)
+write(share=0, file=0, off=6143, len=0, pattern=0x02)
+write(share=0, file=0, off=1, len=4, pattern=0x00)
+write(share=0, file=0, off=3, len=0, pattern=0x02)
+advance(past=1)
+write(share=0, file=0, off=0, len=0, pattern=0x00)
+write(share=0, file=2, off=3732, len=23, pattern=0xf0)
+write(share=0, file=1, off=209, len=0, pattern=0x03)
+write(share=1, file=0, off=1, len=4, pattern=0x00)
+write(share=0, file=0, off=0, len=0, pattern=0x00)`,
+
+	// A tear and a failed window armed, the clock moved past the sync bound,
+	// then a Sync of a file of the other stream: the armed window fails only
+	// the Sync that asked for the fsync, never a timer's.
+	`write(share=0, file=3, off=209, len=1022, pattern=0x01)
+write(share=1, file=2, off=0, len=573, pattern=0x01)
+torn_write(bytes=1)
+fail_window()
+read(share=1, file=0, off=58947, len=0)
+reservation_close()
+write(share=0, file=1, off=39170, len=634, pattern=0xea)
+advance(past=2)
+sync(share=0, file=3)`,
 }
 
 // allJournalSeeds is every seed group, shared by the fuzz target and the

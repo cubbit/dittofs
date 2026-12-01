@@ -414,11 +414,13 @@ func (x *fixtureTarget) FailWrite(n int) bool {
 
 func (x *fixtureTarget) WriteFaulted() bool { return x.f.WriteFaulted() }
 
-// Advance moves the fixture's clock n sync bounds and waits until the seam is
-// still, so the sync the journal's timer runs is over before the next step. A
-// timer armed only after the advance fires at the next one, and the model
-// decides nothing about when the timer's sync lands: see Fixture.Quiesce for
-// what the wait rests on.
+// Advance moves the fixture's clock n sync bounds and waits until the
+// journal's own work is over, so a sync its timer runs is not left running
+// into the next step. The journal arms its timer only once its worker has seen
+// an unsynced record, so one advance can fire nothing, and the model decides
+// nothing about when the timer's sync lands: see Fixture.Quiesce for what the
+// wait rests on, and TestAdvanceRunsTheTimersSync for the pin that the timer
+// runs.
 func (x *fixtureTarget) Advance(n int) {
 	x.f.Advance(time.Duration(n) * journal.SyncBound)
 	x.f.Quiesce()
@@ -537,6 +539,9 @@ func (h spareRetry) WriteAt(ctx context.Context, id journal.FileID, off int64, p
 
 func (h spareRetry) Sync(ctx context.Context, ids ...journal.FileID) ([]journal.SyncMark, error) {
 	h.saw(ids...)
+	// The armed window fails only in the fsync this Sync asks, once the
+	// journal's own goroutines are still.
+	h.f.QuiesceForSync()
 	h.f.inSync.Store(true)
 	defer h.f.inSync.Store(false)
 	return h.Handle.Sync(ctx, ids...)

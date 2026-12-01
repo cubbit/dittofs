@@ -1,6 +1,7 @@
 package journaltest
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -115,8 +116,18 @@ type Fixture struct {
 	// whether it has fired. The journal's own goroutines read and set them.
 	inWrite      atomic.Bool
 	writeFaulted atomic.Bool
-	// writeArmed is whether an armed write fault has not fired yet.
-	writeArmed atomic.Bool
+	// writeArmed is whether an armed write fault has not fired yet, and
+	// windowArmed whether an armed window failure is set for the Sync.
+	writeArmed  atomic.Bool
+	windowArmed atomic.Bool
+
+	// settleExhausted is whether a Quiesce has run out its bound: the later
+	// ones do not wait again. quiesceBound, when set, replaces the package
+	// bound, and settledProbe replaces the index check: both are set by a
+	// test of the wait itself, and read only by Quiesce.
+	settleExhausted atomic.Bool
+	quiesceBound    time.Duration
+	settledProbe    func() bool
 
 	// unsuitable makes the fixture's mount probe answer a mount the platform
 	// check refuses. The journal's own goroutines read it, the read-only
@@ -798,13 +809,13 @@ func (f *Fixture) armWindow(gate *atomic.Bool) (journal.SegmentID, bool) {
 	if err != nil {
 		f.tb.Fatalf("fixture: fail the sync of %s: %v", name, err)
 	}
+	f.windowArmed.Store(gate != nil)
 	f.Seam.SetFault(staleOnFailure{fault, f.Seam, f, name, gate})
 	return seg, true
 }
 
 // armWrite arms the segment of the newest held write against the next write a
-// model handle makes to it: torn after n bytes, failing with EIO, when n is
-// positive, and lost, reported done with nothing durable, when it is not. It
+// model handle makes to it: torn after n bytes, failing with EIO. It
 // reports false, arming nothing, when the index holds no content. The fault
 // fires once, only while a model handle's write is running, and the fixture
 // notes that it did: see WriteFaulted.
@@ -817,11 +828,7 @@ func (f *Fixture) armWrite(n int) (journal.SegmentID, bool) {
 	}
 
 	name := format.SegmentName(seg)
-	rule := kit.Dropping(kit.OpWrite, name, 1)
-	if n > 0 {
-		rule = kit.Tearing(kit.OpWrite, name, 1, n, syscall.EIO)
-	}
-	fault, err := sim.NewSchedule(1, f.clock, rule)
+	fault, err := sim.NewSchedule(1, f.clock, kit.Tearing(kit.OpWrite, name, 1, n, syscall.EIO))
 	if err != nil {
 		f.tb.Fatalf("fixture: fault the write to %s: %v", name, err)
 	}
@@ -842,10 +849,8 @@ func (f *Fixture) WriteFaulted() bool {
 	return true
 }
 
-// QuiesceForWrite waits until what the journal's own goroutines were doing
-// has settled, when a write fault is armed: the spare pool has its spares and
-// the seam has been still, so a write of a model handle that follows is the
-// only one the armed fault can meet. A write the journal re-appends in the
+// QuiesceForWrite waits until the journal's own work has settled, when a write
+// fault is armed: see Quiesce. A write the journal re-appends in the
 // background after a segment ended would take the fault otherwise, and fail a
 // window the model decides nothing about. It does nothing while none is armed.
 func (f *Fixture) QuiesceForWrite() {
@@ -855,35 +860,116 @@ func (f *Fixture) QuiesceForWrite() {
 	}
 }
 
-// quiesceYields is how many yields in a row must find the seam still for
-// Quiesce to take the journal's goroutines as done.
+// QuiesceForSync waits as QuiesceForWrite does, for the fsync an armed window
+// fails: a timer's fsync or a window's re-append still running would meet the
+// armed window instead of the Sync the model asked.
+func (f *Fixture) QuiesceForSync() {
+	if f.windowArmed.Load() {
+		f.Quiesce()
+	}
+}
+
+// quiesceBound caps how long Quiesce waits for the journal. A stream that
+// cannot re-append a record never settles, and the call that follows is made
+// as it would be unwaited.
+const quiesceBound = 2 * time.Second
+
+// quiesceYields is how many yields in a row must find the seam still, once
+// the journal's index has settled, for Quiesce to take its goroutines as idle.
 const quiesceYields = 1 << 10
 
-// Quiesce returns once the seam has been still for quiesceYields yields in a
-// row: no call in flight, none started or ended.
+// Quiesce returns once the journal's own work is over: no held record a sync
+// mark does not cover sits in a segment that failed, so every failed window
+// has been re-appended and its records repointed, and the seam has been still
+// for quiesceYields yields in a row: no call in flight, none started or
+// ended. The wait is bounded by quiesceBound.
 //
-// ponytail: the journal's background work is not seen through a handle, so
-// quiet yields stand for it having run. A goroutine not scheduled within them
-// lets its call land in the next step. Wait on an event of the journal's own
-// loops when a run shows that.
+// ponytail: the index shows a failed window's re-append, and quiet yields
+// stand for the rest of the journal's background work, a timer's fsync among
+// it, which shows in no state a handle reads. A goroutine not scheduled within
+// them lets its call land in the next step. Wait on the durability worker's
+// pending windows and timers when the journal exposes them.
 func (f *Fixture) Quiesce() {
+	bound := cmp.Or(f.quiesceBound, quiesceBound)
+	if f.settleExhausted.Load() {
+		// A stream that did not settle within the bound once will not settle
+		// in the next call: the wait is not paid again, so an input's cost
+		// stays one bound however many steps follow.
+		bound = 0
+	}
+	deadline := time.Now().Add(bound)
 	for {
-		last, acting := f.Seam.Activity()
-		quiet := !acting
-		for range quiesceYields {
-			if !quiet {
-				break
+		if f.settledNow() {
+			last, _ := f.Seam.Activity()
+			quiet := true
+			for range quiesceYields {
+				runtime.Gosched()
+				if moves, acting := f.Seam.Activity(); moves != last || acting {
+					quiet = false
+					break
+				}
 			}
-			runtime.Gosched()
-			var moves uint64
-			if moves, acting = f.Seam.Activity(); moves != last || acting {
-				quiet = false
+			if quiet && f.settledNow() {
+				return
 			}
+		} else if bound > 0 {
+			time.Sleep(50 * time.Microsecond)
 		}
-		if quiet {
+		if !time.Now().Before(deadline) {
+			f.settleExhausted.Store(true)
 			return
 		}
 	}
+}
+
+// settledNow is settled, or the per-fixture probe a test sets in its place.
+func (f *Fixture) settledNow() bool {
+	if f.settledProbe != nil {
+		return f.settledProbe()
+	}
+	return f.settled()
+}
+
+// settled is whether no seam call is in flight and no held entry of the
+// index is still owed a re-append: one in a failed segment that no sync mark
+// of its stream covers. A synced record stays where it is, and an owed one is
+// repointed to the stream's current segment once the worker has appended it.
+func (f *Fixture) settled() bool {
+	if _, acting := f.Seam.Activity(); acting {
+		return false
+	}
+	if f.J == nil {
+		return true
+	}
+	in := f.J.Inspect()
+	failed := map[journal.SegmentID]uint32{}
+	for _, s := range in.Segments() {
+		if s.Failed {
+			failed[s.ID] = s.Stream
+		}
+	}
+	if len(failed) == 0 {
+		return true
+	}
+	marks := map[uint32]journal.SyncMark{}
+	for _, m := range f.J.SyncMarks() {
+		marks[m.Stream] = m
+	}
+	for _, entries := range in.All() {
+		for _, e := range entries {
+			stream, in := failed[e.Location.Segment]
+			if e.Kind != journal.EntryHeld || !in {
+				continue
+			}
+			m, synced := marks[stream]
+			covered := synced && (uint64(m.Segment) > uint64(e.Location.Segment) ||
+				uint64(m.Segment) == uint64(e.Location.Segment) && e.Location.Offset < m.Offset)
+			if !covered {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // gatedFault consults its fault only while gate is set, and sets fired when
@@ -939,6 +1025,7 @@ func (f *Fixture) DisarmFault() {
 	f.Seam.SetFault(nil)
 	f.writeFaulted.Store(false)
 	f.writeArmed.Store(false)
+	f.windowArmed.Store(false)
 	f.staleMu.Lock()
 	defer f.staleMu.Unlock()
 	for _, name := range f.stale {
