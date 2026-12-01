@@ -1175,7 +1175,8 @@ func TestABucketFarAheadOfTheKeyLock(t *testing.T) {
 		{"at the last sequence", math.MaxUint64 - 1, false},
 	} {
 		ctx := context.Background()
-		f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+		var log bytes.Buffer
+		f := newWriterFixture(t, keystest.NewRecords(), Deps{Logger: slog.New(slog.NewTextHandler(&log, nil))})
 		ns := entity.NewNamespaceID()
 		if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 			t.Fatalf("%s: CreateKeys: %v", tc.name, err)
@@ -1210,5 +1211,66 @@ func TestABucketFarAheadOfTheKeyLock(t *testing.T) {
 		if len(got) != 0 || f.seq(t, ns) != 1 {
 			t.Errorf("%s: refused write put at %v with key lock %d, want no put and the lock at 1", tc.name, got, f.seq(t, ns))
 		}
+		want := fmt.Sprintf("namespace=%s object_seq=%d lock_seq=1", ns, planted.seq)
+		if l := log.String(); !strings.Contains(l, "level=ERROR") || !strings.Contains(l, want) {
+			t.Errorf("%s: log %q, want the refusal at Error with %q", tc.name, l, want)
+		}
+	}
+}
+
+// A version under the current export key at the last sequence, which
+// refuses every write that keeps that key, is written over by a change that
+// installs a new export key: it starts the key's generation at sequence 1
+// (RFC 5 Appendix B.1), the key lock goes to 1, and a later write goes on at
+// 2. A rotation refused like any other write, which leaves the namespace's
+// key writes refused for good, fails here.
+func TestANewExportKeyWritesOverABucketFarAhead(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	planted := f.object(t, ns)
+	planted.seq = math.MaxUint64
+	exp, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: kindExportKey, ID: string(planted.exportKeyID)})
+	if err != nil {
+		t.Fatalf("Get of the export key: %v", err)
+	}
+	body, err := encodeKeysObject(planted, exp)
+	if err != nil {
+		t.Fatalf("encode the object at the last sequence: %v", err)
+	}
+	b := f.buckets.of(ns)
+	if err := b.Wrapper.PutControl(ctx, remote.RoleKeys, body); err != nil {
+		t.Fatalf("put the object at the last sequence: %v", err)
+	}
+	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "x")); !errors.Is(err, errKeysObjectAhead) {
+		t.Fatalf("write keeping the export key = %v, want errKeysObjectAhead", err)
+	}
+	b.putSeqs()
+
+	cur, err := currentExport(ns, loadRows(t, f.records, ns))
+	if err != nil {
+		t.Fatalf("the current export key: %v", err)
+	}
+	cur.State = stateRetiring
+	next := wrapped(t, f.p, ns, kindExportKey, "next", stateCurrent, key32(9))
+	if err := f.p.write(ctx, ns, func([]Row) ([]Row, error) { return []Row{cur, next}, nil }); err != nil {
+		t.Fatalf("rotation of the export key over the object at the last sequence: %v", err)
+	}
+	if got := b.putSeqs(); !slices.Equal(got, []uint64{1}) {
+		t.Errorf("rotation put at %v, want [1], the new generation's first sequence", got)
+	}
+	if o := f.object(t, ns); string(o.exportKeyID) != "next" || o.seq != 1 || f.seq(t, ns) != 1 {
+		t.Errorf("object under %q at %d, key lock at %d; want under \"next\", both at 1", o.exportKeyID, o.seq, f.seq(t, ns))
+	}
+	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "after")); err != nil {
+		t.Fatalf("write after the rotation: %v", err)
+	}
+	if got := b.putSeqs(); !slices.Equal(got, []uint64{2}) {
+		t.Errorf("write after the rotation put at %v, want [2]", got)
 	}
 }
