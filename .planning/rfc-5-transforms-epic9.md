@@ -732,7 +732,10 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
     runner (D7). Each step answers `keys`' errors as T9.3's rows do, as a `*apiv1.Problem`, so
     `ErrNotEscrowed`, `ErrMaterialDestroyed` and `ErrWrapLimit` fail the operation,
     `ErrMaterialUnavailable` and store errors are retried, and `ErrUnknownMaterial` is retried until
-    5 minutes after the step first met it, recorded in its cursor, then fails (D11). The data-key
+    5 minutes after the step first met it, recorded in its cursor, then fails (D11). A
+    master-key rotation can return several namespaces' failures joined: rows that fail the
+    operation (`ErrNotEscrowed`, `ErrWrapLimit`) are checked before rows that retry, with
+    `errors.Is` only, never a top-level type check. The data-key
     step's first turn records the current data key ID and calls nothing; a later turn calls
     `RotateDataKey` while that key is still current (D7). The key-file master-key step's first turn
     records the current `key_file` in its cursor and writes nothing else; the next, unless
