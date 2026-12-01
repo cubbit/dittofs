@@ -220,7 +220,8 @@ func (fs *Filesystem) RecallAny(c entity.ClientID, keep int) {
 // Revoked tells the client its state ended. The watches it ended stop
 // delivering at once: a share's on a removed share's revocation, a shard's
 // on its lost state's, none on a single grant's, and every one of the
-// client's on any other.
+// client's on any other. A lost shard's report to a client whose Recovery is
+// notice, the one kind open state gives a State, goes by noticed.
 func (fs *Filesystem) Revoked(r openstate.Revocation) {
 	switch r.Reason {
 	case openstate.RevokedGrant:
@@ -231,7 +232,37 @@ func (fs *Filesystem) Revoked(r openstate.Revocation) {
 	default:
 		fs.watchers.drop(r.Client, entity.ShareID{})
 	}
-	fs.deliver(fs.latest("Revoked", r.Client), func(ctx context.Context, cb vfs.Callbacks) { cb.Revoked(ctx, r) })
+	var path func(context.Context) vfs.Callbacks
+	if r.Reason == openstate.RevokedShardState && r.State != 0 {
+		path = fs.noticed(r)
+	} else {
+		path = fs.latest("Revoked", r.Client)
+	}
+	fs.deliver(path, func(ctx context.Context, cb vfs.Callbacks) { cb.Revoked(ctx, r) })
+}
+
+// noticed is a path for deliver of r, a lost shard's report to a client
+// whose Recovery is notice: the client's own Callbacks, else the node's
+// notice Callbacks; with neither, r is held for NoticeCallbacks to deliver,
+// and nothing is counted.
+func (fs *Filesystem) noticed(r openstate.Revocation) func(context.Context) vfs.Callbacks {
+	cb := fs.reg.noticeRoute(r)
+	return func(context.Context) vfs.Callbacks { return cb }
+}
+
+// NoticeCallbacks makes cb the node's Callbacks for clients whose Recovery is
+// notice and that have none of their own, and delivers to it each lost
+// shard's report held for want of one.
+func (fs *Filesystem) NoticeCallbacks(ctx context.Context, cb vfs.Callbacks) error {
+	_, done, err := fs.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	for _, r := range fs.reg.registerNotices(cb) {
+		fs.deliver(func(context.Context) vfs.Callbacks { return cb }, func(ctx context.Context, cb vfs.Callbacks) { cb.Revoked(ctx, r) })
+	}
+	return nil
 }
 
 // deliver runs send in the background with the Callbacks path finds there,
@@ -340,11 +371,22 @@ func (fs *Filesystem) counted(kind string, cb vfs.Callbacks) vfs.Callbacks {
 //
 // ponytail: an NLM host's entry stays once its client has ended, one per host
 // ever connected. Drop it with the client's Callbacks if host churn shows it.
+//
+// It also holds the node's Callbacks for clients whose Recovery is notice
+// and that have none here, as after a restart no NLM host has connected yet,
+// and the lost shards' reports to such clients raised while there were none.
+//
+// ponytail: the held reports are kept until a notice Callbacks is
+// registered, one per host and lost shard, for the node's life on a node
+// whose NFS adapter never starts. Drop them as each shard's grace ends if a
+// node serving no NFS is seen holding many.
 type registry struct {
-	mu  sync.Mutex
-	gen uint64 // raised by each register, naming the Callbacks it registered
-	cb  map[entity.ClientID]registered
-	nlm map[string]entity.ClientID
+	mu      sync.Mutex
+	gen     uint64 // raised by each register, naming the Callbacks it registered
+	cb      map[entity.ClientID]registered
+	nlm     map[string]entity.ClientID
+	notices vfs.Callbacks
+	held    []vfs.Revocation
 }
 
 // registered is a client's Callbacks and the register that made them.
@@ -378,6 +420,36 @@ func (r *registry) register(id entity.ClientID, host string, cb vfs.Callbacks) {
 	}
 	r.gen++
 	r.cb[id] = registered{cb, r.gen}
+}
+
+// noticeRoute is where r, a lost shard's report to a client whose Recovery is
+// notice, goes: the client's Callbacks, else the node's notice Callbacks.
+// With neither it holds r and answers nil.
+func (r *registry) noticeRoute(rv vfs.Revocation) vfs.Callbacks {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cb := r.cb[rv.Client].cb; cb != nil {
+		return cb
+	}
+	if r.notices == nil {
+		r.held = append(r.held, rv)
+	}
+	return r.notices
+}
+
+// registerNotices makes cb the node's notice Callbacks and answers the
+// reports held for want of one, which it no longer holds; a nil cb answers
+// none.
+func (r *registry) registerNotices(cb vfs.Callbacks) []vfs.Revocation {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notices = cb
+	if cb == nil {
+		return nil
+	}
+	held := r.held
+	r.held = nil
+	return held
 }
 
 // unregister drops client id's Callbacks.

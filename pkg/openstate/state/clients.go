@@ -80,5 +80,5 @@ type Revocation struct {
 	Addr    netip.Addr
 	Reason  RevokeReason
 	Adapter []byte
-	State   uint32 // RevokedShardState: the NSM state number the loss raised, which the host's notice carries; zero otherwise
+	State   uint32 // RevokedShardState of a client whose Recovery is notice: the NSM state number the loss raised, which the host's notice carries; zero otherwise
 }

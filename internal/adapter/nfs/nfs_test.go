@@ -164,7 +164,7 @@ func leakChecked(t *testing.T) adapter.Deps {
 }
 
 // start starts srv, stopping it when the test ends, before its leak check.
-func start(t *testing.T, srv *core.Server) {
+func start(t *testing.T, srv adapter.Adapter) {
 	t.Helper()
 	if err := srv.Start(t.Context()); err != nil {
 		t.Fatal(err)
@@ -177,7 +177,7 @@ func start(t *testing.T, srv *core.Server) {
 }
 
 // serve builds the adapter with New and starts it.
-func serve(t *testing.T, d adapter.Deps, s settings.NFS) *core.Server {
+func serve(t *testing.T, d adapter.Deps, s settings.NFS) *Server {
 	t.Helper()
 	srv, err := New(d, s)
 	if err != nil {
@@ -189,7 +189,7 @@ func serve(t *testing.T, d adapter.Deps, s settings.NFS) *core.Server {
 
 // dial opens a connection to srv's TCP listener, closed when the test ends;
 // its deadline is a backstop for a server that neither answers nor closes.
-func dial(t *testing.T, srv *core.Server) net.Conn {
+func dial(t *testing.T, srv adapter.Adapter) net.Conn {
 	t.Helper()
 	addrs := srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}]
 	if len(addrs) == 0 {

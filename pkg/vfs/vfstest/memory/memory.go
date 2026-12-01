@@ -37,6 +37,9 @@ type Service struct {
 	Store   *kvstoretest.FS     // the store, with one share, its administrator and its root
 	Content *contenttest.Memory // the share's content, bound
 	Clock   *sim.TestClock      // open state's and the filesystem's clock, which only a test advances
+
+	keytab []byte
+	stop   func() // stops the filesystem, then open state
 }
 
 // New is a serving filesystem over memory, with the null event sink, drained
@@ -93,13 +96,25 @@ func over(t *testing.T, fs *kvstoretest.FS, keytab []byte) *Service {
 	f, err := ivfs.New(ivfs.Deps{Meta: fs.Store, Open: tab, Engine: content, Identity: srv, Auth: srv, Names: srv, Clock: clock})
 	must(t, err)
 	must(t, tab.Start(t.Context(), f, f.Admission))
-	t.Cleanup(tab.Stop)
-	must(t, f.Start(t.Context()))
-	t.Cleanup(func() {
+	stop := func() {
 		_ = f.Drain(context.Background())
 		_ = f.Stop()
-	})
-	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock}
+		tab.Stop()
+	}
+	t.Cleanup(stop)
+	must(t, f.Start(t.Context()))
+	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, keytab: keytab, stop: stop}
+}
+
+// Restart stops s and answers a new serving filesystem over s's store, as a
+// node's restart does: the store keeps what is durable, and the new open
+// state begins every shard again, raising its reports of the state lost,
+// before any adapter has started. Its Content and Clock are new ones. s is
+// not used after.
+func (s *Service) Restart(t *testing.T) *Service {
+	t.Helper()
+	s.stop()
+	return over(t, s.Store, s.keytab)
 }
 
 // Admin is a call by the share's administrator, proven by a ticket under

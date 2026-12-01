@@ -14,7 +14,6 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
-	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/nlm"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
@@ -67,7 +66,7 @@ type nlmRig struct {
 	addr   netip.AddrPort // NLM's over TCP
 	udp    netip.AddrPort // NLM's over UDP
 	f, g   []byte         // the files' handles
-	srv    *core.Server
+	srv    *Server
 
 	mu     sync.Mutex
 	hosts  []*nfsclient.Host
@@ -154,6 +153,21 @@ func (g *nlmRig) restart(t *testing.T) {
 	if err := g.srv.Stop(t.Context()); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
+	g.serve(t)
+}
+
+// restartService stops the adapter, restarts the service over its store, as a
+// node's restart does, and starts another adapter over the new service.
+func (g *nlmRig) restartService(t *testing.T) {
+	t.Helper()
+	if err := g.srv.Stop(t.Context()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	g.mem = g.mem.Restart(t)
+	g.faults = vfstest.Faults(g.mem)
+	g.rec = vfstest.RecordMutations(g.faults)
+	g.deps.VFS = g.rec
+	g.wiring.clock = g.mem.Clock
 	g.serve(t)
 }
 

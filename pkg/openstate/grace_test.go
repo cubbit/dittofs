@@ -434,15 +434,17 @@ func TestShardLossToldToHosts(t *testing.T) {
 		}
 		got[r.Client] = r
 	}
+	raised, _ := f.fs.Store.NSMState(ctx)
+	// Each host is told the number its notice carries; the SMB client, which
+	// is sent no notice, none.
 	wantTold := map[entity.ClientID]Revocation{
-		h1.Client: {Client: h1.Client, Shard: 5, Reason: RevokedShardState, Adapter: []byte("h1-addr")},
-		h2.Client: {Client: h2.Client, Shard: 5, Reason: RevokedShardState},
+		h1.Client: {Client: h1.Client, Shard: 5, Reason: RevokedShardState, Adapter: []byte("h1-addr"), State: raised},
+		h2.Client: {Client: h2.Client, Shard: 5, Reason: RevokedShardState, State: raised},
 		s.Client:  {Client: s.Client, Shard: 5, Reason: RevokedShardState},
 	}
 	if !reflect.DeepEqual(got, wantTold) {
 		t.Errorf("Revoked %+v, want %+v", got, wantTold)
 	}
-	raised, _ := f.fs.Store.NSMState(ctx)
 	for _, s := range testShards[:2] {
 		if err := g.Recovery().ServeShard(ctx, entity.ShareID{}, s, instances.Add(1)); err != nil {
 			t.Fatal(err)

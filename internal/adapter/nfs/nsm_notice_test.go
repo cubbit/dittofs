@@ -258,3 +258,74 @@ func TestSilentHostsHoldOnlyTheNoticeWorkers(t *testing.T) {
 		t.Errorf("the answering host behind nine silent ones had no notice %v after the reports, want within three send bounds", time.Since(start))
 	}
 }
+
+// toldOnce waits for hh's first SM_NOTIFY and answers it, failing unless it
+// is the one hh received, from the floating address naming that address.
+func toldOnce(t *testing.T, hh *nfsclient.Host) uint32 {
+	t.Helper()
+	if err := hh.Until(within(t), func() bool { return len(notices(hh)) > 0 }); err != nil {
+		t.Fatalf("the host received no SM_NOTIFY: %v", err)
+	}
+	got := notices(hh)
+	if len(got) != 1 {
+		t.Fatalf("the host received %d SM_NOTIFY, want 1", len(got))
+	}
+	name, state := statChge(t, got[0].Args)
+	if got[0].From.Addr() != floating || name != floating.String() {
+		t.Errorf("SM_NOTIFY came from %v naming %q, want from and naming the floating address %v", got[0].From, name, floating)
+	}
+	return state
+}
+
+// After the service restarts over its store, a host that held a lock is sent
+// one SM_NOTIFY by the adapter started after, carrying the number the restart
+// raised: the service holds its report until the adapter registers.
+func TestARestartIsToldToAHostHoldingALock(t *testing.T) {
+	g := newNLMRig(t)
+	hh := g.newHost(t, addrA, nil)
+	a := g.host(t, addrA, "hostA")
+	if s := a.lock(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 10}, 1, false); s != nlmGranted {
+		t.Fatalf("LOCK answered %d, want NLM4_GRANTED", s)
+	}
+
+	g.restartService(t)
+	raised, err := g.mem.Store.Store.NSMState(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := toldOnce(t, hh); state != raised || raised == 0 {
+		t.Errorf("SM_NOTIFY carried state %d, want the raised %d", state, raised)
+	}
+}
+
+// A host's own SM_NOTIFY, then its LOCK under the state the notice carried:
+// the notice leaves the host no record, and the LOCK's record, the host's
+// only one, holds the address the restart's SM_NOTIFY is sent to.
+func TestARestartIsToldToTheRecordALockAfterANoticeMade(t *testing.T) {
+	g := newNLMRig(t)
+	hh := g.newHost(t, addrA, nil)
+	a := g.host(t, addrA, "hostA")
+	l := lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 10}
+	if s := a.lock(t, l, 1, false); s != nlmGranted {
+		t.Fatalf("LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	a.notify(t, "hostA", 2)
+	if g.recorded(t, addrA, "hostA") {
+		t.Error("the host has a record between its SM_NOTIFY and its next LOCK")
+	}
+	if s := a.lock(t, l, 2, false); s != nlmGranted {
+		t.Fatalf("LOCK under the notice's state answered %d, want NLM4_GRANTED", s)
+	}
+
+	g.restartService(t)
+	raised, err := g.mem.Store.Store.NSMState(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := toldOnce(t, hh); state != raised || raised == 0 {
+		t.Errorf("SM_NOTIFY carried state %d, want the raised %d", state, raised)
+	}
+	if !g.recorded(t, addrA, "hostA") {
+		t.Error("the host has no record after the restart")
+	}
+}
