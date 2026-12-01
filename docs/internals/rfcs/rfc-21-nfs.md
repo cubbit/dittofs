@@ -1614,8 +1614,9 @@ on the wire:
   two is likely only past about 4·10⁹ entries in one directory.
 - The cookie verifier is a constant of the share, fixed with its ordering when
   the share is created, and never changes on a mutation. A verifier other than
-  the share's is `NFS3ERR_BAD_COOKIE` / `NFS4ERR_NOT_SAME`; a zero verifier with
-  a non-zero cookie is accepted, since common clients send one.
+  the share's is `NFS3ERR_BAD_COOKIE` / `NFS4ERR_NOT_SAME` on a non-zero cookie,
+  and ignored on cookie 0, which starts a listing; a zero verifier with a
+  non-zero cookie is accepted, since common clients send one.
 
 So if P1 dies while build01 lists `builds/src/`, P2 resumes at the same entry.
 
@@ -3260,7 +3261,7 @@ method then calls below is
 | `RMDIR` | `Rmdir` | |
 | `RENAME` | `Rename` | |
 | `LINK` | `Link` | |
-| `READDIR`, `READDIRPLUS` | `ReadDir` | `want` asks for attributes and handles for `READDIRPLUS` |
+| `READDIR`, `READDIRPLUS` | `GetAttr` of the directory, a `Lookup` of `..` from cookie 0 or 1, then `ReadDir`, all read-only | the `GetAttr` answers the directory's attributes and the share's verifier, `.` from cookie 0 is the directory itself and `..` from cookie 0 or 1 the `Lookup`'s answer, left out for a caller it refuses `ErrAccess`; each `fileid` is `DirEntry.Number`; `want` asks for attributes and handles for `READDIRPLUS`; the page is fitted to `count`, or to `dircount` and `maxcount` each, by `translate.Fit` |
 | `FSSTAT` | `StatFS` | |
 | `FSINFO`, `PATHCONF` | none (adapter only) | constants of the adapter and the share ([§2.3](#2.3%20Transfer%20sizes)) |
 | `COMMIT` | `Commit` | |

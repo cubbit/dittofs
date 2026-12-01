@@ -2,7 +2,7 @@
 // 21 section 11).
 package v3
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go lookup.go access.go readlink.go read.go write.go commit.go create.go mkdir.go symlink.go mknod.go remove.go rmdir.go rename.go link.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go lookup.go access.go readlink.go read.go write.go commit.go create.go mkdir.go symlink.go mknod.go remove.go rmdir.go rename.go link.go readdir.go readdirplus.go
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -15,19 +15,21 @@ const nfs3 = "nfs3"
 
 // The procedures this table serves past NULL (RFC 1813 section 3.3).
 const (
-	procGetattr  uint32 = 1
-	procSetattr  uint32 = 2
-	procLookup   uint32 = 3
-	procAccess   uint32 = 4
-	procReadlink uint32 = 5
-	procCreate   uint32 = 8
-	procMkdir    uint32 = 9
-	procSymlink  uint32 = 10
-	procMknod    uint32 = 11
-	procRemove   uint32 = 12
-	procRmdir    uint32 = 13
-	procRename   uint32 = 14
-	procLink     uint32 = 15
+	procGetattr     uint32 = 1
+	procSetattr     uint32 = 2
+	procLookup      uint32 = 3
+	procAccess      uint32 = 4
+	procReadlink    uint32 = 5
+	procCreate      uint32 = 8
+	procMkdir       uint32 = 9
+	procSymlink     uint32 = 10
+	procMknod       uint32 = 11
+	procRemove      uint32 = 12
+	procRmdir       uint32 = 13
+	procRename      uint32 = 14
+	procLink        uint32 = 15
+	procReaddir     uint32 = 16
+	procReaddirplus uint32 = 17
 )
 
 // Table is NFS version 3's table, labelled nfs3: its NULL, procedure 0, and
@@ -38,7 +40,7 @@ const (
 // LINK, whose retransmission would find its own file and answer
 // NFS3ERR_EXIST, and REMOVE, RMDIR and RENAME, whose retransmission would
 // find the name gone and answer NFS3ERR_NOENT.
-// READ's Bound clamps its count. A
+// READ's Bound clamps its count, and READDIR's and READDIRPLUS's theirs. A
 // procedure the table lacks is answered PROC_UNAVAIL (RFC 5531 section 9).
 func Table(h *Handlers) *core.OpTable {
 	nullRow := core.Row[void, void](0, "NULL", core.NeedsNothing, null)
@@ -90,7 +92,11 @@ func Table(h *Handlers) *core.OpTable {
 	commit := core.Row[commit3Args, commit3Res](procCommit, "COMMIT", core.NeedsNothing, h.commit,
 		core.Hooks[commit3Args]{Handle: func(a *commit3Args) (vfs.Handle, bool) { return a.File.handle() }})
 	commit.Role = core.RoleFlush
-	rows := []*core.Op{nullRow, getattr, setattr, lookup, access, readlink, read, write, commit, create, mkdir, symlink, mknod, remove, rmdir, rename, link}
+	readdir := core.Row[readdir3Args, readdir3Res](procReaddir, "READDIR", core.NeedsNothing, h.readdir,
+		core.Hooks[readdir3Args]{Bound: readdirBound, Handle: func(a *readdir3Args) (vfs.Handle, bool) { return a.Dir.handle() }})
+	readdirplus := core.Row[readdirplus3Args, readdirplus3Res](procReaddirplus, "READDIRPLUS", core.NeedsNothing, h.readdirplus,
+		core.Hooks[readdirplus3Args]{Bound: readdirplusBound, Handle: func(a *readdirplus3Args) (vfs.Handle, bool) { return a.Dir.handle() }})
+	rows := []*core.Op{nullRow, getattr, setattr, lookup, access, readlink, read, write, commit, create, mkdir, symlink, mknod, remove, rmdir, rename, link, readdir, readdirplus}
 	for _, r := range rows {
 		r.Versions = core.Range{First: wire.VersNFS3, Last: wire.VersNFS3}
 	}
