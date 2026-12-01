@@ -1,7 +1,10 @@
 package s3fault
 
 import (
+	"bytes"
 	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +29,7 @@ func TestReadVars(t *testing.T) {
 	}
 	prod := Target{
 		Service: "scaleway-fr-par", Endpoint: "https://s3.fr-par.scw.cloud", Region: "fr-par",
-		AccessKeyID: "AKIDFAKE", SecretAccessKey: newSecret("fake-secret"), Bucket: "runner-bucket",
+		AccessKeyID: newSecret("AKIDFAKE"), SecretAccessKey: newSecret("fake-secret"), Bucket: "runner-bucket",
 	}
 
 	for _, c := range []struct {
@@ -58,6 +61,10 @@ func TestReadVars(t *testing.T) {
 			return m
 		}(),
 			Target{}, envEndpoint + ` "http://s3.fr-par.scw.cloud" is not an https URL`},
+		{"an https URL with no host", func() map[string]string { m := without(envEndpoint); m[envEndpoint] = "https:s3.example.com"; return m }(),
+			Target{}, envEndpoint + ` "https:s3.example.com" is not an https URL`},
+		{"an https URL with an empty host", func() map[string]string { m := without(envEndpoint); m[envEndpoint] = "https:///"; return m }(),
+			Target{}, envEndpoint + ` "https:///" is not an https URL`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := readVars(func(k string) string { return c.vars[k] }, time.Hour)
@@ -71,10 +78,10 @@ func TestReadVars(t *testing.T) {
 				t.Fatalf("readVars error %v, want none", err)
 			}
 			// Compared apart, since a target prints with no credential.
-			if got.AccessKeyID != c.want.AccessKeyID {
+			if got.AccessKeyID.Value() != c.want.AccessKeyID.Value() {
 				t.Errorf("readVars AccessKeyID differs from %s's value", envKeyID)
 			}
-			if got.SecretAccessKey.value() != c.want.SecretAccessKey.value() {
+			if got.SecretAccessKey.Value() != c.want.SecretAccessKey.Value() {
 				t.Errorf("readVars SecretAccessKey differs from %s's value", envSecret)
 			}
 			got.AccessKeyID, got.SecretAccessKey = c.want.AccessKeyID, c.want.SecretAccessKey
@@ -107,31 +114,32 @@ func TestOlderThan(t *testing.T) {
 	}
 }
 
-// A target printed in any verb names no credential.
+// A target names neither credential in any verb, held in another value or
+// not, nor in a log record under either of slog's handlers, and Value gives
+// each credential back.
 func TestATargetPrintsNoCredential(t *testing.T) {
-	tg := Target{Service: "s", Endpoint: "https://e", Region: "r", Bucket: "b", AccessKeyID: "AKIDCANARY", SecretAccessKey: newSecret("secret-canary")}
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
-		out := fmt.Sprintf(verb, tg)
-		if strings.Contains(out, "CANARY") || strings.Contains(out, "canary") {
-			t.Errorf("Sprintf(%q, target) = %q, want neither the access key nor the secret", verb, out)
+	const key, sec = "AKIDCANARY", "secret-canary-value"
+	tg := Target{Service: "s", Endpoint: "https://e", Region: "r", Bucket: "b", AccessKeyID: newSecret(key), SecretAccessKey: newSecret(sec)}
+	if tg.AccessKeyID.Value() != key || tg.SecretAccessKey.Value() != sec {
+		t.Fatalf("Value of the credentials: got %q and %q, want %q and %q", tg.AccessKeyID.Value(), tg.SecretAccessKey.Value(), key, sec)
+	}
+	leaks := func(out string) bool { return strings.Contains(out, key) || strings.Contains(out, sec) }
+	held := struct{ tg Target }{tg}
+	for _, v := range []any{tg, &tg, held, tg.AccessKeyID, tg.SecretAccessKey} {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x", "%X", "%T"} {
+			if out := fmt.Sprintf(verb, v); leaks(out) {
+				t.Errorf("Sprintf(%q, %T) = %q, want neither the access key nor the secret", verb, v, out)
+			}
 		}
 	}
-}
-
-// The secret prints in no verb, neither from a target fmt calls no method of,
-// under %d, nor from one it reaches through an unexported field.
-func TestATargetPrintsNoSecret(t *testing.T) {
-	const canary = "secret-canary-value"
-	tg := Target{Service: "s", Endpoint: "https://e", Region: "r", Bucket: "b", AccessKeyID: "AKIDFAKE", SecretAccessKey: newSecret(canary)}
-	held := struct{ tg Target }{tg}
-	for _, c := range []struct {
-		verb string
-		v    any
-	}{
-		{"%d", tg}, {"%v", held}, {"%+v", held}, {"%#v", held}, {"%s", held}, {"%x", held}, {"%v", tg.SecretAccessKey},
+	for name, h := range map[string]func(io.Writer) slog.Handler{
+		"text": func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) },
+		"json": func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) },
 	} {
-		if out := fmt.Sprintf(c.verb, c.v); strings.Contains(out, canary) {
-			t.Errorf("Sprintf(%q, %T) = %q, want no secret in it", c.verb, c.v, out)
+		var b bytes.Buffer
+		slog.New(h(&b)).Info("m", "target", tg, "held", held, "key", tg.AccessKeyID, "secret", tg.SecretAccessKey)
+		if leaks(b.String()) {
+			t.Errorf("slog's %s handler wrote %q, want neither the access key nor the secret", name, b.String())
 		}
 	}
 }

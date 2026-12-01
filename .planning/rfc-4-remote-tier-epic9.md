@@ -185,7 +185,9 @@ tests can cite them.
   disposable namespaces. With all six unset the target is LocalStack; with `_ENDPOINT` set and
   another missing, `Service` fails the test naming the missing one; with any other set and
   `_ENDPOINT` unset it fails naming `_ENDPOINT`, so a misspelled endpoint never sends a production
-  run to LocalStack (decided by the user). A half-set run is a mistake, not an absent service. Each service is one run. The credential must be allowed to create and delete
+  run to LocalStack (decided by the user). It fails too when `_ENDPOINT` is not an https URL with
+  a host, or the run's `go test -timeout` is unset or longer than 11 h 50 min (D10). A half-set
+  run is a mistake, not an absent service. Each service is one run. The credential must be allowed to create and delete
   buckets, for the fresh buckets: the runner's own, by hand, in a project holding nothing else.
   Prior art: the harness's `DITTOFS_TEST_KMIP_*` variables (`test/harness/needs/needs.go`,
   checked); rclone's integration tests take one remote per run from its configuration (from
@@ -351,7 +353,7 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
   // DITTOFS_TEST_S3_* variables, or LocalStack when none of them is set.
   type Target struct {
       Service, Endpoint, Region    string
-      AccessKeyID, SecretAccessKey string
+      AccessKeyID, SecretAccessKey secret // Value() is the credential; prints masked
       Roots  *x509.CertPool // nil: the system's roots
       Bucket string         // disposable namespaces are fresh prefixes of it
       Admin  *s3.Client     // reaches the service without the fault transport

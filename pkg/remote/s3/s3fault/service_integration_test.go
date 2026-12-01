@@ -252,6 +252,46 @@ func (noRegion) after(resp *http.Response) (*http.Response, error) {
 	})
 }
 
+// noRegionFilter drops ListBuckets' bucket-region query, as a service that
+// ignores the filter does, so every region's buckets are listed.
+type noRegionFilter struct{}
+
+func (noRegionFilter) before(req *http.Request, _, _ string) (*http.Request, *http.Response) {
+	out := req.Clone(req.Context())
+	q := out.URL.Query()
+	q.Del("bucket-region")
+	out.URL.RawQuery = q.Encode()
+	return out, nil
+}
+
+func (noRegionFilter) after(resp *http.Response) (*http.Response, error) { return resp, nil }
+
+// On a service that ignores the region filter, the sweep keeps an old
+// leftover in another region and deletes the one in the target's.
+func TestSweepKeepsALeftoverInAnotherRegion(t *testing.T) {
+	target := Emulator(t)
+	ft, tr := faulted(t, target)
+	elsewhere := target
+	elsewhere.Region = "eu-west-1"
+	prefix := ownPrefix()
+	own, here, there := ownName(prefix), ownName(prefix), ownName(prefix)
+	createBucket(t, target, own)
+	createBucket(t, target, here)
+	createBucket(t, elsewhere, there)
+	waitListed(t, target.Admin, prefix, here)
+	tr.Inject(Rule{Op: "ListBuckets"}, noRegionFilter{})
+
+	if err := sweep(t.Context(), ft.Admin, target.Region, own, prefix, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("sweep with the region filter ignored: %v", err)
+	}
+	if !exists(t, target.Admin, there) {
+		t.Errorf("after a sweep in %s: bucket %s in eu-west-1 deleted, want it kept", target.Region, there)
+	}
+	if !gone(t, target.Admin, here) {
+		t.Errorf("after a sweep in %s: bucket %s in its region kept, want it deleted", target.Region, here)
+	}
+}
+
 // A leftover listed with no region is located before it is judged: the
 // sweep asks GetBucketLocation and deletes it, being in the target's region.
 func TestSweepLocatesALeftoverListedWithNoRegion(t *testing.T) {
