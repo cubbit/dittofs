@@ -103,6 +103,42 @@ func TestFreshBucketsAreDistinctAndRemoved(t *testing.T) {
 	}
 }
 
+// Two Namespace calls give two prefixes of the target's bucket under the one
+// the sweep deletes, and neither outlives its test, even with versions and a
+// delete marker left under it.
+func TestNamespacesAreDistinctAndEmptied(t *testing.T) {
+	target := Service(t)
+	if target.Production() {
+		// The target's bucket is the runner's own, whose versioning is its
+		// owner's to set.
+		target.Bucket = FreshBucket(t, target).Name
+	}
+	versioned(t, target.Admin, target.Bucket)
+	var names []string
+	t.Run("two", func(t *testing.T) {
+		for range 2 {
+			ns := target.Namespace(t)
+			names = append(names, ns)
+			if !strings.HasPrefix(ns, testPrefix) || !strings.HasSuffix(ns, "/") {
+				t.Fatalf("Namespace %q, want a prefix under %s ending in a slash", ns, testPrefix)
+			}
+			putVersions(t, target.Admin, target.Bucket, ns+"k")
+		}
+	})
+	if len(names) != 2 || names[0] == names[1] {
+		t.Fatalf("two Namespace calls gave %q, want two distinct prefixes", names)
+	}
+	for _, ns := range names {
+		out, err := target.Admin.ListObjectVersions(t.Context(), &s3.ListObjectVersionsInput{Bucket: &target.Bucket, Prefix: &ns})
+		if err != nil {
+			t.Fatalf("listing the versions under %s: %v", ns, err)
+		}
+		if n := len(out.Versions) + len(out.DeleteMarkers); n != 0 {
+			t.Errorf("namespace %s of %s after its test: %d versions and delete markers, want none", ns, target.Bucket, n)
+		}
+	}
+}
+
 // The sweep deletes the leftover buckets and keys under its prefix that are
 // older than its cutoff, and keeps every younger one, the bucket it sweeps
 // keys in, and every key outside the prefix. The cutoff stands for the
