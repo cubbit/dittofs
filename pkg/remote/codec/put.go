@@ -40,8 +40,8 @@ func (s *Store) NewPut(name remote.Name, nonce [16]byte, pin transform.Attempt, 
 // plan, the measured lengths, the checksum and the chunk IDs, across its
 // Attempts, so a retry ranges src once, only to send, and a chunk it sends
 // whose ID differs from the kept one is remote.ErrInvalid. It drops the plan
-// after an Attempt that ends in remote.ErrCorrupt, so the next one measures
-// again.
+// after an Attempt that ends in remote.ErrCorrupt, unless the plan has
+// already stored the block, so the next one measures again.
 type Put struct {
 	s     *Store
 	name  remote.Name
@@ -115,7 +115,8 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 		// plan a later try measured after an earlier drop, and only while its
 		// header is not, by identity, the one stored: a plan whose bytes the
 		// store took and checked is right, so an older try's corruption in
-		// transit says nothing against it.
+		// transit says nothing against it. Drop it on every ErrCorrupt if a
+		// store can report a block stored that it did not check.
 		p.mu.Lock()
 		if p.plan == pl && p.stored != pl.h {
 			p.plan = nil
@@ -132,6 +133,11 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	p.mu.Lock()
 	if p.stored == nil {
 		p.stored = pl.h
+	}
+	// An older try's ErrCorrupt landing after the store took this plan's
+	// block, but before p.stored named it, dropped the plan: keep it again.
+	if p.plan == nil && p.stored == pl.h {
+		p.plan = pl
 	}
 	p.mu.Unlock()
 	return nil
@@ -291,9 +297,10 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 }
 
 // md5Of is the MD5 of the block pl plans: a second pass that is the send
-// itself, each body hashed under the CPU token that encoded it, so the sum
-// covers the bytes an Attempt sends by construction, every refusal of the
-// send included.
+// itself, each body hashed under the CPU token that encoded it. The sum
+// covers the bytes an Attempt sends because encoding is deterministic (RFC 5
+// §2.1), since the Attempt encodes each chunk again; every refusal of the
+// send is included.
 func (p *Put) md5Of(ctx context.Context, pl *plan, buf []byte, took *time.Duration) ([]byte, error) {
 	body := p.send(ctx, remote.Meter{}, pl, buf)
 	defer body.close(took) // a transform that panics still ends the pull over src

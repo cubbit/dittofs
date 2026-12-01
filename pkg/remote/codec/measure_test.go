@@ -30,7 +30,8 @@ const zstd = "zstd"
 // faulty wraps the in-memory store, passing every call through. It keeps
 // each put's body as the codec sent it and, as faults set per put by its
 // number from 0, holds a put once its body is read until a channel closes,
-// flips the body's last byte on its way to the store, or fails the put.
+// flips the body's last byte on its way to the store, fails the put, or
+// holds it after the store took it until a channel closes.
 type faulty struct {
 	*memory.Store
 
@@ -39,6 +40,7 @@ type faulty struct {
 	hold   map[int]chan struct{}
 	flip   map[int]bool
 	fail   map[int]error
+	after  map[int]chan struct{}
 	read   chan int // each put's number once its body is read, when set
 }
 
@@ -50,7 +52,7 @@ func (f *faulty) Put(ctx context.Context, name remote.Name, body io.Reader, size
 	f.mu.Lock()
 	n := len(f.bodies)
 	f.bodies = append(f.bodies, b)
-	hold, flip, fail := f.hold[n], f.flip[n], f.fail[n]
+	hold, flip, fail, after := f.hold[n], f.flip[n], f.fail[n], f.after[n]
 	f.mu.Unlock()
 	if f.read != nil {
 		f.read <- n
@@ -69,7 +71,15 @@ func (f *faulty) Put(ctx context.Context, name remote.Name, body io.Reader, size
 		b = bytes.Clone(b)
 		b[len(b)-1] ^= 1
 	}
-	return f.Store.Put(ctx, name, bytes.NewReader(b), size, sum)
+	if err := f.Store.Put(ctx, name, bytes.NewReader(b), size, sum); err != nil || after == nil {
+		return err
+	}
+	select {
+	case <-after:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // holds reports whether the store holds block name.
@@ -462,6 +472,29 @@ func TestAMeasuringPassRefusesALengthOtherThanDeclared(t *testing.T) {
 	}
 }
 
+// In mode None, a declared length that is wrong only for a later chunk is
+// refused when that chunk is sent: the planning pass encodes chunk 0 alone,
+// so only the send's length check sees chunk 1.
+func TestALaterChunksWrongDeclaredLengthIsRefusedAtTheSend(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newMeasureRig(t, remote.ChecksumNone, aesGCM)
+	cs := []remote.Chunk{chunks(1, 100)[0], random(1, 200)}
+	l, ok := r.pin.LengthOf(200)
+	if !ok {
+		t.Fatalf("aes-gcm declares no length for 200 bytes, want one")
+	}
+	pin := &faultyPin{Attempt: r.pin, declare: map[int]int{200: l + 1}}
+	name := nameOf(pin, cs)
+	err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{})
+	if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), "chunk 1 encoded to") {
+		t.Errorf("Attempt = %v, want remote.ErrInvalid naming chunk 1's declared length", err)
+	}
+	if r.st.holds(t, name) {
+		t.Errorf("block %x was stored", name)
+	}
+}
+
 // A plan that has stored the block survives a later remote.ErrCorrupt from
 // an older Attempt that sent it: the first Attempt, paused after it sent, a
 // second that stores, then the first failing with a byte flipped in transit,
@@ -498,6 +531,46 @@ func TestAStoredPlanSurvivesALateCorruption(t *testing.T) {
 	}
 	if got := n.Load(); got != 1 {
 		t.Errorf("the third Attempt ranged src %d times, want 1: only to send", got)
+	}
+}
+
+// A plan that stored the block is kept even when an older Attempt's
+// remote.ErrCorrupt drops it between the store taking the block and the
+// storing Attempt returning: the first Attempt held before its put, the
+// second held after the store took its put, the first failing with a byte
+// flipped in transit, then the second returning, and a third Attempt does
+// not measure.
+func TestAStoredPlanDroppedBeforeItsAttemptReturnsIsKept(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newMeasureRig(t, remote.ChecksumCRC32C)
+	hold, after := make(chan struct{}), make(chan struct{})
+	r.st.hold = map[int]chan struct{}{0: hold}
+	r.st.after = map[int]chan struct{}{1: after}
+	r.st.flip = map[int]bool{0: true}
+	r.st.read = make(chan int, 8)
+	cs := chunks(3, 2000)
+	name := nameOf(r.pin, cs)
+	p := r.s.NewPut(name, testNonce, r.pin, seq(cs))
+
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the first Attempt's body to be read")
+	go func() { second <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the second Attempt's body to be read")
+	close(hold)
+	if err := within(t, first, "the first Attempt to return"); !errors.Is(err, remote.ErrCorrupt) {
+		t.Fatalf("first Attempt = %v, want remote.ErrCorrupt", err)
+	}
+	close(after)
+	if err := within(t, second, "the second Attempt to return"); err != nil {
+		t.Fatalf("second Attempt: %v", err)
+	}
+	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+		t.Fatalf("third Attempt: %v", err)
+	}
+	if got := r.rec.measured(); got != 1 {
+		t.Errorf("%d measuring passes recorded, want 1: the stored plan kept", got)
 	}
 }
 

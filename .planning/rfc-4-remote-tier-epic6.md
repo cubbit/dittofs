@@ -56,7 +56,8 @@ returns. `codec.Store` becomes the one production implementation of RFC 3's `Sto
 - `(*Put).Attempt` checks every chunk against its hash and the name against its inputs, encodes
   under the pinned chain, takes body lengths from the chain's declarations or from a measuring
   pass, sends the checksum the store's `Checksum` names before the first byte, keeps its plan
-  across its tries and drops it after `ErrCorrupt`, and is safe when two of its tries overlap;
+  across its tries and drops it after `ErrCorrupt` unless it has stored the block, and is safe
+  when two of its tries overlap;
 - `codec.Store.Get` returns only chunks verified against their plaintext hash, recomputes a
   whole block's name from its header before yielding a chunk, and reports a recorded range the
   store rejects as `ErrMalformed`;
@@ -198,7 +199,7 @@ whose.
 | --- | --- | --- | --- | --- |
 | R25 | The size, and a checksum when the store needs one, come before the first byte: when every transform declares its length and the store's `Checksum` is None, lengths come from the declarations; otherwise a measuring pass encodes each chunk, keeps its length and checksum, and discards the bytes | MUST | §4.3, §4.1 (`Checksum`) | T6.2, T6.4 |
 | R26 | The checksum covers the header: a CRC32C is taken per body and joined to the header's; an MD5 needs a pass of its own over the header and the bodies once every length is known, whether the lengths were declared or measured, so the first try of an MD5 put reads the block three times: to plan, to take the MD5, and to send. Under every transform configuration, bytes, header and checksum are identical whether the lengths were declared or measured, and the declared size equals the bytes streamed | MUST | §4.3, §7.3 (declared-and-measured row) | T6.4, T6.5 |
-| R27 | A `Put` keeps its measured lengths and checksum across its `Attempt`s, so a retry reads `src` once, only to send; an `Attempt` ending in `ErrCorrupt` drops them, so the next measures again | MUST | §4.3, §7.3 (`codec.Store` row) | T6.4 |
+| R27 | A `Put` keeps its measured lengths and checksum across its `Attempt`s, so a retry reads `src` once, only to send; an `Attempt` ending in `ErrCorrupt` drops them, unless the plan has already stored the block, so the next measures again | MUST | §4.3, §7.3 (`codec.Store` row) | T6.4 |
 | R28 | Every `Attempt` of one `Put` sends the same plan and the same bytes, so one name stays one byte sequence | invariant | §4.3, §6 R13 (its codec part) | T6.4 |
 | R29 | Two `Attempt`s of one `Put` may overlap, and are safe when they do: no race under `-race` | MUST | §4.3, §7.3 (`codec.Store` row) | T6.4 |
 | R30 | An `Attempt` whose `ctx` ends drops its chunk buffers before it returns | MUST | §4.3, §7.3 (`codec.Store` row) | T6.2 |
