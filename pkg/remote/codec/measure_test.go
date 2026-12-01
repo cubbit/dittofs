@@ -180,6 +180,7 @@ func mixed(n, size int) []remote.Chunk {
 // included. Under zstd the chunks are also mixed, declined and compressed, so
 // the census is the union of the chunks' and the first chunk's is empty.
 func TestPutStoresInEveryChecksumMode(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	for _, tc := range []struct {
@@ -221,6 +222,7 @@ func TestPutStoresInEveryChecksumMode(t *testing.T) {
 // takes an MD5, which needs a pass of its own once every length is known,
 // declared or measured; a measuring pass is counted once per plan.
 func TestPutRangesSrcOnceOnARetry(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	for _, tc := range []struct {
@@ -261,6 +263,7 @@ func TestPutRangesSrcOnceOnARetry(t *testing.T) {
 // An Attempt the store fails with remote.ErrCorrupt drops the plan, so the
 // next measures again and stores.
 func TestPutMeasuresAgainAfterCorruption(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	r := newMeasureRig(t, remote.ChecksumCRC32C, zstd)
@@ -292,6 +295,7 @@ func TestPutMeasuresAgainAfterCorruption(t *testing.T) {
 // the first put held in the store until the second's body is read, so the
 // sends overlap too.
 func TestOverlappingAttemptsMeasureOnceAndSendTheSameBytes(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	r := newMeasureRig(t, remote.ChecksumMD5, zstd)
@@ -377,6 +381,7 @@ func TestALateCorruptionDropsOnlyThePlanItSent(t *testing.T) {
 // the put with remote.ErrInvalid, and the store holds no block: on the MD5
 // pass, and on a retry that reuses the kept plan, as the body's read error.
 func TestAPutRefusesASrcThatChanged(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	for _, tc := range []struct {
@@ -692,6 +697,7 @@ func TestAPlannerKeepsAStoredPlanPutBackMeanwhile(t *testing.T) {
 // returns, putting A back over B; the third's ErrCorrupt drops nothing, and
 // a fourth does not measure.
 func TestAStoredPlanReplacesAnUnstoredOne(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	r, p := newLateDropRig(t)
@@ -723,6 +729,7 @@ func TestAStoredPlanReplacesAnUnstoredOne(t *testing.T) {
 // and compresses the second, whose length the pin declares, so the census
 // must be learned from the second chunk's encode or its send is refused.
 func TestADeclaredChunkAfterAnUndeclaredOneIsMeasured(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	r := newMeasureRig(t, remote.ChecksumNone, zstd)

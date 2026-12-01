@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -258,28 +257,21 @@ func chunkSets(max int) [][]remote.Chunk {
 	return sets
 }
 
+// maxChunk sets RFC 2's default chunk maximum of 1 MiB.
+func maxChunk(c *Config) { c.MaxChunk = 1 << 20 }
+
 // sameChunks reports whether got holds want's chunks, hash and bytes, in order.
 func sameChunks(got, want []remote.Chunk) bool {
 	return slices.EqualFunc(got, want, func(a, b remote.Chunk) bool { return a.Hash == b.Hash && bytes.Equal(a.Bytes, b.Bytes) })
 }
 
 // Random chunk sets, 1 byte to a chunk maximum of 1 MiB, RFC 2's default,
-// read back whole and ranged under every configuration as they were put. Every configuration is held to
+// read back whole and ranged under every configuration as they were put.
+// Every configuration is held to
 // the same chunks the empty chain, transforms off, is held to, so a read
 // yields the same chunks with transforms on and off.
 func TestEveryConfigurationRoundTrips(t *testing.T) {
-	maxChunk := func(c *Config) { c.MaxChunk = 1 << 20 }
-	// The process's zstd encoder holds GOMAXPROCS encoders, taken in turn,
-	// and each builds its tables, kept for good, on its first encode. So one
-	// encode of a chunk of the chunk maximum per encoder runs before the
-	// watch starts, whatever the host's thread count.
-	warm := newRig(t, []string{zstd}, nil, maxChunk)
-	wp := warm.pin(t)
-	for range runtime.GOMAXPROCS(0) {
-		if _, _, err := wp.Encode(t.Context(), nil, [32]byte{}, compressible(0, warm.s.cfg.MaxChunk).Bytes); err != nil {
-			t.Fatal(err)
-		}
-	}
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	for _, c := range configurations {
@@ -351,6 +343,7 @@ func stdSum(kind remote.Checksum, b []byte) []byte {
 // agree across checksum modes. The declared path under a compressor is one
 // production never takes.
 func TestDeclaredAndMeasuredPutsAgree(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	for _, c := range configurations {
@@ -413,6 +406,7 @@ func TestDeclaredAndMeasuredPutsAgree(t *testing.T) {
 // with every registered one. A body without encryption read in a namespace
 // that encrypts fails every chunk as malformed instead.
 func TestABlockDecodesUnderAnotherConfiguration(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	for _, tc := range []struct {
@@ -462,6 +456,7 @@ func TestABlockDecodesUnderAnotherConfiguration(t *testing.T) {
 // holds, fails as malformed, whole and ranged, and the provider is asked
 // nothing.
 func TestAPlantedMaterialIsMalformed(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	for _, c := range encrypting() {
@@ -507,6 +502,7 @@ func TestAPlantedMaterialIsMalformed(t *testing.T) {
 // keys.ErrMaterialDestroyed under every encrypting configuration, whole and
 // ranged: not corruption, and counted as no verification failure.
 func TestGetMaterialErrorsAreReturnedAsTheyAre(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	for _, c := range encrypting() {
@@ -550,6 +546,7 @@ func TestGetMaterialErrorsAreReturnedAsTheyAre(t *testing.T) {
 // once and ending the read, whole and ranged, and counted as no verification
 // failure.
 func TestGetUnavailableMaterialEndsTheRead(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	for _, c := range encrypting() {
@@ -600,6 +597,7 @@ func TestGetUnavailableMaterialEndsTheRead(t *testing.T) {
 // body at the index's offset and length; and a read at those ranges
 // verifies without reading the header.
 func TestAnEncryptingBlockShowsOnlyItsLayout(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	for _, c := range encrypting() {
