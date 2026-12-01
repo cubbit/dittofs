@@ -25,6 +25,7 @@ type admitted struct {
 	policy     entity.ExportPolicy
 	sessioned  bool // the call has a session, which open state marks the state it creates with
 	byHolder   bool // the call is judged by the holder of the state it presents (Call.ByHolder)
+	sequenced  bool // open state has judged the owner's number of the call's open: a refusal since is its step's own
 	privileged bool // the caller's privilege as resolved; caller.Privileged holds it only where the call lets it count
 }
 

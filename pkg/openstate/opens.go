@@ -220,6 +220,16 @@ type Opens interface {
 	Update(ctx context.Context, who Caller, o entity.OpenID, u OpenUpdate) error
 	// Close ends an open, and reports what the service runs after it.
 	Close(ctx context.Context, who Caller, o OpenRef, q Seqs) (CloseResult, error)
+	// Refused advances the sequence of the owner a numbered request names,
+	// at its home primary, for a refusal made before the table's step, the
+	// service's or an adapter's, as the step's own answer cause would: in
+	// sequence and outside the exempt kinds, NotYours among them, Next
+	// moves; otherwise nothing changes. An owner with no Sequence stays new.
+	// o is the owner of opens an open names; zero, ref names the open or the
+	// lock state whose owner numbers the request, which who must be able to
+	// use. A number out of sequence is ErrBadSeqID, as the step answers it
+	// first.
+	Refused(ctx context.Context, who Caller, ref OpenRef, o LockOwner, q Seqs, cause error) error
 	// Abandon undoes an open whose answer never reached its client, quoting
 	// no owner number: an open the owner held goes back to prior, and a new
 	// open ends with its delete on close dropped, as a refused open leaves
@@ -1132,15 +1142,7 @@ func (t *Table) sequenced(o sequence.Owner, n *uint32, req seqReq, fn func(repla
 	err := fn(replaces)
 	a := sequence.Granted
 	switch {
-	case errors.Is(err, ErrStaleClient), errors.Is(err, ErrStaleState), errors.Is(err, ErrBadState), errors.Is(err, ErrNotYours), errors.Is(err, ErrBadSeqID):
-		// The request named no record of the owner's, as the client counts
-		// it, or was another principal's, which may not move the owner's
-		// sequence.
-		//
-		// decision: ErrNotYours is exempt beside the four the design lists,
-		// since the adapters answer it NFS4ERR_BAD_STATEID, which the client
-		// does not count either. Count it if it is ever mapped to an error
-		// the client counts.
+	case exempt(err):
 		a = sequence.Exempt
 	case err != nil:
 		a = sequence.Refused
@@ -1150,6 +1152,91 @@ func (t *Table) sequenced(o sequence.Owner, n *uint32, req seqReq, fn func(repla
 	delete(t.inflight, o)
 	t.smu.Unlock()
 	return err
+}
+
+// exempt reports whether a numbered request answered err keeps its owner's
+// sequence where it was: it named no record of the owner's, as the client
+// counts it, or state another client or principal holds (RFC 14 §2.8).
+func exempt(err error) bool {
+	return errors.Is(err, ErrStaleClient) || errors.Is(err, ErrStaleState) || errors.Is(err, ErrBadState) ||
+		errors.Is(err, ErrNotYours) || errors.Is(err, ErrBadSeqID)
+}
+
+// decision: a refusal that reaches no table, the service or the table
+// stopping, advances nothing, though RFC 21 §4.2's exempt list does not name
+// one: no owner's sequence is reachable to move. Withdraw it if a client is
+// seen looping on NFS4ERR_BAD_SEQID after a drain.
+func (v opens) Refused(ctx context.Context, who Caller, ref OpenRef, o LockOwner, q Seqs, cause error) error {
+	t := v.t
+	if _, err := t.running(); err != nil {
+		return err
+	}
+	if q.Owner == nil || exempt(cause) {
+		return nil
+	}
+	if len(o.Name) > 0 {
+		if o.Client != who.Client {
+			return nil // another client's owner, as Open refuses it
+		}
+		return t.refused(opensOwner(o), *q.Owner, true)
+	}
+	if ref.Kind != RefOpened && ref.Kind != RefLocked {
+		return nil
+	}
+	f, err := fileOf(ref)
+	if err != nil {
+		return nil
+	}
+	ref.State.Seq = 0
+	h, err := t.resolve(who, f, ref.State)
+	if err != nil {
+		return nil // a refused reference names no owner the request may move
+	}
+	who = who.as(h.client)
+	var owner sequence.Owner
+	found := false
+	_ = t.step(h.file, func(e *entry) error {
+		switch op, ls := e.opens[ref.State.Token], e.lstates[ref.State.Token]; {
+		case ref.Kind == RefOpened && op != nil && t.mayUse(op, who):
+			owner, found = opensOwner(op.Owner), true
+		case ref.Kind == RefLocked && ls != nil && (ls.open == nil || t.mayUse(ls.open, who)):
+			owner, found = locksOwner(ls.owner), true
+		}
+		return nil
+	})
+	if !found {
+		return nil
+	}
+	return t.refused(owner, *q.Owner, false)
+}
+
+// refused answers owner o's request numbered n, refused before its step for
+// a cause that advances: ErrBadSeqID out of sequence, ErrDelay while another
+// request of o is between its check and its answer, and otherwise the
+// owner's Next moved past n, as the step's own refusal moves it. An owner
+// with no sequence stays new. An open of an owner whose first open is
+// unconfirmed would replace that open, taken as the owner's first whatever
+// its number, so a refused one leaves the owner as it stands.
+//
+// decision: a refusal naming the state of an owner of opens not yet
+// confirmed advances it as the confirm's would, though the step answers any
+// other request on such state ErrBadState, advancing nothing: the confirm is
+// the only request a client sends there, and a request naming state carries
+// no kind this call could tell apart. Answer ErrBadState there too if a
+// client is seen sending another request before its confirm.
+func (t *Table) refused(o sequence.Owner, n uint32, open bool) error {
+	t.smu.Lock()
+	defer t.smu.Unlock()
+	switch _, busy := t.inflight[o]; {
+	case busy:
+		return &DelayError{DelayConflict}
+	case open && t.seqs.Unconfirmed(o):
+		return nil
+	case !t.seqs.Check(o, n):
+		return ErrBadSeqID
+	}
+	t.seqs.Answer(o, n, sequence.Refused)
+	return nil
 }
 
 // confirmed reports whether o's owner has confirmed itself, or numbers no

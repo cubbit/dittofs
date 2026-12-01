@@ -362,6 +362,13 @@ func (f *FaultService) Close(ctx context.Context, c vfs.Call, ref vfs.OpenRef, q
 	return f.inner.Close(ctx, c, ref, q)
 }
 
+func (f *FaultService) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o vfs.LockOwner, q vfs.Seqs, cause vfs.Refusal) error {
+	if err := f.at(ctx, vfs.OpRefuse); err != nil {
+		return err
+	}
+	return f.inner.Refuse(ctx, c, ref, o, q, cause)
+}
+
 func (f *FaultService) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (int, bool, error) {
 	if err := f.at(ctx, vfs.OpRead); err != nil {
 		return 0, false, err

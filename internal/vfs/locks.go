@@ -41,7 +41,7 @@ func (fs *Filesystem) Lock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, r v
 	defer done()
 	a, key, unlock, release, err := fs.lockable(ctx, c, ref, vfs.OpLock)
 	if err != nil {
-		return vfs.StateRef{}, err
+		return vfs.StateRef{}, fs.owed(ctx, c, nil, ref, vfs.LockOwner{}, r.Seqs, err)
 	}
 	defer release()
 	defer unlock()
@@ -103,7 +103,7 @@ func (fs *Filesystem) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 	defer done()
 	a, key, unlock, release, err := fs.lockable(ctx, c, ref, vfs.OpUnlock)
 	if err != nil {
-		return 0, err
+		return 0, fs.owed(ctx, c, nil, ref, vfs.LockOwner{}, q, err)
 	}
 	defer release()
 	defer unlock()

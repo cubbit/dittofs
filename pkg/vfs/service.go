@@ -155,6 +155,15 @@ type Data interface {
 	ConfirmOpen(ctx context.Context, c Call, ref OpenRef, q Seqs) (uint32, error)
 	// Close answers the parent's WCC when a delete on close ran.
 	Close(ctx context.Context, c Call, ref OpenRef, q Seqs) (*WCC, error)
+	// Refuse advances the owner a numbered request names for a refusal the
+	// adapter made before any other call, as open state's step would for
+	// cause, and creates no sequence: RefusedInvalid advances it,
+	// RefusedBadState advances nothing. ref is the reference the request
+	// presents, or for an open vfs.Anonymous of its current filehandle,
+	// which admits and routes the call by handle; o is the owner of opens an
+	// open names, else zero, ref's state naming the owner. A number out of
+	// sequence is StateError BadSeqID.
+	Refuse(ctx context.Context, c Call, ref OpenRef, o LockOwner, q Seqs, cause Refusal) error
 	Read(ctx context.Context, c Call, ref OpenRef, off int64, dst []byte) (n int, eof bool, err error)
 	Write(ctx context.Context, c Call, ref OpenRef, off int64, src []byte, s Stability) (WriteResult, error)
 	Commit(ctx context.Context, c Call, ref OpenRef, off, length int64) (Verifier, error)
@@ -268,6 +277,7 @@ const (
 	OpDowngrade
 	OpConfirmOpen
 	OpClose
+	OpRefuse
 	OpRead
 	OpWrite
 	OpCommit
@@ -309,7 +319,7 @@ var opNames = [...]string{
 	OpRmdir: "Rmdir", OpRename: "Rename",
 	OpGetAttr: "GetAttr", OpSetAttr: "SetAttr", OpGetACL: "GetACL", OpSetACL: "SetACL", OpXattrs: "Xattrs",
 	OpSetXattr: "SetXattr", OpRemoveXattr: "RemoveXattr", OpStreams: "Streams", OpAccess: "Access",
-	OpOpen: "Open", OpDowngrade: "Downgrade", OpConfirmOpen: "ConfirmOpen", OpClose: "Close", OpRead: "Read",
+	OpOpen: "Open", OpDowngrade: "Downgrade", OpConfirmOpen: "ConfirmOpen", OpClose: "Close", OpRefuse: "Refuse", OpRead: "Read",
 	OpWrite: "Write", OpCommit: "Commit", OpDeallocate: "Deallocate", OpSeek: "Seek", OpCopy: "Copy",
 	OpClone: "Clone",
 	OpLock:  "Lock", OpCancelLock: "CancelLock", OpTestLock: "TestLock", OpUnlock: "Unlock",

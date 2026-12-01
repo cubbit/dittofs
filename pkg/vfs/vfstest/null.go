@@ -159,6 +159,10 @@ func (Null) Close(ctx context.Context, c vfs.Call, ref vfs.OpenRef, q vfs.Seqs) 
 	return nil, nil
 }
 
+func (Null) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o vfs.LockOwner, q vfs.Seqs, cause vfs.Refusal) error {
+	return nil
+}
+
 func (Null) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (int, bool, error) {
 	return 0, true, nil
 }

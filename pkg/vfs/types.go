@@ -404,6 +404,15 @@ const (
 	SeekHole
 )
 
+// Refusal is why an adapter refused a numbered request before any other
+// call, which Refuse passes on.
+type Refusal uint8
+
+const (
+	RefusedInvalid  Refusal = iota + 1 // its arguments do not translate: the owner's sequence advances
+	RefusedBadState                    // the reference it presents is refused as bad: nothing advances
+)
+
 // CreateKind is the type of object Create makes.
 type CreateKind uint8
 

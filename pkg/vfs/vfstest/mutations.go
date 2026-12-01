@@ -32,7 +32,7 @@ type Mutation struct {
 	End     vfs.SessionEnd // Disconnect's Last and the Gen it was given
 	State   vfs.StateRef   // FreeState's reference
 	Open    *vfs.OpenRef   // the open a call acts through, a Target's included; nil: none
-	Owner   vfs.LockOwner  // the lock owner of Lock, Unlock, CancelLock and ReleaseLockOwner; zero for one taken from the lock state
+	Owner   vfs.LockOwner  // the lock owner of Lock, Unlock, CancelLock and ReleaseLockOwner, zero for one taken from the lock state; Refuse's owner of opens
 	Range   vfs.ByteRange  // CancelLock's waiter is its Open, Owner and Range
 	Watch   vfs.WatchID    // Unwatch's waiter
 
@@ -265,6 +265,11 @@ func (rec *Mutations) ConfirmOpen(ctx context.Context, c vfs.Call, ref vfs.OpenR
 func (rec *Mutations) Close(ctx context.Context, c vfs.Call, ref vfs.OpenRef, q vfs.Seqs) (_ *vfs.WCC, err error) {
 	defer rec.start(Mutation{Op: vfs.OpClose, Open: &ref})(&err)
 	return rec.s.Close(ctx, c, ref, q)
+}
+
+func (rec *Mutations) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o vfs.LockOwner, q vfs.Seqs, cause vfs.Refusal) (err error) {
+	defer rec.start(Mutation{Op: vfs.OpRefuse, Open: &ref, Owner: o})(&err)
+	return rec.s.Refuse(ctx, c, ref, o, q, cause)
 }
 
 func (rec *Mutations) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (_ int, _ bool, err error) {

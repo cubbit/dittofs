@@ -32,19 +32,27 @@ var errSnapshotOpen = fmt.Errorf("vfs: no snapshot is served: %w", vfs.ErrInvali
 // Open opens the file req names, by Dir and Name or by H, creating it as its
 // disposition allows, and answers the open, the file and the caller's
 // maximal access to it. A reconnect attaches the durable open it names to
-// the call's session instead.
-func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest) (vfs.OpenResult, error) {
+// the call's session instead. A numbered open refused before open state
+// judged it, by admission, the lookup or the grant, still moves its owner's
+// sequence (owed).
+func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest) (_ vfs.OpenResult, err error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return vfs.OpenResult{}, err
 	}
 	defer done()
-	if req.Snapshot != nil {
-		return vfs.OpenResult{}, errSnapshotOpen
-	}
 	at := req.H
 	if len(req.Name) > 0 {
 		at = req.Dir
+	}
+	var a *admitted
+	defer func() {
+		if err != nil && (a == nil || !a.sequenced) {
+			err = fs.owed(ctx, c, a, vfs.Anonymous(at), req.Owner, req.Seqs, err)
+		}
+	}()
+	if req.Snapshot != nil {
+		return vfs.OpenResult{}, errSnapshotOpen
 	}
 	// A host's lock service opens an existing file by handle, for a share
 	// reservation; any other HostCall open is refused at admission.
@@ -237,6 +245,7 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		}
 	}
 	who := a.who()
+	a.sequenced = true // open state judges the owner's number from here on
 	// decision: the request's Conn is left empty, as vfs.Call carries no
 	// principals of the other sessions signed in on the caller's connection:
 	// an SMB open joins an existing lease only when its own principal is one
@@ -422,7 +431,7 @@ func (fs *Filesystem) Downgrade(ctx context.Context, c vfs.Call, ref vfs.OpenRef
 	defer done()
 	a, unlock, release, err := fs.opened(ctx, c, ref, 0)
 	if err != nil {
-		return 0, err
+		return 0, fs.owed(ctx, c, nil, ref, vfs.LockOwner{}, q, err)
 	}
 	defer release()
 	defer unlock()
@@ -440,7 +449,7 @@ func (fs *Filesystem) ConfirmOpen(ctx context.Context, c vfs.Call, ref vfs.OpenR
 	defer done()
 	a, unlock, release, err := fs.opened(ctx, c, ref, 0)
 	if err != nil {
-		return 0, err
+		return 0, fs.owed(ctx, c, nil, ref, vfs.LockOwner{}, q, err)
 	}
 	defer release()
 	defer unlock()
@@ -460,7 +469,7 @@ func (fs *Filesystem) Close(ctx context.Context, c vfs.Call, ref vfs.OpenRef, q 
 	defer done()
 	a, unlock, release, err := fs.opened(ctx, c, ref, releasing|hostLock)
 	if err != nil {
-		return nil, err
+		return nil, fs.owed(ctx, c, nil, ref, vfs.LockOwner{}, q, err)
 	}
 	defer release()
 	cr, err := fs.opens.Close(ctx, a.who(), ref, q)
@@ -469,6 +478,67 @@ func (fs *Filesystem) Close(ctx context.Context, c vfs.Call, ref vfs.OpenRef, q 
 		return nil, openErr(err)
 	}
 	return fs.closed(ctx, a.share.ID, fileOf(ref.Handle), cr), nil
+}
+
+// Refuse advances the owner a numbered request names for a refusal the
+// adapter made before any other call, admitted and routed by ref's handle as
+// any call through it: RefusedInvalid as an ErrInvalid answer would,
+// RefusedBadState not at all, as open state judges the owner's sequence.
+func (fs *Filesystem) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o vfs.LockOwner, q vfs.Seqs, cause vfs.Refusal) error {
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	var why error
+	switch cause {
+	case vfs.RefusedInvalid:
+		why = openstate.ErrInvalid
+	case vfs.RefusedBadState:
+		why = openstate.ErrBadState
+	default:
+		return vfs.ErrInvalid
+	}
+	a, release, err := fs.admitRef(ctx, c, ref, 0)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return openErr(fs.opens.Refused(ctx, a.who(), ref, o, q, why))
+}
+
+// owed is err, a refusal of the numbered request q the service made before
+// open state's step, answered once open state has advanced the owner's
+// sequence as its step's own refusal would (Opens.Refused): the owner o an
+// open names, or else the owner of the state ref names. A number out of
+// sequence, or an owner with another request in flight, is answered as the
+// step answers it first. a is the call as admitted, nil where admission or
+// a check before the file's own refused it.
+//
+// decision: a call with no admitted caller is judged as its identity maps
+// under no share's policy, as a Clients call is, the same principal for a
+// proven or claimed caller; a caller the share maps to an anonymous of its
+// own then fails the opener check and advances nothing, nor does one whose
+// identity does not resolve. Resolve it on the share its handle names if a
+// client is seen answered NFS4ERR_BAD_SEQID after such a refusal.
+func (fs *Filesystem) owed(ctx context.Context, c vfs.Call, a *admitted, ref vfs.OpenRef, o vfs.LockOwner, q vfs.Seqs, err error) error {
+	if q.Owner == nil {
+		return err
+	}
+	var who openstate.Caller
+	if a != nil {
+		who = a.who()
+	} else if w, werr := fs.who(ctx, c, c.Client); werr == nil {
+		who = w
+	} else {
+		return err
+	}
+	var delay *openstate.DelayError
+	switch serr := fs.opens.Refused(ctx, who, ref, o, q, stateCause(err)); {
+	case errors.Is(serr, openstate.ErrBadSeqID), errors.As(serr, &delay):
+		return openErr(serr)
+	}
+	return err
 }
 
 // opened admits a call through the open ref names to the share of the
