@@ -146,7 +146,9 @@ func wrapBounds(members *core.OpTable) {
 // member after it.
 //
 // decision: the debit is the bound the hook answers, the unit of the record cap,
-// not the bytes the reply then writes, which are never more.
+// not the bytes the reply then writes, which are never more. Overturned if a
+// client is seen refused a member whose reply would have fit, which a debit
+// of the written bytes would not do.
 //
 // A member refused under sa_cachethis because it does not fit the cached size
 // answers NFS4ERR_REP_TOO_BIG_TO_CACHE and one the grant cannot hold

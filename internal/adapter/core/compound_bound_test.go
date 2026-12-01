@@ -274,7 +274,11 @@ func TestAHookRefusesWithTheErrorItsTableMaps(t *testing.T) {
 // one error every table is guaranteed to map, with nothing run (RFC 20 section
 // 4.3).
 func TestAHookRefusingBeforeAnyMemberRunsRefusesTheCompoundReplyTooBig(t *testing.T) {
-	s := newServedOn(t, 1<<20, adapter.Deps{}, echoMember(func(inv core.Invocation) core.Invocation {
+	b := adaptertest.Budgets()
+	b.Reply = resources.NewWaitBudget("reply", 1<<20)
+	adaptertest.CheckLeaks(t, b)
+
+	s := newServedOn(t, 1<<20, adapter.Deps{Budgets: b}, echoMember(func(inv core.Invocation) core.Invocation {
 		inv.Bound = func(*core.Request, int) (int, error) { return 0, core.ErrExpired }
 		return inv
 	}))

@@ -91,11 +91,12 @@ type Invocation struct {
 	// ReplyLen(h). A READ's row clamps its count in its hook so the bound
 	// fits room, never lowered below one byte, and refuses where room cannot
 	// hold one byte, which refuses the compound (RFC 20 §4.3). It answers nil
-	// to run, ErrReplyTooBig to refuse, or an error its protocol's table maps:
-	// an NFSv4.1 member's row also refuses where a budget a member before it
-	// left in r.State has no room for it, with ErrReplyTooBig, or with its
-	// own error where that budget is the cached size. A hook typed against its
-	// request reports ok, which Bind makes ErrReplyTooBig. Every other row
+	// to run, ErrReplyTooBig to refuse, or, at the third ask only, an error its
+	// protocol's table maps. An NFSv4.1 member's row also refuses where a
+	// budget a member before it left in r.State has no room for it, with
+	// ErrReplyTooBig, or with its own error where that budget is the cached
+	// size. A hook typed against its request reports false for ok, which Bind
+	// makes ErrReplyTooBig. Every other row
 	// ignores room and answers nil. core first calls it with the record cap
 	// less ReplyLen(h), and a compound's runner again with each member's room,
 	// before any member runs, and a third time with that room just before the

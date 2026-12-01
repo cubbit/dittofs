@@ -2589,9 +2589,10 @@ type Invocation struct {
 	// refuses with ErrReplyTooBig where room cannot hold one byte, which refuses
 	// the compound (§4.3); in an NFSv4.1 session the hook also caps the count at
 	// what is left of the session's ca_maxresponsesize, read from r.State
-	// (RFC 21 §2.3). It answers nil to run, ErrReplyTooBig to refuse, or an error
-	// its protocol's table maps: an NFSv4.1 member over the cached size answers
-	// the error its table maps to NFS4ERR_REP_TOO_BIG_TO_CACHE (§4.3). Its handler reads the clamped count from its decoded
+	// (RFC 21 §2.3). It answers nil to run, ErrReplyTooBig to refuse, or, at the
+	// third ask only, an error its protocol's table maps: an NFSv4.1 member over
+	// the cached size answers the error its table maps to
+	// NFS4ERR_REP_TOO_BIG_TO_CACHE (§4.3). Its handler reads the clamped count from its decoded
 	// request: core never reads it. MOUNT's EXPORT row, whose list reply no
 	// count in its request sizes, returns the directory class's 64 KiB, or
 	// room where that is less (RFC 21 §6.3). Every other row ignores room and

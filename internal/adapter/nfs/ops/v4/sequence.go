@@ -136,10 +136,11 @@ func (h *Handlers) Sequence(
 		return sequenceRes{}, &vfs.Delay{Cause: vfs.DelayConflict}
 	}
 
-	// decision: the two refusals come after Check and free the
-	// mark the flow gave, like a connection not bound, so the cache stores nothing in
-	// the slot and the client's resend, once it fits, runs (RFC 8881 section
-	// 2.10.6.1.2). A reply refused here is one the session could not carry.
+	// decision: the two refusals come after Check and free the mark the flow
+	// gave, like a connection not bound, so the cache stores nothing in the slot
+	// and the client's resend, once it fits, runs (RFC 8881 section 2.10.6.1.2).
+	// A reply refused here is one the session could not carry. Overturned if a
+	// client is seen needing the refusal replayed from the slot on its resend.
 	own := st.ReplyHead + sequenceResultLen
 
 	// A member the budget refuses still writes its result head, nfs_resop4's
