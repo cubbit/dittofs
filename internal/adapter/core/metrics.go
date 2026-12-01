@@ -195,8 +195,8 @@ var stateNames = [connStates]string{"handshake", "established"}
 // reason is a value of the reason label of adapter_connection_closes_total
 // (§10.1), one per close: at accept pool, limit and per_address; by the client
 // client; at a deadline handshake, read_timeout, idle, write_timeout,
-// status_wait and reply_wait; by core write, frame, decode, unwrap, walk and
-// wiring; by protocol code violation; by the adapter removed, drain and stop.
+// status_wait and reply_wait; by core write, frame, decode, unwrap, walk, refusal
+// and wiring; by protocol code violation; by the adapter removed, drain and stop.
 type reason uint8
 
 const (
@@ -215,6 +215,7 @@ const (
 	rsnDecode
 	rsnUnwrap
 	rsnWalk
+	rsnRefusal
 	rsnWiring
 	rsnViolation
 	rsnDrain
@@ -225,8 +226,8 @@ const (
 
 var reasonNames = [reasons]string{
 	"pool", "limit", "per_address", "client", "read_timeout", "handshake", "idle", "write_timeout",
-	"status_wait", "reply_wait", "write", "frame", "decode", "unwrap", "walk", "wiring", "violation",
-	"drain", "removed", "stop",
+	"status_wait", "reply_wait", "write", "frame", "decode", "unwrap", "walk", "refusal", "wiring",
+	"violation", "drain", "removed", "stop",
 }
 
 // level is where a line of a close under r is logged (§10.3): debug for the

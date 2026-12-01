@@ -8,7 +8,6 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/testproto"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/adapter"
-	"github.com/cubbit/dittofs/pkg/adapter/settings"
 )
 
 // FuzzConnection feeds a connection a peer's arbitrary bytes: no panic, and
@@ -21,10 +20,12 @@ func FuzzConnection(f *testing.F) {
 	f.Add([]byte{})
 	f.Add(testproto.Append(nil, testproto.Msg{Op: testproto.OpEcho, Version: 1, ID: 1, Payload: []byte("hi")}))
 	f.Add(testproto.Append(nil, testproto.Msg{Op: testproto.OpPanic, Version: 1, ID: 1}))
+	f.Add(testproto.Append(nil, refuse(1)))
+	f.Add(testproto.Append(nil, refuse(1), testproto.Msg{Op: testproto.OpEcho, Version: 1, ID: 2}))
 	f.Fuzz(func(t *testing.T, body []byte) {
 		b := budgets()
 		adaptertest.CheckLeaks(t, b)
-		srv, l := testServer(t, adapter.Deps{Budgets: b}, settings.DefaultNFS())
+		srv, l := closingServer(t, adapter.Deps{Budgets: b})
 		conn, client := servedConn(t, srv, &l)
 		_ = client.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		_, _ = client.Write(body)
