@@ -1439,7 +1439,8 @@ their own from their own unit.
 | `keys.<role>.kind` | `local` or `kmip` | required, for `protocol` and for `storage`, and the two roles name two different keys | each role's wrapping key ([§7](#7.%20Secrets)); only the block `kind` names is read, and a key of the other block is refused, naming `kind`, as `metadata.backend` refuses each block it does not name ([§6](#6.%20Validation) runs this rule over the values as the file and the environment leave them) |
 | `keys.<role>.local.file` | path | required with `local` | the key file that seals new `Secret` records |
 | `keys.<role>.local.retired_files` | list of paths | none | the key files that still open what they sealed, and the next key before it seals, in a rotation's first step ([§7](#7.%20Secrets)) |
-| `keys.<role>.kmip.endpoint`, `.server_ca`, `.client_cert`, `.client_key`, `.key_uid`, `.timeout`, `.retired_key_uids` | strings and paths, `timeout` a duration | none | a role's key held by a KMIP server; `key_uid` is the key that seals, `retired_key_uids` the ones that still open; `server_ca` is required, with no default: a KMIP key without one fails the start |
+| `keys.<role>.kmip.endpoint`, `.client_cert`, `.client_key`, `.key_uid`, `.timeout`, `.retired_key_uids` | strings and paths, `timeout` a duration | none | a role's key held by a KMIP server; `key_uid` is the key that seals, `retired_key_uids` the ones that still open |
+| `keys.<role>.kmip.server_ca` | path | required with `kmip` | the CA that checks the KMIP server; a KMIP key without one fails the start |
 
 `<role>` is `protocol` or `storage`, so a key is `keys.protocol.local.file`, its
 environment name `DITTOFS_KEYS_PROTOCOL_LOCAL_FILE`. A value from the environment
