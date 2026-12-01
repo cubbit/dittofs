@@ -33,7 +33,7 @@ type entry struct {
 	row     Row
 	key     []byte   // the unwrapped key, checked against fp; nil until first served
 	fp      [32]byte // its recorded fingerprint, set with key
-	failing bool     // its last serve failed; logged once on an installed entry
+	failing bool     // a serve of its record failed, with no key cached; logged once
 }
 
 // cache holds each namespace's key records and the keys unwrapped from them.
@@ -321,9 +321,11 @@ func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(ro
 
 // serve returns a copy of e's key, e one of set, the records of ns, which the
 // caller owns and clears, and its recorded fingerprint once its state, its
-// unwrap and its fingerprint have been checked, caching the key, or marking
-// the failure, on the installed entry holding e's record (installedFor). The copy is made under cache.mu, so a set replacing e's, which
-// clears its key, never clears a key being read.
+// unwrap and its fingerprint have been checked. The key, or the failure, is
+// recorded on the installed entry holding e's record (installedFor), never
+// on e once a reload replaced it; a failure beside a key that entry already
+// holds serves that key. The copy is made under cache.mu, so a set replacing
+// e's, which clears its key, never clears a key being read.
 func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slot]*entry, e *entry) ([]byte, [32]byte, error) {
 	id := keys.MaterialID{Namespace: ns, Kind: e.row.Kind, ID: e.row.ID}
 	if e.row.State == stateDestroyed {
@@ -366,15 +368,20 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 		cur := installedFor(p.cache.sets[ns], e)
 		if cur != nil && cur.key != nil {
 			// Another serve opened the same record meanwhile, so it is
-			// served: this failure is transient and marks nothing.
+			// served: installedFor matched its bytes, so the cached key is
+			// this record's, and this caller is served it too.
+			key, fp := bytes.Clone(cur.key), cur.fp
 			p.cache.mu.Unlock()
-			return nil, [32]byte{}, err
+			p.misses.settle(id)
+			return key, fp, nil
 		}
 		replaced := cur == nil
 		first := !replaced && !cur.failing
-		e.failing = true
-		if cur != nil {
+		if !replaced {
 			cur.failing = true
+			// Recorded under cache.mu, so a serve that caches the key after
+			// this settles it after this too, and Status never keeps it.
+			p.misses.miss(id, false)
 		}
 		p.cache.mu.Unlock()
 		if replaced {
@@ -388,7 +395,6 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 		if first {
 			p.log.Error("key record cannot be served", "namespace", ns.String(), "kind", e.row.Kind, "id", fmt.Sprintf("%x", e.row.ID), "err", err)
 		}
-		p.misses.miss(id, false)
 		return nil, [32]byte{}, err
 	}
 
