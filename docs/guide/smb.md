@@ -15,8 +15,6 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 >   settings yet.
 > - Once it can be turned on, it answers every SMB command with
 >   `STATUS_NOT_SUPPORTED` until its command handlers are built.
-> - A new installation cannot create a share yet either (see
->   [Getting started, step 5](getting-started.md#5-stores-and-namespaces)).
 >
 > What does work today is the identity side: users, groups, the directory and
 > the domain join are set through `dfsctl` and kept for when SMB is served.
@@ -53,7 +51,7 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 | Encryption, signing, leases, durable handles config blocks | In the config file | **Not read**: the config file refuses them as unknown keys |
 | Per-share encryption | `--smb-encrypt` | `--smb-encrypt` on the export policy (kept for when SMB is served) |
 | Users, groups, directory, domain join | Yes | Yes, through `dfsctl` |
-| Grants | Yes | Yes, once a share exists (a new installation cannot create one yet) |
+| Grants | Yes | Yes, once a share exists |
 
 ---
 
@@ -289,8 +287,8 @@ dfsctl grant set archive --group editors --access read-write
 config file), because the node stores the password's NT hash sealed under it.
 See [Encryption: local key files](encryption.md#local-key-files).
 
-The `grant set` line needs an existing share, which a new installation on this
-version cannot create yet.
+The `grant set` line needs an existing share
+([Getting Started](getting-started.md#once-shares-can-be-created)).
 
 Access levels, lowest to highest: `none`, `read`, `read-write`, `admin`. A user's
 own grant decides; `none` refuses the user. With no grant of its own, its

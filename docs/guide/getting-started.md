@@ -4,11 +4,11 @@ This guide takes you from nothing to a running DittoFS node that you manage with
 `dfsctl`. It takes about ten minutes on macOS or Linux, needs no root, and keeps
 everything under your home directory. Follow it top to bottom.
 
-> **Where this guide stops today.** This version of DittoFS cannot create a share
-> yet, and it serves no NFS or SMB. You will end with the node running, signed in
+> **Where this guide stops today.** This version of DittoFS serves no NFS or SMB,
+> so no share can be mounted yet. You will end with the node running, signed in
 > as the administrator, with a user created. [Step 7](#7-where-you-stop-today)
 > shows why, and [after that](#once-shares-can-be-created) shows the commands
-> that will create and mount a share.
+> that create a share and will mount it.
 
 > ⚠️ **Experimental, pre-1.0.** Not production ready, no security audit. Don't use it
 > for data you can't afford to lose. See the [FAQ](faq.md) for known limitations.
@@ -195,13 +195,23 @@ alice  c763989b-76b9-4204-ac7e-a7e2a066d128  1000               no
 ## 7. Where you stop today
 
 A share keeps its files in a **namespace**, and a namespace lives on a **remote
-store**. On this version, the node does not accept settings for remote stores,
-namespaces or the NFS and SMB adapters yet. So you cannot create a store, a
-namespace or a share, and you cannot turn an adapter on:
+store**, an S3 bucket. You can create the store, with the bucket's endpoint, its
+name and its access key in a file
+([the credential](configuration.md#the-credential)), then a namespace on it. The
+node does not read or write the bucket yet and serves no NFS or SMB, so no share
+can be mounted:
 
 ```console
-$ dfsctl store create --setting remote.endpoint=https://s3.example.com
-Error: dfsctl store create: 400 unknown_key: Bad Request: refused by the settings table: unknown key (field remote.endpoint)
+$ dfsctl store create \
+    --setting remote.endpoint=https://s3.example.com \
+    --setting remote.bucket=dittofs-data \
+    --credential-file s3-credential.json
+ID                                    ENDPOINT                CREDENTIAL                               SETTINGS
+a657a552-ee39-4455-9d20-1455ea309791  https://s3.example.com  cdb0c685-b97d-4f7b-92d7-ddadc408f65b v1  remote.bucket,remote.endpoint
+
+$ dfsctl namespace create --store a657a552-ee39-4455-9d20-1455ea309791 --setting remote.prefix=archive/
+ID                                    STORE                                 SETTINGS
+66a58d28-15e8-43f1-95c2-a0403c34e293  a657a552-ee39-4455-9d20-1455ea309791  remote.prefix
 
 $ dfsctl adapter list
 PROTOCOL  ENABLED  SETTINGS  NODE                                  STATE
@@ -209,8 +219,8 @@ nfs       no                 0ab994b4-617e-40d4-a181-f46f66728314  stopped
 smb       no                 0ab994b4-617e-40d4-a181-f46f66728314  stopped
 ```
 
-Everything up to here works and is kept: users, groups, grants and settings you
-create now stay in the metadata store. To read about stores and namespaces, see
+Everything up to here works and is kept: users, groups, grants, stores,
+namespaces and settings you create now stay in the metadata store. To read about stores and namespaces, see
 [Choosing stores](choosing-stores.md).
 
 ## 8. Stop and clean up
@@ -234,8 +244,8 @@ rm -rf ~/dittofs     # the clone and the binaries, if you are done with them
 
 ## Once shares can be created
 
-> **Not available yet on this version.** The commands below show how a share will
-> be created and mounted once remote stores, namespaces and adapters can be set.
+> **Not available yet on this version.** The commands below show how a share is
+> created, and how it will be mounted once NFS and SMB are served.
 > They describe the released server's behaviour; see the [NFS guide](nfs.md) and
 > the [SMB guide](smb.md).
 

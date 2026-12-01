@@ -25,7 +25,7 @@ Each entry shows the error, what it means, and what to do.
 | `401 unauthenticated` | [`dfsctl login` refuses the server](#dfsctl-login-refuses-the-server) |
 | `403 password_change_required` | [Every command answers 403](#every-command-answers-403-after-sign-in) |
 | `not logged in - run 'dfsctl login' first` | [`dfsctl login` refuses the server](#dfsctl-login-refuses-the-server) |
-| `400 unknown_key: ... refused by the settings table` | [A store, namespace or adapter command is refused](#a-store-namespace-or-adapter-command-is-refused) |
+| `400 required: ... refused by the settings table` | [A store or namespace command is refused](#a-store-or-namespace-command-is-refused) |
 | `dfsctl user set-password`: `503 unavailable` | [Setting a password fails](#setting-a-password-fails) |
 | `mount.nfs: Connection refused` | [Cannot mount: Connection refused](#cannot-mount-connection-refused) |
 | `Permission denied`, `Read-only file system` | [Permission issues](#permission-issues) |
@@ -225,18 +225,19 @@ HTHOnU2J24V2InufG7y7XmkM11H_vzyv
 `dfs init` cannot do this: on an existing installation it refuses with
 `the installation is already initialised`.
 
-### A store, namespace or adapter command is refused
+### A store or namespace command is refused
 
 ```console
 $ dfsctl store create --setting remote.endpoint=https://s3.example.com
-Error: dfsctl store create: 400 unknown_key: Bad Request: refused by the settings table: unknown key (field remote.endpoint)
+Error: dfsctl store create: 400 required: Bad Request: refused by the settings table: required and has no value (field remote.endpoint)
 ```
 
-Not available yet on this version: the node does not accept settings for remote
-stores, namespaces or the NFS and SMB adapters. So `dfsctl store create`,
-`dfsctl namespace create` and `dfsctl adapter set` all fail this way, and no share can
-be created on a new installation. There is no workaround. See
-[Configuration: The management API](configuration.md#the-management-api).
+A store's create must state every required key: `remote.endpoint`, `remote.bucket`
+and the credential, as `--credential-file`. A namespace's must state
+`remote.prefix`. The refusal names the first key the node judged, which is not
+always the missing one, so check all of them. A key the node does not declare is
+refused with `unknown_key`. See
+[Configuration: Remote stores](configuration.md#remote-stores).
 
 ### Setting a password fails
 
