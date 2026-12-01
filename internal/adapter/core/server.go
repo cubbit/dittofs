@@ -75,7 +75,9 @@ var _ adapter.Adapter = (*Server)(nil)
 
 // Listener is one protocol on one port, bound on each of the settings' Addrs.
 // Addrs reports it under one Socket per service it names, on its network,
-// each address at the port bound there.
+// each address at the port bound there. A listener on "udp" reads datagrams
+// (datagram.go): each one queued is a Conn of one record, answered by one
+// datagram from the address it reached.
 //
 // decision: a listener names its services rather than holding a Socket,
 // because one port carries several: NFS's carries NFS, MOUNT, NLM and NSM,

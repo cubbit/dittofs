@@ -762,7 +762,8 @@ assumes RPC: a service on another transport — HTTP, say — is another
   fails the adapter's start, and it stops with it.
 - A datagram listener — NLM and NSM over UDP while §11's question 3 stands —
   reads into a bounded queue and drops a datagram that arrives at a full one:
-  the client retries.
+  the client retries. Each datagram queued is a `Conn` of one record, replied
+  to from its destination address (§4.7's `Listener`).
 
 **`IPC$` is SMB's, and its RPC is kept separable.** Share enumeration and
 name lookups from Windows — srvsvc's `NetShareEnum`, lsarpc's SID and name
@@ -3379,7 +3380,13 @@ func NewServer(d adapter.Deps, s settings.Settings, ls ...Listener) (*Server, er
 // a configured port that is taken is a refusal. An address Reconfigure adds
 // binds the port the listener already holds, or, where it holds none, one
 // picked for the addresses added together; a taken one is a refusal, since
-// picking again would drop the connections a takeover keeps.
+// picking again would drop the connections a takeover keeps. A listener on
+// "udp" reads datagrams into a bounded queue, dropping one that arrives at a
+// full queue, past the small receive class, or that the receive pool refuses
+// without waiting (§3.1); each datagram queued is a Conn of one record, its
+// source as Remote and the address it reached as Local, answered by one
+// datagram from that address, with no connection count, no connection-state
+// charge, no deadline and no place in the client list.
 //
 // decision: a listener names its services rather than holding a Socket,
 // because one port carries several: NFS's carries NFS, MOUNT, NLM and NSM,
