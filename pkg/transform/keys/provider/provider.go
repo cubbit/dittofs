@@ -52,7 +52,9 @@ type KeyRecords interface {
 	RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error)
 	// Namespaces returns every namespace whose namespace record names the
 	// remote store, and every namespace holding a key record whose namespace
-	// record is gone, each once.
+	// record is gone, each once. An implementation refuses to record a
+	// namespace under the zero store, so the zero store lists the deleted
+	// namespaces alone.
 	//
 	// decision: a deleted namespace keeps its key records until its drain,
 	// and the record naming its store is gone, so it is listed on every store

@@ -85,7 +85,8 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	if copyID != p.kf.masterKeyID {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy holds master key %x", copyID))
 	}
-	// copied serves only its unwrap and its fingerprint.
+	// copied serves only its unwrap and its fingerprint; it never walks, so
+	// its zero Store is never read.
 	copied, err := build(copyID, key, Deps{})
 	if err != nil {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy: %w", err))
