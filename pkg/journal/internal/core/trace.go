@@ -127,3 +127,11 @@ const SpanOpenEmptying SpanOp = "open.emptying"
 // moved and the storage its retirements freed — and it ends with the
 // pass's own error, nil when every unit it began completed.
 const SpanRepackPass SpanOp = "repack_pass"
+
+// SpanOffloadPass covers one offload pass the caller asked for: the offers
+// its call assembled, the callback's runs and the reports that marked their
+// extents. Its attributes name what the pass did — the files it offered, the
+// bytes it offered and the bytes its reports marked — and it ends with the
+// pass's own error, nil when every report landed and the callback returned
+// nil.
+const SpanOffloadPass SpanOp = "offload_pass"

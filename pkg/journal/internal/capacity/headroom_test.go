@@ -484,6 +484,26 @@ func TestRefundAfterNoDrawIsNoop(t *testing.T) {
 	if _, err := h2.Admit(Release); err != nil {
 		t.Fatalf("a refund of a refused admission corrupted the drawing side: %v", err)
 	}
+
+	// An Offloaded record is never refused, the exhaustion leg included: the
+	// headroom is out for every class but Open, but a report still marks, so
+	// its record is told not to append rather than refused. The drain runs
+	// to the refusal rather than a fixed count, so the legs above it can
+	// spend what they will.
+	for {
+		_, err = h2.Admit(Release)
+		if err != nil {
+			noSpaceOrFatal(t, err)
+			break
+		}
+	}
+	off, err = h2.Admit(Offloaded)
+	if err != nil {
+		t.Fatalf("exhausted, the Offloaded record was refused: %v", err)
+	}
+	if off.Append {
+		t.Fatalf("exhausted, the Offloaded record was told to append")
+	}
 }
 
 func TestOpenRefusedOnceTheReserveIsUsedUp(t *testing.T) {
