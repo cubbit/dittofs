@@ -54,6 +54,38 @@ func (x *readData) EncodeWire(_ core.Version, out *resources.Buf) error {
 func (x *readData) MaxWire(core.Version) int { return 4 + int(x.n) }
 func (x *readData) IsZero() bool             { return false }
 
+// procLentRead is the test rows' READ that lends its data, at NFSv3's
+// procedure 7, which no other test row takes.
+const procLentRead = 7
+
+// lentBound is readBound for a READ whose data is padded to four: the count
+// clamped to a multiple of four that the room holds, so a READ of any larger
+// count fills its reservation to the byte, and the reply's size the count's
+// word and the padded data.
+func lentBound(_ *core.Request, a *readCount, room int) (int, bool) {
+	if room < 8 {
+		return 0, false
+	}
+	a.n = min(a.n, uint32(room-4)&^3)
+	return 4 + int(a.n+3)&^3, true
+}
+
+// lentData is readData lent to the reply as NFSv3's READ lends its data: the
+// count, then n bytes of readByte in a buffer of their own Attach joins to
+// the reply, never copied in, then their padding to four.
+type lentData struct{ n uint32 }
+
+func (x *lentData) EncodeWire(_ core.Version, out *resources.Buf) error {
+	out.B = binary.BigEndian.AppendUint32(out.B, x.n)
+	out.Attach(&resources.Buf{B: bytes.Repeat([]byte{readByte}, int(x.n))})
+	for i := x.n; i%4 != 0; i++ {
+		out.B = append(out.B, 0)
+	}
+	return nil
+}
+func (x *lentData) MaxWire(core.Version) int { return 4 + int(x.n+3)&^3 }
+func (x *lentData) IsZero() bool             { return false }
+
 // mount is MOUNT's table with the test rows' MNT, procedure 1, which records
 // the call its handler receives and answers MNT3_OK with no body.
 func (g *gssRows) mount(old *core.OpTable) *core.OpTable {
@@ -151,6 +183,39 @@ func TestALargestReadAtEachProtectedLevel(t *testing.T) {
 			n := binary.BigEndian.Uint32(rep.Body[4:])
 			if n < 1<<20 || len(rep.Body) != 8+int(n) || !allByte(rep.Body[8:], readByte) {
 				t.Errorf("the READ opens to %d bytes counting %d, want NFS3_OK, a count of at least 1 MiB and as many bytes %#x", len(rep.Body), n, readByte)
+			}
+			s.rows.take()
+			f.destroy(t, c, g)
+		})
+	}
+}
+
+// A READ whose data is lent to its reply as a segment of its own is
+// answered at krb5, krb5i and krb5p: a short one whose data the tail pads to
+// four, and one as large as the record holds, its count clamped so the clear
+// reply fills its reservation to the byte. Each reply verifies and opens at
+// the client to the count and every byte of the data. Catches a segmented
+// reply refused, its header signed in a part that is not its first, its
+// checksum or seal over the first part alone, and a reservation short of
+// the sealed reply once the data is joined to it.
+func TestALentReadAtEachKerberosLevel(t *testing.T) {
+	for _, lv := range gssLevels {
+		t.Run(lv.name, func(t *testing.T) {
+			f := newGSSFixture(t, 1<<20)
+			s := f.serve(t)
+			c := client(t, s.addr)
+			g := f.setUp(t, c, "admin")
+			for _, count := range []uint32{5, 2 << 20} {
+				rep, err := c.DoGSS(within(t), g, lv.svc, nfsclient.Call{Prog: progNFS, Vers: 3, Proc: procLentRead, Args: binary.BigEndian.AppendUint32(nil, count)})
+				served(t, fmt.Sprintf("a lent READ of %d bytes", count), rep, err)
+				if len(rep.Body) < 8 {
+					t.Fatalf("the lent READ of %d bytes opens to %x, want NFS3_OK and a count", count, rep.Body)
+				}
+				n := binary.BigEndian.Uint32(rep.Body[4:])
+				want := min(count, 1<<20)
+				if n < want || len(rep.Body) != 8+int(n+3)&^3 || !allByte(rep.Body[8:8+n], readByte) || !allByte(rep.Body[8+n:], 0) {
+					t.Errorf("the lent READ of %d bytes opens to %d bytes counting %d, want NFS3_OK, a count of at least %d, as many bytes %#x and their padding", count, len(rep.Body), n, want, readByte)
+				}
 			}
 			s.rows.take()
 			f.destroy(t, c, g)

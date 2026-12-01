@@ -349,12 +349,17 @@ func TestTheStageAllocatesNoCopy(t *testing.T) {
 	}
 }
 
-// A reply with a segment lent to it is refused at every service, a READ's
-// data Attach joined to it, and nothing of it changes: the stage neither
-// signs a header it cannot reach nor joins the parts. Catches a reply sent
-// with its segment unprotected, under krb5i's checksum or krb5p's seal of
-// its first part alone.
-func TestAReplyWithALentSegmentIsRefused(t *testing.T) {
+// A reply with a segment lent to it, a READ's data Attach joined to it, is
+// protected at every service in exactly the room the pipeline reserves,
+// ReplyLen and the results, the segment's bytes counted: the reply on the
+// wire, its parts in send order, verifies and opens at the client to the
+// results before, in and after the segment, and the lent buffer is left as
+// it was. Catches a header signed in the wrong part, a checksum or seal
+// over the first part alone, a segment encrypted where it lies, and a
+// reservation short of the protected reply.
+func TestAReplyWithALentSegmentIsProtected(t *testing.T) {
+	results := []byte("resultsC")
+	data := bytes.Repeat([]byte("lent data "), 40)[:399]
 	for _, sv := range gssServices {
 		t.Run(sv.name, func(t *testing.T) {
 			tbl, _, _ := newTable(1<<20, gssMaxContexts)
@@ -362,19 +367,36 @@ func TestAReplyWithALentSegmentIsRefused(t *testing.T) {
 			s := stageOf(settings.VersionRange{Min: "3", Max: "4.2"})
 			handle, client := gssPair(t, tbl)
 			g := &nfsclient.GSS{Handle: handle[:], Context: client}
-			h, _ := decode(t, s, g.Encode(nfsclient.Call{Prog: wire.ProgNFS, Vers: wire.VersNFS3, Proc: 6}, nfsclient.GSSData, sv.svc, 1))
+			const seq = 3
+			h, _ := decode(t, s, g.Encode(nfsclient.Call{Prog: wire.ProgNFS, Vers: wire.VersNFS3, Proc: 6}, nfsclient.GSSData, sv.svc, seq))
 			u, err := st.Unwrap(h, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			out := &resources.Buf{B: make([]byte, 0, s.ReplyLen(u)+64)}
+			seg := &resources.Buf{B: append([]byte{}, data...)}
+			out := &resources.Buf{B: make([]byte, 0, s.ReplyLen(u)+len(results)+len(data)+1)}
 			if err := s.Encode(u, 0, out); err != nil {
 				t.Fatal(err)
 			}
-			out.Attach(&resources.Buf{B: []byte("lent data")})
-			out.B = append(out.B, 0, 0, 0)
-			if err := st.Wrap(u, out); err == nil {
-				t.Errorf("Wrap of a reply with a lent segment = nil, want refused")
+			out.B = append(out.B, results...)
+			out.Attach(seg)
+			out.B = append(out.B, 0) // the data's padding to four
+			if err := st.Wrap(u, out); err != nil {
+				t.Fatalf("Wrap of a reply with a lent segment in the room ReplyLen reserved = %v, want protected", err)
+			}
+			if !bytes.Equal(seg.B, data) {
+				t.Errorf("the lent segment after Wrap = %q, want it unchanged", seg.B)
+			}
+			rep, err := nfsclient.Decode(bytes.Join(out.AppendBuffers(nil), nil))
+			if err != nil {
+				t.Fatalf("the client's decode of the wrapped reply: %v", err)
+			}
+			if rep, err = g.Open(rep, sv.svc, seq); err != nil {
+				t.Fatalf("the client's open of the reply: %v", err)
+			}
+			want := append(append(append([]byte{0, 0, 0, 0}, results...), data...), 0)
+			if !bytes.Equal(rep.Body, want) {
+				t.Errorf("the reply opens to %q, want %q", rep.Body, want)
 			}
 		})
 	}

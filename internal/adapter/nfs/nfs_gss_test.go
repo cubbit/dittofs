@@ -111,10 +111,15 @@ func (g *gssRows) table(old *core.OpTable) *core.OpTable {
 			g.record(r.Call)
 			return readData(a), nil
 		}, core.Hooks[readCount]{Bound: readBound})
-	for _, op := range []*core.Op{getattr, create, read} {
+	lent := core.Row[readCount, lentData](procLentRead, "lentread", core.NeedsNothing,
+		func(_ context.Context, r *core.Request, a readCount) (lentData, error) {
+			g.record(r.Call)
+			return lentData(a), nil
+		}, core.Hooks[readCount]{Bound: lentBound})
+	for _, op := range []*core.Op{getattr, create, read, lent} {
 		op.Versions = core.Range{First: 3, Last: 3}
 	}
-	tab := core.NewOpTable(old.Errors, false, getattr, create, read)
+	tab := core.NewOpTable(old.Errors, false, getattr, create, read, lent)
 	tab.Protocol = "nfs3"
 	return tab
 }
