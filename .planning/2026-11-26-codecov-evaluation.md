@@ -443,10 +443,13 @@ Deliberate omissions:
      refuses it (`pkg/bootstrap/renamed_keys.go`). The wait that matters now
      is the adapters' drain, `drain_timeout`, default **90 s**
      (`pkg/adapter/settings`). A server that outdrains the grace loses its
-     counters — a `-cover` binary flushes them only on a clean exit — so
-     whenever `GOCOVERDIR` is set, the e2e config passes a test
-     `drain_timeout` shorter than the grace, or the fixture's grace is
-     raised past drainage. The check is on **`covcounters.*`** — a `-cover`
+     counters — a `-cover` binary flushes them only on a clean exit — and the
+     config has no room to shrink the wait instead: `dfs start` refuses a
+     `drain_timeout` below the break deadline plus the request deadline
+     (65 s with the defaults — `pkg/adapter/settings`), so shortening it
+     under the fixture's 10 s grace is not a valid config. Whenever
+     `GOCOVERDIR` is set, the fixture's grace is raised past drainage —
+     per instance, through the `grace` the fixture already takes. The check is on **`covcounters.*`** — a `-cover`
      binary writes `covmeta.*` at startup, so a directory whose every
      server was killed still looks populated — at least one per server
      start, read before the trial judges anything else.
@@ -523,9 +526,9 @@ one informational check, no comment thread, no annotations.
 | | Drop | Reshape (chosen) | Replace with `dt` |
 | --- | --- | --- | --- |
 | Work | delete step + `codecov.yml`, document the `dt` recipe | fix token/slug, the config, a weekly full-coverage workflow, PR-side uploads, the dt e2e plumbing | per-package floors in `test/suites.yaml`, a `dt` coverage check over its own profile, trend in `dt history`; profile-diff for duplicates |
-| Cost | ~zero | ~1 day config + 1–2 days e2e collection **in `dt`** (the name-keyed `-cover` build, the base-cell-only `GOCOVERDIR`, the e2e `drain_timeout`/grace alignment, the post-cell `covdata textfmt` step, a **comma-joined `{packages}`** list for `-coverpkg`, and a **run-level coverage switch** telling the weekly job apart from the nightly tier) — estimates | new Go in the harness (Go 1.26), floors that must not fire while a component is half-built, and a trend view that does not exist in `dt history` today; an estimate of 1–2 weeks | new Go in the harness (Go 1.26), floors that must not fire while a component is half-built, and a trend view that does not exist in `dt history` today; an estimate of 1–2 weeks |
+| Cost | ~zero | ~1 day config + 1–2 days e2e collection **in `dt`** (the name-keyed `-cover` build, the base-cell-only `GOCOVERDIR`, the fixture grace raised past drainage, the post-cell `covdata textfmt` step, a **comma-joined `{packages}`** list for `-coverpkg`, and a **run-level coverage switch** telling the weekly job apart from the nightly tier) — estimates | new Go in the harness (Go 1.26): floors that must not fire while a component is half-built, and a trend view that does not exist in `dt history` today; an estimate of 1–2 weeks |
 | Keeps | nothing | per-component trend, third party, no repo code | everything in-repo, one tool, one registry (RFC 29's shape) |
-| Loses | the only cheap answer to (a) | a dependency and a second place coverage is defined | the cheapest route to (a) now; duplicates still need the O(tests) scan |
+| Loses | nothing the trial can show it bought | a dependency and a second place coverage is defined | the cheapest route to the next rewrite's old-vs-new card comparison; duplicates still need the O(tests) scan |
 | When it wins | the trial fails | a future rewrite (the adapters onto the VFS service) makes the card-pair comparison live again | the team wants coverage defined beside the suites and is willing to build it |
 
 `dt` is the right long-term home if coverage becomes a *gate*: RFC 29 already
