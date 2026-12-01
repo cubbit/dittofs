@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // recoverNotice is the open state's RecoverNotice: the service reads the
@@ -45,5 +46,25 @@ func TestEachRowsRole(t *testing.T) {
 		if row.Name != w.name || row.Role != w.role {
 			t.Errorf("procedure %d is %s with Role %d, want %s with Role %d", code, row.Name, row.Role, w.name, w.role)
 		}
+	}
+}
+
+// The Revoked that ends a client drops its share table entries and no other
+// client's; a single grant's revocation ends no client and drops none.
+func TestRevokedEndingAClientDropsItsShares(t *testing.T) {
+	var h Handlers
+	h.shares.put(shareKey{client: 1, fh: "f", oh: "o"}, vfs.OpenRef{})
+	h.shares.put(shareKey{client: 2, fh: "f", oh: "o"}, vfs.OpenRef{})
+
+	h.Revoked(t.Context(), vfs.Revocation{Client: 1, Reason: vfs.RevokedGrant})
+	if _, ok := h.shares.m[shareKey{client: 1, fh: "f", oh: "o"}]; !ok {
+		t.Error("a grant's revocation dropped the client's share entry")
+	}
+	h.Revoked(t.Context(), vfs.Revocation{Client: 1, Reason: vfs.RevokedLeaseExpired})
+	if _, ok := h.shares.m[shareKey{client: 1, fh: "f", oh: "o"}]; ok {
+		t.Error("the client's share entry is kept after the Revoked that ended it")
+	}
+	if _, ok := h.shares.m[shareKey{client: 2, fh: "f", oh: "o"}]; !ok {
+		t.Error("another client's share entry was dropped")
 	}
 }

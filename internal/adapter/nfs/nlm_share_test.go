@@ -23,11 +23,15 @@ const (
 // shareArgs is an nlm4_shareargs from h: the cookie, the nlm4_share of fh, oh,
 // mode and access, and reclaim false.
 func (h *host) shareArgs(fh []byte, oh string, mode, access uint32) []byte {
+	return h.shareArgsReclaim(fh, oh, mode, access, false)
+}
+
+func (h *host) shareArgsReclaim(fh []byte, oh string, mode, access uint32, reclaim bool) []byte {
 	b := opaque(cookie)
 	b = append(b, opaque([]byte(h.name))...)
 	b = append(b, opaque(fh)...)
 	b = append(b, opaque([]byte(oh))...)
-	return append(b, words(mode, access, 0)...)
+	return append(b, words(mode, access, boolWord(reclaim))...)
 }
 
 // shareCall sends SHARE or UNSHARE and answers its status, failing t unless
@@ -272,5 +276,19 @@ func TestAnUnshareFromAnUnknownHostWritesNoRecord(t *testing.T) {
 	g.expectOps(t, "UNSHARE from an unknown host", vfs.OpConnect)
 	if g.recorded(t, addrA, "hostA") {
 		t.Error("UNSHARE from an unknown host wrote a record")
+	}
+}
+
+// A reclaiming SHARE reaches the service as one: with no grace running it is
+// refused NoGrace, NLM4_DENIED, where the same SHARE not reclaiming is granted.
+func TestAReclaimingShareIsSentAsOne(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+
+	if s, _ := a.do(t, nlmShare, a.shareArgsReclaim(g.f, "oh", denyWrite, accRead, true)); s != nlmDenied {
+		t.Errorf("a reclaiming SHARE with no grace running answered %d, want NLM4_DENIED", s)
+	}
+	if s := a.share(t, g.f, "oh", denyWrite, accRead); s != nlmGranted {
+		t.Errorf("the same SHARE not reclaiming answered %d, want NLM4_GRANTED", s)
 	}
 }
