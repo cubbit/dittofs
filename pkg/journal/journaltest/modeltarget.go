@@ -398,6 +398,25 @@ func (x *fixtureTarget) Losses() []journal.LossEvent {
 	return events
 }
 
+// Footprint returns the storage the filesystem has allocated to the journal's
+// directory, the most any one of its files holds, and the most the filesystem
+// allocates to one segment, a segment's size rounded up to its block, or the
+// error of reading them, which a platform that cannot read them answers.
+func (x *fixtureTarget) Footprint() (used, largest, perSegment int64, err error) {
+	if used, largest, err = allocatedLargest(x.f.Dir); err != nil {
+		return 0, 0, 0, err
+	}
+	block, err := blockSize(x.f.Dir)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+
+	return used, largest, (ModelSegmentCap + block - 1) / block * block, nil
+}
+
+// Stats returns the journal's statistics.
+func (x *fixtureTarget) Stats() journal.Stats { return x.f.J.Stats() }
+
 // FailWindow arms the fixture's window failure: the one fault a sequence
 // injects, at the fsync of the segment of its newest write.
 func (x *fixtureTarget) FailWindow() bool {

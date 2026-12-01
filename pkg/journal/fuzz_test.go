@@ -375,10 +375,11 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 
 			{Name: "journal.Journal.Strand", Why: "Strand only fills an in-memory set that no read, eviction, offer or release path consults (Core.Stranded is read by tests alone), so no answer differs for a model to decide; the effect share.go promises is not built"},
 			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; Compare is its only reader and no operation drives it"},
-			{Name: "journal.Journal.Stats", Why: "not checked: counters only, no state the model owns"},
-			{Name: "journal.Journal.Losses", Why: "not checked: published events the model does not consume"},
+			{Name: "journal.Journal.Stats", Why: "read by the invariants only: boundedStorage the segment count, lossesOnce the loss events; the other figures have no state the model owns"},
+			{Name: "journal.Journal.Losses", Why: "not driven: a read marks the events served, which changes what a reopen publishes and so what the journal answers, and the model has no such state; lossesOnce reads the same events through Stats, which marks none"},
 		},
-		MaxSteps: 64,
+		Invariants: []fuzz.Invariant[*world]{boundedStorage, lossesOnce},
+		MaxSteps:   64,
 	}
 }
 
@@ -1394,4 +1395,125 @@ func TestJournalFaultSeedsFireTheirFaults(t *testing.T) {
 			}
 		})
 	}
+}
+
+// footprint is what a model target that holds a journal fixture answers to
+// the invariants: the journal's own figures and the storage under them.
+type footprint interface {
+	Footprint() (allocated, largest, perSegment int64, err error)
+	Stats() journal.Stats
+}
+
+// boundedStorage holds the journal's storage to what the journal accounts for:
+//
+//   - the blocks the filesystem has allocated to the directory stay within the
+//     segments UsedBytes counts at the segment cap, each rounded up to a block:
+//     Stats guarantees UsedBytes at least the storage the segments allocate, and
+//     counts the headroom and repack-reserve spares in it with every other
+//     segment, which Segments and Spares leave out;
+//   - no one file holds more blocks than one segment, so a segment or repack
+//     output that grew past its cap is seen.
+//
+// The two reads are bracketed, Stats then the directory then Stats, and the
+// larger UsedBytes bounds: a file the directory walk saw was made before it
+// (the later Stats counts it) or retired after it (the earlier Stats counts
+// it). Stats is no consistent snapshot, so one read could not bound it.
+//
+// decision: the total bound cannot see one leaked file. The fixture's
+// journal accounts for 118 to 125 segments through its headroom, almost all
+// sparse, so UsedBytes stands far above the blocks a leak adds; the per-file
+// bound is what a runaway file trips, and a leaked file of a segment's size or
+// less passes. A count of the directory's files against ceil(UsedBytes/cap) is
+// no remedy: UsedBytes is not a file count, because a segment is accounted at
+// its cap only until a torn-tail cut or its seal shortens it, so each short
+// sealed segment adds less than one cap to the sum while holding a whole file,
+// and the directory legitimately holds 0 to 3 files more than the quotient.
+// The right count is Segments plus the spares of every class, which the set's
+// own counters hold and Stats does not expose. Add the file-count check when
+// Stats carries the all-class spare count.
+//
+// decision: the journal is open at every invariant, as the harness runs them
+// after a step has ended, and a crash or reopen step either reopens before it
+// ends or fails the step first; a closed journal's Stats would answer zeros,
+// which the bound would report as a leak, not pass.
+//
+// ponytail: the walk of the directory runs after every step, not a sample. The
+// seeds' programs ran 1.8% longer over the aggregate, with a walk of 119 to 126
+// files per step. Sample on env.Step if a profile
+// of a fuzz worker shows it.
+//
+// decision: the bound reads the blocks the filesystem allocated, as the
+// fixture's Allocated does, so a filesystem that allocates past the end of a
+// growing file speculatively, as XFS does, would exceed it with the journal
+// whole. Switch to the file sizes when a nightly on such a filesystem trips it.
+//
+// Compare stays the oracle for content.
+func boundedStorage(_ *fuzz.Env, w *world) error {
+	fp, ok := w.tgt.(footprint)
+	if !ok {
+		return nil
+	}
+
+	before := fp.Stats()
+	used, largest, perSegment, err := fp.Footprint()
+	if err != nil {
+		// The platform does not read allocation.
+		return nil
+	}
+	after := fp.Stats()
+
+	accounted := max(before.UsedBytes, after.UsedBytes)
+	segments := (accounted + journaltest.ModelSegmentCap - 1) / journaltest.ModelSegmentCap
+	if bound := segments * perSegment; used > bound {
+		return fmt.Errorf("the journal's directory holds %d bytes of storage, more than the %d bytes of its %d accounted segments of %d bytes: a segment file is left outside the journal's accounts",
+			used, bound, segments, perSegment)
+	}
+
+	if largest > perSegment {
+		return fmt.Errorf("a file of the journal's directory holds %d bytes of storage, more than a segment's %d: a segment grew past its cap", largest, perSegment)
+	}
+
+	return nil
+}
+
+// lossesOnce holds the loss events the journal reports to one sequence of
+// numbers, each once, and a second read to carry on the first. The run applies
+// an event by its number and skips any it has applied, so an event reported
+// twice, or reported again after it was served, is invisible to Compare.
+//
+// The read is Stats', which marks none served: Journal.Losses marks them
+// served, and a journal that has served its events publishes fewer at an
+// in-process reopen, a change the model does not describe. The two reads are
+// not atomic: the journal's goroutines can fail a window between them, so the
+// second may hold events the first did not, and the ring keeps a bounded number
+// of the most recent, so the oldest of the first may have left it. The events of
+// the first that the second still covers must be its leading ones, in order.
+func lossesOnce(_ *fuzz.Env, w *world) error {
+	fp, ok := w.tgt.(footprint)
+	if !ok {
+		return nil
+	}
+
+	first, second := fp.Stats().Losses, fp.Stats().Losses
+	for i := 1; i < len(first); i++ {
+		if first[i].SeqNum <= first[i-1].SeqNum {
+			return fmt.Errorf("the loss events %d and %d of the journal's report carry sequence numbers %d then %d: each event is reported once, in order",
+				i-1, i, first[i-1].SeqNum, first[i].SeqNum)
+		}
+	}
+
+	if len(first) > 0 && len(second) == 0 {
+		return fmt.Errorf("two reads of the journal's loss events answered %d then none: a read takes none away", len(first))
+	}
+	if len(second) > 0 {
+		kept := first
+		for len(kept) > 0 && kept[0].SeqNum < second[0].SeqNum {
+			kept = kept[1:]
+		}
+		if len(kept) > len(second) || !slices.EqualFunc(kept, second[:len(kept)], func(a, b journal.LossEvent) bool { return a.SeqNum == b.SeqNum }) {
+			return fmt.Errorf("two reads of the journal's loss events answered %d then %d events, the second not carrying on the first: a read takes none away", len(first), len(second))
+		}
+	}
+
+	return nil
 }
