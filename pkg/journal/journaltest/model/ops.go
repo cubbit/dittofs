@@ -377,6 +377,16 @@ func (m *Model) removeSpec(op string, kind recordKind, tag shareTag, id fileID, 
 	case zero && errors.Is(err, journal.ErrZeroLength):
 		return nil
 	}
+	// decision: a removal refused as read-only is taken as having changed
+	// nothing. The journal also answers that refusal from a removal's own
+	// durability wait, after its record was appended and applied, and its
+	// index then keeps the removal's cut and marker until it undoes such
+	// records. A removal meets that only when the journal turns read-only
+	// during the removal's own wait, which takes a storage failure inside the
+	// removal's call; the model-based targets fail storage only inside a
+	// Sync or a write of their own handles, so no sequence reaches it. Decide
+	// that answer as the removal kept if a target ever fails storage inside a
+	// removal, or drop this once the journal undoes the record.
 	if !zero {
 		if done, mis := m.readOnlyAnswer(op, id, err); done {
 			return mis
