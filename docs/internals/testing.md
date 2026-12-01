@@ -106,6 +106,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `adapter-conformance` | the adapters' conformance specifications, behind their own tag | pr | any machine |
 | `fuzz` | the fuzz targets it lists, past their seeds, ten minutes each; a crasher lands in the cell's output, to commit as a seed | nightly | any machine |
 | `integration` | `-tags=integration` tests against real services | pr | Docker with KMIP and LocalStack up; `integration/portmap` needs a Linux host with rpcbind |
+| `remote-service` | the remote tier's rows against one production S3 service, in disposable namespaces of a bucket the runner names; it greps its output for the credentials and a signature before printing it | manual | Docker with LocalStack up, and the six `DITTOFS_TEST_S3_*` variables naming the service: `_SERVICE`, `_ENDPOINT`, `_REGION`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_BUCKET`; the credential must be allowed to create and delete buckets |
 | `operator` | the Kubernetes operator: `make test`, `make lint`, manifests, kustomize | pr | any machine with `make` and `kubectl` |
 | `e2e` | `-tags=e2e` tests through real kernel NFS and SMB mounts, as root | merge | Linux, or dtc |
 | `pjdfstest` | POSIX semantics over an NFS mount, on NFSv3, v4 and v4.1 | pr | Linux, or dtc |

@@ -16,6 +16,7 @@ groups:              # `dt run GROUP` runs every suite in it
   journal: [journal-conformance]
   engine: [engine-conformance, engine-soak]
   adapters: [adapter-conformance]
+  remote: [remote-service]
 
 suites:
   # Lint. `job` keeps the check names the develop ruleset requires. Every command of a list
@@ -30,7 +31,7 @@ suites:
       - go vet ./...
       # Tagged tests compile in no other check, so one could stop compiling without anything
       # going red. None of these tags excludes another.
-      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,adapter_conformance,foundationdb ./...
+      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,adapter_conformance,foundationdb,remote_service ./...
       # The adapters run on every platform a node does, and their socket code differs by
       # platform, so they are vetted for Windows and macOS beside the host's own.
       - { sh: 'for os in windows darwin; do GOOS=$os go vet ./pkg/adapter/... ./pkg/resources/... ./internal/adapter/... || exit 1; done' }
@@ -445,6 +446,36 @@ suites:
       ad-dc:    { cmd: go test -tags=ad_dc -timeout=20m ./test/integration/ad-dc/, needs: [linux, docker, smbclient], tier: merge }
       # The S3 store's allocation bounds per call, which skip under -race.
       s3-allocs: { cmd: "go test -tags=integration -timeout=5m -run=AllocatesFlat$ ./pkg/remote/s3/", needs: [docker, "service:localstack", "service:localstack-https"], tier: pr }
+  # RFC 4 §7.4's production row: the remote tier's §7.1 rows against one production service,
+  # named by the DITTOFS_TEST_S3_* variables, in disposable namespaces of DITTOFS_TEST_S3_BUCKET
+  # and a fresh bucket for each row that sets a bucket setting, beside the rows that pin a fact of
+  # LocalStack's, which stay on it. Without DITTOFS_TEST_S3_ENDPOINT it exits 2 naming it. The
+  # run holds real credentials, so go test writes only to {out}/remote-service.txt, printed once
+  # a grep of {out} finds neither credential, no signature and no DITTOFS_TEST_S3_PLANT; on a
+  # hit it prints the files' names alone and fails, so nothing reaches the cell's log first.
+  # -count=1, as the test cache keys on the variables and a cached run reaches no service and
+  # sweeps nothing; -v, as without it go test drops a passing row's t.Log, which the grep must see.
+  # The -timeout stays under 11 h 50 min, the longest s3fault.Service accepts.
+  # decision: manual, so it guards no change. Running it nightly needs, per service, a credential
+  # allowed to create and delete buckets, or a pool of fresh buckets, held as CI secrets; the RFC 4
+  # plan's §6.1 ledger row on the nightly service row moves it to nightly once CI holds them.
+  remote-service:
+    cmd:
+      - sh: |
+          test -n "$DITTOFS_TEST_S3_ENDPOINT" || { echo "set DITTOFS_TEST_S3_ENDPOINT, and the other DITTOFS_TEST_S3_* variables, to the production service to run against" >&2; exit 2; }
+          go test -tags=integration,remote_service -p 1 -count=1 -v -timeout=6h ./pkg/remote/... ./internal/node/content/ > {out}/remote-service.txt 2>&1; s=$?
+          set -- -e Signature= -e SignatureProvided
+          for v in "$DITTOFS_TEST_S3_ACCESS_KEY_ID" "$DITTOFS_TEST_S3_SECRET_ACCESS_KEY" "$DITTOFS_TEST_S3_PLANT"; do test -z "$v" || set -- "$@" -e "$v"; done
+          hits=$(grep -rlF "$@" {out}); g=$?
+          case $g in
+            0) echo "a credential, a signature or the planted string is in these files of {out}, so none is printed:" >&2; echo "$hits" >&2; exit 1;;
+            1) ;;
+            *) echo "the grep of {out} for credentials failed, so nothing is printed" >&2; exit 2;;
+          esac
+          cat {out}/remote-service.txt; exit $s
+    tier: manual
+    needs: [docker, "service:localstack", "service:localstack-https"]
+    timeout: { test: 370m, cell: 380m }
   operator:
     dir: k8s/dittofs-operator
     cmd:
