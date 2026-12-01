@@ -622,6 +622,7 @@ func (x *RecallAnyArgs) EncodeWire(v uint32, out *resources.Buf) error {
 
 func (x *RecallAnyArgs) decodeXDR(d *wire.Decoder, v uint32) {
 	x.Keep = d.Uint32()
+	x.TypeMask = [1]uint32{}
 	for i0, n0 := 0, d.Count(1, 4); i0 < n0; i0++ {
 		x.TypeMask[i0] = d.Uint32()
 	}

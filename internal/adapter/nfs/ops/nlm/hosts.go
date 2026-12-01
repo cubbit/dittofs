@@ -8,18 +8,22 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/rpcclient"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // Handlers is what NLM's handlers share: the service every procedure calls,
 // the constructor of the callbacks value Connect registers for a host (RFC 20
-// section 3.3), and the node's host table (hosts.go).
+// section 3.3), the client a grant is sent through, the node's host table
+// (hosts.go) and its waiting-request table (waiting.go).
 type Handlers struct {
 	VFS       vfs.Service
 	Callbacks func(vfs.ClientID, vfs.Protocol) vfs.Callbacks
+	RPC       *rpcclient.Client
 
 	hosts hosts
+	waits waits
 }
 
 // recoverNotice is the recovery kind of an NLM host: its loss of state is

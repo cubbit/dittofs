@@ -216,6 +216,11 @@ func (s *Stream) notifyEnd() {
 // notifyParkHook is the test hook at notifyEnd's top; see its call site. A
 // check that parks there must nil it before it releases, or every later
 // notifier of the process parks with it.
+//
+// decision: the hook is a plain package var with no lock of its own: no test
+// in this package runs in parallel, so one setter at a time is its only
+// writer. It moves onto the stream as a per-instance field the first check
+// that needs two streams parked at once.
 var notifyParkHook func()
 
 // OnEnd registers the consumer of the stream's end events. It must be called

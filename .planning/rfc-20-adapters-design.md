@@ -161,7 +161,7 @@ directories, so a reader who knows one finds their way in the other:
 
 | Directory | Holds | NFS | SMB |
 | --- | --- | --- | --- |
-| `nfs.go` / `smb.go` | `New`: builds stages, handler sets, tables; returns `*core.Server` | | |
+| `nfs.go` / `smb.go` | `New`: builds stages, handler sets, tables; returns `*core.Server` (NFS's adapter wraps it to load TLS certificates before `Reconfigure`) | | |
 | `wire/` | pure codecs, golden vectors, fuzz targets | XDR, RPC header, AUTH_SYS; generated | NetBIOS, SMB2 header; hand-written |
 | `protocol/` | the `Protocol` and its stages, the session registry | record-mark framer, router by (program, version); later the GSS window, slots, reply cache | NetBIOS framer, router by dialect; later signing, encryption, credits, `Caps` |
 | `ops/` | the operation tables, one subpackage per table (§4.8); empty in this plan | later `v3/`, `v4/`, `mount/`, `nlm/`, `nsm/` | later one table for every dialect, `ioctl/` |

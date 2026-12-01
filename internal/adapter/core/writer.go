@@ -52,6 +52,9 @@ type writer struct {
 	// upgrade is the connection's handoff to TLS, run once the reply that
 	// asked for it is written; nil for none.
 	upgrade func(*upgrade) net.Conn
+	// datagram sends each message as one write, unframed, its parts joined:
+	// a datagram's connection, whose every message is one datagram.
+	datagram bool
 
 	mu       sync.Mutex
 	batch    []queued    // the messages of the write in flight, reused across batches; run only
@@ -231,7 +234,7 @@ func (w *writer) take() []queued {
 		return nil
 	}
 	n, size := 1, w.body(w.queue[0])
-	for n < len(w.queue) && w.queue[n-1].up == nil {
+	for !w.datagram && n < len(w.queue) && w.queue[n-1].up == nil {
 		s := w.body(w.queue[n])
 		if size+s > w.capBytes {
 			break
@@ -293,6 +296,15 @@ func (w *writer) flush() error {
 	// gather adds no allocation per segment.
 	for _, m := range q {
 		total := w.body(m)
+		if w.datagram {
+			// take hands a datagram's writer one message: its parts are
+			// joined into the one write that is its datagram, unframed.
+			for _, part := range w.parts {
+				w.hdrs = append(w.hdrs, part...)
+			}
+			w.bufs = append(w.bufs, w.hdrs)
+			continue
+		}
 		at := len(w.hdrs)
 		w.hdrs = w.framer.Frame(w.hdrs, total)
 		w.bufs = append(w.bufs, w.hdrs[at:])
