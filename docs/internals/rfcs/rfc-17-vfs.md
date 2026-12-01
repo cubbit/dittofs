@@ -842,7 +842,7 @@ type Refusal uint8    // Refuse's cause: RefusedInvalid, arguments that do not t
 type GrantKind uint8  // None, Read, ReadWrite, ReadHandle, ReadWriteHandle, an NFS delegation's read or write
 type CreateKind uint8 // Dir, Symlink, Fifo, Socket, Char, Block, Regular
 
-type CreateArgs struct { Kind CreateKind; Attrs Attrs; Verifier *[8]byte; Target []byte; Dev uint64 }
+type CreateArgs struct { Kind CreateKind; Attrs Attrs; Verifier *[8]byte; Target []byte; Dev uint64; Unchecked bool } // Unchecked: NFSv3's UNCHECKED create of a regular file (RFC 1813 §3.3.8; §5.10)
 type WriteResult struct { N int; Verifier Verifier; WCC WCC }
 type Extent = vfserr.Extent // { SrcOff, DstOff, Len int64 }, declared beside the errors (§4.3) so the engine needs no pkg/vfs
 type CopyArgs struct { Src, Dst OpenRef; Extents []Extent } // Copy: in order, as copychunk's chunks; Clone: exactly one
@@ -3008,6 +3008,24 @@ func (s *Filesystem) createLocked(ctx context.Context, c Caller, dir Handle, nam
 	return r, err
 }
 ```
+
+**An unchecked create.** `CreateArgs.Unchecked` is NFSv3's `UNCHECKED` create of
+a regular file (RFC 1813 §3.3.8); with any other kind, or with a `Verifier`, it
+is `ErrInvalid`. A name already holding a regular file answers that file, the
+directory unchanged; a name holding any other type is `ErrExist`. It is judged
+as a create even when it adds nothing, the add right on the parent included, so
+a caller who may open the file but not add to the directory is refused; judged
+as an open of the file instead if a client is seen failing an `O_CREAT` of an
+existing file in a directory it may not write. A size the call names is then
+set as a `SetAttr` of the file answered, judged as one is; no other attribute
+is applied to a file that already existed.
+
+**A device.** A character or block device (`CreateChar`, `CreateBlock`) is made
+only for a caller privileged on the share (RFC 18 §6.5), as POSIX's `mknod(2)`
+and Linux's, which knfsd's `MKNOD` reaches, ask privilege for one; any other
+caller is refused `ErrPerm` once the add right on the parent is decided, and
+nothing is created. A FIFO or a socket needs only the add right. A share letting
+its users make devices would be a share setting, not a lighter rule here.
 
 ### 5.11 Locks
 
