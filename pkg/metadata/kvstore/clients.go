@@ -120,7 +120,8 @@ func (c Clients) ByName(ctx context.Context, p entity.Protocol, name []byte) (cl
 // Put rewrites a client record from prev, the record the caller read, to
 // next. When the stored record is no longer prev it writes nothing and
 // returns ErrRecordChanged with the current record; when next changes no
-// field it writes nothing. Its ID, protocol, name and Boot never change, so
+// field it writes nothing. Its ID, protocol and name never change, nor its
+// Boot but from zero, a notice client's adoption of its first state, so
 // prev and next naming two IDs is refused as invalid before any read, and
 // its shard marks change only through MarkShard and DropShards: Shards is
 // neither compared nor written here.
@@ -138,8 +139,8 @@ func (c Clients) Put(ctx context.Context, prev, next entity.ClientRecord) (cur e
 		if !bytes.Equal(encodeClient(cur), encodeClient(prev)) {
 			return ErrRecordChanged
 		}
-		if cur.Protocol != next.Protocol || !bytes.Equal(cur.Name, next.Name) || cur.Boot != next.Boot {
-			return merrs.NewInvalidArgumentError("a client's protocol, name and boot are fixed")
+		if cur.Protocol != next.Protocol || !bytes.Equal(cur.Name, next.Name) || cur.Boot != next.Boot && cur.Boot != [8]byte{} {
+			return merrs.NewInvalidArgumentError("a client's protocol and name are fixed, and its boot once set")
 		}
 		next.Shards = cur.Shards
 		if err := setClient(tx, cur, next); err != nil {
