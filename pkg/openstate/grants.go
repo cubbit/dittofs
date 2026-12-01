@@ -169,6 +169,23 @@ func (h *open) ownedBy(c entity.ClientID, key LeaseKey, o *open, belongsToOpen b
 	return true
 }
 
+// breaks reports whether a recall by own and keeps reaches g: a grant own
+// does not claim that holds more than keeps leaves it.
+func breaks(g *grant, own func(*grant) bool, keeps func(*grant) GrantKind) bool {
+	return !own(g) && grantfsm.Within(g.fsm.Kind, keeps(g)) != g.fsm.Kind
+}
+
+// recalling reports whether a recall by own and keeps would find one already
+// in flight, which recallOthers answers ErrDelay, starting nothing.
+func recalling(e *entry, own func(*grant) bool, keeps func(*grant) GrantKind) bool {
+	for _, g := range e.grants {
+		if breaks(g, own, keeps) && g.fsm.Recall != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // recallOthers recalls each grant on e that own does not claim, under e's
 // step, to what keeps leaves it, a grant that covers no open to none, and is
 // ErrDelay with DelayRecall while any of them holds more than that: its recall
@@ -187,7 +204,7 @@ func (t *Table) recallOthers(ctx context.Context, e *entry, own func(*grant) boo
 		started bool           // the break starts a recall
 	}
 	for _, g := range e.grants {
-		if own(g) || grantfsm.Within(g.fsm.Kind, keeps(g)) == g.fsm.Kind {
+		if !breaks(g, own, keeps) {
 			continue
 		}
 		var hs []*open
@@ -211,13 +228,10 @@ func (t *Table) recallOthers(ctx context.Context, e *entry, own func(*grant) boo
 	var hit []recall
 	starts := 0
 	for _, g := range e.grants {
-		if own(g) {
+		if !breaks(g, own, keeps) {
 			continue
 		}
 		a := keeps(g)
-		if grantfsm.Within(g.fsm.Kind, a) == g.fsm.Kind {
-			continue
-		}
 		switch {
 		case !g.covers():
 			a = GrantNone

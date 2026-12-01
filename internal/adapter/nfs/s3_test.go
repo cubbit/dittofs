@@ -216,7 +216,7 @@ func TestS3MountsWritesAndReadsOverLoopback(t *testing.T) {
 	}
 
 	var names []string
-	for _, s := range spans.Ended() {
+	for _, s := range endedSpans(t, spans, len(rows)) {
 		names = append(names, s.Name())
 		for _, kv := range s.Attributes() {
 			if strings.Contains(kv.Value.String(), knfsdExport) {
@@ -366,5 +366,25 @@ func TestARetransmittedRemoveIsAnsweredItsFirstReply(t *testing.T) {
 	}
 	if s := binary.BigEndian.Uint32(remove(nil).Body); s != 2 {
 		t.Errorf("a REMOVE under a new transaction ID answered status %d, want NFS3ERR_NOENT", s)
+	}
+}
+
+// endedSpans is the spans rec has ended once it holds n, or what it holds
+// when the wait gives up: core ends a call's span as it finishes the call,
+// which may be after the client has its reply, so a reader that took
+// Ended straight after the last reply could miss the last calls' spans. It
+// polls the recorder itself; the deadline is only a backstop.
+func endedSpans(t *testing.T, rec *tracetest.SpanRecorder, n int) []sdktrace.ReadOnlySpan {
+	t.Helper()
+	ctx := within(t)
+	for {
+		got := rec.Ended()
+		if len(got) >= n || ctx.Err() != nil {
+			return got
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Millisecond):
+		}
 	}
 }
