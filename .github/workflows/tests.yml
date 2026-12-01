@@ -127,16 +127,21 @@ jobs:
           # on vfs.Service, so the skip drops the data-path suites, and of e2e
           # the cells whose mounts nothing serves yet: e2e/kerberos,
           # e2e/cross-protocol and e2e/stress. e2e itself mounts over NFSv3,
-          # which is served, and e2e/second-user mounts nothing. Each comes
-          # off the list with its first green test; delete the skip once the
-          # adapters run on vfs.Service. unit/windows moves no file bytes but
-          # is skipped for its cost; journal-platforms.yml covers the journal
-          # on Windows. The select after the skip keeps only the suites that
-          # have moved in (the header), so a new suite runs only once it is
-          # named there.
+          # which is served, and e2e/second-user mounts nothing. Of pjdfstest
+          # only pjdfstest/badger/3 runs: its other cells mount NFSv4, or keep
+          # their blocks in a remote store, and dt refuses both. fio-verify
+          # stays, since it mounts NFSv4.1 on the S3 profile; bench-smoke
+          # runs, since it benchmarks a temporary directory and mounts
+          # nothing. Each comes off the list with its first green test;
+          # delete the skip once the adapters run on vfs.Service.
+          # unit/windows moves no file bytes but is skipped for its cost;
+          # journal-platforms.yml covers the journal on Windows. The select
+          # after the skip keeps only the suites that have moved in (the
+          # header), so a new suite runs only once it is named there.
           jq -c --arg suite "$SUITE" '[(.cells // [])[] | select($suite == "" or .suite == $suite)
-              | select((IN(.suite; "pjdfstest", "pynfs", "wpts", "smbtorture", "cthon04",
-                  "nfstest", "clients", "fio-verify", "bench-smoke", "system")
+              | select((IN(.suite; "pynfs", "wpts", "smbtorture", "cthon04",
+                  "nfstest", "clients", "fio-verify", "system")
+                  or (.suite == "pjdfstest" and .name != "pjdfstest/badger/3")
                   or IN(.name; "unit/windows", "e2e/kerberos", "e2e/cross-protocol", "e2e/stress")) | not)
               | select(.job or .suite == "pynfs" or .suite == "pjdfstest" or .suite == "wpts" or .suite == "operator" or .suite == "e2e"
                 or .suite == "smbtorture" or (.suite == "system" and .place != "dedicated")
@@ -236,6 +241,19 @@ jobs:
           sudo mkdir -p /tmp/dittofs-e2e
           sudo mount -o loop "$img" /tmp/dittofs-e2e
           sudo chmod 755 /tmp/dittofs-e2e
+
+      # The same for the server dt starts for pjdfstest, whose data is under
+      # the cell's results. lost+found goes, so the results hold only runs.
+      - name: Mount a journal-grade directory for the fixture server's data
+        if: matrix.suite == 'pjdfstest'
+        run: |
+          img="$RUNNER_TEMP/results.img"
+          truncate -s 12G "$img"
+          mkfs.ext4 -q -F "$img"
+          mkdir -p test/harness/results
+          sudo mount -o loop "$img" test/harness/results
+          sudo rmdir test/harness/results/lost+found
+          sudo chown "$(id -u):$(id -g)" test/harness/results
 
       - name: Install NFS client utilities
         if: contains(matrix.needs, 'nfs-client')

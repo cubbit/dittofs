@@ -526,7 +526,7 @@ suites:
     cmd: prove -v {test}
     dir: "{mount}"
     tests: "{tools}/pjdfstest/tests/*/*.t"
-    matrix: { profile: [badger-s3], nfs: ["3", "4", "4.1"] }
+    matrix: { profile: [badger, badger-s3], nfs: ["3", "4", "4.1"] }
     fixture:
       profile: "{profile}"
       nfs: { version: "{nfs}", options: "noac,sync,lookupcache=none" }
