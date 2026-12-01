@@ -21,8 +21,8 @@ import (
 func (c *chain) Pin(ctx context.Context, ns entity.NamespaceID) (transform.Attempt, error) {
 	// decision: the refusal is returned, not logged, since every put of the
 	// namespace pins and a log here would repeat once per write. Surfacing it
-	// once is the write path's that calls Pin, as a configuration health
-	// condition; revisit if that caller lands without one.
+	// once is the job of the write path that calls Pin, as a configuration
+	// health condition; revisit if that caller lands without one.
 	if c.encrypts(ns) && !slices.ContainsFunc(c.steps, func(t transform.Transform) bool { return t.Stage() == transform.StageEncrypt }) {
 		return nil, fmt.Errorf("chain: namespace %s: %w", ns, transform.ErrNoEncryptStage)
 	}

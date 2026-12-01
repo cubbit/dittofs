@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -398,7 +397,12 @@ func TestConcurrentCurrentAndGet(t *testing.T) {
 func encodings(secret []byte) map[string]string {
 	q := strconv.Quote(string(secret))
 	qq := strconv.Quote(q[1 : len(q)-1])
-	j, _ := json.Marshal(string(secret))
+	// slog's JSONHandler escapes otherwise than encoding/json (no HTML
+	// escapes, \b and \f as \u0008 and \u000c), so the needle is its own.
+	var jb bytes.Buffer
+	slog.New(slog.NewJSONHandler(&jb, nil)).Info("", "k", string(secret))
+	out := strings.TrimSpace(jb.String())
+	j := out[strings.Index(out, `"k":"`)+len(`"k":"`) : len(out)-len(`"}`)]
 	return map[string]string{
 		"raw":               string(secret),
 		"hex":               hex.EncodeToString(secret),
@@ -414,9 +418,7 @@ func encodings(secret []byte) map[string]string {
 		// text's quotes.
 		"quoted":       q[1 : len(q)-1],
 		"quoted twice": qq[1 : len(qq)-1],
-		// slog's JSONHandler escapes a string, and writes each invalid
-		// UTF-8 byte as U+FFFD, as encoding/json does.
-		"JSON-escaped": string(j[1 : len(j)-1]),
+		"JSON-escaped": j,
 	}
 }
 
@@ -668,7 +670,21 @@ func TestStatusUnknownThenRefused(t *testing.T) {
 func TestEncodingsFindATextHandlersKey(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	secret := []byte{0x07, 'a', 0x9f, ' ', 0x00, 'b', 0xff, '"'}
+	found := func(out string, secret []byte) bool {
+		for _, needle := range encodings(secret) {
+			if strings.Contains(out, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	handlers := map[string]func(*bytes.Buffer) slog.Handler{
+		"text": func(b *bytes.Buffer) slog.Handler { return slog.NewTextHandler(b, nil) },
+		"JSON": func(b *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(b, nil) },
+	}
+	// Bytes each handler escapes its own way: controls, HTML, a quote and
+	// invalid UTF-8.
+	secret := []byte{0x07, 'a', 0x9f, ' ', 0x00, 'b', 0xff, '"', '<', '&', '>', '\b', '\f'}
 	for name, write := range map[string]func(*slog.Logger){
 		"a []byte attribute": func(l *slog.Logger) { l.Info("m", "k", secret) },
 		"%s in a message":    func(l *slog.Logger) { l.Info(fmt.Sprintf("key %s", secret)) },
@@ -676,14 +692,27 @@ func TestEncodingsFindATextHandlersKey(t *testing.T) {
 		"%q in an attribute": func(l *slog.Logger) { l.Info("m", "k", fmt.Sprintf("key %q", secret)) },
 		"a string attribute": func(l *slog.Logger) { l.Info("m", "k", string(secret)) },
 	} {
-		var out bytes.Buffer
-		write(slog.New(slog.NewTextHandler(&out, nil)))
-		found := false
-		for _, needle := range encodings(secret) {
-			found = found || strings.Contains(out.String(), needle)
+		for h, handler := range handlers {
+			var out bytes.Buffer
+			write(slog.New(handler(&out)))
+			if !found(out.String(), secret) {
+				t.Errorf("%s through the %s handler: no form of encodings found the key in %q", name, h, out.String())
+			}
 		}
-		if !found {
-			t.Errorf("%s: no form of encodings found the key in %q", name, out.String())
+	}
+
+	// Random keys, as the leak test plants, written as a string attribute.
+	for i := range 2000 {
+		k := make([]byte, 32)
+		if _, err := rand.Read(k); err != nil {
+			t.Fatal(err)
+		}
+		for h, handler := range handlers {
+			var out bytes.Buffer
+			slog.New(handler(&out)).Info("m", "k", string(k))
+			if !found(out.String(), k) {
+				t.Fatalf("random key %d through the %s handler: no form of encodings found %x in %q", i, h, k, out.String())
+			}
 		}
 	}
 }
