@@ -148,12 +148,12 @@ func runStart(cmd *cobra.Command, _ []string) error {
 	if err := checkKV(cfg); err != nil {
 		return err
 	}
-	// The node's identity is read from every journal directory's node-id copy
-	// and node.id before anything is opened, a store with no directory
-	// included: a copy that cannot be read or does not parse, two that
-	// differ, or one that differs from node.id refuses the start, naming the
-	// directories, with every file as it was.
-	if cfg.Node.ID, err = bootstrap.NodeID(cfg); err != nil {
+	// The node-id copies are read before the store or any journal is opened,
+	// so a refusal over them leaves both as they were. It therefore comes
+	// before the start check's verdicts too: a copy that differs is reported
+	// even where the check would refuse, as it does devices that name
+	// different installations.
+	if _, err := bootstrap.NodeID(cfg); err != nil {
 		return fmt.Errorf("reading the node's identity: %w", err)
 	}
 	devices := make([]string, 0, len(cfg.Journals))

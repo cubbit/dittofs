@@ -9,6 +9,7 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -99,12 +100,50 @@ func (in twoDevices) namesBoth(t *testing.T, config, want string, before map[str
 		)
 	}
 
-	if after := snapshot(t, in.dir); !maps(before, after) {
-		t.Errorf(
-			"files under the installation changed by the refusal: %d before, %d after",
-			len(before),
-			len(after),
-		)
+	unchanged(t, in.dir, before)
+}
+
+// unchanged fails t unless every file under dir is byte-equal to before, a
+// snapshot of dir, naming the first path, in order, that was created, removed
+// or changed.
+func unchanged(t *testing.T, dir string, before map[string]string) {
+	t.Helper()
+
+	after := snapshot(t, dir)
+
+	paths := make([]string, 0, len(before)+len(after))
+	for path := range before {
+		paths = append(paths, path)
+	}
+
+	for path := range after {
+		if _, ok := before[path]; !ok {
+			paths = append(paths, path)
+		}
+	}
+
+	slices.Sort(paths)
+
+	for _, path := range paths {
+		was, had := before[path]
+		is, has := after[path]
+
+		what := ""
+
+		switch {
+		case !had:
+			what = "created"
+		case !has:
+			what = "removed"
+		case was != is:
+			what = "changed"
+		default:
+			continue
+		}
+
+		t.Errorf("the refusal %s %s, want every file under %s as it was", what, path, dir)
+
+		return
 	}
 }
 
@@ -194,13 +233,7 @@ func TestInitRowStartOnEmptyStorageCreatesNothing(t *testing.T) {
 	isEmpty(t, "first journal directory", first)
 	isEmpty(t, "second journal directory", second)
 
-	if after := snapshot(t, dir); !maps(before, after) {
-		t.Errorf(
-			"files under the installation changed by the refusal: %d before, %d after",
-			len(before),
-			len(after),
-		)
-	}
+	unchanged(t, dir, before)
 }
 
 // With the option, a start over empty storage and two journal directories
@@ -276,14 +309,13 @@ func TestInitRowNoCopyAndNoIdentityRefuses(t *testing.T) {
 
 	code, _, log := refusedWith(t, config)
 
-	// decision: this row is refused before the start reaches the copies,
-	// by the validation of the configuration: checkKV refuses an unset node
-	// id before any journal or the store is opened, so the refusal of the
-	// copies' own read ("no node-id copy and no node identity in the host
-	// file", pkg/bootstrap/nodeid.go) is never reached here. Assert that
-	// refusal; withdraw this for the copies' own once the start no longer
-	// runs that validation before it reads the node's identity from the
-	// copies.
+	// decision: this row passes on the refusal of the unset node.id, which
+	// checkKV gives before the start reads the copies, and not on the
+	// refusal RFC 13 §2.2 names for it, the copies' own read finding no copy
+	// and no identity ("no node-id copy and no node identity in the host
+	// file", pkg/bootstrap/nodeid.go), which no start reaches while node.id
+	// is required. Overturned when that requirement leaves the start: assert
+	// the read's refusal then.
 	if line := firstError(log); code == 0 ||
 		!strings.Contains(line, "node.id is not set") {
 		t.Errorf(
@@ -297,13 +329,7 @@ func TestInitRowNoCopyAndNoIdentityRefuses(t *testing.T) {
 	noFile(t, "node-id copy", filepath.Join(in.first, "node-id"))
 	noFile(t, "node-id copy", filepath.Join(in.second, "node-id"))
 
-	if after := snapshot(t, in.dir); !maps(before, after) {
-		t.Errorf(
-			"files under the installation changed by the refusal: %d before, %d after",
-			len(before),
-			len(after),
-		)
-	}
+	unchanged(t, in.dir, before)
 }
 
 // With the store's directory gone, as with its volume unmounted, a start
@@ -329,13 +355,7 @@ func TestInitRowStoreUnmountedReportsItLost(t *testing.T) {
 
 	noFile(t, "store directory", in.b.store)
 
-	if after := snapshot(t, in.dir); !maps(before, after) {
-		t.Errorf(
-			"files under the installation changed by the refusal: %d before, %d after",
-			len(before),
-			len(after),
-		)
-	}
+	unchanged(t, in.dir, before)
 }
 
 // A node-id copy that does not parse refuses the start, naming its
@@ -389,13 +409,7 @@ func TestInitRowBadCopyRefuses(t *testing.T) {
 				)
 			}
 
-			if after := snapshot(t, in.dir); !maps(before, after) {
-				t.Errorf(
-					"files under the installation changed by the refusal: %d before, %d after",
-					len(before),
-					len(after),
-				)
-			}
+			unchanged(t, in.dir, before)
 		})
 	}
 }
@@ -437,13 +451,7 @@ func TestInitRowLinkedCopyRefuses(t *testing.T) {
 		t.Errorf("node-id in %s after the refusal: link to %q, %v, want %q", in.second, got, err, target)
 	}
 
-	if after := snapshot(t, in.dir); !maps(before, after) {
-		t.Errorf(
-			"files under the installation changed by the refusal: %d before, %d after",
-			len(before),
-			len(after),
-		)
-	}
+	unchanged(t, in.dir, before)
 }
 
 // Two journal directories whose node-id copies differ, both well formed:
