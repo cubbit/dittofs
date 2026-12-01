@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -537,7 +536,7 @@ func renewals(rn *adaptertest.Runner) int {
 // passed, and every other SEQUENCE of the interval reads the status the claim
 // kept. The start state is the limiter's own, not a clock reading, so the
 // first SEQUENCE renews over a clock that has yet to move, and the claim at
-// 10 s is at the boundary: 9.999 s in nothing is due (RFC 21 section 3.1; RFC
+// 10 s is at the boundary: 9.999 s in nothing is due (RFC 21 section 5.1; RFC
 // 14 section 4.1). The renewal writes nothing, so no call but the renewals
 // reaches the service.
 func TestSequenceRenewsOncePerRenewalInterval(t *testing.T) {
@@ -594,7 +593,7 @@ func TestSequenceRenewsOncePerRenewalInterval(t *testing.T) {
 
 // The reply's status flags are the three the last renewal's status kept, each
 // carried alone, and a SEQUENCE within the interval serves the same bits with
-// no second renewal (RFC 8881 section 18.46.3; RFC 21 section 3.1).
+// no second renewal (RFC 8881 section 18.46.3; RFC 21 section 5.1).
 func TestSequenceAnswersTheStatusItKept(t *testing.T) {
 	const key = 1
 
@@ -663,7 +662,7 @@ func TestSequenceAnswersTheStatusItKept(t *testing.T) {
 
 // A renewal that answers the client stale ends its sessions; the SEQUENCE is
 // answered BADSESSION, no courtesy window, and the registry holds none of the
-// client afterwards (RFC 21 section 3.1).
+// client afterwards (RFC 21 section 5.1).
 func TestSequenceEndsTheClientWhenRenewAnswersStaleClient(t *testing.T) {
 	const key = 1
 
@@ -737,7 +736,7 @@ func TestAFailedRenewAfterTheVerdictFreesTheSlot(t *testing.T) {
 
 // A renewal that fails hands its claim back: the next SEQUENCE, with no whole
 // interval passing, renews again rather than wait the interval out past the
-// failure (RFC 21 section 3.1).
+// failure (RFC 21 section 5.1).
 func TestAFailedRenewGivesTheClaimBack(t *testing.T) {
 	const key = 1
 
@@ -777,12 +776,20 @@ func TestAFailedRenewGivesTheClaimBack(t *testing.T) {
 // The claim past the interval is one across the whole slot table: 64 SEQUENCEs
 // of one client crossing the interval together make a single Renew, the claim
 // taken under the registry's lock before the call it claims for, so slots
-// crossing beside a renewal in flight are served by it (RFC 21 section 3.1).
+// crossing beside a renewal in flight are served by it (RFC 21 section 5.1).
 func TestSequenceRenewsOncePastTheIntervalFromEverySlot(t *testing.T) {
 	const key = 1
 
 	clk := &clock{}
 	s := newSeqNodeClock(t, 64, false, clk)
+
+	// the first SEQUENCE renews, and the interval then passes on the clock:
+	// the 64 slots cross it, slot 0 on its second sequence ID.
+	if _, err := sequenceOn(t.Context(), s, s.sess, 0, 1); err != nil {
+		t.Fatalf("the first SEQUENCE answered %v, want NFS4_OK", err)
+	}
+
+	clk.advance(10 * time.Second)
 
 	hold := s.rn.Faults.Hold(vfs.OpRenew)
 
@@ -790,14 +797,19 @@ func TestSequenceRenewsOncePastTheIntervalFromEverySlot(t *testing.T) {
 
 	for slot := uint32(0); slot < 64; slot++ {
 		go func(slot uint32) {
+			seq := uint32(1)
+			if slot == 0 {
+				seq = 2
+			}
+
 			owner := new(resources.Buf)
-			s.sess.Begin(slot, 1, key, owner)
+			s.sess.Begin(slot, seq, key, owner)
 			r := s.seqRequest(new(protocol.Bound), key, owner)
 			r.Level = core.NeedsNegotiated
 
 			_, err := s.h.Sequence(context.Background(), r, sequenceArgs{
 				SessionID:  s.sess.ID,
-				SequenceID: 1,
+				SequenceID: seq,
 				SlotID:     slot,
 			})
 			if err != nil {
@@ -831,8 +843,8 @@ func TestSequenceRenewsOncePastTheIntervalFromEverySlot(t *testing.T) {
 		t.Fatal("the SEQUENCE whose renewal was held never answered")
 	}
 
-	if got := renewals(s.rn); got != 1 {
-		t.Fatalf("the crossing renewed the lease %d times, want the one claim", got)
+	if got := renewals(s.rn); got != 2 {
+		t.Fatalf("the first SEQUENCE and the crossing renewed the lease %d times, want 2", got)
 	}
 }
 
@@ -943,30 +955,52 @@ func TestSequenceKeepsTheNewerClaimsStatusOverASlowRenewal(t *testing.T) {
 	}
 }
 
-// slowFail is a service whose first Renew waits for the test and then fails
-// with a delay, a renewal that failed past the interval; every later Renew,
-// and every other call, goes to the service it wraps.
-type slowFail struct {
-	vfs.Service
+// A renewal that settles while the newer claim's is still out is answered the
+// status kept, which is none yet: its SEQUENCE carries no flags and shows no
+// instance, and the newer renewal's status is the one the next SEQUENCE reads
+// (RFC 8881 section 18.46.3).
+func TestSequenceSlowRenewalSettlingFirstServesNoFlags(t *testing.T) {
+	clk := &clock{}
+	s := newSeqNodeClock(t, 2, false, clk)
 
-	reached chan struct{}
-	release chan struct{}
-	calls   atomic.Int32
-}
+	slowHold, cancel, slow := heldClaim(t, s)
+	defer cancel()
 
-func (w *slowFail) Renew(
-	ctx context.Context,
-	c vfs.Call,
-	cl vfs.ClientID,
-) (vfs.ClientStatus, error) {
-	if w.calls.Add(1) > 1 {
-		return w.Service.Renew(ctx, c, cl)
+	clk.advance(10 * time.Second)
+
+	newer := s.rn.Faults.Hold(vfs.OpRenew)
+	newer.AnswerRenew(vfs.ClientStatus{AdminRevoked: true})
+
+	second := make(chan error, 1)
+
+	go func() {
+		_, err := sequenceOn(t.Context(), s, s.sess, 1, 1)
+		second <- err
+	}()
+
+	waitReached(t, newer)
+
+	// the slow renewal settles first: its status is not served, and nothing is
+	// kept for it.
+	slowHold.Release()
+
+	if err := waitDone(t, slow, "the SEQUENCE whose renewal was held first"); err != nil {
+		newer.Release()
+
+		t.Fatalf("the SEQUENCE whose renewal settled first answered %v, want NFS4_OK", err)
 	}
 
-	close(w.reached)
-	<-w.release
+	newer.Release()
 
-	return vfs.ClientStatus{}, &vfs.Delay{Cause: vfs.DelayConflict}
+	if err := waitDone(t, second, "the SEQUENCE of the newer claim"); err != nil {
+		t.Fatalf("the SEQUENCE of the newer claim answered %v, want NFS4_OK", err)
+	}
+
+	if flags, err := sequenceOn(t.Context(), s, s.sess, 1, 2); err != nil ||
+		flags != seqStatusAdminRevoked {
+		t.Errorf("the SEQUENCE after both settled answered flags %#x, %v, want %#x",
+			flags, err, seqStatusAdminRevoked)
+	}
 }
 
 // A renewal that fails after a newer claim was taken hands back its own claim
@@ -976,8 +1010,8 @@ func TestSequenceSlowFailedRenewalLeavesTheNewerClaim(t *testing.T) {
 	clk := &clock{}
 	s := newSeqNodeClock(t, 2, false, clk)
 
-	w := &slowFail{Service: s.h.VFS, reached: make(chan struct{}), release: make(chan struct{})}
-	s.h.VFS = w
+	hold := s.rn.Faults.Hold(vfs.OpRenew)
+	hold.Fail(&vfs.Delay{Cause: vfs.DelayConflict})
 
 	slow := make(chan error, 1)
 
@@ -986,21 +1020,17 @@ func TestSequenceSlowFailedRenewalLeavesTheNewerClaim(t *testing.T) {
 		slow <- err
 	}()
 
-	select {
-	case <-w.reached:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first renewal never arrived")
-	}
+	waitReached(t, hold)
 
 	clk.advance(10 * time.Second)
 
 	if _, err := sequenceOn(t.Context(), s, s.sess, 1, 1); err != nil {
-		close(w.release)
+		hold.Release()
 
 		t.Fatalf("the claim past the interval answered %v, want NFS4_OK", err)
 	}
 
-	close(w.release)
+	hold.Release()
 
 	if err := waitDone(t, slow, "the SEQUENCE whose renewal was held"); err == nil {
 		t.Fatal("the SEQUENCE whose renewal failed answered NFS4_OK, want its error")

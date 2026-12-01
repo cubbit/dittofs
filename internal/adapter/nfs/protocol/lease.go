@@ -48,6 +48,12 @@ type limiter struct {
 // Renew, and before the call it claims for: a renewal in flight already counts
 // on the reading. A claim answers the reading it took, at, which its Unclaim
 // or Settled hands back.
+//
+// Claim is SEQUENCE's: the limiter is the client's, kept until its lease ends,
+// but reached only through a *Session, so RENEW and the NFSv4.0 operations,
+// which have none, cannot reach it, and a SEQUENCE answered from the reply
+// cache never runs it and renews nothing. A caller without a session does not
+// reach for Claim: it calls Renew itself.
 func (s *Sessions) Claim(sess *Session) (owed bool, at time.Duration, kept *vfs.ClientStatus) {
 	now := s.clk.Elapsed()
 
@@ -83,9 +89,13 @@ func (s *Sessions) Unclaim(sess *Session, at time.Duration) {
 // completion and settles after it shows the instance still owed, and the
 // client is not told to reclaim it again. A status that asks for a reclaim
 // still clears the client's accepted mark: a new grace instance is completed
-// with a fresh RECLAIM_COMPLETE. A renewal whose claim at a newer one took
-// over while it was out keeps nothing and clears no mark: it answers its own
-// request alone, and the newer claim's status stands.
+// with a fresh RECLAIM_COMPLETE. A renewal whose claim a newer one took over
+// while it was out keeps nothing, clears no mark and shows nothing of its own:
+// it answers the status kept, the newer claim's, which is nil while that claim
+// is unsettled and the client has none yet, so the reply carries no flags. An
+// instance its status showed would be added to the session while the accepted
+// mark stays with the newer claim, and the client's next RECLAIM_COMPLETE
+// would be answered as already complete with the instance still owed.
 func (s *Sessions) Settled(
 	sess *Session,
 	at time.Duration,
@@ -96,16 +106,16 @@ func (s *Sessions) Settled(
 	lim.mu.Lock()
 	defer lim.mu.Unlock()
 
+	if lim.last.Load() != int64(at) {
+		return lim.kept.Load()
+	}
+
 	if st.ReclaimNeeded {
 		if rest := without(st.Reclaim, lim.done); len(rest) != len(st.Reclaim) {
 			cp := *st
 			cp.Reclaim, cp.ReclaimNeeded = rest, len(rest) > 0
 			st = &cp
 		}
-	}
-
-	if lim.last.Load() != int64(at) {
-		return st
 	}
 
 	if st.ReclaimNeeded {

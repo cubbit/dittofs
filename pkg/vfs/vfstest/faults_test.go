@@ -326,3 +326,60 @@ func TestHoldEndsWithTheCallsContext(t *testing.T) {
 		t.Error("the Create whose context ended did not reach inner")
 	}
 }
+
+// A held Renew answers what its hold says once released: the status the test
+// scripted, or the error, in inner's place, and inner is never reached.
+func TestHoldEndsInAnArmedAnswerOrError(t *testing.T) {
+	st := vfs.ClientStatus{AdminRevoked: true}
+
+	for name, arm := range map[string]func(*vfstest.Hold){
+		"answer": func(h *vfstest.Hold) { h.AnswerRenew(st) },
+		"error":  func(h *vfstest.Hold) { h.Fail(errFault) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			inner := vfstest.Faults(vfstest.Null{})
+			reach := inner.Hold(vfs.OpRenew)
+			reach.Release()
+			s := vfstest.Faults(inner)
+			h := s.Hold(vfs.OpRenew)
+			arm(h)
+
+			type res struct {
+				st  vfs.ClientStatus
+				err error
+			}
+
+			done := make(chan res, 1)
+
+			go func() {
+				got, err := s.Renew(t.Context(), vfs.Call{}, 0)
+				done <- res{got, err}
+			}()
+
+			select {
+			case <-h.Reached():
+			case <-time.After(backstop):
+				t.Fatal("the held Renew never arrived")
+			}
+
+			h.Release()
+
+			select {
+			case got := <-done:
+				if name == "answer" && (got.err != nil || !got.st.AdminRevoked) {
+					t.Errorf("the held Renew answered %+v, %v, want %+v", got.st, got.err, st)
+				}
+
+				if name == "error" && !errors.Is(got.err, errFault) {
+					t.Errorf("the held Renew answered %v, want the armed error", got.err)
+				}
+			case <-time.After(backstop):
+				t.Fatal("the released Renew never returned")
+			}
+
+			if reached(reach) {
+				t.Error("the held Renew reached inner, want the armed answer in its place")
+			}
+		})
+	}
+}

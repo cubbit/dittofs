@@ -238,8 +238,8 @@ func (h *Handlers) fromProposal(
 // refusal for the pool is answered before the client record is touched, then
 // confirms the proposal and writes the record's sequence ID and reply, and
 // ends the session again on any failure before the record is written, which
-// returns its charge. Once the record holds the reply the session stays: a
-// replay finds it there.
+// returns its charge and the limiter the session made. Once the record holds
+// the reply the session stays: a replay finds it there.
 func (h *Handlers) build(
 	ctx context.Context,
 	r *core.Request,
@@ -258,7 +258,7 @@ func (h *Handlers) build(
 
 	next, err := h.next(b.rec, a.Sequence, ok)
 	if err != nil {
-		h.Sessions.End(sess.ID)
+		h.Sessions.Abort(sess.ID)
 
 		return createSessionRes{}, false, err
 	}
@@ -268,7 +268,7 @@ func (h *Handlers) build(
 	if b.proposal != nil {
 		again, err := h.confirm(ctx, r, cl, b)
 		if err != nil || again {
-			h.Sessions.End(sess.ID)
+			h.Sessions.Abort(sess.ID)
 
 			return createSessionRes{}, again, err
 		}
@@ -276,7 +276,7 @@ func (h *Handlers) build(
 
 	stored, err := h.VFS.AddSession(ctx, r.Call, cl, b.prev, next)
 	if err != nil {
-		h.Sessions.End(sess.ID)
+		h.Sessions.Abort(sess.ID)
 
 		return createSessionRes{}, errors.Is(
 			err,

@@ -5,7 +5,8 @@ import (
 	"time"
 )
 
-// The host clock's elapsed read counts from its own origin and never falls:
+// The host clock's elapsed read counts from its origin, the one every clock
+// shares, a zero one included, and never falls:
 // it is the reading the lease limiter charges on, and a reading that sat
 // still or went backwards would renew each client's lease once and never
 // again. No wall wait proves it: an origin an hour back answers one bounded
@@ -13,7 +14,12 @@ import (
 func TestHostClockElapsedCountsFromItsOrigin(t *testing.T) {
 	const back = time.Hour
 
-	c := hostClock{origin: time.Now().Add(-back)}
+	saved := hostOrigin
+	hostOrigin = time.Now().Add(-back)
+
+	defer func() { hostOrigin = saved }()
+
+	c := hostClock{}
 
 	first := c.Elapsed()
 	if first < back || first > back+time.Minute {
