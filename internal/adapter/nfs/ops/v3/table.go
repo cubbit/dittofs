@@ -2,7 +2,7 @@
 // 21 section 11).
 package v3
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go fsstat.go fsinfo.go pathconf.go
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -32,7 +32,11 @@ func Table(h *Handlers) *core.OpTable {
 	setattr := core.Row[setattr3Args, setattr3Res](procSetattr, "SETATTR", core.NeedsNothing, h.setattr,
 		core.Hooks[setattr3Args]{Handle: func(a *setattr3Args) (vfs.Handle, bool) { return a.Object.handle() }})
 	setattr.Cacheable = true
-	rows := []*core.Op{nullRow, getattr, setattr}
+	fsroot := core.Hooks[fsroot3Args]{Handle: func(a *fsroot3Args) (vfs.Handle, bool) { return a.Object.handle() }}
+	fsstat := core.Row[fsroot3Args, fsstat3Res](procFsstat, "FSSTAT", core.NeedsNothing, h.fsstat, fsroot)
+	fsinfo := core.Row[fsroot3Args, fsinfo3Res](procFsinfo, "FSINFO", core.NeedsNothing, h.fsinfo, fsroot)
+	pathconf := core.Row[fsroot3Args, pathconf3Res](procPathconf, "PATHCONF", core.NeedsNothing, h.pathconf, fsroot)
+	rows := []*core.Op{nullRow, getattr, setattr, fsstat, fsinfo, pathconf}
 	for _, r := range rows {
 		r.Versions = core.Range{First: wire.VersNFS3, Last: wire.VersNFS3}
 	}
