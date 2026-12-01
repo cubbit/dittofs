@@ -38,7 +38,8 @@ func Fuzz[R, M any](f *testing.F, target Target[R, M]) {
 // inFuzzWorker reports whether this process is the one the Go toolchain
 // started to run inputs: it is started with -test.fuzzworker, which the
 // testing package registers as a flag, so the flag's value is read rather than
-// the argument list.
+// the argument list. Its true branch is exercised only by running the real
+// fuzz worker: a unit test cannot be one.
 func inFuzzWorker() bool {
 	f := flag.Lookup("test.fuzzworker")
 

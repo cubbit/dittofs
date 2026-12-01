@@ -143,6 +143,14 @@ func (m *Model) Reserve(tag shareTag, n int64, writes int, err error) (*Reserved
 // ErrReservationExhausted when it no longer holds a version or the record
 // bytes of the write. Between what surely fits and what surely does not, the
 // record's landing decides and either answer is the journal's.
+//
+// decision: the write's draw of a reservation version is counted only for an
+// accepted write. Unverified: whether a reserved write the spare pool refuses
+// after its draw (the target retries it) burns a held version beyond the one
+// the retry takes; the reservation draws its version from the counter and its
+// own count before the roll, but whether that roll can find the held spares
+// short is not shown by the code. A deterministic fault on a reservation
+// write that draws and then refuses for want of a spare would verify it.
 func (m *Model) ReservationWrite(r *Reserved, id fileID, off int64, p []byte, mtime int64, v version, err error) error {
 	const op = "reservation write"
 	if cancelled(err) {

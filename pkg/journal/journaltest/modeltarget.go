@@ -419,12 +419,17 @@ type spareRetry struct {
 // versions it spent are the target's to report. The counter is read around
 // one attempt, which attributes its moves to that attempt only while no other
 // call draws a version meanwhile, as in a model run, whose steps go one at a
-// time and whose journal draws no version in the background.
+// time and whose journal draws no version in the background. Withdraw it if
+// a draw can happen in the background during a step.
 func (h spareRetry) retry(op func() error) error {
 	return h.f.RetrySpare(func() error {
 		before := h.f.J.NextVersion()
 		err := op()
 		if after := h.f.J.NextVersion(); spareRefusal(err) && after.Counter > before.Counter {
+			if after.Counter-before.Counter > 1 {
+				// A plain error ends the retry and reaches the model as the call's.
+				return fmt.Errorf("journaltest: multi-version burn: an attempt refused for want of a spare spent %d versions, want at most the one it draws", after.Counter-before.Counter)
+			}
 			*h.spent = journal.Version{Counter: after.Counter - 1}
 		}
 		return err

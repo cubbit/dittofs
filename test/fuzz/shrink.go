@@ -54,8 +54,8 @@ func executeShrinking[R, M any](t *testing.T, target Target[R, M], program Progr
 	}
 
 	if inWorker {
-		return fmt.Errorf("%w\n\nfuzz: %s: not shrunk in the fuzz worker (Go limits one input to 10 s); replay the saved crasher with go test -run=%s/<its file name> to shrink it",
-			err, target.Name, t.Name())
+		return fmt.Errorf("%w\n\nfuzz: %s: not shrunk in the fuzz worker (Go limits one input to 10 s); replay with go test -run=%s (go test -run=%s/<file name> for a saved crasher) to shrink it",
+			err, target.Name, t.Name(), t.Name())
 	}
 
 	var smallest error

@@ -272,7 +272,17 @@ func TestASpentVersionCountsAgainstTheLimit(t *testing.T) {
 	if got := m.Issued(); got != ver(2) {
 		t.Fatalf("Issued after spending 2: got %v, want 2", got)
 	}
-	diverged(t, m.WriteAt(shareA, fid(1), 4, fill('B', 4), 0, ver(3), nil))
 	ok(t, m.WriteAt(shareA, fid(1), 4, fill('B', 4), 0, journal.Version{}, noVersions()))
 	diverged(t, m.Spent(ver(3)))
+}
+
+// A spent version that leaves one below the limit leaves a write its version:
+// the model accepts the write and refuses a refusal.
+func TestASpentVersionBelowTheLimitLeavesAWriteItsVersion(t *testing.T) {
+	m := New()
+	ok(t, m.WriteAt(shareA, fid(1), 0, fill('A', 4), 0, ver(1), nil))
+	ok(t, m.SetVersionLimit(ver(4), nil))
+	ok(t, m.Spent(ver(2)))
+	diverged(t, m.WriteAt(shareA, fid(1), 4, fill('B', 4), 0, journal.Version{}, noVersions()))
+	ok(t, m.WriteAt(shareA, fid(1), 4, fill('B', 4), 0, ver(3), nil))
 }

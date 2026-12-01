@@ -282,9 +282,11 @@ func paramsOf(o jop) []fuzz.Param {
 }
 
 // maxRestartsPerInput is the most crash and reopen steps of one input that
-// restart the journal. One restart costs about as much as eighteen writes, so
-// eight of them with 56 writes after stay a fraction of a second of CPU, a
-// small part of the worker's limit even under coverage instrumentation.
+// restart the journal. A restart costs more as the journal holds more
+// segments: about 34 ms on a seven-step prelude and about 160 ms on a
+// twenty-seven-step state, so eight of them are about 1.3 s plain and about
+// 4 s under coverage instrumentation, against the worker's limit of 10 s.
+// The margin is nearer 2.5x than 8x: do not raise the cap on a smaller figure.
 const maxRestartsPerInput = 8
 
 // decision: no op advances the injected clock, so SyncBound never fires and
@@ -328,10 +330,11 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			// maxRestartsPerInput times; every later crash or reopen step is
 			// skipped. Go's fuzz worker kills an input that runs past 10
 			// seconds, each restart reopens every segment (as much work as
-			// eighteen plain steps), and the fuzzer mutates runs of dozens of crash steps; a skipped
-			// step costs nothing and leaves every input valid. Withdraw it if
-			// the toolchain lifts the per-input limit, or if opening a
-			// journal gets cheap enough that 64 restarts fit well inside it.
+			// eighteen plain steps), and the fuzzer mutates runs of dozens of
+			// crash steps; a skipped step costs nothing and leaves every input
+			// valid. Withdraw it if the toolchain lifts the per-input limit, or
+			// if opening a journal gets cheap enough that 64 restarts fit well
+			// inside it.
 			w.run.LimitRestarts(maxRestartsPerInput)
 		},
 		Compare: func(_ fuzz.Step, _ fuzz.Result, w *world, _ *model.Model) error {
@@ -810,7 +813,9 @@ extents(share=1, file=1)`,
 
 // restartCapSeeds join journalSeeds below: runs of restart steps longer than
 // maxRestartsPerInput, which the run skips past the cap. The second is the
-// input that once ran the worker out of time, as its trace printed it.
+// input that once ran the worker out of time, as its trace printed it. The
+// text seed is the durable form: the committed binary seed 0aa1cb113f76bb62 is
+// re-encoded whenever the op table moves.
 var restartCapSeeds = []string{
 	`write(share=0, file=0, off=0, len=2048, pattern=0x41)
 write(share=1, file=1, off=0, len=2048, pattern=0x42)

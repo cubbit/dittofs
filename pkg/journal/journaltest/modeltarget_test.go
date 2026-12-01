@@ -106,6 +106,8 @@ func TestAFailedOpenIsAReopenError(t *testing.T) {
 type spendOnce struct {
 	*fixtureTarget
 	armed bool
+	// draws is how many versions the armed attempt draws before it is refused.
+	draws int
 }
 
 func (x *spendOnce) Share(i int) model.Handle {
@@ -121,8 +123,10 @@ func (h spendingHandle) WriteAt(ctx context.Context, id journal.FileID, off int6
 	err = h.retry(func() error {
 		if h.x.armed {
 			h.x.armed = false
-			if _, err := h.f.J.Draw(); err != nil {
-				return err
+			for range max(h.x.draws, 1) {
+				if _, err := h.f.J.Draw(); err != nil {
+					return err
+				}
 			}
 			return &journal.NoSpaceError{Limit: journal.LimitSpare, Missing: 1, Unit: journal.UnitSegments}
 		}
@@ -163,5 +167,25 @@ func TestARetriedAttemptsSpentVersionCountsAgainstTheLimit(t *testing.T) {
 	}
 	if err := r.Step(model.Step{Op: model.OpDraw}); err != nil {
 		t.Fatalf("a draw after the spent version: %v, want the limit's refusal and the counter one above it", err)
+	}
+}
+
+// An attempt refused for want of a spare has spent at most the one version
+// the journal draws per call. One that spent two is the journal breaking its
+// own rule, and the step fails naming it rather than the model absorbing the
+// burn.
+func TestARefusedAttemptThatSpentTwoVersionsFailsTheStep(t *testing.T) {
+	open, _ := ModelTargets(t)
+	tgt, done, err := open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer done()
+	x := &spendOnce{fixtureTarget: tgt.(*fixtureTarget), armed: true, draws: 2}
+	r := model.StartRun(t.Context(), x, model.New(), false)
+
+	err = r.Step(model.Step{Op: model.OpWrite, Len: 8, Byte: 1})
+	if err == nil || !strings.Contains(err.Error(), "multi-version burn") {
+		t.Fatalf("a refused attempt that drew two versions: got %v, want a failure naming the multi-version burn", err)
 	}
 }

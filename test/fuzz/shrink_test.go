@@ -69,7 +69,7 @@ func TestTheFuzzWorkerReportsAFailureUnshrunk(t *testing.T) {
 		"invariant: value 3 is over 1",
 		"seed: fuzz.Seed(target, `write(v=1)\nwrite(v=3)`",
 		"not shrunk in the fuzz worker",
-		"go test -run="+t.Name(),
+		"replay with go test -run="+t.Name()+" (go test -run="+t.Name()+"/<file name> for a saved crasher)",
 	)
 	if strings.Contains(err.Error(), "shrunk from") {
 		t.Errorf("failure:\n%v\nwas shrunk in the worker", err)

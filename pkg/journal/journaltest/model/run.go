@@ -221,7 +221,7 @@ func RunDataPath(ctx context.Context, tgt Target, steps []Step) error {
 }
 
 // LimitRestarts caps the crash and reopen steps that restart the journal at
-// n: once n have, a further one does nothing, as an idle restart does, so
+// n: once n have, a further one restarts nothing, as an idle restart does, so
 // the model and the journal stay in step and Skipped reports it. Zero, the
 // default, is no limit.
 func (r *Run) LimitRestarts(n int) { r.maxRestarts = n }
