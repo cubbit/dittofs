@@ -65,6 +65,10 @@ func TestReadVars(t *testing.T) {
 			Target{}, envEndpoint + ` "https:s3.example.com" is not an https URL`},
 		{"an https URL with an empty host", func() map[string]string { m := without(envEndpoint); m[envEndpoint] = "https:///"; return m }(),
 			Target{}, envEndpoint + ` "https:///" is not an https URL`},
+		{"an https URL with a port and no host name", func() map[string]string { m := without(envEndpoint); m[envEndpoint] = "https://:443"; return m }(),
+			Target{}, envEndpoint + ` "https://:443" is not an https URL`},
+		{"an https URL with user info and a port and no host name", func() map[string]string { m := without(envEndpoint); m[envEndpoint] = "https://@:443"; return m }(),
+			Target{}, envEndpoint + ` "https://@:443" is not an https URL`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := readVars(func(k string) string { return c.vars[k] }, time.Hour)

@@ -246,7 +246,7 @@ func readVars(lookup func(string) string, timeout time.Duration) (Target, error)
 			return Target{}, fmt.Errorf("%s is set but %s is not", envEndpoint, v.name)
 		}
 	}
-	if u, err := url.Parse(t.Endpoint); err != nil || u.Scheme != "https" || u.Host == "" {
+	if u, err := url.Parse(t.Endpoint); err != nil || u.Scheme != "https" || u.Hostname() == "" {
 		return Target{}, fmt.Errorf("%s %q is not an https URL with a host: a production run signs its requests and sends its data over it", envEndpoint, t.Endpoint)
 	}
 	if strings.HasPrefix(t.Bucket, testPrefix) {

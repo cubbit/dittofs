@@ -267,7 +267,9 @@ func (noRegionFilter) before(req *http.Request, _, _ string) (*http.Request, *ht
 func (noRegionFilter) after(resp *http.Response) (*http.Response, error) { return resp, nil }
 
 // On a service that ignores the region filter, the sweep keeps an old
-// leftover in another region and deletes the one in the target's.
+// leftover in another region and deletes the one in the target's. On
+// LocalStack only: noRegionFilter drops the bucket-region query from a
+// signed request, which a service that checks signatures refuses.
 func TestSweepKeepsALeftoverInAnotherRegion(t *testing.T) {
 	target := Emulator(t)
 	ft, tr := faulted(t, target)
@@ -279,6 +281,7 @@ func TestSweepKeepsALeftoverInAnotherRegion(t *testing.T) {
 	createBucket(t, target, here)
 	createBucket(t, elsewhere, there)
 	waitListed(t, target.Admin, prefix, here)
+	waitListed(t, target.Admin, prefix, there)
 	tr.Inject(Rule{Op: "ListBuckets"}, noRegionFilter{})
 
 	if err := sweep(t.Context(), ft.Admin, target.Region, own, prefix, time.Now().Add(time.Hour)); err != nil {
