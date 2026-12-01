@@ -688,3 +688,27 @@ func TestRotateDataKeyRefusesAKeyDestroyedMidWrite(t *testing.T) {
 		t.Errorf("data-key rows after the refused rotation = %x, want only %x destroyed", got, id)
 	}
 }
+
+// A rotation whose records cannot be read is ErrMaterialUnavailable alone,
+// carrying the view's error, as a read of the same records is. A rotation that
+// returns the view's error unclassified fails here.
+func TestARotationOverUnreadableRecordsIsUnavailable(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := &faultyLoad{Records: keystest.NewRecords()}
+	f := newWriterFixture(t, records, Deps{Store: testStore})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+
+	records.fail.Store(true)
+	_, rotateErr := f.p.RotateDataKey(ctx, ns)
+	_, getErr := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "absent"})
+	for name, err := range map[string]error{"RotateDataKey": rotateErr, "Get": getErr} {
+		if !isOnly(err, keys.ErrMaterialUnavailable) || !errors.Is(err, errOutage) {
+			t.Errorf("%s over records that cannot be read = %v, want ErrMaterialUnavailable alone and the outage", name, err)
+		}
+	}
+}

@@ -25,7 +25,8 @@ import (
 // A namespace with no data key, a non-encrypting one, is ErrUnknownMaterial
 // and gains none; one whose data key is destroyed is ErrMaterialDestroyed and
 // its record stays destroyed; with the key-file escrow gate shut it is
-// ErrNotEscrowed. Each is refused before any wrap when the records show it
+// ErrNotEscrowed; records that cannot be read are ErrMaterialUnavailable, as a
+// read classes them. Each is refused before any wrap when the records show it
 // at the call; a data key destroyed after that is refused by the write, its
 // wrap counted, as the wrap count allows. A new wrap that does not open to its
 // key is ErrMaterialUnavailable and writes no record; under a key file its
@@ -33,7 +34,7 @@ import (
 func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (keys.MaterialID, error) {
 	rows, err := p.records.Load(ctx, ns)
 	if err != nil {
-		return keys.MaterialID{}, fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		return keys.MaterialID{}, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
 	}
 	if _, err := currentOf(ns, newSet(rows, nil), keys.KindDataKey); err != nil {
 		return keys.MaterialID{}, err
