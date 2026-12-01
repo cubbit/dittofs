@@ -60,7 +60,8 @@ type writers struct {
 // lock takes ns's lock, or returns ctx's error once it ends first.
 func (w *writers) lock(ctx context.Context, ns entity.NamespaceID) (unlock func(), err error) {
 	// A select with both cases ready picks either, so an ended ctx is
-	// checked first and never takes the lock.
+	// checked first; a ctx ending after the check can still take the lock,
+	// and the first step under it ends the write at once.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -237,7 +238,11 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 				// moves the bucket one ahead, so only a bucket at most
 				// maxAhead ahead is taken; one further ahead came by another
 				// way and is refused, or a single version near the last
-				// sequence would end every key write of the namespace.
+				// sequence would end every key write of the namespace. A
+				// namespace whose writers crash more than maxAhead times
+				// between a put and its commit is refused for good too,
+				// until a rotation of its export key starts a new generation
+				// or an operator repairs it.
 				// Refuse here too once a recovery import or a move can put
 				// another installation's versions in the bucket.
 				r, adopted = f, true

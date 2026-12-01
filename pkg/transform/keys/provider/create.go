@@ -135,8 +135,9 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 	// A creation that raced this one and committed first is answered as a
 	// repeat is, without reading the bucket. So if this creation's own put
 	// timed out and then landed after the winner's read-back, its object,
-	// never committed, stays in the bucket in place of the winner's until the
-	// next key write of ns repairs it.
+	// never committed, stays in the bucket in place of the winner's until a
+	// later key write of ns, such as a rotation, repairs it, logging it at
+	// Error as an object it cannot authenticate.
 	if errors.Is(err, errCreated) {
 		return nil
 	}
