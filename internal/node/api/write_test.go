@@ -73,6 +73,57 @@ func one(role entity.APIRole) (func(*http.Request) (auth.Caller, error), entity.
 
 func knobAt(id string) string { return "/api/v1/knobs/" + id }
 
+// A write the store does not answer is answered 503 unavailable with
+// Retry-After once the call's bound has passed, and its context ends: the
+// store's commit, which here waits on that context alone, returns, so the
+// call gives its slot back with the store still unanswering, and nothing is
+// committed. The same request, once the store answers, commits. Catches a
+// call that waits on a dead store for as long as the store keeps it, and a
+// call answered at its bound whose work is left running.
+func TestWriteTheStoreDoesNotAnswerIsRefusedAtItsBound(t *testing.T) {
+	disk := newOnDisk(t)
+	caller, _ := one(entity.RoleOperator)
+	bound := sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	s := serve(t, caller, disk.use, func(d *api.Deps) { d.Bound = bound.After })
+	id := uuid.NewString()
+	sched, err := sim.NewSchedule(1, nil, sim.Rule{Op: kvtest.OpUpdate, Key: "*", Action: sim.FaultAction{Err: kvtest.ErrUnanswered}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk.fault.SetFault(sched)
+	t.Cleanup(func() { disk.fault.SetFault(nil) })
+	put := func() <-chan reply {
+		return s.async(t, http.MethodPut, knobAt(id), `{"spec":{"value":"on"}}`, "If-None-Match", "*", "Idempotency-Key", "k1")
+	}
+	ch := put()
+	eventually(t, "the write's bound is armed", func() bool { return bound.Pending() == 1 })
+	bound.Advance(8 * time.Second)
+	var r reply
+	select {
+	case r = <-ch:
+	// No clock reaches a call that never answers, so this bounded wait is
+	// the assertion.
+	case <-time.After(10 * time.Second):
+		t.Fatal("PUT with the store unanswering: no answer once 8 s passed on the bound's clock, want 503 unavailable")
+	}
+	if r.status != http.StatusServiceUnavailable || r.problem(t).Code != apiv1.CodeUnavailable || r.header.Get("Retry-After") != "1" {
+		t.Fatalf("PUT with the store unanswering: answered %d %s Retry-After %q, want 503 unavailable with Retry-After 1", r.status, r.body, r.header.Get("Retry-After"))
+	}
+	eventually(t, "the refused write gives its slot back with the store still unanswering", func() bool {
+		return sample(t, s.reg, "dittofs_api_calls_in_flight", nil) == 0
+	})
+	if got := s.knob(t, id); got.Generation != 0 {
+		t.Errorf("knob after the write refused at its bound: %+v, want none", got)
+	}
+	disk.fault.SetFault(nil)
+	if r := <-put(); r.status != http.StatusOK {
+		t.Fatalf("the same PUT once the store answers: answered %d %s, want 200", r.status, r.body)
+	}
+	if got := s.knob(t, id); got.Generation == 0 {
+		t.Errorf("knob after the retried write: %+v, want it written", got)
+	}
+}
+
 // audits is every audit record the store holds, in store-time order.
 func (s *served) audits(t *testing.T) []entity.AuditRecord {
 	t.Helper()
