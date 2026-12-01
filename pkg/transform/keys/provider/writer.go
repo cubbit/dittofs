@@ -34,8 +34,7 @@ var (
 	// already holds the key lock's sequence: there is nothing to put.
 	errCurrent = errors.New("provider: the keys object is current")
 	// errKeysObjectAhead refuses a write whose bucket holds a version under
-	// the current export key more than maxAhead above the key lock. A
-	// change installing a new export key writes over it.
+	// the current export key more than maxAhead above the key lock.
 	errKeysObjectAhead = errors.New("provider: the keys object is further ahead of the key lock than lost commits leave it")
 )
 
@@ -103,9 +102,9 @@ func realAfter(d time.Duration) <-chan struct{} {
 // bucket behind the lock first puts the committed records again, at the next
 // sequence. A bucket ahead of the lock by at most maxAhead is a lost commit's
 // put, and its sequence is taken as the lock's; one further ahead is refused
-// with errKeysObjectAhead, unless the change installs a new export key, which
-// writes over it at the lock's next sequence. A put or read that fails is tried again, waiting from 1 s up to
-// 5 minutes between tries, until it succeeds or ctx ends, and a pass another
+// with errKeysObjectAhead, naming the namespace and putting nothing. A put or
+// read that fails is tried again, waiting from 1 s up to 5 minutes between
+// tries, until it succeeds or ctx ends, and a pass another
 // writer overtook starts again. A bucket error that cannot clear by itself or
 // by an operator, ErrInvalid among them, ends the write at once. A failure
 // anywhere before the commit leaves the change uncommitted, and the next writer
@@ -229,14 +228,10 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 				// maxAhead ahead is taken; one further ahead came by another
 				// way and is refused, or a single version near the last
 				// sequence would end every key write of the namespace.
-				// A change that installs a new export key writes over it
-				// at the lock's next sequence instead: its version, under
-				// a newer export key, outranks any under the old one, so a
-				// rotation recovers the namespace. Refuse here too once a
-				// recovery import or a move can put another installation's
-				// versions in the bucket.
+				// Refuse here too once a recovery import or a move can put
+				// another installation's versions in the bucket.
 				r, adopted = f, true
-			case f > r && next.ID == cur.ID:
+			case f > r:
 				return 0, nil, fmt.Errorf("%w: namespace %s, object at %d, key lock at %d", errKeysObjectAhead, ns, f, r)
 			}
 			// A namespace with no export key committed has no version to

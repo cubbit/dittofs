@@ -311,8 +311,9 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
      namespace, or at `Warn` when it names another export-key row the namespace holds, when it
      does not decode or its MAC does not verify, so a version this writer cannot authenticate is
      taken as lagging and step 2's repair puts over it, and no planted sequence is ever adopted.
-  2. In `Update`, read the recorded sequence `r`. If `f > r`, a claim's commit was lost after its
-     put landed, the one way the bucket gets ahead in v1.1: take `f` as `r`. If `f < r`, a put
+  2. In `Update`, read the recorded sequence `r`. If `r < f <= r + 16`, a claim's commit was lost
+     after its put landed, the one way the bucket gets ahead in v1.1: take `f` as `r`. Further
+     ahead, refuse, naming the namespace and putting nothing. If `f < r`, a put
      landed late or a writer died after its claim: run a pass with an empty change first, which
      puts the whole object of the committed records at `r + 1` (R10), then go on in the same
      pass with `f = r + 1`, so the change claims `r + 2`: starting again, without reading again.
@@ -328,14 +329,16 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
      record becomes current before the put (R8).
   4. `PutControl` the object, retrying with backoff on `Deps.After`, doubling from 1 s to the
      check period, until it succeeds or the context ends (R9); an error RFC 4 §4.8 does not retry,
-     `ErrInvalid` or a local failure, ends the write at once. Before each retry, re-read the
+     `ErrInvalid`, `ErrMalformed` or a local failure, ends the write at once, and `ErrDenied` is
+     retried. Before each retry, re-read the
      recorded sequence: once another writer has moved it past `r + 1`, drop this put and start
      again from 1, so a stale put never retries over a newer one.
   5. `GetControl` again and require the bytes this writer put (R11): a claim whose commit was
      lost lets a second writer claim and put the same sequence, so the sequence alone does not
      show this writer's put landed. Anything else re-reads the recorded sequence: moved past
-     `r + 1`, start again from 1 at once; still `r + 1`, wait as step 4 does, then start again; an
-     error RFC 4 §4.8 does not retry, `ErrInvalid` or a local failure, ends the write at once.
+     `r + 1`, start again from 1 at once; still `r + 1`, wait as step 4 does, then start again,
+     `ErrNotFound` included; an error RFC 4 §4.8 does not retry, `ErrInvalid`, `ErrMalformed` or a
+     local failure, ends the write at once.
   6. In `Update`, require the recorded sequence to still be `r + 1` and write the change; another
      writer having moved it starts again from 1, recomputing the change against what is then
      current.
