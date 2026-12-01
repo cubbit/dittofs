@@ -88,11 +88,11 @@ vfs: call spans what cannot be spanned: namespace -> NFS3ERR_SERVERFAULT
 vfs: call spans what cannot be spanned: share -> NFS3ERR_XDEV
 vfs: call spans what cannot be spanned: project -> NFS3ERR_XDEV
 vfs: call spans what cannot be spanned: other shard -> NFS3ERR_SERVERFAULT
-vfs: not a directory: the symbolic link a handle names -> NFS3ERR_NOTDIR
-vfs: not a directory: the file a handle names -> NFS3ERR_NOTDIR
-vfs: arguments cannot be honoured as given: the symbolic link a handle names -> NFS3ERR_INVAL
-vfs: arguments cannot be honoured as given: the file a handle names -> NFS3ERR_INVAL
-vfs: is a directory: the file a handle names -> NFS3ERR_ISDIR
+vfs: not a directory: the symbolic link the call acts on -> NFS3ERR_NOTDIR
+vfs: not a directory: the file the call acts on -> NFS3ERR_NOTDIR
+vfs: arguments cannot be honoured as given: the symbolic link the call acts on -> NFS3ERR_INVAL
+vfs: arguments cannot be honoured as given: the file the call acts on -> NFS3ERR_INVAL
+vfs: is a directory: the file the call acts on -> NFS3ERR_ISDIR
 core: operation not supported -> PROC_UNAVAIL -> core: operation not supported
 core: version not served -> NFS3ERR_SERVERFAULT
 core: not negotiated -> NFS3ERR_SERVERFAULT

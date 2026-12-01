@@ -415,9 +415,9 @@ func (fs *Filesystem) judge(ctx context.Context, a *admitted, ref vfs.OpenRef, o
 	return f, nil
 }
 
-// content refuses f, which a handle of the call names, when it holds no
-// content: ErrIsDir for a directory, ErrInvalid for anything else but a
-// regular file or a named stream, each a TypeError.
+// content refuses f, a file one of the call's handles names or the file an
+// Open opens, when it holds no content: ErrIsDir for a directory, ErrInvalid
+// for anything else but a regular file or a named stream, each a TypeError.
 func content(f vfs.File) error {
 	switch {
 	case f.IsDir():

@@ -76,8 +76,8 @@ func storeErr(err error) error {
 }
 
 // typeErr is sentinel, refusing a call for the type of f, a file one of the
-// call's handles names, as RFC 17 §4.3's TypeError, its Symlink set for a
-// symbolic link.
+// call's handles names or the file an Open opens, as RFC 17 §4.3's
+// TypeError, its Symlink set for a symbolic link.
 func typeErr(sentinel error, f vfs.File) error {
 	return &vfs.TypeError{Err: sentinel, Symlink: f.IsSymlink()}
 }

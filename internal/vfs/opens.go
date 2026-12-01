@@ -58,7 +58,7 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 	}
 	defer release()
 	if a == nil {
-		return vfs.OpenResult{}, fs.pseudoOpen(ctx, at, len(req.Name) > 0, req.Disposition)
+		return vfs.OpenResult{}, fs.pseudoOpen(ctx, at, req.Disposition)
 	}
 	if req.Reconnect != nil {
 		return fs.reconnect(ctx, a, c, req)
@@ -208,11 +208,9 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		via = req.Dir
 	}
 	if overwrite {
+		// f is the call's subject whether a handle names it or the name
+		// reaches it, so its refusal is a TypeError either way (RFC 17 §4.3).
 		if err := content(f); err != nil {
-			var te *vfs.TypeError
-			if via != nil && errors.As(err, &te) { // an entry met by name, which no handle of the call names
-				err = te.Err
-			}
 			return vfs.OpenResult{}, nil, err
 		}
 	}
@@ -392,23 +390,20 @@ func forOpen(cp authz.Caller, c vfs.Call, backup bool) authz.Caller {
 }
 
 // pseudoOpen answers an open in the pseudo-filesystem, h a pseudo directory,
-// by a name in it when named, else of h itself.
+// of h itself or by a name in it.
 //
 // decision: an open there is refused, as every node is a directory no client
 // may change: ErrReadOnly for one that may create, as a change there is,
-// ErrIsDir otherwise, as NFSv4 never opens a directory and SMB never reaches
-// the pseudo-filesystem; a TypeError for h itself, the bare sentinel for an
-// entry met by name. Overturned by an adapter opening a pseudo directory to
-// list it.
-func (fs *Filesystem) pseudoOpen(ctx context.Context, h vfs.Handle, named bool, d vfs.Disposition) error {
+// ErrIsDir otherwise, a TypeError, as NFSv4 never opens a directory and SMB
+// never reaches the pseudo-filesystem. The name is not looked up, so one
+// naming nothing is refused as a directory is. Overturned by an adapter
+// opening a pseudo directory to list it.
+func (fs *Filesystem) pseudoOpen(ctx context.Context, h vfs.Handle, d vfs.Disposition) error {
 	if _, err := fs.pseudoNode(ctx, h); err != nil {
 		return err
 	}
-	switch {
-	case creates(d):
+	if creates(d) {
 		return vfs.ErrReadOnly
-	case named:
-		return vfs.ErrIsDir
 	}
 	return &vfs.TypeError{Err: vfs.ErrIsDir}
 }

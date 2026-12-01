@@ -276,9 +276,10 @@ func (e *CrossError) Is(target error) bool {
 }
 
 // TypeError is the typed value of ErrNotDir, ErrIsDir and ErrInvalid when a
-// call is refused for the type of a file one of its handles names; a refusal
-// for an entry met by name carries none. Under errors.Is it matches Err and
-// any *TypeError equal to it: every field is part of the kind.
+// call is refused for the type of a file one of its handles names, or of the
+// file an Open opens; any other refusal for an entry met by name carries
+// none. Under errors.Is it matches Err and any *TypeError equal to it: every
+// field is part of the kind.
 type TypeError struct {
 	Err     error // ErrNotDir, ErrIsDir or ErrInvalid: the sentinel it matches
 	Symlink bool  // that file is a symbolic link
@@ -289,9 +290,9 @@ func (e *TypeError) Error() string {
 	case e.Err == nil:
 		return "vfs: refused for a file's type: unknown"
 	case e.Symlink:
-		return e.Err.Error() + ": the symbolic link a handle names"
+		return e.Err.Error() + ": the symbolic link the call acts on"
 	}
-	return e.Err.Error() + ": the file a handle names"
+	return e.Err.Error() + ": the file the call acts on"
 }
 
 func (e *TypeError) Is(target error) bool {

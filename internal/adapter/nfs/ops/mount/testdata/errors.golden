@@ -72,11 +72,11 @@ vfs: call spans what cannot be spanned: namespace -> SYSTEM_ERR
 vfs: call spans what cannot be spanned: share -> SYSTEM_ERR
 vfs: call spans what cannot be spanned: project -> SYSTEM_ERR
 vfs: call spans what cannot be spanned: other shard -> SYSTEM_ERR
-vfs: not a directory: the symbolic link a handle names -> MNT3ERR_NOTDIR
-vfs: not a directory: the file a handle names -> MNT3ERR_NOTDIR
-vfs: arguments cannot be honoured as given: the symbolic link a handle names -> MNT3ERR_INVAL
-vfs: arguments cannot be honoured as given: the file a handle names -> MNT3ERR_INVAL
-vfs: is a directory: the file a handle names -> SYSTEM_ERR
+vfs: not a directory: the symbolic link the call acts on -> MNT3ERR_NOTDIR
+vfs: not a directory: the file the call acts on -> MNT3ERR_NOTDIR
+vfs: arguments cannot be honoured as given: the symbolic link the call acts on -> MNT3ERR_INVAL
+vfs: arguments cannot be honoured as given: the file the call acts on -> MNT3ERR_INVAL
+vfs: is a directory: the file the call acts on -> SYSTEM_ERR
 core: operation not supported -> PROC_UNAVAIL -> core: operation not supported
 core: version not served -> SYSTEM_ERR
 core: not negotiated -> SYSTEM_ERR
