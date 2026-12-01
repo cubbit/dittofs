@@ -14,6 +14,7 @@ var (
 	errFBig         = errors.New("nlm: a range past the last byte, 2^64-1")
 	errOwnerTooLong = errors.New("nlm: an owner handle past 1,020 bytes")
 	errShareMode    = errors.New("nlm: a share mode or access outside fsh4_mode or fsh4_access")
+	errNoShareOwner = errors.New("nlm: a share reservation with an empty owner handle")
 )
 
 // maxOH is the longest oh an owner's Name holds beside its svid: RFC 14 caps

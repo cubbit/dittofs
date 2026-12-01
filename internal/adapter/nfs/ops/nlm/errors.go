@@ -51,6 +51,7 @@ func errorTable() *core.ErrorTable {
 
 		core.ErrorRow{Err: errOwnerTooLong, Status: failed},
 		core.ErrorRow{Err: errShareMode, Status: failed},
+		core.ErrorRow{Err: errNoShareOwner, Status: failed},
 		core.ErrorRow{Err: wire.ErrNLMNameTooLong, Status: failed},
 		core.ErrorRow{Err: vfs.ErrState, Status: failed},
 		core.ErrorRow{Err: vfs.ErrShareViolation, Status: failed},
