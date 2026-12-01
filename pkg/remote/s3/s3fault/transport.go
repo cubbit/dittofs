@@ -73,9 +73,9 @@ func (t *Transport) Requests() []Request {
 
 // RoundTrip applies the scheduled fault, then the effects whose rules select
 // the request, and sends it to the wrapped transport unless one of them
-// answers it first. A request whose headers an effect changed is signed again
-// first when the transport signs (Target.New); one whose headers are as the
-// client built them keeps the client's signature.
+// answers it first. A request whose headers or length an effect changed is
+// signed again first when the transport signs (Target.New); one whose headers
+// and length are as the client built them keeps the client's signature.
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	op := awsmiddleware.GetOperationName(req.Context())
 	if op == "" {
@@ -85,7 +85,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	// The record's header is never changed once taken, so it is read below
 	// without the lock.
-	built := req.Header.Clone()
+	built, length := req.Header.Clone(), req.ContentLength
 	t.mu.Lock()
 	n := len(t.requests)
 	t.requests = append(t.requests, Request{Op: op, Key: key, Header: built})
@@ -145,7 +145,9 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		req = next
 		effects = append(effects, selected{in, acted})
 	}
-	if t.sign != nil && !maps.EqualFunc(req.Header, built, slices.Equal) {
+	// SigV4 signs content-length from req.ContentLength, which the header
+	// does not carry, so a length changed alone needs a signature too.
+	if t.sign != nil && (!maps.EqualFunc(req.Header, built, slices.Equal) || req.ContentLength != length) {
 		// A clone of its own, since an effect may have passed on a shallow
 		// copy that shares the caller's header.
 		req = req.Clone(req.Context())

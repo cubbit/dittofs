@@ -214,11 +214,13 @@ func TestTargetNewKeepsAFlippedPutsSignature(t *testing.T) {
 
 // A batch delete with one key refused is signed again over its new body: the
 // signature still covers Content-MD5, which is the MD5 of the body received.
+// The client sends Content-MD5 alone, as the store's does, so the rewrite
+// changes only that header's value.
 func TestTargetNewSignsARefusedBatchAgain(t *testing.T) {
 	r := newSignRig(t)
 	r.tr.Inject(Rule{Op: "DeleteObjects"}, FailBatchKey("b", "AccessDenied"))
 	if _, err := r.client.DeleteObjects(t.Context(), &s3.DeleteObjectsInput{Bucket: aws.String("bucket"),
-		Delete: &types.Delete{Objects: []types.ObjectIdentifier{{Key: aws.String("a")}, {Key: aws.String("b")}}}}); err != nil {
+		Delete: &types.Delete{Objects: []types.ObjectIdentifier{{Key: aws.String("a")}, {Key: aws.String("b")}}}}, md5Only); err != nil {
 		t.Fatalf("DeleteObjects under FailBatchKey: %v", err)
 	}
 
@@ -324,5 +326,40 @@ func TestSignSignsAtTheRequestsOwnDateAndScope(t *testing.T) {
 	}
 	if got := req.Header.Get("X-Amz-Content-Sha256"); got != unsignedPayload {
 		t.Errorf("the signed request's X-Amz-Content-Sha256 is %q, want %s", got, unsignedPayload)
+	}
+}
+
+// shortenBody drops a body's last byte and leaves every header as it was.
+type shortenBody struct{}
+
+func (shortenBody) before(req *http.Request, _, _ string) (*http.Request, *http.Response) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil || len(body) == 0 {
+		return req, nil
+	}
+	req = req.Clone(req.Context())
+	req.Body, req.GetBody = io.NopCloser(bytes.NewReader(body[:len(body)-1])), nil
+	req.ContentLength = int64(len(body) - 1)
+	return req, nil
+}
+
+func (shortenBody) after(resp *http.Response) (*http.Response, error) { return resp, nil }
+
+// A put whose length an effect changed and whose headers it left alone is
+// signed again: SigV4 signs content-length, which the header does not carry.
+func TestTargetNewSignsAPutOfAnotherLengthAgain(t *testing.T) {
+	r := newSignRig(t)
+	r.tr.Inject(Rule{Op: "PutObject"}, shortenBody{})
+	r.put(t, "key", []byte("shortened"))
+
+	sent, got := r.tr.Requests()[0].Header, r.rec.only(t)
+	if string(got.body) != "shortene" {
+		t.Fatalf("the put reached the service with body %q, want %q", got.body, "shortene")
+	}
+	if !slices.Contains(signedHeaders(t, sent.Get("Authorization")), "content-length") {
+		t.Fatalf("the client's own signature does not cover content-length: %s", sent.Get("Authorization"))
+	}
+	if got.header.Get("Authorization") == sent.Get("Authorization") {
+		t.Error("the shortened put reached the service with the client's own Authorization, want it signed again over its new length")
 	}
 }
