@@ -526,10 +526,9 @@ func rawRecordWriteOf(seq, counter uint64, n int, pattern byte, file FileID) raw
 	for i := range payload {
 		payload[i] = pattern
 	}
-	// SyncedThrough names the offset a completed sync reached — the row's
-	// records are synced writes, so each claims its own whole record: no
-	// tail proof reads them at open, and the catalog pass is their only
-	// reader.
+	// The row's records count as synced writes because their segment is
+	// sealed (the seal's footer vouches for them whole): no tail proof
+	// reads them at open, and the catalog pass is their only reader.
 	r := raw.Record{Kind: 1, FileID: file.Bytes(), Offset: 0, Length: uint64(n),
 		Seq: seq, Version: raw.Version{Counter: counter}, Tag: 1,
 		Write: &raw.WriteBody{MTime: 1, Payload: payload}}

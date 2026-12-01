@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"runtime/debug"
 	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -224,8 +223,6 @@ func (r *reader) Close() error {
 // that narrows a failed read to fewer bytes of the same place fails the same
 // bytes again, and the open names them once.
 func (r *reader) unreadable(sr core.SegmentRange) {
-	println("DEBUGCOLLECT seg", int(sr.Segment), "off", int(sr.Off), "len", int(sr.Len))
-	debug.PrintStack()
 	if !slices.ContainsFunc(r.unread, func(o core.SegmentRange) bool {
 		return o.Segment == sr.Segment && o.Off <= sr.Off && sr.Off+sr.Len <= o.Off+o.Len
 	}) {
@@ -369,6 +366,13 @@ func (r *reader) releaseHeld(seg core.SegmentID, offs map[int64]bool) {
 			kept = append(kept, ref) // not one of the resolved
 		case ref.Kind == unread.HeaderOnly && !ref.Verified:
 			ref.Verified = true // the read answered: the gate stays, verified
+			kept = append(kept, ref)
+		case ref.Kind == unread.HeaderOnly:
+			// decision: an already Verified header-only ref is kept, never
+			// dropped, by a second release. The proof's two release sites
+			// resolve disjoint offsets of a segment, so none reaches a
+			// ref the other verified today; keeping it is what holds the
+			// file gate should that change.
 			kept = append(kept, ref)
 		}
 		// A resolved Content hold serves from the index now: it goes whole.

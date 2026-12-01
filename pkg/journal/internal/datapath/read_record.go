@@ -155,10 +155,21 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 // that returns bytes clears the record, whatever the verdict over them then
 // is: an unread record is not a record that does not verify, and one whose
 // bytes do not verify takes the corrupt path like any other — except a ref
-// the tail proof held (Direct), which first asks the device for its header
-// through the direct path alone: the page cache may hold whole the bytes the
-// device dropped, so no cached read may clear that hold (RFC 28 section
-// 3.3's tail rule).
+// the tail proof held (Direct), which reads the device alone, header first
+// and then the whole record, both through the direct path: the page cache
+// may hold whole the bytes the device dropped, so no cached read may clear
+// that hold (RFC 28 section 3.3's tail rule). That ref is cleared only by
+// device bytes that verify and serve; a failed, short or non-verifying
+// direct read marks it unread and answers ErrUnreadable.
+//
+// decision: a Direct ref whose device bytes read but do not verify is marked
+// unread (the file refuses, the segment stays suspect until the next open)
+// rather than taking the buffered corrupt path, and resolveUnread's verdict
+// over the same bytes (torn, or corrupt below a mark's Through) is not
+// reached. RFC 28 section 3.3's tail rule lets nothing but verifying device
+// bytes end the hold, and a corrupt verdict would clear it; refusing is the
+// fail-closed direction. Overturned by a rule that lets the open's proof
+// judge a held tail record's non-verifying device bytes at run time.
 //
 // A cancellation and a retired segment answer as readRecord's and mark
 // nothing: the read was never the device's to answer, or the record has
@@ -210,18 +221,21 @@ func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.F
 					size := min(h.Size(), max(c.set.Cap()-int64(at.Offset), format.RecordHeaderSize))
 					whole := make([]byte, size)
 					dn, derr := first.ReadAtDirect(whole, int64(at.Offset))
-					vb, vberr := format.VerifyRecordBody(whole[format.RecordHeaderSize:dn], c.identity, h)
-					if (derr == nil || errors.Is(derr, io.EOF)) &&
-						int64(dn) >= h.Size() &&
-						headerMatches(h, id, pieces) &&
-						vberr == nil {
-						// The device's own bytes verify: serve them — the
-						// same payload a verified buffered read returns
-						// (the body's Payload slice, its mtime stripped —
-						// the convention readRecord's callers slice by).
-						// No buffered read mediates this record.
-						c.unread.Clear(ref)
-						return vb.Payload, h, vb.MTime, recordVerifies, nil
+					// The body is sliced only over bytes the second read
+					// returned: a failed or short read keeps the record
+					// unread and never serves short.
+					if (derr == nil || errors.Is(derr, io.EOF)) && int64(dn) >= h.Size() &&
+						headerMatches(h, id, pieces) {
+						vb, vberr := format.VerifyRecordBody(whole[format.RecordHeaderSize:dn], c.identity, h)
+						if vberr == nil {
+							// The device's own bytes verify: serve them — the
+							// same payload a verified buffered read returns
+							// (the body's Payload slice, its mtime stripped —
+							// the convention readRecord's callers slice by).
+							// No buffered read mediates this record.
+							c.unread.Clear(ref)
+							return vb.Payload, h, vb.MTime, recordVerifies, nil
+						}
 					}
 				}
 			}

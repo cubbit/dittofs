@@ -131,7 +131,7 @@ func TestReadAtUnreadOffloadedRecordReadsMissing(t *testing.T) {
 // OpReadDirect fault armed, so the buffered path serves while the device
 // refuses; the read must answer ErrUnreadable and keep the mark. The fault
 // lifts and the very next read serves — the device's own bytes answered the
-// probe, the buffered verdict stands, the ref clears.
+// probe and verify, so the read serves them and the ref clears.
 func TestACachedReadNeverClearsAnUnprovenTailHold(t *testing.T) {
 	c, seam := newTestCore(t)
 	s := mustShare(t, c, 1)
@@ -171,13 +171,53 @@ func TestACachedReadNeverClearsAnUnprovenTailHold(t *testing.T) {
 	}
 }
 
+// TestAFailedSecondDirectReadKeepsTheHoldAndNeverPanics holds the judged
+// direct probe's second read: the header read answers, the whole-record read
+// fails, and the probe must refuse — ErrUnreadable, the mark standing —
+// rather than slice a body out of bytes no read returned. The next read, the
+// fault spent, serves the device's own bytes.
+func TestAFailedSecondDirectReadKeepsTheHoldAndNeverPanics(t *testing.T) {
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(16, 2), 2); err != nil {
+		t.Fatal(err)
+	}
+	syncFiles(t, c, f)
+	placed := recordOf(t, c, f, 0).Record
+	name := format.SegmentName(placed.Segment)
+	// The probe's first direct read (the header) passes; its second fails.
+	if err := seam.Schedule(kit.FailingFrom(kit.OpReadDirect, name, 2, 1, syscall.EIO)); err != nil {
+		t.Fatalf("fixture: schedule: %v", err)
+	}
+	ref := unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: placed.Segment, Off: int64(placed.Offset),
+			Len: format.RecordSize(format.KindWrite, 16)},
+		Kind:   unread.Content,
+		File:   f,
+		Direct: true,
+	}
+	c.Unread().Mark(ref)
+	if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, sentinels(16)); !errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("ReadAt over a failed second direct read got err %v, want ErrUnreadable", err)
+	}
+	if !c.Unread().Unread(ref) {
+		t.Errorf("the ref after the failed second direct read is cleared, want it still unread")
+	}
+	p := sentinels(16)
+	n, missing, _, _, err := c.ReadAt(context.Background(), s, f, 0, p)
+	if err != nil || n != 16 || len(missing) != 0 || !bytes.Equal(p, pattern(16, 2)) {
+		t.Fatalf("ReadAt once the device answered got err %v n %d missing %v, want the write whole", err, n, missing)
+	}
+}
+
 // TestAVerifiedUnappliedHoldKeepsTheFileGate is N1's fence over the real
-// retry path: a LOSS-kind hold planted over a live write's own record —
-// W_old beneath the gate, exactly as the open seeds such holds — with the
+// retry path: a header-only hold planted over a live write's own record —
+// W_old beneath the gate, as the open seeds a no-apply hold — with the
 // device healthy end to end. The first read verifies the record's bytes,
 // and the gate SURVIVES the verifying read (SuspectSegments falls, the
-// unread state ends; FilesUnread stands; W_old is refused), because a loss
-// has no runtime application; the second read must refuse identically —
+// unread state ends; FilesUnread stands; W_old is refused), because a write
+// kind has no runtime application; the second read must refuse identically —
 // the arm a presence check that answers unverified-only would lose, letting
 // the gate fall and the write beneath serve. The gate lifts at the next
 // open's kinds pass, not on any read.
@@ -189,9 +229,9 @@ func TestAVerifiedUnappliedHoldKeepsTheFileGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	placed := recordOf(t, c, f, 0).Record
-	// The hold: a LOSS record of the write's own shape — the kind with no
-	// runtime application — planted over the live write's placement, exactly
-	// as the open seeds such holds from disk. The file's live W record sits
+	// The hold: a header-only ref over the write's own record, whose kind
+	// (a write) has no runtime application, planted over the live write's
+	// placement as the open seeds a no-apply hold from disk. The file's live W record sits
 	// beneath it; a gate that drops lets the read serve it.
 	c.Unread().Mark(unread.Ref{
 		// Len is the shape of the record on disk at the placement — the

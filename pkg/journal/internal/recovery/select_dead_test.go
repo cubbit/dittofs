@@ -154,11 +154,9 @@ func slicesContain(s []core.SegmentID, v core.SegmentID) bool {
 // half over the open's own machinery and a scheduled fault — the arm the
 // round-3 review asked for by name: an unread TRUNCATE, superseded in place
 // by a later write, is a HEADER-ONLY record and so NEVER dead: its segment
-// stays suspect (a removal's effect cannot be told without its bytes), the
-// reclaim selector never prunes its ref, and the retirement worker's unread
-// consult requeues the segment rather than unlinking it. The contrast row:
-// the dead Content ref next to it is pruned by the same pass. Both hold on
-// the same open, so one pass answers both halves.
+// stays suspect (a removal's effect cannot be told without its bytes) and
+// the reclaim selector run over the open's own held set never prunes its
+// ref, so the segment stays pinned. The retirement worker is not run here.
 func TestAnUnreadRemovalStaysSuspectAndPinsItsSegment(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
