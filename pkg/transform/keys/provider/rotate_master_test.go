@@ -1311,10 +1311,12 @@ func TestADropUnderAWrongStoreIsRefused(t *testing.T) {
 }
 
 // A retired key file at another KDF cost than the current one's: a copy of
-// it, at its own cost, passes the escrow check, and the current key file's
-// copy carried at the retired file's cost does not. A check that holds every
-// copy to the current key file's cost, which refuses the retired key's own
-// file, fails here.
+// it, at its own cost, passes the escrow check, and neither the current key
+// file's copy carried at the retired file's cost nor the retired key's copy
+// at the current file's cost does, the second naming the retired key. A
+// check that holds every copy to the current key file's cost, which refuses
+// the retired key's own file, or that names the current key for a retired
+// key's copy, fails here.
 func TestARetiredKeyFilesCopyIsCheckedAtItsOwnCost(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -1329,6 +1331,9 @@ func TestARetiredKeyFilesCopyIsCheckedAtItsOwnCost(t *testing.T) {
 	}
 	if _, err := p.VerifyEscrow(ctx, readFile(t, rewrap(t, b.path, passphrase, 16*1024))); !errors.Is(err, keys.ErrNotEscrowed) || !strings.Contains(err.Error(), "KDF cost") {
 		t.Errorf("VerifyEscrow of the key file's copy at the retired file's cost = %v, want ErrNotEscrowed naming the cost", err)
+	}
+	if _, err := p.VerifyEscrow(ctx, readFile(t, a.path)); !errors.Is(err, keys.ErrNotEscrowed) || !strings.Contains(err.Error(), fmt.Sprintf("master key %x: the copy's KDF cost", a.id)) {
+		t.Errorf("VerifyEscrow of the retired key's copy at the current file's cost = %v, want ErrNotEscrowed naming A %x and the cost", err, a.id)
 	}
 }
 

@@ -91,10 +91,10 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	if !ok {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy holds master key %x, which no held key file holds", copyID))
 	}
+	named = copyID
 	if held.cost != cost {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy's KDF cost is not the key file's that holds its key, %s", held.file))
 	}
-	named = copyID
 	if fingerprint(key) != held.fp {
 		return Escrow{}, notEscrowed(errors.New("the copy's fingerprint is not the master key's"))
 	}

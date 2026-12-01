@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -247,6 +248,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.Passphrase == "" {
 		return errors.New("provider: no key-file passphrase")
+	}
+	if slices.Contains(cfg.RetiredKeyFiles, "") {
+		return errors.New("provider: an empty RetiredKeyFiles entry: name each retired key file")
 	}
 	for _, e := range cfg.Escrowed {
 		if _, err := parseMasterKeyID(e.MasterKeyID); err != nil {
