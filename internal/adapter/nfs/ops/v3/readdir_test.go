@@ -10,6 +10,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -127,7 +128,7 @@ func (g *rig) numbered(t *testing.T, dir vfs.Handle, n int) map[string]uint64 {
 	return nums
 }
 
-// A directory of 10^4 entries listed page by page, each page resuming from
+// A directory of 10^4 entries, 10^3 under the race detector, listed page by page, each page resuming from
 // the last cookie and verifier the one before answered, lists "." and ".."
 // first, then each entry once, every cookie's top bit clear and above the
 // reserved 0 to 2, each fileid its file's Number, the same verifier, the
@@ -137,7 +138,13 @@ func TestReaddirListsEveryEntryOnce(t *testing.T) {
 	g := newRig(t)
 	root := g.rn.Mem.Store.Root
 	d := g.create(t, root, "d", vfs.CreateArgs{Kind: vfs.CreateDir})
-	nums := g.numbered(t, d, 10_000)
+	n := 10_000
+	if prof.RaceEnabled {
+		// The detector slows each create tenfold, past the package's time
+		// limit; a race run checks the listing's concurrency, not its scale.
+		n = 1_000
+	}
+	nums := g.numbered(t, d, n)
 	dir := g.file(t, d)
 	var verf [8]byte
 	binary.BigEndian.PutUint64(verf[:], binary.BigEndian.Uint64(dir.Share[:8])^binary.BigEndian.Uint64(dir.Share[8:]))
