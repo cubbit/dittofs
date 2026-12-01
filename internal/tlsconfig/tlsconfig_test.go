@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -845,5 +846,51 @@ func TestACABundleRestoredWithItsTimeReportsItsNextDeletion(t *testing.T) {
 	serve()
 	if count.errors() != 2 {
 		t.Errorf("the deletion after the restore made %d Error lines in all, want 2", count.errors())
+	}
+}
+
+// slowClock answers one instant and takes a while about it, so handshakes that
+// ask whether an attempt is due while no lock keeps them apart all ask before
+// any of them has recorded one.
+type slowClock struct{}
+
+func (slowClock) Now() time.Time {
+	time.Sleep(time.Millisecond)
+
+	return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+}
+
+// Handshakes that find a file changed in the same instant get one attempt
+// among them: being due and taking the second are one step.
+func TestConcurrentHandshakesGetOneAttemptASecond(t *testing.T) {
+	cert := &CertReloader{clk: slowClock{}}
+	ca := &CAReloader{clk: slowClock{}}
+
+	for name, due := range map[string]func() bool{"the pair": cert.due, "the client CA": ca.due} {
+		t.Run(name, func(t *testing.T) {
+			var (
+				wg      sync.WaitGroup
+				granted atomic.Int32
+			)
+
+			start := make(chan struct{})
+
+			for range 16 {
+				wg.Go(func() {
+					<-start
+
+					if due() {
+						granted.Add(1)
+					}
+				})
+			}
+
+			close(start)
+			wg.Wait()
+
+			if n := granted.Load(); n != 1 {
+				t.Errorf("%d of 16 handshakes in one instant were due an attempt, want 1", n)
+			}
+		})
 	}
 }

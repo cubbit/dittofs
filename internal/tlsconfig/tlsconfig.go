@@ -246,14 +246,10 @@ func (r *CertReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, e
 	return r.cert, nil
 }
 
-// attempt reparse the pair once more, recording when it ran, and reports a
-// failure once per the pair of modification times the files hold, so one
-// broken pair logs one Error line, not one per attempt.
+// attempt reparse the pair once more and reports a failure once per the pair
+// of modification times the files hold, so one broken pair logs one Error
+// line, not one per attempt.
 func (r *CertReloader) attempt() {
-	r.mu.Lock()
-	r.lastTry = r.clk.Now()
-	r.mu.Unlock()
-
 	certMod, keyMod, err := r.reload()
 	if err == nil {
 		// A pair that loads clears what was reported, so a later failure
@@ -284,17 +280,27 @@ func (r *CertReloader) attempt() {
 
 // due reports whether a reparse attempt is allowed now: a failing pair is
 // attempted at most once a second.
+// A true answer takes the second for its caller, under the one lock it was
+// read under, so handshakes that arrive together get one attempt among them.
 func (r *CertReloader) due() bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 
-	return r.clk.Now().Sub(r.lastTry) >= time.Second
+	now := r.clk.Now()
+	if now.Sub(r.lastTry) < time.Second {
+		return false
+	}
+	r.lastTry = now
+
+	return true
 }
 
 // clearLogged forgets what was reported once the files hold the times the pair
 // loaded with, so the next deletion is reported again. It takes the write lock
 // only when something was reported, so a handshake with nothing to clear stays
-// on the read lock.
+// on the read lock. A failure another handshake reports after this one looked
+// at the files, and before it clears, is forgotten too and can be logged a
+// second time: one extra line, accepted.
 func (r *CertReloader) clearLogged() {
 	r.mu.RLock()
 	set := r.loggedSet
@@ -421,10 +427,6 @@ func (r *CAReloader) refresh() {
 		return
 	}
 
-	r.mu.Lock()
-	r.lastTry = r.clk.Now()
-	r.mu.Unlock()
-
 	if err := r.load(); err != nil {
 		r.report(err)
 
@@ -465,17 +467,27 @@ func (r *CAReloader) report(err error) {
 
 // due reports whether a reload attempt is allowed now, at most once a second
 // for a failing file.
+// A true answer takes the second for its caller, under the one lock it was
+// read under, so handshakes that arrive together get one attempt among them.
 func (r *CAReloader) due() bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 
-	return r.clk.Now().Sub(r.lastTry) >= time.Second
+	now := r.clk.Now()
+	if now.Sub(r.lastTry) < time.Second {
+		return false
+	}
+	r.lastTry = now
+
+	return true
 }
 
 // clearLogged forgets what was reported once the file holds the time the pool
 // loaded with, so the next deletion is reported again. It takes the write lock
 // only when something was reported, so a handshake with nothing to clear stays
-// on the read lock.
+// on the read lock. A failure another handshake reports after this one looked
+// at the files, and before it clears, is forgotten too and can be logged a
+// second time: one extra line, accepted.
 func (r *CAReloader) clearLogged() {
 	r.mu.RLock()
 	set := r.loggedSet

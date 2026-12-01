@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -945,8 +946,8 @@ func TestASlotReplyKeptOverTLSIsNotSentInTheClear(t *testing.T) {
 			got-hits)
 	}
 
-	if got := sequenceStatus(t, rep); got == 0 {
-		t.Errorf("the plaintext resend answered NFS4_OK, want SEQUENCE's false retry")
+	if got := sequenceStatus(t, rep); got != wire.NFS4ErrSeqFalseRetry {
+		t.Errorf("the plaintext resend answered status %d, want SEQUENCE's false retry", got)
 	}
 }
 
@@ -1386,51 +1387,150 @@ func TestTheProbeLeavesTheConnectionInHandshake(t *testing.T) {
 
 // Overlapping Reconfigure calls hold their three steps together: whichever
 // prunes last names the setting the holder serves, and the configuration of
-// that setting is still loaded. Without the wrapper's lock one move prunes the
-// configuration another has just loaded and is about to serve, and the setting
-// the holder names has none (RFC 20 sections 3.4 and 3.6).
+// that setting is still loaded. Without the wrapper's lock a second move that
+// runs between the first one's load and prune drops what the first has just
+// loaded and is about to serve (RFC 20 sections 3.4 and 3.6). The second move
+// is started there, by the adapter's hook: no clock reaches a mutex, so the
+// bounded wait is how the test lets a move that is not held run to its end.
 func TestOverlappingReconfiguresPruneNothingTheOtherApplies(t *testing.T) {
-	const movers, rounds = 8, 20
+	s, _ := tlsSettings(t, "opportunistic", nil)
+	first, _ := tlsSettings(t, "opportunistic", nil)
+	second, _ := tlsSettings(t, "opportunistic", nil)
+	srv := serve(t, leakChecked(t), s)
+	n := srv.(*server)
 
-	caFile, _, _ := writeCA(t, 1)
-	s, _ := tlsSettings(t, "opportunistic", func(set *settings.TLS) {
-		set.ClientCA = caFile
-	})
-	d := leakChecked(t)
-	srv := serve(t, d, s)
-	holder := srv.(*server).tls
+	ctx := within(t)
+	moved := make(chan error, 1)
 
-	next := make([]settings.NFS, movers*rounds)
-	for i := range next {
-		ca, _, _ := writeCA(t, int64(100+i))
-		next[i], _ = tlsSettings(t, "opportunistic", func(set *settings.TLS) {
-			set.ClientCA = ca
-		})
+	var started atomic.Bool
+
+	n.afterLoad = func() {
+		if !started.CompareAndSwap(false, true) {
+			return
+		}
+
+		done := make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			moved <- srv.Reconfigure(ctx, second)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(silence):
+		}
 	}
 
-	for r := 0; r < rounds; r++ {
-		var wg sync.WaitGroup
+	if err := srv.Reconfigure(ctx, first); err != nil {
+		t.Fatalf("the first Reconfigure: %v", err)
+	}
 
-		for m := 0; m < movers; m++ {
-			wg.Add(1)
+	if err := <-moved; err != nil {
+		t.Fatalf("the second Reconfigure: %v", err)
+	}
 
-			go func() {
-				defer wg.Done()
+	n.tls.mu.Lock()
+	cur, loaded := n.tls.cur, n.tls.cfgs[n.tls.cur]
+	n.tls.mu.Unlock()
 
-				if err := srv.Reconfigure(within(t), next[r*movers+m]); err != nil {
-					t.Errorf("Reconfigure %d of round %d: %v", m, r, err)
+	if loaded == nil {
+		t.Fatalf("the holder names the setting %+v and holds no configuration for it", cur)
+	}
+}
+
+// No datagram is upgraded, there being no DTLS here: an AUTH_TLS probe sent in
+// one is never answered STARTTLS under either live mode, which would invite a
+// handshake nothing reads. Two things keep it so, the UDP protocol taking no
+// TLS configuration and core refusing StartTLS on a datagram. Under
+// opportunistic the probe is refused and NLM and NSM are served in plaintext
+// (RFC 21 section 2.2).
+func TestAUDPProbeIsNeverAnsweredSTARTTLS(t *testing.T) {
+	for _, mode := range []string{"require", "opportunistic"} {
+		t.Run(mode, func(t *testing.T) {
+			set, _ := tlsSettings(t, mode, nil)
+			srv := serve(t, leakChecked(t), set)
+			udp := srv.Addrs()[adapter.Socket{Service: "nlm", Network: "udp"}][0]
+
+			c, err := nfsclient.DialUDP(within(t), netip.Addr{}, udp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+
+			probe := nfsclient.Call{Prog: wire.ProgNLM, Vers: wire.VersNLM4, Cred: nfsclient.Auth{Flavour: authTLS}}
+
+			if mode == "require" {
+				ctx, cancel := context.WithTimeout(t.Context(), silence)
+				defer cancel()
+
+				rep, err := c.Do(ctx, probe)
+				if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("an AUTH_TLS probe over UDP: %v", err)
 				}
-			}()
-		}
 
-		wg.Wait()
+				if string(rep.Verf.Body) == "STARTTLS" {
+					t.Errorf("an AUTH_TLS probe over UDP answered %+v", rep)
+				}
 
-		holder.mu.Lock()
-		cur, loaded := holder.cur, holder.cfgs[holder.cur]
-		holder.mu.Unlock()
+				return
+			}
 
-		if loaded == nil {
-			t.Fatalf("round %d: the holder names the setting %+v and holds no configuration for it", r, cur)
-		}
+			rep, err := c.Do(within(t), probe)
+			if err != nil {
+				t.Fatalf("an AUTH_TLS probe over UDP: %v", err)
+			}
+
+			if !rep.Denied || string(rep.Verf.Body) == "STARTTLS" {
+				t.Errorf("an AUTH_TLS probe over UDP answered %+v, want it denied", rep)
+			}
+
+			answered(t, c, "NLM", wire.ProgNLM, wire.VersNLM4)
+			answered(t, c, "NSM", wire.ProgNSM, wire.VersNSM1)
+		})
+	}
+}
+
+// A datagram is judged by the TLS mode like any call, and it never upgrades:
+// under require NLM's and NSM's NULL get no reply while the TCP side upgrades
+// and is served, and under opportunistic and off both are answered (RFC 21
+// section 2.2, RFC 20 section 5.5).
+func TestUDPFollowsTheTLSMode(t *testing.T) {
+	for _, mode := range []string{"off", "opportunistic", "require"} {
+		t.Run(mode, func(t *testing.T) {
+			s, leaf := tlsSettings(t, mode, nil)
+			if mode == "off" {
+				s = nfsSettings(allVersions)
+			}
+
+			srv := serve(t, leakChecked(t), s)
+			udp := srv.Addrs()[adapter.Socket{Service: "nlm", Network: "udp"}][0]
+
+			c, err := nfsclient.DialUDP(within(t), netip.Addr{}, udp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+
+			if mode != "require" {
+				answered(t, c, "NLM", wire.ProgNLM, wire.VersNLM4)
+				answered(t, c, "NSM", wire.ProgNSM, wire.VersNSM1)
+
+				return
+			}
+
+			unanswered(t, c, "NLM", wire.ProgNLM, wire.VersNLM4)
+			unanswered(t, c, "NSM", wire.ProgNSM, wire.VersNSM1)
+
+			tcp := nfsclient.Over(dial(t, srv))
+			t.Cleanup(func() { _ = tcp.Close() })
+
+			if err := tcp.StartTLS(within(t), clientCfg(leaf, nil)); err != nil {
+				t.Fatalf("the upgrade beside the silent datagrams: %v", err)
+			}
+
+			expectReply(t, "a NULL over the upgrade", tcp, 2, nullCall(), nfsclient.Reply{})
+		})
 	}
 }

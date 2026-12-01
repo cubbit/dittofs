@@ -65,8 +65,11 @@ type Conn struct {
 	// under upMu; nil in production.
 	upMu        sync.Mutex
 	up          *upgrade
-	tlsOn       bool
 	afterServed func()
+
+	// tlsOn is set once, by the handshake that succeeded, under upMu so an ask
+	// reads it with up; TLS reads it with no lock, as a stage does per call.
+	tlsOn atomic.Bool
 
 	// decodeSem holds a token while a header is decoded, one at a time, so
 	// decoding says which call is asking.
@@ -134,7 +137,7 @@ func (c *Conn) StartTLS(cfg *tls.Config) error {
 		return errTLSClosing
 	}
 
-	if c.up != nil || c.tlsOn {
+	if c.up != nil || c.tlsOn.Load() {
 		return errTLSAgain
 	}
 

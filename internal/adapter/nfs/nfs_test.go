@@ -280,10 +280,10 @@ func TestStartBindsOneTCPPortForEveryProgram(t *testing.T) {
 		}
 	}
 
-	// Under mode require the bindings do not change: the same one TCP port
-	// serves every program, and the listener answers the upgrade a protected
-	// call rides, so a TLS setting moves no program off the port (RFC 21
-	// section 2.2).
+	// Under mode require the bindings do not change: one TCP port serves every
+	// program, UDP binding beside it as with TLS off, and the listener answers
+	// the upgrade a protected call rides, so a TLS setting moves no program off
+	// the port (RFC 21 section 2.2).
 	s, leaf := tlsSettings(t, "require", nil)
 	srv, err = New(d, s)
 	if err != nil {

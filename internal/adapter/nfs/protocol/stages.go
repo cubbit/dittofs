@@ -172,10 +172,11 @@ func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 	// The upgrade is known from the connection itself, which only a handshake
 	// turned on: an ask whose call was refused after it was made is withdrawn
 	// and the connection reads on in plaintext, still refused here. Core
-	// counts the close of this refusal as a decode failure, though the error
-	// names the real cause. A stage with no connection is refused the same
-	// way: the mode is wired only beside one, so a missing connection means
-	// the wiring came apart, and what it must not do then is serve.
+	// counts the close of this refusal as a decode failure on TCP, though the
+	// error names the real cause, and a datagram is counted nowhere. A stage with
+	// no connection is refused the same way: the mode is wired only beside one,
+	// so a missing connection means the wiring came apart, and what it must not
+	// do then is serve.
 	// Overturned if a supported client is shown to need a denied reply before
 	// the close to report the cause (RFC 21 section 2.2).
 	if s.mode == tlsRequire && (s.conn == nil || !s.conn.TLS()) && !probe {

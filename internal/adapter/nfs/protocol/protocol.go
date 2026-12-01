@@ -135,6 +135,12 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 		snap := c.Settings().(settings.NFS)
 		s.served = newServed(snap.Versions, p.tables)
 		s.bound = new(Bound)
+		// decision: a datagram takes the TLS mode like any connection, so under
+		// require every NLM and NSM datagram is dropped with no reply: a UDP
+		// connection never upgrades, and nothing proves a datagram's origin
+		// (RFC 21 section 6.1), so serving it in plaintext would void require.
+		// Overturned if RFC 20 section 11 question 3, NLM and NSM over UDP,
+		// settles how a datagram is protected, or exempts them.
 		s.mode = tlsModeOf(snap.TLS.Mode)
 		s.readFirst = true
 		if p.tls != nil {
