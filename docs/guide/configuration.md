@@ -475,9 +475,10 @@ $ dfsctl setting unset installation api.session_lifetime   # back to the default
 
 `APPLIED` counts the nodes that have applied the value so far. A scope is
 `installation`, `node:<id>`, `namespace:<id>`, `store:<id>` or `share:<name>`, but
-apart from a remote store's and a namespace's keys ([Remote stores](#remote-stores)),
-every setting today exists at `installation` only, and a write at another scope is
-refused. A `get` of a key that has no value at that scope answers `404 not_found`; it does not
+most settings today exist at `installation` only, and a write at another scope is
+refused. The exceptions are a remote store's and a namespace's keys
+([Remote stores](#remote-stores)), an adapter's `port` and `enabled`, which a node
+may override, and a node's `connection_limit`. A `get` of a key that has no value at that scope answers `404 not_found`; it does not
 print the default.
 
 These settings exist today at the `installation` scope:
@@ -489,13 +490,15 @@ These settings exist today at the `installation` scope:
 | `identity` | `id_range`, `ntlm`, `netbios_name`, `keytab`, `directory_stale_grace`, `nfs4_domain` | `operator`; `ntlm` and `keytab` `admin` only |
 | `identity.directory` | the directory record; see [Identity](identity.md) | `admin` |
 
-> **Not available yet on this version:** settings for the NFS and SMB adapters.
-> Any other key is refused with `unknown_key`, so `dfsctl adapter set` fails:
->
-> ```console
-> $ dfsctl adapter set nfs --enabled
-> Error: dfsctl adapter set: writing adapter nfs: 400 unknown_key: Bad Request: refused by the settings table: unknown key (field adapters.nfs.enabled)
-> ```
+The NFS and SMB adapters' settings (`adapters.nfs.*`, `adapters.smb.*`) are taken
+too, through `dfsctl adapter set`, though the adapters answer no file operation on
+this version. A key no section declares is refused with `unknown_key`, which names
+the closest declared key:
+
+```console
+$ dfsctl adapter set nfs --setting prot=12049
+Error: dfsctl adapter set: writing adapter nfs: 400 unknown_key: Bad Request: refused by the settings table: unknown key; did you mean adapters.nfs.port? (field adapters.nfs.prot)
+```
 
 ### Remote stores
 

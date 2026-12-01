@@ -18,7 +18,8 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 >
 > What does work today is the identity side: users, groups, the directory and
 > the domain join are set through `dfsctl` and kept for when SMB is served.
-> Grants need a share, so they wait until a share can be created. The rest of this page describes SMB as the **released server**
+> Grants need a share, which you create first
+> ([Getting Started](getting-started.md#once-shares-can-be-created)). The rest of this page describes SMB as the **released server**
 > serves it, and uses this version's `dfsctl` commands. Each section that
 > differs on this version says so at its top.
 

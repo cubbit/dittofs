@@ -479,7 +479,7 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
     `wrong_scope`, none committing. E6's `share mount` row writes the SMB port with `adapter set`
     rather than through the store. The remote store's `remote.*` and the namespace's sections
     (RFC 4's, RFC 13's Appendix B) are declared in `newTable` since, ahead of the RFC 8 plan's
-    T21.1, read at use with the store's credential withheld from the secrets report: `store
+    T21.1, read at use with the store's credential read by no secrets pass: `store
     create`, `store update`, `namespace create` and a setting's write and delete at a store's and
     a namespace's scope are applied in `sweepApplied`. Still missing is every section at a share's
     scope (the sweep's `gc.schedule` is RFC 9's), so a setting's write and delete there still
@@ -489,7 +489,8 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
     store stays in the fixture and in T7.3's rows. dt's fixture enables no adapter through the
     API yet, so its NFS and SMB cells stay refused (`fixture.Unserved`); that is the harness's
     work, not a row. So this subtask's acceptance criterion "no fixture or row seeds through the
-    store" is not met; it is met when those sections land, and the issue stays open until then.
+    store" is not met; it is met when a section at a share's scope lands and the fixtures create their stores and
+    namespaces through the API, and the issue stays open until then.
   - R17, R18 and R21 run through the API over sections the test declares (`node.DeclareSections`)
     in place of the components that will declare them: a live level per share, a node's
     restart-class key, and a remote store's live and bound keys. R18's node-scoped live key is the

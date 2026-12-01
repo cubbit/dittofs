@@ -81,15 +81,15 @@ their deletion and the alert expression; the configuration guide's remote store 
 
 ### 1.2 Out of scope
 
-- **RFC 8 offload plan epic 21:** adding the sections to `newTable` and to `newReaches` (how a
-  change of each key reaches the client or the codec), unsealing the credential, the holding of
+- **RFC 8 offload plan epic 21:** how a change of each key reaches the client or the codec (the
+  sections' per-store apply in `newReaches`), unsealing the credential, the holding of
   one client per store configuration, the largest encoded block it passes as `MaxBlockSize`, the
   namespace's `codec.Config.Version` read from its section, registering the collectors and the
   alert rule in the node, the label value each entity takes (§9 point 1), and the alert rules' form
   (the RFC 3 plan's O7). The sections themselves are in `newTable` already, ahead of epic 21,
-  read at use with the store's credential withheld from the node's secrets report; epic 21's
-  T21.1 does not register them again: it replaces that reach with a per-store apply, adds the
-  drop of a removed store's change and lifts the withholding.
+  read at use with the store's credential read by no secrets pass; epic 21's T21.1 does not
+  register them again: it replaces that reach with a per-store apply, adds the drop of a removed
+  store's change and has the pass read each store's credential again.
 - **E8:** the limit passed to `clientConfig`; until then epic 21 passes its own sum.
 - **E4, E5, E6:** the client, the open and the codec that consume these values, and the mapping of
   each S3 outcome to `result` and `cause`, which E4's D3 tests at its sink; E5's refusal text,
@@ -497,8 +497,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   change, the keys `settingKeys` lacks there, as #5785 does for `remote.region` and
   `remote.trust_roots`: once #5785 has merged, the five `remote.bucket`, `remote.storage_class`,
   `remote.block_target`, `remote.prefix` and `remote.block_format_version`. The CLI suite's refusal of `remote.region` as an unknown key
-  (`cmd/dfsctl/internal/clisuite/stores.go`) runs on the node's own table, so it changes in epic
-  21's change that adds `Sections` to `newTable`. So do the other rows waiting on these keys: the
+  (`cmd/dfsctl/internal/clisuite/stores.go`) runs on the node's own table, so it changed with
+  the change that added `Sections` to `newTable`, ahead of epic 21. So did the other rows waiting on these keys: the
   CLI suite's `store create` row (`unknown_key remote.credential`), the route sweep's `POST
   /stores` and `PATCH` `remote.region` rows (`internal/node/routesweep_test.go`), and the
   `namespace.prefix` rows D1 lists, renamed to `remote.prefix` by T7.2, which would otherwise wait
@@ -591,7 +591,7 @@ test/suites.yaml                 T7.4  unit's remote-allocs option widened to ./
   this subtask. The shipped `namespace.prefix` sites D1 lists are renamed to `remote.prefix`:
   `dfsctl namespace create`'s help, `docs/guide/cli.md` (regenerated with `go run ./cmd/gendocs`),
   the CLI suite's and the route sweep's rows and the API tests. Consumed by T7.3 and by
-  RFC 8 offload plan epic 21, which adds `Sections` to `newTable`.
+  RFC 8 offload plan epic 21; `Sections` is in `newTable` already, added ahead of that epic.
 - **Acceptance criteria:**
   - `compareAppendixB` over a table of `Sections()` reports no failure, its `reported` list holds
     no `remote.*` key, and the sections declare exactly R1's seven keys and R2's two.
@@ -743,7 +743,7 @@ flowchart TD
   S1(["S1 contract agreed"]):::sync --> T7_1["T7.1 S3 settings type"]
   R2E1(["RFC 2 plan epic 1 T1.1: block target constants"]):::sync -.-> T7_2
   T7_1 --> T7_2["T7.2 Sections"]
-  T7_2 --> C1(["after T7.2: epic 21 can add the sections to newTable"]):::sync
+  T7_2 --> C1(["after T7.2: the sections are in newTable; epic 21 gives them their apply"]):::sync
   DEPS(["E4 T4.2 and T4.3, E5 T5.1 and T5.4, E6 T6.1"]):::sync -.-> T7_3
   E6K(["E6 T6.1: MaxHeaderLen"]):::sync -.-> T7_2
   T7_2 --> T7_3["T7.3 Credential, conversion, guide"]

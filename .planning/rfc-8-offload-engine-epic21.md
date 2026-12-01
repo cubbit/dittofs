@@ -418,22 +418,23 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
 **Subtask T21.1 estimate: 3.5 man-days.**
 
 - **Track:** the team. **Depends on:** S4. Also the RFC 3 plan's epic 8, the RFC 4 plan's epic 7 and
-  the RFC 2 plan's epic 3, whose sections it registers.
+  the RFC 2 plan's epic 3, whose sections it registers, but the RFC 4 plan's, which are registered
+  already.
 - **Covers:** R13, R14, R15.
 - **Deliverables:**
-  - `newTable` gains the sections the component plans build: the remote store's (the RFC 4 plan's
-    epic 7), the syncer's two counts (the RFC 3 plan's epic 8, whose temporary Appendix B test, its
+  - `newTable` gains the sections the component plans build, but the remote store's and the
+    namespace's (the RFC 4 plan's epic 7), which it holds already (below): the syncer's two counts (the RFC 3 plan's epic 8, whose temporary Appendix B test, its
     T8.2's, is deleted here), the carver's `Target` (`pkg/carver/section`) once RFC 13 names its key,
     withdrawing epic 16's D7 `decision:` on `Target`'s default then; `newReaches` gains each one's
     reach, a restart reach for the two counts and the remote store's bound keys. The transforms'
     section and reach are the RFC 5 plan's epic 9's own edit, and stay.
-    The remote store's and the namespace's sections are in `newTable` already, read at use with
-    the store's credential withheld from the secrets report (`reach.unheld`): T21.1 does not
-    register them again. It replaces that reach with a per-store apply to the store's one client,
-    adds the drop of a removed store's or namespace's change in `routeSettings`, lifts the
-    withholding so the credential is reported at the version the client resolved, refuses an
-    unreadable credential per store rather than per section (the `ponytail:` in `secretsPass`), and
-    withdraws the `decision:`s in `newTable` and `newReaches`.
+    The remote store's and the namespace's sections are in `newTable` already, read at use, the
+    store's credential read by no secrets pass (`reach.unheld`): T21.1 does not register them
+    again. It replaces that reach with a per-store apply to the store's one client, adds the drop
+    of a removed store's or namespace's change in `routeSettings`, and removes `unheld`, so the
+    secrets pass reads each store's credential again: it must then refuse one that does not open
+    for its store alone, never for the section (RFC 13 §6), and report the version the client
+    resolved. It withdraws the `decision:`s in `newTable` and `newReaches`.
   - `engine_settings.go`: the engine's section, every RFC 13 Appendix B key both parts of the engine
     read, node scope decoded into `engine.Settings` and passed through `Apply` by the node's `apply`
     (replacing `engineDefaults`), share scope decoded into `engine.ShareSettings` for each share's
@@ -456,8 +457,8 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
   and the pools unchanged until a restart, which takes it (catches a restart key applied live, R13).
   The Appendix B check (R14) already exists and gains the sections; it is a verification, not a new
   test.
-- **Rules:** rule 9, the withdrawn markers, the remote sections' in `newTable`, `newReaches`,
-  `routeSettings` and `secretsPass` among them; rule 12, each section with the component that
+- **Rules:** rule 9, the withdrawn markers, the remote sections' in `newTable`, `newReaches` and
+  `routeSettings` among them; rule 12, each section with the component that
   reads it.
 
 ### T21.2 The store holding and the S3 opener

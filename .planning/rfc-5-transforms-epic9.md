@@ -418,7 +418,8 @@ tests can cite them. Where another epic does the rest, the row says so.
 
 - **D12, the material provider is live through the section's reach.** RFC 13 Appendix B makes it
   live, and `internal/node/settings.go` requires every section with live keys to have an entry in
-  `newReaches()`, or a change of it fails. The remote section's apply hands each store's provider its
+  `newReaches()`, or a change of it fails. The remote section has no apply yet: it is read at use, under the `decision:` at
+  `newReaches`, which this key's arrival overturns, so E9 gives the section its apply, which hands each store's provider its
   new `Config` through E6's `Reconfigure` (its D16); with D2 refusing a new master key, the apply changes only a KMIP endpoint,
   server name, certificates and timeout, the escrow passes, and a retired key file added (which it opens) or the
   swap a rotation makes. E7 adds the KMIP fields to it, and E8 the retired files and the swap (E6's
@@ -575,6 +576,12 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
     an `encrypts` that differs from whether they hold an encrypt-stage transform, naming
     `spec.settings.encrypts` (D5). It asks `Deps.Encrypting(transforms json.RawMessage) (bool,
     error)`, which the content wiring builds over `chain.StageOf`, so the API imports no `chain`.
+  - Namespaces created before this subtask, through `POST /namespaces` while the table declared
+    only `remote.prefix` (the `decision:` at `createNamespace`), hold no `encrypts` row: once the
+    key is required their section is refused at every settings walk. This subtask writes each
+    one's value, whether its store's chain then encrypts, in the change that declares the key (a
+    required key's first value passes the bound gate, `pkg/settings/gates.go`), and withdraws that
+    `decision:`.
   - Every existing namespace create made to state `encrypts`: the API's and the client's tests, the
     fixtures under `internal/node/testdata`, `clisuite`'s rows, and `dfsctl namespace create`, which
     gains `--encrypts`; `go run ./cmd/gendocs`; `docs/guide/configuration.md`'s entry.

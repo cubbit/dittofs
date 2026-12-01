@@ -26,6 +26,7 @@ Each entry shows the error, what it means, and what to do.
 | `403 password_change_required` | [Every command answers 403](#every-command-answers-403-after-sign-in) |
 | `not logged in - run 'dfsctl login' first` | [`dfsctl login` refuses the server](#dfsctl-login-refuses-the-server) |
 | `400 required: ... refused by the settings table` | [A store or namespace command is refused](#a-store-or-namespace-command-is-refused) |
+| `400 unknown_key: ... refused by the settings table` | [A setting's key is not known](#a-settings-key-is-not-known) |
 | `dfsctl user set-password`: `503 unavailable` | [Setting a password fails](#setting-a-password-fails) |
 | `mount.nfs: Connection refused` | [Cannot mount: Connection refused](#cannot-mount-connection-refused) |
 | `Permission denied`, `Read-only file system` | [Permission issues](#permission-issues) |
@@ -235,9 +236,20 @@ Error: dfsctl store create: 400 required: Bad Request: refused by the settings t
 A store's create must state every required key: `remote.endpoint`, `remote.bucket`
 and the credential, as `--credential-file`. A namespace's must state
 `remote.prefix`. The refusal names the first key the node judged, which is not
-always the missing one, so check all of them. A key the node does not declare is
-refused with `unknown_key`. See
+always the missing one, so check all of them. See
 [Configuration: Remote stores](configuration.md#remote-stores).
+
+### A setting's key is not known
+
+```console
+$ dfsctl setting set installation audit.retenton 2880h
+Error: dfsctl setting set: setting audit.retenton at installation: 400 unknown_key: Bad Request: refused by the settings table: unknown key; did you mean audit.retention? (field audit.retenton)
+```
+
+The node declares no setting of that name, most often a misspelling: the refusal
+names the closest key it does declare. `dfsctl adapter set`, `store create` and
+`namespace create` answer the same way for a key they do not know. See
+[Configuration: The management API](configuration.md#the-management-api).
 
 ### Setting a password fails
 
