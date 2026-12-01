@@ -88,14 +88,17 @@ func NewHost(addr netip.Addr, script Script) (*Host, error) {
 	h.wg.Add(3)
 	go h.accept(ServicePortmap, h.pmap)
 	go h.accept(ServiceNLM, h.nlm)
-	go h.serveUDP()
+	go h.serveUDP(h.nsm)
 	return h, nil
 }
 
 // Close stops every service and closes every connection, and returns once
 // the Host's goroutines have.
 func (h *Host) Close() error {
-	err := errors.Join(h.pmap.Close(), h.nlm.Close(), h.nsm.Close())
+	h.mu.Lock()
+	nsm := h.nsm
+	h.mu.Unlock()
+	err := errors.Join(h.pmap.Close(), h.nlm.Close(), ignoreClosed(nsm.Close()))
 	h.mu.Lock()
 	h.closed = true
 	for nc := range h.open {
@@ -106,6 +109,29 @@ func (h *Host) Close() error {
 	return err
 }
 
+// StopNSM closes the NSM service's socket, its port left closed, so a
+// datagram sent there is refused at once; the port mapper still names it.
+func (h *Host) StopNSM() error {
+	h.mu.Lock()
+	nsm := h.nsm
+	h.mu.Unlock()
+	return nsm.Close()
+}
+
+// StartNSM opens the NSM service again on the port StopNSM closed.
+func (h *Host) StartNSM() error {
+	nsm, err := net.ListenPacket("udp", netip.AddrPortFrom(h.Addr, h.Port(ServiceNSM)).String())
+	if err != nil {
+		return fmt.Errorf("nfsclient: the NSM service again: %w", err)
+	}
+	h.mu.Lock()
+	h.nsm = nsm
+	h.mu.Unlock()
+	h.wg.Add(1)
+	go h.serveUDP(nsm)
+	return nil
+}
+
 // Port is the port service listens on.
 func (h *Host) Port(service string) uint16 {
 	switch service {
@@ -114,6 +140,8 @@ func (h *Host) Port(service string) uint16 {
 	case ServiceNLM:
 		return portOf(h.nlm.Addr())
 	case ServiceNSM:
+		h.mu.Lock()
+		defer h.mu.Unlock()
 		return portOf(h.nsm.LocalAddr())
 	}
 	return 0
@@ -238,12 +266,12 @@ func (h *Host) serveTCP(service string, nc net.Conn) {
 	}
 }
 
-// serveUDP answers the NSM service's datagrams until the Host closes.
-func (h *Host) serveUDP() {
+// serveUDP answers the NSM service's datagrams on nsm until it closes.
+func (h *Host) serveUDP(nsm net.PacketConn) {
 	defer h.wg.Done()
 	buf := make([]byte, 64<<10)
 	for {
-		n, src, err := h.nsm.ReadFrom(buf)
+		n, src, err := nsm.ReadFrom(buf)
 		if err != nil {
 			return
 		}
@@ -251,7 +279,7 @@ func (h *Host) serveUDP() {
 		if !ok || act.Close || act.Silent {
 			continue
 		}
-		_, _ = h.nsm.WriteTo(reply, src)
+		_, _ = nsm.WriteTo(reply, src)
 	}
 }
 
@@ -300,6 +328,14 @@ func (h *Host) getport(c Received) []byte {
 		}
 	}
 	return binary.BigEndian.AppendUint32(nil, uint32(port))
+}
+
+// ignoreClosed is err but for a socket StopNSM already closed.
+func ignoreClosed(err error) error {
+	if errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
 }
 
 func portOf(a net.Addr) uint16 { return addrPort(a).Port() }

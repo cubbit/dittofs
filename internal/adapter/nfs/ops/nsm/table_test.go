@@ -14,7 +14,7 @@ import (
 // carries no bytes (RFC 5531 section 9).
 func TestNullMakesNoCall(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
-	tab := Table()
+	tab := Table(&Handlers{VFS: rn.Mem})
 
 	if tab.Protocol != "nfs3" {
 		t.Errorf("the table is labelled %q, want nfs3", tab.Protocol)

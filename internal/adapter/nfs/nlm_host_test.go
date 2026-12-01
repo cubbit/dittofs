@@ -10,10 +10,12 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/nlm"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
@@ -50,8 +52,9 @@ var (
 // nlmRig is the NFS adapter serving on the floating address over the
 // filesystem over memory, behind the fault wrapper and the record of the
 // mutating calls that reach it, with two regular files of mode 0644 to lock.
-// Its callbacks reach the scripted hosts newHost starts, and rpcclient keeps
-// its records on the filesystem's clock.
+// Its callbacks reach the scripted hosts newHost starts, rpcclient keeps
+// its records on the filesystem's clock, and the notice table runs its rounds
+// on a clock of its own, ticks.
 type nlmRig struct {
 	mem    *memory.Service
 	faults *vfstest.FaultService
@@ -59,6 +62,8 @@ type nlmRig struct {
 	deps   adapter.Deps
 	set    settings.NFS
 	wiring wiring
+	ticks  *ticks         // the notice table's clock
+	nlm    *nlm.Handlers  // the running adapter's NLM handlers
 	addr   netip.AddrPort // NLM's over TCP
 	udp    netip.AddrPort // NLM's over UDP
 	f, g   []byte         // the files' handles
@@ -110,6 +115,12 @@ func newNLMRigWiring(t *testing.T, w wiring) *nlmRig {
 		return nfsclient.DialHosts(hosts...)(ctx, network, from, to)
 	}
 	w.clock = g.mem.Clock
+	g.ticks = newTicks()
+	// The notice table's timer returns once its table is empty: an hour
+	// drops every notice still pending when the test ends.
+	t.Cleanup(func() { g.ticks.Advance(time.Hour) })
+	w.ticks = g.ticks
+	w.built = func(nh *nlm.Handlers) { g.nlm = nh }
 	g.wiring = w
 	g.deps = adapter.Deps{VFS: g.rec, Budgets: b, Metrics: metrics.New("test", "test"), DialClient: dial}
 	g.serve(t)

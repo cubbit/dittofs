@@ -16,7 +16,8 @@ import (
 // Handlers is what NLM's handlers share: the service every procedure calls,
 // the constructor of the callbacks value Connect registers for a host (RFC 20
 // section 3.3), the client a grant is sent through, the queue a *_RES waits
-// on for a worker to send it through that client (msg.go), the node's host table
+// on for a worker to send it through that client (msg.go), the notice table
+// a lost shard's SM_NOTIFY waits in (callbacks.go's Revoked), the node's host table
 // (hosts.go), its waiting-request table (waiting.go) and its share table
 // (share.go).
 type Handlers struct {
@@ -24,6 +25,7 @@ type Handlers struct {
 	Callbacks func(vfs.ClientID, vfs.Protocol) vfs.Callbacks
 	RPC       *rpcclient.Client
 	Results   *rpcclient.Queue
+	Notices   *rpcclient.Notices
 
 	hosts  hosts
 	waits  waits
@@ -45,13 +47,12 @@ const recoverNotice vfs.RecoveryKind = 4
 // the record: a call passes the ID, which the service refuses StaleClient
 // once stale, and the handler then connects the host afresh.
 //
-// ponytail: one entry per host connected, dropped only by the host's own
-// FREE_ALL under another state, or by a call that finds the host has no
-// record, and replaced by its next LOCK, so an entry whose client the
-// service ended otherwise stays until the host's next call meets
-// StaleClient, and an idle host's entry lasts as long as the adapter. Drop
-// entries on the Revoked that ends their client, and bound the table, if host
-// churn shows.
+// ponytail: one entry per host connected, dropped by the Revoked that ends
+// its client (a reboot, a notice or FREE_ALL that ends it, an expiry), by
+// the host's own FREE_ALL under another state, or by a call that finds the
+// host has no record, and replaced by its next LOCK, never by a notice that
+// keeps the record; an idle host's entry lasts until its next call. Bound
+// the table if host churn shows.
 type hosts struct {
 	mu sync.Mutex
 	m  map[string]hostEntry
@@ -77,6 +78,18 @@ func (t *hosts) put(name []byte, e hostEntry) {
 		t.m = map[string]hostEntry{}
 	}
 	t.m[string(name)] = e
+}
+
+// dropClient drops every entry naming client cl, whose record the service
+// ended; an entry a later connect put under another client stays.
+func (t *hosts) dropClient(cl vfs.ClientID) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k, e := range t.m {
+		if e.id == cl {
+			delete(t.m, k)
+		}
+	}
 }
 
 func (t *hosts) drop(name []byte) {

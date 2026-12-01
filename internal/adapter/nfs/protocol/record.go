@@ -29,6 +29,19 @@ func ReadRecord(id vfs.ClientID, b []byte) (wire.ClientRec, error) {
 	return rec, nil
 }
 
+// ReadNLMRecord is the NLM host's record the adapter bytes b hold: the ops
+// files touch no bytes, so the codec of the record is called from here.
+func ReadNLMRecord(b []byte) (wire.ClientRecNLM, error) {
+	rec, err := wire.DecodeClientRec(b)
+	if err != nil {
+		return wire.ClientRecNLM{}, fmt.Errorf("decode an NLM host's record: %w", err)
+	}
+	if rec.Kind != wire.ClientRecKindNLM {
+		return wire.ClientRecNLM{}, fmt.Errorf("an NLM host's record: %w: kind %d", wire.ErrRecCorrupt, rec.Kind)
+	}
+	return rec.NLM, nil
+}
+
 // WriteRecord is the adapter bytes of rec.
 func WriteRecord(rec wire.ClientRec) ([]byte, error) {
 	b, err := wire.AppendClientRec(nil, &rec)

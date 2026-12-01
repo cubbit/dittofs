@@ -66,11 +66,10 @@ type shareKey struct {
 // misses here, after an adapter stop and start, finds it through the service.
 //
 // ponytail: one table per node, so a host reaching another node finds none
-// of its entries there and every UNSHARE takes the miss's path; and an
-// entry is dropped only by its UNSHARE or its host's FREE_ALL under another
-// state, so one whose client the service ended otherwise stays as long as
-// the adapter. Share it when a host can reach another node with its opens
-// kept, and drop a client's entries on the Revoked that ends it.
+// of its entries there and every UNSHARE takes the miss's path. An entry is
+// dropped by its UNSHARE, its host's FREE_ALL under another state, or the
+// Revoked that ends its client, never by a notice that keeps it. Share it
+// when a host can reach another node with its opens kept.
 type shares struct {
 	mu sync.Mutex
 	m  map[shareKey]vfs.OpenRef

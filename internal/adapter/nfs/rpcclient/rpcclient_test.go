@@ -472,8 +472,12 @@ func TestNotifyReachesTheHostByUDPFromTheFloatingAddress(t *testing.T) {
 	from := netip.MustParseAddr("127.0.0.3")
 	args := []byte{0, 0, 0, 3, 'f', 'o', 'o', 0, 0, 0, 0, 9}
 
-	if err := rpcclient.Notify(t.Context(), nfsclient.DialHosts(h), from, h.Addr, args); err != nil {
+	port, err := rpcclient.Notify(t.Context(), nfsclient.DialHosts(h), from, h.Addr, 0, args)
+	if err != nil {
 		t.Fatalf("Notify to a host that answers: %v", err)
+	}
+	if want := h.Port(nfsclient.ServiceNSM); port != want {
+		t.Errorf("Notify answered port %d, want the NSM port %d GETPORT named", port, want)
 	}
 	got := h.Calls()
 	if len(got) != 2 {
