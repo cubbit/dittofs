@@ -46,6 +46,7 @@ var statusNames = map[core.Status]string{
 	core.Status(wire.NFS3ErrStale):       "NFS3ERR_STALE",
 	core.Status(wire.NFS3ErrNotSync):     "NFS3ERR_NOT_SYNC",
 	core.Status(wire.NFS3ErrServerFault): "NFS3ERR_SERVERFAULT",
+	core.Status(wire.NFS3ErrBadType):     "NFS3ERR_BADTYPE",
 	core.Status(wire.NFS3ErrJukebox):     "NFS3ERR_JUKEBOX",
 
 	core.Status(wire.StatusAccept | wire.AcceptProcUnavail): "PROC_UNAVAIL",
@@ -54,9 +55,10 @@ var statusNames = map[core.Status]string{
 }
 
 // own are the errors NFSv3's table tells apart beside the service's and
-// core's: the failed guard, which wraps ErrInvalid, and the translation's
-// refusal of a size past the largest file.
-var own = []error{vfs.ErrGuardFailed, errFBig}
+// core's: the failed guard, which wraps ErrInvalid, the translation's
+// refusal of a size past the largest file, and MKNOD's of a type it does not
+// make.
+var own = []error{vfs.ErrGuardFailed, errFBig, errBadType}
 
 // answer names what the table answers err with on proc.
 func answer(tab *core.ErrorTable, err error, proc uint32) string {

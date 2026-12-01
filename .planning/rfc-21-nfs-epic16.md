@@ -266,7 +266,7 @@ so that subtasks and tests can cite them. A section cited with no RFC named is R
 | R25 | "§8.1 privilege *(1 node)*" over NFSv4: on `Squash=root` with uid 1500 granted `admin`, `AUTH_SYS` as 1500 is `NFS4ERR_PERM` for another's `chown` and `NFS4ERR_ACCESS` for another's mode-0600 file; root is squashed; over Kerberos as the `admin` principal both succeed; on a `sec=krb5` export, a principal mapped to uid 0 restores other owners with `tar xpf` under `no_root_squash` and is squashed, `NFS4ERR_PERM`, under `root_squash` | test row | §13 | T16.3, T16.8 |
 | R26 | "§11.1 refused credentials *(1 node)*" on the composed node: a truncated `AUTH_SYS` credential, one with 17 gids, one with a 256-byte machine name, an `AUTH_DH` and an unknown flavour, each sent with a `CREATE` to a share with an everyone grant, are each `AUTH_BADCRED`, and nothing is created | test row | §13 | T16.3 |
 | R27 | "§11.3 audit entries"' administrator step over the wire, as a proven caller, on NFSv4.0 and NFSv4.1: `sacl` and audit entries in `acl` read and set ("§11.3 ACL attributes" has no administrator step) | test row | §13 | T16.3 |
-| R65 | "§5.2 delegation stateid" under Kerberos: alice opens a 0644 file over NFSv4.1 and gets a read delegation; bob, from the same client, `READ`s under its stateid, served, and `WRITE`s, `NFS4ERR_ACCESS`; a second client quoting it, `NFS4ERR_BAD_STATEID` | test row | §13; E10's document, §9 | T16.3 |
+| R65 | "§5.2 delegation stateid" under Kerberos, as batch two's RFC 21 pull request amends it: alice opens a 0644 file over NFSv4.1 and gets a read delegation; bob, from the same client, `READ`s under its stateid, served; a second client quoting it, `NFS4ERR_BAD_STATEID`; under the write delegation alice gets on a second 0644 file, bob's `WRITE` `NFS4ERR_ACCESS`; alice's own `WRITE`, and `SETATTR` of the size, under the read delegation's stateid, `NFS4ERR_OPENMODE`, the files unchanged | test row | §13; E10's document, §9 | T16.3 |
 | R66 | RFC 18 §10's "no file spelling", its `SP4_MACH_CRED` step with a Kerberos machine principal: a second machine principal's state operation on the first's `SP4_MACH_CRED` client record is refused | test row | RFC 18 §10; E8's document, §1.2 | T16.3 |
 
 **Restart and grace on the one node**
@@ -323,14 +323,16 @@ so that subtasks and tests can cite them. A section cited with no RFC named is R
 | R56 | "§2.2 TCP only"'s mount step: a mount with `proto=udp` falls back or fails | test row | §13 | T16.7 |
 | R57 | RFC 20 §7.5's "§4.4 Kerberos and AD", its NFS half: NFSv4.1 mounts with `sec=krb5`, `krb5i` and `krb5p` act as their principal; `krb5p` traffic is unreadable in a capture; a failed handshake never falls back to an anonymous mount; after the keytab is rotated a new mount succeeds while the first stays mounted | test row | RFC 20 §7.5 | T16.8 |
 | R58 | RFC 20 §7.5's "§5.5 TLS": an NFSv4.1 mount with `xprtsec=tls` shows no readable RPC after the `AUTH_TLS` probe; with `mode: require` a plaintext mount fails; certificate files replaced, a new mount presents the new certificate while the first stays mounted | test row | RFC 20 §7.5 | T16.8 |
-| R59 | Where each row runs: RFC 20 §7.5's in `e2e` (drain after every merge, the rest nightly), its Kerberos mounts in `e2e/kerberos`, RFC 19 §9's rows through both adapters with real tools in `e2e/cross-protocol`; RFC 21 §13's rows injecting a fault below the server in `unit`, its other single-node rows in `e2e` and those reaching one file over NFS and SMB in `e2e/cross-protocol` (pending Q1: D1 puts the rows whose assertions are wire answers in `unit`). `e2e` runs at the merge tier and nightly, which meets both of §7.5's cadences, and its `cross-protocol`, `kerberos` and `stress` options, and the `restart-drain` and `restart` options T16.7 adds, select tests by name, so each test's name matches its option's `-run` | MUST | RFC 20 §7.5, §8.5; §13 (suites); RFC 19 §9 (suites) | T16.3, T16.7, T16.8, T16.9, T16.13 |
+| R59 | Where each row runs: RFC 20 §7.5's in `e2e` (drain after every merge, the rest nightly), its Kerberos mounts in `e2e/kerberos`, RFC 19 §9's rows through both adapters with real tools in `e2e/cross-protocol`; RFC 21 §13's rows injecting a fault below the server, and those whose checks are wire answers, in `unit` on the composed node, and the steps that check what a kernel client does in `e2e`, those reaching one file over NFS and SMB in `e2e/cross-protocol` (D1, as batch two's RFC 21 pull request amends §13's suites paragraph). `e2e` runs at the merge tier and nightly, which meets both of §7.5's cadences, and its `cross-protocol`, `kerberos` and `stress` options, and the `restart-drain` and `restart` options T16.7 adds, select tests by name, so each test's name matches its option's `-run` | MUST | RFC 20 §7.5, §8.5; §13 (suites); RFC 19 §9 (suites) | T16.3, T16.7, T16.8, T16.9, T16.13 |
 | R60 | Not run is never passed: a kernel-client row whose prerequisite the host lacks, a need unmet, fails the cell rather than passing by a skip (T16.7 to T16.9 name each tool they need) | MUST | RFC 29 §2 (R10) | T16.7, T16.8, T16.9 |
 | R62 | "§9.3 copy and clone"'s Linux step: between shares in different namespaces, `cp` falls back after `NFS4ERR_XDEV` and copies the bytes | test row | §13; E12's document, §1.2 | T16.7 |
 
 ## 4. Decisions this epic takes
 
 - **D1. Rows whose assertions are wire answers run in process; kernel clients only for what a
-  client does** (pending Q1). RFC 21 §13's suites paragraph puts in `unit` only the rows that inject
+  client does.** **Decided** (Q1, its recommended option (a), by Lucian on 1 Dec 2026 under Marco's
+  agreement to each epic's recommended option; batch two's RFC 21 pull request amends RFC 21 §13's
+  suites paragraph). RFC 21 §13's suites paragraph puts in `unit` only the rows that inject
   a fault below the server, and its other single-node rows, and those reaching one file over NFS and
   SMB, in `e2e` and `e2e/cross-protocol`. Most of those rows assert bytes on the wire (a `CB_RECALL`
   before an answer, `NFS4ERR_STALE_STATEID` and not `BAD`, a deny mode `NFS4ERR_SHARE_DENIED`) or need
@@ -465,7 +467,7 @@ bench/ditto/
   score_test.py                T16.13 score.py's first tests, run from lint-repo
 ```
 
-RFC 21 §13's suites paragraph (D1, pending Q1) changes in batch two's one RFC 21 pull request, not
+RFC 21 §13's suites paragraph (D1, Q1's (a)) changes in batch two's one RFC 21 pull request, not
 in a subtask (§9, gap 8).
 
 ## 6. Subtasks
@@ -974,15 +976,18 @@ and 3 can be open at once; PR 4, 5 and 7 wait for S7 and RFC 23's implementation
 
 ## 9. Open points
 
-Questions pending the user's answer. Each recommended option is written in place above, except in
-an R row, which keeps the RFC's text until the RFC changes.
+Questions pending the user's answer, but for Q1, decided by Lucian on 1 Dec 2026 under Marco's
+agreement to each epic's recommended option. Each recommended option is written in place above,
+except in an R row, which keeps the RFC's text until the RFC changes.
 
 The burn-down (D7) grew from three suites to four when RFC 21 §13 named pjdfstest in its release
 goal. That adds work, a pjdfstest run over each of NFSv3, v4.0 and v4.1 and whatever it fails that
 RFC 21 §13 does not list, and it has no figure: nothing is known of v2's failures until E15 turns the
 suites on, and the burn-down is planned after E15.
 
-- **Q1. Where RFC 21's wire-answer rows run** (D1). RFC 21 §13's suites paragraph places the
+- **Q1. Where RFC 21's wire-answer rows run** (D1). **Decided** (Q1, its recommended option (a), by
+  Lucian on 1 Dec 2026 under Marco's agreement to each epic's recommended option; batch two's RFC 21
+  pull request amends §13's suites paragraph). RFC 21 §13's suites paragraph placed the
   non-fault single-node rows and the cross-protocol rows in `e2e` and `e2e/cross-protocol`.
   - (a) **Recommended:** in process in `unit` on the composed node, kernel clients only for client
     behaviour, and §13's suites paragraph amended: "Rows whose checks are wire answers, and the
@@ -1095,6 +1100,5 @@ Gaps, not questions:
    branch, `develop`, so the hosted nightly cells this epic adds (the soak) run there; the dedicated host's cron runs
    `develop` too (`bench/ditto/README.md`), so `nfs-night` and `unit/node-clone` run there the same way.
 8. **Which pull request carries which RFC amendment.** D1's sentence for RFC 21 §13's suites
-   paragraph (Q1) goes in batch two's one RFC 21 pull request, opened with E8's document pull
-   request. Q3's RFC 20 §6.10 change joins the next RFC 20 pull request, not opened yet, with RFC 20 §8.5's "No suite runs yet … §6.10's end-to-end benchmark", which T16.13's
+   paragraph (Q1) is in batch two's one RFC 21 pull request. Q3's RFC 20 §6.10 change joins the next RFC 20 pull request, not opened yet, with RFC 20 §8.5's "No suite runs yet … §6.10's end-to-end benchmark", which T16.13's
    `nfs-night` cell makes untrue for NFS.

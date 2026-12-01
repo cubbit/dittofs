@@ -31,7 +31,8 @@ func fakeClientTools(t *testing.T) (calls func() []string, dir string) {
 	t.Helper()
 	dir = t.TempDir()
 	log := filepath.Join(dir, "log")
-	fake := `echo "${0##*/} $*" >> "$DT_FAKE_LOG"
+	fake := `[ -z "$LOCALSTACK_AUTH_TOKEN$LOCALSTACK_API_KEY" ] || { echo "a LocalStack credential reached ${0##*/} $*" >&2; exit 1; }
+echo "${0##*/} $*" >> "$DT_FAKE_LOG"
 state="${DT_FAKE_LOG%/*}"
 case "${0##*/} $*" in
 "ip link add $DT_FAKE_TAKEN type bridge") exit 2 ;;
@@ -52,6 +53,7 @@ esac`
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("DT_FAKE_LOG", log)
+	withholds(t)
 	realEuid, realWaits := geteuid, clientWaits
 	geteuid = func() int { return 1000 }
 	clientWaits[1] = 10 * time.Millisecond // only how often: how long stays, since a busy machine slows every fake

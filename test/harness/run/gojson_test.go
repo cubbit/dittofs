@@ -800,6 +800,35 @@ func TestEndpoint(t *testing.T) {
 	}
 }
 
+// A credential only dt's services read, set in dt's own environment, never
+// reaches a cell's tests.
+func TestGoJSONWithholdsServiceCredentials(t *testing.T) {
+	t.Setenv("LOCALSTACK_AUTH_TOKEN", "withheld")
+	t.Setenv("LOCALSTACK_API_KEY", "withheld")
+	files := map[string]string{
+		"go.mod": goModule["go.mod"],
+		"k/k_test.go": `package k
+
+import (
+	"os"
+	"testing"
+)
+
+func TestWithheld(t *testing.T) {
+	for _, k := range []string{"LOCALSTACK_AUTH_TOKEN", "LOCALSTACK_API_KEY"} {
+		if v, ok := os.LookupEnv(k); ok {
+			t.Errorf("%s reached the tests as %q, want it unset", k, v)
+		}
+	}
+}
+`,
+	}
+	o, out, _ := goRun(t, "suites:\n  g: { cmd: go test ./..., format: go-json }\n", files)
+	if o.Result != report.Passed {
+		t.Errorf("outcome %+v, want the cell passed with the credential withheld\n%s", o, out)
+	}
+}
+
 // dfs and dfsctl are built once per run, for every root cell of it.
 func TestBinOncePerRun(t *testing.T) {
 	fakeSudo(t)

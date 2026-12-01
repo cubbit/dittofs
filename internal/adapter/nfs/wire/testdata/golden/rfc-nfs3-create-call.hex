@@ -1,0 +1,15 @@
+# An NFS version 3 CREATE under AUTH_NONE, written from RFC 1813 section
+# 3.3.8 and RFC 5531 section 9: an EXCLUSIVE create of nfs3-excl, with the
+# client's createverf3.
+1234567a  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000003  # version 3
+00000008  # procedure CREATE
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000008 01000100 92100000  # dir: nfs_fh3, 8 bytes
+00000009 6e667333 2d657863 6c000000  # name: "nfs3-excl", padded
+00000002  # createmode3: EXCLUSIVE
+0102030405060708  # createverf3
