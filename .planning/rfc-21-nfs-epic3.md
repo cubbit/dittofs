@@ -222,7 +222,7 @@ subtasks and tests can cite them.
 | R33 | TLS 1.3 is the floor, fixed | bound | RFC 20 §5.5; RFC 13 Appendix B | T3.6 |
 | R34 | `cert_file` and `key_file` are re-read when they change, and handshakes begun afterwards use the new pair while an upgraded connection keeps its session; `client_ca` applies to handshakes begun afterwards; `mode` to connections accepted afterwards | MUST | RFC 20 §5.5 (the settings table); RFC 13 Appendix B | T3.6 |
 | R35 | Certificates are loaded and reloaded by the shared `tlsconfig` code; the adapter adds none | MUST | RFC 20 §5.5 | T3.6 |
-| R36 | `Validate` reads no file, and once `StartTLS` exists accepts `opportunistic` and `require` with a certificate and key, and refuses `mode: off` with `cert_file`, `key_file` or `client_ca` set; an unloadable certificate fails at configured or is refused by `Reconfigure`, never at the first handshake | MUST | RFC 20 §3.6, §5.5 (the settings table); RFC 13 Appendix B | T3.6 |
+| R36 | `Validate` reads no file, and accepts `opportunistic` and `require` with a certificate and key, and refuses `mode: off` with `cert_file`, `key_file` or `client_ca` set; an unloadable certificate fails at configured or is refused by `Reconfigure`, never at the first handshake | MUST | RFC 20 §3.6, §5.5 (the settings table); RFC 13 Appendix B | T3.6 |
 | R37 | RFC 20 §7.5's TLS row, in process: after the probe no RPC is readable on the connection; under `require` a plaintext client fails; a replaced certificate is presented to a new connection while the first stays up | test row | RFC 20 §7.5 (§5.5 TLS) | T3.6 |
 | R43 | A reply given over TLS is never sent in the clear: under `require` a call before the upgrade other than the probe is closed before the duplicate-request cache is read or filled, and a reply stored from an upgraded connection answers a retransmission only on an upgraded connection | MUST | RFC 21 §2.2 (NFS over TLS), §11.2; RFC 20 §5.5 | T3.3, T3.6 |
 | R44 | The connection is upgraded only after a probe `Route` admitted and its row answered with success; a probe refused, answered from an error table or answered with no reply starts no handshake, and the connection reads on in plaintext | MUST | RFC 21 §2.2 (NFS over TLS); RFC 20 §5.5; RFC 9289 §4.1 | T3.5, T3.6 |
@@ -427,8 +427,8 @@ row (E8); RFC 20 §4.4's `gss` package, but for D1's reading of it (Q1).
   client that does not probe is served in plaintext; a `decision:` marker at the mode's check says
   so, overturned if an operator needs `client_ca` to imply `require`. `New` loads its settings' before it returns, and the adapter `New` returns wraps
   `core.Server`'s `Reconfigure`: it loads the next settings' first, refuses the call if they do not
-  load, then calls `core`'s, and drops the configurations no setting names after it. **Pending the
-  user's answer** (Q3), with RFC 21 §2.2's sentence that states it. Prior art: the control plane's
+  load, then calls `core`'s, and drops the configurations no setting names after it. **Answered** (Q3,
+  option (a), Victor's decision), with RFC 21 §2.2's sentence that states it. Prior art: the control plane's
   listener over `tlsconfig`. A `decision:` marker at the wrapper, overturned if `core` gains a hook
   `Reconfigure` calls before it applies a snapshot.
 - **D10. Which operations `ErrMoved` answers `NFS4ERR_MOVED`.** RFC 21 §11.5 names "the NFSv4
@@ -765,7 +765,9 @@ internal/adapter/adaptertest/nfsclient/
   `crypto/tls`'s server side, the handshake runs under the handshake deadline, which `Established`
   stops only once it has returned, and reader and writer
   then read and write through it; a second call, or one after the connection began closing, is
-  refused; a failed handshake closes the connection. `core.golden` updated. `testproto`: a message
+  refused; a failed handshake closes the connection. Core calls `Established` after a successful
+  handshake, so the accept-time deadline stops there (the shared core change, PR #6975). `Conn.TLS`
+  is added to `Conn`'s surface, and `core.golden` updated for both. `testproto`: a message
   kind whose `Decode` asks for the upgrade, and its client's TLS handshake. Consumed by T3.6.
 - **Acceptance criteria:**
   - On `testproto` over loopback, a message that asks for the upgrade is answered in plaintext, the
@@ -915,7 +917,7 @@ A suggestion only: one pull request per subtask works as well; PR 2 and PR 3 can
 ## 9. Open points
 
 Questions, each with its answer. Q1, Q5 and Q6 are settled (a), written into RFC 20 by #6239, and Q2 too, `Conn.Remote` by #6239 and `Request.Protocol` by #6616;
-Q4 is settled by RFC 17; Q3 is pending the user's answer. Each chosen or recommended option is
+Q4 is settled by RFC 17; Q3 is answered by Victor, option (a). Each chosen or recommended option is
 written in place above.
 
 - **Q1. Where an `AUTH_SYS` credential becomes an `Identity`** (D1). Settled (a), RFC 20 §4.4 in
@@ -942,11 +944,11 @@ written in place above.
     is called after the reply with `core`'s reader told separately not to read on; each writes or
     splits what RFC 20 gives one stage.
 - **Q3. How `Reconfigure` reaches the certificate files** (D9). RFC 20 §3.6 leaves it to RFC 21 with
-  its `NULL` handler; RFC 21 §2.2 does not state it, so the sentence is proposed for an RFC 21 pull request not yet
-  opened, once Q3 is answered.
-  - (a) **Recommended:** the adapter `nfs.New` returns wraps `Reconfigure`, loading the next
+  its `NULL` handler; RFC 21 §2.2 states it in the docs pull request that carries this text, since
+  Victor chose (a).
+  - (a) **Chosen (Victor's decision):** the adapter `nfs.New` returns wraps `Reconfigure`, loading the next
     settings' certificates before `core`'s, and each connection takes the configuration its snapshot
-    names. Proposed for RFC 21 §2.2: "The adapter loads the certificate files `adapters.nfs.tls` names
+    names. In RFC 21 §2.2: "The adapter loads the certificate files `adapters.nfs.tls` names
     when it is built, and again before a `Reconfigure` that names others applies, refusing it when
     they do not load."
   - (b) A hook on `core.Listener` that `NewServer` and `Reconfigure` call with the snapshot before
@@ -1000,8 +1002,8 @@ Gaps, not questions:
   3142 on develop) and RFC 21 §11's "once for the whole `COMPOUND`" clause (RFC 21, line 2222).
   Q1's option (a), the §4.4 rewording, is in #6239 (its AUTH_SYS translation is verified on
   develop); RFC 20 §4.4 keeps the protocol out of the `Call` on develop. RFC 17 §3.0's label
-  sentence is on develop (RFC 17, line 754). Q3's sentence
-  for RFC 21 §2.2 has no pull request yet, since Q3 is pending the user's answer. §11.5's NSM and
+  sentence is on develop (RFC 17, line 754). Q3's sentence for RFC 21 §2.2 is in the NFS-over-TLS
+  docs pull request (#7085), which follows #6975 and merges after it. §11.5's NSM and
   MOUNT cases (bullet below) go in T3.4's RFC 21 pull request and §11.2's key (bullet below) in
   T3.3's, each merged before its subtask's code starts; neither is on develop. This plan's own pull
   request adds only a `.planning/` file and carries no RFC text.
