@@ -713,7 +713,9 @@ type Attempt interface {
 	LengthOf(n int) (int, bool)
 
 	// Encode writes the envelope and returns the body with one Encoded per applied
-	// transform, which the codec collects into the block's census (§5.3).
+	// transform, which the codec collects into the block's census (§5.3). An
+	// encrypt stage declining a chunk of a namespace that encrypts fails it with
+	// ErrEncryptDeclined.
 	Encode(ctx context.Context, dst []byte, hash [32]byte, plain []byte) ([]byte, []Encoded, error)
 	Release()
 }

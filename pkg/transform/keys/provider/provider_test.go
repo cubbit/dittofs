@@ -909,3 +909,71 @@ func TestAFailureAcrossAnUnchangedReloadIsReported(t *testing.T) {
 		t.Errorf("log %q, want the record's failure logged", got)
 	}
 }
+
+// A good record served through an entry a reload replaced with the same
+// record caches its key in the installed entry, so the next read opens
+// nothing. A serve that caches only in the entry it was handed, and so opens
+// the key again on every read after such a reload, fails here.
+func TestAServeAcrossAnUnchangedReloadCachesTheKey(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx := context.Background()
+	ns := entity.NewNamespaceID()
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	put(t, f.records, ns, row)
+
+	set, err := f.p.load(ctx, ns)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	e := set[slot{row.Kind, row.ID}]
+	if _, err := f.p.load(ctx, ns); err != nil { // the reload, the record unchanged
+		t.Fatalf("reload: %v", err)
+	}
+	if _, _, err := f.p.serve(ctx, ns, set, e); err != nil {
+		t.Fatalf("serve of the entry the reload replaced: %v", err)
+	}
+	if got := f.p.cachedKey(ns, row.Kind, row.ID); !bytes.Equal(got, key32(1)) {
+		t.Errorf("cached key after serving across the reload = %x, want %x", got, key32(1))
+	}
+}
+
+// A serve that fails to open a record another serve has meanwhile opened and
+// cached marks nothing: the record is served, so Status does not list it and
+// nothing is logged. A failure marked on the installed entry beside its
+// cached key, which lists served material unavailable, fails here.
+func TestATransientFailureBesideACachedKeyMarksNothing(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	var log bytes.Buffer
+	f := newReadFixture(t)
+	f.p.log = slog.New(slog.NewTextHandler(&log, nil))
+	ctx := context.Background()
+	ns := entity.NewNamespaceID()
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	put(t, f.records, ns, row)
+	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+
+	set, err := f.p.load(ctx, ns)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	stale := set[slot{row.Kind, row.ID}]
+	if _, err := f.p.load(ctx, ns); err != nil { // the reload, the record unchanged
+		t.Fatalf("reload: %v", err)
+	}
+	if _, err := f.p.Get(ctx, id); err != nil { // caches the key in the new entry
+		t.Fatalf("Get: %v", err)
+	}
+	f.p.kf.aead = failingOpen{f.p.kf.aead}
+	if _, _, err := f.p.serve(ctx, ns, set, stale); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("serve of the stale entry with unwraps failing = %v, want ErrMaterialUnavailable", err)
+	}
+	if got := f.p.Status().Unavailable; slices.Contains(got, id) {
+		t.Errorf("Status().Unavailable = %+v, want it without the served %+v", got, id)
+	}
+	if strings.Contains(log.String(), "key record cannot be served") {
+		t.Errorf("log %q, want no failure logged for a served record", log.String())
+	}
+}

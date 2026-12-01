@@ -33,7 +33,7 @@ type entry struct {
 	row     Row
 	key     []byte   // the unwrapped key, checked against fp; nil until first served
 	fp      [32]byte // its recorded fingerprint, set with key
-	failing bool     // its last serve failed, and the failure was logged
+	failing bool     // its last serve failed; logged once on an installed entry
 }
 
 // cache holds each namespace's key records and the keys unwrapped from them.
@@ -321,8 +321,8 @@ func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(ro
 
 // serve returns a copy of e's key, e one of set, the records of ns, which the
 // caller owns and clears, and its recorded fingerprint once its state, its
-// unwrap and its fingerprint have been checked, caching the key while e is
-// installed. The copy is made under cache.mu, so a set replacing e's, which
+// unwrap and its fingerprint have been checked, caching the key, or marking
+// the failure, on the installed entry holding e's record (installedFor). The copy is made under cache.mu, so a set replacing e's, which
 // clears its key, never clears a key being read.
 func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slot]*entry, e *entry) ([]byte, [32]byte, error) {
 	id := keys.MaterialID{Namespace: ns, Kind: e.row.Kind, ID: e.row.ID}
@@ -364,6 +364,12 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 		err = fmt.Errorf("provider: %s %x of namespace %s: %w: %w", e.row.Kind, e.row.ID, ns, keys.ErrMaterialUnavailable, err)
 		p.cache.mu.Lock()
 		cur := installedFor(p.cache.sets[ns], e)
+		if cur != nil && cur.key != nil {
+			// Another serve opened the same record meanwhile, so it is
+			// served: this failure is transient and marks nothing.
+			p.cache.mu.Unlock()
+			return nil, [32]byte{}, err
+		}
 		replaced := cur == nil
 		first := !replaced && !cur.failing
 		e.failing = true

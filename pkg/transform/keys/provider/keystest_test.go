@@ -394,7 +394,8 @@ func TestConcurrentCurrentAndGet(t *testing.T) {
 }
 
 // encodings are the forms a secret could be formatted into a message in.
-func encodings(secret []byte) map[string]string {
+func encodings(t testing.TB, secret []byte) map[string]string {
+	t.Helper()
 	q := strconv.Quote(string(secret))
 	qq := strconv.Quote(q[1 : len(q)-1])
 	// slog's JSONHandler escapes otherwise than encoding/json (no HTML
@@ -403,8 +404,8 @@ func encodings(secret []byte) map[string]string {
 	slog.New(slog.NewJSONHandler(&jb, nil)).Info("", "k", string(secret))
 	out := strings.TrimSpace(jb.String())
 	i := strings.Index(out, `"k":"`)
-	if i < 0 {
-		panic("slog's JSONHandler wrote no k attribute: " + out)
+	if i < 0 || !strings.HasSuffix(out, `"}`) {
+		t.Fatalf("slog's JSONHandler wrote no k attribute last: %s", out)
 	}
 	j := out[i+len(`"k":"`) : len(out)-len(`"}`)]
 	return map[string]string{
@@ -571,7 +572,7 @@ func TestPlantedKeyNeverLeaks(t *testing.T) {
 	}
 
 	for secret, b := range map[string][]byte{"the data key": dataKey, "the chunking key": chunkingKey, "the master key": master, "the passphrase": []byte(passphrase)} {
-		for form, needle := range encodings(b) {
+		for form, needle := range encodings(t, b) {
 			for place, text := range places {
 				if strings.Contains(text, needle) {
 					t.Errorf("%s holds %s, %s", place, secret, form)
@@ -699,7 +700,7 @@ func TestEncodingsFindAHandlersKey(t *testing.T) {
 		for h, handler := range handlers {
 			var out bytes.Buffer
 			write(slog.New(handler(&out)))
-			if !found(out.String(), encodings(secret)) {
+			if !found(out.String(), encodings(t, secret)) {
 				t.Errorf("%s through the %s handler: no form of encodings found the key in %q", name, h, out.String())
 			}
 		}
@@ -711,7 +712,7 @@ func TestEncodingsFindAHandlersKey(t *testing.T) {
 		if _, err := rand.Read(k); err != nil {
 			t.Fatal(err)
 		}
-		needles := encodings(k)
+		needles := encodings(t, k)
 		for h, handler := range handlers {
 			var out bytes.Buffer
 			slog.New(handler(&out)).Info("m", "k", string(k))

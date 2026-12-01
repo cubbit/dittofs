@@ -753,7 +753,7 @@ func TestKMIPOpenFailures(t *testing.T) {
 		if err == nil {
 			continue
 		}
-		for form, s := range encodings(planted) {
+		for form, s := range encodings(t, planted) {
 			if strings.Contains(err.Error(), s) {
 				t.Errorf("error %d (%v) holds the planted key %s", i, err, form)
 			}
