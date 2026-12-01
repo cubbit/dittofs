@@ -33,7 +33,16 @@ var (
 	// errCurrent ends the claim of a write with no change whose bucket
 	// already holds the key lock's sequence: there is nothing to put.
 	errCurrent = errors.New("provider: the keys object is current")
+	// errKeysObjectAhead refuses a write whose bucket holds a version under
+	// the current export key more than maxAhead above the key lock. A
+	// change installing a new export key writes over it.
+	errKeysObjectAhead = errors.New("provider: the keys object is further ahead of the key lock than lost commits leave it")
 )
+
+// maxAhead is how far above the key lock a write takes the sequence of the
+// version the bucket holds: one per claim whose commit was lost after its
+// put landed.
+const maxAhead = 16
 
 // writers holds one lock per namespace, so a provider runs one write of a
 // namespace's key records at a time, and a namespace whose bucket refuses
@@ -92,7 +101,10 @@ func realAfter(d time.Duration) <-chan struct{} {
 // lock, puts the whole object at it, reads back its own bytes and commits the
 // change only while the lock still holds the claim; a pass that finds the
 // bucket behind the lock first puts the committed records again, at the next
-// sequence. A put or read that fails is tried again, waiting from 1 s up to
+// sequence. A bucket ahead of the lock by at most maxAhead is a lost commit's
+// put, and its sequence is taken as the lock's; one further ahead is refused
+// with errKeysObjectAhead, unless the change installs a new export key, which
+// writes over it at the lock's next sequence. A put or read that fails is tried again, waiting from 1 s up to
 // 5 minutes between tries, until it succeeds or ctx ends, and a pass another
 // writer overtook starts again. A bucket error that cannot clear by itself or
 // by an operator, ErrInvalid among them, ends the write at once. A failure
@@ -206,15 +218,26 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 				return 0, nil, errAgain
 			}
 			r := seq
-			lockSeq, adopted = seq, f > seq
-			if f > r {
+			lockSeq, adopted = seq, false
+			switch {
+			case f > r && f-r <= maxAhead:
 				// decision: a bucket ahead of the key lock is a claim whose
 				// commit was lost after its put landed, the one way it gets
 				// ahead while only this installation writes the object, so
-				// its sequence is taken as the lock's. Refuse here instead
-				// once a recovery import or a move can put another
-				// installation's versions in the bucket.
-				r = f
+				// its sequence is taken as the lock's. Each lost commit
+				// moves the bucket one ahead, so only a bucket at most
+				// maxAhead ahead is taken; one further ahead came by another
+				// way and is refused, or a single version near the last
+				// sequence would end every key write of the namespace.
+				// A change that installs a new export key writes over it
+				// at the lock's next sequence instead: its version, under
+				// a newer export key, outranks any under the old one, so a
+				// rotation recovers the namespace. Refuse here too once a
+				// recovery import or a move can put another installation's
+				// versions in the bucket.
+				r, adopted = f, true
+			case f > r && next.ID == cur.ID:
+				return 0, nil, fmt.Errorf("%w: namespace %s, object at %d, key lock at %d", errKeysObjectAhead, ns, f, r)
 			}
 			// A namespace with no export key committed has no version to
 			// repair: the change's object, written whole, supersedes

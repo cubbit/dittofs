@@ -1154,3 +1154,57 @@ func TestACreationThatLostTheRaceReadsNoBucket(t *testing.T) {
 		t.Fatal("the late creation did not return")
 	}
 }
+
+// A version under the current export key far ahead of the key lock, at the
+// last sequence, is refused rather than adopted: a write fails with
+// errKeysObjectAhead and puts nothing, and a change installing a new export
+// key writes over it one above the lock. A writer that adopts any sequence
+// ahead, which leaves no sequence to claim, fails here.
+func TestABucketFarAheadOfTheKeyLock(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	last := f.object(t, ns)
+	last.seq = math.MaxUint64
+	exp, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: kindExportKey, ID: string(last.exportKeyID)})
+	if err != nil {
+		t.Fatalf("Get of the export key: %v", err)
+	}
+	body, err := encodeKeysObject(last, exp)
+	if err != nil {
+		t.Fatalf("encode the object at the last sequence: %v", err)
+	}
+	b := f.buckets.of(ns)
+	if err := b.Wrapper.PutControl(ctx, remote.RoleKeys, body); err != nil {
+		t.Fatalf("put the object at the last sequence: %v", err)
+	}
+	b.putSeqs()
+
+	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "x")); !errors.Is(err, errKeysObjectAhead) {
+		t.Fatalf("write over a bucket at the last sequence = %v, want errKeysObjectAhead", err)
+	}
+	if got := b.putSeqs(); len(got) != 0 || f.seq(t, ns) != 1 {
+		t.Errorf("refused write put at %v with key lock %d, want no put and the lock at 1", got, f.seq(t, ns))
+	}
+
+	cur, err := currentExport(ns, loadRows(t, f.records, ns))
+	if err != nil {
+		t.Fatalf("the current export key: %v", err)
+	}
+	cur.State = stateRetiring
+	next := wrapped(t, f.p, ns, kindExportKey, "next", stateCurrent, key32(9))
+	if err := f.p.write(ctx, ns, func([]Row) ([]Row, error) { return []Row{cur, next}, nil }); err != nil {
+		t.Fatalf("rotation of the export key over a bucket at the last sequence: %v", err)
+	}
+	if got := b.putSeqs(); !slices.Equal(got, []uint64{2}) {
+		t.Errorf("rotation put at %v, want [2], one above the key lock", got)
+	}
+	if o := f.object(t, ns); string(o.exportKeyID) != "next" || o.seq != 2 || f.seq(t, ns) != 2 {
+		t.Errorf("object under %q at %d, key lock at %d; want under \"next\", both at 2", o.exportKeyID, o.seq, f.seq(t, ns))
+	}
+}
