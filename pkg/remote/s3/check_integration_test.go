@@ -9,14 +9,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/s3/s3fault"
@@ -320,25 +324,69 @@ func kms(t *testing.T, r *openRig) {
 }
 
 // applied fails t on err, the answer to setting what on the rig's bucket; on
-// a production service it skips t instead, naming the service and the
-// setting.
+// a production service it skips t instead when the answer says the service
+// does not support the setting, naming the service and the setting.
 //
-// decision: a setting a production service refuses skips its row, the
-// refusal named in the skip, rather than failing it: the row cannot run on
-// a bucket that does not hold its setting, and passing it would claim a
+// decision: a setting a production service does not support skips its row,
+// the refusal named in the skip, rather than failing it: the row cannot run
+// on a bucket that does not hold its setting, and passing it would claim a
 // verdict nobody reached. The same row runs on LocalStack, which holds every
-// setting these rows apply, so the row still runs in a tier. Withdraw it if
-// a service is found to accept a setting and ignore it, which this skip does
-// not see.
+// setting these rows apply, so the row still runs in a tier. Any other
+// error, a throttle, a 5xx or a denial, fails it. Withdraw it if a service is
+// found to accept a setting and ignore it, which this skip does not see.
 func (r *openRig) applied(t *testing.T, what string, err error) {
 	t.Helper()
 
 	switch {
 	case err == nil:
-	case r.tg.Production():
-		t.Skipf("%s refuses %s: %v", r.tg.Service, what, err)
+	case r.tg.Production() && unsupported(err):
+		t.Skipf("%s does not support %s: %v", r.tg.Service, what, err)
 	default:
-		t.Fatalf("setting %s: %v", what, err)
+		t.Fatalf("setting %s on %s: %v", what, r.tg.Service, err)
+	}
+}
+
+// unsupported reports whether err is a service's answer that it does not
+// support a call or a value: 501 or 405, or the codes NotImplemented,
+// MethodNotAllowed and InvalidStorageClass.
+func unsupported(err error) bool {
+	if re, ok := errors.AsType[interface {
+		error
+		HTTPStatusCode() int
+	}](err); ok {
+		if c := re.HTTPStatusCode(); c == http.StatusNotImplemented || c == http.StatusMethodNotAllowed {
+			return true
+		}
+	}
+
+	apiErr, ok := errors.AsType[smithy.APIError](err)
+
+	return ok && slices.Contains([]string{"NotImplemented", "MethodNotAllowed", "InvalidStorageClass"}, apiErr.ErrorCode())
+}
+
+// Only an answer that the service does not support the call or the value
+// lets a production row skip; a throttle, a 5xx or a denial does not.
+func TestUnsupportedNamesOnlyAnUnsupportedSetting(t *testing.T) {
+	status := func(code int) error {
+		return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: code}}, Err: errors.New("answered"),
+		}}
+	}
+	coded := func(code string) error { return &smithy.GenericAPIError{Code: code} }
+
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{status(501), true}, {status(405), true},
+		{coded("NotImplemented"), true}, {coded("MethodNotAllowed"), true}, {coded("InvalidStorageClass"), true},
+		{status(503), false}, {status(500), false}, {status(403), false},
+		{coded("SlowDown"), false}, {coded("AccessDenied"), false}, {coded("InternalError"), false},
+		{errors.New("a dial that failed"), false},
+	} {
+		if got := unsupported(tc.err); got != tc.want {
+			t.Errorf("unsupported(%v) = %v, want %v", tc.err, got, tc.want)
+		}
 	}
 }
 

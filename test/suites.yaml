@@ -451,11 +451,14 @@ suites:
   # and a fresh bucket for each row that sets a bucket setting, beside the rows that pin a fact of
   # LocalStack's, which stay on it. Without DITTOFS_TEST_S3_ENDPOINT it exits 2 naming it. The
   # run holds real credentials, so go test writes only to {out}/remote-service.txt, printed once
-  # a grep of {out} finds neither credential, no signature and no DITTOFS_TEST_S3_PLANT; on a
-  # hit it prints the files' names alone and fails, so nothing reaches the cell's log first.
-  # -count=1, as the test cache keys on the variables and a cached run reaches no service and
-  # sweeps nothing; -v, as without it go test drops a passing row's t.Log, which the grep must see.
-  # The -timeout stays under 11 h 50 min, the longest s3fault.Service accepts.
+  # a grep of {out} finds neither credential, raw or URL-encoded, no signature and no
+  # DITTOFS_TEST_S3_PLANT. On a hit it prints the files' names alone, deletes them and fails, so
+  # nothing reaches the cell's log first. The patterns reach grep on its standard input, never
+  # its arguments, which other users of the host can read; an empty variable gives no pattern,
+  # since an empty one matches every line. A run stopped before the grep deletes the output it
+  # never checked. -count=1, as the test cache keys on the variables and a cached run reaches no
+  # service and sweeps nothing; -v, as without it go test drops a passing row's t.Log, which the
+  # grep must see. The -timeout stays under 11 h 50 min, the longest s3fault.Service accepts.
   # decision: manual, so it guards no change. Running it nightly needs, per service, a credential
   # allowed to create and delete buckets, or a pool of fresh buckets, held as CI secrets; the RFC 4
   # plan's §6.1 ledger row on the nightly service row moves it to nightly once CI holds them.
@@ -463,16 +466,28 @@ suites:
     cmd:
       - sh: |
           test -n "$DITTOFS_TEST_S3_ENDPOINT" || { echo "set DITTOFS_TEST_S3_ENDPOINT, and the other DITTOFS_TEST_S3_* variables, to the production service to run against" >&2; exit 2; }
-          go test -tags=integration,remote_service -p 1 -count=1 -v -timeout=6h ./pkg/remote/... ./internal/node/content/ > {out}/remote-service.txt 2>&1; s=$?
-          set -- -e Signature= -e SignatureProvided
-          for v in "$DITTOFS_TEST_S3_ACCESS_KEY_ID" "$DITTOFS_TEST_S3_SECRET_ACCESS_KEY" "$DITTOFS_TEST_S3_PLANT"; do test -z "$v" || set -- "$@" -e "$v"; done
-          hits=$(grep -rlF "$@" {out}); g=$?
+          out={out}; checked=
+          trap 'test -n "$checked" || rm -f "$out/remote-service.txt"' EXIT
+          trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+          go test -tags=integration,remote_service -p 1 -count=1 -v -timeout=6h ./pkg/remote/... ./internal/node/content/ > "$out/remote-service.txt" 2>&1; s=$?
+          patterns() {
+            printf '%s\n' Signature= SignatureProvided
+            for v in "$DITTOFS_TEST_S3_ACCESS_KEY_ID" "$DITTOFS_TEST_S3_SECRET_ACCESS_KEY" "$DITTOFS_TEST_S3_PLANT"; do
+              test -n "$v" || continue
+              printf '%s\n' "$v"
+              printf '%s\n' "$v" | sed 's/%/%25/g; s/+/%2B/g; s|/|%2F|g; s/=/%3D/g'
+              printf '%s\n' "$v" | sed 's/%/%25/g; s/+/%2b/g; s|/|%2f|g; s/=/%3d/g'
+            done
+          }
+          hits=$(patterns | grep -rlF -f - "$out"); g=$?
+          checked=1
           case $g in
-            0) echo "a credential, a signature or the planted string is in these files of {out}, so none is printed:" >&2; echo "$hits" >&2; exit 1;;
+            0) echo "a credential, a signature or the planted string is in these files of $out, deleted unprinted:" >&2
+               printf '%s\n' "$hits" | while IFS= read -r f; do echo "$f" >&2; rm -f "$f"; done; exit 1;;
             1) ;;
-            *) echo "the grep of {out} for credentials failed, so nothing is printed" >&2; exit 2;;
+            *) echo "the grep of $out for credentials failed, so its output is deleted unprinted" >&2; rm -f "$out/remote-service.txt"; exit 2;;
           esac
-          cat {out}/remote-service.txt; exit $s
+          cat "$out/remote-service.txt"; exit $s
     tier: manual
     needs: [docker, "service:localstack", "service:localstack-https"]
     timeout: { test: 370m, cell: 380m }
