@@ -13,7 +13,7 @@ import (
 type readdir3Args struct {
 	Dir        nfsFH3
 	Cookie     uint64
-	Cookieverf [8]byte
+	Cookieverf uint64 // cookieverf3: its 8 bytes are one big-endian hyper's
 	Count      uint32
 }
 
@@ -28,7 +28,7 @@ type readdir3Res struct {
 // dirlist3, its entries a linked list bounded as a 1 MiB reply of the least
 // entries holds, 24 bytes each.
 type readdir3ResOk struct {
-	Cookieverf [8]byte
+	Cookieverf uint64
 	Entries    []entry3 `xdr:"list,max=43690"`
 	EOF        bool
 }

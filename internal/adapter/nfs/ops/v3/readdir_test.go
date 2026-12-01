@@ -12,6 +12,8 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // listed is one entry of a READDIR or READDIRPLUS reply as a client reads
@@ -29,7 +31,7 @@ type listed struct {
 type reply struct {
 	status  uint32
 	dirAttr bool
-	verf    [8]byte
+	verf    uint64
 	entries []listed
 	eof     bool
 }
@@ -64,8 +66,7 @@ func readReply(t *testing.T, b []byte, plus bool) reply {
 		}
 		return r
 	}
-	copy(r.verf[:], b)
-	skip(8)
+	r.verf = hyper()
 	for word() == 1 {
 		e := listed{fileid: hyper()}
 		n := int(word())
@@ -146,8 +147,7 @@ func TestReaddirListsEveryEntryOnce(t *testing.T) {
 	}
 	nums := g.numbered(t, d, n)
 	dir := g.file(t, d)
-	var verf [8]byte
-	binary.BigEndian.PutUint64(verf[:], binary.BigEndian.Uint64(dir.Share[:8])^binary.BigEndian.Uint64(dir.Share[8:]))
+	verf := binary.BigEndian.Uint64(dir.Share[:8]) ^ binary.BigEndian.Uint64(dir.Share[8:])
 
 	seen := map[string]bool{}
 	a := readdir3Args{Dir: nfsFH3{Data: d}, Count: 4096}
@@ -190,7 +190,7 @@ func TestReaddirListsEveryEntryOnce(t *testing.T) {
 		}
 		a.Cookie, a.Cookieverf = r.entries[len(r.entries)-1].cookie, r.verf
 		if pages%2 == 0 {
-			a.Cookieverf = [8]byte{}
+			a.Cookieverf = 0
 		}
 	}
 	if len(seen) != len(nums) || pages < 2 {
@@ -207,8 +207,7 @@ func TestReaddirRefusesABadVerifierAndATooSmallCount(t *testing.T) {
 	g.numbered(t, root, 3)
 	first := g.readdir(t, g.admin, readdir3Args{Dir: nfsFH3{Data: root}, Count: 4096})
 	last := first.entries[len(first.entries)-1].cookie
-	other := first.verf
-	other[7] ^= 1
+	other := first.verf ^ 1
 	if r := g.readdir(t, g.admin, readdir3Args{Dir: nfsFH3{Data: root}, Cookie: last, Cookieverf: other, Count: 4096}); r.status != wire.NFS3ErrBadCookie || !r.dirAttr {
 		t.Errorf("another share's verifier answered status %d, attributes %v; want NFS3ERR_BAD_COOKIE with the directory's", r.status, r.dirAttr)
 	}
@@ -332,5 +331,47 @@ func TestReaddirWithoutTraverseNumbersEachEntry(t *testing.T) {
 				t.Errorf("%s: %s numbered %d with attributes %v and handle %x; want its Number %d alone", name, e.name, e.fileid, e.attrs, e.handle, nums[e.name])
 			}
 		}
+	}
+}
+
+// RFC 21 section 13's "section 7.2 cookies" row: on a share whose digest key
+// makes CollideA and CollideB collide, a READDIR whose count ends a page
+// between the two ends before the pair, not the end, and the next page,
+// from the last cookie sent, holds both under one cookie.
+func TestReaddirNeverEndsInsideACollisionChain(t *testing.T) {
+	adaptertest.CheckLeaks(t, nil)
+	mem := memory.Colliding(t)
+	faults := vfstest.Faults(mem)
+	rn := &adaptertest.Runner{Mem: mem, Faults: faults, Rec: vfstest.RecordMutations(faults)}
+	admin := mem.Admin()
+	admin.Caps = vfs.NFSv3Caps
+	g := &rig{rn: rn, tab: Table(&Handlers{VFS: rn.Rec}), admin: admin}
+	root := mem.Store.Root
+	for _, name := range []string{memory.CollideA, "x", memory.CollideB, "y", "z"} {
+		g.create(t, root, name, vfs.CreateArgs{Kind: vfs.CreateRegular})
+	}
+	all := g.readdir(t, g.admin, readdir3Args{Dir: nfsFH3{Data: root}, Count: 4096})
+	pair := -1
+	for i := 1; i < len(all.entries); i++ {
+		if all.entries[i].cookie == all.entries[i-1].cookie {
+			pair = i - 1
+		}
+	}
+	if pair < 0 || len(all.entries) != 7 {
+		t.Fatalf("the listing is %+v, want 7 entries with the colliding pair under one cookie", all.entries)
+	}
+	count := readdirFixed
+	for _, e := range all.entries[:pair+1] {
+		count += e.size
+	}
+	r := g.readdir(t, g.admin, readdir3Args{Dir: nfsFH3{Data: root}, Count: uint32(count)})
+	if r.status != 0 || r.eof || len(r.entries) != pair {
+		t.Fatalf("a count ending between the pair answered %d with %d entries, eof %v; want the %d before the pair", r.status, len(r.entries), r.eof, pair)
+	}
+	next := g.readdir(t, g.admin, readdir3Args{Dir: nfsFH3{Data: root}, Cookie: r.entries[len(r.entries)-1].cookie, Cookieverf: r.verf, Count: 4096})
+	if len(next.entries) < 2 || next.entries[0].cookie != next.entries[1].cookie ||
+		next.entries[0].name+next.entries[1].name != memory.CollideA+memory.CollideB &&
+			next.entries[0].name+next.entries[1].name != memory.CollideB+memory.CollideA {
+		t.Errorf("the next page is %+v, want the colliding pair first, under one cookie", next.entries)
 	}
 }

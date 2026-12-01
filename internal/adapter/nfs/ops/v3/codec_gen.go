@@ -2331,14 +2331,14 @@ func (x *readdir3Args) EncodeWire(v uint32, out *resources.Buf) error {
 func (x *readdir3Args) decodeXDR(d *wire.Decoder, v uint32) {
 	x.Dir.decodeXDR(d, v)
 	x.Cookie = d.Uint64()
-	d.Fixed(x.Cookieverf[:])
+	x.Cookieverf = d.Uint64()
 	x.Count = d.Uint32()
 }
 
 func (x *readdir3Args) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	x.Dir.encodeXDR(e, out, v)
 	e.Uint64(x.Cookie)
-	e.Fixed(x.Cookieverf[:])
+	e.Uint64(x.Cookieverf)
 	e.Uint32(x.Count)
 }
 
@@ -2351,7 +2351,7 @@ func (*readdir3Args) MaxWire(v uint32) int {
 func (x *readdir3Args) IsZero() bool {
 	return x.Dir.IsZero() &&
 		x.Cookie == 0 &&
-		x.Cookieverf == [8]byte{} &&
+		x.Cookieverf == 0 &&
 		x.Count == 0
 }
 
@@ -2424,7 +2424,7 @@ func (x *readdir3ResOk) EncodeWire(v uint32, out *resources.Buf) error {
 }
 
 func (x *readdir3ResOk) decodeXDR(d *wire.Decoder, v uint32) {
-	d.Fixed(x.Cookieverf[:])
+	x.Cookieverf = d.Uint64()
 	x.Entries = nil
 	for i0 := 0; d.Next(i0, 43690, 24); i0++ {
 		x.Entries = append(x.Entries, entry3{})
@@ -2434,7 +2434,7 @@ func (x *readdir3ResOk) decodeXDR(d *wire.Decoder, v uint32) {
 }
 
 func (x *readdir3ResOk) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
-	e.Fixed(x.Cookieverf[:])
+	e.Uint64(x.Cookieverf)
 	e.List(len(x.Entries), 43690)
 	for i0 := range x.Entries {
 		e.Bool(true)
@@ -2451,7 +2451,7 @@ func (*readdir3ResOk) MaxWire(v uint32) int {
 }
 
 func (x *readdir3ResOk) IsZero() bool {
-	return x.Cookieverf == [8]byte{} &&
+	return x.Cookieverf == 0 &&
 		len(x.Entries) == 0 &&
 		!x.EOF
 }
@@ -2519,7 +2519,7 @@ func (x *readdirplus3Args) EncodeWire(v uint32, out *resources.Buf) error {
 func (x *readdirplus3Args) decodeXDR(d *wire.Decoder, v uint32) {
 	x.Dir.decodeXDR(d, v)
 	x.Cookie = d.Uint64()
-	d.Fixed(x.Cookieverf[:])
+	x.Cookieverf = d.Uint64()
 	x.Dircount = d.Uint32()
 	x.Maxcount = d.Uint32()
 }
@@ -2527,7 +2527,7 @@ func (x *readdirplus3Args) decodeXDR(d *wire.Decoder, v uint32) {
 func (x *readdirplus3Args) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	x.Dir.encodeXDR(e, out, v)
 	e.Uint64(x.Cookie)
-	e.Fixed(x.Cookieverf[:])
+	e.Uint64(x.Cookieverf)
 	e.Uint32(x.Dircount)
 	e.Uint32(x.Maxcount)
 }
@@ -2541,7 +2541,7 @@ func (*readdirplus3Args) MaxWire(v uint32) int {
 func (x *readdirplus3Args) IsZero() bool {
 	return x.Dir.IsZero() &&
 		x.Cookie == 0 &&
-		x.Cookieverf == [8]byte{} &&
+		x.Cookieverf == 0 &&
 		x.Dircount == 0 &&
 		x.Maxcount == 0
 }
@@ -2615,7 +2615,7 @@ func (x *readdirplus3ResOk) EncodeWire(v uint32, out *resources.Buf) error {
 }
 
 func (x *readdirplus3ResOk) decodeXDR(d *wire.Decoder, v uint32) {
-	d.Fixed(x.Cookieverf[:])
+	x.Cookieverf = d.Uint64()
 	x.Entries = nil
 	for i0 := 0; d.Next(i0, 32768, 32); i0++ {
 		x.Entries = append(x.Entries, entryplus3{})
@@ -2625,7 +2625,7 @@ func (x *readdirplus3ResOk) decodeXDR(d *wire.Decoder, v uint32) {
 }
 
 func (x *readdirplus3ResOk) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
-	e.Fixed(x.Cookieverf[:])
+	e.Uint64(x.Cookieverf)
 	e.List(len(x.Entries), 32768)
 	for i0 := range x.Entries {
 		e.Bool(true)
@@ -2642,7 +2642,7 @@ func (*readdirplus3ResOk) MaxWire(v uint32) int {
 }
 
 func (x *readdirplus3ResOk) IsZero() bool {
-	return x.Cookieverf == [8]byte{} &&
+	return x.Cookieverf == 0 &&
 		len(x.Entries) == 0 &&
 		!x.EOF
 }

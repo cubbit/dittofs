@@ -2,7 +2,6 @@ package v3
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 
 	"github.com/cubbit/dittofs/internal/adapter/translate"
@@ -14,7 +13,7 @@ import (
 // on, with "." and ".." first where the cookie asks for them.
 type page struct {
 	dir     vfs.File
-	verf    [8]byte
+	verf    uint64
 	entries []vfs.DirEntry
 	eof     bool
 }
@@ -48,14 +47,13 @@ const (
 // number is the parent's, which such a caller is not given. RFC 1813 asks
 // no server to list "." and "..". Overturned if a client is seen to need
 // ".." in such a listing.
-func (h *Handlers) listing(ctx context.Context, c vfs.Call, dir vfs.Handle, cookie uint64, verf [8]byte, max int, want vfs.EntryFields) (page, error) {
+func (h *Handlers) listing(ctx context.Context, c vfs.Call, dir vfs.Handle, cookie uint64, verf uint64, max int, want vfs.EntryFields) (page, error) {
 	d, err := h.VFS.GetAttr(ctx, c, dir)
 	if err != nil {
 		return page{}, err
 	}
-	l := page{dir: d}
-	binary.BigEndian.PutUint64(l.verf[:], translate.Fold(d.Share))
-	if cookie != 0 && verf != [8]byte{} && verf != l.verf {
+	l := page{dir: d, verf: translate.Fold(d.Share)}
+	if cookie != 0 && verf != 0 && verf != l.verf {
 		return l, errBadCookie
 	}
 	if cookie == 0 {
