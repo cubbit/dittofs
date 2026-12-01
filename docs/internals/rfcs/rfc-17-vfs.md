@@ -3365,7 +3365,6 @@ tree working:
    | RFC 7 §11.3 | names neither the `ErrNameTooLong` and `ErrNoSpace` its store returns for an extended attribute nor its own error for a value past its bound (§4.3) |
    | RFC 20 §4.4 | an NFSv4.0 row's `Resolve` still sets `Client` to "the client on the state its stateid resolves to", where §3.0 has a stateid-only operation leave `Client` zero and set `ByHolder` |
    | RFC 22 §16.5 | no row for `StateError` `OpenMode`, which SMB never meets, since it presents no `Delegated` reference, and which its total table still maps |
-   | RFC 21 §6.2, Appendix D | "a host's first NLM call registers it for restart notification", and Appendix D's `SM_MON` row says the same, where `Connect` makes an NLM record only for a lock or a share reservation, every other call connecting with `Existing` set (§3.1) |
 
 5. **Watches and placement across shards.** A recursive watch over a subtree
    whose directories sit in several shards ([RFC 11 §2.2](rfc-11-ownership.md#2.2%20Automatic%20per-child%20shards))
