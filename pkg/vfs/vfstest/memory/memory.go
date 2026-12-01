@@ -36,11 +36,13 @@ type Service struct {
 	*vfstest.Mutations
 	Store   *kvstoretest.FS     // the store, with one share, its administrator and its root
 	Content *contenttest.Memory // the share's content, bound
+	Clock   *sim.TestClock      // open state's and the filesystem's clock, which only a test advances
 }
 
 // New is a serving filesystem over memory, with the null event sink, drained
-// and stopped when the test ends. Its open state reads a test clock nothing
-// advances, so no lease expires; its Content stamps the wall clock, as the
+// and stopped when the test ends. Its open state and its filesystem read a
+// test clock only the test advances, Clock, so no lease expires and no grant
+// or recall is sent again unless it does; its Content stamps the wall clock, as the
 // store does, so a write's times are later than the file's creation and move
 // them. Its SignIn holds no keytab.
 func New(t *testing.T) *Service {
@@ -88,7 +90,7 @@ func over(t *testing.T, fs *kvstoretest.FS, keytab []byte) *Service {
 	content := contenttest.NewOver(wallClock{}, fs.Store)
 	content.Bind(fs.Share.ID)
 	srv := identitymem.WithKeytab(t, fs.Store, keytab)
-	f, err := ivfs.New(ivfs.Deps{Meta: fs.Store, Open: tab, Engine: content, Identity: srv, Auth: srv, Names: srv})
+	f, err := ivfs.New(ivfs.Deps{Meta: fs.Store, Open: tab, Engine: content, Identity: srv, Auth: srv, Names: srv, Clock: clock})
 	must(t, err)
 	must(t, tab.Start(t.Context(), f, f.Admission))
 	t.Cleanup(tab.Stop)
@@ -97,7 +99,7 @@ func over(t *testing.T, fs *kvstoretest.FS, keytab []byte) *Service {
 		_ = f.Drain(context.Background())
 		_ = f.Stop()
 	})
-	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content}
+	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock}
 }
 
 // Admin is a call by the share's administrator, proven by a ticket under

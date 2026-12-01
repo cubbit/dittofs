@@ -14,10 +14,10 @@ func TestRecoverNoticeIsOpenStates(t *testing.T) {
 	}
 }
 
-// Each NLM row's name and Role: UNLOCK and UNSHARE release, so they run
-// while draining, and every other procedure is refused then with the drain's
-// error, which NLM answers with no reply (RFC 21 section 11.5); a row that
-// should run while draining, or should not, fails here.
+// Each NLM row's name and Role: UNLOCK, CANCEL and UNSHARE release, so they
+// run while draining, and every other procedure is refused then with the
+// drain's error, which NLM answers with no reply (RFC 21 section 11.5); a row
+// that should run while draining, or should not, fails here.
 func TestEachRowsRole(t *testing.T) {
 	want := map[uint32]struct {
 		name string
@@ -26,6 +26,7 @@ func TestEachRowsRole(t *testing.T) {
 		0:           {"NLM_NULL", core.RoleNone},
 		procTest:    {"NLM_TEST", core.RoleNone},
 		procLock:    {"NLM_LOCK", core.RoleNone},
+		procCancel:  {"NLM_CANCEL", core.RoleRelease},
 		procUnlock:  {"NLM_UNLOCK", core.RoleRelease},
 		procShare:   {"NLM_SHARE", core.RoleNone},
 		procUnshare: {"NLM_UNSHARE", core.RoleRelease},

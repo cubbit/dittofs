@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
 
@@ -121,7 +122,7 @@ func TestFattrReadsCaptures(t *testing.T) {
 			Change: 0x6b0700f300000000,
 			Size:   4096,
 		}},
-		// Both times set to the server's: settime4's default arm.
+		// Both times set to the server's: settime4's SET_TO_SERVER_TIME4 arm.
 		{"knfsd-nfs4-nfs42-setattr-call", 2, 172, 24, fattr{Mask: [3]uint32{0, 1<<16 | 1<<22}}},
 		{"knfsd-nfs4-nfs42-setattr-reply", 2, 116, 108, fattr{
 			Mask:            [3]uint32{1<<1 | 1<<3 | 1<<8 | 1<<20, 1<<3 | 1<<13 | 1<<15 | 1<<20 | 1<<21 | 1<<23},
@@ -219,5 +220,53 @@ func TestFattrEncodeRefusesAnAttributeNotServed(t *testing.T) {
 		if err == nil || errors.Is(err, errAttrNotSupp) || !strings.Contains(err.Error(), c.names) {
 			t.Errorf("%s: encodes with %v, want an error naming %q that is not errAttrNotSupp", c.name, err, c.names)
 		}
+	}
+}
+
+// settime4's discriminant is a time_how4, which holds 0 or 1 alone (RFC 8881
+// section 3.3.3, RFC 4506 section 4.3): a time_access_set whose how is 7 does
+// not decode, never read as the server's time.
+func TestFattrRefusesASetTimeHowOtherThan0Or1(t *testing.T) {
+	b := words(2, 0, 1<<16, 4, 7) // time_access_set, attribute 48
+	var got fattr
+	if n, err := got.DecodeWire(b, 0); err == nil {
+		t.Errorf("read %d bytes into %+v", n, got)
+	}
+}
+
+// A fattr holding no fs_locations decodes and encodes with no allocation:
+// its attributes are held by value, an owner string is a slice of the bytes
+// decoded, and the encode writes into the output's room.
+func TestFattrWithoutFSLocationsAllocatesNothing(t *testing.T) {
+	if prof.RaceEnabled {
+		t.Skip("the allocation count says nothing under the detector")
+	}
+	want := fattr{
+		Mask:          [3]uint32{1<<1 | 1<<4 | 1<<8, 1<<1 | 1<<4 | 1<<22}, // type, size, fsid; mode, owner, time_modify_set
+		Type:          1,
+		Size:          4096,
+		FSID:          fsid{Major: 0x1092},
+		Mode:          0o644,
+		Owner:         []byte("alice@example.com"),
+		TimeModifySet: setTime{How: 1, Time: nfsTime{Seconds: 0x6b070103}},
+	}
+	var out resources.Buf
+	if err := want.EncodeWire(0, &out); err != nil {
+		t.Fatal(err)
+	}
+	b := out.B
+	var got fattr
+	if _, err := got.DecodeWire(b, 0); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("read %+v (%v), want %+v", got, err, want)
+	}
+	if n := testing.AllocsPerRun(100, func() { _, _ = got.DecodeWire(b, 0) }); n != 0 {
+		t.Errorf("the decode allocates %v times", n)
+	}
+	room := resources.Buf{B: make([]byte, 0, len(b))}
+	if n := testing.AllocsPerRun(100, func() {
+		room.B = room.B[:0]
+		_ = got.EncodeWire(0, &room)
+	}); n != 0 {
+		t.Errorf("the encode allocates %v times", n)
 	}
 }

@@ -78,6 +78,17 @@ func Append(b []byte, msgs ...Msg) []byte {
 	return b
 }
 
+// Datagram is one datagram carrying msgs, chained when several: Append's
+// record without its length, since a datagram is its record whole.
+func Datagram(msgs ...Msg) []byte {
+	return Append(nil, msgs...)[lengthLen:]
+}
+
+// OpenDatagram reads a reply datagram's replies, as Recv reads a record's.
+func OpenDatagram(b []byte) ([]Reply, error) {
+	return openReplies(b)
+}
+
 // appendHeader appends m's header, its next and checksum zero.
 func appendHeader(b []byte, m Msg) []byte {
 	var flags uint8

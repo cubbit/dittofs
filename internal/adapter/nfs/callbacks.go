@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/nlm"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -12,10 +13,17 @@ import (
 // knows it and the protocol it connected with, and nothing about files (RFC
 // 20 section 3.3).
 //
-// decision: every method but one answers as the client not being reachable,
-// the interim answers until the back channel and the NLM rows exist:
-// RecallGrant and RecallAny return errNoBackChannel, LockWaitOver the same,
-// Notify returns nil because NFS registers no watch. Revoked ends the client's
+// An NLM host's value carries NLM's handlers, which hold its waiting
+// requests: its LockWaitOver sends the grant and its Revoked drops the
+// waiters the revocation ended. atWait, nil but in a test, runs at the head
+// of an NLM host's LockWaitOver with the value and its waiter, before the
+// waiting-request table is read, so a test can hold a grant there while a
+// CANCEL is answered, or call the value itself.
+//
+// decision: an NFSv4 client's methods but one answer as the client not being
+// reachable, the interim answers until the back channel exists: RecallGrant
+// and RecallAny return errNoBackChannel, LockWaitOver the same, Notify
+// returns nil because NFS registers no watch. Revoked ends the client's
 // sessions when its lease expired, since the lease is what a session lives
 // under (RFC 21 section 3.3); its other reasons wait for the state that can
 // be revoked. Overturned when a back channel can be called.
@@ -23,6 +31,8 @@ type callbacks struct {
 	client   vfs.ClientID
 	protocol vfs.Protocol
 	sessions *protocol.Sessions
+	nlm      *nlm.Handlers
+	atWait   func(*callbacks, vfs.LockWaiter)
 }
 
 var _ vfs.Callbacks = (*callbacks)(nil)
@@ -62,22 +72,34 @@ func (c *callbacks) Notify(ctx context.Context, w vfs.WatchID, changes []vfs.Cha
 }
 
 // Revoked ends the client's sessions when its lease expired: they are the
-// lease's, and a session left would answer a client the service forgot.
+// lease's, and a session left would answer a client the service forgot. An
+// NLM host's drops the waiting requests the revocation ended.
 func (c *callbacks) Revoked(ctx context.Context, what vfs.Revocation) {
+	if c.nlm != nil {
+		c.nlm.Revoked(ctx, what)
+		return
+	}
 	if what.Reason == vfs.RevokedLeaseExpired {
 		c.sessions.EndClient(c.client)
 	}
 }
 
-// LockWaitOver reports the client as not answering: refused false with an
-// error naming the missing back channel, so the service keeps the lock and
-// sends the grant again.
+// LockWaitOver ends an NLM host's lock wait through NLM's handlers, which
+// send the grant (nlm.Handlers.LockWaitOver). Any other client is reported as
+// not answering: refused false with an error naming the missing back channel,
+// so the service keeps the lock and sends the grant again.
 func (c *callbacks) LockWaitOver(
 	ctx context.Context,
 	w vfs.LockWaiter,
 	granted bool,
 ) (refused bool, err error) {
-	return false, errNoBackChannel
+	if c.nlm == nil {
+		return false, errNoBackChannel
+	}
+	if c.atWait != nil {
+		c.atWait(c, w)
+	}
+	return c.nlm.LockWaitOver(ctx, w, granted)
 }
 
 // RecallAny reports the client as not answering: an error naming the missing

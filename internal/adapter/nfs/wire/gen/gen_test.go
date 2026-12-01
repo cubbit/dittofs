@@ -11,9 +11,9 @@ import (
 
 // A field the generator cannot honour fails generation, naming the field,
 // and nothing is written: a variable-length field with no maximum, a tag it
-// does not know or that does not fit the field, a type it cannot bound, and
-// an attribute outside a well-formed bitmap struct or two on one bit (RFC 20
-// sections 5.1 and 5.2).
+// does not know or that does not fit the field, a flag given a value, a type
+// it cannot bound, and an attribute outside a well-formed bitmap struct or two
+// on one bit (RFC 20 sections 5.1 and 5.2).
 func TestGenerateRefuses(t *testing.T) {
 	for _, c := range []struct{ src, want string }{
 		{"type S struct { Name string }", "S.Name: a string with no maximum"},
@@ -62,6 +62,7 @@ func TestGenerateRefuses(t *testing.T) {
 		{"type S struct { M [9]uint32 `xdr:\"bitmap,max=8\"` }", "S.M: a bitmap of 9 words, past its max of 8"},
 		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A [3]uint32 `xdr:\"attr=0,bitmap,max=8\"` }", "S.A: a bitmap attribute of 3 words, short of its max of 8"},
 		{"type S struct { A uint32 `xdr:\"attr=x\"` }", `S.A: attr="x" is not an attribute number`},
+		{"type S struct { A uint32 `xdr:\"attr=4294967296\"` }", `S.A: attr="4294967296" is not an attribute number`},
 		{"type S struct { A uint32 `xdr:\"attr=1\"` }", "S.A: an attribute outside a bitmap struct"},
 		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8,since=1\"`; A uint32 `xdr:\"attr=1\"` }", "S.A: an attribute outside a bitmap struct"},
 		{"type U struct { D uint32 `xdr:\"union\"`; A uint32 `xdr:\"case=1,attr=1\"` }", "U.A: an attribute in a union"},
@@ -73,6 +74,7 @@ func TestGenerateRefuses(t *testing.T) {
 		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A T `xdr:\"attr=1\"` }\ntype T struct { B *resources.Buf `xdr:\"max=8\"` }", "S.A: an attribute holding a lent segment"},
 		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A uint32 `xdr:\"attr=1\"` }", "S: a bitmap struct with no bool tagged unserved"},
 		{"type S struct { A uint32; U uint32 `xdr:\"unserved\"` }", "S.U: unserved on a field other than a bool with no other tag"},
+		{"type S struct { A uint32; U bool `xdr:\"unserved=false\"` }", `S.U: "unserved=false": unserved is a flag, which takes no value`},
 		{"type S struct { A uint32; U bool `xdr:\"unserved\"` }", "S.U: unserved outside a bitmap struct"},
 		{"type S struct { M [3]uint32 `xdr:\"bitmap,max=8\"`; A uint32 `xdr:\"attr=1\"`; U, V bool `xdr:\"unserved\"` }", "S.V: a second field tagged unserved"},
 	} {
