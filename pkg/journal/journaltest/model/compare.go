@@ -327,20 +327,17 @@ func (m *Model) listed(tag shareTag) (files, dirty, retained map[fileID]bool) {
 }
 
 // supersededWrite reports whether a write of f, held or dropped by no failed
-// window, has a byte a write of a later version covers.
-//
-// ponytail: clones and filters f.recs per file per listed call, quadratic
-// over a share's files, which is fine at fuzz sizes. Upgrade when compare
-// cost shows in a profile.
+// window, has a byte a write of a later version covers. Two writes never
+// share a version, so any pair that overlaps answers yes: whichever of the
+// two carries the lower version is the superseded one.
 func supersededWrite(f *file) bool {
 	writes := slices.DeleteFunc(slices.Clone(f.recs), func(r *record) bool {
 		return r.kind != kindWrite || r.dropped || len(r.data) == 0
 	})
-	for _, a := range writes {
-		for _, b := range writes {
-			if b.ver.Compare(a.ver) > 0 && a.ext.Off < b.ext.Off+int64(len(b.data)) && b.ext.Off < a.ext.Off+int64(len(a.data)) {
-				return true
-			}
+	slices.SortFunc(writes, func(a, b *record) int { return cmp.Compare(a.ext.Off, b.ext.Off) })
+	for i := 1; i < len(writes); i++ {
+		if writes[i-1].ext.Off+int64(len(writes[i-1].data)) > writes[i].ext.Off {
+			return true
 		}
 	}
 	return false
