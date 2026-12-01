@@ -65,3 +65,11 @@ func (p *Pool) OpenedForTest() bool { return p.opened() }
 // OpeningRefusedForTest gives the opening spare back, as a first roll that
 // installed no content segment does.
 func (p *Pool) OpeningRefusedForTest() { p.openingRefused() }
+
+// EntriesCapForTest reports the capacity of the stream's catalog entries
+// under appendMu, so a test sees whether a segment's completions grew it.
+func (s *Stream) EntriesCapForTest() int {
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	return cap(s.entries)
+}

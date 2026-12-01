@@ -1487,7 +1487,17 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	s.count = 0
 	s.failedAt = -1
 	s.failErr = nil
-	s.entries = nil
+	// decision: the entries keep their capacity across the roll, so the
+	// completions of the new segment append under appendMu without regrowing
+	// the slice from nothing — a regrowth copies every entry so far under the
+	// lock, once per doubling, each segment. The seal cloned the entries
+	// before this reset, so nothing aliases the reused array. The cost is
+	// memory held for good: the largest segment's entries per stream, 72
+	// pointer-free bytes per record, which the stream already held at that
+	// segment's peak — about 4.6 MB for a 256 MiB segment of 4 KiB writes,
+	// some 186 MB for one of header-only records. Shrink the slice at the
+	// roll past a bound if a stream's held entries ever show in a footprint.
+	s.entries = s.entries[:0]
 	s.tracker.reset(format.SegmentHeaderSize)
 	s.sealState = sealOpen
 	s.openSeg.Store(uint64(id))
