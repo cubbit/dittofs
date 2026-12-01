@@ -285,6 +285,9 @@ func (p *played) RecordMarks(marks []journal.SyncMark) {
 
 func (p *played) Losses() []journal.LossEvent { return slices.Clone(p.ring) }
 
+// ReadOnly is never: a played journal fails a window and stays writable.
+func (p *played) ReadOnly() (bool, []IndexPiece) { return false, nil }
+
 // streamOf is the stream a played journal appends file id to: the parity of
 // the model's file number, which ends the ID, so two of a sequence's four
 // files share each.

@@ -382,3 +382,25 @@ func TestAStoppedStreamTurnsTheJournalReadOnly(t *testing.T) {
 		}
 	}
 }
+
+// A record is synced when its segment's stream owes the segment nothing, or
+// the segment has no row, or the record starts below the synced point; at or
+// past the point it is a record a read-only journal fails.
+func TestSyncedReadsTheSegmentsSyncedPoint(t *testing.T) {
+	rows := map[journal.SegmentID]int64{1: -1, 2: 100}
+	for _, tc := range []struct {
+		name string
+		loc  journal.RecordRef
+		want bool
+	}{
+		{"a segment owed nothing", journal.RecordRef{Segment: 1, Offset: 500}, true},
+		{"a segment with no row", journal.RecordRef{Segment: 3, Offset: 500}, true},
+		{"a record below the point", journal.RecordRef{Segment: 2, Offset: 48}, true},
+		{"a record at the point", journal.RecordRef{Segment: 2, Offset: 100}, false},
+		{"a record past the point", journal.RecordRef{Segment: 2, Offset: 148}, false},
+	} {
+		if got := synced(tc.loc, rows); got != tc.want {
+			t.Errorf("synced(%+v) for %s = %v, want %v", tc.loc, tc.name, got, tc.want)
+		}
+	}
+}

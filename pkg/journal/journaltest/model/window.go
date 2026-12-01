@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -184,4 +185,58 @@ func (m *Model) reported(tag shareTag, ids []fileID, err error) (failed bool, mi
 		delete(m.unreported, id)
 	}
 	return true, nil
+}
+
+// IndexPiece is one held or retained entry of the journal's index: its file,
+// the version and extent of its content, and whether its record is synced, so
+// that no failure can take it.
+type IndexPiece struct {
+	File    journal.FileID
+	Version journal.Version
+	Extent  journal.Extent
+	Synced  bool
+}
+
+// readOnlyOwed returns what a read-only journal, whose index pieces are
+// given, still owes the model before the two can be compared, or "" when it
+// owes nothing: a piece whose record is not synced, which the journal's
+// read-only pass has yet to fail, or a byte the model holds of an unsynced
+// write or fill that no piece of that version holds any more, whose loss the
+// journal has yet to report.
+//
+// decision: a record the model took as unsynced that the journal synced
+// unasked, by a seal or its timer, owes nothing: its index entries lie below
+// their segment's synced point, the figure the read-only pass reads to choose
+// what it fails (SegmentInfo.SyncedThrough), so no loss is due for it and the
+// model keeps it held. Overturned if the read-only pass ever fails a record
+// its segment's synced point covers.
+func (m *Model) readOnlyOwed(pieces []IndexPiece) string {
+	held := map[journal.FileID]map[version][]extent{}
+	for _, p := range pieces {
+		if !p.Synced {
+			return fmt.Sprintf("file %x: the index still holds %s at %s, past its segment's synced point, which a read-only journal fails", p.File.Bytes(), fmtExtent(p.Extent), fmtVersion(p.Version))
+		}
+		if held[p.File] == nil {
+			held[p.File] = map[version][]extent{}
+		}
+		held[p.File][p.Version] = append(held[p.File][p.Version], p.Extent)
+	}
+	for _, id := range sortedIDs(m) {
+		f := m.files[id]
+		if f.unresolved {
+			continue
+		}
+		for _, s := range derive(f, all).spans {
+			r := s.rec
+			if r.durable || (r.kind != kindWrite && r.kind != kindFill) {
+				continue
+			}
+			for off := s.ext.Off; off < end(s.ext); off++ {
+				if !slices.ContainsFunc(held[id][r.ver], func(e extent) bool { return covers(e, off) }) {
+					return fmt.Sprintf("file %x: byte %d, held by an unsynced %s at %s, is in no index entry of that version and no loss event names it", id.Bytes(), off, r.kind, fmtVersion(r.ver))
+				}
+			}
+		}
+	}
+	return ""
 }

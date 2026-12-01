@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 )
@@ -80,6 +81,10 @@ type Target interface {
 	// Losses returns the loss events the journal holds, oldest first, as
 	// Stats reports them: reading them takes none away.
 	Losses() []journal.LossEvent
+	// ReadOnly reports whether the journal has turned read-only and, when it
+	// has, every held or retained entry of its index, each with whether its
+	// record is synced: one no failure can take.
+	ReadOnly() (bool, []IndexPiece)
 	// FailWindow arms the segment of the newest write held to fail its next
 	// fsync and serve its durable image, so the window that fsync closes
 	// fails whole rather than being re-appended. It returns false, arming
@@ -181,6 +186,13 @@ type Run struct {
 	// torn is whether a torn_write step armed a write fault no write has
 	// fired yet: a write then asks the target whether it did.
 	torn bool
+	// faulted is whether a fail_window or torn_write step armed a fault since
+	// the last restart: only two failures in a row turn the journal
+	// read-only, so the run asks the target about it only then.
+	faulted bool
+	// readOnlyBound caps how long a step waits for a read-only journal to
+	// report every record it fails; zero is readOnlyWait.
+	readOnlyBound time.Duration
 	// lost is the highest sequence number of a loss event the run has taken
 	// from the target.
 	lost uint64
@@ -425,10 +437,58 @@ func (r *Run) Step(s Step) error {
 	}
 	err := r.step(s)
 	if err == nil {
+		err = r.settleReadOnly()
+	}
+	if err == nil {
 		err = r.drain()
 	}
 	r.skipped = r.idle != before
 	return err
+}
+
+// readOnlyWait is how long a step waits, by default, for a read-only journal
+// to report every record it fails: far above the microseconds the passes take,
+// so only a record whose loss never comes reaches it.
+const readOnlyWait = 5 * time.Second
+
+// settleReadOnly waits, once the journal is read-only, until it has failed
+// and reported every record its streams had not synced, applying each loss
+// as it comes. A read-only journal fails each stream's unsynced records on
+// that stream's worker, after the call that met the failure returned, and
+// drops each from the index before it publishes the loss (RFC 1 sections 3.8
+// and 5.4), so a read in between shows bytes gone that no loss explains yet.
+// The wait ends when no index entry lies past its segment's synced point and
+// every byte the model holds of an unsynced record is still in the index; a
+// record whose loss never comes fails the step, named.
+//
+// The bound is the assertion: no event says the last loss is published, so
+// the condition is polled, and its expiry is the failure.
+func (r *Run) settleReadOnly() error {
+	if !r.faulted {
+		return nil
+	}
+	ro, pieces := r.tgt.ReadOnly()
+	if !ro {
+		return nil
+	}
+	// A read-only journal reports losses for every stream from now on.
+	r.armed = true
+	bound := cmp.Or(r.readOnlyBound, readOnlyWait)
+	deadline := time.Now().Add(bound)
+	for {
+		if mis := r.drain(); mis != nil {
+			return mis
+		}
+		owed := r.m.readOnlyOwed(pieces)
+		if owed == "" {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return r.m.mismatch("read-only", journal.FileID{}, "%s, %v after the journal turned read-only: a read-only journal fails every record no sync covered and reports each lost", owed, bound)
+		}
+		time.Sleep(time.Millisecond)
+		_, pieces = r.tgt.ReadOnly()
+	}
 }
 
 // drain takes the losses the target reported since the last step and applies
@@ -472,7 +532,7 @@ func (r *Run) step(s Step) error {
 			r.idle.windows++
 			return nil
 		}
-		r.torn = true
+		r.torn, r.faulted = true, true
 		return nil
 
 	case OpAdvance:
@@ -500,7 +560,7 @@ func (r *Run) step(s Step) error {
 			r.idle.windows++
 			return nil
 		}
-		r.armed = true
+		r.armed, r.faulted = true, true
 		return nil
 
 	case OpMarksRecorded:
@@ -951,7 +1011,7 @@ func (r *Run) restart(s Step) error {
 	}
 	// A restart disarms the window and starts the journal's loss events over:
 	// the ones it holds now were found at open, and are none of the run's.
-	r.armed, r.torn, r.lost = false, false, 0
+	r.armed, r.torn, r.faulted, r.lost = false, false, false, 0
 	for _, ev := range r.tgt.Losses() {
 		r.lost = max(r.lost, ev.SeqNum)
 	}

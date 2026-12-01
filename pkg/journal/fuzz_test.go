@@ -1158,6 +1158,24 @@ reservation_close()
 write(share=0, file=1, off=39170, len=634, pattern=0xea)
 advance(past=2)
 sync(share=0, file=3)`,
+
+	// A tear, then a failed window in the spare the tear's stream took before
+	// any sync of it succeeded: the journal turns read-only, and the other
+	// stream's unsynced write is failed and reported after the Sync returns.
+	`write(share=0, file=0, off=16, len=2048, pattern=0x40)
+write(share=1, file=2, off=16, len=503, pattern=0x00)
+forget(share=0)
+reopen()
+stale_fill(share=0, file=3, off=65378, len=579, pick=7, pattern=0x59)
+write(share=1, file=3, off=512, len=16, pattern=0x8f)
+torn_write(bytes=8)
+repack()
+write(share=1, file=1, off=8, len=519, pattern=0x14)
+write(share=0, file=1, off=155, len=8, pattern=0x88)
+fail_window()
+write(share=0, file=0, off=8192, len=255, pattern=0xa8)
+write(share=1, file=3, off=24, len=23, pattern=0x2d)
+sync(share=1, file=3)`,
 }
 
 // allJournalSeeds is every seed group, shared by the fuzz target and the

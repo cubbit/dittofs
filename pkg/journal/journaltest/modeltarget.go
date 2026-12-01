@@ -398,6 +398,39 @@ func (x *fixtureTarget) Losses() []journal.LossEvent {
 	return events
 }
 
+// ReadOnly reports, from the journal's Stats, whether it has turned
+// read-only and, when it has, every held or retained index entry with whether
+// its segment's stream owes its record no sync (see synced).
+func (x *fixtureTarget) ReadOnly() (bool, []model.IndexPiece) {
+	if x.f.J == nil || !x.f.J.Stats().ReadOnly.ReadOnly {
+		return false, nil
+	}
+	in := x.f.J.Inspect()
+	rows := map[journal.SegmentID]int64{}
+	for _, s := range in.Segments() {
+		rows[s.ID] = s.SyncedThrough
+	}
+	var pieces []model.IndexPiece
+	for id, es := range in.All() {
+		for _, e := range es {
+			if e.Kind != journal.EntryHeld && e.Kind != journal.EntryRetained {
+				continue
+			}
+			pieces = append(pieces, model.IndexPiece{File: id, Version: e.Version, Extent: e.Extent, Synced: synced(e.Location, rows)})
+		}
+	}
+	return true, pieces
+}
+
+// synced reports whether the record at loc is synced, by the synced point of
+// its segment in rows: a segment its stream owes nothing (-1), or one with no
+// row, holds no record a failure can take, and otherwise a record that starts
+// below the point is synced whole, since a sync reaches the end of a record.
+func synced(loc journal.RecordRef, rows map[journal.SegmentID]int64) bool {
+	through, ok := rows[loc.Segment]
+	return !ok || through < 0 || loc.Offset < through
+}
+
 // Footprint returns the storage the filesystem has allocated to the journal's
 // directory, the most any one of its files holds, and the most the filesystem
 // allocates to one segment, a segment's size rounded up to its block, or the
