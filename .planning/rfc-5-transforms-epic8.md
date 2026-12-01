@@ -331,9 +331,10 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
      here, once. Nothing else is written here, so no
      record becomes current before the put (R8).
   4. `PutControl` the object, retrying with backoff on `Deps.After`, doubling from 1 s to the
-     check period, until it succeeds or the context ends (R9); an error RFC 4 §4.8 does not retry,
-     `ErrInvalid`, `ErrMalformed` or a local failure, ends the write at once, and `ErrDenied` is
-     retried. Before each retry, re-read the
+     check period, until it succeeds, the context ends or the provider's retry cap is spent,
+     which ends the write logged at `Error` and frees the namespace's mutex (R9); an error RFC 4
+     §4.8 does not retry, `ErrInvalid`, `ErrMalformed` or a local failure, ends the write at once,
+     and `ErrDenied` is retried. Before each retry, re-read the
      recorded sequence: once another writer has moved it past `r + 1`, drop this put and start
      again from 1, so a stale put never retries over a newer one.
   5. `GetControl` again and require the bytes this writer put (R11): a claim whose commit was

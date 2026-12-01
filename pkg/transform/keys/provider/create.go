@@ -34,9 +34,10 @@ var ErrOtherKeys = errors.New("provider: namespace already holds keys of other k
 // ErrNotEscrowed, before any wrap, until the master key's escrow check has
 // passed.
 //
-// The writer retries a bucket that refuses its put until ctx ends, so the
-// caller bounds ctx, holds no metadata transaction across the call, and has
-// made the namespace's remote store reachable through Deps.KeysObjects.
+// The writer retries a bucket that refuses its put up to Deps.WriteRetries
+// times or until ctx ends, so the caller bounds ctx, holds no metadata
+// transaction across the call, and has made the namespace's remote store
+// reachable through Deps.KeysObjects.
 //
 // It is idempotent: a namespace that already holds key records keeps them and
 // CreateKeys writes nothing, returning nil when they are of the kinds encrypts

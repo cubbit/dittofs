@@ -66,7 +66,8 @@ type KeyRecords interface {
 // control objects, of which it reads and writes only the keys object (RFC 4
 // §4.13). An absent object is remote.ErrNotFound. A GetControl after a
 // PutControl returned must read that put or a later one: write reads back its
-// own bytes, and retries until ctx ends on a store serving an older version.
+// own bytes, and retries, up to Deps.WriteRetries times, on a store serving
+// an older version.
 type ControlStore interface {
 	PutControl(ctx context.Context, role remote.Role, body []byte) error
 	GetControl(ctx context.Context, role remote.Role) (body []byte, v remote.Version, err error)
@@ -110,6 +111,10 @@ type Deps struct {
 	// After returns a channel closed once d has passed, the wait between two
 	// tries of a keys object's put; a timer of the real clock when nil.
 	After func(d time.Duration) <-chan struct{}
+	// WriteRetries is how many failed steps of a bucket, a put or a read
+	// the writer retries, one write waits out before it gives up, logged,
+	// and releases the namespace's writer lock; defaultWriteRetries when 0.
+	WriteRetries int
 }
 
 // Provider is the material provider of one store configuration. It is safe
@@ -120,12 +125,14 @@ type Provider struct {
 	log     *slog.Logger
 	now     func() time.Time
 	after   func(time.Duration) <-chan struct{}
-	objects func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
-	writers writers
-	cache   cache
-	calls   atomic.Uint64 // Current and Get calls, failing ones included
-	misses  misses
-	notice  notice
+	// writeRetries is Deps.WriteRetries, or its default.
+	writeRetries int
+	objects      func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
+	writers      writers
+	cache        cache
+	calls        atomic.Uint64 // Current and Get calls, failing ones included
+	misses       misses
+	notice       notice
 
 	// custody holds the master key: kf for a key file, or a key service.
 	custody custody
@@ -323,7 +330,10 @@ func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
 
 // over is the provider over c and deps.
 func over(c custody, deps Deps) *Provider {
-	p := &Provider{records: deps.Records, rand: deps.Rand, log: deps.Logger, now: deps.Now, after: deps.After, objects: deps.KeysObjects, custody: c}
+	p := &Provider{records: deps.Records, rand: deps.Rand, log: deps.Logger, now: deps.Now, after: deps.After, writeRetries: deps.WriteRetries, objects: deps.KeysObjects, custody: c}
+	if p.writeRetries <= 0 {
+		p.writeRetries = defaultWriteRetries
+	}
 	if p.after == nil {
 		p.after = realAfter
 	}

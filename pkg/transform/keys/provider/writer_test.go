@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1513,5 +1514,83 @@ func TestAWaitingPutYieldsToANewGeneration(t *testing.T) {
 	}
 	if _, err := decodeKeysObject(body, ns, []byte(cur.ID), exp); err != nil {
 		t.Errorf("the bucket's object under the committed export key %x: %v, want it to authenticate", cur.ID, err)
+	}
+}
+
+// noChecksum is a fault over a real bucket: every GetControl answers as an
+// S3 store does for a reply neither a CRC32C nor an MD5 ETag covers,
+// ErrTransient, and reads nothing.
+type noChecksum struct{ *bucket }
+
+func (noChecksum) GetControl(context.Context, remote.Role) ([]byte, remote.Version, error) {
+	return nil, "", fmt.Errorf("injected: no checksum covers the reply: %w", remote.ErrTransient)
+}
+
+// A bucket whose every read answers ErrTransient, as an S3 reply with no
+// checksum does, is retried WriteRetries times on the injected clock, then
+// the write ends with errWriteRetries, logged at Error, changing no record,
+// and frees the namespace's writer lock: a write on the healthy bucket goes
+// through at once. A writer that retries until its ctx ends, holding the
+// lock, fails here on the backstop rather than hanging.
+func TestAWriteGivesUpAfterItsRetries(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	var log bytes.Buffer
+	var faulty atomic.Bool
+	records := keystest.NewRecords()
+	f := newWriterFixture(t, records, Deps{After: clock.After, WriteRetries: 3, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	f.p.objects = func(ctx context.Context, n entity.NamespaceID) (ControlStore, error) {
+		if faulty.Load() {
+			return noChecksum{f.buckets.of(n)}, nil
+		}
+		return f.buckets.objects(ctx, n)
+	}
+	before := loadRows(t, records, ns)
+
+	faulty.Store(true)
+	done := make(chan error, 1)
+	go func() { done <- f.p.write(ctx, ns, adding(t, f.p, ns, "x")) }()
+	d := putBackoffMin
+	for range 3 {
+		select {
+		case <-clock.Armed(d):
+		case err := <-done:
+			t.Fatalf("write returned %v before spending its retries", err)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the write set no backoff timer")
+		}
+		clock.Advance(d)
+		d = min(d*2, putBackoffMax)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, errWriteRetries) || !errors.Is(err, remote.ErrTransient) {
+			t.Errorf("write over a bucket with no checksum = %v, want errWriteRetries naming ErrTransient", err)
+		}
+	case <-clock.Armed(d):
+		t.Fatal("the write kept retrying past WriteRetries, holding the namespace's writer lock")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the write did not return after its retries")
+	}
+	if l := log.String(); !strings.Contains(l, "level=ERROR") || !strings.Contains(l, "gave up after its retries") {
+		t.Errorf("log %q, want the give-up at Error", l)
+	}
+	if after := loadRows(t, records, ns); !sameRows(after, before) {
+		t.Errorf("rows after the given-up write = %s, want %s, unchanged", rowNames(after), rowNames(before))
+	}
+
+	faulty.Store(false)
+	if err := waitDone(t, func() chan error {
+		c := make(chan error, 1)
+		go func() { c <- f.p.write(ctx, ns, adding(t, f.p, ns, "y")) }()
+		return c
+	}()); err != nil {
+		t.Errorf("write after the give-up = %v, want it through: the writer lock is free", err)
 	}
 }

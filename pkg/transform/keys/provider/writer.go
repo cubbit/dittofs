@@ -23,6 +23,9 @@ const (
 	// 9 §7.5's recheck period.
 	putBackoffMin = time.Second
 	putBackoffMax = 5 * time.Minute
+	// defaultWriteRetries is how many failed bucket steps a write waits out
+	// when Deps.WriteRetries is 0: about 25 minutes of backoff.
+	defaultWriteRetries = 12
 )
 
 var (
@@ -34,6 +37,9 @@ var (
 	// errCurrent ends the claim of a write with no change whose bucket
 	// already holds the key lock's sequence: there is nothing to put.
 	errCurrent = errors.New("provider: the keys object is current")
+	// errWriteRetries ends a write whose bucket kept failing a step through
+	// every retry Deps.WriteRetries allows; nothing of it committed.
+	errWriteRetries = errors.New("provider: the keys object write ran out of retries")
 	// errKeysObjectAhead refuses a write whose bucket holds a version under
 	// the current export key more than maxAhead above the key lock, unless
 	// the write installs an export key of a higher generation.
@@ -112,7 +118,8 @@ func realAfter(d time.Duration) <-chan struct{} {
 // the old key, and records 1 in the lock at its commit, so it writes over a
 // version planted ahead. A put or
 // read that fails is tried again, waiting from 1 s up to 5 minutes between
-// tries, until it succeeds or ctx ends, and a pass another
+// tries, until it succeeds, ctx ends or Deps.WriteRetries tries are spent,
+// when the write ends, logged at Error, and frees its lock; a pass another
 // writer overtook starts again. A bucket error that cannot clear by itself or
 // by an operator, ErrInvalid among them, ends the write at once. A failure
 // anywhere before the commit leaves the change uncommitted, and the next writer
@@ -132,7 +139,7 @@ func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func
 		return fmt.Errorf("provider: the remote store of namespace %s: %w", ns, err)
 	}
 
-	wait := putBackoffMin
+	wait := &backoff{d: putBackoffMin}
 	held := make(map[heldKey][]byte) // export keys unwrapped, by row ID and record
 	defer func() {
 		for _, k := range held {
@@ -140,7 +147,7 @@ func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func
 		}
 	}()
 	for {
-		if err := p.pass(ctx, ns, store, change, held, &wait); !errors.Is(err, errAgain) {
+		if err := p.pass(ctx, ns, store, change, held, wait); !errors.Is(err, errAgain) {
 			return err
 		}
 	}
@@ -154,7 +161,7 @@ type heldKey struct{ id, record string }
 // bucket failed and was waited out. held keeps the export keys write has
 // unwrapped, so a pass restarted unwraps none again; wait is the delay before
 // the bucket's next try.
-func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store ControlStore, change func([]Row) ([]Row, error), held map[heldKey][]byte, wait *time.Duration) error {
+func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store ControlStore, change func([]Row) ([]Row, error), held map[heldKey][]byte, wait *backoff) error {
 	rows, err := p.records.Load(ctx, ns)
 	if err != nil {
 		return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
@@ -378,7 +385,7 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 // claim already committed is not given up on one failed read. The rows are
 // checked too since a rotation's commit sets the lock back to 1, so the lock
 // can climb back to a stale claim after a newer generation committed.
-func (p *Provider) stillClaimed(ctx context.Context, ns entity.NamespaceID, claim uint64, rows []Row, wait *time.Duration) error {
+func (p *Provider) stillClaimed(ctx context.Context, ns entity.NamespaceID, claim uint64, rows []Row, wait *backoff) error {
 	var held bool
 	err := p.records.Update(ctx, ns, func(seq uint64, now []Row) (uint64, []Row, error) {
 		held = seq == claim && sameRows(now, rows)
@@ -532,25 +539,39 @@ func retried(err error) bool {
 		errors.Is(err, remote.ErrCorrupt) && !errors.Is(err, remote.ErrMalformed)
 }
 
-// again waits out *d, as wait does, and returns errAgain, so the write starts
+// backoff is one write's wait before its bucket's next try, and how many
+// tries it has waited out.
+type backoff struct {
+	d     time.Duration
+	tries int
+}
+
+// again waits out b, as wait does, and returns errAgain, so the write starts
 // again, or the error wait returns.
-func (p *Provider) again(ctx context.Context, ns entity.NamespaceID, d *time.Duration, cause error) error {
-	if err := p.wait(ctx, ns, d, cause); err != nil {
+func (p *Provider) again(ctx context.Context, ns entity.NamespaceID, b *backoff, cause error) error {
+	if err := p.wait(ctx, ns, b, cause); err != nil {
 		return err
 	}
 	return errAgain
 }
 
-// wait waits out *d on p's clock after ns's bucket failed with cause, then
-// doubles *d up to putBackoffMax, or returns an error naming cause once ctx
-// ends first.
-func (p *Provider) wait(ctx context.Context, ns entity.NamespaceID, d *time.Duration, cause error) error {
-	p.log.WarnContext(ctx, "keys object write failed a step; trying again", "namespace", ns.String(), "after", *d, "err", cause)
+// wait waits out b.d on p's clock after ns's bucket failed with cause, then
+// doubles it up to putBackoffMax. It returns an error naming cause once ctx
+// ends first, and errWriteRetries, logged at Error, once the write has
+// waited out p.writeRetries tries: the write then ends and releases the
+// namespace's writer lock rather than hold it for as long as ctx lasts.
+func (p *Provider) wait(ctx context.Context, ns entity.NamespaceID, b *backoff, cause error) error {
+	if b.tries >= p.writeRetries {
+		p.log.ErrorContext(ctx, "keys object write gave up after its retries; the namespace's key records are unchanged", "namespace", ns.String(), "tries", b.tries, "err", cause)
+		return fmt.Errorf("provider: write the keys object of namespace %s: %w after %d tries: %w", ns, errWriteRetries, b.tries, cause)
+	}
+	p.log.WarnContext(ctx, "keys object write failed a step; trying again", "namespace", ns.String(), "after", b.d, "err", cause)
 	select {
-	case <-p.after(*d):
+	case <-p.after(b.d):
 	case <-ctx.Done():
 		return fmt.Errorf("provider: write the keys object of namespace %s: %w, after %w", ns, ctx.Err(), cause)
 	}
-	*d = min(*d*2, putBackoffMax)
+	b.tries++
+	b.d = min(b.d*2, putBackoffMax)
 	return nil
 }
