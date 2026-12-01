@@ -469,9 +469,9 @@ func TestAPinTakenBeforeARotationOutlivesIt(t *testing.T) {
 	}
 }
 
-// The rotated key's CurrentSince is the clock's reading when the rotation
-// computed its change, not the creation's. A rotation that leaves the stamps
-// as they were fails here.
+// The rotated key's CurrentSince, and the retired key's stamp, are the
+// clock's reading when the rotation computed its change, not the creation's.
+// A rotation that leaves either stamp as it was fails here.
 func TestARotationStampsCurrentSince(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -493,6 +493,18 @@ func TestARotationStampsCurrentSince(t *testing.T) {
 	}
 	if got := f.p.Status().CurrentSince[ns]; !got.Equal(rotated) {
 		t.Errorf("Status().CurrentSince after the rotation = %v, want %v", got, rotated)
+	}
+	for _, row := range loadRows(t, f.records, ns) {
+		if row.Kind != keys.KindDataKey || row.State != stateRetired {
+			continue
+		}
+		rec, err := decodeKeyRecord(row.Record)
+		if err != nil {
+			t.Fatalf("decode the retired data key's record: %v", err)
+		}
+		if got := time.Unix(0, rec.since); !got.Equal(rotated) {
+			t.Errorf("the retired data key's stamp = %v, want %v", got, rotated)
+		}
 	}
 }
 

@@ -32,7 +32,8 @@ var ErrOtherKeys = errors.New("provider: namespace already holds keys of other k
 // current through the writer, so they are served only once the namespace's
 // keys object holds them. An encrypting namespace's keys are refused with
 // ErrNotEscrowed, before any wrap, until the master key's escrow check has
-// passed.
+// passed. A new wrap that does not open to its key is ErrMaterialUnavailable,
+// and nothing is written.
 //
 // The writer retries a bucket that refuses its put up to Deps.WriteRetries
 // times or until ctx ends, so the caller bounds ctx, holds no metadata
