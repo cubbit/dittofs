@@ -119,10 +119,13 @@ var errStaleRewrap = errors.New("provider: a record to re-wrap has no wrap yet")
 // record as they are. Each re-wrap is made once and counted once as a wrap;
 // a namespace whose records another writer changes meanwhile re-wraps only
 // what changed. A namespace already re-wrapped is skipped, so a rotation cut
-// short is finished by running it again. With the key-file escrow gate shut,
-// a configuration where any namespace encrypts is ErrNotEscrowed before any
-// wrap; a re-wrap the primary's wrap count refuses is keys.ErrWrapLimit, the
-// namespaces not reached staying under the master key they were under.
+// short is finished by running it again. A namespace whose re-wrap fails is
+// left under the master key it was under and the rotation moves on to the
+// next, returning every such failure joined. With the key-file escrow gate
+// shut, a configuration where any namespace encrypts is ErrNotEscrowed before
+// any wrap; a re-wrap the primary's wrap count refuses is keys.ErrWrapLimit,
+// and it, the gate and an ended ctx stop the rotation at once, the namespaces
+// not reached staying under the master key they were under.
 //
 // The primary is read once, after the walk: under a key file it is the key
 // the gate judged, and the rotation wraps under it to the end. The gate is
@@ -170,6 +173,7 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 	} else if primary, err = p.custody.primary(ctx); err != nil {
 		return fmt.Errorf("provider: read the primary master key: %w", err)
 	}
+	var failed []error
 	for _, t := range all {
 		n, ids, err := p.unowned(t.ns, t.rows)
 		if err != nil {
@@ -184,7 +188,8 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 		// run again opens no keys object of a namespace it finished.
 		stale, err := p.anyStale(t.ns, t.rows, primary)
 		if err != nil {
-			return err
+			failed = append(failed, err)
+			continue
 		}
 		if !stale {
 			continue
@@ -195,13 +200,24 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 		// judges the current key, so once a Reconfigure has made another key
 		// current it no longer speaks for mk, and the rotation stops too.
 		if err := p.rotationGate(encrypting, mk); err != nil {
-			return err
+			return errors.Join(append(failed, err)...)
 		}
 		if err := p.rewrap(ctx, t.ns, t.rows, primary, mk, encrypting); err != nil {
-			return err
+			failed = append(failed, err)
+			if stopsRotation(ctx, err) {
+				return errors.Join(failed...)
+			}
 		}
 	}
-	return nil
+	return errors.Join(failed...)
+}
+
+// stopsRotation reports whether err, one namespace's re-wrap failure, ends
+// the rotation rather than leaving only that namespace behind: a wrap count
+// at its limit, a shut escrow gate and an ended ctx would refuse every
+// namespace after it too.
+func stopsRotation(ctx context.Context, err error) bool {
+	return errors.Is(err, keys.ErrWrapLimit) || errors.Is(err, keys.ErrNotEscrowed) || ctx.Err() != nil
 }
 
 // anyStale reports whether a row of rows, ns's records, is stale.

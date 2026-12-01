@@ -538,6 +538,7 @@ func TestARotationCutShortIsFinished(t *testing.T) {
 
 	// Each namespace's re-wrap sets its key lock in the claim, then its four
 	// records in the commit; the 1,000th's commit fails.
+	// The rotation moves past it, so every other namespace is re-wrapped.
 	failCommit, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖*", From: 999*5 + 2, Count: 1, Action: sim.FaultAction{Err: errCommit}})
 	if err != nil {
 		t.Fatalf("the commit fault: %v", err)
@@ -560,8 +561,8 @@ func TestARotationCutShortIsFinished(t *testing.T) {
 			underB++
 		}
 	}
-	if underB != 999 {
-		t.Fatalf("%d namespaces under B after the cut rotation, want 999, those before the failed one", underB)
+	if underB != n-1 {
+		t.Fatalf("%d namespaces under B after the rotation whose 1,000th commit failed, want %d, every one but the failed one", underB, n-1)
 	}
 	if err := r.provider(t, cfg).RotateMasterKey(ctx); err != nil {
 		t.Fatalf("RotateMasterKey resumed: %v", err)
@@ -881,6 +882,56 @@ func TestARewrapRetryReadsTheGateAgain(t *testing.T) {
 	}
 	if got := wrapCount(t, records, b.fp[:]); got != bWraps {
 		t.Errorf("B's wrap count = %d after its pass was withdrawn, want %d: no wrap under B", got, bWraps)
+	}
+}
+
+// errStoreDown is the failure a namespace's keys objects store answers with.
+var errStoreDown = errors.New("the remote store is down")
+
+// The first namespace the rotation writes cannot reach its remote store: the
+// rotation returns that failure, the namespace stays under A, and every other
+// namespace is re-wrapped under B. A rotation that stops at its first failed
+// namespace, or drops the failure, fails here.
+func TestARotationMovesPastAFailedNamespace(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()}
+	for _, ns := range nss {
+		create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+	}
+
+	// The fault fires on the first store opened, whichever namespace the
+	// listing gives first.
+	var mu sync.Mutex
+	var down entity.NamespaceID
+	p, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, Store: r.store,
+		KeysObjects: func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if down == (entity.NamespaceID{}) {
+				down = ns
+			}
+			if ns == down {
+				return nil, errStoreDown
+			}
+			return r.buckets.objects(ctx, ns)
+		}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := p.RotateMasterKey(ctx); !errors.Is(err, errStoreDown) {
+		t.Fatalf("RotateMasterKey with namespace %s's store down = %v, want the store's failure", down, err)
+	}
+	for _, ns := range nss {
+		want := b.id
+		if ns == down {
+			want = a.id
+		}
+		allUnder(t, records, want, ns)
 	}
 }
 
