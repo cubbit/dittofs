@@ -13,6 +13,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
+	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/metrics"
@@ -56,9 +57,11 @@ type nlmRig struct {
 	addr   netip.AddrPort // NLM's over TCP
 	udp    netip.AddrPort // NLM's over UDP
 	f, g   []byte         // the files' handles
+	srv    *core.Server
 
-	mu    sync.Mutex
-	hosts []*nfsclient.Host
+	mu     sync.Mutex
+	hosts  []*nfsclient.Host
+	atDial func(to netip.AddrPort) // nil, or run before each dial the adapter makes, to hold it
 }
 
 func newNLMRig(t *testing.T) *nlmRig {
@@ -69,6 +72,12 @@ func newNLMRig(t *testing.T) *nlmRig {
 // newNLMRigWith is newNLMRig whose adapter runs atWait, when not nil, at the
 // head of each NLM host's LockWaitOver.
 func newNLMRigWith(t *testing.T, atWait func(*callbacks, vfs.LockWaiter)) *nlmRig {
+	t.Helper()
+	return newNLMRigWiring(t, wiring{atWait: atWait})
+}
+
+// newNLMRigWiring is newNLMRig built over w, its clock the filesystem's.
+func newNLMRigWiring(t *testing.T, w wiring) *nlmRig {
 	t.Helper()
 	b := &resources.Budgets{
 		Receive:    resources.NewWaitBudget("receive", 8<<20),
@@ -85,16 +94,23 @@ func newNLMRigWith(t *testing.T, atWait func(*callbacks, vfs.LockWaiter)) *nlmRi
 	s.Addrs = []netip.Addr{floating}
 	dial := func(ctx context.Context, network string, from netip.Addr, to netip.AddrPort) (net.Conn, error) {
 		g.mu.Lock()
-		hosts := slices.Clone(g.hosts)
+		hosts, at := slices.Clone(g.hosts), g.atDial
 		g.mu.Unlock()
+		if at != nil {
+			// A dial held past its 2 s bound is made once released, as a
+			// slow dial that ends would be: the fault is the delay alone.
+			at(to)
+			ctx = context.WithoutCancel(ctx)
+		}
 		return nfsclient.DialHosts(hosts...)(ctx, network, from, to)
 	}
-	srv, err := build(adapter.Deps{VFS: g.rec, Budgets: b, Metrics: metrics.New("test", "test"), DialClient: dial}, s,
-		wiring{clock: g.mem.Clock, atWait: atWait})
+	w.clock = g.mem.Clock
+	srv, err := build(adapter.Deps{VFS: g.rec, Budgets: b, Metrics: metrics.New("test", "test"), DialClient: dial}, s, w)
 	if err != nil {
 		t.Fatal(err)
 	}
 	start(t, srv)
+	g.srv = srv
 	g.addr = srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]
 	g.udp = srv.Addrs()[adapter.Socket{Service: "nlm", Network: "udp"}][0]
 	for name, p := range map[string]*[]byte{"f": &g.f, "g": &g.g} {
