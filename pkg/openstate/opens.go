@@ -1139,6 +1139,9 @@ func (t *Table) sequenced(o sequence.Owner, n *uint32, req seqReq, fn func(repla
 	}
 	t.inflight[o] = struct{}{}
 	t.smu.Unlock()
+	if t.checked != nil {
+		t.checked()
+	}
 	err := fn(replaces)
 	a := sequence.Granted
 	switch {
@@ -1188,6 +1191,13 @@ func (v opens) Refused(ctx context.Context, who Caller, ref OpenRef, o LockOwner
 		return nil
 	}
 	ref.State.Seq = 0
+	// decision: a request presenting a revoked reference advances no owner,
+	// though RFC 14 §2.8 counts ErrRevoked among the answers that advance:
+	// the revoked set keeps the reference, its shard and its principal (RFC
+	// 14 §5.3), and no owner, so none is found to move. The step refuses such
+	// a request before its owner's check alike. Keep the owner in the revoked
+	// entry once RFC 14 says so, or if a client is seen answered
+	// NFS4ERR_BAD_SEQID after NFS4ERR_ADMIN_REVOKED.
 	h, err := t.resolve(who, f, ref.State)
 	if err != nil {
 		return nil // a refused reference names no owner the request may move

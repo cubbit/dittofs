@@ -118,18 +118,6 @@ var openCodes = []struct {
 	{openstate.ErrReleasing, vfs.ErrStale}, // an open of a file being released meets it as released
 }
 
-// stateCause is the open state sentinel the service's error err was mapped
-// from, so a refusal the service made itself is judged as open state's own
-// would be; err itself where none was.
-func stateCause(err error) error {
-	for _, c := range openCodes {
-		if errors.Is(err, c.then) {
-			return c.is
-		}
-	}
-	return err
-}
-
 // openDelays is the service's cause for each of open state's delays.
 var openDelays = map[openstate.DelayCause]vfs.DelayCause{
 	openstate.DelayRecall:    vfs.DelayRecall,

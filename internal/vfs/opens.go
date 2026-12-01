@@ -483,7 +483,10 @@ func (fs *Filesystem) Close(ctx context.Context, c vfs.Call, ref vfs.OpenRef, q 
 // Refuse advances the owner a numbered request names for a refusal the
 // adapter made before any other call, admitted and routed by ref's handle as
 // any call through it: RefusedInvalid as an ErrInvalid answer would,
-// RefusedBadState not at all, as open state judges the owner's sequence.
+// RefusedBadState not at all, as open state judges the owner's sequence. A
+// Refuse its own admission refuses, a pseudo directory's handle included,
+// still moves the owner, as a call of the service's own refused there does
+// (owed), and answers admission's refusal.
 func (fs *Filesystem) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o vfs.LockOwner, q vfs.Seqs, cause vfs.Refusal) error {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -500,20 +503,33 @@ func (fs *Filesystem) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 		return vfs.ErrInvalid
 	}
 	a, release, err := fs.admitRef(ctx, c, ref, 0)
-	if err != nil {
-		return err
+	if err == nil {
+		defer release()
 	}
-	defer release()
-	return openErr(fs.opens.Refused(ctx, a.who(), ref, o, q, why))
+	if serr := fs.moved(ctx, c, a, ref, o, q, why); serr != nil {
+		return serr
+	}
+	return err
 }
 
 // owed is err, a refusal of the numbered request q the service made before
-// open state's step, answered once open state has advanced the owner's
-// sequence as its step's own refusal would (Opens.Refused): the owner o an
-// open names, or else the owner of the state ref names. A number out of
-// sequence, or an owner with another request in flight, is answered as the
-// step answers it first. a is the call as admitted, nil where admission or
-// a check before the file's own refused it.
+// open state's step, answered once open state has moved the owner's
+// sequence for it (moved). A number out of sequence, or an owner with
+// another request in flight, is answered as the step answers it first.
+func (fs *Filesystem) owed(ctx context.Context, c vfs.Call, a *admitted, ref vfs.OpenRef, o vfs.LockOwner, q vfs.Seqs, err error) error {
+	if serr := fs.moved(ctx, c, a, ref, o, q, err); serr != nil {
+		return serr
+	}
+	return err
+}
+
+// moved has open state advance the sequence of the owner of the numbered
+// request q, refused before open state's step for cause, as the step's own
+// refusal would (Opens.Refused): the owner o an open names, or else the owner
+// of the state ref names. It answers the sequence's own refusal, BadSeqID out
+// of sequence or Delay while another request of the owner is in flight, and
+// nil otherwise. a is the call as admitted, nil where admission or a check
+// before the file's own refused it.
 //
 // decision: a call with no admitted caller is judged as its identity maps
 // under no share's policy, as a Clients call is, the same principal for a
@@ -521,24 +537,24 @@ func (fs *Filesystem) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 // own then fails the opener check and advances nothing, nor does one whose
 // identity does not resolve. Resolve it on the share its handle names if a
 // client is seen answered NFS4ERR_BAD_SEQID after such a refusal.
-func (fs *Filesystem) owed(ctx context.Context, c vfs.Call, a *admitted, ref vfs.OpenRef, o vfs.LockOwner, q vfs.Seqs, err error) error {
+func (fs *Filesystem) moved(ctx context.Context, c vfs.Call, a *admitted, ref vfs.OpenRef, o vfs.LockOwner, q vfs.Seqs, cause error) error {
 	if q.Owner == nil {
-		return err
+		return nil
 	}
 	var who openstate.Caller
 	if a != nil {
 		who = a.who()
-	} else if w, werr := fs.who(ctx, c, c.Client); werr == nil {
+	} else if w, err := fs.who(ctx, c, c.Client); err == nil {
 		who = w
 	} else {
-		return err
+		return nil
 	}
 	var delay *openstate.DelayError
-	switch serr := fs.opens.Refused(ctx, who, ref, o, q, stateCause(err)); {
+	switch serr := fs.opens.Refused(ctx, who, ref, o, q, cause); {
 	case errors.Is(serr, openstate.ErrBadSeqID), errors.As(serr, &delay):
 		return openErr(serr)
 	}
-	return err
+	return nil
 }
 
 // opened admits a call through the open ref names to the share of the

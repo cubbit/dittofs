@@ -2,6 +2,7 @@ package openstate
 
 import (
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -133,5 +134,53 @@ func TestAnOpenOfAnEndedClientAdvancesNothing(t *testing.T) {
 	}
 	if got, _ := f.next(oo, false); got != 3 {
 		t.Errorf("after an open refused ErrStaleClient at 3, the owner's next number is %d, want 3", got)
+	}
+}
+
+// Two requests of one owner, one refused before its step and one served, in
+// either order, are each answered at their own number. A refusal arriving
+// while the served request is between its check and its answer is ErrDelay
+// and moves nothing, as a second numbered request of the owner then is, and
+// the served one then moves the owner once; a refusal arriving first moves
+// it, and the served request takes the next number.
+func TestAnEarlyRefusalKeepsItsOwnersOrder(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, nfs("a", 1, entity.NewUser()))
+	oo := owner(a, "oo")
+	o := f.mustOpen(t, a, anyFile(), OpenRequest{Access: rd | wr, Owner: oo, Seqs: num(1)})
+	if _, err := f.Opens().ConfirmOpen(ctx, a, refOf(o), num(2)); err != nil {
+		t.Fatal(err)
+	}
+
+	reached, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.onChecked(func() { once.Do(func() { close(reached); <-release }) })
+	served := make(chan error, 1)
+	go func() {
+		_, err := f.Opens().Downgrade(ctx, a, refOf(o), num(3), rd|wr, 0)
+		served <- err
+	}()
+	<-reached
+	var delay *DelayError
+	if err := f.Opens().Refused(ctx, a, OpenRef{}, oo, num(3), ErrInvalid); !errors.As(err, &delay) || delay.Cause != DelayConflict {
+		t.Errorf("a refusal at 3 while the owner's request at 3 is in flight: %v, want ErrDelay (DelayConflict)", err)
+	}
+	close(release)
+	if err := <-served; err != nil {
+		t.Fatalf("the served request at 3: %v", err)
+	}
+	f.onChecked(nil)
+	if got, _ := f.next(oo, false); got != 4 {
+		t.Errorf("after the served request at 3 and the refusal it held off, the owner's next number is %d, want 4", got)
+	}
+
+	if err := f.Opens().Refused(ctx, a, OpenRef{}, oo, num(4), ErrInvalid); err != nil {
+		t.Fatalf("a refusal at 4: %v", err)
+	}
+	if _, err := f.Opens().Downgrade(ctx, a, refOf(o), num(5), rd|wr, 0); err != nil {
+		t.Errorf("the served request at 5, after the refusal at 4: %v", err)
+	}
+	if got, _ := f.next(oo, false); got != 6 {
+		t.Errorf("after a refusal at 4 and a served request at 5, the owner's next number is %d, want 6", got)
 	}
 }

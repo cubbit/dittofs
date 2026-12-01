@@ -246,3 +246,7 @@ func (t *Table) mint(e *entry, c entity.ClientID, s ShardID, typ StateType) (Sta
 
 // onNameRead runs f after each record read by name, before its lease is read.
 func (t *Table) onNameRead(f func()) { t.nameRead = f }
+
+// onChecked has f run while each numbered request is between its owner's
+// check and its answer.
+func (t *Table) onChecked(f func()) { t.checked = f }

@@ -178,3 +178,45 @@ func TestEarlyRefusalsKeepEachOwnersOrder(t *testing.T) {
 		}
 	}
 }
+
+// A Refuse its own admission refuses still moves the owner, as the service's
+// own call refused there does, and answers admission's refusal: from an
+// address the share's client rules refuse, and for an open through a pseudo
+// directory's handle. The owner's next request at the refused number is
+// BadSeqID each time.
+func TestARefuseItsAdmissionRefusesMovesTheOwner(t *testing.T) {
+	s, h := newHolders(t)
+	ctx := t.Context()
+	v40 := s.nfs41(t, "v40", 1000, 0)
+	ref := s.confirmed(t, v40, h, entity.ReadData|entity.WriteData)
+	downgrade := func(n uint32) error {
+		_, err := s.Downgrade(ctx, v40, ref, seqAt(n), entity.ReadData|entity.WriteData, 0)
+		return err
+	}
+
+	refuse := entity.ExportPolicy{Share: s.share, Clients: []entity.ClientRule{{Match: entity.ClientMatch{CIDR: netip.MustParsePrefix("192.168.0.0/16")}, Access: entity.AccessReadWrite}}}
+	s.must(t, errOf(s.cp.PutExportPolicy(ctx, refuse, policyVersion(t, s.cp, s.share))))
+	if err := s.Refuse(ctx, v40, ref, vfs.LockOwner{}, seqAt(3), vfs.RefusedInvalid); err == nil {
+		t.Fatal("a Refuse from an address the client rules refuse was admitted")
+	}
+	s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: s.share}, policyVersion(t, s.cp, s.share))))
+	if err := downgrade(3); !errors.Is(err, badSeqID) {
+		t.Errorf("the owner's request at 3, after a Refuse at 3 admission refused: %v, want BadSeqID", err)
+	}
+	if err := downgrade(4); err != nil {
+		t.Errorf("the owner's request at 4: %v, want served", err)
+	}
+
+	root, _, err := s.Root(ctx, v40, vfs.ShareRef{})
+	s.must(t, err)
+	oo := vfs.LockOwner{Client: v40.Client, Name: []byte("oo")}
+	if err := s.Refuse(ctx, v40, vfs.Anonymous(root), oo, seqAt(5), vfs.RefusedInvalid); !errors.Is(err, &vfs.StateError{Kind: vfs.StateBadState}) {
+		t.Fatalf("a Refuse for an open through the pseudo root: %v, want BadState", err)
+	}
+	if err := downgrade(5); !errors.Is(err, badSeqID) {
+		t.Errorf("the owner's request at 5, after a Refuse at 5 through the pseudo root: %v, want BadSeqID", err)
+	}
+	if err := downgrade(6); err != nil {
+		t.Errorf("the owner's request at 6: %v, want served", err)
+	}
+}
