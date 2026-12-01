@@ -50,6 +50,8 @@ func errorTable() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrGuardFailed, Ops: []uint32{procSetattr}, Status: status(wire.NFS3ErrNotSync)},
 		core.ErrorRow{Err: errFBig, Status: status(wire.NFS3ErrFBig)},
 		core.ErrorRow{Err: errBadType, Status: status(wire.NFS3ErrBadType)},
+		core.ErrorRow{Err: errBadCookie, Status: status(wire.NFS3ErrBadCookie)},
+		core.ErrorRow{Err: errTooSmall, Status: status(wire.NFS3ErrTooSmall)},
 		// NFSv3 has no BADOWNER: a sattr3 naming a uid or gid no principal
 		// holds is an invalid argument.
 		core.ErrorRow{Err: vfs.ErrUnknownPrincipal, Status: status(wire.NFS3ErrInval)},
