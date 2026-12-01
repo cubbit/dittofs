@@ -41,7 +41,8 @@
 #                    tree runs as it is and dfs is built from it, with no fetch; the summary and
 #                    slack.txt are copied there
 # A step that fails or times out, or a night that can't be scored, makes the exit status 1, so dt's
-# cell fails; a flag is no failure, Slack gets it.
+# cell fails; a flag is no failure, Slack gets it. A night whose only failure is DittoFS's start
+# stopping at its refused store create exits 3 instead, which known.yaml excuses (see finish).
 # Results: /var/tmp/dittofs-perf/<date>/ (a smoke run: smoke-<date>-<time>/), kept 30 days.
 set -euo pipefail
 
@@ -151,10 +152,10 @@ EOF
 }
 
 # setup_boot DATA: the first start of dfs, in its own network namespace (see start_dittofs).
-# The block store is S3, as a share needs one. Its endpoint (s3stub.py) answers only here, so a
-# created share can probe it; the measured server finds nothing there, starts with the store
-# unhealthy, and keeps every write in its journal with the sync paused. So the run measures the
-# frontend alone. No credential goes on a command line, where any user of the host can read it:
+# The block store is S3, as a share needs one. Its endpoint (s3stub.py) answers only here, over
+# TLS, so a created share can probe it; the measured server finds nothing there, starts with the
+# store unhealthy, and keeps every write in its journal with the sync paused. So the run measures
+# the frontend alone. No credential goes on a command line, where any user of the host can read it:
 # the helper reads the admin's from its file, and so does every dfsctl call below.
 setup_boot() {
     local data=$1 cert="$1/state/api-cert.pem" key="$1/state/api-key.pem" out store_id ns_id signed_in
@@ -168,7 +169,11 @@ setup_boot() {
     # needs the same node id and passphrase exported both times.
     test -s "$data/state/admin-password" || printf '%s\n' "$(secret)" >"$data/state/admin-password"
     dfs_install_init "$data/init/dfs-initialised" "$data/state/admin-password" "$RUN/config.yaml"
-    python3 "$HERE/s3stub.py" "$PORT_DEAD" &
+    # A remote store's endpoint is https, so the stub serves a throwaway self-signed pair for
+    # 127.0.0.1, which the store takes as its trust roots.
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+        -keyout "$data/state/stub-key.pem" -out "$data/state/stub-cert.pem"
+    python3 "$HERE/s3stub.py" "$PORT_DEAD" "$data/state/stub-cert.pem" "$data/state/stub-key.pem" &
     STUB=$!
     dfs start --config "$RUN/config.yaml" &
     DFS_PID=$!
@@ -192,10 +197,20 @@ setup_boot() {
     # component that reads them yet, so the create below is refused until they land, and the
     # run stops loudly there instead of provisioning behind a refused key.
     printf '{"access_key_id":"perf","secret_access_key":"unreachable"}\n' >"$data/state/store-credential"
-    # The create prints the new record as JSON, whose top-level id is the line indented two spaces.
-    out="$(dfsctl store create --setting remote.endpoint=http://127.0.0.1:$PORT_DEAD \
+    # decision: DittoFS's start exits 3 only here, when the store create is refused unknown_key on
+    # one of its remote.* keys, as it is while the node's settings table does not declare the
+    # remote store's section. Any other failure, of this create or of any step before or after
+    # it, exits with its own status, never 3, so the known entry that matches "exited 3" never
+    # excuses it. The create prints the new record as JSON, whose top-level id is the line
+    # indented two spaces.
+    if ! out="$(dfsctl store create --setting "remote.endpoint=https://127.0.0.1:$PORT_DEAD" \
         --setting remote.bucket=perf --setting remote.region=us-east-1 \
-        --credential-file "$data/state/store-credential" -o json)"
+        --setting "remote.trust_roots=$(cat "$data/state/stub-cert.pem")" \
+        --credential-file "$data/state/store-credential" -o json 2>"$data/state/store-create.err")"; then
+        cat "$data/state/store-create.err" >&2
+        grep -q 'unknown_key: .*(field remote\.' "$data/state/store-create.err" && exit 3
+        exit 1
+    fi
     store_id="$(printf '%s\n' "$out" | sed -n 's/^  "id": "\([^"]*\)".*/\1/p' | head -n 1)"
     test -n "$store_id" || { echo "setup_boot: no store id in: $out" >&2; exit 1; }
     out="$(dfsctl namespace create --store "$store_id" --setting remote.prefix=perf/ -o json)"
@@ -420,7 +435,8 @@ log "start: harness $HARNESS, calibration $CALIBRATION, smoke $SMOKE, $REPEATS r
 printf 'step\ttarget\trepeat\tstatus\tseconds\n' >"$NIGHT/steps.tsv"
 
 # step NAME TARGET REPEAT BOX [ARGS]: runs night.sh NAME [ARGS] in a time box cut to end before the
-# hard stop, and records it in steps.tsv: ok, fail, timeout (killed at the box) or skipped (no time).
+# hard stop, and records it in steps.tsv: ok, fail, timeout (killed at the box), refused (DittoFS's
+# start exited 3, stopped at its refused store create) or skipped (no time).
 step() {
     local name="$1" target="$2" repeat="$3" box="$4" left status=ok rc=0 t0="$EPOCHREALTIME"
     shift 4
@@ -431,7 +447,7 @@ step() {
         test "$box" -le "$left" || box="$left"
         log "$name $target r$repeat: box ${box}s"
         timeout --kill-after=30 "$box" "$HERE/night.sh" "$name" "$@" || rc=$?
-        case "$rc" in 0) ;; 124 | 137) status=timeout ;; *) status=fail ;; esac
+        case "$rc $name $target" in "0 "*) ;; "3 start dittofs") status=refused ;; "124 "* | "137 "*) status=timeout ;; *) status=fail ;; esac
     fi
     awk -v OFS='\t' -v n="$name" -v t="$target" -v r="$repeat" -v s="$status" -v a="$t0" -v b="$EPOCHREALTIME" \
         'BEGIN { print n, t, r, s, sprintf("%.1f", b - a) }' >>"$NIGHT/steps.tsv"
@@ -483,6 +499,9 @@ stop() {
 finish() {
     local rc=$?
     set +e
+    # decision: a status the known entry's "exited 3" would match, 3 or 30 to 39, leaves as 1: only
+    # the refusal below exits 3.
+    case "$rc" in 3 | 3?) rc=1 ;; esac
     test -z "$STARTED" || stop "$STARTED"
     test -z "$STATE" || host_state after
     rm -rf "$WORK/build" "$RUN"
@@ -506,6 +525,24 @@ finish() {
     if test "$rc" -eq 0 && { awk -F'\t' 'NR > 1 && ($4 == "fail" || $4 == "timeout") { f = 1 } END { exit !f }' "$NIGHT/steps.tsv" ||
         ! python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["results"]["extra"]["score"] is None)' "$NIGHT/summary.json"; }; then
         rc=1
+        # decision: the night exits 3 only when every failure its summary lists is DittoFS's start
+        # refused at its store create, or an area that start left incomplete, and Samba has points
+        # in every area, each above zero in every repeat. score.py names one reason per incomplete
+        # area, so the refusal would hide a Samba point missing. Any other failure (a Samba step, a
+        # fio error, a figure missed for another reason) keeps exiting 1, so the known entry that
+        # matches "exited 3" never excuses it.
+        if python3 -B -c 'import csv, json, re, sys
+night, repeats = sys.argv[1], [str(r + 1) for r in range(int(sys.argv[2]))]
+sys.path.insert(0, sys.argv[3])
+from score import AREAS
+failures = json.load(open(night + "/summary.json"))["results"]["extra"]["failures"]
+samba = {(p["point"], p["repeat"]): p for p in csv.DictReader(open(night + "/points.csv")) if p["target"] == "samba"}
+sys.exit(not (all(re.fullmatch(r"(.+: incomplete, )?start dittofs r\d+: refused", f) for f in failures)
+              and {p["area"] for p in samba.values()} == set(AREAS)
+              and all(float(samba.get((n, r), {"value": 0})["value"]) > 0 for n, _ in samba for r in repeats)))' \
+            "$NIGHT" "$REPEATS" "$HERE"; then
+            rc=3
+        fi
     fi
     log "end ($rc): $(head -1 "$NIGHT/slack.txt")"
     exit "$rc"
