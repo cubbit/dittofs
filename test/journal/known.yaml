@@ -8,22 +8,6 @@
 # with "fixture:", or on a journal that does not yet refuse what the RFC refuses -- and any
 # other failure is graded new.
 
-- test: TestClock_WallJumpMovesNoTimer
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the bounded sync timer and the data path.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestMetrics_ConditionsMoveTheirMetric
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; every leg of the check fails on a stub call. Needs the data path, group commit, window resolution, the loss counters a public call can reach - corrupt, stale and failed windows; superseded and acknowledged have no public call yet - the corrupt outcomes and the read-only state counted.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
 - test: TestModel
   status: fail
   fix: planned
@@ -52,25 +36,25 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs offers widened to offloaded neighbours, frozen while the callback runs, and release.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Offload stub. Needs Offload, its report and the release legs behind it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Offload'
 
 - test: TestRFC1A_NoPinOnSegmentUnderRepack
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs offers that skip segments under repack, and repack.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1A_NoZeroFill
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the data path, MarkOffloaded and Release.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1A_OfferStopsAtThrough
   status: fail
@@ -100,17 +84,17 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded and Release refusing dirty extents.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1A_ReleaseFreesNothingInsideSegment
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded, release and per-segment accounting.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1A_RemovalDuringOffload
   status: fail
@@ -124,9 +108,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs offload marks, offload and release.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1A_WriteDuringOffload
   status: fail
@@ -140,9 +124,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs repack and recovery; the close joins its background work before it closes every segment.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_Coalescing
   status: fail
@@ -164,41 +148,41 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs release, retirement of segments left holding nothing and repack.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_HeadroomIsAllocated
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and fills the device; the refused content write now answers the filesystem''s ENOSPC, and the check fails on a stub call at its mark leg. Needs release, removal, mark and repack.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_IndexBoundRefuses
   status: fail
   fix: planned
   category: feature
-  reason: 'Stats serves ExtentLimit; the check now stops on a stub call after it reads it. Needs the index entry bound refusing writes and splitting removals, MarkOffloaded, release and repack.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_NamedRefusal
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens, but not all of what the check exercises is written yet. Needs capacity refusals naming their limit and shortfall, release and repack.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_NoDeadlock
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the data path, Fill, MarkOffloaded, release, repack and Verify.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_OffloadedRecordsBelowHalfTheHeadroom
   status: fail
@@ -212,9 +196,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs idle sealing, offload pinning a bounded number of segments, release and repack.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_PinsBoundedAcrossOffers
   status: fail
@@ -228,25 +212,25 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded, release and repack taking a segment under sustained reads.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_RecordsWithoutBytesAtTheLimit
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens, the journal-sized fill is refused naming the limit it reached, and the truncate, deallocate and delete at the journal''s maximum are admitted on the headroom, which keeps a spare per stream to roll into; the check then stops at the stub call it reaches. Needs MarkOffloaded and Release, which the offload epic writes.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_RemovalRecordsDroppedPerExtent
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded, release, removals, Settle and repack dropping removal records per extent.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_RemovalsDoNotWaitOnOffload
   status: fail
@@ -260,33 +244,33 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens, but not all of what the check exercises is written yet. Needs share limits, MarkOffloaded, release, idle sealing and repack scoped to a share or to segments.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_RepackAtCapacity
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens, but not all of what the check exercises is written yet. Needs MarkOffloaded, release and repack.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_RepackBesideShareAtLimit
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs share limits, release and repack copies outside every share limit.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1B_StorageReturned
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs release, retirement of segments left holding nothing and repack.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1C_CancelledCallChangesNothingOrCompletes/done_context_appends_nothing
   status: fail
@@ -392,37 +376,21 @@
   issue: '#3379'
   message: 'stub: Offload'
 
-- test: TestRFC1D_BacklogAge
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'Stats serves OldestDirty; the check now stops on a stub call after it reads it. Needs the data path and MarkOffloaded.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestRFC1D_LossEvents
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the loss ring, corrupt reads and the stale rule of MarkOffloaded.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
 - test: TestRFC1D_NamedInequalitiesHold
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; every worker''s round stops at the MarkOffloaded stub, the only unwritten call its writes reach — each round marks every other write offloaded before it releases it, and no round varies. Needs MarkOffloaded and Release.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1D_SegmentHeldBytes
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on the MarkOffloaded stub, which its release legs reach. Needs MarkOffloaded, release and repack.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1D_VerificationReports
   status: fail
@@ -436,25 +404,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The check stops on a stub call. Needs MarkOffloaded and release; Stats serves UnreclaimedBytes already.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestRFC28A_CorruptDirty
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal reopens over the run and serves the read back; the check stops at the MarkOffloaded stub, on the reseed marks the restart is expected to hand the remote tier''s content. Needs the offload marks and the release legs behind them.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestRFC28A_CorruptOffloaded
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; a journal that has run cannot be reopened until recovery lands. Needs Open: the offloaded corrupt drop is built (Durability.Corrupt), the fixture cannot open a journal.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC28A_AZeroSlotIsNotTheEnd
   status: fail
@@ -476,33 +428,33 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded, release and the rebuild of offloaded bits.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC28A_UnmarkClears
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded, Unmark, release and the rebuild of offloaded bits.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC28C_ReseedByVersion
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded by version, release and recovery.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC28C_SourcesAgree
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs catalogs, recovery by scan and the index built the same way from both.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC28C_TrailerTorn
   status: fail
@@ -540,81 +492,81 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs spares made under a temporary name, recovery that unlinks them, repack and the headroom.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a segment is not fully allocated'
 
 - test: TestRFC28C_SpareIsWholeOrAbsent/allocate
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs spares made under a temporary name, recovery that unlinks them, repack and the headroom.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a segment is not fully allocated'
 
 - test: TestRFC28C_SpareIsWholeOrAbsent/write
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs spares made under a temporary name, recovery that unlinks them, repack and the headroom.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a segment is not fully allocated'
 
 - test: TestRFC28C_SpareIsWholeOrAbsent/sync
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs spares made under a temporary name, recovery that unlinks them, repack and the headroom.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a segment is not fully allocated'
 
 - test: TestRFC28C_SpareIsWholeOrAbsent/rename
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs spares made under a temporary name, recovery that unlinks them, repack and the headroom.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'survive the open; it unlinks every one it finds'
 
 - test: TestRFC28C_SpareIsWholeOrAbsent/durable_temporary_entry
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the check stops at the stub call its setup reaches when it releases the filled segment''s records. Needs MarkOffloaded, which the offload epic writes.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC28C_RetiredSegmentsAreRecycled
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the check stops at the stub call its setup reaches when it releases the filled segment''s records. Needs MarkOffloaded, which the offload epic writes.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the check stops at the stub call its setup reaches when it releases the filled segment''s records. Needs MarkOffloaded, which the offload epic writes.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC28C_StaleExtent
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded with the stale rule, release, repack and recovery.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC28C_VersionFloor
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; a journal that has run cannot be reopened until recovery lands. Needs the version floor at open and MarkOffloaded.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC28C_FormatFile
   status: fail
@@ -629,337 +581,321 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/kind
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/reserved_5
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/segment_id
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/file_id
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/file_offset
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/length
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/sequence_number
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/version_epoch
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/version_counter
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/share_tag
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/synced_through
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/payload_checksum
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/own_offset
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header/header_checksum
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/write_body/modification_time
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/write_body/payload
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/write_body/payload_of_offloaded_record
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/write_body/header_checksum_of_offloaded_record
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/record_header_scanned/magic
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/kind
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/reserved_5
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/segment_id
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/file_id
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/file_offset
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/length
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/sequence_number
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/version_epoch
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/version_counter
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/share_tag
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/synced_through
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/payload_checksum
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/own_offset
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/record_header_scanned/header_checksum
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [142848,147048) that names no record'
 
 - test: TestDamage_BitFlip/write_body_scanned/modification_time
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/write_body_scanned/payload
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/write_body_scanned/payload_of_offloaded_record
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: '0 loss events since the open among the 0 in the ring, want one'
 
 - test: TestDamage_BitFlip/write_body_scanned/header_checksum_of_offloaded_record
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and the recovery scan.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_SegmentDeleted
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs recovery that opens without a segment a successor names, and the data path.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
+  issue: '#3596'
+  message: 'a refused range at [48,4248) that names no record'
 
 - test: TestDamage_DirectoryRestored
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded with the stale rule, the version floor and recovery.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestEdge_RecordsWithoutBytesAtMaximum
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal fills to its maximum and draws the truncate and the delete on its headroom; the check then stops at the stub call it reaches. Needs MarkOffloaded, which the offload epic writes.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestEdge_FillOverHeldDirtyAndAbsent
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestEdge_OffloadReportsUnofferedOrNone
   status: fail
@@ -973,41 +909,41 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs Release of a partly offloaded range.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestEdge_ReleaseMiddleEndsAndAll
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs Release at every place in a record.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestEdge_FullyReleasedSegmentReclaimedWithoutRead
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the retirement of a fully released segment.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestEdge_SegmentRetiredByEvictionAndRepack
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs retirement by eviction and by repack.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1A_CarriedReleaseKeepsItsSequence
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs repack that keeps a carried release record''s sequence, and recovery.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1A_DropsDecidedAfterCopies
   status: fail
@@ -1017,21 +953,13 @@
   issue: '#3379'
   message: 'stub: Hold'
 
-- test: TestRFC1A_LossRaisesLossGeneration
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and its dirty-content leg runs; the check stops at the MarkOffloaded stub, on the mark the leg that drops a corrupt offloaded extent sets up with. Needs the offload marks and the release legs behind them.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
 - test: TestRFC1A_RecycledSegmentKeepsNewRecords
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on the MarkOffloaded stub, which its released-content leg reaches. Needs recycled segments serving only new records, a failed append retiring one, and recovery.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1A_RemovalDroppedByVersion
   status: fail
@@ -1061,41 +989,33 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs removal markers carried by a repack out of their segment, Settle and recovery.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1A_RemovalRecordsCarriedForward
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs removal markers carried forward by repack and still reached by Since.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1A_RepackCopiesLivePart
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs repack copying the live part and serving both locations, and recovery.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestRFC1A_RepackUnderRead
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs offload marks, offload and release.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1A_RepackVerifiesWholeSource
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs repack that verifies a whole source record, takes nothing from a bad one and reports the loss.'
+  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
-  message: 'stub: MarkOffloaded'
+  message: 'stub: Release'
 
 - test: TestRFC1A_RetainedExtentsSurviveRepack
   status: fail

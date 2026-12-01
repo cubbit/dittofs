@@ -86,6 +86,38 @@ var stubClass = regexp.MustCompile(`^stub: ([A-Za-z_.]+)`)
 var testOwner = map[string]string{
 	"TestRFC28A_AZeroSlotIsNotTheEnd":     "#3596",
 	"TestRFC28A_FooterIsNotAuthoritative": "#5227",
+
+	// The bit-flip rows that report no damage at the open, and the spare
+	// rows whose segment files outgrow what the journal allocated at the
+	// crash: each fails on its own assertion past the mark, on what the
+	// open owes the damaged and the interrupted spare.
+	"TestDamage_BitFlip/record_header/magic":                            "#3596",
+	"TestDamage_BitFlip/record_header/kind":                             "#3596",
+	"TestDamage_BitFlip/record_header/reserved_5":                       "#3596",
+	"TestDamage_BitFlip/record_header/segment_id":                       "#3596",
+	"TestDamage_BitFlip/record_header/file_id":                          "#3596",
+	"TestDamage_BitFlip/record_header/file_offset":                      "#3596",
+	"TestDamage_BitFlip/record_header/length":                           "#3596",
+	"TestDamage_BitFlip/record_header/sequence_number":                  "#3596",
+	"TestDamage_BitFlip/record_header/version_epoch":                    "#3596",
+	"TestDamage_BitFlip/record_header/version_counter":                  "#3596",
+	"TestDamage_BitFlip/record_header/share_tag":                        "#3596",
+	"TestDamage_BitFlip/record_header/synced_through":                   "#3596",
+	"TestDamage_BitFlip/record_header/payload_checksum":                 "#3596",
+	"TestDamage_BitFlip/record_header/own_offset":                       "#3596",
+	"TestDamage_BitFlip/record_header/header_checksum":                  "#3596",
+	"TestDamage_BitFlip/write_body/modification_time":                   "#3596",
+	"TestDamage_BitFlip/write_body/payload":                             "#3596",
+	"TestDamage_BitFlip/write_body/payload_of_offloaded_record":         "#3596",
+	"TestDamage_BitFlip/write_body/header_checksum_of_offloaded_record": "#3596",
+	"TestDamage_BitFlip/write_body_scanned/modification_time":           "#3596",
+	"TestDamage_BitFlip/write_body_scanned/payload":                     "#3596",
+	"TestDamage_BitFlip/write_body_scanned/payload_of_offloaded_record": "#3596",
+	"TestRFC28C_SpareIsWholeOrAbsent/create":                            "#3596",
+	"TestRFC28C_SpareIsWholeOrAbsent/allocate":                          "#3596",
+	"TestRFC28C_SpareIsWholeOrAbsent/write":                             "#3596",
+	"TestRFC28C_SpareIsWholeOrAbsent/sync":                              "#3596",
+	"TestRFC28C_SpareIsWholeOrAbsent/rename":                            "#3596",
 }
 
 // owner returns the open issue that owns e's failure, and whether any table

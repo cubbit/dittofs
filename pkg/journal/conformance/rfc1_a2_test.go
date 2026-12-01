@@ -1081,7 +1081,7 @@ func TestRFC1A_LossRaisesLossGeneration(t *testing.T) {
 		h := f.Share(k)
 
 		// A corrupt dirty extent raises the generation by one.
-		dirtyID := journaltest.File(60 + 2*k)
+		dirtyID := journaltest.File(60 + 5*k)
 		pd := pattern(fmt.Sprint("dirty", k), size)
 		write(t, h, dirtyID, 0, pd)
 		syncFile(t, h, dirtyID)
@@ -1094,7 +1094,7 @@ func TestRFC1A_LossRaisesLossGeneration(t *testing.T) {
 		}
 
 		// A corrupt offloaded extent is dropped without raising it.
-		offID := journaltest.File(61 + 2*k)
+		offID := journaltest.File(61 + 5*k)
 		po := pattern(fmt.Sprint("offloaded", k), size)
 		vo := write(t, h, offID, 0, po)
 		mark(t, h, offID, e, vo)
@@ -1106,6 +1106,9 @@ func TestRFC1A_LossRaisesLossGeneration(t *testing.T) {
 		if after := f.J.Stats().LossGeneration; after != before {
 			t.Fatalf("share %d: dropping a corrupt offloaded extent moved the loss generation from %d to %d, want no move", k, before, after)
 		}
+		// The event is the stream worker's, appended after the sync of its
+		// loss record, so the read returns before the ring holds it.
+		settles(func() bool { return lostExtents(journal.LossCorrupt, offID) == 1 })
 		if got := lostExtents(journal.LossCorrupt, offID); got != 1 {
 			t.Fatalf("share %d: %d LossCorrupt events name the corrupt offloaded extent, want the one drop: %+v", k, got, f.J.Stats().Losses)
 		}
@@ -1113,7 +1116,7 @@ func TestRFC1A_LossRaisesLossGeneration(t *testing.T) {
 		wantMissing(t, r, 0, []journal.Extent{e}, "the corrupt offloaded extent after its drop")
 
 		// A stale extent is dropped without raising it.
-		staleID := journaltest.File(62 + 2*k)
+		staleID := journaltest.File(62 + 5*k)
 		write(t, h, staleID, 0, pattern(fmt.Sprint("stale", k), size))
 		newer, err := f.J.Draw()
 		stub(t, "Draw", err)
@@ -1136,7 +1139,7 @@ func TestRFC1A_LossRaisesLossGeneration(t *testing.T) {
 		// returns, whichever resolution it chose: a re-append from a copy it
 		// kept at write time raises nothing, a failed window raises it, and
 		// the Sync's own answer tells the two apart.
-		windowID := journaltest.File(63 + 2*k)
+		windowID := journaltest.File(63 + 5*k)
 		write(t, h, windowID, 0, pattern(fmt.Sprint("window", k), size))
 		seg := segmentOf(t, f, windowID, 0)
 		before = f.J.Stats().LossGeneration
@@ -1162,7 +1165,7 @@ func TestRFC1A_LossRaisesLossGeneration(t *testing.T) {
 		// raises nothing: once resolved, whether a re-append follows its one
 		// failure is the journal's own choice, and a failed one is the
 		// previous leg's answer.
-		reappID := journaltest.File(64 + 2*k)
+		reappID := journaltest.File(64 + 5*k)
 		write(t, h, reappID, 0, pattern(fmt.Sprint("reappend", k), size))
 		rseg := segmentOf(t, f, reappID, 0)
 		f.FailNext(kit.OpSync, segmentName(rseg), 1)

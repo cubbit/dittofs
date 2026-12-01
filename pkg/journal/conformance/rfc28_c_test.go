@@ -744,6 +744,134 @@ func TestRFC28C_ReseedByVersion(t *testing.T) {
 	wantBytes(t, f.Share(1), other.id, 0, other.p)
 }
 
+// wantNoHeld fails the test unless no held index entry of file id overlaps
+// extent e.
+func wantNoHeld(t *testing.T, f *journaltest.Fixture, id journal.FileID, e journal.Extent) {
+	t.Helper()
+
+	entries, err := f.J.Inspect().File(id)
+	stub(t, "Inspect.File", err)
+	if err != nil {
+		t.Fatalf("inspect file %v: %v", id, err)
+	}
+	for _, en := range entries {
+		if en.Kind == journal.EntryHeld && en.Extent.Off < e.Off+e.Len && e.Off < en.Extent.Off+en.Extent.Len {
+			t.Fatalf("file %v holds %+v over %+v, want it dropped", id, en.Extent, e)
+		}
+	}
+}
+
+// TestRFC28C_StaleExtentDroppedAtMark checks the stale rule on the mark
+// alone: content held below the oldest version of the ref a mark names is
+// content no ref covers, so the mark drops it as corrupt content is dropped,
+// reports it as stale, and counts it, raising no loss generation; the extent
+// reads missing, and a restart keeps it dropped.
+func TestRFC28C_StaleExtentDroppedAtMark(t *testing.T) {
+	f := journaltest.New(t)
+	h := f.Share(0)
+	a := writeSynced(t, f, 0, 0, 0, 64<<10)
+	other := writeSynced(t, f, 1, 1, 0, 64<<10)
+	if other.version.Compare(a.version) <= 0 {
+		t.Fatalf("the newer ref's version %v is not above A's %v, which the row needs", other.version, a.version)
+	}
+
+	before := f.J.Stats()
+	err := h.MarkOffloaded(t.Context(), a.id, []journal.Extent{a.extent}, other.version, other.version)
+	stub(t, "MarkOffloaded", err)
+	if err != nil {
+		t.Fatalf("mark at a ref above A's version: %v", err)
+	}
+
+	ev := lastLoss(t, f, before)
+	if ev.File != a.id || ev.Extent != a.extent || ev.Reason != journal.LossStale {
+		t.Fatalf("loss event %+v, want file %v, extent %+v, reason stale", ev, a.id, a.extent)
+	}
+	if got := f.J.Stats().Counters.StaleExtents; got != 1 {
+		t.Fatalf("StaleExtents = %d after one extent dropped stale, want 1", got)
+	}
+	if got := f.J.Stats().LossGeneration; got != before.LossGeneration {
+		t.Fatalf("LossGeneration = %d after a stale loss, want %d unchanged", got, before.LossGeneration)
+	}
+	wantExtentMissing(t, h, a.id, a.extent)
+	wantNoHeld(t, f, a.id, a.extent)
+	wantBytes(t, f.Share(1), other.id, 0, other.p)
+
+	f.Crash()
+	h = f.Share(0)
+	wantExtentMissing(t, h, a.id, a.extent)
+	wantNoHeld(t, f, a.id, a.extent)
+	wantBytes(t, f.Share(1), other.id, 0, other.p)
+}
+
+// TestRFC28C_MarkOffloadedBandsSurviveRestart checks that a mark sets the
+// bits of the content in its version band, leaves content above it alone,
+// never clears a bit an earlier mark set, and that the bits come back after
+// a crash as the offloaded records say.
+func TestRFC28C_MarkOffloadedBandsSurviveRestart(t *testing.T) {
+	f := journaltest.New(t)
+	h := f.Share(0)
+	a := writeSynced(t, f, 0, 0, 0, 64<<10)
+	b := writeSynced(t, f, 0, 0, 64<<10, 64<<10)
+	c := writeSynced(t, f, 0, 0, 128<<10, 64<<10)
+
+	mark(t, h, a.id, a.extent, a.version)
+	err := h.MarkOffloaded(t.Context(), b.id, []journal.Extent{a.extent, b.extent}, a.version, b.version)
+	stub(t, "MarkOffloaded", err)
+	if err != nil {
+		t.Fatalf("mark over the band at A's and B's versions: %v", err)
+	}
+	if !entryAt(t, f, a.id, 0).Offloaded {
+		t.Fatal("A's offloaded bit is unset after a mark that named its extent again, want it never cleared")
+	}
+	if !entryAt(t, f, b.id, 64<<10).Offloaded {
+		t.Fatal("B's offloaded bit is unset after a mark whose band holds its version")
+	}
+	if entryAt(t, f, c.id, 128<<10).Offloaded {
+		t.Fatal("C's offloaded bit is set after a mark that named neither its extent nor its version")
+	}
+
+	syncFiles(t, h, a.id)
+	f.Crash()
+	h = f.Share(0)
+	if !entryAt(t, f, a.id, 0).Offloaded || !entryAt(t, f, b.id, 64<<10).Offloaded {
+		t.Fatalf("after a restart the bits are A %v, B %v; want both set by their offloaded records",
+			entryAt(t, f, a.id, 0).Offloaded, entryAt(t, f, b.id, 64<<10).Offloaded)
+	}
+	if entryAt(t, f, c.id, 128<<10).Offloaded {
+		t.Fatal("C's offloaded bit is set after a restart, want it unset: no mark names it")
+	}
+}
+
+// TestRFC28C_UnmarkClearsAndSurvivesRestart checks that Unmark clears the
+// bits it names, appends a record recovery folds by the highest sequence
+// number, and so leaves an extent no unmark names marked across a crash.
+func TestRFC28C_UnmarkClearsAndSurvivesRestart(t *testing.T) {
+	f := journaltest.New(t)
+	h := f.Share(0)
+	a := writeSynced(t, f, 0, 0, 0, 64<<10)
+	c := writeSynced(t, f, 0, 0, 64<<10, 64<<10)
+
+	mark(t, h, a.id, a.extent, a.version)
+	mark(t, h, c.id, c.extent, c.version)
+	unmark(t, h, a.id, a.extent)
+	if entryAt(t, f, a.id, 0).Offloaded {
+		t.Fatal("A's offloaded bit is set after Unmark, want it cleared")
+	}
+	if !entryAt(t, f, c.id, 64<<10).Offloaded {
+		t.Fatal("C's offloaded bit is unset after an Unmark that did not name it")
+	}
+
+	syncFiles(t, h, a.id)
+	f.Crash()
+	h = f.Share(0)
+	if entryAt(t, f, a.id, 0).Offloaded {
+		t.Fatal("A's offloaded bit is set after a restart, want the unmark record to outrank the mark")
+	}
+	if !entryAt(t, f, c.id, 64<<10).Offloaded {
+		t.Fatal("C's offloaded bit is unset after a restart, want its mark to stand")
+	}
+}
+
 // sealedSegments returns the sealed segments the journal owns whose file ends
 // in a trailer, in id order: the ones recovery reads by catalog.
 func sealedSegments(t *testing.T, f *journaltest.Fixture) []journal.SegmentID {

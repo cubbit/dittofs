@@ -323,6 +323,18 @@ func (d *Durability) useCopy(st *stream, c Corruption, cp copyEntry) (CorruptOut
 	return CorruptOutcome{Kind: CorruptUseCopy, Copy: cp.loc}, true
 }
 
+// SyncedAt reports whether the record at r, of file, has synced, as
+// syncedAt decides it for a record of that file's stream. It answers the
+// synced flag a loss record carries for the record it drops, and changes
+// nothing; a layer not started holds no record in flight and answers true.
+func (d *Durability) SyncedAt(file core.FileID, r index.RecordAt) bool {
+	st := d.streamOf(file)
+	if st == nil {
+		return true
+	}
+	return st.syncedAt(r)
+}
+
 // syncedAt reports whether the record at r was synced: one in the ledger
 // that a sync covered, or one in none of the ledger, a pending window, the
 // lost set and the moves, as takeCorrupt decides it. A record re-appended out

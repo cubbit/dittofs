@@ -574,6 +574,81 @@ func (s *heldSet) unmark(e core.Extent, newest core.Version) int {
 	return len(s.work)
 }
 
+// markSweep applies one MarkOffloaded extent e at the versions [oldest,
+// newest]: every piece inside e older than oldest — restored content the ref
+// does not cover — is dropped and returned, and every piece whose version
+// lies in the band has its offloaded bit set, never cleared. It returns the
+// dropped pieces, how many pieces it marked and the highest version among
+// them, and costs O(log n) per piece. The dropped pieces are cut by their
+// record alone; the content below each one is the synced loss marker's cut,
+// which the caller leaves once its loss record is placed.
+func (s *heldSet) markSweep(e core.Extent, oldest, newest core.Version) (stale []Piece, n int, top core.Version) {
+	s.work = s.work[:0]
+	s.visit(e, func(p Piece) bool {
+		if p.Version.Compare(oldest) < 0 {
+			stale = append(stale, clip(p, e))
+			return true
+		}
+		if !p.Offloaded && p.Version.Compare(newest) <= 0 {
+			q := clip(p, e)
+			q.Offloaded = true
+			s.work = append(s.work, q)
+			n++
+			if p.Version.Compare(top) > 0 {
+				top = p.Version
+			}
+		}
+		return true
+	})
+	for _, q := range s.work {
+		s.put(q)
+	}
+	for _, p := range stale {
+		s.cutSeq(p.Extent, p.Seq)
+	}
+	return stale, n, top
+}
+
+// unmarkAll clears the offloaded bit of every marked piece inside e and
+// returns how many it cleared and the highest version among them. Each
+// cleared part goes back through put, as unmark's do, so accounting and the
+// index agree and neighbours that agree join as one entry.
+func (s *heldSet) unmarkAll(e core.Extent) (n int, top core.Version) {
+	s.work = s.work[:0]
+	s.visit(e, func(p Piece) bool {
+		if p.Offloaded {
+			q := clip(p, e)
+			q.Offloaded = false
+			s.work = append(s.work, q)
+			n++
+			if p.Version.Compare(top) > 0 {
+				top = p.Version
+			}
+		}
+		return true
+	})
+	for _, q := range s.work {
+		s.put(q)
+	}
+	return n, top
+}
+
+// cutSeq stops holding the pieces of record seq inside e, whatever their
+// version, and leaves the rest alone: the reach a mark's stale drop takes,
+// where the content below a piece is the synced loss marker's cut.
+func (s *heldSet) cutSeq(e core.Extent, seq core.Seq) {
+	s.work = s.work[:0]
+	s.visit(e, func(p Piece) bool {
+		if p.Seq == seq {
+			s.work = append(s.work, clip(p, e))
+		}
+		return true
+	})
+	for _, p := range s.work {
+		s.cut(p.Extent)
+	}
+}
+
 // repoint moves the pieces inside e held from record from to record to, whose
 // payload holds e's bytes from skip on, keeping their extents and versions
 // and skipping to where the move names. seq is the sequence number the moved

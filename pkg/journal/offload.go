@@ -125,7 +125,7 @@ func (h *Handle) MarkOffloaded(ctx context.Context, id FileID, extents []Extent,
 	if err := h.readOnly(); err != nil {
 		return err
 	}
-	return ErrNotImplemented
+	return h.j.core.MarkOffloaded(ctx, h.s, id, extents, oldest, newest)
 }
 
 // Unmark clears the offloaded bit of the held extents of file id that extents
@@ -135,7 +135,7 @@ func (h *Handle) Unmark(ctx context.Context, id FileID, extents []Extent) error 
 	if err := h.readOnly(); err != nil {
 		return err
 	}
-	return ErrNotImplemented
+	return h.j.core.Unmark(ctx, h.s, id, extents)
 }
 
 // Release stops holding extents of file id. It is how content is evicted, and
