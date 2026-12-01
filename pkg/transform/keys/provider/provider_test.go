@@ -1110,3 +1110,54 @@ func TestAnOvertakenLoadStopsAtAnEndedContext(t *testing.T) {
 		}
 	}
 }
+
+// statesAs is a fault over a real view: Load answers every row in state, as
+// a corrupted store, or one a later version wrote, would.
+type statesAs struct {
+	KeyRecords
+	state string
+}
+
+func (v statesAs) Load(ctx context.Context, ns entity.NamespaceID) ([]Row, error) {
+	rows, err := v.KeyRecords.Load(ctx, ns)
+	for i := range rows {
+		rows[i].State = v.state
+	}
+	return rows, err
+}
+
+// A record in a state RFC 5 does not name is never served: Get answers
+// ErrMaterialUnavailable alone and no key, while the same record read as
+// retired or retiring is served. A provider that serves any state but
+// destroyed fails here.
+func TestARecordInAnUnnamedStateIsNotServed(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ns := entity.NewNamespaceID()
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	put(t, f.records, ns, row)
+	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+
+	for _, c := range []struct {
+		state string
+		serve bool
+	}{
+		{stateRetired, true},
+		{stateRetiring, true},
+		{"pending", false},
+		{"", false},
+	} {
+		p, err := New(context.Background(), Config{KeyFile: f.path, Passphrase: passphrase}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: statesAs{f.records, c.state}, Rand: rand.Reader})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		key, err := p.Get(context.Background(), id)
+		switch {
+		case c.serve && (err != nil || !bytes.Equal(key, key32(1))):
+			t.Errorf("Get of a record in state %q = %x, %v; want its key", c.state, key, err)
+		case !c.serve && (!isOnly(err, keys.ErrMaterialUnavailable) || key != nil):
+			t.Errorf("Get of a record in state %q = %x, %v; want no key and ErrMaterialUnavailable alone", c.state, key, err)
+		}
+	}
+}

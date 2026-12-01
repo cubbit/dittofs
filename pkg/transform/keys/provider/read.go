@@ -480,8 +480,14 @@ func installedFor(set map[slot]*entry, e *entry) *entry {
 
 // open decodes row's record of ns, whose records are set, and returns its key,
 // unwrapped when it is wrapped, and its recorded fingerprint, which the key
-// must match.
+// must match. A state RFC 5 does not name, corrupted or written by a later
+// version, opens nothing.
 func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot]*entry, row Row) ([]byte, [32]byte, error) {
+	switch row.State {
+	case stateCurrent, stateRetiring, stateRetired:
+	default:
+		return nil, [32]byte{}, fmt.Errorf("%w: a record in state %q", errKeyRecord, row.State)
+	}
 	rec, err := decodeKeyRecord(row.Record)
 	if err != nil {
 		return nil, [32]byte{}, err
