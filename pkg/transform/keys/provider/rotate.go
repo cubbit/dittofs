@@ -208,7 +208,8 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 		if !stale {
 			continue
 		}
-		// The gate is read again before each namespace, so a pass withdrawn
+		// The gate is read again before each namespace with a stale record,
+		// and before each retry of its re-wrap, so a pass withdrawn
 		// during the rotation stops it: a wrap in flight finishes under the
 		// key it started with, and no namespace after it starts. The gate
 		// judges the current key, so once a Reconfigure has made another key

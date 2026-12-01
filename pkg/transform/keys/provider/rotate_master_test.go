@@ -17,7 +17,6 @@ import (
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
@@ -500,10 +499,10 @@ func TestAnUnescrowedKeyFileWrapsNothingWhileANamespaceEncrypts(t *testing.T) {
 }
 
 // On kvstore over Badger, 2,500 encrypting namespaces, 10⁴ records, under A;
-// the rotation's commit of one namespace failed beneath kvstore; then a
-// reopened store, a fresh provider and RotateMasterKey again: every record
-// under B, and B's count risen by 10⁴ plus the failed namespace's four. A
-// resume that re-wraps finished namespaces, or misses one, fails here.
+// a rotation whose ctx ends at the 1,000th namespace's commit, which lands;
+// then a reopened store, a fresh provider and RotateMasterKey again: every
+// record under B, and B's count risen by exactly 10⁴. A resume that re-wraps
+// finished namespaces, or misses one, fails here.
 func TestARotationCutShortIsFinished(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	if testing.Short() {
@@ -514,11 +513,10 @@ func TestARotationCutShortIsFinished(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	inner := openBadger(t, dir)
-	db := kvtest.NewFaultKV(inner)
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+	if err := kvstore.Init(ctx, inner, uuid.New()); err != nil {
 		t.Fatalf("kvstore.Init: %v", err)
 	}
-	s, err := kvstore.Open(ctx, db)
+	s, err := kvstore.Open(ctx, inner)
 	if err != nil {
 		t.Fatalf("kvstore.Open: %v", err)
 	}
@@ -734,8 +732,8 @@ func TestARotationStopsWhenItsPassIsWithdrawn(t *testing.T) {
 	p.pauseAfterPut(func() {
 		once.Do(func() { withdrawn = p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass)) })
 	})
-	if err := p.RotateMasterKey(ctx); !isNotEscrowed(p, err) {
-		t.Errorf("RotateMasterKey with B's pass withdrawn during it = %v, want ErrNotEscrowed naming B", err)
+	if err := p.RotateMasterKey(ctx); !isNotEscrowed(p, err) || !namesOneOf(err, nss) {
+		t.Errorf("RotateMasterKey with B's pass withdrawn during it = %v, want ErrNotEscrowed naming B and the namespace it stopped at", err)
 	}
 	if withdrawn != nil {
 		t.Fatalf("Reconfigure withdrawing B's pass: %v", withdrawn)
@@ -778,8 +776,8 @@ func TestARotationStopsWhenItsKeyIsReplaced(t *testing.T) {
 	p.pauseAfterPut(func() {
 		once.Do(func() { replaced = p.Reconfigure(ctx, configOf(c, []masterKey{a, b}, a.pass, c.pass)) })
 	})
-	if err := p.RotateMasterKey(ctx); !errors.Is(err, errRotationKeyChanged) {
-		t.Errorf("RotateMasterKey with B replaced by C during it = %v, want errRotationKeyChanged", err)
+	if err := p.RotateMasterKey(ctx); !errors.Is(err, errRotationKeyChanged) || !namesOneOf(err, nss) {
+		t.Errorf("RotateMasterKey with B replaced by C during it = %v, want errRotationKeyChanged naming the namespace it stopped at", err)
 	}
 	if replaced != nil {
 		t.Fatalf("Reconfigure making C current: %v", replaced)
@@ -887,6 +885,32 @@ func TestARewrapRetryReadsTheGateAgain(t *testing.T) {
 	if got := wrapCount(t, records, b.fp[:]); got != bWraps {
 		t.Errorf("B's wrap count = %d after its pass was withdrawn, want %d: no wrap under B", got, bWraps)
 	}
+}
+
+// cancelAfterCommit passes every call through to the view beneath it and
+// calls cancel once the first Update that writes rows has committed.
+type cancelAfterCommit struct {
+	KeyRecords
+	once   sync.Once
+	cancel func()
+}
+
+func (c *cancelAfterCommit) Update(ctx context.Context, ns entity.NamespaceID, fn func(uint64, []Row) (uint64, []Row, error)) error {
+	wrote := false
+	err := c.KeyRecords.Update(ctx, ns, func(seq uint64, rows []Row) (uint64, []Row, error) {
+		next, out, err := fn(seq, rows)
+		wrote = err == nil && len(out) > 0
+		return next, out, err
+	})
+	if err == nil && wrote {
+		c.once.Do(c.cancel)
+	}
+	return err
+}
+
+// namesOneOf reports whether err's text names one of nss.
+func namesOneOf(err error, nss []entity.NamespaceID) bool {
+	return err != nil && slices.ContainsFunc(nss, func(ns entity.NamespaceID) bool { return strings.Contains(err.Error(), ns.String()) })
 }
 
 // joined is the errors err joins, or err alone when it joins none.
@@ -1091,26 +1115,45 @@ func TestARotationStopsAtTheWrapLimit(t *testing.T) {
 	allUnder(t, r.records, a.id, nss...)
 }
 
-// The rotation's context is cancelled once its first namespace's keys
-// object is put: it returns the cancellation once, and starts no namespace
-// after it. A rotation that goes on and joins a cancellation per namespace
-// left fails here.
+// The rotation's context is cancelled inside a namespace's re-wrap, after
+// its put, or just before its commit, which still lands: it returns the
+// cancellation once and starts no namespace after it. Cancelled inside, the
+// failure names that namespace as re-wrapped; cancelled before the commit,
+// that namespace finishes and the next is named as never started. A rotation
+// that goes on and joins a cancellation per namespace left, or labels a
+// namespace it started as never started, fails here.
 func TestACancelledRotationStops(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	records := keystest.NewRecords()
-	r := newRotation(records)
-	a, b := newMasterKey(t), newMasterKey(t)
-	for range 3 {
-		create(t, r.provider(t, configOf(a, nil, a.pass)), records, entity.NewNamespaceID(), r.store, true)
-	}
-	p := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	p.pauseAfterPut(cancel)
+	for _, tc := range []struct {
+		name        string
+		afterCommit bool // cancel once the first namespace's records commit
+		label       string
+	}{
+		{"inside a namespace", false, "re-wrap namespace"},
+		{"before the next namespace", true, "rotation stopped before namespace"},
+	} {
+		records := keystest.NewRecords()
+		r := newRotation(records)
+		a, b := newMasterKey(t), newMasterKey(t)
+		for range 3 {
+			create(t, r.provider(t, configOf(a, nil, a.pass)), records, entity.NewNamespaceID(), r.store, true)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		var p *Provider
+		if tc.afterCommit {
+			r.records = &cancelAfterCommit{KeyRecords: records, cancel: cancel}
+			p = r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+		} else {
+			p = r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+			p.pauseAfterPut(cancel)
+		}
 
-	if err := p.RotateMasterKey(ctx); !errors.Is(err, context.Canceled) || len(joined(err)) != 1 || !strings.Contains(err.Error(), "rotation stopped before namespace") {
-		t.Fatalf("RotateMasterKey cancelled after its first put = %v, want the cancellation, once, as a stop before a namespace", err)
+		err := p.RotateMasterKey(ctx)
+		if !errors.Is(err, context.Canceled) || len(joined(err)) != 1 || !strings.Contains(err.Error(), tc.label) {
+			t.Errorf("%s: RotateMasterKey cancelled = %v, want the cancellation, once, labelled %q", tc.name, err, tc.label)
+		}
 	}
 }
 
