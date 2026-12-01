@@ -1,0 +1,15 @@
+# An NFS version 3 RENAME under AUTH_NONE, written from RFC 1813 section
+# 3.3.14 and RFC 5531 section 9: nfs3-file to nfs3-moved, both in one
+# directory.
+12345681  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000003  # version 3
+0000000e  # procedure RENAME
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000008 01000100 92100000  # from.dir: nfs_fh3, 8 bytes
+00000009 6e667333 2d66696c 65000000  # from.name: "nfs3-file", padded
+00000008 01000100 92100000  # to.dir: nfs_fh3, 8 bytes
+0000000a 6e667333 2d6d6f76 65640000  # to.name: "nfs3-moved", padded
