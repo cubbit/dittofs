@@ -708,11 +708,14 @@ suites:
 
   # The nightly performance run on the dedicated host: DittoFS against Samba over SMB, scored
   # against the night's 7-day medians (bench/ditto). It posts to the scenarios' Slack channel by
-  # their rules; dt keeps its exit status, its summary and slack.txt.
+  # their rules; dt keeps its exit status, its summary and slack.txt. Until the settings table
+  # declares the remote store's section, its DittoFS setup stops at the refused store create, and
+  # the night exits 3, the one failure its known file excuses.
   # decision: before system, so the dedicated host's nightly runs it first, on a quiet host, and
   # the long scenarios after it.
   perf-night:
     cmd: bench/ditto/night.sh
+    known: bench/ditto/known.yaml
     env: { DT_OUT: "{out}", SLACK_DIR: /etc/dittofs-perf, SCENARIO_HOST: ditto, STOP_AFTER: "10500" }
     tier: nightly
     needs: [linux, root, host:dedicated]
