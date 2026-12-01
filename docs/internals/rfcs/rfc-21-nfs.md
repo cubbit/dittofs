@@ -632,7 +632,16 @@ the call travels primary → that node → the client's connection.
   state, so whichever node answers the client's next `SEQUENCE` **MUST** set
   `SEQ4_STATUS_CB_PATH_DOWN` in it, and no delegation is offered to the client
   ([RFC 14 §5.4](rfc-14-open-state.md#5.4%20How%20a%20grant%20is%20obtained%2C%20and%20where%20it%20pays))
-  until a rebind clears it.
+  until a rebind clears it. `SEQUENCE` reads the flag from the
+  `ClientStatus` the client's renewal returns, its `ChannelDown`
+  ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)), not from a read of the
+  record: open state reports it from what this node holds in memory, and the
+  adapter keeps it with the `ClientStatus` it holds between renewals, a copy
+  this node's own `ChannelDown` and the client's rebinding `Connect` drop, so
+  on a single node the next `SEQUENCE` after either is exact. The flag is this
+  node's own knowledge, an exception to §11.4's rule that the adapter never
+  answers from a copy it holds. **(cluster)** Another node's report of the channel never
+  reaches this copy; refreshing it from the record is the cluster's part.
 - The back channel's security is `AUTH_NONE` or `AUTH_SYS` (no credential, or
   plain user and group IDs), as the client asked in `CREATE_SESSION`
   (`csa_sec_parms`); Kerberos (`RPCSEC_GSS`, §10) on the back channel is not
@@ -2852,6 +2861,7 @@ empty list.
 | `ErrShareViolation` | `NFS4ERR_SHARE_DENIED` for `OPEN`; `NFS4ERR_LOCKED` for I/O; `NFS4ERR_FILE_OPEN` for a `REMOVE` or `RENAME` of a file an SMB open denies delete to (RFC 8881 §18.25.3) | `NFS3ERR_ACCES`, for I/O, `REMOVE` and `RENAME` alike; NLM: `NLM4_DENIED` for `NLMPROC4_SHARE` |
 | `ErrDeletePending` | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES` |
 | `ErrState` (`OldState`) — a stateid seqid older than the state's ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) | `NFS4ERR_OLD_STATEID` | — |
+| `ErrState` (`OpenMode`): a read delegation's stateid presented for a write, refused before any authorisation, since a read delegation's access mode allows no writing ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations), RFC 8881 §9.1.2) | `NFS4ERR_OPENMODE`, on `WRITE` and on a `SETATTR` of `size` | never met: NFSv3 and NLM present no stateid |
 | `ErrPastEnd` — a `SEEK` from an offset at or past the file's end (RFC 7862 §15.11.3) | `NFS4ERR_NXIO` | — (NFSv3 has no `SEEK`) |
 | `ErrUnknownPrincipal`: a `who`, `owner` or `owner_group` a set names that no principal holds | `NFS4ERR_BADOWNER` (§11.3, [RFC 18 §4.5](rfc-18-identity.md#4.5%20NFSv4%20owner%20strings)); a principal `Spell` cannot spell is never an error, and is shown as §11.3 and RFC 18 §4.5 say | `NFS3ERR_INVAL` for a `sattr3` naming a `uid` or `gid` no principal holds, since NFSv3 has no `BADOWNER` (RFC 21's plan, D4; [RFC 18 §4.3](rfc-18-identity.md#4.3%20uid%20and%20gid) covers only a credential's uid and gids and a principal `Spell` cannot spell, shown as 65534); NLM never names an owner |
 | `ErrLogonFailure` | never met by an operation: only an `RPCSEC_GSS` context's creation signs in (§10, §11.1), and it runs no operation; the fault, `NFS4ERR_SERVERFAULT`, should one arrive | likewise: `NFS3ERR_SERVERFAULT`; NLM: `SYSTEM_ERR` |
@@ -3138,7 +3148,7 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §5.1 no courtesy | Let a client's lease expire with no conflict; assert its lock is gone and a new client takes it. | |
 | §5.2 stateids | pynfs `TEST_STATEID`, `FREE_STATEID`, bad- and old-stateid tests; present another client's stateid and assert `NFS4ERR_BAD_STATEID`. Open, upgrade the open, then `READ` with the first stateid's `seqid` through another node; assert `NFS4ERR_OLD_STATEID`. | |
 | §5.2 v4.0 stateids | Over NFSv4.0, `LOCK` with an open stateid of another client's open owner; assert `NFS4ERR_BAD_STATEID`. Under Kerberos, open a file as alice, then send `READ`, `WRITE` and `SETATTR` quoting her open stateid with mallory's credential; assert `NFS4ERR_ACCESS` for each and the file unchanged. An NFSv4.1 client gets a write delegation on a file; from another machine, over NFSv4.0, `READ` quoting that delegation stateid; assert `NFS4ERR_BAD_STATEID`, no `CB_RECALL` sent, and the delegation intact: the NFSv4.1 client's next `WRITE` under it is served. Then, as the same principal over NFSv4.0, `WRITE` with that client's open stateid, `LOCK` with a new lock owner naming its client ID, and `CLOSE` and `LOCKU` of its state; assert `NFS4ERR_BAD_STATEID` for each and its open, lock and delegation intact. | v4.0 I/O authorised by the stateid alone |
-| §5.2 delegation stateid | Over NFSv4.1 under Kerberos, alice opens a file mode 0644 and gets a read delegation; from the same client, bob `READ`s under the delegation stateid: assert served. bob `WRITE`s under it: assert `NFS4ERR_ACCESS`. A second client quotes the stateid: assert `NFS4ERR_BAD_STATEID`. | delegation I/O refused for another principal of the holder, or served without authorising the caller |
+| §5.2 delegation stateid | Over NFSv4.1 under Kerberos, alice opens a file mode 0644 and gets a read delegation; from the same client, bob `READ`s under the delegation stateid: assert served. A second client quotes the stateid: assert `NFS4ERR_BAD_STATEID`. alice opens a second file mode 0644 for write and gets a write delegation; bob `WRITE`s under its stateid: assert `NFS4ERR_ACCESS` and the file unchanged. alice `WRITE`s under the read delegation's stateid, and sets the first file's `size` under it: assert `NFS4ERR_OPENMODE` for each and the file unchanged. | delegation I/O refused for another principal of the holder, served without authorising the caller, or a write admitted under a read delegation |
 | §5.2 unguessable `other` | Open 10^4 files from one client; assert no two `other` values share their random bits and that no field of them increases with open order. | `other` built from a counter |
 | §3.1 cached reply size | `CREATE_SESSION` asking for a 1 MiB cached reply; assert 8 KiB granted. Send a `REMOVE` with `sa_cachethis` false, drop the reply, resend in the same slot and sequence; assert `NFS4ERR_RETRY_UNCACHED_REP` and the name removed once. | a partial reply replayed as complete, or an unbounded cache |
 | §3.3 client record | Two nodes: `EXCHANGE_ID` on P1, then the same owner string with a new verifier on P2, then from another principal on P2; assert P2 finds the record, treats the first as a reboot and refuses the second `NFS4ERR_CLID_INUSE`. Hold a session on P1 and send `DESTROY_CLIENTID` to P2; assert `NFS4ERR_CLIENTID_BUSY`. Then `DESTROY_SESSION` on P1 and `DESTROY_CLIENTID` on P2: assert it succeeds. | client state kept per node |
@@ -3218,7 +3228,7 @@ expects these and the one cluster entry below the table.
 
 | Test | Fails because |
 | --- | --- |
-| pynfs `nfs4.0` delegation tests (`DELEG*`) | no delegations to NFSv4.0 clients (§5.3) |
+| pynfs `nfs4.0` delegation tests (`DELEG*`) and nfstest's `delegation` module under NFSv4.0 | no delegations to NFSv4.0 clients (§5.3) |
 | pynfs and cthon tests of `OPENATTR` and named attributes | no named attributes (§8.2) |
 | pynfs courtesy-client tests: each test that lets a client's lease expire with no conflicting client and then uses its open or lock, listed by its pynfs code in the harness's known-failure list | no courtesy clients (§5.1) |
 | pynfs directory-delegation and `CB_NOTIFY` tests (`GET_DIR_DELEGATION`) | no directory delegations (§5.3) |
