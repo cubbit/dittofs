@@ -92,7 +92,7 @@ func TestSETATTRRefusedTooWeakHasNoBody(t *testing.T) {
 // with an error neither table maps, are answered a bare SYSTEM_ERR, the
 // fault of both programs, with no fail arm after it (RFC 21 section 11.5).
 func TestNLMAndNSMsFaultHasNoBody(t *testing.T) {
-	const code = 2 // a code neither table holds a row at
+	const code = 22 // a code neither table holds a row at: NLM's NM_LOCK, which is never served
 	d := leakChecked(t)
 	h := handlers(d)
 	ts := tables(d, h)
