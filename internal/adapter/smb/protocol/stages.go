@@ -181,6 +181,10 @@ func (headerStage) Args(rec *resources.Buf, h core.Header) []byte {
 	return rec.B[v.at()+wire.HeaderLen : end]
 }
 
+// HasResult is true: a row's reply follows every SMB2 header, its error
+// response among them.
+func (headerStage) HasResult(core.Status) bool { return true }
+
 // replyLen is the most Encode writes, with Chain's padding: the reply's
 // 64-byte header, the ERROR response's 9-byte body (MS-SMB2 2.2.2), and at
 // most 7 bytes of padding to 8.
