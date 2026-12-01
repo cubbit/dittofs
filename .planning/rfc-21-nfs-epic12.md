@@ -167,7 +167,7 @@ subtasks and tests can cite them.
 | R3 | `Seek`'s answer of the file's size, when it finds none before the end, is reported to the client as end of file | MUST | RFC 17 §3.1 (`Seek`), §5.2 | T12.1 |
 | R4 | Holes and data come only from the service's allocation answer: no handler derives a hole from reads, and zeros written as data stay data | MUST NOT | RFC 21 App. C; RFC 17 §5.2 | T12.1, T12.5 |
 | R5 | `READ_PLUS` is `Read` and `Seek`, a hole returned as an `NFS4_CONTENT_HOLE` segment only where `Seek` reports one | MUST | RFC 21 App. C, App. D | T12.5 |
-| R6 | A `READ_PLUS` is clamped by its row's `Bound` hook to what is left of the record cap, answered short, never below one byte; in a session the hook also lowers its room by what the session's `ca_maxresponsesize`, copied into `Request.State`, falls short of the cap | MUST | RFC 21 §2.3; RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T12.5 |
+| R6 | A `READ_PLUS` is clamped by its row's `Bound` hook to what is left of the record cap, answered short, never below one byte; in a session the hook also lowers its room by what the session's `ca_maxresponsesize`, copied into `Request.State`, falls short of the cap and by one result head, 8 bytes, per member after `SEQUENCE`, which no bound counts | MUST | RFC 21 §2.3; RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T12.5 |
 | R7 | On a `READ_PLUS`, `ErrIO`, `ErrUnavailable`, `ErrCorrupt` and `ErrLost` are a short read of the verified bytes, then `NFS4ERR_DELAY` for `ErrUnavailable` and `NFS4ERR_IO` for the others; a reply is never padded with zeros for the bytes that failed | MUST | RFC 21 §11.5 (`ErrIO`; the read errors); RFC 17 §5.2 | T12.5 |
 
 **Copy and clone**

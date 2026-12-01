@@ -153,9 +153,9 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	// that pass the cap, all before any member runs. Each hook is asked a third
 	// time just before its member runs, with the room it was handed at the
 	// second ask: what a member before it resolved, an NFSv4.1 session's reply
-	// budget, is then known, a hook may only lower its count or report no byte,
-	// which refuses that member alone, and the reservation below is not grown
-	// (RFC 20 §4.3).
+	// budget, is then known, a hook may only lower its count or refuse, which
+	// refuses that member alone, and the reservation below is not grown (RFC 20
+	// §4.3).
 	rl, after := p.st.Header.ReplyLen(h), 0
 	for i := range ms {
 		ms[i].bound, _ = ms[i].inv.Bound(r, p.l.record-rl)
@@ -169,7 +169,9 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 		m.room = p.l.record - n - after
 		b, err := m.inv.Bound(r, m.room)
 		if err != nil {
-			big = fmt.Errorf("%w: member %d has no byte of room within the record cap of %d", err, i, p.l.record)
+			// Whatever the hook answered, a room it refuses is ErrReplyTooBig,
+			// which NewOpTable guarantees every table maps (RFC 20 §4.3).
+			big = fmt.Errorf("%w: member %d is refused within the record cap of %d: %v", ErrReplyTooBig, i, p.l.record, err)
 			break
 		}
 		if b < m.bound {
@@ -469,7 +471,7 @@ func (p *pipeline) member(
 			// A count is only ever lowered: a hook that answers more than it
 			// reserved is refused like one with no byte left (RFC 20 §4.3).
 			if b, berr := m.inv.Bound(r, m.room); berr != nil {
-				err = fmt.Errorf("%w: a member has no byte of room left", berr)
+				err = fmt.Errorf("%w: a member's bound refuses it", berr)
 				tooBig = true
 			} else if b > m.bound {
 				err = fmt.Errorf("%w: a member's bound passes what it reserved", ErrReplyTooBig)

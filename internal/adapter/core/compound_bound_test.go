@@ -268,3 +268,21 @@ func TestAHookRefusesWithTheErrorItsTableMaps(t *testing.T) {
 		t.Errorf("%s = %v, want 1", k, got[k])
 	}
 }
+
+// A hook that refuses at the second ask, before any member runs, with an error
+// that is not ErrReplyTooBig, refuses the compound whole as ErrReplyTooBig, the
+// one error every table is guaranteed to map, with nothing run (RFC 20 section
+// 4.3).
+func TestAHookRefusingBeforeAnyMemberRunsRefusesTheCompoundReplyTooBig(t *testing.T) {
+	s := newServedOn(t, 1<<20, adapter.Deps{}, echoMember(func(inv core.Invocation) core.Invocation {
+		inv.Bound = func(*core.Request, int) (int, error) { return 0, core.ErrExpired }
+		return inv
+	}))
+
+	s.compound(1, testproto.Msg{Op: testproto.OpPutFH, Handle: s.root}, echo)
+
+	r := s.read()
+	if hd, rs, err := testproto.Results(r.Body); r.Status != testproto.StatusReplyTooBig || err != nil || !headIs(hd, testproto.StatusReplyTooBig, tagOf(1)) || len(rs) != 0 {
+		t.Errorf("the compound is answered %d, head %d with %d results (%v), want the too-big status and no result", r.Status, hd.Status, len(rs), err)
+	}
+}

@@ -81,7 +81,8 @@ func (h *Handlers) Sequence(
 	// refused before the connection is bound and before Check, so
 	// nothing of it runs and nothing of it sticks. It frees the mark the flow
 	// gave, like the refusals below, so the client's resend, once it fits, runs
-	// (RFC 8881 section 18.46.3).
+	// (RFC 8881 section 18.46.3). Overturned if a client is seen needing its
+	// connection bound by a SEQUENCE this refuses.
 	if st.SeqOps > sess.Fore.MaxOps {
 		sess.Release(a.SlotID, st.SeqOwner)
 
@@ -136,7 +137,7 @@ func (h *Handlers) Sequence(
 	}
 
 	// decision: the two refusals come after Check and free the
-	// mark it gave, like a connection not bound, so the cache stores nothing in
+	// mark the flow gave, like a connection not bound, so the cache stores nothing in
 	// the slot and the client's resend, once it fits, runs (RFC 8881 section
 	// 2.10.6.1.2). A reply refused here is one the session could not carry.
 	own := st.ReplyHead + sequenceResultLen
