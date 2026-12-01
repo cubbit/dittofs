@@ -750,3 +750,100 @@ func TestTheSharedFloorStaysTwelve(t *testing.T) {
 		t.Errorf("the clone's protocols are %q, want none", clone.NextProtos)
 	}
 }
+
+// A pair put back under the modification times it loaded with (a rename back,
+// a copy that keeps them) is no change to reload, yet it settles what was
+// reported: the next deletion is reported again.
+func TestAPairRestoredWithItsTimesReportsItsNextDeletion(t *testing.T) {
+	dir := t.TempDir()
+	first := generateCert(t, "first.example", false, nil)
+	certPath, keyPath := writeCertFiles(t, dir, first)
+
+	clk := newManualClock()
+	count := &errorCounter{}
+	r, err := NewCertReloader(certPath, keyPath, slog.New(count), clk)
+	if err != nil {
+		t.Fatalf("NewCertReloader: %v", err)
+	}
+
+	serve := func() {
+		t.Helper()
+		clk.AdvanceBy(1100 * time.Millisecond)
+		if _, err := r.GetCertificate(&tls.ClientHelloInfo{}); err != nil {
+			t.Fatalf("GetCertificate: %v", err)
+		}
+	}
+
+	moved := certPath + ".away"
+	if err := os.Rename(certPath, moved); err != nil {
+		t.Fatalf("move the certificate away: %v", err)
+	}
+	serve()
+	if count.errors() != 1 {
+		t.Fatalf("the first deletion logged %d Error lines, want 1", count.errors())
+	}
+
+	if err := os.Rename(moved, certPath); err != nil {
+		t.Fatalf("move the certificate back: %v", err)
+	}
+	serve()
+
+	if err := os.Remove(certPath); err != nil {
+		t.Fatalf("remove the certificate again: %v", err)
+	}
+	serve()
+	if count.errors() != 2 {
+		t.Errorf("the deletion after the restore made %d Error lines in all, want 2", count.errors())
+	}
+}
+
+// A client CA bundle restored under its loaded modification time settles what
+// was reported, as the pair's does.
+func TestACABundleRestoredWithItsTimeReportsItsNextDeletion(t *testing.T) {
+	dir := t.TempDir()
+	server := generateCert(t, "localhost", false, nil)
+	certPath, keyPath := writeCertFiles(t, dir, server)
+	ca1 := generateCert(t, "ca-one", true, nil)
+	caPath := filepath.Join(dir, "ca.crt")
+	if err := os.WriteFile(caPath, ca1.certPEM, 0o600); err != nil {
+		t.Fatalf("write the client CA: %v", err)
+	}
+
+	clk := newManualClock()
+	count := &errorCounter{}
+	cfg, err := ServerConfig(
+		Config{CertFile: certPath, KeyFile: keyPath, ClientCA: caPath}, slog.New(count), clk,
+	)
+	if err != nil {
+		t.Fatalf("ServerConfig: %v", err)
+	}
+	serve := func() {
+		t.Helper()
+		clk.AdvanceBy(1100 * time.Millisecond)
+		if _, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{}); err != nil {
+			t.Fatalf("GetConfigForClient: %v", err)
+		}
+	}
+
+	moved := caPath + ".away"
+	if err := os.Rename(caPath, moved); err != nil {
+		t.Fatalf("move the client CA away: %v", err)
+	}
+	serve()
+	if count.errors() != 1 {
+		t.Fatalf("the first deletion logged %d Error lines, want 1", count.errors())
+	}
+
+	if err := os.Rename(moved, caPath); err != nil {
+		t.Fatalf("move the client CA back: %v", err)
+	}
+	serve()
+
+	if err := os.Remove(caPath); err != nil {
+		t.Fatalf("remove the client CA again: %v", err)
+	}
+	serve()
+	if count.errors() != 2 {
+		t.Errorf("the deletion after the restore made %d Error lines in all, want 2", count.errors())
+	}
+}

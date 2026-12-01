@@ -148,9 +148,12 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 	// client's NULL pings and an nconnect peer's calls may be AUTH_SYS while
 	// its user's calls are RPCSEC_GSS, as knfsd chooses its authenticator per
 	// request. Overturned if core ever lets a stage be chosen per message.
+	flow := NewFlow(p.reg)
+	flow.conn = c
+
 	st := core.Stages{
 		Header: s, Router: s, Errors: p.errs,
-		Protocol: "nfs3", Flow: NewFlow(p.reg),
+		Protocol: "nfs3", Flow: flow,
 	}
 	if !p.dgram {
 		st.Security = &gssStage{table: p.gss}

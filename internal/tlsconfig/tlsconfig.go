@@ -232,7 +232,12 @@ func (r *CertReloader) reload() (certMod, keyMod time.Time, err error) {
 // handshake after it with no window: then a changed pair is parsed on every
 // handshake, and the mid-copy cost comes back with it.
 func (r *CertReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-	if r.changed() && r.due() {
+	if !r.changed() {
+		// The files hold the times the pair loaded with again, a restore with
+		// its modification time kept among them: what was reported is
+		// settled, so the next deletion is reported again.
+		r.clearLogged()
+	} else if r.due() {
 		r.attempt()
 	}
 	r.mu.RLock()
@@ -254,9 +259,7 @@ func (r *CertReloader) attempt() {
 		// A pair that loads clears what was reported, so a later failure
 		// at the same modification times, a second deletion among them, is
 		// reported again.
-		r.mu.Lock()
-		r.loggedSet = false
-		r.mu.Unlock()
+		r.clearLogged()
 
 		return
 	}
@@ -286,6 +289,24 @@ func (r *CertReloader) due() bool {
 	defer r.mu.RUnlock()
 
 	return r.clk.Now().Sub(r.lastTry) >= time.Second
+}
+
+// clearLogged forgets what was reported once the files hold the times the pair
+// loaded with, so the next deletion is reported again. It takes the write lock
+// only when something was reported, so a handshake with nothing to clear stays
+// on the read lock.
+func (r *CertReloader) clearLogged() {
+	r.mu.RLock()
+	set := r.loggedSet
+	r.mu.RUnlock()
+
+	if !set {
+		return
+	}
+
+	r.mu.Lock()
+	r.loggedSet = false
+	r.mu.Unlock()
 }
 
 // changed reports whether either file's modification time differs from the
@@ -388,7 +409,15 @@ func (r *CAReloader) load() error {
 // second and reporting a failure once per modification time, the same
 // treatment the certificate pair gets.
 func (r *CAReloader) refresh() {
-	if !r.changed() || !r.due() {
+	if !r.changed() {
+		// The file holds the time the pool loaded with again: what was
+		// reported is settled, so the next deletion is reported again.
+		r.clearLogged()
+
+		return
+	}
+
+	if !r.due() {
 		return
 	}
 
@@ -441,6 +470,24 @@ func (r *CAReloader) due() bool {
 	defer r.mu.RUnlock()
 
 	return r.clk.Now().Sub(r.lastTry) >= time.Second
+}
+
+// clearLogged forgets what was reported once the file holds the time the pool
+// loaded with, so the next deletion is reported again. It takes the write lock
+// only when something was reported, so a handshake with nothing to clear stays
+// on the read lock.
+func (r *CAReloader) clearLogged() {
+	r.mu.RLock()
+	set := r.loggedSet
+	r.mu.RUnlock()
+
+	if !set {
+		return
+	}
+
+	r.mu.Lock()
+	r.loggedSet = false
+	r.mu.Unlock()
 }
 
 // changed reports whether the file's modification time differs from the one

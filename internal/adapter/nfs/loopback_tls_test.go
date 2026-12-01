@@ -25,6 +25,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/metrics"
@@ -311,7 +312,8 @@ func replayingTLS(
 
 	d := leakChecked(t)
 	mem := d.VFS.(*memory.Service)
-	ts := tables(d, handlers(d))
+	h := handlers(d)
+	ts := tables(d, h)
 
 	nfs3 := mutatingRow(mem)
 	nfs3.Cacheable = true
@@ -319,7 +321,7 @@ func replayingTLS(
 	ts.V3 = core.NewOpTable(ts.V3.Errors, false, nfs3)
 	ts.V3.Protocol = "nfs3"
 
-	s := &replayShape{t: t, mem: mem, ts: &ts}
+	s := &replayShape{t: t, mem: mem, ts: &ts, reg: h.Sessions}
 	if shape != nil {
 		shape(s)
 	}
@@ -335,7 +337,7 @@ func replayingTLS(
 	srv, err := core.NewServer(d, full, core.Listener{
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
-		Protocol: protocol.New(ts, d.Budgets, nil, hostClock{}, protocol.TLSConfigs(holder.get)),
+		Protocol: protocol.New(ts, d.Budgets, s.reg, hostClock{}, protocol.TLSConfigs(holder.get)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -888,10 +890,110 @@ func TestTheCacheKeyTellsTheTLSStatesApart(t *testing.T) {
 	}
 }
 
+// A slot keys its reply by the connection's TLS state too: an NFSv4.1 reply a
+// slot kept over the upgrade answers no plaintext resend on another
+// connection, which is a false retry and runs nothing from the slot (RFC 8881
+// section 2.10.6.1.3.1).
+func TestASlotReplyKeptOverTLSIsNotSentInTheClear(t *testing.T) {
+	set, leaf := tlsSettings(t, "opportunistic", nil)
+
+	var reg *protocol.Sessions
+
+	_, d, srv := replayingTLS(t, allVersions, set.TLS, func(s *replayShape) {
+		reg = s.reg
+		member := mutatingRow(s.mem)
+		member.Name, member.Cacheable = "access", true
+		member.Versions = core.Range{First: 0, Last: 2}
+		s.member(opAccess, member)
+	})
+	sess := newSession(t, reg)
+	addr := serving(t, srv)
+
+	up := client(t, addr)
+	if err := up.StartTLS(within(t), clientCfg(leaf, nil)); err != nil {
+		t.Fatalf("the upgrade: %v", err)
+	}
+
+	xid := uint32(50)
+	call := sessionCall(sess, 1, 0, true, opAccess)
+	call.XID = &xid
+
+	if _, err := up.Do(within(t), call); err != nil {
+		t.Fatal(err)
+	}
+
+	hits := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3")
+
+	// The control: the resend over the same upgrade is the same caller.
+	if _, err := up.Do(within(t), call); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3"); got != hits+1 {
+		t.Fatalf("the resend over the upgrade counted %v hits, want one", got-hits)
+	}
+
+	hits++
+
+	rep, err := client(t, addr).Do(within(t), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3"); got != hits {
+		t.Errorf("the plaintext resend counted %v hits, want none: the slot kept its reply behind TLS",
+			got-hits)
+	}
+
+	if got := sequenceStatus(t, rep); got == 0 {
+		t.Errorf("the plaintext resend answered NFS4_OK, want SEQUENCE's false retry")
+	}
+}
+
+// A call that asked for no cache, resent over the same upgraded connection, is
+// the same caller of its slot: the key SEQUENCE checks against the slot's is the
+// one the slot stored, so the resend is not a false retry (RFC 8881 section
+// 2.10.6.1.3.1).
+func TestAnUncachedResendOverTLSIsNotAFalseRetry(t *testing.T) {
+	set, leaf := tlsSettings(t, "opportunistic", nil)
+
+	var reg *protocol.Sessions
+
+	_, _, srv := replayingTLS(t, allVersions, set.TLS, func(s *replayShape) {
+		reg = s.reg
+		member := mutatingRow(s.mem)
+		member.Name = "access"
+		member.Versions = core.Range{First: 0, Last: 2}
+		s.member(opAccess, member)
+	})
+	sess := newSession(t, reg)
+	addr := serving(t, srv)
+
+	up := client(t, addr)
+	if err := up.StartTLS(within(t), clientCfg(leaf, nil)); err != nil {
+		t.Fatalf("the upgrade: %v", err)
+	}
+
+	xid := uint32(60)
+	call := sessionCall(sess, 1, 0, false, opAccess)
+	call.XID = &xid
+
+	for i := 1; i <= 2; i++ {
+		rep, err := up.Do(within(t), call)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := sequenceStatus(t, rep); got == wire.NFS4ErrSeqFalseRetry {
+			t.Fatalf("send %d over the upgrade answered a false retry, want the slot's own caller", i)
+		}
+	}
+}
+
 // A client CA replaced at its path while connections serve applies to the
 // handshakes that follow: a client certificate the old CA signed fails the
 // next handshake, one the new CA signs succeeds, and the connection upgraded
-// before the replacement keeps serving (RFC 21 section 2.2's live files).
+// before the replacement keeps serving (RFC 20 section 5.5's settings table).
 func TestClientCaReplacedWhileServing(t *testing.T) {
 	caFile, oldCA, oldKey := writeCA(t, 1)
 	s, leaf := tlsSettings(t, "opportunistic", func(set *settings.TLS) {
@@ -943,8 +1045,8 @@ func TestClientCaReplacedWhileServing(t *testing.T) {
 
 // Reconfigure moves a live server to require while it serves: the connection
 // accepted before the move keeps its plaintext serving, a new connection
-// closes a plaintext NULL with no reply, and its probe still upgrades (RFC 21
-// section 2.2's live modes).
+// closes a plaintext NULL with no reply, and its probe still upgrades (RFC 20
+// section 5.5's settings table).
 func TestReconfigureModes(t *testing.T) {
 	for _, tc := range []struct{ name, from string }{
 		{"from off", "off"},
@@ -998,7 +1100,7 @@ func TestReconfigureModes(t *testing.T) {
 // A Reconfigure that names a client CA applies it to the handshakes that
 // follow and drops nothing: a client with no certificate is refused the
 // handshake, one the CA signs upgrades, and the connection upgraded before
-// the move keeps serving (RFC 21 section 2.2's live files).
+// the move keeps serving (RFC 20 section 5.5's settings table).
 func TestReconfigureSetsClientCA(t *testing.T) {
 	s, leaf := tlsSettings(t, "opportunistic", nil)
 	d := leakChecked(t)
@@ -1041,7 +1143,7 @@ func TestReconfigureSetsClientCA(t *testing.T) {
 // The configuration of the setting a Reconfigure replaced stays loaded one
 // move longer, so a connection that setting accepted still reads the
 // configuration its snapshot names after the move, and the move after it
-// drops it (RFC 21 section 2.2's live modes).
+// drops it (RFC 20 section 5.5's settings table).
 func TestTheReplacedSettingKeepsItsConfigurationOneMove(t *testing.T) {
 	caFile, _, _ := writeCA(t, 1)
 	s, _ := tlsSettings(t, "opportunistic", func(set *settings.TLS) {
@@ -1118,7 +1220,7 @@ func TestTLS12Refused(t *testing.T) {
 // The certificate and key rewritten at their paths while connections serve
 // reach the probes after the rewrite: a new connection is presented the new
 // certificate, and the connection upgraded before the rewrite keeps serving
-// (RFC 21 section 2.2's live files).
+// (RFC 20 section 5.5's settings table).
 func TestCertPairRotated(t *testing.T) {
 	certFile, keyFile, first := writePair(t, 1)
 	s := nfsSettings(allVersions)
@@ -1280,4 +1382,55 @@ func TestTheProbeLeavesTheConnectionInHandshake(t *testing.T) {
 			)
 		}
 	})
+}
+
+// Overlapping Reconfigure calls hold their three steps together: whichever
+// prunes last names the setting the holder serves, and the configuration of
+// that setting is still loaded. Without the wrapper's lock one move prunes the
+// configuration another has just loaded and is about to serve, and the setting
+// the holder names has none (RFC 20 sections 3.4 and 3.6).
+func TestOverlappingReconfiguresPruneNothingTheOtherApplies(t *testing.T) {
+	const movers, rounds = 8, 20
+
+	caFile, _, _ := writeCA(t, 1)
+	s, _ := tlsSettings(t, "opportunistic", func(set *settings.TLS) {
+		set.ClientCA = caFile
+	})
+	d := leakChecked(t)
+	srv := serve(t, d, s)
+	holder := srv.(*server).tls
+
+	next := make([]settings.NFS, movers*rounds)
+	for i := range next {
+		ca, _, _ := writeCA(t, int64(100+i))
+		next[i], _ = tlsSettings(t, "opportunistic", func(set *settings.TLS) {
+			set.ClientCA = ca
+		})
+	}
+
+	for r := 0; r < rounds; r++ {
+		var wg sync.WaitGroup
+
+		for m := 0; m < movers; m++ {
+			wg.Add(1)
+
+			go func() {
+				defer wg.Done()
+
+				if err := srv.Reconfigure(within(t), next[r*movers+m]); err != nil {
+					t.Errorf("Reconfigure %d of round %d: %v", m, r, err)
+				}
+			}()
+		}
+
+		wg.Wait()
+
+		holder.mu.Lock()
+		cur, loaded := holder.cur, holder.cfgs[holder.cur]
+		holder.mu.Unlock()
+
+		if loaded == nil {
+			t.Fatalf("round %d: the holder names the setting %+v and holds no configuration for it", r, cur)
+		}
+	}
 }

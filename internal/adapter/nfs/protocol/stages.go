@@ -497,7 +497,7 @@ func (s *stage) sequence(r *core.Request, st *State, h core.Header) {
 		return
 	}
 
-	st.SeqFirst, st.SeqKey, st.SeqOwner = true, callerKey(h), rh.record()
+	st.SeqFirst, st.SeqKey, st.SeqOwner = true, slotKey(h, s.conn), rh.record()
 
 	if s.sessions == nil {
 		return

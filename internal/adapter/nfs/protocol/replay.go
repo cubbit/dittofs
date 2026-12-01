@@ -347,7 +347,7 @@ func (r *replayStage) lookupSlot(
 		return nil, nil
 	}
 
-	if sess.Check(seq.Slot, seq.SeqID, callerKey(hd.(core.Header)), hd.record()) != SlotReplay {
+	if sess.Check(seq.Slot, seq.SeqID, slotKey(hd.(core.Header), r.conn), hd.record()) != SlotReplay {
 		return nil, nil
 	}
 
