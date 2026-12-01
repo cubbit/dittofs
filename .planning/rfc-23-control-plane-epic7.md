@@ -477,14 +477,16 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
     port equal to that NFS port, at the node's scope and at the installation's, `400` `invalid`
     naming the key, an undeclared adapter key `unknown_key` and a key the node may not override
     `wrong_scope`, none committing. E6's `share mount` row writes the SMB port with `adapter set`
-    rather than through the store. The sections still missing are the remote store's `remote.*`
-    (RFC 4's section, RFC 13's Appendix B), the namespace's, and every section at a namespace's, a
-    store's or a share's scope (the sweep's `gc.schedule` is RFC 9's). Until they are, `store
-    create`, `store update`, a store credential's delete, `namespace create` and a setting's write
-    and delete at those scopes still answer `400` `unknown_key`, and wait in `sweepApplied` as
-    before; a store's first credential still waits on the capability check. E6's refusal rows for
-    them stay, and D3's seeding through the store stays in the fixture and in T7.3's rows, with its
-    `decision:` marker naming the missing sections. dt's fixture enables no adapter through the
+    rather than through the store. The remote store's `remote.*` and the namespace's sections
+    (RFC 4's, RFC 13's Appendix B) are declared in `newTable` since, ahead of the RFC 8 plan's
+    T21.1, read at use with the store's credential withheld from the secrets report: `store
+    create`, `store update`, `namespace create` and a setting's write and delete at a store's and
+    a namespace's scope are applied in `sweepApplied`. Still missing is every section at a share's
+    scope (the sweep's `gc.schedule` is RFC 9's), so a setting's write and delete there still
+    answer `400` `unknown_key` and wait; a store credential's delete waits on `400` `required`,
+    the section requiring it, and a store's first credential on the capability check. E6's refusal rows for
+    the store's and the namespace's writes are flipped to success, and D3's seeding through the
+    store stays in the fixture and in T7.3's rows. dt's fixture enables no adapter through the
     API yet, so its NFS and SMB cells stay refused (`fixture.Unserved`); that is the harness's
     work, not a row. So this subtask's acceptance criterion "no fixture or row seeds through the
     store" is not met; it is met when those sections land, and the issue stays open until then.

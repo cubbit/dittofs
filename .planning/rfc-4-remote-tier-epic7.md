@@ -86,7 +86,10 @@ their deletion and the alert expression; the configuration guide's remote store 
   one client per store configuration, the largest encoded block it passes as `MaxBlockSize`, the
   namespace's `codec.Config.Version` read from its section, registering the collectors and the
   alert rule in the node, the label value each entity takes (§9 point 1), and the alert rules' form
-  (the RFC 3 plan's O7).
+  (the RFC 3 plan's O7). The sections themselves are in `newTable` already, ahead of epic 21,
+  read at use with the store's credential withheld from the node's secrets report; epic 21's
+  T21.1 does not register them again: it replaces that reach with a per-store apply, adds the
+  drop of a removed store's change and lifts the withholding.
 - **E8:** the limit passed to `clientConfig`; until then epic 21 passes its own sum.
 - **E4, E5, E6:** the client, the open and the codec that consume these values, and the mapping of
   each S3 outcome to `result` and `cause`, which E4's D3 tests at its sink; E5's refusal text,
