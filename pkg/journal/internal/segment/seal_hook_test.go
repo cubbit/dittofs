@@ -1,13 +1,14 @@
 package segment
 
 import (
-	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+	"context"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
 // TestAppendParkedAtTheLoopTopWaitsARunningSeal is the deterministic guard
@@ -40,7 +41,11 @@ func TestAppendParkedAtTheLoopTopWaitsARunningSeal(t *testing.T) {
 	// pool makes it in the background: a roll that comes before the make has
 	// landed is refused at the spare limit instead of installing the
 	// successor, so wait for the pool to settle before an append can reach it.
-	if err := pool.WaitSpares(t.Context()); err != nil {
+	// The wait carries the file's own bound, so a wedged refill fails this
+	// row naming the wait rather than the package's timeout.
+	ctx, cancel := context.WithTimeout(t.Context(), hookDeadline)
+	defer cancel()
+	if err := pool.WaitSpares(ctx); err != nil {
 		t.Fatalf("the pool did not ready its spare: %v", err)
 	}
 	cache := NewDescriptors(seam.FS(), format.SegmentName, core.NewDescriptorBudget(8))

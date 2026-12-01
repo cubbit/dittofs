@@ -282,10 +282,13 @@ func newEmptyingHarness(t *testing.T, r *rig, st *State, targets ...segment.Targ
 // list a file whose crash image does not exist yet. The wait rides the
 // pool's own settle event — no sleep, no retry — and it waits for the
 // pool's whole goal, so whatever the emptying left in flight has landed
-// once it returns.
+// once it returns. It carries the file's backstop bound: a wedged refill
+// fails the row on this assertion, not the package's own timeout.
 func (h *emptyingHarness) settle(t *testing.T) {
 	t.Helper()
-	if err := h.pool.WaitSpares(t.Context()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := h.pool.WaitSpares(ctx); err != nil {
 		t.Fatalf("the harness pool's spares never settled: %v", err)
 	}
 }
