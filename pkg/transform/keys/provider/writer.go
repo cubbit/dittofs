@@ -106,7 +106,7 @@ func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func
 	}
 
 	wait := putBackoffMin
-	held := make(map[string][]byte) // export keys unwrapped, by row ID and record
+	held := make(map[heldKey][]byte) // export keys unwrapped, by row ID and record
 	defer func() {
 		for _, k := range held {
 			clear(k)
@@ -119,12 +119,15 @@ func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func
 	}
 }
 
+// heldKey names an export key write has unwrapped: its row's ID and record.
+type heldKey struct{ id, record string }
+
 // pass is one pass of write: nil once change has committed or had nothing to
 // write, errAgain when write is to start again: a writer overtook it, or the
 // bucket failed and was waited out. held keeps the export keys write has
 // unwrapped, so a pass restarted unwraps none again; wait is the delay before
 // the bucket's next try.
-func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store ControlStore, change func([]Row) ([]Row, error), held map[string][]byte, wait *time.Duration) error {
+func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store ControlStore, change func([]Row) ([]Row, error), held map[heldKey][]byte, wait *time.Duration) error {
 	rows, err := p.records.Load(ctx, ns)
 	if err != nil {
 		return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
@@ -154,7 +157,7 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 		return err
 	}
 	exportKey := func(row Row) ([]byte, error) {
-		h := row.ID + "\x00" + string(row.Record)
+		h := heldKey{row.ID, string(row.Record)}
 		if k := held[h]; k != nil {
 			return k, nil
 		}
@@ -196,6 +199,7 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			}
 			r := seq
 			if f > r {
+				p.log.WarnContext(ctx, "keys object is ahead of the key lock; its sequence is adopted", "namespace", ns.String(), "object_seq", f, "lock_seq", seq)
 				// decision: a bucket ahead of the key lock is a claim whose
 				// commit was lost after its put landed, the one way it gets
 				// ahead while only this installation writes the object, so
@@ -255,7 +259,8 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			}
 		}
 		// The backoff is not reset here: a read-back that keeps failing
-		// grows it as a put that keeps failing does.
+		// grows it as a put that keeps failing does. The waits it inherits,
+		// already doubled, hold the namespace's writer lock the longer.
 		if p.afterPut != nil {
 			p.afterPut()
 		}
@@ -323,6 +328,12 @@ func (p *Provider) stillClaimed(ctx context.Context, ns entity.NamespaceID, clai
 // at Warn; any other at Error. The level trusts the export-key ID the object
 // names, which its failed MAC leaves unchecked, so a corrupt or forged version
 // naming another held row is logged at Warn too; either way it is written over.
+//
+// decision: a version that fails authentication is written over rather than
+// refused, so a corrupt or planted object cannot wedge the namespace's key
+// writes, and its sequence is never adopted, so it cannot steer one either.
+// The cost is that tampering is only logged. Refuse instead if the bucket can
+// ever hold a version this installation must keep, as an import would.
 func (p *Provider) readSeq(ctx context.Context, ns entity.NamespaceID, store ControlStore, rows []Row, by Row, exportKey []byte) (uint64, error) {
 	b, _, err := store.GetControl(ctx, remote.RoleKeys)
 	if errors.Is(err, remote.ErrNotFound) {
@@ -334,12 +345,17 @@ func (p *Provider) readSeq(ctx context.Context, ns entity.NamespaceID, store Con
 	o, err := decodeKeysObject(b, ns, []byte(by.ID), exportKey)
 	if err != nil {
 		level := slog.LevelError
-		if po, _, perr := parseKeysObject(b, ns); perr == nil && string(po.exportKeyID) != by.ID && slices.ContainsFunc(rows, func(r Row) bool {
-			return r.Kind == kindExportKey && r.ID == string(po.exportKeyID)
-		}) {
-			level = slog.LevelWarn
+		attrs := []any{"namespace", ns.String(), "err", err}
+		if po, _, perr := parseKeysObject(b, ns); perr == nil {
+			// What the object claims, unauthenticated, for whoever investigates.
+			attrs = append(attrs, "claimed_seq", po.seq, "claimed_export_key", fmt.Sprintf("%x", po.exportKeyID))
+			if string(po.exportKeyID) != by.ID && slices.ContainsFunc(rows, func(r Row) bool {
+				return r.Kind == kindExportKey && r.ID == string(po.exportKeyID)
+			}) {
+				level = slog.LevelWarn
+			}
 		}
-		p.log.Log(ctx, level, "keys object cannot be authenticated under the current export key; it is written again", "namespace", ns.String(), "err", err)
+		p.log.Log(ctx, level, "keys object cannot be authenticated under the current export key; it is written again", attrs...)
 		return 0, nil
 	}
 	return o.seq, nil

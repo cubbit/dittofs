@@ -314,7 +314,8 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
   2. In `Update`, read the recorded sequence `r`. If `f > r`, a claim's commit was lost after its
      put landed, the one way the bucket gets ahead in v1.1: take `f` as `r`. If `f < r`, a put
      landed late or a writer died after its claim: run a pass with an empty change first, which
-     puts the whole object of the committed records at `r + 1` (R10), then start again.
+     puts the whole object of the committed records at `r + 1` (R10), then go on in the same
+     pass with `f = r + 1`, so the change claims `r + 2`: starting again, without reading again.
   3. Compute the change against the rows `Update` saw, drawing and wrapping any new key once,
      with one raise of the wrap count for the wraps it makes; a restart reuses those wraps for the
      records it still writes, so a restart never wraps or counts twice. Record `r + 1`, the claim,
