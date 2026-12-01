@@ -1390,7 +1390,6 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | A batched `Spell` (§4.3) | one call per owner and group is enough until measured | RFC 17 | a benchmark shows `READDIRPLUS` bound by `Spell` calls |
 | RFC 18 §10's "`AUTH_SYS` from the directory", "mint from a claim, guarded" and "`ManageGIDs`" over NFSv4 (E7, its §9, point 9) | E7's T7.6 runs them over NFSv3 on the composed node and resolution is the same for every NFS version, so E16 declines a second run over NFSv4, and E7 cannot run one without waiting for E5's compound and E8's sessions | unowned | an NFSv4 path that resolves or answers a claimed caller apart from NFSv3's |
 | A request ID from NFS's retry identity, `vfs.WithRequestID` (RFC 21 §11.2) | its reader is the gateway, which RFC 20's plan's ledger gives the cluster stage | the cluster stage | the gateway is built |
-| One goroutine per unanswered NLM grant, resent every 10 s while the host's record lives (`internal/vfs/sink.go`'s `ponytail:`; E11's §1.2 and D18) | the resend is the service's, not the adapter's; RFC 24 §6.1 forbids a goroutine per pending callback, and E11's R61 bounds the connections the resends hold, not the goroutines | RFC 17 | NLM hosts that stay down, or forged ones (E11's D18), seen holding goroutines |
 | The user guide's NFS pages (E15) | they describe v1 until the adapter serves through `dfs` | cutover (stage 7), as RFC 20's plan's ledger has the docs | stage 7 |
 
 ## 7. RFC coverage
