@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
@@ -948,6 +949,105 @@ func TestASlotReplyKeptOverTLSIsNotSentInTheClear(t *testing.T) {
 
 	if got := sequenceStatus(t, rep); got != wire.NFS4ErrSeqFalseRetry {
 		t.Errorf("the plaintext resend answered status %d, want SEQUENCE's false retry", got)
+	}
+}
+
+// A CREATE_SESSION confirmed over an upgraded connection keeps its reply for a
+// resend only on an upgraded connection: the same bytes in the clear, under
+// another caller, are out of order and carry no session ID, while a resend over
+// a new upgraded connection is answered the stored reply, and so is a resend
+// over TLS of a reply stored in the clear (RFC 20 section 5.5, RFC 21 section 11.2).
+func TestACreateSessionReplyKeptOverTLSIsNotSentInTheClear(t *testing.T) {
+	set, leaf := tlsSettings(t, "opportunistic", nil)
+
+	// The confirmed session stays charged to the connection budget, as in
+	// TestCreateSessionOverTheWire, so only the goroutine leak check is armed.
+	adaptertest.CheckLeaks(t, nil)
+
+	d := adapter.Deps{
+		VFS:     memory.New(t),
+		Budgets: adaptertest.Budgets(),
+		Metrics: metrics.New("test", "test"),
+	}
+	addr := nfsAddr(t, serve(t, d, set))
+
+	upgraded := func() *nfsclient.Client {
+		c := client(t, addr)
+		if err := c.StartTLS(within(t), clientCfg(leaf, nil)); err != nil {
+			t.Fatalf("the upgrade: %v", err)
+		}
+
+		return c
+	}
+
+	up := upgraded()
+
+	rep, err := up.Do(within(t), exchangeIDCall(t, 100))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cl := binary.BigEndian.Uint64(rep.Body[replyClientID:])
+	seq := binary.BigEndian.Uint32(rep.Body[replySeqID:])
+
+	first, err := up.Do(within(t), createSessionCall(100, cl, seq))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(first.Body) != createReplyLen {
+		t.Fatalf("the confirm over TLS answered %x, want a session", first.Body)
+	}
+
+	session := first.Body[replySession : replySession+16]
+
+	clear, err := client(t, addr).Do(within(t), createSessionCall(4242, cl, seq))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := binary.BigEndian.Uint32(clear.Body[replyStatus:]); got != wire.NFS4ErrSeqMisordered {
+		t.Errorf("the resend in the clear answered status %d, want out of order", got)
+	}
+
+	if bytes.Contains(clear.Body, session) {
+		t.Errorf("the resend in the clear carries the session ID: %x", clear.Body)
+	}
+
+	again, err := upgraded().Do(within(t), createSessionCall(100, cl, seq))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(again.Body, first.Body) {
+		t.Errorf("the resend over a new upgrade answered %x, want the stored %x", again.Body, first.Body)
+	}
+
+	// The other way leaks nothing: a reply stored in the clear answers over TLS.
+	d2 := adapter.Deps{
+		VFS:     memory.New(t),
+		Budgets: adaptertest.Budgets(),
+		Metrics: metrics.New("test", "test"),
+	}
+	addr = nfsAddr(t, serve(t, d2, set))
+	pc := client(t, addr)
+
+	rep, err = pc.Do(within(t), exchangeIDCall(t, 100))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cl2 := binary.BigEndian.Uint64(rep.Body[replyClientID:])
+	seq2 := binary.BigEndian.Uint32(rep.Body[replySeqID:])
+
+	stored, err := pc.Do(within(t), createSessionCall(100, cl2, seq2))
+	if err != nil || len(stored.Body) != createReplyLen {
+		t.Fatalf("the confirm in the clear answered %x (%v), want a session", stored.Body, err)
+	}
+
+	over, err := upgraded().Do(within(t), createSessionCall(100, cl2, seq2))
+	if err != nil || !bytes.Equal(over.Body, stored.Body) {
+		t.Errorf("the resend over TLS answered %x (%v), want the stored %x", over.Body, err, stored.Body)
 	}
 }
 

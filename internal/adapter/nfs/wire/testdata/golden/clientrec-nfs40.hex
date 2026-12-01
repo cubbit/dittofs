@@ -1,5 +1,5 @@
-# The Adapter bytes of an NFSv4.0 client, version 1: callback and confirm present.
-01                                   # version
+# The Adapter bytes of an NFSv4.0 client, version 2: callback and confirm present.
+02                                   # version
 00000002                             # kind: NFSv4
 00000000                             # minor version
 00000000                             # last csa_sequence applied
@@ -12,3 +12,4 @@
 0000000c 31302e30 2e302e31 2e382e31  # addr "10.0.0.1.8.1"
 00000007                             # callback_ident
 00000001 0102030405060708            # confirm: present, its verifier
+00000000                             # SessionTLS: stored in the clear
