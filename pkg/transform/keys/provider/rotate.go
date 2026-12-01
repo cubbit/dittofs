@@ -340,8 +340,8 @@ func (p *Provider) rotationGate(encrypting bool, mk *fileKey) error {
 // under mk as wrapWith does. made keeps each new record by the old one it
 // replaces, so a change run again on unchanged records wraps nothing more; a
 // record the change finds with no new one is wrapped on the next try, against
-// the rows then read, until ctx ends or rotationGate, read again before each
-// try under encrypting, refuses.
+// the rows then read, until ctx ends or rotationGate, read again with
+// encrypting before each retry, refuses.
 func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte, mk *fileKey, encrypting bool) error {
 	made := make(map[rewrapID][]byte)
 	// ponytail: an errStaleRewrap retry starts again at once, each spin

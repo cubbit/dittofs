@@ -36,20 +36,19 @@ func (p *Provider) setConfig(cfg Config, key []byte, cost keyfile.Cost) {
 // VerifyEscrow checks copy, an off-host copy of a key file handed back by the
 // operator (RFC 5 Appendix B.2): it opens the copy with the configured
 // passphrase, finds the held master key of the copy's ID, the key file's or a
-// retired key file's, and compares the copy's fingerprint with it, then wraps
-// a fresh test record under that held key and unwraps it with the copy's key
+// retired key file's, and compares the copy's fingerprint with it, then wraps a
+// fresh test record under that held key and unwraps it with the copy's key
 // under the copy's ID. On a pass it returns the ID, the fingerprint and the
-// pass's proof; a copy that fails any step is
-// ErrNotEscrowed, naming the master key. The test record's wrap raises the
-// master key's wrap count by one, and only a copy whose ID and fingerprint
-// match spends it. The check proves the operator holds the key's bytes, not
-// where the copy is kept.
+// pass's proof; a copy that fails any step is ErrNotEscrowed, naming the master
+// key. The test record's wrap raises the master key's wrap count by one, and
+// only a copy whose ID and fingerprint match spends it. The check proves the
+// operator holds the key's bytes, not where the copy is kept.
 //
-// decision: VerifyEscrow records nothing and opens no gate. The pass is kept
-// by the store configuration, which hands it back through Config.Escrowed at
-// New or Reconfigure, so only a committed pass opens the gate and a pass
-// survives a restart; RFC 16 has no row for it. Withdraw this split if RFC 16
-// gains a row the provider writes itself.
+// decision: VerifyEscrow records nothing and opens no gate. The pass is kept by
+// the store configuration, which hands it back through Config.Escrowed at New
+// or Reconfigure, so only a committed pass opens the gate and a pass survives a
+// restart; RFC 16 has no row for it. Withdraw this split if RFC 16 gains a row
+// the provider writes itself.
 func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error) {
 	if p.kf == nil {
 		return Escrow{}, errors.New("provider: a key-service master key lives off the host and has no key file to escrow")
