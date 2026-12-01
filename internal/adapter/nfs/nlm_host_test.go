@@ -60,8 +60,9 @@ type nlmRig struct {
 	set    settings.NFS
 	wiring wiring
 	srv    *core.Server
-	addr   netip.AddrPort
-	f, g   []byte // the files' handles
+	addr   netip.AddrPort // NLM's over TCP
+	udp    netip.AddrPort // NLM's over UDP
+	f, g   []byte         // the files' handles
 
 	mu    sync.Mutex
 	hosts []*nfsclient.Host
@@ -119,6 +120,7 @@ func (g *nlmRig) serve(t *testing.T) {
 	start(t, srv)
 	g.srv = srv
 	g.addr = g.srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]
+	g.udp = g.srv.Addrs()[adapter.Socket{Service: "nlm", Network: "udp"}][0]
 }
 
 // restart stops the adapter and starts another over the same service.

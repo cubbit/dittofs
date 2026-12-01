@@ -18,6 +18,7 @@ var (
 	errAuthCred    = errors.New("nfs: the credential is refused")
 	errAuthVerf    = errors.New("nfs: the verifier is refused")
 	errNotCall     = errors.New("nfs: the message is not a call")
+	errNotServed   = errors.New("nfs: the program is not served over UDP")
 )
 
 // decision: the two high bits of a status name a refusal's layer, since one
@@ -89,6 +90,7 @@ type stage struct {
 	bound       *Bound        // the connection's sessions; nil without a connection
 	sessions    *Sessions     // the node's sessions, which a SEQUENCE's slot is found in; nil: none
 	control     *core.OpTable // RPCSEC_GSS's control procedures
+	dgram       bool          // a UDP listener's connection: a program not served is answered nothing
 	established atomic.Bool
 }
 
@@ -96,14 +98,15 @@ type stage struct {
 // nil with the wire's error for a message too short to address a reply, the
 // header with it for a call whose later fields do not decode, each wrapped in
 // ErrDecode by core (RFC 20 section 4.7). A message that is not a call comes
-// back with no error, for Route to drop. Its header's Next is 0, so no other
-// offset is asked for.
+// back with no error, for Route to drop, as does, on a UDP listener's
+// connection, a call to a program it does not serve. Its header's Next is 0,
+// so no other offset is asked for.
 func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 	c, err := wire.ParseCall(rec.B)
 	if len(c) == 0 {
 		return nil, err
 	}
-	if errors.Is(err, wire.ErrNotCall) {
+	if errors.Is(err, wire.ErrNotCall) || s.dgram && !s.served.has(c.Program()) {
 		return header{rec: rec}, nil
 	}
 
@@ -196,8 +199,9 @@ func (s *stage) ReplyLen(h core.Header) int {
 
 // Route chooses the table and builds the request, one of the call's own, in
 // the order of RFC 20 section 4.1's route row: a message that is not a call
-// is dropped, which has no RPC version to judge; then the RPC version, the
-// credential and the verifier (RFC 21 section 11.1), then the program, its
+// is dropped, which has no RPC version to judge, and on a UDP listener's
+// connection so is a call to a program it does not serve; then the RPC
+// version, the credential and the verifier (RFC 21 section 11.1), then the program, its
 // version and, for a COMPOUND alone, its minor version (RFC 20 section 4.8, RFC
 // 21 section 2.1). A COMPOUND's request carries a new, empty State; no other
 // call's carries one. The connection's first routed call ends its handshake
@@ -210,6 +214,9 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 	c := hd.call()
 	if _, err := wire.ParseCall(c); errors.Is(err, wire.ErrNotCall) {
 		return nil, nil, errNotCall
+	}
+	if s.dgram && !s.served.has(c.Program()) {
+		return nil, nil, errNotServed
 	}
 	if c.RPCVersion() != 2 {
 		return nil, nil, errRPCMismatch
@@ -458,6 +465,14 @@ func newErrors() *core.ErrorTable {
 	return core.NewErrorTable(
 		core.Status(wire.StatusAccept|wire.AcceptSystemErr),
 		core.ErrorRow{Err: errNotCall, NoReply: true},
+		// decision: a UDP listener answers a program it does not serve with
+		// nothing, never PROG_UNAVAIL, so NFS and MOUNT by UDP, and NLM and NSM
+		// under a range without version 3, see what a host with no UDP NFS
+		// shows (RFC 21 sections 2.2 and 12). The program is judged before the
+		// RPC version and the credential, so no reply of any kind leaves for
+		// it. Overturned if a client is found that waits on a PROG_UNAVAIL
+		// over UDP before trying TCP.
+		core.ErrorRow{Err: errNotServed, NoReply: true},
 		core.ErrorRow{Err: &vfs.Delay{Cause: vfs.DelayResources}, NoReply: true},
 		core.ErrorRow{Err: errReplaying, NoReply: true},
 		core.ErrorRow{Err: errRPCMismatch, Status: statusRPCMismatch},

@@ -46,11 +46,12 @@ type Call struct {
 // Reply is one RPC reply, decoded.
 type Reply = wire.Reply
 
-// Client is one TCP connection and the XID its next call takes. A test uses it
-// from one goroutine at a time.
+// Client is one TCP connection, or one UDP socket (DialUDP), and the XID its
+// next call takes. A test uses it from one goroutine at a time.
 type Client struct {
-	conn net.Conn
-	xid  atomic.Uint32 // the last XID handed out; the first call takes 1
+	conn  net.Conn
+	dgram bool          // a UDP socket: a record is one datagram, unmarked
+	xid   atomic.Uint32 // the last XID handed out; the first call takes 1
 }
 
 // Dial connects to addr.
@@ -97,8 +98,12 @@ func (c *Client) Do(ctx context.Context, call Call) (Reply, error) {
 	return Decode(rec)
 }
 
-// Send writes rec as one record, in one fragment, behind its record mark.
+// Send writes rec as one record, in one fragment, behind its record mark; over
+// UDP, as one datagram.
 func (c *Client) Send(rec []byte) error {
+	if c.dgram {
+		return c.Write(rec)
+	}
 	b := binary.BigEndian.AppendUint32(
 		make([]byte, 0, markLen+len(rec)),
 		lastFragment|uint32(len(rec)),
@@ -113,7 +118,8 @@ func (c *Client) Write(b []byte) error {
 	return err
 }
 
-// Read reads the next record, its fragments joined, and returns its body: io.EOF
+// Read reads the next record, its fragments joined, or over UDP the next
+// datagram, and returns its body: io.EOF
 // when the server closed the connection before the record's first byte,
 // io.ErrUnexpectedEOF when it closed inside one, and ctx's error once ctx ends.
 func (c *Client) Read(ctx context.Context) ([]byte, error) {
@@ -143,6 +149,9 @@ func (c *Client) Read(ctx context.Context) ([]byte, error) {
 }
 
 func (c *Client) readRecord() ([]byte, error) {
+	if c.dgram {
+		return c.readDatagram()
+	}
 	var rec []byte
 
 	for first := true; ; first = false {
