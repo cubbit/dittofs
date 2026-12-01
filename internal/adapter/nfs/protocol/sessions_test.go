@@ -885,19 +885,15 @@ func TestSettledOfASupersededClaimShowsNoInstance(t *testing.T) {
 }
 
 // A CREATE_SESSION that fails takes its session back with Abort, which drops
-// the limiter that session's Create made where the client holds no other
-// session, so a client whose first session never came to be leaves nothing
-// behind. A limiter the client had before, or another session's, stays with
-// its accepted mark.
-func TestAbortDropsOnlyTheLimiterItsSessionMade(t *testing.T) {
+// the limiter where the session was the client's last and no session has used
+// it, so a client whose first session never came to be leaves nothing behind.
+// A limiter the client had before, or another session's, stays with its
+// accepted mark.
+func TestAbortDropsOnlyALimiterNoSessionUsed(t *testing.T) {
 	s, _ := registry(t, 8<<20)
 
 	// the client's first session fails: nothing is kept.
 	first := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
-	if !first.madeLim {
-		t.Fatal("the client's first Create did not make its limiter")
-	}
-
 	s.Abort(first.ID)
 
 	if _, kept := s.limits[1]; kept {
@@ -917,10 +913,6 @@ func TestAbortDropsOnlyTheLimiterItsSessionMade(t *testing.T) {
 	}
 
 	b := mustCreate(t, s, 2, Spec{Fore: ask(2, 4096, 8<<10, 8)})
-	if b.madeLim {
-		t.Fatal("the second Create of a client made a limiter, want the client's own")
-	}
-
 	s.Abort(b.ID)
 
 	if s.limits[2] != a.lim {
@@ -943,8 +935,8 @@ func TestAbortDropsOnlyTheLimiterItsSessionMade(t *testing.T) {
 			"want already and no call", already, err, ran)
 	}
 
-	// a session that made the limiter, while another of the client's holds it,
-	// does not take it away.
+	// a session that made the limiter, while another of the client's holds
+	// it, does not take it away.
 	e := mustCreate(t, s, 3, Spec{Fore: ask(2, 4096, 8<<10, 8)})
 	f := mustCreate(t, s, 3, Spec{Fore: ask(2, 4096, 8<<10, 8)})
 
@@ -952,5 +944,126 @@ func TestAbortDropsOnlyTheLimiterItsSessionMade(t *testing.T) {
 
 	if s.limits[3] != f.lim {
 		t.Error("Abort of the limiter's maker dropped it from under the client's other session")
+	}
+}
+
+// A session of the client completed its RECLAIM_COMPLETE and ended, and the
+// session whose CREATE_SESSION fails is the client's last: the limiter was used
+// by the other, so it stays, and a session made anew is answered already
+// complete with no call to the service, whichever of the two made the limiter.
+func TestAbortKeepsALimiterAnotherSessionUsed(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	b := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	_, at, _ := s.Claim(b)
+	s.Settled(b, at, &vfs.ClientStatus{})
+
+	if already, err := s.Complete(b, 0, func([]vfs.GraceRef) error { return nil }); already ||
+		err != nil {
+		t.Fatalf("the completion answered already %v, %v, want accepted", already, err)
+	}
+
+	s.End(b.ID)
+	s.Abort(a.ID)
+
+	ran := false
+
+	c := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	if already, err := s.Complete(c, 0, func([]vfs.GraceRef) error { ran = true; return nil }); !already ||
+		err != nil || ran {
+		t.Errorf("the completion after the abort answered already %v, %v, ran %v, "+
+			"want already and no call", already, err, ran)
+	}
+}
+
+// Two sessions of a new client share the limiter its first made, and both fail:
+// the second is the client's last and found a limiter nothing used, which it
+// drops although it did not make it.
+func TestAbortOfTheLastSessionDropsALimiterItDidNotMake(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+
+	a := mustCreate(t, s, 4, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	b := mustCreate(t, s, 4, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	s.Abort(a.ID)
+
+	if s.limits[4] != b.lim {
+		t.Fatal("Abort of the first session dropped the limiter from under the second")
+	}
+
+	s.Abort(b.ID)
+
+	if _, kept := s.limits[4]; kept {
+		t.Error("Abort of the client's last session left a limiter no session used")
+	}
+}
+
+// A limiter only a renewal used, its reading, stays when the client's last
+// session is aborted: a session made anew does not owe a second renewal inside
+// the interval. It fails if Abort looks only at the accepted mark.
+func TestAbortKeepsALimiterOnlyARenewalUsed(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	b := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	owed, at, _ := s.Claim(b)
+	if !owed {
+		t.Fatal("the client's first claim owes no renewal")
+	}
+
+	s.Settled(b, at, &vfs.ClientStatus{})
+
+	s.End(b.ID)
+	s.Abort(a.ID)
+
+	c := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	if owed, _, _ := s.Claim(c); owed {
+		t.Error("a session made after the abort owes a renewal inside the interval, " +
+			"want the reading the client's renewal left")
+	}
+}
+
+// An accepted RECLAIM_COMPLETE mark stays when the client's last session is
+// aborted, though a later renewal that failed gave its reading back: the next
+// completion is answered already complete with no call to the service. It
+// fails if Abort looks only at the reading.
+func TestAbortKeepsTheAcceptedMarkWhenTheReadingIsGivenBack(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	b := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	_, at, _ := s.Claim(b)
+	s.Settled(b, at, &vfs.ClientStatus{})
+
+	if already, err := s.Complete(b, 0, func([]vfs.GraceRef) error { return nil }); already ||
+		err != nil {
+		t.Fatalf("the completion answered already %v, %v, want accepted", already, err)
+	}
+
+	// A renewal past the interval fails and hands its claim back: the reading
+	// is none again, the mark is not.
+	s.clk.(*fakeClock).advance(renewalInterval + time.Second)
+
+	owed, at, _ := s.Claim(b)
+	if !owed {
+		t.Fatal("a claim past the interval owes no renewal")
+	}
+
+	s.Unclaim(b, at)
+
+	s.End(b.ID)
+	s.Abort(a.ID)
+
+	ran := false
+
+	c := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	if already, err := s.Complete(c, 0, func([]vfs.GraceRef) error { ran = true; return nil }); !already ||
+		err != nil || ran {
+		t.Errorf("the completion after the abort answered already %v, %v, ran %v, "+
+			"want already and no call", already, err, ran)
 	}
 }

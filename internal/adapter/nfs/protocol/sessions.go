@@ -398,10 +398,6 @@ type Session struct {
 	// session's SEQUENCEs serve.
 	lim *limiter
 
-	// madeLim is that this session's Create made the limiter, the client having
-	// none: Abort drops it again where the session is the client's only one.
-	madeLim bool
-
 	tab slots // the fore channel's slots, under their own mutex
 
 	// grace is the grace instances this session's own replies showed, which
@@ -527,7 +523,6 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 		lim = &limiter{}
 		lim.last.Store(-1)
 		s.limits[cl] = lim
-		sess.madeLim = true
 	}
 
 	sess.lim = lim
@@ -670,6 +665,20 @@ func (s *Sessions) Conns(sess *Session) int {
 	return len(sess.conns)
 }
 
+// Limiters is the number of clients whose limiter the registry holds.
+//
+// decision: it has no caller in production, as Conns has none: a limiter no
+// session used is invisible on the wire (it reads as a fresh one), so the
+// tests of the NFS adapter that a failed CREATE_SESSION leaves none behind can
+// see it only here. Overturned if a metric reports the count.
+func (s *Sessions) Limiters() int {
+	s.mu.Lock()
+
+	defer s.mu.Unlock()
+
+	return len(s.limits)
+}
+
 // End ends the session id names, returns its charge and takes its ID off the
 // list of each connection bound, and reports whether it was the client's last
 // on this node. A session already ended is not last.
@@ -678,10 +687,11 @@ func (s *Sessions) End(id SessionID) (last bool) {
 }
 
 // Abort takes back a session whose CREATE_SESSION failed, as End does, and
-// drops the limiter that session's Create made where the client holds no other
-// session: a client whose first session never came to be has nothing to keep,
-// and its ID is never made again to find the limiter. A limiter the client
-// had before this Create stays, its accepted mark with it.
+// drops the client's limiter where the session was its last and no session has
+// used the limiter: no renewal reading and no accepted RECLAIM_COMPLETE mark.
+// Whichever session made it, a client left with no session and a limiter
+// nothing used has nothing to keep, and its ID is never made again to find it.
+// A limiter a session used stays, as End leaves it, its accepted mark with it.
 func (s *Sessions) Abort(id SessionID) {
 	s.end(id, true)
 }
@@ -699,8 +709,14 @@ func (s *Sessions) end(id SessionID, abort bool) (last bool) {
 	s.endLocked(sess)
 
 	last = len(s.byClient[sess.Client]) == 0
-	if abort && last && sess.madeLim {
-		delete(s.limits, sess.Client)
+	if abort && last {
+		// The atomics are enough while the session being aborted is one no
+		// request ever ran on, as CREATE_SESSION's rollback is: End has no
+		// caller yet, and one that ends a session with a SEQUENCE still in
+		// flight must read the limiter under its own lock first.
+		if lim := sess.lim; lim.last.Load() < 0 && !lim.accepted.Load() {
+			delete(s.limits, sess.Client)
+		}
 	}
 
 	conns := sess.conns
@@ -754,7 +770,7 @@ func (s *Sessions) endLocked(sess *Session) {
 		// with it: RECLAIM_COMPLETE is the client's, not the session's (RFC 8881
 		// section 18.51.3), so a session made anew is answered a second
 		// completion NFS4ERR_COMPLETE_ALREADY. EndClient, the end of the lease,
-		// drops it, and so does Abort for a limiter its own Create made.
+		// drops it, and so does Abort for a limiter no session used.
 		//
 		// ponytail: a client whose last session ends and that no EndClient
 		// follows keeps its limiter, a few words of memory, for the life of the

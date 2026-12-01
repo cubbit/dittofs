@@ -1232,3 +1232,41 @@ func encodeRes(t *testing.T, r createSessionRes) []byte {
 
 	return buf.B
 }
+
+// A CREATE_SESSION that fails after its session was made takes the session
+// back with its limiter: the client's first session never came to be, so
+// nothing of the client stays in the registry, and the resend builds one
+// session and one limiter. The limiter of a client nothing used reads as a
+// fresh one on the wire, so the registry's count is read.
+func TestCreateSessionFailureLeavesNoLimiter(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		arm  func(rn *adaptertest.Runner)
+	}{
+		{"the confirm fails", func(rn *adaptertest.Runner) {
+			rn.Faults.Fail(vfs.OpConnect, &vfs.Delay{Cause: vfs.DelayResources})
+		}},
+		{"the record is not stored", func(rn *adaptertest.Runner) {
+			rn.Faults.Fail(vfs.OpAddSession, &vfs.Delay{Cause: vfs.DelayResources})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rn := adaptertest.NewRunner(t)
+			n := newNode(t, rn, 7)
+			cl, seq := n.propose(t, plain(rn), "c1")
+
+			tc.arm(rn)
+			wantStatus(t, n.create(t, plain(rn), plainAsk(cl, seq), builds), statusDelay)
+
+			if got := n.sessions.Limiters(); got != 0 {
+				t.Errorf("the registry holds %d limiters after the failure, want 0", got)
+			}
+
+			wantCreated(t, n.create(t, plain(rn), plainAsk(cl, seq), builds))
+
+			if got := n.sessions.Limiters(); got != 1 {
+				t.Errorf("the registry holds %d limiters after the resend, want 1", got)
+			}
+		})
+	}
+}
