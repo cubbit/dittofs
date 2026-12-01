@@ -53,6 +53,32 @@ func testSetAttrsRights(t *testing.T, kvo Opener) {
 	}
 }
 
+// An unprivileged caller other than the owner sets the owner only to itself,
+// and only holding change the owner (RFC 7 §7.4): one an ACL entry grants it
+// takes the file, though it lacks write attributes, and may not give it to
+// another, refused ErrPrivilegeRequired; one without it may not take it.
+func testTakeOwnership(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	alice := f.member("alice", entity.Principal{})
+	bob := f.member("bob", entity.Principal{})
+	carol := f.member("carol", entity.Principal{})
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	h, _ := f.create(alice, pub, "f", regular(0o666))
+	acl := entity.ACLFromMode(0o666, false)
+	acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteOwner, Who: bob.Principal})
+	must(t, errOf(files.SetACL(ctx, alice, h, acl)))
+	if _, err := files.SetAttrs(ctx, carol, h, entity.Attrs{}.WithOwner(carol.Principal)); !isDenied(err) {
+		t.Errorf("a take by a caller without change the owner: %v, want ErrAccessDenied", err)
+	}
+	if _, err := files.SetAttrs(ctx, bob, h, entity.Attrs{}.WithOwner(carol.Principal)); !isCode(err, merrs.ErrPrivilegeRequired) {
+		t.Errorf("a give-away by a caller holding change the owner: %v, want ErrPrivilegeRequired", err)
+	}
+	if got, err := files.SetAttrs(ctx, bob, h, entity.Attrs{}.WithOwner(bob.Principal)); err != nil || got.Owner != bob.Principal {
+		t.Errorf("a take by a caller holding change the owner: owner %v, %v, want %v", got.Owner, err, bob.Principal)
+	}
+}
+
 // A chmod asks write the ACL: a non-owner granted it changes the permission
 // bits but never sets setuid or setgid on the owner's file, keeps a
 // directory's setgid, neither sets nor clears the sticky bit, one granted write
