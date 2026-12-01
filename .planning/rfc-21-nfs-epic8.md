@@ -1564,7 +1564,7 @@ Gaps and assumptions, not questions:
 - **E2's document names E8 for `NFS4ERR_NO_GRACE`.** `ReclaimComplete` does not answer `NoGrace`,
   and no other operation of this epic reclaims, so E9's T9.4 carries the row with `OPEN`'s reclaims.
   The NFSv4 rows of `ErrNoSession`, `ErrNotNegotiated` and `ErrNoTree` are T8.5's, as E13 expects;
-  E13's T13.7 writes them in the NFSv3, MOUNT, NLM and NSM tables.
+  E13's T13.7a writes them in the NFSv3, MOUNT, NLM and NSM tables.
 - **What the epics after this one take, settled with their documents:** E9's T9.7 adds `Revoked`
   for opens and locks, its T9.4 reads `ClientRecNFS4.Minor` and its NFSv4.0 operations use T8.10's
   `StaleClient` row; E10's T10.2 extends T8.4's `BackChannel` and sends on `Session.Back`, its

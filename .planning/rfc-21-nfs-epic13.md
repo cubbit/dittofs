@@ -23,7 +23,7 @@ and "disable takes effect"'s GSS half. Every clause cited reads the same on `dev
 Cited, not owned: RFC 2203 for the RPCSEC_GSS messages, RFC 4121 for the per-message tokens, RFC
 5531 for `auth_stat`, RFC 17 §4.9's admission, RFC 24's connection-state pool.
 **Track:** B.
-**Epic 13 estimate: 12 subtasks, 28 man-days.**
+**Epic 13 estimate: 13 subtasks, 28 man-days.**
 **Depends on:**
 - **S2**, NFS's test foundations in CI, with E2's capture recipe, which T13.1 extends to a KDC.
 - **S6c**, `gss`'s Kerberos side, is no longer outside: T13.9 to T13.12 build it here (D14), so
@@ -33,10 +33,10 @@ Cited, not owned: RFC 2203 for the RPCSEC_GSS messages, RFC 4121 for the per-mes
   rows where an `INIT` succeeds do not wait for it. **S6a** holds as well, so a Kerberos caller
   resolves.
 - E3's T3.1 (`Route` builds `r.Call`), T3.2 (the scripted client), T3.3 (the duplicate-request
-  cache) and T3.4 (every table's shared rows), which T13.5 and T13.7 extend.
-- For T13.7's rows only: E4's T4.4 and T4.6 (`GETATTR`, `MNT`), E5's T5.1, T5.4, T5.5 and T5.8
-  (`PUTFH`, `GETATTR`, `SETATTR`, `READ`), E7's T7.2 (the owner schemes a `chown` parses under),
-  E11's T11.1 (NLM's and NSM's error tables, which T13.7 adds rows to).
+  cache) and T3.4 (every table's shared rows), which T13.5 and T13.7a extend.
+- For T13.7a's rows only: E4's T4.4 and T4.6 (`GETATTR`, `MNT`), E7's T7.2 (the owner schemes a
+  `chown` parses under), E11's T11.1 (NLM's and NSM's error tables, which T13.7a adds rows to).
+- For T13.7b's rows only: E5's T5.1, T5.4, T5.5 and T5.8 (`PUTFH`, `GETATTR`, `SETATTR`, `READ`).
 - **S5**, the composed in-process node, for T13.8 only.
 
 **Blocks:** E16, which runs `e2e/kerberos` with the Linux kernel client once E15 has turned the
@@ -117,7 +117,7 @@ two rows, on the composed node.
   they leave no trace, as no log line may carry the principal or handle that would explain them.
 - The `require_kerberos` boot refusal, which the RFC 20 implementation plan's deferral ledger gives
   here: not built, pending the user's answer (Q4); if the answer is to build it, a subtask of its own
-  is added after T13.7.
+  is added after T13.7b.
 
 ### 1.3 Names used here
 
@@ -149,16 +149,16 @@ cited by number and title and not copied.
 | rule 1, independent unit tests, under `-race` ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | `gss`'s Kerberos mechanism, `Exchanges` and `Identity` through `memory.New`'s `SignIn` with a test realm's keytab, `SignIn`'s errors through `vfstest.Faults` (kind 3); the table as a state machine on an injected clock (kind 1, D6); the stage on golden vectors and capture vectors with no socket; loopback rows through `core` on `memory.New` (kind 2) with `vfstest.Mutations`, a recording wrapper that passes each call through; `gsstest`'s Kerberos initiator and `identitytest.Realm`'s tickets, real Kerberos messages under test keys; RFC 18's rows on `nodetest`. No other double |
 | rule 2, fuzz tests where relevant | T13.2, T13.9, T13.12, T13.3 | `FuzzGSSCred` over the credential and the control and protected bodies, against a second decoder written by hand from RFC 2203 and re-encoding each decoded value (R32); `FuzzKrb5Token` over the initial context token's framing, against a parser written in the test from RFC 2743 §3.1, with the same re-encode check; `FuzzMICToken` and `FuzzWrapToken` over RFC 4121's token parsing in `gss`, seeded with the capture's tokens, against a token parser written in the test from RFC 4121 §4.2.6's layout, with the same re-encode check |
 | rule 3, observability follows RFC 25 and RFC 20 §10 | T13.4 | no recorder in NFS code; `nfs_gss_contexts` is §1.2's; no attribute or log line added here carries a principal, a handle or an address (RFC 25 §5.4) |
-| rule 4, profiling: leaks, allocations and contention | T13.12, T13.3, T13.4, T13.5, T13.6, T13.7, T13.8 | the table's mutex and block profiles under 64 connections and 1 000 contexts, reported in T13.4's pull request; T13.5's, T13.6's, T13.7's and T13.8's loopback tests end with `adaptertest.CheckLeaks`; at `krb5i` and `krb5p`, `MIC`, `VerifyMIC`, `Wrap` and `Unwrap` allocate the same bytes per call for a 4 KiB and a 1 MiB message, so none copies it (R23, D11), counted as heap bytes (`runtime.MemStats.TotalAlloc`) over a fixed number of calls, not through `testing.Benchmark` |
-| rule 5, public interface and internals, at the layer that consumes a value ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | T13.5, T13.6, T13.7, T13.8 | the `Identity` asserted on the `r.Call` a handler receives over loopback, the window and eviction on the replies a client reads, a forged call on `vfstest.Mutations` staying empty, each reply's verifier checked by the client that reads it |
+| rule 4, profiling: leaks, allocations and contention | T13.12, T13.3, T13.4, T13.5, T13.6, T13.7a, T13.7b, T13.8 | the table's mutex and block profiles under 64 connections and 1 000 contexts, reported in T13.4's pull request; T13.5's, T13.6's, T13.7a, T13.7b's and T13.8's loopback tests end with `adaptertest.CheckLeaks`; at `krb5i` and `krb5p`, `MIC`, `VerifyMIC`, `Wrap` and `Unwrap` allocate the same bytes per call for a 4 KiB and a 1 MiB message, so none copies it (R23, D11), counted as heap bytes (`runtime.MemStats.TotalAlloc`) over a fixed number of calls, not through `testing.Benchmark` |
+| rule 5, public interface and internals, at the layer that consumes a value ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | T13.5, T13.6, T13.7a, T13.7b, T13.8 | the `Identity` asserted on the `r.Call` a handler receives over loopback, the window and eviction on the replies a client reads, a forged call on `vfstest.Mutations` staying empty, each reply's verifier checked by the client that reads it |
 | rule 6, known failures shrink | none | no `pynfs`, `cthon04` or `nfstest` test runs before the cutover |
 | rule 7, v2 ignores v1 | all | `develop`'s `rpc/gss` per-message code and mechanism code are what RFC 20 Appendix B keeps: T13.9 lifts `framework.go`'s token framing (`extractAPReq`) and not its `Krb5Verifier`, since the ticket is `SignIn`'s; T13.12 and T13.3 lift the per-message code into `gss`, keeping its token layout, rotation, key usages and flags and replacing its `gokrb5` crypto calls, which copy the message (D11); and T13.4 lifts its `sequence.go` window (D5); nothing else from `develop`'s adapter, behaviour from RFC 21 §10, RFC 2203 and RFC 4121 |
 | rule 8, real dependencies for properties of those dependencies | T13.1, T13.2, T13.9, T13.12, T13.3, T13.6 | knfsd's captures with the Linux client and a real KDC, decrypted under the test realm's committed keytab (D13); RFC 2203's layouts written by hand; RFC 4121's tokens checked against the Linux client's and knfsd's; real TCP over loopback. A real KDC with a kernel client runs at `e2e/kerberos`, E16's |
-| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T13.10, T13.12, T13.3, T13.4, T13.5, T13.7 | RFC 21 §10's `ponytail:` on the cap and idle timeout at the table's constants; the `decision:` markers of §4 at their sites; `stages.go`'s marker on `RPCSEC_GSS` removed with the refusal it explains |
+| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T13.10, T13.12, T13.3, T13.4, T13.5, T13.7a, T13.7b | RFC 21 §10's `ponytail:` on the cap and idle timeout at the table's constants; the `decision:` markers of §4 at their sites; `stages.go`'s marker on `RPCSEC_GSS` removed with the refusal it explains |
 | rule 10, a test must be able to fail | all | each test names the break it catches; a forged call is asserted on the table's state and on the service never called, not only on the status |
 | rule 11, a symbol is exported only if an interface uses it | T13.2, T13.9, T13.10, T13.11, T13.12, T13.3, T13.5 | `gss`'s `Mechanism`, `Context`, `Kerberos`, `Exchanges` and `Identity` (RFC 20 §4.4), and `gsstest`'s initiator, for `nfs/protocol`, `nfsclient` and SMB's sign-in; `gss`'s wrong-mechanism sentinel for `nfs/protocol` (D10); `gss.Context`'s `MIC`, `VerifyMIC`, `Wrap` and `Unwrap` for `nfs/protocol` (RFC 20 §4.4, Q3); `gss`'s `WrapHeadroom` and `WrapTailroom`, the room `Wrap` seals a message in, for T13.6's `ReplyLen` (R26); `wire`'s GSS codec for `nfs/protocol` and `nfsclient`; `nfsclient`'s GSS calls for every later Kerberos row; nothing else |
 | rule 12, each subtask creates only what it declares | all | `gss.Context` gains `MIC` and `VerifyMIC` with T13.12 and `Wrap` and `Unwrap` with T13.3, each with its vectors; the codec lands with its fuzz target and its first consumer's vectors; the table with its state-machine tests before the stage that drives it; the control table with `INIT`, its first row |
-| rule 13, translate, never decide | T13.11, T13.5, T13.7 | a GSS call becomes a neutral `Identity` by a pure function of the context and the client's address, `gss.Identity`, the protocol setting `Protection` (R16, R46, D9); the adapter maps no principal and decides no privilege, and §8.1's answers come from resolution (R19) |
+| rule 13, translate, never decide | T13.11, T13.5, T13.7a, T13.7b | a GSS call becomes a neutral `Identity` by a pure function of the context and the client's address, `gss.Identity`, the protocol setting `Protection` (R16, R46, D9); the adapter maps no principal and decides no privilege, and §8.1's answers come from resolution (R19) |
 | rule 14, nothing deferred is lost | all | §1.2 names the owner of each part of an obligation this epic leaves out, §9 the assumptions and gaps |
 
 ## 3. Requirements and invariants
@@ -216,7 +216,7 @@ subtasks and tests can cite them.
 | R16 | An `RPCSEC_GSS` call becomes an `Identity` of `Proof` `Ticket`, `Protection` `None` at `krb5`, `Integrity` at `krb5i` and `Privacy` at `krb5p`, `Evidence.Principal` the ticket's principal from `Service.SignIn`, no `Claims`, and the connection's source address | MUST | RFC 21 §11.1 (the table); RFC 20 §4.4 | T13.5, T13.6 |
 | R17 | The `Identity` is built afresh for each request from the GSS context, by the router, never by a handler; a `COMPOUND`'s members read the `r.Call` its route built | MUST | RFC 20 §4.4; RFC 21 §11 (decoding) | T13.5 |
 | R18 | Any cache keyed on identity carries every field the `Identity` has: the duplicate-request cache never answers one context's call with another context's reply | MUST | RFC 20 §4.4 | T13.5 |
-| R19 | The adapter maps no principal to IDs, applies no squash and decides no privilege: over `RPCSEC_GSS`, an `admin` grant and a Kerberos name linked to root reach privilege only through resolution | MUST NOT | RFC 20 §4.4; RFC 21 §8.1 (which NFS callers are privileged) | T13.5, T13.7 |
+| R19 | The adapter maps no principal to IDs, applies no squash and decides no privilege: over `RPCSEC_GSS`, an `admin` grant and a Kerberos name linked to root reach privilege only through resolution | MUST NOT | RFC 20 §4.4; RFC 21 §8.1 (which NFS callers are privileged) | T13.5, T13.7b |
 | R20 | The credential is decoded with the RPC header only as its `opaque_auth` envelope; an `RPCSEC_GSS` credential's body is judged by the GSS stage, at unwrap | MUST | RFC 21 §11 (decoding), §11.1 (where they are judged) | T13.2, T13.5 |
 | R21 | An `RPCSEC_GSS` credential whose body does not decode inside its opaque, or whose version is not 1, on every call, context creation included, is rejected `AUTH_BADCRED` and runs nothing, never treated as anonymous; the scaffold's refusal of every `RPCSEC_GSS` credential is withdrawn | MUST | RFC 21 §11.1 (refused credentials), §10 (the version decision) | T13.5 |
 | R40 | A machine principal (`host/` or `nfs/`, no record) sets up a context as any principal does, and its calls act on files as the share's anonymous principal through resolution, the adapter adding nothing (R19) | test row | RFC 18 §2.4 (machine principal); E8's §1.2 | T13.5 |
@@ -232,8 +232,8 @@ subtasks and tests can cite them.
 | R26 | `ReplyLen` covers the transform `Wrap` adds in place, so a reply's reservation holds its wrapped size | MUST | RFC 20 §4.7 (`HeaderCodec.ReplyLen`) | T13.6 |
 | R27 | RFC 4121's `Wrap` and `Unwrap` are `gss.Context`'s, called from NFS's `Security` stage | MUST | RFC 20 §4.4 (`Context`, the pieces table) | T13.3 |
 | R28 | Each transform is tested on its own with the specifications' vectors, RFC 4121 tokens against published vectors, and the pipeline's tests run every message kind through each transform and back | test row | RFC 20 §5.5, §4.4 (tested without a domain) | T13.12, T13.3, T13.6 |
-| R29 | A call below the share's minimum level is refused by admission, `ErrWrongSecurity`, answered `NFS4ERR_WRONGSEC` over NFSv4 and by rejecting the RPC `AUTH_TOOWEAK` over NFSv3. The rows are E3's T3.4 and E5's T5.1; this epic drives them with a Kerberos caller | MUST | RFC 21 §10, §11.1 (export flavour policy), §11.5 (`ErrWrongSecurity`) | T13.7 |
-| R30 | `ErrNotNegotiated`, `ErrNoSession`, `ErrNoTree` and `ErrExpired` have rows in every NFS table, settled with the session and GSS tables; the totality test fails until they do. Their answers are Q1's (b) | MUST | RFC 21 §11.5 (what runs while draining; `ErrExpired`'s row, as batch two's RFC 21 pull request adds it); RFC 20 §4.5 | T13.7 |
+| R29 | A call below the share's minimum level is refused by admission, `ErrWrongSecurity`, answered `NFS4ERR_WRONGSEC` over NFSv4 and by rejecting the RPC `AUTH_TOOWEAK` over NFSv3. The rows are E3's T3.4 and E5's T5.1; this epic drives them with a Kerberos caller | MUST | RFC 21 §10, §11.1 (export flavour policy), §11.5 (`ErrWrongSecurity`) | T13.7a, T13.7b |
+| R30 | `ErrNotNegotiated`, `ErrNoSession`, `ErrNoTree` and `ErrExpired` have rows in every NFS table, settled with the session and GSS tables; the totality test fails until they do. Their answers are Q1's (b) | MUST | RFC 21 §11.5 (what runs while draining; `ErrExpired`'s row, as batch two's RFC 21 pull request adds it); RFC 20 §4.5 | T13.7a |
 
 **Decoders and vectors**
 
@@ -248,8 +248,8 @@ subtasks and tests can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R34 | "§10 context table": a `DESTROY` with a corrupted header MIC refused and the context still usable; a call above the window whose verifier fails `CREDPROBLEM` and the window unchanged, so a call at the old window's top still runs; a call at `MAXSEQ` `CTXPROBLEM` and the context gone; with the table's count cap set to four and a pool that holds every context, one principal opening a fifth evicts its own oldest, never another's; with the pool at the fixed cost plus one built context's trimmed size plus one `INIT`'s bound, a second `INIT` while the first is held in `SignIn` answered `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` (nothing charged; the held `INIT`, once released, still builds, since it was admitted, not retried), nothing evicted and the built context still answering; with the pool at the fixed cost plus four trimmed sizes plus one bound, a fifth `INIT` on the same ticket built; an `INIT` token past 64 KiB `GSS_S_DEFECTIVE_TOKEN` in an accepted `rpc_gss_init_res`, nothing charged; `SignIn` failing `ErrLogonFailure`, `ErrInvalid` and `ErrUnavailable` through a fault-injection wrapper, an `INIT` whose token names another mechanism's OID, an `INIT` whose token lacks the `0x60` tag, and a `CONTINUE_INIT` naming an established context each answered by an accepted `rpc_gss_init_res` with a NULL handle and token, carrying `GSS_S_FAILURE`, `GSS_S_DEFECTIVE_TOKEN`, `GSS_S_FAILURE`, `GSS_S_BAD_MECH`, `GSS_S_DEFECTIVE_TOKEN` and `GSS_S_NO_CONTEXT` in that order, with no context added, no guest call served, the connection-state pool's reserved bytes back to their value before the call, and the established context still answering; a reconnect on a new TCP connection keeps its context | test row | RFC 21 §13 (§10 context table *(1 node)*) | T13.5 |
-| R35 | "§6.3 `MNT` on a Kerberos-only share"'s `sec=krb5` step: a `GETATTR` with the handle an `AUTH_SYS` `MNT` returned, over `sec=krb5`, answered | test row | RFC 21 §13 (§6.3 `MNT` on a Kerberos-only share *(1 node)*) | T13.7 |
-| R36 | "§8.1 privilege"'s Kerberos steps: over Kerberos as the `admin` principal, `chown` of another user's file and a read of a mode-0600 file of another user both succeed; on a `sec=krb5` export, a principal the mapping links to uid 0 restores other owners with `no_root_squash`, and with `root_squash` is squashed and refused `NFS4ERR_PERM` | test row | RFC 21 §13 (§8.1 privilege *(1 node)*), §8.1 | T13.7 |
+| R35 | "§6.3 `MNT` on a Kerberos-only share"'s `sec=krb5` step: a `GETATTR` with the handle an `AUTH_SYS` `MNT` returned, over `sec=krb5`, answered | test row | RFC 21 §13 (§6.3 `MNT` on a Kerberos-only share *(1 node)*) | T13.7a |
+| R36 | "§8.1 privilege"'s Kerberos steps: over Kerberos as the `admin` principal, `chown` of another user's file and a read of a mode-0600 file of another user both succeed; on a `sec=krb5` export, a principal the mapping links to uid 0 restores other owners with `no_root_squash`, and with `root_squash` is squashed and refused `NFS4ERR_PERM` | test row | RFC 21 §13 (§8.1 privilege *(1 node)*), §8.1 | T13.7b |
 | R37 | "expiry": over `sec=krb5`, a context kept open past its ticket's `Expires` has its next request refused with the expired-credential answer | test row | RFC 18 §10 (expiry), §3.1 | T13.5, T13.8 |
 | R38 | "disable takes effect"'s GSS half: bob's NFS GSS context, one call a cache hit; disable bob; before the `State` is applied the next call is served; once applied, every call refused | test row | RFC 18 §10 (disable takes effect), §3.7 | T13.8 |
 | R39 | The NFS handshake end to end over loopback, driven by `gss`'s Kerberos initiator, which the package carries for tests only: the context's `Identity` asserted, and every authenticator error the logon failure, never a guest session | test row | RFC 20 §4.4 (tested without a domain) | T13.5 |
@@ -530,7 +530,7 @@ pkg/vfs/vfstest/memory/
 internal/adapter/nfs/
   nfs.go                  T13.5  the clock to protocol.New
   export_test.go          T13.5  an adapter on a test clock
-  nfs_gss_test.go         T13.5, T13.6, T13.7  loopback rows
+  nfs_gss_test.go         T13.5, T13.6, T13.7a, T13.7b  loopback rows
   wire/
     gss.go                T13.2  the credential and its encoder, rpc_gss_init_arg and _res, the integrity and privacy bodies, the auth_stat values, MAXSEQ
     fuzz_test.go          T13.2  FuzzGSSCred
@@ -540,8 +540,8 @@ internal/adapter/nfs/
     gss_test.go           T13.4, T13.5, T13.6
     stages.go             T13.5  checkAuth leaves RPCSEC_GSS to the stage; Route builds its Identity
     replay.go             T13.5  the key of a GSS call (D7)
-    errors.go             T13.7  ErrExpired, ErrNotNegotiated, ErrNoSession, ErrNoTree
-  ops/v4/errors.go        T13.7  ErrExpired
+    errors.go             T13.7a ErrExpired, ErrNotNegotiated, ErrNoSession, ErrNoTree
+  ops/v4/errors.go        T13.7a ErrExpired
 internal/adapter/adaptertest/
   nfsclient/gss.go        T13.5  INIT and calls at krb5; T13.6  krb5i, krb5p
   imports_test.go         T13.9  gss's clause: no protocol package, no identity component; NFS and SMB may import it
@@ -914,7 +914,7 @@ test/pcap-corpus/
     func (c *Client) DoGSS(ctx context.Context, g *GSS, svc uint32, call Call) (Reply, error) // next sequence number; the reply's verifier checked
     func (g *GSS) Encode(call Call, proc, svc, seq uint32) []byte                            // one call's bytes, for a test to alter and Send
     ```
-  - Consumed by T13.6, T13.7, T13.8, E16's `e2e/kerberos` rows and E14's scripts under Kerberos.
+  - Consumed by T13.6, T13.7a, T13.7b, T13.8, E16's `e2e/kerberos` rows and E14's scripts under Kerberos.
 - **Acceptance criteria:**
   - An `INIT` with a ticket of `identitytest.Realm` for `nfs/` answers a handle, the window 128 and
     an AP-REP the initiator accepts; a `GETATTR` at `krb5` then reaches its handler with `Ticket`,
@@ -1052,7 +1052,7 @@ test/pcap-corpus/
   sequence number is the credential's, and leaving `Args` the plain arguments; `Wrap` appending the
   checksum or sealing the results in place; `HeaderCodec.ReplyLen` growing by the service's overhead, at `krb5p` `gss.WrapHeadroom` and `WrapTailroom`;
   the refusal of a failed check as `GARBAGE_ARGS` with the request's sequence number signed and
-  nothing sealed (R24). `nfsclient`'s `DoGSS` at both services. Consumed by T13.7 and E16.
+  nothing sealed (R24). `nfsclient`'s `DoGSS` at both services. Consumed by T13.7a, T13.7b and E16.
 - **Acceptance criteria:**
   - Calls at `krb5i` and `krb5p` reach the handler with `Integrity` and `Privacy`, and their replies
     verify and unseal at the client.
@@ -1077,12 +1077,13 @@ test/pcap-corpus/
   `adaptertest.CheckLeaks`. No test double.
 - **Rules:** rule 4, the allocation check and `CheckLeaks`; rule 8, the captured calls.
 
-### T13.7 The rows a Kerberos caller meets
+### T13.7a The rows a Kerberos caller meets: the error tables and NFSv3
 
-**Subtask T13.7 estimate: 2.75 man-days.**
+**Subtask T13.7a estimate: 1.75 man-days.**
 
-- **Track:** B. **Depends on:** T13.6, E4's T4.4 and T4.6, E5's T5.1, T5.4, T5.5, T5.8, T7.2, T11.1.
-- **Covers:** R19, R29, R30, R35, R36.
+- **Track:** B. **Depends on:** T13.6, E4's T4.4 and T4.6, T7.2, T11.1. Nothing of NFSv4's
+  namespace or data path: T13.7b holds the rows that need it.
+- **Covers:** R29 (its NFSv3 half), R30, R35.
 - **Deliverables:**
   - `protocol.ErrorTable`'s rows for `ErrExpired`, `ErrNotNegotiated`, `ErrNoSession` and
     `ErrNoTree` in the NFSv3, MOUNT, NLM and NSM tables, and `ErrExpired` in `ops/v4/errors.go`, as
@@ -1090,31 +1091,43 @@ test/pcap-corpus/
     one RFC 21 pull request (§9).
   - Loopback rows in `nfs_gss_test.go`, on `memory.New` with users holding Kerberos names of
     `identitytest.Realm`: §13's §6.3 `sec=krb5` step, after E4's `AUTH_SYS` `MNT`; a `krb5` call on
-    a share whose `MinProtection` is `Integrity`, over NFSv3 and NFSv4.0, and the same at `krb5i`;
-    §8.1's Kerberos steps over NFSv4.0, `tar xpf` replaced by a `CREATE` and a `SETATTR` of `owner`
-    to another principal, the kernel's run being E16's, and `root@REALM` linked to nothing, which
-    gets no privilege; `AUTH_SYS` calls interleaved with `krb5` calls on one connection to a share
-    requiring `Ticket` (D1).
-  - Consumed by E16's totality test and `e2e/kerberos`.
+    a share whose `MinProtection` is `Integrity` over NFSv3, and the same at `krb5i`; `AUTH_SYS`
+    calls interleaved with `krb5` calls on one connection to a share requiring `Ticket` (D1).
+  - Consumed by T13.7b, E16's totality test and `e2e/kerberos`.
 - **Acceptance criteria:**
   - The `GETATTR` at `krb5` on the handle `MNT` returned over `AUTH_SYS` is served (R35).
-  - `krb5` below `Integrity` is `AUTH_TOOWEAK` over NFSv3 and `NFS4ERR_WRONGSEC` over NFSv4.0;
-    `krb5i` is served (R29).
-  - As the `admin` principal, the `chown` and the read of the 0600 file succeed; as the principal
-    linked to root, the `SETATTR` of `owner` succeeds on an export with no squash and is
-    `NFS4ERR_PERM` with root squashed (R36); as `root@REALM` linked to nothing, the same `SETATTR`
-    is `NFS4ERR_PERM` (R19).
+  - `krb5` below `Integrity` is `AUTH_TOOWEAK` over NFSv3; `krb5i` is served (R29).
   - On a share requiring `Ticket`, each `AUTH_SYS` NFS call (`GETATTR`, `CREATE`) between `krb5`
     calls on one connection is `AUTH_TOOWEAK` and each `krb5` call is served; `NULL`, and MOUNT's
     `MNT` and `EXPORT` over `AUTH_SYS`, are still served (RFC 21 §6.3) (R29, D1).
   - Each new row maps its error, `core`'s unmapped-error counter staying 0.
 - **Tests:** the loopback rows above, each against the reply a client decodes (catch a handle that
-  skips the minimum or refuses Kerberos, R35, a protection mapped one level up, R29, a privilege
-  decided in the adapter or lost on the way to resolution, R19, R36); the table cases per row, as
-  E3's `TestEachTableMapsCoresRefusals` holds them (catch a row missing, R30). Each ends with
-  `adaptertest.CheckLeaks`. No test double.
-- **Rules:** rule 9's `decision:` markers for D12; rule 14, `tar xpf` with a kernel client named for
-  E16.
+  skips the minimum or refuses Kerberos, R35, a protection mapped one level up, R29); the table
+  cases per row, as E3's `TestEachTableMapsCoresRefusals` holds them (catch a row missing, R30).
+  Each ends with `adaptertest.CheckLeaks`. No test double.
+- **Rules:** rule 9's `decision:` markers for D12.
+
+### T13.7b The rows a Kerberos caller meets: NFSv4.0
+
+**Subtask T13.7b estimate: 1 man-days.**
+
+- **Track:** B. **Depends on:** T13.7a, E5's T5.1, T5.4, T5.5 and T5.8.
+- **Covers:** R19, R29 (its NFSv4.0 half), R36.
+- **Deliverables:** loopback rows in `nfs_gss_test.go`, on T13.7a's realm and shares: a `krb5`
+  call on a share whose `MinProtection` is `Integrity` over NFSv4.0, and the same at `krb5i`;
+  §8.1's Kerberos steps over NFSv4.0, `tar xpf` replaced by a `CREATE` and a `SETATTR` of `owner`
+  to another principal, the kernel's run being E16's, and `root@REALM` linked to nothing, which
+  gets no privilege.
+- **Acceptance criteria:**
+  - `krb5` below `Integrity` is `NFS4ERR_WRONGSEC` over NFSv4.0; `krb5i` is served (R29).
+  - As the `admin` principal, the `chown` and the read of the 0600 file succeed; as the principal
+    linked to root, the `SETATTR` of `owner` succeeds on an export with no squash and is
+    `NFS4ERR_PERM` with root squashed (R36); as `root@REALM` linked to nothing, the same `SETATTR`
+    is `NFS4ERR_PERM` (R19).
+- **Tests:** the loopback rows above, each against the reply a client decodes (catch a protection
+  mapped one level up over NFSv4, R29, a privilege decided in the adapter or lost on the way to
+  resolution, R19, R36). Each ends with `adaptertest.CheckLeaks`. No test double.
+- **Rules:** rule 14, `tar xpf` with a kernel client named for E16.
 
 ### T13.8 RFC 18's rows on the composed node
 
@@ -1152,9 +1165,11 @@ flowchart TD
   E3(["E3: T3.1 to T3.4"]):::sync --> T13_5
   T13_5 --> C1(["after T13.5: krb5 contexts over loopback"]):::sync
   T13_5 --> T13_6["T13.6 krb5i and krb5p"]
-  T13_6 --> T13_7["T13.7 Rows a Kerberos caller meets"]
-  E11(["E11 T11.1 NLM and NSM tables"]):::sync --> T13_7
-  Eops(["E4: T4.4, T4.6; E5: T5.1, T5.4, T5.5, T5.8; E7: T7.2"]):::sync --> T13_7
+  T13_6 --> T13_7a["T13.7a Rows a Kerberos caller meets: tables and NFSv3"]
+  E11(["E11 T11.1 NLM and NSM tables"]):::sync --> T13_7a
+  Eops(["E4: T4.4, T4.6; E7: T7.2"]):::sync --> T13_7a
+  T13_7a --> T13_7b["T13.7b Rows a Kerberos caller meets: NFSv4.0"]
+  E5ops(["E5: T5.1, T5.4, T5.5, T5.8"]):::sync --> T13_7b
   T13_5 --> T13_8["T13.8 RFC 18's rows on the composed node"]
   S5(["S5 composed in-process node"]):::sync --> T13_8
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
@@ -1165,9 +1180,10 @@ client, and T13.2's, T13.9's, T13.12's and T13.3's vectors come from it. T13.2 f
 path. Then `gss`'s Kerberos side, S6c, built here (D14): T13.9, the package and the mechanism every
 later subtask and the RFC 22 implementation plan's epic 4 build on, then T13.10 and T13.11, which
 need only its `Context`, then T13.12 and T13.3, the per-message tokens. T13.4 needs only T13.9's
-`Context` and can run beside T13.10 to T13.3. T13.5 joins them; T13.6 and T13.7 finish that branch before T13.8, which waits for S5. E3's,
-E4's, E5's and E7's subtasks named in T13.5's and T13.7's dependencies land on other tracks well
-before track B reaches this epic.
+`Context` and can run beside T13.10 to T13.3. T13.5 joins them; T13.6 and T13.7a finish that branch before T13.8, which waits for S5. E3's,
+E4's and E7's subtasks named in T13.5's and T13.7a's dependencies land on other tracks
+before track B reaches them. T13.7b waits for E5's namespace and data path, track C's, so it
+comes last, after T13.8.
 
 ## 8. Suggested pull requests
 
@@ -1177,8 +1193,9 @@ before track B reaches this epic.
 | 2 | T13.9, T13.10, T13.11 | 5.25 | PR 1 | `gss`'s first commit: the Kerberos mechanism and its initiator, `Exchanges` and `Identity`, reviewed by `gss`'s owners for both adapters |
 | 3 | T13.12, T13.3 | 3.75 | PR 2 | RFC 4121's per-message tokens; RFC 20 §4.4's change is already in (#6239) |
 | 4 | T13.4, T13.5 | 8.25 | PR 1, PR 3 | the table and the stage that drives it: Kerberos at `krb5` end to end |
-| 5 | T13.6, T13.7 | 5.75 | PR 4 | integrity and privacy, and the rows that need them, with the RFC 21 §11.5 change |
+| 5 | T13.6, T13.7a | 4.75 | PR 4 | integrity and privacy, and the rows that need them, with the RFC 21 §11.5 change |
 | 6 | T13.8 | 1.5 | PR 4, S5 | RFC 18's rows on the composed node |
+| 7 | T13.7b | 1 | PR 5, E5's T5.1, T5.4, T5.5, T5.8 | the NFSv4.0 rows, once E5 serves them |
 
 A suggestion only: one pull request per subtask works as well; T13.4 can open beside PR 3 once PR 2
 has merged, and PR 6 beside PR 5.
@@ -1258,7 +1275,7 @@ Assumptions on other plans, and what is settled with the other epics' documents:
 2. Settled with E8's document: its T8.5 writes `ErrNotNegotiated`, `ErrNoSession` and `ErrNoTree`
    in NFSv4's members' table by its D6 (`NFS4ERR_OP_NOT_IN_SESSION` for `ErrNoSession`, the fault for
    the other two); E3's §1.2 gave all four to "E8 and E13", and this epic writes `ErrExpired` in
-   every table and the three in the NFSv3, MOUNT, NLM and NSM tables (T13.7).
+   every table and the three in the NFSv3, MOUNT, NLM and NSM tables (T13.7a).
 3. Settled by D14: T13.9's Kerberos initiator in `gsstest` exposes the context it sets up, so
    T13.12 and T13.3 give it the initiator's `MIC`, `VerifyMIC`, `Wrap` and `Unwrap`.
 4. S5's `nodetest` takes a keytab as `identity.keytab` and an injected clock that the identity
