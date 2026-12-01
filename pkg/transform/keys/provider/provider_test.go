@@ -967,8 +967,8 @@ func TestATransientFailureBesideACachedKeyMarksNothing(t *testing.T) {
 		t.Fatalf("Get: %v", err)
 	}
 	f.p.kf.aead = failingOpen{f.p.kf.aead}
-	if got, _, err := f.p.serve(ctx, ns, set, stale); err != nil || !bytes.Equal(got, key32(1)) {
-		t.Fatalf("serve of the stale entry with unwraps failing = %x, %v; want the cached key", got, err)
+	if got, fp, err := f.p.serve(ctx, ns, set, stale); err != nil || !bytes.Equal(got, key32(1)) || fp != fingerprint(key32(1)) {
+		t.Fatalf("serve of the stale entry with unwraps failing = %x, %x, %v; want the cached key and its fingerprint", got, fp, err)
 	}
 	if got := f.p.Status().Unavailable; slices.Contains(got, id) {
 		t.Errorf("Status().Unavailable = %+v, want it without the served %+v", got, id)
@@ -978,10 +978,11 @@ func TestATransientFailureBesideACachedKeyMarksNothing(t *testing.T) {
 	}
 }
 
-// A record re-wrapped meanwhile, the same state and key under a fresh wrap,
-// is another record: a failed open of the entry the reload replaced is the
-// replaced record's, so nothing is logged or listed. A match on the state
-// alone, which takes the new record for the old, fails here.
+// A record rewritten meanwhile, the same state under a fresh wrap of another
+// key, is another record, whose key is cached: a failed open of the entry the
+// reload replaced is the replaced record's, so it is not served the other
+// record's key, and nothing is logged or listed. A match on the slot or the
+// state alone, which takes the new record for the old, fails here.
 func TestAFailureOfARewrappedRecordMarksNothing(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -999,9 +1000,12 @@ func TestAFailureOfARewrappedRecordMarksNothing(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 	stale := set[slot{row.Kind, row.ID}]
-	put(t, f.records, ns, wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1)))
-	if _, err := f.p.load(ctx, ns); err != nil { // the reload, a fresh wrap of the same key
+	put(t, f.records, ns, wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(2)))
+	if _, err := f.p.load(ctx, ns); err != nil { // the reload, a fresh wrap under the same ID
 		t.Fatalf("reload: %v", err)
+	}
+	if _, err := f.p.Get(ctx, id); err != nil { // caches the new record's key
+		t.Fatalf("Get of the new record: %v", err)
 	}
 	f.p.kf.aead = failingOpen{f.p.kf.aead}
 	if _, _, err := f.p.serve(ctx, ns, set, stale); !errors.Is(err, keys.ErrMaterialUnavailable) {
@@ -1012,5 +1016,45 @@ func TestAFailureOfARewrappedRecordMarksNothing(t *testing.T) {
 	}
 	if strings.Contains(log.String(), "key record cannot be served") {
 		t.Errorf("log %q, want nothing logged for a replaced record", log.String())
+	}
+}
+
+// A serve of an entry a reload replaced, which succeeds, settles nothing of
+// the installed record: that record's miss, a failed open, stays in Status.
+// A stale success that clears the installed record's miss fails here.
+func TestAStaleSuccessKeepsTheInstalledRecordsMiss(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx := context.Background()
+	ns := entity.NewNamespaceID()
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	put(t, f.records, ns, row)
+	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+
+	set, err := f.p.load(ctx, ns)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	stale := set[slot{row.Kind, row.ID}]
+	bad := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(2))
+	r, err := decodeKeyRecord(bad.Record)
+	if err != nil {
+		t.Fatalf("decode the record: %v", err)
+	}
+	r.fingerprint = fingerprint(key32(3)) // opens, but to another key than recorded
+	bad.Record = r.encode()
+	put(t, f.records, ns, bad)
+	if _, err := f.p.load(ctx, ns); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if _, err := f.p.Get(ctx, id); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("Get of the record that does not serve = %v, want ErrMaterialUnavailable", err)
+	}
+	if _, _, err := f.p.serve(ctx, ns, set, stale); err != nil {
+		t.Fatalf("serve of the replaced entry: %v", err)
+	}
+	if got := f.p.Status().Unavailable; !slices.Contains(got, id) {
+		t.Errorf("Status().Unavailable = %+v, want it to keep %+v: the installed record still fails", got, id)
 	}
 }

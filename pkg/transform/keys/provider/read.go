@@ -405,9 +405,11 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 		clear(cur.key) // a concurrent serve's, which readers only copy under the lock
 		cur.key, cur.fp, cur.failing = key, fp, false
 		key = bytes.Clone(key)
+		// Settled under cache.mu, as a miss is recorded, and only for the
+		// installed record: a replaced one's success says nothing of it.
+		p.misses.settle(id)
 	}
 	p.cache.mu.Unlock()
-	p.misses.settle(id)
 	return key, fp, nil
 }
 
