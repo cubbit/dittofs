@@ -41,12 +41,13 @@ mkdir -p /cache/downloads/apt/partial /cache/downloads/apt-lists/partial
 echo 'Dir::Cache::Archives "/cache/downloads/apt"; Dir::State::Lists "/cache/downloads/apt-lists";' >/etc/apt/apt.conf.d/99cache
 rm -f /etc/apt/apt.conf.d/docker-clean
 
-# Tools: SMB and NFS clients, rclone for S3, libnfs's nfs-io example (for NFS deletes) built from its
-# sha256-checked source, and the scenario tools in lib/tools, the C ones built here. The packages
-# are downloaded (-d) before anything installs, so a failed try leaves nothing half installed.
-# apt-updated dates the last update, since apt dates each list as the mirror does. autoclean then
-# drops the packages the lists no longer offer, so superseded versions don't pile up in the cache.
-TOOLS=(ca-certificates curl jq rclone smbclient libnfs-utils libnfs-dev libsmb2-dev libc6-dev tcc)
+# Tools: SMB and NFS clients, rclone for S3, openssl for its certificate, libnfs's nfs-io example
+# (for NFS deletes) built from its sha256-checked source, and the scenario tools in lib/tools, the C
+# ones built here. The packages are downloaded (-d) before anything installs, so a failed try leaves
+# nothing half installed. apt-updated dates the last update, since apt dates each list as the
+# mirror does. autoclean then drops the packages the lists no longer offer, so superseded versions
+# don't pile up in the cache.
+TOOLS=(ca-certificates curl jq openssl rclone smbclient libnfs-utils libnfs-dev libsmb2-dev libc6-dev tcc)
 test -n "$(find /cache/downloads -maxdepth 1 -name apt-updated -mmin -1440)" && apt-get install -d -y -qq --no-install-recommends "${TOOLS[@]}" >/dev/null || { apt-get update -qq; touch /cache/downloads/apt-updated; }
 apt-get install -y -qq --no-install-recommends "${TOOLS[@]}" >/dev/null
 apt-get autoclean -qq
@@ -88,9 +89,13 @@ cd /src
 CGO_ENABLED=0 GOFLAGS=-buildvcs=false GOMODCACHE=/cache/go/mod GOCACHE=/cache/go/build /opt/go/usr/local/go/bin/go build -overlay /tmp/keygen/overlay.json -o /usr/local/bin/ ./cmd/dfs ./cmd/dfsctl ./cmd/scenario-keygen
 cd /
 
-# A local S3 (SeaweedFS, run by s3 start) with bucket dittofs. rclone reaches it as s3:, and DittoFS
-# stores through dfs-store, with the credential in /etc/dittofs-s3.credential.
-export RCLONE_CONFIG_S3_TYPE=s3 RCLONE_CONFIG_S3_PROVIDER=SeaweedFS RCLONE_CONFIG_S3_ENDPOINT=http://127.0.0.1:9000 RCLONE_CONFIG_S3_ACCESS_KEY_ID=test RCLONE_CONFIG_S3_SECRET_ACCESS_KEY=test-secret RCLONE_LOG_LEVEL=ERROR
+# A local S3 (SeaweedFS, run by s3 start) with bucket dittofs, over TLS, as a remote store's endpoint
+# is https: SeaweedFS serves a throwaway self-signed certificate for 127.0.0.1, which rclone takes
+# as its CA and dfs-store as the store's trust roots. rclone reaches it as s3:, and DittoFS stores
+# through dfs-store, with the credential in /etc/dittofs-s3.credential.
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+    -keyout /etc/dittofs-s3-key.pem -out /etc/dittofs-s3-cert.pem
+export RCLONE_CONFIG_S3_TYPE=s3 RCLONE_CONFIG_S3_PROVIDER=SeaweedFS RCLONE_CONFIG_S3_ENDPOINT=https://127.0.0.1:9000 RCLONE_CA_CERT=/etc/dittofs-s3-cert.pem RCLONE_CONFIG_S3_ACCESS_KEY_ID=test RCLONE_CONFIG_S3_SECRET_ACCESS_KEY=test-secret RCLONE_LOG_LEVEL=ERROR
 echo '{"identities":[{"name":"test","credentials":[{"accessKey":"test","secretKey":"test-secret"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' >/tmp/seaweedfs-identities.json
 mkdir /tmp/seaweedfs
 s3 start
