@@ -9,6 +9,9 @@ set -euo pipefail
 # (a script, a doc: any test may read it), more than a push wants to wait for,
 # so the hook picks the changed Go packages itself and passes --packages.
 #
+# Pushes from worktrees of one clone test one at a time, with 2 packages at
+# once and GOMAXPROCS=4; a second push waits for the first.
+#
 # Skip entirely: git push --no-verify, or DITTOFS_SKIP_PREPUSH=1.
 
 if [ -n "${DITTOFS_SKIP_PREPUSH:-}" ]; then
@@ -61,6 +64,27 @@ fail() {
     echo "pre-push: $1 failed. 'git push --no-verify' skips." >&2
     exit 1
 }
+
+# One hook runs its tests at a time on this clone, and each runs narrow: many
+# worktrees push from one machine, and overlapping -race runs at Go's default
+# width saturate it. The lock is a directory in the common git dir, which every
+# worktree shares; mkdir is atomic, and a lock whose holder is gone is taken over.
+# ponytail: two hooks that find the same dead holder at once may both take
+# over and run side by side; use flock if that overlap is ever seen.
+LOCK="$(git rev-parse --git-common-dir)/prepush.lock"
+until mkdir "$LOCK" 2>/dev/null; do
+    holder=$(cat "$LOCK/pid" 2>/dev/null || true)
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+        rm -rf "$LOCK"
+        continue
+    fi
+    echo "pre-push: waiting for the push of pid ${holder:-?} to finish its tests" >&2
+    sleep 5
+done
+echo $$ > "$LOCK/pid"
+trap 'rm -rf "$LOCK"' EXIT
+export GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=2"
+export GOMAXPROCS="${GOMAXPROCS:-4}"
 
 # Go decides what is left to test. A package the branch deletes, or one whose
 # files all need a build tag (e2e, kerberos), has nothing to build and is
