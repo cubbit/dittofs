@@ -1179,6 +1179,136 @@ func (x *AttrRequest) IsZero() bool {
 	return x.Request == [3]uint32{}
 }
 
+func (x *Exports) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *Exports) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(Exports)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *Exports) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Nodes = nil
+	for i0 := 0; d.Next(i0, 4, 12); i0++ {
+		x.Nodes = append(x.Nodes, ExportNode{})
+		x.Nodes[i0].decodeXDR(d, v)
+	}
+}
+
+func (x *Exports) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.List(len(x.Nodes), 4)
+	for i0 := range x.Nodes {
+		e.Bool(true)
+		x.Nodes[i0].encodeXDR(e, out, v)
+	}
+	e.Bool(false)
+}
+
+func (*Exports) MaxWire(v uint32) int {
+	n := 0
+	n += 4 + 4*(4+(*ExportNode)(nil).MaxWire(v))
+	return n
+}
+
+func (x *Exports) IsZero() bool {
+	return len(x.Nodes) == 0
+}
+
+func (x *ExportNode) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *ExportNode) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(ExportNode)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *ExportNode) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Dir = d.String(1024)
+	x.Groups = nil
+	for i0 := 0; d.Next(i0, 3, 8); i0++ {
+		x.Groups = append(x.Groups, GroupNode{})
+		x.Groups[i0].decodeXDR(d, v)
+	}
+}
+
+func (x *ExportNode) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.String(x.Dir, 1024)
+	e.List(len(x.Groups), 3)
+	for i0 := range x.Groups {
+		e.Bool(true)
+		x.Groups[i0].encodeXDR(e, out, v)
+	}
+	e.Bool(false)
+}
+
+func (*ExportNode) MaxWire(v uint32) int {
+	n := 1028
+	n += 4 + 3*(4+(*GroupNode)(nil).MaxWire(v))
+	return n
+}
+
+func (x *ExportNode) IsZero() bool {
+	return x.Dir == "" &&
+		len(x.Groups) == 0
+}
+
+func (x *GroupNode) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *GroupNode) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(GroupNode)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *GroupNode) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Name = d.String(255)
+}
+
+func (x *GroupNode) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.String(x.Name, 255)
+}
+
+func (*GroupNode) MaxWire(v uint32) int {
+	return 260
+}
+
+func (x *GroupNode) IsZero() bool {
+	return x.Name == ""
+}
+
 func (x *Sample) DecodeWire(b []byte, v uint32) (int, error) {
 	d := wire.Decoder{B: b}
 	x.decodeXDR(&d, v)

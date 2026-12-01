@@ -1,0 +1,12 @@
+# test/pcap-corpus/nfs3/reference.pcap, frame 8: knfsd's reply to MOUNT's EXPORT past its
+# 24-byte RPC reply header, as knfsd-nfs3-nfs3-mount-export-reply holds it: exports, a linked
+# list of exportnode, each with its linked list of groupnode (RFC 1813 Appendix I, RFC 4506
+# 4.19).
+00000001                               # an exportnode follows
+0000001d 2f746d70 2f6e6673 2d726563    # ex_dir, dirpath<1024>: 29 bytes,
+6f72642e 65426f57 617a2f65 78706f72    # "/tmp/nfs-record.eBoWaz/export",
+74000000                               # 3 bytes of padding
+00000001                               # a groupnode follows
+00000009 3132372e 302e302e 31000000    # gr_name, name<255>: "127.0.0.1", 3 bytes of padding
+00000000                               # no groupnode follows
+00000000                               # no exportnode follows

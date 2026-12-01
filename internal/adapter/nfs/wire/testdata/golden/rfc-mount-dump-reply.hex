@@ -1,0 +1,9 @@
+# The reply to rfc-mount-dump-call from a server keeping no mount table, written from RFC 1813
+# Appendix I and RFC 5531 section 9: DUMP's result, mountlist, carries no status, and an empty
+# list is the FALSE that ends it (RFC 4506 4.19).
+00000102  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+00000000  # mountlist: no mountbody follows

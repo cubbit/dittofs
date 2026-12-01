@@ -24,7 +24,7 @@ func TestNLMsTableMapsEveryServiceError(t *testing.T) {
 	)
 	d := leakChecked(t)
 	h := handlers(d)
-	ts := tables(h)
+	ts := tables(d, h)
 	if _, taken := ts.NLM.Ops[lock]; taken {
 		t.Fatalf("NLM's table holds a row at %d: pick a code no row holds", lock)
 	}

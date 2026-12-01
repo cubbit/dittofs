@@ -285,7 +285,10 @@ func (g *get) bodies(r io.Reader, c remote.Chunk, want []remote.ChunkRange, body
 // is the chunk's and the read goes on; unavailable material, which the chain
 // reports for material unknown to the provider too, ends the read. The ctx's
 // error ends it too, yielded with req, the Get's. Any other decode error is
-// the body's, ErrCorrupt (RFC 4 §4.8, RFC 5 §2.7).
+// the body's, ErrCorrupt (RFC 4 §4.8, RFC 5 §2.7). The chain's error names
+// the transform at fault, so it is logged here and the error yielded carries
+// only its sentinel: nothing above the codec learns which transforms a store
+// runs (RFC 5 §2.7).
 func (g *get) chunk(req remote.Chunk, hash [32]byte, body []byte, listed []transform.Encoded) bool {
 	s := g.s
 	start := time.Now()
@@ -303,15 +306,17 @@ func (g *get) chunk(req remote.Chunk, hash [32]byte, body []byte, listed []trans
 		g.yield(req, g.ctx.Err())
 		return false
 	case errors.Is(err, keys.ErrMaterialDestroyed):
-		return g.yield(c, fmt.Errorf("codec: block %x: %w", g.name, err))
+		g.s.log.Debug("a body's material is destroyed", "block", fmt.Sprintf("%x", g.name), "err", err)
+		return g.yield(c, fmt.Errorf("codec: block %x: %w", g.name, keys.ErrMaterialDestroyed))
 	case errors.Is(err, keys.ErrMaterialUnavailable):
 		// ponytail: unknown material is returned as unavailable but raises
 		// no configuration health condition naming its ID (RFC 5 §2.7).
 		// Raise one when the codec gains a health sink.
-		g.yield(c, fmt.Errorf("codec: block %x: %w", g.name, err))
+		g.s.log.Debug("a body's material is unavailable", "block", fmt.Sprintf("%x", g.name), "err", err)
+		g.yield(c, fmt.Errorf("codec: block %x: %w", g.name, keys.ErrMaterialUnavailable))
 		return false
 	case err != nil:
-		return g.fail(c, "malformed", fmt.Errorf("codec: block %x: a body that does not decode: %v: %w", g.name, err, remote.ErrCorrupt))
+		return g.fail(c, "malformed", fmt.Errorf("codec: block %x: a body that does not decode: %w", g.name, remote.ErrCorrupt), "cause", err)
 	case id != hash:
 		return g.fail(c, "hash", fmt.Errorf("codec: block %x: a chunk that does not match its hash %x: %w", g.name, hash, remote.ErrCorrupt))
 	}
@@ -321,11 +326,11 @@ func (g *get) chunk(req remote.Chunk, hash [32]byte, body []byte, listed []trans
 	return g.yield(c, nil)
 }
 
-// fail counts and logs a verification failure of kind, then yields err, and
-// reports whether the read goes on.
-func (g *get) fail(c remote.Chunk, kind string, err error) bool {
+// fail counts and logs a verification failure of kind, with attrs, then
+// yields err, and reports whether the read goes on.
+func (g *get) fail(c remote.Chunk, kind string, err error, attrs ...any) bool {
 	g.s.rec.VerifyFailed(kind)
-	g.s.log.Warn("a block failed verification", "block", fmt.Sprintf("%x", g.name), "kind", kind, "err", err)
+	g.s.log.Warn("a block failed verification", append([]any{"block", fmt.Sprintf("%x", g.name), "kind", kind, "err", err}, attrs...)...)
 	return g.yield(c, err)
 }
 
