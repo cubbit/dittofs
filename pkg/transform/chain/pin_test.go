@@ -443,7 +443,7 @@ func TestEncodeRefusesADeclinedEncryptStageInAnEncryptingNamespace(t *testing.T)
 			t.Fatalf("Pin of namespace %s: %v", tc.ns, err)
 		}
 		body, _, err := a.Encode(ctx, nil, hash, []byte("chunk"))
-		refused := err != nil && body == nil && strings.Contains(err.Error(), "declined a chunk")
+		refused := err != nil && body == nil && errors.Is(err, transform.ErrEncryptDeclined)
 		if tc.refused != refused || !tc.refused && err != nil {
 			t.Errorf("Encode of a declined chunk in namespace %s = %x, %v; want refused %v", tc.ns, body, err, tc.refused)
 		}

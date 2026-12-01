@@ -46,7 +46,8 @@ type KeyRecords interface {
 	// error from fn ends the call with that error and writes nothing.
 	Update(ctx context.Context, ns entity.NamespaceID, fn func(seq uint64, rows []Row) (uint64, []Row, error)) error
 	// RaiseWrapCount adds n to masterKeyFP's wrap count if the sum stays at most
-	// limit, and reports whether it did.
+	// limit, and reports whether it did. It refuses a masterKeyFP that is not
+	// 32 bytes.
 	RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error)
 	// Namespaces returns every namespace whose namespace record names the
 	// remote store, and every namespace holding a key record whose namespace

@@ -65,7 +65,7 @@ func (a *attempt) Encode(ctx context.Context, dst []byte, hash [32]byte, plain [
 		}
 		if !enc.Applied {
 			if t.Stage() == transform.StageEncrypt && a.c.encrypts(a.ns) {
-				return nil, nil, fmt.Errorf("chain: transform %#04x declined a chunk of namespace %s, which encrypts, so its body would be refused on read", t.ID(), a.ns)
+				return nil, nil, fmt.Errorf("chain: transform %#04x, namespace %s: %w", t.ID(), a.ns, transform.ErrEncryptDeclined)
 			}
 			// A declined chunk passes on unchanged, so its bytes out are
 			// its bytes in.

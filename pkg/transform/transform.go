@@ -175,3 +175,7 @@ var (
 // ErrNoEncryptStage is Chain.Pin's refusal of a chain with no encrypt stage in
 // a namespace that encrypts: the configuration's fault, which no retry clears.
 var ErrNoEncryptStage = errors.New("transform: chain has no encrypt stage")
+
+// ErrEncryptDeclined is an encrypt stage declining a chunk of a namespace that
+// encrypts: Attempt.Encode fails the put, since Decode requires the stage there.
+var ErrEncryptDeclined = errors.New("transform: encrypt stage declined a chunk")

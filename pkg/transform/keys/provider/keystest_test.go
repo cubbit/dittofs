@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -397,6 +398,7 @@ func TestConcurrentCurrentAndGet(t *testing.T) {
 func encodings(secret []byte) map[string]string {
 	q := strconv.Quote(string(secret))
 	qq := strconv.Quote(q[1 : len(q)-1])
+	j, _ := json.Marshal(string(secret))
 	return map[string]string{
 		"raw":               string(secret),
 		"hex":               hex.EncodeToString(secret),
@@ -412,6 +414,9 @@ func encodings(secret []byte) map[string]string {
 		// text's quotes.
 		"quoted":       q[1 : len(q)-1],
 		"quoted twice": qq[1 : len(qq)-1],
+		// slog's JSONHandler escapes a string, and writes each invalid
+		// UTF-8 byte as U+FFFD, as encoding/json does.
+		"JSON-escaped": string(j[1 : len(j)-1]),
 	}
 }
 
@@ -449,9 +454,10 @@ func TestPlantedKeyNeverLeaks(t *testing.T) {
 	}
 	dataKey, chunkingKey := plant(), plant()
 
-	var log bytes.Buffer
+	var log, jsonLog bytes.Buffer
 	records := &countedIDs{faultyLoad: &faultyLoad{Records: keystest.NewRecords()}}
-	deps := Deps{Records: records, Rand: rand.Reader, Logger: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	level := &slog.HandlerOptions{Level: slog.LevelDebug}
+	deps := Deps{Records: records, Rand: rand.Reader, Logger: slog.New(slog.NewMultiHandler(slog.NewTextHandler(&log, level), slog.NewJSONHandler(&jsonLog, level)))}
 	ctx := context.Background()
 	p, err := New(ctx, Config{KeyFile: path, Passphrase: passphrase}, deps)
 	if err != nil {
@@ -538,7 +544,7 @@ func TestPlantedKeyNeverLeaks(t *testing.T) {
 		t.Fatalf("Status = %+v, want unavailable and unknown material to search", st)
 	}
 
-	places := map[string]string{"the log": log.String(), "Status": fmt.Sprintf("%+v %#v", st, st)}
+	places := map[string]string{"the log": log.String(), "the JSON log": jsonLog.String(), "Status": fmt.Sprintf("%+v %#v", st, st)}
 	for i, err := range errs {
 		places[fmt.Sprintf("error %d", i)] = fmt.Sprintf("%v %+v %#v", err, err, err)
 	}

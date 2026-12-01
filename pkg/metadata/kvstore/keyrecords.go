@@ -298,9 +298,13 @@ func deletedWithKeys(r kv.Reader) ([]entity.NamespaceID, error) {
 }
 
 // RaiseWrapCount adds n to masterKeyFP's wrap count if the sum stays at most
-// limit, and reports whether it did. The count is read tracked, so two raises
+// limit, and reports whether it did; it refuses a fingerprint that is not 32
+// bytes. The count is read tracked, so two raises
 // that race conflict and the loser runs again on the winner's count.
 func (k KeyRecords) RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error) {
+	if len(masterKeyFP) != 32 {
+		return false, fmt.Errorf("kvstore: a %d-byte master key fingerprint, want 32", len(masterKeyFP))
+	}
 	key := wrapCountKey(masterKeyFP)
 	var raised bool
 	err := k.s.kv.Update(ctx, func(tx kv.Txn) error {
