@@ -16,8 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"lukechampine.com/blake3"
-
+	"github.com/cubbit/dittofs/internal/blake3"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
@@ -41,25 +40,30 @@ var (
 const nameContext = "dittofs content-defined block name v2"
 
 // chunkIDUnder is RFC 2 §4.1's chunk ID: BLAKE3 keyed by the chunk-ID key.
+// The hasher lives on the stack, so a test measuring the codec's allocations
+// counts none of the derivation's.
 func chunkIDUnder(key [32]byte, plain []byte) [32]byte {
-	h := blake3.New(32, key[:])
-	_, _ = h.Write(plain) // a hash never fails a write
-	return [32]byte(h.Sum(nil))
+	var h blake3.Hasher
+	h.InitKeyed(&key)
+	h.Write(plain)
+	return h.Sum256()
 }
 
 // nameUnder is RFC 2 §4.2's block name: BLAKE3's derive-key mode over
-// len(scope) ‖ scope ‖ nonce ‖ len(chain) ‖ chain ‖ the chunk IDs.
+// len(scope) ‖ scope ‖ nonce ‖ len(chain) ‖ chain ‖ the chunk IDs, written to
+// a hasher on the stack.
 func nameUnder(scope [16]byte, nonce [16]byte, chainID [32]byte, ids [][32]byte) remote.Name {
-	m := append([]byte{byte(len(scope))}, scope[:]...)
-	m = append(m, nonce[:]...)
-	m = append(m, byte(len(chainID)))
-	m = append(m, chainID[:]...)
+	var h blake3.Hasher
+	h.InitDeriveKey(nameContext)
+	h.Write([]byte{byte(len(scope))})
+	h.Write(scope[:])
+	h.Write(nonce[:])
+	h.Write([]byte{byte(len(chainID))})
+	h.Write(chainID[:])
 	for _, id := range ids {
-		m = append(m, id[:]...)
+		h.Write(id[:])
 	}
-	var out remote.Name
-	blake3.DeriveKey(out[:], nameContext, m)
-	return out
+	return h.Sum256()
 }
 
 func testChunkID(plain []byte) [32]byte { return chunkIDUnder(testKey, plain) }
