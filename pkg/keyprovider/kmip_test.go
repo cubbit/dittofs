@@ -38,12 +38,16 @@ func TestKMIP_ConfigValidation(t *testing.T) {
 		{"missing key_uid", Config{Kind: KindKMIP, Endpoint: "host:5696", ClientCert: "/a", ClientKey: "/b"}},
 		{"missing client cert", Config{Kind: KindKMIP, Endpoint: "host:5696", KeyUID: "x", ClientKey: "/b"}},
 		{"missing client key", Config{Kind: KindKMIP, Endpoint: "host:5696", KeyUID: "x", ClientCert: "/a"}},
+		{"missing server CA", Config{Kind: KindKMIP, Endpoint: "host:5696", KeyUID: "x", ClientCert: "/a", ClientKey: "/b"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := newKMIPProvider(context.Background(), tc.cfg)
 			if !errors.Is(err, ErrInvalidConfig) {
 				t.Fatalf("got %v, want ErrInvalidConfig", err)
+			}
+			if tc.name == "missing server CA" && !strings.Contains(err.Error(), "server_ca") {
+				t.Fatalf("newKMIPProvider with no server CA: error %v, want one naming server_ca", err)
 			}
 		})
 	}
@@ -72,7 +76,7 @@ func TestKMIP_StateDecisions(t *testing.T) {
 				err     error
 				refused bool
 			}{
-				{"current", currentKeyStateErr("uid-1", tc.state), tc.currentRefused},
+				{"current", currentKeyStateErr("uid-1", tc.state, nil), tc.currentRefused},
 				{"retired", retiredKeyStateErr("uid-1", tc.state), tc.retiredRefused},
 			} {
 				if got := d.err != nil; got != d.refused {
@@ -92,6 +96,20 @@ func TestKMIP_StateDecisions(t *testing.T) {
 	}
 }
 
+// A current key whose state read fails as a configuration error, such as an
+// answer under another UID, is refused as one; any other failure is not.
+func TestCurrentKeyStateReadErr(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	replyUID := fmt.Errorf("%w: GetAttributes response of key %s names UID %q", kmip.ErrReplyUID, "uid-1", "UID-1")
+	if err := currentKeyStateErr("uid-1", 0, replyUID); !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, kmip.ErrReplyUID) {
+		t.Fatalf("currentKeyStateErr with a state answered under another UID = %v, want ErrInvalidConfig wrapping ErrReplyUID", err)
+	}
+	dial := errors.New("kmip: dial 127.0.0.1:1: connection refused")
+	if err := currentKeyStateErr("uid-1", kmip14.StateActive, dial); errors.Is(err, ErrInvalidConfig) || !errors.Is(err, dial) {
+		t.Fatalf("currentKeyStateErr with a failed dial = %v, want the dial failure, not ErrInvalidConfig", err)
+	}
+}
+
 // A server CA file that holds no certificate is refused, not taken for the
 // system roots, and a client certificate that does not load is refused, each
 // naming what failed.
@@ -103,7 +121,7 @@ func TestBuildKMIPTLSConfig(t *testing.T) {
 		t.Fatalf("write empty file: %v", err)
 	}
 	cert, key := writeClientCert(t, dir)
-	if _, err := buildKMIPTLSConfig(Config{ClientCert: cert, ClientKey: key}); err != nil {
+	if _, err := buildKMIPTLSConfig(Config{ClientCert: cert, ClientKey: key, ServerCA: cert}); err != nil {
 		t.Fatalf("buildKMIPTLSConfig of a valid certificate: %v", err)
 	}
 	for _, tc := range []struct {
@@ -157,9 +175,13 @@ func writeClientCert(t *testing.T, dir string) (certPath, keyPath string) {
 // package's prefix or sentinel.
 func TestKMIPKeyErr(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	length := fmt.Errorf("%w: key %q has unexpected length 16", kmip.ErrKeyLength, "uid-1")
-	if err := kmipKeyErr(length); !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, kmip.ErrKeyLength) {
-		t.Fatalf("kmipKeyErr(wrong length) = %v, want ErrInvalidConfig wrapping ErrKeyLength", err)
+	length := fmt.Errorf("%w: key %q has unexpected length 16", kmip.ErrKeyShape, "uid-1")
+	if err := kmipKeyErr(length); !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, kmip.ErrKeyShape) {
+		t.Fatalf("kmipKeyErr(wrong length) = %v, want ErrInvalidConfig wrapping ErrKeyShape", err)
+	}
+	uid := fmt.Errorf("%w: GetAttributes response of key %s names UID %q", kmip.ErrReplyUID, "uid-1", "UID-1")
+	if err := kmipKeyErr(uid); !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, kmip.ErrReplyUID) {
+		t.Fatalf("kmipKeyErr(reply naming another UID) = %v, want ErrInvalidConfig wrapping ErrReplyUID", err)
 	}
 	other := errors.New("kmip: dial 127.0.0.1:1: connection refused")
 	err := kmipKeyErr(other)
@@ -174,22 +196,28 @@ func TestKMIPKeyErr(t *testing.T) {
 // state loads the key.
 func TestRetiredKMIPKey(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	length := fmt.Errorf("%w: key %q has unexpected length 16", kmip.ErrKeyLength, "uid-1")
+	length := fmt.Errorf("%w: key %q has unexpected length 16", kmip.ErrKeyShape, "uid-1")
+	replyUID := fmt.Errorf("%w: GetAttributes response of key %s names UID %q", kmip.ErrReplyUID, "uid-1", "UID-1")
 	for _, tc := range []struct {
-		name    string
-		state   kmip14.State
-		getErr  error
-		wantErr error
+		name     string
+		state    kmip14.State
+		stateErr error
+		getErr   error
+		wantErr  error
 	}{
-		{"destroyed", kmip14.StateDestroyed, nil, ErrKeyStateUnusable},
-		{"destroyed compromised", kmip14.StateDestroyedCompromised, nil, ErrKeyStateUnusable},
-		{"wrong length", kmip14.StateActive, length, ErrInvalidConfig},
-		{"compromised", kmip14.StateCompromised, nil, nil},
-		{"deactivated", kmip14.StateDeactivated, nil, nil},
+		{"destroyed", kmip14.StateDestroyed, nil, nil, ErrKeyStateUnusable},
+		{"destroyed compromised", kmip14.StateDestroyedCompromised, nil, nil, ErrKeyStateUnusable},
+		{"wrong length", kmip14.StateActive, nil, length, ErrInvalidConfig},
+		{"state answered under another UID", 0, replyUID, nil, ErrInvalidConfig},
+		{"compromised", kmip14.StateCompromised, nil, nil, nil},
+		{"deactivated", kmip14.StateDeactivated, nil, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := []byte{0xA7, 0xA7}
-			got, err := retiredKMIPKey("uid-1", tc.state, key, tc.getErr)
+			if tc.stateErr != nil {
+				key = nil
+			}
+			got, err := retiredKMIPKey("uid-1", tc.state, tc.stateErr, key, tc.getErr)
 			if tc.wantErr == nil {
 				if err != nil || !bytes.Equal(got, []byte{0xA7, 0xA7}) {
 					t.Fatalf("retiredKMIPKey in state %s: got %x, %v; want the key", tc.state, got, err)
@@ -199,7 +227,7 @@ func TestRetiredKMIPKey(t *testing.T) {
 			if !errors.Is(err, tc.wantErr) || got != nil {
 				t.Fatalf("retiredKMIPKey in state %s: got %x, %v; want no key and %v", tc.state, got, err, tc.wantErr)
 			}
-			if tc.getErr == nil && !bytes.Equal(key, []byte{0, 0}) {
+			if tc.stateErr == nil && tc.getErr == nil && !bytes.Equal(key, []byte{0, 0}) {
 				t.Fatalf("retiredKMIPKey in state %s left the refused key's material %x, want it zeroed", tc.state, key)
 			}
 		})
@@ -246,7 +274,7 @@ func TestKMIP_TimeoutMSReachesTransport(t *testing.T) {
 	start := time.Now()
 	_, err = newKMIPProvider(context.Background(), Config{
 		Kind: KindKMIP, Endpoint: ln.Addr().String(), KeyUID: "uid-1",
-		ClientCert: cert, ClientKey: key, TimeoutMS: int(timeout / time.Millisecond),
+		ClientCert: cert, ClientKey: key, ServerCA: cert, TimeoutMS: int(timeout / time.Millisecond),
 	})
 	elapsed := time.Since(start)
 	if err == nil {

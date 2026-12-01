@@ -1,6 +1,7 @@
 package keyprovider
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/cubbit/dittofs/internal/logger"
@@ -20,7 +21,10 @@ type retiredKeyLoader func(ref string) (masterKeyID string, key []byte, err erro
 // configured, and refusing to start would take every other share's data
 // offline with it. A reference that resolves to an id already in use is
 // a config error and does fail construction, because two keys claiming
-// one id makes which one Unwrap picks a coin toss.
+// one id makes which one Unwrap picks a coin toss. So does a load that
+// fails as a config error (ErrInvalidConfig), such as a key of the wrong
+// kind or a server answering under another UID, which no retry of the load
+// would change.
 func loadRetiredKeys(currentID string, refs []string, load retiredKeyLoader) (map[string][]byte, error) {
 	if len(refs) == 0 {
 		return nil, nil
@@ -28,6 +32,10 @@ func loadRetiredKeys(currentID string, refs []string, load retiredKeyLoader) (ma
 	retired := make(map[string][]byte, len(refs))
 	for _, ref := range refs {
 		masterKeyID, key, err := load(ref)
+		if errors.Is(err, ErrInvalidConfig) {
+			zeroKeys(retired)
+			return nil, fmt.Errorf("retired key %q: %w", ref, err)
+		}
 		if err != nil {
 			logger.Warn("retired master key unreadable, blocks wrapped under it cannot be decrypted",
 				"ref", ref, "error", err)

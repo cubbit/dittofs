@@ -42,6 +42,9 @@ func newKMIPProvider(ctx context.Context, cfg Config) (*kmipProvider, error) {
 	if cfg.ClientCert == "" || cfg.ClientKey == "" {
 		return nil, fmt.Errorf("%w: kmip client_cert and client_key required", ErrInvalidConfig)
 	}
+	if cfg.ServerCA == "" {
+		return nil, fmt.Errorf("%w: kmip server_ca required: the CA file that checks the server", ErrInvalidConfig)
+	}
 	tlsCfg, err := buildKMIPTLSConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -50,11 +53,8 @@ func newKMIPProvider(ctx context.Context, cfg Config) (*kmipProvider, error) {
 	client := kmip.NewClient(cfg.Endpoint, tlsCfg, time.Duration(cfg.TimeoutMS)*time.Millisecond)
 	// The state check runs before the Get so that key material the HSM has
 	// disowned is never pulled into this process at all.
-	state, err := client.State(ctx, cfg.KeyUID)
-	if err != nil {
-		return nil, fmt.Errorf("keyprovider: %w", err)
-	}
-	if err := currentKeyStateErr(cfg.KeyUID, state); err != nil {
+	state, stateErr := client.State(ctx, cfg.KeyUID)
+	if err := currentKeyStateErr(cfg.KeyUID, state, stateErr); err != nil {
 		return nil, err
 	}
 	key, err := fetchKMIPKey(ctx, client, cfg.KeyUID)
@@ -75,10 +75,14 @@ func newKMIPProvider(ctx context.Context, cfg Config) (*kmipProvider, error) {
 	}}, nil
 }
 
-// currentKeyStateErr refuses a current key in any state but Active: an
+// currentKeyStateErr refuses a current key whose state read failed, as
+// kmipKeyErr maps it, and one in any state but Active: an
 // operator who moves a key out of Active expects new writes under it to
 // stop.
-func currentKeyStateErr(uid string, state kmip14.State) error {
+func currentKeyStateErr(uid string, state kmip14.State, stateErr error) error {
+	if stateErr != nil {
+		return kmipKeyErr(stateErr)
+	}
 	if state == kmip14.StateActive {
 		return nil
 	}
@@ -103,22 +107,27 @@ func retiredKeyStateErr(uid string, state kmip14.State) error {
 // reads the key's state and its material, and retiredKMIPKey decides.
 func kmipRetiredKeyLoader(ctx context.Context, client *kmip.Client) retiredKeyLoader {
 	return func(uid string) (string, []byte, error) {
-		state, err := client.State(ctx, uid)
-		if err != nil {
-			return uid, nil, fmt.Errorf("keyprovider: %w", err)
+		state, stateErr := client.State(ctx, uid)
+		var key []byte
+		var getErr error
+		if stateErr == nil {
+			key, getErr = client.GetSymmetricKey(ctx, uid)
 		}
-		key, getErr := client.GetSymmetricKey(ctx, uid)
-		key, err = retiredKMIPKey(uid, state, key, getErr)
+		key, err := retiredKMIPKey(uid, state, stateErr, key, getErr)
 		return uid, key, err
 	}
 }
 
-// retiredKMIPKey decides a retired key from its state and the outcome of its
-// Get. A key whose material the HSM has destroyed says so in those terms
-// rather than surfacing as the Get's failure, and a key of the wrong length
-// is a configuration error. A compromised one is loaded with a loud warning,
+// retiredKMIPKey decides a retired key from its state read and the outcome of
+// its Get; a failed state read is mapped by kmipKeyErr and nothing else is
+// looked at. A key whose material the HSM has destroyed says so in those terms
+// rather than surfacing as the Get's failure, and a key of the wrong kind or
+// length is a configuration error. A compromised one is loaded with a loud warning,
 // because it is the input to a re-wrap decision.
-func retiredKMIPKey(uid string, state kmip14.State, key []byte, getErr error) ([]byte, error) {
+func retiredKMIPKey(uid string, state kmip14.State, stateErr error, key []byte, getErr error) ([]byte, error) {
+	if stateErr != nil {
+		return nil, kmipKeyErr(stateErr)
+	}
 	if err := retiredKeyStateErr(uid, state); err != nil {
 		zeroKey(key)
 		return nil, err
@@ -134,7 +143,7 @@ func retiredKMIPKey(uid string, state kmip14.State, key []byte, getErr error) ([
 }
 
 // fetchKMIPKey retrieves one symmetric key from the HSM; a key that is not
-// the AES-256 length the wrap layer requires is a configuration error.
+// the raw AES-256 key the wrap layer requires is a configuration error.
 func fetchKMIPKey(ctx context.Context, client *kmip.Client, uid string) ([]byte, error) {
 	key, err := client.GetSymmetricKey(ctx, uid)
 	if err != nil {
@@ -143,10 +152,11 @@ func fetchKMIPKey(ctx context.Context, client *kmip.Client, uid string) ([]byte,
 	return key, nil
 }
 
-// kmipKeyErr maps a failed Get: a key of the wrong length is a
-// configuration error, anything else a fetch failure.
+// kmipKeyErr maps a failed Get or state read: a key of the wrong kind or
+// length, or an answer naming another UID, is a configuration error, anything
+// else a fetch failure.
 func kmipKeyErr(err error) error {
-	if errors.Is(err, kmip.ErrKeyLength) {
+	if errors.Is(err, kmip.ErrKeyShape) || errors.Is(err, kmip.ErrReplyUID) {
 		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	return fmt.Errorf("keyprovider: %w", err)
@@ -161,11 +171,9 @@ func buildKMIPTLSConfig(cfg Config) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("keyprovider: read kmip client key: %w", err)
 	}
-	var caPEM []byte
-	if cfg.ServerCA != "" {
-		if caPEM, err = os.ReadFile(cfg.ServerCA); err != nil {
-			return nil, fmt.Errorf("keyprovider: read kmip server CA: %w", err)
-		}
+	caPEM, err := os.ReadFile(cfg.ServerCA)
+	if err != nil {
+		return nil, fmt.Errorf("keyprovider: read kmip server CA: %w", err)
 	}
 	tlsCfg, err := kmip.TLSConfig(certPEM, keyPEM, caPEM)
 	if err != nil {
