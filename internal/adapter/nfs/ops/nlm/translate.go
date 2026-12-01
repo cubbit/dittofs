@@ -102,6 +102,13 @@ const (
 // fsh4_mode: read data and write data each way, and never delete, which NLM
 // cannot name (RFC 21 section 11.4). A value outside either set is refused,
 // never read as the bits that fit.
+//
+// decision: fsa_NONE is an open asking no access, so a SHARE of it holds no
+// deny mode, whatever fsh4_mode names: the service's open asking no data
+// access takes part in no share check, either way, as SMB's attribute-only
+// opens do, and NLM's open is that open. A DOS deny-only share so keeps no
+// one out. Overturned if a client is seen relying on one to, then by reading
+// fsa_NONE with a deny mode as read access.
 func shareMode(mode, access uint32) (acc, deny vfs.Access, err error) {
 	bits := [4]vfs.Access{0, readData, writeData, readData | writeData}
 	if mode > fsmDRW || access > fsaRW {

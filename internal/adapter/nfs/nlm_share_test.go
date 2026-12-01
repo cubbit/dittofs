@@ -93,8 +93,7 @@ func (g *nlmRig) smbOpen(t *testing.T, c vfs.Call, fh []byte, access, deny vfs.A
 }
 
 // A SHARE denying write refuses an SMB open for write and lets one for read
-// through, and its UNSHARE lifts it; a SHARE asking write against an SMB
-// open denying write is NLM4_DENIED. A repeated SHARE is one open, which one
+// through, and its UNSHARE lifts it. A repeated SHARE is one open, which one
 // UNSHARE closes, and the host then keeps no record.
 func TestAShareConflictsWithAnotherProtocolsDenyMode(t *testing.T) {
 	g := newNLMRig(t)
@@ -125,13 +124,23 @@ func TestAShareConflictsWithAnotherProtocolsDenyMode(t *testing.T) {
 	if g.recorded(t, addrA, "hostA") {
 		t.Error("the host keeps a record after the UNSHARE of all it held")
 	}
+}
 
+// An unknown host's SHARE refused by an SMB open denying write is
+// NLM4_DENIED and leaves the host no record: it holds nothing.
+func TestARefusedFirstShareWritesNoRecord(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
 	r, err := g.mem.Open(t.Context(), smb, vfs.OpenRequest{H: g.f, Disposition: vfs.OpenExisting, Access: vfs.ReadData, Deny: vfs.WriteData})
 	if err != nil {
 		t.Fatalf("the SMB open denying write: %v", err)
 	}
 	if s := a.share(t, g.f, "oh", denyNone, accWrite); s != nlmDenied {
 		t.Errorf("SHARE asking write against an SMB open denying write answered %d, want NLM4_DENIED", s)
+	}
+	if g.recorded(t, addrA, "hostA") {
+		t.Error("a host's first SHARE, refused, left it a record")
 	}
 	if _, err := g.mem.Close(t.Context(), smb, r.Ref, vfs.Seqs{}); err != nil {
 		t.Fatal(err)
