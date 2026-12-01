@@ -67,22 +67,20 @@ fail() {
 
 # One hook runs its tests at a time on this clone, and each runs narrow: many
 # worktrees push from one machine, and overlapping -race runs at Go's default
-# width saturate it. The lock is a directory in the common git dir, which every
-# worktree shares; mkdir is atomic, and a lock whose holder is gone is taken over.
-# ponytail: two hooks that find the same dead holder at once may both take
-# over and run side by side; use flock if that overlap is ever seen.
-LOCK="$(git rev-parse --git-common-dir)/prepush.lock"
-until mkdir "$LOCK" 2>/dev/null; do
-    holder=$(cat "$LOCK/pid" 2>/dev/null || true)
-    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-        rm -rf "$LOCK"
-        continue
-    fi
-    echo "pre-push: waiting for the push of pid ${holder:-?} to finish its tests" >&2
-    sleep 5
-done
-echo $$ > "$LOCK/pid"
-trap 'rm -rf "$LOCK"' EXIT
+# width saturate it. The lock is a flock on a file in the common git dir, which
+# every worktree shares. perl takes it on this shell's descriptor 9, so the
+# shell and the tests it starts hold it, and the kernel frees it when the last
+# of them exits, however the push ends: nothing is left to clean up or take over.
+# ponytail: on Docker Desktop the container's kernel is not the host's, so a
+# container-mode push and a host push on one Mac do not wait for each other;
+# have dt hold the lock if both modes are ever used on one clone.
+LOCK="$(git rev-parse --git-common-dir)/prepush.flock"
+exec 9>>"$LOCK"
+if ! perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or die "fd 9: $!"; flock($f, LOCK_EX | LOCK_NB) or exit 1'; then
+    echo "pre-push: another push on this clone is running its tests; waiting for it." >&2
+    echo "pre-push: lock $LOCK; skip with git push --no-verify or DITTOFS_SKIP_PREPUSH=1." >&2
+    perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or die "fd 9: $!"; flock($f, LOCK_EX) or die "flock: $!"'
+fi
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=2"
 export GOMAXPROCS="${GOMAXPROCS:-4}"
 
