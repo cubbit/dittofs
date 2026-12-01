@@ -65,19 +65,19 @@ func (r *Run) readBack(s Step) error {
 		r.note = fmt.Sprintf("extents=%d", len(es))
 
 	case OpFiles, OpDirtyFiles:
-		wantFiles, wantDirty := m.listed(tag)
-		want, got, name := wantFiles, map[fileID]bool{}, "Files"
+		wantFiles, wantDirty, retained := m.listed(tag)
+		want, extra, got, name := wantFiles, map[fileID]bool(nil), map[fileID]bool{}, "Files"
 		if s.Op == OpFiles {
 			for id := range v.Files() {
 				got[id] = true
 			}
 		} else {
-			want, name = wantDirty, "DirtyFiles"
+			want, extra, name = wantDirty, retained, "DirtyFiles"
 			for id := range v.DirtyFiles() {
 				got[id] = true
 			}
 		}
-		if d := setDiff(want, got); d != "" {
+		if d := setDiff(want, got, extra); d != "" {
 			return m.mismatch(name, fileID{}, "share %d: %s %s", tag, name, d)
 		}
 		r.note = fmt.Sprintf("files=%d", len(got))
