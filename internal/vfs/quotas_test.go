@@ -545,6 +545,36 @@ func TestACreateNamingAnOwnerItMayNotIsErrPermWhateverTheirQuota(t *testing.T) {
 	}
 }
 
+// RFC 7 §7.4: an owner's chgrp to staff, a group she is not in at its file
+// limit, is answered ErrPerm, not its quota, emits no quota event and keeps
+// the file's group; her chgrp to lab, a group she is in with room, is made,
+// and the admin's to staff is held to staff's quota.
+func TestAnOwnersChgrpToAGroupSheIsNotInIsErrPermWhateverItsQuota(t *testing.T) {
+	s, sink, staff, h := fullGroup(t)
+	ctx := t.Context()
+	lab := entity.Group{Principal: entity.NewGroup(), Name: "lab", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeGID, Value: "2001"}, {Scheme: entity.SchemeSID, Value: "sid-lab"}}}
+	s.must(t, errOf(s.cp.PutGroup(ctx, lab, 0, entity.Alloc{})))
+	s.must(t, s.cp.AddMember(ctx, entity.Membership{Group: lab.Principal, Member: s.alice.Principal}))
+	alice := proven(s.alice.Principal, inLab)
+	group := s.record(t, h).Group
+	sink.take()
+	if _, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithGroup(staff)}); !errors.Is(err, vfs.ErrPerm) {
+		t.Errorf("alice's chgrp to staff, not hers and at its file limit: %v, want ErrPerm", err)
+	}
+	if got := sink.take(); len(got) != 0 {
+		t.Errorf("alice's refused chgrp emitted %+v, want no quota event", got)
+	}
+	if got := s.record(t, h).Group; got != group {
+		t.Errorf("the refused chgrp left the group %v, want %v", got, group)
+	}
+	if _, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithGroup(lab.Principal)}); err != nil {
+		t.Errorf("alice's chgrp to lab, hers with room: %v", err)
+	}
+	if _, err := s.SetAttr(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithGroup(staff)}); quotaScope(err) != vfs.QuotaGroup {
+		t.Errorf("the admin's chgrp to staff, at its file limit: %v, want ErrQuota (QuotaGroup)", err)
+	}
+}
+
 // V37: a chown first commits the file's pending existence, so bytes staged
 // unstable and not yet charged count against the new owner: one near his
 // byte limit is refused, though the file's committed charge alone fits.
