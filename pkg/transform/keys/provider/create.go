@@ -123,15 +123,26 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 	if p.beforeCreate != nil {
 		p.beforeCreate()
 	}
-	return p.write(ctx, ns, func(existing []Row) ([]Row, error) {
-		// A creation that raced this one and committed first is answered as
-		// a repeat is.
+	err = p.write(ctx, ns, func(existing []Row) ([]Row, error) {
 		if len(existing) == 0 {
 			return rows, nil
 		}
-		return nil, holds(ns, existing, kinds, encrypts)
+		if err := holds(ns, existing, kinds, encrypts); err != nil {
+			return nil, err
+		}
+		return nil, errCreated
 	})
+	// A creation that raced this one and committed first is answered as a
+	// repeat is, without reading the bucket.
+	if errors.Is(err, errCreated) {
+		return nil
+	}
+	return err
 }
+
+// errCreated ends CreateKeys' write when another creation committed the
+// namespace's keys first.
+var errCreated = errors.New("provider: the namespace's keys were created meanwhile")
 
 // holds answers a creation of ns asking for kinds when ns already holds the
 // key records existing: nil when they are of those kinds, ErrOtherKeys

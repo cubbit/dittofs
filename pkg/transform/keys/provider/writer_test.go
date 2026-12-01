@@ -322,7 +322,7 @@ func TestALatePutIsRepaired(t *testing.T) {
 // the first paused after its put while the second runs to the end: the first
 // reads back the second's sequence and starts again, both changes end in the
 // last version, and no sequence is put twice. A writer that drops another's
-// record, or commits a claim another writer moved, fails here.
+// record fails here.
 func TestTwoWritersOnTwoProviders(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -381,7 +381,7 @@ func TestTwoWritersOnTwoProviders(t *testing.T) {
 // A put another writer's late put overwrites before the read-back leaves the
 // change uncommitted: the writer finds the older sequence, waits, repairs the
 // bucket and puts its change again, and only then serves the record. A writer
-// that commits without reading its own sequence back fails here.
+// that commits without a read-back fails here.
 func TestAPutOverwrittenBeforeItsReadBack(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -664,32 +664,39 @@ func TestARetriedPutYieldsToANewerWriter(t *testing.T) {
 	}
 }
 
-// A bucket refusing a request as invalid, as a closed store does, or a put
-// failing with an error no store class names, ends the write with that error
-// rather than retrying a request that cannot succeed. A writer that retries
-// every error until its context ends fails here.
+// A bucket refusing a request as invalid, as a closed store does, at the read,
+// the put or the read-back, or a put failing with an error no store class
+// names or as malformed, ends the write with that error rather than retrying a
+// request that cannot succeed; a put failing transiently or corrupt in transit
+// waits to try again. A writer that retries every error until its context
+// ends, or one that gives up on an error that can clear, fails here.
 func TestAnInvalidRequestIsNotRetried(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	errLocal := errors.New("injected: a local failure no store class names")
+	failPut := func(err error) func(writerFixture, *bucket) error {
+		return func(_ writerFixture, b *bucket) error {
+			b.mu.Lock()
+			b.failPut = err
+			b.mu.Unlock()
+			return nil
+		}
+	}
 	for _, tc := range []struct {
 		name    string
-		want    error
-		breakIt func(b *bucket) error
+		want    error // nil: the write waits to try again
+		breakIt func(f writerFixture, b *bucket) error
 	}{
-		{"a closed bucket", remote.ErrInvalid, func(b *bucket) error { return b.Close() }},
-		{"a put refused as invalid", remote.ErrInvalid, func(b *bucket) error {
-			b.mu.Lock()
-			b.failPut = fmt.Errorf("injected: %w", remote.ErrInvalid)
-			b.mu.Unlock()
+		{"a closed bucket", remote.ErrInvalid, func(_ writerFixture, b *bucket) error { return b.Close() }},
+		{"a put refused as invalid", remote.ErrInvalid, failPut(fmt.Errorf("injected: %w", remote.ErrInvalid))},
+		{"a put failing locally", errLocal, failPut(errLocal)},
+		{"a put failing as malformed", remote.ErrMalformed, failPut(fmt.Errorf("injected: %w", remote.ErrMalformed))},
+		{"a bucket closed before the read-back", remote.ErrInvalid, func(f writerFixture, b *bucket) error {
+			f.p.pauseAfterPut(func() { _ = b.Close() })
 			return nil
 		}},
-		{"a put failing locally", errLocal, func(b *bucket) error {
-			b.mu.Lock()
-			b.failPut = errLocal
-			b.mu.Unlock()
-			return nil
-		}},
+		{"a put failing transiently", nil, failPut(fmt.Errorf("injected: %w", remote.ErrTransient))},
+		{"a put corrupt in transit", nil, failPut(fmt.Errorf("injected: %w", remote.ErrCorrupt))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -700,21 +707,30 @@ func TestAnInvalidRequestIsNotRetried(t *testing.T) {
 			if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 				t.Fatalf("CreateKeys: %v", err)
 			}
-			if err := tc.breakIt(f.buckets.of(ns)); err != nil {
+			change := adding(t, f.p, ns, "x")
+			if err := tc.breakIt(f, f.buckets.of(ns)); err != nil {
 				t.Fatalf("break the bucket: %v", err)
 			}
 
 			armed := clock.Armed(putBackoffMin)
-			change := adding(t, f.p, ns, "x")
 			done := make(chan error, 1)
 			go func() { done <- f.p.write(ctx, ns, change) }()
 			select {
 			case err := <-done:
+				if tc.want == nil {
+					t.Fatalf("write over %s = %v, want it to wait and try again", tc.name, err)
+				}
 				if !errors.Is(err, tc.want) {
 					t.Errorf("write over %s = %v, want %v", tc.name, err, tc.want)
 				}
 			case <-armed:
-				t.Fatalf("write over %s waited to try again, want %v at once", tc.name, tc.want)
+				if tc.want != nil {
+					t.Fatalf("write over %s waited to try again, want %v at once", tc.name, tc.want)
+				}
+				cancel()
+				if err := <-done; !errors.Is(err, context.Canceled) {
+					t.Errorf("write over %s after its context ended = %v, want context.Canceled", tc.name, err)
+				}
 			case <-time.After(30 * time.Second):
 				t.Fatalf("write over %s did not return", tc.name)
 			}
@@ -1076,5 +1092,53 @@ func TestAnObjectUnderAnotherExportKeyIsAWarning(t *testing.T) {
 	}
 	if o := f.object(t, ns); !hasRow(o, "x") {
 		t.Errorf("object at %d lacks the change", o.seq)
+	}
+}
+
+// A creation that loses the race to another provider's is answered as a
+// repeat is, without reading the bucket: with the bucket closed once the other
+// creation committed, it still returns nil. A creation that reads or repairs
+// the bucket after losing fails here.
+func TestACreationThatLostTheRaceReadsNoBucket(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	late, err := New(ctx, f.cfg, Deps{Records: f.records, KeysObjects: f.buckets.objects, Rand: rand.Reader})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	parked, release := make(chan struct{}), make(chan struct{})
+	late.pauseBeforeCreate(func() {
+		close(parked)
+		<-release
+	})
+
+	ns := entity.NewNamespaceID()
+	done := make(chan error, 1)
+	go func() { done <- late.CreateKeys(ctx, ns, true) }()
+	select {
+	case <-parked:
+	case <-time.After(30 * time.Second):
+		close(release)
+		t.Fatal("the late creation did not reach its write")
+	}
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		close(release)
+		t.Fatalf("the first CreateKeys: %v", err)
+	}
+	if err := f.buckets.of(ns).Close(); err != nil {
+		close(release)
+		t.Fatalf("close the bucket: %v", err)
+	}
+	close(release)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("CreateKeys that lost the race = %v, want nil", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the late creation did not return")
 	}
 }
