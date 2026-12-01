@@ -85,10 +85,10 @@ NSM notice amendment (D11, Q1) and of an NLM record's first state (D5, Q4); the 
   service and E9; this epic maps only the answers the service gives (R33).
 - The resend schedule of an unanswered grant: the service's, already built (`internal/vfs/sink.go`
   calls `LockWaitOver` again every 10 s while the host gives no answer); this epic sends once per call.
-  That resend holds one goroutine per unanswered grant for as long as an NLM host's record lives
-  (`sink.go`'s own `ponytail:`), which RFC 24 §6.1 forbids for a pending callback and D18's forged
-  calls make reachable; R61 bounds the connections those resends hold, not the goroutines. The RFC 21
-  implementation plan's deferral ledger carries it as a row, this pull request adding it.
+  That resend holds one goroutine per unanswered grant until the host answers, its record ends, or
+  fifteen minutes pass, when the service withdraws the grant and releases the lock (`sink.go`'s
+  `nlmGrantFor`); R61 bounds the connections those resends hold. The RFC 21
+  implementation plan's deferral ledger carries the goroutine per grant as a row.
 - Rows that need both adapters, a kernel client or a restart of the one node with its grace: E16, as
   "§6.1 NLM against SMB" (T16.6), "§5.3 lock recall" (T16.5), "§6.1 NLM grace" and "§6 NLM"'s
   `SM_NOTIFY` step (T16.4), "§6 NLM" with cthon04 (its burn-down, planned after E15), and "§2.2 TCP
@@ -474,7 +474,7 @@ that subtasks and tests can cite them.
   the adapter makes and once per notice (D11); nothing else is cached. A `ponytail:` marker: one
   `GETPORT` per grant, upgrade to a cache per host if a profile shows them. A host whose NLM is
   registered over UDP only answers the TCP `GETPORT` with port 0: an unreachable host (R13), whose
-  grant the service resends until its record ends and which is never delivered. A `decision:` marker
+  grant the service resends until its record ends or it is withdrawn, and which is never delivered. A `decision:` marker
   at that check, overturned if a supported client registers NLM over UDP only. Prior art: RFC 1833
   §3.2.
 - **D13. A datagram is a connection of one record.** `core`'s datagram listener reads each datagram
@@ -537,7 +537,7 @@ that subtasks and tests can cite them.
   host's locks; and since RFC 17 §4.9's client rules check only the call's address and its
   netgroups, a forged source also takes locks and `SHARE` deny modes on a netgroup-restricted share.
   A forged blocking `LOCK` from B, then a forged `UNLOCK` of the holder, has the service resend
-  `GRANTED` to B every 10 s while B's record lives, which with no lease and no notice from B is
+  `GRANTED` to B every 10 s until B's record ends or fifteen minutes withdraw the grant, never
   forever; R61 caps the connections such sends hold. A forged blocking `LOCK` or `*_MSG` also has the
   node connect, from the floating address, to port 111 of whatever address it names, a third party's
   included. That is wider than RFC 21 §6.1's own
