@@ -108,6 +108,9 @@ func (p *Provider) wrapOpened(ctx context.Context, in ...sealIn) ([][]byte, erro
 	if err != nil {
 		return nil, err
 	}
+	if len(wraps) != len(in) {
+		return nil, fmt.Errorf("provider: a custody returned %d wraps for %d keys: %w", len(wraps), len(in), keys.ErrMaterialUnavailable)
+	}
 	for i, w := range wraps {
 		got, err := p.unwrap(ctx, w, in[i].aad)
 		if err != nil {
