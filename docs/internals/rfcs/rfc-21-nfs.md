@@ -2817,7 +2817,12 @@ with a version byte, and hold:
 - `SP4_MACH_CRED`'s operation sets as sent, `spo_must_enforce` and
   `spo_must_allow`, which the adapter checks before it calls the service: an
   operation in `spo_must_enforce` from any principal but `Owner` is
-  `NFS4ERR_ACCESS`;
+  `NFS4ERR_ACCESS`, except `BIND_CONN_TO_SESSION`, `DESTROY_SESSION` and
+  `DESTROY_CLIENTID`, which are `NFS4ERR_WRONG_CRED` whether or not they are
+  named: RFC 8881 §15.2 lists no `NFS4ERR_ACCESS` for them and lists
+  `NFS4ERR_WRONG_CRED` for the last two, and for `BIND_CONN_TO_SESSION`, which it
+  lists neither for, the status is the one §15.1.6.4 defines, a principal not
+  allowed to modify that state;
 - for NFSv4.0, the confirm verifier the client confirmed with, which answers a
   retransmitted `SETCLIENTID_CONFIRM` (§3.5), and the callback address and program (`cb_client4`,
   `callback_ident`), taken from the `Pending` proposal's `Adapter` by the
@@ -2954,7 +2959,7 @@ empty list.
 | `ErrPerm` — an immutable or append-only file, or a change of owner, group or flags the caller may not make ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_PERM` | `NFS3ERR_PERM` |
 | `ErrIO` — a journal read the device could not complete, after its bounded retry ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)), on a `READ`, `READ_PLUS`, `COPY` or `CLONE` reading its source, a `COMMIT` or a stable `WRITE` | `NFS4ERR_IO`, after a short read of the verified bytes on a `READ` or `READ_PLUS` | `NFS3ERR_IO`, likewise |
 | `ErrUnavailable`, `ErrCorrupt`, `ErrLost` on a read ([RFC 17 §5.2](rfc-17-vfs.md#5.2%20Read)) | a short read of the verified bytes, then `NFS4ERR_DELAY` for `ErrUnavailable` and `NFS4ERR_IO` for the others | `NFS3ERR_JUKEBOX` for `ErrUnavailable`, `NFS3ERR_IO` for the others |
-| `ErrState` (`NotYours`) | `NFS4ERR_ACCESS` for NFSv4.0 `READ`, `WRITE` and `SETATTR`, unless the error is `Sessioned` (rule 5's principal check, §5.2); `NFS4ERR_BAD_STATEID` otherwise, with no read of the client record. The row needs no stateid type: an NFSv4.0 call presenting a delegation stateid is always refused `Sessioned`, since only a session is offered a delegation ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)), so it is `NFS4ERR_BAD_STATEID` (rule 5) | — |
+| `ErrState` (`NotYours`) | `NFS4ERR_ACCESS` for NFSv4.0 `READ`, `WRITE` and `SETATTR`, unless the error is `Sessioned` (rule 5's principal check, §5.2); `NFS4ERR_BAD_STATEID` otherwise, with no read of the client record, except `BIND_CONN_TO_SESSION`, `DESTROY_SESSION`, `DESTROY_CLIENTID` and `RECLAIM_COMPLETE`, which are `NFS4ERR_WRONG_CRED` (RFC 8881 §15.2 lists it for the last three and §15.1.6.4 defines it; for `BIND_CONN_TO_SESSION` see §11.4). The row needs no stateid type: an NFSv4.0 call presenting a delegation stateid is always refused `Sessioned`, since only a session is offered a delegation ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)), so it is `NFS4ERR_BAD_STATEID` (rule 5) | — |
 | `ErrWrongSecurity` — the share's policy does not admit the call's flavour ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)) | `NFS4ERR_WRONGSEC`, on whichever operation meets it, the one after a `PUTFH` included (§10's ruling) | the RPC is rejected `AUTH_TOOWEAK` (§10) |
 | `ErrState` (`BadSeqID`) | `NFS4ERR_BAD_SEQID` | — |
 | `ErrState` (`LocksHeld`) — `RELEASE_LOCKOWNER` of an owner still holding locks, `FREE_STATEID` of a lock state holding locks or of a live open or delegation; nothing changed | `NFS4ERR_LOCKS_HELD` | — |
