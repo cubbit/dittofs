@@ -2389,6 +2389,13 @@ type HeaderCodec interface {
 	// RPC header, not at a 1 MiB worst case, so the tag does not by itself lift
 	// a COMPOUND out of RFC 24's small class (RFC 21 §11.5).
 	ReplyLen(h Header) int
+	// HasResult reports whether a reply of status s carries the row's result
+	// after what Encode writes; where it does not, the pipeline encodes no
+	// result, the row's fail arm included. An RPC reply carries one only when
+	// accepted with SUCCESS: every other accept state, PROG_MISMATCH's
+	// versions written by Encode, and every rejected reply, RPC_MISMATCH and
+	// AUTH_ERROR, ends at its header (RFC 5531 §9). An SMB2 reply always does.
+	HasResult(s Status) bool
 }
 type Router interface {
 	// Route returns the version's table and the Request; prev is the member

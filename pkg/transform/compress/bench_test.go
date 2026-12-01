@@ -31,7 +31,7 @@ import (
 
 // corpusEnv names the directory the corpus fetch fills, each file at
 // <dir>/<kind>/<name>, the layout and kinds of the carver's corpus package,
-// pkg/carver/internal/carvetest/corpus, which this package cannot import.
+// pkg/carver/corpus, which pkg/transform's import rule does not admit.
 const corpusEnv = "DITTOFS_CORPUS_DIR"
 
 // corpusKinds are the corpus's kinds: a source tree, a mixed VM image and a
@@ -146,7 +146,7 @@ func eachInput(b *testing.B, f func(b *testing.B, in *io.SectionReader)) {
 	if dir == "" {
 		b.Run("input=corpus", func(b *testing.B) {
 			b.Skip(corpusEnv + " is not set: fill a directory with " +
-				"go run ./pkg/carver/internal/carvetest/corpus/fetch <dir> and set " + corpusEnv + " to it")
+				"go run ./pkg/carver/corpus/fetch <dir> and set " + corpusEnv + " to it")
 		})
 		return
 	}

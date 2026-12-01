@@ -119,7 +119,7 @@ func unreached(ts protocol.Tables, calls [][]byte) []string {
 // specification or cut from a capture (RFC 20 section 5.4): a row added
 // without one fails here, naming it.
 func TestEveryRowHasAVector(t *testing.T) {
-	rows := tables(handlers(adapter.Deps{Budgets: adaptertest.Budgets()}))
+	rows := tables(adapter.Deps{}, handlers(adapter.Deps{Budgets: adaptertest.Budgets()}))
 	goldens := goldenCalls(t, "wire/testdata/golden/*.hex")
 
 	if missing := unreached(rows, goldens); len(missing) > 0 {
@@ -134,7 +134,7 @@ func TestEveryRowHasAVector(t *testing.T) {
 // the tree too.
 func TestTheVectorCheckNamesAnUnreachedRow(t *testing.T) {
 	// The other tables are left out: the one file read here reaches none of their rows.
-	errs := tables(handlers(adapter.Deps{Budgets: adaptertest.Budgets()})).V3.Errors
+	errs := tables(adapter.Deps{}, handlers(adapter.Deps{Budgets: adaptertest.Budgets()})).V3.Errors
 	ts := protocol.Tables{
 		V3: core.NewOpTable(errs, false,
 			core.Row[void, void](99, "unnamed", core.NeedsNothing,

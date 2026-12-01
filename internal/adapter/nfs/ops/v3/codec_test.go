@@ -3,6 +3,7 @@ package v3
 import (
 	"bytes"
 	"encoding/hex"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -80,6 +81,84 @@ func TestGetattrAgainstKnfsd(t *testing.T) {
 	}
 }
 
+// knfsd's captured LOOKUP call decodes to its directory's 8-byte handle and
+// the name nfs3-file, and the reply's object handle and both files' attributes
+// encode to the reply's bytes past the RPC header and status (frames 45 and
+// 46 of the nfs3 reference capture): LOOKUP3resok laid out as the reference
+// server lays it, its directory attributes present, which this server leaves
+// absent.
+func TestLookupAgainstKnfsd(t *testing.T) {
+	b := args(t, "knfsd-nfs3-nfs3-lookup-call")
+	var a lookup3Args
+	if n, err := a.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+		t.Fatalf("the captured call decoded %d of %d bytes: %v", n, len(b), err)
+	}
+	if want := []byte{1, 0, 1, 0, 0x92, 0x10, 0, 0}; !bytes.Equal(a.What.Dir.Data, want) || string(a.What.Name) != "nfs3-file" {
+		t.Errorf("the captured call decoded as %x, %q; want %x, nfs3-file", a.What.Dir.Data, a.What.Name, want)
+	}
+	file := vfs.File{
+		Type: vfs.TypeRegular, Mode: 0o644, Nlink: 1, Size: 6, Charged: 0x1000,
+		Share: knfsdDir.Share, Number: 0x83,
+		Access: time.Unix(0x6b0700f3, 0x0f1d27ca),
+		Modify: time.Unix(0x6b0700f3, 0x0f29cd55),
+		Change: time.Unix(0x6b0700f3, 0x0f29cd55),
+	}
+	dir := knfsdDir
+	dir.Size = 0x17
+	dir.Modify = time.Unix(0x6b0700f3, 0x0f1d27ca)
+	dir.Change = dir.Modify
+	fa, da := newFattr3(file, 0, 0), newFattr3(dir, 0, 0)
+	res := lookup3Res{
+		Ok:            &lookup3ResOk{Object: nfsFH3{Data: []byte{1, 0, 1, 0x81, 0x92, 0x10, 0, 0, 0x83, 0, 0, 0, 0, 0, 0, 0, 0x45, 0x22, 0xf9, 0x2a}}, ObjAttributes: &fa},
+		DirAttributes: &da,
+	}
+	var out resources.Buf
+	if err := res.EncodeWire(wire.VersNFS3, &out); err != nil {
+		t.Fatal(err)
+	}
+	if reply := vector(t, "knfsd-nfs3-nfs3-lookup-reply")[28:]; !bytes.Equal(out.B, reply) {
+		t.Errorf("the reply encodes to\n%x\nknfsd answered\n%x", out.B, reply)
+	}
+}
+
+// knfsd's captured ACCESS call decodes to its handle and the five bits a
+// client asks of a directory, and the reply, the directory's attributes and
+// every bit granted, encodes to knfsd's bytes (frames 35 and 36): ACCESS3resok
+// laid out as the reference server lays it, its attributes present, which
+// this server leaves absent.
+func TestAccessAgainstKnfsd(t *testing.T) {
+	b := args(t, "knfsd-nfs3-nfs3-access-call")
+	var a access3Args
+	if n, err := a.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+		t.Fatalf("the captured call decoded %d of %d bytes: %v", n, len(b), err)
+	}
+	if want := []byte{1, 0, 1, 0, 0x92, 0x10, 0, 0}; !bytes.Equal(a.Object.Data, want) || a.Access != 0x1f {
+		t.Errorf("the captured call decoded as %x, %#x; want %x, 0x1f", a.Object.Data, a.Access, want)
+	}
+	fa := newFattr3(knfsdDir, 0, 0)
+	res := access3Res{ObjAttributes: &fa, Ok: &access3ResOk{Access: 0x1f}}
+	var out resources.Buf
+	if err := res.EncodeWire(wire.VersNFS3, &out); err != nil {
+		t.Fatal(err)
+	}
+	if reply := vector(t, "knfsd-nfs3-nfs3-access-reply")[28:]; !bytes.Equal(out.B, reply) {
+		t.Errorf("the reply encodes to\n%x\nknfsd answered\n%x", out.B, reply)
+	}
+}
+
+// The READLINK vector written from RFC 1813 decodes to its handle, every byte
+// taken.
+func TestReadlinkVector(t *testing.T) {
+	b := args(t, "rfc-nfs3-readlink-call")
+	var a readlink3Args
+	if n, err := a.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+		t.Fatalf("the vector decoded %d of %d bytes: %v", n, len(b), err)
+	}
+	if want := []byte{1, 0, 1, 0, 0x92, 0x10, 0, 1}; !bytes.Equal(a.Symlink.Data, want) {
+		t.Errorf("the vector decoded as %x, want %x", a.Symlink.Data, want)
+	}
+}
+
 // The SETATTR vector written from RFC 1813 decodes to each arm it sets: a
 // mode, the access time to the server's, the modify time to the client's,
 // and the guard; a time_how past SET_TO_CLIENT_TIME decodes to no value, so
@@ -131,6 +210,145 @@ func TestGetattrCodecAllocatesNothing(t *testing.T) {
 	}
 }
 
+// knfsdFile is the File behind knfsd's captured READ and WRITE replies
+// (frames 52 and 42 of the nfs3 reference capture): a regular file, mode
+// 644, one link, uid and gid 0, 6 bytes in a 4 KiB block, fsid 0x1092,
+// fileid 0x83, and its three times.
+func knfsdFile(atime time.Time) vfs.File {
+	return vfs.File{
+		Type: vfs.TypeRegular, Mode: 0o644, Nlink: 1, Size: 6, Charged: 0x1000,
+		Share:  vfs.ShareID{14: 0x10, 15: 0x92},
+		Number: 0x83,
+		Access: atime,
+		Modify: time.Unix(0x6b0700f3, 0x0f29cd55),
+		Change: time.Unix(0x6b0700f3, 0x0f29cd55),
+	}
+}
+
+// knfsd's captured READ call decodes to its handle, offset 0 and count 4096,
+// every byte taken; its reply's bytes past the RPC header and status are
+// READ3resok with its post_op_attr, 6 bytes, eof and "hello\n" lent as a
+// segment and padded, as the reference server lays them out.
+func TestReadAgainstKnfsd(t *testing.T) {
+	b := args(t, "knfsd-nfs3-nfs3-read-call")
+	var a read3Args
+	if n, err := a.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+		t.Fatalf("the captured call decoded %d of %d bytes: %v", n, len(b), err)
+	}
+	if a.Offset != 0 || a.Count != 4096 || len(a.File.Data) != 20 {
+		t.Errorf("the captured call decoded as offset %d, count %d, a %d-byte handle; want 0, 4096, 20", a.Offset, a.Count, len(a.File.Data))
+	}
+	attrs := newFattr3(knfsdFile(time.Unix(0x6b0700f3, 0x33f30435)), 0, 0)
+	res := read3Res{FileAttributes: &attrs, Ok: &read3ResOk{Count: 6, EOF: true, Data: &resources.Buf{B: []byte("hello\n")}}}
+	var out resources.Buf
+	if err := res.EncodeWire(wire.VersNFS3, &out); err != nil {
+		t.Fatal(err)
+	}
+	reply := vector(t, "knfsd-nfs3-nfs3-read-reply")[28:] // xid, REPLY, accepted, AUTH_NONE verifier, SUCCESS, NFS3_OK
+	if got := bytes.Join(out.AppendBuffers(nil), nil); !bytes.Equal(got, reply) {
+		t.Errorf("the READ reply encodes to\n%x\nknfsd answered\n%x", got, reply)
+	}
+}
+
+// knfsd's captured WRITE call decodes to offset 0, count 6, FILE_SYNC and
+// its 6 bytes; its reply's bytes are WRITE3resok with no before, the file
+// after, count 6, FILE_SYNC and the verifier.
+func TestWriteAgainstKnfsd(t *testing.T) {
+	b := args(t, "knfsd-nfs3-nfs3-write-call")
+	var a write3Args
+	if n, err := a.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+		t.Fatalf("the captured call decoded %d of %d bytes: %v", n, len(b), err)
+	}
+	if a.Offset != 0 || a.Count != 6 || a.Stable.How != fileSync || string(a.Data) != "hello\n" {
+		t.Errorf("the captured call decoded as offset %d, count %d, stable %d, data %q; want 0, 6, FILE_SYNC, hello", a.Offset, a.Count, a.Stable.How, a.Data)
+	}
+	after := newFattr3(knfsdFile(time.Unix(0x6b0700f3, 0x0f1d27ca)), 0, 0)
+	res := write3Res{FileWcc: wccData{After: &after}, Ok: &write3ResOk{Count: 6, Committed: stableHow{How: fileSync}, Verf: [8]byte{0x49, 0xac, 0x1d, 0x43, 0xe7, 0x17, 0x01, 0x9c}}}
+	var out resources.Buf
+	if err := res.EncodeWire(wire.VersNFS3, &out); err != nil {
+		t.Fatal(err)
+	}
+	if reply := vector(t, "knfsd-nfs3-nfs3-write-reply")[28:]; !bytes.Equal(out.B, reply) {
+		t.Errorf("the WRITE reply encodes to\n%x\nknfsd answered\n%x", out.B, reply)
+	}
+	bad := bytes.Clone(b)
+	at := 4 + 20 + 8 + 4 // the handle, offset and count: stable_how
+	bad[at+3] = 3
+	if _, err := new(write3Args).DecodeWire(bad, wire.VersNFS3); err == nil {
+		t.Errorf("a stable_how of 3 decoded")
+	}
+}
+
+// The COMMIT vector written from RFC 1813 decodes to its handle, offset and
+// count, and a reply encodes as wcc_data and the verifier.
+func TestCommitVector(t *testing.T) {
+	b := args(t, "rfc-nfs3-commit-call")
+	var a commit3Args
+	if n, err := a.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+		t.Fatalf("the vector decoded %d of %d bytes: %v", n, len(b), err)
+	}
+	want := commit3Args{File: nfsFH3{Data: []byte{1, 0, 1, 0, 0x92, 0x10, 0, 0}}, Offset: 8192, Count: 4096}
+	if !reflect.DeepEqual(a, want) {
+		t.Errorf("the vector decoded as %+v, want %+v", a, want)
+	}
+	var out resources.Buf
+	res := commit3Res{Ok: &commit3ResOk{Verf: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}}
+	if err := res.EncodeWire(wire.VersNFS3, &out); err != nil {
+		t.Fatal(err)
+	}
+	if want := []byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8}; !bytes.Equal(out.B, want) {
+		t.Errorf("a COMMIT reply encodes to %x, want %x", out.B, want)
+	}
+}
+
+// READ's and WRITE's arguments decode, and their replies encode into a
+// pooled reply with room, READ's data lent as its segment, with no
+// allocation (RFC 20 section 6.10).
+func TestReadWriteCodecAllocatesNothing(t *testing.T) {
+	if prof.RaceEnabled {
+		t.Skip("the allocation count says nothing under the detector")
+	}
+	for _, c := range []struct {
+		name string
+		call string
+		args interface {
+			DecodeWire([]byte, uint32) (int, error)
+		}
+	}{
+		{"READ", "knfsd-nfs3-nfs3-read-call", new(read3Args)},
+		{"WRITE", "knfsd-nfs3-nfs3-write-call", new(write3Args)},
+	} {
+		b := args(t, c.call)
+		if n := testing.AllocsPerRun(100, func() { _, _ = c.args.DecodeWire(b, wire.VersNFS3) }); n != 0 {
+			t.Errorf("%s's decode allocates %v times, want 0", c.name, n)
+		}
+	}
+	attrs := newFattr3(knfsdFile(time.Unix(0x6b0700f3, 0)), 0, 0)
+	seg := &resources.Buf{B: []byte("hello\n")}
+	pool := resources.NewBufPool(resources.NewWaitBudget("allocs", 1<<30))
+	for _, c := range []struct {
+		name string
+		res  interface {
+			EncodeWire(uint32, *resources.Buf) error
+		}
+	}{
+		{"READ", &read3Res{FileAttributes: &attrs, Ok: &read3ResOk{Count: 6, EOF: true, Data: seg}}},
+		{"WRITE", &write3Res{FileWcc: wccData{After: &attrs}, Ok: &write3ResOk{Count: 6, Committed: stableHow{How: fileSync}}}},
+	} {
+		round := func() {
+			out, _ := pool.TryGet(netip.Addr{}, 256)
+			_ = c.res.EncodeWire(wire.VersNFS3, out)
+			out.Release()
+		}
+		for range 3 {
+			round() // warm the pool and the reply's lists of parts
+		}
+		if n := testing.AllocsPerRun(100, round); n != 0 {
+			t.Errorf("%s's encode allocates %v times, want 0", c.name, n)
+		}
+	}
+}
+
 // codec is what the generator writes for each struct codecTypes lists.
 type codec interface {
 	DecodeWire(b []byte, v uint32) (int, error)
@@ -177,9 +395,13 @@ func FuzzCodec(f *testing.F) {
 		if err := got.EncodeWire(wire.VersNFS3, out); err != nil {
 			t.Fatalf("%T: a decoded value does not encode: %v", got, err)
 		}
+		// A lent segment (READ's data) is read through the reply's parts,
+		// and given back, so the value compares as it decoded.
+		enc := bytes.Join(out.AppendBuffers(nil), nil)
+		out.Release()
 		again := codecTypes()[pick].(codec)
-		if m, err := again.DecodeWire(out.B, wire.VersNFS3); err != nil || m != len(out.B) || !reflect.DeepEqual(again, got) {
-			t.Fatalf("%T: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", got, got, out.B, again, m, len(out.B), err)
+		if m, err := again.DecodeWire(enc, wire.VersNFS3); err != nil || m != len(enc) || !reflect.DeepEqual(again, got) {
+			t.Fatalf("%T: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", got, got, enc, again, m, len(enc), err)
 		}
 	})
 }

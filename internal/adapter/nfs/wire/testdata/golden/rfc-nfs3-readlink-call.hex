@@ -1,0 +1,11 @@
+# An NFS version 3 READLINK under AUTH_NONE, written from RFC 1813 section
+# 3.3.5 and RFC 5531 section 9: the symlink's handle alone.
+12345679  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000003  # version 3
+00000005  # procedure READLINK
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000008 01000100 92100001  # symlink: nfs_fh3, 8 bytes

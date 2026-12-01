@@ -292,9 +292,10 @@ func TestCapturedProtectedCallsUnwrap(t *testing.T) {
 // The stage allocates the same bytes per call at krb5i and krb5p for a 4 KiB
 // and a 1 MiB body, unwrapping the call and wrapping a reply of that size:
 // neither copies the body. It counts on one P with the collector held off,
-// as gss's own count does, so it never calls t.Parallel, and is skipped under
-// the race detector, where sync.Pool drops the HMACs gss keeps. Catches a
-// copy of the arguments or the results.
+// as gss's own count does, so it never calls t.Parallel, keeps the cheapest
+// of several windows of calls, and is skipped under the race detector, where
+// sync.Pool drops the HMACs gss keeps. Catches a copy of the arguments or the
+// results.
 func TestTheStageAllocatesNoCopy(t *testing.T) {
 	if raceEnabled {
 		t.Skip("sync.Pool drops items under the race detector")
@@ -302,7 +303,7 @@ func TestTheStageAllocatesNoCopy(t *testing.T) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(math.MaxInt64))
-	const calls = 64
+	const calls, windows = 64, 16
 	for _, sv := range gssServices[1:] {
 		var per [2]int64
 		for i, n := range []int{4 << 10, 1 << 20} {
@@ -334,13 +335,24 @@ func TestTheStageAllocatesNoCopy(t *testing.T) {
 				}
 			}
 			call(0) // the HMACs pooled
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			for j := 1; j <= calls; j++ {
-				call(j)
+			// The runtime allocates now and then inside a window for
+			// reasons of its own, once each: a type assertion's cache,
+			// built on a random one in 1024 misses at each of gss's and
+			// crypto/hmac's asserting sites, and the background
+			// scavenger's timer heap. Each lands in one window at most,
+			// and fewer than windows of them reach a process, so the
+			// cheapest window is the stage's own cost; a copy of the
+			// body lands in every window.
+			per[i] = math.MaxInt64
+			for w := range windows {
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				for j := 1; j <= calls/windows; j++ {
+					call(w*calls/windows + j)
+				}
+				runtime.ReadMemStats(&after)
+				per[i] = min(per[i], int64(after.TotalAlloc-before.TotalAlloc)/(calls/windows))
 			}
-			runtime.ReadMemStats(&after)
-			per[i] = int64(after.TotalAlloc-before.TotalAlloc) / calls
 		}
 		t.Logf("%s: bytes per call at 4 KiB and 1 MiB: %v", sv.name, per)
 		if per[0] != per[1] {

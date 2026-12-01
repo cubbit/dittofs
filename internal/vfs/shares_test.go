@@ -159,14 +159,14 @@ func claimed(at netip.Addr, uid, gid uint32, gids ...uint32) vfs.Call {
 	return vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofClaimed, Claims: vfs.Claims{UID: uid, GID: gid, GIDs: gids}, Client: at}, Caps: vfs.NFSv3Caps}
 }
 
-// Root finds a share by path or by name, folded, answers its root and the
-// caller's maximal access there, and the zero ShareRef the pseudo-root.
+// Root finds a share by path or by name, folded, answers its root, its path
+// and the caller's maximal access there, and the zero ShareRef the pseudo-root.
 func TestRootFindsAShareByPathOrName(t *testing.T) {
 	s := newShares(t, nil, nil)
 	admin := proven(s.fs.Admin.Principal, inLab)
 	for _, ref := range []vfs.ShareRef{{Path: "/data"}, {Name: "DATA"}} {
 		h, info, err := s.Root(t.Context(), admin, ref)
-		if err != nil || !bytes.Equal(h, s.fs.Root) || info.Name != "data" || info.MaximalAccess&entity.WriteData == 0 {
+		if err != nil || !bytes.Equal(h, s.fs.Root) || info.Name != "data" || info.Path != "/data" || info.MaximalAccess&entity.WriteData == 0 {
 			t.Errorf("Root(%+v): %v, %+v, %v", ref, h, info, err)
 		}
 	}
@@ -477,8 +477,8 @@ func TestSecInfoAnswersTheRemedy(t *testing.T) {
 	}
 }
 
-// ListShares lists every share the caller would be admitted to, a quiesced
-// one included, and no hidden one; a quiesced share its client rules refuse
+// ListShares lists every share the caller would be admitted to, by its name
+// and path, a quiesced one included, and no hidden one; a quiesced share its client rules refuse
 // is not listed, by ListShares or by the pseudo-filesystem.
 func TestListSharesListsWhatTheCallerReaches(t *testing.T) {
 	s := newShares(t, nil, nil)
@@ -502,10 +502,10 @@ func TestListSharesListsWhatTheCallerReaches(t *testing.T) {
 		s.must(t, err)
 		var got []string
 		for _, i := range list {
-			got = append(got, i.Name)
+			got = append(got, i.Name+" at "+i.Path)
 		}
 		slices.Sort(got)
-		if !slices.Equal(got, []string{"data", "quiet"}) {
+		if !slices.Equal(got, []string{"data at /data", "quiet at /quiet"}) {
 			t.Errorf("ListShares, the refusing share paused %v: %v", paused, got)
 		}
 		root, _, err := s.Root(ctx, admin, vfs.ShareRef{})

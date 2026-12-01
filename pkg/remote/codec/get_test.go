@@ -639,6 +639,7 @@ func TestGetMaterialErrorsAreReturnedAsTheyAre(t *testing.T) {
 			if !errors.Is(err, keys.ErrMaterialDestroyed) || errors.Is(err, remote.ErrCorrupt) {
 				t.Errorf("ranged %v: %v, want keys.ErrMaterialDestroyed and not ErrCorrupt", want != nil, err)
 			}
+			namesNoTransform(t, fmt.Sprintf("ranged %v", want != nil), err)
 		}
 	}
 	if _, f := g.rec.snapshot(); len(f) != 0 {
@@ -781,6 +782,9 @@ func TestGetUnavailableMaterialEndsTheRead(t *testing.T) {
 				t.Errorf("%s, ranged %v: Get yielded %d chunks and %v, want one keys.ErrMaterialUnavailable and no ErrCorrupt", tc.what, want != nil, len(r.chunks), r.errs)
 			} else if r.hashes[0] != cs[0].Hash {
 				t.Errorf("%s, ranged %v: the failure carried hash %x, want chunk 0's, which asked for the material", tc.what, want != nil, r.hashes[0])
+			}
+			for _, err := range r.errs {
+				namesNoTransform(t, fmt.Sprintf("%s, ranged %v", tc.what, want != nil), err)
 			}
 		}
 	}

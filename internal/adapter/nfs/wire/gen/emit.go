@@ -63,6 +63,10 @@ func (g *gen) size(t *xtype) (int, string) {
 			return 4 + t.n*n, ""
 		}
 		return 0, fmt.Sprintf("4 + %d*%s", t.n, expr)
+	case kList:
+		// A flag before each element and the end's after the last.
+		_, expr := g.size(t.elem)
+		return 0, fmt.Sprintf("4 + %d*(4+%s)", t.n, expr)
 	case kOptional:
 		_, expr := g.size(t.elem)
 		return 0, "4 + " + expr
@@ -94,7 +98,7 @@ func goType(t *xtype) string {
 		return fmt.Sprintf("[%d]byte", t.n)
 	case t.kind == kVector || t.kind == kBitmap:
 		return fmt.Sprintf("[%d]%s", t.n, goType(t.elem))
-	case t.kind == kArray:
+	case t.kind == kArray || t.kind == kList:
 		return "[]" + goType(t.elem)
 	}
 	return [...]string{kUint32: "uint32", kUint64: "uint64", kInt64: "int64", kBool: "bool"}[t.kind]
@@ -134,6 +138,13 @@ func (g *gen) decode(b *bytes.Buffer, lv string, t *xtype, depth int) {
 			depth, t.n, g.least(t.elem), lv, goType(t))
 		g.decode(b, fmt.Sprintf("%s[i%d]", lv, depth), t.elem, depth+1)
 		b.WriteString("}\n}\n")
+	case kList:
+		// Each element is checked against the bytes left, at its least and
+		// the flag after it, before it is appended.
+		fmt.Fprintf(b, "%[2]s = nil\nfor i%[1]d := 0; d.Next(i%[1]d, %[3]d, %[4]d); i%[1]d++ {\n%[2]s = append(%[2]s, %[5]s{})\n",
+			depth, lv, t.n, g.least(t.elem)+4, goType(t.elem))
+		g.decode(b, fmt.Sprintf("%s[i%d]", lv, depth), t.elem, depth+1)
+		b.WriteString("}\n")
 	case kOptional:
 		fmt.Fprintf(b, "if d.Bool() {\n%[1]s = new(%[2]s)\n%[1]s.decodeXDR(d, v)\n}\n", lv, t.elem.name)
 	case kArm:
@@ -180,6 +191,10 @@ func (g *gen) encode(b *bytes.Buffer, lv string, t *xtype, depth int) {
 		fmt.Fprintf(b, "e.Count(len(%[2]s), %[3]d)\nfor i%[1]d := range %[2]s {\n", depth, lv, t.n)
 		g.encode(b, fmt.Sprintf("%s[i%d]", lv, depth), t.elem, depth+1)
 		b.WriteString("}\n")
+	case kList:
+		fmt.Fprintf(b, "e.List(len(%[2]s), %[3]d)\nfor i%[1]d := range %[2]s {\ne.Bool(true)\n", depth, lv, t.n)
+		g.encode(b, fmt.Sprintf("%s[i%d]", lv, depth), t.elem, depth+1)
+		b.WriteString("}\ne.Bool(false)\n")
 	case kOptional:
 		fmt.Fprintf(b, "e.Bool(%[1]s != nil)\nif %[1]s != nil {\n%[1]s.encodeXDR(e, out, v)\n}\n", lv)
 	case kArm:
@@ -200,7 +215,7 @@ func zero(lv string, t *xtype) string {
 		return "!" + lv
 	case kString:
 		return lv + ` == ""`
-	case kOpaque, kArray:
+	case kOpaque, kArray, kList:
 		return "len(" + lv + ") == 0"
 	case kFixed, kVector, kBitmap:
 		return lv + " == " + goType(t) + "{}"

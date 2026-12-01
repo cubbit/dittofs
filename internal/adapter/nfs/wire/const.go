@@ -56,6 +56,21 @@ const (
 	NFS3ErrJukebox     uint32 = 10008 // NFS3ERR_JUKEBOX
 )
 
+// The mountstat3 values, the status MNT's result begins with (RFC 1813
+// Appendix I).
+const (
+	MNT3OK             uint32 = 0     // MNT3_OK
+	MNT3ErrPerm        uint32 = 1     // MNT3ERR_PERM
+	MNT3ErrNoEnt       uint32 = 2     // MNT3ERR_NOENT
+	MNT3ErrIO          uint32 = 5     // MNT3ERR_IO
+	MNT3ErrAcces       uint32 = 13    // MNT3ERR_ACCES
+	MNT3ErrNotDir      uint32 = 20    // MNT3ERR_NOTDIR
+	MNT3ErrInval       uint32 = 22    // MNT3ERR_INVAL
+	MNT3ErrNameTooLong uint32 = 63    // MNT3ERR_NAMETOOLONG
+	MNT3ErrNotSupp     uint32 = 10004 // MNT3ERR_NOTSUPP
+	MNT3ErrServerFault uint32 = 10006 // MNT3ERR_SERVERFAULT
+)
+
 // The nfsstat4 values the adapter's tables answer with (RFC 21 section 11.5),
 // from RFC 7530 section 13 and RFC 8881 section 15. NFS4ERR_REP_TOO_BIG and
 // NFS4ERR_TOO_MANY_OPS are NFSv4.1's; NFSv4.0 has neither.
@@ -132,6 +147,13 @@ const (
 	AuthSys uint32 = 1
 	// AuthGSS is RPCSEC_GSS (RFC 2203).
 	AuthGSS uint32 = 6
+
+	// AuthKrb5, AuthKrb5i and AuthKrb5p are the Kerberos V5 pseudo-flavours
+	// over RPCSEC_GSS, by service: none, integrity, privacy (RFC 2623
+	// section 2.2), as MNT's and SECINFO's lists of flavours name them.
+	AuthKrb5  uint32 = 390003
+	AuthKrb5i uint32 = 390004
+	AuthKrb5p uint32 = 390005
 
 	// maxAuthBody is the most an opaque_auth's body may be (RFC 5531 section 8.2).
 	maxAuthBody = 400

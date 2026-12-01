@@ -201,7 +201,7 @@ namespace or a share, and you cannot turn an adapter on:
 
 ```console
 $ dfsctl store create --setting remote.endpoint=https://s3.example.com
-Error: dfsctl store create: 400 unknown_key: Bad Request: refused by the settings table (field remote.endpoint)
+Error: dfsctl store create: 400 unknown_key: Bad Request: refused by the settings table: unknown key (field remote.endpoint)
 
 $ dfsctl adapter list
 PROTOCOL  ENABLED  SETTINGS  NODE                                  STATE

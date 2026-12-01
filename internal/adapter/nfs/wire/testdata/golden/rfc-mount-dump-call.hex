@@ -1,0 +1,11 @@
+# A DUMP call to MOUNT version 3 under AUTH_NONE, written from RFC 1813 Appendix I and RFC 5531
+# sections 9 and 11: no capture holds one. DUMP's argument is void.
+80000028  # record mark: last fragment, 40 bytes
+00000102  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a5  # program MOUNT
+00000003  # version 3
+00000002  # procedure MOUNTPROC3_DUMP
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body

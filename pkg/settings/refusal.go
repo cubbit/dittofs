@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"errors"
 	"iter"
 	"strconv"
 
@@ -90,4 +91,20 @@ func (t Table) Reads(s entity.Setting) (prefix string, ok bool) {
 	}
 
 	return sec.prefix, true
+}
+
+// Rule is the rule a refusal of the table names, after the object member it
+// sits in when there is one: its line without the scope and key, printable
+// as the line is (RFC 13 §6). It is empty for any other error.
+func Rule(err error) string {
+	var r *refusal
+	if !errors.As(err, &r) {
+		return ""
+	}
+
+	if r.fault.name != "" {
+		return r.fault.name + ": " + r.fault.rule
+	}
+
+	return r.fault.rule
 }

@@ -49,7 +49,7 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
 		Port:     s.Port,
-		Protocol: protocol.New(tables(h), d.Budgets, h.Sessions, hostClock{}, protocol.SignIn(d.VFS)),
+		Protocol: protocol.New(tables(d, h), d.Budgets, h.Sessions, hostClock{}, protocol.SignIn(d.VFS)),
 	})
 }
 
@@ -59,12 +59,13 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 // section 10.1).
 //
 // The tables are built over the handlers h, whose sessions the protocol's slots
-// share: a caller holds h and gives the same value to protocol.New.
-func tables(h *v4.Handlers) protocol.Tables {
+// share: a caller holds h and gives the same value to protocol.New. MOUNT's
+// handlers call d's service and log to d's logger.
+func tables(d adapter.Deps, h *v4.Handlers) protocol.Tables {
 	return protocol.Tables{
 		V3:    v3.Table(&v3.Handlers{VFS: h.VFS}),
 		V4:    v4.Table(h),
-		Mount: mount.Table(),
+		Mount: mount.Table(&mount.Handlers{VFS: d.VFS, Log: d.Logger}),
 		NLM:   nlm.Table(),
 		NSM:   nsm.Table(),
 	}

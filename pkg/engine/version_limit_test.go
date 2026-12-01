@@ -308,6 +308,31 @@ func waiting(g string) bool {
 	return state != "running" && state != "runnable"
 }
 
+// raiseWaits are the frames a call parks in to wait on a raise: the raise
+// lock, the wait for the raise to change the limit, and the store gate a
+// held raise blocks at.
+var raiseWaits = []string{
+	"engine.(*versionLimit).acquire(",
+	"engine.(*Engine).awaitRaise(",
+	"engine_test.(*startLifecycle).RaiseVersionLimits(",
+}
+
+// waitsOnRaise reports whether goroutine stack g is parked waiting on a
+// raise. Any other parked state, a mutex, a syscall or a GC assist, is not.
+func waitsOnRaise(g string) bool {
+	if !waiting(g) {
+		return false
+	}
+
+	for _, f := range raiseWaits {
+		if strings.Contains(g, f) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // The raise is held in the store; the journal is given no new limit until
 // the store has committed it, and every served share holds it after.
 func TestRaiseCommitsBeforeTheJournalGetsTheLimit(t *testing.T) {
@@ -1244,8 +1269,8 @@ func requestDuringRaise(t *testing.T, s *starter, file entity.FileID, done chan<
 	}
 }
 
-// requestWaits reports whether the requestDuringRaise goroutine is seen in
-// a wait state before done closes.
+// requestWaits reports whether the requestDuringRaise goroutine is seen
+// parked on a raise before done closes.
 func requestWaits(done <-chan struct{}) bool {
 	buf := make([]byte, 1<<20)
 
@@ -1259,7 +1284,7 @@ func requestWaits(done <-chan struct{}) bool {
 		n := runtime.Stack(buf, true)
 
 		for g := range strings.SplitSeq(string(buf[:n]), "\n\n") {
-			if strings.Contains(g, "engine_test.requestDuringRaise") && waiting(g) {
+			if strings.Contains(g, "engine_test.requestDuringRaise") && waitsOnRaise(g) {
 				return true
 			}
 		}
