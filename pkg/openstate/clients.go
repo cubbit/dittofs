@@ -98,6 +98,12 @@ type Clients interface {
 	Restarted(ctx context.Context, p entity.Protocol, name []byte, boot [8]byte) error
 	// Record is the record as written, Adapter included; it changes nothing.
 	Record(ctx context.Context, c entity.ClientID) (Client, error)
+	// Idle deletes c's record when its Recovery is notice and it holds
+	// nothing here, as a close of its last open does, so a call refused
+	// before it reached open state leaves a client its Connect just
+	// created no record. It keeps a record a grace still waits on, and does
+	// nothing for any other client.
+	Idle(ctx context.Context, c entity.ClientID)
 	// ByName is the confirmed record under (p, name) as Propose reads it,
 	// through the table and never a pending proposal: found is false when
 	// there is none or its lease has lapsed. sameOwner is whether who is
@@ -598,6 +604,12 @@ func (t *Table) leaseEnd(k entity.RecoveryKind) time.Duration {
 		return 0
 	}
 	return t.d.Clock.Elapsed() + leasePeriod
+}
+
+func (v clients) Idle(ctx context.Context, c entity.ClientID) {
+	if _, err := v.t.running(); err == nil {
+		v.t.dropIdle(ctx, c)
+	}
 }
 
 func (v clients) Record(ctx context.Context, c entity.ClientID) (Client, error) {

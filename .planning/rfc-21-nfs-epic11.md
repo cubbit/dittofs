@@ -247,7 +247,7 @@ that subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R45 | NLM's table answers RFC 21 §11.5's NLM cells: `ErrDelay` and `DelayResources`, `ErrGrace` and `NoReclaim` `NLM4_DENIED_GRACE_PERIOD`; `ErrBlocked` `NLM4_BLOCKED`; the share's `ErrStale` `NLM4_STALE_FH`; `NoGrace`, `ReclaimConflict`, `ErrLocked` and `SHARE`'s `ErrShareViolation` `NLM4_DENIED`; `ErrLogonFailure` `SYSTEM_ERR` | MUST | RFC 21 §11.5 | T11.1 |
+| R45 | NLM's table answers RFC 21 §11.5's NLM cells: `ErrDelay` and `DelayResources`, `ErrGrace` and `NoReclaim` `NLM4_DENIED_GRACE_PERIOD`, but `SHARE`'s `DelayResources`, a host past its bound on opens, `NLM4_DENIED_NOLOCKS`; `ErrBlocked` `NLM4_BLOCKED`; the share's `ErrStale` `NLM4_STALE_FH`; `NoGrace`, `ReclaimConflict`, `ErrLocked` and `SHARE`'s `ErrShareViolation` `NLM4_DENIED`; `ErrLogonFailure` `SYSTEM_ERR` | MUST | RFC 21 §11.5 | T11.1 |
 | R46 | Every neutral error in `vfs.Errors()` maps to one status in NLM's table, the rows RFC 21 §11.5 gives no NLM cell included | MUST | RFC 21 §11.6, §12 (N26); RFC 20 §4.5 | T11.1 |
 | R47 | Every NLM → neutral translation is total and pure: each wire value maps to one neutral value or a named refusal, never a default | invariant | RFC 21 §11, §12 (N26) | T11.1 |
 | R48 | Golden files for NLM's `svid` and `oh` table and for NLM's §11.5 rows assert NLM → neutral → NLM gives the golden neutral value and back the golden wire value | test row | RFC 21 §11.6 ("§11.1–§11.5 golden vectors") | T11.1 |
@@ -971,6 +971,12 @@ pkg/openstate/clients.go         T11.12 an NLM record's zero Boot and its first 
     lifts the deny mode its `SHARE` took before.
   - An `SM_NOTIFY` under the record's own state, which keeps it, then an `UNSHARE`, lifts the deny
     mode through D10's entry.
+  - A host's opens are bounded by `pkg/openstate`, 256 for a client whose `Recovery` is notice, as
+    its opens have no lease: a `SHARE` past the bound is `NLM4_DENIED_NOLOCKS` and leaves no open,
+    and an `UNSHARE` makes room.
+  - An unknown host's first `SHARE` refused before open state, for a stale handle or for its
+    rights, leaves no record: `internal/vfs`'s `Open` runs `openstate`'s `Clients.Idle` on any
+    refusal.
 - **Tests:** through `nfsharness` on `memory.New`, with an SMB-protocol `Call` opening the file
   directly on the service: the deny in both directions (catches a deny mode held for NLM only, R41);
   `SHARE` then `LOCK` then the SMB open (catches the state-0 client replaced by the `LOCK`, D5);

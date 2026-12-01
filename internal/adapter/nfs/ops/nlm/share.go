@@ -17,7 +17,10 @@ import (
 // creates its record, adopted by its next LOCK under its real state, so the
 // deny mode outlives that LOCK. The open's reference is kept in the share
 // table for the host's UNSHARE. A second SHARE of one owner on one file
-// upgrades its open, so a repeated SHARE is one open.
+// upgrades its open, so a repeated SHARE is one open. A host's opens are
+// bounded by open state, and a SHARE past the bound is NLM4_DENIED_NOLOCKS;
+// a host's first SHARE refused anywhere leaves it no record, as the service
+// drops the record of a host its refused open leaves holding nothing.
 func (h *Handlers) share(ctx context.Context, r *core.Request, a nlm4ShareArgs) (shareReply, error) {
 	req, err := shareReq(&a.Share)
 	if err != nil {
