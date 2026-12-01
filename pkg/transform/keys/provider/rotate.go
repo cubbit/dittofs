@@ -214,13 +214,16 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 		// key it started with, and no namespace after it starts. The gate
 		// judges the current key, so once a Reconfigure has made another key
 		// current it no longer speaks for mk, and the rotation stops too.
-		if err := p.rotationGate(encrypting, mk); err != nil {
-			failed = append(failed, fmt.Errorf("provider: re-wrap namespace %s: %w", t.ns, err))
+		// An ended ctx stops the rotation before the next namespace starts,
+		// so that namespace is named as never started; checked before the
+		// gate, so a cancelled rotation reports its cancel.
+		if err := ctx.Err(); err != nil {
+			failed = append(failed, fmt.Errorf("provider: rotation stopped before namespace %s: %w", t.ns, err))
 			return errors.Join(failed...)
 		}
-		// An ended ctx stops the rotation before the next namespace starts,
-		// so that namespace is named as never started.
-		if err := ctx.Err(); err != nil {
+		// A refusal here comes before the namespace starts, so it is
+		// labelled as a ctx stop at the same point is.
+		if err := p.rotationGate(encrypting, mk); err != nil {
 			failed = append(failed, fmt.Errorf("provider: rotation stopped before namespace %s: %w", t.ns, err))
 			return errors.Join(failed...)
 		}
@@ -335,8 +338,11 @@ func (p *Provider) listsServed(ctx context.Context, served, nss []entity.Namespa
 
 // unowned counts the rows of rows, ns's records, holding a wrap the custody
 // does not own, by owns, and returns the distinct master key IDs those wraps
-// name, in hex, in the order first met. A row that does not decode is
-// skipped: the rotation reports it on its own.
+// name, in hex, in the order first met.
+//
+// decision: a row that does not decode is skipped here, since only the Warn
+// reads this count, and anyStale or rewrap decode the same rows and fail the
+// namespace on it. Report it here too if this count ever gates anything.
 func (p *Provider) unowned(ns entity.NamespaceID, rows []Row) (int, []string) {
 	n := 0
 	var ids []string

@@ -779,10 +779,10 @@ docs/internals/rfcs/rfc-5-transforms.md  T8.3  §8.3's suites line names FuzzKey
     and B's wrap count is unchanged; with only non-encrypting namespaces, both wrap under B (catch a
     wrap under an unescrowed key by a path other than rotation, R18).
   - On `kvstore` over `badgerkv` under `t.TempDir()`, 2,500 encrypting namespaces, 10⁴ records:
-    `kvtest.FaultKV` failing the final `Update` of the 1,000th namespace, then a reopened store, a
-    fresh provider and `RotateMasterKey` again: every record under B, and B's count risen by 10⁴ plus
-    the failed namespace's four (catches a resume that re-wraps finished namespaces, or misses one,
-    R8, R19).
+    the rotation's ctx ended once the 1,000th namespace's records commit, then a reopened store, a
+    fresh provider and `RotateMasterKey` again: 1,000 namespaces under B after the cut, then every
+    record under B, and B's count risen by exactly 10⁴ (catches a resume that re-wraps finished
+    namespaces, or misses one, R8, R19).
 - **Rules:** rule 8: the faults beneath `kvstore`. rule 9: D5's `ponytail:` at the walk, D6's
   `decision:` at the gate.
 
