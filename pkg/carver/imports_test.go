@@ -32,8 +32,8 @@ var table = []archtest.Row{
 	{Pkg: "pkg/carver/section", Reach: []string{"internal/blake3", "internal/bytesize", "pkg/carver", "pkg/carver/carve", "pkg/carver/internal/chunker", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/carvetest", Tests: []string{"internal/prof", "internal/blake3"}, TestLibs: blake3Libs},
 	// No other row admits the corpus or its fetch command.
-	{Pkg: "pkg/carver/internal/carvetest/corpus"},
-	{Pkg: "pkg/carver/internal/carvetest/corpus/fetch", Reach: []string{"pkg/carver/internal/carvetest/corpus"}},
+	{Pkg: "pkg/carver/corpus"},
+	{Pkg: "pkg/carver/corpus/fetch", Reach: []string{"pkg/carver/corpus"}},
 }
 
 // carverTests is what every carver package's tests may reach besides.
@@ -58,7 +58,7 @@ func TestImportRule(t *testing.T) {
 	}
 
 	for _, g := range graphs {
-		for _, want := range []string{"pkg/carver", "pkg/carver [test]", "pkg/carver/internal/params", "pkg/carver/carve", "pkg/carver/internal/chunker", "pkg/carver/internal/chunker [test]", "pkg/carver/assembler", "pkg/carver/section", "pkg/carver/section_test [test]", "pkg/carver/internal/carvetest", "pkg/carver/internal/carvetest [test]", "pkg/carver/internal/carvetest/corpus", "pkg/carver/internal/carvetest/corpus/fetch"} {
+		for _, want := range []string{"pkg/carver", "pkg/carver [test]", "pkg/carver/internal/params", "pkg/carver/carve", "pkg/carver/internal/chunker", "pkg/carver/internal/chunker [test]", "pkg/carver/assembler", "pkg/carver/section", "pkg/carver/section_test [test]", "pkg/carver/internal/carvetest", "pkg/carver/internal/carvetest [test]", "pkg/carver/corpus", "pkg/carver/corpus/fetch"} {
 			if !slices.Contains(g.Roots, archtest.Module+want) {
 				t.Fatalf("the walk listed %q, not %s", g.Roots, want)
 			}

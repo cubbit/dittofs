@@ -2,7 +2,7 @@
 // 21 section 11).
 package v3
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go read.go write.go commit.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go lookup.go access.go readlink.go read.go write.go commit.go
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -15,8 +15,11 @@ const nfs3 = "nfs3"
 
 // The procedures this table serves past NULL (RFC 1813 section 3.3).
 const (
-	procGetattr uint32 = 1
-	procSetattr uint32 = 2
+	procGetattr  uint32 = 1
+	procSetattr  uint32 = 2
+	procLookup   uint32 = 3
+	procAccess   uint32 = 4
+	procReadlink uint32 = 5
 )
 
 // Table is NFS version 3's table, labelled nfs3: its NULL, procedure 0, and
@@ -33,6 +36,12 @@ func Table(h *Handlers) *core.OpTable {
 	setattr := core.Row[setattr3Args, setattr3Res](procSetattr, "SETATTR", core.NeedsNothing, h.setattr,
 		core.Hooks[setattr3Args]{Handle: func(a *setattr3Args) (vfs.Handle, bool) { return a.Object.handle() }})
 	setattr.Cacheable = true
+	lookup := core.Row[lookup3Args, lookup3Res](procLookup, "LOOKUP", core.NeedsNothing, h.lookup,
+		core.Hooks[lookup3Args]{Handle: func(a *lookup3Args) (vfs.Handle, bool) { return a.What.Dir.handle() }})
+	access := core.Row[access3Args, access3Res](procAccess, "ACCESS", core.NeedsNothing, h.access,
+		core.Hooks[access3Args]{Handle: func(a *access3Args) (vfs.Handle, bool) { return a.Object.handle() }})
+	readlink := core.Row[readlink3Args, readlink3Res](procReadlink, "READLINK", core.NeedsNothing, h.readlink,
+		core.Hooks[readlink3Args]{Handle: func(a *readlink3Args) (vfs.Handle, bool) { return a.Symlink.handle() }})
 	read := core.Row[read3Args, read3Res](procRead, "READ", core.NeedsNothing, h.read,
 		core.Hooks[read3Args]{Bound: readBound, Handle: func(a *read3Args) (vfs.Handle, bool) { return a.File.handle() }})
 	write := core.Row[write3Args, write3Res](procWrite, "WRITE", core.NeedsNothing, h.write,
@@ -50,7 +59,7 @@ func Table(h *Handlers) *core.OpTable {
 	commit := core.Row[commit3Args, commit3Res](procCommit, "COMMIT", core.NeedsNothing, h.commit,
 		core.Hooks[commit3Args]{Handle: func(a *commit3Args) (vfs.Handle, bool) { return a.File.handle() }})
 	commit.Role = core.RoleFlush
-	rows := []*core.Op{nullRow, getattr, setattr, read, write, commit}
+	rows := []*core.Op{nullRow, getattr, setattr, lookup, access, readlink, read, write, commit}
 	for _, r := range rows {
 		r.Versions = core.Range{First: wire.VersNFS3, Last: wire.VersNFS3}
 	}

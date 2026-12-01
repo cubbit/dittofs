@@ -96,3 +96,9 @@ type write3OK struct {
 	Committed uint32
 	Verf      [8]byte
 }
+
+// word is a probe row's result of one uint32, whose zero value, its fail arm,
+// is four bytes on the wire, as NLM's SHARE result is.
+type word struct {
+	N uint32
+}

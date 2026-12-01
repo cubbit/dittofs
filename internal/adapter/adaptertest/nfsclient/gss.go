@@ -19,7 +19,9 @@ const (
 	GSSContinueInit = 2 // RPCSEC_GSS_CONTINUE_INIT
 	GSSDestroy      = 3 // RPCSEC_GSS_DESTROY
 
-	GSSSvcNone = 1 // rpc_gss_svc_none
+	GSSSvcNone      = 1 // rpc_gss_svc_none
+	GSSSvcIntegrity = 2 // rpc_gss_svc_integrity
+	GSSSvcPrivacy   = 3 // rpc_gss_svc_privacy
 
 	gssVersion = 1
 	progNFS    = 100003
@@ -70,14 +72,9 @@ func (g *GSS) CheckInit(rep Reply) error {
 }
 
 // DoGSS sends call as a DATA call on g at the next sequence number and
-// service svc, and reads its reply, whose verifier it checks: an accepted
-// reply's must be the MIC of that sequence number under g's context, and a
-// denied reply carries none. Only rpc_gss_svc_none is sent: the arguments go
-// as they are.
+// service svc, its arguments protected at svc, and reads its reply through
+// Open.
 func (c *Client) DoGSS(ctx context.Context, g *GSS, svc uint32, call Call) (Reply, error) {
-	if svc != GSSSvcNone {
-		return Reply{}, fmt.Errorf("nfsclient: RPCSEC_GSS service %d is not sent", svc)
-	}
 	g.seq++
 	seq := g.seq
 	if call.XID == nil {
@@ -95,9 +92,55 @@ func (c *Client) DoGSS(ctx context.Context, g *GSS, svc uint32, call Call) (Repl
 	if err != nil {
 		return rep, err
 	}
+	return g.Open(rep, svc, seq)
+}
+
+// Open checks the verifier of rep, the reply to a DATA call on g at
+// sequence number seq and service svc, and removes its results' protection:
+// an accepted reply's verifier must be the MIC of seq under g's context, and
+// a denied reply carries none. An accepted success's body at integrity must
+// be rpc_gss_integ_data whose checksum verifies, at privacy
+// rpc_gss_priv_data that unseals, each holding seq and then the results,
+// which become rep's Body (RFC 2203 section 5.3.3.4). Any other accepted
+// reply carries no results, and is not unwrapped.
+func (g *GSS) Open(rep Reply, svc, seq uint32) (Reply, error) {
 	var s [4]byte
 	binary.BigEndian.PutUint32(s[:], seq)
-	return rep, g.check(rep, s[:])
+	if err := g.check(rep, s[:]); err != nil {
+		return rep, err
+	}
+	if rep.Denied || rep.Stat != success || svc == GSSSvcNone {
+		return rep, nil
+	}
+	r := reader{b: rep.Body}
+	var body []byte
+	switch svc {
+	case GSSSvcIntegrity:
+		body = r.opaque()
+		sum := r.opaque()
+		if r.err != nil || len(r.b) != 0 {
+			return rep, fmt.Errorf("nfsclient: rpc_gss_integ_data: %v, %d bytes left", r.err, len(r.b))
+		}
+		if err := g.Context.VerifyMIC(body, sum); err != nil {
+			return rep, fmt.Errorf("nfsclient: the results' checksum: %w", err)
+		}
+	case GSSSvcPrivacy:
+		tok := r.opaque()
+		if r.err != nil || len(r.b) != 0 {
+			return rep, fmt.Errorf("nfsclient: rpc_gss_priv_data: %v, %d bytes left", r.err, len(r.b))
+		}
+		var err error
+		if body, err = g.Context.Unwrap(tok); err != nil {
+			return rep, fmt.Errorf("nfsclient: the results' seal: %w", err)
+		}
+	default:
+		return rep, fmt.Errorf("nfsclient: RPCSEC_GSS service %d", svc)
+	}
+	if len(body) < 4 || binary.BigEndian.Uint32(body) != seq {
+		return rep, fmt.Errorf("nfsclient: protected results under sequence number %x, want %d", body[:min(4, len(body))], seq)
+	}
+	rep.Body = body[4:]
+	return rep, nil
 }
 
 // NextSeq is the sequence number g's next DoGSS takes, which it also takes,
@@ -108,10 +151,14 @@ func (g *GSS) NextSeq() uint32 {
 }
 
 // Encode is call's bytes as an RPCSEC_GSS call of proc, svc and seq on g,
-// at call's XID, 0 when it has none: the credential naming g's handle, and
-// the verifier the MIC of the header from the XID through the credential
-// (RFC 2203 section 5.3.1), under g's context.
+// at call's XID, 0 when it has none: the credential naming g's handle, the
+// verifier the MIC of the header from the XID through the credential (RFC
+// 2203 section 5.3.1), under g's context, and a DATA call's arguments
+// protected at svc.
 func (g *GSS) Encode(call Call, proc, svc, seq uint32) []byte {
+	if proc == GSSData {
+		call.Args = g.Protect(call.Args, svc, seq)
+	}
 	var xid uint32
 	if call.XID != nil {
 		xid = *call.XID
@@ -126,6 +173,31 @@ func (g *GSS) Encode(call Call, proc, svc, seq uint32) []byte {
 	}
 	out := appendAuth(append([]byte{}, head...), Auth{Flavour: AuthGSS, Body: mic})
 	return append(out, call.Args...)
+}
+
+// Protect is args as a DATA call at svc and seq carries them (RFC 2203
+// section 5.3.2): as they are at rpc_gss_svc_none; at integrity
+// rpc_gss_integ_data, seq and args followed by their MIC; at privacy
+// rpc_gss_priv_data, seq and args sealed in a Wrap token.
+func (g *GSS) Protect(args []byte, svc, seq uint32) []byte {
+	switch svc {
+	case GSSSvcIntegrity:
+		body := append(appendWord(nil, seq), args...)
+		sum, err := g.Context.MIC(body)
+		if err != nil {
+			panic(err) // the initiator's MIC fails on nothing
+		}
+		return appendOpaque(appendOpaque(nil, body), sum)
+	case GSSSvcPrivacy:
+		msg := make([]byte, gss.WrapHeadroom, gss.WrapHeadroom+4+len(args)+gss.WrapTailroom)
+		msg = append(appendWord(msg, seq), args...)
+		tok, err := g.Context.Wrap(msg)
+		if err != nil {
+			panic(err) // the initiator's Wrap fails on nothing it is given room for
+		}
+		return appendOpaque(nil, tok)
+	}
+	return args
 }
 
 // cred is the credential's body, rpc_gss_cred_vers_1_t, naming g's handle.

@@ -49,6 +49,20 @@ const (
 	TypeStream      = entity.Stream
 )
 
+// The rights an Access mask holds that an adapter asks for by name, each the
+// store's, so an adapter names them from here. A directory's are the same
+// bits under their directory names.
+const (
+	ReadData        = entity.ReadData
+	WriteData       = entity.WriteData
+	AppendData      = entity.AppendData
+	Execute         = entity.Execute
+	DeleteChild     = entity.DeleteChild
+	ListDirectory   = entity.ListDirectory
+	AddFile         = entity.AddFile
+	AddSubdirectory = entity.AddSubdirectory
+)
+
 // The protocols an NFS request is labelled with: NFSv3 with MOUNT, NFSv4, and
 // NLM with NSM. Each kind's label is entity's.
 const (

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -64,6 +66,21 @@ var notCorrupt = []error{
 	keys.ErrMaterialUnavailable, keys.ErrMaterialDestroyed, keys.ErrUnknownMaterial,
 }
 
+// transformNames are the texts that name aes-gcm, the transform the rigs
+// configure: its name, as registered and as its errors spell it, and its ID.
+var transformNames = []string{aesGCM, "aesgcm", "0x0010"}
+
+// namesNoTransform asserts that err, returned above the codec, names no
+// configured transform (RFC 5 §2.7).
+func namesNoTransform(t *testing.T, what string, err error) {
+	t.Helper()
+	for _, n := range transformNames {
+		if err != nil && strings.Contains(err.Error(), n) {
+			t.Errorf("%s: returned %q, which names transform %q, want no transform named above the codec", what, err, n)
+		}
+	}
+}
+
 // failsEveryChunk asserts that a read of want (nil: the whole block of cs)
 // yields, per chunk asked and in order, one ErrCorrupt reaching nothing in
 // notCorrupt, carrying the chunk's hash and no byte, recorded as one
@@ -89,6 +106,7 @@ func failsEveryChunk(t *testing.T, g *getRig, name remote.Name, want []remote.Ch
 		if !errors.Is(err, remote.ErrCorrupt) {
 			t.Errorf("Get(%v): yielded %v, want ErrCorrupt", want, err)
 		}
+		namesNoTransform(t, fmt.Sprintf("Get(%v)", want), err)
 		for _, other := range notCorrupt {
 			if errors.Is(err, other) {
 				t.Errorf("Get(%v): yielded %v, which reaches %v, want plain ErrCorrupt alone", want, err, other)
@@ -155,5 +173,8 @@ func TestGetTooLargeIsCorrupt(t *testing.T) {
 	}
 	for _, want := range reads {
 		failsEveryChunk(t, g, name, want, cs, "malformed")
+	}
+	if !strings.Contains(g.logs.String(), "0x0010") {
+		t.Errorf("the codec's log %q, want the failure's cause naming transform 0x0010", g.logs.String())
 	}
 }
