@@ -388,11 +388,8 @@ type Stream struct {
 	// for every one that started before it or alongside it (R85, RFC 1
 	// §5.3): an append, so the marker lands past every record and every
 	// entry is charged, and a sync, so a failure of its window reaches the
-	// seal's ended-check before the seal writes anything. It rises under
-	// appendMu and falls with no lock, but the fall to zero takes appendMu to
-	// broadcast (leaveDrain), so a waiter that read it above zero under the
-	// lock is already parked when the wake comes.
-	pending atomic.Int64
+	// seal's ended-check before the seal writes anything.
+	pending int
 	// drained wakes the seal when pending reaches zero, and wakes the
 	// stream syncs that parked while the seal ran when it settles, and
 	// wakes the end's notifier when the last in-flight reservation lands
@@ -1067,8 +1064,8 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		// in flight, and leaves at the append's final exit — after its
 		// record is charged, or after its failed write returned — so a
 		// drained segment holds every entry and every share-charge its
-		// appends made (R85). The leave takes the lock only when it empties
-		// the drain (leaveDrain).
+		// appends made (R85). The one short lock section past the
+		// completion's costs nothing the completion did not already pay.
 		// Every exit from here on is this append's final one: the loop
 		// never re-enters once a reservation is made, so the deferred
 		// leave runs exactly once per reservation.
@@ -1556,25 +1553,19 @@ func (s *Stream) noteFailure(err error) {
 // reservation and its final exit, a stream sync between its window's read
 // and its recording — to the seal's drain. The caller holds appendMu.
 func (s *Stream) enterDrain() {
-	s.pending.Add(1)
+	s.pending++
 }
 
 // leaveDrain ends what enterDrain named: the drain count drops, and the
 // seal waiting on it is woken when it reaches zero. It runs under the
-// caller's deferred return, with no lock held.
-//
-// Only the leave that takes the count to zero takes appendMu, to broadcast:
-// a waiter reads the count under the lock and parks in the same hold, so the
-// broadcast, which waits for that lock, finds it parked. A leave above zero
-// wakes no one and takes no lock: with many appends in flight on one stream
-// that lock is their one queue, and a crossing per append that only drops a
-// count lengthens it.
+// caller's deferred return, taking the lock itself because the exits it
+// leaves from run with none held.
 func (s *Stream) leaveDrain() {
-	if s.pending.Add(-1) != 0 {
-		return
-	}
 	s.appendMu.Lock()
-	s.drained.Broadcast()
+	s.pending--
+	if s.pending == 0 {
+		s.drained.Broadcast()
+	}
 	s.appendMu.Unlock()
 }
 
@@ -1888,7 +1879,7 @@ func (s *Stream) sealLocked(early bool) (SealResult, error) {
 	// lock, so the appends and syncs it waits for can finish. A Sync that
 	// arrives while the seal is sealing parks here on the same cond rather
 	// than racing its fsync against the seal's.
-	for s.pending.Load() > 0 {
+	for s.pending > 0 {
 		s.drained.Wait()
 	}
 
