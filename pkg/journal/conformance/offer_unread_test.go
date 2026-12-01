@@ -18,7 +18,8 @@ import (
 // the offer tries it apart — one more attempt — and, with the device still
 // refusing its bytes, carries no extent of it, leaving its bytes dirty and
 // serving the rest of the file's dirty content untouched. Once the device
-// reads again, the next offer's try clears the mark and carries the record.
+// reads again, the offer's verifying try clears the unread mark and its bytes
+// come back to the next call served, the mark's segment suspect no longer.
 func TestOffload_UnreadRecordTriedApart(t *testing.T) {
 	f := journaltest.NewWith(t, func(s *journal.Settings) { s.IdleSealBytes = 4 << 10 })
 	h, id := f.Share(0), journaltest.File(0)
@@ -78,15 +79,24 @@ func TestOffload_UnreadRecordTriedApart(t *testing.T) {
 		}
 	}
 
-	// The device reads again: the next offer's try apart clears the record's
-	// mark and carries its live half.
+	// The device reads again: the first offer's try apart returns A's bytes
+	// whole and verified, which is exactly what clears its unread mark, and
+	// the next offer carries its live half — the mark, once clear, rules no
+	// second try apart.
 	f.Seam.SetFault(nil)
-	var again []journal.OfferedExtent
+	if f.J.Stats().SuspectSegments == 0 {
+		t.Fatalf("the unread mark did not survive the try that failed: nothing was suspect when the recovery run began")
+	}
+	afterSuspect := -1
 	offload(t, h, id, through, 1<<30, 0, func(o journal.Offer, _ func([]journal.Extent) error) error {
-		again = o.Dirty
+		if covered(extentsOf(o.Dirty), live) != live.Len {
+			t.Fatalf("the offer after the device recovered carried %+v, want A's live half: the try apart clears the mark of a read that returned bytes", extentsOf(o.Dirty))
+		}
+		afterSuspect = f.J.Stats().SuspectSegments
 		return nil
 	})
-	if got := covered(extentsOf(again), live); got != live.Len {
-		t.Fatalf("the offer after the device recovered covers %d bytes of A's live half, want all of it: the try apart clears the mark of a read that returned bytes", got)
+	if afterSuspect != 0 {
+		t.Fatalf("SuspectSegments = %d after the first offer's try apart read the record, want 0: a verifying try clears the unread mark, so the record's segment is suspect no longer", afterSuspect)
 	}
+
 }

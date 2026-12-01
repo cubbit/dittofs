@@ -312,83 +312,34 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 	f := &offerFile{id: id}
 	held := c.index.Held(id)
 
-	// The dirty extents, in offset order, until the limit is spent: the held
-	// pieces whose offloaded bit is unset, merged with the live content a
-	// write above Through superseded, so the limit's artificial end is the
-	// offer's last extent in that order whichever kind it lands on (RFC 1
-	// s3.3). A prefix cut at the limit ends the offer and its tail stays
-	// dirty; an extent whose segment a running repack pass has selected or a
-	// pin bound refuses is passed over for a later call.
-	//
-	// Retained pieces may overlap each other; the higher version's bytes are
-	// the live ones, so the retained candidates are sorted newest first
-	// beneath the offset order and clipped against the extents already
-	// carried. A held piece never overlaps anything carried: the index keeps
-	// its own held set disjoint, and a live held piece cannot share bytes
-	// with a piece a write above Through superseded.
-	type candidate struct {
-		p        index.Piece
-		retained bool
-		by       core.Version
-	}
-	var cands []candidate
-	for _, e := range held {
-		if e.Extent.Len <= 0 || e.Offloaded || e.Version.Compare(through) > 0 {
-			continue
-		}
-		cands = append(cands, candidate{p: e})
-	}
-	for _, r := range c.index.Retained(id) {
-		if r.Extent.Len <= 0 || r.Offloaded || r.Version.Compare(through) > 0 || r.By.Compare(through) <= 0 {
-			continue
-		}
-		cands = append(cands, candidate{p: r.Piece, retained: true, by: r.By})
-	}
-	slices.SortStableFunc(cands, func(a, b candidate) int {
-		if o := cmp.Compare(a.p.Extent.Off, b.p.Extent.Off); o != 0 {
-			return o
-		}
-		return b.p.Version.Compare(a.p.Version)
-	})
-
+	// The dirty extents: the held pieces whose offloaded bit is unset, and
+	// the live content a write above Through superseded, reduced to one
+	// disjoint set by newest content first (dirtyCandidates), and offered in
+	// offset order until the limit is spent — so the limit's artificial end
+	// is the offer's last extent in that order whichever kind it lands on
+	// (RFC 1 s3.3). A prefix cut at the limit ends the offer and its tail
+	// stays dirty; an extent whose segment a running repack pass has
+	// selected or a pin bound refuses is passed over for a later call.
 	dirty := make([]offerPlacement, 0, 8)
-	carried := []core.Extent{}
 	cut := false
-	for _, cd := range cands {
+	for _, cd := range dirtyCandidates(held, c.index.Retained(id), through) {
 		if cut || oc.remaining == 0 {
 			break // the limit is spent: the rest stays dirty for a later call
 		}
-		parts := []core.Extent{cd.p.Extent}
-		if cd.retained {
-			// A retained candidate runs against what earlier candidates of
-			// this walk already carry, so overlapped bytes are offered at
-			// most once, at the newest version among them.
-			parts = subtract(carried, cd.p.Extent)
+		if oc.remaining > 0 && cd.at.Len > oc.remaining {
+			cd.at.Len = oc.remaining
+			cut = true
 		}
-		for _, at := range parts {
-			if cut || oc.remaining == 0 {
-				break
-			}
-			if oc.remaining > 0 && at.Len > oc.remaining {
-				at.Len = oc.remaining
-				cut = true
-			}
-			if !oc.pin(cd.p.Record.Segment) {
-				continue
-			}
-			if oc.remaining > 0 {
-				oc.remaining -= at.Len
-			}
-			dirty = append(dirty, offerPlacement{
-				extent: at, at: cd.p.Record,
-				skip: cd.p.Skip + uint32(at.Off-cd.p.Extent.Off), version: cd.p.Version, seq: cd.p.Seq, dirty: true,
-			})
-			i, _ := slices.BinarySearchFunc(carried, at, func(c, x core.Extent) int { return cmp.Compare(c.Off, x.Off) })
-			carried = slices.Insert(carried, i, at)
-			if cut {
-				break
-			}
+		if !oc.pin(cd.p.Record.Segment) {
+			continue
 		}
+		if oc.remaining > 0 {
+			oc.remaining -= cd.at.Len
+		}
+		dirty = append(dirty, offerPlacement{
+			extent: cd.at, at: cd.p.Record,
+			skip: cd.p.Skip + uint32(cd.at.Off-cd.p.Extent.Off), version: cd.p.Version, seq: cd.p.Seq, dirty: true,
+		})
 	}
 	f.served = append(f.served, dirty...)
 
@@ -614,6 +565,72 @@ func (oc *offloadCall) public(f *offerFile) Offer {
 		served: f.served, ended: oc.ended,
 	}
 	return o
+}
+
+// dirtyCandidate is one piece the offer may carry, reduced to the bytes
+// that survive newer candidates: at is the part of the piece's own extent
+// these candidates leave it, and p is the piece as the index held it — at's
+// first byte sits p.Skip+at.Off-Extent.Off into its record's payload.
+type dirtyCandidate struct {
+	at       core.Extent
+	p        index.Piece
+	retained bool
+}
+
+// dirtyCandidates reduces the file's dirty content to the disjoint extents an
+// offer can carry: the held pieces whose offloaded bit is unset and whose
+// version is at or below through, and the retained pieces a write above
+// through superseded (the file's live content that needs no stamp). Content
+// version decides first, over the whole set: the pieces are taken newest
+// first and clipped against everything a newer candidate already took, so a
+// retained piece over an older piece's bytes — the index allows retained
+// pieces to overlap held extents and each other — contributes only the parts
+// no newer content covers, wherever their start offsets lie. At an equal
+// version a held piece goes first, because a read serves it, not the copy a
+// retainer keeps. What returns is disjoint, sorted by offset, ready for the
+// walk that spends the limit in offset order.
+func dirtyCandidates(held []index.Piece, retained []index.Retained, through core.Version) []dirtyCandidate {
+	type src struct {
+		cd       dirtyCandidate
+		retained bool
+	}
+	var cands []src
+	for _, e := range held {
+		if e.Extent.Len <= 0 || e.Offloaded || e.Version.Compare(through) > 0 {
+			continue
+		}
+		cands = append(cands, src{cd: dirtyCandidate{at: e.Extent, p: e}})
+	}
+	for _, r := range retained {
+		if r.Extent.Len <= 0 || r.Offloaded || r.Version.Compare(through) > 0 || r.By.Compare(through) <= 0 {
+			continue
+		}
+		cands = append(cands, src{cd: dirtyCandidate{at: r.Extent, p: r.Piece, retained: true}, retained: true})
+	}
+	// Newest content first, held before retained at an equal version.
+	slices.SortStableFunc(cands, func(a, b src) int {
+		if o := b.cd.p.Version.Compare(a.cd.p.Version); o != 0 {
+			return o
+		}
+		switch {
+		case a.retained == b.retained:
+			return 0
+		case b.retained:
+			return -1
+		}
+		return 1
+	})
+	var out []dirtyCandidate
+	var blocked []core.Extent
+	for _, cd := range cands {
+		for _, at := range subtract(blocked, cd.cd.p.Extent) {
+			out = append(out, dirtyCandidate{at: at, p: cd.cd.p, retained: cd.retained})
+			i, _ := slices.BinarySearchFunc(blocked, at, func(c, x core.Extent) int { return cmp.Compare(c.Off, x.Off) })
+			blocked = slices.Insert(blocked, i, at)
+		}
+	}
+	slices.SortFunc(out, func(a, b dirtyCandidate) int { return cmp.Compare(a.at.Off, b.at.Off) })
+	return out
 }
 
 // subtract returns the parts of e that none of the disjoint, offset-ordered
