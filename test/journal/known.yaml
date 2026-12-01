@@ -200,14 +200,6 @@
   issue: '#3379'
   message: 'stub: Release'
 
-- test: TestRFC1B_RemovalsDoNotWaitOnOffload
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs offload, removals that never wait on its callback, and repack.'
-  issue: '#3379'
-  message: 'repack kept freeing storage after 256 passes'
-
 - test: TestRFC1B_RepackAimedAtShare
   status: fail
   fix: planned
@@ -276,9 +268,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the failed-sync re-append of records without payload bytes, and the failed segment never sealed.'
+  reason: 'The journal opens; the row fails on the Release stub, whose failed-sync re-append legs it exercises.'
   issue: '#3379'
-  message: 'B''s offloaded extent is held from segment 5, want A''s 4 so one window can hold both records'
+  message: 'stub: Release'
 
 - test: TestRFC1C_IncrementalReport
   status: fail

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -205,5 +206,85 @@ func TestOffload_NoPinOnSegmentUnderRepack(t *testing.T) {
 	}
 	if got := f.J.Stats().PinnedSegments; got != 0 {
 		t.Fatalf("PinnedSegments = %d after the offers returned, want 0", got)
+	}
+}
+
+// TestOffload_WidenedNeighbourIsPinnedAndSurvivesRepack checks that a
+// widened neighbour's segment is pinned like a dirty one's — counted by
+// PinnedSegments and untouched by a repack that runs beside the parked
+// offer, which still serves the neighbour's bytes — and that the pins fall
+// when the callback returns.
+func TestOffload_WidenedNeighbourIsPinnedAndSurvivesRepack(t *testing.T) {
+	f := journaltest.NewWith(t, func(s *journal.Settings) { s.IdleSealBytes = 4 << 10 })
+	h, id := f.Share(0), journaltest.File(0)
+	const size = 8 << 10
+	d, n, junk := ext(8<<10, size), ext(0, size), ext(24<<10, 4<<10)
+
+	// The dirty extent, alone in a sealed segment of its own.
+	through := write(t, h, id, d.Off, pattern("dirty", int(d.Len)))
+	dSeg := segmentOf(t, f, id, d.Off)
+	sealNow(t, f, dSeg)
+
+	// The neighbour: offloaded content filled into the hole before it, in a
+	// second segment beside a record of its own that dies before the offer —
+	// a newer write superseded it and a sync buried it — so the segment holds
+	// live offloaded bytes beside bytes a repack could reclaim, and only the
+	// offer's pin keeps those bytes frozen where they are.
+	fill(t, h, id, n.Off, pattern("neighbour", int(n.Len)), through)
+	nSeg := segmentOf(t, f, id, n.Off)
+	if nSeg == dSeg {
+		t.Fatalf("the neighbour's fill landed in segment %d, the dirty extent's own, want a segment of its own", nSeg)
+	}
+	write(t, h, id, junk.Off, pattern("junk", int(junk.Len)))
+	write(t, h, id, junk.Off, pattern("junk2", int(junk.Len)))
+	syncFiles(t, h, id)
+	sealNow(t, f, nSeg)
+
+	st := newStall(t)
+	done := make(chan error, 1)
+	var pinned int
+	go func() {
+		done <- h.Offload(t.Context(), id, through, 1<<30, size, func(_ context.Context, o journal.Offer, _ func([]journal.Extent) error) error {
+			want := []journal.Held{{Extent: n, Version: through}}
+			if !slices.EqualFunc(o.Neighbours, want, func(a, b journal.Held) bool { return a.Extent == b.Extent && a.Version == b.Version }) {
+				return fmt.Errorf("the widened offer carried neighbours %+v, want %+v", o.Neighbours, want)
+			}
+			buf := make([]byte, n.Len)
+			if _, err := o.Offered.ReadAt(buf, n.Off); err != nil {
+				return fmt.Errorf("Offered.ReadAt of the neighbour: %v", err)
+			}
+			if want := pattern("neighbour", int(n.Len)); !bytes.Equal(buf, want) {
+				return fmt.Errorf("the offer served %q for the neighbour, want its bytes", buf)
+			}
+			pinned = f.J.Stats().PinnedSegments
+			st.park()
+			return nil
+		})
+	}()
+	waitParked(t, f, st, 1, done)
+
+	if pinned != 2 {
+		t.Fatalf("PinnedSegments = %d with the offer and its widening parked, want 2: a neighbour's segment pins like a dirty one's", pinned)
+	}
+
+	// The repack that runs beside the parked offer takes no claim on either
+	// pinned segment: nothing of them moves, and their records stay frozen
+	// where they are.
+	_, err := f.J.Repack(t.Context(), 2*journaltest.FixtureSegmentCap, journal.RepackScope{Segments: []journal.SegmentID{dSeg, nSeg}})
+	st.wantParked(t, "a repack beside the parked offer")
+	if err != nil {
+		t.Fatalf("repack beside the parked offer: %v", err)
+	}
+	if _, ok := segmentInfo(f, nSeg); !ok {
+		t.Fatalf("segment %d, holding the offered neighbour, was retired under the parked offer", nSeg)
+	}
+	if _, ok := segmentInfo(f, dSeg); !ok {
+		t.Fatalf("segment %d, holding the offered dirty extent, was retired under the parked offer", dSeg)
+	}
+
+	st.letGo()
+	joinOffers(t, f, done, 1)
+	if got := f.J.Stats().PinnedSegments; got != 0 {
+		t.Fatalf("PinnedSegments = %d once the callback returned, want 0", got)
 	}
 }

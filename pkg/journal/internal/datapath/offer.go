@@ -131,14 +131,15 @@ func (p *offerPins) pin(seg core.SegmentID, own bool, ownCount int, first bool) 
 	p.refs[seg]++
 	p.total.Store(int64(len(p.refs)))
 	p.mu.Unlock()
-	// The liveness pin is raised after the count, in a window in which a
-	// retirement worker re-checking the segment finds the pin not yet up.
-	// The index still counted the offer's records when the call assembled,
-	// so the worker reaches that window only over a removal racing the
-	// assembly, and the placements the offer then reads fail as a segment
+	// decision: the liveness pin is raised after the count, in a window in
+	// which a retirement worker re-checking the segment finds the pin not yet
+	// up. The index still counted the offer's records when the call
+	// assembled, so the worker reaches that window only over a removal racing
+	// the assembly, and the placements the offer then reads fail as a segment
 	// gone — naming what the caller itself removed. Overturned by a caller
 	// that deletes the file it offloads during the assembly often enough to
-	// need the guarantee held, which would take this under the counting lock.
+	// need the guarantee held, which would raise the pin under the counting
+	// lock in place.
 	if p.tracker != nil {
 		p.tracker.Pin(seg)
 	}
@@ -311,85 +312,81 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 	f := &offerFile{id: id}
 	held := c.index.Held(id)
 
-	// The dirty extents, in offset order, until the limit is spent. A prefix
-	// cut at the limit ends the offer with an artificial bound and its tail
-	// left dirty; an extent whose segment a running repack pass has selected
-	// or a pin bound refuses is passed over for a later call.
-	dirty := make([]offerPlacement, 0, 8)
+	// The dirty extents, in offset order, until the limit is spent: the held
+	// pieces whose offloaded bit is unset, merged with the live content a
+	// write above Through superseded, so the limit's artificial end is the
+	// offer's last extent in that order whichever kind it lands on (RFC 1
+	// s3.3). A prefix cut at the limit ends the offer and its tail stays
+	// dirty; an extent whose segment a running repack pass has selected or a
+	// pin bound refuses is passed over for a later call.
+	//
+	// Retained pieces may overlap each other; the higher version's bytes are
+	// the live ones, so the retained candidates are sorted newest first
+	// beneath the offset order and clipped against the extents already
+	// carried. A held piece never overlaps anything carried: the index keeps
+	// its own held set disjoint, and a live held piece cannot share bytes
+	// with a piece a write above Through superseded.
+	type candidate struct {
+		p        index.Piece
+		retained bool
+		by       core.Version
+	}
+	var cands []candidate
 	for _, e := range held {
-		cut := false
 		if e.Extent.Len <= 0 || e.Offloaded || e.Version.Compare(through) > 0 {
 			continue
 		}
-		if oc.remaining == 0 {
-			break // the limit is spent: the rest stays dirty for a later call
-		}
-		p := e
-		if oc.remaining > 0 && p.Extent.Len > oc.remaining {
-			p.Extent.Len = oc.remaining
-			cut = true
-		}
-		if !oc.pin(p.Record.Segment) {
+		cands = append(cands, candidate{p: e})
+	}
+	for _, r := range c.index.Retained(id) {
+		if r.Extent.Len <= 0 || r.Offloaded || r.Version.Compare(through) > 0 || r.By.Compare(through) <= 0 {
 			continue
 		}
-		if oc.remaining > 0 {
-			oc.remaining -= p.Extent.Len
-		}
-		dirty = append(dirty, offerPlacement{
-			extent: p.Extent, at: p.Record, skip: p.Skip, version: p.Version, seq: p.Seq, dirty: true,
-		})
-		if cut {
-			break
-		}
+		cands = append(cands, candidate{p: r.Piece, retained: true, by: r.By})
 	}
-	// The live content a write above Through superseded: the retained pieces
-	// at or below Through whose superseder is above it. Higher versions come
-	// first, so where two retained pieces overlap the newer one's bytes are
-	// the ones carried, and a part an earlier placement already carries is
-	// left out. The pieces count against the limit like the held ones, and
-	// the call's pins bind them the same way.
-	if oc.remaining != 0 {
-		retained := c.index.Retained(id)
-		slices.SortStableFunc(retained, func(a, b index.Retained) int { return b.Version.Compare(a.Version) })
-		carried := make([]core.Extent, 0, len(dirty)+8)
-		for i := range dirty {
-			carried = append(carried, dirty[i].extent)
+	slices.SortStableFunc(cands, func(a, b candidate) int {
+		if o := cmp.Compare(a.p.Extent.Off, b.p.Extent.Off); o != 0 {
+			return o
 		}
-		slices.SortFunc(carried, func(a, b core.Extent) int { return cmp.Compare(a.Off, b.Off) })
-		cut := false
-		for _, r := range retained {
-			if cut {
+		return b.p.Version.Compare(a.p.Version)
+	})
+
+	dirty := make([]offerPlacement, 0, 8)
+	carried := []core.Extent{}
+	cut := false
+	for _, cd := range cands {
+		if cut || oc.remaining == 0 {
+			break // the limit is spent: the rest stays dirty for a later call
+		}
+		parts := []core.Extent{cd.p.Extent}
+		if cd.retained {
+			// A retained candidate runs against what earlier candidates of
+			// this walk already carry, so overlapped bytes are offered at
+			// most once, at the newest version among them.
+			parts = subtract(carried, cd.p.Extent)
+		}
+		for _, at := range parts {
+			if cut || oc.remaining == 0 {
 				break
 			}
-			if r.Extent.Len <= 0 || r.Offloaded || r.Version.Compare(through) > 0 || r.By.Compare(through) <= 0 {
+			if oc.remaining > 0 && at.Len > oc.remaining {
+				at.Len = oc.remaining
+				cut = true
+			}
+			if !oc.pin(cd.p.Record.Segment) {
 				continue
 			}
-			if oc.remaining == 0 {
-				break
+			if oc.remaining > 0 {
+				oc.remaining -= at.Len
 			}
-			for _, at := range subtract(carried, r.Extent) {
-				if oc.remaining == 0 {
-					break
-				}
-				if oc.remaining > 0 && at.Len > oc.remaining {
-					at.Len = oc.remaining
-					cut = true
-				}
-				if !oc.pin(r.Record.Segment) {
-					continue
-				}
-				if oc.remaining > 0 {
-					oc.remaining -= at.Len
-				}
-				dirty = append(dirty, offerPlacement{
-					extent: at, at: r.Record,
-					skip: r.Skip + uint32(at.Off-r.Extent.Off), version: r.Version, seq: r.Seq, dirty: true,
-				})
-				i, _ := slices.BinarySearchFunc(carried, at, func(c, x core.Extent) int { return cmp.Compare(c.Off, x.Off) })
-				carried = slices.Insert(carried, i, at)
-				if cut {
-					break
-				}
+			dirty = append(dirty, offerPlacement{
+				extent: at, at: cd.p.Record,
+				skip: cd.p.Skip + uint32(at.Off-cd.p.Extent.Off), version: cd.p.Version, seq: cd.p.Seq, dirty: true,
+			})
+			i, _ := slices.BinarySearchFunc(carried, at, func(c, x core.Extent) int { return cmp.Compare(c.Off, x.Off) })
+			carried = slices.Insert(carried, i, at)
+			if cut {
+				break
 			}
 		}
 	}
@@ -399,6 +396,15 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 	// extent, up to widen bytes each side of it, chained outward through
 	// pieces that touch. A piece short of what remains of the budget is
 	// taken as the part of it the budget still covers.
+	//
+	// A neighbour is frozen like the dirty bytes (RFC 1 s3.3), so the
+	// segment holding it is pinned like one: it counts against the call's
+	// bounds with the offer's own extents, because the bounds count pins and
+	// a neighbour's pin is a pin. A pin a bound or a running repack pass
+	// refuses drops the neighbour and ends the walk to its side: a neighbour
+	// is carried up to widen and beside the offer, never past a piece it
+	// could not take, and the pieces before it stay contiguous with
+	// the dirt.
 	neigh := map[int64]offerPlacement{}
 	if oc.widen > 0 {
 		for i := range dirty {
@@ -419,6 +425,12 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 					break
 				}
 				if !found {
+					break
+				}
+				if !oc.pin(n.Record.Segment) {
+					// A pin bound is spent or a pass has the segment: the
+					// neighbour the budget reaches first is dropped, and the
+					// walk stops here rather than chain on through it.
 					break
 				}
 				take := min(n.Extent.Len, budget)
@@ -445,6 +457,12 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 					break
 				}
 				if !found {
+					break
+				}
+				if !oc.pin(n.Record.Segment) {
+					// A pin bound is spent or a pass has the segment: the
+					// walk stops here rather than chain past the neighbour
+					// it could not take.
 					break
 				}
 				take := min(n.Extent.Len, budget)

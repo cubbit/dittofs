@@ -497,6 +497,22 @@ func File(i int) journal.FileID {
 	return journal.NewFileID(id)
 }
 
+// FilesOnStream returns n distinct file IDs placed by the journal's own
+// hash so that all of them land on the one named stream of a journal of
+// streams append streams: n writers that share a stream, and so a segment,
+// wherever the hash puts File(i).
+func FilesOnStream(n, streams, stream int) []journal.FileID {
+	out := make([]journal.FileID, 0, n)
+	for i := 0; len(out) < n; i++ {
+		id := File(i)
+		if segment.StreamIndex(id, streams) != stream {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
 // FilesOver returns n distinct file IDs placed by the journal's own hash so
 // that, on a journal of streams streams, the i-th lands on stream i%streams:
 // n writers spread evenly over every stream, where File(0) to File(n-1) land

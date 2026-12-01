@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -442,5 +443,51 @@ func TestOffload_OffersLiveContentASupersederAboveThroughLeft(t *testing.T) {
 	}
 	if !bytes.Equal(served, old) {
 		t.Fatalf("the offer served other bytes than the superseded version held, want the live content")
+	}
+}
+
+// TestOffload_LimitCutsTheLastExtentInOffsetOrder checks that the limit ends
+// the offer on whichever extent in offset order it runs out on — held or
+// live content a superseder above Through left — and that the artificial end
+// is the offer's last, never a lower-offset one.
+func TestOffload_LimitCutsTheLastExtentInOffsetOrder(t *testing.T) {
+	j := newTestJournal(t)
+	withLimit(t, j)
+	h, err := j.Share(1, 0, Version{})
+	if err != nil {
+		t.Fatalf("Share: %v", err)
+	}
+	id := fileOf(1)
+	const size = 4 << 10
+
+	v1 := offloadWrite(t, h, id, 8<<10, bytes.Repeat([]byte{'r'}, size)) // held, dirty
+	v2 := offloadWrite(t, h, id, 0, bytes.Repeat([]byte{'a'}, size))
+	offloadWrite(t, h, id, 0, bytes.Repeat([]byte{'b'}, size)) // supersedes 2 above through
+
+	// Through the second write: the held extent comes first in offset order,
+	// the superseded live content second, and a limit of one and a half
+	// extents takes the live content whole and the held extent's first half —
+	// not the other way around, which an offset-blind walk would offer.
+	var o Offer
+	var held []byte
+	if err := h.Offload(t.Context(), id, v2, 6<<10, 0, func(_ context.Context, got Offer, _ func([]Extent) error) error {
+		o = got
+		held = offeredAt(t, o, 8<<10, 2<<10)
+		if _, err := o.Offered.ReadAt(make([]byte, 1), 8<<10+2<<10); !errors.Is(err, ErrNotOffered) {
+			return fmt.Errorf("a read past the artificial end of the limited offer = %v, want ErrNotOffered", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Offload with a limit over held and superseded content: %v", err)
+	}
+	want := []OfferedExtent{
+		{Extent: Extent{Off: 0, Len: 4 << 10}, Version: v2},
+		{Extent: Extent{Off: 8 << 10, Len: 2 << 10}, Version: v1},
+	}
+	if got := joinOffered(o.Dirty); !slices.Equal(got, want) {
+		t.Fatalf("the limited offer carried %+v, want %+v: the artificial end belongs on the last extent in offset order", got, want)
+	}
+	if !bytes.Equal(held, bytes.Repeat([]byte{'r'}, 2<<10)) {
+		t.Fatalf("the limited offer served %q for the prefix, want the held extent's first bytes", held)
 	}
 }

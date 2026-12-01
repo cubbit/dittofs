@@ -52,7 +52,7 @@ rfc1 / 9.4 / A / "removal outlives its segment":
 rfc1 / 9.4 / A / "removal during offload":
   tests: [TestRFC1A_RemovalDuringOffload]
 rfc1 / 9.4 / A / "neighbours are frozen":
-  tests: [TestRFC1A_NeighboursAreFrozen]
+  tests: [TestRFC1A_NeighboursAreFrozen, TestOffload_WidenedNeighbourIsPinnedAndSurvivesRepack]
 rfc1 / 9.4 / A / "removal records carried forward":
   tests: [TestRFC1A_RemovalRecordsCarriedForward]
 rfc1 / 9.4 / A / "copy loses to a newer write":
@@ -64,7 +64,7 @@ rfc1 / 9.4 / A / "a recycled segment keeps its new records":
 rfc1 / 9.4 / A / "failed sync window":
   tests: [TestRFC1A_FailedSyncWindow, TestRFC1A_FailedWindowsCarryNoMarks, TestModel_FailedWindow, TestFailedWindow_LossRecordsAreDurableOnReturn]
 rfc1 / 9.4 / A / "offered bytes verified":
-  tests: [TestRFC1A_OfferedBytesVerified]
+  tests: [TestRFC1A_OfferedBytesVerified, TestOffload_UnreadRecordTriedApart]
 rfc1 / 9.4 / A / "repack verifies the whole source":
   tests: [TestRFC1A_RepackVerifiesWholeSource]
 rfc1 / 9.4 / A / "retained extents survive repack":
