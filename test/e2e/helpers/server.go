@@ -57,6 +57,20 @@ func Run(m *testing.M, f registry.Fixture) int {
 // dataRoot is the directory every server's data goes under.
 const dataRoot = "/tmp/dittofs-e2e"
 
+// DataDir is a new directory for an installation's data, under the parent
+// the server's own data has and so on the mount a host gave it, removed when
+// the test ends. A test that starts dfs itself takes it in place of
+// t.TempDir(), which the host may keep on a mount the journal refuses.
+func DataDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(dataRoot, "test-")
+	if err != nil {
+		t.Fatalf("a directory for an installation's data: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func run(m *testing.M, f registry.Fixture) (int, error) {
 	// decision: the binary and the server's data go under /tmp, which every
 	// user can traverse, rather than under TMPDIR, which a developer shell
