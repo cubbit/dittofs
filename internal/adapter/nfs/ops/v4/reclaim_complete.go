@@ -62,7 +62,7 @@ func (h *Handlers) ReclaimComplete(
 		return reclaimCompleteRes{}, errBadSession
 	}
 
-	already, err := h.Sessions.Complete(sess, func(shown []vfs.GraceRef) error {
+	already, err := h.Sessions.Complete(sess, st.SeqKey, func(shown []vfs.GraceRef) error {
 		return h.VFS.ReclaimComplete(ctx, r.Call, sess.Client, shown)
 	})
 	if err != nil {

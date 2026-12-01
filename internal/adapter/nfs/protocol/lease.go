@@ -33,6 +33,7 @@ type limiter struct {
 	accepted atomic.Bool                      // the client's RECLAIM_COMPLETE was accepted
 
 	rc sync.Mutex // one completion at a time, over its service call
+	by uint64     // the caller key of the accepted completion, under rc
 
 	mu   sync.Mutex
 	done []vfs.GraceRef // the instances the client's accepted completions ended
@@ -161,8 +162,14 @@ func (sess *Session) Shown(st *vfs.ClientStatus) {
 // and stands, until a renewal reports a reclaim anew, and then do is not run.
 // A completion the service accepts ends the instances do was handed and no
 // others: a renewal that showed the session another meanwhile leaves it owed.
+// who is the caller key of the credential that sent it. Over a protected
+// session a repeat from a caller other than the one whose completion was
+// accepted still reaches the service, with no instance, so the principal is
+// judged before the state: the service refuses a stranger, and an answer of
+// nil from it is already complete as well.
 func (s *Sessions) Complete(
 	sess *Session,
+	who uint64,
 	do func([]vfs.GraceRef) error,
 ) (already bool, err error) {
 	lim := sess.lim
@@ -171,7 +178,11 @@ func (s *Sessions) Complete(
 	defer lim.rc.Unlock()
 
 	if lim.accepted.Load() {
-		return true, nil
+		if !sess.Protect || who == lim.by {
+			return true, nil
+		}
+
+		return true, do(nil)
 	}
 
 	sess.graceMu.Lock()
@@ -220,6 +231,7 @@ func (s *Sessions) Complete(
 	}
 
 	if !left {
+		lim.by = who
 		lim.accepted.Store(true)
 	}
 
