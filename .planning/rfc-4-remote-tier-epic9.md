@@ -300,8 +300,8 @@ tests can cite them.
 - **D10. A killed run's leftovers are swept at the next start.** A timeout or a kill skips
   `t.Cleanup`, which on a production service leaves `dittofs-test-*` buckets and namespace prefixes
   in `_BUCKET` behind, billed. The cell's command first deletes `dittofs-test-*` buckets and
-  `_BUCKET` prefixes older than the cell's timeout, through an unexported sweep `Service` runs once
-  per test binary. Prior art: none found.
+  `_BUCKET` prefixes older than 12 h, the longest `go test -timeout` a production run may carry,
+  through an unexported sweep `Service` runs once per test binary. Prior art: none found.
 
 ## 5. Target tree
 
@@ -372,13 +372,15 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
   - Two `FreshBucket` calls give two buckets on the target; a bucket with versioning on and two
     versions of one key is gone after cleanup; `FreshBucket(tb, Emulator(tb))` creates its bucket
     on LocalStack with a service's variables set.
-  - A `dittofs-test-*` bucket older than the cell's timeout is gone after the next `Service` call;
+  - A `dittofs-test-*` bucket older than 12 h, the longest `go test -timeout` a production run may
+    carry, is gone after the next `Service` call;
     a younger one, another run's, is kept.
 - **Tests:** the variables read by an unexported function of a lookup function, table-tested with
   a map (catches a missing variable taken for LocalStack, R6); `FreshBucket` and the sweep in
   `integration` on LocalStack, the sweep's age taken from the injected clock (kind 1), and in
   `remote-service` on the service (catch a bucket left behind by its versions, one created on the
-  wrong endpoint, R3, or a sweep deleting a run still going). No test double.
+  wrong endpoint, R3, or a sweep deleting a run still going). The only test doubles are the fault
+  transport's scripted refusals and reply rewrites (kind 3).
 
 ### T9.2 Re-signing a rewritten request
 

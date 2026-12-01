@@ -54,7 +54,7 @@ func TestReadVars(t *testing.T) {
 			Target{}, envBucket + ` "` + testPrefix + `runner" starts with`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := readVars(func(k string) string { return c.vars[k] })
+			got, err := readVars(func(k string) string { return c.vars[k] }, time.Hour)
 			if c.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 					t.Fatalf("readVars error %v, want one containing %q", err, c.wantErr)
@@ -132,6 +132,31 @@ func TestFresh(t *testing.T) {
 	} {
 		if got := fresh(c.name); got != c.want {
 			t.Errorf("fresh(%q) = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// readVars refuses a production target whose run carries no -timeout, or
+// one longer than the sweep's age, and takes LocalStack's with either.
+func TestReadVarsChecksTheTimeout(t *testing.T) {
+	full := map[string]string{
+		envService: "scaleway-fr-par", envEndpoint: "https://s3.fr-par.scw.cloud", envRegion: "fr-par",
+		envKeyID: "AKIDFAKE", envSecret: "fake-secret", envBucket: "runner-bucket",
+	}
+	for _, c := range []struct {
+		vars    map[string]string
+		timeout time.Duration
+		want    bool // refused
+	}{
+		{full, 0, true},
+		{full, 13 * time.Hour, true},
+		{full, time.Hour, false},
+		{nil, 0, false},
+		{nil, 13 * time.Hour, false},
+	} {
+		_, err := readVars(func(k string) string { return c.vars[k] }, c.timeout)
+		if (err != nil) != c.want {
+			t.Errorf("readVars with %d variables set and -timeout %v = %v, want refused %v", len(c.vars), c.timeout, err, c.want)
 		}
 	}
 }

@@ -69,6 +69,12 @@ const testPrefix = "dittofs-test-"
 // a production service must carry a go test -timeout no longer than it
 // (checkTimeout), so no run lasts longer, and anything older belongs to a run
 // that was killed.
+//
+// decision: the age is fixed, and a production run's -timeout is refused
+// above it, rather than derived from each run's own deadline, so every run's
+// sweep agrees on which leftovers are a killed run's whatever -timeout each
+// carries. Derive the age from the deadline once a production cell needs a
+// -timeout longer than 12 h, or a cell's leftovers must go sooner than 12 h.
 const sweepAge = 12 * time.Hour
 
 // freshLen is the length of rand.Text, which follows testPrefix in the name of
@@ -84,23 +90,20 @@ const sweepTimeout = 10 * time.Minute
 // on a bucket in a test binary sweeps what killed runs left there.
 func Service(tb testing.TB) Target {
 	tb.Helper()
-	return serviceOn(tb, os.Getenv, testPrefix, time.Now().Add(-sweepAge))
+	return serviceOn(tb, os.Getenv, testTimeout(), testPrefix, time.Now().Add(-sweepAge))
 }
 
-// serviceOn is Service over lookup, sweeping what is under prefix and older
-// than before.
-func serviceOn(tb testing.TB, lookup func(string) string, prefix string, before time.Time) Target {
+// serviceOn is Service over lookup, for a run whose -timeout is timeout,
+// sweeping what is under prefix and older than before.
+func serviceOn(tb testing.TB, lookup func(string) string, timeout time.Duration, prefix string, before time.Time) Target {
 	tb.Helper()
-	t, err := readVars(lookup)
+	t, err := readVars(lookup, timeout)
 	if err != nil {
 		tb.Fatal(err)
 	}
 	if t.Endpoint == "" {
 		t = Emulator(tb)
 	} else {
-		if err := checkTimeout(testTimeout()); err != nil {
-			tb.Fatalf("a run on %s: %v", t, err)
-		}
 		t.Admin = adminClient(tb, t)
 	}
 	key := t.Endpoint + "/" + t.Bucket + "/" + prefix
@@ -177,8 +180,9 @@ func (t Target) Production() bool { return t.Service != "localstack" }
 // empty value is an unset one. With all six unset the target is zero,
 // LocalStack's to fill; with any set, all six are required, since a half-set
 // run is a mistake, not an absent service, and a misspelled endpoint must
-// not send a production run to LocalStack.
-func readVars(lookup func(string) string) (Target, error) {
+// not send a production run to LocalStack. A production target also needs a
+// run whose -timeout, timeout, checkTimeout accepts.
+func readVars(lookup func(string) string, timeout time.Duration) (Target, error) {
 	t := Target{
 		Service: lookup(envService), Endpoint: lookup(envEndpoint), Region: lookup(envRegion),
 		AccessKeyID: lookup(envKeyID), SecretAccessKey: lookup(envSecret), Bucket: lookup(envBucket),
@@ -202,6 +206,9 @@ func readVars(lookup func(string) string) (Target, error) {
 	}
 	if t.Service == "localstack" {
 		return Target{}, fmt.Errorf("%s is localstack, the name of the emulator's target: name the production service", envService)
+	}
+	if err := checkTimeout(timeout); err != nil {
+		return Target{}, fmt.Errorf("a run on %s: %w", t, err)
 	}
 	return t, nil
 }
@@ -258,13 +265,23 @@ func sweep(ctx context.Context, admin *s3.Client, region, bucket, prefix string,
 		for _, b := range page.Buckets {
 			name := aws.ToString(b.Name)
 			// The prefix and region are checked here too, since a service may
-			// ignore the filters; a bucket in another region, or listed with
-			// none, is another run's to sweep.
-			if name == bucket || !strings.HasPrefix(name, prefix) || !fresh(name) || !olderThan(b.CreationDate, before) ||
-				aws.ToString(b.BucketRegion) != region {
+			// ignore the filters; a bucket in another region is another run's
+			// to sweep.
+			if name == bucket || !strings.HasPrefix(name, prefix) || !fresh(name) || !olderThan(b.CreationDate, before) {
 				continue
 			}
-			err := deleteVersions(ctx, admin, name, "", time.Time{})
+			in, err := inRegion(ctx, admin, b, region)
+			if noSuchBucket(err) {
+				continue // swept by another run's sweep already
+			}
+			if err != nil {
+				errs = append(errs, fmt.Errorf("locating bucket %s: %w", name, err))
+				continue
+			}
+			if !in {
+				continue
+			}
+			err = deleteVersions(ctx, admin, name, "", time.Time{})
 			if err == nil {
 				_, err = admin.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &name})
 			}
@@ -278,6 +295,24 @@ func sweep(ctx context.Context, admin *s3.Client, region, bucket, prefix string,
 		errs = append(errs, fmt.Errorf("deleting keys under %s in %s: %w", prefix, bucket, err))
 	}
 	return errors.Join(errs...)
+}
+
+// inRegion reports whether b is in region: its listed region, or, for a
+// service that lists none, the one GetBucketLocation answers, where an empty
+// constraint is us-east-1.
+func inRegion(ctx context.Context, admin *s3.Client, b types.Bucket, region string) (bool, error) {
+	if r := aws.ToString(b.BucketRegion); r != "" {
+		return r == region, nil
+	}
+	out, err := admin.GetBucketLocation(ctx, &s3.GetBucketLocationInput{Bucket: b.Name})
+	if err != nil {
+		return false, err
+	}
+	r := string(out.LocationConstraint)
+	if r == "" {
+		r = "us-east-1"
+	}
+	return r == region, nil
 }
 
 // fresh reports whether name has FreshBucket's shape, testPrefix and then

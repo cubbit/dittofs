@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -74,8 +75,8 @@ func TestFreshBucketsAreDistinctAndRemoved(t *testing.T) {
 		for range 2 {
 			b := FreshBucket(t, target)
 			names = append(names, b.Name)
-			if !strings.HasPrefix(b.Name, testPrefix) {
-				t.Fatalf("FreshBucket named %q, want the prefix %q the sweep reaches", b.Name, testPrefix)
+			if !fresh(b.Name) {
+				t.Fatalf("FreshBucket named %q, want a name in the shape the sweep reaches", b.Name)
 			}
 			versioned(t, target.Admin, b.Name)
 			putVersions(t, target.Admin, b.Name, "k")
@@ -149,13 +150,13 @@ func TestServiceSweepsOnceOnItsFirstCall(t *testing.T) {
 	waitListed(t, target.Admin, prefix, first)
 
 	// The cutoff an hour ahead stands for the clock past a killed run's age.
-	got := serviceOn(t, os.Getenv, prefix, time.Now().Add(time.Hour))
+	got := serviceOn(t, os.Getenv, testTimeout(), prefix, time.Now().Add(time.Hour))
 	if !gone(t, got.Admin, first) {
 		t.Fatalf("after the first Service call: bucket %s kept, want the sweep to have deleted it", first)
 	}
 
 	createBucket(t, target, second)
-	got = serviceOn(t, os.Getenv, prefix, time.Now().Add(time.Hour))
+	got = serviceOn(t, os.Getenv, testTimeout(), prefix, time.Now().Add(time.Hour))
 	if !got.Production() {
 		// LocalStack's target is a fresh bucket each call, which the sweep
 		// keys on, so a second call sweeps again there.
@@ -237,6 +238,41 @@ func TestSweepGoesPastALeftoverItCannotDelete(t *testing.T) {
 	}
 }
 
+// noRegion drops every BucketRegion from a ListBuckets reply, as a service
+// that lists none does.
+type noRegion struct{}
+
+func (noRegion) before(req *http.Request, _, _ string) (*http.Request, *http.Response) {
+	return req, nil
+}
+
+func (noRegion) after(resp *http.Response) (*http.Response, error) {
+	return rewriteBody(resp, func(b []byte) ([]byte, error) {
+		return regexp.MustCompile(`<BucketRegion>[^<]*</BucketRegion>`).ReplaceAll(b, nil), nil
+	})
+}
+
+// A leftover listed with no region is located before it is judged: the
+// sweep asks GetBucketLocation and deletes it, being in the target's region.
+func TestSweepLocatesALeftoverListedWithNoRegion(t *testing.T) {
+	target := Service(t)
+	ft, tr := faulted(t, target)
+	prefix := ownPrefix()
+	own, leftover := ownName(prefix), ownName(prefix)
+	for _, name := range []string{own, leftover} {
+		createBucket(t, target, name)
+	}
+	waitListed(t, target.Admin, prefix, leftover)
+	tr.Inject(Rule{Op: "ListBuckets"}, noRegion{})
+
+	if err := sweep(t.Context(), ft.Admin, target.Region, own, prefix, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("sweep with no region listed: %v", err)
+	}
+	if !gone(t, target.Admin, leftover) {
+		t.Errorf("after a sweep whose listing named no region: bucket %s kept, want it located and deleted", leftover)
+	}
+}
+
 // A leftover gone by the time the sweep deletes it, as one another sweep
 // deleted, counts as swept.
 func TestSweepTakesALeftoverGoneAsSwept(t *testing.T) {
@@ -282,7 +318,11 @@ func TestCreateBucketTakesAlreadyOwnedAsCreated(t *testing.T) {
 	name := ownName(ownPrefix())
 	t.Run("create", func(t *testing.T) {
 		// The first attempt, whose reply was lost, made the bucket.
-		if _, err := target.Admin.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: &name}); err != nil {
+		in := &s3.CreateBucketInput{Bucket: &name}
+		if target.Region != "us-east-1" {
+			in.CreateBucketConfiguration = &types.CreateBucketConfiguration{LocationConstraint: types.BucketLocationConstraint(target.Region)}
+		}
+		if _, err := target.Admin.CreateBucket(t.Context(), in); err != nil {
 			t.Fatalf("CreateBucket %s: %v", name, err)
 		}
 		tr.Inject(Rule{Op: "CreateBucket", Times: 1}, Answer(http.StatusConflict, "BucketAlreadyOwnedByYou", nil))
@@ -320,8 +360,9 @@ func TestDeleteVersionsSendsContentMD5Only(t *testing.T) {
 			}
 		}
 	}
-	if n != 1 {
-		t.Errorf("deleteVersions sent %d DeleteObjects, want 1", n)
+	// At least one: an SDK retry on a production service sends it again.
+	if n == 0 {
+		t.Errorf("deleteVersions sent no DeleteObjects, want at least 1")
 	}
 }
 
