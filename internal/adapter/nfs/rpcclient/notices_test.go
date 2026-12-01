@@ -336,3 +336,22 @@ func TestANoticeIsDroppedFifteenMinutesAfterItsReport(t *testing.T) {
 		t.Errorf("15 minutes after its last report the notice is dropped %d, pending %d; want dropped once", d, p)
 	}
 }
+
+// A report replacing the state of a notice whose send is in flight has the
+// notice sent again as soon as that send ends, ahead of any round: the host
+// has yet to be told the new state.
+func TestAReportDuringASendIsSentWhenItEnds(t *testing.T) {
+	h := &held{reached: make(chan heldDial, 64), via: nfsclient.DialHosts()}
+	clk := startTicks(t)
+	n := rpcclient.NewNotices(h.dial, clk)
+
+	n.Report(noticeFrom, hostN(1), []byte{0, 0, 0, 0, 0, 0, 0, 1})
+	first := h.next(t)
+	n.Report(noticeFrom, hostN(1), []byte{0, 0, 0, 0, 0, 0, 0, 2})
+	close(first.release)
+	again := h.next(t)
+	if again.host != hostN(1) {
+		t.Errorf("the send after the first went to %v, want %v again", again.host, hostN(1))
+	}
+	close(again.release)
+}

@@ -28,13 +28,11 @@ const (
 const sendBound = 2 * time.Second
 
 // ticks is a notice table's clock a test moves with Advance alone (kind 1):
-// After's channel closes once Advance reaches its deadline, and armed is
-// closed by the next After.
+// After's channel closes once Advance reaches its deadline.
 type ticks struct {
 	mu    sync.Mutex
 	at    time.Duration
 	waits []tickWait
-	armed chan struct{}
 }
 
 type tickWait struct {
@@ -42,7 +40,7 @@ type tickWait struct {
 	ch  chan struct{}
 }
 
-func newTicks() *ticks { return &ticks{armed: make(chan struct{})} }
+func newTicks() *ticks { return &ticks{} }
 
 func (c *ticks) Elapsed() time.Duration {
 	c.mu.Lock()
@@ -55,8 +53,6 @@ func (c *ticks) After(d time.Duration) <-chan struct{} {
 	defer c.mu.Unlock()
 	ch := make(chan struct{})
 	c.waits = append(c.waits, tickWait{c.at + d, ch})
-	close(c.armed)
-	c.armed = make(chan struct{})
 	return ch
 }
 
@@ -72,13 +68,6 @@ func (c *ticks) Advance(d time.Duration) {
 		}
 		return false
 	})
-}
-
-// nextAfter is a channel closed by the next After.
-func (c *ticks) nextAfter() <-chan struct{} {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.armed
 }
 
 // notify sends SM_NOTIFY naming name under state, whose result is void.
