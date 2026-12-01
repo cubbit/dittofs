@@ -363,15 +363,20 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 		// Withdraw it if a record can ever be known lost from its bytes alone.
 		err = fmt.Errorf("provider: %s %x of namespace %s: %w: %w", e.row.Kind, e.row.ID, ns, keys.ErrMaterialUnavailable, err)
 		p.cache.mu.Lock()
-		replaced := p.cache.sets[ns][slot{e.row.Kind, e.row.ID}] != e
-		first := !replaced && !e.failing
+		cur := installedFor(p.cache.sets[ns], e)
+		replaced := cur == nil
+		first := !replaced && !cur.failing
 		e.failing = true
+		if cur != nil {
+			cur.failing = true
+		}
 		p.cache.mu.Unlock()
 		if replaced {
-			// A set replaced e meanwhile, such as one destroying its record or
-			// its master key, so e's failure says nothing of the record now
+			// A set replaced e's record meanwhile, such as one destroying it
+			// or its master key, so e's failure says nothing of the record now
 			// installed: it is neither logged nor recorded as a miss, and the
-			// next read of the installed entry reports its own state.
+			// next read of the installed entry reports its own state. A reload
+			// that carried the record over unchanged replaced nothing.
 			return nil, [32]byte{}, err
 		}
 		if first {
@@ -384,14 +389,25 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 	p.cache.mu.Lock()
 	// A key is cached only in an installed entry, so a set that replaced e
 	// meanwhile, and cleared what it dropped, leaves no key behind in e.
-	if p.cache.sets[ns][slot{e.row.Kind, e.row.ID}] == e {
-		clear(e.key) // a concurrent serve's, which readers only copy under the lock
-		e.key, e.fp, e.failing = key, fp, false
+	if cur := installedFor(p.cache.sets[ns], e); cur != nil {
+		clear(cur.key) // a concurrent serve's, which readers only copy under the lock
+		cur.key, cur.fp, cur.failing = key, fp, false
 		key = bytes.Clone(key)
 	}
 	p.cache.mu.Unlock()
 	p.misses.settle(id)
 	return key, fp, nil
+}
+
+// installedFor is the entry of set, ns's installed records, holding e's
+// record: e itself, or the entry a reload carried the same state and bytes
+// into; nil once a set replaced the record. cache.mu must be held.
+func installedFor(set map[slot]*entry, e *entry) *entry {
+	cur := set[slot{e.row.Kind, e.row.ID}]
+	if cur == e || cur != nil && cur.row.State == e.row.State && bytes.Equal(cur.row.Record, e.row.Record) {
+		return cur
+	}
+	return nil
 }
 
 // open decodes row's record of ns, whose records are set, and returns its key,

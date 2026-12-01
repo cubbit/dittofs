@@ -648,8 +648,10 @@ type Transform interface {
 	// Encode transforms plain, deterministically (§2.1), for namespace ns,
 	// under material m, the attempt's pinned material: it gets that material's
 	// content from keys.Provider.Get and never asks for the current material.
-	// Applied=false declines the chunk: plain passes on unchanged. hash is the
-	// chunk ID, for transforms that bind to it or derive from it.
+	// Applied=false declines the chunk: plain passes on unchanged, except at
+	// the encrypt stage of a namespace that encrypts, where the chain fails
+	// the put (§3.2). hash is the chunk ID, for transforms that bind to it or
+	// derive from it.
 	Encode(ctx context.Context, ns entity.NamespaceID, m []keys.MaterialID, dst []byte, hash [32]byte, plain []byte) (Encoded, error)
 
 	// Decode inverts Encode. It never produces more than max bytes, and asks m
@@ -729,6 +731,11 @@ var (
 	// a namespace that encrypts (§3.2): the configuration's fault, which no
 	// retry clears.
 	ErrNoEncryptStage = errors.New("transform: chain has no encrypt stage")
+
+	// ErrEncryptDeclined is Attempt.Encode's refusal of an encrypt stage
+	// declining a chunk of a namespace that encrypts (§3.2): the put fails,
+	// since a read requires the stage there.
+	ErrEncryptDeclined = errors.New("transform: encrypt stage declined a chunk")
 )
 ```
 
@@ -1497,7 +1504,10 @@ key whose ID the export names ([RFC 27 §2.4](rfc-27-namespace-migration.md#2.4%
 the lost installation's master key with a count of 0, which undercounts by the
 wraps that installation made; below 2²⁰ wraps per installation, 2¹² such
 recoveries under one key would reach 2³², and a master-key rotation after a
-recovery ends the undercount. A key service draws its own nonces and keeps
+recovery ends the undercount. A store that crosses the re-key of the count's
+row from the master key's ID to its fingerprint
+([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)) restarts its counts at 0
+too, an undercount the same rotation ends. A key service draws its own nonces and keeps
 its own bound.
 
 That is the key-file provider's wrap. A key-service provider asks the service

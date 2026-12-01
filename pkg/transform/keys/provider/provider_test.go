@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -863,5 +864,48 @@ func TestAKeptKeyIsStillServed(t *testing.T) {
 				t.Errorf("Get after the cache kept its record = %x, %v; want the key", got, err)
 			}
 		})
+	}
+}
+
+// A record that cannot be served, whose namespace a reload read again
+// unchanged while its open was under way, is still logged and listed
+// unavailable: the reload replaced its entry, not its record. A serve that
+// takes the new entry for a replaced record, and so hides the failure, fails
+// here.
+func TestAFailureAcrossAnUnchangedReloadIsReported(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	var log bytes.Buffer
+	f := newReadFixture(t)
+	f.p.log = slog.New(slog.NewTextHandler(&log, nil))
+	ctx := context.Background()
+	ns := entity.NewNamespaceID()
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	r, err := decodeKeyRecord(row.Record)
+	if err != nil {
+		t.Fatalf("decode the record: %v", err)
+	}
+	r.fingerprint = fingerprint(key32(2)) // opens, but to another key than recorded
+	row.Record = r.encode()
+	put(t, f.records, ns, row)
+	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+
+	set, err := f.p.load(ctx, ns)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	e := set[slot{row.Kind, row.ID}]
+	if _, err := f.p.load(ctx, ns); err != nil { // the reload, the record unchanged
+		t.Fatalf("reload: %v", err)
+	}
+
+	if _, _, err := f.p.serve(ctx, ns, set, e); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("serve of the entry the reload replaced = %v, want ErrMaterialUnavailable", err)
+	}
+	if got := f.p.Status().Unavailable; !slices.Contains(got, id) {
+		t.Errorf("Status().Unavailable = %+v, want it to hold %+v", got, id)
+	}
+	if got := log.String(); !strings.Contains(got, "key record cannot be served") {
+		t.Errorf("log %q, want the record's failure logged", got)
 	}
 }

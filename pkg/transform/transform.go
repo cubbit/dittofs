@@ -69,8 +69,10 @@ type Transform interface {
 	// Encode transforms plain, deterministically (RFC 5 §2.1), for namespace
 	// ns, under material m, the attempt's pinned material: it gets that
 	// material's content from keys.Provider.Get and never asks for the current
-	// material. Applied=false declines the chunk: plain passes on unchanged.
-	// hash is the chunk ID, for transforms that bind to it or derive from it.
+	// material. Applied=false declines the chunk: plain passes on unchanged,
+	// except at the encrypt stage of a namespace that encrypts, where the chain
+	// fails the put (RFC 5 §3.2). hash is the chunk ID, for transforms that
+	// bind to it or derive from it.
 	Encode(ctx context.Context, ns entity.NamespaceID, m []keys.MaterialID, dst []byte, hash [32]byte, plain []byte) (Encoded, error)
 
 	// Decode inverts Encode. It never produces more than max bytes, and asks m
@@ -153,7 +155,8 @@ type Attempt interface {
 
 	// Encode writes the envelope and returns the body with one Encoded per
 	// applied transform, which the codec collects into the block's census
-	// (RFC 5 §5.3).
+	// (RFC 5 §5.3). An encrypt stage declining a chunk of a namespace that
+	// encrypts fails it with ErrEncryptDeclined.
 	Encode(ctx context.Context, dst []byte, hash [32]byte, plain []byte) ([]byte, []Encoded, error)
 
 	// Release ends the pin. It returns nothing: the engine releases at commit
