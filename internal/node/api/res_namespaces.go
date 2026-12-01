@@ -38,6 +38,14 @@ var namespaces = writing[namespaceDoc]{kind: entity.ResourceNamespace, raises: t
 // table declares, the ones the create sends with the value sent and the
 // others at their default, encoded by the settings table, beside the rows
 // that carry the effective values.
+//
+// decision: a namespace's prefix is judged alone, never against the other
+// namespaces of its bucket, so two of them may state one prefix, where
+// stores share a bucket under different prefixes and never one (RFC 4 C.2),
+// or one nested in another's, whose listing would then walk both. Nothing
+// writes under a prefix yet, and the rule is the namespace claim's to hold,
+// at the store, once the remote tier writes one. Withdrawn with the claim,
+// or by a check here if a namespace can hold content before it lands.
 func createNamespace(ctx context.Context, rq request[namespaceDoc], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Namespace, [16]byte, error) {
 	id := entity.NewNamespaceID()
 	spec := rq.Body.Spec

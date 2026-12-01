@@ -25,8 +25,12 @@ import (
 // the store keeps no
 // record of a remote store but its settings and a write's transaction reads a
 // setting by its key only. Read the store's own record once an RFC 16
-// amendment adds one, and take the two keys from the settings table once it
-// names them.
+// amendment adds one.
+//
+// ponytail: the two keys are spelled here and again where the remote
+// tier's section declares them, and nothing but a create through a node's
+// own table holds the two spellings together. Take them from the section's
+// package once the API may import it, or from the store's record above.
 const (
 	storeEndpoint   = "remote.endpoint"
 	storeCredential = "remote.credential"
@@ -230,8 +234,11 @@ func createStore(
 //
 // ponytail: a setting written at the store's scope between the listing and
 // the commit outlives the store, and so do its credential's sealed versions,
-// since the secret provider's Delete takes no transaction. Delete both in
-// the transaction once it can list a scope and delete a secret.
+// since the secret provider's Delete takes no transaction. Such a row is
+// then refused on every settings walk, its section's required keys gone
+// with the store, and no route removes it, since the store's routes answer
+// 404 once its endpoint is gone. Delete both in the transaction once it can
+// list a scope and delete a secret.
 func deleteStore(
 	_ context.Context,
 	rq request[none],
