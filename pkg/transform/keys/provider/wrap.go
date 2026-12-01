@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
@@ -95,8 +96,9 @@ type sealIn struct{ aad, key []byte }
 
 // wrap wraps each key of in under the provider's master key, through its
 // custody, returning each one's stored wrap in order. A custody answering
-// another number of wraps than keys is ErrMaterialUnavailable, so no caller
-// indexes past its answer.
+// another number of wraps than keys, or an empty one, is
+// ErrMaterialUnavailable, so no caller indexes past its answer or keeps a wrap
+// that holds nothing.
 func (p *Provider) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
 	wraps, err := p.custody.wrap(ctx, in...)
 	if err != nil {
@@ -104,6 +106,9 @@ func (p *Provider) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
 	}
 	if len(wraps) != len(in) {
 		return nil, fmt.Errorf("provider: a custody returned %d wraps for %d keys: %w", len(wraps), len(in), keys.ErrMaterialUnavailable)
+	}
+	if slices.ContainsFunc(wraps, func(w []byte) bool { return len(w) == 0 }) {
+		return nil, fmt.Errorf("provider: a custody returned an empty wrap: %w", keys.ErrMaterialUnavailable)
 	}
 	return wraps, nil
 }

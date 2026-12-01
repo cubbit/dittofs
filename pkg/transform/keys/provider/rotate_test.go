@@ -628,10 +628,23 @@ func (s dropsWraps) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
 	return nil, err
 }
 
-// A custody answering another number of wraps than keys it was given is
-// refused by wrap itself, ErrMaterialUnavailable alone, so every caller, the
-// escrow check's and the salvage wrap's among them, is covered. A wrap that
-// hands a miscounted answer on fails here.
+// emptiesOne is a fault over a real custody: it answers the right number of
+// wraps, the last one empty.
+type emptiesOne struct{ custody }
+
+func (s emptiesOne) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
+	w, err := s.custody.wrap(ctx, in...)
+	if len(w) > 0 {
+		w[len(w)-1] = nil
+	}
+	return w, err
+}
+
+// A custody answering another number of wraps than keys it was given, or the
+// right number with one empty, is refused by wrap itself,
+// ErrMaterialUnavailable alone, so every caller, the escrow check's and the
+// salvage wrap's among them, is covered. A wrap that hands such an answer on
+// fails here.
 func TestACustodyWrapCountMismatchIsRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -640,8 +653,9 @@ func TestACustodyWrapCountMismatchIsRefused(t *testing.T) {
 	in := []sealIn{{aad: []byte("a"), key: key32(1)}, {aad: []byte("b"), key: key32(2)}}
 	real := f.p.custody
 	for name, c := range map[string]custody{
-		"more wraps":  wrapsTwice{real},
-		"fewer wraps": dropsWraps{real},
+		"more wraps":    wrapsTwice{real},
+		"fewer wraps":   dropsWraps{real},
+		"an empty wrap": emptiesOne{real},
 	} {
 		f.p.setCustody(c)
 		if wraps, err := f.p.wrap(ctx, in...); !isOnly(err, keys.ErrMaterialUnavailable) || wraps != nil {
