@@ -87,6 +87,18 @@ type Target interface {
 	// asks of that segment, once; a crash or reopen disarms it, and a new
 	// arm replaces it.
 	FailWindow() bool
+	// FailWrite arms the segment of the newest write held against the next
+	// write a share's handle makes to it, torn after n bytes of the segment
+	// file, which fails with the device's error. It returns false, arming
+	// nothing, when no write is held. A crash or reopen disarms it, and a new
+	// arm replaces it, a window's included.
+	FailWrite(n int) bool
+	// WriteFaulted returns, and forgets, whether the armed write fault fired
+	// on a write since it was last asked.
+	WriteFaulted() bool
+	// Advance moves the journal's clock n sync bounds forward and returns
+	// once the journal's goroutines have stopped moving.
+	Advance(n int)
 }
 
 // ReopenError is a journal that did not open again after a crash or a clean
@@ -166,6 +178,9 @@ type Run struct {
 	// a restart clears it: later steps read the losses of a window that has
 	// failed already, and find none new.
 	armed bool
+	// torn is whether a torn_write step armed a write fault no write has
+	// fired yet: a write then asks the target whether it did.
+	torn bool
 	// lost is the highest sequence number of a loss event the run has taken
 	// from the target.
 	lost uint64
@@ -193,10 +208,11 @@ var errStop = errors.New("model: the step failed inside the offload callback")
 // cannot follow, a stubError when a journal call it made is not written yet,
 // or the target's own error.
 //
-// A sequence injects no storage fault but its crashes and the one window
-// failure a fail_window step arms, so a Sync fails only to report that window
-// and a loss is recorded only for it: the model takes any other Sync error as
-// a divergence, and any other loss as one it has no rule for.
+// A sequence injects no storage fault but its crashes, the one window failure
+// a fail_window step arms and the one write a torn_write step arms, so a Sync
+// fails only to report that window, a loss is recorded only for it and a write
+// fails only with the device's error: the model takes any other Sync error or
+// write error as a divergence, and any other loss as one it has no rule for.
 func runSteps(ctx context.Context, tgt Target, steps []Step) (int, error) {
 	n, _, err := runCounting(ctx, tgt, steps)
 	return n, err
@@ -219,7 +235,8 @@ type idle struct {
 	// marks are the marks_recorded steps that found no sync to take marks
 	// from.
 	marks int
-	// windows are the fail_window steps that found no write to arm behind.
+	// windows are the fail_window and torn_write steps that found no write to
+	// arm behind.
 	windows int
 }
 
@@ -304,6 +321,7 @@ func (r *Run) sync(i int, id journal.FileID) error {
 		return err
 	}
 	if err != nil {
+		r.note = "sync failed"
 		// A failed sync returns no marks, since a mark would prove records the
 		// sync lost, and moves nothing the run keeps of them.
 		if len(marks) > 0 {
@@ -328,6 +346,25 @@ func (r *Run) sync(i int, id journal.FileID) error {
 	}
 	r.synced = [2][]journal.SyncMark{marks, r.synced[0]}
 	return nil
+}
+
+// write writes p at off of file id through h and applies the answer to the
+// model: a write the armed fault tore is the tear's to decide.
+func (r *Run) write(h Handle, tag journal.ShareTag, id journal.FileID, off int64, p []byte, mtime int64) error {
+	v, err := h.WriteAt(r.ctx, id, off, p, mtime)
+	if mis := r.spent(); mis != nil {
+		return mis
+	}
+	if r.torn && r.tgt.WriteFaulted() {
+		r.torn = false
+		// A tear keeping the whole call's bytes leaves the write whole and
+		// reported done, which the write's own rules decide.
+		if err != nil {
+			r.note = "torn"
+			return r.m.WriteTorn(tag, id, len(p), err)
+		}
+	}
+	return r.m.WriteAt(tag, id, off, p, mtime, v, err)
 }
 
 // spent hands the model the versions the target's retried attempts spent, so
@@ -369,7 +406,8 @@ func payload(s Step) []byte {
 func (r *Run) Issued() journal.Version { return r.m.Issued() }
 
 // Note returns what the last Step's read-back call answered, as counts such as
-// "changes=3", or "" for a step that reads nothing back.
+// "changes=3", "torn" for a write the armed fault tore and "sync failed" for a
+// Sync that returned an error, or "" for a step that reads nothing back.
 func (r *Run) Note() string { return r.note }
 
 // Skipped reports whether the last Step did nothing: a fill below a release,
@@ -425,12 +463,30 @@ func (r *Run) step(s Step) error {
 
 	switch s.Op {
 	case OpWrite:
-		p := payload(s)
-		v, err := h.WriteAt(ctx, id, s.Off, p, int64(s.Byte))
-		if mis := r.spent(); mis != nil {
-			return mis
+		return r.write(h, tag, id, s.Off, payload(s), int64(s.Byte))
+
+	case OpTornWrite:
+		// decision: arming with no write held does nothing, as a window's
+		// arm does: there is no segment to name.
+		if !r.tgt.FailWrite(int(s.Off)) {
+			r.idle.windows++
+			return nil
 		}
-		return m.WriteAt(tag, id, s.Off, p, int64(s.Byte), v, err)
+		r.torn = true
+		return nil
+
+	case OpAdvance:
+		// decision: the advance claims no durability. The timer's sync may
+		// make records durable that no Sync covered, and the model already
+		// allows each unsynced record to survive a crash or to be lost, which
+		// the comparison after the crash narrows by what the journal serves,
+		// so the model decides nothing here. The sync's marks reach the
+		// caller only through SyncMarks, which the run reads against the marks
+		// of its own Syncs as held at least as far, and the run records only
+		// the marks a Sync answered. Require the timer's records durable once
+		// the marks of SyncMarks are mapped to the records they cover.
+		r.tgt.Advance(int(s.Off))
+		return nil
 
 	case OpSync:
 		return r.sync(s.Share, id)
@@ -762,12 +818,7 @@ func (r *Run) offload(s Step, h Handle) error {
 			return fail(err)
 		}
 		if s.Pick&1 != 0 && s.Len > 0 {
-			p := payload(s)
-			v, err := h.WriteAt(ctx, id, s.Off, p, int64(s.Byte))
-			if mis := r.spent(); mis != nil { // as OpWrite does
-				return fail(mis)
-			}
-			if err := m.WriteAt(tag, id, s.Off, p, int64(s.Byte), v, err); err != nil {
+			if err := r.write(h, tag, id, s.Off, payload(s), int64(s.Byte)); err != nil {
 				return fail(err)
 			}
 		}
@@ -885,7 +936,7 @@ func (r *Run) restart(s Step) error {
 	}
 	// A restart disarms the window and starts the journal's loss events over:
 	// the ones it holds now were found at open, and are none of the run's.
-	r.armed, r.lost = false, 0
+	r.armed, r.torn, r.lost = false, false, 0
 	for _, ev := range r.tgt.Losses() {
 		r.lost = max(r.lost, ev.SeqNum)
 	}

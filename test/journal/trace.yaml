@@ -373,7 +373,8 @@ rfc28 / 4.4 / edit / "one old segment of this journal restored":
 rfc1 / 9.1 / "Model-based":
   tests: [TestModel, TestModel_DataPath, TestModelDataPathFindsPlantedSupersession,
           TestModel_RepackAndForget, TestModel_RepackHeavyDraws, TestModelManySeeds,
-          TestModelManySeedsFindsPlantedTruncate, TestModel_FailedWindow]
+          TestModelManySeedsFindsPlantedTruncate, TestModel_FailedWindow,
+          TestModel_TornWritesAndTheTimer]
 
 rfc1 / 9.1 / "Soak":
   tests: [TestJournalSoak, TestJournalSoakFindsPlantedDescriptor, TestJournalSoakFindsPlantedFootprint,

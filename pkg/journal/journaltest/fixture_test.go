@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -403,5 +404,49 @@ func TestFailNextWindowArmsTheSegmentOfTheNewestWrite(t *testing.T) {
 	f.DisarmFault()
 	if _, err := h1.Sync(t.Context(), newest); err != nil {
 		t.Fatalf("Sync after the arm was cleared: %v", err)
+	}
+}
+
+// armWrite arms the segment of the newest write against the next write a
+// model handle makes: a write outside one passes, the first inside one is torn
+// and fails with the device's error, the fault is spent and cleared by the
+// answer, and the write after it is made. An arm with nothing written arms
+// nothing.
+func TestArmWriteTearsTheNextModelWriteOnce(t *testing.T) {
+	f := New(t)
+	if _, ok := f.armWrite(8); ok {
+		t.Fatal("armWrite on a journal holding nothing armed a segment")
+	}
+
+	h, id := f.Share(0), File(0)
+	write := func(off int64) error {
+		return f.RetrySpare(func() error { _, err := h.WriteAt(t.Context(), id, off, []byte("tear-me!"), 0); return err })
+	}
+	if err := write(0); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, ok := f.armWrite(8); !ok {
+		t.Fatal("armWrite armed nothing behind a write")
+	}
+
+	if err := write(8); err != nil || f.WriteFaulted() {
+		t.Fatalf("a write outside a model handle's: err %v, faulted %v, want it to pass untouched", err, f.WriteFaulted())
+	}
+
+	f.inWrite.Store(true)
+	err := write(16)
+	f.inWrite.Store(false)
+	if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("the write inside a model handle's returned %v, want the device's error", err)
+	}
+	if !f.WriteFaulted() || f.WriteFaulted() {
+		t.Fatal("WriteFaulted did not report the fired fault once and then forget it")
+	}
+
+	f.inWrite.Store(true)
+	err = write(16)
+	f.inWrite.Store(false)
+	if err != nil {
+		t.Fatalf("the write after the tear: %v", err)
 	}
 }

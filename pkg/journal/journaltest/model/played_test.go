@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -162,6 +163,11 @@ type played struct {
 	armed bool
 	ring  []journal.LossEvent
 
+	// torn is whether the next write is torn, faulted whether one was since
+	// the target was asked, and spent the version the torn write drew.
+	torn, faulted bool
+	spent         journal.Version
+
 	figure   map[uint32]journal.SyncMark
 	recorded map[uint32]journal.SyncMark
 	seq      uint64
@@ -221,7 +227,7 @@ func (p *played) Crash(_ CrashKind, arg uint64) error { return p.restart(arg) }
 // restart crashes the journal and reopens it with a floor above every version
 // issued, keeping a state the crash allows that seed chooses.
 func (p *played) restart(seed uint64) error {
-	p.armed, p.ring = false, nil
+	p.armed, p.ring, p.torn = false, nil, false
 	p.lose(0)
 	p.must(p.j.Crash())
 	p.floor = journal.Version{Counter: p.j.issued.Counter + 1}
@@ -257,8 +263,9 @@ func (p *played) Draw() (journal.Version, error) {
 	return v, err
 }
 
-// Spent is none: the played journal retries nothing.
-func (p *played) Spent() journal.Version { return journal.Version{} }
+// Spent is the version a torn write drew, which the journal issues to no
+// file: the played journal retries nothing.
+func (p *played) Spent() journal.Version { return p.spent }
 
 // ReservationSpent is none, as Spent is.
 func (p *played) ReservationSpent() int { return 0 }
@@ -345,6 +352,27 @@ func (p *played) FailWindow() bool {
 	return false
 }
 
+// FailWrite arms the played journal's next write to be torn when it holds
+// any content.
+func (p *played) FailWrite(int) bool {
+	for _, f := range p.j.files {
+		if derive(f, all).holds() {
+			p.torn = true
+			return true
+		}
+	}
+	return false
+}
+
+func (p *played) WriteFaulted() bool {
+	f := p.faulted
+	p.faulted = false
+	return f
+}
+
+// Advance does nothing: a played journal has no timer.
+func (p *played) Advance(int) {}
+
 func (p *played) SyncMarks() []journal.SyncMark {
 	return slices.SortedFunc(maps.Values(p.figure), func(a, b journal.SyncMark) int { return cmp.Compare(a.Stream, b.Stream) })
 }
@@ -382,6 +410,14 @@ func (h playedHandle) WriteAt(_ context.Context, id journal.FileID, off int64, b
 		err = journal.ErrZeroLength
 	case err == nil:
 		v, err = h.p.issue(h.p.j.heldVersions())
+	}
+	if err == nil && h.p.torn {
+		// The tear fires on the first write that reaches a segment: the
+		// version it drew is spent, and the write returns the device's error.
+		h.p.torn, h.p.faulted, h.p.spent = false, true, v
+		h.p.must(h.p.j.WriteTorn(h.tag, id, len(b), syscall.EIO))
+		h.p.must(h.p.j.Spent(v))
+		return journal.Version{}, syscall.EIO
 	}
 	h.p.must(h.p.j.WriteAt(h.tag, id, off, b, mtime, v, err))
 	return v, err

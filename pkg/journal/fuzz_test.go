@@ -92,11 +92,13 @@ var (
 	// a record of a payload of 64 is 176, and 1024 several small ones.
 	jAsk    = fuzz.Enum("ask", 64, 256, 1024)
 	jWrites = fuzz.Enum("writes", 1, 2, 4)
+	// jPast is how many sync bounds an advance moves the clock.
+	jPast = fuzz.Enum("past", 1, 2, 4)
 )
 
 var jParams = map[string]fuzz.Param{
 	"share": jShare, "file": jFile, "off": jOff, "len": jLen, "pattern": jPattern, "pick": jPick,
-	"bytes": jBytes, "seed": jSeed, "dst": jDst, "above": jAbove, "which": jWhich, "ask": jAsk, "writes": jWrites,
+	"bytes": jBytes, "seed": jSeed, "dst": jDst, "above": jAbove, "which": jWhich, "ask": jAsk, "writes": jWrites, "past": jPast,
 }
 
 // jop is one operation of the table: the model step it maps to, built from
@@ -213,12 +215,16 @@ var jops = []jop{
 	// a differing read. It holds because a crash in this alphabet touches only
 	// unsynced writes, so every synced record verifies by its own checksums
 	// with or without a mark, and the model judges reads by what they show.
-	// Overturned by fault ops that damage synced bytes, such as a torn write
-	// of a synced record: there a record the marks do not prove reads torn and
-	// is cut, and the classes must differ in what a read shows. A failed sync
-	// window is not one: it drops only records no Sync returned for, and its
-	// failed Sync returns no marks, so no recorded mark proves or cuts a
-	// record it touches.
+	// The timer's sync an advance runs makes records durable that no Sync
+	// returned marks for, and the open then finds them past the recorded
+	// marks, still verified by their own checksums. Overturned by fault ops
+	// that damage synced bytes: a torn write the table draws fails the write
+	// and tears only a record no sync covered, so it is not one. A fault op
+	// that tears a synced record would be: there a record the marks do not
+	// prove reads torn and is cut, and the classes must differ in what a read
+	// shows. A failed sync window is not one: it drops only records no Sync
+	// returned for, and its failed Sync returns no marks, so no recorded mark
+	// proves or cuts a record it touches.
 	{"marks_recorded", 1, "which", "Journal.MarksRecorded", func(a fuzz.Args) model.Step {
 		return model.Step{Op: model.OpMarksRecorded, Pick: uint8(a.Int("which"))}
 	}},
@@ -246,6 +252,20 @@ var jops = []jop{
 	{"reopen", 1, "", "Journal.Close Handle.Close Journal.Share", func(fuzz.Args) model.Step { return model.Step{Op: model.OpReopen} }},
 	// The run syncs before a crash, and a torn or reordered one the seam
 	// refuses for want of an unsynced write becomes the plain crash.
+	// An arm one write behind: the window of the segment of the newest write
+	// fails at its next fsync a Sync asks, and with no write held it does
+	// nothing, which the step answers as skipped.
+	{"fail_window", 1, "", "", func(fuzz.Args) model.Step { return model.Step{Op: model.OpFailWindow} }},
+	// The next write to the segment of the newest write is torn after bytes of
+	// the segment file and fails with the device's error.
+	{"torn_write", 1, "bytes", "", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpTornWrite, Off: int64(a.Int("bytes"))}
+	}},
+	// The clock moves past the sync bound, and the journal's timer syncs what
+	// no Sync covered.
+	{"advance", 1, "past", "", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpAdvance, Off: int64(a.Int("past"))}
+	}},
 	{"crash", 1, "", "", func(fuzz.Args) model.Step { return model.CrashStep(model.CrashLost, 0) }},
 	{"crash_torn", 1, "bytes", "", func(a fuzz.Args) model.Step {
 		return model.CrashStep(model.CrashTorn, uint64(a.Int("bytes")))
@@ -292,9 +312,6 @@ func paramsOf(o jop) []fuzz.Param {
 // The margin is nearer 2.5x than 8x: do not raise the cap on a smaller figure.
 const maxRestartsPerInput = 8
 
-// decision: no op advances the injected clock, so SyncBound never fires and
-// the journal makes data durable only through an explicit sync op; a program
-// that never syncs shows a crash nothing to keep.
 func journalTarget() fuzz.Target[*world, *model.Model] {
 	ops := make([]fuzz.Op[*world, *model.Model], len(jops))
 	for i, o := range jops {
@@ -999,10 +1016,87 @@ reservation_write(share=0, file=1, off=0, len=8, pattern=0x63)
 reservation_write(share=0, file=0, off=0, len=0, pattern=0x64)`,
 }
 
+// faultSeeds join journalSeeds below.
+var faultSeeds = []string{
+	// An armed window fails the sync of the segment of the newest write: the
+	// sync reports it once, the writes it held are gone, and a later sync and a
+	// crash keep what is synced.
+	`write(share=0, file=0, off=0, len=64, pattern=0x91)
+sync(share=0, file=0)
+write(share=0, file=0, off=66, len=64, pattern=0x92)
+fail_window()
+sync(share=0, file=0)
+read(share=0, file=0, off=0, len=512)
+sync(share=0, file=0)
+crash()
+read(share=0, file=0, off=0, len=512)`,
+
+	// An arm with no write behind it does nothing.
+	`fail_window()
+write(share=0, file=0, off=0, len=8, pattern=0x93)
+read(share=0, file=0, off=0, len=8)`,
+
+	// A torn write fails with the device's error and changes nothing: the
+	// synced write before it and the write after it are read back, and a crash
+	// keeps both once synced.
+	`write(share=0, file=0, off=0, len=64, pattern=0x94)
+sync(share=0, file=0)
+torn_write(bytes=8)
+write(share=0, file=0, off=66, len=64, pattern=0x95)
+read(share=0, file=0, off=0, len=512)
+write(share=0, file=0, off=140, len=64, pattern=0x96)
+sync(share=0, file=0)
+crash()
+read(share=0, file=0, off=0, len=512)`,
+
+	// The tear keeps a whole record's worth, and the unsynced writes before
+	// it are still synced by the Sync after it.
+	`write(share=0, file=0, off=0, len=64, pattern=0x97)
+write(share=0, file=1, off=0, len=64, pattern=0x98)
+torn_write(bytes=1024)
+write(share=0, file=0, off=66, len=64, pattern=0x99)
+sync(share=0, file=0)
+sync(share=0, file=1)
+crash_torn(bytes=8)
+read(share=0, file=0, off=0, len=512)
+read(share=0, file=1, off=0, len=512)`,
+
+	// A tear that finds nothing held does nothing.
+	`torn_write(bytes=64)
+write(share=0, file=0, off=0, len=8, pattern=0x9a)
+read(share=0, file=0, off=0, len=8)`,
+
+	// An unsynced write meets the timer's sync and then a crash: the model
+	// allows both outcomes, and the comparison finds the journal's.
+	`write(share=0, file=0, off=0, len=512, pattern=0x9b)
+advance(past=1)
+crash()
+read(share=0, file=0, off=0, len=512)`,
+
+	// The timer's sync leaves the live state as it was.
+	`write(share=0, file=0, off=0, len=512, pattern=0x9c)
+advance(past=2)
+read(share=0, file=0, off=0, len=512)
+write(share=0, file=0, off=512, len=512, pattern=0x9d)
+advance(past=4)
+sync(share=0, file=0)
+read(share=0, file=0, off=0, len=1024)`,
+
+	// A sync recorded as marks, then the timer's sync moves the journal's marks
+	// past them, and the restart opens with the ones recorded.
+	`write(share=0, file=0, off=0, len=64, pattern=0x9e)
+sync(share=0, file=0)
+marks_recorded(which=1)
+write(share=0, file=0, off=66, len=64, pattern=0x9f)
+advance(past=1)
+crash()
+read(share=0, file=0, off=0, len=512)`,
+}
+
 // allJournalSeeds is every seed group, shared by the fuzz target and the
 // determinism test so a new group cannot reach one and not the other.
 func allJournalSeeds() []string {
-	return slices.Concat(journalSeeds, reservationSeeds, cloneSeeds, versionSeeds, marksSeeds, readSeeds, farSeeds, restartCapSeeds)
+	return slices.Concat(journalSeeds, reservationSeeds, cloneSeeds, versionSeeds, marksSeeds, readSeeds, farSeeds, restartCapSeeds, faultSeeds)
 }
 
 // FuzzJournal runs random programs of journal calls against the model. To
@@ -1045,8 +1139,9 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"reserve": model.OpReserve, "reservation_write": model.OpReservationWrite,
 		"reservation_close": model.OpReservationClose,
 		"set_version_limit": model.OpSetVersionLimit, "draw": model.OpDraw,
-		"marks_recorded": model.OpMarksRecorded,
-		"since":          model.OpSince, "extents": model.OpExtents, "files": model.OpFiles, "dirty_files": model.OpDirtyFiles,
+		"marks_recorded": model.OpMarksRecorded, "fail_window": model.OpFailWindow,
+		"torn_write": model.OpTornWrite, "advance": model.OpAdvance,
+		"since": model.OpSince, "extents": model.OpExtents, "files": model.OpFiles, "dirty_files": model.OpDirtyFiles,
 	}
 	type crashWant struct {
 		kind model.CrashKind
@@ -1074,7 +1169,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"len":     {0, 1, 2, 512, 1024, 2048, 2049},
 		"pattern": {0, 1, 255}, "pick": {0, 1, 2, 3, 7, 31, 63, 127, 128, 255},
 		"bytes": {1, 8, 64, 1024}, "seed": {1, 2, 3, 7, 11, 127},
-		"ask": {64, 256, 1024}, "writes": {1, 2, 4}, "above": {0, 1, 2, 4, 8}, "which": {0, 1, 2},
+		"ask": {64, 256, 1024}, "writes": {1, 2, 4}, "past": {1, 2, 4}, "above": {0, 1, 2, 4, 8}, "which": {0, 1, 2},
 	}
 	lenOne := []string{"read", "fill", "stale_fill", "deallocate", "clone"}
 
@@ -1129,6 +1224,10 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 				t.Errorf("%s: step %+v, want the offset above the counter %d and no place", text, s, c[0])
 			case o.name == "marks_recorded" && (int(s.Pick) != c[0] || s.Share != 0 || s.File != 0):
 				t.Errorf("%s: step %+v, want the pick %d and no place", text, s, c[0])
+			case o.name == "torn_write" && (s.Off != int64(c[0]) || s.Share != 0 || s.File != 0):
+				t.Errorf("%s: step %+v, want the bytes kept %d and no place", text, s, c[0])
+			case o.name == "advance" && (s.Off != int64(c[0]) || s.Share != 0 || s.File != 0):
+				t.Errorf("%s: step %+v, want the sync bounds %d and no place", text, s, c[0])
 			case o.name == "since" && int(s.Pick) != c[2]:
 				t.Errorf("%s: step %+v, want the pick %d", text, s, c[2])
 			case (o.name == "files" || o.name == "dirty_files") && (s.Share != c[0] || s.File != 0):
@@ -1192,5 +1291,41 @@ func TestJournalRestartsPastTheCapAreSkipped(t *testing.T) {
 		if got := target.Ops[st.Op].Real(env, w, st.Args); got.String() != want {
 			t.Fatalf("step %d (%s): answered %q, want %q", i, st.Name, got, want)
 		}
+	}
+}
+
+// TestJournalFaultSeedsFireTheirFaults holds the arms of the fault seeds to
+// the faults they set: the sync after an arm in a window seed fails, the write
+// after a tear's arm is torn, and an arm with nothing behind it is skipped.
+func TestJournalFaultSeedsFireTheirFaults(t *testing.T) {
+	target := journalTarget()
+	cases := []struct {
+		name, seed string
+		want       map[int]string // the step's answer
+	}{
+		{"window", faultSeeds[0], map[int]string{3: "ok", 4: "ok sync failed", 6: "ok"}},
+		{"window with no write", faultSeeds[1], map[int]string{0: "skipped"}},
+		{"tear", faultSeeds[2], map[int]string{2: "ok", 3: "ok torn", 5: "ok"}},
+		{"tear with no write", faultSeeds[4], map[int]string{0: "skipped"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			env := &fuzz.Env{T: t, TempDir: t.TempDir(), Cleanup: t.Cleanup}
+			w, err := target.NewReal(env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target.Link(env, w, target.NewModel())
+			prog, err := fuzz.Parse(target, c.seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, st := range prog {
+				got := target.Ops[st.Op].Real(env, w, st.Args).String()
+				if want, ok := c.want[i]; ok && !strings.HasPrefix(got, want) {
+					t.Errorf("step %d (%s) answered %q, want %q", i, st.Name, got, want)
+				}
+			}
+		})
 	}
 }

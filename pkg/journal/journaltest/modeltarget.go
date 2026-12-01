@@ -7,7 +7,9 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
@@ -48,6 +50,9 @@ type Reach struct {
 	// reported to the runs reading them: each a piece of a write a window
 	// dropped.
 	Losses int
+	// Tears is the writes an armed fault tore: the writes that failed with the
+	// device's error. A write the fault fired on but kept whole is not one.
+	Tears int
 }
 
 // recorder counts what the calls through the handles reached — the distinct
@@ -400,6 +405,25 @@ func (x *fixtureTarget) FailWindow() bool {
 	return ok
 }
 
+// FailWrite arms the fixture's write tear: the fault a torn_write step
+// injects, at the next write to the segment of the newest write.
+func (x *fixtureTarget) FailWrite(n int) bool {
+	_, ok := x.f.armWrite(n)
+	return ok
+}
+
+func (x *fixtureTarget) WriteFaulted() bool { return x.f.WriteFaulted() }
+
+// Advance moves the fixture's clock n sync bounds and waits until the seam is
+// still, so the sync the journal's timer runs is over before the next step. A
+// timer armed only after the advance fires at the next one, and the model
+// decides nothing about when the timer's sync lands: see Fixture.Quiesce for
+// what the wait rests on.
+func (x *fixtureTarget) Advance(n int) {
+	x.f.Advance(time.Duration(n) * journal.SyncBound)
+	x.f.Quiesce()
+}
+
 func (x *fixtureTarget) SyncMarks() []journal.SyncMark { return x.f.J.SyncMarks() }
 
 func (x *fixtureTarget) Floor() journal.Version { return x.f.Floor() }
@@ -474,7 +498,11 @@ func (h spareRetry) attempt(op func() error, reserved bool) error {
 	return h.f.RetrySpare(func() error {
 		before := h.f.J.NextVersion()
 		err := op()
-		if after := h.f.J.NextVersion(); spareRefusal(err) && after.Counter > before.Counter {
+		torn := h.f.writeFaulted.Load() && errors.Is(err, syscall.EIO)
+		if torn {
+			h.rec.reach.Tears++
+		}
+		if after := h.f.J.NextVersion(); (spareRefusal(err) || torn) && after.Counter > before.Counter {
 			if after.Counter-before.Counter > 1 {
 				// A plain error ends the retry and reaches the model as the call's.
 				return fmt.Errorf("journaltest: multi-version burn: an attempt refused for want of a spare spent %d versions, want at most the one it draws", after.Counter-before.Counter)
@@ -498,6 +526,11 @@ func (h spareRetry) saw(id ...journal.FileID) {
 
 func (h spareRetry) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (v journal.Version, err error) {
 	h.saw(id)
+	// The armed write fault fires only while a write of a model handle runs,
+	// once the journal's own goroutines are still.
+	h.f.QuiesceForWrite()
+	h.f.inWrite.Store(true)
+	defer h.f.inWrite.Store(false)
 	err = h.retry(func() error { v, err = h.Handle.WriteAt(ctx, id, off, p, mtime); return err })
 	return v, err
 }

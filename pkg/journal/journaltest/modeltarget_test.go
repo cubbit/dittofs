@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/model"
 )
 
@@ -276,4 +278,38 @@ func TestASpentReservationVersionLeavesTheLimitItsHeldCount(t *testing.T) {
 		model.Step{Op: model.OpSetVersionLimit, Off: 4})
 	x.armed = true
 	steps(t, r, reservedWr, plainWrite, plainWrite)
+}
+
+// Advance moves the clock past the sync bound until the journal's timer syncs
+// a segment no Sync named, and the sync is over when it returns.
+func TestAdvanceRunsTheTimersSync(t *testing.T) {
+	open, _ := ModelTargets(t)
+	tgt, done, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	x := tgt.(*fixtureTarget)
+
+	if _, err := tgt.Share(0).WriteAt(t.Context(), File(0), 0, []byte("unsynced"), 0); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	seg, ok := x.f.newestSegment()
+	if !ok {
+		t.Fatal("the write holds no content")
+	}
+	name := format.SegmentName(seg)
+	if n := x.f.Seam.CallsFor(kit.OpSync, name); n != 0 {
+		t.Fatalf("%d syncs of %s before any advance or Sync, want none", n, name)
+	}
+	// The timer is armed once the journal's worker has seen the record, which
+	// nothing signals, so the advance repeats until the sync shows: the
+	// condition is the seam's own count, polled between advances.
+	for range 100 {
+		tgt.Advance(1)
+		if x.f.Seam.CallsFor(kit.OpSync, name) > 0 {
+			return
+		}
+	}
+	t.Fatal("no sync within a hundred sync bounds of the clock: the timer never ran")
 }

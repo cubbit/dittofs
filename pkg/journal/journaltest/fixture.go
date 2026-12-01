@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -108,6 +109,14 @@ type Fixture struct {
 	// handles: the armed window fails only in one. The journal's own
 	// goroutines read it.
 	inSync atomic.Bool
+
+	// inWrite is whether a WriteAt is running through the fixture's model
+	// handles: the armed write fault fires only in one. writeFaulted is
+	// whether it has fired. The journal's own goroutines read and set them.
+	inWrite      atomic.Bool
+	writeFaulted atomic.Bool
+	// writeArmed is whether an armed write fault has not fired yet.
+	writeArmed atomic.Bool
 
 	// unsuitable makes the fixture's mount probe answer a mount the platform
 	// check refuses. The journal's own goroutines read it, the read-only
@@ -756,11 +765,9 @@ func (f *Fixture) failNextWindowInSync() (journal.SegmentID, bool) {
 	return f.armWindow(&f.inSync)
 }
 
-// armWindow arms the segment of the newest held write, failing its fsync only
-// while gate is set when there is one.
-func (f *Fixture) armWindow(gate *atomic.Bool) (journal.SegmentID, bool) {
-	f.tb.Helper()
-
+// newestSegment returns the segment of the newest held write: the held
+// content of the highest version in the index, and false when it holds none.
+func (f *Fixture) newestSegment() (journal.SegmentID, bool) {
 	var newest journal.IndexEntry
 	var found bool
 	for _, entries := range f.J.Inspect().All() {
@@ -770,11 +777,20 @@ func (f *Fixture) armWindow(gate *atomic.Bool) (journal.SegmentID, bool) {
 			}
 		}
 	}
+	return newest.Location.Segment, found
+}
+
+// armWindow arms the segment of the newest held write, failing its fsync only
+// while gate is set when there is one.
+func (f *Fixture) armWindow(gate *atomic.Bool) (journal.SegmentID, bool) {
+	f.tb.Helper()
+
+	seg, found := f.newestSegment()
 	if !found {
 		return 0, false
 	}
 
-	name := format.SegmentName(newest.Location.Segment)
+	name := format.SegmentName(seg)
 	fault, err := sim.NewSchedule(1, f.clock, sim.Rule{
 		Op: kit.OpSync, Key: name, Count: 1,
 		Action: sim.FaultAction{Err: syscall.EIO},
@@ -783,7 +799,110 @@ func (f *Fixture) armWindow(gate *atomic.Bool) (journal.SegmentID, bool) {
 		f.tb.Fatalf("fixture: fail the sync of %s: %v", name, err)
 	}
 	f.Seam.SetFault(staleOnFailure{fault, f.Seam, f, name, gate})
-	return newest.Location.Segment, true
+	return seg, true
+}
+
+// armWrite arms the segment of the newest held write against the next write a
+// model handle makes to it: torn after n bytes, failing with EIO, when n is
+// positive, and lost, reported done with nothing durable, when it is not. It
+// reports false, arming nothing, when the index holds no content. The fault
+// fires once, only while a model handle's write is running, and the fixture
+// notes that it did: see WriteFaulted.
+func (f *Fixture) armWrite(n int) (journal.SegmentID, bool) {
+	f.tb.Helper()
+
+	seg, found := f.newestSegment()
+	if !found {
+		return 0, false
+	}
+
+	name := format.SegmentName(seg)
+	rule := kit.Dropping(kit.OpWrite, name, 1)
+	if n > 0 {
+		rule = kit.Tearing(kit.OpWrite, name, 1, n, syscall.EIO)
+	}
+	fault, err := sim.NewSchedule(1, f.clock, rule)
+	if err != nil {
+		f.tb.Fatalf("fixture: fault the write to %s: %v", name, err)
+	}
+	f.writeFaulted.Store(false)
+	f.writeArmed.Store(true)
+	f.Seam.SetFault(gatedFault{fault, &f.inWrite, &f.writeFaulted})
+	return seg, true
+}
+
+// WriteFaulted reports, and forgets, whether the fault armWrite set has
+// fired since it was last asked. A fault that fired is spent: its rule counts
+// one call, and a restart clears it.
+func (f *Fixture) WriteFaulted() bool {
+	if !f.writeFaulted.Swap(false) {
+		return false
+	}
+	f.writeArmed.Store(false)
+	return true
+}
+
+// QuiesceForWrite waits until what the journal's own goroutines were doing
+// has settled, when a write fault is armed: the spare pool has its spares and
+// the seam has been still, so a write of a model handle that follows is the
+// only one the armed fault can meet. A write the journal re-appends in the
+// background after a segment ended would take the fault otherwise, and fail a
+// window the model decides nothing about. It does nothing while none is armed.
+func (f *Fixture) QuiesceForWrite() {
+	if f.writeArmed.Load() {
+		f.WaitSpares()
+		f.Quiesce()
+	}
+}
+
+// quiesceYields is how many yields in a row must find the seam still for
+// Quiesce to take the journal's goroutines as done.
+const quiesceYields = 1 << 10
+
+// Quiesce returns once the seam has been still for quiesceYields yields in a
+// row: no call in flight, none started or ended.
+//
+// ponytail: the journal's background work is not seen through a handle, so
+// quiet yields stand for it having run. A goroutine not scheduled within them
+// lets its call land in the next step. Wait on an event of the journal's own
+// loops when a run shows that.
+func (f *Fixture) Quiesce() {
+	for {
+		last, acting := f.Seam.Activity()
+		quiet := !acting
+		for range quiesceYields {
+			if !quiet {
+				break
+			}
+			runtime.Gosched()
+			var moves uint64
+			if moves, acting = f.Seam.Activity(); moves != last || acting {
+				quiet = false
+			}
+		}
+		if quiet {
+			return
+		}
+	}
+}
+
+// gatedFault consults its fault only while gate is set, and sets fired when
+// the fault acts.
+type gatedFault struct {
+	sim.Fault
+	gate  *atomic.Bool
+	fired *atomic.Bool
+}
+
+func (g gatedFault) At(op string, key []byte) (time.Duration, int, error) {
+	if !g.gate.Load() {
+		return 0, 0, nil
+	}
+	d, n, err := g.Fault.At(op, key)
+	if n != 0 || err != nil {
+		g.fired.Store(true)
+	}
+	return d, n, err
 }
 
 // staleOnFailure is the fault FailNextWindow sets, making a segment serve its
@@ -818,6 +937,8 @@ func (s staleOnFailure) At(op string, key []byte) (time.Duration, int, error) {
 // as it does a failed segment it takes for a spare, reads its own writes.
 func (f *Fixture) DisarmFault() {
 	f.Seam.SetFault(nil)
+	f.writeFaulted.Store(false)
+	f.writeArmed.Store(false)
 	f.staleMu.Lock()
 	defer f.staleMu.Unlock()
 	for _, name := range f.stale {

@@ -17,7 +17,7 @@ var weights = [...]int{
 	OpReserve: 1, OpReservationWrite: 1, OpReservationClose: 1,
 	OpDraw: 1, OpSetVersionLimit: 1, OpMarksRecorded: 1,
 	OpSince: 1, OpExtents: 1, OpFiles: 1, OpDirtyFiles: 1,
-	OpFailWindow: 2,
+	OpFailWindow: 2, OpTornWrite: 2, OpAdvance: 1,
 }
 
 // recordHeader is the size of a record's header on disk. A torn crash cuts
@@ -119,6 +119,14 @@ func generate(seed uint64, n int, ws *[opEnd]int) []Step {
 			}
 			c := CrashStep(k, arg)
 			s.Pick, s.Off, s.Len = c.Pick, c.Off, 0
+		}
+		if s.Op == OpTornWrite {
+			// The bytes a torn write keeps: from its first to the first of its
+			// usually short payload, as a torn crash draws them.
+			s.Off, s.Len = 1+r.Int64N(recordHeader+8+64), 0
+		}
+		if s.Op == OpAdvance {
+			s.Off, s.Len = [...]int64{1, 2, 4}[r.IntN(3)], 0 // the sync bounds the clock moves
 		}
 		steps[i] = s
 	}

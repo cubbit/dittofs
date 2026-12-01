@@ -107,6 +107,18 @@ const (
 	// there is no segment to name, so it does nothing.
 	OpFailWindow
 
+	// OpTornWrite arms the journal so the next write a share's handle makes
+	// to the segment of the newest write is torn after Off bytes of the
+	// segment's file and fails with the device's error: its bytes land torn,
+	// the write returns the error and no version, and the segment ends. It
+	// arms one write at a time, and with no write behind it there is no
+	// segment to name, so it does nothing.
+	OpTornWrite
+	// OpAdvance moves the journal's clock Off sync bounds forward and waits
+	// for the journal's goroutines to stop moving, so the sync its timer runs
+	// for records no Sync covered happens at this step.
+	OpAdvance
+
 	opEnd
 )
 
@@ -117,7 +129,7 @@ var opNames = [...]string{
 	OpReserve: "reserve", OpReservationWrite: "reservation_write", OpReservationClose: "reservation_close", OpClone: "clone",
 	OpDraw: "draw", OpSetVersionLimit: "set_version_limit", OpMarksRecorded: "marks_recorded",
 	OpSince: "since", OpExtents: "extents", OpFiles: "files", OpDirtyFiles: "dirty_files",
-	OpFailWindow: "fail_window",
+	OpFailWindow: "fail_window", OpTornWrite: "torn_write", OpAdvance: "advance",
 }
 
 func (o Op) String() string {
@@ -178,6 +190,9 @@ type Step struct {
 	Pick  uint8 // the choice the step resolves when it runs
 }
 
+// maxAdvance is the most sync bounds one advance step moves the clock.
+const maxAdvance = 8
+
 // valid returns why s cannot be run, or "" when it can.
 func (s Step) valid() string {
 	switch {
@@ -191,6 +206,10 @@ func (s Step) valid() string {
 		return "a negative offset or length"
 	case s.Len > math.MaxInt64-s.Off:
 		return "an extent past the largest offset"
+	case s.Op == OpTornWrite && s.Off < 1:
+		return "a torn write that keeps no byte"
+	case s.Op == OpAdvance && (s.Off < 1 || s.Off > maxAdvance):
+		return "an advance of no sync bound, or of more than the most one step moves"
 	}
 	return ""
 }

@@ -35,6 +35,7 @@ var modelOpsWithoutOffload = []model.Op{
 	model.OpReserve, model.OpReservationWrite, model.OpReservationClose,
 	model.OpDraw, model.OpSetVersionLimit, model.OpMarksRecorded,
 	model.OpClone, model.OpSince, model.OpExtents, model.OpFiles, model.OpDirtyFiles, model.OpFailWindow,
+	model.OpTornWrite, model.OpAdvance,
 }
 
 // modelSeeds is how many seeds TestModelManySeeds draws: DITTOFS_MODEL_SEEDS
