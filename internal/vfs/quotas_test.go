@@ -503,6 +503,48 @@ func TestAnOwnersGiveAwayIsErrPermWhateverTheNewOwnersQuota(t *testing.T) {
 	}
 }
 
+// RFC 7 §7.4: a create judges the owner and group it names before charging
+// them, as a chown does. alice naming bob, at his file limit, or staff, a
+// group she is not in at its limit, is answered ErrPerm, not their quota,
+// emits no quota event and adds no name; naming herself she creates the
+// file, and the admin naming bob is held to his quota.
+func TestACreateNamingAnOwnerItMayNotIsErrPermWhateverTheirQuota(t *testing.T) {
+	s, sink, staff, _ := fullGroup(t)
+	ctx := t.Context()
+	s.file(t, "g", s.bob.Principal, 0o644)
+	s.limit(t, kvstore.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Files: s.usage(t, s.bob.Principal).Files})
+	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "open", kvstore.Dir(0o777))
+	alice := proven(s.alice.Principal, inLab)
+	naming := func(a entity.Attrs) vfs.CreateArgs {
+		return vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: a.WithMode(0o644)}
+	}
+	sink.take()
+	for _, tc := range []struct {
+		name string
+		args vfs.CreateArgs
+	}{
+		{"bobs", naming(entity.Attrs{}.WithOwner(s.bob.Principal))},
+		{"staffs", naming(entity.Attrs{}.WithGroup(staff))},
+	} {
+		if _, err := s.Create(ctx, alice, dir, []byte(tc.name), tc.args); !errors.Is(err, vfs.ErrPerm) {
+			t.Errorf("alice's create of %s, its owner or group at its file limit: %v, want ErrPerm", tc.name, err)
+		}
+		if got := sink.take(); len(got) != 0 {
+			t.Errorf("alice's refused create of %s emitted %+v, want no quota event", tc.name, got)
+		}
+		if _, _, err := s.Lookup(ctx, alice, dir, []byte(tc.name)); !errors.Is(err, vfs.ErrNotFound) {
+			t.Errorf("alice's refused create of %s left its name: %v", tc.name, err)
+		}
+	}
+	if _, err := s.Create(ctx, alice, dir, []byte("hers"), naming(entity.Attrs{}.WithOwner(s.alice.Principal))); err != nil {
+		t.Errorf("alice's create naming herself its owner: %v", err)
+	}
+	admin := proven(s.fs.Admin.Principal, inLab)
+	if _, err := s.Create(ctx, admin, dir, []byte("given"), naming(entity.Attrs{}.WithOwner(s.bob.Principal))); quotaScope(err) != vfs.QuotaUser {
+		t.Errorf("the admin's create naming bob, at his file limit: %v, want ErrQuota (QuotaUser)", err)
+	}
+}
+
 // V37: a chown first commits the file's pending existence, so bytes staged
 // unstable and not yet charged count against the new owner: one near his
 // byte limit is refused, though the file's committed charge alone fits.
