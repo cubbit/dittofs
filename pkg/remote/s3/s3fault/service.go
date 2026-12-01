@@ -2,6 +2,7 @@ package s3fault
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,10 +29,12 @@ type Target struct {
 	Service, Endpoint, Region string
 	AccessKeyID               secret // Value() is the credential; prints masked
 	SecretAccessKey           secret // Value() is the credential; prints masked
-	// Transport is the template each client of the target clones: on
-	// LocalStack, its roots and the dial pinned to it. Nil is a plain
-	// transport over the system's roots.
-	Transport *http.Transport
+	// Transport is the template each client of the target clones. Service
+	// and Emulator always set it: on LocalStack, its roots and the dial
+	// pinned to it; on a production service, the system's roots over
+	// HTTP/1.1, as the store's client. A hand-built target's nil is the
+	// latter. It holds functions, so it is left out of JSON.
+	Transport *http.Transport `json:"-"`
 	// Bucket's disposable namespaces are fresh prefixes of it, each starting
 	// with dittofs-test-, the only keys of it the sweep deletes.
 	Bucket string
@@ -86,8 +89,12 @@ func (s secret) Value() string {
 // strings would be.
 type maskedCredentials struct{ id, key secret }
 
-// Retrieve builds the credentials from the masked values on each call.
+// Retrieve builds the credentials from the masked values on each call, and
+// refuses a target missing either, so nothing is signed with an empty one.
 func (c maskedCredentials) Retrieve(context.Context) (aws.Credentials, error) {
+	if c.id.Value() == "" || c.key.Value() == "" {
+		return aws.Credentials{}, errors.New("s3fault: the target has no access key ID or no secret access key")
+	}
 	return aws.Credentials{AccessKeyID: c.id.Value(), SecretAccessKey: c.key.Value(), Source: "s3fault"}, nil
 }
 
@@ -158,6 +165,7 @@ func serviceOn(tb testing.TB, lookup func(string) string, timeout time.Duration,
 	if t.Endpoint == "" {
 		t = Emulator(tb)
 	} else {
+		t.Transport = systemTransport()
 		t.Admin = adminClient(tb, t)
 	}
 	key := t.Endpoint + "/" + t.Bucket + "/" + prefix
@@ -273,18 +281,26 @@ func readVars(lookup func(string) string, timeout time.Duration) (Target, error)
 }
 
 // adminClient is an SDK client on the target, with the target's credentials
-// and roots, outside any fault transport; its idle connections close at the
-// test's end. On LocalStack it never retries, so a test sees each answer;
+// and a clone of its transport, outside any fault transport; its idle
+// connections close at the test's end. On LocalStack it never retries, so a
+// test sees each answer;
 // on a production service it takes the SDK's retries, so one throttled
 // answer does not fail a sweep or a cleanup.
 func adminClient(tb testing.TB, t Target) *s3.Client {
 	return adminClientVia(tb, t, nil)
 }
 
+// systemTransport is a transport over the system's roots that stays on
+// HTTP/1.1, as LocalStack's and the store's do: a non-nil TLS config turns
+// off net/http's HTTP/2.
+func systemTransport() *http.Transport {
+	return &http.Transport{TLSClientConfig: &tls.Config{}}
+}
+
 // adminClientVia is adminClient with its transport wrapped by wrap, when it
 // is not nil.
 func adminClientVia(tb testing.TB, t Target, wrap func(http.RoundTripper) http.RoundTripper) *s3.Client {
-	tr := &http.Transport{}
+	tr := systemTransport()
 	if t.Transport != nil {
 		tr = t.Transport.Clone()
 	}

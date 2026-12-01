@@ -354,9 +354,11 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
   type Target struct {
       Service, Endpoint, Region    string
       AccessKeyID, SecretAccessKey secret // Value() is the credential; prints masked
-      Roots  *x509.CertPool // nil: the system's roots
-      Bucket string         // disposable namespaces are fresh prefixes of it
-      Admin  *s3.Client     // reaches the service without the fault transport
+      // the template each client clones: on LocalStack its roots and pinned dial,
+      // on a production service the system's roots over HTTP/1.1
+      Transport *http.Transport
+      Bucket    string     // disposable namespaces are fresh prefixes of it
+      Admin     *s3.Client // reaches the service without the fault transport
   }
   func Service(tb testing.TB) Target
   func Emulator(tb testing.TB) Target // LocalStack, whatever the variables say
@@ -370,7 +372,7 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
   D10's sweep, unexported, run once per test binary by `Service`. Consumed by T9.2 (the
   credentials), T9.3's rows, T9.4's benchmarks and T9.5's rows.
 - **Acceptance criteria:**
-  - With all six variables unset, `Service` is LocalStack's endpoint, roots and a fresh bucket;
+  - With all six variables unset, `Service` is LocalStack's endpoint, transport and a fresh bucket;
     with them set, `Emulator` still is.
   - With `_ENDPOINT` set and any other variable empty, the test fails naming that variable; with
     any other set and `_ENDPOINT` empty, it fails naming `_ENDPOINT`.

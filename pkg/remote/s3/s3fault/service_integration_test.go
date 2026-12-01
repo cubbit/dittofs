@@ -23,8 +23,8 @@ import (
 // integration, and the production service the DITTOFS_TEST_S3_* variables
 // name when they are set.
 
-// With every variable unset, Service is LocalStack's endpoint and roots, and
-// a bucket that exists there.
+// With every variable unset, Service is LocalStack's endpoint and transport,
+// with its dial pinned there, and a bucket that exists there.
 func TestServiceWithoutTheVariablesIsLocalStack(t *testing.T) {
 	endpoint, _ := LocalStack(t)
 	for _, k := range []string{envService, envEndpoint, envRegion, envKeyID, envSecret, envBucket} {
@@ -38,6 +38,14 @@ func TestServiceWithoutTheVariablesIsLocalStack(t *testing.T) {
 	}
 	if !exists(t, got.Admin, got.Bucket) {
 		t.Fatalf("bucket %s on LocalStack: missing, want the target's bucket to exist", got.Bucket)
+	} // The template's dial is LocalStack's pinned one: it refuses any other
+	// address before dialing.
+	if got.Transport.DialContext == nil {
+		t.Fatalf("Service's transport on LocalStack has no dial, want the one pinned to LocalStack")
+	}
+	if conn, err := got.Transport.DialContext(t.Context(), "tcp", "example.invalid:443"); err == nil {
+		_ = conn.Close()
+		t.Fatalf("Service's transport dialed example.invalid:443, want a refusal of any address but LocalStack's")
 	}
 }
 

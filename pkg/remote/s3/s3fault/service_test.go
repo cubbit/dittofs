@@ -2,12 +2,17 @@ package s3fault
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 // The variables name a production target only when all six are set; none
@@ -120,19 +125,37 @@ func TestOlderThan(t *testing.T) {
 
 // A target names neither credential in any verb, held in another value or
 // not, nor in a log record under either of slog's handlers, and Value gives
-// each credential back. The target holds a real admin client whose
-// credentials were retrieved once, since fmt reports a verb that does not
-// fit a pointer by printing the value again and following the client into
-// its options.
+// each credential back. The target holds a real admin client that has
+// signed a request with them, since fmt reports a verb that does not fit a
+// pointer by printing the value again and following the client into its
+// options; the client's transport is its own clone of the target's.
 func TestATargetPrintsNoCredential(t *testing.T) {
 	const key, sec = "AKIDCANARY", "secret-canary-value"
-	tg := Target{Service: "s", Endpoint: "https://e", Region: "r", Bucket: "b", AccessKeyID: newSecret(key), SecretAccessKey: newSecret(sec)}
+	auth := make(chan string, 1)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case auth <- r.Header.Get("Authorization"):
+		default:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	tg := Target{Service: "s", Endpoint: srv.URL, Region: "us-east-1", Bucket: "b", AccessKeyID: newSecret(key), SecretAccessKey: newSecret(sec),
+		Transport: srv.Client().Transport.(*http.Transport)}
 	if tg.AccessKeyID.Value() != key || tg.SecretAccessKey.Value() != sec {
 		t.Fatalf("Value of the credentials: got %q and %q, want %q and %q", tg.AccessKeyID.Value(), tg.SecretAccessKey.Value(), key, sec)
 	}
 	tg.Admin = adminClient(t, tg)
-	if c, err := tg.Admin.Options().Credentials.Retrieve(t.Context()); err != nil || c.AccessKeyID != key || c.SecretAccessKey != sec {
-		t.Fatalf("the admin client's credentials: got %q and %v, want the access key %q and the secret", c.AccessKeyID, err, key)
+	if hc, ok := tg.Admin.Options().HTTPClient.(*http.Client); !ok || hc.Transport == tg.Transport {
+		t.Fatalf("the admin client's transport is the target's own, want a clone of it")
+	}
+	if _, err := tg.Admin.HeadBucket(t.Context(), &s3.HeadBucketInput{Bucket: &tg.Bucket}); err != nil {
+		t.Fatalf("HeadBucket on the test server: %v", err)
+	}
+	if a := <-auth; !strings.Contains(a, "Credential="+key+"/") {
+		t.Fatalf("the signed request's Authorization %q, want it to name the access key", a)
+	}
+	if out, err := json.Marshal(tg); err != nil || strings.Contains(string(out), key) || strings.Contains(string(out), sec) {
+		t.Errorf("json.Marshal of the target = %s, %v; want no error and neither credential", out, err)
 	}
 	leaks := func(out string) bool { return strings.Contains(out, key) || strings.Contains(out, sec) }
 	held := struct{ tg Target }{tg}
@@ -220,6 +243,19 @@ func TestCheckTimeout(t *testing.T) {
 	} {
 		if err := checkTimeout(c.d); (err != nil) != c.want {
 			t.Errorf("checkTimeout(%v) = %v, want refused %v", c.d, err, c.want)
+		}
+	}
+}
+
+// A target missing either credential is refused when a request would be
+// signed, rather than sent unsigned or signed with an empty value.
+func TestATargetWithAnEmptyCredentialIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		id, key string
+	}{{"no access key ID", "", "k"}, {"no secret access key", "AKIDFAKE", ""}} {
+		if _, err := (maskedCredentials{newSecret(c.id), newSecret(c.key)}).Retrieve(t.Context()); err == nil {
+			t.Errorf("Retrieve with %s: no error, want a refusal", c.name)
 		}
 	}
 }
