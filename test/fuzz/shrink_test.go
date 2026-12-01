@@ -42,7 +42,7 @@ func TestShrink(t *testing.T) {
 	}
 	calls[40] = "write(v=3)"
 
-	err := executeShrinking(t, target, parsed(t, target, calls...))
+	err := executeShrinking(t, target, parsed(t, target, calls...), false)
 
 	// The step that matters is left alone, its value moved toward the first of
 	// the domain for as long as the failure stays: 2 still breaks the
@@ -56,6 +56,37 @@ func TestShrink(t *testing.T) {
 
 	_, again := execute(t, target, Decode(target, Seed(target, "write(v=2)")))
 	mustHold(t, again, "step #00 write: invariant: value 2 is over 1")
+}
+
+func TestTheFuzzWorkerReportsAFailureUnshrunk(t *testing.T) {
+	target := overOne()
+	program := parsed(t, target, "write(v=1)", "write(v=3)", "crash()")
+
+	err := executeShrinking(t, target, program, true)
+
+	mustHold(t, err,
+		"#01 write(v=3) -> ok\n",
+		"invariant: value 3 is over 1",
+		"seed: fuzz.Seed(target, `write(v=1)\nwrite(v=3)`",
+		"not shrunk in the fuzz worker",
+		"go test -run="+t.Name(),
+	)
+	if strings.Contains(err.Error(), "shrunk from") {
+		t.Errorf("failure:\n%v\nwas shrunk in the worker", err)
+	}
+
+	// Outside the worker the same program is shrunk.
+	err = executeShrinking(t, target, program, false)
+	mustHold(t, err, "shrunk from 3 steps to 1:")
+	if strings.Contains(err.Error(), "not shrunk") {
+		t.Errorf("failure:\n%v\nclaims it was not shrunk", err)
+	}
+}
+
+func TestThisProcessIsNotAFuzzWorker(t *testing.T) {
+	if inFuzzWorker() {
+		t.Error("inFuzzWorker() = true in a plain test run, want false")
+	}
 }
 
 func TestShrinkIsStableForTheSameFailure(t *testing.T) {
@@ -81,7 +112,7 @@ func TestShrinkIsStableForTheSameFailure(t *testing.T) {
 
 	var messages []string
 	for range 2 {
-		err := executeShrinking(t, target, program)
+		err := executeShrinking(t, target, program, false)
 
 		// Dropping the write would leave a shorter program that fails, by a
 		// panic: another failure, so the write stays.

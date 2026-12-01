@@ -36,12 +36,26 @@ func (f *stepFailure) Unwrap() error {
 // executeShrinking runs a program as execute does, and shrinks one that fails
 // at a step. A program that fails otherwise, by a goroutine left running or a
 // component that cannot be built, is reported as it is.
-func executeShrinking[R, M any](t *testing.T, target Target[R, M], program Program) error {
+//
+// decision: in the fuzz worker a failure is reported as it is, not shrunk. Go
+// ends the worker when one input takes more than 10 s, and shrinking runs up to
+// shrinkAttempts more programs inside that one input, so on a target whose
+// input costs a fraction of a second the worker would die mid-shrink and the
+// failure would reach the reader only as an exit status. A replay of the saved
+// crasher is not under that limit and shrinks it. Withdraw this if the
+// toolchain lifts the limit, or bound shrinking in the worker by a count scaled
+// to a measured cost of one input, still never by a deadline.
+func executeShrinking[R, M any](t *testing.T, target Target[R, M], program Program, inWorker bool) error {
 	_, err := execute(t, target, program)
 
 	var want *stepFailure
 	if !errors.As(err, &want) {
 		return err
+	}
+
+	if inWorker {
+		return fmt.Errorf("%w\n\nfuzz: %s: not shrunk in the fuzz worker (Go limits one input to 10 s); replay the saved crasher with go test -run=%s/<its file name> to shrink it",
+			err, target.Name, t.Name())
 	}
 
 	var smallest error
