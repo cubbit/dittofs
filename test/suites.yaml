@@ -534,7 +534,7 @@ suites:
       profile: "{profile}"
       nfs: { version: "{nfs}", options: "noac,sync,lookupcache=none" }
       squash: none                      # root keeps its privileges, as pjdfstest needs
-      users: [65532, 65533, 65534]
+      users: [65532, 65533]             # the suite's third caller, 65534, is the server's anonymous, which holds no record
       delegations: false
     known: test/posix/known.yaml
     tier: pr

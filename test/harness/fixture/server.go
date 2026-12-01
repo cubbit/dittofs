@@ -477,6 +477,16 @@ func (s *Server) addShare(ctx context.Context, name string) error {
 			return fmt.Errorf("granting %s %s on the share %s: %w", user, access, name, err)
 		}
 	}
+	// decision: a share that squashes nobody grants everyone read-write. A
+	// suite on such a share runs as root, and may act as anonymous, and no
+	// record a grant could name holds either's number, so the share's default
+	// is the one grant that admits them. Root's privileges come from the
+	// squash, not from the grant. Narrow it if a grant can name root.
+	if s.f.Squash == "none" {
+		if _, err := s.client.Grants(sh.ID).Put(ctx, entity.Everyone.ID.String(), apiv1.GrantSpec{Access: "read-write"}, "*"); err != nil {
+			return fmt.Errorf("granting everyone read-write on the share %s: %w", name, err)
+		}
+	}
 	return s.WaitApplied(ctx, sh.ID)
 }
 
