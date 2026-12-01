@@ -1,0 +1,480 @@
+package nfs
+
+import (
+	"bytes"
+	"encoding/binary"
+	"net/netip"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/pkg/adapter"
+	"github.com/cubbit/dittofs/pkg/metrics"
+	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
+)
+
+// NLM version 4's procedures and statuses the tests below send and read,
+// written from RFC 1813 sections 6.1.4 and 6.2.
+const (
+	nlmTest    = 1
+	nlmLock    = 2
+	nlmUnlock  = 4
+	nlmFreeAll = 23
+
+	nlmGranted = 0 // NLM4_GRANTED
+	nlmDenied  = 1 // NLM4_DENIED
+	nlmGrace   = 4 // NLM4_DENIED_GRACE_PERIOD
+)
+
+// The addresses the tests below use, each a loopback address of its own: the
+// server's floating address, host A's, and another host's, which may name A's
+// caller_name.
+var (
+	floating = netip.MustParseAddr("127.0.0.3")
+	addrA    = netip.MustParseAddr("127.0.0.2")
+	addrB    = netip.MustParseAddr("127.0.0.4")
+)
+
+// nlmRig is the NFS adapter serving on the floating address over the
+// filesystem over memory, behind the fault wrapper and the record of the
+// mutating calls that reach it, with two regular files of mode 0644 to lock.
+type nlmRig struct {
+	mem    *memory.Service
+	faults *vfstest.FaultService
+	rec    *vfstest.Mutations
+	addr   netip.AddrPort
+	f, g   []byte // the files' handles
+}
+
+func newNLMRig(t *testing.T) *nlmRig {
+	t.Helper()
+	b := &resources.Budgets{
+		Receive:    resources.NewWaitBudget("receive", 8<<20),
+		Reply:      resources.NewWaitBudget("reply", 8<<20),
+		Connection: resources.NewBudget("connection", 1<<20),
+		Hold:       resources.NewBudget("hold", 1<<20),
+		Conns:      resources.NewConnLimit(1024),
+	}
+	adaptertest.CheckLeaks(t, b)
+	g := &nlmRig{mem: memory.New(t)}
+	g.faults = vfstest.Faults(g.mem)
+	g.rec = vfstest.RecordMutations(g.faults)
+	s := nfsSettings(allVersions)
+	s.Addrs = []netip.Addr{floating}
+	srv := serve(t, adapter.Deps{VFS: g.rec, Budgets: b, Metrics: metrics.New("test", "test")}, s)
+	g.addr = srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]
+	for name, p := range map[string]*[]byte{"f": &g.f, "g": &g.g} {
+		r, err := g.mem.Create(t.Context(), g.mem.Admin(), g.mem.Store.Root, []byte(name), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		*p = r.Handle
+	}
+	return g
+}
+
+// host is a host's lock manager: a connection from its address, the
+// caller_name it sends, and the AUTH_SYS uid its calls carry, 100 by default,
+// the share's administrator's.
+type host struct {
+	c    *nfsclient.Client
+	name string
+	uid  uint32
+}
+
+// host dials the rig from addr as the host name.
+func (g *nlmRig) host(t *testing.T, addr netip.Addr, name string) *host {
+	t.Helper()
+	c, err := nfsclient.DialFrom(within(t), addr, g.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return &host{c: c, name: name, uid: 100}
+}
+
+// cookie is the cookie every call below carries, which each reply echoes.
+var cookie = []byte("ck01")
+
+// lk is an nlm4_lock: the caller_name, the file, the owner and the range.
+type lk struct {
+	fh     []byte
+	svid   uint32
+	oh     string
+	off, n uint64
+}
+
+// nlm4Lock is l's nlm4_lock as RFC 1813 section 6.1.4 lays it out, from h.
+func (h *host) nlm4Lock(l lk) []byte {
+	b := opaque([]byte(h.name))
+	b = append(b, opaque(l.fh)...)
+	b = append(b, opaque([]byte(l.oh))...)
+	b = append(b, words(l.svid)...)
+	b = binary.BigEndian.AppendUint64(b, l.off)
+	return binary.BigEndian.AppendUint64(b, l.n)
+}
+
+func boolWord(b bool) uint32 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// do sends proc with args and answers the status after the echoed cookie,
+// and what follows it.
+func (h *host) do(t *testing.T, proc uint32, args []byte) (uint32, []byte) {
+	t.Helper()
+	rep, err := h.c.Do(within(t), nfsclient.Call{Prog: wire.ProgNLM, Vers: wire.VersNLM4, Proc: proc, Cred: nfsclient.AuthSys(h.uid, h.uid), Args: args})
+	if err != nil {
+		t.Fatalf("procedure %d: %v", proc, err)
+	}
+	echo := opaque(cookie)
+	if rep.Denied || rep.Stat != 0 || len(rep.Body) < len(echo)+4 || !bytes.Equal(rep.Body[:len(echo)], echo) {
+		t.Fatalf("procedure %d answered %+v, want an accepted reply echoing the cookie", proc, rep)
+	}
+	return binary.BigEndian.Uint32(rep.Body[len(echo):]), rep.Body[len(echo)+4:]
+}
+
+// lock sends LOCK of l, exclusive, not blocking, under the NSM state.
+func (h *host) lock(t *testing.T, l lk, state uint32, reclaim bool) uint32 {
+	t.Helper()
+	args := append(opaque(cookie), words(0, 1)...)
+	args = append(args, h.nlm4Lock(l)...)
+	s, _ := h.do(t, nlmLock, append(args, words(boolWord(reclaim), state)...))
+	return s
+}
+
+// test sends an exclusive TEST of l and answers its status and the holder's
+// bytes, empty unless NLM4_DENIED.
+func (h *host) test(t *testing.T, l lk) (uint32, []byte) {
+	t.Helper()
+	return h.do(t, nlmTest, append(append(opaque(cookie), words(1)...), h.nlm4Lock(l)...))
+}
+
+func (h *host) unlock(t *testing.T, l lk) uint32 {
+	t.Helper()
+	s, _ := h.do(t, nlmUnlock, append(opaque(cookie), h.nlm4Lock(l)...))
+	return s
+}
+
+// freeAll sends FREE_ALL naming name under state, whose result is void.
+func (h *host) freeAll(t *testing.T, name string, state uint32) {
+	t.Helper()
+	rep, err := h.c.Do(within(t), nfsclient.Call{Prog: wire.ProgNLM, Vers: wire.VersNLM4, Proc: nlmFreeAll, Cred: nfsclient.AuthSys(h.uid, h.uid), Args: append(opaque([]byte(name)), words(state)...)})
+	if err != nil {
+		t.Fatalf("FREE_ALL: %v", err)
+	}
+	if rep.Denied || rep.Stat != 0 || len(rep.Body) != 0 {
+		t.Fatalf("FREE_ALL answered %+v, want an accepted void", rep)
+	}
+}
+
+// holderBytes is an nlm4_holder as RFC 1813 lays it out.
+func holderBytes(excl bool, svid uint32, oh string, off, n uint64) []byte {
+	b := append(words(boolWord(excl), svid), opaque([]byte(oh))...)
+	b = binary.BigEndian.AppendUint64(b, off)
+	return binary.BigEndian.AppendUint64(b, n)
+}
+
+// ops is the mutating calls the last request made, in order.
+func (g *nlmRig) ops() []vfs.Op {
+	defer g.rec.Reset()
+	return g.rec.Ops()
+}
+
+// expectOps fails t unless the calls since the last read are want.
+func (g *nlmRig) expectOps(t *testing.T, what string, want ...vfs.Op) {
+	t.Helper()
+	if got := g.ops(); !slices.Equal(got, want) {
+		t.Errorf("%s made %v, want %v", what, got, want)
+	}
+}
+
+// probe is another host, at addrB, which takes a lock of its own on g's
+// second file so it is a host the node knows, and then tests ranges of the
+// first for the locks they hold.
+func (g *nlmRig) probe(t *testing.T) *host {
+	t.Helper()
+	p := g.host(t, addrB, "probe")
+	if s := p.lock(t, lk{fh: g.g, svid: 9, oh: "p", off: 1 << 40, n: 1}, 1, false); s != nlmGranted {
+		t.Fatalf("the probe's own LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	g.rec.Reset()
+	return p
+}
+
+// held reports whether the probe's TEST of l is refused.
+func held(t *testing.T, p *host, l lk) bool {
+	t.Helper()
+	s, _ := p.test(t, l)
+	if s != nlmGranted && s != nlmDenied {
+		t.Fatalf("the probe's TEST of %+v answered %d, want NLM4_GRANTED or NLM4_DENIED", l, s)
+	}
+	return s == nlmDenied
+}
+
+// A LOCK is one Lock besides its Connect, of the request's one range on the
+// request's file: another host's TEST meets it over that range and not just
+// past it, nor on another file (R23, R24). An UNLOCK is one Unlock, and a
+// FREE_ALL one HostRestarted, besides no Connect.
+func TestALockIsOneRangeOnTheRequestsFile(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	p := g.probe(t)
+
+	if s := a.lock(t, lk{fh: g.f, svid: 1, oh: "o", off: 100, n: 10}, 1, false); s != nlmGranted {
+		t.Fatalf("LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "LOCK", vfs.OpConnect, vfs.OpLock)
+
+	for _, tc := range []struct {
+		name string
+		l    lk
+		want bool
+	}{
+		{"its range", lk{fh: g.f, off: 100, n: 10}, true},
+		{"its last byte", lk{fh: g.f, off: 109, n: 1}, true},
+		{"just past it", lk{fh: g.f, off: 110, n: 5}, false},
+		{"just before it", lk{fh: g.f, off: 95, n: 5}, false},
+		{"the other file", lk{fh: g.g, off: 100, n: 10}, false},
+	} {
+		if got := held(t, p, tc.l); got != tc.want {
+			t.Errorf("%s: held %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	g.rec.Reset()
+
+	if s := a.unlock(t, lk{fh: g.f, svid: 1, oh: "o", off: 100, n: 10}); s != nlmGranted {
+		t.Fatalf("UNLOCK answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "UNLOCK", vfs.OpUnlock)
+	if held(t, p, lk{fh: g.f, off: 100, n: 10}) {
+		t.Error("the range is held after its UNLOCK")
+	}
+
+	a.freeAll(t, "hostA", 2)
+	g.expectOps(t, "FREE_ALL", vfs.OpHostRestarted)
+}
+
+// UNLOCK and FREE_ALL naming host A's caller_name from another address name
+// another client, and leave A's lock held; A's own FREE_ALL, under a new
+// state, frees it (R16, R17).
+func TestAnotherAddressNamesAnotherHost(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	p := g.probe(t)
+	forger := g.host(t, addrB, "hostA")
+	l := lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 10}
+
+	if s := a.lock(t, l, 1, false); s != nlmGranted {
+		t.Fatalf("LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	_ = forger.unlock(t, l)
+	if !held(t, p, l) {
+		t.Fatalf("an UNLOCK naming A from another address freed A's lock")
+	}
+	forger.freeAll(t, "hostA", 2)
+	if !held(t, p, l) {
+		t.Fatalf("a FREE_ALL naming A from another address freed A's lock")
+	}
+	a.freeAll(t, "hostA", 2)
+	if held(t, p, l) {
+		t.Error("A's own FREE_ALL under a new state left its lock held")
+	}
+}
+
+// A LOCK under a new NSM state is the host rebooted: its old client ends, and
+// with it the locks taken under the old state (R19).
+func TestALockUnderANewStateEndsTheOldClient(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	p := g.probe(t)
+	old := lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 10}
+
+	if s := a.lock(t, old, 1, false); s != nlmGranted {
+		t.Fatalf("LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	if s := a.lock(t, lk{fh: g.f, svid: 1, oh: "o", off: 50, n: 10}, 2, false); s != nlmGranted {
+		t.Fatalf("LOCK under state 2 answered %d, want NLM4_GRANTED", s)
+	}
+	if held(t, p, old) {
+		t.Error("the lock taken under state 1 is held after a LOCK under state 2")
+	}
+	if !held(t, p, lk{fh: g.f, off: 50, n: 10}) {
+		t.Error("the lock taken under state 2 is not held")
+	}
+}
+
+// A StaleClient refusal connects the host again and sends the request once
+// more: once, the LOCK is granted; twice, it is NLM4_DENIED_GRACE_PERIOD,
+// never NLM4_DENIED (R21).
+func TestAStaleClientConnectsAgain(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	stale := &vfs.StateError{Kind: vfs.StateStaleClient}
+
+	g.faults.Fail(vfs.OpLock, stale)
+	if s := a.lock(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 10}, 1, false); s != nlmGranted {
+		t.Errorf("LOCK after one StaleClient answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "LOCK after one StaleClient", vfs.OpConnect, vfs.OpLock, vfs.OpConnect, vfs.OpLock)
+
+	g.faults.Fail(vfs.OpLock, stale)
+	g.faults.Fail(vfs.OpLock, stale)
+	if s := a.lock(t, lk{fh: g.f, svid: 1, oh: "o", off: 20, n: 10}, 1, false); s != nlmGrace {
+		t.Errorf("LOCK after two StaleClients answered %d, want NLM4_DENIED_GRACE_PERIOD", s)
+	}
+	g.expectOps(t, "LOCK after two StaleClients", vfs.OpConnect, vfs.OpLock, vfs.OpConnect, vfs.OpLock)
+
+	g.faults.Fail(vfs.OpUnlock, stale)
+	if s := a.unlock(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 10}); s != nlmGranted {
+		t.Errorf("UNLOCK after one StaleClient answered %d, want NLM4_GRANTED", s)
+	}
+	g.expectOps(t, "UNLOCK after one StaleClient", vfs.OpUnlock, vfs.OpConnect, vfs.OpUnlock)
+}
+
+// Two users' locks from one host are its one client's: the record names no
+// owner, so both are granted under one ClientID (R22). The second user is
+// adaptertest.OtherUser, uid 1001, granted the share as the administrator is.
+func TestTwoUsersOfOneHostLockAsOneClient(t *testing.T) {
+	g := newNLMRig(t)
+	alice := adaptertest.OtherUser(t, g.mem)
+	cp := g.mem.Store.Store.ControlPlane()
+	gr, _, err := cp.ShareGrant(t.Context(), g.mem.Store.Share.ID, g.mem.Store.Admin.Principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gr.Principal = alice.Identity.Evidence.Principal
+	if _, err := cp.SetGrant(t.Context(), gr, 0); err != nil {
+		t.Fatal(err)
+	}
+	a := g.host(t, addrA, "hostA")
+
+	if s := a.lock(t, lk{fh: g.f, svid: 1, oh: "o1", off: 0, n: 10}, 1, false); s != nlmGranted {
+		t.Fatalf("uid 100's LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	first := g.rec.Calls()
+	g.rec.Reset()
+	a.uid = 1001
+	if s := a.lock(t, lk{fh: g.f, svid: 2, oh: "o2", off: 100, n: 10}, 1, false); s != nlmGranted {
+		t.Fatalf("uid 1001's LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	second := g.rec.Calls()
+	if len(first) != 2 || len(second) != 2 || first[1].Owner.Client == 0 || first[1].Owner.Client != second[1].Owner.Client {
+		t.Errorf("the two users' locks were taken as %+v and %+v, want one client's", first, second)
+	}
+}
+
+// An UNLOCK of a range held in part releases the part held and is answered
+// NLM4_GRANTED, never ErrRangeNotLocked's status (R27).
+func TestAnUnlockOfARangeHeldInPartReleasesThatPart(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	p := g.probe(t)
+
+	if s := a.lock(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 100}, 1, false); s != nlmGranted {
+		t.Fatalf("LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	if s := a.unlock(t, lk{fh: g.f, svid: 1, oh: "o", off: 50, n: 100}); s != nlmGranted {
+		t.Errorf("UNLOCK of a range held in part answered %d, want NLM4_GRANTED", s)
+	}
+	if !held(t, p, lk{fh: g.f, off: 0, n: 50}) {
+		t.Error("the part the UNLOCK did not name is not held")
+	}
+	if held(t, p, lk{fh: g.f, off: 50, n: 50}) {
+		t.Error("the part the UNLOCK named is still held")
+	}
+}
+
+// A TEST refused by another host's lock reports its holder as svid 0 and an
+// empty oh, and one refused by the asking host's own other owner reports
+// that owner's svid and oh; a range to end of file is reported length 0
+// (R32).
+func TestATestReportsAnotherClientsHolderAsNoOwner(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	b := g.host(t, addrB, "hostB")
+
+	if s := b.lock(t, lk{fh: g.f, svid: 7, oh: "bob", off: 0, n: 10}, 1, false); s != nlmGranted {
+		t.Fatalf("B's LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	if s := a.lock(t, lk{fh: g.f, svid: 3, oh: "ann", off: 100, n: 0}, 1, false); s != nlmGranted {
+		t.Fatalf("A's LOCK answered %d, want NLM4_GRANTED", s)
+	}
+
+	s, h := a.test(t, lk{fh: g.f, svid: 4, oh: "amy", off: 5, n: 1})
+	if want := holderBytes(true, 0, "", 0, 10); s != nlmDenied || !bytes.Equal(h, want) {
+		t.Errorf("A's TEST against B's lock answered %d, holder %x; want NLM4_DENIED, holder %x", s, h, want)
+	}
+	s, h = a.test(t, lk{fh: g.f, svid: 4, oh: "amy", off: 200, n: 1})
+	if want := holderBytes(true, 3, "ann", 100, 0); s != nlmDenied || !bytes.Equal(h, want) {
+		t.Errorf("A's TEST against its own other owner answered %d, holder %x; want NLM4_DENIED, holder %x", s, h, want)
+	}
+}
+
+// A call naming no state from a host this node has not connected writes no
+// record and is answered NLM4_DENIED_GRACE_PERIOD, which the host sends
+// again (D5's miss, until a Connect under state 0 adopts).
+func TestACallWithNoStateFromAnUnknownHostConnectsNothing(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+
+	if s, _ := a.test(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 1}); s != nlmGrace {
+		t.Errorf("TEST from an unknown host answered %d, want NLM4_DENIED_GRACE_PERIOD", s)
+	}
+	if s := a.unlock(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 1}); s != nlmGrace {
+		t.Errorf("UNLOCK from an unknown host answered %d, want NLM4_DENIED_GRACE_PERIOD", s)
+	}
+	g.expectOps(t, "TEST and UNLOCK from an unknown host")
+}
+
+// A reclaim reaches the service as one: with no grace running it is refused
+// NoGrace, NLM4_DENIED, where the same LOCK not reclaiming is granted (R31).
+func TestAReclaimIsSentAsOne(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+
+	if s := a.lock(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 10}, 1, true); s != nlmDenied {
+		t.Errorf("a reclaim with no grace running answered %d, want NLM4_DENIED", s)
+	}
+	if s := a.lock(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 10}, 1, false); s != nlmGranted {
+		t.Errorf("the same LOCK not reclaiming answered %d, want NLM4_GRANTED", s)
+	}
+}
+
+// The record a LOCK connects holds the host's caller_name as its monitor
+// name, the host's address and the floating address the call reached, from
+// which a notice leaves (R18, R11).
+func TestALocksRecordHoldsTheNoticeAddresses(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+
+	if s := a.lock(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 10}, 1, false); s != nlmGranted {
+		t.Fatalf("LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	calls := g.rec.Calls()
+	if len(calls) != 2 || calls[1].Owner.Client == 0 {
+		t.Fatalf("LOCK made %+v, want a Connect and a Lock under its client", calls)
+	}
+	rec, err := g.mem.Record(t.Context(), g.mem.Admin(), calls[1].Owner.Client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := wire.DecodeClientRec(rec.Adapter)
+	if err != nil {
+		t.Fatalf("the record's Adapter bytes: %v", err)
+	}
+	want := wire.ClientRec{Kind: wire.ClientRecKindNLM, NLM: wire.ClientRecNLM{
+		MonName: "hostA", Host: addrA.AsSlice(), Server: floating.AsSlice(),
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the record's Adapter bytes hold %+v, want %+v", got, want)
+	}
+}
