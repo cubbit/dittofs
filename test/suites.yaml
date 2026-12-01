@@ -534,7 +534,7 @@ suites:
       profile: "{profile}"
       nfs: { version: "{nfs}", options: "noac,sync,lookupcache=none" }
       squash: none                      # root keeps its privileges, as pjdfstest needs
-      users: [65531, 65532, 65533]      # the suite's callers; its 65534 is built as 65531 (flake.nix)
+      users: [65532, 65533, 65534]
       delegations: false
     known: test/posix/known.yaml
     tier: pr
