@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"reflect"
 	"runtime"
@@ -23,27 +22,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/s3/s3fault"
 )
-
-// openFaulted is lsRig.open in the default class with f scheduling each
-// request's fault; it returns the store and the transport.
-func (r *lsRig) openFaulted(t *testing.T, ch choice, f s3fault.Fault) (*store, *s3fault.Transport) {
-	t.Helper()
-
-	var tr *s3fault.Transport
-
-	c, err := NewClient(r.config(), r.deps(slog.New(slog.DiscardHandler), &calls{}, &tr, f))
-	if err != nil {
-		t.Fatalf("NewClient: %v", err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-
-	s, err := open(c, r.tg.Namespace(t), remote.Mutable, r.onService(t, ch))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-
-	return s, tr
-}
 
 // tearPuts cuts every PutObject's body after its first after bytes.
 type tearPuts struct{ after int }
@@ -86,10 +64,10 @@ func read(t *testing.T, s *store, name remote.Name, r remote.Range) ([]byte, rem
 // serviceSum is the checksum the service holds for key, as a whole-block get
 // in mode ch must report it: its CRC32C when it holds one, else the ETag's MD5
 // when the store compares ETags, else none.
-func (r *lsRig) serviceSum(t *testing.T, key string, ch choice) remote.StoredSum {
+func (r *rig) serviceSum(t *testing.T, key string, ch choice) remote.StoredSum {
 	t.Helper()
 
-	out, err := r.admin.HeadObject(t.Context(), &s3.HeadObjectInput{Bucket: &r.bucket, Key: &key, ChecksumMode: types.ChecksumModeEnabled})
+	out, err := r.tg.Admin.HeadObject(t.Context(), &s3.HeadObjectInput{Bucket: &r.tg.Bucket, Key: &key, ChecksumMode: types.ChecksumModeEnabled})
 	if err != nil {
 		t.Fatalf("HeadObject %s: %v", key, err)
 	}
@@ -125,7 +103,7 @@ func TestGetReturnsWhatThePutStored(t *testing.T) {
 			}
 
 			r := m.rig
-			s, tr, rec, _ := r.open(t, "", m.ch)
+			s, tr, rec, _ := r.open(t, "", m.ch, nil)
 			name := remote.Name{7}
 			b := randomBytes(64 << 10)
 			put(t, s, name, b, m.sum)
@@ -176,8 +154,8 @@ func TestGetReturnsWhatThePutStored(t *testing.T) {
 }
 
 func TestGetOfEachRange(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-	s, _, _, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Service)
+	s, _, _, _ := r.open(t, "", crc, nil)
 	name := remote.Name{1}
 	b := randomBytes(100)
 	put(t, s, name, b, crc32cOf)
@@ -201,14 +179,14 @@ func TestGetOfEachRange(t *testing.T) {
 // LocalStack clamps a range ending past the block's end, as some services do,
 // and answers with the bytes it has.
 func TestGetOfAClampedRangeIsInvalid(t *testing.T) {
-	r := newLSRig(t, s3fault.Emulator)
-	s, _, _, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Emulator)
+	s, _, _, _ := r.open(t, "", crc, nil)
 	name := remote.Name{1}
 	put(t, s, name, randomBytes(100), crc32cOf)
 
 	// The premise: LocalStack answers such a range with the bytes it has.
 	key := s.blockKey(name)
-	out, err := r.admin.GetObject(t.Context(), &s3.GetObjectInput{Bucket: &r.bucket, Key: &key, Range: aws.String("bytes=90-109")})
+	out, err := r.tg.Admin.GetObject(t.Context(), &s3.GetObjectInput{Bucket: &r.tg.Bucket, Key: &key, Range: aws.String("bytes=90-109")})
 	if err != nil {
 		t.Fatalf("GetObject of bytes 90-109: %v", err)
 	}
@@ -228,8 +206,8 @@ func TestGetOfAClampedRangeIsInvalid(t *testing.T) {
 // The service itself answers a get whose Range was stripped with the whole
 // object, as a service that ignores Range does.
 func TestGetOfAnIgnoredRangeIsInvalid(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-	s, tr, _, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Service)
+	s, tr, _, _ := r.open(t, "", crc, nil)
 	name := remote.Name{1}
 	put(t, s, name, randomBytes(100), crc32cOf)
 	tr.Inject(s3fault.Rule{Op: "GetObject"}, s3fault.StripHeaders("Range"))
@@ -241,8 +219,8 @@ func TestGetOfAnIgnoredRangeIsInvalid(t *testing.T) {
 }
 
 func TestGetOfATruncatedBodyIsTransient(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-	s, tr, rec, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Service)
+	s, tr, rec, _ := r.open(t, "", crc, nil)
 	name := remote.Name{1}
 	b := randomBytes(1000)
 	put(t, s, name, b, crc32cOf)
@@ -271,8 +249,8 @@ func TestGetOfATruncatedBodyIsTransient(t *testing.T) {
 }
 
 func TestGetAfterAPutAnsweredNotFound(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-	s, tr, _, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Service)
+	s, tr, _, _ := r.open(t, "", crc, nil)
 	name := remote.Name{1}
 	b := randomBytes(100)
 	put(t, s, name, b, crc32cOf)
@@ -302,7 +280,7 @@ func TestGetOfAFlippedWholeBlock(t *testing.T) {
 			}
 
 			r := mode.rig
-			s, tr, _, _ := r.open(t, "", mode.ch)
+			s, tr, _, _ := r.open(t, "", mode.ch, nil)
 			name := remote.Name{1}
 			b := randomBytes(64 << 10)
 			put(t, s, name, b, mode.sum)
@@ -365,11 +343,11 @@ func awsType(err error) string {
 }
 
 func TestGetAfterAPutCutOffFindsNothing(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
+	r := newRig(t, s3fault.Service)
 	b := randomBytes(64 << 10)
 	name := remote.Name{1}
 
-	s, tr := r.openFaulted(t, crc, tearPuts{after: 1000})
+	s, tr, _, _ := r.open(t, "", crc, tearPuts{after: 1000})
 	err := s.Put(t.Context(), name, bytes.NewReader(b), int64(len(b)), crc32cOf(b))
 	if !errors.Is(err, remote.ErrTransient) || errors.Is(err, errTorn) {
 		t.Fatalf("a put cut off part-way = %v, want ErrTransient, the cut not reachable", err)
@@ -385,7 +363,7 @@ func TestGetAfterAPutCutOffFindsNothing(t *testing.T) {
 
 	// A stream shorter or longer than its size fails the put, and leaves
 	// nothing to get.
-	s, _, _, _ = r.open(t, "", crc)
+	s, _, _, _ = r.open(t, "", crc, nil)
 	for i, body := range [][]byte{b[:len(b)-1], append(bytes.Clone(b), 0)} {
 		n := remote.Name{byte(i + 2)}
 		if err := s.Put(t.Context(), n, bytes.NewReader(body), int64(len(b)), crc32cOf(b)); !errors.Is(err, remote.ErrInvalid) {
@@ -408,7 +386,7 @@ func TestGetAfterAFlippedPut(t *testing.T) {
 				t.Skip(m.skip)
 			}
 
-			s, tr, _, _ := m.rig.open(t, "", m.ch)
+			s, tr, _, _ := m.rig.open(t, "", m.ch, nil)
 			name := remote.Name{1}
 			b := randomBytes(64 << 10)
 			tr.Inject(s3fault.Rule{Op: "PutObject", Times: 1}, s3fault.FlipByte(5))
@@ -447,8 +425,8 @@ func TestGetAllocatesFlat(t *testing.T) {
 		t.Skip("the race detector's allocations make the count meaningless")
 	}
 
-	r := newLSRig(t, s3fault.Service)
-	s, _, _, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Service)
+	s, _, _, _ := r.open(t, "", crc, nil)
 	buf := make([]byte, 32<<10)
 
 	perGet := func(size int64) uint64 {

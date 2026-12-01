@@ -20,7 +20,7 @@ var deleting = choice{proved: crc.proved, sum: crc.sum, batch: true}
 
 // putAll stores a small body under each name's key through the admin client,
 // sixteen at a time.
-func (r *lsRig) putAll(t *testing.T, s *store, ns []remote.Name) {
+func (r *rig) putAll(t *testing.T, s *store, ns []remote.Name) {
 	t.Helper()
 
 	var wg sync.WaitGroup
@@ -29,7 +29,7 @@ func (r *lsRig) putAll(t *testing.T, s *store, ns []remote.Name) {
 		wg.Go(func() {
 			for n := range work {
 				k := s.blockKey(n)
-				if _, err := r.admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.bucket, Key: &k, Body: bytes.NewReader(n[:4])}); err != nil {
+				if _, err := r.tg.Admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.tg.Bucket, Key: &k, Body: bytes.NewReader(n[:4])}); err != nil {
 					t.Errorf("PutObject %s: %v", k, err)
 				}
 			}
@@ -43,11 +43,11 @@ func (r *lsRig) putAll(t *testing.T, s *store, ns []remote.Name) {
 }
 
 // keysUnder lists every key the service holds under prefix.
-func (r *lsRig) keysUnder(t *testing.T, prefix string) []string {
+func (r *rig) keysUnder(t *testing.T, prefix string) []string {
 	t.Helper()
 
 	var keys []string
-	p := s3.NewListObjectsV2Paginator(r.admin, &s3.ListObjectsV2Input{Bucket: &r.bucket, Prefix: &prefix})
+	p := s3.NewListObjectsV2Paginator(r.tg.Admin, &s3.ListObjectsV2Input{Bucket: &r.tg.Bucket, Prefix: &prefix})
 	for p.HasMorePages() {
 		page, err := p.NextPage(t.Context())
 		if err != nil {
@@ -82,8 +82,8 @@ func requestsOf(tr *s3fault.Transport, op string) []s3fault.Request {
 // the same batch again; each DeleteObjects the service accepted carried
 // Content-MD5 and no other checksum header.
 func TestDeleteTwiceWithANeverWrittenName(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-	s, tr, _, _ := r.open(t, "", deleting)
+	r := newRig(t, s3fault.Service)
+	s, tr, _, _ := r.open(t, "", deleting, nil)
 	ns := names(3)
 	r.putAll(t, s, ns[:2])
 
@@ -112,8 +112,8 @@ func TestDeleteTwiceWithANeverWrittenName(t *testing.T) {
 
 // A batch of 2,500 goes in three requests and every block is gone.
 func TestDeleteABatchOf2500(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-	s, tr, _, _ := r.open(t, "", deleting)
+	r := newRig(t, s3fault.Service)
+	s, tr, _, _ := r.open(t, "", deleting, nil)
 	ns := names(2500)
 	r.putAll(t, s, ns)
 
@@ -134,8 +134,8 @@ func TestDeleteABatchOf2500(t *testing.T) {
 // One key refused inside a batch: exactly that name fails, with the
 // refusal's class, and stays stored; the others are gone.
 func TestDeleteOneKeyFailedInsideABatch(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-	s, tr, _, _ := r.open(t, "", deleting)
+	r := newRig(t, s3fault.Service)
+	s, tr, _, _ := r.open(t, "", deleting, nil)
 	ns := names(3)
 	r.putAll(t, s, ns)
 	refused := s.blockKey(ns[1])
@@ -158,8 +158,8 @@ func TestDeleteOneKeyFailedInsideABatch(t *testing.T) {
 // A batch whose reply is lost: the service applied its one request, and
 // every result is ErrTransient.
 func TestDeleteABatchWhoseReplyIsLost(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-	s, tr, _, _ := r.open(t, "", deleting)
+	r := newRig(t, s3fault.Service)
+	s, tr, _, _ := r.open(t, "", deleting, nil)
 	ns := names(3)
 	r.putAll(t, s, ns)
 	tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.LoseReply())
@@ -181,7 +181,7 @@ func TestDeleteABatchWhoseReplyIsLost(t *testing.T) {
 // A refusal of the whole request fails every name of it with that refusal;
 // a 404 NoSuchKey to the request states nothing of any key.
 func TestDeleteAppliesABatchRefusalToEveryName(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
+	r := newRig(t, s3fault.Service)
 
 	for _, tc := range []struct {
 		status int
@@ -192,7 +192,7 @@ func TestDeleteAppliesABatchRefusalToEveryName(t *testing.T) {
 		{503, "SlowDown", remote.ErrThrottled},
 		{404, "NoSuchKey", remote.ErrTransient},
 	} {
-		s, tr, _, _ := r.open(t, "", deleting)
+		s, tr, _, _ := r.open(t, "", deleting, nil)
 		tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(tc.status, tc.code, nil))
 
 		for i, err := range s.Delete(t.Context(), names(3)) {
@@ -207,8 +207,8 @@ func TestDeleteAppliesABatchRefusalToEveryName(t *testing.T) {
 // a never-written name among them answered nil, as is one the service
 // answers 404 NoSuchKey.
 func TestDeleteOneKeyPerRequest(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-	s, tr, _, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Service)
+	s, tr, _, _ := r.open(t, "", crc, nil)
 	ns := names(4)
 	r.putAll(t, s, []remote.Name{ns[0], ns[2]})
 	tr.Inject(s3fault.Rule{Op: "DeleteObject", KeyPrefix: s.blockKey(ns[3])}, s3fault.Answer(404, "NoSuchKey", nil))

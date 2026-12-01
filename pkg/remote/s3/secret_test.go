@@ -31,10 +31,13 @@ func TestTheGrepSeesAPassingRowsLog(t *testing.T) {
 // that echoes it. Nothing here prints the error or the log: a leak would
 // reach the run's output.
 func TestOpenWithAWrongSecretOnTheService(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-	if !r.tg.Production() {
+	// Fails rather than skips when the variables name no service: LocalStack
+	// checks no secret, and the row needs nothing else of it.
+	if !productionRun() {
 		t.Fatal("this row needs a production service, named by the DITTOFS_TEST_S3_* variables: LocalStack checks no secret")
 	}
+
+	r := newRig(t, s3fault.Service)
 
 	wrong := strings.ToLower(rand.Text()) + strings.ToLower(rand.Text())[:14] // a secret's 40 characters
 	cfg := r.config()

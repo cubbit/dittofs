@@ -31,8 +31,13 @@ import (
 // so its rows skip: they need a record of every call the store took, which
 // only the in-memory store keeps.
 func TestConformance(t *testing.T) {
-	// Before the suite's watch, for the reason newLSRig gives.
-	s3fault.LocalStack(t)
+	// The service's first connection, before any row's watch, for the reason
+	// watch gives.
+	if productionRun() {
+		s3fault.Service(t)
+	} else {
+		s3fault.LocalStack(t)
+	}
 
 	for _, mode := range []struct {
 		name  string
@@ -46,7 +51,7 @@ func TestConformance(t *testing.T) {
 			)
 
 			remotetest.Run(t, func(t *testing.T) remotetest.Subject {
-				r := rigOn(s3fault.Service(t))
+				r := &rig{tg: s3fault.Service(t)}
 
 				var tr *s3fault.Transport
 
@@ -98,7 +103,7 @@ func TestConformance(t *testing.T) {
 				return remotetest.Subject{
 					Store: s,
 					PutRaw: func(ctx context.Context, key string, body []byte) error {
-						_, err := r.admin.PutObject(ctx, &s3.PutObjectInput{Bucket: &r.bucket, Key: new(prefix + key), Body: strings.NewReader(string(body))})
+						_, err := r.tg.Admin.PutObject(ctx, &s3.PutObjectInput{Bucket: &r.tg.Bucket, Key: new(prefix + key), Body: strings.NewReader(string(body))})
 						return err
 					},
 					// Over what the check proved, not a second check: the suite's
@@ -128,10 +133,10 @@ func TestConformance(t *testing.T) {
 // rawUnder lists every key of r's bucket under listed relative to prefix,
 // and fails on a key outside it: what is listed is the row's own, so the store
 // wrote it.
-func rawUnder(ctx context.Context, r *lsRig, listed, prefix string) ([]string, error) {
+func rawUnder(ctx context.Context, r *rig, listed, prefix string) ([]string, error) {
 	var keys []string
 
-	pages := s3.NewListObjectsV2Paginator(r.admin, &s3.ListObjectsV2Input{Bucket: &r.bucket, Prefix: &listed})
+	pages := s3.NewListObjectsV2Paginator(r.tg.Admin, &s3.ListObjectsV2Input{Bucket: &r.tg.Bucket, Prefix: &listed})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {

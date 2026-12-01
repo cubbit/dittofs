@@ -29,20 +29,6 @@ import (
 // smallBodyCap is RFC 3 §2.10's cap on a small call's reply.
 const smallBodyCap = 256 << 10
 
-// listRig is the row's target and what opens stores over its bucket.
-type listRig struct {
-	*lsRig
-}
-
-// newListRig watches the test for leaked goroutines and descriptors, then
-// takes the target, whose cleanups close its connections before the watch's
-// check.
-func newListRig(t *testing.T) *listRig {
-	t.Helper()
-
-	return &listRig{newLSRig(t, s3fault.Service)}
-}
-
 // replies is a pass-through wrapper that keeps the size of each reply body
 // and, when onReply is set, calls it once the reply has arrived.
 type replies struct {
@@ -86,7 +72,7 @@ func (r *replies) all() []int {
 
 // openAt opens a store over prefix on a new client whose requests pass
 // through a recording fault transport and then rp, which keeps the replies.
-func (r *listRig) openAt(t *testing.T, prefix string, rp *replies) (*store, *s3fault.Transport, *calls, *logs) {
+func (r *rig) openAt(t *testing.T, prefix string, rp *replies) (*store, *s3fault.Transport, *calls, *logs) {
 	t.Helper()
 
 	var tr *s3fault.Transport
@@ -117,12 +103,9 @@ func (r *listRig) openAt(t *testing.T, prefix string, rp *replies) (*store, *s3f
 	return s, tr, rec, l
 }
 
-// freshPrefix is a fresh namespace of the rig's target.
-func (r *listRig) freshPrefix(t *testing.T) string { return r.tg.Namespace(t) }
-
 // plant puts body under each key straight through the bucket's own client,
 // beneath the store, as many at once as the pool allows.
-func (r *listRig) plant(t *testing.T, keys []string, body func(i int) []byte) {
+func (r *rig) plant(t *testing.T, keys []string, body func(i int) []byte) {
 	t.Helper()
 
 	g, ctx := errgroup.WithContext(t.Context())
@@ -130,7 +113,7 @@ func (r *listRig) plant(t *testing.T, keys []string, body func(i int) []byte) {
 
 	for i, k := range keys {
 		g.Go(func() error {
-			_, err := r.admin.PutObject(ctx, &s3.PutObjectInput{Bucket: &r.bucket, Key: &k, Body: bytes.NewReader(body(i))})
+			_, err := r.tg.Admin.PutObject(ctx, &s3.PutObjectInput{Bucket: &r.tg.Bucket, Key: &k, Body: bytes.NewReader(body(i))})
 			if err != nil {
 				return fmt.Errorf("PutObject %s: %w", k, err)
 			}
@@ -161,8 +144,8 @@ func listsSent(reqs []s3fault.Request) int {
 // the time the service stored it, one request per call and at most n each.
 // Walked again in pages of 500, no reply exceeds the small-body cap.
 func TestListWalksResumably(t *testing.T) {
-	r := newListRig(t)
-	prefix := r.freshPrefix(t)
+	r := newRig(t, s3fault.Service)
+	prefix := r.tg.Namespace(t)
 	s, tr, rec, _ := r.openAt(t, prefix, nil)
 
 	const total = 2500
@@ -266,8 +249,8 @@ func TestListWalksResumably(t *testing.T) {
 // names, then one block, with n 1,000: the first page holds only foreign keys
 // and still advances, and each foreign key is counted and logged once.
 func TestListSkipsForeignKeys(t *testing.T) {
-	r := newListRig(t)
-	prefix := r.freshPrefix(t)
+	r := newRig(t, s3fault.Service)
+	prefix := r.tg.Namespace(t)
 	s, tr, rec, l := r.openAt(t, prefix, nil)
 
 	block := remote.Name{0xff, 1}
@@ -325,8 +308,8 @@ func TestListSkipsForeignKeys(t *testing.T) {
 // '%': the page parses, the key comes back exactly and is skipped, and the
 // block is listed.
 func TestListSkipsAKeyXMLCannotCarry(t *testing.T) {
-	r := newListRig(t)
-	prefix := r.freshPrefix(t)
+	r := newRig(t, s3fault.Service)
+	prefix := r.tg.Namespace(t)
 	s, _, rec, l := r.openAt(t, prefix, nil)
 
 	block := remote.Name{0xff, 1}
@@ -335,7 +318,7 @@ func TestListSkipsAKeyXMLCannotCarry(t *testing.T) {
 	// The bucket's removal lists and batch-deletes in XML, which cannot carry
 	// this key, so it is deleted first, by its URL.
 	t.Cleanup(func() {
-		if _, err := r.admin.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: &r.bucket, Key: &junk}); err != nil {
+		if _, err := r.tg.Admin.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: &r.tg.Bucket, Key: &junk}); err != nil {
 			t.Errorf("DeleteObject %q: %v", junk, err)
 		}
 	})
@@ -368,8 +351,8 @@ func TestListSkipsAKeyXMLCannotCarry(t *testing.T) {
 // TestListOfAnEncodedPrefix lists under a prefix holding non-ASCII and
 // percent-encoded bytes, whose keys the store must match byte for byte.
 func TestListOfAnEncodedPrefix(t *testing.T) {
-	r := newListRig(t)
-	ns := r.freshPrefix(t)
+	r := newRig(t, s3fault.Service)
+	ns := r.tg.Namespace(t)
 	prefix := ns + "ü%2F" + "x/"
 	s, _, rec, _ := r.openAt(t, prefix, nil)
 
@@ -403,9 +386,9 @@ func TestListOfAnEncodedPrefix(t *testing.T) {
 // TestListOfACursorOutsideItsBlocksSendsNothing: a cursor from another
 // prefix's walk is refused before any request reaches the transport.
 func TestListOfACursorOutsideItsBlocksSendsNothing(t *testing.T) {
-	r := newListRig(t)
-	a, _, _, _ := r.openAt(t, r.freshPrefix(t), nil)
-	b, tr, _, _ := r.openAt(t, r.freshPrefix(t), nil)
+	r := newRig(t, s3fault.Service)
+	a, _, _, _ := r.openAt(t, r.tg.Namespace(t), nil)
+	b, tr, _, _ := r.openAt(t, r.tg.Namespace(t), nil)
 
 	r.plant(t, []string{a.blockKey(remote.Name{1})}, func(int) []byte { return []byte("x") })
 
@@ -425,11 +408,11 @@ func TestListOfACursorOutsideItsBlocksSendsNothing(t *testing.T) {
 // TestListCancelledMidPage cancels the call once the reply arrived: it ends
 // with the context's error, recorded as local.
 func TestListCancelledMidPage(t *testing.T) {
-	r := newListRig(t)
+	r := newRig(t, s3fault.Service)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	s, _, rec, _ := r.openAt(t, r.freshPrefix(t), &replies{onReply: cancel})
+	s, _, rec, _ := r.openAt(t, r.tg.Namespace(t), &replies{onReply: cancel})
 	r.plant(t, []string{s.blockKey(remote.Name{1}), s.blockKey(remote.Name{2})}, func(int) []byte { return []byte("x") })
 
 	p, next, done, err := s.List(ctx, "", 10)
@@ -447,8 +430,8 @@ func TestListAllocatesFlat(t *testing.T) {
 		t.Skip("the race detector's allocations make the count meaningless")
 	}
 
-	r := newListRig(t)
-	s, tr, _, _ := r.openAt(t, r.freshPrefix(t), nil)
+	r := newRig(t, s3fault.Service)
+	s, tr, _, _ := r.openAt(t, r.tg.Namespace(t), nil)
 
 	keys := make([]string, 1000)
 	for i := range keys {

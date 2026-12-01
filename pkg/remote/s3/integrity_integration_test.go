@@ -22,7 +22,7 @@ const largestBlock = 1 << 20
 // checkRig is a client on the row's target, every request through a
 // recording fault transport, and a check namespace under a fresh namespace.
 type checkRig struct {
-	*lsRig
+	*rig
 	c  *Client
 	tr *s3fault.Transport
 	ns string
@@ -31,10 +31,10 @@ type checkRig struct {
 func newCheckRig(t *testing.T, target targetOf) *checkRig {
 	t.Helper()
 
-	r := newLSRig(t, target)
-	s, tr := r.openFaulted(t, choice{}, nil)
+	r := newRig(t, target)
+	s, tr, _, _ := r.open(t, "", choice{}, nil)
 
-	return &checkRig{lsRig: r, c: s.c, tr: tr, ns: s.prefix + "check/0011223344556677/"}
+	return &checkRig{rig: r, c: s.c, tr: tr, ns: s.prefix + "check/0011223344556677/"}
 }
 
 // cubbit is Cubbit DS3 as RFC 4 Appendix B measured it, over LocalStack: it
@@ -120,7 +120,7 @@ func TestProveIntegrityChoosesEachProfilesMechanism(t *testing.T) {
 			}
 
 			key := r.ns + "integrity/large"
-			out, err := r.admin.HeadObject(t.Context(), &s3.HeadObjectInput{Bucket: &r.bucket, Key: &key})
+			out, err := r.tg.Admin.HeadObject(t.Context(), &s3.HeadObjectInput{Bucket: &r.tg.Bucket, Key: &key})
 			if err != nil {
 				t.Fatalf("HeadObject of the largest-block proof: %v", err)
 			}

@@ -119,7 +119,7 @@ func TestHealthAfterTheObjectIsDeleted(t *testing.T) {
 	r := newOpenRig(t, s3fault.Service, nil)
 	s := openForHealth(t, r)
 
-	if _, err := r.admin.DeleteObject(t.Context(), &s3.DeleteObjectInput{Bucket: &r.bucket, Key: new(r.healthKey())}); err != nil {
+	if _, err := r.tg.Admin.DeleteObject(t.Context(), &s3.DeleteObjectInput{Bucket: &r.tg.Bucket, Key: new(r.healthKey())}); err != nil {
 		t.Fatalf("DeleteObject of the health object: %v", err)
 	}
 

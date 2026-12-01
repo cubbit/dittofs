@@ -18,40 +18,40 @@ import (
 var roles = []remote.Role{remote.RoleClaim, remote.RoleHealth, remote.RoleKeys}
 
 // rawPut stores b at key beneath the store, as the service would hold it.
-func (r *lsRig) rawPut(t *testing.T, key string, b []byte) {
+func (r *rig) rawPut(t *testing.T, key string, b []byte) {
 	t.Helper()
 
-	if _, err := r.admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.bucket, Key: &key, Body: bytes.NewReader(b)}); err != nil {
+	if _, err := r.tg.Admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.tg.Bucket, Key: &key, Body: bytes.NewReader(b)}); err != nil {
 		t.Fatalf("PutObject %s: %v", key, err)
 	}
 }
 
 // rawPutParts stores b at key beneath the store in a one-part multipart
 // upload, whose ETag is no MD5.
-func (r *lsRig) rawPutParts(t *testing.T, key string, b []byte) {
+func (r *rig) rawPutParts(t *testing.T, key string, b []byte) {
 	t.Helper()
 
-	up, err := r.admin.CreateMultipartUpload(t.Context(), &s3.CreateMultipartUploadInput{Bucket: &r.bucket, Key: &key})
+	up, err := r.tg.Admin.CreateMultipartUpload(t.Context(), &s3.CreateMultipartUploadInput{Bucket: &r.tg.Bucket, Key: &key})
 	if err != nil {
 		t.Fatalf("CreateMultipartUpload %s: %v", key, err)
 	}
 
-	part, err := r.admin.UploadPart(t.Context(), &s3.UploadPartInput{Bucket: &r.bucket, Key: &key, UploadId: up.UploadId, PartNumber: new(int32(1)), Body: bytes.NewReader(b)})
+	part, err := r.tg.Admin.UploadPart(t.Context(), &s3.UploadPartInput{Bucket: &r.tg.Bucket, Key: &key, UploadId: up.UploadId, PartNumber: new(int32(1)), Body: bytes.NewReader(b)})
 	if err != nil {
 		t.Fatalf("UploadPart %s: %v", key, err)
 	}
 
 	done := &types.CompletedMultipartUpload{Parts: []types.CompletedPart{{ETag: part.ETag, PartNumber: new(int32(1))}}}
-	if _, err := r.admin.CompleteMultipartUpload(t.Context(), &s3.CompleteMultipartUploadInput{Bucket: &r.bucket, Key: &key, UploadId: up.UploadId, MultipartUpload: done}); err != nil {
+	if _, err := r.tg.Admin.CompleteMultipartUpload(t.Context(), &s3.CompleteMultipartUploadInput{Bucket: &r.tg.Bucket, Key: &key, UploadId: up.UploadId, MultipartUpload: done}); err != nil {
 		t.Fatalf("CompleteMultipartUpload %s: %v", key, err)
 	}
 }
 
 // rawKeys lists every key the service holds under prefix.
-func (r *lsRig) rawKeys(t *testing.T, prefix string) []string {
+func (r *rig) rawKeys(t *testing.T, prefix string) []string {
 	t.Helper()
 
-	out, err := r.admin.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: &r.bucket, Prefix: &prefix})
+	out, err := r.tg.Admin.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: &r.tg.Bucket, Prefix: &prefix})
 	if err != nil {
 		t.Fatalf("ListObjectsV2 %s: %v", prefix, err)
 	}
@@ -72,7 +72,7 @@ func TestControlRoundTripsEachRole(t *testing.T) {
 			}
 
 			r := m.rig
-			s, tr, rec, _ := r.open(t, "", m.ch)
+			s, tr, rec, _ := r.open(t, "", m.ch, nil)
 
 			for _, role := range roles {
 				if _, _, err := s.GetControl(t.Context(), role); !errors.Is(err, remote.ErrNotFound) {
@@ -127,7 +127,7 @@ func TestControlOfAFlippedByte(t *testing.T) {
 			}
 
 			r := m.rig
-			s, tr, _, l := r.open(t, "", m.ch)
+			s, tr, _, l := r.open(t, "", m.ch, nil)
 			etag := m.ch.sum == remote.ChecksumNone
 
 			for _, role := range []remote.Role{remote.RoleClaim, remote.RoleKeys} {
@@ -196,7 +196,7 @@ func TestControlGetRefusesAReplyNoCheckCovers(t *testing.T) {
 			}
 
 			r := m.rig
-			s, _, rec, _ := r.open(t, "", m.ch)
+			s, _, rec, _ := r.open(t, "", m.ch, nil)
 			r.rawPutParts(t, s.prefix+"control/claim", randomBytes(1000))
 
 			if got, _, err := s.GetControl(t.Context(), remote.RoleClaim); !errors.Is(err, remote.ErrTransient) || got != nil {
@@ -212,8 +212,8 @@ func TestControlGetRefusesAReplyNoCheckCovers(t *testing.T) {
 // The cap from both sides: a body over it is never sent; an object stored
 // beneath the store longer than it is refused, one of exactly it read.
 func TestControlCap(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-	s, tr, rec, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Service)
+	s, tr, rec, _ := r.open(t, "", crc, nil)
 
 	if err := s.PutControl(t.Context(), remote.RoleKeys, make([]byte, remote.MaxControl+1)); !errors.Is(err, remote.ErrInvalid) {
 		t.Errorf("PutControl of the cap + 1 = %v, want ErrInvalid", err)
@@ -242,8 +242,8 @@ func TestControlCap(t *testing.T) {
 // Control objects beside blocks sit outside blocks/, so no block listing
 // holds one, and the store writes nothing else under its prefix.
 func TestControlKeysAreNoBlocks(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-	s, _, _, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Service)
+	s, _, _, _ := r.open(t, "", crc, nil)
 
 	var blocks []string
 	for i := range 10 {

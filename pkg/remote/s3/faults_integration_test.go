@@ -34,7 +34,7 @@ func newFaultRig(t *testing.T) *faultRig {
 	t.Helper()
 
 	r := &faultRig{f: &armed{}, block: remote.Name{0xfa}}
-	r.batch, r.tr = newLSRig(t, s3fault.Service).openFaulted(t, deleting, r.f)
+	r.batch, r.tr, _, _ = newRig(t, s3fault.Service).open(t, "", deleting, r.f)
 	t.Cleanup(func() { checkSigned(t, []*s3fault.Transport{r.tr}, 0) })
 
 	oneName := r.batch.choice
@@ -351,12 +351,23 @@ func TestFaultsWithoutAReplyWrapOneSentinel(t *testing.T) {
 	}
 
 	for name, want := range map[string]error{
-		"put":         remote.ErrCorrupt, // the service refuses the flipped body
+		"put":         remote.ErrCorrupt, // the service refuses the flipped body, or its ETag mismatches
 		"put_control": remote.ErrCorrupt,
-		"get":         remote.ErrTransient, // the response checksum mismatches
+		"get":         remote.ErrTransient, // the response checksum, or the ETag, mismatches
 		"get_control": remote.ErrTransient,
 	} {
 		n, err := r.once(t, callNamed(t, name), s3fault.FlipByte(7))
+
+		// Under the ETag the service stores the flipped control object, and
+		// the store puts it once more, unflipped: two requests, and nil.
+		if name == "put_control" && r.batch.choice.sum == remote.ChecksumNone {
+			if n != 2 || err != nil {
+				t.Errorf("put_control with a byte of its body flipped, under the ETag: %d requests, %v; want 2 and nil, the object put again", n, err)
+			}
+
+			continue
+		}
+
 		fails(t, name+" with a byte of its body flipped", n, err, want, 0)
 	}
 }

@@ -35,12 +35,14 @@ func (noCalls) Capability(string, string, bool)                   {}
 // checksum, as the codec's put needs.
 func openS3(t *testing.T) (remote.Store, *s3fault.Transport) {
 	t.Helper()
-	// Before the watch: its handshake is the process's first connection to
-	// the endpoint, which on some platforms leaves a descriptor open for the
-	// life of the process.
-	s3fault.LocalStack(t)
-	prof.Watch(t, prof.Options{})
+	// The target before the watch: its first connection to the endpoint, on
+	// some platforms, leaves a descriptor open for the life of the process.
+	// Its admin client drops its idle connections before the watch's check.
 	tg := s3fault.Service(t)
+	prof.Watch(t, prof.Options{})
+	if hc, ok := tg.Admin.Options().HTTPClient.(*http.Client); ok {
+		t.Cleanup(hc.CloseIdleConnections)
+	}
 
 	var tr *s3fault.Transport
 	c, err := s3.NewClient(s3.ClientConfig{

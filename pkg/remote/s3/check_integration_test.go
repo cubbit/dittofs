@@ -43,7 +43,7 @@ const checkDrawn = "check/0001020304050607/"
 // fault transport, its recorder and its log kept, and the namespace it opens,
 // with the check namespace the seeded source draws under it.
 type openRig struct {
-	*lsRig
+	*rig
 	c       *Client
 	tr      *s3fault.Transport
 	rec     *calls
@@ -60,7 +60,7 @@ type openRig struct {
 func newOpenRig(t *testing.T, target targetOf, mod func(*ClientConfig)) *openRig {
 	t.Helper()
 
-	r := &openRig{lsRig: newLSRig(t, target), rec: &calls{}, log: &logs{}}
+	r := &openRig{rig: newRig(t, target), rec: &calls{}, log: &logs{}}
 	r.ns = r.tg.Namespace(t)
 	r.checkNS = r.ns + checkDrawn
 
@@ -70,9 +70,7 @@ func newOpenRig(t *testing.T, target targetOf, mod func(*ClientConfig)) *openRig
 		mod(&cfg)
 	}
 
-	if r.tg.Production() {
-		r.lacks = r.lacking(t, cfg)
-	}
+	r.lacks = r.probe(t).lacks
 
 	c, err := NewClient(cfg, r.deps(slog.New(slog.NewJSONHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})), r.rec, &r.tr, nil))
 	if err != nil {
@@ -83,43 +81,6 @@ func newOpenRig(t *testing.T, target targetOf, mod func(*ClientConfig)) *openRig
 	r.c = c
 
 	return r
-}
-
-// lacking is the features the target lacks: those a checked open of cfg, on
-// the target's own credentials, on a namespace of its own, with no fault,
-// records missing. LocalStack holds every one, so a row there asserts that
-// it does.
-func (r *openRig) lacking(t *testing.T, cfg ClientConfig) []feature {
-	t.Helper()
-
-	own := r.config()
-	cfg.AccessKeyID, cfg.SecretAccessKey = own.AccessKeyID, own.SecretAccessKey
-
-	var tr *s3fault.Transport
-	rec := &calls{}
-
-	c, err := NewClient(cfg, r.deps(slog.New(slog.DiscardHandler), rec, &tr, nil))
-	if err != nil {
-		t.Fatalf("NewClient: %v", err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-
-	s, _, err := Open(t.Context(), c, r.tg.Namespace(t), remote.Mutable)
-	if err != nil {
-		t.Fatalf("Open on %s with no fault: %v", r.tg, err)
-	}
-	_ = s.Close()
-
-	var out []feature
-	for _, cp := range rec.capabilities() {
-		for f := range featureCount {
-			if !cp.present && cp.feature == f.String() {
-				out = append(out, f)
-			}
-		}
-	}
-
-	return out
 }
 
 // capabilities is every feature verdict the sink was told of.
@@ -165,7 +126,13 @@ func (r *openRig) capabilities(t *testing.T, missing ...feature) {
 	}
 
 	for f := range featureCount {
-		want := capability{r.ns, f.String(), !slices.Contains(missing, f) && !slices.Contains(r.lacks, f)}
+		present := !slices.Contains(missing, f)
+		if present && slices.Contains(r.lacks, f) {
+			t.Logf("%s is expected missing, not present: %s itself lacks it", f, r.tg.Service)
+			present = false
+		}
+
+		want := capability{r.ns, f.String(), present}
 		if n := slices.Index(got, want); n < 0 {
 			t.Errorf("no capability record %+v among %+v", want, got)
 		}
@@ -314,8 +281,8 @@ func expiring(prefix string) types.LifecycleRule {
 func kms(t *testing.T, r *openRig) {
 	t.Helper()
 
-	_, err := r.admin.PutBucketEncryption(t.Context(), &s3.PutBucketEncryptionInput{
-		Bucket: &r.bucket,
+	_, err := r.tg.Admin.PutBucketEncryption(t.Context(), &s3.PutBucketEncryptionInput{
+		Bucket: &r.tg.Bucket,
 		ServerSideEncryptionConfiguration: &types.ServerSideEncryptionConfiguration{Rules: []types.ServerSideEncryptionRule{{
 			ApplyServerSideEncryptionByDefault: &types.ServerSideEncryptionByDefault{SSEAlgorithm: types.ServerSideEncryptionAwsKms},
 		}}},
@@ -397,8 +364,8 @@ func TestUnsupportedNamesOnlyAnUnsupportedSetting(t *testing.T) {
 func TestOpenJudgesEachBucketSetting(t *testing.T) {
 	versioning := func(st types.BucketVersioningStatus) func(*testing.T, *openRig) {
 		return func(t *testing.T, r *openRig) {
-			_, err := r.admin.PutBucketVersioning(t.Context(), &s3.PutBucketVersioningInput{
-				Bucket: &r.bucket, VersioningConfiguration: &types.VersioningConfiguration{Status: st},
+			_, err := r.tg.Admin.PutBucketVersioning(t.Context(), &s3.PutBucketVersioningInput{
+				Bucket: &r.tg.Bucket, VersioningConfiguration: &types.VersioningConfiguration{Status: st},
 			})
 			r.applied(t, "versioning "+string(st), err)
 		}
@@ -406,8 +373,8 @@ func TestOpenJudgesEachBucketSetting(t *testing.T) {
 
 	lifecycle := func(rules func(ns string) []types.LifecycleRule) func(*testing.T, *openRig) {
 		return func(t *testing.T, r *openRig) {
-			_, err := r.admin.PutBucketLifecycleConfiguration(t.Context(), &s3.PutBucketLifecycleConfigurationInput{
-				Bucket: &r.bucket, LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: rules(r.ns)},
+			_, err := r.tg.Admin.PutBucketLifecycleConfiguration(t.Context(), &s3.PutBucketLifecycleConfigurationInput{
+				Bucket: &r.tg.Bucket, LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: rules(r.ns)},
 			})
 			r.applied(t, "a lifecycle rule", err)
 		}
@@ -416,8 +383,8 @@ func TestOpenJudgesEachBucketSetting(t *testing.T) {
 	expiringOn := func(ns string) []types.LifecycleRule { return []types.LifecycleRule{expiring(ns)} }
 
 	tiering := func(t *testing.T, r *openRig) {
-		_, err := r.admin.PutBucketIntelligentTieringConfiguration(t.Context(), &s3.PutBucketIntelligentTieringConfigurationInput{
-			Bucket: &r.bucket, Id: aws.String("archive"),
+		_, err := r.tg.Admin.PutBucketIntelligentTieringConfiguration(t.Context(), &s3.PutBucketIntelligentTieringConfigurationInput{
+			Bucket: &r.tg.Bucket, Id: aws.String("archive"),
 			IntelligentTieringConfiguration: &types.IntelligentTieringConfiguration{
 				Id: aws.String("archive"), Status: types.IntelligentTieringStatusEnabled,
 				Tierings: []types.Tiering{{AccessTier: types.IntelligentTieringAccessTierArchiveAccess, Days: aws.Int32(90)}},
@@ -547,7 +514,7 @@ func TestOpenHandsBackTheClaim(t *testing.T) {
 		r := newOpenRig(t, s3fault.Service, nil)
 		// Under its CRC32C, as PutControl stores it: a control get refuses a
 		// reply no checksum covers.
-		if _, err := r.admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.bucket, Key: aws.String(r.ns + "control/claim"),
+		if _, err := r.tg.Admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.tg.Bucket, Key: aws.String(r.ns + "control/claim"),
 			Body: strings.NewReader("the claim"), ChecksumCRC32C: aws.String(base64.StdEncoding.EncodeToString(crc32cOf([]byte("the claim"))))}); err != nil {
 			t.Fatalf("PutObject the claim: %v", err)
 		}
@@ -743,8 +710,8 @@ func TestOpenChecksAtTheControlBound(t *testing.T) {
 		rule.Filter = &types.LifecycleRuleFilter{And: &types.LifecycleRuleAndOperator{
 			Prefix: aws.String(r.ns), ObjectSizeGreaterThan: aws.Int64(64 << 10),
 		}}
-		_, err := r.admin.PutBucketLifecycleConfiguration(t.Context(), &s3.PutBucketLifecycleConfigurationInput{
-			Bucket: &r.bucket, LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: []types.LifecycleRule{rule}},
+		_, err := r.tg.Admin.PutBucketLifecycleConfiguration(t.Context(), &s3.PutBucketLifecycleConfigurationInput{
+			Bucket: &r.tg.Bucket, LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: []types.LifecycleRule{rule}},
 		})
 		r.applied(t, "a lifecycle rule above 64 KiB", err)
 

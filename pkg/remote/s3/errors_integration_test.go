@@ -27,15 +27,15 @@ const proxyHTML413 = "<html>\r\n<head><title>413 Request Entity Too Large</title
 // effect to every call, one attempt per call; the rig; and the key of its
 // object, under a fresh namespace, which holds "block bytes" under its
 // CRC32C.
-func faulted(t *testing.T, target targetOf, effect s3fault.Effect) (*s3.Client, *lsRig, string) {
+func faulted(t *testing.T, target targetOf, effect s3fault.Effect) (*s3.Client, *rig, string) {
 	t.Helper()
 
-	r := rigOn(target(t))
+	r := &rig{tg: target(t)}
 	key := r.tg.Namespace(t) + "blocks/00"
 	body := []byte("block bytes")
 	var sum [4]byte
 	binary.BigEndian.PutUint32(sum[:], crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli)))
-	if _, err := r.admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.bucket, Key: &key,
+	if _, err := r.tg.Admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.tg.Bucket, Key: &key,
 		Body: bytes.NewReader(body), ChecksumCRC32C: aws.String(base64.StdEncoding.EncodeToString(sum[:]))}); err != nil {
 		t.Fatalf("PutObject %s: %v", key, err)
 	}
@@ -49,7 +49,7 @@ func faulted(t *testing.T, target targetOf, effect s3fault.Effect) (*s3.Client, 
 		Region:                     r.tg.Region,
 		BaseEndpoint:               aws.String(r.tg.Endpoint),
 		UsePathStyle:               true,
-		Credentials:                r.admin.Options().Credentials,
+		Credentials:                r.tg.Admin.Options().Credentials,
 		RetryMaxAttempts:           1,
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
@@ -116,7 +116,7 @@ func TestFromSDKOverRecordedReplies(t *testing.T) {
 		{"a 2xx list that does not parse", opList, s3fault.TruncateReply(40), remote.ErrTransient, 0, ""},
 	} {
 		c, r, key := faulted(t, s3fault.Service, tc.effect)
-		err := fromSDK(t.Context(), tc.op, recorded{}, nil, callOn(t, c, r.bucket, key, tc.op))
+		err := fromSDK(t.Context(), tc.op, recorded{}, nil, callOn(t, c, r.tg.Bucket, key, tc.op))
 		checkErr(t, tc.name, err, tc.want, tc.cause)
 		noSDKType(t, tc.name, err)
 
@@ -132,7 +132,7 @@ func TestFromSDKOverRecordedReplies(t *testing.T) {
 // CRC32C LocalStack returns with the body.
 func TestFromSDKOverAMismatchingResponseChecksum(t *testing.T) {
 	c, r, key := faulted(t, s3fault.Emulator, s3fault.FlipByte(0))
-	out, err := c.GetObject(t.Context(), &s3.GetObjectInput{Bucket: &r.bucket, Key: &key, ChecksumMode: types.ChecksumModeEnabled})
+	out, err := c.GetObject(t.Context(), &s3.GetObjectInput{Bucket: &r.tg.Bucket, Key: &key, ChecksumMode: types.ChecksumModeEnabled})
 	if err != nil {
 		t.Fatalf("GetObject: %v", err)
 	}
