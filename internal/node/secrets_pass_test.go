@@ -1117,3 +1117,78 @@ func TestAReferenceTheSectionNoLongerNamesLeavesTheStatus(t *testing.T) {
 		)
 	}
 }
+
+// A remote store whose credential does not open runs no value and its rows
+// are reported refused. Catches a store published over a credential that
+// cannot be read. A second store whose credential opens is held and
+// refused with it, the ceiling the secrets pass names: the pass refuses by
+// section, and the remote store's section holds every store. Want none
+// refused and its value run, once the pass refuses one store alone
+// (RFC 13 §6).
+func TestAStoreCredentialThatDoesNotOpenRefusesEveryStore(t *testing.T) {
+	h := nodetest.New(t)
+	started(t, h)
+
+	p := sealer(t, h)
+	good, bad := [16]byte{0: 'g', 15: 1}, [16]byte{0: 'b', 15: 1}
+
+	for _, st := range [][16]byte{good, bad} {
+		scope := entity.SettingScope{Kind: entity.ScopeRemote, ID: st}
+		owner := entity.SecretOwner{Scope: scope, Key: "remote.credential"}
+		ref := entity.SecretRef(uuid.New())
+
+		sec, err := p.Seal(t.Context(), secrets.Storage, entity.SecretRemoteCredential, owner, ref,
+			[]byte(`{"access_key_id":"AKIDFAKE","secret_access_key":"s"}`), secrets.Meta{})
+		if err != nil {
+			t.Fatalf("seal a store's credential: %v", err)
+		}
+
+		if st == bad {
+			sec.Value = slices.Clone(sec.Value)
+			sec.Value[len(sec.Value)/2] ^= 0xff
+		}
+
+		// The secret and the store's rows in one transaction, so no pass
+		// reads a store without a key its section requires.
+		err = h.Store().ControlPlane().Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+			if err := tx.PutSecret(sec, 0); err != nil {
+				return err
+			}
+
+			for key, value := range map[string]string{
+				"remote.endpoint": `"https://store.invalid"`, "remote.bucket": `"b"`, "remote.credential": refJSON(ref),
+			} {
+				if _, err := tx.PutSetting(entity.Setting{Scope: scope, Key: key, Value: []byte(value)}, 0); err != nil {
+					return err
+				}
+			}
+
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("write a store: %v", err)
+		}
+	}
+
+	caughtUp(t, h)
+
+	refused := map[[16]byte][]string{}
+
+	for _, rec := range h.Node().Refused() {
+		if at := rec.Record.ID; len(at) > 17 && entity.ScopeKind(at[0]) == entity.ScopeRemote {
+			refused[[16]byte(at[1:17])] = append(refused[[16]byte(at[1:17])], string(at[17:]))
+		}
+	}
+
+	for _, st := range [][16]byte{bad, good} {
+		if got := slices.Sorted(slices.Values(refused[st])); !slices.Equal(got, []string{"remote.bucket", "remote.credential", "remote.endpoint"}) {
+			t.Errorf("the rows refused of store %c: %v, want its three", st[0], got)
+		}
+	}
+
+	for _, ch := range settings.Diff(nil, h.Node().Settings()) {
+		if ch.Section == "remote" {
+			t.Errorf("the snapshot runs %s of store %c, want no store run while one's credential does not open", ch.Key, ch.Scope.ID[0])
+		}
+	}
+}
