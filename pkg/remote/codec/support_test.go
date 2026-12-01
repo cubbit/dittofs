@@ -117,17 +117,24 @@ func (discard) Encoded(bool, int, int, time.Duration) {}
 func (discard) Decoded(int, int, time.Duration)       {}
 func (discard) DecodeFailed(chain.FailureReason)      {}
 
-// newChain builds a real chain of the named registered transforms over m.
+// newChain builds a real chain of the named registered transforms over m, in
+// a namespace that encrypts when aes-gcm is among them. A transform listed
+// before aes-gcm accepts compressing beside it.
 func newChain(t testing.TB, m keys.Provider, names ...string) transform.Chain {
 	t.Helper()
 	var cfg []transform.Config
-	for _, n := range names {
-		cfg = append(cfg, transform.Config{Name: n})
+	for i, n := range names {
+		c := transform.Config{Name: n}
+		if i+1 < len(names) && names[i+1] == aesGCM {
+			c.Settings = map[string]any{"with_encryption": "accept"}
+		}
+		cfg = append(cfg, c)
 	}
+	encrypts := slices.Contains(names, aesGCM)
 	c, err := chain.NewChain(t.Context(), cfg, m, chain.Deps{
 		Logger:   slog.New(slog.DiscardHandler),
 		Recorder: discard{},
-		Encrypts: func(entity.NamespaceID) bool { return len(names) > 0 },
+		Encrypts: func(entity.NamespaceID) bool { return encrypts },
 	})
 	if err != nil {
 		t.Fatalf("NewChain %q: %v", names, err)
