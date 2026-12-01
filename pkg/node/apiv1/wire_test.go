@@ -118,7 +118,7 @@ func TestWireBodies(t *testing.T) {
 			new(StoreSpec),
 			[]string{"credential", "settings"},
 		},
-		{"namespace spec", NamespaceSpec{Store: "rs_1", Settings: map[string]json.RawMessage{"namespace.prefix": json.RawMessage(`"a/"`)}},
+		{"namespace spec", NamespaceSpec{Store: "rs_1", Settings: map[string]json.RawMessage{"remote.prefix": json.RawMessage(`"a/"`)}},
 			new(NamespaceSpec), []string{"settings", "store"}},
 		{"adapter spec", AdapterSpec{Enabled: true, Settings: map[string]json.RawMessage{"port": json.RawMessage(`12445`)}}, new(AdapterSpec),
 			[]string{"enabled", "settings"}},
