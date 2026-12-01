@@ -133,12 +133,12 @@ func forbidden(test bool, path string) string {
 
 	if test {
 		switch path {
-		case modulePath + "/pkg/workqueue", modulePath + "/pkg/health",
+		case modulePath + "/pkg/workqueue", modulePath + "/pkg/health", modulePath + "/pkg/health/monitor",
 			modulePath + "/pkg/sim", modulePath + "/internal/archtest":
 			return ""
 		}
 
-		return "the tests may import the standard library, the package, pkg/health, pkg/sim and internal/archtest only"
+		return "the tests may import the standard library, the package, pkg/health with its monitor, pkg/sim and internal/archtest only"
 	}
 
 	return "the scheduler may import only the standard library"
@@ -153,9 +153,9 @@ func isStdlib(path string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// The rule refuses a component's package in production code, the watchdog's
-// and the metadata contract's included, and lets the tests reach the types
-// they check against.
+// The rule refuses a component's package in production code, the health
+// contract's, its monitor's and the metadata contract's included, and lets
+// the tests reach the types they check against.
 func TestImportRuleRefuses(t *testing.T) {
 	for _, c := range []struct {
 		test    bool
@@ -173,6 +173,8 @@ func TestImportRuleRefuses(t *testing.T) {
 		{false, modulePath + "/pkg/sim", true},
 		{false, "golang.org/x/sys/unix", true},
 		{true, modulePath + "/pkg/health", false},
+		{false, modulePath + "/pkg/health/monitor", true},
+		{true, modulePath + "/pkg/health/monitor", false},
 		{true, modulePath + "/pkg/sim", false},
 		{true, modulePath + "/pkg/metadata/entity", true},
 	} {

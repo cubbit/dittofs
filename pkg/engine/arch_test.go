@@ -8,11 +8,11 @@ import (
 )
 
 // archTable is what the engine's production code may reach in this module,
-// transitively (RFC 0 §1.2): the contracts of the metadata store, the syncer,
-// the remote tier and the filesystem's errors, and the work scheduler, a
-// library. The journal and pkg/health still hold contract and implementation
-// together, so the engine reaches their implementation until their contracts
-// are split out; nothing else.
+// transitively (RFC 0 §1.2): the contracts of the metadata store, health, the
+// syncer, the remote tier and the filesystem's errors, and the work scheduler,
+// a library. The journal still holds contract and implementation together, so
+// the engine reaches its implementation until its contract is split out;
+// nothing else.
 var archTable = []archtest.Row{
 	{
 		Pkg: "pkg/engine",
@@ -69,19 +69,22 @@ func TestImportWalk(t *testing.T) {
 	}
 }
 
-// The table refuses the metadata store's implementation however the engine
-// reaches it, directly or through a package it may reach.
-func TestImportWalkRefusesTheStore(t *testing.T) {
+// The table refuses the metadata store's implementation and the health
+// monitor, and the store reached through a package the engine may reach.
+func TestImportWalkRefusesImplementations(t *testing.T) {
 	m := func(p string) string { return archtest.Module + p }
 	g := archtest.Graph{
 		Roots: []string{m("pkg/engine")},
 		Imports: map[string][]string{
-			m("pkg/engine"):    {m("pkg/workqueue"), m("pkg/metadata/kvstore")},
+			m("pkg/engine"):    {m("pkg/workqueue"), m("pkg/metadata/kvstore"), m("pkg/health/monitor")},
 			m("pkg/workqueue"): {m("pkg/metadata/kvstore")},
 		},
 	}
 
-	want := []string{"pkg/engine reaches pkg/metadata/kvstore, which row pkg/engine does not allow"}
+	want := []string{
+		"pkg/engine reaches pkg/health/monitor, which row pkg/engine does not allow",
+		"pkg/engine reaches pkg/metadata/kvstore, which row pkg/engine does not allow",
+	}
 	if got := archtest.Check(archTable, g); !slices.Equal(got, want) {
 		t.Errorf("violations: got %q, want %q", got, want)
 	}

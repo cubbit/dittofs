@@ -2,11 +2,10 @@
 // table for its procedures (RFC 21 section 11).
 package nlm
 
-//go:generate go run ../../wire/gen -o codec_gen.go table.go null.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 )
 
@@ -19,13 +18,13 @@ const nfs3 = "nfs3"
 // holding one row name, nfs3 covering all four programs. A procedure the table
 // lacks is answered PROC_UNAVAIL (RFC 5531 section 9).
 //
-// The fault is the RPC accept state SYSTEM_ERR (RFC 21 section 11.5, "The
-// fault status").
+// Its errors are errorTable's, whose fault is the RPC accept state SYSTEM_ERR
+// (RFC 21 section 11.5, "The fault status").
 func Table() *core.OpTable {
 	nullRow := core.Row[void, void](0, "NLM_NULL", core.NeedsNothing, null)
 	nullRow.Versions = core.Range{First: wire.VersNLM4, Last: wire.VersNLM4}
 	t := core.NewOpTable(
-		protocol.ErrorTable(core.Status(wire.StatusAccept|wire.AcceptSystemErr)),
+		errorTable(),
 		false,
 		nullRow,
 	)

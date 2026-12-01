@@ -79,15 +79,19 @@ func (s *slotted) call(xid, seq, slot uint32, cache bool, uid uint32, gids ...ui
 	return b
 }
 
-// gssHeader is a header the way the RPCSEC_GSS unwrap will set it: with the
-// principal and service its call was protected under.
-type gssHeader struct {
-	header
-	principal string
-	service   uint32
-}
+// secure is b's header as the GSS stage leaves a data call it verified under
+// a context of principal p, protected under service.
+func secure(b []byte, p vfs.Principal, service uint32) *gssHeader {
+	gh := &gssHeader{
+		header: header{rec: &resources.Buf{B: b}},
+		cred:   wire.GSSCred{Proc: wire.GSSProcData, Service: service},
+		args:   wire.Call(b).Args(),
+		ctx:    &gssContext{principal: p},
+	}
+	gh.tag, gh.minor, gh.compound = wire.CompoundPrefix(gh.args)
 
-func (g gssHeader) gssIdentity() (string, uint32) { return g.principal, g.service }
+	return gh
+}
 
 // admit runs a call through the flow: its header, and the release it returns.
 func (s *slotted) admit(b []byte) (core.Header, func()) {
@@ -308,8 +312,8 @@ func TestAResendUnderAnotherUIDIsAFalseRetry(t *testing.T) {
 func TestAResendUnderAnotherGSSServiceIsAFalseRetry(t *testing.T) {
 	s := newSlotted(t)
 	b := s.call(0x10, 1, 0, true, 1000)
-	krb5p := gssHeader{header: header{rec: &resources.Buf{B: b}}, principal: "alice@R", service: 3}
-	krb5i := gssHeader{header: header{rec: &resources.Buf{B: b}}, principal: "alice@R", service: 2}
+	krb5p := secure(b, principal(1), 3)
+	krb5i := secure(b, principal(1), 2)
 
 	rel, err := s.f.Admit(context.Background(), krb5p)
 	if err != nil {
@@ -327,9 +331,33 @@ func TestAResendUnderAnotherGSSServiceIsAFalseRetry(t *testing.T) {
 		t.Errorf("a resend under integrity is %v, want %v", st, SlotFalseRetry)
 	}
 
-	again := gssHeader{header: header{rec: &resources.Buf{B: b}}, principal: "alice@R", service: 3}
+	again := secure(b, principal(1), 3)
 	if got, want := s.hit(again), replyOf(0x10, "private"); !bytes.Equal(got, want) {
 		t.Errorf("a resend under privacy is answered %q, want %q", got, want)
+	}
+}
+
+// The key holds the principal the RPCSEC_GSS context proved: a request resent
+// under another principal's context, at the same service, is a false retry.
+func TestAResendUnderAnotherGSSPrincipalIsAFalseRetry(t *testing.T) {
+	s := newSlotted(t)
+	b := s.call(0x10, 1, 0, true, 1000)
+	alice, bob := secure(b, principal(1), 1), secure(b, principal(2), 1)
+
+	rel, err := s.f.Admit(context.Background(), alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.w.Store(alice, &resources.Buf{B: replyOf(0x10, "alice's")})
+	rel()
+
+	if got := s.hit(bob); got != nil {
+		t.Errorf("a resend under another principal is answered %x", got)
+	}
+
+	if st := s.sess.Check(0, 1, callerKey(bob), nil); st != SlotFalseRetry {
+		t.Errorf("a resend under another principal is %v, want %v", st, SlotFalseRetry)
 	}
 }
 

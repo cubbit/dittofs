@@ -120,8 +120,8 @@ func TestImportRule(t *testing.T) {
 
 // TestImportRuleRefusesFilesystemAndOpenState pins the rule's edges: the
 // filesystem's packages, the journal's test kit, open state, the node's
-// content wiring, the metadata store's implementation and the syncer's
-// implementation are refused, while the
+// content wiring, the metadata store's implementation, the health monitor
+// and the syncer's implementation are refused, while the
 // metadata packages the engine needs, the syncer's contract and the
 // filesystem's errors are allowed.
 func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
@@ -143,6 +143,8 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 		{module + "pkg/vfs/vfserr", true},
 		{module + "pkg/syncer", true},
 		{module + "pkg/syncer/pool", false},
+		{module + "pkg/health", true},
+		{module + "pkg/health/monitor", false},
 		{module + "pkg/workqueue", true},
 		{"context", true},
 	} {

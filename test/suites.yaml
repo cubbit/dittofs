@@ -141,9 +141,16 @@ suites:
       # pkg/carver and in internal/blake3, its hasher, so a new count joins by its name.
       carver-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./pkg/carver/... ./internal/blake3/
+      # The chunker's mean-chunk, keyed-boundary and repetitive-input rows, which cut 64 to
+      # 256 MiB per gear table and Target and skip under -race, where they outlast the unit suite.
+      carver-rows:
+        cmd: go test -timeout=20m -run=^(TestTheAverageChunkIsTarget|TestKeyedBoundariesDifferPerKey|TestRepetitiveInputEndsAtMax)$ ./pkg/carver/internal/chunker/
       # The transforms' allocation checks, which skip under -race, run by name.
       transform-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./pkg/transform/...
+      # The remote tier recorders' allocation checks, which skip under -race.
+      remote-allocs:
+        cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/
       # The architecture rules, the CLI reference check and the scan for environment names the
       # start refuses read the whole module, so a change anywhere can break them, and the OpenAPI
       # document check reads openapi.json, a file that is no Go package's; with no {packages},

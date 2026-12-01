@@ -358,7 +358,7 @@ row's work is shared, the other part's owner is named.
   `result` takes `ok`, the sentinel's name (`not_found`, `invalid`, `denied`, `transient`,
   `throttled` or `corrupt`), or `local` for a call that ended in a local failure, its context
   ended or its body's reader failed, as RFC 4 §4.12 now labels it (#5795) and the user
-  agreed (§9 point 3). `cause` is `access`, `quota` or `size` on `denied` and empty otherwise. Tests
+  agreed (§9 point 3). `cause` is `access`, `quota` or `size` on a `denied` that names one, and empty otherwise. Tests
   pass a recorder that keeps what it was given, an output sink (CLAUDE.md "Writing tests":
   outputs are not interactions). Prior art: the RFC 5 plan's D2 (#5532), the same recorder shape.
 - **D4. A certificate the client cannot verify follows C.3, as a network failure.** It is

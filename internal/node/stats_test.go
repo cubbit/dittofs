@@ -12,6 +12,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -87,7 +88,7 @@ func TestEngineConditions(t *testing.T) {
 			{Name: "journal_unreconciled", Subject: engine.Subject{Scope: engine.ScopeShare, ID: "s1"}},
 		}}},
 	}
-	var e health.Evaluator
+	var e monitor.Evaluator
 	src := &engineConditions{snap: testSnapshot(func() engine.Stats { return s })}
 	e.Add(src)
 	want := []health.Condition{

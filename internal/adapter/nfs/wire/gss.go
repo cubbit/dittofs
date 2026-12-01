@@ -28,6 +28,19 @@ const (
 const (
 	AuthCredProblem uint32 = 13 // RPCSEC_GSS_CREDPROBLEM
 	AuthCtxProblem  uint32 = 14 // RPCSEC_GSS_CTXPROBLEM
+
+	// AuthRejectedCred is AUTH_REJECTEDCRED: a credential the client must
+	// begin a new session for (RFC 5531 section 9).
+	AuthRejectedCred uint32 = 2
+)
+
+// The GSS major statuses a failed context creation answers (RFC 2743
+// section 1.2.1.1), each a routine error in bits 16 to 23.
+const (
+	GSSBadMech        uint32 = 1 << 16  // GSS_S_BAD_MECH: a token of another mechanism
+	GSSNoContext      uint32 = 8 << 16  // GSS_S_NO_CONTEXT: no exchange to continue
+	GSSDefectiveToken uint32 = 9 << 16  // GSS_S_DEFECTIVE_TOKEN: a token the server will not read
+	GSSFailure        uint32 = 13 << 16 // GSS_S_FAILURE: any other failure
 )
 
 // gssVersion is RPCSEC_GSS_VERS_1, the only version.
@@ -187,4 +200,56 @@ func clearArgs(flavour uint32, body []byte) bool {
 	}
 	c, err := DecodeGSSCred(body)
 	return err == nil && c.Proc == GSSProcData && c.Service == GSSSvcNone
+}
+
+// Checksummed is the part of a call RFC 2203 section 5.3.1's header checksum
+// covers: its bytes from the XID through the credential, a slice of c. It is
+// nil for a call whose credential the parse did not read whole.
+func (c Call) Checksummed() []byte {
+	f, err := c.fields()
+	if err != nil || !f.credOK {
+		return nil
+	}
+	return c[:f.credAt+f.credLen+(4-f.credLen%4)%4]
+}
+
+// CompoundPrefix reads the head of a COMPOUND's arguments, args as RPCSEC_GSS
+// leaves them once their protection is removed: the tag, a slice of args,
+// and the minor version. ok is false where args do not hold both whole.
+func CompoundPrefix(args []byte) (tag []byte, minor uint32, ok bool) {
+	r := reader{b: args}
+	at, n, err := r.opaque()
+	if err != nil {
+		return nil, 0, false
+	}
+	if minor, ok = r.u32(); !ok {
+		return nil, 0, false
+	}
+	return args[at : at+n], minor, true
+}
+
+// PutReplyVerifier puts verf, under flavour, in place of the empty AUTH_NONE
+// verifier AppendAccepted wrote in reply, shifting what follows it, and
+// returns the reply. It grows reply within its capacity and fails where the
+// capacity is short, or where reply is not an accepted reply carrying that
+// empty verifier: a denied reply carries no verifier (RFC 5531 section 9).
+func PutReplyVerifier(reply []byte, flavour uint32, verf []byte) ([]byte, error) {
+	const at = 12 // the verifier, past the XID, the message type and the reply state
+	if len(reply) < at+8 || binary.BigEndian.Uint32(reply[8:]) != replyAccepted {
+		return reply, errors.New("nfs/wire: a verifier for a reply that is not accepted")
+	}
+	if binary.BigEndian.Uint32(reply[at:]) != AuthNone || binary.BigEndian.Uint32(reply[at+4:]) != 0 {
+		return reply, errors.New("nfs/wire: a reply whose verifier is already set")
+	}
+	grow := len(verf) + (4-len(verf)%4)%4
+	if cap(reply)-len(reply) < grow {
+		return reply, fmt.Errorf("nfs/wire: a reply with room for %d bytes, its verifier needs %d", cap(reply)-len(reply), grow)
+	}
+	n := len(reply)
+	reply = reply[:n+grow]
+	copy(reply[at+8+grow:], reply[at+8:n])
+	binary.BigEndian.PutUint32(reply[at:], flavour)
+	binary.BigEndian.PutUint32(reply[at+4:], uint32(len(verf)))
+	clear(reply[at+8+copy(reply[at+8:], verf) : at+8+grow])
+	return reply, nil
 }

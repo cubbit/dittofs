@@ -271,7 +271,7 @@ entries, so it binds nothing here.
    the node's content wiring, `internal/node/content` (D4):
    - the collector under the `syncer_` prefix (RFC 25 §2.1, §2.8), epic 8's;
    - the conditions `store_put_unhealthy` and `store_get_unhealthy` (RFC 25 §3.9), as a
-     `health.Source` over `health.ScopeStore` (`pkg/health/evaluator.go`) that reads
+     `health.Source` over `health.ScopeStore` (`pkg/health/condition.go`) that reads
      `Flow.Health`, epic 5's. `pkg/health` only publishes them; the state machine is the syncer's.
 
    RFC 8 offload plan epic 21 registers them, and owns their alert rules (RFC 25 §7, O7).

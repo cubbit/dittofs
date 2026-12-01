@@ -74,7 +74,7 @@ func TestExchangeIDOverTheWire(t *testing.T) {
 	srv, err := core.NewServer(d, nfsSettings(only4), core.Listener{
 		Services: []string{"nfs"},
 		Network:  "tcp",
-		Protocol: protocol.New(ts, d.Budgets, h.Sessions),
+		Protocol: protocol.New(ts, d.Budgets, h.Sessions, hostClock{}),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func TestLeaseExpiryDuringCreateSessionSendsTheLastDisconnect(t *testing.T) {
 	srv, err := core.NewServer(d, nfsSettings(only4), core.Listener{
 		Services: []string{"nfs"},
 		Network:  "tcp",
-		Protocol: protocol.New(ts, d.Budgets, h.Sessions),
+		Protocol: protocol.New(ts, d.Budgets, h.Sessions, hostClock{}),
 	})
 	if err != nil {
 		t.Fatal(err)

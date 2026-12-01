@@ -15,7 +15,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/content"
-	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
@@ -259,7 +259,7 @@ func refused(s entity.Share, retry bool, err error) refusal {
 // says, as no settings record carries the engine's values yet, and refuses
 // nothing. Read the engine's section from the pass's one walk, as identity
 // does, once a settings record carries what the engine reads.
-func (n *Node) apply(ctx context.Context, c kvstore.Counters, loop *health.Loop) ([]refusal, error) {
+func (n *Node) apply(ctx context.Context, c kvstore.Counters, loop *monitor.Loop) ([]refusal, error) {
 	if n.rec.applying != nil {
 		n.rec.applying(c)
 	}
@@ -479,7 +479,7 @@ func (n *Node) counters(ctx context.Context) (kvstore.Counters, error) {
 // for after a failed read, even when only one share changed. List the shares
 // whose position is above the last one acted on, once a share index by
 // position exists and a profile shows the listing.
-func (n *Node) pass(ctx context.Context, loop *health.Loop) error {
+func (n *Node) pass(ctx context.Context, loop *monitor.Loop) error {
 	r := &n.rec
 	c, err := n.counters(ctx)
 	if err != nil {
@@ -590,7 +590,7 @@ func (n *Node) reconcileShares(ctx context.Context) error {
 // The loop reports idle as its wait ends, so its stall is counted from the
 // pass's start: a pass's store calls, each bounded, start the count afresh
 // rather than adding to the backoff before them.
-func (n *Node) reconcileLoop(ctx context.Context, loop *health.Loop) {
+func (n *Node) reconcileLoop(ctx context.Context, loop *monitor.Loop) {
 	r := &n.rec
 	var fault storeFault
 	var wait time.Duration // the backoff's last wait, zero while no pass needs one
@@ -683,8 +683,8 @@ func (n *Node) startReconcile(ctx context.Context) error {
 	}
 	loopCtx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
-	status := func(ctx context.Context, loop *health.Loop) { n.statusLoop(ctx, loop, next) }
-	for name, run := range map[string]func(context.Context, *health.Loop){stepReconcile: n.reconcileLoop, stepStatus: status, stepSweep: n.sweepLoop} {
+	status := func(ctx context.Context, loop *monitor.Loop) { n.statusLoop(ctx, loop, next) }
+	for name, run := range map[string]func(context.Context, *monitor.Loop){stepReconcile: n.reconcileLoop, stepStatus: status, stepSweep: n.sweepLoop} {
 		loop := n.watchdog.Loop(name)
 		wg.Go(func() {
 			defer loop.Close()

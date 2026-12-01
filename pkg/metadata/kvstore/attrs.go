@@ -45,9 +45,10 @@ func changed(tx kv.Txn, f *entity.File) {
 // A size change is refused: it goes through an existence commit, which
 // needs the write path.
 //
-// ponytail: an explicit Modify or Access is written to the record here. Once
-// writes are staged by the engine it must go through an existence commit
-// after them, or a staged write's commit would overwrite the time.
+// An explicit Modify is written to the record here, and a pending write's
+// existence commit keeps the later of it and the write's mtime, so a caller
+// setting it commits the file's pending existence first, as the filesystem's
+// SetAttr does.
 func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle, a entity.Attrs) (entity.File, error) {
 	if a.Changes(entity.AttrSize) {
 		return entity.File{}, merrs.NewInvalidArgumentError("a size change goes through the write path")

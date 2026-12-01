@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/archtest"
-	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
@@ -20,7 +20,7 @@ import (
 // scheduler declares, so the node hands them over as they are. A method whose
 // signature drifts from theirs fails the build.
 var (
-	_ workqueue.Loop  = (*health.Loop)(nil)
+	_ workqueue.Loop  = (*monitor.Loop)(nil)
 	_ workqueue.Clock = (*sim.TestClock)(nil)
 )
 

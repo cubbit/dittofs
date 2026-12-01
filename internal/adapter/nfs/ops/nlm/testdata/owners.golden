@@ -1,0 +1,12 @@
+# NLM's svid and oh -> RFC 14's LockOwner.Name, and the Name back -> svid
+# and oh (RFC 21 section 11.4: the svid big-endian, then the oh; RFC 1813
+# section 6.1.4: svid an int32, oh a netobj). Written by hand, never by the
+# code under test. One row a line: svid, oh, Name, each in hex, "-" for
+# no bytes; "#" begins a comment.
+00000000 - 00000000                                   # svid 0, no oh: an NFSv4 or SMB holder as TEST reports it
+00000001 3140646974746f30393236 000000013140646974746f30393236   # knfsd's LOCK, test/pcap-corpus/nlm frame 77: svid 1, oh "1@ditto0926"
+00000002 3240646974746f30393236 000000023240646974746f30393236   # the same host's next process
+0000002a 6f 0000002a6f                                # an oh of one byte, unpadded in the Name
+7fffffff 00 7fffffff00                                # the largest int32 svid, an oh of one zero byte
+80000000 - 80000000                                   # the smallest int32 svid, -2^31, by its bits
+ffffffff 01020304 ffffffff01020304                    # svid -1, by its bits
