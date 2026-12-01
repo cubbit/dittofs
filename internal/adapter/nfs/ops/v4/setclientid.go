@@ -131,6 +131,13 @@ func (h *Handlers) SetClientID(
 
 	info.Adapter = adapter
 
+	// decision: a confirmed owner that asks again with the same verifier and a
+	// new callback keeps its record and proposes the new callback, as RFC 21
+	// section 3.5 reads RFC 7530 section 16.33.5: a probable callback update.
+
+	// decision: the service's proposal is made before the one this adapter
+	// holds, which is charged to the budget: a refusal of the second leaves
+	// the first pending until open state's sweep, and a resend replaces it.
 	proposal, err := h.VFS.Propose(ctx, r.Call, info)
 	if errors.Is(err, &vfs.StateError{Kind: vfs.StateClientInUse}) {
 		// The owner changed hands since the read: the reply still carries
@@ -142,6 +149,12 @@ func (h *Handlers) SetClientID(
 		return setClientIDRes{}, err
 	}
 
+	// decision: a pending proposal is held under the owner name alone, and a
+	// later proposal for a name with no confirmed record replaces it whoever
+	// sends it, as RFC 14 section 2.9 has it, so the confirm of the one
+	// replaced answers NFS4ERR_STALE_CLIENTID and its client proposes again.
+	// Overturned when open state refuses a replacement of a proved
+	// principal's proposal.
 	err = h.Sessions.Propose(info.Name, protocol.Pending{
 		Proposal: proposal,
 		Minor:    minorZero,
@@ -162,8 +175,12 @@ func (h *Handlers) SetClientID(
 // the callback netid and address the record stores, or none where the owner
 // is protected, so a caller that did not prove the machine credential, or is
 // not the owner, never reads another client's callback address, and where the
-// record holds no callback or cannot be read, since client_using is only
-// informational.
+// record holds no callback.
+//
+// decision: a record that cannot be read answers none, with no error, since
+// client_using is only informational and the refusal stands without it.
+// Likewise the race arm of SetClientID answers none, where the pre-check
+// shows an unprotected owner's callback: the record is not at hand there.
 //
 // decision: the arm of NFS4ERR_CLID_INUSE is clientaddr4 (RFC 7530 section
 // 16.33.3), which the RFC does not say what to name; the adapter names the

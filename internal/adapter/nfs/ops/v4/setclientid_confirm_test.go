@@ -202,6 +202,17 @@ func TestSetClientIDConfirmRepeatedOtherPrincipal(t *testing.T) {
 	wantStatus(t, n.confirm(t, other, id, replyConfirm, adaptertest.Expect{}), statusInUse)
 }
 
+// A confirm naming the client ID of an NLM record is stale, not a server
+// fault from reading adapter bytes it does not hold.
+func TestSetClientIDConfirmNamingAnNLMRecord(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	id := seedNLM(t, rn, plain(rn))
+
+	got := n.confirm(t, plain(rn), id, replyConfirm, adaptertest.Expect{})
+	wantStatus(t, got, statusStaleClient)
+}
+
 // A repeat that names the record's confirm of another verifier is stale.
 func TestSetClientIDConfirmRepeatedOtherVerifier(t *testing.T) {
 	rn := adaptertest.NewRunner(t)

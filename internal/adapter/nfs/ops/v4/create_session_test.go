@@ -1270,3 +1270,15 @@ func TestCreateSessionFailureLeavesNoLimiter(t *testing.T) {
 		})
 	}
 }
+
+// CREATE_SESSION naming the client ID of an NLM record is NFS4ERR_STALE_CLIENTID,
+// not a server fault from reading adapter bytes it does not hold.
+func TestCreateSessionNamingAnNLMRecord(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	call := plain(rn)
+	id := seedNLM(t, rn, call)
+
+	wantStatus(t, n.create(t, call, plainAsk(id, 1), refuse), statusStaleClient)
+	n.sawOps(t)
+}

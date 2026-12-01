@@ -51,10 +51,13 @@ func (h *Handlers) SetClientIDConfirm(
 // connected, or one that is gone. A client name another principal holds is
 // refused, and its proposal stays for the principal it belongs to.
 //
-// decision: Connect is called once and never again on a stale answer, the
-// record is read back once instead, so a client that ended between SETCLIENTID
-// and its confirm costs one Connect and one read, and a resend after the end
-// costs none. Overturned if the service's Connect becomes safe to repeat.
+// decision: one confirm calls Connect once and never again on a stale answer,
+// the record is read back once instead, so a client that ended between
+// SETCLIENTID and its confirm costs one Connect and one read, and a resend
+// after the end costs none. Sessions.Confirm only peeks at the proposal, so
+// two confirms that race both call Connect, and the one that comes second
+// gets the stale answer this function already handles. Overturned if Connect
+// stops answering stale for a client it has connected.
 func (h *Handlers) connect(
 	ctx context.Context,
 	r *core.Request,
@@ -100,6 +103,11 @@ func (h *Handlers) repeated(
 	stored, err := h.VFS.Record(ctx, r.Call, cl)
 	if err != nil {
 		return err
+	}
+
+	// The ID may name an NLM or SMB record (one counter for every protocol).
+	if stored.Protocol != vfs.ProtocolNFSv4 {
+		return &vfs.StateError{Kind: vfs.StateStaleClient}
 	}
 
 	rec, err := protocol.ReadRecord(cl, stored.Adapter)

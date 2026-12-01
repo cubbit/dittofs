@@ -152,6 +152,12 @@ func (h *Handlers) fromRecord(
 	stored vfs.ClientRecord,
 	a createSessionArgs,
 ) (createSessionRes, bool, error) {
+	// One counter hands out the client IDs of every protocol, so the ID may
+	// name an NLM or SMB record, which holds no NFSv4 adapter bytes to read.
+	if stored.Protocol != vfs.ProtocolNFSv4 {
+		return createSessionRes{}, false, &vfs.StateError{Kind: vfs.StateStaleClient}
+	}
+
 	rec, err := protocol.ReadRecord(stored.ID, stored.Adapter)
 	if err != nil {
 		return createSessionRes{}, false, err

@@ -10,6 +10,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
 
 // The status of NFS4ERR_CB_PATH_DOWN (RFC 7530 section 13.1).
@@ -92,6 +93,80 @@ func TestRenewStaleNFSv41ClientID(t *testing.T) {
 	wantStatus(t, e.renew(t, plain(rn), id+100, adaptertest.Expect{}), statusStaleClient)
 }
 
+// RENEW from another principal than the client's owner is
+// NFS4ERR_ACCESS (RFC 7530 section 16.28.5) and the service is asked no
+// Renew: the lease of a client is kept by its owner alone.
+func TestRenewFromAnotherPrincipal(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	e := newNode(t, rn, 7)
+	id := seed0(t, rn, plain(rn), "client-a", verifier0, callbackNetID, callbackAddr, false)
+
+	wantStatus(t, e.renew(t, alice(t, rn), id, adaptertest.Expect{}), statusAccess)
+	e.sawOps(t)
+}
+
+// lapsedName is the service as it answers a client whose lease ran out before
+// the sweep ended it: the record is still stored, so Record reads it, but no
+// confirmed record holds its name any more.
+type lapsedName struct{ vfs.Service }
+
+func (lapsedName) ClientByName(
+	context.Context, vfs.Call, vfs.Protocol, []byte,
+) (vfs.ClientRecord, bool, bool, error) {
+	return vfs.ClientRecord{}, false, false, nil
+}
+
+// RENEW of a client whose name has no confirmed record is
+// NFS4ERR_STALE_CLIENTID, not NFS4ERR_ACCESS, and no Renew: the client then
+// recovers (RFC 21 section 5.4) instead of retrying another credential.
+func TestRenewOfALapsedClientIsStale(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	e := newNode(t, rn, 7)
+	id := seed0(t, rn, plain(rn), "client-a", verifier0, callbackNetID, callbackAddr, false)
+	e.h.VFS = lapsedName{e.h.VFS}
+
+	wantStatus(t, e.renew(t, plain(rn), id, adaptertest.Expect{}), statusStaleClient)
+	e.sawOps(t)
+}
+
+// seedNLM confirms an NLM host as a client of call's principal and answers its
+// client ID.
+func seedNLM(t *testing.T, rn *adaptertest.Runner, call vfs.Call) vfs.ClientID {
+	t.Helper()
+
+	info := vfs.ClientInfo{
+		Protocol: vfs.ProtocolNLM,
+		Name:     []byte("host-a"),
+		Recovery: recoverStatus,
+	}
+
+	p, err := rn.Mem.Propose(context.Background(), call, info)
+	if err != nil {
+		t.Fatalf("Propose: %v", err)
+	}
+
+	info.Proposal = &p
+
+	id, _, err := rn.Mem.Connect(context.Background(), call, info, &vfstest.Callbacks{})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	return id
+}
+
+// RENEW naming the client ID of an NLM record is NFS4ERR_STALE_CLIENTID, not
+// a server fault from reading adapter bytes it does not hold, and no Renew.
+func TestRenewNamingAnNLMRecord(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	e := newNode(t, rn, 7)
+	call := plain(rn)
+	id := seedNLM(t, rn, call)
+
+	wantStatus(t, e.renew(t, call, id, adaptertest.Expect{}), statusStaleClient)
+	e.sawOps(t)
+}
+
 // A Renew the service answers stale is NFS4ERR_STALE_CLIENTID, never
 // NFS4ERR_CB_PATH_DOWN.
 func TestRenewStaleFromTheService(t *testing.T) {
@@ -162,7 +237,7 @@ func TestNFSv40ClientRows(t *testing.T) {
 }
 
 // The member of RENEW allocates nothing of its own: what it takes is what the
-// service's Record, the record's decode and Renew take.
+// service's Record, the record's decode, ClientByName and Renew take.
 func TestRenewAllocatesWhatItsCallsDo(t *testing.T) {
 	if prof.RaceEnabled {
 		t.Skip("the allocation count says nothing under the detector")
@@ -182,6 +257,11 @@ func TestRenewAllocatesWhatItsCallsDo(t *testing.T) {
 		}
 
 		if _, err := protocol.ReadRecord(id, stored.Adapter); err != nil {
+			t.Fatal(err)
+		}
+
+		_, _, _, err = rn.Rec.ClientByName(ctx, call, vfs.ProtocolNFSv4, stored.Name)
+		if err != nil {
 			t.Fatal(err)
 		}
 

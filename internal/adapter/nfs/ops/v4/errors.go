@@ -28,7 +28,7 @@ var (
 var (
 	errTooSmall      = errors.New("nfs4: a fore channel too small for a SEQUENCE reply")
 	errSeqMisordered = errors.New("nfs4: a CREATE_SESSION sequence out of order")
-	errAccess        = errors.New("nfs4: a caller that does not prove the machine")
+	errAccess        = errors.New("nfs4: a caller that may not act for the client")
 )
 
 // The refusals SEQUENCE answers that no service error stands for (RFC 8881
