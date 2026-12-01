@@ -32,6 +32,11 @@ const keySize = 32
 // rather than an unreachable key.
 var ErrKeyShape = errors.New("kmip: key is not a raw, unwrapped AES-256 key")
 
+// ErrReplyUID reports an answer about another object than the UID asked for.
+// Like ErrKeyShape it is a configuration error: a server that spells the UID
+// otherwise answers the same way on every retry.
+var ErrReplyUID = errors.New("kmip: reply names another UID")
+
 // StatusError is a server's answer that an operation failed: its result
 // status, reason and message.
 type StatusError struct {
@@ -193,7 +198,7 @@ func decodeSymmetricKey(uid string, raw ttlv.TTLV) ([]byte, error) {
 		return nil, fmt.Errorf("kmip: decode Get payload of key %s: %w", uid, err)
 	}
 	if payload.UniqueIdentifier != uid {
-		return nil, fmt.Errorf("kmip: Get response of key %s names UID %q", uid, payload.UniqueIdentifier)
+		return nil, fmt.Errorf("%w: Get response of key %s names UID %q", ErrReplyUID, uid, payload.UniqueIdentifier)
 	}
 	if payload.ObjectType != kmip14.ObjectTypeSymmetricKey {
 		return nil, fmt.Errorf("%w: key %s is not a symmetric key (got object type %v)", ErrKeyShape, uid, payload.ObjectType)
@@ -209,9 +214,10 @@ func decodeSymmetricKey(uid string, raw ttlv.TTLV) ([]byte, error) {
 		return nil, fmt.Errorf("%w: key %s is wrapped", ErrKeyShape, uid)
 	}
 	// decision: a key that names no algorithm in either place is taken as
-	// AES, since KMIP lets a server leave it out and the Raw format and the
-	// 32-byte length below still hold the key to an AES-256 key's shape.
-	// Withdraw it if a profile ever requires the server to name it.
+	// AES. KMIP 1.4 lets a key block omit it only when the Key Value carries
+	// it, so accepting neither is a choice, made safe by the Raw format and
+	// the 32-byte length below, which still hold the key to an AES-256 key's
+	// shape. Withdraw it if a profile ever requires the server to name it.
 	algs := []kmip14.CryptographicAlgorithm{kb.CryptographicAlgorithm}
 	if kb.KeyValue != nil {
 		for _, a := range kb.KeyValue.Attribute {
@@ -220,7 +226,7 @@ func decodeSymmetricKey(uid string, raw ttlv.TTLV) ([]byte, error) {
 			}
 			alg, ok := a.AttributeValue.(ttlv.EnumValue)
 			if !ok {
-				return nil, fmt.Errorf("%w: key %s has an algorithm attribute of type %T, want an enumeration", ErrKeyShape, uid, a.AttributeValue)
+				return nil, fmt.Errorf("kmip: key %s has an algorithm attribute of type %T, want an enumeration", uid, a.AttributeValue)
 			}
 			algs = append(algs, kmip14.CryptographicAlgorithm(alg))
 		}
@@ -301,7 +307,7 @@ func decodeState(uid string, raw ttlv.TTLV) (kmip14.State, error) {
 		return 0, fmt.Errorf("kmip: decode GetAttributes payload of key %s: %w", uid, err)
 	}
 	if payload.UniqueIdentifier != uid {
-		return 0, fmt.Errorf("kmip: GetAttributes response of key %s names UID %q", uid, payload.UniqueIdentifier)
+		return 0, fmt.Errorf("%w: GetAttributes response of key %s names UID %q", ErrReplyUID, uid, payload.UniqueIdentifier)
 	}
 	for _, attr := range payload.Attribute {
 		if attr.AttributeName != stateName {

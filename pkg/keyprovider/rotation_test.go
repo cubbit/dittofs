@@ -275,6 +275,23 @@ func TestLoadRetiredKeys_ZeroesOnRejection(t *testing.T) {
 		assertAllZeroed(t, issued)
 	})
 
+	// A retired key the server reports under another UID fails the start too:
+	// the server answers the same way on every load.
+	t.Run("retired key answered under another UID", func(t *testing.T) {
+		load, issued := newStub("retired-ok")
+		reply := fmt.Errorf("%w: GetAttributes response of key %s names UID %q", kmip.ErrReplyUID, "b", "B")
+		_, err := loadRetiredKeys("current", []string{"a", "b"}, func(ref string) (string, []byte, error) {
+			if ref == "b" {
+				return ref, nil, kmipKeyErr(reply)
+			}
+			return load(ref)
+		})
+		if !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, kmip.ErrReplyUID) {
+			t.Fatalf("loadRetiredKeys with a retired key answered under another UID: error = %v, want ErrInvalidConfig wrapping ErrReplyUID", err)
+		}
+		assertAllZeroed(t, issued)
+	})
+
 	t.Run("retired id collides with current", func(t *testing.T) {
 		load, issued := newStub("retired-ok", "current")
 		_, err := loadRetiredKeys("current", []string{"a", "b"}, func(ref string) (string, []byte, error) {

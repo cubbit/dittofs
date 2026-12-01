@@ -259,31 +259,40 @@ func TestDecodeSymmetricKey(t *testing.T) {
 		}
 	}
 
-	// A key of the wrong kind is ErrKeyShape; a malformed answer is not.
+	// A key of the wrong kind is ErrKeyShape and an answer about another UID
+	// ErrReplyUID; a malformed answer is neither.
 	for _, tc := range []struct {
-		name  string
-		raw   ttlv.TTLV
-		want  string
-		shape bool
+		name string
+		raw  ttlv.TTLV
+		want string
+		is   error
 	}{
-		{"not a symmetric key", getPayload(t, kmip14.ObjectTypeSecretData, material), "is not a symmetric key", true},
-		{"no SymmetricKey", getPayload(t, kmip14.ObjectTypeSymmetricKey, nil), "missing SymmetricKey", false},
+		{"not a symmetric key", getPayload(t, kmip14.ObjectTypeSecretData, material), "is not a symmetric key", ErrKeyShape},
+		{"no SymmetricKey", getPayload(t, kmip14.ObjectTypeSymmetricKey, nil), "missing SymmetricKey", nil},
 		{"another UID", getPayloadOf(t, kmip.GetResponsePayload{ObjectType: kmip14.ObjectTypeSymmetricKey, UniqueIdentifier: "uid-2",
-			SymmetricKey: &kmip.SymmetricKey{KeyBlock: rawAES(material)}}), `names UID "uid-2"`, false},
-		{"not Raw", symmetric(t, func(kb *kmip.KeyBlock) { kb.KeyFormatType = kmip14.KeyFormatTypeTransparentSymmetricKey }), "want Raw", true},
+			SymmetricKey: &kmip.SymmetricKey{KeyBlock: rawAES(material)}}), `names UID "uid-2"`, ErrReplyUID},
+		{"not Raw", symmetric(t, func(kb *kmip.KeyBlock) { kb.KeyFormatType = kmip14.KeyFormatTypeTransparentSymmetricKey }), "want Raw", ErrKeyShape},
 		{"wrapped", symmetric(t, func(kb *kmip.KeyBlock) {
 			kb.KeyWrappingData = &kmip.KeyWrappingData{WrappingMethod: kmip14.WrappingMethodEncrypt}
-		}), "is wrapped", true},
-		{"not AES", symmetric(t, func(kb *kmip.KeyBlock) { kb.CryptographicAlgorithm = kmip14.CryptographicAlgorithmDES3 }), "want AES", true},
+		}), "is wrapped", ErrKeyShape},
+		{"not AES", symmetric(t, func(kb *kmip.KeyBlock) { kb.CryptographicAlgorithm = kmip14.CryptographicAlgorithmDES3 }), "want AES", ErrKeyShape},
 		{"not AES in the Key Value", symmetric(t, func(kb *kmip.KeyBlock) {
 			kb.CryptographicAlgorithm = 0
 			kb.KeyValue.Attribute = []kmip.Attribute{kmip.NewAttributeFromTag(kmip14.TagCryptographicAlgorithm, 0, kmip14.CryptographicAlgorithmDES3)}
-		}), "want AES", true},
+		}), "want AES", ErrKeyShape},
+		{"algorithm attribute of another type", symmetric(t, func(kb *kmip.KeyBlock) {
+			kb.KeyValue.Attribute = []kmip.Attribute{{AttributeName: kmip14.TagCryptographicAlgorithm.CanonicalName(), AttributeValue: int32(3)}}
+		}), "want an enumeration", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := decodeSymmetricKey("uid-1", tc.raw)
-			if err == nil || errors.Is(err, ErrKeyShape) != tc.shape || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "uid-1") {
-				t.Fatalf("decodeSymmetricKey: error %v, want one naming %q and the uid, ErrKeyShape %v", err, tc.want, tc.shape)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "uid-1") {
+				t.Fatalf("decodeSymmetricKey: error %v, want one naming %q and the uid", err, tc.want)
+			}
+			for _, sentinel := range []error{ErrKeyShape, ErrReplyUID} {
+				if errors.Is(err, sentinel) != (sentinel == tc.is) {
+					t.Fatalf("decodeSymmetricKey: error %v: errors.Is(%v) = %v, want %v", err, sentinel, errors.Is(err, sentinel), sentinel == tc.is)
+				}
 			}
 		})
 	}
@@ -318,8 +327,8 @@ func TestDecodeState(t *testing.T) {
 		t.Fatalf("decodeState: got %v, %v; want Deactivated", got, err)
 	}
 	// The answer about another UID than the one asked for is refused.
-	if _, err := decodeState("uid-2", stateAttrPayload(t, kmip.NewAttributeFromTag(kmip14.TagState, 0, kmip14.StateActive))); err == nil || !strings.Contains(err.Error(), `names UID "uid-1"`) {
-		t.Fatalf("decodeState of uid-2 from a response naming uid-1: error %v, want one naming the UID", err)
+	if _, err := decodeState("uid-2", stateAttrPayload(t, kmip.NewAttributeFromTag(kmip14.TagState, 0, kmip14.StateActive))); !errors.Is(err, ErrReplyUID) || !strings.Contains(err.Error(), `names UID "uid-1"`) {
+		t.Fatalf("decodeState of uid-2 from a response naming uid-1: error %v, want ErrReplyUID naming the UID", err)
 	}
 	for _, tc := range []struct {
 		name string

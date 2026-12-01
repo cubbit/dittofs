@@ -55,7 +55,7 @@ func newKMIPProvider(ctx context.Context, cfg Config) (*kmipProvider, error) {
 	// disowned is never pulled into this process at all.
 	state, err := client.State(ctx, cfg.KeyUID)
 	if err != nil {
-		return nil, fmt.Errorf("keyprovider: %w", err)
+		return nil, kmipKeyErr(err)
 	}
 	if err := currentKeyStateErr(cfg.KeyUID, state); err != nil {
 		return nil, err
@@ -108,7 +108,7 @@ func kmipRetiredKeyLoader(ctx context.Context, client *kmip.Client) retiredKeyLo
 	return func(uid string) (string, []byte, error) {
 		state, err := client.State(ctx, uid)
 		if err != nil {
-			return uid, nil, fmt.Errorf("keyprovider: %w", err)
+			return uid, nil, kmipKeyErr(err)
 		}
 		key, getErr := client.GetSymmetricKey(ctx, uid)
 		key, err = retiredKMIPKey(uid, state, key, getErr)
@@ -146,10 +146,11 @@ func fetchKMIPKey(ctx context.Context, client *kmip.Client, uid string) ([]byte,
 	return key, nil
 }
 
-// kmipKeyErr maps a failed Get: a key of the wrong kind or length is a
-// configuration error, anything else a fetch failure.
+// kmipKeyErr maps a failed Get or state read: a key of the wrong kind or
+// length, or an answer naming another UID, is a configuration error, anything
+// else a fetch failure.
 func kmipKeyErr(err error) error {
-	if errors.Is(err, kmip.ErrKeyShape) {
+	if errors.Is(err, kmip.ErrKeyShape) || errors.Is(err, kmip.ErrReplyUID) {
 		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	return fmt.Errorf("keyprovider: %w", err)

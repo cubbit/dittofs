@@ -83,7 +83,8 @@ There is no bulk re-seal, so treat a retired key as keep-forever: dropping it, o
 deleting its file, makes every secret it sealed unreadable. A retired key that
 cannot be read at start is logged and skipped rather than failing the start; two
 keys claiming the same identifier fail it, and so does a retired KMIP key that
-is not a raw, unwrapped AES-256 key.
+is not a raw, unwrapped AES-256 key, or that the server reports under another
+uid. Spell each uid exactly as the server reports it.
 
 ### KMIP key states
 

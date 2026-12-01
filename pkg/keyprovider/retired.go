@@ -23,7 +23,8 @@ type retiredKeyLoader func(ref string) (masterKeyID string, key []byte, err erro
 // a config error and does fail construction, because two keys claiming
 // one id makes which one Unwrap picks a coin toss. So does a load that
 // fails as a config error (ErrInvalidConfig), such as a key of the wrong
-// kind, which no retry of the load would change.
+// kind or a server answering under another UID, which no retry of the load
+// would change.
 func loadRetiredKeys(currentID string, refs []string, load retiredKeyLoader) (map[string][]byte, error) {
 	if len(refs) == 0 {
 		return nil, nil

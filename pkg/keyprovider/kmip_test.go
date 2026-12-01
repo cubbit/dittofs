@@ -165,6 +165,10 @@ func TestKMIPKeyErr(t *testing.T) {
 	if err := kmipKeyErr(length); !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, kmip.ErrKeyShape) {
 		t.Fatalf("kmipKeyErr(wrong length) = %v, want ErrInvalidConfig wrapping ErrKeyShape", err)
 	}
+	uid := fmt.Errorf("%w: GetAttributes response of key %s names UID %q", kmip.ErrReplyUID, "uid-1", "UID-1")
+	if err := kmipKeyErr(uid); !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, kmip.ErrReplyUID) {
+		t.Fatalf("kmipKeyErr(reply naming another UID) = %v, want ErrInvalidConfig wrapping ErrReplyUID", err)
+	}
 	other := errors.New("kmip: dial 127.0.0.1:1: connection refused")
 	err := kmipKeyErr(other)
 	if errors.Is(err, ErrInvalidConfig) || !errors.Is(err, other) || !strings.HasPrefix(err.Error(), "keyprovider: ") {
