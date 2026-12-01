@@ -449,7 +449,8 @@ func TestABucketAheadOfTheKeyLock(t *testing.T) {
 	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatalf("kvstore.Init: %v", err)
 	}
-	f := newWriterFixture(t, storeOver(t, db), Deps{})
+	var log bytes.Buffer
+	f := newWriterFixture(t, storeOver(t, db), Deps{Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -490,6 +491,9 @@ func TestABucketAheadOfTheKeyLock(t *testing.T) {
 	}
 	if o := f.object(t, ns); o.seq != 3 || f.seq(t, ns) != 3 {
 		t.Errorf("object at %d, key lock at %d; want both at 3", o.seq, f.seq(t, ns))
+	}
+	if got := log.String(); !strings.Contains(got, "level=WARN msg=\"keys object is ahead of the key lock") || !strings.Contains(got, "object_seq=2 lock_seq=1") {
+		t.Errorf("log %q, want a Warn line naming the object's sequence 2 adopted over the lock's 1", got)
 	}
 }
 
@@ -548,11 +552,12 @@ func TestAnUnauthenticatedObjectIsWrittenOver(t *testing.T) {
 		t.Fatalf("encode the forged object: %v", err)
 	}
 	for _, tc := range []struct {
-		name string
-		body []byte
+		name    string
+		body    []byte
+		claimed string // what the log names of the object's claims
 	}{
-		{"at the last sequence under a MAC that does not verify", forgedBody},
-		{"that does not decode", []byte("not a keys object")},
+		{"at the last sequence under a MAC that does not verify", forgedBody, fmt.Sprintf("claimed_seq=%d claimed_export_key=%x", uint64(math.MaxUint64), forged.exportKeyID)},
+		{"that does not decode", []byte("not a keys object"), ""},
 	} {
 		if err := b.Wrapper.PutControl(ctx, remote.RoleKeys, tc.body); err != nil {
 			t.Fatalf("%s: put it: %v", tc.name, err)
@@ -579,6 +584,9 @@ func TestAnUnauthenticatedObjectIsWrittenOver(t *testing.T) {
 		}
 		if got := log.String(); !strings.Contains(got, "keys object cannot be authenticated under the current export key") || !strings.Contains(got, ns.String()) {
 			t.Errorf("%s: log %q, want the object named unauthenticated for namespace %s", tc.name, got, ns)
+		}
+		if got := log.String(); !strings.Contains(got, tc.claimed) {
+			t.Errorf("%s: log %q, want the object's claims %q", tc.name, got, tc.claimed)
 		}
 	}
 }

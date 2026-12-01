@@ -64,7 +64,9 @@ type KeyRecords interface {
 
 // ControlStore is what the provider needs of a namespace's remote store: its
 // control objects, of which it reads and writes only the keys object (RFC 4
-// §4.13). An absent object is remote.ErrNotFound.
+// §4.13). An absent object is remote.ErrNotFound. A GetControl after a
+// PutControl returned must read that put or a later one: write reads back its
+// own bytes, and retries until ctx ends on a store serving an older version.
 type ControlStore interface {
 	PutControl(ctx context.Context, role remote.Role, body []byte) error
 	GetControl(ctx context.Context, role remote.Role) (body []byte, v remote.Version, err error)
