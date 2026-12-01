@@ -38,8 +38,8 @@ func (p *Provider) setConfig(cfg Config, key []byte, cost keyfile.Cost) {
 // passphrase, finds the held master key of the copy's ID, the key file's or a
 // retired key file's, and compares the copy's fingerprint with it, then wraps
 // a fresh test record under that held key and unwraps it with the copy's key
-// under the copy's ID. On a pass it returns
-// the ID, the fingerprint and the pass's proof; a copy that fails any step is
+// under the copy's ID. On a pass it returns the ID, the fingerprint and the
+// pass's proof; a copy that fails any step is
 // ErrNotEscrowed, naming the master key. The test record's wrap raises the
 // master key's wrap count by one, and only a copy whose ID and fingerprint
 // match spends it. The check proves the operator holds the key's bytes, not

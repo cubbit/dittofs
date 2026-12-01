@@ -126,9 +126,10 @@ var errStaleRewrap = errors.New("provider: a record to re-wrap has no wrap yet")
 //
 // The primary is read once, after the walk: under a key file it is the key
 // the gate judged, and the rotation wraps under it to the end. The gate is
-// read again before each namespace, so a pass withdrawn meanwhile stops the
-// rotation at the next one, ErrNotEscrowed, and a Reconfigure that made
-// another key current stops it there too, since the gate no longer judges
+// read again before each namespace with a stale record, and before each
+// retry of its re-wrap, so a pass withdrawn meanwhile stops the rotation at
+// the next of those, ErrNotEscrowed, and a Reconfigure that made another key
+// current stops it there too, since the gate no longer judges
 // the key under wrap; a run after it moves what that left behind.
 func (p *Provider) RotateMasterKey(ctx context.Context) error {
 	type nsRows struct {
@@ -339,7 +340,8 @@ func (p *Provider) rotationGate(encrypting bool, mk *fileKey) error {
 // under mk as wrapWith does. made keeps each new record by the old one it
 // replaces, so a change run again on unchanged records wraps nothing more; a
 // record the change finds with no new one is wrapped on the next try, against
-// the rows then read, until ctx ends.
+// the rows then read, until ctx ends or rotationGate, read again before each
+// try under encrypting, refuses.
 func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte, mk *fileKey, encrypting bool) error {
 	made := make(map[rewrapID][]byte)
 	// ponytail: an errStaleRewrap retry starts again at once, each spin

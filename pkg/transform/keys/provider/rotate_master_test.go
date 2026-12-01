@@ -794,6 +794,50 @@ func TestARotationStopsWhenItsKeyIsReplaced(t *testing.T) {
 	}
 }
 
+// Over namespaces that do not encrypt, where the gate judges no escrow pass,
+// a Reconfigure that makes C current after the first namespace's put still
+// stops the rotation before the second: errRotationKeyChanged, the second
+// left under A. A rotation that keeps wrapping under a key the gate no
+// longer returns, once no namespace encrypts, fails here.
+func TestARotationStopsWhenItsKeyIsReplacedWithoutEncryption(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b, c := newMasterKey(t), newMasterKey(t), newMasterKey(t)
+	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}
+	for _, ns := range nss {
+		create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, false)
+	}
+
+	p := r.provider(t, configOf(b, []masterKey{a, c}))
+	var once sync.Once
+	var replaced error
+	p.pauseAfterPut(func() {
+		once.Do(func() { replaced = p.Reconfigure(ctx, configOf(c, []masterKey{a, b})) })
+	})
+	if err := p.RotateMasterKey(ctx); !errors.Is(err, errRotationKeyChanged) {
+		t.Errorf("RotateMasterKey over non-encrypting namespaces with B replaced by C = %v, want errRotationKeyChanged", err)
+	}
+	if replaced != nil {
+		t.Fatalf("Reconfigure making C current: %v", replaced)
+	}
+	underA := 0
+	for _, ns := range nss {
+		all := true
+		for _, id := range wrappedUnder(t, records, ns) {
+			all = all && bytes.Equal(id, a.id[:])
+		}
+		if all {
+			underA++
+		}
+	}
+	if underA != 1 {
+		t.Errorf("%d namespaces still under A, want 1: the one not reached once B was replaced", underA)
+	}
+}
+
 // One namespace under A; a rotation to B whose first put is followed by a
 // Reconfigure that makes C current and withdraws B's pass, and by a second
 // provider rotating the namespace's data key under C. The rotation's change
@@ -815,8 +859,10 @@ func TestARewrapRetryReadsTheGateAgain(t *testing.T) {
 	q := r.provider(t, configOf(c, []masterKey{a, b}, a.pass, b.pass, c.pass))
 	var once sync.Once
 	var hookErr error
+	var bWraps uint64
 	p.pauseAfterPut(func() {
 		once.Do(func() {
+			bWraps = wrapCount(t, records, b.fp[:])
 			if hookErr = p.Reconfigure(ctx, configOf(c, []masterKey{a, b}, a.pass, c.pass)); hookErr == nil {
 				_, hookErr = q.RotateDataKey(ctx, ns)
 			}
@@ -832,6 +878,9 @@ func TestARewrapRetryReadsTheGateAgain(t *testing.T) {
 		if bytes.Equal(mk, b.id[:]) {
 			t.Errorf("record %s wrapped under B after B's pass was withdrawn", id)
 		}
+	}
+	if got := wrapCount(t, records, b.fp[:]); got != bWraps {
+		t.Errorf("B's wrap count = %d after its pass was withdrawn, want %d: no wrap under B", got, bWraps)
 	}
 }
 
