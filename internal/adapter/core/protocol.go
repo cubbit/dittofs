@@ -90,6 +90,7 @@ type HeaderCodec interface {
 	Chain(out *resources.Buf, prev int) error // points the reply at prev to the one appended after it (SMB2's NextCommand, padded to 8); nil-op where nothing chains
 	Args(rec *resources.Buf, h Header) []byte // the arguments of the message h in rec, as Decode and Unwrap left it
 	ReplyLen(h Header) int                    // the most Encode writes for h, a status-alone body included, with Chain's padding and the transform Wrap adds in place: the pipeline reserves Bound(room) + ReplyLen(h); for a compound row's message it also covers the compound's head and one result's head
+	HasResult(s Status) bool                  // whether a reply of status s carries the row's result after Encode's bytes: false for an RPC reply other than an accepted SUCCESS
 }
 
 // Router chooses the version's table and builds the Request.

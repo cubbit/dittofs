@@ -138,6 +138,13 @@ func (s *stage) Encode(h core.Header, st core.Status, out *resources.Buf) error 
 	return nil
 }
 
+// HasResult is true for a program's status alone, which an accepted SUCCESS
+// carries: every other accept state and every rejected reply ends at its
+// header (RFC 5531 section 9).
+func (s *stage) HasResult(st core.Status) bool {
+	return uint32(st)>>30 == wire.StatusProgram>>30
+}
+
 // Chain does nothing: an RPC record holds one message.
 func (s *stage) Chain(out *resources.Buf, prev int) error { return nil }
 

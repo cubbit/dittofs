@@ -2017,3 +2017,28 @@ func TestAStatusWaitingOnAPoolOfParks(t *testing.T) {
 		})
 	}
 }
+
+// noResult is the stages' HeaderCodec saying no status carries a result, as
+// an RPC reply other than an accepted SUCCESS carries none.
+type noResult struct{ core.HeaderCodec }
+
+func (noResult) HasResult(core.Status) bool { return false }
+
+// A park answered with a status the header codec says carries no result goes
+// out with the header's bytes alone: the parked row's reply, its name, is not
+// encoded after them (§4.2).
+func TestAParkWhoseStatusCarriesNoResultIsAnsweredItsHeaderAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newHeld(t, 1<<20, adapter.Deps{}, newManualClock(), func(st *core.Stages) {
+			st.Header = noResult{st.Header}
+		})
+		hold := s.faults.Hold(vfs.OpCreate)
+		defer hold.Release()
+		s.serve(s.parkChain(1, "f")...)
+		s.interimOf(2)
+		hold.Release()
+		if r := s.finalOf(2); r.Status != testproto.StatusOK || len(r.Body) != 0 {
+			t.Errorf("the park is answered %+v, body %q; want success with no body", r, r.Body)
+		}
+	})
+}
