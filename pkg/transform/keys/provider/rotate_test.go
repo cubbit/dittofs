@@ -208,7 +208,7 @@ func TestReadOvertakenByRotationsSeesOneCurrentKey(t *testing.T) {
 		id, err := second.Current(ctx, ns, keys.KindDataKey)
 		done <- result{id, err}
 	}()
-	<-h.reached
+	waitFor(t, h.reached, "the held Load")
 
 	// second installs its own rotation, then the first provider rotates past
 	// it, and only then does the held read read the records.
@@ -221,7 +221,12 @@ func TestReadOvertakenByRotationsSeesOneCurrentKey(t *testing.T) {
 	}
 	close(h.resume)
 
-	r := <-done
+	var r result
+	select {
+	case r = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the held Current did not return")
+	}
 	if r.err != nil {
 		t.Fatalf("Current read across the rotations: %v", r.err)
 	}
@@ -556,8 +561,8 @@ func TestARotationStampsCurrentSince(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decode the retired data key's record: %v", err)
 		}
-		if got := time.Unix(0, rec.since); !got.Equal(rotated) {
-			t.Errorf("the retired data key's stamp = %v, want %v", got, rotated)
+		if got := time.Unix(0, rec.since).UTC(); !got.Equal(rotated) {
+			t.Errorf("the retired data key's stamp = %v, want %v", got, rotated.UTC())
 		}
 	}
 }
@@ -626,8 +631,7 @@ func (s dropsWraps) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
 
 // A custody answering another number of wraps than keys it was given is
 // refused, ErrMaterialUnavailable, and the rotation changes nothing. A
-// provider that indexes the wraps by the keys it sealed panics or commits a
-// wrap of another key here.
+// provider that indexes the wraps by the keys it sealed panics here.
 func TestACustodyWrapCountMismatchIsRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 

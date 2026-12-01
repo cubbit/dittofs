@@ -608,6 +608,17 @@ func waitDone(t *testing.T, done <-chan error) error {
 	}
 }
 
+// waitFor waits for ch to close or send, failing the test, naming what, if
+// nothing comes within a generous backstop.
+func waitFor(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("%s did not happen", what)
+	}
+}
+
 // New refuses Deps without the remote store of a namespace's keys object,
 // which every write of key records puts. A provider built without it, whose
 // first write would fail, fails here.

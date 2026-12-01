@@ -25,7 +25,8 @@ import (
 // ErrNotEscrowed. Each is refused before any wrap when the records show it
 // at the call; a data key destroyed after that is refused by the write, its
 // wrap counted, as the wrap count allows. A new wrap that does not open to its
-// key is ErrMaterialUnavailable, and nothing is written.
+// key is ErrMaterialUnavailable and writes no record; under a key file its
+// wrap is still counted.
 func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (keys.MaterialID, error) {
 	rows, err := p.records.Load(ctx, ns)
 	if err != nil {
@@ -38,8 +39,8 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 	// Reconfigure that shuts it while the write waits on its bucket still
 	// commits the key, as CreateKeys does: the gate keeps unescrowed master
 	// keys from wrapping, and this wrap was made after the gate was read
-	// open. Read it
-	// again at the commit if a shut gate must ever stop a wrap already made.
+	// open. Read it again at the commit if a shut gate must ever stop a wrap
+	// already made.
 	if err := p.checkEscrow(); err != nil {
 		return keys.MaterialID{}, err
 	}
@@ -71,7 +72,8 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 	// rotation, and the key service's whenever it rotates in place (RFC 5
 	// Appendix B.1). Once a rotation runs beside this, a key wrapped under
 	// the old master key may commit after the re-wrap passed its namespace,
-	// and the next rotation re-wraps it.
+	// and the next rotation re-wraps it. Check the wrap's master key ID at
+	// the commit once a re-wrap can run beside a rotation.
 
 	err = p.write(ctx, ns, func(rows []Row) ([]Row, error) {
 		cur, err := currentOf(ns, newSet(rows, nil), keys.KindDataKey)
