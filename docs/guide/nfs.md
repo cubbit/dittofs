@@ -472,7 +472,7 @@ adapters:
       cert_file: /etc/dittofs/tls/tls.crt
       key_file:  /etc/dittofs/tls/tls.key
       client_ca: /etc/dittofs/tls/ca.crt   # optional: clients must present a certificate from this CA
-      mode: opportunistic                   # opportunistic (default) | require
+      mode: opportunistic                   # off (default) | opportunistic | require
 ```
 
 - `opportunistic` upgrades clients that ask and serves the rest in plain text,
