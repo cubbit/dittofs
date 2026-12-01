@@ -791,7 +791,7 @@ func TestEndClientDropsTheClientsLimiter(t *testing.T) {
 
 	s.Settled(a, at, &vfs.ClientStatus{})
 
-	if already, err := s.Complete(a, func([]vfs.GraceRef) error { return nil }); already ||
+	if already, err := s.Complete(a, 0, func([]vfs.GraceRef) error { return nil }); already ||
 		err != nil {
 		t.Fatalf("the first completion answered already %v, %v, want accepted", already, err)
 	}
@@ -808,7 +808,7 @@ func TestEndClientDropsTheClientsLimiter(t *testing.T) {
 	ran := false
 
 	do := func([]vfs.GraceRef) error { ran = true; return nil }
-	if already, err := s.Complete(b, do); already || err != nil || !ran {
+	if already, err := s.Complete(b, 0, do); already || err != nil || !ran {
 		t.Errorf("the new session's first completion answered already %v, %v, ran %v, "+
 			"want it run and accepted", already, err, ran)
 	}

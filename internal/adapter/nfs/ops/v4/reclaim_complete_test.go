@@ -716,6 +716,99 @@ func TestReclaimCompleteAnswersWrongCred(t *testing.T) {
 	}
 }
 
+// reclaimRunAs runs a global RECLAIM_COMPLETE over sess as reclaimRun does,
+// sent by call under the caller key key, the one SEQUENCE's stage leaves on
+// the request for the credential that sent it.
+func reclaimRunAs(
+	t *testing.T,
+	s *seqNode,
+	sess *protocol.Session,
+	call vfs.Call,
+	key uint64,
+	e adaptertest.Expect,
+) []byte {
+	t.Helper()
+
+	r := request(call, new(protocol.Bound))
+	r.Call.Client, r.Call.Session = s.cl, sess.Ref
+	r.Level = core.NeedsNegotiated | core.NeedsSession
+	r.State.(*protocol.State).SeqKey = key
+
+	return nfsharness.Member(t, s.rn, s.members, opReclaimComplete, r, words(0), e)
+}
+
+// Under an SP4_MACH_CRED client whose completion was accepted, a repeat from
+// another principal is still refused NFS4ERR_WRONG_CRED, not answered already
+// complete: the check of the principal comes before the check of the state,
+// so a stranger learns nothing of the client's grace (RFC 8881 sections
+// 18.51.3 and 18.51.4). The owner's own repeat stays already complete and
+// reaches nothing.
+func TestReclaimCompleteRepeatFromAStrangerIsWrongCred(t *testing.T) {
+	s := newSeqNode(t, 1, true)
+	s.rn.Rec.Reset()
+
+	const owner, other = 1, 2
+
+	if got := reclaimRunAs(t, s, s.sess, s.call, owner, reclaims); !bytes.Equal(
+		got,
+		reclaimHead(statusOK),
+	) {
+		t.Fatalf("the owner's RECLAIM_COMPLETE answered %x, want NFS4_OK, %x", got,
+			reclaimHead(statusOK))
+	}
+
+	stranger := alice(t, s.rn)
+
+	if got := reclaimRunAs(t, s, s.sess, stranger, other, reclaims); !bytes.Equal(
+		got,
+		reclaimHead(statusWrongCred),
+	) {
+		t.Fatalf("a stranger's repeat answered %x, want %x", got, reclaimHead(statusWrongCred))
+	}
+
+	if got := reclaimRunAs(t, s, s.sess, s.call, owner, refuse); !bytes.Equal(
+		got,
+		reclaimHead(statusCompleteAlready),
+	) {
+		t.Fatalf("the owner's repeat answered %x, want %x", got,
+			reclaimHead(statusCompleteAlready))
+	}
+
+	if calls := reclaimCalls(s.rn); len(calls) != 0 {
+		t.Errorf("the record holds %d RECLAIM_COMPLETE calls after the owner's repeat, "+
+			"want none: it reached nothing", len(calls))
+	}
+}
+
+// Over an unprotected session no principal owns the client's completion, so a
+// repeat from any caller is already complete and reaches nothing (RFC 8881
+// section 18.51.4).
+func TestReclaimCompleteRepeatOverAnUnprotectedSessionIsAlreadyComplete(t *testing.T) {
+	s := newSeqNode(t, 1, false)
+	s.rn.Rec.Reset()
+
+	if got := reclaimRunAs(t, s, s.sess, s.call, 1, reclaims); !bytes.Equal(
+		got,
+		reclaimHead(statusOK),
+	) {
+		t.Fatalf("the first RECLAIM_COMPLETE answered %x, want NFS4_OK, %x", got,
+			reclaimHead(statusOK))
+	}
+
+	if got := reclaimRunAs(t, s, s.sess, alice(t, s.rn), 2, refuse); !bytes.Equal(
+		got,
+		reclaimHead(statusCompleteAlready),
+	) {
+		t.Fatalf("another caller's repeat answered %x, want %x", got,
+			reclaimHead(statusCompleteAlready))
+	}
+
+	if calls := reclaimCalls(s.rn); len(calls) != 0 {
+		t.Errorf("the record holds %d RECLAIM_COMPLETE calls after the repeat, want none",
+			len(calls))
+	}
+}
+
 // A RECLAIM_COMPLETE over a session the lease's end already took is answered
 // BADSESSION and reaches the service with nothing: the client is off the
 // registry, so its grace is the engine's to drop with it, not a completion
