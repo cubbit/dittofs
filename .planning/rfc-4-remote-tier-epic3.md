@@ -263,8 +263,8 @@ epic. Each is numbered so that subtasks and tests can cite it.
   - Re-signing is E9's, if its real-bucket rows ever need a stripped header (§9).
 - **D8. The trusted root is the certificate LocalStack serves, read once from it.**
   - `LocalStack(tb)` reads the served chain with one handshake that records the chain and does not
-    verify it. It then returns a pool holding only that certificate, and every later connection
-    verifies against it (R25). This read is not a setting of any client.
+    verify it. It then returns a factory of transports, each trusting a pool holding only that
+    certificate, so every later connection verifies against it (R25). This read is not a setting of any client.
   - Trusting on first use is sound for a container that the harness started on the loopback
     interface.
   - If the certificate does not cover `127.0.0.1`, `LOCALSTACK_HTTPS_ENDPOINT` names a host that
@@ -356,8 +356,10 @@ docs/internals/rfcs/rfc-4-remote-tier.md   T3.3, T3.5  Appendix B's LocalStack 4
   - **`CLAUDE.md`, "Integration":** CI starts LocalStack for `integration`, over HTTPS, at
     `LOCALSTACK_HTTPS_ENDPOINT`.
   - **`pkg/remote/s3/s3fault`**, landing with its first function:
-    - `func LocalStack(tb testing.TB) (endpoint string, roots *x509.CertPool)` returns the endpoint
-      and a pool holding only the served certificate (D8). It skips or fails as D13 says.
+    - `func LocalStack(tb testing.TB) (endpoint string, transport func() *http.Transport)` returns
+      the endpoint and a factory of transports, each trusting a pool holding only the served
+      certificate (D8), captured inside it, and dialling only the address the probe reached. It
+      skips or fails as D13 says.
     - Consumers: T3.2 to T3.5, E4's and E5's tests, the RFC 3 plan's B5 and the RFC 8 offload
       plan's epic 21.
 - **Acceptance criteria:**

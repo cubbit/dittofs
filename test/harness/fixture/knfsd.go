@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -108,7 +107,7 @@ func StartKnfsd(ctx context.Context, f registry.Fixture, out string, w io.Writer
 	}
 	times := []string{filepath.Join(nfsdDir, "nfsv4leasetime"), filepath.Join(nfsdDir, "nfsv4gracetime")}
 	cat := asRoot(append([]string{"cat"}, times...)...)
-	got, err := exec.CommandContext(ctx, cat[0], cat[1:]...).Output()
+	got, err := command(ctx, cat...).Output()
 	old := strings.Fields(string(got))
 	if err != nil || len(old) != len(times) {
 		return nil, fmt.Errorf("reading the server's lease and grace times: %q, %v", got, err)
@@ -116,7 +115,7 @@ func StartKnfsd(ctx context.Context, f registry.Fixture, out string, w io.Writer
 	k.undo = append(k.undo, func() {
 		for i, file := range times {
 			tee := asRoot("tee", file)
-			cmd := exec.Command(tee[0], tee[1:]...)
+			cmd := command(context.Background(), tee...)
 			cmd.Stdin = strings.NewReader(old[i])
 			_ = cmd.Run()
 		}
@@ -140,7 +139,7 @@ func StartKnfsd(ctx context.Context, f registry.Fixture, out string, w io.Writer
 	}
 	argv := asRoot("rpc.mountd", "--foreground", "--no-nfs-version", "2", "--no-nfs-version", "3")
 	_, _ = fmt.Fprintf(w, "[dt] fixture: $ %s\n", strings.Join(argv, " "))
-	mountd := exec.Command(argv[0], argv[1:]...)
+	mountd := command(context.Background(), argv...)
 	mountd.Stdout, mountd.Stderr = log, log
 	ownGroup(mountd)
 	err = mountd.Start()
@@ -168,7 +167,7 @@ func StartKnfsd(ctx context.Context, f registry.Fixture, out string, w io.Writer
 	// is read: it gives 4.0 as -4.0 when it is off, and not at all when it
 	// is on.
 	cat = asRoot("cat", filepath.Join(nfsdDir, "versions"))
-	vers, err := exec.CommandContext(ctx, cat[0], cat[1:]...).Output()
+	vers, err := command(ctx, cat...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("reading the kernel's NFS versions: %w", err)
 	}
@@ -235,7 +234,7 @@ func (k *Knfsd) Stop() error {
 // run ends. A bound comes if a setup is ever seen hung there.
 func waitStep(ctx context.Context, w io.Writer, argv []string) error {
 	_, _ = fmt.Fprintf(w, "[dt] fixture: $ %s\n", strings.Join(argv, " "))
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := command(ctx, argv...)
 	ownGroup(cmd)
 	cmd.Cancel = func() error { stopGroup(cmd, false); return nil }
 	out, err := cmd.CombinedOutput()

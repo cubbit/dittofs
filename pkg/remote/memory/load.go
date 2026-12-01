@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/remote"
 )
@@ -106,13 +107,23 @@ func (s *Store) enter(op string, name remote.Name) func() {
 }
 
 // reader is a get's body: the call stays in flight until it is closed.
+// Once closed it yields no byte, as a service's body does not. It exposes
+// Read alone, so no WriteTo or ReadAt reaches the bytes past a Close.
 type reader struct {
-	*bytes.Reader
+	r      *bytes.Reader
+	done   func()
+	closed atomic.Bool
+}
 
-	done func()
+func (r *reader) Read(p []byte) (int, error) {
+	if r.closed.Load() {
+		return 0, errClosed
+	}
+	return r.r.Read(p)
 }
 
 func (r *reader) Close() error {
+	r.closed.Store(true)
 	r.done()
 	return nil
 }

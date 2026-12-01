@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +28,9 @@ import (
 // C.3). It returns nil only once the service acknowledged the whole body and
 // any ETag matched. A put over an existing name replaces it, and no request
 // carries a condition. A sum missing or of the wrong length, a store whose
-// check proved nothing, a size above the client's largest block (the check
-// proved its mechanism at the larger of it and a control object's bound), and a stream shorter or longer than size are
+// check proved nothing, no body, a size above the client's largest block (the
+// check proved its mechanism at the larger of it and a control object's bound),
+// and a stream shorter or longer than size are
 // remote.ErrInvalid, and the service stores nothing; a reader that fails, or
 // ctx ending, comes back as itself.
 func (s *store) Put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
@@ -78,6 +80,10 @@ func (s *store) put(ctx context.Context, op opKind, key string, body io.Reader, 
 
 	if size < 0 {
 		return 0, fmt.Errorf("remote/s3: %s of %d bytes: %w", op, size, remote.ErrInvalid)
+	}
+
+	if noBody(body) {
+		return 0, fmt.Errorf("remote/s3: %s with no body: %w", op, remote.ErrInvalid)
 	}
 
 	in := &s3.PutObjectInput{
@@ -259,4 +265,13 @@ func (g *guard) stop() (int64, error) {
 	g.stopped = true
 
 	return g.read, g.err
+}
+
+// noBody reports whether body is missing for a put: nil, or a nil pointer.
+func noBody(body io.Reader) bool {
+	if body == nil {
+		return true
+	}
+	v := reflect.ValueOf(body)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
