@@ -312,7 +312,7 @@
     {
       "type": "timeseries",
       "title": "Disk I/O",
-      "description": "Throughput read from and written to each disk (B/s), the weighted I/O time that approximates average queue depth, operations per second, and the mean time per operation, queueing plus service (await). dm-*/md* device-mapper and raid devices excluded.",
+      "description": "Throughput read from and written to each disk (B/s) and the weighted I/O time that approximates average queue depth. dm-*/md* device-mapper and raid devices excluded.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -338,37 +338,13 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byRegexp",
-              "options": ".* queue depth"
+              "id": "byFrameRefID",
+              "options": "C"
             },
             "properties": [
               {
                 "id": "unit",
                 "value": "short"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".* ops"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "ops"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".* await"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "s"
               }
             ]
           }
@@ -421,7 +397,50 @@
           "interval": "5s",
           "range": true,
           "refId": "C"
+        }
+      ],
+      "id": 5
+    },
+    {
+      "type": "timeseries",
+      "title": "Disk IOPS",
+      "description": "Completed read and write operations per second for each disk, distinct from the throughput in Disk I/O. dm-*/md* device-mapper and raid devices excluded.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1
+          }
         },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
         {
           "datasource": {
             "type": "prometheus",
@@ -445,7 +464,50 @@
           "interval": "5s",
           "range": true,
           "refId": "E"
+        }
+      ],
+      "id": 16
+    },
+    {
+      "type": "timeseries",
+      "title": "Disk latency (await)",
+      "description": "Mean time per completed disk operation, queueing plus service (await), for reads and writes separately. Windows with no completions are skipped. dm-*/md* device-mapper and raid devices excluded.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1
+          }
         },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
         {
           "datasource": {
             "type": "prometheus",
@@ -471,7 +533,7 @@
           "refId": "G"
         }
       ],
-      "id": 5
+      "id": 17
     },
     {
       "type": "gauge",
@@ -485,7 +547,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 24
+        "y": 32
       },
       "fieldConfig": {
         "defaults": {
@@ -551,7 +613,7 @@
         "h": 8,
         "w": 9,
         "x": 6,
-        "y": 24
+        "y": 32
       },
       "fieldConfig": {
         "defaults": {
@@ -630,7 +692,7 @@
         "h": 8,
         "w": 9,
         "x": 15,
-        "y": 24
+        "y": 32
       },
       "fieldConfig": {
         "defaults": {
@@ -697,7 +759,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 32
+        "y": 40
       },
       "fieldConfig": {
         "defaults": {
@@ -764,7 +826,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 32
+        "y": 40
       },
       "fieldConfig": {
         "defaults": {
@@ -831,7 +893,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 40
+        "y": 48
       },
       "fieldConfig": {
         "defaults": {
@@ -844,8 +906,7 @@
             "fillOpacity": 10,
             "lineWidth": 1
           },
-          "min": 0,
-          "max": 100
+          "min": 0
         },
         "overrides": []
       },
@@ -936,7 +997,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 48
+        "y": 56
       },
       "fieldConfig": {
         "defaults": {
@@ -991,7 +1052,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 48
+        "y": 56
       },
       "fieldConfig": {
         "defaults": {
@@ -1058,7 +1119,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 56
+        "y": 64
       },
       "fieldConfig": {
         "defaults": {
@@ -1149,7 +1210,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 56
+        "y": 64
       },
       "fieldConfig": {
         "defaults": {
