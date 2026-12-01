@@ -18,9 +18,9 @@ import (
 // through the store's Namespace, each change checked against open state
 // first and made under the lock order.
 //
-// ponytail: a File answered here is the store's record alone, not joined with
-// the engine's overlay of writes not yet committed. Join it, as GetAttr will,
-// once writes stage in the engine.
+// ponytail: a File answered here, but ReadDir's, is the store's record alone,
+// not joined with the engine's overlay of writes not yet committed. Join it,
+// as GetAttr and ReadDir do.
 
 // Lookup resolves one name in dir: "." is dir itself, ".." its parent, and a
 // share's root's parent the pseudo directory the share is mounted in for a
@@ -72,7 +72,11 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 // list on dir; an entry's handle and File are filled only for a caller who
 // may also traverse it, as Lookup would refuse them the same, and a caller
 // who may not gets names and numbers alone, each number the one its entry
-// row carries.
+// row carries. Each File is joined with the engine's overlay, as GetAttr's.
+//
+// ponytail: the join reads the overlay one entry at a time, a read per file
+// listed. Batch the overlay reads per primary when READDIRPLUS of a large
+// directory shows them in a profile.
 func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (vfs.Page, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -121,7 +125,10 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 			e.Handle = entity.NewHandle(a.share.ID, l.Entry.Child)
 		}
 		if want&vfs.EntryFile != 0 {
-			f := l.File
+			f, err := fs.joined(ctx, l.File)
+			if err != nil {
+				return vfs.Page{}, err
+			}
 			e.File = &f
 		}
 		page.Entries = append(page.Entries, e)
