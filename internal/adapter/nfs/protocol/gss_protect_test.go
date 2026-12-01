@@ -418,3 +418,54 @@ func TestAProtectedSequenceIsReadFromTheUnwrappedBody(t *testing.T) {
 		})
 	}
 }
+
+// A retransmission at krb5i or krb5p answered from the duplicate-request
+// cache gets a copy with room for its service's transform, which Wrap
+// protects under the retransmission's sequence number and the client opens
+// to the cached results. The reply fills the smallest buffer class but for
+// the verifier, so a copy sized for the verifier alone has no room left for
+// the transform. Catches a cached copy reserved short of its wrapped size.
+func TestACachedCopyHasRoomForItsTransform(t *testing.T) {
+	for _, sv := range gssServices[1:] {
+		t.Run(sv.name, func(t *testing.T) {
+			tbl, _, _ := newTable(1<<20, gssMaxContexts)
+			st := &gssStage{table: tbl}
+			w, _ := replayed(1 << 20)
+			handle, client := gssPair(t, tbl)
+			g := &nfsclient.GSS{Handle: handle[:], Context: client}
+			xid := uint32(0x77)
+			unwrap := func(seq uint32) core.Header {
+				t.Helper()
+				u, err := st.Unwrap(headOf(g.Encode(nfsclient.Call{XID: &xid, Prog: wire.ProgNFS, Vers: wire.VersNFS3, Proc: 7, Args: []byte("data")}, nfsclient.GSSData, sv.svc, seq)), nil, nil)
+				if err != nil {
+					t.Fatalf("Unwrap(seq %d) = %v", seq, err)
+				}
+				return u
+			}
+			first := unwrap(1)
+			if buf, err := w.Lookup(t.Context(), first); buf != nil || err != nil {
+				t.Fatalf("the first call's lookup = %v, %v; want a miss", buf, err)
+			}
+			results := bytes.Repeat([]byte{0x3c}, 4<<10-gssVerfRoom-wire.AcceptedLen)
+			reply := append(wire.AppendAccepted(nil, xid, wire.AcceptSuccess), results...)
+			w.Store(first, &resources.Buf{B: reply})
+
+			again := unwrap(2)
+			buf, err := w.Lookup(t.Context(), again)
+			if err != nil || buf == nil {
+				t.Fatalf("the retransmission's lookup = %v, %v; want the cached reply", buf, err)
+			}
+			defer buf.Release()
+			if err := st.Wrap(again, buf); err != nil {
+				t.Fatalf("Wrap of the cached copy = %v, want it protected in its own room", err)
+			}
+			rep, err := nfsclient.Decode(buf.B)
+			if err == nil {
+				rep, err = g.Open(rep, sv.svc, 2)
+			}
+			if err != nil || !bytes.Equal(rep.Body, results) {
+				t.Errorf("the retransmission's reply opens to %d bytes, %v; want the %d cached under sequence number 2", len(rep.Body), err, len(results))
+			}
+		})
+	}
+}
