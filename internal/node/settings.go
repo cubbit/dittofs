@@ -290,7 +290,8 @@ func rebuilt() reach {
 // refused for a fault no operator can mend. The write check alone holds the
 // bucket and the prefix, and a credential is judged only where it is sealed.
 // Overturned when the node composes the remote store, or a live key a
-// component must run joins remote: every key but the next-write ones then
+// component must run joins remote, whichever comes first, whose change
+// replaces this reach and unheld; every key but the next-write ones then
 // needs an apply to the store's one client, a bucket or prefix changed on a
 // store holding nothing among them, and the pass reads each store's
 // credential again, refusing one that does not open for its store alone and

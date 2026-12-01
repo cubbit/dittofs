@@ -1121,9 +1121,9 @@ func TestAReferenceTheSectionNoLongerNamesLeavesTheStatus(t *testing.T) {
 // A remote store whose credential does not open stops no store: no row of it
 // or of a second store, whose credential opens, is refused, and both run
 // their values, since no client holds a store's credential and the secrets
-// pass does not read one nobody holds. Catches one store's broken secret
-// stopping every store (RFC 13 section 6), and a pass that reads, and so
-// reports or marks moved, a secret no component resolves.
+// pass does not read one nobody holds; the node reports no secret held.
+// Catches one store's broken secret stopping that store or every store
+// (RFC 13 section 6).
 func TestAStoreCredentialThatDoesNotOpenStopsNoStore(t *testing.T) {
 	h := nodetest.New(t)
 	started(t, h)

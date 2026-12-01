@@ -276,11 +276,12 @@ func remoteCredential(d Deps, v []byte, field string) error {
 // its credential.
 //
 // decision: the check runs on every set, a first one too, because nothing
-// records whether the store held a credential before: a DELETE removes the
-// setting naming it, and the set after it seals a fresh reference at
-// version 1, so the version cannot tell a first credential from a changed
-// one, which RFC 13 §5.2 has the check prove. The check and the namespace
-// claim it proves against are not built, so it refuses every set, failing
+// records whether the store held a credential before: a store created with
+// none holds no reference, and its first set seals a fresh one at version
+// 1, as would a set after a removal, so the version cannot tell a first
+// credential from a changed one, which RFC 13 §5.2 has the check prove. The
+// check and the namespace claim it proves against are not built, so it
+// refuses every set, failing
 // closed. The ceiling: a store holds only the credential its create
 // sealed, which POST /stores takes unchecked (sealStore's decision), so
 // until the check is built a store created without one gains none and no

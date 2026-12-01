@@ -186,9 +186,10 @@ func credentialValue(d Deps, c *apiv1.StoreCredential) error {
 // requires every store configuration's material provider and master key:
 // those keys join the table with the material provider that reads them. A
 // store created before then holds neither, and once they join, required,
-// its section is refused at each settings walk until both are written.
-// Withdrawn when they are declared: the change that declares them gives
-// every store created before it its values.
+// its section is refused at each settings walk until an operator states
+// them through the store's PATCH, their first value: no default exists for
+// a change to write. Withdrawn when they are declared, the PATCH then
+// taking a first material provider on a store created before it.
 func createStore(
 	ctx context.Context,
 	rq request[storeDoc],

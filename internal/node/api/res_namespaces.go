@@ -46,8 +46,8 @@ var namespaces = writing[namespaceDoc]{kind: entity.ResourceNamespace, raises: t
 // whose listing would then walk both. Nothing puts under a prefix yet. The
 // rule is the namespace claim's to hold (RFC 27 section 2.1): the store's
 // open refuses a prefix another namespace's claim holds. Withdrawn in the
-// release that ships the remote tier's first put, v1.1, which must ship
-// that claim, written and proven at the open, with it; if the put would
+// release that ships the remote tier's first put, which must ship that
+// claim, written and proven at the open, with it; if the put would
 // ship first, by a check here against the prefixes of the bucket's other
 // namespaces.
 //

@@ -115,7 +115,8 @@ func under(prefix, named, value, fragment string) rowFixture {
 // naming no secret passes the reconcile today, the password is resolved only at
 // each dial, and the API cannot build one, so the row asserts nothing the
 // develop tree fails over code this test does not own. The remote store's
-// credential holds none for the same reason, and its endpoint and credential
+// credential holds none either: no client holds it, so no pass reads it, and
+// the API cannot build a reference naming no secret. Its endpoint and credential
 // are refused at the API by the setting route itself, which leaves both to
 // the store's own routes, as the keytab's is.
 // Every other key of the remote store is refused by its section's Validate,

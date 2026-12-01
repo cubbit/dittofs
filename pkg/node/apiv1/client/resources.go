@@ -200,8 +200,10 @@ func (c *Client) SetStoreCredential(ctx context.Context, id string, value []byte
 	return ref, rp.header.Get("ETag"), json.Unmarshal(rp.body, &ref)
 }
 
-// DeleteStoreCredential is DELETE /stores/{id}/credential: it removes the
-// credential of the remote store id names, whose credential's tag is etag.
+// DeleteStoreCredential is DELETE /stores/{id}/credential, which asks to
+// remove the credential of the remote store id names, whose credential's
+// tag is etag. The node refuses it 400 required while its remote store
+// section requires the credential.
 func (c *Client) DeleteStoreCredential(ctx context.Context, id, etag string) error {
 	_, err := c.write(ctx, http.MethodDelete, "/api/v1/stores/"+url.PathEscape(id)+"/credential", nil, etag, nil)
 	return err
