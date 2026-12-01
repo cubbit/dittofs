@@ -68,7 +68,7 @@ const (
 // renewal told the registry the client is gone, its sessions are ended, so
 // none holds the session the member names, which is what BADSESSION answers
 // (RFC 8881 section 18.46.3). No courtesy window, the expired client is
-// served none (RFC 21 section 3.1). Overturned if a client is seen to
+// served none (RFC 21 section 5.1). Overturned if a client is seen to
 // depend on an expired session being told so.
 func (h *Handlers) Sequence(
 	ctx context.Context,
@@ -170,8 +170,10 @@ func (h *Handlers) Sequence(
 
 		settled := h.Sessions.Settled(sess, at, &status)
 
-		flags = statusFlags(settled)
-		sess.Shown(settled)
+		if settled != nil {
+			flags = statusFlags(settled)
+			sess.Shown(settled)
+		}
 	} else if kept != nil {
 		flags = statusFlags(kept)
 		sess.Shown(kept)

@@ -2,9 +2,7 @@ package v4
 
 import (
 	"bytes"
-	"context"
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
@@ -113,7 +111,7 @@ func reclaimShown(ref vfs.GraceRef) vfs.ClientStatus {
 // session alone, while A and C were shown to the first, so the completion over
 // the second session names B and nothing else, and the pairs a session was
 // never shown stay its client's to end (RFC 8881 section 18.51; RFC 21
-// section 3.1).
+// section 5.4).
 func TestReclaimCompleteNamesItsSessionsShownInstances(t *testing.T) {
 	one := vfs.GraceRef{Instance: 1}
 	two := vfs.GraceRef{Instance: 2}
@@ -161,7 +159,7 @@ func TestReclaimCompleteNamesItsSessionsShownInstances(t *testing.T) {
 // client never renewed for: its own first SEQUENCE sits inside the renewal
 // interval, so the registry serves it the status the first session's claim
 // kept, and shows that status's instances to it, the session's list its
-// completion then names (RFC 21 section 3.1).
+// completion then names (RFC 21 section 5.4).
 func TestReclaimCompleteNamesWhatASiblingsRenewalKept(t *testing.T) {
 	one := vfs.GraceRef{Instance: 1}
 
@@ -201,7 +199,7 @@ func TestReclaimCompleteNamesWhatASiblingsRenewalKept(t *testing.T) {
 // The reclaim complete the service accepts ends the client's reclaim: the
 // status its next SEQUENCE serves within the interval carries no reclaim bit,
 // and no renewal ran for it, so the flag is the kept status's own, cleared
-// where it stood (RFC 21 section 3.1).
+// where it stood (RFC 21 section 5.4).
 func TestReclaimCompleteClearsTheFlagWithoutRenewing(t *testing.T) {
 	clk := &clock{}
 	s := newSeqNodeClock(t, 1, false, clk)
@@ -230,7 +228,7 @@ func TestReclaimCompleteClearsTheFlagWithoutRenewing(t *testing.T) {
 // A second RECLAIM_COMPLETE while the client's accepted one stands is answered
 // COMPLETE_ALREADY and reaches nothing, and a renewal that reports a reclaim
 // anew clears the mark, so the completion after it runs with a fresh service
-// call (RFC 8881 section 18.51.3; RFC 21 section 3.1). The row is cacheable,
+// call (RFC 8881 section 18.51.3; RFC 21 section 5.4). The row is cacheable,
 // so the client's retry of its first completion is answered from the slot and
 // never reaches this member again (RFC 8881 section 18.51.4).
 func TestReclaimCompleteIsAnsweredCompleteAlreadyOnASecond(t *testing.T) {
@@ -326,33 +324,6 @@ func reclaimAsync(run func() error) <-chan error {
 	return done
 }
 
-// heldRenew is a service whose Renew waits for the test and then answers st,
-// the status a renewal that read the service before a completion would carry:
-// every other call goes to the service it wraps.
-type heldRenew struct {
-	vfs.Service
-
-	st      vfs.ClientStatus
-	reached chan struct{}
-	release chan struct{}
-	once    sync.Once
-}
-
-func (w *heldRenew) Renew(
-	ctx context.Context,
-	_ vfs.Call,
-	_ vfs.ClientID,
-) (vfs.ClientStatus, error) {
-	w.once.Do(func() { close(w.reached) })
-
-	select {
-	case <-w.release:
-	case <-ctx.Done():
-	}
-
-	return w.st, nil
-}
-
 // reclaimDuring runs the scenario of a renewal landing while a completion's
 // service call is out, and answers the node as the completion left it: instance
 // one was shown and its completion is held; a renewal past the interval then
@@ -407,7 +378,7 @@ func reclaimDuring(t *testing.T) *seqNode {
 // the call's to end: the call named instance one alone, so the instance the
 // renewal showed meanwhile is still the client's to complete, its next SEQUENCE
 // still carries the reclaim bit and the completion after names it (RFC 21
-// section 3.1; RFC 8881 section 18.51.3).
+// section 5.4; RFC 8881 section 18.51.3).
 func TestReclaimCompleteKeepsAnInstanceShownDuringItsCall(t *testing.T) {
 	s := reclaimDuring(t)
 
@@ -436,7 +407,7 @@ func TestReclaimCompleteKeepsAnInstanceShownDuringItsCall(t *testing.T) {
 // The status the completion leaves kept no longer lists the instance it ended,
 // so a sibling session served that status within the interval is shown the
 // instance still owed and not the one ended, and its completion names that one
-// alone (RFC 21 section 3.1).
+// alone (RFC 21 section 5.4).
 func TestReclaimCompleteLeavesTheEndedInstanceOutOfWhatItKept(t *testing.T) {
 	s := reclaimDuring(t)
 	second := reclaimSecond(t, s)
@@ -463,7 +434,7 @@ func TestReclaimCompleteLeavesTheEndedInstanceOutOfWhatItKept(t *testing.T) {
 // A renewal that read the service before a completion was accepted and settles
 // after it shows the instance the completion ended: it is dropped, so the
 // client is not told to reclaim an instance it completed, and its next
-// completion is still answered already complete (RFC 21 section 3.1; RFC 8881
+// completion is still answered already complete (RFC 21 section 5.4; RFC 8881
 // section 18.51.3).
 func TestReclaimCompleteOutlivesARenewalThatSettlesAfterIt(t *testing.T) {
 	one := vfs.GraceRef{Instance: 1}
@@ -475,13 +446,10 @@ func TestReclaimCompleteOutlivesARenewalThatSettlesAfterIt(t *testing.T) {
 	s.rn.Faults.AnswerRenew(reclaimShown(one))
 	reclaimSequence(t, s, s.sess, 1)
 
-	w := &heldRenew{
-		Service: s.h.VFS,
-		st:      reclaimShown(one),
-		reached: make(chan struct{}),
-		release: make(chan struct{}),
-	}
-	s.h.VFS = w
+	// the renewal read the service before the completion: it is held, and
+	// settles with the status that shows the instance after it.
+	hold := s.rn.Faults.Hold(vfs.OpRenew)
+	hold.AnswerRenew(reclaimShown(one))
 
 	// one renewal interval: the next SEQUENCE claims a renewal and holds it.
 	clk.advance(10 * time.Second)
@@ -498,19 +466,15 @@ func TestReclaimCompleteOutlivesARenewalThatSettlesAfterIt(t *testing.T) {
 		flags <- answer{f, err}
 	}()
 
-	select {
-	case <-w.reached:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the renewal never arrived")
-	}
+	waitReached(t, hold)
 
 	if err := reclaimDirect(t, s, s.sess)(); err != nil {
-		close(w.release)
+		hold.Release()
 
 		t.Fatalf("the completion answered %v, want NFS4_OK", err)
 	}
 
-	close(w.release)
+	hold.Release()
 
 	select {
 	case got := <-flags:
@@ -543,8 +507,6 @@ func TestReclaimCompleteOutlivesARenewalThatSettlesAfterIt(t *testing.T) {
 	// the dropped instance was never shown to the session: a renewal past the
 	// interval that reports a new instance two makes a completion naming two
 	// alone, not the instance the late renewal carried.
-	s.h.VFS = w.Service
-
 	clk.advance(10 * time.Second)
 	s.rn.Faults.AnswerRenew(reclaimShown(vfs.GraceRef{Instance: 2}))
 	reclaimSequence(t, s, s.sess, 4)
@@ -563,7 +525,7 @@ func TestReclaimCompleteOutlivesARenewalThatSettlesAfterIt(t *testing.T) {
 // session's SEQUENCE and its completion leaves that instance the client's to
 // complete: the completion names what its own session was shown (instance
 // one), the reclaim bit stays on the next SEQUENCE, and the sibling, shown
-// both, completes them with NFS4_OK, not already complete (RFC 21 section 3.1;
+// both, completes them with NFS4_OK, not already complete (RFC 21 section 5.4;
 // RFC 8881 section 18.51.4).
 func TestReclaimCompleteLeavesASiblingsNewInstanceToItsOwnCompletion(t *testing.T) {
 	one := vfs.GraceRef{Instance: 1}

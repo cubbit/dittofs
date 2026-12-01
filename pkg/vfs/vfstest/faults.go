@@ -58,7 +58,8 @@ func (f *FaultService) AnswerRenew(st vfs.ClientStatus) {
 
 // Hold makes the next call of op wait until Release, or until its context
 // ends, and then pass through to inner, which answers it as it answers a
-// cancelled context in the latter case. A hold never released, on a call whose
+// cancelled context in the latter case, unless the hold's Fail or AnswerRenew
+// says what it answers instead. A hold never released, on a call whose
 // context never ends, keeps that call's goroutine: release it or end the
 // context before the test ends.
 func (f *FaultService) Hold(op vfs.Op) *Hold {
@@ -72,7 +73,22 @@ type Hold struct {
 	reached chan struct{}
 	release chan struct{}
 	once    sync.Once
+
+	// what the call answers once it stops waiting, set before Release or
+	// before the call's context ends: both are read after the wait.
+	err    error
+	answer *vfs.ClientStatus
 }
+
+// Fail makes the held call answer err, a non-nil error, once it stops waiting,
+// in inner's place. Call it before Release, or before the call's context ends.
+func (h *Hold) Fail(err error) { h.err = err }
+
+// AnswerRenew makes a held Renew answer st once it stops waiting, in inner's
+// place: the status a renewal that read the service before an event would
+// carry, settling after it. Call it before Release, or before the call's
+// context ends. It does nothing for a call of another method.
+func (h *Hold) AnswerRenew(st vfs.ClientStatus) { h.answer = &st }
 
 // Reached is closed once the held call has arrived and is waiting.
 func (h *Hold) Reached() <-chan struct{} { return h.reached }
@@ -114,7 +130,7 @@ func (f *FaultService) at(ctx context.Context, op vfs.Op) error {
 		case <-a.hold.release:
 		case <-ctx.Done():
 		}
-		return nil
+		return a.hold.err
 	}
 	return a.err
 }
@@ -194,6 +210,13 @@ func (f *FaultService) Renew(ctx context.Context, c vfs.Call, cl vfs.ClientID) (
 		select {
 		case <-a.hold.release:
 		case <-ctx.Done():
+		}
+
+		switch {
+		case a.hold.err != nil:
+			return vfs.ClientStatus{}, a.hold.err
+		case a.hold.answer != nil:
+			return *a.hold.answer, nil
 		}
 	}
 	return f.inner.Renew(ctx, c, cl)

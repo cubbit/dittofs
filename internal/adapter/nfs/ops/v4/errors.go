@@ -207,8 +207,13 @@ func memberErrors() *core.ErrorTable {
 			Err:    &vfs.StateError{Kind: vfs.StateClientInUse},
 			Status: core.Status(wire.NFS4ErrClientIDInUse),
 		},
+		// RECLAIM_COMPLETE alone: RFC 21 section 11.5 answers NotYours
+		// NFS4ERR_BAD_STATEID (NFS4ERR_ACCESS for NFSv4.0 READ, WRITE and
+		// SETATTR) on the other members, and RFC 8881's error table lists
+		// NFS4ERR_WRONG_CRED for this one.
 		core.ErrorRow{
 			Err:    &vfs.StateError{Kind: vfs.StateNotYours},
+			Ops:    []uint32{opReclaimComplete},
 			Status: core.Status(wire.NFS4ErrWrongCred),
 		},
 		core.ErrorRow{

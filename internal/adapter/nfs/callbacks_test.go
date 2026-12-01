@@ -131,7 +131,7 @@ func TestRevokedLeaseExpiryEndsTheClientsSessions(t *testing.T) {
 // A SEQUENCE a client sends after its lease expired is answered BADSESSION,
 // through the whole stack: the revocation the engine sent the node's callbacks
 // value ended the client's sessions, so no expired session is served, no
-// courtesy window (RFC 21 section 3.1). The test wires the stack the way
+// courtesy window (RFC 21 section 5.1). The test wires the stack the way
 // nfs.New does, without the checks that constructor runs on the dependencies
 // it is given: the handlers, the tables built on them, and the protocol over
 // a server the socket serves.

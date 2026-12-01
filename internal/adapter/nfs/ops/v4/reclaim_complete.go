@@ -9,7 +9,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// reclaimCompleteArgs is RECLAIM_COMPLETE4args (RFC 8881 section 18.51.2).
+// reclaimCompleteArgs is RECLAIM_COMPLETE4args (RFC 8881 section 18.51.1).
 type reclaimCompleteArgs struct {
 	OneFS bool // rca_one_fs: the completion is one file system's, not all of them
 }
@@ -19,7 +19,7 @@ type reclaimCompleteArgs struct {
 type reclaimCompleteRes struct{}
 
 // ReclaimComplete answers RECLAIM_COMPLETE (RFC 8881 section 18.51; RFC 21
-// section 3.1): the client tells the node it has reclaimed every open and lock
+// section 5.4): the client tells the node it has reclaimed every open and lock
 // it means to, so the grace instances its session's replies showed are the
 // service's to end, in the one mutating call this member makes. The call names
 // the session the SEQUENCE before it set on the request, so only that
