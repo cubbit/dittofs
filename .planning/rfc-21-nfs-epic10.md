@@ -334,7 +334,7 @@ so that subtasks and tests can cite them.
   one, whose back channel starts with fresh slots; a `Bind` to it answers `ErrChannelSilent`, and
   E8's `BIND_CONN_TO_SESSION` and `BACKCHANNEL_CTL` then skip `Connect`'s re-registration (T10.6), so
   `Reach.Down` stays set rather than flapping up and down with each re-bind.
-- **D5. Where `SEQUENCE` reads `Reach.Down`. Decided** (Q2, its recommended option (b), by Lucian on 30 Nov 2026 under Marco's agreement to each epic's recommended option; batch two's RFC 17 pull request adds `ChannelDown` to RFC 14 §11.3's `ClientStatus` and RFC 17 §3.2's paragraph; RFC 21 §3.4's sentence goes in batch two's RFC 21 pull request). `ClientStatus` has no
+- **D5. Where `SEQUENCE` reads `Reach.Down`. Decided** (Q2, its recommended option (b), by Lucian on 30 Nov 2026 under Marco's agreement to each epic's recommended option; batch two's RFC 17 pull request adds `ChannelDown` to RFC 14 §11.3's `ClientStatus` and RFC 17 §3.2's paragraph; RFC 21 §3.4's sentence is in batch two's RFC 21 pull request). `ClientStatus` has no
   field for it, so `Renew` does not report it. Recommended: `ClientStatus` gains `ChannelDown`, which
   `Renew` reports from what open state already holds in memory (`known[c].down`, set by `setReach`,
   the same value the grant offer reads), so it costs no read. E8's renewal step, which calls `Renew`
@@ -1049,8 +1049,8 @@ recommended option is written in place above.
     refresh from the record in the cluster row (D5).
   - Under (a) or (b) `SEQUENCE` answers from a cached copy, and RFC 21 §11.4 ends "the adapter reads
     the record through the service on every decision that needs it and never answers from a copy it
-    holds", so either needs a sentence in RFC 21 §3.4, in the same RFC 21 pull request as Q3's:
-    under (a), the flag up to one renewal interval stale from another node; under (b), the flag
+    holds", so either needs a sentence in RFC 21 §3.4, which batch two's RFC 21 pull request writes
+    for (b): under (a), the flag up to one renewal interval stale from another node; under (b), the flag
     this node's own knowledge, another node's report left to the cluster's parts.
   - (c) `SEQUENCE` reads `Record` every time: exact and within RFC 21 §11.4 as written, one store
     read per compound.
@@ -1073,10 +1073,10 @@ recommended option is written in place above.
   only after the anonymous authorisation RFC 17 §3.1's `Delegated` reference takes, so the adapter
   answers `NFS4ERR_ACCESS`, from whichever check refuses first. RFC 21 §13's "§5.2 delegation
   stateid" row has bob `WRITE` under a read delegation and asserts `NFS4ERR_ACCESS`, which a server
-  checking the mode first answers `NFS4ERR_OPENMODE`; the row is amended to bob's `WRITE` under a
-  write delegation, with alice's under the read one `NFS4ERR_OPENMODE` as its own step, in batch
-  two's one RFC 21 pull request. E16's R65 asserts the RFC row as written, citing this section, and
-  changes with it.
+  checking the mode first answers `NFS4ERR_OPENMODE`; batch two's one RFC 21 pull request amends the
+  row to bob's `WRITE` under a write delegation, with alice's under the read one `NFS4ERR_OPENMODE`
+  as its own step, and E16's R65, which asserts the RFC row as written, changes with it in the same
+  pull request.
   - (a) **Recommended:** RFC 17 §3.1 amended so a `Delegated` reference to a read grant is refused a
     write (`Write`, and `SetAttr` of the size) before the anonymous authorisation, with a state error
     of its own from `checks.go`, distinct from `ErrAccess`, that the adapter maps to
@@ -1126,8 +1126,8 @@ Gaps, not questions:
 6. **nfstest's `delegation` module under NFSv4.0** asserts a delegation is granted whatever the
    version (`nfstest_delegation`), and `test/nfs-mount/nfstest/tests.txt` runs it with the `v4.0`
    mount options, so the whole cell fails by RFC 21 §5.3's decision, which §13 lists only for
-   pynfs's `DELEG*`. §13's row widens to "pynfs `nfs4.0` delegation tests (`DELEG*`) and nfstest's
-   `delegation` module under NFSv4.0", in batch two's one RFC 21 pull request; E15, which rewrites the
+   pynfs's `DELEG*`. Batch two's one RFC 21 pull request widens §13's row to "pynfs `nfs4.0`
+   delegation tests (`DELEG*`) and nfstest's `delegation` module under NFSv4.0"; E15, which rewrites the
    suite's known failures, lists the cell under it. Dropping `v4.0` from `tests.txt` instead would
    hide the decision rather than record it.
 
@@ -1156,7 +1156,8 @@ Which pull request carries which RFC amendment: Q1's RFC 17 §3.2 `RecallGrant`,
 `CachingGrant.Share`, is in batch two's one RFC 17 pull request, with E9's D1, E11's Q1 and E12's D1,
 opened before E9's PR 1; T10.3's `pkg/vfs` change waits for it (rule 11). Q2's option (b) put
 `ChannelDown` in RFC 14 §11.3 and RFC 17 §3.2 in that same pull request, and Q4's option (a) its
-RFC 17 §3.1 sentence, `StateError` `OpenMode`, with RFC 14 §11.3's `ErrOpenMode`. Q3's RFC 21 §5.3
-sentence goes in batch two's one RFC 21 pull request, with Q2's sentence on the flag's staleness;
-Q4's amended §13 row, gap 6's widened §13 row and, under Q5 (a), Q5's row go in the same RFC 21 pull
-request, with the §11.5 row mapping `OpenMode` to `NFS4ERR_OPENMODE`.
+RFC 17 §3.1 sentence, `StateError` `OpenMode`, with RFC 14 §11.3's `ErrOpenMode`. Batch two's one
+RFC 21 pull request carries Q2's RFC 21 §3.4 sentence on the flag's staleness, Q4's amended §13 row
+with the §11.5 row mapping `OpenMode` to `NFS4ERR_OPENMODE`, and gap 6's widened §13 row. Q3's
+RFC 21 §5.3 sentence and, under Q5 (a), Q5's §13 row are not in it: both questions are still
+pending.
