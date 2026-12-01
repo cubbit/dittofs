@@ -108,13 +108,16 @@ type injected struct {
 // effect; a probe's Fails and Holds act in injection order, so a Hold injected
 // before a Fail holds the probe and then fails it; Cuts wrap the body in
 // injection order, and Flips, Holds and Links act on the body as it is read;
-// a Lose acts only on a put the store stored. Only put, get and health are matched: every other call
-// passes through, and a call to a closed store reaches the store, which
-// refuses it before any fault. A rule counts every call it matches, one an
-// earlier effect or the store ends included, so a Count can be used up
-// without taking effect. When runs under the wrapper's lock and must not call
-// the wrapper; two calls entering together may both pass a When on the load
-// before either reaches the store.
+// a Lose acts only on a put the store stored. Only put, get and health are
+// matched: every other call passes through. A call to a closed store, a put
+// or a put probe while the wrapper is read-only, a put with no body, a
+// negative size or a checksum of the wrong length, and a get of a range of no
+// bytes or one starting before the block are refused before any fault, as
+// before any request, and no rule counts them. A rule counts every other call
+// it matches, one an earlier effect or the store ends included, so a Count can
+// be used up without taking effect. When runs under the wrapper's lock and
+// must not call the wrapper; two calls entering together may both pass a When
+// on the load before either reaches the store.
 //
 // decision: Inject panics, naming the effect and the operation, when r.Op
 // names an operation e cannot apply to (Lose on a get, Cut on a probe, Hold at
@@ -206,6 +209,12 @@ func failed(effs []Effect) error {
 }
 
 func (w *Wrapper) put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
+	// A put the store refuses before reading its body is refused before any
+	// fault, as before any byte is sent.
+	if w.s.refusePut(body, size, sum) != nil {
+		return w.s.Put(ctx, name, body, size, sum)
+	}
+
 	effs := w.fire(Match{Op: "put", Dir: remote.DirPut, Name: name}, remote.Range{})
 	if err := failed(effs); err != nil {
 		return err
@@ -235,8 +244,9 @@ func (w *Wrapper) put(ctx context.Context, name remote.Name, body io.Reader, siz
 }
 
 func (w *Wrapper) get(ctx context.Context, name remote.Name, r remote.Range) (io.ReadCloser, remote.StoredSum, error) {
-	// A closed store refuses before any fault, and records the call.
-	if w.s.closed.Load() {
+	// A closed store, and a range of no bytes, refuse before any fault, as
+	// before any request, and record the call.
+	if w.s.closed.Load() || emptyRange(r) {
 		return w.s.Get(ctx, name, r)
 	}
 

@@ -4,7 +4,6 @@ package s3
 
 import (
 	"bytes"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -39,8 +38,8 @@ func faulted(t *testing.T, effect s3fault.Effect) (*s3.Client, *s3fault.Bucket) 
 		t.Fatalf("PutObject blocks/00: %v", err)
 	}
 
-	endpoint, roots := s3fault.LocalStack(t)
-	tr := s3fault.New(&http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}, nil)
+	endpoint, transport := s3fault.LocalStack(t)
+	tr := s3fault.New(transport(), nil)
 	tr.Inject(s3fault.Rule{}, effect)
 
 	return s3.New(s3.Options{

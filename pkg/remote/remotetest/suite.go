@@ -108,9 +108,11 @@ func Run(t *testing.T, open func(t *testing.T) Subject) {
 		fn   func(*testing.T, Subject)
 	}{
 		{"PutThenGet", testPutThenGet},
+		{"PutNoBody", testPutNoBody},
 		{"GetRanges", testGetRanges},
 		{"GetAbsent", testGetAbsent},
 		{"GetEmptyRange", testGetEmptyRange},
+		{"ReadAfterBodyClose", testReadAfterBodyClose},
 		{"AfterClose", testAfterClose},
 		{"DeleteTwice", testDeleteTwice},
 		{"DeleteBatch", testDeleteBatch},
@@ -224,6 +226,34 @@ func testPutThenGet(t *testing.T, sub Subject) {
 	}
 }
 
+// nilReader reads as an empty stream even through a nil pointer, so a typed
+// nil of it is a body a store can read without failing.
+type nilReader struct{}
+
+func (*nilReader) Read([]byte) (int, error) { return 0, io.EOF }
+
+// A put with no body, a nil interface or a typed nil, is ErrInvalid, of any
+// size, and stores nothing.
+func testPutNoBody(t *testing.T, sub Subject) {
+	n := name("put-no-body")
+
+	for _, size := range []int64{0, 16} {
+		body := block("put-no-body", int(size))
+		for _, nb := range []struct {
+			what string
+			r    io.Reader
+		}{{"no body", nil}, {"a typed nil body", (*nilReader)(nil)}} {
+			if err := sub.Store.Put(t.Context(), n, nb.r, size, sum(t, sub.Store.Checksum(), body)); !only(err, remote.ErrInvalid) {
+				t.Errorf("Put of %d bytes with %s: error %v, want ErrInvalid and no other sentinel", size, nb.what, err)
+			}
+		}
+	}
+
+	if got, err := get(t, sub.Store, n, remote.Range{}); !only(err, remote.ErrNotFound) {
+		t.Errorf("Get after Puts with no body: %d bytes and error %v, want ErrNotFound and no other sentinel", len(got), err)
+	}
+}
+
 // A get of each range inside the block returns exactly its bytes; a range
 // that extends past the end, or starts at or past it, is ErrInvalid, never
 // fewer bytes.
@@ -276,16 +306,67 @@ func testGetAbsent(t *testing.T, sub Subject) {
 	}
 }
 
-// A range of no bytes other than the zero Range is ErrInvalid, never the
-// whole block or nothing.
+// A range of no bytes other than the zero Range, or one starting before the
+// block, is ErrInvalid, never the whole block or nothing. It is refused before
+// any request, so it is ErrInvalid for a name never put too, and under a
+// context already ended.
 func testGetEmptyRange(t *testing.T, sub Subject) {
 	n := name("get-empty-range")
 	put(t, sub.Store, n, block("get-empty-range", 16))
 
-	for _, r := range []remote.Range{{Off: 1}, {Off: 15}, {Off: 16}, {Off: 1, Len: -1}} {
+	for _, r := range []remote.Range{{Off: 1}, {Off: 15}, {Off: 16}, {Off: 1, Len: -1}, {Off: -1, Len: 1}} {
 		got, err := get(t, sub.Store, n, r)
 		if !only(err, remote.ErrInvalid) {
 			t.Errorf("Get of %+v of a 16-byte block: %d bytes and error %v, want ErrInvalid and no other sentinel", r, len(got), err)
+		}
+	}
+
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for _, c := range []struct {
+		what string
+		ctx  context.Context
+		n    remote.Name
+	}{
+		{"of a name never put", t.Context(), name("get-empty-range-absent")},
+		{"under an ended context", ended, n},
+	} {
+		for _, r := range []remote.Range{{Off: 1}, {Off: -1, Len: 1}} {
+			body, _, err := sub.Store.Get(c.ctx, c.n, r)
+			if body != nil {
+				_ = body.Close()
+			}
+
+			if !only(err, remote.ErrInvalid) || errors.Is(err, context.Canceled) {
+				t.Errorf("Get of %+v %s: error %v, want ErrInvalid alone, refused before any request", r, c.what, err)
+			}
+		}
+	}
+}
+
+// A get's body yields no byte once it is closed: a Read after Close is
+// ErrInvalid.
+func testReadAfterBodyClose(t *testing.T, sub Subject) {
+	n := name("read-after-body-close")
+	put(t, sub.Store, n, block("read-after-body-close", 64))
+
+	for _, r := range []remote.Range{{}, {Off: 8, Len: 32}} {
+		body, _, err := sub.Store.Get(t.Context(), n, r)
+		if err != nil {
+			t.Fatalf("Get of %+v of a 64-byte block: %v", r, err)
+		}
+
+		if _, err := io.ReadFull(body, make([]byte, 1)); err != nil {
+			t.Fatalf("first Read of the body of %+v: %v", r, err)
+		}
+
+		if err := body.Close(); err != nil {
+			t.Fatalf("Close of the body of %+v: %v", r, err)
+		}
+
+		if k, err := body.Read(make([]byte, 16)); k != 0 || !only(err, remote.ErrInvalid) {
+			t.Errorf("Read of the body of %+v after its Close: %d bytes and error %v, want 0 bytes and ErrInvalid and no other sentinel", r, k, err)
 		}
 	}
 }

@@ -467,12 +467,13 @@ wait
 // env keeps a child off the user's own directories and away from a
 // DITTOFS_ variable set for the developer's server: every home and profile
 // directory points under the fixture's home, and the passphrase is the only
-// DITTOFS_ variable left.
+// DITTOFS_ variable left; a credential only dt's services read is withheld.
 func TestEnvIsolates(t *testing.T) {
 	for k, v := range map[string]string{
 		"HOME": "/home/dev", "XDG_STATE_HOME": "/home/dev/.local/state", "XDG_CONFIG_HOME": "/home/dev/.config",
 		"LOCALAPPDATA": `C:\\Users\\dev\\AppData\\Local`, "APPDATA": `C:\\Users\\dev\\AppData\\Roaming`,
 		"USERPROFILE": `C:\\Users\\dev`, "DITTOFS_API_LISTEN": "0.0.0.0:80",
+		"LOCALSTACK_AUTH_TOKEN": "withheld", "LOCALSTACK_API_KEY": "withheld",
 	} {
 		t.Setenv(k, v)
 	}
@@ -493,6 +494,11 @@ func TestEnvIsolates(t *testing.T) {
 	for k, v := range got {
 		if strings.HasPrefix(k, "DITTOFS_") && k != "DITTOFS_ENCRYPTION_PASSPHRASE" {
 			t.Errorf("env keeps %s=%s, want no DITTOFS_ variable but the passphrase", k, v)
+		}
+	}
+	for _, k := range []string{"LOCALSTACK_AUTH_TOKEN", "LOCALSTACK_API_KEY"} {
+		if v, ok := got[k]; ok {
+			t.Errorf("env keeps %s=%s, want a service credential withheld from the server", k, v)
 		}
 	}
 	if got["DITTOFS_ENCRYPTION_PASSPHRASE"] != "p" {

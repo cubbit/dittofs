@@ -189,6 +189,93 @@ func TestSetattrVector(t *testing.T) {
 	}
 }
 
+// knfsd's captured CREATE call decodes to its directory's handle, the name
+// nfs3-file and an UNCHECKED createhow3 setting mode 0644 and size 0, and
+// the reply's handle, the new file's attributes and the directory's wcc_data
+// encode to the reply's bytes past the RPC header and status (frames 39 and
+// 40 of the nfs3 reference capture): CREATE3resok laid out as the reference
+// server lays it, the directory's before present, which this server drops.
+func TestCreateAgainstKnfsd(t *testing.T) {
+	b := args(t, "knfsd-nfs3-nfs3-create-call")
+	var a create3Args
+	if n, err := a.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+		t.Fatalf("the captured call decoded %d of %d bytes: %v", n, len(b), err)
+	}
+	want := create3Args{
+		Where: diropargs3{Dir: nfsFH3{Data: []byte{1, 0, 1, 0, 0x92, 0x10, 0, 0}}, Name: []byte("nfs3-file")},
+		How:   createhow3{Mode: createUnchecked, Unchecked: sattr3{Mode: &setUint32{Value: 0o644}, Size: &setUint64{Value: 0}}},
+	}
+	if !reflect.DeepEqual(a, want) {
+		t.Errorf("the captured call decoded as %+v, want %+v", a, want)
+	}
+	file := vfs.File{
+		Type: vfs.TypeRegular, Mode: 0o644, Nlink: 1, Share: knfsdDir.Share, Number: 0x83,
+		Access: time.Unix(0x6b0700f3, 0x0f1d27ca),
+		Modify: time.Unix(0x6b0700f3, 0x0f1d27ca),
+		Change: time.Unix(0x6b0700f3, 0x0f1d27ca),
+	}
+	dir := knfsdDir
+	dir.Size = 0x17
+	dir.Modify = time.Unix(0x6b0700f3, 0x0f1d27ca)
+	dir.Change = dir.Modify
+	fa, da := newFattr3(file, 0, 0), newFattr3(dir, 0, 0)
+	res := diropres3{
+		Ok: &diropres3Ok{Obj: &nfsFH3{Data: []byte{1, 0, 1, 0x81, 0x92, 0x10, 0, 0, 0x83, 0, 0, 0, 0, 0, 0, 0, 0x45, 0x22, 0xf9, 0x2a}}, ObjAttributes: &fa},
+		DirWcc: wccData{
+			Before: &wccAttr{Size: 6, Mtime: time3(knfsdDir.Modify), Ctime: time3(knfsdDir.Change)},
+			After:  &da,
+		},
+	}
+	var out resources.Buf
+	if err := res.EncodeWire(wire.VersNFS3, &out); err != nil {
+		t.Fatal(err)
+	}
+	if reply := vector(t, "knfsd-nfs3-nfs3-create-reply")[28:]; !bytes.Equal(out.B, reply) {
+		t.Errorf("the reply encodes to\n%x\nknfsd answered\n%x", out.B, reply)
+	}
+}
+
+// The create vectors written from RFC 1813 decode to what they were written
+// with, every byte taken: an EXCLUSIVE CREATE's verifier, a MKDIR's mode, a
+// SYMLINK's target and a MKNOD's character device numbers; a createmode3
+// past EXCLUSIVE decodes to no value, so the call is GARBAGE_ARGS.
+func TestCreateVectors(t *testing.T) {
+	dir := nfsFH3{Data: []byte{1, 0, 1, 0, 0x92, 0x10, 0, 0}}
+	for _, c := range []struct {
+		name      string
+		got, want codec
+	}{
+		{"rfc-nfs3-create-call", &create3Args{}, &create3Args{
+			Where: diropargs3{Dir: dir, Name: []byte("nfs3-excl")},
+			How:   createhow3{Mode: createExclusive, Verf: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}},
+		}},
+		{"rfc-nfs3-mkdir-call", &mkdir3Args{}, &mkdir3Args{
+			Where: diropargs3{Dir: dir, Name: []byte("nfs3-dir")}, Attributes: sattr3{Mode: &setUint32{Value: 0o755}},
+		}},
+		{"rfc-nfs3-symlink-call", &symlink3Args{}, &symlink3Args{
+			Where: diropargs3{Dir: dir, Name: []byte("nfs3-link")}, Symlink: symlinkdata3{SymlinkData: []byte("nfs3-file")},
+		}},
+		{"rfc-nfs3-mknod-call", &mknod3Args{}, &mknod3Args{
+			Where: diropargs3{Dir: dir, Name: []byte("nfs3-chr")},
+			What:  mknoddata3{Type: nf3Chr, Chr: devicedata3{DevAttributes: sattr3{Mode: &setUint32{Value: 0o600}}, Spec: specdata3{Specdata1: 7, Specdata2: 9}}},
+		}},
+	} {
+		b := args(t, c.name)
+		if n, err := c.got.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+			t.Errorf("%s decoded %d of %d bytes: %v", c.name, n, len(b), err)
+			continue
+		}
+		if !reflect.DeepEqual(c.got, c.want) {
+			t.Errorf("%s decoded as %+v, want %+v", c.name, c.got, c.want)
+		}
+	}
+	bad := bytes.Clone(args(t, "rfc-nfs3-create-call"))
+	bad[len(bad)-8-1] = 3 // the createmode3, ahead of the verifier
+	if _, err := new(create3Args).DecodeWire(bad, wire.VersNFS3); err == nil {
+		t.Errorf("a createmode3 of 3 decoded")
+	}
+}
+
 // GETATTR's arguments decode, and its reply encodes into a buffer with room,
 // with no allocation (RFC 20 section 6.10).
 func TestGetattrCodecAllocatesNothing(t *testing.T) {

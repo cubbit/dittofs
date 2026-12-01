@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"slices"
 	"sync"
@@ -354,6 +355,88 @@ func TestANameChangeAnswersItsDirectoriesWCC(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// An unchecked create of a name holding a regular file answers that file,
+// its size set to the one asked and nothing else of it changed, and the
+// directory unchanged; of a name holding a directory ErrExist; of a new name
+// a new file. Unchecked with another kind, or with a verifier, is ErrInvalid.
+func TestAnUncheckedCreateAnswersARegularFileThere(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	f := n.create(t, n.admin, n.fs.Root, "f", vfs.CreateRegular)
+	_, err := n.SetAttr(ctx, n.admin, vfs.Target{H: f.Handle}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(5)})
+	n.must(t, err)
+	n.create(t, n.admin, n.fs.Root, "d", vfs.CreateDir)
+	unchecked := vfs.CreateArgs{Kind: vfs.CreateRegular, Unchecked: true, Attrs: entity.Attrs{}.WithMode(0o600).WithSize(0)}
+
+	r, err := n.Create(ctx, n.admin, n.fs.Root, []byte("f"), unchecked)
+	n.must(t, err)
+	if !bytes.Equal(r.Handle, f.Handle) {
+		t.Errorf("an unchecked create of f answered handle %x, want f's %x", r.Handle, f.Handle)
+	}
+	if r.File.Size != 0 || r.File.Mode&0o777 != 0o755 {
+		t.Errorf("an unchecked create of f answered size %d and mode %o, want 0 and 755, its size alone set", r.File.Size, r.File.Mode&0o777)
+	}
+	if r.Dir.Before == nil || r.Dir.After.Version != r.Dir.Before.Version {
+		t.Errorf("an unchecked create of f answered the directory %+v, want it unchanged", r.Dir)
+	}
+
+	if _, err := n.Create(ctx, n.admin, n.fs.Root, []byte("d"), unchecked); !errors.Is(err, vfs.ErrExist) {
+		t.Errorf("an unchecked create of a directory's name: %v, want ErrExist", err)
+	}
+	r, err = n.Create(ctx, n.admin, n.fs.Root, []byte("g"), unchecked)
+	n.must(t, err)
+	if bytes.Equal(r.Handle, f.Handle) || r.File.Mode&0o777 != 0o600 {
+		t.Errorf("an unchecked create of a new name answered handle %x and mode %o, want a new file of mode 600", r.Handle, r.File.Mode&0o777)
+	}
+
+	for _, ca := range []vfs.CreateArgs{
+		{Kind: vfs.CreateDir, Unchecked: true},
+		{Kind: vfs.CreateRegular, Unchecked: true, Verifier: &[8]byte{1}},
+	} {
+		if _, err := n.Create(ctx, n.admin, n.fs.Root, []byte("f"), ca); !errors.Is(err, vfs.ErrInvalid) {
+			t.Errorf("an unchecked create of kind %d with verifier %v: %v, want ErrInvalid", ca.Kind, ca.Verifier, err)
+		}
+	}
+}
+
+// A character or block device is made only for a privileged caller: an
+// unprivileged one who may add to the directory is refused ErrPerm and
+// nothing is named, while a FIFO and a socket need only the add right.
+func TestADeviceIsMadeOnlyForAPrivilegedCaller(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	alice := proven(n.user(t, "alice", "", n.share, entity.AccessReadWrite).Principal, inLab)
+	r, err := n.Create(ctx, n.admin, n.fs.Root, []byte("open"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(0o777)})
+	n.must(t, err)
+	dir := r.Handle
+	for _, k := range []vfs.CreateKind{vfs.CreateChar, vfs.CreateBlock} {
+		name := []byte(fmt.Sprintf("dev%d", k))
+		ca := vfs.CreateArgs{Kind: k, Attrs: entity.Attrs{}.WithMode(0o666), Dev: 1<<32 | 3}
+		if _, err := n.Create(ctx, alice, dir, name, ca); !errors.Is(err, vfs.ErrPerm) {
+			t.Errorf("an unprivileged create of kind %d: %v, want ErrPerm", k, err)
+		}
+		if _, _, err := n.Lookup(ctx, n.admin, dir, name); !errors.Is(err, vfs.ErrNotFound) {
+			t.Errorf("after a refused create of kind %d, Lookup of its name: %v, want ErrNotFound", k, err)
+		}
+		r, err := n.Create(ctx, n.admin, dir, name, ca)
+		n.must(t, err)
+		if r.File.Device != (entity.DeviceID{Major: 1, Minor: 3}) {
+			t.Errorf("a privileged create of kind %d made device %+v, want 1:3", k, r.File.Device)
+		}
+	}
+	for _, k := range []vfs.CreateKind{vfs.CreateFifo, vfs.CreateSocket} {
+		n.create(t, alice, dir, fmt.Sprintf("special%d", k), k)
+	}
+}
+
+// A symlink with no target is ErrInvalid, refused before the store.
+func TestASymlinkWithNoTargetIsInvalid(t *testing.T) {
+	n := newNames(t)
+	if _, err := n.Create(t.Context(), n.admin, n.fs.Root, []byte("link"), vfs.CreateArgs{Kind: vfs.CreateSymlink}); !errors.Is(err, vfs.ErrInvalid) {
+		t.Errorf("a symlink with no target: %v, want ErrInvalid", err)
 	}
 }
 
