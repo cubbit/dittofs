@@ -121,6 +121,9 @@ func (discardSeries) Encoded(bool, int, int, time.Duration) {}
 func (discardSeries) Decoded(int, int, time.Duration)       {}
 func (discardSeries) DecodeFailed(chain.FailureReason)      {}
 
+// testStore is the scope ID of the remote store every test's provider serves.
+var testStore = [16]byte{0xd1, 0x77, 0x0f}
+
 // writerFixture is a provider of cfg over records and buckets.
 type writerFixture struct {
 	p       *Provider
@@ -631,9 +634,6 @@ func TestNewNeedsKeysObjects(t *testing.T) {
 		t.Errorf("New without KeysObjects = %v, want it refused naming KeysObjects", err)
 	}
 }
-
-// testStore is the scope ID of the remote store every test's provider serves.
-var testStore = [16]byte{0xd1, 0x77, 0x0f}
 
 // New refuses Deps without the remote store's scope ID, since a walk of the
 // namespaces under a zero one would find none of them. A New that accepts a
@@ -1203,7 +1203,7 @@ func TestABucketFarAheadOfTheKeyLock(t *testing.T) {
 	} {
 		ctx := context.Background()
 		var log bytes.Buffer
-		f := newWriterFixture(t, keystest.NewRecords(), Deps{Logger: slog.New(slog.NewTextHandler(&log, nil))})
+		f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 		ns := entity.NewNamespaceID()
 		if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 			t.Fatalf("%s: CreateKeys: %v", tc.name, err)
@@ -1315,7 +1315,7 @@ func TestANewExportKeyWritesOverABucketFarAhead(t *testing.T) {
 	} {
 		ctx := context.Background()
 		var log bytes.Buffer
-		f := newWriterFixture(t, keystest.NewRecords(), Deps{Logger: slog.New(slog.NewTextHandler(&log, nil))})
+		f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 		ns := entity.NewNamespaceID()
 		if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 			t.Fatalf("%s: CreateKeys: %v", tc.name, err)
@@ -1370,7 +1370,7 @@ func TestAFailedRotationLeavesKeyWritesOpen(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -1411,8 +1411,8 @@ func TestConcurrentRotationsLeaveTheirObject(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	f := newWriterFixture(t, records, Deps{})
-	q, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	f := newWriterFixture(t, records, Deps{Store: testStore})
+	q, err := New(ctx, f.cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
 	if err != nil {
 		t.Fatalf("New of the second provider: %v", err)
 	}
@@ -1484,9 +1484,9 @@ func TestAWaitingPutYieldsToANewGeneration(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	f := newWriterFixture(t, records, Deps{})
+	f := newWriterFixture(t, records, Deps{Store: testStore})
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	x, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects, After: clock.After})
+	x, err := New(ctx, f.cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects, After: clock.After})
 	if err != nil {
 		t.Fatalf("New of the waiting provider: %v", err)
 	}

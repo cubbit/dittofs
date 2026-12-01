@@ -636,7 +636,7 @@ func (s dropsWraps) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
 func TestACustodyWrapCountMismatchIsRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ctx := context.Background()
 	in := []sealIn{{aad: []byte("a"), key: key32(1)}, {aad: []byte("b"), key: key32(2)}}
 	real := f.p.custody
@@ -660,7 +660,7 @@ func TestRotateDataKeyRefusesAKeyDestroyedMidWrite(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
