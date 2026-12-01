@@ -2,7 +2,7 @@
 // 21 section 11).
 package v3
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go lookup.go access.go readlink.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go lookup.go access.go readlink.go create.go mkdir.go symlink.go mknod.go
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -20,12 +20,18 @@ const (
 	procLookup   uint32 = 3
 	procAccess   uint32 = 4
 	procReadlink uint32 = 5
+	procCreate   uint32 = 8
+	procMkdir    uint32 = 9
+	procSymlink  uint32 = 10
+	procMknod    uint32 = 11
 )
 
 // Table is NFS version 3's table, labelled nfs3: its NULL, procedure 0, and
 // each procedure it serves. GETATTR is context, so it runs while draining;
 // SETATTR is kept by the duplicate-request cache, since a retransmitted
-// guarded change would otherwise find its own ctime and answer NOT_SYNC. A
+// guarded change would otherwise find its own ctime and answer NOT_SYNC, and
+// so are CREATE, MKDIR, SYMLINK and MKNOD, whose retransmission would find
+// its own file and answer NFS3ERR_EXIST. A
 // procedure the table lacks is answered PROC_UNAVAIL (RFC 5531 section 9).
 func Table(h *Handlers) *core.OpTable {
 	nullRow := core.Row[void, void](0, "NULL", core.NeedsNothing, null)
@@ -41,7 +47,18 @@ func Table(h *Handlers) *core.OpTable {
 		core.Hooks[access3Args]{Handle: func(a *access3Args) (vfs.Handle, bool) { return a.Object.handle() }})
 	readlink := core.Row[readlink3Args, readlink3Res](procReadlink, "READLINK", core.NeedsNothing, h.readlink,
 		core.Hooks[readlink3Args]{Handle: func(a *readlink3Args) (vfs.Handle, bool) { return a.Symlink.handle() }})
-	rows := []*core.Op{nullRow, getattr, setattr, lookup, access, readlink}
+	create := core.Row[create3Args, diropres3](procCreate, "CREATE", core.NeedsNothing, h.create,
+		core.Hooks[create3Args]{Handle: func(a *create3Args) (vfs.Handle, bool) { return a.Where.Dir.handle() }})
+	mkdir := core.Row[mkdir3Args, diropres3](procMkdir, "MKDIR", core.NeedsNothing, h.mkdir,
+		core.Hooks[mkdir3Args]{Handle: func(a *mkdir3Args) (vfs.Handle, bool) { return a.Where.Dir.handle() }})
+	symlink := core.Row[symlink3Args, diropres3](procSymlink, "SYMLINK", core.NeedsNothing, h.symlink,
+		core.Hooks[symlink3Args]{Handle: func(a *symlink3Args) (vfs.Handle, bool) { return a.Where.Dir.handle() }})
+	mknod := core.Row[mknod3Args, diropres3](procMknod, "MKNOD", core.NeedsNothing, h.mknod,
+		core.Hooks[mknod3Args]{Handle: func(a *mknod3Args) (vfs.Handle, bool) { return a.Where.Dir.handle() }})
+	for _, r := range []*core.Op{create, mkdir, symlink, mknod} {
+		r.Cacheable = true
+	}
+	rows := []*core.Op{nullRow, getattr, setattr, lookup, access, readlink, create, mkdir, symlink, mknod}
 	for _, r := range rows {
 		r.Versions = core.Range{First: wire.VersNFS3, Last: wire.VersNFS3}
 	}
