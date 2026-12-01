@@ -887,6 +887,9 @@ func TestARewrapRetryReadsTheGateAgain(t *testing.T) {
 }
 
 // joined is the errors err joins, or err alone when it joins none.
+//
+// It reads only a joiner at the top: a rotation returns errors.Join's result
+// as it is, unwrapped by nothing, which the len checks on it rely on.
 func joined(err error) []error {
 	if j, ok := err.(interface{ Unwrap() []error }); ok {
 		return j.Unwrap()
@@ -980,6 +983,10 @@ func badgerRotation(t *testing.T, specs ...nsSpec) (rotation, []entity.Namespace
 		if err := r.provider(t, configOf(sp.under, sp.retired, passes...)).CreateKeys(ctx, ns, sp.encrypts); err != nil {
 			t.Fatalf("CreateKeys of namespace %s: %v", ns, err)
 		}
+	}
+	// The tests count on the walk taking the namespaces in this order.
+	if got, err := s.KeyRecords().Namespaces(ctx, r.store); err != nil || !slices.Equal(got, nss) {
+		t.Fatalf("Namespaces = %v, %v; want %v, in ID order", got, err, nss)
 	}
 	return r, nss
 }
