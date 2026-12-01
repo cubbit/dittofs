@@ -117,8 +117,9 @@ start_dittofs() {
     # decision: the API binds every address, since a loopback listener serves plain HTTP and this
     # run signs in over TLS. The exposure is a TLS listener with the sign-in throttled, kept up for
     # the whole run though only setup_boot uses it. Name one interface here if the host ever
-    # gets a user that must not reach it. The metrics listener is off: nothing scrapes it, and
-    # its default port would be bound on this shared host.
+    # gets a user that must not reach it. The metrics listener takes a loopback port the kernel
+    # picks: nothing scrapes it, its default port may be held on this shared host, and "off"
+    # does not turn it off yet: the node's start binds it as an address and fails.
     cat >"$RUN/config.yaml" <<EOF
 logging: { level: info, format: text, output: stdout }
 metadata:
@@ -134,7 +135,7 @@ adapters:
 api:
   listen: ["0.0.0.0:$PORT_API"]
   tls: { cert_file: "$data/state/api-cert.pem", key_file: "$data/state/api-key.pem" }
-metrics: { listen: "off" }
+metrics: { listen: "127.0.0.1:0" }
 EOF
     # The first start installs: it runs in a network namespace of its own (setup_boot), where the
     # API's pair is written, the init recorded by its marker runs once, and the stores, the user,
