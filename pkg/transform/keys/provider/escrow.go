@@ -280,7 +280,7 @@ func (p *Provider) stillWrapping(ctx context.Context, dropped []*fileKey) error 
 	if len(dropped) == 0 {
 		return nil
 	}
-	return p.walk(ctx, func(ns entity.NamespaceID, rows []Row) error {
+	return p.walk(ctx, func(ns entity.NamespaceID, rows []Row, _ bool, _ error) error {
 		for _, row := range rows {
 			rec, live, err := liveWrap(ns, row)
 			if err != nil {

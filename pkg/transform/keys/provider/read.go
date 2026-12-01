@@ -534,11 +534,17 @@ func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot
 // states if such a namespace must ever wrap ungated.
 func encrypts(set map[slot]*entry) bool {
 	for s := range set {
-		if s.kind == keys.KindDataKey || s.kind == keys.KindChunkingKey {
+		if encryptingKind(s.kind) {
 			return true
 		}
 	}
 	return false
+}
+
+// encryptingKind reports whether kind is one only an encrypting namespace
+// holds: a data or a chunking key.
+func encryptingKind(kind string) bool {
+	return kind == keys.KindDataKey || kind == keys.KindChunkingKey
 }
 
 // noteEncrypting records that a namespace of the configuration encrypts once

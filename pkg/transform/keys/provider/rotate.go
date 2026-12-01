@@ -149,17 +149,16 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 	// rotation over many namespaces shows its memory in a profile.
 	var all []nsRows
 	encrypting := false
-	err := p.walk(ctx, func(ns entity.NamespaceID, rows []Row) error {
+	err := p.walk(ctx, func(ns entity.NamespaceID, rows []Row, owned bool, ownErr error) error {
 		all = append(all, nsRows{ns, rows})
-		if encrypting || !encrypts(newSet(rows, nil)) {
+		if encrypting || !slices.ContainsFunc(rows, func(r Row) bool { return encryptingKind(r.Kind) }) {
 			return nil
 		}
 		// Only a namespace whose records this custody opens is the
 		// configuration's: another's deleted namespace, which the listing
 		// also reaches, shuts no gate here.
-		owned, err := p.ownsAny(ns, rows)
 		encrypting = owned
-		return err
+		return ownErr
 	})
 	if err != nil {
 		return err
@@ -254,8 +253,9 @@ func (p *Provider) anyStale(ns entity.NamespaceID, rows []Row, primary []byte) (
 }
 
 // walk calls fn with the key records of every namespace of the
-// configuration, those KeyRecords.Namespaces lists for Deps.Store, stopping at
-// fn's first error.
+// configuration, those KeyRecords.Namespaces lists for Deps.Store, and
+// ownsAny's answer on them, stopping at fn's first error; fn decides whether
+// ownsAny's error fails the walk.
 //
 // decision: the listing also reaches every deleted namespace whose records
 // await their drain, this configuration's and others', and a deleted
@@ -280,7 +280,7 @@ func (p *Provider) anyStale(ns entity.NamespaceID, rows []Row, primary []byte) (
 // every master-key rotation and every Reconfigure that drops a key file.
 // Index the records by master key ID when a rotation over the namespaces
 // shows the walk in a profile.
-func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows []Row) error) error {
+func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows []Row, owned bool, ownErr error) error) error {
 	// The served namespaces are read before the listing, so one whose first
 	// records commit in between is in the listing as well. A namespace cached
 	// empty before the snapshot whose first records commit after the listing
@@ -295,20 +295,24 @@ func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows
 	if err := p.listsServed(ctx, served, nss); err != nil {
 		return err
 	}
-	foreign := 0
+	foreign, undecoded := 0, 0
 	for _, ns := range nss {
 		rows, err := p.records.Load(ctx, ns)
 		if err != nil {
 			return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
 		}
-		if owned, err := p.ownsAny(ns, rows); err == nil && !owned {
+		owned, ownErr := p.ownsAny(ns, rows)
+		switch {
+		case ownErr != nil:
+			undecoded++
+		case !owned:
 			foreign++
 		}
-		if err := fn(ns, rows); err != nil {
+		if err := fn(ns, rows, owned, ownErr); err != nil {
 			return err
 		}
 	}
-	p.log.DebugContext(ctx, "walked the namespaces of the configuration", "store", fmt.Sprintf("%x", p.store), "namespaces", len(nss), "not_owned", foreign)
+	p.log.DebugContext(ctx, "walked the namespaces of the configuration", "store", fmt.Sprintf("%x", p.store), "namespaces", len(nss), "not_owned", foreign, "undecoded", undecoded)
 	return nil
 }
 
