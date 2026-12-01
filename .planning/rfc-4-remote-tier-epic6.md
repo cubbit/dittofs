@@ -360,7 +360,8 @@ pkg/remote/codec/
   format.go           T6.1  D1's layout: header encode and parse, the bounds, MaxHeaderLen
   format_test.go      T6.1  the layout table, every refusal, FuzzHeader with its seeds
   export_test.go      T6.1  the allocator hook (D13); T6.2 the chunk-buffer count; T6.4 the
-                            pause in the measuring pass
+                            pauses as a plan starts, holding the slot, and as an Attempt
+                            starts to wait for it
   codec.go            T6.2  New's refusals and logger, writeVersion (D9); T6.3 Health
   put.go              T6.2  NewPut, the plan, Attempt, Stored; T6.4 the measuring passes,
                             the checksum, the plan across Attempts (D8)
