@@ -1224,6 +1224,12 @@ locally. A second NFS client opens the same file for writing; S1 recalls the
 delegation, build01 writes back its changes and returns it, and only then is
 the second open granted.
 
+**`WANT_DELEGATION` is not supported**, answered `NFS4ERR_NOTSUPP`: a client
+asks for a delegation with `OPEN`'s want flags. **No `CB_GETATTR` is sent**, and
+the `open_arguments` attribute is not offered: another client's `GETATTR` of a
+file under a write delegation is answered from what the server holds, never by
+asking the holder.
+
 **Directory delegations are not offered.** A request for one
 (`GET_DIR_DELEGATION`) returns `GDD4_UNAVAIL` with `will_signal_deleg_avail`
 false, so NFSv4.1 directory notifications, which ride on them, are never sent.
@@ -3241,6 +3247,7 @@ expects these and the one cluster entry below the table.
 | Test | Fails because |
 | --- | --- |
 | pynfs `nfs4.0` delegation tests (`DELEG*`) and nfstest's `delegation` module under NFSv4.0 | no delegations to NFSv4.0 clients (§5.3) |
+| pynfs `nfs4.1` `CB_GETATTR` tests (`DELEG24`, `DELEG25`) | no `CB_GETATTR` and no `open_arguments` attribute (§5.3) |
 | pynfs and cthon tests of `OPENATTR` and named attributes | no named attributes (§8.2) |
 | pynfs courtesy-client tests: each test that lets a client's lease expire with no conflicting client and then uses its open or lock, listed by its pynfs code in the harness's known-failure list | no courtesy clients (§5.1) |
 | pynfs directory-delegation and `CB_NOTIFY` tests (`GET_DIR_DELEGATION`) | no directory delegations (§5.3) |
