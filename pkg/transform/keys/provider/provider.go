@@ -110,7 +110,9 @@ type Deps struct {
 	StorageKeys []StorageKey // every storage key the node holds, current and retired
 	Logger      *slog.Logger
 	Now         func() time.Time
-	Rand        io.Reader // keys, nonces, IDs and the notice's incarnation, safe for concurrent use; crypto/rand.Reader in production
+	// Rand draws keys, nonces, IDs and the notice's incarnation, so it must be
+	// a CSPRNG, safe for concurrent use: crypto/rand.Reader in production.
+	Rand io.Reader
 	// KeysObjects returns the remote store holding ns's keys object, which
 	// every write of ns's key records puts before it commits.
 	KeysObjects func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
