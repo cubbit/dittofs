@@ -421,12 +421,14 @@ const (
 // SM_UNMON_ALL's sm_stat holds a state alone and its other procedures are
 // void (X/Open XNFS's status monitor); and a COMPOUND's status and tag (RFC
 // 7530 section 16.2).
-func head(c Call) int {
+func head(c Call, args []byte) int {
 	p := c.Procedure()
 	switch c.Program() {
 	case ProgNFS:
-		if _, ok := c.MinorVersion(); ok {
-			return headCompound
+		if c.Version() == VersNFS4 && p == ProcCompound {
+			if _, _, ok := CompoundPrefix(args); ok {
+				return headCompound
+			}
 		}
 		if c.Version() == VersNFS3 && p != 0 {
 			return headStatus
@@ -447,10 +449,9 @@ func head(c Call) int {
 	return headNone
 }
 
-// cookie is an NLM call's cookie, the netobj its arguments begin with, as a
-// slice of the record; nil where the arguments do not hold it whole.
-func cookie(c Call) []byte {
-	args := c.Args()
+// cookie is an NLM call's cookie, the netobj its arguments args begin with,
+// as a slice of them; nil where they do not hold it whole.
+func cookie(args []byte) []byte {
 	if len(args) < 4 {
 		return nil
 	}
@@ -473,11 +474,18 @@ func cookie(c Call) []byte {
 // if any, follows the header directly. Overturned if such a procedure ever
 // needs to report a failure, which only an RPC accept state could carry.
 func AppendStatus(dst []byte, c Call, status uint32) []byte {
-	switch head(c) {
+	return AppendStatusOf(dst, c, c.clearArgs(), status)
+}
+
+// AppendStatusOf is AppendStatus for a call whose arguments in the clear are
+// args: an RPCSEC_GSS call's as the GSS stage unwrapped them, which an NLM
+// cookie and a COMPOUND's tag are read from.
+func AppendStatusOf(dst []byte, c Call, args []byte, status uint32) []byte {
+	switch head(c, args) {
 	case headStatus:
 		return binary.BigEndian.AppendUint32(dst, status)
 	case headCookie:
-		k := cookie(c)
+		k := cookie(args)
 		dst = binary.BigEndian.AppendUint32(dst, uint32(len(k)))
 		dst = append(dst, k...)
 		for i := len(k); i%4 != 0; i++ {
@@ -488,21 +496,35 @@ func AppendStatus(dst []byte, c Call, status uint32) []byte {
 		if status == 0 {
 			return dst
 		}
-		return AppendCompoundStatus(dst, status, c.Tag(), 0)
+		tag, _, _ := CompoundPrefix(args)
+		return AppendCompoundStatus(dst, status, tag, 0)
 	}
 	return dst
 }
 
 // StatusLen is the most AppendStatus writes for c.
-func StatusLen(c Call) int {
-	switch head(c) {
+func StatusLen(c Call) int { return StatusLenOf(c, c.clearArgs()) }
+
+// StatusLenOf is the most AppendStatusOf writes for c and args.
+func StatusLenOf(c Call, args []byte) int {
+	switch head(c, args) {
 	case headStatus:
 		return 4
 	case headCookie:
-		n := len(cookie(c))
+		n := len(cookie(args))
 		return 4 + n + (4-n%4)%4 + 4
 	case headCompound:
-		return CompoundStatusLen(len(c.Tag()))
+		tag, _, _ := CompoundPrefix(args)
+		return CompoundStatusLen(len(tag))
 	}
 	return 0
+}
+
+// clearArgs is c's arguments where they are in the clear, and nil for an
+// RPCSEC_GSS call whose arguments are a protected body or a context token.
+func (c Call) clearArgs() []byte {
+	if flavour, body := c.Credential(); !clearArgs(flavour, body) {
+		return nil
+	}
+	return c.Args()
 }

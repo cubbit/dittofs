@@ -106,10 +106,15 @@ func (g *gssRows) table(old *core.OpTable) *core.OpTable {
 			return runCount{n: g.runs.Add(1)}, nil
 		})
 	create.Cacheable = true
-	for _, op := range []*core.Op{getattr, create} {
+	read := core.Row[readCount, readData](procRead, "read", core.NeedsNothing,
+		func(_ context.Context, r *core.Request, a readCount) (readData, error) {
+			g.record(r.Call)
+			return readData{n: a.n}, nil
+		})
+	for _, op := range []*core.Op{getattr, create, read} {
 		op.Versions = core.Range{First: 3, Last: 3}
 	}
-	tab := core.NewOpTable(old.Errors, false, getattr, create)
+	tab := core.NewOpTable(old.Errors, false, getattr, create, read)
 	tab.Protocol = "nfs3"
 	return tab
 }
@@ -182,6 +187,7 @@ func (f *gssFixture) serve(t *testing.T, opts ...protocol.Option) *gssServer {
 	rows := &gssRows{svc: f.faults, root: f.svc.Store.Root}
 	ts := tables(handlers(d))
 	ts.V3 = rows.table(ts.V3)
+	ts.Mount = rows.mount(ts.Mount)
 	srv, err := core.NewServer(d, nfsSettings(allVersions), core.Listener{
 		Services: []string{"nfs", "mount", "nlm", "nsm"}, Network: "tcp",
 		Protocol: protocol.New(ts, b, nil, f.clock, append([]protocol.Option{protocol.SignIn(f.faults)}, opts...)...),
