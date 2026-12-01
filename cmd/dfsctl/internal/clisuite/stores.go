@@ -14,10 +14,9 @@ import (
 )
 
 // storeRows are the rows of the remote store, namespace, adapter and
-// setting commands. Until the settings table declares the remote store's and
-// namespace's sections, the server refuses every write of them, so a row
-// reads what the test wrote through the store, and the writes are rows of
-// their refusal. It declares the adapters' sections, so their write is taken.
+// setting commands. The settings table declares the remote store's, the
+// namespace's and the adapters' sections, so their writes are taken; a row
+// that only reads still reads what the test wrote through the store.
 func storeRows() []row {
 	return []row{
 		{name: "setting set of a key the settings table does not declare prints the refusal and exits non-zero", run: func(t *testing.T, run Runner, _ Server, _ *client.Client) {
@@ -31,11 +30,21 @@ func storeRows() []row {
 				t.Errorf("adapter set nfs --setting port=23049: read back %+v (%v), want port 23049, disabled", got.Spec, err)
 			}
 		}},
-		{name: "store create prints the refusal until the settings table declares the remote store", run: func(t *testing.T, run Runner, _ Server, _ *client.Client) {
-			refused(t, run, "unknown_key", "remote.credential", "store", "create", "--setting", "remote.endpoint=https://s3.example.com", "--credential-file", secretFile(t, `{"access_key_id":"AKIDFAKE","secret_access_key":"a password"}`+"\n"))
+		{name: "store create writes the store, its settings and its credential's reference", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+			id := createStore(t, run)
+			got, err := c.Stores().Get(t.Context(), id)
+			if err != nil || string(got.Spec.Settings["remote.endpoint"]) != `"https://s3.example.com"` || string(got.Spec.Settings["remote.bucket"]) != `"builds"` || got.Spec.Credential == nil {
+				t.Errorf("store create: read back %+v (%v), want its endpoint, its bucket and a credential", got.Spec, err)
+			}
 		}},
-		{name: "namespace create prints the refusal until the settings table declares the namespace", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, _ *client.Client) {
-			refused(t, run, "unknown_key", "remote.prefix", "namespace", "create", "--store", s.putStore(t), "--setting", "remote.prefix=builds/")
+		{name: "namespace create writes the namespace and its prefix", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
+			store := s.putStore(t)
+			var made apiv1.Namespace
+			decodeJSON(t, mustRun(t, run, "namespace", "create", "--store", store, "--setting", "remote.prefix=builds/", "-o", "json"), &made)
+			got, err := c.Namespaces().Get(t.Context(), made.ID)
+			if err != nil || got.Spec.Store != store || string(got.Spec.Settings["remote.prefix"]) != `"builds/"` {
+				t.Errorf("namespace create: read back %+v (%v), want store %s and the prefix builds/", got.Spec, err, store)
+			}
 		}},
 		{name: "setting get reads a record at the installation's scope and at a node's", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, _ *client.Client) {
 			key := "clisuite.k" + uuid.NewString()[:8]
@@ -98,8 +107,13 @@ func storeRows() []row {
 				t.Errorf("store list: listed store %s %d times, want once", id, n)
 			}
 		}},
-		{name: "store update prints the refusal until the settings table declares the remote store", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, _ *client.Client) {
-			refused(t, run, "unknown_key", "remote.region", "store", "update", s.putStore(t), "--setting", "remote.region=eu-west-1")
+		{name: "store update writes a setting of a store the CLI created", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+			id := createStore(t, run)
+			mustRun(t, run, "store", "update", id, "--setting", "remote.region=eu-west-1")
+			got, err := c.Stores().Get(t.Context(), id)
+			if err != nil || string(got.Spec.Settings["remote.region"]) != `"eu-west-1"` {
+				t.Errorf("store update %s --setting remote.region=eu-west-1: read back %+v (%v), want the region", id, got.Spec, err)
+			}
 		}},
 		{name: "store delete without --force and no one to confirm deletes nothing", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
 			id := s.putStore(t)
@@ -175,6 +189,19 @@ func (s Server) putStore(t *testing.T) string {
 		t.Fatalf("put a remote store: %v", err)
 	}
 	return id.String()
+}
+
+// createStore creates a remote store through the CLI, with every key its
+// section requires and a credential, and returns its ID.
+func createStore(t *testing.T, run Runner) string {
+	t.Helper()
+	var made apiv1.Store
+	decodeJSON(t, mustRun(t, run, "store", "create", "--setting", "remote.endpoint=https://s3.example.com", "--setting", "remote.bucket=builds",
+		"--credential-file", secretFile(t, `{"access_key_id":"AKIDFAKE","secret_access_key":"a password"}`+"\n"), "-o", "json"), &made)
+	if made.ID == "" {
+		t.Fatal("store create: printed no ID")
+	}
+	return made.ID
 }
 
 // refused runs args, which the server refuses 400 with code for field,
