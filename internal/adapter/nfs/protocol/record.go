@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/binary"
 	"fmt"
+	"net/netip"
 
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -36,6 +37,12 @@ func WriteRecord(rec wire.ClientRec) ([]byte, error) {
 	}
 
 	return b, nil
+}
+
+// NLMHostName is an NLM host's client Name, wire.NLMHostName's: the ops
+// files touch no bytes, so the encoding is called from here.
+func NLMHostName(caller []byte, src netip.Addr) ([]byte, error) {
+	return wire.NLMHostName(caller, src)
 }
 
 // SequenceOf is the low half of a confirm read as a big-endian number: the

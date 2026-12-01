@@ -20,7 +20,7 @@ import (
 func TestNLMsTableMapsEveryServiceError(t *testing.T) {
 	const (
 		progNLM = 100021
-		lock    = 2 // NLMPROC4_LOCK
+		lock    = 22 // NLMPROC4_NM_LOCK, which no row serves
 	)
 	d := leakChecked(t)
 	h := handlers(d)

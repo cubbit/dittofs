@@ -70,7 +70,7 @@ func answer(tab *core.ErrorTable, err error, proc uint32) string {
 
 // refusals are the translations' named refusals, which the table maps beside
 // the service's errors.
-var refusals = []error{errFBig, errOwnerTooLong, errShareMode, wire.ErrNLMNameTooLong}
+var refusals = []error{errFBig, errOwnerTooLong, errShareMode, wire.ErrNLMNameTooLong, errNoHost}
 
 // render renders every service error, core refusal and translation refusal
 // through NLM's table: one line per error, or per procedure where the
@@ -120,7 +120,7 @@ func render(tab *core.ErrorTable) []byte {
 // where the status names one error alone, so a status mapped differently
 // shows as a diff against the reviewed file.
 func TestErrorsGolden(t *testing.T) {
-	got := render(Table().Errors)
+	got := render(Table(&Handlers{}).Errors)
 	if *update {
 		if err := os.WriteFile(goldenPath, got, 0o644); err != nil {
 			t.Fatal(err)
@@ -141,7 +141,7 @@ func TestErrorsGolden(t *testing.T) {
 // conflict; a reclaim with nothing left to reclaim is NLM4_DENIED exactly; a
 // refused permission is NLM4_FAILED, never a conflict to wait out.
 func TestNLMCells(t *testing.T) {
-	tab := Table().Errors
+	tab := Table(&Handlers{}).Errors
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -154,6 +154,7 @@ func TestNLMCells(t *testing.T) {
 		{"ErrGrace", vfs.ErrGrace, procLock, sGrace},
 		{"NoReclaim", &vfs.StateError{Kind: vfs.StateNoReclaim}, procLock, sGrace},
 		{"StaleClient met again on the retry", &vfs.StateError{Kind: vfs.StateStaleClient}, procLock, sGrace},
+		{"a host this node has not connected", errNoHost, procUnlock, sGrace},
 		{"ErrBlocked", vfs.ErrBlocked, procLock, sBlocked},
 		{"ErrStale, a share being removed", vfs.ErrStale, procUnlock, sStaleFH},
 		{"NoGrace", &vfs.StateError{Kind: vfs.StateNoGrace}, procLock, sDenied},
@@ -190,7 +191,7 @@ func TestNLMCells(t *testing.T) {
 // the fault, and a flavour the share refuses, AUTH_TOOWEAK: a service error
 // added with no NLM row falls to the fault and fails here.
 func TestEveryServiceErrorHasAStatus(t *testing.T) {
-	tab := Table().Errors
+	tab := Table(&Handlers{}).Errors
 	for _, err := range vfs.Errors() {
 		for _, p := range procs {
 			s, reply, _ := tab.Map(err, &core.Op{Code: p.code}, wire.VersNLM4)
