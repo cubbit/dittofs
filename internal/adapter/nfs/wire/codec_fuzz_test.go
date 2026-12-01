@@ -148,10 +148,16 @@ func readOpenClaim(r *xr, v uint32) OpenClaim {
 	return c
 }
 
+// readSetTime reads settime4, whose discriminant is a time_how4: 0 or 1, and
+// nothing else (RFC 4506 section 4.3).
 func readSetTime(r *xr, _ uint32) SetTime {
 	s := SetTime{How: r.word()}
-	if s.How == 1 {
+	switch s.How {
+	case 0:
+	case 1:
 		s.Time = readNFSTime(r)
+	default:
+		r.bad = true
 	}
 	return s
 }

@@ -152,9 +152,11 @@ func (g *gen) decode(b *bytes.Buffer, lv string, t *xtype, depth int) {
 	case kStruct:
 		fmt.Fprintf(b, "%s.decodeXDR(d, v)\n", lv)
 	case kBitmap:
-		// The count is checked against the bytes left before a word is read.
-		// An array of the max holds every word; a narrower one, an attribute
-		// request's, drops those past it.
+		// The array is zeroed first, so a reused value keeps no word past
+		// those sent. The count is checked against the bytes left before a
+		// word is read. An array of the max holds every word; a narrower one,
+		// an attribute request's, drops those past it.
+		fmt.Fprintf(b, "%s = %s{}\n", lv, goType(t))
 		if t.n == t.max {
 			fmt.Fprintf(b, "for i%[1]d, n%[1]d := 0, d.Count(%[2]d, 4); i%[1]d < n%[1]d; i%[1]d++ {\n%[3]s[i%[1]d] = d.Uint32()\n}\n",
 				depth, t.max, lv)

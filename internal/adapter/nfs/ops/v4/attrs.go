@@ -16,10 +16,11 @@ var errAttrNotSupp = errors.New("nfs4: an attribute this server does not serve")
 // it. A field is present when its bit is set and is read from attr_vals in
 // bit order (RFC 21 section 11), so a reply is filled by setting bits and
 // values in a fattr held by value, and an owner string is a slice of the
-// receive buffer, or of the reply's storage. The mask holds every attribute
-// number up to NFSv4.2's highest, 82; a client's mask may run to eight words,
-// those past the third zero. A bitmap attribute holds all eight, so a value
-// the client sent is kept whole for a comparison of it.
+// receive buffer, or of the reply's storage. Its decode allocates only for
+// fs_locations' lists, and its encode only to grow the output. The mask holds
+// every attribute number up to NFSv4.2's highest, 82; a client's mask may run
+// to eight words, those past the third zero. A bitmap attribute holds all
+// eight, so a value the client sent is kept whole for a comparison of it.
 //
 // A value the client sent naming an attribute not served at the request's
 // minor version, a newer client's numbered past the mask's words among them,
@@ -93,6 +94,12 @@ type fattr struct {
 // unsupported is errAttrNotSupp where the value the client sent named an
 // attribute not served at the request's minor version, and nil where it named
 // none.
+//
+// decision: writability is the SETATTR handler's to judge, not unsupported's:
+// a SETATTR of a get-only attribute served here, type or fileid among them,
+// decodes and answers nil, and the handler refuses it with NFS4ERR_INVAL (RFC
+// 8881 section 5.5), since VERIFY and NVERIFY compare the same fattr, where
+// such an attribute is valid.
 func (f *fattr) unsupported() error {
 	if f.unserved {
 		return errAttrNotSupp
@@ -112,12 +119,14 @@ type specData struct {
 	Specdata2 uint32
 }
 
-// setTime is settime4 (RFC 8881 section 3.3.3): the client's time, or, by the
-// default arm, the server's.
+// setTime is settime4 (RFC 8881 section 3.3.3): the client's time, or the
+// server's. Its discriminant is a time_how4, an enum of these two alone, so
+// any other value is refused (RFC 4506 section 4.3), where settime4's default
+// arm would take it.
 type setTime struct {
 	How  uint32   `xdr:"union"`
-	Time nfsTime  `xdr:"case=1"`  // SET_TO_CLIENT_TIME4
-	_    struct{} `xdr:"default"` // SET_TO_SERVER_TIME4
+	_    struct{} `xdr:"case=0"` // SET_TO_SERVER_TIME4
+	Time nfsTime  `xdr:"case=1"` // SET_TO_CLIENT_TIME4
 }
 
 // fsLocations is fs_locations4 (RFC 7530 section 2.2.7): the filesystem's
