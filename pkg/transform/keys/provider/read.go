@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"maps"
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -56,7 +55,7 @@ type entry struct {
 // 10⁶ namespaces.
 type cache struct {
 	mu     sync.RWMutex
-	epochs map[entity.NamespaceID]uint64 // raised by each update of a namespace, so a load that began before it installs nothing
+	epochs map[entity.NamespaceID]uint64 // raised by each update of a namespace, so a load that began before it reads again
 	sets   map[entity.NamespaceID]map[slot]*entry
 
 	// updateMu orders the provider's own updates, so each one's refresh of
@@ -224,33 +223,32 @@ func (p *Provider) set(ctx context.Context, ns entity.NamespaceID) (map[slot]*en
 
 // load reads ns's records and installs them, keeping the key of every record
 // whose state and bytes are unchanged. A failed read is
-// ErrMaterialUnavailable and installs nothing. A read that began before an
-// update of ns installs nothing either, since the update's set is newer: it
-// answers its own call from that set, with the rows it read filling the slots
-// the set lacks.
+// ErrMaterialUnavailable and installs nothing. A read overtaken by an update
+// of ns reads again: the update's set may be newer than the rows read, or
+// older, since its commit reached the store before its set reached the cache
+// and another provider's commit can land after it, and a mix of the two can
+// hold a retired record as current beside its successor.
 func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*entry, error) {
-	p.cache.mu.RLock()
-	epoch := p.cache.epochs[ns]
-	p.cache.mu.RUnlock()
+	for {
+		p.cache.mu.RLock()
+		epoch := p.cache.epochs[ns]
+		p.cache.mu.RUnlock()
 
-	rows, err := p.records.Load(ctx, ns)
-	if err != nil {
-		return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+		rows, err := p.records.Load(ctx, ns)
+		if err != nil {
+			return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+		}
+		p.misses.settle(keys.MaterialID{Namespace: ns})
+
+		p.cache.mu.Lock()
+		if p.cache.epochs[ns] == epoch {
+			set := newSet(rows, p.cache.sets[ns])
+			p.cache.sets[ns] = set
+			p.cache.mu.Unlock()
+			return set, nil
+		}
+		p.cache.mu.Unlock()
 	}
-	p.misses.settle(keys.MaterialID{Namespace: ns})
-
-	p.cache.mu.Lock()
-	defer p.cache.mu.Unlock()
-
-	installed := p.cache.sets[ns]
-	if p.cache.epochs[ns] != epoch {
-		set := newSet(rows, nil)
-		maps.Copy(set, installed)
-		return set, nil
-	}
-	set := newSet(rows, installed)
-	p.cache.sets[ns] = set
-	return set, nil
 }
 
 // newSet builds a set of rows, a later row replacing an earlier one of its

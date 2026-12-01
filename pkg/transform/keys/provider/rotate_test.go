@@ -176,6 +176,60 @@ func TestRotateDataKeyEscrowGate(t *testing.T) {
 	}
 }
 
+// A first read of a namespace that another provider's rotation commits past,
+// while this provider's own rotation installs its set, sees one current data
+// key: the rotation this provider installed, read back from the newer rows,
+// is retired. A read that lets the older installed set override the newer
+// rows it read serves two current data keys and fails here.
+func TestReadOvertakenByRotationsSeesOneCurrentKey(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := &faultyLoad{Records: keystest.NewRecords()}
+	f := newWriterFixture(t, records, Deps{})
+	second, err := New(ctx, f.cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	if err != nil {
+		t.Fatalf("New of the second provider: %v", err)
+	}
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+
+	// second's first read of ns holds before it reads the records.
+	h := &loadHold{reached: make(chan struct{}), resume: make(chan struct{})}
+	records.holdBefore.Store(h)
+	type result struct {
+		id  keys.MaterialID
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		id, err := second.Current(ctx, ns, keys.KindDataKey)
+		done <- result{id, err}
+	}()
+	<-h.reached
+
+	// second installs its own rotation, then the first provider rotates past
+	// it, and only then does the held read read the records.
+	if _, err := second.RotateDataKey(ctx, ns); err != nil {
+		t.Fatalf("RotateDataKey on the second provider: %v", err)
+	}
+	last, err := f.p.RotateDataKey(ctx, ns)
+	if err != nil {
+		t.Fatalf("RotateDataKey on the first provider: %v", err)
+	}
+	close(h.resume)
+
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("Current read across the rotations: %v", r.err)
+	}
+	if r.id.ID != last.ID {
+		t.Errorf("Current read across the rotations = data key %x, want the last rotation's %x", r.id.ID, last.ID)
+	}
+}
+
 // Eight rotations of one namespace at once, on two providers over one view
 // and one store: one current data key, the first and seven new ones retired,
 // the last object holding all nine, and the wrap count raised once per
