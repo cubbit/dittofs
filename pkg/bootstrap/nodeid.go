@@ -357,11 +357,40 @@ func parseNodeID(b []byte) (entity.NodeID, error) {
 }
 
 // readCopy reads dir's copy. Only a missing file is no copy: one that cannot
-// be read or does not parse refuses, naming dir, and is left as it is. At most
-// one byte past the layout is read, so a longer file is seen as too long
+// be read or does not parse refuses, naming dir, and is left as it is. A
+// symbolic link is never followed, so it refuses too, whatever it names. At
+// most one byte past the layout is read, so a longer file is seen as too long
 // without being read whole.
 func readCopy(dir string) (entity.NodeID, bool, error) {
-	f, err := os.OpenFile(filepath.Join(dir, nodeIDName), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	name := filepath.Join(dir, nodeIDName)
+
+	// The name itself is looked at before the open, which would follow a
+	// link: a link is refused here, a dangling one included.
+	//
+	// decision: the link is refused by this look and by comparing the opened
+	// file with it below, not by an open that does not follow, which not
+	// every system this builds for offers. A link put there in between that
+	// names the very file looked at passes, and reads that same file.
+	// Overturned if a copy must be refused for the name it was reached by.
+	at, err := os.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return entity.NodeID{}, false, nil
+	}
+
+	if err != nil {
+		return entity.NodeID{}, false, fmt.Errorf("%w: %s: %w", errCopyUnreadable, dir, err)
+	}
+
+	if at.Mode()&fs.ModeSymlink != 0 {
+		return entity.NodeID{}, false, fmt.Errorf(
+			"%w: %s: %s is a symbolic link",
+			errCopyUnreadable,
+			dir,
+			nodeIDName,
+		)
+	}
+
+	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return entity.NodeID{}, false, nil
 	}
@@ -380,6 +409,17 @@ func readCopy(dir string) (entity.NodeID, bool, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return entity.NodeID{}, false, fmt.Errorf("%w: %s: %w", errCopyUnreadable, dir, err)
+	}
+
+	// A link that took the name between the look and the open was followed:
+	// the file opened is then not the one looked at, and is not read.
+	if !os.SameFile(at, info) {
+		return entity.NodeID{}, false, fmt.Errorf(
+			"%w: %s: %s was replaced while it was read",
+			errCopyUnreadable,
+			dir,
+			nodeIDName,
+		)
 	}
 
 	if !info.Mode().IsRegular() {
