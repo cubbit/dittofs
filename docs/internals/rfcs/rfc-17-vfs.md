@@ -1572,7 +1572,7 @@ adapters' tables ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20
 | Error | Means | Kind |
 | --- | --- | --- |
 | `ErrNotFound`, `ErrExist`, `ErrNotEmpty` | the name or entry is not as the call needs | — |
-| `ErrNotDir`, `ErrIsDir` | the name, entry or file is not of the type the call needs: not a directory, or a directory | `*TypeError{Err; Symlink}` when the file is one a handle of the call names, below; absent for an entry met by name |
+| `ErrNotDir`, `ErrIsDir` | the name, entry or file is not of the type the call needs: not a directory, or a directory | `*TypeError{Err; Symlink}` when the file is one a handle of the call names, or the file an `Open` opens, below; absent for any other entry met by name |
 | `ErrAccess` | the share grant, its client rules, or the file's mode or ACL refuse the caller; or the read-only marker refuses a write or a delete ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `*AccessError{Cause}`: `ReadOnly` when the read-only marker refused a delete; absent otherwise |
 | `ErrPerm` | refused whatever the caller's access: an immutable or append-only file ([RFC 7 §7.8](rfc-7-namespace-metadata.md#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)), or a change of owner, group or flags only a privileged caller or the owner may make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)) | — |
 | `ErrStale` | a handle to nothing, or of another share than the one asked ([RFC 7 §11.3](rfc-7-namespace-metadata.md#11.3%20Neutral%20errors)'s `ErrWrongShare`), or to a share being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | none |
@@ -1671,7 +1671,8 @@ type Grace struct {
 }
 
 // TypeError is the typed value of ErrNotDir, ErrIsDir and ErrInvalid when a call
-// is refused for the type of a file one of its handles names.
+// is refused for the type of a file one of its handles names, or of the file an
+// Open opens.
 type TypeError struct {
 	Err     error // ErrNotDir, ErrIsDir or ErrInvalid: the sentinel it matches
 	Symlink bool  // that file is a symbolic link
@@ -1686,9 +1687,11 @@ link, at every site that refuses so, among them `Lookup`, `ReadDir`, `Create`, `
 `Unlink`, `Rmdir`, `Rename` and `Watch` on a handle that is no directory;
 `Open`, `Read`, `Write`, `Commit`, `Deallocate`, `Seek`, a size set through
 `SetAttr`, `Copy`, `Clone`, `Lock` and `TestLock` on a directory or on a file
-that holds no content. A refusal for an entry met by name, such
-as a rename of a directory over a file, names no handle's file and carries
-none. A protocol with a status of its own for a symbolic link, or for a file of
+that holds no content. The file an `Open` opens is the call's subject, not an
+entry met on the way, so its refusal carries a `TypeError` whether a handle
+names it or the `OpenRequest`'s parent and name reach it. Any other refusal for
+an entry met by name, such as a rename of a directory over a file, names no
+handle's file and carries none. A protocol with a status of its own for a symbolic link, or for a file of
 a type the operation cannot act on, maps it from the error alone
 ([RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors)), so no adapter reads a file's
 type to choose a status; one with no such status maps the sentinel, which a
