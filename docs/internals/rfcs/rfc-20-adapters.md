@@ -2151,9 +2151,10 @@ it holds — the service counts nothing about holds:
 - **every call carries `vfs.WithHold`**, the most it may wait inside the service
   behind a running clone ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)):
   the request's remaining deadline for NFSv3, NFSv4.0 and NLM; for NFSv4.1, the
-  remaining deadline while fewer than the larger of 1 and a quarter of the
-  session's slots are so waiting, and zero past that, so the session keeps
-  slots moving ([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)); for
+  remaining deadline, with the session's wait gate admitting a wait while fewer
+  than the larger of 1 and a quarter of the session's slots are so waiting, so
+  the session keeps slots moving
+  ([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)); for
   SMB, what is left of the request's hold;
 - **SMB counts per connection, with a floor.** Requests held — waiting in the
   service under `WithHold`, or between re-drives, but not a parked waiting lock

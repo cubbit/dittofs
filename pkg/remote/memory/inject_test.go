@@ -631,3 +631,45 @@ func TestConformanceUnderARuleThatNeverFires(t *testing.T) {
 		return sub
 	})
 }
+
+// A range of no bytes is refused before any fault, as before any request: a
+// Fail on every call does not hide ErrInvalid.
+func TestAnEmptyRangeRefusesBeforeAFault(t *testing.T) {
+	_, w := wrapped()
+	w.Inject(memory.Rule{}, memory.Fail(remote.ErrTransient))
+
+	for _, r := range []remote.Range{{Off: 1}, {Off: -1, Len: 1}} {
+		if _, _, err := w.Get(t.Context(), blockA, r); !errors.Is(err, remote.ErrInvalid) || errors.Is(err, remote.ErrTransient) {
+			t.Errorf("get of %+v under Fail: %v, want ErrInvalid alone", r, err)
+		}
+	}
+}
+
+// A put the store refuses before reading its body is refused before any
+// fault, as before any byte is sent: a Fail on every call does not hide
+// ErrInvalid, and the refused put uses up no rule's Count.
+func TestARefusedPutRefusesBeforeAFault(t *testing.T) {
+	body := []byte("block")
+	for _, c := range []struct {
+		name string
+		body io.Reader
+		size int64
+		sum  []byte
+	}{
+		{"no body", nil, 0, sumOf(remote.ChecksumCRC32C, nil)},
+		{"a negative size", bytes.NewReader(body), -1, sumOf(remote.ChecksumCRC32C, body)},
+		{"a checksum of the wrong length", bytes.NewReader(body), int64(len(body)), []byte{1}},
+	} {
+		w := memory.Wrap(newStore(remote.ChecksumCRC32C))
+		w.Inject(memory.Rule{Count: 1}, memory.Fail(remote.ErrTransient))
+
+		if err := w.Put(t.Context(), blockA, c.body, c.size, c.sum); !errors.Is(err, remote.ErrInvalid) || errors.Is(err, remote.ErrTransient) {
+			t.Errorf("put with %s under Fail: %v, want ErrInvalid alone", c.name, err)
+		}
+
+		err := w.Put(t.Context(), blockA, bytes.NewReader(body), int64(len(body)), sumOf(remote.ChecksumCRC32C, body))
+		if !errors.Is(err, remote.ErrTransient) {
+			t.Errorf("first accepted put after a put with %s: %v, want the rule's ErrTransient", c.name, err)
+		}
+	}
+}

@@ -35,9 +35,11 @@ func (noCalls) Capability(string, string, bool)                   {}
 // codec's put needs.
 func openS3(t *testing.T) (remote.Store, *s3fault.Transport) {
 	t.Helper()
-	endpoint, roots := s3fault.LocalStack(t)
+	endpoint, transport := s3fault.LocalStack(t)
 	prof.Watch(t, prof.Options{})
 	b := s3fault.FreshBucket(t)
+	ls := transport()
+	t.Cleanup(ls.CloseIdleConnections)
 
 	var tr *s3fault.Transport
 	c, err := s3.NewClient(s3.ClientConfig{
@@ -45,11 +47,12 @@ func openS3(t *testing.T) (remote.Store, *s3fault.Transport) {
 		Bucket:          b.Name,
 		AccessKeyID:     "test",
 		SecretAccessKey: "test",
-		TrustRoots:      roots,
+		TrustRoots:      ls.TLSClientConfig.RootCAs,
 		Limit:           4,
 		MaxBlockSize:    256 << 10,
 	}, s3.Deps{
 		Logger:    slog.New(slog.DiscardHandler),
+		Dial:      ls.DialContext,
 		Recorder:  noCalls{},
 		Transport: func(rt http.RoundTripper) http.RoundTripper { tr = s3fault.New(rt, nil); return tr },
 	})

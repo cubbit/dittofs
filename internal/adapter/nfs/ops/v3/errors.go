@@ -49,6 +49,7 @@ func errorTable() *core.ErrorTable {
 		// and is not resent after a re-read of ctime that cannot help it.
 		core.ErrorRow{Err: vfs.ErrGuardFailed, Ops: []uint32{procSetattr}, Status: status(wire.NFS3ErrNotSync)},
 		core.ErrorRow{Err: errFBig, Status: status(wire.NFS3ErrFBig)},
+		core.ErrorRow{Err: errBadType, Status: status(wire.NFS3ErrBadType)},
 		// NFSv3 has no BADOWNER: a sattr3 naming a uid or gid no principal
 		// holds is an invalid argument.
 		core.ErrorRow{Err: vfs.ErrUnknownPrincipal, Status: status(wire.NFS3ErrInval)},
