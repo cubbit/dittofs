@@ -2792,6 +2792,11 @@ type ErrorRow struct {
 	// attempt's time answers Status now, with no further attempt. nil:
 	// answered Status at once.
 	Hold     func(err error, start time.Time) time.Time
+	// Alone answers Status with what HeaderCodec.Encode writes for it and
+	// nothing after: the row's result is not encoded, as a status outside the
+	// operation's result carries none, an RPC rejection such as NFS's
+	// AUTH_TOOWEAK, PROC_UNAVAIL or GARBAGE_ARGS (RFC 21 §11.5).
+	Alone    bool
 	Status   Status
 }
 func NewErrorTable(fault Status, rows ...ErrorRow) *ErrorTable

@@ -2,7 +2,7 @@
 // 21 section 11).
 package v3
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go lookup.go access.go readlink.go create.go mkdir.go symlink.go mknod.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go lookup.go access.go readlink.go read.go write.go commit.go create.go mkdir.go symlink.go mknod.go
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -27,11 +27,12 @@ const (
 )
 
 // Table is NFS version 3's table, labelled nfs3: its NULL, procedure 0, and
-// each procedure it serves. GETATTR is context, so it runs while draining;
-// SETATTR is kept by the duplicate-request cache, since a retransmitted
-// guarded change would otherwise find its own ctime and answer NOT_SYNC, and
-// so are CREATE, MKDIR, SYMLINK and MKNOD, whose retransmission would find
-// its own file and answer NFS3ERR_EXIST. A
+// each procedure it serves. GETATTR is context and COMMIT a flush, so both
+// run while draining; SETATTR is kept by the duplicate-request cache, since a
+// retransmitted guarded change would otherwise find its own ctime and answer
+// NOT_SYNC, and so is WRITE, and so are CREATE, MKDIR, SYMLINK and MKNOD,
+// whose retransmission would find its own file and answer NFS3ERR_EXIST.
+// READ's Bound clamps its count. A
 // procedure the table lacks is answered PROC_UNAVAIL (RFC 5531 section 9).
 func Table(h *Handlers) *core.OpTable {
 	nullRow := core.Row[void, void](0, "NULL", core.NeedsNothing, null)
@@ -58,7 +59,24 @@ func Table(h *Handlers) *core.OpTable {
 	for _, r := range []*core.Op{create, mkdir, symlink, mknod} {
 		r.Cacheable = true
 	}
-	rows := []*core.Op{nullRow, getattr, setattr, lookup, access, readlink, create, mkdir, symlink, mknod}
+	read := core.Row[read3Args, read3Res](procRead, "READ", core.NeedsNothing, h.read,
+		core.Hooks[read3Args]{Bound: readBound, Handle: func(a *read3Args) (vfs.Handle, bool) { return a.File.handle() }})
+	write := core.Row[write3Args, write3Res](procWrite, "WRITE", core.NeedsNothing, h.write,
+		core.Hooks[write3Args]{Handle: func(a *write3Args) (vfs.Handle, bool) { return a.File.handle() }})
+	// decision: WRITE is kept by the duplicate-request cache, as knfsd keeps
+	// it, so a retransmitted write is answered its first reply rather than
+	// rewriting bytes over a later write. It costs the cache most: the cache
+	// keys a call by a hash of its whole arguments, up to 1 MiB of data per
+	// WRITE, and a burst of writes turns over the entries a retransmitted
+	// REMOVE or RENAME needs live. Keying on a bounded prefix that leaves out
+	// the data is the cache's change to make; taking UNSTABLE writes out of
+	// the set, whose replay rewrites the same bytes, is the alternative.
+	// Revisit when a write burst is shown evicting those replies.
+	write.Cacheable = true
+	commit := core.Row[commit3Args, commit3Res](procCommit, "COMMIT", core.NeedsNothing, h.commit,
+		core.Hooks[commit3Args]{Handle: func(a *commit3Args) (vfs.Handle, bool) { return a.File.handle() }})
+	commit.Role = core.RoleFlush
+	rows := []*core.Op{nullRow, getattr, setattr, lookup, access, readlink, read, write, commit, create, mkdir, symlink, mknod}
 	for _, r := range rows {
 		r.Versions = core.Range{First: wire.VersNFS3, Last: wire.VersNFS3}
 	}

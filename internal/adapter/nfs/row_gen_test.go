@@ -39,3 +39,599 @@ func (*void) MaxWire(v uint32) int {
 func (x *void) IsZero() bool {
 	return true
 }
+
+func (x *mnt3Reply) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *mnt3Reply) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(mnt3Reply)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *mnt3Reply) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Status = d.Uint32()
+	switch {
+	case x.Status == 0:
+		x.OK.decodeXDR(d, v)
+	default:
+	}
+}
+
+func (x *mnt3Reply) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Uint32(x.Status)
+	switch {
+	case x.Status == 0:
+		x.OK.encodeXDR(e, out, v)
+	default:
+	}
+}
+
+func (*mnt3Reply) MaxWire(v uint32) int {
+	arm := 0
+	arm = max(arm, (*mnt3OK)(nil).MaxWire(v))
+	return 4 + arm
+}
+
+func (x *mnt3Reply) IsZero() bool {
+	return x.Status == 0 &&
+		x.OK.IsZero()
+}
+
+func (x *mnt3OK) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *mnt3OK) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(mnt3OK)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *mnt3OK) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Handle = d.Opaque(64)
+	if n0 := d.Count(8, 4); n0 > 0 {
+		x.Flavors = make([]uint32, n0)
+		for i0 := range x.Flavors {
+			x.Flavors[i0] = d.Uint32()
+		}
+	}
+}
+
+func (x *mnt3OK) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Opaque(x.Handle, 64)
+	e.Count(len(x.Flavors), 8)
+	for i0 := range x.Flavors {
+		e.Uint32(x.Flavors[i0])
+	}
+}
+
+func (*mnt3OK) MaxWire(v uint32) int {
+	return 104
+}
+
+func (x *mnt3OK) IsZero() bool {
+	return len(x.Handle) == 0 &&
+		len(x.Flavors) == 0
+}
+
+func (x *nfstime3) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *nfstime3) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(nfstime3)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *nfstime3) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Seconds = d.Uint32()
+	x.Nseconds = d.Uint32()
+}
+
+func (x *nfstime3) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Uint32(x.Seconds)
+	e.Uint32(x.Nseconds)
+}
+
+func (*nfstime3) MaxWire(v uint32) int {
+	return 8
+}
+
+func (x *nfstime3) IsZero() bool {
+	return x.Seconds == 0 &&
+		x.Nseconds == 0
+}
+
+func (x *fattr3) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *fattr3) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(fattr3)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *fattr3) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Type = d.Uint32()
+	x.Mode = d.Uint32()
+	x.Nlink = d.Uint32()
+	x.UID = d.Uint32()
+	x.GID = d.Uint32()
+	x.Size = d.Uint64()
+	x.Used = d.Uint64()
+	x.Rdev1 = d.Uint32()
+	x.Rdev2 = d.Uint32()
+	x.FSID = d.Uint64()
+	x.FileID = d.Uint64()
+	x.Atime.decodeXDR(d, v)
+	x.Mtime.decodeXDR(d, v)
+	x.Ctime.decodeXDR(d, v)
+}
+
+func (x *fattr3) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Uint32(x.Type)
+	e.Uint32(x.Mode)
+	e.Uint32(x.Nlink)
+	e.Uint32(x.UID)
+	e.Uint32(x.GID)
+	e.Uint64(x.Size)
+	e.Uint64(x.Used)
+	e.Uint32(x.Rdev1)
+	e.Uint32(x.Rdev2)
+	e.Uint64(x.FSID)
+	e.Uint64(x.FileID)
+	x.Atime.encodeXDR(e, out, v)
+	x.Mtime.encodeXDR(e, out, v)
+	x.Ctime.encodeXDR(e, out, v)
+}
+
+func (*fattr3) MaxWire(v uint32) int {
+	n := 60
+	n += (*nfstime3)(nil).MaxWire(v)
+	n += (*nfstime3)(nil).MaxWire(v)
+	n += (*nfstime3)(nil).MaxWire(v)
+	return n
+}
+
+func (x *fattr3) IsZero() bool {
+	return x.Type == 0 &&
+		x.Mode == 0 &&
+		x.Nlink == 0 &&
+		x.UID == 0 &&
+		x.GID == 0 &&
+		x.Size == 0 &&
+		x.Used == 0 &&
+		x.Rdev1 == 0 &&
+		x.Rdev2 == 0 &&
+		x.FSID == 0 &&
+		x.FileID == 0 &&
+		x.Atime.IsZero() &&
+		x.Mtime.IsZero() &&
+		x.Ctime.IsZero()
+}
+
+func (x *wccAttr) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *wccAttr) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(wccAttr)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *wccAttr) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Size = d.Uint64()
+	x.Mtime.decodeXDR(d, v)
+	x.Ctime.decodeXDR(d, v)
+}
+
+func (x *wccAttr) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Uint64(x.Size)
+	x.Mtime.encodeXDR(e, out, v)
+	x.Ctime.encodeXDR(e, out, v)
+}
+
+func (*wccAttr) MaxWire(v uint32) int {
+	n := 8
+	n += (*nfstime3)(nil).MaxWire(v)
+	n += (*nfstime3)(nil).MaxWire(v)
+	return n
+}
+
+func (x *wccAttr) IsZero() bool {
+	return x.Size == 0 &&
+		x.Mtime.IsZero() &&
+		x.Ctime.IsZero()
+}
+
+func (x *wccData) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *wccData) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(wccData)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *wccData) decodeXDR(d *wire.Decoder, v uint32) {
+	if d.Bool() {
+		x.Before = new(wccAttr)
+		x.Before.decodeXDR(d, v)
+	}
+	if d.Bool() {
+		x.After = new(fattr3)
+		x.After.decodeXDR(d, v)
+	}
+}
+
+func (x *wccData) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Bool(x.Before != nil)
+	if x.Before != nil {
+		x.Before.encodeXDR(e, out, v)
+	}
+	e.Bool(x.After != nil)
+	if x.After != nil {
+		x.After.encodeXDR(e, out, v)
+	}
+}
+
+func (*wccData) MaxWire(v uint32) int {
+	n := 0
+	n += 4 + (*wccAttr)(nil).MaxWire(v)
+	n += 4 + (*fattr3)(nil).MaxWire(v)
+	return n
+}
+
+func (x *wccData) IsZero() bool {
+	return x.Before == nil &&
+		x.After == nil
+}
+
+func (x *getattr3Reply) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *getattr3Reply) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(getattr3Reply)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *getattr3Reply) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Status = d.Uint32()
+	switch {
+	case x.Status == 0:
+		x.OK.decodeXDR(d, v)
+	default:
+	}
+}
+
+func (x *getattr3Reply) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Uint32(x.Status)
+	switch {
+	case x.Status == 0:
+		x.OK.encodeXDR(e, out, v)
+	default:
+	}
+}
+
+func (*getattr3Reply) MaxWire(v uint32) int {
+	arm := 0
+	arm = max(arm, (*fattr3)(nil).MaxWire(v))
+	return 4 + arm
+}
+
+func (x *getattr3Reply) IsZero() bool {
+	return x.Status == 0 &&
+		x.OK.IsZero()
+}
+
+func (x *read3Reply) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *read3Reply) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(read3Reply)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *read3Reply) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Status = d.Uint32()
+	switch {
+	case x.Status == 0:
+		x.OK.decodeXDR(d, v)
+	default:
+	}
+}
+
+func (x *read3Reply) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Uint32(x.Status)
+	switch {
+	case x.Status == 0:
+		x.OK.encodeXDR(e, out, v)
+	default:
+	}
+}
+
+func (*read3Reply) MaxWire(v uint32) int {
+	arm := 0
+	arm = max(arm, (*read3OK)(nil).MaxWire(v))
+	return 4 + arm
+}
+
+func (x *read3Reply) IsZero() bool {
+	return x.Status == 0 &&
+		x.OK.IsZero()
+}
+
+func (x *read3OK) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *read3OK) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(read3OK)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *read3OK) decodeXDR(d *wire.Decoder, v uint32) {
+	if d.Bool() {
+		x.Attrs = new(fattr3)
+		x.Attrs.decodeXDR(d, v)
+	}
+	x.Count = d.Uint32()
+	x.EOF = d.Bool()
+	x.Data = d.Opaque(1048576)
+}
+
+func (x *read3OK) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Bool(x.Attrs != nil)
+	if x.Attrs != nil {
+		x.Attrs.encodeXDR(e, out, v)
+	}
+	e.Uint32(x.Count)
+	e.Bool(x.EOF)
+	e.Opaque(x.Data, 1048576)
+}
+
+func (*read3OK) MaxWire(v uint32) int {
+	n := 1048588
+	n += 4 + (*fattr3)(nil).MaxWire(v)
+	return n
+}
+
+func (x *read3OK) IsZero() bool {
+	return x.Attrs == nil &&
+		x.Count == 0 &&
+		!x.EOF &&
+		len(x.Data) == 0
+}
+
+func (x *write3Args) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *write3Args) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(write3Args)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *write3Args) decodeXDR(d *wire.Decoder, v uint32) {
+	x.File = d.Opaque(64)
+	x.Offset = d.Uint64()
+	x.Count = d.Uint32()
+	x.Stable = d.Uint32()
+	x.Data = d.Opaque(1048576)
+}
+
+func (x *write3Args) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Opaque(x.File, 64)
+	e.Uint64(x.Offset)
+	e.Uint32(x.Count)
+	e.Uint32(x.Stable)
+	e.Opaque(x.Data, 1048576)
+}
+
+func (*write3Args) MaxWire(v uint32) int {
+	return 1048664
+}
+
+func (x *write3Args) IsZero() bool {
+	return len(x.File) == 0 &&
+		x.Offset == 0 &&
+		x.Count == 0 &&
+		x.Stable == 0 &&
+		len(x.Data) == 0
+}
+
+func (x *write3Reply) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *write3Reply) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(write3Reply)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *write3Reply) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Status = d.Uint32()
+	switch {
+	case x.Status == 0:
+		x.OK.decodeXDR(d, v)
+	default:
+	}
+}
+
+func (x *write3Reply) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Uint32(x.Status)
+	switch {
+	case x.Status == 0:
+		x.OK.encodeXDR(e, out, v)
+	default:
+	}
+}
+
+func (*write3Reply) MaxWire(v uint32) int {
+	arm := 0
+	arm = max(arm, (*write3OK)(nil).MaxWire(v))
+	return 4 + arm
+}
+
+func (x *write3Reply) IsZero() bool {
+	return x.Status == 0 &&
+		x.OK.IsZero()
+}
+
+func (x *write3OK) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *write3OK) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(write3OK)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *write3OK) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Wcc.decodeXDR(d, v)
+	x.Count = d.Uint32()
+	x.Committed = d.Uint32()
+	d.Fixed(x.Verf[:])
+}
+
+func (x *write3OK) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	x.Wcc.encodeXDR(e, out, v)
+	e.Uint32(x.Count)
+	e.Uint32(x.Committed)
+	e.Fixed(x.Verf[:])
+}
+
+func (*write3OK) MaxWire(v uint32) int {
+	n := 16
+	n += (*wccData)(nil).MaxWire(v)
+	return n
+}
+
+func (x *write3OK) IsZero() bool {
+	return x.Wcc.IsZero() &&
+		x.Count == 0 &&
+		x.Committed == 0 &&
+		x.Verf == [8]byte{}
+}

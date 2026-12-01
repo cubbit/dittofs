@@ -184,6 +184,25 @@ type AttrRequest struct {
 	Request [3]uint32 `xdr:"bitmap,max=8"`
 }
 
+// Exports is MOUNT's exports (RFC 1813 Appendix I): a linked list of
+// exportnode, each holding its own linked list of groupnode (RFC 4506 section
+// 4.19). The protocol bounds neither list; the test's bounds are small, so
+// the fuzz target reaches them.
+type Exports struct {
+	Nodes []ExportNode `xdr:"list,max=4"`
+}
+
+// ExportNode is exportnode, its ex_next the list's own link.
+type ExportNode struct {
+	Dir    string      `xdr:"max=1024"` // dirpath, MNTPATHLEN
+	Groups []GroupNode `xdr:"list,max=3"`
+}
+
+// GroupNode is groupnode, its gr_next the list's own link.
+type GroupNode struct {
+	Name string `xdr:"max=255"` // name, MNTNAMLEN
+}
+
 // Sample is no protocol's: a fixed-length array of three uint32, a bool, a
 // string and an array whose vectors sit at their bounds, and a field on the
 // wire from minor version 1.

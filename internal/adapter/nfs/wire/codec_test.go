@@ -96,6 +96,7 @@ func vectors(t testing.TB) []struct {
 		{"codec-attrs", 0, &Attrs{Mask: [3]uint32{1<<1 | 1<<4, 1 << 1}, Type: 1, Size: 4096, Mode: 0o644}},
 		{"codec-attrs-supported", 0, &Attrs{Mask: [3]uint32{1}, SupportedAttrs: [8]uint32{0xf, 0, 0, 1}}},
 		{"codec-attr-request", 0, &AttrRequest{Request: [3]uint32{0x0010010a, 0x00b0a008}}},
+		{"codec-exports", 0, &Exports{Nodes: []ExportNode{{Dir: "/tmp/nfs-record.eBoWaz/export", Groups: []GroupNode{{Name: "127.0.0.1"}}}}}},
 	}
 }
 
@@ -233,6 +234,28 @@ func TestCodecRefusals(t *testing.T) {
 				t.Errorf("accepted, %d bytes read", n)
 			}
 		})
+	}
+}
+
+// A linked list's decoder refuses an element past its maximum and one whose
+// bytes cannot fit in what is left, each before the element is made, and its
+// encoder refuses a list past its maximum (RFC 4506 section 4.19, RFC 20
+// section 5.2).
+func TestCodecListRefusals(t *testing.T) {
+	node := []byte{0, 0, 0, 1, 0, 0, 0, 1, '/', 0, 0, 0, 0, 0, 0, 0} // a TRUE, "/" and no group
+	past := slices.Concat(node, node, node, node, node, []byte{0, 0, 0, 0})
+	var e Exports
+	if _, err := e.DecodeWire(past, 0); err == nil || len(e.Nodes) > 4 {
+		t.Errorf("five nodes, past the four allowed: %d decoded, %v", len(e.Nodes), err)
+	}
+	// TRUE and four bytes, where a node and the flag after it take twelve.
+	e = Exports{}
+	if _, err := e.DecodeWire([]byte{0, 0, 0, 1, 0, 0, 0, 0}, 0); err == nil || e.Nodes != nil {
+		t.Errorf("a node running past the bytes: %d made, %v", len(e.Nodes), err)
+	}
+	five := Exports{Nodes: make([]ExportNode, 5)}
+	if err := five.EncodeWire(0, &resources.Buf{}); err == nil {
+		t.Error("five nodes, past the four allowed, encoded")
 	}
 }
 

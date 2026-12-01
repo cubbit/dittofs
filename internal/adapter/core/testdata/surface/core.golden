@@ -92,7 +92,9 @@ type ErrorRow struct {
 
 	NotFailure bool
 
-	Hold   func(err error, start time.Time) time.Time
+	Hold func(err error, start time.Time) time.Time
+
+	Alone  bool
 	Status Status
 }
 

@@ -74,6 +74,7 @@ func (fs *Filesystem) Root(ctx context.Context, c vfs.Call, ref vfs.ShareRef) (v
 func shareInfo(sh entity.Share, p entity.ExportPolicy) vfs.ShareInfo {
 	return vfs.ShareInfo{
 		Name:    sh.Name,
+		Path:    sh.Path,
 		Flavors: flavors(p),
 		Hidden:  p.SMB&entity.SMBHidden != 0 || entity.HiddenShareName(sh.Name),
 		SMB:     p.SMB &^ entity.SMBHidden,

@@ -52,7 +52,11 @@ type ErrorRow struct {
 	// attempt's time answers Status now. nil: answered Status at once. The
 	// protocol's New builds it as a closure over the adapter's live settings,
 	// so a held request follows the latest settings.
-	Hold   func(err error, start time.Time) time.Time
+	Hold func(err error, start time.Time) time.Time
+	// Alone answers Status with what the header codec writes for it and
+	// nothing after: the row's result is not encoded, as a status outside the
+	// operation's result, an RPC rejection, carries none.
+	Alone  bool
 	Status Status
 }
 
@@ -189,6 +193,13 @@ func (t *ErrorTable) hold(err error, op *Op, v Version) func(error, time.Time) t
 		}
 	}
 	return nil
+}
+
+// alone is the Alone of the row that maps err for op at v: false where no
+// row maps err.
+func (t *ErrorTable) alone(err error, op *Op, v Version) bool {
+	r, _ := t.row(err, op, v)
+	return r.Alone
 }
 
 // matches reports whether r maps err for op at v. A nil op matches only a
