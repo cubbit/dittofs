@@ -218,7 +218,7 @@ func TestAFailedSecondDirectReadKeepsTheHoldAndNeverPanics(t *testing.T) {
 // and the gate SURVIVES the verifying read (SuspectSegments falls, the
 // unread state ends; FilesUnread stands; W_old is refused), because a write
 // kind has no runtime application; the second read must refuse identically —
-// the arm a presence check that answers unverified-only would lose, letting
+// the arm a presence check that answers for unread refs alone would lose, letting
 // the gate fall and the write beneath serve. The gate lifts at the next
 // open's kinds pass, not on any read.
 func TestAVerifiedUnappliedHoldKeepsTheFileGate(t *testing.T) {
