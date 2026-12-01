@@ -114,6 +114,11 @@ start_dittofs() {
     DITTOFS_NODE_ID="$(cat /proc/sys/kernel/random/uuid)"
     DITTOFS_ENCRYPTION_PASSPHRASE=nightly-perf-passphrase
     export DITTOFS_NODE_ID DITTOFS_ENCRYPTION_PASSPHRASE
+    # decision: the API binds every address, since a loopback listener serves plain HTTP and this
+    # run signs in over TLS. The exposure is a TLS listener with the sign-in throttled, kept up for
+    # the whole run though only setup_boot uses it. Name one interface here if the host ever
+    # gets a user that must not reach it. The metrics listener is off: nothing scrapes it, and
+    # its default port would be bound on this shared host.
     cat >"$RUN/config.yaml" <<EOF
 logging: { level: info, format: text, output: stdout }
 metadata:
@@ -129,6 +134,7 @@ adapters:
 api:
   listen: ["0.0.0.0:$PORT_API"]
   tls: { cert_file: "$data/state/api-cert.pem", key_file: "$data/state/api-key.pem" }
+metrics: { listen: "off" }
 EOF
     # The first start installs: it runs in a network namespace of its own (setup_boot), where the
     # API's pair is written, the init recorded by its marker runs once, and the stores, the user,
@@ -150,7 +156,7 @@ EOF
 # frontend alone. No credential goes on a command line, where any user of the host can read it:
 # the helper reads the admin's from its file, and so does every dfsctl call below.
 setup_boot() {
-    local data=$1 cert="$1/state/api-cert.pem" key="$1/state/api-key.pem" out store_id ns_id
+    local data=$1 cert="$1/state/api-cert.pem" key="$1/state/api-key.pem" out store_id ns_id signed_in
     ip link set lo up
     dfs_install_pair "$cert" "$key" localhost
     mkdir -p "$data/init" "$data/state" "$data/journal"
@@ -170,10 +176,16 @@ setup_boot() {
         curl --cacert "$cert" -sf "https://localhost:$PORT_API/health/ready" >/dev/null 2>&1 && break
         sleep 0.5
     done
+    curl --cacert "$cert" -sf "https://localhost:$PORT_API/health/ready" >/dev/null 2>&1 || { echo "setup_boot: the API never became ready" >&2; exit 1; }
+    signed_in=no
     for _ in $(seq 60); do
-        dfsctl login --server "https://localhost:$PORT_API" --username admin --password-file "$data/state/admin-password" --cacert "$cert" --context night && break
+        if dfsctl login --server "https://localhost:$PORT_API" --username admin --password-file "$data/state/admin-password" --cacert "$cert" --context night; then
+            signed_in=yes
+            break
+        fi
         sleep 0.5
     done
+    test "$signed_in" = yes || { echo "setup_boot: the sign-in never succeeded" >&2; exit 1; }
     # dfsctl runs every provisioning command below, each credential through a file written
     # under the same umask 077 the admin's was. The store's settings are not declared by the
     # component that reads them yet, so the create below is refused until they land, and the
@@ -184,8 +196,10 @@ setup_boot() {
         --setting remote.bucket=perf --setting remote.region=us-east-1 \
         --credential-file "$data/state/store-credential" -o json)"
     store_id="$(printf '%s\n' "$out" | sed -n 's/^  "id": "\([^"]*\)".*/\1/p' | head -n 1)"
+    test -n "$store_id" || { echo "setup_boot: no store id in: $out" >&2; exit 1; }
     out="$(dfsctl namespace create --store "$store_id" --setting remote.prefix=perf/ -o json)"
     ns_id="$(printf '%s\n' "$out" | sed -n 's/^  "id": "\([^"]*\)".*/\1/p' | head -n 1)"
+    test -n "$ns_id" || { echo "setup_boot: no namespace id in: $out" >&2; exit 1; }
     dfsctl user create "$PERF_USER" --uid "$(id -u "$PERF_USER")"
     printf '%s\n' "$PASSWORD" >"$data/state/perf-user-password"
     dfsctl user set-password "$PERF_USER" --password-file "$data/state/perf-user-password"

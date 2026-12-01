@@ -33,7 +33,7 @@ install() {
     # (golang-1.26-go, with golang-go for the go command). night.sh builds with GOTOOLCHAIN=auto, so a
     # later patch or toolchain line on develop fetches its own toolchain.
     go="$(awk '$1 == "go" { split($2, v, "."); print v[1] "." v[2] }' "$REPO/go.mod")"
-    for p in fio samba cifs-utils nvme-cli python3 git curl iproute2 util-linux "golang-$go-go" golang-go; do
+    for p in fio samba cifs-utils nvme-cli python3 git curl openssl iproute2 util-linux "golang-$go-go" golang-go; do
         installed "$p" || missing+=("$p")
     done
     if test "${#missing[@]}" -gt 0; then

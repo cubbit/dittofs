@@ -72,14 +72,14 @@ export DITTOFS_NODE_ID DITTOFS_ENCRYPTION_PASSPHRASE XDG_STATE_HOME="$WORK/state
 # set up.
 mkdir -p "$WORK/init" "$WORK/journal" "$WORK/state" "$WORK/state-home"
 umask 077
-# The admin's password is the value the cifs mount below needs. The init and
-# the sign-in read it from a file under umask 077 instead of an argument or an
-# exported variable; the mount still passes it as an option, as it always did,
-# so the command line shows it to any user of this host (the network namespace
-# hides nothing of the process list). The init's marker sits
+# The admin's password is the value the cifs mount below needs. The init, the
+# sign-in and the mount read it from files under umask 077 instead of an
+# argument or an exported variable, so no command line shows it to another user
+# of this host. The init's marker sits
 # under $WORK/init, beside the store's directories, so it guards the same
 # installation and dies with $WORK when the run cleans it.
 printf '%s' "$PW" > "$WORK/state/admin-password"
+printf 'username=admin\npassword=%s\n' "$PW" > "$WORK/state/cifs-credentials"
 cat > "$WORK/config.yaml" <<CFG
 logging: {level: info, format: text, output: stdout}
 metadata:
@@ -129,8 +129,10 @@ printf '{"access_key_id":"test","secret_access_key":"unreachable"}\n' > "$WORK/s
 id_of() { sed -n 's/^  "id": "\([^"]*\)".*/\1/p' | head -n 1; }
 out="$(dctl store create --setting remote.endpoint=http://127.0.0.1:1 --setting remote.bucket=nlm --setting remote.region=us-east-1 --credential-file "$WORK/state/store-credential" -o json)" || { log "store FAIL"; exit 1; }
 S="$(printf '%s\n' "$out" | id_of)"
+[ -n "$S" ] || { log "no store id in: $out"; exit 1; }
 out="$(dctl namespace create --store "$S" --setting remote.prefix=nlm/ -o json)" || { log "namespace FAIL"; exit 1; }
 N="$(printf '%s\n' "$out" | id_of)"
+[ -n "$N" ] || { log "no namespace id in: $out"; exit 1; }
 dctl share create export --path /export --namespace "$N" --client 0.0.0.0/0=read-write --client ::/0=read-write --squash none --flavor sys || { log "share FAIL"; exit 1; }
 # The v1 share took --default-permission read-write. In v2 a caller with no grant of its own
 # resolves to no access, and an unsquashed one is then refused at every mount, so Everyone gets
@@ -159,9 +161,9 @@ fi
 # 077 the credential files above needed.
 umask 022
 # --- 4. client side: mounts + all cases in ONE cns/unshare shell -----------
-ip netns exec cns unshare --mount bash -s "$LOCKPY" "$SIP" "$NFSP" "$SMBP" "$PW" <<'CLIENT'
+ip netns exec cns unshare --mount bash -s "$LOCKPY" "$SIP" "$NFSP" "$SMBP" "$WORK/state/cifs-credentials" <<'CLIENT'
 set -u
-LOCKPY="$1"; SIP="$2"; NFSP="$3"; SMBP="$4"; PW="$5"
+LOCKPY="$1"; SIP="$2"; NFSP="$3"; SMBP="$4"; CREDS="$5"
 cl() { echo "[cns] $*"; }
 
 mount -t tmpfs tmpfs /run
@@ -175,7 +177,7 @@ sleep 0.3
 mkdir -p /mnt/v3 /mnt/v4 /mnt/smb
 mount -t nfs -o nfsvers=3,tcp,port=$NFSP,mountport=$NFSP,actimeo=0 $SIP:/export /mnt/v3 || { cl "V3_MOUNT_FAIL"; exit 1; }
 mount -t nfs -o nfsvers=4.0,tcp,port=$NFSP $SIP:/export /mnt/v4 || { cl "V4_MOUNT_FAIL"; exit 1; }
-mount -t cifs -o port=$SMBP,username=admin,password=$PW,vers=3.0 //$SIP/export /mnt/smb || { cl "SMB_MOUNT_FAIL"; exit 1; }
+mount -t cifs -o port=$SMBP,credentials=$CREDS,vers=3.0 //$SIP/export /mnt/smb || { cl "SMB_MOUNT_FAIL"; exit 1; }
 mount | grep -E "/mnt/(v3|v4|smb)" | sed 's/^/[cns]   /'
 
 # Per-run scratch for holder handshake files (avoids collisions between runs).
