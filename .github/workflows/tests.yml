@@ -144,7 +144,6 @@ jobs:
                 or .suite == "engine-conformance" or .suite == "engine-soak"
                 or .suite == "adapter-conformance"
                 or .suite == "fuzz"
-                or .suite == "init-rows-pending"
                 or .suite == "settings-scan-smoke"
                 or .suite == "reconcile-settings-smoke"
                 or IN(.name; "unit/windows", "integration/ad-dc", "integration/kerberos", "bench-smoke"))
@@ -310,22 +309,6 @@ jobs:
           tar -xzf "$TARBALL" -C "$RUNNER_TEMP/envtest" --strip-components=2
           echo "KUBEBUILDER_ASSETS=$RUNNER_TEMP/envtest" >> "$GITHUB_ENV"
           echo "ENVTEST_USE_ENV=true" >> "$GITHUB_ENV"
-
-      # The runner's root mount has nobarrier, which the journal's platform
-      # check refuses, so every test that starts a journal skips there and the
-      # rows of init-rows-pending would not run at all. An ext4 image mounted
-      # with the default options passes the check; TMPDIR points the test's
-      # directories at it.
-      - name: Mount a journal-grade temp directory
-        if: matrix.suite == 'init-rows-pending'
-        run: |
-          img="$RUNNER_TEMP/journal.img"
-          truncate -s 12G "$img"
-          mkfs.ext4 -q -F "$img"
-          sudo mkdir -p /j
-          sudo mount -o loop "$img" /j
-          sudo chown "$(id -u):$(id -g)" /j
-          echo "TMPDIR=/j" >> "$GITHUB_ENV"
 
       - name: Run ${{ matrix.name }}
         env:

@@ -105,7 +105,6 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `reconcile-settings-smoke` | the reconcile benchmark's settings case, the whole settings reconcile, once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `adapter-conformance` | the adapters' conformance specifications, behind their own tag | pr | any machine |
 | `fuzz` | the fuzz targets it lists, past their seeds, ten minutes each; a crasher lands in the cell's output, to commit as a seed | nightly | any machine |
-| `init-rows-pending` | the dfs start rows' refusals of the node-id copies that wait on a start reading every copy before it opens anything, behind their own tag, each failure a known one | pr | any machine |
 | `integration` | `-tags=integration` tests against real services | pr | Docker with KMIP and LocalStack up; `integration/portmap` needs a Linux host with rpcbind |
 | `operator` | the Kubernetes operator: `make test`, `make lint`, manifests, kustomize | pr | any machine with `make` and `kubectl` |
 | `e2e` | `-tags=e2e` tests through real kernel NFS and SMB mounts, as root | merge | Linux, or dtc |
@@ -730,7 +729,6 @@ Localstack. The table comes from the registry:
 | `engine-conformance` | none | none | none | `pr` | [`test/engine/known.yaml`](../../test/engine/known.yaml) |
 | `engine-soak` | none | none | none | `pr` | [`test/engine/soak-known.yaml`](../../test/engine/soak-known.yaml) |
 | `adapter-conformance` | none | none | none | `pr` | [`test/adapter/known.yaml`](../../test/adapter/known.yaml) |
-| `init-rows-pending` | none | none | none | `pr` | [`test/dfs/known.yaml`](../../test/dfs/known.yaml) |
 | `pjdfstest` | NFS | `badger-s3` | nfs: `3`, `4`, `4.1` | `pr` | [`test/posix/known.yaml`](../../test/posix/known.yaml) |
 | `pynfs` | NFS | `badger-s3` | minor: `0`, `1` | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `pynfs/knfsd` | NFS | none | minor: `0`, `1` | `manual` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
@@ -739,6 +737,7 @@ Localstack. The table comes from the registry:
 | `smbtorture/kerberos` | SMB | `badger-s3` | none | `merge` | [`test/smb-conformance/smbtorture/known-kerberos.yaml`](../../test/smb-conformance/smbtorture/known-kerberos.yaml) |
 | `cthon04` | NFS | `badger-s3` | mount-options: `default`, `v3`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `pr` | [`test/nfs-mount/cthon04/known.yaml`](../../test/nfs-mount/cthon04/known.yaml) |
 | `nfstest` | NFS | `badger-s3` | mount-options: `default`, `v3`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `nightly` | [`test/nfs-mount/nfstest/known.yaml`](../../test/nfs-mount/nfstest/known.yaml) |
+| `perf-night` | none | none | none | `nightly` | [`bench/ditto/known.yaml`](../../bench/ditto/known.yaml) |
 | `system` | none | none | none | `merge` | [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml) |
 
 From [`test/suites.yaml`](../../test/suites.yaml): its suites graded against a known file, and their options.

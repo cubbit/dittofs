@@ -6,10 +6,10 @@ half), "§7 CLI"'s second-user form, and the suites paragraph; §3.2's create, �
 and §10's CP9 and CP14 for what those rows hold; RFC 23's plan §1.5 rule 8, D9 and §5 epic 8; epic
 7's D4 and §9 (the items handed here).
 **Track:** the team.
-**Epic 8 estimate: 10 subtasks, 15.5 man-days.**
+**Epic 8 estimate: 11 subtasks, 15.5 man-days.**
 **Depends on:** E4 (the client, `pkg/node/apiv1/client`); E7 (the server fixture, its T7.1,
-landed; the CLI from a child, its T7.4, #4414, open) for T8.2. S3 for NFS for T8.5, T8.6 and T8.9,
-for NFS Kerberos for T8.8. S3 has not been reached (§9): RFC 20's plan's epic 7 starts the
+landed; the CLI from a child, its T7.4, #4414, open) for T8.2. S3 for NFS for T8.5, T8.6a, T8.6b
+and T8.9, for NFS Kerberos for T8.8. S3 has not been reached (§9): RFC 20's plan's epic 7 starts the
 adapters inside the node, but the NFS and SMB
 handlers on the filesystem service, RFC 21's and RFC 22's plans, are at their first two epics, so
 no client can mount yet. Outside RFC 23's plan as well: #5394 (an adapter's status names the port
@@ -111,14 +111,14 @@ and title and not copied.
 | rule 2, fuzz every decoder of untrusted bytes ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | none | this epic adds no decoder |
 | rule 3, observability follows RFC 25 | none | no series and no condition; the rows read the API's answers and the client's mount result |
 | rule 4, profiling | none | the server is a child process; E7's fixture checks it exits 0 at stop, and the in-process leak check has nothing to watch; T8.2's node runs under `nodetest`'s watch as E7's T7.4 does |
-| rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | T8.2, T8.6, T8.8 | each row asserts at the consumer: the kernel client's mount and the CLI process's exit, never a record |
-| rule 6, known failures shrink ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T8.2, T8.6, T8.8, T8.9 | `e2e` keeps no `known.yaml`, so each e2e row lands green or not at all (D1); `pjdfstest`'s `test/posix/known.yaml` is rewritten for v2 in T8.9, each entry naming its owner's issue |
+| rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | T8.2, T8.6a, T8.6b, T8.8 | each row asserts at the consumer: the kernel client's mount and the CLI process's exit, never a record |
+| rule 6, known failures shrink ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T8.2, T8.6a, T8.6b, T8.8, T8.9 | `e2e` keeps no `known.yaml`, so each e2e row lands green or not at all (D1); `pjdfstest`'s `test/posix/known.yaml` is rewritten for v2 in T8.9, each entry naming its owner's issue |
 | rule 7, v2 ignores v1 | T8.1, T8.4 | the helpers are written against epic 4's client, not lifted from E1's deleted package; the scripts call the new CLI's nouns |
-| rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T8.6, T8.8 | every refusal and admission is a Linux kernel client's mount (`mount -t nfs`), Kerberos against a real KDC |
-| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T8.2, T8.5, T8.6 | `tests.yml`'s filter keeps its `decision:` marker, narrowed to the cells still skipped (D2); `fixture.Unserved`'s `decision:` narrowed to the refusals left; D6's choice of where an NFS refusal shows carries a `decision:` at the row |
+| rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T8.6a, T8.6b, T8.8 | every refusal and admission is a Linux kernel client's mount (`mount -t nfs`), Kerberos against a real KDC |
+| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T8.2, T8.5, T8.6a, T8.6b | `tests.yml`'s filter keeps its `decision:` marker, narrowed to the cells still skipped (D2); `fixture.Unserved`'s `decision:` narrowed to the refusals left; D6's choice of where an NFS refusal shows carries a `decision:` at the row, NFSv3's in T8.6a and NFSv4's in T8.6b |
 | rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | each row is broken once on purpose (an open default at create, a role read as a grant, a command reading the bootstrap) and fails on its assertion |
 | rule 11, a symbol is exported only if RFC 23's interface uses it | T8.1, T8.5 | the helpers' and the fixture's exports are the test tree's own surface; nothing under `internal/node` or `pkg/node` gains one |
-| rule 12, each subtask creates only what it declares | T8.1 | the helpers have no consumer before S3, so T8.1 is written beside the others but lands with T8.6, its first consumer (§8) |
+| rule 12, each subtask creates only what it declares | T8.1 | the helpers have no consumer before S3, so T8.1 is written beside the others but lands with T8.6a, its first consumer (§8) |
 
 ## 3. Requirements and invariants
 
@@ -130,8 +130,8 @@ it, in the part this epic owns.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R1 | The e2e helpers are rebuilt on epic 4's client, and the server they drive is started through epic 7's fixture on `dfs init` and `dfs start` | MUST | RFC 23 plan §5 epic 8, §3.3 (E7's row) | T8.1, T8.5 |
-| R2 | The rows that mount shares over NFS and SMB run in `e2e`, their Kerberos flavours in `e2e/kerberos` | MUST | RFC 23 §12 (Suites) | T8.6, T8.8; over SMB, the SMB rows (§1.2) |
-| R3 | A mount refusal is checked with a kernel client, at the e2e tier | MUST | RFC 23 plan §1.5 rule 8 | T8.6, T8.8; over SMB, the SMB rows (§1.2) |
+| R2 | The rows that mount shares over NFS and SMB run in `e2e`, their Kerberos flavours in `e2e/kerberos` | MUST | RFC 23 §12 (Suites) | T8.6a, T8.6b, T8.8; over SMB, the SMB rows (§1.2) |
+| R3 | A mount refusal is checked with a kernel client, at the e2e tier | MUST | RFC 23 plan §1.5 rule 8 | T8.6a, T8.6b, T8.8; over SMB, the SMB rows (§1.2) |
 | R4 | `test/suites.yaml`'s `paths:` for `e2e/kerberos` and `e2e/cross-protocol`, and `test/harness/plan/plan_test.go`'s list, name the v2 packages that replaced the trees epic 1 deleted, so a change to them plans those cells | MUST | RFC 23 plan §5 epic 8 | T8.3 |
 
 **The CLI**
@@ -144,9 +144,9 @@ it, in the part this epic owns.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R6 | `§3.2 create admits nobody`: a share created through the API, alice's mount over NFS and over SMB is refused; once alice is granted, her mount is admitted. A create writes no grant, and a new share is reachable by nobody until an operator grants it | test row | RFC 23 §12, §3.2 | T8.6, T8.8; over SMB, the SMB rows (§1.2) |
-| R7 | `§3.5 grants`, its admission half: `Finance` granted read and alice, a member, granted `none`, alice's mount is refused; alice's grant deleted, she is admitted read through `Finance`. A `none` grant is stored and blocks the principal, and a deleted grant lets the principal fall through to its groups' grants | test row | RFC 23 §12, §3.5 | T8.6, T8.8; over SMB, the SMB rows (§1.2) |
-| R8 | `§5.1 roles grant nothing`: with the bootstrap administrator and an account of every role, every mount of every share over every flavour is refused, and the administrator's record holds no uid, gid, SID, Kerberos name or grant. No role makes an account privileged or granted on any share; file access comes only from share grants | test row | RFC 23 §12, §5.1, §10 (CP9) | T8.6, T8.8; over SMB, the SMB rows (§1.2) |
+| R6 | `§3.2 create admits nobody`: a share created through the API, alice's mount over NFS and over SMB is refused; once alice is granted, her mount is admitted. A create writes no grant, and a new share is reachable by nobody until an operator grants it | test row | RFC 23 §12, §3.2 | T8.6a, T8.6b, T8.8; over SMB, the SMB rows (§1.2) |
+| R7 | `§3.5 grants`, its admission half: `Finance` granted read and alice, a member, granted `none`, alice's mount is refused; alice's grant deleted, she is admitted read through `Finance`. A `none` grant is stored and blocks the principal, and a deleted grant lets the principal fall through to its groups' grants | test row | RFC 23 §12, §3.5 | T8.6a, T8.6b, T8.8; over SMB, the SMB rows (§1.2) |
+| R8 | `§5.1 roles grant nothing`: with the bootstrap administrator and an account of every role, every mount of every share over every flavour is refused, and the administrator's record holds no uid, gid, SID, Kerberos name or grant. No role makes an account privileged or granted on any share; file access comes only from share grants | test row | RFC 23 §12, §5.1, §10 (CP9) | T8.6a, T8.6b, T8.8; over SMB, the SMB rows (§1.2) |
 
 **Start order**
 
@@ -159,7 +159,7 @@ it, in the part this epic owns.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R10 | The setup that drives v1's `dfsctl` and configuration is rebuilt on the new CLI: `test/harness/env.sh`'s `stack_dev_user` and `test/scenarios`. Of the rest D9 names, `test/posix/setup-posix.sh` no longer exists (`pjdfstest` starts its server through epic 7's fixture), and the SMB-conformance bootstrap is RFC 22's plan's epic 15's (§1.2) | MUST | RFC 23 plan D9, §5 epic 8 | T8.4 |
-| R11 | The filter's entries D2 gives this epic are removed on `feat/storage-v2`, each cell running against the new server: `e2e` (its `second-user` option, then the suite's own cell), `e2e/kerberos`, `pjdfstest`, `fio-verify`, `bench-smoke` and `clients` (withdrawn to the ledger, §1.2) | MUST | RFC 23 plan D9, §5 epic 8; D2 | T8.2, T8.6, T8.8, T8.9; `clients`, the ledger (§1.2) |
+| R11 | The filter's entries D2 gives this epic are removed on `feat/storage-v2`, each cell running against the new server: `e2e` (its `second-user` option, then the suite's own cell), `e2e/kerberos`, `pjdfstest`, `fio-verify`, `bench-smoke` and `clients` (withdrawn to the ledger, §1.2) | MUST | RFC 23 plan D9, §5 epic 8; D2 | T8.2, T8.6a, T8.8, T8.9; `clients`, the ledger (§1.2) |
 
 ## 4. Decisions this epic takes
 
@@ -187,7 +187,7 @@ it, in the part this epic owns.
   - the `e2e` suite leaves the suite list with T8.2, whose `e2e/second-user` row needs no adapter
     and so lands first; `e2e`, `e2e/kerberos`, `e2e/cross-protocol` and the nightly
     `e2e/stress`, which a dispatch can plan, are skipped by name meanwhile (as `unit/windows`
-    already is); `e2e` leaves with T8.6, its first green test under
+    already is); `e2e` leaves with T8.6a, its first green test under
     `test/e2e`, unless a protocol plan's row lands first, and `e2e/kerberos` with T8.8 unless a
     protocol plan's Kerberos row lands first;
     `e2e/cross-protocol` is the protocol plans';
@@ -260,7 +260,8 @@ test/scenarios/*.sh                       T8.4  calls with a v2 command rewritte
 test/harness/fixture/                     T8.5  spec.go's NFS refusals withdrawn; server.go reads the
                                                 NFS adapter's port, creates fixture users
                                           T8.10 spec.go's S3-profile refusal withdrawn; seeds S3
-test/e2e/admission_nfs_test.go            T8.6  §3.2, §3.5, §5.1 over NFS
+test/e2e/admission_nfs_test.go            T8.6a §3.2, §3.5, §5.1 over NFSv3
+                                          T8.6b the same rows over NFSv4.1
 test/e2e/admission_kerberos_test.go       T8.8  §3.2, §3.5, §5.1 NFS Kerberos flavours
 test/posix/known.yaml                     T8.9  rewritten for v2
 ```
@@ -272,7 +273,7 @@ test/posix/known.yaml                     T8.9  rewritten for v2
 **Subtask T8.1 estimate: 2 man-days.**
 
 - **Track:** the team. **Depends on:** none. E4's client and E7's T7.1 have landed; it is written
-  now and lands with T8.6 (rule 12).
+  now and lands with T8.6a (rule 12).
 - **Covers:** R1.
 - **Deliverables:** `test/e2e/helpers` (D3): `Start(t)` over `fixture.Start`, returning the
   server's addresses and a client signed in as the administrator; `NewAccount(t, prefix, role,
@@ -282,12 +283,13 @@ test/posix/known.yaml                     T8.9  rewritten for v2
   grant; `Grant(t, share, principal, access)` through `Put` with `If-None-Match: *` and `Ungrant`
   through `Delete`; `MountNFS` over `test/e2e/framework`'s mounts, returning the client's error
   rather than failing; the admission rows' table of accounts, shares and expected answers, shared
-  by T8.6 and T8.8; each helper's cleanup on `t.Cleanup`. `main_test.go` builds `dfs` and starts
-  one server per package run. Consumed by T8.6 and T8.8, and by RFC 21's and RFC 22's plans' epics
-  16 and the RFC 18 plan's epic 9. `MountSMB` and the table's SMB columns are the SMB rows' (§1.2).
+  by T8.6a, T8.6b and T8.8; each helper's cleanup on `t.Cleanup`. `main_test.go` builds `dfs` and
+  starts one server per package run. Consumed by T8.6a, T8.6b and T8.8, and by RFC 21's and RFC
+  22's plans' epics 16 and the RFC 18 plan's epic 9. `MountSMB` and the table's SMB columns are
+  the SMB rows' (§1.2).
 - **Acceptance criteria:**
   - `go vet -tags=e2e ./test/e2e/...` passes, and nothing under `test/e2e` imports `internal/node`.
-- **Tests:** T8.6's rows are the helpers' first consumer and their test; no test of the helpers
+- **Tests:** T8.6a's rows are the helpers' first consumer and their test; no test of the helpers
   alone.
 
 ### T8.2 `§7 CLI` as a second OS user, and its cell on
@@ -370,7 +372,8 @@ test/posix/known.yaml                     T8.9  rewritten for v2
   port from its status (#5394) and fills `{nfs-port}`; fixture users, created with a uid and a
   password. The `badger-s3` profile's refusal stays, for T8.10. The refusal of SMB and `{smb-port}`
   stay for the SMB fixture's row, and the shares-file refusal stays (§1.2). The `decision:` marker
-  narrowed to what is left. Consumed by T8.6, T8.8 and T8.9 and by the protocol plans' suites.
+  narrowed to what is left. Consumed by T8.6a, T8.6b, T8.8 and T8.9 and by the protocol plans'
+  suites.
 - **Acceptance criteria:**
   - A fixture serving NFS with users starts, and `{nfs-port}`, `{user}` and `{password}` reach a
     cell.
@@ -378,26 +381,43 @@ test/posix/known.yaml                     T8.9  rewritten for v2
   read back through the client (catches a port picked in advance or a user without a password);
   those of the five real-protocol fixture tests the RFC 20 plan's ledger names that mount NFS.
 
-### T8.6 The admission rows over NFS
+### T8.6a The admission rows over NFSv3
 
-**Subtask T8.6 estimate: 2.5 man-days.**
+**Subtask T8.6a estimate: 1.5 man-days.**
 
-- **Track:** the team. **Depends on:** T8.1, T8.5. S3 for NFS: the node serving NFS to a Linux
-  kernel client over `AUTH_SYS`, with share admission read from the grants (RFC 21's plan's epics
-  4, 5 and 7, and its S7).
-- **Covers:** R2, R3, R6, R7, R8 (their NFS `AUTH_SYS` part); R11 (`e2e`'s own cell).
-- **Deliverables:** `admission_nfs_test.go`: `§3.2`, alice's NFSv3 and NFSv4.1 mounts refused on a
-  new share, admitted once granted; `§3.5`, `Finance` read and alice `none`, refused, then alice's
-  grant deleted and her mount admitted read, a write refused; `§5.1`, an account of each role
-  mounting every share, and an `AUTH_SYS` mount as uid 0 (D6), each refused, and the
-  administrator's record read back with no spelling. D6's `decision:` marker on where the refusal
-  shows. `tests.yml`: `e2e`'s skip by name removed, unless a protocol plan's row has already
-  removed it (D2).
+- **Track:** the team. **Depends on:** T8.1, T8.5. S3 for NFSv3: the node serving NFSv3 and MOUNT
+  to a Linux kernel client over `AUTH_SYS`, with share admission read from the grants. In RFC 21's
+  plan that is its epics 3, 4 and 7, the path its "first mount" paragraph gives an NFSv3 mount
+  over `AUTH_SYS`, and its S7, which holds for every NFS version. Nothing of NFSv4.
+- **Covers:** R2, R3, R6, R7, R8 (their NFSv3 `AUTH_SYS` part); R11 (`e2e`'s own cell).
+- **Deliverables:** `admission_nfs_test.go`: `§3.2`, alice's NFSv3 mount refused on a new share,
+  admitted once granted; `§3.5`, `Finance` read and alice `none`, refused, then alice's grant
+  deleted and her mount admitted read, a write refused; `§5.1`, an account of each role mounting
+  every share, and an `AUTH_SYS` mount as uid 0 (D6), each refused, and the administrator's record
+  read back with no spelling. D6's `decision:` marker on where an NFSv3 refusal shows. `tests.yml`:
+  `e2e`'s skip by name removed, unless a protocol plan's row has already removed it (D2).
 - **Acceptance criteria:**
-  - Each row passes on the `e2e` cell with a kernel client.
+  - Each row passes over NFSv3 on the `e2e` cell with a kernel client.
 - **Tests:** the rows, each broken once: a create that writes a read grant for every principal, an
   open default (R6); `none` stored as no grant (R7); a role read as an `admin` grant, and uid 0
   admitted past its grants (R8).
+
+### T8.6b The admission rows over NFSv4.1
+
+**Subtask T8.6b estimate: 1 man-days.**
+
+- **Track:** the team. **Depends on:** T8.6a. S3 for NFSv4.1: the node serving an NFSv4.1 mount to
+  a Linux kernel client over `AUTH_SYS`. In RFC 21's plan that is its epics 5, 8 and 9 beside
+  T8.6a's 3 and 7, the path its "first mount" paragraph gives an NFSv4.1 mount: the namespace and
+  the data path, the session a 4.1 client opens with `EXCHANGE_ID` and `CREATE_SESSION`, and the
+  opens.
+- **Covers:** R2, R3, R6, R7, R8 (their NFSv4.1 `AUTH_SYS` part).
+- **Deliverables:** `admission_nfs_test.go`: T8.6a's three rows run over an NFSv4.1 mount as well,
+  the same accounts, shares and expected answers from T8.1's table. D6's `decision:` marker on
+  where an NFSv4 refusal shows.
+- **Acceptance criteria:**
+  - Each row passes over NFSv4.1 on the `e2e` cell with a kernel client.
+- **Tests:** the rows, broken as T8.6a's are (catches an admission check NFSv4's path skips).
 
 ### T8.7 The admission rows over SMB
 
@@ -413,9 +433,10 @@ test/posix/known.yaml                     T8.9  rewritten for v2
 
 **Subtask T8.8 estimate: 3 man-days.**
 
-- **Track:** the team. **Depends on:** T8.6. S3 for Kerberos: RPCSEC_GSS `krb5`, `krb5i` and
+- **Track:** the team. **Depends on:** T8.6a. S3 for Kerberos: RPCSEC_GSS `krb5`, `krb5i` and
   `krb5p` (RFC 21's plan's epic 13), on the RFC 18 plan's epic 5; the e2e Kerberos helper mended by
-  the RFC 18 plan's epic 9.
+  the RFC 18 plan's epic 9. Not T8.6b: the rows name no NFS version for a Kerberos mount, so NFSv3
+  serves them, and T8.6a gives the rows and the cell they join.
 - **Covers:** R2, R3, R6, R7, R8 (their NFS Kerberos part); R11 (`e2e/kerberos`).
 - **Deliverables:** the server's half of NFS Kerberos, which nothing else sets up (1 man-day of
   the estimate): an `nfs/<host>` principal beside the `cifs/<host>` one `fixture/kerberos.go`
@@ -430,7 +451,7 @@ test/posix/known.yaml                     T8.9  rewritten for v2
 - **Acceptance criteria:**
   - Each NFS flavour's rows pass on the `e2e/kerberos` cell, and the cell is green on
     `feat/storage-v2`.
-- **Tests:** the rows, broken as T8.6's are, once per mechanism (catches an admission check one
+- **Tests:** the rows, broken as T8.6a's are, once per mechanism (catches an admission check one
   flavour skips); `fixture/kerberos_unix_test.go` reads the keytab back and finds both principals,
   and `fixture_test.go`'s `NotSetUp` case for Kerberos over NFS alone expects no refusal (catches a
   keytab holding `cifs/` only, which fails every `krb5` mount).
@@ -457,18 +478,18 @@ test/posix/known.yaml                     T8.9  rewritten for v2
 **Subtask T8.10 estimate: 1 man-days.**
 
 - **Release:** v1.1, with RFC 8's second part.
-- **Track:** the team. **Depends on:** T8.5, T8.6, T8.9; RFC 8's second part, the offload plan's
-  epic 21 (the node composes offload, and the remote store's settings section that `store create`
-  writes through the API).
+- **Track:** the team. **Depends on:** T8.5, T8.6a, T8.6b, T8.9; RFC 8's second part, the offload
+  plan's epic 21 (the node composes offload, and the remote store's settings section that `store
+  create` writes through the API).
 - **Covers:** R1, R11, on the `badger-s3` profile.
 - **Deliverables:** `fixture.Unserved`'s refusal of the `badger-s3` profile withdrawn: `dt` seeds a
   remote store through the API (`store create` against the S3 endpoint `dt services` starts) and
-  binds the fixture's shares to it; T8.5's, T8.6's and T8.9's scenarios run on that profile, the
-  `pjdfstest` and `fio-verify` cells on `badger-s3` out of the filter. The `decision:` marker
-  narrowed to what is left.
+  binds the fixture's shares to it; T8.5's, T8.6a's, T8.6b's and T8.9's scenarios run on that
+  profile, the `pjdfstest` and `fio-verify` cells on `badger-s3` out of the filter. The
+  `decision:` marker narrowed to what is left.
 - **Acceptance criteria:**
   - A fixture on `badger-s3` serving NFS starts with its remote store seeded through the API, and
-    T8.6's rows and T8.9's cells pass on it.
+    T8.6a's and T8.6b's rows and T8.9's cells pass on it.
 - **Tests:** `fixture/server_test.go`: a `badger-s3` fixture's remote store read back through the
   client (catches a store seeded through the metadata store, or a share left on the in-memory
   remote); the rows and suites themselves.
@@ -483,19 +504,21 @@ flowchart TD
   T8_3["T8.3 E2E paths"]
   T8_4["T8.4 Setup scripts"]
   S3(["S3, #5394"]) --> T8_5["T8.5 Fixture serves its cells"]
-  T8_1 & T8_5 --> T8_6["T8.6 Admission over NFS"]
-  T8_6 --> T8_8["T8.8 NFS Kerberos flavours, e2e/kerberos on"]
+  T8_1 & T8_5 --> T8_6a["T8.6a Admission over NFSv3"]
+  T8_6a --> T8_6b["T8.6b Admission over NFSv4.1"]
+  T8_6a --> T8_8["T8.8 NFS Kerberos flavours, e2e/kerberos on"]
   T8_5 --> T8_9["T8.9 Data-path cells on"]
-  T8_6 --> C1(["after T8.6: the protocol plans can land e2e tests"])
+  T8_6a --> C1(["after T8.6a: the protocol plans can land e2e tests"])
   E21(["RFC 8 offload's epic 21"]) --> T8_10["T8.10 The cells on badger-s3"]
-  T8_6 & T8_9 --> T8_10
+  T8_6a & T8_6b & T8_9 --> T8_10
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
   class T74,S3,E21 sync
 ```
 
-T8.1, T8.3 and T8.4 can be done now (5.5 man-days), T8.2 once E7's T7.4 lands. T8.5, T8.6, T8.8 and
-T8.9 wait for S3 for NFS, T8.8 for NFS Kerberos. T8.10 waits for RFC 8's second part and ships in
-v1.1. T8.7 holds no work here and is not drawn: it moved to v1.1 (§1.2).
+T8.1, T8.3 and T8.4 can be done now (5.5 man-days), T8.2 once E7's T7.4 lands. T8.5, T8.6a,
+T8.6b, T8.8 and T8.9 wait for S3 for NFS, T8.6b for NFSv4.1 on top of NFSv3, T8.8 for NFS
+Kerberos. T8.10 waits for RFC 8's second part and ships in v1.1. T8.7 holds no work here and is
+not drawn: it moved to v1.1 (§1.2).
 
 ## 8. Suggested pull requests
 
@@ -503,10 +526,11 @@ v1.1. T8.7 holds no work here and is not drawn: it moved to v1.1 (§1.2).
 | --- | --- | --- | --- | --- |
 | 1 | T8.2 | 1 | E7's T7.4 | the second-user row and its `e2e/second-user` cell on |
 | 2 | T8.3, T8.4 | 3.5 | — | the suites' paths and the scripts: no Go, no mount |
-| 3 | T8.1, T8.5, T8.6 | 6 | S3 for NFS, #5394 | the helpers, the fixture serving, and their first consumer |
-| 4 | T8.8 | 3 | PR 3, S3 for Kerberos | the server's NFS principal, the NFS Kerberos flavours and their cell |
-| 5 | T8.9 | 1.5 | PR 3, S3 | the data-path cells, burned down as their data path lands |
-| 6 | T8.10 | 1 | PRs 3 and 5, RFC 8 offload's epic 21 | the same cells on `badger-s3`, in v1.1 |
+| 3 | T8.1, T8.5, T8.6a | 4.5 | S3 for NFSv3, #5394 | the helpers, the fixture serving, and their first consumer |
+| 4 | T8.6b | 1 | PR 3, S3 for NFSv4.1 | the same rows over the second NFS version |
+| 5 | T8.8 | 3 | PR 3, S3 for Kerberos | the server's NFS principal, the NFS Kerberos flavours and their cell |
+| 6 | T8.9 | 1.5 | PR 3, S3 | the data-path cells, burned down as their data path lands |
+| 7 | T8.10 | 1 | PRs 3, 4 and 6, RFC 8 offload's epic 21 | the same cells on `badger-s3`, in v1.1 |
 
 PRs 1 and 2 can be open together, now. T8.7, at 0 man-days, needs no pull request here (§1.2).
 A suggestion only: one pull request per subtask works as well.
@@ -518,19 +542,20 @@ A suggestion only: one pull request per subtask works as well.
   but `internal/adapter/nfs` holds only the NFSv4 `COMPOUND` scaffold and `internal/adapter/smb` no
   handler: RFC 21's plan has its epics 1 and 2 open (#5637, #5641) and RFC 22's plan none issued, and
   each plan's own S7 ("the node serves" its protocol) is far off. T8.1, T8.3 and T8.4 (5.5 man-days)
-  can start now, T8.2 (1 man-day) after #4414; T8.5, T8.6, T8.8 and T8.9 (8 man-days) wait, and
-  T8.10 (1 man-day) waits for RFC 8's second part as well. What each needs
+  can start now, T8.2 (1 man-day) after #4414; T8.5, T8.6a, T8.6b, T8.8 and T8.9 (8 man-days) wait,
+  and T8.10 (1 man-day) waits for RFC 8's second part as well. What each needs
   from S3 is named at the subtask, by the RFC 21 and RFC 22 plans' epics; their interfaces are not
   assumed here.
 - RFC 21's and RFC 22's epics 15 say they take their rows of `e2e`, `e2e/kerberos` and
   `e2e/cross-protocol` out of the filter. Under D2 the first green test takes a cell out, and
-  the `e2e` suite leaves the suite list with T8.2 and `e2e`'s own cell with T8.6; those plans' text
+  the `e2e` suite leaves the suite list with T8.2 and `e2e`'s own cell with T8.6a; those plans' text
   needs the same reading, a change to them, not here.
   RFC 22's plan's epic 15 also names `clients/windows` among the cells it takes out of the filter;
   that cell is nightly, which the branch does not run, and the `clients` entry it needs is now
   that epic's own (§1.2).
 - Where an NFS refusal shows, at `MOUNT` for NFSv3 and at `PUTFH` or a junction `LOOKUP` for NFSv4,
-  or at the first access, is RFC 21's to settle (D6). T8.6's assertion is written once it is.
+  or at the first access, is RFC 21's to settle (D6). T8.6a's assertion for NFSv3 and T8.6b's
+  for NFSv4 are written once it is.
 - How a member of `Finance` is resolved at admission over `AUTH_SYS`, from the store's membership or
   from the client's gids, is RFC 18's and RFC 21's (RFC 18 §6.4); R7's row needs only that the
   membership the API wrote admits alice.
@@ -540,11 +565,16 @@ A suggestion only: one pull request per subtask works as well.
   The estimate covers the rewrite of the known file and the filter change, not fixing what it
   lists.
 - **The `badger-s3` profile moves to v1.1 (2026-11-30).** RFC 8's second part, which a remote store
-  seeded through the API needs, ships in v1.1, while T8.5's, T8.6's and T8.9's NFS rows are v1.0's.
+  seeded through the API needs, ships in v1.1, while T8.5's, T8.6a's, T8.6b's and T8.9's NFS rows
+  are v1.0's.
   So T8.5 and T8.9 run on `badger` alone, which drops their dependency on RFC 8's second part, and
   T8.10 runs the same scenarios on `badger-s3` in v1.1; 1 man-day moved from T8.5 and T8.9 to it,
   the epic's total unchanged. RFC 21's plan's epic 16, written on T8.5's fixture, no longer waits
   on anything in v1.1 through it.
+- **T8.6 is split by NFS version (the user's decision, 2026-12-01).** T8.6a holds the rows over
+  NFSv3 and T8.6b the same rows over NFSv4.1, so the NFSv3 rows, the helpers and `e2e`'s own cell
+  land without waiting for RFC 21's NFSv4 epics. Work mapped to T8.6 covers both; the 2.5
+  man-days are 1.5 and 1, the epic's total unchanged.
 - T8.4 cannot be run end to end until `dt stack` serves a v2 node or `system` comes back on; until
   then only `shellcheck` and the `rg` check hold it.
 - **SMB ships in v1.1 (the user's decision, 2026-11-25).** T8.7's work, and the SMB parts of T8.1,

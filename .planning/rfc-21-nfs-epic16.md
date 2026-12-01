@@ -49,8 +49,8 @@ simulated beneath the code under test; RFC 24 §6.1.
 - **S7**, `dfs` serving NFS, and RFC 23's implementation plan's epic 7, which builds the server
   fixture the e2e tests start `dfs` through, and its epic 8, which rebuilds the e2e helpers on it,
   takes `e2e` out of `tests.yml`'s data-path skip's suite list with its T8.2 and stops skipping the `e2e`
-  cell by name with its T8.6, its first green test (that plan's epic 8, its D2), for T16.7 to
-  T16.10 and T16.13. T16.7 cannot land first: it needs that epic's T8.1, which lands with T8.6.
+  cell by name with its T8.6a, its first green test (that plan's epic 8, its D2), for T16.7 to
+  T16.10 and T16.13. T16.7 cannot land first: it needs that epic's T8.1, which lands with T8.6a.
   Not E15: by that epic's D2 a cell leaves the filter with its first green test, so `e2e/kerberos`
   and `e2e/cross-protocol`, skipped by name until then, leave with RFC 23's T8.8, with T16.8 or T16.9
   here, or with RFC 22's epic 16, whichever lands first. E15 takes out only `pjdfstest`, `pynfs`,
@@ -730,7 +730,7 @@ in a subtask (§9, gap 8).
   `./test/e2e/` without `...` is the package the other options run, which holds every row here. `test/suites.yaml`'s `e2e` gains `tcpdump` and `tshark` among its needs,
   and the harness's closed set of needs (`test/harness/registry/check.go`) gains both, with their
   probes and packages in `test/harness/needs/needs.go`, since the registry check refuses a need it
-  does not know. The `e2e` cell is out of `tests.yml`'s data-path skip by then: RFC 23's T8.6 takes it
+  does not know. The `e2e` cell is out of `tests.yml`'s data-path skip by then: RFC 23's T8.6a takes it
   out, and lands with T8.1, which this subtask needs (RFC 23's implementation plan's epic 8, its D2).
 - **Acceptance criteria:**
   - The extraction's tree matches a local one byte for byte after the drain and the start.
@@ -947,7 +947,7 @@ flowchart TD
   S7 --> T16_13["T16.13 Nightly benchmark and soak"]
   T14_1 -.-> T16_13
   EH(["handler epics E4 to E13, as each subtask's Depends on names them"]):::sync -.-> T16_2 & T16_3 & T16_4 & T16_5 & T16_14 & T16_6 & T16_9 & T16_11 & T16_12
-  RFC23P(["RFC 23's plan, epics 7 and 8: the server fixture, the e2e helpers, the e2e cell (T8.2, T8.6)"]):::sync --> T16_7 & T16_9 & T16_13
+  RFC23P(["RFC 23's plan, epics 7 and 8: the server fixture, the e2e helpers, the e2e cell (T8.2, T8.6a)"]):::sync --> T16_7 & T16_9 & T16_13
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
 ```
 
@@ -996,7 +996,7 @@ suites on, and the burn-down is planned after E15.
     kernel client does run in `e2e`." RFC 18 §10's Tier 2 and RFC 20 §8.5 already place theirs so.
   - (b) As the RFC is: every such row in `e2e`, the scripted client run against the `dfs` the e2e
     fixture starts; slower, after merge only, and each row waits for S7 and for the `e2e` cell to leave the V2
-    filter (RFC 23's T8.6).
+    filter (RFC 23's T8.6a).
   - (c) Both: in process per change and again in `e2e`; twice the work for no failure the first
     cannot catch.
 - **Q2. The nightly NFS reference and its host** (D4).
