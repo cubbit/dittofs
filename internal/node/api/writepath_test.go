@@ -754,6 +754,60 @@ func TestNamespaceBoundEmptySet(t *testing.T) {
 	}
 }
 
+// ownKeyFields is a namespace section of one required bound key, the
+// section's own prefix.
+type ownKeyFields struct {
+	Prefix string `json:"prefix" class:"bound"`
+}
+
+func (ownKeyFields) Validate() error {
+	return nil
+}
+
+// A create that leaves out a key a section at its scope requires is refused
+// 400 required naming the key and writes nothing, also when the key is a
+// section of its own that the create sends no key of; the same create
+// stating the key is taken. Catches a record created without a required
+// bound key, which no later write can then set.
+func TestCreateWithoutARequiredKeyRefused(t *testing.T) {
+	s := serve(t, as(entity.RoleOperator, false), func(d *api.Deps) {
+		d.Settings = settings.Table{
+			settings.Of("remote", settings.At(entity.ScopeRemote), remoteFields{Target: 4194304},
+				settings.Required("Endpoint", "Bucket")),
+			settings.Of("nb", settings.At(entity.ScopeNamespace), emptySetFields{Codec: "none"}),
+			settings.Of("nb.prefix", settings.At(entity.ScopeNamespace), ownKeyFields{},
+				settings.SelfKey(), settings.Required("Prefix")),
+		}
+	})
+	st := s.apiStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"b1"}`)
+
+	for _, c := range []struct {
+		what, path, body, key string
+		hdr                   []string
+	}{
+		{"a namespace without its prefix", "/api/v1/namespaces",
+			`{"spec":{"store":"` + st + `","settings":{"nb.codec":"zstd"}}}`, "nb.prefix",
+			[]string{"Idempotency-Key", "no-prefix"}},
+		{"a store without its bucket", "/api/v1/stores",
+			`{"spec":{"settings":{"remote.endpoint":"https://other.example"}}}`, "remote.bucket", nil},
+	} {
+		before := s.do(t, http.MethodGet, c.path, "")
+
+		r := s.do(t, http.MethodPost, c.path, c.body, c.hdr...)
+		if r.status != http.StatusBadRequest {
+			t.Errorf("%s: answered %d %s, want 400", c.what, r.status, r.body)
+		} else if p := r.problem(t); p.Code != "required" || p.Rule != "required and has no value" {
+			t.Errorf("%s: code %q rule %q field %q, want required, \"required and has no value\"", c.what, p.Code, p.Rule, p.Field)
+		}
+
+		if after := s.do(t, http.MethodGet, c.path, ""); !bytes.Equal(after.body, before.body) {
+			t.Errorf("%s: the listing reads %s after the refusal, want it unchanged: %s", c.what, after.body, before.body)
+		}
+	}
+
+	s.apiNamespace(t, st, `{"nb.codec":"zstd","nb.prefix":"p/"}`)
+}
+
 // A store's create carrying its credential seals its first version and
 // commits it beside the reference row the settings table judges, sealed
 // under the store's own ID, which the step makes before it seals: the answer
