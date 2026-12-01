@@ -1,0 +1,7 @@
+# The reply to rfc-mount-umntall-call, written from RFC 1813 Appendix I and RFC 5531 section 9:
+# UMNTALL's result is void, so the accepted header is the whole reply.
+00000104  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS

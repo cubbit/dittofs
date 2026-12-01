@@ -43,6 +43,7 @@ const (
 	kStruct
 	kVoid   // struct{}: a void arm
 	kBitmap // [N]uint32, tagged bitmap,max=M: a bitmap4 (uint32<M>) held in N words
+	kList   // []T, T a struct, tagged list,max=N: an XDR linked list of at most N elements
 )
 
 var basics = map[string]kind{"uint32": kUint32, "uint64": kUint64, "int64": kInt64, "bool": kBool}
@@ -211,10 +212,10 @@ func load(dir string, files []string) (*gen, string, error) {
 
 // tag is a field's xdr tag, read.
 type tag struct {
-	max, since                              int
-	union, def, statusArm, bitmap, unserved bool
-	arm                                     string
-	attr                                    int // -1 for none
+	max, since                                    int
+	union, def, statusArm, bitmap, unserved, list bool
+	arm                                           string
+	attr                                          int // -1 for none
 }
 
 func readTag(lit *ast.BasicLit) (tag, error) {
@@ -256,6 +257,16 @@ func readTag(lit *ast.BasicLit) (tag, error) {
 			t.bitmap = true
 		case "unserved":
 			t.unserved = true
+		case "list":
+			// decision: an XDR linked list (RFC 4506 section 4.19) is a slice
+			// of structs tagged list,max=N, encoded as the chain of optional
+			// data and bounded as an array is, so MaxWire stays finite and a
+			// type that holds itself stays refused (cycles). N bounds the
+			// decoder and the generator alone: a reply whose list can pass a
+			// buffer class, MOUNT's EXPORT, passes its own Bound. Overturned
+			// if a list is ever met that no count can bound, which would need
+			// a row's Bound in place of a tag.
+			t.list = true
 		case "attr":
 			n, err := strconv.ParseUint(val, 10, 32)
 			if err != nil {
@@ -291,10 +302,21 @@ func (g *gen) parse(s *strct, st *ast.StructType) {
 				g.errorf(id.Pos(), "%s: %v", at, err)
 				continue
 			}
+			if tg.list && tg.max == 0 {
+				g.errorf(id.Pos(), "%s: a list with no maximum: tag it list,max=N", at)
+				continue
+			}
 			t, took, err := g.xdrType(f.Type, tg.max)
 			if err != nil {
 				g.errorf(id.Pos(), "%s: %v", at, err)
 				continue
+			}
+			if tg.list {
+				if t.kind != kArray || t.elem.kind != kStruct || tg.bitmap {
+					g.errorf(id.Pos(), "%s: list on a type other than a slice of structs", at)
+					continue
+				}
+				t.kind = kList
 			}
 			if tg.bitmap {
 				if t.kind != kVector || t.elem.kind != kUint32 || t.elem.name != "" {
@@ -492,6 +514,8 @@ func (g *gen) bounds() {
 			return add(4, uint64(pad4(t.n)))
 		case kArray:
 			return add(4, mul(uint64(t.n), size(t.elem)))
+		case kList:
+			return add(4, mul(uint64(t.n), add(4, size(t.elem))))
 		case kOptional:
 			return add(4, size(t.elem))
 		case kArm:
@@ -608,13 +632,9 @@ func (g *gen) lends(t *xtype) bool {
 	return false
 }
 
-// cycles refuses a type that holds itself.
-//
-// decision: such a type, an XDR linked list (RFC 4506 section 4.19), fails
-// generation: no tag bounds it, so it has no MaxWire, and no reply holds one
-// yet. When the first one is tagged, the generator marks that reply unbounded
-// and NewOpTable refuses its row unless the row passes its own Bound, so the
-// server fails at startup; RFC 20 section 4.7's rule stays as it is.
+// cycles refuses a type that holds itself: no tag bounds it, so it has no
+// MaxWire. An XDR linked list (RFC 4506 section 4.19) is a slice tagged list
+// instead, which its maximum bounds, so no type needs to hold itself.
 func (g *gen) cycles() {
 	state := map[string]int{} // 1 while its fields are walked, 2 after
 	var walk func(s *strct)

@@ -1,0 +1,89 @@
+# MOUNT's error table: each service and core error -> the status it is
+# answered with, then -> the error back where that error alone reaches
+# the status (RFC 21 section 11.5). Rewrite with go test -update, and
+# review the diff against the RFC.
+
+vfs: no such entry -> MNT3ERR_NOENT
+vfs: entry exists -> SYSTEM_ERR
+vfs: directory not empty -> SYSTEM_ERR
+vfs: not a directory -> MNT3ERR_NOTDIR -> vfs: not a directory
+vfs: is a directory -> SYSTEM_ERR
+vfs: access denied -> MNT3ERR_ACCES
+vfs: not permitted whatever the caller's access -> SYSTEM_ERR
+vfs: handle names nothing -> MNT3ERR_NOENT
+vfs: mutation where only reading is admitted -> SYSTEM_ERR
+vfs: name too long -> MNT3ERR_NAMETOOLONG -> vfs: name too long
+vfs: arguments cannot be honoured as given -> MNT3ERR_INVAL -> vfs: arguments cannot be honoured as given
+vfs: no space without operator action -> SYSTEM_ERR
+vfs: quota exceeded -> SYSTEM_ERR
+vfs: range locked by another -> SYSTEM_ERR
+vfs: unlock of a range the owner does not hold -> SYSTEM_ERR
+vfs: deny mode conflict -> SYSTEM_ERR
+vfs: file is delete pending -> SYSTEM_ERR
+vfs: in grace period -> SYSTEM_ERR
+vfs: retry shortly -> no reply
+vfs: lock waits, granted through LockWaitOver -> SYSTEM_ERR
+vfs: flavour not admitted by the share -> AUTH_ERROR AUTH_TOOWEAK -> vfs: flavour not admitted by the share
+vfs: state cannot be used as given -> SYSTEM_ERR
+vfs: call spans what cannot be spanned -> SYSTEM_ERR
+vfs: file incomplete in its snapshot -> SYSTEM_ERR
+vfs: store invariant broken -> MNT3ERR_IO
+vfs: acknowledged writes lost -> SYSTEM_ERR
+vfs: unavailable -> SYSTEM_ERR
+vfs: content corrupt -> SYSTEM_ERR
+vfs: the local device failed a read -> MNT3ERR_IO
+vfs: offset at or past the end of the file -> SYSTEM_ERR
+vfs: sign-in credential wrong, or its account cannot sign in -> SYSTEM_ERR
+vfs: no principal holds the spelling, or none in the scheme asked -> SYSTEM_ERR
+vfs: access denied: read-only -> MNT3ERR_ACCES
+vfs: quota exceeded: share -> SYSTEM_ERR
+vfs: quota exceeded: project -> SYSTEM_ERR
+vfs: quota exceeded: user -> SYSTEM_ERR
+vfs: quota exceeded: group -> SYSTEM_ERR
+vfs: retry shortly: recall -> no reply
+vfs: retry shortly: clone -> no reply
+vfs: retry shortly: conflict -> no reply
+vfs: retry shortly: frozen -> no reply
+vfs: retry shortly: capacity -> no reply
+vfs: retry shortly: commit -> no reply
+vfs: retry shortly: resources -> no reply
+vfs: retry shortly: journal -> no reply
+vfs: retry shortly: frozen, moved away -> no reply
+vfs: state cannot be used as given: client in use -> SYSTEM_ERR
+vfs: state cannot be used as given: client busy -> SYSTEM_ERR
+vfs: state cannot be used as given: record changed -> SYSTEM_ERR
+vfs: state cannot be used as given: adapter version -> SYSTEM_ERR
+vfs: state cannot be used as given: stale client -> SYSTEM_ERR
+vfs: state cannot be used as given: stale state -> SYSTEM_ERR
+vfs: state cannot be used as given: old state -> SYSTEM_ERR
+vfs: state cannot be used as given: bad state -> SYSTEM_ERR
+vfs: state cannot be used as given: no reclaim -> SYSTEM_ERR
+vfs: state cannot be used as given: no grace -> SYSTEM_ERR
+vfs: state cannot be used as given: reclaim conflict -> SYSTEM_ERR
+vfs: state cannot be used as given: locks held -> SYSTEM_ERR
+vfs: state cannot be used as given: bad seqid -> SYSTEM_ERR
+vfs: state cannot be used as given: no recall -> SYSTEM_ERR
+vfs: state cannot be used as given: create in use -> SYSTEM_ERR
+vfs: state cannot be used as given: not yours -> SYSTEM_ERR
+vfs: state cannot be used as given: revoked -> SYSTEM_ERR
+vfs: state cannot be used as given: revoked by an administrator -> SYSTEM_ERR
+vfs: state cannot be used as given: not yours, created on a session, presented without one -> SYSTEM_ERR
+vfs: call spans what cannot be spanned: namespace -> SYSTEM_ERR
+vfs: call spans what cannot be spanned: share -> SYSTEM_ERR
+vfs: call spans what cannot be spanned: project -> SYSTEM_ERR
+vfs: call spans what cannot be spanned: other shard -> SYSTEM_ERR
+core: operation not supported -> PROC_UNAVAIL -> core: operation not supported
+core: version not served -> SYSTEM_ERR
+core: not negotiated -> SYSTEM_ERR
+core: no session -> SYSTEM_ERR
+core: no tree -> SYSTEM_ERR
+core: no current filehandle -> SYSTEM_ERR
+core: compound past its cap -> SYSTEM_ERR
+core: reply past a quarter of the reply pool -> SYSTEM_ERR
+core: credential expired -> SYSTEM_ERR
+core: not the last member of a chain -> SYSTEM_ERR
+core: too many pending requests -> SYSTEM_ERR
+core: cannot decode -> GARBAGE_ARGS -> core: cannot decode
+core: cancelled by its client -> SYSTEM_ERR
+core: moved -> no reply
+core: draining -> no reply

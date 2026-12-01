@@ -44,6 +44,10 @@ func TestGenerateRefuses(t *testing.T) {
 		{"type U struct { D uint32 `xdr:\"union\"`; _ struct{} `xdr:\"default,since=1\"` }", "U._: a default arm takes no case and no since"},
 		{"type U struct { D uint32 `xdr:\"union\"`; _ struct{} `xdr:\"default,case=2\"` }", "U._: a default arm takes no case and no since"},
 		{"type U struct { D uint32 `xdr:\"union\"` }", "U: a union with no arm"},
+		{"type S struct { L []T `xdr:\"list\"` }\ntype T struct{ X uint32 }", "S.L: a list with no maximum: tag it list,max=N"},
+		{"type S struct { L []uint32 `xdr:\"list,max=2\"` }", "S.L: list on a type other than a slice of structs"},
+		{"type S struct { L T `xdr:\"list,max=2\"` }\ntype T struct{ X uint32 }", "S.L: list on a type other than a slice of structs"},
+		{"type S struct { L []T `xdr:\"list,max=2147483647\"` }\ntype T struct{ X uint32 }", "S.L: a largest encoding past 2147483647 bytes"},
 		{"type L struct { Next *L }", "L.Next: a type that holds itself"},
 		{"type A struct { B []B `xdr:\"max=2\"` }\ntype B struct { A *A }", "a type that holds itself"},
 		{"type N uint32", "no struct types"},
@@ -140,6 +144,34 @@ func TestCountsBoundElementsAtTheirLeast(t *testing.T) {
 		"d.Count(2, 4); n0 > 0 {\n\t\tx.B = make([]U, n0)",
 		"d.Count(2, 28); n0 > 0 {\n\t\tx.C = make([]F, n0)",
 		"d.Count(2, 8); n0 > 0 {\n\t\tx.A = make([]B, n0)",
+	} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+}
+
+// A list is RFC 4506 section 4.19's chain: its decode empties the slice, then
+// for each TRUE flag checks the element against its maximum and the bytes
+// left, at its least and the flag after it, before appending it; its encode
+// refuses a slice past the maximum, writes TRUE before each element and FALSE
+// after the last; and MaxWire counts a flag beside each element and the end.
+func TestGenerateList(t *testing.T) {
+	dir := t.TempDir()
+	src := "package p\n\ntype S struct {\n\tL []E `xdr:\"list,max=5\"`\n}\n" +
+		"type E struct {\n\tX uint64\n\tN string `xdr:\"max=8\"`\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, "in.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := generate(dir, []string{"in.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"x.L = nil\n\tfor i0 := 0; d.Next(i0, 5, 16); i0++ {\n\t\tx.L = append(x.L, E{})\n\t\tx.L[i0].decodeXDR(d, v)\n\t}",
+		"e.List(len(x.L), 5)\n\tfor i0 := range x.L {\n\t\te.Bool(true)\n\t\tx.L[i0].encodeXDR(e, out, v)\n\t}\n\te.Bool(false)",
+		"n += 4 + 5*(4+(*E)(nil).MaxWire(v))",
+		"return len(x.L) == 0",
 	} {
 		if !bytes.Contains(out, []byte(want)) {
 			t.Errorf("no %q in:\n%s", want, out)
