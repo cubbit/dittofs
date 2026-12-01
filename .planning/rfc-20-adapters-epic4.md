@@ -793,7 +793,7 @@ cut over a connection's read buffer, `serveConn(nc net.Conn, l *bound)`, the reg
   R46.
 - **Deliverables:** in `pkg/adapter/settings`, `NFS.Validate` refusing a `TLS.Mode` other
   than off until `StartTLS`, naming `TLS.Mode`, with its comment's "nfs.New loads the TLS files"
-  gone (G7, RFC 20 §3.6 and §5.5; overturned by T3.6, PR #6975); `TestTLSModesWithFilesAccepted` becomes the refusal's test.
+  gone (G7, RFC 20 §3.6 and §5.5; overturned by T3.6, PR #6975); `TestTLSModesWithFilesAccepted` becomes the refusal's test, which #6975 rewrites to pin the live modes instead.
   `reconfigure.go`: the other shape refused; `Validate`; the changed `port`
   refused with `ErrPortChanged` (G9) in `pkg/adapter`, with `adapter.golden`; no TLS file
   loaded, since `Validate` refused every mode that would need one (overturned by T3.6, PR #6975, see G7: `Validate` accepts a live mode and reads no file); an added address's listeners bound all or none before the snapshot swap and
@@ -819,7 +819,7 @@ cut over a connection's read buffer, `serveConn(nc net.Conn, l *bound)`, the reg
   - On a configured server, `Reconfigure` adding `::1` binds nothing, and `Start` then binds
     it; on a stopped one it is refused, naming the state.
 - **Tests:** in `pkg/adapter/settings/settings_test.go`, the TLS modes (catch a node that
-  serves NFS in plaintext while its settings ask for TLS, R45); `testproto`'s shape has no TLS,
+  serves NFS in plaintext while its settings ask for TLS, R45; overturned by T3.6, PR #6975: an `opportunistic` node legitimately serves plaintext); `testproto`'s shape has no TLS,
   so `core` holds the refusal through the `Validate` case below, and E6's `nfs` tests through
   `New` and `Reconfigure`. Loopback tests in `reconfigure_test.go`. The refusals (catch a check left out, and
   a snapshot swapped before a refusal, R42, R43). `MaxVersion` (catches a snapshot read live by
@@ -1203,8 +1203,8 @@ open, for Lucian to accept, change or refuse.
   until `Conn.StartTLS`. **Recommendation:** until `StartTLS` (the RFC 21 plan, the ledger's TLS
   row), `settings.NFS`'s `Validate` refuses a mode other than off, which replaces E6's D6: `New`
   then loads no file, since there is none to load; with `StartTLS`, the RFC 21 plan states how
-  `Reconfigure` loads them. **Overturned** (T3.6, RFC 20 §3.6 and RFC 21 §2.2): `Validate` accepts the live modes with their
-  files, `New` loads them, and the NFS adapter's `Reconfigure` wrapper loads the next pair before core's
+  `Reconfigure` loads them. **Overturned** (T3.6, PR #6975, RFC 20 §3.6 and RFC 21 §2.2): `Validate` accepts the live modes with a
+  certificate and key, `New` loads them, and the NFS adapter's `Reconfigure` wrapper loads the next pair before core's
   applies it (Q3 (a) of `rfc-21-nfs-epic3.md`).
   RFC 20 §3.6 and §5.5 amended, the ledger's row reworded. Blocks R45's part of T4.6.
 - **G8, `ConnInfo`'s `Protocol` and `Session`.** `ConnInfo.Protocol` is "nfs" or "smb", which

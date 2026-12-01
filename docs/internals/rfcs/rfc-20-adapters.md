@@ -975,7 +975,7 @@ package adapter // pkg/adapter
 
 // Adapter is what the node moves through RFC 20 §3.1's states. *core.Server
 // implements it for every protocol; NFS's adapter embeds it and wraps
-// Reconfigure to load its TLS certificates first (§3.4).
+// Reconfigure to load its TLS certificates first (§3.6).
 type Adapter interface {
 	// Start moves configured to serving: every listener bound, or none, and
 	// the error names what failed. Start from any other state is refused with

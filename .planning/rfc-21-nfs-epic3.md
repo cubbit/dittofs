@@ -1003,8 +1003,7 @@ Gaps, not questions:
   Q1's option (a), the §4.4 rewording, is in #6239 (its AUTH_SYS translation is verified on
   develop); RFC 20 §4.4 keeps the protocol out of the `Call` on develop. RFC 17 §3.0's label
   sentence is on develop (RFC 17, line 754). Q3's sentence for RFC 21 §2.2 is in the NFS-over-TLS
-  docs pull request, which follows #6975 and merges after it; that
-  pull request is not opened yet. §11.5's NSM and
+  docs pull request (#7085), which follows #6975 and merges after it. §11.5's NSM and
   MOUNT cases (bullet below) go in T3.4's RFC 21 pull request and §11.2's key (bullet below) in
   T3.3's, each merged before its subtask's code starts; neither is on develop. This plan's own pull
   request adds only a `.planning/` file and carries no RFC text.
