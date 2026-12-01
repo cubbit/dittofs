@@ -16,8 +16,11 @@ import (
 	v3 "github.com/cubbit/dittofs/internal/adapter/nfs/ops/v3"
 	v4 "github.com/cubbit/dittofs/internal/adapter/nfs/ops/v4"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/rpcclient"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
+	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // New builds the NFS adapter, configured: it validates s, refusing a TLS mode
@@ -29,6 +32,20 @@ import (
 // UDP: core has no datagram listener, and NLM and NSM over UDP wait for it
 // (RFC 21 section 2.2).
 func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
+	return build(d, s, wiring{clock: hostClock{}})
+}
+
+// wiring is what one adapter instance's NLM grants run on: the clock
+// rpcclient keeps its hosts' back-off and proven records on, the host's but
+// in a test, and a hook at the head of an NLM host's LockWaitOver, nil but in
+// a test (callbacks.go).
+type wiring struct {
+	clock  rpcclient.Clock
+	atWait func(*callbacks, vfs.LockWaiter)
+}
+
+// build is New over w.
+func build(d adapter.Deps, s settings.NFS, w wiring) (*core.Server, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
@@ -49,7 +66,7 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
 		Port:     s.Port,
-		Protocol: protocol.New(tables(d, h), d.Budgets, h.Sessions, hostClock{}, protocol.SignIn(d.VFS)),
+		Protocol: protocol.New(tablesWith(d, h, w), d.Budgets, h.Sessions, hostClock{}, protocol.SignIn(d.VFS)),
 	})
 }
 
@@ -61,13 +78,27 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 // The tables are built over the handlers h, whose sessions the protocol's slots
 // share: a caller holds h and gives the same value to protocol.New. MOUNT's
 // handlers call d's service and log to d's logger; NLM's call it too, and
-// register each host they connect with h's callbacks constructor.
+// register each host they connect with a callbacks value that reaches them,
+// over h's sessions, and send its grants through d's DialClient.
 func tables(d adapter.Deps, h *v4.Handlers) protocol.Tables {
+	return tablesWith(d, h, wiring{clock: hostClock{}})
+}
+
+// tablesWith is tables over w.
+func tablesWith(d adapter.Deps, h *v4.Handlers, w wiring) protocol.Tables {
+	var conns *resources.ConnLimit
+	if d.Budgets != nil {
+		conns = d.Budgets.Conns
+	}
+	nh := &nlm.Handlers{VFS: d.VFS, RPC: rpcclient.New(d.DialClient, w.clock, conns)}
+	nh.Callbacks = func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks {
+		return &callbacks{client: cl, protocol: p, sessions: h.Sessions, nlm: nh, atWait: w.atWait}
+	}
 	return protocol.Tables{
 		V3:    v3.Table(&v3.Handlers{VFS: h.VFS}),
 		V4:    v4.Table(h),
 		Mount: mount.Table(&mount.Handlers{VFS: d.VFS, Log: d.Logger}),
-		NLM:   nlm.Table(&nlm.Handlers{VFS: d.VFS, Callbacks: h.Callbacks}),
+		NLM:   nlm.Table(nh),
 		NSM:   nsm.Table(),
 	}
 }

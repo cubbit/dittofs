@@ -14,7 +14,7 @@ func TestRecoverNoticeIsOpenStates(t *testing.T) {
 	}
 }
 
-// Each NLM row's name and Role: UNLOCK releases, so it runs while draining,
+// Each NLM row's name and Role: UNLOCK and CANCEL release, so they run while draining,
 // and every other procedure is refused then with the drain's error, which
 // NLM answers with no reply (RFC 21 section 11.5); a row that should run
 // while draining, or should not, fails here.
@@ -26,6 +26,7 @@ func TestEachRowsRole(t *testing.T) {
 		0:           {"NLM_NULL", core.RoleNone},
 		procTest:    {"NLM_TEST", core.RoleNone},
 		procLock:    {"NLM_LOCK", core.RoleNone},
+		procCancel:  {"NLM_CANCEL", core.RoleRelease},
 		procUnlock:  {"NLM_UNLOCK", core.RoleRelease},
 		procFreeAll: {"NLM_FREE_ALL", core.RoleNone},
 	}
