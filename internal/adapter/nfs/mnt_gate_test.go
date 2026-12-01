@@ -70,7 +70,14 @@ func TestMNTsHandleIsGatedOnAKerberosOnlyShare(t *testing.T) {
 		}
 	}
 	for code, call := range gated {
-		got, err := c.Do(within(t), nfsclient.Call{Prog: progNFS, Vers: 3, Proc: code, Cred: cred, Args: withHandle(goldenArgs(t, call), mnt.OK.Handle)})
+		args := withHandle(goldenArgs(t, call), mnt.OK.Handle)
+		if code == 15 {
+			// LINK's directory, the handle after its file's, is the one
+			// the service admits first, so it carries MNT's handle too.
+			fh := opaque(mnt.OK.Handle)
+			args = append(fh, withHandle(args[len(fh):], mnt.OK.Handle)...)
+		}
+		got, err := c.Do(within(t), nfsclient.Call{Prog: progNFS, Vers: 3, Proc: code, Cred: cred, Args: args})
 		if err != nil {
 			t.Errorf("procedure %d: %v", code, err)
 			continue

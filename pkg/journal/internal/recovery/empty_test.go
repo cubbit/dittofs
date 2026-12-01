@@ -275,6 +275,24 @@ func newEmptyingHarness(t *testing.T, r *rig, st *State, targets ...segment.Targ
 	return &emptyingHarness{deps: d, pool: pool}
 }
 
+// settle waits for the harness pool's spare makes to land before the test
+// walks the directory: the emptying's copy takes a reserve spare and kicks
+// the make of the next one, and a make renames the spare's file into place
+// before the directory sync proves it, so a walk made before the settle can
+// list a file whose crash image does not exist yet. The wait rides the
+// pool's own settle event — no sleep, no retry — and it waits for the
+// pool's whole goal, so whatever the emptying left in flight has landed
+// once it returns. It carries the file's backstop bound: a wedged refill
+// fails the row on this assertion, not the package's own timeout.
+func (h *emptyingHarness) settle(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := h.pool.WaitSpares(ctx); err != nil {
+		t.Fatalf("the harness pool's spares never settled: %v", err)
+	}
+}
+
 // flatDomains is a file append domain table that never blocks: the deferred
 // registry's plant takes no domain.
 type flatDomains struct{}
@@ -381,6 +399,7 @@ func TestEndedSegmentEmptiedOnce(t *testing.T) {
 	if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
 	}
+	h.settle(t)
 
 	for _, id := range []core.SegmentID{5, 6} {
 		if slices.Contains(r.listing(), format.SegmentName(id)) {
@@ -500,6 +519,7 @@ func TestAnUnsealedRowsAsideDuplicateIsNoStandingCopy(t *testing.T) {
 	if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
 	}
+	h.settle(t)
 
 	if slices.Contains(r.listing(), format.SegmentName(5)) {
 		t.Errorf("the ended source is still on disk, want it unlinked once its loss record is carried")
@@ -574,6 +594,7 @@ func TestDeferredLossWrittenIntoTheCopy(t *testing.T) {
 	if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
 	}
+	h.settle(t)
 
 	if slices.Contains(r.listing(), format.SegmentName(4)) {
 		t.Errorf("the ended segment holding the deferred drop is still on disk, want it unlinked by the emptying")
@@ -667,6 +688,7 @@ func TestADeferralIsNotEndedByAnUnsealedRowsLossRecord(t *testing.T) {
 	if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
 	}
+	h.settle(t)
 	sealed := 0
 	for _, name := range r.listing() {
 		kind, id := format.ClassifyName(name)
@@ -784,6 +806,7 @@ func TestADeferralIsNotEndedOnARetiredReappendTarget(t *testing.T) {
 		if err := Emptying(context.Background(), h2.deps, &st2, journalID, core.Version{}, nil); err != nil {
 			t.Fatalf("the reopen's Emptying: %v", err)
 		}
+		h2.settle(t)
 	}
 	losses := 0
 	for _, name := range r.listing() {
@@ -977,6 +1000,7 @@ func TestReadFoundRotRidesTheLossRecord(t *testing.T) {
 	if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
 	}
+	h.settle(t)
 	if slices.Contains(r.listing(), format.SegmentName(2)) {
 		t.Errorf("the ended segment 2 is still on disk, want it unlinked by the emptying")
 	}
@@ -1042,6 +1066,7 @@ func TestReadFoundRotInASealedHolderReadsLost(t *testing.T) {
 	if err := Emptying(context.Background(), h.deps, st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
 	}
+	h.settle(t)
 	if slices.Contains(f.r.listing(), format.SegmentName(5)) {
 		t.Errorf("the sealed holder 5 is still on disk, want it unlinked by the emptying")
 	}
@@ -1190,6 +1215,7 @@ func TestCrashAtEveryEmptyingStep(t *testing.T) {
 		if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
 			t.Fatalf("the reopen's Emptying: %v", err)
 		}
+		h.settle(t)
 		assertInvariants(t, r, &st, file, survSeq, survOff, dropSeq)
 		return &st
 	}
@@ -1672,6 +1698,7 @@ func TestACopyBelowARottenServedTwinDoesNotOutliveTheNextOpen(t *testing.T) {
 	if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
 	}
+	h.settle(t)
 	over, _ := buildSealed(20, collectWrite(7, file, 30, 30, 0x5100, 16))
 	r.plantSeg(20, over)
 	st2, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
@@ -1682,6 +1709,7 @@ func TestACopyBelowARottenServedTwinDoesNotOutliveTheNextOpen(t *testing.T) {
 	if err := Emptying(context.Background(), h2.deps, &st2, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("the second Emptying: %v", err)
 	}
+	h2.settle(t)
 	if n := verifyingCopies(t, r, 5); n < 1 {
 		placed, ok := st2.Rebuilt.Index.Lookup(file, 0x4100)
 		t.Errorf("seq 5 verifies in %d placements after the second open (serving %+v, %v), want at least 1", n, placed, ok)
@@ -1717,13 +1745,17 @@ func TestTheGreatestMarkOfASegmentClassesTheRotAsSynced(t *testing.T) {
 			if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, marks); err != nil {
 				t.Fatalf("Emptying: %v", err)
 			}
+			h.settle(t)
 			found := false
 			for _, name := range r.listing() {
 				kind, id := format.ClassifyName(name)
 				if kind != format.NameSegment {
 					continue
 				}
-				bs, _ := r.seam.Durable(name)
+				bs, err := r.seam.Durable(name)
+				if err != nil {
+					t.Fatalf("read %s: %v", name, err)
+				}
 				walk, werr := format.ScanSegmentHeaders(bytes.NewReader(bs), int64(len(bs)), journalID, id)
 				if werr != nil {
 					t.Fatalf("walking %s: %v", name, werr)
@@ -1802,6 +1834,7 @@ func TestACarryOverARottenTwinSkipsAFreedTakeBelowIt(t *testing.T) {
 			if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, []core.SyncMark{mark}); err != nil {
 				t.Fatalf("Emptying: %v", err)
 			}
+			h.settle(t)
 			if tc.third {
 				over, _ := buildSealed(20, collectWrite(7, file, 30, 30, 0x6100, 16))
 				r.plantSeg(20, over)
@@ -1816,6 +1849,7 @@ func TestACarryOverARottenTwinSkipsAFreedTakeBelowIt(t *testing.T) {
 			if err := Emptying(context.Background(), h2.deps, &st2, journalID, core.Version{}, nil); err != nil {
 				t.Fatalf("the second Emptying: %v", err)
 			}
+			h2.settle(t)
 			if n := verifyingCopies(t, r, 5); n < 1 {
 				p, ok := st2.Rebuilt.Index.Lookup(file, 0)
 				t.Errorf("seq 5 verifies in %d placements after the second open (serving %+v, %v; listing %v), want at least 1", n, p, ok, r.listing())
@@ -1883,6 +1917,7 @@ func TestTheCopyOutranksARottenTwinAcrossTwoOpens(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Emptying: %v", err)
 			}
+			h.settle(t)
 
 			d2 := r.runDeps()
 			d2.SegmentCap = testSegCap

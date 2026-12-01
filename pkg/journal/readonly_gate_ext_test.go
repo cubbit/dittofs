@@ -148,14 +148,23 @@ func TestReadOnlyProbeMakesItsSpareAtTheMaximum(t *testing.T) {
 	ctx := t.Context()
 	chunk := make([]byte, journaltest.FixtureSegmentCap/2)
 	var last journal.FileID
+	// Spares are made off the write path, so a roll that comes before the
+	// refill lands is refused by the spare limit rather than the journal's
+	// maximum (RetrySpare's own decision): each write waits out exactly that
+	// refusal, so the loop fills to the maximum it asks for and never ends
+	// early on a spare the pool had not yet made.
 	for i := 0; ; i++ {
 		id := journaltest.File(i)
-		if _, err := h.WriteAt(ctx, id, 0, chunk, 1); err != nil {
-			var ns *journal.NoSpaceError
-			if !errors.As(err, &ns) || ns.Limit != journal.LimitJournal {
-				t.Fatalf("write %d returned %v, want the journal filled to a NoSpaceError naming the journal maximum", i, err)
-			}
+		err := f.RetrySpare(func() error {
+			_, err := h.WriteAt(ctx, id, 0, chunk, 1)
+			return err
+		})
+		var ns *journal.NoSpaceError
+		if errors.As(err, &ns) && ns.Limit == journal.LimitJournal {
 			break
+		}
+		if err != nil {
+			t.Fatalf("write %d returned %v, want the journal filled to a NoSpaceError naming the journal maximum", i, err)
 		}
 		if _, err := h.Sync(ctx, id); err != nil {
 			t.Fatalf("Sync of write %d: %v", i, err)
