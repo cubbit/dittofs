@@ -357,15 +357,26 @@ func parseNodeID(b []byte) (entity.NodeID, error) {
 }
 
 // readCopy reads dir's copy. Only a missing file is no copy: one that cannot
-// be read or does not parse refuses, naming dir, and is left as it is. At most
-// one byte past the layout is read, so a longer file is seen as too long
-// without being read whole.
+// be read or does not parse refuses, naming dir, and is left as it is. A
+// symbolic link is never taken as the copy, so it refuses too, whatever it
+// names. At most one byte past the layout is read, so a longer file is seen
+// as too long without being read whole.
 func readCopy(dir string) (entity.NodeID, bool, error) {
-	f, err := os.OpenFile(filepath.Join(dir, nodeIDName), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	name := filepath.Join(dir, nodeIDName)
+
+	// The name itself is looked at before the open, which follows a link.
+	at, err := os.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return entity.NodeID{}, false, nil
 	}
 
+	if err != nil {
+		return entity.NodeID{}, false, fmt.Errorf("%w: %s: %w", errCopyUnreadable, dir, err)
+	}
+
+	// The name exists, so an open that fails, a dangling link's included, is
+	// a copy that cannot be read, never a missing one.
+	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return entity.NodeID{}, false, fmt.Errorf("%w: %s: %w", errCopyUnreadable, dir, err)
 	}
@@ -380,6 +391,24 @@ func readCopy(dir string) (entity.NodeID, bool, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return entity.NodeID{}, false, fmt.Errorf("%w: %s: %w", errCopyUnreadable, dir, err)
+	}
+
+	// decision: a link is refused by comparing the file the open reached with
+	// the name looked at, not by an open that refuses a link itself: a link's
+	// target is another file than the link, and so is whatever replaced the
+	// name between the look and the open. What still passes is the same file
+	// under a second hard link, and a file that took the looked-at one's
+	// device and inode after it was unlinked in between, since those are all
+	// the comparison reads; where it reads a file's identity by name, it
+	// reads it at the comparison, not at the look. Overturned by opening the
+	// name with a flag that refuses a link, where the system offers one.
+	if !os.SameFile(at, info) {
+		return entity.NodeID{}, false, fmt.Errorf(
+			"%w: %s: %s is a symbolic link, or was replaced while it was read",
+			errCopyUnreadable,
+			dir,
+			nodeIDName,
+		)
 	}
 
 	if !info.Mode().IsRegular() {

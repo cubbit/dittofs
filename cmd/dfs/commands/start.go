@@ -83,7 +83,8 @@ Examples:
 	return cmd
 }
 
-// runStart reads the bootstrap, refuses v1's control-plane database, runs the
+// runStart reads the bootstrap, refuses v1's control-plane database, reads the
+// node's identity from the journal directories' node-id copies, runs the
 // start check over the store and journals it finds, opens the metadata
 // store's KV, builds and starts the node, and stops it on SIGINT or SIGTERM.
 // A store with no directory, FoundationDB's, is opened by the check, after
@@ -146,6 +147,14 @@ func runStart(cmd *cobra.Command, _ []string) error {
 	clock := newSystemClock()
 	if err := checkKV(cfg); err != nil {
 		return err
+	}
+	// The node-id copies are read before the store or any journal is opened,
+	// so a refusal over them leaves both as they were. It therefore comes
+	// before the start check's verdicts too: a copy that differs is reported
+	// even where the check would refuse, as it does devices that name
+	// different installations.
+	if _, err := bootstrap.NodeID(cfg); err != nil {
+		return fmt.Errorf("reading the node's identity: %w", err)
 	}
 	devices := make([]string, 0, len(cfg.Journals))
 	for _, j := range cfg.Journals {
