@@ -1,0 +1,21 @@
+# An NFS version 3 MKNOD under AUTH_NONE, written from RFC 1813 sections 2.6
+# and 3.3.11 and RFC 5531 section 9: a character device nfs3-chr of mode
+# 0600, major 7 and minor 9.
+1234567d  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000003  # version 3
+0000000b  # procedure MKNOD
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000008 01000100 92100000  # dir: nfs_fh3, 8 bytes
+00000008 6e667333 2d636872  # name: "nfs3-chr"
+00000004  # ftype3: NF3CHR
+00000001 00000180  # mode: set, 0600
+00000000  # uid: not set
+00000000  # gid: not set
+00000000  # size: not set
+00000000  # atime: DONT_CHANGE
+00000000  # mtime: DONT_CHANGE
+00000007 00000009  # specdata3: major 7, minor 9
