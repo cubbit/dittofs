@@ -320,7 +320,9 @@ func (p *Provider) stillClaimed(ctx context.Context, ns entity.NamespaceID, clai
 // verify, so a version that cannot be authenticated is written over and no
 // sequence a writer cannot authenticate is adopted. An object naming another
 // export-key row of rows, a put under an export key since replaced, is logged
-// at Warn; any other at Error.
+// at Warn; any other at Error. The level trusts the export-key ID the object
+// names, which its failed MAC leaves unchecked, so a corrupt or forged version
+// naming another held row is logged at Warn too; either way it is written over.
 func (p *Provider) readSeq(ctx context.Context, ns entity.NamespaceID, store ControlStore, rows []Row, by Row, exportKey []byte) (uint64, error) {
 	b, _, err := store.GetControl(ctx, remote.RoleKeys)
 	if errors.Is(err, remote.ErrNotFound) {
