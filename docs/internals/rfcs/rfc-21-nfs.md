@@ -1048,9 +1048,11 @@ lock or close. It has two parts: `other`, 12 bytes saying *which* state, and
    means "current" (RFC 8881 §8.2.2).
 4. **A stateid is checked against its client** wherever the request names one
    — the client ID of the session, or for NFSv4.0 the client ID in the open or
-   lock owner of a sequenced operation (`OPEN`, `CLOSE`, `OPEN_DOWNGRADE`,
-   `LOCK`, `LOCKU`), whose client is that owner's — and one belonging to
-   another client is `NFS4ERR_BAD_STATEID` (`ErrState` (`NotYours`)).
+   lock owner an `OPEN`, or a `LOCK` introducing a lock owner, names; a
+   `CLOSE`, `OPEN_CONFIRM`, `OPEN_DOWNGRADE`, `LOCKU` or `LOCK` with an existing
+   lock owner names none and is judged by its state's holder
+   ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)'s `ByHolder`) — and one
+   belonging to another client is `NFS4ERR_BAD_STATEID` (`ErrState` (`NotYours`)).
 5. **Over NFSv4.0, I/O's client is its state's, and I/O is checked against
    the open's principal.** An NFSv4.0 `READ`, `WRITE` or `SETATTR` carries no
    session and no client ID of its own, so the call's client is the one on the
