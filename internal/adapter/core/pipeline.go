@@ -1549,13 +1549,13 @@ func (p *pipeline) expired(r *Request) bool {
 }
 
 // encode appends the reply header with status s and, where the arguments
-// decoded, the row's reply, which encodes the status alone for a request
-// refused before its call.
+// decoded and s carries a result, the row's reply, which encodes the status
+// alone for a request refused before its call.
 func (p *pipeline) encode(h Header, s Status, reply *resources.Buf, inv Invocation) error {
 	if err := p.st.Header.Encode(h, s, reply); err != nil {
 		return err
 	}
-	if inv.Encode != nil {
+	if inv.Encode != nil && p.st.Header.HasResult(s) {
 		return inv.Encode(reply, h.Version())
 	}
 	return nil
