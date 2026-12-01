@@ -112,7 +112,7 @@ func TestProbePassesOnLocalStack(t *testing.T) {
 	}
 
 	if c := conditional(r.tr.Requests()); len(c) != 1 || c[0].Op != "PutObject" || c[0].Key != firstListKey(r.ns) {
-		t.Errorf("conditional requests %+v, want one PutObject to %s", c, firstListKey(r.ns))
+		t.Errorf("conditional requests %v, want one PutObject to %s", named(c), firstListKey(r.ns))
 	}
 
 	for _, k := range []string{"delete/a", "delete/b"} {
@@ -207,7 +207,7 @@ func TestProbeMeasuresConditionalPut(t *testing.T) {
 	}
 
 	if c := conditional(r.tr.Requests()); len(c) != 1 || c[0].Op != "PutObject" || c[0].Key != firstListKey(r.ns) {
-		t.Errorf("conditional requests %+v, want one PutObject to %s", c, firstListKey(r.ns))
+		t.Errorf("conditional requests %v, want one PutObject to %s", named(c), firstListKey(r.ns))
 	}
 }
 

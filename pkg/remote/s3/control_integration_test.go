@@ -219,7 +219,7 @@ func TestControlCap(t *testing.T) {
 		t.Errorf("PutControl of the cap + 1 = %v, want ErrInvalid", err)
 	}
 	if reqs := tr.Requests(); len(reqs) != 0 {
-		t.Errorf("PutControl of the cap + 1 sent %+v, want nothing", reqs)
+		t.Errorf("PutControl of the cap + 1 sent %v, want nothing", named(reqs))
 	}
 
 	at := randomBytes(remote.MaxControl)

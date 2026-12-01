@@ -196,12 +196,15 @@ func unsigned(h http.Header) string {
 		return "carried x-amz-content-sha256 " + strings.Join(v, ",")
 	}
 
+	// Only the algorithm and the signed headers are named: the Authorization
+	// holds the access key and the signature, which no output may.
 	auth := h.Get("Authorization")
+	algorithm, _, _ := strings.Cut(auth, " ")
 	_, signed, _ := strings.Cut(auth, "SignedHeaders=")
 	signed, _, _ = strings.Cut(signed, ",")
 
-	if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 ") || !strings.Contains(";"+signed+";", ";x-amz-content-sha256;") {
-		return "carried Authorization " + auth
+	if algorithm != "AWS4-HMAC-SHA256" || !strings.Contains(";"+signed+";", ";x-amz-content-sha256;") {
+		return "carried an Authorization of algorithm " + algorithm + " over the signed headers " + signed
 	}
 
 	for k := range h {

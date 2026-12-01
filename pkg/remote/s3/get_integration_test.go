@@ -151,7 +151,7 @@ func TestGetReturnsWhatThePutStored(t *testing.T) {
 
 			reqs := tr.Requests()
 			if len(reqs) != 3 || reqs[1].Op != "GetObject" || reqs[2].Op != "GetObject" {
-				t.Fatalf("requests %+v, want a PutObject and two GetObject", reqs)
+				t.Fatalf("requests %v, want a PutObject and two GetObject", named(reqs))
 			}
 
 			if got := reqs[1].Header.Get("X-Amz-Checksum-Mode"); got != "ENABLED" {
@@ -376,7 +376,7 @@ func TestGetAfterAPutCutOffFindsNothing(t *testing.T) {
 	}
 
 	if reqs := tr.Requests(); len(reqs) != 1 || reqs[0].Op != "PutObject" {
-		t.Fatalf("requests %+v, want the one PutObject that was cut", reqs)
+		t.Fatalf("requests %v, want the one PutObject that was cut", named(reqs))
 	}
 
 	if _, _, err := read(t, s, name, remote.Range{}); !errors.Is(err, remote.ErrNotFound) {

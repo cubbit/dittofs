@@ -240,7 +240,7 @@ func TestProveIntegrityFailsOnALaterFailedCall(t *testing.T) {
 
 			reqs := r.tr.Requests()
 			if len(reqs) == 0 || reqs[len(reqs)-1].Key != r.ns+tc.last {
-				t.Errorf("the last of %d requests went to %v, want %s: nothing sent after the failure", len(reqs), reqs, tc.last)
+				t.Errorf("the last of %d requests went to %v, want %s: nothing sent after the failure", len(reqs), named(reqs), tc.last)
 			}
 		})
 	}

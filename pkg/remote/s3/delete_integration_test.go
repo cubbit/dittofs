@@ -61,6 +61,18 @@ func (r *lsRig) keysUnder(t *testing.T, prefix string) []string {
 	return keys
 }
 
+// named is each request's operation and key, what a failure message may
+// print of a request: its headers hold the signature, which no output of a
+// run on a production service may.
+func named(reqs []s3fault.Request) []string {
+	out := make([]string, len(reqs))
+	for i, q := range reqs {
+		out[i] = q.Op + " " + q.Key
+	}
+
+	return out
+}
+
 // requestsOf are the requests of op the transport saw.
 func requestsOf(tr *s3fault.Transport, op string) []s3fault.Request {
 	return slices.DeleteFunc(tr.Requests(), func(q s3fault.Request) bool { return q.Op != op })

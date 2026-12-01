@@ -243,7 +243,7 @@ func TestOpenOnLocalStack(t *testing.T) {
 	}
 
 	if c := conditional(r.tr.Requests()); len(c) != 1 || !strings.HasPrefix(c[0].Key, r.checkNS) {
-		t.Errorf("conditional requests %+v, want one, under %s", c, r.checkNS)
+		t.Errorf("conditional requests %v, want one, under %s", named(c), r.checkNS)
 	}
 
 	r.capabilities(t)
