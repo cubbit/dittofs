@@ -713,7 +713,7 @@ func (v locks) Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (Lock
 	if !r.StateOwner && r.Owner.Client != who.Client {
 		return LockResult{}, ErrNotYours
 	}
-	if who, _, err = t.judge(who, r.Open); err != nil {
+	if who, err = t.judge(who, r.Open); err != nil {
 		return LockResult{}, err
 	}
 	if len(r.Ranges) > 1 || r.Reclaim {
@@ -1100,7 +1100,7 @@ func (v locks) Unlock(ctx context.Context, who Caller, f FileKey, ref OpenRef, o
 	if o != nil && o.Client != who.Client {
 		return 0, ErrNotYours
 	}
-	if who, err = t.presents(who, ref); err != nil {
+	if who, err = t.judge(who, ref); err != nil {
 		return 0, err
 	}
 	var seq uint32
@@ -1128,6 +1128,9 @@ func (v locks) Unlock(ctx context.Context, who Caller, f FileKey, ref OpenRef, o
 			}
 			if op != nil && !t.mayUse(op, who) {
 				return ErrNotYours
+			}
+			if err := t.active(who); err != nil {
+				return err
 			}
 			if i, v, ok := lockSeq(op, replay); ok {
 				if op.Durable.LockSeq[i] == v {

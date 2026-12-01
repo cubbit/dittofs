@@ -228,3 +228,25 @@ func TestAMarkedCallIsAuditedAsTheHolder(t *testing.T) {
 		t.Error("the marked truncate was not audited")
 	}
 }
+
+// A Record with no session counts as the activity of the client the call
+// names, so a client whose open is then refused before open state's step
+// keeps its lease.
+func TestASessionlessRecordRenewsItsClientsLease(t *testing.T) {
+	s, _ := newHolders(t)
+	ctx := t.Context()
+	v40 := s.nfs41(t, "v40", 1000, 0)
+	s.clock.Advance(80 * time.Second)
+	if _, err := s.Record(ctx, v40, v40.Client); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	r := byName(s.fs.Root, "missing", vfs.OpenExisting, entity.ReadData)
+	r.Owner, r.Seqs = vfs.LockOwner{Client: v40.Client, Name: []byte("oo")}, seqAt(1)
+	if _, err := s.Open(ctx, v40, r); !errors.Is(err, vfs.ErrNotFound) {
+		t.Fatalf("an open of a missing name: %v, want ErrNotFound", err)
+	}
+	s.clock.Advance(20 * time.Second)
+	if _, err := s.Renew(ctx, v40, v40.Client); err != nil {
+		t.Errorf("the client a lease after its Record: %v, want live", err)
+	}
+}

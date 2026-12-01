@@ -1263,7 +1263,7 @@ func (t *Table) ownerConfirmed(r OpenRequest) bool {
 }
 
 func (v opens) Holder(ctx context.Context, who Caller, o OpenRef) (entity.ClientID, error) {
-	who, _, err := v.t.judge(who, o)
+	who, err := v.t.judge(who, o)
 	return who.Client, err
 }
 
@@ -1288,12 +1288,15 @@ func (v opens) Downgrade(ctx context.Context, who Caller, ref OpenRef, q Seqs, a
 	if _, err := t.running(); err != nil {
 		return 0, err
 	}
-	who, err := t.presents(who, ref)
+	who, err := t.judge(who, ref)
 	if err != nil {
 		return 0, err
 	}
 	var seq uint32
 	err = t.withOpen(who, ref, q.Owner, seqOther, func(e *entry, o *open) (err error) {
+		if err := t.active(who); err != nil {
+			return err
+		}
 		if access&^o.Mode.Access != 0 || deny&^o.Mode.Deny != 0 {
 			return ErrInvalid
 		}
@@ -1352,7 +1355,7 @@ func (v opens) ConfirmOpen(ctx context.Context, who Caller, ref OpenRef, q Seqs)
 	if _, err := t.running(); err != nil {
 		return 0, err
 	}
-	who, err := t.presents(who, ref)
+	who, err := t.judge(who, ref)
 	if err != nil {
 		return 0, err
 	}
@@ -1364,6 +1367,9 @@ func (v opens) ConfirmOpen(ctx context.Context, who Caller, ref OpenRef, q Seqs)
 		t.smu.Unlock()
 		if !unconfirmed {
 			return ErrBadState // an owner with nothing to confirm
+		}
+		if err := t.active(who); err != nil {
+			return err
 		}
 		n, err := t.advance(e, o.Ref)
 		if err != nil {
@@ -1384,12 +1390,15 @@ func (v opens) Close(ctx context.Context, who Caller, ref OpenRef, q Seqs) (Clos
 	if err != nil {
 		return CloseResult{}, err
 	}
-	if who, err = t.presents(who, ref); err != nil {
+	if who, err = t.judge(who, ref); err != nil {
 		return CloseResult{}, err
 	}
 	var res CloseResult
 	var out outbox
 	err = t.withOpen(who, ref, q.Owner, seqOther, func(e *entry, o *open) (err error) {
+		if err := t.active(who); err != nil {
+			return err
+		}
 		p, err := t.closePending(ctx, e, o)
 		if err != nil {
 			return err

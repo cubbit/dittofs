@@ -149,20 +149,20 @@ func (fs *Filesystem) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protoc
 	return rec, found, same, openErr(err)
 }
 
-// Record reads the record of cl, changing nothing.
-//
-// decision: a Record with no session counts as no activity of its client,
-// though RFC 17 §3.1 names it among the calls that keep a lease: the NFSv4.0
-// adapter reads a record only before the OPEN, LOCKT or RELEASE_LOCKOWNER of
-// the same request, which counts for the client itself, so a second report
-// would renew nothing more. Count it here if an adapter is written that
-// reads a record with no such call after it.
+// Record reads the record of cl, changing nothing. A call with no session
+// naming a client counts as that client's activity (RFC 17 §3.1), so a
+// client whose request is refused after the read still keeps its lease.
 func (fs *Filesystem) Record(ctx context.Context, c vfs.Call, cl vfs.ClientID) (vfs.ClientRecord, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return vfs.ClientRecord{}, err
 	}
 	defer done()
+	if c.Session == (vfs.SessionRef{}) && c.Client != 0 {
+		if err := fs.clients.Active(ctx, c.Client); err != nil {
+			return vfs.ClientRecord{}, openErr(err)
+		}
+	}
 	rec, err := fs.clients.Record(ctx, cl)
 	return rec, openErr(err)
 }

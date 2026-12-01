@@ -137,6 +137,12 @@ type Clients interface {
 	AddSession(ctx context.Context, c entity.ClientID, node entity.NodeID, prev, next []byte) (Client, error)
 	// Renew renews a client's lease for another period, writing nothing.
 	Renew(ctx context.Context, c entity.ClientID) (ClientStatus, error)
+	// Active reports a call with no session naming client c, one that
+	// changes nothing, such as a read of its record, as c's activity: a
+	// lease held here is renewed at most once per renewal interval, writing
+	// nothing, and an ended one is ErrStaleClient (RFC 14 §4.1). A client
+	// holding no lease here reports nothing.
+	Active(ctx context.Context, c entity.ClientID) error
 	// Expire ends the client's state at this node: its state here is
 	// released, closing its opens, and its lease here dropped. It deletes no
 	// record and raises no ClientEnded: the lease timer's expiry does both,
@@ -766,35 +772,31 @@ func (t *Table) active(who Caller) error {
 // judge is who as a call presenting ref is judged: by the holder of ref's
 // state for a call marked so, which names no client of its own, once resolve
 // admits ref, a refused ref being answered; an anonymous reference, or one by
-// OpenID, names no holder. ok reports whether the call may count as the
-// activity of the client it is so judged by, or names: ref's principal
-// passed, as a revoked reference, which resolve refuses, never does.
-func (t *Table) judge(who Caller, ref OpenRef) (_ Caller, ok bool, err error) {
+// OpenID, names no holder. It counts nothing as activity: the call's step does
+// (active), once its own checks of ref and of the principal have passed, so a
+// call refused for either counts as none, and an ended client is refused there
+// before the step changes anything.
+func (t *Table) judge(who Caller, ref OpenRef) (Caller, error) {
 	if who.Sessioned || ref.Kind == RefAnonymous || ref.Open != 0 {
-		return who, true, nil
+		return who, nil
 	}
 	f, err := fileOf(ref)
 	if err != nil {
-		return who, false, err
+		return who, err
 	}
 	ref.State.Seq = 0
 	h, err := t.resolve(who, f, ref.State)
 	if err != nil {
-		return who, false, err
+		return who, err
 	}
-	who = who.as(h.client)
-	return who, t.mayAct(h.client, h.principal, who), nil
+	return who.as(h.client), nil
 }
 
-// presents is judge, the call then counted as the activity of the client it
-// is judged by where it may be (active); a call its own opener check refuses
-// counts as none.
-func (t *Table) presents(who Caller, ref OpenRef) (Caller, error) {
-	who, ok, err := t.judge(who, ref)
-	if err == nil && ok {
-		err = t.active(who)
+func (v clients) Active(ctx context.Context, c entity.ClientID) error {
+	if _, err := v.t.running(); err != nil {
+		return err
 	}
-	return who, err
+	return v.t.active(Caller{Client: c})
 }
 
 // status is what c's revoked set and the grace instances it owes report.
