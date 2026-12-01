@@ -1114,3 +1114,58 @@ func inFlightOf(tr *Tracker, id recId) (core.SegmentID, bool) {
 	seg, ok := tr.inflight[id]
 	return seg, ok
 }
+
+// TestAnUnreadMarkedSegmentNeverRetires is the B5 fence over the worker's own
+// requeue mechanics, per the reviewer's recipe: a sealed segment the unread
+// answer names is offered to the worker and requeue keeps it — nothing
+// reaches the executor — and clearing the name lets the very next tick
+// retire it. The set's Holds rule keeps the segment for the record whose
+// bytes an access retries; the guard answers it under the claim, exactly
+// where the tracker's own Held does.
+func TestAnUnreadMarkedSegmentNeverRetires(t *testing.T) {
+	f := newRetireFixture(t)
+	seg := f.sealed(t)
+	exec := &recordedExec{next: f.retirer}
+	w := NewWorker(f.set, f.tr, nil, exec)
+	w.tickEvery = 10 * time.Millisecond
+	t.Cleanup(w.Stop)
+
+	// Name the segment unread: the runtime's answer for a segment holding
+	// a record no read returned. The map is the test's own handle, cleared
+	// in place to flip the worker's answer.
+	unread := map[core.SegmentID]bool{seg: true}
+	w.SetUnread(func(id core.SegmentID) bool { return unread[id] })
+	w.Start()
+
+	at := at64(seg)
+	w.Emptied(seg, at)
+	waitCond(t, 5*time.Second, "a pass over the unread-named candidate", func() bool {
+		queued, _ := queuedEntry(w, seg)
+		return queued
+	})
+	if got := exec.count(); got != 0 {
+		t.Fatalf("Enqueue called %d times while the segment's record was unread, want 0: no pass may hand it over", got)
+	}
+	select {
+	case id := <-f.retired:
+		t.Fatalf("retired segment %v while its record was unread, want none", id)
+	case <-time.After(300 * time.Millisecond):
+	}
+	// The entry stays queued with its recorded location across the ticks:
+	// the requeue keeps it, where a drop would empty it.
+	if queued, located := queuedEntry(w, seg); !queued || !located {
+		t.Fatalf("the unread candidate's queue entry is queued=%v located=%v, want the requeue to keep it with its recorded location", queued, located)
+	}
+
+	// The name clears: the very next pass retires the segment, proving the
+	// guard answered the name alone and nothing else wedged the queue.
+	delete(unread, seg)
+	select {
+	case id := <-f.retired:
+		if id != seg {
+			t.Fatalf("retired segment %v, want %v", id, seg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the segment was never retired after its record read: the guard did not answer the name")
+	}
+}

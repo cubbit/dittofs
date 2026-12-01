@@ -6,6 +6,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
@@ -56,7 +57,25 @@ func (c *Core) Sync(ctx context.Context, s *Share, ids ...core.FileID) ([]core.S
 		// an unread record it names does not exist — and a Sync naming such
 		// a file defers, in line with its read's ErrUnreadable, because the
 		// content-codec cannot mark what whose bytes it cannot transfer.
-		if c.unread.FilesHoldingContentUnread(id) {
+		// decision: the live half is Index.Names — a ref the index no
+		// longer names is dead (superseded in place, its bytes never
+		// serve), and a file whose only unread records are dead must not
+		// gate on them until a reclaim pass prunes. The content arm is
+		// read-driven: no re-apply exists for content kinds, so the gate
+		// lifts only after a ReadAt of the file named the record and read
+		// its bytes — a Sync that finds itself gated retries nothing but
+		// fails, and the engine retries the Sync after serving the read.
+		if c.unread.FilesHoldingContentUnread(id, func(ats []index.RecordAt) bool {
+			if len(ats) == 0 {
+				return false
+			}
+			for _, at := range ats {
+				if c.index.Names(id, at) {
+					return true
+				}
+			}
+			return false
+		}) {
 			return nil, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
 		}
 	}

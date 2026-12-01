@@ -197,10 +197,11 @@ func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segment
 			}
 			if cerr != nil {
 				// A record whose body no read returned is held as unread
-				// (contentRecord's own hold): it is kept off the feed, its
-				// header counting below like any verified record's, for the
-				// header that read verified names what it covers and the
-				// record must not be cut off as torn.
+				// (contentRecord's own hold) is held as unread (contentRecord's own hold): it is kept off the feed — the clone's spec is the unread body, and a fed marker would apply a clone whose source unknown — and the hold's GATE keeps the journal refused, so the clone's pre-image never serves under it.
+				// A later read answers: the runtime gate then reads the
+				// verified bytes, applies the clone through the apply the
+				// running journal has, and clears the hold; until then the
+				// file serves nothing past the record.
 				if !errors.Is(cerr, errHeldUnread) {
 					return sc, cerr
 				}
@@ -316,6 +317,16 @@ func checkNumbers(h format.RecordHeader) error {
 // record's own offset through the bound — the one body the walk left
 // unread that the index record needs, verified whole before it is used.
 func contentRecord(rd *reader, identity core.JournalID, h format.RecordHeader) (index.Record, error) {
+	return contentRecordMaybeBody(rd, identity, h, true)
+}
+
+// contentRecordMaybeBody is contentRecord that can skip reading a clone
+// target's spec: the header-only arm feeds a record whose bytes no read
+// returned — a hold the scan is about to take — with the header's own facts
+// and no spec, so the index takes the record's extent and the clone's
+// marker; a release into an unfed placement would serve the clone's
+// pre-image beneath a gate nobody raises.
+func contentRecordMaybeBody(rd *reader, identity core.JournalID, h format.RecordHeader, withBody bool) (index.Record, error) {
 
 	r := index.Record{
 		File:    h.File,
@@ -342,14 +353,17 @@ func contentRecord(rd *reader, identity core.JournalID, h format.RecordHeader) (
 		r.Kind = index.RecDelete
 	case format.KindCloneTarget:
 		// The extent is the spec's DstOff and Len; the spec itself is the
-		// body the walk did not read.
+		// body the walk did not read (and the header-only arm leaves
+		// unread, the clone unfilled until a read returns it).
 		r.Kind = index.RecCloneTarget
 		r.Off, r.Len = h.Extent.Off, h.Extent.Len
-		spec, err := cloneSpec(rd, identity, h)
-		if err != nil {
-			return index.Record{}, err
+		if withBody {
+			spec, err := cloneSpec(rd, identity, h)
+			if err != nil {
+				return index.Record{}, err
+			}
+			r.Clone = spec
 		}
-		r.Clone = spec
 	case format.KindOffloaded:
 		r.Kind = index.RecOffloaded
 	case format.KindUnmark:

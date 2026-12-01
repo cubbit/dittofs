@@ -154,7 +154,11 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 // attempt returned and never the bytes of what the record superseded. A read
 // that returns bytes clears the record, whatever the verdict over them then
 // is: an unread record is not a record that does not verify, and one whose
-// bytes do not verify takes the corrupt path like any other.
+// bytes do not verify takes the corrupt path like any other — except a ref
+// the tail proof held (Direct), which first asks the device for its header
+// through the direct path alone: the page cache may hold whole the bytes the
+// device dropped, so no cached read may clear that hold (RFC 28 section
+// 3.3's tail rule).
 //
 // A cancellation and a retired segment answer as readRecord's and mark
 // nothing: the read was never the device's to answer, or the record has
@@ -169,6 +173,13 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) (payload []byte, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
 	ref := unread.Ref{SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset)},
 		Kind: unread.Content, File: id}
+	// A Direct-marked ref answers the tail-origin rule: the set's stored
+	// entry carries the flag, not the fresh ref, so the question reads the
+	// set. Only a direct read — the device's own bytes, past the page
+	// cache — may clear it, for the cache can hold whole the bytes the
+	// device dropped (RFC 28 section 3.3, rows 1971/1972's shape: a cached
+	// read may never clear a write the device lost).
+	direct := c.unread.Direct(ref)
 	attempts := readretry.Attempts
 	if c.unread.Unread(ref) {
 		attempts = 1
@@ -177,6 +188,27 @@ func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.F
 		lastErr  error
 		complete bool
 	)
+	if direct {
+		first, aerr := st.AcquireRead(at.Segment)
+		if aerr != nil {
+			return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d: %v",
+				core.ErrUnreadable, at.Segment, at.Offset, aerr)
+		}
+		defer first.Release()
+		var dn int
+		rbuf := recordBuf(bp, format.RecordHeaderSize)
+		var derr error
+		dn, derr = first.ReadAtDirect(rbuf, int64(at.Offset))
+		if derr != nil && !errors.Is(derr, io.EOF) || dn < format.RecordHeaderSize {
+			// The device did not answer the record: the tail-origin hold
+			// stands, exactly as a failed buffered read does below.
+			c.unread.Mark(ref)
+			return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d: %v",
+				core.ErrUnreadable, at.Segment, at.Offset, derr)
+		}
+		// Retry the rest through the ordinary path below: the header's own
+		// checksum governs the whole record like any read's.
+	}
 	_, _ = readretry.Do(ctx, c.clock, attempts, func() error {
 		var rerr error
 		payload, h, mtime, verdict, rerr = c.readRecord(ctx, st, id, at, pieces, bp)

@@ -312,12 +312,14 @@ func (s *Selector) selectSkipping(
 // a repack would carry nothing of it. Revisit if snapshot retention lets a
 // superseded record be reached without being retained.
 func (s *Selector) unreadLive(seg core.SegmentID) bool {
-	if !s.un.Suspect(seg) {
+	if !s.un.Holds(seg) {
 		return false
 	}
 	var dead []int64
 	for _, r := range s.un.Refs(seg) {
-		if r.Kind == unread.HeaderOnly {
+		if r.Kind == unread.HeaderOnly || r.Verified {
+			// A header-only record is never dead, and a verified gate's
+			// apply is pending: both pin their segment.
 			return true
 		}
 		// An offset outside uint32 cannot name an indexed record, which only

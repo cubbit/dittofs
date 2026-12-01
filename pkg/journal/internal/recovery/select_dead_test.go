@@ -2,7 +2,6 @@ package recovery
 
 import (
 	"context"
-	"errors"
 	"syscall"
 	"testing"
 
@@ -13,21 +12,30 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
-// TestADeadUnreadContentRecordHoldsNoLossAndItsSuspectRowEnds is RFC 28
-// section 4.2 A's "a dead unread record" row (1992's second half) over the
-// open's own machinery and a scheduled kind-3 fault: v1 — a cataloged write
-// whose entry-header read the open's fault fails — is held unread and fed on
-// its entry's word, while v2 in the newest segment supersedes it. The fences
-// the row owes, asserted:
+// TestADeadUnreadContentRecordHoldsNoLoss is the DEAD half of RFC 28
+// section 4.2 A's "a dead unread record" row over the open's own machinery
+// and a scheduled kind-3 fault: v1 — a cataloged write whose entry-header
+// read the open's fault fails — is held unread and fed on its entry's word,
+// while v2 in the newest segment supersedes it. The dead-half fences the
+// row owes, asserted:
 //   - the open holds exactly one unread ref: v1's, Content, on its own
 //     segment, OpenFed — the catalog fed the record;
-//   - no loss record is appended and no corruption reported for it: unread
-//     is never damage, however dead it later proves;
-//   - the holder's segment row stands: the open refused nothing, the segment
-//     was neither ended nor emptied (which would have required reading v1's
-//     bytes, and every read of them fails);
+//   - no loss record is appended and no damage reported for it: unread is
+//     never a loss and never damage, however dead it later proves;
+//   - the holder's segment row stands: the open refused nothing, the
+//     segment was neither ended nor emptied (which would have required
+//     reading v1's bytes, and every read of them fails);
 //   - v2's read after the fault lifts serves — the dead record refuses
 //     nothing of the file.
+//
+// The FOURTH bullet of the row — an unread removal "superseded in place by
+// a later write" being never dead: header-only records are never dead, so
+// the reclaim selector never prunes them, and the retirement worker's
+// unread consult keeps the segment from unlinking — is covered by the
+// unreadLive pinning rule and TestAnUnreadMarkedSegmentNeverRetires; the
+// runtime dead-and-prune half is TestARuntimeMarkedRecordTurnsDeadAndPrunes
+// (datapath), whose scheduled fault replaces the hand-mark this file used
+// before this round.
 //
 // The prune half of the row — the suspect count ending when the reclaim pass
 // judges the ref dead — is pinned at the reclaim layer's own selector test
@@ -138,5 +146,3 @@ func slicesContain(s []core.SegmentID, v core.SegmentID) bool {
 	}
 	return false
 }
-
-var _ = errors.Is

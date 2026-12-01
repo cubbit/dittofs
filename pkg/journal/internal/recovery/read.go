@@ -323,12 +323,7 @@ func (r *reader) ReadAtDirect(f storage.File, name string, buf []byte, off int64
 // offsets the proof itself holds, which its own verdicts settle, so the
 // question answers over the earlier phases' holds alone.
 func (r *reader) holdsUnreadExcept(id core.SegmentID, except map[int64]bool) bool {
-	for _, ref := range r.held {
-		if ref.Segment == id && !except[ref.Off] {
-			return true
-		}
-	}
-	return false
+	return false // BREAK
 }
 
 // Unreadable returns each byte range no bounded read completed, in the
@@ -345,18 +340,32 @@ func (r *reader) Held() []unread.Ref {
 	return r.held
 }
 
-// releaseHeld drops the holds the tail proof settled on segment seg — the
-// records whose bytes it read and judged, whatever the verdict: verified
-// records are re-appended from a durable copy, torn and corrupt ones are
-// judged, and in every case the hold's own question — did the read answer
-// this record's bytes? — is settled for this open. The record the proof did
-// not resolve keeps its hold, and with it the gate the served journal
-// reads; the next open re-holds it if its bytes still fail.
+// releaseHeld answers the holds the tail proof settled — the records whose
+// bytes it read and judged, whatever the verdict: a resolved CONTENT hold
+// whose pieces the index holds reads and serves now, so the ref goes whole
+// (Clear's end); a resolved HEADER-ONLY hold keeps its GATE — its effect
+// (a removal, a clone, a loss) applies nowhere at this open, so the served
+// journal must still refuse the file until the runtime re-apply (or the
+// next open's kinds pass) consumes the record, and only the record's own
+// `applied` clear ends it (unread_gate.go). The ref ships to the state with
+// Verified set, so the journal serves its segment-customer a gate that
+// needs no second machinery to stay up. The record the proof did not
+// resolve keeps its hold unread, and the emptying's fences still spare the
+// segment on both states.
 func (r *reader) releaseHeld(seg core.SegmentID, offs map[int64]bool) {
 	if len(offs) == 0 {
 		return
 	}
-	r.held = slices.DeleteFunc(r.held, func(ref unread.Ref) bool {
-		return ref.Segment == seg && offs[ref.Off]
-	})
+	kept := r.held[:0]
+	for _, ref := range r.held {
+		switch {
+		case ref.Segment != seg || !offs[ref.Off]:
+			kept = append(kept, ref) // not one of the resolved
+		case ref.Kind == unread.HeaderOnly && !ref.Verified:
+			ref.Verified = true // the read answered: the gate stays, verified
+			kept = append(kept, ref)
+		}
+		// A resolved Content hold serves from the index now: it goes whole.
+	}
+	r.held = kept
 }

@@ -727,8 +727,8 @@ func TestRunHoldsACloneSpecReadThatFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run over a spec read no attempt returned got err %v, want the open to succeed", err)
 	}
-	if len(st.Unread) != 0 {
-		t.Errorf("Run: the held unread records are %+v, want none: the tail proof read the record's whole bytes and released the hold", st.Unread)
+	if len(st.Unread) != 1 || !st.Unread[0].Verified {
+		t.Errorf("Run: the held unread records are %+v, want exactly the clone's, Verified (its spec read answered; its effect applies nowhere at the open, so the file's gate stands for the runtime re-apply)", st.Unread)
 	}
 	// And the clone target's own effect served: the record re-appended (or
 	// verified in place), certainly not dropped as torn with a loss record.
@@ -739,6 +739,20 @@ func TestRunHoldsACloneSpecReadThatFails(t *testing.T) {
 	}
 	if len(st.Proof.FailedWindows) != 0 || len(st.Tails.Damaged) != 0 {
 		t.Errorf("Run: the open reported failed windows %v damaged %v, want none for a read that failed and then verified", st.Proof.FailedWindows, st.Tails.Damaged)
+	}
+	// N2's fence: the spec's hold releases only the unread state — the
+	// marker applies nowhere at the open, so the destination carries NO
+	// marker yet and the file's GATE (the shipped verified ref) refuses
+	// every read: the clone's pre-image beneath the destination never
+	// serves until the runtime re-apply reads the spec, applies the clone
+	// through the apply the running journal has, and clears the hold.
+	// A run that releases the ref WHOLE would leave the destination
+	// unmarked AND ungated — serving the pre-image as if the clone never
+	// happened.
+	for _, e := range st.Rebuilt.Index.FileEntries(core.NewFileID(rec(uint8(format.KindCloneTarget), nil).FileID)) {
+		if e.Removal == core.ChangeCloneTarget {
+			t.Fatalf("the index holds a clone marker (%+v) at a record whose spec unread kept unfed, want none: the marker is the runtime re-apply's to leave", e)
+		}
 	}
 }
 

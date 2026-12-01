@@ -402,12 +402,12 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	}
 
 	// A segment still holding an unread record never retires: the record
-	// is one an access retries, and nothing may unlink it out from under
-	// the read that may yet return its bytes (the field comment above
-	// carries the whole rule). The check runs under the claim like the
-	// tracker's; a record that reads between it and the unlink is a race
-	// the unread set's own clear resolves, and the next offer takes the
-	// segment then.
+	// is one an access retries (or one whose verified gate is waiting for
+	// its effect to apply — Holds answers both), and nothing may unlink it
+	// out from under the read that may yet return its bytes. The check runs
+	// under the claim like the tracker's; a record that reads between it
+	// and the unlink is a race the unread set's own clear resolves, and
+	// the next offer takes the segment then.
 	if w.unread != nil && w.unread(id) {
 		w.segs.Release(id)
 		w.requeue(id)

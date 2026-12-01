@@ -90,7 +90,19 @@ func (c *Core) Since(ctx context.Context, s *Share, id core.FileID, from core.Ve
 		// historical marker below (per record) says the same for the
 		// record itself. Like Sync, the split is honest here: the
 		// header-only half answers one error above already.
-		if c.unread.FilesHoldingContentUnread(id) {
+		// The content half of the same gate, the live-only arm Sync names:
+		// the ref must be one the index still serves. Since re-applies
+		// nothing for content kinds either — the gate lifts on the read of
+		// the record itself — so the iteration fails the caller until a
+		// read (or the reclaim that prunes a dead ref) answers.
+		if c.unread.FilesHoldingContentUnread(id, func(ats []index.RecordAt) bool {
+			for _, at := range ats {
+				if c.index.Names(id, at) {
+					return true
+				}
+			}
+			return false
+		}) {
 			yield(core.Change{}, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes()))
 			return
 		}

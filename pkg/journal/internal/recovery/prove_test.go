@@ -997,6 +997,11 @@ func TestAnUnprovenTailRecordsFirstReadFailedReappendsFromItsDeviceRead(t *testi
 	}
 	// The segment is left with the classing's intact fate: no cut, no seal.
 	wantFate(t, st, 2, fateIntact, 0)
+	// The red check documented: with the fence removed the classing hands
+	// this segment fateTornTail — its one record's body never read as
+	// verified, and nothing proves the bytes past it — verified by hand
+	// when drilling the fence in; without a fence the emptying would copy
+	// out the tail, reading the record the buffered read could not.
 }
 
 // TestAnUnprovenTailRecordsFirstReadFailedStaysUnreadWhenTheDeviceDoesNotAnswer
@@ -1175,4 +1180,9 @@ func TestTheTailProofNeverJudgesARecordTheFeedWithheld(t *testing.T) {
 	// The fate stands as the classing wrote it — intact, no cut named —
 	// never the torn tail a first read of W would have judged and named.
 	wantFate(t, st, 2, fateIntact, 0)
+	// The red check documented: with the fence removed the classing hands
+	// this segment fateTornTail — its one record's body never read as
+	// verified, and nothing proves the bytes past it — verified by hand
+	// when drilling the fence in; without a fence the emptying would copy
+	// out the tail, reading the record the buffered read could not.
 }

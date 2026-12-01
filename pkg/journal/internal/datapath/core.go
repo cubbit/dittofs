@@ -865,7 +865,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		if c.unread == nil {
 			return false // before the set exists nothing is unread
 		}
-		return c.unread.Suspect(id)
+		return c.unread.Holds(id)
 	})
 	// A segment is a member exactly while it is still a segment of the set,
 	// so a snapshot segment a retirement already took is answered gone.
@@ -1034,7 +1034,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	c.addStop(c.retiring.Stop)
 
 	if deps.IdleSealBytes > 0 {
-		c.sealer = segment.NewIdleSealer(c.streams, deps.Clock, deps.IdleSealBytes, d.Admit, c.unread.Suspect, deps.Log)
+		c.sealer = segment.NewIdleSealer(c.streams, deps.Clock, deps.IdleSealBytes, d.Admit, c.unread.Holds, deps.Log)
 		c.sealer.Start()
 		c.addStop(c.sealer.Stop)
 	}

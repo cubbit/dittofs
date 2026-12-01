@@ -68,12 +68,12 @@ func (c *Core) retryGatedUnread(ctx context.Context, id core.FileID, tag core.Sh
 }
 
 // retryForgetUnread reads one forget-shaped ref and, when its bytes verify,
-// clears the unread state alone: the segment stops being suspect, and the
-// next open's kinds pass consumes the record's effect — the tag gate the
-// set's TagsUnread answers stays until then, the RFC's own split between the
-// unread state (ends at the read) and a kind's effect (ends at the phase
-// that owns it; the running journal drops nothing on a read). A read that
-// fails changes nothing.
+// ends its unread state alone: the segment stops being suspect, but the TAG
+// gate the set's TagsUnread answers stands — the running journal drops
+// nothing on a read, so the next open's kinds pass consumes the record — the
+// RFC's own split between the unread state (ends at the read) and a kind's
+// effect (ends at the phase that owns it). A read that fails changes
+// nothing.
 func (c *Core) retryForgetUnread(ref unread.Ref) {
 	if !c.unread.Unread(ref) {
 		return // another access cleared it
@@ -104,7 +104,12 @@ func (c *Core) retryForgetUnread(ref unread.Ref) {
 	if _, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:], c.identity, h); verr != nil {
 		return
 	}
-	c.unread.Clear(ref)
+	// A forget's effect drops nothing at run time: the record's bytes have
+	// read, so its segment stops being suspect, but the TAG gate stands —
+	// the next open's kinds pass consumes the record — and the set's Holds
+	// keeps the segment from unlinking until it does, for the record must
+	// survive for that pass to read.
+	c.unread.Verify(ref)
 }
 
 // gatesFor returns the header-only refs gating file id — its own, and the
@@ -184,12 +189,16 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 	}
 	ap, ok := kindApplyOf(h, vb)
 	if !ok {
-		// The kinds with no runtime application still clear on a verifying
-		// read: RFC 28 section 3.3 ends the unread state on the read itself,
-		// whatever kind it holds. The gate — what the caller answers with —
-		// stays for these kinds; the caller's FilesUnread keeps it until the
-		// next open's kinds pass consumes the record.
-		return true, nil
+		// The kinds with no runtime application VERIFY rather than clear:
+		// the record's bytes have read, so its segment stops being suspect
+		// (R1's own "until the record reads... by whatever access"), but
+		// its GATE stands — its effect applies nowhere at run time, so a
+		// failed Clear here would let the read serve the write a held LOSS
+		// record claims dropped (RFC 28's rows 1971/1972). The gate lifts
+		// when the next open's kinds pass consumes the record. Overturned by
+		// the runtime record-application path a later subtask builds.
+		c.unread.Verify(ref)
+		return false, nil // the read answered; the gate stays for the kind
 	}
 
 	loc := segment.Location{Segment: ref.Segment, Off: ref.Off, Len: ref.Len}
@@ -241,14 +250,17 @@ type removalApply struct {
 }
 
 // kindApplyOf carries one gated record's verified header and body onto the
-// apply's facts. The three removals and the clone target answer true — the
-// four kinds whose effect the running journal itself applies anywhere else
-// (the append paths' ApplyRemoval, the clone target among them: its marker
-// carries the spec, so a restart resumes the clone the record names) — and a
-// truncate writes its size with length 0 and its marker runs from the size
-// to the end of the file, a deallocate writes and carries its extent, a
-// delete writes no extent and its marker covers the whole file, and a clone
-// target's body is the spec its marker carries.
+// apply's facts. The removals and the clone target answer true — the kinds
+// whose effect the running journal itself applies anywhere else (the append
+// paths' ApplyRemoval, the clone target among them: its marker carries the
+// spec, so a restart resumes the clone the record names). A truncate writes
+// its size with length 0 and its marker runs from the size to the end of the
+// file, a deallocate writes and carries its extent, a delete writes no
+// extent and its marker covers the whole file, and a clone target's body is
+// the spec its marker carries. Every other kind answers false: its effect
+// has no runtime rule (a loss, a release, an offloaded or unmark mark, and
+// the snapshot holds, unholds and stamps), so the caller verifies the ref
+// and keeps the gate for the next open's own pass.
 func kindApplyOf(h format.RecordHeader, vb format.RecordBody) (removalApply, bool) {
 	switch h.Kind {
 	case format.KindTruncate:

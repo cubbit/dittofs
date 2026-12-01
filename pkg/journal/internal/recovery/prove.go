@@ -715,7 +715,10 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 		// A first-read-unread record is not part of the failed window — the
 		// sync that failed is the open's own, not the one that may have
 		// covered the record — so it is re-read on the device here and
-		// re-appended only if those bytes verify.
+		// re-appended only if those bytes verify, as the window never covered
+		// it. When no candidate exists the earlier phases' holds still name
+		// the segment, so the fate below reads their word: the resolve below
+		// releases only the candidates' own.
 		if len(unreadCands) > 0 {
 			f, ferr := rd.openSegment(sc.ID)
 			if ferr != nil {
@@ -726,12 +729,22 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 			if rerr != nil {
 				return rerr
 			}
+		} else {
+			unreadRemains = rd.holdsUnreadExcept(sc.ID, selfHeld)
 		}
 	default:
 		if len(cands) == 0 {
 			// A segment with no proof records takes no second sync: the
 			// marker flow's, where the segment had one, is the segment's
-			// sync, and a segment with none is untouched.
+			// sync, and a segment with none is untouched. A segment an
+			// earlier phase of this open holds a record unread on still gets
+			// its intact verdict: no pass of this open may cut or empty it —
+			// its copy would read the very record the buffered read could
+			// not — and the emptying's refusal is not this open's to raise
+			// over bytes the earlier phases could not return.
+			if rd.holdsUnreadExcept(sc.ID, nil) {
+				fate.Kind, fate.Offset = fateIntact, 0
+			}
 			return nil
 		}
 
@@ -980,6 +993,13 @@ func tailCandidates(rd *reader, expect core.JournalID, sc segmentScan, withheld 
 // — the removals, the marks, a clone target's spec, an aside, a forget —
 // gates its file (or, for a forget, its tag) until the record reads.
 func proofUnread(h format.RecordHeader) unread.Ref {
+	// The zero-body removals were fed by the scan their header verified —
+	// the walk itself reads their whole record, body and all, so the
+	// candidate's hold is on a record the open already registered: the
+	// runtime re-apply must not register it twice. A clone target whose
+	// spec read is the one that failed was fed nowhere.
+	openFed := h.Kind == format.KindTruncate || h.Kind == format.KindDeallocate ||
+		h.Kind == format.KindDelete
 	return unread.Ref{
 		SegmentRange: core.SegmentRange{Segment: h.Segment, Off: h.Offset, Len: h.Size()},
 		Kind:         unreadKindFor(h.Kind),
@@ -988,7 +1008,8 @@ func proofUnread(h format.RecordHeader) unread.Ref {
 		// The unproven tail's first read is the buffered one, so only the
 		// device's own bytes — a direct read — may clear or re-apply the
 		// record (RFC 28 section 3.3's tail rule).
-		Direct: true,
+		Direct:  true,
+		OpenFed: openFed,
 	}
 }
 

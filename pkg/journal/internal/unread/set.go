@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
 )
 
@@ -53,6 +54,18 @@ type Ref struct {
 	// so a double would leave a stale unit behind one release and the
 	// segment would never retire.
 	OpenFed bool
+	// Verified says the record's bytes HAVE read and verified since the
+	// mark: its unread (suspect) state has ended, while its file or tag
+	// GATE stands until its effect applies — nowhere, at run time, for the
+	// kinds with no runtime application rule, which the next open's scan
+	// owns. RFC 28 section 3.3 ends the unread state on the read ("until
+	// the record reads... by whatever access") and keeps the gate the
+	// same sentence serves on, so the two states are separable and this
+	// flag is the seam: SuspectSegments counts only unverified refs,
+	// FilesUnread and TagsUnread count verified gates too, and a segment
+	// holding a verified ref still pins its segment against a retirement
+	// by Holds (the record must survive for the next open's apply).
+	Verified bool
 }
 
 // Set holds the journal's records whose bytes no read attempt returned,
@@ -89,8 +102,15 @@ type Set struct {
 	// tags counts the same, but per share tag, for the kinds that name no
 	// file of their own — a forget — so an unread one gates every file of
 	// its tag.
-	files   map[core.FileID]int
-	tags    map[core.ShareTag]int
+	files map[core.FileID]int
+	tags  map[core.ShareTag]int
+	// suspect counts the segments holding a ref no read has answered, the
+	// figure Stats serves and the selector prunes; holds counts every
+	// segment holding any ref at all, verified gates included, the figure
+	// a retirement consults: a verified gate's record must survive for the
+	// next open's apply, so its segment never unlinks while the gate
+	// stands.
+	holds   map[core.SegmentID]int
 	suspect atomic.Int64
 	clk     core.Clock
 }
@@ -101,6 +121,7 @@ func New(clk core.Clock) *Set {
 		entries: map[core.SegmentID]map[int64]Ref{},
 		files:   map[core.FileID]int{},
 		tags:    map[core.ShareTag]int{},
+		holds:   map[core.SegmentID]int{},
 		clk:     clk,
 	}
 }
@@ -127,7 +148,30 @@ func (s *Set) Mark(ref Ref) {
 // Clear drops the range starting at ref.Off of ref.Segment, if it is unread:
 // the answer a read that returned the range's bytes gives.
 func (s *Set) Clear(ref Ref) {
-	s.clear(ref)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ref, ok := s.entries[ref.Segment][ref.Off]; ok {
+		s.dropLocked(ref)
+	}
+}
+
+// Verify ends ref's unread state alone: its bytes have read and verified, so
+// its segment stops being suspect and Stats stops counting it, while the
+// file-or-tag gate a held kind still owns stays — the gate lifts only when
+// the record's effect applies, which for the kinds with no runtime rule is
+// the next open's scan. A ref the set does not hold is nothing to verify.
+func (s *Set) Verify(ref Ref) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, ok := s.entries[ref.Segment][ref.Off]
+	if !ok || held.Verified {
+		return
+	}
+	held.Verified = true
+	s.entries[ref.Segment][ref.Off] = held
+	if !anyUnverified(s.entries[ref.Segment]) {
+		s.suspect.Add(-1)
+	}
 }
 
 // FilesUnread reports whether file id holds a header-only record no read
@@ -168,24 +212,40 @@ func (s *Set) FileRefs(id core.FileID, tag core.ShareTag) []Ref {
 	return out
 }
 
-// FilesHoldingContentUnread reports whether file id has any Content record
-// the set holds unread: its own read names it, so a read of its extent answers
-// ErrUnreadable; a Sync or a Since naming the file defers on the same record,
-// for the metadata an applied version would carry names its bytes.
-func (s *Set) FilesHoldingContentUnread(id core.FileID) bool {
+// FilesHoldingContentUnread reports whether file id has any LIVE Content
+// record the set holds, live judged by the caller's predicate over the ref
+// placements: a ref whose extent another record superseded is dead (RFC 28
+// section 3.3's own rule) — its bytes never serve — so a Sync or a Since
+// naming the file defers on nothing of it and the file must not gate until
+// the reclaim pass prunes it. The predicate takes every Content ref of the
+// file at once, so the caller with one index answers one ask. A nil
+// predicate fails closed: a caller that cannot say which ref lives answers
+// gated.
+func (s *Set) FilesHoldingContentUnread(id core.FileID, live func([]index.RecordAt) bool) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	// Content refs are keyed by segment and offset, so the file's own scan
-	// of its segments asks: the set is small in practice (one hold per
-	// unread record); upgrade to a per-file index once Stats shows one.
+	var refs []Ref
 	for _, offs := range s.entries {
 		for _, ref := range offs {
 			if ref.Kind == Content && ref.File == id {
-				return true
+				refs = append(refs, ref)
 			}
 		}
 	}
-	return false
+	s.mu.Unlock()
+	if len(refs) == 0 {
+		return false
+	}
+	if live == nil {
+		return true // fail closed: the caller that cannot say answers gated
+	}
+	var ats []index.RecordAt
+	for _, ref := range refs {
+		ats = append(ats, index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)})
+	}
+	// One ask per file, not per ref: the predicate answers over the file's
+	// every held-content ref at once, so a caller with one index answer
+	// costs one call.
+	return live(ats)
 }
 
 // Try reads ref's bytes through the bound's retries and keeps the custody
@@ -237,17 +297,44 @@ func (s *Set) Try(ctx context.Context, ref Ref, read func() ([]byte, error)) ([]
 }
 
 // Unread reports whether the range starting at ref.Off of ref.Segment is one
-// the open met unread.
+// the open met unread and no read has answered since.
 func (s *Set) Unread(ref Ref) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.entries[ref.Segment][ref.Off]
-	return ok
+	held, ok := s.entries[ref.Segment][ref.Off]
+	return ok && !held.Verified
+}
+
+// Direct reports whether the ref the set holds at ref's (segment, offset)
+// is one whose origin is an unproven-tail first read: only the device's own
+// bytes — a direct read — may clear it (RFC 28 section 3.3's tail rule). A
+// ref the set does not hold answers false.
+func (s *Set) Direct(ref Ref) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, ok := s.entries[ref.Segment][ref.Off]
+	return ok && held.Direct
 }
 
 // Suspect reports whether seg holds any unread range, so a caller writing a
-// fresh copy of it must expect torn or missing bodies.
+// fresh copy of it must expect torn or missing bodies. A verified gate does
+// not make its segment suspect — its record's bytes have read — but holds it
+// against retirement all the same (Holds).
 func (s *Set) Suspect(seg core.SegmentID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ref := range s.entries[seg] {
+		if !ref.Verified {
+			return true
+		}
+	}
+	return false
+}
+
+// Holds reports whether seg holds any unread record at all, verified gates
+// included: the retirement guards read it, for a verified gate's segment
+// must survive until the next open applies the record's effect.
+func (s *Set) Holds(seg core.SegmentID) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.entries[seg]) > 0
@@ -289,10 +376,8 @@ func (s *Set) Retired(seg core.SegmentID) {
 		return
 	}
 	for _, ref := range offs {
-		s.dropFile(ref)
+		s.dropLocked(ref)
 	}
-	delete(s.entries, seg)
-	s.suspect.Add(-1)
 }
 
 // PruneDead drops the unread ranges of seg at the listed offsets, each judged
@@ -300,7 +385,8 @@ func (s *Set) Retired(seg core.SegmentID) {
 // record, one that backs no held or retained extent, pins nothing and keeps
 // its segment unselected. An unread header-only record is never dead, so no
 // caller lists one; the suspect count moves only when the segment's last
-// unread range goes.
+// unread range goes. A segment the set no longer holds — a concurrent clear
+// retired it first — is a no-op, its count already moved.
 func (s *Set) PruneDead(seg core.SegmentID, offs []int64) {
 	if len(offs) == 0 {
 		return
@@ -308,21 +394,13 @@ func (s *Set) PruneDead(seg core.SegmentID, offs []int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.entries[seg]
+	if m == nil {
+		return // a concurrent clear took the segment first
+	}
 	for _, off := range offs {
 		if ref, ok := m[off]; ok {
-			s.dropFile(ref)
-			delete(m, off)
+			s.dropLocked(ref)
 		}
-	}
-	// m may be nil here — a concurrent clear can have emptied the segment
-	// between the caller judged its records dead and this drop — and an
-	// empty-or-nil m means the last entry is gone, so the suspect count
-	// moves once, never below zero.
-	if len(m) == 0 {
-		if m != nil {
-			delete(s.entries, seg)
-		}
-		s.suspect.Add(-1)
 	}
 }
 
@@ -340,7 +418,9 @@ func (s *Set) mark(ref Ref) {
 	s.markLocked(ref)
 }
 
-// markLocked is mark under the lock the caller holds.
+// markLocked is mark under the lock the caller holds. A re-mark of a range
+// the set already holds fills a missing file and nothing else: the entry's
+// Verified state stays as its last read left it.
 func (s *Set) markLocked(ref Ref) {
 	offs := s.entries[ref.Segment]
 	if held, ok := offs[ref.Off]; ok {
@@ -354,8 +434,14 @@ func (s *Set) markLocked(ref Ref) {
 	if offs == nil {
 		offs = map[int64]Ref{}
 		s.entries[ref.Segment] = offs
+	}
+	if !ref.Verified && !anyUnverified(offs) {
+		// The per-segment gauge: this mark is the segment's first
+		// unverified ref, so the count names the segment once, not per
+		// record.
 		s.suspect.Add(1)
 	}
+	s.holds[ref.Segment]++
 	offs[ref.Off] = ref
 	s.noteFile(ref)
 }
@@ -403,18 +489,41 @@ func (s *Set) dropFile(ref Ref) {
 func (s *Set) clear(ref Ref) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	offs, ok := s.entries[ref.Segment]
-	if !ok {
-		return
+	if held, ok := s.entries[ref.Segment][ref.Off]; ok {
+		s.dropLocked(held)
 	}
-	held, ok := offs[ref.Off]
-	if !ok {
+}
+
+// dropLocked removes one held ref under the lock the caller holds: the entry
+// goes, its file and tag counts go with it, the segment's hold and — while
+// the ref was unverified — its suspect count go too.
+func (s *Set) dropLocked(ref Ref) {
+	offs := s.entries[ref.Segment]
+	if _, ok := offs[ref.Off]; !ok {
 		return
 	}
 	delete(offs, ref.Off)
-	s.dropFile(held)
-	if len(offs) == 0 {
-		delete(s.entries, ref.Segment)
+	s.dropFile(ref)
+	s.holds[ref.Segment]--
+	if s.holds[ref.Segment] <= 0 {
+		delete(s.holds, ref.Segment)
+	}
+	if !ref.Verified && !anyUnverified(offs) {
 		s.suspect.Add(-1)
 	}
+	if len(offs) == 0 {
+		delete(s.entries, ref.Segment)
+	}
+}
+
+// anyUnverified reports whether offs still holds an unverified ref after the
+// drop its caller made: the gauge falls only when the last unverified ref of
+// the segment goes.
+func anyUnverified(offs map[int64]Ref) bool {
+	for _, held := range offs {
+		if !held.Verified {
+			return true
+		}
+	}
+	return false
 }
