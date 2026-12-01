@@ -71,7 +71,8 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 // present throughout is listed once, before or after it. The caller needs
 // list on dir; an entry's handle and File are filled only for a caller who
 // may also traverse it, as Lookup would refuse them the same, and a caller
-// who may not gets names alone.
+// who may not gets names and numbers alone, each number the one its entry
+// row carries.
 func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (vfs.Page, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -115,7 +116,7 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 			page.EOF = false
 			break
 		}
-		e := vfs.DirEntry{Name: l.Entry.Name, Cursor: vfs.Cursor(l.Cookie)}
+		e := vfs.DirEntry{Name: l.Entry.Name, Cursor: vfs.Cursor(l.Cookie), Number: l.Entry.Number}
 		if want&vfs.EntryHandle != 0 {
 			e.Handle = entity.NewHandle(a.share.ID, l.Entry.Child)
 		}

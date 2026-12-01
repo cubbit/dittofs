@@ -479,12 +479,16 @@ type Entry struct {
 	Name   []byte   // the bytes as given, validated at the boundary (§3.2); the key may be folded (§3.3)
 	Child  FileID
 	Type   FileType // copy of the child's type, written with the entry
+	Number uint64   // copy of the child's Number, written with the entry
 }
 ```
 
-One entry is one name in one directory. The child type is carried so that a
-listing does not have to read every file it returns; it is a copy, and it
-**MUST** be written in the same transaction as the entry, never refreshed later.
+One entry is one name in one directory. The child type and number are carried
+so that a listing does not have to read every file it returns: a protocol's
+listing names each entry's type and file id ([§6.5](#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused)).
+Each is a copy, and it **MUST** be written in the same transaction as the entry
+(the create, the link and the rename), never refreshed later; a file's `Number`
+never changes, so the copy never goes stale.
 
 An entry points at its file (`Child`); a file does not point back at its
 entries. The one exception is a directory's `Parent`. Nothing on a request path

@@ -26,10 +26,15 @@ func testEntries(t *testing.T, kvo Opener) {
 	ns := f.s.Namespace()
 	const n = 600 // more than two pages
 	made := map[string]entity.FileID{}
+	numbers := map[string]uint64{}
+	var first entity.Handle
 	for i := range n {
 		name := fmt.Sprintf("File-%03d", i)
-		_, file := f.create(f.admin, f.root, name, regular(0o644))
-		made[name] = file.ID
+		h, file := f.create(f.admin, f.root, name, regular(0o644))
+		made[name], numbers[name] = file.ID, file.Number
+		if i == 0 {
+			first = h
+		}
 	}
 	got, cookies := names(t, ns.Entries(ctx, f.admin, f.root, 0))
 	if len(got) != n {
@@ -66,6 +71,18 @@ func testEntries(t *testing.T, kvo Opener) {
 		must(t, err)
 		if l.File.ID != l.Entry.Child || l.File.ID != made[string(l.Entry.Name)] {
 			t.Errorf("%s: file %v", l.Entry.Name, l.File.ID)
+		}
+	}
+	// Every entry carries its file's Number, written with the entry by each
+	// write: a create, a link and a rename.
+	must(t, ns.Link(ctx, f.admin, f.root, []byte("linked"), first))
+	_, err := ns.Rename(ctx, f.admin, f.root, []byte("File-001"), f.root, []byte("moved"))
+	must(t, err)
+	numbers["linked"], numbers["moved"] = numbers["File-000"], numbers["File-001"]
+	for l, err := range ns.Entries(ctx, f.admin, f.root, 0) {
+		must(t, err)
+		if want := numbers[string(l.Entry.Name)]; l.Entry.Number != want || want == 0 {
+			t.Errorf("%s: entry number %d, want its file's %d", l.Entry.Name, l.Entry.Number, want)
 		}
 	}
 	// Listing needs the read right on the directory.

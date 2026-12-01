@@ -321,6 +321,7 @@ type Entry struct {
 	Name   []byte // the bytes as given; the key may be folded
 	Child  FileID
 	Type   FileType // the child's type, written with the entry
+	Number uint64   // the child's Number, written with the entry, so a listing reads no File for it
 }
 
 // IsDir reports whether the entry names a directory, from the type copied

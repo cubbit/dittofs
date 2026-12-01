@@ -237,14 +237,16 @@ func (fs *Filesystem) pseudoReadDir(ctx context.Context, c vfs.Call, dir vfs.Han
 		if admitted == nil {
 			continue
 		}
+		f := pseudoFile(t, child)
+		// A mount's number is its pseudo directory's, the file id it is
+		// mounted on, never the share root's.
+		e.Number = f.Number
 		if child.Share == nil {
 			e.Handle = child.Handle()
 			if want&vfs.EntryFile != 0 {
-				f := pseudoFile(t, child)
 				e.File = &f
 			}
 		} else {
-			f := pseudoFile(t, child)
 			read := want&vfs.EntryFile != 0 && admitted.share.State != entity.ShareQuiesced
 			h, root, err := fs.cross(ctx, admitted, vfs.OpReadDir, e.Name, read)
 			if authz.Refused(err) {

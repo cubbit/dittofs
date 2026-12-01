@@ -139,7 +139,7 @@ func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fro
 			return Orphaned{}, err
 		}
 	}
-	if err := tx.Set(dstKey, encodeEntry(entity.Entry{Parent: dd.ID, Name: toName, Child: child.ID, Type: child.Type})); err != nil {
+	if err := tx.Set(dstKey, encodeEntry(entity.Entry{Parent: dd.ID, Name: toName, Child: child.ID, Type: child.Type, Number: child.Number})); err != nil {
 		return Orphaned{}, err
 	}
 	if moved {
