@@ -1,0 +1,17 @@
+# Its reply, written by hand from RFC 5531 section 9 and RFC 8881 sections 20.6 and 20.9: an
+# accepted success whose CB_COMPOUND4res ran both operations.
+00000101  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+00000000  # status: NFS4_OK
+00000000  # tag: none
+00000002  # two results
+0000000b 00000000  # OP_CB_SEQUENCE, NFS4_OK
+01020304 05060708 090a0b0c 0d0e0f10  # csr_sessionid
+00000001  # csr_sequenceid
+00000000  # csr_slotid
+00000000  # csr_highest_slotid
+00000000  # csr_target_highest_slotid
+00000008 00000000  # OP_CB_RECALL_ANY, NFS4_OK

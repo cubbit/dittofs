@@ -413,6 +413,9 @@ func (headerCodec) Args(rec *resources.Buf, h core.Header) []byte {
 	return arguments(rec.B, off, hd)
 }
 
+// HasResult is true: a row's reply follows every reply header.
+func (headerCodec) HasResult(core.Status) bool { return true }
+
 // ReplyLen is the most Encode writes for h: a reply header's 40 bytes, since a
 // status alone has no body, Chain pads nothing and Wrap adds nothing; and, for
 // a compound, its head and the status-alone result of a member that did not

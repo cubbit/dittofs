@@ -635,3 +635,38 @@ func (x *write3OK) IsZero() bool {
 		x.Committed == 0 &&
 		x.Verf == [8]byte{}
 }
+
+func (x *word) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *word) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(word)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *word) decodeXDR(d *wire.Decoder, v uint32) {
+	x.N = d.Uint32()
+}
+
+func (x *word) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Uint32(x.N)
+}
+
+func (*word) MaxWire(v uint32) int {
+	return 4
+}
+
+func (x *word) IsZero() bool {
+	return x.N == 0
+}
