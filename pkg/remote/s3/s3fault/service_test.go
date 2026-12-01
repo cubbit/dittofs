@@ -26,7 +26,7 @@ func TestReadVars(t *testing.T) {
 	}
 	prod := Target{
 		Service: "scaleway-fr-par", Endpoint: "https://s3.fr-par.scw.cloud", Region: "fr-par",
-		AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", Bucket: "runner-bucket",
+		AccessKeyID: "AKIDFAKE", SecretAccessKey: newSecret("fake-secret"), Bucket: "runner-bucket",
 	}
 
 	for _, c := range []struct {
@@ -52,6 +52,12 @@ func TestReadVars(t *testing.T) {
 			Target{}, envService + " is localstack"},
 		{"a bucket the sweep reaches", func() map[string]string { m := without(envBucket); m[envBucket] = testPrefix + "runner"; return m }(),
 			Target{}, envBucket + ` "` + testPrefix + `runner" starts with`},
+		{"a plain http endpoint", func() map[string]string {
+			m := without(envEndpoint)
+			m[envEndpoint] = "http://s3.fr-par.scw.cloud"
+			return m
+		}(),
+			Target{}, envEndpoint + ` "http://s3.fr-par.scw.cloud" is not an https URL`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := readVars(func(k string) string { return c.vars[k] }, time.Hour)
@@ -68,7 +74,7 @@ func TestReadVars(t *testing.T) {
 			if got.AccessKeyID != c.want.AccessKeyID {
 				t.Errorf("readVars AccessKeyID differs from %s's value", envKeyID)
 			}
-			if got.SecretAccessKey != c.want.SecretAccessKey {
+			if got.SecretAccessKey.value() != c.want.SecretAccessKey.value() {
 				t.Errorf("readVars SecretAccessKey differs from %s's value", envSecret)
 			}
 			got.AccessKeyID, got.SecretAccessKey = c.want.AccessKeyID, c.want.SecretAccessKey
@@ -103,11 +109,29 @@ func TestOlderThan(t *testing.T) {
 
 // A target printed in any verb names no credential.
 func TestATargetPrintsNoCredential(t *testing.T) {
-	tg := Target{Service: "s", Endpoint: "https://e", Region: "r", Bucket: "b", AccessKeyID: "AKIDCANARY", SecretAccessKey: "secret-canary"}
+	tg := Target{Service: "s", Endpoint: "https://e", Region: "r", Bucket: "b", AccessKeyID: "AKIDCANARY", SecretAccessKey: newSecret("secret-canary")}
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
 		out := fmt.Sprintf(verb, tg)
 		if strings.Contains(out, "CANARY") || strings.Contains(out, "canary") {
 			t.Errorf("Sprintf(%q, target) = %q, want neither the access key nor the secret", verb, out)
+		}
+	}
+}
+
+// The secret prints in no verb, neither from a target fmt calls no method of,
+// under %d, nor from one it reaches through an unexported field.
+func TestATargetPrintsNoSecret(t *testing.T) {
+	const canary = "secret-canary-value"
+	tg := Target{Service: "s", Endpoint: "https://e", Region: "r", Bucket: "b", AccessKeyID: "AKIDFAKE", SecretAccessKey: newSecret(canary)}
+	held := struct{ tg Target }{tg}
+	for _, c := range []struct {
+		verb string
+		v    any
+	}{
+		{"%d", tg}, {"%v", held}, {"%+v", held}, {"%#v", held}, {"%s", held}, {"%x", held}, {"%v", tg.SecretAccessKey},
+	} {
+		if out := fmt.Sprintf(c.verb, c.v); strings.Contains(out, canary) {
+			t.Errorf("Sprintf(%q, %T) = %q, want no secret in it", c.verb, c.v, out)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -26,9 +27,10 @@ import (
 // Target is the S3 service a row runs against: a production service named by the
 // DITTOFS_TEST_S3_* variables, or LocalStack when none of them is set.
 type Target struct {
-	Service, Endpoint, Region    string
-	AccessKeyID, SecretAccessKey string
-	Roots                        *x509.CertPool // nil: the system's roots
+	Service, Endpoint, Region string
+	AccessKeyID               string
+	SecretAccessKey           secret
+	Roots                     *x509.CertPool // nil: the system's roots
 	// Bucket's disposable namespaces are fresh prefixes of it, each starting
 	// with dittofs-test-, the only keys of it the sweep deletes.
 	Bucket string
@@ -41,8 +43,33 @@ func (t Target) String() string {
 	return fmt.Sprintf("%s at %s (region %s, bucket %s)", t.Service, t.Endpoint, t.Region, t.Bucket)
 }
 
-// GoString is String, so %#v leaks no credential either.
+// GoString is String, so %#v names no credential either.
 func (t Target) GoString() string { return t.String() }
+
+// secret is a credential that prints as a mask in every verb. It holds the
+// value behind a pointer because fmt calls no method on a value it reaches
+// through an unexported field, and there prints a pointer as its address.
+type secret struct{ p *string }
+
+// newSecret holds s; an empty s is the zero secret, so an unset variable
+// leaves the target zero.
+func newSecret(s string) secret {
+	if s == "" {
+		return secret{}
+	}
+	return secret{&s}
+}
+
+// Format prints the mask whatever the verb.
+func (secret) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte("[masked]")) }
+
+// value is the credential itself, for the S3 client alone.
+func (s secret) value() string {
+	if s.p == nil {
+		return ""
+	}
+	return *s.p
+}
 
 // The variables naming a production service; with none set the target is
 // LocalStack.
@@ -165,7 +192,7 @@ func Emulator(tb testing.TB) Target {
 	endpoint, roots := LocalStack(tb)
 	t := Target{
 		Service: "localstack", Endpoint: endpoint, Region: "us-east-1",
-		AccessKeyID: "test", SecretAccessKey: "test", Roots: roots,
+		AccessKeyID: "test", SecretAccessKey: newSecret("test"), Roots: roots,
 	}
 	t.Admin = adminClient(tb, t)
 	t.Bucket = FreshBucket(tb, t).Name
@@ -180,12 +207,12 @@ func (t Target) Production() bool { return t.Service != "localstack" }
 // empty value is an unset one. With all six unset the target is zero,
 // LocalStack's to fill; with any set, all six are required, since a half-set
 // run is a mistake, not an absent service, and a misspelled endpoint must
-// not send a production run to LocalStack. A production target also needs a
-// run whose -timeout, timeout, checkTimeout accepts.
+// not send a production run to LocalStack. A production target also needs an
+// https endpoint, and a run whose -timeout, timeout, checkTimeout accepts.
 func readVars(lookup func(string) string, timeout time.Duration) (Target, error) {
 	t := Target{
 		Service: lookup(envService), Endpoint: lookup(envEndpoint), Region: lookup(envRegion),
-		AccessKeyID: lookup(envKeyID), SecretAccessKey: lookup(envSecret), Bucket: lookup(envBucket),
+		AccessKeyID: lookup(envKeyID), SecretAccessKey: newSecret(lookup(envSecret)), Bucket: lookup(envBucket),
 	}
 	if t == (Target{}) {
 		return Target{}, nil
@@ -195,11 +222,14 @@ func readVars(lookup func(string) string, timeout time.Duration) (Target, error)
 	}
 	for _, v := range []struct{ name, value string }{
 		{envService, t.Service}, {envRegion, t.Region}, {envKeyID, t.AccessKeyID},
-		{envSecret, t.SecretAccessKey}, {envBucket, t.Bucket},
+		{envSecret, t.SecretAccessKey.value()}, {envBucket, t.Bucket},
 	} {
 		if v.value == "" {
 			return Target{}, fmt.Errorf("%s is set but %s is not", envEndpoint, v.name)
 		}
+	}
+	if u, err := url.Parse(t.Endpoint); err != nil || u.Scheme != "https" {
+		return Target{}, fmt.Errorf("%s %q is not an https URL: a production run signs its requests and sends its data over it", envEndpoint, t.Endpoint)
 	}
 	if strings.HasPrefix(t.Bucket, testPrefix) {
 		return Target{}, fmt.Errorf("%s %q starts with %s, which the sweep deletes: name another bucket", envBucket, t.Bucket, testPrefix)
@@ -235,7 +265,7 @@ func adminClientVia(tb testing.TB, t Target, wrap func(http.RoundTripper) http.R
 		Region:       t.Region,
 		BaseEndpoint: aws.String(t.Endpoint),
 		UsePathStyle: true,
-		Credentials:  credentials.NewStaticCredentialsProvider(t.AccessKeyID, t.SecretAccessKey, ""),
+		Credentials:  credentials.NewStaticCredentialsProvider(t.AccessKeyID, t.SecretAccessKey.value(), ""),
 		// The checksums a test sends are its own, as the store's are.
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
