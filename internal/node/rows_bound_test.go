@@ -16,7 +16,6 @@ import (
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
@@ -138,19 +137,10 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 
 		configure(t, w.h, storeB)
 
-		p := sealer(t, w.h)
-
 		for _, st := range [][16]byte{storeA, storeB} {
-			cred := entity.SecretRef(uuid.New())
-			owner := entity.SecretOwner{
-				Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: st},
-				Key:   "remote.credential",
+			for _, row := range wholeStore(t, w.h, st) {
+				seed(row.Scope.Kind, row.Scope.ID, row.Key, string(row.Value))
 			}
-
-			seal(t, w.h, p, secrets.Storage, entity.SecretRemoteCredential, owner, cred, []byte("sealed"))
-			seed(entity.ScopeRemote, st, "remote.endpoint", `"https://store.invalid"`)
-			seed(entity.ScopeRemote, st, "remote.bucket", `"b"`)
-			seed(entity.ScopeRemote, st, "remote.credential", refJSON(cred))
 		}
 
 		seed(entity.ScopeNamespace, ns, "remote.prefix", `"p/"`)
