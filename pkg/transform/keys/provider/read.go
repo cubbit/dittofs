@@ -239,11 +239,8 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 	// cache.updateMu across the read, which closes the window without waiting
 	// on a bucket, once a profile shows loads spinning under a stream of
 	// commits.
-	for first := true; ; first = false {
-		// A Load need not notice an ended ctx, so a reread checks it.
-		if err := ctx.Err(); !first && err != nil {
-			return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
-		}
+	for {
+		// Load returns an ended ctx's error, so a reread stops on it.
 		p.cache.mu.RLock()
 		epoch := p.cache.epochs[ns]
 		p.cache.mu.RUnlock()

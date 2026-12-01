@@ -78,6 +78,7 @@ var recordRows = []recordRow{
 	{"sequence", sequenceKept},
 	{"listing", listing},
 	{"deleted", deletedListed},
+	{"cancel", onView(cancelledLoad)},
 }
 
 // backstop bounds a wait on the other transaction of a pair, so a view that
@@ -398,6 +399,25 @@ func wrapCount(ctx context.Context, v view) error {
 		if ok != s.want {
 			return fmt.Errorf("RaiseWrapCount(%q, %d, %d) = %v, want %v, in the sequence from a count of 0", s.id, s.n, s.limit, ok, s.want)
 		}
+	}
+
+	return nil
+}
+
+// A Load with an ended ctx returns ctx's error and no rows, so a caller that
+// gave up is never handed records read after it did.
+func cancelledLoad(ctx context.Context, v view) error {
+	ns := namespace(1)
+	if err := v.Update(ctx, ns, writing(record{"data-key", "d", "current", []byte("d")})); err != nil {
+		return fmt.Errorf("Update: %w", err)
+	}
+
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+
+	rows, err := v.Load(ended, ns)
+	if !errors.Is(err, context.Canceled) || rows != nil {
+		return fmt.Errorf("Load with an ended ctx = %q, %v; want no rows and context.Canceled", sorted(rows), err)
 	}
 
 	return nil

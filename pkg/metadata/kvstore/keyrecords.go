@@ -148,8 +148,12 @@ func loadKeyRecords(r kv.Reader, ns entity.NamespaceID) ([]keyRow, error) {
 	return rows, nil
 }
 
-// Load returns every key record of ns, in no order a caller may rely on.
+// Load returns every key record of ns, in no order a caller may rely on. An
+// ended ctx is its error, and no rows: a backend's View need not notice it.
 func (k KeyRecords) Load(ctx context.Context, ns entity.NamespaceID) ([]keyRow, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var rows []keyRow
 	err := k.s.kv.View(ctx, func(r kv.Reader) error {
 		var err error

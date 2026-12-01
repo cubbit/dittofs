@@ -35,7 +35,8 @@ type Row = struct {
 // namespace's key records and its key lock, the master keys' wrap counts, and
 // the namespaces of a remote store.
 type KeyRecords interface {
-	// Load returns every key record of ns.
+	// Load returns every key record of ns. An ended ctx is its error, and
+	// no rows.
 	Load(ctx context.Context, ns entity.NamespaceID) ([]Row, error)
 	// Update runs fn on ns's key records and on the last sequence recorded
 	// for ns's own keys object, in one transaction that conflicts with any
