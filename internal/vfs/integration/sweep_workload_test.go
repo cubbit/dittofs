@@ -12,7 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/cubbit/dittofs/pkg/carver/corpus"
 )
 
 // The workloads of the target sweep (RFC 2 Appendix C, "Input"): seeded
@@ -204,15 +207,52 @@ func streamingAppend(filmLen int64) sweepWorkload {
 	return sweepWorkload{Name: workloadAppend, Phases: []sweepPhase{{}, {Ops: ops, Size: filmLen}}}
 }
 
+// corpusDir is a corpus directory as checkCorpus returns it. The type marks
+// the intent and does not enforce it: an untyped constant or a conversion
+// still yields one, so the sweep's run must call checkCorpus itself before
+// any workload reads.
+type corpusDir string
+
+// checkCorpus hashes each corpus file the workloads read, once, against its
+// pin among pins, before any of them is read, and refuses a file with no pin
+// or whose bytes are not the pinned ones: the run's record names the pinned
+// hashes, so a stale or swapped file of the same length must not be measured.
+func checkCorpus(dir string, pins []corpus.Entry, ws ...sweepWorkload) (corpusDir, error) {
+	checked := make(map[string]bool)
+
+	for _, w := range ws {
+		for _, p := range w.Phases {
+			for _, o := range p.Ops {
+				if o.Corpus == "" || checked[o.Corpus] {
+					continue
+				}
+
+				i := slices.IndexFunc(pins, func(e corpus.Entry) bool { return e.Kind+"/"+e.Name == o.Corpus })
+				if i < 0 {
+					return "", fmt.Errorf("%s: %s reads a corpus file with no pin", w.Name, o.Corpus)
+				}
+
+				if err := corpus.Check(dir, pins[i]); err != nil {
+					return "", fmt.Errorf("%s: %w", w.Name, err)
+				}
+
+				checked[o.Corpus] = true
+			}
+		}
+	}
+
+	return corpusDir(dir), nil
+}
+
 // open returns a reader of o's bytes, read lazily: the corpus file's range
 // under dir, refused when the file is shorter than the range, or the seeded
 // stream's.
-func (w sweepWorkload) open(dir string, o sweepOp) (io.ReadCloser, error) {
+func (w sweepWorkload) open(dir corpusDir, o sweepOp) (io.ReadCloser, error) {
 	if o.Corpus == "" {
 		return io.NopCloser(io.LimitReader(seededAt(w.Name, w.Seed, o.From), o.Len)), nil
 	}
 
-	f, err := os.Open(filepath.Join(dir, filepath.FromSlash(o.Corpus)))
+	f, err := os.Open(filepath.Join(string(dir), filepath.FromSlash(o.Corpus)))
 	if err != nil {
 		return nil, err
 	}
@@ -305,13 +345,13 @@ func end(segs []sweepOp) int64 {
 // content reads the file as it stands once phases 0 to k are written, lazily,
 // one range open at a time: what the whole-file twin cuts, built from the
 // operations rather than read back through the path under test.
-func (w sweepWorkload) content(dir string, k int) io.ReadCloser {
+func (w sweepWorkload) content(dir corpusDir, k int) io.ReadCloser {
 	return &layoutReader{w: w, dir: dir, segs: w.layout(k)}
 }
 
 type layoutReader struct {
 	w    sweepWorkload
-	dir  string
+	dir  corpusDir
 	segs []sweepOp
 	cur  io.ReadCloser
 	left int64 // bytes cur has still to yield
@@ -696,7 +736,7 @@ func TestWorkloadOpen(t *testing.T) {
 
 	w := sweepWorkload{Name: workloadPages, Seed: 7}
 	read := func(o sweepOp) []byte {
-		rc, err := w.open(dir, o)
+		rc, err := w.open(corpusDir(dir), o)
 		if err != nil {
 			t.Fatalf("open %+v: %v", o, err)
 		}
@@ -708,7 +748,7 @@ func TestWorkloadOpen(t *testing.T) {
 		t.Errorf("corpus op: %q, want %q", got, "34567")
 	}
 
-	if _, err := w.open(dir, sweepOp{Len: 5, Corpus: corpusFilm, From: 12}); err == nil {
+	if _, err := w.open(corpusDir(dir), sweepOp{Len: 5, Corpus: corpusFilm, From: 12}); err == nil {
 		t.Errorf("corpus op past the end of a 16-byte file: no error, want a refusal")
 	}
 
@@ -725,7 +765,7 @@ func TestWorkloadContentShortRange(t *testing.T) {
 	dir := t.TempDir()
 	writeCorpus(t, dir, corpusFilm, make([]byte, 2*sweepAppendWrite))
 
-	rc := streamingAppend(2*sweepAppendWrite).content(dir, 1)
+	rc := streamingAppend(2*sweepAppendWrite).content(corpusDir(dir), 1)
 	defer func() { _ = rc.Close() }()
 
 	if n, err := rc.Read(nil); n != 0 || err != nil {
@@ -764,13 +804,20 @@ func TestWorkloadContent(t *testing.T) {
 		writeCorpus(t, dir, name, b)
 	}
 
-	for _, w := range []sweepWorkload{
+	ws := []sweepWorkload{
 		nextRelease(int64(len(tree)), int64(len(next))),
 		pages(7, pagesLen),
 		sustained(7, pagesLen),
 		inserts(7, int64(len(tree))),
 		streamingAppend(int64(len(film))),
-	} {
+	}
+
+	checked, err := checkCorpus(dir, pinsOf(files), ws...)
+	if err != nil {
+		t.Fatalf("checkCorpus of the files as written: %v", err)
+	}
+
+	for _, w := range ws {
 		var want []byte
 
 		for k, p := range w.Phases {
@@ -791,7 +838,7 @@ func TestWorkloadContent(t *testing.T) {
 
 			want = want[:p.Size]
 
-			if got := readAll(t, w.content(dir, k), w.Name); !slices.Equal(got, want) {
+			if got := readAll(t, w.content(checked, k), w.Name); !slices.Equal(got, want) {
 				at := 0
 				for at < min(len(got), len(want)) && got[at] == want[at] {
 					at++
@@ -799,6 +846,50 @@ func TestWorkloadContent(t *testing.T) {
 
 				t.Errorf("%s after phase %d: %d bytes, first differing at %d; want the %d the operations write", w.Name, k, len(got), at, len(want))
 			}
+		}
+	}
+}
+
+// pinsOf pins each file of files, keyed by kind/name, by its bytes.
+func pinsOf(files map[string][]byte) []corpus.Entry {
+	var pins []corpus.Entry
+
+	for name, b := range files {
+		kind, base, _ := strings.Cut(name, "/")
+		pins = append(pins, corpus.Entry{Kind: kind, Name: base, Stored: sha256.Sum256(b)})
+	}
+
+	return pins
+}
+
+// checkCorpus refuses, before anything is read, a corpus file whose bytes are
+// not its pin's, though its length is, and a corpus file with no pin; and
+// every file the workloads read has a pin in the corpus's own list.
+func TestWorkloadCheckCorpus(t *testing.T) {
+	film := []byte("0123456789abcdef")
+	files := map[string][]byte{corpusFilm: film}
+	w := streamingAppend(int64(len(film)))
+
+	dir := t.TempDir()
+	writeCorpus(t, dir, corpusFilm, film)
+
+	if _, err := checkCorpus(dir, pinsOf(files), w); err != nil {
+		t.Fatalf("checkCorpus of the pinned film: %v, want nil", err)
+	}
+
+	writeCorpus(t, dir, corpusFilm, []byte("fedcba9876543210"))
+
+	if _, err := checkCorpus(dir, pinsOf(files), w); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Errorf("checkCorpus of a swapped film of the same length: %v, want a SHA-256 refusal", err)
+	}
+
+	if _, err := checkCorpus(dir, nil, w); err == nil || !strings.Contains(err.Error(), "no pin") {
+		t.Errorf("checkCorpus with no pin for the film: %v, want a no-pin refusal", err)
+	}
+
+	for _, name := range []string{corpusRelease, corpusNext, corpusImage, corpusFilm} {
+		if !slices.ContainsFunc(corpus.Entries, func(e corpus.Entry) bool { return e.Kind+"/"+e.Name == name }) {
+			t.Errorf("%s: no entry in corpus.Entries, want its pin", name)
 		}
 	}
 }

@@ -179,11 +179,11 @@ func (s Server) putStore(t *testing.T) string {
 
 // refused runs args, which the server refuses 400 with code for field,
 // and fails the test unless the command exits non-zero printing itself, the
-// code, the settings table's detail and the field.
+// code, the settings table's detail naming the unknown key and the field.
 func refused(t *testing.T, run Runner, code, field string, args ...string) {
 	t.Helper()
 	_, errOut, status := run(t.Context(), args...)
-	for _, want := range []string{"dfsctl " + strings.Join(args[:2], " ") + ": ", "400 " + code + ": ", "refused by the settings table", "(field " + field + ")"} {
+	for _, want := range []string{"dfsctl " + strings.Join(args[:2], " ") + ": ", "400 " + code + ": ", "refused by the settings table: unknown key", "(field " + field + ")"} {
 		if status == 0 || !strings.Contains(errOut, want) {
 			t.Errorf("dfsctl %s: status %d, stderr %q, want non-zero and %q", strings.Join(args, " "), status, errOut, want)
 		}

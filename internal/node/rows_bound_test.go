@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -262,16 +263,20 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 					return
 				}
 
+				// rule is the bound gate's text for each write: a put's value
+				// printed beside it, a delete's none.
+				const gate = "bound setting changed while its scope holds content"
 				for _, write := range []struct {
 					what string
 					do   func() authReply
+					rule string
 				}{
 					{"PUT 5", func() authReply {
 						return w.putSetting(t, w.admin, bc.path, "5")
-					}},
+					}, gate + ", got 5 (RFC 13 §5.1)"},
 					{"DELETE", func() authReply {
 						return w.deleteSetting(t, w.admin, bc.path)
-					}},
+					}, gate + " (RFC 13 §5.1)"},
 				} {
 					what := write.what + " " + bc.path
 					before := rows()
@@ -288,6 +293,14 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 							p.Field,
 							bc.code,
 							c.Key,
+						)
+					} else if bc.code != "" && (p.Rule != write.rule || !strings.Contains(p.Detail, write.rule)) {
+						t.Errorf(
+							"%s: rule %q detail %q, want rule %q, named in the detail",
+							what,
+							p.Rule,
+							p.Detail,
+							write.rule,
 						)
 					}
 

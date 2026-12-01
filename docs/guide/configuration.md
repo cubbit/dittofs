@@ -493,7 +493,7 @@ These settings exist today, all at the `installation` scope only:
 >
 > ```console
 > $ dfsctl adapter set nfs --enabled
-> Error: dfsctl adapter set: writing adapter nfs: 400 unknown_key: Bad Request: refused by the settings table (field adapters.nfs.enabled)
+> Error: dfsctl adapter set: writing adapter nfs: 400 unknown_key: Bad Request: refused by the settings table: unknown key (field adapters.nfs.enabled)
 > ```
 
 ### Remote stores

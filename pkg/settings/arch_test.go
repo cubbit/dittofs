@@ -41,6 +41,7 @@ var frozenExports = []string{
 	"func (Table).SecretKind(key string) (entity.SecretKind, bool)",
 	"func (Table).DecodeBound(b []byte) (map[string]json.RawMessage, error)",
 	"func Refusals(err error) iter.Seq2[entity.SettingScope, string]",
+	"func Rule(err error) string",
 	"func (Table).PrefixOf(key string) string",
 	"func (Table).WithMetrics(m *metrics.Registry) Table",
 	"func (Table).Reads(s entity.Setting) (prefix string, ok bool)",
