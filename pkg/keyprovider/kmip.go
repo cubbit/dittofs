@@ -53,11 +53,8 @@ func newKMIPProvider(ctx context.Context, cfg Config) (*kmipProvider, error) {
 	client := kmip.NewClient(cfg.Endpoint, tlsCfg, time.Duration(cfg.TimeoutMS)*time.Millisecond)
 	// The state check runs before the Get so that key material the HSM has
 	// disowned is never pulled into this process at all.
-	state, err := client.State(ctx, cfg.KeyUID)
-	if err != nil {
-		return nil, kmipKeyErr(err)
-	}
-	if err := currentKeyStateErr(cfg.KeyUID, state); err != nil {
+	state, stateErr := client.State(ctx, cfg.KeyUID)
+	if err := currentKeyStateErr(cfg.KeyUID, state, stateErr); err != nil {
 		return nil, err
 	}
 	key, err := fetchKMIPKey(ctx, client, cfg.KeyUID)
@@ -78,10 +75,14 @@ func newKMIPProvider(ctx context.Context, cfg Config) (*kmipProvider, error) {
 	}}, nil
 }
 
-// currentKeyStateErr refuses a current key in any state but Active: an
+// currentKeyStateErr refuses a current key whose state read failed, as
+// kmipKeyErr maps it, and one in any state but Active: an
 // operator who moves a key out of Active expects new writes under it to
 // stop.
-func currentKeyStateErr(uid string, state kmip14.State) error {
+func currentKeyStateErr(uid string, state kmip14.State, stateErr error) error {
+	if stateErr != nil {
+		return kmipKeyErr(stateErr)
+	}
 	if state == kmip14.StateActive {
 		return nil
 	}
@@ -106,22 +107,27 @@ func retiredKeyStateErr(uid string, state kmip14.State) error {
 // reads the key's state and its material, and retiredKMIPKey decides.
 func kmipRetiredKeyLoader(ctx context.Context, client *kmip.Client) retiredKeyLoader {
 	return func(uid string) (string, []byte, error) {
-		state, err := client.State(ctx, uid)
-		if err != nil {
-			return uid, nil, kmipKeyErr(err)
+		state, stateErr := client.State(ctx, uid)
+		var key []byte
+		var getErr error
+		if stateErr == nil {
+			key, getErr = client.GetSymmetricKey(ctx, uid)
 		}
-		key, getErr := client.GetSymmetricKey(ctx, uid)
-		key, err = retiredKMIPKey(uid, state, key, getErr)
+		key, err := retiredKMIPKey(uid, state, stateErr, key, getErr)
 		return uid, key, err
 	}
 }
 
-// retiredKMIPKey decides a retired key from its state and the outcome of its
-// Get. A key whose material the HSM has destroyed says so in those terms
+// retiredKMIPKey decides a retired key from its state read and the outcome of
+// its Get; a failed state read is mapped by kmipKeyErr and nothing else is
+// looked at. A key whose material the HSM has destroyed says so in those terms
 // rather than surfacing as the Get's failure, and a key of the wrong kind or
 // length is a configuration error. A compromised one is loaded with a loud warning,
 // because it is the input to a re-wrap decision.
-func retiredKMIPKey(uid string, state kmip14.State, key []byte, getErr error) ([]byte, error) {
+func retiredKMIPKey(uid string, state kmip14.State, stateErr error, key []byte, getErr error) ([]byte, error) {
+	if stateErr != nil {
+		return nil, kmipKeyErr(stateErr)
+	}
 	if err := retiredKeyStateErr(uid, state); err != nil {
 		zeroKey(key)
 		return nil, err

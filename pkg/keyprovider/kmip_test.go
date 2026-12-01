@@ -76,7 +76,7 @@ func TestKMIP_StateDecisions(t *testing.T) {
 				err     error
 				refused bool
 			}{
-				{"current", currentKeyStateErr("uid-1", tc.state), tc.currentRefused},
+				{"current", currentKeyStateErr("uid-1", tc.state, nil), tc.currentRefused},
 				{"retired", retiredKeyStateErr("uid-1", tc.state), tc.retiredRefused},
 			} {
 				if got := d.err != nil; got != d.refused {
@@ -93,6 +93,20 @@ func TestKMIP_StateDecisions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A current key whose state read fails as a configuration error, such as an
+// answer under another UID, is refused as one; any other failure is not.
+func TestCurrentKeyStateReadErr(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	replyUID := fmt.Errorf("%w: GetAttributes response of key %s names UID %q", kmip.ErrReplyUID, "uid-1", "UID-1")
+	if err := currentKeyStateErr("uid-1", 0, replyUID); !errors.Is(err, ErrInvalidConfig) || !errors.Is(err, kmip.ErrReplyUID) {
+		t.Fatalf("currentKeyStateErr with a state answered under another UID = %v, want ErrInvalidConfig wrapping ErrReplyUID", err)
+	}
+	dial := errors.New("kmip: dial 127.0.0.1:1: connection refused")
+	if err := currentKeyStateErr("uid-1", kmip14.StateActive, dial); errors.Is(err, ErrInvalidConfig) || !errors.Is(err, dial) {
+		t.Fatalf("currentKeyStateErr with a failed dial = %v, want the dial failure, not ErrInvalidConfig", err)
 	}
 }
 
@@ -183,21 +197,27 @@ func TestKMIPKeyErr(t *testing.T) {
 func TestRetiredKMIPKey(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	length := fmt.Errorf("%w: key %q has unexpected length 16", kmip.ErrKeyShape, "uid-1")
+	replyUID := fmt.Errorf("%w: GetAttributes response of key %s names UID %q", kmip.ErrReplyUID, "uid-1", "UID-1")
 	for _, tc := range []struct {
-		name    string
-		state   kmip14.State
-		getErr  error
-		wantErr error
+		name     string
+		state    kmip14.State
+		stateErr error
+		getErr   error
+		wantErr  error
 	}{
-		{"destroyed", kmip14.StateDestroyed, nil, ErrKeyStateUnusable},
-		{"destroyed compromised", kmip14.StateDestroyedCompromised, nil, ErrKeyStateUnusable},
-		{"wrong length", kmip14.StateActive, length, ErrInvalidConfig},
-		{"compromised", kmip14.StateCompromised, nil, nil},
-		{"deactivated", kmip14.StateDeactivated, nil, nil},
+		{"destroyed", kmip14.StateDestroyed, nil, nil, ErrKeyStateUnusable},
+		{"destroyed compromised", kmip14.StateDestroyedCompromised, nil, nil, ErrKeyStateUnusable},
+		{"wrong length", kmip14.StateActive, nil, length, ErrInvalidConfig},
+		{"state answered under another UID", 0, replyUID, nil, ErrInvalidConfig},
+		{"compromised", kmip14.StateCompromised, nil, nil, nil},
+		{"deactivated", kmip14.StateDeactivated, nil, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := []byte{0xA7, 0xA7}
-			got, err := retiredKMIPKey("uid-1", tc.state, key, tc.getErr)
+			if tc.stateErr != nil {
+				key = nil
+			}
+			got, err := retiredKMIPKey("uid-1", tc.state, tc.stateErr, key, tc.getErr)
 			if tc.wantErr == nil {
 				if err != nil || !bytes.Equal(got, []byte{0xA7, 0xA7}) {
 					t.Fatalf("retiredKMIPKey in state %s: got %x, %v; want the key", tc.state, got, err)
@@ -207,7 +227,7 @@ func TestRetiredKMIPKey(t *testing.T) {
 			if !errors.Is(err, tc.wantErr) || got != nil {
 				t.Fatalf("retiredKMIPKey in state %s: got %x, %v; want no key and %v", tc.state, got, err, tc.wantErr)
 			}
-			if tc.getErr == nil && !bytes.Equal(key, []byte{0, 0}) {
+			if tc.stateErr == nil && tc.getErr == nil && !bytes.Equal(key, []byte{0, 0}) {
 				t.Fatalf("retiredKMIPKey in state %s left the refused key's material %x, want it zeroed", tc.state, key)
 			}
 		})

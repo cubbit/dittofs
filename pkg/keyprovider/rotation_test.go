@@ -264,7 +264,7 @@ func TestLoadRetiredKeys_ZeroesOnRejection(t *testing.T) {
 		shape := fmt.Errorf("%w: key %q is wrapped", kmip.ErrKeyShape, "b")
 		_, err := loadRetiredKeys("current", []string{"a", "b"}, func(ref string) (string, []byte, error) {
 			if ref == "b" {
-				key, err := retiredKMIPKey(ref, kmip14.StateActive, nil, shape)
+				key, err := retiredKMIPKey(ref, kmip14.StateActive, nil, nil, shape)
 				return ref, key, err
 			}
 			return load(ref)
