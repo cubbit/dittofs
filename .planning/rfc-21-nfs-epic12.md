@@ -28,7 +28,7 @@ not-supported handler (T5.8, E5's D13); **E4**'s `Attach` for a reply's data seg
 **E9**'s stateids, which extend `stateid.go` to open, lock and delegation stateids (T9.3, T9.9),
 and its `CLOSE` (T9.6); **E8**'s session registry, which holds each session's fore-channel slot
 count, `Session.Fore.Slots` (T8.4), its `SEQUENCE`, whose `Route` resolves `r.Call.Session` (T8.5),
-and A1's runner change with the session's `MaxReply` (T8.7); **E3**'s scripted client (T3.2) and **E7**'s
+and A1's runner change with the session's budget, its `Grant` (T8.7); **E3**'s scripted client (T3.2) and **E7**'s
 resolution of a `Claimed` caller (T7.1), for the loopback rows, which also need **S4**.
 **Blocks:** E16, which runs this epic's rows on the composed node, the steps that need a clone
 the engine really runs among them, and RFC 21 §13's "§9.3 NFSv4.2" row with xfstests.
@@ -708,7 +708,7 @@ pkg/engine/
   - From a trailing hole, one hole segment to the size, at end of file; a `READ_PLUS` from the
     size answers end of file with no segment.
   - Zeros written by `WRITE` answer a data segment.
-  - The hook handed 1 MiB of room with `MaxReply` 512 KiB set leaves the count within 512 KiB; with
+  - The hook handed 1 MiB of room with `Grant` 512 KiB and `Budgeted` set leaves the count within 512 KiB; with
     room for less than one byte, `ok` false.
   - A `Read` torn after 100 bytes with `ErrUnavailable` answers those bytes, then on the next
     `READ_PLUS` from there `NFS4ERR_DELAY`.
@@ -867,7 +867,7 @@ flowchart TD
   E9 -. "CLOSE" .-> T12_4
   T12_1 --> T12_5["T12.5 READ_PLUS"]
   E5 -- "READ hook" --> T12_5
-  E8 -. "A1, MaxReply" .-> T12_5
+  E8 -. "A1, Grant" .-> T12_5
   E4 --> T12_5
   E5 --> T12_6["T12.6 Extended attributes"]
   E5 --> T12_7["T12.7 Not-supported set, offload"]
@@ -964,7 +964,7 @@ and PR 4 beside PR 3.
 5. **What this epic takes from other epics, settled with their documents.** E8: T8.4's
    `protocol.Session`, reached from `r.Call.Session` (set by T8.5's `Route`) through `Sessions.Get`,
    holding its granted fore-channel slot count `Fore.Slots`, on which T12.4 adds its count and
-   `AdmitWait`; T8.7's `SEQUENCE` setting `protocol.State`'s `MaxReply` and A1's runner change; S4 (T8.8).
+   `AdmitWait`; T8.7's `SEQUENCE` setting `protocol.State`'s budget, its `Grant`, and A1's runner change; S4 (T8.8).
    E9: `stateid.go` extended to open, lock and delegation stateids (T9.3, T9.9), which this epic's
    handlers call unchanged, and T9.6's `close.go`, which T12.4 edits after T9.6 lands; E9 adds no
    hold call of its own. E5, from its document:

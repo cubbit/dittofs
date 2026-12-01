@@ -185,8 +185,11 @@ and E8 for the session's); §2.3's clamp of a `READ` (E5) and a session's budget
   gives.
 - **D2. What the state holds, and what it leaves to the request.** `protocol.State` holds the
   current pair and SAVEFH's copy, each a filehandle and a stateid with a flag saying the stateid is
-  set, and the session's reply budget, `MaxReply` and `MaxCached` (`ca_maxresponsesize`, and
-  `ca_maxresponsesize_cached` where `sa_cachethis` is set), zero until a `SEQUENCE` runs. It holds
+  set, and the session's reply budget a `SEQUENCE` copies in: `MaxReply` and `MaxCached` (what is left
+  of `ca_maxresponsesize`, and of `ca_maxresponsesize_cached` where `sa_cachethis` is set, after
+  `SEQUENCE`'s own result and each member's debit), `Grant` (`ca_maxresponsesize`) and `Budgeted` (a
+  `SEQUENCE` ran, so a budget of exactly 0 is told from none, cleared once a row that clamps its own
+  reply, a `READ`, has run, so no member after it is refused for the bytes it left). It holds
   no minor version, which is the request's `Version` per compound (R5), and no session: the router
   builds `r.Call.Session` from the session a `SEQUENCE` names, as RFC 20 §4.4 has it, once E8's
   header codec reads that `SEQUENCE` before dispatch, and E8's members reach the adapter's own
@@ -318,8 +321,11 @@ internal/adapter/core/
   // State is one COMPOUND's state, which its members read and set in turn.
   type State struct {
   	Cur, Saved Current // the current filehandle and stateid, and SAVEFH's copy
-  	MaxReply   int     // the session's ca_maxresponsesize, set by SEQUENCE; 0: no SEQUENCE ran
-  	MaxCached  int     // its ca_maxresponsesize_cached where sa_cachethis is set; 0: not cached
+  	MaxReply   int     // the budget left of ca_maxresponsesize, debited by each member; set while Budgeted
+  	MaxCached  int     // the same of ca_maxresponsesize_cached, where Cached (sa_cachethis) is set
+  	Grant      int     // ca_maxresponsesize, set by SEQUENCE
+  	Budgeted   bool    // a SEQUENCE ran; cleared once a row that clamps its own reply has run
+  	Cached     bool    // sa_cachethis: MaxCached is a budget too
   }
   type Current struct {
   	FH         vfs.Handle // nil: none
@@ -509,5 +515,5 @@ None. A defined code with no row is answered `NFS4ERR_NOTSUPP`, also under a min
 it, until its own row lands (D6); each epic adding an NFSv4.1 or NFSv4.2 code's row (E5, E8, E12)
 owns the wire row that the code is answered `NFS4ERR_OP_ILLEGAL` under an earlier minor version, as
 §1.2 says, and E16's totality test checks the end state. A1, agreed in
-[#5166](https://github.com/cubbit/dittofs/issues/5166), lets a `READ`'s hook read `MaxReply`; E5
+[#5166](https://github.com/cubbit/dittofs/issues/5166), lets a `READ`'s hook read the session's budget, its `Grant`; E5
 and E8 read it.
