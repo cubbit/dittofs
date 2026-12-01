@@ -244,6 +244,14 @@ func TestValidateKeysNamed(t *testing.T) {
 				local("storage", files[1]),
 			[]string{"P: keys.protocol.local.file: required with local"},
 		},
+		{
+			"a kmip key with no server CA",
+			"journals:\n  - path: /j/1\nkeys:\n  protocol:\n    kind: kmip\n    kmip:\n" +
+				"      endpoint: kms.example:5696\n      key_uid: k\n" +
+				"      client_cert: /k/cert\n      client_key: /k/key\n" +
+				local("storage", files[1]),
+			[]string{"P: keys.protocol.kmip.server_ca: required with kmip"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -859,7 +867,11 @@ func TestValidateKmipNoEndpoint(t *testing.T) {
 	const want = "environment: keys.protocol.kmip.endpoint: the key does not load\n" +
 		"environment: keys.storage.kmip.endpoint: the key does not load"
 
-	if got := showReal(t, handBuilt(), passphraseEnviron); got != want {
+	b := handBuilt()
+	b.Keys.Protocol.KMIP.ServerCA = "/k/ca"
+	b.Keys.Storage.KMIP.ServerCA = "/k/ca"
+
+	if got := showReal(t, b, passphraseEnviron); got != want {
 		t.Errorf("kmip with no endpoint:\ngot:\n%s\nwant:\n%s", got, want)
 	}
 }

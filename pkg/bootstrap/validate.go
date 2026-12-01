@@ -241,6 +241,10 @@ func (b *Bootstrap) roleKeyID(
 		return "", false
 	case k.Kind == keyprovider.KindLocal:
 		key += ".file"
+	case k.Kind == keyprovider.KindKMIP && k.KMIP.ServerCA == "":
+		rep.add(where, key+".server_ca", "required with kmip")
+
+		return "", false
 	case k.Kind == keyprovider.KindKMIP:
 		key += ".endpoint"
 	}

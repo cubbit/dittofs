@@ -331,6 +331,14 @@ program on every run (R4). The message prints the shrunk trace and its text seed
 original. `journaltest/model/shrink.go` drops chunks the same way and then halves each step's
 length (§2.1); it also stops at a 5 minute deadline, which the harness does not keep.
 
+Shrinking runs on a replay, not in the fuzz worker. Go ends the worker when one input takes more
+than 10 s, and shrinking runs up to the attempt limit more programs inside that input, so on a
+target whose input costs a fraction of a second the worker would die mid-shrink and the failure
+would reach the reader only as `exit status 2`. In the worker the failure is reported as it is,
+with its text seed and a line saying it was not shrunk; `go test -run=<FuzzName>/<file name>` on the
+saved crasher shrinks it, outside that limit. The worker is told by the `-test.fuzzworker` flag the
+toolchain starts it with, never by a clock.
+
 Shrinking runs only for a failure the harness reports in its own process. A hang (§4.4) and a
 panic on a goroutine the component started (§8) end the process first, so their crashers arrive
 unshrunk. One is shrunk by hand, or by replaying each candidate program in a subprocess per

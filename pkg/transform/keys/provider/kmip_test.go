@@ -203,6 +203,39 @@ func TestNotStorage(t *testing.T) {
 	}
 }
 
+// An unwrap under a storage key's UID is refused as unavailable before the
+// custody calls the server: the endpoint refuses every dial, so only the
+// refusal names the storage key.
+func TestUnwrapUnderAStorageKeyIsRefused(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ks, err := newKeyService(kmipConfig(t, closedEndpoint(t)), []StorageKey{{ID: "3"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ks.unwrap(context.Background(), mustHex(t, kmipVectorStored), mustHex(t, vectorAAD))
+	if !errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), "UID 3 is a storage wrapping key") {
+		t.Errorf("unwrap of a record under storage key UID 3 = %v, want ErrMaterialUnavailable naming the storage key", err)
+	}
+}
+
+// A state read under a storage key's UID is refused as unavailable before
+// the custody calls the server, as an unwrap is: the endpoint refuses every
+// dial, so only the refusal names the storage key.
+func TestStateOfAStorageKeyIsRefused(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	endpoint := closedEndpoint(t)
+	ks, err := newKeyService(kmipConfig(t, endpoint), []StorageKey{{ID: "3"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = ks.state(context.Background(), []byte(endpoint+"/3"))
+	if !errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), "UID 3 is a storage wrapping key") {
+		t.Errorf("state of storage key UID 3 = %v, want ErrMaterialUnavailable naming the storage key", err)
+	}
+}
+
 // clientPEMs writes a self-signed client certificate under t.TempDir() and
 // returns its path and its key's PEM.
 func clientPEMs(t *testing.T) (certPath string, keyPEM []byte) {
@@ -239,7 +272,8 @@ func kmipConfig(t *testing.T, endpoint string) KMIPConfig {
 	t.Helper()
 
 	cert, key := clientPEMs(t)
-	return KMIPConfig{Endpoint: endpoint, Key: "mk", ClientCert: cert, ClientKey: key}
+	// The client's self-signed certificate stands in as the server CA.
+	return KMIPConfig{Endpoint: endpoint, Key: "mk", ClientCert: cert, ClientKey: key, ServerCA: cert}
 }
 
 // closedEndpoint is the address of a listener on 127.0.0.1 closed before it
@@ -284,6 +318,7 @@ func TestValidateConfigKMIP(t *testing.T) {
 		{"an empty key", "KMIP.Key", with(func(c *KMIPConfig) { c.Key = "" })},
 		{"an empty client certificate", "KMIP.ClientCert", with(func(c *KMIPConfig) { c.ClientCert = "" })},
 		{"an empty client key", "KMIP.ClientKey", with(func(c *KMIPConfig) { c.ClientKey = nil })},
+		{"an empty server CA", "KMIP.ServerCA", with(func(c *KMIPConfig) { c.ServerCA = "" })},
 		{"a client key after other text", "KMIP.ClientKey", with(func(c *KMIPConfig) { c.ClientKey = append([]byte("junk\n"), keyPEM...) })},
 		{"an endpoint not ASCII, no server name", "KMIP.Endpoint", with(func(c *KMIPConfig) { c.ServerName, c.Endpoint = "", "kmś.example:5696" })},
 		{"a server name of 65,534 bytes", "KMIP.ServerName", with(func(c *KMIPConfig) { c.ServerName = strings.Repeat("k", 65534) })},
