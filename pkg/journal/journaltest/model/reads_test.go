@@ -1,8 +1,10 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"iter"
+	"slices"
 	"testing"
 	"time"
 
@@ -154,5 +156,82 @@ func TestEachReadBackStepFailsOnItsOwnAnswer(t *testing.T) {
 			continue
 		}
 		diverged(t, err)
+	}
+}
+
+// restamped yields the honest view's changes of a file all at one version, in
+// an order the test chooses: markers after extents, or extents against
+// offset order.
+type restamped struct {
+	View
+	order func(cs []journal.Change) []journal.Change
+}
+
+func (r restamped) Since(ctx context.Context, id journal.FileID, from journal.Version) iter.Seq2[journal.Change, error] {
+	return func(yield func(journal.Change, error) bool) {
+		var cs []journal.Change
+		for c, err := range r.View.Since(ctx, id, from) {
+			if err != nil {
+				yield(c, err)
+				return
+			}
+			c.Version = journal.Version{Counter: 1}
+			cs = append(cs, c)
+		}
+		for _, c := range r.order(cs) {
+			if !yield(c, nil) {
+				return
+			}
+		}
+	}
+}
+
+// byKind returns cs with the extents first (markersFirst false) or the
+// markers first, each in offset order or its reverse.
+func byKind(markersFirst, reverseExtents bool) func([]journal.Change) []journal.Change {
+	return func(cs []journal.Change) []journal.Change {
+		var ms, es []journal.Change
+		for _, c := range cs {
+			if c.Kind == journal.ChangeWrite {
+				es = append(es, c)
+			} else {
+				ms = append(ms, c)
+			}
+		}
+		slices.SortFunc(es, func(a, b journal.Change) int { return cmp.Compare(a.Extent.Off, b.Extent.Off) })
+		if reverseExtents {
+			slices.Reverse(es)
+		}
+		if markersFirst {
+			return append(ms, es...)
+		}
+		return append(es, ms...)
+	}
+}
+
+// Since's within-version order is checked: a marker after an extent of its
+// version, and extents against offset order, are refused; markers first and
+// extents in offset order pass.
+func TestSinceChecksItsWithinVersionOrder(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		order func([]journal.Change) []journal.Change
+		pass  bool
+	}{
+		{"markers first, offset order", byKind(true, false), true},
+		{"marker after an extent", byKind(false, false), false},
+		{"extents against offset order", byKind(true, true), false},
+	} {
+		p := newPlayed(t)
+		if _, err := stepAll(t, p, readSetup); err != nil {
+			t.Fatal(err)
+		}
+		_, err := readSince(t.Context(), fileOf(0), restamped{p.View(0), c.order}, version{})
+		switch {
+		case c.pass && err != nil:
+			t.Errorf("%s: got %v, want accepted", c.name, err)
+		case !c.pass && err == nil:
+			t.Errorf("%s: want refused, got accepted", c.name)
+		}
 	}
 }

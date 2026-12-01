@@ -686,6 +686,9 @@ func (r *Run) offload(s Step, h Handle) error {
 		if s.Pick&1 != 0 && s.Len > 0 {
 			p := payload(s)
 			v, err := h.WriteAt(ctx, id, s.Off, p, int64(s.Byte))
+			if mis := r.spent(); mis != nil { // as OpWrite does
+				return fail(mis)
+			}
 			if err := m.WriteAt(tag, id, s.Off, p, int64(s.Byte), v, err); err != nil {
 				return fail(err)
 			}

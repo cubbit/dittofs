@@ -570,7 +570,9 @@ func (o *observation) addIndex(entries []journal.IndexEntry) error {
 func readSince(ctx context.Context, id fileID, v View, from version) (sinceView, error) {
 	sv := sinceView{from: from}
 	var last version
-	var named int64 // bytes the writes so far name, none twice
+	var named int64     // bytes the writes so far name, none twice
+	var extentSeen bool // an extent of version last came already
+	var lastOff int64   // the offset of the last extent of version last
 	for c, err := range v.Since(ctx, id, from) {
 		if err != nil {
 			return sv, fmt.Errorf("Since from %s: %w", fmtVersion(from), err)
@@ -578,7 +580,26 @@ func readSince(ctx context.Context, id fileID, v View, from version) (sinceView,
 		if c.Version.Compare(last) < 0 {
 			return sv, fmt.Errorf("Since from %s yields %s after %s, out of version order", fmtVersion(from), fmtVersion(c.Version), fmtVersion(last))
 		}
+		if c.Version != last {
+			extentSeen, lastOff = false, 0
+		}
 		last = c.Version
+		// Within one version the markers come before the extents, and the
+		// extents in offset order.
+		switch {
+		case c.Kind == journal.ChangeWrite && extentSeen && c.Extent.Off < lastOff:
+			return sv, fmt.Errorf("Since from %s yields %s at %s after offset %d of the same version, out of offset order", fmtVersion(from), fmtExtent(c.Extent), fmtVersion(c.Version), lastOff)
+		case c.Kind == journal.ChangeWrite:
+			extentSeen, lastOff = true, c.Extent.Off
+		// decision: a loss is exempt from the markers-first rule. The index
+		// sorts a loss held at the copy among the markers, but a record that
+		// fails to verify during the iteration is yielded as its losses in
+		// the write's place, which is after the version's earlier extents.
+		// Withdraw it if the journal yields those losses ahead of the
+		// extents of their version.
+		case extentSeen && c.Kind != journal.ChangeLoss:
+			return sv, fmt.Errorf("Since from %s yields a marker of kind %d at %s [%s] after an extent of the same version, markers come first", fmtVersion(from), c.Kind, fmtVersion(c.Version), fmtExtent(c.Extent))
+		}
 		switch c.Kind {
 		case journal.ChangeWrite:
 			if c.Extent.Len <= 0 || c.Extent.Len > maxObserved || named+c.Extent.Len > maxObserved {
