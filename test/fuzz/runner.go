@@ -3,6 +3,7 @@ package fuzz
 import (
 	"cmp"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -28,10 +29,21 @@ func Fuzz[R, M any](f *testing.F, target Target[R, M]) {
 		program := Decode(target, data)
 		logTrace(t, program)
 
-		if err := executeShrinking(t, target, program); err != nil {
+		if err := executeShrinking(t, target, program, inFuzzWorker()); err != nil {
 			t.Fatal(err)
 		}
 	})
+}
+
+// inFuzzWorker reports whether this process is the one the Go toolchain
+// started to run inputs: it is started with -test.fuzzworker, which the
+// testing package registers as a flag, so the flag's value is read rather than
+// the argument list. Its true branch is exercised only by running the real
+// fuzz worker: a unit test cannot be one.
+func inFuzzWorker() bool {
+	f := flag.Lookup("test.fuzzworker")
+
+	return f != nil && f.Value.String() == "true"
 }
 
 // logTrace logs the program's trace when DITTOFS_FUZZ_TRACE is set, so a

@@ -424,6 +424,15 @@ func (f *Fixture) attach(i int) (*journal.Handle, error) {
 // against them. A failed sync returns no marks, so it records none.
 func (f *Fixture) Sync(i int, ids ...journal.FileID) ([]journal.SyncMark, error) {
 	marks, err := f.Share(i).Sync(f.tb.Context(), ids...)
+	f.Record(marks)
+	return marks, err
+}
+
+// Record records marks in Marks as a caller records them durably: per stream,
+// the one with the highest sequence number replaces any older one, and a
+// stale mark changes nothing. It does not tell the journal; MarksRecorded
+// does.
+func (f *Fixture) Record(marks []journal.SyncMark) {
 	for _, m := range marks {
 		at := slices.IndexFunc(f.Marks, func(r journal.SyncMark) bool { return r.Stream == m.Stream })
 		switch {
@@ -433,7 +442,6 @@ func (f *Fixture) Sync(i int, ids ...journal.FileID) ([]journal.SyncMark, error)
 			f.Marks[at] = m
 		}
 	}
-	return marks, err
 }
 
 // Floor returns the floor the journal open now was opened with: every

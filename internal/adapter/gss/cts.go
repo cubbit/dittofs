@@ -71,9 +71,17 @@ func newChecksummer(key, constant []byte) (*checksummer, error) {
 // appendSum appends the checksum of msg followed by hdr to dst, reading both
 // where they lie. It allocates no copy of msg.
 func (c *checksummer) appendSum(dst, msg, hdr []byte) []byte {
+	return c.appendSumOf(dst, [][]byte{msg}, hdr)
+}
+
+// appendSumOf appends the checksum of msg's parts in order, followed by hdr,
+// to dst: the checksum of the parts joined, read where each lies.
+func (c *checksummer) appendSumOf(dst []byte, msg [][]byte, hdr []byte) []byte {
 	h := c.pool.Get().(hash.Hash)
 	h.Reset()
-	h.Write(msg)
+	for _, part := range msg {
+		h.Write(part)
+	}
 	h.Write(hdr)
 	n := len(dst)
 	dst = h.Sum(dst)[:n+hmacSHA1Size]

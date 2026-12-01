@@ -41,6 +41,9 @@ type Reach struct {
 	// reached the journal, not the ones that found uncertain records and
 	// did nothing.
 	Crashes int
+	// Recorded is the crashes and reopens the sequences ran with marks
+	// recorded: the opens they made were handed marks.
+	Recorded int
 }
 
 // recorder counts what the calls through the handles reached — the distinct
@@ -211,9 +214,17 @@ type fixtureTarget struct {
 	rec   *recorder
 	// indexed is whether the target's views carry the journal's index.
 	indexed bool
+	// spent is the highest version an attempt the handles retried drew
+	// before the spare pool refused it: see Spent.
+	spent journal.Version
+	// resSpent is how many versions the reservation's refused attempts spent
+	// since it was last taken: see ReservationSpent.
+	resSpent int
 }
 
-func (x *fixtureTarget) Share(i int) model.Handle { return spareRetry{x.f.Share(i), x.f, i, x.rec} }
+func (x *fixtureTarget) Share(i int) model.Handle {
+	return spareRetry{x.f.Share(i), x.f, i, x.rec, &x.spent, &x.resSpent}
+}
 
 func (x *fixtureTarget) View(i int) model.View {
 	v := model.HandleView{Handle: x.f.Share(i), Journal: x.f.J}
@@ -266,6 +277,7 @@ func (x *fixtureTarget) Crash(kind model.CrashKind, arg uint64) error {
 		opts = append(opts, kit.Reordered(arg))
 	}
 	x.reach.Crashes++
+	x.countRecorded()
 	return reopened(x.tb.guard(func() {
 		err := x.f.TryCrash(opts...)
 		if errors.Is(err, kit.ErrCrashRefused) {
@@ -291,11 +303,19 @@ func (x *fixtureTarget) Crash(kind model.CrashKind, arg uint64) error {
 }
 
 func (x *fixtureTarget) Reopen() error {
+	x.countRecorded()
 	return reopened(x.tb.guard(func() {
 		x.f.Reopen()
 		// As for a crash: the pool settles before the sequence runs on.
 		x.f.WaitSpares()
 	}))
+}
+
+// countRecorded counts a restart the fixture opens with recorded marks.
+func (x *fixtureTarget) countRecorded() {
+	if len(x.f.Marks) > 0 {
+		x.reach.Recorded++
+	}
 }
 
 // journalFailures are the prefixes of the fixture's failures, during a crash
@@ -317,6 +337,41 @@ func reopened(err error) error {
 	}
 	return err
 }
+
+// Draw and SetVersionLimit go to the journal as they are: the limit set is
+// the sequence's own, and the fixture raises its window again at every open.
+func (x *fixtureTarget) Draw() (journal.Version, error) { return x.f.J.Draw() }
+
+func (x *fixtureTarget) NextVersion() journal.Version { return x.f.J.NextVersion() }
+
+// Spent returns the highest version an attempt the handles retried drew
+// before the spare pool refused it, or the zero Version when none has: a
+// version the journal issued to no file, and the counter stands above it.
+func (x *fixtureTarget) Spent() journal.Version { return x.spent }
+
+// ReservationSpent returns, and forgets, how many versions the attempts of
+// the reservation's write the handles retried spent: each was drawn from the
+// reservation's held versions before the spare pool refused it.
+func (x *fixtureTarget) ReservationSpent() int {
+	n := x.resSpent
+	x.resSpent = 0
+	return n
+}
+
+func (x *fixtureTarget) SetVersionLimit(mark journal.Version) error {
+	return x.f.J.SetVersionLimit(mark)
+}
+
+// RecordMarks is the caller recording marks durably and telling the journal:
+// the fixture hands every later open, a crash's or a reopen's, the latest it
+// holds of each stream, so recovery checks the scanned tails against exactly
+// what the sequence recorded. A sequence that records none opens with none.
+func (x *fixtureTarget) RecordMarks(marks []journal.SyncMark) {
+	x.f.Record(marks)
+	x.f.J.MarksRecorded(marks)
+}
+
+func (x *fixtureTarget) SyncMarks() []journal.SyncMark { return x.f.J.SyncMarks() }
 
 func (x *fixtureTarget) Floor() journal.Version { return x.f.Floor() }
 
@@ -350,6 +405,10 @@ func (x *fixtureTarget) streams() int {
 // answers rather than reaching a journal whose inspection does not answer.
 type noIndex struct{ model.View }
 
+// This fails to compile when *journal.Handle drifts from the calls the model
+// drives, since the adapter passes each one through.
+var _ model.Handle = spareRetry{}
+
 // spareRetry retries every appending call refused for want of a spare
 // segment, as its caller would, so that refusal never reaches the model. It
 // also counts each call it carries in rec — the file it named, through which
@@ -359,6 +418,45 @@ type spareRetry struct {
 	f     *Fixture
 	share int
 	rec   *recorder
+	spent *journal.Version
+	// resSpent counts the spent versions of a reservation's attempts.
+	resSpent *int
+}
+
+// retry calls op through the fixture's RetrySpare, recording in h.spent the
+// versions an attempt refused for want of a spare drew: those below the
+// counter after the attempt, when the attempt moved it.
+//
+// decision: the journal draws a call's version before the spare pool can
+// refuse the roll it needs, and the refused call spends that version rather
+// than giving it back. The retry hides the refusal from the model, so the
+// versions it spent are the target's to report. The counter is read around
+// one attempt, which attributes its moves to that attempt only while no other
+// call draws a version meanwhile, as in a model run, whose steps go one at a
+// time and whose journal draws no version in the background. Withdraw it if
+// a draw can happen in the background during a step.
+func (h spareRetry) retry(op func() error) error { return h.attempt(op, false) }
+
+// attempt is retry, counting in h.resSpent too, when reserved, each attempt
+// refused for want of a spare that drew a version: a reservation's write draws
+// the version from the reservation's held ones, so the refused attempt spent
+// that as well.
+func (h spareRetry) attempt(op func() error, reserved bool) error {
+	return h.f.RetrySpare(func() error {
+		before := h.f.J.NextVersion()
+		err := op()
+		if after := h.f.J.NextVersion(); spareRefusal(err) && after.Counter > before.Counter {
+			if after.Counter-before.Counter > 1 {
+				// A plain error ends the retry and reaches the model as the call's.
+				return fmt.Errorf("journaltest: multi-version burn: an attempt refused for want of a spare spent %d versions, want at most the one it draws", after.Counter-before.Counter)
+			}
+			*h.spent = journal.Version{Counter: after.Counter - 1}
+			if reserved {
+				*h.resSpent++
+			}
+		}
+		return err
+	})
 }
 
 // saw counts the calls naming id, through the handle's share, before they
@@ -371,7 +469,7 @@ func (h spareRetry) saw(id ...journal.FileID) {
 
 func (h spareRetry) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (v journal.Version, err error) {
 	h.saw(id)
-	err = h.f.RetrySpare(func() error { v, err = h.Handle.WriteAt(ctx, id, off, p, mtime); return err })
+	err = h.retry(func() error { v, err = h.Handle.WriteAt(ctx, id, off, p, mtime); return err })
 	return v, err
 }
 
@@ -387,7 +485,7 @@ func (h spareRetry) ReadAt(ctx context.Context, id journal.FileID, off int64, p 
 
 func (h spareRetry) Fill(ctx context.Context, id journal.FileID, off int64, p []byte, asOf, v journal.Version) error {
 	h.saw(id)
-	return h.f.RetrySpare(func() error { return h.Handle.Fill(ctx, id, off, p, asOf, v) })
+	return h.retry(func() error { return h.Handle.Fill(ctx, id, off, p, asOf, v) })
 }
 
 func (h spareRetry) Offload(ctx context.Context, id journal.FileID, through journal.Version, limit, widen int64, fn func(ctx context.Context, o journal.Offer, report func(offloaded []journal.Extent) error) error) error {
@@ -397,24 +495,24 @@ func (h spareRetry) Offload(ctx context.Context, id journal.FileID, through jour
 
 func (h spareRetry) Release(ctx context.Context, id journal.FileID, extents []journal.Extent) error {
 	h.saw(id)
-	return h.f.RetrySpare(func() error { return h.Handle.Release(ctx, id, extents) })
+	return h.retry(func() error { return h.Handle.Release(ctx, id, extents) })
 }
 
 func (h spareRetry) Truncate(ctx context.Context, id journal.FileID, size int64) (v journal.Version, err error) {
 	h.saw(id)
-	err = h.f.RetrySpare(func() error { v, err = h.Handle.Truncate(ctx, id, size); return err })
+	err = h.retry(func() error { v, err = h.Handle.Truncate(ctx, id, size); return err })
 	return v, err
 }
 
 func (h spareRetry) Deallocate(ctx context.Context, id journal.FileID, e journal.Extent) (v journal.Version, err error) {
 	h.saw(id)
-	err = h.f.RetrySpare(func() error { v, err = h.Handle.Deallocate(ctx, id, e); return err })
+	err = h.retry(func() error { v, err = h.Handle.Deallocate(ctx, id, e); return err })
 	return v, err
 }
 
 func (h spareRetry) Delete(ctx context.Context, id journal.FileID) (v journal.Version, err error) {
 	h.saw(id)
-	err = h.f.RetrySpare(func() error { v, err = h.Handle.Delete(ctx, id); return err })
+	err = h.retry(func() error { v, err = h.Handle.Delete(ctx, id); return err })
 	return v, err
 }
 
@@ -422,3 +520,32 @@ func (h spareRetry) Settle(id journal.FileID, v journal.Version) {
 	h.saw(id)
 	h.Handle.Settle(id, v)
 }
+
+// Reserve retries a refusal for want of a spare, as a write does: a reserve
+// holds the spares its bytes roll into, and one asked while the pool is still
+// refilling is refused until they are made.
+func (h spareRetry) Reserve(n int64, writes int) (model.Reservation, error) {
+	var res *journal.Reservation
+	err := h.retry(func() (err error) { res, err = h.Handle.Reserve(n, writes); return err })
+	if err != nil {
+		return nil, err
+	}
+	return spareRetryReservation{res, h}, nil
+}
+
+// spareRetryReservation is a reservation whose writes are retried and counted
+// as the handle's are.
+type spareRetryReservation struct {
+	*journal.Reservation
+	h spareRetry
+}
+
+func (r spareRetryReservation) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (v journal.Version, err error) {
+	r.h.saw(id)
+	err = r.retry(func() error { v, err = r.Reservation.WriteAt(ctx, id, off, p, mtime); return err })
+	return v, err
+}
+
+// retry retries op as the handle's calls are, counting the versions it spends
+// against the reservation.
+func (r spareRetryReservation) retry(op func() error) error { return r.h.attempt(op, true) }
