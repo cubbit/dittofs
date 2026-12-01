@@ -81,11 +81,15 @@ func newOpenRig(t *testing.T, target targetOf, mod func(*ClientConfig)) *openRig
 	return r
 }
 
-// lacking is the features the target lacks: those a checked open of cfg on
-// a namespace of its own, with no fault, records missing. LocalStack holds
-// every one, so a row there asserts that it does.
+// lacking is the features the target lacks: those a checked open of cfg, on
+// the target's own credentials, on a namespace of its own, with no fault,
+// records missing. LocalStack holds every one, so a row there asserts that
+// it does.
 func (r *openRig) lacking(t *testing.T, cfg ClientConfig) []feature {
 	t.Helper()
+
+	own := r.config()
+	cfg.AccessKeyID, cfg.SecretAccessKey = own.AccessKeyID, own.SecretAccessKey
 
 	var tr *s3fault.Transport
 	rec := &calls{}
