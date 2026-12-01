@@ -86,7 +86,9 @@ func testClients(t *testing.T, kvo Opener) {
 
 // RFC 14 §2.1: Put writes only over the record the caller read, and refuses
 // ErrRecordChanged with the current record otherwise; a rewrite that changes
-// nothing writes nothing, and the ID, protocol, name and Boot are fixed.
+// nothing writes nothing, and the ID, protocol and name are fixed, and the
+// Boot once set: a record under a zero Boot takes its first, as a notice
+// client adopts its first state (§4.5).
 func testClientPut(t *testing.T, kvo Opener) {
 	s, c := newStore(t, kvo)
 	cs := s.Clients()
@@ -140,6 +142,17 @@ func testClientPut(t *testing.T, kvo Opener) {
 		if _, err := cs.Put(ctx, got, moved); !invalid(err) {
 			t.Errorf("a put changed the %s: %v", name, err)
 		}
+	}
+
+	unset := entity.ClientRecord{ID: clientID(t, s), Protocol: entity.ProtocolNLM, Name: []byte("u")}
+	must(t, cs.Create(ctx, unset))
+	first := unset
+	first.Boot = [8]byte{5}
+	if got, err := cs.Put(ctx, unset, first); err != nil || got.Boot != first.Boot {
+		t.Errorf("a put giving a zero Boot its first: %+v, %v", got, err)
+	}
+	if stored, err := cs.Get(ctx, unset.ID); err != nil || stored.Boot != first.Boot {
+		t.Errorf("after a put giving a zero Boot its first: %+v, %v", stored, err)
 	}
 }
 

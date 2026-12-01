@@ -29,6 +29,8 @@ func TestEachRowsRole(t *testing.T) {
 		procLock:    {"NLM_LOCK", core.RoleNone},
 		procCancel:  {"NLM_CANCEL", core.RoleRelease},
 		procUnlock:  {"NLM_UNLOCK", core.RoleRelease},
+		procShare:   {"NLM_SHARE", core.RoleNone},
+		procUnshare: {"NLM_UNSHARE", core.RoleNone},
 		procFreeAll: {"NLM_FREE_ALL", core.RoleNone},
 
 		procTestMsg:   {"NLM_TEST_MSG", core.RoleNone},

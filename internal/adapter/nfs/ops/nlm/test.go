@@ -20,7 +20,7 @@ func (h *Handlers) test(ctx context.Context, r *core.Request, a nlm4TestArgs) (t
 		return testReply{}, err
 	}
 	var held *vfs.Lock
-	err = h.asHost(ctx, r, a.Lock.CallerName, nil, func(cl vfs.ClientID) error {
+	err = h.asHost(ctx, r, a.Lock.CallerName, nil, false, func(cl vfs.ClientID) error {
 		o.Client = cl
 		held, err = h.VFS.TestLock(ctx, r.Call, vfs.Anonymous(a.Lock.FH), o, rng, a.Exclusive)
 		return err

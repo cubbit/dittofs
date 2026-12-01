@@ -1,6 +1,7 @@
 package openstate
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -81,7 +82,20 @@ type Clients interface {
 	// table takes itself: the service must not hold one when calling. An
 	// SMB client's Connect also lists this node in its Reach.Sessions, as
 	// AddSession does, and returns the entry's Gen; any other's gen is zero.
+	//
+	// A client whose Recovery is notice, read by that and never by its
+	// protocol, adopts its first state: under a zero Boot it gets its name's
+	// current record, created under 0 unless c.Existing is set, which answers
+	// not found instead and writes nothing; a record held under Boot 0 takes
+	// the first nonzero Boot it is connected with, with no reboot; any other
+	// change of Boot is a reboot. A Connect that keeps such a record writes the
+	// Adapter bytes it carries when they are nonempty and differ.
 	Connect(ctx context.Context, c Client, p *Proposal) (id entity.ClientID, gen uint64, err error)
+	// Restarted is a host's restart notice: it ends the record under (p,
+	// name) when its Boot differs from boot, 0 included, releasing its state
+	// and raising ClientEnded as a reboot does. It never adopts a state, and
+	// writes nothing when the name has no record.
+	Restarted(ctx context.Context, p entity.Protocol, name []byte, boot [8]byte) error
 	// Record is the record as written, Adapter included; it changes nothing.
 	Record(ctx context.Context, c entity.ClientID) (Client, error)
 	// ByName is the confirmed record under (p, name) as Propose reads it,
@@ -321,7 +335,7 @@ func (v clients) Connect(ctx context.Context, c Client, p *Proposal) (entity.Cli
 	out := outbox{timer: true}
 	var gen uint64
 	t.cstep.Lock()
-	ended, err := t.connect(ctx, &rec, p, c.Proved, &out)
+	ended, err := t.connect(ctx, &rec, p, c.Proved, c.Existing, &out)
 	if err == nil && rec.Recovery == entity.RecoverReconnect {
 		// Listed under the client step, so a last Disconnect's release, which
 		// holds it, runs wholly before or after: a session set up while the
@@ -369,7 +383,7 @@ func (v clients) listNode(ctx context.Context, id entity.ClientID) (uint64, erro
 // connect makes rec current, under the client step, and returns the record a
 // reboot replaced or a lapsed lease ended, the latter on an error too; what
 // releasing its state raised goes to out.
-func (t *Table) connect(ctx context.Context, rec *entity.ClientRecord, p *Proposal, proved bool, out *outbox) (*entity.ClientRecord, error) {
+func (t *Table) connect(ctx context.Context, rec *entity.ClientRecord, p *Proposal, proved, existing bool, out *outbox) (*entity.ClientRecord, error) {
 	var id entity.ClientID
 	known := false
 	// with no proposal the caller's own proof stands: a Connect that finds a
@@ -411,6 +425,18 @@ func (t *Table) connect(ctx context.Context, rec *entity.ClientRecord, p *Propos
 		return nil, ErrClientInUse
 	case known && (!found || cur.ID != id):
 		return ended, ErrStaleClient // the proposed client ended since the proposal
+	case !found && existing:
+		return ended, merrs.NewNotFoundError(fmt.Sprintf("%s client %x", rec.Protocol, rec.Name), "client")
+	case found && p == nil && rec.Recovery == entity.RecoverNotice && (rec.Boot == noBoot || cur.Boot == noBoot || cur.Boot == rec.Boot):
+		// decision: a record held under 0 adopts the first nonzero Boot it is
+		// connected with, so a host that rebooted while its record was held
+		// under 0, and whose restart notice was lost, has its first LOCK
+		// adopted: its old instance's share reservations survive it.
+		// Overturned if a host is seen doing so, then by a reboot there too.
+		if cur, err = t.keepNotice(ctx, cur, rec.Boot, rec.Adapter); err != nil {
+			return nil, err
+		}
+		*rec = cur
 	case found && cur.Boot == rec.Boot:
 		if p != nil && cur.ID != id {
 			return nil, ErrStaleClient // the name was connected under another ID since the proposal
@@ -504,6 +530,59 @@ func (t *Table) putAdapter(ctx context.Context, cur entity.ClientRecord, adapter
 		}
 		cur = got
 	}
+}
+
+// noBoot is a notice client's zero Boot: its adapter connects under it a call
+// that carries no state.
+var noBoot [8]byte
+
+// keepNotice keeps cur, a notice client's record, for a Connect under boot
+// carrying adapter: it takes boot when it holds none, and adapter when
+// nonempty and different, writing only when either changes. On
+// ErrRecordChanged it reads again and decides over the current record.
+func (t *Table) keepNotice(ctx context.Context, cur entity.ClientRecord, boot [8]byte, adapter []byte) (entity.ClientRecord, error) {
+	for {
+		next := cur
+		if next.Boot == noBoot {
+			next.Boot = boot
+		}
+		if len(adapter) > 0 {
+			next.Adapter = adapter
+		}
+		if next.Boot == cur.Boot && bytes.Equal(next.Adapter, cur.Adapter) {
+			return cur, nil
+		}
+		got, err := t.d.Clients.Put(ctx, cur, next)
+		if !errors.Is(err, ErrRecordChanged) {
+			return got, err
+		}
+		cur = got
+	}
+}
+
+func (v clients) Restarted(ctx context.Context, p entity.Protocol, name []byte, boot [8]byte) error {
+	t := v.t
+	sink, err := t.running()
+	if err != nil {
+		return err
+	}
+	out := outbox{timer: true}
+	t.cstep.Lock()
+	cur, found, err := t.byName(ctx, entity.ClientRecord{Protocol: p, Name: name})
+	ended := err == nil && found && cur.Boot != boot
+	if ended {
+		if err = t.d.Clients.Delete(ctx, cur.ID); err == nil {
+			t.forget(ctx, cur.ID, &out)
+		}
+		ended = err == nil
+	}
+	t.cstep.Unlock()
+	if ended {
+		sink.ClientEnded(cur.ID, shardsOf(cur), RevokedLeaseExpired)
+	}
+	out.raise(t, sink)
+	t.serveFiles(ctx, sink, out.serve)
+	return err
 }
 
 // leaseEnd is the Elapsed reading a lease armed now ends at, or zero for a

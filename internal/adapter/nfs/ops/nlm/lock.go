@@ -28,7 +28,7 @@ func (h *Handlers) lock(ctx context.Context, r *core.Request, a nlm4LockArgs) (v
 			return void{}, err
 		}
 	}
-	return void{}, h.asHost(ctx, r, a.Lock.CallerName, &a.State, func(cl vfs.ClientID) error {
+	return void{}, h.asHost(ctx, r, a.Lock.CallerName, &a.State, false, func(cl vfs.ClientID) error {
 		req.Owner.Client = cl
 		var k waitKey
 		var w *waiting

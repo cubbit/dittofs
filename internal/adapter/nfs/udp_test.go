@@ -89,8 +89,8 @@ func TestUDPServesNLMAndNSMAlone(t *testing.T) {
 		t.Errorf("an NFS call with a garbled credential over UDP got %x, %v; want no reply", rec, err)
 	}
 
-	if s, _ := a.test(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 1}); s != nlmGrace {
-		t.Errorf("TEST over UDP from an unknown host answered %d, want NLM4_DENIED_GRACE_PERIOD", s)
+	if s, _ := a.test(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 1}); s != nlmGranted {
+		t.Errorf("TEST over UDP from an unknown host answered %d, want NLM4_GRANTED", s)
 	}
 }
 

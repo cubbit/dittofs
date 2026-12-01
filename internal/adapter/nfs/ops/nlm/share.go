@@ -1,0 +1,106 @@
+package nlm
+
+import (
+	"bytes"
+	"context"
+	"sync"
+
+	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/pkg/vfs"
+)
+
+// share answers SHARE: one Open by the request's handle of the file, by the
+// host's client and the request's oh as the open's owner, with the access and
+// deny mode the request names, a reclaim where reclaim is set. The open
+// conflicts with every other protocol's deny modes, and a refusal by one is
+// NLM4_DENIED. A host with no record is connected under state 0, which
+// creates its record, adopted by its next LOCK under its real state, so the
+// deny mode outlives that LOCK. The open's reference is kept in the share
+// table for the host's UNSHARE. A second SHARE of one owner on one file
+// upgrades its open, so a repeated SHARE is one open.
+func (h *Handlers) share(ctx context.Context, r *core.Request, a nlm4ShareArgs) (shareReply, error) {
+	req, err := shareReq(&a.Share)
+	if err != nil {
+		return shareReply{}, err
+	}
+	req.Reclaim = a.Reclaim
+	return shareReply{}, h.asHost(ctx, r, a.Share.CallerName, nil, true, func(cl vfs.ClientID) error {
+		req.Owner.Client = cl
+		res, err := h.VFS.Open(ctx, r.Call, req)
+		if err != nil {
+			return err
+		}
+		h.shares.put(shareKey{cl, string(a.Share.FH), string(a.Share.OH)}, res.Ref)
+		return nil
+	})
+}
+
+// shareReq is the open of a decoded nlm4_share: the existing file its handle
+// names, its access and deny mode, owned by its oh. Its owner's Client is
+// the caller's to set. The handle and oh are copied out of the request's
+// buffer, which is reused once the call is answered, as the share table
+// keeps the open's reference, which carries the handle.
+func shareReq(s *nlm4Share) (vfs.OpenRequest, error) {
+	acc, deny, err := shareMode(s.Mode, s.Access)
+	if err != nil {
+		return vfs.OpenRequest{}, err
+	}
+	return vfs.OpenRequest{
+		H:           bytes.Clone(s.FH),
+		Disposition: vfs.OpenExisting,
+		Access:      acc,
+		Deny:        deny,
+		Owner:       vfs.LockOwner{Name: bytes.Clone(s.OH)},
+	}, nil
+}
+
+// shareKey names a share reservation's open: the host's client, the file's
+// handle and the oh, which UNSHARE names in place of the open.
+type shareKey struct {
+	client vfs.ClientID
+	fh, oh string
+}
+
+// shares is the node's share table: the reference of each open a SHARE took,
+// which its UNSHARE closes. The service keeps the open, so an UNSHARE that
+// misses here, after an adapter stop and start, finds it through the service.
+//
+// ponytail: one table per node, so a host reaching another node finds none
+// of its entries there and every UNSHARE takes the miss's path; and an
+// entry is dropped only by its UNSHARE or its host's FREE_ALL under another
+// state, so one whose client the service ended otherwise stays as long as
+// the adapter. Share it when a host can reach another node with its opens
+// kept, and drop a client's entries on the Revoked that ends it.
+type shares struct {
+	mu sync.Mutex
+	m  map[shareKey]vfs.OpenRef
+}
+
+func (t *shares) put(k shareKey, ref vfs.OpenRef) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m == nil {
+		t.m = map[shareKey]vfs.OpenRef{}
+	}
+	t.m[k] = ref
+}
+
+// take removes k's entry and answers it.
+func (t *shares) take(k shareKey) (vfs.OpenRef, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	ref, ok := t.m[k]
+	delete(t.m, k)
+	return ref, ok
+}
+
+// dropClient drops every entry of client cl, whose record the service ended.
+func (t *shares) dropClient(cl vfs.ClientID) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k := range t.m {
+		if k.client == cl {
+			delete(t.m, k)
+		}
+	}
+}

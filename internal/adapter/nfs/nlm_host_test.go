@@ -14,8 +14,10 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
+	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -54,6 +56,9 @@ type nlmRig struct {
 	mem    *memory.Service
 	faults *vfstest.FaultService
 	rec    *vfstest.Mutations
+	deps   adapter.Deps
+	set    settings.NFS
+	wiring wiring
 	addr   netip.AddrPort // NLM's over TCP
 	udp    netip.AddrPort // NLM's over UDP
 	f, g   []byte         // the files' handles
@@ -90,8 +95,8 @@ func newNLMRigWiring(t *testing.T, w wiring) *nlmRig {
 	g := &nlmRig{mem: memory.New(t)}
 	g.faults = vfstest.Faults(g.mem)
 	g.rec = vfstest.RecordMutations(g.faults)
-	s := nfsSettings(allVersions)
-	s.Addrs = []netip.Addr{floating}
+	g.set = nfsSettings(allVersions)
+	g.set.Addrs = []netip.Addr{floating}
 	dial := func(ctx context.Context, network string, from netip.Addr, to netip.AddrPort) (net.Conn, error) {
 		g.mu.Lock()
 		hosts, at := slices.Clone(g.hosts), g.atDial
@@ -105,14 +110,9 @@ func newNLMRigWiring(t *testing.T, w wiring) *nlmRig {
 		return nfsclient.DialHosts(hosts...)(ctx, network, from, to)
 	}
 	w.clock = g.mem.Clock
-	srv, err := build(adapter.Deps{VFS: g.rec, Budgets: b, Metrics: metrics.New("test", "test"), DialClient: dial}, s, w)
-	if err != nil {
-		t.Fatal(err)
-	}
-	start(t, srv)
-	g.srv = srv
-	g.addr = srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]
-	g.udp = srv.Addrs()[adapter.Socket{Service: "nlm", Network: "udp"}][0]
+	g.wiring = w
+	g.deps = adapter.Deps{VFS: g.rec, Budgets: b, Metrics: metrics.New("test", "test"), DialClient: dial}
+	g.serve(t)
 	for name, p := range map[string]*[]byte{"f": &g.f, "g": &g.g} {
 		r, err := g.mem.Create(t.Context(), g.mem.Admin(), g.mem.Store.Root, []byte(name), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
 		if err != nil {
@@ -121,6 +121,44 @@ func newNLMRigWiring(t *testing.T, w wiring) *nlmRig {
 		*p = r.Handle
 	}
 	return g
+}
+
+// serve starts a new adapter over the rig's service, with a host table of its
+// own, as a restart of the adapter does.
+func (g *nlmRig) serve(t *testing.T) {
+	t.Helper()
+	srv, err := build(g.deps, g.set, g.wiring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start(t, srv)
+	g.srv = srv
+	g.addr = srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]
+	g.udp = srv.Addrs()[adapter.Socket{Service: "nlm", Network: "udp"}][0]
+}
+
+// restart stops the adapter and starts another over the same service.
+func (g *nlmRig) restart(t *testing.T) {
+	t.Helper()
+	if err := g.srv.Stop(t.Context()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	g.serve(t)
+}
+
+// recorded reports whether the host sending caller from addr has a client
+// record, read through the service.
+func (g *nlmRig) recorded(t *testing.T, addr netip.Addr, caller string) bool {
+	t.Helper()
+	name, err := protocol.NLMHostName([]byte(caller), addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, found, _, err := g.mem.ClientByName(t.Context(), g.mem.Admin(), vfs.ProtocolNLM, name)
+	if err != nil {
+		t.Fatalf("ClientByName %s: %v", caller, err)
+	}
+	return found
 }
 
 // host is a host's lock manager: a connection from its address, the
@@ -488,20 +526,90 @@ func TestATestReportsAnotherClientsHolderAsNoOwner(t *testing.T) {
 	}
 }
 
-// A call naming no state from a host this node has not connected writes no
-// record and is answered NLM4_DENIED_GRACE_PERIOD, which the host sends
-// again (D5's miss, until a Connect under state 0 adopts).
-func TestACallWithNoStateFromAnUnknownHostConnectsNothing(t *testing.T) {
+// A TEST under a name the node has never seen, against another host's lock,
+// reports the conflict and writes no record, and its UNLOCK is NLM4_GRANTED
+// with no Unlock: the miss finds the host has no record and runs as a caller
+// that holds nothing (D5).
+func TestACallWithNoStateFromAnUnknownHostWritesNoRecord(t *testing.T) {
+	g := newNLMRig(t)
+	b := g.host(t, addrB, "hostB")
+	if s := b.lock(t, lk{fh: g.f, svid: 7, oh: "bob", off: 0, n: 10}, 1, false); s != nlmGranted {
+		t.Fatalf("B's LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	a := g.host(t, addrA, "hostA")
+	g.rec.Reset()
+
+	s, h := a.test(t, lk{fh: g.f, svid: 1, oh: "o", off: 5, n: 1})
+	if want := holderBytes(true, 0, "", 0, 10); s != nlmDenied || !bytes.Equal(h, want) {
+		t.Errorf("TEST from an unknown host answered %d, holder %x; want NLM4_DENIED, holder %x", s, h, want)
+	}
+	if g.recorded(t, addrA, "hostA") {
+		t.Error("TEST from an unknown host wrote a record")
+	}
+	if s := a.unlock(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 1}); s != nlmGranted {
+		t.Errorf("UNLOCK from an unknown host answered %d, want NLM4_GRANTED", s)
+	}
+	if g.recorded(t, addrA, "hostA") {
+		t.Error("UNLOCK from an unknown host wrote a record")
+	}
+	g.expectOps(t, "TEST and UNLOCK from an unknown host", vfs.OpConnect, vfs.OpConnect)
+}
+
+// A host whose UNLOCK leaves it holding nothing keeps no record, and its TEST
+// after, whose table entry names the ID the unlock ended, writes none: its
+// retry finds the host has no record (R21, D5).
+func TestAHostHoldingNothingKeepsNoRecord(t *testing.T) {
+	g := newNLMRig(t)
+	b := g.host(t, addrB, "hostB")
+	if s := b.lock(t, lk{fh: g.f, svid: 7, oh: "bob", off: 100, n: 10}, 1, false); s != nlmGranted {
+		t.Fatalf("B's LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	a := g.host(t, addrA, "hostA")
+	l := lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 10}
+
+	if s := a.lock(t, l, 3, false); s != nlmGranted {
+		t.Fatalf("A's LOCK answered %d, want NLM4_GRANTED", s)
+	}
+	if !g.recorded(t, addrA, "hostA") {
+		t.Fatal("A has no record after its LOCK")
+	}
+	if s := a.unlock(t, l); s != nlmGranted {
+		t.Fatalf("A's UNLOCK answered %d, want NLM4_GRANTED", s)
+	}
+	if g.recorded(t, addrA, "hostA") {
+		t.Error("A has a record after the UNLOCK of all it held")
+	}
+	if s, _ := a.test(t, lk{fh: g.f, svid: 1, oh: "o", off: 105, n: 1}); s != nlmDenied {
+		t.Errorf("A's TEST against B's lock answered %d, want NLM4_DENIED", s)
+	}
+	if g.recorded(t, addrA, "hostA") {
+		t.Error("A has a record after its TEST")
+	}
+}
+
+// After the adapter is stopped and started over the same service, the host's
+// UNLOCK, a miss in the new adapter's table, finds its record and releases
+// the lock it took before (D5).
+func TestAnUnlockAfterAnAdapterRestartReleasesTheLock(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
+	l := lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 10}
+	if s := a.lock(t, l, 3, false); s != nlmGranted {
+		t.Fatalf("LOCK answered %d, want NLM4_GRANTED", s)
+	}
 
-	if s, _ := a.test(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 1}); s != nlmGrace {
-		t.Errorf("TEST from an unknown host answered %d, want NLM4_DENIED_GRACE_PERIOD", s)
+	g.restart(t)
+	a = g.host(t, addrA, "hostA")
+	p := g.probe(t)
+	if !held(t, p, l) {
+		t.Fatal("the lock is not held after the adapter restart")
 	}
-	if s := a.unlock(t, lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 1}); s != nlmGrace {
-		t.Errorf("UNLOCK from an unknown host answered %d, want NLM4_DENIED_GRACE_PERIOD", s)
+	if s := a.unlock(t, l); s != nlmGranted {
+		t.Fatalf("UNLOCK after the adapter restart answered %d, want NLM4_GRANTED", s)
 	}
-	g.expectOps(t, "TEST and UNLOCK from an unknown host")
+	if held(t, p, l) {
+		t.Error("the lock is held after the host's UNLOCK through the restarted adapter")
+	}
 }
 
 // A reclaim reaches the service as one: with no grace running it is refused

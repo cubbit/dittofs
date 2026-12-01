@@ -18,6 +18,10 @@ type Client struct {
 	// refused the name of one, at Propose, at a Connect with no proposal, and
 	// at the Connect that confirms a proposal (by what Propose was given).
 	Proved bool
+	// Existing is an input of Connect: find the name's current record of a
+	// client whose Recovery is notice and create none, answering not found
+	// when there is none.
+	Existing bool
 }
 
 // Pending is a proposed client instance awaiting its confirm. It is held only

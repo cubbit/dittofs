@@ -52,7 +52,7 @@ func record(c vfs.Call, info vfs.ClientInfo, p entity.Principal) openstate.Clien
 	return openstate.Client{ClientRecord: entity.ClientRecord{
 		Protocol: info.Protocol, Name: info.Name, Boot: info.Boot,
 		Owner: p, Protect: info.Protect, Adapter: info.Adapter, Recovery: info.Recovery,
-	}}
+	}, Existing: info.Existing}
 }
 
 func (fs *Filesystem) Propose(ctx context.Context, c vfs.Call, info vfs.ClientInfo) (vfs.Proposal, error) {
@@ -270,18 +270,17 @@ func (fs *Filesystem) ReleaseLockOwner(ctx context.Context, c vfs.Call, cl vfs.C
 	return openErr(fs.lockState.ReleaseLockOwner(ctx, who, o))
 }
 
-// HostRestarted connects the host under its new NSM state, which ends the
-// client of its old one as a reboot does. It registers no Callbacks:
-// the host's next call connects with them.
+// HostRestarted ends the host's record when it is held under a state other
+// than the notice's, 0 included, as a reboot ends it, telling the client
+// through its Revoked. It never adopts the state and writes nothing for a
+// host with no record: the host's next lock creates one.
 func (fs *Filesystem) HostRestarted(ctx context.Context, c vfs.Call, host []byte, state uint32) error {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return err
 	}
 	defer done()
-	rec := openstate.Client{ClientRecord: entity.ClientRecord{Protocol: entity.ProtocolNLM, Name: host, Boot: entity.NSMBoot(state), Recovery: entity.RecoverNotice}}
-	_, _, err = fs.clients.Connect(ctx, rec, nil)
-	return openErr(err)
+	return openErr(fs.clients.Restarted(ctx, entity.ProtocolNLM, host, entity.NSMBoot(state)))
 }
 
 // AckRecall answers a recall of g for the caller's client. A lease or an
