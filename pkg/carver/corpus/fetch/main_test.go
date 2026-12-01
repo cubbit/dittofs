@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/cubbit/dittofs/pkg/carver/internal/carvetest/corpus"
+	"github.com/cubbit/dittofs/pkg/carver/corpus"
 )
 
 // run fills the directory it is given from a real server on 127.0.0.1:0.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"log/slog"
 	"math"
 	"slices"
 	"sync"
@@ -150,7 +151,7 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 			err := s.work(ctx, took, func() error {
 				_, encs, err := p.pin.Encode(ctx, buf, c.Hash, c.Bytes)
 				if err != nil {
-					return encodeErr(ctx, i, err)
+					return s.encodeErr(ctx, i, err)
 				}
 				h.census, err = s.censusOf(encs)
 				return err
@@ -242,20 +243,23 @@ func (s *Store) work(ctx context.Context, took *time.Duration, fn func() error) 
 // encodeErr is the put's error for chunk i's Encode failure: a material error
 // as itself, unknown material as unavailable, the ctx's error once it has
 // ended, and any other remote.ErrInvalid, a configuration's fault a retry
-// cannot cure. The cause is carried as text, so no transform's error type is
-// reachable through it (RFC 4 §4.8, RFC 5 §2.7).
-func encodeErr(ctx context.Context, i int, err error) error {
+// cannot cure. The cause names the transform at fault, so it is logged here,
+// a configuration's fault at Error and a material error at Debug, and the
+// error returned carries only its sentinel: nothing above the codec learns
+// which transforms a store runs (RFC 4 §4.8, RFC 5 §2.7).
+func (s *Store) encodeErr(ctx context.Context, i int, err error) error {
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
 	}
-	kind := remote.ErrInvalid
+	kind, level := remote.ErrInvalid, slog.LevelError
 	switch {
 	case errors.Is(err, keys.ErrMaterialDestroyed):
-		kind = keys.ErrMaterialDestroyed
+		kind, level = keys.ErrMaterialDestroyed, slog.LevelDebug
 	case errors.Is(err, keys.ErrMaterialUnavailable), errors.Is(err, keys.ErrUnknownMaterial):
-		kind = keys.ErrMaterialUnavailable
+		kind, level = keys.ErrMaterialUnavailable, slog.LevelDebug
 	}
-	return fmt.Errorf("codec: encoding chunk %d: %v: %w", i, err, kind)
+	s.log.Log(ctx, level, "a chunk did not encode", "chunk", i, "err", err)
+	return fmt.Errorf("codec: encoding chunk %d: %w", i, kind)
 }
 
 // send is the body of one Attempt's put of pl, pulling src as the store reads
@@ -340,7 +344,7 @@ func (r *sender) fill() error {
 		}
 		body, encs, err := r.p.pin.Encode(r.ctx, r.buf[:0], c.Hash, c.Bytes)
 		if err != nil {
-			return encodeErr(r.ctx, i, err)
+			return s.encodeErr(r.ctx, i, err)
 		}
 		if len(body) != int(e.length) {
 			return fmt.Errorf("codec: chunk %d encoded to %d bytes, not the %d its transforms declared: %w", i, len(body), e.length, remote.ErrInvalid)

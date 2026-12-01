@@ -384,6 +384,7 @@ func TestPutEncodeFailure(t *testing.T) {
 				if errors.Unwrap(err) != tc.want {
 					t.Errorf("Attempt = %v, want it to wrap %v alone", err, tc.want)
 				}
+				namesNoTransform(t, "Attempt", err)
 				if r.object(t, name) != nil {
 					t.Errorf("a put whose encode failed stored block %x", name)
 				}
