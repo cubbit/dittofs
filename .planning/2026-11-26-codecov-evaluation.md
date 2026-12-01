@@ -11,8 +11,9 @@ overturn or confirm it is in §9.
 **Provenance:** measurements taken on 2026-11-26 against the CI run of
 `develop@d219266ac` (`tests.yml` run 45796112142; its unit artifact supplies the
 coverage profile, and every tree scan in this document runs at that same commit,
-per the appendix — not at the current develop tip), the Codecov API, and a peek
-and the merged v2 package layout of the #6654 cutover (measured at the storage-v2 tip `b6affb589`, now develop).
+per the appendix — not at the current develop tip), the Codecov API, and
+the merged v2 package layout of the #6654 cutover (measured at the storage-v2
+tip `b6affb589`, now develop).
 
 ---
 
