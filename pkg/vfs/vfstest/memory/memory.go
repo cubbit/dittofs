@@ -55,8 +55,13 @@ func New(t *testing.T) *Service {
 // administrator.
 func WithKeytab(t *testing.T, keytab []byte) *Service {
 	t.Helper()
+	return over(t, kvstoretest.NewFS(t, memKV), keytab)
+}
+
+// over is WithKeytab over the store fs.
+func over(t *testing.T, fs *kvstoretest.FS, keytab []byte) *Service {
+	t.Helper()
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	fs := kvstoretest.NewFS(t, memKV)
 	// The administrator holds a uid, so that it signs in as itself rather
 	// than as the share's anonymous principal.
 	admin := entity.User{Principal: fs.Admin.Principal, Name: "admin", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "100"}, {Scheme: entity.SchemeSID, Value: "sid-100"}}}

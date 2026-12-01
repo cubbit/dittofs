@@ -25,6 +25,15 @@ func NewFS(t testing.TB, open Opener) *FS {
 	return NewFoldFS(t, open, entity.FoldIdentity)
 }
 
+// NewKeyedFS is NewFS whose share is created with the digest key key rather
+// than one drawn at random, so a test can list names it knows collide.
+func NewKeyedFS(t testing.TB, open Opener, key [entity.DigestKeyLen]byte) *FS {
+	s, c := newStore(t, open)
+	sh := share("data", "/data")
+	sh.DigestKey = key
+	return setupShareFS(t, s, c, sh).export()
+}
+
 // NewFoldFS is NewFS with the share's names compared under fold.
 func NewFoldFS(t testing.TB, open Opener, fold entity.FoldRule) *FS {
 	return newFS(t, open, fold).export()
