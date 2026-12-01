@@ -49,6 +49,13 @@ type Clients interface {
 	// then holds no session of the client, its last having ended or the
 	// setup's connection having dropped while the call ran, it sends
 	// Disconnect with Last and that Gen itself.
+	//
+	// A client whose Recovery is notice, an NLM host's, connected under a
+	// zero Boot gets its name's current record, created under 0 unless
+	// info.Existing is set, then ErrNotFound; one held under Boot 0 takes
+	// the first nonzero Boot it is connected with, with no reboot, while any
+	// other change of Boot is a reboot; a Connect that keeps such a record
+	// writes the nonempty Adapter bytes it carries.
 	Connect(ctx context.Context, c Call, info ClientInfo, cb Callbacks) (ClientID, uint64, error)
 	// AddSession records this node's session, listing the node in the
 	// record's sessions with its entry's Gen raised, and writes next as the
@@ -103,8 +110,9 @@ type Clients interface {
 	TestState(ctx context.Context, c Call, cl ClientID, s []StateRef) []error
 	// ReleaseLockOwner is StateError LocksHeld while o holds a lock.
 	ReleaseLockOwner(ctx context.Context, c Call, cl ClientID, o LockOwner) error
-	// HostRestarted expires the host's old client: an NSM notice, or an NLM
-	// FREE_ALL.
+	// HostRestarted is an NSM notice, or an NLM FREE_ALL: it ends the host's
+	// record when its Boot differs from state, 0 included; it never adopts a
+	// state and writes nothing for a host with no record.
 	HostRestarted(ctx context.Context, c Call, host []byte, state uint32) error
 }
 
@@ -168,7 +176,10 @@ type Locking interface {
 	Lock(ctx context.Context, c Call, ref OpenRef, r LockReq) (StateRef, error)
 	// CancelLock drops o's waiter for r, or reports its lock granted first.
 	CancelLock(ctx context.Context, c Call, ref OpenRef, o LockOwner, r ByteRange) (granted bool, err error)
-	// TestLock is the lock that would refuse o's lock of r, or nil.
+	// TestLock is the lock that would refuse o's lock of r, or nil. A zero
+	// Client, in c and in o, is a caller that holds nothing: it needs no
+	// record, meets every lock over r as another's and still meets grace's
+	// refusal.
 	TestLock(ctx context.Context, c Call, ref OpenRef, o LockOwner, r ByteRange, exclusive bool) (*Lock, error)
 	// Unlock releases o's rs in order, stopping at the first range not
 	// held with ErrRangeNotLocked, and answers the lock state's new seqid;

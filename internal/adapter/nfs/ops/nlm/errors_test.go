@@ -70,7 +70,7 @@ func answer(tab *core.ErrorTable, err error, proc uint32) string {
 
 // refusals are the translations' named refusals, which the table maps beside
 // the service's errors.
-var refusals = []error{errFBig, errOwnerTooLong, errShareMode, wire.ErrNLMNameTooLong, errNoHost}
+var refusals = []error{errFBig, errOwnerTooLong, errShareMode, wire.ErrNLMNameTooLong}
 
 // render renders every service error, core refusal and translation refusal
 // through NLM's table: one line per error, or per procedure where the
@@ -154,7 +154,6 @@ func TestNLMCells(t *testing.T) {
 		{"ErrGrace", vfs.ErrGrace, procLock, sGrace},
 		{"NoReclaim", &vfs.StateError{Kind: vfs.StateNoReclaim}, procLock, sGrace},
 		{"StaleClient met again on the retry", &vfs.StateError{Kind: vfs.StateStaleClient}, procLock, sGrace},
-		{"a host this node has not connected", errNoHost, procUnlock, sGrace},
 		{"ErrBlocked", vfs.ErrBlocked, procLock, sBlocked},
 		{"ErrStale, a share being removed", vfs.ErrStale, procUnlock, sStaleFH},
 		{"NoGrace", &vfs.StateError{Kind: vfs.StateNoGrace}, procLock, sDenied},

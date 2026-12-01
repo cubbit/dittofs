@@ -931,22 +931,17 @@ func TestAnNLMHostsLateRegisterKeepsItsNewerClient(t *testing.T) {
 	}
 }
 
-// A host's restart connects it with the restart notice as its recovery.
-func TestAHostRestartConnectsItWithTheNotice(t *testing.T) {
+// A restart notice for a host with no record writes none: a notice never
+// makes a record, the host's next lock does (RFC 14 L72).
+func TestAHostRestartOfAnUnknownHostWritesNoRecord(t *testing.T) {
 	s := newShares(t, nil, nil)
 	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
-	ctx := t.Context()
-	if err := s.HostRestarted(ctx, s.as(t, 1000, inLab), []byte("build01"), 2); err != nil {
+	ctx, c := t.Context(), s.as(t, 1000, inLab)
+	if err := s.HostRestarted(ctx, c, []byte("build01"), 2); err != nil {
 		t.Fatal(err)
 	}
-	info := nlmHost("build01", 2)
-	info.Recovery = entity.RecoverStatus
-	id, _, err := s.Connect(ctx, s.as(t, 1000, inLab), info, &vfstest.Callbacks{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rec, err := s.Record(ctx, s.as(t, 1000, inLab), id); err != nil || rec.Recovery != entity.RecoverNotice {
-		t.Errorf("the restarted host's record answered recovery %v, %v; want the notice", rec.Recovery, err)
+	if _, found, _, err := s.ClientByName(ctx, c, entity.ProtocolNLM, []byte("build01")); err != nil || found {
+		t.Errorf("after a restart notice of an unknown host, its record is found %v, %v; want none", found, err)
 	}
 }
 

@@ -194,7 +194,7 @@ that subtasks and tests can cite them.
 | R15 | An NLM host's client record is keyed by its `caller_name` together with the source address of the request that created it, both its `Name`; its `Boot` is its NSM state number, big-endian in the low four bytes | MUST | RFC 21 §6.1, §11.4 (`Name`, `Boot`) | T11.1, T11.3 |
 | R16 | A request naming a host's `caller_name` from another address is another client, and can neither test, unlock nor free the first host's locks | MUST | RFC 21 §6.1 | T11.3, T11.11 |
 | R17 | `NLMPROC4_FREE_ALL` and a received `SM_NOTIFY` expire a host's client only when they come from the address its record holds | MUST | RFC 21 §6.1, Appendix D (`FREE_ALL`) | T11.3, T11.7 |
-| R18 | A host's first lock or share reservation registers it for restart notification (a call that leaves nothing held writes no record, D5): `Connect` with its `caller_name` as the monitor name, its `mon_name` and `priv` kept in the record's `Adapter` bytes, written by a lock or share call through this node even when the record already exists under the same state (the host's calls may arrive on another floating address); `SM_MON` and `SM_UNMON` are never served to a peer | MUST | RFC 21 §6.2, §11.4 (the `Adapter` bytes), Appendix D (`SM_MON`) | T11.3, T11.7, T11.8, T11.12 |
+| R18 | A host's first lock or share reservation registers it for restart notification (a call that leaves nothing held writes no record, D5): `Connect` with its `caller_name` as the monitor name, its `mon_name` kept in the record's `Adapter` bytes, and no `priv` (Q5), written by a lock or share call through this node even when the record already exists under the same state (the host's calls may arrive on another floating address); `SM_MON` and `SM_UNMON` are never served to a peer | MUST | RFC 21 §6.2, §11.4 (the `Adapter` bytes), Appendix D (`SM_MON`) | T11.3, T11.7, T11.8, T11.12 |
 | R19 | A lock request carrying a new NSM state number is a `Connect` under the host's name with a new `Boot`: a reboot, which expires the old client | MUST | RFC 14 §4.5; RFC 21 §11.4 (`Boot`) | T11.3, T11.12 |
 | R20 | An NLM row's `Resolve` sets `Client` on its `r.Call` to the ID of the host's client record | MUST | RFC 20 §4.4 (the `Call`) | T11.3 |
 | R21 | A `StaleClient` refusal makes the adapter `Connect` the host afresh, with `ClientInfo.Existing` set for every call but `LOCK` and `SHARE` (D5), and send the request once more; it never reaches the host as `NLM4_DENIED`, and one met again on the retry is `NLM4_DENIED_GRACE_PERIOD` | MUST | RFC 21 §6.1, §11.5 (`StaleClient`); RFC 14 §4.5 | T11.3, T11.12 |
@@ -303,8 +303,7 @@ that subtasks and tests can cite them.
   row names only NFSv3's status, NLM's table answers `NLM4_ROFS` for `ErrReadOnly`, `NLM4_STALE_FH` for
   a released file's `ErrStale`, `NLM4_FBIG` for a range past 2⁶⁴−1 (a translation refusal), and
   `NLM4_FAILED` for every other, `ErrAccess` included, so a refused permission is never read by the
-  client as a conflict to wait out. **Pending the user's answer** (Q3), with the RFC 21 §11.5 cells
-  this document's pull request proposes. Prior art: knfsd's lockd answers `nlm_failed` for a file it
+  client as a conflict to wait out. **Decided** (Q3, its recommended option (a), by Lucian on 1 Dec 2026 under Marco's agreement to each epic's recommended option; RFC 21 §11.5's NFSv3 / NLM column gives these cells). Prior art: knfsd's lockd answers `nlm_failed` for a file it
   cannot open and `nlm_stale_fh` for a stale handle under NLM v4 (from memory). A `decision:` marker at
   the table.
 - **D5. A call with no NSM state finds its client in a per-node host table.** Only `nlm4_lockargs`
@@ -544,7 +543,9 @@ that subtasks and tests can cite them.
   included. That is wider than RFC 21 §6.1's own
   `decision:` ceiling, a sender forging the source on the same network. A `decision:` marker at
   T11.10's UDP listener names that whole reach, overturned when an operator reports a lock or a deny
-  mode taken or freed that its host never sent, then answered by Q8's option (b).
+  mode taken or freed that its host never sent, then answered by Q8's option (b). **Decided** (Q8, its
+  recommended option (a), by Lucian on 1 Dec 2026 under Marco's agreement to each epic's recommended option; RFC 21 §2.2 keeps NLM and NSM served over UDP, and §6.1's
+  `decision:` names this reach as its ceiling).
 - **D19. `FREE_ALL` passes its `nlm4_notify.state` to `HostRestarted`.** A host sends `FREE_ALL` when it
   restarts, carrying its new state (XNFS, from memory). `HostRestarted` expires the record only when
   that state differs from its `Boot` (`internal/vfs/clients.go`). An equal state means the record is
@@ -570,7 +571,7 @@ that subtasks and tests can cite them.
 - **D22. The outgoing `SM_NOTIFY` names the floating address, in text form.** The client's statd
   matches a notice against the name its lock manager monitored, the name the client mounted by, which
   the server never sees; the record keeps only addresses (`ClientRecNLM`'s `Host` and `Server`), and
-  `mon_name` and `priv` are the client's own name and cookie, for received notices (R18). nfs-utils'
+  `mon_name` is the client's own name, for received notices (R18). nfs-utils'
   statd compares a notice's name with a monitored one by resolving both to addresses (its
   `statd_matchhostname`, from memory), so the floating address in dotted or colon form matches a
   hostname that resolves to it. A `decision:` marker at the sender, overturned if a client is seen
@@ -750,7 +751,7 @@ pkg/openstate/clients.go         T11.12 an NLM record's zero Boot and its first 
     runs with that gap; and the rows' `Resolve`, which `Connect`s an NLM host
     with `ClientInfo{Protocol: ProtocolNLM, Name, Boot, Adapter, ClientIsMachine: true, Recovery: entity.RecoverNotice}` and E8's
     callbacks value, its `Adapter` bytes a `wire.ClientRecNLM` (T8.2) holding the `caller_name` as
-    `MonName`, `Priv`, the host's address as `Host` and the floating address from `Conn.Local` as
+    `MonName`, `Priv` left empty until T8.2's codec drops it (Q5), the host's address as `Host` and the floating address from `Conn.Local` as
     `Server`, and sets `r.Call.Client`.
   - `nlm.Handlers{VFS vfs.Service; Callbacks func(vfs.ClientID) vfs.Callbacks; …}`, the callbacks
     field E8 left to this epic's first row that calls `Connect` (rule 12), set by `nfs.go` to the
@@ -760,6 +761,8 @@ pkg/openstate/clients.go         T11.12 an NLM record's zero Boot and its first 
     `StaleClient` retry (R21), whose new ID replaces the table's entry and whose `ErrNotFound`, once
     T11.12 gives `Existing`, drops it (D5); `UNLOCK` with the release role; a `TEST` holder as D15.
   - `free_all.go`'s `decision:` marker of D19 on the state it passes to `HostRestarted`.
+  - A `decision:` marker at R17's address check: no source-port check, the host being NLM's unit of
+    trust, its ceiling any unprivileged process on the host (Q9).
   - Consumed by T11.4 to T11.7 and T11.11.
 - **Acceptance criteria:**
   - `LOCK`, `UNLOCK` and `FREE_ALL` each make one service call besides `Resolve`'s `Connect`, of
@@ -1188,8 +1191,10 @@ A suggestion only: one pull request per subtask works as well; PR 2 and PR 4 can
 ## 9. Open points
 
 Questions pending the user's answer, but for Q1 and Q4, decided by Lucian on 30 Nov 2026 under Marco's agreement to each epic's recommended option: each took its
-recommended option, and batch two's RFC 17 pull request makes their RFC 17 and RFC 14 text. Each
-recommended option is written in place above.
+recommended option, and batch two's RFC 17 pull request makes their RFC 17 and RFC 14 text; and for
+Q3, Q5, Q8 and Q9, decided by Lucian on 1 Dec 2026 under Marco's agreement to each epic's recommended option: each took its recommended option, and a follow-up RFC 21
+pull request makes their RFC 21 text. Q2, Q6 and Q7 stay open. Each recommended option is written in
+place above.
 
 - **Q1. How a restart's `SM_NOTIFY` learns its state number and reaches the adapter** **Decided: (a).** (D11, T11.8;
   RFC 17 §3.2, RFC 14 §4.5). `Revocation` carries no NSM state number, and a report raised while a
@@ -1213,8 +1218,8 @@ recommended option is written in place above.
     destination address. E3's `Conn.Remote` merged in #6239, so it does not wait for it.
   - (b) `core` sets the local address on `r.Call` or a field of `Request`; nothing in RFC 17's `Call`
     names it, so it would be a second change to RFC 17.
-- **Q3. NLM's cells for the rows RFC 21 §11.5 leaves without one** (D4). This document's pull request
-  proposes them in the "NFSv3 / NLM" column.
+- **Q3. NLM's cells for the rows RFC 21 §11.5 leaves without one** (D4). **Decided: (a).** RFC 21
+  §11.5's "NFSv3 / NLM" column gives them.
   - (a) **Recommended:** `NLM4_ROFS` for `ErrReadOnly`, `NLM4_STALE_FH` for any `ErrStale`,
     `NLM4_FBIG` for a range past 2⁶⁴−1, `NLM4_FAILED` for the rest, `ErrAccess` included; knfsd
     answers `nlm_failed` where it cannot open a file (from memory).
@@ -1248,7 +1253,9 @@ A second batch, after those:
 - **Q5. `priv`** (R18; RFC 21 §6.2, §11.4). RFC 21 keeps an NLM host's `priv` cookie in the `Adapter`
   bytes, but `priv` travels only between a host's lock manager and its own monitor (`SM_MON`), never
   between peers, so no NLM call carries it. Recommended: RFC 21 drops it from §6.2 and §11.4, and E8's
-  codec stores no `priv`; until then T11.3 writes it empty.
+  codec stores no `priv`; until then T11.3 writes it empty. **Decided** (Q5, its recommended option,
+  by Lucian on 1 Dec 2026 under Marco's agreement to each epic's recommended option; RFC 21 §6.2 and §11.4 no longer name `priv`, and E8's T8.2 drops `Priv` from
+  `wire.ClientRecNLM` before any record is written).
 - **Q6. `NM_LOCK`** (D16): not served, as written, or served as `LOCK` with no monitoring.
 - **Q7. The handle a grant names** (D6): the `GetAttr` per blocking `LOCK`, as written, or RFC 14 §2.10's
   `LockWaiter` carrying the request's handle, which it does not keep today: `LockWaiter.Open` is the
@@ -1259,7 +1266,8 @@ A second batch, after those:
 - **Q8. NLM and NSM over UDP by default** (D18). Over UDP the host binding stops an on-path forger
   only. (a) Recommended: served by default, as RFC 21 §2.2 says, with D18's `decision:` naming the
   reach; (b) an adapter setting, off by default, serving them over UDP, which makes RFC 21 §2.2's
-  exception conditional and joins batch two's RFC 21 pull request.
+  exception conditional and joins batch two's RFC 21 pull request. **Decided** (Q8, its recommended
+  option (a), by Lucian on 1 Dec 2026 under Marco's agreement to each epic's recommended option; RFC 21 §6.1's `decision:` names the reach over UDP).
 
 - **Q9. A reserved source port for NLM and NSM calls over TCP** (R16, R17). The host binding keys
   on the source address alone, so over TCP, where nothing is forged, any unprivileged process on
@@ -1270,7 +1278,9 @@ A second batch, after those:
   host as its ceiling; (b) refuse a call from a source port above 1023, as knfsd's `secure` export
   option does for NFS (Linux lockd taking `SM_NOTIFY` from the local statd only is from memory), for
   `FREE_ALL` and `SM_NOTIFY` or for every NLM call, a sentence joining batch two's RFC 21 pull request.
-  (b) costs about 0.25 man-days in T11.3 and T11.7.
+  (b) costs about 0.25 man-days in T11.3 and T11.7. **Decided** (Q9, its recommended option (a),
+  by Lucian on 1 Dec 2026 under Marco's agreement to each epic's recommended option; RFC 21 §6.1's `decision:` names any unprivileged process on the host as the ceiling,
+  and T11.3 writes the marker; the estimate is unchanged).
 
 Gaps and assumptions, not questions:
 
@@ -1296,7 +1306,7 @@ Gaps and assumptions, not questions:
   they are T11.4's and T11.7's, which hold the waiting-request table and the notice sender those arms
   use. E8's one callbacks value also needs to tell an NLM client from an NFSv4 one, which the adapter knows from
   the `ClientInfo` it built for that `Connect`; no rule of the service reads that kind (RFC 17 §3.0); both documents are corrected in their own pull requests.
-- E8's T8.2 holds, for an NLM host, `ClientRecNLM`'s `MonName`, `Priv` (Q5), `Host`, the host's
+- E8's T8.2 holds, for an NLM host, `ClientRecNLM`'s `MonName`, `Priv` (dropped, Q5), `Host`, the host's
   address, and `Server`, the floating address its requests arrived on, which RFC 21 §6.2 has the
   notice sent to and from; the encoding is settled whole there (RFC 21 §11.4).
 - E8's T8.1 value is one type per client; this epic writes its `LockWaitOver` (T11.4) and NLM
@@ -1330,15 +1340,16 @@ Gaps and assumptions, not questions:
   series for a dropped datagram by reason (queue, pool, size), which rule 3 needs, and which also
   carries E8's `Conn.SetSession` and `Invocation.Bound` returning an error (E8's `Deps.Server` merged in #6637); Q1's RFC 17 §3.2
   `Revocation.State` is in batch two's one RFC 17 pull request, with RFC 14 §11.1's `Revocation`, with E9's D1, E10's Q1 and E12's
-  D1, and T11.8's service half waits for it; Q3's cells in RFC 21 §11.5 and Q5's removal in RFC 21
-  §6.2 and §11.4 go in batch two's one RFC 21 pull request, opened with E8's document pull request.
+  D1, and T11.8's service half waits for it; Q3's cells in RFC 21 §11.5, Q5's removal in RFC 21
+  §6.2 and §11.4, and Q8's and Q9's `decision:` ceilings in §6.1 go in a follow-up RFC 21 pull
+  request after batch two's.
   Q4's option (b) added RFC 17 §3.0's `ClientInfo.Existing`, §3.1's `Connect` comment and §3.5's
   `HostRestarted` row, and RFC 14 §2.1, §4.5, §11.3's `Clients.Restarted` and `Connect` comment and
   §12's rows, and RFC 17's `TestLock` comment on a zero `Client` (D5), to the RFC 17 one, and T11.12
   waits for it. R18's wording, a host registered by its first lock or share reservation rather than
   its first NLM call, rewrites RFC 21 §6.2's first sentence and Appendix D's `SM_MON` row in batch
-  two's RFC 21 pull request. Q9's (b), if chosen, joins the RFC 21 one. RFC 24 §5.1's inventory gains two rows, as it requires of
+  two's RFC 21 pull request. RFC 24 §5.1's inventory gains two rows, as it requires of
   a new queue: NLM results not yet sent (256, one per host, dropped and counted, the host resends)
   and NSM notices not yet answered (one per known host, dropped and counted at 15 minutes); they
   join batch two's RFC 21 pull request, which owns NLM and NSM. D20's `*_MSG` releases
-  and, if chosen, Q8's (b) join the RFC 21 one.
+  join the RFC 21 one.

@@ -15,7 +15,7 @@ func TestRecoverNoticeIsOpenStates(t *testing.T) {
 }
 
 // Each NLM row's name and Role: UNLOCK and CANCEL release, so they run while
-// draining, and so do UNLOCK_MSG and CANCEL_MSG, the same releases (R50),
+// draining, and so do UNLOCK_MSG and CANCEL_MSG, the same releases,
 // and every other procedure is refused then with the drain's error, which
 // NLM answers with no reply (RFC 21 section 11.5); a row that should run
 // while draining, or should not, fails here.

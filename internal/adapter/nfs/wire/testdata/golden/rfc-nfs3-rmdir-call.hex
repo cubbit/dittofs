@@ -1,0 +1,12 @@
+# An NFS version 3 RMDIR under AUTH_NONE, written from RFC 1813 section
+# 3.3.13 and RFC 5531 section 9: the directory nfs3-dir.
+12345680  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000003  # version 3
+0000000d  # procedure RMDIR
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000008 01000100 92100000  # dir: nfs_fh3, 8 bytes
+00000008 6e667333 2d646972  # name: "nfs3-dir"

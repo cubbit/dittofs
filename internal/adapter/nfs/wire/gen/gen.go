@@ -229,7 +229,8 @@ func readTag(lit *ast.BasicLit) (tag, error) {
 		return t, nil
 	}
 	for _, opt := range strings.Split(s, ",") {
-		key, val, _ := strings.Cut(opt, "=")
+		key, val, valued := strings.Cut(opt, "=")
+		var flag *bool
 		switch key {
 		case "max", "since":
 			n, err := strconv.Atoi(val)
@@ -248,15 +249,15 @@ func readTag(lit *ast.BasicLit) (tag, error) {
 				t.since = n
 			}
 		case "union":
-			t.union = true
+			flag = &t.union
 		case "default":
-			t.def = true
+			flag = &t.def
 		case "arm":
-			t.statusArm = true
+			flag = &t.statusArm
 		case "bitmap":
-			t.bitmap = true
+			flag = &t.bitmap
 		case "unserved":
-			t.unserved = true
+			flag = &t.unserved
 		case "list":
 			// decision: an XDR linked list (RFC 4506 section 4.19) is a slice
 			// of structs tagged list,max=N, encoded as the chain of optional
@@ -266,13 +267,13 @@ func readTag(lit *ast.BasicLit) (tag, error) {
 			// buffer class, MOUNT's EXPORT, passes its own Bound. Overturned
 			// if a list is ever met that no count can bound, which would need
 			// a row's Bound in place of a tag.
-			t.list = true
+			flag = &t.list
 		case "attr":
-			n, err := strconv.ParseUint(val, 10, 32)
-			if err != nil {
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 0 || uint64(n) > math.MaxUint32 {
 				return t, fmt.Errorf("attr=%q is not an attribute number", val)
 			}
-			t.attr = int(n)
+			t.attr = n
 		case "case":
 			// decision: an arm names one value. XDR lets several cases share
 			// an arm (RFC 4506 section 6.3); each is an arm of its own until a
@@ -284,6 +285,12 @@ func readTag(lit *ast.BasicLit) (tag, error) {
 			t.arm = strconv.FormatUint(v, 10)
 		default:
 			return t, fmt.Errorf("%q is no xdr tag", opt)
+		}
+		if flag != nil {
+			if valued {
+				return t, fmt.Errorf("%q: %s is a flag, which takes no value", opt, key)
+			}
+			*flag = true
 		}
 	}
 	return t, nil

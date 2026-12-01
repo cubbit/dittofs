@@ -324,9 +324,10 @@ serves the four, and a range of only 4.x serves none of them.
   **MUST NOT** be served over UDP, with one exception: NLM and NSM are served
   over UDP too while [RFC 20 §11](rfc-20-adapters.md#11.%20Open%20questions)'s
   UDP question stands, for parity with the first adapters, since some clients send lock
-  requests only over UDP. The exception is deferred until `core` has a
-  datagram listener, a row of the RFC 20 plan's deferral ledger; until then no
-  listener reads UDP.
+  requests only over UDP. Over UDP nothing proves a call's source address,
+  a reach §6.1's `decision:` names. A UDP listener on the TCP listener's port
+  serves them, and answers any other program with nothing
+  ([RFC 20 §4.8](rfc-20-adapters.md#4.8%20Several%20versions%20of%20one%20protocol)).
 - The port mapper (the service a client asks which port each program listens
   on), where the server runs one, answers on UDP and TCP, because clients probe
   it there before choosing a transport. It reaches no file.
@@ -347,11 +348,13 @@ serves the four, and a range of only 4.x serves none of them.
 `AUTH_TLS` flavour; the server answers and upgrades the same TCP connection to
 TLS before any other request. With `mode: opportunistic` a client that does not
 probe is served in plaintext; with `mode: require` any call before the upgrade
-but the probe is refused and the connection closed. The settings are
-`adapters.nfs.tls`
-([RFC 13](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)); where
-the upgrade sits in the adapter, and why a client certificate authenticates the
-host and not the caller, is
+but the probe is refused and the connection closed. The adapter loads the
+certificate files `adapters.nfs.tls` names when it is built, and again before a
+`Reconfigure` that names others applies, refusing it when they do not load. The
+settings are `adapters.nfs.tls`
+([RFC 13](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings));
+where the upgrade sits in the adapter, and why a client certificate authenticates
+the host and not the caller, is
 [RFC 20 §5.5](rfc-20-adapters.md#5.5%20Message%20transforms)'s.
 
 ### 2.3 Transfer sizes
@@ -1465,13 +1468,28 @@ client, are RFC 14's.
 
 > decision: binding a host to its source address stops one host from
 > releasing another's locks by naming it, which is all NLM's design allows.
-> It does not stop a sender that forges the source address on the same
-> network; NLM has no other identity to check, and every NLM server shares
-> that ceiling. A host whose address changes — a DHCP renewal — is a new
+> It does not stop a sender that forges the source address. Over TCP that
+> sender is on the same network; over UDP, which serves NLM and NSM (§2.2),
+> nothing proves a datagram's source, so a sender anywhere that reaches the
+> port can name any host's address: a forged `FREE_ALL`, `SM_NOTIFY`,
+> `UNLOCK`, or `LOCK` carrying a new NSM state frees that host's locks; a
+> forged `LOCK` or `SHARE` takes locks and deny modes, on a share that admits
+> clients by address or netgroup too, since its client rules check only the
+> call's address ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees));
+> and a forged blocking `LOCK` or `*_MSG` has the node connect, from the
+> floating address, to the port mapper of whatever address it names. Nor is the
+> source port checked: the host is NLM's unit of trust, as it is `AUTH_SYS`'s
+> for NFSv3, so any process on a host, an unprivileged one included, can send
+> from its address the host's `FREE_ALL` or `SM_NOTIFY` with a new state,
+> ending all its locks, or test and unlock as it. NLM has no other identity to
+> check, and every NLM server shares that ceiling. A host whose address changes — a DHCP renewal — is a new
 > client, and its old locks stay until revoked, as after any NLM host loss
 > ([RFC 14 §4.5](rfc-14-open-state.md#4.5%20NLM%20locks%20and%20restart%20notification)).
 > Withdraw only for a deployment whose NLM hosts authenticate, which NLM
-> cannot express.
+> cannot express. Serve NLM and NSM over UDP only behind an adapter setting,
+> off by default, when an operator reports a lock or a deny mode taken or freed
+> that its host never sent; refuse a call from a source port above 1023 when a
+> process on a host is seen ending that host's locks.
 
 - **Blocking locks.** A lock request that may wait (`NLMPROC4_LOCK` with `block`
   set) and conflicts, or meets a recall (§5.3), returns `NLM4_BLOCKED`
@@ -1549,7 +1567,7 @@ client, are RFC 14's.
   UDP, and answered on the client's NLM callback service, from the floating
   address. A `*_MSG` call's own reply is empty; its result waits as a record in
   one queue of 256 per adapter, at most one per host, sent by a fixed set of
-  workers. A result that finds its host's already queued, the queue full, or
+  workers. A result that finds its host's already queued or in flight, the queue full, or
   its host unreachable is dropped and counted, and the host's own timer resends
   its `*_MSG`.
 - An NLM lock request from another host on a file under a delegation recalls
@@ -1569,7 +1587,7 @@ client, are RFC 14's.
 ### 6.2 NSM
 
 The server monitors clients as its peers expect: a host's first lock or share
-reservation registers it for restart notification, its `mon_name` and `priv` cookie and the
+reservation registers it for restart notification, its `mon_name` and the
 two addresses (§11.4) kept in the client record's `Adapter` bytes (§3.3), and
 each later lock or share reservation writes them again where they differ, since
 the host's calls may arrive on another floating address. A call that leaves nothing held — a
@@ -2592,8 +2610,15 @@ NFSv3 carries, and the rules after it bind both versions. Its errors are
   the create's own transaction, not by a `SetAttrs`, and leave the verifier in
   place.
 - **umask.** NFSv4.2's `mode_umask` ([RFC 8275](https://www.rfc-editor.org/rfc/rfc8275.html)) is the umask RFC 7 says a
-  create carries apart from the mode: ignored when the parent holds
-  inheritable entries, applied to the mode when it holds none (Appendix B).
+  create carries apart from the mode, `CreateArgs.Umask`: applied to the mode
+  when the new file inherits no entry from its parent, and ignored when it
+  inherits one, keyed on the new file as
+  [RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5) keys
+  it, so a parent holding only directory-inherit entries gives a new file none
+  and its umask applies
+  ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). A create
+  carrying `acl` or `dacl` ignores it too (below). It is settable at create
+  only (Appendix B).
 - **The ACL rules RFC 19 states are RFC 8881's.** The ordered walk is
   [RFC 8881 §6.2.1](https://www.rfc-editor.org/rfc/rfc8881.html#section-6.2.1)'s
   ([RFC 19 §3](rfc-19-authorization.md#3.%20Evaluation)); removing an entry with
@@ -2622,23 +2647,41 @@ auditing off, so both protocols gate them alike
 - **Audit entries.** A `GETATTR` or `SETATTR` of `sacl` without the
   system-security right is `NFS4ERR_ACCESS`. A `GETATTR` of `acl` without it
   returns the access list alone; a `SETATTR` of `acl` without it that holds an
-  audit or alarm entry is `NFS4ERR_ACCESS`, and one that holds none leaves the
-  stored audit list as it was.
+  audit or alarm entry is `NFS4ERR_ACCESS`. A set names the audit list only
+  when it changes it: `dacl` never does, `sacl` always does, and `acl` does
+  when it holds an audit or alarm entry. So a `SETATTR` of `acl` that holds
+  none leaves the stored audit list as it was for every caller, an
+  administrator included, since only a set naming the audit list writes it
+  ([RFC 19 §3.5](rfc-19-authorization.md#3.5%20Privilege%20and%20the%20system-security%20right)).
+
+  > decision: an `acl` holding no audit entry keeps the stored audit list for
+  > an administrator too, rather than emptying it, so a tool that rebuilds
+  > `acl` from scratch does not turn auditing off without saying so. The cost,
+  > a ceiling: over NFSv4.0, which has no `sacl`, an administrator cannot empty
+  > a non-empty audit list; it is emptied through NFSv4.1's `sacl` or over SMB.
+  > Overturned if an administrator is shown to need to empty it over NFSv4.0.
+
 - **Flags.** `dacl` and `sacl` carry each list's flags in `aclflag4`: protected
   `ACL4_PROTECTED`, auto-inherited `ACL4_AUTO_INHERIT`, defaulted
   `ACL4_DEFAULTED`. A `SETATTR` of `acl` leaves both lists' flags as stored,
   since `acl` carries none. A `SETATTR` naming `acl` with `dacl` or `sacl` is
   refused: two values for one list.
 - **At create.** An `acl` or `dacl` in an `OPEN` or `CREATE`'s attributes sets
-  the new file's access list only; the audit list is the inherited one unless
-  the caller holds the system-security right and sends `sacl` or audit entries
-  ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)).
-- **With `mode`.** A `SETATTR` naming `mode` and `acl` (or `dacl`) sets both: the
-  ACL is stored as sent and only setuid, setgid and sticky are taken from the
-  mode ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)),
+  the new file's access list only, as `CreateArgs.ACL`, and the new file's
+  permission bits are that list's: only setuid, setgid and sticky are taken
+  from `mode`, or from `mode_umask`'s `mu_mode`, whose `mu_umask` is ignored, so
+  the mode and the ACL never disagree. The audit list is the inherited one
+  unless the create's set names the audit list, as a `sacl` always does and an
+  `acl` holding an audit or alarm entry does, which needs the system-security
+  right; a create naming it for a caller without that right is
+  `NFS4ERR_ACCESS` ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)).
+- **With `mode`.** A `SETATTR` naming `mode` and `acl` (or `dacl`) sets both in
+  one `SetAttr`: the ACL is stored as sent and only setuid, setgid and sticky
+  are taken from the mode ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)),
   since merging a mode into the ACL the client sent would change it.
   `mode_set_masked` changes only the bits its mask names, as a `chmod` of those
-  bits.
+  bits (`AttrChange.ModeMask`); beside `acl` or `dacl` only the setuid, setgid
+  and sticky bits of the masked mode are taken.
 - **Entries.** `ACE4_ACCESS_ALLOWED_ACE_TYPE`, `ACE4_ACCESS_DENIED_ACE_TYPE`,
   `ACE4_SYSTEM_AUDIT_ACE_TYPE` and `ACE4_SYSTEM_ALARM_ACE_TYPE` are RFC 19's four
   kinds; any other type is refused. Each right is the NFSv4 right of the same
@@ -2660,6 +2703,13 @@ auditing off, so both protocols gate them alike
   | successful access | `0x10` |
   | failed access | `0x20` |
   | inherited | `0x80` |
+
+  `acl` never carries the inherited flag, on any minor version: a read clears
+  it, and a set clears it and counts it as a cleared entry flag, as
+  [RFC 8881 §6.2.1.4.1](https://www.rfc-editor.org/rfc/rfc8881.html#section-6.2.1.4.1)
+  requires ("MUST clear this bit in the acl attribute"). `dacl` and `sacl`
+  carry it, so a round trip through `acl` loses that flag and nothing else
+  ([RFC 19 §5.1](rfc-19-authorization.md#5.1%20One%20translation%2C%20two%20spellings)).
 
 - **The group flag** (`ACE4_IDENTIFIER_GROUP`, `0x40`) is not a flag of the
   model: it is how NFSv4 spells the principal's kind. It is set on read exactly
@@ -2687,14 +2737,15 @@ that SID; any other through RFC 18 §4.5's rules, in the user or group namespace
 the group flag says. NFSv4's other special names — `INTERACTIVE@`, `BATCH@`,
 `DIALUP@`, `SERVICE@` — are well-known principals with no row in
 [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s
-table, which RFC 19 §2.8 decides.
+table, so an entry of any kind naming one is refused, as RFC 19 §2.8 decides,
+until RFC 18 §2.1 gives them IDs.
 
 **Refusals.** A set RFC 19 refuses is refused whole and nothing is stored
 ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)):
-a `who` no principal holds is `NFS4ERR_BADOWNER`; every other refusal — an entry
-type other than the four, a list over the limit, a deny naming a well-known
-principal that matches no caller, `acl` with `dacl` or `sacl` — is
-`NFS4ERR_INVAL`.
+a `who` no principal holds is `NFS4ERR_BADOWNER`; every other refusal is
+`NFS4ERR_INVAL`: an entry type other than the four, a list over the limit, an
+entry of any kind naming `INTERACTIVE@`, `BATCH@`, `DIALUP@` or `SERVICE@`,
+and `acl` with `dacl` or `sacl`.
 
 > decision: a principal NFS has no owner string for is spelled by its SID rather
 > than left out. Leaving it out makes every read-modify-write from an NFS client
@@ -2770,9 +2821,10 @@ with a version byte, and hold:
   retransmitted `SETCLIENTID_CONFIRM` (§3.5), and the callback address and program (`cb_client4`,
   `callback_ident`), taken from the `Pending` proposal's `Adapter` by the
   confirm (§4.1);
-- for an NLM host, where its restart notice goes: `mon_name`, the `priv`
-  cookie, the host's address and the server address the notice leaves from
-  (§6.2).
+- for an NLM host, where its restart notice goes: `mon_name`, the host's
+  address and the server address the notice leaves from (§6.2). No `priv`
+  cookie is kept: it passes only between a host's lock manager and its own
+  monitor, and no NLM call carries it.
 
 The `Reach.Sessions` row is cluster-only: on one node the list is local. Without it,
 a node asked to destroy a client would see none of the client's sessions on
@@ -2835,7 +2887,10 @@ the service returns — RFC 7's
 ([RFC 7 §11.3](rfc-7-namespace-metadata.md#11.3%20Neutral%20errors)), RFC 14's
 and RFC 17's ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)).
 Which answer makes a client retry, reclaim or give up is the protocol's choice,
-so the rows say it. NLM codes are for NFSv3 locking (§6).
+so the rows say it. NLM codes are for NFSv3 locking (§6). Where a row gives
+no NLM cell, NLM answers `NLM4_FAILED`, never `NLM4_DENIED`, which a host
+reads as a conflict to wait out: a refused permission included, so a blocking
+lock never loops on it.
 
 **MOUNT's own column.** RFC 1813 §5.1.5 gives MOUNT `mountstat3` values and no
 per-operation table; MOUNT's error table maps the service errors `MNT` and
@@ -2862,13 +2917,13 @@ empty list.
 | `ErrNotDir` as a `TypeError`: a directory the call needs, named by one of its handles, is not one ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | by operation, as RFC 8881 §15.2 and RFC 7530 §13.2 list each one's valid errors: for a symbolic link, `NFS4ERR_SYMLINK` on `LOOKUP`, `LOOKUPP` and `OPEN` on every minor version, and on `LINK` from NFSv4.1; `NFS4ERR_NOTDIR` on every other operation, `LINK` over NFSv4.0, `CREATE`, `REMOVE`, `RENAME`, `READDIR` and `SECINFO` among them, and for any other type | `NFS3ERR_NOTDIR` |
 | `ErrInvalid` as a `TypeError`: a call on content, I/O or a size set among them, on a file that holds none and is no directory | from NFSv4.1, by operation: on `READ`, `WRITE` and `COMMIT`, `NFS4ERR_SYMLINK` for a symbolic link and `NFS4ERR_WRONG_TYPE` for another type (RFC 8881 §18.22.3, §18.32.3); on a `SETATTR` of `size`, `NFS4ERR_WRONG_TYPE` for either, its valid errors holding no `NFS4ERR_SYMLINK`; on another operation, `NFS4ERR_SYMLINK` for a symbolic link where RFC 8881 §15.2 lists it for that operation, and `NFS4ERR_WRONG_TYPE` otherwise. Over NFSv4.0, `NFS4ERR_INVAL` for every type, as RFC 7530 §16.23.4 and §16.36.5 answer I/O on a file neither regular nor a directory, and its §13.2 lists no `NFS4ERR_SYMLINK` for `SETATTR`; but on `OPEN`, `NFS4ERR_SYMLINK` for every type, as RFC 7530 §16.16.5 answers an open of a file neither regular nor a directory and calls `NFS4ERR_INVAL` inappropriate there | `NFS3ERR_INVAL` |
 | `ErrIsDir` as a `TypeError`: the call's handle names a directory where it needs content, or an `OPEN` opens one | `NFS4ERR_ISDIR`, but `NFS4ERR_WRONG_TYPE` on a `SETATTR` of `size` from NFSv4.1, whose valid errors in RFC 8881 §15.2 hold no `NFS4ERR_ISDIR` | `NFS3ERR_ISDIR` |
-| `ErrAccess`, the read-only marker's refusals included, a delete's `ReadOnly` cause too ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES` |
-| a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | `NFS4ERR_STALE` | `NFS3ERR_STALE` |
+| `ErrAccess`, the read-only marker's refusals included, a delete's `ReadOnly` cause too ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES`; NLM: `NLM4_FAILED` |
+| a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | `NFS4ERR_STALE` | `NFS3ERR_STALE`; NLM: `NLM4_STALE_FH` |
 | `ErrCross` (`CrossShare`) — a `RENAME` or `LINK` between shares | `NFS4ERR_XDEV` | `NFS3ERR_XDEV` |
 | `ErrDelay`: a recall or break in progress, a write held behind a clone past its own deadline or past what its session lets wait (`DelayClone`, §9.3), a share frozen for a move (§7.4), any transient refusal [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s one table classes as retry-later, a stability reply waiting on a stalled store (§9.1), a stable write whose sync may have lost it (`DelayCommit`, §9.1), or a store conflict still unresolved at the caller's deadline (`DelayConflict`, [RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_DELAY`, for as long as the cause lasts | `NFS3ERR_JUKEBOX`; NLM: `NLM4_DENIED_GRACE_PERIOD` |
 | `ErrDelay` with `DelayResources` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline ([RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `NFS4ERR_DELAY`, at once; never held | `NFS3ERR_JUKEBOX`; NLM: `NLM4_DENIED_GRACE_PERIOD`, which the Linux lock manager waits on and resends, where `NLM4_DENIED_NOLOCKS` reaches the application as `ENOLCK` with no retry |
 | `ErrBlocked` — a blocking NLM lock left waiting (§6.1) | — | NLM: `NLM4_BLOCKED` |
-| `ErrStale` — a released file's handle | `NFS4ERR_STALE` | `NFS3ERR_STALE` |
+| `ErrStale` — a released file's handle | `NFS4ERR_STALE` | `NFS3ERR_STALE`; NLM: `NLM4_STALE_FH` |
 | `ErrStale` — the share is being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | `NFS4ERR_STALE` for every handle into it; a pseudo-filesystem `LOOKUP` of its path, gone from the pseudo-filesystem, is `NFS4ERR_NOENT`; a stateid of the share in an operation with no handle (`TEST_STATEID`, `FREE_STATEID`) is `NFS4ERR_BAD_STATEID`, and `SEQUENCE` sets no revoked-state flag for it | `NFS3ERR_STALE`; `MOUNT` of its path is `MNT3ERR_NOENT`; NLM: `NLM4_STALE_FH` |
 | `ErrNoSpace` — a permanent capacity refusal, as [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s one table classes it | `NFS4ERR_NOSPC`, at once | `NFS3ERR_NOSPC` |
 | `ErrIncomplete` — a read, through a snapshot or a copy made from one, of a file the snapshot's cut lists as incomplete ([RFC 12 §2.3](rfc-12-snapshots.md#2.3%20The%20cut%20is%20one%20transaction%20behind%20a%20brief%20gate)), or a `COPY` or `CLONE` from such a file, refused before anything changes ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)) | `NFS4ERR_IO` | `NFS3ERR_IO` |
@@ -2876,7 +2931,8 @@ empty list.
 | `ErrInvalid` — a name RFC 7 refuses (§7.3); a rename into its own descendant; a `COPY` or `CLONE` of overlapping ranges of one file, or a `CLONE` longer than `clone_max_len` (§9.3) | by operation, since the error does not say which argument it refused: `NFS4ERR_BADNAME` on `LOOKUP`, `LINK`, `REMOVE` and `SECINFO`, whose one argument it can refuse is the name; `NFS4ERR_INVAL` on every other operation, a `CREATE`'s or a `RENAME`'s refused name included (a `CREATE`'s may be its attributes, a `RENAME`'s a move into its own descendant), which §7.3 allows for a name. An `ErrInvalid` that is a `TypeError` is answered by its own row above | `NFS3ERR_INVAL` |
 | `ErrGuardFailed` — [RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)'s ctime guard that no longer holds, wrapping `ErrInvalid`, matched ahead of it so any other invalid change on a guarded `SETATTR` stays `NFS3ERR_INVAL` and is not resent after a re-read of ctime that cannot help it | never met: NFSv4's `SETATTR` carries no ctime guard; a client guards with `VERIFY`, whose comparison is the adapter's (Appendix D) | `NFS3ERR_NOT_SYNC` (RFC 1813 §3.3.2), on `SETATTR` |
 | a `size3` past the largest file, 2^63 − 1 bytes, which the service's `int64` sizes hold — a `SETATTR` naming the size, refused by the translation before any call and never converted to a negative `int64`, so a caller the share refuses learns the size was too large before it learns it was refused | — | `NFS3ERR_FBIG` (RFC 1813 §3.3.2), on `SETATTR` |
-| `ErrReadOnly` — a mutation where only reading is admitted ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_ROFS` | `NFS3ERR_ROFS` |
+| an NLM lock range that ends past 2^64 − 1, its offset plus its length, refused by the translation before any call and never wrapped; a length of 0 runs to 2^64 − 1 | — | NLM: `NLM4_FBIG` |
+| `ErrReadOnly` — a mutation where only reading is admitted ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_ROFS` | `NFS3ERR_ROFS`; NLM: `NLM4_ROFS` |
 | `ErrNameTooLong` — a name past the share's length limit | `NFS4ERR_NAMETOOLONG` | `NFS3ERR_NAMETOOLONG` |
 | `ErrCross` (`CrossNamespace`) — a `COPY` or `CLONE` between shares in different namespaces (§9.3) | `NFS4ERR_XDEV` | — |
 | `ErrCross` (`OtherShard`) — **(cluster)** a `CLONE` whose source and destination are in different shards, whatever their primaries, refused at admission ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `COPY`: never reaches the adapter; the service copies the bytes server-side, reading at the source and writing at the destination, and the adapter answers success with the count ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)). `CLONE`: `NFS4ERR_XDEV`, and the client copies. Never `NFS4ERR_NOTSUPP`, which Linux records as the operation missing for the whole mount | — |
@@ -3218,8 +3274,8 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §7.2 cookies | List a 10^5-entry directory from one node, resume each page on another node, while a third client creates and removes. Assert every untouched entry exactly once, and the same cookie verifier on every page. With the share's hash key fixed so two names collide, list with a `maxcount` that ends a page between them; assert the page ends before the pair and the next holds both. | positional or node-local cookies, a verifier that changes on mutation, or a page ending inside a chain |
 | §8 attributes | pynfs attribute tests (`supported_attrs`, `GETATTR`, `SETATTR`); assert every REQUIRED attribute in `supported_attrs`, `named_attr` among them and false, `sec_label` absent, and `fs_charset_cap` set by the share's name rule. | a REQUIRED attribute dropped from `supported_attrs` |
 | App. B directory link count *(1 node)* | In a new directory, assert `numlinks` 2 over NFSv4 and `nlink` 2 over NFSv3; `MKDIR` two subdirectories and create a file: assert 4; `RENAME` one subdirectory into the other: assert the parent 3 and the other subdirectory 3; `RMDIR` the moved one: assert its new parent back to 2 and the top directory unchanged at 3. The share's root reports 2 plus its subdirectories. `nfstest_cache`'s directory checks pass. | a directory reporting 1, or a count that moves on a file's create |
-| App. B `mode_umask` *(1 node)* | Over NFSv4.2 with umask 022, create a file mode 0666 in a directory with no inheritable entries: assert 0644. In a directory whose ACL holds an inheritable entry granting a group modify, create the same: assert the group's inherited entry intact, the umask ignored, and no entry the inherited ACL lacked. | the umask applied to an inherited ACL, or an entry added by the create mode |
-| §11.3 audit entries | As a file's owner who is not an administrator, over NFSv4.0 and NFSv4.1: `GETATTR` and `SETATTR` of `sacl` (NFSv4.1) are `NFS4ERR_ACCESS`; `GETATTR` of `acl` shows no audit entry; `SETATTR` of `acl` with one is `NFS4ERR_ACCESS`, and without one keeps the stored audit entries. As an administrator, all succeed. | the SACL readable or writable by the owner, or the `acl` gate applied to one minor version |
+| App. B `mode_umask` *(1 node)* | Over NFSv4.2 with umask 022, create a file mode 0666 in a directory with no inheritable entries: assert 0644. In a directory whose ACL holds an inheritable entry granting a group modify, create the same: assert the group's inherited entry intact, the umask ignored, and no entry the inherited ACL lacked. In a directory whose only inheritable entry is directory inherit, create the same: assert 0644. `mode_umask` in a `SETATTR`: `NFS4ERR_INVAL`; beside `mode` in a create: `NFS4ERR_INVAL`, nothing created. | the umask applied to an inherited ACL, or keyed on the parent's entries rather than the new file's; an entry added by the create mode |
+| §11.3 audit entries | As a file's owner who is not an administrator, over NFSv4.0 and NFSv4.1: `GETATTR` and `SETATTR` of `sacl` (NFSv4.1) are `NFS4ERR_ACCESS`; `GETATTR` of `acl` shows no audit entry; `SETATTR` of `acl` with one is `NFS4ERR_ACCESS`, and without one keeps the stored audit entries. As an administrator, all succeed, and `SETATTR` of `acl` without an audit entry keeps the stored audit entries too. | the SACL readable or writable by the owner, or the `acl` gate applied to one minor version |
 | §11.3 ACL attributes | `SETATTR` of `acl` and `dacl` together: `NFS4ERR_INVAL`, nothing stored. `SETATTR` of `mode` 04750 with an `acl`: the ACL stored as sent, setuid set, and `Mode` the ACL's own bits. A `who` naming a group with the group flag clear: resolved in the user namespace, `NFS4ERR_BADOWNER` when no user holds it. | flag bits copied byte for byte; a mode merged into a sent ACL |
 | §11.3 read-only marker | Over SMB set `FILE_ATTRIBUTE_READONLY` on a file and on an empty directory. Over NFSv3 and NFSv4: `WRITE`, `SETATTR` of `size` and `REMOVE` of the file are `NFS3ERR_ACCES` / `NFS4ERR_ACCESS`, an `OPEN` for write is `NFS4ERR_ACCESS`, `ACCESS` reports `READ` without `MODIFY` or `EXTEND`, `READ` and `RENAME` of it succeed; a create in the directory succeeds and its `RMDIR` is refused. Clear the flag over SMB: assert each now succeeds. | the marker enforced for SMB only, or answered as a read-only filesystem |
 | §11.1 refused credentials *(1 node)* | Send a truncated `AUTH_SYS` credential, one with 17 gids, one with a 256-byte machine name, and an `AUTH_DH` and an unknown flavour, to a share with an everyone grant: each rejected `AUTH_BADCRED`, nothing created. | garbage credentials served as anonymous |
@@ -3378,7 +3434,7 @@ attributes that are supported, and where each is read from:
 | `change_attr_type` | `NFS4_CHANGE_TYPE_IS_UNDEFINED` (§15) |
 | `size`, `space_used` | `Size`; `Charged` ([RFC 7 §2.8](rfc-7-namespace-metadata.md#2.8%20A%20share%20is%20one%20filesystem)) |
 | `mode`, `owner`, `owner_group`, `mode_set_masked` | the File; owner strings by [RFC 18 §4.5](rfc-18-identity.md#4.5%20NFSv4%20owner%20strings) |
-| `mode_umask` (RFC 8275) | settable at create only: the mode is masked by the umask when the parent holds no inheritable ACL entry, and the umask is ignored when it does (RFC 8275 §3), so an inherited ACL is narrowed only by the create mode, as an AND that never adds an entry ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)). Linux clients send it on NFSv4.2 instead of applying the umask themselves, which would cut an inherited grant to the mode's bits |
+| `mode_umask` (RFC 8275) | settable at create only: the mode is masked by the umask when the new file inherits no ACL entry from its parent, and the umask is ignored when it inherits one ([RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5)), so an inherited ACL is narrowed only by the create mode, as an AND that never adds an entry ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); a parent holding only directory-inherit entries gives a new file none, so its umask applies, and a create carrying `acl` or `dacl` ignores it (§11.3). Any other operation carrying it, a create naming it with `mode`, and a `mu_umask` with a bit set outside the nine permission bits are `NFS4ERR_INVAL` (RFC 8275 §5). Linux clients send it on NFSv4.2 instead of applying the umask themselves, which would cut an inherited grant to the mode's bits |
 | `acl`, `dacl`, `aclsupport` | RFC 7's ACL, spelled as §11.3 says; `aclsupport` reports allow, deny, audit and alarm |
 | `sacl` | the ACL's audit entries ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); administrators only (§11.3) |
 | `archive`, `hidden`, `system` | `Flags` |
@@ -3463,7 +3519,7 @@ method then calls below is
 | NLM `SHARE`, `UNSHARE` | `Open`, `Close` of an anonymous-owner open with a deny mode | |
 | NLM `FREE_ALL` | `HostRestarted` | from the host's own address only |
 | NLM `*_MSG`, `*_RES` | as their synchronous forms | answered on the host's callback service |
-| NSM `SM_NOTIFY` (received) | `HostRestarted` | from the host's own address only (§6.1); ends the record of the host it names, one held under state 0 included, and writes none for a host that has none |
+| NSM `SM_NOTIFY` (received) | `HostRestarted` | from the host's own address only (§6.1); ends the record of the host it names when the notice's state differs from the record's `Boot`, one held under state 0 included, keeps it when they are equal, and writes none for a host that has none |
 | NSM `SM_MON`, `SM_UNMON` | none (adapter only) | sent by the server to its own monitor, never received from a peer; a host is registered for restart notification by its first lock or share reservation, which is `Connect` with its `caller_name` as monitor name (§6.2) |
 | rquota `GETQUOTA` | none: not served | rquota is not among the programs §2.1 serves, so a call is answered `PROG_UNAVAIL`; serving it is a row of the RFC 20 plan's deferral ledger |
 
@@ -3483,14 +3539,14 @@ method then calls below is
 | `PUTROOTFH`, `PUTPUBFH` | `Root` with the zero `ShareRef` | |
 | `PUTFH`, `GETFH`, `SAVEFH`, `RESTOREFH` | none (adapter only) | the next operation's call admits the handle |
 | `LOOKUP`, `LOOKUPP` | `Lookup` (`..` for `LOOKUPP`) | |
-| `GETATTR`, `VERIFY`, `NVERIFY` | `GetAttr` (and `GetACL` for the `acl` attribute; `StatFS` for a filesystem attribute, and for a share root's `mounted_on_fileid`; `Quota` for a quota attribute) | the comparison is the adapter's |
-| `SETATTR` | `SetAttr` (and `SetACL` for `acl`) | |
+| `GETATTR`, `VERIFY`, `NVERIFY` | `GetAttr` (and one `GetACL` by parts for `acl`, `dacl` and `sacl`: `ACLAccess` and `ACLAuditIfHeld` for `acl`, `ACLAccess` and `ACLListFlags` for `dacl`, `ACLAudit` and `ACLListFlags` for `sacl`, their union for several; `StatFS` for a filesystem attribute, and for a share root's `mounted_on_fileid`; `Quota` for a quota attribute) | the comparison is the adapter's |
+| `SETATTR` | `SetAttr`, one call carrying every attribute named: `acl`, `dacl` and `sacl` as `AttrChange.ACL`, by the parts §11.3 names, and `mode_set_masked` as `AttrChange.ModeMask` | |
 | `ACCESS` | `Access` | |
-| `CREATE` | `Create` | |
+| `CREATE` | `Create` | `acl`, `dacl` and `sacl` in its attributes are `CreateArgs.ACL`, and `mode_umask` is `CreateArgs.Umask` (§11.3) |
 | `LINK`, `REMOVE`, `RENAME` | `Link`, `Unlink`, `Rename` | `change_info4` from the `WCC` |
 | `READDIR` | `ReadDir` (and `StatFS` once per share its entries name, for a filesystem attribute, and for a share root's `mounted_on_fileid`) | |
 | `READLINK` | `GetAttr` | |
-| `OPEN` | `Open` | create, claim types and reclaim are `OpenRequest` fields ([RFC 17 §2.2](rfc-17-vfs.md#2.2%20Who%20owns%20open%20state%20and%20locks)); `OPEN4_RESULT_CONFIRM` is `OpenResult.Confirm`; an NFSv4.0 `OPEN` reads `Record` first, as `RENEW` does |
+| `OPEN` | `Open` | create, claim types and reclaim are `OpenRequest` fields ([RFC 17 §2.2](rfc-17-vfs.md#2.2%20Who%20owns%20open%20state%20and%20locks)); `OPEN4_RESULT_CONFIRM` is `OpenResult.Confirm`; an NFSv4.0 `OPEN` reads `Record` first, as `RENEW` does; a create's `acl`, `dacl`, `sacl` and `mode_umask` are its `CreateArgs.ACL` and `Umask` (§11.3) |
 | `OPEN_CONFIRM` | `ConfirmOpen` | NFSv4.0; the reply's stateid carries the seqid it returns |
 | `OPEN_DOWNGRADE` | `Downgrade` | the reply's stateid carries the seqid it returns |
 | `CLOSE` | `Close` | |

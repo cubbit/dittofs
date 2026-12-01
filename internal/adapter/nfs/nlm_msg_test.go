@@ -399,7 +399,8 @@ func TestWhileDrainingUnlockMsgRunsAndLockMsgDoesNot(t *testing.T) {
 }
 
 // A TEST_MSG datagram is answered over UDP, and its TEST_RES reaches the
-// host's NLM service over TCP from the floating address (R10).
+// host's NLM service over TCP from the floating address, carrying the
+// unknown host's TEST answer, NLM4_GRANTED on a file no one locks.
 func TestATestMsgDatagramGetsItsResultOverTCP(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.udpHost(t, addrA, "hostA")
@@ -408,7 +409,7 @@ func TestATestMsgDatagramGetsItsResultOverTCP(t *testing.T) {
 	a.msg(t, nlmTestMsg, a.testMsgArgs("udp1", lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 1}))
 	got := awaitResult(t, ha, nlmTestRes)
 	fromFloating(t, got)
-	if want := append(opaque([]byte("udp1")), words(nlmGrace)...); !bytes.Equal(got.Args, want) {
+	if want := append(opaque([]byte("udp1")), words(nlmGranted)...); !bytes.Equal(got.Args, want) {
 		t.Errorf("TEST_RES carried %x, want %x, an unknown host's TEST answer", got.Args, want)
 	}
 }
