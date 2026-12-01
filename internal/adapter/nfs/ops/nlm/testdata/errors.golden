@@ -93,4 +93,3 @@ nlm: a range past the last byte, 2^64-1 -> NLM4_FBIG -> nlm: a range past the la
 nlm: an owner handle past 1,020 bytes -> NLM4_FAILED
 nlm: a share mode or access outside fsh4_mode or fsh4_access -> NLM4_FAILED
 nfs/wire: an NLM caller_name past 1,008 bytes -> NLM4_FAILED
-nlm: a host this node has not connected -> NLM4_DENIED_GRACE_PERIOD

@@ -836,8 +836,8 @@ ACL spelling, round trips and the owner fold; RFC 21 N16's audit half.
 - `translate`'s NFSv4 functions: entry types, rights, flags by name, the group flag, owner pairs
   folded, order kept; their round-trip property tests and fuzz target; the import test's case for
   `translate` reached from NFS (RFC 20's plan's ledger).
-- `acl`, `dacl`, `sacl`, `aclsupport`, read and written through `GetACL` and `SetACL`, the
-  system-security gate.
+- `acl`, `dacl`, `sacl`, `aclsupport`, read through `GetACL` by parts and written through
+  `SetAttr`'s and the create's ACL set (epic 6's D1), the system-security gate.
 - `mode` with `acl`, `mode_set_masked`, `mode_umask` at create.
 - `who` spellings and their parse through `Spell` and `Find`; `NFS4ERR_BADOWNER` and `NFS4ERR_INVAL`.
 - Loopback rows after S4; those where `Spell` and `Find` answer after S6a.

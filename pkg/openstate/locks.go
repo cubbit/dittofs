@@ -771,6 +771,9 @@ func (v locks) Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (Lock
 		})
 	})
 	out.raise(t, sink)
+	if err != nil {
+		t.dropIdle(ctx, who.Client) // a notice client's first lock refused leaves no record
+	}
 	return res, err
 }
 
@@ -1021,8 +1024,13 @@ func (v locks) TestLock(ctx context.Context, who Caller, f FileKey, o LockOwner,
 	if o.Client != who.Client {
 		return nil, ErrNotYours
 	}
-	if err := t.staleClient(ctx, who.Client); err != nil {
-		return nil, err
+	// A zero client is a caller that holds nothing: it needs no record, and
+	// meets every lock over r as another's, since none is held by client 0.
+	nobody := who.Client == 0
+	if !nobody {
+		if err := t.staleClient(ctx, who.Client); err != nil {
+			return nil, err
+		}
 	}
 	var held *Lock
 	err := t.step(f.ID, func(e *entry) error {
@@ -1031,8 +1039,10 @@ func (v locks) TestLock(ctx context.Context, who Caller, f FileKey, o LockOwner,
 		if _, err := t.admit(who, f.Shard, false); err != nil {
 			return err
 		}
-		if err := ownerOnSession(e, who, o); err != nil {
-			return err
+		if !nobody {
+			if err := ownerOnSession(e, who, o); err != nil {
+				return err
+			}
 		}
 		held = e.blocker(o, LockRange{ByteRange: r, Exclusive: exclusive}, len(e.waiters))
 		return nil
@@ -1183,7 +1193,7 @@ func (v locks) ReleaseLockOwner(ctx context.Context, who Caller, o LockOwner) er
 
 // dropIdle deletes client c's record once c holds nothing here, if a restart
 // notice is how a loss of its state reaches it: an NLM host's record goes with
-// its last lock, so the hosts a failover notifies are the ones holding
+// its last lock or open, or a first lock refused, so the hosts a failover notifies are the ones holding
 // something. c is then no longer current here, and its next call connects it
 // again. The check and the drop share the index lock, so no state is minted
 // for c between them: a lock asked for c once it is dropped is ErrStaleClient,
