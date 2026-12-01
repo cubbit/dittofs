@@ -8,7 +8,7 @@
 //
 // Usage:
 //
-//	go run ./pkg/carver/internal/carvetest/corpus/fetch <dir>
+//	go run ./pkg/carver/corpus/fetch <dir>
 package main
 
 import (
@@ -22,7 +22,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cubbit/dittofs/pkg/carver/internal/carvetest/corpus"
+	"github.com/cubbit/dittofs/pkg/carver/corpus"
 )
 
 func main() {
