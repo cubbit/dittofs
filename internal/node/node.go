@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/identity"
@@ -176,8 +177,8 @@ type Node struct {
 func New(cfg Config) (*Node, error) { return newNode(cfg, seams{}) }
 
 // seams is what only a test hands the node in place of its own: the API's
-// Authenticate and SigningKey, and the directory's and the domain
-// controllers' dialers. With no Authenticate, the API takes the node's
+// Authenticate and SigningKey, the directory's and the domain
+// controllers' dialers, and the adapters' DialClient. With no Authenticate, the API takes the node's
 // sign-in and, with no SigningKey, the access tokens' current key; a test's
 // Authenticate with no SigningKey leaves the API none. A nil dialer is the
 // production one.
@@ -186,6 +187,7 @@ type seams struct {
 	signingKey   func(context.Context) ([]byte, error)
 	directory    directory.Dialer
 	dc           netlogon.Dialer
+	dialClient   func(ctx context.Context, network string, from netip.Addr, to netip.AddrPort) (net.Conn, error)
 }
 
 // newNode is New with the seams in, which only a test sets.
@@ -373,7 +375,9 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	}
 	server := adapter.Server{Installation: inst.ID, Node: cfg.Bootstrap.Node.ID}
 	n.drains, n.endDrains = context.WithCancel(context.Background())
-	n.nfs, n.smb = newSlots(adapterDeps(n.fs, server, n.budgets, cfg.Metrics, cfg.Logger, n.watchdog), n.sidecars, addrs,
+	ad := adapterDeps(n.fs, server, n.budgets, cfg.Metrics, cfg.Logger, n.watchdog)
+	ad.DialClient = in.dialClient
+	n.nfs, n.smb = newSlots(ad, n.sidecars, addrs,
 		[]uint16{listenPort(cfg.Bootstrap.API.Listen[0]), listenPort(cfg.Bootstrap.Metrics.Listen)}, cfg.Clock, n.drains)
 	n.health.Add(&adapterConditions{n})
 	n.life.ready.Store(readyStarting)

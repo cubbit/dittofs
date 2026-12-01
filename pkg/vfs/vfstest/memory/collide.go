@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
 )
 
@@ -25,5 +26,6 @@ const (
 // and CollideB collide in its directories.
 func Colliding(t *testing.T) *Service {
 	t.Helper()
-	return over(t, kvstoretest.NewKeyedFS(t, memKV, CollideKey), nil)
+	var faults *kvtest.FaultKV
+	return over(t, kvstoretest.NewKeyedFS(t, faultKV(&faults), CollideKey), nil, faults)
 }
