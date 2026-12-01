@@ -2,7 +2,7 @@
 // 21 section 11).
 package v3
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go lookup.go access.go readlink.go read.go write.go create.go mkdir.go symlink.go mknod.go commit.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go table.go null.go types.go attrs.go getattr.go setattr.go lookup.go access.go readlink.go read.go write.go create.go mkdir.go symlink.go mknod.go commit.go fsstat.go fsinfo.go pathconf.go
 
 import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -75,7 +75,11 @@ func Table(h *Handlers) *core.OpTable {
 	commit := core.Row[commit3Args, commit3Res](procCommit, "COMMIT", core.NeedsNothing, h.commit,
 		core.Hooks[commit3Args]{Handle: func(a *commit3Args) (vfs.Handle, bool) { return a.File.handle() }})
 	commit.Role = core.RoleFlush
-	rows := []*core.Op{nullRow, getattr, setattr, lookup, access, readlink, read, write, create, mkdir, symlink, mknod, commit}
+	fsroot := core.Hooks[fsroot3Args]{Handle: func(a *fsroot3Args) (vfs.Handle, bool) { return a.Object.handle() }}
+	fsstat := core.Row[fsroot3Args, fsstat3Res](procFsstat, "FSSTAT", core.NeedsNothing, h.fsstat, fsroot)
+	fsinfo := core.Row[fsroot3Args, fsinfo3Res](procFsinfo, "FSINFO", core.NeedsNothing, h.fsinfo, fsroot)
+	pathconf := core.Row[fsroot3Args, pathconf3Res](procPathconf, "PATHCONF", core.NeedsNothing, h.pathconf, fsroot)
+	rows := []*core.Op{nullRow, getattr, setattr, lookup, access, readlink, read, write, create, mkdir, symlink, mknod, commit, fsstat, fsinfo, pathconf}
 	for _, r := range rows {
 		r.Versions = core.Range{First: wire.VersNFS3, Last: wire.VersNFS3}
 	}
