@@ -413,3 +413,48 @@ func TestSkippedReportsTheLastStep(t *testing.T) {
 		}
 	}
 }
+
+// restartsOf drives six crash steps through a run limited to limit restarts
+// and returns how many reached the journal and how many answered skipped.
+func restartsOf(t *testing.T, limit int) (crashed, skipped int) {
+	t.Helper()
+	s := &spy{played: newPlayed(t)}
+	r := StartRun(t.Context(), s, New(), false)
+	if limit > 0 {
+		r.LimitRestarts(limit)
+	}
+	for i := range 6 {
+		if err := r.Step(CrashStep(CrashLost, 0)); err != nil {
+			t.Fatalf("restart %d: %v", i, err)
+		}
+		if r.Skipped() {
+			skipped++
+		}
+		if err := r.Compare(); err != nil {
+			t.Fatalf("restart %d: model and journal out of step: %v", i, err)
+		}
+	}
+	return len(s.crashes()), skipped
+}
+
+// A run limited to three restarts restarts the journal for the first three
+// restart steps and skips the other three.
+func TestLimitRestartsSkipsTheRestartsPastTheLimit(t *testing.T) {
+	crashed, skipped := restartsOf(t, 3)
+	if crashed != 3 || skipped != 3 {
+		t.Fatalf("limit 3: %d restarts reached the journal and %d steps skipped, want 3 and 3", crashed, skipped)
+	}
+}
+
+// Without a limit every restart step restarts the journal.
+func TestRestartsAreUnlimitedByDefault(t *testing.T) {
+	crashed, skipped := restartsOf(t, 0)
+	if crashed != 6 || skipped != 0 {
+		t.Fatalf("no limit: %d restarts reached the journal and %d steps skipped, want 6 and 0", crashed, skipped)
+	}
+}
+
+// crashes returns the crash events the journal was asked for.
+func (s *spy) crashes() []string {
+	return slices.DeleteFunc(slices.Clone(s.events), func(e string) bool { return e != "crash" })
+}

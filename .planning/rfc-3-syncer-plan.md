@@ -585,8 +585,8 @@ the same three methods as the engine's `Clock`, declared beside its `Deps`.**
   ```
 
   RFC 4's `codec.Store.NewPut(name, nonce, pin, src)` builds `attempt`. The closure holds the put's measured
-  lengths and checksum across calls, drops them after `ErrCorrupt`, and hands the ranges and
-  census to the caller once a call succeeds (RFC 4 §4.3). `Small` already had this shape.
+  lengths and checksum across calls, drops them after `ErrCorrupt` unless they have already stored
+  the block, and hands the ranges and census to the caller once a call succeeds (RFC 4 §4.3). `Small` already had this shape.
 - The syncer then holds no put state at all: the former `Measure`, its lock, `Stored`, `Descriptor`
   and the mirrored value types and errors are gone from RFC 3 §1.3. Raw transfers become closures
   over RFC 4's calls too; `FetchRaw` keeps its resume and staging, driven by a `get(off)` closure.

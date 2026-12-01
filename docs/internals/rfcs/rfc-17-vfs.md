@@ -651,14 +651,16 @@ Signatures are indicative; the obligations are normative.
 Every type an adapter passes or receives is in `pkg/vfs`. Types the metadata
 store and open state define — `ClientID`, `OpenID`, `GrantID`, `WatchID`,
 `SessionRef`, `StateRef`, `OpenRef`, `RefKind`, `Seqs`, `ClientStatus`, `GraceRef`, `Revocation`, `RevokeReason`, `LockOwner`, `ByteRange`, `LockRange`, `Lock`, `LockedError`, `LockSequence`, `File`, `Attrs`, `ACL`,
-`Xattr`, `Principal`, `FilesystemInfo`, `Usage`, `Quota`, `CachingGrant`,
+`Xattr`, `Principal`, `Usage`, `Quota`, `CachingGrant`,
 `LockWaiter`, `ChangeMask`, `ShareID`, `FileType` — are re-declared there as aliases
 (`type File = metadata.File`), so an adapter imports one package and the
 import rule of [RFC 20 §2.3](rfc-20-adapters.md#2.3%20What%20an%20adapter%20may%20import)
 holds. `FileType`'s values are re-declared beside it as constants, `TypeRegular`,
 `TypeDirectory`, `TypeSymlink`, `TypeBlockDevice`, `TypeCharDevice`, `TypeFIFO`,
 `TypeSocket` and `TypeStream`, so an adapter names a `File`'s `Type` from
-`pkg/vfs` too.
+`pkg/vfs` too. `FilesystemInfo` and its `Capabilities` are the exception: `pkg/vfs`
+declares them as RFC 7's with one field each that the service computes and no
+store holds (below).
 
 | Type | What it is |
 | --- | --- |
@@ -668,6 +670,7 @@ holds. `FileType`'s values are re-declared beside it as constants, `TypeRegular`
 | `OpenRef` | RFC 14's, aliased: `{Kind RefKind; State StateRef; Open OpenID; Handle Handle}` ([RFC 14 §11.3](rfc-14-open-state.md#11.3%20Methods)). `Kind` is `Opened`, `Locked` (a lock state), `Delegated` or `Anonymous`; an NFS reference is its stateid, `State`, whose `Seq` is the seqid presented (zero: current; an older one is `StateError` `OldState`); an SMB one is its `OpenID`, its shard in `State.Shard`. It is the only place that seqid travels: `Seqs` carries the owner sequence numbers only. It names no client — the call's client is the one the adapter proved (`Call.Client`), or for a call marked `ByHolder` the one on the state it resolves to — and carries no identity: the call's `Identity` is compared with the principal the open was granted to, a lock state's open's for a `Locked` one (§3.1). `vfs.Anonymous(h)` builds an anonymous one, `vfs.Delegated(g, h)` one for I/O under a delegation |
 | `Target` | `{H Handle; Open *OpenRef}`: what a mutation acts on — the file for an attribute change, the directory for a name change — and, when set, the open the request came through, whose grant authorises it ([§4.6](#4.6%20One%20chokepoint)). `Open` is always an open of the file the change acts on — for a name change, the named entry's file, as an SMB rename or delete through its `FileId` sends — never an open of the directory in `H`; it is the `via` RFC 14's `CheckChange` takes, which refuses an open of any other file ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)) |
 | `Cursor` | where a listing resumes: the 63-bit digest of the last entry returned ([RFC 7 §3.5](rfc-7-namespace-metadata.md#3.5%20A%20cookie%20survives%20concurrent%20mutation)), zero to start |
+| `FilesystemInfo`, `Capabilities` | what `StatFS` answers: [RFC 7 §2.8](rfc-7-namespace-metadata.md#2.8%20A%20share%20is%20one%20filesystem)'s two types, each with one more field. `FilesystemInfo.MountedOn uint64` is the numeric file id of the pseudo-filesystem node at the share's path, the directory the share is mounted on, never the directory above it, which NFSv4 reports as the share root's `mounted_on_fileid` ([RFC 21 §7.4](rfc-21-nfs.md#7.4%20Pseudo-filesystem%2C%20SECINFO%20and%20locations)); for a handle inside a snapshot, which NFS serves as a filesystem of its own, it is the numeric id of the share's browse directory, which the snapshot's root reports as its `mounted_on_fileid` ([RFC 12 §2.5](rfc-12-snapshots.md#2.5%20Browsing%20a%20snapshot), [RFC 21 §7.1](rfc-21-nfs.md#7.1%20File%20handles)); it is zero in what `StatFS` answers for a pseudo directory, which is mounted on nothing. The service computes it from the pseudo-filesystem ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)) and the snapshot view, not from the `File`, which is the stored record. `Capabilities.UTF8Only bool` is true where the share holds no name that is not UTF-8: under the `windows` name rule, or on a case-insensitive share ([RFC 7 §3.8](rfc-7-namespace-metadata.md#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use), [RFC 7 §3.3](rfc-7-namespace-metadata.md#3.3%20Case)); false on a case-sensitive share under the `posix` rule. The service computes it from those two rules, so an adapter reads one bit and decides nothing ([RFC 21 §7.3](rfc-21-nfs.md#7.3%20Names)'s `fs_charset_cap`) |
 | `DirEntry`, `Page`, `EntryFields` | one listed entry — name, handle, its digest as cursor, and its `File` when asked; a page `{Entries []DirEntry; Next Cursor; EOF bool}`; which fields a listing fills |
 | `OpenRequest`, `OpenResult` | disposition, access, deny, the caching grant wanted, durability, delete on close, `Backup` (the open asks for backup or restore intent: it is marked privileged when the caller is privileged, [RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved), and otherwise opens unprivileged), `MaximumAllowed` in its access (SMB's `MAXIMUM_ALLOWED`, which the service resolves to `G`, with the open's privilege on a backup intent, [RFC 19 §3.4](rfc-19-authorization.md#3.4%20Maximal%20access%20and%20an%20open%27s%20grant)), `WantOpenID` and `GrantBelongsToOpen`, read from the call's `Caps` (below), create GUID and app instance, reclaim, the owner of opens and its sequence, a reconnect's match, a snapshot token, the parent and name it resolves through, `CreateArgs` for a create / the `OpenRef`, the `File`, `MaximalAccess`, the grant given, `Confirm` (the owner must confirm first, [RFC 14 §2.8](rfc-14-open-state.md#2.8%20Owner%20sequences)), `Created`, and the parent's `WCC` when it created |
 | `AttrChange` | `metadata.Attrs` plus `Guard *time.Time` (a ctime guard, [RFC 20 §2.4](rfc-20-adapters.md#2.4%20Protocol%20details%20that%20stay%20in%20the%20adapter); one that no longer holds is `ErrGuardFailed`, §4.3), `DeleteOnClose *bool` and `Suspend`, `Resume` time masks — the last two only through an open. `Attrs` sets the access or the modify time either to a time the caller gives (`WithAccess`, `WithModify`) or to the server's time (`WithAccessNow`, `WithModifyNow`, which set `AttrAccessNow` or `AttrModifyNow` beside `AttrAccess` or `AttrModify` and carry no time): the server's is the metadata store's clock when it applies the change, clamped one microsecond past the time the file holds ([RFC 7 §9.4](rfc-7-namespace-metadata.md#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)), never the adapter's clock |
@@ -1416,7 +1419,7 @@ func DecodeFileID(persistent uint64) (OpenRef, error)
 | `Handle` | a file, or a pseudo directory | the metadata store's handle codec ([RFC 7 §6.1](rfc-7-namespace-metadata.md#6.1%20A%20handle%20names%20a%20file%2C%20never%20a%20path)) | opaque: the share and the `FileID`, never a shard, path or name; a pseudo directory's is its own kind, a digest of the installation and the path | yes | the primary's resolve: `ErrStale` ([RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)) |
 | `Cursor` | where a listing resumes | RFC 7's entry digest ([RFC 7 §3.5](rfc-7-namespace-metadata.md#3.5%20A%20cookie%20survives%20concurrent%20mutation)) | 63 bits, top bit clear, 0–2 reserved; the cookie verifier is a constant of the share ([RFC 21 §7.2](rfc-21-nfs.md#7.2%20READDIR%20cookies%20and%20verifier)) | yes | the listing: a resume past a removed entry still resumes |
 | NFSv4 stateid | an open, lock state, delegation, layout or copy | RFC 14 ([RFC 14 §2.11](rfc-14-open-state.md#2.11%20State%20references)) | `seqid` 4 bytes; `other` 12: byte 0 the type tag (low 3 bits) and the grace instance's low 5 bits, bytes 1–3 the shard number, bytes 4–11 the record's 64 random bits ([RFC 21 §5.2](rfc-21-nfs.md#5.2%20Stateids)) | yes; lost state is told by the grace bits | the primary: `StateError` `StaleState` or `BadState` |
-| anonymous and special stateids | the anonymous open; the current stateid | the protocol | all zeros, all ones, NFSv4.1's current | — | the adapter resolves "current" within the compound; all ones is anonymous for `READ` only |
+| anonymous and special stateids | the anonymous open; the current stateid | the protocol | all zeros, all ones, NFSv4.1's current | — | the adapter resolves "current" within the compound; all ones is anonymous for `READ` and for a `SETATTR` that sets no size, and refused for `WRITE` and for a `SETATTR` that sets size ([RFC 21 §5.2](rfc-21-nfs.md#5.2%20Stateids)) |
 | SMB `FileId` | an open | RFC 14's `OpenID` | persistent half: the open's shard and its `OpenID` ([RFC 22 §6.1](rfc-22-smb.md#6.1%20Opening%20a%20file)); volatile half: the table entry of the node holding the connection, the adapter's alone | the persistent half yes; the volatile half no | the primary, for the persistent half; the adapter, for the volatile |
 | `ClientID` | a client | RFC 14, from the client record | 8 bytes, unique and never reused, not random ([RFC 21 §5.1](rfc-21-nfs.md#5.1%20Client%20ID%2C%20lease%20time%2C%20expiry)) | yes | the lease owner: `StaleClient` |
 | `SessionRef` | an SMB session | the node holding the session | (node, node epoch, session ID) ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) | no: a new session after a restart | — |
@@ -1568,14 +1571,15 @@ adapters' tables ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20
 
 | Error | Means | Kind |
 | --- | --- | --- |
-| `ErrNotFound`, `ErrExist`, `ErrNotEmpty`, `ErrNotDir`, `ErrIsDir` | the name or entry is not as the call needs | — |
+| `ErrNotFound`, `ErrExist`, `ErrNotEmpty` | the name or entry is not as the call needs | — |
+| `ErrNotDir`, `ErrIsDir` | the name, entry or file is not of the type the call needs: not a directory, or a directory | `*TypeError{Err; Symlink}` when the file is one a handle of the call names, or the file an `Open` opens, below; absent for any other entry met by name |
 | `ErrAccess` | the share grant, its client rules, or the file's mode or ACL refuse the caller; or the read-only marker refuses a write or a delete ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `*AccessError{Cause}`: `ReadOnly` when the read-only marker refused a delete; absent otherwise |
 | `ErrPerm` | refused whatever the caller's access: an immutable or append-only file ([RFC 7 §7.8](rfc-7-namespace-metadata.md#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)), or a change of owner, group or flags only a privileged caller or the owner may make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)) | — |
 | `ErrStale` | a handle to nothing, or of another share than the one asked ([RFC 7 §11.3](rfc-7-namespace-metadata.md#11.3%20Neutral%20errors)'s `ErrWrongShare`), or to a share being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | none |
 | `ErrReadOnly` | a mutation where only reading is admitted: a share or a client rule narrowed to read-only ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)), a snapshot ([RFC 12](rfc-12-snapshots.md)), the pseudo-filesystem, a journal whose filesystem turned read-only ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)) | — |
 | `ErrNameTooLong` | a name past the share's length limit ([RFC 7 §3.2](rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)), or an extended attribute's name past the store's bound for one (below); any other name the store refuses is `ErrInvalid` | — |
-| `ErrInvalid` | the arguments cannot be honoured as given: a name the store refuses, an overlapping copy or clone within one file, a clone longer than `clone_max_len`, a deny entry naming a well-known principal [RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)'s table lacks, an extended attribute's value past its bound (below) | `*InvalidError{Cause}`: `TooBig` for the last; absent otherwise |
-| `ErrGuardFailed` | a `SetAttr` whose ctime guard (`AttrChange.Guard`) no longer holds. It wraps `ErrInvalid`, so a table with no row of its own answers it as `ErrInvalid`, and one that tells the guard apart matches it ahead of `ErrInvalid`; a guarded `SetAttr` refused for any other cause, a size change of a file that is not regular say, is plain `ErrInvalid` | — |
+| `ErrInvalid` | the arguments cannot be honoured as given: a name the store refuses, an overlapping copy or clone within one file, a clone longer than `clone_max_len`, a deny entry naming a well-known principal [RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)'s table lacks, an extended attribute's value past its bound (below), a call on content (I/O, a size set, a copy, a clone, a lock) on a file that holds none and is no directory: a symbolic link, a device, a FIFO or a socket | `*InvalidError{Cause}`: `TooBig` for an extended attribute's value past its bound; `*TypeError{Err; Symlink}` for a call on content on such a file, below; absent otherwise |
+| `ErrGuardFailed` | a `SetAttr` whose ctime guard (`AttrChange.Guard`) no longer holds. It wraps `ErrInvalid`, so a table with no row of its own answers it as `ErrInvalid`, and one that tells the guard apart matches it ahead of `ErrInvalid`; a guarded `SetAttr` refused for any other cause, a size change of a file that is not regular say, is `ErrInvalid` (a `TypeError` for that one, as above) | — |
 | `ErrNoSpace` | a permanent capacity refusal: no space comes without operator action ([RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s second row), including bytes held unread after a failed bounded retry; or a new extended attribute on a file already holding as many as its bound allows (below); answered at once | — |
 | `ErrQuota` | a logical quota refused; answered at once | `*QuotaError{Scope}`: `QuotaShare`, `QuotaProject`, `QuotaUser`, `QuotaGroup`, the first exceeded in that order — four, though adapters map only two classes, because the metric label and the refusal's message name the scope |
 | `ErrLocked` | a byte-range lock others hold conflicts | `*LockedError{Holder}`, RFC 14's aliased ([RFC 14 §2.3](rfc-14-open-state.md#2.3%20Lock)): `Holder` is the conflicting `Lock`, its range and its owner, which a protocol's denial reports. Of who holds it, it carries only the owner's `Client` and `Name`, which an NFSv4 `LOCK4denied` and an NLM `holder` return in a denial anyway; never the holder's principal |
@@ -1664,14 +1668,43 @@ const (
 // Grace is ErrGrace's typed value.
 type Grace struct {
 	Until time.Time // when the shard's grace ends; a bound, not a kind, so not compared
-}```
+}
+
+// TypeError is the typed value of ErrNotDir, ErrIsDir and ErrInvalid when a call
+// is refused for the type of a file one of its handles names, or of the file an
+// Open opens.
+type TypeError struct {
+	Err     error // ErrNotDir, ErrIsDir or ErrInvalid: the sentinel it matches
+	Symlink bool  // that file is a symbolic link
+}
+```
+
+**A refusal for a file's type names the file's type where a protocol needs
+it.** When `ErrNotDir`, `ErrIsDir` or `ErrInvalid` refuses a call because of
+the type of a file one of the call's handles names, the service **MUST**
+return it as a `TypeError`, its `Symlink` set when that file is a symbolic
+link, at every site that refuses so, among them `Lookup`, `ReadDir`, `Create`, `Link`,
+`Unlink`, `Rmdir`, `Rename` and `Watch` on a handle that is no directory;
+`Open`, `Read`, `Write`, `Commit`, `Deallocate`, `Seek`, a size set through
+`SetAttr`, `Copy`, `Clone`, `Lock` and `TestLock` on a directory or on a file
+that holds no content. The file an `Open` opens is the call's subject, not an
+entry met on the way, so its refusal carries a `TypeError` whether a handle
+names it or the `OpenRequest`'s parent and name reach it. Any other refusal for
+an entry met by name, such as a rename of a directory over a file, names no
+handle's file and carries none. A protocol with a status of its own for a symbolic link, or for a file of
+a type the operation cannot act on, maps it from the error alone
+([RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors)), so no adapter reads a file's
+type to choose a status; one with no such status maps the sentinel, which a
+`TypeError` matches. `vfs.Errors()` returns one value of each kind that can
+occur: `ErrNotDir` and `ErrInvalid` with `Symlink` set and clear, and `ErrIsDir`
+with it clear.
 
 Each typed error matches, under `errors.Is`, its sentinel and any value of its
 own type with the same kind, so an adapter's error table
 ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)) can name a kind
-rather than only its sentinel. The kind of an `AccessError`, `QuotaError`,
-`StateError` or `CrossError` is every field it has, so a field added later
-joins it; a `Delay`'s is its `Cause` and `Moved`, since `Until` is a bound,
+rather than only its sentinel; a `TypeError`'s sentinel is its `Err`. The kind
+of an `AccessError`, `QuotaError`, `StateError`, `CrossError` or `TypeError` is
+every field it has, so a field added later joins it; a `Delay`'s is its `Cause` and `Moved`, since `Until` is a bound,
 not a kind, and is not compared. A `Grace` has no kind: `Until` is its only
 field, so every `Grace` matches `ErrGrace` and any other `Grace`. A zero kind matches only another zero one.
 
@@ -1972,8 +2005,19 @@ every node builds it from `ShareIndex.List`, and must build the
 same one, because a client moved between nodes presents the handles it already
 holds. A pseudo directory lists only the components that lead to a share the
 caller would be admitted to. Its handles, numeric ids, `fsid`, change attribute
-and mount crossings are [RFC 21 §7.4](rfc-21-nfs.md#7.4%20Pseudo-filesystem%2C%20SECINFO%20and%20locations)'s;
-the service computes them and returns them in the `File` it answers with.
+and mount crossings are [RFC 21 §7.4](rfc-21-nfs.md#7.4%20Pseudo-filesystem%2C%20SECINFO%20and%20locations)'s,
+and the service computes them all. A pseudo directory's handle, numeric id,
+`fsid` and change attribute come back in the `File` it answers with, whose
+`Subdirs` counts only the children the caller would be admitted to, as its
+listing shows them, so a link count never reveals a share the caller cannot
+see. A share root's mount crossing, the
+numeric id of the node the share is mounted on, comes back in the
+`FilesystemInfo` that `StatFS` answers for the share (`MountedOn`, §3.0), since
+`File` is the store's record, aliased, and no record holds the crossing. `StatFS` of
+a pseudo directory answers the installation's fixed capabilities:
+case-sensitive and case-preserving, 255-byte names, `UTF8Only`, and a time
+granularity of 1 ns, so a pseudo directory reports a filesystem's attributes
+as a share does.
 
 **Share enumeration** — SMB `NetShareEnumAll` and `NetShareGetInfo`, NFS
 `showmount -e` — is `ListShares`: the shares whose policy is not hidden and to
@@ -2863,6 +2907,18 @@ when done.
 entry's primary joins the overlay. A directory walk is the client's: the service resolves one name per
 call and never follows a symlink — the client does
 ([RFC 22 §12.4](rfc-22-smb.md#12.4%20Reparse%20points)).
+
+**`..` at a share's root** answers, for a call whose `Caps` has `SeesPseudoFS`
+(§3.0), the pseudo directory the share is mounted in, and for any other call
+the share's root itself. That pseudo directory is never another share's
+mount: no share's path is an ancestor of another's
+([RFC 16 §2.3.1](rfc-16-metadata-store.md#2.3.1%20Share%20names%2C%20paths%20and%20state),
+[RFC 7 §2.8](rfc-7-namespace-metadata.md#2.8%20A%20share%20is%20one%20filesystem)),
+so the answer is always a pseudo directory's handle and `File`, and no
+enclosing share is crossed into. `..` at the pseudo-root, the top of the
+pseudo-filesystem, is `ErrNotFound` for a call whose `Caps` has
+`SeesPseudoFS`, as NFSv4's `LOOKUPP` at the top of a server's namespace is
+answered.
 
 ```go
 func (s *Filesystem) Lookup(ctx context.Context, call Call, dir Handle, name []byte) (Handle, File, error) {

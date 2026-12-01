@@ -57,6 +57,49 @@ const (
 	// dropped, with its removal markers, and a later call claims the files
 	// afresh. A forget the headroom refuses does nothing.
 	OpForget
+	// OpReserve reserves Off record bytes for Len writes through the share's
+	// handle, after closing the reservation the run holds, if it holds one.
+	OpReserve
+	// OpReservationWrite writes Len bytes, made from Byte, at Off of the file
+	// through the reservation the run holds, whatever share the step names:
+	// the reservation is its handle's. It does nothing when none was ever
+	// reserved.
+	OpReservationWrite
+	// OpReservationClose closes the reservation the run holds, which a closed
+	// or dropped one refuses, and does nothing when none was ever reserved.
+	OpReservationClose
+
+	// OpClone clones into Len bytes at Off of the file: it stops holding them
+	// and leaves a marker keeping the spec of the clone, whose source and
+	// source offset the runner fixes.
+	OpClone
+
+	// OpDraw draws a version from the journal, which appends nothing.
+	OpDraw
+	// OpSetVersionLimit sets the version limit Off above the highest version
+	// the journal has issued: a mark relative to the run, as versions grow
+	// without bound. An Off of zero sets it at that version, where every
+	// draw is refused.
+	OpSetVersionLimit
+
+	// OpMarksRecorded has the caller record sync marks durably, as Pick says:
+	// by its remainder over three, nothing at this step (the recorded set only
+	// grows, so an earlier recording stands), the marks of the last sync that
+	// returned any, or the marks of the one before it, which the run's later
+	// writes have outgrown. A crash or reopen then opens the journal with the
+	// marks recorded so far.
+	OpMarksRecorded
+
+	// OpSince reads Since of the step's file through the step's share, from
+	// the version Pick scales the highest version seen to, and demands what
+	// it yields match the model.
+	OpSince
+	// OpExtents reads Extents of the step's file and demands the model's.
+	OpExtents
+	// OpFiles reads the share's Files and demands the model's.
+	OpFiles
+	// OpDirtyFiles reads the share's DirtyFiles and demands the model's set.
+	OpDirtyFiles
 
 	opEnd
 )
@@ -65,6 +108,9 @@ var opNames = [...]string{
 	OpWrite: "write", OpSync: "sync", OpRead: "read", OpFill: "fill", OpStaleFill: "stalefill",
 	OpOffload: "offload", OpRelease: "release", OpTruncate: "truncate", OpDeallocate: "deallocate",
 	OpDelete: "delete", OpSettle: "settle", OpRepack: "repack", OpCrash: "crash", OpReopen: "reopen", OpForget: "forget",
+	OpReserve: "reserve", OpReservationWrite: "reservation_write", OpReservationClose: "reservation_close", OpClone: "clone",
+	OpDraw: "draw", OpSetVersionLimit: "set_version_limit", OpMarksRecorded: "marks_recorded",
+	OpSince: "since", OpExtents: "extents", OpFiles: "files", OpDirtyFiles: "dirty_files",
 }
 
 func (o Op) String() string {

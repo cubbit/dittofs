@@ -1665,7 +1665,9 @@ off the host:
 - in a key file whose **off-host escrow was verified** as a required setup step:
   the operator stores a copy off the host and hands it back once, and the
   provider checks that the copy unwraps a test record and matches the
-  fingerprint. Until that check has passed, creating an encrypting namespace, or
+  fingerprint. The copy is the key file's own bytes, so it records the same KDF
+  cost as the key file, and a copy at another cost is refused before its KDF
+  runs. Until that check has passed, creating an encrypting namespace, or
   a backup policy for any namespace of the configuration, is refused
   (`ErrNotEscrowed`), naming the key.
 
@@ -2197,7 +2199,7 @@ Descriptive, for the refactor.
 | D7 | No transform error crosses the codec (T8) | encryption and compression errors reach callers as their own types |
 | D8 | The hash is checked once, in the codec (T6) | each consumer re-hashes; relocation does not |
 | D9 | A chain that cannot be built stops the store (T5) | the offload finds its encryptor by type assertion, and a missing one writes unencrypted bodies |
-| D10 | A key failure is the remote being unavailable, and recovers ([Appendix B.4](#B.4%20Losing%20a%20key%20loses%20the%20data)) | a provider failure at start fails the share's whole block store, journal included; a retired key that fails to load is logged and skipped, with no health condition |
+| D10 | A key failure is the remote being unavailable, and recovers ([Appendix B.4](#B.4%20Losing%20a%20key%20loses%20the%20data)) | a provider failure at start fails the share's whole block store, journal included; a retired key that fails to load is logged and skipped, with no health condition, unless the key has the wrong shape or the answer names another UID, which fails the start |
 | D11 | Material lost for good is told apart and makes a chunk Lost ([§2.7](#2.7%20Failures)) | no such outcome exists |
 | D12 | Retirement relocates through a census ([§5.3](#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) | no census is recorded |
 | D13 | Encoding is deterministic within a put attempt and pinned by encoder fixtures, and the chain ID is in the block name ([§2.1](#2.1%20A%20transform%20acts%20on%20one%20chunk), [§2.8](#2.8%20The%20chain%20ID)) | a random data key per chunk (D5), so re-encoding one block for a retry writes different bytes, and no fixture pins an encoder |

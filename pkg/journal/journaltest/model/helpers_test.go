@@ -100,11 +100,22 @@ func markers(t *testing.T, m *Model, id journal.FileID, from journal.Version) []
 	var out []journal.Change
 	for _, r := range m.current(id).markers {
 		if r.ver.Compare(from) > 0 {
-			out = append(out, journal.Change{Kind: changeKind(r.kind), Extent: r.ext, Version: r.ver})
+			out = append(out, markerChange(r))
 		}
 	}
 	slices.SortStableFunc(out, func(a, b journal.Change) int { return a.Version.Compare(b.Version) })
 	return out
+}
+
+// markerChange is the change Since names a removal marker by: a clone
+// target's carries its spec.
+func markerChange(r *record) journal.Change {
+	c := journal.Change{Kind: changeKind(r.kind), Extent: r.ext, Version: r.ver}
+	if r.kind == kindCloneTarget {
+		spec := r.clone
+		c.Clone = &spec
+	}
+	return c
 }
 
 // String prints a span as [off,end) v1, with "offloaded" when its bit is set.

@@ -56,7 +56,8 @@ returns. `codec.Store` becomes the one production implementation of RFC 3's `Sto
 - `(*Put).Attempt` checks every chunk against its hash and the name against its inputs, encodes
   under the pinned chain, takes body lengths from the chain's declarations or from a measuring
   pass, sends the checksum the store's `Checksum` names before the first byte, keeps its plan
-  across its tries and drops it after `ErrCorrupt`, and is safe when two of its tries overlap;
+  across its tries and drops it after `ErrCorrupt` unless it has stored the block, and is safe
+  when two of its tries overlap;
 - `codec.Store.Get` returns only chunks verified against their plaintext hash, recomputes a
   whole block's name from its header before yielding a chunk, and reports a recorded range the
   store rejects as `ErrMalformed`;
@@ -197,8 +198,8 @@ whose.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R25 | The size, and a checksum when the store needs one, come before the first byte: when every transform declares its length and the store's `Checksum` is None, lengths come from the declarations; otherwise a measuring pass encodes each chunk, keeps its length and checksum, and discards the bytes | MUST | §4.3, §4.1 (`Checksum`) | T6.2, T6.4 |
-| R26 | The checksum covers the header: a CRC32C is taken per body and joined to the header's; an MD5 needs a second measuring pass when the lengths also had to be measured. Under every transform configuration, bytes, header and checksum are identical whether the lengths were declared or measured, and the declared size equals the bytes streamed | MUST | §4.3, §7.3 (declared-and-measured row) | T6.4, T6.5 |
-| R27 | A `Put` keeps its measured lengths and checksum across its `Attempt`s, so a retry reads `src` once, only to send; an `Attempt` ending in `ErrCorrupt` drops them, so the next measures again | MUST | §4.3, §7.3 (`codec.Store` row) | T6.4 |
+| R26 | The checksum covers the header: a CRC32C is taken per body and joined to the header's; an MD5 needs a pass of its own over the header and the bodies once every length is known, whether the lengths were declared or measured, so the first try of an MD5 put reads the block three times: to plan, to take the MD5, and to send. Under every transform configuration, bytes, header and checksum are identical whether the lengths were declared or measured, and the declared size equals the bytes streamed | MUST | §4.3, §7.3 (declared-and-measured row) | T6.4, T6.5 |
+| R27 | A `Put` keeps its measured lengths and checksum across its `Attempt`s, so a retry reads `src` once, only to send; an `Attempt` ending in `ErrCorrupt` drops them, unless the plan has already stored the block, so the next measures again | MUST | §4.3, §7.3 (`codec.Store` row) | T6.4 |
 | R28 | Every `Attempt` of one `Put` sends the same plan and the same bytes, so one name stays one byte sequence | invariant | §4.3, §6 R13 (its codec part) | T6.4 |
 | R29 | Two `Attempt`s of one `Put` may overlap, and are safe when they do: no race under `-race` | MUST | §4.3, §7.3 (`codec.Store` row) | T6.4 |
 | R30 | An `Attempt` whose `ctx` ends drops its chunk buffers before it returns | MUST | §4.3, §7.3 (`codec.Store` row) | T6.2 |
@@ -313,11 +314,13 @@ above by the row named in its `Source`.
   spent in `Encode`, `Decode` and the hashes for one call, excluding the store's I/O, with
   `time.Since`, since nothing asserts the value.
 - **D8. One plan per `Put`, behind a one-slot channel.** An `Attempt` takes the slot with its
-  `ctx`, measures when no plan is held, installs the plan and releases the slot before sending,
-  so an overlapping `Attempt` waits for the measurement rather than repeating it, and gives up
+  `ctx`, measures when no plan is held, installs the plan, or keeps a stored plan put back meanwhile,
+  and releases the slot before sending, so an overlapping `Attempt` waits for the measurement rather than repeating it, and gives up
   when its `ctx` ends, which a mutex cannot. An `Attempt` ending in `ErrCorrupt` drops the plan
   only if the held `*plan` is still the one it sent, so a slow try cannot drop the plan a later try
-  measured. The marker sits at the drop. Each `Attempt` ranges `src` itself, relying on RFC 4
+  measured, and only if that plan has stored nothing: a plan whose bytes the store took and
+  checked is right, so an older try's corruption in transit does not cost the next try a
+  measuring pass (the user's ruling of 2026-11-30). The marker sits at the drop. Each `Attempt` ranges `src` itself, relying on RFC 4
   §4.3's "each range over `src` yields the block's chunks again from the first" together with its
   rule that two `Attempt`s may overlap. Prior art: `singleflight`'s one call per key (read the
   code), without its shared error.
@@ -357,11 +360,14 @@ pkg/remote/codec/
   format.go           T6.1  D1's layout: header encode and parse, the bounds, MaxHeaderLen
   format_test.go      T6.1  the layout table, every refusal, FuzzHeader with its seeds
   export_test.go      T6.1  the allocator hook (D13); T6.2 the chunk-buffer count; T6.4 the
-                            pause in the measuring pass
+                            pauses as a plan starts, holding the slot, and as an Attempt
+                            starts to wait for it
   codec.go            T6.2  New's refusals and logger, writeVersion (D9); T6.3 Health
   put.go              T6.2  NewPut, the plan, Attempt, Stored; T6.4 the measuring passes,
                             the checksum, the plan across Attempts (D8)
   put_test.go         T6.2, T6.4
+  measure_test.go     T6.4  the measuring passes in each checksum mode, the plan across
+                            Attempts, the faulty store's held, flipped and failed puts
   support_test.go     T6.2  the test name and chunk-ID functions and their golden check, the
                             pass-through wrappers (D11)
   get.go              T6.3  Get, whole and ranged; the verification and its kinds
@@ -523,10 +529,10 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   built first, while the RFC 5 plan's epic 4 is awaited. `put.go`: the measuring pass (each chunk
   encoded, its length and per-body CRC32C kept, its bytes discarded, its descriptors collected
   into the census), run when a `LengthOf` is unknown or `Checksum` is not None; the CRC32C sum as
-  the header's CRC combined with each body's; the MD5 sum over the header and the bodies, a second
-  measuring pass when the lengths were measured; the plan kept across `Attempt`s, behind D8's
-  slot, and dropped after `ErrCorrupt`; `MeasuringPass` once per plan measured (D7); the CPU token
-  on every pass. `export_test.go`'s pause inside the measuring pass, set per instance. Consumed by
+  the header's CRC combined with each body's; the MD5 sum over the header and the bodies, in a pass
+  of its own once every length is known, declared or measured; the plan kept across `Attempt`s, behind D8's
+  slot, and dropped after `ErrCorrupt` unless it has already stored the block; `MeasuringPass` once per plan measured (D7); the CPU token
+  on every pass. `export_test.go`'s pauses as a plan starts, holding the slot, and as an `Attempt` starts to wait for it, set per instance. Consumed by
   T6.5 and T6.8.
 - **Acceptance criteria:**
   - For any split of any byte string into a prefix and a suffix, the combine of their CRC32Cs
@@ -534,7 +540,7 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   - In modes None, CRC32C and MD5 of the in-memory store, under the empty chain and zstd, a
     block is stored and the store's own check of the sum passes (R25, R26).
   - A second `Attempt` ranges `src` once; after an `Attempt` ending in `ErrCorrupt` the next
-    measures again (R27).
+    measures again, unless the plan has already stored the block (R27).
   - Two `Attempt`s of one `Put` overlap under `-race` with no race reported, and both send
     identical bytes (R28, R29).
 - **Tests:** the combine: a property test over seeded random strings and every split point of
@@ -544,15 +550,18 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   so a stored block proves the sum (catches a checksum that omits the header or combines in the
   wrong order, R26). D11's pass-through counter over the test's chunk iterator counts the ranges:
   declared path in mode None, 2 then 1 on the next `Attempt`; zstd in mode None, 2 then 1; zstd in
-  mode MD5, 3 then 1 (catches a plan not kept, or MD5's second pass skipped, R25, R27). A fault
+  mode MD5, and the declared path in mode MD5, 3 then 1 (catches a plan not kept, or MD5's second pass skipped, R25, R27). A fault
   wrapper (kind 3) that flips a byte of the first put's body: `ErrCorrupt`, then the next
   `Attempt` measures again, shown by the `Recorder` sink's second `MeasuringPass` (catches a plan
-  kept after corruption, R27, R38). The pause hook holds the first `Attempt` inside its measuring
-  pass while a second starts: one `MeasuringPass` recorded, and a pass-through wrapper recording
+  kept after corruption, R27, R38). The pause hook holds the first `Attempt` as its plan starts,
+  holding the slot, while a second starts: one `MeasuringPass` recorded, and a pass-through wrapper recording
   each put's body shows both bodies equal (catches two measurements racing to install, R28, R29).
   A first `Attempt` paused after it sent, a second that drops nothing and stores, then the first
   ending in `ErrCorrupt` from a fault wrapper: a third `Attempt` does not measure (catches a drop
-  that removes a plan it did not send, D8). D11's token recorder shows one acquire per chunk on
+  of a plan that stored the block, D8). A first `Attempt` paused after it sent, a second ending in
+  `ErrCorrupt` that drops the plan, a third that measures again and stores, then the first ending
+  in `ErrCorrupt`: a fourth `Attempt` does not measure (catches a drop that removes a plan it did
+  not send, D8). D11's token recorder shows one acquire per chunk on
   each measuring pass (R34). A second `Attempt` whose `src` yields another chunk than the plan
   holds: `ErrInvalid` as the body reader's error, and the in-memory store holds no object for the
   name (catches a retry that trusts its kept plan, R33).

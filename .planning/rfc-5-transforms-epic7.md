@@ -302,9 +302,8 @@ exposure is and binds no code here. B.4's rows past the first two are E6's and E
   offers no bytes for a KMIP `storage` key either. RFC 13 names a KMIP key by its `KeyUID`; an entry of E6's
   `Deps.StorageKeys` holds it as its `ID`, with a zero fingerprint, when the `storage` key is a KMIP
   key, and E6's own ID and fingerprint check skips kind `0x02` (its D15). The custody refuses a
-  primary version whose UID equals any entry's `ID`, in the
-  primary-version read, so every wrap and E8's reads at open and on the ticker refuse it (R15),
-  and the check has one site. It compares the UID alone, not the endpoint, since two spellings of
+  UID that equals any entry's `ID` at three sites: the primary-version read, so every wrap and
+  E8's reads at open and on the ticker refuse it (R15); the unwrap; and the state read. It compares the UID alone, not the endpoint, since two spellings of
   one endpoint would otherwise let the `storage` key through; two servers whose keys happen to
   share a UID are refused, visibly, and the operator names another key. A `decision:` marker at
   the comparison says so, to be narrowed to endpoint and UID if KMIP servers ever report a stable
@@ -454,14 +453,14 @@ docs/internals/rfcs/rfc-5-transforms.md  T7.2  §8.3's suites line names the two
         Key        string        // the KMIP Name of the master key (D3)
         ClientCert string        // path to the client certificate's PEM
         ClientKey  []byte        // the client key's PEM, resolved from remote.kmip_client_key (D9)
-        ServerCA   string        // path to the server CA's PEM; empty: the system roots
+        ServerCA   string        // path to the server CA's PEM; required
         Timeout    time.Duration // 0: internal/kmip's default
     }
     ```
     E6's `Config` gains `KMIP KMIPConfig`, and `New` builds the key-service custody when its
     `Endpoint` is set and refuses a configuration naming both a key file and a key service; E6's
     `storage`-key check skips kind `0x02`, whose check is D8's. The custody refuses a `KMIPConfig`
-    missing its endpoint, key or certificate, as `pkg/keyprovider` does, and dials nothing at
+    missing its endpoint, key, certificate or server CA, as `pkg/keyprovider` does, and dials nothing at
     construction; E6's `Open(ctx, ns)` dials it as it unwraps each current record. Consumed by the
     content wiring and by E9's `materials` row, which fills it.
   - `reconfigure(ctx context.Context, cfg KMIPConfig) error` on the KMIP custody, the KMIP part of E6's

@@ -20,10 +20,10 @@ func TestShrinkKeepsOnlyWhatTheFailureNeeds(t *testing.T) {
 	steps := Generate(3, 200)
 	steps[40] = Step{Op: OpDelete, File: 2}
 	steps[170] = Step{Op: OpTruncate, File: 2, Off: 9}
-	// It fails while a delete of file 2 comes before a truncate of it.
+	// It fails while a delete of file 2 comes before a truncate of it to 9.
 	fails := func(c []Step) bool {
 		i := slices.IndexFunc(c, func(s Step) bool { return s.Op == OpDelete && s.File == 2 })
-		return i >= 0 && slices.ContainsFunc(c[i:], func(s Step) bool { return s.Op == OpTruncate && s.File == 2 })
+		return i >= 0 && slices.ContainsFunc(c[i:], func(s Step) bool { return s.Op == OpTruncate && s.File == 2 && s.Off == 9 })
 	}
 	got := shrink(steps, fails, time.Now().Add(time.Minute))
 	want := []Step{{Op: OpDelete, File: 2}, {Op: OpTruncate, File: 2, Off: 9}}
