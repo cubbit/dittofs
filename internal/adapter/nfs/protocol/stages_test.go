@@ -219,7 +219,7 @@ func call(prog, vers uint32) []byte {
 }
 
 // probeCall is the upgrade probe: a NULL call whose credential carries the
-// AUTH_TLS pseudo flavour with an empty body (RFC 9289 section 3.1).
+// AUTH_TLS pseudo flavour with an empty body (RFC 9289 section 4.1).
 func probeCall() []byte {
 	return nullCall(wire.ProgNFS, 3, 0, wire.AuthTLS, nil, wire.AuthNone, nil, nil)
 }
@@ -555,7 +555,7 @@ func TestTheCredentials(t *testing.T) {
 
 	// The AUTH_TLS flavour is served as the probe alone: no other procedure
 	// carries it, its credential's body is empty alone, and only the
-	// connection's first record can ask (RFC 9289 section 3.1). The ask itself
+	// connection's first record can ask (RFC 21 section 2.2). The ask itself
 	// needs a live connection, which only the package's loopback tests drive;
 	// without one none of these carries a probe mark and each keeps the
 	// flavour's own refusal, AUTH_BADCRED, which these rows pin.
@@ -738,7 +738,7 @@ func TestTheNonCalls(t *testing.T) {
 
 	// A message that is not a call counts as a record read, so the probe
 	// behind it is not the connection's first record and never an upgrade:
-	// the probe rides the first record alone (RFC 9289 section 3.1). The
+	// the probe rides the first record alone (RFC 21 section 2.2). The
 	// first-record mark is set by hand, as NewConn sets it on a connection.
 	pin := stageOf(settings.VersionRange{Min: "3", Max: "4.2"})
 	pin.mode, pin.cfg, pin.readFirst = tlsOpportunistic, &tls.Config{}, true

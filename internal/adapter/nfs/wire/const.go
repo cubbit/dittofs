@@ -180,7 +180,7 @@ const (
 	AuthGSS uint32 = 6
 	// AuthTLS is AUTH_TLS, the pseudo flavour of the NFS over TLS probe: a
 	// client sends it on a NULL call to ask that the connection switch to
-	// TLS (RFC 9289 section 3.1).
+	// TLS (RFC 9289 section 4.1).
 	AuthTLS uint32 = 7
 
 	// AuthKrb5, AuthKrb5i and AuthKrb5p are the Kerberos V5 pseudo-flavours

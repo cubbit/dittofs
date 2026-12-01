@@ -1,4 +1,4 @@
-# The upgrade probe (RFC 9289 section 3.1): a NULL of the NFS program,
+# The upgrade probe (RFC 9289 section 4.1): a NULL of the NFS program,
 # version 3, whose credential is AUTH_TLS with no body and whose verifier is
 # AUTH_NONE with no body. The transaction ID is the client's next, 1 on a
 # fresh connection.

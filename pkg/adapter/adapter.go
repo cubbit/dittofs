@@ -16,14 +16,9 @@ import (
 )
 
 // Adapter is what the node moves through the adapter's states: configured,
-// serving, draining, stopped. One server type in the adapters' core implements
-// it for every protocol.
-//
-// decision: an interface with one implementation, against the rule that an
-// interface needs two, because only the two protocol constructors may import
-// the adapters' implementation under internal/adapter: the node, which drives
-// every adapter, names this contract rather than the server type. Withdraw it
-// if the node is ever allowed to import that implementation.
+// serving, draining, stopped. The adapters' core server implements it, SMB
+// returns it as it is, and NFS's adapter wraps it to load its TLS
+// certificates before a Reconfigure.
 type Adapter interface {
 	// Start moves configured to serving: every listener bound, or none, and
 	// the error names what failed. Start after Stop is refused: a stopped

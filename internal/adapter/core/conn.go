@@ -144,7 +144,8 @@ func (c *Conn) StartTLS(cfg *tls.Config) error {
 }
 
 // Established ends the handshake deadline: SMB at its first authenticated
-// session, NFS at its first routed call. It is idempotent, and the first call
+// session, NFS at its first routed call, and core itself where a TLS upgrade's
+// handshake succeeds. It is idempotent, and the first call
 // starts the idle deadline's watch (RFC 20 section 6.4) and moves
 // adapter_connections from handshake to established, once (§10.1).
 func (c *Conn) Established() {

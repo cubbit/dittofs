@@ -53,7 +53,7 @@ var (
 type header struct{ rec *resources.Buf }
 
 // probeHeader is the header of the upgrade probe, a NULL call whose AUTH_TLS
-// credential the stage's ask has answered (RFC 9289 section 3.1). A type of
+// credential the stage's ask has answered (RFC 9289 section 4.1). A type of
 // its own rather than a mark on header: the mark rides it to Route and Encode
 // all the same, and header stays one word, so handing either to core as a
 // core.Header allocates nothing.
@@ -74,9 +74,12 @@ const (
 	tlsRequire
 )
 
-// tlsModeOf is the mode a setting names, off for any name Validate would
-// refuse, so a snapshot no validator read serves in the clear rather than
-// closing every call.
+// decision: a mode name Validate would refuse is served as off. No such
+// name reaches a stage, because a snapshot always passed Validate, and a mode
+// whose certificate failed to load never reaches one either, because that
+// load refuses New and Reconfigure first. Overturned if a snapshot can reach
+// a stage without passing Validate or its load: an unknown name would then be
+// served in the clear instead of closing the connection.
 func tlsModeOf(mode string) tlsMode {
 	switch mode {
 	case "opportunistic":
@@ -143,7 +146,7 @@ type stage struct {
 // so no other offset is asked for.
 //
 // The connection's first record, alone, may be the upgrade probe: a NULL
-// call whose credential carries AUTH_TLS (RFC 9289 section 3.1). With a
+// call whose credential carries AUTH_TLS (RFC 9289 section 4.1). With a
 // configuration the stage asks its connection to upgrade, and on the ask's
 // success hands core the same record under a probeHeader, whose Route admits
 // it and whose Encode writes the STARTTLS verifier. A probe the ask cannot
@@ -168,13 +171,22 @@ func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 	// they were not. The probe alone passes, its whole purpose the upgrade.
 	// The upgrade is known from the connection itself, which only a handshake
 	// turned on: an ask whose call was refused after it was made is withdrawn
-	// and the connection reads on in plaintext, still refused here (RFC 20
-	// section 5.5). A stage with no connection is refused the same way:
-	// the mode is wired only beside one, so a missing connection means the
-	// wiring came apart, and what it must not do then is serve.
+	// and the connection reads on in plaintext, still refused here. Core
+	// counts the close of this refusal as a decode failure, though the error
+	// names the real cause. A stage with no connection is refused the same
+	// way: the mode is wired only beside one, so a missing connection means
+	// the wiring came apart, and what it must not do then is serve.
+	// Overturned if a supported client is shown to need a denied reply before
+	// the close to report the cause (RFC 21 section 2.2).
 	if s.mode == tlsRequire && (s.conn == nil || !s.conn.TLS()) && !probe {
 		return nil, errRequireTLS
 	}
+	// decision: under the opportunistic mode client_ca authenticates only
+	// the connections whose clients asked to upgrade, since the
+	// configuration enters no handshake until one does and a client that
+	// skips the probe is served in plaintext. Overturned if an operator
+	// needs naming a client CA to mean the require mode: then such a
+	// setting refuses to load under opportunistic.
 	if probe {
 		if ask := s.conn.StartTLS(s.cfg); ask != nil {
 			probe = false
@@ -310,8 +322,8 @@ func (s *stage) ReplyLen(h core.Header) int {
 // State; no other call's carries one. The connection's first routed call ends
 // its handshake deadline.
 //
-// The probe is judged instead of the flavour it carries (RFC 9289 sections
-// 3 and 4.1): an AUTH_TLS credential with an empty body and an empty
+// The probe is judged instead of the flavour it carries (RFC 9289 section
+// 4.1): an AUTH_TLS credential with an empty body and an empty
 // AUTH_NONE verifier, and the request it rides is served as an AUTH_NONE
 // NULL, whose row answers the accepted STARTTLS. Admission counts no
 // upgrade: the connection's own TLS state is the one thing the require
@@ -375,8 +387,10 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 	if compound && !s.served.minor(core.Version(minor)) {
 		return table, nil, core.ErrVersion
 	}
-	// The probe is not a served call: it leaves the established mark to the
-	// first call over the upgrade, which core counts at its own handoff.
+	// The probe is not a served call: the first routed call ends the
+	// deadline of a connection that never upgraded, and an upgraded one is
+	// established at core's own handoff, where this idempotent call lands
+	// on a connection already established.
 	if !probe && s.conn != nil && s.established.CompareAndSwap(false, true) {
 		s.conn.Established()
 	}
@@ -551,7 +565,7 @@ func (s *stage) build(
 
 // checkProbe judges the probe's own shapes: an AUTH_TLS credential whose body
 // is empty and a verifier of an empty AUTH_NONE, everything else answered as
-// the calls of a flavour not served are (RFC 9289 section 3.1).
+// the calls of a flavour not served are (RFC 9289 section 4.1).
 func checkProbe(c wire.Call) error {
 	if _, body := c.Credential(); len(body) != 0 {
 		return errAuthCred

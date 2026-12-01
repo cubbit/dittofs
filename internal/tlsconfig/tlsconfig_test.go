@@ -403,6 +403,117 @@ func TestABrokenPairKeepsTheLastGoodCertificate(t *testing.T) {
 	}
 }
 
+// A pair that recovers after a deletion reports a second deletion: the
+// recovery clears what was logged, so the node never serves the last good
+// certificate silently behind a failure of the same modification times.
+func TestAPairThatRecoveredReportsItsNextDeletion(t *testing.T) {
+	dir := t.TempDir()
+	first := generateCert(t, "first.example", false, nil)
+	certPath, keyPath := writeCertFiles(t, dir, first)
+
+	clk := newManualClock()
+	count := &errorCounter{}
+	r, err := NewCertReloader(certPath, keyPath, slog.New(count), clk)
+	if err != nil {
+		t.Fatalf("NewCertReloader: %v", err)
+	}
+
+	serve := func() {
+		t.Helper()
+		clk.AdvanceBy(1100 * time.Millisecond)
+		if _, err := r.GetCertificate(&tls.ClientHelloInfo{}); err != nil {
+			t.Fatalf("GetCertificate: %v", err)
+		}
+	}
+
+	if err := os.Remove(certPath); err != nil {
+		t.Fatalf("remove the certificate: %v", err)
+	}
+	serve()
+	if count.errors() != 1 {
+		t.Fatalf("the first deletion logged %d Error lines, want 1", count.errors())
+	}
+
+	second := generateCert(t, "second.example", false, nil)
+	if err := os.WriteFile(certPath, second.certPEM, 0o600); err != nil {
+		t.Fatalf("write the replacement certificate: %v", err)
+	}
+	if err := os.WriteFile(keyPath, second.keyPEM, 0o600); err != nil {
+		t.Fatalf("write the replacement key: %v", err)
+	}
+	later := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(certPath, later, later)
+	_ = os.Chtimes(keyPath, later, later)
+	serve()
+	if count.errors() != 1 {
+		t.Fatalf("the recovery logged %d Error lines in all, want 1", count.errors())
+	}
+
+	if err := os.Remove(certPath); err != nil {
+		t.Fatalf("remove the certificate again: %v", err)
+	}
+	serve()
+	if count.errors() != 2 {
+		t.Errorf("the second deletion made %d Error lines in all, want 2", count.errors())
+	}
+}
+
+// A client CA bundle that recovers after a deletion reports its next one, as
+// the pair does.
+func TestACABundleThatRecoveredReportsItsNextDeletion(t *testing.T) {
+	dir := t.TempDir()
+	server := generateCert(t, "localhost", false, nil)
+	certPath, keyPath := writeCertFiles(t, dir, server)
+	ca1 := generateCert(t, "ca-one", true, nil)
+	caPath := filepath.Join(dir, "ca.crt")
+	if err := os.WriteFile(caPath, ca1.certPEM, 0o600); err != nil {
+		t.Fatalf("write the client CA: %v", err)
+	}
+
+	clk := newManualClock()
+	count := &errorCounter{}
+	cfg, err := ServerConfig(
+		Config{CertFile: certPath, KeyFile: keyPath, ClientCA: caPath}, slog.New(count), clk,
+	)
+	if err != nil {
+		t.Fatalf("ServerConfig: %v", err)
+	}
+	serve := func() {
+		t.Helper()
+		clk.AdvanceBy(1100 * time.Millisecond)
+		if _, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{}); err != nil {
+			t.Fatalf("GetConfigForClient: %v", err)
+		}
+	}
+
+	if err := os.Remove(caPath); err != nil {
+		t.Fatalf("remove the client CA: %v", err)
+	}
+	serve()
+	if count.errors() != 1 {
+		t.Fatalf("the first deletion logged %d Error lines, want 1", count.errors())
+	}
+
+	ca2 := generateCert(t, "ca-two", true, nil)
+	if err := os.WriteFile(caPath, ca2.certPEM, 0o600); err != nil {
+		t.Fatalf("write the replacement client CA: %v", err)
+	}
+	later := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(caPath, later, later)
+	serve()
+	if count.errors() != 1 {
+		t.Fatalf("the recovery logged %d Error lines in all, want 1", count.errors())
+	}
+
+	if err := os.Remove(caPath); err != nil {
+		t.Fatalf("remove the client CA again: %v", err)
+	}
+	serve()
+	if count.errors() != 2 {
+		t.Errorf("the second deletion made %d Error lines in all, want 2", count.errors())
+	}
+}
+
 // A failing pair is reparsed at most once a second, and its failure is
 // reported once per modification time, so a truncated file a platform is
 // mid-copy into burns no parse on every handshake and logs no line on each.

@@ -653,7 +653,7 @@ func starttlsReply(xid uint32, body string) []byte {
 // StartTLS writes the probe's golden bytes before anything else: the probe
 // alone reaches the wire, and against the scripted peer, which answers a TLS
 // record with RPC bytes, the handshake that follows fails. What the row pins
-// is the record the peer read (RFC 9289 section 3.1).
+// is the record the peer read (RFC 9289 section 4.1).
 func TestStartTLSWritesTheGoldenProbe(t *testing.T) {
 	addr, got := peer(t, func(rec []byte) []byte {
 		return starttlsReply(binary.BigEndian.Uint32(rec), "STARTTLS")

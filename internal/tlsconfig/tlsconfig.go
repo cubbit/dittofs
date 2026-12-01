@@ -251,6 +251,13 @@ func (r *CertReloader) attempt() {
 
 	certMod, keyMod, err := r.reload()
 	if err == nil {
+		// A pair that loads clears what was reported, so a later failure
+		// at the same modification times, a second deletion among them, is
+		// reported again.
+		r.mu.Lock()
+		r.loggedSet = false
+		r.mu.Unlock()
+
 		return
 	}
 
@@ -391,7 +398,14 @@ func (r *CAReloader) refresh() {
 
 	if err := r.load(); err != nil {
 		r.report(err)
+
+		return
 	}
+
+	// A bundle that loads clears what was reported, as the pair's does.
+	r.mu.Lock()
+	r.loggedSet = false
+	r.mu.Unlock()
 }
 
 // report names a failed reload at Error once per the modification time the

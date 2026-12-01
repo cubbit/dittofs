@@ -64,6 +64,9 @@ type Server struct {
 	vfs     vfs.Service
 	notices vfs.Callbacks
 	tls     *tlsConfigs
+	// reconf holds Reconfigure's three steps together, so a second
+	// Reconfigure cannot prune what the first is still applying.
+	reconf sync.Mutex
 }
 
 // The adapter's own face is core's plus its notices and TLS loads.
@@ -119,6 +122,9 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The holder serves this setting from the start, so the first Reconfigure
+	// keeps its configuration as a later one keeps the replaced one's.
+	tls.cur = s.TLS
 	if s.TLS.Mode != "off" && cfg == nil {
 		return nil, fmt.Errorf("nfs: TLS mode %q loaded no configuration", s.TLS.Mode)
 	}
@@ -176,12 +182,23 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 // first: a pair that does not load is refused with the load's own error
 // before anything is applied, so a broken certificate never reaches a live
 // handshake and a failing load never drops a serving server (RFC 20
-// sections 3.4 and 3.6); what the old setting named is pruned after the move.
+// sections 3.4 and 3.6). The move that replaces a setting keeps its
+// configuration one move longer, since a connection accepted on that
+// snapshot reads it while the move runs, and the three steps hold one lock,
+// so overlapping moves prune nothing the other is still applying.
 func (s *Server) Reconfigure(ctx context.Context, next settings.Settings) error {
 	n, ok := next.(settings.NFS)
 	if !ok {
-		return fmt.Errorf("nfs: reconfigure: another protocol's settings")
+		// core answers a nil value and every other shape itself, with its
+		// own causes: what it was not built with, and the other protocol's
+		// settings.
+		return s.Server.Reconfigure(ctx, next)
 	}
+	if err := n.Validate(); err != nil {
+		return fmt.Errorf("nfs: reconfigure: %w", err)
+	}
+	s.reconf.Lock()
+	defer s.reconf.Unlock()
 	if _, err := s.tls.load(n.TLS); err != nil {
 		return err
 	}
@@ -200,14 +217,17 @@ func (s *Server) Reconfigure(ctx context.Context, next settings.Settings) error 
 // tlsConfigs is the holder of one configuration per TLS setting the adapter
 // loaded: New and Reconfigure load through it, and each connection's stage
 // reads the configuration its own snapshot names, so a stage never loads a
-// file and never reads a setting it does not hold (RFC 20 sections 3.6 and
-// 5.5). A setting under the off mode holds a nil configuration, and the
-// setting itself keys the map, so a rotated client CA or floor cannot ride a
-// key the settings do not name.
+// file, and the snapshot a connection was accepted on names an entry for at
+// least one move (RFC 20 sections 3.6 and 5.5). A setting under the off mode
+// holds a nil configuration, and the setting itself keys the map, so a
+// rotated client CA or floor cannot ride a key the settings do not name.
 type tlsConfigs struct {
 	mu   sync.Mutex
 	cfgs map[settings.TLS]*tls.Config
-	log  *slog.Logger
+	// cur is the setting the holder serves: the one New loaded, or the one
+	// the last Reconfigure moved to.
+	cur settings.TLS
+	log *slog.Logger
 }
 
 // newTLSConfigs is the holder logging to log.
@@ -252,16 +272,29 @@ func (h *tlsConfigs) get(t settings.TLS) *tls.Config {
 	return h.cfgs[t]
 }
 
-// prune drops the configurations a setting other than keep named, so a pair
-// rotated away parts with its configuration (RFC 20 section 3.6).
+// prune drops the configurations no live setting names and marks keep as the
+// one the holder serves: the configuration of the setting the move replaced
+// stays one move longer, because a connection accepted on that snapshot reads
+// it after the move, between core's snapshot read at accept and this prune
+// (RFC 20 section 3.6).
+//
+// decision: the replaced setting's configuration is kept one move and
+// dropped by the move after it, not by the move that replaced it: a
+// connection the replaced setting still accepted would otherwise read no
+// configuration past the move, and under require that connection closes
+// every call on it, the probe included, with no configuration named to
+// answer it. A connection whose accept spans two moves, between core's
+// snapshot read and its NewConn, still reads none: NewConn reads the
+// configuration once, so a long-lived connection is not exposed.
 func (h *tlsConfigs) prune(keep settings.TLS) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for t := range h.cfgs {
-		if t != keep {
+		if t != keep && t != h.cur {
 			delete(h.cfgs, t)
 		}
 	}
+	h.cur = keep
 }
 
 // tables is the five tables RFC 20 section 4.8 names: NFSv4's and NFSv3's

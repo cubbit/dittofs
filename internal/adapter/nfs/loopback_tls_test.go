@@ -34,7 +34,7 @@ import (
 
 const (
 	// authTLS is the AUTH_TLS flavour, the upgrade probe's credential (RFC
-	// 9289 section 3.1).
+	// 9289 section 4.1).
 	authTLS = 7
 	// sunrpc is the ALPN protocol an NFS over TLS connection offers (RFC
 	// 9289 section 5).
@@ -285,7 +285,7 @@ func (c *recordingConn) readAll() []byte {
 
 // probeCall is the upgrade probe: a NULL of the NFS program whose credential
 // is AUTH_TLS with no body and whose verifier is AUTH_NONE with no body (RFC
-// 9289 section 3.1).
+// 9289 section 4.1).
 func probeCall() nfsclient.Call {
 	return nfsclient.Call{Prog: progNFS, Vers: 3, Cred: nfsclient.Auth{Flavour: authTLS}}
 }
@@ -311,7 +311,7 @@ func replayingTLS(
 
 	d := leakChecked(t)
 	mem := d.VFS.(*memory.Service)
-	ts := tables(d)
+	ts := tables(d, handlers(d))
 
 	nfs3 := mutatingRow(mem)
 	nfs3.Cacheable = true
@@ -335,7 +335,7 @@ func replayingTLS(
 	srv, err := core.NewServer(d, full, core.Listener{
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
-		Protocol: protocol.New(ts, d.Budgets, holder.get),
+		Protocol: protocol.New(ts, d.Budgets, nil, hostClock{}, protocol.TLSConfigs(holder.get)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -377,7 +377,7 @@ func heldRow(
 // on serving: the upgrade's reply is the STARTTLS verifier alone, the
 // server's bytes after it are a TLS record, not an RPC reply in the clear,
 // the negotiated protocol is sunrpc, and a plaintext NULL on another
-// connection is still answered (RFC 9289 sections 3.1, 4.1 and 5).
+// connection is still answered (RFC 9289 sections 4.1 and 5).
 func TestProbeUpgradesAndServes(t *testing.T) {
 	s, leaf := tlsSettings(t, "opportunistic", nil)
 	srv := serve(t, leakChecked(t), s)
@@ -481,7 +481,7 @@ func TestRequireClosesBeforeFlavour(t *testing.T) {
 
 // A probe whose credential body is not empty is refused as the probe's own
 // shape demands, and the refusal starts no handshake: the NULL that follows
-// on the same connection is answered in the clear (RFC 9289 section 3.1).
+// on the same connection is answered in the clear (RFC 9289 section 4.1).
 func TestRefusedProbeThenPlaintextNull(t *testing.T) {
 	s, _ := tlsSettings(t, "opportunistic", nil)
 	srv := serve(t, leakChecked(t), s)
@@ -497,7 +497,7 @@ func TestRefusedProbeThenPlaintextNull(t *testing.T) {
 
 // A probe whose verifier body is not empty is refused as the probe's own
 // shape demands, and the refusal starts no handshake: the NULL that follows
-// on the same connection is answered in the clear (RFC 9289 section 3.1).
+// on the same connection is answered in the clear (RFC 9289 section 4.1).
 func TestRefusedProbeWithVerifierThenPlaintextNull(t *testing.T) {
 	s, _ := tlsSettings(t, "opportunistic", nil)
 	srv := serve(t, leakChecked(t), s)
@@ -514,7 +514,7 @@ func TestRefusedProbeWithVerifierThenPlaintextNull(t *testing.T) {
 // Under require a refused probe counts as no upgrade: the probe of a
 // non-empty credential is answered AUTH_BADCRED, and the NULL after it is
 // closed with no reply, since the connection never began an upgrade (RFC 21
-// section 2.2, RFC 9289 section 3.1).
+// section 2.2, RFC 9289 section 4.1).
 func TestRequireRefusedProbeThenPlaintext(t *testing.T) {
 	s, _ := tlsSettings(t, "require", nil)
 	srv := serve(t, leakChecked(t), s)
@@ -569,7 +569,7 @@ func TestRequireClosesAfterAWithdrawnAsk(t *testing.T) {
 // call's reply is written in the clear once its row returns, and the
 // connection answers a later NULL too. The probe rides the connection's
 // first record alone, whatever order its reader and the blocked call's
-// goroutine run in (RFC 9289 section 3.1).
+// goroutine run in (RFC 21 section 2.2).
 func TestProbeBehindAcallStillRunning(t *testing.T) {
 	set, _ := tlsSettings(t, "opportunistic", nil)
 
@@ -623,7 +623,7 @@ func TestProbeBehindAcallStillRunning(t *testing.T) {
 // in the same write is answered AUTH_BADCRED, never the STARTTLS verifier, and
 // the NULL after both is served. The two refusals run in parallel, so either
 // reply may be written first; each is searched for by its transaction ID (RFC
-// 9289 section 3.1).
+// 21 section 2.2).
 func TestProbeBehindAnRPCv3Call(t *testing.T) {
 	set, _ := tlsSettings(t, "opportunistic", nil)
 	_, _, srv := replayingTLS(t, allVersions, set.TLS, nil)
@@ -667,7 +667,7 @@ func TestProbeBehindAnRPCv3Call(t *testing.T) {
 // connection with nothing answered, a probe pipelined behind it in the same
 // write among it: the record that decodes no header is dropped before the
 // reader serves any further record, so the probe is never read and never
-// upgraded (RFC 21 section 11.5, RFC 9289 section 3.1).
+// upgraded (RFC 21 section 11.5, RFC 9289 section 4.1).
 func TestProbeAfterGarbage(t *testing.T) {
 	s, _ := tlsSettings(t, "opportunistic", nil)
 	srv := serve(t, leakChecked(t), s)
@@ -703,7 +703,7 @@ func TestProbeRefusedBehindOff(t *testing.T) {
 // closes, so the pipelined call runs nothing and stores nothing, while the
 // probe alone runs the row it rides; the resend over a new upgraded connection
 // runs and counts no replay hit, since the plaintext pipelined call never
-// reached the cache (RFC 9289 section 3.1, RFC 21 section 2.6).
+// reached the cache (RFC 9289 section 4.1, RFC 21 section 11.2).
 func TestProbeAndCreateInOneWrite(t *testing.T) {
 	set, leaf := tlsSettings(t, "opportunistic", nil)
 	mem, d, srv := replayingTLS(t, allVersions, set.TLS, nil)
@@ -773,7 +773,7 @@ func TestProbeAndCreateInOneWrite(t *testing.T) {
 // Under require a cacheable call answered over the upgrade is never answered
 // to a plaintext resend: the mode's close comes before the duplicate-request
 // cache is read, so the stored reply does not cross the upgrade's boundary,
-// the resend runs nothing and counts no hit (RFC 21 section 2.6).
+// the resend runs nothing and counts no hit (RFC 21 section 11.2).
 func TestCacheableCallResentPlaintext(t *testing.T) {
 	set, leaf := tlsSettings(t, "require", nil)
 	mem, d, srv := replayingTLS(t, allVersions, set.TLS, nil)
@@ -815,7 +815,7 @@ func TestCacheableCallResentPlaintext(t *testing.T) {
 // handshake alone turns on. Two connections of one client share the key's
 // address, so a reply kept over the upgrade answers no retransmission of the
 // same bytes in the clear, and one kept in the clear answers nothing sent
-// protected: each runs again (RFC 20 section 5.5, RFC 21 section 2.6).
+// protected: each runs again (RFC 20 section 5.5, RFC 21 section 11.2).
 func TestTheCacheKeyTellsTheTLSStatesApart(t *testing.T) {
 	set, leaf := tlsSettings(t, "opportunistic", nil)
 	mem, d, srv := replayingTLS(t, allVersions, set.TLS, nil)
@@ -909,6 +909,10 @@ func TestClientCaReplacedWhileServing(t *testing.T) {
 
 	ca2, ca2key := genCert(t, 2, nil, nil, true, false)
 	writePEM(t, caFile, "CERTIFICATE", ca2.Raw)
+	// The rewrite moves the files away from the load's times by hand, which
+	// a coarse clock can leave identical where the write put them.
+	later := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(caFile, later, later)
 
 	stale := client(t, addr)
 	// A TLS 1.3 client may finish its handshake before the server verifies
@@ -1034,6 +1038,51 @@ func TestReconfigureSetsClientCA(t *testing.T) {
 	expectReply(t, "the first connection after the move", before, 2, nullCall(), nfsclient.Reply{})
 }
 
+// The configuration of the setting a Reconfigure replaced stays loaded one
+// move longer, so a connection that setting accepted still reads the
+// configuration its snapshot names after the move, and the move after it
+// drops it (RFC 21 section 2.2's live modes).
+func TestTheReplacedSettingKeepsItsConfigurationOneMove(t *testing.T) {
+	caFile, _, _ := writeCA(t, 1)
+	s, _ := tlsSettings(t, "opportunistic", func(set *settings.TLS) {
+		set.ClientCA = caFile
+	})
+	d := leakChecked(t)
+	srv := serve(t, d, s)
+	holder := srv.(*server).tls
+
+	ca2, _, _ := writeCA(t, 2)
+	moved, _ := tlsSettings(t, "opportunistic", func(set *settings.TLS) {
+		set.ClientCA = ca2
+	})
+	if err := srv.Reconfigure(within(t), moved); err != nil {
+		t.Fatalf("Reconfigure to the second setting: %v", err)
+	}
+	if holder.get(s.TLS) == nil {
+		t.Error("the replaced setting's configuration was dropped at its own move")
+	}
+	if holder.get(moved.TLS) == nil {
+		t.Error("the second setting's configuration did not load")
+	}
+
+	ca3, _, _ := writeCA(t, 3)
+	onward, _ := tlsSettings(t, "opportunistic", func(set *settings.TLS) {
+		set.ClientCA = ca3
+	})
+	if err := srv.Reconfigure(within(t), onward); err != nil {
+		t.Fatalf("Reconfigure to the third setting: %v", err)
+	}
+	if holder.get(s.TLS) != nil {
+		t.Error("the first setting's configuration stayed past the move after its own")
+	}
+	if holder.get(moved.TLS) == nil {
+		t.Error("the second setting's configuration was dropped at its own move")
+	}
+	if holder.get(onward.TLS) == nil {
+		t.Error("the third setting's configuration did not load")
+	}
+}
+
 // A client that offers TLS 1.2 alone fails the handshake under the NFS
 // configuration's floor, before and after a client CA change at its path:
 // the clone a client CA reload hands the handshake keeps the floor (RFC 21
@@ -1092,6 +1141,11 @@ func TestCertPairRotated(t *testing.T) {
 		t.Fatal(err)
 	}
 	writePEM(t, keyFile, "EC PRIVATE KEY", der)
+	// The rewrite moves the files away from the load's times by hand, which
+	// a coarse clock can leave identical where the write put them.
+	later := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(certFile, later, later)
+	_ = os.Chtimes(keyFile, later, later)
 
 	fresh := client(t, addr)
 	if err := fresh.StartTLS(within(t), clientCfg(second, nil)); err != nil {
@@ -1106,12 +1160,12 @@ func TestCertPairRotated(t *testing.T) {
 	expectReply(t, "the first connection after the rotation", c, 2, nullCall(), nfsclient.Reply{})
 }
 
-// The probe leaves its connection in the handshake state until a call runs
-// over the upgrade: between the probe's reply and the first handshake record
-// the open connection counts under handshake, a silent client is closed at
-// the handshake's deadline, and a connection whose handshake completed and
-// whose first call was answered counts under established (RFC 20 section 10.1,
-// RFC 9289 section 3.1).
+// The probe leaves its connection in the handshake state until the
+// ClientHello: between the probe's reply and the first handshake record the
+// open connection counts under handshake, a silent client is closed at
+// the handshake's deadline, and a connection whose handshake completed
+// counts under established, which core marks at its own handoff (RFC 20
+// section 10.1, RFC 9289 section 4.1).
 func TestTheProbeLeavesTheConnectionInHandshake(t *testing.T) {
 	t.Run("a client that goes silent is closed at the deadline", func(t *testing.T) {
 		s, _ := tlsSettings(t, "opportunistic", nil)
@@ -1160,7 +1214,7 @@ func TestTheProbeLeavesTheConnectionInHandshake(t *testing.T) {
 		waitGauge(t, d.Metrics, "established", 0)
 	})
 
-	t.Run("a call over the upgrade establishes it", func(t *testing.T) {
+	t.Run("a handshake over it establishes the connection", func(t *testing.T) {
 		s, leaf := tlsSettings(t, "opportunistic", nil)
 		d := leakChecked(t)
 		srv := serve(t, d, s)

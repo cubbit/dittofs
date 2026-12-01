@@ -216,7 +216,7 @@ func (c *Client) ConnectionState() tls.ConnectionState {
 	return tls.ConnectionState{}
 }
 
-// StartTLS upgrades the connection to TLS (RFC 9289 sections 3.1 and 4.1):
+// StartTLS upgrades the connection to TLS (RFC 9289 section 4.1):
 // it sends the upgrade probe, a NULL of the NFS program with an empty
 // AUTH_TLS credential and an empty AUTH_NONE verifier, and only on the
 // probe's accepted SUCCESS, whose verifier is AUTH_NONE with the body
