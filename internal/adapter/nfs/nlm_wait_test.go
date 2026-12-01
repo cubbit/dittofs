@@ -441,9 +441,8 @@ func TestABlockingLockSentTwiceIsGrantedOnce(t *testing.T) {
 
 // On a file an NFSv4 client holds a delegation of, while its recall runs, a
 // blocking LOCK is NLM4_BLOCKED and granted once the delegation is
-// returned; a LOCK that does not block is NLM4_DENIED_GRACE_PERIOD, never
-// NLM4_DENIED (R33, R34). A TEST is not checked: the service's TestLock
-// reports no conflict while a recall runs, so it answers NLM4_GRANTED.
+// returned; a LOCK that does not block, and a TEST, are
+// NLM4_DENIED_GRACE_PERIOD, never NLM4_DENIED or NLM4_GRANTED.
 func TestALockOnADelegatedFileWaitsForTheRecall(t *testing.T) {
 	g := newNLMRig(t)
 	ctx := t.Context()
@@ -478,6 +477,9 @@ func TestALockOnADelegatedFileWaitsForTheRecall(t *testing.T) {
 	}
 	if s := a.lock(t, lk{fh: g.f, svid: 1, oh: "a", off: 50, n: 10}, 1, false); s != nlmGrace {
 		t.Errorf("a LOCK that does not block, while the recall runs, answered %d, want NLM4_DENIED_GRACE_PERIOD", s)
+	}
+	if s, _ := a.test(t, lk{fh: g.f, svid: 1, oh: "a", off: 50, n: 10}); s != nlmGrace {
+		t.Errorf("A's TEST, while the recall runs, answered %d, want NLM4_DENIED_GRACE_PERIOD", s)
 	}
 	if n := len(grants(hb)); n != 0 {
 		t.Fatalf("B received %d grants before the delegation was returned, want none", n)
