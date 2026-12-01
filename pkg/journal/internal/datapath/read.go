@@ -71,14 +71,19 @@ func (c *Core) ReadAt(ctx context.Context, s *Share, id core.FileID, off int64, 
 	if len(p) == 0 {
 		return 0, nil, nil, asOf, nil
 	}
-	// decision: a file with an unread header-only record serves no read
-	// whole: the record's effect cannot be told without its body, so
-	// applying the file without it could serve what its loss, removal or
-	// clone changed, and the read takes writes but never serves below it.
-	// Overturned by a record kind whose effect commutes with later writes.
-	// A content record's unread payload is refused by the read on its own
-	// record alone (serveRecord), so an offloaded one resolves as Remote.
-	if c.unread.FilesUnread(id) {
+	// A file with an unread header-only record serves no read whole: the
+	// record's effect cannot be told without its bytes, so applying the file
+	// without it could serve what its loss, removal or clone changed, and
+	// the file takes writes but never serves below it. The gate is retried
+	// first — an unread record whose bytes read and verify is re-applied on
+	// the spot (retryGatedUnread, unread_gate.go) — and a forget-shaped
+	// record gates the share tag instead of a file. A content record's
+	// unread payload is refused by the read on its own record alone
+	// (serveRecord), so an offloaded one resolves as Remote.
+	if err := c.retryGatedUnread(ctx, id, s.Tag); err != nil {
+		return 0, nil, nil, asOf, err
+	}
+	if c.unread.FilesUnread(id) || c.unread.TagsUnread(s.Tag) {
 		return 0, nil, nil, asOf, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
 	}
 	if c.beforeResolve != nil {

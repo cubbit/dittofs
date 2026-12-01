@@ -274,16 +274,23 @@ type Core struct {
 	domains       durability.Domains
 	cap           *capacity.Capacity
 	headroom      *capacity.Headroom
-	maxBytes      int64               // the configured maximum local footprint, zero when unbounded
-	segCap        int64               // the set's segment cap, what the streams roll at and the admission sizes by
-	contentTarget int                 // the content spare target the pool was built with, for the test helper's wait
-	retirer       *segment.Retirer    // the retirement executor
-	liveness      *reclaim.Tracker    // the segment liveness the retirement worker asks
-	retiring      *reclaim.Worker     // the retirement worker that turns liveness into retirements
-	repack        *reclaim.Pass       // the repack pass, over the same pieces the worker serves
-	openPayload   bool                // the set carried the open registration Continue asks the credential of
-	unread        *unread.Set         // the records no read returned, kept for the per-segment rows
-	sealer        *segment.IdleSealer // the idle sealer; nil when Deps.IdleSealBytes is zero
+	maxBytes      int64            // the configured maximum local footprint, zero when unbounded
+	segCap        int64            // the set's segment cap, what the streams roll at and the admission sizes by
+	contentTarget int              // the content spare target the pool was built with, for the test helper's wait
+	retirer       *segment.Retirer // the retirement executor
+	liveness      *reclaim.Tracker // the segment liveness the retirement worker asks
+	retiring      *reclaim.Worker  // the retirement worker that turns liveness into retirements
+	repack        *reclaim.Pass    // the repack pass, over the same pieces the worker serves
+	openPayload   bool             // the set carried the open registration Continue asks the credential of
+	unread        *unread.Set      // the records no read returned, kept for the per-segment rows
+	// unreadGates holds the seeded header-only refs, the records whose
+	// unread gates their file or tag until it reads, and gateMu guards the
+	// list alone: a leaf held only for its traversal and mutation, never
+	// across I/O — a gate's re-apply runs under the file's append domain
+	// (unread_gate.go).
+	unreadGates []unread.Ref
+	gateMu      sync.Mutex
+	sealer      *segment.IdleSealer // the idle sealer; nil when Deps.IdleSealBytes is zero
 
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64
@@ -785,7 +792,18 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Maker:    maker,
 		FS:       fs,
 		ReadOnly: d.Admit,
-		Retired:  func(id core.SegmentID) { tr.SegmentUnlinked(id); c.retiredSegment(id) },
+		Retired: func(id core.SegmentID) {
+			tr.SegmentUnlinked(id)
+			// A retired segment's unread ends with it: nothing can read the
+			// record off a segment that left the node, so the suspect count
+			// must not keep it. The unread set exists only once newCore has
+			// built it below, and no retirement runs before Start, so the
+			// field is never nil here.
+			if c.unread != nil {
+				c.unread.Retired(id)
+			}
+			c.retiredSegment(id)
+		},
 		// decision: the retired segment's REGISTRATIONS reach the liveness
 		// tracker through this durable-retirement signal alone, not through
 		// the retirer's retired hook or the set's retire observer: on the
@@ -871,6 +889,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	pun := unread.New(deps.Clock)
 	pun.Seed(state.Unread)
 	c.unread = pun
+	c.seedGates(state.Unread)
 	pins := reclaim.NewPins()
 	c.repack = reclaim.NewPass(reclaim.PassConfig{
 		Selector: reclaim.NewSelector(state.Set, state.Index, pun, d, pins),
@@ -1011,7 +1030,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	c.addStop(c.retiring.Stop)
 
 	if deps.IdleSealBytes > 0 {
-		c.sealer = segment.NewIdleSealer(c.streams, deps.Clock, deps.IdleSealBytes, d.Admit, deps.Log)
+		c.sealer = segment.NewIdleSealer(c.streams, deps.Clock, deps.IdleSealBytes, d.Admit, c.unread.Suspect, deps.Log)
 		c.sealer.Start()
 		c.addStop(c.sealer.Stop)
 	}

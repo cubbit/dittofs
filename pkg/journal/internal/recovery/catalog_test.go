@@ -1424,8 +1424,11 @@ func TestCatalogHoldsARecordItsHeaderReadCannotReturn(t *testing.T) {
 	if !byCatalog {
 		t.Fatalf("byCatalog got false, want the footer's catalogue")
 	}
-	if len(sc.Records) != 0 {
-		t.Errorf("the scan fed %d records, want none: the entry's record is held, not fed", len(sc.Records))
+	// The record is held as unread AND fed on its entry's word: the index
+	// must hold the record the entry names, so a read of its extent meets
+	// the unread record and fails, never the older content beneath it.
+	if len(sc.Records) != 1 {
+		t.Errorf("the scan fed %d records, want the held one fed on its entry's word", len(sc.Records))
 	}
 	if got := rd.Unreadable(); len(got) != 0 {
 		t.Errorf("the held read collected unnamed ranges %v, want none: the entry names the record", got)
@@ -1434,6 +1437,7 @@ func TestCatalogHoldsARecordItsHeaderReadCannotReturn(t *testing.T) {
 		SegmentRange: core.SegmentRange{Segment: id, Off: format.SegmentHeaderSize, Len: format.RecordSize(format.KindWrite, 16)},
 		Kind:         unread.Content,
 		File:         kindsFile(1),
+		Tag:          7,
 	}
 	if held := rd.Held(); len(held) != 1 || held[0] != want {
 		t.Errorf("the held unread records are %+v, want exactly %+v", held, want)

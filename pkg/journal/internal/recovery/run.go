@@ -464,9 +464,9 @@ func ReadFormat(ctx context.Context, deps Deps, expect core.JournalID) (format.F
 		// decision: a format file no bounded read completed names no
 		// identity of its own, so the refusal is by flag; the open fails
 		// before it writes a byte and the directory is left as it stands.
-		// Withdrawn when an unread record, the suspect segment and the
-		// unread file can be held until the device reads again, as the
-		// later unread set plans.
+		// Unlike a segment range, a format file nothing can name is one
+		// the unread rule cannot hold, so the refusal stands until the
+		// device answers.
 		//
 		// Identity is filled only for the caller that expected no journal
 		// in particular, from the identities the verifying segment headers

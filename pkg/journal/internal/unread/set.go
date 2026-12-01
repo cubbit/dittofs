@@ -31,21 +31,24 @@ const (
 // regardless of the Kind or Len a later pass carries. File names the file a
 // Content record belongs to; the zero value means the caller does not know it.
 // The set keeps a known File: a later mark carrying one fills in an entry that
-// lacks it, and a mark without one never drops it.
+// lacks it, and a mark without one never drops it. Tag is the share the
+// record belongs to — the owner of the file-gated kinds, and the only gate a
+// forget record has, for a forget names every file of its tag.
 type Ref struct {
 	core.SegmentRange
 	Kind Kind
 	File core.FileID
+	Tag  core.ShareTag
 }
 
 // Set holds the journal's records whose bytes no read attempt returned,
 // keyed by the segment and file offset each record's range starts at.
 //
 // ponytail: in-memory only, so a restart forgets what was unread and the
-// open meets it again by reading; one map under one mutex, O(1) per access.
-// Upgrade to a sharded map if a profile shows the mutex once ReadAt calls
-// it, and to state held across a restart once unread records are held at
-// open.
+// open meets it again by reading — the seed an open hands the journal the
+// core serves (State.Unread) is the one hand-off there is; one map under one
+// mutex, O(1) per access. Upgrade to a sharded map if a profile shows the
+// mutex once ReadAt calls it.
 //
 // ponytail: Try marks a range after its read returns, so a mark landing
 // after Retired(seg) of the same segment re-creates the entry and leaves
@@ -69,14 +72,23 @@ type Set struct {
 	// file that holds one serves no read until it reads. A content ref is
 	// not counted — its own extent is refused by the read on it, and an
 	// offloaded one resolves as Remote rather than failing the file.
+	// tags counts the same, but per share tag, for the kinds that name no
+	// file of their own — a forget — so an unread one gates every file of
+	// its tag.
 	files   map[core.FileID]int
+	tags    map[core.ShareTag]int
 	suspect atomic.Int64
 	clk     core.Clock
 }
 
 // New returns an empty set reading the journal's clock.
 func New(clk core.Clock) *Set {
-	return &Set{entries: map[core.SegmentID]map[int64]Ref{}, files: map[core.FileID]int{}, clk: clk}
+	return &Set{
+		entries: map[core.SegmentID]map[int64]Ref{},
+		files:   map[core.FileID]int{},
+		tags:    map[core.ShareTag]int{},
+		clk:     clk,
+	}
 }
 
 // Seed adds every ref a caller already holds unread — the records an open met
@@ -110,6 +122,15 @@ func (s *Set) FilesUnread(id core.FileID) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.files[id] > 0
+}
+
+// TagsUnread reports whether the share tag holds one of the same records:
+// a forget record names no file of its own, so an unread one gates every
+// file of its tag.
+func (s *Set) TagsUnread(tag core.ShareTag) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tags[tag] > 0
 }
 
 // Try reads ref's bytes through the bound's retries and keeps the custody
@@ -219,6 +240,31 @@ func (s *Set) Retired(seg core.SegmentID) {
 	s.suspect.Add(-1)
 }
 
+// PruneDead drops the unread ranges of seg at the listed offsets, each judged
+// dead by the caller — RFC 28 section 3.3's rule that a dead unread content
+// record, one that backs no held or retained extent, pins nothing and keeps
+// its segment unselected. An unread header-only record is never dead, so no
+// caller lists one; the suspect count moves only when the segment's last
+// unread range goes.
+func (s *Set) PruneDead(seg core.SegmentID, offs []int64) {
+	if len(offs) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.entries[seg]
+	for _, off := range offs {
+		if ref, ok := m[off]; ok {
+			s.dropFile(ref)
+			delete(m, off)
+		}
+	}
+	if len(m) == 0 {
+		delete(s.entries, seg)
+		s.suspect.Add(-1)
+	}
+}
+
 // SuspectSegments returns how many distinct segments hold unread ranges.
 // SuspectSegments is a maintained value, never a walk: its atomic read takes
 // no lock, so Stats may read it while a mark or a clear holds the set's own.
@@ -253,23 +299,42 @@ func (s *Set) markLocked(ref Ref) {
 	s.noteFile(ref)
 }
 
-// noteFile counts ref against its file when it is a HeaderOnly ref that names
-// one, the set FilesUnread reads.
+// noteFile counts ref against its file — and, for a forget, its tag — when
+// it is a HeaderOnly ref, the counts FilesUnread and TagsUnread read. Only
+// the kinds whose effect the journal cannot tell without their bytes gate:
+// a content ref's own read refuses its extent, and never a file or a tag.
 func (s *Set) noteFile(ref Ref) {
-	if ref.Kind == HeaderOnly && ref.File != (core.FileID{}) {
+	if ref.Kind != HeaderOnly {
+		return
+	}
+	if ref.File != (core.FileID{}) {
 		s.files[ref.File]++
+	}
+	// A header-only ref that names no file of its own — a forget — gates
+	// its tag: every file of the share serves no read until it reads.
+	if ref.File == (core.FileID{}) && ref.Tag != 0 {
+		s.tags[ref.Tag]++
 	}
 }
 
-// dropFile uncounts ref's file, when it is one noteFile counted.
+// dropFile uncounts ref's file and tag, when they are ones noteFile counted.
 func (s *Set) dropFile(ref Ref) {
-	if ref.Kind != HeaderOnly || ref.File == (core.FileID{}) {
+	if ref.Kind != HeaderOnly {
 		return
 	}
-	if n := s.files[ref.File]; n <= 1 {
-		delete(s.files, ref.File)
-	} else {
-		s.files[ref.File] = n - 1
+	if ref.File != (core.FileID{}) {
+		if n := s.files[ref.File]; n <= 1 {
+			delete(s.files, ref.File)
+		} else {
+			s.files[ref.File] = n - 1
+		}
+	}
+	if ref.File == (core.FileID{}) && ref.Tag != 0 {
+		if n := s.tags[ref.Tag]; n <= 1 {
+			delete(s.tags, ref.Tag)
+		} else {
+			s.tags[ref.Tag] = n - 1
+		}
 	}
 }
 

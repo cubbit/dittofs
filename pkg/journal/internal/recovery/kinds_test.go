@@ -942,6 +942,7 @@ func TestRunHoldsAReadTheVerifyCannotComplete(t *testing.T) {
 		SegmentRange: core.SegmentRange{Segment: id, Off: format.SegmentHeaderSize, Len: format.RecordSize(format.KindWrite, 128)},
 		Kind:         unread.Content,
 		File:         kindsFile(1),
+		Tag:          7,
 	}
 	found := false
 	for _, ref := range st.Unread {
@@ -1041,6 +1042,7 @@ func TestRunHoldsAReadTheAsideBodyCannotComplete(t *testing.T) {
 		SegmentRange: core.SegmentRange{Segment: id, Off: lossOff, Len: format.RecordSize(format.KindLoss, 16)},
 		Kind:         unread.HeaderOnly,
 		File:         file,
+		Tag:          7,
 	}
 	found := false
 	for _, ref := range st.Unread {
@@ -1851,6 +1853,7 @@ func TestVerifyContentBodyHoldsAReadItCannotComplete(t *testing.T) {
 			Len: format.RecordSize(format.KindWrite, 32)},
 		Kind: unread.Content,
 		File: kindsFile(1),
+		Tag:  7,
 	}
 	if held := rd.Held(); len(held) != 1 || held[0] != want {
 		t.Errorf("the held unread records are %+v, want exactly %+v", held, want)

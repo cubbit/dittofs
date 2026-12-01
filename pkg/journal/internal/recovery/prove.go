@@ -597,31 +597,46 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 			if isContextErr(rerr) {
 				return rerr
 			}
-			if refused || rerr != nil || int64(n) < h.Size() {
-				unreadRemains = true // still unread: nothing proven, no verdict, no append
+			if refused {
+				// The device did not answer: the record stays unread, holding
+				// nothing proven and judging nothing.
+				unreadRemains = true
 				continue
 			}
-			hd, derr := format.DecodeRecordHeader(buf[:format.RecordHeaderSize], expect, sc.ID, h.Offset)
-			if derr == nil {
-				if _, verr := format.VerifyRecordBody(buf[format.RecordHeaderSize:n], expect, hd); verr == nil {
-					// The record verified on the device: re-appended from these
-					// bytes, its file serving once the re-append's copy is synced.
-					//
-					// decision: the record keeps its numbers and is re-appended
-					// whole from these bytes, as RFC 28 section 3.3's tail rule
-					// names; the re-append phase repoints the index to the synced
-					// copy, so the file serves only once that copy is synced. The
-					// segment's fate is left below (an unread record keeps it
-					// intact); ending it would make the emptying read the very
-					// record the buffered read could not. Overturned by a device
-					// whose direct read verifies while a buffered read of the
-					// same bytes never does.
-					st.Proof.Reappends = append(st.Proof.Reappends, tailRecord{Segment: sc.ID, At: h.Offset, Header: hd, First: buf[:n]})
-					verifiedAt[h.Offset] = true
-					heldEnd = max(heldEnd, h.Offset+h.Size())
-					resolved[h.Offset] = true
-					continue
+			// Any bytes the device returned are judged — a re-read that runs
+			// past the file's own end included, exactly as tailOnDevice's own
+			// ruling does: the device answers a re-read with what it holds,
+			// and a record it returns less than whole of read and did not
+			// verify, so it is torn below.
+			var (
+				hd       format.RecordHeader
+				verifies bool
+			)
+			if int64(n) >= format.RecordHeaderSize {
+				if h, derr := format.DecodeRecordHeader(buf[:format.RecordHeaderSize], expect, sc.ID, h.Offset); derr == nil {
+					if _, verr := format.VerifyRecordBody(buf[format.RecordHeaderSize:n], expect, h); verr == nil {
+						hd, verifies = h, true
+					}
 				}
+			}
+			if verifies {
+				// The record verified on the device: re-appended from these
+				// bytes, its file serving once the re-append's copy is synced.
+				//
+				// decision: the record keeps its numbers and is re-appended
+				// whole from these bytes, as RFC 28 section 3.3's tail rule
+				// names; the re-append phase repoints the index to the synced
+				// copy, so the file serves only once that copy is synced. The
+				// segment's fate is left below (an unread record keeps it
+				// intact); ending it would make the emptying read the very
+				// record the buffered read could not. Overturned by a device
+				// whose direct read verifies while a buffered read of the
+				// same bytes never does.
+				st.Proof.Reappends = append(st.Proof.Reappends, tailRecord{Segment: sc.ID, At: h.Offset, Header: hd, First: buf[:n]})
+				verifiedAt[h.Offset] = true
+				heldEnd = max(heldEnd, h.Offset+h.Size())
+				resolved[h.Offset] = true
+				continue
 			}
 			resolved[h.Offset] = true
 			if h.Offset < through {
@@ -941,17 +956,15 @@ func tailCandidates(rd *reader, expect core.JournalID, sc segmentScan, withheld 
 }
 
 // proofUnread spells the unread ref of a proof record whose first read
-// failed: a content kind's extent stays held, and a header-only or aside
-// kind makes its file serve no read until the body reads.
+// failed. Only a write or a fill holds its extent content; every other kind
+// — the removals, the marks, a clone target's spec, an aside, a forget —
+// gates its file (or, for a forget, its tag) until the record reads.
 func proofUnread(h format.RecordHeader) unread.Ref {
-	kind := unread.Content
-	if h.Kind > format.KindUnmark {
-		kind = unread.HeaderOnly
-	}
 	return unread.Ref{
 		SegmentRange: core.SegmentRange{Segment: h.Segment, Off: h.Offset, Len: h.Size()},
-		Kind:         kind,
+		Kind:         unreadKindFor(h.Kind),
 		File:         h.File,
+		Tag:          h.Tag,
 	}
 }
 

@@ -315,6 +315,7 @@ func (s *Selector) unreadLive(seg core.SegmentID) bool {
 	if !s.un.Suspect(seg) {
 		return false
 	}
+	var dead []int64
 	for _, r := range s.un.Refs(seg) {
 		if r.Kind == unread.HeaderOnly {
 			return true
@@ -330,6 +331,13 @@ func (s *Selector) unreadLive(seg core.SegmentID) bool {
 		if s.ix.Names(r.File, index.RecordAt{Segment: seg, Offset: uint32(r.Off)}) {
 			return true
 		}
+		dead = append(dead, r.Off)
 	}
+	// Every unread record of the segment is a dead content one: nothing of
+	// its bytes backs a read or a retained piece (RFC 28 section 3.3's rule
+	// above), so the segment pins nothing and its suspect count ends with
+	// them — an unread record nothing reads cannot keep a report counting
+	// it for the process's life.
+	s.un.PruneDead(seg, dead)
 	return false
 }

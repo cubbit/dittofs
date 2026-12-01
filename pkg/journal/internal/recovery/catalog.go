@@ -208,25 +208,27 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 				return sc, false, herr
 			case !errors.Is(herr, core.ErrCorrupt):
 				// A read no bounded attempt returned, over a record the
-				// verified footer names: held as unread, the scan resuming
-				// past it. Only a header that read is held to the entry.
+				// verified footer names: held as unread. Only a header that
+				// read is held to the entry; the record itself is fed on
+				// the entry's word below, exactly as a rotted header's is,
+				// for the index must hold the record the entry names — a
+				// held write's extent reads ErrUnreadable, never the older
+				// record it superseded, and a held removal's marker stands.
 				catalogHold(rd, info.ID, e)
 				held = true
-			}
-			if held {
-				continue
 			}
 			rec, rerr := contentRecord(rd, identity, headerFromEntry(info.ID, e))
 			if rerr != nil {
 				return sc, false, rerr
 			}
 			sc.Records = append(sc.Records, rec)
-			// A content record whose header rotted is fed on its entry's
-			// word, so the scan names its end by the entry's summary alone
-			// and keeps the pair — a segment whose last entry's header
-			// rotted reports the record before it, never a boundary its
-			// own bytes never proved.
-			if herr == nil {
+			// A content record whose header rotted — or was held as
+			// unread — is fed on its entry's word, so the scan names its
+			// end by the entry's summary alone and keeps the pair only
+			// where a header's own bytes verified — a segment whose last
+			// entry's header rotted reports the record before it, never a
+			// boundary its own bytes never proved.
+			if !held && herr == nil {
 				sc.keptLast(h)
 			}
 		case e.Kind <= format.KindStamp: // the aside kinds whose bodies carry facts, 10-13
@@ -295,14 +297,11 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 // suspect, and a header-only or aside kind makes its file serve no read
 // until the record reads. No range is collected — the entry names it.
 func catalogHold(rd *reader, seg core.SegmentID, e format.CatalogEntry) {
-	kind := unread.Content
-	if e.Kind > format.KindUnmark {
-		kind = unread.HeaderOnly
-	}
 	rd.hold(unread.Ref{
 		SegmentRange: core.SegmentRange{Segment: seg, Off: e.RecordOffset, Len: format.RecordSize(e.Kind, e.Extent.Len)},
-		Kind:         kind,
+		Kind:         unreadKindFor(e.Kind),
 		File:         e.File,
+		Tag:          e.Tag,
 	})
 }
 

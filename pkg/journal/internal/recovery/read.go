@@ -26,6 +26,21 @@ import (
 // never judging bytes no read returned.
 var errHeldUnread = errors.New("recovery: a record held unread")
 
+// unreadKindFor classifies a record's kind for the unread set: only a record
+// whose body is its file's content — a write or a fill — is a Content ref,
+// its own extent the read refuses. Every other kind is HeaderOnly: a
+// removal, its marker served only when its bytes are, and a clone target's
+// spec no read has checked — so the file it names serves no read until the
+// record reads, and never a removal whose loss would bring back what it
+// removed. All four hold sites read this one classifier, so a kind's class
+// cannot differ by the pass that held it.
+func unreadKindFor(k format.Kind) unread.Kind {
+	if k == format.KindWrite || k == format.KindFill {
+		return unread.Content
+	}
+	return unread.HeaderOnly
+}
+
 // reader is the open's one reach into its directory: every read the open
 // makes goes through it, so a read the device cannot complete is retried by
 // the bound and, when no attempt reads, collected rather than judged. It
@@ -299,6 +314,19 @@ func (r *reader) ReadAtDirect(f storage.File, name string, buf []byte, off int64
 	}
 	r.warnUnreadable(name, err)
 	return n, true, err
+}
+
+// heldAt reports the unread ref an earlier phase of this open holds for the
+// record at off of segment id. The emptying asks before its own read of a
+// record fails, to keep the open judging bytes nobody returned rather than
+// collecting the record's range as one nothing names.
+func (r *reader) heldAt(id core.SegmentID, off int64) (unread.Ref, bool) {
+	for _, ref := range r.held {
+		if ref.Segment == id && ref.Off == off {
+			return ref, true
+		}
+	}
+	return unread.Ref{}, false
 }
 
 // Unreadable returns each byte range no bounded read completed, in the

@@ -9,6 +9,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
@@ -118,4 +120,64 @@ func TestReadAtUnreadOffloadedRecordReadsMissing(t *testing.T) {
 	if !bytes.Equal(p, sentinels(4<<10)) {
 		t.Errorf("the read touched p, want it untouched")
 	}
+}
+
+// TestADeadUnreadRecordStopsCountingSuspect holds R7's second half at the
+// selector's own customer: a dead unread content record — one whose bytes
+// back no held or retained extent, superseded by a later write the file
+// holds — keeps no read failing and leaves the suspect count once the pass
+// that judges it dead has run. The unread record is B's, marked unread by a
+// failed read; the later write supersedes it, so a read answers the newer
+// bytes and the selector prunes the record on its next pass.
+func TestADeadUnreadRecordStopsCountingSuspect(t *testing.T) {
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	// v1 first: the record the unread gate will mark, superseded in place by
+	// the write under it — exactly the shape the RFC's "a dead unread record"
+	// row plants (A dead, B over it unread).
+	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(4<<10, 1), 1); err != nil {
+		t.Fatal(err)
+	}
+	before := recordOf(t, c, f, 0).Record
+	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(4<<10, 2), 2); err != nil {
+		t.Fatal(err)
+	}
+	c.Unread().Mark(unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: before.Segment, Off: int64(before.Offset)},
+		Kind:         unread.Content,
+		File:         f,
+	})
+	if got := c.Stats().SuspectSegments; got != 1 {
+		t.Fatalf("SuspectSegments with the unread record = %d, want 1", got)
+	}
+	// The selector reads only sealed and ended rows, so the record's own
+	// segment is sealed here, at the ledger's own API — the same row a roll
+	// leaves behind — and the write synced, so no open window holds the
+	// segment out of the reclaim the pass runs.
+	syncFiles(t, c, f)
+	if err := c.Set().Seal(before.Segment, true); err != nil {
+		t.Fatalf("sealing the dead record's segment: %v", err)
+	}
+	// The record is dead: the write above superseded its whole extent, so
+	// the index holds nothing of it and the reclaim pass judging its segment
+	// prunes it. The pass runs from a Repack claim, exactly as the running
+	// journal's own reclamation does.
+	if _, err := c.Repack(context.Background(), testSegmentCap, reclaim.Scope{}); err != nil {
+		t.Fatalf("the pass over the dead record's segment: %v", err)
+	}
+	if got := c.Stats().SuspectSegments; got != 0 {
+		t.Errorf("SuspectSegments after the pass that judged the record dead = %d, want 0", got)
+	}
+	// And the read still serves the newer bytes: the dead record refuses
+	// nothing. No fault was ever armed on the segment — the record was
+	// marked unread by hand at the store's own API, as a read's failure
+	// would have marked it — so the read's own retry is the device's
+	// healthy answer.
+	p := sentinels(4 << 10)
+	n, missing, _, _, err := c.ReadAt(context.Background(), s, f, 0, p)
+	if err != nil || n != 4<<10 || len(missing) != 0 || !bytes.Equal(p, pattern(4<<10, 2)) {
+		t.Fatalf("ReadAt over the dead record served %d bytes missing %v err %v, want the newer write whole", n, missing, err)
+	}
+	_ = seam
 }

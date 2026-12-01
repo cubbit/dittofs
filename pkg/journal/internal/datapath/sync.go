@@ -33,14 +33,18 @@ func (c *Core) Sync(ctx context.Context, s *Share, ids ...core.FileID) ([]core.S
 			return nil, err
 		}
 	}
-	// decision: a Sync naming a file with an unread header-only record
-	// fails with ErrUnreadable and syncs nothing: committing the file past
-	// the record could answer a write whose effect the record names, and
-	// the journal never commits or offloads an unread file. The refusal
-	// clears with the record's own read, so the caller retries. Overturned
-	// by a record kind whose effect commutes with later writes.
+	// A Sync naming a file with an unread header-only record fails with
+	// ErrUnreadable and syncs nothing: committing the file past the record
+	// could answer a write whose effect the record names, and the journal
+	// never commits or offloads an unread file. The gate is retried first —
+	// an unread record that reads and verifies is re-applied on the spot
+	// (retryGatedUnread) — and a forget-shaped record gates the share tag
+	// instead of a file.
 	for _, id := range ids {
-		if c.unread.FilesUnread(id) {
+		if err := c.retryGatedUnread(ctx, id, s.Tag); err != nil {
+			return nil, err
+		}
+		if c.unread.FilesUnread(id) || c.unread.TagsUnread(s.Tag) {
 			return nil, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
 		}
 	}

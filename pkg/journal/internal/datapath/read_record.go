@@ -159,6 +159,13 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 // A cancellation and a retired segment answer as readRecord's and mark
 // nothing: the read was never the device's to answer, or the record has
 // moved where the caller follows it.
+//
+// The 3-or-1 attempt choice is unread.Set.Try's own rule too; this carries
+// it rather than delegating because the calls differ beside it — a read
+// must hand back a verdict on bytes that came back bad rather than an
+// error, and a segment gone mid-read reaches its own leg instead of
+// marking the record unread. Overturned by a Try variant that takes the
+// read's classification per attempt.
 func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) (payload []byte, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
 	ref := unread.Ref{SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset)},
 		Kind: unread.Content, File: id}

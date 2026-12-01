@@ -731,6 +731,7 @@ func TestRunHoldsACloneSpecReadThatFails(t *testing.T) {
 			Len: format.RecordSize(format.KindCloneTarget, 3)},
 		Kind: unread.HeaderOnly,
 		File: core.NewFileID(rec(uint8(format.KindCloneTarget), nil).FileID),
+		Tag:  7,
 	}
 	if len(st.Unread) != 1 || st.Unread[0] != want {
 		t.Errorf("Run: the held unread records are %+v, want exactly %+v", st.Unread, want)

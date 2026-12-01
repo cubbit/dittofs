@@ -996,7 +996,7 @@ func verifyContentBody(rd *reader, identity core.JournalID, rec index.Record) (b
 		rd.hold(unread.Ref{
 			SegmentRange: core.SegmentRange{Segment: rec.Segment, Off: int64(rec.At),
 				Len: format.RecordSize(fedFormatKind(rec.Kind), rec.Len)},
-			Kind: unread.Content, File: rec.File,
+			Kind: unreadKindFor(fedFormatKind(rec.Kind)), File: rec.File, Tag: rec.Tag,
 		})
 		return true, nil // the record is held unread, never judged
 	}
@@ -1013,7 +1013,7 @@ func verifyContentBody(rd *reader, identity core.JournalID, rec index.Record) (b
 		rd.hold(unread.Ref{
 			SegmentRange: core.SegmentRange{Segment: rec.Segment, Off: int64(rec.At),
 				Len: format.RecordSize(fedFormatKind(rec.Kind), rec.Len)},
-			Kind: unread.Content, File: rec.File,
+			Kind: unreadKindFor(fedFormatKind(rec.Kind)), File: rec.File, Tag: rec.Tag,
 		})
 		return true, nil // the record is held unread, never judged
 	}

@@ -1024,6 +1024,7 @@ func TestAnUnprovenTailRecordsFirstReadFailedStaysUnreadWhenTheDeviceDoesNotAnsw
 		SegmentRange: core.SegmentRange{Segment: 2, Off: bAt, Len: format.RecordSize(format.KindWrite, 16)},
 		Kind:         unread.Content,
 		File:         tailFile(),
+		Tag:          7,
 	}
 	if len(st.Unread) != 1 || st.Unread[0] != want {
 		t.Errorf("Unread got %+v, want exactly %+v: a record whose first read failed is held", st.Unread, want)

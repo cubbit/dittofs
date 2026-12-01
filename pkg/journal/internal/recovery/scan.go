@@ -400,8 +400,9 @@ func asideBody(rd *reader, identity core.JournalID, h format.RecordHeader) (form
 func asideUnread(h format.RecordHeader) unread.Ref {
 	return unread.Ref{
 		SegmentRange: core.SegmentRange{Segment: h.Segment, Off: h.Offset, Len: h.Size()},
-		Kind:         unread.HeaderOnly,
+		Kind:         unreadKindFor(h.Kind),
 		File:         h.File,
+		Tag:          h.Tag,
 	}
 }
 

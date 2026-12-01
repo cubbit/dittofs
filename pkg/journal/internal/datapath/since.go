@@ -66,13 +66,21 @@ func (c *Core) Since(ctx context.Context, s *Share, id core.FileID, from core.Ve
 			yield(core.Change{}, err)
 			return
 		}
-		// decision: a Since of a file with an unread header-only record
-		// fails with ErrUnreadable over one error-carrying yield and nothing
-		// else: the record's effect cannot be told without its body, and
-		// yielding the file's changes past it could report what its loss,
-		// removal or clone changed as applied. Overturned by a record kind
-		// whose effect commutes with later writes.
-		if c.unread.FilesUnread(id) {
+		// A Since of a file with an unread header-only record fails with
+		// ErrUnreadable over one error-carrying yield and nothing else: the
+		// record's effect cannot be told without its bytes, and yielding the
+		// file's changes past it could report what its loss, removal or clone
+		// changed as applied. The gate is retried first — an unread record
+		// that reads and verifies is re-applied on the spot — and a
+		// forget-shaped record gates the share tag. A content record's
+		// unread payload is met per record below (readRecordHeld): an access
+		// of a healthy neighbour reads it and the whole file is not refused,
+		// while the unread record's own change yields the same refusal.
+		if err := c.retryGatedUnread(ctx, id, s.Tag); err != nil {
+			yield(core.Change{}, err)
+			return
+		}
+		if c.unread.FilesUnread(id) || c.unread.TagsUnread(s.Tag) {
 			yield(core.Change{}, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes()))
 			return
 		}
@@ -144,7 +152,7 @@ func (r *sinceRead) write(ch index.Change, bp *[]byte, depth int) ([]core.Change
 	}
 	pc := index.Placed{Extent: ch.Extent, Record: ch.Record, Skip: ch.Skip, Version: ch.Version, Seq: ch.Seq}
 	g := recordPieces{at: ch.Record, pieces: []index.Placed{pc}}
-	_, h, mtime, verdict, err := r.c.readRecord(r.ctx, r.st, r.id, ch.Record, g.pieces, bp)
+	_, h, mtime, verdict, err := r.c.readRecordHeld(r.ctx, r.st, r.id, ch.Record, g.pieces, bp)
 	switch {
 	case segmentGone(err):
 		return r.retarget(ch, bp, depth, err)
