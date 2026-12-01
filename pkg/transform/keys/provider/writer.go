@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -195,10 +196,12 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 	if err != nil {
 		return err
 	}
-	// A change installing a new export key starts its generation: its first
-	// version is sequence 1 (RFC 5 Appendix B.1), whatever the bucket holds
-	// under the old key, so a rotation writes over a version planted ahead.
-	newGen := hasCur && next.ID != cur.ID
+	// A change installing an export key of a higher generation starts that
+	// generation: its object's first version is sequence 1 (RFC 5 Appendix
+	// B.1), whatever the bucket holds under the old key, so a rotation writes
+	// over a version ahead. The key lock still takes the next claim above it,
+	// so every writer's claim is its own, and records 1 only at the commit.
+	newGen := hasCur && laterGeneration(next.ID, cur.ID)
 
 	var f uint64 // the sequence of the object the bucket holds
 	var curKey []byte
@@ -218,7 +221,7 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 	// repaired a bucket behind the lock leaves the bucket at its claim and
 	// goes on to the change's own round.
 	for {
-		var claim, lockSeq uint64
+		var claim, lockSeq, objSeq uint64
 		var repair, adopted bool
 		var body []byte
 		err = p.records.Update(ctx, ns, func(seq uint64, now []Row) (uint64, []Row, error) {
@@ -228,7 +231,7 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			r := seq
 			lockSeq, adopted = seq, false
 			switch {
-			case f > r && newGen:
+			case newGen:
 				// The old generation's sequence bounds nothing in the new.
 			case f > r && f-r <= maxAhead:
 				// decision: a bucket ahead of the key lock is a claim whose
@@ -250,34 +253,26 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 				return 0, nil, fmt.Errorf("%w: namespace %s, object at %d, key lock at %d", errKeysObjectAhead, ns, f, r)
 			}
 			// A namespace with no export key committed has no version to
-			// repair: the change's object, written whole, supersedes
-			// whatever is there.
-			repair = f < r && hasCur
+			// repair, and a new generation's object supersedes any: the
+			// change's object, written whole, goes over whatever is there.
+			repair = f < r && hasCur && !newGen
 			if !repair && len(out) == 0 {
 				return 0, nil, errCurrent
 			}
 			// An object adopted at the last sequence lands here too, and
-			// wedges the namespace's key writes as the lock at it does.
-			// decision: a new generation's claim is 1 whatever the lock holds,
-			// so two processes rotating one namespace at once both claim 1 and
-			// may both put it; the read-back and the commit's check of the rows
-			// keep the committed records right, and the loser's pass, or the
-			// next writer, repairs the bucket, as for any put that lands late.
-			// Claim above the lock within a generation number once rotations
-			// from several processes must not overwrite each other's put.
-			if newGen && !repair {
-				claim = 1
-				var err error
-				body, err = encodeKeysObject(keysObject{ns: ns, seq: claim, exportKeyID: []byte(next.ID), rows: merged}, nextKey)
-				return claim, nil, err
-			}
+			// wedges the namespace's key writes as the lock at it does; so
+			// does a lock there, which 2^64 claims would take to reach.
 			if r == math.MaxUint64 {
 				return 0, nil, fmt.Errorf("provider: the keys object of namespace %s is at the last sequence, %d", ns, r)
 			}
 			claim = r + 1
+			objSeq = claim
+			if newGen {
+				objSeq = 1
+			}
 			// Encoded here, so an object past its bound is refused before the
 			// claim commits, changing nothing.
-			o := keysObject{ns: ns, seq: claim, exportKeyID: []byte(next.ID), rows: merged}
+			o := keysObject{ns: ns, seq: objSeq, exportKeyID: []byte(next.ID), rows: merged}
 			key := nextKey
 			if repair {
 				o.exportKeyID, o.rows, key = []byte(cur.ID), rows, curKey
@@ -292,7 +287,7 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 		if errors.Is(err, errKeysObjectAhead) {
 			// Every key write of ns fails here until a rotation of its export
 			// key writes over the object, so the operator is told why.
-			p.log.ErrorContext(ctx, "keys object is further ahead of the key lock than lost commits leave it; key writes are refused until the export key rotates", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq)
+			p.log.ErrorContext(ctx, "keys object is further ahead of the key lock than lost commits leave it; key writes are refused until the export key rotates or an operator removes the object", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq)
 		}
 		if err != nil {
 			if !errors.Is(err, errAgain) {
@@ -303,6 +298,9 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 		// Logged once the claim commits: Update's fn may run more than once.
 		if adopted {
 			p.log.WarnContext(ctx, "keys object is ahead of the key lock; its sequence is adopted", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq)
+		}
+		if newGen && f > lockSeq {
+			p.log.WarnContext(ctx, "keys object under the old export key is ahead of the key lock; the new generation writes over it", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq)
 		}
 		for {
 			err := store.PutControl(ctx, remote.RoleKeys, body)
@@ -356,11 +354,13 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			p.beforeCommit()
 		}
 
+		// A new generation's lock goes to its object's sequence, 1, only
+		// here, once the claim above every other writer's has held to the end.
 		err = p.commit(ctx, ns, func(seq uint64, now []Row) (uint64, []Row, error) {
 			if seq != claim || !sameRows(now, rows) {
 				return 0, nil, errAgain
 			}
-			return seq, out, nil
+			return objSeq, out, nil
 		})
 		if err != nil && !errors.Is(err, errAgain) {
 			return fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
@@ -464,6 +464,16 @@ func (p *Provider) exportKey(ctx context.Context, ns entity.NamespaceID, row Row
 		return nil, fmt.Errorf("provider: export key %x of namespace %s: %w", row.ID, ns, err)
 	}
 	return key, nil
+}
+
+// laterGeneration reports whether export-key ID next names a higher
+// generation than cur: an ID begins with its generation, 8 bytes big-endian.
+// An ID too short to hold one starts nothing.
+func laterGeneration(next, cur string) bool {
+	if len(next) < 8 || len(cur) < 8 {
+		return false
+	}
+	return binary.BigEndian.Uint64([]byte(next[:8])) > binary.BigEndian.Uint64([]byte(cur[:8]))
 }
 
 // currentExport is the current export-key row of rows, the records of ns:
