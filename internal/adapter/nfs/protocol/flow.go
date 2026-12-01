@@ -25,6 +25,7 @@ const flowCap = 64
 type recorded interface {
 	call() wire.Call
 	record() *resources.Buf
+	sequence() (wire.Sequence, bool) // the SEQUENCE its arguments in the clear open with
 }
 
 // secured is a header whose call arrived under RPCSEC_GSS: the principal and
@@ -169,7 +170,7 @@ func sequenceOf(reg *Sessions, h core.Header) (*Session, wire.Sequence, bool) {
 		return nil, wire.Sequence{}, false
 	}
 
-	seq, ok := hd.call().Sequence()
+	seq, ok := hd.sequence()
 	if !ok {
 		return nil, wire.Sequence{}, false
 	}

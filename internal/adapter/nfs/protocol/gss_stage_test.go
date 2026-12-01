@@ -59,8 +59,8 @@ func gssCallOn(t *testing.T, nfsProc, proc, seq, svc uint32, handle []byte, clie
 // does not decode and a control procedure on a procedure other than NULL
 // AUTH_BADCRED (RFC 21 section 11.1, RFC 2203 section 5.2), an INIT under a
 // verifier other than an empty AUTH_NONE AUTH_BADVERF, an unknown handle and
-// a checksum that fails CREDPROBLEM, a protected body AUTH_BADCRED, and a
-// call of another flavour passed unchanged. Catches the scaffold's refusal of
+// a checksum that fails CREDPROBLEM, and a call of another flavour passed
+// unchanged. Catches the scaffold's refusal of
 // every RPCSEC_GSS credential kept, a control procedure served on any
 // procedure, and a refusal signed.
 func TestTheGSSStageRefusesAtUnwrap(t *testing.T) {
@@ -89,7 +89,6 @@ func TestTheGSSStageRefusesAtUnwrap(t *testing.T) {
 		{"a DESTROY moved to procedure 1 under its checksum", onProc(gssCall(t, wire.GSSProcDestroy, 2, wire.GSSSvcNone, handle[:], client), 1), errGSSCredProblem},
 		{"an unknown handle", gssCall(t, wire.GSSProcData, 1, wire.GSSSvcNone, other[:], client), errGSSCredProblem},
 		{"a data call under an AUTH_NONE verifier", gssCall(t, wire.GSSProcData, 1, wire.GSSSvcNone, handle[:], nil), errGSSCredProblem},
-		{"a data call at integrity", gssCall(t, wire.GSSProcData, 1, wire.GSSSvcIntegrity, handle[:], client), errAuthCred},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, err := decode(t, s, tc.call)
