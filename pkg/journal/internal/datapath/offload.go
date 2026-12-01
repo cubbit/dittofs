@@ -148,20 +148,17 @@ func staleRecords(stale []index.Piece) []staleGroup {
 				continue
 			}
 			g.runs = append(g.runs, staleRun{extent: p.Extent, offloaded: p.Offloaded})
+			g.offloaded = g.offloaded || p.Offloaded
 			continue
 		}
-		gs = append(gs, staleGroup{
+		g := staleGroup{
 			seq:     p.Seq,
 			record:  p.Record,
 			version: p.Version,
 			runs:    []staleRun{{extent: p.Extent, offloaded: p.Offloaded}},
-		})
-	}
-	for i := range gs {
-		gs[i].offloaded = gs[i].runs[0].offloaded
-		for _, r := range gs[i].runs[1:] {
-			gs[i].offloaded = gs[i].offloaded || r.offloaded
 		}
+		g.offloaded = p.Offloaded
+		gs = append(gs, g)
 	}
 	return gs
 }

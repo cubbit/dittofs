@@ -640,6 +640,13 @@ func (s *heldSet) markSweep(e core.Extent, oldest, newest core.Version) (stale [
 
 // piecesOfSeq returns the held pieces of record seq, whole and unclipped, in
 // offset order.
+//
+// ponytail: it walks the file's whole held set once per dropped record, so a
+// mark dropping R records over P pieces costs O(R·P) under the file's append
+// lock — a slow no-op for a mark that names much, since each walk itself cuts
+// what it finds. Start it at the first stale piece's payload start — the
+// record's extent runs back from it by the piece's skip — or index the
+// pieces by record, when a mark over many small records shows in a profile.
 func (s *heldSet) piecesOfSeq(seq core.Seq) []Piece {
 	var out []Piece
 	s.visit(whole, func(p Piece) bool {

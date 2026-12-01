@@ -111,17 +111,20 @@ func TestStaleLossRefusalReportsTheSpanAgainOnTheWindowsFailure(t *testing.T) {
 			failedEvents = append(failedEvents, l)
 		}
 	}
-	named := false
+	// Exactly one event of the window's failure may name the span — the
+	// duplicate report of the refused record's drop — and no more: a third
+	// would be a report nothing dropped.
+	var named int
 	for _, l := range failedEvents {
 		if l.File == other && l.Extent == e {
-			named = true
+			named++
 		}
 	}
-	if !named {
-		t.Fatalf("no failed-window event names file %v over %+v, want the second report of the dropped span: %+v", other, e, st.Losses)
+	if named != 1 {
+		t.Fatalf("%d failed-window events name file %v over %+v, want the one second report of the dropped span: %+v", named, other, e, st.Losses)
 	}
-	if stale, failed := events(); stale != 1 || failed < 1 {
-		t.Fatalf("after the window failed the span carries %d stale and %d failed-window events, want one of each: the refused record makes the failure report the dropped span a second time", stale, failed)
+	if stale, failed := events(); stale != 1 || failed != 1 {
+		t.Fatalf("after the window failed the span carries %d stale and %d failed-window events, want one of each: the refused record makes the failure report the dropped span exactly a second time", stale, failed)
 	}
 	if n := len(c.Index().FileEntries(other)); n != 0 {
 		t.Fatalf("file %v holds %d entries after both losses, want none", other, n)
