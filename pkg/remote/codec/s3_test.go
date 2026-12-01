@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/s3"
 	"github.com/cubbit/dittofs/pkg/remote/s3/s3fault"
@@ -35,6 +36,7 @@ func (noCalls) Capability(string, string, bool)                   {}
 func openS3(t *testing.T) (remote.Store, *s3fault.Transport) {
 	t.Helper()
 	endpoint, roots := s3fault.LocalStack(t)
+	prof.Watch(t, prof.Options{})
 	b := s3fault.FreshBucket(t)
 
 	var tr *s3fault.Transport
@@ -120,8 +122,14 @@ func TestRangedGetOfAFlippedBodyOverS3(t *testing.T) {
 	}
 
 	r = collect(s.Get(t.Context(), name, want, remote.Meter{}))
-	if len(r.errs) != 0 || len(r.chunks) != 1 || r.chunks[0].Hash != cs[2].Hash || !bytes.Equal(r.chunks[0].Bytes, cs[2].Bytes) {
-		t.Errorf("the same ranged get unflipped yielded %d chunks and %v, want chunk 2", len(r.chunks), r.errs)
+	if len(r.errs) != 0 || len(r.chunks) != 1 {
+		t.Fatalf("the same ranged get unflipped yielded %d chunks and %v, want chunk 2 alone", len(r.chunks), r.errs)
+	}
+	if got := r.chunks[0].Hash; got != cs[2].Hash {
+		t.Errorf("the unflipped get's chunk hash: got %x, want %x, chunk 2's", got, cs[2].Hash)
+	}
+	if got := r.chunks[0].Bytes; !bytes.Equal(got, cs[2].Bytes) {
+		t.Errorf("the unflipped get's chunk bytes: got %d bytes %.16x, want chunk 2's %d bytes %.16x", len(got), got, len(cs[2].Bytes), cs[2].Bytes)
 	}
 	if _, f := rec.snapshot(); !slices.Equal(f, []string{"hash"}) {
 		t.Errorf("verification failures after the unflipped get %q, want still one hash", f)
