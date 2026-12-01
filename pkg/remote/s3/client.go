@@ -18,7 +18,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go/middleware"
 
@@ -32,11 +31,38 @@ type ClientConfig struct {
 	Region          string         // the signing region; "" is us-east-1
 	Bucket          string         // the bucket every namespace on the client lives in
 	StorageClass    string         // the class every object is written in; "" is STANDARD
-	AccessKeyID     string         // the credential's key
-	SecretAccessKey string         // the credential's secret
+	AccessKeyID     string         `json:"-"` // the credential's key; prints masked
+	SecretAccessKey string         `json:"-"` // the credential's secret; prints masked
 	TrustRoots      *x509.CertPool // nil: the system's roots; never a way to skip verification
 	Limit           int            // the derived connection limit (RFC 4 §4.10); at least 1
 	MaxBlockSize    int64          // the largest encoded block the store is put (RFC 3 §2.2); at least 1
+}
+
+// Format prints the configuration with its credentials masked, whatever the
+// verb, so a configuration printed into a failure or a log leaks neither.
+//
+// decision: a configuration held in an unexported field of another value
+// still prints its credentials under %v, since fmt calls no method on a value
+// it reaches that way. The client keeps its own configuration with the
+// credentials cleared, so nothing in this package holds one; withdraw this
+// if a holder keeps a configuration with its credentials, by giving them a
+// type that masks itself behind a pointer.
+func (c ClientConfig) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "{Endpoint:%s Region:%s Bucket:%s StorageClass:%s AccessKeyID:%s SecretAccessKey:%s Limit:%d MaxBlockSize:%d}",
+		c.Endpoint, c.Region, c.Bucket, c.StorageClass, masked(c.AccessKeyID), masked(c.SecretAccessKey), c.Limit, c.MaxBlockSize)
+}
+
+// LogValue is the configuration as Format prints it, so a log record under
+// either of slog's handlers names no credential.
+func (c ClientConfig) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) }
+
+// masked is a credential as the configuration prints it: whether it is set,
+// never its value.
+func masked(s string) string {
+	if s == "" {
+		return "[unset]"
+	}
+	return "[masked]"
 }
 
 // Deps are what the root injects (RFC 25 §8.1).
@@ -119,6 +145,15 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 		cfg.StorageClass = "STANDARD"
 	}
 
+	// The credentials live only in the provider's closure, which fmt and
+	// encoding/json cannot reach: the client keeps its configuration without
+	// them, and the SDK holds no credentials value of its own to print.
+	key, secret := cfg.AccessKeyID, cfg.SecretAccessKey
+	creds := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: key, SecretAccessKey: secret}, nil
+	})
+	cfg.AccessKeyID, cfg.SecretAccessKey = "", ""
+
 	c := &Client{cfg: cfg, log: d.Logger.With("component", "remote"), rec: d.Recorder, clock: realClock{}, rand: rand.Reader, rawDial: d.Dial}
 	if c.rawDial == nil {
 		c.rawDial = (&net.Dialer{Timeout: dialTimeout}).DialContext
@@ -159,7 +194,7 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 		BaseEndpoint: aws.String(cfg.Endpoint),
 		Region:       cfg.Region,
 		UsePathStyle: true,
-		Credentials:  credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, ""),
+		Credentials:  creds,
 		HTTPClient: &http.Client{
 			Transport: rt,
 			// A 3xx reaches the table as cause access, and the signed request
