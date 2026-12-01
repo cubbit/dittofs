@@ -47,7 +47,8 @@ const installedText = "the installation is already initialised"
 // starts it there with dfs start, its output in out/dfs.log, and configures
 // it through the API as f asks: the users User and User2 and the fixture's
 // users, the share Share with the grants RFC 29 gives on it, applied on the
-// node, and, for a fixture serving NFS, the NFS adapter. It refuses a
+// node, and, for a fixture serving NFS, the NFS adapter; then it mounts the
+// share, for a fixture that mounts it over NFS. It refuses a
 // fixture Unsupported names, before anything starts. It makes one attempt:
 // when a step fails, or ctx ends first, it stops what it started and returns
 // why. w gets dt's lines on the setup, and never a credential.
@@ -81,6 +82,9 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 	}
 	if err == nil {
 		err = s.configure(ctx)
+	}
+	if err == nil && f.NFS.Mounts() {
+		err = s.mountShare(ctx, s.server, f.NFS)
 	}
 	if err != nil {
 		_ = s.Stop()
@@ -572,12 +576,15 @@ func (s *Server) Restart(ctx context.Context) error {
 	return s.run(ctx)
 }
 
-// Stop stops the process group dt started dfs in, and nothing outside it,
-// and removes the server's data; its output stays. dfs gets SIGTERM and
+// Stop unmounts the share, stops the process group dt started dfs in, and
+// nothing outside it, and removes the server's data; its output stays. dfs gets SIGTERM and
 // stopGrace to exit before SIGKILL. Its error is stopResult's.
 func (s *Server) Stop() error {
 	s.stop.Do(func() {
 		s.stopDone = true
+		if s.mount != "" {
+			s.unmount() // first, since an unmount waits on a server that is gone
+		}
 		defer func() {
 			_ = s.log.Close()
 			_ = os.RemoveAll(s.data)
