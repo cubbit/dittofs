@@ -247,7 +247,7 @@ Error: dfsctl setting set: setting audit.retenton at installation: 400 unknown_k
 ```
 
 The node declares no setting of that name, most often a misspelling: the refusal
-names the closest key it does declare. `dfsctl adapter set`, `store create` and
+names the closest key of its section, when that section exists. `dfsctl adapter set`, `store create` and
 `namespace create` answer the same way for a key they do not know. See
 [Configuration: The management API](configuration.md#the-management-api).
 

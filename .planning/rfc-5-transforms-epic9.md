@@ -419,7 +419,9 @@ tests can cite them. Where another epic does the rest, the row says so.
 - **D12, the material provider is live through the section's reach.** RFC 13 Appendix B makes it
   live, and `internal/node/settings.go` requires every section with live keys to have an entry in
   `newReaches()`, or a change of it fails. The remote section has no apply yet: it is read at use, under the `decision:` at
-  `newReaches`, which this key's arrival overturns, so E9 gives the section its apply, which hands each store's provider its
+  `newReaches`, which this key's arrival overturns. The RFC 8 offload plan's T21.1 replaces that reach, or E9's apply if
+  T9.1 landed first: whichever lands first gives the section its per-store apply and removes `unheld`, and the other adds
+  to that apply. E9's part hands each store's provider its
   new `Config` through E6's `Reconfigure` (its D16); with D2 refusing a new master key, the apply changes only a KMIP endpoint,
   server name, certificates and timeout, the escrow passes, and a retired key file added (which it opens) or the
   swap a rotation makes. E7 adds the KMIP fields to it, and E8 the retired files and the swap (E6's
@@ -509,6 +511,12 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
     hands each store's provider its new `Config` (D12).
   - `internal/node/api/res_settings.go`: `ownKeys` rows `remote.materials` (`PATCH
     /api/v1/stores/{id}`) and `remote.escrowed` (`POST /api/v1/stores/{id}:verify-escrow`).
+  - Stores created before this subtask, through `POST /stores` while the table declared no
+    `remote.materials` (the `decision:` at `createStore`), hold none: once the key is required
+    their section is refused at every settings walk. No default exists for a change to write, so
+    an operator states it through `PATCH /api/v1/stores/{id}`, the key's `ownKeys` row, and
+    `CheckTx` takes it as a first value, never as a changed master key. This subtask withdraws
+    that `decision:` and names the PATCH in the guide.
   - `internal/node/api/res_stores.go`: `createStore` refuses `spec.settings` carrying
     `remote.escrowed` `400`, naming `spec.settings.remote.escrowed`, beside its `remote.credential`
     refusal (D4).
@@ -581,7 +589,11 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
     key is required their section is refused at every settings walk. This subtask sets each
     one's `encrypts` once, as false, in the change that declares the key, so none is left refused
     or behind a `409 bound_setting` (a required key's first value passes the bound gate,
-    `pkg/settings/gates.go`), and withdraws that `decision:`.
+    `pkg/settings/gates.go`), and rewrites its `Namespace.Bound` to hold the key, since the
+    record is written only by `createNamespace` and a store's open compares it with the settings
+    (RFC 13 §5.3). The metadata store refuses any change of an existing namespace's `Bound`
+    today (`PutNamespace`, `pkg/metadata/kvstore/namespaces.go`), so the subtask also lets it take
+    a bound key the record lacks, never a changed one. It withdraws that `decision:`.
   - Every existing namespace create made to state `encrypts`: the API's and the client's tests, the
     fixtures under `internal/node/testdata`, `clisuite`'s rows, and `dfsctl namespace create`, which
     gains `--encrypts`; `go run ./cmd/gendocs`; `docs/guide/configuration.md`'s entry.

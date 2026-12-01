@@ -242,11 +242,13 @@ rm -rf ~/dittofs-data ~/.config/dittofs ~/.local/state/dittofs ~/.config/dfsctl
 rm -rf ~/dittofs     # the clone and the binaries, if you are done with them
 ```
 
-## Once shares can be created
+<a id="once-shares-can-be-created"></a>
 
-> **Not available yet on this version.** The commands below show how a share is
-> created, and how it will be mounted once NFS and SMB are served.
-> They describe the released server's behaviour; see the [NFS guide](nfs.md) and
+## Create a share, and mount it once it can be
+
+> **Mounting is not available yet on this version.** Creating the share and the
+> grant below works today; the mount commands show how it will be mounted once NFS
+> and SMB are served, and describe the released server's behaviour; see the [NFS guide](nfs.md) and
 > the [SMB guide](smb.md).
 
 Create a share named `archive` in a namespace, open it to every client address,

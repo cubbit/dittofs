@@ -434,7 +434,13 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     of a removed store's or namespace's change in `routeSettings`, and removes `unheld`, so the
     secrets pass reads each store's credential again: it must then refuse one that does not open
     for its store alone, never for the section (RFC 13 §6), and report the version the client
-    resolved. It withdraws the `decision:`s in `newTable` and `newReaches`.
+    resolved. It withdraws the `decision:`s in `newTable` and `newReaches`. If the RFC 5 plan's
+    T9.1 landed first, its apply has already replaced the reach and removed `unheld`: T21.1 then
+    adds the client's keys to that apply.
+    The first put under a namespace's prefix ships with the namespace claim written and proven
+    at the store's open (RFC 27 §2.1), in the same release, or with a check in `createNamespace`
+    against the bucket's other prefixes: the `decision:` there accepts two namespaces on one
+    prefix only until then (#7121).
   - `engine_settings.go`: the engine's section, every RFC 13 Appendix B key both parts of the engine
     read, node scope decoded into `engine.Settings` and passed through `Apply` by the node's `apply`
     (replacing `engineDefaults`), share scope decoded into `engine.ShareSettings` for each share's
