@@ -726,8 +726,8 @@ A set naming `ACLAuditIfHeld` is `ErrInvalid`.
 - A new file gets the entries it inherits from its parent, or the access list
   its create carries in their place, and the `Mode` that list implies, in the
   create's transaction. A umask the create carries apart from the mode is
-  applied to the mode only when the new file inherits no allow or deny entry
-  and the create carries no access list
+  applied to the mode only when the new file inherits no entry and the create
+  carries no access list
   ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)).
 - `Mode` lives on the File, so `GetAttr` never reads the ACL.
 - **Rights arrive mapped.** A requested mask, and an entry's mask a client sets,

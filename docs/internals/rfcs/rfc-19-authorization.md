@@ -328,13 +328,13 @@ A set **MUST** be refused whole, with `ErrInvalid`, and nothing stored, when:
 - an entry is of a kind §2.2 does not hold;
 - a mask holds a generic bit (§2.4): cleared, a generic bit in a deny would
   narrow the deny;
-- an entry, a deny or an allow, names a well-known principal with no row in
+- an entry, of any kind, names a well-known principal with no row in
   [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s
-  table: a deny naming one, skipped by every walk, would fail open, and an
-  allow naming one has no ID to store. The principals in the table are stored
-  in any entry: a deny naming SYSTEM is kept and never matches, and an inheritable
-  deny naming CREATOR OWNER or CREATOR GROUP is kept, since inheritance makes it
-  an effective deny for the creator.
+  table: a deny naming one, skipped by every walk, would fail open, and any
+  other entry naming one has no ID to store. The principals in the table are
+  stored in any entry: a deny naming SYSTEM is kept and never matches, and an
+  inheritable deny naming CREATOR OWNER or CREATOR GROUP is kept, since
+  inheritance makes it an effective deny for the creator.
 
 A set naming a principal by a spelling no principal holds, which the lookup
 answers with RFC 18's `ErrUnknownPrincipal`, **MUST** be refused whole with that
@@ -368,14 +368,16 @@ carry the list whole fails with the protocol's too-small status.
 > minting a principal for a well-formed foreign SID, after which such an entry
 > stores like any other.
 
-> decision: an allow naming a well-known principal with no row in RFC 18 §2.1's
-> table, such as NFSv4's `INTERACTIVE@`, `BATCH@`, `DIALUP@` and `SERVICE@`, is
-> refused as a deny naming one is, rather than stored: an entry stores a
-> principal ID and nothing else, and the table gives such a principal none. The
-> cost: a set carrying one, which would have granted nothing, fails whole.
-> Overturned by [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)
-> giving those principals IDs, after which an allow naming one is stored and
-> grants nothing, as an allow naming SYSTEM does.
+> decision: an allow, audit or alarm entry naming a well-known principal with
+> no row in RFC 18 §2.1's table, such as NFSv4's `INTERACTIVE@`, `BATCH@`,
+> `DIALUP@` and `SERVICE@`, is refused as a deny naming one is, rather than
+> stored or left out: an entry stores a principal ID and nothing else, the
+> table gives such a principal none, and a set may leave out only an entry
+> naming a deleted principal. The cost: a set carrying one, which would have
+> granted or selected nothing, fails whole. Overturned by
+> [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)
+> giving those principals IDs, after which such an entry is stored and matches
+> no caller, as one naming SYSTEM does.
 
 ## 3. Evaluation
 
@@ -905,23 +907,20 @@ and MS-DTYP 2.5.3.4 compute it:
   as a `chmod` merge would limit them, and never adds an entry or a right the
   inherited ACL did not hold. A umask the create carries apart from the mode
   ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)) is ignored when the new file
-  inherits an allow or deny entry and applied to the mode when it inherits
-  none. As [RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5)
-  keys it, what counts is what the table above gives the new file, not whether
-  the parent holds inheritable entries: a file created under a parent whose
-  only inheritable entries are directory inherit gets none, and its umask
-  applies. An inherited audit entry does not count: it grants nothing, and
-  ignoring the umask for it would leave the new file with the whole create
-  mode the client meant to narrow. So an inherited "Finance: modify" is not cut
-  to read and execute by a umask the client applied for a parent without
-  them.
+  inherits an entry and applied to the mode when it inherits none. As
+  [RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5) keys it,
+  what counts is what the table above gives the new file, not whether the
+  parent holds inheritable entries: a file created under a parent whose only
+  inheritable entries are directory inherit gets none, and its umask applies.
+  So an inherited "Finance: modify" is not cut to read and execute by a umask
+  the client applied for a parent without them.
 - **A create that carries an ACL** sets the new file's access list in place of
   the inherited one, and takes the `Mode` that list implies with only setuid,
   setgid and sticky from the create's mode, as a set of the ACL and the mode
   together does (§4.3); a umask is then ignored. The audit list stays the
-  inherited one unless the caller holds the system-security right (§3.5) and
-  the create carries audit entries; a create carrying audit entries for a
-  caller without that right is refused, `ErrAccess`, and creates nothing.
+  inherited one unless the create's set names the audit list (§5.1), which
+  needs the system-security right (§3.5); a create naming it for a caller
+  without that right is refused, `ErrAccess`.
 - **A limit.** An inherited list that would exceed §2.8's limit fails the create
   `ErrNoSpace`; it is never truncated.
 
@@ -1171,7 +1170,7 @@ the policy or an entry selected it.
 
 | Answers | Metric | Type |
 | --- | --- | --- |
-| ACL sets refused, and why (`kind`, `principal`, `limit`, `deny_unmatched`, `generic`) | `acl_set_refused_total{protocol, reason}` | counter |
+| ACL sets refused, and why (`kind`, `principal`, `limit`, `deny_unmatched`, `generic`; `deny_unmatched` is an entry, of any kind, naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)) | `acl_set_refused_total{protocol, reason}` | counter |
 | what a set had cleared or replaced to fit the model (§2.4, §2.5, §2.6, §5.2) | `acl_set_normalised_total{protocol, kind}`: `mask_bit`, `entry_flag`, `deleted_principal`, `null_dacl` | counter |
 | reads spelled with a SID fallback `who` (§5.2) | `acl_who_sid_fallback_total` | counter |
 
@@ -1204,7 +1203,7 @@ server.
 | § | Check |
 | --- | --- |
 | §3.3 walk and maximal access | Run each row of §3.3's table through `Authorize` and `Granted`, and the same ACLs on a reference server of each served protocol: assert every answer equals the table's and the reference servers'. For each ACL and caller, assert `Authorize(want)` succeeds exactly when `Granted(want)` is `want`. Over SMB, a `MAXIMUM_ALLOWED` open of a file whose ACL grants the caller nothing: `STATUS_ACCESS_DENIED`. A build without implicit owner rights fails the first two rows; one that stops the maximal walk at the first allow fails the fourth. |
-| §2.3 well-known matching | Store an ACL granting Administrators full and Authenticated Users read, with no other entry. As the share's `admin`, authenticated and not privileged: assert full access through the walk; as another authenticated user: read only; as that user with an asserted identity: nothing, and with a named entry for its principal added: what the entry grants. Store a deny, and then an allow, naming an unmodelled well-known principal: assert `ErrInvalid` for each; a deny for NETWORK: assert it refuses every caller. A squashed caller matches `EVERYONE@` and ANONYMOUS LOGON, not Authenticated Users, and `OWNER@` only on its own file. |
+| §2.3 well-known matching | Store an ACL granting Administrators full and Authenticated Users read, with no other entry. As the share's `admin`, authenticated and not privileged: assert full access through the walk; as another authenticated user: read only; as that user with an asserted identity: nothing, and with a named entry for its principal added: what the entry grants. Store a deny, an allow and an audit entry, each naming an unmodelled well-known principal: assert `ErrInvalid` for each; a deny for NETWORK: assert it refuses every caller. A squashed caller matches `EVERYONE@` and ANONYMOUS LOGON, not Authenticated Users, and `OWNER@` only on its own file. |
 | §2.3 deny-only | An allow naming a group the caller holds deny-only grants nothing; a deny naming it refuses. |
 | §2.4 generic rights | Call `Authorize` with a mask holding a generic bit, on a file whose mode grants every right to the caller: assert refused. Set an entry whose mask holds a generic bit: assert `ErrInvalid`. The mapping itself is RFC 22's. |
 | §4.1 what a mode bit grants | On a 0664 file owned by alice of group `staff`, as bob, a `staff` member, open asking the read and write sets with their minor rights: assert granted. Through that open set the times to the server's time and to a client time: assert both allowed and the client time stored as given; set a stored marker, the mode or the owner: assert `ErrPerm`. As bob on no open, set `Modify` to a client time: assert refused. As a user outside `staff`, the same open: assert refused. |
