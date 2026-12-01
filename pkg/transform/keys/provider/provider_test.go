@@ -1072,38 +1072,44 @@ func TestAStaleSuccessKeepsTheInstalledRecordsMiss(t *testing.T) {
 }
 
 // A load whose ctx ended while an update overtook its read returns the ctx's
-// error, ErrMaterialUnavailable, rather than reading again: a Load need not
-// notice an ended ctx, so a reread loop that never checks it waits on the
-// update stream instead of its caller's deadline, and fails here.
+// error, ErrMaterialUnavailable, rather than reading again, and leaves
+// Status clean, through each caller that loads: Get, Open and a first
+// Current. A reread loop that never checks ctx, or a caller that records the
+// cancel as unavailable material, fails here.
 func TestAnOvertakenLoadStopsAtAnEndedContext(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	f := newReadFixture(t)
-	ns := entity.NewNamespaceID()
-	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
-	put(t, f.records, ns, row)
-	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+	for name, call := range map[string]func(p *Provider, ctx context.Context, id keys.MaterialID) error{
+		"Get":  func(p *Provider, ctx context.Context, id keys.MaterialID) error { _, err := p.Get(ctx, id); return err },
+		"Open": func(p *Provider, ctx context.Context, id keys.MaterialID) error { return p.Open(ctx, id.Namespace) },
+		"Current": func(p *Provider, ctx context.Context, id keys.MaterialID) error {
+			_, err := p.Current(ctx, id.Namespace, id.Kind)
+			return err
+		},
+	} {
+		f := newReadFixture(t)
+		ns := entity.NewNamespaceID()
+		row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+		put(t, f.records, ns, row)
+		id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	h := &loadHold{reached: make(chan struct{}), resume: make(chan struct{})}
-	f.records.hold.Store(h)
-	done := make(chan error, 1)
-	go func() {
-		_, err := f.p.Get(ctx, id)
-		done <- err
-	}()
-	waitFor(t, h.reached, "the held Load")
+		ctx, cancel := context.WithCancel(context.Background())
+		h := &loadHold{reached: make(chan struct{}), resume: make(chan struct{})}
+		f.records.hold.Store(h)
+		done := make(chan error, 1)
+		go func() { done <- call(f.p, ctx, id) }()
+		waitFor(t, h.reached, name+"'s held Load")
 
-	cancel()
-	if err := f.p.update(context.Background(), ns, func([]Row) ([]Row, error) { return nil, nil }); err != nil {
-		t.Fatalf("update overtaking the load: %v", err)
-	}
-	close(h.resume)
-	if err := waitDone(t, done); !errors.Is(err, keys.ErrMaterialUnavailable) || !errors.Is(err, context.Canceled) {
-		t.Errorf("Get whose ctx ended while overtaken = %v, want ErrMaterialUnavailable and context.Canceled", err)
-	}
-	if got := f.p.Status().Unavailable; len(got) != 0 {
-		t.Errorf("Status().Unavailable after a cancelled Get = %+v, want none: a cancel says nothing of the key", got)
+		cancel()
+		if err := f.p.update(context.Background(), ns, func([]Row) ([]Row, error) { return nil, nil }); err != nil {
+			t.Fatalf("%s: update overtaking the load: %v", name, err)
+		}
+		close(h.resume)
+		if err := waitDone(t, done); !errors.Is(err, keys.ErrMaterialUnavailable) || !errors.Is(err, context.Canceled) {
+			t.Errorf("%s whose ctx ended while overtaken = %v, want ErrMaterialUnavailable and context.Canceled", name, err)
+		}
+		if got := f.p.Status().Unavailable; len(got) != 0 {
+			t.Errorf("%s: Status().Unavailable after its cancel = %+v, want none: a cancel says nothing of the key", name, got)
+		}
 	}
 }
