@@ -1,0 +1,46 @@
+package nlm
+
+import (
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/adapter/core"
+)
+
+// recoverNotice is the open state's RecoverNotice: the service reads the
+// value, so a renumbering there would connect NLM hosts under another kind.
+func TestRecoverNoticeIsOpenStates(t *testing.T) {
+	if got := recoverNotice.String(); got != "notice" {
+		t.Errorf("recoverNotice is %q, want notice", got)
+	}
+}
+
+// Each NLM row's name and Role: UNLOCK releases, so it runs while draining,
+// and every other procedure is refused then with the drain's error, which
+// NLM answers with no reply (RFC 21 section 11.5); a row that should run
+// while draining, or should not, fails here.
+func TestEachRowsRole(t *testing.T) {
+	want := map[uint32]struct {
+		name string
+		role core.Role
+	}{
+		0:           {"NLM_NULL", core.RoleNone},
+		procTest:    {"NLM_TEST", core.RoleNone},
+		procLock:    {"NLM_LOCK", core.RoleNone},
+		procUnlock:  {"NLM_UNLOCK", core.RoleRelease},
+		procFreeAll: {"NLM_FREE_ALL", core.RoleNone},
+	}
+	ops := Table(&Handlers{}).Ops
+	if len(ops) != len(want) {
+		t.Errorf("the table serves %d procedures, want %d", len(ops), len(want))
+	}
+	for code, row := range ops {
+		w, ok := want[code]
+		if !ok {
+			t.Errorf("procedure %d (%s) is not one this table serves yet", code, row.Name)
+			continue
+		}
+		if row.Name != w.name || row.Role != w.role {
+			t.Errorf("procedure %d is %s with Role %d, want %s with Role %d", code, row.Name, row.Role, w.name, w.role)
+		}
+	}
+}

@@ -857,7 +857,9 @@ docs/internals/rfcs/
 - **Acceptance criteria:** each row's `AUTH_SYS` steps get the NFSv3 status that E4's table gives
   the service's answer:
   - `NFS3ERR_ACCES` for a refused read;
-  - `NFS3ERR_PERM` for a refused `chown`;
+  - for a refused `chown`, `NFS3ERR_ACCES` when the caller lacks the change-the-owner right, as a
+    root-squashed caller does (RFC 19 §3.1), and `NFS3ERR_PERM` when it holds it but RFC 7 §7.4's
+    ownership rule refuses the value;
   - `NFS3ERR_ROFS` for host B's write;
   - `NFS3ERR_SERVERFAULT` past the mint cap (D6);
   - `MNT`'s refusal for host C.

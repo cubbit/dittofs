@@ -20,7 +20,8 @@ import (
 // handshake is served, a client trusting only it completes a request over
 // the HTTPS endpoint, and one trusting an empty pool fails its handshake.
 func TestLocalStackHTTPS(t *testing.T) {
-	endpoint, roots := LocalStack(t)
+	endpoint, transport := LocalStack(t)
+	roots := transport().TLSClientConfig.RootCAs
 	u, _ := url.Parse(endpoint)
 	conn, err := tls.Dial("tcp", dialAddress(u), &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: true})
 	if err != nil {
@@ -33,13 +34,16 @@ func TestLocalStackHTTPS(t *testing.T) {
 		t.Fatal("LocalStack's pool isn't the served certificate alone")
 	}
 	list := func(roots *x509.CertPool) error {
+		tr := transport()
+		tr.TLSClientConfig.RootCAs = roots
+		defer tr.CloseIdleConnections()
 		client := s3.New(s3.Options{
 			Region:       "us-east-1",
 			BaseEndpoint: aws.String(endpoint),
 			UsePathStyle: true,
 			Credentials:  credentials.NewStaticCredentialsProvider("test", "test", ""),
 			Retryer:      aws.NopRetryer{},
-			HTTPClient:   &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}},
+			HTTPClient:   &http.Client{Timeout: 30 * time.Second, Transport: tr},
 		})
 		_, err := client.ListBuckets(t.Context(), &s3.ListBucketsInput{})
 		return err

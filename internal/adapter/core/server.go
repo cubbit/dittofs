@@ -27,6 +27,11 @@ type Server struct {
 	// accepted, where a test sets it, sees each accepted socket, so a test
 	// can read the socket options the kernel holds on it. nil in production.
 	accepted func(nc net.Conn)
+	// onDatagram and onDrop, where a test sets them, see each datagram a
+	// datagram loop's worker takes from its queue, before it serves it, and
+	// each one a datagram loop drops. nil in production.
+	onDatagram func()
+	onDrop     func()
 	// listen opens the socket a bind names. It is a field because no real
 	// bind can be made to answer with what a test needs on demand: an
 	// in-use refusal, to hold a family's port out from under a port-0
@@ -48,7 +53,7 @@ type Server struct {
 	mu       sync.RWMutex
 	state    adapter.State
 	bound    []*bound           // every socket open now, by listener, then by address in the settings' order
-	conns    map[*Conn]struct{} // every connection open now
+	conns    map[*Conn]struct{} // every connection open now, a datagram's included
 	stopDone chan struct{}      // the running Stop closes it once the server is stopped; nil before
 }
 
@@ -57,7 +62,9 @@ type Server struct {
 type bound struct {
 	l            *Listener
 	addr         netip.AddrPort // the address as the settings name it, at the port the socket bound
-	ln           net.Listener   // the socket itself; its close ends the accept loop
+	ln           net.Listener   // the stream socket itself; its close ends the accept loop; nil on udp
+	pc           *net.UDPConn   // the datagram socket itself; its close ends the datagram loop; nil on tcp
+	pktinfo      bool           // pc is bound to the unspecified address: each datagram's destination is read from its packet information
 	stopped      chan struct{}  // closed with the socket, so a backoff's sleep ends too
 	loopDone     chan struct{}  // closed once the accept loop ended
 	firstFailure atomic.Int64   // the streak's first Accept failure, 0 while the listener is accepting
@@ -68,7 +75,9 @@ var _ adapter.Adapter = (*Server)(nil)
 
 // Listener is one protocol on one port, bound on each of the settings' Addrs.
 // Addrs reports it under one Socket per service it names, on its network,
-// each address at the port bound there.
+// each address at the port bound there. A listener on "udp" reads datagrams
+// (datagram.go): each one queued is a Conn of one record, answered by one
+// datagram from the address it reached.
 //
 // decision: a listener names its services rather than holding a Socket,
 // because one port carries several: NFS's carries NFS, MOUNT, NLM and NSM,
@@ -97,12 +106,13 @@ type Listener struct {
 // snapshot the caller never gave. It refuses an empty listener set, a
 // listener naming no protocol (a typed nil among them), a listener naming no
 // service, an empty one or one twice, two listeners naming the same Socket or
-// the same network and nonzero port, and a listener on any network but tcp,
-// with an error wrapping errors.ErrUnsupported; and the tables the
+// the same network and nonzero port, and a listener on any network but tcp
+// or udp, with an error wrapping errors.ErrUnsupported; and the tables the
 // listeners' protocols list, as checkTables refuses them, whose series it
 // then resolves before any listener accepts (§10.1). It keeps its own copy
 // of ls, so a later change to the caller's leaves the server as checked. It
-// opens nothing: the server is configured.
+// opens nothing: the server is configured. A listener on udp reads datagrams
+// (datagram.go): each one is a connection of one record.
 func NewServer(d adapter.Deps, s settings.Settings, ls ...Listener) (*Server, error) {
 	if isNil(s) {
 		// Settings are the protocol's whole shape; a nil one is a program bug
@@ -195,10 +205,7 @@ func checkListeners(ls []Listener) error {
 	}
 	sockets, ports := map[adapter.Socket]int{}, map[port]int{}
 	for i, l := range ls {
-		// decision: a listener on any network but tcp is refused, since core
-		// has no datagram listener: NFS's NLM and NSM over udp wait for one.
-		// Withdraw it when core reads datagrams.
-		if l.Network != "tcp" {
+		if l.Network != "tcp" && l.Network != "udp" {
 			return fmt.Errorf("listener %d %q: network %q: %w", i, l.Services, l.Network, errors.ErrUnsupported)
 		}
 		if isNil(l.Protocol) {
@@ -336,9 +343,19 @@ func (s *Server) Start(ctx context.Context) error {
 	// above is not undone by a later failure.
 	s.state = adapter.StateServing
 	for _, b := range s.bound {
-		go s.acceptLoop(b)
+		go s.loop(b)
 	}
 	return nil
+}
+
+// loop serves one bound socket until it closes: a stream socket's accept
+// loop, or a datagram socket's read loop.
+func (s *Server) loop(b *bound) {
+	if b.pc != nil {
+		s.datagramLoop(b)
+		return
+	}
+	s.acceptLoop(b)
 }
 
 // portRepicks is how many fresh system picks a port-0 listener may take when
@@ -373,7 +390,7 @@ func (s *Server) bindEach(ctx context.Context, i int) ([]*bound, error) {
 				continue
 			}
 			for _, ob := range opened {
-				_ = ob.ln.Close()
+				ob.close()
 			}
 			// Only a system pick is repicked, and only on the runtime's
 			// in-use refusal, whichever family answered it: the group binds
@@ -400,6 +417,9 @@ func (s *Server) bindEach(ctx context.Context, i int) ([]*bound, error) {
 // tcp6 it sets IPV6_V6ONLY. Withdraw it if a deployment needs one dual-stack
 // socket per wildcard.
 func bind(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), l *Listener, a netip.Addr, port uint16) (*bound, error) {
+	if l.Network == "udp" {
+		return bindDatagram(ctx, l, a, port)
+	}
 	ip, network := a.Unmap(), "tcp6"
 	if ip.Is4() {
 		network = "tcp4"
@@ -426,9 +446,18 @@ func bind(ctx context.Context, listen func(context.Context, string, string) (net
 func (s *Server) closeBound() {
 	for _, b := range s.bound {
 		close(b.stopped)
-		_ = b.ln.Close()
+		b.close()
 	}
 	s.bound = nil
+}
+
+// close closes b's socket, whichever network it is on.
+func (b *bound) close() {
+	if b.pc != nil {
+		_ = b.pc.Close()
+		return
+	}
+	_ = b.ln.Close()
 }
 
 // Stop moves a serving server through draining to stopped, and a configured
@@ -656,6 +685,12 @@ func (s *Server) Connections() iter.Seq[adapter.ConnInfo] {
 	s.mu.RLock()
 	infos := make([]adapter.ConnInfo, 0, len(s.conns))
 	for c := range s.conns {
+		if c.datagram {
+			// A datagram is a connection of one record to core alone: the
+			// client list names the clients connected, and a host sending
+			// datagrams holds no connection.
+			continue
+		}
 		infos = append(infos, adapter.ConnInfo{Protocol: c.service, Remote: c.remoteAddr, Since: c.since})
 	}
 	s.mu.RUnlock()

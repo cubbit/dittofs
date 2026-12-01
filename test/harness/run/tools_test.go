@@ -77,12 +77,14 @@ func fakeTools(t *testing.T, dir string) string {
 }
 
 // fakeNix puts a nix on PATH that prints the fake tools' directories for
-// their packages, and returns the file it records each call in.
+// their packages, and fails when a credential only dt's services read reaches
+// it, and returns the file it records each call in.
 func fakeNix(t *testing.T, outs string) string {
 	t.Helper()
 	bin := t.TempDir()
 	log := filepath.Join(bin, "nix.log")
-	script := "#!/bin/sh\necho \"$(pwd -P) $*\" >> " + log + "\ncase \"$2\" in\n" +
+	script := "#!/bin/sh\n[ -z \"$LOCALSTACK_AUTH_TOKEN$LOCALSTACK_API_KEY\" ] || { echo \"a LocalStack credential reached nix\" >&2; exit 1; }\n" +
+		"echo \"$(pwd -P) $*\" >> " + log + "\ncase \"$2\" in\n" +
 		".#pjdfstest) echo " + filepath.Join(outs, "pjdfstest") + " ;;\n" +
 		".#pynfs) echo " + filepath.Join(outs, "pynfs") + " ;;\n*) exit 1 ;;\nesac\n"
 	if err := os.WriteFile(filepath.Join(bin, "nix"), []byte(script), 0o755); err != nil {
@@ -90,6 +92,8 @@ func fakeNix(t *testing.T, outs string) string {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("DT_IN_CONTAINER", "")
+	t.Setenv("LOCALSTACK_AUTH_TOKEN", "withheld") // the fake refuses to run with it
+	t.Setenv("LOCALSTACK_API_KEY", "withheld")
 	return log
 }
 

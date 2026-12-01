@@ -13,8 +13,7 @@ import (
 
 // gated is every NFSv3 procedure past NULL that ops/v3 serves, with the
 // capture whose call's arguments the gate sends, MNT's handle in place of
-// the capture's. FSSTAT, FSINFO and PATHCONF add their rows as ops/v3 comes
-// to serve them.
+// the capture's.
 var gated = map[uint32]string{
 	1:  "knfsd-nfs3-nfs3-getattr-call",     // GETATTR
 	2:  "rfc-nfs3-setattr-call",            // SETATTR
@@ -33,6 +32,9 @@ var gated = map[uint32]string{
 	15: "rfc-nfs3-link-call",               // LINK
 	16: "rfc-nfs3-readdir-call",            // READDIR
 	17: "knfsd-nfs3-nfs3-readdirplus-call", // READDIRPLUS
+	18: "rfc-nfs3-fsstat-call",             // FSSTAT
+	19: "knfsd-nfs3-nfs3-fsinfo-call",      // FSINFO
+	20: "knfsd-nfs3-nfs3-pathconf-call",    // PATHCONF
 	21: "rfc-nfs3-commit-call",             // COMMIT
 }
 

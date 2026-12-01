@@ -60,13 +60,14 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 //
 // The tables are built over the handlers h, whose sessions the protocol's slots
 // share: a caller holds h and gives the same value to protocol.New. MOUNT's
-// handlers call d's service and log to d's logger.
+// handlers call d's service and log to d's logger; NLM's call it too, and
+// register each host they connect with h's callbacks constructor.
 func tables(d adapter.Deps, h *v4.Handlers) protocol.Tables {
 	return protocol.Tables{
 		V3:    v3.Table(&v3.Handlers{VFS: h.VFS}),
 		V4:    v4.Table(h),
 		Mount: mount.Table(&mount.Handlers{VFS: d.VFS, Log: d.Logger}),
-		NLM:   nlm.Table(),
+		NLM:   nlm.Table(&nlm.Handlers{VFS: d.VFS, Callbacks: h.Callbacks}),
 		NSM:   nsm.Table(),
 	}
 }

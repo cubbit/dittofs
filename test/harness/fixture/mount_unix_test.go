@@ -36,7 +36,7 @@ func fakeMounts(t *testing.T) func() []string {
 	dir := t.TempDir()
 	log, table := filepath.Join(dir, "log"), filepath.Join(dir, "mountinfo")
 	scripts := map[string]string{
-		"sudo": `[ "$1" = -n ] || exit 1; shift; echo "sudo -n $*" >> "$DT_FAKE_LOG"; exec "$@"`,
+		"sudo": `[ -z "$LOCALSTACK_AUTH_TOKEN$LOCALSTACK_API_KEY" ] || { echo "a LocalStack credential reached ${0##*/} $*" >&2; exit 1; }; [ "$1" = -n ] || exit 1; shift; echo "sudo -n $*" >> "$DT_FAKE_LOG"; exec "$@"`,
 		"mount": `echo "mount $*" >> "$DT_FAKE_LOG"
 for dir; do :; done
 [ -z "$DT_FAKE_MOUNT_FAIL" ] || { echo "$DT_FAKE_MOUNT_FAIL" >&2; exit 32; }
@@ -68,6 +68,7 @@ echo "Z: $DT_FAKE_VERS"`,
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("DT_FAKE_LOG", log)
 	t.Setenv("DT_FAKE_MOUNTINFO", table)
+	withholds(t)
 	realInfo, realEuid, realWaits, realGOOS := mountinfo, geteuid, unmountWaits, goos
 	mountinfo, geteuid, goos = table, func() int { return 1000 }, "linux"
 	t.Cleanup(func() { mountinfo, geteuid, unmountWaits, goos = realInfo, realEuid, realWaits, realGOOS })

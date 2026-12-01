@@ -55,10 +55,24 @@ func New(t *testing.T) *Service {
 // administrator.
 func WithKeytab(t *testing.T, keytab []byte) *Service {
 	t.Helper()
-	return over(t, kvstoretest.NewFS(t, memKV), keytab)
+	return serve(t, keytab, entity.FoldIdentity)
 }
 
-// over is WithKeytab over the store fs.
+// NewCaseInsensitive is New whose share compares names case-insensitively,
+// under the upcase fold, keeping each name's case as created.
+func NewCaseInsensitive(t *testing.T) *Service {
+	t.Helper()
+	return serve(t, nil, entity.FoldUpcase)
+}
+
+// serve is the filesystem over memory whose share compares names under fold
+// and whose SignIn holds keytab.
+func serve(t *testing.T, keytab []byte, fold entity.FoldRule) *Service {
+	t.Helper()
+	return over(t, kvstoretest.NewFoldFS(t, memKV, fold), keytab)
+}
+
+// over is the filesystem over the store fs, whose SignIn holds keytab.
 func over(t *testing.T, fs *kvstoretest.FS, keytab []byte) *Service {
 	t.Helper()
 	clock := sim.NewTestClock(time.Unix(0, 0))

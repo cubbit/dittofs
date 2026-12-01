@@ -790,12 +790,8 @@ func (p *pipeline) answerPark(pd *pending, err error) {
 	tr.mark = p.sh.clock.Now()
 	var s Status
 	send := true
-	inv := pd.inv
 	if err != nil {
 		s, send, _ = p.mapped(tr, pd.tb.Errors, err, pd.op, h.Version(), true)
-		if pd.tb.Errors.alone(err, pd.op, h.Version()) {
-			inv.Encode = nil
-		}
 	}
 	p.lap(tr, stageMapError)
 	if !send || p.ctx.Err() != nil {
@@ -805,7 +801,7 @@ func (p *pipeline) answerPark(pd *pending, err error) {
 	}
 	room := cap(buf.B)
 	buf.B = buf.B[:0]
-	encErr := p.encode(h, s, buf, inv)
+	encErr := p.encode(h, s, buf, pd.inv)
 	if encErr == nil && len(buf.B) > room {
 		encErr = errOutgrown
 	}

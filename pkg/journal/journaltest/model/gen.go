@@ -4,6 +4,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 )
 
 // weights is how often Generate draws each operation, out of their sum.
@@ -11,17 +13,16 @@ import (
 // fill is made as of the change version the last read reported.
 var weights = [...]int{
 	OpWrite: 30, OpSync: 8, OpRead: 10, OpFill: 6, OpStaleFill: 3, OpOffload: 8, OpRelease: 6,
-	OpTruncate: 3, OpDeallocate: 3, OpDelete: 1, OpSettle: 3, OpRepack: 2, OpCrash: 3, OpReopen: 1, OpForget: 2,
+	OpTruncate: 3, OpDeallocate: 3, OpClone: 1, OpDelete: 1, OpSettle: 3, OpRepack: 2, OpCrash: 3, OpReopen: 1, OpForget: 2,
+	OpReserve: 1, OpReservationWrite: 1, OpReservationClose: 1,
+	OpDraw: 1, OpSetVersionLimit: 1, OpMarksRecorded: 1,
+	OpSince: 1, OpExtents: 1, OpFiles: 1, OpDirtyFiles: 1,
 }
 
 // recordHeader is the size of a record's header on disk. A torn crash cuts
 // the last unsynced write anywhere in its header, its write's 8-byte mtime or
 // the first of its usually short payload, so the tear lands in each.
-//
-// ponytail: the size is copied from the record format of RFC 28 §2.3, since
-// no journal code defines it yet. Take it from the journal's own constant
-// once the record format is written, so the two cannot drift apart.
-const recordHeader = 96
+const recordHeader = format.RecordHeaderSize
 
 // DefaultSeed and DefaultSteps are the sequence the model-based test draws
 // when no seed is given.
@@ -98,8 +99,13 @@ func generate(seed uint64, n int, ws *[opEnd]int) []Step {
 			w -= ws[s.Op]
 		}
 		s.Off, s.Len = extentFor(r)
-		if (s.Op == OpWrite || s.Op == OpDeallocate) && r.IntN(50) == 0 {
+		if (s.Op == OpWrite || s.Op == OpDeallocate || s.Op == OpClone || s.Op == OpReservationWrite) && r.IntN(50) == 0 {
 			s.Len = 0 // a zero-length call, which the journal may refuse
+		}
+		if s.Op == OpReserve {
+			// The asks and write counts the fuzz target draws too: 64 bytes
+			// cover no write, 1 KiB several.
+			s.Off, s.Len = [...]int64{64, 256, 1024}[r.IntN(3)], [...]int64{1, 2, 4}[r.IntN(3)]
 		}
 		if s.Op == OpTruncate && r.IntN(4) == 0 {
 			s.Off = 0 // a truncate to zero, after which the file is written again

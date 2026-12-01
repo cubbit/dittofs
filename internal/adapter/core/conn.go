@@ -33,9 +33,11 @@ type Conn struct {
 	series     *labelSeries // its connection series, resolved at accept from its listener's label (§10.1)
 	remote     netip.Addr
 	remoteAddr netip.AddrPort         // the client's address as it reached this node
+	local      netip.Addr             // the address the client reached, unmapped
 	accept     *bound                 // the bound socket that accepted it, whose removal closes it; a hook's connection names none
 	service    string                 // the first service its listener names, which the client list reports
 	since      time.Time              // accepted at
+	datagram   bool                   // a datagram's connection of one record (datagram.go): no series, and no client list
 	charge     *resources.Reservation // the connection-state charge the accept loop took; nil for none
 	count      *resources.ConnLimit   // the node's connection count admission took it from, given back at the teardown; nil where admission took none, a hook's socket
 
@@ -146,7 +148,9 @@ func (c *Conn) StartTLS(cfg *tls.Config) error {
 // starts the idle deadline's watch (RFC 20 section 6.4) and moves
 // adapter_connections from handshake to established, once (§10.1).
 func (c *Conn) Established() {
-	if !c.established.CompareAndSwap(false, true) {
+	if !c.established.CompareAndSwap(false, true) || c.datagram {
+		// A datagram's connection has no handshake, no idle deadline and
+		// no connection series to move.
 		return
 	}
 	c.series.established()
@@ -181,6 +185,10 @@ func (c *Conn) Keep() (release func()) {
 // deadline runs on the server's clock from this call, so a connection whose
 // last reply went out is closed idle_timeout after it.
 func (c *Conn) idle() {
+	if c.datagram {
+		// A datagram's connection closes once served, never idle.
+		return
+	}
 	// closed is read under timersMu, which the teardown's stopTimers takes
 	// after the close sets it, so no arm lands past that stop.
 	c.timersMu.Lock()
@@ -275,6 +283,14 @@ func (c *Conn) armHandshake() {
 // and unmapped: an IPv4 client of a dual-stack listener is its IPv4 address.
 func (c *Conn) Remote() netip.Addr {
 	return c.remote
+}
+
+// Local is the address the client reached, without its port and unmapped:
+// the address the socket was accepted on, a listener bound to the unspecified
+// address included. A callback to the client leaves from it, so a floating
+// address keeps working after a takeover.
+func (c *Conn) Local() netip.Addr {
+	return c.local
 }
 
 // Settings is the settings snapshot this connection loaded at accept, the
@@ -424,6 +440,7 @@ func (s *Server) serveConn(nc net.Conn, l *Listener, b *bound, count *resources.
 		series:     s.sh.label(l.label),
 		remote:     remote,
 		remoteAddr: port,
+		local:      localOf(nc),
 		accept:     b,
 		service:    l.Services[0],
 		since:      time.Now(),
@@ -515,8 +532,12 @@ func (c *Conn) teardown() {
 	// teardown counted its close can call Established after it, and the
 	// gauge must not drift to a handshake below zero with an established
 	// above it for good (§10.1).
-	c.series.closed(r, !c.established.CompareAndSwap(false, true))
-	c.sh.closeLine(c.series, r, err, c.p == nil)
+	if !c.datagram {
+		// A datagram's connection is counted nowhere: it closes once
+		// served, which is no reason any close names.
+		c.series.closed(r, !c.established.CompareAndSwap(false, true))
+		c.sh.closeLine(c.series, r, err, c.p == nil)
+	}
 	// OnClose's context is the server's clock's, not the connection's: the
 	// close has cancelled that one (RFC 20 section 4.7).
 	// The wait and OnClose share one grace, counted from the close: the teardown
@@ -591,6 +612,15 @@ func (c *Conn) release() {
 	if c.count != nil {
 		c.count.Release(c.remote)
 	}
+}
+
+// localOf is nc's local address, unmapped; the zero one for a socket that has
+// none, as a test's pipe.
+func localOf(nc net.Conn) netip.Addr {
+	if a, ok := nc.LocalAddr().(*net.TCPAddr); ok {
+		return a.AddrPort().Addr().Unmap()
+	}
+	return netip.Addr{}
 }
 
 // remoteOf is nc's remote address, which its records are charged to, and the

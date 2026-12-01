@@ -133,7 +133,10 @@ func NewProvider(ctx context.Context, cfg Config) (KeyProvider, error) {
 // NewProviderWithPassphrase constructs a KeyProvider from the parsed Config
 // and the passphrase the caller holds, the passphrase that unwraps the
 // local key file. Dispatch is by Kind; unknown kinds return
-// ErrInvalidConfig.
+// ErrInvalidConfig. On error the provider it returns is a nil interface:
+// the constructors it calls name a concrete type, whose nil, returned as it
+// is, would wrap in the interface and read as a provider that opened to
+// every caller comparing against nil.
 func NewProviderWithPassphrase(
 	ctx context.Context,
 	cfg Config,
@@ -141,9 +144,17 @@ func NewProviderWithPassphrase(
 ) (KeyProvider, error) {
 	switch cfg.Kind {
 	case KindLocal:
-		return newLocalProvider(cfg, passphrase)
+		p, err := newLocalProvider(cfg, passphrase)
+		if err != nil {
+			return nil, err
+		}
+		return p, nil
 	case KindKMIP:
-		return newKMIPProvider(ctx, cfg)
+		p, err := newKMIPProvider(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
+		return p, nil
 	case "":
 		return nil, fmt.Errorf("%w: missing kind", ErrInvalidConfig)
 	default:

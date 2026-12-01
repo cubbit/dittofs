@@ -5,7 +5,8 @@ paragraph on a session's reply budget in `Request.State`, §5.2's current statei
 on decoding a `COMPOUND`, §11.5's paragraphs on `core`'s own refusals, the `COMPOUND` tag and the
 fault status, §11.7's request span, and §12's N26 for the operation codes;
 [RFC 20](../docs/internals/rfcs/rfc-20-adapters.md) §4.2's needs row, §4.3's compound cap, §4.7's
-`Request.State`, `Op`, `Invocation`, `OpTable` and `NewOpTable` as a compound row uses them, §4.8's
+`Request.State`, `Op`, `Invocation`, `OpTable` and `NewOpTable` as a compound row uses them, and
+its compound runner's decoding of members (T1.4), §4.8's
 NFSv4 row and its `New` example, §5.4's rule that a command without a vector fails its suite, and
 §10.1's `protocol` label. Every RFC 20 and RFC 21 citation is `develop`'s text, which holds
 amendment A1 and, once this document's pull request merges, RFC 21 §3.1's and §11.5's sentences on
@@ -14,15 +15,18 @@ the compound cap of 128 and §2.3's on the session's reply budget, which it adds
 Cited, not owned: RFC 8881 and RFC 7530 for the bytes and status values; RFC 20 §2.5's layout of
 `ops/`.
 **Track:** the team.
-**Epic 1 estimate: 3 subtasks, 3.75 man-days.**
-**Depends on:** nothing in this programme. It builds on what RFC 20's epics already landed on
+**Epic 1 estimate: 4 subtasks, 4 man-days.**
+**Depends on:** for T1.1 to T1.3, nothing in this programme; T1.4's loopback case on E8's T8.3,
+whose `EXCHANGE_ID` row is the NFSv4.1 operation with arguments of its own it sends under NFSv4.0.
+It builds on what RFC 20's epics already landed on
 `feat/storage-v2`: `core`'s frozen surface and compound runner, and NFS's scaffold, whose
 `nfs/protocol` header stage reads a `COMPOUND`'s tag and minor version and whose `nfs.go` builds an
 empty NFSv4 table with its `NFS4ERR_MINOR_VERS_MISMATCH` row.
 **Blocks:** E2, and through S1 every epic after it. E5, E6, E8, E9, E10 and E12 add members to this
 epic's members' table and read or set its request state; E3 adds `core`'s other refusals to its
 error tables and the `COMPOUND` row's `Cacheable` and `Needs` columns; E8 grants a session's
-`ca_maxoperations` up to the compound cap, refuses a compound past it, and sets the reply budget.
+`ca_maxoperations` up to the compound cap, refuses a compound past it, and sets the reply budget;
+E5's T5.9 sends `SECINFO_NO_NAME` under NFSv4.0 and needs T1.4's answer.
 
 ---
 
@@ -43,6 +47,8 @@ table each NFSv4 operation becomes a row of. Nothing in it calls the service.
   answered `NFS4ERR_OP_ILLEGAL`, one past the compound cap `NFS4ERR_TOO_MANY_OPS` over NFSv4.1 and
   `NFS4ERR_RESOURCE` over NFSv4.0, each with its tag echoed, and the minor-version refusal RFC 20's
   scaffold built still answers as before, as `TestEachRefusalIsAnswered`'s existing case shows;
+- `core`'s compound runner checks a member's `Versions` before it decodes the member's arguments,
+  so a code of a later minor version is answered `NFS4ERR_OP_ILLEGAL` whatever bytes follow it;
 - `internal/adapter/nfs` holds the check that fails a row of any NFS table no golden vector
   reaches, and `ops/v4` fuzz targets that hold the `COMPOUND` row's decoder to the header parse and
   every generated struct to a round trip.
@@ -58,7 +64,8 @@ moves the current filehandle or stateid, `protocol.State` through `r.State`.
 `internal/adapter/nfs/ops/v4` with its tests, its generated codec and its fuzz targets;
 `internal/adapter/nfs/nfs.go` building the NFSv4 table from `v4.Table`; the vector check in
 `internal/adapter/nfs`; the generator's list of the structs it generated, for the fuzz targets; the
-hand-written golden vectors of this epic's two rows.
+hand-written golden vectors of this epic's two rows; `core`'s `members()` check of a member's
+`Versions` before its decode, with its tests in `core` (T1.4).
 
 ### 1.2 Out of scope
 
@@ -70,8 +77,11 @@ hand-written golden vectors of this epic's two rows.
   lesser of the client's ask and the cap and refusing a session's compound past what it granted
   (RFC 21 §3.1), and the runner asking a `READ`'s hook again before it runs (A1, below): E8.
 - The wire rows that an NFSv4.1 or NFSv4.2 code sent under an earlier minor version is answered
-  `NFS4ERR_OP_ILLEGAL`: a test row in each epic that adds such a code's row (E5, E8, E12), since no
-  such row exists here. This epic tests the mapping (`ErrVersion` and `EncodeResult`) at the table.
+  `NFS4ERR_OP_ILLEGAL`: a test row in each epic that adds such a code's row (E5, E8, E12), for its
+  own codes. This epic tests the mapping (`ErrVersion` and `EncodeResult`) at the table, in `core`
+  that a member outside its `Versions` is never decoded, and once over loopback with E8's
+  `EXCHANGE_ID` (T8.3), the one check that a code of a later minor version is judged before its
+  arguments are read (T1.4).
 - `PUTFH`, `SAVEFH`, `RESTOREFH` and the other operations that move the current filehandle, and
   the `NFS4ERR_NOTSUPP` rows of the operations a single node does not serve: E5 and E12. Resolving
   the current stateid an operation quotes: E9.
@@ -104,7 +114,7 @@ cited by number and title and not copied.
 
 | Rule | Subtasks | How |
 | --- | --- | --- |
-| rule 1, independent unit tests, under `-race` ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | the state and the tables are tested as pure values and through `core`'s real pipeline over loopback, on `vfstest.Null` where a server needs a service, since nothing here calls one; no test double |
+| rule 1, independent unit tests, under `-race` ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | the state and the tables are tested as pure values and through `core`'s real pipeline over loopback, on `vfstest.Null` where a server needs a service, since nothing here calls one; T1.4's check in `core`'s own compound tests, on its test protocol's compound row; no test double |
 | rule 2, fuzz tests where relevant | T1.3 | the `COMPOUND` row's decoder and `ILLEGAL`'s read a peer's bytes: T1.3's `FuzzCompound` holds the first to the header parse as an independent decoder, and `FuzzCodec` round-trips every struct the generator wrote for `ops/v4`, seeded with the vectors (R22) |
 | rule 3, observability follows RFC 25 and RFC 20 §10 | T1.2, T1.3 | no recorder in NFS code; the NFSv4 table is labelled `nfs4` and its rows named `COMPOUND` and `ILLEGAL`, which `core` turns into RFC 21 §11.7's span names, as `core`'s `TestEachMemberHasASpan` checks for any compound row, and, lower-cased, the `op` label, checked over loopback (R21) |
 | rule 4, profiling: leaks, allocations and contention | T1.1, T1.3 | the router still allocates once per call, a `COMPOUND`'s state included (D3); every loopback test ends with `adaptertest.CheckLeaks`; no registry, table or timer here, so no mutex profile |
@@ -112,7 +122,7 @@ cited by number and title and not copied.
 | rule 6, known failures shrink | none | no `pynfs`, `cthon04` or `nfstest` test runs before the cutover, and nothing here is listed in a `known.yaml` |
 | rule 7, v2 ignores v1 | all | nothing from `develop`'s `v4` package; the cap's value is decided in §4, not copied |
 | rule 8, real dependencies for properties of those dependencies | T1.3 | golden vectors written by hand from RFC 8881's and RFC 7530's XDR, never from the encoder under test; real TCP over loopback through `core` |
-| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T1.1, T1.2 | `decision:` markers for D2, D3, D4, D5 and D6 at their code sites; `nfs.go`'s marker on its empty tables rewritten to name the four tables still empty |
+| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T1.1, T1.2, T1.4 | `decision:` markers for D2, D3, D4, D5 and D6 at their code sites, D6's at `ReadOp` and at `members()`'s check in `core`; `nfs.go`'s marker on its empty tables rewritten to name the four tables still empty |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer |
 | rule 11, a symbol is exported only if an interface uses it | T1.1, T1.2 | exported: `protocol.State`, `Current`, `Stateid` and `SetFH` for `ops/v4`; `v4.Handlers` and `v4.Table` for `nfs.go`. Everything else in `ops/v4` is unexported. Frozen at S1 |
 | rule 12, each subtask creates only what it declares | all | `ops/v4` arrives with its first rows; no operation file, translation or callback before the epic that calls it; each export names its consumer |
@@ -147,7 +157,7 @@ tests can cite them.
 | R12 | The compound row carries `MaxMembers`, and its members' table a `ReadOp` and an `EncodeResult`; the table holding it maps `ErrTooLong` and `ErrReplyTooBig` in rows naming neither operations nor versions | MUST | RFC 20 §4.7 (`Op.MaxMembers`, `NewOpTable`) | T1.2 |
 | R13 | A `COMPOUND` past the compound cap of 128 operations is refused before any of its operations runs: `ErrTooLong`, answered `NFS4ERR_TOO_MANY_OPS`, and `NFS4ERR_RESOURCE` over NFSv4.0, which has no such status | MUST | RFC 20 §4.3; RFC 21 §11.5 (`ErrTooLong`, the compound cap) | T1.2, T1.3 |
 | R14 | `ErrReplyTooBig` is answered `NFS4ERR_REP_TOO_BIG`, and `NFS4ERR_RESOURCE` over NFSv4.0 | MUST | RFC 21 §11.5 (`ErrReplyTooBig`) | T1.2 |
-| R15 | An operation code the minor version does not define, an NFSv4.1 code sent under NFSv4.0 included, is answered `NFS4ERR_OP_ILLEGAL` | MUST | RFC 21 §11.5 (`core`'s own refusals) | T1.2, T1.3 |
+| R15 | An operation code the minor version does not define, an NFSv4.1 code sent under NFSv4.0 included, is answered `NFS4ERR_OP_ILLEGAL`, whatever bytes follow it | MUST | RFC 21 §11.5 (`core`'s own refusals) | T1.2, T1.3, T1.4 |
 | R16 | A `COMPOUND` whose minor version is outside the range is answered `NFS4ERR_MINOR_VERS_MISMATCH`, its tag echoed, no results, no operation run; the row RFC 20's scaffold built keeps answering it once it moves to this epic's table, which the scaffold's loopback test of a minor version 3 already asserts (T1.2 names it) | MUST | RFC 21 §2.1, §11.5 (`ErrVersion`) | T1.2 |
 | R17 | The operation-code mapping is total and pure: every code reaches one row or the `ILLEGAL` row, never a default | invariant | RFC 21 §11, §12 (N26) | T1.2 |
 | R18 | The fault status is `NFS4ERR_SERVERFAULT` in NFSv4's table and in its members' table | MUST | RFC 21 §11.5 (the fault status) | T1.2 |
@@ -227,9 +237,20 @@ and E8 for the session's); §2.3's clamp of a `READ` (E5) and a session's budget
   code it could not read among them, so a result never names an operation that does not exist. A code
   a minor version defines and no row holds yet is `ErrNotSupported`, answered `NFS4ERR_NOTSUPP`
   (R19), also under a minor version that lacks the code, until the operation's own row lands with
-  its `Versions` (E5, E8, E12). Prior art: knfsd turns an out-of-range code into
-  `OP_ILLEGAL` with its minor-version range check (from memory). A `decision:` marker at
-  `ReadOp`.
+  its `Versions` (E5, E8, E12). `core`'s compound runner judges `Versions` before it reads the
+  arguments: `members()` compares the row's `Versions` with the compound's minor version before it
+  calls the row's `Decode`, and a member outside them is never decoded but treated as D5 treats
+  `ILLEGAL`, taking every byte after its code, refused with `core`'s version error, `ErrVersion`,
+  which the members' table answers `NFS4ERR_OP_ILLEGAL`, the members before it run. So a code of a
+  later minor version whose arguments do not decode under the earlier one, NFSv4.1's
+  `SECINFO_NO_NAME` sent under NFSv4.0 with too few bytes for its style, is
+  `NFS4ERR_OP_ILLEGAL` too, where a decode before the check answered `NFS4ERR_BADXDR`; the user
+  decided it on 30 Nov 2026 (E5's §9, point 10). `core` names no NFS status: each protocol's
+  members' table maps `ErrVersion`, so another protocol's compound row keeps its own table's
+  answer. T1.4 makes the change in `core`, which RFC 20's epics landed. Prior art: knfsd turns an
+  out-of-range code into `OP_ILLEGAL` with its minor-version range check (from memory). A
+  `decision:` marker at `ReadOp`, and one at `members()`'s check, overturned if a protocol's
+  compound ever needs a member's arguments read before its version is judged.
 - **D7. The two rows' codecs.** The `COMPOUND` row's `Decode` and `ILLEGAL`'s arguments are written
   by hand, since a compound row builds its `Invocation` itself to set `Count` (RFC 20 §4.7) and
   `ILLEGAL`'s arguments have no layout; `ILLEGAL`'s reply, a status alone, is generated by the
@@ -279,6 +300,9 @@ internal/adapter/nfs/
   wire/gen/                    T1.3  writes codec_types_gen_test.go beside codec_gen.go
   wire/testdata/golden/
     rfc-nfs4-*.hex             T1.3  hand-written from RFC 8881 and RFC 7530 (D8)
+internal/adapter/core/
+  compound.go                  T1.4  members() checks a member's Versions before its Decode (D6)
+  compound_test.go             T1.4
 ```
 
 ## 6. Subtasks
@@ -412,6 +436,48 @@ internal/adapter/nfs/
 - **Rules:** rule 2 and rule 8: the fuzz targets and the vectors by hand from the RFCs; rule 9's
   `decision:` markers for D8 and D9.
 
+### T1.4 `core` checks a member's `Versions` before its decode
+
+**Subtask T1.4 estimate: 0.25 man-days.**
+
+- **Track:** the team. **Depends on:** T1.3, T8.3. T8.3 only for the loopback case.
+- **Covers:** R11, R15.
+- **Deliverables:** in `internal/adapter/core/compound.go`, `members()` compares each member's
+  row's `Versions` with the compound's minor version after `ReadOp` and before the row's `Decode`;
+  a member outside them is not decoded, takes every byte left, as `ILLEGAL` does (D5), and comes
+  back as the member that failed, with `ErrVersion`, the members before it to run first (D6); no
+  export of `core` changes. While draining, such a member is not one that does not decode: it takes
+  no role, the compound is judged by its other members, and where none of those is refused with a
+  `NoReply` row it runs to the member, answered with the version refusal, never left with no reply.
+  The refusal counts at `route`, where a member whose code its table lacks counts
+  (`adapter_refusals_total{stage="route"}`), as RFC 20 §4.7 and its `stage` label say, amended in
+  the RFC pull request of E5's §9, point 7. Its `decision:` marker (D6). Consumed by E5's T5.9, whose R63 cases
+  send `SECINFO_NO_NAME` under NFSv4.0, and by E8 and E12, whose NFSv4.1 and NFSv4.2 rows have
+  arguments of their own.
+- **Acceptance criteria:**
+  - A member whose row's `Versions` excludes the compound's minor version is never decoded: its
+    row's `Decode` is not called, the bytes after its code are not read, and it is answered with
+    `ErrVersion` after the members before it ran.
+  - A member within its `Versions` is decoded as before, and one whose arguments do not decode is
+    still `ErrDecode` (R11).
+  - Over loopback, a `COMPOUND` at minor version 0 holding an NFSv4.1 operation with arguments of
+    its own, followed by bytes its decoder refuses, is answered `NFS4ERR_OP_ILLEGAL` under
+    `OP_ILLEGAL`, never `NFS4ERR_BADXDR` (R15).
+  - While draining, a compound holding such a member after a `PUTFH` is answered, the member with
+    the version refusal, and `adapter_refusals_total{stage="route"}` rises by one.
+- **Tests:** in `core`'s `compound_test.go`, on its test protocol's compound row: a member row
+  served at one version alone, whose decoder refuses every input and counts its calls, sent under
+  another version, answered `ErrVersion` with no call counted, beside the same compound under its
+  own version answered `ErrDecode` (catches the check made after the decode, D6, R15, and a check
+  that stops in-version members being decoded, R11); the same compound behind a context-role member
+  while the server drains, answered with `ErrVersion` and counted under `route` (catches the member
+  judged as one that does not decode, which leaves the compound unanswered, or counted under
+  `decode_args`). In `nfs_test.go`'s `TestEachRefusalIsAnswered`,
+  the loopback case above with `EXCHANGE_ID`, E8's NFSv4.1 row with arguments (T8.3), cut short (catches
+  `ErrVersion` answered other than through the members' table, R15). No test double: the counting
+  decoder is a row of `core`'s test protocol, the code under test's own input.
+- **Rules:** rule 9: D6's marker at `members()`; rule 11: nothing exported.
+
 ## 7. Order of work
 
 ```mermaid
@@ -419,18 +485,21 @@ flowchart TD
   T1_1["T1.1 The request state"]
   T1_2["T1.2 The NFSv4 table, COMPOUND and ILLEGAL"] --> T1_3["T1.3 COMPOUND rows over loopback, vectors, fuzz targets"]
   T1_1 & T1_3 --> S1(["S1 NFS surface frozen"]):::sync
+  T1_3 --> T1_4["T1.4 core checks a member's Versions before its decode"]
+  E8(["E8: T8.3 EXCHANGE_ID's row"]):::sync -. "loopback case" .-> T1_4
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
 ```
 
 T1.1 and T1.2 are independent and each a blocker: E5, E8, E9 and E12 read the state, and every
 NFSv4 epic writes rows into the table. Checkpoint after T1.3: S1, the surface frozen, which E2's
-handler cases build on.
+handler cases build on. T1.4 changes no export, so S1 holds without it; E5's T5.9 waits for it.
 
 ## 8. Suggested pull requests
 
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
 | 1 | T1.1, T1.2, T1.3 | 3.75 | — | the NFSv4 surface whole: the state, the table and its two rows, answered over loopback, frozen as S1 |
+| 2 | T1.4 | 0.25 | PR 1, E8's T8.3 | `core`'s one change, reviewed by `core`'s owners apart from the NFS surface |
 
 A suggestion only: one pull request per subtask works as well, T1.1 and T1.2 at once.
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -63,21 +64,39 @@ func modelOk(m *model.Model, _ fuzz.Args, got fuzz.Result) ([]*model.Model, erro
 var (
 	jShare = fuzz.Enum("share", 0, 1)
 	jFile  = fuzz.Enum("file", 0, 1, 2, 3)
-	// decision: the far window (the end of the largest file, where an offset
-	// plus a length nears the int64 limit) is deliberately not drawn: the offsets
-	// stay within the segment cap, like the converted corpora. The boundary
-	// overflow side stays with the classic conformance draws for now.
-	jOff     = fuzz.Choice("off", 0, 1, 3, 8, 16, 24, 26, 30, 54, 66, 78, 79, 96, 140, 155, 209, 232, 256, 512, 769, 2047, 2048, 3732, 4095, 4096, 4960, 6143, 8191, 8192, 9986, 16384, 18254, 28929, 29953, 39170, 42470, 58070, 58078, 58190, 58947, 59392, 65378)
+	// decision: the end-of-largest-file window that the generated sequences draw (where an
+	// offset plus a length nears the int64 limit) is approximated by one
+	// offset: MaxInt64 less the longest jLen and the 64 bytes of slack extentFor
+	// leaves, so every length of jLen keeps the extent legal. The rest of the
+	// offsets stay within the segment cap, like the converted corpora, so the
+	// family of end-of-file windows the generated sequences draw is not reached; draw more
+	// when a boundary bug shows only at another offset in it.
+	jOff     = fuzz.Choice("off", 0, 1, 3, 8, 16, 24, 26, 30, 54, 66, 78, 79, 96, 140, 155, 209, 232, 256, 512, 769, 2047, 2048, 3732, 4095, 4096, 4960, 6143, 8191, 8192, 9986, 16384, 18254, 28929, 29953, 39170, 42470, 58070, 58078, 58190, 58947, 59392, 65378, math.MaxInt64-2049-64)
 	jLen     = fuzz.Choice("len", 0, 1, 2, 4, 8, 9, 12, 16, 23, 32, 42, 58, 60, 63, 64, 165, 230, 250, 255, 503, 512, 519, 573, 579, 634, 687, 710, 803, 987, 1016, 1022, 1024, 2048, 2049)
 	jPattern = fuzz.Pattern("pattern")
 	jPick    = fuzz.Choice("pick", 0, 1, 2, 3, 7, 31, 63, 127, 128, 255)
 	jBytes   = fuzz.Enum("bytes", 1, 8, 64, 1024)
-	jSeed    = fuzz.Enum("seed", 1, 2, 3, 7, 11, 127)
+	// jDst is where a clone lands: the start, and both sides of the 2048 and
+	// 4096 boundaries the writes and deallocates meet.
+	jDst  = fuzz.Enum("dst", 0, 2047, 2048, 4095, 4096)
+	jSeed = fuzz.Enum("seed", 1, 2, 3, 7, 11, 127)
+	// jAbove is how far above the highest version issued a version limit is
+	// set: 0 is at it, where every draw is refused.
+	jAbove = fuzz.Enum("above", 0, 1, 2, 4, 8)
+	// jWhich is which marks the caller records at this step: none, the last
+	// sync's, or the sync before it, which later writes have outgrown. The
+	// recorded set only grows, so 0 records nothing now and leaves what an
+	// earlier step recorded.
+	jWhich = fuzz.Enum("which", 0, 1, 2)
+	// jAsk is the record bytes a reservation asks for: 64 cover no write, since
+	// a record of a payload of 64 is 176, and 1024 several small ones.
+	jAsk    = fuzz.Enum("ask", 64, 256, 1024)
+	jWrites = fuzz.Enum("writes", 1, 2, 4)
 )
 
 var jParams = map[string]fuzz.Param{
 	"share": jShare, "file": jFile, "off": jOff, "len": jLen, "pattern": jPattern, "pick": jPick,
-	"bytes": jBytes, "seed": jSeed,
+	"bytes": jBytes, "seed": jSeed, "dst": jDst, "above": jAbove, "which": jWhich, "ask": jAsk, "writes": jWrites,
 }
 
 // jop is one operation of the table: the model step it maps to, built from
@@ -115,7 +134,7 @@ var jops = []jop{
 	{"read", 6, "share file off len", "Handle.ReadAt", func(a fuzz.Args) model.Step {
 		return ranged(model.OpRead, a)
 	}},
-	{"sync", 4, "share file", "Handle.Sync", func(a fuzz.Args) model.Step {
+	{"sync", 4, "share file", "Handle.Sync Journal.SyncMarks", func(a fuzz.Args) model.Step {
 		return place(model.OpSync, a)
 	}},
 	{"fill", 3, "share file off len pick pattern", "Handle.Fill", func(a fuzz.Args) model.Step {
@@ -133,6 +152,19 @@ var jops = []jop{
 	{"deallocate", 2, "share file off len", "Handle.Deallocate", func(a fuzz.Args) model.Step {
 		return ranged(model.OpDeallocate, a)
 	}},
+	// The clone target's spec beyond its destination is built by the runner: the
+	// journal keeps it for a restart and reads no source, so the source is
+	// another file of the sequence, and the source offset and the version the
+	// clone is as of are derived from the step, nonzero, so the marker Compare
+	// reads shows a journal that drops either. No decoded input makes the call
+	// illegal. The length is at least one byte, as a zero-length spec is a
+	// refusal the deallocate op already decides.
+	{"clone", 1, "share file dst len", "Handle.CloneTarget", func(a fuzz.Args) model.Step {
+		s := place(model.OpClone, a)
+		s.Off, s.Len = int64(a.Int("dst")), int64(max(a.Int("len"), 1))
+
+		return s
+	}},
 	{"delete", 1, "share file", "Handle.Delete", func(a fuzz.Args) model.Step {
 		return place(model.OpDelete, a)
 	}},
@@ -145,6 +177,68 @@ var jops = []jop{
 	{"repack", 1, "", "Journal.Repack", func(fuzz.Args) model.Step { return model.Step{Op: model.OpRepack} }},
 	{"forget", 1, "share", "Journal.Forget", func(a fuzz.Args) model.Step {
 		return model.Step{Op: model.OpForget, Share: a.Int("share")}
+	}},
+	// One reservation is held at a time: a reserve closes the held one first,
+	// and the run records what that close and the reserve answered. A write or
+	// a close with none ever reserved does nothing, and one on a closed or
+	// dropped reservation is called for real: the journal must refuse it.
+	{"reserve", 1, "ask writes", "Handle.Reserve", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpReserve, Off: int64(a.Int("ask")), Len: int64(a.Int("writes"))}
+	}},
+	{"reservation_write", 1, "share file off len pattern", "Reservation.WriteAt", func(a fuzz.Args) model.Step {
+		// The write goes through the reservation's own share, whatever share
+		// the step names; the share only picks which share's file it is.
+		s := place(model.OpReservationWrite, a)
+		s.Off, s.Len, s.Byte = int64(a.Int("off")), int64(a.Int("len")), byte(a.Int("pattern"))
+
+		return s
+	}},
+	// The epoch refusal of SetVersionLimit is not reachable from these inputs
+	// (a mark is the counter plus a small number) and is held by the model's
+	// own tests only.
+	//
+	// The mark is relative to the run, since versions grow without bound: the
+	// run takes it above the highest version issued when the step runs, and
+	// the model decides every refusal that follows, so no input is illegal.
+	{"set_version_limit", 1, "above", "Journal.SetVersionLimit", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpSetVersionLimit, Off: int64(a.Int("above"))}
+	}},
+	// The caller records marks durably and hands the journal's MarksRecorded
+	// the same; the crash or reopen after it opens the journal with the latest
+	// mark recorded of each stream, and the recorded set only grows: which=0
+	// records nothing at this step, it does not clear an earlier recording.
+	//
+	// decision: each recording class buys the open's acceptance under that
+	// recorded set and the SyncMarks consistency check after every sync, never
+	// a differing read. It holds because a crash in this alphabet touches only
+	// unsynced writes, so every synced record verifies by its own checksums
+	// with or without a mark, and the model judges reads by what they show.
+	// Overturned by fault ops that damage synced bytes, a failed sync window or
+	// a torn write of a synced record: there a record the marks do not prove
+	// reads torn and is cut, and the classes must differ in what a read shows.
+	{"marks_recorded", 1, "which", "Journal.MarksRecorded", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpMarksRecorded, Pick: uint8(a.Int("which"))}
+	}},
+	// The read-back calls Compare also reads after every step, drawn as steps
+	// on a chosen share and file: the answer is checked inside the step and
+	// its count shows in the result. DirtyFiles' decision is at readBack.
+	{"since", 1, "share file pick", "Handle.Since", func(a fuzz.Args) model.Step {
+		s := place(model.OpSince, a)
+		s.Pick = uint8(a.Int("pick"))
+		return s
+	}},
+	{"extents", 1, "share file", "Handle.Extents", func(a fuzz.Args) model.Step { return place(model.OpExtents, a) }},
+	{"files", 1, "share", "Handle.Files", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpFiles, Share: a.Int("share")}
+	}},
+	{"dirty_files", 1, "share", "Handle.DirtyFiles", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpDirtyFiles, Share: a.Int("share")}
+	}},
+	// A draw appends nothing; the counter it moves is what NextVersion reads,
+	// which the step checks against the model's counter after every draw.
+	{"draw", 1, "", "Journal.Draw Journal.NextVersion", func(fuzz.Args) model.Step { return model.Step{Op: model.OpDraw} }},
+	{"reservation_close", 1, "", "Reservation.Close", func(fuzz.Args) model.Step {
+		return model.Step{Op: model.OpReservationClose}
 	}},
 	{"reopen", 1, "", "Journal.Close Handle.Close Journal.Share", func(fuzz.Args) model.Step { return model.Step{Op: model.OpReopen} }},
 	// The run syncs before a crash, and a torn or reordered one the seam
@@ -187,6 +281,14 @@ func paramsOf(o jop) []fuzz.Param {
 	return ps
 }
 
+// maxRestartsPerInput is the most crash and reopen steps of one input that
+// restart the journal. A restart costs more as the journal holds more
+// segments: about 34 ms on a seven-step prelude and about 160 ms on a
+// twenty-seven-step state, so eight of them are about 1.3 s plain and about
+// 4 s under coverage instrumentation, against the worker's limit of 10 s.
+// The margin is nearer 2.5x than 8x: do not raise the cap on a smaller figure.
+const maxRestartsPerInput = 8
+
 // decision: no op advances the injected clock, so SyncBound never fires and
 // the journal makes data durable only through an explicit sync op; a program
 // that never syncs shows a crash nothing to keep.
@@ -207,6 +309,10 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 					return jResult{true, "skipped"}
 				}
 
+				if n := w.run.Note(); n != "" {
+					return jResult{true, "ok " + n}
+				}
+
 				return jResult{true, "ok"}
 			},
 			Model: modelOk,
@@ -220,12 +326,22 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 		NewModel: func() *model.Model { return model.New() },
 		Link: func(_ *fuzz.Env, w *world, m *model.Model) {
 			w.run = model.StartRun(w.ctx, w.tgt, m, true)
+			// decision: an input restarts the journal at most
+			// maxRestartsPerInput times; every later crash or reopen step is
+			// skipped. Go's fuzz worker kills an input that runs past 10
+			// seconds, each restart reopens every segment (as much work as
+			// eighteen plain steps), and the fuzzer mutates runs of dozens of
+			// crash steps; a skipped step costs nothing and leaves every input
+			// valid. Withdraw it if the toolchain lifts the per-input limit, or
+			// if opening a journal gets cheap enough that 64 restarts fit well
+			// inside it.
+			w.run.LimitRestarts(maxRestartsPerInput)
 		},
 		Compare: func(_ fuzz.Step, _ fuzz.Result, w *world, _ *model.Model) error {
 			return w.run.Compare()
 		},
 		Key:    func(m *model.Model) string { return fmt.Sprint(m) },
-		Covers: []fuzz.Surface{fuzz.Interface[*journal.Handle](), fuzz.Interface[*journal.Journal]()},
+		Covers: []fuzz.Surface{fuzz.Interface[*journal.Handle](), fuzz.Interface[*journal.Journal](), fuzz.Interface[*journal.Reservation]()},
 		Uncovered: []fuzz.Omission{
 			{Name: "journal.Handle.Hold", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Unhold", Why: "stub: returns ErrNotImplemented"},
@@ -236,19 +352,9 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Handle.MarkOffloaded", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Unmark", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Release", Why: "stub: returns ErrNotImplemented"},
-			{Name: "journal.Handle.Reserve", Why: "not driven as an operation yet"},
-			{Name: "journal.Handle.CloneTarget", Why: "not driven as an operation yet"},
-			{Name: "journal.Handle.Since", Why: "read by Compare after every step; not driven as an operation yet"},
-			{Name: "journal.Handle.Extents", Why: "read by Compare after every step; not driven as an operation yet"},
-			{Name: "journal.Handle.Files", Why: "read by Compare after every step; not driven as an operation yet"},
-			{Name: "journal.Handle.DirtyFiles", Why: "read by Compare after every step; not driven as an operation yet"},
-			{Name: "journal.Journal.SyncMarks", Why: "not driven as an operation yet"},
-			{Name: "journal.Journal.MarksRecorded", Why: "not driven as an operation yet"},
-			{Name: "journal.Journal.Strand", Why: "not driven as an operation yet"},
-			{Name: "journal.Journal.Draw", Why: "not driven as an operation yet"},
-			{Name: "journal.Journal.NextVersion", Why: "not driven as an operation yet"},
-			{Name: "journal.Journal.SetVersionLimit", Why: "not driven as an operation yet"},
-			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; not driven as an operation yet"},
+
+			{Name: "journal.Journal.Strand", Why: "Strand only fills an in-memory set that no read, eviction, offer or release path consults (Core.Stranded is read by tests alone), so no answer differs for a model to decide; the effect share.go promises is not built"},
+			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; Compare is its only reader and no operation drives it"},
 			{Name: "journal.Journal.Stats", Why: "not checked: counters only, no state the model owns"},
 			{Name: "journal.Journal.Losses", Why: "not checked: published events the model does not consume"},
 		},
@@ -368,7 +474,7 @@ write(share=0, file=0, off=0, len=512, pattern=0x04)
 read(share=0, file=0, off=0, len=512)`,
 
 	// Converted from conformance/testdata/model-datapath/settle-delete.txt; picks moved to
-	// the nearest of jPick, a far-window offset to 16384.
+	// the nearest of jPick, a far-window offset to 16384 (before the far offset was drawn).
 	`write(share=1, file=1, off=0, len=32, pattern=0x61)
 truncate(share=1, file=1, off=8)
 write(share=1, file=1, off=8, len=8, pattern=0x78)
@@ -382,19 +488,20 @@ settle(share=1, file=1, pick=255)
 read(share=1, file=1, off=0, len=64)`,
 
 	// Converted from conformance/testdata/model-datapath/superseded-split-left-remainder.txt; picks moved to
-	// the nearest of jPick, a far-window offset to 16384.
+	// the nearest of jPick, a far-window offset to 16384 (before the far offset was drawn).
 	`write(share=0, file=2, off=66, len=60, pattern=0xe9)
 write(share=0, file=2, off=78, len=1, pattern=0x6a)`,
 
 	// Converted from conformance/testdata/model-datapath/truncate-to-zero.txt; picks moved to
-	// the nearest of jPick, a far-window offset to 16384.
+	// the nearest of jPick, a far-window offset to 16384 (before the far offset was drawn).
 	`write(share=0, file=0, off=0, len=32, pattern=0x41)
 truncate(share=0, file=0, off=0)
 write(share=0, file=0, off=0, len=8, pattern=0x61)
 read(share=0, file=0, off=0, len=32)`,
 
-	// Converted from the retired FuzzModelRepack crasher 2917a8dbe11d208f, decoded over the
-	// repack operations, crashes on the losing kind; a far-window offset moved to 16384.
+	// The case of the retired FuzzModelRepack crasher 2917a8dbe11d208f, decoded over the
+	// repack operations, crashes on the losing kind; its binary seed is gone, as
+	// the op table moved under it, and this text keeps the case; a far-window offset moved to 16384 (before the far offset was drawn).
 	`truncate(share=0, file=0, off=4960)
 settle(share=0, file=2, pick=7)
 reopen()
@@ -412,8 +519,9 @@ write(share=1, file=1, off=79, len=16, pattern=0x93)
 sync(share=1, file=1)
 crash()`,
 
-	// Converted from the retired FuzzModelRepack crasher 429fa7441c08b060, decoded over the
-	// repack operations, crashes on the losing kind; a far-window offset moved to 16384.
+	// The case of the retired FuzzModelRepack crasher 429fa7441c08b060, decoded over the
+	// repack operations, crashes on the losing kind; its binary seed is gone, as
+	// the op table moved under it, and this text keeps the case; a far-window offset moved to 16384 (before the far offset was drawn).
 	`truncate(share=0, file=0, off=96)
 settle(share=0, file=2, pick=7)
 reopen()
@@ -431,8 +539,9 @@ write(share=1, file=1, off=79, len=16, pattern=0x93)
 sync(share=1, file=1)
 write(share=0, file=2, off=16384, len=0, pattern=0x4a)`,
 
-	// Converted from the retired FuzzModelRepack crasher 53ee2bc383a68d81, decoded over the
-	// repack operations, crashes on the losing kind.
+	// The case of the retired FuzzModelRepack crasher 53ee2bc383a68d81, decoded over the
+	// repack operations, crashes on the losing kind; its binary seed is gone, as
+	// the op table moved under it, and this text keeps the case.
 	`truncate(share=1, file=3, off=28929)
 write(share=1, file=0, off=39170, len=579, pattern=0x01)
 write(share=1, file=2, off=9986, len=710, pattern=0x00)
@@ -450,8 +559,9 @@ stale_fill(share=0, file=0, off=512, len=573, pick=0, pattern=0x00)
 sync(share=0, file=0)
 deallocate(share=0, file=1, off=256, len=803)`,
 
-	// Converted from the retired FuzzModelRepack crasher 93513f540bf210de, decoded over the
-	// repack operations, crashes on the losing kind.
+	// The case of the retired FuzzModelRepack crasher 93513f540bf210de, decoded over the
+	// repack operations, crashes on the losing kind; its binary seed is gone, as
+	// the op table moved under it, and this text keeps the case.
 	`truncate(share=1, file=3, off=26)
 fill(share=1, file=2, off=54, len=519, pick=128, pattern=0x50)
 write(share=0, file=2, off=58190, len=1016, pattern=0xd9)
@@ -468,8 +578,9 @@ stale_fill(share=0, file=0, off=0, len=512, pick=0, pattern=0x14)
 delete(share=0, file=1)
 repack()`,
 
-	// Converted from the retired FuzzModelRepack crasher fddc9ce72bca8392, decoded over the
-	// repack operations, crashes on the losing kind.
+	// The case of the retired FuzzModelRepack crasher fddc9ce72bca8392, decoded over the
+	// repack operations, crashes on the losing kind; its binary seed is gone, as
+	// the op table moved under it, and this text keeps the case.
 	`truncate(share=1, file=3, off=26)
 fill(share=0, file=2, off=54, len=519, pick=128, pattern=0x50)
 write(share=0, file=0, off=58190, len=1016, pattern=0xd9)
@@ -486,6 +597,411 @@ delete(share=0, file=1)
 repack()`,
 }
 
+// cloneSeeds join journalSeeds below.
+var cloneSeeds = []string{
+	// A clone over a written range: the destination stops being held, the
+	// bytes around it stay, and a read spans both.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x71)
+clone(share=0, file=0, dst=0, len=1024)
+read(share=0, file=0, off=0, len=2048)`,
+
+	// The marker is durable on return: a crash keeps the clone's effect, and
+	// the marker comes back with its spec.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x72)
+sync(share=0, file=0)
+clone(share=0, file=0, dst=2047, len=512)
+crash()
+read(share=0, file=0, off=0, len=2048)`,
+
+	// The same without a sync before the clone: the unsynced write is the one
+	// a crash may lose, and the clone's marker is not.
+	`write(share=0, file=0, off=0, len=1024, pattern=0x73)
+clone(share=0, file=0, dst=0, len=64)
+crash_torn(bytes=64)
+read(share=0, file=0, off=0, len=1024)`,
+
+	// Settling the marker, then a crash: it may or may not come back, and the
+	// cleared range stays cleared.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x74)
+sync(share=0, file=0)
+clone(share=0, file=0, dst=0, len=2048)
+settle(share=0, file=0, pick=255)
+read(share=0, file=0, off=0, len=2048)
+crash()
+read(share=0, file=0, off=0, len=2048)`,
+
+	// A clone whose destination straddles written content and a later write
+	// over part of it: the deallocate half decides what is still held.
+	`write(share=0, file=0, off=0, len=1024, pattern=0x75)
+write(share=0, file=0, off=2048, len=1024, pattern=0x76)
+clone(share=0, file=0, dst=2047, len=512)
+write(share=0, file=0, off=2048, len=8, pattern=0x77)
+read(share=0, file=0, off=0, len=2048)
+read(share=0, file=0, off=2048, len=2048)
+clone(share=0, file=0, dst=0, len=2049)
+read(share=0, file=0, off=0, len=2048)
+read(share=0, file=0, off=2048, len=2048)`,
+
+	// Another share's file is refused before the spec is looked at.
+	`write(share=0, file=0, off=0, len=8, pattern=0x78)
+clone(share=1, file=0, dst=0, len=8)
+read(share=0, file=0, off=0, len=8)`,
+}
+
+// versionSeeds join journalSeeds below.
+var versionSeeds = []string{
+	// A draw moves the counter: the write after it is above the drawn version,
+	// and the read reports the file's change at the write's.
+	`draw()
+write(share=0, file=0, off=0, len=64, pattern=0x81)
+read(share=0, file=0, off=0, len=64)`,
+
+	// A limit one above the counter leaves one version: the first write takes
+	// it, the next is refused and changes nothing, and a draw is refused too.
+	`write(share=0, file=0, off=0, len=64, pattern=0x82)
+set_version_limit(above=1)
+write(share=0, file=0, off=66, len=64, pattern=0x83)
+write(share=0, file=0, off=140, len=64, pattern=0x84)
+draw()
+truncate(share=0, file=0, off=1)
+read(share=0, file=0, off=0, len=512)`,
+
+	// The limit is the run's alone: a restart drops it, and the writes and
+	// draws after it are not refused.
+	`write(share=0, file=0, off=0, len=64, pattern=0x85)
+sync(share=0, file=0)
+set_version_limit(above=2)
+crash()
+write(share=0, file=0, off=66, len=64, pattern=0x86)
+draw()
+draw()
+draw()
+read(share=0, file=0, off=0, len=512)`,
+
+	// A limit at the counter refuses every draw and every write, and a higher
+	// one lifts the refusal.
+	`write(share=0, file=0, off=0, len=64, pattern=0x87)
+set_version_limit(above=0)
+draw()
+write(share=0, file=0, off=66, len=64, pattern=0x88)
+set_version_limit(above=8)
+draw()
+write(share=0, file=0, off=66, len=64, pattern=0x88)
+read(share=0, file=0, off=0, len=512)`,
+
+	// Several draws stack: each exceeds the one before, and a limit just above
+	// them refuses the next.
+	`draw()
+draw()
+draw()
+set_version_limit(above=1)
+write(share=0, file=0, off=0, len=64, pattern=0x89)
+write(share=0, file=0, off=0, len=64, pattern=0x8a)
+sync(share=0, file=0)
+read(share=0, file=0, off=0, len=64)`,
+
+	// A reservation holds its versions against the limit: a plain write is
+	// refused while the reservation's own writes land.
+	`set_version_limit(above=4)
+reserve(ask=1024, writes=2)
+write(share=0, file=0, off=0, len=64, pattern=0x8b)
+write(share=0, file=0, off=140, len=64, pattern=0x8b)
+reservation_write(share=0, file=0, off=0, len=64, pattern=0x8c)
+reservation_write(share=0, file=0, off=66, len=64, pattern=0x8d)
+read(share=0, file=0, off=0, len=512)`,
+}
+
+// marksSeeds join journalSeeds below. A crash keeps every synced byte, so
+// the marks a run recorded decide nothing a read shows: each seed asserts
+// that the journal serves the synced tail after the crash or reopen, whatever
+// the run recorded. That the open was handed the marks is held by the
+// conformance test over the real journal, not by these seeds.
+var marksSeeds = []string{
+	// The caller recorded the sync's marks: the synced tail is proven, and
+	// the unsynced write after it is lost.
+	`write(share=0, file=0, off=0, len=64, pattern=0x91)
+sync(share=0, file=0)
+marks_recorded(which=1)
+write(share=0, file=0, off=66, len=64, pattern=0x92)
+crash()
+read(share=0, file=0, off=0, len=512)`,
+
+	// The caller recorded none: the synced tail is still served, since its own
+	// bytes verify.
+	`write(share=0, file=0, off=0, len=64, pattern=0x93)
+sync(share=0, file=0)
+crash()
+read(share=0, file=0, off=0, len=512)`,
+
+	// The recorded marks are the older sync's: the writes synced after it are
+	// outside them and still served after the crash and a reopen.
+	`write(share=0, file=0, off=0, len=64, pattern=0x94)
+sync(share=0, file=0)
+write(share=1, file=1, off=0, len=64, pattern=0x95)
+sync(share=1, file=1)
+write(share=0, file=0, off=66, len=64, pattern=0x96)
+sync(share=0, file=0)
+marks_recorded(which=2)
+write(share=0, file=0, off=140, len=64, pattern=0x97)
+crash()
+read(share=0, file=0, off=0, len=512)
+read(share=1, file=1, off=0, len=64)
+reopen()
+read(share=0, file=0, off=0, len=512)`,
+
+	// Nothing was ever synced: recording any of the three is a step that does
+	// nothing or records none, and the empty journal opens.
+	`marks_recorded(which=0)
+marks_recorded(which=1)
+marks_recorded(which=2)
+crash()
+read(share=0, file=0, off=0, len=64)`,
+
+	// Marks recorded over segments that roll and are repacked away: the open
+	// finds a mark whose segment is gone, a retirement, not a lost tail.
+	`write(share=0, file=0, off=0, len=1024, pattern=0x98)
+write(share=0, file=0, off=0, len=1024, pattern=0x99)
+sync(share=0, file=0)
+marks_recorded(which=1)
+write(share=0, file=0, off=0, len=1024, pattern=0x9a)
+sync(share=0, file=0)
+delete(share=0, file=0)
+repack()
+crash()
+read(share=0, file=0, off=0, len=512)`,
+}
+
+// readSeeds join journalSeeds below: the read-back calls driven as steps.
+var readSeeds = []string{
+	// Since over a file nothing was written to: no change, no refusal.
+	`since(share=0, file=0, pick=0)
+extents(share=0, file=0)
+files(share=0)
+dirty_files(share=0)`,
+
+	// Two writes, then every read from the start.
+	`write(share=0, file=0, off=0, len=64, pattern=0xa1)
+write(share=0, file=0, off=66, len=64, pattern=0xa2)
+extents(share=0, file=0)
+since(share=0, file=0, pick=0)
+files(share=0)
+dirty_files(share=0)`,
+
+	// A deallocation shows as a marker, and the hole in the extents.
+	`write(share=0, file=0, off=0, len=512, pattern=0xa3)
+deallocate(share=0, file=0, off=16, len=32)
+since(share=0, file=0, pick=0)
+extents(share=0, file=0)`,
+
+	// A crash narrows the model; the reads follow it.
+	`write(share=0, file=0, off=0, len=64, pattern=0xa4)
+sync(share=0, file=0)
+write(share=0, file=0, off=66, len=64, pattern=0xa5)
+crash()
+since(share=0, file=0, pick=0)
+extents(share=0, file=0)
+files(share=0)`,
+
+	// A clone marker, read through the explicit call, and the same file through
+	// the share that does not hold it.
+	`write(share=0, file=1, off=0, len=64, pattern=0xa6)
+clone(share=0, file=0, dst=0, len=64)
+since(share=0, file=0, pick=0)
+since(share=1, file=0, pick=0)
+extents(share=1, file=1)`,
+}
+
+// restartCapSeeds join journalSeeds below: runs of restart steps longer than
+// maxRestartsPerInput, which the run skips past the cap. The second is the
+// input that once ran the worker out of time, as its trace printed it. The
+// text seed is the durable form: the committed binary seed 0aa1cb113f76bb62 is
+// re-encoded whenever the op table moves.
+var restartCapSeeds = []string{
+	`write(share=0, file=0, off=0, len=2048, pattern=0x41)
+write(share=1, file=1, off=0, len=2048, pattern=0x42)
+sync(share=0, file=0)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)`,
+
+	`reservation_close()
+write(share=1, file=0, off=0, len=0, pattern=0x00)
+write(share=0, file=2, off=58947, len=230, pattern=0x01)
+write(share=1, file=0, off=6143, len=0, pattern=0x02)
+write(share=0, file=0, off=0, len=2048, pattern=0xec)
+reopen()
+write(share=0, file=2, off=1, len=4, pattern=0x15)
+write(share=1, file=3, off=2048, len=2048, pattern=0xec)
+write(share=0, file=2, off=4095, len=2048, pattern=0x42)
+read(share=0, file=2, off=18254, len=2048)
+write(share=0, file=0, off=6143, len=1, pattern=0x01)
+write(share=0, file=0, off=0, len=1, pattern=0x01)
+clone(share=0, file=1, dst=2047, len=1)
+set_version_limit(above=1)
+write(share=0, file=0, off=3, len=12, pattern=0x00)
+write(share=0, file=3, off=512, len=12, pattern=0x01)
+write(share=0, file=0, off=1, len=0, pattern=0x02)
+write(share=0, file=0, off=0, len=2, pattern=0x00)
+write(share=0, file=1, off=0, len=2, pattern=0x00)
+write(share=0, file=1, off=2048, len=58, pattern=0x90)
+write(share=0, file=3, off=54, len=1022, pattern=0x00)
+write(share=0, file=2, off=3, len=2, pattern=0x00)
+write(share=0, file=0, off=0, len=0, pattern=0x01)
+write(share=0, file=1, off=1, len=0, pattern=0x03)
+read(share=0, file=0, off=3, len=4)
+write(share=1, file=1, off=3, len=503, pattern=0x40)
+write(share=0, file=2, off=0, len=2048, pattern=0x00)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)
+crash_reordered(seed=3)`,
+}
+
+// farSeeds join journalSeeds below: the far offset, written, read across and
+// read near 0.
+var farSeeds = []string{
+	`write(share=0, file=0, off=9223372036854773694, len=2049, pattern=0xb1)
+read(share=0, file=0, off=9223372036854773694, len=2049)
+read(share=0, file=0, off=0, len=512)`,
+}
+
+// reservationSeeds join journalSeeds below.
+var reservationSeeds = []string{
+	// A reservation of 64 record bytes cannot cover a write of 64 payload bytes
+	// (a record of 176): the model decides the refusal. The reservation is
+	// closed, and a plain write supersedes the range.
+	`reserve(ask=64, writes=1)
+reservation_write(share=0, file=0, off=0, len=64, pattern=0x11)
+read(share=0, file=0, off=0, len=64)
+reservation_close()
+write(share=0, file=0, off=0, len=64, pattern=0x22)
+read(share=0, file=0, off=0, len=64)`,
+
+	// A reserved write lands, and after the close the journal refuses the next.
+	`reserve(ask=1024, writes=2)
+reservation_write(share=0, file=0, off=0, len=64, pattern=0x11)
+read(share=0, file=0, off=0, len=64)
+reservation_close()
+reservation_write(share=0, file=0, off=66, len=64, pattern=0x12)
+reservation_close()`,
+
+	// The reservation is memory only: a crash drops it, and its calls answer
+	// closed.
+	`reserve(ask=1024, writes=2)
+reservation_write(share=0, file=0, off=0, len=8, pattern=0x31)
+crash()
+reservation_write(share=0, file=0, off=8, len=8, pattern=0x32)
+reservation_close()
+read(share=0, file=0, off=0, len=16)`,
+
+	// Four writes spend the reservation, a fifth is refused, and one read spans
+	// what landed.
+	`reserve(ask=1024, writes=4)
+reservation_write(share=0, file=0, off=0, len=63, pattern=0x41)
+reservation_write(share=0, file=0, off=66, len=63, pattern=0x42)
+reservation_write(share=0, file=0, off=140, len=63, pattern=0x43)
+reservation_write(share=0, file=0, off=209, len=63, pattern=0x44)
+reservation_write(share=0, file=0, off=256, len=63, pattern=0x45)
+reservation_close()
+read(share=0, file=0, off=0, len=512)`,
+
+	// A reserve closes the one held; a reopen and a forget of its share drop
+	// the held one too.
+	`reserve(ask=256, writes=1)
+reserve(ask=1024, writes=2)
+reopen()
+reservation_write(share=0, file=1, off=0, len=8, pattern=0x51)
+reserve(ask=1024, writes=2)
+forget(share=0)
+reservation_close()
+reservation_write(share=0, file=1, off=0, len=8, pattern=0x52)`,
+
+	// Another share's file is refused before the reservation is consulted, and
+	// none open does nothing.
+	`reservation_write(share=0, file=0, off=0, len=8, pattern=0x61)
+reservation_close()
+write(share=1, file=1, off=0, len=8, pattern=0x62)
+reserve(ask=1024, writes=1)
+reservation_write(share=0, file=1, off=0, len=8, pattern=0x63)
+reservation_write(share=0, file=0, off=0, len=0, pattern=0x64)`,
+}
+
+// allJournalSeeds is every seed group, shared by the fuzz target and the
+// determinism test so a new group cannot reach one and not the other.
+func allJournalSeeds() []string {
+	return slices.Concat(journalSeeds, reservationSeeds, cloneSeeds, versionSeeds, marksSeeds, readSeeds, farSeeds, restartCapSeeds)
+}
+
 // FuzzJournal runs random programs of journal calls against the model. To
 // fuzz locally:
 //
@@ -495,7 +1011,7 @@ repack()`,
 // a failing program itself.
 func FuzzJournal(f *testing.F) {
 	target := journalTarget()
-	for _, s := range journalSeeds {
+	for _, s := range allJournalSeeds() {
 		f.Add(fuzz.Seed(target, s))
 	}
 
@@ -506,7 +1022,7 @@ func FuzzJournal(f *testing.F) {
 // runs.
 func TestJournalSeedsRunTheSameTwice(t *testing.T) {
 	target := journalTarget()
-	for _, s := range journalSeeds {
+	for _, s := range allJournalSeeds() {
 		fuzz.Deterministic(t, target, fuzz.Seed(target, s))
 	}
 }
@@ -520,9 +1036,14 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 	opOf := map[string]model.Op{
 		"write": model.OpWrite, "read": model.OpRead, "sync": model.OpSync,
 		"fill": model.OpFill, "stale_fill": model.OpStaleFill, "truncate": model.OpTruncate,
-		"deallocate": model.OpDeallocate, "delete": model.OpDelete, "settle": model.OpSettle,
+		"deallocate": model.OpDeallocate, "delete": model.OpDelete, "settle": model.OpSettle, "clone": model.OpClone,
 		"repack": model.OpRepack, "forget": model.OpForget, "reopen": model.OpReopen,
 		"crash": model.OpCrash, "crash_torn": model.OpCrash, "crash_reordered": model.OpCrash,
+		"reserve": model.OpReserve, "reservation_write": model.OpReservationWrite,
+		"reservation_close": model.OpReservationClose,
+		"set_version_limit": model.OpSetVersionLimit, "draw": model.OpDraw,
+		"marks_recorded": model.OpMarksRecorded,
+		"since":          model.OpSince, "extents": model.OpExtents, "files": model.OpFiles, "dirty_files": model.OpDirtyFiles,
 	}
 	type crashWant struct {
 		kind model.CrashKind
@@ -545,12 +1066,14 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 	}
 	domains := map[string][]int{
 		"share": {0, 1}, "file": {0, 1, 2, 3},
-		"off":     {0, 1, 66, 2047, 2048, 4095, 4096, 6143, 8191, 8192, 16384, 65378},
+		"dst":     {0, 2047, 2048, 4095, 4096},
+		"off":     {0, 1, 66, 2047, 2048, 4095, 4096, 6143, 8191, 8192, 16384, 65378, math.MaxInt64 - 2049 - 64},
 		"len":     {0, 1, 2, 512, 1024, 2048, 2049},
 		"pattern": {0, 1, 255}, "pick": {0, 1, 2, 3, 7, 31, 63, 127, 128, 255},
 		"bytes": {1, 8, 64, 1024}, "seed": {1, 2, 3, 7, 11, 127},
+		"ask": {64, 256, 1024}, "writes": {1, 2, 4}, "above": {0, 1, 2, 4, 8}, "which": {0, 1, 2},
 	}
-	lenOne := []string{"read", "fill", "stale_fill", "deallocate"}
+	lenOne := []string{"read", "fill", "stale_fill", "deallocate", "clone"}
 
 	if len(jops) != len(opOf) {
 		t.Fatalf("table has %d operations, want %d", len(jops), len(opOf))
@@ -571,10 +1094,11 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		for _, c := range combos {
 			parts := make([]string, len(c))
 			for i, v := range c {
-				if names[i] == "pattern" {
-					parts[i] = fmt.Sprintf("%s=0x%02x", names[i], v)
+				name := names[i]
+				if name == "pattern" {
+					parts[i] = fmt.Sprintf("%s=0x%02x", name, v)
 				} else {
-					parts[i] = fmt.Sprintf("%s=%d", names[i], v)
+					parts[i] = fmt.Sprintf("%s=%d", name, v)
 				}
 			}
 			text := o.name + "(" + strings.Join(parts, ", ") + ")"
@@ -592,8 +1116,24 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 				t.Errorf("%s: share %d file %d, want share 0 or 1, file 0 to 3", text, s.Share, s.File)
 			case s.Off < 0 || s.Len < 0:
 				t.Errorf("%s: off %d len %d, want neither negative", text, s.Off, s.Len)
+			case s.Len > math.MaxInt64-s.Off:
+				t.Errorf("%s: off %d len %d, want off+len within int64", text, s.Off, s.Len)
 			case slices.Contains(lenOne, o.name) && s.Len < 1:
 				t.Errorf("%s: len %d, want at least 1", text, s.Len)
+			case o.name == "clone" && (s.Off != int64(c[2]) || s.Len != int64(max(c[3], 1))):
+				t.Errorf("%s: step %+v, want the destination %d and its length", text, s, c[2])
+			case o.name == "set_version_limit" && (s.Off != int64(c[0]) || s.Share != 0 || s.File != 0):
+				t.Errorf("%s: step %+v, want the offset above the counter %d and no place", text, s, c[0])
+			case o.name == "marks_recorded" && (int(s.Pick) != c[0] || s.Share != 0 || s.File != 0):
+				t.Errorf("%s: step %+v, want the pick %d and no place", text, s, c[0])
+			case o.name == "since" && int(s.Pick) != c[2]:
+				t.Errorf("%s: step %+v, want the pick %d", text, s, c[2])
+			case (o.name == "files" || o.name == "dirty_files") && (s.Share != c[0] || s.File != 0):
+				t.Errorf("%s: step %+v, want the share alone", text, s)
+			case o.name == "reserve" && (s.Off != int64(c[0]) || s.Len != int64(c[1])):
+				t.Errorf("%s: asks %d bytes for %d writes, want %d and %d", text, s.Off, s.Len, c[0], c[1])
+			case o.name == "reservation_write" && (s.Share != c[0] || s.File != c[1] || s.Off != int64(c[2]) || s.Len != int64(c[3]) || int(s.Byte) != c[4]):
+				t.Errorf("%s: step %+v, want the write's own share, file, offset, length and pattern, a zero length included", text, s)
 			}
 		}
 	}
@@ -622,6 +1162,32 @@ fill(share=0, file=0, off=0, len=4, pick=0, pattern=0x42)`)
 		got := target.Ops[prog[i].Op].Real(env, w, prog[i].Args)
 		if got.String() != want {
 			t.Fatalf("step %d (%s): answered %q, want %q", i, prog[i].Name, got, want)
+		}
+	}
+}
+
+// TestJournalRestartsPastTheCapAreSkipped holds the restart steps past
+// maxRestartsPerInput to the answer skipped, where those within it answer ok.
+func TestJournalRestartsPastTheCapAreSkipped(t *testing.T) {
+	target := journalTarget()
+	env := &fuzz.Env{T: t, TempDir: t.TempDir(), Cleanup: t.Cleanup}
+	w, err := target.NewReal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.Link(env, w, target.NewModel())
+
+	prog, err := fuzz.Parse(target, "write(share=0, file=0, off=0, len=8, pattern=0x41)\n"+strings.Repeat("crash_reordered(seed=3)\n", maxRestartsPerInput+3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, st := range prog {
+		want := "ok"
+		if i > maxRestartsPerInput {
+			want = "skipped"
+		}
+		if got := target.Ops[st.Op].Real(env, w, st.Args); got.String() != want {
+			t.Fatalf("step %d (%s): answered %q, want %q", i, st.Name, got, want)
 		}
 	}
 }

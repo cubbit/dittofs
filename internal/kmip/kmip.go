@@ -27,10 +27,15 @@ const defaultTimeout = 5 * time.Second
 // providers wrap under.
 const keySize = 32
 
-// ErrKeyLength reports a symmetric key whose material is not 32 bytes, the
-// one failure a caller treats as a configuration error rather than an
-// unreachable key.
-var ErrKeyLength = errors.New("kmip: key is not an AES-256 key")
+// ErrKeyShape reports a Get whose object is not a raw, unwrapped AES-256
+// symmetric key: the one failure a caller treats as a configuration error
+// rather than an unreachable key.
+var ErrKeyShape = errors.New("kmip: key is not a raw, unwrapped AES-256 key")
+
+// ErrReplyUID reports an answer about another object than the UID asked for.
+// Like ErrKeyShape it is a configuration error: a server that spells the UID
+// otherwise answers the same way on every retry.
+var ErrReplyUID = errors.New("kmip: reply names another UID")
 
 // StatusError is a server's answer that an operation failed: its result
 // status, reason and message.
@@ -67,8 +72,9 @@ func (c *Client) Endpoint() string { return c.endpoint }
 
 // TLSConfig builds the client's TLS configuration from PEM bytes: the client
 // certificate and its key, and the CA the server's certificate must chain
-// to. A nil CA trusts the system roots; a CA that holds no certificate is
-// refused.
+// to. A CA that holds no certificate, nil included, is refused, so missing
+// CA bytes never fall back to the system roots; to trust those, the CA bytes
+// are a CA bundle.
 func TLSConfig(clientCertPEM, clientKeyPEM, serverCAPEM []byte) (*tls.Config, error) {
 	cert, err := tls.X509KeyPair(clientCertPEM, clientKeyPEM)
 	if err != nil {
@@ -78,13 +84,11 @@ func TLSConfig(clientCertPEM, clientKeyPEM, serverCAPEM []byte) (*tls.Config, er
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   tls.VersionTLS12,
 	}
-	if serverCAPEM != nil {
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(serverCAPEM) {
-			return nil, errors.New("kmip: server CA has no PEM certs")
-		}
-		tlsCfg.RootCAs = pool
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(serverCAPEM) {
+		return nil, errors.New("kmip: server CA has no PEM certs")
 	}
+	tlsCfg.RootCAs = pool
 	return tlsCfg, nil
 }
 
@@ -139,7 +143,9 @@ func (c *Client) Do(ctx context.Context, op kmip14.Operation, payload any) (ttlv
 
 // decodeResponse returns the payload of the one batch item a response
 // message carries, or the failure the item reports, by its status and
-// reason names.
+// reason names. A successful item that names an operation other than op is
+// refused; a failed one is its failure, since a server may leave its
+// operation out.
 func decodeResponse(op kmip14.Operation, msg ttlv.TTLV) (ttlv.TTLV, error) {
 	var resp kmip.ResponseMessage
 	if err := unmarshal(msg, &resp); err != nil {
@@ -152,6 +158,9 @@ func decodeResponse(op kmip14.Operation, msg ttlv.TTLV) (ttlv.TTLV, error) {
 	if item.ResultStatus != kmip14.ResultStatusSuccess {
 		return nil, &StatusError{Op: op, Status: item.ResultStatus, Reason: item.ResultReason, Message: item.ResultMessage}
 	}
+	if item.Operation != op {
+		return nil, fmt.Errorf("kmip: %v response names operation %v", op, item.Operation)
+	}
 	raw, ok := item.ResponsePayload.(ttlv.TTLV)
 	if !ok {
 		return nil, fmt.Errorf("kmip: %v payload is not TTLV (got %T)", op, item.ResponsePayload)
@@ -159,36 +168,81 @@ func decodeResponse(op kmip14.Operation, msg ttlv.TTLV) (ttlv.TTLV, error) {
 	return raw, nil
 }
 
-// GetSymmetricKey asks the server for the object stored under uid and
-// returns its key material, refusing any key that is not 32 bytes with
-// ErrKeyLength.
+// getRequest is a Get that names the key format, which the KMIP library's
+// payload cannot.
+type getRequest struct {
+	UniqueIdentifier string
+	KeyFormatType    kmip14.KeyFormatType
+}
+
+// GetSymmetricKey asks the server for the object stored under uid in the Raw
+// format and returns its key material, refusing any object that is not a raw,
+// unwrapped AES-256 key with ErrKeyShape. The UID the server answers with must
+// equal uid byte for byte, so uid is spelled as the server reports it.
 func (c *Client) GetSymmetricKey(ctx context.Context, uid string) ([]byte, error) {
-	raw, err := c.Do(ctx, kmip14.OperationGet, kmip.GetRequestPayload{UniqueIdentifier: uid})
+	raw, err := c.Do(ctx, kmip14.OperationGet, getRequest{UniqueIdentifier: uid, KeyFormatType: kmip14.KeyFormatTypeRaw})
 	if err != nil {
 		return nil, fmt.Errorf("get key %s: %w", uid, err)
 	}
 	return decodeSymmetricKey(uid, raw)
 }
 
-// decodeSymmetricKey reads the key material out of a Get response payload.
+// decodeSymmetricKey reads the key material out of a Get response payload,
+// refusing a payload of another UID than uid, and with ErrKeyShape a key that
+// is not a raw, unwrapped AES-256 key. A key block may leave its algorithm to
+// its Key Value's attributes (KMIP 1.4 §2.1.3); only an algorithm named, in
+// either place, that is not AES is refused.
 func decodeSymmetricKey(uid string, raw ttlv.TTLV) ([]byte, error) {
 	var payload kmip.GetResponsePayload
 	if err := unmarshal(raw, &payload); err != nil {
 		return nil, fmt.Errorf("kmip: decode Get payload of key %s: %w", uid, err)
 	}
+	if payload.UniqueIdentifier != uid {
+		return nil, fmt.Errorf("%w: Get response of key %s names UID %q", ErrReplyUID, uid, payload.UniqueIdentifier)
+	}
 	if payload.ObjectType != kmip14.ObjectTypeSymmetricKey {
-		return nil, fmt.Errorf("kmip: key %s is not a symmetric key (got object type %v)", uid, payload.ObjectType)
+		return nil, fmt.Errorf("%w: key %s is not a symmetric key (got object type %v)", ErrKeyShape, uid, payload.ObjectType)
 	}
 	if payload.SymmetricKey == nil {
 		return nil, fmt.Errorf("kmip: Get response of key %s missing SymmetricKey", uid)
 	}
-	key, err := extractSymmetricKeyMaterial(payload.SymmetricKey.KeyBlock.KeyValue)
+	kb := payload.SymmetricKey.KeyBlock
+	switch {
+	case kb.KeyFormatType != kmip14.KeyFormatTypeRaw:
+		return nil, fmt.Errorf("%w: key %s has key format %v, want Raw", ErrKeyShape, uid, kb.KeyFormatType)
+	case kb.KeyWrappingData != nil:
+		return nil, fmt.Errorf("%w: key %s is wrapped", ErrKeyShape, uid)
+	}
+	// decision: a key that names no algorithm in either place is taken as
+	// AES. KMIP 1.4 lets a key block omit it only when the Key Value carries
+	// it, so accepting neither is a choice, made safe by the Raw format and
+	// the 32-byte length below, which still hold the key to an AES-256 key's
+	// shape. Withdraw it if a profile ever requires the server to name it.
+	algs := []kmip14.CryptographicAlgorithm{kb.CryptographicAlgorithm}
+	if kb.KeyValue != nil {
+		for _, a := range kb.KeyValue.Attribute {
+			if a.AttributeName != kmip14.TagCryptographicAlgorithm.CanonicalName() {
+				continue
+			}
+			alg, ok := a.AttributeValue.(ttlv.EnumValue)
+			if !ok {
+				return nil, fmt.Errorf("kmip: key %s has an algorithm attribute of type %T, want an enumeration", uid, a.AttributeValue)
+			}
+			algs = append(algs, kmip14.CryptographicAlgorithm(alg))
+		}
+	}
+	for _, alg := range algs {
+		if alg != 0 && alg != kmip14.CryptographicAlgorithmAES {
+			return nil, fmt.Errorf("%w: key %s has algorithm %v, want AES", ErrKeyShape, uid, alg)
+		}
+	}
+	key, err := extractSymmetricKeyMaterial(kb.KeyValue)
 	if err != nil {
 		return nil, fmt.Errorf("kmip: key %s: %w", uid, err)
 	}
 	if len(key) != keySize {
 		clear(key)
-		return nil, fmt.Errorf("%w: key %q has unexpected length %d (want %d for AES-256)", ErrKeyLength, uid, len(key), keySize)
+		return nil, fmt.Errorf("%w: key %q has unexpected length %d (want %d for AES-256)", ErrKeyShape, uid, len(key), keySize)
 	}
 	return key, nil
 }
@@ -233,7 +287,8 @@ type getAttributesResponsePayload struct {
 
 // State reads the KMIP State attribute of the object stored under uid. The
 // State is how a server says "stop using this", so a state that cannot be
-// read is an error rather than an assumed Active.
+// read is an error rather than an assumed Active. As with GetSymmetricKey,
+// the UID the server answers with must equal uid byte for byte.
 func (c *Client) State(ctx context.Context, uid string) (kmip14.State, error) {
 	raw, err := c.Do(ctx, kmip14.OperationGetAttributes,
 		getAttributesRequestPayload{UniqueIdentifier: uid, AttributeName: []string{kmip14.TagState.CanonicalName()}})
@@ -244,12 +299,15 @@ func (c *Client) State(ctx context.Context, uid string) (kmip14.State, error) {
 }
 
 // decodeState reads the State attribute out of a GetAttributes response
-// payload.
+// payload, refusing a payload of another UID than uid.
 func decodeState(uid string, raw ttlv.TTLV) (kmip14.State, error) {
 	stateName := kmip14.TagState.CanonicalName()
 	var payload getAttributesResponsePayload
 	if err := unmarshal(raw, &payload); err != nil {
 		return 0, fmt.Errorf("kmip: decode GetAttributes payload of key %s: %w", uid, err)
+	}
+	if payload.UniqueIdentifier != uid {
+		return 0, fmt.Errorf("%w: GetAttributes response of key %s names UID %q", ErrReplyUID, uid, payload.UniqueIdentifier)
 	}
 	for _, attr := range payload.Attribute {
 		if attr.AttributeName != stateName {

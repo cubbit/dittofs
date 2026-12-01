@@ -53,7 +53,10 @@ func (m *Model) claim(f *file, tag shareTag, id fileID) *file {
 // before it, every version on disk, a fill's included, and the floor of the
 // last reopen.
 func (m *Model) issue(op string, id fileID, v version) error {
-	if bound := maxVersion(maxVersion(m.issued, m.onDisk()), m.floor); v.Compare(bound) <= 0 {
+	if m.limited && v.Compare(m.limit) >= 0 {
+		return m.mismatch(op, id, "assigned version %v, at or above the version limit %v: no version is issued there", v, m.limit)
+	}
+	if bound := m.Issued(); v.Compare(bound) <= 0 {
 		return m.mismatch(op, id, "assigned version %v, not above %v, the highest version issued, on disk or in the floor: every version assigned must exceed them", v, bound)
 	}
 	m.issued = v
@@ -96,6 +99,12 @@ func unexpected(m *Model, op string, id fileID, err error) error {
 // it holds nothing, is not counted as a change of the file and answers the
 // zero version.
 func (m *Model) WriteAt(tag shareTag, id fileID, off int64, p []byte, mtime int64, v version, err error) error {
+	return m.writeAt(m.heldVersions(), tag, id, off, p, mtime, v, err)
+}
+
+// writeAt is WriteAt for a write that may not spend held versions: the
+// versions open reservations hold, or none for a write through one of them.
+func (m *Model) writeAt(held uint64, tag shareTag, id fileID, off int64, p []byte, mtime int64, v version, err error) error {
 	const op = "write"
 	if cancelled(err) {
 		return m.known(op, id)
@@ -118,8 +127,14 @@ func (m *Model) WriteAt(tag shareTag, id fileID, off int64, p []byte, mtime int6
 			return m.mismatch(op, id, "returned version %v for a zero-length write, not the zero version: no version is drawn for it", v)
 		}
 		return nil
+	case len(p) > 0 && limitRefused(err):
+		_, mis := m.versionAnswer(op, id, err, held, 1)
+		return mis
 	case !proceed:
 		return unexpected(m, op, id, err)
+	}
+	if _, err := m.versionAnswer(op, id, nil, held, 1); err != nil {
+		return err
 	}
 	if err := m.issue(op, id, v); err != nil {
 		return err
@@ -260,6 +275,21 @@ func (m *Model) Deallocate(tag shareTag, id fileID, e extent, v version, err err
 	return m.remove("deallocate", kindDeallocate, tag, id, e, v, err)
 }
 
+// CloneTarget applies a clone target of spec through share tag, to which the
+// journal returned v and err. It stops holding (spec.DstOff, spec.Len) below
+// v as Deallocate does, and its marker keeps spec. A zero-length spec must be
+// refused with ErrZeroLength.
+//
+// decision: the model decides only the specs a caller can make well-formed,
+// the shapes the journal refuses with ErrInvalidExtent (a negative offset, an
+// overflowing end, an AsOf carrying an epoch) are not driven, and neither the
+// source nor its share is looked up: the journal keeps the spec for the
+// engine to resume the clone from and never reads the source itself. Drive
+// those refusals here if a caller ever builds a spec the journal can refuse.
+func (m *Model) CloneTarget(tag shareTag, id fileID, spec journal.CloneSpec, v version, err error) error {
+	return m.removeSpec("clone target", kindCloneTarget, tag, id, extent{Off: spec.DstOff, Len: spec.Len}, spec, v, err)
+}
+
 // Delete applies a delete through share tag, to which the journal returned v
 // and err. It stops holding every byte of the file below v.
 func (m *Model) Delete(tag shareTag, id fileID, v version, err error) error {
@@ -269,11 +299,16 @@ func (m *Model) Delete(tag shareTag, id fileID, v version, err error) error {
 // remove applies a removal. A removal is durable on return and never gated on
 // the offloaded bit.
 func (m *Model) remove(op string, kind recordKind, tag shareTag, id fileID, e extent, v version, err error) error {
+	return m.removeSpec(op, kind, tag, id, e, journal.CloneSpec{}, v, err)
+}
+
+// removeSpec is remove for a removal that may carry a clone target's spec.
+func (m *Model) removeSpec(op string, kind recordKind, tag shareTag, id fileID, e extent, spec journal.CloneSpec, v version, err error) error {
 	if cancelled(err) {
 		return m.known(op, id)
 	}
 	f, proceed, mis := m.enter(op, tag, id, err)
-	zero := kind == kindDeallocate && e.Len == 0
+	zero := (kind == kindDeallocate || kind == kindCloneTarget) && e.Len == 0
 	switch {
 	case mis != nil:
 		return mis
@@ -281,16 +316,22 @@ func (m *Model) remove(op string, kind recordKind, tag shareTag, id fileID, e ex
 		return nil
 	case zero && errors.Is(err, journal.ErrZeroLength):
 		return nil
+	case !zero && limitRefused(err):
+		_, mis := m.versionAnswer(op, id, err, m.heldVersions(), 1)
+		return mis
 	case !proceed:
 		return unexpected(m, op, id, err)
 	case zero:
 		return m.mismatch(op, id, "accepted a zero-length extent")
 	}
+	if _, err := m.versionAnswer(op, id, nil, m.heldVersions(), 1); err != nil {
+		return err
+	}
 	if err := m.issue(op, id, v); err != nil {
 		return err
 	}
 	f = m.claim(f, tag, id)
-	m.append(f, &record{kind: kind, ext: e, ver: v, durable: true})
+	m.append(f, &record{kind: kind, ext: e, ver: v, clone: spec, durable: true})
 	return nil
 }
 
@@ -341,6 +382,8 @@ func changeKind(k recordKind) journal.ChangeKind {
 		return journal.ChangeDeallocate
 	case kindDelete:
 		return journal.ChangeDelete
+	case kindCloneTarget:
+		return journal.ChangeCloneTarget
 	}
 	return journal.ChangeWrite
 }

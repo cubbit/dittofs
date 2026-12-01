@@ -28,6 +28,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
+	"github.com/cubbit/dittofs/test/harness/needs"
 	"github.com/cubbit/dittofs/test/harness/registry"
 )
 
@@ -181,7 +182,7 @@ func (s *Server) seed(ctx context.Context) (err error) {
 	return nil
 }
 
-// env is a child's environment: dt's, without the server's own variables,
+// env is a child's environment: a cell's, without the server's own variables,
 // with its home, XDG and Windows profile directories under s.home, and the
 // storage key's passphrase.
 func (s *Server) env() []string {
@@ -189,7 +190,7 @@ func (s *Server) env() []string {
 	// DITTOFS_ variable set for a developer's own server can't move its
 	// ports or its stores, and no child reads or writes the user's own
 	// configuration.
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+	env := slices.DeleteFunc(needs.Environ(), func(kv string) bool {
 		return strings.HasPrefix(kv, "DITTOFS_") || strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "XDG_") ||
 			strings.HasPrefix(kv, "LOCALAPPDATA=") || strings.HasPrefix(kv, "APPDATA=") || strings.HasPrefix(kv, "USERPROFILE=")
 	})

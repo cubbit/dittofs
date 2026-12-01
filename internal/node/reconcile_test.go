@@ -370,6 +370,48 @@ func heldUntil(t *testing.T, h *nodetest.Harness, held *sim.TestClock, what stri
 	}
 }
 
+// gatedHeldUntil is heldUntil for a test whose arithmetic rides on a held
+// call's bound. It sets reconcile's loop hooks, so call it before Start, and
+// returns a heldUntil that advances the node's clock only while the loop
+// waits: once a pass starts, the clock stands still until the pass reaches a
+// call held on held or ends. A pass's store call can take a while to reach
+// the call held, as a read first waits for every earlier commit to sync, and
+// a second advanced meanwhile would count toward the call's bound.
+func gatedHeldUntil(h *nodetest.Harness) func(t *testing.T, held *sim.TestClock, what string) {
+	var mu sync.Mutex
+	inPass := false
+	h.Node().OnReconcilePass(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		inPass = true
+	})
+	h.Node().OnReconcileWait(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		inPass = false
+	})
+	return func(t *testing.T, held *sim.TestClock, what string) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for held.Pending() == 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("no %s within 20 s of turns", what)
+			}
+			mu.Lock()
+			if !inPass {
+				h.Clock().Advance(time.Second)
+			}
+			mu.Unlock()
+			// Pacing only: the gate above keeps the clock still through a
+			// pass, and this keeps it from racing far past the end of the
+			// loop's wait before the pass starts.
+			for step := time.Now().Add(100 * time.Millisecond); held.Pending() == 0 && time.Now().Before(step); {
+				runtime.Gosched()
+			}
+		}
+	}
+}
+
 // Reads that fail for three turns leave the running set as it was and bind
 // nothing; the share created meanwhile is bound by the first read that
 // works, not before.
@@ -458,6 +500,7 @@ func TestReconcileBoundsAStoreCall(t *testing.T) {
 // ended.
 func TestReconcileStaysLiveThroughTheBackoffAndAPass(t *testing.T) {
 	h, f := faulted(t)
+	heldUntil := gatedHeldUntil(h)
 	started(t, h)
 	held := sim.NewTestClock(time.Unix(0, 0))
 	setFault(t, f, held,
@@ -468,12 +511,14 @@ func TestReconcileStaysLiveThroughTheBackoffAndAPass(t *testing.T) {
 	defer held.Advance(time.Hour)
 	var failedAt time.Duration
 	for i := range 6 { // waits of 1, 2, 4, 8 and 16 s, then 30 s
-		heldUntil(t, h, held, fmt.Sprintf("failed counters read %d", i+1))
+		heldUntil(t, held, fmt.Sprintf("failed counters read %d", i+1))
 		failedAt = h.Clock().Elapsed()
 		held.Advance(time.Hour)
 	}
-	heldUntil(t, h, held, "counters read after the 30 s backoff")
-	// heldUntil may pass the read's start by a second, never fall short of it.
+	heldUntil(t, held, "counters read after the 30 s backoff")
+	// The clock may pass the wait's end before the pass starts, never fall
+	// short of it, and stands still from the pass's start: the read's bound
+	// started at the clock read here.
 	if got := h.Clock().Elapsed() - failedAt; got < 30*time.Second {
 		t.Fatalf("wait after six failed reads: got %v, want the backoff's cap, 30 s", got)
 	}

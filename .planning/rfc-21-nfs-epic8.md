@@ -134,12 +134,12 @@ Also in scope, since the maintainer settled them here:
   Their producers here are T8.4 (`nfs_sessions`, `adapter_record_replays_total`), T8.5
   (`nfs_slots_in_use`, `nfs_badsession_total`) and T8.2 (`adapter_record_decode_failures_total`);
   each adds its series once that settles, about 0.5 man-days each, inside its figure. Two counters
-  RFC 21 §14 does not name sit beside `core`'s `adapter_replay_hits_total{protocol="nfs3"}`, so a
+  RFC 21 §14 now names sit beside `core`'s `adapter_replay_hits_total{protocol="nfs3"}`, so a
   systematic over-refusal shows: `nfs_conn_not_bound_total`, every
   `NFS4ERR_CONN_NOT_BOUND_TO_SESSION` answered (T8.5's bind refusals, T8.9's `DESTROY_SESSION`),
   and `nfs_retry_uncached_total`, every `NFS4ERR_RETRY_UNCACHED_REP` answered, a resend of a
   compound the close dropped among them, since the slot cannot tell a reply never sent from one
-  lost on the way (T8.5). Their two rows go in batch two's RFC 21 pull request (§9).
+  lost on the way (T8.5). Their two rows are in batch two's RFC 21 pull request (§9).
 
 ### 1.3 Names used here
 
@@ -218,14 +218,14 @@ numbered so that subtasks and tests can cite them.
 | R12 | One record kind for both minor versions: a `SETCLIENTID` for a name `EXCHANGE_ID` confirmed, or the reverse, is a new `Boot`, a reboot confirmed as any is | MUST | RFC 21 §3.5 (one record kind) | T8.3, T8.10 |
 | R67 | An `EXCHANGE_ID` with `EXCHGID4_FLAG_UPD_CONFIRMED_REC_A` makes no proposal: with no confirmed record for the owner it is `NFS4ERR_NOENT`, with another verifier `NFS4ERR_NOT_SAME`, from another principal `NFS4ERR_PERM`, and otherwise answers the confirmed client ID as R7 does, `eir_sequenceid` included | MUST | RFC 8881 §18.35.4, items 6 to 9; pynfs `EID6` to `EID6h` | T8.3 |
 | R76 | An `EXCHANGE_ID` or a `SETCLIENTID` naming an owner whose confirmed record has `Protect` set runs Q4's proof check before principals are compared; a caller that fails it is another principal, so R9 answers it `NFS4ERR_CLID_INUSE` whatever its verifier, and under `UPD_CONFIRMED_REC_A` R67 answers it `NFS4ERR_PERM`, or `NFS4ERR_NOT_SAME` with another verifier, which item 8 answers any principal; none leaves a `Pending` or a mutating call, the new-verifier case too: open state refuses a protected name to a caller that does not prove it, at `Propose` and again at the `Connect` that confirms, so `NFS4ERR_NOT_SAME` of `UPD_CONFIRMED_REC_A` is the by-name read's. `SETCLIENTID_CONFIRM` needs no check of its own: a failing caller's proposal, if it has one, is refused at the `Connect` (one made before the record was protected too), as is a `Connect` with no proposal; the protected client's own ID is NFSv4.1's, which R74 refuses it | MUST | RFC 8881 §18.35.3 (`SP4_MACH_CRED`: "MUST also use the same machine credential"), §18.35.4, items 8 and 9 | T8.3, T8.10 |
-| R13 | The client fields map as §11.4 says: `Name` from `co_ownerid` or the `nfs_client_id4` id, `Boot` derived from the verifier and the call it came by (§11.4), the adapter's own confirm (D3), drawn before `Propose` and kept in the proposal's bytes, sent as the NFSv4.0 confirm verifier or, its low 32 bits, as `eir_sequenceid` (§11.4's two `Pending.Confirm` rows amended, §9), `Protect` set for `SP4_MACH_CRED`, and `Recovery` the adapter's pick, `RecoverStatus` for NFSv4.1 and `RecoverRefusal` for NFSv4.0, since `Connect` refuses a zero one `ErrInvalid` and `ReclaimComplete` acts only for `RecoverStatus` | MUST | RFC 21 §4.1, §11.4 (client table, amended); RFC 17 §3.0 (`ClientInfo.Recovery`); RFC 14 §2.9 (`Pending.Adapter`) | T8.3, T8.4, T8.10 |
-| R14 | `SP4_NONE` and `SP4_MACH_CRED` are accepted (`SP4_MACH_CRED` over a flavor other than `RPCSEC_GSS` as Q5 settles); `SP4_SSV` is refused `NFS4ERR_ENCR_ALG_UNSUPP` | MUST | RFC 21 §3.3 | T8.3 |
+| R13 | The client fields map as §11.4 says: `Name` from `co_ownerid` or the `nfs_client_id4` id, `Boot` derived from the verifier and the call it came by (§11.4), the adapter's own confirm (D3), drawn before `Propose` and kept in the proposal's bytes, sent as the NFSv4.0 confirm verifier or, its low 32 bits, as `eir_sequenceid` (§11.4's two `Pending.Confirm` rows, as batch two's RFC 21 pull request amends them, §9), `Protect` set for `SP4_MACH_CRED`, and `Recovery` the adapter's pick, `RecoverStatus` for NFSv4.1 and `RecoverRefusal` for NFSv4.0, since `Connect` refuses a zero one `ErrInvalid` and `ReclaimComplete` acts only for `RecoverStatus` | MUST | RFC 21 §4.1, §11.4 (client table, amended); RFC 17 §3.0 (`ClientInfo.Recovery`); RFC 14 §2.9 (`Pending.Adapter`) | T8.3, T8.4, T8.10 |
+| R14 | `SP4_NONE` and `SP4_MACH_CRED` are accepted (`SP4_MACH_CRED` only under `RPCSEC_GSS` with integrity or privacy, refused `NFS4ERR_INVAL` over any other flavor, Q5's (a), as batch two's RFC 21 pull request amends RFC 21 §3.3); `SP4_SSV` is refused `NFS4ERR_ENCR_ALG_UNSUPP` | MUST | RFC 21 §3.3 | T8.3 |
 | R15 | Under `SP4_MACH_CRED`, an operation in `spo_must_enforce` from any caller but `Owner` proved under `RPCSEC_GSS` integrity or privacy is `NFS4ERR_ACCESS` (an `AUTH_SYS` caller whose uid maps to `Owner` included), `CREATE_SESSION` on its new and its replay path included, which the reply's `spo_must_enforce` names whatever the client sent (RFC 8881 §18.35.3: the result may differ from the request), and `EXCHANGE_ID` answered as R76 says; whatever the bitmap, `DESTROY_SESSION` and `DESTROY_CLIENTID` are refused `NFS4ERR_WRONG_CRED`, the status RFC 8881's error table lists for each, and `BIND_CONN_TO_SESSION` `NFS4ERR_ACCESS` (where the check runs as Q4 settles) | MUST | RFC 21 §11.4 (`Adapter` bytes, `Protect`); RFC 8881 §18.34.3, §18.37.3 ("using RPCSEC_GSS privacy or integrity"), §15.2; for `DESTROY_CLIENTID`, open state's `Destroy`, which checks `Owner` whatever the bitmap (R52) | T8.3, T8.4, T8.9 |
 | R16 | Every gateway node returns the same `server_scope` and `so_major_id`, the installation's, and a `so_minor_id` of its own (single-node half); the node fills `Deps.Server` at build | MUST | RFC 21 §3.3, §12 (N2); RFC 16 §2.3 (`Installation`) | T8.3 |
 | R17 | `EXCHANGE_ID` sets `EXCHGID4_FLAG_USE_NON_PNFS` and, on a single node, never `EXCHGID4_FLAG_USE_PNFS_MDS` or `EXCHGID4_FLAG_USE_PNFS_DS` | MUST NOT | RFC 21 §3.3, §12 (N20) | T8.3 |
 | R18 | Everything `EXCHANGE_ID`, `SETCLIENTID` and `DESTROY_CLIENTID` decide is in the durable client record, never in one node's memory, a proposal before its confirm excepted | MUST | RFC 21 §3.3, §11.4, §12 (N18) | T8.3, T8.9 |
 | R19 | §13's "§3.5 confirm *(1 node)*": a confirm from another principal `NFS4ERR_CLID_INUSE` over both minor versions, an `EXCHANGE_ID` for a confirmed owner from another principal `NFS4ERR_CLID_INUSE`, and a confirmed NFSv4.0 client's repeated `SETCLIENTID` with a new callback confirmed with its client ID unchanged and the callback taken; and the single-node steps of "§3.5 confirm", 10^4 confirm verifiers all distinct among them | test row | RFC 21 §13 | T8.3, T8.4, T8.10 |
-| R20 | §13's "§3.3 one name, two principals *(1 node)*", over `EXCHANGE_ID` and over `SETCLIENTID`, as amended (§9): the first principal's proposal confirmed, then the second's `NFS4ERR_CLID_INUSE` with no `Pending`; before a confirm, a second principal's proposal for a new name replaces the first's (D3) | test row | RFC 21 §13; RFC 14 §2.9 (rule 2), L38 | T8.3, T8.10 |
+| R20 | §13's "§3.3 one name, two principals *(1 node)*", over `EXCHANGE_ID` and over `SETCLIENTID`, as batch two's RFC 21 pull request amends it (§9): the first principal's proposal confirmed, then the second's `NFS4ERR_CLID_INUSE` with no `Pending`; before a confirm, a second principal's proposal for a new name replaces the first's (D3), whose `CREATE_SESSION` or `SETCLIENTID_CONFIRM` is then `NFS4ERR_STALE_CLIENTID` | test row | RFC 21 §13; RFC 14 §2.9 (rule 2), L38 | T8.3, T8.10 |
 
 **Sessions and `CREATE_SESSION`**
 
@@ -393,8 +393,8 @@ reclaims themselves and stale stateids (E9); the lease owner and `Reach.Sessions
   `SETCLIENTID_CONFIRM` the verifier R66 compares; `AddSession` then writes `SessionSeq` =
   `csa_sequence` and its reply over them. A record whose `SessionSeq` equals the `csa_sequence`
   sent and holds no `SessionReply` is RFC 8881 §18.36.4's contrived cached result,
-  `NFS4ERR_SEQ_MISORDERED` (R26). This departs from RFC 21 §11.4, whose client table's `Pending`
-  row and second table's `Pending.Confirm` row send `Pending.Confirm` itself; both rows are amended in batch two's RFC 21 pull request (§9) to "the
+  `NFS4ERR_SEQ_MISORDERED` (R26). This departed from RFC 21 §11.4, whose client table's `Pending`
+  row and second table's `Pending.Confirm` row sent `Pending.Confirm` itself; batch two's RFC 21 pull request amends both rows (§9) to "the
   adapter's own confirm, drawn before `Propose` and kept in the proposal's `Adapter` bytes".
   Open state's `Confirm` still binds the `Connect` to this node's proposal.
 
@@ -754,7 +754,7 @@ internal/adapter/nfs/
     another principal (R76); the
     reply's flags (`USE_NON_PNFS` only, `CONFIRMED_R` when confirmed), server owner and scope (D4),
     `SP4_SSV` refused, `SP4_MACH_CRED` outside `RPCSEC_GSS` integrity or privacy refused
-    `NFS4ERR_INVAL` (Q5's recommended option), the two bitmaps kept for the confirm's bytes, the
+    `NFS4ERR_INVAL` (Q5's (a)), the two bitmaps kept for the confirm's bytes, the
     `ClientInfo`'s `Recovery` `RecoverStatus` (R13), `UPD_CONFIRMED_REC_A` answered
     from `ClientByName` alone, its `sameOwner` answering the principal (R67); drain role none. `v4.Handlers`
     gains `Sessions *protocol.Sessions` and the server identity (Q1). The `ClientInUse` and
@@ -1400,7 +1400,10 @@ A suggestion only: one pull request per subtask works as well.
 
 ## 9. Open points
 
-Questions pending the user's answer. Each recommended option is written in place above.
+Questions pending the user's answer, but for Q1, Q4 and Q5. Q1's option (a) merged in #6637; Q4
+was decided by Lucian on 30 Nov 2026, and Q5 on 1 Dec 2026, each its recommended option under
+Marco's agreement to each epic's recommended option: batch two's RFC 17 pull request makes Q4's
+text, and batch two's RFC 21 pull request Q5's. Each recommended option is written in place above.
 
 - **Q1. Where the server owner and scope come from** (D4, R16). **Decided: (a).** The installation's ID is in the
   store (RFC 16 §2.3) and reaches no adapter.
@@ -1467,7 +1470,9 @@ Questions pending the user's answer. Each recommended option is written in place
     three paths that make no service call still need (a)'s read, so (b) is (a) for those plus a
     signature change, and any operation of the set that reaches no checking call (an `OPEN` a
     client lists) goes unchecked. RFC 21 §11.4's sentence amended to say which.
-- **Q5. `SP4_MACH_CRED` over `AUTH_SYS`** (R14, R15, R55). RFC 8881 §18.35.3 has the client send
+- **Q5. `SP4_MACH_CRED` over `AUTH_SYS`** (R14, R15, R55). **Decided** (Q5, its recommended option
+  (a), by Lucian on 1 Dec 2026 under Marco's agreement to each epic's recommended option; batch
+  two's RFC 21 pull request writes RFC 21 §3.3's sentence). RFC 8881 §18.35.3 has the client send
   an `SP4_MACH_CRED` `EXCHANGE_ID` under `RPCSEC_GSS` with integrity or privacy; RFC 21 §3.3 is
   silent on the flavor, and until E13 the machine credential would be an `AUTH_SYS` uid any host
   can claim, so the client is promised a protection that does not exist.
@@ -1516,14 +1521,15 @@ Gaps and assumptions, not questions:
 - **RFC 21 §13's "§3.3 one name, two principals" against RFC 14 §2.9.** The row has the second
   principal's `EXCHANGE_ID` answered `NFS4ERR_CLID_INUSE` with no confirm in between, while RFC 14's
   rule 2 and L38 ("Principal Q replaces P's pending proposal for a new name") let it replace the
-  proposal, as D3 does and open state implements. This epic follows RFC 14; the row is amended to
-  confirm the first principal's proposal first (R20), in batch two's RFC 21 pull request.
-- **Two RFC 21 §3.5 gaps this epic fills**, whose text goes in the same pull request: a
+  proposal, as D3 does and open state implements. This epic follows RFC 14; batch two's RFC 21 pull
+  request amends the row to confirm the first principal's proposal first (R20).
+- **Two RFC 21 §3.5 gaps this epic fills**: a
   retransmitted `SETCLIENTID_CONFIRM` on a new connection, where E3's duplicate-request cache
   misses, answered `NFS4_OK` for a confirmed record that matches (R66, T8.10, the confirm verifier
   in D2's NFSv4.0 arm); and `EXCHGID4_FLAG_UPD_CONFIRMED_REC_A`, answered `NFS4ERR_NOENT`,
   `NFS4ERR_NOT_SAME` or `NFS4ERR_PERM`, never a new proposal (R67, T8.3). RFC 21 §3.5 names the second;
-  neither it nor R6 names the first; pynfs `CIDCF3` and `EID6` to `EID6h` run them. Likewise RFC 8881 §18.51.4's
+  batch two's RFC 21 pull request adds the first to §3.5, with the verifier in §11.4's list of
+  `Adapter` bytes; pynfs `CIDCF3` and `EID6` to `EID6h` run them. Likewise RFC 8881 §18.51.4's
   `NFS4ERR_COMPLETE_ALREADY` (R68, T8.6; pynfs `RECC4`), §2.10.6.1.3.1's `NFS4ERR_SEQ_FALSE_RETRY`
   for a retransmission from another user (R69, T8.5) and §18.37.3's `DESTROY_SESSION` last in its
   own session's compound (R70, T8.9), none of which RFC 21 names.
@@ -1540,7 +1546,7 @@ Gaps and assumptions, not questions:
   `OnClose`, which T8.5 now builds to drop the fore channel's connections (R75), so T10.2 adds
   `Unbind` to it. Each goes with the plan's next edit, E2's, E5's, E10's and E11's.
 - **RFC 21 §11.4's two `Pending.Confirm` rows**, the client table's `Pending` row and the second
-  table's `Client.Pending`, `Pending.Confirm` row, which carry the same sentence, are amended in
+  table's `Client.Pending`, `Pending.Confirm` row, which carried the same sentence, are amended in
   batch two's RFC 21 pull request: the
   NFSv4.0 confirm verifier and `eir_sequenceid` are the adapter's own confirm, drawn before
   `Propose` and kept in the proposal's `Adapter` bytes (D3), since RFC 14 §2.9 makes the
@@ -1574,11 +1580,10 @@ Gaps and assumptions, not questions:
 - **Which pull request carries which RFC amendment.** Q1's `Deps.Server` merged in #6637 and E3's `Conn.Remote` in #6239. Q2's `Invocation.Bound` returning an error and Q3's `Conn.SetSession`
   go in the next RFC 20 pull request, not opened yet, which E11's Q2 joins with `Conn.Local` and
   later epics join. Q4's `Clients.Owns` is in batch two's RFC 17 pull request, under (a), so no
-  RFC 14 change; Q5's RFC 21 §3.3 sentence, Q6's RFC 24 §4.5 one,
-  the §13 row and the §3.5 gaps above, and §14's rows for §1.2's two counters, go in batch two's
-  one RFC 21 pull request (RFC 24's
-  beside it), opened with this document's pull request, which also carries E10's, E11's, E12's,
-  E13's, E14's and E16's RFC 21 text (each document's §9 names its own).
+  RFC 14 change. The §13 row, the §3.5 gap above (R66; R67's text was already in §3.5), §11.4's
+  two `Pending.Confirm` rows and §14's rows for §1.2's two counters are in batch two's one RFC 21
+  pull request, with E10's and E12's RFC 21 text, and so is Q5's RFC 21 §3.3 sentence. Q6's RFC 24
+  §4.5 one waits for Q6, which is still pending.
 - **The node epoch** in a `SessionRef`, and RFC 21 §11.4's re-listing at each new node epoch, are
   (cluster), the deferral ledger's row "RFC 21's (cluster) parts"; on one node both are zero.
 - **The metric series** named in §1.2 wait for the RFC 21 implementation plan's §6.1, point 4.
