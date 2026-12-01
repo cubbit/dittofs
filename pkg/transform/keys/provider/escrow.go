@@ -138,20 +138,16 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	return Escrow{MasterKeyID: id, Fingerprint: held.fp, Proof: escrowProof(key, copyID, passphrase)}, nil
 }
 
-// checkEscrow is the escrow gate: nil when a pass naming the master key's ID
+// escrowed is the escrow gate: nil when a pass naming the master key's ID
 // and fingerprint, with the proof under the current passphrase, is in the
 // Config last given to New or Reconfigure, and ErrNotEscrowed naming the key
 // otherwise. A pass made under an older passphrase opens nothing, since the
 // copy it vouches for no longer opens.
 // A key-service master key lives off the host and passes it (RFC 5 Appendix
 // B.2).
-func (p *Provider) checkEscrow() error {
-	_, err := p.escrowed()
-	return err
-}
-
-// escrowed is checkEscrow's gate, returning on a pass the key-file master key
-// it judged, nil over a key service.
+//
+// On a pass it returns the key-file master key it judged, nil over a key
+// service.
 func (p *Provider) escrowed() (*fileKey, error) {
 	if p.kf == nil {
 		return nil, nil
@@ -235,12 +231,18 @@ func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("provider: key file %s holds other bytes under master key %x, whose fingerprint they do not match; a rotation changes master key", k.file, id)
 		}
 	}
-	// decision: the walk and the swap below are two steps, not one: a wrap
-	// under a key being dropped that commits after the walk has passed its
-	// namespace leaves a record under a key no longer held, unreadable until
-	// its file is named again. Rotations and drops are operator steps, run
-	// apart from new namespaces in practice; share one lock between every wrap
-	// and Reconfigure if a drop must ever race live writes.
+	// The walk and the swap hold the provider's commit lock, so no record
+	// commits between the walk passing its namespace and the swap: a commit
+	// before the walk is seen by it, and one after the swap is refused by
+	// commit when its new wrap names a key no longer held.
+	//
+	// ponytail: holds every key-record commit of the process for the whole
+	// walk when a drop is asked. Mark the keys being dropped and refuse only
+	// the commits naming them once a drop's walk shows in a profile.
+	if len(dropped) > 0 {
+		p.cache.updateMu.Lock()
+		defer p.cache.updateMu.Unlock()
+	}
 	if err := p.stillWrapping(ctx, dropped); err != nil {
 		return err
 	}
@@ -257,10 +259,11 @@ func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 // stale applies.
 //
 // decision: only the key records of the configuration's namespaces pin a
-// key. A salvage key's wrap, kept with its export and in no key record, does
-// not, so dropping the key file that made it strands that export's salvage
-// key. Refuse such a drop once the provider can list the salvage wraps it
-// made.
+// key. A salvage key's wrap and a retained export's wraps, kept with the
+// export and in no key record, do not, so dropping the key file that made
+// them strands that export's keys. It holds while exports are rare operator
+// steps that name the key file they need; refuse such a drop once the
+// provider can list the export wraps it made.
 func (p *Provider) stillWrapping(ctx context.Context, dropped []*fileKey) error {
 	if len(dropped) == 0 {
 		return nil

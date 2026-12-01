@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -322,6 +323,9 @@ func (p *Provider) commit(ctx context.Context, ns entity.NamespaceID, fn func(se
 	var fnErr error
 	err := p.records.Update(ctx, ns, func(seq uint64, rows []Row) (uint64, []Row, error) {
 		next, o, err := fn(seq, rows)
+		if err == nil {
+			err = p.newWrapsHeld(ns, rows, o)
+		}
 		seen, out, fnErr = rows, o, err
 		return next, o, err
 	})
@@ -339,6 +343,31 @@ func (p *Provider) commit(ctx context.Context, ns entity.NamespaceID, fn func(se
 	}
 	p.cache.sets[ns] = newSet(append(seen[:len(seen):len(seen)], out...), p.cache.sets[ns])
 	p.noteEncrypting(p.cache.sets[ns])
+	return nil
+}
+
+// newWrapsHeld refuses out, the rows a commit writes over rows, ns's
+// committed records, when one holds a wrap rows lacks under a master key no
+// held key file holds, as a wrap made before a Reconfigure dropped its key
+// does: committed, it would strand its key. A record keeping its committed
+// wrap, as a retired data key does, is not judged.
+func (p *Provider) newWrapsHeld(ns entity.NamespaceID, rows, out []Row) error {
+	if p.kf == nil {
+		return nil
+	}
+	for _, row := range out {
+		rec, live, err := liveWrap(ns, row)
+		if err != nil || !live || p.kf.holds(rec.masterKeyID) {
+			continue
+		}
+		kept := slices.ContainsFunc(rows, func(r Row) bool {
+			old, oldLive, err := liveWrap(ns, r)
+			return err == nil && oldLive && r.Kind == row.Kind && r.ID == row.ID && bytes.Equal(old.key, rec.key)
+		})
+		if !kept {
+			return fmt.Errorf("provider: %s %x of namespace %s is wrapped under master key %x, which no held key file holds: %w", row.Kind, row.ID, ns, rec.masterKeyID, keys.ErrMaterialUnavailable)
+		}
+	}
 	return nil
 }
 

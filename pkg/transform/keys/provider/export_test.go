@@ -78,3 +78,9 @@ func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
 	}
 	return overKeys(&keySet{cur: fk, held: map[[16]byte]*fileKey{masterKeyID: fk}}, deps), nil
 }
+
+// checkEscrow is escrowed's verdict alone.
+func (p *Provider) checkEscrow() error {
+	_, err := p.escrowed()
+	return err
+}

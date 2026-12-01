@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -398,9 +399,12 @@ func TestReconfigureRefusesAKeySetThatStrandsRecords(t *testing.T) {
 }
 
 // B current without its escrow check, an encrypting namespace under A: the
-// rotation is ErrNotEscrowed naming B and changes no record; with only
-// non-encrypting namespaces the same rotation succeeds. A rotation under an
-// unescrowed key, or a gate on the wrong namespaces, fails here.
+// rotation is ErrNotEscrowed naming B and changes no record, and a later
+// non-encrypting CreateKeys is refused too; with only non-encrypting
+// namespaces, and another configuration's encrypting namespace under C
+// awaiting its drain, the same rotation succeeds. A rotation under an
+// unescrowed key, a gate on the wrong namespaces, or a walk that learns the
+// configuration encrypts and forgets it, fails here.
 func TestRotateMasterKeyEscrowGate(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -412,6 +416,13 @@ func TestRotateMasterKeyEscrowGate(t *testing.T) {
 		ns := entity.NewNamespaceID()
 		create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, encrypts)
 		before := loadRows(t, records, ns)
+		if !encrypts {
+			c := newMasterKey(t)
+			// No AddNamespace: the listing reaches it through its key records.
+			if err := r.provider(t, configOf(c, nil, c.pass)).CreateKeys(ctx, entity.NewNamespaceID(), true); err != nil {
+				t.Fatalf("CreateKeys of the orphan namespace under C: %v", err)
+			}
+		}
 
 		p := r.provider(t, configOf(b, []masterKey{a}, a.pass))
 		err := p.RotateMasterKey(ctx)
@@ -421,6 +432,9 @@ func TestRotateMasterKeyEscrowGate(t *testing.T) {
 			}
 			if after := loadRows(t, records, ns); !sameRows(after, before) {
 				t.Errorf("records after the refused rotation = %s, want them unchanged", rowNames(after))
+			}
+			if err := p.CreateKeys(ctx, entity.NewNamespaceID(), false); !isNotEscrowed(p, err) {
+				t.Errorf("CreateKeys of a non-encrypting namespace after the refused rotation = %v, want ErrNotEscrowed naming B", err)
 			}
 			continue
 		}
@@ -604,4 +618,201 @@ func TestARewrapUnderAKeyThatDoesNotOpenChangesNothing(t *testing.T) {
 		t.Errorf("records after the refused rotation = %s, want %s, unchanged", rowNames(after), rowNames(before))
 	}
 	allUnder(t, records, a.id, ns)
+}
+
+// Reconfigure dropping A while a creation under A is parked before its
+// commit, the walk held on another namespace's records: the creation's
+// commit waits for the swap and is then refused, so no record of its
+// namespace names A once A is no longer held. A walk and swap that let a
+// commit in between, or a commit that takes a wrap under a dropped key,
+// fails here.
+func TestAWrapRacingADropIsNotCommitted(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := &faultyLoad{Records: keystest.NewRecords()}
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	create(t, r.provider(t, configOf(b, nil, b.pass)), records.Records, entity.NewNamespaceID(), r.store, true)
+
+	p := r.provider(t, configOf(a, []masterKey{b}, a.pass, b.pass))
+	parked, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	p.pauseBeforeCommit(func() {
+		once.Do(func() {
+			close(parked)
+			<-release
+		})
+	})
+	// Not listed: the walk reaches it only once its records commit.
+	ns := entity.NewNamespaceID()
+	created := make(chan error, 1)
+	go func() { created <- p.CreateKeys(ctx, ns, true) }()
+	select {
+	case <-parked:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the creation did not reach its commit")
+	}
+
+	hold := &loadHold{reached: make(chan struct{}), resume: make(chan struct{})}
+	records.hold.Store(hold)
+	reconfigured := make(chan error, 1)
+	go func() { reconfigured <- p.Reconfigure(ctx, configOf(b, nil, b.pass)) }()
+	select {
+	case <-hold.reached:
+	case <-time.After(30 * time.Second):
+		close(release)
+		t.Fatal("the drop's walk did not load the listed namespace")
+	}
+	close(release)
+	// A bounded wait, as nothing signals a commit blocked on the lock: a
+	// commit let in finishes well within it, and one held waits it out.
+	select {
+	case err := <-created:
+		t.Errorf("the creation returned %v while the drop's walk was under way, want it held until the swap", err)
+		created <- err
+	case <-time.After(time.Second):
+	}
+	close(hold.resume)
+
+	if err := <-reconfigured; err != nil {
+		t.Fatalf("Reconfigure dropping A: %v", err)
+	}
+	select {
+	case err := <-created:
+		if !errors.Is(err, keys.ErrMaterialUnavailable) {
+			t.Errorf("CreateKeys whose wrap under A commits after A was dropped = %v, want ErrMaterialUnavailable", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the creation did not return")
+	}
+	for name, id := range wrappedUnder(t, records, ns) {
+		if bytes.Equal(id, a.id[:]) {
+			t.Errorf("namespace %s: %s wrapped under the dropped A", ns, name)
+		}
+	}
+}
+
+// B's escrow pass withdrawn by Reconfigure after the first namespace's put:
+// the rotation finishes that namespace and stops before the second,
+// ErrNotEscrowed, which stays under A. A rotation that judges the gate once
+// for its whole walk fails here.
+func TestARotationStopsWhenItsPassIsWithdrawn(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}
+	for _, ns := range nss {
+		create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+	}
+
+	p := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+	var once sync.Once
+	var withdrawn error
+	p.pauseAfterPut(func() {
+		once.Do(func() { withdrawn = p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass)) })
+	})
+	if err := p.RotateMasterKey(ctx); !isNotEscrowed(p, err) {
+		t.Errorf("RotateMasterKey with B's pass withdrawn during it = %v, want ErrNotEscrowed naming B", err)
+	}
+	if withdrawn != nil {
+		t.Fatalf("Reconfigure withdrawing B's pass: %v", withdrawn)
+	}
+	underB := 0
+	for _, ns := range nss {
+		all := true
+		for _, id := range wrappedUnder(t, records, ns) {
+			all = all && bytes.Equal(id, b.id[:])
+		}
+		if all {
+			underB++
+		}
+	}
+	if underB != 1 {
+		t.Errorf("%d namespaces re-wrapped under B, want 1: the one under way when the pass was withdrawn", underB)
+	}
+}
+
+// A data-key record naming A whose wrap is under B, which a read refuses, is
+// refused by the rotation too, and left as it was. A re-wrap that opens a
+// record a read would refuse, and so turns it into one a read serves, fails
+// here.
+func TestARotationRefusesARecordAReadRefuses(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b, c := newMasterKey(t), newMasterKey(t), newMasterKey(t)
+	ns := entity.NewNamespaceID()
+	p := r.provider(t, configOf(a, []masterKey{b}, a.pass, b.pass))
+	create(t, p, records, ns, r.store, true)
+
+	cur, err := p.Current(ctx, ns, keys.KindDataKey)
+	if err != nil {
+		t.Fatalf("Current: %v", err)
+	}
+	mkB, ok := p.kf.held(b.id[:])
+	if !ok {
+		t.Fatal("B is not held")
+	}
+	key := key32(7)
+	w, err := p.kf.wrapUnder(ctx, mkB, sealIn{aad: wrapAAD(ns[:], keys.KindDataKey, cur.ID), key: bytes.Clone(key)})
+	if err != nil {
+		t.Fatalf("wrap under B: %v", err)
+	}
+	forged := Row{Kind: keys.KindDataKey, ID: cur.ID, State: stateCurrent, Record: p.record(fingerprint(key), a.id[:], w[0])}
+	if err := records.Update(ctx, ns, func(seq uint64, _ []Row) (uint64, []Row, error) { return seq, []Row{forged}, nil }); err != nil {
+		t.Fatalf("write the record naming A under B's wrap: %v", err)
+	}
+	before := loadRows(t, records, ns)
+
+	q := r.provider(t, configOf(c, []masterKey{a, b}, a.pass, b.pass, c.pass))
+	if err := q.RotateMasterKey(ctx); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateMasterKey over a record naming A under B's wrap = %v, want ErrMaterialUnavailable", err)
+	}
+	if after := loadRows(t, records, ns); !sameRows(after, before) {
+		t.Errorf("records after the refused rotation = %s, want them unchanged", rowNames(after))
+	}
+}
+
+// Under a key service, a key-file record of another configuration's deleted
+// namespace is not the custody's: not stale, and no reason to shut the gate;
+// a key-service record under another version is stale. A key-service walk
+// that asks the service to open a key-file wrap fails here.
+func TestAKeyServiceOwnsOnlyItsKind(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	ks, err := New(ctx, Config{KMIP: kmipConfig(t, closedEndpoint(t))}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader})
+	if err != nil {
+		t.Fatalf("New over a key service: %v", err)
+	}
+	a := newMasterKey(t)
+	kf := newRotation(keystest.NewRecords()).provider(t, configOf(a, nil, a.pass))
+	ns := entity.NewNamespaceID()
+	fileRow := wrapped(t, kf, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	serviceRow := Row{Kind: keys.KindDataKey, ID: "s", State: stateCurrent, Record: ks.record(fingerprint(key32(2)), []byte("old-version"),
+		storedWrap{kind: kindKeyService, masterKeyID: []byte("old-version"), wrap: []byte("sealed")}.encode())}
+
+	for _, tc := range []struct {
+		name string
+		row  Row
+		want bool
+	}{
+		{"a key-file record", fileRow, false},
+		{"a key-service record under another version", serviceRow, true},
+	} {
+		stale, _, err := ks.stale(ns, tc.row, []byte("primary"))
+		if err != nil || stale != tc.want {
+			t.Errorf("stale of %s under a key service = %v, %v; want %v", tc.name, stale, err, tc.want)
+		}
+		owned, err := ks.ownsAny(ns, []Row{tc.row})
+		if err != nil || owned != tc.want {
+			t.Errorf("ownsAny of %s under a key service = %v, %v; want %v", tc.name, owned, err, tc.want)
+		}
+	}
 }

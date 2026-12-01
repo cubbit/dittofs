@@ -121,7 +121,9 @@ var errStaleRewrap = errors.New("provider: a record to re-wrap has no wrap yet")
 // The primary is read once, after the walk: under a key file it is the key
 // the gate judged, and a Reconfigure during the rotation changes neither, so
 // the rotation finishes under the key it started with and a run after it
-// moves what that left behind.
+// moves what that left behind. The gate is read again before each namespace,
+// so a pass withdrawn meanwhile stops the rotation at the next one,
+// ErrNotEscrowed.
 func (p *Provider) RotateMasterKey(ctx context.Context) error {
 	type nsRows struct {
 		ns   entity.NamespaceID
@@ -131,11 +133,21 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 	encrypting := false
 	err := p.walk(ctx, func(ns entity.NamespaceID, rows []Row) error {
 		all = append(all, nsRows{ns, rows})
-		encrypting = encrypting || encrypts(newSet(rows, nil))
-		return nil
+		if encrypting || !encrypts(newSet(rows, nil)) {
+			return nil
+		}
+		// Only a namespace whose records this custody opens is the
+		// configuration's: another's deleted namespace, which the listing
+		// also reaches, shuts no gate here.
+		owned, err := p.ownsAny(ns, rows)
+		encrypting = owned
+		return err
 	})
 	if err != nil {
 		return err
+	}
+	if encrypting {
+		p.encrypting.Store(true)
 	}
 	mk, err := p.wrapGate(encrypting)
 	if err != nil {
@@ -156,6 +168,12 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 		}
 		if !stale {
 			continue
+		}
+		// The gate is read again before each namespace, so a pass withdrawn
+		// during the rotation stops it: a wrap in flight finishes under the
+		// key it started with, and no namespace after it starts.
+		if _, err := p.wrapGate(encrypting); err != nil {
+			return err
 		}
 		if err := p.rewrap(ctx, t.ns, t.rows, primary, mk); err != nil {
 			return err
@@ -178,6 +196,14 @@ func (p *Provider) anyStale(ns entity.NamespaceID, rows []Row, primary []byte) (
 // walk calls fn with the key records of every namespace of the
 // configuration, those KeyRecords.Namespaces lists for Deps.Store, stopping at
 // fn's first error.
+//
+// decision: the listing also reaches every deleted namespace whose records
+// await their drain, this configuration's and others', and a deleted
+// namespace's records the custody owns are re-wrapped, and pin their key
+// against a drop, as a live one's are: until the drain they still open
+// readable bodies. Skip them, leaving the old key file in use until the drain
+// removes them, if re-wrapping a deleted namespace's keys must ever be
+// avoided.
 //
 // ponytail: loads every namespace of the configuration, one Load each, for
 // every master-key rotation and every Reconfigure that drops a key file.
@@ -262,15 +288,13 @@ func (p *Provider) wrapAgain(ctx context.Context, ns entity.NamespaceID, rows []
 		if !stale || made[rewrapKey(row)] != nil {
 			continue
 		}
-		aad := wrapAAD(ns[:], row.Kind, row.ID)
-		key, err := p.unwrap(ctx, rec.key, aad)
+		// open refuses what a read refuses, so no record Get would refuse is
+		// re-wrapped into one it serves.
+		key, _, err := p.open(ctx, ns, nil, row)
 		if err != nil {
 			return fmt.Errorf("provider: %s %x of namespace %s: %w: %w", row.Kind, row.ID, ns, keys.ErrMaterialUnavailable, err)
 		}
-		if fingerprint(key) != rec.fingerprint {
-			clear(key)
-			return fmt.Errorf("provider: %s %x of namespace %s no longer matches its recorded fingerprint: %w", row.Kind, row.ID, ns, keys.ErrMaterialUnavailable)
-		}
+		aad := wrapAAD(ns[:], row.Kind, row.ID)
 		todo, recs, seals = append(todo, row), append(recs, rec), append(seals, sealIn{aad: aad, key: key})
 	}
 	if len(seals) == 0 {
@@ -293,27 +317,59 @@ func (p *Provider) wrapAgain(ctx context.Context, ns entity.NamespaceID, rows []
 }
 
 // stale reports whether row, one of ns's records, is wrapped under a master
-// key other than primary, and returns its record. A clear key and a destroyed
-// record are never stale.
+// key other than primary that the custody opens, and returns its record. A
+// clear key and a destroyed record are never stale.
 //
-// decision: under a key file, a record wrapped under a master key no key file
-// held holds is not stale: it is a record of another configuration, which
-// the listing reaches when its namespace record is gone, and this provider
-// must never wrap it under its own key. Its own records are under keys it
-// holds, since Reconfigure refuses to drop one that still wraps a record.
-// RotateMasterKey skips such a record without a word and returns nil, so a
-// record of this configuration under a key no longer held, as a wrap racing
-// a drop leaves, is not reported either; report the records skipped if that
-// must be told apart.
+// decision: a record the custody does not own, by owns, is not stale and is
+// skipped without a word, RotateMasterKey returning nil: it is most often a
+// record of another configuration, which the listing reaches when its
+// namespace record is gone, and this provider must never wrap it under its
+// own key. The skip cannot tell such a record from one of this
+// configuration's under a key file no longer named: New opens the files its
+// Config names and runs no drop check, so a restart that leaves a file out
+// strands every record under it, and the rotation still returns nil, after
+// which an operator may retire that file. Report the records skipped, as a
+// typed error or a count, once a skipped record must be told apart.
 func (p *Provider) stale(ns entity.NamespaceID, row Row, primary []byte) (bool, keyRecord, error) {
 	rec, live, err := liveWrap(ns, row)
 	if err != nil || !live {
 		return false, rec, err
 	}
-	if bytes.Equal(rec.masterKeyID, primary) || (p.kf != nil && !p.kf.holds(rec.masterKeyID)) {
+	if bytes.Equal(rec.masterKeyID, primary) || !p.owns(rec) {
 		return false, rec, nil
 	}
 	return true, rec, nil
+}
+
+// owns reports whether rec, a record holding a wrap, is the custody's to
+// open: under a key file, one a held key file's master key wraps; under a key
+// service, a key-service wrap.
+//
+// ponytail: under a key service the custody kind alone decides, so another
+// key service's deleted namespace still counts as owned. Compare the master
+// key ID's qualifier with the custody's once two key services share one
+// metadata store.
+func (p *Provider) owns(rec keyRecord) bool {
+	if p.kf != nil {
+		return p.kf.holds(rec.masterKeyID)
+	}
+	s, err := parseStoredWrap(rec.key)
+	return err == nil && s.kind == p.custody.kind()
+}
+
+// ownsAny reports whether a live wrap of rows, ns's records, is the
+// custody's, by owns.
+func (p *Provider) ownsAny(ns entity.NamespaceID, rows []Row) (bool, error) {
+	for _, row := range rows {
+		rec, live, err := liveWrap(ns, row)
+		if err != nil {
+			return false, err
+		}
+		if live && p.owns(rec) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // liveWrap decodes row, one of ns's records, and reports whether it holds a
