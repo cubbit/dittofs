@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# s3 start | stop | pause | resume: the local S3 (SeaweedFS), with its data in /tmp/seaweedfs.
+# s3 start | stop | pause | resume: the local S3 (SeaweedFS), with its data in /tmp/seaweedfs, over
+# TLS on 9000 with setup's certificate for 127.0.0.1.
 #   start   runs it and waits until it answers; the data survives a stop
 #   stop    kills it (SIGKILL), like an outage, so requests are refused
 #   pause   freezes it (SIGSTOP): connections stay open and requests hang, until resume
@@ -10,10 +11,12 @@ start)
     # volume count is free disk / 30 GB, a handful on a small disk, and a second bucket gets none:
     # every PutObject to it fails with 500. 1 GB volumes, at most 200 (the 125 GB scenario needs
     # about 130), are made only as data arrives. A single master need not wait out the 10 s default
-    # election timeout before it leads again after a stop.
+    # election timeout before it leads again after a stop. With a certificate and its key, and no
+    # -s3.port.https, the S3 port serves TLS alone.
     /opt/seaweedfs/usr/bin/weed server -ip=127.0.0.1 -dir=/tmp/seaweedfs -volume.port=18080 \
         -volume.max=200 -master.volumeSizeLimitMB=1024 -master.electionTimeout=1s \
-        -s3 -s3.port=9000 -s3.config=/tmp/seaweedfs-identities.json >>/logs/weed.log 2>&1 &
+        -s3 -s3.port=9000 -s3.config=/tmp/seaweedfs-identities.json \
+        -s3.cert.file=/etc/dittofs-s3-cert.pem -s3.key.file=/etc/dittofs-s3-key.pem >>/logs/weed.log 2>&1 &
     for _ in $(seq 1 120); do rclone lsf s3: --retries 1 --low-level-retries 1 >/dev/null 2>&1 && exit 0; sleep 0.5; done
     rclone lsf s3:
     ;;
