@@ -40,12 +40,26 @@ var namespaces = writing[namespaceDoc]{kind: entity.ResourceNamespace, raises: t
 // that carry the effective values.
 //
 // decision: a namespace's prefix is judged alone, never against the other
-// namespaces of its bucket, so two of them may state one prefix, where
-// stores share a bucket under different prefixes and never one (RFC 4 C.2),
-// or one nested in another's, whose listing would then walk both. Nothing
-// writes under a prefix yet, and the rule is the namespace claim's to hold,
-// at the store, once the remote tier writes one. Withdrawn with the claim,
-// or by a check here if a namespace can hold content before it lands.
+// namespaces of its bucket, so two of them may state one prefix, where two
+// stores must not share a namespace (RFC 4 section 4.2) and share a bucket
+// only under different prefixes (RFC 4 C.2), or one nested in another's,
+// whose listing would then walk both. Nothing puts under a prefix yet. The
+// rule is the namespace claim's to hold (RFC 27 section 2.1): the store's
+// open refuses a prefix another namespace's claim holds. Withdrawn before
+// the node's first put under a namespace's prefix: by that claim, written
+// and proven at the open, or, if the put comes first, by a check here
+// against the prefixes of the bucket's other namespaces.
+//
+// decision: the create requires only the keys the table declares, the
+// prefix, though RFC 13 section 4.2 also requires whether the namespace's
+// chain encrypts: that key joins the table with the transform chain that
+// reads it. A namespace created before then holds no value of it. When the
+// key joins, required and bound, such a namespace's section is refused at
+// each settings walk until the key is written, and its first write is
+// taken, a required key's first value being no change to the bound gate.
+// Withdrawn when the key is declared: the change that declares it gives
+// every namespace created before it its value, or the create here is closed
+// until then if a namespace may by then hold content.
 func createNamespace(ctx context.Context, rq request[namespaceDoc], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Namespace, [16]byte, error) {
 	id := entity.NewNamespaceID()
 	spec := rq.Body.Spec

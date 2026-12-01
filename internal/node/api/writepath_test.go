@@ -754,8 +754,8 @@ func TestNamespaceBoundEmptySet(t *testing.T) {
 	}
 }
 
-// ownKeyFields is a namespace section of one required bound key, the
-// section's own prefix.
+// ownKeyFields is a section of one required bound key, the section's own
+// prefix.
 type ownKeyFields struct {
 	Prefix string `json:"prefix" class:"bound"`
 }
@@ -774,12 +774,14 @@ func TestCreateWithoutARequiredKeyRefused(t *testing.T) {
 		d.Settings = settings.Table{
 			settings.Of("remote", settings.At(entity.ScopeRemote), remoteFields{Target: 4194304},
 				settings.Required("Endpoint", "Bucket")),
+			settings.Of("remote.tag", settings.At(entity.ScopeRemote), ownKeyFields{},
+				settings.SelfKey(), settings.Required("Prefix")),
 			settings.Of("nb", settings.At(entity.ScopeNamespace), emptySetFields{Codec: "none"}),
 			settings.Of("nb.prefix", settings.At(entity.ScopeNamespace), ownKeyFields{},
 				settings.SelfKey(), settings.Required("Prefix")),
 		}
 	})
-	st := s.apiStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"b1"}`)
+	st := s.apiStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"b1","remote.tag":"t/"}`)
 
 	for _, c := range []struct {
 		what, path, body, key string
@@ -788,16 +790,16 @@ func TestCreateWithoutARequiredKeyRefused(t *testing.T) {
 		{"a namespace without its prefix", "/api/v1/namespaces",
 			`{"spec":{"store":"` + st + `","settings":{"nb.codec":"zstd"}}}`, "nb.prefix",
 			[]string{"Idempotency-Key", "no-prefix"}},
-		{"a store without its bucket", "/api/v1/stores",
-			`{"spec":{"settings":{"remote.endpoint":"https://other.example"}}}`, "remote.bucket", nil},
+		{"a store without its tag", "/api/v1/stores",
+			`{"spec":{"settings":{"remote.endpoint":"https://other.example","remote.bucket":"b2"}}}`, "remote.tag", nil},
 	} {
 		before := s.do(t, http.MethodGet, c.path, "")
 
 		r := s.do(t, http.MethodPost, c.path, c.body, c.hdr...)
 		if r.status != http.StatusBadRequest {
 			t.Errorf("%s: answered %d %s, want 400", c.what, r.status, r.body)
-		} else if p := r.problem(t); p.Code != "required" || p.Rule != "required and has no value" {
-			t.Errorf("%s: code %q rule %q field %q, want required, \"required and has no value\"", c.what, p.Code, p.Rule, p.Field)
+		} else if p := r.problem(t); p.Code != "required" || p.Rule != "required and has no value" || p.Field != c.key {
+			t.Errorf("%s: code %q rule %q field %q, want required, \"required and has no value\", naming %s", c.what, p.Code, p.Rule, p.Field, c.key)
 		}
 
 		if after := s.do(t, http.MethodGet, c.path, ""); !bytes.Equal(after.body, before.body) {
