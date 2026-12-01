@@ -230,7 +230,10 @@ func (p *Provider) set(ctx context.Context, ns entity.NamespaceID) (map[slot]*en
 // hold a retired record as current beside its successor.
 func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*entry, error) {
 	// ponytail: rereads with no cap, so a load keeps reading while updates of
-	// ns keep landing during each read; rotations are rare enough that it
+	// ns keep reaching commit during each read, refused and failed ones
+	// included, since commit raises the epoch whatever the outcome: a caller
+	// retrying refused rotations makes loads reread too. Each reread waits on
+	// a Load and follows a commit, and rotations are rare enough that it
 	// settles in a pass or two. Cap the rereads and return an error, or take
 	// the namespace's writer lock for the read, once a profile shows loads
 	// spinning under a stream of updates.

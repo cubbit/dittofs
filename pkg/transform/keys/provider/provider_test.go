@@ -654,44 +654,50 @@ func TestUpdateErrorDropsTheCacheOnlyWhenTheViewFails(t *testing.T) {
 	}
 }
 
-// A load that read before an update of its namespace installs nothing: held
-// after its read while the update marks the record destroyed, it finishes,
-// and the cache still holds the update's rows, so Get with Loads failing is
-// ErrMaterialDestroyed. A load that installs its older rows over the
-// update's fails here.
-func TestALoadOverlappingAnUpdateInstallsNothing(t *testing.T) {
+// A load that read before an update of its namespace reads again: held after
+// its read while the update marks the record destroyed, it finishes with the
+// update's rows, so the held Get is ErrMaterialDestroyed, and so is a Get with
+// Loads failing. The update either commits cleanly or commits and then
+// reports a failure, which leaves no rows of the update in the cache. A load
+// that installs its older rows over the update's, or answers from them beside
+// whatever the cache holds, fails here, the latter on the failed commit.
+func TestALoadOverlappingAnUpdateReadsAgain(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	f := newReadFixture(t)
-	ctx := context.Background()
-	ns := entity.NewNamespaceID()
-	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
-	put(t, f.records, ns, row)
-	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+	for _, failCommit := range []bool{false, true} {
+		f := newReadFixture(t)
+		ctx := context.Background()
+		ns := entity.NewNamespaceID()
+		row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+		put(t, f.records, ns, row)
+		id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
 
-	h := &loadHold{reached: make(chan struct{}), resume: make(chan struct{})}
-	f.records.hold.Store(h)
-	done := make(chan error, 1)
-	go func() {
-		_, err := f.p.Get(ctx, id)
-		done <- err
-	}()
-	<-h.reached
+		h := &loadHold{reached: make(chan struct{}), resume: make(chan struct{})}
+		f.records.hold.Store(h)
+		done := make(chan error, 1)
+		go func() {
+			_, err := f.p.Get(ctx, id)
+			done <- err
+		}()
+		<-h.reached
 
-	err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
-		return []Row{{Kind: row.Kind, ID: row.ID, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
-	})
-	if err != nil {
-		t.Fatalf("update: %v", err)
-	}
-	close(h.resume)
-	if err := <-done; !isOnly(err, keys.ErrMaterialDestroyed) {
-		t.Errorf("the held Get, answered from the update's rows = %v, want ErrMaterialDestroyed alone", err)
-	}
+		f.records.failUpdate.Store(failCommit)
+		err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
+			return []Row{{Kind: row.Kind, ID: row.ID, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
+		})
+		f.records.failUpdate.Store(false)
+		if failCommit != errors.Is(err, errOutage) || !failCommit && err != nil {
+			t.Fatalf("update with a failed commit %v: %v", failCommit, err)
+		}
+		close(h.resume)
+		if err := <-done; !isOnly(err, keys.ErrMaterialDestroyed) {
+			t.Errorf("failed commit %v: the held Get = %v, want ErrMaterialDestroyed alone, read again after the update", failCommit, err)
+		}
 
-	f.records.fail.Store(true)
-	if got, err := f.p.Get(ctx, id); !isOnly(err, keys.ErrMaterialDestroyed) || got != nil {
-		t.Errorf("Get after a load overlapping the update finished = %x, %v; want no bytes and ErrMaterialDestroyed alone", got, err)
+		f.records.fail.Store(true)
+		if got, err := f.p.Get(ctx, id); !isOnly(err, keys.ErrMaterialDestroyed) || got != nil {
+			t.Errorf("failed commit %v: Get after the overlapping load finished = %x, %v; want no bytes and ErrMaterialDestroyed alone", failCommit, got, err)
+		}
 	}
 }
 

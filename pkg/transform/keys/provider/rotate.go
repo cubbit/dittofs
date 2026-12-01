@@ -60,7 +60,9 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 	}
 	s, err := parseStoredWrap(wraps[0])
 	if err != nil {
-		return keys.MaterialID{}, err
+		// wrapOpened has just opened this wrap, so only a custody whose
+		// wrap and unwrap disagree on the format reaches here.
+		return keys.MaterialID{}, fmt.Errorf("provider: the new wrap of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
 	}
 	fp, mk := fingerprint(key), bytes.Clone(s.masterKeyID)
 	// decision: the wrap is made once and reused by every pass of the
@@ -84,8 +86,9 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 		// new key is current from when the old one stops being. The stamps are
 		// in the keys object's bytes, which the put must match, so they run
 		// ahead of the commit by as long as the bucket refuses the put.
-		rec.since = p.now().UnixNano()
-		fresh := Row{Kind: keys.KindDataKey, ID: id, State: stateCurrent, Record: p.record(fp, mk, wraps[0])}
+		now := p.now().UnixNano() // one reading, so the two stamps cannot invert
+		rec.since = now
+		fresh := Row{Kind: keys.KindDataKey, ID: id, State: stateCurrent, Record: keyRecord{fingerprint: fp, since: now, masterKeyID: mk, key: wraps[0]}.encode()}
 		return []Row{{Kind: keys.KindDataKey, ID: cur.row.ID, State: stateRetired, Record: rec.encode()}, fresh}, nil
 	})
 	if err != nil {
