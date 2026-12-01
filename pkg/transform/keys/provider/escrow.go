@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 
 	"github.com/google/uuid"
@@ -22,11 +23,10 @@ const kindEscrowCheck = "escrow-check"
 // setConfig makes cfg the provider's configuration, keeping its own copy of
 // the escrow passes so the caller's slice can change after, and the proof a
 // pass needs under cfg's passphrase; key is the key-file master key, nil over
-// a key service, whose gate needs no pass, and cost the key file's cost,
-// which an escrow copy must match.
-func (p *Provider) setConfig(cfg Config, key []byte, cost keyfile.Cost) {
+// a key service, whose gate needs no pass.
+func (p *Provider) setConfig(cfg Config, key []byte) {
 	cfg.Escrowed = slices.Clone(cfg.Escrowed)
-	c := &config{Config: cfg, cost: cost}
+	c := &config{Config: cfg}
 	if p.kf != nil {
 		c.proof = escrowProof(key, p.kf.current().id, cfg.Passphrase)
 	}
@@ -60,11 +60,11 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 		return fmt.Errorf("%w: master key %x: %w", keys.ErrNotEscrowed, named, why)
 	}
 
-	cfg := p.cfg.Load()
-	passphrase := cfg.Passphrase
-	// decision: a copy whose recorded cost is not the key file's is refused
+	passphrase := p.cfg.Load().Passphrase
+	// decision: a copy whose recorded cost is no held key file's is refused
 	// before its KDF runs, so the copy's bytes never choose what a check
-	// costs. An escrow copy is the key file's bytes, so it records the same
+	// costs; once opened, its cost must be the very file's whose key it
+	// holds. An escrow copy is the key file's bytes, so it records the same
 	// cost; a copy re-protected at another cost is refused, and the operator
 	// hands back the file as it is. Withdraw it if escrow ever accepts a copy
 	// in another form, and cap the cost on this path instead. The bound is
@@ -74,8 +74,8 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	if err != nil {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy does not open: %w", err))
 	}
-	if cost != cfg.cost {
-		return Escrow{}, notEscrowed(errors.New("the copy's KDF cost is not the key file's"))
+	if !slices.ContainsFunc(slices.Collect(maps.Values(p.kf.keys.Load().held)), func(k *fileKey) bool { return k.cost == cost }) {
+		return Escrow{}, notEscrowed(errors.New("the copy's KDF cost is not the key file's, nor a retired key file's"))
 	}
 	id, key, err := keyfile.Open(copy, passphrase)
 	if err != nil {
@@ -89,6 +89,9 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	held, ok := p.kf.held(copyID[:])
 	if !ok {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy holds master key %x, which no held key file holds", copyID))
+	}
+	if held.cost != cost {
+		return Escrow{}, notEscrowed(fmt.Errorf("the copy's KDF cost is not the key file's that holds its key, %s", held.file))
 	}
 	named = copyID
 	if fingerprint(key) != held.fp {
@@ -209,7 +212,7 @@ func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 		if err := ks.reconfigure(ctx, cfg.KMIP); err != nil {
 			return err
 		}
-		p.setConfig(cfg, nil, keyfile.Cost{})
+		p.setConfig(cfg, nil)
 		return nil
 	}
 	if cfg.KMIP.Endpoint != "" {

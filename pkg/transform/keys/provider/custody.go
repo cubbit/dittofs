@@ -6,6 +6,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"fmt"
+	"github.com/cubbit/dittofs/internal/keyfile"
 	"io"
 	"sync/atomic"
 
@@ -56,12 +57,14 @@ type keySet struct {
 
 // fileKey is one key-file master key: its ID, the AEAD holding the key, which
 // never leaves this process, its fingerprint, which an escrow pass must name,
-// and the file it was read from.
+// the file it was read from and the KDF cost that file records, which an
+// escrow copy must match.
 type fileKey struct {
 	id   [16]byte
 	aead cipher.AEAD
 	fp   [32]byte
 	file string
+	cost keyfile.Cost
 }
 
 // newFileKey is the master key `key`, named id and read from file.

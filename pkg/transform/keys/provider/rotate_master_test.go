@@ -1007,3 +1007,25 @@ func TestADropUnderAWrongStoreIsRefused(t *testing.T) {
 	}
 	currentIDs(t, p, ns, encryptingKinds)
 }
+
+// A retired key file at another KDF cost than the current one's: a copy of
+// it, at its own cost, passes the escrow check, and the current key file's
+// copy carried at the retired file's cost does not. A check that holds every
+// copy to the current key file's cost, which refuses the retired key's own
+// file, fails here.
+func TestARetiredKeyFilesCopyIsCheckedAtItsOwnCost(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	a, b := newMasterKey(t), newMasterKey(t)
+	costly := rewrap(t, a.path, passphrase, 16*1024)
+	retired := masterKey{id: a.id, fp: a.fp, path: costly, pass: a.pass}
+	p := newRotation(keystest.NewRecords()).provider(t, configOf(b, []masterKey{retired}, a.pass, b.pass))
+
+	if _, err := p.VerifyEscrow(ctx, readFile(t, costly)); err != nil {
+		t.Errorf("VerifyEscrow of the retired key file at its own cost = %v, want nil", err)
+	}
+	if _, err := p.VerifyEscrow(ctx, readFile(t, rewrap(t, b.path, passphrase, 16*1024))); !errors.Is(err, keys.ErrNotEscrowed) || !strings.Contains(err.Error(), "KDF cost") {
+		t.Errorf("VerifyEscrow of the key file's copy at the retired file's cost = %v, want ErrNotEscrowed naming the cost", err)
+	}
+}

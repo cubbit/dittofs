@@ -164,12 +164,10 @@ type Provider struct {
 }
 
 // config is a Config with the escrow proof its passphrase gives the master
-// key, which a pass must carry to open the gate, and the cost its key file
-// records, which an escrow copy must match.
+// key, which a pass must carry to open the gate.
 type config struct {
 	Config
 	proof [32]byte
-	cost  keyfile.Cost
 }
 
 // fingerprintLabel is what a fingerprint is computed over (RFC 5 §2.5).
@@ -268,7 +266,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 			return nil, err
 		}
 		p := over(c, deps)
-		p.setConfig(cfg, nil, keyfile.Cost{})
+		p.setConfig(cfg, nil)
 		return p, nil
 	}
 
@@ -284,25 +282,25 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 		return nil, fmt.Errorf("provider: draw the notice's incarnation: %w", err)
 	}
 	p.notice.incarnation = binary.BigEndian.Uint32(inc[:])
-	p.setConfig(cfg, key, cost)
+	p.setConfig(cfg, key)
 	return p, nil
 }
 
 // openKeyFile reads and opens the key file at path under passphrase,
-// returning its master key ID as the file records it and as 16 bytes, and its
-// master key, which the caller clears.
-func openKeyFile(path, passphrase string) (id string, masterKeyID [16]byte, key []byte, err error) {
+// returning its master key ID as the file records it and as 16 bytes, its
+// master key, which the caller clears, and the KDF cost the file records.
+func openKeyFile(path, passphrase string) (id string, masterKeyID [16]byte, key []byte, cost keyfile.Cost, err error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return "", masterKeyID, nil, cost, fmt.Errorf("provider: read the key file: %w", err)
 	}
 	id, key, err = keyfile.Open(raw, passphrase)
 	if err != nil {
-		return "", masterKeyID, nil, fmt.Errorf("provider: open key file %s: %w", path, err)
+		return "", masterKeyID, nil, cost, fmt.Errorf("provider: open key file %s: %w", path, err)
 	}
 	if masterKeyID, err = parseMasterKeyID(id); err != nil {
 		clear(key)
-		return "", masterKeyID, nil, fmt.Errorf("provider: key file %s: %w: %w", path, keyfile.ErrCorrupt, err)
+		return "", masterKeyID, nil, cost, fmt.Errorf("provider: key file %s: %w: %w", path, keyfile.ErrCorrupt, err)
 	}
 	// Open has decoded raw, so this cannot fail.
 	cost, _ = keyfile.CostOf(raw)
@@ -317,13 +315,14 @@ func openKeys(cfg Config, storage []StorageKey) (*keySet, []byte, error) {
 	set := &keySet{held: make(map[[16]byte]*fileKey)}
 	var cur []byte
 	for i, path := range append([]string{cfg.KeyFile}, cfg.RetiredKeyFiles...) {
-		id, masterKeyID, key, err := openKeyFile(path, cfg.Passphrase)
+		id, masterKeyID, key, cost, err := openKeyFile(path, cfg.Passphrase)
 		if err != nil {
 			clear(cur)
 			return nil, nil, err
 		}
 		fk, err := newFileKey(masterKeyID, key, path)
 		if err == nil {
+			fk.cost = cost
 			err = notStorageKey(id, fk.fp, storage)
 		}
 		if old := set.held[masterKeyID]; err == nil && old != nil && old.fp != fk.fp {
