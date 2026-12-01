@@ -1,11 +1,15 @@
 package model
 
 import (
+	"context"
+	"fmt"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // What a read-only journal owes the model is decided from its index: an entry
@@ -131,5 +135,30 @@ func TestAReadOnlyJournalsLossesAreTakenWithoutAnArmedWindow(t *testing.T) {
 		if st := r.m.current(id); st.holds() {
 			t.Fatalf("file %x still holds %d runs after the read-only journal reported its unsynced write lost, want none", id.Bytes(), len(st.spans))
 		}
+	}
+}
+
+// stoppedRepack is a played journal whose repack pass meets the failure that
+// stops a stream: its unit is abandoned with the stop, as reclaim wraps it.
+type stoppedRepack struct{ *played }
+
+func (stoppedRepack) Repack(context.Context) error {
+	return fmt.Errorf("reclaim: the unit over segment 119: %w", fmt.Errorf("%w: %w", segment.ErrStreamStopped, syscall.EIO))
+}
+
+// A repack answered with the stream's stop is the journal turning read-only
+// under the pass, not a divergence: the model takes the answer and refuses
+// every append from then on.
+func TestARepackThatStopsAStreamEntersReadOnly(t *testing.T) {
+	steps, err := parseCorpus([]byte("write len=4 b=1\nrepack\n"))
+	ok(t, err)
+	r := StartRun(t.Context(), stoppedRepack{newPlayed(t)}, New(), false)
+	for i, s := range steps {
+		if err := r.Step(s); err != nil {
+			t.Fatalf("step %d, %s: %v", i, fmtStep(s), err)
+		}
+	}
+	if !r.m.readOnly {
+		t.Fatal("after a repack answered with the stream's stop the model is not read-only, want it read-only: the stop is the entry")
 	}
 }

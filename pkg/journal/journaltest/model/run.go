@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // Handle is what a step calls on one share of the journal: the calls of
@@ -683,6 +685,19 @@ func (r *Run) step(s Step) error {
 		// read-only. Which records a pass moves is the journal's to see, not
 		// the caller's, so the model requires no refusal.
 		if m.refusedReadOnly(err) {
+			return nil
+		}
+		// decision: a pass may also answer with the stream's stop itself, as
+		// reclaim's abandoned unit wraps it, when the sync of its own copies is
+		// the failure that stops a stream and so turns the journal read-only:
+		// the pass loses its progress and itself changes nothing a reader sees. The
+		// stop is the entry, so the journal is read-only from then on, as on a
+		// refusal — except a stop whose cause chains fs.ErrClosed, the
+		// journal's own closing, which enters no read-only state and so enters
+		// none here. Overturned if a pass can answer the stop of a journal
+		// that is not read-only, which is that closing cause alone.
+		if errors.Is(err, segment.ErrStreamStopped) && !errors.Is(err, fs.ErrClosed) {
+			m.readOnly = true
 			return nil
 		}
 		if err != nil {
