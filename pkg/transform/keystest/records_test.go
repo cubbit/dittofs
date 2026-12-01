@@ -72,6 +72,29 @@ func (v dropsConcurrent) Update(ctx context.Context, ns entity.NamespaceID, fn f
 	return v.Records.Update(ctx, ns, fn)
 }
 
+// dropsConflict runs fn once and returns nil whether or not its commit
+// conflicted: it loses the second of two conflicting Updates with no error.
+type dropsConflict struct{ *Records }
+
+func (v dropsConflict) Update(_ context.Context, ns entity.NamespaceID, fn func(uint64, []record) (uint64, []record, error)) error {
+	rows, seen, seq := v.snapshot(ns)
+
+	next, out, err := fn(seq, rows)
+	if err != nil {
+		return err
+	}
+
+	for _, row := range out {
+		if err := checkNames(row); err != nil {
+			return err
+		}
+	}
+
+	v.commit(ns, seen, next, out)
+
+	return nil
+}
+
 // noConflict commits each Update over whatever committed since its snapshot.
 type noConflict struct{ *Records }
 
@@ -460,6 +483,7 @@ func TestEachBrokenViewFailsItsRow(t *testing.T) {
 		{"a sequence read untracked", newSeqWritesOnly, []string{"lock"}},
 		{"an absent sequence read untracked", func(r *Records) view { return firstRaiseUntracked{r} }, []string{"conflict", "lock"}},
 		{"a concurrent Update lost with no error", func(r *Records) view { return dropsConcurrent{r, new(atomic.Int32)} }, []string{"conflict", "namespaces", "lock"}},
+		{"a conflicting commit dropped with no error", func(r *Records) view { return dropsConflict{r} }, []string{"conflict", "lock"}},
 	} {
 		var failed []string
 
@@ -513,6 +537,7 @@ func TestEachBrokenViewFailsOnItsCheck(t *testing.T) {
 		{"a sequence read untracked", newSeqWritesOnly, onView(locking), "its read of the sequence was not tracked"},
 		{"an absent sequence read untracked", func(r *Records) view { return firstRaiseUntracked{r} }, onView(locking), "from no sequence: two Updates each raising the sequence from 0"},
 		{"a concurrent Update lost with no error", func(r *Records) view { return dropsConcurrent{r, new(atomic.Int32)} }, onView(conflicting), "want each fn run at least once"},
+		{"a conflicting commit dropped with no error", func(r *Records) view { return dropsConflict{r} }, onView(conflicting), "its conflict was dropped"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := c.row(t.Context(), brokenStore(c.view))

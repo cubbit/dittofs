@@ -115,9 +115,9 @@ type injected struct {
 // bytes or one starting before the block are refused before any fault, as
 // before any request, and no rule counts them. A rule counts every other call
 // it matches, one an earlier effect or the store ends included, so a Count can
-// be used up without taking effect. When runs under the wrapper's lock and must not call
-// the wrapper; two calls entering together may both pass a When on the load
-// before either reaches the store.
+// be used up without taking effect. When runs under the wrapper's lock and
+// must not call the wrapper; two calls entering together may both pass a When
+// on the load before either reaches the store.
 //
 // decision: Inject panics, naming the effect and the operation, when r.Op
 // names an operation e cannot apply to (Lose on a get, Cut on a probe, Hold at

@@ -286,8 +286,8 @@ size to choose (RFC 2 §1.2, the RFC 8 offload plan's epic 15).
   write. Prior art: `internal/prof`, a shared internal package with its own import test (checked);
   Go's `crypto/internal` packages shared by the `crypto/...` tree (from memory). Applied by T4.1.
 
-- **D2, the chunk-ID key sits in the settings value as bytes, and `params` stays a value
-  package.** `params.WithChunkIDKey(s Settings, key [32]byte) Settings` returns `s` with the key,
+- **D2, the chunk-ID key sits behind a pointer in the settings value, as bytes, and `params`
+  stays a value package.** `params.WithChunkIDKey(s Settings, key [32]byte) Settings` returns `s` with the key,
   and `params.ChunkIDKey(s Settings) [32]byte` reads it; `NewSettings`, which E3 has checking the
   key, calls the first after `params.New`. With `internal/blake3` taking the key as bytes, no
   pre-keyed hash state is worth keeping: turning 32 bytes into eight words per chunk costs nothing

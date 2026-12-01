@@ -166,7 +166,8 @@ func writing(rows ...record) func(uint64, []record) (uint64, []record, error) {
 // Two Updates of one namespace, each writing a record only when it sees none,
 // both holding their snapshots open until the other has taken its own, leave
 // one record: the second to commit conflicts and, run again, sees the first's.
-// Each fn runs at least once, so neither Update is lost with no error.
+// Each fn runs at least once and one runs twice, so neither Update is lost
+// with no error.
 func conflicting(ctx context.Context, v view) error {
 	ns := namespace(1)
 	a := record{"data-key", "a", "current", []byte("a")}
@@ -189,6 +190,12 @@ func conflicting(ctx context.Context, v view) error {
 
 	if !sameRows(rows, []record{a}) && !sameRows(rows, []record{b}) {
 		return fmt.Errorf("two Updates of one namespace, each writing a record only if it saw none, left %q, want exactly one of them", sorted(rows))
+	}
+
+	// Both fns saw no record, so the second to commit must conflict and run
+	// again; a third run is how it shows its conflict was not dropped.
+	if runsA+runsB < 3 {
+		return fmt.Errorf("two Updates of one namespace ran fn %d and %d times, want the second to commit run again: its conflict was dropped", runsA, runsB)
 	}
 
 	return nil

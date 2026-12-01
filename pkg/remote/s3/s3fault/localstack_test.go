@@ -88,4 +88,11 @@ func TestLocalStackPinsTheProbedAddress(t *testing.T) {
 		t.Errorf("pinned dial of pinned.invalid:4566 reached %s, want %s", got, peer)
 	}
 	_ = conn.Close()
+
+	// A host name matches in any case, as DNS names do.
+	conn, err = pinnedDial("Pinned.Invalid:4566", peer)(t.Context(), "tcp", "pinned.invalid:4566")
+	if err != nil {
+		t.Fatalf("pinned dial of pinned.invalid:4566 for Pinned.Invalid:4566: %v, want a connection to %s", err, peer)
+	}
+	_ = conn.Close()
 }
