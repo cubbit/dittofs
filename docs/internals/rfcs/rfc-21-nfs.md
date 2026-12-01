@@ -2125,20 +2125,30 @@ copied. On the wire:
   one consistent source and an NFSv3 writer does not pay its client's fixed
   retry-later pause for a chunk that ends far sooner. The calls held this way
   are `WRITE`, `DEALLOCATE`, a `SETATTR` of `size`, a `COPY` or `CLONE`
-  whose destination is such a range, and a `REMOVE` or last `CLOSE` that would
-  release a running clone's destination
+  whose destination is such a range, and a `READ`, `READ_PLUS` or `SEEK` of a
+  running clone's destination range, which is not served until the clone is
+  done
+  ([RFC 8 §9.1](rfc-8-engine.md#9.1%20Clone%20adopts%20carved%20refs%20and%20copies%20the%20rest%20locally)).
+  A `REMOVE` or last `CLOSE` that would release a running clone's destination
+  is not held: the service defers the release, runs it again once the clone is
+  done, and the call succeeds
   ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone));
 - **the hold budget is per session, and the adapter's.** A held NFSv4.1 call
   keeps its slot, so the adapter counts the session's calls waiting behind a
   clone and lets at most the larger of 1 and a quarter of the session's
-  fore-channel slots wait at once: it passes `vfs.WithHold` with the call's
-  remaining deadline while the session is under that count, and zero past it,
-  so a further call meets `ErrDelay` with `DelayClone` at once and is answered
-  `NFS4ERR_DELAY` (§11.5) while the rest of the session keeps moving
+  fore-channel slots wait at once. It passes `vfs.WithHold` with the call's
+  remaining deadline and puts the session's gate on the call with
+  `vfs.WithWaitGate`; the service asks the gate once, as the call's first wait
+  behind a clone or copy chunk begins, and the gate admits the wait while the
+  session is under that count. A call the gate refuses meets `ErrDelay` with
+  `DelayClone` at once and is answered `NFS4ERR_DELAY` (§11.5) while the rest
+  of the session keeps moving. A call takes a place only once it waits, and
+  keeps it until it returns, so a call that meets no clone, a write to a file
+  no clone holds say, takes none
   ([RFC 20 §4.6](rfc-20-adapters.md#4.6%20Held%20requests),
   [RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)). NFSv3 and NFSv4.0
-  have no session and no slots to exhaust, and pass their remaining deadline:
-  every held call is bounded by its own deadline;
+  have no session and no slots to exhaust, set no gate, and pass their
+  remaining deadline: every held call is bounded by its own deadline;
 - a source range the engine reads as Lost is carried to the destination as
   Lost, never as zeros; a clone refused at admission leaves the destination's
   prior content, and one begun is resumed after a crash, never undone.
@@ -2863,6 +2873,8 @@ empty list.
 | `ErrState` (`OldState`) — a stateid seqid older than the state's ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) | `NFS4ERR_OLD_STATEID` | — |
 | `ErrState` (`OpenMode`): a read delegation's stateid presented for a write, refused before any authorisation, since a read delegation's access mode allows no writing ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations), RFC 8881 §9.1.2) | `NFS4ERR_OPENMODE`, on `WRITE` and on a `SETATTR` of `size` | never met: NFSv3 and NLM present no stateid |
 | `ErrPastEnd` — a `SEEK` from an offset at or past the file's end (RFC 7862 §15.11.3) | `NFS4ERR_NXIO` | — (NFSv3 has no `SEEK`) |
+| `ErrNotFound` from `SetXattr` or `RemoveXattr`: a `SETXATTR` of `Replace`, or a `REMOVEXATTR`, of a name the file does not hold; never the file, since one removed under the call is `ErrStale` ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_NOXATTR` (RFC 8276), in a row naming those two operations that wins there; a `GETXATTR` of a name `Xattrs` does not list is answered `NFS4ERR_NOXATTR` by the adapter, which found it absent | never met: NFSv3 and NLM have no extended attribute operations |
+| `ErrInvalid` from `SetXattr`: with cause `TooBig`, a value past the share's value bound; with none, a name the service refuses, empty or holding a NUL ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | in a row naming `SETXATTR` that wins there: `NFS4ERR_XATTR2BIG` for `TooBig`, and `NFS4ERR_INVAL` otherwise, never `NFS4ERR_BADNAME`, which is for an entry's name and is not among RFC 8276's `SETXATTR` errors. A name past the store's bound for one (`ErrNameTooLong`) and a new attribute on a file at its count bound (`ErrNoSpace`) keep their rows, `NFS4ERR_NAMETOOLONG` and `NFS4ERR_NOSPC` | never met: NFSv3 and NLM have no extended attribute operations |
 | `ErrUnknownPrincipal`: a `who`, `owner` or `owner_group` a set names that no principal holds | `NFS4ERR_BADOWNER` (§11.3, [RFC 18 §4.5](rfc-18-identity.md#4.5%20NFSv4%20owner%20strings)); a principal `Spell` cannot spell is never an error, and is shown as §11.3 and RFC 18 §4.5 say | `NFS3ERR_INVAL` for a `sattr3` naming a `uid` or `gid` no principal holds, since NFSv3 has no `BADOWNER` (RFC 21's plan, D4; [RFC 18 §4.3](rfc-18-identity.md#4.3%20uid%20and%20gid) covers only a credential's uid and gids and a principal `Spell` cannot spell, shown as 65534); NLM never names an owner |
 | `ErrLogonFailure` | never met by an operation: only an `RPCSEC_GSS` context's creation signs in (§10, §11.1), and it runs no operation; the fault, `NFS4ERR_SERVERFAULT`, should one arrive | likewise: `NFS3ERR_SERVERFAULT`; NLM: `SYSTEM_ERR` |
 | `ErrState` (`AdapterVersion`) | never met: a node writes only an `Adapter` version every node of the installation reads ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)); the fault, as for `ErrLogonFailure` | as `ErrLogonFailure` |
@@ -3186,7 +3198,7 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §9.2 change info | Run 64 parallel creates in one directory over NFSv4 and NFSv3; assert every `change_info4` has `atomic` false and no NFSv3 `wcc_data` for the directory carries `before`. Two NFSv3 clients on two nodes write one file in parallel, 10^4 writes each; for every reply that carries `before`, assert its `size` and `mtime` equal the previous write's `after` in the file's write order. | a change-info pair reported exact that another create fell between, or a file `before` read outside the accept-lock hold that accepts the write |
 | §9.3 NFSv4.2 | xfstests over NFSv4.2 (`SEEK_HOLE`/`SEEK_DATA`, `copy_file_range`, `FICLONE`, punch-hole, xattrs); `READ_PLUS` over a file with holes reads zeros where holes are. `ALLOCATE` is `NFS4ERR_NOTSUPP`. | an `ALLOCATE` answered success with nothing reserved |
 | §9.3 copy and clone | `CLONE` and `COPY` of one file onto an overlapping range of itself: assert `NFS4ERR_INVAL` and the file unchanged. `CLONE` one byte over `clone_max_len`: assert `NFS4ERR_INVAL`. `COPY` and `CLONE` between shares in different namespaces: assert `NFS4ERR_XDEV`, and that Linux `cp` falls back and copies the bytes. During a 512 MiB `CLONE`, `WRITE` into its source range: assert the write is answered success only after the `CLONE` is answered, never `NFS4ERR_DELAY` within its deadline, and the destination equal to the source before the write. `COPY` a 4 GiB file while writing its source continuously: assert no source write waits longer than one 64 MiB chunk, and that a `COPY` cut by its deadline answers a short `wr_count` the client continues from. Clone a source with a Lost run: assert the destination reads that run as Lost, not zeros. Crash the primary mid-clone: assert after restart the destination equals the source at the clone's point, never zeros or a mix. | overlapping or over-length clones run, a cross-namespace copy attempted, a `COPY` freezing the whole source, a clone reading a source that changed under it, or a Lost run copied as zeros |
-| §9.3 hold budget *(1 node)* | An NFSv4.1 session of 16 fore-channel slots writes into a running 512 MiB `CLONE`'s source from 8 slots at once: assert at most 4 calls passed a non-zero `WithHold` and held, the others `NFS4ERR_DELAY` at once, and a `READ` of another file on the session served meanwhile. Repeat on a session of 2 slots: assert one call held. Over NFSv3, write into the source: assert the write held and answered success after the clone, not `NFS3ERR_JUKEBOX`. | a budget that rounds to 0, or an NFSv3 write refused at once for want of a session |
+| §9.3 hold budget *(1 node)* | An NFSv4.1 session of 16 fore-channel slots writes into a running 512 MiB `CLONE`'s source from 8 slots at once: assert at most 4 calls admitted by the session's gate and held, the others `NFS4ERR_DELAY` at once, and a `READ` of another file on the session served meanwhile. Repeat on a session of 2 slots: assert one call held. Over NFSv3, write into the source: assert the write held and answered success after the clone, not `NFS3ERR_JUKEBOX`. | a budget that rounds to 0, or an NFSv3 write refused at once for want of a session |
 | §7.4 address move | Two single-node installations A and B; a namespace whose address serves only its shares moves from A to B, naming the address, while a Linux NFSv3 client with an NLM lock and a Linux NFSv4.1 client with a lock have files open and in use there, both hard mounts. Hold the address at A for 5 minutes after B publishes, within `migration.reconnect_wait`. Assert A sends no reply on the address after its release, never `NFS3ERR_STALE` or `NFS4ERR_STALE`, and accepts no new connection there; a third NLM host's lock on the first host's range is `NLM4_DENIED_GRACE_PERIOD` at B throughout; no `SM_NOTIFY` before B takes the address, and after, `SM_NOTIFY` from that address with a state number above A's and B's, and the NLM host's reclaim granted in B's grace. Assert every file the NFSv3 client had in use reads and writes at B with no `ESTALE`. Assert the NFSv4.1 client sends no reclaim, its lock holder sees `EIO`, and its new `OPEN` is `NFS4ERR_GRACE` until B's grace ends and then granted. Start a move naming an address that also serves another of A's namespaces: assert the move refused at its freeze. | an address answering stale while it moves, so in-use files stay dead at B; a lock granted at B before the NLM host could reclaim; notification at B's publish or from B's own address; an NSM number not above A's; or an address move that strands A's other namespaces |
 | §9.4 copies are synchronous | A 1 GiB `COPY` with `ca_synchronous` false: assert a synchronous reply, no copy stateid, and a short `wr_count` at the deadline from which a resent `COPY` finishes; `OFFLOAD_STATUS` of any stateid is `NFS4ERR_BAD_STATEID`. | an asynchronous copy offered with no copy state behind it |
 | §3.1, §3.2 sessions *(1 node)* | pynfs `nfs4.1` session, slot and `SEQUENCE` replay tests, on one node, no node killed. | a replay run twice on one session |
