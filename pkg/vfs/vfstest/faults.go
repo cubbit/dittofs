@@ -251,6 +251,13 @@ func (f *FaultService) ClientByName(ctx context.Context, c vfs.Call, p vfs.Proto
 	return f.inner.ClientByName(ctx, c, p, name)
 }
 
+func (f *FaultService) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (bool, error) {
+	if err := f.at(ctx, vfs.OpOwns); err != nil {
+		return false, err
+	}
+	return f.inner.Owns(ctx, c, cl)
+}
+
 // Renew takes its own fault rather than consult at, because an armed answer
 // hands the call a status in inner's place and at answers errors only.
 func (f *FaultService) Renew(ctx context.Context, c vfs.Call, cl vfs.ClientID) (vfs.ClientStatus, error) {

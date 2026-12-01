@@ -75,6 +75,12 @@ type Clients interface {
 	// reads its verifier and Protect before it answers a principal. It makes
 	// no proposal and changes nothing.
 	ClientByName(ctx context.Context, c Call, p Protocol, name []byte) (rec ClientRecord, found, sameOwner bool, err error)
+	// Owns is whether cl's record has Protect set and the call's mapped
+	// principal is its Owner: NFSv4.1's SP4_MACH_CRED check, which the
+	// adapter makes after its own check of the call's proof, before each
+	// operation the client's state protection names. A record ended or gone
+	// answers StateError StaleClient. It changes nothing.
+	Owns(ctx context.Context, c Call, cl ClientID) (bool, error)
 	Renew(ctx context.Context, c Call, cl ClientID) (ClientStatus, error)
 	// Disconnect ends one session of client cl as end says: SMB LOGOFF or
 	// a failed re-authentication's teardown with Logoff, closing every open
@@ -262,6 +268,7 @@ const (
 	OpAddSession
 	OpRecord
 	OpClientByName
+	OpOwns
 	OpRenew
 	OpDisconnect
 	OpDestroy
@@ -327,7 +334,7 @@ const (
 )
 
 var opNames = [...]string{
-	OpPropose: "Propose", OpConnect: "Connect", OpAddSession: "AddSession", OpRecord: "Record", OpClientByName: "ClientByName",
+	OpPropose: "Propose", OpConnect: "Connect", OpAddSession: "AddSession", OpRecord: "Record", OpClientByName: "ClientByName", OpOwns: "Owns",
 	OpRenew: "Renew", OpDisconnect: "Disconnect",
 	OpDestroy: "Destroy", OpReclaimComplete: "ReclaimComplete",
 	OpFreeState: "FreeState", OpTestState: "TestState", OpReleaseLockOwner: "ReleaseLockOwner",
@@ -362,9 +369,9 @@ func (op Op) String() string {
 // a SignIn or Find a request needs) are true for it too: the handler
 // check exempts them by the request they came in, never by their operation.
 //
-// decision: the calls that change nothing are exactly the twenty-two in the
+// decision: the calls that change nothing are exactly the twenty-three in the
 // switch below, the service contract's list of calls a handler may repeat.
-// Record, ClientByName and Spell are on it: an NFSv4 GETATTR asking for owner and
+// Record, ClientByName, Owns and Spell are on it: an NFSv4 GETATTR asking for owner and
 // owner_group spells twice, and a READDIR asking for them once per entry.
 // A call added here must change nothing, as the one-call
 // check stops seeing it.
@@ -372,7 +379,7 @@ func Mutates(op Op) bool {
 	switch op {
 	case OpPropose, OpTestState, OpLookup, OpReadDir, OpGetAttr, OpGetACL, OpXattrs, OpStreams,
 		OpAccess, OpRead, OpSeek, OpTestLock, OpRoot, OpSecInfo, OpListShares, OpStatFS, OpQuota,
-		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpSpell, OpNoticeCallbacks:
+		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpNoticeCallbacks:
 		return false
 	}
 	return true

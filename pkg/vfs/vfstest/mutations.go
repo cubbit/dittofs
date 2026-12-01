@@ -128,6 +128,11 @@ func (rec *Mutations) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protoc
 	return rec.s.ClientByName(ctx, c, p, name)
 }
 
+func (rec *Mutations) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (_ bool, err error) {
+	defer rec.start(Mutation{Op: vfs.OpOwns})(&err)
+	return rec.s.Owns(ctx, c, cl)
+}
+
 func (rec *Mutations) Renew(ctx context.Context, c vfs.Call, cl vfs.ClientID) (_ vfs.ClientStatus, err error) {
 	defer rec.start(Mutation{Op: vfs.OpRenew, Client: cl})(&err)
 	return rec.s.Renew(ctx, c, cl)
