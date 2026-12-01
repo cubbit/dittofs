@@ -38,8 +38,15 @@ type Runner struct {
 // the leak check is process-wide. Its subtests share the runner.
 func NewRunner(t *testing.T) *Runner {
 	t.Helper()
+	return NewRunnerOver(t, memory.New)
+}
+
+// NewRunnerOver is NewRunner over the filesystem newMem builds, such as
+// memory.NewCaseInsensitive.
+func NewRunnerOver(t *testing.T, newMem func(*testing.T) *memory.Service) *Runner {
+	t.Helper()
 	CheckLeaks(t, nil)
-	mem := memory.New(t)
+	mem := newMem(t)
 	faults := vfstest.Faults(mem)
 	return &Runner{Mem: mem, Faults: faults, Rec: vfstest.RecordMutations(faults)}
 }
