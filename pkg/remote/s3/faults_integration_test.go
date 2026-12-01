@@ -37,8 +37,11 @@ func newFaultRig(t *testing.T) *faultRig {
 	r.batch, r.tr = newLSRig(t, s3fault.Service).openFaulted(t, deleting, r.f)
 	t.Cleanup(func() { checkSigned(t, []*s3fault.Transport{r.tr}, 0) })
 
+	oneName := r.batch.choice
+	oneName.batch = false
+
 	var err error
-	if r.oneName, err = open(r.batch.c, r.batch.prefix, remote.Mutable, crc); err != nil {
+	if r.oneName, err = open(r.batch.c, r.batch.prefix, remote.Mutable, oneName); err != nil {
 		t.Fatalf("open: %v", err)
 	}
 

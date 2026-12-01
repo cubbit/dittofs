@@ -65,10 +65,13 @@ func (r *lsRig) rawKeys(t *testing.T, prefix string) []string {
 }
 
 func TestControlRoundTripsEachRole(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-
-	for _, m := range modes {
+	for _, m := range mechanismRuns(t, modes) {
 		t.Run(m.name, func(t *testing.T) {
+			if m.skip != "" {
+				t.Skip(m.skip)
+			}
+
+			r := m.rig
 			s, tr, rec, _ := r.open(t, "", m.ch)
 
 			for _, role := range roles {
@@ -117,7 +120,7 @@ func TestControlRoundTripsEachRole(t *testing.T) {
 // and in ETag mode, where the service stored it, put once more; one flipped in
 // a control get's reply fails the read in each mode.
 func TestControlOfAFlippedByte(t *testing.T) {
-	for _, m := range wrongSumRuns(t, modes) {
+	for _, m := range mechanismRuns(t, modes) {
 		t.Run(m.name, func(t *testing.T) {
 			if m.skip != "" {
 				t.Skip(m.skip)
@@ -186,10 +189,13 @@ func TestControlOfAFlippedByte(t *testing.T) {
 // A control object stored in parts beneath the store has a multipart ETag
 // and no CRC32C, so no check covers its reply: each mode refuses it.
 func TestControlGetRefusesAReplyNoCheckCovers(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-
-	for _, m := range modes {
+	for _, m := range mechanismRuns(t, modes) {
 		t.Run(m.name, func(t *testing.T) {
+			if m.skip != "" {
+				t.Skip(m.skip)
+			}
+
+			r := m.rig
 			s, _, rec, _ := r.open(t, "", m.ch)
 			r.rawPutParts(t, s.prefix+"control/claim", randomBytes(1000))
 

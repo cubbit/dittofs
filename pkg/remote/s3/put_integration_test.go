@@ -36,6 +36,9 @@ type lsRig struct {
 	tg     s3fault.Target
 	bucket string
 	admin  *s3.Client
+	// proved is the choice the target's own check made, once a row has
+	// asked for it on a production service.
+	proved *choice
 }
 
 // targetOf is the target a row runs against: s3fault.Service, the variables'
@@ -121,12 +124,42 @@ func (r *lsRig) open(t *testing.T, class string, ch choice) (*store, *s3fault.Tr
 	}
 	t.Cleanup(func() { _ = c.Close() })
 
-	s, err := open(c, r.tg.Namespace(t), remote.Mutable, ch)
+	s, err := open(c, r.tg.Namespace(t), remote.Mutable, r.onService(t, ch))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 
 	return s, tr, rec, l
+}
+
+// onService is ch on the rig's target: on LocalStack ch itself; on a
+// production service, a choice that proves a mechanism becomes the one the
+// service's own check proved, with ch's batch delete, since a forced
+// mechanism the service does not check would pretend a check it never made.
+// A row that asserts a mechanism's own behaviour runs through mechanismRuns,
+// which forces nothing on a production service.
+//
+// ponytail: the rows pass the block's CRC32C as its sum, which the ETag
+// mode ignores and the CRC32C mode takes, the two mechanisms the measured
+// services' checks choose. A service whose check chooses Content-MD5 refuses
+// that sum ErrInvalid: pass the sum of the store's own mechanism when one is
+// measured.
+func (r *lsRig) onService(t *testing.T, ch choice) choice {
+	t.Helper()
+
+	if !r.tg.Production() || !ch.proved {
+		return ch
+	}
+
+	if r.proved == nil {
+		c := r.checked(t)
+		r.proved = &c
+	}
+
+	c := *r.proved
+	c.batch = ch.batch
+
+	return c
 }
 
 // checked is the choice the target's own check makes, on a client and a
@@ -191,29 +224,29 @@ var modes = []integrityMode{
 	{"etag", choice{proved: true, sum: remote.ChecksumNone}, func([]byte) []byte { return nil }, ""},
 }
 
-// sumRun is one run of a row asserting the service's own answer to a wrong
-// sum: the mode it runs in and the rig it runs on, or why it cannot run.
-type sumRun struct {
+// mechanismRun is one run of a row that runs in a forced integrity
+// mechanism: the mode it runs in and the rig it runs on, or why it cannot run.
+type mechanismRun struct {
 	integrityMode
 	rig  *lsRig
 	skip string
 }
 
-// wrongSumRuns are the runs of a row asserting the service's own answer to a
-// wrong sum, under one watch of the test: each mode of want on LocalStack,
-// whatever the variables say, forced through the choice; and on a production
-// service once more, in the mode its own check chose, under that choice, since
-// a service keeps what it was told is wrong under a mechanism it does not
-// check. A production run whose mode want does not hold is named for the row
-// to skip.
-func wrongSumRuns(t *testing.T, want []integrityMode) []sumRun {
+// mechanismRuns are the runs of a row that forces an integrity mechanism,
+// under one watch of the test: each mode of want on LocalStack, whatever the
+// variables say, forced through the choice; and on a production service once
+// more, in the mode its own check chose, under that choice, since a service
+// keeps what it was told is wrong under a mechanism it does not check, and
+// returns no checksum it does not hold. A production run whose mode want does
+// not hold is named for the row to skip.
+func mechanismRuns(t *testing.T, want []integrityMode) []mechanismRun {
 	t.Helper()
 
 	ls := newLSRig(t, s3fault.Emulator)
 
-	var runs []sumRun
+	var runs []mechanismRun
 	for _, m := range want {
-		runs = append(runs, sumRun{integrityMode: m, rig: ls})
+		runs = append(runs, mechanismRun{integrityMode: m, rig: ls})
 	}
 
 	tg := s3fault.Service(t)
@@ -227,11 +260,11 @@ func wrongSumRuns(t *testing.T, want []integrityMode) []sumRun {
 	for _, m := range want {
 		if m.ch.sum == ch.sum {
 			m.name, m.ch = tg.Service+"_"+m.name, ch
-			return append(runs, sumRun{integrityMode: m, rig: r})
+			return append(runs, mechanismRun{integrityMode: m, rig: r})
 		}
 	}
 
-	return append(runs, sumRun{integrityMode: integrityMode{name: tg.Service}, rig: r,
+	return append(runs, mechanismRun{integrityMode: integrityMode{name: tg.Service}, rig: r,
 		skip: fmt.Sprintf("the check on %s chose %v, a mechanism this row does not run in", tg.Service, ch.sum)})
 }
 
@@ -259,10 +292,13 @@ func integrityHeaders(h http.Header) []string {
 }
 
 func TestPutStoresTheBlockInEachMode(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-
-	for _, m := range modes {
+	for _, m := range mechanismRuns(t, modes) {
 		t.Run(m.name, func(t *testing.T) {
+			if m.skip != "" {
+				t.Skip(m.skip)
+			}
+
+			r := m.rig
 			s, tr, rec, l := r.open(t, "", m.ch)
 			name := remote.Name{1, 2, 3}
 
@@ -366,7 +402,7 @@ func TestPutWritesTheConfiguredStorageClass(t *testing.T) {
 func TestPutOfAWrongSumIsCorrupt(t *testing.T) {
 	b := []byte("a block whose sum is wrong")
 
-	for _, m := range wrongSumRuns(t, modes[:2]) {
+	for _, m := range mechanismRuns(t, modes[:2]) {
 		t.Run(m.name, func(t *testing.T) {
 			if m.skip != "" {
 				t.Skip(m.skip)

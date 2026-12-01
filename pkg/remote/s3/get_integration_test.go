@@ -37,7 +37,7 @@ func (r *lsRig) openFaulted(t *testing.T, ch choice, f s3fault.Fault) (*store, *
 	}
 	t.Cleanup(func() { _ = c.Close() })
 
-	s, err := open(c, r.tg.Namespace(t), remote.Mutable, ch)
+	s, err := open(c, r.tg.Namespace(t), remote.Mutable, r.onService(t, ch))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -118,10 +118,13 @@ func (r *lsRig) serviceSum(t *testing.T, key string, ch choice) remote.StoredSum
 func sameSum(a, b remote.StoredSum) bool { return a.Kind == b.Kind && bytes.Equal(a.Sum, b.Sum) }
 
 func TestGetReturnsWhatThePutStored(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-
-	for _, m := range modes {
+	for _, m := range mechanismRuns(t, modes) {
 		t.Run(m.name, func(t *testing.T) {
+			if m.skip != "" {
+				t.Skip(m.skip)
+			}
+
+			r := m.rig
 			s, tr, rec, _ := r.open(t, "", m.ch)
 			name := remote.Name{7}
 			b := randomBytes(64 << 10)
@@ -292,11 +295,13 @@ func TestGetAfterAPutAnsweredNotFound(t *testing.T) {
 // response checksum, or under the ETag the store compares: every byte is
 // yielded, then the reader fails, its error reaching no SDK type.
 func TestGetOfAFlippedWholeBlock(t *testing.T) {
-	r := newLSRig(t, s3fault.Service)
-
-	for _, m := range []int{0, 2} { // crc32c and etag
-		mode := modes[m]
+	for _, mode := range mechanismRuns(t, []integrityMode{modes[0], modes[2]}) { // crc32c and etag
 		t.Run(mode.name, func(t *testing.T) {
+			if mode.skip != "" {
+				t.Skip(mode.skip)
+			}
+
+			r := mode.rig
 			s, tr, _, _ := r.open(t, "", mode.ch)
 			name := remote.Name{1}
 			b := randomBytes(64 << 10)
@@ -397,7 +402,7 @@ func TestGetAfterAPutCutOffFindsNothing(t *testing.T) {
 // stored nothing; under the ETag compared, the corrupt object is stored until
 // a put without the fault replaces it.
 func TestGetAfterAFlippedPut(t *testing.T) {
-	for _, m := range wrongSumRuns(t, modes) {
+	for _, m := range mechanismRuns(t, modes) {
 		t.Run(m.name, func(t *testing.T) {
 			if m.skip != "" {
 				t.Skip(m.skip)

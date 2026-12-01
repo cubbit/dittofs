@@ -109,7 +109,7 @@ func (r *listRig) openAt(t *testing.T, prefix string, rp *replies) (*store, *s3f
 	}
 	t.Cleanup(func() { _ = c.Close() })
 
-	s, err := open(c, prefix, remote.Mutable, crc)
+	s, err := open(c, prefix, remote.Mutable, r.onService(t, crc))
 	if err != nil {
 		t.Fatalf("open %q: %v", prefix, err)
 	}

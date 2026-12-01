@@ -276,7 +276,7 @@ func TestProbeRelistsWithinTheBound(t *testing.T) {
 // A context ended during a re-list wait ends the probe at once, with its
 // error, and no clock advance.
 func TestProbeRelistWaitEndsWithTheContext(t *testing.T) {
-	r := newCheckRig(t, s3fault.Service)
+	r := newCheckRig(t, s3fault.Emulator)
 	r.tr.Inject(s3fault.Rule{}, s3fault.HoldNewKeys(6))
 
 	clk := sim.NewTestClock(time.Unix(0, 0))
@@ -350,7 +350,7 @@ func TestProbeFailsOnAFailedCall(t *testing.T) {
 			nil, remote.ErrDenied, func(ns string) s3fault.Effect { return s3fault.FailBatchKey(ns+"delete/a", "AccessDenied") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newCheckRig(t, s3fault.Service)
+			r := newCheckRig(t, s3fault.Emulator)
 			if tc.name == "list_throttled" {
 				r.tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(http.StatusNotImplemented, "NotImplemented", nil))
 			}
