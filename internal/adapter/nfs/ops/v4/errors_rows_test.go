@@ -122,7 +122,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 				}
 				want := uint32(l.status[minor])
 				c := newCompound(t, rn, rn.Mem.Admin(), minor)
-				if s, reply, _ := c.members.Errors.Map(e.err, c.members.Ops[op.code], minor); s != core.Status(want) || !reply {
+				if s, reply, _, _ := c.members.Errors.Map(e.err, c.members.Ops[op.code], minor); s != core.Status(want) || !reply {
 					t.Errorf("minor %d: %s meeting %s maps to %d, reply %v; want %d", minor, name, l.err, s, reply, want)
 				}
 				if !e.service {

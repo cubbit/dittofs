@@ -887,7 +887,7 @@ func TestExchangeIDErrorRows(t *testing.T) {
 		"another principal": {&vfs.StateError{Kind: vfs.StateClientInUse}, statusInUse},
 		"pool full":         {&vfs.Delay{Cause: vfs.DelayResources}, statusDelay},
 	} {
-		if s, _, _ := e.members.Errors.Map(c.err, op, 1); uint32(s) != c.want {
+		if s, _, _, _ := e.members.Errors.Map(c.err, op, 1); uint32(s) != c.want {
 			t.Errorf("%s: status %d, want %d", name, s, c.want)
 		}
 	}

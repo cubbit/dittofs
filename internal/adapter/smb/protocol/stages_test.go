@@ -399,7 +399,7 @@ func TestACancelIsAnsweredNothing(t *testing.T) {
 			t.Errorf("a CANCEL of flags %#x routes %p, %v, %v; want the table, no request and ErrCancel", flags, got, rq, err)
 		}
 	}
-	if _, send, _ := r.table.Errors.Map(ErrCancel, nil, 0); send {
+	if _, send, _, _ := r.table.Errors.Map(ErrCancel, nil, 0); send {
 		t.Error("the table sends a CANCEL a reply, which MS-SMB2 3.3.5.16 answers nothing")
 	}
 }

@@ -66,7 +66,7 @@ var own = []error{vfs.ErrGuardFailed, errFBig, errBadType, errBadCookie, errTooS
 
 // answer names what the table answers err with on proc.
 func answer(tab *core.ErrorTable, err error, proc uint32) string {
-	s, reply, _ := tab.Map(err, &core.Op{Code: proc}, wire.VersNFS3)
+	s, reply, _, _ := tab.Map(err, &core.Op{Code: proc}, wire.VersNFS3)
 	if !reply {
 		return "no reply"
 	}
@@ -171,7 +171,7 @@ func TestEveryServiceErrorHasAStatus(t *testing.T) {
 	fault := core.Status(wire.NFS3ErrServerFault)
 	for _, err := range vfs.Errors() {
 		for _, p := range procs {
-			s, reply, _ := tab.Map(err, &core.Op{Code: p.code}, wire.VersNFS3)
+			s, reply, _, _ := tab.Map(err, &core.Op{Code: p.code}, wire.VersNFS3)
 			if !reply {
 				t.Errorf("%v on %s: no reply, want a status", err, p.name)
 				continue

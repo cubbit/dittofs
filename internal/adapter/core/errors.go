@@ -38,6 +38,14 @@ type ErrorRow struct {
 	// signal fits); a table that Holds sends an interim granting the
 	// request's credits. Status is unused.
 	NoReply bool
+	// CloseAfter closes the connection once Status is sent, after the records
+	// already handed to the writer have gone out. It is read for the refusal
+	// of a header's Decode error, on the row that names that typed refusal
+	// (serve), when that row answers a status other than the fault or success,
+	// and nowhere else: not on the ErrDecode row, not for Unwrap's
+	// or Admit's refusals, not for a chain member's header. NewErrorTable
+	// refuses it beside NoReply, Hold or NotFailure.
+	CloseAfter bool
 	// NotFailure marks Status, for the operations the row names, as one its
 	// protocol counts as no failure: a compound runs its next member past
 	// it, and a chain its related members (RFC 20 §4.3). Its Err is a value
@@ -45,7 +53,7 @@ type ErrorRow struct {
 	// refuses a row keyed on an error every operation shares; review holds
 	// the rest, and each protocol's test pins its table's NotFailure rows.
 	NotFailure bool
-	// Hold, only in a table that Holds and never beside NoReply (NewOpTable
+	// Hold, only in a table that Holds and never beside NoReply or CloseAfter (NewOpTable
 	// refuses it elsewhere): a request whose latest attempt maps here is held
 	// and re-driven until the deadline Hold returns, counted from the hold's
 	// start, and is then answered Status; a deadline at or before the
@@ -64,9 +72,12 @@ type ErrorRow struct {
 // success), or with a row for it, whatever its Ops or Versions, that holds,
 // sends no reply or answers the fault or success. It also refuses a
 // NotFailure row that names no Ops, whose Status is zero or the fault, that
-// sets NoReply or Hold, or whose Err matches, by errors.Is, a value of
-// vfs.Errors() or Errors(), which every operation shares: such a row would
-// let the members after any failure run.
+// sets NoReply, Hold or CloseAfter, or whose Err matches, by errors.Is, a
+// value of vfs.Errors() or Errors(), which every operation shares: such a row
+// would let the members after any failure run. A CloseAfter row that sets
+// NoReply, Hold or NotFailure is refused too: a close with no reply is a nil
+// Header's, a held request is answered at its deadline, and a NotFailure
+// status lets the members after it run.
 //
 // decision: a table that fails its check panics, naming the rows, since a
 // table is program text and NewErrorTable returns no error; the first
@@ -100,6 +111,14 @@ func NewErrorTable(fault Status, rows ...ErrorRow) *ErrorTable {
 	}
 	shared := slices.Concat(vfs.Errors(), Errors())
 	for _, r := range t.rows {
+		if r.CloseAfter && (r.NoReply || r.Hold != nil || r.NotFailure) {
+			panic(
+				fmt.Sprintf(
+					"core: error table: CloseAfter row %s sets NoReply, Hold or NotFailure",
+					describe(r),
+				),
+			)
+		}
 		if r.NotFailure && (len(r.Ops) == 0 || r.Status == 0 || r.Status == fault || r.NoReply || r.Hold != nil ||
 			slices.ContainsFunc(shared, func(e error) bool { return errors.Is(e, r.Err) })) {
 			panic(fmt.Sprintf("core: error table: NotFailure row %s names no operation, answers success or the fault, sends no reply, holds, or matches an error every operation shares", describe(r)))
@@ -158,15 +177,17 @@ func (t *ErrorTable) typedOnly() *ErrorTable {
 	return &ErrorTable{fault: t.fault, rows: rows}
 }
 
-// Map is err's status for op at v. reply false is a NoReply row; notFailure
+// Map is err's status for op at v. reply false is a NoReply row; closeAfter
+// true is a CloseAfter row's, which closes the connection once the status is
+// sent where the pipeline reads it (a header's Decode error); notFailure
 // true is a NotFailure row's status, after which the compound runner runs the
 // next member and a chain's related ones (RFC 20 §4.3). An err that also
 // matches a row not marked NotFailure maps to that row instead, as an
 // errors.Join(pairErr, err) or a pair's error wrapping a service one does, so
 // a failure is never answered as none.
-func (t *ErrorTable) Map(err error, op *Op, v Version) (s Status, reply, notFailure bool) {
+func (t *ErrorTable) Map(err error, op *Op, v Version) (s Status, reply, closeAfter, notFailure bool) {
 	r, _ := t.row(err, op, v)
-	return r.Status, !r.NoReply, r.NotFailure
+	return r.Status, !r.NoReply, r.CloseAfter, r.NotFailure
 }
 
 // row is the row Map answers err by for op at v, and whether one matched: an
@@ -273,8 +294,10 @@ var (
 	ErrTooManyPending = errors.New("core: too many pending requests")              // Stages.MaxPending
 	// ErrDecode refuses a header, an operation's or a member's arguments, or a
 	// step of the record's walk that does not decode (§4.1). The pipeline
-	// wraps every error a header's or a row's Decode, or a members' table's
-	// ReadOp, returns, once, as
+	// wraps every error a row's Decode, or a members' table's ReadOp, returns,
+	// and the Decode error of a header, a chain member's and a nil one
+	// included, except one that the Decode contract passes unwrapped to a row
+	// that sets CloseAfter (a typed refusal of one header shape), once, as
 	// fmt.Errorf("%w: %v", ErrDecode, err): the cause's text survives, the
 	// cause itself is not matched, so no row for it answers in ErrDecode's
 	// place. A codec returns its own error and never ErrDecode. Unwrap's

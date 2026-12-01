@@ -954,7 +954,7 @@ func TestCreateSessionRows(t *testing.T) {
 		errAccess:        statusAccess,
 		&vfs.StateError{Kind: vfs.StateClientBusy}: 10074,
 	} {
-		s, _, _ := n.members.Errors.Map(err, op, 1)
+		s, _, _, _ := n.members.Errors.Map(err, op, 1)
 		if uint32(s) != want {
 			t.Errorf("%v maps to %d, want %d", err, s, want)
 		}

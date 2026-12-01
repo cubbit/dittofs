@@ -65,7 +65,7 @@ func TestTablesBuild(t *testing.T) {
 		)
 	}
 
-	if got, reply, _ := v2.Errors.Map(vfs.ErrDelay, v2.Ops[OpCreate], 2); got != StatusDelay ||
+	if got, reply, _, _ := v2.Errors.Map(vfs.ErrDelay, v2.Ops[OpCreate], 2); got != StatusDelay ||
 		!reply {
 		t.Errorf("version 2 maps ErrDelay to %d, reply %v; want %d", got, reply, StatusDelay)
 	}
@@ -501,7 +501,7 @@ func TestStagesMapTheirRefusals(t *testing.T) {
 			core.ErrVersion:                       StatusVersion,
 			&vfs.Delay{Cause: vfs.DelayResources}: StatusDelay,
 		} {
-			if got, reply, _ := errs.Map(err, nil, 1); got != want || !reply {
+			if got, reply, _, _ := errs.Map(err, nil, 1); got != want || !reply {
 				t.Errorf(
 					"the %s protocol's stages map %v to %d (reply %v), want %d",
 					name,

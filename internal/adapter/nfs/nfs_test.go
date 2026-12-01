@@ -815,7 +815,7 @@ func TestEachTableMapsCoresRefusals(t *testing.T) {
 		{"NSM's no session", ts.NSM, core.ErrNoSession, nil, 0, accept(systemErr), false},
 		{"NSM's no tree", ts.NSM, core.ErrNoTree, nil, 0, accept(systemErr), false},
 	} {
-		if got, replied, _ := tc.table.Errors.Map(tc.err, tc.op, tc.minor); got != tc.want ||
+		if got, replied, _, _ := tc.table.Errors.Map(tc.err, tc.op, tc.minor); got != tc.want ||
 			tc.noreply == replied {
 			t.Errorf(
 				"%s: %#x, replied %v, want %#x replying %v",

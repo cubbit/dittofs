@@ -234,7 +234,7 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 				drained = p.drainErr(ctx, r.Call, handles)
 			}
 			for _, m := range ms {
-				if _, reply, _ := row.Members.Errors.Map(drained, m.op, v); m.refused && !reply {
+				if _, reply, _, _ := row.Members.Errors.Map(drained, m.op, v); m.refused && !reply {
 					silent = true
 				}
 			}
@@ -348,7 +348,7 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 					next = ms[i+1].op
 				}
 
-				status, _, _ = mt.Errors.Map(vfs.ErrDelay, next, v)
+				status, _, _, _ = mt.Errors.Map(vfs.ErrDelay, next, v)
 				if encErr := p.result(mt, reply, code, status, nil, v); encErr != nil {
 					reply.Release()
 					p.st.Replay.Drop(h)

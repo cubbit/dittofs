@@ -305,7 +305,7 @@ func TestParksReplyIsItsNameOrAnOverflow(t *testing.T) {
 		t.Errorf("into a buffer of 3 bytes Park's encoder wrote %q, %v; want nothing and the overflow", short.B, err)
 	}
 	for _, tb := range New(adapter.Deps{}).tables() {
-		if s, reply, _ := tb.Errors.Map(errOverflow, op, 2); s != StatusOverflow || !reply {
+		if s, reply, _, _ := tb.Errors.Map(errOverflow, op, 2); s != StatusOverflow || !reply {
 			t.Errorf("the overflow maps to %d, reply %v; want %d", s, reply, StatusOverflow)
 		}
 	}
