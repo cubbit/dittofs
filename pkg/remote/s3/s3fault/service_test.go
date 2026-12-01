@@ -195,8 +195,9 @@ func TestCheckTimeout(t *testing.T) {
 		{0, true},
 		{-time.Second, true},
 		{time.Minute, false},
-		{sweepAge, false},
-		{sweepAge + time.Second, true},
+		{sweepAge - clockMargin, false},
+		{sweepAge - clockMargin + time.Second, true},
+		{sweepAge, true},
 	} {
 		if err := checkTimeout(c.d); (err != nil) != c.want {
 			t.Errorf("checkTimeout(%v) = %v, want refused %v", c.d, err, c.want)

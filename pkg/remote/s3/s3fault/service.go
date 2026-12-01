@@ -93,16 +93,23 @@ const (
 const testPrefix = "dittofs-test-"
 
 // sweepAge is how old a leftover must be before the sweep deletes it. A run on
-// a production service must carry a go test -timeout no longer than it
-// (checkTimeout), so no run lasts longer, and anything older belongs to a run
-// that was killed.
+// a production service must carry a go test -timeout at least clockMargin
+// shorter (checkTimeout), so no run lasts as long, and anything older belongs
+// to a run that was killed.
 //
 // decision: the age is fixed, and a production run's -timeout is refused
 // above it, rather than derived from each run's own deadline, so every run's
 // sweep agrees on which leftovers are a killed run's whatever -timeout each
 // carries. Derive the age from the deadline once a production cell needs a
-// -timeout longer than 12 h, or a cell's leftovers must go sooner than 12 h.
+// -timeout longer than 11 h 50 min, or a cell's leftovers must go sooner
+// than 12 h.
 const sweepAge = 12 * time.Hour
+
+// clockMargin is how much shorter than sweepAge a production run's -timeout
+// must be: the sweep compares the runner's clock with the service's times,
+// truncated to the second, so a clock running ahead must not reach a run's
+// earliest leftover while the run still goes.
+const clockMargin = 10 * time.Minute
 
 // freshLen is the length of rand.Text, which follows testPrefix in the name of
 // every bucket FreshBucket makes.
@@ -175,11 +182,13 @@ func testTimeout() time.Duration {
 }
 
 // checkTimeout refuses a run on a production service whose -timeout is none
-// or longer than sweepAge, since another run's sweep would take it for a
-// killed one and delete its buckets and keys while it still runs.
+// or longer than sweepAge less clockMargin, since another run's sweep would
+// take it for a killed one and delete its buckets and keys while it still
+// runs.
 func checkTimeout(d time.Duration) error {
-	if d <= 0 || d > sweepAge {
-		return fmt.Errorf("go test -timeout is %v; set one of at most %v, the age past which another run's sweep deletes this run's buckets", d, sweepAge)
+	if longest := sweepAge - clockMargin; d <= 0 || d > longest {
+		return fmt.Errorf("go test -timeout is %v; set one of at most %v, %v short of the age past which another run's sweep deletes this run's buckets",
+			d, longest, clockMargin)
 	}
 	return nil
 }

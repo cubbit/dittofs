@@ -271,6 +271,51 @@ func TestSweepLocatesALeftoverListedWithNoRegion(t *testing.T) {
 	if !gone(t, target.Admin, leftover) {
 		t.Errorf("after a sweep whose listing named no region: bucket %s kept, want it located and deleted", leftover)
 	}
+	if !slices.ContainsFunc(tr.Requests(), func(r Request) bool { return r.Op == "GetBucketLocation" }) {
+		t.Errorf("sweep with no region listed sent no GetBucketLocation, want the leftover located")
+	}
+}
+
+// inRegion judges a bucket listed with no region by the region
+// GetBucketLocation answers: one in another region is out, one in the
+// target's is in. On LocalStack, which takes a bucket in any region.
+func TestInRegionLocatesABucketListedWithNoRegion(t *testing.T) {
+	target := Emulator(t)
+	elsewhere := target
+	elsewhere.Region = "eu-west-1"
+	prefix := ownPrefix()
+	here, there := ownName(prefix), ownName(prefix)
+	createBucket(t, target, here)
+	createBucket(t, elsewhere, there)
+
+	for _, c := range []struct {
+		name string
+		want bool
+	}{{here, true}, {there, false}} {
+		got, err := inRegion(t.Context(), target.Admin, types.Bucket{Name: aws.String(c.name)}, target.Region)
+		if err != nil || got != c.want {
+			t.Errorf("inRegion(%s, listed with no region, %s) = %v, %v; want %v, nil", c.name, target.Region, got, err, c.want)
+		}
+	}
+}
+
+// A leftover listed with no region that is gone by the time the sweep
+// locates it counts as swept.
+func TestSweepTakesALeftoverGoneBeforeItIsLocatedAsSwept(t *testing.T) {
+	target := Service(t)
+	ft, tr := faulted(t, target)
+	prefix := ownPrefix()
+	own, leftover := ownName(prefix), ownName(prefix)
+	for _, name := range []string{own, leftover} {
+		createBucket(t, target, name)
+	}
+	waitListed(t, target.Admin, prefix, leftover)
+	tr.Inject(Rule{Op: "ListBuckets"}, noRegion{})
+	tr.Inject(Rule{Op: "GetBucketLocation", Times: 1}, Answer(http.StatusNotFound, "NoSuchBucket", nil))
+
+	if err := sweep(t.Context(), ft.Admin, target.Region, own, prefix, time.Now().Add(time.Hour)); err != nil {
+		t.Errorf("sweep of a leftover whose GetBucketLocation answered NoSuchBucket: %v, want nil", err)
+	}
 }
 
 // A leftover gone by the time the sweep deletes it, as one another sweep
