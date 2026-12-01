@@ -698,8 +698,8 @@ type ACLSet struct {
 The access list's flags and the audit list's are kept apart, each holding
 [RFC 19 §2.6](rfc-19-authorization.md#2.6%20ACL%20flags%2C%20null%20and%20empty)'s
 three, defaulted among them, so a set of one list's flags never changes the
-other's. A read returns the parts it names and nothing else; a set changes the
-parts it names and leaves every other part as stored, so no caller reads a part
+other's. A read returns the parts it names and nothing else; a call carrying an `ACLSet`
+changes the parts it names and leaves every other part as stored, so no caller reads a part
 to write it back
 ([RFC 19 §5.1](rfc-19-authorization.md#5.1%20One%20translation%2C%20two%20spellings)).
 A part named needs the right RFC 19 gives it: the audit list needs the

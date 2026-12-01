@@ -914,8 +914,8 @@ and MS-DTYP 2.5.3.4 compute it:
   inheritable entries are directory inherit gets none, and its umask applies.
   So an inherited "Finance: modify" is not cut to read and execute by a umask
   the client applied for a parent without them.
-- **A create that carries an ACL** sets the new file's access list in place of
-  the inherited one, and takes the `Mode` that list implies with only setuid,
+- **A create whose set names the access list** sets the new file's access list
+  in place of the inherited one, and takes the `Mode` that list implies with only setuid,
   setgid and sticky from the create's mode, as a set of the ACL and the mode
   together does (§4.3); a umask is then ignored. The audit list stays the
   inherited one unless the create's set names the audit list (§5.1), which
