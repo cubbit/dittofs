@@ -520,6 +520,11 @@ func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot
 
 // encrypts reports whether set, a namespace's records, holds a data or
 // chunking key, which only an encrypting namespace has.
+//
+// decision: state-blind, so a namespace whose only data key is destroyed
+// still encrypts here, and shuts the escrow gate, though a rotation's stale
+// skips its destroyed records. It fails closed; read the states if such a
+// namespace must ever wrap ungated.
 func encrypts(set map[slot]*entry) bool {
 	for s := range set {
 		if s.kind == keys.KindDataKey || s.kind == keys.KindChunkingKey {
@@ -534,7 +539,11 @@ func encrypts(set map[slot]*entry) bool {
 //
 // decision: this is the only place the provider learns that the
 // configuration encrypts, so a fresh provider learns it of a namespace only
-// once that namespace's records are loaded or committed. Until then wrapGate
+// once that namespace's records are loaded or committed. The latch,
+// Provider.encrypting, is per process, sticky and never persisted, so two
+// providers over one configuration gate a wrap differently until each has
+// loaded an encrypting namespace: one that has loaded none, after a restart,
+// wraps a salvage key ungated while the other refuses it. Until then wrapGate
 // lets a wrap for a non-encrypting namespace through under a key with no
 // passed escrow check, though another namespace already holds a data key. It
 // holds because the content wiring opens each namespace at start, before

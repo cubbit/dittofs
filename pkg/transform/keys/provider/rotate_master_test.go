@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -274,8 +275,9 @@ func TestARestartedRewrapCountsOnce(t *testing.T) {
 
 // A namespace whose namespace record is gone, its records wrapped under a key
 // file C no held key file holds, is reached by the walk: RotateMasterKey
-// returns nil and leaves its records as they were. A rotation that tries to
-// open them, or wraps them under this configuration's key, fails here.
+// returns nil, leaves its records as they were and logs the namespace at Warn.
+// A rotation that tries to open them, wraps them under this configuration's
+// key, or skips them without a word, fails here.
 func TestRotateMasterKeyLeavesAnotherConfigurationsRecords(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -291,11 +293,19 @@ func TestRotateMasterKeyLeavesAnotherConfigurationsRecords(t *testing.T) {
 	}
 	before := loadRows(t, records, orphan)
 
-	if err := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass)).RotateMasterKey(ctx); err != nil {
+	var log bytes.Buffer
+	rotator, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, KeysObjects: r.buckets.objects, Store: r.store, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := rotator.RotateMasterKey(ctx); err != nil {
 		t.Fatalf("RotateMasterKey with an orphan namespace under C = %v, want nil", err)
 	}
 	if after := loadRows(t, records, orphan); !sameRows(after, before) {
 		t.Errorf("the orphan namespace's records after the rotation = %s, want them unchanged", rowNames(after))
+	}
+	if got := log.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "namespace="+orphan.String()) || strings.Contains(got, "namespace="+ns.String()) {
+		t.Errorf("log %q, want one Warn naming the orphan namespace %s alone", got, orphan)
 	}
 	allUnder(t, records, b.id, ns)
 }
@@ -814,5 +824,16 @@ func TestAKeyServiceOwnsOnlyItsKind(t *testing.T) {
 		if err != nil || owned != tc.want {
 			t.Errorf("ownsAny of %s under a key service = %v, %v; want %v", tc.name, owned, err, tc.want)
 		}
+	}
+}
+
+// Two records whose kind, ID and bytes differ get two re-wrap names, however
+// their ID and bytes split around a zero byte. A name packing the fields with
+// a separator, which aliases the two, fails here.
+func TestRewrapKeysDoNotAlias(t *testing.T) {
+	a := Row{Kind: keys.KindDataKey, ID: "a", Record: []byte("\x00b")}
+	b := Row{Kind: keys.KindDataKey, ID: "a\x00", Record: []byte("b")}
+	if rewrapKey(a) == rewrapKey(b) {
+		t.Errorf("rewrapKey of ID %q record %q = rewrapKey of ID %q record %q, want them apart", a.ID, a.Record, b.ID, b.Record)
 	}
 }

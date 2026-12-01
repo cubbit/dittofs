@@ -129,6 +129,10 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 		ns   entity.NamespaceID
 		rows []Row
 	}
+	// ponytail: holds every namespace's records for the whole call, where the
+	// loop below needs only the IDs and the flag, rewrap reading the rows
+	// again on a restart. Stream per namespace, one more Load each, when a
+	// rotation over many namespaces shows its memory in a profile.
 	var all []nsRows
 	encrypting := false
 	err := p.walk(ctx, func(ns entity.NamespaceID, rows []Row) error {
@@ -160,6 +164,13 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 		return fmt.Errorf("provider: read the primary master key: %w", err)
 	}
 	for _, t := range all {
+		n, err := p.unowned(t.ns, t.rows)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			p.log.WarnContext(ctx, "key records under a master key this provider does not hold are left as they are", "namespace", t.ns.String(), "records", n)
+		}
 		// A namespace with nothing to re-wrap is not written, so a rotation
 		// run again opens no keys object of a namespace it finished.
 		stale, err := p.anyStale(t.ns, t.rows, primary)
@@ -226,6 +237,22 @@ func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows
 	return nil
 }
 
+// unowned counts the rows of rows, ns's records, holding a wrap the custody
+// does not own, by owns.
+func (p *Provider) unowned(ns entity.NamespaceID, rows []Row) (int, error) {
+	n := 0
+	for _, row := range rows {
+		rec, live, err := liveWrap(ns, row)
+		if err != nil {
+			return 0, err
+		}
+		if live && !p.owns(rec) {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // rewrap re-wraps under primary every record of ns, whose rows were last
 // read as rows, that names another master key, through the writer, wrapping
 // under mk as wrapWith does. made keeps each new record by the old one it
@@ -233,7 +260,11 @@ func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows
 // record the change finds with no new one is wrapped on the next try, against
 // the rows then read, until ctx ends.
 func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte, mk *fileKey) error {
-	made := make(map[string][]byte)
+	made := make(map[rewrapID][]byte)
+	// ponytail: an errStaleRewrap retry starts again at once, each spin
+	// opening the keys object and raising the wrap count for what it wraps;
+	// made keeps progress monotone, so the spins end once writers stop
+	// changing ns. Wait as write's backoff does if a profile shows spins.
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -271,7 +302,7 @@ func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row
 // wrapAgain makes, in one wrap under primary, the new record of every row of
 // ns that names another master key and has none in made yet, and adds them to
 // made.
-func (p *Provider) wrapAgain(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte, mk *fileKey, made map[string][]byte) error {
+func (p *Provider) wrapAgain(ctx context.Context, ns entity.NamespaceID, rows []Row, primary []byte, mk *fileKey, made map[rewrapID][]byte) error {
 	var todo []Row
 	var recs []keyRecord
 	var seals []sealIn
@@ -321,7 +352,7 @@ func (p *Provider) wrapAgain(ctx context.Context, ns entity.NamespaceID, rows []
 // clear key and a destroyed record are never stale.
 //
 // decision: a record the custody does not own, by owns, is not stale and is
-// skipped without a word, RotateMasterKey returning nil: it is most often a
+// skipped, RotateMasterKey logging its namespace at Warn and returning nil: it is most often a
 // record of another configuration, which the listing reaches when its
 // namespace record is gone, and this provider must never wrap it under its
 // own key. The skip cannot tell such a record from one of this
@@ -386,5 +417,7 @@ func liveWrap(ns entity.NamespaceID, row Row) (keyRecord, bool, error) {
 	return rec, len(rec.masterKeyID) > 0, nil
 }
 
-// rewrapKey names a record a re-wrap replaces: its kind, ID and bytes.
-func rewrapKey(row Row) string { return row.Kind + "\x00" + row.ID + "\x00" + string(row.Record) }
+// rewrapID names a record a re-wrap replaces: its kind, ID and bytes.
+type rewrapID struct{ kind, id, record string }
+
+func rewrapKey(row Row) rewrapID { return rewrapID{row.Kind, row.ID, string(row.Record)} }
