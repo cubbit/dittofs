@@ -526,6 +526,9 @@ suites:
     cmd: prove -v {test}
     dir: "{mount}"
     tests: "{tools}/pjdfstest/tests/*/*.t"
+    # decision: badger is here though conformance runs the production profile, badger-s3, alone:
+    # the server dt starts serves no S3 profile yet, so badger is the one profile a cell can run
+    # on. Drop badger once a badger-s3 cell runs.
     matrix: { profile: [badger, badger-s3], nfs: ["3", "4", "4.1"] }
     fixture:
       profile: "{profile}"
