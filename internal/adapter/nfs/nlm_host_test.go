@@ -290,6 +290,31 @@ func TestAnotherAddressNamesAnotherHost(t *testing.T) {
 	}
 }
 
+// A FREE_ALL under the state the host's locks were taken under ends nothing,
+// and leaves the host able to unlock them: its table entry is kept with the
+// record it names, so an UNLOCK after it is NLM4_GRANTED, never
+// NLM4_DENIED_GRACE_PERIOD (R19).
+func TestAFreeAllUnderTheSameStateKeepsTheHostsLocks(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	p := g.probe(t)
+	l := lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 10}
+
+	if s := a.lock(t, l, 5, false); s != nlmGranted {
+		t.Fatalf("LOCK under state 5 answered %d, want NLM4_GRANTED", s)
+	}
+	a.freeAll(t, "hostA", 5)
+	if !held(t, p, l) {
+		t.Fatalf("a FREE_ALL under the lock's own state 5 freed it")
+	}
+	if s := a.unlock(t, l); s != nlmGranted {
+		t.Fatalf("UNLOCK after a FREE_ALL under the same state answered %d, want NLM4_GRANTED", s)
+	}
+	if held(t, p, l) {
+		t.Error("the lock is held after the host's UNLOCK")
+	}
+}
+
 // A LOCK under a new NSM state is the host rebooted: its old client ends, and
 // with it the locks taken under the old state (R19).
 func TestALockUnderANewStateEndsTheOldClient(t *testing.T) {

@@ -42,7 +42,7 @@ var errNoHost = errors.New("nlm: a host this node has not connected")
 // once stale, and the handler then connects the host afresh.
 //
 // ponytail: one entry per host connected, dropped only by the host's own
-// FREE_ALL and replaced by its next LOCK, so an entry whose client the
+// FREE_ALL under another state and replaced by its next LOCK, so an entry whose client the
 // service ended otherwise stays until the host's next call meets
 // StaleClient, and an idle host's entry lasts as long as the adapter. Drop
 // entries on the Revoked that ends their client, and bound the table, if host
@@ -74,10 +74,15 @@ func (t *hosts) put(name []byte, e hostEntry) {
 	t.m[string(name)] = e
 }
 
-func (t *hosts) drop(name []byte) {
+// dropIf drops name's entry when it was connected under a state other than
+// state, judged under the table's lock: a notice under the state the entry
+// holds ended nothing, so the entry still names the host's live client.
+func (t *hosts) dropIf(name []byte, state uint32) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.m, string(name))
+	if e, ok := t.m[string(name)]; ok && e.state != state {
+		delete(t.m, string(name))
+	}
 }
 
 // asHost runs call, one service call, as the host caller names from the

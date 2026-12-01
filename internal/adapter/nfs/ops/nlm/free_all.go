@@ -9,8 +9,10 @@ import (
 
 // freeAll answers FREE_ALL, whose result is void: one HostRestarted of the
 // host it names from the request's source address, under the state it
-// carries, and the host's entry dropped from the table, so its next call
-// connects it again. A FREE_ALL from another address names another client
+// carries, and the host's entry dropped from the table when the notice's state
+// differs from the one it was connected under, so its next call connects it
+// again; under the same state the service keeps the record, and the entry
+// with it, so the host can still unlock what it holds. A FREE_ALL from another address names another client
 // and frees nothing of this one's (RFC 21 section 6.1).
 //
 // decision: the notice's state is passed as sent, and the service ends the
@@ -31,6 +33,6 @@ func (h *Handlers) freeAll(ctx context.Context, r *core.Request, a nlm4Notify) (
 	if err := h.VFS.HostRestarted(ctx, r.Call, name, a.State); err != nil {
 		return void{}, err
 	}
-	h.hosts.drop(name)
+	h.hosts.dropIf(name, a.State)
 	return void{}, nil
 }
