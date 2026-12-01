@@ -97,6 +97,15 @@
             cp pjdfstest $out/bin/
             cp pjdfstest $out/share/pjdfstest/
             cp -r tests $out/share/pjdfstest/
+            # decision: the suite's unprivileged uid and gid, 65534, become
+            # 65531 in every test. DittoFS reserves 65534 for the anonymous
+            # principal, which no user record may hold, so the suite's
+            # caller would be anonymous, admitted by no grant, and every case
+            # run as it would fail on admission rather than on the rule it
+            # tests. The number is arbitrary to the suite. Withdraw this if
+            # a user record may hold 65534, or a grant may name anonymous.
+            find $out/share/pjdfstest/tests -type f \( -name '*.t' -o -name '*.sh' \) \
+              -exec sed -i 's/\b65534\b/65531/g' {} +
           '';
 
           meta = with pkgs.lib; {
