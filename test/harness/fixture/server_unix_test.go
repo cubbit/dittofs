@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 	"github.com/cubbit/dittofs/test/harness/registry"
@@ -503,5 +504,40 @@ func TestEnvIsolates(t *testing.T) {
 	}
 	if got["DITTOFS_ENCRYPTION_PASSPHRASE"] != "p" {
 		t.Errorf("env's passphrase = %q, want p", got["DITTOFS_ENCRYPTION_PASSPHRASE"])
+	}
+}
+
+// A fixture whose share squashes nobody grants everyone read-write on it,
+// so root and anonymous, whom no record names, are admitted; a fixture that
+// squashes holds no such grant. Catches a suite run as root refused at its
+// mount.
+func TestServerGrantsEveryoneOnAShareThatSquashesNobody(t *testing.T) {
+	bin := buildDfs(t)
+	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
+	for squash, want := range map[string]string{"none": "read-write", "": ""} {
+		t.Run("squash "+squash, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			out := t.TempDir()
+			var w strings.Builder
+			s, err := Start(ctx, registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Squash: squash}, bin, out, &w)
+			if err != nil {
+				log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
+				t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
+			}
+			t.Cleanup(func() { _ = s.Stop() })
+			got := ""
+			for g, err := range s.client.Grants(s.shareIDs[strings.TrimPrefix(Share, "/")]).List(ctx, nil) {
+				if err != nil {
+					t.Fatalf("listing the grants on %s: %v", Share, err)
+				}
+				if g.ID == entity.Everyone.ID.String() {
+					got = g.Spec.Access
+				}
+			}
+			if got != want {
+				t.Errorf("everyone's grant on %s: %q, want %q", Share, got, want)
+			}
+		})
 	}
 }

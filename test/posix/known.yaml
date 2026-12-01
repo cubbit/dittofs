@@ -1,138 +1,107 @@
-- test: open/etxtbsy
+# pjdfstest's known failures against the v2 node, each as a run showed it. Only the NFSv3 cell
+# on the badger profile runs; the NFSv4 cells' entries are written when those cells first run.
+# Each message is the suite's own line for the file's first failing case, so a file that starts
+# to fail another way is a new failure.
+- test: chown/00.t
   status: fail
-  fix: wontfix
-  category: proto
-  reason: 'ETXTBSY cannot be enforced over NFS: server has no execution visibility'
-  where: {nfs: ["3", "4", "4.1"]}
-- test: open::etxtbsy
-  status: fail
-  fix: wontfix
-  category: proto
-  reason: 'ETXTBSY cannot be enforced over NFS: server has no execution visibility'
-  where: {nfs: ["3", "4", "4.1"]}
-- test: flock/*
-  status: fail
-  fix: wontfix
-  category: feature
-  reason: 'NLM protocol not implemented: no file locking over NFSv3'
+  fix: planned
+  category: bug
+  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  issue: '#7171'
   where: {nfs: ["3"]}
-- test: fcntl/lock*
+  message: 'expected 0, got EINVAL'
+- test: chown/05.t
   status: fail
-  fix: wontfix
-  category: feature
-  reason: 'NLM protocol not implemented: no record locking'
+  fix: planned
+  category: bug
+  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  issue: '#7171'
   where: {nfs: ["3"]}
-- test: lockf/*
+  message: 'expected 0, got EINVAL'
+- test: chown/07.t
   status: fail
-  fix: wontfix
-  category: feature
-  reason: NLM protocol not implemented
+  fix: planned
+  category: bug
+  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  issue: '#7171'
   where: {nfs: ["3"]}
-- test: xattr/*
+  message: 'expected EPERM, got EINVAL'
+- test: link/00.t
   status: fail
-  fix: wontfix
-  category: feature
-  reason: Extended attributes not supported in NFSv3
+  fix: planned
+  category: bug
+  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  issue: '#7171'
   where: {nfs: ["3"]}
-- test: getxattr/*
+  message: 'expected 0, got EINVAL'
+- test: rename/09.t
   status: fail
-  fix: wontfix
-  category: feature
-  reason: Extended attributes not supported
+  fix: planned
+  category: bug
+  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  issue: '#7171'
   where: {nfs: ["3"]}
-- test: setxattr/*
+  message: 'expected 0, got EINVAL'
+- test: rename/10.t
   status: fail
-  fix: wontfix
-  category: feature
-  reason: Extended attributes not supported
+  fix: planned
+  category: bug
+  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  issue: '#7171'
   where: {nfs: ["3"]}
-- test: listxattr/*
+  message: 'expected 0, got EINVAL'
+- test: rmdir/11.t
   status: fail
-  fix: wontfix
-  category: feature
-  reason: Extended attributes not supported
+  fix: planned
+  category: bug
+  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  issue: '#7171'
   where: {nfs: ["3"]}
-- test: removexattr/*
+  message: 'expected 0, got EINVAL'
+- test: unlink/11.t
   status: fail
-  fix: wontfix
-  category: feature
-  reason: Extended attributes not supported
+  fix: planned
+  category: bug
+  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  issue: '#7171'
   where: {nfs: ["3"]}
-- test: lchflags/*
+  message: 'expected 0, got EINVAL'
+- test: chmod/00.t
   status: fail
-  fix: wontfix
-  category: feature
-  reason: BSD-specific file flags, not in POSIX
-  where: {nfs: ["3", "4", "4.1"]}
-- test: acl/*
-  status: fail
-  fix: wontfix
-  category: feature
-  reason: ACLs require NFSv4; NFSv3 mount has no ACL support
+  fix: planned
+  category: bug
+  reason: 'A caller who is not the owner changes a mode or sets an explicit time, and the node answers EACCES where POSIX answers EPERM.'
+  issue: '#7172'
   where: {nfs: ["3"]}
-- test: getfacl/*
+  message: 'expected EPERM, got EACCES'
+- test: chmod/07.t
   status: fail
-  fix: wontfix
-  category: feature
-  reason: ACLs require NFSv4
+  fix: planned
+  category: bug
+  reason: 'A caller who is not the owner changes a mode or sets an explicit time, and the node answers EACCES where POSIX answers EPERM.'
+  issue: '#7172'
   where: {nfs: ["3"]}
-- test: setfacl/*
+  message: 'expected EPERM, got EACCES'
+- test: utimensat/07.t
   status: fail
-  fix: wontfix
-  category: feature
-  reason: ACLs require NFSv4
+  fix: planned
+  category: bug
+  reason: 'A caller who is not the owner changes a mode or sets an explicit time, and the node answers EACCES where POSIX answers EPERM.'
+  issue: '#7172'
   where: {nfs: ["3"]}
-- test: fallocate/*
+  message: 'expected EPERM, got EACCES'
+- test: utimensat/06.t
   status: fail
-  fix: wontfix
-  category: feature
-  reason: No ALLOCATE procedure in NFSv3
+  fix: planned
+  category: bug
+  reason: 'A caller who is not the owner but may write the file sets its times to now, which POSIX allows, and the node answers EPERM.'
+  issue: '#7173'
   where: {nfs: ["3"]}
-- test: utimensat/09.t
-  status: fail
-  fix: wontfix
-  category: proto
-  reason: 'NFSv3 nfstime3 uses uint32 seconds: cannot represent values >= 2^32 (year 2106)'
-  where: {nfs: ["3"]}
-- test: fallocate/*
-  status: fail
-  fix: wontfix
-  category: feature
-  reason: No ALLOCATE operation in NFSv4.0 (requires NFSv4.2)
-  where: {nfs: ["4", "4.1"]}
-- test: xattr/*
-  status: fail
-  fix: wontfix
-  category: feature
-  reason: NFSv4 named attributes (OPENATTR) not implemented
-  where: {nfs: ["4", "4.1"]}
-- test: getxattr/*
-  status: fail
-  fix: wontfix
-  category: feature
-  reason: NFSv4 named attributes not implemented
-  where: {nfs: ["4", "4.1"]}
-- test: setxattr/*
-  status: fail
-  fix: wontfix
-  category: feature
-  reason: NFSv4 named attributes not implemented
-  where: {nfs: ["4", "4.1"]}
-- test: listxattr/*
-  status: fail
-  fix: wontfix
-  category: feature
-  reason: NFSv4 named attributes not implemented
-  where: {nfs: ["4", "4.1"]}
-- test: removexattr/*
-  status: fail
-  fix: wontfix
-  category: feature
-  reason: NFSv4 named attributes not implemented
-  where: {nfs: ["4", "4.1"]}
+  message: 'expected 0, got EPERM'
 - test: unlink/14.t
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFSv4 silly-rename: open file + unlink triggers rename instead of remove, nlink stays 1 (same as Linux knfsd)'
-  where: {nfs: ["4", "4.1"]}
+  reason: 'A file unlinked while open still shows one link over NFSv3: the client renames it aside until the last close, since the protocol has no open state.'
+  where: {nfs: ["3"]}
+  message: 'fstat 0 nlink'
