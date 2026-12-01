@@ -924,3 +924,24 @@ func TestDecodeClip(t *testing.T) {
 		}
 	}
 }
+
+// Rule names the object member a refused value sits in before the rule, as
+// the line does, and a whole-value refusal's rule alone.
+func TestRuleNamesTheMember(t *testing.T) {
+	cases := []struct {
+		key   string
+		value string
+		rule  string
+	}{
+		{"kinds.enabled", `"x"`, `must be true or false, got "x"`},
+		{"kinds.inner", `{"Plain":1}`, `"Plain": must be a string, got 1`},
+		{"kinds.inner", `{"zz":1}`, `"zz": unknown name; did you mean "Plain"?`},
+	}
+
+	for _, tc := range cases {
+		_, err := decodeRow[decKinds](kindsSection(), nodeScope, tc.key, tc.value)
+		if got := Rule(err); got != tc.rule {
+			t.Errorf("Rule of %s = %s: got %q, want %q", tc.key, tc.value, got, tc.rule)
+		}
+	}
+}
