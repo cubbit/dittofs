@@ -1103,4 +1103,7 @@ func TestAnOvertakenLoadStopsAtAnEndedContext(t *testing.T) {
 	if err := waitDone(t, done); !errors.Is(err, keys.ErrMaterialUnavailable) || !errors.Is(err, context.Canceled) {
 		t.Errorf("Get whose ctx ended while overtaken = %v, want ErrMaterialUnavailable and context.Canceled", err)
 	}
+	if got := f.p.Status().Unavailable; len(got) != 0 {
+		t.Errorf("Status().Unavailable after a cancelled Get = %+v, want none: a cancel says nothing of the key", got)
+	}
 }
