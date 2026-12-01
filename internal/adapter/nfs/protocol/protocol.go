@@ -33,6 +33,7 @@ type Protocol struct {
 	maxGSS  int              // the context table's cap
 	control *core.OpTable    // RPCSEC_GSS's control procedures
 	svc     vfs.Service      // what an INIT signs in through
+	dgram   bool             // a UDP listener's: no cache, no RPCSEC_GSS, a program not served answered nothing
 }
 
 // Option changes how New builds the protocol.
@@ -58,6 +59,20 @@ func SignIn(svc vfs.Service) Option {
 	return func(p *Protocol) { p.svc = svc }
 }
 
+// Datagram makes the protocol a UDP listener's (RFC 21 section 2.2): no
+// duplicate-request cache, which holds NFSv3's and NFSv4.0's replies alone; no
+// RPCSEC_GSS stage, contexts or control procedures, so an RPCSEC_GSS call is
+// refused AUTH_BADCRED; and a call to a program its connection does not serve
+// answered nothing, whatever else it holds (see Route).
+//
+// decision: RPCSEC_GSS is not served over UDP, since the calls hosts send
+// there, NLM's and NSM's, carry AUTH_SYS, and a context established over TCP
+// is not one a datagram could name without sharing the table. Overturned if a
+// host is seen sending NLM over UDP under RPCSEC_GSS.
+func Datagram() Option {
+	return func(p *Protocol) { p.dgram = true }
+}
+
 // New is the protocol over t, which holds every table its router may return;
 // a connection serves each pair its settings' range names whose table t holds.
 // Its duplicate-request cache answers from the reply budget b hands, pooled
@@ -75,6 +90,9 @@ func New(t Tables, b *resources.Budgets, reg *Sessions, c Clock, opts ...Option)
 
 	refuseAfterUncached(t.V4)
 
+	if p.dgram {
+		return p
+	}
 	if b != nil && b.Reply != nil {
 		p.cache = newReplayCache(resources.NewBufPool(b.Reply), p.limit)
 	}
@@ -103,7 +121,7 @@ func (p *Protocol) Framer() core.Framer { return framer{} }
 // core's defaults; the replay stage is built over the connection's own
 // address and the shared cache, so one cache answers every connection.
 func (p *Protocol) NewConn(c *core.Conn) core.Stages {
-	s := &stage{errs: p.errs, conn: c, sessions: p.reg, control: p.control}
+	s := &stage{errs: p.errs, conn: c, sessions: p.reg, control: p.control, dgram: p.dgram}
 	if c != nil {
 		s.served = newServed(c.Settings().(settings.NFS).Versions, p.tables)
 		s.bound = new(Bound)
@@ -116,8 +134,11 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 	// its user's calls are RPCSEC_GSS, as knfsd chooses its authenticator per
 	// request. Overturned if core ever lets a stage be chosen per message.
 	st := core.Stages{
-		Header: s, Router: s, Errors: p.errs, Security: &gssStage{table: p.gss},
+		Header: s, Router: s, Errors: p.errs,
 		Protocol: "nfs3", Flow: NewFlow(p.reg),
+	}
+	if !p.dgram {
+		st.Security = &gssStage{table: p.gss}
 	}
 	if p.cache != nil {
 		st.Replay = &replayStage{stage: s, cache: p.cache}
@@ -132,10 +153,11 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 	return st
 }
 
-// Tables is every non-nil table New was given.
+// Tables is every non-nil table New was given, and RPCSEC_GSS's control
+// procedures but on a datagram protocol.
 func (p *Protocol) Tables() []*core.OpTable {
-	ts := []*core.OpTable{p.control}
-	for _, t := range []*core.OpTable{p.tables.V3, p.tables.V4, p.tables.Mount, p.tables.NLM, p.tables.NSM} {
+	var ts []*core.OpTable
+	for _, t := range []*core.OpTable{p.control, p.tables.V3, p.tables.V4, p.tables.Mount, p.tables.NLM, p.tables.NSM} {
 		if t != nil {
 			ts = append(ts, t)
 		}

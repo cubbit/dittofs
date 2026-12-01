@@ -243,8 +243,8 @@ func recorded(t *testing.T, m *metrics.Registry, name, protocol string) float64 
 }
 
 // New opens nothing; Start binds one TCP listener at a port the system picks,
-// which Addrs reports for nfs, mount, nlm and nsm alike, and nothing over UDP
-// (RFC 20 section 3.6, RFC 21 section 2.2).
+// which Addrs reports for nfs, mount, nlm and nsm alike, and over UDP nlm and
+// nsm alone (RFC 20 section 3.6, RFC 21 section 2.2).
 func TestStartBindsOneTCPPortForEveryProgram(t *testing.T) {
 	d := leakChecked(t)
 	srv, err := New(d, nfsSettings(allVersions))
@@ -272,8 +272,8 @@ func TestStartBindsOneTCPPortForEveryProgram(t *testing.T) {
 		t.Errorf("the programs are at ports %v, want one the system picked", ports)
 	}
 	for k := range got {
-		if k.Network != "tcp" {
-			t.Errorf("Addrs reports %+v, want tcp alone", k)
+		if k.Network != "tcp" && (k.Network != "udp" || k.Service != "nlm" && k.Service != "nsm") {
+			t.Errorf("Addrs reports %+v, want tcp, or udp for nlm and nsm alone", k)
 		}
 	}
 }

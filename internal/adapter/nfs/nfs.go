@@ -1,6 +1,7 @@
 // Package nfs is the NFS adapter: New composes its protocol, its tables and
-// core's server, which serves NFS, MOUNT, NLM and NSM on one TCP port (RFC 20
-// sections 2.5 and 4.8, RFC 21 section 2.2).
+// core's server, which serves NFS, MOUNT, NLM and NSM on one TCP port, and NLM
+// and NSM on the same UDP port (RFC 20 sections 2.5 and 4.8, RFC 21 section
+// 2.2).
 package nfs
 
 import (
@@ -25,9 +26,9 @@ import (
 // loaded; refuses Deps missing VFS or Budgets, naming each missing, core
 // refusing a nil Budgets.Conns itself; builds every table whatever s's range,
 // since each connection's router serves its own (RFC 20 section 4.8); and
-// opens nothing. Start binds the one TCP listener on s.Port. No listener reads
-// UDP: core has no datagram listener, and NLM and NSM over UDP wait for it
-// (RFC 21 section 2.2).
+// opens nothing. Start binds two listeners on s.Port: TCP, for every program,
+// and UDP, for NLM and NSM alone, over the same tables, whose NFS and MOUNT
+// are answered nothing (RFC 21 section 2.2). At port 0 each picks its own.
 func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
@@ -44,12 +45,46 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 	}
 
 	h := handlers(d)
+	t := tables(d, h)
 
 	return core.NewServer(d, s, core.Listener{
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
 		Port:     s.Port,
-		Protocol: protocol.New(tables(d, h), d.Budgets, h.Sessions, hostClock{}, protocol.SignIn(d.VFS)),
+		Protocol: protocol.New(t, d.Budgets, h.Sessions, hostClock{}, protocol.SignIn(d.VFS)),
+	}, core.Listener{
+		// decision: NLM has no duplicate-request cache over UDP, as over TCP,
+		// so a datagram duplicated or retransmitted runs again. TEST, UNLOCK,
+		// CANCEL, a repeated LOCK of one owner over one range and a repeated
+		// SHARE or UNSHARE leave what one delivery leaves, a repeated blocking
+		// LOCK keeping its one waiter. Three are not idempotent: a LOCK
+		// delayed past the host's own UNLOCK of its range takes it again for
+		// an owner that no longer thinks it holds it, until the host's next
+		// FREE_ALL, SM_NOTIFY or UNLOCK; a LOCK delayed past the host's
+		// reboot carries its old state, which ends the new instance's locks
+		// as a reboot; and a SHARE delayed past its UNSHARE takes the deny
+		// mode again. Overturned if such a lock is seen outliving its owner,
+		// or a delayed LOCK ending a host's locks, then by an NLM entry in the
+		// cache.
+		//
+		// decision: over UDP the host binding stops no forger, since nothing
+		// proves a datagram's source: a datagram forged from anywhere that
+		// reaches the port can name any host's address, so a forged FREE_ALL,
+		// SM_NOTIFY, UNLOCK, or LOCK under a new state frees that host's
+		// locks; a forged source passes a share's client rules, which read
+		// the call's address alone, and takes locks and deny modes there; a
+		// forged blocking LOCK, then a forged UNLOCK of its holder, has the
+		// grant sent to the named host every 10 s while its record lives; and
+		// a forged blocking LOCK or *_MSG has the node connect to port 111 of
+		// whatever address it names. That is wider than the host binding's
+		// own ceiling over TCP, a sender on the same network. Overturned when
+		// an operator reports a lock or a deny mode taken or freed that its
+		// host never sent, then by an adapter setting, off by default, that
+		// serves NLM and NSM over UDP.
+		Services: []string{"nlm", "nsm"},
+		Network:  "udp",
+		Port:     s.Port,
+		Protocol: protocol.New(protocol.Tables{NLM: t.NLM, NSM: t.NSM}, d.Budgets, nil, hostClock{}, protocol.Datagram()),
 	})
 }
 

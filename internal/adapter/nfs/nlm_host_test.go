@@ -48,8 +48,9 @@ type nlmRig struct {
 	mem    *memory.Service
 	faults *vfstest.FaultService
 	rec    *vfstest.Mutations
-	addr   netip.AddrPort
-	f, g   []byte // the files' handles
+	addr   netip.AddrPort // NLM's over TCP
+	udp    netip.AddrPort // NLM's over UDP
+	f, g   []byte         // the files' handles
 }
 
 func newNLMRig(t *testing.T) *nlmRig {
@@ -69,6 +70,7 @@ func newNLMRig(t *testing.T) *nlmRig {
 	s.Addrs = []netip.Addr{floating}
 	srv := serve(t, adapter.Deps{VFS: g.rec, Budgets: b, Metrics: metrics.New("test", "test")}, s)
 	g.addr = srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]
+	g.udp = srv.Addrs()[adapter.Socket{Service: "nlm", Network: "udp"}][0]
 	for name, p := range map[string]*[]byte{"f": &g.f, "g": &g.g} {
 		r, err := g.mem.Create(t.Context(), g.mem.Admin(), g.mem.Store.Root, []byte(name), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
 		if err != nil {
