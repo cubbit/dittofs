@@ -1367,7 +1367,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "node_filesystem_device_error{instance=\"$instance\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
+          "expr": "max by (mountpoint) (node_filesystem_device_error{instance=\"$instance\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"})",
           "legendFormat": "{{mountpoint}}",
           "interval": "5s",
           "range": true,

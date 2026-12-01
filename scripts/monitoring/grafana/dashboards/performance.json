@@ -1153,7 +1153,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "ops",
+          "unit": "pps",
           "custom": {
             "stacking": {
               "mode": "none",
