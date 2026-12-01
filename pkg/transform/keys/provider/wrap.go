@@ -116,7 +116,7 @@ func (p *Provider) wrapOpened(ctx context.Context, in ...sealIn) ([][]byte, erro
 		if err != nil {
 			return nil, fmt.Errorf("provider: a new wrap does not open: %w: %w", keys.ErrMaterialUnavailable, err)
 		}
-		same := fingerprint(got) == fingerprint(in[i].key)
+		same := bytes.Equal(got, in[i].key)
 		clear(got)
 		if !same {
 			return nil, fmt.Errorf("provider: a new wrap opens to another key than it sealed: %w", keys.ErrMaterialUnavailable)
