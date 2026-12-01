@@ -555,7 +555,7 @@ test/harness/bin/dt hooks status
 |---|---|---|
 | `pre-commit` | conflict markers, staged files over 1 MiB, `gofmt -s` on staged Go files, `go vet`, `go build`, golangci-lint (if installed), `go mod tidy -diff`, shellcheck on staged scripts | `DITTOFS_SKIP_CONFLICT`, `_BIGFILE`, `_GOFMT`, `_VET`, `_BUILD`, `_LINT`, `_TIDY`, `_SHELLCHECK` (each `=1`) |
 | `commit-msg` | a conventional subject of at most 100 characters; no AI attribution trailers | `DITTOFS_SKIP_COMMITMSG=1` |
-| `pre-push` | builds the changed packages, and runs `dt run unit --packages` on those with tests | `DITTOFS_SKIP_PREPUSH=1` |
+| `pre-push` | builds the changed packages, and runs `dt run unit --packages` on those with tests, 2 packages at once with `GOMAXPROCS=4` unless set; one push per clone tests at a time, and a second waits for it (lock `.git/prepush.flock`, freed when the push ends) | `DITTOFS_SKIP_PREPUSH=1` |
 
 `git commit --no-verify` and `git push --no-verify` skip them all. The pre-push hook compares
 with `DITTOFS_PREPUSH_BASE` (default `origin/develop`); on a branch based on another branch, set

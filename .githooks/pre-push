@@ -10,7 +10,8 @@ set -euo pipefail
 # so the hook picks the changed Go packages itself and passes --packages.
 #
 # Pushes from worktrees of one clone test one at a time, with 2 packages at
-# once and GOMAXPROCS=4; a second push waits for the first.
+# once and GOMAXPROCS=4 unless the caller set either; a second push waits for
+# the first.
 #
 # Skip entirely: git push --no-verify, or DITTOFS_SKIP_PREPUSH=1.
 
@@ -81,7 +82,7 @@ if ! perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or die "fd 9: $!"; flock($f, 
     echo "pre-push: lock $LOCK; skip with git push --no-verify or DITTOFS_SKIP_PREPUSH=1." >&2
     perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or die "fd 9: $!"; flock($f, LOCK_EX) or die "flock: $!"'
 fi
-export GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=2"
+case " ${GOFLAGS:-} " in *" -p="*) ;; *) export GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=2" ;; esac
 export GOMAXPROCS="${GOMAXPROCS:-4}"
 
 # Go decides what is left to test. A package the branch deletes, or one whose
