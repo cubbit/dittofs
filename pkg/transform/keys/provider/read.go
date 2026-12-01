@@ -229,6 +229,11 @@ func (p *Provider) set(ctx context.Context, ns entity.NamespaceID) (map[slot]*en
 // and another provider's commit can land after it, and a mix of the two can
 // hold a retired record as current beside its successor.
 func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*entry, error) {
+	// ponytail: rereads with no cap, so a load keeps reading while updates of
+	// ns keep landing during each read; rotations are rare enough that it
+	// settles in a pass or two. Cap the rereads and return an error, or take
+	// the namespace's writer lock for the read, once a profile shows loads
+	// spinning under a stream of updates.
 	for {
 		p.cache.mu.RLock()
 		epoch := p.cache.epochs[ns]
