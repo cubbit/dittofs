@@ -162,9 +162,9 @@ type heldKey struct{ id, record string }
 // unwrapped, so a pass restarted unwraps none again; wait is the delay before
 // the bucket's next try.
 func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store ControlStore, change func([]Row) ([]Row, error), held map[heldKey][]byte, wait *backoff) error {
-	rows, err := p.records.Load(ctx, ns)
+	rows, err := p.loadRecords(ctx, ns)
 	if err != nil {
-		return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		return err
 	}
 	out, err := change(rows)
 	if err != nil {

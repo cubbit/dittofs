@@ -741,3 +741,31 @@ func TestARotationOverUnreadableRecordsIsUnavailable(t *testing.T) {
 		}
 	}
 }
+
+// The records become unreadable after a rotation's own load and before its
+// write's: the write's load is classed as the rotation's is.
+func TestAWriteOverUnreadableRecordsIsUnavailable(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := &faultyLoad{Records: keystest.NewRecords()}
+	f := newWriterFixture(t, records, Deps{Store: testStore})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+
+	h := &loadHold{reached: make(chan struct{}), resume: make(chan struct{})}
+	records.hold.Store(h)
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.p.RotateDataKey(ctx, ns)
+		done <- err
+	}()
+	<-h.reached
+	records.fail.Store(true)
+	close(h.resume)
+	if err := <-done; !isOnly(err, keys.ErrMaterialUnavailable) || !errors.Is(err, errOutage) {
+		t.Errorf("RotateDataKey whose write cannot read the records = %v, want ErrMaterialUnavailable alone and the outage", err)
+	}
+}
