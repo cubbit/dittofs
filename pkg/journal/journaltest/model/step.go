@@ -101,6 +101,12 @@ const (
 	// OpDirtyFiles reads the share's DirtyFiles and demands the model's set.
 	OpDirtyFiles
 
+	// OpFailWindow arms the journal so the sync window of the segment holding
+	// the newest write fails at that segment's next fsync, whichever call
+	// reaches it. It arms one window at a time, and with no write behind it
+	// there is no segment to name, so it does nothing.
+	OpFailWindow
+
 	opEnd
 )
 
@@ -111,6 +117,7 @@ var opNames = [...]string{
 	OpReserve: "reserve", OpReservationWrite: "reservation_write", OpReservationClose: "reservation_close", OpClone: "clone",
 	OpDraw: "draw", OpSetVersionLimit: "set_version_limit", OpMarksRecorded: "marks_recorded",
 	OpSince: "since", OpExtents: "extents", OpFiles: "files", OpDirtyFiles: "dirty_files",
+	OpFailWindow: "fail_window",
 }
 
 func (o Op) String() string {

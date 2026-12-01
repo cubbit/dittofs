@@ -156,6 +156,9 @@ type played struct {
 	// figure is the mark of each stream's last sync, as SyncMarks serves
 	// them; recorded is what the caller recorded, the latest of each stream,
 	// which a restart hands the open. Both keep what they were given.
+	// armed is whether a window failure waits for its sync.
+	armed bool
+
 	figure   map[uint32]journal.SyncMark
 	recorded map[uint32]journal.SyncMark
 	seq      uint64
@@ -215,6 +218,7 @@ func (p *played) Crash(_ CrashKind, arg uint64) error { return p.restart(arg) }
 // restart crashes the journal and reopens it with a floor above every version
 // issued, keeping a state the crash allows that seed chooses.
 func (p *played) restart(seed uint64) error {
+	p.armed = false
 	p.lose(0)
 	p.must(p.j.Crash())
 	p.floor = journal.Version{Counter: p.j.issued.Counter + 1}
@@ -267,6 +271,19 @@ func (p *played) RecordMarks(marks []journal.SyncMark) {
 			p.recorded[m.Stream] = m
 		}
 	}
+}
+
+// FailWindow arms the played journal's next window failure when it holds any
+// content. A played journal has no segments to name, so it keeps only that it
+// is armed.
+func (p *played) FailWindow() bool {
+	for _, f := range p.j.files {
+		if derive(f, all).holds() {
+			p.armed = true
+			return true
+		}
+	}
+	return false
 }
 
 func (p *played) SyncMarks() []journal.SyncMark {

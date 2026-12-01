@@ -278,6 +278,7 @@ func (x *fixtureTarget) Crash(kind model.CrashKind, arg uint64) error {
 	}
 	x.reach.Crashes++
 	x.countRecorded()
+	x.f.DisarmFault()
 	return reopened(x.tb.guard(func() {
 		err := x.f.TryCrash(opts...)
 		if errors.Is(err, kit.ErrCrashRefused) {
@@ -304,6 +305,7 @@ func (x *fixtureTarget) Crash(kind model.CrashKind, arg uint64) error {
 
 func (x *fixtureTarget) Reopen() error {
 	x.countRecorded()
+	x.f.DisarmFault()
 	return reopened(x.tb.guard(func() {
 		x.f.Reopen()
 		// As for a crash: the pool settles before the sequence runs on.
@@ -369,6 +371,13 @@ func (x *fixtureTarget) SetVersionLimit(mark journal.Version) error {
 func (x *fixtureTarget) RecordMarks(marks []journal.SyncMark) {
 	x.f.Record(marks)
 	x.f.J.MarksRecorded(marks)
+}
+
+// FailWindow arms the fixture's window failure: the one fault a sequence
+// injects, at the fsync of the segment of its newest write.
+func (x *fixtureTarget) FailWindow() bool {
+	_, ok := x.f.failNextWindowInSync()
+	return ok
 }
 
 func (x *fixtureTarget) SyncMarks() []journal.SyncMark { return x.f.J.SyncMarks() }
@@ -475,6 +484,8 @@ func (h spareRetry) WriteAt(ctx context.Context, id journal.FileID, off int64, p
 
 func (h spareRetry) Sync(ctx context.Context, ids ...journal.FileID) ([]journal.SyncMark, error) {
 	h.saw(ids...)
+	h.f.inSync.Store(true)
+	defer h.f.inSync.Store(false)
 	return h.Handle.Sync(ctx, ids...)
 }
 

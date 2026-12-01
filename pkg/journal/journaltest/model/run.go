@@ -76,6 +76,12 @@ type Target interface {
 	SyncMarks() []journal.SyncMark
 	// Floor returns the floor the journal open now was opened with.
 	Floor() journal.Version
+	// FailWindow arms the segment of the newest write held to fail its next
+	// fsync and serve its durable image, so the window that fsync closes
+	// fails whole rather than being re-appended. It returns false, arming
+	// nothing, when no write is held. A crash or reopen disarms it, and a
+	// window consumes it.
+	FailWindow() bool
 }
 
 // ReopenError is a journal that did not open again after a crash or a clean
@@ -199,6 +205,8 @@ type idle struct {
 	// marks are the marks_recorded steps that found no sync to take marks
 	// from.
 	marks int
+	// windows are the fail_window steps that found no write to arm behind.
+	windows int
 }
 
 // runCounting is runSteps that also counts the steps that did nothing.
@@ -368,6 +376,16 @@ func (r *Run) step(s Step) error {
 
 	case OpSync:
 		return r.sync(s.Share, id)
+
+	case OpFailWindow:
+		// decision: arming with no write held does nothing, whatever the
+		// journal would do, so a sequence the fuzzer or the shrinker builds
+		// can never ask for an arm that has no segment to name. Overturned
+		// by a journal that can fail a window no write opened.
+		if !r.tgt.FailWindow() {
+			r.idle.windows++
+		}
+		return nil
 
 	case OpMarksRecorded:
 		var marks []journal.SyncMark

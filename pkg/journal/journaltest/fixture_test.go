@@ -354,3 +354,54 @@ func TestCrashInFlightAbandonsTheCallParkedAtAHold(t *testing.T) {
 		t.Fatal("the write the parked sync had not made durable survived the crash, want it lost: the parked operation reached the directory through nothing")
 	}
 }
+
+// FailNextWindow arms the segment of the newest write and no other: the
+// newest write's own sync fails with a SyncError naming it, the sync of a
+// file of another segment goes through, and an arm with nothing written, or
+// one disarmed before its fsync, fails nothing.
+func TestFailNextWindowArmsTheSegmentOfTheNewestWrite(t *testing.T) {
+	f := New(t)
+	if _, ok := f.FailNextWindow(); ok {
+		t.Fatal("FailNextWindow on a journal holding nothing armed a segment")
+	}
+
+	h0, h1 := f.Share(0), f.Share(1)
+	older, newest := File(0), File(1)
+	for _, w := range []struct {
+		h  *journal.Handle
+		id journal.FileID
+	}{{h0, older}, {h1, newest}} {
+		if err := f.RetrySpare(func() error { _, err := w.h.WriteAt(t.Context(), w.id, 0, []byte("window"), 0); return err }); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	seg, ok := f.FailNextWindow()
+	if !ok {
+		t.Fatal("FailNextWindow armed nothing behind two writes")
+	}
+	entries, err := f.J.Inspect().File(newest)
+	if err != nil || len(entries) == 0 || entries[0].Location.Segment != seg {
+		t.Fatalf("armed segment %d, want the one holding the newest write: entries %+v, err %v", seg, entries, err)
+	}
+
+	if _, err := h0.Sync(t.Context(), older); err != nil {
+		t.Fatalf("Sync of the older write, in another segment than the armed one: %v", err)
+	}
+	_, err = h1.Sync(t.Context(), newest)
+	var se *journal.SyncError
+	if !errors.As(err, &se) || len(se.Files) != 1 || se.Files[0] != newest {
+		t.Fatalf("Sync of the newest write returned %v, want a SyncError naming it alone", err)
+	}
+
+	if err := f.RetrySpare(func() error { _, err := h1.WriteAt(t.Context(), newest, 0, []byte("again"), 0); return err }); err != nil {
+		t.Fatalf("write after the failed window: %v", err)
+	}
+	if _, ok := f.FailNextWindow(); !ok {
+		t.Fatal("FailNextWindow armed nothing behind a write")
+	}
+	f.DisarmFault()
+	if _, err := h1.Sync(t.Context(), newest); err != nil {
+		t.Fatalf("Sync after the arm was cleared: %v", err)
+	}
+}

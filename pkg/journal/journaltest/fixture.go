@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/platform/platformtest"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
@@ -96,6 +98,16 @@ type Fixture struct {
 	limit   journal.Version // the version limit set at the last open
 	opts    []journal.Option
 	handles map[int]*journal.Handle
+
+	// stale are the segments that went stale on a failed fsync, until
+	// DisarmFault; the journal's own goroutines add to it.
+	staleMu sync.Mutex
+	stale   []string
+
+	// inSync is whether a Sync call is running through the fixture's model
+	// handles: the armed window fails only in one. The journal's own
+	// goroutines read it.
+	inSync atomic.Bool
 
 	// unsuitable makes the fixture's mount probe answer a mount the platform
 	// check refuses. The journal's own goroutines read it, the read-only
@@ -710,6 +722,115 @@ func (f *Fixture) FailNext(op, key string, n int) {
 		f.tb.Fatalf("fixture: fail %s on %s: %v", op, key, err)
 	}
 	f.Seam.SetFault(fault)
+}
+
+// FailNextWindow makes the segment that holds the journal's newest held write
+// fail its next fsync, and serve its durable image to every read from then on,
+// so the sync window that fsync closes cannot be re-appended and fails whole;
+// it reports the segment it armed. Reads before the fsync are untouched: the
+// segment serves its unsynced writes as it did, and only a failure makes its
+// page cache no evidence. The newest write is the held content of the
+// highest version in the index, a record the journal still holds, so a write
+// since overwritten whole, released or removed is not the one it names.
+// Replacing any fault set before, it arms nothing when the index holds no
+// content, and reports false: an arm with no write behind it is an arm that
+// idles, so a caller drawing it blindly never builds a state it cannot reach.
+// The failing fsync is the segment's next one, whoever asks: a Sync naming a
+// file with unsynced records in it, or the sync that seals it.
+func (f *Fixture) FailNextWindow() (journal.SegmentID, bool) {
+	f.tb.Helper()
+	return f.armWindow(nil)
+}
+
+// failNextWindowInSync is FailNextWindow for the fsync a Sync through a model
+// handle asks for: the segment's other fsyncs pass, among them the one that
+// seals it when a write rolls it.
+//
+// decision: the fsync that seals the segment when a write rolls it passes. A
+// failure there fails the write that rolled it, with the ended segment's
+// error and no sync window to report, and the model has no rule for that
+// answer. Overturned when the model decides a write refused because the
+// segment it ended could not be made durable.
+func (f *Fixture) failNextWindowInSync() (journal.SegmentID, bool) {
+	f.tb.Helper()
+	return f.armWindow(&f.inSync)
+}
+
+// armWindow arms the segment of the newest held write, failing its fsync only
+// while gate is set when there is one.
+func (f *Fixture) armWindow(gate *atomic.Bool) (journal.SegmentID, bool) {
+	f.tb.Helper()
+
+	var newest journal.IndexEntry
+	var found bool
+	for _, entries := range f.J.Inspect().All() {
+		for _, e := range entries {
+			if e.Kind == journal.EntryHeld && (!found || e.Version.Compare(newest.Version) > 0) {
+				newest, found = e, true
+			}
+		}
+	}
+	if !found {
+		return 0, false
+	}
+
+	name := format.SegmentName(newest.Location.Segment)
+	fault, err := sim.NewSchedule(1, f.clock, sim.Rule{
+		Op: kit.OpSync, Key: name, Count: 1,
+		Action: sim.FaultAction{Err: syscall.EIO},
+	})
+	if err != nil {
+		f.tb.Fatalf("fixture: fail the sync of %s: %v", name, err)
+	}
+	f.Seam.SetFault(staleOnFailure{fault, f.Seam, f, name, gate})
+	return newest.Location.Segment, true
+}
+
+// staleOnFailure is the fault FailNextWindow sets, making a segment serve its
+// durable image from the moment its fsync is failed: the failure is what makes
+// the page cache of the segment no evidence of what was written. With a gate
+// it consults its rule only while the gate is set.
+type staleOnFailure struct {
+	sim.Fault
+	seam *kit.Seam
+	f    *Fixture
+	name string
+	gate *atomic.Bool
+}
+
+func (s staleOnFailure) At(op string, key []byte) (time.Duration, int, error) {
+	if s.gate != nil && !s.gate.Load() {
+		return 0, 0, nil
+	}
+	d, n, err := s.Fault.At(op, key)
+	if err != nil && op == kit.OpSync && string(key) == s.name {
+		s.seam.StaleReads(s.name)
+		s.f.noteStale(s.name)
+	}
+	return d, n, err
+}
+
+// DisarmFault clears the fault FailNext or FailNextWindow set, if it has not
+// fired: a journal closing or restarting would meet it in the syncs it makes.
+// It also gives every segment whose fsync an armed window failed its page
+// cache back: a segment that served its durable image after the failure
+// serves what it holds again, so a journal that appends to one once restarted,
+// as it does a failed segment it takes for a spare, reads its own writes.
+func (f *Fixture) DisarmFault() {
+	f.Seam.SetFault(nil)
+	f.staleMu.Lock()
+	defer f.staleMu.Unlock()
+	for _, name := range f.stale {
+		f.Seam.FreshReads(name)
+	}
+	f.stale = nil
+}
+
+// noteStale records a segment that went stale on a failed fsync.
+func (f *Fixture) noteStale(name string) {
+	f.staleMu.Lock()
+	defer f.staleMu.Unlock()
+	f.stale = append(f.stale, name)
 }
 
 // Drop makes every call of op on a file matching key report success and make
