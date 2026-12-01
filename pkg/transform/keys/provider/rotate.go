@@ -221,8 +221,8 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 			failed = append(failed, fmt.Errorf("provider: rotation stopped before namespace %s: %w", t.ns, err))
 			return errors.Join(failed...)
 		}
-		// A refusal here comes before the namespace starts, so it is
-		// labelled as a ctx stop at the same point is.
+		// A refusal here comes before the namespace starts, so it carries
+		// the same label as a ctx stop at this point.
 		if err := p.rotationGate(encrypting, mk); err != nil {
 			failed = append(failed, fmt.Errorf("provider: rotation stopped before namespace %s: %w", t.ns, err))
 			return errors.Join(failed...)

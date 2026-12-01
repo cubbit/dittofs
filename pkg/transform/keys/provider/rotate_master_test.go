@@ -774,8 +774,8 @@ func TestARotationStopsWhenItsKeyIsReplaced(t *testing.T) {
 		once.Do(func() { replaced = p.Reconfigure(ctx, configOf(c, []masterKey{a, b}, a.pass, c.pass)) })
 	})
 	err := p.RotateMasterKey(ctx)
-	if !errors.Is(err, errRotationKeyChanged) {
-		t.Errorf("RotateMasterKey with B replaced by C during it = %v, want errRotationKeyChanged", err)
+	if !errors.Is(err, errRotationKeyChanged) || !strings.Contains(err.Error(), "rotation stopped before namespace") {
+		t.Errorf("RotateMasterKey with B replaced by C during it = %v, want errRotationKeyChanged, as a stop before a namespace", err)
 	}
 	namesStopped(t, err, records, nss, a.id)
 	if replaced != nil {
@@ -915,18 +915,24 @@ func (c *cancelAfterCommit) Update(ctx context.Context, ns entity.NamespaceID, f
 	return err
 }
 
-// namesStopped requires err to name the one namespace of nss the rotation
-// never reached, the one still all under old, and no other.
+// namesStopped requires err to name exactly one namespace of nss, one the
+// rotation never started, still all under old.
 func namesStopped(t *testing.T, err error, records KeyRecords, nss []entity.NamespaceID, old [16]byte) {
 	t.Helper()
+	named := 0
 	for _, ns := range nss {
-		left := true
-		for _, id := range wrappedUnder(t, records, ns) {
-			left = left && bytes.Equal(id, old[:])
+		if err == nil || !strings.Contains(err.Error(), ns.String()) {
+			continue
 		}
-		if named := err != nil && strings.Contains(err.Error(), ns.String()); named != left {
-			t.Errorf("error %v names namespace %s: %v, want %v, as it was left under the old key: %v", err, ns, named, left, left)
+		named++
+		for id, mk := range wrappedUnder(t, records, ns) {
+			if !bytes.Equal(mk, old[:]) {
+				t.Errorf("error %v names namespace %s as never started, but its record %s left the old key", err, ns, id)
+			}
 		}
+	}
+	if named != 1 {
+		t.Errorf("error %v names %d namespaces, want exactly 1", err, named)
 	}
 }
 
@@ -1175,11 +1181,7 @@ func TestACancelledRotationStops(t *testing.T) {
 			t.Errorf("%s: RotateMasterKey cancelled = %v, want the cancellation, once, labelled %q", tc.name, err, tc.label)
 		}
 		if tc.afterCommit {
-			for _, ns := range nss {
-				if err != nil && strings.Contains(err.Error(), ns.String()) {
-					allUnder(t, records, a.id, ns) // never started
-				}
-			}
+			namesStopped(t, err, records, nss, a.id) // exactly the one never started
 		}
 	}
 }
@@ -1327,5 +1329,40 @@ func TestARetiredKeyFilesCopyIsCheckedAtItsOwnCost(t *testing.T) {
 	}
 	if _, err := p.VerifyEscrow(ctx, readFile(t, rewrap(t, b.path, passphrase, 16*1024))); !errors.Is(err, keys.ErrNotEscrowed) || !strings.Contains(err.Error(), "KDF cost") {
 		t.Errorf("VerifyEscrow of the key file's copy at the retired file's cost = %v, want ErrNotEscrowed naming the cost", err)
+	}
+}
+
+// A rotation whose ctx ends and whose escrow pass is withdrawn at the same
+// point, after the first namespace's put, reports its cancel: ctx is checked
+// before the gate, and the namespace not reached is labelled a stop. A gate
+// read before ctx, which reports the escrow refusal for a rotation its caller
+// had already cancelled, fails here.
+func TestACancelledRotationReportsItsCancelOverTheGate(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	records := keystest.NewRecords()
+	r := newRotation(records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}
+	for _, ns := range nss {
+		create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	// The pass is withdrawn before the first namespace's commit, outside
+	// the commit lock Reconfigure takes, and ctx ends once that commit lands.
+	r.records = &cancelAfterCommit{KeyRecords: records, cancel: cancel}
+	p := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+	var once sync.Once
+	var withdrawn error
+	p.pauseBeforeCommit(func() {
+		once.Do(func() { withdrawn = p.Reconfigure(context.Background(), configOf(b, []masterKey{a}, a.pass)) })
+	})
+	err := p.RotateMasterKey(ctx)
+	if withdrawn != nil {
+		t.Fatalf("Reconfigure withdrawing B's pass: %v", withdrawn)
+	}
+	if !errors.Is(err, context.Canceled) || errors.Is(err, keys.ErrNotEscrowed) || !strings.Contains(err.Error(), "rotation stopped before namespace") {
+		t.Errorf("RotateMasterKey cancelled as its pass is withdrawn = %v, want the cancel alone, as a stop before a namespace", err)
 	}
 }
