@@ -2593,11 +2593,11 @@ NFSv3 carries, and the rules after it bind both versions. Its errors are
   place.
 - **umask.** NFSv4.2's `mode_umask` ([RFC 8275](https://www.rfc-editor.org/rfc/rfc8275.html)) is the umask RFC 7 says a
   create carries apart from the mode, `CreateArgs.Umask`: applied to the mode
-  when the new file inherits no allow or deny entry from its parent, and
-  ignored when it inherits one, keyed on the new file as
+  when the new file inherits no entry from its parent, and ignored when it
+  inherits one, keyed on the new file as
   [RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5) keys
   it, so a parent holding only directory-inherit entries gives a new file none
-  and its umask applies, as it does when the file inherits only audit entries
+  and its umask applies
   ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). A create
   carrying `acl` or `dacl` ignores it too (below). It is settable at create
   only (Appendix B).
@@ -2653,8 +2653,10 @@ auditing off, so both protocols gate them alike
   permission bits are that list's: only setuid, setgid and sticky are taken
   from `mode`, or from `mode_umask`'s `mu_mode`, whose `mu_umask` is ignored, so
   the mode and the ACL never disagree. The audit list is the inherited one
-  unless the caller holds the system-security right and sends `sacl` or audit
-  entries ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)).
+  unless the create's set names the audit list, as a `sacl` always does and an
+  `acl` holding an audit or alarm entry does, which needs the system-security
+  right; a create naming it for a caller without that right is
+  `NFS4ERR_ACCESS` ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)).
 - **With `mode`.** A `SETATTR` naming `mode` and `acl` (or `dacl`) sets both in
   one `SetAttr`: the ACL is stored as sent and only setuid, setgid and sticky
   are taken from the mode ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)),
@@ -2717,15 +2719,15 @@ that SID; any other through RFC 18 §4.5's rules, in the user or group namespace
 the group flag says. NFSv4's other special names — `INTERACTIVE@`, `BATCH@`,
 `DIALUP@`, `SERVICE@` — are well-known principals with no row in
 [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s
-table, so an allow or a deny naming one is refused, as RFC 19 §2.8 decides,
+table, so an entry of any kind naming one is refused, as RFC 19 §2.8 decides,
 until RFC 18 §2.1 gives them IDs.
 
 **Refusals.** A set RFC 19 refuses is refused whole and nothing is stored
 ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)):
-a `who` no principal holds is `NFS4ERR_BADOWNER`; every other refusal — an entry
-type other than the four, a list over the limit, an allow or a deny naming
-`INTERACTIVE@`, `BATCH@`, `DIALUP@` or `SERVICE@`, `acl` with `dacl` or `sacl` — is
-`NFS4ERR_INVAL`.
+a `who` no principal holds is `NFS4ERR_BADOWNER`; every other refusal is
+`NFS4ERR_INVAL`: an entry type other than the four, a list over the limit, an
+entry of any kind naming `INTERACTIVE@`, `BATCH@`, `DIALUP@` or `SERVICE@`,
+and `acl` with `dacl` or `sacl`.
 
 > decision: a principal NFS has no owner string for is spelled by its SID rather
 > than left out. Leaving it out makes every read-modify-write from an NFS client
@@ -3249,7 +3251,7 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §7.2 cookies | List a 10^5-entry directory from one node, resume each page on another node, while a third client creates and removes. Assert every untouched entry exactly once, and the same cookie verifier on every page. With the share's hash key fixed so two names collide, list with a `maxcount` that ends a page between them; assert the page ends before the pair and the next holds both. | positional or node-local cookies, a verifier that changes on mutation, or a page ending inside a chain |
 | §8 attributes | pynfs attribute tests (`supported_attrs`, `GETATTR`, `SETATTR`); assert every REQUIRED attribute in `supported_attrs`, `named_attr` among them and false, `sec_label` absent, and `fs_charset_cap` set by the share's name rule. | a REQUIRED attribute dropped from `supported_attrs` |
 | App. B directory link count *(1 node)* | In a new directory, assert `numlinks` 2 over NFSv4 and `nlink` 2 over NFSv3; `MKDIR` two subdirectories and create a file: assert 4; `RENAME` one subdirectory into the other: assert the parent 3 and the other subdirectory 3; `RMDIR` the moved one: assert its new parent back to 2 and the top directory unchanged at 3. The share's root reports 2 plus its subdirectories. `nfstest_cache`'s directory checks pass. | a directory reporting 1, or a count that moves on a file's create |
-| App. B `mode_umask` *(1 node)* | Over NFSv4.2 with umask 022, create a file mode 0666 in a directory with no inheritable entries: assert 0644. In a directory whose ACL holds an inheritable entry granting a group modify, create the same: assert the group's inherited entry intact, the umask ignored, and no entry the inherited ACL lacked. In a directory whose only inheritable entry is directory inherit, and in one whose only inheritable entry is an audit entry, create the same: assert 0644 each. `mode_umask` in a `SETATTR`: `NFS4ERR_INVAL`; beside `mode` in a create: `NFS4ERR_INVAL`, nothing created. | the umask applied to an inherited ACL, or keyed on the parent's entries rather than the new file's; an entry added by the create mode |
+| App. B `mode_umask` *(1 node)* | Over NFSv4.2 with umask 022, create a file mode 0666 in a directory with no inheritable entries: assert 0644. In a directory whose ACL holds an inheritable entry granting a group modify, create the same: assert the group's inherited entry intact, the umask ignored, and no entry the inherited ACL lacked. In a directory whose only inheritable entry is directory inherit, create the same: assert 0644. `mode_umask` in a `SETATTR`: `NFS4ERR_INVAL`; beside `mode` in a create: `NFS4ERR_INVAL`, nothing created. | the umask applied to an inherited ACL, or keyed on the parent's entries rather than the new file's; an entry added by the create mode |
 | §11.3 audit entries | As a file's owner who is not an administrator, over NFSv4.0 and NFSv4.1: `GETATTR` and `SETATTR` of `sacl` (NFSv4.1) are `NFS4ERR_ACCESS`; `GETATTR` of `acl` shows no audit entry; `SETATTR` of `acl` with one is `NFS4ERR_ACCESS`, and without one keeps the stored audit entries. As an administrator, all succeed, and `SETATTR` of `acl` without an audit entry keeps the stored audit entries too. | the SACL readable or writable by the owner, or the `acl` gate applied to one minor version |
 | §11.3 ACL attributes | `SETATTR` of `acl` and `dacl` together: `NFS4ERR_INVAL`, nothing stored. `SETATTR` of `mode` 04750 with an `acl`: the ACL stored as sent, setuid set, and `Mode` the ACL's own bits. A `who` naming a group with the group flag clear: resolved in the user namespace, `NFS4ERR_BADOWNER` when no user holds it. | flag bits copied byte for byte; a mode merged into a sent ACL |
 | §11.3 read-only marker | Over SMB set `FILE_ATTRIBUTE_READONLY` on a file and on an empty directory. Over NFSv3 and NFSv4: `WRITE`, `SETATTR` of `size` and `REMOVE` of the file are `NFS3ERR_ACCES` / `NFS4ERR_ACCESS`, an `OPEN` for write is `NFS4ERR_ACCESS`, `ACCESS` reports `READ` without `MODIFY` or `EXTEND`, `READ` and `RENAME` of it succeed; a create in the directory succeeds and its `RMDIR` is refused. Clear the flag over SMB: assert each now succeeds. | the marker enforced for SMB only, or answered as a read-only filesystem |
@@ -3409,7 +3411,7 @@ attributes that are supported, and where each is read from:
 | `change_attr_type` | `NFS4_CHANGE_TYPE_IS_UNDEFINED` (§15) |
 | `size`, `space_used` | `Size`; `Charged` ([RFC 7 §2.8](rfc-7-namespace-metadata.md#2.8%20A%20share%20is%20one%20filesystem)) |
 | `mode`, `owner`, `owner_group`, `mode_set_masked` | the File; owner strings by [RFC 18 §4.5](rfc-18-identity.md#4.5%20NFSv4%20owner%20strings) |
-| `mode_umask` (RFC 8275) | settable at create only: the mode is masked by the umask when the new file inherits no allow or deny entry from its parent, and the umask is ignored when it inherits one ([RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5)), so an inherited ACL is narrowed only by the create mode, as an AND that never adds an entry ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); a parent holding only directory-inherit entries gives a new file none, so its umask applies, and a create carrying `acl` or `dacl` ignores it (§11.3). Any other operation carrying it, and a create naming it with `mode`, is `NFS4ERR_INVAL` (RFC 8275 §5). Linux clients send it on NFSv4.2 instead of applying the umask themselves, which would cut an inherited grant to the mode's bits |
+| `mode_umask` (RFC 8275) | settable at create only: the mode is masked by the umask when the new file inherits no ACL entry from its parent, and the umask is ignored when it inherits one ([RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5)), so an inherited ACL is narrowed only by the create mode, as an AND that never adds an entry ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); a parent holding only directory-inherit entries gives a new file none, so its umask applies, and a create carrying `acl` or `dacl` ignores it (§11.3). Any other operation carrying it, a create naming it with `mode`, and a `mu_umask` with a bit set outside the nine permission bits are `NFS4ERR_INVAL` (RFC 8275 §5). Linux clients send it on NFSv4.2 instead of applying the umask themselves, which would cut an inherited grant to the mode's bits |
 | `acl`, `dacl`, `aclsupport` | RFC 7's ACL, spelled as §11.3 says; `aclsupport` reports allow, deny, audit and alarm |
 | `sacl` | the ACL's audit entries ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); administrators only (§11.3) |
 | `archive`, `hidden`, `system` | `Flags` |
