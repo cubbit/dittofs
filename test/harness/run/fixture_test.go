@@ -1,6 +1,7 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -196,27 +197,37 @@ func TestFixtureServerEnds(t *testing.T) {
 }
 
 // The fixture's own steps share one limit: an image pulled after the server
-// started has only what the start left of it, not a limit of its own.
+// started has only what the start left of it, not a limit of its own. A start
+// that uses up the limit leaves the pull nothing, so docker never runs; a pull
+// with a limit of its own would run it. The fixture is knfsd's, which builds
+// no dfs, so the start and the pull are the only steps under the limit.
 func TestFixtureStepsShareTheLimit(t *testing.T) {
-	fixtureSetup = 3 * time.Second
+	fixtureSetup = time.Second // long enough for a pull with a limit of its own to start
 	t.Cleanup(func() { fixtureSetup = 5 * time.Minute })
-	var deadline time.Time
-	start, _ := fakeFixture(t, func(ctx context.Context) (fixtureServer, error) {
-		deadline, _ = ctx.Deadline()
-		time.Sleep(time.Until(deadline) - time.Second) // a slow start leaves the pull a second
+	start, asked := fakeFixture(t, func(ctx context.Context) (fixtureServer, error) {
+		<-ctx.Done() // a start that ends as the limit does
 		return &fakeServer{}, nil
 	})
 	root, r := repo(t, `suites:
-  f: { image: x, cmd: "true", fixture: { profile: memory } }
-`, withBins(map[string]string{"go.mod": goModule["go.mod"]}))
-	fakeDocker(t)
+  f: { image: x, cmd: "true", fixture: { server: knfsd, nfs: export } }
+`, nil)
+	log := fakeDocker(t)
 	t.Setenv("FAKE_IMAGE", "stall")
-	rep, out := runTarget(t, root, r, "f", false, start)
-	if o := rep.Outcomes[0]; o.Result != report.NotRun || o.Note != "the fixture wasn't set up within 3s, and isn't retried" {
-		t.Errorf("outcome %+v\n%s", o, out)
+	cells, err := Select(root, r, "f", "", "pr", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if late := time.Since(deadline); late > time.Second {
-		t.Errorf("the pull ran %s past the fixture's limit", late.Round(time.Millisecond))
+	cells[0].Needs = nil // the test's, not this machine's knfsd
+	var out bytes.Buffer
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: &out, start: start})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := rep.Outcomes[0]; o.Result != report.NotRun || o.Note != "the fixture wasn't set up within 1s, and isn't retried" || len(*asked) != 1 || !strings.Contains(out.String(), "[dt] $ docker pull x\n") {
+		t.Errorf("outcome %+v, started %d times\n%s", o, len(*asked), out.String())
+	}
+	if data, err := os.ReadFile(log); err == nil {
+		t.Errorf("docker ran after the start used up the limit:\n%s", data)
 	}
 }
 

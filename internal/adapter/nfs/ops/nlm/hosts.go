@@ -15,13 +15,15 @@ import (
 
 // Handlers is what NLM's handlers share: the service every procedure calls,
 // the constructor of the callbacks value Connect registers for a host (RFC 20
-// section 3.3), the client a grant is sent through, the node's host table
-// (hosts.go), its waiting-request table (waiting.go) and its share table
+// section 3.3), the client a grant is sent through, the queue a *_RES waits
+// on for a worker to send it through that client (msg.go), the node's host
+// table (hosts.go), its waiting-request table (waiting.go) and its share table
 // (share.go).
 type Handlers struct {
 	VFS       vfs.Service
 	Callbacks func(vfs.ClientID, vfs.Protocol) vfs.Callbacks
 	RPC       *rpcclient.Client
+	Results   *rpcclient.Queue
 
 	hosts  hosts
 	shares shares

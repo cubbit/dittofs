@@ -415,7 +415,11 @@ func TestComposeOpensTheJournalWithItsMarks(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Open before the crash: %v", err)
 			}
-			if err := j.SetVersionLimit(journal.Version{Counter: 1 << 20}); err != nil {
+			// Every retry RetrySpare makes for want of a spare spends a
+			// version, so the limit exceeds what it can spend: the write
+			// ends on a spare or on RetrySpare's own bound, never on the
+			// version limit.
+			if err := j.SetVersionLimit(journal.Version{Counter: 2 * journaltest.SpareAttempts}); err != nil {
 				t.Fatalf("SetVersionLimit: %v", err)
 			}
 			h, err := j.Share(journal.ShareTag(1), 0, journal.Version{})

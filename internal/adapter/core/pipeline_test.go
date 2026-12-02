@@ -331,6 +331,10 @@ type seam struct {
 	// sent, when a test sets it before serving, sees each message as it is
 	// handed to out: a pass-through, where what is sent is what is checked.
 	sent func(msg *resources.Buf)
+	// conns is every connection of the server, this one among them: the
+	// budgets are theirs to share, read once all of them have finished.
+	conns    *[]*seam
+	finished bool
 }
 
 // newSeam builds a seam for proto's stages, its reply budget of reply bytes.
@@ -360,6 +364,7 @@ func newSeamSet(t *testing.T, proto core.Protocol, reply int64, d adapter.Deps, 
 		budgets: budgets,
 		closed:  make(chan error, 8),
 		f:       proto.Framer(),
+		conns:   &[]*seam{},
 	}
 	s.recv = resources.NewBufPool(s.budgets.Receive)
 	s.reply = resources.NewBufPool(s.budgets.Reply)
@@ -375,7 +380,7 @@ func newSeamSet(t *testing.T, proto core.Protocol, reply int64, d adapter.Deps, 
 // pipeline and client over s's budgets and shared state.
 func (s *seam) another(proto core.Protocol, remote netip.Addr) *seam {
 	s.t.Helper()
-	o := &seam{t: s.t, budgets: s.budgets, recv: s.recv, reply: s.reply, sh: s.sh, closed: make(chan error, 8), f: proto.Framer()}
+	o := &seam{t: s.t, budgets: s.budgets, recv: s.recv, reply: s.reply, sh: s.sh, closed: make(chan error, 8), f: proto.Framer(), conns: s.conns}
 	o.connect(proto, remote, nil)
 	return o
 }
@@ -407,17 +412,27 @@ func (s *seam) connect(proto core.Protocol, remote netip.Addr, set settings.Sett
 		}
 		s.p.Close()
 	})
+	*s.conns = append(*s.conns, s)
 	s.t.Cleanup(s.finish)
 }
 
-// finish closes the pipeline, waits for what runs, and stops the recorder; a
-// budget still holding bytes then fails the test.
+// finish closes the pipeline, waits for what runs, and stops the recorder.
+// Once every connection of the server has finished, a budget still holding
+// bytes fails the test: the budgets are shared, so read sooner they would
+// count what another connection, still running, holds, such as a record its
+// chain releases or a reply its recorder has written and not yet released.
 func (s *seam) finish() {
 	s.p.Close()
 	if err := s.p.Wait(context.Background()); err != nil {
 		s.t.Error(err)
 	}
 	s.stop(nil)
+	s.finished = true
+	for _, c := range *s.conns {
+		if !c.finished {
+			return
+		}
+	}
 	for name, b := range map[string]*resources.WaitBudget{"receive": s.budgets.Receive, "reply": s.budgets.Reply} {
 		if r := b.Reserved(); r != 0 {
 			s.t.Errorf("the %s budget still holds %d bytes", name, r)

@@ -182,7 +182,10 @@ func TestSeededPrefix(t *testing.T) {
 // whole process, and a collection in the window can add an allocation to it,
 // so the test counts on one P with the collector off and no memory limit,
 // under which the collector would run again. All three settings are
-// process-wide, so it must never call t.Parallel.
+// process-wide, so it must never call t.Parallel. Another goroutine can still
+// allocate in the window, so each stream is read in three passes and the
+// lowest count must be 0: a Read that allocates does so on every pass, a stray
+// allocation lands in one.
 func TestAllocsSeededInput(t *testing.T) {
 	if prof.RaceEnabled {
 		t.Skip("allocation counts are taken without the race detector")
@@ -191,6 +194,7 @@ func TestAllocsSeededInput(t *testing.T) {
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(math.MaxInt64))
 
+	const passes = 3
 	buf := make([]byte, 1<<20)
 	for _, k := range kinds {
 		n := 8 << 20
@@ -198,25 +202,29 @@ func TestAllocsSeededInput(t *testing.T) {
 			n = 256 << 20
 		}
 
-		var start, built, done runtime.MemStats
-		runtime.ReadMemStats(&start)
-		r := Input(k, 1, int64(n))
-		runtime.ReadMemStats(&built)
-		read := 0
-		for read < n {
-			m, err := r.Read(buf)
-			if err != nil || m == 0 {
-				t.Fatalf("%v: read %d bytes, error %v, at %d of %d", k, m, err, read, n)
+		least := uint64(math.MaxUint64)
+		for range passes {
+			var start, built, done runtime.MemStats
+			runtime.ReadMemStats(&start)
+			r := Input(k, 1, int64(n))
+			runtime.ReadMemStats(&built)
+			read := 0
+			for read < n {
+				m, err := r.Read(buf)
+				if err != nil || m == 0 {
+					t.Fatalf("%v: read %d bytes, error %v, at %d of %d", k, m, err, read, n)
+				}
+				read += m
 			}
-			read += m
-		}
-		runtime.ReadMemStats(&done)
+			runtime.ReadMemStats(&done)
 
-		if b := built.TotalAlloc - start.TotalAlloc; b > 64<<10 {
-			t.Errorf("%v: Input of %d bytes allocated %d bytes, want at most %d", k, n, b, 64<<10)
+			if b := built.TotalAlloc - start.TotalAlloc; b > 64<<10 {
+				t.Errorf("%v: Input of %d bytes allocated %d bytes, want at most %d", k, n, b, 64<<10)
+			}
+			least = min(least, done.Mallocs-built.Mallocs)
 		}
-		if a := done.Mallocs - built.Mallocs; a != 0 {
-			t.Errorf("%v: %d allocations over %d Reads, want 0", k, a, n/len(buf))
+		if least != 0 {
+			t.Errorf("%v: at least %d allocations over %d Reads in each of %d passes, want 0", k, least, n/len(buf), passes)
 		}
 	}
 }

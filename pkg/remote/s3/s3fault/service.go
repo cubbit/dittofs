@@ -221,6 +221,13 @@ func checkTimeout(d time.Duration) error {
 	return nil
 }
 
+// LocalStack's region and credentials, which every client of it here uses.
+const (
+	emulatorRegion = "us-east-1"
+	emulatorKeyID  = "test"
+	emulatorSecret = "test"
+)
+
 // Emulator is LocalStack's target whatever the variables say, with a fresh
 // bucket of the test's as its bucket. It skips or fails as LocalStack does
 // when LocalStack's endpoint is unset.
@@ -228,8 +235,8 @@ func Emulator(tb testing.TB) Target {
 	tb.Helper()
 	endpoint, transport := LocalStack(tb)
 	t := Target{
-		Service: "localstack", Endpoint: endpoint, Region: "us-east-1",
-		AccessKeyID: newSecret("test"), SecretAccessKey: newSecret("test"), Transport: transport(),
+		Service: "localstack", Endpoint: endpoint, Region: emulatorRegion,
+		AccessKeyID: newSecret(emulatorKeyID), SecretAccessKey: newSecret(emulatorSecret), Transport: transport(),
 	}
 	t.Admin = adminClient(tb, t)
 	t.Bucket = FreshBucket(tb, t).Name

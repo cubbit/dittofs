@@ -101,6 +101,11 @@ type Deps struct {
 	// Clock is the API's time, which a parked poll waits on; nil, a read
 	// that would park answers 503.
 	Clock clock
+	// Bound answers a channel closed once d has passed, which each call's
+	// bound on its answer waits on. It is a field apart from Clock so that a
+	// caller may count the waits Clock holds, a parked poll's and a waiting
+	// write's, without each call's bound among them; nil, the wall clock's.
+	Bound func(d time.Duration) <-chan struct{}
 	// Node is the node serving the API, as its audit records name it.
 	Node entity.NodeID
 	// Applied returns once the node has applied what was committed before
@@ -270,8 +275,10 @@ func newServer(d Deps, rows []route) *Server {
 		Handler:           api,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       30 * time.Second,
+		// Over callBound, so a call refused at its bound still has its
+		// answer written.
+		WriteTimeout: callBound + 2*time.Second,
+		IdleTimeout:  30 * time.Second,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			if _, ok := c.(*net.UnixConn); ok {
 				return auth.WithLocal(ctx)

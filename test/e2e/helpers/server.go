@@ -54,6 +54,23 @@ func Run(m *testing.M, f registry.Fixture) int {
 	return code
 }
 
+// dataRoot is the directory every server's data goes under.
+const dataRoot = "/tmp/dittofs-e2e"
+
+// DataDir is a new directory for an installation's data, under the parent
+// the server's own data has and so on the mount a host gave it, removed when
+// the test ends. A test that starts dfs itself takes it in place of
+// t.TempDir(), which the host may keep on a mount the journal refuses.
+func DataDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(dataRoot, "test-")
+	if err != nil {
+		t.Fatalf("a directory for an installation's data: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func run(m *testing.M, f registry.Fixture) (int, error) {
 	// decision: the binary and the server's data go under /tmp, which every
 	// user can traverse, rather than under TMPDIR, which a developer shell
@@ -70,14 +87,21 @@ func run(m *testing.M, f registry.Fixture) (int, error) {
 	if err := buildDfs(binPath); err != nil {
 		return 0, err
 	}
-	out, err := os.MkdirTemp("/tmp", "dittofs-e2e-server-")
+	// The server's data has a parent of its own, so a host whose /tmp is on
+	// a mount the journal refuses can mount one it accepts there.
+	if err := os.MkdirAll(dataRoot, 0o755); err != nil {
+		return 0, err
+	}
+	out, err := os.MkdirTemp(dataRoot, "server-")
 	if err != nil {
 		return 0, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	if served, err = fixture.Start(ctx, f, bin, out, os.Stderr); err != nil {
-		return 0, fmt.Errorf("starting the server: %w; its log is %s", err, filepath.Join(out, "dfs.log"))
+		// The log is printed, since nothing keeps out once the run ends.
+		log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
+		return 0, fmt.Errorf("starting the server: %w; its log:\n%s", err, log)
 	}
 	g, err := served.Client().Groups().Create(ctx, apiv1.GroupSpec{Name: "mount"})
 	if err != nil || g.Spec.GID == nil {

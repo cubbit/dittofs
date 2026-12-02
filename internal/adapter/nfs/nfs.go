@@ -38,12 +38,17 @@ func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
 
 // wiring is what one adapter instance's NLM grants run on: the clock
 // rpcclient keeps its hosts' back-off and proven records on, the host's but
-// in a test, and a hook at the head of an NLM host's LockWaitOver, nil but in
-// a test (callbacks.go).
+// in a test; a hook at the head of an NLM host's LockWaitOver, nil but in
+// a test (callbacks.go); and the length of the outbound queue of *_RES
+// results, 0 for resultsQueue.
 type wiring struct {
-	clock  rpcclient.Clock
-	atWait func(*callbacks, vfs.LockWaiter)
+	clock   rpcclient.Clock
+	atWait  func(*callbacks, vfs.LockWaiter)
+	results int
 }
+
+// resultsQueue is the length of an adapter's outbound queue of *_RES results.
+const resultsQueue = 256
 
 // build is New over w.
 func build(d adapter.Deps, s settings.NFS, w wiring) (*core.Server, error) {
@@ -114,7 +119,8 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*core.Server, error) {
 // share: a caller holds h and gives the same value to protocol.New. MOUNT's
 // handlers call d's service and log to d's logger; NLM's call it too, and
 // register each host they connect with a callbacks value that reaches them,
-// over h's sessions, and send its grants through d's DialClient.
+// over h's sessions, and send its grants and *_RES results through d's
+// DialClient.
 func tables(d adapter.Deps, h *v4.Handlers) protocol.Tables {
 	return tablesWith(d, h, wiring{clock: hostClock{}})
 }
@@ -125,7 +131,11 @@ func tablesWith(d adapter.Deps, h *v4.Handlers, w wiring) protocol.Tables {
 	if d.Budgets != nil {
 		conns = d.Budgets.Conns
 	}
-	nh := &nlm.Handlers{VFS: d.VFS, RPC: rpcclient.New(d.DialClient, w.clock, conns)}
+	if w.results == 0 {
+		w.results = resultsQueue
+	}
+	rpc := rpcclient.New(d.DialClient, w.clock, conns)
+	nh := &nlm.Handlers{VFS: d.VFS, RPC: rpc, Results: rpcclient.NewQueue(rpc, w.results)}
 	nh.Callbacks = func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks {
 		return &callbacks{client: cl, protocol: p, sessions: h.Sessions, nlm: nh, atWait: w.atWait}
 	}

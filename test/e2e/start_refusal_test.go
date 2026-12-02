@@ -24,7 +24,7 @@ import (
 // trace.
 func TestStartRefusesAMissingProtocolKeyFile(t *testing.T) {
 	bin := helpers.Binary(t)
-	root := t.TempDir()
+	root := helpers.DataDir(t)
 	passphrase := "the passphrase unwrapping both key files"
 	password := "the administrator's password, long enough to pass the policy"
 
