@@ -797,6 +797,15 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		byID[i] = i
 	}
 	slices.SortFunc(byID, func(a, c int) int { return cmp.Compare(scans[a].ID, scans[c].ID) })
+	// The live hold marks the kinds pass folded, buffered beside the
+	// records: each file's replay reads them at its prune, which keeps the
+	// superseded pieces a mark covers and drops the rest the running
+	// journal's durable lift would have (RFC 28 §3.1, RFC 1 §3.11).
+	for _, h := range ks.Holds {
+		if err := b.HoldMark(h.File, index.HoldMark{Cut: h.Cut, Version: h.Version}); err != nil {
+			return rebuilt{}, kindResults{}, tails{}, err
+		}
+	}
 	filter := ks.newFeedFilter()
 	for _, i := range byID {
 		sc := &scans[i]

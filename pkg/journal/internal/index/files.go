@@ -239,6 +239,13 @@ type file struct {
 	// retained is the superseded content the file still keeps. It is never
 	// consulted to answer a read.
 	retained retainedSet
+	// holds are the file's live snapshot hold marks, folded over the hold,
+	// unhold and stamp records on disk at rebuild and kept by the hold path
+	// while the journal runs: content at or below one whose offloaded bit is
+	// unset is never dropped by a supersede, but retained (RFC 1 §3.11).
+	// The consult is file.retainHeld, applied at every cut below and beside
+	// the rebuild's replay, so no path can drop a held piece a mark covers.
+	holds []HoldMark
 	// change is the file's change version. The zero Version means the file
 	// has no change version of its own, which is also the case for a file
 	// holding only filled content, since a fill changes no version: either

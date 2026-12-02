@@ -183,15 +183,17 @@ func TestHeldEntryStaysFortyBytes(t *testing.T) {
 	}
 }
 
-// TestRetainedStaysEightyEightBytes pins the retained piece's size. A
+// TestRetainedStaysNinetySixBytes pins the retained piece's size. A
 // retained extent counts toward the extent bound at its own size, so the
 // next field added to Piece or Retained must show up here rather than
 // silently grow what every retained extent costs. The share tag a piece
-// carries for the forget's tagged drop sits in the slack the entry's
-// alignment already held, so the size did not move.
-func TestRetainedStaysEightyEightBytes(t *testing.T) {
-	if n := unsafe.Sizeof(Retained{}); n != 88 {
-		t.Fatalf("Retained is %d bytes, want 88", n)
+// carries for the forget's tagged drop sat in the slack the entry's
+// alignment already held; the reconcile flag — the metadata reconcile's
+// mark that no failed window holds the piece again (RFC 1 §3.3) — found
+// no slack and grew the entry by a word.
+func TestRetainedStaysNinetySixBytes(t *testing.T) {
+	if n := unsafe.Sizeof(Retained{}); n != 96 {
+		t.Fatalf("Retained is %d bytes, want 96", n)
 	}
 }
 

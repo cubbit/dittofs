@@ -24,6 +24,14 @@ import (
 type Retained struct {
 	Piece
 	By core.Version
+	// Reconcile marks a piece the metadata reconcile kept instead of
+	// dropping — a snapshot hold covers it, so it stays off every read
+	// until the hold ends, and no failed window holds it again: metadata
+	// holds content newer than it, so a window that fails over it leaves it
+	// retained, never served (RFC 1 §3.3). Only the hold's end, an offload
+	// commit under the holding cut or the tag's forget releases it — a
+	// stamp never does.
+	Reconcile bool
 }
 
 // Cover is newer content a failed record handed a part of what it superseded
@@ -160,10 +168,12 @@ func (s *retainedSet) in(seg core.SegmentID, out []Retained) []Retained {
 // extent e superseded. A retained piece is cut to its superseder's extent, so
 // it lies inside e exactly when that record superseded it, and a piece another
 // record of the same version superseded, which lies outside e, is not
-// selected.
+// selected. A reconcile-retained piece is never selected: the hold that keeps
+// it, not the record that superseded it, decides when it leaves, so no lift
+// and no failed window drops one (RFC 1 §3.3).
 func supersededBy(v core.Version, e core.Extent) func(Retained) bool {
 	return func(r Retained) bool {
-		return r.By == v && r.Extent.Off >= e.Off && r.Extent.Off+r.Extent.Len <= e.Off+e.Len
+		return !r.Reconcile && r.By == v && r.Extent.Off >= e.Off && r.Extent.Off+r.Extent.Len <= e.Off+e.Len
 	}
 }
 

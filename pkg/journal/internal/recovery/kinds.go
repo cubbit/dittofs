@@ -42,6 +42,20 @@ type OpenForget struct {
 	Segments []core.SegmentID
 }
 
+// OpenHold is one effective hold record the pass decoded: the live-mark facts
+// its header and body carried — the file and share tag the hold was raised
+// on, the cut its body named, and the version its header says the file's
+// existence had committed up to at the cut, the mark the retained-extent fold
+// replays (RFC 1 §3.11). An unhold record of the same cut with a greater
+// seq ends the mark at the fold; nothing else reads it here.
+type OpenHold struct {
+	File    core.FileID
+	Tag     core.ShareTag
+	Cut     core.SnapshotCut
+	Version core.Version
+	Seq     core.Seq
+}
+
 // ReadOnlyDrop is one record a read-only journal failed earlier in this
 // process — a seq on the directory's failed list the feed finds on disk —
 // withheld whole and owed the unsynced loss record a later open appends.
@@ -180,6 +194,26 @@ type kindResults struct {
 	// same debt from a different segment. The flags below read it; the
 	// registrations read every copy.
 	Reconciles []format.RecordHeader
+
+	// Holds holds one entry per effective hold record the pass decoded —
+	// one no other rule on the same disk already drops (effectiveAsides),
+	// whose header the walk verified — with the cut its body named. A hold
+	// record's header carries the file, the share tag and the version its
+	// existence had committed up to at the cut (RFC 1 §3.11); its body
+	// carries the cut. They are the facts the retained-extent fold replays
+	// a live mark from, and nothing else feeds them.
+	Holds []OpenHold
+
+	// HoldRecs holds one reclaim.Rec per attached copy of an effective
+	// hold or unhold record, per copy at the placement its own slot
+	// spells, like ReconcileRecs: the registration the liveness reads, so
+	// no retirement unlinks a segment whose hold record a later open would
+	// fold a live mark from — or whose unhold record it would need to keep
+	// the mark released. The tracker answers both kinds never droppable
+	// (reclaim/droptest.go's one rule), so a segment carrying one is held
+	// until the hold calls that release them land and a forget
+	// or a loss covering the record drops it from the fold first.
+	HoldRecs []reclaim.Rec
 
 	// ReconcileRecs holds one reclaim.Rec per attached reconcile record no
 	// settling record follows, per copy at the placement its own slot
@@ -350,7 +384,10 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 			case format.KindForget:
 				df = append(df, decoded{h: h})
 			case format.KindHold, format.KindUnhold, format.KindStamp:
-				dh = append(dh, decoded{sc: sc, h: h})
+				// The cut the record is for rides its body — the one fact
+				// the mark fold reads beside the header's file, tag and
+				// committed version.
+				dh = append(dh, decoded{sc: sc, h: h, b: a.Body})
 			case format.KindReconcile, format.KindReconciled:
 				// The reconcile kinds' facts are decided by their own pass
 				// over what the records carry: a reconcile record's seq
@@ -536,25 +573,95 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 		return cmp.Compare(a.Start, b.Start)
 	})
 
-	for _, d := range dh {
-		if ks.covered(d.h.Seq, d.h.Tag) {
-			// A covered record has no effect on any phase. Its body's
-			// verdict is the walk's either way — a covered record whose
-			// body rotted confines on its scan like any record of the
-			// segment — so the covered gate alone keeps the refusal off.
-			continue
+	// The hold-kind fold, by sequence number over the effective records
+	// alone — covered() dropped the rest, the failed list, a loss naming
+	// the record and a forget of its tag above it alike, and a covered
+	// play-record holds no marks: a hold record raises its file's mark
+	// for the cut its body names, at the version its header says the
+	// file's existence had committed up to at the cut (the hold mark's
+	// own definition, RFC 1 §3.11), and an unhold record of the same cut
+	// above it releases it. A stamp record prunes nothing here: it records
+	// the cut an existence commit read, and the mark's version is the hold
+	// record's own word about committed existence, so the fold keeps it —
+	// the stamp's cut is what the offer carries as a retained
+	// piece's stamp, and a stamp never ends a piece the mark keeps (RFC 1
+	// §3.3). Hold records planted through the encoders are the only
+	// writer before the hold calls land, so this fold's
+	// answer is what every later rule reads.
+	events := make([]decoded, 0, len(dl))
+	for i, d := range dh {
+		if ks.covered(d.h.Seq, d.h.Tag) || ks.failed[d.h.Seq] {
+			continue // dropped by another rule; a covered record holds no marks
 		}
-		// decision: a hold, unhold or stamp record that reached its scan
-		// verified — the walk or the catalogue read its body whole — and
-		// that no drop covers refuses the open, naming its kind and its
-		// segment, because the snapshot state those kinds record is not
-		// built and an open that served past one would serve without
-		// knowing a snapshot was held. No journal holding one may open
-		// until the holds' own rules are implemented, which is the only
-		// thing that withdraws this marker.
-		return ks, fmt.Errorf("%w: a %s record in segment %d at %d that no drop covers",
-			core.ErrNotImplemented, d.h.Kind, d.h.Segment, d.h.Offset)
+		switch d.h.Kind {
+		case format.KindHold, format.KindUnhold:
+			// The liveness of an effective hold or unhold, one registration
+			// per attached copy: the record's bytes keep its own segment
+			// held while the marks its fold spells ride it, for a retired
+			// segment's unlink would leave a hold a later open folds as live
+			// with no unhold to release it — or an unhold alone,
+			// resurrecting nothing, but costing the fold its word the same
+			// way. The tracker holds both kinds until the hold calls
+			// release them.
+			ks.HoldRecs = append(ks.HoldRecs, reclaim.Rec{
+				Kind: d.h.Kind,
+				File: d.h.File,
+				Seg:  d.h.Segment,
+				Pair: index.Numbers{Seq: d.h.Seq},
+				Seq:  d.h.Seq,
+				Tag:  d.h.Tag,
+				Loc:  segment.Location{Segment: d.h.Segment, Off: d.h.Offset, Len: d.h.Size()},
+			})
+			events = append(events, dh[i])
+		}
 	}
+	slices.SortStableFunc(events, func(a, b decoded) int { return cmp.Compare(a.h.Seq, b.h.Seq) })
+	// (the merge reads ks.Holds directly below; no secondary map is kept)
+	for _, d := range events {
+		switch d.h.Kind {
+		case format.KindHold:
+			// One entry per (file, tag, cut): the greatest seq's, so a
+			// re-issued hold of a cut replaces the first's mark. The key a
+			// hold folds by names its own file; an unhold of the cut below
+			// matches it by the tag alone, which every hold of the cut
+			// shares.
+			at := -1
+			for j, h := range ks.Holds {
+				if h.File == d.h.File && h.Tag == d.h.Tag && h.Cut == d.b.Cut {
+					at = j
+					break
+				}
+			}
+			if at < 0 {
+				ks.Holds = append(ks.Holds, OpenHold{File: d.h.File, Tag: d.h.Tag, Cut: d.b.Cut, Version: d.h.Version, Seq: d.h.Seq})
+				continue
+			}
+			if d.h.Seq > ks.Holds[at].Seq ||
+				(d.h.Seq == ks.Holds[at].Seq && d.h.Version.Compare(ks.Holds[at].Version) > 0) {
+				ks.Holds[at] = OpenHold{File: d.h.File, Tag: d.h.Tag, Cut: d.b.Cut, Version: d.h.Version, Seq: d.h.Seq}
+			}
+		case format.KindUnhold:
+			// The cut is the share's, not one file's: every mark of the
+			// cut below the unhold goes, keeping what another live cut's
+			// mark still covers (RFC 1 §3.11's Unhold rule).
+			kept := ks.Holds[:0]
+			for _, h := range ks.Holds {
+				if h.Tag == d.h.Tag && h.Cut == d.b.Cut && d.h.Seq > h.Seq {
+					continue
+				}
+				kept = append(kept, h)
+			}
+			clear(ks.Holds[len(kept):])
+			ks.Holds = kept
+		}
+	}
+	slices.SortFunc(ks.Holds, func(a, b OpenHold) int {
+		ab, bb := a.File.Bytes(), b.File.Bytes()
+		if c := bytes.Compare(ab[:], bb[:]); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Cut, b.Cut)
+	})
 	return ks, nil
 }
 

@@ -642,9 +642,9 @@ func withoutTheCloneEntry(ix *index.Index) map[string][]index.Entry {
 // directory sets aside.
 func TestCatalogReadsTheHeaderOnlyKindsAtTheirEntry(t *testing.T) {
 	// The four asides share one header seq, and the loss names it: the kinds
-	// pass refuses an open whose hold, unhold or stamp record no drop covers,
-	// so a loss covering the seq the three share is what lets this open run
-	// and read them back at all.
+	// pass drops a covered aside's every effect, so a loss covering the seq
+	// the three share is what keeps the hold from folding a mark here — the
+	// record is covered, its read-back stays the same either way.
 	aside := []raw.Record{
 		rec(10, func(r *raw.Record) { r.Loss = &raw.LossBody{Dropped: 100, Flags: 1 | 1<<8} }),
 		rec(11, func(r *raw.Record) { r.Cut = &raw.CutBody{Cut: 3}; r.Offset, r.Length = 0, 0 }), // hold

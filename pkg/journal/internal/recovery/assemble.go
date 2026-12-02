@@ -193,8 +193,11 @@ func runAssemble(_ context.Context, deps Deps, _ *reader, st *State, _ core.Jour
 	}
 	// The unsettled reconcile records register like the loss records'
 	// own: each owes the reconcile a later open reads, so no retirement
-	// unlinks its segment before the settle carries it forward.
+	// unlinks its segment before the settle carries it forward. The
+	// effective hold and unhold records register beside them: their
+	// segments stay held while the marks their fold spells ride them.
 	a.Live = append(a.Live, st.Kinds.ReconcileRecs...)
+	a.Live = append(a.Live, st.Kinds.HoldRecs...)
 	for _, rec := range st.Kinds.ForgetRecs {
 		// decision: every forget record of a tag registers against the
 		// tag's one collected snapshot, the greatest forget's holder set —
