@@ -161,12 +161,31 @@ func (in Inspector) Segments() []SegmentInfo {
 // Verify checks each file against a stable view of that file, so a write in
 // flight during the pass is never reported as a disagreement. It reads every
 // segment, so it takes a context, honoured as the package doc states.
-//
-// decision: the index-to-segments check is not built yet, so Verify answers
-// ErrNotImplemented until the pass that walks the segments and collects the
-// report lands.
 func (in Inspector) Verify(ctx context.Context) (VerifyReport, error) {
-	return VerifyReport{}, ErrNotImplemented
+	r, err := in.c.Verify(ctx)
+	if err != nil {
+		return VerifyReport{}, err
+	}
+	out := VerifyReport{
+		FootprintMismatch: r.FootprintMismatch,
+		BadFooters:        r.BadFooters,
+		Unindexed:         make([]UnindexedRecord, 0, len(r.Unindexed)),
+	}
+	for _, u := range r.Unindexed {
+		out.Unindexed = append(out.Unindexed, UnindexedRecord{
+			File:    u.File,
+			Extent:  u.Extent,
+			Version: u.Version,
+			Record:  RecordRef{Segment: u.Record.Segment, Offset: int64(u.Record.Offset)},
+		})
+	}
+	if len(r.Unsupported) > 0 {
+		out.Unsupported = make(map[FileID][]IndexEntry, len(r.Unsupported))
+	}
+	for id, es := range r.Unsupported {
+		out.Unsupported[id] = entriesFrom(es)
+	}
+	return out, nil
 }
 
 // EntryKind is what an index entry records about its extent.

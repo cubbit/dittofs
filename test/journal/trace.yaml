@@ -218,7 +218,7 @@ rfc1 / 9.4 / D / "loss events":
 rfc1 / 9.4 / D / "segment held-bytes":
   tests: [TestRFC1D_SegmentHeldBytes]
 rfc1 / 9.4 / D / "verification reports":
-  tests: [TestRFC1D_VerificationReports]
+  tests: [TestRFC1D_VerificationReports, TestRFC1D_VerificationNamesTheUnindexed]
 
 rfc28 / 4.2 / A / "corrupt, dirty":
   tests: [TestRFC28A_CorruptDirty]

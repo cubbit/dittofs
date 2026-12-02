@@ -269,6 +269,7 @@ type Core struct {
 	shares        shareLedger
 	clock         core.Clock     // the injected clock, read for the write time a dirty write carries
 	identity      core.JournalID // the journal identity the records' headers verify against
+	fs            storage.FS     // the filesystem the durability layer observes, for the inspection pass (Verify)
 	counters      *index.Counters
 	set           *segment.Set
 	pool          *segment.Pool
@@ -659,6 +660,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	}
 	c.dur = d
 	fs := d.Observe(deps.FS)
+	c.fs = fs
 
 	// The spare maker reserves every segment it allocates against the
 	// maximum: zero keeps the maker unbounded, as the core was before the

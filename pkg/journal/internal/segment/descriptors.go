@@ -500,6 +500,12 @@ func (r Ref) ReadAhead(off, n int64) error {
 	return nil
 }
 
+// Size returns the segment file's size through the reference's open
+// descriptor. It numbers no write, so it pins nothing.
+func (r Ref) Size() (int64, error) {
+	return r.e.file.Size()
+}
+
 // Truncate cuts the segment file to size through the reference's descriptor.
 // The cut is numbered as a write is, so the descriptor stays pinned until a
 // sync covers it, as for any other write through it.
