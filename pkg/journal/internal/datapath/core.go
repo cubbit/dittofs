@@ -1234,14 +1234,17 @@ func (c *Core) Durability() *durability.Durability { return c.dur }
 // layer's own read-only check, the one the headroom's and the content
 // admission's Admit ask first.
 //
-// decision: it serves only the record calls that do not yet append through
-// the datapath — MarkOffloaded, Unmark, Hold, Unhold and Stamp — so each
-// gets the refusal before its stub answers, and Release, which does append:
-// its Admit asks the same check per record, but only after the probe of the
-// offloaded bits, and a journal that cannot append must refuse the call
-// before it names what the release would have refused. Each of the stubs
-// stops asking it once its path lands, and this method goes with the last of
-// them: two gates on one append would drift apart.
+// decision: it serves the record calls whose read-only refusal must come
+// before anything else they answer. Hold, Unhold and Stamp do not append
+// through the datapath yet, so each gets the refusal before its stub answers.
+// MarkOffloaded, Unmark and Release do append, and their Admit asks the same
+// check per record, but only after their shape checks, their probes and, for
+// MarkOffloaded below half the headroom, a mark that appends nothing and
+// never reaches Admit: a journal that cannot append must refuse the call
+// before it names what the call would have refused, or sets a bit in memory.
+// Each stub stops asking it once its path lands; the method goes when no
+// call needs the refusal ahead of its own Admit, since two gates on one
+// append would drift apart.
 func (c *Core) ReadOnlyRefusal() error { return c.dur.Admit() }
 
 // Unread returns the set of records no read returned, which the repack
