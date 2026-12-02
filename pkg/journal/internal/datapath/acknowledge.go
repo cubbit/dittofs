@@ -392,6 +392,17 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		if st == segment.Ended {
 			reason = segment.ReasonEnded
 		}
+		// decision: the retirement goes through RetireIfPresent, so a segment
+		// another path retired between the look above and this call answers
+		// ErrNotInSet uncounted and the wait registered before the look
+		// takes that retirement's answer. The quiet claim is held by the
+		// segment tier's own row; this call site has none, for forcing the
+		// race here needs a hook inside Retire, between its read-only check
+		// and its claim, and the retirer's one hook there must be installed
+		// before any Retire can run beside it, which a journal whose worker
+		// already runs cannot promise. Overturned by a hook settable on a
+		// running journal, which would let a row retire the segment from the
+		// other path at exactly that point.
 		ret, rerr := c.retirer.RetireIfPresent(seg, reason)
 		switch {
 		case rerr == nil:
@@ -471,10 +482,14 @@ func (w *retiredWaits) wait(seg core.SegmentID) chan retiredAnswer {
 	return ch
 }
 
-// cancel drops the waiter ch of seg, which no longer waits.
+// cancel drops the waiter ch of seg, which no longer waits. After the close
+// there is nothing to drop: the close answered and released every waiter.
 func (w *retiredWaits) cancel(seg core.SegmentID, ch chan retiredAnswer) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.waits == nil {
+		return
+	}
 	w.waits[seg] = slices.DeleteFunc(w.waits[seg], func(c chan retiredAnswer) bool { return c == ch })
 	if len(w.waits[seg]) == 0 {
 		delete(w.waits, seg)
