@@ -307,7 +307,7 @@ func (s *Server) Start() (addr, metricsAddr net.Addr, err error) {
 	if s.d.TLS.ClientCA != "" {
 		return nil, nil, errors.New("api: the API's TLS takes no client CA")
 	}
-	tc, err := tlsconfig.ServerConfig(s.d.TLS)
+	tc, err := tlsconfig.ServerConfig(s.d.TLS, s.d.Logger, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("api: the bootstrap's TLS: %w", err)
 	}

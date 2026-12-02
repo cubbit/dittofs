@@ -1,0 +1,14 @@
+# The upgrade probe (RFC 9289 section 4.1): a NULL of the NFS program,
+# version 3, whose credential is AUTH_TLS with no body and whose verifier is
+# AUTH_NONE with no body. The transaction ID is the client's next, 1 on a
+# fresh connection.
+00000001  # XID 1
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program 100003, the NFS program
+00000003  # version 3
+00000000  # procedure 0, NULL
+00000007  # credential flavour AUTH_TLS
+00000000  # credential body: no bytes
+00000000  # verifier flavour AUTH_NONE
+00000000  # verifier body: no bytes

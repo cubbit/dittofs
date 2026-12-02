@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -19,6 +20,7 @@ var (
 	errAuthVerf    = errors.New("nfs: the verifier is refused")
 	errNotCall     = errors.New("nfs: the message is not a call")
 	errNotServed   = errors.New("nfs: the program is not served over UDP")
+	errRequireTLS  = errors.New("nfs: a call in the clear where TLS is required")
 )
 
 // decision: the two high bits of a status name a refusal's layer, since one
@@ -49,6 +51,44 @@ var (
 // section 4.7). Withdraw the view, and copy the fields out, if core ever reads
 // a header after it releases the record.
 type header struct{ rec *resources.Buf }
+
+// probeHeader is the header of the upgrade probe, a NULL call whose AUTH_TLS
+// credential the stage's ask has answered (RFC 9289 section 4.1). A type of
+// its own rather than a mark on header: the mark rides it to Route and Encode
+// all the same, and header stays one word, so handing either to core as a
+// core.Header allocates nothing.
+//
+// decision: the probe's mark is its type, not a bool on header, since a
+// second field would allocate every call the interface holds. Withdrawn by a
+// header that copies its fields out of the record (see above).
+type probeHeader struct{ header }
+
+// tlsMode is the TLS mode one connection's snapshot carries: off serves every
+// call in the clear, opportunistic adds the upgrade a probe asks for, and
+// require serves nothing in the clear but the probe (RFC 21 section 2.2).
+type tlsMode uint8
+
+const (
+	tlsOff tlsMode = iota
+	tlsOpportunistic
+	tlsRequire
+)
+
+// decision: a mode name Validate would refuse is served as off. No such
+// name reaches a stage, because a snapshot always passed Validate, and a mode
+// whose certificate failed to load never reaches one either, because that
+// load refuses New and Reconfigure first. Overturned if a snapshot can reach
+// a stage without passing Validate or its load: an unknown name would then be
+// served in the clear instead of closing the connection.
+func tlsModeOf(mode string) tlsMode {
+	switch mode {
+	case "opportunistic":
+		return tlsOpportunistic
+	case "require":
+		return tlsRequire
+	}
+	return tlsOff
+}
 
 func (h header) call() wire.Call { return wire.Call(h.rec.B) }
 
@@ -92,6 +132,9 @@ type stage struct {
 	control     *core.OpTable // RPCSEC_GSS's control procedures
 	dgram       bool          // a UDP listener's connection: a program not served is answered nothing
 	established atomic.Bool
+	mode        tlsMode
+	cfg         *tls.Config
+	readFirst   bool
 }
 
 // Decode reads the call at offset 0 in rec, the only one an RPC record holds:
@@ -101,10 +144,60 @@ type stage struct {
 // back with no error, for Route to drop, as does, on a UDP listener's
 // connection, a call to a program it does not serve. Its header's Next is 0,
 // so no other offset is asked for.
+//
+// The connection's first record, alone, may be the upgrade probe: a NULL
+// call whose credential carries AUTH_TLS (RFC 9289 section 4.1). With a
+// configuration the stage asks its connection to upgrade, and on the ask's
+// success hands core the same record under a probeHeader, whose Route admits
+// it and whose Encode writes the STARTTLS verifier. A probe the ask cannot
+// serve, none under the off mode among them, loses its mark and keeps the
+// flavour's own refusal.
 func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 	c, err := wire.ParseCall(rec.B)
 	if len(c) == 0 {
 		return nil, err
+	}
+	first := s.readFirst
+	s.readFirst = false
+	probe := first && err == nil && s.mode != tlsOff && s.conn != nil && s.cfg != nil
+	if probe {
+		if flavour, _ := c.Credential(); flavour != wire.AuthTLS || c.Procedure() != 0 {
+			probe = false
+		}
+	}
+	// decision: a call in the clear under require is closed, never answered:
+	// nothing is served before the upgrade (RFC 21 section 2.2), and a reply
+	// in the clear would tell a client its bytes were served protected when
+	// they were not. The probe alone passes, its whole purpose the upgrade.
+	// The upgrade is known from the connection itself, which only a handshake
+	// turned on: an ask whose call was refused after it was made is withdrawn
+	// and the connection reads on in plaintext, still refused here. Core
+	// counts the close of this refusal as a decode failure on TCP, though the
+	// error names the real cause, and a datagram is counted nowhere. A stage with
+	// no connection is refused the same way: the mode is wired only beside one,
+	// so a missing connection means the wiring came apart, and what it must not
+	// do then is serve.
+	// Overturned if a supported client is shown to need a denied reply before
+	// the close to report the cause (RFC 21 section 2.2).
+	if s.mode == tlsRequire && (s.conn == nil || !s.conn.TLS()) && !probe {
+		return nil, errRequireTLS
+	}
+	// decision: under the opportunistic mode client_ca authenticates only
+	// the connections whose clients asked to upgrade, since the
+	// configuration enters no handshake until one does and a client that
+	// skips the probe is served in plaintext. Overturned if an operator
+	// needs naming a client CA to mean the require mode: then such a
+	// setting refuses to load under opportunistic.
+	if probe {
+		if ask := s.conn.StartTLS(s.cfg); ask != nil {
+			probe = false
+			if s.mode == tlsRequire {
+				return nil, errRequireTLS
+			}
+		}
+	}
+	if probe {
+		return probeHeader{header{rec}}, nil
 	}
 	if errors.Is(err, wire.ErrNotCall) || s.dgram && !s.served.has(c.Program()) {
 		return header{rec: rec}, nil
@@ -119,16 +212,31 @@ func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 // holds ahead of its body (wire.AppendStatus): the status word where the
 // result begins with one, NLM's cookie ahead of it, nothing for a void
 // result; the procedure's encoder writes the rest, a successful COMPOUND's
-// status, tag and results among them.
+// status, tag and results among them. A probe's reply is the accepted
+// STARTTLS verifier alone (RFC 9289 section 4.1) when the probe is answered
+// success; a failure the error table answers it with takes the ordinary
+// reply, no verifier, so no client upgrades on a refusal (RFC 20 section 5.5).
 func (s *stage) Encode(h core.Header, st core.Status, out *resources.Buf) error {
 	hd, gh, ok := headerOf(h)
 	if !ok {
 		return fmt.Errorf("nfs: a header of another protocol")
 	}
+	_, probe := h.(probeHeader)
 	c := hd.call()
 	xid, layer := c.XID(), uint32(st)&wire.StatusCodeMask
 	switch wire.StatusLayer(uint32(st)) {
 	case wire.StatusProgram:
+		if probe && layer == 0 {
+			// The STARTTLS verifier is written only here, where the probe is
+			// answered success, the layer's status word zero: a client
+			// upgrades on that verifier alone (RFC 9289 section 4.1), so a
+			// probe the error table answers with a failure must not carry it,
+			// and it falls to the ordinary reply below, the upgrade
+			// withdrawn, both sides staying in plaintext (RFC 20 section 5.5,
+			// RFC 21 section 2.2).
+			out.B = wire.AppendAcceptedStartTLS(out.B, xid)
+			return nil
+		}
 		out.B = wire.AppendAccepted(out.B, xid, wire.AcceptSuccess)
 		out.B = wire.AppendStatusOf(out.B, c, argsOf(hd, gh), layer)
 	case wire.StatusAccept:
@@ -181,8 +289,12 @@ func argsOf(hd header, gh *gssHeader) []byte {
 // one result's head a reply that fails before or at a member writes beside
 // the members' bounds (RFC 20 section 4.7). An RPCSEC_GSS call's reply also
 // has room for the verifier the GSS stage signs it with and the transform its
-// service adds in place (RFC 20 section 4.7).
+// service adds in place (RFC 20 section 4.7). A probe's bound is the accepted
+// header with its STARTTLS verifier body (RFC 9289 section 4.1).
 func (s *stage) ReplyLen(h core.Header) int {
+	if _, ok := h.(probeHeader); ok {
+		return wire.AcceptedLen + 8
+	}
 	hd, gh, ok := headerOf(h)
 	if !ok {
 		return wire.MaxReplyHeaderLen
@@ -201,16 +313,27 @@ func (s *stage) ReplyLen(h core.Header) int {
 // the order of RFC 20 section 4.1's route row: a message that is not a call
 // is dropped, which has no RPC version to judge, and on a UDP listener's
 // connection so is a call to a program it does not serve; then the RPC
-// version, the credential and the verifier (RFC 21 section 11.1), then the program, its
-// version and, for a COMPOUND alone, its minor version (RFC 20 section 4.8, RFC
-// 21 section 2.1). A COMPOUND's request carries a new, empty State; no other
-// call's carries one. The connection's first routed call ends its handshake
-// deadline.
+// version, the credential and the verifier (RFC 21 section 11.1), then the
+// program, its version and, for a COMPOUND alone, its minor version (RFC 20
+// section 4.8, RFC 21 section 2.1). A COMPOUND's request carries a new, empty
+// State; no other call's carries one. The connection's first routed call ends
+// its handshake deadline.
+//
+// The probe is judged instead of the flavour it carries (RFC 9289 section
+// 4.1): an AUTH_TLS credential with an empty body and an empty
+// AUTH_NONE verifier, and the request it rides is served as an AUTH_NONE
+// NULL, whose row answers the accepted STARTTLS. Admission counts no
+// upgrade: the connection's own TLS state is the one thing the require
+// screen and the reply cache's key read, and a handshake alone sets it, so
+// a probe admitted here whose call core refuses afterwards has its ask
+// withdrawn and the connection keeps reading in plaintext, refused under
+// require and keyed in the clear (RFC 20 section 5.5).
 func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
 	hd, gh, ok := headerOf(h)
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: a header of another protocol", core.ErrDecode)
 	}
+	_, probe := h.(probeHeader)
 	c := hd.call()
 	if _, err := wire.ParseCall(c); errors.Is(err, wire.ErrNotCall) {
 		return nil, nil, errNotCall
@@ -225,9 +348,21 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 	if gh != nil && gh.control() {
 		return s.routeControl(gh)
 	}
-	flavour, sys, err := checkAuth(c)
-	if err != nil {
-		return nil, nil, err
+	var (
+		flavour uint32
+		sys     wire.AuthSysParms
+	)
+	if probe {
+		if err := checkProbe(c); err != nil {
+			return nil, nil, err
+		}
+		flavour = wire.AuthNone
+	} else {
+		var err error
+		flavour, sys, err = checkAuth(c)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if flavour == wire.AuthGSS && (gh == nil || gh.g == nil) {
 		// Only a data call the GSS stage verified is routed.
@@ -245,7 +380,11 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 	if compound && !s.served.minor(core.Version(minor)) {
 		return table, nil, core.ErrVersion
 	}
-	if s.conn != nil && s.established.CompareAndSwap(false, true) {
+	// The probe is not a served call: the first routed call ends the
+	// deadline of a connection that never upgraded, and an upgraded one is
+	// established at core's own handoff, where this idempotent call lands
+	// on a connection already established.
+	if !probe && s.conn != nil && s.established.CompareAndSwap(false, true) {
 		s.conn.Established()
 	}
 
@@ -351,7 +490,7 @@ func (s *stage) sequence(r *core.Request, st *State, h core.Header) {
 		return
 	}
 
-	st.SeqFirst, st.SeqKey, st.SeqOwner = true, callerKey(h), rh.record()
+	st.SeqFirst, st.SeqKey, st.SeqOwner = true, slotKey(h, s.conn), rh.record()
 
 	if s.sessions == nil {
 		return
@@ -414,6 +553,19 @@ func (s *stage) build(
 	r.Call = vfs.Call{Identity: id, Caps: callCaps(prog, vers, c.Procedure())}
 	r.Protocol = callProtocol(prog, vers)
 
+	return nil
+}
+
+// checkProbe judges the probe's own shapes: an AUTH_TLS credential whose body
+// is empty and a verifier of an empty AUTH_NONE, everything else answered as
+// the calls of a flavour not served are (RFC 9289 section 4.1).
+func checkProbe(c wire.Call) error {
+	if _, body := c.Credential(); len(body) != 0 {
+		return errAuthCred
+	}
+	if f, body := c.Verifier(); f != wire.AuthNone || len(body) != 0 {
+		return errAuthVerf
+	}
 	return nil
 }
 

@@ -418,6 +418,7 @@ var exempt = map[string]string{
 	"RoleFlush":  "a role Echo carries from its arguments, never names",
 	"Remote":     "the client's address, which a router reads; testproto's has no address rule",
 	"Local":      "the address a callback leaves from; testproto makes no callbacks",
+	"TLS":        "read by a real protocol's stage to tell a call in the clear from one over the upgrade; testproto's only asks for the upgrade, and core's own tests read it",
 }
 
 // Every exported name of core, and every method of Conn and Request, is

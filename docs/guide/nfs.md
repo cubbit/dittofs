@@ -47,7 +47,7 @@ know which option matters.
 | NFSv3, v4.0, v4.1, v4.2 | Yes | All four by default; the `adapters.nfs.versions` setting will narrow them (not settable yet) |
 | Default port | 12049 | 12049 (`adapters.nfs.port`) |
 | Kerberos (`sec=krb5`, `krb5i`, `krb5p`) | Yes | **No**: every Kerberos (RPCSEC_GSS) request is answered `AUTH_BADCRED` |
-| NFS over TLS | Yes | **No**: any `adapters.nfs.tls` mode other than `off` is refused |
+| NFS over TLS | Yes | **No** |
 | Embedded portmapper | Yes, off by default | **No** |
 | UDP (for NFSv3 lock callbacks) | Yes, off by default | **No**: NFS, MOUNT, NLM and NSM share one TCP port |
 
@@ -456,9 +456,8 @@ run `kinit alice@EXAMPLE.COM`, then mount.
 
 ## NFS over TLS
 
-> **Not available yet on this version.** Any `adapters.nfs.tls` mode other than
-> `off` is refused, and no certificate file is loaded, so NFS traffic is not
-> encrypted. Use a VPN or WireGuard tunnel to protect it.
+> **Not available yet on this version.** NFS traffic is not encrypted. Use a
+> VPN or WireGuard tunnel to protect it.
 
 NFS over TLS (RFC 9289) encrypts NFS traffic with TLS 1.3. The client opens a
 normal TCP connection, asks to upgrade, and both sides switch to TLS on the
@@ -473,7 +472,7 @@ adapters:
       cert_file: /etc/dittofs/tls/tls.crt
       key_file:  /etc/dittofs/tls/tls.key
       client_ca: /etc/dittofs/tls/ca.crt   # optional: clients must present a certificate from this CA
-      mode: opportunistic                   # opportunistic (default) | require
+      mode: opportunistic                   # off (default) | opportunistic | require
 ```
 
 - `opportunistic` upgrades clients that ask and serves the rest in plain text,
@@ -492,8 +491,7 @@ dfsctl adapter set nfs --enabled \
   --setting 'tls={"mode":"opportunistic","cert_file":"/etc/dittofs/tls/tls.crt","key_file":"/etc/dittofs/tls/tls.key"}'
 ```
 
-Today that command is refused with `unknown_key`, and any mode but `off` would
-be refused even once the setting can be written.
+Today that command is refused with `unknown_key`.
 
 TLS 1.3 is the minimum; you cannot lower it.
 

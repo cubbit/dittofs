@@ -108,8 +108,11 @@ func TestValidateRefusesNamingTheField(t *testing.T) {
 		{"nfs cert with TLS off", "TLS.CertFile", nfs(func(s *NFS) { s.TLS.CertFile = "tls.crt" })},
 		{"nfs key with TLS off", "TLS.KeyFile", nfs(func(s *NFS) { s.TLS.KeyFile = "tls.key" })},
 		{"nfs CA with TLS off", "TLS.ClientCA", nfs(func(s *NFS) { s.TLS.ClientCA = "ca.crt" })},
-		{"nfs require", "TLS.Mode", nfs(func(s *NFS) { s.TLS.Mode = "require" })},
-		{"nfs opportunistic with a certificate", "TLS.Mode", nfs(func(s *NFS) { s.TLS.Mode, s.TLS.CertFile = "opportunistic", "tls.crt" })},
+		{"nfs require", "TLS.CertFile", nfs(func(s *NFS) { s.TLS.Mode = "require" })},
+		{
+			"nfs opportunistic with a certificate", "TLS.KeyFile",
+			nfs(func(s *NFS) { s.TLS.Mode, s.TLS.CertFile = "opportunistic", "tls.crt" }),
+		},
 		{"smb zero pending", "PendingTimeout", smb(func(s *SMB) { s.PendingTimeout = 0 })},
 		{"smb recall too long", "RecallTimeout", smb(func(s *SMB) { s.RecallTimeout = 35 * time.Second })},
 		{"nfs version 2", "Versions.Min", nfs(func(s *NFS) { s.Versions.Min = "2" })},
@@ -126,16 +129,36 @@ func TestValidateRefusesNamingTheField(t *testing.T) {
 	}
 }
 
-// Validate refuses every TLS mode but off until StartTLS is added, naming
-// TLS.Mode even where a certificate and key would answer, so no node serves
-// NFS in plaintext what its settings ask to carry over TLS and no certificate
-// file is loaded; off with no file is accepted (RFC 20 sections 3.6 and 5.5).
-func TestTLSModesAreRefusedUntilStartTLS(t *testing.T) {
+// The two live TLS modes carry NFS over StartTLS, so each needs its
+// certificate and key, named by the file that is missing; with both named the
+// mode is accepted though the files point nowhere, since Validate shapes the
+// setting and never reads a file: the adapter loads them at New and at a
+// Reconfigure, refusing one it cannot load (RFC 20 sections 3.6 and 5.5).
+func TestTLSModesNeedTheirCertFiles(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		tls  TLS
+		want string
+	}{
+		{"require without a key", TLS{Mode: "require", CertFile: "cert.pem"}, "TLS.KeyFile"},
+		{
+			"opportunistic without a certificate",
+			TLS{Mode: "opportunistic", KeyFile: "key.pem"},
+			"TLS.CertFile",
+		},
+	} {
+		s := validNFS()
+		s.TLS = c.tls
+		err := s.Validate()
+		if err == nil || !strings.Contains(err.Error(), "settings: "+c.want+": ") {
+			t.Errorf("%s: Validate: %v, want an error naming %s", c.name, err, c.want)
+		}
+	}
 	for _, mode := range []string{"opportunistic", "require"} {
 		s := validNFS()
-		s.TLS = TLS{Mode: mode, CertFile: "missing.crt", KeyFile: "missing.key", ClientCA: "missing-ca.crt"}
-		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "settings: TLS.Mode: ") {
-			t.Errorf("Mode %s with a certificate and key: %v, want refused naming TLS.Mode", mode, err)
+		s.TLS = TLS{Mode: mode, CertFile: "no/such/dir/cert.pem", KeyFile: "no/such/dir/key.pem"}
+		if err := s.Validate(); err != nil {
+			t.Errorf("Mode %s with both files named: %v, want accepted, no file read here", mode, err)
 		}
 	}
 	if err := validNFS().Validate(); err != nil {

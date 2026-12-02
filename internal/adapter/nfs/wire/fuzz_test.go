@@ -221,7 +221,7 @@ func FuzzGSSCred(f *testing.F) {
 }
 
 // handClientRec reads the Adapter bytes by hand from the layout of the Adapter bytes: the
-// version byte, then a union on the kind, 2 an NFSv4 arm and 3 an NLM arm, each
+// version byte (1, or 2 with SessionTLS), then a union on the kind, 2 an NFSv4 arm and 3 an NLM arm, each
 // bound checked before the bytes it bounds, and the whole input read. It is the
 // second decoder FuzzClientRec holds the codec to, so it shares nothing with
 // wire's runtime. Its errors are the package's three; the first one found stays.
@@ -320,7 +320,7 @@ func (r *handClientRec) decode(b []byte) (rec wire.ClientRec, err error) {
 		return rec, wire.ErrRecTruncated
 	}
 
-	if b[0] != 1 {
+	if b[0] != 1 && b[0] != 2 {
 		return rec, wire.ErrRecVersion
 	}
 
@@ -347,6 +347,10 @@ func (r *handClientRec) decode(b []byte) (rec wire.ClientRec, err error) {
 			for i := 0; i < 8; i += 4 {
 				binary.BigEndian.PutUint32(n.Confirm.Verifier[i:], r.word())
 			}
+		}
+
+		if b[0] == 2 {
+			n.SessionTLS = r.present()
 		}
 
 		if r.err == nil && n.Minor > 1 {
@@ -396,12 +400,14 @@ func FuzzClientRec(f *testing.F) {
 		flipped[len(b)/2] ^= 0xff
 		f.Add(flipped)
 
-		for _, v := range []byte{0, 2} {
+		for _, v := range []byte{0, 3} {
 			other := bytes.Clone(b)
 			other[0] = v
 			f.Add(other)
 		}
 	}
+
+	f.Add(readGolden(f, "clientrec-nfs41-v1"))
 
 	for _, row := range corruptRows {
 		f.Add(row.b)
