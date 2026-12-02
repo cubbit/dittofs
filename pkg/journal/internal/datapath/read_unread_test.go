@@ -429,6 +429,52 @@ func TestARetainedOnlyUnreadRecordStillGatesItsFile(t *testing.T) {
 	}
 }
 
+// TestARetainedOnlyUnreadRecordIsRetriedAndLiftsTheGate holds that a record
+// the index names only as a retained piece is tried again like any other: a
+// plain unread record, marked by a transient EIO, whose extent the client
+// overwrites before any other access, no longer backs a held extent, yet its
+// gate must lift on the next access once the device answers — the new bytes
+// serve and a Sync succeeds.
+func TestARetainedOnlyUnreadRecordIsRetriedAndLiftsTheGate(t *testing.T) {
+	ctx := context.Background()
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	if _, err := c.WriteAt(ctx, s, f, 0, pattern(16, 2), 2); err != nil {
+		t.Fatal(err)
+	}
+	syncFiles(t, c, f)
+	old := recordOf(t, c, f, 0).Record
+	if err := seam.Schedule(kit.Failing(kit.OpRead, format.SegmentName(old.Segment), 0, syscall.EIO)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := c.ReadAt(ctx, s, f, 0, sentinels(16)); !errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("fixture: the failing read got err %v, want ErrUnreadable", err)
+	}
+	seam.SetFault(nil)
+	ref := unread.Ref{SegmentRange: core.SegmentRange{Segment: old.Segment, Off: int64(old.Offset)}, Kind: unread.Content, File: f}
+	if !c.Unread().Unread(ref) {
+		t.Fatalf("fixture: the record is not held unread")
+	}
+	// The client overwrites the extent before any access tries the record.
+	if _, err := c.WriteAt(ctx, s, f, 0, pattern(16, 3), 3); err != nil {
+		t.Fatalf("the overwrite: %v", err)
+	}
+	if len(c.Index().HeldAt(f, old)) != 0 || !c.Index().Names(f, old) {
+		t.Fatalf("fixture: the unread record is not retained only (held %d, named %v)", len(c.Index().HeldAt(f, old)), c.Index().Names(f, old))
+	}
+	p := sentinels(16)
+	if n, _, _, _, err := c.ReadAt(ctx, s, f, 0, p); err != nil || n != 16 || !bytes.Equal(p, pattern(16, 3)) {
+		t.Fatalf("ReadAt of the new bytes got n %d err %v, want them served: the retry must read the retained record", n, err)
+	}
+	if c.Unread().Gated(ref) {
+		t.Errorf("the retained-only record is still held after the access, want it cleared by the retry")
+	}
+	if _, err := c.Sync(ctx, s, f); err != nil {
+		t.Errorf("Sync got err %v, want nil once the gate lifted", err)
+	}
+}
+
 // TestACancelledRetryAnswersTheCancellation holds that a context cancelled
 // during the content retry is answered as itself, not as an unread file.
 func TestACancelledRetryAnswersTheCancellation(t *testing.T) {

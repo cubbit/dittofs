@@ -371,6 +371,18 @@ func (c *Core) contentUnread(ctx context.Context, id core.FileID, applied *core.
 				}
 			}
 		}
+		if len(pieces) == 0 {
+			// A record the index names only as a retained piece — its extent
+			// overwritten before any access tried it — is retried through
+			// those pieces: the buffered verified read clears it as for any
+			// content record, and the file's gate lifts with it.
+			for _, r := range c.index.Retained(id) {
+				if r.Record == at {
+					pieces = append(pieces, index.Placed{Extent: r.Extent, Record: r.Record, Skip: r.Skip,
+						Version: r.Version, Seq: r.Seq, Tag: r.Tag})
+				}
+			}
+		}
 		if len(pieces) > 0 {
 			bp := recordBufs.Get().(*[]byte)
 			_, _, _, _, _ = c.readRecordHeld(ctx, st, id, at, pieces, bp)
