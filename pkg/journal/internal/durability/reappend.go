@@ -100,19 +100,21 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 		if streamEnded(err) {
 			// decision: a refusal chained to a closed view or file — what
 			// the crash and the close answer, io/fs.ErrClosed, and the
-			// stream's own closed answer, core.ErrClosed — resolves the
-			// window failed rather than parking it for a later pass. The
-			// never-failed rule a header-only record keeps assumes the
-			// refusal is the spare shortage a later pass can serve, and no
-			// pass ever serves a closed view: the re-append would retry for
-			// the life of the layer, no failure mark would ever reach the
-			// file, and every Sync waiting on the window would park with it
-			// — the crash fixture's close joins those waiters and hangs.
-			// Failing here answers the waiters with the window's own sync
-			// error, the honest word for a record whose only place failed
-			// and which no new place can take. Overturned by a closed view
-			// that this layer can ever append through again, which would
-			// return those records to their re-append rule.
+			// stream's own closed answer, core.ErrClosed — settles the
+			// refused record in the ledger alone instead of parking it, and
+			// parks every other record the window holds, marking the window
+			// dead so no later pass touches any of them. The never-failed
+			// rule a header-only record keeps assumes the refusal is the
+			// spare shortage a later pass can serve, and no pass ever serves
+			// a closed view: the re-append would retry for the life of the
+			// layer, so the crashed journal's close would join every Sync
+			// waiting on the window and hang. The refused record's file is
+			// marked with the window's own sync error, so a waiter on it
+			// answers the failure; a waiter on a parked record hears the
+			// layer's own closure instead — the ceiling the marker below
+			// names. Overturned by a closed view that this layer can ever
+			// append through again, which would return those records to
+			// their re-append rule.
 			//
 			// decision: the carve stops at closed answers alone. A stopped
 			// stream's ErrStreamStopped is not one: a stop whose cause is
@@ -124,15 +126,12 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 			// a stop whose cause is a closure names it in the wrap, so the
 			// arms above already answer it.
 			//
-			// decision: the ended-view failure stops at the ledger. It
-			// marks every file owed the window's own sync error, so this
-			// layer's waiters hear the failure, and drops the records from
-			// the window, but it writes no loss record and changes no
-			// index: both would reach through the dead view — a loss
-			// record's append takes a placement on it forever, and the
-			// close of the crashed journal that follows joins the
-			// descriptor its write held. The crashed process's loss is the
-			// reopened one's to find, from the disk.
+			// decision: the settled record's failure stops at the ledger: it
+			// writes no loss record and changes no index, for both would
+			// reach through the dead view — a loss record's append takes a
+			// placement on it forever, and the close of the crashed journal
+			// that follows joins the descriptor its write held. The crashed
+			// process's loss is the reopened one's to find, from the disk.
 			//
 			// decision: the settle ends the pass at the record the closed
 			// view refused, settling it alone. The records behind it stay

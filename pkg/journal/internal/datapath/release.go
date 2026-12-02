@@ -85,19 +85,14 @@ func (c *Core) Release(ctx context.Context, s *Share, id core.FileID, extents []
 	// partial progress a refused release must never leave behind.
 	draws := make([]capacity.Draw, 0, len(pieces))
 	for range pieces {
+		// Release frees space, so only an exhausted headroom — never a
+		// below-half rule — can refuse it, and the admission answers that
+		// refusal itself: a release record is never answered not-appendable,
+		// the one answer only an Offloaded record draws.
 		draw, err := c.headroom.Admit(capacity.Release)
 		if err != nil {
 			c.refund(draws)
 			return err
-		}
-		if !draw.Append {
-			// Release frees space, so only an exhausted headroom — never a
-			// below-half rule — answers not-appendable. capacity.Release
-			// never reaches this branch today (only an Offloaded record
-			// answers not-appendable); drawn is refunded beside the
-			// refusal for the day a release class joins it.
-			c.refund(draws)
-			return &core.NoSpaceError{Limit: core.LimitHeadroom, Missing: 1, Unit: core.UnitEntries}
 		}
 		draws = append(draws, draw)
 	}
