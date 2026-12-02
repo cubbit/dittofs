@@ -272,33 +272,34 @@ func TestPassADeferralRaisedInTheGapKeepsTheSource(t *testing.T) {
 	}
 	tr.SetDeferred(src, true)
 
-	hold := p.f.seam.Hold(t, kit.OpSync, "*")
-	// A budget of one copied byte runs exactly one unit: whatever the raise
-	// in the gap keeps, the pass cannot come back for the source and hide
-	// the decision behind a second run.
-	done := p.goRepack(context.Background(), 1, src)
-	reachHold(t, hold)
-	// The pass is past the carry's snapshot — its wait is the only thing
-	// the seam can hold here — so the gap opens: the standing entry is
+	// The pass is past the carry's snapshot once its records are durable
+	// and before its repoint, so the gap opens there: the standing entry is
 	// ended by the registry's own word, its count lowered the way the
 	// emptying lowers it, and a second deferral is raised in that same
 	// gap. The pass's later end of the entry it snapshotted must refuse —
 	// the registry no longer holds it — and a refusal that lowered the
 	// count anyway would steal the raise the gap stands on.
-	if !d.EndDeferral(src, a) {
-		t.Fatal("ending the standing deferral during the gap = false, want the entry to leave")
-	}
-	tr.SetDeferred(src, false)
 	l := durability.Loss{
 		Share: copyTag, File: file, Extent: core.Extent{Off: 10 << 10, Len: 64},
 		Version: vW, Seq: seqW + 2000, Reason: core.LossStale, Deferred: true, Seg: src,
 	}
-	if _, err := d.Lose(context.Background(), l); err != nil {
-		t.Fatalf("raising the gap deferral: %v", err)
-	}
-	tr.SetDeferred(src, true)
-
-	hold.Release()
+	p.f.core.SetCutHooks(nil, nil, func(seg core.SegmentID) {
+		if seg != src {
+			return
+		}
+		if !d.EndDeferral(src, a) {
+			t.Error("ending the standing deferral during the gap = false, want the entry to leave")
+		}
+		tr.SetDeferred(src, false)
+		if _, err := d.Lose(context.Background(), l); err != nil {
+			t.Errorf("raising the gap deferral: %v", err)
+		}
+		tr.SetDeferred(src, true)
+	})
+	// A budget of one copied byte runs exactly one unit: whatever the raise
+	// in the gap keeps, the pass cannot come back for the source and hide
+	// the decision behind a second run.
+	done := p.goRepack(context.Background(), 1, src)
 	r := awaitRepack(t, done)
 	if r.err != nil {
 		t.Fatalf("Repack with a gap deferral: %v", r.err)

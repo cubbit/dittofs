@@ -86,6 +86,9 @@ type Pass struct {
 	// beforeRepoint, when set, runs once a unit's copies are durable and
 	// before it repoints them: a test seam, nil in production.
 	beforeRepoint func(core.SegmentID)
+	// afterCopies, when set, runs once a unit's copies are durable and
+	// before its carry appends anything: a test seam, nil in production.
+	afterCopies func(core.SegmentID)
 }
 
 // PassConfig carries every piece a Pass is built over, so the constructor
@@ -307,6 +310,19 @@ func (p *Pass) unit(
 		p.count(seg, res, CarryResult{})
 		return 0, 0, false, p.abandon(seg, err)
 	}
+	// The copies are durable before the carry appends anything: a deferred
+	// loss record the carry writes withholds its dropped record whole at the
+	// next open, so the kept parts of that record must already stand in
+	// these copies, whatever segments the two land in (RFC 1 section 3.3).
+	for _, cp := range res.Copies {
+		if werr := p.wait.WaitCopy(cp.Loc); werr != nil {
+			p.count(seg, res, CarryResult{})
+			return 0, 0, false, p.abandon(seg, werr)
+		}
+	}
+	if p.afterCopies != nil {
+		p.afterCopies(seg)
+	}
 	carry, err := p.cop.Carry(ctx, seg, res)
 	if err != nil {
 		// The copies Copy landed and the records Carry placed before it
@@ -321,13 +337,9 @@ func (p *Pass) unit(
 	// handed to their shares when it is retired.
 	p.count(seg, res, carry)
 	// Durability before any publish: every place this unit wrote — its
-	// copies, its carried records and the deferred loss records its carry
-	// appended — is waited for before one index entry moves.
-	for _, cp := range res.Copies {
-		if werr := p.wait.WaitCopy(cp.Loc); werr != nil {
-			return 0, 0, false, p.abandon(seg, werr)
-		}
-	}
+	// copies, waited above, its carried records and the deferred loss
+	// records its carry appended — is waited for before one index entry
+	// moves.
 	for _, cr := range carry.Carried {
 		if werr := p.wait.WaitDurable(cr.Rec.Loc); werr != nil {
 			return 0, 0, false, p.abandon(seg, werr)
@@ -606,3 +618,13 @@ func (p *Pass) abandon(seg core.SegmentID, err error) error {
 	p.sel.Done(seg)
 	return fmt.Errorf("reclaim: the unit over segment %d: %w", seg, err)
 }
+
+// SetAfterCopies installs f, run as a unit holds its copies durable and has
+// appended no carried or deferred loss record yet, so a test can crash
+// between the two. It must be installed before any pass runs.
+//
+// decision: an exported setter with no production caller, because the row
+// that crashes there plants its records through the journal package's own
+// fixtures, which cannot reach this package's test files. Overturned when
+// that row moves into this package.
+func (p *Pass) SetAfterCopies(f func(core.SegmentID)) { p.afterCopies = f }

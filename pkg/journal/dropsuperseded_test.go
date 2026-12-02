@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
@@ -254,4 +256,97 @@ func TestDropSupersededWaitsOutARepackCopy(t *testing.T) {
 	p.fs.FS = p.fixture.seam.FS()
 	_, h2 := p.open(t)
 	wantDropped(t, h2, "after a crash past the raced drop")
+}
+
+// A whole drop that leaves its segment holding nothing keeps it from every
+// retirement until its loss record is synced: the retirement worker taking
+// the segment between the cut and the loss record would unlink E with
+// nothing on disk naming its loss, and a restart would serve E0 under it.
+func TestDropSupersededHoldsItsSegmentUntilTheLoss(t *testing.T) {
+	e0 := rawRecordWrite(200, 3, 16, 0x10)
+	e := rawRecordWrite(300, 5, 48, 0x55)
+	p := plantAck(t, []raw.Record{e0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{e}, 0, []raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+	p.fault.Store(false)
+	j, h := p.open(t)
+	j.core.SetCutHooks(nil, func() {
+		// As the retirement worker would: a segment nothing holds retires.
+		if !j.core.Liveness().Held(2) {
+			if _, err := j.core.Retire(2, segment.NotHeld); err != nil {
+				t.Errorf("the worker's retirement of segment 2: %v", err)
+			}
+		}
+	}, nil)
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 48}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded of E whole = %v, %v, want it done", pending, err)
+	}
+	if err := p.fixture.seam.Crash(); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	_ = j.Close()
+	p.fs.FS = p.fixture.seam.FS()
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 16); len(missing) != 1 || bytes.Contains(got, []byte{0x10}) {
+		t.Fatalf("after the restart [0,16) read %x missing %v, want it missing and never E0 under the dropped E", got, missing)
+	}
+}
+
+// A crash at each point of a partial drop — the kept part's copy appended
+// and not yet synced, the copy synced and no loss record yet, the loss
+// record synced and the segment not yet unlinked — reopens with E's kept
+// [0,16), never E0 under it, and the last with [16,48) lost; a repeat of the
+// drop after any of them finishes it.
+func TestDropSupersededSurvivesACrashAtEachPoint(t *testing.T) {
+	for _, point := range []string{"copy appended", "copy synced", "loss synced"} {
+		t.Run(point, func(t *testing.T) {
+			p := plantDrop(t)
+			j, h := p.open(t)
+			if err := j.core.WaitSpares(t.Context()); err != nil {
+				t.Fatalf("WaitSpares: %v", err)
+			}
+			crashed := make(chan struct{})
+			crash := func() {
+				if err := p.fixture.seam.Crash(); err != nil {
+					t.Errorf("crash: %v", err)
+				}
+				close(crashed)
+			}
+			at := func(seg core.SegmentID) {
+				if seg == 2 {
+					crash()
+				}
+			}
+			switch point {
+			case "copy appended":
+				hold := p.fixture.seam.HoldFirst(t, kit.OpSync, "*")
+				go func() {
+					<-hold.Reached()
+					crash()
+					hold.Release()
+				}()
+			case "copy synced":
+				j.core.SetAfterCopies(at)
+			case "loss synced":
+				j.core.SetCutHooks(nil, nil, at)
+			}
+			_, _ = h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}) // the crash took it; its answer means nothing
+			select {
+			case <-crashed:
+			case <-time.After(time.Minute): // backstop only
+				t.Fatalf("the drop returned without reaching the %s point", point)
+			}
+			_ = j.Close()
+			p.fs.FS = p.fixture.seam.FS()
+			_, h2 := p.open(t)
+			if got, missing := readBytes(t, h2, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 16)) {
+				t.Fatalf("after a crash at %s the kept [0,16) read %x missing %v, want E's bytes and never E0's", point, got, missing)
+			}
+			if point == "loss synced" {
+				wantDropped(t, h2, "after a crash past the loss record")
+			}
+			if pending, err := h2.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
+				t.Fatalf("the repeat after a crash at %s = %v, %v, want it done", point, pending, err)
+			}
+			wantDropped(t, h2, "after the repeat")
+		})
+	}
 }

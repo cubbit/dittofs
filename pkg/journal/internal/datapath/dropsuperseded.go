@@ -9,8 +9,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
-	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
-	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // DropSuperseded drops the held extents of id that extents names whose
@@ -21,11 +19,10 @@ import (
 //
 // It works one source segment at a time, as a repack of it. Under the file's
 // append domain it cuts the parts to drop from the index, so no later copy
-// carries them; a repack of the segment then copies every live record of it
-// forward — the parts of a partly dropped record that are kept among them —
-// and makes the copies durable; only then is each dropped part's loss record
-// written, by the copy that retires the segment, which syncs it before the
-// unlink. A loss record withholds its whole record at the next open, so the
+// carries them; the repack that retires the segment then copies every live
+// record of it forward — the parts of a partly dropped record that are kept
+// among them — makes the copies durable, and only then writes each dropped
+// part's loss record and syncs it before the unlink. A loss record withholds its whole record at the next open, so the
 // kept parts must already stand in their copies: a crash before the loss
 // records leaves the copies and the whole original, the copies winning their
 // parts by sequence number, and the drop not done. Each segment gives back
@@ -131,8 +128,11 @@ func (c *Core) offloadedAt(id core.FileID, p index.Placed) bool {
 }
 
 // dropSegment runs the drop over one source segment seg: the cut under the
-// file's domain, the repack that makes the kept parts' copies durable, then
-// the loss records, deferred to the copy that retires seg. The segment is
+// file's domain, then the loss records, deferred to the repack that retires
+// seg. That one repack copies every live record of seg forward — the kept
+// parts among them — and waits those copies durable before it appends a
+// loss record (reclaim.Pass), so no loss record withholds a record whose kept
+// part stands nowhere else. The segment is
 // held against every retirement from before the cut until the loss records
 // are synced: the cut may leave it holding nothing, and an unlink before the
 // loss records would leave no record on disk naming the drop.
@@ -152,21 +152,27 @@ func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.Segment
 	if len(cut) == 0 {
 		return nil
 	}
-	if err := c.copyOut(ctx, id, seg, cut); err != nil {
-		return err
-	}
 	for _, p := range cut {
 		tag := p.Tag
 		if tag == 0 {
 			tag = owner
 		}
-		c.liveness.SetDeferred(seg, true)
-		if _, err := c.dur.Lose(ctx, durability.Loss{
+		l := durability.Loss{
 			Share: tag, File: id, Extent: p.Extent, Version: p.Version, Seq: p.Seq,
 			Reason: core.LossAcknowledged, Offloaded: p.Offloaded, Synced: true,
 			Deferred: true, Seg: seg,
-		}); err != nil {
-			c.liveness.SetDeferred(seg, false)
+		}
+		// One count per registry entry, as the acknowledgement's drop counts
+		// (deferredAlready): an entry a journal of this process left behind
+		// is counted by the open already.
+		counted := c.deferredAlready(l)
+		if !counted {
+			c.liveness.SetDeferred(seg, true)
+		}
+		if _, err := c.dur.Lose(ctx, l); err != nil {
+			if !counted {
+				c.liveness.SetDeferred(seg, false)
+			}
 			return err
 		}
 	}
@@ -215,6 +221,9 @@ func (c *Core) cutSegment(ctx context.Context, id core.FileID, seg core.SegmentI
 	}
 	unlock()
 	if wait == nil {
+		if err == nil && len(cut) > 0 && c.cutHeld != nil {
+			c.cutHeld()
+		}
 		return cut, err
 	}
 	if err := c.waitFlight(ctx, wait); err != nil {
@@ -227,66 +236,19 @@ func (c *Core) cutSegment(ctx context.Context, id core.FileID, seg core.SegmentI
 	return nil, c.withholdSources(ctx, id, pieces, c.superseded(id, extents, through)[seg], false)
 }
 
-// copyOut repacks seg until no record of the cut pieces still backs a held
-// or retained piece there: every such part is kept, and must stand in a
-// durable copy before a loss record withholds its record whole. An
-// acknowledged segment still open to appends is closed first, for a repack
-// takes only a sealed or ended one.
-//
-// decision: the copies get a repack pass of their own, waited durable,
-// before any loss record is raised, rather than riding the one pass that
-// carries the deferred loss records too. In that one pass a kept part's copy
-// and its loss record are both appended on the file's stream, copy first,
-// and only waited afterwards, so the order on disk rests on the stream
-// syncing a sealed segment before a later one — which a roll between the two
-// and a failed sync of the first would break, leaving the loss record durable
-// and the kept part gone. The cost is one more pass per segment. Overturned
-// by a pass that waits its copies durable before it appends its deferred
-// loss records.
-func (c *Core) copyOut(ctx context.Context, id core.FileID, seg core.SegmentID, cut []index.Piece) error {
-	for range 3 {
-		if !c.backsKept(id, cut) {
-			return nil
-		}
-		st, err := c.set.State(seg)
-		if err != nil {
-			return err
-		}
-		if st == segment.Active {
-			if err := c.closeAcked(seg); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := c.pool.WaitReserveSpare(ctx); err != nil {
-			return err
-		}
-		if _, err := c.Repack(ctx, c.set.Cap(), reclaim.Scope{Segments: []core.SegmentID{seg}}); err != nil {
-			return err
-		}
-	}
-	if c.backsKept(id, cut) {
-		return fmt.Errorf("journal: the drop could not copy the kept parts out of segment %d", seg)
-	}
-	return nil
-}
-
-// backsKept reports whether a record one of cut was clipped from still backs
-// a held or retained piece of id in its own segment.
-func (c *Core) backsKept(id core.FileID, cut []index.Piece) bool {
-	retained := c.index.Retained(id)
-	for _, p := range cut {
-		if len(c.index.HeldAt(id, p.Record)) > 0 ||
-			slices.ContainsFunc(retained, func(r index.Retained) bool { return r.Record == p.Record }) {
-			return true
-		}
-	}
-	return false
-}
-
 // sortExtents orders es by offset, for an answer that reads the same whatever
 // order the segments were visited in.
 func sortExtents(es []core.Extent) []core.Extent {
 	slices.SortFunc(es, func(a, b core.Extent) int { return cmp.Compare(a.Off, b.Off) })
 	return es
 }
+
+// SetAfterCopies installs f, run as a repack unit holds its copies durable
+// and has appended no loss record yet, so a test can crash a drop there. It
+// must be installed before any drop or pass runs.
+//
+// decision: an exported setter with no production caller, because the row
+// that crashes there plants its records through the journal package's own
+// fixtures, which cannot reach this package's test files. Overturned when
+// that row moves into this package.
+func (c *Core) SetAfterCopies(f func(core.SegmentID)) { c.repack.SetAfterCopies(f) }
