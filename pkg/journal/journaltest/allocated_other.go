@@ -9,3 +9,13 @@ import "errors"
 func allocated(dir string) (int64, error) {
 	return 0, errors.New("allocated storage is read on unix only")
 }
+
+// allocatedLargest is not implemented where allocated is not.
+func allocatedLargest(dir string) (int64, int64, error) {
+	return 0, 0, errors.New("allocated storage is read on unix only")
+}
+
+// blockSize is not implemented where allocated is not.
+func blockSize(dir string) (int64, error) {
+	return 0, errors.New("the block size is read on unix only")
+}

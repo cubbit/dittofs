@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -612,7 +613,8 @@ func TestRFC1B_NoDeadlockRecorded(t *testing.T) {
 	// did counts, per kind, the calls that completed: the ones that
 	// changed something and the ones a limit refused naming a real state —
 	// a NoSpace refusal is a completed answer, not a hollow call. Fills
-	// refused for staleness are counted apart from the ones that landed.
+	// refused (for staleness or for want of a spare) are counted apart from
+	// the ones that landed.
 	var did struct {
 		writes, reads, fills  atomic.Int64
 		truncates, deallocs   atomic.Int64
@@ -631,10 +633,18 @@ func TestRFC1B_NoDeadlockRecorded(t *testing.T) {
 
 	var wg sync.WaitGroup
 	start := make(chan struct{})
-	// Each worker's source is seeded from a fixed constant and its index, so
-	// a failure replays with the same choices.
-	const seedBase = 0x8115eed
-	t.Logf("workers' random seed base %#x", seedBase)
+	// Each worker's source is seeded from a fixed base and its index, so a
+	// failure replays with the same choices. DITTOFS_LOCKORDER_SEED overrides
+	// the base, so a failure seen in CI replays by rerunning the test there.
+	seedBase := uint64(0x8115eed)
+	if v := os.Getenv("DITTOFS_LOCKORDER_SEED"); v != "" {
+		n, err := strconv.ParseUint(v, 0, 64)
+		if err != nil {
+			t.Fatalf("DITTOFS_LOCKORDER_SEED: %v", err)
+		}
+		seedBase = n
+	}
+	t.Logf("workers' random seed base %#x (override with DITTOFS_LOCKORDER_SEED)", seedBase)
 	var workers uint64
 	worker := func(name string, fn func(r *rand.Rand)) {
 		wg.Add(1)
@@ -706,9 +716,14 @@ func TestRFC1B_NoDeadlockRecorded(t *testing.T) {
 	// of its fills lands or its tries run out: a fill refused for
 	// staleness races a writer, its refusal is tolerated and counted
 	// apart, and the end of the run can still require a landed fill and
-	// name how many were refused instead. A Draw that fails ends the
-	// round and is reported: the limit stays far above the run's draws,
-	// so a refusal there is the surprise the error path names.
+	// name how many were refused instead. A fill rolls its content through
+	// the spare pool as a write does, so one refused for a spare is a
+	// completed answer naming a real state — counted with the stale ones
+	// rather than failing the run. This fixture's shares are unlimited, so
+	// the spare limit is the only one that can refuse a fill here: any
+	// other limit names a surprise, reported like one instead. A Draw that
+	// fails ends the round and is reported: the limit stays far above the
+	// run's draws, so a refusal there is the surprise the error path names.
 	worker("filler", func(r *rand.Rand) {
 		for tries := 0; tries < 8; tries++ {
 			i := int(r.IntN(4))
@@ -721,12 +736,15 @@ func TestRFC1B_NoDeadlockRecorded(t *testing.T) {
 			p := pattern(byte(i+16), chunk)
 			asOf := c.Index().AsOf(f)
 			err = c.Fill(ctx, s, f, int64(r.IntN(16))*chunk, p, asOf, v)
+			var ns *core.NoSpaceError
 			switch {
 			case err == nil:
 				did.fills.Add(1)
 				return
 			case errors.Is(err, core.ErrStaleFill):
 				did.refusedFills.Add(1) // written since the asOf was read: retry
+			case errors.As(err, &ns) && ns.Limit == core.LimitSpare:
+				did.refusedFills.Add(1) // no spare ready for the roll: a completed answer, not a fill that landed
 			default:
 				reportErr("Fill", err)
 				return
@@ -779,11 +797,15 @@ func TestRFC1B_NoDeadlockRecorded(t *testing.T) {
 
 	// Every kind must have completed something, and a fill must have
 	// landed: a run whose every call found nothing to do, or whose filler
-	// never got past a racing writer, cannot pass.
+	// never got past a racing writer, cannot pass. A fill refused by
+	// staleness or a limit is not a hollow round, so its count is named
+	// beside the refusal rather than checked.
+	if did.fills.Load() <= 0 {
+		t.Errorf("no landed fill in the run of %d rounds per worker (%d refused): the run would pass hollow", rounds, did.refusedFills.Load())
+	}
 	for kind, n := range map[string]int64{
 		"a landed write":      did.writes.Load(),
 		"a completed read":    did.reads.Load(),
-		"a landed fill":       did.fills.Load(),
 		"a landed truncate":   did.truncates.Load(),
 		"a landed deallocate": did.deallocs.Load(),
 		"a landed delete":     did.deletes.Load(),

@@ -1,14 +1,18 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // Handle is what a step calls on one share of the journal: the calls of
@@ -76,6 +80,32 @@ type Target interface {
 	SyncMarks() []journal.SyncMark
 	// Floor returns the floor the journal open now was opened with.
 	Floor() journal.Version
+	// Losses returns the loss events the journal holds, oldest first, as
+	// Stats reports them: reading them takes none away.
+	Losses() []journal.LossEvent
+	// ReadOnly reports whether the journal has turned read-only and, when it
+	// has, every held or retained entry of its index, each with whether its
+	// record is synced: one no failure can take.
+	ReadOnly() (bool, []IndexPiece)
+	// FailWindow arms the segment of the newest write held to fail its next
+	// fsync and serve its durable image, so the window that fsync closes
+	// fails whole rather than being re-appended. It returns false, arming
+	// nothing, when no write is held. The arm fails the next fsync a Sync
+	// asks of that segment, once; a crash or reopen disarms it, and a new
+	// arm replaces it.
+	FailWindow() bool
+	// FailWrite arms the segment of the newest write held against the next
+	// write a share's handle makes to it, torn after n bytes of the segment
+	// file, which fails with the device's error. It returns false, arming
+	// nothing, when no write is held. A crash or reopen disarms it, and a new
+	// arm replaces it, a window's included.
+	FailWrite(n int) bool
+	// WriteFaulted returns, and forgets, whether the armed write fault fired
+	// on a write since it was last asked.
+	WriteFaulted() bool
+	// Advance moves the journal's clock n sync bounds forward and returns
+	// once the journal's goroutines have stopped moving.
+	Advance(n int)
 }
 
 // ReopenError is a journal that did not open again after a crash or a clean
@@ -150,6 +180,25 @@ type Run struct {
 	// first: what a marks_recorded step records.
 	synced [2][]journal.SyncMark
 
+	// armed is whether a fail_window step armed a window no loss has shown
+	// the failure of yet, so the target's losses are read after each step. Only
+	// a restart clears it: later steps read the losses of a window that has
+	// failed already, and find none new.
+	armed bool
+	// torn is whether a torn_write step armed a write fault no write has
+	// fired yet: a write then asks the target whether it did.
+	torn bool
+	// faulted is whether a fail_window or torn_write step armed a fault since
+	// the last restart: only two failures in a row turn the journal
+	// read-only, so the run asks the target about it only then.
+	faulted bool
+	// readOnlyBound caps how long a step waits for a read-only journal to
+	// report every record it fails; zero is readOnlyWait.
+	readOnlyBound time.Duration
+	// lost is the highest sequence number of a loss event the run has taken
+	// from the target.
+	lost uint64
+
 	// note is what the last step's read-back call answered, in counts.
 	note string
 }
@@ -173,10 +222,11 @@ var errStop = errors.New("model: the step failed inside the offload callback")
 // cannot follow, a stubError when a journal call it made is not written yet,
 // or the target's own error.
 //
-// decision: a sequence injects no storage fault but its crashes, so a sync
-// never fails and no loss is ever recorded, and the model takes any Sync
-// error as a divergence. Failed sync windows and losses are checked by the
-// conformance tests that own them, each against its fault.
+// A sequence injects no storage fault but its crashes, the one window failure
+// a fail_window step arms and the one write a torn_write step arms, so a Sync
+// fails only to report that window, a loss is recorded only for it and a write
+// fails only with the device's error: the model takes any other Sync error or
+// write error as a divergence, and any other loss as one it has no rule for.
 func runSteps(ctx context.Context, tgt Target, steps []Step) (int, error) {
 	n, _, err := runCounting(ctx, tgt, steps)
 	return n, err
@@ -199,6 +249,9 @@ type idle struct {
 	// marks are the marks_recorded steps that found no sync to take marks
 	// from.
 	marks int
+	// windows are the fail_window and torn_write steps that found no write to
+	// arm behind.
+	windows int
 }
 
 // runCounting is runSteps that also counts the steps that did nothing.
@@ -271,10 +324,26 @@ func runMode(ctx context.Context, tgt Target, steps []Step, dataPath bool) (ran 
 // when a lagging figure is seen in the field.
 func (r *Run) sync(i int, id journal.FileID) error {
 	marks, err := r.share(i).Sync(r.ctx, id)
+	// The window this sync failed is known from its losses, before its answer
+	// is judged: the sync that reaches the armed fsync is the one that reports
+	// the failure, and a file the window held but the call did not name is
+	// reported by a later one.
+	if mis := r.drain(); mis != nil {
+		return mis
+	}
 	if err := r.m.Sync(tagOf(i), []journal.FileID{id}, err); err != nil {
 		return err
 	}
-	if err != nil || len(marks) == 0 {
+	if err != nil {
+		r.note = "sync failed"
+		// A failed sync returns no marks, since a mark would prove records the
+		// sync lost, and moves nothing the run keeps of them.
+		if len(marks) > 0 {
+			return r.m.mismatch("sync", id, "failed with %v and returned marks %+v: a failure returns none, since a mark would prove records the sync lost", err, marks)
+		}
+		return nil
+	}
+	if len(marks) == 0 {
 		return nil
 	}
 	for k := 1; k < len(marks); k++ {
@@ -291,6 +360,25 @@ func (r *Run) sync(i int, id journal.FileID) error {
 	}
 	r.synced = [2][]journal.SyncMark{marks, r.synced[0]}
 	return nil
+}
+
+// write writes p at off of file id through h and applies the answer to the
+// model: a write the armed fault tore is the tear's to decide.
+func (r *Run) write(h Handle, tag journal.ShareTag, id journal.FileID, off int64, p []byte, mtime int64) error {
+	v, err := h.WriteAt(r.ctx, id, off, p, mtime)
+	if mis := r.spent(); mis != nil {
+		return mis
+	}
+	if r.torn && r.tgt.WriteFaulted() {
+		r.torn = false
+		// A tear keeping the whole call's bytes leaves the write whole and
+		// reported done, which the write's own rules decide.
+		if err != nil {
+			r.note = "torn"
+			return r.m.WriteTorn(tag, id, len(p), err)
+		}
+	}
+	return r.m.WriteAt(tag, id, off, p, mtime, v, err)
 }
 
 // spent hands the model the versions the target's retried attempts spent, so
@@ -332,7 +420,8 @@ func payload(s Step) []byte {
 func (r *Run) Issued() journal.Version { return r.m.Issued() }
 
 // Note returns what the last Step's read-back call answered, as counts such as
-// "changes=3", or "" for a step that reads nothing back.
+// "changes=3", "torn" for a write the armed fault tore and "sync failed" for a
+// Sync that returned an error, or "" for a step that reads nothing back.
 func (r *Run) Note() string { return r.note }
 
 // Skipped reports whether the last Step did nothing: a fill below a release,
@@ -349,8 +438,85 @@ func (r *Run) Step(s Step) error {
 		return err
 	}
 	err := r.step(s)
+	if err == nil {
+		err = r.settleReadOnly()
+	}
+	if err == nil {
+		err = r.drain()
+	}
 	r.skipped = r.idle != before
 	return err
+}
+
+// readOnlyWait is how long a step waits, by default, for a read-only journal
+// to report every record it fails: far above the microseconds the passes take,
+// so only a record whose loss never comes reaches it.
+const readOnlyWait = 5 * time.Second
+
+// settleReadOnly waits, once the journal is read-only, until it has failed
+// and reported every record its streams had not synced, applying each loss
+// as it comes. A read-only journal fails each stream's unsynced records on
+// that stream's worker, after the call that met the failure returned, and
+// drops each from the index before it publishes the loss (RFC 1 sections 3.8
+// and 5.4), so a read in between shows bytes gone that no loss explains yet.
+// The wait ends when no index entry lies past its segment's synced point and
+// every byte the model holds of an unsynced record is still in the index; a
+// record whose loss never comes fails the step, named.
+//
+// The bound is the assertion: no event says the last loss is published, so
+// the condition is polled, and its expiry is the failure.
+func (r *Run) settleReadOnly() error {
+	if !r.faulted {
+		return nil
+	}
+	ro, pieces := r.tgt.ReadOnly()
+	if !ro {
+		return nil
+	}
+	// A read-only journal reports losses for every stream from now on.
+	r.armed = true
+	bound := cmp.Or(r.readOnlyBound, readOnlyWait)
+	deadline := time.Now().Add(bound)
+	for {
+		if mis := r.drain(); mis != nil {
+			return mis
+		}
+		owed := r.m.readOnlyOwed(pieces)
+		if owed == "" {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return r.m.mismatch("read-only", journal.FileID{}, "%s, %v after the journal turned read-only: a read-only journal fails every record no sync covered and reports each lost", owed, bound)
+		}
+		time.Sleep(time.Millisecond)
+		_, pieces = r.tgt.ReadOnly()
+	}
+}
+
+// drain takes the losses the target reported since the last step and applies
+// them to the model, from the sync that reached its segment's fsync: the fsync
+// that seals the segment when a write rolls it passes, so no write fails a
+// window. It reads them only while a window is armed, since no other step
+// loses a record.
+func (r *Run) drain() error {
+	if !r.armed {
+		return nil
+	}
+	events := r.tgt.Losses()
+	slices.SortFunc(events, func(a, b journal.LossEvent) int { return cmp.Compare(a.SeqNum, b.SeqNum) })
+	for _, ev := range events {
+		if ev.SeqNum <= r.lost {
+			continue
+		}
+		r.lost = ev.SeqNum
+		if ev.AtOpen {
+			continue
+		}
+		if err := r.m.Lose(ev); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Run) step(s Step) error {
@@ -359,15 +525,45 @@ func (r *Run) step(s Step) error {
 
 	switch s.Op {
 	case OpWrite:
-		p := payload(s)
-		v, err := h.WriteAt(ctx, id, s.Off, p, int64(s.Byte))
-		if mis := r.spent(); mis != nil {
-			return mis
+		return r.write(h, tag, id, s.Off, payload(s), int64(s.Byte))
+
+	case OpTornWrite:
+		// decision: arming with no write held does nothing, as a window's
+		// arm does: there is no segment to name.
+		if !r.tgt.FailWrite(int(s.Off)) {
+			r.idle.windows++
+			return nil
 		}
-		return m.WriteAt(tag, id, s.Off, p, int64(s.Byte), v, err)
+		r.torn, r.faulted = true, true
+		return nil
+
+	case OpAdvance:
+		// decision: the advance claims no durability. The timer's sync may
+		// make records durable that no Sync covered, and the model already
+		// allows each unsynced record to survive a crash or to be lost, which
+		// the comparison after the crash narrows by what the journal serves,
+		// so the model decides nothing here. The sync's marks reach the
+		// caller only through SyncMarks, which the run reads against the marks
+		// of its own Syncs as held at least as far, and the run records only
+		// the marks a Sync answered. Require the timer's records durable once
+		// the marks of SyncMarks are mapped to the records they cover.
+		r.tgt.Advance(int(s.Off))
+		return nil
 
 	case OpSync:
 		return r.sync(s.Share, id)
+
+	case OpFailWindow:
+		// decision: arming with no write held does nothing, whatever the
+		// journal would do, so a sequence the fuzzer or the shrinker builds
+		// can never ask for an arm that has no segment to name. Overturned
+		// by a journal that can fail a window no write opened.
+		if !r.tgt.FailWindow() {
+			r.idle.windows++
+			return nil
+		}
+		r.armed, r.faulted = true, true
+		return nil
 
 	case OpMarksRecorded:
 		var marks []journal.SyncMark
@@ -485,6 +681,25 @@ func (r *Run) step(s Step) error {
 	case OpRepack:
 		err := r.tgt.Repack(ctx)
 		r.s.seen("Repack", err)
+		// A pass that re-appends a record is refused once the journal is
+		// read-only. Which records a pass moves is the journal's to see, not
+		// the caller's, so the model requires no refusal.
+		if m.refusedReadOnly(err) {
+			return nil
+		}
+		// decision: a pass may also answer with the stream's stop itself, as
+		// reclaim's abandoned unit wraps it, when the sync of its own copies is
+		// the failure that stops a stream and so turns the journal read-only:
+		// the pass loses its progress and itself changes nothing a reader sees. The
+		// stop is the entry, so the journal is read-only from then on, as on a
+		// refusal — except a stop whose cause chains fs.ErrClosed, the
+		// journal's own closing, which enters no read-only state and so enters
+		// none here. Overturned if a pass can answer the stop of a journal
+		// that is not read-only, which is that closing cause alone.
+		if errors.Is(err, segment.ErrStreamStopped) && !errors.Is(err, fs.ErrClosed) {
+			m.readOnly = true
+			return nil
+		}
 		if err != nil {
 			return m.mismatch("repack", journal.FileID{}, "returned %v", err)
 		}
@@ -548,6 +763,15 @@ func (r *Run) step(s Step) error {
 		if errors.As(err, &ns) {
 			// The headroom is spent: the tag stays whole, as the journal says.
 			r.idle.forgets++
+			return nil
+		}
+		// A forget appends its record, so the journal refuses it as
+		// read-only, and the tag stays whole. A tag with no file, no record
+		// byte in any segment and no deferred loss appends none and is
+		// answered nil; whether a segment still carries the tag's records is
+		// the journal's to see, not the caller's, so the model requires no
+		// refusal.
+		if m.refusedReadOnly(err) {
 			return nil
 		}
 		if err != nil {
@@ -684,12 +908,7 @@ func (r *Run) offload(s Step, h Handle) error {
 			return fail(err)
 		}
 		if s.Pick&1 != 0 && s.Len > 0 {
-			p := payload(s)
-			v, err := h.WriteAt(ctx, id, s.Off, p, int64(s.Byte))
-			if mis := r.spent(); mis != nil { // as OpWrite does
-				return fail(mis)
-			}
-			if err := m.WriteAt(tag, id, s.Off, p, int64(s.Byte), v, err); err != nil {
+			if err := r.write(h, tag, id, s.Off, payload(s), int64(s.Byte)); err != nil {
 				return fail(err)
 			}
 		}
@@ -805,6 +1024,12 @@ func (r *Run) restart(s Step) error {
 	case err != nil:
 		return fmt.Errorf("model: %s: %w", s.Op, err)
 	}
+	// A restart disarms the window and starts the journal's loss events over:
+	// the ones it holds now were found at open, and are none of the run's.
+	r.armed, r.torn, r.faulted, r.lost = false, false, false, 0
+	for _, ev := range r.tgt.Losses() {
+		r.lost = max(r.lost, ev.SeqNum)
+	}
 	return m.Reopen(r.tgt.Floor())
 }
 
@@ -821,7 +1046,9 @@ func sortedIDs(m *Model) []journal.FileID {
 func uncertainAt(f *file) int {
 	n := 0
 	for _, r := range f.recs {
-		if !r.durable || crashMayDropMarker(r) {
+		// A dropped record never becomes durable and a crash deletes it, so it
+		// leaves nothing uncertain.
+		if !r.dropped && (!r.durable || crashMayDropMarker(r)) {
 			n++
 		}
 	}

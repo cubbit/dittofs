@@ -389,10 +389,13 @@ func (h *Handle) Files() iter.Seq[FileID] {
 	return slices.Values(h.j.core.Files(h.s))
 }
 
-// DirtyFiles yields the share's files holding an extent whose offloaded bit is
-// unset, each with the write time of its oldest dirty byte. It is served from
-// a list the journal maintains, costs O(dirty files), and neither walks the
-// placement index nor reads a record. The order is unspecified.
+// DirtyFiles yields the share's files holding a held or retained extent whose
+// offloaded bit is unset — retained too: bytes a later write superseded stay
+// listed until the durability worker lifts them, which can land after the
+// remover that superseded them has returned — each with the write time of its
+// oldest dirty byte. It is served from a list the journal maintains, costs
+// O(dirty files), and neither walks the placement index nor reads a record.
+// The order is unspecified.
 //
 // The iteration runs over a copy taken when DirtyFiles is called, so a caller
 // may write or release while ranging and sees none of it. A file whose write

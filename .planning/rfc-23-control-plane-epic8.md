@@ -112,7 +112,7 @@ and title and not copied.
 | rule 3, observability follows RFC 25 | none | no series and no condition; the rows read the API's answers and the client's mount result |
 | rule 4, profiling | none | the server is a child process; E7's fixture checks it exits 0 at stop, and the in-process leak check has nothing to watch; T8.2's node runs under `nodetest`'s watch as E7's T7.4 does |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | T8.2, T8.6a, T8.6b, T8.8 | each row asserts at the consumer: the kernel client's mount and the CLI process's exit, never a record |
-| rule 6, known failures shrink ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T8.2, T8.6a, T8.6b, T8.8, T8.9 | `e2e` keeps no `known.yaml`, so each e2e row lands green or not at all (D1); `pjdfstest`'s `test/posix/known.yaml` is rewritten for v2 in T8.9, each entry naming its owner's issue |
+| rule 6, known failures shrink ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T8.2, T8.6a, T8.6b, T8.8, T8.9 | `e2e` keeps no `known.yaml`, so each e2e row lands green or not at all (D1); `pjdfstest`'s `test/posix/known.yaml` is rewritten for v2 in T8.9, each entry naming the issue that fixes it |
 | rule 7, v2 ignores v1 | T8.1, T8.4 | the helpers are written against epic 4's client, not lifted from E1's deleted package; the scripts call the new CLI's nouns |
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T8.6a, T8.6b, T8.8 | every refusal and admission is a Linux kernel client's mount (`mount -t nfs`), Kerberos against a real KDC |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T8.2, T8.5, T8.6a, T8.6b | `tests.yml`'s filter keeps its `decision:` marker, narrowed to the cells still skipped (D2); `fixture.Unserved`'s `decision:` narrowed to the refusals left; D6's choice of where an NFS refusal shows carries a `decision:` at the row, NFSv3's in T8.6a and NFSv4's in T8.6b |
@@ -159,7 +159,7 @@ it, in the part this epic owns.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R10 | The setup that drives v1's `dfsctl` and configuration is rebuilt on the new CLI: `test/harness/env.sh`'s `stack_dev_user` and `test/scenarios`. Of the rest D9 names, `test/posix/setup-posix.sh` no longer exists (`pjdfstest` starts its server through epic 7's fixture), and the SMB-conformance bootstrap is RFC 22's plan's epic 15's (§1.2) | MUST | RFC 23 plan D9, §5 epic 8 | T8.4 |
-| R11 | The filter's entries D2 gives this epic are removed on `feat/storage-v2`, each cell running against the new server: `e2e` (its `second-user` option, then the suite's own cell), `e2e/kerberos`, `pjdfstest`, `fio-verify`, `bench-smoke` and `clients` (withdrawn to the ledger, §1.2) | MUST | RFC 23 plan D9, §5 epic 8; D2 | T8.2, T8.6a, T8.8, T8.9; `clients`, the ledger (§1.2) |
+| R11 | The filter's entries D2 gives this epic are removed on `feat/storage-v2`, each cell running against the new server: `e2e` (its `second-user` option, then the suite's own cell), `e2e/kerberos`, `pjdfstest`, `fio-verify`, `bench-smoke` and `clients` (withdrawn to the ledger, §1.2) | MUST | RFC 23 plan D9, §5 epic 8; D2 | T8.2, T8.6a, T8.8, T8.9; `fio-verify`, T8.10; `clients`, the ledger (§1.2) |
 
 ## 4. Decisions this epic takes
 
@@ -191,8 +191,8 @@ it, in the part this epic owns.
     `test/e2e`, unless a protocol plan's row lands first, and `e2e/kerberos` with T8.8 unless a
     protocol plan's Kerberos row lands first;
     `e2e/cross-protocol` is the protocol plans';
-  - of the suites no protocol plan claims, this epic removes `pjdfstest`, `fio-verify` and
-    `bench-smoke` (T8.9). `clients` mounts over SMB, so its entry goes with SMB to RFC 22's plan's
+  - of the suites no protocol plan claims, this epic removes `pjdfstest` and `bench-smoke`
+    (T8.9) and `fio-verify` (T8.10). `clients` mounts over SMB, so its entry goes with SMB to RFC 22's plan's
     epic 15 (§1.2); on the branch, which runs no nightly tier, `clients` runs only its Linux cell,
     so `clients/windows` and `clients/macos` need no skip of their own and stay develop's nightly
     cells.
@@ -460,13 +460,15 @@ test/posix/known.yaml                     T8.9  rewritten for v2
 
 **Subtask T8.9 estimate: 1.5 man-days.**
 
-- **Track:** the team. **Depends on:** T8.5. S3 for NFS for `pjdfstest` and `fio-verify`, and the
-  data path each suite exercises.
-- **Covers:** R11 (`pjdfstest`, `fio-verify`, `bench-smoke`), on the `badger` profile; their
-  `badger-s3` cells are T8.10's; `clients` is the SMB fixture and `clients` row's (§1.2).
+- **Track:** the team. **Depends on:** T8.5. S3 for NFSv3 for `pjdfstest`, and the
+  data path it exercises.
+- **Covers:** R11 (`pjdfstest`, `bench-smoke`), on the `badger` profile over NFSv3; `pjdfstest`'s
+  `badger-s3` cells are T8.10's, and its NFSv4 cells wait on what T8.6b waits on; `fio-verify`
+  is T8.10's whole, since its one fixture is `badger-s3` over NFSv4.1; `clients` is the SMB
+  fixture and `clients` row's (§1.2).
 - **Deliverables:** `tests.yml`: each entry out of the filter once its `badger` cell passes against
-  the new server; `test/posix/known.yaml` rewritten for v2, each entry naming the issue of the epic
-  that fixes it in RFC 17's, RFC 21's or RFC 22's plan.
+  the new server; `test/posix/known.yaml` rewritten for v2, each entry naming the issue
+  that fixes it, a `wontfix` entry excepted.
 - **Acceptance criteria:**
   - Each cell is green on `develop` on the `badger` profile, `pjdfstest` at its rewritten
     known failures.
@@ -485,7 +487,8 @@ test/posix/known.yaml                     T8.9  rewritten for v2
 - **Deliverables:** `fixture.Unserved`'s refusal of the `badger-s3` profile withdrawn: `dt` seeds a
   remote store through the API (`store create` against the S3 endpoint `dt services` starts) and
   binds the fixture's shares to it; T8.5's, T8.6a's, T8.6b's and T8.9's scenarios run on that
-  profile, the `pjdfstest` and `fio-verify` cells on `badger-s3` out of the filter. The
+  profile, the `pjdfstest` and `fio-verify` cells on `badger-s3` out of the filter, `fio-verify`'s once the
+  node serves NFSv4.1 too. The
   `decision:` marker narrowed to what is left.
 - **Acceptance criteria:**
   - A fixture on `badger-s3` serving NFS starts with its remote store seeded through the API, and
@@ -564,6 +567,9 @@ A suggestion only: one pull request per subtask works as well.
 - T8.9's burn-down is sized blind: `pjdfstest`'s v2 failures are unknown until the data path serves.
   The estimate covers the rewrite of the known file and the filter change, not fixing what it
   lists.
+- **`fio-verify` moves from T8.9 to T8.10 (2026-12-01).** Its one fixture is `badger-s3` over
+  NFSv4.1, so no `badger` cell of it exists for T8.9 to turn on. T8.9 turns on `pjdfstest` on
+  `badger` over NFSv3, the one version the node serves, and `bench-smoke`. No estimate moves.
 - **The `badger-s3` profile moves to v1.1 (2026-11-30).** RFC 8's second part, which a remote store
   seeded through the API needs, ships in v1.1, while T8.5's, T8.6a's, T8.6b's and T8.9's NFS rows
   are v1.0's.

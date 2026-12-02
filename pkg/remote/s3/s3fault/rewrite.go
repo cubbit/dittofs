@@ -131,8 +131,9 @@ func (h *holdNewKeys) after(resp *http.Response) (*http.Response, error) {
 // it, and an Error entry for it is added to the service's reply. Rewriting
 // the reply alone would report refused a key the service deleted; dropping
 // the key without an entry would send a reply no service sends with Quiet
-// false. The request's signature no longer matches, which holds only for a
-// service that checks none, as LocalStack does not.
+// false. The request New sends no longer matches its signature, which holds
+// only for a service that checks none, as LocalStack does not; Target.New
+// signs it again.
 //
 // decision: a batch of key alone is not sent, since no batch would be left,
 // and is answered 200 with a DeleteResult holding only key's Error entry,

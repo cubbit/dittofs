@@ -353,7 +353,8 @@ files() {
 # post NIGHT: posts NIGHT's summary by the rules above, in the thread of the day that slack-day,
 # beside the nights, keeps. score.py's NIGHT/alert says new, same or clear; alert-open, beside the
 # nights, stays from a night with a new flag or failure, or with any while no alert is open, to the
-# next night with neither.
+# next night with neither. known, which finish writes for a night that exits 3, replies in the
+# day's thread without a broadcast and leaves alert-open as it stands.
 post() {
     local work text broadcast=no open="" ts
     work="$(cd "$1/.." && pwd)"
@@ -370,6 +371,7 @@ post() {
         fi
         open=yes
         ;;
+    known) ;;
     clear)
         if test -e "$work/alert-open"; then
             broadcast=yes open=no
@@ -519,8 +521,6 @@ finish() {
         test -s "$WORK/trend.csv" || head -1 "$NIGHT/points.csv" >"$WORK/trend.csv"
         tail -n +2 "$NIGHT/points.csv" >>"$WORK/trend.csv"
     fi
-    test "$CALIBRATION" = yes || test "$SMOKE" = yes || "$HERE/night.sh" post "$NIGHT"
-    test -z "${DT_OUT:-}" || cp "$NIGHT/summary.json" "$NIGHT/slack.txt" "$DT_OUT/"
     # A failed or timed-out step fails the night, and so does a night with no figure.
     if test "$rc" -eq 0 && { awk -F'\t' 'NR > 1 && ($4 == "fail" || $4 == "timeout") { f = 1 } END { exit !f }' "$NIGHT/steps.tsv" ||
         ! python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["results"]["extra"]["score"] is None)' "$NIGHT/summary.json"; }; then
@@ -544,6 +544,17 @@ sys.exit(not (all(re.fullmatch(r"(.+: incomplete, )?start dittofs r\d+: refused"
             rc=3
         fi
     fi
+    # decision: a night that exits 3, DittoFS refused at its store create and Samba measured in
+    # every area, is the known failure the perf-night cell excuses, so its post says that in the
+    # day's thread with a warning, broadcasts nothing and leaves the alert as it stands; the night
+    # that measures DittoFS again clears or raises it as usual.
+    if test "$rc" -eq 3; then
+        { echo ":warning: Nightly performance: DittoFS not measured, its store create refused until the remote store's settings are declared (the known failure); Samba measured in every area"
+          tail -1 "$NIGHT/slack.txt"; } >"$NIGHT/slack.known" && mv "$NIGHT/slack.known" "$NIGHT/slack.txt"
+        echo known >"$NIGHT/alert"
+    fi
+    test "$CALIBRATION" = yes || test "$SMOKE" = yes || "$HERE/night.sh" post "$NIGHT"
+    test -z "${DT_OUT:-}" || cp "$NIGHT/summary.json" "$NIGHT/slack.txt" "$DT_OUT/"
     log "end ($rc): $(head -1 "$NIGHT/slack.txt")"
     exit "$rc"
 }

@@ -88,6 +88,42 @@ func cancelled(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
+// readOnlyAnswer judges the answer of an appending call against the
+// journal's read-only state, once the call's earlier refusals were judged:
+// refused as read-only, it records the journal as read-only and the call
+// changed nothing; accepted once the journal is read-only, it is a mismatch.
+// It returns done when the answer is judged, with the mismatch if any.
+//
+// decision: the model takes the journal's word for the moment it turns
+// read-only, and requires the refusal of every appending call from then on.
+// The journal enters the state when a stream stops: a failure ends a segment
+// that followed one a failure ended before any sync of it succeeded, a second
+// segment in a row, or a write meets a read-only device, which no target
+// injects. The entry is one-way until the journal is closed and opened again,
+// whatever the restart, so Reopen clears it. Which segment a failure ends,
+// and whether a roll left the one before it ended, is the journal's
+// scheduling, which no caller sees, so the model cannot say when the entry
+// comes. Predict it if the journal ever exposes a stream's stop to its caller.
+func (m *Model) readOnlyAnswer(op string, id fileID, err error) (done bool, mis error) {
+	switch {
+	case m.refusedReadOnly(err):
+		return true, nil
+	case err == nil && m.readOnly:
+		return true, m.mismatch(op, id, "accepted after the journal went read-only: it refuses every appending call until it is opened again")
+	}
+	return false, nil
+}
+
+// refusedReadOnly reports whether err is the journal's read-only refusal, and
+// records the journal as read-only when it is.
+func (m *Model) refusedReadOnly(err error) bool {
+	if errors.Is(err, journal.ErrJournalReadOnly) {
+		m.readOnly = true
+		return true
+	}
+	return false
+}
+
 func unexpected(m *Model, op string, id fileID, err error) error {
 	return m.mismatch(op, id, "returned %v, which the model has no rule for", err)
 }
@@ -127,6 +163,11 @@ func (m *Model) writeAt(held uint64, tag shareTag, id fileID, off int64, p []byt
 			return m.mismatch(op, id, "returned version %v for a zero-length write, not the zero version: no version is drawn for it", v)
 		}
 		return nil
+	}
+	if done, mis := m.readOnlyAnswer(op, id, err); done {
+		return mis
+	}
+	switch {
 	case len(p) > 0 && limitRefused(err):
 		_, mis := m.versionAnswer(op, id, err, held, 1)
 		return mis
@@ -146,8 +187,9 @@ func (m *Model) writeAt(held uint64, tag shareTag, id fileID, off int64, p []byt
 
 // Sync applies a Sync of ids through share tag, to which the journal returned
 // err. Returned nil, every operation on those files that returned before it is
-// durable. A failed sync window is outside the model, so any error is one it
-// has no rule for.
+// durable. A Sync naming a file whose sync window failed returns that failure
+// once, and makes nothing durable; any other error is one the model has no rule
+// for.
 func (m *Model) Sync(tag shareTag, ids []fileID, err error) error {
 	const op = "sync"
 	for _, id := range ids {
@@ -172,8 +214,13 @@ func (m *Model) Sync(tag shareTag, ids []fileID, err error) error {
 			return m.mismatch(op, id, "synced through share %d a file share %d holds", tag, f.tag)
 		}
 	}
-	if err != nil {
-		return m.mismatch(op, fileID{}, "returned %v, which the model has no rule for: no other share holds a file named, and a failed sync window is outside the model", err)
+	if failed, mis := m.reported(tag, ids, err); mis != nil || failed {
+		// The Sync whose window failure stops a stream reports the window
+		// with the read-only refusal as its cause.
+		if mis == nil {
+			m.refusedReadOnly(err)
+		}
+		return mis
 	}
 	for _, id := range ids {
 		f := m.files[id]
@@ -181,7 +228,8 @@ func (m *Model) Sync(tag shareTag, ids []fileID, err error) error {
 			continue
 		}
 		for _, r := range f.recs {
-			r.durable = true
+			// A later sync never covers a write a failed window dropped.
+			r.durable = r.durable || !r.dropped
 		}
 	}
 	return nil
@@ -232,6 +280,13 @@ func (m *Model) Fill(tag shareTag, id fileID, off int64, p []byte, asOf, v versi
 			return m.mismatch(op, id, "refused as stale a fill as of %v, at or above every version issued", asOf)
 		}
 		return nil
+	case m.refusedReadOnly(err):
+		// The journal judges a fill stale before it asks whether it is
+		// read-only.
+		if mustRefuse {
+			return m.mismatch(op, id, "refused as read-only a fill as of %v of a file changed at %v: a stale fill is refused as stale first", asOf, st.change)
+		}
+		return nil
 	case !proceed:
 		return unexpected(m, op, id, err)
 	case mustRefuse:
@@ -240,6 +295,11 @@ func (m *Model) Fill(tag shareTag, id fileID, off int64, p []byte, asOf, v versi
 
 	if r := droppableAbove(f, extent{Off: off, Len: int64(len(p))}, v); r != nil {
 		return m.misuse(op, id, "fill at %v below a %s at %v over its bytes, which the model does not decide; fill at or above it", v, r.kind, r.ver)
+	}
+	// A fill with nothing to place appends nothing, so the journal accepts
+	// it without asking whether it is read-only.
+	if m.readOnly && fillsSomething(f, st, off, int64(len(p)), v) {
+		return m.mismatch(op, id, "accepted a fill with bytes to place after the journal went read-only: it refuses every appending call until it is opened again")
 	}
 
 	f = m.claim(f, tag, id)
@@ -316,6 +376,23 @@ func (m *Model) removeSpec(op string, kind recordKind, tag shareTag, id fileID, 
 		return nil
 	case zero && errors.Is(err, journal.ErrZeroLength):
 		return nil
+	}
+	// decision: a removal refused as read-only is taken as having changed
+	// nothing. The journal also answers that refusal from a removal's own
+	// durability wait, after its record was appended and applied, and its
+	// index then keeps the removal's cut and marker until it undoes such
+	// records. A removal meets that only when the journal turns read-only
+	// during the removal's own wait, which takes a storage failure inside the
+	// removal's call; the model-based targets fail storage only inside a
+	// Sync or a write of their own handles, so no sequence reaches it. Decide
+	// that answer as the removal kept if a target ever fails storage inside a
+	// removal, or drop this once the journal undoes the record.
+	if !zero {
+		if done, mis := m.readOnlyAnswer(op, id, err); done {
+			return mis
+		}
+	}
+	switch {
 	case !zero && limitRefused(err):
 		_, mis := m.versionAnswer(op, id, err, m.heldVersions(), 1)
 		return mis
@@ -346,6 +423,7 @@ func (m *Model) Forget(tag shareTag) []fileID {
 	for id, f := range m.files {
 		if f.tag == tag {
 			dropped = append(dropped, id)
+			m.forget(f)
 			delete(m.files, id)
 			delete(m.offers, id)
 		}
@@ -372,6 +450,25 @@ func (m *Model) Settle(tag shareTag, id fileID, v version) error {
 		}
 	}
 	return nil
+}
+
+// fillsSomething reports whether a fill of n bytes at off at version v
+// certainly places content: one of its bytes is held by nothing, and no
+// removal marker above v covers it, neither a live one nor a settled one a
+// crash may have brought back.
+func fillsSomething(f *file, st *fileState, off, n int64, v version) bool {
+	for at := off; at < off+n; at++ {
+		if _, held := st.cells()[at]; held {
+			continue
+		}
+		masked := f != nil && slices.ContainsFunc(f.recs, func(r *record) bool {
+			return (r.hasMarker() || r.markerOptional) && r.ver.Compare(v) > 0 && covers(r.ext, at)
+		})
+		if !masked {
+			return true
+		}
+	}
+	return false
 }
 
 func changeKind(k recordKind) journal.ChangeKind {

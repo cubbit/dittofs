@@ -92,11 +92,13 @@ var (
 	// a record of a payload of 64 is 176, and 1024 several small ones.
 	jAsk    = fuzz.Enum("ask", 64, 256, 1024)
 	jWrites = fuzz.Enum("writes", 1, 2, 4)
+	// jPast is how many sync bounds an advance moves the clock.
+	jPast = fuzz.Enum("past", 1, 2, 4)
 )
 
 var jParams = map[string]fuzz.Param{
 	"share": jShare, "file": jFile, "off": jOff, "len": jLen, "pattern": jPattern, "pick": jPick,
-	"bytes": jBytes, "seed": jSeed, "dst": jDst, "above": jAbove, "which": jWhich, "ask": jAsk, "writes": jWrites,
+	"bytes": jBytes, "seed": jSeed, "dst": jDst, "above": jAbove, "which": jWhich, "ask": jAsk, "writes": jWrites, "past": jPast,
 }
 
 // jop is one operation of the table: the model step it maps to, built from
@@ -213,9 +215,16 @@ var jops = []jop{
 	// a differing read. It holds because a crash in this alphabet touches only
 	// unsynced writes, so every synced record verifies by its own checksums
 	// with or without a mark, and the model judges reads by what they show.
-	// Overturned by fault ops that damage synced bytes, a failed sync window or
-	// a torn write of a synced record: there a record the marks do not prove
-	// reads torn and is cut, and the classes must differ in what a read shows.
+	// The timer's sync an advance runs makes records durable that no Sync
+	// returned marks for, and the open then finds them past the recorded
+	// marks, still verified by their own checksums. Overturned by fault ops
+	// that damage synced bytes: a torn write the table draws fails the write
+	// and tears only a record no sync covered, so it is not one. A fault op
+	// that tears a synced record would be: there a record the marks do not
+	// prove reads torn and is cut, and the classes must differ in what a read
+	// shows. A failed sync window is not one: it drops only records no Sync
+	// returned for, and its failed Sync returns no marks, so no recorded mark
+	// proves or cuts a record it touches.
 	{"marks_recorded", 1, "which", "Journal.MarksRecorded", func(a fuzz.Args) model.Step {
 		return model.Step{Op: model.OpMarksRecorded, Pick: uint8(a.Int("which"))}
 	}},
@@ -241,6 +250,20 @@ var jops = []jop{
 		return model.Step{Op: model.OpReservationClose}
 	}},
 	{"reopen", 1, "", "Journal.Close Handle.Close Journal.Share", func(fuzz.Args) model.Step { return model.Step{Op: model.OpReopen} }},
+	// An arm one write behind: the window of the segment of the newest write
+	// fails at its next fsync a Sync asks, and with no write held it does
+	// nothing, which the step answers as skipped.
+	{"fail_window", 1, "", "", func(fuzz.Args) model.Step { return model.Step{Op: model.OpFailWindow} }},
+	// The next write to the segment of the newest write is torn after bytes of
+	// the segment file and fails with the device's error.
+	{"torn_write", 1, "bytes", "", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpTornWrite, Off: int64(a.Int("bytes"))}
+	}},
+	// The clock moves past the sync bound, and the journal's timer syncs what
+	// no Sync covered.
+	{"advance", 1, "past", "", func(a fuzz.Args) model.Step {
+		return model.Step{Op: model.OpAdvance, Off: int64(a.Int("past"))}
+	}},
 	// The run syncs before a crash, and a torn or reordered one the seam
 	// refuses for want of an unsynced write becomes the plain crash.
 	{"crash", 1, "", "", func(fuzz.Args) model.Step { return model.CrashStep(model.CrashLost, 0) }},
@@ -289,9 +312,6 @@ func paramsOf(o jop) []fuzz.Param {
 // The margin is nearer 2.5x than 8x: do not raise the cap on a smaller figure.
 const maxRestartsPerInput = 8
 
-// decision: no op advances the injected clock, so SyncBound never fires and
-// the journal makes data durable only through an explicit sync op; a program
-// that never syncs shows a crash nothing to keep.
 func journalTarget() fuzz.Target[*world, *model.Model] {
 	ops := make([]fuzz.Op[*world, *model.Model], len(jops))
 	for i, o := range jops {
@@ -355,10 +375,11 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 
 			{Name: "journal.Journal.Strand", Why: "Strand only fills an in-memory set that no read, eviction, offer or release path consults (Core.Stranded is read by tests alone), so no answer differs for a model to decide; the effect share.go promises is not built"},
 			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; Compare is its only reader and no operation drives it"},
-			{Name: "journal.Journal.Stats", Why: "not checked: counters only, no state the model owns"},
-			{Name: "journal.Journal.Losses", Why: "not checked: published events the model does not consume"},
+			{Name: "journal.Journal.Stats", Why: "read by the invariants only: boundedStorage the segment count, lossesOnce the loss events; the other figures have no state the model owns"},
+			{Name: "journal.Journal.Losses", Why: "not driven: a read marks the events served, which changes what a reopen publishes and so what the journal answers, and the model has no such state; lossesOnce reads the same events through Stats, which marks none"},
 		},
-		MaxSteps: 64,
+		Invariants: []fuzz.Invariant[*world]{boundedStorage, lossesOnce},
+		MaxSteps:   64,
 	}
 }
 
@@ -996,10 +1017,222 @@ reservation_write(share=0, file=1, off=0, len=8, pattern=0x63)
 reservation_write(share=0, file=0, off=0, len=0, pattern=0x64)`,
 }
 
+// faultSeeds join journalSeeds below.
+var faultSeeds = []string{
+	// An armed window fails the sync of the segment of the newest write: the
+	// sync reports it once, the writes it held are gone, and a later sync and a
+	// crash keep what is synced.
+	`write(share=0, file=0, off=0, len=64, pattern=0x91)
+sync(share=0, file=0)
+write(share=0, file=0, off=66, len=64, pattern=0x92)
+fail_window()
+sync(share=0, file=0)
+read(share=0, file=0, off=0, len=512)
+sync(share=0, file=0)
+crash()
+read(share=0, file=0, off=0, len=512)`,
+
+	// An arm with no write behind it does nothing.
+	`fail_window()
+write(share=0, file=0, off=0, len=8, pattern=0x93)
+read(share=0, file=0, off=0, len=8)`,
+
+	// A torn write fails with the device's error and changes nothing: the
+	// synced write before it and the write after it are read back, and a crash
+	// keeps both once synced.
+	`write(share=0, file=0, off=0, len=64, pattern=0x94)
+sync(share=0, file=0)
+torn_write(bytes=8)
+write(share=0, file=0, off=66, len=64, pattern=0x95)
+read(share=0, file=0, off=0, len=512)
+write(share=0, file=0, off=140, len=64, pattern=0x96)
+sync(share=0, file=0)
+crash()
+read(share=0, file=0, off=0, len=512)`,
+
+	// The tear keeps a whole record's worth, and the unsynced writes before
+	// it are still synced by the Sync after it.
+	`write(share=0, file=0, off=0, len=64, pattern=0x97)
+write(share=0, file=1, off=0, len=64, pattern=0x98)
+torn_write(bytes=1024)
+write(share=0, file=0, off=66, len=64, pattern=0x99)
+sync(share=0, file=0)
+sync(share=0, file=1)
+crash_torn(bytes=8)
+read(share=0, file=0, off=0, len=512)
+read(share=0, file=1, off=0, len=512)`,
+
+	// A tear that finds nothing held does nothing.
+	`torn_write(bytes=64)
+write(share=0, file=0, off=0, len=8, pattern=0x9a)
+read(share=0, file=0, off=0, len=8)`,
+
+	// An unsynced write meets the timer's sync and then a crash: the model
+	// allows both outcomes, and the comparison finds the journal's.
+	`write(share=0, file=0, off=0, len=512, pattern=0x9b)
+advance(past=1)
+crash()
+read(share=0, file=0, off=0, len=512)`,
+
+	// The timer's sync leaves the live state as it was.
+	`write(share=0, file=0, off=0, len=512, pattern=0x9c)
+advance(past=2)
+read(share=0, file=0, off=0, len=512)
+write(share=0, file=0, off=512, len=512, pattern=0x9d)
+advance(past=4)
+sync(share=0, file=0)
+read(share=0, file=0, off=0, len=1024)`,
+
+	// A sync recorded as marks, then the timer's sync moves the journal's marks
+	// past them, and the restart opens with the ones recorded.
+	`write(share=0, file=0, off=0, len=64, pattern=0x9e)
+sync(share=0, file=0)
+marks_recorded(which=1)
+write(share=0, file=0, off=66, len=64, pattern=0x9f)
+advance(past=1)
+crash()
+read(share=0, file=0, off=0, len=512)`,
+
+	// A fuzzer-found program of tears, forgets and clones across both shares,
+	// with the clock moved past the sync bound once: a fault meets only the
+	// write a model handle makes, and no write the journal makes on its own.
+	`        #00 torn_write(bytes=1)
+write(share=0, file=0, off=0, len=0, pattern=0x00)
+write(share=0, file=3, off=209, len=1022, pattern=0x01)
+write(share=1, file=0, off=6143, len=0, pattern=0x02)
+write(share=0, file=0, off=0, len=0, pattern=0x00)
+write(share=0, file=1, off=8, len=0, pattern=0x03)
+write(share=0, file=2, off=1, len=4, pattern=0x15)
+torn_write(bytes=64)
+write(share=0, file=2, off=18254, len=2048, pattern=0x00)
+write(share=0, file=0, off=58070, len=1, pattern=0x02)
+stale_fill(share=1, file=1, off=0, len=0, pick=0, pattern=0x00)
+write(share=1, file=1, off=8, len=42, pattern=0xc0)
+write(share=1, file=2, off=0, len=573, pattern=0x01)
+write(share=1, file=0, off=58947, len=1, pattern=0x00)
+write(share=0, file=0, off=0, len=2, pattern=0x00)
+torn_write(bytes=1)
+reservation_close()
+write(share=0, file=0, off=8, len=12, pattern=0x00)
+write(share=0, file=0, off=6143, len=1, pattern=0x01)
+write(share=1, file=0, off=0, len=2, pattern=0x00)
+write(share=0, file=0, off=0, len=1, pattern=0xff)
+write(share=1, file=3, off=16384, len=579, pattern=0x9f)
+write(share=0, file=1, off=0, len=1022, pattern=0x40)
+write(share=1, file=2, off=0, len=0, pattern=0x01)
+write(share=1, file=1, off=2048, len=0, pattern=0x00)
+write(share=0, file=0, off=1, len=1, pattern=0x01)
+truncate(share=0, file=0, off=0)
+forget(share=0)
+write(share=1, file=1, off=8, len=250, pattern=0xd8)
+write(share=0, file=0, off=0, len=0, pattern=0x00)
+write(share=0, file=1, off=0, len=0, pattern=0x02)
+write(share=0, file=0, off=1, len=4, pattern=0x00)
+write(share=0, file=1, off=1, len=0, pattern=0x02)
+clone(share=1, file=3, dst=0, len=4)
+write(share=0, file=1, off=0, len=0, pattern=0x00)
+write(share=1, file=3, off=54, len=0, pattern=0x01)
+write(share=0, file=0, off=0, len=250, pattern=0xf1)
+clone(share=0, file=2, dst=0, len=4)
+write(share=0, file=0, off=8, len=0, pattern=0x70)
+write(share=0, file=0, off=0, len=1022, pattern=0x00)
+write(share=0, file=0, off=6143, len=0, pattern=0x02)
+write(share=0, file=0, off=1, len=4, pattern=0x00)
+write(share=0, file=0, off=3, len=0, pattern=0x02)
+advance(past=1)
+write(share=0, file=0, off=0, len=0, pattern=0x00)
+write(share=0, file=2, off=3732, len=23, pattern=0xf0)
+write(share=0, file=1, off=209, len=0, pattern=0x03)
+write(share=1, file=0, off=1, len=4, pattern=0x00)
+write(share=0, file=0, off=0, len=0, pattern=0x00)`,
+
+	// A tear and a failed window armed, the clock moved past the sync bound,
+	// then a Sync of a file of the other stream: the armed window fails only
+	// the Sync that asked for the fsync, never a timer's.
+	`write(share=0, file=3, off=209, len=1022, pattern=0x01)
+write(share=1, file=2, off=0, len=573, pattern=0x01)
+torn_write(bytes=1)
+fail_window()
+read(share=1, file=0, off=58947, len=0)
+reservation_close()
+write(share=0, file=1, off=39170, len=634, pattern=0xea)
+advance(past=2)
+sync(share=0, file=3)`,
+
+	// A tear, then a failed window in the spare the tear's stream took before
+	// any sync of it succeeded: the journal turns read-only, and the other
+	// stream's unsynced write is failed and reported after the Sync returns.
+	`write(share=0, file=0, off=16, len=2048, pattern=0x40)
+write(share=1, file=2, off=16, len=503, pattern=0x00)
+forget(share=0)
+reopen()
+stale_fill(share=0, file=3, off=65378, len=579, pick=7, pattern=0x59)
+write(share=1, file=3, off=512, len=16, pattern=0x8f)
+torn_write(bytes=8)
+repack()
+write(share=1, file=1, off=8, len=519, pattern=0x14)
+write(share=0, file=1, off=155, len=8, pattern=0x88)
+fail_window()
+write(share=0, file=0, off=8192, len=255, pattern=0xa8)
+write(share=1, file=3, off=24, len=23, pattern=0x2d)
+sync(share=1, file=3)`,
+
+	// A fuzzer-found program that turns the journal read-only, then runs
+	// repack passes over it: a pass whose own copies meet the stopped stream
+	// answers with the stop.
+	`write(share=0, file=0, off=0, len=8, pattern=0x01)
+write(share=0, file=0, off=16, len=2048, pattern=0x40)
+write(share=0, file=1, off=58070, len=230, pattern=0xe0)
+settle(share=1, file=1, pick=2)
+settle(share=0, file=2, pick=31)
+forget(share=1)
+reservation_write(share=1, file=3, off=2047, len=16, pattern=0x26)
+write(share=1, file=2, off=16, len=503, pattern=0x0f)
+forget(share=0)
+reopen()
+stale_fill(share=0, file=3, off=65378, len=579, pick=7, pattern=0x59)
+sync(share=0, file=2)
+sync(share=0, file=0)
+settle(share=1, file=0, pick=63)
+deallocate(share=0, file=1, off=9223372036854773694, len=9)
+write(share=1, file=3, off=512, len=16, pattern=0x8f)
+clone(share=0, file=0, dst=2048, len=1024)
+delete(share=0, file=2)
+torn_write(bytes=8)
+write(share=1, file=2, off=6143, len=512, pattern=0xc6)
+settle(share=0, file=3, pick=63)
+reservation_write(share=0, file=0, off=8, len=2, pattern=0x53)
+write(share=1, file=1, off=16, len=710, pattern=0xfe)
+extents(share=0, file=2)
+repack()
+write(share=1, file=3, off=30, len=519, pattern=0x14)
+truncate(share=1, file=2, off=18254)
+files(share=1)
+write(share=0, file=1, off=155, len=8, pattern=0x88)
+write(share=0, file=2, off=29953, len=4, pattern=0xf8)
+fail_window()
+read(share=0, file=0, off=8192, len=255)
+write(share=1, file=3, off=24, len=23, pattern=0x5a)
+sync(share=1, file=2)
+sync(share=1, file=3)
+write(share=0, file=0, off=3732, len=503, pattern=0x27)
+draw()
+repack()
+repack()`,
+
+	// A failed window drops the only write of share 1's file, which then holds
+	// nothing: a Sync naming it through share 0 is owed the failure's report.
+	`write(share=1, file=0, off=0, len=1, pattern=0x00)
+write(share=1, file=2, off=1, len=1, pattern=0x00)
+fail_window()
+sync(share=1, file=0)
+sync(share=0, file=2)`,
+}
+
 // allJournalSeeds is every seed group, shared by the fuzz target and the
 // determinism test so a new group cannot reach one and not the other.
 func allJournalSeeds() []string {
-	return slices.Concat(journalSeeds, reservationSeeds, cloneSeeds, versionSeeds, marksSeeds, readSeeds, farSeeds, restartCapSeeds)
+	return slices.Concat(journalSeeds, reservationSeeds, cloneSeeds, versionSeeds, marksSeeds, readSeeds, farSeeds, restartCapSeeds, faultSeeds)
 }
 
 // FuzzJournal runs random programs of journal calls against the model. To
@@ -1042,8 +1275,9 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"reserve": model.OpReserve, "reservation_write": model.OpReservationWrite,
 		"reservation_close": model.OpReservationClose,
 		"set_version_limit": model.OpSetVersionLimit, "draw": model.OpDraw,
-		"marks_recorded": model.OpMarksRecorded,
-		"since":          model.OpSince, "extents": model.OpExtents, "files": model.OpFiles, "dirty_files": model.OpDirtyFiles,
+		"marks_recorded": model.OpMarksRecorded, "fail_window": model.OpFailWindow,
+		"torn_write": model.OpTornWrite, "advance": model.OpAdvance,
+		"since": model.OpSince, "extents": model.OpExtents, "files": model.OpFiles, "dirty_files": model.OpDirtyFiles,
 	}
 	type crashWant struct {
 		kind model.CrashKind
@@ -1071,7 +1305,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"len":     {0, 1, 2, 512, 1024, 2048, 2049},
 		"pattern": {0, 1, 255}, "pick": {0, 1, 2, 3, 7, 31, 63, 127, 128, 255},
 		"bytes": {1, 8, 64, 1024}, "seed": {1, 2, 3, 7, 11, 127},
-		"ask": {64, 256, 1024}, "writes": {1, 2, 4}, "above": {0, 1, 2, 4, 8}, "which": {0, 1, 2},
+		"ask": {64, 256, 1024}, "writes": {1, 2, 4}, "past": {1, 2, 4}, "above": {0, 1, 2, 4, 8}, "which": {0, 1, 2},
 	}
 	lenOne := []string{"read", "fill", "stale_fill", "deallocate", "clone"}
 
@@ -1126,6 +1360,10 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 				t.Errorf("%s: step %+v, want the offset above the counter %d and no place", text, s, c[0])
 			case o.name == "marks_recorded" && (int(s.Pick) != c[0] || s.Share != 0 || s.File != 0):
 				t.Errorf("%s: step %+v, want the pick %d and no place", text, s, c[0])
+			case o.name == "torn_write" && (s.Off != int64(c[0]) || s.Share != 0 || s.File != 0):
+				t.Errorf("%s: step %+v, want the bytes kept %d and no place", text, s, c[0])
+			case o.name == "advance" && (s.Off != int64(c[0]) || s.Share != 0 || s.File != 0):
+				t.Errorf("%s: step %+v, want the sync bounds %d and no place", text, s, c[0])
 			case o.name == "since" && int(s.Pick) != c[2]:
 				t.Errorf("%s: step %+v, want the pick %d", text, s, c[2])
 			case (o.name == "files" || o.name == "dirty_files") && (s.Share != c[0] || s.File != 0):
@@ -1190,4 +1428,161 @@ func TestJournalRestartsPastTheCapAreSkipped(t *testing.T) {
 			t.Fatalf("step %d (%s): answered %q, want %q", i, st.Name, got, want)
 		}
 	}
+}
+
+// TestJournalFaultSeedsFireTheirFaults holds the arms of the fault seeds to
+// the faults they set: the sync after an arm in a window seed fails, the write
+// after a tear's arm is torn, and an arm with nothing behind it is skipped.
+func TestJournalFaultSeedsFireTheirFaults(t *testing.T) {
+	target := journalTarget()
+	cases := []struct {
+		name, seed string
+		want       map[int]string // the step's answer
+	}{
+		{"window", faultSeeds[0], map[int]string{3: "ok", 4: "ok sync failed", 6: "ok"}},
+		{"window with no write", faultSeeds[1], map[int]string{0: "skipped"}},
+		{"tear", faultSeeds[2], map[int]string{2: "ok", 3: "ok torn", 5: "ok"}},
+		{"tear with no write", faultSeeds[4], map[int]string{0: "skipped"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			env := &fuzz.Env{T: t, TempDir: t.TempDir(), Cleanup: t.Cleanup}
+			w, err := target.NewReal(env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target.Link(env, w, target.NewModel())
+			prog, err := fuzz.Parse(target, c.seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, st := range prog {
+				got := target.Ops[st.Op].Real(env, w, st.Args).String()
+				if want, ok := c.want[i]; ok && !strings.HasPrefix(got, want) {
+					t.Errorf("step %d (%s) answered %q, want %q", i, st.Name, got, want)
+				}
+			}
+		})
+	}
+}
+
+// footprint is what a model target that holds a journal fixture answers to
+// the invariants: the journal's own figures and the storage under them.
+type footprint interface {
+	Footprint() (allocated, largest, perSegment int64, err error)
+	Stats() journal.Stats
+}
+
+// boundedStorage holds the journal's storage to what the journal accounts for:
+//
+//   - the blocks the filesystem has allocated to the directory stay within the
+//     segments UsedBytes counts at the segment cap, each rounded up to a block:
+//     Stats guarantees UsedBytes at least the storage the segments allocate, and
+//     counts the headroom and repack-reserve spares in it with every other
+//     segment, which Segments and Spares leave out;
+//   - no one file holds more blocks than one segment, so a segment or repack
+//     output that grew past its cap is seen.
+//
+// The two reads are bracketed, Stats then the directory then Stats, and the
+// larger UsedBytes bounds: a file the directory walk saw was made before it
+// (the later Stats counts it) or retired after it (the earlier Stats counts
+// it). Stats is no consistent snapshot, so one read could not bound it.
+//
+// decision: the total bound cannot see one leaked file. The fixture's
+// journal accounts for 118 to 125 segments through its headroom, almost all
+// sparse, so UsedBytes stands far above the blocks a leak adds; the per-file
+// bound is what a runaway file trips, and a leaked file of a segment's size or
+// less passes. A count of the directory's files against ceil(UsedBytes/cap) is
+// no remedy: UsedBytes is not a file count, because a segment is accounted at
+// its cap only until a torn-tail cut or its seal shortens it, so each short
+// sealed segment adds less than one cap to the sum while holding a whole file,
+// and the directory legitimately holds 0 to 3 files more than the quotient.
+// The right count is Segments plus the spares of every class, which the set's
+// own counters hold and Stats does not expose. Add the file-count check when
+// Stats carries the all-class spare count.
+//
+// decision: the journal is open at every invariant, as the harness runs them
+// after a step has ended, and a crash or reopen step either reopens before it
+// ends or fails the step first; a closed journal's Stats would answer zeros,
+// which the bound would report as a leak, not pass.
+//
+// ponytail: the walk of the directory runs after every step, not a sample. The
+// seeds' programs ran 1.8% longer over the aggregate, with a walk of 119 to 126
+// files per step. Sample on env.Step if a profile
+// of a fuzz worker shows it.
+//
+// decision: the bound reads the blocks the filesystem allocated, as the
+// fixture's Allocated does, so a filesystem that allocates past the end of a
+// growing file speculatively, as XFS does, would exceed it with the journal
+// whole. Switch to the file sizes when a nightly on such a filesystem trips it.
+//
+// Compare stays the oracle for content.
+func boundedStorage(_ *fuzz.Env, w *world) error {
+	fp, ok := w.tgt.(footprint)
+	if !ok {
+		return nil
+	}
+
+	before := fp.Stats()
+	used, largest, perSegment, err := fp.Footprint()
+	if err != nil {
+		// The platform does not read allocation.
+		return nil
+	}
+	after := fp.Stats()
+
+	accounted := max(before.UsedBytes, after.UsedBytes)
+	segments := (accounted + journaltest.ModelSegmentCap - 1) / journaltest.ModelSegmentCap
+	if bound := segments * perSegment; used > bound {
+		return fmt.Errorf("the journal's directory holds %d bytes of storage, more than the %d bytes of its %d accounted segments of %d bytes: a segment file is left outside the journal's accounts",
+			used, bound, segments, perSegment)
+	}
+
+	if largest > perSegment {
+		return fmt.Errorf("a file of the journal's directory holds %d bytes of storage, more than a segment's %d: a segment grew past its cap", largest, perSegment)
+	}
+
+	return nil
+}
+
+// lossesOnce holds the loss events the journal reports to one sequence of
+// numbers, each once, and a second read to carry on the first. The run applies
+// an event by its number and skips any it has applied, so an event reported
+// twice, or reported again after it was served, is invisible to Compare.
+//
+// The read is Stats', which marks none served: Journal.Losses marks them
+// served, and a journal that has served its events publishes fewer at an
+// in-process reopen, a change the model does not describe. The two reads are
+// not atomic: the journal's goroutines can fail a window between them, so the
+// second may hold events the first did not, and the ring keeps a bounded number
+// of the most recent, so the oldest of the first may have left it. The events of
+// the first that the second still covers must be its leading ones, in order.
+func lossesOnce(_ *fuzz.Env, w *world) error {
+	fp, ok := w.tgt.(footprint)
+	if !ok {
+		return nil
+	}
+
+	first, second := fp.Stats().Losses, fp.Stats().Losses
+	for i := 1; i < len(first); i++ {
+		if first[i].SeqNum <= first[i-1].SeqNum {
+			return fmt.Errorf("the loss events %d and %d of the journal's report carry sequence numbers %d then %d: each event is reported once, in order",
+				i-1, i, first[i-1].SeqNum, first[i].SeqNum)
+		}
+	}
+
+	if len(first) > 0 && len(second) == 0 {
+		return fmt.Errorf("two reads of the journal's loss events answered %d then none: a read takes none away", len(first))
+	}
+	if len(second) > 0 {
+		kept := first
+		for len(kept) > 0 && kept[0].SeqNum < second[0].SeqNum {
+			kept = kept[1:]
+		}
+		if len(kept) > len(second) || !slices.EqualFunc(kept, second[:len(kept)], func(a, b journal.LossEvent) bool { return a.SeqNum == b.SeqNum }) {
+			return fmt.Errorf("two reads of the journal's loss events answered %d then %d events, the second not carrying on the first: a read takes none away", len(first), len(second))
+		}
+	}
+
+	return nil
 }

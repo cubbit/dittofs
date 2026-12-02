@@ -44,6 +44,26 @@ type rig struct {
 // deleted at cleanup.
 func newRig(t *testing.T, fault Fault) *rig {
 	t.Helper()
+	return newRigVia(t, fault, New)
+}
+
+// newTransport builds a rig's fault transport over next.
+type newTransport func(next http.RoundTripper, fault Fault) *Transport
+
+// eachTransport runs row once over New and once over Target.New on
+// LocalStack's credentials and region, so a row that rewrites requests passes
+// through the transport that signs them again as through the one that does
+// not.
+func eachTransport(t *testing.T, row func(t *testing.T, wrap newTransport)) {
+	t.Run("New", func(t *testing.T) { row(t, New) })
+	t.Run("Target.New", func(t *testing.T) {
+		row(t, Target{Region: emulatorRegion, AccessKeyID: newSecret(emulatorKeyID), SecretAccessKey: newSecret(emulatorSecret)}.New)
+	})
+}
+
+// newRigVia is newRig with its fault transport built by wrap.
+func newRigVia(t *testing.T, fault Fault, wrap newTransport) *rig {
+	t.Helper()
 	// Before the watch: its handshake is the process's first connection to
 	// the endpoint, which can leave a descriptor open for the life of the
 	// process.
@@ -56,7 +76,7 @@ func newRig(t *testing.T, fault Fault) *rig {
 		t.Cleanup(tr.CloseIdleConnections)
 		return tr
 	}
-	r := &rig{tr: New(https(), fault), endpoint: endpoint, admin: rawClient(endpoint, https())}
+	r := &rig{tr: wrap(https(), fault), endpoint: endpoint, admin: rawClient(endpoint, https())}
 	r.client = rawClient(endpoint, r.tr)
 
 	var name [6]byte

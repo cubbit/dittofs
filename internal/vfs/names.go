@@ -16,11 +16,8 @@ import (
 
 // The Names area: one name per call, resolved, listed, added or removed
 // through the store's Namespace, each change checked against open state
-// first and made under the lock order.
-//
-// ponytail: a File answered here is the store's record alone, not joined with
-// the engine's overlay of writes not yet committed. Join it, as GetAttr will,
-// once writes stage in the engine.
+// first and made under the lock order. Every File answered here is the
+// store's record joined with the engine's overlay, as GetAttr's.
 
 // Lookup resolves one name in dir: "." is dir itself, ".." its parent, and a
 // share's root's parent the pseudo directory the share is mounted in for a
@@ -61,7 +58,13 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 		return h, f, storeErr(err)
 	}
 	h, f, err := fs.meta.Namespace().Lookup(ctx, a.caller.Identity, dir, name)
-	return h, f, storeErr(err)
+	if err != nil {
+		return nil, vfs.File{}, storeErr(err)
+	}
+	if f, err = fs.joined(ctx, f); err != nil {
+		return nil, vfs.File{}, err
+	}
+	return h, f, nil
 }
 
 // ReadDir lists dir after the cursor, at most max entries, every one when max
@@ -72,7 +75,11 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 // list on dir; an entry's handle and File are filled only for a caller who
 // may also traverse it, as Lookup would refuse them the same, and a caller
 // who may not gets names and numbers alone, each number the one its entry
-// row carries.
+// row carries. Each File is joined with the engine's overlay, as GetAttr's.
+//
+// ponytail: the join reads the overlay one entry at a time, a read per file
+// listed. Batch the overlay reads per primary when READDIRPLUS of a large
+// directory shows them in a profile.
 func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, max int, want vfs.EntryFields) (vfs.Page, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -121,7 +128,10 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 			e.Handle = entity.NewHandle(a.share.ID, l.Entry.Child)
 		}
 		if want&vfs.EntryFile != 0 {
-			f := l.File
+			f, err := fs.joined(ctx, l.File)
+			if err != nil {
+				return vfs.Page{}, err
+			}
 			e.File = &f
 		}
 		page.Entries = append(page.Entries, e)
@@ -248,6 +258,13 @@ func (fs *Filesystem) createLocked(ctx context.Context, a *admitted, c vfs.Call,
 	r.Handle, r.File, err = fs.meta.Namespace().Create(ctx, a.caller.Identity, dir, name, nf)
 	if err != nil {
 		return vfs.CreateResult{}, storeErr(err)
+	}
+	// A file an exclusive create's retry answers may hold staged writes; a
+	// file just made holds none.
+	if !added {
+		if r.File, err = fs.joined(ctx, r.File); err != nil {
+			return vfs.CreateResult{}, err
+		}
 	}
 	r.Dir.After = fs.attrs(ctx, a, dir)
 	if added {
@@ -642,14 +659,21 @@ func (fs *Filesystem) before(ctx context.Context, a *admitted, dir vfs.Handle) *
 	return &f
 }
 
-// attrs is h's attributes once a change has committed, as a WCC's After.
+// attrs is h's attributes, joined with the engine's overlay, once a change
+// has committed, as a WCC's After.
 //
-// decision: an After the caller may not read, or the store fails to read, is
-// left zero and the change answered as done, since it has committed and a
-// retry of a name change does not do it again. Overturned if a reply is
-// found that must refuse rather than omit its attributes.
+// decision: an After the caller may not read, or the store or the engine
+// fails to read, is left zero and the change answered as done, since it has
+// committed and a retry of a name change does not do it again. Overturned if
+// a reply is found that must refuse rather than omit its attributes.
 func (fs *Filesystem) attrs(ctx context.Context, a *admitted, h vfs.Handle) vfs.File {
-	f, _ := fs.meta.Files().Get(ctx, a.caller.Identity, h)
+	f, err := fs.meta.Files().Get(ctx, a.caller.Identity, h)
+	if err == nil {
+		f, err = fs.joined(ctx, f)
+	}
+	if err != nil {
+		return vfs.File{}
+	}
 	return f
 }
 

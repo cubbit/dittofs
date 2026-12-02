@@ -64,8 +64,9 @@ type nlmRig struct {
 	udp    netip.AddrPort // NLM's over UDP
 	f, g   []byte         // the files' handles
 
-	mu    sync.Mutex
-	hosts []*nfsclient.Host
+	mu     sync.Mutex
+	hosts  []*nfsclient.Host
+	atDial func(to netip.AddrPort) // nil, or run before each dial the adapter makes, to hold it
 }
 
 func newNLMRig(t *testing.T) *nlmRig {
@@ -76,6 +77,12 @@ func newNLMRig(t *testing.T) *nlmRig {
 // newNLMRigWith is newNLMRig whose adapter runs atWait, when not nil, at the
 // head of each NLM host's LockWaitOver.
 func newNLMRigWith(t *testing.T, atWait func(*callbacks, vfs.LockWaiter)) *nlmRig {
+	t.Helper()
+	return newNLMRigWiring(t, wiring{atWait: atWait})
+}
+
+// newNLMRigWiring is newNLMRig built over w, its clock the filesystem's.
+func newNLMRigWiring(t *testing.T, w wiring) *nlmRig {
 	t.Helper()
 	b := &resources.Budgets{
 		Receive:    resources.NewWaitBudget("receive", 8<<20),
@@ -92,12 +99,19 @@ func newNLMRigWith(t *testing.T, atWait func(*callbacks, vfs.LockWaiter)) *nlmRi
 	g.set.Addrs = []netip.Addr{floating}
 	dial := func(ctx context.Context, network string, from netip.Addr, to netip.AddrPort) (net.Conn, error) {
 		g.mu.Lock()
-		hosts := slices.Clone(g.hosts)
+		hosts, at := slices.Clone(g.hosts), g.atDial
 		g.mu.Unlock()
+		if at != nil {
+			// A dial held past its 2 s bound is made once released, as a
+			// slow dial that ends would be: the fault is the delay alone.
+			at(to)
+			ctx = context.WithoutCancel(ctx)
+		}
 		return nfsclient.DialHosts(hosts...)(ctx, network, from, to)
 	}
 	g.deps = adapter.Deps{VFS: g.rec, Budgets: b, Metrics: metrics.New("test", "test"), DialClient: dial}
-	g.wiring = wiring{clock: g.mem.Clock, atWait: atWait}
+	w.clock = g.mem.Clock
+	g.wiring = w
 	g.serve(t)
 	for name, p := range map[string]*[]byte{"f": &g.f, "g": &g.g} {
 		r, err := g.mem.Create(t.Context(), g.mem.Admin(), g.mem.Store.Root, []byte(name), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})

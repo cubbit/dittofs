@@ -55,8 +55,9 @@
 // replayed before any seed.
 //
 // decision: the model decides, against the real journal, writes, fills,
-// truncates, deallocates, clone targets, deletes, settles, crashes, reopens
-// and the forget of a share's tag, and Compare checks what Since yields. It
+// truncates, deallocates, clone targets, deletes, settles, crashes, reopens,
+// the forget of a share's tag and the one sync window a fail_window step
+// arms, and Compare checks what Since yields. It
 // also holds machinery for offers, their reports, releases and the offloaded
 // marks, which only its own tests exercise against its played journal, since
 // the real journal answers them with ErrNotImplemented. Repack changes no content, so it has no operation here. What it may
@@ -67,8 +68,8 @@
 // holds and stamps, and offers, their reports, releases and the offloaded
 // marks (all stubs in the journal until the offload path lands), a clone
 // target's refused specs, Strand, capacity limits other than the version
-// limit and a reservation's own, failed sync
-// windows and loss records, and Stats. Each is checked by the conformance
+// limit and a reservation's own, loss records, a segment whose seal fails, and
+// Stats. Each is checked by the conformance
 // tests that own it. Add one here when the model-based test needs to drive
 // it.
 //

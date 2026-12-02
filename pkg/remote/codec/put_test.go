@@ -290,6 +290,7 @@ func TestPutCancelledDropsItsBuffers(t *testing.T) {
 // encodes it, measuring passes included, and once more for a CRC32C's
 // combine, and each is released before the store's next read of the body.
 func TestPutTakesTheTokenPerChunk(t *testing.T) {
+	warmZstd(t)
 	prof.Watch(t, prof.Options{})
 
 	const n = 4

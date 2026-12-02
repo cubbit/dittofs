@@ -15,8 +15,10 @@ import (
 // ErrNotLast, ErrTooManyPending and ErrCancelled never reach NFS, which parks
 // and holds nothing, and ErrLogonFailure is met only by an RPCSEC_GSS
 // context's creation, which runs no operation: all four are mapped to the
-// fault should one arrive. Any other error is the fault too (RFC 21 sections
-// 10 and 11.5).
+// fault should one arrive, as are ErrNotNegotiated, ErrNoSession and ErrNoTree,
+// which no route here needs. ErrExpired, a ticket that ended after the call's
+// header verified, is rejected RPCSEC_GSS_CTXPROBLEM. Any other error is the
+// fault too (RFC 21 sections 10 and 11.5).
 //
 // rows are the program's own beyond those. Only the NFSv3 family's tables
 // (NFSv3, MOUNT, NLM and NSM) are built here; NFSv4 keeps its own two, since
@@ -43,5 +45,20 @@ func ErrorTable(fault core.Status, rows ...core.ErrorRow) *core.ErrorTable {
 		{Err: core.ErrTooManyPending, Status: fault},
 		{Err: core.ErrCancelled, Status: fault},
 		{Err: vfs.ErrLogonFailure, Status: fault},
+		// decision: a credential that ended after the call's header verified
+		// rejects the RPC RPCSEC_GSS_CTXPROBLEM, as an expired context is
+		// answered at unwrap (RFC 21 section 10): the call is one procedure,
+		// refused before it runs, so the client renews its context and
+		// resends with nothing run twice. Revisit if a family program ever
+		// refuses a call after part of it ran.
+		{Err: core.ErrExpired, Status: core.Status(wire.StatusAuth | wire.AuthCtxProblem)},
+		// decision: no route of these programs needs a negotiation, a
+		// session or a tree, since every route resolves its credential and
+		// nothing negotiates, so these three are never met and answer the
+		// fault, as a failed logon does. Revisit if a family program gains a
+		// procedure that needs one.
+		{Err: core.ErrNotNegotiated, Status: fault},
+		{Err: core.ErrNoSession, Status: fault},
+		{Err: core.ErrNoTree, Status: fault},
 	}, rows...)...)
 }

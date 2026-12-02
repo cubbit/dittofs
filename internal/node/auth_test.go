@@ -354,9 +354,12 @@ func TestFailureSettlesAtItsSettle(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("read admin: %v, %v", ok, err)
 	}
-	moved := s.h.Clock().Now().Add(time.Minute)
+	// The move is shorter than the bound the API holds each call to, so the
+	// sign-in is still answered.
+	const move = time.Second
+	moved := s.h.Clock().Now().Add(move)
 	f := &onRead{prefix: keys.Describe(keys.ID([]byte{keys.KindSEC}, u.Password[:])), fn: func() {
-		s.h.Clock().Advance(time.Minute)
+		s.h.Clock().Advance(move)
 		storeReached(t, s.h, moved)
 	}}
 	fault.SetFault(f)

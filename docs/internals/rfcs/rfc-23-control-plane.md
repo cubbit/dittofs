@@ -1372,7 +1372,11 @@ a script in a loop cannot take memory or store transactions from file clients.
 A long poll (`?wait=`) holds no call slot while it waits: it is parked, and a
 node parks at most a fixed number of them (proposed: 256, settled by the
 parked count the conformance harness reaches with every CLI of a deployment
-running `--wait`), the next answered `503`. Both bounds are fixed values
+running `--wait`), the next answered `503`. A call the node has not answered
+within a fixed time (8 s), most often on a metadata store that does not answer,
+is answered `503` with `Retry-After`, though a write it carried may still
+commit; a parked poll's wait is outside that time. The three bounds are fixed
+values
 [RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)
 lists.
 

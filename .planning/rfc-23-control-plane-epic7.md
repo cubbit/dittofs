@@ -455,9 +455,9 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
   - R15 is held by the API's `TestGrants`, which needs no wiring; T7.3's error table keeps the
     machine grant, refused `400` `invalid` since the grant's write refuses a machine principal
     itself.
-  - R8 proves the mapping only: a store read failing `vfserr.ErrUnavailable` answers `503`
-    `unavailable` with `Retry-After`. The API sets no deadline on its store calls, so a hung store
-    never answers; #5471 owns that, and the row for a hung store comes with its fix.
+  - R8 has two rows: a store read failing `vfserr.ErrUnavailable` answers `503` `unavailable`
+    with `Retry-After`, which proves the mapping; and a store read that hangs answers the same
+    once the call's bound of 8 s has passed (`TestWiredHungStoreAnswersWithinTheBound`, #5471).
   - R14's `::ffff:127.0.0.1` clause cannot be driven from a client: on a listener of both families
     the platform hands the node an IPv4 peer as `127.0.0.1` whatever spelling was dialled, so the
     row sprays `127.0.0.1` and `entity.SourceKey`'s unit test owns the unmapping. Its `127.0.0.6`
