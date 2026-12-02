@@ -794,6 +794,33 @@ func TestARefusedRenameRecallsNoLease(t *testing.T) {
 	none(t, n.Filesystem, "the lease holder", cb)
 }
 
+// RFC 7 §7.9 and RFC 17 §4.6: the read-only marker refuses an unlink of its
+// file and a rename over it before open state is asked anything, so neither
+// recalls a lease and each answers its refusal at once, the unlink's with the
+// cause ReadOnly, the rename's with none.
+func TestTheReadOnlyMarkerRecallsNoLease(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	tmp := n.create(t, n.admin, n.fs.Root, "tmp", vfs.CreateDir)
+	marked := n.create(t, n.admin, tmp.Handle, "marked", vfs.CreateRegular)
+	src := n.create(t, n.admin, tmp.Handle, "src", vfs.CreateRegular)
+	_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, marked.Handle, entity.Attrs{}.WithFlags(entity.FlagReadOnly))
+	n.must(t, err)
+	cb := &vfstest.Callbacks{}
+	holder, _, err := n.Connect(ctx, signedIn(n.fs.Admin.Principal, 1), smb("holder", 1), cb)
+	n.must(t, err)
+	leased(t, n.shares, holder, n.fs.Admin.Principal, 1, marked.File.ID, 1)
+	leased(t, n.shares, holder, n.fs.Admin.Principal, 1, src.File.ID, 2)
+	cause := &vfs.AccessError{Cause: vfs.AccessReadOnly}
+	if _, err := n.Unlink(ctx, n.admin, vfs.Target{H: tmp.Handle}, []byte("marked")); !errors.Is(err, cause) {
+		t.Errorf("unlink of a marked file: %v, want %v", err, cause)
+	}
+	if _, err := n.Rename(ctx, n.admin, vfs.Target{H: tmp.Handle}, []byte("src"), tmp.Handle, []byte("marked"), false); !errors.Is(err, vfs.ErrAccess) || errors.Is(err, cause) {
+		t.Errorf("rename over a marked file: %v, want ErrAccess with no cause", err)
+	}
+	none(t, n.Filesystem, "the lease holder", cb)
+}
+
 // A ReadDir page holds max entries at most, the last page what is left, and
 // the pages list every name once.
 func TestReadDirPagesHoldMaxEntries(t *testing.T) {

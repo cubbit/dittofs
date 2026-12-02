@@ -90,7 +90,8 @@ func markerRefused(err error) bool { return isDenied(err) && errors.Is(err, enti
 // its xattrs, ACL and attributes change, the marker cleared, after which it
 // takes a write. A directory holding the marker keeps every right, its write
 // rights adding entries, takes and loses entries, and moves; its own unlink
-// and a rename over it are refused as a file's.
+// and a rename over it are refused as a file's. A caller refused the removal
+// itself is answered that refusal.
 func testReadOnlyMarker(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	ns, files := f.s.Namespace(), f.s.Files()
@@ -191,6 +192,30 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 		if _, e := ns.Rename(ctx, who, dir, []byte("e"), pub, []byte(c.name+"-e")); e != nil {
 			t.Errorf("%s: move of a marked directory: %v", c.name, e)
 		}
+	}
+
+	// The marker is weighed once the caller may remove the file: a caller
+	// refused that, bob without delete in alice's directory, or alice on an
+	// immutable file, is answered that refusal, not the marker's.
+	bob := f.member("bob", entity.Principal{})
+	dir, _ := f.create(alice, pub, "kept", directory(0o755))
+	h, _ := f.create(alice, dir, "x", regular(0o644))
+	mark(h, entity.FlagReadOnly)
+	f.create(bob, pub, "b", regular(0o644))
+	if _, e := ns.Unlink(ctx, bob, dir, []byte("x")); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
+		t.Errorf("bob's unlink of a marked file he may not remove: %v, want access denied with no cause", e)
+	}
+	if _, e := ns.Rename(ctx, bob, pub, []byte("b"), dir, []byte("x")); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
+		t.Errorf("bob's rename over a marked file he may not remove: %v, want access denied with no cause", e)
+	}
+	fixed, _ := f.create(alice, dir, "i", regular(0o644))
+	mark(fixed, entity.FlagReadOnly|entity.FlagImmutable)
+	f.create(alice, dir, "o", regular(0o644))
+	if _, e := ns.Unlink(ctx, alice, dir, []byte("i")); !isPerm(e) {
+		t.Errorf("unlink of an immutable marked file: %v, want not permitted", e)
+	}
+	if _, e := ns.Rename(ctx, alice, dir, []byte("o"), dir, []byte("i")); !isPerm(e) {
+		t.Errorf("rename over an immutable marked file: %v, want not permitted", e)
 	}
 }
 

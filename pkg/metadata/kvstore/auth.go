@@ -257,11 +257,13 @@ func flagsAllow(f entity.File, want entity.AccessMask) error {
 // markerAllows enforces the read-only marker for every caller, privileged
 // or not: a file holding it is refused write data and append, so an open for
 // writing or overwriting it, and a write or truncate decided on its own call,
-// are access denied, and Granted leaves both rights out (RFC 7 §7.9). On a
-// directory those rights add entries, and the marker leaves them. Delete is
-// not taken away here, since an open asking delete to rename the file is
-// allowed: the marker's refusal of a delete is the delete's own,
-// markedDelete's (RFC 19 §3.1, step 8).
+// are access denied, and Granted leaves both rights out (RFC 7 §7.9). So are
+// a truncate through an open granted write before the marker, and the setuid
+// and setgid clear of a write through one, as the filesystem decides both
+// against the file, not the open's grant. On a directory those rights add
+// entries, and the marker leaves them. Delete is not taken away here, since
+// an open asking delete to rename the file is allowed: the marker's refusal
+// of a delete is the delete's own, markedDelete's (RFC 19 §3.1, step 8).
 func markerAllows(f entity.File, want entity.AccessMask) error {
 	if f.IsReadOnly() && !f.IsDir() && want&(entity.WriteData|entity.AppendData) != 0 {
 		return merrs.NewAccessDeniedError("the read-only marker refuses writing " + f.ID.String())
