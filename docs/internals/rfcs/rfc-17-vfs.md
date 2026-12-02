@@ -650,7 +650,7 @@ Signatures are indicative; the obligations are normative.
 
 Every type an adapter passes or receives is in `pkg/vfs`. Types the metadata
 store and open state define — `ClientID`, `OpenID`, `GrantID`, `WatchID`,
-`SessionRef`, `StateRef`, `OpenRef`, `RefKind`, `Seqs`, `ClientStatus`, `GraceRef`, `Revocation`, `RevokeReason`, `LockOwner`, `ByteRange`, `LockRange`, `Lock`, `LockedError`, `LockSequence`, `File`, `Attrs`, `ACL`, `ACLParts`, `ACLSet`,
+`SessionRef`, `StateRef`, `OpenRef`, `RefKind`, `Seqs`, `ClientStatus`, `GraceRef`, `Revocation`, `RevokeReason`, `LockOwner`, `ByteRange`, `LockRange`, `Lock`, `LockedError`, `LockSequence`, `File`, `Attrs`, `ACL`, `ACLParts`, `ACLSet`, `ACLFlags`, `ACE`, `ACEType`, `ACEFlags`,
 `Xattr`, `Principal`, `Usage`, `Quota`, `CachingGrant`,
 `LockWaiter`, `ChangeMask`, `ShareID`, `FileType` — are re-declared there as aliases
 (`type File = metadata.File`), so an adapter imports one package and the
@@ -658,7 +658,17 @@ import rule of [RFC 20 §2.3](rfc-20-adapters.md#2.3%20What%20an%20adapter%20may
 holds. `FileType`'s values are re-declared beside it as constants, `TypeRegular`,
 `TypeDirectory`, `TypeSymlink`, `TypeBlockDevice`, `TypeCharDevice`, `TypeFIFO`,
 `TypeSocket` and `TypeStream`, so an adapter names a `File`'s `Type` from
-`pkg/vfs` too. `FilesystemInfo` and its `Capabilities` are the exception: `pkg/vfs`
+`pkg/vfs` too. An ACL's values are re-declared the same way, so the shared
+translation ([RFC 19 §5.1](rfc-19-authorization.md#5.1%20One%20translation%2C%20two%20spellings))
+names them from `pkg/vfs`: the entry kinds `ACEAllow`, `ACEDeny`, `ACEAudit`
+and `ACEAlarm`; the entry flags `ACEFileInherit`, `ACEDirInherit`,
+`ACENoPropagate`, `ACEInheritOnly`, `ACESuccessfulAccess`, `ACEFailedAccess`
+and `ACEInherited`; the list flags `ACLProtected`, `ACLAutoInherited` and
+`ACLDefaulted`; `EntryRights`, the fourteen rights an entry holds;
+`PrincipalGroup`, a `Principal`'s kind for a group; and, as variables, the
+well-known principals `Owner`, `OwnerGroup`, `Everyone`, `OwnerRights`,
+`CreatorOwner`, `CreatorGroup`, `AuthenticatedUsers`, `Administrators`,
+`System`, `Network`, `BuiltinUsers`, `AnonymousPrincipal` and `RootPrincipal`. `FilesystemInfo` and its `Capabilities` are the exception: `pkg/vfs`
 declares them as RFC 7's with one field each that the service computes and no
 store holds (below).
 
