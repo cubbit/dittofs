@@ -380,9 +380,13 @@ func xattrsOf(r kv.Reader, f entity.File) ([]entity.Xattr, error) {
 	return xs, nil
 }
 
-// SetXattr sets one xattr, refusing one past each of the file's bounds with
-// an error of its own (RFC 17 §4.3); replacing a held name adds no xattr.
-func (f Files) SetXattr(ctx context.Context, id entity.Identity, h entity.Handle, x entity.Xattr) error {
+// CheckXattr refuses an xattr whose name or value the store would not set,
+// each with an error of its own (RFC 17 §4.3), in this order: an empty name
+// or one holding a NUL ErrInvalidName, a name past maxNameBytes
+// ErrNameTooLong, a value past maxXattrValue ErrXattrTooBig. Exported so the
+// service judges them before a set's mode, as SetXattr judges them before
+// the file.
+func CheckXattr(x entity.Xattr) error {
 	if len(x.Name) == 0 || bytes.IndexByte(x.Name, 0) >= 0 {
 		return entity.ErrInvalidName
 	}
@@ -391,6 +395,16 @@ func (f Files) SetXattr(ctx context.Context, id entity.Identity, h entity.Handle
 	}
 	if len(x.Value) > maxXattrValue {
 		return entity.ErrXattrTooBig
+	}
+	return nil
+}
+
+// SetXattr sets one xattr: CheckXattr's refusals first, then a name the file
+// does not hold, on a file holding maxXattrs, no space; replacing a held name
+// adds no xattr.
+func (f Files) SetXattr(ctx context.Context, id entity.Identity, h entity.Handle, x entity.Xattr) error {
+	if err := CheckXattr(x); err != nil {
+		return err
 	}
 	return f.changeXattr(ctx, id, h, func(tx kv.Txn, file entity.File) error {
 		key := xattrKey(file.Share, file.ID, x.Name)

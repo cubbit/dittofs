@@ -489,13 +489,17 @@ func (fs *Filesystem) xattrs(ctx context.Context, a *admitted, h vfs.Handle) ([]
 	return xs, nil
 }
 
-// SetXattr sets one xattr of t's file: XattrCreate refuses a name that
-// exists, ErrExist, and XattrReplace one that does not, ErrNotFound. Both are
-// judged under the file's accept lock, which every change of its xattrs
-// holds.
+// SetXattr sets one xattr of t's file. A name or value the store refuses is
+// refused first, so its answer is never the mode's (RFC 17 §4.3); then
+// XattrCreate refuses a name that exists, ErrExist, and XattrReplace one that
+// does not, ErrNotFound. Both are judged under the file's accept lock, which
+// every change of its xattrs holds.
 func (fs *Filesystem) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xattr, m vfs.XattrMode) (vfs.WCC, error) {
 	return fs.change(ctx, c, t, vfs.OpSetXattr, entity.WriteNamedAttrs, openstate.ChangeAttrs,
 		func(a *admitted, _ vfs.File) error {
+			if err := kvstore.CheckXattr(x); err != nil {
+				return storeErr(err)
+			}
 			if m != vfs.XattrEither {
 				xs, err := fs.xattrs(ctx, a, t.H)
 				if err != nil {

@@ -424,7 +424,9 @@ func testXattrs(t *testing.T, kvo Opener) {
 // name of 255 bytes is set, one of 256 ErrNameTooLong; an empty name or one
 // holding a NUL ErrInvalidName; a value of 64 KiB is set, one byte more
 // ErrXattrTooBig; the 128th xattr is set, the 129th no space, and a held
-// name is still replaced on the full file.
+// name is still replaced on the full file. Where two refusals meet, the name
+// is judged before its length, as entity.ValidateName judges an entry name,
+// the name before the value, and the value before the count.
 func testXattrBounds(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
@@ -450,6 +452,19 @@ func testXattrBounds(t *testing.T, kvo Opener) {
 	if err := set("64k+1", 64<<10+1); !errors.Is(err, entity.ErrXattrTooBig) {
 		t.Errorf("a value of 64 KiB and a byte: %v, want ErrXattrTooBig", err)
 	}
+	for _, c := range []struct {
+		what, name string
+		size       int
+		want       error
+	}{
+		{"an empty name with a value too large", "", 64<<10 + 1, entity.ErrInvalidName},
+		{"a 256-byte name holding a NUL", "\x00" + long, 0, entity.ErrInvalidName},
+		{"a 256-byte name with a value too large", long + "n", 64<<10 + 1, entity.ErrNameTooLong},
+	} {
+		if err := set(c.name, c.size); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.what, err, c.want)
+		}
+	}
 	for i := 3; i < 128; i++ {
 		must(t, set(fmt.Sprintf("k%03d", i), 0))
 	}
@@ -458,6 +473,9 @@ func testXattrBounds(t *testing.T, kvo Opener) {
 	}
 	if err := set("129th", 0); !isCode(err, merrs.ErrNoSpace) {
 		t.Errorf("the 129th xattr: %v, want no space", err)
+	}
+	if err := set("129th", 64<<10+1); !errors.Is(err, entity.ErrXattrTooBig) {
+		t.Errorf("a value too large for a 129th xattr: %v, want ErrXattrTooBig", err)
 	}
 	if err := set(long, 1); err != nil {
 		t.Errorf("replacing a held name on a full file: %v", err)
