@@ -3,6 +3,7 @@ package datapath
 import (
 	"context"
 	"errors"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -193,8 +194,8 @@ func TestAReconciledRecordReachesNoShareFigure(t *testing.T) {
 	_ = f
 }
 
-// TestARefusedSettleRetriesAtTheSettleAlone pins the state commit this round
-// asked for: when the headroom spends its last draw on the unrecorded piece's
+// TestARefusedSettleRetriesAtTheSettleAlone pins the state commit over a
+// refused settle: when the headroom spends its last draw on the unrecorded piece's
 // record — step 1 landing — and refuses the settle that follows, the next
 // Reconciled begins at the settle alone and re-spends no headroom over the
 // record already durable: a retry that re-appended it would starve the very
@@ -253,8 +254,8 @@ func TestARefusedSettleRetriesAtTheSettleAlone(t *testing.T) {
 	}
 }
 
-// TestAForgetBeforeTheWalkSettlesNothing pins the fail-open the round-2
-// review caught at the engine's own forget sites: the engine forgets tags
+// TestAForgetBeforeTheWalkSettlesNothing pins the settle's gate at the
+// engine's own forget sites: the engine forgets tags
 // before and beside the reconcile (RFC 8 section 2.5's step 1), so a forget
 // that settles a debt whose steps never ran in this process — an unsettled
 // reconcile record the open found, with counted ranges unnamed and no
@@ -302,13 +303,13 @@ func TestAForgetBeforeTheWalkSettlesNothing(t *testing.T) {
 	}
 }
 
-// TestAPartialRefusalKeepsOnlyTheRefusedPiece pins the round-2 finding over
-// the partial-refusal branch: three unrecorded pieces against one refundable
+// TestAPartialRefusalKeepsOnlyTheRefusedPiece pins the partial-refusal
+// branch: three unrecorded pieces against one refundable
 // draw — the first record lands, the rest are refused — and the state the
 // refusal answers over keeps exactly the refused two, the landed one never
 // re-appended by the retry. The run's commit subtracts what landed on every
-// return, this branch the review found missing its commit among them, and
-// the refusal answers over a debt still owed.
+// return, this branch among them, and the refusal answers over a debt still
+// owed.
 func TestAPartialRefusalKeepsOnlyTheRefusedPiece(t *testing.T) {
 	c, _, s, f := atTheLimit(t)
 	ctx := context.Background()
@@ -370,8 +371,7 @@ func TestAPartialRefusalKeepsOnlyTheRefusedPiece(t *testing.T) {
 	}
 }
 
-// TestACancelledStepOneLosesNoDebt pins the unexpected-error path the
-// review traced: a context cancelled inside step 1 stops the run with the
+// TestACancelledStepOneLosesNoDebt pins the unexpected-error path: a context cancelled inside step 1 stops the run with the
 // landed pieces subtracted and every unvisited piece kept — the caller's
 // cancellation is the caller's answer, and the debt the steps did not reach
 // stands untouched for the next call.
@@ -451,18 +451,22 @@ func (x *cancelAfterCtx) Err() error {
 	return x.base.Err()
 }
 
-// TestAForgetStrandsNoUnrecordedPiece is the review's fail-open trace (a):
-// Reconciled completes its steps with a reconcile-retained piece standing;
-// a later DropOlder's loss record is headroom-refused, appending an
-// unrecorded piece; the forget of the holding tag must NOT settle over it —
-// the piece's record is the next Reconciled's first step, and a settle here
-// would strand it (owed false, the piece unserved by any record, a rebuild
-// holding it).
+// TestAForgetStrandsNoUnrecordedPiece pins the forget's settle over an
+// unrecorded piece of another share: Reconciled completes its steps; a later
+// DropOlder over share 2's file is headroom-refused, its loss record kept
+// unrecorded; the forget of share 1 must NOT settle over it — no record the
+// forget writes outranks share 2's piece, so a settle here would strand it
+// (owed false, the piece's record never written, a rebuild holding it).
 func TestAForgetStrandsNoUnrecordedPiece(t *testing.T) {
 	c, _, s, f := atTheLimit(t)
 	ctx := context.Background()
-	publish(t, c, f, 0, "0123456789abcdef")
-	syncFiles(t, c, f)
+	s2 := mustShare(t, c, 2)
+	g := testFile(2)
+	v, err := c.WriteAt(ctx, s2, g, 0, []byte("0123456789abcdef"), 1)
+	if err != nil {
+		t.Fatalf("WriteAt share 2's file: %v", err)
+	}
+	syncFiles(t, c, f, g)
 	// A completing run with a settled scope: nothing refused (the
 	// headroom has room for no unrecorded piece yet), steps done.
 	c.SetReconcileOwed(true, nil)
@@ -470,7 +474,7 @@ func TestAForgetStrandsNoUnrecordedPiece(t *testing.T) {
 		t.Fatalf("Reconciled: %v", rerr)
 	}
 	// The later drop whose record the headroom refuses: the state holds
-	// the unrecorded piece.
+	// share 2's unrecorded piece.
 	var drawn []capacity.Draw
 	for {
 		d, err := admit(t, c, capacity.Loss)
@@ -482,24 +486,27 @@ func TestAForgetStrandsNoUnrecordedPiece(t *testing.T) {
 			t.Fatal("the headroom never refused")
 		}
 	}
-	err := c.DropOlder(ctx, s, f, core.Extent{Off: 0, Len: 16}, ver(3))
+	err = c.DropOlder(ctx, s2, g, core.Extent{Off: 0, Len: 16}, core.Version{Epoch: v.Epoch, Counter: v.Counter + 1})
 	_ = refused(t, err, core.LimitHeadroom)
 	for _, d := range drawn {
 		c.headroom.Refund(d)
 	}
 	c.reconcile.mu.Lock()
-	held := len(c.reconcile.unrecorded)
+	unrecorded := slices.Clone(c.reconcile.unrecorded)
 	c.reconcile.mu.Unlock()
-	if held != 1 {
-		t.Fatalf("the refused drop left %d unrecorded pieces, want the one", held)
+	if len(unrecorded) != 1 || unrecorded[0].File != g {
+		t.Fatalf("the refused drop left unrecorded pieces %+v, want share 2's one", unrecorded)
 	}
-	// The forget of the file's tag, with the walk's steps behind it: the
-	// settle must hold — the unrecorded piece is not the forget's to end.
+	// The forget of share 1's tag, with the walk's steps behind it: the
+	// settle must hold — share 2's piece is not the forget's to end.
 	if serr := s.Close(); serr != nil {
-		t.Fatalf("Close the share before the forget: %v", serr)
+		t.Fatalf("Close share 1 before the forget: %v", serr)
 	}
 	if ferr := c.Forget(ctx, 1); ferr != nil {
 		t.Fatalf("Forget: %v", ferr)
+	}
+	if c.pieceOutranked(unrecorded[0]) {
+		t.Fatal("share 1's forget outranks share 2's piece, want it outranked by no record")
 	}
 	if !c.ReconcileOwed() {
 		t.Fatal("the forget settled over an unrecorded piece, want the debt standing for the piece's record")
@@ -509,8 +516,8 @@ func TestAForgetStrandsNoUnrecordedPiece(t *testing.T) {
 	}
 }
 
-// TestTheSettleHoldsOverAPieceDroppedBehindTheSnapshot is the review's
-// fail-open trace (b): a DropOlder appends an unrecorded piece behind
+// TestTheSettleHoldsOverAPieceDroppedBehindTheSnapshot pins the settle's
+// gate over the state, not the run's snapshot: a DropOlder appends an unrecorded piece behind
 // Reconciled's own snapshot — between the run's steps and its settle — and
 // the settle must hold for it: setting over it would strand the piece's
 // record, for the next Reconciled answers at !owed and never writes it.
@@ -525,7 +532,7 @@ func TestTheSettleHoldsOverAPieceDroppedBehindTheSnapshot(t *testing.T) {
 	// the record it owes is the dropped record's own (a refused drop's
 	// shape, planted straight into the debt the way noteDrops would).
 	fired := false
-	SetReconcilePause(func() {
+	c.SetReconcilePause(func() {
 		if fired {
 			return
 		}
@@ -535,7 +542,6 @@ func TestTheSettleHoldsOverAPieceDroppedBehindTheSnapshot(t *testing.T) {
 				Version: ver(2), Seq: 3, Reason: core.LossSuperseded, Synced: true},
 		})
 	})
-	defer SetReconcilePause(nil)
 	if rerr := c.Reconciled(ctx); rerr != nil {
 		t.Fatalf("Reconciled over the behind-snapshot drop: %v", rerr)
 	}

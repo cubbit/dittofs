@@ -303,7 +303,7 @@ func TestACrashAtAnEarlierStepDropsTheSameContentAgain(t *testing.T) {
 		plantRecord(1, ownerTag, file, 52, 5, 8192, 32))
 	plantSparePool(t, f, 91)
 
-	// The walk's own state this round follows: the headroom refuses the
+	// The walk's own refused state: the headroom refuses the
 	// second piece's loss record, the in-run debt holds both, and the Close
 	// below takes the in-run word the way a crash would — the debt on disk
 	// is whatever the directory says, which the re-run re-derives.

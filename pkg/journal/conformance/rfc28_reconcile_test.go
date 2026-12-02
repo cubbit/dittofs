@@ -766,7 +766,7 @@ func reconciledRecords(t *testing.T, f *journaltest.Fixture) []raw.ReconciledBod
 }
 
 // TestRFC28Reconciled_ACrashKeepingSomePerRangeRecordsCountsTheRestAgain
-// holds R12's partial-crash clause: a crash that keeps only some of
+// holds the partial-crash clause: a crash that keeps only some of
 // Reconciled's per-range records leaves the ranges they name counted again
 // no more, and the rest counted again by the next open, which owes the
 // reconcile for exactly them (RFC 28 §4.2 C). The state is planted the way
@@ -811,8 +811,8 @@ func TestRFC28Reconciled_ACrashKeepingSomePerRangeRecordsCountsTheRestAgain(t *t
 		// The per-range record that survived, naming the first range
 		// exactly. The record carries no tag and no file, as a
 		// reconciled record's own encoding does — a planted tag pins its
-		// segment's liveness against the row's final Close, which
-		// double-finalises not drain; tagless is the on-disk truth.
+		// segment's liveness against the row's final Close; tagless is
+		// the on-disk truth.
 		Reconciled: &raw.ReconciledBody{Segment: uint64(s0), Start: uint32(namesake0.Start), End: uint32(namesake0.End)},
 	}
 	var entries [][raw.CatalogEntrySize]byte

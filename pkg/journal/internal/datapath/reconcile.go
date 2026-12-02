@@ -15,11 +15,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
-// reconcilePause, when set, runs between Reconciled's steps' commit and the
-// settle's gate: the test seam that drops a piece into the debt behind the
-// run's snapshot, the shape a concurrent DropOlder takes. Nil in production.
-var reconcilePause func()
-
 // The metadata reconcile's end (RFC 1 §3.3): DropOlder's cut and the state
 // it leaves, and Reconciled's steps over it. The state lives on the core,
 // for it is the journal's own debt — the pieces whose loss record a refusal
@@ -64,6 +59,11 @@ type reconcileState struct {
 	// never survives a crash — only records do — and the open seeds it
 	// false.
 	stepsDone bool
+	// pause, when set, runs between Reconciled's steps' commit and the
+	// settle's gate with the mutex released: the test seam that drops a
+	// piece into the debt behind the run's snapshot, the shape a concurrent
+	// DropOlder takes. Nil in production.
+	pause func()
 }
 
 // SetReconcileOwed seeds the state the open found: whether an unsettled
@@ -439,8 +439,11 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	// refused this one, and a near-full journal would starve its own
 	// retry (the RFC gives the journal the retry by giving it this state).
 
-	if reconcilePause != nil {
-		reconcilePause()
+	c.reconcile.mu.Lock()
+	pause := c.reconcile.pause
+	c.reconcile.mu.Unlock()
+	if pause != nil {
+		pause()
 	}
 	// The gate holds over the state, not this run's locals: an unrecorded
 	// piece or an unnamed range appended behind the run's snapshot keeps the
@@ -459,12 +462,11 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	// §3.3) — is unbuilt, sound today because the only ending path this
 	// tree has is a tag's forget, whose record already outranks the piece
 	// it ended (the step-1 "unless"), and settleAfterEnding owns its
-	// exemption. It becomes load-bearing the day epic 9b's ending paths
-	// land (T9.17's Unhold and the offload commit under the hold): a piece
+	// exemption. It becomes load-bearing the day the hold's other ending
+	// paths land (Unhold and the offload commit under the hold): a piece
 	// such an ending releases has no record above it, so a crash would
 	// rebuild it as held with the hold gone and the debt settled —
-	// superseded content served, the fail-open the review traced. 9b's
-	// ending paths must either append step 2's records themselves or call
+	// superseded content served. Those ending paths must either append step 2's records themselves or call
 	// Reconciled without releasing the pieces until they are durable;
 	// withdraw this marker when one lands.
 	// Step 3: the settle — a reconciled record naming no range, which

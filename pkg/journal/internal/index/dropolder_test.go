@@ -187,8 +187,7 @@ func TestLiftSupersededKeepsWhatAMarkCovers(t *testing.T) {
 	}
 }
 
-// TestFailWindowHoldsAMarkCoveredGapAgain pins the RFC 1 §3.11 ruling the
-// round-2 review restored: a part a failed record superseded that a hold
+// TestFailWindowHoldsAMarkCoveredGapAgain pins the RFC 1 §3.11 rule: a part a failed record superseded that a hold
 // mark covers is HELD again — the last synced write, what a read serves —
 // and the mark's keeping shows in the residual drop alone: the window's
 // settle pass leaves the covered piece retained (never dropped, never
@@ -220,18 +219,15 @@ func TestFailWindowHoldsAMarkCoveredGapAgain(t *testing.T) {
 }
 
 // TestAnOffloadedRetainedPieceSurvivesAnUnrelatedLiftAndWindow pins the
-// precedence fix the round-3 review served: an offloaded piece retained
-// under an unsynced record belongs to that record alone — an unrelated
-// sync's lift or an unrelated window failure must not drop it, and when
-// its own superseder's window fails it is held again, the §3.11 rule.
+// selectors' grouping: an offloaded piece retained under an unsynced record
+// belongs to that record alone — an unrelated sync's lift or an unrelated
+// window failure must not drop it, however a live mark covers it — and when
+// its own superseder's window fails it is held again, the last synced write
+// (RFC 1 §3.11).
 func TestAnOffloadedRetainedPieceSurvivesAnUnrelatedLiftAndWindow(t *testing.T) {
 	ix := New(1 << 20)
 	// The planted retained piece: offloaded v2 content, superseded by an
-	// unsynced record X of v9 — the record whose window this test fails
-	// last. A live mark over it exercises both legs of the selector.
-	withMarks(t, ix, HoldMark{Cut: 1, Version: ver(9)})
-	// The planted retained piece: offloaded, superseded by v9 (record X,
-	// whose window this test fails LAST).
+	// unsynced record of v9 — the record whose window this test fails last.
 	if _, err := ix.fs.update(testFile, func(f *file) error {
 		if err := f.claim(testTag, testFile); err != nil {
 			return err
@@ -243,6 +239,12 @@ func TestAnOffloadedRetainedPieceSurvivesAnUnrelatedLiftAndWindow(t *testing.T) 
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	// A live mark covering the piece, set over the planted entry: an update
+	// that leaves a file empty drops its entry, marks with it.
+	withMarks(t, ix, HoldMark{Cut: 1, Version: ver(9)})
+	if got := ix.HoldMarks(testFile); len(got) != 1 {
+		t.Fatalf("hold marks = %+v, want the one covering the planted piece", got)
 	}
 	// An unrelated record v4 over a DIFFERENT extent [16,24) supersedes
 	// nothing of the piece, but the buggy selector dropped every offloaded
@@ -290,7 +292,6 @@ func TestAnOffloadedRetainedPieceSurvivesAnUnrelatedLiftAndWindow(t *testing.T) 
 // lift over it drops it like any other superseded piece.
 func TestTheLiftDropsACoveredOffloadedPiece(t *testing.T) {
 	ix := New(1 << 20)
-	withMarks(t, ix, HoldMark{Cut: 1, Version: ver(9)})
 	// The covered offloaded piece, superseded by v5, inside the lift's
 	// extent.
 	if _, err := ix.fs.update(testFile, func(f *file) error {
@@ -305,10 +306,49 @@ func TestTheLiftDropsACoveredOffloadedPiece(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The mark over the planted entry: an update that leaves a file empty
+	// drops its entry, marks with it.
+	withMarks(t, ix, HoldMark{Cut: 1, Version: ver(9)})
+	if got := ix.HoldMarks(testFile); len(got) != 1 {
+		t.Fatalf("hold marks = %+v, want the one covering the planted piece", got)
+	}
 	if _, _, err := ix.LiftSuperseded(testFile, ver(5), whole); err != nil {
 		t.Fatal(err)
 	}
 	if got := ix.Retained(testFile); len(got) != 0 {
 		t.Fatalf("the lift kept the covered offloaded piece: retained = %+v, want none", got)
+	}
+}
+
+// TestAFailedWindowDropsACoveredOffloadedPiece pins the offloaded leg of the
+// failed window's residual drop: a part the window's record superseded where
+// that record held nothing, left under no newer content, is dropped unless a
+// live mark keeps it — and a mark keeps dirty content only (RFC 1 §3.11), so
+// the covered offloaded part drops like any other.
+func TestAFailedWindowDropsACoveredOffloadedPiece(t *testing.T) {
+	ix := New(1 << 20)
+	// The covered offloaded piece, superseded by the failing v9 record,
+	// which holds nothing over it.
+	if _, err := ix.fs.update(testFile, func(f *file) error {
+		if err := f.claim(testTag, testFile); err != nil {
+			return err
+		}
+		f.retained.add(Retained{
+			Piece: Piece{Extent: ext(0, 8), Record: rec(1, 0), Skip: 0,
+				Version: ver(2), Seq: 2, Offloaded: true, Tag: testTag},
+			By: ver(9)})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	withMarks(t, ix, HoldMark{Cut: 1, Version: ver(9)})
+	if got := ix.HoldMarks(testFile); len(got) != 1 {
+		t.Fatalf("hold marks = %+v, want the one covering the planted piece", got)
+	}
+	if _, _, err := ix.FailWindow(testFile, []WindowRecord{failed(rec(2, 0), 9)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ix.Retained(testFile); len(got) != 0 {
+		t.Fatalf("the failed window kept the covered offloaded piece: retained = %+v, want none", got)
 	}
 }
