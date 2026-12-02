@@ -105,6 +105,9 @@ func (x *ClientRecNFS4) decodeXDR(d *Decoder, v uint32) {
 		x.Confirm = new(ClientRecConfirm)
 		x.Confirm.decodeXDR(d, v)
 	}
+	if v >= 2 {
+		x.SessionTLS = d.Bool()
+	}
 }
 
 func (x *ClientRecNFS4) encodeXDR(e *Encoder, out *resources.Buf, v uint32) {
@@ -127,12 +130,18 @@ func (x *ClientRecNFS4) encodeXDR(e *Encoder, out *resources.Buf, v uint32) {
 	if x.Confirm != nil {
 		x.Confirm.encodeXDR(e, out, v)
 	}
+	if v >= 2 {
+		e.Bool(x.SessionTLS)
+	}
 }
 
 func (*ClientRecNFS4) MaxWire(v uint32) int {
 	n := 300
 	n += 4 + (*CBClient4)(nil).MaxWire(v)
 	n += 4 + (*ClientRecConfirm)(nil).MaxWire(v)
+	if v >= 2 {
+		n += 4
+	}
 	return n
 }
 
@@ -143,7 +152,8 @@ func (x *ClientRecNFS4) IsZero() bool {
 		len(x.MustEnforce) == 0 &&
 		len(x.MustAllow) == 0 &&
 		x.Callback == nil &&
-		x.Confirm == nil
+		x.Confirm == nil &&
+		!x.SessionTLS
 }
 
 func (x *CBClient4) DecodeWire(b []byte, v uint32) (int, error) {

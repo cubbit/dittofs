@@ -1,0 +1,4 @@
+# The probe's accepted reply: REPLY, MSG_ACCEPTED, an AUTH_NONE verifier whose
+# body is the 8 bytes STARTTLS, and the accept state SUCCESS (RFC 9289
+# section 4.1: a client upgrades its connection only on this verifier).
+33b50de8 00000001 00000000 00000000 00000008 53544152 54544c53 00000000

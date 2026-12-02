@@ -422,6 +422,60 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			// retired segment's row keeps the retired flag the count survives
 			// on.
 			c.Durability().DamagedAtOpen(st.Tails.Damaged)
+			// The reconcile record first, before the loss records and before
+			// any retirement: the open that found a range that names no
+			// record appends it "before it appends its loss records, retires
+			// a segment or empties one it ended" (RFC 28 section 3.3), for
+			// the evidence of a range does not outlive the loss records'
+			// rolls, the retirements or the emptying, and only the record
+			// keeps the debt a later open reads. The counted ranges raise
+			// the generation once each inside the append, before anything is
+			// written.
+			borrowed := false
+			if err := recovery.AppendReconcile(ctx, &st, recovery.ReconcileAppend{
+				Set: c.Set(),
+				FS:  cfg.Storage,
+				RaiseCounted: func(n int) {
+					if n > 0 {
+						c.Durability().RaiseCounted(n)
+					}
+				},
+				Identity: ff.Identity,
+				NextSeq:  c.NextSeq,
+				TakeSpare: func(ctx context.Context) (core.SegmentID, error) {
+					id, took, err := c.TakeReconcileSpare(ctx)
+					borrowed = borrowed || took
+					return id, err
+				},
+				Register: c.Liveness().Register,
+			}); err != nil {
+				return err
+			}
+			// A headroom spare the reconcile record took is remade before
+			// the open serves — the capacity rules' own clause — waiting on
+			// the headroom class alone, never the pool's whole goal: the
+			// fallback exists for a full device, and the goal's answer
+			// there would fail every such open. Where the space cannot
+			// make the spare up, the refusal serves short instead: the
+			// record is durable, every later retirement retries the remake,
+			// and HeadroomSparesShort carries the one-a-spare-short state
+			// the engine raises its condition on — a failing open here
+			// would leave every full-device retry serving nothing at all.
+			if borrowed {
+				// decision: the remake wait's spare refusal serves short
+				// rather than failing the open, for the record is already
+				// durable, every later retirement retries the remake, and
+				// HeadroomSparesShort carries the state the engine raises
+				// journal_headroom_short on — a failing open here would
+				// leave every full-device retry serving nothing at all.
+				// Anything but that refusal (a stopped pool, a context
+				// ended) fails as any wait's own would.
+				if err := c.WaitHeadroomSpares(ctx); err != nil && !errors.Is(err, core.ErrNoSpace) {
+					return err
+				}
+			}
+			// The open's own loss records, appended and synced after the
+			// reconcile record and before the open retires anything.
 			if err := recovery.OpenLosses(ctx, &st, c.Durability(), s.HeadroomRecords, func(n int) error {
 				return c.WaitRecordSpares(ctx, n)
 			}); err != nil {
@@ -468,6 +522,12 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		if err != nil {
 			return nil, err
 		}
+		// The reconcile append runs inside the continuation above, after
+		// the recovery's own pass folded the state: an open whose counted
+		// range appended its record owes the reconcile that record keeps,
+		// so the figures are read again past the append — the record's
+		// debt is the journal's own from this open on.
+		found.reporting = st.Reporting()
 		if cfg.SparesReady != nil {
 			cfg.SparesReady(c)
 		}
@@ -635,9 +695,10 @@ func looksSegmental(name string) bool {
 // stream count resolveDefaults has given its default.
 func buildTargets(s core.Settings) segment.Targets {
 	return segment.Targets{
-		Content:  s.SpareTarget,
-		Headroom: datapath.HeadroomSpares(s.HeadroomRecords, s.Streams, core.SegmentCapOf(s)),
-		Reserve:  1,
+		Content:   s.SpareTarget,
+		Headroom:  datapath.HeadroomSpares(s.HeadroomRecords, s.Streams, core.SegmentCapOf(s)),
+		Reserve:   1,
+		Reconcile: 1,
 	}
 }
 

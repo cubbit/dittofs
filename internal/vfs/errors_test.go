@@ -37,3 +37,24 @@ func TestTheStoresRetryAndLockCodesAreTheirOwn(t *testing.T) {
 		}
 	}
 }
+
+// The store's xattr refusals each reach the error RFC 17 §4.3 names: a value
+// too large ErrInvalid with cause TooBig, a name too long ErrNameTooLong, a
+// full file ErrNoSpace; a refused name or any other invalid argument stays
+// ErrInvalid with no cause.
+func TestTheStoresXattrRefusalsAreToldApart(t *testing.T) {
+	tooBig := &vfs.InvalidError{Cause: vfs.TooBig}
+	for _, c := range []struct{ err, want error }{
+		{entity.ErrXattrTooBig, tooBig},
+		{entity.ErrNameTooLong, vfs.ErrNameTooLong},
+		{&merrs.StoreError{Code: merrs.ErrNoSpace, Message: "m"}, vfs.ErrNoSpace},
+		{entity.ErrInvalidName, vfs.ErrInvalid},
+		{merrs.NewInvalidArgumentError("m"), vfs.ErrInvalid},
+	} {
+		got := storeErr(c.err)
+		var cause *vfs.InvalidError
+		if !errors.Is(got, c.want) || errors.As(got, &cause) != (c.want == tooBig) {
+			t.Errorf("storeErr(%v): %v, want %v", c.err, got, c.want)
+		}
+	}
+}

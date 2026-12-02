@@ -244,7 +244,35 @@ func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segment
 				sc.Aside = append(sc.Aside, asideRecord{Header: h})
 			}
 		default: // the reconcile kinds, 15 and 16
-			return sc, fmt.Errorf("%w: a %s record in segment %d", core.ErrNotImplemented, h.Kind, info.ID)
+			// A reconcile record carries no body and names no file — its
+			// effect is the reconcile it owes — and a reconciled one's
+			// 16-byte body is the range it marks counted, read here as the
+			// catalogue reads it, so the two sources agree on a record
+			// whose body rotted. A reconciled whose body did not verify
+			// confines as a corrupt drop like an aside's, never settling
+			// the reconcile it would have and never marking its range
+			// counted until a read returns its bytes: an unread one
+			// neither settles nor counts, so the open re-counts the range
+			// and keeps the reconcile owed, the safe direction.
+			if h.Kind == format.KindReconcile {
+				sc.Aside = append(sc.Aside, asideRecord{Header: h})
+				break
+			}
+			vb, verr := asideBody(rd, identity, h)
+			if verr != nil {
+				if errors.Is(verr, errHeldUnread) {
+					// Held unread (asideBody's own hold): the record stays
+					// off the aside list, its range counted nowhere until
+					// it reads.
+				} else if errors.Is(verr, core.ErrCorrupt) {
+					sc.Dropped = append(sc.Dropped, droppedRecord{Header: h, Err: verr})
+					continue
+				} else {
+					return sc, verr
+				}
+			} else {
+				sc.Aside = append(sc.Aside, asideRecord{Header: h, Body: vb})
+			}
 		}
 		sc.VerifiedEnd = h.Offset + h.Size()
 		// The pair the recovery's stream marks read, kept for every record
@@ -730,7 +758,7 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		tl = *settled
 	} else {
 		var terr error
-		tl, terr = classifyTails(rd, identity, named, unverifiedSet(att), scans)
+		tl, terr = classifyTails(rd, identity, named, unverifiedSet(att), ks.Ranges, scans)
 		if terr != nil {
 			return rebuilt{}, kindResults{}, tails{}, terr
 		}

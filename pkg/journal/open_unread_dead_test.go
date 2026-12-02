@@ -18,7 +18,7 @@ import (
 
 // The unread-file rows of RFC 28 section 4.2 A, at the consuming layer: a
 // public Open over a planted, catalogued segment holds a header-only record
-// whose header read fails (R4's catalog half + R3), and the served journal's
+// whose header read fails (the catalogue's held-record half and the write path's), and the served journal's
 // own calls answer the gate — the fail drive is kind-3 fault injection over a
 // real filesystem, and the rows live at the open tier because they read the
 // calls a served journal answers, which is what the rows assert on.
@@ -338,7 +338,7 @@ func TestOpenUnreadFileKeepsItsOrder(t *testing.T) {
 	_, h := c.open(t, nil)
 	file := c.file
 
-	// The write is taken (R3: the file takes writes).
+	// The write is taken (the file takes writes).
 	v := writeUnreadReady(t, h, file, 40, payload(16))
 	if v.Compare(Version{Counter: 2}) <= 0 {
 		t.Errorf("the write past the unread record got version %v, want one above the record's", v)

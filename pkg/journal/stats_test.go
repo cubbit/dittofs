@@ -217,9 +217,10 @@ func TestStatsFromDistinct(t *testing.T) {
 		t.Fatalf("statsFrom =\n%+v\nwant\n%+v", got, want)
 	}
 
-	// Recovery is a field no core figure feeds, so it stays zero.
-	if got.Recovery != (RecoveryStats{}) {
-		t.Errorf("Recovery = %+v, want zero", got.Recovery)
+	// Recovery is a field no core figure feeds, so it stays zero: no
+	// counted ranges and no reconcile owed over a statsFrom conversion.
+	if !reflect.DeepEqual(got.Recovery, RecoveryStats{}) {
+		t.Errorf("Recovery = %+v, want zero: no counted ranges, no reconcile owed", got.Recovery)
 	}
 
 }

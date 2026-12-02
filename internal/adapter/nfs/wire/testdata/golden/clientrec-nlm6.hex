@@ -1,5 +1,5 @@
-# The Adapter bytes of an NLM host reached over IPv6, version 1.
-01                                   # version
+# The Adapter bytes of an NLM host reached over IPv6, version 2.
+02                                   # version
 00000003                             # kind: NLM
 00000001 68000000                    # mon_name "h", padded
 00010203 04050607 08090a0b 0c0d0e0f  # priv, 16 bytes

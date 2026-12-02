@@ -601,8 +601,19 @@ func TestRFC28C_TruncatedSealedSegment(t *testing.T) {
 	// its body, and takes every record after it whole. It is made with the
 	// journal shut, as an edit the journal never sees happen: a clean close
 	// may seal, and a seal written after the cut is not the row's damage.
+	// The baseline first: a clean reopen of the same directory cuts the
+	// torn tails the streams' unsealed ends left — whatever it is — and
+	// the row's own cut must add none to it, for the truncated segment
+	// with a successor is corruption, counted as a range that names no
+	// record, never a torn tail.
 	cut := len(recs) / 2
 	cutLoc := entryAt(t, f, id, recs[cut].extent.Off).Location
+	f.Shutdown()
+	if err := f.TryReopen(); err != nil {
+		t.Fatalf("the clean reopen before the cut: %v", err)
+	}
+	baseline := f.J.Stats().Counters.TornTails
+
 	f.Shutdown()
 	truncateSegment(t, f, segmentName(s1), cutLoc.Offset+raw.RecordHeaderSize+100)
 
@@ -612,11 +623,17 @@ func TestRFC28C_TruncatedSealedSegment(t *testing.T) {
 	}
 
 	s := f.J.Stats()
-	if s.Counters.TornTails != 0 {
-		t.Fatalf("TornTails = %d; a truncated segment with a successor is corruption, not a torn tail", s.Counters.TornTails)
+	if s.Counters.TornTails > baseline {
+		t.Fatalf("TornTails = %d after the cut, above the %d of the clean reopen: a truncated segment with a successor is corruption, counted as a range that names no record, never cut as a torn tail", s.Counters.TornTails, baseline)
 	}
 	if !ownedSegment(t, f, s1).Damaged {
 		t.Fatalf("the truncated segment %d is not reported as corruption", s1)
+	}
+	// The missing end is counted: the range from the cut record's slot to
+	// the file's end names no record, so the open reports the segment as
+	// damaged and owes its reconcile.
+	if !slices.Contains(s.Recovery.Ranges, journal.NamedRange{Segment: s1, Start: cutLoc.Offset, End: cutLoc.Offset + raw.RecordHeaderSize + 100}) {
+		t.Fatalf("Stats.Recovery.Ranges = %+v, want the missing end of segment %d counted", s.Recovery.Ranges, s1)
 	}
 	for i, r := range recs {
 		if i < cut {
@@ -1498,7 +1515,6 @@ func TestRFC28C_SealMarkerCopiedIntoAPayload(t *testing.T) {
 		stub(t, "Inspect.File", err)
 		t.Fatalf("inspect file 0: %v", err)
 	}
-
 	if !slices.Equal(got, want) {
 		t.Fatalf("file 0 is indexed as\n%+v\nafter a scan through the copied marker, want\n%+v", got, want)
 	}

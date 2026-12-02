@@ -8,7 +8,9 @@
 package nfsclient
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -191,6 +193,78 @@ func (c *Client) readRecord() ([]byte, error) {
 // Close closes the connection.
 func (c *Client) Close() error {
 	return c.conn.Close()
+}
+
+// Over answers the client on conn: a test's own wrapper around a dialed
+// socket, one that keeps what the server wrote, or a connection whose
+// upgrade steps the test drives by hand.
+//
+// decision: the constructor is part of the package's face rather than an
+// export_test hook, since the loopback tests of the nfs package wrap a
+// connection of their own, which an in-package test hook cannot reach.
+func Over(conn net.Conn) *Client {
+	return &Client{conn: conn}
+}
+
+// ConnectionState answers the connection's TLS state, the zero value where it
+// was never upgraded, so a test can assert the protocol the upgrade negotiated
+// and the certificate the server presented.
+func (c *Client) ConnectionState() tls.ConnectionState {
+	if up, ok := c.conn.(*tls.Conn); ok {
+		return up.ConnectionState()
+	}
+	return tls.ConnectionState{}
+}
+
+// StartTLS upgrades the connection to TLS (RFC 9289 section 4.1):
+// it sends the upgrade probe, a NULL of the NFS program with an empty
+// AUTH_TLS credential and an empty AUTH_NONE verifier, and only on the
+// probe's accepted SUCCESS, whose verifier is AUTH_NONE with the body
+// STARTTLS, does it hand the connection to the TLS client and run the
+// handshake. Any other reply is refused with an error that names the
+// verifier, and the connection is left as it was: never handed to a
+// handshake, never swapped, so no protected byte is sent on a connection
+// that did not upgrade.
+//
+// decision: the probe is a NULL of the NFS program alone, version 3, since
+// the scripted client serves the NFS tests only. Overturned if a test needs
+// to drive StartTLS against another program's listener.
+func (c *Client) StartTLS(ctx context.Context, cfg *tls.Config) error {
+	reply, err := c.Do(ctx, Call{
+		Prog: progNFS, Vers: 3,
+		Cred: Auth{Flavour: wire.AuthTLS},
+		Verf: Auth{Flavour: wire.AuthNone},
+	})
+	if err != nil {
+		return err
+	}
+
+	if reply.Denied {
+		return fmt.Errorf("nfsclient: the probe is denied, stat %d", reply.Stat)
+	}
+
+	if reply.Stat != success {
+		return fmt.Errorf("nfsclient: the probe's accept state is %d, not SUCCESS", reply.Stat)
+	}
+
+	// The upgrade rides this verifier alone (RFC 9289 section 4.1): a reply
+	// with any other is one the server sent in the clear, so the connection
+	// is refused its protected bytes.
+	if reply.Verf.Flavour != wire.AuthNone || !bytes.Equal(reply.Verf.Body, []byte("STARTTLS")) {
+		return fmt.Errorf(
+			"nfsclient: the probe's reply verifier is flavour %d of %q, want AUTH_NONE STARTTLS",
+			reply.Verf.Flavour, reply.Verf.Body,
+		)
+	}
+
+	up := tls.Client(c.conn, cfg)
+	if err := up.HandshakeContext(ctx); err != nil {
+		return err
+	}
+
+	c.conn = up
+
+	return nil
 }
 
 // AuthSys is an AUTH_SYS credential of stamp 0 and no machine name, for uid

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -83,6 +84,60 @@ type tails struct {
 	// per torn-tail fate whose cut it made durable. It is the count the
 	// journal's torn_tails counter reads: set by the seal phase alone.
 	TornTails int
+
+	// Ranges holds the uncounted ranges that name no record — each a run of
+	// refused bytes a seal, a successor, a sync or a mark proves whole,
+	// whose catalog does not verify so no footer entry names the record it
+	// held — that this open counts: the segment lies damaged, the loss
+	// generation rises once for each, and the reconcile record the open
+	// appends keeps the debt each one owes. A range a reconciled record on
+	// disk names with exactly these bounds was counted by an earlier open
+	// and never enters: no damage report, no raise, no reconcile for it.
+	// The marker refusals — a mark's refused range, a lost synced tail —
+	// count their own ranges here too while the refusal stands, for the
+	// open that fails carries them in its error. Ascending by segment,
+	// then start.
+	Ranges []core.NamedRange
+}
+
+// isCounted answers whether a reconciled record on disk names exactly the
+// range [start, end) of segment id as counted, so an open that finds the
+// range again with the same bounds counts it again no more. Damage whose
+// bounds differ — anywhere else in the segment, or a wider or narrower run
+// over the same bytes — is a new range.
+func isCounted(counted []core.NamedRange, id core.SegmentID, start, end int64) bool {
+	for _, r := range counted {
+		if r.Segment == id && r.Start == start && r.End == end {
+			return true
+		}
+	}
+	return false
+}
+
+// countRange folds one range that names no record into tl's answer, the one
+// the open reads for its report, its raise and its reconcile: counted says
+// whether a reconciled record on disk already named the range — such a one
+// counts again no more and enters nowhere — and damaged grows by the segment
+// so the open reports it.
+func countRange(tl *tails, counted []core.NamedRange, id core.SegmentID, start, end int64) {
+	if isCounted(counted, id, start, end) {
+		return
+	}
+	if !slices.Contains(tl.Damaged, id) {
+		tl.Damaged = append(tl.Damaged, id)
+		slices.Sort(tl.Damaged)
+	}
+	r := core.NamedRange{Segment: id, Start: start, End: end}
+	i, _ := slices.BinarySearchFunc(tl.Ranges, r, func(a, b core.NamedRange) int {
+		if a.Segment != b.Segment {
+			return cmp.Compare(a.Segment, b.Segment)
+		}
+		return cmp.Compare(a.Start, b.Start)
+	})
+	if i < len(tl.Ranges) && tl.Ranges[i] == r {
+		return
+	}
+	tl.Ranges = slices.Insert(tl.Ranges, i, r)
 }
 
 // successorSet is every own segment another own segment names as its
@@ -114,13 +169,17 @@ func unverifiedSet(att Attached) map[core.SegmentID]bool {
 // classifyTails decides, for each scanned segment, whether each bad fact is
 // a crash's tear or damage, and gives the segment its fate. It reads only
 // the scans and the two sets the run built once, named and unverified, plus
-// the open's reader for the probes it makes, and fails the open when a range
-// names no record it can class: see refuseRange and refuseMissingEnd.
+// the open's reader for the probes it makes, and counts each range that
+// names no record — the corruption a seal, a successor or a sync proved
+// whole whose catalog does not verify — into the answer the open reports,
+// raises for and owes its reconcile, save one a reconciled record on disk
+// names with exactly the same bounds. The classing no longer fails the
+// open when a range does: the open counts it and proceeds.
 //
 // An unnamed unverified-header segment in which no record header verifies
 // anywhere and no seal marker does is a spare: it takes no fate or damage
 // here, the spare phase owning it.
-func classifyTails(rd *reader, identity core.JournalID, named, unverified map[core.SegmentID]bool, scans []segmentScan) (tails, error) {
+func classifyTails(rd *reader, identity core.JournalID, named, unverified map[core.SegmentID]bool, counted []core.NamedRange, scans []segmentScan) (tails, error) {
 	// The refusal is the first one met, so the visit order is the segment
 	// id's, never the listing order the rebuild answered in.
 	scans = slices.Clone(scans)
@@ -178,7 +237,45 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 					}
 				}
 				if len(confined) == 0 {
-					return tails{}, refuseRange(id, r)
+					// decision: a range that names no record opens the
+					// journal rather than refusing it. The reconcile it
+					// owes is recorded on disk — this open's own reconcile
+					// record — and reported in Stats.Recovery.Owed, but
+					// nothing gates reads on that flag yet, so content a
+					// stable overwrite the range lost superseded reads as
+					// current until the engine's start-time reconcile
+					// (RFC 8 section 2.5) gates the journal's files on the
+					// debt. Withdrawn when the engine gates files on Owed;
+					// until it does, the ceiling is the open itself: the
+					// range is counted, its segment damaged, the loss
+					// generation raised and the reconcile owed on disk, so
+					// no later open loses the debt —
+					// TestRFC28Reconcile_V6NeverServed pins the row red
+					// over the fail-open.
+					//
+					// A refused run no footer entry covers: corruption a
+					// seal, a successor or a sync proved whole (this arm)
+					// whose catalog does not verify, so nothing names the
+					// record it held — a range that names no record. Every
+					// header that verifies inside the run still names its
+					// record, so each of those becomes a corrupt drop the
+					// classing's proof fold decides and the open's loss
+					// records answer, and only the bytes no header covers
+					// count as the range: they are the corruption that owes
+					// the reconcile.
+					drops, serr := sweepRangeHeaders(rd, identity, sc, r.Off, r.End)
+					if serr != nil {
+						return tails{}, serr
+					}
+					sc.Dropped = append(sc.Dropped, drops...)
+					var covered [][2]int64
+					for _, d := range drops {
+						covered = append(covered, [2]int64{d.Header.Offset, d.Header.Offset + d.Header.Size()})
+					}
+					for _, u := range uncoveredSpans(r.Off, r.End, covered) {
+						countRange(&out, counted, id, u[0], u[1])
+					}
+					continue
 				}
 				for _, e := range confined {
 					// The same largest-value rule the catalogue read applies
@@ -202,8 +299,26 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 			case r.Off < sc.SyncedThrough:
 				// A sync proved these bytes whole, whether or not the record
 				// that names it verified whole itself: a clone target whose
-				// body failed still counts its synced-through.
-				return tails{}, refuseRange(id, r)
+				// body failed still counts its synced-through. A sync
+				// proves the run and no catalog verifies the segment, so
+				// the run is a range that names no record: the bytes are
+				// corruption, counted and reported, while every header that
+				// verifies inside the run gets its corrupt drop and a loss
+				// record; what no header covers owes the reconcile.
+				drops, serr := sweepRangeHeaders(rd, identity, sc, r.Off, r.End)
+				if serr != nil {
+					return tails{}, serr
+				}
+				sc.Dropped = append(sc.Dropped, drops...)
+				var covered [][2]int64
+				for _, d := range drops {
+					covered = append(covered, [2]int64{d.Header.Offset, d.Header.Offset + d.Header.Size()})
+				}
+				// The opens-rather-than-refuses decision at the first
+				// range arm above governs this arm too.
+				for _, u := range uncoveredSpans(r.Off, r.End, covered) {
+					countRange(&out, counted, id, u[0], u[1])
+				}
 			case r.Off >= sc.VerifiedEnd:
 				tail = true // the torn tail, or a rotten seal marker nothing names
 			default:
@@ -222,7 +337,50 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				return tails{}, err
 			}
 			if !exempt {
-				return tails{}, refuseMissingEnd(sc)
+				// The missing end: the successor proves the segment sealed,
+				// so its marker was truncated away with everything past the
+				// last record that verified, and records past it may be
+				// gone. The whole missing end — from the last verifying
+				// record's end to the file's end, the whole file where no
+				// record survived — is one range that names no record,
+				// counted whatever it holds, while each header inside it
+				// that verifies still names its record and gets its own
+				// corrupt drop and loss record.
+				start := min(sc.RecordsEnd, sc.Size)
+				if sc.Size <= format.SegmentHeaderSize || sc.RecordsEnd <= format.SegmentHeaderSize {
+					start = 0
+				}
+				drops, serr := sweepRangeHeaders(rd, identity, sc, start, sc.Size)
+				if serr != nil {
+					return tails{}, serr
+				}
+				sc.Dropped = append(sc.Dropped, drops...)
+				// The end is atomic, one range whatever verifying headers
+				// sit in it, counted once with a refused run of the same
+				// bounds: an empty end — the records reach the file's end —
+				// adds nothing where the range arms above already counted
+				// the segment's refused run, this open or an earlier one's
+				// recorded per-range counts alike, and counts its own empty
+				// bounds only where nothing else did, the vanished file a
+				// truncation cut to nothing stands for. A record the cut
+				// left a header of is named by that header and still gets
+				// its corrupt drop, but the bytes past the last record
+				// that verified are the gone ones the successor's seal
+				// once covered, and no header inside the truncation can
+				// bound what they held.
+				//
+				// decision: an empty end beside a counted range of the
+				// same segment folds into the range, never standing as a
+				// range of its own, for the end's zero bytes bracket the
+				// run the count already spans — the reading of "counted
+				// once with a refused run of the same bounds" the tiling
+				// takes. Overturned by a damage shape whose empty end and
+				// refused run must report apart.
+				// The opens-rather-than-refuses decision at the first
+				// range arm above governs this count too.
+				if start < sc.Size || (!rangeIn(out.Ranges, id) && !rangeIn(counted, id)) {
+					countRange(&out, counted, id, start, sc.Size)
+				}
 			}
 			damaged = true
 		}
@@ -379,48 +537,105 @@ func unsealByProof(tl *tails, fate *segmentFate, sc *segmentScan, unverified map
 	fate.Offset = tailAt
 }
 
-// refuseRange is the open's refusal of a range inside a segment whose
-// catalog was not verified that names no record: bytes a crash cannot have
-// torn, since a seal, a successor or a sync proves them whole.
-//
-// decision: this is the whole open's refusal rather than a dropped record,
-// because no catalog names what the range held and the reconcile that would
-// recover it is not built, so serving past it could serve without knowing
-// what was lost. The ceiling is a journal that stays closed for a rotted
-// record header in a segment with no verifying catalog, for a truncated
-// named predecessor and for a rotted record below a mark's Through, until
-// the reconcile work lands, which withdraws this marker.
-func refuseRange(id core.SegmentID, r format.ScanRange) error {
-	return fmt.Errorf("%w: segment %d: a refused range at [%d,%d) that names no record",
-		core.ErrOpenRefused, id, r.Off, r.End)
+// sweepWindow is the bytes one refill of the range sweep's window reads, the
+// same figure the format's own scan window takes.
+const sweepWindow = 1 << 20
+
+// sweepRangeHeaders reads the byte range [start, end) of segment sc at every
+// record slot and hands back every record header that verifies there: a
+// header the walk stepped over — its record overruns the file, the shape a
+// truncation leaves — still names its record, so the classing gets it as a
+// corrupt drop, with Synced unset for the proof fold to decide exactly as it
+// decides a scanned drop. No header the walk attached sits inside a refused
+// range, so what this returns is what the walk could not carry. A header
+// whose numbers this journal never issues refuses the open, as the walk's
+// own attachment of the same record would.
+func sweepRangeHeaders(rd *reader, identity core.JournalID, sc segmentScan, start, end int64) ([]droppedRecord, error) {
+	end = min(end, sc.Size)
+	if start < format.SegmentHeaderSize {
+		start = format.SegmentHeaderSize
+	}
+	start = (start + 7) &^ 7
+	if start >= end {
+		return nil, nil // an empty run: no slot to examine
+	}
+	var drops []droppedRecord
+	// The window read: one page-read spans the sweep's slots, refilled as it
+	// advances — the same shape scanSegment's window takes — so a refused
+	// run a whole segment wide costs one read per window rather than one per
+	// 8-byte slot. The bytes the window holds beyond the run's end are read,
+	// never judged: the loop's bounds see them not.
+	name := format.SegmentName(sc.ID)
+	win := make([]byte, min(sweepWindow, int(end-start)))
+	// The window's anchor: the offset the current refill began at, so a
+	// slot at off decodes from win[off-base].
+	base, wEnd := start, start
+	for off := start; off+format.RecordHeaderSize <= end; off += 8 {
+		// The window refills when the slot's whole header no longer fits
+		// inside it — the format scan's own rule — so a header never decodes
+		// from bytes past the window's read: the stale bytes of a shorter
+		// tail read are re-read at their own slot, and the slice stays inside
+		// the win's cap whatever the step jumped to.
+		if off+format.RecordHeaderSize > wEnd {
+			want := min(int64(len(win)), end-off)
+			if want < format.RecordHeaderSize {
+				return drops, nil
+			}
+			nRead, rerr := rd.ReadAt(name, win[:want], off)
+			if rerr != nil && !errors.Is(rerr, io.EOF) {
+				if ranges := rd.Unreadable(); len(ranges) > 0 {
+					return nil, &core.UnreadableRangesError{Ranges: ranges}
+				}
+				return nil, rerr
+			}
+			if nRead < format.RecordHeaderSize {
+				return drops, nil
+			}
+			base = off
+			wEnd = off + int64(nRead)
+		}
+		h, derr := format.DecodeRecordHeader(win[off-base:off-base+format.RecordHeaderSize], identity, sc.ID, off)
+		switch {
+		case derr == nil:
+		case errors.Is(derr, format.ErrDamaged), errors.Is(derr, format.ErrForeign),
+			errors.Is(derr, format.ErrWrongPlace):
+			continue // no header verifies at this slot
+		default:
+			return nil, fmt.Errorf("%w: segment %d: the record at %d: %v", core.ErrUnknownFormat, sc.ID, off, derr)
+		}
+		if serr := checkNumbers(h); serr != nil {
+			return nil, serr
+		}
+		drops = append(drops, droppedRecord{Header: h})
+		// Past the record's whole slot — the sweep resumes behind it, never
+		// inside a record it took.
+		off = h.Offset + h.Size() - 8
+	}
+	return drops, nil
 }
 
-// refuseMissingEnd is the same refusal for a named predecessor that ends
-// without its seal marker: the bytes from the last verifying record to the
-// file's end. It carries refuseRange's decision. Where no record can have
-// verified, a file no longer than its header slot, the whole file is the
-// missing end, [0, size): never an empty range at the slot's end. Otherwise
-// the start is the last verifying record's end, clamped to the size.
-//
-// decision: a named predecessor ending without its seal marker refuses the
-// open whatever its length, the missing end [0, size) where no verifying
-// record survives. The successor proves the segment was sealed, so
-// everything past its last surviving record may be gone and nothing on disk
-// names what the lost records superseded. The ceiling is a journal that stays
-// closed over such a truncation until the reconcile work gives the open a
-// verdict for content nothing names, which withdraws this marker.
-func refuseMissingEnd(sc segmentScan) error {
-	start := min(sc.RecordsEnd, sc.Size)
-	// A segment no record slot survived in — a file cut below its first
-	// record slot, or a whole long one holding no record that verifies —
-	// names no surviving record, so the missing end is everything on disk.
-	// Both show it the same way: no record means the scan's record end was
-	// never advanced past the first record slot.
-	if sc.Size <= format.SegmentHeaderSize || sc.RecordsEnd <= format.SegmentHeaderSize {
-		start = 0
+// uncoveredSpans answers the sub-spans of [off, end) that no covered span
+// overlaps, ascending: covered holds discontiguous [start, end) pairs —
+// the slots of records whose headers the sweep found verifying inside the
+// refused range — and the bytes between them are what no record names.
+// covered need not be sorted or disjoint; the fold is a single union pass.
+func uncoveredSpans(off, end int64, covered [][2]int64) [][2]int64 {
+	spans := make([][2]int64, 0, len(covered)+1)
+	slices.SortFunc(covered, func(a, b [2]int64) int { return cmp.Compare(a[0], b[0]) })
+	cursor := off
+	for _, c := range covered {
+		if c[0] > cursor {
+			spans = append(spans, [2]int64{cursor, min(c[0], end)})
+		}
+		cursor = max(cursor, c[1])
+		if cursor >= end {
+			break
+		}
 	}
-	return fmt.Errorf("%w: segment %d: a named predecessor's missing end at [%d,%d) that names no record",
-		core.ErrOpenRefused, sc.ID, start, sc.Size)
+	if cursor < end {
+		spans = append(spans, [2]int64{cursor, end})
+	}
+	return spans
 }
 
 // markerAloneRotted reports whether a named predecessor's missing seal marker

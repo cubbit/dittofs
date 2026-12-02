@@ -110,11 +110,15 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 			// the lost-tail refusal.
 			cut = max(cut, min(m.Through, sc.Size))
 		}
-		// The catalog is asked of the bytes as they stand, before anything
-		// is written: the walk answers from the same file the phase is
-		// about to truncate.
+		noFooter := rangeIn(st.Tails.Ranges, fate.ID)
 		entries, marker := []format.CatalogEntry(nil), cut
-		if fate.Kind == fateTornTail {
+		if noFooter {
+			// The footerless marker takes the fate's own cut — the floor
+			// the classing, the marks raise and the proof already drew —
+			// for the range's bytes stay below it on disk until the
+			// segment's retirement takes them: no entry ever names them,
+			// so the tiling a footer's marker needs checks nothing here.
+		} else if fate.Kind == fateTornTail {
 			var aerr error
 			entries, marker, aerr = sealAnswers(rd, expect, fate.ID, sc, cut)
 			if aerr != nil {
@@ -127,6 +131,36 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 		ref, aerr := cache.Acquire(fate.ID)
 		if aerr != nil {
 			return aerr
+		}
+		if noFooter {
+			// The counted segment seals with its marker alone: a footer over
+			// the range would name only the records that verify there, and
+			// a later open reading it would never find the range again.
+			serr := segment.WriteSealNoFooter(set, ref, expect, fate.ID, marker,
+				func(core.SegmentID, int64) {})
+			ref.Release()
+			switch {
+			case serr == nil:
+				// No torn-tails count for a footerless recovery seal: the
+				// counter names the crash's cuts, and this seal answers
+				// damage the open counted, not a tail it cut in doubt.
+				continue
+			case isContextErr(serr):
+				return serr
+			case errors.Is(serr, segment.ErrSegmentEnded):
+				// The writer already ended the row: the failure of its own
+				// write or sync, as the full seal's below.
+				setErr := serr
+				if unerr := set.End(fate.ID); unerr != nil {
+					setErr = errors.Join(setErr, unerr)
+				}
+				if isContextErr(setErr) {
+					return setErr
+				}
+			default:
+				return serr
+			}
+			continue
 		}
 		cutErr := ref.Truncate(marker)
 		if cutErr == nil {
@@ -523,4 +557,9 @@ func planOpenLosses(st State, named, unsynced func(seq core.Seq, ext core.Extent
 		plan = append(plan, l)
 	}
 	return plan, past
+}
+
+// rangeIn answers whether the open counted any range of segment id.
+func rangeIn(ranges []core.NamedRange, id core.SegmentID) bool {
+	return slices.ContainsFunc(ranges, func(r core.NamedRange) bool { return r.Segment == id })
 }

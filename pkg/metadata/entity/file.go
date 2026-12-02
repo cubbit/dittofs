@@ -337,3 +337,8 @@ type Xattr struct {
 	Name  []byte
 	Value []byte
 }
+
+// ErrXattrTooBig is an xattr value past the bound for one: its own sentinel,
+// as ErrNameTooLong is, so the service answers it apart from every other
+// invalid argument (RFC 17 §4.3).
+var ErrXattrTooBig = errors.New("entity: xattr value too large")

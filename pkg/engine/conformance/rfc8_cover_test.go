@@ -134,6 +134,23 @@ func TestRFC8A_CloneResumedAtAFullLimit(t *testing.T) {
 	mustSecond(t, f, src, 0, n, 's')
 	mustSecond(t, f, other, 0, 4096, 'o')
 
+	// The pool refills the content spares those writes' rolls took in real
+	// time, and the clone's sizing takes one at once: started before the
+	// refill lands, it is answered the spare refusal and parked on the
+	// loop's backoff, a sim-clock timer nothing advances until long past
+	// this phase, so the phase-1 wait below would time out on nothing. The
+	// pool works in real time and no clock can be injected there, so the
+	// wait polls the real condition, the fixture's own awaitSpares pattern.
+	for deadline := time.Now().Add(bound); ; {
+		if f.E.Stats().Journals[f.Dir].Stats.Spares >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the pool held no content spare for the clone within %v", bound)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
 	entered, release := f.HoldNextClone()
 	cloned := make(chan error, 1)
 

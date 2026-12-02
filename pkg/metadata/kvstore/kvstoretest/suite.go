@@ -34,6 +34,8 @@ func Run(t *testing.T, open Opener) {
 		{"ChmodStoresTheMergedMode", testChmodStoresTheMergedMode},
 		{"ChmodPastTheEntryLimit", testChmodPastTheEntryLimit},
 		{"Xattrs", testXattrs},
+		{"XattrBounds", testXattrBounds},
+		{"XattrsOfAGoneFile", testXattrsOfAGoneFile},
 		{"ImmutableAndAppendOnly", testImmutableAndAppendOnly},
 		{"StoredACLDecides", testStoredACLDecides},
 		{"ModeMinorRights", testModeMinorRights},

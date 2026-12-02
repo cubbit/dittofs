@@ -15,24 +15,16 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// The duplicate-request cache's bounds (RFC 21 section 2.6): it holds at
-// most replayBytes over every connection, one reply at most maxReply, and
-// charges each entry its reply's length and entryOverhead for the key, the
-// slot and its map node, so the bound holds the memory an entry really
-// costs.
+// The duplicate-request cache's bounds (RFC 21 section 11.2): it holds at most
+// replayBytes over every connection, one reply at most maxReply, and charges
+// each entry its reply's length and entryOverhead for the key, the slot and
+// its map node, so the bound holds the memory an entry really costs.
 const (
 	replayBytes   int64 = 64 << 20
 	maxReply            = 8 << 10
 	entryOverhead       = 128
 	prefixBound         = 256
 )
-
-// decision: the key's TLS bit is written constant false. While
-// settings.Validate still refuses every TLS mode but off (nfs.go), no reply
-// is ever given over TLS that a plaintext retransmission could be answered
-// with. The subtask that records a connection's TLS state replaces the
-// constant with that state. Withdraw the marker with it.
-const replayTLS = false
 
 // identityKeyed names the fields of vfs.Identity a call's key is built from,
 // and identityLeftOut the ones it is not: Protection and Evidence are keyed
@@ -292,7 +284,18 @@ func (r *replayStage) retryOf(h core.Header) (retryIdentity, []byte, bool) {
 		addr = r.conn.Remote()
 	}
 
-	id := retryIdentityOf(c, flavour, &sys, addr, replayTLS)
+	// The connection's own TLS state is the identity's bit, the state a
+	// handshake alone turned on, so a reply kept over the upgrade answers no
+	// retransmission in the clear, and one kept in the clear answers nothing
+	// sent protected: an ask whose call was refused after it was made was
+	// withdrawn and the connection kept reading in plaintext, keyed there
+	// (RFC 20 section 5.5, RFC 21 section 11.2).
+	var tlsOn bool
+	if r.conn != nil {
+		tlsOn = r.conn.TLS()
+	}
+
+	id := retryIdentityOf(c, flavour, &sys, addr, tlsOn)
 	if gh != nil {
 		id.handle, id.service = gh.ctx.handle, gh.cred.Service
 		return id, gh.args, true
@@ -344,7 +347,7 @@ func (r *replayStage) lookupSlot(
 		return nil, nil
 	}
 
-	if sess.Check(seq.Slot, seq.SeqID, callerKey(hd.(core.Header)), hd.record()) != SlotReplay {
+	if sess.Check(seq.Slot, seq.SeqID, slotKey(hd.(core.Header), r.conn), hd.record()) != SlotReplay {
 		return nil, nil
 	}
 
@@ -402,6 +405,14 @@ func (r *replayStage) lookupSlot(
 // and the call just started, marking it in progress so a retransmission
 // running the same call twice is answered nothing.
 func (r *replayStage) Lookup(ctx context.Context, h core.Header) (*resources.Buf, error) {
+	if _, probe := h.(probeHeader); probe {
+		// The probe is no served call, as Route says: a retransmission is
+		// another probe, answered by its own row and never from the
+		// cache, so it marks nothing here and Store and Drop keep nothing
+		// of it (RFC 9289 section 4.1).
+		return nil, nil
+	}
+
 	hd, gh, ok := headerOf(h)
 	if !ok {
 		return nil, errors.New("nfs: a replay lookup for a header of another protocol")

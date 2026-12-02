@@ -65,6 +65,16 @@ var recGolden = []struct {
 			Server: []byte{192, 168, 0, 2},
 		},
 	}},
+	{"clientrec-nfs41-tls", wire.ClientRec{
+		Kind: wire.ClientRecKindNFS4,
+		NFS4: wire.ClientRecNFS4{
+			Minor:        1,
+			SessionSeq:   5,
+			SessionReply: []byte{1, 2, 3, 4, 5},
+			MustEnforce:  []uint32{3, 0x10},
+			SessionTLS:   true,
+		},
+	}},
 	{"clientrec-nlm6", wire.ClientRec{
 		Kind: wire.ClientRecKindNLM,
 		NLM: wire.ClientRecNLM{
@@ -95,7 +105,7 @@ func cat(parts ...[]byte) []byte {
 	return bytes.Join(parts, nil)
 }
 
-// An NFSv4 record of the Adapter bytes, version 1, with the parts a row varies
+// An NFSv4 record of the Adapter bytes, version 2, with the parts a row varies
 // and every other part valid: reply, the two bitmaps as counted words, then the
 // callback and the confirm, each absent unless given.
 func nfs4Rec(reply, enforce, allow, callback, confirm []byte) []byte {
@@ -107,13 +117,13 @@ func nfs4Rec(reply, enforce, allow, callback, confirm []byte) []byte {
 		confirm = word(0)
 	}
 
-	return cat([]byte{1}, word(2, 1, 5), opq(reply), enforce, allow, callback, confirm)
+	return cat([]byte{2}, word(2, 1, 5), opq(reply), enforce, allow, callback, confirm, word(0))
 }
 
-// An NLM record of the Adapter bytes, version 1, kind 3, around a name, a host
+// An NLM record of the Adapter bytes, version 2, kind 3, around a name, a host
 // and a server as opaques already built.
 func nlmRec(name, host, server []byte) []byte {
-	return cat([]byte{1}, word(3), name, make([]byte, 16), host, server)
+	return cat([]byte{2}, word(3), name, make([]byte, 16), host, server)
 }
 
 var (
@@ -166,16 +176,36 @@ func TestClientRecGolden(t *testing.T) {
 	}
 }
 
-// A first byte other than 1 is an unknown version, whatever follows it.
+// A first byte other than 1 or 2 is an unknown version, whatever follows it.
 func TestClientRecVersion(t *testing.T) {
 	good := readGolden(t, "clientrec-nfs41")
-	for _, v := range []byte{0, 2, 255} {
+	for _, v := range []byte{0, 3, 255} {
 		b := bytes.Clone(good)
 
 		b[0] = v
 		if _, err := wire.DecodeClientRec(b); !errors.Is(err, wire.ErrRecVersion) {
 			t.Errorf("version %d: %v, want ErrRecVersion", v, err)
 		}
+	}
+}
+
+// A version 1 record, written before SessionTLS, reads as a reply stored in
+// the clear, and every byte of it is read.
+func TestClientRecReadsVersion1(t *testing.T) {
+	got, err := wire.DecodeClientRec(readGolden(t, "clientrec-nfs41-v1"))
+	if err != nil || !reflect.DeepEqual(got, recGolden[0].rec) {
+		t.Fatalf("decoded %+v (%v), want %+v", got, err, recGolden[0].rec)
+	}
+
+	b := readGolden(t, "clientrec-nfs41-v1")
+	for n := range len(b) {
+		if _, err := wire.DecodeClientRec(b[:n]); !errors.Is(err, wire.ErrRecTruncated) {
+			t.Errorf("cut to %d bytes: %v, want ErrRecTruncated", n, err)
+		}
+	}
+
+	if _, err := wire.DecodeClientRec(append(b, 0)); !errors.Is(err, wire.ErrRecCorrupt) {
+		t.Errorf("a trailing byte: %v, want ErrRecCorrupt", err)
 	}
 }
 
@@ -203,11 +233,12 @@ var corruptRows = []struct {
 	b    []byte
 }{
 	{"a trailing byte", append(nfs4Rec(nil, noWords, noWords, nil, nil), 0)},
-	{"minor version 2", cat([]byte{1}, word(2, 2, 5), opq(nil), noWords, noWords, word(0, 0))},
+	{"minor version 2", cat([]byte{2}, word(2, 2, 5), opq(nil), noWords, noWords, word(0, 0, 0))},
 	{"a trailing byte after nlm", append(nlmRec(opq(nil), ip4, ip4), 0)},
-	{"kind 0", cat([]byte{1}, word(0))},
-	{"kind 1", cat([]byte{1}, word(1))},
-	{"kind 4", cat([]byte{1}, word(4))},
+	{"kind 0", cat([]byte{2}, word(0))},
+	{"kind 1", cat([]byte{2}, word(1))},
+	{"kind 4", cat([]byte{2}, word(4))},
+	{"session tls of 2", cat(nfs4Rec(nil, noWords, noWords, nil, nil)[:len(nfs4Rec(nil, noWords, noWords, nil, nil))-4], word(2))},
 	{"callback flag 2", nfs4Rec(nil, noWords, noWords, word(2), nil)},
 	{"confirm flag 2", nfs4Rec(nil, noWords, noWords, nil, word(2))},
 	{"session reply of 257", nfs4Rec(repeat(257), noWords, noWords, nil, nil)},

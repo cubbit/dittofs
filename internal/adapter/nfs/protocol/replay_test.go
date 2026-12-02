@@ -966,24 +966,6 @@ func TestNewWiresTheOneCacheOverEveryConnection(t *testing.T) {
 	}
 }
 
-// The settings refuse every TLS mode but off, and the refusal names StartTLS,
-// the subtask the protocol's TLS constant waits on: the day Validate accepts
-// a mode, the cache must answer with a key that can tell the states apart.
-func TestTheSettingsRefuseATLSModeUntilStartTLS(t *testing.T) {
-	s := settings.DefaultNFS()
-	if err := s.Validate(); err != nil {
-		t.Fatalf("the default settings validate to %v", err)
-	}
-
-	s.TLS.Mode = "opportunistic"
-
-	err := s.Validate()
-	if err == nil || !strings.Contains(err.Error(), "opportunistic") ||
-		!strings.Contains(err.Error(), "StartTLS") {
-		t.Fatalf("an opportunistic mode validates to %v, want its refusal to name StartTLS", err)
-	}
-}
-
 // A reply with a segment lent to it is not kept: the copy holds reply.B
 // alone, which would answer a retransmission with the tail of the message. Its
 // call's mark ends at the Store, so the retransmission runs again.

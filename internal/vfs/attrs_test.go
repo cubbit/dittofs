@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -313,6 +314,106 @@ func TestXattrModes(t *testing.T) {
 	}
 	if _, err := s.RemoveXattr(ctx, alice, vfs.Target{H: h}, []byte("user.none")); !errors.Is(err, vfs.ErrNotFound) {
 		t.Errorf("remove of a missing xattr: %v", err)
+	}
+}
+
+// RFC 17 §4.3: SetXattr answers each of the store's bounds with an error of
+// its own, one past the bound and not at it, and a refused set stores
+// nothing. Under every mode, a name of 256 bytes is ErrNameTooLong, an empty
+// name or one holding a NUL ErrInvalid with no cause, and a value of 64 KiB
+// and a byte ErrInvalid with cause TooBig, never the mode's answer: Create
+// names a held name and Replace an absent one. The 129th xattr is ErrNoSpace
+// under Either and Create, while Replace still replaces a held name on the
+// full file.
+func TestXattrBounds(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	alice := proven(s.alice.Principal, inLab)
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	set := func(name string, size int, m vfs.XattrMode) error {
+		_, err := s.SetXattr(ctx, alice, vfs.Target{H: h}, vfs.Xattr{Name: []byte(name), Value: make([]byte, size)}, m)
+		return err
+	}
+	long := strings.Repeat("n", 255)
+	if err := set(long, 0, vfs.XattrCreate); err != nil {
+		t.Errorf("a name of 255 bytes: %v", err)
+	}
+	if err := set("64k", 64<<10, vfs.XattrCreate); err != nil {
+		t.Errorf("a value of 64 KiB: %v", err)
+	}
+	invalid := func(err error) bool {
+		var cause *vfs.InvalidError
+		return errors.Is(err, vfs.ErrInvalid) && !errors.As(err, &cause)
+	}
+	modes := []struct {
+		m           vfs.XattrMode
+		what, named string
+	}{
+		{vfs.XattrEither, "Either", "64k"},
+		{vfs.XattrCreate, "Create", "64k"},
+		{vfs.XattrReplace, "Replace", "absent"},
+	}
+	for _, m := range modes {
+		for _, c := range []struct {
+			what, name string
+			size       int
+			want       string
+			is         func(error) bool
+		}{
+			{"a name of 256 bytes", long + "n", 0, "ErrNameTooLong", func(err error) bool { return errors.Is(err, vfs.ErrNameTooLong) }},
+			{"an empty name", "", 0, "ErrInvalid with no cause", invalid},
+			{"a name holding a NUL", "a\x00b", 0, "ErrInvalid with no cause", invalid},
+			{"a value of 64 KiB and a byte", m.named, 64<<10 + 1, "ErrInvalid with cause TooBig", func(err error) bool {
+				return errors.Is(err, &vfs.InvalidError{Cause: vfs.TooBig})
+			}},
+		} {
+			if err := set(c.name, c.size, m.m); !c.is(err) {
+				t.Errorf("%s, %s: %v, want %s", m.what, c.what, err, c.want)
+			}
+		}
+	}
+	for i := 2; i < 127; i++ {
+		s.must(t, set(fmt.Sprintf("k%03d", i), 0, vfs.XattrEither))
+	}
+	if err := set("128th", 0, vfs.XattrCreate); err != nil {
+		t.Errorf("the 128th xattr: %v", err)
+	}
+	for _, m := range modes[:2] {
+		if err := set("129th", 0, m.m); !errors.Is(err, vfs.ErrNoSpace) {
+			t.Errorf("%s, the 129th xattr: %v, want ErrNoSpace", m.what, err)
+		}
+	}
+	if err := set(long, 1, vfs.XattrReplace); err != nil {
+		t.Errorf("replacing a held name on a full file: %v", err)
+	}
+	xs, err := s.Xattrs(ctx, alice, h)
+	s.must(t, err)
+	held := map[string]int{}
+	for _, x := range xs {
+		held[string(x.Name)] = len(x.Value)
+	}
+	if len(held) != 128 || held[long] != 1 || held["64k"] != 64<<10 {
+		t.Errorf("the file holds %d xattrs, the 255-byte name's value of %d bytes and 64k's of %d; want 128, 1 and 65536", len(held), held[long], held["64k"])
+	}
+}
+
+// RFC 17 §4.3: SetXattr and RemoveXattr on a handle whose file the store
+// does not hold are ErrStale, never ErrNotFound, which an adapter answers as
+// the name's absence.
+func TestXattrsOfAGoneFileAreStale(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	gone := entity.NewHandle(s.share, entity.NewFileID())
+	x := vfs.Xattr{Name: []byte("user.k"), Value: []byte("v")}
+	for name, err := range map[string]error{
+		"SetXattr, Replace": errOf(s.SetXattr(ctx, admin, vfs.Target{H: gone}, x, vfs.XattrReplace)),
+		"SetXattr, Either":  errOf(s.SetXattr(ctx, admin, vfs.Target{H: gone}, x, vfs.XattrEither)),
+		"RemoveXattr":       errOf(s.RemoveXattr(ctx, admin, vfs.Target{H: gone}, x.Name)),
+	} {
+		if !errors.Is(err, vfs.ErrStale) || errors.Is(err, vfs.ErrNotFound) {
+			t.Errorf("%s on a file the store does not hold: %v, want ErrStale, never ErrNotFound", name, err)
+		}
 	}
 }
 

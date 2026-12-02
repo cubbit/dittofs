@@ -484,6 +484,20 @@ func (d *Durability) Generation() uint64 { return d.dir.load() }
 // many records the window held, and returns the new generation.
 func (d *Durability) RaiseWindow() uint64 { return d.dir.raise() }
 
+// RaiseCounted raises the generation once per uncounted range that names no
+// record an open counted — the raise the RFC ties to the counting itself, for
+// the range may have superseded a stable write and every client of the
+// journal must learn its unstable writes may have been lost. n is the open's
+// own uncounted ranges alone: a range a reconciled record on disk names was
+// counted by an earlier open, which raised for it then.
+func (d *Durability) RaiseCounted(n int) uint64 {
+	var gen uint64
+	for range n {
+		gen = d.dir.raise()
+	}
+	return gen
+}
+
 // Failed returns the sequence numbers, sorted, whose loss record could not be
 // appended, in the directory's life in this process. A later Durability on
 // the directory sees them too.

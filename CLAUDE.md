@@ -365,9 +365,9 @@ with a `decision:` marker (below) rather than leaving the next reader to infer t
 ## Numbers in code
 
 A bare number in size, offset, limit or mask arithmetic is a named constant, so a reader can
-check each term against the spec it comes from. It applies to new and changed code; older code
-is brought in line when you touch it, not in a sweep. `4 + 8 + 4 + pad(name) + 8` hides which field each
-width is; a change to one field then breaks the bound with nothing to show it.
+check each term against the spec it comes from. It applies to new and changed code; older
+code is brought in line when you touch it, not in a sweep. `4 + 8 + 4 + pad(name) + 8` hides
+which field each width is; a change to one field then breaks the bound with nothing to show it.
 
 ```go
 // Not this: an NFSv3 READDIR entry3's bytes.
@@ -387,14 +387,16 @@ n := entry3Min + (len(name)+xdrUnit-1)&^(xdrUnit-1)
   of its fields. A single field's width is a named constant, declared once in the wire
   package the protocol's codec lives in and shared by every operation.
 - A derived limit, such as how many entries fit in one record, is a constant whose definition
-  shows the derivation (`rtmax / entry3Min`, the entries a 1 MiB reply holds), or carries a one-line comment giving it.
+  shows the derivation (`rtmax / entry3Min`, the entries a 1 MiB reply holds), or carries a
+  one-line comment giving it.
 - A value a struct tag must spell out (`xdr:"list,max=43690"`) cannot name a constant; a test
   reads the tag's `max=` option and compares it to the constant:
 
   ```go
-  f, ok := reflect.TypeFor[readdir3resok]().FieldByName("Entries")
-  if !ok || !slices.Contains(strings.Split(f.Tag.Get("xdr"), ","), fmt.Sprintf("max=%d", maxEntries)) {
-  	t.Errorf("readdir3resok.Entries tag = %q, want max=%d", f.Tag.Get("xdr"), maxEntries)
+  f, ok := reflect.TypeFor[readdir3ResOk]().FieldByName("Entries")
+  want := fmt.Sprintf("max=%d", maxEntries)
+  if !ok || !slices.Contains(strings.Split(f.Tag.Get("xdr"), ","), want) {
+  	t.Errorf("readdir3ResOk.Entries tag = %q, want %s", f.Tag.Get("xdr"), want)
   }
   ```
 - Generated files (a `// Code generated ... DO NOT EDIT.` header) are exempt: the rule applies
@@ -403,8 +405,8 @@ n := entry3Min + (len(name)+xdrUnit-1)&^(xdrUnit-1)
   (`&^(xdrUnit-1)`), a unit multiplier (`1024`, `1 << 20`) and a small
   count of that unit (`4 * 1024`), and a test's input values that the test names in its
   message. A field width is not a unit, so `4` for an XDR length word is named even though it
-  is a power of two. A size or limit a spec fixes is never exempt, however it is written: NFSv3's file
-  handle length of `64` is a named constant.
+  is a power of two. A size or limit a spec fixes is never exempt, however it is written:
+  NFSv3's file handle length of `64` is a named constant.
 
 ## Code comments
 

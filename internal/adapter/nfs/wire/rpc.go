@@ -417,6 +417,20 @@ func AppendAccepted(dst []byte, xid, stat uint32) []byte {
 	return binary.BigEndian.AppendUint32(dst, stat)
 }
 
+// AppendAcceptedStartTLS appends the probe's accepted reply: the reply state,
+// an AUTH_NONE verifier whose body is the 8 bytes STARTTLS, and the accept
+// state SUCCESS, the reply a client upgrades its connection on and on it
+// alone (RFC 9289 section 4.1).
+func AppendAcceptedStartTLS(dst []byte, xid uint32) []byte {
+	dst = binary.BigEndian.AppendUint32(dst, xid)
+	dst = binary.BigEndian.AppendUint32(dst, replyType)
+	dst = binary.BigEndian.AppendUint32(dst, ReplyAccepted)
+	dst = binary.BigEndian.AppendUint32(dst, AuthNone)
+	dst = binary.BigEndian.AppendUint32(dst, 8)
+	dst = append(dst, "STARTTLS"...)
+	return binary.BigEndian.AppendUint32(dst, AcceptSuccess)
+}
+
 // AppendProgMismatch appends an accepted reply answering AcceptProgMismatch,
 // naming low and high, the lowest and highest versions served.
 func AppendProgMismatch(dst []byte, xid, low, high uint32) []byte {

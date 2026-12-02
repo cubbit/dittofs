@@ -148,9 +148,10 @@ func TestACloneTargetBodyIsClassedTheSameWhereverItIsRead(t *testing.T) {
 }
 
 // TestClassifyTailsVisitsTheScansByAscendingID hands the classing two
-// corrupt ranges in descending order and holds that the refusal names the
-// lowest segment: a directory listing never comes back descending, so the
-// scans are built here.
+// counted ranges in descending order and holds that the answer's range list
+// ascends by segment: a directory listing never comes back descending, so
+// the scans are built here, and the ranges the open reports must not follow
+// the order they arrived in.
 func TestClassifyTailsVisitsTheScansByAscendingID(t *testing.T) {
 	scan := func(id core.SegmentID) segmentScan {
 		return segmentScan{ID: id, Sealed: true, RecordsEnd: 200, Size: 300,
@@ -162,12 +163,17 @@ func TestClassifyTailsVisitsTheScansByAscendingID(t *testing.T) {
 		named.Own = append(named.Own, SegmentInfo{ID: core.SegmentID(20 + i),
 			Header: format.SegmentHeader{Predecessor: pred}})
 	}
-	_, err := classifyTails(nil, journalID, successorSet(named.Own), nil, []segmentScan{scan(9), scan(4), scan(7)})
-	if !errors.Is(err, core.ErrOpenRefused) {
-		t.Fatalf("classifyTails got err %v, want one wrapping core.ErrOpenRefused", err)
+	tl, err := classifyTails(nil, journalID, successorSet(named.Own), nil, nil, []segmentScan{scan(9), scan(4), scan(7)})
+	if err != nil {
+		t.Fatalf("classifyTails got err %v, want the ranges counted", err)
 	}
-	if want := "segment 4:"; !contains(err.Error(), want) {
-		t.Errorf("classifyTails refused with %q, want it to name the lowest segment (%q)", err.Error(), want)
+	want := []core.NamedRange{
+		{Segment: 4, Start: 120, End: 140},
+		{Segment: 7, Start: 120, End: 140},
+		{Segment: 9, Start: 120, End: 140},
+	}
+	if !slices.Equal(tl.Ranges, want) {
+		t.Errorf("the counted ranges = %+v, want them ascending by segment %+v", tl.Ranges, want)
 	}
 }
 
@@ -211,7 +217,7 @@ func TestTwoCorruptCloneTargetDropsComeInAscendingRecordOffset(t *testing.T) {
 		t.Fatalf("the scan holds %d drops, want 2", len(sc.Dropped))
 	}
 	slices.Reverse(sc.Dropped)
-	got, err := classifyTails(nil, journalID, nil, nil, []segmentScan{sc})
+	got, err := classifyTails(nil, journalID, nil, nil, nil, []segmentScan{sc})
 	if err != nil {
 		t.Fatalf("classifyTails: %v", err)
 	}
@@ -283,7 +289,7 @@ func TestARefusedRangeBelowARottedCloneTargetsSyncIsRefused(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
 	r.plantSeg(1, seg)
-	wantRefused(t, r, 1, endA, endA+16)
+	wantCounted(t, r, 1, endA, endA+16)
 }
 
 // TestNoCutGoesBelowASyncedThroughARottedCloneTargetNames holds the cut's

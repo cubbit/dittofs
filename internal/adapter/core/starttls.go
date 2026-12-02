@@ -152,13 +152,31 @@ func (c *Conn) handoff(up *upgrade) net.Conn {
 	}
 
 	c.upMu.Lock()
-	c.up, c.tlsOn = nil, true
+	c.up = nil
+	c.tlsOn.Store(true)
 	c.upMu.Unlock()
 
 	up.conn = tc
 	up.finish()
 
+	// The handshake that just succeeded is also the proof the connection is
+	// live: the deadline accept armed ends here and the connection moves to
+	// its established state, rather than waiting for a first call that never
+	// comes and closing a live connection at accept plus the handshake
+	// timeout (RFC 20 sections 6.4 and 10.1).
+	c.Established()
+
 	return tc
+}
+
+// TLS reports whether the connection reads over its handshake: true once a
+// call's upgrade ended in a handshake, false while the reader reads plaintext,
+// an ask merely queued among them. A stage reads it to tell a call in the
+// clear from one over the upgrade, since the asking call can still be refused
+// after it asked and the ask withdrawn, which leaves the connection in
+// plaintext reading on (RFC 20 section 5.5).
+func (c *Conn) TLS() bool {
+	return c.tlsOn.Load()
 }
 
 // heldConn is the socket with the bytes the reader had already read past the

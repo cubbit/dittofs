@@ -143,6 +143,8 @@ func headerOf(h core.Header) (header, *gssHeader, bool) {
 	switch hd := h.(type) {
 	case header:
 		return hd, nil, true
+	case probeHeader:
+		return hd.header, nil, true
 	case *gssHeader:
 		return hd.header, hd, true
 	}

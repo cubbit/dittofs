@@ -222,7 +222,7 @@ func TestScanSegmentSetsAsideTheT75Kinds(t *testing.T) {
 // ErrNotImplemented, naming the kind and the segment, rather than being
 // skipped or set aside — an open that quietly dropped it would serve without
 // the reconcile metadata it owes.
-func TestScanSegmentRefusesReconcileKinds(t *testing.T) {
+func TestScanSegmentCarriesTheReconcileKinds(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		rec  raw.Record
@@ -247,12 +247,18 @@ func TestScanSegmentRefusesReconcileKinds(t *testing.T) {
 			r := newRig(t)
 			r.plantSeg(id, buildSeg(id, tc.rec))
 
-			_, err := r.scan(id, journalID)
-			if !errors.Is(err, core.ErrNotImplemented) {
-				t.Fatalf("scanSegment over a %s record got err %v, want ErrNotImplemented", tc.kind, err)
+			sc, err := r.scan(id, journalID)
+			if err != nil {
+				t.Fatalf("scanSegment over a %s record got err %v, want the record carried as an aside", tc.kind, err)
 			}
-			if got := err.Error(); !contains(got, tc.kind) || !contains(got, "6") {
-				t.Errorf("scanSegment: the refusal %q names neither the kind %q nor the segment 6", got, tc.kind)
+			if len(sc.Aside) != 1 {
+				t.Fatalf("the scan carried %d asides, want the one %s record", len(sc.Aside), tc.kind)
+			}
+			if got := sc.Aside[0].Header.Kind; got.String() != tc.kind {
+				t.Errorf("the aside's kind = %q, want the %s record the segment holds", got, tc.kind)
+			}
+			if got := sc.Aside[0].Body.Reconciled; tc.name == "reconciled" && got != (format.Reconciled{Segment: 3, Start: 1, End: 2}) {
+				t.Errorf("the reconciled body = %+v, want the counted range the record names", got)
 			}
 		})
 	}

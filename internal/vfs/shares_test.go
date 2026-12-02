@@ -1002,8 +1002,9 @@ func TestAPseudoCursorPastTheEndListsNothing(t *testing.T) {
 }
 
 // A paused share's mount is listed whatever the listing asks of its
-// entries, with a pseudo directory's attributes where they are asked, and
-// only to a caller its grants admit.
+// entries, as its pseudo directory, handle and attributes both, and only to
+// a caller its grants admit; Lookup of the name answers ErrDelay, and once
+// the share resumes the listing's handle is Lookup's, the share's root.
 func TestAPausedSharesMountIsListedWhateverIsAsked(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
@@ -1016,11 +1017,29 @@ func TestAPausedSharesMountIsListedWhateverIsAsked(t *testing.T) {
 	f, err := s.ReadDir(ctx, admin, root, 0, 0, vfs.EntryHandle|vfs.EntryFile)
 	s.must(t, err)
 	if len(h.Entries) != 1 || len(f.Entries) != 1 || f.Entries[0].File == nil || f.Entries[0].File.Type != entity.Directory {
-		t.Errorf("the paused share's mount: %+v by handle, %+v with attributes", h.Entries, f.Entries)
+		t.Fatalf("the paused share's mount: %+v by handle, %+v with attributes", h.Entries, f.Entries)
+	}
+	e := f.Entries[0]
+	if !bytes.Equal(h.Entries[0].Handle, e.Handle) {
+		t.Errorf("the paused mount's handle: %x by handle, %x with attributes, want one", h.Entries[0].Handle, e.Handle)
+	}
+	got, err := s.GetAttr(ctx, admin, e.Handle)
+	if err != nil || got.ID != e.File.ID || got.Number != e.File.Number || got.Number != e.Number {
+		t.Errorf("GetAttr of the paused mount's listed handle: id %x number %d, %v; want the listed id %x and number %d (entry number %d)",
+			got.ID, got.Number, err, e.File.ID, e.File.Number, e.Number)
+	}
+	if _, _, err := s.Lookup(ctx, admin, root, e.Name); !errors.Is(err, vfs.ErrDelay) {
+		t.Errorf("Lookup of the paused mount: %v, want ErrDelay", err)
 	}
 	stranger := s.user(t, "stranger", "", s.share, entity.AccessNone)
 	if p, err := s.ReadDir(ctx, proven(stranger.Principal, inLab), root, 0, 0, vfs.EntryHandle); err != nil || len(p.Entries) != 0 {
 		t.Errorf("the paused share's mount, to a caller with no grant on it: %+v, %v", p.Entries, err)
+	}
+	s.must(t, s.cp.SetShareState(ctx, s.share, entity.ShareQuiesced, entity.ShareEnabled))
+	looked, _, err := s.Lookup(ctx, admin, root, e.Name)
+	s.must(t, err)
+	if p, err := s.ReadDir(ctx, admin, root, 0, 0, vfs.EntryHandle); err != nil || len(p.Entries) != 1 || !bytes.Equal(p.Entries[0].Handle, looked) {
+		t.Errorf("the resumed mount's listed handle: %+v, %v; want Lookup's %x", p.Entries, err, looked)
 	}
 }
 

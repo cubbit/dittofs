@@ -65,8 +65,11 @@ type Conn struct {
 	// under upMu; nil in production.
 	upMu        sync.Mutex
 	up          *upgrade
-	tlsOn       bool
 	afterServed func()
+
+	// tlsOn is set once, by the handshake that succeeded, under upMu so an ask
+	// reads it with up; TLS reads it with no lock, as a stage does per call.
+	tlsOn atomic.Bool
 
 	// decodeSem holds a token while a header is decoded, one at a time, so
 	// decoding says which call is asking.
@@ -134,7 +137,7 @@ func (c *Conn) StartTLS(cfg *tls.Config) error {
 		return errTLSClosing
 	}
 
-	if c.up != nil || c.tlsOn {
+	if c.up != nil || c.tlsOn.Load() {
 		return errTLSAgain
 	}
 
@@ -144,7 +147,8 @@ func (c *Conn) StartTLS(cfg *tls.Config) error {
 }
 
 // Established ends the handshake deadline: SMB at its first authenticated
-// session, NFS at its first routed call. It is idempotent, and the first call
+// session, NFS at its first routed call, and core itself where a TLS upgrade's
+// handshake succeeds. It is idempotent, and the first call
 // starts the idle deadline's watch (RFC 20 section 6.4) and moves
 // adapter_connections from handshake to established, once (§10.1).
 func (c *Conn) Established() {

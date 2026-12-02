@@ -2599,6 +2599,107 @@ func TestPoolHoldTakenStandsInTheHeadroom(t *testing.T) {
 	})
 }
 
+// TestPoolTakeReconcileFallsBackToTheHeadroom holds the reconcile record's
+// own draw: the reconcile class serves its spare alone, and a pool that
+// holds none falls back to the headroom's, the borrow counted in
+// HeadroomShort until the pool has made it again. No other class serves
+// the draw, and a class holding neither makes the spare refusal.
+func TestPoolTakeReconcileFallsBackToTheHeadroom(t *testing.T) {
+	_, set, _, p := poolOf(t, segment.Targets{Content: 1, Headroom: 1, Reserve: 1, Reconcile: 1}, noMax, 0, nil)
+	p.Start()
+	defer p.Stop()
+	awaitCounters(t, "every class at its target", p, func(c segment.PoolCounters) bool {
+		return c.Spares == 1 && c.HeadroomBytes == segCap && c.RepackReserveBytes == segCap && c.ReconcileBytes == segCap
+	})
+
+	// The class's own spare first: the take answers it and no headroom is
+	// borrowed.
+	id, borrowed, err := p.TakeReconcile()
+	if err != nil {
+		t.Fatalf("the reconcile draw over a full pool: %v", err)
+	}
+	if borrowed {
+		t.Fatalf("drawing the reconcile spare's own id took the headroom fallback")
+	}
+	if got := p.Counters().HeadroomSparesShort; got != 0 {
+		t.Fatalf("drawing the reconcile spare's own id borrowed the headroom: HeadroomShort = %d, want 0", got)
+	}
+	if _, err := set.State(id); err != nil {
+		t.Fatalf("the taken spare %d never entered the ledger: %v", id, err)
+	}
+
+	// The class holds nothing now: the headroom's spare backs it, the borrow
+	// answers true, and it counts in HeadroomShort until the pool refills.
+	second, borrowedAgain, err := p.TakeReconcile()
+	if err != nil {
+		t.Fatalf("the reconcile draw with its class empty: %v", err)
+	}
+	if second == id {
+		t.Fatalf("the fallback drew the same id twice")
+	}
+	if !borrowedAgain {
+		t.Fatalf("the fallback take does not answer its headroom borrow")
+	}
+	if got := p.Counters().HeadroomSparesShort; got < 1 {
+		t.Fatalf("the headroom fallback borrowed nothing: HeadroomShort = %d, want at least 1", got)
+	}
+	awaitCounters(t, "the reconcile spare remade", p, func(c segment.PoolCounters) bool {
+		return c.ReconcileBytes == segCap
+	})
+	// The remake the borrow owes, served as the pool's own wait: the
+	// headroom class holds its spare again before the wait answers.
+	if err := p.WaitHeadroomSpares(context.Background()); err != nil {
+		t.Fatalf("the headroom remake's own wait: %v", err)
+	}
+}
+
+// TestPoolTakeReconcileDisagreementDoesNotBorrow holds that only the class's
+// no-spare refusal borrows the headroom's spare: the ledger losing the ready
+// reconcile spare is a disagreement the take answers as it is, and the
+// headroom's spare stays in its class.
+func TestPoolTakeReconcileDisagreementDoesNotBorrow(t *testing.T) {
+	_, set, _, p := poolOf(t, segment.Targets{Content: 1, Headroom: 1, Reserve: 1, Reconcile: 1}, noMax, 0, nil)
+	p.Start()
+	defer p.Stop()
+	awaitCounters(t, "every class at its target", p, func(c segment.PoolCounters) bool {
+		return c.Spares == 1 && c.HeadroomBytes == segCap && c.RepackReserveBytes == segCap && c.ReconcileBytes == segCap
+	})
+
+	// Draw the class's spare and let the pool make it again: the remade
+	// spare carries the highest id the ledger holds, so forgetting the
+	// highest spare id the ledger still knows is forgetting the reconcile's.
+	if _, _, err := p.TakeReconcile(); err != nil {
+		t.Fatalf("the first reconcile draw: %v", err)
+	}
+	awaitCounters(t, "the reconcile spare remade", p, func(c segment.PoolCounters) bool {
+		return c.ReconcileBytes == segCap && c.HeadroomBytes == segCap
+	})
+	forgot := core.SegmentID(0)
+	for id := core.SegmentID(64); id > 0 && forgot == 0; id-- {
+		if _, err := set.DropSpare(id); err == nil {
+			forgot = id
+		}
+	}
+	if forgot == 0 {
+		t.Fatal("the ledger held no spare to forget")
+	}
+
+	// The ledger lost the reconcile's ready spare while the headroom's
+	// stands: the draw answers the ledger's refusal, and takes nothing from
+	// the headroom.
+	_, borrowed, err := p.TakeReconcile()
+	var ns *core.NoSpaceError
+	if err == nil || errors.As(err, &ns) || !errors.Is(err, segment.ErrNotInSet) {
+		t.Fatalf("the draw over the forgotten spare %d answered (borrowed %v, %v), want the ledger's ErrNotInSet", forgot, borrowed, err)
+	}
+	if got := p.Counters().HeadroomSparesShort; got != 0 {
+		t.Fatalf("the disagreement borrowed the headroom: HeadroomShort = %d, want 0", got)
+	}
+	if id, err := p.Take(segment.Headroom); err != nil || id == 0 {
+		t.Fatalf("the headroom spare after the disagreement: (%d, %v), want it still ready", id, err)
+	}
+}
+
 // TestPoolAWaitReadsTheHeadroomTheHoldsFill: the wait answers by the same
 // accounting the refill fills to. With one held take standing in a
 // one-spare headroom, the refill's own pass makes nothing — the slot is
@@ -3000,4 +3101,115 @@ func TestPoolHoldOnFullDevice(t *testing.T) {
 			t.Fatalf("a hold over a ready spare on a full device: %v, want it served", err)
 		}
 	})
+}
+
+// TestTargetsAdoptReconcileFirst holds the re-adoption order's own count:
+// the reconcile class takes the first spare, for a directory short of
+// spares gives the next open the spare it needs for damage before the
+// classes its running needs (RFC 28 section 3.1), and the one class with
+// a fallback — the headroom the record borrows from — is the count it
+// comes behind.
+func TestTargetsAdoptReconcileFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		targets segment.Targets
+		n       int
+		want    []segment.Class
+	}{
+		{"one spare", segment.Targets{Reconcile: 1, Reserve: 1, Headroom: 2, Content: 2}, 1,
+			[]segment.Class{segment.Reconcile}},
+		{"short of every target", segment.Targets{Reconcile: 1, Reserve: 1, Headroom: 2, Content: 2}, 3,
+			[]segment.Class{segment.Reconcile, segment.Reserve, segment.Headroom}},
+		{"every target filled", segment.Targets{Reconcile: 1, Reserve: 1, Headroom: 1, Content: 1}, 5,
+			[]segment.Class{segment.Reconcile, segment.Reserve, segment.Headroom, segment.Content, segment.Content}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.targets.AdoptClasses(tc.n); !slices.Equal(got, tc.want) {
+				t.Fatalf("AdoptClasses(%d) = %v, want %v: the reconcile class counts first, then the reserve, the headroom and the content", tc.n, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPoolWaitHeadroomSparesBlocksUntilTheRemakeLands holds the headroom
+// remake wait's own contract at the pool's seat, where the classes are
+// controllable: a taken reconcile spare borrows the headroom's, and the
+// wait the open rides sits while the remake's create is parked in flight
+// — a make in progress is promised work, not a spare — and returns only
+// once the remake lands. This is the seat the open-level remade-half of
+// the capacity row lives on: the seam cannot key a spare create by class
+// at the open's end (the refill's arms race the open's takes), so the
+// open-level leg holds the borrow-and-serve-short half alone.
+func TestPoolWaitHeadroomSparesBlocksUntilTheRemakeLands(t *testing.T) {
+	seam, _, _, p := poolOf(t, segment.Targets{Content: 1, Headroom: 1, Reserve: 1, Reconcile: 1}, noMax, 0, nil)
+	p.Start()
+	defer p.Stop()
+	awaitCounters(t, "every class at its target", p, func(c segment.PoolCounters) bool {
+		return c.Spares == 1 && c.HeadroomBytes == segCap && c.RepackReserveBytes == segCap && c.ReconcileBytes == segCap
+	})
+
+	// The create hold arms before the draws that owe the remake: the pool
+	// sits at its target with its worker idle, so no create can slip past
+	// unheld between the borrows' kicks and the hold's reach — arm it after
+	// the draws and the refill can finish the whole remake first, leaving
+	// no create for the hold to catch.
+	held := seam.Hold(t, "create", "*")
+
+	// The reconcile class's own spare drains to nothing but its own take:
+	// two draws — the first the class's, the second the headroom's
+	// fallback, the borrow the remake is owed on.
+	if _, own, err := p.TakeReconcile(); err != nil || own {
+		t.Fatalf("the first draw, the reconcile class's own: borrowed %v, err %v", own, err)
+	}
+	if _, borrowed, err := p.TakeReconcile(); err != nil || !borrowed {
+		t.Fatalf("the second draw, the headroom fallback: borrowed %v, err %v", borrowed, err)
+	}
+	if got := p.HeadroomShort(); got != 1 {
+		t.Fatalf("HeadroomShort = %d after the borrow, want 1", got)
+	}
+
+	// The remake's create parked in flight: every spare create the maker
+	// lays is parked in turn until Release, so whichever the first one is
+	// — the remake itself, or a spare a pass queued ahead of it — the
+	// remake cannot land while the hold stands, and a make in progress
+	// holds no spare. The wait the open rides then sits on it.
+	wake := make(chan error, 1)
+	go func() { wake <- p.WaitHeadroomSpares(waitCtx(t)) }()
+	// Reach: the remake's create arrives at the hold — the armed hold
+	// parks the first create after the borrows, and a bounded wait on the
+	// held call's own arrival event stands in for no check.
+	select {
+	case <-held.Reached():
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the remake create never arrived at the hold: the refill never reached it in 10s")
+	}
+	// The wait has not returned while the remake is only in flight. The
+	// 2 s read is the assertion a caller cannot observe any other way;
+	// the deadline bounds a lost wake, never stands in for it.
+	select {
+	case err := <-wake:
+		t.Fatalf("WaitHeadroomSpares returned %v while the remake's create was still in flight", err)
+	case <-time.After(2 * time.Second):
+	}
+
+	held.Release()
+	select {
+	case err := <-wake:
+		if err != nil {
+			t.Fatalf("WaitHeadroomSpares once the remake landed: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("WaitHeadroomSpares never returned once the remake was released")
+	}
+	if got := p.HeadroomShort(); got != 0 {
+		t.Fatalf("HeadroomShort = %d once the remake landed, want 0", got)
+	}
+}
+
+// waitCtx answers a context bounded for a pool wait in a test: the bound
+// backstops a lost wake only, never the assertion itself.
+func waitCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
 }

@@ -191,6 +191,10 @@ func runAssemble(_ context.Context, deps Deps, _ *reader, st *State, _ core.Jour
 		}
 		a.Unsynced = append(a.Unsynced, reclaim.UnsyncedLoss{Rec: rec, HeldBy: holdersOf(st.Kinds.Losses, rec)})
 	}
+	// The unsettled reconcile records register like the loss records'
+	// own: each owes the reconcile a later open reads, so no retirement
+	// unlinks its segment before the settle carries it forward.
+	a.Live = append(a.Live, st.Kinds.ReconcileRecs...)
 	for _, rec := range st.Kinds.ForgetRecs {
 		// decision: every forget record of a tag registers against the
 		// tag's one collected snapshot, the greatest forget's holder set —

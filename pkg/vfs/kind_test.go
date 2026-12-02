@@ -61,6 +61,8 @@ func kindSentinel(err error) error {
 	switch e := err.(type) {
 	case *vfs.AccessError:
 		return vfs.ErrAccess
+	case *vfs.InvalidError:
+		return vfs.ErrInvalid
 	case *vfs.QuotaError:
 		return vfs.ErrQuota
 	case *vfs.Delay:

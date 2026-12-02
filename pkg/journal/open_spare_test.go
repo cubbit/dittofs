@@ -72,8 +72,9 @@ func TestAJournalAtItsMaximumOpensWithoutTheOpeningSpare(t *testing.T) {
 	f := journaltest.NewWith(t, func(s *journal.Settings) {
 		s.Streams = 1
 		s.SpareTarget = 1
-		// The content target's one, the headroom's one and the reserve's one.
-		s.MaxBytes = 3 * journaltest.FixtureSegmentCap
+		// The content target's one, the headroom's one, the reserve's one
+		// and the reconcile spare's one.
+		s.MaxBytes = 4 * journaltest.FixtureSegmentCap
 	})
 	if got, want := f.J.Stats().Spares, 1; got != want {
 		t.Fatalf("Spares = %d at open at the maximum, want %d: the target alone", got, want)

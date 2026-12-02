@@ -25,6 +25,8 @@ var sentinels = []error{
 var wantErrors = append(slices.Clone(sentinels),
 	&vfs.AccessError{Cause: vfs.AccessReadOnly},
 
+	&vfs.InvalidError{Cause: vfs.TooBig},
+
 	&vfs.QuotaError{Scope: vfs.QuotaShare},
 	&vfs.QuotaError{Scope: vfs.QuotaProject},
 	&vfs.QuotaError{Scope: vfs.QuotaUser},
@@ -106,7 +108,7 @@ func TestErrorsMatchTheirSentinelAndReadApart(t *testing.T) {
 // than panicking or ending in nothing.
 func TestErrorsOfAnUndeclaredKindRead(t *testing.T) {
 	for _, err := range []error{
-		&vfs.AccessError{}, &vfs.QuotaError{}, &vfs.Delay{}, &vfs.Delay{Cause: 200},
+		&vfs.AccessError{}, &vfs.InvalidError{}, &vfs.QuotaError{}, &vfs.Delay{}, &vfs.Delay{Cause: 200},
 		&vfs.StateError{}, &vfs.StateError{Kind: 200}, &vfs.CrossError{Kind: 200}, &vfs.TypeError{},
 	} {
 		if msg := err.Error(); !strings.HasSuffix(msg, ": unknown") {

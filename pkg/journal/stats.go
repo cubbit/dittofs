@@ -1,8 +1,10 @@
 package journal
 
 import (
+	"slices"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/datapath"
 )
 
@@ -32,7 +34,8 @@ func (j *Journal) Stats() Stats {
 	// them before any layer served, and the running journal raises nothing
 	// more into them.
 	r := j.opened.reporting
-	s.Recovery = RecoveryStats{CatalogSegments: r.CatalogSegments, ScannedSegments: r.ScannedSegments, Duration: j.opened.took}
+	s.Recovery = RecoveryStats{CatalogSegments: r.CatalogSegments, ScannedSegments: r.ScannedSegments, Duration: j.opened.took,
+		Ranges: slices.Clone(r.Ranges), Owed: r.Owed}
 	s.RejectedSegments += r.RejectedSegments
 	s.Counters.TornTails += uint64(r.TornTails)
 	s.Counters.ScanResyncs += uint64(r.ScanResyncs)
@@ -75,7 +78,7 @@ func statsFrom(c datapath.Stats) Stats {
 		HeldBytes: c.HeldBytes, DirtyBytes: c.DirtyBytes, OldestDirty: c.OldestDirty,
 		Files: c.Files, ExtentCount: c.ExtentCount, DropRanges: c.DropRanges,
 		Segments: c.Segments, Sealed: c.Sealed, Spares: c.Spares, HeadroomSparesShort: c.HeadroomSparesShort, UnreclaimedBytes: c.UnreclaimedBytes,
-		HeadroomBytes: c.HeadroomBytes, RepackReserveBytes: c.RepackReserveBytes,
+		HeadroomBytes: c.HeadroomBytes, RepackReserveBytes: c.RepackReserveBytes, ReconcileSpares: c.ReconcileSpares,
 		UnreclaimedEndedBytes: c.UnreclaimedEndedBytes,
 		PinnedSegments:        c.PinnedSegments, OpenDescriptors: c.OpenDescriptors, DescriptorLimit: c.DescriptorLimit,
 		DamagedSegments: c.DamagedSegments, SuspectSegments: c.SuspectSegments,
@@ -210,6 +213,21 @@ type Stats struct {
 	// repack reserve's ready spares at the segment cap, as allocated now.
 	// Both are gauges.
 	HeadroomBytes, RepackReserveBytes int64
+
+	// ReconcileSpares is the reconcile spare class's ready spares: the one
+	// spare only an open's reconcile record takes, its replacement made as
+	// soon as it is taken, accounted to the journal like the pool's other
+	// classes and not counted in Spares. Zero where a full device left
+	// none made, since an open then falls back to a headroom spare.
+	//
+	// decision: the field is served though the RFC's stats table names no
+	// reconcile gauge, because the spare's accounting says the journal
+	// holds it and its fallback (a headroom borrow the gauge
+	// HeadroomSparesShort counts once served without) is a figure an
+	// operator needs beside it. Withdrawn the day the table's owner rules
+	// it out or amends it in.
+	// Kind: gauge.
+	ReconcileSpares int
 
 	// PinnedSegments is the number of segments held by running offers. Kind:
 	// gauge.
@@ -423,7 +441,26 @@ type RecoveryStats struct {
 
 	// Duration is how long the rebuild took.
 	Duration time.Duration
+
+	// Ranges holds the ranges this open counted: each a byte range that
+	// names no record — corruption a seal, a successor, a sync or a mark
+	// proved whole, whose catalog does not verify — counted once: the loss
+	// generation rose for it and its segment is reported damaged. A range a
+	// later open finds again with exactly the same bounds enters no more.
+	Ranges []NamedRange
+
+	// Owed says the metadata reconcile is owed: an unsettled reconcile
+	// record on disk, this open's own or an earlier one's. It stands until
+	// the settling record is durable. Nothing gates serves on it in this
+	// package; the engine's start-time reconcile (RFC 8 section 2.5) is
+	// the consumer that reads it.
+	Owed bool
 }
+
+// NamedRange is one byte range that names no record, as an open counts it:
+// the segment it lies in and its start and end in it — the bounds a
+// reconciled record names a counted range by.
+type NamedRange = core.NamedRange
 
 // SyncFailure is a failed sync, and when it failed.
 type SyncFailure struct {

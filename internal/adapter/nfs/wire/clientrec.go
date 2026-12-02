@@ -19,7 +19,12 @@ import (
 // is refused, never rewritten, so an older node cannot overwrite a newer
 // node's state. Overturned if the decode-failure series shows a client locked
 // out in practice.
-const ClientRecVersion = 1
+const ClientRecVersion = 2
+
+// clientRecV1 is the version before SessionTLS, which a reader still takes: the
+// field is not on its wire and reads false. The generator's since=n, a minor
+// version in the NFS structs, is here the record version.
+const clientRecV1 = 1
 
 // The kinds of a ClientRec, which are the record's own protocol bytes
 // (NFSv4 2, NLM 3): wire cannot import the package that names them, and the
@@ -47,6 +52,7 @@ type ClientRecNFS4 struct {
 	MustAllow    []uint32          `xdr:"max=3"`   // spo_must_allow, as sent
 	Callback     *CBClient4        // NFSv4.0: cb_client4 and callback_ident
 	Confirm      *ClientRecConfirm // NFSv4.0: the adapter's confirm, for a repeated confirm
+	SessionTLS   bool              `xdr:"since=2"` // the SessionReply was stored over a connection upgraded to TLS; on the wire from version 2
 }
 
 // CBClient4 is an NFSv4.0 client's callback: cb_client4 and callback_ident.
@@ -91,7 +97,7 @@ func AppendClientRec(dst []byte, r *ClientRec) ([]byte, error) {
 	}
 
 	e := Encoder{B: append(dst, ClientRecVersion)}
-	r.encodeXDR(&e, nil, 0)
+	r.encodeXDR(&e, nil, ClientRecVersion)
 
 	if e.Err != nil {
 		return dst, fmt.Errorf("%w: %v", ErrRecCorrupt, e.Err)
@@ -109,12 +115,12 @@ func DecodeClientRec(b []byte) (ClientRec, error) {
 		return r, fmt.Errorf("%w: no version byte", ErrRecTruncated)
 	}
 
-	if b[0] != ClientRecVersion {
+	if b[0] != ClientRecVersion && b[0] != clientRecV1 {
 		return r, fmt.Errorf("%w: %d", ErrRecVersion, b[0])
 	}
 
 	d := Decoder{B: b[1:]}
-	r.decodeXDR(&d, 0)
+	r.decodeXDR(&d, uint32(b[0]))
 
 	switch {
 	case errors.Is(d.Err, errPastRecord):

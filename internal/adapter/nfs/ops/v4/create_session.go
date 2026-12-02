@@ -166,7 +166,7 @@ func (h *Handlers) fromRecord(
 
 	switch a.Sequence {
 	case rec.NFS4.SessionSeq:
-		return replay(stored.ID, rec)
+		return replay(stored.ID, rec, r.Conn != nil && r.Conn.TLS())
 	case rec.NFS4.SessionSeq + 1:
 	default:
 		return createSessionRes{}, false, errSeqMisordered
@@ -184,7 +184,11 @@ func (h *Handlers) fromRecord(
 }
 
 // replay answers a sequence ID the record has applied with the reply it
-// stored, byte for byte: none stored is a sequence ID out of order.
+// stored, byte for byte: none stored is a sequence ID out of order, and so is
+// one stored over TLS when the connection that resends, whose state is tls, is in
+// the clear: a reply kept over TLS is never sent in the clear. A reply kept in the
+// clear answers a resend over TLS too, since it leaks nothing (RFC 20 section 5.5,
+// RFC 21 section 11.2).
 //
 // decision: a replay is a pure answer: it binds no connection and registers no
 // callbacks, since RFC 21 section 3.5 has a resent sequence ID answered the
@@ -193,8 +197,8 @@ func (h *Handlers) fromRecord(
 // BACKCHANNEL_CTL registers the callbacks again. Known exception: when attach's
 // Connect failed after AddSession, a resend is answered OK with the callbacks
 // still unregistered. Overturned when a replay re-registers them.
-func replay(id vfs.ClientID, rec wire.ClientRec) (createSessionRes, bool, error) {
-	if len(rec.NFS4.SessionReply) == 0 {
+func replay(id vfs.ClientID, rec wire.ClientRec, tls bool) (createSessionRes, bool, error) {
+	if len(rec.NFS4.SessionReply) == 0 || rec.NFS4.SessionTLS && !tls {
 		return createSessionRes{}, false, errSeqMisordered
 	}
 
@@ -256,7 +260,7 @@ func (h *Handlers) build(
 
 	ok := resultOf(a, sess)
 
-	next, err := h.next(b.rec, a.Sequence, ok)
+	next, err := h.next(b.rec, a.Sequence, ok, r.Conn != nil && r.Conn.TLS())
 	if err != nil {
 		h.Sessions.End(sess.ID)
 
@@ -427,11 +431,13 @@ func attrsOf(c protocol.Channel) channelAttrs {
 }
 
 // next is the record's adapter bytes after the build: its sequence ID and the
-// reply, which a repeat is answered from on any node.
+// reply and the TLS state it was stored over, which a repeat is answered from
+// on any node.
 func (h *Handlers) next(
 	rec wire.ClientRec,
 	seq uint32,
 	ok createSessionResOk,
+	tls bool,
 ) ([]byte, error) {
 	var buf resources.Buf
 	if err := ok.EncodeWire(1, &buf); err != nil {
@@ -440,6 +446,7 @@ func (h *Handlers) next(
 
 	rec.NFS4.SessionSeq = seq
 	rec.NFS4.SessionReply = buf.B
+	rec.NFS4.SessionTLS = tls
 
 	return protocol.WriteRecord(rec)
 }

@@ -84,6 +84,22 @@ func callerKey(h core.Header) uint64 {
 	return m.Sum64()
 }
 
+// tlsSlotMark is folded into a slot's caller key over a connection upgraded to
+// TLS, so a retry from the other TLS state is a false retry and a reply a
+// slot kept over TLS is never sent in the clear.
+const tlsSlotMark uint64 = 0x9e3779b97f4a7c15
+
+// slotKey is callerKey with c's TLS state folded in: the key a slot holds and
+// checks. A nil c is a connection in the clear.
+func slotKey(h core.Header, c *core.Conn) uint64 {
+	k := callerKey(h)
+	if c != nil && c.TLS() {
+		k ^= tlsSlotMark
+	}
+
+	return k
+}
+
 // Flow is one connection's flow control: a counting semaphore of flowCap places, and
 // for a request that opens with SEQUENCE the mark on its slot, taken at admit
 // and cleared at release, which lies after the reply is stored (RFC 20 section
@@ -96,6 +112,7 @@ func callerKey(h core.Header) uint64 {
 type Flow struct {
 	places chan struct{}
 	reg    *Sessions
+	conn   *core.Conn // the connection the flow serves, whose TLS state keys its slots; nil: in the clear
 	pool   sync.Pool
 }
 
@@ -154,7 +171,7 @@ func (f *Flow) Admit(ctx context.Context, h core.Header) (release func(), err er
 	a := f.pool.Get().(*admission)
 
 	if sess, seq, ok := sequenceOf(f.reg, h); ok {
-		if sess.Begin(seq.Slot, seq.SeqID, callerKey(h), h.(recorded).record()) == SlotNew {
+		if sess.Begin(seq.Slot, seq.SeqID, slotKey(h, f.conn), h.(recorded).record()) == SlotNew {
 			a.sess, a.slot, a.owner = sess, seq.Slot, h.(recorded).record()
 		}
 	}

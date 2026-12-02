@@ -455,6 +455,21 @@ func TestLostTailRefusesTheOpen(t *testing.T) {
 	if !reflect.DeepEqual(st, State{}) {
 		t.Errorf("the refused open returned state %+v, want the zero State: a refusal serves nothing", st)
 	}
+	// The refusal carries the loss it counted: the lost tail is the mark's
+	// own range, from the end of the segment's last verifying record to the
+	// mark's Offset, folded into the refused answer's figures so the caller
+	// counts the loss and owes its reconcile while the journal stays
+	// closed — the refusal stands until the recording side composes.
+	var ro *core.RefusedOpen
+	if !errors.As(err, &ro) {
+		t.Fatalf("the refusal %v carries no figures: a lost tail counts its range before refusing", err)
+	}
+	if len(ro.Ranges) != 1 {
+		t.Fatalf("the refused open counted %d ranges, want the lost tail's one: %+v", len(ro.Ranges), ro.Ranges)
+	}
+	if got, want := ro.Ranges[0], (core.NamedRange{Segment: id, Start: endA, End: endC}); got != want {
+		t.Errorf("the counted lost tail = %+v, want the mark's range %+v", got, want)
+	}
 }
 
 // TestLostTailWithCachedCopyReappends plants the same loss with C whole in the
@@ -606,6 +621,19 @@ func TestATornTruncateBelowItsMarkRefusesTheOpen(t *testing.T) {
 	}
 	if !reflect.DeepEqual(st, State{}) {
 		t.Errorf("the refused open returned state %+v, want the zero State: a refusal serves nothing", st)
+	}
+	// The mark's range, counted before the refusal: the torn truncate's
+	// slot is the range the mark proves whole, in the refused answer's
+	// figures while the refusal stands.
+	var ro *core.RefusedOpen
+	if !errors.As(err, &ro) {
+		t.Fatalf("the refusal %v carries no figures: a marked range counts itself before refusing", err)
+	}
+	if len(ro.Ranges) != 1 {
+		t.Fatalf("the refused open counted %d ranges, want the marked range's one: %+v", len(ro.Ranges), ro.Ranges)
+	}
+	if got, want := ro.Ranges[0], (core.NamedRange{Segment: id, Start: endA, End: endA + 16}); got != want {
+		t.Errorf("the counted marked range = %+v, want the torn slot's bounds %+v", got, want)
 	}
 }
 
