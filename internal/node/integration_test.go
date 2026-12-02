@@ -721,6 +721,74 @@ func TestWiredErrorTable(t *testing.T) {
 	})
 }
 
+// §8.1's store-unreachable row for a store that hangs rather than fails,
+// through the API of a wired node: with the store's reads of one share held
+// where no context reaches them, the share's GET answers 503 unavailable
+// with Retry-After once the call's bound has passed on the node's clock, and
+// the share reads again once the store lets its calls go. Catches a call
+// that waits on a dead store for as long as the store keeps it.
+func TestWiredHungStoreAnswersWithinTheBound(t *testing.T) {
+	onBackends(t, func(t *testing.T, memory bool) {
+		w := newWired(t, memory, nil)
+		sh := addShare(t, w.h)
+		share := "/api/v1/shares/" + sh.ID.String()
+
+		// The fault's delay waits on a clock of its own, so the node's clock
+		// passing the bound does not let a read go.
+		held := sim.NewTestClock(time.Unix(0, 0))
+		sched, err := sim.NewSchedule(1, held, sim.Rule{Op: "*", Key: "*" + hex.EncodeToString(sh.ID[:4]) + "*", Action: sim.FaultAction{Delay: time.Hour}})
+		if err != nil {
+			t.Fatalf("fault schedule: %v", err)
+		}
+		release := sync.OnceFunc(func() {
+			w.fault.SetFault(nil)
+			held.Advance(time.Hour)
+		})
+		t.Cleanup(release)
+		w.fault.SetFault(sched)
+		// The bound is 8 s, under the API listener's 10 s write timeout, and
+		// no other wait of the node's is that long.
+		armed := w.h.Clock().Armed(8 * time.Second)
+		got := make(chan authReply, 1)
+		go func() {
+			r, err := w.try(t.Context(), http.MethodGet, share, w.viewer.token, nil)
+			if err != nil {
+				r = authReply{body: []byte(err.Error())}
+			}
+			got <- r
+		}()
+		select {
+		case <-armed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("GET a share with its read held: the call armed no bound of 8 s on the node's clock")
+		}
+		w.h.Clock().Advance(8 * time.Second)
+		var r authReply
+		select {
+		case r = <-got:
+		// No clock reaches a call that never answers, so this bounded wait
+		// is the assertion.
+		case <-time.After(10 * time.Second):
+			t.Fatal("GET a share with its read held: no answer once 8 s passed on the node's clock, want 503 unavailable")
+		}
+		wantStatus(t, "GET a share with its read held", r, http.StatusServiceUnavailable, apiv1.CodeUnavailable)
+		if got := r.header.Get("Retry-After"); got != "1" {
+			t.Errorf("GET a share with its read held: Retry-After %q, want 1", got)
+		}
+
+		release()
+		wait(t, "the held call to give its slot back once the store let it go", func() bool {
+			return series(t, w.h, "dittofs_api_calls_in_flight", "") == 0
+		})
+		if r := w.send(t, http.MethodGet, share, w.viewer.token, nil); r.status != http.StatusOK {
+			t.Errorf("GET the share once the store answers: %d %s, want 200", r.status, r.body)
+		}
+		if n := series(t, w.h, "dittofs_api_unmapped_errors_total", ""); n != 0 {
+			t.Errorf("dittofs_api_unmapped_errors_total after the held call: %v, want 0", n)
+		}
+	})
+}
+
 // §4.5 idempotency, its domain clauses, on the composed node over
 // identitytest's directory and domain controller: a join of either mode
 // carrying an Idempotency-Key is refused 400 naming the key and leaves no

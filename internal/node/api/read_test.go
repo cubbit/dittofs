@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -347,6 +348,65 @@ func TestParkedPollReReadsAsItsCaller(t *testing.T) {
 	want := fmt.Sprintf(`{"generation":%d,"spec":{"value":"b"},"role":"viewer"}`, b)
 	if p := answered(t, "poll after the change", ch); p.err != nil || p.status != http.StatusOK || string(p.body) != want {
 		t.Errorf("poll answered by a re-read: answered %d %s err %v, want 200 %s", p.status, p.body, p.err, want)
+	}
+}
+
+// A read the store holds where no context reaches it, as the embedded
+// store's reads are, is answered 503 unavailable with Retry-After once the
+// call's bound has passed, and keeps its call slot until the store lets it
+// go. Catches a call that waits on a hung store for as long as the store
+// keeps it, and a slot given back while its call still runs in the store,
+// which would let a hung store hold more calls than the node admits.
+func TestReadTheStoreHoldsIsRefusedAtItsBoundAndKeepsItsSlot(t *testing.T) {
+	disk := newOnDisk(t)
+	bound := sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	s := serve(t, as(entity.RoleViewer, false), disk.use, func(d *api.Deps) { d.Bound = bound.After })
+	held := sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	// Only the store's next call is held, the read's, so the scrape below
+	// reads the store.
+	sched, err := sim.NewSchedule(1, held, sim.Rule{Op: "*", Key: "*", Count: 1, Action: sim.FaultAction{Delay: time.Hour}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { held.Advance(time.Hour) })
+	t.Cleanup(release)
+	disk.fault.SetFault(sched)
+	inFlight := func() float64 { return sample(t, s.reg, "dittofs_api_calls_in_flight", nil) }
+
+	ch := s.poll(t.Context(), knobAt(uuid.NewString()))
+	eventually(t, "the read is held in the store, its bound armed", func() bool { return held.Pending() == 1 && bound.Pending() == 1 })
+	bound.Advance(8 * time.Second)
+	p := answered(t, "GET knob with its read held, 8 s on the bound's clock", ch)
+	if p.err != nil || p.status != http.StatusServiceUnavailable || p.problem(t).Code != apiv1.CodeUnavailable || p.header.Get("Retry-After") != "1" {
+		t.Fatalf("GET knob with its read held: answered %d %s Retry-After %q err %v, want 503 unavailable with Retry-After 1", p.status, p.body, p.header.Get("Retry-After"), p.err)
+	}
+	if n := inFlight(); n != 1 {
+		t.Errorf("dittofs_api_calls_in_flight with the answered call still held in the store: %v, want 1", n)
+	}
+	release()
+	eventually(t, "the held call gives its slot back once the store lets it go", func() bool { return inFlight() == 0 })
+}
+
+// A parked poll is not held to the call's bound: with the bound long passed
+// while it is parked, it still answers the change it waited for. Catches a
+// bound that ends a parked poll's context, or answers it 503.
+func TestParkedPollOutlastsTheCallBound(t *testing.T) {
+	bound := sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	s := serve(t, as(entity.RoleViewer, false), func(d *api.Deps) { d.Bound = bound.After })
+	id := uuid.NewString()
+	g := s.putKnob(t, id, "a", 0)
+	base := s.clock.Pending()
+
+	ch := s.poll(t.Context(), knobAt(id)+"?wait=30s")
+	eventually(t, "the poll parks", func() bool { return s.clock.Pending() == base+1 })
+	bound.Advance(time.Minute)
+	b := s.putKnob(t, id, "b", g)
+	s.clock.Advance(time.Second)
+
+	want := fmt.Sprintf(`{"generation":%d,"spec":{"value":"b"}}`, b)
+	p := answered(t, "the parked poll after its call's bound, a change and a second", ch)
+	if p.err != nil || p.status != http.StatusOK || string(p.body) != want {
+		t.Errorf("the parked poll after its call's bound: answered %d %s err %v, want 200 at generation %d", p.status, p.body, p.err, b)
 	}
 }
 

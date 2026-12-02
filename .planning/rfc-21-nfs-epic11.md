@@ -34,7 +34,7 @@ admission at `Claimed` for a lock call, the `GetAttr` before a blocking `LOCK`, 
 reservation that sets `Call.HostCall` (A3); E7's
 T7.1, without which `memory.New` refuses every `Claimed` caller. **S3** for the loopback rows, and
 **S5** for the restart row.
-**Blocks:** E13's T13.7, which adds rows to T11.1's NLM and NSM tables; E16, which runs NLM against SMB, the lock recall with NLM, NLM grace and `SM_NOTIFY` on a
+**Blocks:** E13's T13.7a, which adds rows to T11.1's NLM and NSM tables; E16, which runs NLM against SMB, the lock recall with NLM, NLM grace and `SM_NOTIFY` on a
 restart of the one node, cthon04's lock tests, and the totality test over NLM's and NSM's tables.
 
 ---
@@ -131,7 +131,7 @@ NSM notice amendment (D11, Q1) and of an NLM record's first state (D5, Q4); the 
   The `GetAttr` a blocking `LOCK` makes first (D6) meets the same lowered minimums only once RFC 17
   §4.9 step 2 lists it, as `develop`'s does since #5735 and #5736 merged; `feat/storage-v2`'s code
   admits it since #5734 merged (`internal/vfs/attrs.go`'s `GetAttr`), so nothing here waits on it.
-- **E11**, this epic. **E12**, the NFSv4.2 operations. **E13**, RPCSEC_GSS, whose T13.7 adds rows
+- **E11**, this epic. **E12**, the NFSv4.2 operations. **E13**, RPCSEC_GSS, whose T13.7a adds rows
   to T11.1's NLM and NSM tables. **E15**, the integration with the node, which turns the NFS suites on.
 
 ## 2. How the general rules apply
@@ -1332,7 +1332,7 @@ Gaps and assumptions, not questions:
 - RFC 21 §6.1 says the `*_MSG` procedures are "accepted over TCP", while §2.2 and RFC 20 §4.8 serve
   NLM's whole table over UDP; T11.10 answers them over UDP too, their `*_RES` by TCP. "over TCP and
   UDP" joins batch two's RFC 21 pull request.
-- This document depends on E3's T3.2 and T3.4, E7's T7.1 and E10's T10.1, and E13's T13.7 on T11.1;
+- This document depends on E3's T3.2 and T3.4, E7's T7.1 and E10's T10.1, and E13's T13.7a on T11.1;
   the plan's §3.3 blockers table and §3.1 graph have no E3, E7 or E10 edge into E11 and no E11 edge
   into E13. They go with the plan's next edit, with E8's.
 - Which pull request carries which RFC amendment, once answered: Q2's `Conn.Local` and datagram

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/test/e2e/framework"
@@ -43,15 +44,20 @@ func MountNFS(t *testing.T, share Share, vers, sec string) (*framework.Mount, er
 // Reach is what who reaches of the mounted share m over AUTH_SYS, acting as
 // its uid with its gids as its supplementary groups: Refused when it cannot
 // list the share's root, Read when it can but cannot create a file there,
-// ReadWrite when it can do both. A file it creates is removed again.
+// ReadWrite when it can do both. A file it creates is removed again. A
+// listing that fails for any reason but its permission, a mount gone stale
+// among them, fails t, so a share nobody reaches does not read as refused.
 //
 // ponytail: a create the share root's own mode refuses also reads as Read,
-// since both answer EACCES. Tell them apart, by the root's mode or a probe
-// as an account granted admin, once the node serves NFS and a new share's
-// root mode is settled.
+// since both answer EACCES, so a caller first opens the root's mode to every
+// admitted caller. Tell them apart here, by the root's mode or a probe as an
+// account granted admin, once a new share's root mode is settled.
 func Reach(t *testing.T, m *framework.Mount, who Account) Access {
 	t.Helper()
 	if _, err := framework.ListDirAsUID(t, who.UID, noGroup, m.Path, who.GIDs...); err != nil {
+		if !strings.Contains(err.Error(), "Permission denied") {
+			t.Errorf("listing %s as uid %d: %v, want a listing or a permission refusal", m.Path, who.UID, err)
+		}
 		return Refused
 	}
 	probe := filepath.Join(m.Path, unique("reach"))
