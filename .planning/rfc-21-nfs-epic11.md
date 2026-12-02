@@ -87,8 +87,7 @@ NSM notice amendment (D11, Q1) and of an NLM record's first state (D5, Q4); the 
   calls `LockWaitOver` again every 10 s while the host gives no answer); this epic sends once per call.
   That resend holds one goroutine per unanswered grant until the host answers, its record ends, or
   fifteen minutes pass, when the service withdraws the grant and releases the lock (`sink.go`'s
-  `nlmGrantFor`); R61 bounds the connections those resends hold. The RFC 21
-  implementation plan's deferral ledger carries the goroutine per grant as a row.
+  `nlmGrantFor`); R61 bounds the connections those resends hold.
 - Rows that need both adapters, a kernel client or a restart of the one node with its grace: E16, as
   "§6.1 NLM against SMB" (T16.6), "§5.3 lock recall" (T16.5), "§6.1 NLM grace" and "§6 NLM"'s
   `SM_NOTIFY` step (T16.4), "§6 NLM" with cthon04 (its burn-down, planned after E15), and "§2.2 TCP

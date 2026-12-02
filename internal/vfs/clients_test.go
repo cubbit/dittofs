@@ -1620,7 +1620,8 @@ func TestAnUnansweredNLMGrantIsWithdrawnAtItsBound(t *testing.T) {
 }
 
 // An NLM host whose record ends while its grant goes unanswered is sent it no
-// more, and the goroutine sending it returns at its next retry.
+// more, the goroutine sending it returns at its next retry, and the range goes
+// to the next waiter.
 func TestAGrantIsNotSentToAHostWhoseRecordEnded(t *testing.T) {
 	g := newGrantRig(t)
 	done := g.release(t)
@@ -1636,5 +1637,8 @@ func TestAGrantIsNotSentToAHostWhoseRecordEnded(t *testing.T) {
 	}
 	if got := len(grantsSent(g.bcb)); got != sent {
 		t.Errorf("b was sent %d more LockWaitOver once its record ended, want none", got-sent)
+	}
+	if got := grantsSent(g.ccb); !slices.Equal(got, []bool{true}) {
+		t.Errorf("c, waiting behind b, was sent LockWaitOver granted %v after b's revoke, want one grant", got)
 	}
 }
