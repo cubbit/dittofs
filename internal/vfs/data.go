@@ -489,7 +489,8 @@ func flagsRefuse(f vfs.File, off int64, appendable bool) bool {
 // against the open the change came through, which the store cannot be
 // handed: a write through an open whose caller has since lost the right it
 // wants, write data, or append data for an append, on a setuid file is
-// refused. Overturned once ClearSetID takes an open's grant.
+// refused, as is one through an open of a setuid file that has since taken
+// the read-only marker. Overturned once ClearSetID takes an open's grant.
 func (fs *Filesystem) clearSetID(ctx context.Context, a *admitted, h vfs.Handle, f vfs.File, appends bool) (bool, error) {
 	if a.caller.Privileged || f.ClearSetID() == f.Mode {
 		return false, nil

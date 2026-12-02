@@ -25,6 +25,22 @@ type Orphaned = entity.Orphaned
 // refused. When this unlink takes the file's last entry, each is written
 // durable in the same transaction, since an open is the second holder of a
 // file and the release finds its holders only in the store.
+//
+// A file or directory holding the read-only marker is refused, once the
+// caller's right to remove it is decided (markedDelete).
+//
+// decision: the marker refuses every unlink, the deferred unlink of a delete
+// on close included, though RFC 7 §7.9 lets a mark set before the marker, or
+// one set with the ignore-read-only option, remove the file at its close:
+// Unlink is not handed the marking open, so it cannot tell that unlink from a
+// client's. A mark asked of a file already holding the marker is refused
+// where the open or the disposition sets it; what still reaches a close is a
+// mark set before the marker, whose unlink is refused there, the file kept
+// and the refusal counted (RFC 7 §8.2), its client told nothing, and the
+// ignore-read-only option, which no request carries yet. Both fail closed: no
+// marked file loses its name. Overturned once Unlink takes the open a
+// deferred unlink comes through: then skip the marker for that unlink, here
+// and in the filesystem's check before it.
 func (n Namespace) Unlink(ctx context.Context, id entity.Identity, dir entity.Handle, name []byte, open ...entity.OpenRecord) (_ Orphaned, err error) {
 	defer opError(&err, "unlink", dir, name)
 	var out Orphaned
@@ -58,6 +74,9 @@ func (n Namespace) Unlink(ctx context.Context, id entity.Identity, dir entity.Ha
 		}
 		if err := mayRemove(tx, id, d, child); err != nil {
 			return err
+		}
+		if child.IsReadOnly() {
+			return markedDelete(child)
 		}
 		out, err = dropEntry(tx, b, key, child, open)
 		if err != nil {

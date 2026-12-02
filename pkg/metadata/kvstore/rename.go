@@ -101,6 +101,12 @@ func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fro
 		if err := mayRemove(tx, id, dd, f); err != nil {
 			return Orphaned{}, err
 		}
+		if f.IsReadOnly() {
+			// The read-only marker refuses a rename over its file or
+			// directory, access denied with no cause: a protocol answers a
+			// replaced target apart from a delete (RFC 7 §7.9).
+			return Orphaned{}, merrs.NewAccessDeniedError("the read-only marker refuses replacing " + f.ID.String())
+		}
 		replaced = &f
 	}
 

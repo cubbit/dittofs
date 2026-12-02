@@ -36,10 +36,11 @@ const (
 )
 
 // Authorize answers whether the caller may do want to the file: the share
-// grant on every call, then the immutable and append-only flags, then the
-// file's ACL, or its mode when it has none. via is the directory the caller
-// resolved h through, or nil: delete is granted when the file grants it or
-// removing the file from via is allowed, as throughParent decides.
+// grant on every call, then the immutable and append-only flags and the
+// read-only marker, then the file's ACL, or its mode when it has none. via
+// is the directory the caller resolved h through, or nil: delete is granted
+// when the file grants it or removing the file from via is allowed, as
+// throughParent decides.
 func (f Files) Authorize(ctx context.Context, id entity.Identity, h, via entity.Handle, want entity.AccessMask) error {
 	return f.s.kv.View(ctx, func(r kv.Reader) error {
 		share, _, err := h.Parse()
@@ -127,9 +128,9 @@ func names(r kv.Reader, dir, file entity.File) (bool, error) {
 }
 
 // Granted is the part of want the caller would be granted on the file, the
-// share grant, the flags and the file's ACL or mode applied as Authorize
-// applies them, delete through via included. It refuses nothing: a right
-// denied is left out.
+// share grant, the flags, the read-only marker and the file's ACL or mode
+// applied as Authorize applies them, delete through via included. It
+// refuses nothing: a right denied is left out.
 //
 // ponytail: decides each right of want on its own, up to 32 decisions over
 // one snapshot, each reading the ACL again. Compute the granted mask in one
@@ -182,6 +183,9 @@ func authorize(r kv.Reader, id entity.Identity, f entity.File, want entity.Acces
 		return err
 	}
 	if err := flagsAllow(f, want); err != nil {
+		return err
+	}
+	if err := markerAllows(f, want); err != nil {
 		return err
 	}
 	ok, err := allows(r, id, f, want)
@@ -248,6 +252,33 @@ func flagsAllow(f entity.File, want entity.AccessMask) error {
 		return merrs.NewPermissionDeniedError("immutable or append-only " + f.ID.String())
 	}
 	return nil
+}
+
+// markerAllows enforces the read-only marker for every caller, privileged
+// or not: a file holding it is refused write data and append, so an open for
+// writing or overwriting it, and a write or truncate decided on its own call,
+// are access denied, and Granted leaves both rights out (RFC 7 §7.9). So are
+// a truncate through an open granted write before the marker, and the setuid
+// and setgid clear of a write through one, as the filesystem decides both
+// against the file, not the open's grant. On a directory those rights add
+// entries, and the marker leaves them. Delete is not taken away here, since
+// an open asking delete to rename the file is allowed: the marker's refusal
+// of a delete is the delete's own, markedDelete's (RFC 19 §3.1, step 8).
+func markerAllows(f entity.File, want entity.AccessMask) error {
+	if f.IsReadOnly() && !f.IsDir() && want&(entity.WriteData|entity.AppendData) != 0 {
+		return merrs.NewAccessDeniedError("the read-only marker refuses writing " + f.ID.String())
+	}
+	return nil
+}
+
+// markedDelete is the read-only marker's refusal of an unlink of f, a file
+// or a directory: access denied with the marker as its cause, which the
+// filesystem answers as ErrAccess with its cause ReadOnly, so a protocol
+// answers a read-only delete apart from a denied one (RFC 7 §7.9). A rename
+// over f is refused access denied with no cause, as no delete; a rename or
+// link of f itself is allowed.
+func markedDelete(f entity.File) error {
+	return &merrs.StoreError{Code: merrs.ErrAccessDenied, Message: "the read-only marker refuses deleting " + f.ID.String(), Cause: entity.ErrReadOnlyMarker}
 }
 
 // allows is the file's own answer, after the grant and the flags: whether

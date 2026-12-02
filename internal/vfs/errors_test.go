@@ -58,3 +58,13 @@ func TestTheStoresXattrRefusalsAreToldApart(t *testing.T) {
 		}
 	}
 }
+
+// The store's refusal of a delete for the read-only marker, which reaches
+// the service only when the marker was set after the service read the file,
+// keeps its cause: ErrAccess with the cause ReadOnly (RFC 7 §7.9).
+func TestTheMarkersDeleteRefusalKeepsItsCause(t *testing.T) {
+	err := &merrs.StoreError{Code: merrs.ErrAccessDenied, Message: "m", Cause: entity.ErrReadOnlyMarker}
+	if got := storeErr(err); !errors.Is(got, &vfs.AccessError{Cause: vfs.AccessReadOnly}) {
+		t.Errorf("storeErr(%v): %v, want ErrAccess with the cause ReadOnly", err, got)
+	}
+}

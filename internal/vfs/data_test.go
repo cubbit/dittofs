@@ -871,6 +871,99 @@ func TestAnImmutableFileRefusesAWriteThroughAnOpen(t *testing.T) {
 	}
 }
 
+// RFC 7 §7.9 and the service's part of its §12.1 row: a file holding the
+// read-only marker is refused, ErrAccess with no cause, an anonymous write,
+// staging nothing, a truncate on no open, an open overwriting or replacing it
+// and one asking append; a maximal open is granted neither right and keeps
+// delete. A delete-on-close mark, asked at open or through an open, is
+// refused ErrAccess with the cause ReadOnly, leaving no open held and the
+// file not delete pending, as its unlink is; a rename over it is ErrAccess
+// with no cause. A write through an open taken before the marker is decided
+// by the open's grant and goes on.
+func TestTheReadOnlyMarkerRefusesWritesAndDeletes(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	files := s.fs.Store.Files()
+	alice := proven(s.alice.Principal, inLab)
+	opened := s.file(t, "opened", s.alice.Principal, 0o666)
+	pc := s.smb(t, "pc", s.alice.Principal)
+	ref := s.opener(t, pc, "opened", entity.ReadData|entity.WriteData)
+	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", kvstore.Dir(0o777))
+	h, _ := s.fs.Create(t, s.fs.Admin, pub, "f", kvstore.Regular(0o666))
+	for _, m := range []vfs.Handle{opened, h} {
+		_, err := files.SetAttrs(ctx, s.fs.Admin, m, entity.Attrs{}.WithFlags(entity.FlagReadOnly))
+		s.must(t, err)
+	}
+	if _, err := s.Write(ctx, pc, ref, 0, []byte("x"), vfs.Unstable); err != nil {
+		t.Errorf("a write through an open taken before the marker: %v", err)
+	}
+	cause := &vfs.AccessError{Cause: vfs.AccessReadOnly}
+	shut := func(ref vfs.OpenRef) {
+		t.Helper()
+		_, err := s.Close(ctx, pc, ref, vfs.Seqs{})
+		s.must(t, err)
+	}
+	plain := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, vfs.ErrAccess) || errors.Is(err, cause) {
+			t.Errorf("%s: %v, want ErrAccess with no cause", what, err)
+		}
+	}
+	s.on(contenttest.OpWrite, func(entity.FileID) { t.Error("a write to a marked file on no open was staged") })
+	_, err := s.Write(ctx, alice, vfs.Anonymous(h), 0, []byte("x"), vfs.Unstable)
+	plain("an anonymous write to a marked file", err)
+	_, err = s.SetAttr(ctx, alice, vfs.Target{H: h}, size(0))
+	plain("a truncate of a marked file on no open", err)
+	for name, req := range map[string]vfs.OpenRequest{
+		"an overwriting open": byName(pub, "f", vfs.Overwrite, entity.ReadData),
+		"a replacing open":    byName(pub, "f", vfs.Supersede, entity.ReadData),
+		"an append open":      byName(pub, "f", vfs.OpenExisting, entity.AppendData),
+	} {
+		_, err := s.Open(ctx, pc, req)
+		plain(name+" of a marked file", err)
+	}
+	r, err := s.Open(ctx, pc, byName(pub, "f", vfs.OpenExisting, vfs.MaximumAllowed))
+	s.must(t, err)
+	if m := r.MaximalAccess; m&(entity.WriteData|entity.AppendData) != 0 || m&entity.Delete == 0 {
+		t.Errorf("maximal access %#x on a marked file, want delete in it and neither write data nor append", m)
+	}
+	shut(r.Ref)
+
+	// reopen opens the file denying deny, and closes it again: granted only
+	// while it is not delete pending and no open it denies is held.
+	reopen := func(what string, deny vfs.Access) {
+		t.Helper()
+		r, err := s.Open(ctx, pc, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData, Deny: deny})
+		if err != nil {
+			t.Errorf("after %s, an open of the file denying %#x: %v", what, deny, err)
+			return
+		}
+		shut(r.Ref)
+	}
+	doc := byName(pub, "f", vfs.OpenExisting, entity.ReadData|entity.Delete)
+	doc.DeleteOnClose = true
+	if _, err := s.Open(ctx, pc, doc); !errors.Is(err, cause) {
+		t.Errorf("an open marking a marked file delete on close: %v, want %v", err, cause)
+	}
+	reopen("an open marking it delete on close", entity.ReadData|entity.WriteData|entity.Delete)
+	r, err = s.Open(ctx, pc, byName(pub, "f", vfs.OpenExisting, entity.ReadData|entity.Delete))
+	s.must(t, err)
+	yes := true
+	if _, err := s.SetAttr(ctx, pc, vfs.Target{H: h, Open: &r.Ref}, vfs.AttrChange{DeleteOnClose: &yes}); !errors.Is(err, cause) {
+		t.Errorf("a delete-on-close mark through an open of a marked file: %v, want %v", err, cause)
+	}
+	reopen("a delete-on-close mark through an open", 0)
+	shut(r.Ref)
+
+	_, err = s.Create(ctx, alice, pub, []byte("g"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o644)})
+	s.must(t, err)
+	_, err = s.Rename(ctx, alice, vfs.Target{H: pub}, []byte("g"), pub, []byte("f"), false)
+	plain("a rename over a marked file", err)
+	if _, err := s.Unlink(ctx, alice, vfs.Target{H: pub}, []byte("f")); !errors.Is(err, cause) {
+		t.Errorf("unlink of a marked file: %v, want %v", err, cause)
+	}
+}
+
 // I/O and a commit refuse a file that holds no content: ErrIsDir for a
 // directory, ErrInvalid for a symbolic link.
 func TestDataNeedsContent(t *testing.T) {

@@ -37,6 +37,7 @@ func Run(t *testing.T, open Opener) {
 		{"XattrBounds", testXattrBounds},
 		{"XattrsOfAGoneFile", testXattrsOfAGoneFile},
 		{"ImmutableAndAppendOnly", testImmutableAndAppendOnly},
+		{"ReadOnlyMarker", testReadOnlyMarker},
 		{"StoredACLDecides", testStoredACLDecides},
 		{"ModeMinorRights", testModeMinorRights},
 		{"ModeGrantsWhatItShows", testModeGrantsWhatItShows},

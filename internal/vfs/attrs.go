@@ -131,14 +131,15 @@ func later(a, b time.Time) time.Time {
 //
 // decision: a change through an open is decided against the file, not the
 // open's stored grant, which the store cannot be handed: a truncate through
-// an open whose caller has since lost write on the file is refused. A time
-// set through an open by a caller the owner rule refuses, which RFC 7 §7.7
-// lets an open holding write attributes make whoever owns the file, is
-// decided the same way, admitted by open state only when the open's grant
-// holds write attributes, then written as privileged, since the store's
-// owner rule cannot see the open; a change setting anything beside times
-// keeps that rule. Overturned once Authorize takes an open's grant in place
-// of the walk and SetAttrs takes the open.
+// an open whose caller has since lost write on the file, or whose file has
+// since taken the read-only marker, is refused. A time set through an open
+// by a caller the owner rule refuses, which RFC 7 §7.7 lets an open holding
+// write attributes make whoever owns the file, is decided the same way,
+// admitted by open state only when the open's grant holds write attributes,
+// then written as privileged, since the store's owner rule cannot see the
+// open; a change setting anything beside times keeps that rule. Overturned
+// once Authorize takes an open's grant in place of the walk and SetAttrs
+// takes the open.
 func (fs *Filesystem) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch vfs.AttrChange) (w vfs.WCC, err error) {
 	err = fs.held(ctx, []entity.FileID{fileOf(t.H)}, func(ctx context.Context) error {
 		w, err = fs.setAttr(ctx, c, t, ch)
@@ -281,6 +282,11 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}()
 	}
 	if viaOpen {
+		if ch.DeleteOnClose != nil && *ch.DeleteOnClose && f.IsReadOnly() {
+			// The read-only marker refuses a delete-on-close mark where it
+			// is set, as it refuses the delete the mark defers (RFC 7 §7.9).
+			return vfs.WCC{}, &vfs.AccessError{Cause: vfs.AccessReadOnly}
+		}
 		u := openstate.OpenUpdate{Delete: ch.DeleteOnClose, Suspend: ch.Suspend, Resume: ch.Resume}
 		if err := fs.opens.Update(ctx, who, t.Open.Open, u); err != nil {
 			return vfs.WCC{}, openErr(err)

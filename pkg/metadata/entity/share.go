@@ -20,6 +20,10 @@ var (
 	ErrInconsistent = errors.New("entity: nlink underflow")
 	// ErrCrossProject is a rename or link between two tree quotas.
 	ErrCrossProject = errors.New("entity: rename or link across tree quotas")
+	// ErrReadOnlyMarker is the cause of an access refusal the read-only
+	// marker makes of a delete (RFC 7 §7.9): the store carries it under its
+	// access-denied error, so the refusal says why.
+	ErrReadOnlyMarker = errors.New("entity: the read-only marker refuses the delete")
 	// ErrRehoming is a share whose namespace a re-home is moving.
 	ErrRehoming = errors.New("entity: share is being re-homed")
 	// ErrMoving is a share one of whose namespaces a move has paused.

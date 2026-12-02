@@ -256,6 +256,11 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 			return vfs.OpenResult{}, nil, storeErr(err)
 		}
 	}
+	if req.DeleteOnClose && f.IsReadOnly() {
+		// The read-only marker refuses a delete-on-close mark where it is
+		// set, as it refuses the delete the mark defers (RFC 7 §7.9).
+		return vfs.OpenResult{}, nil, &vfs.AccessError{Cause: vfs.AccessReadOnly}
+	}
 	who := a.who()
 	a.sequenced = true // open state judges the owner's number from here on
 	// decision: the request's Conn is left empty, as vfs.Call carries no

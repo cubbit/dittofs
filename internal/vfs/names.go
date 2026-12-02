@@ -336,9 +336,10 @@ func (fs *Filesystem) Rmdir(ctx context.Context, c vfs.Call, dir vfs.Target, nam
 // unlinkAt serves Unlink and Rmdir. It looks name up unlocked to learn
 // which file's steps to take, takes them, and looks again: a name that moved
 // in between starts it over. Under the steps it decides delete through dir,
-// the sticky rule included, then asks open state, then unlinks, writing the
-// file's opens durable when the unlink takes its last name, and releases a
-// file left with no name and no open.
+// the sticky rule included, refuses a file holding the read-only marker,
+// then asks open state, then unlinks, writing the file's opens durable when
+// the unlink takes its last name, and releases a file left with no name and
+// no open.
 func (fs *Filesystem) unlinkAt(ctx context.Context, c vfs.Call, dir vfs.Target, name []byte, op vfs.Op) (vfs.UnlinkResult, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -390,6 +391,11 @@ func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call,
 	if err := fs.authz.Decide(ctx, a.caller, op, h, dir.H, name, entity.Delete); err != nil {
 		return vfs.UnlinkResult{}, false, storeErr(err)
 	}
+	if f.IsReadOnly() {
+		// The store's unlink refuses it too; refused here, the unlink
+		// recalls nothing first (RFC 7 §7.9).
+		return vfs.UnlinkResult{}, false, &vfs.AccessError{Cause: vfs.AccessReadOnly}
+	}
 	if err := onSession(c, dir.Open); err != nil {
 		return vfs.UnlinkResult{}, false, err
 	}
@@ -415,12 +421,13 @@ func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call,
 // share, replacing an entry there unless noReplace. It takes the steps of
 // both directories, the moved file and any file replaced, looks both names
 // up again under them, and starts over if either moved. Then it decides
-// delete through from and through to on the file replaced, answers a rename
-// between two names of one file as done without changing anything, decides
-// the add right on to, asks open state about to, the moved file and the
-// replaced one, renames, and moves the opens made through the old name to
-// the new. Every rights decision is made before open state is asked
-// anything, so a rename refused a right recalls nothing.
+// delete through from and through to on the file replaced, refuses a file
+// replaced that holds the read-only marker, answers a rename between two
+// names of one file as done without changing anything, decides the add
+// right on to, asks open state about to, the moved file and the replaced
+// one, renames, and moves the opens made through the old name to the new.
+// Every rights decision, and the marker's, is made before open state is
+// asked anything, so a rename refused a right recalls nothing.
 func (fs *Filesystem) Rename(ctx context.Context, c vfs.Call, from vfs.Target, fromName []byte, to vfs.Handle, toName []byte, noReplace bool) (vfs.RenameResult, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -493,6 +500,11 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 	if replaces {
 		if err := fs.authz.Decide(ctx, a.caller, vfs.OpRename, entity.NewHandle(a.share.ID, dst.ID), to, toName, entity.Delete); err != nil {
 			return vfs.RenameResult{}, false, storeErr(err)
+		}
+		if t.IsReadOnly() {
+			// The store's rename refuses it too, with no cause, as no delete;
+			// refused here, the rename recalls nothing first (RFC 7 §7.9).
+			return vfs.RenameResult{}, false, vfs.ErrAccess
 		}
 	}
 	var r vfs.RenameResult

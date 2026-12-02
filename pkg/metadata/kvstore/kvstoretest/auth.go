@@ -1,6 +1,7 @@
 package kvstoretest
 
 import (
+	"errors"
 	"fmt"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"slices"
@@ -73,6 +74,148 @@ func testImmutableAndAppendOnly(t *testing.T, kvo Opener) {
 	f.create(alice, logs, "l2", regular(0o644))
 	if _, e := ns.Unlink(ctx, alice, logs, []byte("l1")); !isPerm(e) {
 		t.Errorf("unlink out of an append-only directory: %v", e)
+	}
+}
+
+// markerRefused reports the read-only marker's refusal of a delete: access
+// denied, caused by the marker.
+func markerRefused(err error) bool { return isDenied(err) && errors.Is(err, entity.ErrReadOnlyMarker) }
+
+// RFC 7 §7.9 and its §12.1 row, as far as the store answers it, for the
+// owner and for a privileged caller alike. A file holding the read-only
+// marker is refused write data and append, which Granted leaves out and no
+// other right; its unlink is access denied caused by the marker, and a rename
+// over it access denied with no cause. It is still read, renamed and linked,
+// delete is granted through its directory for an open that renames it, and
+// its xattrs, ACL and attributes change, the marker cleared, after which it
+// takes a write. A directory holding the marker keeps every right, its write
+// rights adding entries, takes and loses entries, and moves; its own unlink
+// and a rename over it are refused as a file's. A caller refused the removal
+// itself is answered that refusal.
+func testReadOnlyMarker(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	ns, files := f.s.Namespace(), f.s.Files()
+	alice := f.member("alice", entity.Principal{})
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	mark := func(h entity.Handle, flags entity.FileFlags) {
+		t.Helper()
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(flags))))
+	}
+	granted := func(who entity.Identity, h, via entity.Handle, want entity.AccessMask) entity.AccessMask {
+		t.Helper()
+		got, err := files.Granted(ctx, who, h, via, want)
+		must(t, err)
+		return got
+	}
+	const writes = entity.WriteData | entity.AppendData
+	for _, c := range []struct {
+		name string
+		who  entity.Identity
+	}{{"owner", alice}, {"privileged", f.admin}} {
+		who := c.who
+		dir, _ := f.create(alice, pub, c.name, directory(0o755))
+		h, _ := f.create(alice, dir, "x", regular(0o644))
+		plain := granted(who, h, nil, entity.EntryRights)
+		if plain&writes != writes {
+			t.Fatalf("%s: granted %#x on an unmarked file, want write data and append in it", c.name, plain)
+		}
+		mark(h, entity.FlagReadOnly)
+
+		for _, want := range []entity.AccessMask{entity.WriteData, entity.AppendData, entity.ReadData | entity.WriteData} {
+			if e := files.Authorize(ctx, who, h, nil, want); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
+				t.Errorf("%s: %#x asked of a marked file: %v, want access denied with no cause", c.name, want, e)
+			}
+		}
+		if got := granted(who, h, nil, entity.EntryRights); got != plain&^writes {
+			t.Errorf("%s: granted %#x on a marked file, want %#x", c.name, got, plain&^writes)
+		}
+		if e := files.Authorize(ctx, who, h, nil, entity.ReadData); e != nil {
+			t.Errorf("%s: read of a marked file: %v", c.name, e)
+		}
+		if e := files.Authorize(ctx, who, h, dir, entity.Delete); e != nil {
+			t.Errorf("%s: delete through its directory, as an open renaming a marked file asks: %v", c.name, e)
+		}
+		if got := granted(who, h, dir, entity.Delete); got != entity.Delete {
+			t.Errorf("%s: delete granted through its directory on a marked file: %#x", c.name, got)
+		}
+
+		if _, e := ns.Unlink(ctx, who, dir, []byte("x")); !markerRefused(e) {
+			t.Errorf("%s: unlink of a marked file: %v, want access denied caused by the marker", c.name, e)
+		}
+		f.create(alice, dir, "o", regular(0o644))
+		if _, e := ns.Rename(ctx, who, dir, []byte("o"), dir, []byte("x")); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
+			t.Errorf("%s: rename over a marked file: %v, want access denied with no cause", c.name, e)
+		}
+		if _, e := ns.Rename(ctx, who, dir, []byte("x"), dir, []byte("y")); e != nil {
+			t.Errorf("%s: rename of a marked file: %v", c.name, e)
+		}
+		if e := ns.Link(ctx, who, dir, []byte("z"), h); e != nil {
+			t.Errorf("%s: link of a marked file: %v", c.name, e)
+		}
+		for name, e := range map[string]error{
+			"xattr": files.SetXattr(ctx, who, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}),
+			"chmod": errOf(files.SetAttrs(ctx, who, h, entity.Attrs{}.WithMode(0o664))),
+			"acl":   errOf(files.SetACL(ctx, who, h, entity.ACLFromMode(0o644, false))),
+			"clear": errOf(files.SetAttrs(ctx, who, h, entity.Attrs{}.WithFlags(0))),
+		} {
+			if e != nil {
+				t.Errorf("%s: %s of a marked file: %v", c.name, name, e)
+			}
+		}
+		if e := files.Authorize(ctx, who, h, nil, entity.WriteData); e != nil {
+			t.Errorf("%s: write once the marker is cleared: %v", c.name, e)
+		}
+
+		empty, _ := f.create(alice, dir, "e", directory(0o755))
+		plainDir := granted(who, empty, nil, entity.EntryRights)
+		mark(empty, entity.FlagReadOnly)
+		if e := files.Authorize(ctx, who, empty, nil, writes); e != nil {
+			t.Errorf("%s: write data and append, adding entries, on a marked directory: %v", c.name, e)
+		}
+		if got := granted(who, empty, nil, entity.EntryRights); got != plainDir {
+			t.Errorf("%s: granted %#x on a marked directory, want %#x as unmarked", c.name, got, plainDir)
+		}
+		if _, _, e := ns.Create(ctx, who, empty, []byte("n"), regular(0o644)); e != nil {
+			t.Errorf("%s: create in a marked directory: %v", c.name, e)
+		} else if _, e := ns.Unlink(ctx, who, empty, []byte("n")); e != nil {
+			t.Errorf("%s: unlink of an unmarked file from a marked directory: %v", c.name, e)
+		}
+		if _, e := ns.Unlink(ctx, who, dir, []byte("e")); !markerRefused(e) {
+			t.Errorf("%s: unlink of a marked directory: %v, want access denied caused by the marker", c.name, e)
+		}
+		f.create(alice, dir, "e2", directory(0o755))
+		if _, e := ns.Rename(ctx, who, dir, []byte("e2"), dir, []byte("e")); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
+			t.Errorf("%s: rename over a marked directory: %v, want access denied with no cause", c.name, e)
+		}
+		// Moved to another parent, its ".." changes, a write of the
+		// directory itself, which the marker leaves.
+		if _, e := ns.Rename(ctx, who, dir, []byte("e"), pub, []byte(c.name+"-e")); e != nil {
+			t.Errorf("%s: move of a marked directory: %v", c.name, e)
+		}
+	}
+
+	// The marker is weighed once the caller may remove the file: a caller
+	// refused that, bob without delete in alice's directory, or alice on an
+	// immutable file, is answered that refusal, not the marker's.
+	bob := f.member("bob", entity.Principal{})
+	dir, _ := f.create(alice, pub, "kept", directory(0o755))
+	h, _ := f.create(alice, dir, "x", regular(0o644))
+	mark(h, entity.FlagReadOnly)
+	f.create(bob, pub, "b", regular(0o644))
+	if _, e := ns.Unlink(ctx, bob, dir, []byte("x")); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
+		t.Errorf("bob's unlink of a marked file he may not remove: %v, want access denied with no cause", e)
+	}
+	if _, e := ns.Rename(ctx, bob, pub, []byte("b"), dir, []byte("x")); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
+		t.Errorf("bob's rename over a marked file he may not remove: %v, want access denied with no cause", e)
+	}
+	fixed, _ := f.create(alice, dir, "i", regular(0o644))
+	mark(fixed, entity.FlagReadOnly|entity.FlagImmutable)
+	f.create(alice, dir, "o", regular(0o644))
+	if _, e := ns.Unlink(ctx, alice, dir, []byte("i")); !isPerm(e) {
+		t.Errorf("unlink of an immutable marked file: %v, want not permitted", e)
+	}
+	if _, e := ns.Rename(ctx, alice, dir, []byte("o"), dir, []byte("i")); !isPerm(e) {
+		t.Errorf("rename over an immutable marked file: %v, want not permitted", e)
 	}
 }
 
