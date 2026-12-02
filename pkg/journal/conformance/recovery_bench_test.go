@@ -350,8 +350,8 @@ func jbWritenBlock(b *testing.B, sc jbScale) int {
 // JOURNAL_BENCH_LARGE_BYTES spelling the size); and the random in-place
 // overwrite leg over one long-lived file, the row at the foot below.
 // Comparison with a staging-file shape is the row's gate (§2.6) and has no
-// second shape to run yet: its staging-file half is a deferral row of the
-// plan's §6.1.
+// second shape to run yet: nothing builds it, so the rows measure the
+// segments shape alone until one is proposed for measurement.
 
 // benchJ9FilesEnv names the count of one J9 small-file commit leg's files
 // per iteration, its small-file throughput the row reports beside the
@@ -411,20 +411,26 @@ func BenchmarkJ9_SmallFileCommit(b *testing.B) {
 	b.ReportMetric(float64(files)*float64(b.N)/b.Elapsed().Seconds(), "files-per-sec")
 }
 
-// BenchmarkJ9_RandomOverwrites is §2.6's third workload over the segments
-// shape: random in-place overwrites inside one large file behind one
-// long-lived handle — one writer stream of 64 KiB blocks, each drawn
-// anywhere in the file's created span, its per-overwrite latency reported
-// at the median and p99. The §2.6 wording's 30 GiB file is the full-size
-// figure the row's bytes spell (JOURNAL_BENCH_J9_OVERWRITE_BYTES, a
-// multiple of its 64 KiB block; the small scale writes its own), so the
-// manual run sizes the span the way it sizes the other rows; a span past
-// several segment caps is what exercises the roll the workload shapes.
+// BenchmarkJ9_RandomOverwrites is the third of the workloads the shape
+// gate measures, over the segments shape: random in-place overwrites
+// inside one large file behind one long-lived handle, THEN READ COLD —
+// the two legs its row of the shape-gate table names, each reported on
+// its own: the overwrites first, one writer stream of 64 KiB blocks
+// drawn anywhere in the file's created span, their per-call latency at
+// the median and p99; then, once per iteration, the whole file read
+// back block by block, its cold-read latency the row's second leg. The
+// span is the scale's own large-stream figure — 512 MiB at the small
+// sizes, 30 GiB at the full — and JOURNAL_BENCH_J9_OVERWRITE_BYTES (a
+// 64 KiB multiple) spells a bigger one the way the other rows' knobs do;
+// a span past several segment caps is what exercises the roll the
+// workload shapes. The bytes SetBytes names are the overwrites' own — 64
+// calls of one block — not the whole span, which the create pass wrote
+// untimed.
 func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 	_, _, h, _ := jbOpen(b, 16)
 
 	const block = 64 << 10
-	span := int64(jbFull.largeStream)
+	span := jbSizes(b).largeStream
 	if v := os.Getenv(benchJ9SpanEnv); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n <= 0 || n%(64<<10) != 0 {
@@ -435,8 +441,8 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 	id := journaltest.File(0)
 
 	b.StopTimer()
-	// The created span, written and synced untimed: the timed pass
-	// rewrites it in place, the steady state §2.6 measures.
+	// The created span, written and synced untimed: the timed legs
+	// rewrite and read it, the steady state the workload measures.
 	p := make([]byte, block)
 	for off := int64(0); off < span; off += block {
 		if _, err := h.WriteAt(b.Context(), id, off, p, 0); err != nil {
@@ -449,8 +455,10 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 	b.StartTimer()
 
 	rng := rand.New(rand.NewPCG(0, 7))
-	b.SetBytes(span)
+	b.SetBytes(64 * block)
 	overwrites := make([]time.Duration, 0, 64*b.N)
+	coldReads := make([]time.Duration, 0, b.N)
+	readback := make([]byte, block)
 	b.ResetTimer()
 	for range b.N {
 		for range 64 {
@@ -461,12 +469,28 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 			}
 			overwrites = append(overwrites, time.Since(start))
 		}
+		// The cold read: the whole file read back block by block after
+		// its overwrites, one whole-span pass per iteration — the second
+		// leg the workload's own row names. A warm cache serves most of
+		// it at the small sizes, exactly as the J6 row's caveat says of
+		// its own reopen; a box run that wants the cold figure evicts
+		// the file first.
+		start := time.Now()
+		for off := int64(0); off < span; off += block {
+			if _, _, _, _, err := h.ReadAt(b.Context(), id, off, readback); err != nil {
+				b.Fatalf("bench: the cold read at %d: %v", off, err)
+			}
+		}
+		coldReads = append(coldReads, time.Since(start))
 	}
 	b.StopTimer()
 
 	jbReportP99(b, [][]time.Duration{overwrites}, "p99-overwrite-µs")
 	slices.Sort(overwrites)
 	b.ReportMetric(float64(overwrites[len(overwrites)/2].Microseconds())/1e3, "median-overwrite-ms")
+	slices.Sort(coldReads)
+	b.ReportMetric(float64(coldReads[len(coldReads)/2].Microseconds())/1e3, "median-coldread-ms")
+	jbReportP99(b, [][]time.Duration{coldReads}, "p99-coldread-ms")
 }
 
 // benchJ9SpanEnv names the span of one J9 overwrite leg, in bytes: a 64 KiB

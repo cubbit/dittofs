@@ -15,17 +15,19 @@ import (
 // doing exactly what it was told. The epoch moves before the drop, so a
 // comparison that straddles it withholds the half.
 //
-// The row's sequencing pins the bump's place deterministically: the pass
-// parks ON ITS OWN SEAM, exactly between its two checkpoint reads (the
-// epoch read and the listing both made, the comparison not begun), and the
-// forget runs to completion — bump, drop, figure release, all of it —
-// inside that pause. A bump placed anywhere the pass's two reads span
-// answers withheld either way; a bump placed past afterVerifyListing, or
-// past ForgetTag, or missing entirely, leaves the re-read epoch equal and
-// the row fails. The set-moved withholder is held back for the row's run
-// (a forget moves the rows on its own, and the two withholders overlap on
-// the same window), so the epoch is the only door the red can come
-// through.
+// The row's sequencing pins the epoch's one contract: the bump must land
+// before Forget drops the entries, so a pass whose two reads straddle a
+// forget sees the moved epoch at its re-read. The pass parks ON ITS OWN
+// SEAM, exactly between its two checkpoint reads (the epoch read and the
+// listing both made, the comparison not begun), and the forget runs to
+// completion — bump, drop, figure release, all of it — inside that
+// pause: wherever the bump sits in Forget, it lands before the re-read,
+// so the row cannot fail a placement that is inside Forget; what it fails
+// is a bump that never moves the epoch at all (missing entirely), or one
+// a change moves outside Forget's reach. The set-moved withholder is held
+// back for the row's run (a forget moves the rows on its own, and the two
+// withholders overlap on the same window), so the epoch is the only door
+// the red can come through.
 func TestVerifyWithholdsTheUnindexedWhenAForgetRaces(t *testing.T) {
 	c, _ := newTestCore(t)
 	ctx := context.Background()

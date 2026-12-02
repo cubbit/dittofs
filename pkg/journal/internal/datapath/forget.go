@@ -251,7 +251,7 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 	// entries gone here, the tag's figures still charged until the
 	// ForgetTag below — the pass withholds its Unindexed half rather
 	// than trust either read.
-	c.forgetEpoch.Add(1) // c.forgetEpoch.Add(1)
+	c.forgetEpoch.Add(1)
 
 	// The drop, per file under its append domain, the index held for the
 	// write: the delta runs through Account as any index change does, and
