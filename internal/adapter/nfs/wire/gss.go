@@ -123,13 +123,17 @@ func AppendGSSInitRes(dst, handle []byte, major, minor, window uint32, token []b
 	return appendOpaque(dst, token)
 }
 
+// GSSSeqNumLen is seq_num's width, which rpc_gss_integ_data's and
+// rpc_gss_priv_data's bodies open with (RFC 2203 section 5.3.3.4).
+const GSSSeqNumLen = XDRUnit
+
 // GSSInitResLen is what AppendGSSInitRes writes for a handle of handleLen
 // bytes and a token of tokenLen: each opaque's length word, bytes and
 // padding, and the gss_major, gss_minor and seq_window words.
 func GSSInitResLen(handleLen, tokenLen int) int {
 	const majorLen, minorLen, windowLen = XDRUnit, XDRUnit, XDRUnit
-	return lengthLen + handleLen + Pad(handleLen) + majorLen + minorLen + windowLen +
-		lengthLen + tokenLen + Pad(tokenLen)
+	return LengthLen + handleLen + Pad(handleLen) + majorLen + minorLen + windowLen +
+		LengthLen + tokenLen + Pad(tokenLen)
 }
 
 // GSSIntegBody reads a call's arguments at rpc_gss_svc_integrity,

@@ -363,13 +363,13 @@ const (
 	replyStatLen  = XDRUnit
 	acceptStatLen = XDRUnit
 	flavourLen    = XDRUnit
-	lengthLen     = XDRUnit
+	LengthLen     = XDRUnit
 	statusLen     = XDRUnit
 	opLen         = XDRUnit
 	countLen      = XDRUnit
 
 	// emptyAuthLen is an opaque_auth with no body, AUTH_NONE's.
-	emptyAuthLen = flavourLen + lengthLen
+	emptyAuthLen = flavourLen + LengthLen
 )
 
 // Where a reply's fields lie (RFC 5531 section 9): ReplyStatOff its
@@ -381,7 +381,7 @@ const (
 	ReplyStatOff  = XIDLen + msgTypeLen
 	VerfOff       = ReplyStatOff + replyStatLen
 	VerfLenOff    = VerfOff + flavourLen
-	VerfBodyOff   = VerfLenOff + lengthLen
+	VerfBodyOff   = VerfLenOff + LengthLen
 	AcceptStatOff = AcceptedLen - acceptStatLen
 )
 
@@ -402,7 +402,7 @@ const (
 // bytes: the status, the tag's length, the tag and its padding, and the
 // results count.
 func CompoundStatusLen(tagLen int) int {
-	return statusLen + lengthLen + tagLen + Pad(tagLen) + countLen
+	return statusLen + LengthLen + tagLen + Pad(tagLen) + countLen
 }
 
 // AppendAccepted appends an accepted reply for xid: the reply state, an empty
@@ -502,14 +502,14 @@ func head(c Call, args []byte) int {
 // cookie is an NLM call's cookie, the netobj its arguments args begin with,
 // as a slice of them; nil where they do not hold it whole.
 func cookie(args []byte) []byte {
-	if len(args) < lengthLen {
+	if len(args) < LengthLen {
 		return nil
 	}
 	n := binary.BigEndian.Uint32(args)
-	if uint64(n) > uint64(len(args)-lengthLen) {
+	if uint64(n) > uint64(len(args)-LengthLen) {
 		return nil
 	}
-	return args[lengthLen : lengthLen+n]
+	return args[LengthLen : LengthLen+n]
 }
 
 // AppendStatus appends what a reply to c holds between its accepted header
@@ -562,7 +562,7 @@ func StatusLenOf(c Call, args []byte) int {
 		return statusLen
 	case headCookie:
 		n := len(cookie(args))
-		return lengthLen + n + Pad(n) + statusLen
+		return LengthLen + n + Pad(n) + statusLen
 	case headCompound:
 		tag, _, _ := CompoundPrefix(args)
 		return CompoundStatusLen(len(tag))
