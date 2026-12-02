@@ -228,7 +228,7 @@ rfc28 / 4.2 / A / "directory entry survives":
 rfc28 / 4.2 / A / "footer is not authoritative":
   tests: [TestRFC28A_FooterIsNotAuthoritative]
 rfc28 / 4.2 / A / "unmark clears":
-  tests: [TestRFC28A_UnmarkClears]
+  tests: [TestRFC28A_UnmarkClears, TestRFC28C_UnmarkClearsAndSurvivesRestart]
 rfc28 / 4.2 / A / "write carries its mtime":
   tests: [TestRFC28A_WriteCarriesItsMtime]
 rfc28 / 4.2 / A / "unproven tail verified at open":
@@ -247,7 +247,7 @@ rfc28 / 4.2 / C / "sources agree":
 rfc28 / 4.2 / C / "synced damage is not a torn tail":
   tests: [TestRFC28C_SyncedDamageIsNotATornTail]
 rfc28 / 4.2 / C / "bits survive restart":
-  tests: [TestRFC28C_BitsSurviveRestart]
+  tests: [TestRFC28C_BitsSurviveRestart, TestRFC28C_MarkOffloadedBandsSurviveRestart]
 rfc28 / 4.2 / C / "reseed by version":
   tests: [TestRFC28C_ReseedByVersion]
 rfc28 / 4.2 / C / "trailer torn":
@@ -262,7 +262,7 @@ rfc28 / 4.2 / C / "foreign segment":
 rfc28 / 4.2 / C / "version floor":
   tests: [TestRFC28C_VersionFloor]
 rfc28 / 4.2 / C / "stale extent":
-  tests: [TestRFC28C_StaleExtent]
+  tests: [TestRFC28C_StaleExtent, TestRFC28C_StaleExtentDroppedAtMark, TestRFC28C_StaleDropOfASyncedRecordWhole, TestRFC28C_StaleDropOfUnsyncedContent]
 rfc28 / 4.2 / C / "unidentified directory":
   tests: [TestRFC28C_UnidentifiedDirectory]
 rfc28 / 4.2 / C / "journal gone":
