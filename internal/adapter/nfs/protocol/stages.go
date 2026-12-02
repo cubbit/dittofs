@@ -218,14 +218,10 @@ func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 // reply, no verifier, so no client upgrades on a refusal (RFC 20 section 5.5).
 func (s *stage) Encode(h core.Header, st core.Status, out *resources.Buf) error {
 	hd, gh, ok := headerOf(h)
-	_, probe := h.(probeHeader)
 	if !ok {
-		ph, is := h.(probeHeader)
-		if !is {
-			return fmt.Errorf("nfs: a header of another protocol")
-		}
-		hd = ph.header
+		return fmt.Errorf("nfs: a header of another protocol")
 	}
+	_, probe := h.(probeHeader)
 	c := hd.call()
 	xid, layer := c.XID(), uint32(st)&wire.StatusCodeMask
 	switch wire.StatusLayer(uint32(st)) {
@@ -335,13 +331,9 @@ func (s *stage) ReplyLen(h core.Header) int {
 func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
 	hd, gh, ok := headerOf(h)
 	if !ok {
-		ph, is := h.(probeHeader)
-		if !is {
-			return nil, nil, fmt.Errorf("%w: a header of another protocol", core.ErrDecode)
-		}
-		hd = ph.header
+		return nil, nil, fmt.Errorf("%w: a header of another protocol", core.ErrDecode)
 	}
-	probe := !ok
+	_, probe := h.(probeHeader)
 	c := hd.call()
 	if _, err := wire.ParseCall(c); errors.Is(err, wire.ErrNotCall) {
 		return nil, nil, errNotCall
