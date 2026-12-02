@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"testing"
 )
@@ -106,6 +107,58 @@ func TestRelease_RefusalNamesTheDirtyParts(t *testing.T) {
 	}
 	if got := releaseStatsOf(j); got != before {
 		t.Fatalf("a release of nothing moved the figures: before %+v, after %+v", before, got)
+	}
+}
+
+// TestRelease_RefusesTheShapesARecordCannotCarry names the extents whose
+// shape no release record could encode — a negative offset, a negative
+// length, an end that overflows the file's own address space — and takes
+// the refusal at the same door the removals take theirs, before any drop
+// or append: each answers ErrInvalidExtent, releases nothing, moves no
+// figure and changes no index entry, however offloaded the content under it
+// is. A shape that overflows the encoder would otherwise panic inside the
+// append, with the file's append domain held.
+func TestRelease_RefusesTheShapesARecordCannotCarry(t *testing.T) {
+	j := newTestJournal(t)
+	withLimit(t, j)
+	h := releaseHandle(t, j, 1)
+	id := fileOf(2)
+	const size = 8 << 10
+	v := offloadWrite(t, h, id, 0, bytes.Repeat([]byte{'q'}, size))
+	offloadReport(t, h, id, v, Extent{Off: 0, Len: size})
+	before := releaseStatsOf(j)
+	beforeEntries, err := j.Inspect().File(id)
+	if err != nil {
+		t.Fatalf("inspect the file: %v", err)
+	}
+
+	for _, c := range []struct {
+		e    Extent
+		what string
+	}{
+		{Extent{Off: 1, Len: math.MaxInt64}, "an end that overflows"},
+		{Extent{Off: math.MaxInt64 - 1, Len: 2}, "an end that overflows at the top"},
+		{Extent{Off: -1, Len: size}, "a negative offset"},
+		{Extent{Off: 0, Len: -5}, "a negative length"},
+	} {
+		err = h.Release(t.Context(), id, []Extent{c.e})
+		if !errors.Is(err, ErrInvalidExtent) {
+			t.Fatalf("Release of %s (%+v) returned %v, want ErrInvalidExtent", c.what, c.e, err)
+		}
+		got := releaseStatsOf(j)
+		if got != before {
+			t.Fatalf("the refused %s moved the figures: before %+v, after %+v", c.what, before, got)
+		}
+		after, err := j.Inspect().File(id)
+		if err != nil {
+			t.Fatalf("inspect the file: %v", err)
+		}
+		if !slices.Equal(beforeEntries, after) {
+			t.Fatalf("the refused %s changed the index: %+v, then %+v", c.what, beforeEntries, after)
+		}
+	}
+	if got := j.Stats().Counters.ReleasedBytes; got != 0 {
+		t.Fatalf("ReleasedBytes = %d after refused shapes, want 0", got)
 	}
 }
 

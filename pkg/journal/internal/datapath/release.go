@@ -36,15 +36,17 @@ import (
 // process ends is lost with its segment and rebuilds held, the direction
 // that costs a redundant release, never content.
 //
-// decision: every record of one call is appended before any cut is
-// applied, and the call makes them durable with the syncs that follow it —
-// one append round and one sync, never one sync per extent. The RFC
-// demands durability only before the segment holding a released record is
-// unlinked, which the retirement worker's gate enforces on the locations
-// this call offers, so per-extent syncs would spend headroom I/O no caller
-// asked for. Overturned by a caller shown to need one released extent
-// durable mid-call, before the rest append — the one contrast one sync
-// cannot give.
+// decision: the call appends every record before any cut is applied and
+// syncs none of them itself. No sync runs inside the call: the RFC asks
+// durability only before the segment holding a released record is unlinked,
+// and the retirement worker's gate enforces that on the locations this call
+// offers, so a sync inside the call would spend headroom I/O no caller
+// asked for. The records become durable with the syncs that follow the
+// call — the caller's own, the group-commit timer's — and an unsynced
+// record is lost with its segment at a crash, the extent held again, the
+// direction that costs a redundant release, never content. Overturned by
+// a caller shown to need one released extent durable mid-call, before the
+// call returns.
 func (c *Core) Release(ctx context.Context, s *Share, id core.FileID, extents []core.Extent) error {
 	exit, err := beginCall(ctx, s)
 	if err != nil {
@@ -53,6 +55,27 @@ func (c *Core) Release(ctx context.Context, s *Share, id core.FileID, extents []
 	defer exit()
 	if err := c.checkTag(s, id); err != nil {
 		return err
+	}
+	// The shape is checked before the domain and before anything is drawn
+	// or appended, at the same door the removals check theirs: a negative
+	// offset, a negative length, or an end that overflows is
+	// core.ErrInvalidExtent — a release record would carry the shape to
+	// the encoder, which refuses the overflow by panicking, so the call
+	// refuses it here instead. A zero-length extent keeps its tautology
+	// answer: it names nothing, the probe passes it over and the call
+	// releases nothing, and no record is drawn for it.
+	//
+	// decision: the check runs ahead of the read-only gate, so a shape a
+	// record cannot carry is refused whatever the journal's own state — the
+	// same order the removals' shapes are refused in, ahead of every gate
+	// of theirs.
+	for _, e := range extents {
+		if e.Len == 0 {
+			continue // the caller's own tautology: nothing named
+		}
+		if err := shapeError(e); err != nil {
+			return err
+		}
 	}
 	// The read-only gate runs before the bits are probed, as RFC 1 §5.4's
 	// "at once" reads: a journal that cannot append refuses the call before

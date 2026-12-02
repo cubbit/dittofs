@@ -106,12 +106,65 @@ func TestReappendOverAViewThatTookNoAppendAgainSettlesTheWindowLedgerOnly(t *tes
 		}
 		// The settle marked the window dead and left it listed: the worker
 		// of a serving journal never resolves it, and no announcement
-		// reaches the closed view.
+		// reaches the closed view. The bounded wait is the assertion —
+		// nothing may arrive on the resolved channel — so it must fail on
+		// the arrival, never succeed on the silence; the bound is a
+		// backstop only, far past any pass the kick could have run.
 		eventually(t, "the settle to reach the stream", func() bool { return deadWindowsOf(fr) == 1 })
 		select {
 		case seg := <-fr.resolved:
 			t.Fatalf("segment %d was announced resolved over the closed view, want no announcement", seg)
 		case <-time.After(300 * time.Millisecond):
+		}
+	})
+
+	// The parked-file reach: one window holding two files' records, the
+	// closed refusal settling the first file's and parking the second's,
+	// must answer a Sync waiting on the PARKED file too. The mark the
+	// settle leaves on a parked file is not its record's fate — the parked
+	// record stays in the window, lost nowhere — it is the release of the
+	// waiter: Core.Close drains in-flight calls before durability's Stop
+	// closes d.done, so a parked Sync left unmarked would hold the close
+	// itself until its context ended.
+	t.Run("the parked file's Sync answers instead of parking", func(t *testing.T) {
+		fr := newFailRig(t, nil)
+		settled, parked := file(1), file(2)
+		// Both files' records in one segment: one window over a sync that
+		// fails, the settle refusing the settled file's re-append over the
+		// closed view and parking the parked file's record after it.
+		head := fr.appendKind(t, settled, format.KindRelease, format.RecordBody{})
+		tail := fr.appendKind(t, parked, format.KindWrite, format.RecordBody{Payload: []byte("p"), MTime: 1})
+		if tail.Segment != head.Segment {
+			t.Fatalf("the records sit in segments %d and %d, want one window's", head.Segment, tail.Segment)
+		}
+		if err := fr.seam.Schedule(
+			kit.Failing(kit.OpSync, format.SegmentName(head.Segment), 1, errors.New("sync boom")),
+			kit.Failing(kit.OpWrite, "*.seg", 1, errClosedView),
+		); err != nil {
+			t.Fatal(err)
+		}
+		parkedSync := fr.syncAsync(context.Background(), parked)
+
+		var se *core.SyncError
+		if err := mustReturn(t, "Sync of the parked file", parkedSync); !errors.As(err, &se) {
+			t.Fatalf("Sync of the parked file = %v, want the window's own SyncError", err)
+		}
+		// Both files are marked, and the parked record keeps its place in
+		// the window: settled nowhere, lost nowhere.
+		eventually(t, "the settle to reach the stream", func() bool { return deadWindowsOf(fr) == 1 })
+		st := fr.d.made[0]
+		st.mu.Lock()
+		var parkedHeld bool
+		for _, w := range st.windows {
+			for _, e := range w.entries {
+				if e.w.File == parked && e.w.Loc == tail {
+					parkedHeld = true
+				}
+			}
+		}
+		st.mu.Unlock()
+		if !parkedHeld {
+			t.Fatal("the parked record left the window, want it parked in place: marked is not failed")
 		}
 	})
 

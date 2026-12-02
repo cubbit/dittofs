@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -235,6 +236,11 @@ type coreOptions struct {
 	// noLimit keeps the test helper's generous version limit off the core, so
 	// a test can hold a fresh core that issues nothing until it sets one.
 	noLimit bool
+	// noRetireStart keeps the retirement worker from being started by the
+	// build, so a test can arm its tick rhythm — or keep the tick out of
+	// what it observes — before it calls Start itself. No production path
+	// sets it.
+	noRetireStart bool
 	// clock replaces the helper's stopwatch clock, so a test can advance the
 	// sync bound's timer.
 	clock core.Clock
@@ -1102,7 +1108,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// the records the disk still holds ride in them. Overturned by the
 	// rebuild hand-off always carrying its open payload, which would close
 	// this to every set.
-	if freshSet {
+	if freshSet && !o.noRetireStart {
 		c.retiring.Start()
 	}
 	c.addStop(c.retirer.Stop)
@@ -1365,6 +1371,12 @@ func (c *Core) AfterRetirementTick(fn func()) { c.retiring.AfterTick(fn) }
 // decision). Drop the method with those tests, or give it a production
 // caller, once anything but a test must pause reclamation.
 func (c *Core) HoldRetirements() { c.retiring.Stop() }
+
+// SetRetireTick sets the retirement worker's tick rhythm, before the worker
+// starts. It has no production caller: a test keeps the tick's scan out of
+// what it observes, so an offer's own kick is the only thing driving the
+// passes it counts.
+func (c *Core) SetRetireTick(d time.Duration) { c.retiring.SetTickEvery(d) }
 
 // CopyHeldBytes returns the record bytes of repack copies held out of the
 // shares' tallies, whose sources are not yet retired. It reports the

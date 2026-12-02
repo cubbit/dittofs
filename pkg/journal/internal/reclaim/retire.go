@@ -222,6 +222,23 @@ func (w *Worker) AfterTick(fn func()) {
 	w.mu.Unlock()
 }
 
+// SetTickEvery changes the worker's tick rhythm; it must run before Start.
+// It is the test seam the field's own comment names, for a row that must
+// keep the tick's scan out of what it observes: an offer's own kick drives
+// the worker's passes there, and the tick would found candidates of its
+// own beside them. d must be positive — the ticker panics on zero.
+func (w *Worker) SetTickEvery(d time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.started {
+		panic("reclaim: SetTickEvery after the worker started")
+	}
+	if d <= 0 {
+		panic("reclaim: SetTickEvery of a span the ticker cannot take")
+	}
+	w.tickEvery = d
+}
+
 // Start launches the worker, idempotent; after Stop it is a no-op. Offers
 // collected before Start are drained by the first pass.
 func (w *Worker) Start() {

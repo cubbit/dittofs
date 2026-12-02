@@ -462,15 +462,22 @@ func TestRFC1C_Monotonicity(t *testing.T) {
 	// Every record is in a sealed segment before the crash, release records
 	// included: a maximum read over the sealed segments alone would otherwise
 	// miss the highest ones, and the sequence check below could pass without
-	// the reopen having raised anything. The pool's ready spares are excluded
-	// — they are zeroed files under .seg names that no seal ever caps, so
-	// their bytes never end in a trailer — and the journal's own segments
-	// are asked through its accounting rather than the directory, whose
-	// listing a retirement can change under the wait.
+	// the reopen having raised anything. The wait reads the disk itself and
+	// skips the pool's ready spares — zeroed files under .seg names that no
+	// seal ever caps — through the same header test spareNames applies; the
+	// trailer the disk check demands is the seal's durable mark on every
+	// segment of the journal, neither less nor an accounting row away.
 	f.Advance(2 * journaltest.IdleSealAge)
+	spare := map[string]bool{}
+	for _, name := range spareNames(t, f) {
+		spare[name] = true
+	}
 	eventually(t, "the release records' segments were not sealed once idle", func() bool {
-		for _, s := range f.J.Inspect().Segments() {
-			if !s.Sealed {
+		for _, name := range segmentFiles(t, f) {
+			if spare[name] {
+				continue
+			}
+			if !endsInTrailer(durable(t, f, name)) {
 				return false
 			}
 		}

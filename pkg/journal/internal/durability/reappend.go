@@ -146,14 +146,23 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 			// serves the window either way — deadView refuses them all — so
 			// parking the rest is what closure already meant.
 			//
-			// decision: a waiter on a record the view's closure parked
-			// never hears the window's sync error — its file is unmarked,
-			// and the wait ends with core.ErrClosed when Stop closes the
-			// layer (a hang never: d.done releases every waiter), never
-			// with the failure the dead journal owed it. The ceiling is
-			// honest release, not right reporting; overturned by a reopen
-			// path that can resolve a parked window's records from the disk
-			// it re-reads, which would owe those waiters their errors.
+			// decision: a waiter on a parked record hears the window's
+			// own sync error, the same answer the settled record's file
+			// takes: the settle marks every file the window holds a record
+			// of — parked ones beside the settled one — and gives each
+			// parked record the window's answer in the ledger, so the
+			// waiter's check finds it lost and ends. Left in the window
+			// alone the record would sit in the await's select until the
+			// layer's Stop closed d.done, and Stop runs after Core.Close's
+			// drain of in-flight calls (close.go), so a parked Sync would
+			// hold the close itself. The parked record's ledger answer and
+			// its file's mark are this layer's word only: nothing is
+			// appended and no index changes, the reopened journal reads
+			// the record from the disk the dead view still holds, and the
+			// lost entry dies with the layer that wrote it. Overturned by
+			// a waiter that must not hear a failure for a record that
+			// never failed, which needs a wait that can end without d.done
+			// or a mark: none exists inside a closing layer.
 			d.log.Error("journal failed a failed window's record over a view that can take no append again", "stream", st.no, "window", w.id, "seq", e.w.Seq, "kind", e.w.Kind, "err", err)
 			ended = append(ended, e)
 			break
@@ -191,32 +200,59 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 }
 
 // failOverEndedView settles the entries a closed view refused, the
-// ledger-only half of a failure: each record is lost with the window's own
-// error and every file owed one is marked, so a Sync waiting on the window
-// answers the failure rather than parking for the passes no closed view
-// ever serves. Nothing is appended and no index is changed: the journal
+// ledger-only half of a failure: each refused record is lost with the
+// window's own error, and every record the window held — the settled one
+// and the parked ones alike — takes that answer in this layer's ledger,
+// with every file the window holds a record of marked with the same error,
+// so a Sync waiting on any of them answers the failure rather than sitting
+// in the await's select for the lifetime of a layer whose stopped d.done
+// is the only other thing that could release it — a release Core.Close
+// holds behind its drain of in-flight calls. The parked records keep their
+// places in the window's entries — they are failed nowhere and dropped
+// nowhere — and the ledger answers the settle leaves on them die with the
+// layer that wrote them: the reopened journal reads each from the disk the
+// dead view still holds. Nothing is appended and no index is changed: the journal
 // this runs on is one whose storage refused every write — a crash or a
 // close took the view — so its state is the reopened journal's, from the
-// disk up. The window is marked deadView, and the worker of a serving
-// journal never resolves it: a resolution would announce the segment
-// through callbacks that reach the dead view. The read-only pass still
-// takes it — it fails the whole entry whole, and the journal is read-only
-// only while it can still be told. A loss record among the entries marks
-// and drops nothing: it ends no file, as failEntries' own read-only arm
-// rule reads.
+// disk up. The worker of a serving journal never resolves the window: a
+// resolution would announce the segment through callbacks that reach the
+// dead view. The read-only pass still takes it — it fails the whole entry
+// whole, and the journal is read-only only while it can still be told. A
+// loss record among the refusal marks no file and settles nothing: it ends
+// no file, as failEntries' own read-only arm rule reads.
 func (d *Durability) failOverEndedView(st *stream, w *window, ended []entry) {
 	st.mu.Lock()
 	w.deadView = true
 	var marked []core.FileID
-	for _, e := range ended {
-		st.lost[e.w.Loc] = lostRecord{err: w.err}
+	mark := func(e entry) {
 		if !isLoss(e.w) && !slices.Contains(marked, e.w.File) {
 			marked = append(marked, e.w.File)
 		}
 	}
+	for _, e := range ended {
+		st.lost[e.w.Loc] = lostRecord{err: w.err}
+		mark(e)
+	}
+	// The parked rest keep their entries — they settle nothing, but each
+	// takes the window's answer in the ledger, so a Sync waiting on one
+	// finds it lost and answered rather than failing forever against the
+	// segment the failed sync broke: the lost answer ends the wait, where
+	// a record left in the window alone would sit out Core.Close's drain
+	// on a failing flag no later pass clears. The parked records are lost
+	// nowhere but this layer: no loss record, no index change, no drop —
+	// the mark and their files' marks release the waiters, and the reopened
+	// journal reads each of them from the disk the dead view still holds.
+	parked := slices.Clone(w.entries)
 	w.entries = slices.DeleteFunc(w.entries, func(o entry) bool {
 		return slices.ContainsFunc(ended, func(e entry) bool { return e.w.Loc == o.w.Loc })
 	})
+	for _, e := range parked {
+		if slices.ContainsFunc(ended, func(x entry) bool { return x.w.Loc == e.w.Loc }) {
+			continue
+		}
+		st.lost[e.w.Loc] = lostRecord{err: w.err}
+		mark(e)
+	}
 	for _, f := range marked {
 		st.markErrLocked(w, f, w.err)
 	}

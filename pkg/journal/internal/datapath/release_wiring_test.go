@@ -47,11 +47,26 @@ func reportAll(t *testing.T, c *Core, s *Share, f core.FileID, through core.Vers
 // durability rule of release records on the assembled core: a release that
 // empties a sealed segment arms the retirement worker — the segment must
 // not leave the set until the release record making it empty is durable,
-// and must leave it once it is. The worker's gate consults the location the
-// release offered with, so the wait is the gate's own: no repack runs, and
-// the segment's departure is what the release's offer alone caused.
+// and must leave it once it is.
+//
+// The row keeps the worker's tick out of what it observes: the core is
+// built with the worker unstarted, armed with a tick the row outlives and
+// started only then, so the worker's passes are the offers' own kicks and
+// the row's final Prompt. The Prompt is the tick's own shape — a candidate
+// with no recorded location — and the rule the row pins is the one the
+// release's offer carries: the causality location it records lets the
+// candidate retire the moment the gate says the record is durable, where a
+// candidate the tick founds owes the worker one full tick of grace first.
+// Without the offer, the final Prompt founds the candidate hour-graced,
+// and nothing retires inside the row; with it, the located candidate retires
+// on the Prompt's own pass.
 func TestRelease_WaitsDurableBeforeTheEmptiedSegmentRetires(t *testing.T) {
-	c, _ := newTestCore(t)
+	c, _ := newTestCore(t, func(o *coreOptions) {
+		// The worker stays down until the row has parked its tick: with it
+		// up, the tick's scan would found the candidate the row means to
+		// leave to the release's offer.
+		o.noRetireStart = true
+	})
 	s := mustShare(t, c, 1)
 	f := testFile(1)
 
@@ -89,6 +104,14 @@ func TestRelease_WaitsDurableBeforeTheEmptiedSegmentRetires(t *testing.T) {
 	if !c.Liveness().Held(seg0) {
 		t.Fatalf("the sealed segment holds the file's un-released bytes, so the release cannot empty it")
 	}
+	seenGone := func() bool {
+		for _, r := range c.set.Snapshot() {
+			if slices.Contains(sealed, r.ID) {
+				return false
+			}
+		}
+		return true
+	}
 
 	// The release empties the sealed segment's one written piece and offers
 	// the worker its causality record; the record is unsynced, so the gate
@@ -100,50 +123,43 @@ func TestRelease_WaitsDurableBeforeTheEmptiedSegmentRetires(t *testing.T) {
 		t.Fatal("the released segment still answers held after the release emptied it")
 	}
 
-	// The worker's passes, tick by tick, before and after the sync: the
-	// ticks before it prove the gate holds the retirement back while the
-	// release record is unsynced — the record is the causality location the
-	// offer named — and the ticks after prove the same offer retires the
-	// segment once the record is durable. No repack runs: the retirement is
-	// the release's offer alone.
-	ticks := make(chan struct{}, 64)
-	c.AfterRetirementTick(func() {
-		select {
-		case ticks <- struct{}{}:
-		default:
-		}
-	})
-	nextTick := func(what string) {
-		t.Helper()
-		select {
-		case <-ticks:
-		case <-time.After(30 * time.Second): // backstop only: the tick comes each second
-			t.Fatalf("%s: the retirement worker completed no tick", what)
-		}
-	}
-	seenGone := func() bool {
-		for _, r := range c.set.Snapshot() {
-			if slices.Contains(sealed, r.ID) {
-				return false
-			}
-		}
-		return true
-	}
-	for range 3 {
-		nextTick("the gate to refuse the retirement on the unsynced record")
+	// The tick parked at an hour, the worker started on the row's word, and
+	// the release's offer has just woken it: the worker's first pass
+	// consults the gate on the causality location the offer recorded — the
+	// release record, unsynced still — and requeues the candidate.
+	c.SetRetireTick(time.Hour)
+	c.retiring.Start()
+
+	// The offer's own kick already ran its pass: the candidate was judged
+	// against the gate once and left queued. The bounded wait below is the
+	// assertion: nothing further retires the segment while its release
+	// record is unsynced — no tick fires, and the worker sits idle between
+	// kicks — so a departure in this window can only be the gate answering
+	// a record that never made the device.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
 		if seenGone() {
 			t.Fatal("the emptied segment retired while its release record was unsynced: the causality record's durability gates the unlink")
 		}
+		time.Sleep(50 * time.Millisecond)
 	}
+
+	// The record durable, the row's Prompt — the tick's own candidate
+	// shape, no recorded location of its own — wakes the worker over the
+	// candidate the release's offer founded. A located candidate owes no
+	// tick of grace: the retirement is the offer's record answering the
+	// gate, the one departure this row credits.
 	syncFiles(t, c, f)
-	wait := "the emptied segments to retire once the release record is durable"
-	for range 16 {
-		nextTick(wait)
+	c.retiring.Prompt(seg0)
+	wait := "the offer-founded candidate to retire once the release record is durable"
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
 		if seenGone() {
 			return
 		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("%s within %d ticks", wait, 16)
+	t.Fatalf("%s: the located candidate did not retire on the Prompt's pass", wait)
 }
 
 // TestRelease_RefundsTheHeadroomOnARefusal checks the at-limit margin: a
