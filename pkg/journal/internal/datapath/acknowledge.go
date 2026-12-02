@@ -314,6 +314,7 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 			Synced:    true,
 			AtOpen:    a.atOpen,
 		}
+		counted := false
 		if a.atOpen && !c.takeOpenReserve() {
 			// Past the open reserve the loss defers to the copy that retires
 			// the segment holding the dropped piece, the open's own rule for
@@ -321,7 +322,16 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 			// below copies that segment first.
 			l.Deferred, l.Seg = true, p.Record.Segment
 			a.holders[p.Record.Segment] = true
-			c.liveness.SetDeferred(p.Record.Segment, true)
+			// The segment counts a deferral once per registry entry. The
+			// registry is the directory's, outliving the journal that
+			// deferred into it: a journal crashed or closed in this process
+			// before the holder's copy leaves its entry behind, the next
+			// open counts it already, and a second count here would hold
+			// the segment for good, for one carry ends one entry.
+			if !c.deferredAlready(l) {
+				counted = true
+				c.liveness.SetDeferred(l.Seg, true)
+			}
 		} else if err := a.ready(ctx, id); err != nil {
 			return err
 		}
@@ -336,6 +346,9 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 		// below the dropped record's version; the piece itself leaves the
 		// index here.
 		if _, err := c.dur.Lose(ctx, l); err != nil {
+			if counted {
+				c.liveness.SetDeferred(l.Seg, false)
+			}
 			return err
 		}
 		unlock := c.domains.Lock(id)
@@ -347,6 +360,15 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 		}
 	}
 	return nil
+}
+
+// deferredAlready reports whether the directory's registry already holds the
+// deferral of l's piece against its segment: an entry an earlier journal of
+// this process raised and never carried, which the open counted already.
+func (c *Core) deferredAlready(l durability.Loss) bool {
+	return slices.ContainsFunc(c.dur.DeferredAgainst(l.Seg), func(e durability.Loss) bool {
+		return e.File == l.File && e.Seq == l.Seq && e.Extent == l.Extent
+	})
 }
 
 // SetOpenReserveLeft seeds the open reserve's records the open's own loss

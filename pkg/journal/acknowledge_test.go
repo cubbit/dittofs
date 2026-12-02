@@ -1031,3 +1031,46 @@ func TestAcknowledgeRetriedAfterARefusedLossRecordsIt(t *testing.T) {
 		t.Fatalf("after the retried acknowledgement no loss record of the file is on disk, want the one the retry appends: a new process would serve the older write")
 	}
 }
+
+// A deferred loss the journal that raised it never carried — the process
+// crashed between the drop and the holder's copy — stays in the directory's
+// registry, and the reopen counts it against its segment. The second
+// acknowledgement drops the same piece again: counted a second time, the
+// segment would answer held once its one entry was carried, and its
+// retirement would refuse for good. Counted once, both the holder and the
+// unread record's segment retire and the dropped write never serves.
+func TestAcknowledgeAfterACrashCountsAnInheritedDeferralOnce(t *testing.T) {
+	old := rawRecordWrite(200, 3, 16, 0x11)
+	keep := rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))
+	truncate := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	p := plantAck(t, []raw.Record{old, keep}, []raw.Record{truncate}, 0,
+		[]raw.Record{rawRecordWriteOf(400, 7, 8, 0xcd, fileOf(2))})
+	// A headroom of one record keeps an open reserve of none: the drop of
+	// the older write in segment 1 defers to segment 1's copy.
+	narrow := func(s *Settings) { s.HeadroomRecords = 1 }
+	j, err := Open(context.Background(), p.fixture.dir, Version{}, p.fixture.id, nil, p.opts(narrow)...)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	withLimit(t, j)
+	j.core.SetAckBeforeHolders(func([]core.SegmentID) {
+		if err := p.fixture.seam.Crash(); err != nil {
+			t.Errorf("crash: %v", err)
+		}
+	})
+	_, _ = j.Acknowledge(t.Context(), segmentTwo) // a call the crash took; what it answers means nothing
+	_ = j.Close()
+
+	p.fs.FS = p.fixture.seam.FS()
+	if _, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(narrow)...); err != nil {
+		t.Fatalf("the acknowledgement after the crash: %v, want both segments retired", err)
+	}
+	for _, id := range []core.SegmentID{1, 2} {
+		wantRetired(t, p.fixture, id)
+	}
+	p.fault.Store(false)
+	_, h := p.open(t)
+	if got, missing := readBytes(t, h, fileOf(1), 0, 8); len(missing) != 1 || bytes.Contains(got, []byte{0x11}) {
+		t.Fatalf("the older write below the truncate read %x missing %v, want it dropped", got, missing)
+	}
+}
