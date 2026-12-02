@@ -414,3 +414,130 @@ func TestOffload_ReportMarksInMemoryWhenTheJournalTurnsMidReport(t *testing.T) {
 		}
 	}
 }
+
+// TestOffload_OfferedBytesCountOnlyASyncedOffer pins the counter's point of
+// counting: the pass's offered bytes enter offered_bytes only once the
+// pre-callback sync has returned — the journal's own promise it handed the
+// caller the bytes — so a pass the sync refused counts nothing, its callback
+// never seeing a byte.
+func TestOffload_OfferedBytesCountOnlyASyncedOffer(t *testing.T) {
+	ctx := context.Background()
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 2)
+	f := testFile(1)
+	const size = 4096
+	if _, err := c.WriteAt(ctx, s, f, 0, make([]byte, size), 1); err != nil {
+		t.Fatalf("the dirty write: %v", err)
+	}
+	offered := c.Stats().Counters.OfferedBytes
+	boom := errors.New("sync boom")
+	if err := seam.Schedule(kit.Failing(kit.OpSync, "*.seg", 0, boom)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	if err := c.OffloadMany(ctx, s, []Capture{{ID: f, Through: core.Version{Counter: 1}}}, 0, 0, func(context.Context, []Offer, func(core.FileID, []core.Extent) error) error {
+		t.Fatal("the callback ran over a pass whose sync failed")
+		return nil
+	}); err == nil || !errors.Is(err, boom) && !errors.Is(err, core.ErrSyncFailed) {
+		t.Fatalf("the pass whose sync failed returned %v, want the sync's failure", err)
+	}
+	if got := c.Stats().Counters.OfferedBytes; got != offered {
+		t.Fatalf("OfferedBytes rose by %d over the refused pass, want 0: its bytes never reached a callback", got-offered)
+	}
+}
+
+// TestOffload_ReportRacingTheCallbacksReturn checks R9's "once fn has
+// returned fails and marks nothing" at the two points a report can be caught
+// by its pass ending. Leg 1: a report parked behind the file's append domain
+// — a seam-held write of the same file owns it — has passed the entry check
+// before the callback returns, so the ended read at the marking's decision
+// point is the only thing that can refuse it once the domain hands it
+// through: it answers ErrOfferEnded having marked and drawn nothing. Leg 2:
+// a report already mid-append when fn returns completes its record and its
+// bits, the decision the report loop names. Both legs arm their hold inside
+// the callback, after the pass's own sync: what parks is theirs alone.
+func TestOffload_ReportRacingTheCallbacksReturn(t *testing.T) {
+	ctx := context.Background()
+
+	// Leg 1: refused at the decision point.
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 2)
+	f := testFile(1)
+	const size = 4096
+	v, err := c.WriteAt(ctx, s, f, 0, make([]byte, size), 1)
+	if err != nil {
+		t.Fatalf("the dirty write: %v", err)
+	}
+	if _, err := c.Sync(ctx, s, f); err != nil {
+		t.Fatalf("Sync before the pass: %v", err)
+	}
+	marked, draws := c.Stats().Counters.MarkedBytes, c.headroom.Draws()
+
+	reported := make(chan error, 1)
+	go func() {
+		reported <- c.OffloadMany(ctx, s, []Capture{{ID: f, Through: v}}, 0, 0, func(_ context.Context, _ []Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
+			// The hold arms here, past the pass's own sync: the first
+			// device write it stops is the held write below.
+			hold := seam.Hold(t, kit.OpWrite, "*")
+			defer hold.Release()
+			written := make(chan error, 1)
+			go func() {
+				_, err := c.WriteAt(ctx, s, f, 64<<10, make([]byte, 4096), 1)
+				written <- err
+			}()
+			<-hold.Reached() // the held write owns the file's append domain
+
+			// The report: past the entry check while the pass still runs,
+			// parked behind the held write on the same domain.
+			started := make(chan struct{})
+			go func() { close(started); _ = report(f, []core.Extent{{Off: 0, Len: size}}) }()
+			<-started
+			return nil
+		})
+	}()
+	if err := <-reported; err != nil { // fn returned and ended is set; the report still parks behind the held write
+		t.Fatalf("the pass of leg 1: %v", err)
+	}
+	if got := c.Stats().Counters.MarkedBytes; got != marked {
+		t.Fatalf("MarkedBytes rose by %d over the report the pass outlived, want 0", got-marked)
+	}
+	if got := c.headroom.Draws(); got != draws {
+		t.Fatalf("headroom_draws moved by %d over the same report, want 0", got-draws)
+	}
+
+	// Leg 2: already mid-append at fn's return, the report refuses at the
+	// last check too — its record landed, its bits set nothing.
+	c2, seam2 := newTestCore(t)
+	s2 := mustShare(t, c2, 2)
+	if _, err := c2.WriteAt(ctx, s2, f, 0, make([]byte, size), 1); err != nil {
+		t.Fatalf("the dirty write: %v", err)
+	}
+	if _, err := c2.Sync(ctx, s2, f); err != nil {
+		t.Fatalf("Sync before the pass: %v", err)
+	}
+	marked2 := c2.Stats().Counters.MarkedBytes
+
+	reported2 := make(chan error, 1)
+	done := make(chan error, 1)
+	go func() {
+		reported2 <- c2.OffloadMany(ctx, s2, []Capture{{ID: f, Through: core.Version{Counter: 1}}}, 0, 0, func(_ context.Context, _ []Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
+			// Armed past the pass's own sync, the first write the hold
+			// stops is the report's record append: the mid-append park.
+			hold := seam2.Hold(t, kit.OpWrite, "*")
+			defer hold.Release()
+			go func() {
+				done <- report(f, []core.Extent{{Off: 0, Len: size}})
+			}()
+			<-hold.Reached() // the report's record append has parked
+			return nil       // fn returns with the report mid-append
+		})
+	}()
+	if err := <-reported2; err != nil {
+		t.Fatalf("the pass whose report was mid-append: %v", err)
+	}
+	if got := <-done; !errors.Is(got, core.ErrOfferEnded) {
+		t.Fatalf("the mid-append report answered %v, want ErrOfferEnded: the last check refuses it with its bits unset", got)
+	}
+	if got := c2.Stats().Counters.MarkedBytes; got != marked2 {
+		t.Fatalf("MarkedBytes rose by %d over the mid-append report the pass outlived, want 0", got-marked2)
+	}
+}

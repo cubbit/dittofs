@@ -318,9 +318,6 @@ func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit
 			oc.offered += d.Extent.Len
 		}
 	}
-	if oc.offered > 0 {
-		c.offeredBytes.Add(uint64(oc.offered))
-	}
 	// The pass ends here whatever follows: the reader and every report left
 	// refuse after, and the span carries the pass's figures with the error
 	// it ended on.
@@ -338,10 +335,17 @@ func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit
 	// so the sync of what it does carry is not a commit past it. The marks
 	// this sync makes are the pass's own; none reach the caller, so its
 	// applied rides no marker a record it could not read would pass.
+	// offered_bytes is counted only once that sync returns: the sync is the
+	// journal's own promise it handed the caller the bytes — a pass the sync
+	// refused offered nothing its callback ever saw, so its bytes count
+	// nowhere and its span carries the figures of a pass that never ran.
 	if len(syncIDs) > 0 {
 		if _, err := c.sync(ctx, s, throughs, syncIDs...); err != nil {
 			return err
 		}
+	}
+	if oc.offered > 0 {
+		c.offeredBytes.Add(uint64(oc.offered))
 	}
 	err = fn(ctx, offers, func(id core.FileID, offloaded []core.Extent) error {
 		return oc.report(id, offloaded)
@@ -912,6 +916,24 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 		if err := c.appendOffloaded(oc, id, marks[i]); err != nil {
 			return err
 		}
+	}
+	// The ended flag is read once more here — the last moment the report
+	// can still refuse whole, with every record appended and no bit set: a
+	// report that passed the entry check before fn returned, on another
+	// goroutine, crosses this point with the flag set and answers
+	// ErrOfferEnded marking nothing, as R9 reads — "once fn has returned
+	// fails and marks nothing" — however far its appends ran.
+	//
+	// decision: the records a so-refused report already appended stay on
+	// disk with their bits unset in memory — the same safe direction the
+	// failed-append decision names: what they cover did commit, so a crash
+	// that folds them marks the extents evictable rather than lost, and
+	// the pass's answer to the caller is the refusal alone. Overturned by
+	// a caller that needs the refused report's headroom draws returned too,
+	// which would take the records' removal on refusal — a rollback the
+	// journal's append path has no undo for.
+	if oc.ended.Load() {
+		return core.ErrOfferEnded
 	}
 	var marked int64
 	for i := range marks {

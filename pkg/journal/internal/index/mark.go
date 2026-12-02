@@ -35,8 +35,9 @@ func (ix *Index) MarkOffered(id core.FileID, e core.Extent, oldest, newest core.
 }
 
 // MarksNothing answers whether a mark of e at version v would move no byte:
-// no held or retained piece intersecting e is unmarked at a version at or
-// below v, and a file the index holds no piece of answers true — a mark
+// no held or retained piece intersecting e is unmarked at exactly v — the
+// same equality the marking flips by, pieces at other versions being left
+// as they are — and a file the index holds no piece of answers true — a mark
 // there flips nothing (a removal during the offer emptied it). It is the
 // report's guard against a record for no mark: the offer is frozen, so a
 // repeat report of an extent an earlier report of the same pass marked — in
