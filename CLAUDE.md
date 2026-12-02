@@ -366,33 +366,35 @@ with a `decision:` marker (below) rather than leaving the next reader to infer t
 
 A bare number in size, offset, limit or mask arithmetic is a named constant, so a reader can
 check each term against the spec it comes from. It applies to new and changed code; older code
-is brought in line when you touch it. `4 + 8 + 4 + pad(name)` hides which field each
+is brought in line when you touch it, not in a sweep. `4 + 8 + 4 + pad(name)` hides which field each
 width is; a change to one field then breaks the bound with nothing to show it.
 
 ```go
-// Not this:
-n := 4 + 8 + 4 + (len(name)+3)&^3
+// Not this: an NFSv3 READDIR entry3's bytes.
+n := 4 + 8 + 4 + (len(name)+3)&^3 + 8
 // This: one constant per wire field, named for it.
 const (
+	xdrUnit   = 4 // XDR pads every field to four bytes
 	xdrBool   = 4 // value_follows
-	xdrCookie = 8 // nfs_cookie4
+	xdrHyper  = 8 // fileid3, cookie3
 	xdrLen    = 4 // a variable-length field's length word
+	entry3Min = xdrBool + xdrHyper + xdrLen + xdrHyper // an entry3 with an empty name
 )
-n := xdrBool + xdrCookie + xdrLen + xdrPad(len(name))
+n := entry3Min + (len(name)+xdrUnit-1)&^(xdrUnit-1)
 ```
 
 - A whole message's bound comes from the generated codec (`MaxWire`), not from a second sum
   of its fields. A single field's width is a named constant, declared once in the wire
   package the protocol's codec lives in and shared by every operation.
 - A derived limit, such as how many entries fit in one record, is a constant whose definition
-  shows the derivation (`maxRecord / minEntry`), or carries a one-line comment giving it.
+  shows the derivation (`wire.MaxRecord / entry3Min`), or carries a one-line comment giving it.
 - A value a struct tag must spell out (`xdr:"max=4096"`) cannot name a constant; a test
   compares the tag to the constant:
 
   ```go
-  f, _ := reflect.TypeFor[entry4]().FieldByName("Name")
+  f, _ := reflect.TypeFor[entry3]().FieldByName("Name")
   if got := f.Tag.Get("xdr"); got != fmt.Sprintf("max=%d", maxName) {
-  	t.Errorf("entry4.Name tag = %q, want max=%d", got, maxName)
+  	t.Errorf("entry3.Name tag = %q, want max=%d", got, maxName)
   }
   ```
 - Generated files (a `// Code generated ... DO NOT EDIT.` header) are exempt: the rule applies
@@ -400,7 +402,8 @@ n := xdrBool + xdrCookie + xdrLen + xdrPad(len(name))
 - Exempt: 0, 1 and -1 as counts or indexes, a unit multiplier (`1024`, `1 << 20`) and a small
   count of that unit (`4 * 1024`), and a test's input values that the test names in its
   message. A field width is not a unit, so `4` for an XDR length word is named even though it
-  is a power of two.
+  is a power of two. A size or limit a spec fixes is never exempt, however it is written: a
+  maximum transfer of `4 * 1024` is a named constant.
 
 ## Code comments
 
