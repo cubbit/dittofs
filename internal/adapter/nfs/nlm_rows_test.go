@@ -345,8 +345,9 @@ func TestNLMOnATicketShareRow(t *testing.T) {
 		{"UNLOCK_MSG", "m4", nlmUnlockMsg, nlmUnlockRes, append(opaque([]byte("m4")), a.nlm4Lock(l)...)},
 	}
 	for _, m := range msgs {
-		a.msg(t, m.proc, m.args)
-		got := awaitResult(t, ha, m.res)
+		// Resent until answered: a result is dropped while the previous
+		// one to the host is still in flight.
+		got := resend(t, a, ha, m.proc, m.res, m.ck, m.args)
 		if want := append(opaque([]byte(m.ck)), words(nlmGranted)...); !bytes.Equal(got.Args, want) {
 			t.Errorf("%s's result carried %x, want %x", m.name, got.Args, want)
 		}
