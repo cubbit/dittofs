@@ -17,50 +17,54 @@ const (
 	opLast    = 75    // OP_REMOVEXATTR
 	opIllegal = 10044 // OP_ILLEGAL
 
-	opAccess        = 3  // OP_ACCESS
-	opCommit        = 5  // OP_COMMIT
-	opDelegPurge    = 7  // OP_DELEGPURGE
-	opCreate        = 6  // OP_CREATE
-	opGetAttr       = 9  // OP_GETATTR
-	opGetFH         = 10 // OP_GETFH
-	opLink          = 11 // OP_LINK
-	opLookup        = 15 // OP_LOOKUP
-	opLookupp       = 16 // OP_LOOKUPP
-	opNVerify       = 17 // OP_NVERIFY
-	opOpenAttr      = 19 // OP_OPENATTR
-	opPutFH         = 22 // OP_PUTFH
-	opPutPubFH      = 23 // OP_PUTPUBFH
-	opPutRootFH     = 24 // OP_PUTROOTFH
-	opRead          = 25 // OP_READ
-	opReadLink      = 27 // OP_READLINK
-	opRemove        = 28 // OP_REMOVE
-	opRename        = 29 // OP_RENAME
-	opRestoreFH     = 31 // OP_RESTOREFH
-	opSaveFH        = 32 // OP_SAVEFH
-	opSecInfo       = 33 // OP_SECINFO
-	opSetAttr       = 34 // OP_SETATTR
-	opVerify        = 37 // OP_VERIFY
-	opWrite         = 38 // OP_WRITE
-	opExchangeID    = 42 // OP_EXCHANGE_ID
-	opCreateSession = 43 // OP_CREATE_SESSION
-	opGetDeviceInfo = 47 // OP_GETDEVICEINFO
-	opGetDeviceList = 48 // OP_GETDEVICELIST
-	opLayoutCommit  = 49 // OP_LAYOUTCOMMIT
-	opLayoutGet     = 50 // OP_LAYOUTGET
-	opLayoutReturn  = 51 // OP_LAYOUTRETURN
-	opSecInfoNoName = 52 // OP_SECINFO_NO_NAME
-	opSequence      = 53 // OP_SEQUENCE
-	opSetSSV        = 54 // OP_SET_SSV
-	opAllocate      = 59 // OP_ALLOCATE
-	opCopyNotify    = 61 // OP_COPY_NOTIFY
-	opDeallocate    = 62 // OP_DEALLOCATE
-	opIOAdvise      = 63 // OP_IO_ADVISE
-	opLayoutError   = 64 // OP_LAYOUTERROR
-	opLayoutStats   = 65 // OP_LAYOUTSTATS
-	opOffloadCancel = 66 // OP_OFFLOAD_CANCEL
-	opOffloadStatus = 67 // OP_OFFLOAD_STATUS
-	opSeek          = 69 // OP_SEEK
-	opWriteSame     = 70 // OP_WRITE_SAME
+	opAccess          = 3  // OP_ACCESS
+	opCommit          = 5  // OP_COMMIT
+	opCreate          = 6  // OP_CREATE
+	opDelegPurge      = 7  // OP_DELEGPURGE
+	opGetAttr         = 9  // OP_GETATTR
+	opGetFH           = 10 // OP_GETFH
+	opLink            = 11 // OP_LINK
+	opLookup          = 15 // OP_LOOKUP
+	opLookupp         = 16 // OP_LOOKUPP
+	opNVerify         = 17 // OP_NVERIFY
+	opOpenAttr        = 19 // OP_OPENATTR
+	opPutFH           = 22 // OP_PUTFH
+	opPutPubFH        = 23 // OP_PUTPUBFH
+	opPutRootFH       = 24 // OP_PUTROOTFH
+	opRead            = 25 // OP_READ
+	opReadLink        = 27 // OP_READLINK
+	opRemove          = 28 // OP_REMOVE
+	opRename          = 29 // OP_RENAME
+	opRenew           = 30 // OP_RENEW
+	opRestoreFH       = 31 // OP_RESTOREFH
+	opSaveFH          = 32 // OP_SAVEFH
+	opSecInfo         = 33 // OP_SECINFO
+	opSetAttr         = 34 // OP_SETATTR
+	opSetClientID     = 35 // OP_SETCLIENTID
+	opSetClientIDConf = 36 // OP_SETCLIENTID_CONFIRM
+	opVerify          = 37 // OP_VERIFY
+	opWrite           = 38 // OP_WRITE
+	opExchangeID      = 42 // OP_EXCHANGE_ID
+	opCreateSession   = 43 // OP_CREATE_SESSION
+	opGetDeviceInfo   = 47 // OP_GETDEVICEINFO
+	opGetDeviceList   = 48 // OP_GETDEVICELIST
+	opLayoutCommit    = 49 // OP_LAYOUTCOMMIT
+	opLayoutGet       = 50 // OP_LAYOUTGET
+	opLayoutReturn    = 51 // OP_LAYOUTRETURN
+	opSecInfoNoName   = 52 // OP_SECINFO_NO_NAME
+	opSequence        = 53 // OP_SEQUENCE
+	opSetSSV          = 54 // OP_SET_SSV
+	opReclaimComplete = 58 // OP_RECLAIM_COMPLETE
+	opAllocate        = 59 // OP_ALLOCATE
+	opCopyNotify      = 61 // OP_COPY_NOTIFY
+	opDeallocate      = 62 // OP_DEALLOCATE
+	opIOAdvise        = 63 // OP_IO_ADVISE
+	opLayoutError     = 64 // OP_LAYOUTERROR
+	opLayoutStats     = 65 // OP_LAYOUTSTATS
+	opOffloadCancel   = 66 // OP_OFFLOAD_CANCEL
+	opOffloadStatus   = 67 // OP_OFFLOAD_STATUS
+	opSeek            = 69 // OP_SEEK
+	opWriteSame       = 70 // OP_WRITE_SAME
 )
 
 // lastMinor is the highest minor version the table serves: NFSv4.2.
@@ -115,6 +119,26 @@ func Table(h *Handlers) *core.OpTable {
 	removeRow.Cacheable = true
 	renameRow := from(0, core.Row[renameArgs, renameRes](opRename, "RENAME", core.NeedsFH, h.rename))
 	renameRow.Cacheable = true
+	reclaimCompleteRow := from(1, core.Row[reclaimCompleteArgs, reclaimCompleteRes](opReclaimComplete, "RECLAIM_COMPLETE", core.NeedsSession, h.ReclaimComplete))
+	reclaimCompleteRow.Cacheable = true
+	// decision: SETCLIENTID is an NFSv4.0 operation, and NFSv4.1 replaced it with
+	// EXCHANGE_ID (RFC 8881 section 18.35), so a COMPOUND at minor version 1
+	// that carries it is NFS4ERR_NOTSUPP, which its handler answers; at minor
+	// version 2 it is NFS4ERR_OP_ILLEGAL, from the row's versions, as any
+	// operation the minor version does not define. Overturned by a minor
+	// version of NFSv4.1 that RFC 8881 says serves SETCLIENTID.
+	setClientIDRow := from(0, core.Row[setClientIDArgs, setClientIDRes](opSetClientID, "SETCLIENTID", core.NeedsNothing, h.SetClientID))
+	setClientIDRow.Versions.Last = 1
+	setClientIDConfirmRow := from(0, core.Row[setClientIDConfirmArgs, setClientIDConfirmRes](opSetClientIDConf, "SETCLIENTID_CONFIRM", core.NeedsNothing, h.SetClientIDConfirm))
+	setClientIDConfirmRow.Versions.Last = 1
+	// decision: RENEW is an NFSv4.0 operation too, which NFSv4.1 replaced by
+	// SEQUENCE's renewal, so it answers as SETCLIENTID does at each minor
+	// version. It is served while the node drains, so a client that holds its
+	// lease through the drain reads where the share went (RFC 21 section 7.4).
+	// Overturned by a minor version of NFSv4.1 that RFC 8881 says serves RENEW.
+	renewRow := from(0, core.Row[renewArgs, renewRes](opRenew, "RENEW", core.NeedsNothing, h.Renew))
+	renewRow.Versions.Last = 1
+	renewRow.Role = core.RoleContext
 	members := core.NewOpTable(memberErrors(), false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
@@ -176,6 +200,10 @@ func Table(h *Handlers) *core.OpTable {
 		// Overturned if a minor version below 2 comes to serve either.
 		from(2, core.Row[deallocateArgs, void](opDeallocate, "DEALLOCATE", core.NeedsFH, h.deallocate)),
 		from(2, core.Row[seekArgs, seekRes](opSeek, "SEEK", core.NeedsFH, h.seek)),
+		reclaimCompleteRow,
+		setClientIDRow,
+		setClientIDConfirmRow,
+		renewRow,
 	)
 	wrapBounds(members)
 	members.Ops[opRead] = wrapBound(from(0, core.Row[readArgs, readRes](opRead, "READ", core.NeedsFH, h.read,

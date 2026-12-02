@@ -530,6 +530,8 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 	// 14; too_many_pending CLOSE's, 4; the moves DELEGRETURN's, 8, and
 	// RENEW's, 30; ErrDraining OPEN_CONFIRM's, 20.
 	members := ts.V4.Ops[1].Members
+	delete(members.Ops, 30) // RENEW's own row, which the fault row replaces
+
 	var rows []*core.Op
 	for _, at := range []struct {
 		code uint32

@@ -65,6 +65,7 @@ type Sessions struct {
 
 	sessions map[SessionID]*Session
 	byClient map[vfs.ClientID][]*Session
+	limits   map[vfs.ClientID]*limiter
 	refs     atomic.Uint64
 }
 
@@ -79,6 +80,7 @@ func NewSessions(b *resources.Budgets, clk Clock, rnd io.Reader) *Sessions {
 		rnd:      rnd,
 		sessions: make(map[SessionID]*Session),
 		byClient: make(map[vfs.ClientID][]*Session),
+		limits:   make(map[vfs.ClientID]*limiter),
 	}
 }
 
@@ -392,7 +394,17 @@ type Session struct {
 	MustEnforce []uint32
 	MustAllow   []uint32
 
+	// lim is the client's lease limiter, whose reading and kept status the
+	// session's SEQUENCEs serve.
+	lim *limiter
+
 	tab slots // the fore channel's slots, under their own mutex
+
+	// grace is the grace instances this session's own replies showed, which
+	// its client's RECLAIM_COMPLETE names. Guarded by graceMu, taken only
+	// while the kept status asks for a reclaim.
+	grace   []vfs.GraceRef
+	graceMu sync.Mutex
 
 	// Guarded by Sessions.mu.
 	ended  bool
@@ -504,6 +516,15 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 	s.sessions[sess.ID] = sess
 	s.byClient[cl] = append(s.byClient[cl], sess)
 
+	lim := s.limits[cl]
+	if lim == nil {
+		lim = &limiter{}
+		lim.last.Store(-1)
+		s.limits[cl] = lim
+	}
+
+	sess.lim = lim
+
 	return sess, nil
 }
 
@@ -530,27 +551,6 @@ func (s *Sessions) charge(fore, back *uint32, foreCached, backCached uint32) (
 			return resources.Reservation{}, &vfs.Delay{Cause: vfs.DelayResources}
 		}
 	}
-}
-
-// Get is the session id names.
-func (s *Sessions) Get(id SessionID) (*Session, bool) {
-	s.mu.Lock()
-
-	defer s.mu.Unlock()
-
-	sess, ok := s.sessions[id]
-
-	return sess, ok
-}
-
-// Holds reports whether the node holds a session of cl: the decision a
-// client's first and last session are made under.
-func (s *Sessions) Holds(cl vfs.ClientID) bool {
-	s.mu.Lock()
-
-	defer s.mu.Unlock()
-
-	return len(s.byClient[cl]) > 0
 }
 
 // Bind binds the connection b to sess's fore channel, listing sess on it,
@@ -610,24 +610,24 @@ func (s *Sessions) Unbound(b *Bound) {
 	b.ids = nil
 }
 
-// Conns is the number of connections bound to sess's fore channel.
-//
-// decision: it has no caller in production: the tests of this package and of
-// the NFS adapter read it to see a closed connection leave its sessions, and
-// the second cannot reach a method in an export_test.go. Overturned if a test
-// can read the list another way, or a metric reports it.
-func (s *Sessions) Conns(sess *Session) int {
-	s.mu.Lock()
-
-	defer s.mu.Unlock()
-
-	return len(sess.conns)
-}
-
 // End ends the session id names, returns its charge and takes its ID off the
 // list of each connection bound, and reports whether it was the client's last
 // on this node. A session already ended is not last.
 func (s *Sessions) End(id SessionID) (last bool) {
+	return s.end(id, false)
+}
+
+// Abort takes back a session whose CREATE_SESSION failed, as End does, and
+// drops the client's limiter where the session was its last and no session has
+// used the limiter: no renewal reading and no accepted RECLAIM_COMPLETE mark.
+// Whichever session made it, a client left with no session and a limiter
+// nothing used has nothing to keep, and its ID is never made again to find it.
+// A limiter a session used stays, as End leaves it, its accepted mark with it.
+func (s *Sessions) Abort(id SessionID) {
+	s.end(id, true)
+}
+
+func (s *Sessions) end(id SessionID, abort bool) (last bool) {
 	s.mu.Lock()
 
 	sess, ok := s.sessions[id]
@@ -640,6 +640,16 @@ func (s *Sessions) End(id SessionID) (last bool) {
 	s.endLocked(sess)
 
 	last = len(s.byClient[sess.Client]) == 0
+	if abort && last {
+		// The atomics are enough while the session being aborted is one no
+		// request ever ran on, as CREATE_SESSION's rollback is: End has no
+		// caller yet, and one that ends a session with a SEQUENCE still in
+		// flight must read the limiter under its own lock first.
+		if lim := sess.lim; lim.last.Load() < 0 && !lim.accepted.Load() {
+			delete(s.limits, sess.Client)
+		}
+	}
+
 	conns := sess.conns
 	s.mu.Unlock()
 
@@ -652,7 +662,8 @@ func (s *Sessions) End(id SessionID) (last bool) {
 	return last
 }
 
-// EndClient ends every session of cl: the end of its lease.
+// EndClient ends every session of cl and drops its limiter: the end of its
+// lease.
 func (s *Sessions) EndClient(cl vfs.ClientID) {
 	s.mu.Lock()
 
@@ -663,6 +674,8 @@ func (s *Sessions) EndClient(cl vfs.ClientID) {
 
 		ended = append(ended, sess)
 	}
+
+	delete(s.limits, cl)
 
 	s.mu.Unlock()
 
@@ -684,6 +697,19 @@ func (s *Sessions) endLocked(sess *Session) {
 	if len(left) == 0 {
 		delete(s.byClient, sess.Client)
 
+		// The client's limiter outlives its last session, its accepted mark
+		// with it: RECLAIM_COMPLETE is the client's, not the session's (RFC 8881
+		// section 18.51.3), so a session made anew is answered a second
+		// completion NFS4ERR_COMPLETE_ALREADY. EndClient, the end of the lease,
+		// drops it, and so does Abort for a limiter no session used.
+		//
+		// ponytail: a client whose last session ends and that no EndClient
+		// follows keeps its limiter, a few words of memory, for the life of the
+		// node: DESTROY_SESSION then DESTROY_CLIENTID, a DESTROY_CLIENTID
+		// another node served, or a client gone with no callbacks to report
+		// its lease's end. DESTROY_CLIENTID must call EndClient; add a sweep
+		// of limiters of clients with no session and an expired lease when a
+		// node is seen holding thousands of them.
 		return
 	}
 
