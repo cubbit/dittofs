@@ -15,6 +15,9 @@ func TestEveryDeclaredKindHasAName(t *testing.T) {
 	for c := vfserr.AccessCause(1); c.Valid(); c++ {
 		errs = append(errs, &vfserr.AccessError{Cause: c})
 	}
+	for c := vfserr.InvalidCause(1); c.Valid(); c++ {
+		errs = append(errs, &vfserr.InvalidError{Cause: c})
+	}
 	for s := vfserr.QuotaScope(1); s.Valid(); s++ {
 		errs = append(errs, &vfserr.QuotaError{Scope: s})
 	}

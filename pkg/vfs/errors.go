@@ -57,22 +57,26 @@ var ErrGuardFailed = fmt.Errorf("vfs: the ctime guard no longer holds: %w", ErrI
 // The typed errors and their kinds, and the write verifier and copy extent
 // the engine shares with the service.
 type (
-	AccessError = vfserr.AccessError
-	AccessCause = vfserr.AccessCause
-	QuotaError  = vfserr.QuotaError
-	QuotaScope  = vfserr.QuotaScope
-	Delay       = vfserr.Delay
-	DelayCause  = vfserr.DelayCause
-	StateError  = vfserr.StateError
-	StateKind   = vfserr.StateKind
-	CrossError  = vfserr.CrossError
-	CrossKind   = vfserr.CrossKind
-	TypeError   = vfserr.TypeError
-	Verifier    = vfserr.Verifier
-	Extent      = vfserr.Extent
+	AccessError  = vfserr.AccessError
+	AccessCause  = vfserr.AccessCause
+	InvalidError = vfserr.InvalidError
+	InvalidCause = vfserr.InvalidCause
+	QuotaError   = vfserr.QuotaError
+	QuotaScope   = vfserr.QuotaScope
+	Delay        = vfserr.Delay
+	DelayCause   = vfserr.DelayCause
+	StateError   = vfserr.StateError
+	StateKind    = vfserr.StateKind
+	CrossError   = vfserr.CrossError
+	CrossKind    = vfserr.CrossKind
+	TypeError    = vfserr.TypeError
+	Verifier     = vfserr.Verifier
+	Extent       = vfserr.Extent
 )
 
 const AccessReadOnly = vfserr.AccessReadOnly
+
+const TooBig = vfserr.TooBig
 
 const (
 	QuotaShare   = vfserr.QuotaShare
@@ -131,6 +135,9 @@ func Errors() []error {
 	}
 	for c := AccessCause(1); c.Valid(); c++ {
 		errs = append(errs, &AccessError{Cause: c})
+	}
+	for c := InvalidCause(1); c.Valid(); c++ {
+		errs = append(errs, &InvalidError{Cause: c})
 	}
 	for s := QuotaScope(1); s.Valid(); s++ {
 		errs = append(errs, &QuotaError{Scope: s})

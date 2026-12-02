@@ -24,7 +24,7 @@ var (
 	ErrStale       = errors.New("vfs: handle names nothing")
 	ErrReadOnly    = errors.New("vfs: mutation where only reading is admitted")
 	ErrNameTooLong = errors.New("vfs: name too long")
-	ErrInvalid     = errors.New("vfs: arguments cannot be honoured as given")
+	ErrInvalid     = errors.New("vfs: arguments cannot be honoured as given") // as *InvalidError when an adapter answers the cause apart
 	ErrNoSpace     = errors.New("vfs: no space without operator action")
 	ErrQuota       = errors.New("vfs: quota exceeded") // as *QuotaError, naming the scope
 
@@ -92,6 +92,36 @@ func (e *AccessError) Is(target error) bool {
 		return t != nil && *t == *e
 	}
 	return target == ErrAccess
+}
+
+// InvalidError is an ErrInvalid with its cause, where an adapter answers it
+// apart. Under errors.Is it matches ErrInvalid and any *InvalidError equal to
+// it: every field is part of the kind.
+type InvalidError struct{ Cause InvalidCause }
+
+// InvalidCause is why arguments were refused, where an adapter tells one
+// apart.
+type InvalidCause uint8
+
+const (
+	TooBig InvalidCause = iota + 1 // a value past its bound: an extended attribute's, past the share's value bound
+
+	invalidCauseEnd
+)
+
+var invalidCauses = [...]string{TooBig: "too big"}
+
+// Valid reports whether c is a declared cause.
+func (c InvalidCause) Valid() bool { return c >= 1 && c < invalidCauseEnd }
+
+func (e *InvalidError) Error() string {
+	return ErrInvalid.Error() + ": " + kindName(invalidCauses[:], e.Cause)
+}
+func (e *InvalidError) Is(target error) bool {
+	if t, ok := target.(*InvalidError); ok {
+		return t != nil && *t == *e
+	}
+	return target == ErrInvalid
 }
 
 // QuotaError is an ErrQuota naming the first scope exceeded. Under
