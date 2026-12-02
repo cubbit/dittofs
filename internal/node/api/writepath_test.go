@@ -632,6 +632,28 @@ func TestCreateJudgedAsAWholeRecord(t *testing.T) {
 	if after != before {
 		t.Errorf("the refused create wrote: got %v after %v", after, before)
 	}
+
+	// A record that lost a required key behind the API: one key's own write
+	// is refused naming the missing key, not the key written.
+	err = s.store.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		row, _, err := tx.Setting(scope, "ns.prefix")
+		if err != nil {
+			return err
+		}
+
+		return tx.DeleteSetting(scope, "ns.prefix", row.Generation)
+	})
+	if err != nil {
+		t.Fatalf("delete ns.prefix in the store: %v", err)
+	}
+
+	r = s.do(t, http.MethodPut, "/api/v1/namespaces/"+ns+"/settings/ns.level",
+		`{"spec":{"value":3}}`, "If-None-Match", "*")
+	if p := r.problem(t); r.status != http.StatusBadRequest || p.Code != "required" ||
+		p.Field != "ns.prefix" {
+		t.Errorf("PUT ns.level on a record without ns.prefix: answered %d code %q field %q, want 400 required field ns.prefix",
+			r.status, p.Code, p.Field)
+	}
 }
 
 // A namespace and the store it names are each deleted once nothing names
