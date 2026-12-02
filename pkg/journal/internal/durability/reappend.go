@@ -76,7 +76,12 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 		if err == nil {
 			continue
 		}
-		if errors.Is(err, errUnverified) {
+		// The closed answer is read before the unverified one: a re-read the
+		// closed view refused is wrapped as unverified with its cause inside,
+		// and closure is not corruption — the record failed nothing but the
+		// view, and the unverified arm's failure would take a loss piece in
+		// the directory's registry over that dead view.
+		if errors.Is(err, errUnverified) && !streamEnded(err) {
 			d.log.Error("journal could not verify a failed window's record on re-read", "stream", st.no, "window", w.id, "seq", e.w.Seq, "err", err)
 			unverified = append(unverified, e)
 			continue
@@ -128,9 +133,21 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 			// close of the crashed journal that follows joins the
 			// descriptor its write held. The crashed process's loss is the
 			// reopened one's to find, from the disk.
+			//
+			// decision: the settle ends the pass at the record the closed
+			// view refused, settling it alone. The records behind it stay
+			// parked in the window, as this arm found them: running the
+			// arms after them over the dead view reaches state beyond it —
+			// the unverified arm's failure takes a loss piece in the
+			// directory's shared registry and tries the loss record's
+			// append, both of which this carve exists to keep off the dead
+			// view, and the pieces of a dead journal poison the reopened
+			// one's reports in the same process. No later pass serves the
+			// window either way — deadView refuses them all — so parking
+			// the rest is what closure already meant.
 			d.log.Error("journal failed a failed window's record over a view that can take no append again", "stream", st.no, "window", w.id, "seq", e.w.Seq, "kind", e.w.Kind, "err", err)
 			ended = append(ended, e)
-			continue
+			break
 		}
 		// A record the stream keeps refusing is logged at Error once and at
 		// Debug on each pass after, so a stranded record does not repeat it on
