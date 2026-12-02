@@ -1,0 +1,46 @@
+package known
+
+import (
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/cubbit/dittofs/test/harness/report"
+)
+
+// TestGradeCoversAKnownRowWithNoisyOutput pins the grading of one real
+// known.yaml row end to end: the file parses, the row matches its test by
+// exact name, and a failure whose message is the row's — bare, framed with
+// the file line, or carrying noise after it, as a raced cell run's output
+// does — grades Known, never New. A regression here would mute nothing and
+// fail every later grade: the known rows would read as new failures in the
+// cells while their tests keep failing for the listed reason.
+func TestGradeCoversAKnownRowWithNoisyOutput(t *testing.T) {
+	const row = "TestClock_WallJumpMovesNoTimer"
+	const why = "stub: MarkOffloaded"
+
+	data, err := os.ReadFile("../../../test/journal/known.yaml")
+	if err != nil {
+		t.Fatalf("read the journal's known file: %v", err)
+	}
+	entries, perr := Parse("known.yaml", data)
+	if perr != nil {
+		t.Fatalf("parse the journal's known file: %v", perr)
+	}
+	if !slices.ContainsFunc(entries, func(e Entry) bool { return e.Test == row && e.Message == why }) {
+		t.Fatalf("the known file holds no %s row with the message %q", row, why)
+	}
+
+	for _, tc := range []struct{ name, message string }{
+		{"bare", why},
+		{"framed", "    clock_test.go:40: " + why},
+		{"noise follows", why + "\nWARNING: DATA RACE at 0x00"},
+		{"noise after framing", "\n    another line\n" + why + "\n=== RUN Extra"},
+	} {
+		tests := []report.Test{{Name: row, Status: report.Failed, Message: tc.message}}
+		Grade(tests, true, entries, map[string]string{})
+		if tests[0].Grade != report.Known {
+			t.Errorf("%s: %q graded %q, want %q: a known row's own message must grade Known", tc.name, tc.message, tests[0].Grade, report.Known)
+		}
+	}
+}

@@ -3083,3 +3083,86 @@ func TestTargetsAdoptReconcileFirst(t *testing.T) {
 		})
 	}
 }
+
+// TestPoolWaitHeadroomSparesBlocksUntilTheRemakeLands holds the headroom
+// remake wait's own contract at the pool's seat, where the classes are
+// controllable: a taken reconcile spare borrows the headroom's, and the
+// wait the open rides sits while the remake's create is parked in flight
+// — a make in progress is promised work, not a spare — and returns only
+// once the remake lands. This is the seat the open-level remade-half of
+// the capacity row lives on: the seam cannot key a spare create by class
+// at the open's end (the refill's arms race the open's takes), so the
+// open-level leg holds the borrow-and-serve-short half alone.
+func TestPoolWaitHeadroomSparesBlocksUntilTheRemakeLands(t *testing.T) {
+	seam, _, _, p := poolOf(t, segment.Targets{Content: 1, Headroom: 1, Reserve: 1, Reconcile: 1}, noMax, 0, nil)
+	p.Start()
+	defer p.Stop()
+	seamUnblocked := make(chan struct{})
+	_ = seamUnblocked
+	awaitCounters(t, "every class at its target", p, func(c segment.PoolCounters) bool {
+		return c.Spares == 1 && c.HeadroomBytes == segCap && c.RepackReserveBytes == segCap && c.ReconcileBytes == segCap
+	})
+
+	// The reconcile class's own spare drains to nothing but its own take:
+	// two draws — the first the class's, the second the headroom's
+	// fallback, the borrow the remake is owed on.
+	if _, own, err := p.TakeReconcile(); err != nil || own {
+		t.Fatalf("the first draw, the reconcile class's own: borrowed %v, err %v", own, err)
+	}
+	if _, borrowed, err := p.TakeReconcile(); err != nil || !borrowed {
+		t.Fatalf("the second draw, the headroom fallback: borrowed %v, err %v", borrowed, err)
+	}
+	if got := p.HeadroomShort(); got != 1 {
+		t.Fatalf("HeadroomShort = %d after the borrow, want 1", got)
+	}
+
+	// The remake's create parked in flight: every spare create the maker
+	// lays is parked in turn until Release, so whichever the first one is
+	// — the remake itself, or a spare a pass queued ahead of it — the
+	// remake cannot land while the hold stands, and a make in progress
+	// holds no spare. The wait the open rides then sits on it.
+	held := seam.Hold(t, "create", "*")
+	// The refill may have been mid-make before the hold armed; the wait
+	// guards it: park THE next unmisse—Release of any earlier pass is
+	// covered by the await below, which reads only landed spares.
+	wake := make(chan error, 1)
+	go func() { wake <- p.WaitHeadroomSpares(waitCtx(t)) }()
+	// Reach: the remake's create arrives at the hold. Contingency: an
+	// in-flight create started before the hold armed passes unheld, so
+	// wait until the create the hold caught is counted by the seam — a
+	// bounded poll on the held call's own arrival event.
+	select {
+	case <-held.Reached():
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the remake create never arrived at the hold: the refill never reached it in 10s")
+	}
+	// The wait has not returned while the remake is only in flight. The
+	// 2 s read is the assertion a caller cannot observe any other way;
+	// the deadline bounds a lost wake, never stands in for it.
+	select {
+	case err := <-wake:
+		t.Fatalf("WaitHeadroomSpares returned %v while the remake's create was still in flight", err)
+	case <-time.After(2 * time.Second):
+	}
+
+	held.Release()
+	select {
+	case err := <-wake:
+		if err != nil {
+			t.Fatalf("WaitHeadroomSpares once the remake landed: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("WaitHeadroomSpares never returned once the remake was released")
+	}
+	if got := p.HeadroomShort(); got != 0 {
+		t.Fatalf("HeadroomShort = %d once the remake landed, want 0", got)
+	}
+}
+
+// waitCtx answers a context bounded for a pool wait in a test: the bound
+// backstops a lost wake only, never the assertion itself.
+func waitCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
