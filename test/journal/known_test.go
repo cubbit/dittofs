@@ -96,7 +96,7 @@ var testOwner = map[string]string{
 	"TestRFC28C_SealMarkerCopiedIntoAPayload": "#7183",
 	// The v6-not-served row: the journal's open half is done and the
 	// fail-open is pinned by the withdrawal marker at the classing; the
-	// gate that turns it green is the engine's start reconcile, epic 19.
+	// gate that turns it green is the engine's start reconcile.
 	"TestRFC28Reconcile_V6NeverServed": "#6315",
 }
 

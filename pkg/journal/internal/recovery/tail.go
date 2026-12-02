@@ -249,8 +249,9 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 					// until it does, the ceiling is the open itself: the
 					// range is counted, its segment damaged, the loss
 					// generation raised and the reconcile owed on disk, so
-					// no later open loses the debt — TestRFC28Reconcile_
-					// V6NeverServed pins the row red over the fail-open.
+					// no later open loses the debt —
+					// TestRFC28Reconcile_V6NeverServed pins the row red
+					// over the fail-open.
 					//
 					// A refused run no footer entry covers: corruption a
 					// seal, a successor or a sync proved whole (this arm)

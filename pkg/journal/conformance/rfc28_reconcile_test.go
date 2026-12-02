@@ -595,7 +595,7 @@ func TestRFC28Reconcile_TheOpenWaitsThroughAnInFlightSpareMake(t *testing.T) {
 // open succeeds, the segment reports damaged, Stats.Recovery names the
 // range and the loss generation rose. The row's own assertion — that v6,
 // the content v7 superseded, is never served as current — is the
-// consumer's (RFC 8 section 2.5's start gate, epic 19): the
+// consumer's (RFC 8 section 2.5's start gate): the
 // reconcile this open owes is recorded on disk and reported, and until
 // the engine gates files on it, this check fails red naming the gap:
 // the fail-open the withdrawal marker at the classing states.
