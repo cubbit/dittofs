@@ -371,10 +371,11 @@ func TestAPartialRefusalKeepsOnlyTheRefusedPiece(t *testing.T) {
 	}
 }
 
-// TestACancelledStepOneLosesNoDebt pins the unexpected-error path: a context cancelled inside step 1 stops the run with the
-// landed pieces subtracted and every unvisited piece kept — the caller's
-// cancellation is the caller's answer, and the debt the steps did not reach
-// stands untouched for the next call.
+// TestACancelledStepOneLosesNoDebt pins the unexpected-error path: a
+// context cancelled inside step 1 stops the run with the landed pieces
+// subtracted and every unvisited piece kept — the caller's cancellation is
+// the caller's answer, and the debt the steps did not reach stands
+// untouched for the next call.
 func TestACancelledStepOneLosesNoDebt(t *testing.T) {
 	c, _, s, f := atTheLimit(t)
 	ctx := context.Background()
@@ -517,10 +518,11 @@ func TestAForgetStrandsNoUnrecordedPiece(t *testing.T) {
 }
 
 // TestTheSettleHoldsOverAPieceDroppedBehindTheSnapshot pins the settle's
-// gate over the state, not the run's snapshot: a DropOlder appends an unrecorded piece behind
-// Reconciled's own snapshot — between the run's steps and its settle — and
-// the settle must hold for it: setting over it would strand the piece's
-// record, for the next Reconciled answers at !owed and never writes it.
+// gate over the state, not the run's snapshot: a DropOlder appends an
+// unrecorded piece behind Reconciled's own snapshot — between the run's
+// steps and its settle — and the settle must hold for it: settling over it
+// would strand the piece's record, for the next Reconciled answers at
+// !owed and never writes it.
 func TestTheSettleHoldsOverAPieceDroppedBehindTheSnapshot(t *testing.T) {
 	c, _, _, f := atTheLimit(t)
 	ctx := context.Background()

@@ -12,7 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
-// The T7.18 reconcile-end rows, driven over the journal's public surface:
+// The reconcile's end rows, driven over the journal's public surface:
 // DropOlder's in-memory cut with its superseded loss records, the pieces a
 // live hold mark keeps as reconcile-retained, and Reconciled's steps, each
 // journal opened over a directory the fold gave its live hold marks.

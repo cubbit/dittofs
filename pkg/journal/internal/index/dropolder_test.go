@@ -129,7 +129,7 @@ func TestDropOlderWithNoMarkDropsEverythingBelow(t *testing.T) {
 	}
 }
 
-// TestDropOlderInheritsAReconcileRetainedPiece pins R13's inheritance rule:
+// TestDropOlderInheritsAReconcileRetainedPiece pins the walk's inheritance rule:
 // a piece an earlier reconcile of this run already kept — a reconcile-retained
 // piece in the file's retained set — is inherited as it stands when the walk
 // reaches its extent, never re-judged against metadata again, and never
@@ -187,9 +187,10 @@ func TestLiftSupersededKeepsWhatAMarkCovers(t *testing.T) {
 	}
 }
 
-// TestFailWindowHoldsAMarkCoveredGapAgain pins the RFC 1 §3.11 rule: a part a failed record superseded that a hold
-// mark covers is HELD again — the last synced write, what a read serves —
-// and the mark's keeping shows in the residual drop alone: the window's
+// TestFailWindowHoldsAMarkCoveredGapAgain pins the RFC 1 §3.11 rule: a
+// part a failed record superseded that a hold mark covers is HELD again —
+// the last synced write, what a read serves — and the mark's keeping
+// shows in the residual drop alone: the window's
 // settle pass leaves the covered piece retained (never dropped, never
 // flagged reconcile-retained, so no settle or Stats answer gates on it).
 func TestFailWindowHoldsAMarkCoveredGapAgain(t *testing.T) {

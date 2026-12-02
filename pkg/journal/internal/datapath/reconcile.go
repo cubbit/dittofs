@@ -98,8 +98,8 @@ func (c *Core) ReconcileOwed() bool {
 // decision: the fourth reason the RFC names — an ending that appended no
 // record, such as an offload reported below half the headroom — is not
 // answered here yet, for no ending path that appends no record runs in this
-// tree: the offload report and the hold-keeping calls that own it are later
-// epics', and until one lands every ending the journal sees either appends
+// tree: the offload report and the hold-keeping calls that own it are not
+// built, and until one lands every ending the journal sees either appends
 // its record or leaves the piece to the next open's re-run, which this
 // answers NotDone. The reason is the day the report's in-memory path lands
 // to record and answer.
@@ -466,9 +466,9 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	// paths land (Unhold and the offload commit under the hold): a piece
 	// such an ending releases has no record above it, so a crash would
 	// rebuild it as held with the hold gone and the debt settled —
-	// superseded content served. Those ending paths must either append step 2's records themselves or call
-	// Reconciled without releasing the pieces until they are durable;
-	// withdraw this marker when one lands.
+	// superseded content served. Those ending paths must either append
+	// step 2's records themselves or call Reconciled without releasing the
+	// pieces until they are durable; withdraw this marker when one lands.
 	// Step 3: the settle — a reconciled record naming no range, which
 	// outranks every reconcile record this journal found on disk. Its
 	// refusal answers itself: a headroom refusal as the headroom's own
