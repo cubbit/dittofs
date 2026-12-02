@@ -120,6 +120,9 @@ var testOwner = map[string]string{
 	"TestRFC1C_CancelledCallChangesNothingOrCompletes/done_context_appends_nothing": "#3379",
 	"TestRFC1C_HeaderOnlyRecordsReappended":                                         "#7185",
 	"TestRFC1C_FileIsItsSharesShare/offloaded_content_stays_A's_until_reclaimed":    "#7186",
+	// The model's seed that carries a forgotten tag's offloaded record into
+	// a file another tag has claimed since: the same never-droppable carry.
+	"TestModel": "#7186",
 
 	// The rows whose repack-until-nothing-freed loop meets a segment of
 	// all-live content that stays a repack candidate forever. Its reseed

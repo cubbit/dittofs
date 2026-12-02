@@ -72,6 +72,14 @@
   issue: '#3379'
   message: 'belongs to share tag 9, not 1'
 
+- test: TestModel
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'A model seed offloads a file, forgets its tag, writes the file through another tag and repacks: the carried never-droppable offloaded record of the forgotten tag is noted into the file the other tag now owns, and the note refuses the pass. Needs the droptest ruling #7186 on the carried offloaded record.'
+  issue: '#7186'
+  message: 'reclaim: noting the carried record of seq'
+
 - test: TestRFC1C_FileIsItsSharesShare/offloaded_content_stays_A's_until_reclaimed
   status: fail
   fix: planned
