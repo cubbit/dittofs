@@ -22,7 +22,9 @@ const benchCap = int64(256 << 20)
 // one whole Make — create, allocate at the cap, sync, rename, directory sync —
 // on the directory DITTOFS_BENCH_DIR names, or a temporary one. The MB/s is
 // the rate spares are made at, the ceiling a stream rolling faster than it
-// meets. The sub-benchmarks make one spare at a time, as the refill does, or
+// meets. Make makes a spare of the allocated grade: where the platform
+// conditions spares, the zeros are written later, off the write path, and are
+// not timed here. The sub-benchmarks make one spare at a time, as the refill does, or
 // two at once, each iteration then two spares, to show whether the device has
 // room for a second maker. Each made spare is removed untimed. No suite runs
 // it; run it with:

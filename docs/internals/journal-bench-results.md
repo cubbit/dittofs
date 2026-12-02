@@ -252,7 +252,8 @@ their p99 per write rose 8 to 24% at 64k to 1m: the unwritten-extent conversions
 the zeros' writes, so the fill stays. The 64k and 256k sync rows read faster without it only
 against baselines spread ±104% and ±48%. `J1_LargeSequential` gained 66% (424 to 705 MiB/s,
 raw twin 932 MiB/s), all of it spare waits gone: 109.5 refusals per iteration with the fill, 0
-without. The fill's cost is spare making, not the append.
+without. The fill's cost is spare making, not the append. The run predates the two spare grades,
+under which the maker only allocates and the pool's conditioning writes the zeros off the write path.
 
 | Row | Queue depth | Raw twin | Result | RFC 1's proposed target | Measured target |
 | --- | --- | --- | --- | --- | --- |
