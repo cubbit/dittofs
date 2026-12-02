@@ -157,11 +157,12 @@ func (p *offerPins) pin(seg core.SegmentID, own bool, ownCount int, first bool) 
 // Releasing the selector pin after mu instead let a second offer's pin
 // interleave between the two, observe the segment still in the set, and be
 // undone by the departing offer's drop, losing the running offer's pin to
-// repack's selection (R8's rule). pin takes the set's own mutex inside mu,
-// so unpin holding it there too changes no lock order. The tracker's unpin
-// stays outside mu: its pin is counted, so no offer but the last can reach
-// it, and the candidate the count's fall may fire runs under no lock of
-// the book's.
+// repack's selection: a journal must never put a segment a running offer
+// holds among a pass's candidates. pin takes the set's own mutex inside
+// mu, so unpin holding it there too changes no lock order. The tracker's
+// unpin stays outside mu: its pin is counted, so no offer but the last can
+// reach it, and the candidate the count's fall may fire runs under no
+// lock of the book's.
 func (p *offerPins) unpin(seg core.SegmentID) {
 	if p == nil {
 		return
