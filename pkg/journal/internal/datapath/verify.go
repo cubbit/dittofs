@@ -734,7 +734,7 @@ func (c *Core) verifyUnindexed(folded *index.Index, out *VerifyReport) {
 // either covered or named.
 func coveredBy(live []index.Entry, e index.Entry) bool {
 	for _, l := range live {
-		if l.Kind == index.EntryHeld && l.Version.Compare(e.Version) < 0 && extentsOverlap(l.Extent, e.Extent) {
+		if l.Kind == index.EntryHeld && l.Version.Compare(e.Version) < 0 && scopesOverlap(l.Extent, e.Extent) {
 			return false // the index serves older content over the expectation
 		}
 	}
@@ -775,8 +775,10 @@ func coveredRun(run core.Extent, live []index.Entry, v core.Version) bool {
 	return cur[0] <= run.Off && run.Off+run.Len <= cur[1]
 }
 
-// extentsOverlap reports whether a and b share any byte.
-func extentsOverlap(a, b core.Extent) bool {
+// scopesOverlap reports whether the two extents share any byte — its own
+// name beside the wide one the acknowledgement lane took for its segment
+// ranges, so the two never meet.
+func scopesOverlap(a, b core.Extent) bool {
 	_, ok := overlapExtents(a, b)
 	return ok
 }
