@@ -140,17 +140,18 @@ func TestClearAheadKeysObjectRefusesAnyOtherState(t *testing.T) {
 	}
 }
 
-// failsReadBackOnce is a fault over a real bucket: the first GetControl
-// after a put fails transiently, or the first times of them when times is
-// set, and every other call passes through.
-type failsReadBackOnce struct {
+// failsReadBack is a fault over a real bucket: the first GetControl after a
+// put fails transiently, or the first times of them when times is set, and
+// every other call passes through. fired counts the failures it injected.
+type failsReadBack struct {
 	*bucket
 	armed atomic.Bool
+	calls atomic.Int32
 	fired atomic.Int32
 	times int32
 }
 
-func (s *failsReadBackOnce) PutControl(ctx context.Context, role remote.Role, body []byte) error {
+func (s *failsReadBack) PutControl(ctx context.Context, role remote.Role, body []byte) error {
 	err := s.bucket.PutControl(ctx, role, body)
 	if err == nil {
 		s.armed.Store(true)
@@ -158,8 +159,9 @@ func (s *failsReadBackOnce) PutControl(ctx context.Context, role remote.Role, bo
 	return err
 }
 
-func (s *failsReadBackOnce) GetControl(ctx context.Context, role remote.Role) ([]byte, remote.Version, error) {
-	if s.armed.Load() && s.fired.Add(1) <= max(s.times, 1) {
+func (s *failsReadBack) GetControl(ctx context.Context, role remote.Role) ([]byte, remote.Version, error) {
+	if s.armed.Load() && s.calls.Add(1) <= max(s.times, 1) {
+		s.fired.Add(1)
 		return nil, "", fmt.Errorf("injected read-back failure: %w", remote.ErrTransient)
 	}
 	return s.bucket.GetControl(ctx, role)
@@ -180,7 +182,7 @@ func TestClearAheadKeysObjectSurvivesAFailedReadBack(t *testing.T) {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	plant(t, f, ns, 1+maxAhead+1)
-	fault := &failsReadBackOnce{bucket: f.buckets.of(ns)}
+	fault := &failsReadBack{bucket: f.buckets.of(ns)}
 	f.p.objects = func(context.Context, entity.NamespaceID) (ControlStore, error) { return fault, nil }
 
 	armed := clock.Armed(putBackoffMin)
@@ -239,7 +241,7 @@ func TestClearAheadKeysObjectWaitsOutARecordsFailure(t *testing.T) {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	plant(t, f, ns, 1+maxAhead+1)
-	fault := &failsReadBackOnce{bucket: f.buckets.of(ns)}
+	fault := &failsReadBack{bucket: f.buckets.of(ns)}
 	f.p.objects = func(context.Context, entity.NamespaceID) (ControlStore, error) { return fault, nil }
 	f.p.pauseAfterPut(func() { records.armed.Store(true) })
 
@@ -299,14 +301,14 @@ func TestClearAheadKeysObjectWaitsOutAFailedLandingCheck(t *testing.T) {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	plant(t, f, ns, 1+maxAhead+1)
-	fault := &failsReadBackOnce{bucket: f.buckets.of(ns), times: 2}
+	fault := &failsReadBack{bucket: f.buckets.of(ns), times: 2}
 	f.p.objects = func(context.Context, entity.NamespaceID) (ControlStore, error) { return fault, nil }
 
 	if err := waitOutBackoffs(t, clock, func() error { return f.p.ClearAheadKeysObject(ctx, ns) }); err != nil {
 		t.Fatalf("clear whose read-back and landing check failed = %v, want nil", err)
 	}
-	if got := fault.fired.Load(); got < 2 {
-		t.Fatalf("the read-back fault fired %d times, want 2", got)
+	if got := fault.fired.Load(); got != 2 {
+		t.Fatalf("the read-back fault failed %d reads, want 2", got)
 	}
 	if o := f.object(t, ns); o.seq != 2 || f.seq(t, ns) != 2 {
 		t.Errorf("object at %d, key lock at %d, want both at 2", o.seq, f.seq(t, ns))
@@ -317,11 +319,16 @@ func TestClearAheadKeysObjectWaitsOutAFailedLandingCheck(t *testing.T) {
 // one up and the object as it was: an object it found maxAhead+1 ahead is
 // then within maxAhead, so a second clear is refused with
 // ErrKeysObjectNotAhead, and the next write adopts the object and goes on.
+// The failed put is logged at Warn with the claim. The clock never moves, so
+// a clear that waited out the invalid put would stop the test on its
+// backstop, not hang.
 func TestClearAheadKeysObjectAfterAFailedPut(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	ctx := context.Background()
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{Logger: slog.New(slog.DiscardHandler)})
+	var log bytes.Buffer
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -333,8 +340,13 @@ func TestClearAheadKeysObjectAfterAFailedPut(t *testing.T) {
 	b.failPut = fmt.Errorf("injected put failure: %w", remote.ErrInvalid)
 	b.mu.Unlock()
 
-	if err := f.p.ClearAheadKeysObject(ctx, ns); !errors.Is(err, remote.ErrInvalid) {
+	done := make(chan error, 1)
+	go func() { done <- f.p.ClearAheadKeysObject(ctx, ns) }()
+	if err := waitDone(t, done); !errors.Is(err, remote.ErrInvalid) {
 		t.Fatalf("clear whose put fails = %v, want the put's ErrInvalid", err)
+	}
+	if l := log.String(); !strings.Contains(l, "level=WARN") || !strings.Contains(l, "clear failed its put after its claim") || !strings.Contains(l, "claim=2") {
+		t.Errorf("log %q, want the failed put after claim 2 at Warn", l)
 	}
 	if o := f.object(t, ns); o.seq != ahead || f.seq(t, ns) != 2 {
 		t.Fatalf("after the failed clear, object at %d and key lock at %d, want %d and 2", o.seq, f.seq(t, ns), ahead)
@@ -350,5 +362,36 @@ func TestClearAheadKeysObjectAfterAFailedPut(t *testing.T) {
 	}
 	if o := f.object(t, ns); o.seq != ahead+1 || f.seq(t, ns) != ahead+1 {
 		t.Errorf("after the write, object at %d and key lock at %d, want both at %d", o.seq, f.seq(t, ns), ahead+1)
+	}
+}
+
+// A clear whose bucket fails every put transiently gives up after
+// WriteRetries, saying it was a clear: its error names the clear and
+// errWriteRetries, and its Error log says the claim and put may have landed,
+// not that the key records are unchanged, which a write's says.
+func TestAClearGivesUpAfterItsRetries(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	var log bytes.Buffer
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After, WriteRetries: 1, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	plant(t, f, ns, 1+maxAhead+1)
+	b := f.buckets.of(ns)
+	b.mu.Lock()
+	b.failPut = fmt.Errorf("injected put failure: %w", remote.ErrTransient)
+	b.mu.Unlock()
+
+	err := waitOutBackoffs(t, clock, func() error { return f.p.ClearAheadKeysObject(ctx, ns) })
+	if !errors.Is(err, errWriteRetries) || !strings.Contains(err.Error(), "clear the keys object") {
+		t.Errorf("clear over a failing bucket = %v, want errWriteRetries naming the clear", err)
+	}
+	l := log.String()
+	if !strings.Contains(l, "level=ERROR") || !strings.Contains(l, "clear gave up after its retries") || strings.Contains(l, "key records are unchanged") {
+		t.Errorf("log %q, want a clear's give-up at Error, not a write's", l)
 	}
 }

@@ -37,10 +37,10 @@ var (
 	// errCurrent ends the claim of a write with no change whose bucket
 	// already holds the key lock's sequence: there is nothing to put.
 	errCurrent = errors.New("provider: the keys object is current")
-	// errWriteRetries ends a write whose bucket kept failing a step through
-	// every retry Deps.WriteRetries allows; nothing of a write committed, and
-	// a clear's claim and put may have landed.
-	errWriteRetries = errors.New("provider: the keys object write ran out of retries")
+	// errWriteRetries ends a write or a clear whose bucket kept failing a
+	// step through every retry Deps.WriteRetries allows; nothing of a write
+	// committed, and a clear's claim and put may have landed.
+	errWriteRetries = errors.New("provider: the keys object ran out of retries")
 	// errKeysObjectAhead refuses a write whose bucket holds a version under
 	// the current export key more than maxAhead above the key lock, unless
 	// the write installs an export key of a higher generation.
@@ -214,7 +214,9 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 	clearAhead := clr != nil
 	// A clear whose put landed but whose read-back failed starts again here:
 	// while the lock still holds its claim and the bucket its bytes, the
-	// clear succeeded, and is not refused as a bucket no longer ahead.
+	// clear succeeded, and is not refused as a bucket no longer ahead. A
+	// claim of 0 is none yet: the claim refuses a lock at MaxUint64, so no
+	// claim wraps to 0.
 	if clearAhead && clr.claim != 0 {
 		done, err := p.clearLanded(ctx, ns, store, clr, wait)
 		if err != nil {
@@ -390,6 +392,11 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			}
 			err = fmt.Errorf("provider: put the keys object of namespace %s: %w", ns, err)
 			if !retried(err) {
+				if clearAhead {
+					// The claim committed: the lock is one up and the object
+					// where it was, so the object is one nearer the lock.
+					p.log.WarnContext(ctx, "keys object clear failed its put after its claim; the key lock moved up one and the object is unchanged", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq, "claim", claim, "err", err)
+				}
 				return err
 			}
 			if err := p.wait(ctx, ns, wait, err); err != nil {
@@ -673,9 +680,10 @@ func (p *Provider) again(ctx context.Context, ns entity.NamespaceID, b *backoff,
 
 // wait waits out b.d on p's clock after ns's bucket failed with cause, then
 // doubles it up to putBackoffMax. It returns an error naming cause once ctx
-// ends first, and errWriteRetries, logged at Error, once the write has
-// waited out p.writeRetries tries: the write then ends and releases the
-// namespace's writer lock rather than hold it for as long as ctx lasts.
+// ends first, and errWriteRetries, logged at Error, once the write or clear
+// has waited out p.writeRetries tries: it then ends and releases the
+// namespace's writer lock rather than hold it for as long as ctx lasts. A
+// clear's messages say its claim and put may have landed.
 func (p *Provider) wait(ctx context.Context, ns entity.NamespaceID, b *backoff, cause error) error {
 	op, gaveUp := "write", "keys object write gave up after its retries; the namespace's key records are unchanged"
 	if b.clear {
