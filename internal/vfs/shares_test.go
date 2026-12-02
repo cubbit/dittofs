@@ -1024,6 +1024,26 @@ func TestAPausedSharesMountIsListedWhateverIsAsked(t *testing.T) {
 	}
 }
 
+// A share's mount lists with its pseudo directory's number, the file id it
+// is mounted on, whether or not the listing asks for the share root's File.
+func TestAMountListsWithItsPseudoNumber(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	root, _, err := s.Root(ctx, admin, vfs.ShareRef{})
+	s.must(t, err)
+	h, err := s.ReadDir(ctx, admin, root, 0, 0, vfs.EntryHandle)
+	s.must(t, err)
+	f, err := s.ReadDir(ctx, admin, root, 0, 0, vfs.EntryHandle|vfs.EntryFile)
+	s.must(t, err)
+	if len(h.Entries) != 1 || len(f.Entries) != 1 {
+		t.Fatalf("the share's mount: %+v by handle, %+v with attributes", h.Entries, f.Entries)
+	}
+	if a, b := h.Entries[0].Number, f.Entries[0].Number; a == 0 || a != b {
+		t.Errorf("the mount numbered %d by handle and %d with attributes, want one non-zero number", a, b)
+	}
+}
+
 // A share with no stored policy makes a caller proving nothing the anonymous
 // principal, and a policy naming no anonymous principal names it too:
 // neither an anonymous nor a squashed caller acts as the zero principal,

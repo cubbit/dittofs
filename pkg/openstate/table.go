@@ -216,6 +216,7 @@ type known struct {
 	owner    entity.Principal   // the owner that may act on all its state; zero unless it protects it
 	down     bool               // its back channel is lost: it is offered no grant until it rebinds
 	shards   []entity.ShardMark // its record's marks, as last read or written here
+	source   netip.Prefix       // the source a notice client's record is counted against
 }
 
 // New builds an empty table. It starts nothing: Start does.

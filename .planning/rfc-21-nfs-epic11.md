@@ -330,13 +330,13 @@ that subtasks and tests can cite them.
   `TEST` writes nothing.
   Records are therefore made only by a lock or a share reservation, which a released lock's
   `dropIdle` then ends, never by a call that leaves nothing held: an NLM record has no
-  lease and `Connect` skips `Propose`'s per-source caps, so one made by a `TEST` would stay for good.
-  A lock still makes one record per (source address, `caller_name`), so one host locking under many
-  names grows durable, lease-less records that only a notice or `FREE_ALL` for that exact name
-  ends; a `decision:` marker at `hosts.go`'s `Connect` names that growth as the ceiling, which D18's
-  forged sources multiply over UDP, overturned if record counts are seen growing so, then by
-  `Connect` applying `Propose`'s per-source caps to a client whose `Recovery` is notice, answered
-  `NLM4_DENIED_NOLOCKS` (an RFC 14 change). Linux sends one `caller_name` per host (from memory).
+  lease and no proposal, so one made by a `TEST` would stay for good.
+  A lock makes one record per (source address, `caller_name`), so open state's `Connect` counts
+  the records of clients whose `Recovery` is notice per source address, an IPv6 /64 as one, and
+  refuses one that would create the 65th `DelayResources`, which NLM answers
+  `NLM4_DENIED_GRACE_PERIOD` (`pkg/openstate/clients.go`'s `maxNoticePerSource`). The host table
+  holds as many entries per source and drops one of a full source for a new one, as it is a cache
+  of the name's ID (`hosts.go`'s `maxHostsPerSource`). Linux sends one `caller_name` per host (from memory).
   On `feat/storage-v2` only `CancelLock`, `WaitAnswered`, `Unlock` and `ReleaseLockOwner` run
   `dropIdle`, and `Close` does not, so a host that sends `SHARE` then `UNSHARE`, or whose first `LOCK`
   is refused, would keep a durable record with no lease: T11.12 has the service run `dropIdle` after a

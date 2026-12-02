@@ -60,7 +60,8 @@ type Locks interface {
 	WaitAnswered(ctx context.Context, who Caller, w LockWaiter, refused bool) error
 	// TestLock is the lock that would refuse o's lock of r, or nil; it
 	// changes nothing. o is the caller's client's owner. It is admitted as a
-	// lock that is no reclaim is, so in grace it is ErrGrace.
+	// lock that is no reclaim is, so in grace it is ErrGrace. While a recall
+	// the lock would make is in flight it is ErrDelay, as the lock is.
 	TestLock(ctx context.Context, who Caller, f FileKey, o LockOwner, r ByteRange, exclusive bool) (*Lock, error)
 	// Unlock releases rs in order. A stacking owner stops at the first range
 	// it holds no lock of exactly, with ErrRangeNotLocked, the ranges before
@@ -806,6 +807,13 @@ func reclaimHeld(e *entry, r LockReq, op *open, res *LockResult) error {
 	return nil
 }
 
+// lockRecall is the recall a lock request by c, under key and op, makes:
+// every caching grant another holder holds, another client or c under another
+// lease key, to none.
+func lockRecall(c entity.ClientID, key LeaseKey, op *open) (own func(*grant) bool, keeps func(*grant) GrantKind) {
+	return func(g *grant) bool { return g.heldBy(c, key, op) }, func(*grant) GrantKind { return GrantNone }
+}
+
 // lock decides r, under op (nil: none), on e under its step: every range
 // granted, or a conflict at the first range refused, recording a waiter for a
 // single range that waits. The owner's earlier waiter on the file is replaced,
@@ -829,7 +837,8 @@ func (t *Table) lock(ctx context.Context, e *entry, s ShardID, r LockReq, op *op
 		return LockResult{}, err
 	}
 	defer release()
-	recall := t.recallOthers(ctx, e, func(g *grant) bool { return g.heldBy(r.Owner.Client, key, op) }, func(*grant) GrantKind { return GrantNone }, out)
+	own, keeps := lockRecall(r.Owner.Client, key, op)
+	recall := t.recallOthers(ctx, e, own, keeps, out)
 	var de *DelayError
 	if recall != nil && (!errors.As(recall, &de) || de.Cause != DelayRecall || r.Wait != WaitCallback) {
 		return LockResult{}, recall
@@ -1043,6 +1052,17 @@ func (v locks) TestLock(ctx context.Context, who Caller, f FileKey, o LockOwner,
 			if err := ownerOnSession(e, who, o); err != nil {
 				return err
 			}
+		}
+		// While a recall a lock by o would make runs, a test is delayed as
+		// that lock is: the holder may still hand back locks it took.
+		//
+		// decision: a test starts no recall, since it changes nothing, so on
+		// a file under a delegation with no recall running it reports only
+		// the locks the table holds, never the holder's local ones. Start the
+		// recall here, as Lock does, if a client is seen granted a lock a
+		// test reported free under another's delegation.
+		if own, keeps := lockRecall(o.Client, LeaseKey{}, nil); recalling(e, own, keeps) {
+			return &DelayError{DelayRecall}
 		}
 		held = e.blocker(o, LockRange{ByteRange: r, Exclusive: exclusive}, len(e.waiters))
 		return nil

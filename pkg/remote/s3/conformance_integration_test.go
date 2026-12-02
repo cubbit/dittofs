@@ -48,7 +48,7 @@ func TestConformance(t *testing.T) {
 			)
 
 			remotetest.Run(t, func(t *testing.T) remotetest.Subject {
-				b := s3fault.FreshBucket(t)
+				b := emulatorBucket(t)
 
 				var tr *s3fault.Transport
 

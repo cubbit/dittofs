@@ -122,7 +122,8 @@ Rules that catch people out:
 > - `dfs config validate` refuses a file without `keys.protocol`, while `dfs init`
 >   and `dfs start` run without it.
 > - `dfs init`, `dfs start` and `dfs reset-admin` refuse a file without `node.id`,
->   with `node.id is not set`, because nothing else names the node yet.
+>   with `node.id is not set`, because each opens the metadata store under that
+>   identity before it reads a `node-id` file.
 > - `dfs start` fails on `metrics.listen: off`, because it tries to bind `off` as an
 >   address.
 > - `api.listen` takes one address: the node refuses to start with a second.
