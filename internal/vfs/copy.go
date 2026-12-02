@@ -125,7 +125,7 @@ func (fs *Filesystem) copyOrCloneOnce(ctx context.Context, c vfs.Call, a vfs.Cop
 	if !sameNamespaces(sa.share, da.share) {
 		return vfs.CopyResult{}, &vfs.CrossError{Kind: vfs.CrossNamespace}
 	}
-	if len(a.Extents) == 0 { // a copy of nothing returns once judged, as a write of no byte does
+	if len(a.Extents) == 0 { // a copy of nothing reserves, clears and times nothing once judged
 		// decision: the engine is still called, with no extent: it stages
 		// nothing, runs no admitted hook and answers the destination's
 		// verifier as it is now, which RFC 17 §5.8 has a copy that stages

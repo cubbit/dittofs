@@ -487,7 +487,9 @@ func chunks(xs []vfserr.Extent, maxLen int64) iter.Seq[vfserr.Extent] {
 // no further one (copyChunk). With the count it answers the destination's
 // write verifier, sampled before the first chunk is staged, or at its start
 // when xs is empty, as Write samples its own (RFC 8 §4.1): a loss while the
-// copy runs makes the destination's next Commit answer another.
+// copy runs makes the destination's next Commit answer another. The
+// destination share is entered first, so its refusal wins when neither share
+// is usable, and a copy of no extent into an unusable one is refused.
 func (e *Engine) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfserr.Extent) (int64, vfserr.Verifier, error) {
 	for _, x := range xs {
 		if invalid(x, src == dst) {
