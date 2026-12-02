@@ -38,3 +38,26 @@ func Dropped(q *Queue) uint64 {
 	defer q.mu.Unlock()
 	return q.dropped
 }
+
+// NoticesDropped is how many notices n has dropped.
+func NoticesDropped(n *Notices) uint64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.dropped
+}
+
+// NoticesPending is how many notices n holds.
+func NoticesPending(n *Notices) int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return len(n.m)
+}
+
+// NoticeIdle reports whether n holds a notice for host from from with no
+// send of it handed to a worker or in flight.
+func NoticeIdle(n *Notices, from, host netip.Addr) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	no := n.m[noticeKey{from, host}]
+	return no != nil && !no.busy
+}

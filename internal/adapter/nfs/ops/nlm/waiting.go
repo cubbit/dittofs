@@ -166,8 +166,10 @@ func grantAnswer(stat uint32) (refused bool, err error) {
 
 // Revoked drops the waiting entries of state the service ended: a removed
 // or moved share's, and, when the client itself ended, every one of the
-// client's, with its share table entries. A single grant's revocation and a
-// lost shard's end no waiter here.
+// client's, with its entries in the host and share tables, so a call after
+// it never runs under the ended client. A single grant's revocation and a
+// lost shard's end no waiter here; the lost shard's notice is the callbacks
+// value's to send.
 //
 // ponytail: a lost shard's waiters keep their entries, which hold a few
 // hundred bytes each until the adapter stops; on one node a shard's state is
@@ -180,6 +182,7 @@ func (h *Handlers) Revoked(ctx context.Context, what vfs.Revocation) {
 		h.waits.dropWhere(func(k waitKey, w *waiting) bool { return k.client == what.Client && w.share == what.Share })
 	default:
 		h.waits.dropWhere(func(k waitKey, _ *waiting) bool { return k.client == what.Client })
+		h.hosts.dropClient(what.Client)
 		h.shares.dropClient(what.Client)
 	}
 }

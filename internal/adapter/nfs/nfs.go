@@ -33,18 +33,21 @@ import (
 // and UDP, for NLM and NSM alone, over the same tables, whose NFS and MOUNT
 // are answered nothing (RFC 21 section 2.2). At port 0 each picks its own.
 func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
-	return build(d, s, wiring{clock: hostClock{}})
+	return build(d, s, wiring{clock: hostClock{}, ticks: hostClock{}})
 }
 
 // wiring is what one adapter instance's NLM grants run on: the clock
 // rpcclient keeps its hosts' back-off and proven records on, the host's but
-// in a test; a hook at the head of an NLM host's LockWaitOver, nil but in
-// a test (callbacks.go); and the length of the outbound queue of *_RES
-// results, 0 for resultsQueue.
+// in a test; the clock the notice table's rounds run on, the same; a hook at
+// the head of an NLM host's LockWaitOver, nil but in a test (callbacks.go);
+// the length of the outbound queue of *_RES results, 0 for resultsQueue; and
+// a hook handed NLM's handlers once built, nil but in a test.
 type wiring struct {
 	clock   rpcclient.Clock
+	ticks   rpcclient.Ticker
 	atWait  func(*callbacks, vfs.LockWaiter)
 	results int
+	built   func(*nlm.Handlers)
 }
 
 // resultsQueue is the length of an adapter's outbound queue of *_RES results.
@@ -122,7 +125,7 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*core.Server, error) {
 // over h's sessions, and send its grants and *_RES results through d's
 // DialClient.
 func tables(d adapter.Deps, h *v4.Handlers) protocol.Tables {
-	return tablesWith(d, h, wiring{clock: hostClock{}})
+	return tablesWith(d, h, wiring{clock: hostClock{}, ticks: hostClock{}})
 }
 
 // tablesWith is tables over w.
@@ -135,25 +138,45 @@ func tablesWith(d adapter.Deps, h *v4.Handlers, w wiring) protocol.Tables {
 		w.results = resultsQueue
 	}
 	rpc := rpcclient.New(d.DialClient, w.clock, conns)
-	nh := &nlm.Handlers{VFS: d.VFS, RPC: rpc, Results: rpcclient.NewQueue(rpc, w.results)}
+	nh := &nlm.Handlers{VFS: d.VFS, RPC: rpc, Results: rpcclient.NewQueue(rpc, w.results), Notices: rpcclient.NewNotices(d.DialClient, w.ticks)}
 	nh.Callbacks = func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks {
 		return &callbacks{client: cl, protocol: p, sessions: h.Sessions, nlm: nh, atWait: w.atWait}
+	}
+	if w.built != nil {
+		w.built(nh)
 	}
 	return protocol.Tables{
 		V3:    v3.Table(&v3.Handlers{VFS: h.VFS}),
 		V4:    v4.Table(h),
 		Mount: mount.Table(&mount.Handlers{VFS: d.VFS, Log: d.Logger}),
 		NLM:   nlm.Table(nh),
-		NSM:   nsm.Table(),
+		NSM:   nsm.Table(&nsm.Handlers{VFS: d.VFS}),
 	}
 }
 
-// hostClock is the pending table's clock and the GSS contexts': the host's.
+// hostClock is the pending table's clock, the GSS contexts' and the notice
+// table's: the host's.
 type hostClock struct{}
 
 // Now is the host's time.
 func (hostClock) Now() time.Time {
 	return time.Now()
+}
+
+// hostStart is where hostClock's Elapsed counts from.
+var hostStart = time.Now()
+
+// Elapsed is how far the host's monotonic clock has run since the process
+// started.
+func (hostClock) Elapsed() time.Duration {
+	return time.Since(hostStart)
+}
+
+// After is a channel closed once d has passed on the host's clock.
+func (hostClock) After(d time.Duration) <-chan struct{} {
+	ch := make(chan struct{})
+	time.AfterFunc(d, func() { close(ch) })
+	return ch
 }
 
 // handlers builds NFSv4's handlers: the service its operations call, the

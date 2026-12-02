@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/nlm"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/nsm"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -73,9 +74,15 @@ func (c *callbacks) Notify(ctx context.Context, w vfs.WatchID, changes []vfs.Cha
 
 // Revoked ends the client's sessions when its lease expired: they are the
 // lease's, and a session left would answer a client the service forgot. An
-// NLM host's drops the waiting requests the revocation ended.
+// NLM host's puts a lost shard's SM_NOTIFY in the notice table, which sends
+// it, and returns at once, and drops the waiting requests and table entries
+// the revocation ended.
 func (c *callbacks) Revoked(ctx context.Context, what vfs.Revocation) {
 	if c.nlm != nil {
+		if what.Reason == vfs.RevokedShardState {
+			// A record that does not decode names no address to tell.
+			_ = nsm.Tell(c.nlm.Notices, what.Adapter, what.State)
+		}
 		c.nlm.Revoked(ctx, what)
 		return
 	}
