@@ -148,6 +148,20 @@ func (p *offerPins) pin(seg core.SegmentID, own bool, ownCount int, first bool) 
 
 // unpin takes one offer's pin of seg back, whatever the pin was taken through.
 // An unpinned segment changes nothing.
+//
+// decision: the selector pin is dropped under mu, at the same edge the count
+// it guards leaves, so unpin is ordered against every pin of the same
+// segment: a pin that found the segment already pinned joined its refcount
+// and took no selector pin of its own, and it is only the count's last
+// holder — whose critical section this is — that may drop the set's entry.
+// Releasing the selector pin after mu instead let a second offer's pin
+// interleave between the two, observe the segment still in the set, and be
+// undone by the departing offer's drop, losing the running offer's pin to
+// repack's selection (R8's rule). pin takes the set's own mutex inside mu,
+// so unpin holding it there too changes no lock order. The tracker's unpin
+// stays outside mu: its pin is counted, so no offer but the last can reach
+// it, and the candidate the count's fall may fire runs under no lock of
+// the book's.
 func (p *offerPins) unpin(seg core.SegmentID) {
 	if p == nil {
 		return
@@ -165,11 +179,11 @@ func (p *offerPins) unpin(seg core.SegmentID) {
 	}
 	delete(p.refs, seg)
 	p.total.Store(int64(len(p.refs)))
+	p.pins.Unpin(seg)
 	p.mu.Unlock()
 	if p.tracker != nil {
 		p.tracker.Unpin(seg)
 	}
-	p.pins.Unpin(seg)
 }
 
 // offerPlacement is one extent the offer reads through, frozen when the
