@@ -87,6 +87,12 @@ type keepBuf struct {
 	p    Retained
 }
 
+// markBuf is one buffered live hold mark, with its file.
+type markBuf struct {
+	file core.FileID
+	m    HoldMark
+}
+
 // rebuildShard is one shard of a rebuilder: the files hashing to it, each
 // with its buffered records, and the retained pieces waiting for their
 // files, behind one mutex held only to look up or append. Two shards never
@@ -103,6 +109,11 @@ type rebuildShard struct {
 	drained bool
 	bufs    map[core.FileID][]bufRec
 	keeps   []keepBuf
+	// marks are the live snapshot hold marks buffered for this shard's
+	// files, raised by HoldMark before Finish: the retained-extent fold
+	// reads them at each file's replay, so a write's supersede keeps the
+	// pieces a mark covers (RFC 1 §3.11).
+	marks []markBuf
 }
 
 // rebuilder turns the records recovery finds on disk into the index,
@@ -177,6 +188,28 @@ func (r *Rebuilder) Feed(rec Record) error { return r.b.Feed(rec) }
 // Retain buffers one retained piece the caller computed, as the unexported
 // builder does.
 func (r *Rebuilder) Retain(id core.FileID, p Retained) error { return r.b.Retain(id, p) }
+
+// HoldMark buffers one live snapshot hold mark for id — the folded answer of
+// the hold, unhold and stamp records on disk, the mark's version the version
+// its hold record's header says existence had committed up to. The file's
+// replay keeps, retained, every piece the supersede of a write at or below
+// the mark covers whose offloaded bit was unset when the superseding record
+// appended (RFC 1 §3.11, RFC 28 §3.1); everything else the write's replay
+// retained, the durable lift's rule drops, for the rebuild has no window to
+// keep it for. Once Finish has begun the mark is refused with errRebuilt: a
+// mark arriving after the shard replayed names a file whose retained pieces
+// were pruned without it.
+func (r *Rebuilder) HoldMark(id core.FileID, m HoldMark) error {
+	s := r.b.shards[hashID(id)>>(64-6)]
+	s.mu.Lock()
+	if s.drained {
+		s.mu.Unlock()
+		return errRebuilt
+	}
+	s.marks = append(s.marks, markBuf{file: id, m: m})
+	s.mu.Unlock()
+	return nil
+}
 
 // Finish applies everything fed, in the precedence of the records, and ends
 // the builder, as the unexported builder does.
@@ -389,33 +422,40 @@ func (b *rebuilder) replayShard(s *rebuildShard) error {
 	s.mu.Lock()
 	bufs := s.bufs
 	keeps := s.keeps
-	s.bufs, s.keeps = nil, nil
+	marks := s.marks
+	s.bufs, s.keeps, s.marks = nil, nil, nil
 	s.mu.Unlock()
 
 	byFile := make(map[core.FileID][]Retained)
 	for _, k := range keeps {
 		byFile[k.file] = append(byFile[k.file], k.p)
 	}
+	marksBy := make(map[core.FileID][]HoldMark)
+	for _, mb := range marks {
+		marksBy[mb.file] = append(marksBy[mb.file], mb.m)
+	}
 	for id, recs := range bufs {
 		// The buffer is freed as soon as the file is applied, so memory
 		// falls while Finish runs.
 		delete(bufs, id)
 		if _, err := b.fs.update(id, func(f *file) error {
-			return b.replayFile(f, id, recs, byFile[id])
+			return b.replayFile(f, id, recs, byFile[id], marksBy[id])
 		}); err != nil {
 			return err
 		}
 		delete(byFile, id)
+		delete(marksBy, id)
 	}
 	// A retained piece can name a file whose records are elsewhere — one
 	// the caller holds pieces for but fed no record of. It lands as the
 	// caller gave it: no mark of this replay reaches a retained piece.
 	for id, pieces := range byFile {
 		if _, err := b.fs.update(id, func(f *file) error {
-			return b.replayFile(f, id, nil, pieces)
+			return b.replayFile(f, id, nil, pieces, marksBy[id])
 		}); err != nil {
 			return err
 		}
+		delete(marksBy, id)
 	}
 	return nil
 }
@@ -436,7 +476,7 @@ func reachOf(kind RecordKind, off, n int64) core.Extent {
 }
 
 // replayFile rebuilds one file from its buffered records, under its lock.
-func (b *rebuilder) replayFile(f *file, id core.FileID, recs []bufRec, retained []Retained) error {
+func (b *rebuilder) replayFile(f *file, id core.FileID, recs []bufRec, retained []Retained, marks []HoldMark) error {
 	// A. Note every record's segment, tag and extent in the drop ranges,
 	// in sequence order — the order the running journal notes records in
 	// at append.
@@ -486,9 +526,20 @@ func (b *rebuilder) replayFile(f *file, id core.FileID, recs []bufRec, retained 
 		_ = f.recorded(r.seg, reachOf(r.kind, r.off, r.n), r.numbers, r.tag, id)
 	}
 
-	// The retained pieces go in with the bits their caller computed: the
-	// marks of this replay reach held pieces only, never them. Their By
-	// and record location are the caller's too.
+	// The live hold marks go on before the fold, so the write replay below
+	// reads them as it supersedes: a mark-covered piece a write supersedes
+	// is retained, the bytes a snapshot still needs (RFC 1 §3.11, RFC 28
+	// §3.1); everything else a write supersedes the running journal's
+	// durable lift would drop, and the rebuild — which has no window to
+	// read — retains nothing for. The marks the stamp records carried
+	// prune nothing: the mark's version is the hold record's own word, and
+	// a stamp never ends a piece a mark keeps (RFC 1 §3.3).
+	f.holds = marks
+
+	// The injected retained pieces go in with the bits their caller
+	// computed, before the fold: the fold's writes retain their own
+	// mark-covered pieces beside them, and no mark of this replay decides
+	// a caller's piece.
 	for _, r := range retained {
 		f.retained.add(r)
 	}
@@ -560,11 +611,35 @@ func (f *file) fold(recs []bufRec) ([]bufRec, error) {
 		at := RecordAt{Segment: r.seg, Offset: r.at}
 		switch r.kind {
 		case RecWrite:
-			// decision: a rebuilt write carries no write time, so its
-			// dirty bytes report the zero time until recovery fills
-			// the times in from the records. Overturned by a reader of
-			// the oldest dirty time that runs before recovery has done
-			// so.
+			// decision: a rebuilt write retains only what a live hold
+			// mark covers. The running journal's write retains everything
+			// it supersedes and its durable lift drops the rest once the
+			// record syncs, so the rebuild's answer is the lift's end
+			// state: the pieces the marks keep are the write's retained
+			// ones (Written with the bit the piece carried), and nothing
+			// else is retained at all. A rebuilt write also carries no
+			// write time, so its dirty bytes report the zero time until
+			// recovery fills the times in from the records. Overturned by
+			// a reader of the oldest dirty time that runs before recovery
+			// has done so.
+			// decision: the fold keeps a mark-covered piece whatever its
+			// offloaded bit, where the runtime keeps only the ones whose
+			// bit is unset (RFC 1 §3.11): a bit the fold cannot interpret
+			// (an offload commit that ended the piece's cut beside a bit a
+			// fill set), the over-retention costs the segment's retained
+			// counters alone until the hold ends and never serves a byte —
+			// the safe direction, kept small by the mark's own coverage.
+			// Withdrawn when the fold learns the cuts an offload committed
+			// from the stamp and unmark records beside the pieces.
+			if len(f.holds) > 0 {
+				f.held.noteOver(e, r.numbers.Version)
+				f.held.visit(e, func(p Piece) bool {
+					if f.markCovers(p.Version) {
+						f.retained.add(Retained{Piece: clip(p, e), By: r.numbers.Version})
+					}
+					return true
+				})
+			}
 			f.write(Placed{Extent: e, Record: at, Version: r.numbers.Version, Seq: r.numbers.Seq, Tag: r.tag})
 		case RecFill:
 			// decision: a fill replays as a plain put. A fill record

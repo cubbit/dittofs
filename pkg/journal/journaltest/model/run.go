@@ -29,6 +29,8 @@ type Handle interface {
 	Delete(ctx context.Context, id journal.FileID) (journal.Version, error)
 	CloneTarget(ctx context.Context, id journal.FileID, spec journal.CloneSpec) (journal.Version, error)
 	Settle(id journal.FileID, v journal.Version)
+	// DropOlder is Handle.DropOlder: the engine's metadata-reconcile cut.
+	DropOlder(ctx context.Context, id journal.FileID, e journal.Extent, below journal.Version) error
 	// Reserve is *journal.Handle's, with the reservation it grants named by
 	// what a step calls on it; a refusal returns no reservation.
 	Reserve(n int64, writes int) (Reservation, error)
@@ -44,6 +46,8 @@ type Target interface {
 	View(i int) View
 	// Repack runs one repack pass over the whole journal.
 	Repack(ctx context.Context) error
+	// Reconciled is the journal's own Reconciled.
+	Reconciled(ctx context.Context) error
 	// Forget forgets the tag of share i: the handle is closed first, as the
 	// journal refuses a forget while one is open, and the next Share(i)
 	// attaches it again.
@@ -677,6 +681,20 @@ func (r *Run) step(s Step) error {
 
 	case OpSince, OpExtents, OpFiles, OpDirtyFiles:
 		return r.readBack(s)
+
+	case OpDropOlder:
+		e := journal.Extent{Off: s.Off, Len: max(s.Len, 1)}
+		below := scaled(m.maxSeen, s.Pick)
+		err := h.DropOlder(ctx, id, e, below)
+		return m.DropOlder(tag, id, e, below, err)
+
+	case OpReconciled:
+		err := r.tgt.Reconciled(ctx)
+		r.s.seen("Reconciled", err)
+		if err != nil {
+			return m.mismatch("reconciled", journal.FileID{}, "returned %v", err)
+		}
+		return nil
 
 	case OpRepack:
 		err := r.tgt.Repack(ctx)

@@ -199,6 +199,8 @@ func (p *played) Forget(_ context.Context, i int) error {
 }
 
 // Repack drops the records of every file that holds nothing.
+func (p *played) Reconciled(context.Context) error { return nil }
+
 func (p *played) Repack(context.Context) error {
 	for id, f := range p.j.files {
 		if !f.holdsAnything() {
@@ -542,6 +544,20 @@ func (h playedHandle) Delete(_ context.Context, id journal.FileID) (journal.Vers
 
 func (h playedHandle) Settle(id journal.FileID, v journal.Version) {
 	h.p.must(h.p.j.Settle(h.tag, id, v))
+}
+
+func (h playedHandle) DropOlder(_ context.Context, id journal.FileID, e journal.Extent, below journal.Version) (err error) {
+	if e.Len == 0 {
+		return journal.ErrZeroLength
+	}
+	if e.Off < 0 {
+		return journal.ErrInvalidExtent
+	}
+	if rerr := h.p.refuse(id, h.tag); rerr != nil {
+		return rerr
+	}
+	h.p.must(h.p.j.DropOlder(h.tag, id, e, below, nil))
+	return nil
 }
 
 // Reserve grants every ask of something the version limit leaves versions for.

@@ -23,6 +23,7 @@ type (
 	Change         = core.Change
 	LossEvent      = core.LossEvent
 	LossReason     = core.LossReason
+	OwedReason     = core.OwedReason
 	SyncMark       = core.SyncMark
 	SegmentRange   = core.SegmentRange
 )
@@ -34,6 +35,15 @@ const (
 	LossFailedWindow = core.LossFailedWindow
 	LossSuperseded   = core.LossSuperseded
 	LossAcknowledged = core.LossAcknowledged
+)
+
+// The owed reasons; see OwedReason.
+const (
+	OwedReasonNone     = core.OwedReasonNone
+	OwedReasonHold     = core.OwedReasonHold
+	OwedReasonEnding   = core.OwedReasonEnding
+	OwedReasonHeadroom = core.OwedReasonHeadroom
+	OwedReasonNotDone  = core.OwedReasonNotDone
 )
 
 // NewFileID returns the FileID of the file whose identifier is id. It is the

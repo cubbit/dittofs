@@ -581,3 +581,56 @@ func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
 	// reached that event.
 	d.dir.setClaimEvent(piece{dropped, ev.Extent}, d, published.SeqNum)
 }
+
+// RecordSuperseded appends and syncs the superseded loss record of a piece an
+// earlier, refused Lose left unrecorded: the reconcile's first step, the only
+// writer the piece is left to (RFC 1 section 3.3 — "the unrecorded piece is
+// the reconcile's to write"). The refused call took the piece and published
+// its event, so a plain Lose of it answers the zero event and appends
+// nothing: the piece is already named. This call appends the record the
+// refusal owed, with the same admission the refused call drew on and the
+// same registration every landed loss record takes, and answers the sync's
+// error — a refusal (the read-only gate, a headroom spent again) with the
+// piece still unrecorded, for the next step to take again.
+//
+// decision: the retry bypasses the piece-take rather than releasing the
+// piece back to it, for the take's dedup is what keeps a second publication
+// off the ring: the refused call already published the loss's event, so the
+// retry owes the record alone, and a release would let any later Lose
+// publish the same loss twice. Overturned by a caller that publishes here,
+// which must then release the piece to keep the take's own take-over rules.
+func (d *Durability) RecordSuperseded(ctx context.Context, l Loss) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d.streams.Load() == nil {
+		return fmt.Errorf("durability: the layer is not started: %w", core.ErrClosed)
+	}
+	if recErr := d.refuse(); recErr != nil {
+		return recErr
+	}
+	var settle func(placed core.SegmentID)
+	if d.lossAdmit != nil {
+		var err error
+		if settle, err = d.lossAdmit(l.AtOpen); err != nil {
+			return err
+		}
+	}
+	at, recErr := d.appendRecord(l)
+	if settle != nil {
+		settle(at.Segment)
+	}
+	if d.afterAppend != nil {
+		d.afterAppend()
+	}
+	d.reportEmptied(nil, at)
+	if recErr != nil {
+		if errors.Is(recErr, core.ErrNoSpace) || errors.Is(recErr, core.ErrClosed) ||
+			errors.Is(recErr, segment.ErrStreamStopped) || errors.Is(recErr, segment.ErrStreamClosed) {
+			d.log.Debug("a superseded loss record was not appended", "file", l.File, "seq", l.Seq, "err", recErr)
+		} else {
+			d.log.Error("a superseded loss record was not appended", "file", l.File, "seq", l.Seq, "err", recErr)
+		}
+	}
+	return recErr
+}

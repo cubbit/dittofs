@@ -2605,12 +2605,18 @@ func TestPoolHoldTakenStandsInTheHeadroom(t *testing.T) {
 // HeadroomShort until the pool has made it again. No other class serves
 // the draw, and a class holding neither makes the spare refusal.
 func TestPoolTakeReconcileFallsBackToTheHeadroom(t *testing.T) {
-	_, set, _, p := poolOf(t, segment.Targets{Content: 1, Headroom: 1, Reserve: 1, Reconcile: 1}, noMax, 0, nil)
+	seam, set, _, p := poolOf(t, segment.Targets{Content: 1, Headroom: 1, Reserve: 1, Reconcile: 1}, noMax, 0, nil)
 	p.Start()
 	defer p.Stop()
 	awaitCounters(t, "every class at its target", p, func(c segment.PoolCounters) bool {
 		return c.Spares == 1 && c.HeadroomBytes == segCap && c.RepackReserveBytes == segCap && c.ReconcileBytes == segCap
 	})
+
+	// The create hold arms before the draws, with the pool idle at its
+	// target: unheld, the refill the first draw kicks can remake the
+	// reconcile spare before the second draw, which then takes it and borrows
+	// nothing, or remake the borrowed headroom spare before the count is read.
+	held := seam.Hold(t, "create", "*")
 
 	// The class's own spare first: the take answers it and no headroom is
 	// borrowed.
@@ -2643,6 +2649,7 @@ func TestPoolTakeReconcileFallsBackToTheHeadroom(t *testing.T) {
 	if got := p.Counters().HeadroomSparesShort; got < 1 {
 		t.Fatalf("the headroom fallback borrowed nothing: HeadroomShort = %d, want at least 1", got)
 	}
+	held.Release()
 	awaitCounters(t, "the reconcile spare remade", p, func(c segment.PoolCounters) bool {
 		return c.ReconcileBytes == segCap
 	})

@@ -118,6 +118,16 @@ const (
 	// for the journal's goroutines to stop moving, so the sync its timer runs
 	// for records no Sync covered happens at this step.
 	OpAdvance
+	// OpDropOlder drops the held content of the step's extent strictly
+	// below the version Pick scales the highest version issued to, as the
+	// engine's metadata reconcile does: durable, markerless, never yielded
+	// by Since (RFC 1 section 3.3).
+	OpDropOlder
+	// OpReconciled runs the journal's own Reconciled. This alphabet counts
+	// no range — its crashes lose unsynced writes only, so no mark or seal
+	// proves a lost byte — so the journal owes nothing and the call must
+	// answer nil, changing nothing.
+	OpReconciled
 
 	opEnd
 )
@@ -130,6 +140,7 @@ var opNames = [...]string{
 	OpDraw: "draw", OpSetVersionLimit: "set_version_limit", OpMarksRecorded: "marks_recorded",
 	OpSince: "since", OpExtents: "extents", OpFiles: "files", OpDirtyFiles: "dirty_files",
 	OpFailWindow: "fail_window", OpTornWrite: "torn_write", OpAdvance: "advance",
+	OpDropOlder: "drop_older", OpReconciled: "reconciled",
 }
 
 func (o Op) String() string {

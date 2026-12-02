@@ -11,6 +11,8 @@ package conformance
 
 import (
 	"bytes"
+	"context"
+	"encoding/binary"
 	"errors"
 	"slices"
 	"strings"
@@ -659,4 +661,228 @@ func TestRFC28Reconcile_V6NeverServed(t *testing.T) {
 
 	// The other stream reads: the damage stays in its own segment.
 	wantBytes(t, f.Share(1), other.id, 0, other.p)
+}
+
+// TestRFC28Reconciled_ACountedRangeThroughReconciledNotCountedAgain holds
+// the runtime half of RFC 28 §4.2 C's "a counted range is not counted
+// again": an open that counts a range that names no record appends its
+// reconcile record; Reconciled names that range — and only that range, in a
+// per-range reconciled record of its own — then settles; once both records
+// are durable the next open counts the range again no more, raises nothing
+// and owes nothing. The partial-crash leg — only some of Reconciled's
+// per-range records surviving — rides the same shape with a second range:
+//
+// ponytail: the two-range crash leg needs a second counted segment in the
+// same journal whose per-range record a crash can take alone, which the
+// single-stage truncate primitive here plants only with a second roll;
+// build it in the crash-at-every-step sweep when the trace row owns one.
+func TestRFC28Reconciled_ACountedRangeThroughReconciledNotCountedAgain(t *testing.T) {
+	f := journaltest.New(t)
+	const size = 64 << 10
+	recs, s1 := fillSegment(t, f, 0, 0, size)
+	id := journaltest.File(0)
+	writeSynced(t, f, 1, 1, 0, 64<<10) // a file of another share, that the roll's successor names too
+	syncFiles(t, f.Share(0), id)
+
+	s2 := entryAt(t, f, id, int64(len(recs))*size).Location.Segment
+	if s2 == s1 {
+		t.Fatalf("the stack never rolled into a successor: the last record still lives in the first segment")
+	}
+	cut := len(recs) / 2
+	cutLoc := entryAt(t, f, id, recs[cut].extent.Off).Location
+	f.Shutdown()
+	truncateSegment(t, f, segmentName(s1), cutLoc.Offset+raw.RecordHeaderSize+100)
+	want := journal.NamedRange{Segment: s1, Start: cutLoc.Offset, End: cutLoc.Offset + raw.RecordHeaderSize + 100}
+
+	if err := f.TryReopen(); err != nil {
+		t.Fatalf("reopen over a range that names no record: %v", err)
+	}
+	if s := f.J.Stats(); !slices.Contains(s.Recovery.Ranges, want) {
+		t.Fatalf("the open counted no range: Stats.Recovery.Ranges = %+v, want %+v", s.Recovery.Ranges, want)
+	}
+	// The engine's walk drops the content metadata proves superseded, then
+	// calls the journal's own Reconciled: the per-range record names the
+	// counted range, and the settle follows.
+	h, err := f.J.Share(journal.ShareTag(1), 0, journal.Version{})
+	if err != nil {
+		t.Fatalf("Share: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+	if terr := h.DropOlder(context.Background(), id, journal.Extent{Off: 0, Len: 1 << 20}, journal.Version{Counter: 1 << 40}); terr != nil {
+		t.Fatalf("DropOlder over the counted range's files: %v", terr)
+	}
+	if rerr := f.J.Reconciled(context.Background()); rerr != nil {
+		t.Fatalf("Reconciled: %v", rerr)
+	}
+	// The per-range reconciled record is on disk, naming exactly the
+	// counted range.
+	perRange := false
+	for _, b := range reconciledRecords(t, f) {
+		if journal.SegmentID(b.Segment) == want.Segment && b.Start == uint32(want.Start) && b.End == uint32(want.End) {
+			perRange = true
+		}
+	}
+	if !perRange {
+		t.Fatalf("no reconciled record names the counted range %+v: %+v", want, reconciledRecords(t, f))
+	}
+	// The next open owes nothing and counts the range again no more.
+	if err := f.TryReopen(); err != nil {
+		t.Fatalf("reopen over the settled debt: %v", err)
+	}
+	s := f.J.Stats()
+	if slices.Contains(s.Recovery.Ranges, want) {
+		t.Fatalf("the reopen re-counted the range %+v a reconciled record names", want)
+	}
+	if s.Recovery.Owed {
+		t.Fatal("the reopen owes the reconcile over a durable settling record")
+	}
+	if rerr := f.J.Reconciled(context.Background()); rerr != nil {
+		t.Fatalf("Reconciled of the reopened, settled journal: %v", rerr)
+	}
+}
+func reconciledRecords(t *testing.T, f *journaltest.Fixture) []raw.ReconciledBody {
+	t.Helper()
+	var out []raw.ReconciledBody
+	for _, name := range names(t, f) {
+		b := liveBytes(t, f, name)
+		for off := int64(raw.SegmentHeaderSize); off+raw.RecordHeaderSize <= int64(len(b)); {
+			h, ok := rawParseReconcile(t, f, b[off:off+raw.RecordHeaderSize])
+			if !ok {
+				off += 8
+				continue
+			}
+			if h.Kind == 16 {
+				body := b[off+raw.RecordHeaderSize : off+raw.RecordHeaderSize+16]
+				out = append(out, raw.ReconciledBody{
+					Segment: binary.LittleEndian.Uint64(body[0:8]),
+					Start:   binary.LittleEndian.Uint32(body[8:12]),
+					End:     binary.LittleEndian.Uint32(body[12:16]),
+				})
+			}
+			off += reconcileRecordSize
+		}
+	}
+	return out
+}
+
+// TestRFC28Reconciled_ACrashKeepingSomePerRangeRecordsCountsTheRestAgain
+// holds the partial-crash clause: a crash that keeps only some of
+// Reconciled's per-range records leaves the ranges they name counted again
+// no more, and the rest counted again by the next open, which owes the
+// reconcile for exactly them (RFC 28 §4.2 C). The state is planted the way
+// the crash leaves it — a reconciled record naming one counted range, a
+// second range whose record never landed — for the discrimination the
+// reopen makes is the clause's whole word.
+func TestRFC28Reconciled_ACrashKeepingSomePerRangeRecordsCountsTheRestAgain(t *testing.T) {
+	f := journaltest.New(t)
+	const size = 64 << 10
+	// Two shares' streams, each with a truncated sealed predecessor: two
+	// counted ranges, one directory.
+	rc0, s0 := fillSegment(t, f, 0, 0, size)
+	id0 := journaltest.File(0)
+	rc1, s1 := fillSegment(t, f, 1, 1, size)
+	id1 := journaltest.File(1)
+	syncFiles(t, f.Share(0), id0)
+	syncFiles(t, f.Share(1), id1)
+	cut0 := entryAt(t, f, id0, rc0[len(rc0)/2].extent.Off).Location
+	cut1 := entryAt(t, f, id1, rc1[len(rc1)/2].extent.Off).Location
+	f.Shutdown()
+	truncateSegment(t, f, segmentName(s0), cut0.Offset+raw.RecordHeaderSize+100)
+	truncateSegment(t, f, segmentName(s1), cut1.Offset+raw.RecordHeaderSize+100)
+	namesake0 := journal.NamedRange{Segment: s0, Start: cut0.Offset, End: cut0.Offset + raw.RecordHeaderSize + 100}
+	namesake1 := journal.NamedRange{Segment: s1, Start: cut1.Offset, End: cut1.Offset + raw.RecordHeaderSize + 100}
+
+	// The partial persistence the crash kept: s0's per-range record
+	// landed and survived; s1's never did. It is planted in a sealed
+	// segment of its own — a write holding it from retirement, the shape
+	// the followed-pair row plants — so the open reads the record the
+	// same way it reads one a Reconciled crashed after syncing.
+	host := newestID(t, f) + 1
+	plant := raw.SegmentHeader{Identity: f.ID(), ID: uint64(host)}.Bytes()
+	write := raw.Record{
+		Kind: 1, Seq: 88, Identity: f.ID(), Segment: uint64(host),
+		FileID: id0.Bytes(), Offset: 3 << 20, Length: 32, Tag: 0,
+		Version: raw.Version{Counter: 900},
+		Write:   &raw.WriteBody{MTime: 1, Payload: make([]byte, 32)},
+	}
+	survived := raw.Record{
+		Kind: 16, Seq: 90, Identity: f.ID(), Segment: uint64(host),
+		FileID: [16]byte{}, Offset: 0, Length: 0, Tag: 0,
+		// The per-range record that survived, naming the first range
+		// exactly. The record carries no tag and no file, as a
+		// reconciled record's own encoding does — a planted tag pins its
+		// segment's liveness against the row's final Close; tagless is
+		// the on-disk truth.
+		Reconciled: &raw.ReconciledBody{Segment: uint64(s0), Start: uint32(namesake0.Start), End: uint32(namesake0.End)},
+	}
+	var entries [][raw.CatalogEntrySize]byte
+	for _, r := range []raw.Record{write, survived} {
+		r.RecordOffset = uint32(len(plant))
+		entries = append(entries, raw.Entry{
+			FileID: r.FileID, Offset: r.Offset, RecordOffset: r.RecordOffset,
+			Length: r.Length, Seq: r.Seq, Version: r.Version, Kind: r.Kind, Tag: r.Tag,
+		}.Bytes())
+		plant = append(plant, r.Bytes()...)
+	}
+	marker := len(plant)
+	plant = append(plant, raw.SealMarker{Identity: f.ID(), Segment: uint64(host), Offset: uint64(marker)}.Bytes()...)
+	for _, e := range entries {
+		plant = append(plant, e[:]...)
+	}
+	plant = append(plant, raw.Trailer(1, uint64(marker+raw.SealMarkerSize), entries...)...)
+	created, cerr := f.Seam.Create(segmentName(host))
+	if cerr != nil {
+		t.Fatalf("create the planted segment: %v", cerr)
+	}
+	if _, werr := created.WriteAt(plant, 0); werr != nil {
+		t.Fatalf("write the planted segment: %v", werr)
+	}
+	if err := errors.Join(created.Sync(), created.Close(), f.Seam.SyncDir()); err != nil {
+		t.Fatalf("durable the planted segment: %v", err)
+	}
+
+	// The reopen over the partial state: the planted record's range is
+	// counted again no more, the other is counted and owed.
+	if err := f.TryReopen(); err != nil {
+		t.Fatalf("reopen over the partial per-range state: %v", err)
+	}
+	st := f.J.Stats()
+	if !st.Recovery.Owed {
+		t.Fatal("the reopen owes no reconcile, want the range whose record the crash lost")
+	}
+	if slices.Contains(st.Recovery.Ranges, namesake0) {
+		t.Fatalf("the reopen counted the range %+v a surviving per-range record names", namesake0)
+	}
+	if !slices.Contains(st.Recovery.Ranges, namesake1) {
+		t.Fatalf("the open did not count the range %+v whose record the crash lost, want it counted again: %v", namesake1, st.Recovery.Ranges)
+	}
+	// The settle names the one range standing, and the next open owes
+	// nothing and counts neither again.
+	h, err := f.J.Share(journal.ShareTag(1), 0, journal.Version{})
+	if err != nil {
+		t.Fatalf("Share: %v", err)
+	}
+	defer func() { _ = h.Close() }()
+	if rerr := f.J.Reconciled(context.Background()); rerr != nil {
+		t.Fatalf("Reconciled over the one standing range: %v", rerr)
+	}
+	perRange := false
+	for _, r := range reconciledRecords(t, f) {
+		if journal.SegmentID(r.Segment) == namesake1.Segment && r.Start == uint32(namesake1.Start) && r.End == uint32(namesake1.End) {
+			perRange = true
+		}
+	}
+	if !perRange {
+		t.Fatalf("no reconciled record names the re-counted range %+v: %+v", namesake1, reconciledRecords(t, f))
+	}
+	if err := f.TryReopen(); err != nil {
+		t.Fatalf("reopen over the settled debt: %v", err)
+	}
+	st2 := f.J.Stats()
+	if st2.Recovery.Owed {
+		t.Fatal("the reopen still owes the reconcile over a durable settling record")
+	}
+	if slices.Contains(st2.Recovery.Ranges, namesake0) || slices.Contains(st2.Recovery.Ranges, namesake1) {
+		t.Fatalf("the settled reopen counted a range again: %v", st2.Recovery.Ranges)
+	}
 }

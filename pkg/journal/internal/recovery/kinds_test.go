@@ -1179,7 +1179,7 @@ func TestRunKeepsAConfinedTwinFromSubtractingItsEqualDrop(t *testing.T) {
 // of rule 6 over the forgets: a forget the failed list covers covers
 // nothing itself, so a loss of its tag below its seq keeps its whole
 // withhold — the named record withholds by the loss — and a hold of the
-// tag below the forget refuses the open again, for no rule covers it. With
+// tag below the forget folds its mark again, for no rule covers it. With
 // the covered forget covered by a whole loss name the answer is the same
 // round: the forget loses its cover of the loss somewhere else, and the
 // loss finds its own effect again.
@@ -1209,7 +1209,7 @@ func TestRunDoesNotLetACoveredForgetCoverAnything(t *testing.T) {
 			t.Errorf("State.Kinds.Forgets got %+v, want none: a covered forget holds no effect anywhere", got)
 		}
 	})
-	t.Run("a hold of the tag refuses the open again", func(t *testing.T) {
+	t.Run("a hold of the tag folds its mark again", func(t *testing.T) {
 		r := newRig(t)
 		r.writeFormat()
 		r.plantSeg(1, buildSeg(1,
@@ -1221,8 +1221,12 @@ func TestRunDoesNotLetACoveredForgetCoverAnything(t *testing.T) {
 			forgetRec(7, 10),
 		))
 
-		if _, err := r.asideRun([]core.Seq{10}); !errors.Is(err, core.ErrNotImplemented) {
-			t.Fatalf("Run over a hold below a covered forget got err %v, want ErrNotImplemented: the covered forget covers nothing, so no rule covers the hold", err)
+		st, err := r.asideRun([]core.Seq{10})
+		if err != nil {
+			t.Fatalf("Run over a hold below a covered forget got err %v, want none: the covered forget covers nothing, so the hold folds", err)
+		}
+		if len(st.Kinds.Holds) != 1 || st.Kinds.Holds[0].Seq != 7 {
+			t.Errorf("State.Kinds.Holds got %+v, want the one mark of the hold the covered forget does not cover", st.Kinds.Holds)
 		}
 	})
 }
@@ -1501,85 +1505,116 @@ func TestRunCollectsForgetsByTheirGreatestSeq(t *testing.T) {
 	}
 }
 
-// TestRunRefusesAVerifiedHoldKindRecord holds the refusal: a hold, unhold
-// or stamp record that verifies — its header on the scan and its body read
-// whole here — and that no drop covers fails the open with
-// ErrNotImplemented naming its kind and its segment, whatever the failed
-// list the deps carry would have withheld. The boundary row plants the hold
-// at the seq just past a forget of its own tag — the first seq the forget
-// does not cover — and the refusal stands: a forget comparison that took one
-// seq too many would cover it, and the open would serve past a hold the
-// record on disk does cover.
-func TestRunRefusesAVerifiedHoldKindRecord(t *testing.T) {
+// TestRunFoldsAVerifiedHoldKindRecord holds the fold: a hold record that
+// verifies — its header on the scan and its body read whole here — and that
+// no drop covers raises the file's live mark for the cut its body names, at
+// the version its header says existence had committed up to, and the open
+// succeeds. An unhold of the same cut above it releases the mark; a stamp
+// prunes nothing. The boundary row plants the hold at the seq just past a
+// forget of its own tag — the first seq the forget does not cover — and the
+// mark stands: a forget comparison that took one seq too many would cover
+// it, and the open would serve past a hold the record on disk does cover.
+func TestRunFoldsAVerifiedHoldKindRecord(t *testing.T) {
+	kindsFile := func(n byte) [16]byte { var f [16]byte; f[0] = n; return f }
 	for _, tc := range []struct {
-		// name labels the subtest; kind is the record's own kind, the word
-		// the refusal names it by.
 		name string
-		kind string
-		rec  raw.Record
-		// with plants extra records beside the write of segment 1.
-		with []raw.Record
+		recs []raw.Record
+		want []OpenHold
 	}{
-		{"hold", "hold", rec(11, func(rc *raw.Record) {
-			rc.Offset, rc.Length = 0, 0
-			rc.Cut = &raw.CutBody{Cut: 3}
-		}), nil},
-		{"unhold", "unhold", rec(12, func(rc *raw.Record) {
-			rc.FileID = [16]byte{}
-			rc.Version = raw.Version{}
-			rc.Offset, rc.Length = 0, 0
-			rc.Cut = &raw.CutBody{Cut: 4}
-		}), nil},
-		{"stamp", "stamp", rec(13, func(rc *raw.Record) {
-			rc.Offset, rc.Length = 0, 0
-			rc.Cut = &raw.CutBody{Cut: 5}
-		}), nil},
-		{"hold past a forget", "hold", rec(11, func(rc *raw.Record) { // the seq just past the forget
-			rc.Seq = 31
-			rc.Offset, rc.Length = 0, 0
-			rc.Cut = &raw.CutBody{Cut: 3}
-		}), []raw.Record{forgetRec(7, 30)}},
+		{"a hold raises its file's mark", []raw.Record{
+			rec(11, func(rc *raw.Record) {
+				rc.FileID = kindsFile(1)
+				rc.Version = raw.Version{Counter: 40}
+				rc.Tag = 7
+				rc.Offset, rc.Length = 0, 0
+				rc.Cut = &raw.CutBody{Cut: 3}
+			}),
+		}, []OpenHold{{File: core.NewFileID(kindsFile(1)), Tag: 7, Cut: 3, Version: core.Version{Counter: 40}, Seq: 100}}},
+		{"an unhold releases the mark", []raw.Record{
+			rec(11, func(rc *raw.Record) {
+				rc.FileID = kindsFile(1)
+				rc.Version = raw.Version{Counter: 40}
+				rc.Tag = 7
+				rc.Offset, rc.Length = 0, 0
+				rc.Cut = &raw.CutBody{Cut: 3}
+			}),
+			rec(12, func(rc *raw.Record) { // unhold: no file, no version, no extent
+				rc.Seq = 101
+				rc.Tag = 7
+				rc.Cut = &raw.CutBody{Cut: 3}
+				rc.FileID = [16]byte{}
+				rc.Version = raw.Version{}
+				rc.Offset, rc.Length = 0, 0
+			}),
+		}, nil},
+		{"a stamp prunes nothing", []raw.Record{
+			rec(11, func(rc *raw.Record) {
+				rc.FileID = kindsFile(1)
+				rc.Version = raw.Version{Counter: 40}
+				rc.Tag = 7
+				rc.Offset, rc.Length = 0, 0
+				rc.Cut = &raw.CutBody{Cut: 3}
+			}),
+			rec(13, func(rc *raw.Record) { // stamp: through = version, cut 3
+				rc.FileID = kindsFile(1)
+				rc.Version = raw.Version{Counter: 30}
+				rc.Tag = 7
+				rc.Offset, rc.Length = 0, 0
+				rc.Cut = &raw.CutBody{Cut: 3}
+			}),
+		}, []OpenHold{{File: core.NewFileID(kindsFile(1)), Tag: 7, Cut: 3, Version: core.Version{Counter: 40}, Seq: 100}}},
+		{"a hold past a forget keeps its mark", []raw.Record{
+			forgetRec(7, 30),
+			rec(11, func(rc *raw.Record) { // the seq just past the forget
+				rc.FileID = kindsFile(1)
+				rc.Seq = 31
+				rc.Version = raw.Version{Counter: 40}
+				rc.Tag = 7
+				rc.Offset, rc.Length = 0, 0
+				rc.Cut = &raw.CutBody{Cut: 3}
+			}),
+		}, []OpenHold{{File: core.NewFileID(kindsFile(1)), Tag: 7, Cut: 3, Version: core.Version{Counter: 40}, Seq: 31}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
 			r.writeFormat()
-			r.plantSeg(1, buildSeg(1, append([]raw.Record{rec(1, func(rc *raw.Record) {
-				rc.Offset, rc.Length = 0, 16
-				rc.Write = &raw.WriteBody{MTime: 1, Payload: make([]byte, 16)}
-			})}, tc.with...)...))
-			// A loss the open would publish: the refusal below must publish
-			// nothing, for the open serves nothing and the piece it would
-			// take belongs to the retry.
-			r.plantSeg(3, buildSeg(3, plantLossRec(kindsFile(3), 1, 99, 9, 0x100, 16, 1<<8)))
-			r.plantSeg(2, buildSeg(2, tc.rec))
+			r.plantSeg(1, buildSeg(1, tc.recs...))
 
 			st, err := r.asideRun(nil)
-			if !errors.Is(err, core.ErrNotImplemented) {
-				t.Fatalf("Run over a %s record got err %v, want one matching %v", tc.name, err, core.ErrNotImplemented)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
 			}
-
-			if !strings.Contains(err.Error(), tc.kind) {
-				t.Errorf("Run: the refusal %q names no %s, the record's own kind", err, tc.kind)
+			if got, want := st.Kinds.Holds, tc.want; len(got) != len(want) {
+				t.Fatalf("Run: State.Kinds.Holds holds %+v, want %+v", got, want)
+			} else if len(want) > 0 && got[0] != want[0] {
+				t.Errorf("Run: State.Kinds.Holds[0] got %+v, want %+v", got[0], want[0])
 			}
-			if !strings.Contains(err.Error(), "segment 2") {
-				t.Errorf("Run: the refusal %q names no segment 2, the record's own segment", err)
+			// Every effective hold and unhold registered live once per copy.
+			wantLive := 0
+			for _, rr := range tc.recs {
+				if format.Kind(rr.Kind) == format.KindHold || format.Kind(rr.Kind) == format.KindUnhold {
+					wantLive++
+				}
 			}
-			if len(st.Kinds.Losses) != 0 {
-				t.Errorf("Run: a refused open collected %d losses, want none: the open serves nothing", len(st.Kinds.Losses))
+			if len(st.Kinds.HoldRecs) != wantLive {
+				t.Errorf("Run: State.Kinds.HoldRecs holds %d registrations, want %d: one per effective hold and unhold", len(st.Kinds.HoldRecs), wantLive)
 			}
 		})
 	}
 }
 
-// TestRunCoveredHoldKindRecordsDoNotRefuse holds the covered half of the
+// TestRunCoveredHoldKindRecordsHoldNoMarks holds the covered half of the
 // aside rule: a hold that another rule on the same disk already drops — a
 // loss record naming its seq, a forget of its own tag above it, the failed
-// list the deps answer — never refuses the open, and a Run with such
-// records succeeding is the whole assertion.
-func TestRunCoveredHoldKindRecordsDoNotRefuse(t *testing.T) {
+// list the deps answer — raises no mark, and a Run over it succeeds with
+// State.Kinds.Holds empty.
+func TestRunCoveredHoldKindRecordsHoldNoMarks(t *testing.T) {
 	hold := func(seq uint64) raw.Record {
 		return rec(11, func(rc *raw.Record) {
 			rc.Seq = seq
+			rc.FileID = [16]byte{1}
+			rc.Version = raw.Version{Counter: 40}
+			rc.Tag = 7
 			rc.Offset, rc.Length = 0, 0
 			rc.Cut = &raw.CutBody{Cut: 3}
 		})
@@ -1592,6 +1627,7 @@ func TestRunCoveredHoldKindRecordsDoNotRefuse(t *testing.T) {
 		{"its seq named by an unsynced loss", nil, []raw.Record{
 			hold(3),
 			rec(10, func(rc *raw.Record) { // the loss naming the hold, unsynced
+				rc.FileID = [16]byte{1}
 				rc.Offset, rc.Length = 0, 64
 				rc.Seq = 4
 				rc.Version = raw.Version{Counter: 201}
@@ -1609,8 +1645,15 @@ func TestRunCoveredHoldKindRecordsDoNotRefuse(t *testing.T) {
 			r.writeFormat()
 			r.plantSeg(1, buildSeg(1, tc.recs...))
 
-			if _, err := r.asideRun(tc.failed); err != nil {
-				t.Errorf("Run over a covered hold got err %v, want none: another rule already drops the record", err)
+			st, err := r.asideRun(tc.failed)
+			if err != nil {
+				t.Fatalf("Run over a covered hold got err %v, want none: another rule already drops the record", err)
+			}
+			if len(st.Kinds.Holds) != 0 {
+				t.Errorf("Run: a covered hold raised %d marks, want none: the record's rule dropped it", len(st.Kinds.Holds))
+			}
+			if len(st.Kinds.HoldRecs) != 0 {
+				t.Errorf("Run: a covered hold registered %d records live, want none: the record's rule dropped it", len(st.Kinds.HoldRecs))
 			}
 		})
 	}
@@ -1859,5 +1902,148 @@ func TestVerifyContentBodyHoldsAReadItCannotComplete(t *testing.T) {
 	}
 	if held := rd.Held(); len(held) != 1 || held[0] != want {
 		t.Errorf("the held unread records are %+v, want exactly %+v", held, want)
+	}
+}
+
+// TestRunRetainsUnderAHoldMarkTheLiftWouldDrop holds the retained-extent
+// fold: a write superseding an older one retains, at the rebuild, only the
+// pieces a live hold mark covers — the bytes a snapshot still needs (RFC 1
+// §3.11, RFC 28 §3.1) — and the mark's coverage is by version, the version
+// the hold record's header says existence had committed up to. The same
+// directory rebuilt through the catalogue and by forced scan retains the
+// same set, the sources-agree rule the row pins.
+func TestRunRetainsUnderAHoldMarkTheLiftWouldDrop(t *testing.T) {
+	// The file's own holder, so the writes and the hold name one file.
+	own := func(k func(rc *raw.Record)) raw.Record { return rec(1, k) }
+	file := kindsFile(1)
+
+	newCase := func(hold func(nil_ []raw.Record) []raw.Record) []raw.Record {
+		base := []raw.Record{
+			// v3 over [0, 16) — the content the mark covers whole — then
+			// v5 over [0, 16), which supersedes it while the mark keeps it.
+			func() raw.Record {
+				w := own(func(rc *raw.Record) {
+					rc.Seq, rc.Version = 20, raw.Version{Counter: 3}
+					rc.Offset, rc.Length = 0, 16
+					rc.Write = &raw.WriteBody{MTime: 1, Payload: make([]byte, 16)}
+				})
+				return w
+			}(),
+			func() raw.Record {
+				w := own(func(rc *raw.Record) {
+					rc.Seq, rc.Version = 30, raw.Version{Counter: 5}
+					rc.Offset, rc.Length = 0, 16
+					rc.Write = &raw.WriteBody{MTime: 1, Payload: make([]byte, 16)}
+				})
+				return w
+			}(),
+		}
+		if hold == nil {
+			return base
+		}
+		return append(hold(nil), base...)
+	}
+
+	holdAt := func(seq, committed uint64) raw.Record {
+		return own(func(rc *raw.Record) {
+			rc.Kind = 11
+			rc.Seq = seq
+			rc.Version = raw.Version{Counter: committed}
+			rc.Offset, rc.Length = 0, 0
+			rc.Cut = &raw.CutBody{Cut: 3}
+		})
+	}
+
+	hold := []raw.Record{holdAt(25, 10)}
+	with := newCase(func(_ []raw.Record) []raw.Record { return hold })
+	without := newCase(nil)
+	for _, tc := range []struct {
+		name       string
+		recs       []raw.Record
+		wantKept   int   // the retained pieces after the open
+		wantHeldAt int64 // the offset of the piece the mark keeps, -1 for none
+	}{
+		{"the mark keeps the superseded piece", with, 1, 0},
+		{"no hold at all drops it", without, 0, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The two rebuild sources must agree on the retained set: the
+			// same directory rebuilt by catalog and by forced scan holds
+			// the same mark-kept pieces, whichever pass folded them.
+			run := func(forceScan bool) []index.Retained {
+				r := newRig(t)
+				r.writeFormat()
+				// A sealed, catalogued segment over the row's records —
+				// its footer naming each one — beside an unsealed
+				// successor naming it, so the catalog route serves the
+				// sealed one and a forced scan reads it by walk.
+				b := buildSeg(1, tc.recs...)
+				var ents []format.CatalogEntry
+				for _, rc := range tc.recs {
+					ents = append(ents, format.CatalogEntry{
+						File:         file,
+						Extent:       core.Extent{Off: int64(rc.Offset), Len: int64(rc.Length)},
+						RecordOffset: 0, // unused by rawEntries below: the offsets come from the record slots
+						Seq:          core.Seq(rc.Seq),
+						Version:      core.Version{Counter: rc.Version.Counter},
+						Kind:         format.Kind(rc.Kind),
+						Tag:          core.ShareTag(rc.Tag),
+					})
+				}
+				// The entries' real record offsets walk the planted slots.
+				ents[0].RecordOffset = format.SegmentHeaderSize
+				for i := 1; i < len(ents); i++ {
+					prev := ents[i-1]
+					ents[i].RecordOffset = prev.RecordOffset + format.RecordHeader{
+						Kind: prev.Kind, Extent: core.Extent{Off: prev.Extent.Off, Len: prev.Extent.Len},
+					}.Size()
+				}
+				b = appendSealed(b, 1, ents)
+				r.plantSeg(1, b)
+				b2 := raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes()
+				r.plantSeg(2, b2)
+				d := r.runDeps()
+				d.rebuildForceScan = forceScan
+				st, err := Run(context.Background(), d, core.Version{}, journalID, nil)
+				if err != nil {
+					t.Fatalf("Run (forceScan %v): %v", forceScan, err)
+				}
+				return st.Rebuilt.Index.Retained(file)
+			}
+			if a, b := run(false), run(true); !slices.Equal(a, b) {
+				t.Fatalf("the rebuild sources disagree on the retained set:\n by catalog  %+v\n by scan     %+v", a, b)
+			}
+
+			r := newRig(t)
+			r.writeFormat()
+			// One sealed, catalogued segment and a successor naming it, so
+			// the two sources agree row holds. The successor is empty of
+			// records, so the fold reads the sealed one's either way.
+			sealed := buildSeg(1, tc.recs...)
+			r.plantSeg(1, sealed)
+			r.plantSeg(2, buildSeg(2))
+
+			st, err := r.asideRun(nil)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			got := st.Rebuilt.Index.Retained(file)
+			if len(got) != tc.wantKept {
+				t.Fatalf("Run: the rebuilt retained set holds %+v, want %d pieces", got, tc.wantKept)
+			}
+			if tc.wantKept > 0 {
+				p := got[0]
+				if p.Extent.Off != tc.wantHeldAt || p.Version.Counter != 3 {
+					t.Errorf("Run: the kept piece got %+v, want the v3 piece at offset %d", p, tc.wantHeldAt)
+				}
+				if p.By.Counter != 5 {
+					t.Errorf("Run: the kept piece's superseder got v%d, want v5", p.By.Counter)
+				}
+			}
+			// The held set serves the newer version alone.
+			if h, ok := st.Rebuilt.Index.Lookup(file, 0); !ok || h.Version.Counter != 5 {
+				t.Errorf("Run: Lookup at 0 got %+v (ok %v), want the v5 write held", h, ok)
+			}
+		})
 	}
 }

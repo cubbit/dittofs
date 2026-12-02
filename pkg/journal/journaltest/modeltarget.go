@@ -246,6 +246,10 @@ func (x *fixtureTarget) View(i int) model.View {
 	return v
 }
 
+func (x *fixtureTarget) Reconciled(ctx context.Context) error {
+	return x.f.J.Reconciled(ctx)
+}
+
 func (x *fixtureTarget) Repack(ctx context.Context) error {
 	x.countSealed()
 	freed, err := x.f.J.Repack(ctx, 2*ModelSegmentCap, journal.RepackScope{})
@@ -636,6 +640,11 @@ func (h spareRetry) Deallocate(ctx context.Context, id journal.FileID, e journal
 	h.saw(id)
 	err = h.retry(func() error { v, err = h.Handle.Deallocate(ctx, id, e); return err })
 	return v, err
+}
+
+func (h spareRetry) DropOlder(ctx context.Context, id journal.FileID, e journal.Extent, below journal.Version) (err error) {
+	h.saw(id)
+	return h.retry(func() error { return h.Handle.DropOlder(ctx, id, e, below) })
 }
 
 func (h spareRetry) Delete(ctx context.Context, id journal.FileID) (v journal.Version, err error) {

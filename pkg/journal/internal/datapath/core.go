@@ -283,6 +283,7 @@ type Core struct {
 	repack        *reclaim.Pass       // the repack pass, over the same pieces the worker serves
 	openPayload   bool                // the set carried the open registration Continue asks the credential of
 	unread        *unread.Set         // the records no read returned, kept for the per-segment rows
+	reconcile     reconcileState      // the metadata reconcile's debt: unrecorded pieces, counted ranges, the owed flag
 	sealer        *segment.IdleSealer // the idle sealer; nil when Deps.IdleSealBytes is zero
 
 	held, dirty, retained atomic.Int64

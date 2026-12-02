@@ -431,6 +431,34 @@ func (m *Model) Forget(tag shareTag) []fileID {
 	return dropped
 }
 
+// DropOlder applies a DropOlder through share tag, to which the journal
+// answered err: the held content of e strictly below below stops being held,
+// durable and markerless, and Since never yields it — no client wrote it away,
+// metadata holds newer content under it (RFC 1 section 3.3). The call draws
+// no version and settles nothing, so the model applies it as a durable cut
+// record below below alone.
+func (m *Model) DropOlder(tag shareTag, id fileID, e extent, below version, err error) error {
+	if cancelled(err) {
+		return m.known("drop older", id)
+	}
+	f, proceed, mis := m.enter("drop older", tag, id, err)
+	switch {
+	case mis != nil:
+		return mis
+	case errors.Is(err, journal.ErrOtherShare):
+		return nil
+	case e.Len == 0 && errors.Is(err, journal.ErrZeroLength):
+		return nil
+	case e.Len == 0:
+		return m.mismatch("drop older", id, "accepted a zero-length extent")
+	case !proceed:
+		return unexpected(m, "drop older", id, err)
+	}
+	f = m.claim(f, tag, id)
+	m.append(f, &record{kind: kindSuperseded, ext: e, ver: below, durable: true})
+	return nil
+}
+
 // Settle applies the caller's statement that metadata has recorded every
 // removal of file id at or below v: their markers are dropped. Settling is not
 // persisted, so a crash brings the markers back. The journal's Settle returns

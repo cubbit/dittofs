@@ -526,7 +526,11 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		// the recovery's own pass folded the state: an open whose counted
 		// range appended its record owes the reconcile that record keeps,
 		// so the figures are read again past the append — the record's
-		// debt is the journal's own from this open on.
+		// debt is the journal's own from this open on. The core carries it:
+		// the settle's steps read the owed flag and the counted ranges the
+		// same open handed, and Stats reports the debt however it moves
+		// while the journal runs.
+		c.SetReconcileOwed(st.Kinds.Owed, st.Tails.Ranges)
 		found.reporting = st.Reporting()
 		if cfg.SparesReady != nil {
 			cfg.SparesReady(c)
