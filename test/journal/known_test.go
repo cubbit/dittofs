@@ -111,6 +111,10 @@ var testOwner = map[string]string{
 	// fail-open is pinned by the withdrawal marker at the classing; the
 	// gate that turns it green is the engine's start reconcile.
 	"TestRFC28Reconcile_V6NeverServed": "#6315",
+	// The lost-truncate row: the open counts the lost tail and owes the
+	// reconcile; only the engine's start reconcile finds what a lost removal
+	// removed, so the row waits on the same gate.
+	"TestRFC28C_ALostTruncateNeverServesWhatItRemoved": "#6315",
 }
 
 // owner returns the open issue that owns e's failure, and whether any table

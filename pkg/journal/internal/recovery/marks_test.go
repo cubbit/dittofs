@@ -1,14 +1,8 @@
 package recovery
 
 import (
-	"bytes"
 	"context"
-	"errors"
-	"fmt"
-	"maps"
-	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -42,10 +36,11 @@ func marksSlotSeg(id core.SegmentID) (seg []byte, slotAt, slotEnd, endR int64) {
 
 // TestMarksThroughProvesBelowIt plants the torn slot a mark's Through covers,
 // in a segment whose catalog does not verify: nothing on the segment names
-// the record that sat in the slot, so the open refuses on the range whole,
-// with ErrOpenRefused naming the segment and the range — a mark is the
-// caller's durable record that its stream synced through it, and cutting the
-// range as a torn tail would cut a record the sync acknowledged.
+// the record that sat in the slot, so the open counts the slot as a range
+// that names no record — owed its reconcile, the segment reported damaged —
+// and serves, never cutting the range as a torn tail: a mark is the caller's
+// durable record that its stream synced through it, so no cut lands below
+// the Through.
 func TestMarksThroughProvesBelowIt(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
@@ -53,24 +48,22 @@ func TestMarksThroughProvesBelowIt(t *testing.T) {
 	seg, slotAt, slotEnd, endR := marksSlotSeg(id)
 	seg = append(seg, make([]byte, testCap-int64(len(seg)))...)
 	r.plantSeg(id, seg)
-	removes := r.seam.Calls(kit.OpRemove)
 
-	_, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID,
-		[]core.SyncMark{{Stream: 1, Segment: uint64(id), Through: endR, Offset: endR, Sequence: 200}})
+	st := runWithMarks(t, r, []core.SyncMark{{Stream: 1, Segment: uint64(id), Through: endR, Offset: endR, Sequence: 200}})
 
-	if !errors.Is(err, core.ErrOpenRefused) {
-		t.Fatalf("marks: the slot below a mark's Through answered err %v, want ErrOpenRefused refusing the range", err)
+	if got, want := st.Tails.Ranges, []core.NamedRange{{Segment: id, Start: slotAt, End: slotEnd}}; !slices.Equal(got, want) {
+		t.Fatalf("marks: the slot below a mark's Through counted ranges %+v, want the slot's own %+v", got, want)
 	}
-	name := fmt.Sprintf("segment %d", id)
-	if !strings.Contains(err.Error(), name) {
-		t.Errorf("marks: the refusal %q does not name %s, the mark's segment", err.Error(), name)
+	if !slices.Contains(st.Tails.Damaged, id) {
+		t.Errorf("marks: Damaged got %v, want segment %d: a counted range damages its segment", st.Tails.Damaged, id)
 	}
-	rng := fmt.Sprintf("[%d,%d)", slotAt, slotEnd)
-	if !strings.Contains(err.Error(), rng) {
-		t.Errorf("marks: the refusal %q does not name the range %s the mark proves synced", err.Error(), rng)
+	for _, f := range st.Tails.Fates {
+		if f.ID == id && f.Offset != 0 && f.Offset < endR {
+			t.Errorf("marks: segment %d is cut at %d, below the mark's Through %d: a cut there seals a synced record away", id, f.Offset, endR)
+		}
 	}
-	if got, want := r.seam.Calls(kit.OpRemove), removes; got != want {
-		t.Errorf("marks: the refused open removed something, got %d removes, want %d, the count before the run", got, want)
+	if got := int64(len(r.fileBytes(format.SegmentName(id)))); got < endR {
+		t.Errorf("marks: segment %d holds %d bytes after the open, want at least the mark's Through %d", id, got, endR)
 	}
 }
 
@@ -397,16 +390,15 @@ func lostTailMark(id core.SegmentID, seq uint64, endC int64) []core.SyncMark {
 	return []core.SyncMark{{Stream: 1, Segment: uint64(id), Through: endC, Offset: endC, Sequence: seq}}
 }
 
-// TestLostTailRefusesTheOpen plants the durable shape of a device that
+// TestLostTailCountsItsRange plants the durable shape of a device that
 // acknowledged a sync and then lost the last record it covered: the segment's
 // file ends at A, the record the sync proved, while the mark — the caller's
 // durable record of the sync — names C past A's end, with C's number and its
-// end. No copy of C verifies anywhere, so the open refuses with
-// ErrOpenRefused naming the mark's segment, its Offset and its Sequence —
-// a lost tail must never be read as a torn tail — and the refusal writes
-// nothing: the bytes the directory held are the bytes it keeps, and the run
-// answers no state at all.
-func TestLostTailRefusesTheOpen(t *testing.T) {
+// end. No copy of C verifies anywhere, so the lost tail is never read as a
+// torn tail: the open counts the mark's own range, from the end of the
+// segment's last verifying record to the mark's Offset, as a range that names
+// no record — owed its reconcile, the segment reported damaged — and serves.
+func TestLostTailCountsItsRange(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
 	id := core.SegmentID(2)
@@ -417,58 +409,14 @@ func TestLostTailRefusesTheOpen(t *testing.T) {
 	if int64(len(r.fileBytes(name))) != endA {
 		t.Fatalf("fixture: the lost tail's file holds %d bytes, want %d: the device held A and lost C", len(r.fileBytes(name)), endA)
 	}
-	wantListing := slices.Clone(r.listing())
-	segBytes := r.fileBytes(name)
-	removes := r.seam.Calls(kit.OpRemove)
-	writes := r.seam.Calls(kit.OpWrite)
-	dirSyncs := r.seam.Calls(kit.OpSyncDir)
 
-	st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, lostTailMark(id, 200, endC))
+	st := runWithMarks(t, r, lostTailMark(id, 200, endC))
 
-	if !errors.Is(err, core.ErrOpenRefused) {
-		t.Fatalf("the lost tail answered err %v, want ErrOpenRefused refusing the open", err)
+	if got, want := st.Tails.Ranges, []core.NamedRange{{Segment: id, Start: endA, End: endC}}; !slices.Equal(got, want) {
+		t.Fatalf("the lost tail counted ranges %+v, want the mark's range %+v", got, want)
 	}
-	for _, want := range [3]string{
-		fmt.Sprintf("segment %d", id),
-		fmt.Sprintf("sequence %d", 200),
-		fmt.Sprintf("ending at %d", endC),
-	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal %q does not name %s, the mark's own fact", err.Error(), want)
-		}
-	}
-	if !slices.Equal(r.listing(), wantListing) {
-		t.Errorf("the refused open changed the directory %v, want the names it held %v", r.listing(), wantListing)
-	}
-	if got := r.fileBytes(name); !slices.Equal(got, segBytes) {
-		t.Errorf("the refused open changed the lost segment's bytes, got %x, want %x the bytes it held", got, segBytes)
-	}
-	if got, want := r.seam.Calls(kit.OpRemove), removes; got != want {
-		t.Errorf("the refused open removed something, got %d removes, want %d, the count before the run", got, want)
-	}
-	if got, want := r.seam.Calls(kit.OpWrite), writes; got != want {
-		t.Errorf("the refused open wrote something, got %d writes, want %d, the count before the run", got, want)
-	}
-	if got, want := r.seam.Calls(kit.OpSyncDir), dirSyncs; got != want {
-		t.Errorf("the refused open synced the directory, got %d syncs, want %d, the count before the run", got, want)
-	}
-	if !reflect.DeepEqual(st, State{}) {
-		t.Errorf("the refused open returned state %+v, want the zero State: a refusal serves nothing", st)
-	}
-	// The refusal carries the loss it counted: the lost tail is the mark's
-	// own range, from the end of the segment's last verifying record to the
-	// mark's Offset, folded into the refused answer's figures so the caller
-	// counts the loss and owes its reconcile while the journal stays
-	// closed — the refusal stands until the recording side composes.
-	var ro *core.RefusedOpen
-	if !errors.As(err, &ro) {
-		t.Fatalf("the refusal %v carries no figures: a lost tail counts its range before refusing", err)
-	}
-	if len(ro.Ranges) != 1 {
-		t.Fatalf("the refused open counted %d ranges, want the lost tail's one: %+v", len(ro.Ranges), ro.Ranges)
-	}
-	if got, want := ro.Ranges[0], (core.NamedRange{Segment: id, Start: endA, End: endC}); got != want {
-		t.Errorf("the counted lost tail = %+v, want the mark's range %+v", got, want)
+	if !slices.Contains(st.Tails.Damaged, id) {
+		t.Errorf("Damaged got %v, want segment %d: a counted lost tail damages its segment", st.Tails.Damaged, id)
 	}
 }
 
@@ -503,69 +451,20 @@ func TestLostTailWithCachedCopyReappends(t *testing.T) {
 	}
 }
 
-// TestLostTailRefusedRetriesBurnNothing runs the refused open three times in a
-// row over the same directory, an interrupted recycle planted beside the lost
-// tail — a candidate whose dirty header and trailer slots the spares phase
-// would zero and sync were it ever to run before the refusal — and compares
-// the directory after each run: every name, every file's bytes and the count
-// of the segment files are what they were before the first, so each refused
-// retry burned nothing: no spare was taken, zeroed or unlinked on any retry,
-// for the check runs before the open's first writing phase.
-func TestLostTailRefusedRetriesBurnNothing(t *testing.T) {
-	r := newRig(t)
-	r.writeFormat()
-	id := core.SegmentID(2)
-	endA := endAfter(seqSyncedRec(199, 0x4100, 0))
-	r.plantSeg(id, buildSeg(id, seqSyncedRec(199, 0x4100, endA)))
-	endC := endA + int64(len(seqSyncedRec(200, 0x8100, endA).Bytes()))
-	plantInterruptedRecycle(r, core.SegmentID(5), core.SegmentID(9))
-	marks := lostTailMark(id, 200, endC)
-	before := r.snapshot()
-	segsOf := func() int {
-		n := 0
-		for _, name := range r.listing() {
-			if kind, _ := format.ClassifyName(name); kind == format.NameSegment {
-				n++
-			}
-		}
-		return n
-	}
-	segCount := segsOf()
-
-	for open := 1; open <= 3; open++ {
-		_, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, marks)
-
-		if !errors.Is(err, core.ErrOpenRefused) {
-			t.Fatalf("refused open %d answered err %v, want ErrOpenRefused: every retry meets the same loss", open, err)
-		}
-		got := r.snapshot()
-		if !maps.EqualFunc(got, before, bytes.Equal) {
-			t.Errorf("refused open %d changed the directory: got the files %v, want the bytes the first open found", open, slices.Sorted(maps.Keys(got)))
-		}
-		if count := segsOf(); count != segCount {
-			t.Errorf("refused open %d left %d segment files, want %d, the count before the first: no retry takes, zeroes or unlinks a spare", open, count, segCount)
-		}
-	}
-}
-
-// TestATornTruncateBelowItsMarkRefusesTheOpen plants the silent tear of a
+// TestATornTruncateBelowItsMarkOwesTheReconcile plants the silent tear of a
 // crash over an acknowledged truncate: the removal record — the segment's
 // last, and body-less, so its whole fact sits in its header — torn so only
 // its first 16 bytes reach the device, while the caller's mark, the durable
 // record of the sync that acknowledged the truncate, covers the record's
 // whole slot. No later record's synced-through crosses the slot, so without
-// the mark the classing reads the torn slot as a crash's torn tail: it cuts
-// it, the removal marker disappears with it, and the bytes the truncate
-// dropped serve again as held. The mark is the one proof the slot held a
-// synced record, so its bytes are a range that names no record below the
-// mark's Through, and the open refuses with ErrOpenRefused naming the range
-// — writing nothing, for the check runs before any writing phase. The
-// refusal is held up by two checks: the lost-tail check behind the raise
-// would refuse this fixture too, its mark naming the same record with no
-// verifying copy anywhere, so ErrOpenRefused alone proves neither. The
-// message checks below pin the marked-range check as the one that answered,
-// and are the only thing that fails if it stops refusing.
-func TestATornTruncateBelowItsMarkRefusesTheOpen(t *testing.T) {
+// the mark the classing reads the torn slot as a crash's torn tail and cuts
+// it. The mark is the one proof the slot held a synced record, so its bytes
+// are a range that names no record below the mark's Through: the open counts
+// it once — the lost tail behind it is the same loss — owes the reconcile and
+// serves, the slot's bytes kept below the cut. What the truncate dropped
+// serving again is the journal's exposure until the engine's start gates on
+// the reconcile, which the conformance suite's own row holds red.
+func TestATornTruncateBelowItsMarkOwesTheReconcile(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
 	id := core.SegmentID(2)
@@ -584,56 +483,17 @@ func TestATornTruncateBelowItsMarkRefusesTheOpen(t *testing.T) {
 	if got := int64(len(r.fileBytes(name))); got != endA+16 {
 		t.Fatalf("fixture: the torn segment's file holds %d bytes, want %d: the device held A and the tear's 16-byte head", got, endA+16)
 	}
-	wantListing := slices.Clone(r.listing())
-	segBytes := r.fileBytes(name)
-	removes := r.seam.Calls(kit.OpRemove)
-	writes := r.seam.Calls(kit.OpWrite)
-	dirSyncs := r.seam.Calls(kit.OpSyncDir)
 
-	st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, lostTailMark(id, 200, endR))
+	st := runWithMarks(t, r, lostTailMark(id, 200, endR))
 
-	if !errors.Is(err, core.ErrOpenRefused) {
-		t.Fatalf("the torn truncate answered err %v, want ErrOpenRefused refusing the open: the truncation must never serve as undone", err)
+	if got, want := st.Tails.Ranges, []core.NamedRange{{Segment: id, Start: endA, End: endA + 16}}; !slices.Equal(got, want) {
+		t.Fatalf("the torn truncate counted ranges %+v, want the torn slot's bounds %+v alone", got, want)
 	}
-	for _, want := range [3]string{
-		fmt.Sprintf("segment %d", id),
-		fmt.Sprintf("at [%d,%d)", endA, endA+16),
-		"below a mark's Through that names no record",
-	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal %q does not name %s, the mark's own fact", err.Error(), want)
-		}
+	if !slices.Contains(st.Tails.Damaged, id) {
+		t.Errorf("Damaged got %v, want segment %d: the counted slot damages its segment", st.Tails.Damaged, id)
 	}
-	if !slices.Equal(r.listing(), wantListing) {
-		t.Errorf("the refused open changed the directory %v, want the names it held %v", r.listing(), wantListing)
-	}
-	if got := r.fileBytes(name); !slices.Equal(got, segBytes) {
-		t.Errorf("the refused open changed the torn segment's bytes, got %x, want %x the bytes it held", got, segBytes)
-	}
-	if got, want := r.seam.Calls(kit.OpRemove), removes; got != want {
-		t.Errorf("the refused open removed something, got %d removes, want %d, the count before the run", got, want)
-	}
-	if got, want := r.seam.Calls(kit.OpWrite), writes; got != want {
-		t.Errorf("the refused open wrote something, got %d writes, want %d, the count before the run", got, want)
-	}
-	if got, want := r.seam.Calls(kit.OpSyncDir), dirSyncs; got != want {
-		t.Errorf("the refused open synced the directory, got %d syncs, want %d, the count before the run", got, want)
-	}
-	if !reflect.DeepEqual(st, State{}) {
-		t.Errorf("the refused open returned state %+v, want the zero State: a refusal serves nothing", st)
-	}
-	// The mark's range, counted before the refusal: the torn truncate's
-	// slot is the range the mark proves whole, in the refused answer's
-	// figures while the refusal stands.
-	var ro *core.RefusedOpen
-	if !errors.As(err, &ro) {
-		t.Fatalf("the refusal %v carries no figures: a marked range counts itself before refusing", err)
-	}
-	if len(ro.Ranges) != 1 {
-		t.Fatalf("the refused open counted %d ranges, want the marked range's one: %+v", len(ro.Ranges), ro.Ranges)
-	}
-	if got, want := ro.Ranges[0], (core.NamedRange{Segment: id, Start: endA, End: endA + 16}); got != want {
-		t.Errorf("the counted marked range = %+v, want the torn slot's bounds %+v", got, want)
+	if got := int64(len(r.fileBytes(name))); got < endA+16 {
+		t.Errorf("the torn segment holds %d bytes after the open, want the slot's %d kept: no cut below the mark's Through", got, endA+16)
 	}
 }
 
@@ -698,9 +558,9 @@ func TestLostTailWithACopyElsewhereBesideATornTail(t *testing.T) {
 // the reviewer's: a lost tail on the marked segment, and across it the mark's
 // sequence number surviving only as the rotted kept run of a copy a synced
 // superseded loss partly dropped — the record feeds nothing, so the open
-// refuses over the mark as over any lost tail, and no confined copy of the
-// number raises the map.
-func TestLostTailOverAConfinedCopyRefuses(t *testing.T) {
+// counts the mark's tail as lost as over any lost tail, and no confined copy
+// of the number raises the map.
+func TestLostTailOverAConfinedCopyIsLost(t *testing.T) {
 	// planted builds the shape over a fresh directory: the marked segment,
 	// ended at its synced A with the mark naming C past its end, and C's
 	// only copy anywhere — a write of sequence 200 whose synced superseded
@@ -721,25 +581,13 @@ func TestLostTailOverAConfinedCopyRefuses(t *testing.T) {
 		return r, id, endC, file
 	}
 
-	t.Run("the confined copy answers nowhere, the open refuses", func(t *testing.T) {
+	t.Run("the confined copy answers nowhere, the tail is counted", func(t *testing.T) {
 		r, id, endC, _ := planted(t)
 
-		st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, lostTailMark(id, 200, endC))
+		st := runWithMarks(t, r, lostTailMark(id, 200, endC))
 
-		if !errors.Is(err, core.ErrOpenRefused) {
-			t.Fatalf("the lost tail over a confined copy answered err %v, want ErrOpenRefused: a record the open itself read and found rotten verifies nowhere", err)
-		}
-		for _, want := range [3]string{
-			fmt.Sprintf("segment %d", id),
-			fmt.Sprintf("sequence %d", 200),
-			fmt.Sprintf("ending at %d", endC),
-		} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("the refusal %q does not name %s, the mark's own fact", err.Error(), want)
-			}
-		}
-		if !reflect.DeepEqual(st, State{}) {
-			t.Errorf("the refused open returned state %+v, want the zero State: a refusal serves nothing", st)
+		if !slices.ContainsFunc(st.Tails.Ranges, func(rg core.NamedRange) bool { return rg.Segment == id && rg.End == endC }) {
+			t.Fatalf("the lost tail over a confined copy counted ranges %+v, want the mark's range in segment %d ending at %d: a record the open itself read and found rotten verifies nowhere", st.Tails.Ranges, id, endC)
 		}
 	})
 
@@ -771,10 +619,10 @@ func TestLostTailOverAConfinedCopyRefuses(t *testing.T) {
 // payload and it fails: below the mark's Through that is never a crash's
 // tear — it is corruption the mark names, a synced corrupt drop with its
 // segment ended, never a torn tail whose cut would seal a synced record away.
-// The legs split by the one fact that decides the open: no copy of C
-// anywhere refuses the open naming the mark's own facts, and C whole in
-// another segment — the copy that serves in the rotted one's place — lets
-// the open proceed over the corruption it reports.
+// The legs split by the one fact that decides the loss: no copy of C
+// anywhere counts the mark's tail as lost beside the synced drop, and C whole
+// in another segment — the copy that serves in the rotted one's place —
+// leaves nothing lost, the open proceeding over the corruption it reports.
 func TestASyncedRecordTheDeviceRotBelowThrough(t *testing.T) {
 	// rottedTail plants the probe over a fresh directory, plus — where twin —
 	// a second segment holding C's copy whole, and answers the rig, the
@@ -798,39 +646,19 @@ func TestASyncedRecordTheDeviceRotBelowThrough(t *testing.T) {
 		return r, id, endA, endC
 	}
 
-	t.Run("no copy anywhere refuses the open", func(t *testing.T) {
-		r, id, _, endC := rottedTail(t, false)
-		name := format.SegmentName(id)
-		segBytes := r.fileBytes(name)
-		removes := r.seam.Calls(kit.OpRemove)
-		writes := r.seam.Calls(kit.OpWrite)
+	t.Run("no copy anywhere drops it as a synced loss and counts the tail", func(t *testing.T) {
+		r, id, endA, endC := rottedTail(t, false)
 
-		st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, lostTailMark(id, 200, endC))
+		st := runWithMarks(t, r, lostTailMark(id, 200, endC))
 
-		if !errors.Is(err, core.ErrOpenRefused) {
-			t.Fatalf("the synced record the device rotted answered err %v, want ErrOpenRefused refusing the open: a synced record is never a torn tail", err)
+		if got := st.Tails.Corrupt; len(got) != 1 ||
+			got[0].Segment != id || got[0].Drop.Header.Seq != 200 || !got[0].Drop.Synced {
+			t.Errorf("Corrupt got %+v, want the one synced corrupt drop of sequence 200 in segment %d: a synced record is never a torn tail", got, id)
 		}
-		for _, want := range [3]string{
-			fmt.Sprintf("segment %d", id),
-			fmt.Sprintf("sequence %d", 200),
-			fmt.Sprintf("ending at %d", endC),
-		} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("the refusal %q does not name %s, the mark's own fact", err.Error(), want)
-			}
+		if got, want := st.Tails.Ranges, []core.NamedRange{{Segment: id, Start: endA, End: endC}}; !slices.Equal(got, want) {
+			t.Errorf("the rotted record's tail counted ranges %+v, want the mark's range %+v", got, want)
 		}
-		if !reflect.DeepEqual(st, State{}) {
-			t.Errorf("the refused open returned state %+v, want the zero State: a refusal serves nothing", st)
-		}
-		if got := r.fileBytes(name); !slices.Equal(got, segBytes) {
-			t.Errorf("the refused open changed the marked segment's bytes, got %x, want %x the bytes it held", got, segBytes)
-		}
-		if got, want := r.seam.Calls(kit.OpRemove), removes; got != want {
-			t.Errorf("the refused open removed something, got %d removes, want %d, the count before the run", got, want)
-		}
-		if got, want := r.seam.Calls(kit.OpWrite), writes; got != want {
-			t.Errorf("the refused open wrote something, got %d writes, want %d, the count before the run", got, want)
-		}
+		wantFate(t, st, id, fateEnded, endC)
 	})
 
 	t.Run("a copy elsewhere proceeds and reports the corruption", func(t *testing.T) {
@@ -944,16 +772,16 @@ func TestASyncedCorruptCopyStaysUnraisedAcrossTheSecondPass(t *testing.T) {
 		}
 	})
 
-	t.Run("no copy anywhere still refuses over the re-fed record", func(t *testing.T) {
+	t.Run("no copy anywhere still counts the tail over the re-fed record", func(t *testing.T) {
 		r, id, endC := planted(t, false)
 
-		st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, lostTailMark(id, 200, endC))
+		st := runWithMarks(t, r, lostTailMark(id, 200, endC))
 
-		if !errors.Is(err, core.ErrOpenRefused) {
-			t.Fatalf("the synced record the device rotted beside a torn tail answered err %v, want ErrOpenRefused refusing the open: a rotted copy re-fed by the second pass verifies nowhere", err)
+		if got := st.Kinds.MarkedOnDisk[200]; got != 0 {
+			t.Errorf("the marks' map holds %d copies of sequence 200 over the second pass, want none: a rotted copy re-fed by the pass verifies nowhere", got)
 		}
-		if !reflect.DeepEqual(st, State{}) {
-			t.Errorf("the refused open returned state %+v, want the zero State: a refusal serves nothing", st)
+		if !slices.ContainsFunc(st.Tails.Ranges, func(rg core.NamedRange) bool { return rg.Segment == id && rg.End == endC }) {
+			t.Errorf("the lost tail beside a torn tail counted ranges %+v, want the mark's range in segment %d ending at %d", st.Tails.Ranges, id, endC)
 		}
 	})
 }

@@ -228,9 +228,11 @@ func namesIdentity(fs storage.FS, id JournalID) bool {
 // Open requires WithClock. Without it, Open fails with ErrNoClock and opens
 // nothing.
 //
-// A recovery that cannot be answered over the directory as it stands — a
-// lost synced tail, a range or a record it cannot feed — fails with
-// ErrOpenRefused, leaving the directory for the next open, which answers the
+// A lost synced tail a mark proves, and a range below a mark's Through that
+// names no record, do not refuse the open: each is counted as a range that
+// names no record, so the opened journal owes the metadata reconcile
+// (Stats.Recovery). A recovery that cannot be answered over the directory as
+// it stands — a record it cannot copy or feed — fails with ErrOpenRefused, leaving the directory for the next open, which answers the
 // same until the directory or the settings change. Bytes no bounded read
 // completed fail with an UnreadableRangesError, matched by ErrUnreadable.
 //
