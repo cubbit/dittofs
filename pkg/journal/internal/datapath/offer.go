@@ -429,6 +429,23 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 	// pieces that touch. A piece short of what remains of the budget is
 	// taken as the part of it the budget still covers.
 	//
+	// decision: the walks take held pieces by contiguity, but the served
+	// placements they build can still overlap: a held offloaded piece over a
+	// retained dirty range of the same file answers both a neighbour walk
+	// (its offloaded bit is set) and the dirty candidates (the retained set
+	// holds pieces overlapping held extents), so the neighbour taken beside
+	// a dirty extent can cover the dirty placement's own bytes. Nothing is
+	// re-tiled here: the reader serves both placements' bytes identically,
+	// the report's intersection scans every placement that starts before a
+	// report's end rather than one per range, and a report naming only the
+	// overlapped bytes answers touched and marks the dirty part — accepting
+	// rather than forbidding the shape keeps the freeze (a caller that
+	// widens needs the bytes) at the cost of a rare duplicated placement in
+	// the served set. Overturned by a neighbour walk that reads the
+	// retained set for the pieces it takes, which would keep the placements
+	// disjoint at the cost of skipping a neighbour whose bytes a retained
+	// range reuses.
+	//
 	// A neighbour is frozen like the dirty bytes (RFC 1 s3.3), so the
 	// segment holding it is pinned like one: it counts against the call's
 	// bounds with the offer's own extents, because the bounds count pins and
@@ -857,16 +874,16 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	marks = mergeMarks(marks)
 	kept := marks[:0]
 	for i := range marks {
-		e, ok := c.index.MarkedNot(id, marks[i].e, marks[i].v)
-		if ok {
-			kept = append(kept, reportMark{e: e, v: marks[i].v})
+		if !c.index.MarksNothing(id, marks[i].e, marks[i].v) {
+			kept = append(kept, marks[i])
 		}
 	}
 	if len(kept) == 0 {
-		// Everything the report names is marked already, by an earlier
-		// report of this pass: nothing draws and nothing appends. The
-		// record of a mark is the mark's alone, so a repeat report that
-		// appended anyway would spend headroom its bits never return.
+		// Every mark the report makes would move no byte: an earlier report
+		// of this pass marked its whole range, or a removal emptied it.
+		// Nothing draws and nothing appends — the record of a mark is the
+		// mark's alone, and a repeat report that appended anyway would spend
+		// headroom its bits never return.
 		return nil
 	}
 	marks = kept
@@ -937,8 +954,10 @@ func mergeMarks(marks []reportMark) []reportMark {
 // record to append, and a read-only journal with its own refusal; both leave
 // the bits to be set in memory alone, as the report's rule reads — the
 // journal can turn read-only between the admission and this append too, an
-// overlap two calls cannot fence, and that refusal (the append's own, since
-// no append can run again) also answers the in-memory path. The record is
+// overlaps two calls cannot fence: a write failing EROFS on a call the
+// storage wrap observes turns the journal, and the stopped stream the same
+// failure leaves answers its own error, so a failed append whose journal is
+// now read-only also answers the in-memory path. The record is
 // registered with the liveness tracker at its placement, so a repack carries
 // it forward while it decides the bit of a held or retained extent, and
 // counts in its share's used bytes like any header-only record. A refused or
@@ -970,12 +989,14 @@ func (c *Core) appendOffloaded(oc *offloadCall, id core.FileID, m reportMark) er
 	}, format.RecordBody{})
 	if err != nil {
 		c.headroom.Refund(draw)
-		if errors.Is(err, core.ErrJournalReadOnly) {
-			// The journal turned read-only while this marking was running:
-			// the same in-memory path, so one report that straddles the
-			// transition marks like one that came after it, rather than
-			// failing having marked nothing. The draw refunds like any
-			// append's failure, and no later append runs to be refused.
+		if c.ReadOnlyRefusal() != nil {
+			// The journal turned read-only while this marking was running —
+			// the failed write met the EROFS the storage wrap observes, or
+			// the stream stopped under the same failure, whose error is not
+			// the read-only sentinel — so the same in-memory path follows:
+			// one report that straddles the transition marks like one that
+			// came after it, rather than failing having marked nothing. No
+			// later append runs; each of them is refused at its admission.
 			return nil
 		}
 		return err
@@ -1017,10 +1038,10 @@ type reportMark struct {
 // read, not the search, whose one descent a check budgets beside the walk
 // at the log2 of the offer.
 //
-// A dirty placement and a widened neighbour may overlap — see the
-// decision on the widen walk below — so a walked range can hold several
-// placements and the scan takes every one that starts before the report's
-// end: correctness does not rest on disjointness, only the tightness of
+// A dirty placement and a widened neighbour may overlap — the widen walk's
+// own decision names how — so a walked range can hold several placements
+// and the scan takes every one that starts before the report's end:
+// correctness does not rest on disjointness, only the tightness of
 // visited does. A placement whose record did not verify is passed over as
 // unoffered: no byte of it was ever served, and no report may mark it.
 func intersected(served []offerPlacement, offloaded []core.Extent) (marks []reportMark, visited uint64, err error) {

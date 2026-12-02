@@ -34,21 +34,27 @@ func (ix *Index) MarkOffered(id core.FileID, e core.Extent, oldest, newest core.
 	return hd, m.marked, err
 }
 
-// MarkedNot answers the part of e a mark at version v is left to move:
-// the bytes the index does not already hold marked at a version at or below
-// v, and false where it holds none. It is the offload report's repeat guard:
-// the offer is frozen, so a second report of an extent an earlier report of
-// the same pass marked still intersects it, and the record a mark would
-// append answers what it will mark — never the block a repeat report names,
-// whose record would spend headroom its bits never return. One call costs a
-// lookup plus the pieces the mark itself covers, O(log n) over a file
-// holding n, and no entry is created for a file the index holds none of.
-func (ix *Index) MarkedNot(id core.FileID, e core.Extent, v core.Version) (core.Extent, bool) {
-	var r core.Extent
+// MarksNothing answers whether a mark of e at version v would move no byte:
+// no held or retained piece intersecting e is unmarked at a version at or
+// below v, and a file the index holds no piece of answers true — a mark
+// there flips nothing (a removal during the offer emptied it). It is the
+// report's guard against a record for no mark: the offer is frozen, so a
+// repeat report of an extent an earlier report of the same pass marked — in
+// whole or in part, or with the list overlapping itself — still intersects
+// it, and a report naming an extent a removal emptied still intersects its
+// frozen placements. A mark the answer drops appends nothing; one it keeps
+// stays whole, and the marking flips only the bytes it actually would —
+// never a clip, which lost the unmarked bytes above an already-marked
+// prefix. One call costs a visit of the pieces the mark covers, O(log n + k)
+// over a file holding n, and creates no entry for a file the index holds
+// none of, answering true for it.
+func (ix *Index) MarksNothing(id core.FileID, e core.Extent, v core.Version) bool {
+	whole := true
 	_ = ix.fs.note(id, func(f *file) error {
-		r = f.held.unmarkedOver(e, v)
-		r = f.retained.unmarkedOver(r, v)
+		if f.held.hasUnmarked(e, v) || f.retained.hasUnmarked(e, v) {
+			whole = false
+		}
 		return nil
 	})
-	return r, r.Len > 0
+	return whole
 }

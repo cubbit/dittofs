@@ -288,11 +288,13 @@ func (h *Headroom) Admit(c RecordClass) (Draw, error) {
 	// extents become evictable at once: refusing it would stall offload at
 	// the one journal state that most needs the space its releases return.
 	// The dropped record costs a redundant upload after a crash, never
-	// content, the safe direction. The comparison is at-or-below so a
-	// degenerate drawing side — one or two records, where half rounds to
-	// zero — answers its exhaustion leg here too rather than falling to
-	// the refusal below.
-	if c == Offloaded && free-h.reserve <= half {
+	// content, the safe direction. The exhaustion leg joins the comparison
+	// explicitly — free at the reserve is below half whatever the size —
+	// so a degenerate drawing side, where half rounds to zero, answers it
+	// here too rather than falling to the refusal below, and exactly half
+	// stays appendable as everywhere else: below half is the rule, and half
+	// itself is not below.
+	if c == Offloaded && (free <= h.reserve || free-h.reserve < half) {
 		h.mu.Unlock()
 		// The bits are set in memory only; no record is appended and
 		// nothing is drawn.

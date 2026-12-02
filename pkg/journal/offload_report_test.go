@@ -141,6 +141,55 @@ func extentsOfJoin(hs []Held) []Extent {
 	return out
 }
 
+// TestOffload_ReportPartialThenWiderMarksTheRest is the regression guard of
+// the review's round 2: a pass that reports a block and then a wider one
+// covering it marks everything the wider report names — the first block's
+// bytes included, then the rest — and never leaves the uploaded remainder
+// dirty. A guard that took the already-marked prefix as the whole answer
+// would mark the block alone and drop the rest silently.
+func TestOffload_ReportPartialThenWiderMarksTheRest(t *testing.T) {
+	j := newTestJournal(t)
+	withLimit(t, j)
+	h, err := j.Share(1, 0, Version{})
+	if err != nil {
+		t.Fatalf("Share: %v", err)
+	}
+	id := fileOf(1)
+	const size = 8 << 10
+	v := offloadWrite(t, h, id, 0, bytes.Repeat([]byte{'w'}, size))
+
+	before := j.Stats().Counters
+	if err := h.Offload(t.Context(), id, v, 0, 0, func(_ context.Context, _ Offer, report func([]Extent) error) error {
+		if err := report([]Extent{{Off: 0, Len: size / 2}}); err != nil {
+			return fmt.Errorf("the block report: %w", err)
+		}
+		if err := report([]Extent{{Off: 0, Len: size}}); err != nil {
+			return fmt.Errorf("the wider report over the same pass: %w", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the offload that reports a block and then a wider block: %v", err)
+	}
+
+	// The wider report marked its rest: the whole extent is marked, the
+	// counter rose by all its bytes, and a later pass offers nothing of it.
+	if got := markedRanges(t, j, id); !slices.Equal(got, []Extent{{Off: 0, Len: size}}) {
+		t.Fatalf("after the partial and wider reports the marked ranges are %+v, want the whole extent", got)
+	}
+	s := j.Stats().Counters
+	if got, want := s.MarkedBytes-before.MarkedBytes, uint64(size); got != want {
+		t.Fatalf("MarkedBytes rose by %d, want %d: the wider report marked its rest", got, want)
+	}
+	if err := h.Offload(t.Context(), id, v, 0, 0, func(_ context.Context, o Offer, _ func([]Extent) error) error {
+		if len(o.Dirty) != 0 {
+			t.Errorf("the later pass offered %+v, want nothing: the whole extent is marked", o.Dirty)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the later pass over the marked extent: %v", err)
+	}
+}
+
 // TestOffload_ReportAppendsOffloadedRecordSurvivingReopen checks the record
 // side of the marking: a report appends an offloaded record naming the extent
 // and the version it marked, and once the record is durable a reopen rebuilds
@@ -274,5 +323,79 @@ func TestOffload_ReportOfNothingMovesNothing(t *testing.T) {
 	}
 	if got, want := after.OfferedBytes-before.OfferedBytes, 2*uint64(size); got != want {
 		t.Fatalf("OfferedBytes rose by %d over the passes, want %d: only the first pass offered the extent", got, want)
+	}
+}
+
+// TestOffload_ReportBelowHalfLosesTheBitsWithACrash is RFC 1 §6's below-half
+// crash leg, which R9 carries: below half the headroom a report appends no
+// offloaded record, so its bits sit in memory alone — the extents evictable
+// at once — and a crash that ends the process loses them, the extents
+// reading dirty at the next open and offered again, a redundant upload at
+// worst.
+func TestOffload_ReportBelowHalfLosesTheBitsWithACrash(t *testing.T) {
+	f := newAssembledJournal(t)
+	// A journal held at its limit — one segment's footprint already past a
+	// small maximum — with a drawing side of twenty records, half of it ten,
+	// so eleven truncates of nothing draw it below half.
+	j, err := Open(t.Context(), f.dir, Version{}, f.id, nil, f.opts(func(s *Settings) {
+		s.MaxBytes = 6 * openSegmentCap
+		s.HeadroomRecords = 40
+	})...)
+	if err != nil {
+		t.Fatalf("Open at the limit: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := j.Close(); err != nil && !errors.Is(err, ErrClosed) {
+			t.Errorf("close the journal: %v", err)
+		}
+	})
+	withLimit(t, j)
+	h := shareOf(t, j, 1)
+	id := fileOf(9)
+	const size = 4 << 10
+	v := writeAtReady(t, h, id, 0, bytes.Repeat([]byte{'y'}, size))
+	if _, err := h.Sync(t.Context(), id); err != nil {
+		t.Fatalf("Sync of the dirty write: %v", err)
+	}
+	// The truncates of nothing draw one record each while the journal holds
+	// its limit; the first that draws proves the park, and eleven put the
+	// drawing side below half. A truncation of a file nothing holds makes
+	// its record durable and touches no content.
+	draws := j.Stats().Counters.HeadroomDraws
+	for range 12 {
+		if _, err := h.Truncate(t.Context(), id, 1<<40); err != nil {
+			t.Fatalf("the drawing truncate: %v", err)
+		}
+	}
+	if got := j.Stats().Counters.HeadroomDraws; got == draws {
+		t.Fatal("no truncation drew on the headroom: the journal is not at its limit")
+	}
+
+	// The report below half: the bits are set in memory, no record appended.
+	if err := h.Offload(t.Context(), id, v, 0, 0, func(_ context.Context, _ Offer, report func([]Extent) error) error {
+		return report([]Extent{{Off: 0, Len: size}})
+	}); err != nil {
+		t.Fatalf("Offload below half the headroom: %v", err)
+	}
+	if got := markedRanges(t, j, id); !slices.Equal(got, []Extent{{Off: 0, Len: size}}) {
+		t.Fatalf("the extent is not marked in memory below half: %+v", got)
+	}
+
+	// The process ends; the next one opens the same directory. The bits are
+	// gone — no record held them — and the extent is offered dirty again.
+	f.killJournal(t, j)
+	j2 := f.open(t)
+	withLimit(t, j2)
+	h2 := shareOf(t, j2, 1)
+	if got := heldBits(t, j2, id, Extent{Off: 0, Len: size}); slices.Equal(got, []bool{true}) {
+		t.Fatalf("after the crash the extent's offloaded bit survived without a record, want it lost: the safe direction is a redundant upload, never a silent loss")
+	}
+	if err := h2.Offload(t.Context(), id, v, 0, 0, func(_ context.Context, o Offer, _ func([]Extent) error) error {
+		if len(o.Dirty) == 0 {
+			t.Fatalf("the offer after the crash carried %v, want the crashed bits' extent dirty again", o.Dirty)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the post-crash offer: %v", err)
 	}
 }
