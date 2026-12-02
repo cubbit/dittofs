@@ -217,13 +217,12 @@ type offerFile struct {
 	oldest, newest core.Version
 	// cover is served's byte coverage as disjoint, start-sorted intervals,
 	// each naming the half-open range of placements that hold its bytes —
-	// built once, on the first report, so a report finds its span by one
+	// built once, by the assembly, so every report finds its span by one
 	// binary search over intervals whose ends are as sound as their starts.
 	// Overlapping placements — the widen walk's own decision names how —
 	// share an interval, so no placement a report's byte lies in hides
 	// behind the search.
 	cover []servedSpan
-	once  sync.Once
 }
 
 // servedSpan is one interval of the offer's coverage: the bytes [off, end)
@@ -235,29 +234,19 @@ type servedSpan struct {
 	from, to int
 }
 
-// spansOf builds the offer's coverage: one ascending pass over the served
-// placements, each long or equal-started placement overflowing into the
-// interval before it. Joined is the index run of placements holding the
-// interval's bytes: the placements are sorted by start, so the ones an
-// interval covers are a contiguous run, and each join re-reads only the
-// run the grown interval now covers — the same placements any report over
-// the interval walks — never the offer's others.
+// spansOf builds the offer's coverage: the union of the served placements,
+// which are sorted by start, in one ascending pass. A placement that starts
+// before the last interval's end joins it; any other opens a new one. The
+// placements an interval covers are therefore a contiguous run of served,
+// and the interval names that run.
 func spansOf(served []offerPlacement) []servedSpan {
 	var out []servedSpan
 	for i := range served {
 		p := &served[i]
 		off, end := p.extent.Off, p.extent.Off+p.extent.Len
 		if n := len(out); n > 0 && out[n-1].end > off {
-			// The placement overlaps the interval before it: join it and
-			// re-read the run the longer interval covers. Its lowest start
-			// is the earliest placement reaching into it; its highest index
-			// is i plus the placements not yet joined.
 			last := &out[n-1]
-			from := last.from
-			for from > 0 && served[from-1].extent.Off+served[from-1].extent.Len > last.off {
-				from--
-			}
-			*last = servedSpan{off: last.off, end: max(last.end, end), from: from, to: i + 1}
+			last.end, last.to = max(last.end, end), i+1
 			continue
 		}
 		out = append(out, servedSpan{off: off, end: end, from: i, to: i + 1})
@@ -489,15 +478,18 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 	// holds pieces overlapping held extents), so the neighbour taken beside
 	// a dirty extent can cover the dirty placement's own bytes. Nothing is
 	// re-tiled here: the reader serves both placements' bytes identically,
-	// the report's intersection scans every placement that starts before a
-	// report's end rather than one per range, and a report naming only the
-	// overlapped bytes answers touched and marks the dirty part — accepting
-	// rather than forbidding the shape keeps the freeze (a caller that
-	// widens needs the bytes) at the cost of a rare duplicated placement in
-	// the served set. Overturned by a neighbour walk that reads the
-	// retained set for the pieces it takes, which would keep the placements
-	// disjoint at the cost of skipping a neighbour whose bytes a retained
-	// range reuses.
+	// the coverage joins overlapping placements into one interval whose run
+	// a report walks, and a report naming only the overlapped bytes answers
+	// touched and marks the dirty part — accepting rather than forbidding
+	// the shape keeps the freeze (a caller that widens needs the bytes) at
+	// the cost of a rare duplicated placement in the served set. Its
+	// ceiling is the report's cost: a report inside a joined interval walks
+	// the interval's whole run, so one long neighbour over many small
+	// retained dirty pieces makes a one-piece report read every piece under
+	// it. Overturned by a neighbour walk that reads the retained set for the
+	// pieces it takes, which would keep the placements disjoint at the cost
+	// of skipping a neighbour whose bytes a retained range reuses, or by an
+	// index over a run's ends, once such an offer shows in a profile.
 	//
 	// A neighbour is frozen like the dirty bytes (RFC 1 s3.3), so the
 	// segment holding it is pinned like one: it counts against the call's
@@ -604,6 +596,7 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 	// loss it publishes is one the sync waits out and reads back once the
 	// call returns.
 	oc.verify(f)
+	f.cover = spansOf(f.served)
 
 	oc.files[id] = f
 	return f
@@ -893,8 +886,9 @@ func (oc *offloadCall) release() {
 // the reserved headroom and is not synced on write: a crash may lose it and
 // the bits with it, the safe direction, the extents offered again. Below
 // half the headroom it appends none and sets the bits in memory only, and so
-// it does on a read-only journal, over which offload goes on uploading. A
-// failed append answers its error and marks nothing.
+// it does on a read-only journal, over which offload goes on uploading — an
+// append the journal's turn to read-only fails takes that same path. Any
+// other failed append answers its error and marks nothing.
 //
 // A report may name an extent an earlier report of the same pass already
 // marked — the callback reports block by block, a list may hold overlapping
@@ -914,8 +908,16 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 		return core.ErrNotOffered // a file the call never captured
 	}
 	marks, _, err := intersected(f, offloaded)
-	if err != nil || len(marks) == 0 {
+	if err != nil {
 		return err
+	}
+	if len(marks) == 0 {
+		// Only neighbours: nothing to mark, but a report the pass outlived
+		// still answers the refusal its rule names.
+		if oc.ended.Load() {
+			return core.ErrOfferEnded
+		}
+		return nil
 	}
 	c := oc.c
 	// Marking holds the file's append domain, so the deltas of one file
@@ -947,6 +949,15 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 		// Nothing draws and nothing appends — the record of a mark is the
 		// mark's alone, and a repeat report that appended anyway would spend
 		// headroom its bits never return.
+		//
+		// decision: a mark that moves no byte appends no record, even when
+		// its bits were set below half the headroom and carry none, so a
+		// later report of the same pass does not persist them and a crash
+		// loses them (a redundant upload, the safe direction). Overturned by
+		// a caller seen retrying a below-half mark.
+		if oc.ended.Load() {
+			return core.ErrOfferEnded // a report the pass outlived
+		}
 		return nil
 	}
 	marks = kept
@@ -1128,26 +1139,28 @@ type reportMark struct {
 // placement's version.
 //
 // Where a report looks is the offer's coverage, f's spans: disjoint
-// start-sorted intervals built once over the served placements, each
-// naming the placement run that holds its bytes — overlapping neighbours
-// share an interval, so no placement a report's byte lies in hides behind
-// a search keyed on ends the slice's own start order never promised. The
-// search over the intervals is one binary descent a check budgets beside
-// the walk at the log2 of the offer; the walk reads the placement runs
-// the report's span covers, never the offer's other extents, and visited
-// counts those reads.
+// start-sorted intervals the assembly built over the served placements,
+// each naming the placement run that holds its bytes — overlapping
+// neighbours share an interval, so no placement a report's byte lies in
+// hides behind a search keyed on ends the slice's own start order never
+// promised. The search over the intervals is one binary descent, at most
+// the log2 of the offer's intervals; the walk reads the placement runs the
+// report's span covers, never the offer's other extents. visited counts
+// both: every interval the search probes and every placement the walk
+// reads.
 //
 // A placement whose record did not verify is passed over as unoffered: no
 // byte of it was ever served, and no report may mark it.
 func intersected(f *offerFile, offloaded []core.Extent) (marks []reportMark, visited uint64, err error) {
-	f.once.Do(func() { f.cover = spansOf(f.served) })
 	for _, r := range offloaded {
 		if r.Len <= 0 {
 			continue // nothing to mark: the caller's own tautology
 		}
 		end := r.Off + r.Len
-		i, _ := slices.BinarySearchFunc(f.cover, r.Off,
-			func(sp servedSpan, off int64) int { return cmp.Compare(sp.end, off) })
+		i, _ := slices.BinarySearchFunc(f.cover, r.Off, func(sp servedSpan, off int64) int {
+			visited++
+			return cmp.Compare(sp.end, off)
+		})
 		touched := false
 		for ; i < len(f.cover) && f.cover[i].off < end; i++ {
 			sp := &f.cover[i]
@@ -1198,9 +1211,9 @@ func (p *offerPins) PinnedSegments() int {
 // and one after the callback returned with ErrOfferEnded, rather than
 // returning other bytes. It returns no byte it has not verified: before any
 // byte of a record is copied out, the record's whole payload has been read
-// and verified by this read, and a record that does not verify fails the read with
-// ErrCorrupt, after the corruption rule has had its word, whatever the rule
-// decided.
+// and verified by this read, and a record that does not verify fails the
+// read with ErrCorrupt, after the corruption rule has had its word, whatever
+// the rule decided.
 type offerReader struct {
 	c      *Core
 	id     core.FileID

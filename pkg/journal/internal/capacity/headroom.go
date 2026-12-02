@@ -293,7 +293,8 @@ func (h *Headroom) Admit(c RecordClass) (Draw, error) {
 	// so a degenerate drawing side, where half rounds to zero, answers it
 	// here too rather than falling to the refusal below, and exactly half
 	// stays appendable as everywhere else: below half is the rule, and half
-	// itself is not below.
+	// itself is not below. Overturned by a workload where the redundant
+	// uploads after a crash below half show up.
 	if c == Offloaded && (free <= h.reserve || free-h.reserve < half) {
 		h.mu.Unlock()
 		// The bits are set in memory only; no record is appended and
