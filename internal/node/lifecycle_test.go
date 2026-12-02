@@ -772,9 +772,15 @@ func TestStartRunsTheOperationRunner(t *testing.T) {
 		parked()
 	}
 	api, _ := h.Node().Addrs()
-	if got := get(t, api, "/health/live"); got != (answer{http.StatusOK, "live"}) {
-		t.Errorf("liveness 61 s of runner turns after Start: got %+v, want 200 live", got)
-	}
+	// The clock moved 61 s in real milliseconds, so every other watched
+	// loop — reconcile, the status writer, the sweep — reports its idle
+	// whenever its goroutine is scheduled past the advance that woke it:
+	// a single read can land inside that window on a loaded host and see
+	// the loop a fraction over the watchdog's stall, as the merge-queue
+	// run did. Liveness holds once every loop has reported, so the
+	// condition is awaited, not read once.
+	wait(t, "liveness 61 s of runner turns after Start",
+		func() bool { return get(t, api, "/health/live") == answer{http.StatusOK, "live"} })
 	if err := h.Node().Stop(t.Context()); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
