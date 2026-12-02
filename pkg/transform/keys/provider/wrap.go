@@ -94,9 +94,41 @@ func parseStoredWrap(b []byte) (storedWrap, error) {
 type sealIn struct{ aad, key []byte }
 
 // wrap wraps each key of in under the provider's master key, through its
-// custody, returning each one's stored wrap in order.
+// custody, returning each one's stored wrap in order. A custody answering
+// another number of wraps than keys is ErrMaterialUnavailable, so no caller
+// indexes past its answer.
 func (p *Provider) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
-	return p.custody.wrap(ctx, in...)
+	wraps, err := p.custody.wrap(ctx, in...)
+	if err != nil {
+		return nil, err
+	}
+	if len(wraps) != len(in) {
+		return nil, fmt.Errorf("provider: a custody returned %d wraps for %d keys: %w", len(wraps), len(in), keys.ErrMaterialUnavailable)
+	}
+	return wraps, nil
+}
+
+// wrapOpened wraps each key of in as wrap does, then opens each wrap once
+// and requires the key it sealed, so a custody that seals but cannot open,
+// such as a key service whose primary version encrypts but does not decrypt,
+// is caught before any record holds the wrap. It costs one unwrap per key.
+func (p *Provider) wrapOpened(ctx context.Context, in ...sealIn) ([][]byte, error) {
+	wraps, err := p.wrap(ctx, in...)
+	if err != nil {
+		return nil, err
+	}
+	for i, w := range wraps {
+		got, err := p.unwrap(ctx, w, in[i].aad)
+		if err != nil {
+			return nil, fmt.Errorf("provider: a new wrap does not open: %w: %w", keys.ErrMaterialUnavailable, err)
+		}
+		same := bytes.Equal(got, in[i].key)
+		clear(got)
+		if !same {
+			return nil, fmt.Errorf("provider: a new wrap opens to another key than it sealed: %w", keys.ErrMaterialUnavailable)
+		}
+	}
+	return wraps, nil
 }
 
 // unwrap opens stored, a stored wrap of the provider's custody, with

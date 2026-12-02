@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"maps"
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -19,6 +18,7 @@ const keyLen = 32
 // retiring and retired records are served by Get like current ones.
 const (
 	stateCurrent   = "current"
+	stateRetired   = "retired" // replaced by a rotation, still served to decode what it sealed
 	stateDestroyed = "destroyed"
 )
 
@@ -55,7 +55,7 @@ type entry struct {
 // 10⁶ namespaces.
 type cache struct {
 	mu     sync.RWMutex
-	epochs map[entity.NamespaceID]uint64 // raised by each update of a namespace, so a load that began before it installs nothing
+	epochs map[entity.NamespaceID]uint64 // raised by each update of a namespace, so a load that began before it reads again
 	sets   map[entity.NamespaceID]map[slot]*entry
 
 	// updateMu orders the provider's own updates, so each one's refresh of
@@ -75,7 +75,7 @@ type cache struct {
 func (p *Provider) Open(ctx context.Context, ns entity.NamespaceID) error {
 	set, err := p.load(ctx, ns)
 	if err != nil {
-		p.misses.miss(keys.MaterialID{Namespace: ns}, false)
+		p.missUnlessCancelled(ctx, keys.MaterialID{Namespace: ns})
 		return err
 	}
 	p.listDestroyed(ns, set)
@@ -110,7 +110,7 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 
 	set, err := p.set(ctx, ns)
 	if err != nil {
-		p.misses.miss(keys.MaterialID{Namespace: ns}, false)
+		p.missUnlessCancelled(ctx, keys.MaterialID{Namespace: ns})
 		return keys.MaterialID{}, err
 	}
 	cur, err := currentOf(ns, set, kind)
@@ -194,7 +194,7 @@ func (p *Provider) Get(ctx context.Context, id keys.MaterialID) ([]byte, error) 
 		// reload of one whose cached rows lack the ID or hold it failing.
 		var err error
 		if set, err = p.load(ctx, id.Namespace); err != nil {
-			p.misses.miss(id, false)
+			p.missUnlessCancelled(ctx, id)
 			return nil, err
 		}
 		if e = set[s]; e == nil {
@@ -223,33 +223,54 @@ func (p *Provider) set(ctx context.Context, ns entity.NamespaceID) (map[slot]*en
 
 // load reads ns's records and installs them, keeping the key of every record
 // whose state and bytes are unchanged. A failed read is
-// ErrMaterialUnavailable and installs nothing. A read that began before an
-// update of ns installs nothing either, since the update's set is newer: it
-// answers its own call from that set, with the rows it read filling the slots
-// the set lacks.
+// ErrMaterialUnavailable and installs nothing. A read overtaken by an update
+// of ns reads again: the update's set may be newer than the rows read, or
+// older, since its commit reached the store before its set reached the cache
+// and another provider's commit can land after it, and a mix of the two can
+// hold a retired record as current beside its successor.
 func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*entry, error) {
-	p.cache.mu.RLock()
-	epoch := p.cache.epochs[ns]
-	p.cache.mu.RUnlock()
+	// ponytail: rereads with no cap, so a load keeps reading while commits of
+	// ns keep landing during each read: any commit raises the epoch whatever
+	// its outcome, one an overtaking writer refuses included, though a write
+	// refused before its commit raises nothing. Each reread waits on a Load
+	// and follows a commit, and key writes are rare enough that it settles in
+	// a pass or two. Cap the rereads and return an error, or hold
+	// cache.updateMu across the read, which closes the window without waiting
+	// on a bucket, once a profile shows loads spinning under a stream of
+	// commits.
+	for first := true; ; first = false {
+		// A Load need not notice an ended ctx, so a reread checks it.
+		if err := ctx.Err(); !first && err != nil {
+			return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+		}
+		p.cache.mu.RLock()
+		epoch := p.cache.epochs[ns]
+		p.cache.mu.RUnlock()
 
-	rows, err := p.records.Load(ctx, ns)
-	if err != nil {
-		return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+		rows, err := p.records.Load(ctx, ns)
+		if err != nil {
+			return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+		}
+		p.misses.settle(keys.MaterialID{Namespace: ns})
+
+		p.cache.mu.Lock()
+		if p.cache.epochs[ns] == epoch {
+			set := newSet(rows, p.cache.sets[ns])
+			p.cache.sets[ns] = set
+			p.cache.mu.Unlock()
+			return set, nil
+		}
+		p.cache.mu.Unlock()
 	}
-	p.misses.settle(keys.MaterialID{Namespace: ns})
+}
 
-	p.cache.mu.Lock()
-	defer p.cache.mu.Unlock()
-
-	installed := p.cache.sets[ns]
-	if p.cache.epochs[ns] != epoch {
-		set := newSet(rows, nil)
-		maps.Copy(set, installed)
-		return set, nil
+// missUnlessCancelled records id unavailable after a failed load, unless the
+// load stopped because ctx ended: a caller's cancel says nothing of the
+// material, and must not reach the health condition.
+func (p *Provider) missUnlessCancelled(ctx context.Context, id keys.MaterialID) {
+	if ctx.Err() == nil {
+		p.misses.miss(id, false)
 	}
-	set := newSet(rows, installed)
-	p.cache.sets[ns] = set
-	return set, nil
 }
 
 // newSet builds a set of rows, a later row replacing an earlier one of its
