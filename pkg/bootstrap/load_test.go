@@ -1583,3 +1583,25 @@ func TestConfigPath(t *testing.T) {
 		}
 	}
 }
+
+// The distance behind a hint allocates its two rows once, whatever the
+// name's length: a long unknown name in the environment or the file must
+// not cost one row per byte. Not parallel: AllocsPerRun counts the whole
+// process's allocations.
+func TestEditDistanceAllocs(t *testing.T) {
+	const (
+		nameLen   = 4 * 1024 // a name far longer than any key
+		maxAllocs = 2        // the two rows
+	)
+
+	name := strings.Repeat("X", nameLen)
+
+	got := testing.AllocsPerRun(10, func() {
+		editDistance(name, "DITTOFS_NODE_ID")
+	})
+
+	if got > maxAllocs {
+		t.Errorf("editDistance on a %d-byte name: got %v allocations, want at most %d",
+			nameLen, got, maxAllocs)
+	}
+}
