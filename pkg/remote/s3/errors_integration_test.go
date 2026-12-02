@@ -10,10 +10,10 @@ import (
 	"hash/crc32"
 	"io"
 	"net/http"
+	"path"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
@@ -23,42 +23,45 @@ import (
 
 const proxyHTML413 = "<html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body>\r\n<center><h1>413 Request Entity Too Large</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
 
-// faulted is a client of a fresh LocalStack bucket through an s3fault
-// transport that applies effect to every call, one attempt per call, and the
-// bucket, whose object blocks/00 holds "block bytes" under its CRC32C.
-func faulted(t *testing.T, effect s3fault.Effect) (*s3.Client, *s3fault.Bucket) {
+// faulted is an SDK client of target through its fault transport, applying
+// effect to every call, one attempt per call; the rig; and the key of its
+// object, under a fresh namespace, which holds "block bytes" under its
+// CRC32C.
+func faulted(t *testing.T, target targetOf, effect s3fault.Effect) (*s3.Client, *rig, string) {
 	t.Helper()
 
-	b := emulatorBucket(t)
+	r := &rig{tg: target(t)}
+	key := r.tg.Namespace(t) + "blocks/00"
 	body := []byte("block bytes")
 	var sum [4]byte
 	binary.BigEndian.PutUint32(sum[:], crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli)))
-	if _, err := b.Admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &b.Name, Key: aws.String("blocks/00"),
+	if _, err := r.tg.Admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.tg.Bucket, Key: &key,
 		Body: bytes.NewReader(body), ChecksumCRC32C: aws.String(base64.StdEncoding.EncodeToString(sum[:]))}); err != nil {
-		t.Fatalf("PutObject blocks/00: %v", err)
+		t.Fatalf("PutObject %s: %v", key, err)
 	}
 
-	endpoint, transport := s3fault.LocalStack(t)
-	tr := s3fault.New(transport(), nil)
+	base := r.tg.Transport.Clone()
+	t.Cleanup(base.CloseIdleConnections)
+	tr := r.tg.New(base, nil)
 	tr.Inject(s3fault.Rule{}, effect)
 
 	return s3.New(s3.Options{
-		Region:                     "us-east-1",
-		BaseEndpoint:               aws.String(endpoint),
+		Region:                     r.tg.Region,
+		BaseEndpoint:               aws.String(r.tg.Endpoint),
 		UsePathStyle:               true,
-		Credentials:                credentials.NewStaticCredentialsProvider("test", "test", ""),
+		Credentials:                r.tg.Admin.Options().Credentials,
 		RetryMaxAttempts:           1,
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 		HTTPClient:                 &http.Client{Transport: tr},
-	}), b
+	}), r, key
 }
 
-// callOn runs op through the SDK against c on bucket.
-func callOn(t *testing.T, c *s3.Client, bucket string, op opKind) error {
+// callOn runs op through the SDK against c on key of bucket.
+func callOn(t *testing.T, c *s3.Client, bucket, key string, op opKind) error {
 	t.Helper()
 
-	b, k := aws.String(bucket), aws.String("blocks/00")
+	b, k := aws.String(bucket), aws.String(key)
 	switch op {
 	case opPut, opPutControl:
 		_, err := c.PutObject(t.Context(), &s3.PutObjectInput{Bucket: b, Key: k, Body: bytes.NewReader([]byte("x")), ContentLength: aws.Int64(1)})
@@ -75,7 +78,7 @@ func callOn(t *testing.T, c *s3.Client, bucket string, op opKind) error {
 		_, err := c.DeleteObject(t.Context(), &s3.DeleteObjectInput{Bucket: b, Key: k})
 		return err
 	case opList:
-		_, err := c.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: b, Prefix: aws.String("blocks/")})
+		_, err := c.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: b, Prefix: aws.String(path.Dir(key) + "/")})
 		return err
 	}
 
@@ -83,8 +86,8 @@ func callOn(t *testing.T, c *s3.Client, bucket string, op opKind) error {
 }
 
 // fromSDK over the errors the SDK's own deserializer builds from
-// representative replies, answered by s3fault in LocalStack's place or cut
-// from LocalStack's own: the class, the cause and the code survive, and no SDK
+// representative replies, answered by s3fault in the service's place or cut
+// from the service's own: the class, the cause and the code survive, and no SDK
 // or network type is reachable by unwrapping.
 func TestFromSDKOverRecordedReplies(t *testing.T) {
 	for _, tc := range []struct {
@@ -112,8 +115,8 @@ func TestFromSDKOverRecordedReplies(t *testing.T) {
 		{"a control get of an absent object", opGetControl, s3fault.Answer(404, "NoSuchKey", nil), remote.ErrNotFound, 0, ""},
 		{"a 2xx list that does not parse", opList, s3fault.TruncateReply(40), remote.ErrTransient, 0, ""},
 	} {
-		c, b := faulted(t, tc.effect)
-		err := fromSDK(t.Context(), tc.op, recorded{}, nil, callOn(t, c, b.Name, tc.op))
+		c, r, key := faulted(t, s3fault.Service, tc.effect)
+		err := fromSDK(t.Context(), tc.op, recorded{}, nil, callOn(t, c, r.tg.Bucket, key, tc.op))
 		checkErr(t, tc.name, err, tc.want, tc.cause)
 		noSDKType(t, tc.name, err)
 
@@ -125,10 +128,11 @@ func TestFromSDKOverRecordedReplies(t *testing.T) {
 }
 
 // The SDK's checksum validation, failing as it reads a get's body whose byte
-// s3fault flipped, is ErrTransient and keeps no SDK type.
+// s3fault flipped, is ErrTransient and keeps no SDK type. It needs the
+// CRC32C LocalStack returns with the body.
 func TestFromSDKOverAMismatchingResponseChecksum(t *testing.T) {
-	c, b := faulted(t, s3fault.FlipByte(0))
-	out, err := c.GetObject(t.Context(), &s3.GetObjectInput{Bucket: &b.Name, Key: aws.String("blocks/00"), ChecksumMode: types.ChecksumModeEnabled})
+	c, r, key := faulted(t, s3fault.Emulator, s3fault.FlipByte(0))
+	out, err := c.GetObject(t.Context(), &s3.GetObjectInput{Bucket: &r.tg.Bucket, Key: &key, ChecksumMode: types.ChecksumModeEnabled})
 	if err != nil {
 		t.Fatalf("GetObject: %v", err)
 	}

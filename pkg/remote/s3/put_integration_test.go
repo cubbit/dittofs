@@ -4,27 +4,25 @@ package s3
 
 import (
 	"bytes"
-	"context"
 	"crypto/md5"
 	"crypto/rand"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
@@ -33,104 +31,112 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote/s3/s3fault"
 )
 
-// lsRig is a fresh bucket on LocalStack, a client under test whose every
-// request passes through a recording fault transport, and the SDK's own
-// client beside it, which reads back what the service holds.
-type lsRig struct {
-	endpoint string
-	roots    *x509.CertPool
-	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
-	bucket   string
-	admin    *s3.Client
+// rig is a row's target, whose bucket clients under test reach through a
+// recording fault transport, and whose own SDK client, Target.Admin, reads
+// back what the service holds.
+type rig struct {
+	tg s3fault.Target
 }
 
-// newLSRig watches the test for leaked goroutines and descriptors, then makes
-// a fresh bucket, deleted with every object in it at cleanup.
-func newLSRig(t *testing.T) *lsRig {
-	t.Helper()
+// targetOf is the target a row runs against: s3fault.Service, the variables'
+// service or LocalStack; s3fault.Emulator, LocalStack whatever the variables
+// say, for a row that pins a fact of LocalStack's; or freshService, for a row
+// that changes its bucket's settings.
+type targetOf func(testing.TB) s3fault.Target
 
-	// Before the watch: its handshake is the process's first connection to
-	// the endpoint, which on some platforms leaves a descriptor open for the life of
-	// the process.
-	endpoint, transport := s3fault.LocalStack(t)
-	prof.Watch(t, prof.Options{})
-
-	tr := transport()
-	t.Cleanup(tr.CloseIdleConnections)
-
-	r := &lsRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, dial: tr.DialContext, admin: s3.New(s3.Options{
-		Region:       "us-east-1",
-		BaseEndpoint: aws.String(endpoint),
-		UsePathStyle: true,
-		Credentials:  credentials.NewStaticCredentialsProvider("test", "test", ""),
-		HTTPClient:   &http.Client{Transport: tr},
-	})}
-
-	var name [6]byte
-	_, _ = rand.Read(name[:])
-	r.bucket = "s3-put-" + hex.EncodeToString(name[:])
-
-	if _, err := r.admin.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: &r.bucket}); err != nil {
-		t.Fatalf("CreateBucket %s: %v", r.bucket, err)
+// freshService is Service's target on a bucket of the row's own, so a row
+// that sets the bucket's settings changes none of the runner's bucket:
+// LocalStack's is a fresh bucket already.
+func freshService(tb testing.TB) s3fault.Target {
+	tg := s3fault.Service(tb)
+	if tg.Production() {
+		tg.Bucket = s3fault.FreshBucket(tb, tg).Name
 	}
 
-	t.Cleanup(func() {
-		// t.Context has ended by now, so keysUnder's listing cannot run here.
-		ctx := context.Background()
-		for p := s3.NewListObjectsV2Paginator(r.admin, &s3.ListObjectsV2Input{Bucket: &r.bucket}); p.HasMorePages(); {
-			page, err := p.NextPage(ctx)
-			if err != nil {
-				t.Errorf("listing %s to delete it: %v", r.bucket, err)
-				return
-			}
-			for _, o := range page.Contents {
-				if _, err := r.admin.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &r.bucket, Key: o.Key}); err != nil {
-					t.Errorf("DeleteObject %s: %v", *o.Key, err)
-				}
-			}
-		}
-		if _, err := r.admin.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &r.bucket}); err != nil {
-			t.Errorf("DeleteBucket %s: %v", r.bucket, err)
-		}
-	})
-
-	return r
+	return tg
 }
 
-// open opens a store under a fresh prefix on a new client in class (""
-// for the default), the check's choice set to ch. It returns the store, the
-// transport every request of the client passes through, the recorder and the
-// log sink.
-func (r *lsRig) open(t *testing.T, class string, ch choice) (*store, *s3fault.Transport, *calls, *logs) {
+// productionRun reports whether the DITTOFS_TEST_S3_* variables name a
+// production service, without making a target: s3fault.Service reads the
+// same variable, and fails a run that sets it but not the others.
+func productionRun() bool { return os.Getenv("DITTOFS_TEST_S3_ENDPOINT") != "" }
+
+// newRig takes the row's target from target, then watches the test for
+// leaked goroutines and descriptors.
+func newRig(t *testing.T, target targetOf) *rig {
+	t.Helper()
+
+	tg := target(t)
+	watch(t, tg)
+
+	return &rig{tg: tg}
+}
+
+// watch watches the test for leaks once its targets are made: each target's
+// first connection, LocalStack's handshake or a production service's sweep,
+// is then outside the watch, since on some platforms the process's first
+// connection to an endpoint leaves a descriptor open for its life. The
+// targets' admin clients drop their idle connections before the watch's
+// check, which a cleanup registered before the watch would run after.
+func watch(t *testing.T, tgs ...s3fault.Target) {
+	t.Helper()
+
+	prof.Watch(t, prof.Options{})
+
+	for _, tg := range tgs {
+		if c, ok := tg.Admin.Options().HTTPClient.(*http.Client); ok {
+			t.Cleanup(c.CloseIdleConnections)
+		}
+	}
+}
+
+// config is a client configuration on the rig's target, its limit and
+// largest block the tests' own.
+func (r *rig) config() ClientConfig {
+	return ClientConfig{
+		Endpoint:        r.tg.Endpoint,
+		Region:          r.tg.Region,
+		Bucket:          r.tg.Bucket,
+		AccessKeyID:     r.tg.AccessKeyID.Value(),
+		SecretAccessKey: r.tg.SecretAccessKey.Value(),
+		TrustRoots:      r.tg.Transport.TLSClientConfig.RootCAs,
+		Limit:           4,
+		MaxBlockSize:    testMaxBlock,
+	}
+}
+
+// deps are a client's dependencies on the rig's target: its dial, and its
+// every request through the target's fault transport applying f, kept in
+// *tr.
+func (r *rig) deps(log *slog.Logger, rec Recorder, tr **s3fault.Transport, f s3fault.Fault) Deps {
+	return Deps{
+		Logger:    log,
+		Recorder:  rec,
+		Dial:      r.tg.Transport.DialContext,
+		Transport: func(rt http.RoundTripper) http.RoundTripper { *tr = r.tg.New(rt, f); return *tr },
+	}
+}
+
+// open opens a store under a fresh namespace on a new client in class (""
+// for the default), the check's choice set to ch, with f scheduling each
+// request's fault. It returns the store, the transport every request of the
+// client passes through, the recorder and the log sink.
+func (r *rig) open(t *testing.T, class string, ch choice, f s3fault.Fault) (*store, *s3fault.Transport, *calls, *logs) {
 	t.Helper()
 
 	var tr *s3fault.Transport
 	rec, l := &calls{}, &logs{}
 
-	c, err := NewClient(ClientConfig{
-		Endpoint:        r.endpoint,
-		Bucket:          r.bucket,
-		StorageClass:    class,
-		AccessKeyID:     "test",
-		SecretAccessKey: "test",
-		TrustRoots:      r.roots,
-		Limit:           4,
-		MaxBlockSize:    testMaxBlock,
-	}, Deps{
-		Logger:    slog.New(slog.NewJSONHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Recorder:  rec,
-		Dial:      r.dial,
-		Transport: func(rt http.RoundTripper) http.RoundTripper { tr = s3fault.New(rt, nil); return tr },
-	})
+	cfg := r.config()
+	cfg.StorageClass = class
+
+	c, err := NewClient(cfg, r.deps(slog.New(slog.NewJSONHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug})), rec, &tr, f))
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
 
-	var p [4]byte
-	_, _ = rand.Read(p[:])
-
-	s, err := open(c, "ns-"+hex.EncodeToString(p[:])+"/", remote.Mutable, ch)
+	s, err := open(c, r.tg.Namespace(t), remote.Mutable, r.onService(t, ch))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -138,11 +144,107 @@ func (r *lsRig) open(t *testing.T, class string, ch choice) (*store, *s3fault.Tr
 	return s, tr, rec, l
 }
 
-// stored is what the service holds at key, ok false when it holds nothing.
-func (r *lsRig) stored(t *testing.T, key string) (body []byte, ok bool) {
+// onService is ch on the rig's target: on LocalStack ch itself; on a
+// production service, a choice that proves a mechanism becomes the one the
+// service's own check proved, with ch's batch delete, since a forced
+// mechanism the service does not check would pretend a check it never made.
+// A row that asserts a mechanism's own behaviour runs through mechanismRuns,
+// which forces nothing on a production service.
+//
+// ponytail: the rows pass the block's CRC32C as its sum, which the ETag
+// mode ignores and the CRC32C mode takes, the two mechanisms the measured
+// services' checks choose. A service whose check chooses Content-MD5 refuses
+// that sum ErrInvalid: pass the sum of the store's own mechanism when one is
+// measured.
+func (r *rig) onService(t *testing.T, ch choice) choice {
 	t.Helper()
 
-	out, err := r.admin.GetObject(t.Context(), &s3.GetObjectInput{Bucket: &r.bucket, Key: &key})
+	if !r.tg.Production() || !ch.proved {
+		return ch
+	}
+
+	c := r.probe(t).choice
+	c.batch = ch.batch
+
+	return c
+}
+
+// probed is what a production service's own check found, with no fault: the
+// choice it made and the features it recorded missing.
+type probed struct {
+	choice choice
+	lacks  []feature
+}
+
+// probes holds each production service's probe, by endpoint and region, so a
+// test binary checks each service once.
+//
+// ponytail: keyed by endpoint and region only, so the probe is measured on
+// whichever bucket first asks for it, normally the runner's, and a setting on
+// that bucket that refuses the open fails the row that asked. Key it by bucket
+// too when rows on one service run against buckets with different settings.
+var probes = struct {
+	sync.Mutex
+	m map[string]probed
+}{m: map[string]probed{}}
+
+// probe is what the target's own check finds, made once per service in the
+// test binary: one checked open, on the target's credentials, of a namespace
+// of its own at the open rows' largest block. LocalStack's is never probed:
+// the rows there assert its choice and that it lacks nothing.
+func (r *rig) probe(t *testing.T) probed {
+	t.Helper()
+
+	if !r.tg.Production() {
+		return probed{}
+	}
+
+	key := r.tg.Endpoint + " " + r.tg.Region
+
+	probes.Lock()
+	defer probes.Unlock()
+
+	if p, ok := probes.m[key]; ok {
+		return p
+	}
+
+	var tr *s3fault.Transport
+	rec := &calls{}
+
+	cfg := r.config()
+	cfg.MaxBlockSize = openBlock
+
+	c, err := NewClient(cfg, r.deps(slog.New(slog.DiscardHandler), rec, &tr, nil))
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	s, _, err := Open(t.Context(), c, r.tg.Namespace(t), remote.Mutable)
+	if err != nil {
+		t.Fatalf("Open on %s with no fault: %v", r.tg, err)
+	}
+	defer func() { _ = s.Close() }()
+
+	p := probed{choice: s.(*store).choice}
+	for _, cp := range rec.capabilities() {
+		for f := range featureCount {
+			if !cp.present && cp.feature == f.String() {
+				p.lacks = append(p.lacks, f)
+			}
+		}
+	}
+
+	probes.m[key] = p
+
+	return p
+}
+
+// stored is what the service holds at key, ok false when it holds nothing.
+func (r *rig) stored(t *testing.T, key string) (body []byte, ok bool) {
+	t.Helper()
+
+	out, err := r.tg.Admin.GetObject(t.Context(), &s3.GetObjectInput{Bucket: &r.tg.Bucket, Key: &key})
 	if _, missing := errors.AsType[*types.NoSuchKey](err); missing {
 		return nil, false
 	}
@@ -162,17 +264,71 @@ func (r *lsRig) stored(t *testing.T, key string) (body []byte, ok bool) {
 // crc is the CRC32C mode, the one LocalStack enforces.
 var crc = choice{proved: true, sum: remote.ChecksumCRC32C}
 
-// modes are the three integrity mechanisms a check can prove, each with the
-// sum a put of b carries and the one header that carries it ("" for none).
-var modes = []struct {
+// integrityMode is an integrity mechanism a check can prove, with the sum a put of b
+// carries and the one header that carries it ("" for none).
+type integrityMode struct {
 	name   string
 	ch     choice
 	sum    func(b []byte) []byte
 	header string
-}{
+}
+
+// modes are the three integrity mechanisms.
+var modes = []integrityMode{
 	{"crc32c", crc, crc32cOf, "X-Amz-Checksum-Crc32c"},
 	{"content-md5", choice{proved: true, sum: remote.ChecksumMD5}, func(b []byte) []byte { s := md5.Sum(b); return s[:] }, "Content-Md5"},
 	{"etag", choice{proved: true, sum: remote.ChecksumNone}, func([]byte) []byte { return nil }, ""},
+}
+
+// mechanismRun is one run of a row that runs in a forced integrity
+// mechanism: the mode it runs in and the rig it runs on, or why it cannot run.
+type mechanismRun struct {
+	integrityMode
+	rig  *rig
+	skip string
+}
+
+// mechanismRuns are the runs of a row that forces an integrity mechanism,
+// under one watch of the test: each mode of want on LocalStack, whatever the
+// variables say, forced through the choice; and on a production service once
+// more, in the mode its own check chose, under that choice, since a service
+// keeps what it was told is wrong under a mechanism it does not check, and
+// returns no checksum it does not hold. A production run whose mode want does
+// not hold is named for the row to skip.
+func mechanismRuns(t *testing.T, want []integrityMode) []mechanismRun {
+	t.Helper()
+
+	// Each target made before the watch; the production one only when the
+	// variables name one, so a run on LocalStack makes no second bucket.
+	ls := &rig{tg: s3fault.Emulator(t)}
+
+	var prod *rig
+	if productionRun() {
+		prod = &rig{tg: s3fault.Service(t)}
+		watch(t, ls.tg, prod.tg)
+	} else {
+		watch(t, ls.tg)
+	}
+
+	var runs []mechanismRun
+	for _, m := range want {
+		runs = append(runs, mechanismRun{integrityMode: m, rig: ls})
+	}
+
+	if prod == nil {
+		return runs
+	}
+
+	ch := prod.probe(t).choice
+	for _, m := range want {
+		if m.ch.sum == ch.sum {
+			m.name, m.ch = prod.tg.Service+"_"+m.name, ch
+			return append(runs, mechanismRun{integrityMode: m, rig: prod})
+		}
+	}
+
+	return append(runs, mechanismRun{integrityMode: integrityMode{name: prod.tg.Service}, rig: prod,
+		skip: fmt.Sprintf("the check on %s chose %v, a mechanism this row does not run in", prod.tg.Service, ch.sum)})
 }
 
 func crc32cOf(b []byte) []byte {
@@ -199,11 +355,14 @@ func integrityHeaders(h http.Header) []string {
 }
 
 func TestPutStoresTheBlockInEachMode(t *testing.T) {
-	r := newLSRig(t)
-
-	for _, m := range modes {
+	for _, m := range mechanismRuns(t, modes) {
 		t.Run(m.name, func(t *testing.T) {
-			s, tr, rec, l := r.open(t, "", m.ch)
+			if m.skip != "" {
+				t.Skip(m.skip)
+			}
+
+			r := m.rig
+			s, tr, rec, l := r.open(t, "", m.ch, nil)
 			name := remote.Name{1, 2, 3}
 
 			first, second := randomBytes(64<<10), randomBytes(1000)
@@ -215,7 +374,7 @@ func TestPutStoresTheBlockInEachMode(t *testing.T) {
 
 			// The second put replaced the first.
 			if got, ok := r.stored(t, s.blockKey(name)); !ok || !bytes.Equal(got, second) {
-				t.Errorf("LocalStack holds %d bytes (present %v) under the name, want the second put's %d", len(got), ok, len(second))
+				t.Errorf("the service holds %d bytes (present %v) under the name, want the second put's %d", len(got), ok, len(second))
 			}
 
 			reqs := tr.Requests()
@@ -263,8 +422,8 @@ func TestPutStoresTheBlockInEachMode(t *testing.T) {
 }
 
 func TestPutWithNothingProvedSendsNothing(t *testing.T) {
-	r := newLSRig(t)
-	s, tr, _, _ := r.open(t, "", choice{})
+	r := newRig(t, s3fault.Service)
+	s, tr, _, _ := r.open(t, "", choice{}, nil)
 
 	if err := s.Put(t.Context(), remote.Name{1}, strings.NewReader("x"), 1, crc32cOf([]byte("x"))); !errors.Is(err, remote.ErrInvalid) {
 		t.Errorf("Put = %v, want ErrInvalid", err)
@@ -275,13 +434,13 @@ func TestPutWithNothingProvedSendsNothing(t *testing.T) {
 	}
 
 	if _, ok := r.stored(t, s.blockKey(remote.Name{1})); ok {
-		t.Error("LocalStack holds an object under the name")
+		t.Error("the service holds an object under the name")
 	}
 }
 
 func TestPutWritesTheConfiguredStorageClass(t *testing.T) {
-	r := newLSRig(t)
-	s, _, _, _ := r.open(t, "STANDARD_IA", crc)
+	r := newRig(t, s3fault.Emulator)
+	s, _, _, _ := r.open(t, "STANDARD_IA", crc, nil)
 	b := []byte("a block")
 
 	if err := s.Put(t.Context(), remote.Name{1}, bytes.NewReader(b), int64(len(b)), crc32cOf(b)); err != nil {
@@ -289,7 +448,7 @@ func TestPutWritesTheConfiguredStorageClass(t *testing.T) {
 	}
 
 	key := s.blockKey(remote.Name{1})
-	out, err := r.admin.HeadObject(t.Context(), &s3.HeadObjectInput{Bucket: &r.bucket, Key: &key})
+	out, err := r.tg.Admin.HeadObject(t.Context(), &s3.HeadObjectInput{Bucket: &r.tg.Bucket, Key: &key})
 	if err != nil {
 		t.Fatalf("HeadObject: %v", err)
 	}
@@ -300,15 +459,20 @@ func TestPutWritesTheConfiguredStorageClass(t *testing.T) {
 }
 
 // LocalStack answers a wrong sum under either header 400 BadDigest, so the
-// check's recorded rejection is not what makes these ErrCorrupt; a unit test
-// covers that.
+// check's recorded rejection is not what makes these ErrCorrupt there; a unit
+// test covers that. A production service's answer is the one its own check
+// recorded.
 func TestPutOfAWrongSumIsCorrupt(t *testing.T) {
-	r := newLSRig(t)
 	b := []byte("a block whose sum is wrong")
 
-	for _, m := range modes[:2] {
+	for _, m := range mechanismRuns(t, modes[:2]) {
 		t.Run(m.name, func(t *testing.T) {
-			s, _, rec, l := r.open(t, "", m.ch)
+			if m.skip != "" {
+				t.Skip(m.skip)
+			}
+
+			r := m.rig
+			s, _, rec, l := r.open(t, "", m.ch, nil)
 			name := remote.Name{9}
 
 			sum := m.sum(b)
@@ -319,7 +483,7 @@ func TestPutOfAWrongSumIsCorrupt(t *testing.T) {
 			}
 
 			if _, ok := r.stored(t, s.blockKey(name)); ok {
-				t.Error("LocalStack stored the object whose sum it refused")
+				t.Error("the service stored the object whose sum it refused")
 			}
 
 			if got := rec.all(); len(got) != 1 || got[0].op != "put" || got[0].result != "corrupt" {
@@ -335,8 +499,8 @@ func TestPutOfAWrongSumIsCorrupt(t *testing.T) {
 }
 
 func TestPutOfAWrongLengthStreamStoresNothing(t *testing.T) {
-	r := newLSRig(t)
-	s, _, rec, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Service)
+	s, _, rec, _ := r.open(t, "", crc, nil)
 	b := randomBytes(100 << 10)
 
 	for _, tc := range []struct {
@@ -356,7 +520,7 @@ func TestPutOfAWrongLengthStreamStoresNothing(t *testing.T) {
 		}
 
 		if _, ok := r.stored(t, s.blockKey(name)); ok {
-			t.Errorf("Put [%s]: LocalStack holds an object under the name", tc.why)
+			t.Errorf("Put [%s]: the service holds an object under the name", tc.why)
 		}
 	}
 
@@ -366,8 +530,8 @@ func TestPutOfAWrongLengthStreamStoresNothing(t *testing.T) {
 }
 
 func TestPutReturnsTheReadersOwnError(t *testing.T) {
-	r := newLSRig(t)
-	s, _, rec, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Service)
+	s, _, rec, _ := r.open(t, "", crc, nil)
 	b := randomBytes(64 << 10)
 	errBody := errors.New("the journal's reader failed")
 	name := remote.Name{5}
@@ -384,7 +548,7 @@ func TestPutReturnsTheReadersOwnError(t *testing.T) {
 	}
 
 	if _, ok := r.stored(t, s.blockKey(name)); ok {
-		t.Error("LocalStack holds an object under the name")
+		t.Error("the service holds an object under the name")
 	}
 
 	if got := rec.all(); len(got) != 1 || got[0].result != "local" {
@@ -393,8 +557,8 @@ func TestPutReturnsTheReadersOwnError(t *testing.T) {
 }
 
 func TestPutRecordsADenialsCause(t *testing.T) {
-	r := newLSRig(t)
-	s, tr, rec, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Service)
+	s, tr, rec, _ := r.open(t, "", crc, nil)
 	tr.Inject(s3fault.Rule{Op: "PutObject"}, s3fault.Answer(http.StatusForbidden, "AccessDenied", nil))
 	b := []byte("x")
 
@@ -432,8 +596,8 @@ func TestPutAllocatesFlat(t *testing.T) {
 		t.Skip("the race detector's allocations make the count meaningless")
 	}
 
-	r := newLSRig(t)
-	s, _, _, _ := r.open(t, "", crc)
+	r := newRig(t, s3fault.Service)
+	s, _, _, _ := r.open(t, "", crc, nil)
 
 	perPut := func(size int64) uint64 {
 		b, _ := io.ReadAll(&pattern{size})
