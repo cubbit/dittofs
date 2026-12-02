@@ -644,11 +644,14 @@ func TestAcknowledgeAnswersARetirementWhoseSyncFailed(t *testing.T) {
 		case <-time.After(time.Minute):
 			t.Fatalf("Acknowledge never waited within a minute") // a backstop bound
 		}
+		// The fault stands until the call answers: whichever path's
+		// retirement takes the released claim — this one's, or the worker's
+		// — must meet it.
 		p.syncDir.Store(true)
 		complete()
-		p.syncDir.Store(false)
 		select {
 		case err := <-done:
+			p.syncDir.Store(false)
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("Acknowledge over the waited retirement whose directory sync failed answered %v, want %q", err, want)
 			}
