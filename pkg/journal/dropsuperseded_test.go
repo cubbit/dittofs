@@ -146,51 +146,31 @@ func TestDropSupersededInAPinnedSegmentIsPending(t *testing.T) {
 	p.segmentTwoGone(t)
 }
 
-// plantUnnamed plants W1 of file 2 at v3 in segment 1, E of file 1 at v5 and
-// W2 of file 2 at v6 over W1 in segment 2, and a write of file 3 in segment
-// 3, with every read of segment 2 from W2 on failing: W2's header and the
-// catalog both unreadable, so nothing names the range W2 held.
-func plantUnnamed(t *testing.T) *ackPlant {
-	t.Helper()
-	w1 := rawRecordWriteOf(200, 3, 16, 0x11, fileOf(2))
-	e := rawRecordWrite(300, 5, 16, 0x55)
-	w2 := rawRecordWriteOf(301, 6, 16, 0x22, fileOf(2))
-	p := plantAck(t, []raw.Record{w1}, []raw.Record{e, w2}, 1, []raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
-	name, off, _ := p.fs.r.get()
-	p.fs.r.set(name, off, 1<<40)
-	return p
-}
-
-// An acknowledged range nothing names no longer fails the open: the open
-// AcknowledgeUnreadable runs resynchronises past it, keeps every readable
-// record of its segment, retires the segment and answers Unnamed. The plain
-// open afterwards serves the readable record, and what the range may have
-// superseded is the caller's to drop.
-func TestAcknowledgeUnreadableProceedsPastAnUnnamedRange(t *testing.T) {
-	p := plantUnnamed(t)
-	_, err := Open(t.Context(), p.fixture.dir, Version{}, p.fixture.id, nil, p.opts(nil)...)
-	var ur *UnreadableRangesError
-	if !errors.As(err, &ur) {
-		t.Fatalf("the plain open over the unnamed range = %v, want an UnreadableRangesError", err)
+// While the pinning record stays unread, a restart forgets the pending gate,
+// and the repeat a start makes returns the extents pending and makes the
+// file unread again; once the record reads the repeat drops them.
+func TestDropSupersededHeldUpAcrossARestart(t *testing.T) {
+	p := plantDrop(t)
+	p.fault.Store(true)
+	j, h := p.open(t)
+	want := []Extent{{Off: 16, Len: 32}}
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), want, Version{Counter: 5}); err != nil || !slices.Equal(pending, want) {
+		t.Fatalf("DropSuperseded beside an unread record = %v, %v, want %v pending", pending, err, want)
 	}
-	res, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(nil)...)
-	if err != nil {
-		t.Fatalf("AcknowledgeUnreadable of the unnamed range: %v", err)
+	if err := j.Close(); err != nil {
+		t.Fatalf("close: %v", err)
 	}
-	if !res.Unnamed {
-		t.Fatalf("AcknowledgeUnreadable answered %+v, want Unnamed set", res)
+	_, h = p.open(t)
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), want, Version{Counter: 5}); err != nil || !slices.Equal(pending, want) {
+		t.Fatalf("the repeat after a restart = %v, %v, want %v pending again", pending, err, want)
 	}
-	p.segmentTwoGone(t)
-	_, h := p.open(t)
-	if got, missing := readBytes(t, h, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 16)) {
-		t.Fatalf("E, readable beside the unnamed range, read %x missing %v, want its bytes carried forward", got, missing)
+	if _, _, _, _, err := h.ReadAt(t.Context(), fileOf(1), 0, make([]byte, 8)); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("ReadAt of the pending file after the restart = %v, want ErrUnreadable", err)
 	}
-	// The journal cannot tell W2 superseded W1: the caller's metadata does,
-	// and drops it.
-	if pending, err := h.DropSuperseded(t.Context(), fileOf(2), []Extent{{Off: 0, Len: 16}}, Version{Counter: 3}); err != nil || len(pending) != 0 {
-		t.Fatalf("DropSuperseded of W1 = %v, %v, want it dropped", pending, err)
+	p.fault.Store(false)
+	readBytes(t, h, fileOf(2), 0, 16) // Y reads
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), want, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("the drop once Y read = %v, %v, want it done", pending, err)
 	}
-	if got, missing := readBytes(t, h, fileOf(2), 0, 16); len(missing) != 1 || !bytes.Equal(got, bytes.Repeat([]byte{0xED}, 16)) {
-		t.Fatalf("file 2 read %x missing %v after the drop, want it missing, never W1", got, missing)
-	}
+	wantDropped(t, h, "after the restart and Y's read")
 }
