@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 )
 
 // TestOffload_ReportMarksBlockByBlock is the RFC's sixteen-block example: a
@@ -232,6 +234,55 @@ func TestOffload_ReportAppendsOffloadedRecordSurvivingReopen(t *testing.T) {
 	// and the record the last pass left marks no byte for this one.
 	if got := j2.Stats().Counters.MarkedBytes; got != 0 {
 		t.Fatalf("the reopened journal's MarkedBytes is %d, want 0: counters reset on open", got)
+	}
+}
+
+// TestOffload_ReportRecordSurvivesARepack checks the offloaded record's
+// liveness: the report registers its record, so a repack that retires the
+// segment holding it carries it forward, and a reopen after the repack still
+// rebuilds the bit from it. A record the repack dropped would leave the
+// extent dirty at the reopen.
+func TestOffload_ReportRecordSurvivesARepack(t *testing.T) {
+	f := newAssembledJournal(t)
+	j := f.open(t)
+	withLimit(t, j)
+	h := shareOf(t, j, 1)
+	id := fileOf(9)
+	const size = 4 << 10
+	v := offloadWrite(t, h, id, 0, bytes.Repeat([]byte{'z'}, size))
+	if _, err := h.Sync(t.Context(), id); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if err := h.Offload(t.Context(), id, v, 0, 0, func(_ context.Context, _ Offer, report func([]Extent) error) error {
+		return report([]Extent{{Off: 0, Len: size}})
+	}); err != nil {
+		t.Fatalf("Offload with a report: %v", err)
+	}
+	if _, err := h.Sync(t.Context(), id); err != nil {
+		t.Fatalf("Sync after the pass, making the offloaded record durable: %v", err)
+	}
+
+	// A segment's worth of the same file's later bytes, on the same stream,
+	// seals the segment holding the record, so a repack can select it.
+	offloadWrite(t, h, id, 1<<30, bytes.Repeat([]byte{'y'}, openSegmentCap))
+	if _, err := h.Sync(t.Context(), id); err != nil {
+		t.Fatalf("Sync of the bytes that seal the record's segment: %v", err)
+	}
+	src := sealedSegmentOf(t, j, 1)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("wait the pool before the repack: %v", err)
+	}
+	if _, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{src}}); err != nil {
+		t.Fatalf("the repack over the record's segment: %v", err)
+	}
+	if _, err := j.core.Set().State(core.SegmentID(src)); err == nil {
+		t.Fatalf("the repack left segment %d in the set: nothing was carried", src)
+	}
+
+	f.killJournal(t, j)
+	j2 := f.open(t)
+	if got := heldBits(t, j2, id, Extent{Off: 0, Len: size}); !slices.Equal(got, []bool{true}) {
+		t.Fatalf("after the repack and the reopen the extent's offloaded bit is %v, want it rebuilt from the record the repack carried", got)
 	}
 }
 

@@ -42,11 +42,11 @@ func recordSpans() (core.Tracer, *sync.Mutex, *[]spanNote) {
 }
 
 // offerOf wraps a served slice in the offer file the intersection reads,
-// start-sorted as the assembly leaves its placements.
+// start-sorted with its coverage built, as the assembly leaves it.
 func offerOf(served []offerPlacement) *offerFile {
 	sorted := slices.Clone(served)
 	slices.SortFunc(sorted, func(a, b offerPlacement) int { return cmp.Compare(a.extent.Off, b.extent.Off) })
-	return &offerFile{served: sorted}
+	return &offerFile{served: sorted, cover: spansOf(sorted)}
 }
 
 // reportOffered reports the dirty extents of every offer the call assembled,
@@ -290,12 +290,14 @@ func TestOffload_IntersectedNeverScansTheOffer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a report of four extents of a 150,000-placement offer: %v", err)
 	}
-	// The fence: the search is one descent over 150,000 placements — at
-	// most its log2, 18 — and the walk reads no more than the report's own
-	// pieces and the one their end sits in: five. A linear scan reads
-	// 150,000.
+	// The fence counts both halves of the cost: every interval the search
+	// probes — one descent over 150,000, at most its log2 rounded up, 18 —
+	// and every placement the walk reads, no more than the report's own
+	// pieces and the one their end sits in: five. A linear search for the
+	// first interval probes the 388 before it, and a walk from the start
+	// reads them.
 	if visited > 18+5 {
-		t.Fatalf("the report of one block read %d of the offer's 150,000 placements, want the search's descent plus its own five", visited)
+		t.Fatalf("the report of one block probed and read %d of the offer's 150,000 placements, want at most the search's descent plus its own five", visited)
 	}
 	want := []reportMark{
 		{e: core.Extent{Off: at, Len: piece / 2}, v: core.Version{Counter: uint64(at/piece + 1)}},
@@ -424,6 +426,68 @@ func TestOffload_ReportMarksInMemoryWhenTheJournalTurnsMidReport(t *testing.T) {
 	}
 }
 
+// TestOffload_ReportWhoseAppendFailsMarksNothing pins the failed-append rule
+// on an ordinary write failure, as against the read-only paths that mark in
+// memory: a report of two touching extents — two records — whose second
+// append fails answers that failure and sets no bit, the first record having
+// landed with nothing marked, and the next pass offers the extent dirty again.
+func TestOffload_ReportWhoseAppendFailsMarksNothing(t *testing.T) {
+	ctx := context.Background()
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	const size = 4096
+	v, err := c.WriteAt(ctx, s, f, 0, make([]byte, 2*size), 1)
+	if err != nil {
+		t.Fatalf("the dirty write: %v", err)
+	}
+	if _, err := c.Sync(ctx, s, f); err != nil {
+		t.Fatalf("Sync before the pass, so the offer's own sync waits on nothing: %v", err)
+	}
+	marked := c.Stats().Counters.MarkedBytes
+
+	boom := errors.New("the second record's write failed")
+	var reported error
+	if err := c.OffloadMany(ctx, s, []Capture{{ID: f, Through: v}}, 0, 0, func(_ context.Context, _ []Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
+		// The first record's write passes; the second one's fails.
+		if err := seam.Schedule(kit.FailingFrom(kit.OpWrite, "*", 2, 1, boom)); err != nil {
+			return err
+		}
+		reported = report(f, []core.Extent{{Off: 0, Len: size}, {Off: size, Len: size}})
+		return nil
+	}); err != nil {
+		t.Fatalf("the offload whose report's append failed: %v", err)
+	}
+	if c.ReadOnlyRefusal() != nil {
+		t.Fatal("the failed write turned the journal read-only: the leg needs an ordinary failure")
+	}
+	if !errors.Is(reported, boom) {
+		t.Fatalf("the report whose second append failed answered %v, want the write's failure", reported)
+	}
+	if got := c.Stats().Counters.MarkedBytes; got != marked {
+		t.Fatalf("MarkedBytes rose by %d over the failed report, want 0: a failed append marks nothing", got-marked)
+	}
+	for _, pl := range c.index.Held(f) {
+		if pl.Offloaded {
+			t.Fatalf("held piece %+v is marked after the failed report, want every bit unset", pl)
+		}
+	}
+	var dirty int64
+	if err := c.OffloadMany(ctx, s, []Capture{{ID: f, Through: v}}, 0, 0, func(_ context.Context, offers []Offer, _ func(id core.FileID, offloaded []core.Extent) error) error {
+		for _, o := range offers {
+			for _, d := range o.Dirty {
+				dirty += d.Extent.Len
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the pass after the failed report: %v", err)
+	}
+	if dirty != 2*size {
+		t.Fatalf("the pass after the failed report offered %d dirty bytes, want %d: nothing was marked", dirty, 2*size)
+	}
+}
+
 // TestOffload_OfferedBytesCountOnlyASyncedOffer pins the counter's point of
 // counting: the pass's offered bytes enter offered_bytes only once the
 // pre-callback sync has returned — the journal's own promise it handed the
@@ -510,13 +574,13 @@ func TestOffload_ReportRacingTheCallbacksReturn(t *testing.T) {
 			return nil
 		})
 	}()
-	hold := <-held
-	<-inFlight
-	if err := <-passOut; err != nil { // fn returned and ended is set; the report still parks
+	hold := within(t, held, "leg 1's write hold")
+	within(t, inFlight, "leg 1's report start")
+	if err := within(t, passOut, "leg 1's pass"); err != nil { // fn returned and ended is set; the report still parks
 		t.Fatalf("the pass of leg 1: %v", err)
 	}
 	hold.Release()
-	if got := <-answered; !errors.Is(got, core.ErrOfferEnded) {
+	if got := within(t, answered, "leg 1's parked report"); !errors.Is(got, core.ErrOfferEnded) {
 		t.Fatalf("the parked report answered %v, want ErrOfferEnded: the decision point refused it", got)
 	}
 	if got := c.Stats().Counters.MarkedBytes; got != marked {
@@ -554,8 +618,8 @@ func TestOffload_ReportRacingTheCallbacksReturn(t *testing.T) {
 			return nil       // fn returns with the report mid-append
 		})
 	}()
-	hold2 := <-held2
-	if err := <-passOut2; err != nil {
+	hold2 := within(t, held2, "leg 2's write hold")
+	if err := within(t, passOut2, "leg 2's pass"); err != nil {
 		t.Fatalf("the pass whose report was mid-append: %v", err)
 	}
 	// The pass has returned — ended is set — and only now does the release
@@ -564,11 +628,65 @@ func TestOffload_ReportRacingTheCallbacksReturn(t *testing.T) {
 	// answers the refusal, the landed record following the decision the
 	// report loop names.
 	hold2.Release()
-	if err := <-appendAnswer; !errors.Is(err, core.ErrOfferEnded) {
+	if err := within(t, appendAnswer, "leg 2's mid-append report"); !errors.Is(err, core.ErrOfferEnded) {
 		t.Fatalf("the mid-append report answered %v, want ErrOfferEnded: the late check refuses it, its landed record the safe direction", err)
 	}
 	if got := c2.Stats().Counters.MarkedBytes; got != marked2 {
 		t.Fatalf("MarkedBytes rose by %d over the mid-append report the pass outlived, want 0: its record landed, its bits set nothing", got-marked2)
+	}
+}
+
+// TestOffload_RepeatReportTheCallbackOutlivedIsRefused checks the report
+// rule "once fn has returned fails" on a report that would mark nothing: a
+// repeat of an extent the pass already marked, parked behind the file's
+// append domain — a seam-held write of the same file owns it — until fn has
+// returned, answers ErrOfferEnded rather than nil once the domain hands it
+// through, though its marks moved no byte and it appended nothing.
+func TestOffload_RepeatReportTheCallbackOutlivedIsRefused(t *testing.T) {
+	ctx := context.Background()
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 2)
+	f := testFile(1)
+	const size = 4096
+	v, err := c.WriteAt(ctx, s, f, 0, make([]byte, size), 1)
+	if err != nil {
+		t.Fatalf("the dirty write: %v", err)
+	}
+	if _, err := c.Sync(ctx, s, f); err != nil {
+		t.Fatalf("Sync before the pass: %v", err)
+	}
+
+	held := make(chan *kit.Hold)
+	answered := make(chan error, 1)
+	passOut := make(chan error, 1)
+	go func() {
+		passOut <- c.OffloadMany(ctx, s, []Capture{{ID: f, Through: v}}, 0, 0, func(_ context.Context, _ []Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
+			// The extent is marked first, while nothing is held.
+			if err := report(f, []core.Extent{{Off: 0, Len: size}}); err != nil {
+				return err
+			}
+			hold := seam.Hold(t, kit.OpWrite, "*")
+			held <- hold
+			go func() {
+				_, _ = c.WriteAt(ctx, s, f, 64<<10, make([]byte, 4096), 1)
+			}()
+			<-hold.Reached() // the held write owns the file's append domain
+
+			// The repeat: past the entry check while the pass still runs,
+			// parked behind the held write on the same domain.
+			started := make(chan struct{})
+			go func() { close(started); answered <- report(f, []core.Extent{{Off: 0, Len: size}}) }()
+			<-started
+			return nil
+		})
+	}()
+	hold := within(t, held, "the write hold")
+	if err := within(t, passOut, "the pass"); err != nil {
+		t.Fatalf("the pass: %v", err)
+	}
+	hold.Release()
+	if got := within(t, answered, "the parked repeat report"); !errors.Is(got, core.ErrOfferEnded) {
+		t.Fatalf("the repeat report the pass outlived answered %v, want ErrOfferEnded", got)
 	}
 }
 
