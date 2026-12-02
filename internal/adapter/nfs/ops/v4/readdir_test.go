@@ -640,9 +640,9 @@ func TestReaddirTooSmall(t *testing.T) {
 
 // READDIR's row serves every minor version, needs the current filehandle, is
 // refused while draining and is not cacheable; its Bound is maxcount, never
-// clamped to the room, at least the reply's fixed bytes; and its entries'
-// attribute bound is every attribute a reply carries at its attrMax, the tag
-// the generated codec holds (RFC 21 sections 2.3 and 11.5).
+// dircount and never clamped to the room, at least the reply's fixed bytes;
+// and its entries' attribute bound is every attribute a reply carries at its
+// attrMax, the tag the generated codec holds (RFC 21 sections 2.3 and 11.5).
 func TestReaddirRow(t *testing.T) {
 	op := Table(&Handlers{}).Ops[wire.ProcCompound].Members.Ops[codeReadDir]
 	if op == nil || op.Name != "READDIR" || op.Versions != (core.Range{First: 0, Last: 2}) || op.Needs != core.NeedsFH || op.Role != core.RoleNone || op.Cacheable {
@@ -653,7 +653,10 @@ func TestReaddirRow(t *testing.T) {
 		room     int
 		want     int
 	}{{1 << 20, 100, 1 << 20}, {math.MaxUint32, 1 << 20, math.MaxUint32}, {0, 1 << 20, readdirFixed}} {
-		inv, _, err := op.Decode(readdirCall(0, 0, c.maxcount), 1)
+		// dircount 100, a hint the bound does not read.
+		args := readdirCall(0, 0, c.maxcount)
+		copy(args[16:], words(100))
+		inv, _, err := op.Decode(args, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -698,7 +701,7 @@ func TestReaddirAgainstKnfsdsCaptures(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		v      core.Version
-		call   string // the call's capture, or "" for the call of the case before
+		call   string
 		mask   [3]uint32
 		reply  string
 		head   int // where the READDIR result starts in the reply
@@ -709,17 +712,16 @@ func TestReaddirAgainstKnfsdsCaptures(t *testing.T) {
 		{"NFSv4.0 plain", 0, "knfsd-nfs4-nfs40-readdir-call", plain, "knfsd-nfs4-nfs40-readdir-reply", 44, true},
 		{"NFSv4.0 plain, unsearchable", 0, "knfsd-nfs4-nfs40-readdir-unsearchable-call", plain, "knfsd-nfs4-nfs40-readdir-unsearchable-reply", 44, false},
 		{"NFSv4.0 readdirplus", 0, "knfsd-nfs4-nfs40-readdirplus-call", plus, "knfsd-nfs4-nfs40-readdirplus-reply", 44, true},
-		{"NFSv4.0 readdirplus, unsearchable", 0, "", plus, "knfsd-nfs4-nfs40-readdirplus-unsearchable-reply", 44, false},
+		{"NFSv4.0 readdirplus, unsearchable", 0, "knfsd-nfs4-nfs40-readdirplus-unsearchable-call", plus, "knfsd-nfs4-nfs40-readdirplus-unsearchable-reply", 44, false},
 		{"NFSv4.1 plain", 1, "knfsd-nfs4-nfs41-readdir-call", plain, "knfsd-nfs4-nfs41-readdir-reply", 88, true},
+		{"NFSv4.1 plain, unsearchable", 1, "knfsd-nfs4-nfs41-readdir-unsearchable-call", plain, "knfsd-nfs4-nfs41-readdir-unsearchable-reply", 88, false},
 		{"NFSv4.1 readdirplus", 1, "knfsd-nfs4-nfs41-readdirplus-call", plus, "knfsd-nfs4-nfs41-readdirplus-reply", 88, true},
+		{"NFSv4.1 readdirplus, unsearchable", 1, "knfsd-nfs4-nfs41-readdirplus-unsearchable-call", plus, "knfsd-nfs4-nfs41-readdirplus-unsearchable-reply", 88, false},
 	} {
-		args := readdirCall(0, 0, 65448)[:24]
-		args = append(args, bitmap(maskBits(c.mask)...)...)
-		if c.call != "" {
-			call := golden(t, c.call)
-			if got := call[len(call)-len(args):]; !bytes.Equal(got, args) || binary.BigEndian.Uint32(call[len(call)-len(args)-4:]) != codeReadDir {
-				t.Fatalf("%s: the captured READDIR4args are %x, want %x after OP_READDIR", c.name, got, args)
-			}
+		args := readdirCall(0, 0, 65448, maskBits(c.mask)...)
+		call := golden(t, c.call)
+		if got := call[len(call)-len(args):]; !bytes.Equal(got, args) || binary.BigEndian.Uint32(call[len(call)-len(args)-4:]) != codeReadDir {
+			t.Fatalf("%s: the captured READDIR4args are %x, want %x after OP_READDIR", c.name, got, args)
 		}
 		inv, n, err := row.Decode(args, c.v)
 		if err != nil || n != len(args) {
