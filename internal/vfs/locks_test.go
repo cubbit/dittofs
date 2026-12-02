@@ -91,7 +91,7 @@ func TestABlockedLockHoldsNoWorker(t *testing.T) {
 	if len(smbCB.Delivered())+len(nlmCB.Delivered()) != 0 {
 		t.Fatal("a waiter was answered before the range freed")
 	}
-	if _, err := s.Unlock(ctx, holder, held, holds, []vfs.ByteRange{{Offset: 0, Length: 10}}, vfs.Seqs{}, nil); err != nil {
+	if _, err := s.Unlock(ctx, holder, held, new(holds), []vfs.ByteRange{{Offset: 0, Length: 10}}, vfs.Seqs{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	calls(t, smbCB, 1)
@@ -120,7 +120,7 @@ func TestABlockedLockHoldsNoWorker(t *testing.T) {
 	if _, err := s.Lock(ctx, nfs, nfsRef.Ref, poll); !errors.Is(err, vfs.ErrLocked) || !errors.As(err, &locked) || string(locked.Holder.Owner.Name) != "holder" {
 		t.Fatalf("a polling NFSv4 lock: %v, want ErrLocked naming its holder", err)
 	}
-	if _, err := s.Unlock(ctx, holder, held, holds, []vfs.ByteRange{{Offset: 20, Length: 1}}, vfs.Seqs{}, nil); err != nil {
+	if _, err := s.Unlock(ctx, holder, held, new(holds), []vfs.ByteRange{{Offset: 20, Length: 1}}, vfs.Seqs{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Lock(ctx, nfs, nfsRef.Ref, poll); err != nil {
@@ -150,7 +150,7 @@ func TestAnotherClientsLockAndWatchAreNotYours(t *testing.T) {
 	if _, err := s.Lock(ctx, theirs, ref, vfs.LockReq{Owner: o, Ranges: span(0, 1, true)}); !notYours(err) {
 		t.Errorf("a lock through another client's open: %v, want NotYours", err)
 	}
-	if _, err := s.Unlock(ctx, theirs, ref, o, []vfs.ByteRange{{Length: 1}}, vfs.Seqs{}, nil); !notYours(err) {
+	if _, err := s.Unlock(ctx, theirs, ref, new(o), []vfs.ByteRange{{Length: 1}}, vfs.Seqs{}, nil); !notYours(err) {
 		t.Errorf("an unlock through another client's open: %v, want NotYours", err)
 	}
 	w, err := s.Watch(ctx, mine, vfs.WatchSpec{Dir: s.fs.Root, Filter: openstate.ChangeAddEntry})
@@ -391,7 +391,7 @@ func TestLockingIsAdmittedOnEveryEntryPath(t *testing.T) {
 			return err
 		},
 		"unlock": func(c vfs.Call, h vfs.Handle) error {
-			_, err := s.Unlock(ctx, c, vfs.Anonymous(h), o, []vfs.ByteRange{r}, vfs.Seqs{}, nil)
+			_, err := s.Unlock(ctx, c, vfs.Anonymous(h), new(o), []vfs.ByteRange{r}, vfs.Seqs{}, nil)
 			return err
 		},
 		"test-lock": func(c vfs.Call, h vfs.Handle) error {
@@ -491,10 +491,10 @@ func TestARevokedCallerStillReleasesItsLocks(t *testing.T) {
 	if granted, err := s.CancelLock(ctx, host, vfs.Anonymous(h), nlm(host, "waits"), vfs.ByteRange{Offset: 20, Length: 10}); err != nil || granted {
 		t.Errorf("the revoked host's cancel: %v, %v; want cancelled", granted, err)
 	}
-	if _, err := s.Unlock(ctx, other, vfs.Anonymous(h), nlm(other, "o"), []vfs.ByteRange{{Offset: 20, Length: 10}}, vfs.Seqs{}, nil); err != nil {
+	if _, err := s.Unlock(ctx, other, vfs.Anonymous(h), new(nlm(other, "o")), []vfs.ByteRange{{Offset: 20, Length: 10}}, vfs.Seqs{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Unlock(ctx, host, vfs.Anonymous(h), nlm(host, "held"), []vfs.ByteRange{{Offset: 0, Length: 10}}, vfs.Seqs{}, nil); err != nil {
+	if _, err := s.Unlock(ctx, host, vfs.Anonymous(h), new(nlm(host, "held")), []vfs.ByteRange{{Offset: 0, Length: 10}}, vfs.Seqs{}, nil); err != nil {
 		t.Errorf("the revoked host's unlock: %v", err)
 	}
 	third, _ := s.connected(t, proven(s.alice.Principal, inLab), nlmHost("build03", 1))
@@ -548,7 +548,7 @@ func TestAReleaseIsNotRefusedByClientRules(t *testing.T) {
 	if granted, err := s.CancelLock(ctx, host, vfs.Anonymous(h), nlm(host, "waits"), vfs.ByteRange{Offset: 20, Length: 10}); err != nil || granted {
 		t.Errorf("the cancel of a waiting lock by a client outside the rules: %v, %v; want cancelled", granted, err)
 	}
-	if _, err := s.Unlock(ctx, host, vfs.Anonymous(h), nlm(host, "held"), []vfs.ByteRange{{Offset: 0, Length: 10}}, vfs.Seqs{}, nil); err != nil {
+	if _, err := s.Unlock(ctx, host, vfs.Anonymous(h), new(nlm(host, "held")), []vfs.ByteRange{{Offset: 0, Length: 10}}, vfs.Seqs{}, nil); err != nil {
 		t.Errorf("the unlock by a client outside the rules: %v", err)
 	}
 	if _, err := s.Close(ctx, pc, ref, vfs.Seqs{}); err != nil {
@@ -588,11 +588,11 @@ func TestAReleaseFailsClosedOnANetgroupReadError(t *testing.T) {
 		}
 		return nil
 	})
-	if _, err := s.Unlock(ctx, host, vfs.Anonymous(h), o, []vfs.ByteRange{{Offset: 0, Length: 10}}, vfs.Seqs{}, nil); err == nil {
+	if _, err := s.Unlock(ctx, host, vfs.Anonymous(h), new(o), []vfs.ByteRange{{Offset: 0, Length: 10}}, vfs.Seqs{}, nil); err == nil {
 		t.Errorf("an unlock whose netgroup read fails wrapping ErrAccess succeeded, want it refused")
 	}
 	db.failing(nil)
-	if _, err := s.Unlock(ctx, host, vfs.Anonymous(h), o, []vfs.ByteRange{{Offset: 0, Length: 10}}, vfs.Seqs{}, nil); err != nil {
+	if _, err := s.Unlock(ctx, host, vfs.Anonymous(h), new(o), []vfs.ByteRange{{Offset: 0, Length: 10}}, vfs.Seqs{}, nil); err != nil {
 		t.Errorf("the unlock once the store recovered: %v", err)
 	}
 }
@@ -662,7 +662,7 @@ func TestAnUnlockReplayAndANoOpenTestPassThrough(t *testing.T) {
 	}
 	seq := &vfs.LockSequence{Index: 1, Seq: 1}
 	for i := range 2 {
-		if _, err := s.Unlock(ctx, pc, ref, o, []vfs.ByteRange{{Length: 10}}, vfs.Seqs{}, seq); err != nil {
+		if _, err := s.Unlock(ctx, pc, ref, new(o), []vfs.ByteRange{{Length: 10}}, vfs.Seqs{}, seq); err != nil {
 			t.Errorf("unlock %d under one lock sequence: %v", i, err)
 		}
 	}

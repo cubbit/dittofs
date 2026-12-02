@@ -2,6 +2,8 @@ package chain
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/transform"
@@ -13,8 +15,17 @@ import (
 // so two transforms declaring one kind see one material, and computes the
 // chain ID then: the attempt's ID and bounds come from what Pin read, however
 // the current material changes meanwhile. A provider error fails Pin as the
-// provider returned it, with no attempt.
+// provider returned it, with no attempt. In a namespace that encrypts, a
+// chain with no encrypt stage is refused before any material is read, since
+// every body it wrote would lack the stage Decode requires there (RFC 5 §3.2).
 func (c *chain) Pin(ctx context.Context, ns entity.NamespaceID) (transform.Attempt, error) {
+	// decision: the refusal is returned, not logged, since every put of the
+	// namespace pins and a log here would repeat once per write. Surfacing it
+	// once is the job of the write path that calls Pin, as a configuration
+	// health condition; revisit if that caller lands without one.
+	if c.encrypts(ns) && !slices.ContainsFunc(c.steps, func(t transform.Transform) bool { return t.Stage() == transform.StageEncrypt }) {
+		return nil, fmt.Errorf("chain: namespace %s: %w", ns, transform.ErrNoEncryptStage)
+	}
 	current := make(map[string]keys.MaterialID)
 	material := make([][]keys.MaterialID, len(c.steps))
 	for i, kinds := range c.kinds {

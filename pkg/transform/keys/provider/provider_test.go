@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -685,5 +686,375 @@ func TestALoadOverlappingAnUpdateInstallsNothing(t *testing.T) {
 	f.records.fail.Store(true)
 	if got, err := f.p.Get(ctx, id); !isOnly(err, keys.ErrMaterialDestroyed) || got != nil {
 		t.Errorf("Get after a load overlapping the update finished = %x, %v; want no bytes and ErrMaterialDestroyed alone", got, err)
+	}
+}
+
+// A key record of the wrong length is refused, wrapped or clear. A read that
+// serves a key of any length fails here.
+func TestAKeyOfAnotherLengthIsRefused(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx := context.Background()
+	for _, n := range []int{0, 1, 31, 33} {
+		key := bytes.Repeat([]byte{7}, n)
+		wrappedNS, clearNS := entity.NewNamespaceID(), entity.NewNamespaceID()
+		put(t, f.records, wrappedNS, wrapped(t, f.p, wrappedNS, keys.KindDataKey, "k", stateCurrent, key))
+		put(t, f.records, clearNS, Row{Kind: keys.KindChunkIDKey, ID: "k", State: stateCurrent, Record: f.p.record(fingerprint(key), nil, key)})
+		for _, id := range []keys.MaterialID{
+			{Namespace: wrappedNS, Kind: keys.KindDataKey, ID: "k"},
+			{Namespace: clearNS, Kind: keys.KindChunkIDKey, ID: "k"},
+		} {
+			if got, err := f.p.Get(ctx, id); !isOnly(err, keys.ErrMaterialUnavailable) || got != nil || !strings.Contains(err.Error(), "not 32 bytes") {
+				t.Errorf("Get of a %d-byte %s = %x, %v; want no bytes and ErrMaterialUnavailable alone, for its length", n, id.Kind, got, err)
+			}
+			if _, err := f.p.Current(ctx, id.Namespace, id.Kind); !isOnly(err, keys.ErrMaterialUnavailable) {
+				t.Errorf("Current of a %d-byte %s = %v, want ErrMaterialUnavailable alone", n, id.Kind, err)
+			}
+		}
+	}
+}
+
+// A cached key is cleared once the cache drops it: when the provider's own
+// update marks its record destroyed, when a reload finds its record rewritten,
+// and when an update fails in the view, which drops the namespace's records.
+// A reader still holding the dropped entry is served the key again, never the
+// cleared bytes. A cache that lets a dropped key's bytes stand, or that leaves
+// them in the entry a reader holds, fails here.
+func TestADroppedKeyIsCleared(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		drop func(t *testing.T, f readFixture, ns entity.NamespaceID, row Row)
+	}{
+		{"destroyed by the provider's update", func(t *testing.T, f readFixture, ns entity.NamespaceID, row Row) {
+			err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
+				return []Row{{Kind: row.Kind, ID: row.ID, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
+			})
+			if err != nil {
+				t.Fatalf("update: %v", err)
+			}
+		}},
+		{"rewritten by another writer, then reloaded", func(t *testing.T, f readFixture, ns entity.NamespaceID, row Row) {
+			put(t, f.records, ns, wrapped(t, f.p, ns, row.Kind, row.ID, stateCurrent, key32(1)), wrapped(t, f.p, ns, row.Kind, "j", "retired", key32(2)))
+			if _, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: "j"}); err != nil {
+				t.Fatalf("Get of a record the cache lacks: %v", err)
+			}
+		}},
+		{"carried over by a reload, then destroyed", func(t *testing.T, f readFixture, ns entity.NamespaceID, row Row) {
+			put(t, f.records, ns, row, wrapped(t, f.p, ns, row.Kind, "j", "retired", key32(2)))
+			if _, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: "j"}); err != nil {
+				t.Fatalf("Get of a record the cache lacks: %v", err)
+			}
+			err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
+				return []Row{{Kind: row.Kind, ID: row.ID, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
+			})
+			if err != nil {
+				t.Fatalf("update: %v", err)
+			}
+		}},
+		{"dropped by an update the view failed", func(t *testing.T, f readFixture, ns entity.NamespaceID, row Row) {
+			f.records.failUpdate.Store(true)
+			defer f.records.failUpdate.Store(false)
+			if err := f.p.update(ctx, ns, func(rows []Row) ([]Row, error) { return nil, nil }); !errors.Is(err, errOutage) {
+				t.Fatalf("update = %v, want the injected outage", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReadFixture(t)
+			ns := entity.NewNamespaceID()
+			row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+			put(t, f.records, ns, row)
+			if _, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}); err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			held := f.p.cachedKey(ns, row.Kind, row.ID)
+			if !bytes.Equal(held, key32(1)) {
+				t.Fatalf("cached key = %x, want the key Get served", held)
+			}
+			staleSet, stale := f.p.cachedEntry(ns, row.Kind, row.ID)
+			tc.drop(t, f, ns, row)
+			if !bytes.Equal(held, make([]byte, keyLen)) {
+				t.Errorf("the dropped key's bytes = %x, want all zero", held)
+			}
+			if got, _, err := f.p.serve(ctx, ns, staleSet, stale); err != nil || !bytes.Equal(got, key32(1)) {
+				t.Errorf("serve of the dropped entry = %x, %v; want the record's key", got, err)
+			}
+		})
+	}
+}
+
+// A reader holding an entry a new set replaced, whose record then fails to
+// open, leaves the provider's misses as the installed set has them: a
+// destroyed key served once is not reported unavailable again. A serve that
+// records the replaced entry's failure as a miss fails here.
+func TestAReplacedEntryFailingToOpenRecordsNoMiss(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newReadFixture(t)
+	ns := entity.NewNamespaceID()
+	id := keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "k"}
+	// A record wrapped under another key file's master key, which f's
+	// provider cannot unwrap.
+	put(t, f.records, ns, wrapped(t, newReadFixture(t).p, ns, id.Kind, id.ID, stateCurrent, key32(1)))
+	if _, err := f.p.Get(ctx, id); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("Get of a record under another master key = %v, want ErrMaterialUnavailable", err)
+	}
+	staleSet, stale := f.p.cachedEntry(ns, id.Kind, id.ID)
+	err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
+		return []Row{{Kind: id.Kind, ID: id.ID, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if _, err := f.p.Get(ctx, id); !errors.Is(err, keys.ErrMaterialDestroyed) {
+		t.Fatalf("Get of the destroyed record = %v, want ErrMaterialDestroyed", err)
+	}
+
+	if _, _, err := f.p.serve(ctx, ns, staleSet, stale); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("serve of the replaced entry = %v, want ErrMaterialUnavailable", err)
+	}
+	if got := f.p.Status().Unavailable; len(got) != 0 {
+		t.Errorf("Status().Unavailable after a replaced entry failed to open = %v, want none", got)
+	}
+}
+
+// A cached key whose record is unchanged stays served, and cached, across a
+// reload and across the provider's own update of other rows: the key carried
+// into the new set is not cleared with the old one. A cache that clears what
+// it carried over fails here.
+func TestAKeptKeyIsStillServed(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		keep func(t *testing.T, f readFixture, ns entity.NamespaceID)
+	}{
+		{"a reload finding another record", func(t *testing.T, f readFixture, ns entity.NamespaceID) {
+			put(t, f.records, ns, wrapped(t, f.p, ns, keys.KindDataKey, "j", "retired", key32(2)))
+			if _, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "j"}); err != nil {
+				t.Fatalf("Get of a record the cache lacks: %v", err)
+			}
+		}},
+		{"the provider's update of another record", func(t *testing.T, f readFixture, ns entity.NamespaceID) {
+			j := wrapped(t, f.p, ns, keys.KindDataKey, "j", "retired", key32(2))
+			if err := f.p.update(ctx, ns, func([]Row) ([]Row, error) { return []Row{j}, nil }); err != nil {
+				t.Fatalf("update: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReadFixture(t)
+			ns := entity.NewNamespaceID()
+			id := keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "k"}
+			put(t, f.records, ns, wrapped(t, f.p, ns, id.Kind, id.ID, stateCurrent, key32(1)))
+			if _, err := f.p.Get(ctx, id); err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			tc.keep(t, f, ns)
+			if held := f.p.cachedKey(ns, id.Kind, id.ID); !bytes.Equal(held, key32(1)) {
+				t.Errorf("cached key after the cache kept its record = %x, want the key", held)
+			}
+			if got, err := f.p.Get(ctx, id); err != nil || !bytes.Equal(got, key32(1)) {
+				t.Errorf("Get after the cache kept its record = %x, %v; want the key", got, err)
+			}
+		})
+	}
+}
+
+// A record that cannot be served, whose namespace a reload read again
+// unchanged while its open was under way, is still logged and listed
+// unavailable: the reload replaced its entry, not its record. A serve that
+// takes the new entry for a replaced record, and so hides the failure, fails
+// here.
+func TestAFailureAcrossAnUnchangedReloadIsReported(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	var log bytes.Buffer
+	f := newReadFixture(t)
+	f.p.log = slog.New(slog.NewTextHandler(&log, nil))
+	ctx := context.Background()
+	ns := entity.NewNamespaceID()
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	r, err := decodeKeyRecord(row.Record)
+	if err != nil {
+		t.Fatalf("decode the record: %v", err)
+	}
+	r.fingerprint = fingerprint(key32(2)) // opens, but to another key than recorded
+	row.Record = r.encode()
+	put(t, f.records, ns, row)
+	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+
+	set, err := f.p.load(ctx, ns)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	e := set[slot{row.Kind, row.ID}]
+	if _, err := f.p.load(ctx, ns); err != nil { // the reload, the record unchanged
+		t.Fatalf("reload: %v", err)
+	}
+
+	if _, _, err := f.p.serve(ctx, ns, set, e); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("serve of the entry the reload replaced = %v, want ErrMaterialUnavailable", err)
+	}
+	if got := f.p.Status().Unavailable; !slices.Contains(got, id) {
+		t.Errorf("Status().Unavailable = %+v, want it to hold %+v", got, id)
+	}
+	if got := log.String(); !strings.Contains(got, "key record cannot be served") {
+		t.Errorf("log %q, want the record's failure logged", got)
+	}
+}
+
+// A good record served through an entry a reload replaced with the same
+// record caches its key in the installed entry, so the next read opens
+// nothing. A serve that caches only in the entry it was handed, and so opens
+// the key again on every read after such a reload, fails here.
+func TestAServeAcrossAnUnchangedReloadCachesTheKey(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx := context.Background()
+	ns := entity.NewNamespaceID()
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	put(t, f.records, ns, row)
+
+	set, err := f.p.load(ctx, ns)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	e := set[slot{row.Kind, row.ID}]
+	if _, err := f.p.load(ctx, ns); err != nil { // the reload, the record unchanged
+		t.Fatalf("reload: %v", err)
+	}
+	if _, _, err := f.p.serve(ctx, ns, set, e); err != nil {
+		t.Fatalf("serve of the entry the reload replaced: %v", err)
+	}
+	if got := f.p.cachedKey(ns, row.Kind, row.ID); !bytes.Equal(got, key32(1)) {
+		t.Errorf("cached key after serving across the reload = %x, want %x", got, key32(1))
+	}
+}
+
+// A serve that fails to open a record another serve has meanwhile opened and
+// cached serves that key and marks nothing: Status does not list it and
+// nothing is logged. A serve that fails beside the cached key, or marks the
+// installed entry, which lists served material unavailable, fails here.
+func TestATransientFailureBesideACachedKeyMarksNothing(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	var log bytes.Buffer
+	f := newReadFixture(t)
+	f.p.log = slog.New(slog.NewTextHandler(&log, nil))
+	ctx := context.Background()
+	ns := entity.NewNamespaceID()
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	put(t, f.records, ns, row)
+	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+
+	set, err := f.p.load(ctx, ns)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	stale := set[slot{row.Kind, row.ID}]
+	if _, err := f.p.load(ctx, ns); err != nil { // the reload, the record unchanged
+		t.Fatalf("reload: %v", err)
+	}
+	if _, err := f.p.Get(ctx, id); err != nil { // caches the key in the new entry
+		t.Fatalf("Get: %v", err)
+	}
+	f.p.kf.aead = failingOpen{f.p.kf.aead}
+	if got, fp, err := f.p.serve(ctx, ns, set, stale); err != nil || !bytes.Equal(got, key32(1)) || fp != fingerprint(key32(1)) {
+		t.Fatalf("serve of the stale entry with unwraps failing = %x, %x, %v; want the cached key and its fingerprint", got, fp, err)
+	}
+	if got := f.p.Status().Unavailable; slices.Contains(got, id) {
+		t.Errorf("Status().Unavailable = %+v, want it without the served %+v", got, id)
+	}
+	if strings.Contains(log.String(), "key record cannot be served") {
+		t.Errorf("log %q, want no failure logged for a served record", log.String())
+	}
+}
+
+// A record rewritten meanwhile, the same state under a fresh wrap of another
+// key, is another record, whose key is cached: a failed open of the entry the
+// reload replaced is the replaced record's, so it is not served the other
+// record's key, and nothing is logged or listed. A match on the slot or the
+// state alone, which takes the new record for the old, fails here.
+func TestAFailureOfARewrappedRecordMarksNothing(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	var log bytes.Buffer
+	f := newReadFixture(t)
+	f.p.log = slog.New(slog.NewTextHandler(&log, nil))
+	ctx := context.Background()
+	ns := entity.NewNamespaceID()
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	put(t, f.records, ns, row)
+	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+
+	set, err := f.p.load(ctx, ns)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	stale := set[slot{row.Kind, row.ID}]
+	put(t, f.records, ns, wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(2)))
+	if _, err := f.p.load(ctx, ns); err != nil { // the reload, a fresh wrap under the same ID
+		t.Fatalf("reload: %v", err)
+	}
+	if _, err := f.p.Get(ctx, id); err != nil { // caches the new record's key
+		t.Fatalf("Get of the new record: %v", err)
+	}
+	f.p.kf.aead = failingOpen{f.p.kf.aead}
+	if _, _, err := f.p.serve(ctx, ns, set, stale); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("serve of the replaced entry with unwraps failing = %v, want ErrMaterialUnavailable", err)
+	}
+	if got := f.p.Status().Unavailable; slices.Contains(got, id) {
+		t.Errorf("Status().Unavailable = %+v, want it without %+v: the failure was the replaced record's", got, id)
+	}
+	if strings.Contains(log.String(), "key record cannot be served") {
+		t.Errorf("log %q, want nothing logged for a replaced record", log.String())
+	}
+}
+
+// A serve of an entry a reload replaced, which succeeds, settles nothing of
+// the installed record: that record's miss, a failed open, stays in Status.
+// A stale success that clears the installed record's miss fails here.
+func TestAStaleSuccessKeepsTheInstalledRecordsMiss(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx := context.Background()
+	ns := entity.NewNamespaceID()
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	put(t, f.records, ns, row)
+	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+
+	set, err := f.p.load(ctx, ns)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	stale := set[slot{row.Kind, row.ID}]
+	bad := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(2))
+	r, err := decodeKeyRecord(bad.Record)
+	if err != nil {
+		t.Fatalf("decode the record: %v", err)
+	}
+	r.fingerprint = fingerprint(key32(3)) // opens, but to another key than recorded
+	bad.Record = r.encode()
+	put(t, f.records, ns, bad)
+	if _, err := f.p.load(ctx, ns); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if _, err := f.p.Get(ctx, id); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("Get of the record that does not serve = %v, want ErrMaterialUnavailable", err)
+	}
+	if _, _, err := f.p.serve(ctx, ns, set, stale); err != nil {
+		t.Fatalf("serve of the replaced entry: %v", err)
+	}
+	if got := f.p.Status().Unavailable; !slices.Contains(got, id) {
+		t.Errorf("Status().Unavailable = %+v, want it to keep %+v: the installed record still fails", got, id)
 	}
 }

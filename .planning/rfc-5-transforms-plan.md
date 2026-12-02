@@ -91,7 +91,7 @@ integration epics touch no v1 code (§1.5 rule 7).
 - **Appendix B.1 and B.2, the key material's review:** a chunk's nonce is a keyed BLAKE3 hash of
   its AAD and input under the key `dittofs chunk nonce v2` derives, so a later format version that keeps the labels cannot
   give one ciphertext two tags; the wrap call raises one server-wide count per master key
-  (`MKW‖masterKeyID`, added to RFC 16 §4.2), so every namespace's wraps, the salvage-key wrap
+  (`MKW‖masterKeyFP`, added to RFC 16 §4.2), so every namespace's wraps, the salvage-key wrap
   and the escrow check's test record all count, and a key-file master key is current in one
   installation only, while two installations may share a key-service master key, whose lifecycle
   the key service owns; and the provider refuses a master key whose ID or fingerprint matches the
@@ -582,7 +582,7 @@ stored in the body, because one chunk key does see different inputs (a new compr
 declined chunk compressed later, a relocation), so a zero nonce would repeat. A frame's nonce is
 its section and frame index under a frame key the export's own salt derives, and each frame is
 sealed once per salt. A key-file wrap's nonce is random, so the wrap call itself counts every wrap
-per master key, in one server-wide `MKW‖masterKeyID` row of RFC 16 §4.2, and refuses past 2³² (NIST SP 800-38D §8.3). No use needed XChaCha20-Poly1305. Both the
+per master key, in one server-wide `MKW‖masterKeyFP` row of RFC 16 §4.2, and refuses past 2³² (NIST SP 800-38D §8.3). No use needed XChaCha20-Poly1305. Both the
 chunk seal (epic 5) and the key-file wrap (epic 6) call `cipher.NewGCM`. Prior art: TLS 1.3 and
 SSH run AES-GCM with a counter nonce; a nonce from a PRF of the message is the SIV construction's
 idea, here over AES-GCM and keyed BLAKE3 (from memory). The nonce is keyed BLAKE3 rather than
@@ -870,7 +870,7 @@ metadata store and master keys in a key file.
 **Owns:** RFC 5 §2.5 (the provider's obligations), Appendix B.1's key wrap and stored wrap,
 Appendix B.2's key table as namespace creation applies it, its escrow rule, its "no storage-key
 fallback" and its salvage key, Appendix B.4's distinctions at the provider, Appendix B.6's two
-gauges; RFC 16 §4.2's key-record and key-lock rows and its `MKW‖masterKeyID` wrap count (A4).
+gauges; RFC 16 §4.2's key-record and key-lock rows and its `MKW‖masterKeyFP` wrap count (A4).
 **Done when:** the provider passes `keystest`; RFC 5 §8.1's §2.5 row (a replaced key refused,
 the gauge at 0); RFC 5 §8.1's T18 rows (altered AAD, a record copied to another namespace); RFC 5
 §8.1 T22's stored wrap for the key file; the fingerprint part of RFC 5 §8.1's Appendix B.1
@@ -891,7 +891,7 @@ under its master key and associated data; RFC 5 §8.1's wrap-count row (one wrap
   `keyseq` subtag with its row in `pkg/metadata/kv/keys`' table.
 - The key-file format's reader moved to `internal/keyfile` (D5).
 - The stored wrap and the key-file custody (D5, D6), with the custody interface and its suite;
-  the per-master-key wrap count, one server-wide `MKW‖masterKeyID` row (RFC 16 §4.2), raised
+  the per-master-key wrap count, one server-wide `MKW‖masterKeyFP` row (RFC 16 §4.2), raised
   inside the wrap call before its bytes are used, so key records, the salvage-key wrap and the
   escrow check's test record all count (D3).
 - The escrow check and `ErrNotEscrowed`.
@@ -1080,8 +1080,8 @@ pins, `Remove` with its fence and the destroy operation are deferred to their fi
   store, `admin`, not an operation); §4.6 lists the two rotations as operation-runner work;
   §5.2's role matrix gives all three to `admin`.
 
-- **A4. RFC 16 §4.2 and RFC 27 §2.4.** RFC 16 gains the server-wide `MKW‖masterKeyID` row,
-  kind 0x4D, the count of wraps under one master-key version (RFC 5 Appendix B.1). RFC 27's
+- **A4. RFC 16 §4.2 and RFC 27 §2.4.** RFC 16 gains the server-wide `MKW‖masterKeyFP` row,
+  kind 0x4D, the count of wraps under one master key, keyed by its fingerprint (RFC 5 Appendix B.1). RFC 27's
   importer refuses to publish a move while its current master key is a key-file master key
   whose ID the export names, since two installations wrapping under one key keep two counts;
   an export names a master key by its ID only, and a key service keeps its own bound.
@@ -1128,6 +1128,7 @@ pins, `Remove` with its fence and the destroy operation are deferred to their fi
 | A cloud key service taking associated data as a string map, and RFC 5 §8.1 T22's string-map half (D14, §6 Q3) | the harness runs KMIP only | unowned | an operator asks for a cloud key service |
 | A transform whose bound grows with its settings (D13) | none ships | unowned | such a transform is proposed |
 | Accepting the previous qualifier for key-state reads until the re-wrap after a qualifier change completes, so a node restarting in that window still has a state for the old IDs and its Pins under them are not refused | safe only once the probe can show the qualifier change reaches the same server, and no KMIP server reports a server identity to check | unowned | KMIP servers report a stable server identity, or the restart window refuses Pins in practice |
+| The configuration health condition naming the key ID when a census-listed ID is unknown to the provider (RFC 5 §2.7, §8.2's T7 unknown-material row); the codec returns `ErrMaterialUnavailable` without it | node health conditions are raised by the offload engine's health work, which does not exist yet | RFC 8 offload plan, epic 21 (the node composes offload) | epic 21 lands |
 
 ## 7. RFC coverage
 
@@ -1164,7 +1165,7 @@ pins, `Remove` with its fence and the destroy operation are deferred to their fi
 | RFC 5 Appendix D | — (v1, deleted by stage 4); its bug rows in §1.4 |
 | RFC 0 §1.2 (as #5774 amends it) | E1 (import test) |
 | RFC 16 §4.2, `NS‖ns‖key‖kind‖keyID` and `NS‖ns‖keyseq‖target` | E6, E8 |
-| RFC 16 §4.2, `MKW‖masterKeyID` (A4) | E6 |
+| RFC 16 §4.2, `MKW‖masterKeyFP` (A4) | E6 |
 | RFC 16 §4.2, `NS‖ns‖drain` | §6.1 (RFC 9) |
 | RFC 6 §2.3 (block-record census) | the RFC 8 offload plan's epics 15 and 19; E10 reads it |
 | RFC 25 §2.1, §3.9, §7, §8 | E3, E6, E9 |

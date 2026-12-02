@@ -359,7 +359,7 @@ func TestCreatesOwnerAndGroup(t *testing.T) {
 	}
 }
 
-// R35's NFSv3 step on one node: 64 creates sent in parallel into one
+// Parallel creates over NFSv3 on one node: 64 creates sent in parallel into one
 // directory, each over its own record of calls on one service, which returns
 // the directory's before to every caller; no reply's wcc_data carries it.
 func TestParallelCreatesCarryNoDirectoryBefore(t *testing.T) {

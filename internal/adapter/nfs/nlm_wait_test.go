@@ -138,7 +138,7 @@ func (h *host) cancel(t *testing.T, l lk) uint32 {
 // holder's UNLOCK the host's NLM service receives NLMPROC4_GRANTED, on a
 // connection the server opened from the floating address, naming the
 // request's cookie, handle, owner and range as sent, a range to end of file
-// as length 0 (R10, R34, R38, D6); acknowledged, the lock is the host's.
+// as length 0; acknowledged, the lock is the host's.
 func TestABlockedLockIsGrantedByACallToTheHost(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -183,7 +183,7 @@ func TestABlockedLockIsGrantedByACallToTheHost(t *testing.T) {
 
 // A CANCEL is answered only once CancelLock returns: with it held, no reply
 // leaves; released, the waiter is gone, and the holder's UNLOCK grants
-// nothing (R37).
+// nothing.
 func TestACancelIsAnsweredOnlyOnceCancelLockReturns(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -228,7 +228,7 @@ func TestACancelIsAnsweredOnlyOnceCancelLockReturns(t *testing.T) {
 
 // A CANCEL that finds the lock granted first is answered NLM4_GRANTED, and
 // the grant, held at the head of the adapter's LockWaitOver until after that
-// reply, still names the request's handle and cookie (R37, D6, D8).
+// reply, still names the request's handle and cookie.
 func TestACancelAfterTheGrantLeavesTheGrantItsRequest(t *testing.T) {
 	reached, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -270,7 +270,7 @@ func TestACancelAfterTheGrantLeavesTheGrantItsRequest(t *testing.T) {
 // A host's answer to GRANTED: NLM4_DENIED releases the lock to the next
 // waiter; NLM4_DENIED_GRACE_PERIOD, and a connection closed after the call is
 // read, keep the lock, the next waiter still blocked, and the grant is sent
-// again on the service's clock (R38, R39, D21).
+// again on the service's clock.
 func TestAHostsAnswerToAGrant(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -336,7 +336,7 @@ func TestAHostsAnswerToAGrant(t *testing.T) {
 
 // LockWaitOver on an NLM host's callbacks value, with a 1 s context, against
 // a host that never answers, returns an error by that deadline, never a
-// refusal (R14, R39).
+// refusal.
 func TestAGrantToASilentHostIsAnErrorByItsDeadline(t *testing.T) {
 	type wait struct {
 		cb *callbacks
@@ -381,7 +381,7 @@ func TestAGrantToASilentHostIsAnErrorByItsDeadline(t *testing.T) {
 
 // A waiter the service ends unanswered, here replaced by the owner's
 // blocking LOCK of another range, has its entry dropped and nothing sent;
-// the one that replaced it is granted alone (R36).
+// the one that replaced it is granted alone.
 func TestAWaiterEndedUngrantedIsSentNothing(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -412,7 +412,7 @@ func TestAWaiterEndedUngrantedIsSentNothing(t *testing.T) {
 }
 
 // A blocking LOCK sent twice before its grant keeps one waiter and one
-// entry: the host receives one GRANTED (R58).
+// entry: the host receives one GRANTED.
 func TestABlockingLockSentTwiceIsGrantedOnce(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -441,9 +441,8 @@ func TestABlockingLockSentTwiceIsGrantedOnce(t *testing.T) {
 
 // On a file an NFSv4 client holds a delegation of, while its recall runs, a
 // blocking LOCK is NLM4_BLOCKED and granted once the delegation is
-// returned; a LOCK that does not block is NLM4_DENIED_GRACE_PERIOD, never
-// NLM4_DENIED (R33, R34). A TEST is not checked: the service's TestLock
-// reports no conflict while a recall runs, so it answers NLM4_GRANTED.
+// returned; a LOCK that does not block, and a TEST, are
+// NLM4_DENIED_GRACE_PERIOD, never NLM4_DENIED or NLM4_GRANTED.
 func TestALockOnADelegatedFileWaitsForTheRecall(t *testing.T) {
 	g := newNLMRig(t)
 	ctx := t.Context()
@@ -479,6 +478,9 @@ func TestALockOnADelegatedFileWaitsForTheRecall(t *testing.T) {
 	if s := a.lock(t, lk{fh: g.f, svid: 1, oh: "a", off: 50, n: 10}, 1, false); s != nlmGrace {
 		t.Errorf("a LOCK that does not block, while the recall runs, answered %d, want NLM4_DENIED_GRACE_PERIOD", s)
 	}
+	if s, _ := a.test(t, lk{fh: g.f, svid: 1, oh: "a", off: 50, n: 10}); s != nlmGrace {
+		t.Errorf("A's TEST, while the recall runs, answered %d, want NLM4_DENIED_GRACE_PERIOD", s)
+	}
 	if n := len(grants(hb)); n != 0 {
 		t.Fatalf("B received %d grants before the delegation was returned, want none", n)
 	}
@@ -493,7 +495,7 @@ func TestALockOnADelegatedFileWaitsForTheRecall(t *testing.T) {
 
 // On a share whose MinProof is Ticket, an AUTH_SYS blocking LOCK, admitted
 // at Claimed as every NLM call is, is answered NLM4_BLOCKED, not refused at
-// the GetAttr it makes first, and is granted at the holder's UNLOCK (R60).
+// the GetAttr it makes first, and is granted at the holder's UNLOCK.
 func TestABlockingLockOnATicketShareIsGranted(t *testing.T) {
 	g := newNLMRig(t)
 	ctx, cp := t.Context(), g.mem.Store.Store.ControlPlane()

@@ -75,6 +75,11 @@ vfs: call spans what cannot be spanned: namespace -> NLM4_FAILED
 vfs: call spans what cannot be spanned: share -> NLM4_FAILED
 vfs: call spans what cannot be spanned: project -> NLM4_FAILED
 vfs: call spans what cannot be spanned: other shard -> NLM4_FAILED
+vfs: not a directory: the symbolic link the call acts on -> NLM4_FAILED
+vfs: not a directory: the file the call acts on -> NLM4_FAILED
+vfs: arguments cannot be honoured as given: the symbolic link the call acts on -> NLM4_FAILED
+vfs: arguments cannot be honoured as given: the file the call acts on -> NLM4_FAILED
+vfs: is a directory: the file the call acts on -> NLM4_FAILED
 core: operation not supported -> PROC_UNAVAIL -> core: operation not supported
 core: version not served -> SYSTEM_ERR
 core: not negotiated -> SYSTEM_ERR

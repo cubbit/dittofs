@@ -11,6 +11,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
+// keyLen is the length of every key a key record holds, of every kind (RFC 5
+// Appendix B.2).
+const keyLen = 32
+
 // The key record states the read path tells apart (RFC 5 Appendix B.2).
 // retiring and retired records are served by Get like current ones.
 const (
@@ -29,12 +33,21 @@ type entry struct {
 	row     Row
 	key     []byte   // the unwrapped key, checked against fp; nil until first served
 	fp      [32]byte // its recorded fingerprint, set with key
-	failing bool     // its last serve failed, and the failure was logged
+	failing bool     // a serve of its record failed, with no key cached; logged once
 }
 
 // cache holds each namespace's key records and the keys unwrapped from them.
 // A set, once installed, is never changed: a reload or an update installs a
-// new one.
+// new one, and clears every key it does not carry over.
+//
+// decision: the cache learns of a change to ns's records only from this
+// provider's own update and from the reload a miss or a failing record
+// causes, so a record another writer marks destroyed keeps being served from
+// a key already cached here until a reload or a restart. That holds while one
+// node serves a store's key records, since any second node serving them,
+// writer or not, keeps a key the other destroyed. Invalidate across nodes, by
+// a watch on the records or a check of their version on each read, before a
+// second node serves one store's key records (RFC 5 §8.2 T13).
 //
 // ponytail: never evicts, so every namespace's rows and every unwrapped key
 // stay until stop, about 250 bytes per key: its row, record and key. Replace
@@ -75,9 +88,11 @@ func (p *Provider) Open(ctx context.Context, ns entity.NamespaceID) error {
 			return twoCurrent(ns, e.row.Kind)
 		}
 		kinds[e.row.Kind] = true
-		if _, _, err := p.serve(ctx, ns, set, e); err != nil {
+		key, _, err := p.serve(ctx, ns, set, e)
+		if err != nil {
 			return err
 		}
+		clear(key)
 	}
 	return nil
 }
@@ -111,10 +126,11 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 		}
 	}
 
-	_, fp, err := p.serve(ctx, ns, set, cur)
+	key, fp, err := p.serve(ctx, ns, set, cur)
 	if err != nil {
 		return keys.MaterialID{}, err
 	}
+	clear(key)
 	return keys.MaterialID{Namespace: ns, Kind: kind, ID: cur.row.ID, Fingerprint: fp}, nil
 }
 
@@ -191,7 +207,7 @@ func (p *Provider) Get(ctx context.Context, id keys.MaterialID) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	return bytes.Clone(key), nil
+	return key, nil
 }
 
 // set returns ns's cached records, loading them on first use.
@@ -237,8 +253,9 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 }
 
 // newSet builds a set of rows, a later row replacing an earlier one of its
-// kind and ID, and carries over from old the key of every row whose state and
-// bytes are unchanged. cache.mu must be held.
+// kind and ID, carries over from old the key of every row whose state and
+// bytes are unchanged, and clears every key of old it does not carry over.
+// cache.mu must be held.
 func newSet(rows []Row, old map[slot]*entry) map[slot]*entry {
 	set := make(map[slot]*entry, len(rows))
 	for _, row := range rows {
@@ -249,7 +266,24 @@ func newSet(rows []Row, old map[slot]*entry) map[slot]*entry {
 		}
 		set[s] = e
 	}
+	// A new entry holds a key only by carrying it over, taking old's slice, so
+	// every old entry gives up its key: a reader still holding one opens it
+	// again rather than serving bytes cleared here or by a later drop.
+	for s, o := range old {
+		if e := set[s]; e == nil || e.key == nil {
+			clear(o.key)
+		}
+		o.key = nil
+	}
 	return set
+}
+
+// clearKeys clears every key set holds. cache.mu must be held.
+func clearKeys(set map[slot]*entry) {
+	for _, e := range set {
+		clear(e.key)
+		e.key = nil
+	}
 }
 
 // update runs fn on ns's key records through the view's Update and then makes
@@ -276,6 +310,7 @@ func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(ro
 	p.cache.epochs[ns]++
 	if err != nil {
 		if fnErr == nil {
+			clearKeys(p.cache.sets[ns])
 			delete(p.cache.sets, ns)
 		}
 		return err
@@ -284,9 +319,13 @@ func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(ro
 	return nil
 }
 
-// serve returns e's key, e one of set, the records of ns, and its recorded
-// fingerprint once its state, its unwrap and its fingerprint have been
-// checked, caching the key.
+// serve returns a copy of e's key, e one of set, the records of ns, which the
+// caller owns and clears, and its recorded fingerprint once its state, its
+// unwrap and its fingerprint have been checked. The key, or the failure, is
+// recorded on the installed entry holding e's record (installedFor), never
+// on e once a reload replaced it; a failure beside a key that entry already
+// holds serves that key. The copy is made under cache.mu, so a set replacing
+// e's, which clears its key, never clears a key being read.
 func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slot]*entry, e *entry) ([]byte, [32]byte, error) {
 	id := keys.MaterialID{Namespace: ns, Kind: e.row.Kind, ID: e.row.ID}
 	if e.row.State == stateDestroyed {
@@ -295,13 +334,18 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 	}
 
 	p.cache.mu.RLock()
-	key, fp := e.key, e.fp
+	key, fp := bytes.Clone(e.key), e.fp
 	p.cache.mu.RUnlock()
 	if key != nil {
 		p.misses.settle(id)
 		return key, fp, nil
 	}
 
+	// decision: a reader holding an entry a new set replaced opens its record
+	// again, so a serve that began before an update destroyed the record may
+	// still return its key, as it would had it finished first: a destroy
+	// orders against serves that start after it returns. Withdraw this if a
+	// destroy must also fail serves already under way.
 	// ponytail: concurrent cold reads of one key each open it, so with a key
 	// service each pays its own TLS dial and Decrypt, and with the service
 	// down each waits out the timeout. Put a per-entry singleflight around
@@ -321,21 +365,63 @@ func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slo
 		// Withdraw it if a record can ever be known lost from its bytes alone.
 		err = fmt.Errorf("provider: %s %x of namespace %s: %w: %w", e.row.Kind, e.row.ID, ns, keys.ErrMaterialUnavailable, err)
 		p.cache.mu.Lock()
-		first := !e.failing
-		e.failing = true
+		cur := installedFor(p.cache.sets[ns], e)
+		if cur != nil && cur.key != nil {
+			// Another serve opened the same record meanwhile, so it is
+			// served: installedFor matched its bytes, so the cached key is
+			// this record's, and this caller is served it too.
+			key, fp := bytes.Clone(cur.key), cur.fp
+			p.cache.mu.Unlock()
+			p.misses.settle(id)
+			return key, fp, nil
+		}
+		replaced := cur == nil
+		first := !replaced && !cur.failing
+		if !replaced {
+			cur.failing = true
+			// Recorded under cache.mu, so a serve that caches the key after
+			// this settles it after this too, and Status never keeps it.
+			p.misses.miss(id, false)
+		}
 		p.cache.mu.Unlock()
+		if replaced {
+			// A set replaced e's record meanwhile, such as one destroying it
+			// or its master key, so e's failure says nothing of the record now
+			// installed: it is neither logged nor recorded as a miss, and the
+			// next read of the installed entry reports its own state. A reload
+			// that carried the record over unchanged replaced nothing.
+			return nil, [32]byte{}, err
+		}
 		if first {
 			p.log.Error("key record cannot be served", "namespace", ns.String(), "kind", e.row.Kind, "id", fmt.Sprintf("%x", e.row.ID), "err", err)
 		}
-		p.misses.miss(id, false)
 		return nil, [32]byte{}, err
 	}
 
 	p.cache.mu.Lock()
-	e.key, e.fp, e.failing = key, fp, false
+	// A key is cached only in an installed entry, so a set that replaced e
+	// meanwhile, and cleared what it dropped, leaves no key behind in e.
+	if cur := installedFor(p.cache.sets[ns], e); cur != nil {
+		clear(cur.key) // a concurrent serve's, which readers only copy under the lock
+		cur.key, cur.fp, cur.failing = key, fp, false
+		key = bytes.Clone(key)
+		// Settled under cache.mu, as a miss is recorded, and only for the
+		// installed record: a replaced one's success says nothing of it.
+		p.misses.settle(id)
+	}
 	p.cache.mu.Unlock()
-	p.misses.settle(id)
 	return key, fp, nil
+}
+
+// installedFor is the entry of set, ns's installed records, holding e's
+// record: e itself, or the entry a reload carried the same state and bytes
+// into; nil once a set replaced the record. cache.mu must be held.
+func installedFor(set map[slot]*entry, e *entry) *entry {
+	cur := set[slot{e.row.Kind, e.row.ID}]
+	if cur == e || cur != nil && cur.row.State == e.row.State && bytes.Equal(cur.row.Record, e.row.Record) {
+		return cur
+	}
+	return nil
 }
 
 // open decodes row's record of ns, whose records are set, and returns its key,
@@ -369,6 +455,10 @@ func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot
 		}
 	}
 
+	if len(key) != keyLen {
+		clear(key)
+		return nil, [32]byte{}, fmt.Errorf("%w: a %d-byte %s, not %d bytes", errKeyRecord, len(key), row.Kind, keyLen)
+	}
 	if fingerprint(key) != rec.fingerprint {
 		clear(key)
 		return nil, [32]byte{}, fmt.Errorf("key no longer matches its recorded fingerprint %x", rec.fingerprint)

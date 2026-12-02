@@ -1254,6 +1254,19 @@ func (c *Core) retiredSegment(id core.SegmentID) {
 // own events through it, where the worker's real timer allows no clock.
 func (c *Core) AfterRetirementTick(fn func()) { c.retiring.AfterTick(fn) }
 
+// HoldRetirements stops the core's retirement worker: offers that reach it
+// after drop, and nothing retires a segment in the background until the core
+// closes (Close stops the worker again, harmlessly).
+//
+// decision: no production caller; the reclaim pass tests hold the worker
+// off so the pass they drive is the only retirer their in-run assertions
+// can name — a not-held source may otherwise be claimed by the worker in
+// the claim-free window the pass leaves between its selection and its own
+// retire, which the pass itself accepts by design (its refused hand-over's
+// decision). Drop the method with those tests, or give it a production
+// caller, once anything but a test must pause reclamation.
+func (c *Core) HoldRetirements() { c.retiring.Stop() }
+
 // CopyHeldBytes returns the record bytes of repack copies held out of the
 // shares' tallies, whose sources are not yet retired. It reports the
 // capacity's own copy ledger, the transfer of which the pass's abandon and

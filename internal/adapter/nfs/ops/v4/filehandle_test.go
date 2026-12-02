@@ -28,6 +28,7 @@ const (
 	codeSecInfoNoName = 52
 
 	statusNotDir       = 20
+	statusSymlink      = 10029
 	statusNameTooLong  = 63
 	statusStale        = 70
 	statusWrongSec     = 10016
@@ -94,8 +95,7 @@ func opHead(code, status uint32) []byte { return words(code, status) }
 // 7530 section 16 define it in, needs a current filehandle where its
 // operation reads one, and is a context row while draining only for PUTFH,
 // every other refused; none is cacheable, since none mutates (RFC 21
-// section 11.5). SECINFO_NO_NAME has no row, so a client probing with it is
-// answered NFS4ERR_NOTSUPP and falls back.
+// section 11.5).
 func TestTheFilehandleRowsColumns(t *testing.T) {
 	members := Table(&Handlers{}).Ops[wire.ProcCompound].Members
 	for _, c := range []struct {
@@ -114,6 +114,7 @@ func TestTheFilehandleRowsColumns(t *testing.T) {
 		{codeLookup, "LOOKUP", 0, core.NeedsFH, core.RoleNone},
 		{codeLookupp, "LOOKUPP", 0, core.NeedsFH, core.RoleNone},
 		{codeSecInfo, "SECINFO", 0, core.NeedsFH, core.RoleNone},
+		{codeSecInfoNoName, "SECINFO_NO_NAME", 1, core.NeedsFH, core.RoleNone},
 	} {
 		op := members.Ops[c.code]
 		if op == nil {
@@ -135,9 +136,6 @@ func TestTheFilehandleRowsColumns(t *testing.T) {
 		if op.Cacheable {
 			t.Errorf("%s is cacheable, want not: it changes nothing", c.name)
 		}
-	}
-	if op := members.Ops[codeSecInfoNoName]; op != nil {
-		t.Errorf("SECINFO_NO_NAME has the row %s, want none", op.Name)
 	}
 }
 

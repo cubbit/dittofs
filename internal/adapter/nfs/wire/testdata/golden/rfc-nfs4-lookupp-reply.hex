@@ -2,6 +2,9 @@
 # every operation succeeds, and GETFH answers the directory LOOKUPP went up to from "p", the
 # pseudo-root. The file ends before that handle, which the service mints from the
 # installation's identity: the test appends it.
+# RFC 8881 has a server refuse a minor version 1 COMPOUND that does not start with SEQUENCE,
+# NFS4ERR_OP_NOT_IN_SESSION (from memory); the rows of these operations do not need a session
+# yet, so each is answered here as it would be after a SEQUENCE.
 00000041  # xid
 00000001  # REPLY
 00000000  # MSG_ACCEPTED

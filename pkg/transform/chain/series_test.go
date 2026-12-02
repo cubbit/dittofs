@@ -72,7 +72,7 @@ func TestSeriesCountEveryCall(t *testing.T) {
 	full := buildInto(t, r, writer, rec, nil, "plain", "seal", "parity")
 	declining := buildInto(t, r, writer, rec, nil, "skip", "seal")
 	failing := buildInto(t, r, writer, rec, nil, "plain", "seal", "broken")
-	strict := buildInto(t, r, writer, rec, []string{"parity"}, "skip", "seal")
+	strict := buildInto(t, r, writer, rec, []string{"parity"}, "skip", "seal", "parity")
 	unknown := buildInto(t, r, keystest.NewMemory(), rec, nil, "plain", "seal", "parity")
 	gone := buildInto(t, r, destroyed, rec, nil, "plain", "seal", "parity")
 	down := buildInto(t, r, failingGet{writer, errors.New("the key service hung up")}, rec, nil, "plain", "seal", "parity")

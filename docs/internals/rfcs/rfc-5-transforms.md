@@ -302,8 +302,9 @@ A transform **MUST** be:
   ([RFC 4 §4.3](rfc-4-remote-tier.md#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)).
 
 A transform **MAY** decline a chunk: compression declines one that would not
-shrink. A declined chunk passes to the next transform unchanged, and the body
-records that the transform was not applied ([§2.4](#2.4%20Every%20body%20records%20what%20was%20applied)).
+shrink. A declined chunk passes to the next transform unchanged, except at the
+encrypt stage of a namespace that encrypts ([§3.2](#3.2%20Configuration)), and
+the body records that the transform was not applied ([§2.4](#2.4%20Every%20body%20records%20what%20was%20applied)).
 
 What does not fit, by design: a transform that loses information, one that needs
 another chunk (delta encoding against a neighbour), and one that turns a chunk
@@ -508,7 +509,8 @@ knowing the plaintext already.
   ([RFC 3 §1.3](rfc-3-syncer.md#1.3%20Interface)). Folding a destroyed key into `ErrCorrupt` would raise a
   corruption alert for every chunk under a key the operator retired on purpose,
   and hide which loss was a key and which was the bucket.
-- **`Encode` errors** fail the put. A declined chunk is not an error.
+- **`Encode` errors** fail the put. A declined chunk is not an error, except at
+  the encrypt stage of a namespace that encrypts ([§3.2](#3.2%20Configuration)).
 
 A transform's own error types **MUST NOT** cross the codec. Callers see only the
 codec's errors, so nothing above it can tell which transforms are configured.
@@ -646,8 +648,10 @@ type Transform interface {
 	// Encode transforms plain, deterministically (§2.1), for namespace ns,
 	// under material m, the attempt's pinned material: it gets that material's
 	// content from keys.Provider.Get and never asks for the current material.
-	// Applied=false declines the chunk: plain passes on unchanged. hash is the
-	// chunk ID, for transforms that bind to it or derive from it.
+	// Applied=false declines the chunk: plain passes on unchanged, except at
+	// the encrypt stage of a namespace that encrypts, where the chain fails
+	// the put (§3.2). hash is the chunk ID, for transforms that bind to it or
+	// derive from it.
 	Encode(ctx context.Context, ns entity.NamespaceID, m []keys.MaterialID, dst []byte, hash [32]byte, plain []byte) (Encoded, error)
 
 	// Decode inverts Encode. It never produces more than max bytes, and asks m
@@ -677,7 +681,9 @@ type Chain interface {
 	// each kind a transform declares, and passes that material to the transform's
 	// MaxEncodedLen, LengthOf and Encode. It fails with the provider's error when
 	// the current material cannot be read, or when a key service holds the master
-	// key that wraps it in any state but active (Appendix B.1).
+	// key that wraps it in any state but active (Appendix B.1). In a namespace
+	// that encrypts, it refuses a chain with no encrypt stage with
+	// ErrNoEncryptStage before reading any material (§3.2).
 	Pin(ctx context.Context, ns entity.NamespaceID) (Attempt, error)
 
 	// Decode undoes the envelope's transforms. census is the block record's
@@ -707,7 +713,9 @@ type Attempt interface {
 	LengthOf(n int) (int, bool)
 
 	// Encode writes the envelope and returns the body with one Encoded per applied
-	// transform, which the codec collects into the block's census (§5.3).
+	// transform, which the codec collects into the block's census (§5.3). An
+	// encrypt stage declining a chunk of a namespace that encrypts fails it with
+	// ErrEncryptDeclined.
 	Encode(ctx context.Context, dst []byte, hash [32]byte, plain []byte) ([]byte, []Encoded, error)
 	Release()
 }
@@ -720,6 +728,16 @@ type Config struct {
 var (
 	ErrMalformed = errors.New("transform: malformed body")
 	ErrTooLarge  = errors.New("transform: output exceeds its bound")
+
+	// ErrNoEncryptStage is Pin's refusal of a chain with no encrypt stage in
+	// a namespace that encrypts (§3.2): the configuration's fault, which no
+	// retry clears.
+	ErrNoEncryptStage = errors.New("transform: chain has no encrypt stage")
+
+	// ErrEncryptDeclined is Attempt.Encode's refusal of an encrypt stage
+	// declining a chunk of a namespace that encrypts (§3.2): the put fails,
+	// since a read requires the stage there.
+	ErrEncryptDeclined = errors.New("transform: encrypt stage declined a chunk")
 )
 ```
 
@@ -817,7 +835,7 @@ describes it. The record holds:
 | --- | --- |
 | `transforms` | the transforms, each a registered name and its settings, at most one per stage and listed in stage order ([§2.3](#2.3%20The%20chain%20order%20is%20fixed)) |
 | `materials` | the material provider and how to reach it; a reference to secret material, never the material itself ([RFC 13](rfc-13-configuration.md)). Required on every store configuration, since every namespace has an export key wrapped under a master key; where the master key must live is the key table's ([Appendix B.2](#B.2%20Keys)) |
-| `require` | transforms every body must carry ([§2.5](#2.5%20Reading%20needs%20no%20configuration%2C%20only%20material)); optional |
+| `require` | transforms every body must carry ([§2.5](#2.5%20Reading%20needs%20no%20configuration%2C%20only%20material)); optional. Every name it holds **MUST** be one of `transforms`, since a body carries only the transforms its chain applied ([§5.4](#5.4%20Changing%20an%20algorithm%20is%20adding%20a%20transform) on replacing one) |
 
 A change to the record governs the next write only ([§5.1](#5.1%20Configuration%20governs%20the%20next%20write)), with one exception.
 
@@ -828,7 +846,10 @@ add or remove the encrypt stage **MUST** be refused while any namespace of the
 configuration holds content; one that replaces the encryption transform by
 another of the same stage ([§5.4](#5.4%20Changing%20an%20algorithm%20is%20adding%20a%20transform)) is allowed. In an encrypting namespace the
 encrypt stage is implicitly in `require`, so a body without it is `ErrMalformed`
-and no plaintext body can be planted or survive there. A namespace that must
+and no plaintext body can be planted or survive there; and `Pin` **MUST** refuse
+a chain with no encrypt stage there with `ErrNoEncryptStage`, since every body
+it wrote would be refused on read; for the same reason an encrypt stage that
+declines a chunk there **MUST** fail the put. A namespace that must
 start or stop encrypting is re-homed into a new one ([RFC 27 §2.7](rfc-27-namespace-migration.md#2.7%20Moving%20one%20share%20out%20of%20a%20shared%20namespace)).
 
 **Compression and encryption together are an explicit choice.** A chain with an
@@ -1011,7 +1032,11 @@ A transform ID names an algorithm and its body format, not a library. So:
   later — registers a
   transform with a new ID, in the same stage, and its own material kind. The move is then [§5.1](#5.1%20Configuration%20governs%20the%20next%20write)
   and [§5.3](#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census): put it in the chain, and old bodies stay readable through their
-  envelopes until relocation retires the old transform.
+  envelopes until relocation retires the old transform. A `require` naming the
+  old transform drops it in the same change, since the chain no longer
+  configures it ([§3.2](#3.2%20Configuration)), and names the new one only once the census shows no
+  body lacks it ([§2.5](#2.5%20Reading%20needs%20no%20configuration%2C%20only%20material)). An encrypting namespace's implicit requirement is of
+  the stage, so it holds throughout.
 - **A new library for the same algorithm is not a change.** Replacing the
   library that implements AES-256-GCM (Go's `crypto/cipher`) keeps the ID, provided it produces
   identical bodies. The transform's fixtures ([§4](#4.%20Writing%20a%20custom%20transform), item 7) decide, and a library
@@ -1090,7 +1115,7 @@ alike. A new transform gets it by registering.
 | T4 | Fuzz `Decode`: no panic, and no allocation above `max` before the header is validated. A body declaring an output of `max + 1` fails with `ErrTooLarge`. |
 | [§2.1](#2.1%20A%20transform%20acts%20on%20one%20chunk) | For every round-trip input, the body is no longer than `MaxEncodedLen(len(input))`, and an input built to hit the worst case reaches it. |
 | concurrency | Encode and decode from 64 goroutines under the race detector: same results as sequential. |
-| [§2.7](#2.7%20Failures) | Flip every byte of a body in turn: `Decode` returns an error of [§2.7](#2.7%20Failures) or bytes the codec's hash check rejects, and never panics. A transform that does not authenticate, and whose format encodes one output in more than one way (an LZ4 match inside a run of equal bytes may name any offset in the run), may also decode a flip back to exactly the input: nothing wrong reaches a reader. A transform that authenticates (encryption) **MUST** return `ErrMalformed` itself for every flip. |
+| [§2.7](#2.7%20Failures) | Flip every byte of a body in turn: `Decode` returns an error of [§2.7](#2.7%20Failures) or bytes the codec's hash check rejects, and never panics. A transform that does not authenticate, and whose format encodes one output in more than one way (an LZ4 match inside a run of equal bytes may name any offset in the run), may also decode a flip back to exactly the input: nothing wrong reaches a reader. Such a format still keeps its version in byte 0, checked strictly: a flip there is never decoded back to the input. A transform that authenticates (encryption) **MUST** return `ErrMalformed` itself for every flip. |
 | [§2.7](#2.7%20Failures) | For an authenticating transform: decode chunk A's body with chunk B's hash: `ErrMalformed`. A body naming destroyed material: `ErrMaterialDestroyed`. |
 | T9 | Encode every round-trip input twice, and from two chains built from the same configuration: identical bodies. Where `LengthOf` answers, the body's length equals it. |
 | T9 | Encode every fixture input with its recorded settings and material: exactly the recorded body. |
@@ -1110,7 +1135,7 @@ alike. A new transform gets it by registering.
 | T11 | A chain listing transforms out of stage order, two of one stage, or one twice fails to build, and nothing is written. |
 | T3 | Write under chain A, reconfigure to chain B (a transform removed, another added), read everything back. |
 | T3 | A declined chunk's envelope omits the transform, and decodes. |
-| T15 | With a namespace holding content, remove the encryption transform from its configuration's chain, and add one to a non-encrypting configuration: both refused, nothing written. Replace AES-256-GCM by a second encryption transform: allowed, and every older body still decodes. Plant a body without the encrypt stage in an encrypting namespace: `ErrMalformed`. |
+| T15 | With a namespace holding content, remove the encryption transform from its configuration's chain, and add one to a non-encrypting configuration: both refused, nothing written. Replace AES-256-GCM by a second encryption transform: allowed, and every older body still decodes. Plant a body without the encrypt stage in an encrypting namespace: `ErrMalformed`. In an encrypting namespace, `Pin` of a chain with no encrypt stage: `ErrNoEncryptStage`, with no provider call; an encode whose encrypt stage declines the chunk: the put fails. |
 | T16 | Build a chain of compression and encryption without `with_encryption: accept`: refused. With it: built. The default chain of an encrypting namespace has no compress stage. |
 | T17 | The same file written into two namespaces yields disjoint chunk IDs; the IDs in a block header, chunk record and export match no unkeyed hash of the plaintext; a golden vector pins the keyed derivation. |
 | T14 | Two namespaces on one store configuration: a read in one asking for a material ID of the other gets `ErrMalformed` from the census view, and the provider records no call; `Current` of one never returns the other's key. |
@@ -1174,10 +1199,12 @@ corpus, chunk size distribution and CPU with each result.
 **Suites.** §8.1's transform conformance and §8.2's chain tests run in `unit`, with the seed
 corpora of the chain's decode fuzz target, FuzzChainDecode, of the encryption transform's,
 FuzzAESGCMDecode, of zstd's, FuzzZstdDecode, of LZ4's, FuzzLZ4Decode, of the provider's,
-FuzzStoredWrap, FuzzKeyRecord, FuzzKMIPWrap and FuzzKeysObject, and of the KMIP transport's,
-FuzzReadMessage. §8.1's key-management row runs in `integration`, against its KMIP server. The
-compressors' rows of §8.3 run by hand in `compress-bench`. No suite runs yet the rest of §8.3's
-benchmarks, fuzzing past the seed corpus, or T13's removal with two nodes holding the key.
+FuzzStoredWrap, FuzzKeyRecord, FuzzKMIPWrap and FuzzKeysObject, of the key-record view's,
+FuzzKeyRecordRow, and of the KMIP transport's, FuzzReadMessage. The nightly `fuzz` suite fuzzes
+FuzzLZ4Decode, FuzzZstdDecode, FuzzAESGCMDecode and FuzzKeyRecordRow past their seeds. §8.1's
+key-management row runs in `integration`, against its KMIP server. The compressors' rows of §8.3
+run by hand in `compress-bench`. No suite runs yet the rest of §8.3's benchmarks, fuzzing past the
+seed corpus of the other targets, or T13's removal with two nodes holding the key.
 
 ## 9. Open questions
 
@@ -1464,9 +1491,10 @@ invocations. The key-file provider enforces it inside the wrap call itself: ever
 under a master key first raises that key's count of wraps by a conditional
 write, before the wrap's bytes are used, so a crash can only overcount, and the
 call refuses a wrap at 2³² with an error asking for a master-key rotation
-([B.3](#B.3%20Rotation)). The count is one server-wide row per master-key
-version (`MKW‖masterKeyID`, [RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)), not one per namespace, so the wraps of
-every namespace under one key add up. Every wrap counts: each key record written
+([B.3](#B.3%20Rotation)). The count is one server-wide row per master key,
+keyed by the key's fingerprint ([§2.5](#2.5%20Reading%20needs%20no%20configuration%2C%20only%20material)), so it belongs to the key's bytes
+(`MKW‖masterKeyFP`, [RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)), and not one per namespace, so the wraps
+of every namespace under one key add up. Every wrap counts: each key record written
 (a key created, a data key rotated, a master key re-wrapping every record), a
 salvage key's wrap, and the escrow check's test record ([B.2](#B.2%20Keys)).
 At 10⁴ namespaces with a few keys each, every write retried, and salvage
@@ -1478,7 +1506,10 @@ key whose ID the export names ([RFC 27 §2.4](rfc-27-namespace-migration.md#2.4%
 the lost installation's master key with a count of 0, which undercounts by the
 wraps that installation made; below 2²⁰ wraps per installation, 2¹² such
 recoveries under one key would reach 2³², and a master-key rotation after a
-recovery ends the undercount. A key service draws its own nonces and keeps
+recovery ends the undercount. A store that crosses the re-key of the count's
+row from the master key's ID to its fingerprint
+([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)) restarts its counts at 0
+too, an undercount the same rotation ends. A key service draws its own nonces and keeps
 its own bound.
 
 That is the key-file provider's wrap. A key-service provider asks the service

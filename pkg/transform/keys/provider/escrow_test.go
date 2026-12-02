@@ -119,7 +119,7 @@ func TestVerifyEscrowCountsOneWrap(t *testing.T) {
 	p, records, path, id, _ := escrowProvider(t)
 	otherPath, _, _ := keyFile(t)
 	ctx := context.Background()
-	if ok, err := records.RaiseWrapCount(ctx, p.kf.masterKeyID[:], 1<<32-2, 1<<32); !ok || err != nil {
+	if ok, err := records.RaiseWrapCount(ctx, p.kf.masterKeyFP[:], 1<<32-2, 1<<32); !ok || err != nil {
 		t.Fatalf("raise the count to 2³² − 2 = %v, %v; want true, nil", ok, err)
 	}
 

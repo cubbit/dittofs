@@ -115,9 +115,17 @@ const (
 // floor its two halves' medians may drift apart.
 //
 // calibration: three clean runs of the five-minute default under the mixed
-// mix measured the bands below — the two-hour cell re-measures them on its
-// first nightly under it; each threshold = the measured width plus slack,
-// each floor 0-clean. HeapBytes carries no floor: the live heap's rise is
+// mix measured the band rows the two-hour cell first widened; the six
+// two-hour nightlies the cell has run since re-measured them, and the
+// widths below are theirs: the longer run sees more of the churn a
+// journal at capacity makes, removals handing the retire worker segments
+// a tick at a time and a crash's reopen swinging the counts by its own
+// quantum, so a two-hour band runs wider than a five-minute one with no
+// more leak in it. Every two-hour run's halves' medians stayed flat or
+// fell, so each floor keeps its five-minute value: the floor, not the
+// width, is the criterion that sees a leak — a run whose halves' medians
+// rise is a leak to investigate, not a calibration to raise.
+// HeapBytes carries no floor: the live heap's rise is
 // the rig's own bounded fill — the seam's capped call records, the
 // journal's caches — which converges by the run's middle and is the watch's
 // to bound from its own baseline once the fixtures close. Raising any
@@ -142,35 +150,41 @@ type soakFlat struct {
 }
 
 var soakFlats = []soakFlat{
-	// Mixed-mix band 28..64 against the overwrite mix's 68..93, over the
-	// three measured runs: the removals keep no steady entry count — a
-	// delete empties a file the settle spends and the next write re-holds —
-	// so the width, not the level, is what moved. The halves' medians
-	// (49/41, 47/46, 40/50) span the WHOLE runs, the four warm-up windows
-	// soakWantFlat skips included, so they only bound what the check
-	// reads: its band is the post-warm-up sub-band, where the churn's cuts
-	// fall the same way, and a leak keeps its rise against the floor of 8
-	// in the check's own reading either way.
-	{"ExtentCount", func(s *soakSample) int64 { return s.ExtentCount }, 40, 8},
-	// Mixed-mix band 4..13 against the overwrite mix's 6..10, over the three
-	// measured runs: the removals hand the retire worker segments a tick at
-	// a time, so the count dips while it drains a window's residue and
-	// climbs while the next window piles one. Halves' medians 10/6, 6/6 and
-	// 6/7 — a fall, never a rise — so the floor of 2 held clean.
-	{"Segments", func(s *soakSample) int64 { return int64(s.Segments) }, 10, 2},
+	// Two-hour mixed-mix bands, widest 16..66 over the six nightlies
+	// (the five-minute runs measured 28..64): the removals keep no steady
+	// entry count — a delete empties a file the settle spends and the next
+	// write re-holds — so the width, not the level, is what moved, and the
+	// longer run meets more of its own churn. The halves' medians stayed
+	// flat in every two-hour run, so the floor of 8 keeps its value: a
+	// leak keeps its rise against it in the check's own reading.
+	{"ExtentCount", func(s *soakSample) int64 { return s.ExtentCount }, 64, 8},
+	// Two-hour mixed-mix bands 3..13 five of six, 2..13 once, over the six
+	// nightlies (the five-minute runs measured 4..13): the removals hand
+	// the retire worker segments a tick at a time, so the count dips while
+	// it drains a window's residue and climbs while the next window piles
+	// one, and a two-hour run crosses both edges once more. Halves'
+	// medians 7/7 in every two-hour run, so the floor of 2 keeps its value.
+	{"Segments", func(s *soakSample) int64 { return int64(s.Segments) }, 14, 2},
 	{"Spares", func(s *soakSample) int64 { return int64(s.Spares) }, 6, 1},                              // band 0..2, halves 2/2: held
-	{"OpenDescriptors", func(s *soakSample) int64 { return int64(s.OpenDescriptors) }, 12, 2},           // rides the segment set: bands 4..13, 4..12, 4..12 over the three measured runs, halves 10/6 on the first
+	{"OpenDescriptors", func(s *soakSample) int64 { return int64(s.OpenDescriptors) }, 14, 2},           // rides the segment set: the two-hour bands above, the threshold beside Segments
 	{"Descriptors", func(s *soakSample) int64 { return int64(s.ProcessFds - s.OpenDescriptors) }, 8, 0}, // neutralised: band 4..4, halves 4/4: held
 	{"HeapBytes", func(s *soakSample) int64 { return int64(s.Heap) }, 24 << 20, -1},                     // band 3.3..5.2 MB, converged
 	// Mixed-mix band 9..16.7 MiB against the overwrite mix's 10.5..13.6,
-	// over the three measured runs: the churn rides the journal's maximum
-	// and a crash's reopen drops what the loss removed, so the width takes
-	// the crash's own quantum — one segment — over the measured 7.3; the
-	// halves' medians stayed flat or fell in every run, so the 2 MiB floor
-	// held, and its two segments of slack are the accounting's own quantum,
-	// so a rise of more than that is a drift the books never gave back
-	{"UsedBytes", func(s *soakSample) int64 { return s.UsedBytes }, 9 << 20, 2 << 20},
-	{"DirFiles", func(s *soakSample) int64 { return int64(s.DirFiles) }, 8, -1}, // band 10..17 through the churn: held
+	// the three measured five-minute runs; the two-hour runs measured as
+	// wide as 7..16 MiB — the old threshold with no slack: the churn rides
+	// the journal's maximum and a crash's reopen drops what the loss
+	// removed, so the width takes the crash's own quantum — one segment —
+	// and the two-hour run takes one more segment of room. The halves'
+	// medians stayed flat or fell in every run, so the 2 MiB floor holds,
+	// and its two segments of slack are the accounting's own quantum, so a
+	// rise of more than that is a drift the books never gave back
+	{"UsedBytes", func(s *soakSample) int64 { return s.UsedBytes }, 10 << 20, 2 << 20},
+	// Two-hour mixed-mix bands 9..17 five of six, 8..17 once, over the six
+	// nightlies (the five-minute runs measured 10..17): each crash's
+	// reopen leaves the directory at whichever edge the churn crossed it
+	// at, and a two-hour run crosses more of them. The floor stays off, as
+	// the comment on the byte total below names.
+	{"DirFiles", func(s *soakSample) int64 { return int64(s.DirFiles) }, 10, -1},
 	// No floor on the count: a reopen's spare-making swings it wider than
 	// one leaked file, so the count's flatness is a width-and-drift bound
 	// alone, and the byte total below is what leaked storage answers to.

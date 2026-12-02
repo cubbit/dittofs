@@ -415,14 +415,15 @@ func (fs *Filesystem) judge(ctx context.Context, a *admitted, ref vfs.OpenRef, o
 	return f, nil
 }
 
-// content refuses a file that holds no content: ErrIsDir for a directory,
-// ErrInvalid for anything else but a regular file or a named stream.
+// content refuses f, a file one of the call's handles names or the file an
+// Open opens, when it holds no content: ErrIsDir for a directory, ErrInvalid
+// for anything else but a regular file or a named stream, each a TypeError.
 func content(f vfs.File) error {
 	switch {
 	case f.IsDir():
-		return vfs.ErrIsDir
+		return typeErr(vfs.ErrIsDir, f)
 	case !f.IsRegular() && !f.IsStream():
-		return vfs.ErrInvalid
+		return typeErr(vfs.ErrInvalid, f)
 	}
 	return nil
 }
