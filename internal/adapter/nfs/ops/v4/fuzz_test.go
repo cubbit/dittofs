@@ -3,14 +3,18 @@ package v4
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"math"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // seeds adds every golden file to f, each as it is and, where it opens with a
@@ -113,8 +117,9 @@ type codec interface {
 // first picks among every struct the generator wrote a codec for, at the
 // minor version its second names: what decodes takes no more than the bytes,
 // and re-encodes to bytes that decode, whole, to the same value, but for a
-// fattr naming an attribute not served, which the decode keeps for the
-// handler to refuse and no encoder writes (RFC 20 section 5.4). Seeded with every golden file for every struct. A round trip
+// fattr naming an attribute not served, alone or in a SETATTR, which the
+// decode keeps for the handler to refuse and no encoder writes (RFC 20 section
+// 5.4). Seeded with every golden file for every struct. A round trip
 // alone passes where encoder and decoder share a bug: the generator's runtime
 // is held to a second decoder by wire's own FuzzCodec, and these structs'
 // bytes by the golden files the loopback tests compare.
@@ -138,7 +143,7 @@ func FuzzCodec(f *testing.F) {
 		if n < 0 || n > len(b) {
 			t.Fatalf("%T at %d: took %d bytes of %d", got, v, n, len(b))
 		}
-		if a, ok := got.(*fattr); ok && a.unsupported() != nil {
+		if a := heldAttrs(got); a != nil && a.unsupported() != nil {
 			return
 		}
 		out := &resources.Buf{}
@@ -152,11 +157,26 @@ func FuzzCodec(f *testing.F) {
 	})
 }
 
+// heldAttrs is the fattr4 a decoded struct is or carries, nil where it holds
+// none.
+func heldAttrs(c codec) *fattr {
+	switch v := c.(type) {
+	case *fattr:
+		return v
+	case *setattrArgs:
+		return &v.Attrs
+	}
+	return nil
+}
+
 // FuzzAttrs decodes an input's bytes past its first as fattr4 at the minor
 // version its first names: what decodes takes no more than the bytes and came
 // with a mask of at most eight words; one naming an attribute not served holds
-// unserved alone, no attribute present; any other re-encodes to bytes that
-// decode, whole, to the same value (RFC 20 section 5.4, RFC 21 section 11). Seeded
+// unserved alone, no attribute present, and its translation is
+// errAttrNotSupp; any other re-encodes to bytes that decode, whole, to the same
+// value, and translates as settledAttrs reads it, to a change or to the one
+// named refusal its values call for, never to a default (RFC 20 section 5.4,
+// RFC 21 sections 11 and 12). Seeded
 // with every 4-byte-aligned tail of knfsd's captured GETATTR and SETATTR calls
 // and replies, at their minor version, so each fattr4 they carry starts a
 // seed, and with a mask of nine words.
@@ -194,7 +214,14 @@ func FuzzAttrs(f *testing.F) {
 			if !reflect.DeepEqual(a, fattr{unserved: true}) {
 				t.Fatalf("at %d: an attribute present beside one not served: %+v", v, a)
 			}
+			if _, err := a.attrs(); !errors.Is(err, errAttrNotSupp) {
+				t.Fatalf("at %d: an attribute not served translates with %v, want errAttrNotSupp", v, err)
+			}
 			return
+		}
+		got, err := a.attrs()
+		if want, wantErr := settledAttrs(&a); !errors.Is(err, wantErr) || err == nil && !reflect.DeepEqual(got, want) {
+			t.Fatalf("at %d: %+v translates to %+v, %v; want %+v, %v", v, a, got, err, want, wantErr)
 		}
 		out := &resources.Buf{}
 		if err := a.EncodeWire(v, out); err != nil {
@@ -205,6 +232,53 @@ func FuzzAttrs(f *testing.F) {
 			t.Fatalf("at %d: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", v, a, out.B, again, m, len(out.B), err)
 		}
 	})
+}
+
+// settledAttrs is what a's translation is, read from RFC 8881 rather than
+// from attrs: errNotSettable where a names an attribute but size, mode,
+// owner, owner_group, time_access_set, time_create and time_modify_set;
+// else errFBig for a size past 2^63 - 1; else ErrInvalid for a time of a
+// billion nanoseconds or more; else every attribute set but the owner and
+// group, which Find resolves, a time_how4 of 0 as the server's time.
+func settledAttrs(a *fattr) (vfs.Attrs, error) {
+	settable := map[int]bool{4: true, 33: true, 36: true, 37: true, 48: true, 50: true, 54: true}
+	for n := range 96 {
+		if a.has(n) && !settable[n] {
+			return vfs.Attrs{}, errNotSettable
+		}
+	}
+	if a.has(4) && a.Size > math.MaxInt64 {
+		return vfs.Attrs{}, errFBig
+	}
+	bad := func(t nfsTime) bool { return t.NSeconds >= 1_000_000_000 }
+	if a.has(50) && bad(a.TimeCreate) || a.has(48) && a.TimeAccessSet.How == 1 && bad(a.TimeAccessSet.Time) ||
+		a.has(54) && a.TimeModifySet.How == 1 && bad(a.TimeModifySet.Time) {
+		return vfs.Attrs{}, vfs.ErrInvalid
+	}
+	at := func(t nfsTime) time.Time { return time.Unix(t.Seconds, int64(t.NSeconds)) }
+	var want vfs.Attrs
+	if a.has(4) {
+		want = want.WithSize(int64(a.Size))
+	}
+	if a.has(33) {
+		want = want.WithMode(a.Mode)
+	}
+	if a.has(50) {
+		want = want.WithBirth(at(a.TimeCreate))
+	}
+	switch {
+	case a.has(48) && a.TimeAccessSet.How == 0:
+		want = want.WithAccessNow()
+	case a.has(48):
+		want = want.WithAccess(at(a.TimeAccessSet.Time))
+	}
+	switch {
+	case a.has(54) && a.TimeModifySet.How == 0:
+		want = want.WithModifyNow()
+	case a.has(54):
+		want = want.WithModify(at(a.TimeModifySet.Time))
+	}
+	return want, nil
 }
 
 // sequenceSeed is a call of one COMPOUND of minor version minor whose one

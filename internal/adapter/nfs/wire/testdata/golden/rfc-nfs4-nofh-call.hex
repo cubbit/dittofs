@@ -1,6 +1,5 @@
 # An NFSv4.1 COMPOUND counting one operation, code 3 ACCESS, which needs the current
-# filehandle (RFC 8881 sections 16.2 and 18.1). No member row serves ACCESS yet, so this
-# vector reaches a test row built on it, whose arguments read nothing: no bytes follow the code.
+# filehandle, asking every NFSv4.0 bit (RFC 8881 sections 16.2 and 18.1).
 00000030  # xid
 00000000  # CALL
 00000002  # RPC version 2
@@ -13,3 +12,4 @@
 00000001  # minor version 1
 00000001  # one operation
 00000003  # OP_ACCESS
+0000001f  # ACCESS4args: READ, LOOKUP, MODIFY, EXTEND and DELETE
