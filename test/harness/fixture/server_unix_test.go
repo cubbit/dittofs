@@ -559,7 +559,7 @@ func TestRunDrainsOutputPastAFailedLogWrite(t *testing.T) {
 	s := fakeDfs(t, `trap 'exit 0' TERM
 echo "node: listening api=`+addr+`"
 head -c 300000 /dev/zero | tr '\0' y; echo
-touch `+marker+`
+touch '`+marker+`'
 while :; do sleep 0.1; done
 `)
 	var out bytes.Buffer
@@ -569,7 +569,9 @@ while :; do sleep 0.1; done
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	_ = s.run(ctx) // the sign-in is refused; dfs runs on
+	if err := s.run(ctx); s.api != "http://"+addr || err == nil || !strings.Contains(err.Error(), "signing in as admin") {
+		t.Fatalf("run with the log closed: API %q, %v; want %s read and the sign-in refused, dfs running on", s.api, err, addr)
+	}
 	// The bounded wait is the assertion: a dfs blocked on its log never
 	// writes the marker.
 	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
@@ -585,5 +587,23 @@ while :; do sleep 0.1; done
 	}
 	if !strings.Contains(out.String(), "dfs.log is cut short") {
 		t.Errorf("dt's lines after a failed log write: %q, want one saying dfs.log is cut short", out.String())
+	}
+}
+
+// Two directories under one parent are on one device, and a path that does
+// not exist is on none.
+func TestSameDevice(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, d := range []string{a, b} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !sameDevice(a, b) {
+		t.Errorf("sameDevice(%s, %s) = false, want true: both are under one directory", a, b)
+	}
+	if missing := filepath.Join(dir, "missing"); sameDevice(a, missing) {
+		t.Errorf("sameDevice(%s, %s) = true, want false: the second does not exist", a, missing)
 	}
 }

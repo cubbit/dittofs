@@ -272,12 +272,14 @@ func (s *Server) run(ctx context.Context) error {
 // address on addr once it is logged, and returns what cmd's Wait returns. A
 // line of any length is read whole, and the output is drained to its end,
 // past a write to dfs.log that fails, as on a full device, so dfs never
-// blocks writing its log.
+// blocks writing its log. The first such failure is kept for Stop to say,
+// since this runs beside the caller, whose writer it must not share.
 func (s *Server) copyLog(pipe io.Reader, addr chan<- string) error {
-	r := bufio.NewReader(pipe)
+	r, d := bufio.NewReader(pipe), &drain{w: s.log}
+	defer func() { s.logErr = d.err }()
 	for {
 		line, err := r.ReadString('\n')
-		_, _ = io.WriteString(s.log, line)
+		_, _ = io.WriteString(d, line)
 		if m := apiListening.FindStringSubmatch(line); m != nil {
 			addr <- m[1]
 			break
@@ -286,11 +288,7 @@ func (s *Server) copyLog(pipe io.Reader, addr chan<- string) error {
 			break
 		}
 	}
-	d := &drain{w: s.log}
 	_, _ = io.Copy(d, r)
-	if d.err != nil {
-		_, _ = fmt.Fprintf(s.out, "[dt] fixture: dfs.log is cut short, a write to it failed: %v\n", d.err)
-	}
 	return s.cmd.Wait()
 }
 
@@ -651,6 +649,12 @@ func (s *Server) Stop() error {
 		if s.cmd == nil {
 			return
 		}
+		// Deferred after the cleanup, so it runs first, once dfs has exited.
+		defer func() {
+			if s.logErr != nil {
+				_, _ = fmt.Fprintf(s.out, "[dt] fixture: dfs.log is cut short, a write to it failed: %v\n", s.logErr)
+			}
+		}()
 		early := false
 		select {
 		case <-s.exited:
