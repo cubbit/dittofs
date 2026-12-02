@@ -28,33 +28,33 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
+  reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
+  issue: '#7260'
+  message: 'repack kept freeing storage after 256 passes'
 
 - test: TestRFC1B_IndexBoundRefuses
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
+  reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
+  issue: '#7260'
+  message: 'repack kept freeing storage after 256 passes'
 
 - test: TestRFC1B_NamedRefusal
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
+  reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
+  issue: '#7260'
+  message: 'repack kept freeing storage after 256 passes'
 
 - test: TestRFC1B_NoDeadlock
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
+  reason: 'The concurrent workers all run, the release among them; the row then stops on the Inspect.Verify stub. Needs Verify.'
+  issue: '#3596'
+  message: 'stub: Inspect.Verify'
 
 - test: TestRFC1B_OffloadedRecordsBelowHalfTheHeadroom
   status: fail
@@ -68,33 +68,33 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
+  reason: 'The journal opens and the five records each draw on the headroom; the idle seal at the limit draws nothing, since only a share-scoped repack''s seal is admitted on the headroom, so headroom_draws moves by five where the row wants a sixth for the seal and its footer. Needs the idle seal at the limit counted as a draw.'
   issue: '#3379'
-  message: 'stub: Release'
+  message: 'over five records and a seal at the limit, want at least 6'
 
 - test: TestRFC1B_RemovalRecordsDroppedPerExtent
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
+  reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
+  issue: '#7260'
+  message: 'repack kept freeing storage after 256 passes'
 
 - test: TestRFC1B_RepackAtCapacity
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
+  reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
+  issue: '#7260'
+  message: 'repack kept freeing storage after 256 passes'
 
 - test: TestRFC1B_RepackBesideShareAtLimit
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
+  reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
+  issue: '#7260'
+  message: 'repack kept freeing storage after 256 passes'
 
 - test: TestRFC1C_CancelledCallChangesNothingOrCompletes/done_context_appends_nothing
   status: fail
@@ -104,14 +104,6 @@
   issue: '#3379'
   message: 'belongs to share tag 9, not 1'
 
-- test: TestRFC1C_FileIsItsSharesShare
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; every failing leg of the check fails on a stub call. Needs files owned by the share whose records built them, the cross-share refusals, tag-conflict recovery and forget.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
 - test: TestRFC1C_FileIsItsSharesShare/offloaded_content_stays_A's_until_reclaimed
   status: fail
   fix: planned
@@ -119,14 +111,6 @@
   reason: 'The leg releases and repacks G and then asks B to write it; the carried never-droppable offloaded record keeps G''s entry and its tag claim alive, so no record of G reaches the directory''s absence the leg waits for. Needs the droptest ruling #7186.'
   issue: '#7186'
   message: 'belongs to share tag 1, not 2'
-
-- test: TestRFC1C_FileIsItsSharesShare/a_planted_second_tag_surfaces_a_conflict
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check plants a second tag and reopens, and a journal that has run cannot be reopened until recovery lands. Needs tag-conflict recovery.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
 
 - test: TestRFC1C_HeaderOnlyRecordsReappended
   status: fail
@@ -156,9 +140,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
+  reason: 'The journal opens; MarkOffloaded appends one offloaded record per extent until the headroom is below half, so the two one-call marks draw half the headroom, and the releases that follow exhaust the rest before two thirds of the extents are released. Needs the row''s marks and releases sized to the headroom.'
   issue: '#3379'
-  message: 'stub: Release'
+  message: 'release an offloaded extent: journal: no space: refused by the headroom limit'
 
 - test: TestRFC28A_AZeroSlotIsNotTheEnd
   status: fail
@@ -168,14 +152,6 @@
   issue: '#3596'
   message: 'the failed write''s zero slot was reported as damage or a torn tail'
 
-
-- test: TestRFC28C_SourcesAgree
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
 
 - test: TestRFC28A_FooterIsNotAuthoritative
   status: fail
@@ -253,25 +229,25 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
+  reason: 'The journal opens and the release runs; the retirement is a repack of the segment with its last record kept, and that record''s copy into the stream''s active segment allocates its blocks, so Allocated rises across the recycle though the recycled file itself keeps exactly the blocks it had. Needs the row to measure the recycle apart from the copy.'
   issue: '#3379'
-  message: 'stub: Release'
+  message: 'a recycle allocates nothing'
 
 - test: TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
+  reason: 'The journal opens and the release runs; the pool still holds the spares made before spare-making was parked, so the roll after the recycle takes one of them, not the recycled segment. Needs the row to empty the pool before the recycle.'
   issue: '#3379'
-  message: 'stub: Release'
+  message: 'want the recycled'
 
 - test: TestRFC28C_StaleExtent
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
+  reason: 'The journal opens and the release runs; the records meant to fill B''s segment to the roll belong to a file that maps to the other stream, so B''s segment stays active and no repack can select it. Needs the row to fill B''s segment through a file on B''s stream.'
   issue: '#3379'
-  message: 'stub: Release'
+  message: 'was removed 0 times and renamed 0 times'
 
 - test: TestRFC1A_DropsDecidedAfterCopies
   status: fail
@@ -285,9 +261,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
+  reason: 'The journal opens and the release runs; every retirement meets the spare pool at its target of one, refilled after each roll, so each full segment is unlinked and none is recycled across the row''s 33 rounds. Needs the row to hold the pool short at a retirement, as the RFC 28 recycle rows hold spare-making.'
   issue: '#3379'
-  message: 'stub: Release'
+  message: 'no retired full segment was recycled over'
 
 - test: TestRFC1A_RemovalDroppedByVersion
   status: fail
@@ -317,9 +293,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
+  reason: 'The journal opens and the release runs; the truncate leg''s own segment, holding the truncate marker and a small probe write, stays under the idle-seal threshold, so it never seals idle, repack cannot select an active segment, and the scoped pass waits its window out with nothing to retire. Needs the row to seal that segment, or the rule of #5263 that lets repack reach an active segment.'
   issue: '#3379'
-  message: 'stub: Release'
+  message: 'the truncate''s own segment still owns what it held after the pass over it'
 
 - test: TestRFC1A_RetainedExtentsSurviveRepack
   status: fail
