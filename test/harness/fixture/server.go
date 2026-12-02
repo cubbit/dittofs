@@ -102,9 +102,11 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 // give the journal a device of its own. With no journal maximum set, the
 // journal's pool makes spare segments until its device is full, and a store
 // on that device then has no room for its own files: its write of a
-// memory-mapped log faults and dfs dies mid-test. On a host where both are
-// one device, as a developer's, this changes nothing. Withdraw it if the
-// fixture sets a journal maximum below its device's size.
+// memory-mapped log faults and dfs dies mid-test. The home follows TMPDIR, so
+// the two are on separate devices only while TMPDIR is off the journal's
+// device; where both are one device nothing changes, except that a tmpfs
+// TMPDIR holds the store in memory. Withdraw it once the bootstrap takes a
+// journal maximum and the fixture sets one below its device's size.
 func (s *Server) store() string { return filepath.Join(s.home, "store") }
 
 // install writes the installation's bootstrap, its storage key and its
@@ -265,8 +267,9 @@ func (s *Server) run(ctx context.Context) error {
 
 // copyLog copies dfs's output into dfs.log until it ends, sending the API's
 // address on addr once it is logged, and returns what cmd's Wait returns. A
-// line of any length is read whole, and the output is drained to its end, so
-// dfs never blocks writing its log.
+// line of any length is read whole, and the output is drained to its end,
+// past a write to dfs.log that fails, as on a full device, so dfs never
+// blocks writing its log.
 func (s *Server) copyLog(pipe io.Reader, addr chan<- string) error {
 	r := bufio.NewReader(pipe)
 	for {
@@ -280,8 +283,17 @@ func (s *Server) copyLog(pipe io.Reader, addr chan<- string) error {
 			break
 		}
 	}
-	_, _ = io.Copy(s.log, r)
+	_, _ = io.Copy(drain{s.log}, r)
 	return s.cmd.Wait()
+}
+
+// drain is w taking every write as written, so a copy into it reads its
+// source to the end whatever w answers.
+type drain struct{ w io.Writer }
+
+func (d drain) Write(p []byte) (int, error) {
+	_, _ = d.w.Write(p)
+	return len(p), nil
 }
 
 // waitReady polls /health/ready until it answers ready, or dfs exits, or

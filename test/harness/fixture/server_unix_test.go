@@ -542,3 +542,20 @@ func TestServerGrantsEveryoneOnAShareThatSquashesNobody(t *testing.T) {
 		})
 	}
 }
+
+// A copy into a drain reads its source to the end though every write to the
+// file under it fails, as a write to a full device does. Catches dfs left
+// blocked on its output once its log can't be written.
+func TestDrainReadsPastAFailedWrite(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil { // every later write to it fails
+		t.Fatal(err)
+	}
+	src := strings.NewReader(strings.Repeat("x", 1<<20))
+	if n, err := io.Copy(drain{f}, src); err != nil || src.Len() != 0 {
+		t.Errorf("copying 1 MiB into a drain over a closed file: copied %d, %d left unread, %v; want all of it read and no error", n, src.Len(), err)
+	}
+}
