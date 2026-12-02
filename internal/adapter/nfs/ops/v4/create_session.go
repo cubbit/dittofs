@@ -387,10 +387,12 @@ func channelOf(c channelAttrs) protocol.Channel {
 // nothing the adapter can call.
 //
 // decision: the first AUTH_SYS entry of csa_sec_parms is taken, else the first
-// AUTH_NONE, else the back channel is refused and CONN_BACK_CHAN cleared:
-// RPCSEC_GSS handles are not used, and the client may bind a back channel
-// later with BIND_CONN_TO_SESSION (RFC 8881 section 18.36.3). Overturned when
-// the adapter calls under RPCSEC_GSS.
+// AUTH_NONE, else the back channel is refused and CONN_BACK_CHAN cleared
+// (RFC 8881 section 18.36.3): RPCSEC_GSS handles are not used. Such a session,
+// like one created without CONN_BACK_CHAN, keeps no callback and gets none
+// later: BIND_CONN_TO_SESSION and BACKCHANNEL_CTL cannot give it a back
+// channel, so the client needs a new session. Overturned when the adapter calls
+// under RPCSEC_GSS, or keeps the callback of a session created without the flag.
 func callbackOf(program uint32, secs []callbackSecParms) *protocol.Callback {
 	for _, sp := range secs {
 		if sp.Flavour != flavourSys {

@@ -198,6 +198,32 @@ func TestBindConnToSessionWithoutABackChannel(t *testing.T) {
 	}
 }
 
+// A back bind whose Connect fails leaves the connection off the back channel,
+// so the client's retry registers the callbacks and is not answered as already
+// bound.
+func TestBindConnToSessionRegistersAgainAfterAFailedConnect(t *testing.T) {
+	s := newSeqNode(t, 1, false)
+	sess, _ := backSession(t, s)
+	conn, b := new(core.Conn), new(protocol.Bound)
+
+	s.rn.Faults.Fail(vfs.OpConnect, &vfs.Delay{Cause: vfs.DelayResources})
+
+	got := s.bindOn(t, s.call, b, conn, sess.ID, dirBack, connects)
+	if len(got) < headLen || status(got) != statusDelay {
+		t.Fatalf("a failed Connect answered %x, want status %d", got, statusDelay)
+	}
+
+	if sess.Back.Has(conn) {
+		t.Error("a failed bind left the connection on the back channel")
+	}
+
+	wantStatus(t, s.bindOn(t, s.call, b, conn, sess.ID, dirBack, connects), statusOK)
+
+	if !sess.Back.Has(conn) {
+		t.Error("the retry bound nothing")
+	}
+}
+
 // A session this node does not hold, and one that ended with its connection's
 // list closed, bind nothing: NFS4ERR_BADSESSION, with the session's
 // connections as they were.

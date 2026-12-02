@@ -62,7 +62,9 @@ const (
 //
 // A back bind lists the connection on the back channel before its Connect, as
 // CREATE_SESSION does, so a close meanwhile does not take the channel's last
-// connection from the callbacks the Connect registers.
+// connection from the callbacks the Connect registers. Where that registration
+// fails, the connection is taken off again, so the client's retry binds and
+// registers instead of being answered as already bound.
 func (h *Handlers) BindConnToSession(
 	ctx context.Context,
 	r *core.Request,
@@ -132,6 +134,8 @@ func (h *Handlers) BindConnToSession(
 		sess.Back.Bind(r.Conn)
 
 		if err := h.register(ctx, r.Call, sess); err != nil {
+			sess.Back.Unbind(r.Conn)
+
 			return bindConnToSessionRes{}, err
 		}
 	}
