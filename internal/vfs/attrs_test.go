@@ -979,6 +979,32 @@ func TestACreateCarriesItsACLSetAndUmask(t *testing.T) {
 	}
 }
 
+// A create whose built list passes RFC 19 §2.8's limit fails ErrNoSpace and
+// creates nothing (§4.4); at the limit the list is stored whole.
+func TestACreatePastTheEntryLimitIsNoSpace(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
+	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "wide", kvstore.Dir(0o777))
+	pass := entity.ACE{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ModeRights(7, true), Who: entity.Everyone}
+	s.must(t, s.setACL(t, admin, d, vfs.ACLAccess, vfs.ACL{Entries: slices.Repeat([]entity.ACE{pass}, 127)}))
+	dir := func(mode uint32) vfs.CreateArgs {
+		return vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(mode)}
+	}
+	// 127 inherit-only copies and the one entry 0700 implies; 0770 implies two.
+	r, err := s.Create(ctx, alice, d, []byte("full"), dir(0o700))
+	s.must(t, err)
+	if n := len(s.stored(t, r.Handle).Entries); n != 128 {
+		t.Errorf("a create at the entry limit stored %d entries, want 128", n)
+	}
+	if _, err := s.Create(ctx, alice, d, []byte("over"), dir(0o770)); !errors.Is(err, vfs.ErrNoSpace) {
+		t.Errorf("a create one entry past the limit: %v, want ErrNoSpace", err)
+	}
+	if _, _, err := s.Lookup(ctx, admin, d, []byte("over")); !errors.Is(err, vfs.ErrNotFound) {
+		t.Errorf("the create past the limit left its name: %v, want ErrNotFound", err)
+	}
+}
+
 // A chown by a caller other than the file's owner asks change the owner
 // first (RFC 19 §3.1), refused ErrAccess without it; holding it from an ACL
 // entry, an unprivileged caller may take the file and may not give it to

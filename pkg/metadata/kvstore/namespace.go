@@ -3,6 +3,7 @@ package kvstore
 import (
 	"bytes"
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -260,16 +261,19 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 			f.Mode &^= nf.Umask & 0o777
 		}
 		if inherited || nf.ACL != nil {
-			// A list holding no access entry holds the one the mode implies,
-			// so the new file takes the mode sent and not one granting
-			// nothing (RFC 19 §4.4); an access list sent replaces it.
+			// A list holding no effective access entry gets the ones the
+			// mode implies, beside the inherit-only entries it keeps for its
+			// children, so the new file takes the mode sent and not one
+			// granting nothing (RFC 19 §4.4); an access list sent replaces
+			// it.
 			//
 			// decision: a create naming the audit list alone, with nothing
 			// inherited, is given that access list too, the umask applied,
-			// as RFC 19 §4.4 gives an inherited list holding no access
-			// entry. Overturned if RFC 19 gives such a file another one.
-			if len(acl.Entries) == 0 {
-				acl.Entries = entity.ACLFromMode(f.Mode&0o777, f.IsDir()).Entries
+			// as RFC 19 §4.4 gives an inherited list holding no effective
+			// access entry. Overturned if RFC 19 gives such a file another
+			// one.
+			if !slices.ContainsFunc(acl.Entries, entity.ACE.Effective) {
+				acl.Entries = append(entity.ACLFromMode(f.Mode&0o777, f.IsDir()).Entries, acl.Entries...)
 			}
 			if nf.ACL != nil {
 				if nf.ACL.Parts&entity.ACLAudit != 0 {
@@ -278,6 +282,11 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 					}
 				}
 				acl = nf.ACL.Over(acl)
+			}
+			// The list built is within RFC 19 §2.8's limit or the create
+			// fails, never storing it truncated (§4.4).
+			if !acl.Fits() {
+				return &merrs.StoreError{Code: merrs.ErrNoSpace, Message: "the new file's ACL passes the entry limit"}
 			}
 			f.Mode = f.Mode&^0o777 | acl.Mode(f.Owner)
 			if err := tx.Set(aclKey(share, f.ID), encodeACL(acl)); err != nil {

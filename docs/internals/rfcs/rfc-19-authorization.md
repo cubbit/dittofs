@@ -879,9 +879,10 @@ to grant what an allow appended at the end would.
 
 When a file or directory is created, it copies the parent's entries that are
 marked to pass down, in the create's transaction, and takes the `Mode` the new
-list implies. An inherited list holding no access entry, as a parent passing
-down only audit entries gives, gets the access list the create's mode implies,
-so the new file takes that mode, its umask ignored, and not one granting
+list implies. An inherited list holding no effective access entry, as a parent
+passing down only audit entries gives, or only file-inherit entries to a new
+directory, gets the access list the create's mode implies beside the entries it
+keeps, so the new file takes that mode, its umask ignored, and not one granting
 nothing. A parent with no inheritable entry gives the new file no stored
 ACL, and its `Mode` governs. The inherited list is computed from the parent's
 lists, each entry in stored order, as [RFC 8881 §6.4.3](https://www.rfc-editor.org/rfc/rfc8881.html#section-6.4.3)
@@ -924,8 +925,9 @@ and MS-DTYP 2.5.3.4 compute it:
   inherited one unless the create's set names the audit list (§5.1), which
   needs the system-security right (§3.5); a create naming it for a caller
   without that right is refused, `ErrAccess`.
-- **A limit.** An inherited list that would exceed §2.8's limit fails the create
-  `ErrNoSpace`; it is never truncated.
+- **A limit.** A new list that would exceed §2.8's limit, as inherited, given
+  the mode's access list and with the create's set laid over it, fails the
+  create `ErrNoSpace` and stores nothing; it is never truncated.
 
 **Never to descendants.** A change to a directory's ACL changes no other file.
 Propagating it down a tree is the client's: Windows tools walk the tree and set

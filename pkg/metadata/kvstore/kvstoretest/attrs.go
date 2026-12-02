@@ -1118,3 +1118,71 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 		t.Errorf("the failed create left an ACL its file ID's next create reads: %+v, want the mode's own %+v", got, want)
 	}
 }
+
+// RFC 19 §4.4: a parent whose access entries are all file inherit gives a new
+// directory only inherit-only copies, no effective access entry, so it gets
+// the access list its mode implies beside them, the umask ignored as an entry
+// was inherited, and still passes them to a file created in it.
+func testCreateUnderFileInheritEntries(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	alice := f.member("alice", entity.Principal{})
+	bob := f.member("bob", entity.Principal{})
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	top, _ := f.create(alice, pub, "top", directory(0o777))
+	passed := []entity.ACE{
+		{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ModeRights(7, true), Who: entity.Everyone},
+		{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ModeRights(7, true), Who: bob.Principal},
+	}
+	must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: passed})))
+	d, made := f.create(alice, top, "sub", kvstore.NewFile{Type: entity.Directory, Mode: 0o750, Umask: 0o077})
+	want := entity.ACLFromMode(0o750, true).Entries
+	for _, e := range passed {
+		e.Flags |= entity.ACEInheritOnly | entity.ACEInherited
+		want = append(want, e)
+	}
+	if got := f.acl(d).Entries; made.Mode&0o777 != 0o750 || !reflect.DeepEqual(got, want) {
+		t.Errorf("a directory with mode 0750 and umask 077 inheriting only inherit-only entries: mode %o and entries %+v; want 750 and %+v", made.Mode, got, want)
+	}
+	if err := files.Authorize(ctx, alice, d, nil, entity.AddFile|entity.ListDirectory); err != nil {
+		t.Errorf("the owner's add a file and list of her directory: %v", err)
+	}
+	// Mode 0660 gives bob, in no group, nothing: only the entry for him the
+	// directory kept inherit-only grants him the file.
+	h, _ := f.create(alice, d, "f", regular(0o660))
+	if err := files.Authorize(ctx, bob, h, nil, entity.ReadData|entity.WriteData); err != nil {
+		t.Errorf("bob's read and write of a file the entry kept inherit-only reaches: %v", err)
+	}
+}
+
+// RFC 19 §2.8 and §4.4: a create whose list, as inherited, filled and with
+// the set laid over it, passes the entry limit fails ErrNoSpace and stores
+// nothing; at the limit it is stored whole.
+func testCreatePastTheEntryLimit(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	ns, files := f.s.Namespace(), f.s.Files()
+	alice := f.member("alice", entity.Principal{})
+	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
+	top, _ := f.create(alice, pub, "top", directory(0o777))
+	pass := entity.ACE{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ModeRights(7, true), Who: entity.Everyone}
+	must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: slices.Repeat([]entity.ACE{pass}, 127)})))
+	// 127 inherit-only copies and the one entry 0700 implies; 0770 implies two.
+	d, _ := f.create(alice, top, "full", directory(0o700))
+	if n := len(f.acl(d).Entries); n != 128 {
+		t.Errorf("a create at the entry limit stored %d entries, want 128", n)
+	}
+	id := entity.NewFileID()
+	if _, _, err := ns.Create(ctx, alice, top, []byte("over"), kvstore.NewFile{ID: id, Type: entity.Directory, Mode: 0o770}); !isCode(err, merrs.ErrNoSpace) {
+		t.Errorf("a create one entry past the limit: %v, want no space", err)
+	}
+	if _, _, err := ns.Lookup(ctx, f.admin, top, []byte("over")); !merrs.IsNotFoundError(err) {
+		t.Errorf("the create past the limit left its name: %v, want not found", err)
+	}
+	if _, err := files.Get(ctx, f.admin, entity.NewHandle(f.share.ID, id)); !errors.Is(err, entity.ErrStale) {
+		t.Errorf("the create past the limit left its file: %v, want %v", err, entity.ErrStale)
+	}
+	sent := &entity.ACLSet{ACL: entity.ACL{Entries: []entity.ACE{allow(entity.Owner, entity.ModeRights(7, true))}}, Parts: entity.ACLAccess}
+	if _, _, err := ns.Create(ctx, alice, top, []byte("listed"), kvstore.NewFile{Type: entity.Directory, Mode: 0o770, ACL: sent}); err != nil {
+		t.Errorf("a create whose access list takes the place of one past the limit: %v", err)
+	}
+}

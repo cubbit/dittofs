@@ -39,6 +39,8 @@ func Run(t *testing.T, open Opener) {
 		{"ModeMask", testModeMask},
 		{"ACLSetIsOneTransaction", testACLSetIsOneTransaction},
 		{"CreateWithACL", testCreateWithACL},
+		{"CreateUnderFileInheritEntries", testCreateUnderFileInheritEntries},
+		{"CreatePastTheEntryLimit", testCreatePastTheEntryLimit},
 		{"Xattrs", testXattrs},
 		{"XattrBounds", testXattrBounds},
 		{"XattrsOfAGoneFile", testXattrsOfAGoneFile},
