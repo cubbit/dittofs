@@ -3591,7 +3591,7 @@ method then calls below is
 | `ACCESS` | `Access` | |
 | `CREATE` | `Create` | `acl`, `dacl` and `sacl` in its attributes are `CreateArgs.ACL`, and `mode_umask` is `CreateArgs.Umask` (§11.3) |
 | `LINK`, `REMOVE`, `RENAME` | `Link`, `Unlink`, `Rename` | `change_info4` from the `WCC` |
-| `READDIR` | `ReadDir` (and `StatFS` once per share its entries name, for a filesystem attribute, and for a share root's `mounted_on_fileid`) | |
+| `READDIR` | `GetAttr` of the directory, then `ReadDir` (and `StatFS` once per share its entries name, for a filesystem attribute, and for a share root's `mounted_on_fileid`), all read-only | the `GetAttr` answers the share's verifier (§7.2) |
 | `READLINK` | `GetAttr` | |
 | `OPEN` | `Open` | create, claim types and reclaim are `OpenRequest` fields ([RFC 17 §2.2](rfc-17-vfs.md#2.2%20Who%20owns%20open%20state%20and%20locks)); `OPEN4_RESULT_CONFIRM` is `OpenResult.Confirm`; an NFSv4.0 `OPEN` reads `Record` first, as `RENEW` does; a create's `acl`, `dacl`, `sacl` and `mode_umask` are its `CreateArgs.ACL` and `Umask` (§11.3) |
 | `OPEN_CONFIRM` | `ConfirmOpen` | NFSv4.0; the reply's stateid carries the seqid it returns |
