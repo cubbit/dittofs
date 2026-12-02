@@ -109,7 +109,7 @@ func checkEndpoint(endpoint string) error {
 		return errors.New("is not https")
 	case u.Hostname() == "":
 		return errors.New("names no host")
-	case u.User != nil:
+	case strings.Contains(endpoint, "@"): // user info, or a secret that parses as a path
 		return errors.New("holds user info")
 	case u.RawQuery != "" || u.ForceQuery:
 		return errors.New("holds a query")

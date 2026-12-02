@@ -103,7 +103,8 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 	// An endpoint carrying the credentials as user info, a pre-signed query
 	// or a fragment, each of which NewClient refuses, prints redacted, whether
 	// or not url.Parse accepts it, and so does one with no host, where the
-	// credentials parse as an opaque part or a path.
+	// credentials parse as an opaque part or a path, and one whose secret
+	// starts with a slash, which parses as a host and a path.
 	for name, endpoint := range map[string]string{
 		"user info":             "https://" + key + ":" + secret + "@s3.example.test",
 		"user info, bad escape": "https://" + key + ":" + secret + "@s3.example.test/%zz",
@@ -114,6 +115,9 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 		"an opaque part":        "https:" + key + ":" + secret + "@s3.example.test",
 		"a rooted path":         "https:/" + key + ":" + secret + "@s3.example.test",
 		"an empty host":         "https:///" + key + ":" + secret + "@s3.example.test",
+		"a secret after a /":    "https://" + key + ":/" + secret + "@s3.example.test",
+		"a port before a /":     "https://" + key + ":1234/" + secret + "@s3.example.test",
+		"a port, no host name":  "https://:443/" + key + ":" + secret,
 	} {
 		cfg := ClientConfig{Endpoint: endpoint}
 		for _, verb := range verbs {

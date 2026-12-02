@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -61,7 +62,8 @@ func (c ClientConfig) Format(f fmt.State, _ rune) {
 }
 
 // MarshalJSON encodes the configuration with its endpoint as Format prints
-// it; the credentials are never encoded.
+// it, for display only; the credentials are never encoded, so it does not
+// decode back into a configuration that connects.
 func (c ClientConfig) MarshalJSON() ([]byte, error) {
 	type plain ClientConfig // no methods, so encoding it does not recurse
 	p := plain(c)
@@ -70,22 +72,20 @@ func (c ClientConfig) MarshalJSON() ([]byte, error) {
 }
 
 // shown is an endpoint as the configuration prints it, failing closed: an
-// endpoint url.Parse refuses, or that has an opaque part or no host, prints
-// masked whole, since its credentials may sit anywhere in it.
+// endpoint url.Parse refuses, that names no host, or that holds an @ anywhere
+// prints masked whole, since its credentials may sit anywhere in it. A
+// secret that starts with / parses as a host and a path, with no user info.
 //
-// decision: an endpoint with a host prints its user info masked, which
-// NewClient refuses, and its query and fragment dropped, which NewClient also
-// refuses and where a pre-signed URL names its access key; the path prints as
-// given, since no standard credential lives in one. Withdraw dropping the
-// query if an endpoint ever needs one the SDK signs: it would then print
-// without a part the client sends.
+// decision: an endpoint with a host and no @ prints its query and fragment
+// dropped, which NewClient refuses and where a pre-signed URL names its access
+// key; its path prints as given, since no standard credential lives in one.
+// Withdraw dropping the query if an endpoint ever needs one the SDK signs: it
+// would then print without a part the client sends. Withdraw printing the path
+// if a credential is ever carried in one.
 func shown(endpoint string) string {
 	u, err := url.Parse(endpoint)
-	if err != nil || u.Opaque != "" || u.Host == "" {
+	if err != nil || u.Hostname() == "" || strings.Contains(endpoint, "@") {
 		return masked(endpoint)
-	}
-	if u.User != nil {
-		u.User = url.User("masked")
 	}
 	u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
 	return u.String()
