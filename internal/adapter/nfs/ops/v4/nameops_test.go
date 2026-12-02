@@ -48,7 +48,7 @@ const (
 	typeNamedAttr = 9
 )
 
-// The widths of a change_info4's fields (RFC 8881 section 3.3.6), and of the
+// The widths of a change_info4's fields (RFC 8881 section 3.3.8), and of the
 // result's head before it.
 const (
 	boolLen   = 4 // atomic
@@ -340,7 +340,7 @@ func TestRenameAnswersItsGoldenResult(t *testing.T) {
 // READLINK of a symbolic link answers its stored target, the golden result,
 // from one GetAttr and no mutating call; of a regular file or a directory,
 // which hold none, NFS4ERR_INVAL over NFSv4.0 and NFS4ERR_WRONG_TYPE from
-// NFSv4.1 (RFC 7530 section 16.25.4, RFC 8881 section 18.24.3).
+// NFSv4.1 (RFC 7530 section 16.25.5, RFC 8881 section 18.24.4).
 func TestReadlinkAnswersTheStoredTarget(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	args, _ := memberArgs(t, "rfc-nfs4-readlink-call", codeReadLink)

@@ -79,7 +79,7 @@ var symlinkLinks = []uint32{opLink}
 
 // removing is the operations that take a name an open may deny delete to:
 // REMOVE and RENAME, whose ErrShareViolation is NFS4ERR_FILE_OPEN (RFC 8881
-// section 18.25.3, RFC 21 section 11.5).
+// section 18.25.4, RFC 21 section 11.5).
 var removing = []uint32{opRemove, opRename}
 
 // restoring is RESTOREFH, whose nothing saved is NFS4ERR_RESTOREFH over

@@ -63,7 +63,7 @@ type createResOk struct {
 	Attrset [3]uint32 `xdr:"bitmap,max=8"`
 }
 
-// changeInfo is change_info4 (RFC 8881 section 3.3.6): a directory's change
+// changeInfo is change_info4 (RFC 8881 section 3.3.8): a directory's change
 // attribute before and after the operation, which CREATE, LINK, REMOVE and
 // RENAME answer.
 type changeInfo struct {

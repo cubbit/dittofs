@@ -420,7 +420,7 @@ snapshots (§1.2).
 - **D10. `READLINK` of a non-symlink is `NFS4ERR_INVAL`, and `NFS4ERR_WRONG_TYPE` from
   NFSv4.1.** Appendix D maps `READLINK` to `GetAttr`
   and the stored target, so the adapter reads `File.Target`; a file of another type has no target
-  to encode, and RFC 7530 §16.25.4 answers it `NFS4ERR_INVAL` and RFC 8881 §18.24.3
+  to encode, and RFC 7530 §16.25.5 answers it `NFS4ERR_INVAL` and RFC 8881 §18.24.4
   `NFS4ERR_WRONG_TYPE` (both read). This reads the
   file's type to encode a reply, not to authorise it (rule 13). A `decision:` marker, overturned
   if the service gains a `Readlink` that refuses it itself.

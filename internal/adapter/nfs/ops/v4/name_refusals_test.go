@@ -137,7 +137,7 @@ func TestNamesIntoADeletePendingDirectoryAreAccess(t *testing.T) {
 // NFS4ERR_FILE_OPEN, the file left in place; of a file the read-only marker
 // holds, whose refusal the service answers as an AccessError of that cause,
 // injected here, NFS4ERR_ACCESS (RFC 21 sections 11.3 and 11.5, RFC 8881
-// section 18.25.3).
+// section 18.25.4).
 func TestRemoveAndRenameOfADeniedOrReadOnlyFile(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	root := rn.Mem.Store.Root
@@ -356,9 +356,10 @@ func TestTheNameRowsColumns(t *testing.T) {
 	}
 }
 
-// REMOVE removes an empty directory as it removes a file, and a directory
-// that holds a name is refused by its one call, ErrNotEmpty, answered
-// NFS4ERR_NOTEMPTY, the directory left in place (RFC 8881 section 18.25.3).
+// REMOVE removes an empty directory as it removes a file (RFC 8881 section
+// 18.25.3), and a directory that holds a name is refused by its one call,
+// ErrNotEmpty, answered NFS4ERR_NOTEMPTY, which REMOVE's valid errors hold,
+// the directory left in place (RFC 8881 section 15.2, RFC 21 section 11.5).
 func TestRemoveOfADirectory(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	root := rn.Mem.Store.Root

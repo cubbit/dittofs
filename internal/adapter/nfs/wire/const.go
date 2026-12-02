@@ -96,9 +96,9 @@ const (
 	NFS4ErrNoEnt             uint32 = 2     // NFS4ERR_NOENT
 	NFS4ErrIO                uint32 = 5     // NFS4ERR_IO
 	NFS4ErrAccess            uint32 = 13    // NFS4ERR_ACCESS
-	NFS4ErrNotDir            uint32 = 20    // NFS4ERR_NOTDIR
 	NFS4ErrExist             uint32 = 17    // NFS4ERR_EXIST
 	NFS4ErrXDev              uint32 = 18    // NFS4ERR_XDEV
+	NFS4ErrNotDir            uint32 = 20    // NFS4ERR_NOTDIR
 	NFS4ErrIsDir             uint32 = 21    // NFS4ERR_ISDIR
 	NFS4ErrInval             uint32 = 22    // NFS4ERR_INVAL
 	NFS4ErrFBig              uint32 = 27    // NFS4ERR_FBIG

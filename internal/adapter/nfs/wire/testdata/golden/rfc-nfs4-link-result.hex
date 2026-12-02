@@ -1,4 +1,4 @@
-# One member's result, by hand from RFC 8881 sections 18.9.2 and 3.3.6: OP_LINK, NFS4_OK and
+# One member's result, by hand from RFC 8881 sections 18.9.2 and 3.3.8: OP_LINK, NFS4_OK and
 # LINK4resok for rfc-nfs4-link-call's LINK. Its change_info4 is never atomic (RFC 21 section 9.2);
 # its before and after are the directory's change attribute either side of the LINK, which the
 # service holds, so they are zero here and the test writes them in.

@@ -10,8 +10,8 @@ import (
 )
 
 // errNotSymlink is a READLINK of a file that is no symbolic link:
-// NFS4ERR_WRONG_TYPE from NFSv4.1 (RFC 8881 section 18.24.3) and NFS4ERR_INVAL
-// over NFSv4.0 (RFC 7530 section 16.25.4).
+// NFS4ERR_WRONG_TYPE from NFSv4.1 (RFC 8881 section 18.24.4) and NFS4ERR_INVAL
+// over NFSv4.0 (RFC 7530 section 16.25.5).
 var errNotSymlink = errors.New("nfs4: READLINK of a file that is no symbolic link")
 
 // readlinkRes is READLINK4res past its status: READLINK4resok on a success,

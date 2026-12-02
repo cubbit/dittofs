@@ -1,4 +1,4 @@
-# One member's result, by hand from RFC 8881 sections 18.4.2 and 3.3.6: OP_CREATE, NFS4_OK and
+# One member's result, by hand from RFC 8881 sections 18.4.2 and 3.3.8: OP_CREATE, NFS4_OK and
 # CREATE4resok for rfc-nfs4-create-call's CREATE. Its change_info4 is never atomic (RFC 21 section
 # 9.2); its before and after are the directory's change attribute either side of the CREATE,
 # which the service holds, so they are zero here and the test writes them in.
