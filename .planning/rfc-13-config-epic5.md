@@ -294,7 +294,9 @@ store (E3's T3.1, RFC 23's epic 2).
   store's bound keys other than its location, since RFC 13's plan's D9 refuses a location change
   with or without content, and it closes with the same change, the record kept under its drain
   mark so that `StoreNamed` reads true until the drain ends. Withdrawn when the drain is readable
-  in the transaction or a share-scope bound setting is declared. Prior art: none found.
+  in the transaction or a share-scope bound setting is declared. Superseded for a share scope
+  (2026-12-02): it answers that it holds content, so a bound key's change there is refused
+  `409 bound_setting`, not as a store error; every other kind keeps the error. Prior art: none found.
 - **D7, a store's or a namespace's delete is its scope's removal, not a change.** Once the delete's
   transaction finds the scope deletable, `StoreNamed` reading false for a store and
   `NamespaceNamed` for a namespace, the route deletes every setting row it listed at that scope with
