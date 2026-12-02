@@ -1669,8 +1669,8 @@ func TestAWriteRefusesARowNoReadServes(t *testing.T) {
 	}
 	before := loadRows(t, records, ns)
 	row := wrapped(t, f.p, ns, keys.KindDataKey, "retiring", "retiring", key32(1))
-	if err := f.p.write(ctx, ns, func([]Row) ([]Row, error) { return []Row{row}, nil }); err == nil {
-		t.Error("write of a data key in retiring = nil, want it refused")
+	if err := f.p.write(ctx, ns, func([]Row) ([]Row, error) { return []Row{row}, nil }); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("write of a data key in retiring = %v, want ErrMaterialUnavailable", err)
 	}
 	if after := loadRows(t, records, ns); !sameRows(after, before) {
 		t.Errorf("rows after the refused write = %s, want %s, unchanged", rowNames(after), rowNames(before))

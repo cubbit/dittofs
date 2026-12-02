@@ -245,7 +245,7 @@ func ValidateConfig(cfg Config) error {
 		}
 		return validateKMIP(cfg.KMIP)
 	}
-	if cfg.KeyFile == "" {
+	if strings.TrimSpace(cfg.KeyFile) == "" {
 		if k := cfg.KMIP; k.ServerName != "" || k.Key != "" || k.ClientCert != "" || len(k.ClientKey) != 0 || k.ServerCA != "" || k.Timeout != 0 {
 			return errors.New("provider: KMIP settings with an empty KMIP.Endpoint: name the key service's host:port")
 		}
@@ -412,8 +412,9 @@ func over(c custody, deps Deps) *Provider {
 	p.notice.listed = make(map[keys.MaterialID]struct{})
 	p.writers.held = make(map[entity.NamespaceID]chan struct{})
 	// A placeholder until setConfig stores the real one, so a provider
-	// built here never reads a nil one. It names no master key, so over a
-	// key file the escrow gate stays shut until then.
+	// built here never loads a nil config. Its cur is nil until then, so
+	// every reader of cur checks it, and over a key file the escrow gate
+	// stays shut.
 	p.cfg.Store(&config{})
 	return p
 }

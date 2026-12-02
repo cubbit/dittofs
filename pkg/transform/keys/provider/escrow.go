@@ -57,6 +57,9 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	// One config is read, so the key a failure names and the passphrase the
 	// copy opens under are of one Reconfigure.
 	cfg := p.cfg.Load()
+	if cfg.cur == nil {
+		return Escrow{}, fmt.Errorf("%w: no master key configured", keys.ErrNotEscrowed)
+	}
 	// named is the master key a failure names: the key file's until the
 	// copy is found to hold one of the held keys, then that key.
 	named := cfg.cur.id

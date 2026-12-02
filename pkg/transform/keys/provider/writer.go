@@ -513,7 +513,7 @@ func apply(ns entity.NamespaceID, rows, out []Row) ([]Row, error) {
 	for _, o := range out {
 		// A row no read serves would wedge its kind's calls once committed.
 		if !servable(o.Kind, o.State) {
-			return nil, fmt.Errorf("provider: a change writes %s %x of namespace %s in state %q, which no read serves", o.Kind, o.ID, ns, o.State)
+			return nil, fmt.Errorf("provider: a change writes %s %x of namespace %s in state %q, which no read serves: %w", o.Kind, o.ID, ns, o.State, keys.ErrMaterialUnavailable)
 		}
 		i := slices.IndexFunc(merged, func(r Row) bool { return r.Kind == o.Kind && r.ID == o.ID })
 		if i < 0 {

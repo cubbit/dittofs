@@ -222,6 +222,7 @@ func TestValidateConfig(t *testing.T) {
 		edit func(*Config)
 	}{
 		{"an empty key file", func(c *Config) { c.KeyFile = "" }},
+		{"a blank key file", func(c *Config) { c.KeyFile = " \t" }},
 		{"an empty passphrase", func(c *Config) { c.Passphrase = "" }},
 		{"an empty retired key file", func(c *Config) { c.RetiredKeyFiles = []string{absent, ""} }},
 		{"a blank retired key file", func(c *Config) { c.RetiredKeyFiles = []string{absent, " \t"} }},
