@@ -64,6 +64,8 @@ func storeErr(err error) error {
 		return fmt.Errorf("%w: %v", vfs.ErrInvalid, err)
 	case errors.Is(err, entity.ErrNameTooLong):
 		return fmt.Errorf("%w: %v", vfs.ErrNameTooLong, err)
+	case errors.Is(err, entity.ErrXattrTooBig):
+		return fmt.Errorf("%w: %v", &vfs.InvalidError{Cause: vfs.TooBig}, err)
 	case errors.Is(err, entity.ErrCrossProject):
 		return &vfs.CrossError{Kind: vfs.CrossProject}
 	case errors.Is(err, entity.ErrDelay):

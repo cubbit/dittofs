@@ -380,13 +380,17 @@ func xattrsOf(r kv.Reader, f entity.File) ([]entity.Xattr, error) {
 	return xs, nil
 }
 
-// SetXattr sets one xattr, refusing one past the file's bounds.
+// SetXattr sets one xattr, refusing one past each of the file's bounds with
+// an error of its own (RFC 17 §4.3); replacing a held name adds no xattr.
 func (f Files) SetXattr(ctx context.Context, id entity.Identity, h entity.Handle, x entity.Xattr) error {
-	if len(x.Name) == 0 || len(x.Name) > maxNameBytes || bytes.IndexByte(x.Name, 0) >= 0 {
+	if len(x.Name) == 0 || bytes.IndexByte(x.Name, 0) >= 0 {
 		return entity.ErrInvalidName
 	}
+	if len(x.Name) > maxNameBytes {
+		return entity.ErrNameTooLong
+	}
 	if len(x.Value) > maxXattrValue {
-		return merrs.NewInvalidArgumentError("xattr value too large")
+		return entity.ErrXattrTooBig
 	}
 	return f.changeXattr(ctx, id, h, func(tx kv.Txn, file entity.File) error {
 		key := xattrKey(file.Share, file.ID, x.Name)
@@ -398,7 +402,7 @@ func (f Files) SetXattr(ctx context.Context, id entity.Identity, h entity.Handle
 				return err
 			}
 			if len(xs) >= maxXattrs {
-				return merrs.NewInvalidArgumentError("too many xattrs on one file")
+				return &merrs.StoreError{Code: merrs.ErrNoSpace, Message: "the file holds as many xattrs as it may"}
 			}
 		}
 		return tx.Set(key, encodeXattr(x.Value))

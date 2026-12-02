@@ -1,8 +1,11 @@
 package kvstoretest
 
 import (
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -414,8 +417,77 @@ func testXattrs(t *testing.T, kvo Opener) {
 	if e := files.RemoveXattr(ctx, f.admin, h, []byte("user.a")); !merrs.IsNotFoundError(e) {
 		t.Errorf("removing a missing xattr: %v", e)
 	}
-	if e := files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("big"), Value: make([]byte, 65<<10)}); e == nil {
-		t.Error("an oversized xattr was accepted")
+}
+
+// RFC 17 §4.3: SetXattr refuses each of a file's bounds with an error of its
+// own, one past the bound and not at it, and a refused set stores nothing. A
+// name of 255 bytes is set, one of 256 ErrNameTooLong; an empty name or one
+// holding a NUL ErrInvalidName; a value of 64 KiB is set, one byte more
+// ErrXattrTooBig; the 128th xattr is set, the 129th no space, and a held
+// name is still replaced on the full file.
+func testXattrBounds(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	h, _ := f.create(f.admin, f.root, "x", regular(0o644))
+	set := func(name string, size int) error {
+		return files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte(name), Value: make([]byte, size)})
+	}
+	long := strings.Repeat("n", 255)
+	if err := set(long, 0); err != nil {
+		t.Errorf("a name of 255 bytes: %v", err)
+	}
+	if err := set(long+"n", 0); !errors.Is(err, entity.ErrNameTooLong) {
+		t.Errorf("a name of 256 bytes: %v, want ErrNameTooLong", err)
+	}
+	for _, name := range []string{"", "a\x00b"} {
+		if err := set(name, 0); !errors.Is(err, entity.ErrInvalidName) {
+			t.Errorf("the name %q: %v, want ErrInvalidName", name, err)
+		}
+	}
+	if err := set("64k", 64<<10); err != nil {
+		t.Errorf("a value of 64 KiB: %v", err)
+	}
+	if err := set("64k+1", 64<<10+1); !errors.Is(err, entity.ErrXattrTooBig) {
+		t.Errorf("a value of 64 KiB and a byte: %v, want ErrXattrTooBig", err)
+	}
+	for i := 3; i < 128; i++ {
+		must(t, set(fmt.Sprintf("k%03d", i), 0))
+	}
+	if err := set("128th", 0); err != nil {
+		t.Errorf("the 128th xattr: %v", err)
+	}
+	if err := set("129th", 0); !isCode(err, merrs.ErrNoSpace) {
+		t.Errorf("the 129th xattr: %v, want no space", err)
+	}
+	if err := set(long, 1); err != nil {
+		t.Errorf("replacing a held name on a full file: %v", err)
+	}
+	held := map[string]int{}
+	for x, err := range files.Xattrs(ctx, f.admin, h) {
+		must(t, err)
+		held[string(x.Name)] = len(x.Value)
+	}
+	if len(held) != 128 || held[long] != 1 || held["64k"] != 64<<10 {
+		t.Errorf("the file holds %d xattrs, the 255-byte name's value of %d bytes and 64k's of %d; want 128, 1 and 65536", len(held), held[long], held["64k"])
+	}
+}
+
+// RFC 17 §4.3: SetXattr and RemoveXattr answer a file gone under them stale,
+// never not found, so not found from either is the name alone.
+func testXattrsOfAGoneFile(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	h, file := f.create(f.admin, f.root, "x", regular(0o644))
+	must(t, files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}))
+	must(t, errOf(f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("x"))))
+	must(t, f.release(file.ID, 1))
+	for name, err := range map[string]error{
+		"SetXattr":    files.SetXattr(ctx, f.admin, h, entity.Xattr{Name: []byte("k"), Value: []byte("w")}),
+		"RemoveXattr": files.RemoveXattr(ctx, f.admin, h, []byte("k")),
+	} {
+		if !errors.Is(err, entity.ErrStale) || merrs.IsNotFoundError(err) {
+			t.Errorf("%s on a released file: %v, want stale, never not found", name, err)
+		}
 	}
 }
 
