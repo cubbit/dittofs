@@ -386,6 +386,9 @@ func overKeys(set *keySet, deps Deps) *Provider {
 	kf.keys.Store(set)
 	p := over(kf, deps)
 	p.kf = kf
+	// The key file's placeholder names its key, so the gate stays shut
+	// rather than reading a nil key as a key service's.
+	p.cfg.Store(&config{cur: kf.current()})
 	return p
 }
 
@@ -410,8 +413,8 @@ func over(c custody, deps Deps) *Provider {
 	p.misses.unavailable = make(map[keys.MaterialID]struct{})
 	p.notice.listed = make(map[keys.MaterialID]struct{})
 	p.writers.held = make(map[entity.NamespaceID]chan struct{})
-	// A zero configuration, a key service's, until setConfig stores the
-	// real one, so a provider built here never reads a nil one.
+	// A placeholder until setConfig stores the real one, so a provider
+	// built here never reads a nil one; it passes no escrow check.
 	p.cfg.Store(&config{})
 	return p
 }

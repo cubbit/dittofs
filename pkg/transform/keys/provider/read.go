@@ -148,9 +148,16 @@ func currentOf(ns entity.NamespaceID, set map[slot]*entry, kind string) (*entry,
 		if s.kind != kind {
 			continue
 		}
-		if !namedState(e.row.State) {
+		if !servable(kind, e.row.State) {
 			// Corrupt or written by a later version: unavailable, as Get
 			// answers it, never taken for a namespace with no such key.
+			//
+			// decision: one such record refuses the whole kind, even beside
+			// a valid current record, and kvstore refuses the state on write
+			// and fails the whole Load on read, so no shape gets here from
+			// it today. The ceiling: a later version that adds a state stops
+			// older nodes' key writes during a rolling upgrade. Revisit when
+			// a state is added: serve the current record beside it instead.
 			return nil, fmt.Errorf("provider: namespace %s holds a %s in state %q: %w", ns, kind, e.row.State, keys.ErrMaterialUnavailable)
 		}
 		if e.row.State == stateDestroyed {
@@ -173,11 +180,14 @@ func currentOf(ns entity.NamespaceID, set map[slot]*entry, kind string) (*entry,
 	return cur, nil
 }
 
-// namedState reports whether state is one RFC 5 Appendix B.2 names.
-func namedState(state string) bool {
+// servable reports whether a record of kind in state is one RFC 5 Appendix
+// B.2 names: retiring is named only for an export key.
+func servable(kind, state string) bool {
 	switch state {
-	case stateCurrent, stateRetiring, stateRetired, stateDestroyed:
+	case stateCurrent, stateRetired, stateDestroyed:
 		return true
+	case stateRetiring:
+		return kind == kindExportKey
 	}
 	return false
 }
@@ -296,7 +306,8 @@ func (p *Provider) loadRecords(ctx context.Context, ns entity.NamespaceID) ([]Ro
 	switch {
 	case err == nil:
 		return rows, nil
-	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+	case ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
+		// Either sentinel: a store may answer a child ctx's, of the other kind.
 		return nil, fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
 	default:
 		return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
@@ -523,10 +534,7 @@ func installedFor(set map[slot]*entry, e *entry) *entry {
 // must match. A state RFC 5 does not name, corrupted or written by a later
 // version, opens nothing, nor does retiring on any kind but an export key.
 func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot]*entry, row Row) ([]byte, [32]byte, error) {
-	switch {
-	case row.State == stateCurrent, row.State == stateRetired:
-	case row.State == stateRetiring && row.Kind == kindExportKey:
-	default:
+	if !servable(row.Kind, row.State) || row.State == stateDestroyed {
 		return nil, [32]byte{}, fmt.Errorf("%w: a %s in state %q", errKeyRecord, row.Kind, row.State)
 	}
 	rec, err := decodeKeyRecord(row.Record)

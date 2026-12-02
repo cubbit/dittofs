@@ -1204,6 +1204,17 @@ func TestAnUnnamedStateIsUnavailableEverywhere(t *testing.T) {
 	if _, err := q.Get(ctx, keys.MaterialID{Namespace: ns, Kind: kindExportKey, ID: exp.ID}); err != nil {
 		t.Errorf("Get of an export key in retiring = %v, want it served", err)
 	}
+	// Retiring is named only for an export key: a data key in it is
+	// unavailable to every entrypoint, as Get answers it.
+	if _, err := q.Current(ctx, ns, keys.KindDataKey); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("Current over a data key in retiring = %v, want ErrMaterialUnavailable alone", err)
+	}
+	if _, err := q.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateDataKey over a data key in retiring = %v, want ErrMaterialUnavailable alone", err)
+	}
+	if err := q.CreateKeys(ctx, ns, true); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("CreateKeys over a data key in retiring = %v, want ErrMaterialUnavailable alone", err)
+	}
 }
 
 // cancelsOnFailure is a fault over a real view: its Load fails with an
@@ -1233,5 +1244,55 @@ func TestAnOutageRacingACancelIsUnavailable(t *testing.T) {
 	}
 	if _, err := p.RotateDataKey(ctx, entity.NewNamespaceID()); !errors.Is(err, keys.ErrMaterialUnavailable) {
 		t.Errorf("RotateDataKey whose Load fails as its ctx ends = %v, want ErrMaterialUnavailable", err)
+	}
+}
+
+// ctxErrOnFailure is a fault over a real view: its Load ends the caller's
+// ctx and fails with err, a ctx sentinel of the other kind than the cancel,
+// as a store answering a child ctx's error does.
+type ctxErrOnFailure struct {
+	KeyRecords
+	cancel func()
+	err    error
+}
+
+func (c ctxErrOnFailure) Load(context.Context, entity.NamespaceID) ([]Row, error) {
+	c.cancel()
+	return nil, c.err
+}
+
+// A write's Load that fails with a ctx sentinel of the other kind than the
+// caller's ended ctx is still the cancel, not ErrMaterialUnavailable. A load
+// that matches only the caller's own ctx error fails here.
+func TestACancelOfTheOtherKindIsNotAnOutage(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p, err := New(ctx, Config{KeyFile: f.path, Passphrase: passphrase}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: ctxErrOnFailure{f.records, cancel, context.DeadlineExceeded}, Rand: rand.Reader})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := p.RotateDataKey(ctx, entity.NewNamespaceID()); errors.Is(err, keys.ErrMaterialUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("RotateDataKey whose Load answers a deadline as its ctx is cancelled = %v, want the deadline unclassed", err)
+	}
+}
+
+// A key-file provider before its configuration is set keeps the escrow gate
+// shut: its placeholder names the key file's key, which no escrow check has
+// passed. A placeholder read as a key service's opens the gate and fails here.
+func TestAKeyFileProviderBeforeItsConfigIsNotEscrowed(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	path, _, _ := keyFile(t)
+	set, key, err := openKeys(Config{KeyFile: path, Passphrase: passphrase}, nil)
+	if err != nil {
+		t.Fatalf("openKeys: %v", err)
+	}
+	clear(key)
+	p := overKeys(set, Deps{Records: keystest.NewRecords(), Rand: rand.Reader})
+	if _, err := p.escrowed(); !errors.Is(err, keys.ErrNotEscrowed) {
+		t.Errorf("escrowed before setConfig = %v, want ErrNotEscrowed", err)
 	}
 }

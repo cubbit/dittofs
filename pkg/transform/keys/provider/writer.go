@@ -493,8 +493,9 @@ func laterGeneration(next, cur string) bool {
 }
 
 // currentExport is the current export-key row of rows, the records of ns:
-// ErrUnknownMaterial when there is none, and ErrMaterialDestroyed when the
-// last one is destroyed, so no version under it could be authenticated.
+// ErrUnknownMaterial when there is none, ErrMaterialDestroyed when the last
+// one is destroyed, so no version under it could be authenticated, and
+// ErrMaterialUnavailable for a record in an unnamed state or two current.
 func currentExport(ns entity.NamespaceID, rows []Row) (Row, error) {
 	e, err := currentOf(ns, newSet(rows, nil), kindExportKey)
 	if err != nil {
