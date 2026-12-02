@@ -1,14 +1,24 @@
 {
   "extraKnownMarketplaces": {
-    "samber": {
+    "dittofs": {
       "source": {
-        "source": "github",
-        "repo": "samber/cc"
+        "source": "settings",
+        "name": "dittofs",
+        "plugins": [
+          {
+            "name": "cc-skills-golang",
+            "source": {
+              "source": "github",
+              "repo": "samber/cc-skills-golang",
+              "sha": "545e9d9aaf00df6a5ac8ff6c7bb3f977a6621bbf"
+            }
+          }
+        ]
       }
     }
   },
   "enabledPlugins": {
-    "cc-skills-golang@samber": true
+    "cc-skills-golang@dittofs": true
   },
   "hooks": {
     "PreToolUse": [
