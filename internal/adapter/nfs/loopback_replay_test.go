@@ -72,7 +72,7 @@ func (s *replayShape) member(code uint32, row *core.Op) {
 }
 
 // replaying serves the mutating server the replay tests send twice: NFSv3's
-// NULL and the COMPOUND's member at opAccess, each a cacheable row whose one
+// NULL and the COMPOUND's member at opLockT, each a cacheable row whose one
 // call is a Create, over the range versions, shaped by shape before it starts.
 // It returns the service whose Mutations the rows fill, the deps holding the
 // budgets and the metrics the tests read, and the server itself, whose nfs
@@ -94,16 +94,16 @@ func replaying(
 	ts.V3.Protocol = "nfs3"
 
 	member := mutatingRow(mem)
-	member.Code, member.Name = opAccess, "access"
+	member.Code, member.Name = opLockT, "lockt"
 	member.Cacheable = true
 	member.Versions = core.Range{First: 0, Last: 2}
 
 	members := ts.V4.Ops[procCompound].Members
-	if _, taken := members.Ops[opAccess]; taken {
-		t.Fatalf("the members' table holds a row at %d: pick a code no row holds", opAccess)
+	if _, taken := members.Ops[opLockT]; taken {
+		t.Fatalf("the members' table holds a row at %d: pick a code no row holds", opLockT)
 	}
 
-	members.Ops[opAccess] = member
+	members.Ops[opLockT] = member
 
 	s := &replayShape{t: t, mem: mem, ts: &ts, budgets: d.Budgets, reg: h.Sessions}
 	if shape != nil {
@@ -552,7 +552,7 @@ func TestACompoundOfACacheableMemberIsAnsweredToItsRetransmission(t *testing.T) 
 	hits := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3")
 
 	xid := uint32(2)
-	call := compoundCall(0, opAccess)
+	call := compoundCall(0, opLockT)
 	call.XID = &xid
 
 	first, err := c1.Do(within(t), call)
@@ -581,7 +581,7 @@ func TestACompoundOfACacheableMemberIsAnsweredToItsRetransmission(t *testing.T) 
 // hit is counted.
 func TestACompoundOfAnUncacheableMemberIsNeverAnsweredFromTheCache(t *testing.T) {
 	mem, d, srv := replaying(t, allVersions, func(s *replayShape) {
-		s.ts.V4.Ops[procCompound].Members.Ops[opAccess].Cacheable = false
+		s.ts.V4.Ops[procCompound].Members.Ops[opLockT].Cacheable = false
 	})
 	addr := serving(t, srv)
 	c1, c2 := client(t, addr), client(t, addr)
@@ -589,7 +589,7 @@ func TestACompoundOfAnUncacheableMemberIsNeverAnsweredFromTheCache(t *testing.T)
 	hits := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3")
 
 	xid := uint32(3)
-	call := compoundCall(0, opAccess)
+	call := compoundCall(0, opLockT)
 	call.XID = &xid
 
 	first, err := c1.Do(within(t), call)
@@ -624,7 +624,7 @@ func TestACompoundOfALaterMinorIsNeverAnsweredFromTheCache(t *testing.T) {
 	hits := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3")
 
 	xid := uint32(4)
-	call := compoundCall(1, opAccess)
+	call := compoundCall(1, opLockT)
 	call.XID = &xid
 
 	first, err := c1.Do(within(t), call)
@@ -911,14 +911,14 @@ func TestTheSecondRetransmissionOfARunningCompoundRunsNothing(t *testing.T) {
 	release := make(chan struct{})
 	mem, _, srv := replaying(t, allVersions, func(s *replayShape) {
 		row := blockingEachRow(s.mem, started, release)
-		row.Code, row.Versions = opAccess, core.Range{First: 0, Last: 2}
-		s.ts.V4.Ops[procCompound].Members.Ops[opAccess] = row // in place of the builder's row
+		row.Code, row.Versions = opLockT, core.Range{First: 0, Last: 2}
+		s.ts.V4.Ops[procCompound].Members.Ops[opLockT] = row // in place of the builder's row
 	})
 	addr := serving(t, srv)
 	c1, c2, c3 := client(t, addr), client(t, addr), client(t, addr)
 
 	xid := uint32(22)
-	call := compoundCall(0, opAccess)
+	call := compoundCall(0, opLockT)
 	call.XID = &xid
 
 	first := sendAsync(within(t), t, c1, call)
@@ -955,8 +955,8 @@ func TestARetransmissionOfARunningCompoundClosesItsConnection(t *testing.T) {
 	release := make(chan struct{})
 	mem, d, srv := replaying(t, allVersions, func(s *replayShape) {
 		row := blockingRow(s.mem, started, release)
-		row.Code, row.Versions = opAccess, core.Range{First: 0, Last: 2}
-		s.ts.V4.Ops[procCompound].Members.Ops[opAccess] = row // in place of the builder's row
+		row.Code, row.Versions = opLockT, core.Range{First: 0, Last: 2}
+		s.ts.V4.Ops[procCompound].Members.Ops[opLockT] = row // in place of the builder's row
 	})
 	addr := serving(t, srv)
 	c1, c2 := client(t, addr), client(t, addr)
@@ -964,7 +964,7 @@ func TestARetransmissionOfARunningCompoundClosesItsConnection(t *testing.T) {
 	hits := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3")
 
 	xid := uint32(8)
-	call := compoundCall(0, opAccess)
+	call := compoundCall(0, opLockT)
 	call.XID = &xid
 
 	first := sendAsync(within(t), t, c1, call)
@@ -1153,7 +1153,7 @@ func TestARetransmissionOfACallTheServiceDelayedRunsAgain(t *testing.T) {
 func TestARetransmissionOfACompoundTheServiceDelayedRunsAgain(t *testing.T) {
 	mem, _, srv := replaying(t, allVersions, func(s *replayShape) {
 		row := answeringRow(s.mem, &vfs.Delay{Cause: vfs.DelayResources})
-		row.Code, row.Name = opAccess, "access"
+		row.Code, row.Name = opLockT, "lockt"
 		row.Versions = core.Range{First: 0, Last: 2}
 		members := s.ts.V4.Ops[procCompound].Members
 		// The table itself stays: NewOpTable fills none of a members'
@@ -1161,13 +1161,13 @@ func TestARetransmissionOfACompoundTheServiceDelayedRunsAgain(t *testing.T) {
 		members.Errors = core.NewErrorTable(core.Status(0x40000005),
 			core.ErrorRow{Err: core.ErrDecode, Status: 1},
 			core.ErrorRow{Err: &vfs.Delay{Cause: vfs.DelayResources}, NoReply: true})
-		members.Ops[opAccess] = row
+		members.Ops[opLockT] = row
 	})
 	addr := serving(t, srv)
 	c := client(t, addr)
 
 	xid := uint32(24)
-	call := compoundCall(0, opAccess)
+	call := compoundCall(0, opLockT)
 	call.XID = &xid
 
 	// The bounded wait is the assertion: a NoReply row names no event and
@@ -1262,8 +1262,8 @@ func TestAResentCompoundIsDroppedForAHeldReplyPool(t *testing.T) {
 	release := make(chan struct{})
 	mem, d, srv := replaying(t, allVersions, func(s *replayShape) {
 		row := blockingRow(s.mem, started, release)
-		row.Code, row.Versions = opAccess, core.Range{First: 0, Last: 2}
-		s.ts.V4.Ops[procCompound].Members.Ops[opAccess] = row // in place of the builder's row
+		row.Code, row.Versions = opLockT, core.Range{First: 0, Last: 2}
+		s.ts.V4.Ops[procCompound].Members.Ops[opLockT] = row // in place of the builder's row
 	})
 	addr := serving(t, srv)
 	c1, c2 := client(t, addr), client(t, addr)
@@ -1271,7 +1271,7 @@ func TestAResentCompoundIsDroppedForAHeldReplyPool(t *testing.T) {
 	hits := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3")
 
 	xid := uint32(13)
-	call := compoundCall(0, opAccess)
+	call := compoundCall(0, opLockT)
 	call.XID = &xid
 
 	first := sendAsync(within(t), t, c1, call)
@@ -1622,7 +1622,7 @@ func TestASlotMovesOnAfterACachedAndAnUncachedSequence(t *testing.T) {
 		// the first is a SEQUENCE alone, which no other member's cache covers.
 		ops := []uint32{}
 		if seq == 2 {
-			ops = append(ops, opAccess)
+			ops = append(ops, opLockT)
 		}
 
 		rep, err := c1.Do(within(t), sessionCall(sess, seq, 0, false, ops...))
@@ -1636,7 +1636,7 @@ func TestASlotMovesOnAfterACachedAndAnUncachedSequence(t *testing.T) {
 	}
 
 	xid := uint32(30)
-	call := sessionCall(sess, 3, 0, true, opAccess)
+	call := sessionCall(sess, 3, 0, true, opLockT)
 	call.XID = &xid
 
 	first, err := c1.Do(within(t), call)
@@ -1685,7 +1685,7 @@ func TestAReplayedSequenceBindsItsConnection(t *testing.T) {
 	c1, c2 := client(t, addr), client(t, addr)
 
 	xid := uint32(40)
-	call := sessionCall(sess, 1, 0, true, opAccess)
+	call := sessionCall(sess, 1, 0, true, opLockT)
 	call.XID = &xid
 
 	first, err := c1.Do(within(t), call)
@@ -1725,7 +1725,7 @@ func TestAResentSequenceIsClosedForAHeldReplyPool(t *testing.T) {
 	c1 := client(t, addr)
 
 	xid := uint32(32)
-	call := sessionCall(sess, 1, 0, true, opAccess)
+	call := sessionCall(sess, 1, 0, true, opLockT)
 	call.XID = &xid
 
 	first, err := c1.Do(within(t), call)
@@ -1962,7 +1962,7 @@ func TestARetryOfAnUncachedRequestIsAnsweredSequenceOKThenRetryUncached(t *testi
 		creates int
 	}{
 		{"SEQUENCE alone", nil, 0, 0, 0},
-		{"a member that changes state", []uint32{opAccess}, opAccess, retryUncached, 1},
+		{"a member that changes state", []uint32{opLockT}, opLockT, retryUncached, 1},
 		{"an undefined operation", []uint32{0x7fff}, opIllegalCode, opIllegalCode, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

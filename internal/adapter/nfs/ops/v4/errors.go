@@ -63,6 +63,15 @@ var nameOps = []uint32{opLookup, opSecInfo}
 // 7530 section 13.2).
 var symlinkLookups = []uint32{opLookup, opLookupp}
 
+// typedSetAttr is SETATTR, whose refusal for the file's type, of a size on
+// anything but a regular file, is NFS4ERR_WRONG_TYPE from NFSv4.1 and, over
+// NFSv4.0, which has none, NFS4ERR_ISDIR for a directory and NFS4ERR_INVAL
+// for another type (RFC 8881 section 15.2, RFC 7530 section 13.2).
+var typedSetAttr = []uint32{opSetAttr}
+
+// from41 is NFSv4.1 and later.
+var from41 = &core.Range{First: 1, Last: lastMinor}
+
 // minor40 is NFSv4.0 alone.
 var minor40 = &core.Range{First: 0, Last: 0}
 
@@ -143,6 +152,10 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrNotFound, Status: core.Status(wire.NFS4ErrNoEnt)},
 		core.ErrorRow{Err: vfs.ErrNotDir, Status: core.Status(wire.NFS4ErrNotDir)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrNotDir, Symlink: true}, Ops: symlinkLookups, Status: core.Status(wire.NFS4ErrSymlink)},
+		core.ErrorRow{Err: vfs.ErrIsDir, Status: core.Status(wire.NFS4ErrIsDir)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrIsDir}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
 		core.ErrorRow{Err: vfs.ErrAccess, Status: core.Status(wire.NFS4ErrAccess)},
 		core.ErrorRow{Err: vfs.ErrStale, Status: core.Status(wire.NFS4ErrStale)},
 		// decision: ErrInvalid names no cause, so it is answered by
@@ -173,6 +186,12 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errEmptyName, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errDotName, Status: core.Status(wire.NFS4ErrBadName)},
 		core.ErrorRow{Err: errBadStyle, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: vfs.ErrPerm, Status: core.Status(wire.NFS4ErrPerm)},
+		core.ErrorRow{Err: vfs.ErrUnknownPrincipal, Status: core.Status(wire.NFS4ErrBadOwner)},
+		core.ErrorRow{Err: errAttrNotSupp, Status: core.Status(wire.NFS4ErrAttrNotSupp)},
+		core.ErrorRow{Err: errNotSettable, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errFBig, Status: core.Status(wire.NFS4ErrFBig)},
+		core.ErrorRow{Err: errBadStateid, Status: core.Status(wire.NFS4ErrBadStateid)},
 		core.ErrorRow{Err: errSetOnlyAttr, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: core.ErrNotSupported, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: core.ErrVersion, Status: core.Status(wire.NFS4ErrOpIllegal)},

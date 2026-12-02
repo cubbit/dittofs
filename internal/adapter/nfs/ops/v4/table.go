@@ -16,6 +16,7 @@ const (
 	opLast    = 75    // OP_REMOVEXATTR
 	opIllegal = 10044 // OP_ILLEGAL
 
+	opAccess        = 3  // OP_ACCESS
 	opGetAttr       = 9  // OP_GETATTR
 	opGetFH         = 10 // OP_GETFH
 	opLookup        = 15 // OP_LOOKUP
@@ -26,6 +27,7 @@ const (
 	opRestoreFH     = 31 // OP_RESTOREFH
 	opSaveFH        = 32 // OP_SAVEFH
 	opSecInfo       = 33 // OP_SECINFO
+	opSetAttr       = 34 // OP_SETATTR
 	opExchangeID    = 42 // OP_EXCHANGE_ID
 	opCreateSession = 43 // OP_CREATE_SESSION
 	opSecInfoNoName = 52 // OP_SECINFO_NO_NAME
@@ -61,6 +63,8 @@ func Table(h *Handlers) *core.OpTable {
 	sequenceRow := from(1, core.Row[sequenceArgs, sequenceRes](opSequence, "SEQUENCE", core.NeedsNothing, h.Sequence))
 	sequenceRow.Cacheable = true
 	sequenceRow.Role = core.RoleContext
+	setAttrRow := from(0, core.Row[setattrArgs, setattrRes](opSetAttr, "SETATTR", core.NeedsFH, h.setattr))
+	setAttrRow.Cacheable = true
 	members := core.NewOpTable(memberErrors(), false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
@@ -74,6 +78,8 @@ func Table(h *Handlers) *core.OpTable {
 		from(0, core.Row[void, void](opLookupp, "LOOKUPP", core.NeedsFH, h.lookupp)),
 		from(0, core.Row[secinfoArgs, secinfoRes](opSecInfo, "SECINFO", core.NeedsFH, h.secInfo)),
 		from(1, core.Row[secinfoNoNameArgs, secinfoRes](opSecInfoNoName, "SECINFO_NO_NAME", core.NeedsFH, h.secInfoNoName)),
+		from(0, core.Row[accessArgs, accessRes](opAccess, "ACCESS", core.NeedsFH, h.access)),
+		setAttrRow,
 		from(1, core.Row[exchangeIDArgs, exchangeIDRes](opExchangeID, "EXCHANGE_ID", core.NeedsNothing, h.ExchangeID)),
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
 		sequenceRow,
@@ -145,11 +151,13 @@ func readOp(b []byte) (uint32, int, error) {
 //
 // decision: core writes the row's own reply after this head, so a member a
 // row's Versions refuses is answered OP_ILLEGAL followed by that row's fail
-// arm, which is ILLEGAL4res only while every NFSv4 reply's zero value, its
-// fail arm, encodes nothing beside a status that does not select an arm. Every
-// nfs_resop4 holds it today. Overturned by a row whose zero reply writes
-// bytes, which its own failure vectors show; such a row would need core to
-// skip the reply under NFS4ERR_OP_ILLEGAL.
+// arm, which is ILLEGAL4res only while the zero value, the fail arm, of every
+// reply a row's Versions can refuse encodes nothing beside a status that does
+// not select an arm. Every such nfs_resop4 holds it today; SETATTR4res, whose
+// fail arm is an empty attrsset, is served from NFSv4.0, so no Versions
+// refuses it. Overturned by a row from a later minor version whose zero reply
+// writes bytes, which its own failure vectors show; such a row would need
+// core to skip the reply under NFS4ERR_OP_ILLEGAL.
 func encodeResult(out *resources.Buf, op uint32, s core.Status, v core.Version) error {
 	if s == core.Status(wire.NFS4ErrOpIllegal) || !defined(op) {
 		op = opIllegal

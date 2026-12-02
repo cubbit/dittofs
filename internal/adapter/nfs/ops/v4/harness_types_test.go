@@ -5,14 +5,14 @@ package v4
 // write4Args is WRITE4args (RFC 8881 section 18.32), the arguments of a test
 // member, its data up to RFC 21 section 2.3's 1 MiB.
 type write4Args struct {
-	Stateid stateid4
+	Stateid write4Stateid
 	Offset  uint64
 	Stable  uint32 // stable_how4
 	Data    []byte `xdr:"max=1048576"`
 }
 
-// stateid4 is a stateid4.
-type stateid4 struct {
+// write4Stateid is a stateid4, the test member's own.
+type write4Stateid struct {
 	Seqid uint32
 	Other [12]byte
 }

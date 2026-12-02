@@ -69,6 +69,8 @@ const (
 	ListDirectory   = entity.ListDirectory
 	AddFile         = entity.AddFile
 	AddSubdirectory = entity.AddSubdirectory
+	ReadNamedAttrs  = entity.ReadNamedAttrs
+	WriteNamedAttrs = entity.WriteNamedAttrs
 )
 
 // The protocols an NFS request is labelled with: NFSv3 with MOUNT, NFSv4, and

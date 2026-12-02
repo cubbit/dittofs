@@ -42,7 +42,7 @@ func (x *write4Args) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 
 func (*write4Args) MaxWire(v uint32) int {
 	n := 1048592
-	n += (*stateid4)(nil).MaxWire(v)
+	n += (*write4Stateid)(nil).MaxWire(v)
 	return n
 }
 
@@ -53,15 +53,15 @@ func (x *write4Args) IsZero() bool {
 		len(x.Data) == 0
 }
 
-func (x *stateid4) DecodeWire(b []byte, v uint32) (int, error) {
+func (x *write4Stateid) DecodeWire(b []byte, v uint32) (int, error) {
 	d := wire.Decoder{B: b}
 	x.decodeXDR(&d, v)
 	return d.N, d.Err
 }
 
-func (x *stateid4) EncodeWire(v uint32, out *resources.Buf) error {
+func (x *write4Stateid) EncodeWire(v uint32, out *resources.Buf) error {
 	if x == nil {
-		x = new(stateid4)
+		x = new(write4Stateid)
 	}
 	e := wire.Encoder{B: out.B}
 	x.encodeXDR(&e, out, v)
@@ -72,21 +72,21 @@ func (x *stateid4) EncodeWire(v uint32, out *resources.Buf) error {
 	return nil
 }
 
-func (x *stateid4) decodeXDR(d *wire.Decoder, v uint32) {
+func (x *write4Stateid) decodeXDR(d *wire.Decoder, v uint32) {
 	x.Seqid = d.Uint32()
 	d.Fixed(x.Other[:])
 }
 
-func (x *stateid4) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+func (x *write4Stateid) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	e.Uint32(x.Seqid)
 	e.Fixed(x.Other[:])
 }
 
-func (*stateid4) MaxWire(v uint32) int {
+func (*write4Stateid) MaxWire(v uint32) int {
 	return 16
 }
 
-func (x *stateid4) IsZero() bool {
+func (x *write4Stateid) IsZero() bool {
 	return x.Seqid == 0 &&
 		x.Other == [12]byte{}
 }

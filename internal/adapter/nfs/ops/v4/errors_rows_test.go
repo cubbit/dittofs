@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -54,53 +55,65 @@ func errorLines(t *testing.T) []errorLine {
 	return lines
 }
 
-// Each error the file-handle and name operations and GETATTR meet is
-// answered, under each of NFSv4.0, NFSv4.1 and NFSv4.2 that defines the
-// operation, by the status the golden table gives it, RFC 21 section 11.5's
-// row: the members' table maps it so, and a service error
-// injected on the one call an operation makes is answered so, with nothing
-// past the status (RFC 21 section 11.6, RFC 20 section 4.5).
+// Each error the file-handle, name and attribute operations meet is answered,
+// under each of NFSv4.0, NFSv4.1 and NFSv4.2 that defines the operation, by
+// the status the golden table gives it, RFC 21 section 11.5's row: the
+// members' table maps it so, and a service error injected on the call an
+// operation is due is answered so, with nothing past the status but
+// SETATTR's empty attrsset (RFC 21 section 11.6, RFC 20 section 4.5).
 func TestEachErrorHasItsRow(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	errs := map[string]struct {
 		err     error
 		service bool // injected on the call; else the adapter's own refusal
 	}{
-		"ErrNotFound":      {vfs.ErrNotFound, true},
-		"ErrNotDir":        {vfs.ErrNotDir, true},
-		"NotDir(symlink)":  {&vfs.TypeError{Err: vfs.ErrNotDir, Symlink: true}, true},
-		"NotDir(other)":    {&vfs.TypeError{Err: vfs.ErrNotDir}, true},
-		"ErrAccess":        {vfs.ErrAccess, true},
-		"ErrStale":         {vfs.ErrStale, true},
-		"ErrInvalid":       {vfs.ErrInvalid, true},
-		"ErrNameTooLong":   {vfs.ErrNameTooLong, true},
-		"ErrDelay":         {vfs.ErrDelay, true},
-		"Delay(conflict)":  {&vfs.Delay{Cause: vfs.DelayConflict}, true},
-		"Delay(resources)": {&vfs.Delay{Cause: vfs.DelayResources}, true},
-		"Delay(commit)":    {&vfs.Delay{Cause: vfs.DelayCommit}, true},
-		"ErrWrongSecurity": {vfs.ErrWrongSecurity, true},
-		"ErrIO":            {vfs.ErrIO, true},
-		"nothing-saved":    {errNoSavedFH, false},
-		"empty-name":       {errEmptyName, false},
-		"dot-name":         {errDotName, false},
-		"expired":          {core.ErrExpired, false},
-		"bad-style":        {errBadStyle, false},
-		"set-only":         {errSetOnlyAttr, false},
+		"ErrNotFound":         {vfs.ErrNotFound, true},
+		"ErrNotDir":           {vfs.ErrNotDir, true},
+		"NotDir(symlink)":     {&vfs.TypeError{Err: vfs.ErrNotDir, Symlink: true}, true},
+		"NotDir(other)":       {&vfs.TypeError{Err: vfs.ErrNotDir}, true},
+		"Invalid(symlink)":    {&vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, true},
+		"Invalid(other)":      {&vfs.TypeError{Err: vfs.ErrInvalid}, true},
+		"IsDir(other)":        {&vfs.TypeError{Err: vfs.ErrIsDir}, true},
+		"ErrAccess":           {vfs.ErrAccess, true},
+		"ErrStale":            {vfs.ErrStale, true},
+		"ErrInvalid":          {vfs.ErrInvalid, true},
+		"ErrNameTooLong":      {vfs.ErrNameTooLong, true},
+		"ErrDelay":            {vfs.ErrDelay, true},
+		"Delay(conflict)":     {&vfs.Delay{Cause: vfs.DelayConflict}, true},
+		"Delay(resources)":    {&vfs.Delay{Cause: vfs.DelayResources}, true},
+		"Delay(commit)":       {&vfs.Delay{Cause: vfs.DelayCommit}, true},
+		"ErrWrongSecurity":    {vfs.ErrWrongSecurity, true},
+		"nothing-saved":       {errNoSavedFH, false},
+		"empty-name":          {errEmptyName, false},
+		"dot-name":            {errDotName, false},
+		"expired":             {core.ErrExpired, false},
+		"bad-style":           {errBadStyle, false},
+		"ErrPerm":             {vfs.ErrPerm, true},
+		"ErrUnknownPrincipal": {vfs.ErrUnknownPrincipal, true},
+		"ErrIO":               {vfs.ErrIO, true},
+		"attr-not-supp":       {errAttrNotSupp, false},
+		"not-settable":        {errNotSettable, false},
+		"fbig":                {errFBig, false},
+		"bad-stateid":         {errBadStateid, false},
+		"set-only":            {errSetOnlyAttr, false},
 	}
 	ops := map[string]struct {
 		code uint32
 		call vfs.Op
 		args []byte
 		in   vfs.Handle // the current filehandle; nil: none
+		fail []byte     // what the result carries past a failure's status
 	}{
-		"PUTROOTFH":       {codePutRootFH, vfs.OpRoot, nil, nil},
-		"PUTPUBFH":        {codePutPubFH, vfs.OpRoot, nil, nil},
-		"RESTOREFH":       {codeRestoreFH, 0, nil, nil},
-		"LOOKUP":          {codeLookup, vfs.OpLookup, opaque([]byte("f")), rn.Mem.Store.Root},
-		"LOOKUPP":         {codeLookupp, vfs.OpLookup, nil, rn.Mem.Store.Root},
-		"SECINFO":         {codeSecInfo, vfs.OpSecInfo, opaque([]byte("f")), rn.Mem.Store.Root},
-		"SECINFO_NO_NAME": {codeSecInfoNoName, vfs.OpSecInfo, words(0), rn.Mem.Store.Root},
-		"GETATTR":         {codeGetAttr, vfs.OpGetAttr, bitmap(1), rn.Mem.Store.Root},
+		"PUTROOTFH":       {codePutRootFH, vfs.OpRoot, nil, nil, nil},
+		"PUTPUBFH":        {codePutPubFH, vfs.OpRoot, nil, nil, nil},
+		"RESTOREFH":       {codeRestoreFH, 0, nil, nil, nil},
+		"LOOKUP":          {codeLookup, vfs.OpLookup, opaque([]byte("f")), rn.Mem.Store.Root, nil},
+		"LOOKUPP":         {codeLookupp, vfs.OpLookup, nil, rn.Mem.Store.Root, nil},
+		"SECINFO":         {codeSecInfo, vfs.OpSecInfo, opaque([]byte("f")), rn.Mem.Store.Root, nil},
+		"SECINFO_NO_NAME": {codeSecInfoNoName, vfs.OpSecInfo, words(0), rn.Mem.Store.Root, nil},
+		"SETATTR":         {codeSetAttr, vfs.OpSetAttr, append(anonymous, fattrVals(words(0o600), bitMode)...), rn.Mem.Store.Root, words(0)},
+		"ACCESS":          {codeAccess, vfs.OpAccess, words(0x1f), rn.Mem.Store.Root, nil},
+		"GETATTR":         {codeGetAttr, vfs.OpGetAttr, bitmap(1), rn.Mem.Store.Root, nil},
 	}
 	lines := errorLines(t)
 	if len(lines) == 0 {
@@ -130,8 +143,13 @@ func TestEachErrorHasItsRow(t *testing.T) {
 				}
 				c.state().Cur.FH = op.in
 				rn.Faults.Fail(op.call, e.err)
-				if got := c.do(op.code, op.args); !bytes.Equal(got, opHead(op.code, want)) {
-					t.Errorf("minor %d: %s meeting %s answered %x, want %x", minor, name, l.err, got, opHead(op.code, want))
+				wantResult := append(opHead(op.code, want), op.fail...)
+				var due adaptertest.Expect
+				if op.call == vfs.OpSetAttr { // the one mutating call here, made and refused
+					due.Call = op.call
+				}
+				if got := nfsharness.Member(t, rn, c.members, op.code, c.r, op.args, due); !bytes.Equal(got, wantResult) {
+					t.Errorf("minor %d: %s meeting %s answered %x, want %x", minor, name, l.err, got, wantResult)
 				}
 			}
 		}

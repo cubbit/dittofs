@@ -3,6 +3,7 @@ package v4
 import (
 	"context"
 	"errors"
+	"math"
 	"strconv"
 	"time"
 
@@ -120,6 +121,152 @@ func (f *fattr) unsupported() error {
 	return nil
 }
 
+// The refusals of a value the client sent to be set, each a named value no
+// default stands in for (RFC 21 section 12): an attribute this server does not
+// set, NFS4ERR_INVAL (RFC 8881 section 18.30.4), and a size past the largest
+// file, NFS4ERR_FBIG.
+var (
+	errNotSettable = errors.New("nfs4: an attribute this server does not set")
+	errFBig        = errors.New("nfs4: a size past the largest file")
+)
+
+// The attributes a SETATTR sets, by number (RFC 8881 sections 5.6 and 5.7).
+const (
+	attrSize          = 4
+	attrMode          = 33
+	attrOwner         = 36
+	attrOwnerGroup    = 37
+	attrTimeAccessSet = 48
+	attrTimeCreate    = 50
+	attrTimeModifySet = 54
+)
+
+// settable is the mask of the attributes a SETATTR sets: size, mode, owner,
+// owner_group, time_access_set, time_create and time_modify_set.
+//
+// decision: archive, hidden and system, which RFC 8881 lets a client set, are
+// refused errNotSettable with every attribute that is read-only: the service
+// sets a file's flags whole, so setting one of them alone would need the
+// flags read first and written back, racing an SMB client changing another.
+// Linux's client never sets them. Overturned when AttrChange carries a mask
+// of the flags it sets, or a client is seen setting them.
+var settable = [3]uint32{
+	1 << attrSize,
+	1<<(attrMode-32) | 1<<(attrOwner-32) | 1<<(attrOwnerGroup-32) |
+		1<<(attrTimeAccessSet-32) | 1<<(attrTimeCreate-32) | 1<<(attrTimeModifySet-32),
+	0,
+}
+
+// has reports whether attribute n is present.
+func (f *fattr) has(n int) bool { return f.Mask[n/32]&(1<<(n%32)) != 0 }
+
+// attrs is the change f names, but its owner and group, which only Find
+// resolves: errAttrNotSupp where it names an attribute not served, before any
+// field is read; errNotSettable where it names one this server does not set;
+// a size past the largest file errFBig; a client time whose nanoseconds are a
+// second or more ErrInvalid; each time set to the server's through
+// WithAccessNow or WithModifyNow, and a client's as given. Nothing else is
+// refused, and no value maps to a default.
+func (f *fattr) attrs() (vfs.Attrs, error) {
+	if err := f.unsupported(); err != nil {
+		return vfs.Attrs{}, err
+	}
+	for i, w := range f.Mask {
+		if w&^settable[i] != 0 {
+			return vfs.Attrs{}, errNotSettable
+		}
+	}
+	var a vfs.Attrs
+	if f.has(attrSize) {
+		if f.Size > math.MaxInt64 {
+			return vfs.Attrs{}, errFBig
+		}
+		a = a.WithSize(int64(f.Size))
+	}
+	if f.has(attrMode) {
+		a = a.WithMode(f.Mode)
+	}
+	if f.has(attrTimeCreate) {
+		t, err := fromNFSTime(f.TimeCreate)
+		if err != nil {
+			return vfs.Attrs{}, err
+		}
+		a = a.WithBirth(t)
+	}
+	for _, t := range []struct {
+		n      int
+		set    setTime
+		now    func(vfs.Attrs) vfs.Attrs
+		client func(vfs.Attrs, time.Time) vfs.Attrs
+	}{
+		{attrTimeAccessSet, f.TimeAccessSet, vfs.Attrs.WithAccessNow, vfs.Attrs.WithAccess},
+		{attrTimeModifySet, f.TimeModifySet, vfs.Attrs.WithModifyNow, vfs.Attrs.WithModify},
+	} {
+		if !f.has(t.n) {
+			continue
+		}
+		// The decode refuses any time_how4 but these two.
+		if t.set.How == setToServerTime {
+			a = t.now(a)
+			continue
+		}
+		at, err := fromNFSTime(t.set.Time)
+		if err != nil {
+			return vfs.Attrs{}, err
+		}
+		a = t.client(a, at)
+	}
+	return a, nil
+}
+
+// setToServerTime is time_how4's SET_TO_SERVER_TIME4 (RFC 8881 section
+// 3.3.3).
+const setToServerTime = 0
+
+// fromNFSTime is the time an nfstime4 names, as given, and ErrInvalid where
+// its nanoseconds are a second or more, which no time is (RFC 8881 section
+// 3.3.2).
+func fromNFSTime(t nfsTime) (time.Time, error) {
+	if t.NSeconds >= uint32(time.Second) {
+		return time.Time{}, vfs.ErrInvalid
+	}
+	return time.Unix(t.Seconds, int64(t.NSeconds)), nil
+}
+
+// attrChange is f as the service's change: attrs', then its owner and group
+// found through Find, owner under SchemeOwner and owner_group under
+// SchemeOwnerGroup, which read a decimal string by number and name@domain by
+// name whatever the call's proof. A string no principal holds is
+// ErrUnknownPrincipal, NFS4ERR_BADOWNER; the adapter parses no owner string
+// itself.
+//
+// decision: Find runs before SetAttr admits the call, so a caller the share
+// refuses learns whether an owner string it names is held, NFS4ERR_BADOWNER
+// against the refusal, as NFSv3's SETATTR does for a uid. Overturned when
+// AttrChange carries an owner string for the service to resolve after
+// admission.
+func (h *Handlers) attrChange(ctx context.Context, c vfs.Call, f *fattr, a vfs.Attrs) (vfs.Attrs, error) {
+	for _, o := range []struct {
+		n      int
+		s      []byte
+		scheme vfs.Scheme
+		with   func(vfs.Attrs, vfs.Principal) vfs.Attrs
+	}{
+		{attrOwner, f.Owner, vfs.SchemeOwner, vfs.Attrs.WithOwner},
+		{attrOwnerGroup, f.OwnerGroup, vfs.SchemeOwnerGroup, vfs.Attrs.WithGroup},
+	} {
+		if !f.has(o.n) {
+			continue
+		}
+		p, err := h.VFS.Find(ctx, c, vfs.Spelling{Scheme: o.scheme, Text: string(o.s)})
+		if err != nil {
+			return vfs.Attrs{}, err
+		}
+		a = o.with(a, p)
+	}
+	return a, nil
+}
+
 // fsid is fsid4 (RFC 8881 section 3.3.5).
 type fsid struct {
 	Major uint64
@@ -170,8 +317,8 @@ type component struct {
 	Name []byte `xdr:"max=1048576"`
 }
 
-// The attribute numbers the encoder names (RFC 8881 sections 5.6 and 5.7, RFC
-// 8276 section 8.6).
+// The attribute numbers the encoder names, past those a SETATTR sets (RFC 8881
+// sections 5.6 and 5.7, RFC 8276 section 8.6).
 const (
 	attrLinkSupport     = 5
 	attrCaseInsensitive = 16
@@ -180,18 +327,13 @@ const (
 	attrFilesFree       = 22
 	attrFilesTotal      = 23
 	attrMaxname         = 29
-	attrMode            = 33
-	attrOwner           = 36
-	attrOwnerGroup      = 37
 	attrQuotaAvailHard  = 38
 	attrQuotaAvailSoft  = 39
 	attrQuotaUsed       = 40
 	attrSpaceAvail      = 42
 	attrSpaceFree       = 43
 	attrSpaceTotal      = 44
-	attrTimeAccessSet   = 48
 	attrTimeDelta       = 51
-	attrTimeModifySet   = 54
 	attrMountedOnFileid = 55
 	attrFSCharsetCap    = 76
 	attrXattrSupport    = 82
