@@ -29,6 +29,7 @@ var taggedWriters = map[string]struct {
 	"internal/datapath/removals.go":   {1, "Capacity.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},
 	"internal/datapath/forget.go":     {1, "Capacity.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},
 	"internal/datapath/offload.go":    {1, "Capacity.Landed", []string{"TestMarkOffloadedAppendsARecordAboveHalf"}},
+	"internal/datapath/reconcile.go":  {1, "Capacity.Landed (tag 0, the journal's own record)", []string{"TestAReconciledRecordReachesNoShareFigure"}},
 	"internal/durability/reappend.go": {1, "durability Config.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},
 	"internal/durability/loss.go":     {1, "durability Config.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},
 	"internal/reclaim/carry.go":       {4, "repack copy ledger (CopyLanded, CopiesTransfer)", []string{"TestPassACarryNoteFailureCountsTheRecordItPlaced"}},

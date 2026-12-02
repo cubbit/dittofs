@@ -71,6 +71,14 @@ func TestReadOnlyRefusesTheAppendingCalls(t *testing.T) {
 		{"Hold", func() error { return h.Hold(ctx, journal.ShareID{}, journal.SnapshotCut(0), nil) }},
 		{"Unhold", func() error { return h.Unhold(ctx, journal.ShareID{}, journal.SnapshotCut(0)) }},
 		{"Stamp", func() error { return h.Stamp(ctx, a, journal.Version{}, journal.SnapshotCut(0)) }},
+		// The reconciler's cut is RFC 1 §5.4's one exception among the
+		// refusals: it answers ErrJournalReadOnly like the rest, its drop
+		// standing in memory the while (the reconcile stays owed until a
+		// reopen), so it joins the gate's refused rows rather than the
+		// offload's exempt ones.
+		{"DropOlder", func() error {
+			return h.DropOlder(ctx, a, journal.Extent{Off: 0, Len: 1}, journal.Version{})
+		}},
 	} {
 		if err := c.run(); !errors.Is(err, journal.ErrJournalReadOnly) {
 			t.Errorf("%s on a read-only journal returned %v, want ErrJournalReadOnly", c.call, err)

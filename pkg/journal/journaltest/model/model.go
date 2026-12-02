@@ -41,6 +41,10 @@ const (
 	kindDeallocate
 	kindDelete
 	kindCloneTarget
+	// kindSuperseded is a DropOlder cut: the durable, markerless drop of
+	// the content of its extent strictly below its version, which Since
+	// never yields and nothing settles (RFC 1 section 3.3).
+	kindSuperseded
 )
 
 func (k recordKind) removal() bool {
@@ -53,7 +57,7 @@ func (k recordKind) removal() bool {
 func (k recordKind) changes() bool { return k == kindWrite || k.removal() }
 
 func (k recordKind) String() string {
-	return [...]string{"", "write", "fill", "release", "mark", "truncate", "deallocate", "delete", "clone target"}[k]
+	return [...]string{"", "write", "fill", "release", "mark", "truncate", "deallocate", "delete", "clone target", "superseded"}[k]
 }
 
 // record is one thing the journal appended for a file, as the caller can
@@ -263,6 +267,27 @@ func (st *fileState) dirty() bool {
 
 // cut returns spans with the bytes of e removed, cutting a run e covers in
 // part down to the rest of it.
+// cutSuperseded cuts the parts of spans the superseded record r drops: only
+// the parts of runs inside r's extent whose record is strictly below r's
+// version, the metadata reconcile's own rule (RFC 1 section 3.3) — content
+// at or above it, and content outside the extent, is never touched.
+func cutSuperseded(spans []heldRun, r *record) []heldRun {
+	out := make([]heldRun, 0, len(spans)+1)
+	for _, s := range spans {
+		if s.rec.ver.Compare(r.ver) >= 0 || end(s.ext) <= r.ext.Off || s.ext.Off >= end(r.ext) {
+			out = append(out, s)
+			continue
+		}
+		if s.ext.Off < r.ext.Off {
+			out = append(out, heldRun{extent{Off: s.ext.Off, Len: r.ext.Off - s.ext.Off}, s.rec})
+		}
+		if end(s.ext) > end(r.ext) {
+			out = append(out, heldRun{extent{Off: end(r.ext), Len: end(s.ext) - end(r.ext)}, s.rec})
+		}
+	}
+	return out
+}
+
 func cut(spans []heldRun, e extent) []heldRun {
 	out := make([]heldRun, 0, len(spans)+1)
 	for _, s := range spans {
@@ -311,6 +336,8 @@ func derive(f *file, keep func(*record) bool) *fileState {
 			st.spans = slices.Insert(st.spans, i, heldRun{e, r})
 		case r.kind == kindRelease || r.kind.removal():
 			st.spans = cut(st.spans, r.ext)
+		case r.kind == kindSuperseded:
+			st.spans = cutSuperseded(st.spans, r)
 		case r.kind == kindMark:
 			marks = append(marks, r)
 		}

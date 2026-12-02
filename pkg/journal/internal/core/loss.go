@@ -59,3 +59,26 @@ const (
 	// LossAcknowledged is an extent an operator acknowledged as unreadable.
 	LossAcknowledged
 )
+
+// OwedReason is why the metadata reconcile is owed (RFC 1 section 3.7): the
+// figure Stats.Recovery answers with Owed, for the journal's
+// `journal_unreconciled` condition names why its engine re-run stands.
+type OwedReason uint8
+
+// The owed reasons. Zero names none: no reconcile is owed.
+const (
+	// OwedReasonNone is the reason of a journal that owes no reconcile.
+	OwedReasonNone OwedReason = iota
+	// OwedReasonHold: a snapshot hold keeps a reconcile-retained piece, so
+	// the settle waits for the hold to end.
+	OwedReasonHold
+	// OwedReasonEnding: a piece's retention ended by an event that appended
+	// no record, so the settle waits for the next open's re-run.
+	OwedReasonEnding
+	// OwedReasonHeadroom: a settling step the headroom refused, so the
+	// settle waits for the headroom to return.
+	OwedReasonHeadroom
+	// OwedReasonNotDone: the reconcile is not yet done — the walk has not
+	// covered its scope, or a step has not run.
+	OwedReasonNotDone
+)

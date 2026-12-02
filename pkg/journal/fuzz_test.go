@@ -170,6 +170,18 @@ var jops = []jop{
 	{"delete", 1, "share file", "Handle.Delete", func(a fuzz.Args) model.Step {
 		return place(model.OpDelete, a)
 	}},
+	// DropOlder is the engine's metadata-reconcile cut: the below it drops
+	// strictly under is a share of every version issued, Pick choosing it,
+	// so every input is legal and the model decides the empty answers too.
+	{"drop_older", 1, "share file off len pick", "Handle.DropOlder", func(a fuzz.Args) model.Step {
+		s := ranged(model.OpDropOlder, a)
+		s.Len = max(s.Len, 1) // a zero-length extent is the zero row the model already decides
+		s.Pick = uint8(a.Int("pick"))
+		return s
+	}},
+	{"reconciled", 1, "", "Journal.Reconciled", func(fuzz.Args) model.Step {
+		return model.Step{Op: model.OpReconciled}
+	}},
 	{"settle", 2, "share file pick", "Handle.Settle", func(a fuzz.Args) model.Step {
 		s := place(model.OpSettle, a)
 		s.Pick = uint8(a.Int("pick"))
@@ -385,6 +397,16 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 
 // journalSeeds are the programs every plain go test runs.
 var journalSeeds = []string{
+	// The reconciler's cut over stable content: a synced write is dropped
+	// below the version the walk names, the loss record is on disk, and the
+	// settle changes nothing — this alphabet counts no range, so Reconciled
+	// answers nil owing nothing.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x01)
+sync(share=0, file=0)
+drop_older(share=0, file=0, off=0, len=2048, pick=255)
+reconciled()
+read(share=0, file=0, off=0, len=2048)`,
+
 	// A synced write, read back.
 	`write(share=0, file=0, off=0, len=2048, pattern=0x01)
 sync(share=0, file=0)
@@ -1278,6 +1300,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"marks_recorded": model.OpMarksRecorded, "fail_window": model.OpFailWindow,
 		"torn_write": model.OpTornWrite, "advance": model.OpAdvance,
 		"since": model.OpSince, "extents": model.OpExtents, "files": model.OpFiles, "dirty_files": model.OpDirtyFiles,
+		"drop_older": model.OpDropOlder, "reconciled": model.OpReconciled,
 	}
 	type crashWant struct {
 		kind model.CrashKind

@@ -1,0 +1,163 @@
+package index
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+)
+
+// plantedBelow places one held piece by hand, as this package's tests do:
+// dirty when dirty is true, offloaded otherwise, in the segment its record
+// names.
+func plantedBelow(t *testing.T, ix *Index, p Placed, offloaded bool) {
+	t.Helper()
+	if _, err := ix.fs.update(testFile, func(f *file) error {
+		if err := f.claim(testTag, testFile); err != nil {
+			return err
+		}
+		f.held.put(written(Piece{Extent: p.Extent, Record: p.Record, Skip: p.Skip,
+			Version: p.Version, Offloaded: offloaded}))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// withMarks plants the file's live hold marks, as recovery's fold would.
+func withMarks(t *testing.T, ix *Index, marks ...HoldMark) {
+	t.Helper()
+	if _, err := ix.fs.update(testFile, func(f *file) error {
+		f.holds = marks
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestDropOlderCutsBelowOnlyAndExcludesWhatAMarkKeeps pins RFC 1 §3.3's
+// DropOlder cut over one extent: only content strictly below `below` stops
+// being held, content a live hold mark keeps with its offloaded bit unset is
+// inherited as reconcile-retained rather than dropped, an offloaded piece is
+// droppable even where the mark covers it, and the piece at exactly `below`
+// is never touched.
+func TestDropOlderCutsBelowOnlyAndExcludesWhatAMarkKeeps(t *testing.T) {
+	ix := New(1 << 20)
+	// v1 [0,8): dirty, at or below the mark (v2) — inherited, not dropped.
+	plantedBelow(t, ix, write(0, 8, rec(1, 0), 1), false)
+	// v4 [8,12): offloaded, above the mark — dropped, bit or not.
+	plantedBelow(t, ix, write(8, 4, rec(2, 0), 4), true)
+	// v2 [12,16): offloaded, covered by the mark exactly — dropped: the
+	// mark keeps only content whose offloaded bit is unset (RFC 1 §3.11).
+	plantedBelow(t, ix, write(12, 4, rec(1, 4096), 2), true)
+	// v7 [16,24): at exactly `below` — never touched, not even its part
+	// inside e.
+	plantedBelow(t, ix, write(16, 8, rec(1, 8192), 7), false)
+	// The mark: cut 1, covering content at or below v2.
+	withMarks(t, ix, HoldMark{Cut: 1, Version: ver(2)})
+
+	out, hd, touched, err := ix.DropOlder(testFile, ext(0, 20), ver(7))
+	if err != nil {
+		t.Fatalf("DropOlder: %v", err)
+	}
+	if len(out) != 3 {
+		t.Fatalf("DropOlder returned %d pieces %+v, want 3", len(out), out)
+	}
+	// The mark-covered dirty piece is inherited reconcile-retained, named
+	// superseded by `below`, the version metadata holds over it.
+	if out[0].Extent.Off != 0 || out[0].Version != ver(1) || !out[0].Reconcile || out[0].By != ver(7) {
+		t.Errorf("the first piece = %+v, want the v1 piece at 0 inherited, By v7", out[0])
+	}
+	if out[1].Version != ver(4) || out[1].Reconcile {
+		t.Errorf("the second piece = %+v, want the v4 piece dropped, not retained", out[1])
+	}
+	if out[2].Version != ver(2) || out[2].Reconcile {
+		t.Errorf("the third piece = %+v, want the offloaded v2 piece dropped even under the mark", out[2])
+	}
+	// Held after: the piece at exactly `below`, its part inside e with it.
+	var held []Piece
+	ix.fs.view(testFile, func(f *file) { held = f.held.pieces(nil) })
+	wantHeld := []Piece{written(piece(16, 8, rec(1, 8192), 0, 7, false))}
+	if !slices.Equal(held, wantHeld) {
+		t.Fatalf("held after DropOlder:\n got  %+v\n want %+v", held, wantHeld)
+	}
+	// The inherited piece sits in the retained set as the drop left it.
+	wantRetained := []Retained{{Piece: written(piece(0, 8, rec(1, 0), 0, 1, false)), By: ver(7), Reconcile: true}}
+	if got := ix.Retained(testFile); !slices.Equal(got, wantRetained) {
+		t.Fatalf("retained after DropOlder:\n got  %+v\n want %+v", got, wantRetained)
+	}
+	// Both segments' held counters fell: v1 and v2 out of segment 1, v4 out
+	// of segment 2, distinct and ascending.
+	if !slices.Equal(touched, []core.SegmentID{1, 2}) {
+		t.Fatalf("touched segments = %v, want [1 2]", touched)
+	}
+	if hd.HeldBytes != -16 {
+		t.Errorf("HeldBytes delta = %d, want -16 (v1, v2 and v4 left held)", hd.HeldBytes)
+	}
+	if hd.RetainedBytes != 8 {
+		t.Errorf("RetainedBytes delta = %d, want +8 (the inherited v1 piece)", hd.RetainedBytes)
+	}
+	if hd.DirtyBytes != -8 {
+		t.Errorf("DirtyBytes delta = %d, want -8: held dirty bytes alone count, and the inherited v1 piece is retained now", hd.DirtyBytes)
+	}
+}
+
+// TestDropOlderWithNoMarkDropsEverythingBelow pins the unmarked case: with no
+// live hold mark, everything held over e strictly below `below` is dropped
+// and nothing is retained for it.
+func TestDropOlderWithNoMarkDropsEverythingBelow(t *testing.T) {
+	ix := New(1 << 20)
+	writeRetained(t, ix, write(0, 16, rec(1, 0), 1))
+	writeRetained(t, ix, write(0, 16, rec(2, 0), 9))
+	if _, _, err := ix.LiftSuperseded(testFile, ver(9), whole); err != nil {
+		t.Fatal(err)
+	}
+	out, _, _, err := ix.DropOlder(testFile, ext(0, 16), ver(7))
+	if err != nil {
+		t.Fatalf("DropOlder: %v", err)
+	}
+	if len(out) != 0 {
+		t.Fatalf("DropOlder returned %+v, want nothing: the v1 piece is not held, it is retained superseded by v9", out)
+	}
+	var held []Piece
+	ix.fs.view(testFile, func(f *file) { held = f.held.pieces(nil) })
+	if !slices.Equal(held, []Piece{written(piece(0, 16, rec(2, 0), 0, 9, false))}) {
+		t.Fatalf("held after the unmarked drop:\n got  %+v\n want the v9 piece alone", held)
+	}
+	if got := ix.Retained(testFile); len(got) != 0 {
+		t.Fatalf("retained = %+v, want none", got)
+	}
+}
+
+// TestDropOlderInheritsAReconcileRetainedPiece pins R13's inheritance rule:
+// a piece an earlier reconcile of this run already kept — a reconcile-retained
+// piece in the file's retained set — is inherited as it stands when the walk
+// reaches its extent, never re-judged against metadata again, and never
+// re-held by the pass.
+func TestDropOlderInheritsAReconcileRetainedPiece(t *testing.T) {
+	ix := New(1 << 20)
+	// The engine's earlier reconcile kept the v1 part of [0,8) under a
+	// mark, as Retained{Reconcile}; the mark is gone from the file by the
+	// time this DropOlder runs, and metadata (below = v7) says v9 sits
+	// over the piece — an implementation that re-judges retained pieces
+	// against metadata would drop it or supersede it by v9.
+	planted := Retained{Piece: piece(0, 8, rec(1, 0), 0, 1, false), By: ver(9), Reconcile: true}
+	if _, err := ix.fs.update(testFile, func(f *file) error {
+		f.retained.add(planted)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plantedBelow(t, ix, write(8, 8, rec(2, 0), 3), false)
+
+	out, _, _, err := ix.DropOlder(testFile, ext(0, 16), ver(7))
+	if err != nil {
+		t.Fatalf("DropOlder: %v", err)
+	}
+	if len(out) != 1 || out[0].Version != ver(3) || out[0].Reconcile {
+		t.Fatalf("out = %+v, want the v3 held piece alone", out)
+	}
+	if got := ix.Retained(testFile); len(got) != 1 || got[0] != planted {
+		t.Fatalf("retained = %+v, want the planted piece unchanged %+v", got, planted)
+	}
+}

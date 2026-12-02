@@ -1,0 +1,285 @@
+package journal
+
+import (
+	"bytes"
+	"context"
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
+)
+
+// The T7.18 reconcile-end rows, driven over the journal's public surface:
+// DropOlder's in-memory cut with its superseded loss records, the pieces a
+// live hold mark keeps as reconcile-retained, and Reconciled's steps, each
+// journal opened over a directory the fold gave its live hold marks.
+
+// plantHold builds one planted hold record of cut under tag over f, whose
+// header says the file's existence had committed up to the counter named.
+func plantHold(tag core.ShareTag, f FileID, seq, counter, cut uint64) raw.Record {
+	r := plantRecord(11, tag, f, seq, counter, 0, 0)
+	r.Cut = &raw.CutBody{Cut: cut}
+	return r
+}
+
+// reconnectShare attaches tag to the opened journal, so the rows drive a
+// handle of the share their planted records name.
+func reconnectShare(t *testing.T, j *Journal, tag core.ShareTag) *Handle {
+	t.Helper()
+	h, err := j.Share(tag, 0, Version{})
+	if err != nil {
+		t.Fatalf("Share(%d): %v", tag, err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	return h
+}
+
+// reconciledRecords answers every reconciled record's body the directory's
+// segments hold, in the order the scans read them: the rows assert the
+// per-range counts and the settling record that names no range with it.
+func (f *assembledJournal) reconciledRecords(t *testing.T) []format.Reconciled {
+	t.Helper()
+	var out []format.Reconciled
+	for _, name := range f.segmentFileNames(t) {
+		if kind, _ := format.ClassifyName(name); kind != format.NameSegment {
+			continue
+		}
+		b, err := f.seam.Durable(name)
+		if err != nil {
+			t.Fatalf("read %s for reconciled records: %v", name, err)
+		}
+		_, id := format.ClassifyName(name)
+		scan, err := format.ScanSegmentHeaders(bytes.NewReader(b), int64(len(b)), f.id, id)
+		if err != nil {
+			t.Fatalf("scan %s for reconciled records: %v", name, err)
+		}
+		for _, r := range scan.Records {
+			if r.Header.Kind != format.KindReconciled {
+				continue
+			}
+			off, end := int(r.Header.Offset), int(r.Header.Offset+r.Header.Size())
+			body, berr := format.VerifyRecordBody(b[off+format.RecordHeaderSize:end], f.id, r.Header)
+			if berr != nil {
+				t.Fatalf("verify the reconciled record at %d of %s: %v", r.Header.Offset, name, berr)
+			}
+			out = append(out, body.Reconciled)
+		}
+	}
+	return out
+}
+
+// TestDropOlderDropsHeldSupersededContentWithLossRecords: over a directory
+// whose fold kept no live mark, DropOlder drops the held content of its
+// extent strictly below `below`, appends and syncs one superseded loss
+// record per piece it drops — durable before the call returns, never yielded
+// by Since — and returns nil. Nothing is left owed: no reconcile record
+// stands, and the next open owes nothing.
+func TestDropOlderDropsHeldSupersededContentWithLossRecords(t *testing.T) {
+	f := seededJournal(t)
+	file := fileOf(4)
+	// v3 holds [0,32); v5 holds the same bytes. Both synced segments. The
+	// replay retains nothing for the v5 write (no mark covers v3), so the
+	// held piece below v7 is v5's alone.
+	plantSegment(t, f.seam, 91, plantRecord(1, ownerTag, file, 50, 3, 0, 32))
+	plantSegment(t, f.seam, 92, plantRecord(1, ownerTag, file, 51, 5, 0, 32))
+
+	plantSparePool(t, f, 92)
+	j := f.publicOpen(t, nil)
+	h := reconnectShare(t, j, ownerTag)
+
+	ctx := context.Background()
+	if err := h.DropOlder(ctx, file, Extent{Off: 0, Len: 32}, v(7)); err != nil {
+		t.Fatalf("DropOlder: %v", err)
+	}
+	if exts, err := h.Extents(file); err != nil || len(exts) != 0 {
+		t.Fatalf("Extents after DropOlder = %v, %v; want none", exts, err)
+	}
+	for ch, err := range h.Since(ctx, file, Version{}) {
+		if err != nil {
+			t.Fatalf("Since: %v", err)
+		}
+		if ch.Kind == ChangeLoss {
+			t.Fatalf("Since yielded a loss change %+v, want none: a superseded loss reports no write lost", ch)
+		}
+	}
+	if got := f.lossRecords(t); len(got) != 1 || got[0] != core.Seq(51) {
+		t.Fatalf("the loss records on disk = %v, want the one naming seq 51 (v5's record)", got)
+	}
+	if s := j.Stats(); s.Recovery.Owed {
+		t.Fatal("the reconcile is owed after an unmarked drop, want nothing owed")
+	}
+}
+
+// TestDropOlderKeepsWhatALiveHoldMarkCovers pins the kept piece: with a live
+// hold mark over the file, the drop keeps the mark-covered piece — it becomes
+// reconcile-retained in memory, nothing is appended for it — and the journal
+// owes the reconcile for it, whatever else the drop recorded.
+func TestDropOlderKeepsWhatALiveHoldMarkCovers(t *testing.T) {
+	f := seededJournal(t)
+	file := fileOf(4)
+	// v3 [0,32) covered by the mark (its own committed counter); v5 over
+	// [0,16) supersedes its first half; the hold sits above both.
+	plantSegment(t, f.seam, 91,
+		plantRecord(1, ownerTag, file, 50, 3, 0, 32),
+		plantRecord(1, ownerTag, file, 51, 5, 0, 16),
+		plantHold(ownerTag, file, 52, 3, 1))
+
+	plantSparePool(t, f, 92)
+	j := f.publicOpen(t, nil)
+	h := reconnectShare(t, j, ownerTag)
+
+	ctx := context.Background()
+	if err := h.DropOlder(ctx, file, Extent{Off: 0, Len: 32}, v(7)); err != nil {
+		t.Fatalf("DropOlder: %v", err)
+	}
+	// Held after: nothing — the v5 piece dropped as superseded (its record
+	// landing on the mark keeps only content at or below v3), the v3
+	// remainder is reconcile-retained, off the held set.
+	if exts, err := h.Extents(file); err != nil || len(exts) != 0 {
+		t.Fatalf("Extents after the marked drop = %v, %v; want none", exts, err)
+	}
+	// The loss record on disk names v5's piece alone — nothing names the
+	// kept v3 part.
+	if got := f.lossRecords(t); len(got) != 1 || got[0] != core.Seq(51) {
+		t.Fatalf("the loss records on disk = %v, want the one naming seq 51 alone", got)
+	}
+	if s := j.Stats(); !s.Recovery.Owed {
+		t.Fatal("Stats.Recovery.Owed = false over a piece a live mark keeps, want the reconcile owed")
+	}
+	// The reason names the hold that keeps the piece, and the ranges are
+	// counted: nothing this open found has a record of its own to wait for.
+	if s := j.Stats(); s.Recovery.OwedReason != OwedReasonHold {
+		t.Fatalf("Stats.Recovery.OwedReason = %d, want OwedReasonHold over the kept piece", s.Recovery.OwedReason)
+	}
+	if s := j.Stats(); !s.Recovery.Counted {
+		t.Fatal("Stats.Recovery.Counted = false, want every range named by its per-range record")
+	}
+}
+
+// TestReconciledSettlesOnceNoReconcileRetainedPieceIsLeft pins the settle's
+// gate: Reconciled over a live kept piece appends no reconciled record and
+// leaves the reconcile owed; once the piece's retention ended — by the
+// forget of its tag, the one ending path this tree's runtime owns — the next
+// Reconciled appends the ended piece's superseded loss record and the
+// settling record naming no range, and the debt is gone.
+func TestReconciledSettlesOnceNoReconcileRetainedPieceIsLeft(t *testing.T) {
+	f := seededJournal(t)
+	file := fileOf(4)
+	plantSegment(t, f.seam, 91,
+		plantRecord(1, ownerTag, file, 50, 3, 0, 32),
+		plantRecord(1, ownerTag, file, 51, 5, 0, 16),
+		plantHold(ownerTag, file, 52, 3, 1))
+
+	plantSparePool(t, f, 92)
+	j := f.publicOpen(t, nil)
+	h := reconnectShare(t, j, ownerTag)
+	ctx := context.Background()
+	if err := h.DropOlder(ctx, file, Extent{Off: 0, Len: 32}, v(7)); err != nil {
+		t.Fatalf("DropOlder: %v", err)
+	}
+	// The settle over the live kept piece: nil, nothing appended, owed.
+	if err := j.Reconciled(ctx); err != nil {
+		t.Fatalf("Reconciled over a live kept piece: %v", err)
+	}
+	if got := f.reconciledRecords(t); len(got) != 0 {
+		t.Fatalf("a reconcile over a live kept piece appended reconciled records %v, want none", got)
+	}
+	if !j.Stats().Recovery.Owed {
+		t.Fatal("the reconcile is not owed over the live kept piece")
+	}
+
+	// End the retention by forgetting the tag — the one runtime path this
+	// tree has that ends a retained extent. The handle closes first, for
+	// the forget refuses a tag a share still holds open.
+	if err := h.Close(); err != nil {
+		t.Fatalf("Close before the forget: %v", err)
+	}
+	if err := j.Forget(ctx, ownerTag); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if err := j.Reconciled(ctx); err != nil {
+		t.Fatalf("Reconciled after the retention ended: %v", err)
+	}
+	if s := j.Stats(); s.Recovery.Owed {
+		t.Fatal("the reconcile is still owed after the settling record landed")
+	}
+	recs := f.reconciledRecords(t)
+	if len(recs) != 1 {
+		t.Fatalf("the directory holds reconciled records %v, want the one settling record", recs)
+	}
+	if r := recs[0]; r.Segment != 0 || r.Start != 0 || r.End != 0 {
+		t.Fatalf("the settling record names the range %d:[%d,%d), want none", r.Segment, r.Start, r.End)
+	}
+	// A piece the forget ended needs no loss record of its own: the
+	// forget record, durable before the settle, already outranks it, so
+	// recovery cannot rebuild it as held (RFC 1 §3.3, step 2's unless).
+	if got := f.lossRecords(t); seqsContain(got, core.Seq(50)) {
+		t.Fatalf("a loss record names the forget-ended piece (seq 50) %v, want none: the forget record outranks it", got)
+	}
+
+	// The acceptance row: the next open owes nothing. The settling record
+	// is durable, so the reopen finds the reconcile settled — no new range
+	// counted, no reconcile record appended, Stats owe-free (RFC 1 §3.3:
+	// "Once `Reconciled` returns and its settling record is durable, the
+	// next open owes nothing").
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close before the reopen: %v", err)
+	}
+	j2 := f.publicOpen(t, nil)
+	if s := j2.Stats(); s.Recovery.Owed {
+		t.Fatal("the reopen owes the reconcile over a durable settling record, want nothing owed")
+	}
+	if err := j2.Reconciled(ctx); err != nil {
+		t.Fatalf("Reconciled of the reopened journal: %v", err)
+	}
+	if got := f.reconciledRecords(t); len(got) != 1 {
+		t.Fatalf("the reopen appended reconciled records %v, want none besides the settling record it already holds", got)
+	}
+	_ = j2
+}
+
+// TestAnOwedReconcileNamesWhyItIsOwed: an open that finds an unsettled
+// reconcile record and nothing else owes the reconcile and names the reason
+// not-done — no hold keeps a piece, no refusal kept a record: the walk has
+// simply not covered its scope yet (RFC 1 section 3.7).
+func TestAnOwedReconcileNamesWhyItIsOwed(t *testing.T) {
+	f := seededJournal(t)
+	// One reconcile record, no file, no content: the debt the settling
+	// record clears.
+	plantSegment(t, f.seam, 93, raw.Record{
+		Identity: inspectIdentity,
+		Kind:     15,
+		Segment:  93,
+		Seq:      1,
+	})
+	plantSparePool(t, f, 93)
+
+	j := f.publicOpen(t, nil)
+	ctx := context.Background()
+	s := j.Stats()
+	if !s.Recovery.Owed {
+		t.Fatal("Stats.Recovery.Owed = false over an unsettled reconcile record, want the reconcile owed")
+	}
+	if s.Recovery.OwedReason != OwedReasonNotDone {
+		t.Fatalf("Stats.Recovery.OwedReason = %d, want OwedReasonNotDone: the walk has not covered its scope", s.Recovery.OwedReason)
+	}
+	// Reconciled settles it at once — no kept piece, no unrecorded record,
+	// no unnamed range — and the reason goes with the debt.
+	if err := j.Reconciled(ctx); err != nil {
+		t.Fatalf("Reconciled over the record alone: %v", err)
+	}
+	if s := j.Stats(); s.Recovery.Owed || s.Recovery.OwedReason != OwedReasonNone {
+		t.Fatalf("Stats.Recovery after the settle: Owed %v, reason %d; want the debt cleared", s.Recovery.Owed, s.Recovery.OwedReason)
+	}
+}
+
+// seqsContain answers whether seqs holds seq.
+func seqsContain(seqs []core.Seq, seq core.Seq) bool {
+	for _, s := range seqs {
+		if s == seq {
+			return true
+		}
+	}
+	return false
+}

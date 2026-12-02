@@ -32,10 +32,14 @@ func (j *Journal) Stats() Stats {
 	s := statsFrom(j.core.Stats())
 	// The open's own figures ride beside the core's: the recovery counted
 	// them before any layer served, and the running journal raises nothing
-	// more into them.
+	// more into them — save the reconcile's debt, which the running
+	// journal's own steps move: a kept piece holds it, a headroom refusal
+	// keeps it, and the settling record clears it, each after the open
+	// served its figures.
 	r := j.opened.reporting
 	s.Recovery = RecoveryStats{CatalogSegments: r.CatalogSegments, ScannedSegments: r.ScannedSegments, Duration: j.opened.took,
-		Ranges: slices.Clone(r.Ranges), Owed: r.Owed}
+		Ranges: slices.Clone(r.Ranges), Owed: j.core.ReconcileOwed(),
+		Counted: j.core.ReconcileCounted(), OwedReason: j.core.WhyOwed()}
 	s.RejectedSegments += r.RejectedSegments
 	s.Counters.TornTails += uint64(r.TornTails)
 	s.Counters.ScanResyncs += uint64(r.ScanResyncs)
@@ -450,11 +454,28 @@ type RecoveryStats struct {
 	Ranges []NamedRange
 
 	// Owed says the metadata reconcile is owed: an unsettled reconcile
-	// record on disk, this open's own or an earlier one's. It stands until
-	// the settling record is durable. Nothing gates serves on it in this
-	// package; the engine's start-time reconcile (RFC 8 section 2.5) is
-	// the consumer that reads it.
+	// record on disk, this open's own or an earlier one's, or the running
+	// journal's own steps keeping it. It stands until the settling record
+	// is durable. Nothing gates serves on it in this package; the engine's
+	// start-time reconcile (RFC 8 section 2.5) is the consumer that reads
+	// it.
 	Owed bool
+
+	// Counted says every range the debt covers is counted: each has its
+	// per-range `reconciled` record on disk, so the debt is cleared by a
+	// settle alone. False while any range the open counted has no record
+	// of its own.
+	Counted bool
+
+	// OwedReason names why an owed reconcile is owed, OwedReasonNone when
+	// it owes nothing: a snapshot hold keeps a reconcile-retained piece
+	// (OwedReasonHold); an ending that appended no record, such as an
+	// offload reported below half the headroom, leaves the piece to no
+	// record a later one could outrank (OwedReasonEnding); a settling step
+	// the headroom refused (OwedReasonHeadroom); and the reconcile not yet
+	// done, before the engine's walk has covered its scope
+	// (OwedReasonNotDone).
+	OwedReason OwedReason
 }
 
 // NamedRange is one byte range that names no record, as an open counts it:

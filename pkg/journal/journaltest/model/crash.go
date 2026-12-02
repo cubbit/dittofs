@@ -328,6 +328,12 @@ func removedAbove(f *file, r *record, off int64) bool {
 			(q.ver.Compare(r.ver) > 0 || q.ver == r.ver && q.seq > r.seq) {
 			return true
 		}
+		// A superseded drop cuts only content strictly below it, so it
+		// never takes a byte of its own version, whatever the order the
+		// two records appended in (RFC 1 section 3.3).
+		if q.kind == kindSuperseded && covers(q.ext, off) && q.ver.Compare(r.ver) > 0 {
+			return true
+		}
 	}
 	return false
 }

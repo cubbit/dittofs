@@ -229,7 +229,7 @@ func checkSeal(set *Set, id core.SegmentID, marker int64, entries []format.Catal
 		// Every kind the format defines is a kind a catalog may name: the
 		// journal's own seal writes a footer beside an open's reconcile
 		// record too.
-		if e.Kind < format.KindWrite || e.Kind > format.KindReconcile {
+		if e.Kind < format.KindWrite || e.Kind > format.KindReconciled {
 			return fmt.Errorf("%w: entry %d's kind %d is not one this format encodes", ErrBadCatalog, i, uint8(e.Kind))
 		}
 		if e.Version.Epoch != 0 {

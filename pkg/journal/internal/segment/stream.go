@@ -748,7 +748,7 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 	// reservation would strand a slot no bytes will ever complete. Only a
 	// write and a fill carry a payload, and for them the length must name
 	// exactly the bytes given.
-	if h.Kind < format.KindWrite || h.Kind > format.KindForget {
+	if h.Kind < format.KindWrite || h.Kind > format.KindReconciled {
 		return Placed{}, fmt.Errorf("%w: kind %d is not one this format encodes", ErrBadRecord, uint8(h.Kind))
 	}
 	if h.Kind == format.KindWrite || h.Kind == format.KindFill {
