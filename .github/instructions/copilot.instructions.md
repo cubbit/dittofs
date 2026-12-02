@@ -97,7 +97,7 @@ You are reviewing pull requests for **DittoFS**, a modular virtual filesystem wr
 - ✅ Defer usage: ensure cleanup happens (mutexes, file handles, connections)
 - ✅ Interface compliance: verify types implement expected interfaces
 - ✅ Nil checks: validate pointer dereferences
-- ✅ Numbers in code (CLAUDE.md, "Numbers in code"): a bare number in size, offset, limit or mask arithmetic is a named constant; a struct tag's number has a test comparing it to the constant (the section lists the exemptions: generated files, loop counts and indexes, unit multipliers)
+- ✅ Numbers in code (CLAUDE.md, "Numbers in code"): a bare number in size, offset, limit or mask arithmetic is a named constant; a struct tag's number has a test comparing it to the constant (exemptions listed in the section)
 
 **DittoFS-Specific Patterns:**
 - ✅ The store returns `*StoreError` values built by the factory functions in `pkg/metadata/errors/errors.go`; the filesystem service maps them to `pkg/vfs/vfserr` sentinels in `storeErr` (`internal/vfs/errors.go`)
