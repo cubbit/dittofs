@@ -24,7 +24,9 @@ import (
 // The probe claims nothing, appends nothing and creates no entry, and a
 // file the index holds no entry of holds nothing: every named extent comes
 // back released-in-nothing with no refused part. It takes the file's lock
-// shared, once per named extent. The answer stops describing the file the
+// shared, once per named extent; both answers are offset-ordered with
+// touching parts joined, the released by (offset, version) and the refused
+// as the dirty ranges they are. The answer stops describing the file the
 // moment it returns; the caller keeps every mutator of the file away from
 // the probe's answer until its cuts have applied, by holding the file's
 // append domain, so what it cut is what it probed.
@@ -49,7 +51,26 @@ func (ix *Index) Releasable(id core.FileID, extents []core.Extent) (released []c
 		return cmp.Or(cmp.Compare(a.Extent.Off, b.Extent.Off), a.Version.Compare(b.Version))
 	})
 	released = joinHeld(released)
+	slices.SortFunc(refused, func(a, b core.Extent) int { return cmp.Compare(a.Off, b.Off) })
+	refused = joinExtents(refused)
 	return released, refused
+}
+
+// joinExtents unions the entries that overlap or touch into one, so the
+// parts a probe refused — named through overlapping extents, or split by the
+// index itself — read as the dirty ranges they are, as released's own joins
+// do. It works in place, over an offset-ordered list.
+func joinExtents(es []core.Extent) []core.Extent {
+	out := es[:0]
+	for _, e := range es {
+		if n := len(out); n > 0 && e.Off <= out[n-1].Off+out[n-1].Len {
+			end := max(out[n-1].Off+out[n-1].Len, e.Off+e.Len)
+			out[n-1].Len = end - out[n-1].Off
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // joinHeld unions the entries of one version that overlap or touch into

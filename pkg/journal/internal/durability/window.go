@@ -61,6 +61,15 @@ type window struct {
 	// so resolving the window announces nothing and keeps the segment's
 	// failure state as it is.
 	readOnly bool
+	// deadView marks a window the worker settled over a stream or view
+	// that can take no append again — a crash or a close closed it, or the
+	// stream stopped. Its records are lost in the ledger alone, its files
+	// marked, and it never resolves: a resolution would announce the
+	// segment through callbacks that reach the dead view — a retirement of
+	// a dead journal's segment — so the window stays listed for the life
+	// of the layer, which the crash ends anyway. Only the worker writes it,
+	// under mu.
+	deadView bool
 	// raised is set, under st.mu and in the step that raises it, once the
 	// generation was raised for the window: by failEntries before it fails a
 	// record, or by Corrupt before it answers the window's failure for a

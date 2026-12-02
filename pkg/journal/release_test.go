@@ -75,13 +75,14 @@ func TestRelease_RefusalNamesTheDirtyParts(t *testing.T) {
 	if no.File != id {
 		t.Fatalf("the refusal names file %v, want %v", no.File, id)
 	}
-	// The dirty parts exactly, as the named extent clips them: the unmarked
-	// second half of the first record and the first half of the unmarked
-	// record — the release names [4 KiB, 12 KiB), and the parts of it
-	// holding unmarked content are refused in the named range's terms, the
-	// shape the conformance helper compares. The parts outside the named
-	// extent — the unmarked record's tail — stay out of the refusal.
-	want := []Extent{{Off: 4 << 10, Len: 4 << 10}, {Off: size, Len: size / 2}}
+	// The dirty parts exactly, as the named extent clips them and touching
+	// parts join: the unmarked second half of the first record and the
+	// first half of the unmarked record are one refused range — the release
+	// names [4 KiB, 12 KiB), and the parts of it holding unmarked content
+	// are refused in the named range's terms, the shape the conformance
+	// helper joins for. The parts outside the named extent — the unmarked
+	// record's tail — stay out of the refusal.
+	want := []Extent{{Off: 4 << 10, Len: size}}
 	if !slices.Equal(no.Extents, want) {
 		t.Fatalf("the refusal named %+v, want exactly the dirty parts %+v", no.Extents, want)
 	}

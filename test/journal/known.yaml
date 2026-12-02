@@ -12,9 +12,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the data path, offload, release, repack and recovery.'
+  reason: 'The journal opens and the sequences run their offload and release steps past the stubs; the check now stops before them, at the reach guard that asks for two files on two append streams and finds none. Needs the reach guard fed a sequence spread over streams; the release steps it stood on are implemented.'
   issue: '#3379'
-  message: 'stub: Release; running fill-racing-write.txt: step 2, release s=1 f=1: stub: Release'
+  message: 'no sequence left its records on more than 1 append stream(s)'
 
 - test: TestRFC1A_LostStampIsOffered
   status: fail
@@ -224,6 +224,14 @@
   issue: '#3379'
   message: 'stub: MarkOffloaded'
 
+- test: TestRFC1C_FileIsItsSharesShare/offloaded_content_stays_A's_until_reclaimed
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The leg releases and repacks G and then asks B to write it; the carried never-droppable offloaded record keeps G''s entry and its tag claim alive, so no record of G reaches the directory''s absence the leg waits for. Needs the droptest ruling #7186.'
+  issue: '#7186'
+  message: 'belongs to share tag 1, not 2'
+
 - test: TestRFC1C_FileIsItsSharesShare/a_planted_second_tag_surfaces_a_conflict
   status: fail
   fix: planned
@@ -236,25 +244,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the release runs; after the failed window''s re-append and a reopen, the failed segment carries a trailer the row forbids. Needs the row''s trailer rule reconciled with the reopen''s treatment of a failed segment.'
-  issue: '#3379'
+  reason: 'The journal opens and the release runs; after the failed window''s re-append and a clean reopen, recovery seals the failed segment - its failed fact lives only in the process that ended it - and writes the trailer the row forbids. Needs the recovery ruling #7185.'
+  issue: '#7185'
   message: 'the failed segment ends in a trailer'
-
-- test: TestRFC1C_Monotonicity
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the row runs its offload and release; its closing wait demands every segment file in the directory end in a trailer, a state the pool''s ready spares - zeroed, trailer-less, and named like segments - never grant. Needs the row re-authored over the spares, or the wait scoped to the journal''s owned segments.'
-  issue: '#3379'
-  message: 'the release records'' segments were not sealed once idle'
-
-- test: TestRFC1C_ReleaseRecordLost
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the release runs; the parked Sync the row crashes under never returns, because the failed window''s re-append of a header-only record is refused forever on the crashed view, so the crash''s close waits the call in flight and the row hangs. Needs the durability layer''s answer for a waiter parked on a header-only record whose window cannot resolve, or the row re-authored to abandon the parked goroutine as the repack rows do.'
-  issue: '#3379'
-  message: 'test timed out'
 
 - test: TestRFC1C_ReseedAfterRepack
   status: fail

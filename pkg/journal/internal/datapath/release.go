@@ -2,6 +2,7 @@ package datapath
 
 import (
 	"context"
+	"errors"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -26,18 +27,24 @@ import (
 // probed before the first record was drawn, and no partial progress
 // exists.
 //
+// A call whose appends fail part-way answers the failure having applied
+// the landed prefix's cuts, so memory never falls behind disk — records
+// on disk that no run cut are a release an unknowing restart applies,
+// over content the caller may have unmarked meanwhile. The prefix is
+// what a crash between the appends and a sync folds either way; the
+// failed rest answers alone, and every prefix record unsynced when the
+// process ends is lost with its segment and rebuilds held, the direction
+// that costs a redundant release, never content.
+//
 // decision: every record of one call is appended before any cut is
 // applied, and the call makes them durable with the syncs that follow it —
 // one append round and one sync, never one sync per extent. The RFC
 // demands durability only before the segment holding a released record is
 // unlinked, which the retirement worker's gate enforces on the locations
 // this call offers, so per-extent syncs would spend headroom I/O no caller
-// asked for. The one window this leaves open — records appended, cuts
-// applied, no sync yet — a crash resolves in the safe direction: the
-// records are lost with the segments that held them, and recovery rebuilds
-// the extent held again, as it was before the release. Overturned by a
-// caller shown to need one released extent durable mid-call, before the
-// rest append — the one contrast one sync cannot give.
+// asked for. Overturned by a caller shown to need one released extent
+// durable mid-call, before the rest append — the one contrast one sync
+// cannot give.
 func (c *Core) Release(ctx context.Context, s *Share, id core.FileID, extents []core.Extent) error {
 	exit, err := beginCall(ctx, s)
 	if err != nil {
@@ -59,26 +66,52 @@ func (c *Core) Release(ctx context.Context, s *Share, id core.FileID, extents []
 	// be observed and the not-offloaded refusal answers for the whole call.
 	unlock := c.domains.Lock(id)
 	defer unlock()
+	// The tag is checked again under the domain, as appendRemoval re-checks
+	// its own: the first check claims nothing, so a claim made between it
+	// and the records reaches the call's appends otherwise.
+	if err := c.checkTag(s, id); err != nil {
+		return err
+	}
 
 	pieces, refused := c.index.Releasable(id, extents)
 	if len(refused) > 0 {
 		return &core.NotOffloadedError{File: id, Extents: refused}
 	}
 	// One admission and one index pre-check per record the call appends,
-	// drawn before the first append so a refusal appends nothing.
+	// drawn before the first append so a refusal appends nothing. Every
+	// refusal after the first draw refunds them all: the headroom handed
+	// each record its charge at its admission, and a refused call that kept
+	// any would spend headroom its records never returned — exactly the
+	// partial progress R12 refuses.
 	draws := make([]capacity.Draw, 0, len(pieces))
 	for range pieces {
 		draw, err := c.headroom.Admit(capacity.Release)
 		if err != nil {
+			c.refund(draws)
 			return err
 		}
 		if !draw.Append {
 			// Release frees space, so only an exhausted headroom — never a
-			// below-half rule — answers not-appendable.
+			// below-half rule — answers not-appendable. capacity.Release
+			// never reaches this branch today (only an Offloaded record
+			// answers not-appendable); drawn is refunded beside the
+			// refusal for the day a release class joins it.
+			c.refund(draws)
 			return &core.NoSpaceError{Limit: core.LimitHeadroom, Missing: 1, Unit: core.UnitEntries}
 		}
 		draws = append(draws, draw)
 	}
+	// The index's pre-check runs once per named extent, as appendRemoval's
+	// single one does.
+	//
+	// decision: a call naming N extents can pass the removal ceiling by up
+	// to N-1 entries — each check sees the count before its own Adds — the
+	// same race appendRemoval's single-check shape admits against a
+	// reservation another file makes between the check and the apply, which
+	// the commit's true delta keeps counted and the next admitted operation
+	// sees. Overturned by reserving the allowance before the append, which
+	// needs the entries a release will add known ahead of the index change
+	// that decides them.
 	for _, e := range extents {
 		if err := c.index.CheckRemoval(id, e); err != nil {
 			c.refund(draws)
@@ -87,41 +120,65 @@ func (c *Core) Release(ctx context.Context, s *Share, id core.FileID, extents []
 	}
 
 	// The appends: one release record per released extent, on the file's own
-	// stream, each with a sequence number of its own. A failed append
-	// refunds its own draw and answers its error, having cut nothing — the
-	// records that landed stay on disk with nothing cut in memory, the
-	// safe direction a crash would fold the same way.
+	// stream, each with a sequence number of its own. An append that fails
+	// part-way still applies the landed prefix's cuts, so memory never
+	// falls behind disk: a caller told the call failed would otherwise
+	// hold extents a restart's recovery releases — and content the caller
+	// unmarked meanwhile, believing it held, would be cut by records whose
+	// cuts this run never answered. The prefix is what a crash after the
+	// failed append would fold, and the error answers the rest alone.
 	pls := make([]segment.Location, 0, len(pieces))
+	landed := pieces
+	var cutErr error
 	for i, h := range pieces {
 		pl, err := c.appendRelease(s, id, h, draws[i])
 		if err != nil {
-			return err
+			cutErr = err
+			landed = pieces[:i]
+			// The failure refunded this record's own draw inside the
+			// append; the rest were admitted ahead and never appended, so
+			// their charges come back here — a half-failed call spends
+			// headroom only on the records it landed.
+			c.refund(draws[i+1:])
+			break
 		}
 		pls = append(pls, pl)
 	}
+	if len(landed) == 0 {
+		return cutErr
+	}
 
-	// The cuts: one index update over every piece, under the domain held
-	// here, as appendRemoval applies its removal under the domain it
+	// The cuts: one index update over the landed pieces, under the domain
+	// held here, as appendRemoval applies its removal under the domain it
 	// holds. A refused index answer names a state the domain's order keeps
-	// unreachable; the records are on disk by now, so the refusal returns
-	// rather than leaving them unapplied, exactly as ApplyRemoval's own
-	// contract reads.
-	hd, moved, err := c.index.Release(id, pieces)
+	// unreachable; the records are on disk by now, so the refusal ignores
+	// them no more than ApplyRemoval's own contract does.
+	hd, moved, err := c.index.Release(id, landed)
 	if err != nil {
+		if cutErr != nil {
+			return errors.Join(cutErr, err)
+		}
 		return err
 	}
 	c.Account(hd)
 	// The retire offers: every segment the cuts emptied is handed to the
-	// worker with the location of this call's last record as the causality
-	// record its retirement waits durable on. Segments the tracker still
-	// holds — a live release record of an earlier call, or content another
-	// file's records keep — are left to their own crossings.
+	// worker with the location of this call's last landed record as the
+	// causality record its retirement waits durable on. Segments the
+	// tracker still holds — a live release record of an earlier call, or
+	// content another file's records keep — are left to their own
+	// crossings. The worker's tick scan would offer the same segments a
+	// tick later with no location; this offer takes removals' shape, whose
+	// causality record the gate waits by name rather than through the
+	// frozen pending tail alone.
 	for _, seg := range moved {
 		if !c.liveness.Held(seg) {
 			c.retiring.Emptied(seg, pls[len(pls)-1])
 		}
 	}
-	c.releasedBytes.Add(uint64(releasedLen(pieces)))
+	c.releasedBytes.Add(uint64(releasedLen(landed)))
+	if cutErr != nil {
+		return cutErr
+	}
 	return nil
 }
 
