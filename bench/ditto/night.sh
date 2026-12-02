@@ -81,15 +81,6 @@ REPO="${REPO:-$(git -C "$HERE" rev-parse --show-toplevel)}"     # the checkout g
 WORK="${PERF_WORK:-/var/tmp/dittofs-perf}"
 DATA="${PERF_DATA:-/srv/perf/data}"               # the targets' data, emptied after each target
 MNT="${PERF_MNT:-/srv/perf/mnt}"
-# badger's metadata store and the journal both live under DATA, and a tmpfs or ramfs there
-# runs out of room under bigwrite's hundreds of GB long before the guard could refuse a point:
-# fallocate fails with no space and badger dies with SIGBUS in its mmap (measured: 6.6 GB into
-# a shared 16 GB tmpfs). The default is a disk; an override has to be one, and to exist — a
-# missing directory would otherwise surface later as a space check nobody can place.
-test -d "$DATA" || { echo "PERF_DATA=$DATA does not exist" >&2; exit 1; }
-case "$(stat -f -c %T "$DATA")" in
-tmpfs | ramfs) echo "PERF_DATA=$DATA is a $(stat -f -c %T "$DATA"): badger and the journal need a disk" >&2; exit 1 ;;
-esac
 # Ports. The API binds every address (it serves TLS — see the marker at its bind), the SMB
 # adapter and Samba loopback only. smb.conf holds PORT_SAMBA; PORT_DEAD is the block store
 # endpoint nothing answers. PORT_NFS is the DittoFS NFS adapter: the kernel's server holds the
@@ -872,6 +863,18 @@ build | start | setup_boot | matrix | mailbox | files | bigwrite | post) "$@"; e
 esac
 
 test "$(id -u)" -eq 0 || { echo "night.sh: run it as root" >&2; exit 2; }
+# After the subcommand dispatch, so a post, a step child or a test running one (the Slack
+# library's own test posts a night through it) never trips what only a night itself needs:
+# badger's metadata store and the journal both live under DATA, and a tmpfs or ramfs there
+# runs out of room under bigwrite's hundreds of GB long before the guard could refuse a
+# point (measured: fallocate fails with no space and badger dies with SIGBUS in its mmap,
+# 6.6 GB into a shared 16 GB tmpfs). The default is a disk; an override has to be one, and
+# to exist — a missing directory would otherwise surface later as a space check nobody can
+# place.
+test -d "$DATA" || { echo "PERF_DATA=$DATA does not exist" >&2; exit 1; }
+case "$(stat -f -c %T "$DATA")" in
+tmpfs | ramfs) echo "PERF_DATA=$DATA is a $(stat -f -c %T "$DATA"): badger and the journal need a disk" >&2; exit 1 ;;
+esac
 if test -n "${DT_OUT:-}"; then
     HARNESS="$(git -C "$REPO" rev-parse HEAD)" DEVELOP=HEAD
     export HARNESS DEVELOP
