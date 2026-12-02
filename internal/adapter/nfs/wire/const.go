@@ -143,7 +143,7 @@ const (
 	callType  uint32 = 0 // CALL
 	replyType uint32 = 1 // REPLY
 
-	replyAccepted uint32 = 0 // MSG_ACCEPTED
+	ReplyAccepted uint32 = 0 // MSG_ACCEPTED
 	replyDenied   uint32 = 1 // MSG_DENIED
 
 	// AcceptSuccess is RPC executed successfully; the program's reply follows.

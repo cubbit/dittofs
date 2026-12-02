@@ -15,10 +15,28 @@ import (
 // mechanism's OID, 1.2.840.113554.1.2.2 (RFC 4121 §1).
 var krb5OID = []byte{0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02}
 
-// The token IDs RFC 4121 §4.1 puts before a context token's Kerberos message.
+// The token IDs RFC 4121 §4.1 puts before a context token's Kerberos
+// message, and tokIDLen the TOK_ID field's width, there and in every
+// per-message token.
 const (
 	tokAPReq uint16 = 0x0100
 	tokAPRep uint16 = 0x0200
+	tokIDLen        = 2
+)
+
+// The framing of RFC 2743 §3.1's initial context token in DER (X.690 §8.1):
+// tagInitialContextToken, the [APPLICATION 0] constructed tag; derLongForm,
+// the length octet bit that marks the long form and the short form's bound;
+// derLenCountMask, the long form's initial octet bits that count the octets
+// after it; derMaxLenOctets, the most of those this mechanism reads or
+// writes; and frameHeadLen, the most framing ahead of the OID: the tag, the
+// length's initial octet and its longest long form.
+const (
+	tagInitialContextToken byte = 0x60
+	derLongForm            byte = 0x80
+	derLenCountMask        byte = 0x7f
+	derMaxLenOctets             = 4
+	frameHeadLen                = 1 + 1 + derMaxLenOctets
 )
 
 // ErrWrongMechanism is an initial context token naming a mechanism other than
@@ -72,7 +90,7 @@ func (k *kerberos) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 	// type. SignIn answers no other type of key, an RFC 8009 subkey of the
 	// same lengths included, so the length names it. Overturned if SignIn
 	// ever accepts another type, which would put the type in Keys.
-	if n := len(res.Keys.Session); n != 16 && n != 32 {
+	if n := len(res.Keys.Session); n != aes128KeyLen && n != aes256KeyLen {
 		return nil, false, logonFailure(fmt.Errorf("a context key of %d bytes", n))
 	}
 	c, err := KerberosContext(res.Identity.Evidence, res.Keys, false)
@@ -104,7 +122,7 @@ func logonFailure(err error) error {
 // mechanism list maps it before this mechanism is reached. Overturned if a
 // client the capture corpus holds sends any of the three.
 func unframe(tok []byte, id uint16) ([]byte, error) {
-	if len(tok) == 0 || tok[0] != 0x60 {
+	if len(tok) == 0 || tok[0] != tagInitialContextToken {
 		return nil, errors.New("not an initial context token")
 	}
 	n, l, err := derLength(tok[1:])
@@ -126,13 +144,13 @@ func unframe(tok []byte, id uint16) ([]byte, error) {
 		return nil, ErrWrongMechanism
 	}
 	body = body[len(krb5OID):]
-	if len(body) < 2 {
+	if len(body) < tokIDLen {
 		return nil, errors.New("no token ID")
 	}
 	if got := binary.BigEndian.Uint16(body); got != id {
 		return nil, fmt.Errorf("token ID %#04x, want %#04x", got, id)
 	}
-	return body[2:], nil
+	return body[tokIDLen:], nil
 }
 
 // derLength reads a DER length from b: its value and the bytes it takes. A
@@ -142,18 +160,18 @@ func derLength(b []byte) (uint64, int, error) {
 	if len(b) == 0 {
 		return 0, 0, errors.New("no length")
 	}
-	if b[0] < 0x80 {
+	if b[0] < derLongForm {
 		return uint64(b[0]), 1, nil
 	}
-	m := int(b[0] & 0x7f)
-	if m == 0 || m > 4 || m >= len(b) {
+	m := int(b[0] & derLenCountMask)
+	if m == 0 || m > derMaxLenOctets || m >= len(b) {
 		return 0, 0, errors.New("a length that is not DER, or runs past the token")
 	}
 	var n uint64
 	for _, c := range b[1 : 1+m] {
 		n = n<<8 | uint64(c)
 	}
-	if b[1] == 0 || n < 0x80 {
+	if b[1] == 0 || n < uint64(derLongForm) {
 		return 0, 0, errors.New("a long-form length that is not minimal")
 	}
 	return n, 1 + m, nil
@@ -163,9 +181,9 @@ func derLength(b []byte) (uint64, int, error) {
 // id, the inverse of unframe. MIT's clients want this framing on the AP-REP
 // too, though RFC 4121 §4.1 lets a reply omit it.
 func frame(inner []byte, id uint16) []byte {
-	n := len(krb5OID) + 2 + len(inner)
-	out := make([]byte, 0, 6+n)
-	out = append(out, 0x60)
+	n := len(krb5OID) + tokIDLen + len(inner)
+	out := make([]byte, 0, frameHeadLen+n)
+	out = append(out, tagInitialContextToken)
 	out = appendDERLength(out, n)
 	out = append(out, krb5OID...)
 	out = binary.BigEndian.AppendUint16(out, id)
@@ -174,7 +192,7 @@ func frame(inner []byte, id uint16) []byte {
 
 // appendDERLength appends n's DER length.
 func appendDERLength(dst []byte, n int) []byte {
-	if n < 0x80 {
+	if n < int(derLongForm) {
 		return append(dst, byte(n))
 	}
 	var b [8]byte
@@ -183,6 +201,6 @@ func appendDERLength(dst []byte, n int) []byte {
 	for b[i] == 0 {
 		i++
 	}
-	dst = append(dst, 0x80|byte(8-i))
+	dst = append(dst, derLongForm|byte(len(b)-i))
 	return append(dst, b[i:]...)
 }

@@ -145,7 +145,8 @@ type gssInitRes struct {
 }
 
 // gssMaxReplyToken bounds the reply token an INIT answers: the AP-REP, which
-// the context's charge allows 512 bytes, in its initial context token.
+// the context's charge allows gssAPRepCharge bytes, in its initial context
+// token, whose framing adds a few dozen; 2 KiB leaves room to spare.
 const gssMaxReplyToken = 2 << 10
 
 // EncodeWire writes x, and nothing for the nil result of a refusal, whose
@@ -158,7 +159,9 @@ func (x *gssInitRes) EncodeWire(_ core.Version, out *resources.Buf) error {
 	return nil
 }
 
-func (*gssInitRes) MaxWire(core.Version) int { return 4 + gssHandleLen + 12 + 4 + gssMaxReplyToken }
+func (*gssInitRes) MaxWire(core.Version) int {
+	return wire.GSSInitResLen(gssHandleLen, gssMaxReplyToken)
+}
 
 func (x *gssInitRes) IsZero() bool {
 	return x.handle == nil && x.major == 0 && x.window == 0 && x.token == nil

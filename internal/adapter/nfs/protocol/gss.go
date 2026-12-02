@@ -28,6 +28,7 @@ const (
 
 const (
 	gssWindow    = 128 // the sequence window RFC 2203 section 5.3.3.1 slides
+	gssWordBits  = 64  // the numbers one word of a context's bitmap holds
 	gssIdleSweep = 16  // idle contexts one insert or get evicts at most
 	// gssMaxInitToken bounds an INIT token: only the record cap does
 	// otherwise, and the context's charge is sized from it. A ticket with a
@@ -37,13 +38,17 @@ const (
 
 // The charge of one context, from what it holds: the fixed part, its list
 // elements and map entry, and an allowance for the AP-REP, the one key
-// buffer SignIn builds rather than decodes from the INIT token.
+// buffer SignIn builds rather than decodes from the INIT token. The map
+// entry is an allowance too: the handle key, the pointer and the bucket's
+// share of overhead.
 const (
-	gssFixedCharge = int64(unsafe.Sizeof(gssContext{})+unsafe.Sizeof(gss.Context{})+2*unsafe.Sizeof(list.Element{})) + 64
-	gssAPRepCharge = 512
-	gssSIDCharge   = int64(unsafe.Sizeof(vfs.Evidence{}.SIDs[0]))
-	gssSIDWireMin  = 8 // a SID's smallest encoding: revision, count and authority
-	gssHandleLen   = 16
+	gssMapEntryCharge = 64
+	gssFixedCharge    = int64(unsafe.Sizeof(gssContext{})+unsafe.Sizeof(gss.Context{})+2*unsafe.Sizeof(list.Element{})) + gssMapEntryCharge
+	gssAPRepCharge    = 512
+	gssSIDCharge      = int64(unsafe.Sizeof(vfs.Evidence{}.SIDs[0]))
+	gssSubAuthCharge  = int64(unsafe.Sizeof(vfs.Evidence{}.SIDs[0].SubAuthorities[0]))
+	gssSIDWireMin     = 8 // a SID's smallest encoding: revision, count and authority
+	gssHandleLen      = 16
 )
 
 // verdict is what check decides for a call whose header MIC verified.
@@ -65,9 +70,9 @@ type gssContext struct {
 
 	// mu guards the window alone; the table's mutex guards the rest below.
 	mu      sync.Mutex
-	seen    bool      // a number has been taken, so highest is one
-	highest uint32    // the highest number taken
-	bitmap  [2]uint64 // the numbers taken in the window, by number modulo 128
+	seen    bool                            // a number has been taken, so highest is one
+	highest uint32                          // the highest number taken
+	bitmap  [gssWindow / gssWordBits]uint64 // the numbers taken in the window, by number modulo gssWindow
 
 	res      resources.Reservation
 	lastUsed time.Time
@@ -151,10 +156,10 @@ func (t *gssTable) reserve(tokenLen int) (*reservation, error) {
 func charge(g *gss.Context) int64 {
 	n := gssFixedCharge + int64(len(g.Evidence.Name)+len(g.Keys.Session)+len(g.Keys.Subkey)+len(g.Keys.APRep))
 	for _, sid := range g.Evidence.SIDs {
-		n += gssSIDCharge + 4*int64(len(sid.SubAuthorities))
+		n += gssSIDCharge + gssSubAuthCharge*int64(len(sid.SubAuthorities))
 	}
 	for _, sid := range g.Evidence.DenyOnly {
-		n += gssSIDCharge + 4*int64(len(sid.SubAuthorities))
+		n += gssSIDCharge + gssSubAuthCharge*int64(len(sid.SubAuthorities))
 	}
 	return n
 }
@@ -304,7 +309,7 @@ func (c *gssContext) check(seq uint32, now time.Time) verdict {
 // whether seq is new and inside the window, marking it taken. The first
 // number taken is the window's base, 0 included. Called with c.mu held.
 func (c *gssContext) take(seq uint32) bool {
-	bit := func(n uint32) (*uint64, uint64) { return &c.bitmap[n%gssWindow/64], 1 << (n % 64) }
+	bit := func(n uint32) (*uint64, uint64) { return &c.bitmap[n%gssWindow/gssWordBits], 1 << (n % gssWordBits) }
 	if !c.seen {
 		c.seen, c.highest = true, seq
 		w, b := bit(seq)
@@ -314,7 +319,7 @@ func (c *gssContext) take(seq uint32) bool {
 	switch {
 	case seq > c.highest:
 		if shift := seq - c.highest; shift >= gssWindow {
-			c.bitmap = [2]uint64{}
+			clear(c.bitmap[:])
 		} else {
 			for n := c.highest + 1; n != seq+1; n++ {
 				w, b := bit(n)

@@ -503,3 +503,41 @@ func TestACachedCopyHasRoomForItsTransform(t *testing.T) {
 		})
 	}
 }
+
+// gssReplyRoom is exactly the most Wrap grows a reply by at each service: an
+// accepted success whose results take each length modulo four, wrapped in a
+// buffer of that room, grows by at most it, and by it exactly for one length,
+// where the padding is longest. Catches a term of gssVerfRoom, gssIntegRoom or
+// gssPrivRoom that no longer matches what protect writes, short or long.
+func TestTheReplyRoomIsWhatWrapGrowsAReplyBy(t *testing.T) {
+	for _, sv := range gssServices {
+		t.Run(sv.name, func(t *testing.T) {
+			tbl, _, _ := newTable(1<<20, gssMaxContexts)
+			st := &gssStage{table: tbl}
+			handle, client := gssPair(t, tbl)
+			g := &nfsclient.GSS{Handle: handle[:], Context: client}
+			room := gssReplyRoom(wire.GSSCred{Proc: wire.GSSProcData, Service: sv.svc})
+			most := 0
+			for n := range wire.XDRUnit {
+				seq := uint32(n + 1)
+				u, err := st.Unwrap(headOf(g.Encode(nfsclient.Call{Prog: wire.ProgNFS, Vers: wire.VersNFS3, Proc: 1, Args: []byte("fh")}, nfsclient.GSSData, sv.svc, seq)), nil, nil)
+				if err != nil {
+					t.Fatalf("Unwrap(seq %d) = %v", seq, err)
+				}
+				reply := append(wire.AppendAccepted(nil, 1, wire.AcceptSuccess), make([]byte, n)...)
+				buf := &resources.Buf{B: append(make([]byte, 0, len(reply)+room), reply...)}
+				if err := st.Wrap(u, buf); err != nil {
+					t.Fatalf("Wrap of %d bytes of results in %d of room = %v", n, room, err)
+				}
+				grew := len(buf.B) - len(reply)
+				if grew > room {
+					t.Errorf("Wrap grows %d bytes of results by %d, past gssReplyRoom %d", n, grew, room)
+				}
+				most = max(most, grew)
+			}
+			if most != room {
+				t.Errorf("Wrap grows a reply by at most %d, gssReplyRoom is %d", most, room)
+			}
+		})
+	}
+}

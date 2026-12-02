@@ -61,7 +61,7 @@ func ParseReply(rec []byte) (Reply, error) {
 
 	switch stat := word(); {
 	case short:
-	case stat == replyAccepted:
+	case stat == ReplyAccepted:
 		fl, at, n, err := r.opaqueAuth()
 		if err != nil {
 			return Reply{}, err

@@ -372,6 +372,19 @@ const (
 	emptyAuthLen = flavourLen + lengthLen
 )
 
+// Where a reply's fields lie (RFC 5531 section 9): ReplyStatOff its
+// reply_stat, past the transaction ID and message type; an accepted reply's
+// verifier, VerfOff its flavour, VerfLenOff its length word and VerfBodyOff
+// its body; and AcceptStatOff the accept_stat of AppendAccepted's reply,
+// whose verifier body is empty.
+const (
+	ReplyStatOff  = xidLen + msgTypeLen
+	VerfOff       = ReplyStatOff + replyStatLen
+	VerfLenOff    = VerfOff + flavourLen
+	VerfBodyOff   = VerfLenOff + lengthLen
+	AcceptStatOff = AcceptedLen - acceptStatLen
+)
+
 // The bytes the encoders write: AcceptedLen is AppendAccepted's, with its
 // empty verifier; MaxReplyHeaderLen the most any reply header takes,
 // AppendProgMismatch's with its low and high versions; ResultHeadLen a
@@ -398,7 +411,7 @@ func CompoundStatusLen(tagLen int) int {
 func AppendAccepted(dst []byte, xid, stat uint32) []byte {
 	dst = binary.BigEndian.AppendUint32(dst, xid)
 	dst = binary.BigEndian.AppendUint32(dst, replyType)
-	dst = binary.BigEndian.AppendUint32(dst, replyAccepted)
+	dst = binary.BigEndian.AppendUint32(dst, ReplyAccepted)
 	dst = binary.BigEndian.AppendUint32(dst, AuthNone)
 	dst = binary.BigEndian.AppendUint32(dst, 0)
 	return binary.BigEndian.AppendUint32(dst, stat)

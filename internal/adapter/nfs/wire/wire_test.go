@@ -878,4 +878,43 @@ func TestReplySizesAreTheEncoders(t *testing.T) {
 			t.Errorf("AppendCompoundStatus with a %d-byte tag writes %d bytes, CompoundStatusLen says %d", tag, n, wire.CompoundStatusLen(tag))
 		}
 	}
+	for n := range 6 {
+		if got := len(wire.AppendGSSInitRes(nil, make([]byte, n), 1, 2, 3, make([]byte, n+1))); got != wire.GSSInitResLen(n, n+1) {
+			t.Errorf("AppendGSSInitRes with a %d-byte handle and a %d-byte token writes %d bytes, GSSInitResLen says %d", n, n+1, got, wire.GSSInitResLen(n, n+1))
+		}
+	}
+}
+
+// The reply offsets name the fields AppendAccepted writes there: the
+// reply_stat, the empty AUTH_NONE verifier's flavour and length, and the
+// accept_stat after it; and PutReplyVerifier puts a verifier's body at
+// VerfBodyOff.
+func TestReplyOffsetsAreTheEncoders(t *testing.T) {
+	const stat = wire.AcceptGarbageArgs
+	r := wire.AppendAccepted(nil, 1, stat)
+	for _, f := range []struct {
+		name string
+		off  int
+		want uint32
+	}{
+		{"reply_stat", wire.ReplyStatOff, wire.ReplyAccepted},
+		{"verifier flavour", wire.VerfOff, wire.AuthNone},
+		{"verifier length", wire.VerfLenOff, 0},
+		{"accept_stat", wire.AcceptStatOff, stat},
+	} {
+		if got := binary.BigEndian.Uint32(r[f.off:]); got != f.want {
+			t.Errorf("AppendAccepted's %s at %d = %d, want %d", f.name, f.off, got, f.want)
+		}
+	}
+	if wire.VerfBodyOff != wire.AcceptStatOff {
+		t.Errorf("VerfBodyOff = %d, want AcceptStatOff %d past an empty verifier body", wire.VerfBodyOff, wire.AcceptStatOff)
+	}
+	verf := []byte("verf!")
+	r, err := wire.PutReplyVerifier(append(make([]byte, 0, len(r)+8), r...), wire.AuthGSS, verf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r[wire.VerfBodyOff : wire.VerfBodyOff+len(verf)]; !bytes.Equal(got, verf) {
+		t.Errorf("PutReplyVerifier's body at VerfBodyOff = %q, want %q", got, verf)
+	}
 }

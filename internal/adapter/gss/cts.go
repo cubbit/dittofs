@@ -27,13 +27,20 @@ const (
 // the HMAC-SHA1 truncated to 96 bits (RFC 3962 §6).
 const hmacSHA1Size = 12
 
+// The context keys' lengths: aes128-cts-hmac-sha1-96's and
+// aes256-cts-hmac-sha1-96's (RFC 3962 §6).
+const (
+	aes128KeyLen = 16
+	aes256KeyLen = 32
+)
+
 // etypeOf is the enctype of a context key, named by its length: the two
 // types the per-message tokens are built for, as the mechanism admits them.
 func etypeOf(key []byte) (int32, error) {
 	switch len(key) {
-	case 16:
+	case aes128KeyLen:
 		return etypeID.AES128_CTS_HMAC_SHA1_96, nil
-	case 32:
+	case aes256KeyLen:
 		return etypeID.AES256_CTS_HMAC_SHA1_96, nil
 	}
 	return 0, fmt.Errorf("gss: a context key of %d bytes", len(key))

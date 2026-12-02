@@ -123,6 +123,15 @@ func AppendGSSInitRes(dst, handle []byte, major, minor, window uint32, token []b
 	return appendOpaque(dst, token)
 }
 
+// GSSInitResLen is what AppendGSSInitRes writes for a handle of handleLen
+// bytes and a token of tokenLen: each opaque's length word, bytes and
+// padding, and the gss_major, gss_minor and seq_window words.
+func GSSInitResLen(handleLen, tokenLen int) int {
+	const majorLen, minorLen, windowLen = XDRUnit, XDRUnit, XDRUnit
+	return lengthLen + handleLen + Pad(handleLen) + majorLen + minorLen + windowLen +
+		lengthLen + tokenLen + Pad(tokenLen)
+}
+
 // GSSIntegBody reads a call's arguments at rpc_gss_svc_integrity,
 // rpc_gss_integ_data: body is databody_integ whole, the sequence number and
 // the procedure's arguments the checksum covers, and checksum the MIC over it,
@@ -168,7 +177,7 @@ func onlyOpaque(b []byte, what string) ([]byte, error) {
 func appendOpaque(dst, b []byte) []byte {
 	dst = binary.BigEndian.AppendUint32(dst, uint32(len(b)))
 	dst = append(dst, b...)
-	for i := len(b); i%4 != 0; i++ {
+	for range Pad(len(b)) {
 		dst = append(dst, 0)
 	}
 	return dst
@@ -210,7 +219,7 @@ func (c Call) Checksummed() []byte {
 	if err != nil || !f.credOK {
 		return nil
 	}
-	return c[:f.credAt+f.credLen+(4-f.credLen%4)%4]
+	return c[:f.credAt+f.credLen+Pad(f.credLen)]
 }
 
 // CompoundPrefix reads the head of a COMPOUND's arguments, args as RPCSEC_GSS
@@ -249,22 +258,21 @@ func CompoundSequence(args []byte) (s Sequence, ok bool) {
 // capacity is short, or where reply is not an accepted reply carrying that
 // empty verifier: a denied reply carries no verifier (RFC 5531 section 9).
 func PutReplyVerifier(reply []byte, flavour uint32, verf []byte) ([]byte, error) {
-	const at = 12 // the verifier, past the XID, the message type and the reply state
-	if len(reply) < at+8 || binary.BigEndian.Uint32(reply[8:]) != replyAccepted {
+	if len(reply) < VerfBodyOff || binary.BigEndian.Uint32(reply[ReplyStatOff:]) != ReplyAccepted {
 		return reply, errors.New("nfs/wire: a verifier for a reply that is not accepted")
 	}
-	if binary.BigEndian.Uint32(reply[at:]) != AuthNone || binary.BigEndian.Uint32(reply[at+4:]) != 0 {
+	if binary.BigEndian.Uint32(reply[VerfOff:]) != AuthNone || binary.BigEndian.Uint32(reply[VerfLenOff:]) != 0 {
 		return reply, errors.New("nfs/wire: a reply whose verifier is already set")
 	}
-	grow := len(verf) + (4-len(verf)%4)%4
+	grow := len(verf) + Pad(len(verf))
 	if cap(reply)-len(reply) < grow {
 		return reply, fmt.Errorf("nfs/wire: a reply with room for %d bytes, its verifier needs %d", cap(reply)-len(reply), grow)
 	}
 	n := len(reply)
 	reply = reply[:n+grow]
-	copy(reply[at+8+grow:], reply[at+8:n])
-	binary.BigEndian.PutUint32(reply[at:], flavour)
-	binary.BigEndian.PutUint32(reply[at+4:], uint32(len(verf)))
-	clear(reply[at+8+copy(reply[at+8:], verf) : at+8+grow])
+	copy(reply[VerfBodyOff+grow:], reply[VerfBodyOff:n])
+	binary.BigEndian.PutUint32(reply[VerfOff:], flavour)
+	binary.BigEndian.PutUint32(reply[VerfLenOff:], uint32(len(verf)))
+	clear(reply[VerfBodyOff+copy(reply[VerfBodyOff:], verf) : VerfBodyOff+grow])
 	return reply, nil
 }
