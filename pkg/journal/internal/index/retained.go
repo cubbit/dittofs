@@ -158,6 +158,29 @@ func (s *retainedSet) markOffloaded(e core.Extent, oldest, newest core.Version) 
 	return n
 }
 
+// unmarkedOver returns the part of e no retained piece covers with its
+// offloaded bit set at a version at or below v: the mark a repeat report
+// would leave behind in the retained set after an earlier report of the
+// same pass marked it there is nothing, so the guard clips its bytes away.
+// Like the set's other queries it is a walk of the retained pieces, the
+// O(r) the whole set answers, and it changes nothing.
+func (s *retainedSet) unmarkedOver(e core.Extent, v core.Version) core.Extent {
+	at := e.Off
+	end := e.Off + e.Len
+	for i := range s.pieces {
+		r := &s.pieces[i]
+		if r.Extent.Off+r.Extent.Len <= at || r.Extent.Off >= end {
+			continue
+		}
+		if r.Offloaded && r.Version.Compare(v) <= 0 && r.Extent.Off >= at {
+			// The pieces sit in order, so the first marked piece inside e
+			// ends the bytes a mark at v could move.
+			return core.Extent{Off: at, Len: r.Extent.Off - at}
+		}
+	}
+	return e
+}
+
 // list appends every retained piece to out, in order. It costs O(r).
 func (s *retainedSet) list(out []Retained) []Retained {
 	return append(out, s.pieces...)

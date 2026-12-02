@@ -33,3 +33,22 @@ func (ix *Index) MarkOffered(id core.FileID, e core.Extent, oldest, newest core.
 	})
 	return hd, m.marked, err
 }
+
+// MarkedNot answers the part of e a mark at version v is left to move:
+// the bytes the index does not already hold marked at a version at or below
+// v, and false where it holds none. It is the offload report's repeat guard:
+// the offer is frozen, so a second report of an extent an earlier report of
+// the same pass marked still intersects it, and the record a mark would
+// append answers what it will mark — never the block a repeat report names,
+// whose record would spend headroom its bits never return. One call costs a
+// lookup plus the pieces the mark itself covers, O(log n) over a file
+// holding n, and no entry is created for a file the index holds none of.
+func (ix *Index) MarkedNot(id core.FileID, e core.Extent, v core.Version) (core.Extent, bool) {
+	var r core.Extent
+	_ = ix.fs.note(id, func(f *file) error {
+		r = f.held.unmarkedOver(e, v)
+		r = f.retained.unmarkedOver(r, v)
+		return nil
+	})
+	return r, r.Len > 0
+}

@@ -825,6 +825,16 @@ func (oc *offloadCall) release() {
 // half the headroom it appends none and sets the bits in memory only, and so
 // it does on a read-only journal, over which offload goes on uploading. A
 // failed append answers its error and marks nothing.
+//
+// A report may name an extent an earlier report of the same pass already
+// marked — the callback reports block by block, a list may hold overlapping
+// extents, and the callback may report from several goroutines — and the
+// offer is frozen, so the intersection alone cannot see it. The marks below
+// first merge their own overlaps, then drop those whose bytes the index
+// already holds marked at their version, and only what is left draws and
+// appends: a record answers the bytes it will mark, never a block a repeat
+// report names, which above half the headroom could be driven toward the
+// drawing side with records that mark nothing.
 func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	if oc.ended.Load() {
 		return core.ErrOfferEnded
@@ -833,7 +843,7 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	if !ok {
 		return core.ErrNotOffered // a file the call never captured
 	}
-	marks, err := intersected(f.served, offloaded)
+	marks, _, err := intersected(f.served, offloaded)
 	if err != nil || len(marks) == 0 {
 		return err
 	}
@@ -843,6 +853,23 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	// entry. No sync and no wait runs under the domain.
 	unlock := c.domains.Lock(id)
 	defer unlock()
+
+	marks = mergeMarks(marks)
+	kept := marks[:0]
+	for i := range marks {
+		e, ok := c.index.MarkedNot(id, marks[i].e, marks[i].v)
+		if ok {
+			kept = append(kept, reportMark{e: e, v: marks[i].v})
+		}
+	}
+	if len(kept) == 0 {
+		// Everything the report names is marked already, by an earlier
+		// report of this pass: nothing draws and nothing appends. The
+		// record of a mark is the mark's alone, so a repeat report that
+		// appended anyway would spend headroom its bits never return.
+		return nil
+	}
+	marks = kept
 
 	// Every record is appended before any bit is set, so a report whose
 	// append fails marks nothing, as its contract reads.
@@ -875,15 +902,47 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	return nil
 }
 
+// mergeMarks joins the marks whose ranges overlap or touch at one version
+// into the one that covers them, answering a list that names a block twice
+// — or two blocks that overlap — with one mark per union: one record instead
+// of one per part. Marks at other versions stay beside the union; the index
+// clips each against everything an earlier or later one of the same marking
+// leaves, however they overlap.
+func mergeMarks(marks []reportMark) []reportMark {
+	sorted := slices.Clone(marks)
+	slices.SortFunc(sorted, func(a, b reportMark) int {
+		if c := a.v.Compare(b.v); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.e.Off, b.e.Off)
+	})
+	out := sorted[:0]
+	for _, m := range sorted {
+		if n := len(out); n > 0 && out[n-1].v.Compare(m.v) == 0 {
+			prev := out[n-1].e
+			if m.e.Off <= prev.Off+prev.Len && prev.Off <= m.e.Off+m.e.Len {
+				lo, hi := min(prev.Off, m.e.Off), max(prev.Off+prev.Len, m.e.Off+m.e.Len)
+				out[n-1].e = core.Extent{Off: lo, Len: hi - lo}
+				continue
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 // appendOffloaded writes the offloaded record of one mark the report is about
 // to apply: one extent of file id, at the version the mark names, on the
 // caller's own stream. A headroom below half answers the admission with no
 // record to append, and a read-only journal with its own refusal; both leave
-// the bits to be set in memory alone, as the report's rule reads. The record
-// is registered with the liveness tracker at its placement, so a repack
-// carries it forward while it decides the bit of a held or retained extent,
-// and counts in its share's used bytes like any header-only record. A refused
-// or failed append refunds what it drew and answers its error, having marked
+// the bits to be set in memory alone, as the report's rule reads — the
+// journal can turn read-only between the admission and this append too, an
+// overlap two calls cannot fence, and that refusal (the append's own, since
+// no append can run again) also answers the in-memory path. The record is
+// registered with the liveness tracker at its placement, so a repack carries
+// it forward while it decides the bit of a held or retained extent, and
+// counts in its share's used bytes like any header-only record. A refused or
+// failed append refunds what it drew and answers its error, having marked
 // nothing: the caller has not set the bits yet.
 func (c *Core) appendOffloaded(oc *offloadCall, id core.FileID, m reportMark) error {
 	draw, err := c.headroom.Admit(capacity.Offloaded)
@@ -911,6 +970,14 @@ func (c *Core) appendOffloaded(oc *offloadCall, id core.FileID, m reportMark) er
 	}, format.RecordBody{})
 	if err != nil {
 		c.headroom.Refund(draw)
+		if errors.Is(err, core.ErrJournalReadOnly) {
+			// The journal turned read-only while this marking was running:
+			// the same in-memory path, so one report that straddles the
+			// transition marks like one that came after it, rather than
+			// failing having marked nothing. The draw refunds like any
+			// append's failure, and no later append runs to be refused.
+			return nil
+		}
 		return err
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)
@@ -940,15 +1007,23 @@ type reportMark struct {
 }
 
 // intersected returns the marks a report of offloaded makes over the offer's
-// served placements, or core.ErrNotOffered for an extent none of them
-// covers: the parts of each reported extent that overlap a dirty placement,
-// at that placement's version. The placements are disjoint and sorted by
-// offset, so each reported extent finds its first overlap by a binary search
-// and walks only the placements it cuts — never the offer's others, however
-// many it holds. A placement whose record did not verify is passed over as
+// served placements beside the number of placements the answer's walks
+// read, or core.ErrNotOffered for an extent none of them covers: the parts
+// of each reported extent that overlap a dirty placement, at that
+// placement's version. The placements are sorted by offset, so each
+// reported extent finds its first overlap by a binary search and walks
+// only the placements ahead of it that could still start inside it — never
+// the offer's others, however many it holds; visited counts what the walk
+// read, not the search, whose one descent a check budgets beside the walk
+// at the log2 of the offer.
+//
+// A dirty placement and a widened neighbour may overlap — see the
+// decision on the widen walk below — so a walked range can hold several
+// placements and the scan takes every one that starts before the report's
+// end: correctness does not rest on disjointness, only the tightness of
+// visited does. A placement whose record did not verify is passed over as
 // unoffered: no byte of it was ever served, and no report may mark it.
-func intersected(served []offerPlacement, offloaded []core.Extent) ([]reportMark, error) {
-	var marks []reportMark
+func intersected(served []offerPlacement, offloaded []core.Extent) (marks []reportMark, visited uint64, err error) {
 	for _, r := range offloaded {
 		if r.Len <= 0 {
 			continue // nothing to mark: the caller's own tautology
@@ -958,15 +1033,16 @@ func intersected(served []offerPlacement, offloaded []core.Extent) ([]reportMark
 			func(p offerPlacement, off int64) int { return cmp.Compare(p.extent.Off+p.extent.Len, off) })
 		touched := false
 		for ; i < len(served) && served[i].extent.Off < end; i++ {
+			visited++
 			p := &served[i]
 			if p.bad {
 				continue // unoffered: the record does not verify
 			}
 			lo, hi := max(r.Off, p.extent.Off), min(end, p.extent.Off+p.extent.Len)
 			if lo >= hi {
-				// The placement only touches the report's edge. The search
-				// starts here rather than past it, and a covering placement
-				// may sit flush at either end.
+				// The placement only touches the report's edge, or starts
+				// before the search's first candidate — the overlap a
+				// widened neighbour can carry.
 				continue
 			}
 			touched = true
@@ -976,10 +1052,10 @@ func intersected(served []offerPlacement, offloaded []core.Extent) ([]reportMark
 			marks = append(marks, reportMark{e: core.Extent{Off: lo, Len: hi - lo}, v: p.version})
 		}
 		if !touched {
-			return nil, core.ErrNotOffered
+			return nil, visited, core.ErrNotOffered
 		}
 	}
-	return marks, nil
+	return marks, visited, nil
 }
 
 // PinnedSegments is the number of segments running offers pin, once per

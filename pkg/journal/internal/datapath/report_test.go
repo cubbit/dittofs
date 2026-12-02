@@ -101,6 +101,51 @@ func TestOffload_ReportBelowHalfTheHeadroomAppendsNoRecord(t *testing.T) {
 	}
 }
 
+// TestOffload_RepeatReportDrawsOnce checks the headroom side of the repeat
+// guard at the limit, where draws are what a mark costs: a first report of
+// the pass draws once for its record, and the repeats after it — the whole
+// extent again, an overlapping half, an overlapping pair in one list — draw
+// nothing and append nothing, whatever bytes a repeat report names.
+func TestOffload_RepeatReportDrawsOnce(t *testing.T) {
+	ctx := context.Background()
+	c, s, f := removalAtTheLimit(t)
+
+	const size = 4096
+	v, err := c.WriteAt(ctx, s, f, 0, make([]byte, size), 1)
+	if err != nil {
+		t.Fatalf("the dirty write: %v", err)
+	}
+	if _, err := c.Sync(ctx, s, f); err != nil {
+		t.Fatalf("Sync, so the pass's own offer has no window to wait on: %v", err)
+	}
+	draws := c.headroom.Draws()
+
+	if err := c.OffloadMany(ctx, s, []Capture{{ID: f, Through: v}}, size, 0, func(_ context.Context, _ []Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
+		if err := report(f, []core.Extent{{Off: 0, Len: size}}); err != nil {
+			return err
+		}
+		between := c.headroom.Draws()
+		for _, es := range [][]core.Extent{
+			{{Off: 0, Len: size}},
+			{{Off: size / 2, Len: size / 2}},
+			{{Off: 0, Len: size}, {Off: size / 4, Len: size}},
+		} {
+			if err := report(f, es); err != nil {
+				return err
+			}
+		}
+		if got := c.headroom.Draws(); got != between {
+			t.Errorf("the repeat reports drew %d headroom records, want 0: no mark was left to move", got-between)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the offload that reports and repeats itself: %v", err)
+	}
+	if got := c.headroom.Draws() - draws; got != 1 {
+		t.Fatalf("the pass drew %d headroom records, want 1: the marking report's own alone", got)
+	}
+}
+
 // TestOffload_ReportOnAReadOnlyJournalMarksInMemory checks the read-only half
 // of the marking: offload goes on uploading over a read-only journal, and its
 // report sets the bits in memory only — no refusal, no record, no draw.
@@ -194,9 +239,6 @@ func TestOffload_PassCarriesASpan(t *testing.T) {
 		t.Fatalf("the pass opened %d offload_pass spans, want exactly one", len(passed))
 	}
 	n := passed[0]
-	if n.op != core.SpanOffloadPass {
-		t.Fatalf("the span's op is %q, want offload_pass", n.op)
-	}
 	if n.err == nil || !errors.Is(n.err, own) {
 		t.Errorf("the span ended with %v, want the callback's own error", n.err)
 	}
@@ -214,8 +256,11 @@ func TestOffload_PassCarriesASpan(t *testing.T) {
 // TestOffload_IntersectedNeverScansTheOffer is the report-cost side of the
 // intersection: over an offer of 150,000 placements — the RFC §3.3 example's
 // file — a report of a few extents finds its own and only its own, from
-// whichever side of the offer they lie, and its answer is exact at the piece
-// level, including a report that straddles pieces forward and backward.
+// whichever side of the offer they lie, its answer is exact at the piece
+// level including a report that straddles pieces forward and backward, and
+// the placements it read stay fenced: the binary search plus its own pieces,
+// never the offer's others, however many a repeated or overlapping report
+// names.
 func TestOffload_IntersectedNeverScansTheOffer(t *testing.T) {
 	const n = 150_000
 	const piece = 4096
@@ -232,9 +277,16 @@ func TestOffload_IntersectedNeverScansTheOffer(t *testing.T) {
 	// edges inside pieces: the marks answer exactly the pieces it covers,
 	// cut at its edges, at their own versions.
 	at := int64(97*4*piece) + piece/2
-	got, err := intersected(served, []core.Extent{{Off: at, Len: 4 * piece}})
+	got, visited, err := intersected(served, []core.Extent{{Off: at, Len: 4 * piece}})
 	if err != nil {
 		t.Fatalf("a report of four extents of a 150,000-placement offer: %v", err)
+	}
+	// The fence: the search is one descent over 150,000 placements — at
+	// most its log2, 18 — and the walk reads no more than the report's own
+	// pieces and the one their end sits in: five. A linear scan reads
+	// 150,000.
+	if visited > 18+5 {
+		t.Fatalf("the report of one block read %d of the offer's 150,000 placements, want the search's descent plus its own five", visited)
 	}
 	want := []reportMark{
 		{e: core.Extent{Off: at, Len: piece / 2}, v: core.Version{Counter: uint64(at/piece + 1)}},
@@ -256,7 +308,7 @@ func TestOffload_IntersectedNeverScansTheOffer(t *testing.T) {
 
 	// A report straddling piece edges backward and forward cuts every piece
 	// it touches, joining none.
-	got, err = intersected(served, []core.Extent{{Off: 10*piece + 100, Len: 2*piece - 50}})
+	got, _, err = intersected(served, []core.Extent{{Off: 10*piece + 100, Len: 2*piece - 50}})
 	if err != nil {
 		t.Fatalf("a report straddling three pieces: %v", err)
 	}
@@ -270,10 +322,10 @@ func TestOffload_IntersectedNeverScansTheOffer(t *testing.T) {
 	for i := range neighbour {
 		neighbour[i].dirty = false
 	}
-	if got, err := intersected(neighbour, []core.Extent{{Off: 0, Len: 5 * piece}}); err != nil || got != nil {
+	if got, _, err := intersected(neighbour, []core.Extent{{Off: 0, Len: 5 * piece}}); err != nil || got != nil {
 		t.Fatalf("a report of neighbours marked %+v with err %v, want nothing and nil", got, err)
 	}
-	if _, err := intersected(neighbour, []core.Extent{{Off: 11 * piece, Len: piece}}); !errors.Is(err, core.ErrNotOffered) {
+	if _, _, err := intersected(neighbour, []core.Extent{{Off: 11 * piece, Len: piece}}); !errors.Is(err, core.ErrNotOffered) {
 		t.Fatalf("a report past the offer's end = %v, want ErrNotOffered", err)
 	}
 
@@ -281,11 +333,31 @@ func TestOffload_IntersectedNeverScansTheOffer(t *testing.T) {
 	// beside good placements: no report ever marks it.
 	bad := slices.Clone(served[:20])
 	bad[7].bad = true
-	if got, err := intersected(bad, []core.Extent{{Off: 7 * piece, Len: piece}}); !errors.Is(err, core.ErrNotOffered) {
+	if got, _, err := intersected(bad, []core.Extent{{Off: 7 * piece, Len: piece}}); !errors.Is(err, core.ErrNotOffered) {
 		t.Fatalf("a report over only a corrupt record's placement = %+v, %v, want ErrNotOffered", got, err)
 	}
-	got, err = intersected(bad, []core.Extent{{Off: 6 * piece, Len: 2 * piece}})
+	got, _, err = intersected(bad, []core.Extent{{Off: 6 * piece, Len: 2 * piece}})
 	if err != nil || len(got) != 1 || got[0].e.Off != 6*piece {
 		t.Fatalf("a report over a good piece beside a corrupt one marked %+v, %v, want the good one alone", got, err)
+	}
+
+	// A widened neighbour overlapping a dirty placement — the one shape the
+	// assembly can leave overlapping, guarded here so disjointness is never
+	// load-bearing: the walk above the search finds both, the report exact.
+	straddled := []offerPlacement{
+		{extent: core.Extent{Off: 0, Len: 2 * piece}, version: core.Version{Counter: 1}, dirty: true},
+		{extent: core.Extent{Off: piece, Len: piece}, version: core.Version{Counter: 2}}, // a neighbour
+		{extent: core.Extent{Off: 3 * piece, Len: piece}, version: core.Version{Counter: 3}, dirty: true},
+	}
+	gotOverlap, _, err := intersected(straddled, []core.Extent{{Off: 0, Len: 4 * piece}})
+	if err != nil {
+		t.Fatalf("a report over an overlapping neighbour: %v", err)
+	}
+	wantOverlap := []reportMark{
+		{e: core.Extent{Off: 0, Len: 2 * piece}, v: core.Version{Counter: 1}},
+		{e: core.Extent{Off: 3 * piece, Len: piece}, v: core.Version{Counter: 3}},
+	}
+	if !slices.Equal(gotOverlap, wantOverlap) {
+		t.Fatalf("a report over an overlapping neighbour marked %+v, want %+v", gotOverlap, wantOverlap)
 	}
 }

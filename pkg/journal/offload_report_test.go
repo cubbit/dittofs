@@ -46,7 +46,7 @@ func TestOffload_ReportMarksBlockByBlock(t *testing.T) {
 		if err := report([]Extent{block(3)}); err != nil {
 			return fmt.Errorf("report of block 3: %w", err)
 		}
-		// Block 3 reported alone is evictable at once: its four MiB are
+		// Block 3 reported alone is evictable at once: its 16 KiB are
 		// marked while the callback still runs and nothing else is.
 		if got := markedRanges(t, j, id); !slices.Equal(got, []Extent{block(3)}) {
 			return fmt.Errorf("inside the callback the marked ranges are %+v, want block 3 alone", got)
@@ -186,10 +186,14 @@ func TestOffload_ReportAppendsOffloadedRecordSurvivingReopen(t *testing.T) {
 	}
 }
 
-// TestOffload_ReportOfNothingMovesNothing checks the counters' guards: a
-// pass whose callback reports nothing offers its bytes — the counter of what
-// was handed to the caller — and marks none, and a report naming an extent
-// an earlier pass already marked never offers it, never marks again.
+// TestOffload_ReportOfNothingMovesNothing checks the counters' guards and the
+// repeat guard: a pass whose callback reports nothing offers its bytes — the
+// counter of what was handed to the caller — and marks none; a report naming
+// an extent an earlier report of the SAME pass already marked — the offer is
+// frozen, so the intersection still admits it — and a list whose own extents
+// overlap both appends nothing and draw nothing: the record of a mark is the
+// mark's alone; and a later pass never offers a marked extent, refusing its
+// report as unoffered.
 func TestOffload_ReportOfNothingMovesNothing(t *testing.T) {
 	j := newTestJournal(t)
 	withLimit(t, j)
@@ -213,16 +217,45 @@ func TestOffload_ReportOfNothingMovesNothing(t *testing.T) {
 		t.Fatalf("MarkedBytes rose by %d over a report of nothing", s.MarkedBytes-before.MarkedBytes)
 	}
 
-	// The pass that reports marks the extent whole; the one after it offers
-	// nothing of it — its bit is set — and a report naming it again is
-	// refused as unoffered, marking nothing.
+	// The pass that reports marks the extent whole, and the repeat reports
+	// inside the same pass — the same extent again, an overlapping half of
+	// it in one list, and the re-offer attempt after — draw nothing and
+	// append nothing: the offer is frozen, so the intersection admits
+	// them, and the recording of what already marks holds them to no bytes;
+	// the record of a mark is the mark's alone, and no empty one is spent
+	// for a repeat. The pass after it offers nothing — the extent's bit is
+	// set — and its report is refused as unoffered.
+	markedAt := j.Stats().Counters.MarkedBytes
+	var usedAt int64
 	if err := h.Offload(t.Context(), id, v, 0, 0, func(_ context.Context, _ Offer, report func([]Extent) error) error {
-		return report([]Extent{{Off: 0, Len: size}})
+		if err := report([]Extent{{Off: 0, Len: size}}); err != nil {
+			return fmt.Errorf("the marking report: %w", err)
+		}
+		// The record of the marking report is the mark's own; everything
+		// the repeats below append would be on top of it.
+		usedAt = j.Stats().Shares[1].UsedBytes
+		for _, es := range [][]Extent{
+			{{Off: 0, Len: size}},                             // the same extent over again
+			{{Off: size / 2, Len: size / 2}},                  // a half of it, overlapping the first
+			{{Off: 0, Len: size}, {Off: size / 4, Len: size}}, // two in one list, overlapping each other
+		} {
+			if err := report(es); err != nil {
+				return fmt.Errorf("the repeat report: %w", err)
+			}
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("the offload whose report marks the extent: %v", err)
+		t.Fatalf("the offload whose callback reports the extent and repeats itself: %v", err)
 	}
 	if got := markedRanges(t, j, id); !slices.Equal(got, []Extent{{Off: 0, Len: size}}) {
-		t.Fatalf("after the marking report the marked ranges are %+v, want the whole extent", got)
+		t.Fatalf("after the marking pass the marked ranges are %+v, want the whole extent", got)
+	}
+	s = j.Stats().Counters
+	if got, want := s.MarkedBytes-markedAt, uint64(size); got != want {
+		t.Fatalf("MarkedBytes rose by %d over the repeats, want %d: only the marking report marked", got, want)
+	}
+	if got := j.Stats().Shares[1].UsedBytes; got != usedAt {
+		t.Fatalf("the share's UsedBytes rose by %d over the repeat reports, want 0: no empty offloaded record was appended", got-usedAt)
 	}
 	if err := h.Offload(t.Context(), id, v, 0, 0, func(_ context.Context, o Offer, report func([]Extent) error) error {
 		if len(o.Dirty) != 0 {
@@ -235,11 +268,11 @@ func TestOffload_ReportOfNothingMovesNothing(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Offload over the already offloaded extent: %v", err)
 	}
-	s = j.Stats().Counters
-	if got, want := s.MarkedBytes-before.MarkedBytes, uint64(size); got != want {
-		t.Fatalf("MarkedBytes rose by %d over the two reports, want %d: only the first marked", got, want)
+	after := j.Stats().Counters
+	if got, want := after.MarkedBytes-before.MarkedBytes, uint64(size); got != want {
+		t.Fatalf("MarkedBytes rose by %d over the whole run, want %d: only the marking report marked", got, want)
 	}
-	if got, want := s.OfferedBytes-before.OfferedBytes, 2*uint64(size); got != want {
-		t.Fatalf("OfferedBytes rose by %d over the three passes, want %d: the first two offered the extent and the third nothing", got, want)
+	if got, want := after.OfferedBytes-before.OfferedBytes, 2*uint64(size); got != want {
+		t.Fatalf("OfferedBytes rose by %d over the passes, want %d: only the first pass offered the extent", got, want)
 	}
 }
