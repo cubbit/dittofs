@@ -1393,9 +1393,10 @@ func TestRFC1C_FileIsItsSharesShare(t *testing.T) {
 
 		// Forgetting one of the tags clears the conflict and leaves the
 		// file to the other. The fixture re-attached A's handle at the
-		// reopen, so it is closed first.
-		if err := g.Share(0).Close(); err != nil {
-			t.Fatalf("close A's re-attached handle: %v", err)
+		// reopen, and Share of A above returned that same handle, which the
+		// loop closed: a second Close answers ErrClosed.
+		if err := g.Share(0).Close(); !errors.Is(err, journal.ErrClosed) {
+			t.Fatalf("close A's re-attached handle: got %v, want ErrClosed from the handle the loop closed", err)
 		}
 		if err := g.J.Forget(t.Context(), a); err != nil {
 			stub(t, "Forget", err)

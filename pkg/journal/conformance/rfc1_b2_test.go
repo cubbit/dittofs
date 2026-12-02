@@ -1555,7 +1555,7 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 		}
 	}
 	rep, err := f.J.Inspect().Verify(t.Context())
-	stub(t, "Verify", err)
+	stub(t, "Inspect.Verify", err)
 	if err != nil {
 		t.Fatalf("verify after the concurrent run: %v", err)
 	}
