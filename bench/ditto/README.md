@@ -18,7 +18,10 @@ night, `samba, dittofs, knfsd, dittofs-nfs`), and an odd day starts from the rev
 
 - **SMB, DittoFS vs Samba**: SMB 3.1.1, `cache=none`, signing on, encryption and compression
   off. DittoFS is the same server as the NFS side's (a Badger metadata store and the local
-  journal); Samba is its own `smbd`, from `smb.conf` here.
+  journal); Samba is its own `smbd`, from `smb.conf` here. Until RFC 22's negotiation lands,
+  the node's SMB adapter offers no dialect the kernel CIFS client accepts, so this side's
+  DittoFS start records the known refusal (#7230) and the comparison's figure waits; the
+  3.1.1-and-signed target is the RFC's own, not a compromise.
 - **NFS, DittoFS vs knfsd**: NFSv3 — the node's own v4 table serves only the session and
   filehandle rows (no GETATTR, OPEN, READ or WRITE), so v4.1 cannot carry the comparison's
   data at all; v3 is the protocol its own data path runs over. `sec=sys`, 1 MiB read and
@@ -27,16 +30,18 @@ night, `samba, dittofs, knfsd, dittofs-nfs`), and an odd day starts from the rev
   standard 2049. `knfsd` exports its data directory by its real path (v3 has no v4 pseudoroot)
   on the same data file system, so both targets hit
   the same disk. Both sides take the root NFS mount as root — `knfsd` through `no_root_squash`
-  limited to loopback from reserved ports, DittoFS through the share's `--squash none` — so fio
-  reads as the same identity over both; the run is the only thing that share ever holds.
+  limited to loopback from reserved ports, DittoFS through the share's `--squash none` with
+  the `sys` flavor and a read-write grant for the well-known Everyone principal, the
+  admission the fixture gives a squash-none share mounted by AUTH_SYS root
+  (`test/harness/fixture/server.go`); the adapter checks no reserved ports, so the loopback
+  reach is what any local user cannot get past, a residual the knfsd side does not have.
+  The run is the only thing that share ever holds; the reads as the same identity over both
+  are what the comparison needs.
 
 - **DittoFS, either protocol**: a Badger metadata store and the local journal. The block store
   is S3, since a share needs one, at an endpoint nothing answers: the server starts with it
   unhealthy, the sync to it stays paused and every write stays in the journal. So the night
-  measures the frontend only. Until the node's settings table declares the remote store's
-  section, the store create is refused: the start is recorded as `refused` and DittoFS has no
-  figure — either protocol's start, so neither comparison has its DittoFS points, and the night
-  exits 3, the one failure `known.yaml` excuses.
+  measures the frontend only.
 
 On each target, every step in its own time box (`mailbox` is SMB's alone — its scenarios exercise
 SMB session semantics — and `bigwrite` is NFS's, where it takes mailbox's place as the fourth
@@ -204,23 +209,26 @@ where it does not, `loopback_only` refuses the knfsd target every night — the 
 direction, but a dead comparison, and `ss -ltn | grep 2049` after a smoke run says which
 world the host is in.
 
-Serving NFSv3, the kernel's side of the comparison carries three wide listeners the night
-does not start and cannot bind: the kernel starts `lockd` whenever v2 or v3 is served, and
-`rpc.mountd` — which the MOUNT protocol needs — opens its service sockets on every
-interface, with no bind option in its nfs-utils. The export's own ceiling is unchanged —
-it answers loopback alone, from reserved ports, one scratch directory of the night's data —
-so a foreign client reaches nothing but a refused mount, and both servers are asserted by
-what can be checked: the kernel's version list read back (`+3` on, everything else off),
-`nolock` keeping the client's lock manager off, and the mountd by its pid with its MOUNT v3
-registration in the host's rpcbind. Their socket sets sit in every night's `host-*.txt` as
-the named residual of comparing against a v3-serving kernel.
+Serving NFSv3, the kernel's side of the comparison carries two wide listeners the night
+cannot bind: the kernel starts `lockd` whenever v2 or v3 is served, and `rpc.mountd` — which
+the MOUNT protocol needs and the night itself starts — opens its service sockets on every
+interface, no bind option in its nfs-utils. The export's own ceiling is unchanged — it
+answers loopback alone, from reserved ports, one scratch directory of the night's data —
+and it gates every file operation, but the unauthenticated MOUNT rows are not behind it:
+`EXPORT` and `DUMP` answer the export's path and its client spec to a foreign host, and
+rpcbind's `DUMP` the port numbers; nothing more than that is reachable. Both servers are
+asserted by what can be checked: the kernel's version list read back (`+3` on, everything
+else off), `nolock` keeping the client's lock manager and statd off, and the mountd by its
+pid with its MOUNT v3 registration in the host's rpcbind. The wide socket sets and the
+registrations land in the knfsd target's own `knfsd-v3-listeners.txt` every night, the
+recorded residual of comparing against a v3-serving kernel.
 
 One wide listener the packages themselves leave behind: `nfs-common` enables
 `rpcbind.socket`, which answers on every interface, port 111 both transports. The night
-now needs it — an NFSv3 mount asks it for the MOUNT port, and both targets refuse up front
-when it does not answer — so a host that had disabled it turns it back on
-(`systemctl enable --now rpcbind.service rpcbind.socket`). As before, the night's own
-listeners are asserted; the host's is audible to the same check, so a first
+needs it now — both v3 servers register their MOUNT services with it, and the knfsd mount
+asks it for both ports — and `setup.sh` leaves it enabled, so both targets refuse up front
+when a host had turned it off (`systemctl enable --now rpcbind.service rpcbind.socket`).
+The night's own listeners are asserted; the host's is audible to the same check, so a first
 night's summary (its `host-before.txt` carries the full listening table) shows the host
 what stays standing on its behalf.
 
@@ -244,10 +252,11 @@ cron rather than `setup.sh cron`'s. There the checkout is `dt`'s, at develop's l
 `slack.txt` in the cell's results. A step that fails or times out, a night that can't be
 scored, or one whose summary carries any failure at all or is missing either figure, makes
 `night.sh` exit 1, which fails the cell; a flag doesn't. A night whose only failure is one of
-DittoFS's two starts refused at its store create, with both baselines measured in every area
-and each point above zero in every repeat, exits 3, the one failure `known.yaml` excuses; any
-other status its `exited 3` would match (3, or 30 to 39) leaves as 1. A run that never takes
-the lock exits 75.
+DittoFS's two starts refused at a refusal of its own — the SMB mount's ENOTSUP while RFC 22's
+negotiation is not landed, the one live today — with both baselines measured in every area
+and each point above zero in every repeat, exits 3, the state `known.yaml`'s entry (#7230)
+excuses; any other status its `exited 3` would match (3, or 30 to 39) leaves as 1.
+A run that never takes the lock exits 75.
 
 `setup.sh remove` takes it all away again, apart from the packages, unless a run holds the lock.
 `setup.sh split-drive DEV --yes`

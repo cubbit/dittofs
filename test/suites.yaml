@@ -761,9 +761,10 @@ suites:
   # The nightly performance run on the dedicated host: DittoFS against Samba over SMB and
   # against the kernel's NFS server over NFS, scored against the night's 7-day medians
   # (bench/ditto). It posts one message with the aggregate and both figures to the scenarios'
-  # Slack channel by their rules; dt keeps its exit status, its summary and slack.txt. Until
-  # the settings table declares the remote store's section, its DittoFS setup stops at the
-  # refused store create, and the night exits 3, the one failure its known file excuses.
+  # Slack channel by their rules; dt keeps its exit status, its summary and slack.txt. The
+  # store's settings sections are declared as of develop, so the provisioning runs whole;
+  # the known file's entry is the SMB comparison's, exited 3, until RFC 22's negotiation
+  # lands (#7230) — the NFS comparison runs and measures in full meanwhile.
   # decision: before system, so the dedicated host's nightly runs it first, on a quiet host;
   # journal-bench-data follows straight after it, and the long system scenarios once the night
   # is done.

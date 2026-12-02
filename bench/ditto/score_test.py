@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the night's own code, run with: python3 -m unittest bench.ditto.score_test
 
-Four things this file pins, none of them starting a server or needing root:
+Five things this file pins, none of them starting a server or needing root:
 
 - A night whose guard trims one bigwrite point on both targets suspends exactly the
   changed area's, the figure's and the aggregate's weekly comparisons — asserted as a
@@ -9,6 +9,9 @@ Four things this file pins, none of them starting a server or needing root:
   and every other entity keeps comparing and stays out of the uncompared list.
 - An unreadable summary night and a band file that is not the scoring's own shape are
   skipped and the scoring proceeds; a regression to crashing on either fails here.
+- A week of nights whose steps failed with tonight's point sets intact suspends the
+  weekly comparisons for the honest reason: the summary says no comparable value,
+  not differing compositions, and the comparison's figure still scores.
 - The loopback_only parser, through the real function with a stubbed ss, covering every
   address form ss prints wide enough to refuse and the loopback and silent forms that
   pass, plus a present-but-erroring ss refusing closed the way the round-6 fix promised.
@@ -279,7 +282,7 @@ class MountdServes(unittest.TestCase):
                 r = self.serve_result(work, ours.pid, 0)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-                for rc, want in ((1, "no MOUNT v3 registered"), (None, "no rpcinfo")):
+                for rc, want in ((1, "no MOUNT 3 registered"), (None, "no rpcinfo")):
                     with self.subTest(rpcinfo=rc):
                         r = self.serve_result(work, ours.pid, rc)
                         self.assertNotEqual(r.returncode, 0)

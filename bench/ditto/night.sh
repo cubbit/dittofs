@@ -2,7 +2,7 @@
 # The nightly performance run on a dedicated Linux host: DittoFS, built from develop, against
 # Samba over SMB and against the kernel's NFS server over NFS, two comparisons in one night.
 # Each target serves one share on loopback, mounted by the kernel client with the same options
-# per protocol (SMB: 3.1.1, cache=none, signing on, encryption and compression off; NFS: 4.1,
+# per protocol (SMB: 3.1.1, cache=none, signing on, encryption and compression off; NFS: v3,
 # sec=sys, 1 MiB transfer sizes), one target after the other, never two at once. On each
 # target, every step in its own time box:
 #   matrix    fio: read and write, sequential and random, 4k, 64k and 1m blocks, 1, 2, 4 and 8
@@ -64,9 +64,11 @@
 #   MIN_FREE_GB      free space each target's data needs at its start, GiB (default 80)
 # A step that fails or times out, a night that can't be scored, or one whose summary carries
 # any failure at all or is missing either figure, makes the exit status 1, so dt's cell fails;
-# a flag is no failure, Slack gets it. A night whose only failure is DittoFS's start stopping
-# at its refused store create exits 3 instead, which known.yaml excuses (see finish). A run
-# that never takes the lock exits 75 instead; barring that, the cell and the summary agree.
+# a flag is no failure, Slack gets it. A night whose only failure is one of DittoFS's two
+# starts refused at a refusal of its own — the SMB mount's ENOTSUP while RFC 22's negotiation
+# is not landed, the one live today — exits 3 instead, which known.yaml's entry (#7230)
+# excuses (see finish). A run that never takes the lock exits 75 instead; barring that, the
+# cell and the summary agree.
 # Results: /var/tmp/dittofs-perf/<date>/ (a smoke run: smoke-<date>-<time>/), kept 30 days.
 set -euo pipefail
 
@@ -82,7 +84,9 @@ MNT="${PERF_MNT:-/srv/perf/mnt}"
 # badger's metadata store and the journal both live under DATA, and a tmpfs or ramfs there
 # runs out of room under bigwrite's hundreds of GB long before the guard could refuse a point:
 # fallocate fails with no space and badger dies with SIGBUS in its mmap (measured: 6.6 GB into
-# a shared 16 GB tmpfs). The default is a disk; an override has to be one too.
+# a shared 16 GB tmpfs). The default is a disk; an override has to be one, and to exist — a
+# missing directory would otherwise surface later as a space check nobody can place.
+test -d "$DATA" || { echo "PERF_DATA=$DATA does not exist" >&2; exit 1; }
 case "$(stat -f -c %T "$DATA")" in
 tmpfs | ramfs) echo "PERF_DATA=$DATA is a $(stat -f -c %T "$DATA"): badger and the journal need a disk" >&2; exit 1 ;;
 esac
@@ -97,11 +101,11 @@ MOUNT_OPTS=vers=3.1.1,cache=none,sign,uid=0,gid=0,nosuid,nodev
 # NFSv3: the node's v4 table serves only the session and filehandle rows, no GETATTR, OPEN,
 # READ or WRITE, so v4.1 cannot carry the comparison's data (its own data path runs over v3 —
 # CLAUDE.md). tcp and mountproto=tcp name the transports, as the mount harnesses' v3 set does
-# (test/nfs-mount/option-sets.sh); nolock because fio takes no locks and its mount keeps the
-# kernel's lock manager out of the picture on the client side, per the mount harnesses' own
-# note. The MOUNT protocol of v3 needs the host's rpcbind (both servers register with it), and
-# serving v3 starts the kernel's lockd on the server side — both wide listeners below are the
-# v3 residuals the README names.
+# (test/nfs-mount/option-sets.sh). nolock because fio takes no locks, and with the client's
+# lock manager off there is no lockd or statd on the host's side of the mounts to tangle with
+# the v3 servers' own registrations in the one rpcbind they share. Serving v3 brings two wide
+# listeners the night cannot bind — the kernel starts lockd whenever v2 or v3 is served, and
+# mountd opens its sockets on every interface — the v3 residuals the markers below name.
 NFS_OPTS=vers=3,tcp,mountproto=tcp,nolock,sec=sys,rsize=1048576,wsize=1048576,nosuid,nodev
 PERF_USER="${PERF_USER:-dittofs-perf}"
 LOCK="${LOCK:-/var/tmp/dittofs-scenarios}"
@@ -140,40 +144,52 @@ wait_port() { for _ in $(seq "$2"); do listening "$1" && return; sleep 1; done; 
 # kill_our_mountd: the pid recorded beside the ownership marker names a mountd of ours only
 # while /proc still shows rpc.mountd as its command — the file is a day or a reboot old, and a
 # pid it outlives belongs to whatever recycled it. Killed on name-check alone, never on the
-# number.
+# number: a TERM first, so a graceful mountd unregisters from the host's rpcbind — a KILLed
+# one leaves a stale registration behind, and rpcbind's -w warm start would carry its port
+# where any local user could bind it — and the KILL follows only if the TERM is not answered.
 kill_our_mountd() {
     local mp
     mp="$(cat "$WORK/knfsd-mountd.pid" 2>/dev/null || true)"
     test -n "$mp" || return 0
     case "$(tr '\0' ' ' <"/proc/$mp/cmdline" 2>/dev/null)" in
-    *rpc.mountd*) kill -KILL "$mp" 2>/dev/null || true ;;
+    *rpc.mountd*)
+        kill -TERM "$mp" 2>/dev/null || true
+        for _ in 1 2 3 4 5; do kill -0 "$mp" 2>/dev/null || return 0; sleep 0.2; done
+        kill -KILL "$mp" 2>/dev/null || true
+        ;;
     esac
 }
 
-# mountd_serves: the mountd this start owns must be alive by its pid and must serve MOUNT v3
-# through the host's rpcbind — that is the one port a mount of the target needs, and both
-# checks fail closed: a gone or foreign pid, or an rpcbind without the registration, refuses
-# the target. Its listen sockets are wide by nfs-utils' nature (no bind option) and are no
-# refusal of their own: serving v3 needs them, the export answers loopback alone, and the
-# socket set sits in the host tables the night records as the v3 residual.
+# mountd_serves: two fail-closed checks, independent of each other — the mountd this start
+# owns must be alive by its pid (named check, never the number alone), and the host's rpcbind
+# must hold a MOUNT v3 registration for a mount of the target to consult (mountd registers on
+# its own startup clock, so a registration still landing is retried, not refused). Its listen
+# sockets are wide by nfs-utils' nature (no bind option) and are no refusal of their own:
+# serving v3 needs them, the export answers loopback alone, and the socket set sits in the
+# knfsd-* tables the night records as the v3 residual.
 mountd_serves() {
-    local mp
+    local mp ok=no
     mp="$(cat "$WORK/knfsd-mountd.pid" 2>/dev/null || true)"
     case "$(tr '\0' ' ' <"/proc/$mp/cmdline" 2>/dev/null)" in
     *rpc.mountd*) ;;
     *) log "knfsd: no mountd of ours to check; refusing to run the target"; return 1 ;;
     esac
     command -v rpcinfo >/dev/null || { log "knfsd: no rpcinfo to check the mount's registration with"; return 1; }
-    rpcinfo -t 127.0.0.1 100005 3 >/dev/null 2>&1 ||
-        { log "knfsd: our mountd has no MOUNT v3 registered with rpcbind at 127.0.0.1; refusing to run the target"; return 1; }
+    for _ in 1 2 3; do
+        rpcinfo -t 127.0.0.1 100005 3 >/dev/null 2>&1 && { ok=yes; break; }
+        sleep 1
+    done
+    test "$ok" = yes ||
+        { log "knfsd: no MOUNT 3 registered with rpcbind at 127.0.0.1; refusing to run the target"; return 1; }
     return 0
 }
 
 # rpcbind_up: the host's rpcbind, wide on every address by its own nature (the pre-existing
-# listener the packages enable and the README names as the host's own choice), which both NFSv3
-# mounts now consult for the MOUNT port — so a host without it refuses the NFS targets with the
-# fix rather than a mount error nobody can place. Not asserted on the loopback checks: its bind
-# is the host's, not the night's.
+# listener the packages enable and the README names as the host's own choice), which both v3
+# servers register with — knfsd's mountd its MOUNT service, the node the same — and the knfsd
+# mount consults for both ports. A host without it refuses both NFS targets up front, with the
+# fix rather than a mount error nobody can place. Not asserted on the loopback checks: its
+# bind is the host's, not the night's.
 rpcbind_up() {
     command -v rpcinfo >/dev/null || { log "rpcbind_up: no rpcinfo to check the host's rpcbind with"; return 1; }
     rpcinfo -p 127.0.0.1 >/dev/null 2>&1 || {
@@ -384,16 +400,15 @@ setup_boot() {
     done
     test "$signed_in" = yes || { echo "setup_boot: the sign-in never succeeded" >&2; exit 1; }
     # dfsctl runs every provisioning command below, each credential through a file written
-    # under the same umask 077 the admin's was. The store's settings are not declared by the
-    # component that reads them yet, so the create below is refused until they land, and the
-    # run stops loudly there instead of provisioning behind a refused key.
+    # under the same umask 077 the admin's was. The node takes the store's settings, so
+    # the create below succeeds; a refusal of it stops the run loudly there.
     printf '{"access_key_id":"perf","secret_access_key":"unreachable"}\n' >"$data/state/store-credential"
-    # decision: DittoFS's start exits 3 only here, when the store create is refused unknown_key on
-    # one of its remote.* keys, as it is while the node's settings table does not declare the
-    # remote store's section. Any other failure, of this create or of any step before or after
-    # it, exits with its own status, never 3, so the known entry that matches "exited 3" never
-    # excuses it. The create prints the new record as JSON, whose top-level id is the line
-    # indented two spaces.
+    # decision: the store create exits 3 only when it is refused unknown_key on one of its
+    # remote.* keys — the state the sections' declaration ended, kept as the narrow refusal so
+    # a regression to it reads as what it is rather than a new failure. Any other failure, of
+    # this create or of any step before or after it, exits with its own status, never 3, so
+    # the known entry excuses nothing but the refusals of its own. The create prints the new
+    # record as JSON, whose top-level id is the line indented two spaces.
     if ! out="$(dfsctl store create --setting "remote.endpoint=https://127.0.0.1:$PORT_DEAD" \
         --setting remote.bucket=perf --setting remote.region=us-east-1 \
         --setting "remote.trust_roots=$(cat "$data/state/stub-cert.pem")" \
@@ -415,18 +430,25 @@ setup_boot() {
     # normal POSIX server's owner override on it, so fio as root creates its files (verified:
     # mkdir, touch and a write all land as uid 0). The perf user keeps read-write, not admin:
     # admin would make DittoFS skip the permission checks that the Samba baseline pays, which
-    # skews the comparison. The run stops earlier, at the store create, until the remote store
-    # settings are declared anyway.
+    # skews the comparison.
     # decision: --squash none matches knfsd's no_root_squash, so fio as root sees one identity
     # on both NFS targets. The kernel's AUTH_SYS mount holds no grant — its credential names
     # no account — so the well-known Everyone principal carries the read-write grant that
     # admits it, the same admission the harness fixture gives a squash-none share it mounts
-    # as root (test/harness/fixture/server.go); the flavor is sys alone, what the mount uses.
-    # The shares' reach is the loopback the bootstrap's adapters.listen leaves open. Withdraw
-    # them when a night's share ever holds anything but its own measurements.
+    # as root (test/harness/fixture/server.go); it is given on the NFS boot alone, since the
+    # SMB mount signs in as the perf user, who holds its own grant (the Everyone grant also
+    # admits anonymous SMB callers, which the SMB baseline does not pay). The flavor is sys
+    # alone, what the mount uses, and the client rule is the broad one develop's launcher pin
+    # asserts (0.0.0.0/0 and ::/0): a tighter loopback-only rule would fight the pin, and the
+    # adapter already keeps the measured port off every other interface — it checks no
+    # reserved ports, though, so any local uid can still present AUTH_SYS root to the
+    # measured port, a residual the knfsd side's export does not have. The data is the
+    # night's own measurements; withdraw all of it when that ever changes.
     dfsctl share create perf --path /perf --namespace "$ns_id" --client 0.0.0.0/0=read-write --client ::/0=read-write --squash none --flavor sys
     dfsctl grant set perf --user "$PERF_USER" --access read-write
-    dfsctl grant set perf --principal-id 00000000-0000-0000-0000-000000000003 --access read-write
+    case "$2" in
+    nfs) dfsctl grant set perf --principal-id 00000000-0000-0000-0000-000000000003 --access read-write ;;
+    esac
     case "$2" in
     nfs)
         dfsctl adapter set smb --enabled=false --setting port="$PORT_DFS"
@@ -490,10 +512,13 @@ start_knfsd() {
     # night cannot bind itself and must not refuse to run without: the kernel starts lockd when
     # v2 or v3 is served (fs/nfsd/nfssvc.c), and rpc.mountd — which the MOUNT protocol needs,
     # with no bind option in its nfs-utils — opens its sockets on every interface. Both are
-    # wide by nature; the export answers loopback alone, from reserved ports, so a foreign
-    # client reaches nothing but a refused mount, and both socket sets sit in the night's host
-    # tables as the named residual of comparing against a v3-serving kernel. Withdraw this when
-    # a night's export ever holds anything but its own measurements.
+    # wide by nature. The export gates every file operation — a foreign host's MNT is refused
+    # on the client match, and a local unprivileged port cannot reach the data path at all —
+    # but the unauthenticated MOUNT rows are not gated by it: EXPORT and DUMP answer the
+    # export's path and its 127.0.0.1 client spec to anyone, and rpcbind's DUMP the port
+    # numbers. Both socket sets sit in the knfsd-* tables below as the recorded, named
+    # residual of comparing against a v3-serving kernel. Withdraw this when a night's export
+    # ever holds anything but its own measurements.
     exportfs -i -o rw,no_root_squash,no_subtree_check,secure 127.0.0.1:"$DATA/knfsd"
     setsid rpc.mountd --foreground --no-nfs-version 2 --no-nfs-version 4 \
         >>"$RES/mountd.log" 2>&1 </dev/null 9<&- &
@@ -530,6 +555,11 @@ start_knfsd() {
         esac
     done
     wait_port 2049 60
+    # The v3 residual the markers above name, recorded rather than merely asserted-away: the
+    # wide sockets of the serving mountd and the kernel's lockd, and the rpcbind registrations
+    # they live beside, land in the run's records for every night to see (the host tables
+    # themselves bracket the night only, when the servers are down).
+    { date '+%F %T %Z'; echo '--- rpcinfo -p 127.0.0.1'; rpcinfo -p 127.0.0.1 2>/dev/null; echo '--- ss -H -ltunp'; ss -H -ltunp; } >"$RES/knfsd-v3-listeners.txt"
 }
 
 # start_samba: its own smbd, from the smb.conf template with this run's paths filled in. The
@@ -598,7 +628,23 @@ start() {
     if test "$1" = dittofs || test "$1" = samba; then
         printf 'username=%s\npassword=%s\n' "$PERF_USER" "$PASSWORD" >"$RUN/credentials"
         opts="$opts,credentials=$RUN/credentials"
-        mount -t cifs "$src" "$DIR" -o "$opts"
+        # decision: until RFC 22's negotiation and data path land, the node's SMB adapter
+        # negotiates no dialect the kernel client accepts, and the mount fails with the
+        # kernel's ENOTSUP in its message — nothing else about this target does. That one
+        # refusal is the known failure (#7230): the start exits 3, step records it refused,
+        # the night's exit-3 gate narrows around it, and known.yaml excuses the night. Any
+        # other failure of the mount or start keeps its own status, so a regression beside
+        # the dialect is never excused.
+        rc=0
+        out="$(mount -t cifs "$src" "$DIR" -o "$opts" 2>&1)" || rc=$?
+        printf '%s\n' "$out" >>"$RES/smb-mount.log"
+        if test "$rc" -ne 0; then
+            if test "$1" = dittofs && printf '%s' "$out" | grep -q 'error(95)'; then
+                log "dittofs: the SMB adapter offers no dialect the kernel client accepts (RFC 22's negotiation is not landed); recording the known refusal"
+                exit 3
+            fi
+            exit "$rc"
+        fi
         grep " $DIR " /proc/mounts >"$RES/mount.txt"
         grep -E 'Dialect|Signing|signed|Encrypt|Compress|Security' /proc/fs/cifs/DebugData >>"$RES/mount.txt" 2>/dev/null || true
     else
@@ -864,7 +910,8 @@ printf 'step\ttarget\trepeat\tstatus\tseconds\n' >"$NIGHT/steps.tsv"
 
 # step NAME TARGET REPEAT BOX [ARGS]: runs night.sh NAME [ARGS] in a time box cut to end before the
 # hard stop, and records it in steps.tsv: ok, fail, timeout (killed at the box), refused
-# (DittoFS's start exited 3, stopped at its refused store create), skipped (no time) or posture
+# (a DittoFS start exited 3 at one of its known refusals — the store create's unknown_key,
+# or the SMB mount's ENOTSUP), skipped (no time) or posture
 # (refused before it ran, by its target's loopback check).
 step() {
     local name="$1" target="$2" repeat="$3" box="$4" left status=ok rc=0 t0="$EPOCHREALTIME"
@@ -1002,14 +1049,15 @@ finish() {
         ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; sys.exit(e["score"] is None or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
         rc=1
         # decision: the night exits 3 only when its summary lists at least one failure, every one
-        # of them one of DittoFS's two starts refused at its store create (the SMB one or the
-        # NFS one) or an area such a start left incomplete, and both baselines were measured in
-        # every area, each above zero in every repeat — Samba for DittoFS's SMB start, the
-        # kernel's server for its NFS one. An empty failure list never takes exit 3: a night
-        # whose guard emptied an area is a different finding, and a comparison whose baseline
-        # has holes score.py's areas would not name. Any other failure (a baseline step, a fio
-        # error, a figure missed for another reason) keeps exiting 1, so the known entry that
-        # matches "exited 3" never excuses it.
+        # of them one of DittoFS's two starts refused — each a known refusal of its own: the
+        # store create's unknown_key, or the SMB mount's ENOTSUP, the one live today while RFC
+        # 22's negotiation is not landed (#7230) — or an area such a start left incomplete, and
+        # both baselines were measured in every area, each above zero in every repeat — Samba
+        # for DittoFS's SMB start, the kernel's server for its NFS one. An empty failure list
+        # never takes exit 3: a night whose guard emptied an area is a different finding, and a
+        # comparison whose baseline has holes score.py's areas would not name. Any other
+        # failure (a baseline step, a fio error, a figure missed for another reason) keeps
+        # exiting 1, so the known entry excuses nothing but its refusal.
         if python3 -B -c 'import csv, json, re, sys
 night, repeats = sys.argv[1], [str(r + 1) for r in range(int(sys.argv[2]))]
 sys.path.insert(0, sys.argv[3])
@@ -1028,12 +1076,12 @@ sys.exit(not (failures
             rc=3
         fi
     fi
-    # decision: a night that exits 3, DittoFS refused at its store create and Samba measured in
-    # every area, is the known failure the perf-night cell excuses, so its post says that in the
-    # day's thread with a warning, broadcasts nothing and leaves the alert as it stands; the night
-    # that measures DittoFS again clears or raises it as usual.
+    # decision: a night that exits 3, DittoFS refused at a known refusal and both baselines
+    # measured in every area, is the known failure the perf-night cell excuses (#7230), so its
+    # post says that in the day's thread with a warning, broadcasts nothing and leaves the
+    # alert as it stands; the night that measures DittoFS again clears or raises it as usual.
     if test "$rc" -eq 3; then
-        { echo ":warning: Nightly performance: DittoFS not measured, its store create refused until the remote store's settings are declared (the known failure); both baselines measured in every area"
+        { echo ":warning: Nightly performance: DittoFS's SMB start refused at the known failure (#7230) — the node's SMB adapter negotiates no dialect the kernel client accepts until RFC 22 lands; the NFS comparison measured in full, both baselines in every area"
           tail -1 "$NIGHT/slack.txt"; } >"$NIGHT/slack.known" && mv "$NIGHT/slack.known" "$NIGHT/slack.txt"
         echo known >"$NIGHT/alert"
     fi
