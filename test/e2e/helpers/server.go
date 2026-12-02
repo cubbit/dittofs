@@ -54,7 +54,8 @@ func Run(m *testing.M, f registry.Fixture) int {
 	return code
 }
 
-// dataRoot is the directory every server's data goes under.
+// dataRoot is the directory every server's journal, keys and log go under;
+// its metadata store is under the fixture's own home.
 const dataRoot = "/tmp/dittofs-e2e"
 
 // DataDir is a new directory for an installation's data, under the parent
