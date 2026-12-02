@@ -19,10 +19,13 @@ import (
 // admitted is one call admitted to one share: the caller it acts as there,
 // and the share as admission read it.
 type admitted struct {
-	caller     authz.Caller
+	caller     authz.Caller // its Client, which its access events name, is the holder for a call judged by the holder (heldBy)
+	client     vfs.ClientID // the client the call names, as open state is handed it
 	share      entity.Share
 	policy     entity.ExportPolicy
 	sessioned  bool // the call has a session, which open state marks the state it creates with
+	byHolder   bool // the call is judged by the holder of the state it presents (Call.ByHolder)
+	sequenced  bool // open state has judged the owner's number of the call's open: a refusal since is its step's own
 	privileged bool // the caller's privilege as resolved; caller.Privileged holds it only where the call lets it count
 }
 
@@ -203,7 +206,7 @@ func (fs *Filesystem) check(ctx context.Context, c vfs.Call, share entity.ShareI
 		ro = identity.ReadOnlyClient
 	}
 	a.caller = authz.Caller{Share: sh.ID, Proved: c.Identity, Client: c.Client, Caps: c.Caps}
-	a.sessioned = c.Session != (vfs.SessionRef{})
+	a.client, a.sessioned, a.byHolder = c.Client, c.Session != (vfs.SessionRef{}), c.ByHolder
 	a.caller.Identity, a.caller.Mapped, err = fs.resolve(ctx, c.Identity, sh, p, ro, w&releasing != 0)
 	// Without PrivilegeOnEveryCall privilege counts only on a backup-intent
 	// open and on calls through the handle it made (through).

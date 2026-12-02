@@ -10,7 +10,6 @@ import (
 	"maps"
 	mrand "math/rand/v2"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -51,22 +50,22 @@ func escrowedConfig(t *testing.T) Config {
 func newOver(t *testing.T, cfg Config, records KeyRecords) *Provider {
 	t.Helper()
 
-	p, err := New(context.Background(), cfg, Deps{Records: records, Rand: rand.Reader})
+	p, err := New(context.Background(), cfg, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	return p
 }
 
-// wrapCount is masterKeyID's wrap count in records, found by raises of zero,
+// wrapCount is masterKeyFP's wrap count in records, found by raises of zero,
 // which change nothing.
-func wrapCount(t *testing.T, records KeyRecords, masterKeyID []byte) uint64 {
+func wrapCount(t *testing.T, records KeyRecords, masterKeyFP []byte) uint64 {
 	t.Helper()
 
 	lo, hi := uint64(0), uint64(1<<32)
 	for lo < hi {
 		mid := lo + (hi-lo)/2
-		ok, err := records.RaiseWrapCount(context.Background(), masterKeyID, 0, mid)
+		ok, err := records.RaiseWrapCount(context.Background(), masterKeyFP, 0, mid)
 		if err != nil {
 			t.Fatalf("RaiseWrapCount by 0: %v", err)
 		}
@@ -179,7 +178,7 @@ func TestCreateKeysGivesTheKeyTable(t *testing.T) {
 			if !slices.Equal(view.ns, []uint64{wrappedKeys}) {
 				t.Errorf("CreateKeys raised the wrap count by %v, want one raise by %d, the wrapped keys", view.ns, wrappedKeys)
 			}
-			if got := wrapCount(t, records, p.kf.masterKeyID[:]); got != wrappedKeys {
+			if got := wrapCount(t, records, p.kf.masterKeyFP[:]); got != wrappedKeys {
 				t.Errorf("wrap count after CreateKeys = %d, want %d, one per wrapped key", got, wrappedKeys)
 			}
 
@@ -203,9 +202,9 @@ type raises struct {
 	ns []uint64
 }
 
-func (r *raises) RaiseWrapCount(ctx context.Context, masterKeyID []byte, n, limit uint64) (bool, error) {
+func (r *raises) RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error) {
 	r.ns = append(r.ns, n)
-	return r.KeyRecords.RaiseWrapCount(ctx, masterKeyID, n, limit)
+	return r.KeyRecords.RaiseWrapCount(ctx, masterKeyFP, n, limit)
 }
 
 // Two providers over one key file, one seeded random source and one clock
@@ -220,7 +219,7 @@ func TestCreateKeysDrawsFromDepsRand(t *testing.T) {
 	var sets [][]Row
 	for range 2 {
 		records := keystest.NewRecords()
-		p, err := New(context.Background(), cfg, Deps{Records: records, Rand: mrand.NewChaCha8([32]byte{7}), Now: func() time.Time { return at }})
+		p, err := New(context.Background(), cfg, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: mrand.NewChaCha8([32]byte{7}), Now: func() time.Time { return at }})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -280,7 +279,7 @@ func TestCreateKeysIsIdempotent(t *testing.T) {
 	}
 	before := loadRows(t, records, ns)
 	ids := currentIDs(t, p, ns, encryptingKinds)
-	wraps := wrapCount(t, records, p.kf.masterKeyID[:])
+	wraps := wrapCount(t, records, p.kf.masterKeyFP[:])
 
 	if err := p.Reconfigure(ctx, Config{KeyFile: cfg.KeyFile, Passphrase: cfg.Passphrase}); err != nil {
 		t.Fatalf("Reconfigure withdrawing the pass: %v", err)
@@ -288,7 +287,7 @@ func TestCreateKeysIsIdempotent(t *testing.T) {
 	if err := p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("the second CreateKeys, the pass withdrawn: %v", err)
 	}
-	if got := wrapCount(t, records, p.kf.masterKeyID[:]); got != wraps {
+	if got := wrapCount(t, records, p.kf.masterKeyFP[:]); got != wraps {
 		t.Errorf("wrap count after the second CreateKeys = %d, want %d unchanged", got, wraps)
 	}
 	if after := loadRows(t, records, ns); !sameRows(before, after) {
@@ -326,15 +325,6 @@ func rowNames(rows []Row) []string {
 	return names
 }
 
-func sameRows(a, b []Row) bool {
-	key := func(r Row) string { return r.Kind + "\x00" + r.ID }
-	cmp := func(x, y Row) int { return strings.Compare(key(x), key(y)) }
-	a, b = slices.SortedFunc(slices.Values(a), cmp), slices.SortedFunc(slices.Values(b), cmp)
-	return slices.EqualFunc(a, b, func(x, y Row) bool {
-		return x.Kind == y.Kind && x.ID == y.ID && x.State == y.State && bytes.Equal(x.Record, y.Record)
-	})
-}
-
 // Eight creations of one namespace, over two providers sharing the records,
 // each paused after its wraps until all eight have wrapped: one set of rows
 // results, and both providers, so every caller, then read its IDs. A creation
@@ -345,8 +335,15 @@ func TestConcurrentCreateKeysLeaveOneSet(t *testing.T) {
 	const n = 8
 	ctx := context.Background()
 	cfg := escrowedConfig(t)
-	records := keystest.NewRecords()
-	providers := []*Provider{newOver(t, cfg, records), newOver(t, cfg, records)}
+	records, buckets := keystest.NewRecords(), newBuckets()
+	var providers []*Provider
+	for range 2 {
+		p, err := New(ctx, cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: buckets.objects})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		providers = append(providers, p)
+	}
 
 	var wrapped sync.WaitGroup
 	wrapped.Add(n)
@@ -394,7 +391,7 @@ func TestConcurrentCreateKeysLeaveOneSet(t *testing.T) {
 			t.Errorf("provider %d reads IDs %x, want the one set's %x", i, got, want)
 		}
 	}
-	if got, want := wrapCount(t, records, providers[0].kf.masterKeyID[:]), uint64(n*len(encryptingKinds)); got != want {
+	if got, want := wrapCount(t, records, providers[0].kf.masterKeyFP[:]), uint64(n*len(encryptingKinds)); got != want {
 		t.Errorf("wrap count = %d, want %d: every creation's wraps counted", got, want)
 	}
 }
@@ -441,12 +438,17 @@ func TestCreateKeysFailedAndCommittedOnTheStore(t *testing.T) {
 		t.Fatalf("kvstore.Init: %v", err)
 	}
 	records := storeOver(t, db)
-	p := newOver(t, cfg, records)
+	buckets := newBuckets()
+	p, err := New(ctx, cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: buckets.objects})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	ns := entity.NewNamespaceID()
 
-	// Every write of a key record, NS‖ns‖key‖…, fails, so the records'
+	// The claim's one write, the key lock, passes and the keys object is
+	// put; every write of a key record after it fails, so the records'
 	// transaction commits nothing.
-	failRecords, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖*", Action: sim.FaultAction{Err: errCommit}})
+	failRecords, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖*", From: 2, Action: sim.FaultAction{Err: errCommit}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,6 +457,9 @@ func TestCreateKeysFailedAndCommittedOnTheStore(t *testing.T) {
 		t.Fatalf("CreateKeys whose commit fails = %v, want the injected failure", err)
 	}
 	db.SetFault(nil)
+	if got := buckets.of(ns).putSeqs(); !slices.Equal(got, []uint64{1}) {
+		t.Fatalf("puts of the creation whose commit failed at %v, want [1]: its object put before the commit", got)
+	}
 
 	for name, q := range map[string]*Provider{"the creating provider": p, "a fresh provider": newOver(t, cfg, records)} {
 		for _, kind := range encryptingKinds {
@@ -463,7 +468,7 @@ func TestCreateKeysFailedAndCommittedOnTheStore(t *testing.T) {
 			}
 		}
 	}
-	if got := wrapCount(t, records, p.kf.masterKeyID[:]); got != uint64(len(encryptingKinds)) {
+	if got := wrapCount(t, records, p.kf.masterKeyFP[:]); got != uint64(len(encryptingKinds)) {
 		t.Errorf("wrap count after the failed creation = %d, want %d: its wraps counted", got, len(encryptingKinds))
 	}
 
@@ -506,7 +511,7 @@ func TestCreateKeysEscrowGate(t *testing.T) {
 	if rows := loadRows(t, records, ns); len(rows) != 0 {
 		t.Errorf("rows after the refused creation = %v, want none", rows)
 	}
-	if got := wrapCount(t, records, p.kf.masterKeyID[:]); got != 0 {
+	if got := wrapCount(t, records, p.kf.masterKeyFP[:]); got != 0 {
 		t.Errorf("wrap count after the refused creation = %d, want 0", got)
 	}
 
@@ -561,14 +566,20 @@ func TestCreateKeysChunkIDKeysDiffer(t *testing.T) {
 var errLostAnswer = errors.New("injected lost answer")
 
 // lostAnswer wraps a KeyRecords and, while lose is set, reports an error for
-// an Update that committed, as a store whose answer is lost does.
+// an Update that committed key records, as a store whose answer is lost does.
 type lostAnswer struct {
 	KeyRecords
 	lose bool
 }
 
 func (l *lostAnswer) Update(ctx context.Context, ns entity.NamespaceID, fn func(uint64, []Row) (uint64, []Row, error)) error {
-	if err := l.KeyRecords.Update(ctx, ns, fn); err != nil || !l.lose {
+	var wrote bool
+	err := l.KeyRecords.Update(ctx, ns, func(seq uint64, rows []Row) (uint64, []Row, error) {
+		next, out, err := fn(seq, rows)
+		wrote = len(out) > 0
+		return next, out, err
+	})
+	if err != nil || !l.lose || !wrote {
 		return err
 	}
 	return errLostAnswer

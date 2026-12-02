@@ -3570,6 +3570,9 @@ sync pattern. The targets are proposed, and the first run replaces them under
 | J8 | repack write amplification | eviction-heavy load: J1 against a capacity well below the data written, the engine releasing offloaded content continuously; report `repacked_bytes` per `released_bytes` and J1's throughput against J1 alone | none yet; the gate of [§7.1](#7.1%20Releasing%20storage)'s marker |
 | — | `Stats` | polled under write load | grows with the number of shares, never with extents or segments; ≤ 1 µs at one share |
 
+J1's targets for its 16 writers are judged with the writers on the default 16 append streams
+([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)); its rows at 1 and 4 streams are reported for comparison.
+
 J6, J7 and J9 measure recovery, reseed and the journal's shape, and are
 [RFC 28 §4.3](rfc-28-journal-format.md#4.3%20Benchmarks)'s; the setup and method here apply to
 them too.
@@ -3652,6 +3655,8 @@ The open questions of the on-disk format and of recovery are
    Whether one leader may sync several streams at once, or streams should be
    fewer than writers' natural grouping suggests, is unmeasured against the
    contention more streams remove.
+   J1's sequential rows at 1, 4 and 16 streams, 10 rounds on one host, are tabled in the
+   journal benchmark results' dedicated-host section ([results](../journal-bench-results.md)).
 4. **Headroom, reserves and thresholds** ([§6](#6.%20Capacity), [§3.3](#3.3%20Offload)). The headroom's
    size (`journal.headroom_records`), the open reserve of 4,096 of its records,
    the repack reserve of one segment, the bound

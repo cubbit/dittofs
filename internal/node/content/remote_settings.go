@@ -180,7 +180,8 @@ func ParseCredential(value []byte) (accessKeyID, secretAccessKey string, err err
 // again, as at start, and the credential parsed again, as at its seal, each
 // refusal wrapping remote.ErrInvalid. limit is the client's connection limit
 // and maxBlock the largest encoded block the store is put, both judged by
-// s3.NewClient.
+// s3.NewClient. The result carries the credential in plain text, so it goes
+// straight to s3.NewClient and is never kept in a field.
 func clientConfig(s remoteSettings, credential []byte, limit int, maxBlock int64) (s3.ClientConfig, error) {
 	if err := s.Validate(); err != nil {
 		return s3.ClientConfig{}, fmt.Errorf("remote: %w: %w", err, remote.ErrInvalid)

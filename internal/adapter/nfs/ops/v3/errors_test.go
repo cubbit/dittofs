@@ -26,7 +26,8 @@ var procs = []struct {
 }{{procGetattr, "otherwise"}, {procSetattr, "SETATTR"}, {procRead, "READ"}, {procWrite, "WRITE"}, {procCommit, "COMMIT"}}
 
 // statusNames names every status NFSv3's table may answer, written from RFC
-// 1813 section 2.6 and RFC 5531 section 9, not from the table.
+// 1813 section 2.6, RFC 5531 section 9 and RFC 2203 section 5.3.3.3, not from
+// the table.
 var statusNames = map[core.Status]string{
 	core.Status(wire.NFS3ErrPerm):        "NFS3ERR_PERM",
 	core.Status(wire.NFS3ErrNoEnt):       "NFS3ERR_NOENT",
@@ -54,6 +55,7 @@ var statusNames = map[core.Status]string{
 	core.Status(wire.StatusAccept | wire.AcceptProcUnavail): "PROC_UNAVAIL",
 	core.Status(wire.StatusAccept | wire.AcceptGarbageArgs): "GARBAGE_ARGS",
 	core.Status(wire.StatusAuth | wire.AuthTooWeak):         "AUTH_ERROR AUTH_TOOWEAK",
+	core.Status(wire.StatusAuth | wire.AuthCtxProblem):      "AUTH_ERROR RPCSEC_GSS_CTXPROBLEM",
 }
 
 // own are the errors NFSv3's table tells apart beside the service's and

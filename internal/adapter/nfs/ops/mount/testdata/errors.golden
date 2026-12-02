@@ -6,14 +6,14 @@
 vfs: no such entry -> MNT3ERR_NOENT
 vfs: entry exists -> SYSTEM_ERR
 vfs: directory not empty -> SYSTEM_ERR
-vfs: not a directory -> MNT3ERR_NOTDIR -> vfs: not a directory
+vfs: not a directory -> MNT3ERR_NOTDIR
 vfs: is a directory -> SYSTEM_ERR
 vfs: access denied -> MNT3ERR_ACCES
 vfs: not permitted whatever the caller's access -> SYSTEM_ERR
 vfs: handle names nothing -> MNT3ERR_NOENT
 vfs: mutation where only reading is admitted -> SYSTEM_ERR
 vfs: name too long -> MNT3ERR_NAMETOOLONG -> vfs: name too long
-vfs: arguments cannot be honoured as given -> MNT3ERR_INVAL -> vfs: arguments cannot be honoured as given
+vfs: arguments cannot be honoured as given -> MNT3ERR_INVAL
 vfs: no space without operator action -> SYSTEM_ERR
 vfs: quota exceeded -> SYSTEM_ERR
 vfs: range locked by another -> SYSTEM_ERR
@@ -72,6 +72,11 @@ vfs: call spans what cannot be spanned: namespace -> SYSTEM_ERR
 vfs: call spans what cannot be spanned: share -> SYSTEM_ERR
 vfs: call spans what cannot be spanned: project -> SYSTEM_ERR
 vfs: call spans what cannot be spanned: other shard -> SYSTEM_ERR
+vfs: not a directory: the symbolic link the call acts on -> MNT3ERR_NOTDIR
+vfs: not a directory: the file the call acts on -> MNT3ERR_NOTDIR
+vfs: arguments cannot be honoured as given: the symbolic link the call acts on -> MNT3ERR_INVAL
+vfs: arguments cannot be honoured as given: the file the call acts on -> MNT3ERR_INVAL
+vfs: is a directory: the file the call acts on -> SYSTEM_ERR
 core: operation not supported -> PROC_UNAVAIL -> core: operation not supported
 core: version not served -> SYSTEM_ERR
 core: not negotiated -> SYSTEM_ERR
@@ -80,7 +85,7 @@ core: no tree -> SYSTEM_ERR
 core: no current filehandle -> SYSTEM_ERR
 core: compound past its cap -> SYSTEM_ERR
 core: reply past a quarter of the reply pool -> SYSTEM_ERR
-core: credential expired -> SYSTEM_ERR
+core: credential expired -> AUTH_ERROR RPCSEC_GSS_CTXPROBLEM -> core: credential expired
 core: not the last member of a chain -> SYSTEM_ERR
 core: too many pending requests -> SYSTEM_ERR
 core: cannot decode -> GARBAGE_ARGS -> core: cannot decode

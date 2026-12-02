@@ -64,8 +64,7 @@ func unanswered(t *testing.T, c *nfsclient.Client, what string, prog, vers uint3
 
 // Over UDP, NLM's and NSM's NULL and an NLM TEST are answered, from the
 // address they were sent to, and NFS's and MOUNT's NULL get nothing, never
-// PROG_UNAVAIL, nor an NFS call that does not decode GARBAGE_ARGS (R1, R2,
-// R51, D14).
+// PROG_UNAVAIL, nor an NFS call that does not decode GARBAGE_ARGS.
 func TestUDPServesNLMAndNSMAlone(t *testing.T) {
 	g := newNLMRig(t)
 	if g.udp.Addr() != floating || g.udp.Port() == 0 {
@@ -95,7 +94,7 @@ func TestUDPServesNLMAndNSMAlone(t *testing.T) {
 }
 
 // Under a range of NFSv4 alone, NLM and NSM are not served over UDP either:
-// their NULLs get nothing, as NFS's does (R3).
+// their NULLs get nothing, as NFS's does.
 func TestUDPUnderOnlyNFSv4ServesNothing(t *testing.T) {
 	srv := serve(t, leakChecked(t), nfsSettings(only4))
 	c, err := nfsclient.DialUDP(within(t), netip.Addr{}, srv.Addrs()[adapter.Socket{Service: "nlm", Network: "udp"}][0])
@@ -110,7 +109,7 @@ func TestUDPUnderOnlyNFSv4ServesNothing(t *testing.T) {
 }
 
 // At a port the settings name, NLM and NSM over UDP are on the port TCP
-// binds (R2).
+// binds.
 func TestUDPIsOnTheTCPPort(t *testing.T) {
 	at := netip.MustParseAddr("127.0.0.5")
 	port := freePort(t, at)
@@ -144,7 +143,7 @@ func freePort(t *testing.T, at netip.Addr) uint16 {
 
 // A LOCK datagram sent twice, as a retransmission, is granted twice and
 // leaves the one lock held; an UNLOCK sent twice is granted twice and leaves
-// none, so a duplicate is neither refused nor taken as a second owner (R58).
+// none, so a duplicate is neither refused nor taken as a second owner.
 func TestDuplicatedNLMDatagramsLeaveOneDeliverysState(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.udpHost(t, addrA, "hostA")

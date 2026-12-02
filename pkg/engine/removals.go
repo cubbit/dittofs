@@ -455,8 +455,18 @@ func (l *removalLoop) stalledOn(f entity.FileID) bool {
 // waiting raises removal_stalled for it, an item still waiting outside the
 // loop before it is posted, or clears it, logging each change.
 func (l *removalLoop) waiting(it *loopItem, stalled bool) {
+	// The line is logged under the same lock as the change it names: a reader
+	// of the loop's waits (RemovalStalled, stalledOn) must never see a stall
+	// the namesake line has not reported, or gone before its line was cleared.
 	l.mu.Lock()
+	defer l.mu.Unlock()
 	was := l.waits[it]
+	switch {
+	case stalled && !was:
+		l.e.d.Logger.Log(l.ctx, stallLevel(it.kind), "removal_stalled", "file", it.f, "kind", it.kind)
+	case !stalled && was:
+		l.e.d.Logger.Info("removal_stalled cleared", "file", it.f, "kind", it.kind)
+	}
 	if stalled {
 		if l.waits == nil {
 			l.waits = map[*loopItem]bool{}
@@ -464,13 +474,6 @@ func (l *removalLoop) waiting(it *loopItem, stalled bool) {
 		l.waits[it] = true
 	} else {
 		delete(l.waits, it)
-	}
-	l.mu.Unlock()
-	switch {
-	case stalled && !was:
-		l.e.d.Logger.Log(l.ctx, stallLevel(it.kind), "removal_stalled", "file", it.f, "kind", it.kind)
-	case !stalled && was:
-		l.e.d.Logger.Info("removal_stalled cleared", "file", it.f, "kind", it.kind)
 	}
 }
 

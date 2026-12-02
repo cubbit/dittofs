@@ -58,7 +58,7 @@ func TestDelayMatchesWhateverItsBound(t *testing.T) {
 // kindSentinel is the sentinel a typed error matches, nil for an error that
 // is not typed.
 func kindSentinel(err error) error {
-	switch err.(type) {
+	switch e := err.(type) {
 	case *vfs.AccessError:
 		return vfs.ErrAccess
 	case *vfs.QuotaError:
@@ -69,6 +69,8 @@ func kindSentinel(err error) error {
 		return vfs.ErrState
 	case *vfs.CrossError:
 		return vfs.ErrCross
+	case *vfs.TypeError:
+		return e.Err
 	}
 	return nil
 }

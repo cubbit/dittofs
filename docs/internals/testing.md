@@ -402,6 +402,18 @@ fails, or skips, for a reason someone has written down:
 When several entries match a test, an exact name wins over a pattern, and otherwise the first in
 the file.
 
+**A `message:` must hold on every run.** It is matched as a substring, so it names one failure,
+and that failure has to be the one the test reaches each time. A test that can stop at more than
+one point depending on scheduling, such as two unwritten calls reached in either order, is new
+whenever the other point comes first. Make the order deterministic where you can. Where you
+can't, as in a test about a race between two goroutines whose calls are both unwritten, the
+order the calls run in is not the test's, but the order it reports them in is: a goroutine
+can't stop the test, so its error reaches the test's goroutine after the join. Report every
+unwritten call the goroutines reached, sorted, in one failure (`stub: Hold, MarkOffloaded`),
+never the first to arrive. The message is then the same on every run, and a call nobody expected
+changes it. A bare `stub:` matches any stub, so it names no failure, and the known-file checks
+refuse it.
+
 | What happened | Grade | Effect on the cell |
 |---|---|---|
 | A failure no entry covers (or whose message doesn't match) | `new` | fails it |
@@ -481,10 +493,11 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
 - **Blocking or not:** `e2e`'s options, `bench-smoke` and `unit/windows` don't block a pull
   request. Everything else does.
 - **The data-path skip:** until the adapters serve the data path, `tests.yml` skips the suites
-  that need it, on every run, a PR stacked on another branch included: the suites `pjdfstest`, `pynfs`, `wpts`,
-  `smbtorture`, `cthon04`, `nfstest`, `clients`, `fio-verify`, `bench-smoke` and `system`, and the
-  cells `e2e/kerberos`, `e2e/cross-protocol`, `e2e/stress` and `unit/windows`. The `e2e` cell itself
-  runs: its rows mount over NFSv3, which the node serves.
+  that need it, on every run, a PR stacked on another branch included: the suites `pynfs`, `wpts`,
+  `smbtorture`, `cthon04`, `nfstest`, `clients`, `fio-verify` and `system`, every `pjdfstest` cell
+  but `pjdfstest/badger/3`, and the cells `e2e/kerberos`, `e2e/cross-protocol`, `e2e/stress` and
+  `unit/windows`. The `e2e` cell and `pjdfstest/badger/3` run: they mount over NFSv3, which the
+  node serves. `bench-smoke` runs too: it mounts nothing.
 
 **Required to merge** into `develop`:
 
@@ -556,7 +569,7 @@ test/harness/bin/dt hooks status
 |---|---|---|
 | `pre-commit` | conflict markers, staged files over 1 MiB, `gofmt -s` on staged Go files, `go vet`, `go build`, golangci-lint (if installed), `go mod tidy -diff`, shellcheck on staged scripts | `DITTOFS_SKIP_CONFLICT`, `_BIGFILE`, `_GOFMT`, `_VET`, `_BUILD`, `_LINT`, `_TIDY`, `_SHELLCHECK` (each `=1`) |
 | `commit-msg` | a conventional subject of at most 100 characters; no AI attribution trailers | `DITTOFS_SKIP_COMMITMSG=1` |
-| `pre-push` | builds the changed packages, and runs `dt run unit --packages` on those with tests | `DITTOFS_SKIP_PREPUSH=1` |
+| `pre-push` | builds the changed packages, and runs `dt run unit --packages` on those with tests, 2 packages at once with `GOMAXPROCS=4` unless set; one push per clone tests at a time, and a second waits for it (lock `.git/prepush.flock`, held by the hook shell alone and freed when it exits) | `DITTOFS_SKIP_PREPUSH=1` |
 
 `git commit --no-verify` and `git push --no-verify` skip them all. The pre-push hook compares
 with `DITTOFS_PREPUSH_BASE` (default `origin/develop`); on a branch based on another branch, set
@@ -730,7 +743,7 @@ Localstack. The table comes from the registry:
 | `engine-conformance` | none | none | none | `pr` | [`test/engine/known.yaml`](../../test/engine/known.yaml) |
 | `engine-soak` | none | none | none | `pr` | [`test/engine/soak-known.yaml`](../../test/engine/soak-known.yaml) |
 | `adapter-conformance` | none | none | none | `pr` | [`test/adapter/known.yaml`](../../test/adapter/known.yaml) |
-| `pjdfstest` | NFS | `badger-s3` | nfs: `3`, `4`, `4.1` | `pr` | [`test/posix/known.yaml`](../../test/posix/known.yaml) |
+| `pjdfstest` | NFS | `badger`, `badger-s3` | nfs: `3`, `4`, `4.1` | `pr` | [`test/posix/known.yaml`](../../test/posix/known.yaml) |
 | `pynfs` | NFS | `badger-s3` | minor: `0`, `1` | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `pynfs/knfsd` | NFS | none | minor: `0`, `1` | `manual` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `wpts` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/known.yaml`](../../test/smb-conformance/known.yaml) |

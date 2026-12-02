@@ -155,7 +155,7 @@ cite them. `Source` is RFC 5 unless it names another source.
 | R4 | The key wrap AAD (namespace ID ‖ kind ‖ key ID) reaches the service as bytes, the same bytes the key file passes to AES-256-GCM, and nothing else; the KMIP profile names bytes, not a string map | MUST | Appendix B.1 (the AAD paragraph); RFC 5 plan D14 | T7.2, T7.3 |
 | R5 | A wrapped key whose namespace ID, kind or key ID in the AAD is changed fails to unwrap through the service; one namespace's wrapped data key copied into another namespace's records does not unwrap there | test row | §8.1 T18, Appendix B.1 (the AAD binds) | T7.3 |
 | R6 | A golden vector from an independent implementation pins one key-service stored wrap, as bytes, and the associated data the service bound is checked against the key wrap AAD vector | test row | §8.1 T22; RFC 5 plan O5 | T7.2, T7.3 |
-| R7 | A key service draws its own nonces and keeps its own bound: a key-service wrap raises no wrap count (`MKW‖masterKeyID`) | invariant | Appendix B.1 ("A master key makes at most 2³² wraps") | T7.2, T7.3 |
+| R7 | A key service draws its own nonces and keeps its own bound: a key-service wrap raises no wrap count (`MKW‖masterKeyFP`) | invariant | Appendix B.1 ("A master key makes at most 2³² wraps") | T7.2, T7.3 |
 
 **The primary version and the key state**
 
@@ -613,7 +613,7 @@ docs/internals/rfcs/rfc-5-transforms.md  T7.2  §8.3's suites line names the two
     with it empty, the read reports the new endpoint's ID (catches a name that does not hold the ID
     across a failover, D3).
   - After the three namespaces' creation, the `badgerkv` store's keys under the `MKW` kind scanned:
-    none for the KMIP master key (catches a key-service wrap counted against the key file's bound,
+    none at all, since no key file is in use (catches a key-service wrap counted against the key file's bound,
     R7).
   - An encrypting namespace created on a provider over the custody with no escrow check run:
     created (catches the escrow rule applied to a key service, R14).

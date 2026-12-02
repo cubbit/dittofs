@@ -275,7 +275,7 @@ func (m *Model) Compare(ctx context.Context, tag shareTag, v View) error {
 		}
 	}
 
-	wantFiles, wantDirty := m.listed(tag)
+	wantFiles, wantDirty, retained := m.listed(tag)
 	gotFiles, gotDirty := map[fileID]bool{}, map[fileID]bool{}
 	for id := range v.Files() {
 		gotFiles[id] = true
@@ -283,19 +283,31 @@ func (m *Model) Compare(ctx context.Context, tag shareTag, v View) error {
 	for id := range v.DirtyFiles() {
 		gotDirty[id] = true
 	}
-	if d := setDiff(wantFiles, gotFiles); d != "" {
+	if d := setDiff(wantFiles, gotFiles, nil); d != "" {
 		return m.mismatch(op, fileID{}, "share %d: Files %s", tag, d)
 	}
-	if d := setDiff(wantDirty, gotDirty); d != "" {
+	if d := setDiff(wantDirty, gotDirty, retained); d != "" {
 		return m.mismatch(op, fileID{}, "share %d: DirtyFiles %s", tag, d)
 	}
 	return nil
 }
 
-// listed returns the files of share tag the model says Files lists, and those
-// it says DirtyFiles lists.
-func (m *Model) listed(tag shareTag) (files, dirty map[fileID]bool) {
-	files, dirty = map[fileID]bool{}, map[fileID]bool{}
+// listed returns the files of share tag the model says Files lists, those it
+// says DirtyFiles lists, and those DirtyFiles may list besides: files a later
+// write superseded a write of, whose content the journal may still retain.
+//
+// decision: a retained extent whose offloaded bit is unset lists its file in
+// DirtyFiles, so a file whose held bytes a removal took may stay listed. The
+// journal lifts superseded content on its durability worker's pass once the
+// superseding write is durable, and no call waits for that pass (a removal
+// returns once its own record is durable), so the model cannot tell when the
+// listing ends and allows it for as long as a superseded write exists. Its
+// ceiling: a file listed forever by superseded content the journal should
+// have lifted, or whose offloaded bit is set, passes. Overturned by a journal
+// that reports the worker's pending lifts, which the fixture could then wait
+// out before comparing.
+func (m *Model) listed(tag shareTag) (files, dirty, retained map[fileID]bool) {
+	files, dirty, retained = map[fileID]bool{}, map[fileID]bool{}, map[fileID]bool{}
 	for id, f := range m.files {
 		if f.tag != tag {
 			continue
@@ -307,18 +319,40 @@ func (m *Model) listed(tag shareTag) (files, dirty map[fileID]bool) {
 		if st.dirty() {
 			dirty[id] = true
 		}
+		if supersededWrite(f) {
+			retained[id] = true
+		}
 	}
-	return files, dirty
+	return files, dirty, retained
 }
 
-func setDiff(want, got map[fileID]bool) string {
+// supersededWrite reports whether a write of f, held or dropped by no failed
+// window, has a byte a write of a later version covers. Two writes never
+// share a version, so any pair that overlaps answers yes: whichever of the
+// two carries the lower version is the superseded one.
+func supersededWrite(f *file) bool {
+	writes := slices.DeleteFunc(slices.Clone(f.recs), func(r *record) bool {
+		return r.kind != kindWrite || r.dropped || len(r.data) == 0
+	})
+	slices.SortFunc(writes, func(a, b *record) int { return cmp.Compare(a.ext.Off, b.ext.Off) })
+	for i := 1; i < len(writes); i++ {
+		if writes[i-1].ext.Off+int64(len(writes[i-1].data)) > writes[i].ext.Off {
+			return true
+		}
+	}
+	return false
+}
+
+// setDiff describes how got differs from want, where got may also hold the
+// files of extra.
+func setDiff(want, got, extra map[fileID]bool) string {
 	for id := range want {
 		if !got[id] {
 			return fmt.Sprintf("omits file %x", id.Bytes())
 		}
 	}
 	for id := range got {
-		if !want[id] {
+		if !want[id] && !extra[id] {
 			return fmt.Sprintf("lists file %x the model does not", id.Bytes())
 		}
 	}

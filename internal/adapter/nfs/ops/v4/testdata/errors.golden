@@ -2,8 +2,11 @@
 # operations meet, by hand from RFC 21 section 11.5 and the nfsstat4 values of
 # RFC 8881 section 15.1 and RFC 7530 section 13: one line per error and the
 # operations it is met on, then the status answered under NFSv4.0, NFSv4.1 and
-# NFSv4.2, in decimal. A service error's name is pkg/vfs's; a lower-case name
-# is a refusal of the adapter's own, which no service error stands for.
+# NFSv4.2, in decimal, or "-" where the minor version does not define the
+# operation. A service error's name is pkg/vfs's, NotDir(symlink) and
+# NotDir(other) its TypeError of ErrNotDir naming a symbolic link and another
+# type; a lower-case name is a refusal of the adapter's own, which no service
+# error stands for.
 #
 # error             operations                                4.0    4.1    4.2
 ErrNotFound         PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO  2      2      2
@@ -18,6 +21,24 @@ Delay(conflict)     PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO  10008  10008  100
 Delay(resources)    PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO  10008  10008  10008
 Delay(commit)       PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO  10008  10008  10008
 ErrWrongSecurity    PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO  10016  10016  10016
+expired             PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO  13     13     13
 nothing-saved       RESTOREFH                                  10030  10020  10020
 empty-name          LOOKUP,SECINFO                             22     22     22
 dot-name            LOOKUP,SECINFO                             10041  10041  10041
+ErrNotFound         SECINFO_NO_NAME                            -      2      2
+ErrNotDir           SECINFO_NO_NAME                            -      20     20
+ErrAccess           SECINFO_NO_NAME                            -      13     13
+ErrStale            SECINFO_NO_NAME                            -      70     70
+ErrInvalid          SECINFO_NO_NAME                            -      22     22
+ErrNameTooLong      SECINFO_NO_NAME                            -      63     63
+ErrDelay            SECINFO_NO_NAME                            -      10008  10008
+Delay(conflict)     SECINFO_NO_NAME                            -      10008  10008
+Delay(resources)    SECINFO_NO_NAME                            -      10008  10008
+Delay(commit)       SECINFO_NO_NAME                            -      10008  10008
+ErrWrongSecurity    SECINFO_NO_NAME                            -      10016  10016
+bad-style           SECINFO_NO_NAME                            -      22     22
+NotDir(symlink)     LOOKUP,LOOKUPP                             10029  10029  10029
+NotDir(symlink)     PUTROOTFH,PUTPUBFH,SECINFO                 20     20     20
+NotDir(symlink)     SECINFO_NO_NAME                            -      20     20
+NotDir(other)       PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO  20     20     20
+NotDir(other)       SECINFO_NO_NAME                            -      20     20

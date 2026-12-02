@@ -320,7 +320,7 @@ func groupBuild(t *testing.T) groupEnv {
 	r.Start()
 	t.Cleanup(r.Stop)
 	t.Cleanup(func() { _ = ss.Close() })
-	idle := segment.NewIdleSealer(ss, kit.NewStopwatchClock(), 1<<20, nil, nil)
+	idle := segment.NewIdleSealer(ss, kit.NewStopwatchClock(), 1<<20, nil, nil, nil)
 	idle.Start()
 	t.Cleanup(idle.Stop)
 	g := segment.NewGroup(segment.GroupConfig{Streams: ss, Idle: idle, Pool: e.pool, Retirer: r, Cache: e.cache})

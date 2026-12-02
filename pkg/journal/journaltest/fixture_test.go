@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -352,5 +353,125 @@ func TestCrashInFlightAbandonsTheCallParkedAtAHold(t *testing.T) {
 	}
 	if len(missing) == 0 {
 		t.Fatal("the write the parked sync had not made durable survived the crash, want it lost: the parked operation reached the directory through nothing")
+	}
+}
+
+// FailNextWindow arms the segment of the newest write and no other: the
+// newest write's own sync fails with a SyncError naming it, the sync of a
+// file of another segment goes through, and an arm with nothing written, or
+// one disarmed before its fsync, fails nothing.
+func TestFailNextWindowArmsTheSegmentOfTheNewestWrite(t *testing.T) {
+	f := New(t)
+	if _, ok := f.FailNextWindow(); ok {
+		t.Fatal("FailNextWindow on a journal holding nothing armed a segment")
+	}
+
+	h0, h1 := f.Share(0), f.Share(1)
+	older, newest := File(0), File(1)
+	for _, w := range []struct {
+		h  *journal.Handle
+		id journal.FileID
+	}{{h0, older}, {h1, newest}} {
+		if err := f.RetrySpare(func() error { _, err := w.h.WriteAt(t.Context(), w.id, 0, []byte("window"), 0); return err }); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	seg, ok := f.FailNextWindow()
+	if !ok {
+		t.Fatal("FailNextWindow armed nothing behind two writes")
+	}
+	entries, err := f.J.Inspect().File(newest)
+	if err != nil || len(entries) == 0 || entries[0].Location.Segment != seg {
+		t.Fatalf("armed segment %d, want the one holding the newest write: entries %+v, err %v", seg, entries, err)
+	}
+
+	if _, err := h0.Sync(t.Context(), older); err != nil {
+		t.Fatalf("Sync of the older write, in another segment than the armed one: %v", err)
+	}
+	_, err = h1.Sync(t.Context(), newest)
+	var se *journal.SyncError
+	if !errors.As(err, &se) || len(se.Files) != 1 || se.Files[0] != newest {
+		t.Fatalf("Sync of the newest write returned %v, want a SyncError naming it alone", err)
+	}
+
+	if err := f.RetrySpare(func() error { _, err := h1.WriteAt(t.Context(), newest, 0, []byte("again"), 0); return err }); err != nil {
+		t.Fatalf("write after the failed window: %v", err)
+	}
+	if _, ok := f.FailNextWindow(); !ok {
+		t.Fatal("FailNextWindow armed nothing behind a write")
+	}
+	f.DisarmFault()
+	if _, err := h1.Sync(t.Context(), newest); err != nil {
+		t.Fatalf("Sync after the arm was cleared: %v", err)
+	}
+}
+
+// armWrite arms the segment of the newest write against the next write a
+// model handle makes: a write outside one passes, the first inside one is torn
+// and fails with the device's error, the fault is spent and cleared by the
+// answer, and the write after it is made. An arm with nothing written arms
+// nothing.
+func TestArmWriteTearsTheNextModelWriteOnce(t *testing.T) {
+	f := New(t)
+	if _, ok := f.armWrite(8); ok {
+		t.Fatal("armWrite on a journal holding nothing armed a segment")
+	}
+
+	h, id := f.Share(0), File(0)
+	write := func(off int64) error {
+		return f.RetrySpare(func() error { _, err := h.WriteAt(t.Context(), id, off, []byte("tear-me!"), 0); return err })
+	}
+	if err := write(0); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, ok := f.armWrite(8); !ok {
+		t.Fatal("armWrite armed nothing behind a write")
+	}
+
+	if err := write(8); err != nil || f.WriteFaulted() {
+		t.Fatalf("a write outside a model handle's: err %v, faulted %v, want it to pass untouched", err, f.WriteFaulted())
+	}
+
+	f.inWrite.Store(true)
+	err := write(16)
+	f.inWrite.Store(false)
+	if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("the write inside a model handle's returned %v, want the device's error", err)
+	}
+	if !f.WriteFaulted() || f.WriteFaulted() {
+		t.Fatal("WriteFaulted did not report the fired fault once and then forget it")
+	}
+
+	f.inWrite.Store(true)
+	err = write(16)
+	f.inWrite.Store(false)
+	if err != nil {
+		t.Fatalf("the write after the tear: %v", err)
+	}
+}
+
+// A Quiesce that runs out its bound pays it once: the fixture then skips the
+// wait, so an input of advances on a stream that never settles costs one bound. The
+// flag is a field of the fixture, so a new fixture starts without it.
+func TestQuiesceRunsOutItsBoundOnce(t *testing.T) {
+	f := New(t)
+	f.quiesceBound = 200 * time.Millisecond
+	f.settledProbe = func() bool { return false }
+
+	start := time.Now()
+	f.Quiesce()
+	if first := time.Since(start); first < f.quiesceBound {
+		t.Fatalf("first Quiesce on an unsettled journal took %v, want at least its bound %v", first, f.quiesceBound)
+	}
+	if !f.settleExhausted.Load() {
+		t.Fatal("the bound ran out and the fixture did not note it")
+	}
+	start = time.Now()
+	for range 20 {
+		f.Quiesce()
+	}
+	if rest := time.Since(start); rest >= f.quiesceBound {
+		t.Fatalf("20 later Quiesce calls took %v, want less than one bound %v: the wait was paid again", rest, f.quiesceBound)
 	}
 }

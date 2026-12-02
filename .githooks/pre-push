@@ -9,6 +9,10 @@ set -euo pipefail
 # (a script, a doc: any test may read it), more than a push wants to wait for,
 # so the hook picks the changed Go packages itself and passes --packages.
 #
+# Pushes from worktrees of one clone test one at a time, with 2 packages at
+# once and GOMAXPROCS=4 unless the caller set either; a second push waits for
+# the first.
+#
 # Skip entirely: git push --no-verify, or DITTOFS_SKIP_PREPUSH=1.
 
 if [ -n "${DITTOFS_SKIP_PREPUSH:-}" ]; then
@@ -62,6 +66,37 @@ fail() {
     exit 1
 }
 
+# One hook runs its tests at a time on this clone, and each runs narrow: many
+# worktrees push from one machine, and overlapping -race runs at Go's default
+# width saturate it. The lock is a flock on a file in the common git dir, which
+# every worktree shares. perl takes it on this shell's descriptor 9, which the
+# commands below do not inherit (9>&-), so the lock is the hook shell's alone
+# and the kernel frees it when the shell exits, however the push ends: nothing
+# is left to clean up or take over, and a process a test leaves running holds
+# nothing. The file is opened read-only, which flock needs, so a lock file
+# another user created still serves.
+# ponytail: where a container's kernel is not the host's (an engine in a VM),
+# a container-mode push and a host push do not wait for each other; have dt
+# hold the lock if both modes are ever used on one clone.
+LOCK="$(git rev-parse --git-common-dir)/prepush.flock"
+: 2>/dev/null >>"$LOCK" || true
+exec 9<"$LOCK"
+lockfd() { perl -MFcntl=:flock -e 'open(my $f, "<&=", 9) or exit 2; flock($f, $ARGV[0] ? LOCK_EX : LOCK_EX | LOCK_NB) and exit 0; exit($!{EWOULDBLOCK} ? 1 : 2)' "$1"; }
+rc=0
+lockfd 0 || rc=$?
+if [ "$rc" -eq 1 ]; then
+    echo "pre-push: another push on this clone is running its tests; waiting for it." >&2
+    echo "pre-push: lock $LOCK; skip with git push --no-verify or DITTOFS_SKIP_PREPUSH=1." >&2
+    rc=0
+    lockfd 1 || rc=$?
+fi
+[ "$rc" -eq 0 ] || fail "taking the lock $LOCK"
+# Start from go env, so GOFLAGS set with go env -w is kept and its -p wins.
+GOFLAGS="$(go env GOFLAGS)"
+case " $GOFLAGS " in *" -p="* | *" --p="*) ;; *) GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=2" ;; esac
+export GOFLAGS
+export GOMAXPROCS="${GOMAXPROCS:-4}"
+
 # Go decides what is left to test. A package the branch deletes, or one whose
 # files all need a build tag (e2e, kerberos), has nothing to build and is
 # dropped. One with test files is tested; one without is only built, since dt
@@ -87,14 +122,14 @@ OPERATOR_GO=$(list "$OPERATOR_DIR" "or .GoFiles .CgoFiles .TestGoFiles .XTestGoF
 if [ -n "$ROOT_BUILD" ]; then
     # -o /dev/null: one main package would write its binary into the checkout.
     # shellcheck disable=SC2086
-    go build -o /dev/null $ROOT_BUILD || fail "go build"
+    go build -o /dev/null $ROOT_BUILD 9>&- || fail "go build"
 fi
 # --packages takes one comma-separated value; several words would read as the
 # suite's TEST patterns and the run would refuse them.
 if [ -n "$ROOT_TEST" ]; then
-    test/harness/bin/dt run unit --packages "$(paste -sd, - <<< "$ROOT_TEST")" || fail unit
+    test/harness/bin/dt run unit --packages "$(paste -sd, - <<< "$ROOT_TEST")" 9>&- || fail unit
 fi
 if [ -n "$OPERATOR_GO" ]; then
     # shellcheck disable=SC2086
-    (cd "$OPERATOR_DIR" && go test -short -race $OPERATOR_GO) || fail operator
+    (cd "$OPERATOR_DIR" && go test -short -race $OPERATOR_GO) 9>&- || fail operator
 fi

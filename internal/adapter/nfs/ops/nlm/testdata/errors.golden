@@ -75,6 +75,11 @@ vfs: call spans what cannot be spanned: namespace -> NLM4_FAILED
 vfs: call spans what cannot be spanned: share -> NLM4_FAILED
 vfs: call spans what cannot be spanned: project -> NLM4_FAILED
 vfs: call spans what cannot be spanned: other shard -> NLM4_FAILED
+vfs: not a directory: the symbolic link the call acts on -> NLM4_FAILED
+vfs: not a directory: the file the call acts on -> NLM4_FAILED
+vfs: arguments cannot be honoured as given: the symbolic link the call acts on -> NLM4_FAILED
+vfs: arguments cannot be honoured as given: the file the call acts on -> NLM4_FAILED
+vfs: is a directory: the file the call acts on -> NLM4_FAILED
 core: operation not supported -> PROC_UNAVAIL -> core: operation not supported
 core: version not served -> SYSTEM_ERR
 core: not negotiated -> SYSTEM_ERR
@@ -83,7 +88,7 @@ core: no tree -> SYSTEM_ERR
 core: no current filehandle -> SYSTEM_ERR
 core: compound past its cap -> SYSTEM_ERR
 core: reply past a quarter of the reply pool -> SYSTEM_ERR
-core: credential expired -> SYSTEM_ERR
+core: credential expired -> AUTH_ERROR RPCSEC_GSS_CTXPROBLEM -> core: credential expired
 core: not the last member of a chain -> SYSTEM_ERR
 core: too many pending requests -> SYSTEM_ERR
 core: cannot decode -> GARBAGE_ARGS -> core: cannot decode

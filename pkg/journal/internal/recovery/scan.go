@@ -15,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
 
 // asideRecord is one record the rebuild does not feed — a loss, hold,
@@ -195,9 +196,21 @@ func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segment
 				continue
 			}
 			if cerr != nil {
-				return sc, cerr
+				// A record whose body no read returned is held as unread
+				// (contentRecord's own hold) and kept off the feed: the
+				// clone's spec is exactly the body the read could not
+				// return, so the record's effect cannot be spelled from
+				// its header alone, and a fed marker would apply a clone
+				// whose source is unknown. The hold's gate refuses the
+				// file, so the clone's pre-image never serves under it; a
+				// later read answers and the runtime re-apply — or the
+				// next open's kinds pass — consumes the record.
+				if !errors.Is(cerr, errHeldUnread) {
+					return sc, cerr
+				}
+			} else {
+				sc.Records = append(sc.Records, r)
 			}
-			sc.Records = append(sc.Records, r)
 		case h.Kind <= format.KindForget: // the aside kinds, 10–14
 			// The fixed-body kinds are verified here as the catalogue verifies
 			// them, so the two sources agree on a record whose body rotted;
@@ -206,20 +219,27 @@ func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segment
 			if h.Kind != format.KindForget {
 				vb, verr := asideBody(rd, identity, h)
 				if verr != nil {
-					if !errors.Is(verr, core.ErrCorrupt) {
+					if errors.Is(verr, errHeldUnread) {
+						// The aside's body is held unread (asideBody's own
+						// hold): the record is kept off the aside list, its
+						// effect decided nowhere until it reads, its header
+						// counting below like any verified record's.
+					} else if errors.Is(verr, core.ErrCorrupt) {
+						// Only the record whose body did not verify stays out
+						// of the verified end, whatever the tail's classing
+						// then makes of it: a verified aside's bytes are
+						// durable like any record's, and a tail cut that
+						// reached before one would take the loss record off
+						// with it, and the next open would serve the record
+						// it names again.
+						sc.Dropped = append(sc.Dropped, droppedRecord{Header: h, Err: verr})
+						continue
+					} else {
 						return sc, verr
 					}
-					// Only the record whose body did not verify stays out
-					// of the verified end, whatever the tail's classing
-					// then makes of it: a verified aside's bytes are
-					// durable like any record's, and a tail cut that
-					// reached before one would take the loss record off
-					// with it, and the next open would serve the record
-					// it names again.
-					sc.Dropped = append(sc.Dropped, droppedRecord{Header: h, Err: verr})
-					continue
+				} else {
+					sc.Aside = append(sc.Aside, asideRecord{Header: h, Body: vb})
 				}
-				sc.Aside = append(sc.Aside, asideRecord{Header: h, Body: vb})
 			} else {
 				sc.Aside = append(sc.Aside, asideRecord{Header: h})
 			}
@@ -326,7 +346,8 @@ func contentRecord(rd *reader, identity core.JournalID, h format.RecordHeader) (
 		r.Kind = index.RecDelete
 	case format.KindCloneTarget:
 		// The extent is the spec's DstOff and Len; the spec itself is the
-		// body the walk did not read.
+		// body the walk did not read, fetched and verified whole here so
+		// no part of a record that does not verify is used.
 		r.Kind = index.RecCloneTarget
 		r.Off, r.Len = h.Extent.Off, h.Extent.Len
 		spec, err := cloneSpec(rd, identity, h)
@@ -356,11 +377,20 @@ func contentRecord(rd *reader, identity core.JournalID, h format.RecordHeader) (
 // the header walk and the catalogue both take it, and the phase that
 // applies the aside kinds' own rules consumes the body it read, so a loss
 // record's body is read once whatever its segment's source.
+//
+// A read no attempt returns holds the record unread instead: the header that
+// read verified, so the record is one the open keeps — its file serves no
+// read until it reads — and the answer is errHeldUnread, which the callers
+// skip the record by.
 func asideBody(rd *reader, identity core.JournalID, h format.RecordHeader) (format.RecordBody, error) {
 	body := make([]byte, h.BodySize())
-	n, rerr := rd.ReadAt(format.SegmentName(h.Segment), body, h.Offset+format.RecordHeaderSize)
+	n, rerr := rd.readBody(format.SegmentName(h.Segment), body, h.Offset+format.RecordHeaderSize)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
-		return format.RecordBody{}, rerr
+		if isContextErr(rerr) {
+			return format.RecordBody{}, rerr
+		}
+		rd.hold(asideUnread(h))
+		return format.RecordBody{}, errHeldUnread
 	}
 	vb, verr := format.VerifyRecordBody(body[:n], identity, h)
 	if verr != nil {
@@ -369,23 +399,43 @@ func asideBody(rd *reader, identity core.JournalID, h format.RecordHeader) (form
 	return vb, nil
 }
 
+// asideUnread spells the unread ref of an aside record's body: a record
+// whose effect lives only in its body, so the file it names serves no read
+// until the body reads.
+func asideUnread(h format.RecordHeader) unread.Ref {
+	return unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: h.Segment, Off: h.Offset, Len: h.Size()},
+		Kind:         unreadKindFor(h.Kind),
+		File:         h.File,
+		Tag:          h.Tag,
+	}
+}
+
 // cloneSpec reads a clone target record's 56-byte body at the record's own
 // offset through the bound and verifies it whole, so no part of a record
 // that does not verify is used. A body that does not verify returns an error
-// wrapping core.ErrCorrupt naming the segment and the record's offset.
+// wrapping core.ErrCorrupt naming the segment and the record's offset. A
+// read no attempt returns holds the record unread — the header that read
+// verified and names the record — and answers errHeldUnread, which its
+// caller skips the record by: the clone it names is not applied until the
+// body reads, a read of the file's place failing until then.
 //
 // A clone target whose body does not verify is confined to that record:
 // the caller records it as dropped and the tail's classing decides whether
 // it is a crash's tear or damage.
 func cloneSpec(rd *reader, identity core.JournalID, h format.RecordHeader) (*core.CloneSpec, error) {
 	body := make([]byte, h.BodySize())
-	n, rerr := rd.ReadAt(format.SegmentName(h.Segment), body, h.Offset+format.RecordHeaderSize)
+	n, rerr := rd.readBody(format.SegmentName(h.Segment), body, h.Offset+format.RecordHeaderSize)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
-		// A read the bound did not clear returns as itself — a
-		// cancellation or a device fault, either answered by the caller:
-		// the open refuses on the collected range for the fault, or with
-		// the context's own error for the cancellation.
-		return nil, rerr
+		// A read the bound did not clear holds the record unread — the
+		// cancellation's own error alone is returned, for it is the
+		// caller's, never a verdict over bytes the bound never returned,
+		// held or judged.
+		if isContextErr(rerr) {
+			return nil, rerr
+		}
+		rd.hold(asideUnread(h))
+		return nil, errHeldUnread
 	}
 	if int64(n) < h.BodySize() {
 		return nil, fmt.Errorf("%w: segment %d: the clone target at %d holds %d of its %d body bytes",
@@ -609,9 +659,10 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 	}
 	wg.Wait()
 
-	// Every worker's unreadable ranges merge into rd, in the dispatch's
-	// order, so the open's end check refuses on the whole phase's, the
-	// attach pass's among them.
+	// Every worker's unreadable ranges and held records merge into rd, in
+	// the dispatch's order, so the open's end check refuses on the whole
+	// phase's, the attach pass's among them, and the unread records the
+	// workers' body reads held reach the journal the open serves.
 	for _, srd := range workers {
 		if srd == nil {
 			// A segment the dispatch never started: its reader read
@@ -619,6 +670,7 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 			continue
 		}
 		rd.unread = append(rd.unread, srd.Unreadable()...)
+		rd.held = append(rd.held, srd.Held()...)
 	}
 
 	// A segment's refusal or the context's error answers the phase: nothing

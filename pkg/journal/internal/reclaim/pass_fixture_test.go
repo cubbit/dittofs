@@ -22,17 +22,24 @@ type passFixture struct {
 }
 
 // newPassFixture builds the fixture: a copy fixture whose core runs the pass,
-// with no tracer.
+// with no tracer. The core's retirement worker is held off, so the pass a
+// test drives is the only retirer: its own hand-over is what an in-run
+// assertion names, never a worker that claimed the source in the pass's
+// claim-free window.
 func newPassFixture(t *testing.T) *passFixture {
 	t.Helper()
-	return &passFixture{f: newCopyFixture(t)}
+	p := &passFixture{f: newCopyFixture(t)}
+	p.f.core.HoldRetirements()
+	return p
 }
 
 // newTracedPassFixture is newPassFixture over a core whose tracer is tracer,
 // for a test that reads the spans the core emits; nil traces nothing.
 func newTracedPassFixture(t *testing.T, tracer core.Tracer) *passFixture {
 	t.Helper()
-	return &passFixture{f: newCopyFixtureTraced(t, tracer)}
+	p := &passFixture{f: newCopyFixtureTraced(t, tracer)}
+	p.f.core.HoldRetirements()
+	return p
 }
 
 // repack runs the core's own pass over the listed segments, or every

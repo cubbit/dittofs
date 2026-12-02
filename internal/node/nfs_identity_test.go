@@ -57,8 +57,7 @@ func newIDNode(t *testing.T, seed func(d *identitytest.Directory)) *idNode {
 	}
 	h := nodetest.New(t, nodetest.InMemory(), nodetest.WithNew(node.NewWithDirectory(d.Dial, nil)))
 	p := sealer(t, h)
-	port := freePort(t)
-	putSettings(t, h, adapterRows("adapters.nfs", true, port))
+	putSettings(t, h, adapterRows("adapters.nfs", true, 0))
 	configure(t, h, storeA)
 	sh := createShare(t, h, "ids", storeA)
 	if _, err := h.Store().ControlPlane().SetGrant(t.Context(), entity.ShareGrant{Share: sh.ID, Principal: entity.Everyone, Access: entity.AccessReadWrite}, 0); err != nil {
@@ -67,7 +66,7 @@ func newIDNode(t *testing.T, seed func(d *identitytest.Directory)) *idNode {
 	started(t, h)
 	directoryRecord(t, h, p, d, "KORP")
 	n := &idNode{h: h, d: d, share: sh, root: entity.NewHandle(sh.ID, sh.Root),
-		addr: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)}
+		addr: nfsAt(t, h)}
 	// A new share squashes root; these rows lay out their files as root.
 	n.policy(t, func(p *entity.ExportPolicy) { p.Squash = entity.SquashNone })
 	return n

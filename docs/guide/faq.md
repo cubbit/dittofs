@@ -4,7 +4,7 @@ Short answers to common questions about DittoFS, and the list of its known
 limitations. If something does not work, see [Troubleshooting](troubleshooting.md).
 
 > **This version is a rebuild (v2), in progress.** It runs a node and its management
-> API, but serves no NFS or SMB yet and cannot create a share yet. Answers about the
+> API, but serves no NFS or SMB yet, so a share cannot be mounted. Answers about the
 > protocols describe the released server and say so.
 
 ## Table of Contents

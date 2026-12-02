@@ -22,7 +22,13 @@ type IdleSealer struct {
 	clock     core.Clock
 	threshold int64
 	admit     func() error // the read-only check; nil means writable (R89)
-	log       *slog.Logger
+	// unread names the segments still holding a record no read returned,
+	// which an idle seal must never seal — the seal marker would prove a
+	// record synced that no read did (RFC 28 section 3.3's tail rule).
+	// Nil seals as the sealer always did, the behaviour of a caller that
+	// holds no unread records.
+	unread func(core.SegmentID) bool
+	log    *slog.Logger
 
 	// decision: mu is a leaf lock over the worker's lifecycle flags alone,
 	// none of the six domains RFC 1 §8.2 names. It guards started and
@@ -52,7 +58,7 @@ type IdleSealer struct {
 // from construction: a stream that idled before the sealer existed counts as
 // just active from the moment it starts being watched, never as stale. It
 // does not start the goroutine — Start does, and Stop joins it.
-func NewIdleSealer(streams *Streams, clock core.Clock, threshold int64, admit func() error, log *slog.Logger) *IdleSealer {
+func NewIdleSealer(streams *Streams, clock core.Clock, threshold int64, admit func() error, unread func(core.SegmentID) bool, log *slog.Logger) *IdleSealer {
 	if streams == nil {
 		panic("segment: an idle sealer needs its streams")
 	}
@@ -72,6 +78,7 @@ func NewIdleSealer(streams *Streams, clock core.Clock, threshold int64, admit fu
 		streams:   streams,
 		clock:     clock,
 		threshold: threshold,
+		unread:    unread,
 		admit:     admit,
 		log:       log,
 		done:      make(chan struct{}),
@@ -198,6 +205,22 @@ func (w *IdleSealer) pass() time.Duration {
 				next = min(next, now+wait)
 			}
 			continue
+		}
+
+		// This stream's own active segment still holding an unread record
+		// never seals, however idle and however far past its catalogued
+		// point: the seal marker would prove the record synced that no read
+		// did, and the next open would report the crash as corruption. The
+		// guard reaches only the segment a seal could touch — the stream's
+		// open one — for it is the only segment whose options this pass
+		// holds; the check runs outside any stream lock, holding nothing
+		// the writer of the unread state could wait on. A record that reads
+		// between the check and the seal is sealed by the next pass, and
+		// the stream is re-read as the admit check below is.
+		if w.unread != nil {
+			if id, ok := s.OpenSegment(); ok && w.unread(id) {
+				continue
+			}
 		}
 
 		// decision: R89 — while the journal is read-only the idle seal

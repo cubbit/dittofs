@@ -30,13 +30,15 @@ import (
 //
 // decision: the rows of §2.3 reconcile, §2.4 applied and a bound field
 // declare the sections they write, standing in for the components that will
-// read them, since the node's own table holds no section at a share's or a
-// remote store's scope yet, and no restart-class key a node waits to restart
-// for: an adapter's port is rebuilt by its slot. Each such section is
-// declared by the component that reads it. The write path, the reconcile and
-// the applied count they test are the node's own whatever section a key is
-// in. A node's live key is its connection_limit. Declare none here once the
-// node's table holds a section of each scope and class these rows need.
+// read them, since the node's own table holds no section at a share's scope
+// yet, no bound key of a remote store that changes while the store holds
+// nothing (its bucket is a location key, refused unproven then), and no
+// restart-class key a node waits to restart for: an adapter's port is
+// rebuilt by its slot. Each such section is declared by the component that
+// reads it. The write path, the reconcile and the applied count they test
+// are the node's own whatever section a key is in. A node's live key is its
+// connection_limit. Declare none here once the node's table holds a section
+// of each scope and class these rows need.
 
 // standIns declares, on h's node, the sections the rows below write: gamma,
 // one live level per share; boots, a node's restart-class halt; tune, a
@@ -239,14 +241,18 @@ func TestWiredAppliedReadFromTheNodeThatRuns(t *testing.T) {
 // the field: a remote store's bound key, with a namespace naming the store,
 // is refused through the API and nothing is committed, while its live key
 // is written; the same bound key on a store no namespace names is written.
+// The node's own bound keys too, on a store created whole through the API:
+// its bucket is refused 409 unproven while no namespace names the store and
+// 409 bound_setting once one does, and that namespace's prefix 409
+// bound_setting, none committing anything.
 // Catches a bound field changed under content.
 func TestWiredBoundSettingRefusedWhileContentExists(t *testing.T) {
 	onBackends(t, func(t *testing.T, memory bool) {
 		w := newWiredThen(t, memory, nil, standIns)
 		for _, st := range [][16]byte{storeA, storeB} {
-			// A store is found by its endpoint, seeded through the store under
-			// the file's decision: no route writes one while the table
-			// declares no remote store section.
+			// A store is found by its endpoint, seeded through the store: the
+			// stand-in section's keys are judged on it, and the API's create
+			// would require every key of the node's own remote section.
 			e := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: st}, Key: "remote.endpoint", Value: []byte(`"https://store.invalid"`)}
 			if _, err := w.h.Store().ControlPlane().PutSetting(t.Context(), e, 0); err != nil {
 				t.Fatalf("seed a store's endpoint: %v", err)
@@ -270,6 +276,46 @@ func TestWiredBoundSettingRefusedWhileContentExists(t *testing.T) {
 		}
 		if r := w.putSetting(t, w.admin, at(storeB, "tune.floor"), "5"); r.status != http.StatusOK {
 			t.Errorf("PUT tune.floor of a store no namespace names: answered %d %s, want 200", r.status, r.body)
+		}
+
+		r = w.send(t, http.MethodPost, "/api/v1/stores", w.admin.token, map[string]any{"spec": apiv1.StoreSpec{
+			Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example"`), "remote.bucket": json.RawMessage(`"b"`)},
+			Credential: &apiv1.StoreCredential{Value: []byte(`{"access_key_id":"AKIDFAKE","secret_access_key":"a secret"}`)}}})
+		var made apiv1.Store
+		if r.status != http.StatusCreated || json.Unmarshal(r.body, &made) != nil {
+			t.Fatalf("POST /stores: answered %d %s, want 201", r.status, r.body)
+		}
+		store := "/api/v1/stores/" + made.ID
+		patchBucket := func(what string, status int, code apiv1.Code) {
+			t.Helper()
+			before := counters(t, w.h)
+			r := w.send(t, http.MethodPatch, store, w.admin.token, json.RawMessage(`{"spec":{"settings":{"remote.bucket":"other"}}}`),
+				"If-Match", w.send(t, http.MethodGet, store, w.admin.token, nil).header.Get("ETag"))
+			wantStatus(t, "PATCH remote.bucket of "+what, r, status, code)
+			if r.status == status && r.problem(t).Field != "remote.bucket" {
+				t.Errorf("PATCH remote.bucket of %s: refused naming %q, want remote.bucket", what, r.problem(t).Field)
+			}
+			if got := counters(t, w.h); got.Settings != before.Settings {
+				t.Errorf("settings counter after PATCH remote.bucket of %s: %d, want %d, nothing committed", what, got.Settings, before.Settings)
+			}
+		}
+		patchBucket("a store no namespace names", http.StatusConflict, "unproven")
+		r = w.send(t, http.MethodPost, "/api/v1/namespaces", w.admin.token,
+			json.RawMessage(`{"spec":{"store":"`+made.ID+`","settings":{"remote.prefix":"p/"}}}`), idemKey()...)
+		var ns apiv1.Namespace
+		if r.status != http.StatusCreated || json.Unmarshal(r.body, &ns) != nil {
+			t.Fatalf("POST /namespaces: answered %d %s, want 201", r.status, r.body)
+		}
+		patchBucket("a store a namespace names", http.StatusConflict, "bound_setting")
+		before = counters(t, w.h)
+		prefix := "/api/v1/namespaces/" + ns.ID + "/settings/remote.prefix"
+		r = w.putSetting(t, w.admin, prefix, `"other/"`)
+		wantStatus(t, "PUT remote.prefix of a namespace", r, http.StatusConflict, "bound_setting")
+		if r.status == http.StatusConflict && r.problem(t).Field != "remote.prefix" {
+			t.Errorf("PUT remote.prefix: refused naming %q, want remote.prefix", r.problem(t).Field)
+		}
+		if got := counters(t, w.h); got.Settings != before.Settings {
+			t.Errorf("settings counter after the refused prefix: %d, want %d, nothing committed", got.Settings, before.Settings)
 		}
 	})
 }

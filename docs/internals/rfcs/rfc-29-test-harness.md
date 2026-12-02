@@ -1575,7 +1575,7 @@ file, and `dt known import` converts the old lists once.
   reason: "NFSv4 silly rename: unlinking an open file renames it, so its link count stays 1"
   where: { nfs: ["4", "4.1"] } # optional: the matrix values, tiers, options or OS it applies to
   # intermittent: true        # optional: it fails on some runs only; a pass is reported, not failed
-  # message: "stub:"          # optional: it is known only while its message contains this
+  # message: "stub: <Call>"   # optional: it is known only while its message contains this
 - test: utimensat/09.t
   status: fail
   fix: wontfix
@@ -1737,11 +1737,15 @@ known-failure entry covers it too.
 **Failing for the right reason.** An entry may name `message:`, text the result's message must
 contain. A failure or skip whose message doesn't contain it is graded as if the entry weren't there
 (`new`, or `unexpected_skip`), and its reason says what the entry expects. A test listed while it
-fails on a stub, with `message: "stub:"`, turns the cell red as soon as it fails on anything else,
-so a known failure can't hide a second one. An entry without `message:` matches on the name alone,
-and a pass is judged on the name alone either way. The message is what the reader keeps: a Go test's
-whole output, its logs included and its subtests' left out; JUnit's `message` attribute; TRX's
-`ErrorInfo/Message`; TAP's failing lines. So pick text only the failure prints.
+fails on a stub, with `message: "stub: <Call>"` naming the call it stops at, turns the cell red as
+soon as it fails on anything else, another stub included, so a known failure can't hide a second
+one. A bare `"stub:"` would match every stub, so it names no failure. The message must also be
+the same on every run: a test whose goroutines can reach unwritten calls in either order reports
+them all, sorted, in one failure (`"stub: Hold, MarkOffloaded"`), never the first to arrive. An
+entry without `message:` matches on the name alone, and a pass is judged on the name alone either
+way. The message is what the reader keeps: a Go test's whole output, its logs included and its
+subtests' left out; JUnit's `message` attribute; TRX's `ErrorInfo/Message`; TAP's failing lines.
+So pick text only the failure prints.
 
 **Scenarios.** Each one that fails today gets a known-failure entry naming its issue. The suite is
 then green, a regression shows as a new failure, and a fix shows as an unexpected pass.

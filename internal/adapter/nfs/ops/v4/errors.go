@@ -44,9 +44,10 @@ var (
 
 // The refusals the filehandle and name operations answer that no service
 // error stands for: RESTOREFH with nothing saved (RFC 8881 section 18.27.3,
-// RFC 7530 section 16.29.4), and the names checkComponent refuses before
-// any call.
+// RFC 7530 section 16.29.4), the names checkComponent refuses before any
+// call, and a SECINFO_NO_NAME style that is none (RFC 8881 section 18.45.1).
 var (
+	errBadStyle  = errors.New("nfs4: a secinfo_style4 that is no style")
 	errNoSavedFH = errors.New("nfs4: no saved filehandle")
 	errEmptyName = errors.New("nfs4: an empty name")
 	errDotName   = errors.New(`nfs4: "." or ".." as a name`)
@@ -55,6 +56,12 @@ var (
 // nameOps are the operations whose only argument the service can refuse
 // ErrInvalid for is a name, so their ErrInvalid is NFS4ERR_BADNAME.
 var nameOps = []uint32{opLookup, opSecInfo}
+
+// symlinkLookups are the operations served here whose valid errors hold
+// NFS4ERR_SYMLINK for a current filehandle that is a symbolic link where a
+// directory is needed, at every minor version (RFC 8881 section 15.2, RFC
+// 7530 section 13.2).
+var symlinkLookups = []uint32{opLookup, opLookupp}
 
 // minor40 is NFSv4.0 alone.
 var minor40 = &core.Range{First: 0, Last: 0}
@@ -126,7 +133,8 @@ func compoundErrors() *core.ErrorTable {
 // as RFC 21 section 11.5's rows answer them; and, as any table's, ErrNotLast,
 // ErrTooManyPending and ErrCancelled, which never reach NFS (it parks and
 // holds nothing), and a failed logon at the fault, and a move elsewhere or the
-// adapter draining with no reply (RFC 21 section 11.5). A member that needs a
+// adapter draining with no reply; a ticket that ended after the call's header
+// verified NFS4ERR_ACCESS (RFC 21 section 11.5). A member that needs a
 // negotiation or a tree, which no NFSv4 operation here does, has a row of its
 // own at the fault, so the fault is no unmapped error.
 func memberErrors() *core.ErrorTable {
@@ -134,6 +142,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: core.ErrDecode, Status: core.Status(wire.NFS4ErrBadXDR)},
 		core.ErrorRow{Err: vfs.ErrNotFound, Status: core.Status(wire.NFS4ErrNoEnt)},
 		core.ErrorRow{Err: vfs.ErrNotDir, Status: core.Status(wire.NFS4ErrNotDir)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrNotDir, Symlink: true}, Ops: symlinkLookups, Status: core.Status(wire.NFS4ErrSymlink)},
 		core.ErrorRow{Err: vfs.ErrAccess, Status: core.Status(wire.NFS4ErrAccess)},
 		core.ErrorRow{Err: vfs.ErrStale, Status: core.Status(wire.NFS4ErrStale)},
 		// decision: ErrInvalid names no cause, so it is answered by
@@ -162,6 +171,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errNoSavedFH, Versions: minor40, Status: core.Status(wire.NFS4ErrRestoreFH)},
 		core.ErrorRow{Err: errEmptyName, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errDotName, Status: core.Status(wire.NFS4ErrBadName)},
+		core.ErrorRow{Err: errBadStyle, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: core.ErrNotSupported, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: core.ErrVersion, Status: core.Status(wire.NFS4ErrOpIllegal)},
 		core.ErrorRow{Err: errIllegal, Status: core.Status(wire.NFS4ErrOpIllegal)},
@@ -214,5 +224,14 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: core.ErrTooManyPending, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: core.ErrCancelled, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: vfs.ErrLogonFailure, Status: core.Status(wire.NFS4ErrServerFault)},
+		// decision: a ticket that ended after the call's header verified is
+		// NFS4ERR_ACCESS on the member that meets it, not NFS4ERR_DELAY: a
+		// member cannot reject an RPC whose earlier members ran, and a client
+		// told to retry resends the whole COMPOUND, running those members
+		// again, a REMOVE answering NFS4ERR_NOENT for work that was done. The
+		// application sees EACCES once, and the next call meets the expired
+		// context at unwrap and renews it (RFC 21 sections 10 and 11.5).
+		// Revisit if NFSv4's replay of a resent COMPOUND makes a retry safe.
+		core.ErrorRow{Err: core.ErrExpired, Status: core.Status(wire.NFS4ErrAccess)},
 	)
 }

@@ -160,7 +160,8 @@ func TestNewChainWithEncryption(t *testing.T) {
 // A configured transform that cannot be built fails the chain, which is never
 // built without it, although its decoder, built with empty settings, is fine;
 // so does one whose settings build another transform than its decoder, a
-// required name that is not registered, and a required compressor.
+// required name that is not registered or not configured, and a required
+// compressor.
 func TestNewChainRefusesTransformsThatCannotStart(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	boom := errors.New("factory fault")
@@ -196,9 +197,13 @@ func TestNewChainRefusesTransformsThatCannotStart(t *testing.T) {
 		c, lines, err := newChain(t, stages(), names("c", "r"), "c")
 		wantRefused(t, "c, r, require c", c, err, lines, "c", `"c"`, "compressor")
 	})
-	t.Run("registered require", func(t *testing.T) {
-		if c, _, err := newChain(t, stages(), names("e"), "e", "r"); err != nil || c == nil {
-			t.Errorf("NewChain(e, require e and r) = %v, %v, want a chain", c, err)
+	t.Run("unconfigured require", func(t *testing.T) {
+		c, lines, err := newChain(t, stages(), names("e"), "e", "r")
+		wantRefused(t, "e, require e and r", c, err, lines, "r", `"r"`, "not configured")
+	})
+	t.Run("configured require", func(t *testing.T) {
+		if c, _, err := newChain(t, stages(), names("e", "r"), "e", "r"); err != nil || c == nil {
+			t.Errorf("NewChain(e, r, require e and r) = %v, %v, want a chain", c, err)
 		}
 	})
 }

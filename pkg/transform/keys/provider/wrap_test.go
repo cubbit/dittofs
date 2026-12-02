@@ -63,7 +63,7 @@ func newProvider(t *testing.T, rnd io.Reader) (*Provider, *keystest.Records, str
 
 	path, id, _ := keyFile(t)
 	records := keystest.NewRecords()
-	p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{Records: records, Rand: rnd})
+	p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rnd})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestStoredWrapVector(t *testing.T) {
 	nonce, ns, keyID, key := span(0xA0, 0xAC), span(0x30, 0x40), string(span(0x40, 0x50)), span(0x50, 0x70)
 
 	rnd := bytes.NewReader(nonce)
-	p, err := build(masterKeyID, span(0x00, 0x20), Deps{Records: keystest.NewRecords(), Rand: rnd})
+	p, err := build(masterKeyID, span(0x00, 0x20), Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rnd})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestWrapCountStopsAtTwoToTheThirtyTwo(t *testing.T) {
 	p, records, _ := newProvider(t, rnd)
 	ctx := context.Background()
 
-	if ok, err := records.RaiseWrapCount(ctx, p.kf.masterKeyID[:], 1<<32-2, 1<<32); !ok || err != nil {
+	if ok, err := records.RaiseWrapCount(ctx, p.kf.masterKeyFP[:], 1<<32-2, 1<<32); !ok || err != nil {
 		t.Fatalf("raise the count to 2³² − 2 = %v, %v; want true, nil", ok, err)
 	}
 
@@ -316,13 +316,13 @@ func TestNewRefuses(t *testing.T) {
 		{"a retired storage key's bytes", valid, []StorageKey{{ID: otherID, Fingerprint: otherFP}, {ID: "retired", Fingerprint: fp}}, isStorage},
 		{"the master key's ID with a zero fingerprint", valid, []StorageKey{{ID: id}}, isStorage},
 	} {
-		deps := Deps{Records: keystest.NewRecords(), Rand: rand.Reader, StorageKeys: tc.storage}
+		deps := Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader, StorageKeys: tc.storage}
 		if p, err := New(context.Background(), tc.cfg, deps); !tc.want(err) {
 			t.Errorf("New with %s = %v, %v; want its refusal", tc.name, p, err)
 		}
 	}
 
-	deps := Deps{Records: keystest.NewRecords(), Rand: rand.Reader, StorageKeys: []StorageKey{{ID: otherID, Fingerprint: otherFP}, {ID: "unread"}}}
+	deps := Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader, StorageKeys: []StorageKey{{ID: otherID, Fingerprint: otherFP}, {ID: "unread"}}}
 	if _, err := New(context.Background(), valid, deps); err != nil {
 		t.Errorf("New beside storage keys that differ by ID and bytes = %v, want nil", err)
 	}
@@ -380,7 +380,7 @@ func TestStoredWrapRefusals(t *testing.T) {
 
 	var masterKeyID [16]byte
 	copy(masterKeyID[:], id)
-	p, err := build(masterKeyID, make([]byte, 32), Deps{Records: keystest.NewRecords(), Rand: rand.Reader})
+	p, err := build(masterKeyID, make([]byte, 32), Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,4 +413,42 @@ func FuzzStoredWrap(f *testing.F) {
 			t.Fatalf("parse then encode of %x gave %x", b, again)
 		}
 	})
+}
+
+// The wrap count belongs to the master key's bytes, whatever ID a key file
+// records: key creation under either of two files holding one key adds to one
+// count, and either is refused once that count is spent.
+func TestWrapCountFollowsTheKeyBytes(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	path, id, master := keyFile(t)
+	otherID := uuid.NewString()
+	records := keystest.NewRecords()
+	var providers []*Provider
+	for _, f := range []struct{ path, id string }{{path, id}, {relabel(t, path, otherID), otherID}} {
+		mk, err := parseMasterKeyID(f.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		escrow := Escrow{MasterKeyID: f.id, Fingerprint: fingerprint(master), Proof: escrowProof(master, mk, passphrase)}
+		p := newOver(t, Config{KeyFile: f.path, Passphrase: passphrase, Escrowed: []Escrow{escrow}}, records)
+		if err := p.CreateKeys(ctx, entity.NewNamespaceID(), true); err != nil {
+			t.Fatalf("CreateKeys under the key file recording ID %s: %v", f.id, err)
+		}
+		providers = append(providers, p)
+	}
+
+	fp := fingerprint(master)
+	if got, want := wrapCount(t, records, fp[:]), uint64(2*len(encryptingKinds)); got != want {
+		t.Errorf("wrap count of the key after one creation under each key file = %d, want %d", got, want)
+	}
+	if ok, err := records.RaiseWrapCount(ctx, fp[:], 1<<32-uint64(2*len(encryptingKinds)), 1<<32); !ok || err != nil {
+		t.Fatalf("spend the rest of the key's count = %v, %v; want true, nil", ok, err)
+	}
+	for i, p := range providers {
+		if err := p.CreateKeys(ctx, entity.NewNamespaceID(), true); !errors.Is(err, keys.ErrWrapLimit) {
+			t.Errorf("CreateKeys under key file %d once the key's count is spent = %v, want keys.ErrWrapLimit", i, err)
+		}
+	}
 }

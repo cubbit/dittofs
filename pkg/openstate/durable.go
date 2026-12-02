@@ -614,7 +614,7 @@ func (t *Table) reinstateLease(e *entry, o *open, s ShardID, l *entity.Lease, ou
 		}
 	}
 	k := kindOf(l.State)
-	ref, err := t.mintUnder(e, o.Client, o.sessioned(), s, StateGrant, func(StateRef) error {
+	ref, err := t.mintUnder(e, o.Client, entity.Principal{}, o.sessioned(), s, StateGrant, func(StateRef) error {
 		if k == GrantNone {
 			return nil
 		}

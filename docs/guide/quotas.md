@@ -7,7 +7,7 @@ or when the share itself must stay under a size.
 You manage quotas on a running node with `dfsctl quota` (or the management API). No
 config file key sets them.
 
-> **On this version:** this build serves no file protocol and cannot create a share yet
+> **On this version:** this build serves no file protocol yet
 > (see [Getting Started](getting-started.md#5-stores-and-namespaces)). The commands below
 > are the ones to use once a share exists; the refusals of bad values in
 > [Values dfsctl refuses](#values-dfsctl-refuses) run today.

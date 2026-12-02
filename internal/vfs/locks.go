@@ -29,7 +29,8 @@ import (
 // access the open was not granted.
 
 // Lock takes every range of r, or none, for r's owner on the file ref
-// names, and answers the lock state's reference. A conflict is ErrLocked
+// names, or with r.StateOwner for the owner of the lock state ref names, and
+// answers the lock state's reference. A conflict is ErrLocked
 // naming the holder; a single range asked to wait by callback is recorded
 // and answered ErrBlocked. A lock refused before it reaches open state, at
 // admission or reading the file, drops the record of a client whose record
@@ -42,6 +43,7 @@ func (fs *Filesystem) Lock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, r v
 	defer done()
 	a, key, unlock, release, err := fs.lockable(ctx, c, ref, vfs.OpLock)
 	if err != nil {
+		err = fs.owed(ctx, c, nil, ref, vfs.LockOwner{}, r.Seqs, err)
 		if c.Client != 0 {
 			fs.clients.Idle(ctx, c.Client) // a notice client's first lock refused here leaves no record, as one open state refuses
 		}
@@ -50,7 +52,7 @@ func (fs *Filesystem) Lock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, r v
 	defer release()
 	defer unlock()
 	res, err := fs.lockState.Lock(ctx, a.who(), key, openstate.LockReq{
-		Owner: r.Owner, Open: ref, Ranges: r.Ranges, Wait: r.Wait, Seqs: r.Seqs, Reclaim: r.Reclaim, Replay: r.Replay,
+		Owner: r.Owner, StateOwner: r.StateOwner, Open: ref, Ranges: r.Ranges, Wait: r.Wait, Seqs: r.Seqs, Reclaim: r.Reclaim, Replay: r.Replay,
 	})
 	if err == nil && res.Waiting {
 		return vfs.StateRef{}, vfs.ErrBlocked
@@ -95,10 +97,11 @@ func (fs *Filesystem) TestLock(ctx context.Context, c vfs.Call, ref vfs.OpenRef,
 	return l, openErr(err)
 }
 
-// Unlock releases o's rs in order on the file ref names, and answers the
-// lock state's new sequence. The waiters it frees are served under the
-// admission lock it holds.
-func (fs *Filesystem) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o vfs.LockOwner, rs []vfs.ByteRange, q vfs.Seqs, replay *vfs.LockSequence) (uint32, error) {
+// Unlock releases o's rs in order on the file ref names, a nil o's being
+// the owner of the lock state ref names, and answers the lock state's new
+// sequence. The waiters it frees are served under the admission lock it
+// holds.
+func (fs *Filesystem) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o *vfs.LockOwner, rs []vfs.ByteRange, q vfs.Seqs, replay *vfs.LockSequence) (uint32, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return 0, err
@@ -106,7 +109,7 @@ func (fs *Filesystem) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 	defer done()
 	a, key, unlock, release, err := fs.lockable(ctx, c, ref, vfs.OpUnlock)
 	if err != nil {
-		return 0, err
+		return 0, fs.owed(ctx, c, nil, ref, vfs.LockOwner{}, q, err)
 	}
 	defer release()
 	defer unlock()
@@ -116,7 +119,8 @@ func (fs *Filesystem) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 
 // lockable admits a lock call for op through ref, takes the file's
 // admission lock and reads the file, answering it as open state keys it. A
-// directory holds no byte-range locks: ErrIsDir.
+// directory holds no byte-range locks: ErrIsDir; nor does a file that holds
+// no content, whose lock or test is refused ErrInvalid; each a TypeError.
 // Under no open, a lock or a test is decided as read data, or for the file's
 // owner as its share access alone; a cancel or an unlock decides nothing.
 //
@@ -153,8 +157,8 @@ func (fs *Filesystem) lockable(ctx context.Context, c vfs.Call, ref vfs.OpenRef,
 	if err != nil {
 		return fail(storeErr(err))
 	}
-	if f.IsDir() {
-		return fail(vfs.ErrIsDir)
+	if err := content(f); err != nil && (f.IsDir() || !releases) {
+		return fail(err)
 	}
 	if ref.Kind == openstate.RefAnonymous && (op == vfs.OpLock || op == vfs.OpTestLock) {
 		// The owner asks only what every caller is granted, so its decision

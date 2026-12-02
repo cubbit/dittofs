@@ -475,11 +475,13 @@ $ dfsctl setting unset installation api.session_lifetime   # back to the default
 
 `APPLIED` counts the nodes that have applied the value so far. A scope is
 `installation`, `node:<id>`, `namespace:<id>`, `store:<id>` or `share:<name>`, but
-every setting today exists at `installation` only, and a write at another scope is
-refused. A `get` of a key that has no value at that scope answers `404 not_found`; it does not
+most settings today exist at `installation` only, and a write at another scope is
+refused. The exceptions are a remote store's and a namespace's keys
+([Remote stores](#remote-stores)), an adapter's `port` and `enabled`, which a node
+may override, and a node's `connection_limit`. A `get` of a key that has no value at that scope answers `404 not_found`; it does not
 print the default.
 
-These settings exist today, all at the `installation` scope only:
+These settings exist today at the `installation` scope:
 
 | Section | Keys | Who may write |
 | --- | --- | --- |
@@ -488,14 +490,15 @@ These settings exist today, all at the `installation` scope only:
 | `identity` | `id_range`, `ntlm`, `netbios_name`, `keytab`, `directory_stale_grace`, `nfs4_domain` | `operator`; `ntlm` and `keytab` `admin` only |
 | `identity.directory` | the directory record; see [Identity](identity.md) | `admin` |
 
-> **Not available yet on this version:** settings for the NFS and SMB adapters,
-> remote stores and namespaces. Any other key is refused with `unknown_key`, so
-> `dfsctl adapter set`, `dfsctl store create` and `dfsctl namespace create` fail:
->
-> ```console
-> $ dfsctl adapter set nfs --enabled
-> Error: dfsctl adapter set: writing adapter nfs: 400 unknown_key: Bad Request: refused by the settings table: unknown key (field adapters.nfs.enabled)
-> ```
+The NFS and SMB adapters' settings (`adapters.nfs.*`, `adapters.smb.*`) are taken
+too, through `dfsctl adapter set`, though the adapters answer no file operation on
+this version. A set of a key the node does not declare is refused with `unknown_key`, which names
+the closest key of its section, when that section exists:
+
+```console
+$ dfsctl adapter set nfs --setting prot=12049
+Error: dfsctl adapter set: writing adapter nfs: 400 unknown_key: Bad Request: refused by the settings table: unknown key; did you mean adapters.nfs.port? (field adapters.nfs.prot)
+```
 
 ### Remote stores
 
@@ -503,10 +506,10 @@ A remote store is an S3 bucket, on Amazon S3 or a service compatible with it, th
 DittoFS keeps file data in. A store's settings say where the bucket is and how to
 reach it; each namespace on the store adds the prefix its objects live under.
 
-> **Not available yet on this version:** the node's settings table does not carry
-> these keys, so `dfsctl store create` and `dfsctl namespace create` are refused
-> with `unknown_key`, as the note above shows. This section describes the keys and
-> the credential as the node takes them once it does.
+> **Not available yet on this version:** the node takes these keys and judges
+> them, but it does not read or write the bucket yet. A store's credential is set
+> at its create only: `dfsctl store set-credential` is refused with `unproven`
+> until the node can check the new credential against the bucket.
 
 #### Remote store keys
 

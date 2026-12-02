@@ -104,10 +104,10 @@ func Reordered(seed uint64) CrashOption {
 }
 
 // Crash simulates a power loss: it closes every open file, puts every file
-// back to its durable image, and undoes every Create, Rename and Remove made
-// since the last SyncDir or lost by a failed one. The files it keeps, and the
-// only ones Torn and Reordered pick writes from, are those of the durable
-// directory. With no option, every unsynced write is lost. After
+// back to its durable image, ends every file's stale reads, and undoes every
+// Create, Rename and Remove made since the last SyncDir or lost by a failed
+// one. The files it keeps, and the only ones Torn and Reordered pick writes
+// from, are those of the durable directory. With no option, every unsynced write is lost. After
 // it returns, every call on a file opened before it fails with an error
 // matching fs.ErrClosed, and the seam serves the directory as the crash left
 // it. A Crash refused for its options returns an error and changes nothing.
@@ -254,10 +254,14 @@ func (s *Seam) Crash(opts ...CrashOption) error {
 		return err
 	}
 
+	// The page cache goes with the power, so no file keeps the stale reads a
+	// failure set: a file a remove had taken out of every name, which
+	// FreshReads cannot reach, comes back serving what it holds.
 	s.names, s.dirSnap = survivors, nil
 	for _, n := range survivors {
 		n.undo = nil
 		n.dropSnap()
+		n.stale = false
 	}
 
 	return s.emptyStash()

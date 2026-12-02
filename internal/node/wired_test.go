@@ -15,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -132,9 +133,9 @@ func (w *wired) shareIDs(t *testing.T) []string {
 	return ids
 }
 
-// namespaceOn writes a namespace on store through the store, as the
-// installation's namespaces are seeded while the node's settings table
-// declares no namespace section, and the API refuses their create.
+// namespaceOn writes a namespace on store through the store, with no
+// setting at its scope, which the API's create would refuse for the prefix
+// the node's settings table requires of a namespace.
 func namespaceOn(t *testing.T, h *nodetest.Harness, store [16]byte) entity.NamespaceID {
 	t.Helper()
 	ns := entity.Namespace{ID: entity.NewNamespaceID(), Store: store}
@@ -142,6 +143,23 @@ func namespaceOn(t *testing.T, h *nodetest.Harness, store [16]byte) entity.Names
 		t.Fatalf("put a namespace: %v", err)
 	}
 	return ns.ID
+}
+
+// wholeStore seals a credential for store and returns the rows that make
+// the store whole: every key the remote store's section requires, its
+// endpoint, its bucket and the reference to that credential. The caller
+// writes them.
+func wholeStore(t *testing.T, h *nodetest.Harness, store [16]byte) []entity.Setting {
+	t.Helper()
+	scope := entity.SettingScope{Kind: entity.ScopeRemote, ID: store}
+	cred := entity.SecretRef(uuid.New())
+	seal(t, h, sealer(t, h), secrets.Storage, entity.SecretRemoteCredential,
+		entity.SecretOwner{Scope: scope, Key: "remote.credential"}, cred, []byte("sealed"))
+	return []entity.Setting{
+		{Scope: scope, Key: "remote.endpoint", Value: []byte(`"https://store.invalid"`)},
+		{Scope: scope, Key: "remote.bucket", Value: []byte(`"b"`)},
+		{Scope: scope, Key: "remote.credential", Value: []byte(refJSON(cred))},
+	}
 }
 
 // exportPolicy is a share's export policy the API accepts.

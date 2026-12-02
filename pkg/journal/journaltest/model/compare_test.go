@@ -430,3 +430,39 @@ func TestCompareReadsAToEndMarkerInOneForm(t *testing.T) {
 	}}
 	diverged(t, m.Compare(t.Context(), shareB, misplaced))
 }
+
+// DirtyFiles may still list a file whose held bytes are all gone while a write
+// it superseded is retained: the journal lifts that content on its durability
+// worker's pass after the superseding write is durable, which no call waits
+// for. A file no write superseded has nothing retained to list it by.
+func TestCompareDirtyFilesAllowsRetainedContent(t *testing.T) {
+	cases := []struct {
+		name   string
+		writes int
+		accept bool
+	}{
+		{"overwritten then truncated", 2, true},
+		{"written once then truncated", 1, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, j := New(), New()
+			for _, x := range []*Model{m, j} {
+				for i := range c.writes {
+					ok(t, x.WriteAt(shareA, fid(1), 0, fill('A'+byte(i), 4), 1, ver(uint64(i+1)), nil))
+				}
+				ok(t, x.Truncate(shareA, fid(1), 0, ver(uint64(c.writes+1)), nil))
+			}
+			h := modelView{j, shareA}
+			stale := planted{modelView: h, dirty: func() iter.Seq2[journal.FileID, time.Time] {
+				return func(yield func(journal.FileID, time.Time) bool) { yield(fid(1), time.Time{}) }
+			}}
+			err := m.Compare(t.Context(), shareA, stale)
+			if c.accept {
+				ok(t, err)
+				return
+			}
+			diverged(t, err)
+		})
+	}
+}

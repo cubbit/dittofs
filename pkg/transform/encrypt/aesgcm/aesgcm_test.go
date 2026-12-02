@@ -454,3 +454,40 @@ func TestChainID(t *testing.T) {
 		t.Errorf("chain ID = %x, want the vector's %x", got, v.ID)
 	}
 }
+
+// kept is Memory that keeps every key its Get hands out and passes it on.
+type kept struct {
+	*keystest.Memory
+	served [][]byte
+}
+
+func (k *kept) Get(ctx context.Context, id keys.MaterialID) ([]byte, error) {
+	b, err := k.Memory.Get(ctx, id)
+	k.served = append(k.served, b)
+	return b, err
+}
+
+// TestKeyCopyIsCleared: Encode and Decode each clear the key Get handed them
+// before returning. A transform that leaves the copy standing fails here.
+func TestKeyCopyIsCleared(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	k := &kept{Memory: keystest.NewMemory()}
+	pin := k.Give(testNS, keys.KindDataKey, "d", bytes.Repeat([]byte{8}, 32))
+	tr := build(t, k)
+	enc, err := tr.Encode(t.Context(), testNS, []keys.MaterialID{pin}, nil, [32]byte{}, []byte("plain"))
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if _, err := tr.Decode(t.Context(), testNS, nil, [32]byte{}, enc.Body, testMax, k); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if len(k.served) != 2 {
+		t.Fatalf("Get served %d keys, want 2: one to Encode, one to Decode", len(k.served))
+	}
+	for i, b := range k.served {
+		if !bytes.Equal(b, make([]byte, 32)) {
+			t.Errorf("key %d served to the transform = %x after it returned, want all zero", i, b)
+		}
+	}
+}

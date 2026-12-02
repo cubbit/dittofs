@@ -78,7 +78,7 @@ func statsFrom(c datapath.Stats) Stats {
 		HeadroomBytes: c.HeadroomBytes, RepackReserveBytes: c.RepackReserveBytes,
 		UnreclaimedEndedBytes: c.UnreclaimedEndedBytes,
 		PinnedSegments:        c.PinnedSegments, OpenDescriptors: c.OpenDescriptors, DescriptorLimit: c.DescriptorLimit,
-		DamagedSegments: c.DamagedSegments,
+		DamagedSegments: c.DamagedSegments, SuspectSegments: c.SuspectSegments,
 		SyncDuration: Histogram{
 			Bounds: c.SyncDuration.Bounds, Counts: c.SyncDuration.Counts, Sum: c.SyncDuration.Sum,
 		},
@@ -120,11 +120,12 @@ func statsFrom(c datapath.Stats) Stats {
 // Every map and slice in a Stats belongs to the caller: Stats returns copies
 // and never keeps them.
 //
-// decision: Stats carries no SuspectSegments, and
-// Counters no descriptor_overruns or descriptor_open_failures, though RFC 1
-// sections 3.7 and 3.9 list them: nothing maintains a source for any of them
-// yet. A zero would claim nothing is suspect, so each is left out
-// until its source lands, which overturns this for that field.
+// decision: Counters carries no descriptor_overruns or
+// descriptor_open_failures, though RFC 1 section 3.9 lists them: nothing
+// maintains a source for either yet. A zero would claim none ever happened,
+// so each is left out until its source lands, which overturns this for that
+// field. SuspectSegments is served, from the unread set's maintained count of
+// segments holding a record no read returned.
 type Stats struct {
 	// MaxBytes is the configured capacity. Kind: gauge.
 	MaxBytes int64
