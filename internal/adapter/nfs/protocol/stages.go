@@ -126,20 +126,20 @@ func (s *stage) Encode(h core.Header, st core.Status, out *resources.Buf) error 
 		return fmt.Errorf("nfs: a header of another protocol")
 	}
 	c := hd.call()
-	xid, layer := c.XID(), uint32(st)&(1<<30-1)
-	switch uint32(st) >> 30 {
-	case wire.StatusProgram >> 30:
+	xid, layer := c.XID(), uint32(st)&wire.StatusCodeMask
+	switch wire.StatusLayer(uint32(st)) {
+	case wire.StatusProgram:
 		out.B = wire.AppendAccepted(out.B, xid, wire.AcceptSuccess)
 		out.B = wire.AppendStatusOf(out.B, c, argsOf(hd, gh), layer)
-	case wire.StatusAccept >> 30:
+	case wire.StatusAccept:
 		if layer == wire.AcceptProgMismatch {
 			out.B = wire.AppendProgMismatch(out.B, xid, uint32(s.served.low[c.Program()]), uint32(s.served.high[c.Program()]))
 			return nil
 		}
 		out.B = wire.AppendAccepted(out.B, xid, layer)
-	case wire.StatusMismatch >> 30:
+	case wire.StatusMismatch:
 		out.B = wire.AppendDenied(out.B, xid, true, 0)
-	case wire.StatusAuth >> 30:
+	case wire.StatusAuth:
 		out.B = wire.AppendDenied(out.B, xid, false, layer)
 	}
 	return nil
@@ -149,7 +149,7 @@ func (s *stage) Encode(h core.Header, st core.Status, out *resources.Buf) error 
 // carries: every other accept state and every rejected reply ends at its
 // header (RFC 5531 section 9).
 func (s *stage) HasResult(st core.Status) bool {
-	return uint32(st)>>30 == wire.StatusProgram>>30
+	return wire.StatusLayer(uint32(st)) == wire.StatusProgram
 }
 
 // Chain does nothing: an RPC record holds one message.
@@ -218,7 +218,7 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 	if s.dgram && !s.served.has(c.Program()) {
 		return nil, nil, errNotServed
 	}
-	if c.RPCVersion() != 2 {
+	if c.RPCVersion() != wire.RPCVersion {
 		return nil, nil, errRPCMismatch
 	}
 
@@ -371,7 +371,7 @@ func (s *stage) sequence(r *core.Request, st *State, h core.Header) {
 // service call still reads its Identity.
 type callRequest struct {
 	req  core.Request
-	gids [16]uint32
+	gids [wire.MaxAuthSysGroups]uint32
 }
 
 // compoundRequest is a COMPOUND's request, its state and the group list its
@@ -379,7 +379,7 @@ type callRequest struct {
 type compoundRequest struct {
 	req   core.Request
 	state State
-	gids  [16]uint32
+	gids  [wire.MaxAuthSysGroups]uint32
 }
 
 // build sets r's Call and Protocol from the decoded credential, or the
@@ -388,7 +388,7 @@ type compoundRequest struct {
 // request, from its context, by gss.Identity (RFC 20 section 4.4).
 func (s *stage) build(
 	r *core.Request,
-	gids *[16]uint32,
+	gids *[wire.MaxAuthSysGroups]uint32,
 	flavour uint32,
 	sys *wire.AuthSysParms,
 	c wire.Call,

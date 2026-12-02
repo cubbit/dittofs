@@ -230,13 +230,13 @@ HTHOnU2J24V2InufG7y7XmkM11H_vzyv
 
 ```console
 $ dfsctl store create --setting remote.endpoint=https://s3.example.com
-Error: dfsctl store create: 400 required: Bad Request: refused by the settings table: required and has no value (field remote.endpoint)
+Error: dfsctl store create: 400 required: Bad Request: refused by the settings table: required and has no value (field remote.credential)
 ```
 
 A store's create must state every required key: `remote.endpoint`, `remote.bucket`
 and the credential, as `--credential-file`. A namespace's must state
-`remote.prefix`. The refusal names the first key the node judged, which is not
-always the missing one, so check all of them. See
+`remote.prefix`. The refusal names a missing key, the first of several, so
+state it and run the command again. See
 [Configuration: Remote stores](configuration.md#remote-stores).
 
 ### A setting's key is not known

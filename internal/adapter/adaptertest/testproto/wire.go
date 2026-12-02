@@ -60,7 +60,8 @@
 //	Upgrade   mode (1 byte): 0 succeeds, 1 answers not supported, 2 answers no reply
 //	Compound  count (4 bytes), tag length (4), the tag, then per member: operation (4), length (4), arguments
 //
-// Every other operation has none. A Cancel names its target by carrying the
+// Every other operation has none. A Refuse has none and is never served: its
+// header is refused as it decodes. A Cancel names its target by carrying the
 // target's message ID as its own. A reply's arguments are its body; a Park's
 // is its name; a compound's reply body is its status (4 bytes), its tag's
 // length (4), the tag and its count of results (4), then per result:
@@ -132,6 +133,9 @@ const (
 	// OpUpgrade: NeedsNothing; its header's Decode asks Conn.StartTLS; its
 	// answer is Msg.Mode's
 	OpUpgrade
+	// OpRefuse: never routed; its header's Decode returns it with ErrRefused,
+	// a typed refusal the stages' table has a row for
+	OpRefuse
 )
 
 // ErrFragmentedReply is a reply whose record mark says more fragments follow:
@@ -330,6 +334,11 @@ type headerCodec struct {
 // echo and count it too; under a session, Unwrap reads it once they are.
 func (c headerCodec) Decode(rec *resources.Buf, off int) (core.Header, error) {
 	h, err := headerAt(rec.B, off)
+	if err == nil && h.Op() == OpRefuse {
+		// A header that decoded whole and is refused for its shape, with an
+		// error of the protocol's own that its stages' table names.
+		return h, ErrRefused
+	}
 	if err == nil && h.Op() == OpUpgrade && c.up != nil && c.c != nil {
 		// The header stage asks for TLS here, as a protocol's does: core
 		// performs it after the reply, once the call has succeeded.

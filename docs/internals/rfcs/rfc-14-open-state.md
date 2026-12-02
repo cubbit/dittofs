@@ -2179,6 +2179,15 @@ budget at each primary it reaches, and a new primary starts every count at zero.
 > pool so one client cannot spend another's share. Make them settings if a
 > measured client is refused below them.
 
+> decision: a client whose recovery is by notice, as an NLM host is, holds at
+> most 256 opens at each primary, below the 16,384 every other client may. Its
+> opens have no lease: each lasts until the client closes it or a restart
+> notice ends the record, so nothing reclaims one a host forgets. 256 is the
+> most files an MS-DOS machine opens at once, and the hosts that send share
+> reservations open files for DOS and Windows programs. An open past it is
+> refused `ErrDelay` (`DelayResources`) as the other caps are. Raise it, or
+> make it a setting, if a host is seen refused below it.
+
 ## 6. A deny mode is checked at open
 
 **The check is two-way.** Every open states two masks: the access it wants

@@ -22,6 +22,22 @@ const (
 	ProcCompound uint32 = 1
 )
 
+// The procedures whose results open with a status, which AppendStatus writes:
+// MOUNT's MNT (RFC 1813 Appendix I); NLM version 4's TEST through GRANTED and
+// SHARE through NM_LOCK (RFC 1813 section 6.2); and NSM's SM_STAT and SM_MON.
+// SM_NOTIFY is the call a restarted host's status monitor makes (X/Open
+// XNFS's status monitor protocol).
+const (
+	ProcMountMnt   uint32 = 1
+	ProcNLMTest    uint32 = 1
+	ProcNLMGranted uint32 = 5
+	ProcNLMShare   uint32 = 20
+	ProcNLMNMLock  uint32 = 22
+	ProcNSMStat    uint32 = 1
+	ProcNSMMon     uint32 = 2
+	ProcNSMNotify  uint32 = 6
+)
+
 // The nfsstat3 values, every status an NFSv3 procedure's result begins with
 // (RFC 1813 section 2.6).
 const (
@@ -77,15 +93,19 @@ const (
 const (
 	NFS4ErrPerm              uint32 = 1     // NFS4ERR_PERM
 	NFS4ErrNoEnt             uint32 = 2     // NFS4ERR_NOENT
+	NFS4ErrIO                uint32 = 5     // NFS4ERR_IO
 	NFS4ErrAccess            uint32 = 13    // NFS4ERR_ACCESS
 	NFS4ErrNotDir            uint32 = 20    // NFS4ERR_NOTDIR
+	NFS4ErrIsDir             uint32 = 21    // NFS4ERR_ISDIR
 	NFS4ErrInval             uint32 = 22    // NFS4ERR_INVAL
+	NFS4ErrFBig              uint32 = 27    // NFS4ERR_FBIG
 	NFS4ErrNameTooLong       uint32 = 63    // NFS4ERR_NAMETOOLONG
 	NFS4ErrStale             uint32 = 70    // NFS4ERR_STALE
 	NFS4ErrNotSupp           uint32 = 10004 // NFS4ERR_NOTSUPP
 	NFS4ErrTooSmall          uint32 = 10005 // NFS4ERR_TOOSMALL
 	NFS4ErrServerFault       uint32 = 10006 // NFS4ERR_SERVERFAULT
 	NFS4ErrDelay             uint32 = 10008 // NFS4ERR_DELAY
+	NFS4ErrSame              uint32 = 10009 // NFS4ERR_SAME
 	NFS4ErrWrongSec          uint32 = 10016 // NFS4ERR_WRONGSEC
 	NFS4ErrClientIDInUse     uint32 = 10017 // NFS4ERR_CLID_INUSE
 	NFS4ErrResource          uint32 = 10018 // NFS4ERR_RESOURCE
@@ -93,10 +113,13 @@ const (
 	NFS4ErrNoFileHandle      uint32 = 10020 // NFS4ERR_NOFILEHANDLE
 	NFS4ErrMinorVersMismatch uint32 = 10021 // NFS4ERR_MINOR_VERS_MISMATCH
 	NFS4ErrStaleClientID     uint32 = 10022 // NFS4ERR_STALE_CLIENTID
+	NFS4ErrBadStateid        uint32 = 10025 // NFS4ERR_BAD_STATEID
 	NFS4ErrNotSame           uint32 = 10027 // NFS4ERR_NOT_SAME
 	NFS4ErrSymlink           uint32 = 10029 // NFS4ERR_SYMLINK
 	NFS4ErrRestoreFH         uint32 = 10030 // NFS4ERR_RESTOREFH
+	NFS4ErrAttrNotSupp       uint32 = 10032 // NFS4ERR_ATTRNOTSUPP
 	NFS4ErrBadXDR            uint32 = 10036 // NFS4ERR_BADXDR
+	NFS4ErrBadOwner          uint32 = 10039 // NFS4ERR_BADOWNER
 	NFS4ErrBadName           uint32 = 10041 // NFS4ERR_BADNAME
 	NFS4ErrOpIllegal         uint32 = 10044 // NFS4ERR_OP_ILLEGAL
 	NFS4ErrBadSession        uint32 = 10052 // NFS4ERR_BADSESSION
@@ -111,6 +134,7 @@ const (
 	NFS4ErrClientIDBusy      uint32 = 10074 // NFS4ERR_CLIENTID_BUSY
 	NFS4ErrSeqFalseRetry     uint32 = 10076 // NFS4ERR_SEQ_FALSE_RETRY
 	NFS4ErrEncrAlgUnsupp     uint32 = 10079 // NFS4ERR_ENCR_ALG_UNSUPP
+	NFS4ErrWrongType         uint32 = 10083 // NFS4ERR_WRONG_TYPE
 )
 
 // The message types, reply states, accept states, reject states, auth stats
@@ -146,7 +170,8 @@ const (
 	// security flavour it refuses (RFC 5531 section 9).
 	AuthTooWeak uint32 = 5
 
-	rpcVersion uint32 = 2 // the only RPC version
+	// RPCVersion is rpcvers, the only RPC version (RFC 5531 section 9).
+	RPCVersion uint32 = 2
 
 	// AuthNone is AUTH_NONE, the verifier's flavour and the anonymous credential's.
 	AuthNone uint32 = 0
@@ -173,11 +198,21 @@ const (
 // the low bits. No program's status reaches bit 30: nfsstat3, nfsstat4,
 // mountstat3 and NLM's and NSM's codes all lie below 2^16.
 //
+// statusShift is where the layer's bits begin, and StatusCodeMask the
+// bits below them, the status or state the layer carries.
+//
 // decision: one uint32 carries both layers. It is this surface's own type, so
 // no prior art was sought. Overturned if a program's status ever needs bit 30.
 const (
-	StatusProgram  uint32 = 0 << 30
-	StatusAccept   uint32 = 1 << 30
-	StatusMismatch uint32 = 2 << 30
-	StatusAuth     uint32 = 3 << 30
+	statusShift           = 30
+	StatusCodeMask uint32 = 1<<statusShift - 1
+
+	StatusProgram  uint32 = 0 << statusShift
+	StatusAccept   uint32 = 1 << statusShift
+	StatusMismatch uint32 = 2 << statusShift
+	StatusAuth     uint32 = 3 << statusShift
 )
+
+// StatusLayer is st's layer: StatusProgram, StatusAccept, StatusMismatch or
+// StatusAuth.
+func StatusLayer(st uint32) uint32 { return st &^ StatusCodeMask }

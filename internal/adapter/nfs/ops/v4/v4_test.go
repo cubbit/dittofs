@@ -212,7 +212,7 @@ func TestIllegalIsAnsweredOpIllegal(t *testing.T) {
 		}
 		r := &core.Request{Version: minor}
 		err = inv.Call(t.Context(), r)
-		if got, _, _ := members.Errors.Map(err, row, minor); got != 10044 {
+		if got, _, _, _ := members.Errors.Map(err, row, minor); got != 10044 {
 			t.Errorf("minor %d: ILLEGAL's error %v is answered %d, want NFS4ERR_OP_ILLEGAL 10044", minor, err, got)
 		}
 		if !errors.Is(err, errIllegal) {

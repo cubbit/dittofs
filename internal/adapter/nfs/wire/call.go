@@ -30,7 +30,7 @@ type Reply struct {
 // type, RPC version 2, prog, vers and proc, then cred and verf as opaque_auths.
 // The procedure's arguments follow.
 func AppendCall(dst []byte, xid, prog, vers, proc uint32, cred, verf Auth) []byte {
-	for _, w := range [...]uint32{xid, callType, rpcVersion, prog, vers, proc} {
+	for _, w := range [...]uint32{xid, callType, RPCVersion, prog, vers, proc} {
 		dst = binary.BigEndian.AppendUint32(dst, w)
 	}
 	dst = appendOpaque(binary.BigEndian.AppendUint32(dst, cred.Flavour), cred.Body)

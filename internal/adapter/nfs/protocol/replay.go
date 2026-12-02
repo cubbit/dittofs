@@ -81,7 +81,7 @@ type retryIdentity struct {
 	flavour uint32
 	uid     uint32
 	gid     uint32
-	gids    [16]uint32
+	gids    [wire.MaxAuthSysGroups]uint32
 	gidsN   int
 	handle  [gssHandleLen]byte // an RPCSEC_GSS call's context
 	service uint32             // an RPCSEC_GSS call's service
@@ -249,7 +249,7 @@ func (r *replayStage) retryOf(h core.Header) (retryIdentity, []byte, bool) {
 		return retryIdentity{}, nil, false
 	}
 
-	if c.RPCVersion() != 2 {
+	if c.RPCVersion() != wire.RPCVersion {
 		return retryIdentity{}, nil, false
 	}
 
@@ -312,7 +312,7 @@ func (r *replayStage) slotOf(h core.Header) (*Session, wire.Sequence, bool) {
 	c := hd.call()
 
 	_, err := wire.ParseCall(c)
-	if errors.Is(err, wire.ErrNotCall) || c.RPCVersion() != 2 || c.Program() != wire.ProgNFS {
+	if errors.Is(err, wire.ErrNotCall) || c.RPCVersion() != wire.RPCVersion || c.Program() != wire.ProgNFS {
 		return nil, wire.Sequence{}, false
 	}
 
@@ -385,7 +385,7 @@ func (r *replayStage) lookupSlot(
 		return nil, err
 	}
 
-	if buf.B, ok = sess.AppendReply(buf.B[:0], seq.Slot, seq.SeqID); !ok || len(buf.B) < 4 {
+	if buf.B, ok = sess.AppendReply(buf.B[:0], seq.Slot, seq.SeqID); !ok || len(buf.B) < wire.XDRUnit {
 		buf.Release()
 
 		return nil, nil

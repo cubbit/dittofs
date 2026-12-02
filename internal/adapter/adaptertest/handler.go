@@ -70,9 +70,9 @@ type Expect struct {
 	// reference (NFSv4.0, SMB): its FreeState of a reference its call was
 	// answered revoked for is outside the rule.
 	FreesRevoked bool
-	// NamesPrincipal is a request that carries a SID, a principal's name, or a
-	// security descriptor or ACL naming one: its Find calls are outside the
-	// rule.
+	// NamesPrincipal is a request that carries a SID, a principal's name, a
+	// credential's claimed uid, or a security descriptor or ACL naming one:
+	// its Find calls are outside the rule.
 	NamesPrincipal bool
 }
 
@@ -112,7 +112,7 @@ func (rn *Runner) run(t testing.TB, tab *core.OpTable, code uint32, r *core.Requ
 	rn.Rec.Reset()
 	inv, _, err := op.Decode(args, r.Version)
 	if err != nil {
-		s, _, _ := tab.Errors.Map(fmt.Errorf("%w: %v", core.ErrDecode, err), op, r.Version)
+		s, _, _, _ := tab.Errors.Map(fmt.Errorf("%w: %v", core.ErrDecode, err), op, r.Version)
 		return Reply{Status: s}, rn.judge(false, e)
 	}
 	bound, ok := inv.Bound(r, room)
@@ -128,7 +128,7 @@ func (rn *Runner) run(t testing.TB, tab *core.OpTable, code uint32, r *core.Requ
 	}
 	var s core.Status
 	if err != nil {
-		s, _, _ = tab.Errors.Map(err, op, r.Version)
+		s, _, _, _ = tab.Errors.Map(err, op, r.Version)
 	}
 	var out resources.Buf
 	if err := inv.Encode(&out, r.Version); err != nil {

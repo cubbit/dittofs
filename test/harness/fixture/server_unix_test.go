@@ -3,6 +3,7 @@
 package fixture
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -173,6 +174,11 @@ func TestServerServesNFS(t *testing.T) {
 		t.Errorf("{password} is empty, want a password")
 	} else if strings.Contains(w.String(), pw) {
 		t.Errorf("dt's lines hold {password}, want them never to:\n%s", strings.ReplaceAll(w.String(), pw, "{password}"))
+	}
+	// The store stays outside the data directory, where the journal is, so
+	// a host can give the journal a device of its own.
+	if rel, err := filepath.Rel(s.data, s.store()); err != nil || !strings.HasPrefix(rel, "..") {
+		t.Errorf("the metadata store %s is %q from the data directory %s (%v), want it outside", s.store(), rel, s.data, err)
 	}
 	served(t, s, "after the start")
 	want := map[string]string{"dt-uid-1": "read-write"}
@@ -543,19 +549,92 @@ func TestServerGrantsEveryoneOnAShareThatSquashesNobody(t *testing.T) {
 	}
 }
 
-// A copy into a drain reads its source to the end though every write to the
-// file under it fails, as a write to a full device does. Catches dfs left
-// blocked on its output once its log can't be written.
-func TestDrainReadsPastAFailedWrite(t *testing.T) {
-	f, err := os.Create(filepath.Join(t.TempDir(), "log"))
+// dfs whose log can't be written, as on a full device, still runs past its
+// long lines and stops on SIGTERM, and dt says its log is cut short. Catches
+// a copyLog that stops reading at the first failed write, which leaves dfs
+// blocked on its output.
+func TestRunDrainsOutputPastAFailedLogWrite(t *testing.T) {
+	addr := readyAPI(t)
+	marker := filepath.Join(t.TempDir(), "marker")
+	s := fakeDfs(t, `trap 'exit 0' TERM
+echo "node: listening api=`+addr+`"
+head -c 300000 /dev/zero | tr '\0' y; echo
+touch '`+marker+`'
+while :; do sleep 0.1; done
+`)
+	var out bytes.Buffer
+	s.out = &out
+	if err := s.log.Close(); err != nil { // every later write to it fails
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := s.run(ctx); s.api != "http://"+addr || err == nil || !strings.Contains(err.Error(), "signing in as admin") {
+		t.Fatalf("run with the log closed: API %q, %v; want %s read and the sign-in refused, dfs running on", s.api, err, addr)
+	}
+	// The bounded wait is the assertion: a dfs blocked on its log never
+	// writes the marker.
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("dfs never got past its long line with its log closed: nothing drains its output")
+	}
+	if err := s.Stop(); err != nil {
+		t.Errorf("Stop: %v, want dfs stopped on SIGTERM with exit 0", err)
+	}
+	if !strings.Contains(out.String(), "dfs.log is cut short") {
+		t.Errorf("dt's lines after a failed log write: %q, want one saying dfs.log is cut short", out.String())
+	}
+}
+
+// Two directories under one parent are on one device, and a path that does
+// not exist is on none.
+func TestSameDevice(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, d := range []string{a, b} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !sameDevice(a, b) {
+		t.Errorf("sameDevice(%s, %s) = false, want true: both are under one directory", a, b)
+	}
+	if missing := filepath.Join(dir, "missing"); sameDevice(a, missing) {
+		t.Errorf("sameDevice(%s, %s) = true, want false: the second does not exist", a, missing)
+	}
+}
+
+// A failed write to dfs.log in one run is still reported after a later run
+// writes its log cleanly, as after a Restart.
+func TestLogFailureOutlivesACleanRun(t *testing.T) {
+	dir := t.TempDir()
+	closed, err := os.Create(filepath.Join(dir, "closed"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Close(); err != nil { // every later write to it fails
+	if err := closed.Close(); err != nil { // every later write to it fails
 		t.Fatal(err)
 	}
-	src := strings.NewReader(strings.Repeat("x", 1<<20))
-	if n, err := io.Copy(drain{f}, src); err != nil || src.Len() != 0 {
-		t.Errorf("copying 1 MiB into a drain over a closed file: copied %d, %d left unread, %v; want all of it read and no error", n, src.Len(), err)
+	open, err := os.Create(filepath.Join(dir, "open"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = open.Close() })
+	s := &Server{}
+	for i, log := range []*os.File{closed, open} {
+		s.log, s.cmd = log, exec.Command("true")
+		if err := s.cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.copyLog(strings.NewReader("a line\n"), nil); err != nil {
+			t.Fatalf("run %d: copyLog: %v", i+1, err)
+		}
+	}
+	if !errors.Is(s.logErr, os.ErrClosed) {
+		t.Errorf("after a run whose log write failed and a clean run: logErr %v, want the first run's os.ErrClosed", s.logErr)
 	}
 }

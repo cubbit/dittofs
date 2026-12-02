@@ -38,6 +38,26 @@ func storeRows() []row {
 					got.Spec.Settings["remote.endpoint"], got.Spec.Settings["remote.bucket"], got.Spec.Credential, err)
 			}
 		}},
+		{name: "store create leaving a required key out prints the refusal naming the missing key", run: func(t *testing.T, run Runner, _ Server, _ *client.Client) {
+			_, errOut, status := run(t.Context(), "store", "create", "--setting", "remote.endpoint=https://s3.example.com")
+			for _, want := range []string{"400 required: ", "required and has no value", "(field remote.credential)"} {
+				if status == 0 || !strings.Contains(errOut, want) {
+					t.Errorf("store create with its endpoint alone: status %d, stderr %q, want non-zero and %q", status, errOut, want)
+				}
+			}
+		}},
+		{name: "store create with a value its section's rule refuses prints the refusal naming that key", run: func(t *testing.T, run Runner, _ Server, _ *client.Client) {
+			_, errOut, status := run(t.Context(), "store", "create", "--setting", "remote.endpoint=http://s3.example.com", "--setting", "remote.bucket=builds",
+				"--credential-file", secretFile(t, `{"access_key_id":"AKIDFAKE","secret_access_key":"a password"}`+"\n"))
+			if status == 0 {
+				t.Errorf("store create with an http endpoint: status 0, want it refused")
+			}
+			for _, want := range []string{"is not https", "(field remote.endpoint)"} {
+				if !strings.Contains(errOut, want) {
+					t.Errorf("store create with an http endpoint: stderr %q, want %q", errOut, want)
+				}
+			}
+		}},
 		{name: "namespace create writes the namespace and its prefix", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
 			store := s.putStore(t)
 			var made apiv1.Namespace

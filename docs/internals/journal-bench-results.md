@@ -244,6 +244,17 @@ stream-count rows have a by-hand run of their own below the constants.
 The baseline run, `e5e487cbe` — medians of ten counts, journal against its raw twin (MB/s;
 the fraction beside):
 
+Spare zero-fill on against off — a by-hand A/B of 2026-11-28 in one sitting, base `7073d853e`,
+ten interleaved rounds (n=30 for the sync rows), against a probe build that leaves a spare's
+extents unwritten; ext4 on NVMe, whose device offers no write-zeroes. Without the fill, J1's
+sequential sync rows lost 43% at 4k (9.3 to 5.3 MiB/s) and 39% at 1m (664 to 405 MiB/s), and
+their p99 per write rose 8 to 24% at 64k to 1m: the unwritten-extent conversions cost more than
+the zeros' writes, so the fill stays. The 64k and 256k sync rows read faster without it only
+against baselines spread ±104% and ±48%. `J1_LargeSequential` gained 66% (424 to 705 MiB/s,
+raw twin 932 MiB/s), all of it spare waits gone: 109.5 refusals per iteration with the fill, 0
+without. The fill's cost is spare making, not the append. The run predates the two spare grades,
+under which the maker only allocates and the pool's conditioning writes the zeros off the write path.
+
 | Row | Queue depth | Raw twin | Result | RFC 1's proposed target | Measured target |
 | --- | --- | --- | --- | --- | --- |
 | J1 sequential, nosync, 4 KiB to 1 MiB | 16 | `RawSequential`, same name | 166 / 19010 (0.9%), 4363 / 25854 (17%), 6123 / 22358 (27%), 5209 / 22352 (23%) | ≥ 95% of the filesystem at ≥ 256 KiB | not met on one run: the trend decides whether the target or the design changes |

@@ -61,8 +61,9 @@ func wcOpen(b *testing.B, dir string, streams int, null kit.NullFS) *journal.Han
 }
 
 // BenchmarkWriteCostNull: b.N sequential writes split over w writers, each
-// on its own file, over s streams. ns/op is wall time per write across all
-// writers, so w16 against w1 at equal ns/op means no parallel speed-up.
+// on its own file, over s streams, after an untimed warm pass of as many
+// writes and a sync. ns/op is wall time per write across all writers, so w16
+// against w1 at equal ns/op means no parallel speed-up.
 func BenchmarkWriteCostNull(b *testing.B) {
 	for _, blk := range []struct {
 		name string
@@ -97,24 +98,44 @@ func BenchmarkWriteCostNull(b *testing.B) {
 				b.ReportAllocs()
 				var wg sync.WaitGroup
 				errs := make([]error, c.w)
-				b.ResetTimer()
-				for w := range c.w {
-					wg.Go(func() {
-						for i := range per[w] {
-							start := time.Now()
-							err := journaltest.RetrySpare(func() error {
-								_, err := h.WriteAt(b.Context(), ids[w], int64(i*blk.n), bufs[w], 0)
-								return err
-							})
-							took[w] = append(took[w], time.Since(start))
-							if err != nil {
-								errs[w] = err
-								return
+				// One pass writes per[w] records of each writer from offset
+				// base on; the timed pass is the second, past the warm one's
+				// extents.
+				pass := func(base int, timed bool) {
+					for w := range c.w {
+						wg.Go(func() {
+							for i := range per[w] {
+								start := time.Now()
+								err := journaltest.RetrySpare(func() error {
+									_, err := h.WriteAt(b.Context(), ids[w], int64((base+i)*blk.n), bufs[w], 0)
+									return err
+								})
+								if timed {
+									took[w] = append(took[w], time.Since(start))
+								}
+								if err != nil {
+									errs[w] = err
+									return
+								}
 							}
-						}
-					})
+						})
+					}
+					wg.Wait()
 				}
-				wg.Wait()
+				// The warm pass, untimed, and its sync: the stream's ledger of
+				// unsynced records grows to one pass and is emptied by the
+				// sync's completion, keeping its capacity, as a stream that has
+				// run a while keeps it. Without it the timed pass pays the
+				// ledger's growth from nothing, copies of every unsynced record
+				// under the stream's append lock, which a stream in steady state
+				// does not.
+				pass(0, false)
+				if _, err := h.Sync(b.Context(), ids...); err != nil {
+					b.Fatalf("bench: the warm pass's sync: %v", err)
+				}
+				warm := null.Nulled()
+				b.ResetTimer()
+				pass(slices.Max(per), true)
 				b.StopTimer()
 				for w, err := range errs {
 					if err != nil {
@@ -123,7 +144,7 @@ func BenchmarkWriteCostNull(b *testing.B) {
 				}
 				// The probe must fire: a write that reached the platform measured
 				// the platform.
-				if got, want := null.Nulled(), int64(b.N*blk.n); got < want {
+				if got, want := null.Nulled()-warm, int64(b.N*blk.n); got < want {
 					b.Fatalf("nulled %d bytes, want at least %d: writes bypassed the null file", got, want)
 				}
 				flat := slices.Concat(took...)

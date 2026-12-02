@@ -5,15 +5,22 @@ import (
 	"fmt"
 )
 
+// MaxMachineName and MaxAuthSysGroups are authsys_parms' limits, the
+// machine name's bytes and the group list's entries (RFC 5531 Appendix A).
+const (
+	MaxMachineName   = 255
+	MaxAuthSysGroups = 16
+)
+
 // AuthSysParms is RFC 5531 Appendix A's authsys_parms: its machine name and
 // group list in fixed arrays, so decoding one allocates nothing.
 type AuthSysParms struct {
 	Stamp   uint32
-	Machine [255]byte
+	Machine [MaxMachineName]byte
 	NameLen int
 	UID     uint32
 	GID     uint32
-	GIDs    [16]uint32
+	GIDs    [MaxAuthSysGroups]uint32
 	NGIDs   int
 }
 
@@ -42,16 +49,16 @@ func DecodeAuthSys(body []byte) (AuthSysParms, error) {
 	if !ok {
 		return a, fmt.Errorf("nfs/wire: %w: the machine name's length", errPastRecord)
 	}
-	if n > 255 {
-		return a, fmt.Errorf("nfs/wire: an AUTH_SYS machine name of %d bytes, past 255", n)
+	if n > MaxMachineName {
+		return a, fmt.Errorf("nfs/wire: an AUTH_SYS machine name of %d bytes, past %d", n, MaxMachineName)
 	}
-	pad := (4 - n%4) % 4
-	if r.off+int(n)+int(pad) > len(r.b) {
+	pad := Pad(int(n))
+	if r.off+int(n)+pad > len(r.b) {
 		return a, fmt.Errorf("nfs/wire: %w: a machine name of %d bytes", errPastRecord, n)
 	}
 	a.NameLen = int(n)
 	copy(a.Machine[:], r.b[r.off:r.off+int(n)])
-	r.off += int(n) + int(pad)
+	r.off += int(n) + pad
 	uid, ok := r.u32()
 	if !ok {
 		return a, fmt.Errorf("nfs/wire: %w: AUTH_SYS's uid", errPastRecord)
@@ -65,16 +72,16 @@ func DecodeAuthSys(body []byte) (AuthSysParms, error) {
 	if !ok {
 		return a, fmt.Errorf("nfs/wire: %w: the group list's length", errPastRecord)
 	}
-	if ng > 16 {
-		return a, fmt.Errorf("nfs/wire: an AUTH_SYS group list of %d, past 16", ng)
+	if ng > MaxAuthSysGroups {
+		return a, fmt.Errorf("nfs/wire: an AUTH_SYS group list of %d, past %d", ng, MaxAuthSysGroups)
 	}
-	if r.off+4*int(ng) > len(r.b) {
+	if r.off+XDRUnit*int(ng) > len(r.b) {
 		return a, fmt.Errorf("nfs/wire: %w: a group list of %d", errPastRecord, ng)
 	}
 	a.NGIDs = int(ng)
 	for i := range a.NGIDs {
 		a.GIDs[i] = binary.BigEndian.Uint32(r.b[r.off:])
-		r.off += 4
+		r.off += XDRUnit
 	}
 	if r.off != len(r.b) {
 		return a, fmt.Errorf("nfs/wire: %d bytes after the group list", len(r.b)-r.off)

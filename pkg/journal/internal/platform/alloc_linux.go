@@ -316,4 +316,24 @@ func (f *file) holeSeekWhole(fd int, size int64) (bool, string, error) {
 // ConditionsSpares reports that a spare here is made in two grades: Allocate
 // leaves its extents unwritten, and the pool's conditioning writes them, off
 // the write path, so a Sync into the segment commits no filesystem metadata.
+//
+// decision: conditioning writes zeros because fallocate alone leaves unwritten
+// extents on ext4 and XFS (RFC 28 Appendix A): the first write into each
+// converts it in a filesystem-journal transaction, so every fdatasync after
+// new appends would also force a filesystem-journal commit, and RFC 1 §5.2's
+// one flush per Sync would not hold. Written zeros make an append an
+// overwrite of allocated, written blocks, and leave the segment's pages
+// resident, so an append covering part of a page reads nothing first. On ext4
+// over NVMe, J1's Sync-per-write rows on spares left unwritten lost about 40%
+// at 4 KiB and 1 MiB against spares zero-written when made, so the zeros stay;
+// that run wrote them on the maker's path, and the large sequential row's 66%
+// gain without them was all spare waits, which conditioning off the write
+// path is for. RFC 28's zeroing allocation (FALLOC_FL_WRITE_ZEROES) was tried
+// and not kept: it leaves written extents but no resident page, and over a
+// device that offers it J1's 64 KiB and 1 MiB rows without a sync lost 74–80%
+// to written zeros even with the read-ahead of evicted pages, and 27–56% with
+// the whole spare read back when made. Withdraw the zeros if a Sync-per-write
+// row shows unwritten-extent conversions cost less than their writes, as the
+// RFC says, or if written extents can be made resident without writing or
+// reading every page.
 const ConditionsSpares = true

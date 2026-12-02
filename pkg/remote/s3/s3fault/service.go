@@ -2,6 +2,7 @@ package s3fault
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"flag"
@@ -109,14 +110,9 @@ const (
 	envBucket   = "DITTOFS_TEST_S3_BUCKET"
 )
 
-// testPrefix starts every bucket FreshBucket makes and every key the sweep
-// may delete in a production target's bucket, so the sweep reaches nothing
-// a run did not leave.
-//
-// decision: the sweep deletes keys in the target's bucket only under this
-// prefix, so a namespace a row makes there under any other name outlives a
-// killed run. Withdraw it once the namespaces are minted here rather than
-// by each row.
+// testPrefix starts every bucket FreshBucket makes, every namespace
+// Namespace makes and every key the sweep may delete in a production target's
+// bucket, so the sweep reaches nothing a run did not leave.
 const testPrefix = "dittofs-test-"
 
 // sweepAge is how old a leftover must be before the sweep deletes it. A run on
@@ -246,6 +242,25 @@ func Emulator(tb testing.TB) Target {
 // Production reports whether the target is a production service, not
 // LocalStack.
 func (t Target) Production() bool { return t.Service != "localstack" }
+
+// Namespace is a fresh prefix of the target's bucket for a row to open its
+// store under: testPrefix, a random name and a slash, so a killed run's keys
+// under it are the next run's sweep's. At cleanup it deletes every version
+// and delete marker under it; a cleanup that fails is an error naming it, so
+// a leak is seen.
+func (t Target) Namespace(tb testing.TB) string {
+	tb.Helper()
+	// rand.Text is base32, so lowered it is FreshBucket's shape too.
+	ns := testPrefix + strings.ToLower(rand.Text()) + "/"
+	tb.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), sweepTimeout)
+		defer cancel()
+		if err := deleteVersions(ctx, t.Admin, t.Bucket, ns, time.Time{}); err != nil {
+			tb.Errorf("deleting the namespace %s of bucket %s: %v", ns, t.Bucket, err)
+		}
+	})
+	return ns
+}
 
 // readVars reads the production target's variables through lookup, where an
 // empty value is an unset one. With all six unset the target is zero,

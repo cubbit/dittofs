@@ -40,7 +40,7 @@ func TestSalvageWrapVector(t *testing.T) {
 	key, nonce := span(0x50, 0x70), span(0xA0, 0xAC)
 
 	rnd := bytes.NewReader(slices.Concat(key, nonce))
-	p, err := build(masterKeyID, span(0x00, 0x20), Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rnd})
+	p, err := build(masterKeyID, span(0x00, 0x20), Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rnd})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestSalvageWrapBindsItsExport(t *testing.T) {
 		t.Errorf("unwrap under another key file's master key = %x, nil; want an error", got)
 	}
 
-	sameID, err := build(p.kf.masterKeyID, make([]byte, 32), Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader})
+	sameID, err := build(p.kf.current().id, make([]byte, 32), Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,12 +140,12 @@ func TestSalvageWrapCountsAndWritesNoRecord(t *testing.T) {
 	path, _, _ := keyFile(t)
 	records := keystest.NewRecords()
 	view := &updates{KeyRecords: records}
-	p, err := New(ctx, Config{KeyFile: path, Passphrase: passphrase}, Deps{KeysObjects: newBuckets().objects, Records: view, Rand: rand.Reader})
+	p, err := New(ctx, Config{KeyFile: path, Passphrase: passphrase}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: view, Rand: rand.Reader})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	if ok, err := records.RaiseWrapCount(ctx, p.kf.masterKeyFP[:], 1<<32-2, 1<<32); !ok || err != nil {
+	if ok, err := records.RaiseWrapCount(ctx, p.kf.current().fp[:], 1<<32-2, 1<<32); !ok || err != nil {
 		t.Fatalf("raise the count to 2³² − 2 = %v, %v; want true, nil", ok, err)
 	}
 

@@ -1,6 +1,7 @@
 package segment
 
 import (
+	"math/rand"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -159,6 +160,96 @@ func TestStreamTrackerAFailedSlotFreezesThePrefix(t *testing.T) {
 		if got := streamSyncedThroughOf(s); got > 200 {
 			t.Fatalf("after the failed slot and %d recorded syncs the tracker reports %d, want it frozen at or below the failed slot's offset 200", i+1, got)
 		}
+	}
+}
+
+// streamTrackerSlotAt returns where the tracker keeps the in-flight slot
+// reserved at off, found by its offset, or nil when no held slot has it.
+func streamTrackerSlotAt(s *Stream, off int64) *tslot {
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	for i := range s.tracker.ring {
+		if sl := &s.tracker.ring[i]; sl.off == off && sl.end != 0 {
+			return sl
+		}
+	}
+	return nil
+}
+
+// TestStreamTrackerAPopMovesNoOtherSlot checks that completing the head slot
+// costs the same however many slots are in flight behind it: a pop moves the
+// head, never the slots still waiting. A tracker that shifted its slots down
+// on every pop paid O(live) per pop — quadratic in the in-flight depth when a
+// descheduled writer held the head while the others kept reserving.
+func TestStreamTrackerAPopMovesNoOtherSlot(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	s := streamProbeStream(t)
+	defer func() { _ = s.Close() }()
+
+	a := streamTrackerReserve(s, 200, 300)
+	streamTrackerReserve(s, 300, 400) // in flight behind a, never completed
+	before := streamTrackerSlotAt(s, 300)
+	if before == nil {
+		t.Fatal("the tracker holds no slot at offset 300 after reserving it")
+	}
+	streamTrackerComplete(s, a, true)
+	if got := streamSyncStartOf(s); got != 300 {
+		t.Fatalf("after the head slot completed the prefix is %d, want its end 300", got)
+	}
+	if after := streamTrackerSlotAt(s, 300); after != before {
+		t.Fatalf("popping the head moved the waiting slot from %p to %p, want it left in place", before, after)
+	}
+}
+
+// TestStreamTrackerPrefixMatchesTheModelAcrossWrapAndGrowth checks the
+// ordered-completion prefix against a plain model while the in-flight slots
+// wrap around the tracker's storage and grow it while wrapped: after every
+// completion, in a seeded random order, the prefix is the end of the longest
+// run of completed slots from the oldest.
+func TestStreamTrackerPrefixMatchesTheModelAcrossWrapAndGrowth(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for seed := int64(1); seed <= 20; seed++ {
+		s := streamProbeStream(t)
+		rng := rand.New(rand.NewSource(seed))
+
+		off := int64(format.SegmentHeaderSize)
+		var inflight []uint64        // reserved, not yet completed
+		ends := map[uint64]int64{}   // each slot's end
+		done := map[uint64]bool{}    // completed slots
+		var oldest uint64            // the model's oldest uncompleted slot
+		want := streamSyncStartOf(s) // the model's prefix
+
+		for round := 0; round < 400; round++ {
+			// Reserve a burst, so the depth swings past the storage's size
+			// while the head sits anywhere in it.
+			for range rng.Intn(12) {
+				end := off + 16
+				slot := streamTrackerReserve(s, off, end)
+				ends[slot] = end
+				inflight = append(inflight, slot)
+				off = end
+			}
+			for range rng.Intn(12) {
+				if len(inflight) == 0 {
+					break
+				}
+				i := rng.Intn(len(inflight))
+				slot := inflight[i]
+				inflight = append(inflight[:i], inflight[i+1:]...)
+				streamTrackerComplete(s, slot, true)
+				done[slot] = true
+				for done[oldest] {
+					want = ends[oldest]
+					oldest++
+				}
+				if got := streamSyncStartOf(s); got != want {
+					t.Fatalf("seed %d round %d: after completing slot %d the prefix is %d, want %d", seed, round, slot, got, want)
+				}
+			}
+		}
+		_ = s.Close()
 	}
 }
 

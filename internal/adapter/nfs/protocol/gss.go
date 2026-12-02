@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"github.com/cubbit/dittofs/internal/adapter/gss"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -26,9 +27,8 @@ const (
 )
 
 const (
-	gssWindow    = 128        // the sequence window RFC 2203 section 5.3.3.1 slides
-	gssMaxSeq    = 0x80000000 // RFC 2203's MAXSEQ: a number at or above it ends the context
-	gssIdleSweep = 16         // idle contexts one insert or get evicts at most
+	gssWindow    = 128 // the sequence window RFC 2203 section 5.3.3.1 slides
+	gssIdleSweep = 16  // idle contexts one insert or get evicts at most
 	// gssMaxInitToken bounds an INIT token: only the record cap does
 	// otherwise, and the context's charge is sized from it. A ticket with a
 	// large PAC fits, Windows' MaxTokenSize being at most 64 KiB.
@@ -274,7 +274,7 @@ func (t *gssTable) removeLocked(c *gssContext) {
 // accepted, not to the context it made. Overturned if a supported client is
 // shown to send its last call at the end time exactly and expect it to run.
 func (c *gssContext) check(seq uint32, now time.Time) verdict {
-	if end := c.g.Evidence.Expires; seq >= gssMaxSeq || !end.IsZero() && !now.Before(end) {
+	if end := c.g.Evidence.Expires; seq >= wire.GSSMaxSeq || !end.IsZero() && !now.Before(end) {
 		c.t.delete(c.handle[:])
 		return verdictCtxProblem
 	}

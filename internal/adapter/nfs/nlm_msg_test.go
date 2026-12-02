@@ -193,6 +193,19 @@ func awaitHeld(t *testing.T, reached <-chan netip.Addr, n int) {
 	}
 }
 
+// baseline is the process's goroutines once the adapter serves datagrams: the
+// datagram socket's loop starts its worker only after Start has returned, so
+// a count taken before that worker runs would see it appear later. An NLM
+// NULL answered over UDP is served by that worker.
+func (g *nlmRig) baseline(t *testing.T) int {
+	t.Helper()
+	p := g.udpHost(t, addrC, "probe")
+	if rep, err := p.c.Do(within(t), nfsclient.Call{Prog: wire.ProgNLM, Vers: wire.VersNLM4, Proc: 0}); err != nil || rep.Denied || rep.Stat != 0 {
+		t.Fatalf("a NULL over UDP answered %+v, %v; want an accepted reply", rep, err)
+	}
+	return runtime.NumGoroutine()
+}
+
 // goroutinesAtMost waits for the process's goroutines to number at most want, and
 // fails t if they never do: a goroutine per pending result would stay.
 func goroutinesAtMost(t *testing.T, what string, want int) {
@@ -283,7 +296,7 @@ func TestTheResultsQueueDropsPastItsLengthAndAHostsSecond(t *testing.T) {
 		hs[i].msg(t, nlmTestMsg, hs[i].testMsgArgs(fmt.Sprintf("h%d-1", i), l))
 	}
 	awaitHeld(t, reached, 4)
-	before := runtime.NumGoroutine()
+	before := g.baseline(t)
 	for i := 4; i < 7; i++ {
 		hs[i].msg(t, nlmTestMsg, hs[i].testMsgArgs(fmt.Sprintf("h%d-1", i), l))
 	}
@@ -330,7 +343,7 @@ func TestAThousandTestMsgsHoldOneSend(t *testing.T) {
 
 	a.msg(t, nlmTestMsg, a.testMsgArgs("first", l))
 	awaitHeld(t, reached, 1)
-	before := runtime.NumGoroutine()
+	before := g.baseline(t)
 	for i := range 999 {
 		a.msg(t, nlmTestMsg, a.testMsgArgs(fmt.Sprintf("f%03d", i), l))
 	}

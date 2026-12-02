@@ -8,7 +8,6 @@ package rpcclient
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -43,7 +42,6 @@ const (
 	provenFor   = 10 * time.Minute // a host that answered is proven for this long
 	maxBackoffs = 4096             // back-off records kept, the oldest dropped first
 	sweepEvery  = time.Second      // expired records are dropped at most this often
-	procNotify  = 6                // NSM's SM_NOTIFY (XNFS)
 )
 
 // Client makes the calls to hosts over TCP. One connection per host is kept
@@ -309,7 +307,7 @@ func notify(ctx context.Context, dial DialFunc, from netip.Addr, to netip.AddrPo
 	defer stop()
 
 	xid := notifyXIDs.Add(1)
-	call := wire.AppendCall(nil, xid, wire.ProgNSM, wire.VersNSM1, procNotify, wire.Auth{Flavour: wire.AuthNone}, wire.Auth{Flavour: wire.AuthNone})
+	call := wire.AppendCall(nil, xid, wire.ProgNSM, wire.VersNSM1, wire.ProcNSMNotify, wire.Auth{Flavour: wire.AuthNone}, wire.Auth{Flavour: wire.AuthNone})
 	if _, err := nc.Write(append(call, args...)); err != nil {
 		return silence(ctx, err)
 	}
@@ -369,9 +367,12 @@ func exchange(ctx context.Context, nc net.Conn, bound time.Duration, xid, prog, 
 	stop := deadline(ctx, nc, bound)
 	defer stop()
 
-	call := wire.AppendCall(make([]byte, wire.RecordMarkLen, 64+len(args)), xid, prog, vers, proc, wire.Auth{Flavour: wire.AuthNone}, wire.Auth{Flavour: wire.AuthNone})
+	if len(args) > wire.MaxRecord-wire.NoneCallLen {
+		return nil, fmt.Errorf("rpcclient: a call of %d argument bytes is past a record of %d", len(args), wire.MaxRecord)
+	}
+	call := wire.AppendCall(make([]byte, wire.RecordMarkLen, wire.RecordMarkLen+wire.NoneCallLen+len(args)), xid, prog, vers, proc, wire.Auth{Flavour: wire.AuthNone}, wire.Auth{Flavour: wire.AuthNone})
 	call = append(call, args...)
-	binary.BigEndian.PutUint32(call, 1<<31|uint32(len(call)-wire.RecordMarkLen))
+	wire.AppendRecordMark(call[:0], len(call)-wire.RecordMarkLen)
 	if _, err := nc.Write(call); err != nil {
 		return nil, silence(ctx, err)
 	}

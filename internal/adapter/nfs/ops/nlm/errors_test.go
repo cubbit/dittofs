@@ -60,7 +60,7 @@ var statusNames = map[core.Status]string{
 
 // answer names what the table answers err with on proc.
 func answer(tab *core.ErrorTable, err error, proc uint32) string {
-	s, reply, _ := tab.Map(err, &core.Op{Code: proc}, wire.VersNLM4)
+	s, reply, _, _ := tab.Map(err, &core.Op{Code: proc}, wire.VersNLM4)
 	if !reply {
 		return "no reply"
 	}
@@ -174,7 +174,7 @@ func TestNLMCells(t *testing.T) {
 		{"a share reservation with an empty oh", errNoShareOwner, procShare, sFailed},
 		{"a caller_name past 1,008 bytes", wire.ErrNLMNameTooLong, procLock, sFailed},
 	} {
-		if got, _, _ := tab.Map(tc.err, &core.Op{Code: tc.proc}, wire.VersNLM4); got != tc.want {
+		if got, _, _, _ := tab.Map(tc.err, &core.Op{Code: tc.proc}, wire.VersNLM4); got != tc.want {
 			t.Errorf("%s: answered %s, want %s", tc.name, answer(tab, tc.err, tc.proc), statusNames[tc.want])
 		}
 	}
@@ -186,7 +186,7 @@ func TestNLMCells(t *testing.T) {
 			if p.code == procShare && errors.Is(err, &vfs.Delay{Cause: vfs.DelayResources}) {
 				continue // a SHARE past its host's bound, NLM4_DENIED_NOLOCKS above
 			}
-			if got, _, _ := tab.Map(err, &core.Op{Code: p.code}, wire.VersNLM4); got != sGrace {
+			if got, _, _, _ := tab.Map(err, &core.Op{Code: p.code}, wire.VersNLM4); got != sGrace {
 				t.Errorf("%#v on %s: answered %s, want NLM4_DENIED_GRACE_PERIOD", err, p.name, answer(tab, err, p.code))
 			}
 		}
@@ -201,7 +201,7 @@ func TestEveryServiceErrorHasAStatus(t *testing.T) {
 	tab := Table(&Handlers{}).Errors
 	for _, err := range vfs.Errors() {
 		for _, p := range procs {
-			s, reply, _ := tab.Map(err, &core.Op{Code: p.code}, wire.VersNLM4)
+			s, reply, _, _ := tab.Map(err, &core.Op{Code: p.code}, wire.VersNLM4)
 			if !reply {
 				t.Errorf("%v on %s: no reply, want a status", err, p.name)
 				continue

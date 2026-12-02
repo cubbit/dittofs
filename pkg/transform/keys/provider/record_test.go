@@ -129,7 +129,7 @@ func TestRecordTakesTheInjectedClock(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	at := time.Date(2026, 11, 28, 12, 0, 0, 7, time.UTC)
-	p, err := build([16]byte{}, make([]byte, 32), Deps{Now: func() time.Time { return at }})
+	p, err := build([16]byte{}, make([]byte, 32), Deps{Store: testStore, Now: func() time.Time { return at }})
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

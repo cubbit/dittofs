@@ -72,6 +72,23 @@ func (u *unit) until(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// idleUntil waits for the share's loops to be idle, then steps the clock by
+// a second, until cond holds once they are, or fails after a minute of the
+// clock. It waits on the loops' parks, never on real time.
+func (u *unit) idleUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for range 60 {
+		if err := u.e.Idle(t.Context(), u.share.ID); err != nil {
+			t.Fatal(err)
+		}
+		if cond() {
+			return
+		}
+		u.clock.Advance(time.Second)
+	}
+	t.Fatalf("not within a minute of the clock: %s", what)
+}
+
 // A truncate's removal runs its phase 2 on its journal's loop and is pruned
 // at its own version, leaving no removal of the file unfinished.
 func TestARemovalRunsItsPhase2AndIsPruned(t *testing.T) {
@@ -474,12 +491,12 @@ func TestATerminalRemovalsFailedCommitIsRetried(t *testing.T) {
 	if err := u.e.Truncate(t.Context(), u.share.ID, f, 8); err == nil {
 		t.Fatal("a refused phase 1 answered nil")
 	}
-	u.until(t, "the loop retrying the commit", func() bool { return x.fail.Load() <= failing-3 })
+	u.idleUntil(t, "the loop retrying the commit", func() bool { return x.fail.Load() <= failing-3 })
 	if got := u.j.Settled(id); !u.e.GuardHeld(f) || got != (journal.Version{}) {
 		t.Fatalf("while the commit fails: guard %v, settled through %v; want the guard held and nothing settled", u.e.GuardHeld(f), got)
 	}
 	x.fail.Store(0)
-	u.until(t, "the retried commit", func() bool { return !u.e.GuardHeld(f) })
+	u.idleUntil(t, "the retried commit", func() bool { return !u.e.GuardHeld(f) })
 	if got := u.j.Settled(id); got.Compare(written) <= 0 {
 		t.Errorf("settled through %v once the commit was retried, want the truncate's version, above the write's %v", got, written)
 	}

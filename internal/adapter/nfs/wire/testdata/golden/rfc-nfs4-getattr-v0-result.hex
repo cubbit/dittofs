@@ -1,0 +1,61 @@
+# One member's result, by hand from RFC 8881 sections 18.7.2, 3.3 and 5.8 (RFC 7862 section 12.2 and
+# RFC 8276 section 8.2 for NFSv4.2's): OP_GETATTR, NFS4_OK and the fattr4 of one file at minor
+# version 0, every attribute RFC 21's Appendix B serves there but the set-only ones, each from the
+# field RFC 21 section 11.3 reads it from. The file, its filesystem and its caller's quota are the
+# values the test builds.
+00000009  # resop: OP_GETATTR (9)
+00000000  # status: NFS4_OK
+00000002  # attrmask, bitmap4: 2 words
+ffffcfff  # word 0
+00bcfffe  # word 1
+00000188  # attr_vals, attrlist4: 392 bytes
+00000002 ffffcfff 00fdfffe  # 0 supported_attrs: bitmap4: every attribute served at this minor version, the set-only ones among them
+00000001  # 1 type: NF4REG
+00000000  # 2 fh_expire_type: FH4_PERSISTENT
+00000000 00001234  # 3 change: Version's counter
+00000000 00001001  # 4 size: Size
+00000001  # 5 link_support: Capabilities.Links
+00000001  # 6 symlink_support: true
+00000000  # 7 named_attr: false on every object
+01020304 05060708 090a0b0c 0d0e0f10  # 8 fsid: the ShareID's two halves, major then minor
+00000001  # 9 unique_handles: true
+0000005a  # 10 lease_time: 90 s
+00000000  # 11 rdattr_error: NFS4_OK
+00000001  # 14 archive: Flags
+00000001  # 15 cansettime: true
+00000001  # 16 case_insensitive: not Capabilities.CaseSensitive
+00000001  # 17 case_preserving: Capabilities.CasePreserving
+00000001  # 18 chown_restricted: true
+0000000f 68616e64 6c652d62 79746573 2d303100  # 19 filehandle: the handle, 15 bytes and their padding
+11223344 55667788  # 20 fileid: Number
+00000000 0000005a  # 21 files_avail: the file limit less usage
+00000000 0000005a  # 22 files_free: likewise
+00000000 00000064  # 23 files_total: the file limit
+00000000 00000000  # 24 fs_locations: no root component, no location
+00000001  # 25 hidden: Flags
+00000001  # 26 homogeneous: true
+7fffffff ffffffff  # 27 maxfilesize: 2^63 - 1
+ffffffff  # 28 maxlink: 2^32 - 1
+000000ff  # 29 maxname: Capabilities.MaxNameBytes
+00000000 00100000  # 30 maxread: 1 MiB
+00000000 00100000  # 31 maxwrite: 1 MiB
+000009a0  # 33 mode: Mode: 04640
+00000001  # 34 no_trunc: true
+00000003  # 35 numlinks: a file's Nlink
+00000012 616c6963 6540636f 72702e65 78616d70 6c650000  # 36 owner: alice@corp.example
+00000012 73746166 6640636f 72702e65 78616d70 6c650000  # 37 owner_group: staff@corp.example
+00000000 000002bc  # 38 quota_avail_hard: the caller's hard limit less its usage
+00000000 000000c8  # 39 quota_avail_soft: its soft limit less its usage
+00000000 0000012c  # 40 quota_used: its usage
+00000008 00000001  # 41 rawdev: Device: major 8, minor 1
+00000000 00000fa0  # 42 space_avail: the byte limit less usage
+00000000 00000fa0  # 43 space_free: likewise
+00000000 00001388  # 44 space_total: the byte limit
+00000000 00002000  # 45 space_used: Charged
+00000000  # 46 system: Flags: not set
+00000000 3b9aca02 00000016  # 47 time_access: Access
+00000000 3b9aca01 0000000b  # 50 time_create: Birth
+00000000 00000000 00000001  # 51 time_delta: Capabilities.TimeGranularity: 1 ns
+00000000 3b9aca04 0000002c  # 52 time_metadata: Change
+00000000 3b9aca03 00000021  # 53 time_modify: Modify
+11223344 55667788  # 55 mounted_on_fileid: fileid: the file is no share's root

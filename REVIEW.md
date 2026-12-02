@@ -23,7 +23,8 @@ sentence alone replaces nothing. Cite the file and line:
   and line; a plan in your head is not a plan.
 - **`CLAUDE.md`, `pr-opening.instructions.md` and
   `pr-commenting.instructions.md`**: the repo's conventions. `CLAUDE.md`'s
-  "Writing tests" and "Code comments" sections are rules, not preferences.
+  "Writing tests", "Numbers in code" and "Code comments" sections are rules,
+  not preferences.
   A checklist that guides a review, such as `pr-commenting`'s "What to
   check", is not a rule. `copilot.instructions.md` guides Copilot and is not
   a source.
@@ -39,8 +40,8 @@ A disagreement already on the base is a follow-up issue (§4).
 
 ## 2. What may block
 
-A point blocks only when it is tagged `issue (blocking)` and shows one of
-these two, *with the evidence quoted*:
+A point about how the PR does its work blocks only when it is tagged
+`issue (blocking)` and shows one of these two, *with the evidence quoted*:
 
 1. **A contradiction**: the PR says or does something a source in §1 says
    otherwise about. Where the sources are silent, §5 applies. Quote the passage, or name the code path, beside your point.
@@ -63,9 +64,10 @@ these two, *with the evidence quoted*:
    on a maintainer's private confirmation instead of on quoted evidence. A
    maintainer is a repository admin.
 
-Only `issue (blocking)` blocks. Other tags in use, such as `must:`,
-`should:` or `[important]`, do not. A reviewer who means to block uses
-`issue (blocking)`.
+Only `issue (blocking)` and `objection (blocking)` (§2a) block. Other tags
+in use, such as `must:`, `should:` or `[important]`, do not. A reviewer who
+means to block uses `issue (blocking)`, or `objection (blocking)` for the
+PR's goal.
 
 Mark how you know, as `pr-commenting.instructions.md` asks: "ran it", "read
 the code" or "I think". A point that rests on "I think" or "not measured" is
@@ -86,6 +88,24 @@ A file the PR only moves or renames is reviewed as a move, not as new text.
 Check with `git diff -M --summary <base>...<pr-head>` that it shows as a
 `rename ... (100%)`, anything less being an edit to review, and
 that every reference to the old path follows it.
+
+### 2a. Objecting to the goal
+
+Someone who knows where the project is going in the area the PR touches,
+and thinks the PR should not exist at all, because its goal does not serve
+the project rather than because of how it is done, tags the point
+`objection (blocking)`. Use it sparingly: it is a judgement on the work's
+purpose, not on its shape, and the rest of this file still governs the shape.
+
+No change answers an objection: the PR is either kept or closed. State the
+PR's goal in a sentence and why the project does not need it; note whether
+any RFC, plan or issue asks for that goal. The author and the objector settle
+it, live rather than in the thread, bringing in whoever else owns the area.
+If the PR is kept, the objection is withdrawn and the review continues under
+§2. If it is closed, the thread records why.
+
+An objection to a goal that an RFC, plan or accepted issue already sets is
+not this: it is a disagreement with that source, and goes to a ruling (§5).
 
 ## 3. Rounds: review the delta, not the PR again
 
@@ -145,6 +165,9 @@ If the new point is big enough to change the plan, it is not review
 feedback: give it its own planning PR.
 
 ## 5. Silence belongs to the author
+
+This section covers how a PR does its work; whether the work belongs in the
+project is §2a.
 
 Where the sources in §1 are silent, the author's choice stands, unless it is
 a break (§2.2). A break the PR introduces, exposes or claims to fix blocks

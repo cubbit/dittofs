@@ -49,6 +49,14 @@ const (
 	TypeStream      = entity.Stream
 )
 
+// The markers a File's Flags holds that a protocol reports as attributes of
+// their own, so an adapter names them from here.
+const (
+	FlagHidden  = entity.FlagHidden
+	FlagSystem  = entity.FlagSystem
+	FlagArchive = entity.FlagArchive
+)
+
 // The rights an Access mask holds that an adapter asks for by name, each the
 // store's, so an adapter names them from here. A directory's are the same
 // bits under their directory names.
@@ -61,6 +69,8 @@ const (
 	ListDirectory   = entity.ListDirectory
 	AddFile         = entity.AddFile
 	AddSubdirectory = entity.AddSubdirectory
+	ReadNamedAttrs  = entity.ReadNamedAttrs
+	WriteNamedAttrs = entity.WriteNamedAttrs
 )
 
 // The protocols an NFS request is labelled with: NFSv3 with MOUNT, NFSv4, and

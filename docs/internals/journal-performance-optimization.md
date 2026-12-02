@@ -617,3 +617,750 @@ flush-behind's 4k-nosync regression, and three of its 4 KiB reds, which were not
 
 **Artifacts**: the probes, event logs and rejected diffs are not in the repository; the
 conclusions above are all they supported.
+
+## Iteration 4 — 2026-11-30: the write path's shared crossings
+
+*Iteration 5 overturned "Not built" (e) below: stream-local admission was built, as capacity
+lanes, and the tracker's ring with it.*
+
+**Context.** Measured at `65aa93af3` on `develop`, where #6704 had already moved `Stream.Room` to
+a published atomic (the issue's option a), so `Take` no longer nests the stream's append lock in
+the capacity mutex. The question was whether the remaining shared crossings per write could bring
+4 KiB writes at 16 writers to 1.25× on null storage. The bench is `BenchmarkWriteCostNull`
+(`pkg/journal/conformance/writecost_bench_test.go`): the segment's writes, syncs and allocations
+answer at once, so ns/op is the journal's Go code. Two boxes, both loaded by other work during the
+round: the M5 MacBook (load 5–12 on 10 cores) and a 4-vCPU Linux arm64 VM on it, which another
+process shared at times. Every pair is interleaved, n=20, benchstat; spreads of ±10–50% were
+normal, so only p ≤ 0.05 counts.
+
+### Discovered
+
+- **The capacity mutex is no longer the serialisation point.** VM mutex profile, 4 KiB, 16 writers,
+  one stream, 200,000 writes: the stream's append lock holds ~67% of the delay (the completion
+  section's unlock alone 59%, the reservation 5%, the drain's leave 3%), the durability stream's
+  mutex taken in `Track` 18%, the file append domain 5%, and `c.mu` 5% (`Take` 2.6%, `Grant.Wrote`
+  1.5%, `Grant.Claimed` 1.0%). The issue's 89% on `c.mu` was measured before #6704.
+- **`Track`'s mutex is contended by the publish, not the worker.** With the per-record wake gone
+  (below) the delay at `Track`'s unlock stays at 17%: every writer's `publishPiece` asks `Durable`
+  about its own record, which takes the same stream mutex, while `Track` holds it under the
+  append lock.
+- **Nothing scales with writers, not even across streams.** w16 on 16 streams costs what w16 on
+  one stream costs (VM 4.4 against 5.3 µs per write, Mac 4.0 against 4.4), and on the VM the w16
+  rows barely move between `GOMAXPROCS` 1, 2 and 4. A CPU profile at w16 on one stream runs at
+  197% of 400%: half the Ps wait. Per write, a 16-writer run burns 3–4× the CPU of a one-writer run.
+- **The bench was timing the ledger's growth.** 13% of the CPU at w16 on one stream was
+  `growslice` of the durability ledger inside `Track`, under the append lock: each doubling copies
+  every unsynced record. Compaction keeps the capacity, so a stream in steady state does not pay
+  it; the bench opened a fresh journal per row and paid it every time. The bench now runs an
+  untimed warm pass and a sync first.
+- **The per-record wake costs one writer, not sixteen.** The worker's kick channel holds one
+  token, so at 16 writers the wakes coalesce; at one writer each record's wake runs a whole worker
+  pass. That is why suppressing it moves the one-writer rows and not the 16-writer ones.
+
+### Built and kept
+
+**(d) no wake per record while the sync timer is armed.** While a timer is outstanding, `Track`
+stamps the record with the worker's newest clock reading (taken at each pass's start, at a
+bound's fire and at each arm) and sends no wake. The stamp is never later than the worker's own
+observation would be, so no record is synced later than before; it can be earlier than the
+record's arrival, so a record may be synced sooner. A bound's sync sets the reading to its own
+now, so the bound's syncs stay a bound apart, and a stream whose timer stopped wakes the worker
+as before, so a record after idle time gets its whole bound. RFC 1 §5.2 states only "within a
+fixed time bound after the write" and no stamp semantics, so it needs no change.
+`TestRearmKeepsTheBoundFromTheRecordsOwnStamp` and `TestOneTimerIsOutstandingPerStream` hold;
+the first's comment now says which reading the later record carries. Three tests on the injected
+clock and the seam's crash image pin it: a record in a segment the armed timer's record is not in
+is durable within a bound of its arrival; two bound syncs stay a bound apart when the fire's pass
+spends time before its sync; a record after an idle stream is not synced early.
+
+| Warm bench, n=20 | 4k w1 ns / p99 µs | 4k w16-s1 ns / p99 µs | 64k w1 ns / p99 µs | 64k w16-s1 ns / p99 µs |
+| --- | --- | --- | --- | --- |
+| VM before | 5.00 µs / 20.4 | 5.30 µs / 675 | 17.5 µs / 42 | 8.24 µs / 1,547 |
+| VM after | **4.23 µs (−16%, p=0.046) / 9.7 (−52%, p=0.000)** | 5.44 µs / 630 (~) | 16.9 µs / 51 (~) | 7.47 µs / 1,266 (~) |
+| Mac before | 4.43 µs / 21.6 | 4.38 µs / 424 | 18.7 µs / 45 | 5.27 µs / 760 |
+| Mac after | 3.96 µs / 19.9 (~; p50 −10%, p=0.008) | 4.19 µs / 430 (~) | 20.3 µs / 57 (~) | 5.33 µs / 716 (~) |
+
+The same pair on the unwarmed bench read Mac 4k w1 p99 −65% (p=0.040). The 16-writer gate of the
+issue (1.25×) is not met by this or by anything below.
+
+### Measured and reverted
+
+- **(b) `Index.CheckWrite` before `Take`'s section.** Prototype (the call moved above `c.mu.Lock`,
+  its refusal returned after the version check): every row `~` on both boxes, n=10 (Mac 4k w16-s1
+  3.63 → 3.28 µs, p=0.19; VM 5.86 → 5.04 µs, p=0.35). It shortens a section that holds 5% of the
+  delay. Not worth the refusal-order and double-count care a real version needs (the index counts
+  its own refusal, which a version-limit refusal would then shadow).
+- **The drain's leave without the append lock** (the "third `appendMu`" of the issue's option e).
+  The count became an atomic and only the leave that reaches zero takes the lock to wake the seal.
+  On the warm bench no row moved (VM 4k w16-s1 against the base 5.30 → 4.89 µs, p=0.076; against (d) alone nothing); on the unwarmed
+  one the Mac's 64k w16-s1 read +44% ns (p=0.049) and +72% p99 (p=0.013). A crossing removed does
+  not show, which also refutes the model this round started from, that each contended crossing
+  costs one hand-off latency of serial time.
+
+### Not built
+
+- **(c) one settle per write.** `Wrote` and `Claimed` together hold 2.5% of the delay at w16; one
+  fewer crossing cannot reach 1.25×, and it needs RFC 1 §6's reserved-gauge ruling and a change to
+  `TestWriteAt_ReservedBytesFallsAfterRecordWritten`. Reopen only with a profile where `c.mu` is
+  again a large share (a ≥ 128-writer workload, or the reference host).
+- **(e) stream-local accounting.** Its admission half has the same 5% ceiling and would need RFC 1
+  §6 changed; its stream half, the drain's leave, is above.
+- **Two levers this round found, unbuilt:** the publish's `Durable` taking the stream mutex
+  `Track` holds under the append lock (17% of the delay; a lock-free "not yet covered" answer for
+  the record just appended would remove it, but a moved record's answer has to stay exact), and
+  the ledger's growth, which stalls every writer of a stream for a copy of every unsynced record
+  whenever a burst outgrows the capacity a previous one left.
+
+### (f) combining append, a design note
+
+The refuted combining writer moved each record's copy and `pwrite` into one leader, which then
+copied under the inode lock alone. The option left is narrower: combine only the Go-side
+sections of the append lock, never the I/O. A writer publishes its request (header, body length,
+roll options) to a per-stream queue and tries the lock; the holder reserves offsets, tracker
+slots, `Track` order and the drain count for every queued request in one hold, and hands each its
+reservation; each writer encodes, checksums and writes its own record outside the lock as today;
+completions are queued the same way and one holder runs every waiting completion, its `Track`,
+pin, tracker completion and catalog entry, in one hold. Per write the stream lock is crossed once
+per batch rather than three times per record, and the worker sees one `Track` batch. What it has
+to keep: a roll in the middle of a batch (the leader reserves up to the segment's room and the
+rest wait on the roll's gate, as parked appends do now), `Track` before the slot's completion
+(R10's synced-through), the drain count covering every reserved request (R85), and the file
+append domain's order, which a batch keeps because a file has one writer at a time. Before
+building it, measure what this round could not: whether the serial time at 16 writers is the
+sections' length or their hand-offs. The leave experiment above says removing a short crossing
+does not help, so the lever may be the completion section's length (`Track`, its mutex, the
+ledger) rather than the count of crossings; a batch shortens both. Prototype it behind the warm
+bench at w16-s1 on the reference host before any RFC question.
+
+**Built and refuted (2026-11-30).** The prototype, commits `acbd865a0` and `fa398b00d`, reverted
+right after them, kept each writer's encode and `pwrite` outside the lock. A writer queued its
+section, either a reservation or a successful completion, on a lock-free stack. The goroutine
+that won the combiner role by compare-and-swap ran every queued section in one hold of
+`appendMu`. It then woke each waiter on its own buffered channel and handed the role to the next
+batch, or stored false and checked the queue again. The uncontended path ran from the caller's
+own stack, with no allocation.
+
+The combiner served only the plain fit. A closed or stopped stream, a seal in flight, a roll
+already started, or a record that had to be split or rolled went back to the append's own loop.
+Failed writes kept their own locked completion. Three tests held the combiner role to put a whole
+batch in its queue: a roll in the middle of a batch, a close while requests were queued, and a
+failed write inside a batch. Each failed on its assertion when its guard was removed. An
+independent review found no lost wake-up, pool-reuse or invariant bug. It did find that a writer
+the combiner served never takes `appendMu` itself, so the lock-order recorder stops checking that
+writer's held locks.
+
+What it did:
+
+- **Lock delay fell, wall time did not.** The VM mutex profile at 4 KiB, w16-s1 and 200,000 writes
+  showed total delay down from 9.6 s to 6.9 s. Combining the completion alone halved it, from
+  7.5 s to 3.9 s. The CPU stayed at about 230–280% of 400%.
+- **Medians rose and the p99 fell: writers waited for a batch instead of for the lock.** On both
+  boxes, the n=20 runs alternated which build went first in each pair:
+
+| Row (n=20) | VM ns/op | VM p50 | VM p99 | Mac ns/op | Mac p50 | Mac p99 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 4k w1-s1 | 2.50 → 2.49 µs (~) | ~ | ~ | 1.90 → 1.94 µs (+2.1%, p=0.050) | ~ | ~ |
+| 4k w16-s1 | 3.66 → 3.88 µs (~, p=0.19) | +86% (p=0.000) | **−20% (p=0.002)** | 2.75 → 2.88 µs (**+4.9%, p=0.011**) | +40% | **−21% (p=0.000)** |
+| 4k w16-s16 | ~ | ~ | ~ | ~ | ~ | ~ |
+| 64k w1-s1 | ~ | ~ | ~ | ~ | ~ | ~ |
+| 64k w16-s1 | 5.09 → 5.37 µs (~, p=0.063) | +157% | **−36% (p=0.000)** | 3.18 → 3.61 µs (**+13.6%, p=0.000**) | +53% | ~ |
+| 64k w16-s16 | ~ | ~ | ~ | ~ | ~ | ~ |
+
+The issue's gate needs 1.25× in ns at 4 KiB, 16 writers. Neither box comes close, and the Mac
+is slower. Load during the runs: the VM's own load average was 0.6–2.6 on 4 vCPUs, while its
+host carried other work. The Mac was at 7.6–9.3 on 10 cores. The spreads were ±3–32%.
+
+This confirms what the leave experiment above suggested. The append lock's hand-offs are not
+the serial time at 16 writers: they can be removed, and every write still costs the same.
+Whatever caps the w16 rows lies elsewhere. The Ps stay half idle, so the next places to measure
+are the scheduler's park and wake, the capacity sections and the publish. **Reopen** only with a
+profile where the time between the append lock's sections, measured by a trace rather than by
+the mutex profile's delay, is a large share of the wall time per write. One example is the
+reference host, with more cores and a cheaper `pwrite`. The prototype commits still exist in the
+branch's history for that run.
+
+**Not checked**: the reference host, where more cores and a cheaper `pwrite` change both the
+queue and the Go share; a quiet box (every figure here carries other work's noise); Linux
+amd64.
+
+### Where the time goes at 16 writers: an execution trace (2026-11-30)
+
+**Method.** `BenchmarkWriteCostNull` at 4 KiB, rows w1-s1, w16-s1 and w16-s16, at `4f859738d`.
+Each row ran once with `-benchtime 50000x -trace` on the Mac (10 Ps, load 3.5–4.2) and on the
+VM (4 Ps, own load 0.0–0.8, quiet host). The traced ns/op matched the untraced runs within the
+usual spread, so the tracer did not distort the rows. A small `golang.org/x/exp/trace` program,
+not in the repo, took the timed pass's 16 writer goroutines: the last ones the bench's `pass`
+closure created. Within that pass's window it summed each writer's time in Running, Runnable
+and Waiting, and keyed each wait by the stack that blocked. It also recorded who woke each
+writer, the Runnable→Running latencies, and the time-weighted count of Ps and goroutines
+executing. CPU profiles of 400,000 writes per row, and a `-cpu 1,2,4` sweep on the VM, cover
+what the trace cannot: what the Running time is spent on.
+
+**Writer time per write.** These are sums over all 16 writers, so they add up to 16× the wall
+time per write. "Ps busy" means goroutines executing, averaged over the window.
+
+| Row | Wall | Running | Runnable | Blocked: `c.mu` | Blocked: stream append lock | Blocked: other | Ps busy |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Mac w1-s1 | 1.72 µs | 1.61 (94%) | 0.08 | — | — | 0.01 | 1.1 of 10 |
+| Mac w16-s1 | 2.13 µs | 15.8 (47%) | 10.5 (31%) | 3.38 (10%) | 3.72 (11%) | 0.45 | 7.5 of 10 |
+| Mac w16-s16 | 1.82 µs | 15.1 (53%) | 10.1 (35%) | 3.18 (11%) | 0.03 | 0.17 | 8.4 of 10 |
+| VM w1-s1 | 1.88 µs | 1.78 (95%) | 0.09 | — | — | 0.01 | 1.05 of 4 |
+| VM w16-s1 | 2.51 µs | 8.9 (23%) | 26.2 (66%) | 1.81 (5%) | 2.36 (6%) | 0.15 | 3.6 of 4 |
+| VM w16-s16 | 1.86 µs | 6.7 (23%) | 19.3 (66%) | 3.27 (11%) | 0.02 | 0.09 | 3.6 of 4 |
+
+`c.mu` is the capacity mutex, taken at `Take` (`take.go:516`), `Grant.Wrote` and
+`Grant.Claimed`. The stream append lock is `AppendRoll`'s reservation (`stream.go:781`) and
+completion sections, `leaveDrain`, and the roll's `Cond.Wait`. Runnable→Running after an
+unblock took p50 4–7 µs, p90 22–48 µs and p99 57–97 µs. The writers outnumber the Ps, so this is
+the queue for a P, not scheduler latency.
+
+### Discovered
+
+- **The w16 rows are CPU-bound, and the Ps are not idle.** In the timed window the VM's 4 Ps
+  run goroutines 91% of the time (3.63 of 4), and the Mac's run 7.5–8.4 of 10. Iteration 4's
+  "197–280% of 400%" came from CPU profiles. Their percentage covers the whole run (open,
+  spares, the warm pass and its sync, the b.N=1 round), not the timed pass. The limit is CPU
+  per write: a writer's Running time per write grows from 1.6–1.8 µs at w1 to 6.7–8.9 µs on the
+  VM and about 15 µs on the Mac. That is about as fast as the Ps grow, so the w16 rows stay near
+  w1. The VM sweep shows the same shape: w1 costs 2.3–2.6 µs at `GOMAXPROCS` 1, 2 and 4, and
+  w16-s16 costs 2.1–3.3 µs at each of them.
+- **The extra CPU is contention, mostly on `c.mu`.** VM, w16-s16 against w1 (diffed profiles,
+  equal write counts): 4.0 s of extra CPU in 0.8 M writes, about 5 µs per write. Of that, 45% is
+  under `Take`, `Wrote` and `Claimed`, and 96% of all `sync.Mutex` lock and unlock CPU is at those
+  three sites. The rest: the slow paths' `semacquire`/`semrelease` with the sema-root
+  `runtime.lock2` and futex, the contended fast-path CAS, spinning, and the starvation clock's
+  `nanotime`, which is costly on this VM. The journal's own code also runs 2.5× slower per write
+  (1.6 → 4.1 µs), spread thinly over many functions. That spread is the signature of
+  shared cache lines moving between cores, not of a hot spot. On the Mac, the same slow paths
+  run through Darwin's `runtime.lock2`, which sleeps on a pthread condition variable: 40–44% of
+  all CPU, plus 16–20% in the scheduler's `runqgrab` spin. Darwin inflates the cost of
+  contention about 2× over Linux, so decisions go by the Linux figures.
+- **Sixteen streams share `c.mu`, and that is enough to cap them.** At w16-s16 the capacity
+  mutex is the only contended lock. It holds 97% of the writers' blocked time on both boxes,
+  and its unlocks are 95% of all wake-ups (`Take`'s unlock alone 50%). Next come the dirty list
+  in `Core.Account` (55–68 ns per write) and `Set.AddRecord` (16–76 ns). The durability worker
+  ran under 1% of one P, the bench harness shares no lock, and the null storage takes no lock.
+  So w16-s16 does not scale because every write crosses one journal-wide mutex three times. This
+  revises iteration 4's 5% ceiling for (c) and (e). That figure was `c.mu`'s share of the
+  *mutex profile's delay* at w16-s1, where the stream lock hid it. Its share of the CPU is what
+  caps the row.
+- **This is why removing the stream lock's hand-offs did not move ns/op.** At w16-s1 both
+  locks are contended, each holding about half the blocked time. Combining the append lock's
+  sections left the three `c.mu` crossings, which by the row above are enough to keep the box
+  CPU-bound on their own.
+- **GC is not a factor.** Mark ran during 1–3% of the window, writer assists cost at most
+  51 ns per write, and there were 2 allocations per write.
+- **At w16-s1 on the VM, 19% of writes were refused for want of a spare** and retried through
+  `RetrySpare`'s `Gosched` (9,631 of 50,000; on the Mac 1,256). Each refusal pays a `Take` and
+  a release under `c.mu`. That is 6.6% of the writers' time, which the row charges to the pool
+  rather than to the write path.
+- **The tracker's completion shift is quadratic when a head writer is descheduled.** At
+  `GOMAXPROCS=1` with 16 writers on one stream, 58% of all CPU was `memmove` in
+  `segment.(*tracker).complete` (`stream.go:197`). A writer preempted between its reservation and
+  its completion holds the head slot while the others keep reserving. When it completes, each
+  pop copies the whole remaining slice. The row read 2.8 µs in one run and 3.9–5.6 µs in
+  others, depending on whether a preemption landed in that window. At 4 Ps it is 0.5% of the
+  CPU. The `ponytail:` on `tracker` names exactly this trigger ("if the in-flight depth of a
+  real journal makes the shift show in a profile"), and a server with more writers than Ps
+  meets it.
+- **The bench harness is cheap but not free.** `time.Now`/`time.Since` per write, together with
+  `jbClock.Now`, which the journal reads in `publishPiece`, cost 4–6% of the CPU on the VM. Each
+  writer's `took[w] = append(...)` stores a slice header into one shared array, so neighbouring
+  writers false-share a cache line on every write. That costs well under one 2% step.
+
+### Levers, ranked (estimates are for Linux at 4 KiB, 16 writers)
+
+1. **Take `c.mu` off the per-write path:** stream-local admission (iteration 4's (e)), with
+   `Wrote`/`Claimed` settled per stream and reconciled journal-wide in batches, or at least
+   (c), one settle per write. At w16-s16 this removes up to 45% of the extra CPU. That is about
+   2.3 µs of CPU per write, so on 4 Ps roughly 1.86 → 1.2–1.4 µs (−25 to −35%), if nothing else
+   takes over as the contended line. (c) alone removes one of the three crossings: −8 to −12%.
+   At w16-s1 the stream lock then caps the row, so pair it with a revisit of the combining
+   append. It needs RFC 1 §6's ruling, as (c) and (e) already noted.
+2. **A real ring in `segment.tracker`** (moving head, unrolled only on growth), as its `ponytail:`
+   says. It removes the quadratic burst: on the VM at one P, about 4.4 → 2.8 µs per write, with
+   no bimodal runs. It does nothing at 4 Ps in this bench. Production carries more writers than
+   Ps, so it matters there. About 20 lines, no RFC question.
+3. **The w16-s1 bench's spare refusals.** Give the row's pool enough spares, or measure the
+   row with refusals counted separately, so the write path's cost is not mixed with the pool's.
+   About −5% on the VM row; this is about measurement, not production.
+4. **The clock reads per write** (`publishPiece`'s clock, `sync.Mutex`'s starvation clock,
+   which fewer contended crossings also remove). 0.3 µs of CPU per write on the VM, less where
+   `nanotime` is a cheap counter read.
+5. **The harness's shared `took` headers:** keep each writer's samples in a local slice and
+   store it once. Under 2%; bench-only.
+
+**What a host trace should confirm.** Build on the Mac and copy to the reference host:
+
+```bash
+GOTOOLCHAIN=go1.26.10 GOOS=linux GOARCH=amd64 go test -c -tags 'journal_conformance journal_bench' \
+  -o conf.amd64 ./pkg/journal/conformance
+# on the host, TMPDIR on disk:
+for r in w1-s1 w16-s1 w16-s16; do
+  ./conf.amd64 -test.run '^$' -test.bench "BenchmarkWriteCostNull/^4k\$/^$r\$" -test.benchtime 50000x -test.trace $r.trace
+  ./conf.amd64 -test.run '^$' -test.bench "BenchmarkWriteCostNull/^4k\$/^$r\$" -test.benchtime 400000x -test.cpuprofile $r.cpu
+done
+./conf.amd64 -test.run '^$' -test.bench 'BenchmarkWriteCostNull/^4k$/^w16' -test.benchtime 200000x -test.count 5 -test.cpu 1,2,4,8,16
+```
+
+It should confirm four things. (1) In the timed window, the goroutines executing are close to
+`GOMAXPROCS`. (2) At w16-s16, `c.mu`'s three sites hold most of the blocked time and most of the
+wake-ups. (3) Running time per write grows with the Ps. If it grows faster than on 4 Ps, the
+row slows down as cores are added. (4) `nanotime` is cheap there, which would drop lever 4.
+
+**Not checked:** the host itself; a quiet Mac; whether the extra CPU outside the lock calls
+falls once `c.mu` stops bouncing, or belongs to other shared lines (`reserved`, the tag tallies,
+the stream's state).
+
+## Iteration 5 — 2026-11-30: the tracker's ring and the capacity lanes
+
+*Closed 2026-12-01 on the reference host: the PR ships the ring, the lanes, the worker's
+no-wake-while-armed and the catalog entries' kept capacity. With sixteen writers saturating
+one stream its closed-loop p99 rises; "The accepted trade", at the end, states it.*
+
+**Context.** Levers 1 and 2 of the trace above, built on `e8e2dde10`. The rows are
+`BenchmarkWriteCostNull` at `-benchtime 50000x`, three builds interleaved n=20 with the order
+alternating each round (base `e8e2dde10`, the ring alone, the ring and the lanes), on the Mac
+(10 Ps) and on the VM (4 Ps). Both ran while the Mac carried other work at load 19–32, so the
+VM's absolute figures are 2–4× its quiet ones and the spreads run ±10–100%: only p ≤ 0.05 counts.
+
+### Built and kept: a real ring in `segment.tracker`
+
+The tracker's in-flight slots are now a power-of-two ring with a moving head: a pop moves the
+head and nothing else, and a growth unrolls the ring so the oldest slot lands at index 0. The
+`ponytail:` that named this trigger is gone. `TestStreamTrackerAPopMovesNoOtherSlot` (a pop
+leaves the waiting slot where it was; fails on the shifting slice) and
+`TestStreamTrackerPrefixMatchesTheModelAcrossWrapAndGrowth` (20 seeds, the prefix against a
+plain model while the slots wrap and grow wrapped; fails on a lost head offset or a broken
+unroll) hold it.
+
+The quadratic burst needs a deep in-flight queue, which 50,000 writes rarely build: at
+50,000 writes, n=20, `-cpu 1,4`, no row moved on either box. At 400,000 writes it shows:
+
+| 4k w16-s1, 400,000 writes, n=20 | ns/op `-cpu 1` | ns/op `-cpu 4` |
+| --- | --- | --- |
+| VM | 8.39 → **3.05 µs (−64%, p=0.000)** | 4.07 → 4.16 µs (~) |
+| Mac | 8.18 → **2.96 µs (−64%, p=0.000)** | 3.55 → 3.53 µs (~) |
+
+Single runs at `-cpu 1` on the VM read 4.7–12.6 µs before and 2.2–2.8 µs after: the bimodal
+runs are gone. p50 and p99 did not move; the burst lands on whole runs, not on the tail.
+
+### Built and kept: capacity lanes (option (e), the admission half included)
+
+Each append stream has a lane (`capacity/lanes.go`): the room granted on the stream (the old
+`grantedRoom` map), and version and index-entry credit leased from the journal-wide figures. A
+plain write of a share with no limit, a seeded tag, that fits its stream's room is admitted
+under the lane's own leaf lock: it spends one version and its entries from the lane, draws its
+version with the counter's compare-and-swap, and moves the room. Its `Wrote`, `Claimed` and
+`Release` take no capacity lock either. The capacity section refills a lane after each take it
+admits (64 versions, up to 128 entries, never more than the figures leave free).
+
+What keeps it exact:
+
+- **The credit stays counted.** Leased versions sit in `heldVersions`, leased entries in
+  `pendingEntries`, as a reservation's do, so no other admission can spend them. What a lane
+  drew or its grants claimed stays counted until the lane is folded, so the figures only ever
+  stand above the truth between folds: every check against them fails closed.
+- **Every refusal recalls first.** Before a version or index refusal, in `Take`, `Reserve` and
+  `DrawVersion`, every lane is folded and its credit recalled under the capacity mutex, then
+  the check runs again. Leased credit never refuses a write the bound has room for.
+- **The share's figures.** `shareTally` is a per-tag atomic now. A share with a limit keeps the
+  section on every take and its landing under the mutex, where the limit reads tally and
+  reserved bytes as one. A lane's landing adds the tally before it lowers the reservation, so a
+  limit set while it is in flight sees the figure high, never low.
+- **The index's count.** `Claimed` no longer serialises on the mutex, so a fold can leave
+  nothing pending while a publish has spent the entries a pre-check counted. The section names
+  the pre-check's count against the index again whenever nothing is held. An independent review
+  found this as a confirmed bug in the first build (a write granted with the index full);
+  `TestLane_TheSectionChecksTheBoundAfterAFoldLeftNothingPending` holds it.
+- **Lock order.** The lane lock is an unranked leaf: nothing is acquired under it outside the
+  capacity mutex, and only a holder of that mutex holds two lanes. RFC 1 §8.3's one-lock-per-
+  domain rule needs a sentence for it, proposed in this branch.
+- **`Stats` is unchanged.** `ReservedBytes` and the per-share reserved figures move per write, as
+  before; nothing reported lags. `PendingEntries` folds and leaves out lane credit.
+
+Nothing on disk moved, so durability and crash behaviour are unchanged and no crash test applies:
+the capacity figures are memory, rebuilt at open.
+
+Tests: the whole capacity suite runs with lanes on (its rig's in-section `Room` check now accepts
+the lane's section), plus five lane tests, each seen failing on its assertion with its guard
+removed: a covered write is admitted, landed, claimed and released while the test holds the
+capacity mutex; a take on one lane recalls the versions another leased; a reservation recalls a
+lane's entries; a take recalls another lane's entries; 16 writers on two lanes are granted exactly
+the versions the limit leaves.
+
+Loaded hour (Mac load 19–32), the first build (with one allocation more per write, below):
+
+| n=20, base → ring+lanes | VM ns/op | VM p99 | Mac ns/op | Mac p99 |
+| --- | --- | --- | --- | --- |
+| 4k w1-s1 | ~ | ~ | ~ | ~ |
+| 4k w16-s1 | ~ | ~ | ~ (3.62 → 2.77 µs, p=0.096) | ~ |
+| 4k w16-s16 | **5.45 → 3.37 µs (−38%, p=0.000)** | **1,344 → 560 µs (−58%, p=0.000)** | **2.70 → 1.28 µs (−53%, p=0.001)** | **439 → 231 µs (−47%, p=0.017)** |
+| 64k w1-s1 | 37.3 → 30.0 µs (−19%, p=0.046) | −33% (p=0.049) | ~ | ~ |
+| 64k w16-s1 | ~ | ~ | ~ | ~ |
+| 64k w16-s16 | ~ | ~ (p=0.075) | ~ | ~ |
+
+The ring alone moved no row at 50,000 writes. The issue's gate, 1.25× in ns and p99 at 4 KiB and
+16 writers, is met on 16 streams on both boxes and not on one stream: there the stream's append
+lock holds the other half of the blocked time, as the trace predicted. (The combining append
+was named the lever left for it here; the host's runs below keep it refuted.)
+
+**Where the contention moved.** The VM, 4 KiB, w16-s16, one traced run of 50,000 writes each,
+analysed as in the trace section above:
+
+| Per write (sum over 16 writers) | Ring alone | Ring and lanes |
+| --- | --- | --- |
+| Wall | 2,143 ns | 948 ns |
+| Running | 7,680 ns | 3,557 ns |
+| Waiting | 3,862 ns | 821 ns |
+| Waiting on `c.mu` (`Wrote`, `Claimed`, `Take`) | 1,250 + 1,234 + 973 ns | 0 (the lane lock: 1 ns) |
+| Waiting on the dirty list in `Core.Account` | 266 ns | 485 ns |
+| Waiting on `Set.AddRecord`'s mutex | 93 ns | 304 ns |
+| Unblocks of writers | 41,730 | 2,065 |
+
+The capacity mutex is gone from the write path, and the CPU per write halves with it, as the
+trace section predicted. The two journal-wide locks left on every write, the dirty list and the
+set's record ledger, are the next shared crossings; both are now the whole of the waiting. The
+Ps stay busy (3.8 of 4 executing), so the row is still CPU-bound, at half the CPU.
+
+**An allocation the first build added.** The first build carried the index's answer from the lane
+into the section in a pointer that escaped, one more allocation per write on every row (2 → 3).
+The counted-allocation pin is 5 per write, so it did not catch it; a separate commit passes the
+answer by value. The n=20 rows above were measured with that allocation; the confirmation runs
+below are of the final head.
+
+**The final head, confirmed.** VM, base against `ea229fb0e`, n=20 interleaved, a quieter hour (VM
+load 0.1–1.5, the Mac host still busy):
+
+| Row | ns/op | p99 |
+| --- | --- | --- |
+| 4k w1-s1 | ~ | ~ |
+| 4k w16-s1 | ~ | ~ (355 → 410 µs, p=0.11) |
+| 4k w16-s16 | **2.42 → 1.18 µs (−51%, p=0.000)** | ~ (309 → 445 µs, p=0.13) |
+| 64k w1-s1 | ~ | ~ |
+| 64k w16-s1 | ~ | **756 → 871 µs (+15%, p=0.026)** |
+| 64k w16-s16 | **4.84 → 3.65 µs (−25%, p=0.000)** | **966 → 653 µs (−32%, p=0.043)** |
+
+allocs/op 2 → 2 on every row. The p99 at 4k w16-s16 fell 47–58% in the loaded runs and did not
+move in this one. With the CPU halved the writers rarely block, and a writer that does waits for
+a P behind fifteen CPU-bound ones: the trace's runnable→running p99 after an unblock rose from
+149 µs to 1.3 ms while the unblocks fell twentyfold. The tail is then the run queue, and it is
+measured only on boxes with more writers than Ps. The 64k w16-s1 p99 rise appears in this run
+only (the loaded n=20 read ~ for it), with one row of twelve at p=0.026.
+
+**J1 on a real file, no regression.** `BenchmarkJ1_WriteSequential` 4k-nosync and 64k-nosync,
+`DITTOFS_BENCH_SCALE=small`, a bench directory on disk, base against the final head:
+
+- VM, n=20 (with Streams1/4/16 as well): no row moved in ns. p99 fell on Streams4 64k (−42%,
+  p=0.000) and Streams16 64k (−21%, p=0.049), and read +37% on Streams1 4k (p=0.007). A targeted
+  rerun of that row, n=20 with the ring alone beside it, read ~ (682 → 797 µs, p=0.091; the ring
+  alone 882 µs, p=0.53).
+- Mac, n=30, quiet of this round's other work: 4k 27.2 → 27.0 ms (~, p=0.51), 64k ~ (p=0.59); p99
+  ~ on both. An earlier n=20 run that overlapped the VM's test run read 4k +69% (p=0.046); the
+  samples were trimodal (about 17, 35 and 60 ms) and the clean rerun does not reproduce it.
+
+B/op rose 1–8% on every row (the grant carries the lane and a flag); allocs did not move.
+
+**Kept.** Both changes: each beats noise where it was aimed and no row regresses on a rerun.
+
+**Not checked:** the reference host (more cores and a cheaper `pwrite`; whether w16-s1 is then
+the stream lock alone, and whether the run-queue tail above shows there); a quiet Mac; Linux
+amd64; a profile of limited shares, which still take the section on every write (the lane's
+`ponytail:` names the upgrade).
+
+**Next levers.** At w16-s16 the dirty list in `Core.Account` and `Set.AddRecord`'s mutex are the
+whole of the waiting; both are journal-wide and crossed on every write. At w16-s1 the stream's
+append lock caps the row. (This named the combining append as the lever; the host's runs below
+show the lock's tail is its wake chain, which batching trades for a higher median, and keep it
+refuted.)
+
+### The reference host: one stream's tail is the stream's lock, not the lane
+
+The reference host (linux/amd64, 16 Ps, n=10 interleaved) bisected the PR's code commits from
+base `0aab5054e` to the head `5d92a592a`, one step at a time: the worker's no-wake-while-armed,
+then the tracker's ring, then the lanes. The lanes step alone carries the one-stream p99 rise,
+while lowering its ns/op.
+
+| p99 µs | base | + no-wake | + ring | + lanes |
+| --- | --- | --- | --- | --- |
+| `WriteCostNull` 64k w16-s1 | 184 | 183 | 182 | 273 (+48%, p=0.000) |
+| J1 `WriteSequential` 4k-nosync | 376 | 399 | 383 | 624 (+66%) |
+| J1 `Streams1` 4k-nosync | 334 | 347 | 332 | 554 (+66%) |
+
+The no-wake step reads +4–6% on the J1 rows, inside their spread; the ring gives it back. At
+4k w16-s1 the whole stack read 124 → 140 µs (+13%).
+
+A `GOMAXPROCS` sweep of 4k w16-s1 on the same host put the rise at every count but one: +60% at
+2 Ps (320 → 520 µs), +70% at 4 (106 → 180), +20% at 8 and 16, none at 1.
+
+**The lane is not where the tail waits.** The host's execution traces of 4k w16-s1, each wait
+of a writer counted from its block to its next run, by the site it blocked at (50,000 writes):
+
+| Blocks over 100 µs | base | lanes |
+| --- | --- | --- |
+| `c.mu` (`Take`, `Wrote`, `Claimed`) | 38 | 0 |
+| the lane's lock (`takeLane`) | — | 7 |
+| `appendMu` at the reservation | 158 | 253 |
+| `appendMu` at the completion | 17 | 63 |
+| `appendMu` in `leaveDrain` | 21 | 102 |
+
+Counted per write on the Mac at 50,000 writes, 4k w16-s1: 98% of takes are admitted on the
+lane, the lane refills once per 65 writes, 800–900 takes per run find it dry and take the
+section, and no take recalls credit (`reclaim` ran 0 times). w16-s16 refills at the same rate.
+The hypotheses about the lane itself — a refill held under its lock, its mutex starving, the
+fast path failing on one stream, a convoy with `appendMu` — each predicts waits at the lane's
+lock or at `c.mu`, and the trace has neither.
+
+**What moved.** With the capacity mutex off the write path, `appendMu` is the one lock every
+write of the stream crosses, three times: at the reservation, at the completion, and in
+`leaveDrain`. Its blocks rose 45% (16,616 → 24,058 at the three sites) and those over 100 µs
+2.1× (196 → 418). Of the time in those stalls, 85–95% at each site is spent waiting for the lock, not for a P
+once woken: the unfair `sync.Mutex` lets running writers take it ahead of a woken waiter, so the mean
+falls while the tail grows. The leave's own crossing only drops a count a seal waits on; its
+comment said it "costs nothing the completion did not already pay", which the trace refutes
+under the lanes.
+
+It is not the crossings of `c.mu` alone that kept base's tail short. Two diagnostic builds of
+the head put empty `c.mu` crossings back, on the VM, n=20, 4k w16-s1 p99: in `Wrote` and
+`Claimed`, 771 µs (base 600, head 768); in those and after a lane's take, 818 µs (base 572, head
+737). Neither returns to base. What base still had ahead of `AppendRoll` is the whole section
+under `c.mu`, not an empty crossing; that is not tested.
+
+**Built, then reverted: the drain's leave takes no lock above zero.** `Stream.pending` is an atomic; it rises
+under `appendMu` as before, and a leave drops it with no lock, taking `appendMu` only when it
+empties the drain, to broadcast. A seal and the end's notifier read the count under the lock
+and park in the same hold, so the broadcast, which waits for that lock, finds them parked: no
+wake is lost. A drained seal's `Load` of zero is ordered after every leave's `Add`, so it sees
+what each append did before leaving. One writer per stream leaves at zero every time and
+crosses as before; sixteen leave above zero almost always, two crossings per write instead of
+three. `TestStreamDrainLeaveAboveZeroTakesNoLock` (fails on the old leave, which waits for the
+lock the test holds) and `TestStreamDrainLastLeaveWakesTheWaiter` (2,000 rounds of a waiter and
+two racing leaves; fails when the last leave never broadcasts) hold it.
+
+**Measured locally.** With sixteen writers on 10 or 4 Ps the local one-stream p99 sits at
+0.5–3 ms, run-queue and scheduler noise well above the host's 124–273 µs: the Mac shows no
+rise, the VM shows it on 4k w16-s1 alone. Base, the PR head and the fix, interleaved n=20 (`WriteCostNull` at
+50,000 writes; J1 4k-nosync, one write burst each; the Mac and the VM ran at the same time,
+so both were loaded):
+
+| Mac, n=20 | ns/op base → head → fix | p99 base → head → fix |
+| --- | --- | --- |
+| 4k w16-s1 | 15.2 → 10.4 (−31%) → 12.5 µs (−18%, p=0.035) | ~ (574 → 618 → 645 µs) |
+| 4k w16-s16 | 10.7 → 8.3 (−22%) → 8.8 µs (−17%, p=0.002) | 452 → 150 (−67%) → 196 µs (−57%, p=0.000) |
+| 64k w16-s1, 64k w16-s16 | ~ | ~ |
+| J1 `Streams1` 4k-nosync | 1.26 → 0.95 (−24%) → 1.01 s (−20%, p=0.030) | ~ |
+| J1 `Streams16` 4k-nosync | ~ | ~ |
+
+| VM, n=20 | ns/op base → head → fix | p99 base → head → fix |
+| --- | --- | --- |
+| 4k w16-s1 | ~ | 641 → 858 (+34%, p=0.004) → 778 µs (+21%, p=0.023) |
+| 4k w16-s16 | ~ | 557 → 44 (−92%) → 39 µs (−93%, p=0.000) |
+| 64k w16-s1 | 59.6 → 67.5 (~) → 78.9 µs (+32%, p=0.015) | ~ |
+| 64k w16-s16 | ~ | 2,205 → 486 (−78%) → 680 µs (−69%, p=0.000) |
+| J1 4k-nosync, all three | ~ | ~ |
+
+The VM's 4k w16-s1 is the one local row that shows the host's rise. The fix takes a third of it
+back, and against the head it reads ~ (858 → 778 µs, p=0.43); a second VM run of the w16-s1
+rows alone, n=20, read base 600, head 768 (+28%, p=0.027) and fix 694 µs (~ against base,
+p=0.36). Both boxes read 4k w1-s1 slower in ns/op on the head and the fix than on base (Mac
++78% and +54%, VM +37% and +43%, p ≤ 0.009) while its p99 did not rise, which the host's
+bisection did not report.
+
+On the Mac the fix against the head moved no row in ns/op and none in p99 but 4k w1-s1 (9.2 → 16.3 µs,
+p=0.007; base 14.8 µs, ~ against it), a row whose leave always empties the drain and so
+crosses the lock exactly as before. The mechanism shows in traces of 4k w16-s1 on the Mac,
+three runs each: blocks in `leaveDrain` fall from 1,100–2,300 per run to 19, and the blocks at
+the three `appendMu` sites from a mean of 4,500 to 3,300 (base 3,500).
+
+Pooling the two VM runs, n=40, 4k w16-s1 p99: base 589, head 756 (+28%, p=0.000), fix 694 µs
+(+18% against base, p=0.047; −8% against the head, p=0.033). The fix takes back about a third
+of the rise; it does not reach base.
+
+**The reference host, and the revert.** n=10 interleaved, the lock-free leave against the lanes
+alone: at 16 Ps it lowered 4k w16-s1 p99 (142.9 → 124.5 µs, −13%, p=0.000) and ns/op (−10% at
+4k, −6% at 64k), and left 64k w16-s1 p99 where it was (285 → 283 µs, ~). At `-cpu 4` it raised
+the p99 it was built to lower: 4k w16-s1 179 → 211 µs (+18%), 64k 552 → 606 µs (+10%), both
+p=0.000. J1 4k-nosync moved −2% (`WriteSequential`) and +3% (`Streams1`, p=0.029). It does not
+beat the lanes alone on the rows it was aimed at, so it is reverted; the PR's code is the lanes
+and the ring again.
+
+**The refill is not the tail: refuted by tagging each write.** A temporary build (never
+committed) tagged every timed write of `WriteCostNull` 4k and 64k w16-s1 with its admission path
+(admitted on the lane, a dry lane sent to the section, a lane that fell through for another
+reason), whether its section refilled the lane, and its time in each part of the write: the
+domain lock, `Take`, `c.mu`'s wait and hold, `appendMu`'s wait and hold at the reservation and at
+the completion, a park on a running seal, a roll, and the rest. VM, 4 vCPUs, n=6 interleaved
+against base with the same instrumentation:
+
+| VM, per run of 50,000 writes | base 4k | lanes 4k | base 64k | lanes 64k |
+| --- | --- | --- | --- | --- |
+| writes admitted on the lane | — | 98.3% | — | 97.8% |
+| dry-lane writes (refills among them) | — | 1.6% (1.5%) | — | 1.6% (1.5%) |
+| chance a refilling write is in the slowest 1% | — | 0.8% | — | 1.2% |
+| dry-lane writes another writer's refill beat (share in the slowest 1%) | — | 0.12% (10%) | — | 0.04% (2%) |
+| writes whose `Take` exceeds 300 µs | 114 | 52 | 148 | 66 |
+| writes whose completion wait on `appendMu` exceeds 300 µs | 61 | 172 | 287 | 394 |
+| writes whose unlocked part of `AppendRoll` exceeds 300 µs | 185 | 416 | 616 | 870 |
+| writes whose time after `AppendRoll` (`Wrote`, publish, `Claimed`) exceeds 300 µs | 504 | 136 | 649 | 252 |
+
+A write that refills its lane is no likelier to be in the p99 set than any other write. The
+few that found the lane dry while another writer refilled it are likelier, but they are 60 writes
+a run, about six of the 500 slowest; `Take` waits less on the lanes than on base. The candidate fixes the hypothesis
+named — refilling ahead of a low-water mark, a single-flight refill — would change writes that
+are not in the tail, and are not built. The unlocked part of `AppendRoll` includes the
+`leaveDrain` crossing of `appendMu` and `Set.AddRecord`; on the VM its long values are mostly a
+writer waiting for a P (sixteen writers on four). The instrumented runs did not reproduce the
+VM's p99 rise itself (median of six, 4k: base 687, lanes 648 µs), so on this box the tagging
+locates where time moved, not why the host's p99 rose.
+
+**Where the host's tail moved: `appendMu`, as lock waits.** The host's traces of 64k w16-s1
+(one run each, 16 Ps; p99 base 196, lanes 246, lock-free leave 245 µs), stalls over 100 µs by
+site:
+
+| Stalls over 100 µs | base | lanes | lock-free leave |
+| --- | --- | --- | --- |
+| `c.mu` (`Take`, `Wrote`, `Claimed`) | 66 | 1 | 0 |
+| the lane's lock (`takeLane`) | — | 3 | 5 |
+| `appendMu` at the reservation | 400 | 457 | 559 |
+| `appendMu` at the completion | 143 | 294 | 399 |
+| `appendMu` in `leaveDrain` | 51 | 153 | — |
+| park on a running seal (cond wait, both sites) | 129 | 181 | 109 |
+
+Of the lanes' `appendMu` stalls over 100 µs at the reservation and the completion, 68–76% of the time is spent waiting for the lock, not for a
+P. The writers' unblocks fall from 41,551 to 22,439 (17,633 with the lock-free leave) while the
+p50 from an unblock to running rises from 6.5 to 10.7 µs. The hold times did not grow (tagged on
+the VM, median hold at the reservation 0.12 → 0.08 µs, at the completion 0.25 → 0.21 µs).
+
+**The reading.** Sixteen writers on one stream form a closed
+loop whose one serial section is `appendMu`. On base a writer also queued at `c.mu`, three
+times a write, with a real hold each time; the lanes took that queue away, so the writers that
+waited there now wait at `appendMu`, the one mutex left, and `sync.Mutex` lets a running writer
+take it ahead of a woken waiter until that waiter has waited 1 ms. More waiters at an unfair
+lock lowers the mean and lengthens the tail, which is what every box shows at w16-s1. The
+lock-free leave fits the same reading: one crossing fewer makes each writer's loop faster, so
+more of them arrive at the other two crossings at once — at 16 Ps the throughput gain wins,
+at 4 the extra arrivals do. It also explains why the diagnostic builds' empty `c.mu`
+crossings returned nothing: an empty crossing holds no one, so no queue forms there.
+
+**The host's per-write tagging confirms it.** The tagging build above, on the host, base and the
+lanes instrumented alike, n=6 at 16 and 4 Ps, `WriteCostNull` 4k and 64k w16-s1. On base the
+slowest 1% of writes spend their time at the capacity mutex (`Take` 12–16%, `Wrote` and
+`Claimed` after `AppendRoll` 40–45%) and the rest at `appendMu`. On the lanes it is all
+`appendMu`: about 40% waiting at the reservation, 36% in the unlocked part of `AppendRoll`
+(the drain's leave included) and 20% at the completion.
+
+Base's tail is split between the capacity mutex and the stream's lock; the lanes' is all at the
+stream's lock. As on the VM, refilling writes are not over-represented in the slowest 1%, about
+60 dry-lane writes a run lose to another writer's refill, `appendMu` is not held across `Take`
+or a refill, and its holds did not grow. The refill hypothesis is refuted on the host too.
+
+**The mechanism: the same waiting, in fewer and longer parks.** The time a write spends parked
+on a lock is conserved: 15.5 µs per write on base and 15.0 on the lanes at 4k, 16 Ps, and in
+both builds the mean latency is 16 × ns/op, as a closed loop of sixteen writers requires. The
+lanes deliver it in fewer, longer parks, and the p99 tracks the park's length:
+
+| Mean park on a lock | base | lanes |
+| --- | --- | --- |
+| 4k, 16 Ps | 55 µs | 72 µs |
+| 4k, 4 Ps | 53 µs | 85 µs |
+| 64k, 4 Ps | 87 µs | 150 µs |
+
+A trace of 4k w16-s1 shows why. Mean sleepers on `appendMu` rise from 3.33 to 4.76; of the
+parked `Lock` calls, 22% park again after being woken on base and 38% on the lanes; the p50 from
+a wake to running rises from 3.3 to 5.8 µs. `sync.Mutex` does not hand the lock to the writer it
+wakes: a running writer takes it first, and the woken one parks again until it has waited 1 ms.
+With the capacity mutex's queue gone, the waiting it held lands at the one queue left, and the
+woken writers there lose the lock again, more often.
+
+**A fair lock prices fairness.** A diagnostic build, never committed, gave `appendMu` a strict
+FIFO hand-off. Its p99 fell below base (4k w16-s1 78 µs and 64k 168 µs at 16 Ps; 72 and 160 µs
+at 4), which confirms the mechanism. It paid for it everywhere else: p50 35–84 µs, ns/op +83% at
+4k and +276% at 64k, and in the paced runs below it could not sustain 70% of base's rate.
+Rejected.
+
+**Open loop: the tail is the roll and the seal, as on base.** A temporary pacing patch, never
+committed, drove 4k and 64k w16-s1 with Poisson arrivals at 50%, 70% and 90% of base's
+closed-loop rate and timed each write from its scheduled arrival. The pacer's own p99 lateness
+was 13–29 µs, so the cells are valid.
+
+| p99 from the schedule, base / PR / catalog fix | 50% | 90% |
+| --- | --- | --- |
+| 4k, 16 Ps | 7.9 / 9.1 / 8.2 ms | 11.6 / 14.4 / 13.2 ms |
+| 64k, 16 Ps | — | 4.9 / 4.8 / 3.5 ms |
+
+Every build's open-loop p99 is about 1–9 ms at 4k even at half load, while each write's own
+service p99 stays at 30–260 µs: the open-loop tail is backlog that builds behind the roll and
+seal stalls, the same on base. Against base, the PR reads +3–24% at 4k and equal or better at
+64k.
+
+### Built and kept: the catalog entries keep their capacity across a roll
+
+Commits `24d9baa3c` and `a24af3bc2`. The stream's catalog entries, `s.entries`, were reset to
+nil at every roll, so the completions regrew the slice under `appendMu`, copying every entry so far on each doubling: 84 regrowths per
+timed pass of 200,000 writes at 4k, 784 at 64k. The durability ledger keeps its capacity and
+does not regrow. The roll now keeps the array (the seal has already cloned the entries) when the
+ended segment held no more than `cap >> minRecordClass` records, 65,536 at 256 MiB: about
+4.7 MB, up to about 6 MB with append's growth, per stream. A segment of smaller records drops it
+as before, so a stream of header-only records does not hold some 186 MB for good.
+
+| Host, n=8, p99 µs | base | PR | PR + fix |
+| --- | --- | --- | --- |
+| `WriteCostNull` 4k w16-s1, 16 Ps | 128 | 139 | 126 |
+| 64k w16-s1, 16 Ps | 183 | 281 | 171 |
+| 4k w16-s1, `-cpu 4` | 114 | 179 | 146 |
+| 64k w16-s1, `-cpu 4` | 330 | 561 | 536 |
+| J1 `WriteSequential` 4k-nosync | 385 | 625 | 619 |
+| J1 `Streams1` 4k-nosync | 354 | 551 | 541 |
+| J1 `Streams16` 4k-nosync | 127 | 113 | 111 |
+
+ns/op of the fix against base: −17% at 4k w16-s1 and −14% at 64k; the sixteen-stream rows stay
+where the lanes put them (−55% and −41%). The fix returns the null rows at 16 Ps to base and
+leaves the J1 rows where they were: J1's timed burst is half a segment, so it never rolls.
+
+**J1's tail is the same wake chain.** The tagging build on J1 `Streams1` 4k-nosync, n=6, whose
+burst has no roll, seal or spare event. The slowest 1%, mean µs, base against the PR with the
+fix:
+
+| Slowest 1%, mean µs | base | PR + fix |
+| --- | --- | --- |
+| `appendMu` at the completion | 263 | 513 |
+| `appendMu` in the drain's leave | 77 | 164 |
+| `appendMu` at the reservation | 213 | 236 |
+| capacity and after `AppendRoll` | 77 | 24 |
+| `pwrite` | 8 | 10 |
+
+`appendMu` is held about 0.2 µs per crossing, so these waits are wake chains, the mechanism
+above. `WriteSequential` also overlaps the spare pool's background zero-fill (about a third of
+its writes overlap a 1 MiB conditioning write), equally in both builds.
+
+### Not built
+
+- **The drain's leave folded into the completion section.** It needs `Set.AddRecord` moved
+  ahead of the completion, against the rule that the drain holds the segment Active until
+  `AddRecord`, and it changes the loop as the lock-free leave did, so the sign is expected to
+  be mixed.
+- **A queue in front of the stream.** It rebuilds the queue the lanes removed.
+- **Longer spinning on `appendMu`.** It helps the writers that barge and hurts at 4 Ps.
+- **Refill ahead of a low-water mark, or a single-flight refill.** The refill is not in the tail.
+- **A bounded hand-off on `appendMu`** (starvation after about 100–200 µs instead of the
+  runtime's 1 ms). Estimated 2–9% of throughput. **Reopen** on a production profile showing
+  the saturated one-stream shape.
+
+### Dead ends added
+
+- The combining append stays refuted: its prototype (iteration 4) traded p99 −20–36% for p50
+  +86–157%, the same trade the fair lock makes. The one-stream tail is the lock's wake chain,
+  not its count of crossings.
+- The lane's refill as the one-stream tail: refuted on the VM and on the host by per-write
+  tagging.
+- The drain's leave without its lock: −13% p99 at 16 Ps, +10–18% at 4; reverted.
+
+### The accepted trade
+
+With sixteen writers saturating one stream, the closed-loop p99 rises about 50–60% (the J1
+one-stream rows, and the null rows at 4 Ps), while the p50 halves and the throughput rises.
+Sixteen streams run about twice as fast; one writer per file is unchanged; below saturation the
+p99 does not rise materially; and the dominant open-loop tail, the backlog behind the roll and
+the seal, predates this PR. Two follow-ups carry what is left: the stream append lock's queue
+under saturation, and the roll and seal stall, which needs an RFC ruling on sealing before the
+successor opens.

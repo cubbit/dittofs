@@ -6,6 +6,18 @@ import (
 	"fmt"
 )
 
+// XDRUnit is RFC 4506 section 3's BYTES_PER_XDR_UNIT: every item takes a
+// multiple of four bytes, and a uint, enum, bool or length word takes one
+// unit. XDRHyper is a hyper's two (section 4.5).
+const (
+	XDRUnit  = 4
+	XDRHyper = 2 * XDRUnit
+)
+
+// Pad is the zero bytes that follow n bytes of opaque data or a string to
+// fill its last unit (RFC 4506 section 4.10).
+func Pad(n int) int { return (XDRUnit - n%XDRUnit) % XDRUnit }
+
 // Decoder reads XDR (RFC 4506) from B, at N: the runtime the generated
 // decoders call (RFC 20 section 5.1). Its first refusal stays in Err, and every
 // read after it reads nothing and returns the zero value, so a generated
@@ -34,18 +46,18 @@ func (d *Decoder) take(n int) ([]byte, bool) {
 		return nil, false
 	}
 	end := d.N + n
-	if end+(4-n%4)%4 > len(d.B) {
+	if end+Pad(n) > len(d.B) {
 		d.fail(fmt.Errorf("nfs/wire: %w: %d bytes and their padding at %d", errPastRecord, n, d.N))
 		return nil, false
 	}
 	b := d.B[d.N:end:end]
-	d.N = end + (4-n%4)%4
+	d.N = end + Pad(n)
 	return b, true
 }
 
 // Uint32 reads an unsigned integer or an enum (RFC 4506 sections 4.2, 4.3).
 func (d *Decoder) Uint32() uint32 {
-	b, ok := d.take(4)
+	b, ok := d.take(XDRUnit)
 	if !ok {
 		return 0
 	}
@@ -55,7 +67,7 @@ func (d *Decoder) Uint32() uint32 {
 // Uint64 reads an unsigned hyper integer, or a hyper's two's complement
 // (RFC 4506 section 4.5).
 func (d *Decoder) Uint64() uint64 {
-	b, ok := d.take(8)
+	b, ok := d.take(XDRHyper)
 	if !ok {
 		return 0
 	}
@@ -175,7 +187,7 @@ func (e *Encoder) fail(err error) {
 }
 
 func (e *Encoder) pad(n int) {
-	for range (4 - n%4) % 4 {
+	for range Pad(n) {
 		e.B = append(e.B, 0)
 	}
 }

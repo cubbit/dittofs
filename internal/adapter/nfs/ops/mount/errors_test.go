@@ -39,7 +39,7 @@ var statusNames = map[core.Status]string{
 // answer names what the table answers err with on MNT, the one procedure
 // whose result carries a mountstat3.
 func answer(tab *core.ErrorTable, err error) string {
-	s, reply, _ := tab.Map(err, &core.Op{Code: procMnt}, wire.VersMount3)
+	s, reply, _, _ := tab.Map(err, &core.Op{Code: procMnt}, wire.VersMount3)
 	if !reply {
 		return "no reply"
 	}

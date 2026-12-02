@@ -49,7 +49,7 @@ func (c *Capacity) CopiesTransfer(src core.SegmentID) {
 	defer c.mu.Unlock()
 	for tag, n := range c.copies[src] {
 		if c.seeded[tag] {
-			c.shareTally[tag] += n
+			c.shareTally.Add(tag, n)
 		} else if c.seeding[tag] {
 			c.seedPending[tag] += n
 		}
@@ -81,5 +81,5 @@ func (c *Capacity) CopyHeldBytes() int64 {
 func (c *Capacity) ShareFigure(tag core.ShareTag) int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.shareTally[tag]
+	return c.shareTally.Get(tag)
 }

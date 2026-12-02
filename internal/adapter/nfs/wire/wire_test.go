@@ -854,8 +854,9 @@ func TestArgsBeginPastTheVerifier(t *testing.T) {
 }
 
 // The reply sizes are what the encoders write: an accepted reply's header,
-// the longest header, a program mismatch's, which no denied reply passes, and
-// a COMPOUND's status head for tags of each padding.
+// the longest header, a program mismatch's, which no denied reply passes, an
+// AUTH_NONE call's header, and a COMPOUND's status head for tags of each
+// padding.
 func TestReplySizesAreTheEncoders(t *testing.T) {
 	if n := len(wire.AppendAccepted(nil, 1, wire.AcceptSuccess)); n != wire.AcceptedLen {
 		t.Errorf("AppendAccepted writes %d bytes, AcceptedLen is %d", n, wire.AcceptedLen)
@@ -867,6 +868,10 @@ func TestReplySizesAreTheEncoders(t *testing.T) {
 		if n := len(wire.AppendDenied(nil, 1, mismatch, 1)); n > wire.MaxReplyHeaderLen {
 			t.Errorf("AppendDenied (mismatch %v) writes %d bytes, past MaxReplyHeaderLen %d", mismatch, n, wire.MaxReplyHeaderLen)
 		}
+	}
+	none := wire.Auth{Flavour: wire.AuthNone}
+	if n := len(wire.AppendCall(nil, 1, wire.ProgNSM, wire.VersNSM1, wire.ProcNSMNotify, none, none)); n != wire.NoneCallLen {
+		t.Errorf("AppendCall with AUTH_NONE writes %d bytes, NoneCallLen is %d", n, wire.NoneCallLen)
 	}
 	for tag := range 6 {
 		if n := len(wire.AppendCompoundStatus(nil, 0, make([]byte, tag), 1)); n != wire.CompoundStatusLen(tag) {

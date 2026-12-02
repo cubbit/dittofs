@@ -31,8 +31,8 @@ const (
 	authBadVerf = 3 // AUTH_BADVERF
 	authDH      = 3 // the AUTH_DH flavour, which no server serves
 	unknownAuth = 99
-	opAccess    = 3 // OP_ACCESS, a code no member row holds yet
-	rpcMismatch = 0 // the reject_stat RPC_MISMATCH
+	opLockT     = 13 // OP_LOCKT, a code no member row holds yet
+	rpcMismatch = 0  // the reject_stat RPC_MISMATCH
 )
 
 // mutatingRow is a table's one row, NULL: a handler whose one call is a Create
@@ -55,7 +55,7 @@ func mutatingRow(mem *memory.Service) *core.Op {
 }
 
 // mutating serves the default tables but for NFSv3's, whose NULL is the
-// mutating row, and NFSv4's COMPOUND, whose members gain it at code opAccess,
+// mutating row, and NFSv4's COMPOUND, whose members gain it at code opLockT,
 // over the range versions; it returns the service whose Mutations the row
 // fills and the address to dial.
 func mutating(t *testing.T, versions settings.VersionRange) (*memory.Service, netip.AddrPort) {
@@ -69,13 +69,13 @@ func mutating(t *testing.T, versions settings.VersionRange) (*memory.Service, ne
 	v3.Protocol = "nfs3"
 
 	members := ts.V4.Ops[1].Members
-	if _, taken := members.Ops[opAccess]; taken {
-		t.Fatalf("the members' table holds a row at %d: pick a code no row holds", opAccess)
+	if _, taken := members.Ops[opLockT]; taken {
+		t.Fatalf("the members' table holds a row at %d: pick a code no row holds", opLockT)
 	}
 
 	row := mutatingRow(mem)
-	row.Code, row.Name = opAccess, "access"
-	members.Ops[opAccess] = row
+	row.Code, row.Name = opLockT, "lockt"
+	members.Ops[opLockT] = row
 	ts.V3 = v3
 
 	srv, err := core.NewServer(d, nfsSettings(versions), core.Listener{
@@ -285,8 +285,8 @@ func TestTheHeaderRefusalsOverLoopback(t *testing.T) {
 		}
 
 		expectReply(t, "a valid COMPOUND", c, 322,
-			nfsclient.Call{Prog: progNFS, Vers: 4, Proc: 1, Args: compound(opAccess)},
-			nfsclient.Reply{Body: words(0, 0, 1, opAccess, 0)})
+			nfsclient.Call{Prog: progNFS, Vers: 4, Proc: 1, Args: compound(opLockT)},
+			nfsclient.Reply{Body: words(0, 0, 1, opLockT, 0)})
 
 		if ops := mem.Ops(); !reflect.DeepEqual(ops, []vfs.Op{vfs.OpCreate}) {
 			t.Errorf("the valid COMPOUND made %v, want one Create", ops)
@@ -524,17 +524,17 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 
 	// NFSv4's members: the four at the fault, ErrMoved over DELEGRETURN, whose
 	// row answers NFS4ERR_MOVED, ErrMoved over DELEGPURGE, outside that row's
-	// operation list, and ErrDraining, which answer nothing.
+	// operation list, and ErrDraining, which answer nothing. ErrDraining is
+	// over LINK's code, 11: GETATTR's row holds 9, the next in line.
 	members := ts.V4.Ops[1].Members
-	for _, r := range refusals("member", 3, everyMinor, []refusal{
-		{"not_last", core.ErrNotLast},
+	// ACCESS, code 3, has its row, so not_last takes LOCK's code, 12.
+	for _, r := range append(append(refusals("member", 12, everyMinor, []refusal{{"not_last", core.ErrNotLast}}), refusals("member", 4, everyMinor, []refusal{
 		{"too_many_pending", core.ErrTooManyPending},
 		{"cancelled", core.ErrCancelled},
 		{"failed_logon", vfs.ErrLogonFailure},
 		{"moved_over_delegpurge", core.ErrMoved},
 		{"moved_over_delegreturn", core.ErrMoved},
-		{"draining", core.ErrDraining},
-	}) {
+	})...), refusals("member", 11, everyMinor, []refusal{{"draining", core.ErrDraining}})...) {
 		if _, taken := members.Ops[r.Code]; taken {
 			t.Fatalf("the members' table holds a row at %d: pick a code no row holds", r.Code)
 		}
@@ -604,8 +604,8 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 		{"NSM's cancelled", call(43, progNSM, 1, 13, none), accepted(43, systemErr)},
 		{"NSM's failed logon", call(44, progNSM, 1, 14, none), accepted(44, systemErr)},
 		{
-			"an NFSv4 member's not last", call(50, progNFS, 4, 1, none, compound(3)...),
-			accepted(50, 0, serverFault, 0, 1, 3, serverFault),
+			"an NFSv4 member's not last", call(50, progNFS, 4, 1, none, compound(12)...),
+			accepted(50, 0, serverFault, 0, 1, 12, serverFault),
 		},
 		{
 			"an NFSv4 member's too many pending", call(51, progNFS, 4, 1, none, compound(4)...),
@@ -666,7 +666,7 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 		{"NSM's moved", call(76, progNSM, 1, 15, none)},
 		{"NSM's draining", call(77, progNSM, 1, 16, none)},
 		{"an NFSv4 member's moved over DELEGPURGE", call(78, progNFS, 4, 1, none, compound(7)...)},
-		{"an NFSv4 member's draining", call(79, progNFS, 4, 1, none, compound(9)...)},
+		{"an NFSv4 member's draining", call(79, progNFS, 4, 1, none, compound(11)...)},
 		{"NFSv4's procedure 6 moved", call(80, progNFS, 4, 6, none)},
 		{"NFSv4's procedure 7 draining", call(81, progNFS, 4, 7, none)},
 	}
@@ -749,27 +749,14 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 
 // A COMPOUND whose member needs the current filehandle answers
 // NFS4ERR_NOFILEHANDLE in the member's result and as the COMPOUND's status,
-// the tag echoed, the call the hand-written vector rfc-nfs4-nofh-call (RFC
-// 8881 sections 15.1.2.5 and 18.1; RFC 21 section 11.5). The row maps the
-// refusal without reaching the service, so nothing is counted unmapped.
+// the tag echoed, the call the hand-written vector rfc-nfs4-nofh-call, an
+// ACCESS with no filehandle put (RFC 8881 sections 15.1.2.5 and 18.1; RFC 21
+// section 11.5). The row maps the refusal without reaching the service, so
+// nothing is counted unmapped.
 func TestACompoundWithNoFilehandleAnswersNoFileHandle(t *testing.T) {
 	d := leakChecked(t)
 	mem := d.VFS.(*memory.Service)
 	ts := tables(d, handlers(d))
-	members := ts.V4.Ops[1].Members
-
-	if _, taken := members.Ops[opAccess]; taken {
-		t.Fatalf("the members' table holds a row at %d: pick a code no row holds", opAccess)
-	}
-
-	row := core.Row[void, void](
-		opAccess, "access", core.NeedsFH,
-		func(context.Context, *core.Request, void) (void, error) {
-			return void{}, nil
-		},
-	)
-	row.Versions = core.Range{First: 0, Last: 2}
-	members.Ops[opAccess] = row
 
 	srv, err := core.NewServer(d, nfsSettings(allVersions), core.Listener{
 		Services: []string{

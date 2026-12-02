@@ -289,9 +289,13 @@ type link struct {
 	out    func(msg *resources.Buf, lo, hi, before uint64) error
 	close  func(err error)
 	// closeAfterSent is close, the records already handed to out sent
-	// first: a chain's bad step's (§4.7).
+	// first: a chain's bad step's and a CloseAfter refusal's (§4.7).
 	closeAfterSent func(err error)
-	idle           func() // called at each moment nothing runs any more
+	// stream is true for a stream connection's pipeline, whose reader is its
+	// own and may wait for a refusal's status; a datagram's is the queue's
+	// worker, shared by every source.
+	stream bool
+	idle   func() // called at each moment nothing runs any more
 	// called when a request starts or ends, under the pipeline's mutex, so
 	// a connection's idle deadline knows its arm was superseded
 	turn func()
@@ -488,6 +492,23 @@ func (p *pipeline) serve(rec *resources.Buf) *upgrade {
 		// nothing proved the session it names, so a signature under that
 		// session would hand a peer a valid checksum under a key it does not
 		// hold (§5.5).
+		//
+		// decision: an error a row of the stages' table names, with no
+		// operation and at the header's version, is the protocol's typed
+		// refusal of one header shape. When that row sets CloseAfter and
+		// answers a status other than the fault or success, the error reaches
+		// it unwrapped and the connection closes after the reply. Any other
+		// error is wrapped as ErrDecode, whose row's CloseAfter is not read, so
+		// a protocol's catch-all keeps answering garbage and going on, a row
+		// without CloseAfter keeps the decode status, and a row answering the
+		// fault or success never reports garbage as a bug or as done.
+		// Overturned if a protocol must close after a decode error it does
+		// not type.
+		if r, ok := p.st.Errors.row(err, nil, h.Version()); ok && r.CloseAfter &&
+			r.Status != 0 && r.Status != p.st.Errors.fault {
+			p.refuse(tr, rec, h, stageDecodeHeader, err, false, true)
+			return up
+		}
 		p.refuse(tr, rec, h, stageDecodeHeader, fmt.Errorf("%w: %v", ErrDecode, err), false, false)
 		return up
 	}
@@ -590,6 +611,11 @@ func (p *pipeline) drop(tr *track, rec *resources.Buf, err error) {
 	p.l.close(err)
 }
 
+// errRefusal wraps what a connection closed after a refusal's status carries,
+// so the close counts under refusal whatever the protocol's own refusal is
+// (§10.1).
+var errRefusal = errors.New("core: a refusal closed the connection after its reply")
+
 // errUnwrapClose wraps what a connection closed for an Unwrap that returned
 // no header carries, so the close counts under unwrap whatever the protocol's
 // own error is: the error Unwrap returned with it, or core's own for one that
@@ -631,14 +657,20 @@ func (p *pipeline) mapRefusal(tr *track, h Header, st stage, err error) (Status,
 // connection has one such wait at a time: a second refusal waits here, on
 // the reader, for the first to end, its statusWait running from there on
 // through its wait for its buffer.
+//
+// decision: a refusal that closes after its status, on a stream connection,
+// waits for its buffer on the reader itself, so the reader reads no later
+// record, and no later record's close, nor a failed read, comes before the
+// status (§4.7). A goroutine would leave the reader free to read on and close
+// the connection, dropping the status. The wait is bounded as any status's,
+// by statusWait. A datagram's refusal keeps the goroutine: its reader is the
+// queue's one worker, shared by every source. Overturned if a stream's reader
+// must serve other work while it waits.
 func (p *pipeline) refuse(tr *track, rec *resources.Buf, h Header, st stage, err error, wrap, closeAfter bool) {
 	s, send := p.mapRefusal(tr, h, st, err)
 	if !send {
 		p.end(tr, false, 0, 0, err)
 		rec.Release()
-		if closeAfter {
-			p.l.close(err)
-		}
 		return
 	}
 	if buf, ok := p.sh.reply.TryGet(p.l.remote, p.st.Header.ReplyLen(h)); ok {
@@ -651,9 +683,24 @@ func (p *pipeline) refuse(tr *track, rec *resources.Buf, h Header, st stage, err
 		rec.Release()
 		return
 	}
+
+	wait := func() {
+		defer func() { <-p.status }()
+
+		if buf := p.sh.reserveStatus(
+			p.ctx, p.l.remote, p.st.Header.ReplyLen(h), at, p.l.close,
+		); buf != nil {
+			p.answer(tr, rec, h, s, buf, wrap, closeAfter, err)
+			return
+		}
+
+		p.end(tr, false, 0, 0, err)
+		rec.Release()
+	}
 	// The status wait can be taken after a close: the refusal counts as
 	// running before close is checked, as serve's request does, so a wait
-	// entered after the close never sees it start.
+	// entered after the close never sees it start, and a drain does not read
+	// the connection quiet while its status waits.
 	p.add()
 	if p.ctx.Err() != nil {
 		<-p.status
@@ -662,15 +709,18 @@ func (p *pipeline) refuse(tr *track, rec *resources.Buf, h Header, st stage, err
 		rec.Release()
 		return
 	}
+
+	if closeAfter && p.l.stream {
+		defer p.done()
+
+		wait()
+
+		return
+	}
 	go func() {
 		defer p.done()
-		defer func() { <-p.status }()
-		if buf := p.sh.reserveStatus(p.ctx, p.l.remote, p.st.Header.ReplyLen(h), at, p.l.close); buf != nil {
-			p.answer(tr, rec, h, s, buf, wrap, closeAfter, err)
-			return
-		}
-		p.end(tr, false, 0, 0, err)
-		rec.Release()
+
+		wait()
 	}()
 }
 
@@ -696,7 +746,7 @@ func (p *pipeline) answer(tr *track, rec *resources.Buf, h Header, s Status, buf
 	}
 	p.end(tr, sent, s, n, cause)
 	if closeAfter {
-		p.l.close(cause)
+		p.l.closeAfterSent(fmt.Errorf("%w: %w", errRefusal, cause))
 	}
 }
 

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -46,7 +48,17 @@ type namespaceFields struct {
 	Codec  string            `json:"codec"  class:"next write"`
 }
 
-func (namespaceFields) Validate() error {
+// Validate refuses a prefix that does not end in "/", naming the member, and
+// a level below zero, naming none.
+func (n namespaceFields) Validate() error {
+	if n.Prefix != "" && !strings.HasSuffix(n.Prefix, "/") {
+		return errors.New("prefix: does not end in /")
+	}
+
+	if n.Level < 0 {
+		return errors.New("a level below zero")
+	}
+
 	return nil
 }
 
@@ -394,10 +406,10 @@ func TestNamespaceBoundKeyAlwaysRefused(t *testing.T) {
 	}
 }
 
-// A share-scope bound key is not read as "no content": its scope holds no
-// rule anyone can ask, so the write is answered as a store error, 500 with
-// no code, and stores nothing.
-func TestShareBoundKeyIsAStoreError(t *testing.T) {
+// A share-scope bound key is not read as "no content": nothing answers
+// whether its scope holds any, so its change is refused as a bound setting's,
+// 409 bound_setting naming the key, and stores nothing.
+func TestShareBoundKeyRefused(t *testing.T) {
 	s := writeServe(t)
 	ns := s.namespace(t)
 	share, _ := s.createShare(t, "data", ns)
@@ -410,15 +422,11 @@ func TestShareBoundKeyIsAStoreError(t *testing.T) {
 	path := "/api/v1/shares/" + uuid.UUID(share).String() + "/settings/sh.digest"
 	r := s.do(t, http.MethodPut, path, `{"spec":{"value":"blake3"}}`, "If-None-Match", "*")
 
-	if r.status != http.StatusInternalServerError {
-		t.Fatalf("PUT sh.digest: answered %d %s, want 500 with no code", r.status, r.body)
-	}
-
-	if p := r.problem(t); p.Code != "" || p.Detail != "internal error" {
-		t.Errorf(
-			"PUT sh.digest answered code %q detail %q, want no code and an internal error",
-			p.Code,
-			p.Detail,
+	if p := r.problem(t); r.status != http.StatusConflict || p.Code != "bound_setting" ||
+		p.Field != "sh.digest" {
+		t.Fatalf(
+			"PUT sh.digest: answered %d code %q field %q, want 409 bound_setting naming sh.digest",
+			r.status, p.Code, p.Field,
 		)
 	}
 
@@ -543,7 +551,9 @@ func TestStoreCreateRefusedBeforeItsWrite(t *testing.T) {
 
 // A create is judged as one record: a namespace that sends a required key
 // beside another is created with both rows stored, and one that omits the
-// required key is refused under the first key judged, writing nothing.
+// required key is refused under the key it omits, writing nothing. A create
+// its section's Validate refuses names the member the rule names, or the
+// section when the rule names none, never another key the create sent.
 func TestCreateJudgedAsAWholeRecord(t *testing.T) {
 	s := writeServe(t)
 	st := s.apiCredentialStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"b1"}`)
@@ -564,21 +574,54 @@ func TestCreateJudgedAsAWholeRecord(t *testing.T) {
 		t.Fatalf("read the counters: %v", err)
 	}
 
-	r := s.do(
-		t,
-		http.MethodPost,
-		"/api/v1/namespaces",
-		`{"spec":{"store":"`+st+`","settings":{"ns.codec":"zstd"}}}`,
-		"Idempotency-Key",
-		"ns-create-2",
-	)
-	if p := r.problem(t); r.status != http.StatusBadRequest || p.Code != "required" ||
-		p.Field != "ns.codec" {
-		t.Fatalf(
-			"the create without ns.prefix: answered %d %s, want 400 required naming ns.codec",
-			r.status,
-			r.body,
-		)
+	for i, tc := range []struct {
+		what, path, spec, code, field, rule string
+	}{
+		{
+			"a namespace without ns.prefix", "/api/v1/namespaces",
+			`{"store":"` + st + `","settings":{"ns.codec":"zstd"}}`,
+			"required", "ns.prefix", "required and has no value",
+		},
+		{
+			"a store with its endpoint alone", "/api/v1/stores",
+			`{"settings":{"remote.endpoint":"https://s3.example"}}`,
+			"required", "remote.bucket", "required and has no value",
+		},
+		{
+			"a namespace whose prefix the section refuses", "/api/v1/namespaces",
+			`{"store":"` + st + `","settings":{"ns.codec":"zstd","ns.prefix":"p"}}`,
+			"invalid", "ns.prefix", "does not end in /",
+		},
+		{
+			"a namespace the section refuses naming no member", "/api/v1/namespaces",
+			`{"store":"` + st + `","settings":{"ns.codec":"zstd","ns.level":-1,"ns.prefix":"p/"}}`,
+			"invalid", "ns", "a level below zero",
+		},
+	} {
+		// A namespace's create takes an idempotency key, a store's none.
+		var key []string
+		if tc.path == "/api/v1/namespaces" {
+			key = []string{"Idempotency-Key", "refused-create-" + strconv.Itoa(i)}
+		}
+
+		r := s.do(t, http.MethodPost, tc.path, `{"spec":`+tc.spec+`}`, key...)
+		if p := r.problem(t); r.status != http.StatusBadRequest || string(p.Code) != tc.code ||
+			p.Field != tc.field || p.Rule != tc.rule {
+			t.Errorf(
+				"the create of %s: answered %d code %q field %q rule %q, want 400 %s field %q rule %q",
+				tc.what, r.status, p.Code, p.Field, p.Rule, tc.code, tc.field, tc.rule,
+			)
+		}
+	}
+
+	// One key's own write stays under that key when the section's rule
+	// names no member: it is the one change the write made.
+	r := s.do(t, http.MethodPut, "/api/v1/namespaces/"+ns+"/settings/ns.level",
+		`{"spec":{"value":-1}}`, "If-None-Match", "*")
+	if p := r.problem(t); r.status != http.StatusBadRequest || p.Code != "invalid" ||
+		p.Field != "ns.level" {
+		t.Errorf("PUT ns.level -1: answered %d code %q field %q, want 400 invalid field ns.level",
+			r.status, p.Code, p.Field)
 	}
 
 	after, err := s.nodes.Counters(t.Context())
@@ -588,6 +631,28 @@ func TestCreateJudgedAsAWholeRecord(t *testing.T) {
 
 	if after != before {
 		t.Errorf("the refused create wrote: got %v after %v", after, before)
+	}
+
+	// A record that lost a required key behind the API: one key's own write
+	// is refused naming the missing key, not the key written.
+	err = s.store.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		row, _, err := tx.Setting(scope, "ns.prefix")
+		if err != nil {
+			return err
+		}
+
+		return tx.DeleteSetting(scope, "ns.prefix", row.Generation)
+	})
+	if err != nil {
+		t.Fatalf("delete ns.prefix in the store: %v", err)
+	}
+
+	r = s.do(t, http.MethodPut, "/api/v1/namespaces/"+ns+"/settings/ns.level",
+		`{"spec":{"value":3}}`, "If-None-Match", "*")
+	if p := r.problem(t); r.status != http.StatusBadRequest || p.Code != "required" ||
+		p.Field != "ns.prefix" {
+		t.Errorf("PUT ns.level on a record without ns.prefix: answered %d code %q field %q, want 400 required field ns.prefix",
+			r.status, p.Code, p.Field)
 	}
 }
 
@@ -911,9 +976,9 @@ func TestStoreCreatedWithItsCredential(t *testing.T) {
 	r = s.do(t, http.MethodPost, "/api/v1/stores",
 		`{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"b1"}}}`)
 	if p := r.problem(t); r.status != http.StatusBadRequest || p.Code != "required" ||
-		p.Field != "remote.bucket" {
+		p.Field != "remote.credential" {
 		t.Fatalf(
-			"POST /stores with no credential: answered %d %s, want 400 required",
+			"POST /stores with no credential: answered %d %s, want 400 required naming remote.credential",
 			r.status, r.body,
 		)
 	}

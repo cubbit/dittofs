@@ -366,3 +366,33 @@ func (r *replay) forget(session uint32) {
 		}
 	}
 }
+
+// ErrRefused is what the header's Decode returns for an OpRefuse: a typed
+// refusal of one header shape, which the stages' table has a row for.
+var ErrRefused = errors.New("testproto: a header refused as it decodes")
+
+// WithClosingRefusals is p whose stages' table closes after the reply on
+// every row a stage's refusal reaches: the refused header's, the bad
+// checksum's, the overdraw's and the decode error's. Core reads the flag on
+// the first alone, so a test sees the others answered and the connection kept.
+func (p *Protocol) WithClosingRefusals() *Protocol {
+	q := *p
+	q.errs = stagesErrors(true)
+
+	return &q
+}
+
+// stagesErrors is the stages' own table, which answers with no operation a
+// refusal before Route returns a table: a header's decode error, a bad
+// checksum or a message sent clear under a session, an overdraw, a version
+// the router serves no table of, and the replay copy's delay.
+func stagesErrors(closing bool) *core.ErrorTable {
+	return core.NewErrorTable(StatusFault,
+		core.ErrorRow{Err: core.ErrDecode, Status: StatusDecode, CloseAfter: closing},
+		core.ErrorRow{Err: ErrRefused, Status: StatusRefused, CloseAfter: closing},
+		core.ErrorRow{Err: errChecksum, Status: StatusChecksum, CloseAfter: closing},
+		core.ErrorRow{Err: errOverdraw, Status: StatusOverdraw, CloseAfter: closing},
+		core.ErrorRow{Err: core.ErrVersion, Status: StatusVersion},
+		core.ErrorRow{Err: &vfs.Delay{Cause: vfs.DelayResources}, Status: StatusDelay},
+	)
+}

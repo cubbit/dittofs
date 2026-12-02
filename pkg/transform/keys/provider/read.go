@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"maps"
+	"slices"
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -19,6 +19,7 @@ const keyLen = 32
 // retiring and retired records are served by Get like current ones.
 const (
 	stateCurrent   = "current"
+	stateRetired   = "retired" // replaced by a rotation, still served to decode what it sealed
 	stateDestroyed = "destroyed"
 )
 
@@ -55,7 +56,7 @@ type entry struct {
 // 10⁶ namespaces.
 type cache struct {
 	mu     sync.RWMutex
-	epochs map[entity.NamespaceID]uint64 // raised by each update of a namespace, so a load that began before it installs nothing
+	epochs map[entity.NamespaceID]uint64 // raised by each update of a namespace, so a load that began before it reads again
 	sets   map[entity.NamespaceID]map[slot]*entry
 
 	// updateMu orders the provider's own updates, so each one's refresh of
@@ -75,7 +76,7 @@ type cache struct {
 func (p *Provider) Open(ctx context.Context, ns entity.NamespaceID) error {
 	set, err := p.load(ctx, ns)
 	if err != nil {
-		p.misses.miss(keys.MaterialID{Namespace: ns}, false)
+		p.missUnlessCancelled(ctx, keys.MaterialID{Namespace: ns})
 		return err
 	}
 	p.listDestroyed(ns, set)
@@ -110,7 +111,7 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 
 	set, err := p.set(ctx, ns)
 	if err != nil {
-		p.misses.miss(keys.MaterialID{Namespace: ns}, false)
+		p.missUnlessCancelled(ctx, keys.MaterialID{Namespace: ns})
 		return keys.MaterialID{}, err
 	}
 	cur, err := currentOf(ns, set, kind)
@@ -194,7 +195,7 @@ func (p *Provider) Get(ctx context.Context, id keys.MaterialID) ([]byte, error) 
 		// reload of one whose cached rows lack the ID or hold it failing.
 		var err error
 		if set, err = p.load(ctx, id.Namespace); err != nil {
-			p.misses.miss(id, false)
+			p.missUnlessCancelled(ctx, id)
 			return nil, err
 		}
 		if e = set[s]; e == nil {
@@ -223,33 +224,55 @@ func (p *Provider) set(ctx context.Context, ns entity.NamespaceID) (map[slot]*en
 
 // load reads ns's records and installs them, keeping the key of every record
 // whose state and bytes are unchanged. A failed read is
-// ErrMaterialUnavailable and installs nothing. A read that began before an
-// update of ns installs nothing either, since the update's set is newer: it
-// answers its own call from that set, with the rows it read filling the slots
-// the set lacks.
+// ErrMaterialUnavailable and installs nothing. A read overtaken by an update
+// of ns reads again: the update's set may be newer than the rows read, or
+// older, since its commit reached the store before its set reached the cache
+// and another provider's commit can land after it, and a mix of the two can
+// hold a retired record as current beside its successor.
 func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*entry, error) {
-	p.cache.mu.RLock()
-	epoch := p.cache.epochs[ns]
-	p.cache.mu.RUnlock()
+	// ponytail: rereads with no cap, so a load keeps reading while commits of
+	// ns keep landing during each read: any commit raises the epoch whatever
+	// its outcome, one an overtaking writer refuses included, though a write
+	// refused before its commit raises nothing. Each reread waits on a Load
+	// and follows a commit, and key writes are rare enough that it settles in
+	// a pass or two. Cap the rereads and return an error, or hold
+	// cache.updateMu across the read, which closes the window without waiting
+	// on a bucket, once a profile shows loads spinning under a stream of
+	// commits.
+	for first := true; ; first = false {
+		// A Load need not notice an ended ctx, so a reread checks it.
+		if err := ctx.Err(); !first && err != nil {
+			return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+		}
+		p.cache.mu.RLock()
+		epoch := p.cache.epochs[ns]
+		p.cache.mu.RUnlock()
 
-	rows, err := p.records.Load(ctx, ns)
-	if err != nil {
-		return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+		rows, err := p.records.Load(ctx, ns)
+		if err != nil {
+			return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+		}
+		p.misses.settle(keys.MaterialID{Namespace: ns})
+
+		p.cache.mu.Lock()
+		if p.cache.epochs[ns] == epoch {
+			set := newSet(rows, p.cache.sets[ns])
+			p.cache.sets[ns] = set
+			p.noteEncrypting(set)
+			p.cache.mu.Unlock()
+			return set, nil
+		}
+		p.cache.mu.Unlock()
 	}
-	p.misses.settle(keys.MaterialID{Namespace: ns})
+}
 
-	p.cache.mu.Lock()
-	defer p.cache.mu.Unlock()
-
-	installed := p.cache.sets[ns]
-	if p.cache.epochs[ns] != epoch {
-		set := newSet(rows, nil)
-		maps.Copy(set, installed)
-		return set, nil
+// missUnlessCancelled records id unavailable after a failed load, unless the
+// load stopped because ctx ended: a caller's cancel says nothing of the
+// material, and must not reach the health condition.
+func (p *Provider) missUnlessCancelled(ctx context.Context, id keys.MaterialID) {
+	if ctx.Err() == nil {
+		p.misses.miss(id, false)
 	}
-	set := newSet(rows, installed)
-	p.cache.sets[ns] = set
-	return set, nil
 }
 
 // newSet builds a set of rows, a later row replacing an earlier one of its
@@ -300,6 +323,9 @@ func (p *Provider) commit(ctx context.Context, ns entity.NamespaceID, fn func(se
 	var fnErr error
 	err := p.records.Update(ctx, ns, func(seq uint64, rows []Row) (uint64, []Row, error) {
 		next, o, err := fn(seq, rows)
+		if err == nil {
+			err = p.newWrapsHeld(ns, rows, o)
+		}
 		seen, out, fnErr = rows, o, err
 		return next, o, err
 	})
@@ -316,6 +342,37 @@ func (p *Provider) commit(ctx context.Context, ns entity.NamespaceID, fn func(se
 		return err
 	}
 	p.cache.sets[ns] = newSet(append(seen[:len(seen):len(seen)], out...), p.cache.sets[ns])
+	p.noteEncrypting(p.cache.sets[ns])
+	return nil
+}
+
+// newWrapsHeld refuses out, the rows a commit writes over rows, ns's
+// committed records, when one holds a wrap rows lacks under a master key no
+// held key file holds, as a wrap made before a Reconfigure dropped its key
+// does: committed, it would strand its key. A record keeping its committed
+// wrap, as a retired data key does, is not judged.
+func (p *Provider) newWrapsHeld(ns entity.NamespaceID, rows, out []Row) error {
+	if p.kf == nil {
+		return nil
+	}
+	for _, row := range out {
+		rec, live, err := liveWrap(ns, row)
+		// decision: a row that does not decode passes, since no writer mints
+		// a record except through keyRecord.encode, so such a row is
+		// committed bytes passed through, and stillWrapping fails closed on
+		// it, so no drop completes while one exists. Refuse here too if a
+		// writer can ever hand in bytes of its own.
+		if err != nil || !live || p.kf.holds(rec.masterKeyID) {
+			continue
+		}
+		kept := slices.ContainsFunc(rows, func(r Row) bool {
+			old, oldLive, err := liveWrap(ns, r)
+			return err == nil && oldLive && r.Kind == row.Kind && r.ID == row.ID && bytes.Equal(old.key, rec.key)
+		})
+		if !kept {
+			return fmt.Errorf("provider: %s %x of namespace %s is wrapped under master key %x, which no held key file holds: %w", row.Kind, row.ID, ns, rec.masterKeyID, keys.ErrMaterialUnavailable)
+		}
+	}
 	return nil
 }
 
@@ -468,6 +525,10 @@ func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot
 
 // encrypts reports whether set, a namespace's records, holds a data or
 // chunking key, which only an encrypting namespace has.
+//
+// decision: state-blind, so a namespace whose only data key is destroyed
+// still encrypts here, and shuts the escrow gate. It fails closed; read the
+// states if such a namespace must ever wrap ungated.
 func encrypts(set map[slot]*entry) bool {
 	for s := range set {
 		if s.kind == keys.KindDataKey || s.kind == keys.KindChunkingKey {
@@ -475,4 +536,26 @@ func encrypts(set map[slot]*entry) bool {
 		}
 	}
 	return false
+}
+
+// noteEncrypting records that a namespace of the configuration encrypts once
+// set, one namespace's records, holds a data or chunking key.
+//
+// decision: this is the only place the provider learns that the
+// configuration encrypts, so a fresh provider learns it of a namespace only
+// once that namespace's records are loaded or committed. The latch,
+// Provider.encrypting, is per process, sticky and never persisted, so two
+// providers over one configuration gate a wrap differently until each has
+// loaded an encrypting namespace: one that has loaded none, after a restart,
+// wraps a salvage key ungated while the other refuses it. Until then wrapGate
+// lets a wrap for a non-encrypting namespace through under a key with no
+// passed escrow check, though another namespace already holds a data key. It
+// holds because the content wiring opens each namespace at start, before
+// serving. Withdraw it, with a walk at New that loads every namespace of the
+// configuration and sets encrypting before the first wrap, if a namespace
+// can be served, or a wrap made, before it has been opened.
+func (p *Provider) noteEncrypting(set map[slot]*entry) {
+	if encrypts(set) {
+		p.encrypting.Store(true)
+	}
 }

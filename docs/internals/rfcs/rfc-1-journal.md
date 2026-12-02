@@ -3211,7 +3211,12 @@ Acquisition **MUST** follow one total order: **file append → capacity → file
 index → file map → segment append → storage guard.** An implementation **MUST NOT**
 acquire in any other order, and **MUST NOT** hold two locks of one domain at
 once, so no two files' append locks are ever held together: `OffloadMany` and a
-repack pass take each file's lock in turn.
+repack pass take each file's lock in turn. The one exception is a *leaf* of the
+capacity domain: a lock over one append stream's share of the reservation
+counters ([§6](#6.%20Capacity)), under which no I/O is performed and nothing is
+acquired except, by a holder of the capacity lock, another leaf. A leaf may be
+taken alone or under the capacity lock. Since nothing is ever taken under a leaf
+outside the capacity lock, leaves cannot close a cycle.
 
 Two rules matter more than the order itself, because both have produced real
 deadlocks:
@@ -3562,7 +3567,7 @@ sync pattern. The targets are proposed, and the first run replaces them under
 
 | # | Measures | Setup | Proposed target |
 | --- | --- | --- | --- |
-| J1 | write path | `WriteAt` sequential and random, 4 KiB to 1 MiB, with and without a `Sync` after each write ([§5.2](#5.2%20Syncing)), 16 writers; and a mixed case of one writer syncing every 4 KiB write beside one streaming 256 MiB files synced at their end, on one stream | sequential ≥ 256 KiB: ≥ 95% of the filesystem; random 4 KiB: ≥ 90% of its IOPS with an `fsync` per write; `WriteAt` excluding sync and copy: p99 ≤ 20 µs |
+| J1 | write path | `WriteAt` sequential and random, 4 KiB to 1 MiB, with and without a `Sync` after each write ([§5.2](#5.2%20Syncing)), 16 writers; and a mixed case of one writer syncing every 4 KiB write beside one streaming 256 MiB files synced at their end, on one stream | sequential ≥ 256 KiB: ≥ 95% of the filesystem; random 4 KiB: ≥ 90% of its IOPS with an `fsync` per write; `WriteAt` excluding sync and copy: p99 ≤ 20 µs at one writer per stream; at 16 writers, p99 reported beside the raw twin's at the same writer count, with no target |
 | J2 | write scaling | 1, 4, 16 and 64 files written concurrently | rises to within 5% of the filesystem, then stays there to 64 |
 | J3 | read path | `ReadAt` over held extents, index at 10^3 to 10^6 extents ([§4.1](#4.1%20What%20it%20must%20answer)) | point lookup ≤ 1 µs at 10^6; warm 1 MiB `ReadAt` ≥ 2 GB/s single stream |
 | J4 | offload offer | `Offload` over files of many small extents and of few large ones, `fn` returning at once | ≤ 1 µs per offered extent; index insertion at 10^6 ≤ 2 µs |
@@ -3576,6 +3581,15 @@ J1's targets for its 16 writers are judged with the writers on the default 16 ap
 J6, J7 and J9 measure recovery, reseed and the journal's shape, and are
 [RFC 28 §4.3](rfc-28-journal-format.md#4.3%20Benchmarks)'s; the setup and method here apply to
 them too.
+
+J1's per-call p99 at 16 writers is a queue, not a cost. With no storage at all
+(every write, sync and allocation answering at once), on the 16-core amd64
+reference host, a 4 KiB write measured p99 about 3.4–4 µs at one writer (64 KiB:
+about 9 µs); sixteen writers on one stream measured 126 µs at 4 KiB and 171 µs at
+64 KiB on 16 cores, and 146 and 536 µs on 4; on sixteen streams, 79 and 85 µs. The
+figure at 16 writers is the wait for a core and for the stream's lock rather than
+any one write's work, so it is reported and not bounded: a bound on it would bound
+the scheduler.
 
 Method: run J1 and J5 long enough to exhaust the device's write cache and report
 the rate after it; state each row's queue depth; repeat J1 with more data than

@@ -182,14 +182,21 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		Footprint:      func() int64 { return r.set.Counters().UsedBytes },
 		ShareFigures:   r.set.ShareBytesAndRetired,
 		Room: func(stream int) int64 {
-			// Take must hold its own section when this runs: a caller
+			// Take must hold its own section when this runs — the
+			// capacity mutex's, or the stream's lane's: a caller
 			// snapshotting the room before the section could take the
 			// capability mutex here, which is the ordering violation
-			// the in-section read exists to close. The TryLock is the
+			// the in-section read exists to close. The TryLocks are the
 			// test's own assertion, the pattern the hold spy uses.
+			ln := r.c.laneOf(stream)
 			if r.c.mu.TryLock() {
 				r.c.mu.Unlock()
-				t.Errorf("Room read outside the capacity section: a caller snapshot can straddle a landing")
+				if ln == nil || ln.mu.TryLock() {
+					if ln != nil {
+						ln.mu.Unlock()
+					}
+					t.Errorf("Room read outside the capacity section: a caller snapshot can straddle a landing")
+				}
 			}
 			return r.streams.Stream(stream).Room()
 		},
@@ -1687,16 +1694,16 @@ func TestTake_HoldsPendingEntries(t *testing.T) {
 	r := newRig(t, std())
 	q := req() // a payload the room covers: one piece, one entry
 	g := r.grant(t, q)
-	if got := r.c.pendingEntries; got != 1 {
+	if got := r.c.PendingEntries(); got != 1 {
 		t.Fatalf("after the take, pendingEntries = %d, want the one entry its piece publishes", got)
 	}
 	// Every piece the index admits hands one entry over.
 	g.Claimed(1)
-	if got := r.c.pendingEntries; got != 0 {
+	if got := r.c.PendingEntries(); got != 0 {
 		t.Fatalf("after the publish claimed the piece, pendingEntries = %d, want 0", got)
 	}
 	g.Release()
-	if got := r.c.pendingEntries; got != 0 {
+	if got := r.c.PendingEntries(); got != 0 {
 		t.Fatalf("after release, pendingEntries = %d, want 0", got)
 	}
 }
@@ -1720,11 +1727,11 @@ func TestTake_HoldsEveryRollingPiecesEntry(t *testing.T) {
 	// the rest fills past it.
 	want := int64(1 + sparesBeyondRoom(q.Payload, room, testCap))
 	g := r.grant(t, q)
-	if got := r.c.pendingEntries; got != want {
+	if got := r.c.PendingEntries(); got != want {
 		t.Fatalf("the partly covered take holds %d pending entries, want the %d pieces its split publishes", got, want)
 	}
 	g.Release()
-	if got := r.c.pendingEntries; got != 0 {
+	if got := r.c.PendingEntries(); got != 0 {
 		t.Fatalf("after release, pendingEntries = %d, want 0", got)
 	}
 }
@@ -2099,4 +2106,14 @@ func TestTake_TheShortPoolWaivesTheSlackNotTheDemand(t *testing.T) {
 	if ns.Missing != 1 {
 		t.Fatalf("the short pool's refusal names %d missing, want the demand's own 1: the slack changes no figure the tight regime answers with", ns.Missing)
 	}
+}
+
+// recalled recalls every lane's leased credit into the journal-wide figures,
+// so a check reads what reservations and grants in flight hold and nothing a
+// lane merely leased, and returns c.
+func recalled(c *Capacity) *Capacity {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reclaim(nil)
+	return c
 }

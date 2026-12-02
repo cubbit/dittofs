@@ -2,6 +2,7 @@ package testproto
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ func TestTablesBuild(t *testing.T) {
 		)
 	}
 
-	if got, reply, _ := v2.Errors.Map(vfs.ErrDelay, v2.Ops[OpCreate], 2); got != StatusDelay ||
+	if got, reply, _, _ := v2.Errors.Map(vfs.ErrDelay, v2.Ops[OpCreate], 2); got != StatusDelay ||
 		!reply {
 		t.Errorf("version 2 maps ErrDelay to %d, reply %v; want %d", got, reply, StatusDelay)
 	}
@@ -498,10 +499,11 @@ func TestStagesMapTheirRefusals(t *testing.T) {
 			core.ErrDecode:                        StatusDecode,
 			errChecksum:                           StatusChecksum,
 			errOverdraw:                           StatusOverdraw,
+			ErrRefused:                            StatusRefused,
 			core.ErrVersion:                       StatusVersion,
 			&vfs.Delay{Cause: vfs.DelayResources}: StatusDelay,
 		} {
-			if got, reply, _ := errs.Map(err, nil, 1); got != want || !reply {
+			if got, reply, _, _ := errs.Map(err, nil, 1); got != want || !reply {
 				t.Errorf(
 					"the %s protocol's stages map %v to %d (reply %v), want %d",
 					name,
@@ -510,6 +512,44 @@ func TestStagesMapTheirRefusals(t *testing.T) {
 					reply,
 					want,
 				)
+			}
+		}
+	}
+}
+
+// An OpRefuse's header decodes whole and comes back with ErrRefused, which the
+// stages' table maps; WithClosingRefusals sets CloseAfter on the four rows a
+// stage's refusal reaches and on no other, where New sets it on none.
+func TestRefusedHeaderIsMappedAndOnlyTheClosingProtocolClosesAfter(t *testing.T) {
+	msg := make([]byte, headerLen)
+	binary.BigEndian.PutUint32(msg[offOp:], OpRefuse)
+	msg[offVersion] = 1
+
+	h, err := (headerCodec{}).Decode(&resources.Buf{B: msg}, 0)
+	if !errors.Is(err, ErrRefused) || h == nil || h.Op() != OpRefuse {
+		t.Fatalf("Decode of an OpRefuse = %v, %v; want its header and ErrRefused", h, err)
+	}
+
+	for name, c := range map[string]struct {
+		p     *Protocol
+		close bool
+	}{
+		"plain":   {New(adapter.Deps{}), false},
+		"closing": {New(adapter.Deps{}).WithClosingRefusals(), true},
+	} {
+		errs := c.p.NewConn(nil).Errors
+		for _, err := range []error{core.ErrDecode, ErrRefused, errChecksum, errOverdraw} {
+			if _, _, closeAfter, _ := errs.Map(err, nil, 1); closeAfter != c.close {
+				t.Errorf(
+					"the %s protocol's row for %v has CloseAfter %v, want %v",
+					name, err, closeAfter, c.close,
+				)
+			}
+		}
+
+		for _, err := range []error{core.ErrVersion, &vfs.Delay{Cause: vfs.DelayResources}} {
+			if _, _, closeAfter, _ := errs.Map(err, nil, 1); closeAfter {
+				t.Errorf("the %s protocol's row for %v has CloseAfter set, want none", name, err)
 			}
 		}
 	}

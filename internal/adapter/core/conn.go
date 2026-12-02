@@ -319,8 +319,9 @@ func (c *Conn) Close(err error) { c.close(err, false) }
 
 // closeAfterSent closes the connection as Close does, but its teardown lets
 // the writer send what it holds first, within the close's grace: a chain's
-// bad step, whose records before it go out before the connection closes (RFC
-// 20 section 4.7). A close that came first keeps its own teardown.
+// bad step, whose records before it go out before the connection closes, and a
+// CloseAfter refusal, whose status goes out before it (RFC 20 section 4.7). A
+// close that came first keeps its own teardown.
 func (c *Conn) closeAfterSent(err error) { c.close(err, true) }
 
 // close is Close, the teardown sending what the writer holds first where
@@ -382,6 +383,8 @@ func closeReason(err error) reason {
 			return rsnWriteTimeout
 		}
 		return rsnWrite
+	case errors.Is(err, errRefusal):
+		return rsnRefusal
 	case errors.Is(err, errFrame):
 		return rsnFrame
 	case errors.Is(err, errWalk):
@@ -489,6 +492,7 @@ func (s *Server) serveConn(nc net.Conn, l *Listener, b *bound, count *resources.
 		out:            c.w.out,
 		close:          c.Close,
 		closeAfterSent: c.closeAfterSent,
+		stream:         true,
 		idle:           c.idle,
 		turn: func() {
 			c.idleGen.Add(1)

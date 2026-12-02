@@ -184,7 +184,9 @@ var classes = map[string]Class{
 //
 // A refusal from Validate prints under the section's key, the prefix or the
 // prefix and the thing, so its text names the field and not the section, or
-// the section shows twice.
+// the section shows twice. Check reads a text that opens with a field's json
+// name and a colon, "endpoint: is not https", as that field's refusal, and
+// names the field's key in place of the section's.
 //
 // Only an embedded struct value is flattened. An embedded pointer
 // is read as a field, so it needs its own json name and class, where json

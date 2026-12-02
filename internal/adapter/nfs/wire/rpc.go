@@ -41,12 +41,20 @@ type fields struct {
 // OpSequence is SEQUENCE's operation code (RFC 8881 section 18.46).
 const OpSequence uint32 = 53
 
+// SessionIDLen is NFS4_SESSIONID_SIZE, a sessionid4's bytes, and
+// sequenceWords SEQUENCE4args' words after it: sa_sequenceid, sa_slotid,
+// sa_highest_slotid and sa_cachethis (RFC 8881 section 18.46.1).
+const (
+	SessionIDLen  = 16
+	sequenceWords = 4
+)
+
 // Sequence is a SEQUENCE operation's arguments, the first of a COMPOUND of
 // minor version 1 or above (RFC 8881 section 18.46.1): the session, the slot's sequence ID,
 // the slot, the highest slot the client uses and whether the reply is to be
 // kept.
 type Sequence struct {
-	Session     [16]byte
+	Session     [SessionIDLen]byte
 	SeqID       uint32
 	Slot        uint32
 	HighestSlot uint32
@@ -101,7 +109,7 @@ func walk(c []byte) (fields, error) {
 	if f.rpcvers, ok = r.u32(); !ok {
 		return f, fmt.Errorf("nfs/wire: %w: the call's RPC version", errPastRecord)
 	}
-	if f.rpcvers != rpcVersion {
+	if f.rpcvers != RPCVersion {
 		return f, nil // RFC 21 section 11.5: decoded no further
 	}
 	for i, p := range []*uint32{&f.prog, &f.vers, &f.proc} {
@@ -156,9 +164,9 @@ func readSequence(r *reader, minor uint32) (s Sequence, ok bool) {
 	}
 	// A record cut inside the session ID fails the next read, past its end.
 	copy(s.Session[:], r.b[min(r.off, len(r.b)):])
-	r.off += 16
+	r.off += SessionIDLen
 
-	var a [4]uint32
+	var a [sequenceWords]uint32
 	for i := range a {
 		if a[i], ok = r.u32(); !ok {
 			return Sequence{}, false
@@ -192,7 +200,7 @@ func (c Call) fields() (fields, error) {
 // XID is the call's transaction ID, and zero on a record too short to hold
 // one.
 func (c Call) XID() uint32 {
-	if len(c) < 4 {
+	if len(c) < xidLen {
 		return 0
 	}
 	return binary.BigEndian.Uint32(c)
@@ -300,11 +308,11 @@ type reader struct {
 }
 
 func (r *reader) u32() (v uint32, ok bool) {
-	if r.off+4 > len(r.b) {
+	if r.off+XDRUnit > len(r.b) {
 		return 0, false
 	}
 	v = binary.BigEndian.Uint32(r.b[r.off:])
-	r.off += 4
+	r.off += XDRUnit
 	return v, true
 }
 
@@ -316,12 +324,12 @@ func (r *reader) opaque() (at, n int, err error) {
 	if !ok {
 		return 0, 0, fmt.Errorf("nfs/wire: %w: an opaque's length", errPastRecord)
 	}
-	pad := (4 - l%4) % 4
-	if l > MaxRecord || r.off+int(l)+int(pad) > len(r.b) {
+	pad := Pad(int(l))
+	if l > MaxRecord || r.off+int(l)+pad > len(r.b) {
 		return 0, 0, fmt.Errorf("nfs/wire: %w: an opaque of %d bytes", errPastRecord, l)
 	}
 	at = r.off
-	r.off += int(l) + int(pad)
+	r.off += int(l) + pad
 	return at, int(l), nil
 }
 
@@ -340,20 +348,49 @@ func (r *reader) opaqueAuth() (flavour uint32, at, n int, err error) {
 	return 0, 0, 0, fmt.Errorf("nfs/wire: %w: a flavour", errPastRecord)
 }
 
-// The bytes the reply encoders write: AcceptedLen is AppendAccepted's,
-// MaxReplyHeaderLen the most any reply header takes, AppendProgMismatch's
-// with its two versions, and ResultHeadLen a COMPOUND member's result head,
-// its operation code and status (RFC 5531 section 9.2, RFC 7530 section
-// 16.2).
+// The RPC message's fields, each one XDR unit (RFC 5531 section 9): the
+// transaction ID and message type every message opens with, a call's RPC
+// version, program, version and procedure, a reply's reply_stat and
+// accept_stat, an opaque_auth's flavour and an opaque's length word, and a
+// program's status, operation code, version and count words.
 const (
-	AcceptedLen       = 24
-	MaxReplyHeaderLen = AcceptedLen + 8
-	ResultHeadLen     = 8
+	xidLen        = XDRUnit
+	msgTypeLen    = XDRUnit
+	rpcVersLen    = XDRUnit
+	progLen       = XDRUnit
+	versLen       = XDRUnit
+	procLen       = XDRUnit
+	replyStatLen  = XDRUnit
+	acceptStatLen = XDRUnit
+	flavourLen    = XDRUnit
+	lengthLen     = XDRUnit
+	statusLen     = XDRUnit
+	opLen         = XDRUnit
+	countLen      = XDRUnit
+
+	// emptyAuthLen is an opaque_auth with no body, AUTH_NONE's.
+	emptyAuthLen = flavourLen + lengthLen
+)
+
+// The bytes the encoders write: AcceptedLen is AppendAccepted's, with its
+// empty verifier; MaxReplyHeaderLen the most any reply header takes,
+// AppendProgMismatch's with its low and high versions; ResultHeadLen a
+// COMPOUND member's result head, its operation code and status; and
+// NoneCallLen AppendCall's with an AUTH_NONE credential and verifier (RFC
+// 5531 sections 9 and 9.2, RFC 7530 section 16.2).
+const (
+	AcceptedLen       = xidLen + msgTypeLen + replyStatLen + emptyAuthLen + acceptStatLen
+	MaxReplyHeaderLen = AcceptedLen + 2*versLen
+	ResultHeadLen     = opLen + statusLen
+	NoneCallLen       = xidLen + msgTypeLen + rpcVersLen + progLen + versLen + procLen + 2*emptyAuthLen
 )
 
 // CompoundStatusLen is what AppendCompoundStatus writes for a tag of tagLen
-// bytes: the status, the tag padded to four, and the results count.
-func CompoundStatusLen(tagLen int) int { return 4 + 4 + tagLen + (4-tagLen%4)%4 + 4 }
+// bytes: the status, the tag's length, the tag and its padding, and the
+// results count.
+func CompoundStatusLen(tagLen int) int {
+	return statusLen + lengthLen + tagLen + Pad(tagLen) + countLen
+}
 
 // AppendAccepted appends an accepted reply for xid: the reply state, an empty
 // AUTH_NONE verifier, and stat (RFC 5531 section 9.2.2). The program's reply
@@ -383,8 +420,8 @@ func AppendDenied(dst []byte, xid uint32, mismatch bool, stat uint32) []byte {
 	dst = binary.BigEndian.AppendUint32(dst, replyDenied)
 	if mismatch {
 		dst = binary.BigEndian.AppendUint32(dst, rejectRPCMismatch)
-		dst = binary.BigEndian.AppendUint32(dst, rpcVersion)
-		return binary.BigEndian.AppendUint32(dst, rpcVersion)
+		dst = binary.BigEndian.AppendUint32(dst, RPCVersion)
+		return binary.BigEndian.AppendUint32(dst, RPCVersion)
 	}
 	dst = binary.BigEndian.AppendUint32(dst, rejectAuthError)
 	return binary.BigEndian.AppendUint32(dst, stat)
@@ -397,7 +434,7 @@ func AppendCompoundStatus(dst []byte, status uint32, tag []byte, n int) []byte {
 	dst = binary.BigEndian.AppendUint32(dst, status)
 	dst = binary.BigEndian.AppendUint32(dst, uint32(len(tag)))
 	dst = append(dst, tag...)
-	for i := len(tag); i%4 != 0; i++ {
+	for range Pad(len(tag)) {
 		dst = append(dst, 0)
 	}
 	return binary.BigEndian.AppendUint32(dst, uint32(n))
@@ -434,15 +471,15 @@ func head(c Call, args []byte) int {
 			return headStatus
 		}
 	case ProgMount:
-		if p == 1 {
+		if p == ProcMountMnt {
 			return headStatus
 		}
 	case ProgNLM:
-		if 1 <= p && p <= 5 || 20 <= p && p <= 22 {
+		if ProcNLMTest <= p && p <= ProcNLMGranted || ProcNLMShare <= p && p <= ProcNLMNMLock {
 			return headCookie
 		}
 	case ProgNSM:
-		if p == 1 || p == 2 {
+		if p == ProcNSMStat || p == ProcNSMMon {
 			return headStatus
 		}
 	}
@@ -452,14 +489,14 @@ func head(c Call, args []byte) int {
 // cookie is an NLM call's cookie, the netobj its arguments args begin with,
 // as a slice of them; nil where they do not hold it whole.
 func cookie(args []byte) []byte {
-	if len(args) < 4 {
+	if len(args) < lengthLen {
 		return nil
 	}
 	n := binary.BigEndian.Uint32(args)
-	if uint64(n) > uint64(len(args)-4) {
+	if uint64(n) > uint64(len(args)-lengthLen) {
 		return nil
 	}
-	return args[4 : 4+n]
+	return args[lengthLen : lengthLen+n]
 }
 
 // AppendStatus appends what a reply to c holds between its accepted header
@@ -488,7 +525,7 @@ func AppendStatusOf(dst []byte, c Call, args []byte, status uint32) []byte {
 		k := cookie(args)
 		dst = binary.BigEndian.AppendUint32(dst, uint32(len(k)))
 		dst = append(dst, k...)
-		for i := len(k); i%4 != 0; i++ {
+		for range Pad(len(k)) {
 			dst = append(dst, 0)
 		}
 		return binary.BigEndian.AppendUint32(dst, status)
@@ -509,10 +546,10 @@ func StatusLen(c Call) int { return StatusLenOf(c, c.clearArgs()) }
 func StatusLenOf(c Call, args []byte) int {
 	switch head(c, args) {
 	case headStatus:
-		return 4
+		return statusLen
 	case headCookie:
 		n := len(cookie(args))
-		return 4 + n + (4-n%4)%4 + 4
+		return lengthLen + n + Pad(n) + statusLen
 	case headCompound:
 		tag, _, _ := CompoundPrefix(args)
 		return CompoundStatusLen(len(tag))
