@@ -1,0 +1,16 @@
+# An NFSv4.0 COMPOUND of one LINK, code 11, by hand from RFC 7530 sections 16.2 and 16.9: the new
+# name "hard". A client sends it after a PUTFH of the file, a SAVEFH and a PUTFH of the directory,
+# which the test sets as the saved and the current filehandle itself.
+0000000b  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000000  # minor version 0
+00000001  # one operation
+0000000b  # OP_LINK
+00000004 68617264  # newname "hard"

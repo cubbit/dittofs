@@ -7,9 +7,11 @@
 # operation. A service error's name is pkg/vfs's, NotDir(symlink) and
 # NotDir(other) its TypeError of ErrNotDir naming a symbolic link and another
 # type, Invalid(symlink), Invalid(other) and IsDir(other) its TypeError of
-# ErrInvalid and ErrIsDir likewise, and Quota(share), Quota(project),
-# Quota(user) and Quota(group) its QuotaError of each scope; a lower-case
-# name is a refusal of the adapter's own, which no service error stands for.
+# ErrInvalid and ErrIsDir likewise, Cross(share) and Cross(project) its
+# CrossError of those kinds, Quota(share) to Quota(group) its QuotaError of
+# each scope, and ReadOnly(marker) its AccessError of the read-only marker; a
+# lower-case name is a refusal of the adapter's own, which no service error
+# stands for.
 #
 # error             operations                                                 4.0    4.1    4.2
 ErrNotFound         PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO                  2      2      2
@@ -26,8 +28,9 @@ Delay(commit)       PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO,SETATTR,ACCESS   1
 ErrWrongSecurity    PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO,SETATTR,ACCESS   10016  10016  10016
 expired             PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO,SETATTR,ACCESS   13     13     13
 nothing-saved       RESTOREFH                                                  10030  10020  10020
-empty-name          LOOKUP,SECINFO                                             22     22     22
-dot-name            LOOKUP,SECINFO                                             10041  10041  10041
+nothing-saved       LINK,RENAME                                                10020  10020  10020
+empty-name          LOOKUP,SECINFO,CREATE,LINK,REMOVE,RENAME                   22     22     22
+dot-name            LOOKUP,SECINFO,CREATE,LINK,REMOVE,RENAME                   10041  10041  10041
 ErrNotFound         SECINFO_NO_NAME                                            -      2      2
 ErrNotDir           SECINFO_NO_NAME                                            -      20     20
 ErrAccess           SECINFO_NO_NAME                                            -      13     13
@@ -105,3 +108,44 @@ not-supp            GETDEVICEINFO,GETDEVICELIST                                -
 not-supp            ALLOCATE,COPY_NOTIFY,IO_ADVISE,WRITE_SAME                  -      -      10004
 not-supp            LAYOUTERROR,LAYOUTSTATS                                    -      -      10004
 bad-stateid         OFFLOAD_STATUS,OFFLOAD_CANCEL                              -      -      10025
+ErrNotFound         LINK,REMOVE,RENAME                                         2      2      2
+ErrExist            CREATE,LINK,RENAME                                         17     17     17
+ErrNotEmpty         REMOVE,RENAME                                              66     66     66
+ErrNotDir           CREATE,LINK,REMOVE,RENAME                                  20     20     20
+NotDir(symlink)     LINK                                                       20     10029  10029
+NotDir(symlink)     CREATE,REMOVE,RENAME                                       20     20     20
+NotDir(other)       CREATE,LINK,REMOVE,RENAME                                  20     20     20
+IsDir(other)        LINK                                                       21     21     21
+ErrAccess           CREATE,LINK,REMOVE,RENAME,READLINK                         13     13     13
+ReadOnly(marker)    REMOVE,RENAME                                              13     13     13
+ErrStale            CREATE,LINK,REMOVE,RENAME,READLINK                         70     70     70
+ErrInvalid          LINK,REMOVE                                                10041  10041  10041
+ErrInvalid          CREATE,RENAME,READLINK                                     22     22     22
+ErrNameTooLong      CREATE,LINK,REMOVE,RENAME                                  63     63     63
+ErrReadOnly         CREATE,LINK,REMOVE,RENAME                                  30     30     30
+Cross(share)        LINK,RENAME                                                18     18     18
+Cross(project)      LINK,RENAME                                                18     18     18
+ErrNoSpace          CREATE,LINK,RENAME                                         28     28     28
+Quota(share)        CREATE,LINK,RENAME                                         28     28     28
+Quota(project)      CREATE,LINK,RENAME                                         28     28     28
+Quota(user)         CREATE,LINK,RENAME                                         69     69     69
+Quota(group)        CREATE,LINK,RENAME                                         69     69     69
+ErrInconsistent     CREATE,LINK,REMOVE,RENAME                                  5      5      5
+ErrDeletePending    CREATE,LINK,RENAME                                         13     13     13
+ErrShareViolation   REMOVE,RENAME                                              10046  10046  10046
+ErrPerm             CREATE,LINK,REMOVE,RENAME                                  1      1      1
+ErrDelay            CREATE,LINK,REMOVE,RENAME,READLINK                         10008  10008  10008
+Delay(capacity)     CREATE,LINK,REMOVE,RENAME                                  10008  10008  10008
+Delay(conflict)     CREATE,LINK,REMOVE,RENAME,READLINK                         10008  10008  10008
+Delay(resources)    CREATE,LINK,REMOVE,RENAME,READLINK                         10008  10008  10008
+Delay(commit)       CREATE,LINK,REMOVE,RENAME,READLINK                         10008  10008  10008
+ErrWrongSecurity    CREATE,LINK,REMOVE,RENAME,READLINK                         10016  10016  10016
+ErrIO               READLINK                                                   5      5      5
+ErrUnknownPrincipal CREATE                                                     10039  10039  10039
+expired             CREATE,LINK,REMOVE,RENAME,READLINK                         13     13     13
+attr-not-supp       CREATE                                                     10032  10032  10032
+not-settable        CREATE                                                     22     22     22
+fbig                CREATE                                                     27     27     27
+bad-type            CREATE                                                     10007  10007  10007
+not-symlink         READLINK                                                   22     10083  10083
+ErrGrace            REMOVE,RENAME                                              10013  10013  10013

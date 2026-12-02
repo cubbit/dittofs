@@ -20,8 +20,10 @@ const (
 	opAccess        = 3  // OP_ACCESS
 	opCommit        = 5  // OP_COMMIT
 	opDelegPurge    = 7  // OP_DELEGPURGE
+	opCreate        = 6  // OP_CREATE
 	opGetAttr       = 9  // OP_GETATTR
 	opGetFH         = 10 // OP_GETFH
+	opLink          = 11 // OP_LINK
 	opLookup        = 15 // OP_LOOKUP
 	opLookupp       = 16 // OP_LOOKUPP
 	opNVerify       = 17 // OP_NVERIFY
@@ -30,6 +32,9 @@ const (
 	opPutPubFH      = 23 // OP_PUTPUBFH
 	opPutRootFH     = 24 // OP_PUTROOTFH
 	opRead          = 25 // OP_READ
+	opReadLink      = 27 // OP_READLINK
+	opRemove        = 28 // OP_REMOVE
+	opRename        = 29 // OP_RENAME
 	opRestoreFH     = 31 // OP_RESTOREFH
 	opSaveFH        = 32 // OP_SAVEFH
 	opSecInfo       = 33 // OP_SECINFO
@@ -100,6 +105,14 @@ func Table(h *Handlers) *core.OpTable {
 	}
 	layoutReturnRow := unsupported(1, opLayoutReturn, "LAYOUTRETURN")
 	layoutReturnRow.Role = core.RoleRelease
+	createRow := from(0, core.Row[createArgs, createRes](opCreate, "CREATE", core.NeedsFH, h.create))
+	createRow.Cacheable = true
+	linkRow := from(0, core.Row[linkArgs, linkRes](opLink, "LINK", core.NeedsFH, h.link))
+	linkRow.Cacheable = true
+	removeRow := from(0, core.Row[removeArgs, removeRes](opRemove, "REMOVE", core.NeedsFH, h.remove))
+	removeRow.Cacheable = true
+	renameRow := from(0, core.Row[renameArgs, renameRes](opRename, "RENAME", core.NeedsFH, h.rename))
+	renameRow.Cacheable = true
 	members := core.NewOpTable(memberErrors(), false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
@@ -146,6 +159,11 @@ func Table(h *Handlers) *core.OpTable {
 		// sections 15.8.3 and 15.9.3).
 		from(2, core.Row[stateid4, void](opOffloadStatus, "OFFLOAD_STATUS", core.NeedsFH, offload)),
 		from(2, core.Row[stateid4, void](opOffloadCancel, "OFFLOAD_CANCEL", core.NeedsFH, offload)),
+		createRow,
+		linkRow,
+		removeRow,
+		renameRow,
+		from(0, core.Row[void, readlinkRes](opReadLink, "READLINK", core.NeedsFH, h.readlink)),
 		from(1, core.Row[exchangeIDArgs, exchangeIDRes](opExchangeID, "EXCHANGE_ID", core.NeedsNothing, h.ExchangeID)),
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
 		sequenceRow,

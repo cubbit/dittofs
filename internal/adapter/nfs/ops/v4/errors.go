@@ -50,9 +50,10 @@ var (
 )
 
 // The refusals the filehandle and name operations answer that no service
-// error stands for: RESTOREFH with nothing saved (RFC 8881 section 18.27.3,
-// RFC 7530 section 16.29.4), the names checkComponent refuses before any
-// call, and a SECINFO_NO_NAME style that is none (RFC 8881 section 18.45.1).
+// error stands for: RESTOREFH, LINK and RENAME with nothing saved (RFC 8881
+// sections 18.27.3 and 15.1.2.5, RFC 7530 section 16.29.4), the names
+// checkComponent refuses before any call, and a SECINFO_NO_NAME style that is
+// none (RFC 8881 section 18.45.1).
 var (
 	errBadStyle  = errors.New("nfs4: a secinfo_style4 that is no style")
 	errNoSavedFH = errors.New("nfs4: no saved filehandle")
@@ -62,13 +63,28 @@ var (
 
 // nameOps are the operations whose only argument the service can refuse
 // ErrInvalid for is a name, so their ErrInvalid is NFS4ERR_BADNAME.
-var nameOps = []uint32{opLookup, opSecInfo}
+var nameOps = []uint32{opLookup, opSecInfo, opLink, opRemove}
 
 // symlinkLookups are the operations served here whose valid errors hold
 // NFS4ERR_SYMLINK for a current filehandle that is a symbolic link where a
 // directory is needed, at every minor version (RFC 8881 section 15.2, RFC
 // 7530 section 13.2).
 var symlinkLookups = []uint32{opLookup, opLookupp}
+
+// symlinkLinks is LINK, whose valid errors hold NFS4ERR_SYMLINK for a current
+// filehandle that is a symbolic link from NFSv4.1, and over NFSv4.0, whose
+// list holds none, NFS4ERR_NOTDIR (RFC 8881 section 15.2, RFC 7530 section
+// 13.2). CREATE, REMOVE and RENAME list none at any minor version.
+var symlinkLinks = []uint32{opLink}
+
+// removing is the operations that take a name an open may deny delete to:
+// REMOVE and RENAME, whose ErrShareViolation is NFS4ERR_FILE_OPEN (RFC 8881
+// section 18.25.3, RFC 21 section 11.5).
+var removing = []uint32{opRemove, opRename}
+
+// restoring is RESTOREFH, whose nothing saved is NFS4ERR_RESTOREFH over
+// NFSv4.0 (RFC 7530 section 16.29.4).
+var restoring = []uint32{opRestoreFH}
 
 // typedSetAttr is SETATTR, whose refusal for the file's type, of a size on
 // anything but a regular file, is NFS4ERR_WRONG_TYPE from NFSv4.1 and, over
@@ -174,14 +190,24 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrNotFound, Status: core.Status(wire.NFS4ErrNoEnt)},
 		core.ErrorRow{Err: vfs.ErrNotDir, Status: core.Status(wire.NFS4ErrNotDir)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrNotDir, Symlink: true}, Ops: symlinkLookups, Status: core.Status(wire.NFS4ErrSymlink)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrNotDir, Symlink: true}, Ops: symlinkLinks, Versions: from41, Status: core.Status(wire.NFS4ErrSymlink)},
 		core.ErrorRow{Err: vfs.ErrIsDir, Status: core.Status(wire.NFS4ErrIsDir)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrIsDir}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid}, Ops: typedIO, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, Ops: typedIO, Versions: from41, Status: core.Status(wire.NFS4ErrSymlink)},
+		// The read-only marker's refusals are AccessErrors, matched here.
 		core.ErrorRow{Err: vfs.ErrAccess, Status: core.Status(wire.NFS4ErrAccess)},
 		core.ErrorRow{Err: vfs.ErrStale, Status: core.Status(wire.NFS4ErrStale)},
+		core.ErrorRow{Err: vfs.ErrExist, Status: core.Status(wire.NFS4ErrExist)},
+		core.ErrorRow{Err: vfs.ErrNotEmpty, Status: core.Status(wire.NFS4ErrNotEmpty)},
+		core.ErrorRow{Err: &vfs.CrossError{Kind: vfs.CrossShare}, Status: core.Status(wire.NFS4ErrXDev)},
+		core.ErrorRow{Err: &vfs.CrossError{Kind: vfs.CrossProject}, Status: core.Status(wire.NFS4ErrXDev)},
+		// NFS has no delete-pending status, and a client told "no such
+		// entry" would create again, so it is an access error.
+		core.ErrorRow{Err: vfs.ErrDeletePending, Status: core.Status(wire.NFS4ErrAccess)},
+		core.ErrorRow{Err: vfs.ErrShareViolation, Ops: removing, Status: core.Status(wire.NFS4ErrFileOpen)},
 		// decision: ErrInvalid names no cause, so it is answered by
 		// operation: NFS4ERR_BADNAME where the operation's only argument
 		// the service can refuse is a name, NFS4ERR_INVAL everywhere else,
@@ -225,10 +251,13 @@ func memberErrors() *core.ErrorTable {
 		// service's admission on every call rules out.
 		core.ErrorRow{Err: vfs.ErrWrongSecurity, Status: core.Status(wire.NFS4ErrWrongSec)},
 		core.ErrorRow{Err: errNoSavedFH, Status: core.Status(wire.NFS4ErrNoFileHandle)},
-		core.ErrorRow{Err: errNoSavedFH, Versions: minor40, Status: core.Status(wire.NFS4ErrRestoreFH)},
+		core.ErrorRow{Err: errNoSavedFH, Ops: restoring, Versions: minor40, Status: core.Status(wire.NFS4ErrRestoreFH)},
 		core.ErrorRow{Err: errEmptyName, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errDotName, Status: core.Status(wire.NFS4ErrBadName)},
 		core.ErrorRow{Err: errBadStyle, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errBadType, Status: core.Status(wire.NFS4ErrBadType)},
+		core.ErrorRow{Err: errNotSymlink, Status: core.Status(wire.NFS4ErrWrongType)},
+		core.ErrorRow{Err: errNotSymlink, Versions: minor40, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: vfs.ErrPerm, Status: core.Status(wire.NFS4ErrPerm)},
 		core.ErrorRow{Err: vfs.ErrUnknownPrincipal, Status: core.Status(wire.NFS4ErrBadOwner)},
 		core.ErrorRow{Err: errAttrNotSupp, Status: core.Status(wire.NFS4ErrAttrNotSupp)},

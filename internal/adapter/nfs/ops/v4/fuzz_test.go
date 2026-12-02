@@ -117,9 +117,9 @@ type codec interface {
 // first picks among every struct the generator wrote a codec for, at the
 // minor version its second names: what decodes takes no more than the bytes,
 // and re-encodes to bytes that decode, whole, to the same value, but for a
-// fattr naming an attribute not served, alone, in a SETATTR, a VERIFY or
-// GETATTR's reply, which the decode keeps for the handler to refuse and no encoder
-// writes (RFC 20 section 5.4). Seeded with every golden file for every struct. A round trip
+// fattr naming an attribute not served, alone, in a SETATTR, a VERIFY, a
+// CREATE or GETATTR's reply, which the decode keeps for the handler to refuse
+// and no encoder writes (RFC 20 section 5.4). Seeded with every golden file for every struct. A round trip
 // alone passes where encoder and decoder share a bug: the generator's runtime
 // is held to a second decoder by wire's own FuzzCodec, and these structs'
 // bytes by the golden files the loopback tests compare.
@@ -176,6 +176,8 @@ func heldAttrs(c codec) *fattr {
 		return &v.Attrs
 	case *verifyArgs:
 		return &v.Attrs
+	case *createArgs:
+		return &v.CreateAttrs
 	}
 	return nil
 }

@@ -1,0 +1,13 @@
+# One member's result, by hand from RFC 8881 sections 18.26.2 and 3.3.6: OP_RENAME, NFS4_OK and
+# RENAME4resok for rfc-nfs4-rename-call's RENAME, the source directory's change_info4 first. Neither
+# is atomic (RFC 21 section 9.2); their before and after are each directory's change attribute
+# either side of the RENAME, which the service holds, so they are zero here and the test writes
+# them in.
+0000001d  # resop: OP_RENAME (29)
+00000000  # status: NFS4_OK
+00000000  # source_cinfo.atomic: FALSE
+00000000 00000000  # source_cinfo.before: written in by the test
+00000000 00000000  # source_cinfo.after: written in by the test
+00000000  # target_cinfo.atomic: FALSE
+00000000 00000000  # target_cinfo.before: written in by the test
+00000000 00000000  # target_cinfo.after: written in by the test
