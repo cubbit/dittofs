@@ -345,15 +345,20 @@ func (v recovery) DropShare(ctx context.Context, share entity.ShareID, moved net
 
 // raiseNotice raises the restart-notice number durably, so every NLM host
 // sees the loss, and answers the number it raised it to, which each host's
-// notice carries.
+// notice carries. The number is raised to the next odd one: NSM's state is
+// odd while the monitor is up, and a host may read an even one as down.
 func (t *Table) raiseNotice(ctx context.Context) (uint32, error) {
 	for {
 		n, err := t.d.Records.NSMState(ctx)
 		if err != nil {
 			return 0, err
 		}
-		if err = t.d.Records.RaiseNSMState(ctx, n+1); !errors.Is(err, entity.ErrNSMNotRaised) {
-			return n + 1, err
+		next := n + 1
+		if next%2 == 0 {
+			next++
+		}
+		if err = t.d.Records.RaiseNSMState(ctx, next); !errors.Is(err, entity.ErrNSMNotRaised) {
+			return next, err
 		}
 	}
 }
