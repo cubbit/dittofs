@@ -166,6 +166,9 @@ type unreadRangeFS struct {
 	on *atomic.Bool
 	// syncDir, while set, fails every directory sync with EIO.
 	syncDir *atomic.Bool
+	// writes, while set, fails every write of a segment with EIO: an
+	// append the device refuses.
+	writes *atomic.Bool
 	// pass, when set, lets that many reads touching the range through
 	// before the fault fires: a header the scan reads whole whose later
 	// read fails.
@@ -249,6 +252,13 @@ func (f unreadRangeFile) ReadAt(p []byte, off int64) (int, error) {
 	return f.File.ReadAt(p, off)
 }
 
+func (f unreadRangeFile) WriteAt(p []byte, off int64) (int, error) {
+	if f.u.writes != nil && f.u.writes.Load() && strings.HasSuffix(f.name, ".seg") {
+		return 0, syscall.EIO
+	}
+	return f.File.WriteAt(p, off)
+}
+
 func (f unreadRangeFile) ReadAtDirect(p []byte, off int64) (int, error) {
 	if f.fails(p, off) {
 		return 0, syscall.EIO
@@ -264,6 +274,7 @@ type ackPlant struct {
 	fixture *assembledJournal
 	fault   atomic.Bool
 	syncDir atomic.Bool
+	writes  atomic.Bool
 	fs      unreadRangeFS
 }
 
@@ -291,7 +302,7 @@ func plantAck(t *testing.T, seg1, seg2 []raw.Record, target int, seg3 []raw.Reco
 	}
 	p := &ackPlant{fixture: fixture}
 	p.fault.Store(true)
-	p.fs = unreadRangeFS{FS: fixture.seam.FS(), r: &faultRange{}, on: &p.fault, syncDir: &p.syncDir}
+	p.fs = unreadRangeFS{FS: fixture.seam.FS(), r: &faultRange{}, on: &p.fault, syncDir: &p.syncDir, writes: &p.writes}
 	p.fs.r.set(format.SegmentName(2), int64(offs[target]), int64(offs[target])+format.RecordHeaderSize)
 	return p
 }
@@ -710,6 +721,17 @@ func TestAcknowledgeAnUnreadUnmarkClearsTheOffloadedBits(t *testing.T) {
 	if offloaded() {
 		t.Fatalf("an extent of the file still carries its offloaded bit after its unread unmark was acknowledged, want every bit cleared")
 	}
+	// The clearing survives a restart: the offloaded record that set the
+	// bit is still on disk, so only a record the acknowledgement appended
+	// can clear it again.
+	if err := j.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	p.fault.Store(false)
+	j, _ = p.open(t)
+	if offloaded() {
+		t.Fatalf("after a restart an extent of the file carries its offloaded bit again, want the acknowledged unread unmark's clearing to survive: nothing else clears what the offloaded record sets")
+	}
 }
 
 // Before any share attaches, an acknowledgement's loss records draw on the
@@ -945,5 +967,67 @@ func TestAcknowledgeAnUnreadReconciledReowesTheReconcile(t *testing.T) {
 	j2, _ := p.open(t)
 	if !j2.Stats().Recovery.Owed {
 		t.Fatalf("the reopen after acknowledging the unread reconciled record owes no reconcile, want the appended reconcile record to keep it owed")
+	}
+}
+
+// lossRecordsOnDisk counts the loss records naming file id that the
+// directory's segments hold, read from the files as they are: a record a
+// reopen in this process would mask with its own failed list is counted only
+// where it is on disk.
+func lossRecordsOnDisk(t *testing.T, fixture *assembledJournal, id FileID) int {
+	t.Helper()
+	names, err := fixture.seam.FS().List()
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	n := 0
+	for _, name := range names {
+		kind, seg := format.ClassifyName(name)
+		if kind != format.NameSegment {
+			continue
+		}
+		f, err := fixture.seam.FS().Open(name)
+		if err != nil {
+			t.Fatalf("open %s: %v", name, err)
+		}
+		off := int64(format.SegmentHeaderSize)
+		for {
+			b := make([]byte, format.RecordHeaderSize)
+			if k, _ := f.ReadAt(b, off); k < format.RecordHeaderSize {
+				break
+			}
+			h, err := format.DecodeRecordHeader(b, fixture.id, seg, off)
+			if err != nil {
+				break
+			}
+			if h.Kind == format.KindLoss && h.File == id {
+				n++
+			}
+			off += h.Size()
+		}
+		_ = f.Close()
+	}
+	return n
+}
+
+// An acknowledgement whose loss record the device refuses leaves the record
+// to drop where a second call finds it: the second call appends the loss
+// record, which is on disk once the call returns.
+func TestAcknowledgeRetriedAfterARefusedLossRecordsIt(t *testing.T) {
+	w1 := rawRecordWrite(300, 1, 16, 0x11)
+	w2 := rawRecordWrite(301, 2, 16, 0x22)
+	p := plantAck(t, []raw.Record{w1}, []raw.Record{w2}, 0, []raw.Record{rawRecordWriteOf(400, 3, 8, 0xcd, fileOf(2))})
+	j, _ := p.open(t)
+
+	p.writes.Store(true)
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err == nil {
+		t.Fatalf("Acknowledge whose loss record the device refused answered nil, want the refusal")
+	}
+	p.writes.Store(false)
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("the retried Acknowledge: %v", err)
+	}
+	if got := lossRecordsOnDisk(t, p.fixture, fileOf(1)); got == 0 {
+		t.Fatalf("after the retried acknowledgement no loss record of the file is on disk, want the one the retry appends: a new process would serve the older write")
 	}
 }

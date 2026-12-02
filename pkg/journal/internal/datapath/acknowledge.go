@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -208,7 +209,7 @@ func (a *ackRun) record(ctx context.Context, ref unread.Ref) error {
 		a.holdFiles[ref.File] = true
 		return nil
 	case format.KindUnmark:
-		return a.unmark(ref.File)
+		return a.unmark(ctx, ref.File)
 	case format.KindReconcile:
 		if err := a.ready(ctx, core.FileID{}); err != nil {
 			return err
@@ -302,17 +303,24 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 		} else if err := a.ready(ctx, id); err != nil {
 			return err
 		}
-		// The piece itself leaves the index first, with everything older
-		// under it: the loss record's marker cuts only what lies below the
-		// dropped record's version, never the record.
+		// The loss record first, the piece's own cut after it: Lose answers
+		// once the record is synced, or appends nothing and hands the piece
+		// back (RFC 1 §3.8), so a refused record leaves the piece held and
+		// the unread record unread, for a later call to find and drop again.
+		// Cut first, a refusal would leave the piece gone with no record
+		// naming its loss: the retry would find nothing to drop, retire the
+		// unread record's segment, and a new process would serve the older
+		// content the record replaced. The record's marker cuts what lies
+		// below the dropped record's version; the piece itself leaves the
+		// index here.
+		if _, err := c.dur.Lose(ctx, l); err != nil {
+			return err
+		}
 		unlock := c.domains.Lock(id)
 		hd, _, err := c.index.LoseSuperseded(id, p.Extent, p.Version, p.Seq)
 		c.Account(hd)
 		unlock()
 		if err != nil {
-			return err
-		}
-		if _, err := c.dur.Lose(ctx, l); err != nil {
 			return err
 		}
 	}
@@ -339,10 +347,14 @@ func (c *Core) takeOpenReserve() bool {
 	}
 }
 
-// unmark clears the offloaded bit of every held piece of id: the safe
-// direction an unread unmark leaves, which the reseed sets again where a ref
-// justifies it.
-func (a *ackRun) unmark(id core.FileID) error {
+// unmark clears the offloaded bit of every held piece of id — the safe
+// direction an unread unmark leaves — and appends an unmark record for each
+// extent it cleared, durable before the call returns, as Unmark's own are.
+// The unread unmark's segment retires with the acknowledgement while the
+// offloaded records that set the bits stay on disk, so without records of its
+// own the clearing would end at the next restart, each bit set again by a
+// record nothing outranks.
+func (a *ackRun) unmark(ctx context.Context, id core.FileID) error {
 	c := a.c
 	tag, ok := c.index.Owner(id)
 	if !ok {
@@ -357,11 +369,40 @@ func (a *ackRun) unmark(id core.FileID) error {
 	if len(extents) == 0 {
 		return nil
 	}
+	if err := a.ready(ctx, id); err != nil {
+		return err
+	}
 	unlock := c.domains.Lock(id)
-	_, hd, err := c.index.Unmark(tag, id, extents)
-	c.Account(hd)
+	var last segment.Location
+	for _, e := range extents {
+		draw, err := c.headroom.Admit(capacity.Unmark)
+		if err != nil {
+			unlock()
+			return err
+		}
+		cleared, hd, err := c.index.Unmark(tag, id, []core.Extent{e})
+		c.Account(hd)
+		if err != nil {
+			c.headroom.Refund(draw)
+			unlock()
+			return err
+		}
+		if len(cleared) == 0 || cleared[0].Count == 0 {
+			c.headroom.Refund(draw)
+			continue
+		}
+		at, err := c.appendHeader(tag, id, format.KindUnmark, e, cleared[0].Newest, draw)
+		if err != nil {
+			unlock()
+			return err
+		}
+		last = at
+	}
 	unlock()
-	return err
+	if last == (segment.Location{}) {
+		return nil
+	}
+	return c.dur.WaitDurable(last)
 }
 
 // retireAcked repacks seg's live records into fresh segments and retires it,
@@ -390,7 +431,7 @@ func (a *ackRun) unmark(id core.FileID) error {
 // waits on until it lands. Overturned by a retirer that signals a refused
 // retirement, which would let the call answer the refusal at once.
 func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
-	for range 3 {
+	for range ackRetireSteps {
 		gone := c.ackWaits.wait(seg)
 		st, err := c.set.State(seg)
 		if errors.Is(err, segment.ErrNotInSet) {
@@ -498,6 +539,11 @@ func (c *Core) closeAcked(seg core.SegmentID) error {
 	}
 	return nil
 }
+
+// ackRetireSteps bounds retireAcked's looks at one segment: one look closes
+// a segment still open to appends, one repacks a segment its live records
+// still hold, and one retires it, each look taking the state the last left.
+const ackRetireSteps = 3
 
 // retiredAnswer is what a waited-on retirement answered.
 type retiredAnswer uint8
