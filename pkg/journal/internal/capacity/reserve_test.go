@@ -292,7 +292,7 @@ func TestReserve_TakeCannotSpendHeldEntries(t *testing.T) {
 	// entry would be one past it.
 	rs := r.reserve(t, rq())
 	defer rs.Release()
-	if held := r.c.heldEntries; held != 3 {
+	if held := r.c.heldEntries.Load(); held != 3 {
 		t.Fatalf("the reservation holds %d entries, want the bound's 3", held)
 	}
 	ns := r.refusedWrite(t, req(), core.LimitIndex)
@@ -349,10 +349,10 @@ func TestReserve_SpareRefusalHoldsNothing(t *testing.T) {
 	if _, spares := PiecesFor(4096, 1, testCap); ns.Missing != int64(spares)-1 {
 		t.Fatalf("the spare refusal = %d segments, want the ask's %d less the ready opening spare", ns.Missing, spares)
 	}
-	if got := r.c.heldEntries; got != 0 {
+	if got := r.c.heldEntries.Load(); got != 0 {
 		t.Fatalf("after the spare refusal, heldEntries = %d, want 0", got)
 	}
-	if got := r.c.heldVersions; got != 0 {
+	if got := recalled(r.c).heldVersions.Load(); got != 0 {
 		t.Fatalf("after the spare refusal, heldVersions = %d, want 0", got)
 	}
 	if got := r.c.reservedAsk; got != 0 {
@@ -533,10 +533,10 @@ func TestReservationReleaseThenGrantReleaseReturnsEveryCounter(t *testing.T) {
 	if got := r.c.reservedAsk; got != 0 {
 		t.Fatalf("the journal-side ask = %d after the release, want 0", got)
 	}
-	if got := r.c.heldEntries; got != 0 {
+	if got := r.c.heldEntries.Load(); got != 0 {
 		t.Fatalf("heldEntries = %d after the release, want 0", got)
 	}
-	if got := r.c.heldVersions; got != 0 {
+	if got := recalled(r.c).heldVersions.Load(); got != 0 {
 		t.Fatalf("heldVersions = %d after the release, want 0", got)
 	}
 	if got := r.pool.Counters().Held; got != 0 {
@@ -568,10 +568,10 @@ func TestDrawChargesTheStraddle(t *testing.T) {
 	if head+tail > g.bytes {
 		t.Fatalf("the straddle costs %d, more than the grant's %d", head+tail, g.bytes)
 	}
-	before := r.c.shareTally[tag1]
+	before := r.c.shareTally.Get(tag1)
 	g.Wrote(head)
 	g.Wrote(tail)
-	if got, want := r.c.shareTally[tag1]-before, head+tail; got != want {
+	if got, want := r.c.shareTally.Get(tag1)-before, head+tail; got != want {
 		t.Fatalf("the share's tally rose by %d, want the straddle's %d", got, want)
 	}
 }
@@ -586,7 +586,7 @@ func TestReservationDrawsUnclaimedEntriesStayHeld(t *testing.T) {
 	r := newRig(t, std())
 	pieces, _ := PiecesFor(4304, 1, testCap)
 	rs := r.reserve(t, ReserveRequest{Tag: tag1, Bytes: 4304, Writes: 1})
-	if held := r.c.heldEntries; held != int64(pieces) {
+	if held := r.c.heldEntries.Load(); held != int64(pieces) {
 		t.Fatalf("heldEntries = %d after the reservation, want its %d", held, pieces)
 	}
 
@@ -599,12 +599,12 @@ func TestReservationDrawsUnclaimedEntriesStayHeld(t *testing.T) {
 	g.Claimed(1)
 	g.Wrote(1024)
 	g.Release()
-	if held, left := r.c.heldEntries, rs.leftEntries; held != left || held == 0 {
+	if held, left := r.c.heldEntries.Load(), rs.leftEntries; held != left || held == 0 {
 		t.Fatalf("after the grant returned its entries, heldEntries = %d and leftEntries = %d, want both the unclaimed figure", held, left)
 	}
 
 	rs.Release()
-	if held := r.c.heldEntries; held != 0 {
+	if held := r.c.heldEntries.Load(); held != 0 {
 		t.Fatalf("after Release, heldEntries = %d, want 0", held)
 	}
 }
@@ -765,7 +765,7 @@ func TestDrawClampedStraddleKeepsTheShareTallyExact(t *testing.T) {
 
 	// The share's tally is the record bytes the set counts for the tag: the
 	// whole straddle, not the clamped charge.
-	if got, want := r.c.shareTally[tag1], r.set.ShareBytes(tag1); got != want {
+	if got, want := r.c.shareTally.Get(tag1), r.set.ShareBytes(tag1); got != want {
 		t.Fatalf("the share's tally = %d, the set counts %d for the tag; want them equal after a clamped straddle", got, want)
 	}
 	if got := r.set.ShareBytes(tag1); got != straddle {
@@ -780,7 +780,7 @@ func TestDrawClampedStraddleKeepsTheShareTallyExact(t *testing.T) {
 	r.seal(t)
 	r.retire(t, segs[0])
 	r.c.Retired(tag1)
-	if got, want := r.c.shareTally[tag1], r.set.ShareBytes(tag1); got != want {
+	if got, want := r.c.shareTally.Get(tag1), r.set.ShareBytes(tag1); got != want {
 		t.Fatalf("after retiring the head's segment the tally = %d, the set counts %d; want them equal", got, want)
 	}
 }
@@ -797,13 +797,13 @@ func TestCountersReturnToRest(t *testing.T) {
 		if got := r.c.reserved.Load(); got != 0 {
 			t.Fatalf("%s: reserved = %d, want 0", what, got)
 		}
-		if got := r.c.heldEntries; got != 0 {
+		if got := r.c.heldEntries.Load(); got != 0 {
 			t.Fatalf("%s: heldEntries = %d, want 0", what, got)
 		}
-		if got := r.c.pendingEntries; got != 0 {
+		if got := r.c.PendingEntries(); got != 0 {
 			t.Fatalf("%s: pendingEntries = %d, want 0", what, got)
 		}
-		if got := r.c.heldVersions; got != 0 {
+		if got := recalled(r.c).heldVersions.Load(); got != 0 {
 			t.Fatalf("%s: heldVersions = %d, want 0", what, got)
 		}
 		if got := r.c.pendingSeats; got != 0 {
@@ -812,9 +812,11 @@ func TestCountersReturnToRest(t *testing.T) {
 		if got := r.c.reservedAsk; got != 0 {
 			t.Fatalf("%s: reservedAsk = %d, want 0", what, got)
 		}
-		for stream, room := range r.c.grantedRoom {
-			if room != 0 {
-				t.Fatalf("%s: grantedRoom[%d] = %d, want 0", what, stream, room)
+		if ls := r.c.lanes.Load(); ls != nil {
+			for stream, ln := range *ls {
+				if room := ln.room.Load(); room != 0 {
+					t.Fatalf("%s: the room granted on stream %d = %d, want 0", what, stream, room)
+				}
 			}
 		}
 	}

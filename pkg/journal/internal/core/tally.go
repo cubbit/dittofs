@@ -80,6 +80,18 @@ type TagTally struct {
 // Add moves tag's figure by n.
 func (t *TagTally) Add(tag ShareTag, n int64) { t.cells.Ensure(tag).Add(n) }
 
+// SubFloor lowers tag's figure by n, never below zero, in one step against
+// every concurrent Add.
+func (t *TagTally) SubFloor(tag ShareTag, n int64) {
+	c := t.cells.Ensure(tag)
+	for {
+		v := c.Load()
+		if c.CompareAndSwap(v, max(v-n, 0)) {
+			return
+		}
+	}
+}
+
 // Set replaces tag's figure with n.
 func (t *TagTally) Set(tag ShareTag, n int64) { t.cells.Ensure(tag).Store(n) }
 

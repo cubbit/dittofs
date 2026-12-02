@@ -68,7 +68,9 @@ func TestRearmKeepsTheBoundFromTheRecordsOwnStamp(t *testing.T) {
 	if r.d.Durable(b) {
 		t.Fatal("b is durable before its bound")
 	}
-	// b was stamped at 0.6 bound, so it is due at 1.6 bound.
+	// b arrived at 0.6 bound while the timer was outstanding, so it carries
+	// the worker's newest reading, the Sync's pass at 0.5 bound: due by 1.6
+	// bound, a bound after its arrival, at the latest.
 	r.clock.Advance(core.SyncBound / 2 * 6 / 5)
 	eventually(t, "b to be synced at its own deadline", func() bool { return r.d.Durable(b) })
 	_ = a

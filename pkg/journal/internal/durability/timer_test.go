@@ -1,7 +1,9 @@
 package durability
 
 import (
+	"bytes"
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,4 +179,127 @@ func TestStopWithTimerArmedAndWaiterParkedLeaksNothing(t *testing.T) {
 	}
 	h.Release()
 	<-stopped
+}
+
+// survives reports whether a crash now would leave the record at loc whole in
+// its segment: the bytes the seam would keep match the bytes written there.
+func (r *rig) survives(t *testing.T, loc segment.Location) bool {
+	t.Helper()
+	name := format.SegmentName(loc.Segment)
+	img, err := r.seam.Durable(name)
+	if err != nil || int64(len(img)) < loc.Off+loc.Len {
+		return false
+	}
+	f, err := r.seam.Open(name)
+	if err != nil {
+		t.Fatalf("open %s: %v", name, err)
+	}
+	defer func() { _ = f.Close() }()
+	now := make([]byte, loc.Len)
+	if _, err := f.ReadAt(now, loc.Off); err != nil {
+		t.Fatalf("read %s at %d: %v", name, loc.Off, err)
+	}
+	return bytes.Equal(img[loc.Off:loc.Off+loc.Len], now)
+}
+
+// TestARecordAppendedWhileArmedIsSyncedWithinItsBound pins that a record
+// appended while the timer is outstanding is synced within a bound of its
+// arrival even when the outstanding timer's sync cannot cover it: here the
+// record lands in a segment the timer's record is not in, so only its own
+// stamp arms the sync that covers it.
+func TestARecordAppendedWhileArmedIsSyncedWithinItsBound(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRig(t, 1)
+	before := r.clock.Pending()
+	r.appendWrite(t, file(1), 0, "a")
+	r.armed(t, before)
+	r.clock.Advance(core.SyncBound / 2)
+	if _, err := r.streams.For(file(1)).Seal(false); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	eventually(t, "the sealed record to complete", func() bool { return r.ledgerLen(0) == 0 })
+
+	r.clock.Advance(core.SyncBound * 2 / 5)
+	b := r.appendWrite(t, file(2), 0, "b") // arrives at 0.9 bound, in the next segment
+	r.clock.Advance(core.SyncBound / 10)   // the timer armed for a fires
+	// The fire's pass arms b's timer before the clock moves again, so the arm
+	// reads the clock where the fire left it.
+	r.armed(t, r.clock.Pending())
+	r.clock.Advance(core.SyncBound * 9 / 10)
+	eventually(t, "b to be synced by 1.9 bounds, a bound after it arrived", func() bool { return r.d.Durable(b) })
+	if !r.survives(t, b) {
+		t.Fatal("b is reported durable but a crash now would not keep it")
+	}
+}
+
+// TestBoundSyncsStayABoundApart pins that the bound's syncs of one stream
+// are at least a bound apart: a record appended while a bound's sync is in
+// flight is due a bound after that sync's own reading of the clock, even when
+// the pass took time before it issued the sync.
+func TestBoundSyncsStayABoundApart(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRigUnstarted(t, 1)
+	var slow atomic.Bool
+	// Installed before the workers start, so the worker never races the
+	// field: the fire's pass spends a fifth of a bound before its sync.
+	r.d.afterHolds = func() {
+		if slow.CompareAndSwap(true, false) {
+			r.clock.Advance(core.SyncBound / 5)
+		}
+	}
+	r.d.Start(r.streams)
+	before := r.clock.Pending()
+	a := r.appendWrite(t, file(1), 0, "a")
+	r.armed(t, before)
+
+	h := r.seam.HoldFirst(t, kit.OpSync, format.SegmentName(a.Segment))
+	slow.Store(true)
+	r.clock.Advance(core.SyncBound) // the fire at 1 bound issues its sync at 1.2
+	fired := r.clock.Pending()
+	<-h.Reached()
+	c := r.appendWrite(t, file(2), 0, "c")
+	h.Release()
+	eventually(t, "a's bound sync", func() bool { return r.d.Durable(a) })
+	r.armed(t, fired) // c's timer, armed before the clock moves again
+	base := r.syncsOf(a.Segment)
+	r.clock.Advance(core.SyncBound - time.Nanosecond) // just short of 2.2 bounds
+	r.quiet(t, a.Segment, base)
+	if r.d.Durable(c) {
+		t.Fatal("c is synced less than a bound after the previous bound sync")
+	}
+	r.clock.Advance(time.Nanosecond)
+	eventually(t, "c's bound sync a bound after the last", func() bool { return r.d.Durable(c) })
+	if !r.survives(t, c) {
+		t.Fatal("c is reported durable but a crash now would not keep it")
+	}
+}
+
+// TestARecordAfterAnIdleStreamGetsAWholeBound pins that the first record a
+// stream takes after its timer stopped is stamped when it arrives, not with a
+// reading from before the idle time, which would sync it at once.
+func TestARecordAfterAnIdleStreamGetsAWholeBound(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRig(t, 1)
+	before := r.clock.Pending()
+	a := r.appendWrite(t, file(1), 0, "a")
+	r.armed(t, before)
+	r.clock.Advance(core.SyncBound)
+	eventually(t, "a's bound sync", func() bool { return r.d.Durable(a) && r.ledgerLen(0) == 0 })
+
+	r.clock.Advance(10 * core.SyncBound)
+	base, mid := r.syncsOf(a.Segment), r.clock.Pending()
+	b := r.appendWrite(t, file(1), 8, "b")
+	// The worker arms b's timer, or syncs at once a b stamped from before
+	// the idle time; the clock moves only after either, so the arm reads it
+	// where b arrived.
+	eventually(t, "b's timer to arm or its sync", func() bool {
+		return r.clock.Pending() > mid || r.syncsOf(a.Segment) > base
+	})
+	r.clock.Advance(core.SyncBound - time.Nanosecond)
+	r.quiet(t, b.Segment, base)
+	if r.d.Durable(b) {
+		t.Fatal("b is synced before a bound passed since it arrived after the idle time")
+	}
+	r.clock.Advance(time.Nanosecond)
+	eventually(t, "b's bound sync", func() bool { return r.d.Durable(b) })
 }

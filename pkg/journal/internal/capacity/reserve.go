@@ -163,15 +163,20 @@ func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation,
 
 	// Version limit: the versions open reservations hold are not this ask's
 	// to draw, so it needs its own beside them.
-	if left := c.cfg.VersionsLeft(); left < c.heldVersions+versions {
-		missing := c.heldVersions + versions - left
+	if c.versionsShort(versions) {
+		missing := c.heldVersions.Load() + versions - c.cfg.VersionsLeft()
 		c.mu.Unlock()
 		return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitVersion, Missing: int64(missing), Unit: core.UnitVersions})
 	}
 	// Index bound: the entries open reservations hold, and those admitted plain
 	// grants hold until their pieces publish, are not this ask's either.
-	if left := c.cfg.EntriesLeft(); left < c.heldEntries+c.pendingEntries+idx {
-		missing := c.heldEntries + c.pendingEntries + idx - left
+	// The lanes' leased credit sits in the pending figure, and is recalled
+	// before it refuses.
+	if c.cfg.EntriesLeft() < c.heldEntries.Load()+c.pendingEntries.Load()+idx {
+		c.reclaim(nil)
+	}
+	if left := c.cfg.EntriesLeft(); left < c.heldEntries.Load()+c.pendingEntries.Load()+idx {
+		missing := c.heldEntries.Load() + c.pendingEntries.Load() + idx - left
 		c.mu.Unlock()
 		return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitIndex, Missing: missing, Unit: core.UnitEntries})
 	}
@@ -179,7 +184,7 @@ func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation,
 	// grants hold, and this ask's record bytes, must fit. A footer entry is
 	// the journal's, not the share's (RFC 1 §6).
 	if r.ShareLimit > 0 {
-		if held := c.shareTally[r.Tag] + c.reservedTagged.Get(r.Tag) + r.Bytes; held > r.ShareLimit {
+		if held := c.shareTally.Get(r.Tag) + c.reservedTagged.Get(r.Tag) + r.Bytes; held > r.ShareLimit {
 			missing := held - r.ShareLimit
 			c.mu.Unlock()
 			return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitShare, Missing: missing, Unit: core.UnitBytes})
@@ -218,8 +223,8 @@ func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation,
 	if h := c.hook; h != nil {
 		h()
 	}
-	c.heldEntries += idx
-	c.heldVersions += versions
+	c.heldEntries.Add(idx)
+	c.heldVersions.Add(versions)
 	c.reservedAsk += r.Bytes + footer
 	c.reserved.Add(r.Bytes)
 	c.reservedTagged.Add(r.Tag, r.Bytes)
@@ -430,7 +435,7 @@ func (r *Reservation) Draw(payload int64) (*Grant, error) {
 	// write's index check could pass, then eat them, and the reserved write
 	// would meet the bound at its publish after drawing its version and
 	// writing its record.
-	r.c.heldVersions--
+	r.c.heldVersions.Add(^uint64(0))
 	r.c.mu.Unlock()
 
 	// decision: the grant borrows the reservation's hold rather than closing
@@ -529,8 +534,8 @@ func (r *Reservation) Release() {
 	r.c.reserved.Add(-bytes)
 	r.c.reservedTagged.Add(r.tag, -bytes)
 	r.c.reservedAsk -= r.bytesAsk
-	r.c.heldEntries -= entries
-	r.c.heldVersions -= versions
+	r.c.heldEntries.Add(-entries)
+	r.c.heldVersions.Add(^(versions - 1))
 	hold := r.hold
 	r.hold = nil
 	r.c.mu.Unlock()
@@ -547,7 +552,7 @@ func (c *Capacity) releaseAsk(tag core.ShareTag, bytes, bytesAsk, entries int64,
 	c.reserved.Add(-bytes)
 	c.reservedTagged.Add(tag, -bytes)
 	c.reservedAsk -= bytesAsk
-	c.heldEntries -= entries
-	c.heldVersions -= versions
+	c.heldEntries.Add(-entries)
+	c.heldVersions.Add(^(versions - 1))
 	c.mu.Unlock()
 }

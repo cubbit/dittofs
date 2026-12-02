@@ -32,6 +32,13 @@ func (d *Durability) run(st *stream) {
 		case <-fire:
 			fire, fired = nil, true
 		}
+		// The pass's own reading, the stamp Track gives a record while a
+		// timer is outstanding: read before anything of the pass, so it is
+		// never later than any record the pass goes on to see.
+		passNow := d.clock.Elapsed()
+		st.mu.Lock()
+		st.passAt = max(st.passAt, passNow)
+		st.mu.Unlock()
 		d.takeWindows(st)
 		if d.Admit() != nil {
 			d.failReadOnly(st)
@@ -91,6 +98,11 @@ func (d *Durability) syncStep(st *stream, fired bool) {
 	}
 	st.want = false
 	st.syncing = true
+	// A bound's sync stamps from its own now every record it will not cover,
+	// so the next bound's sync falls a whole bound after this one.
+	if fired {
+		st.passAt = max(st.passAt, now)
+	}
 	st.mu.Unlock()
 
 	var end func(error)
@@ -320,10 +332,12 @@ func (st *stream) findLocked(no uint64) (int, bool) {
 	return slices.BinarySearchFunc(st.ledger, no, func(e entry, no uint64) int { return cmp.Compare(e.tracked, no) })
 }
 
-// stamp records when the worker first saw each entry. The clock is read
-// outside mu, and only entries tracked before the read are stamped, so a
-// stamp is never earlier than the record's arrival. They are told by their
-// Track count, not by position: Corrupt may take an entry out in between.
+// stamp records when the worker first saw each entry Track left unstamped.
+// The clock is read outside mu, and only entries tracked before the read are
+// stamped, so such a stamp is never earlier than the record's arrival; an
+// entry Track stamped while a timer was outstanding keeps its own, earlier
+// one. They are told by their Track count, not by position: Corrupt may take
+// an entry out in between.
 func (d *Durability) stamp(st *stream) {
 	st.mu.Lock()
 	upto, more := st.trackedN, st.stamped < len(st.ledger)
@@ -335,8 +349,9 @@ func (d *Durability) stamp(st *stream) {
 	st.mu.Lock()
 	i := st.stamped
 	for ; i < len(st.ledger) && st.ledger[i].tracked <= upto; i++ {
-		e := &st.ledger[i]
-		e.seen, e.seenSet = now, true
+		if e := &st.ledger[i]; !e.seenSet {
+			e.seen, e.seenSet = now, true
+		}
 	}
 	st.stamped = i
 	st.mu.Unlock()
