@@ -30,7 +30,7 @@ func TestClearAheadKeysObjectClearsAnObjectPastTheBound(t *testing.T) {
 
 	ctx := context.Background()
 	var log bytes.Buffer
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -110,7 +110,7 @@ func TestClearAheadKeysObjectRefusesAnyOtherState(t *testing.T) {
 		{"no keys", false, func(*testing.T, writerFixture, entity.NamespaceID) {}},
 	} {
 		ctx := context.Background()
-		f := newWriterFixture(t, keystest.NewRecords(), Deps{Logger: slog.New(slog.DiscardHandler)})
+		f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, Logger: slog.New(slog.DiscardHandler)})
 		ns := entity.NewNamespaceID()
 		if tc.create {
 			if err := f.p.CreateKeys(ctx, ns, true); err != nil {
@@ -176,7 +176,7 @@ func TestClearAheadKeysObjectSurvivesAFailedReadBack(t *testing.T) {
 
 	ctx := context.Background()
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, After: clock.After})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -235,7 +235,7 @@ func TestClearAheadKeysObjectWaitsOutARecordsFailure(t *testing.T) {
 	ctx := context.Background()
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	records := &failsPeekAfter{KeyRecords: keystest.NewRecords(), at: 2}
-	f := newWriterFixture(t, records, Deps{After: clock.After})
+	f := newWriterFixture(t, records, Deps{Store: testStore, After: clock.After})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -297,7 +297,7 @@ func TestClearAheadKeysObjectWaitsOutAFailedLandingCheck(t *testing.T) {
 
 	ctx := context.Background()
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, After: clock.After})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -330,7 +330,7 @@ func TestClearAheadKeysObjectAfterAFailedPut(t *testing.T) {
 	ctx := context.Background()
 	var log bytes.Buffer
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, After: clock.After, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
@@ -379,7 +379,7 @@ func TestAClearGivesUpAfterItsRetries(t *testing.T) {
 	ctx := context.Background()
 	var log bytes.Buffer
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After, WriteRetries: 1, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, After: clock.After, WriteRetries: 1, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	ns := entity.NewNamespaceID()
 	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
