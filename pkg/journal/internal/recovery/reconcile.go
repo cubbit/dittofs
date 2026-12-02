@@ -6,7 +6,6 @@ import (
 	"io"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
-	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
@@ -15,15 +14,20 @@ import (
 )
 
 // ReconcileAppend is what the open's reconcile append needs beside the state:
-// the pieces the continued journal owns — the durability layer the generation
-// raise reaches, the set the taken spare enters, the storage the record is
-// written through, seeded with the journal identity — and the two draws, of
-// its next sequence number and of the reconcile spare.
+// the pieces the continued journal owns — the raise the generation takes,
+// the set the taken spare enters, the storage the record is written
+// through, seeded with the journal identity — and the two draws, of its
+// next sequence number and of the reconcile spare.
 type ReconcileAppend struct {
-	Durability *durability.Durability
-	Set        *segment.Set
-	FS         storage.FS
-	Identity   core.JournalID
+	Set      *segment.Set
+	FS       storage.FS
+	Identity core.JournalID
+
+	// RaiseCounted raises the loss generation once per uncounted range
+	// this open counts, before anything is appended. Nil raises nothing,
+	// the shape a rig-level check takes; a journal that opens always has
+	// one.
+	RaiseCounted func(n int)
 
 	// Register lands the record's liveness with the journal's own tracker,
 	// after the append the open's seed could not carry: no retirement
@@ -74,7 +78,9 @@ func AppendReconcile(ctx context.Context, st *State, ra ReconcileAppend) error {
 	// The raise precedes every write, and the count is the open's uncounted
 	// ranges alone: a range a reconciled record on disk names was counted
 	// by the open that raised for it then.
-	ra.Durability.RaiseCounted(len(st.Tails.Ranges))
+	if ra.RaiseCounted != nil {
+		ra.RaiseCounted(len(st.Tails.Ranges))
+	}
 
 	// The one-append rule: an unsettled reconcile record on disk keeps the
 	// debt this open's own ranges stand in, and a second record would spend

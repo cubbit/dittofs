@@ -433,13 +433,17 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			// raising the loss generation once each and the record keeping
 			// the debt they owe on disk.
 			if err := recovery.AppendReconcile(ctx, &st, recovery.ReconcileAppend{
-				Durability: c.Durability(),
-				Set:        c.Set(),
-				FS:         cfg.Storage,
-				Identity:   ff.Identity,
-				NextSeq:    c.NextSeq,
-				TakeSpare:  c.TakeReconcileSpare,
-				Register:   c.Liveness().Register,
+				Set: c.Set(),
+				FS:  cfg.Storage,
+				RaiseCounted: func(n int) {
+					if n > 0 {
+						c.Durability().RaiseCounted(n)
+					}
+				},
+				Identity:  ff.Identity,
+				NextSeq:   c.NextSeq,
+				TakeSpare: c.TakeReconcileSpare,
+				Register:  c.Liveness().Register,
 			}); err != nil {
 				return err
 			}

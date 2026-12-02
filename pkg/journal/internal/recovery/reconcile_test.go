@@ -1,0 +1,137 @@
+package recovery
+
+import (
+	"context"
+	"syscall"
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+)
+
+// TestAppendReconcileLandsTheRecordInAReconcileSpare checks the append's
+// whole shape over the rig's seam: one counted range and no unsettled
+// record on disk append one reconcile record, into the spare the draw
+// hands back, sealed with its marker alone — no footer, nothing past the
+// marker — carrying a sequence number above every number the state
+// observed. The record is registered live, and the state's Owed folds so
+// the opened journal's figures report the debt the record keeps.
+func TestAppendReconcileLandsTheRecordInAReconcileSpare(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	spare := core.SegmentID(2)
+	r.plantSeg(spare, make([]byte, testCap))
+
+	st := State{}
+	st.Tails.Ranges = []core.NamedRange{{Segment: 3, Start: 100, End: 200}}
+	st.Rebuilt.Counters = &index.Counters{}
+	if err := st.Rebuilt.Counters.Observe(index.Numbers{Seq: 41}); err != nil {
+		t.Fatalf("the counters: %v", err)
+	}
+	set := segment.NewSet(testCap, nil)
+	if err := set.AdoptSpare(spare); err != nil {
+		t.Fatalf("the planted spare: %v", err)
+	}
+
+	seq := core.Seq(0)
+	raised := 0
+	if err := AppendReconcile(context.Background(), &st, ReconcileAppend{
+		Set:          set,
+		FS:           r.seam.FS(),
+		RaiseCounted: func(n int) { raised += n },
+		Identity:     journalID,
+		NextSeq: func() (core.Seq, error) {
+			var err error
+			seq, err = st.Rebuilt.Counters.NextSeq()
+			return seq, err
+		},
+		TakeSpare: func(context.Context) (core.SegmentID, error) {
+			if err := set.Take(spare); err != nil {
+				return 0, err
+			}
+			return spare, nil
+		},
+	}); err != nil {
+		t.Fatalf("the append: %v", err)
+	}
+
+	if seq == 0 {
+		t.Fatalf("the append drew no sequence number")
+	}
+	if raised != 1 {
+		t.Fatalf("the append raised the generation %d times, want the one counted range's single raise", raised)
+	}
+	if !st.Kinds.Owed {
+		t.Fatalf("the state does not owe the reconcile its own record keeps")
+	}
+	// The file: the header and the record, then the marker and nothing past
+	// it — the footerless early seal, which truncates past the marker.
+	b := r.fileBytes(format.SegmentName(spare))
+	wantRecord := format.SegmentHeaderSize + format.RecordHeader{Kind: format.KindReconcile}.Size()
+	wantEnd := wantRecord + format.SealMarkerSize
+	if int64(len(b)) != wantEnd {
+		t.Fatalf("the reconcile spare holds %d bytes, want the %d of header, record and marker alone", len(b), wantEnd)
+	}
+	h, ok := parseTestHeader(t, b[format.SegmentHeaderSize:], spare)
+	if !ok || h.Kind != format.KindReconcile || h.Seq != seq {
+		t.Fatalf("the appended record's header = %+v (ok %v), want the reconcile record of seq %d", h, ok, seq)
+	}
+	if _, err := set.State(spare); err != nil {
+		t.Fatalf("the sealed spare's row: %v", err)
+	}
+}
+
+// TestAppendReconcileFailsWithTheRecordUnwritten holds the order rule's
+// failure half: a write of the reconcile record the device refuses fails
+// the open with its error, and nothing is retired — the one-append rule
+// besides: a failed open leaves the debt to the retry, for no record
+// reached the disk.
+func TestAppendReconcileFailsWithTheRecordUnwritten(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	spare := core.SegmentID(2)
+	r.plantSeg(spare, make([]byte, testCap))
+
+	st := State{}
+	st.Tails.Ranges = []core.NamedRange{{Segment: 3, Start: 100, End: 200}}
+	st.Rebuilt.Counters = &index.Counters{}
+	if err := st.Rebuilt.Counters.Observe(index.Numbers{Seq: 41}); err != nil {
+		t.Fatalf("the counters: %v", err)
+	}
+
+	r.faults = append(r.faults, kit.Failing(kit.OpWrite, format.SegmentName(spare), 0, syscall.EIO))
+	r.scheduleFaults()
+
+	err := AppendReconcile(context.Background(), &st, ReconcileAppend{
+		Set:      segment.NewSet(testCap, nil),
+		FS:       r.seam.FS(),
+		Identity: journalID,
+		NextSeq:  func() (core.Seq, error) { return st.Rebuilt.Counters.NextSeq() },
+		TakeSpare: func(context.Context) (core.SegmentID, error) {
+			return spare, nil
+		},
+	})
+	if err == nil {
+		t.Fatalf("the append over a device that refuses its write succeeded")
+	}
+	if st.Assembled.Set != nil {
+		t.Fatalf("the failed append left an assembled state behind")
+	}
+}
+
+// parseTestHeader decodes one record header at the start of b, verifying it
+// for the rig's journal at the offset it names.
+func parseTestHeader(t *testing.T, b []byte, id core.SegmentID) (format.RecordHeader, bool) {
+	t.Helper()
+	if len(b) < format.RecordHeaderSize {
+		return format.RecordHeader{}, false
+	}
+	h, err := format.DecodeRecordHeader(b[:format.RecordHeaderSize], journalID, id, format.SegmentHeaderSize)
+	if err != nil {
+		return format.RecordHeader{}, false
+	}
+	return h, true
+}

@@ -2599,6 +2599,49 @@ func TestPoolHoldTakenStandsInTheHeadroom(t *testing.T) {
 	})
 }
 
+// TestPoolTakeReconcileFallsBackToTheHeadroom holds the reconcile record's
+// own draw: the reconcile class serves its spare alone, and a pool that
+// holds none falls back to the headroom's, the borrow counted in
+// HeadroomShort until the pool has made it again. No other class serves
+// the draw, and a class holding neither makes the spare refusal.
+func TestPoolTakeReconcileFallsBackToTheHeadroom(t *testing.T) {
+	_, set, _, p := poolOf(t, segment.Targets{Content: 1, Headroom: 1, Reserve: 1, Reconcile: 1}, noMax, 0, nil)
+	p.Start()
+	defer p.Stop()
+	awaitCounters(t, "every class at its target", p, func(c segment.PoolCounters) bool {
+		return c.Spares == 1 && c.HeadroomBytes == segCap && c.RepackReserveBytes == segCap && c.ReconcileBytes == segCap
+	})
+
+	// The class's own spare first: the take answers it and no headroom is
+	// borrowed.
+	id, err := p.TakeReconcile()
+	if err != nil {
+		t.Fatalf("the reconcile draw over a full pool: %v", err)
+	}
+	if got := p.Counters().HeadroomSparesShort; got != 0 {
+		t.Fatalf("drawing the reconcile spare's own id borrowed the headroom: HeadroomShort = %d, want 0", got)
+	}
+	if _, err := set.State(id); err != nil {
+		t.Fatalf("the taken spare %d never entered the ledger: %v", id, err)
+	}
+
+	// The class holds nothing now: the headroom's spare backs it, and the
+	// borrow counts in HeadroomShort until the pool refills.
+	second, err := p.TakeReconcile()
+	if err != nil {
+		t.Fatalf("the reconcile draw with its class empty: %v", err)
+	}
+	if second == id {
+		t.Fatalf("the fallback drew the same id twice")
+	}
+	if got := p.Counters().HeadroomSparesShort; got < 1 {
+		t.Fatalf("the headroom fallback borrowed nothing: HeadroomShort = %d, want at least 1", got)
+	}
+	awaitCounters(t, "the reconcile spare remade", p, func(c segment.PoolCounters) bool {
+		return c.ReconcileBytes == segCap
+	})
+}
+
 // TestPoolAWaitReadsTheHeadroomTheHoldsFill: the wait answers by the same
 // accounting the refill fills to. With one held take standing in a
 // one-spare headroom, the refill's own pass makes nothing — the slot is
