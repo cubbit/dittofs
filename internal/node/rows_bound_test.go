@@ -65,7 +65,7 @@ type boundCase struct {
 // namespace, both are refused 409 bound_setting naming the key, and neither
 // leaves a settings row or a namespace or share record changed, nor changes
 // the bytes a committed file reads back as; on a store no namespace names
-// both are written. A share's put and delete answer 500 and commit nothing.
+// both are written. A share's put and delete are refused the same way and commit nothing.
 // Catches a bound change committed under content, a check wired to puts
 // only, and a check that reads every scope as holding content.
 //

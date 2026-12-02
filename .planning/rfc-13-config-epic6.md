@@ -139,7 +139,7 @@ set for it.
 | R14 | The control plane refuses a change to a bound setting while the namespace, store or share it is scoped to holds content | MUST | RFC 13 §5.1 | T6.2 |
 | R15 | For every bound setting the node's table declares, but the chain's encryption and a remote store's bucket, prefix and credential reference, the refusal holds for a put and for a delete of an override | test row | RFC 13 §9; RFC 13's plan, epic 6 | T6.2 |
 | R16 | After a refusal the content is still readable: the scope's records and the store's raw keys are unchanged, and bytes written through the share before the change read back equal | test row | RFC 13 §9 | T6.2 |
-| R17 | The same change with no content behind the scope is accepted. Only a remote store with no namespace naming it reads as holding no content (E5's D6: a namespace holds content for its whole life, and a share scope answers an error), so this half runs at store scope | test row | RFC 13 §9 | T6.2 |
+| R17 | The same change with no content behind the scope is accepted. Only a remote store with no namespace naming it reads as holding no content (E5's D6: a namespace holds content for its whole life, and so does a share scope, each refused `409 bound_setting`), so this half runs at store scope | test row | RFC 13 §9 | T6.2 |
 | R18 | A share's binding to its namespace does not change while the share holds content, except by a re-home. RFC 23's share routes build the refusal and `TestSharePatch` (`internal/node/api/shares_test.go` on `feat/storage-v2`) asserts it, so this epic adds no case | MUST NOT | RFC 13 §5.1, §9 | T6.2 |
 | R19 | The content in these rows is written through a share | invariant | RFC 13's plan, epic 6 | T6.2 |
 
@@ -616,11 +616,12 @@ Pending the user's answer, each written in its recommended form above:
   What the branch lacks is the protocol side: no client can write through a share, but a test in
   `internal/node` can. So T6.2 writes real bytes and reads them back. The check still decides
   content from bindings, never from bytes: `holdsContent` answers "holds content" for every scope
-  until E5's T5.4, and E5's D6 then reads a namespace as holding content for its whole life and a
-  share scope as an error. So the rows' "no content, accepted" half is reachable only for a store
-  with no namespace naming it (R17). `CLAUDE.md` rule 4 and `docs/internals/architecture.md` on
-  that branch said the data path is cut and `block.ErrNoContentStore` answers every content
-  operation; no code returned that error, and the change closing #5280 corrected those lines.
+  until E5's T5.4, and E5's D6 then reads a namespace as holding content for its whole life, and a
+  share scope too, each refused `409 bound_setting`. So the rows' "no content, accepted" half is
+  reachable only for a store with no namespace naming it (R17). `CLAUDE.md` rule 4 and
+  `docs/internals/architecture.md` on that branch said the data path is cut and
+  `block.ErrNoContentStore` answers every content operation; no code returned that error, and the
+  change closing #5280 corrected those lines.
 - **The table declares no bound setting today (D3).** Recommended: the loop plus the test's own
   section. The alternative, requiring at least one declared bound key, fails the epic until
   another plan declares one.
