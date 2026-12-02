@@ -109,7 +109,9 @@ func switching(mode *atomic.Int32) nfsclient.Script {
 // rpcclient's back-off; the grant reaches B again in every 40 s of them, B
 // keeps the lock and host C's conflicting lock stays blocked, granted
 // nothing; acknowledged, the resending stops. Then B refuses a grant: the
-// lock is released and C is granted.
+// lock is released and C is granted. Last, B unlocks the first range and C,
+// blocked on it through those 5 minutes on the adapter's clock, is granted
+// it: a waiter is never dropped on a timer.
 //
 // These steps run here rather than on the composed node: a grant whose
 // connection closes arms rpcclient's 30 s back-off, which on a node runs on
@@ -176,7 +178,9 @@ func TestWaiterLifetimeRowResends(t *testing.T) {
 		t.Errorf("B received %d grants in the minute after it acknowledged, want none: the resending did not stop", n-acked)
 	}
 
-	m := lk{fh: g.f, svid: 1, oh: "o", off: 100, n: 10}
+	// The second range is under a second owner: an owner's next request on a
+	// file replaces its waiter there, and C still waits on the first range.
+	m := lk{fh: g.f, svid: 2, oh: "p", off: 100, n: 10}
 	if s := a.lock(t, m, 1, false); s != nlmGranted {
 		t.Fatalf("A's LOCK of a second range answered %d, want NLM4_GRANTED", s)
 	}
@@ -192,6 +196,13 @@ func TestWaiterLifetimeRowResends(t *testing.T) {
 	}
 	if got := awaitGrants(t, hc, 1)[0]; !bytes.Equal(got.Args, grantOf(m, true)) {
 		t.Errorf("C's GRANTED after B refused carried %x, want %x", got.Args, grantOf(m, true))
+	}
+
+	if s := b.unlock(t, l); s != nlmGranted {
+		t.Fatalf("B's UNLOCK answered %d, want NLM4_GRANTED", s)
+	}
+	if got := awaitGrants(t, hc, 2)[1]; !bytes.Equal(got.Args, grantOf(l, true)) {
+		t.Errorf("C's GRANTED of the range it waited on through 5 minutes carried %x, want %x: its waiter was dropped", got.Args, grantOf(l, true))
 	}
 }
 

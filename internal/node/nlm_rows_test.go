@@ -226,7 +226,9 @@ func acked(c nfsclient.Received) nfsclient.Action {
 // "§6.1 waiter lifetime", its hold, on the composed node: host B blocks on
 // host A's lock, held 5 minutes on the node's clock, which paces open state,
 // its leases included; at A's UNLOCK, B is sent NLMPROC4_GRANTED and holds
-// the lock.
+// the lock. The adapter on a node runs on the host's clock, so this catches
+// a waiter dropped by open state's clock, not by a timer of the adapter's
+// own: TestWaiterLifetimeRowResends, on the adapter's clock, catches that.
 func TestWaiterLifetimeRowHoldOnTheNode(t *testing.T) {
 	n := newNLMNode(t)
 	hb := n.newHost(t, host(4), acked)
