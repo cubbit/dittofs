@@ -890,8 +890,11 @@ func TestStartRefusesAV1MetadataStore(t *testing.T) {
 	dir := t.TempDir()
 	store := filepath.Join(dir, "store")
 	writeV1Store(t, store)
-	_, err := runDfs("start", "--config", bootstrapFile{store: store, journal: filepath.Join(dir, "device"),
-		node: nodeUUID, key: storageKeyFile(t, dir)}.write(t, dir))
+
+	_, err := runDfs("start", "--config", bootstrapFile{
+		store: store, journal: filepath.Join(dir, "device"),
+		node: nodeUUID, key: storageKeyFile(t, dir),
+	}.write(t, dir))
 	if want := v1Sentence("a metadata store", store); err == nil || !strings.HasSuffix(err.Error(), want) {
 		t.Errorf("dfs start over a v1 store: %v, want it refused with %q", err, want)
 	}

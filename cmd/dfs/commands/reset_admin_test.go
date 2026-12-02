@@ -109,8 +109,11 @@ func TestResetAdminWhileANodeHoldsTheStore(t *testing.T) {
 func TestResetAdminNamesAMissingProtocolKey(t *testing.T) {
 	h := nodetest.New(t)
 	ctx := t.Context()
-	u := entity.User{Principal: entity.NewUser(), Name: "ops", Role: entity.RoleAdmin,
-		IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "4000"}}}
+
+	u := entity.User{
+		Principal: entity.NewUser(), Name: "ops", Role: entity.RoleAdmin,
+		IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "4000"}},
+	}
 	if _, err := h.Store().ControlPlane().PutUser(ctx, u, 0, entity.Alloc{RID: true}); err != nil {
 		t.Fatal(err)
 	}
