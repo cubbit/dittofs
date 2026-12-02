@@ -222,9 +222,10 @@ func (w wiring) plant(t *testing.T, id uint64, b []byte) {
 	}
 }
 
-// An open that meets a record this journal cannot build, a verifying stamp
-// record, fails Start: no retry of the open can clear it, so the engine
-// raises no journal_open_refused and arms no retry. The damage the open
+// An open that meets a record this journal never writes, a verifying record
+// whose version carries an epoch, fails Start: it is no refusal of the open,
+// no retry can clear it, so the engine raises no journal_open_refused and
+// arms no retry. The damage the open
 // once refused for, a named predecessor cut short, it now counts and opens
 // over: the whole missing end is a range that names no record, counted
 // against its reconcile record, and Start succeeds over the debt — nothing
@@ -236,18 +237,20 @@ func TestStartOverARecoveryRefusal(t *testing.T) {
 		failed error // what Start's error must wrap, nil when Start succeeds
 	}{
 		{
-			name: "a stamp this journal cannot build",
+			name: "a record of another writer",
 			plant: func(t *testing.T, w wiring) {
 				b := raw.SegmentHeader{Identity: w.id, ID: 1}.Bytes()
 				b = append(b, raw.Record{
-					Identity: w.id, Segment: 1, Kind: 13, Seq: 100,
+					Identity: w.id, Segment: 1, Kind: 1, Seq: 100,
 					FileID:       [16]byte{7},
+					Length:       32,
+					Version:      raw.Version{Epoch: 1, Counter: 5},
 					RecordOffset: uint32(len(b)),
-					Cut:          &raw.CutBody{Cut: 1},
+					Write:        &raw.WriteBody{MTime: 1, Payload: make([]byte, 32)},
 				}.Bytes()...)
 				w.plant(t, 1, b)
 			},
-			failed: journal.ErrNotImplemented,
+			failed: journal.ErrUnknownFormat,
 		},
 		{
 			name: "a named predecessor cut short",
