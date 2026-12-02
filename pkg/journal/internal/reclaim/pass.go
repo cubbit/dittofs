@@ -82,6 +82,10 @@ type Pass struct {
 	mu      sync.Mutex
 	stopped bool
 	wg      sync.WaitGroup
+
+	// beforeRepoint, when set, runs once a unit's copies are durable and
+	// before it repoints them: a test seam, nil in production.
+	beforeRepoint func(core.SegmentID)
 }
 
 // PassConfig carries every piece a Pass is built over, so the constructor
@@ -292,6 +296,9 @@ func (p *Pass) Run(ctx context.Context, budget int64, scope Scope) (Outcome, err
 func (p *Pass) unit(
 	ctx context.Context, seg core.SegmentID, refused map[core.SegmentID]struct{},
 ) (bytes, freed int64, stayed bool, err error) {
+	// Whatever the unit ends in — repointed, stayed or abandoned — its
+	// copies' flight ends with it, waking the drops that wait on it.
+	defer p.cop.guard.end(seg)
 	res, err := p.cop.Copy(ctx, seg)
 	if err != nil {
 		// A copy that failed midway leaves the copies it already appended
@@ -332,6 +339,9 @@ func (p *Pass) unit(
 		}
 	}
 
+	if p.beforeRepoint != nil {
+		p.beforeRepoint(seg)
+	}
 	// The repoint: one index step per file, in the order the facts name
 	// their files, so a reader of one file sees its pieces move together
 	// (RFC 1 §8.4). Each Copied fact moves the pieces of every source

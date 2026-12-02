@@ -107,6 +107,10 @@ type Copier struct {
 	waitSpare func(context.Context) error
 	clock     core.Clock
 	log       *slog.Logger
+
+	// guard orders the copies against a drop's cut of their source
+	// (CutGuard); nil guards nothing.
+	guard *CutGuard
 }
 
 // NewCopier builds the pass over one journal's pieces. dom is the append
@@ -411,6 +415,11 @@ func (c *Copier) appendFile(ctx context.Context, file core.FileID, srcs []source
 		if src.bad {
 			continue
 		}
+		if c.guard.dropped(file, src.rec) {
+			// A drop holds the record: its cut is coming, and a copy of
+			// it now would outlive the loss record naming the source.
+			continue
+		}
 		pieces := c.ix.HeldAt(file, src.rec)
 		for _, rt := range retained {
 			if rt.Record == src.rec {
@@ -427,6 +436,11 @@ func (c *Copier) appendFile(ctx context.Context, file core.FileID, srcs []source
 		}
 		return cmp.Compare(a.Skip, b.Skip)
 	})
+	if len(live) > 0 {
+		// The flight opens under the domain, before the first copy appends:
+		// a drop that takes the domain after it waits for the repoint.
+		c.guard.begin(live[0].src.rec.Segment, file)
+	}
 	for _, r := range planRuns(live) {
 		if err := ctx.Err(); err != nil {
 			return err

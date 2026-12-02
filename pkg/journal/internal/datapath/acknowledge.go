@@ -271,6 +271,28 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 		return nil
 	}
 	c := a.c
+	for _, p := range pieces {
+		// A repack copy of the piece appended before the cut and repointed
+		// after it would hold the dropped bytes under a sequence number no
+		// loss record names: the cut waits out every such copy and drops
+		// the piece where it then sits, no copy of it starting meanwhile.
+		cur, release, err := c.holdCut(ctx, id, p, a.atOpen)
+		if err != nil {
+			return err
+		}
+		err = a.dropHeld(ctx, id, cur)
+		release()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropHeld drops each of pieces, whose records the caller holds dropping
+// against the repack's copies, as drop describes.
+func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Piece) error {
+	c := a.c
 	marks := c.index.HoldMarks(id)
 	owner, _ := c.index.Owner(id)
 	for _, p := range pieces {

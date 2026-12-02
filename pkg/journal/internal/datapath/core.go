@@ -281,6 +281,9 @@ type Core struct {
 	liveness      *reclaim.Tracker    // the segment liveness the retirement worker asks
 	retiring      *reclaim.Worker     // the retirement worker that turns liveness into retirements
 	repack        *reclaim.Pass       // the repack pass, over the same pieces the worker serves
+	cutGuard      *reclaim.CutGuard   // orders a drop's cut of a record against the pass's copies of it
+	cutWaiting    func()              // a test seam run as a cut waits out a repack flight; nil in production
+	cutHeld       func()              // a test seam run once a cut holds its records dropping; nil in production
 	openPayload   bool                // the set carried the open registration Continue asks the credential of
 	unread        *unread.Set         // the records no read returned, kept for the per-segment rows
 	reconcile     reconcileState      // the metadata reconcile's debt: unrecorded pieces, counted ranges, the owed flag
@@ -977,6 +980,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		},
 		Sealer: reclaim.NewSealer(c.streams, state.Set, c.headroom.Admit, c.headroom.Drawn, c.headroom.Refund),
 	})
+	// The cut guard orders every drop's cut of a record against the pass's
+	// copies of it: every drop holds it (holdCut) before its cut, the copier
+	// opens a flight before it appends.
+	c.cutGuard = reclaim.NewCutGuard()
+	c.repack.SetCutGuard(c.cutGuard)
 
 	// The open's registration: a core continued from a rebuilt state
 	// registers every record the rebuild found still live on disk through
