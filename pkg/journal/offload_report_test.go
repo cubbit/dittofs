@@ -141,12 +141,12 @@ func extentsOfJoin(hs []Held) []Extent {
 	return out
 }
 
-// TestOffload_ReportPartialThenWiderMarksTheRest is the regression guard of
-// the review's round 2: a pass that reports a block and then a wider one
-// covering it marks everything the wider report names — the first block's
-// bytes included, then the rest — and never leaves the uploaded remainder
-// dirty. A guard that took the already-marked prefix as the whole answer
-// would mark the block alone and drop the rest silently.
+// TestOffload_ReportPartialThenWiderMarksTheRest is a regression guard: a
+// pass that reports a block and then a wider one covering it marks
+// everything the wider report names — the first block's bytes included, then
+// the rest — and never leaves the uploaded remainder dirty. A guard that
+// took the already-marked prefix as the whole answer would mark the block
+// alone and drop the rest silently.
 func TestOffload_ReportPartialThenWiderMarksTheRest(t *testing.T) {
 	j := newTestJournal(t)
 	withLimit(t, j)
@@ -327,11 +327,10 @@ func TestOffload_ReportOfNothingMovesNothing(t *testing.T) {
 }
 
 // TestOffload_ReportBelowHalfLosesTheBitsWithACrash is RFC 1 §6's below-half
-// crash leg, which R9 carries: below half the headroom a report appends no
-// offloaded record, so its bits sit in memory alone — the extents evictable
-// at once — and a crash that ends the process loses them, the extents
-// reading dirty at the next open and offered again, a redundant upload at
-// worst.
+// crash leg: below half the headroom a report appends no offloaded record,
+// so its bits sit in memory alone — the extents evictable at once — and a
+// crash that ends the process loses them, the extents reading dirty at the
+// next open and offered again, a redundant upload at worst.
 func TestOffload_ReportBelowHalfLosesTheBitsWithACrash(t *testing.T) {
 	f := newAssembledJournal(t)
 	// A journal held at its limit — one segment's footprint already past a
