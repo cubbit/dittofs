@@ -254,7 +254,7 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		if err := chargeFile(tx, share, nil, &f); err != nil {
 			return err
 		}
-		if err := tx.Set(key, encodeEntry(entity.Entry{Parent: d.ID, Name: name, Child: f.ID, Type: f.Type})); err != nil {
+		if err := tx.Set(key, encodeEntry(entity.Entry{Parent: d.ID, Name: name, Child: f.ID, Type: f.Type, Number: f.Number})); err != nil {
 			return err
 		}
 		made = f

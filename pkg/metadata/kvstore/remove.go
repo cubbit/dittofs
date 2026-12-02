@@ -182,7 +182,7 @@ func (n Namespace) Link(ctx context.Context, id entity.Identity, dir entity.Hand
 		f.Nlink++
 		f.Change = tx.Now()
 		f.Version = nextFileVersion(tx, f.Version)
-		if err := tx.Set(key, encodeEntry(entity.Entry{Parent: d.ID, Name: name, Child: f.ID, Type: f.Type})); err != nil {
+		if err := tx.Set(key, encodeEntry(entity.Entry{Parent: d.ID, Name: name, Child: f.ID, Type: f.Type, Number: f.Number})); err != nil {
 			return err
 		}
 		if err := putFile(tx, was, f); err != nil {

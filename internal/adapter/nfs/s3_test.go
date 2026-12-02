@@ -216,7 +216,7 @@ func TestS3MountsWritesAndReadsOverLoopback(t *testing.T) {
 	}
 
 	var names []string
-	for _, s := range spans.Ended() {
+	for _, s := range endedSpans(t, spans, len(rows)) {
 		names = append(names, s.Name())
 		for _, kv := range s.Attributes() {
 			if strings.Contains(kv.Value.String(), knfsdExport) {
@@ -320,5 +320,71 @@ func TestTwoWritersRepliesChainBeforeToAfter(t *testing.T) {
 	}
 	if heads != 1 {
 		t.Errorf("%d befores follow no write's after, want 1, the file's state before the first write", heads)
+	}
+}
+
+// A REMOVE sent twice under one transaction ID over loopback is answered
+// NFS3_OK both times, the second from the duplicate-request cache, which
+// keeps REMOVE's row (RFC 21 section 11.2): the file is removed once, and the
+// same call under a new transaction ID, which the cache does not answer,
+// finds the name gone, NFS3ERR_NOENT.
+func TestARetransmittedRemoveIsAnsweredItsFirstReply(t *testing.T) {
+	mem, addr := s3Server(t, nil)
+	exportAs(t, mem, "none", "none", "sys")
+	// A directory anyone may change, so the AUTH_SYS caller may remove from it.
+	dir, err := mem.Create(t.Context(), mem.Admin(), mem.Store.Root, []byte("d"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: vfs.Attrs{}.WithMode(0o777)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Create(t.Context(), mem.Admin(), dir.Handle, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular}); err != nil {
+		t.Fatal(err)
+	}
+	c := client(t, addr)
+	args := append(opaque(dir.Handle), opaque([]byte("f"))...)
+	xid := uint32(0x5eed)
+	remove := func(xid *uint32) nfsclient.Reply {
+		t.Helper()
+		rep, err := c.Do(within(t), nfsclient.Call{XID: xid, Prog: progNFS, Vers: 3, Proc: 12, Cred: nfsclient.AuthSys(100, 100), Args: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Denied || rep.Stat != 0 || len(rep.Body) < 4 {
+			t.Fatalf("REMOVE answered %+v, want an accepted success", rep)
+		}
+		return rep
+	}
+
+	first := remove(&xid)
+	if s := binary.BigEndian.Uint32(first.Body); s != 0 {
+		t.Fatalf("the first REMOVE answered status %d, want NFS3_OK", s)
+	}
+	if again := remove(&xid); !reflect.DeepEqual(again, first) {
+		t.Errorf("the retransmitted REMOVE answered %+v, want its first reply %+v", again, first)
+	}
+	if _, _, err := mem.Lookup(t.Context(), mem.Admin(), dir.Handle, []byte("f")); err == nil {
+		t.Errorf("f is still in its directory after its REMOVE")
+	}
+	if s := binary.BigEndian.Uint32(remove(nil).Body); s != 2 {
+		t.Errorf("a REMOVE under a new transaction ID answered status %d, want NFS3ERR_NOENT", s)
+	}
+}
+
+// endedSpans is the spans rec has ended once it holds n, or what it holds
+// when the wait gives up: core ends a call's span as it finishes the call,
+// which may be after the client has its reply, so a reader that took
+// Ended straight after the last reply could miss the last calls' spans. It
+// polls the recorder itself; the deadline is only a backstop.
+func endedSpans(t *testing.T, rec *tracetest.SpanRecorder, n int) []sdktrace.ReadOnlySpan {
+	t.Helper()
+	ctx := within(t)
+	for {
+		got := rec.Ended()
+		if len(got) >= n || ctx.Err() != nil {
+			return got
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Millisecond):
+		}
 	}
 }

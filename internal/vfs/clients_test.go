@@ -1247,7 +1247,8 @@ func TestARefusedLockGrantReleasesTheLock(t *testing.T) {
 		}
 		return openstate.Caller{Client: id}
 	}
-	a, b, c := host("a", &vfstest.Callbacks{}), host("b", &vfstest.CallbackFaults{Inner: &vfstest.Callbacks{}, Refuse: true}), host("c", &vfstest.Callbacks{})
+	cCB := &vfstest.Callbacks{}
+	a, b, c := host("a", &vfstest.Callbacks{}), host("b", &vfstest.CallbackFaults{Inner: &vfstest.Callbacks{}, Refuse: true}), host("c", cCB)
 	file := openstate.FileKey{Share: s.share, ID: entity.NewFileID()}
 	r := openstate.ByteRange{Offset: 0, Length: 10}
 	lock := func(who openstate.Caller, wait openstate.WaitKind) (openstate.LockResult, error) {
@@ -1262,17 +1263,19 @@ func TestARefusedLockGrantReleasesTheLock(t *testing.T) {
 	if res, err := lock(b, openstate.WaitCallback); err != nil || !res.Waiting {
 		t.Fatalf("b's lock answered %+v, %v; want it waiting", res, err)
 	}
+	// c waits behind b rather than polling the range: a refused lock leaves
+	// an NLM host holding nothing, which drops its record, and each lock
+	// after is refused as a stale client's.
+	if res, err := lock(c, openstate.WaitCallback); err != nil || !res.Waiting {
+		t.Fatalf("c's lock answered %+v, %v; want it waiting", res, err)
+	}
 	if _, err := s.tab.Locks().Unlock(ctx, a, file, openstate.OpenRef{Kind: openstate.RefAnonymous},
 		openstate.LockOwner{Client: a.Client, Name: []byte("pid 1")}, []openstate.ByteRange{r}, openstate.Seqs{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	for range 100 {
-		if _, err := lock(c, 0); err == nil {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if got := calls(t, cCB, 1); got[0].Method != "LockWaitOver" || got[0].Args[1] != true {
+		t.Errorf("c was sent %v, want the range b refused granted", got)
 	}
-	t.Error("the range b refused stays locked")
 }
 
 // A lock grant goes on being sent only while the client has Callbacks: once

@@ -1343,7 +1343,8 @@ engine's tracer to the journal's, and `Stats` served without a walk or a write l
 - **Background scrub**: declined on a single node, so content is verified only when it
   is read (RFC 28 §5); whether a replica scrubs is RFC 10 §16's.
 - **Segments vs staging files** (RFC 28 §2.6) is gated by benchmark J9. This plan assumes
-  segments. A J9 result that overturns that reopens epics 3, 5 and 7.
+  segments. A J9 result that overturns that reopens epics 3, 5 and 7 — reachable only once a
+  staging-file design is measured, the deferral §6.1's row tracks.
 - **Cluster-only items** (RFC 10 replication, a non-zero epoch, the `generation` field,
   extension kinds 128+) are out of scope. The format reserves them, and the tests assert
   that they are refused.
@@ -1374,3 +1375,4 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | Journal configuration keys: share-to-device placement, per-share limit, `ExtentLimit`, `DescriptorLimit`, `headroom_records` (§5, epic 11) | the node passes no journal settings: `content` opens journals on the defaults until `Apply` forwards them; the RFC 13 plan names only `salvage.path` | unowned (RFC 13's plan and RFC 8's `Apply` do not list them) | the node first applies configured journal settings |
 | Fuzzing beyond the seed corpus (RFC 1 §9.1) (§5, epic 3) | RFC 29 defines no fuzz tier; the seed corpora run in every `go test` | unowned (RFC 29 lists no fuzz suite) | RFC 29 adds a fuzz tier |
 | The daily run of J1 to J3 (RFC 1 §9.1): the benchmarks are registered `manual` (§5, epic 12) | no machine is provisioned as a reference runner; the engine's benchmarks are `manual` for the same reason | unowned (RFC 29 §4.10's manual suites do not include them) | a reference runner exists |
+| The staging-file shape of J9 (RFC 28 §2.6, §4.3; §5, epic 7b, whose T7.21 runs the segments shape only) | nothing builds a staging-file design that provides everything RFC 28 §2.6 lists | unowned (no plan lists one) | a staging-file design is proposed for measurement |

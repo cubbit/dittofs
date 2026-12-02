@@ -378,6 +378,9 @@ func (v opens) Open(ctx context.Context, who Caller, f FileKey, r OpenRequest) (
 		t.seqs.Confirm(owner) // a reclaimed owner confirmed itself before the loss
 		t.smu.Unlock()
 	}
+	if err != nil {
+		t.dropIdle(ctx, who.Client) // a notice client's first open refused leaves no record
+	}
 	return res, err
 }
 

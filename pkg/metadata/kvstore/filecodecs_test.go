@@ -32,7 +32,7 @@ func fileCodecCases() []codecCase {
 		Entries: []entity.ACE{{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ReadData, Who: entity.Everyone}},
 		Audit:   []entity.ACE{{Type: entity.ACEAudit, Flags: entity.ACEFailedAccess, Mask: entity.Delete, Who: group}},
 	}
-	e := entity.Entry{Parent: fid, Name: []byte("README"), Child: entity.FileID{15: 2}, Type: entity.Regular}
+	e := entity.Entry{Parent: fid, Name: []byte("README"), Child: entity.FileID{15: 2}, Type: entity.Regular, Number: 42}
 	d := delta{Modify: t0, Change: t0, Version: entity.VersionOf(11), Cut: 1, Subdirs: -1}
 	uq := entity.Quota{Share: sid, Principal: entity.Principal{Kind: entity.PrincipalUser, ID: pid},
 		Hard: entity.Limit{Bytes: 10}, Soft: entity.Limit{Bytes: 8}, Advisory: entity.Limit{Files: 5000}, Grace: time.Hour, Version: 3}
@@ -57,7 +57,7 @@ func fileCodecCases() []codecCase {
 		{"soft exceeded since", t0, encodeSince(t0), "01" + "000000006b49d200" + "0000007b",
 			func(b []byte) (any, error) { return decodeSince(b) }},
 		{"entry", e, encodeEntry(e),
-			"01" + "06524541444d45" + "00000000000000000000000000000002" + "01",
+			"01" + "06524541444d45" + "00000000000000000000000000000002" + "01" + "000000000000002a",
 			func(b []byte) (any, error) { return decodeEntry(fid, b) }},
 		{"acl", acl, encodeACL(acl),
 			"01" + "01" +

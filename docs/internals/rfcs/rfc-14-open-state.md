@@ -1075,7 +1075,11 @@ name a confirmed record holds under another principal is refused
 > address — per /64 for IPv6, since one host holds a whole prefix; past either a
 > proposal is answered `ErrDelay`, charged to RFC 24's connection-state pool.
 > `Name` is at most 1,024 bytes, the protocols' own opaque limit. Raise the
-> counts if mounts are refused below them.
+> counts if mounts are refused below them. A client whose `Recovery` is notice
+> connects with no proposal and holds no lease, so its records are counted
+> instead: at most 64 from one source address, per /64 for IPv6, past which a
+> `Connect` that would create one is answered `ErrDelay`. Raise it if hosts
+> sharing one address are refused below it.
 
 > decision: two hosts sending one client name under one principal — cloned
 > machines — reboot each other on every proposal, by the protocol's own rule;

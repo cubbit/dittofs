@@ -1,0 +1,14 @@
+# An NFS version 3 READDIR under AUTH_NONE, written from RFC 1813 section
+# 3.3.16 and RFC 5531 section 9: a listing from the start, 4096 bytes.
+12345681  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000003  # version 3
+00000010  # procedure READDIR
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000008 01000100 92100000  # dir: nfs_fh3, 8 bytes
+00000000 00000000  # cookie: 0, the start
+00000000 00000000  # cookieverf: zero
+00001000  # count: 4096

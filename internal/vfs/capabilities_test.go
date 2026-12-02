@@ -173,6 +173,11 @@ func TestAHostCallOpenThatChangesAFileIsRefused(t *testing.T) {
 	if _, _, err := s.Lookup(ctx, proven(s.fs.Admin.Principal, inLab), s.fs.Root, []byte("g")); !errors.Is(err, vfs.ErrNotFound) {
 		t.Errorf("after the refused HostCall create: lookup of g %v, want ErrNotFound", err)
 	}
+	// The refused opens left the host holding nothing, so its record went:
+	// it connects again, as its lock service does on StaleClient.
+	id, _, err = s.Connect(ctx, c, nlmHost("host", 1), &vfstest.Callbacks{})
+	s.must(t, err)
+	c.Client = id
 	if _, err := s.Open(ctx, c, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: rw}); err != nil {
 		t.Errorf("a HostCall open of the existing file by handle: %v, want admitted", err)
 	}

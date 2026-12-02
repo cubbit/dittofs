@@ -492,3 +492,110 @@ func FuzzCodec(f *testing.F) {
 		}
 	})
 }
+
+// knfsd's captured REMOVE call decodes to its directory's handle and the
+// name nfs3-file, and the directory's wcc_data encodes to the reply's bytes
+// past the RPC header and status (frames 59 and 60 of the nfs3 reference
+// capture): REMOVE3resok laid out as the reference server lays it, the
+// directory's before present, which this server drops.
+func TestRemoveAgainstKnfsd(t *testing.T) {
+	b := args(t, "knfsd-nfs3-nfs3-remove-call")
+	var a remove3Args
+	if n, err := a.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+		t.Fatalf("the captured call decoded %d of %d bytes: %v", n, len(b), err)
+	}
+	want := remove3Args{Object: diropargs3{Dir: nfsFH3{Data: []byte{1, 0, 1, 0, 0x92, 0x10, 0, 0}}, Name: []byte("nfs3-file")}}
+	if !reflect.DeepEqual(a, want) {
+		t.Errorf("the captured call decoded as %+v, want %+v", a, want)
+	}
+	before := time.Unix(0x6b0700f3, 0x0f1d27ca)
+	dir := knfsdDir
+	dir.Access = time.Unix(0x6b0700f3, 0x34300d17)
+	dir.Modify = time.Unix(0x6b0700f3, 0x348b9a6a)
+	dir.Change = dir.Modify
+	da := newFattr3(dir, 0, 0)
+	res := remove3Res{DirWcc: wccData{Before: &wccAttr{Size: 0x17, Mtime: time3(before), Ctime: time3(before)}, After: &da}}
+	var out resources.Buf
+	if err := res.EncodeWire(wire.VersNFS3, &out); err != nil {
+		t.Fatal(err)
+	}
+	if reply := vector(t, "knfsd-nfs3-nfs3-remove-reply")[28:]; !bytes.Equal(out.B, reply) {
+		t.Errorf("the reply encodes to\n%x\nknfsd answered\n%x", out.B, reply)
+	}
+}
+
+// The RMDIR, RENAME and LINK vectors written from RFC 1813 decode to what
+// they were written with, every byte taken: RENAME's two names in order, and
+// LINK's file ahead of its directory.
+func TestRemoveVectors(t *testing.T) {
+	dir := nfsFH3{Data: []byte{1, 0, 1, 0, 0x92, 0x10, 0, 0}}
+	for _, c := range []struct {
+		name      string
+		got, want codec
+	}{
+		{"rfc-nfs3-rmdir-call", &remove3Args{}, &remove3Args{Object: diropargs3{Dir: dir, Name: []byte("nfs3-dir")}}},
+		{"rfc-nfs3-rename-call", &rename3Args{}, &rename3Args{
+			From: diropargs3{Dir: dir, Name: []byte("nfs3-file")}, To: diropargs3{Dir: dir, Name: []byte("nfs3-moved")},
+		}},
+		{"rfc-nfs3-link-call", &link3Args{}, &link3Args{
+			File: nfsFH3{Data: []byte{1, 0, 1, 0, 0x92, 0x10, 0, 1}}, Link: diropargs3{Dir: dir, Name: []byte("nfs3-hard")},
+		}},
+	} {
+		b := args(t, c.name)
+		if n, err := c.got.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+			t.Errorf("%s decoded %d of %d bytes: %v", c.name, n, len(b), err)
+			continue
+		}
+		if !reflect.DeepEqual(c.got, c.want) {
+			t.Errorf("%s decoded as %+v, want %+v", c.name, c.got, c.want)
+		}
+	}
+}
+
+// knfsd's captured READDIRPLUS call decodes to its directory's handle, a
+// listing from the start under a zero verifier, and dircount and maxcount of
+// 64 KiB; the reply, built field by field from the capture, encodes to its
+// bytes past the RPC header and status (frames 55 and 56 of the nfs3
+// reference capture): dirlistplus3's linked list, an entry with its
+// attributes and handle, one with neither, and one with both, then eof.
+func TestReaddirplusAgainstKnfsd(t *testing.T) {
+	b := args(t, "knfsd-nfs3-nfs3-readdirplus-call")
+	var a readdirplus3Args
+	if n, err := a.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+		t.Fatalf("the captured call decoded %d of %d bytes: %v", n, len(b), err)
+	}
+	want := readdirplus3Args{Dir: nfsFH3{Data: []byte{1, 0, 1, 0, 0x92, 0x10, 0, 0}}, Dircount: 1 << 16, Maxcount: 1 << 16}
+	if !reflect.DeepEqual(a, want) {
+		t.Errorf("the captured call decoded as %+v, want %+v", a, want)
+	}
+	dir := fattr3{Type: 2, Mode: 0o1777, Nlink: 2, Size: 0x17, FSID: 0x1092, FileID: 0x80,
+		Atime: nfstime3{0x6b0700f3, 0x34300d17}, Mtime: nfstime3{0x6b0700f3, 0x0f1d27ca}, Ctime: nfstime3{0x6b0700f3, 0x0f1d27ca}}
+	file := fattr3{Type: 1, Mode: 0o644, Nlink: 1, Size: 6, Used: 0x1000, FSID: 0x1092, FileID: 0x83,
+		Atime: nfstime3{0x6b0700f3, 0x33f30435}, Mtime: nfstime3{0x6b0700f3, 0x0f29cd55}, Ctime: nfstime3{0x6b0700f3, 0x0f29cd55}}
+	res := readdirplus3Res{DirAttributes: &dir, Ok: &readdirplus3ResOk{EOF: true, Entries: []entryplus3{
+		{FileID: 0x80, Name: []byte("."), Cookie: 0x0a, NameAttributes: &dir, NameHandle: &nfsFH3{Data: []byte{1, 0, 1, 0, 0x92, 0x10, 0, 0}}},
+		{FileID: 0x80, Name: []byte(".."), Cookie: 0x0c},
+		{FileID: 0x83, Name: []byte("nfs3-file"), Cookie: 0x200, NameAttributes: &file,
+			NameHandle: &nfsFH3{Data: []byte{1, 0, 1, 0x81, 0x92, 0x10, 0, 0, 0x83, 0, 0, 0, 0, 0, 0, 0, 0x45, 0x22, 0xf9, 0x2a}}},
+	}}}
+	var out resources.Buf
+	if err := res.EncodeWire(wire.VersNFS3, &out); err != nil {
+		t.Fatal(err)
+	}
+	if reply := vector(t, "knfsd-nfs3-nfs3-readdirplus-reply")[28:]; !bytes.Equal(out.B, reply) {
+		t.Errorf("the reply encodes to\n%x\nknfsd answered\n%x", out.B, reply)
+	}
+}
+
+// The READDIR vector written from RFC 1813 decodes to what it was written
+// with, every byte taken.
+func TestReaddirVector(t *testing.T) {
+	b := args(t, "rfc-nfs3-readdir-call")
+	var a readdir3Args
+	if n, err := a.DecodeWire(b, wire.VersNFS3); err != nil || n != len(b) {
+		t.Fatalf("the call decoded %d of %d bytes: %v", n, len(b), err)
+	}
+	if want := (readdir3Args{Dir: nfsFH3{Data: []byte{1, 0, 1, 0, 0x92, 0x10, 0, 0}}, Count: 4096}); !reflect.DeepEqual(a, want) {
+		t.Errorf("the call decoded as %+v, want %+v", a, want)
+	}
+}
