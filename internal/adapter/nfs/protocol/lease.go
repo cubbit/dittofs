@@ -52,8 +52,9 @@ type limiter struct {
 // Claim is SEQUENCE's: the limiter is the client's, kept until its lease ends,
 // but reached only through a *Session, so RENEW and the NFSv4.0 operations,
 // which have none, cannot reach it, and a SEQUENCE answered from the reply
-// cache never runs it and renews nothing. A caller without a session does not
-// reach for Claim: it calls Renew itself.
+// cache never runs it and renews nothing. A caller without a session needs a
+// claim of its own, keyed by its client, at most once per renewal interval
+// (RFC 14 section 4.1).
 func (s *Sessions) Claim(sess *Session) (owed bool, at time.Duration, kept *vfs.ClientStatus) {
 	now := s.clk.Elapsed()
 
@@ -91,11 +92,12 @@ func (s *Sessions) Unclaim(sess *Session, at time.Duration) {
 // still clears the client's accepted mark: a new grace instance is completed
 // with a fresh RECLAIM_COMPLETE. A renewal whose claim a newer one took over
 // while it was out keeps nothing, clears no mark and shows nothing of its own:
-// it answers the status kept, the newer claim's, which is nil while that claim
-// is unsettled and the client has none yet, so the reply carries no flags. An
-// instance its status showed would be added to the session while the accepted
-// mark stays with the newer claim, and the client's next RECLAIM_COMPLETE
-// would be answered as already complete with the instance still owed.
+// it answers the status kept, the newer claim's once that one settled and the
+// one kept before it until then, nil only where none was ever kept, so the
+// reply then carries no flags. An instance its status showed would be added to
+// the session while the accepted mark stays with the newer claim, and the
+// client's next RECLAIM_COMPLETE would be answered as already complete with the
+// instance still owed.
 func (s *Sessions) Settled(
 	sess *Session,
 	at time.Duration,

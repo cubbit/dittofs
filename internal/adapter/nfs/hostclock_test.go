@@ -6,30 +6,19 @@ import (
 )
 
 // The host clock's elapsed read counts from its origin, the one every clock
-// shares, a zero one included, and never falls:
-// it is the reading the lease limiter charges on, and a reading that sat
-// still or went backwards would renew each client's lease once and never
-// again. No wall wait proves it: an origin an hour back answers one bounded
-// read, and a second read shows the first did not go anywhere.
+// shares, a zero one included: it is the reading the lease limiter charges on,
+// and a reading that sat still would renew each client's lease once and never
+// again. No wall wait proves it: the read lies between two reads of the time
+// since the origin, under an hour for an origin set when the process started.
 func TestHostClockElapsedCountsFromItsOrigin(t *testing.T) {
-	const back = time.Hour
+	before := time.Since(hostOrigin)
+	got := hostClock{}.Elapsed()
+	after := time.Since(hostOrigin)
 
-	saved := hostOrigin
-	hostOrigin = time.Now().Add(-back)
-
-	defer func() { hostOrigin = saved }()
-
-	c := hostClock{}
-
-	first := c.Elapsed()
-	if first < back || first > back+time.Minute {
+	if got < before || got > after || after > time.Hour {
 		t.Fatalf(
-			"Elapsed is %v for an origin an hour back, want it from an hour up",
-			first,
+			"Elapsed is %v, want it from %v to %v, the time since the origin, and under an hour",
+			got, before, after,
 		)
-	}
-
-	if second := c.Elapsed(); second < first {
-		t.Fatalf("Elapsed went from %v back to %v, want it never to fall", first, second)
 	}
 }
