@@ -113,7 +113,8 @@ func TestEnvironmentRefusesV1Names(t *testing.T) {
 		{"DITTOFS_SNAPSHOT_X", familyKeyRule},
 		{"DITTOFS_INTEGRITY_X", familyKeyRule},
 		{"DITTOFS_CONTROLPLANE_SECRET", removedKeyRule},
-		{"DITTOFS_GC_INTERVAL_X", familyKeyRule},
+		{"DITTOFS_GC_INTERVAL_X", settingLine},
+		{"DITTOFS_IDENTITY_OIDCX", familyKeyRule},
 		{"DITTOFS_DATABASES_X", "unknown name; did you mean DITTOFS_JOURNALS?"},
 		{"DITTOFS_ADMINX", "unknown name; did you mean DITTOFS_NODE_ID?"},
 	} {
@@ -220,6 +221,14 @@ func TestEnvironmentUnknownName(t *testing.T) {
 			name: "a protocol in lower case", environ: []string{"DITTOFS_ADAPTERS_smb_PORT=x"},
 			want: []string{
 				"environment: DITTOFS_ADAPTERS_smb_PORT: " +
+					"unknown name; did you mean DITTOFS_ADAPTERS_LISTEN?",
+			},
+		},
+		{
+			name:    "a protocol setting's variable run into a longer word",
+			environ: []string{"DITTOFS_ADAPTERS_NFS_PORTX=x"},
+			want: []string{
+				"environment: DITTOFS_ADAPTERS_NFS_PORTX: " +
 					"unknown name; did you mean DITTOFS_ADAPTERS_LISTEN?",
 			},
 		},
@@ -639,4 +648,44 @@ func TestEnvTablesInvariants(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A name under a setting's variable, an underscore after it, refuses as the
+// setting, as a key under the setting does in the file: every setting, an
+// adapter's taking one protocol word, gives the setting's line both ways.
+func TestSettingSubKeyEnvRefusesAsSetting(t *testing.T) {
+	t.Parallel()
+
+	for _, setting := range settingKeys {
+		key := strings.ReplaceAll(setting, protocolWord, "nfs")
+		name := variableOf(key) + "_X"
+
+		if class, rule := classifyEnv(name, "x", declaredEnv); class != envSetting ||
+			rule != settingLine {
+			t.Errorf("%s: got class %d rule %q, want the setting's line", name, class, rule)
+		}
+
+		if !isSetting(key + ".x") {
+			t.Errorf("%s.x: the file does not read it as a setting", key)
+		}
+	}
+}
+
+// A service link whose name runs on from a setting's variable still passes
+// on its value's shape, and the same name holding no link refuses as the
+// setting.
+func TestSettingSubKeyLinkStillPasses(t *testing.T) {
+	t.Parallel()
+
+	const name = "DITTOFS_ADAPTERS_NFS_PORT_2049_TCP"
+
+	if class, _ := classifyEnv(name, "tcp://10.0.0.5:2049", declaredEnv); class != envPass {
+		t.Errorf("%s holding a link: got class %d, want it passed", name, class)
+	}
+
+	if class, rule := classifyEnv(name, "x", declaredEnv); class != envSetting ||
+		rule != settingLine {
+		t.Errorf("%s holding no link: got class %d rule %q, want the setting's line",
+			name, class, rule)
+	}
 }
