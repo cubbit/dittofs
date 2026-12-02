@@ -15,8 +15,6 @@ the next.
 - **DittoFS**: a Badger metadata store and the local journal. The block store is S3, since a share
   needs one, at an endpoint nothing answers: the server starts with it unhealthy, the sync to it
   stays paused and every write stays in the journal. So the night measures the frontend only.
-  Until the node's settings table declares the remote store's section, the store create is
-  refused: the start is recorded as `refused` and DittoFS has no figure.
 - **Samba**: its own `smbd`, from `smb.conf` here, started for the run on its own port.
 
 On each target, every step in its own time box:

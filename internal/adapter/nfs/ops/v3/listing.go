@@ -53,6 +53,11 @@ func (h *Handlers) listing(ctx context.Context, c vfs.Call, dir vfs.Handle, cook
 		return page{}, err
 	}
 	l := page{dir: d, verf: translate.Fold(d.Share)}
+	// decision: a verifier is judged on a non-zero cookie alone. Cookie 0
+	// starts a listing, which no verifier can make stale, and clients send
+	// whatever verifier they hold, another share's or another directory's
+	// listing's among them. Overturned if a verifier comes to name anything
+	// a fresh listing could contradict.
 	if cookie != 0 && verf != 0 && verf != l.verf {
 		return l, errBadCookie
 	}

@@ -1519,11 +1519,12 @@ client, are RFC 14's.
   ([RFC 14 §2.10](rfc-14-open-state.md#2.10%20Lock%20waiters)). Answering first
   would leave a lock granted after its request was cancelled, held by no client
   that knows it.
-- **The grant is resent until the host answers.** `NLMPROC4_GRANTED` (or
+- **The grant is resent until the host answers, for up to fifteen minutes.**
+  `NLMPROC4_GRANTED` (or
   `NLMPROC4_GRANTED_MSG` and its `NLMPROC4_GRANTED_RES`) is sent, each send
   bounded by the 35 s callback deadline, and sent again 10 s after each send
   that ends unanswered, until the host acknowledges it, refuses it
-  (`NLM4_DENIED`), cancels the lock or restarts,
+  (`NLM4_DENIED`), cancels the lock or restarts, its record ends,
   or the lock is released by an administrator's revoke or by `DropShare`
   ([RFC 14 §2.10](rfc-14-open-state.md#2.10%20Lock%20waiters)). Each send is one
   `LockWaitOver` call, which returns the host's answer — `refused` false for an
@@ -1535,9 +1536,11 @@ client, are RFC 14's.
   request for. Any other status in the reply — `NLM4_DENIED_GRACE_PERIOD` from
   a host in its own grace, `NLM4_DENIED_NOLOCKS`, `NLM4_FAILED` — says "not
   now", so it is an error, answered as a silence is, and the grant is sent
-  again. The lock is never
+  again. Short of fifteen minutes the lock is never
   released for a silence: the host may already be writing under a grant whose
-  acknowledgement alone was lost. The resending is a timer and holds no worker.
+  acknowledgement alone was lost. Past them the service withdraws the grant: the
+  host's waiting request is ended ungranted, which sends it nothing, and the
+  lock is released as a refusal releases it. The resending is a timer and holds no worker.
 - **Grace.** NLM shares RFC 14's per-shard grace with NFSv4: during it a
   non-reclaim lock is `NLM4_DENIED_GRACE_PERIOD`, and a request with `reclaim`
   set is a reclaim. An NLM host never counts as finished reclaiming, since NLM
@@ -3209,7 +3212,7 @@ a name, an owner string, a principal or a client address
 | N18 | The owner string (`Name`), `Boot` (derived from the verifier and the call it came by), creating principal (`Owner`), state protection (`Protect`), back-channel node, session holders and, in the adapter's own bytes, the last `CREATE_SESSION` sequence and reply of a client are in its durable record; its lease expiry is not; an unconfirmed client is a `Pending` proposal, volatile at the node that answered; an NFSv4.0 owner's sequence and confirmation are in its `Sequence`. |
 | N19 | A directory's `change_info4` is never reported atomic, and NFSv3 pre-operation attributes are returned only when read from the File and its overlay in the hold of the file's accept lock that accepts the operation, never for a directory. |
 | N20 | A single node advertises no pNFS role and answers every layout operation `NFS4ERR_NOTSUPP`. |
-| N21 | An NLM waiter ends only as RFC 14's lifetime ends it; no adapter timer drops it, and no cancel is answered before `CancelLock` returns; an `NLMPROC4_GRANTED` is resent until the host answers, and a granted lock is never released for a silence. |
+| N21 | An NLM waiter ends only as RFC 14's lifetime ends it; no adapter timer drops it, and no cancel is answered before `CancelLock` returns; an `NLMPROC4_GRANTED` is resent until the host answers or fifteen minutes pass, and a granted lock is released for a silence only when its grant is withdrawn then. |
 | N22 | A `COPY` or `CLONE` of overlapping ranges of one file, or a `CLONE` over `clone_max_len`, is `NFS4ERR_INVAL` and changes nothing; one across namespaces is `NFS4ERR_XDEV`; a `CLONE` is atomic and answered when done; a `COPY` runs in bounded chunks and may answer a short count; I/O into a running clone's or chunk's ranges is held until it ends, and `NFS4ERR_DELAY` only past its own deadline. |
 | N23 | A loss of unstable writes reaches the next `COMMIT` as a changed verifier, never as a success under the old one. |
 | N24 | A stateid whose record is gone is `NFS4ERR_STALE_STATEID` when its bits name an earlier grace instance or its shard is in grace, and `NFS4ERR_BAD_STATEID` otherwise; an administrator's revoke keeps the client and its sessions, answers each revoked stateid `NFS4ERR_ADMIN_REVOKED` until it is freed, and outlives a restart, so the revoked state is never reclaimed. |

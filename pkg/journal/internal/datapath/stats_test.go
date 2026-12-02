@@ -276,6 +276,7 @@ var statsUnserved = map[string]string{
 	"Counters.SegmentReopens":    "needs a closed descriptor reopened; the descriptor tests drive it; no core fixture drives it here, so the Core.Stats mapping of it is unchecked",
 	"RepackReserveBytes":         "the test core's pool targets no repack reserve",
 	"HeadroomSparesShort":        "zero once the pool has settled, which every scenario waits for; the pool's own test drives the nonzero reading, so the Core.Stats mapping of it is unchecked",
+	"SuspectSegments":            "no core fixture holds an unread record; the unread set's own tests drive the count and the recovery tests drive the seeding, so this Core.Stats mapping reads the set's maintained counter outside these scenarios",
 	"ReservedBytes":              "a reservation is open only inside a write, which only the beforeWrote seam stands inside; TestRFC1D_StatsReservedCoversARecordNotYetCounted drives it, outside these scenarios",
 }
 

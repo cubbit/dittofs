@@ -577,6 +577,15 @@ func recordedFiles(c *Core) [4]core.FileID {
 	return out
 }
 
+// headerOnlyRollRefused reports whether err is the refusal a header-only
+// record's roll answers when neither a content spare nor a headroom one is
+// ready: a NoSpaceError naming the headroom in segments. The headroom
+// ledger's own refusal counts entries and is not this.
+func headerOnlyRollRefused(err error) bool {
+	var ns *core.NoSpaceError
+	return errors.As(err, &ns) && ns.Limit == core.LimitHeadroom && ns.Unit == core.UnitSegments
+}
+
 // TestRFC1B_NoDeadlockRecorded runs the data path's whole concurrent fan
 // under the lock-order recorder: writers, readers, fills and removals at
 // once, over four files spread over both shares and both streams, for a
@@ -619,6 +628,8 @@ func TestRFC1B_NoDeadlockRecorded(t *testing.T) {
 		writes, reads, fills  atomic.Int64
 		truncates, deallocs   atomic.Int64
 		deletes, refusedFills atomic.Int64
+		// refusedRemovals counts the removals whose roll found no spare.
+		refusedRemovals atomic.Int64
 	}
 	// landed removals of every kind, for the wait-count assertion below.
 	landedRemovals := func() int64 {
@@ -754,10 +765,13 @@ func TestRFC1B_NoDeadlockRecorded(t *testing.T) {
 	// The removals cycle truncate, deallocate and delete over the files,
 	// each kind counted in its own landed counter: the run passes only
 	// when every kind actually changed something, so a remover whose dice
-	// never picked one kind cannot pass hollow. Their records draw on the
-	// reserved headroom, which no content write of this run touches, so
-	// a refused removal would name a real state; none should be, and one
-	// that is lands in reportErr like any other surprise.
+	// never picked one kind cannot pass hollow. A removal's record carries
+	// no bytes, so it draws no headroom here, but a roll of its stream takes
+	// a content spare first and a headroom one second, and when the writers'
+	// rolls have taken what the pool's async refill had not yet replaced,
+	// the roll is refused naming the headroom in segments — a completed
+	// answer naming a real state, counted apart like a fill refused for want
+	// of a spare. Any other refusal lands in reportErr as a surprise.
 	worker("remover", func(r *rand.Rand) {
 		i := int(r.IntN(4))
 		s, f := shareOf(i), files[i]
@@ -773,6 +787,10 @@ func TestRFC1B_NoDeadlockRecorded(t *testing.T) {
 		default:
 			_, err = c.Delete(ctx, s, f)
 			landed = &did.deletes
+		}
+		if headerOnlyRollRefused(err) {
+			did.refusedRemovals.Add(1)
+			return
 		}
 		if err != nil {
 			reportErr("removal", err)

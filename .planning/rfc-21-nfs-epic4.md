@@ -224,7 +224,7 @@ subtasks and tests can cite them.
 | R21 | The cookie is the digest RFC 7 orders the last entry returned by, unchanged, and a resume returns the entries after it | MUST | RFC 21 §7.2, §12 (N8) | T4.11 |
 | R22 | Cookies 0, 1 and 2 are reserved for the start and the `.` and `..` NFSv3 synthesises; the top bit of every cookie is clear | MUST | RFC 21 §7.2; RFC 7 §3.5 | T4.11 |
 | R23 | A reply never ends inside a collision chain: it ends before the chain or holds all of it, and a chain that does not fit the client's count at all is `NFS3ERR_TOOSMALL` | MUST NOT | RFC 21 §7.2, §12 (N8) | T4.11 |
-| R24 | The cookie verifier is a constant of the share; a verifier other than the share's is `NFS3ERR_BAD_COOKIE`, and a zero verifier with a non-zero cookie is accepted | MUST | RFC 21 §7.2, §12 (N8) | T4.11 |
+| R24 | The cookie verifier is a constant of the share; a verifier other than the share's is `NFS3ERR_BAD_COOKIE` on a non-zero cookie, and ignored on cookie 0; a zero verifier with a non-zero cookie is accepted | MUST | RFC 21 §7.2, §12 (N8) | T4.11 |
 | R25 | `READDIR` is `Entries`, and `READDIRPLUS` `EntriesPlus` | MUST | RFC 21 §11.3 (Listings), Appendix D | T4.11 |
 | R26 | §13's "§7.2 cookies *(1 node)*": with the share's hash key fixed so two names collide, a listing whose count ends a page between them ends before the pair, and the next page holds both | test row | RFC 21 §13 | T4.11 |
 
@@ -915,7 +915,8 @@ test/suites.yaml               T4.5  ops/v3 in unit/adapter-allocs
 - **Acceptance criteria:**
   - A 10^4-entry directory listed page by page returns each entry once, every cookie's top bit
     clear, each `fileid` its file's `Number`, and the same verifier on every page.
-  - A verifier from another share is `NFS3ERR_BAD_COOKIE`; a zero verifier with a cookie resumes.
+  - A verifier from another share is `NFS3ERR_BAD_COOKIE` on a non-zero cookie, and ignored on
+    cookie 0; a zero verifier with a cookie resumes.
   - A count smaller than the first chain is `NFS3ERR_TOOSMALL`.
 - **Tests:** `Fit` as a pure function over pages whose entries share a cursor, at every budget
   from one byte to the whole page (catches a cut inside a chain, R23, R11); at `nfsharness` on

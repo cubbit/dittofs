@@ -875,6 +875,18 @@ func (s *Seam) StaleReads(name string) {
 	}
 }
 
+// FreshReads undoes StaleReads for the file name: its reads serve what the file
+// holds again, as the page cache of a file a crash or a restart gave back
+// would.
+func (s *Seam) FreshReads(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if n, ok := s.names[name]; ok {
+		n.stale = false
+	}
+}
+
 // DurableBytes returns the running total of write bytes the file's successful
 // Syncs have made durable, and 0 for a name the seam does not hold. A change
 // a failed Sync covered never counts: no later Sync makes it durable, so a

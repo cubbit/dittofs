@@ -74,6 +74,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"nothing-saved":    {errNoSavedFH, false},
 		"empty-name":       {errEmptyName, false},
 		"dot-name":         {errDotName, false},
+		"expired":          {core.ErrExpired, false},
 	}
 	ops := map[string]struct {
 		code uint32

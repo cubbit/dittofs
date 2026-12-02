@@ -168,3 +168,23 @@ func TestMarkKeepsAKnownFile(t *testing.T) {
 		t.Errorf("File after a mark carrying none = %v, want %v kept", got, file)
 	}
 }
+
+// TestAReFailedVerifiedRecordIsSuspectAgain holds that a read failing after
+// the record read puts it back in the suspect count: the gate stood
+// throughout, but the segment holds a record no read returned again.
+func TestAReFailedVerifiedRecordIsSuspectAgain(t *testing.T) {
+	s := New(kit.NewStopwatchClock())
+	ref := Ref{SegmentRange: core.SegmentRange{Segment: 7, Off: 0, Len: 10}, Kind: Content}
+	s.mark(ref)
+	s.Verify(ref)
+	if got := s.SuspectSegments(); got != 0 {
+		t.Fatalf("SuspectSegments after the verifying read = %d, want 0", got)
+	}
+	s.mark(ref)
+	if got := s.SuspectSegments(); got != 1 {
+		t.Errorf("SuspectSegments after the read failed again = %d, want 1", got)
+	}
+	if !s.Suspect(7) || !s.Holds(7) || !s.Unread(ref) {
+		t.Errorf("the re-failed record is suspect %v holds %v unread %v, want all true", s.Suspect(7), s.Holds(7), s.Unread(ref))
+	}
+}

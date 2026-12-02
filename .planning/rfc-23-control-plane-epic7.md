@@ -435,9 +435,10 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
     node hands its API its settings table (#5472), a store's and a namespace's delete are applied
     here. Since it hands its API its sealer (#5456) and the per-key write role is built (#5478),
     the keytab's `PUT` and `DELETE` are applied here too, so T7.6 no longer carries them. A
-    setting's write and delete at every scope, an adapter's write, a store's create, a namespace's
-    create and a store credential's delete are still refused `unknown_key`, the node's table
-    holding no section that reads their keys, and wait with T7.5; a store's first credential waits
+    setting's write and delete at a share's scope are still refused `unknown_key`, the node's
+    table holding no section there, and wait with T7.5 (the other scopes', an adapter's write, a
+    store's create and a namespace's create are applied since, T7.5's list below); a store
+    credential's delete waits on `400` `required`; a store's first credential waits
     on the store's capability check; `:cancel`'s waits on the first
     cancellable operation kind (§6.1 of the plan). Each waits in `sweepApplied` as a write that
     must still answer its current refusal, so it fails the day the route succeeds. The directory's
@@ -477,17 +478,20 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
     port equal to that NFS port, at the node's scope and at the installation's, `400` `invalid`
     naming the key, an undeclared adapter key `unknown_key` and a key the node may not override
     `wrong_scope`, none committing. E6's `share mount` row writes the SMB port with `adapter set`
-    rather than through the store. The sections still missing are the remote store's `remote.*`
-    (RFC 4's section, RFC 13's Appendix B), the namespace's, and every section at a namespace's, a
-    store's or a share's scope (the sweep's `gc.schedule` is RFC 9's). Until they are, `store
-    create`, `store update`, a store credential's delete, `namespace create` and a setting's write
-    and delete at those scopes still answer `400` `unknown_key`, and wait in `sweepApplied` as
-    before; a store's first credential still waits on the capability check. E6's refusal rows for
-    them stay, and D3's seeding through the store stays in the fixture and in T7.3's rows, with its
-    `decision:` marker naming the missing sections. dt's fixture enables no adapter through the
+    rather than through the store. The remote store's `remote.*` and the namespace's sections
+    (RFC 4's, RFC 13's Appendix B) are declared in `newTable` since, ahead of the RFC 8 plan's
+    T21.1, read at use with the store's credential read by no secrets pass: `store
+    create`, `store update`, `namespace create` and a setting's write and delete at a store's and
+    a namespace's scope are applied in `sweepApplied`. Still missing is every section at a share's
+    scope (the sweep's `gc.schedule` is RFC 9's), so a setting's write and delete there still
+    answer `400` `unknown_key` and wait; a store credential's delete waits on `400` `required`,
+    the section requiring it, and a store's first credential on the capability check. E6's refusal rows for
+    the store's and the namespace's writes are flipped to success, and D3's seeding through the
+    store stays in the fixture and in T7.3's rows. dt's fixture enables no adapter through the
     API yet, so its NFS and SMB cells stay refused (`fixture.Unserved`); that is the harness's
     work, not a row. So this subtask's acceptance criterion "no fixture or row seeds through the
-    store" is not met; it is met when those sections land, and the issue stays open until then.
+    store" is not met; it is met when a section at a share's scope lands and the fixtures create their stores and
+    namespaces through the API, and the issue stays open until then.
   - R17, R18 and R21 run through the API over sections the test declares (`node.DeclareSections`)
     in place of the components that will declare them: a live level per share, a node's
     restart-class key, and a remote store's live and bound keys. R18's node-scoped live key is the
