@@ -248,7 +248,7 @@ func TestWrapCountStopsAtTwoToTheThirtyTwo(t *testing.T) {
 	p, records, _ := newProvider(t, rnd)
 	ctx := context.Background()
 
-	if ok, err := records.RaiseWrapCount(ctx, p.kf.masterKeyID[:], 1<<32-2, 1<<32); !ok || err != nil {
+	if ok, err := records.RaiseWrapCount(ctx, p.kf.masterKeyFP[:], 1<<32-2, 1<<32); !ok || err != nil {
 		t.Fatalf("raise the count to 2³² − 2 = %v, %v; want true, nil", ok, err)
 	}
 
@@ -413,4 +413,42 @@ func FuzzStoredWrap(f *testing.F) {
 			t.Fatalf("parse then encode of %x gave %x", b, again)
 		}
 	})
+}
+
+// The wrap count belongs to the master key's bytes, whatever ID a key file
+// records: key creation under either of two files holding one key adds to one
+// count, and either is refused once that count is spent.
+func TestWrapCountFollowsTheKeyBytes(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	path, id, master := keyFile(t)
+	otherID := uuid.NewString()
+	records := keystest.NewRecords()
+	var providers []*Provider
+	for _, f := range []struct{ path, id string }{{path, id}, {relabel(t, path, otherID), otherID}} {
+		mk, err := parseMasterKeyID(f.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		escrow := Escrow{MasterKeyID: f.id, Fingerprint: fingerprint(master), Proof: escrowProof(master, mk, passphrase)}
+		p := newOver(t, Config{KeyFile: f.path, Passphrase: passphrase, Escrowed: []Escrow{escrow}}, records)
+		if err := p.CreateKeys(ctx, entity.NewNamespaceID(), true); err != nil {
+			t.Fatalf("CreateKeys under the key file recording ID %s: %v", f.id, err)
+		}
+		providers = append(providers, p)
+	}
+
+	fp := fingerprint(master)
+	if got, want := wrapCount(t, records, fp[:]), uint64(2*len(encryptingKinds)); got != want {
+		t.Errorf("wrap count of the key after one creation under each key file = %d, want %d", got, want)
+	}
+	if ok, err := records.RaiseWrapCount(ctx, fp[:], 1<<32-uint64(2*len(encryptingKinds)), 1<<32); !ok || err != nil {
+		t.Fatalf("spend the rest of the key's count = %v, %v; want true, nil", ok, err)
+	}
+	for i, p := range providers {
+		if err := p.CreateKeys(ctx, entity.NewNamespaceID(), true); !errors.Is(err, keys.ErrWrapLimit) {
+			t.Errorf("CreateKeys under key file %d once the key's count is spent = %v, want keys.ErrWrapLimit", i, err)
+		}
+	}
 }

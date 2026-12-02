@@ -145,7 +145,7 @@ func TestSalvageWrapCountsAndWritesNoRecord(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	if ok, err := records.RaiseWrapCount(ctx, p.kf.masterKeyID[:], 1<<32-2, 1<<32); !ok || err != nil {
+	if ok, err := records.RaiseWrapCount(ctx, p.kf.masterKeyFP[:], 1<<32-2, 1<<32); !ok || err != nil {
 		t.Fatalf("raise the count to 2³² − 2 = %v, %v; want true, nil", ok, err)
 	}
 

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -393,7 +394,20 @@ func TestConcurrentCurrentAndGet(t *testing.T) {
 }
 
 // encodings are the forms a secret could be formatted into a message in.
-func encodings(secret []byte) map[string]string {
+func encodings(t testing.TB, secret []byte) map[string]string {
+	t.Helper()
+	q := strconv.Quote(string(secret))
+	qq := strconv.Quote(q[1 : len(q)-1])
+	// slog's JSONHandler escapes otherwise than encoding/json (no HTML
+	// escapes, \b and \f as \u0008 and \u000c), so the needle is its own.
+	var jb bytes.Buffer
+	slog.New(slog.NewJSONHandler(&jb, nil)).Info("", "k", string(secret))
+	out := strings.TrimSpace(jb.String())
+	i := strings.Index(out, `"k":"`)
+	if i < 0 || !strings.HasSuffix(out, `"}`) {
+		t.Fatalf("slog's JSONHandler wrote no k attribute last: %s", out)
+	}
+	j := out[i+len(`"k":"`) : len(out)-len(`"}`)]
 	return map[string]string{
 		"raw":               string(secret),
 		"hex":               hex.EncodeToString(secret),
@@ -404,23 +418,29 @@ func encodings(secret []byte) map[string]string {
 		"unpadded URL b64":  base64.RawURLEncoding.EncodeToString(secret),
 		"Go byte slice %v":  fmt.Sprintf("%v", secret),
 		"Go byte slice %#v": fmt.Sprintf("%#v", secret),
+		// slog's TextHandler quotes a value or message holding bytes it
+		// cannot print, so the secret shows in it escaped, between other
+		// text's quotes.
+		"quoted":       q[1 : len(q)-1],
+		"quoted twice": qq[1 : len(qq)-1],
+		"JSON-escaped": j,
 	}
 }
 
 // countedIDs passes every call through to the view beneath it and keeps the
-// master key IDs whose wrap counts were raised, the one value of the view a
-// test cannot read back.
+// master key fingerprints whose wrap counts were raised, the one value of the
+// view a test cannot read back.
 type countedIDs struct {
 	*faultyLoad
 	mu  sync.Mutex
 	ids [][]byte
 }
 
-func (c *countedIDs) RaiseWrapCount(ctx context.Context, masterKeyID []byte, n, limit uint64) (bool, error) {
+func (c *countedIDs) RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error) {
 	c.mu.Lock()
-	c.ids = append(c.ids, bytes.Clone(masterKeyID))
+	c.ids = append(c.ids, bytes.Clone(masterKeyFP))
 	c.mu.Unlock()
-	return c.faultyLoad.RaiseWrapCount(ctx, masterKeyID, n, limit)
+	return c.faultyLoad.RaiseWrapCount(ctx, masterKeyFP, n, limit)
 }
 
 // A planted data key, chunking key, master key and passphrase never reach a
@@ -441,9 +461,10 @@ func TestPlantedKeyNeverLeaks(t *testing.T) {
 	}
 	dataKey, chunkingKey := plant(), plant()
 
-	var log bytes.Buffer
+	var log, jsonLog bytes.Buffer
 	records := &countedIDs{faultyLoad: &faultyLoad{Records: keystest.NewRecords()}}
-	deps := Deps{Records: records, Rand: rand.Reader, Logger: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	level := &slog.HandlerOptions{Level: slog.LevelDebug}
+	deps := Deps{Records: records, Rand: rand.Reader, Logger: slog.New(slog.NewMultiHandler(slog.NewTextHandler(&log, level), slog.NewJSONHandler(&jsonLog, level)))}
 	ctx := context.Background()
 	p, err := New(ctx, Config{KeyFile: path, Passphrase: passphrase}, deps)
 	if err != nil {
@@ -530,7 +551,7 @@ func TestPlantedKeyNeverLeaks(t *testing.T) {
 		t.Fatalf("Status = %+v, want unavailable and unknown material to search", st)
 	}
 
-	places := map[string]string{"the log": log.String(), "Status": fmt.Sprintf("%+v %#v", st, st)}
+	places := map[string]string{"the log": log.String(), "the JSON log": jsonLog.String(), "Status": fmt.Sprintf("%+v %#v", st, st)}
 	for i, err := range errs {
 		places[fmt.Sprintf("error %d", i)] = fmt.Sprintf("%v %+v %#v", err, err, err)
 	}
@@ -544,14 +565,14 @@ func TestPlantedKeyNeverLeaks(t *testing.T) {
 		}
 	}
 	if len(records.ids) == 0 {
-		t.Fatal("no wrap count was raised, want its master key IDs to search")
+		t.Fatal("no wrap count was raised, want its master key fingerprints to search")
 	}
 	for i, id := range records.ids {
-		places[fmt.Sprintf("wrap count %d's master key ID", i)] = string(id)
+		places[fmt.Sprintf("wrap count %d's master key fingerprint", i)] = string(id)
 	}
 
 	for secret, b := range map[string][]byte{"the data key": dataKey, "the chunking key": chunkingKey, "the master key": master, "the passphrase": []byte(passphrase)} {
-		for form, needle := range encodings(b) {
+		for form, needle := range encodings(t, b) {
 			for place, text := range places {
 				if strings.Contains(text, needle) {
 					t.Errorf("%s holds %s, %s", place, secret, form)
@@ -645,5 +666,59 @@ func TestStatusUnknownThenRefused(t *testing.T) {
 	st := f.p.Status()
 	if len(st.Unknown) != 0 || !slices.Equal(st.Unavailable, []keys.MaterialID{id}) {
 		t.Errorf("Status() after an unknown ID was found refused = %+v, want it in Unavailable alone", st)
+	}
+}
+
+// encodings finds a key in what slog's text and JSON handlers write for it, as
+// an attribute and formatted into a message, so the leak test's search covers
+// both handlers' escaping. A form missing from encodings fails here.
+func TestEncodingsFindAHandlersKey(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	found := func(out string, needles map[string]string) bool {
+		for _, needle := range needles {
+			if strings.Contains(out, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	handlers := map[string]func(*bytes.Buffer) slog.Handler{
+		"text": func(b *bytes.Buffer) slog.Handler { return slog.NewTextHandler(b, nil) },
+		"JSON": func(b *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(b, nil) },
+	}
+	// Bytes each handler escapes its own way: controls, HTML, a quote and
+	// invalid UTF-8.
+	secret := []byte{0x07, 'a', 0x9f, ' ', 0x00, 'b', 0xff, '"', '<', '&', '>', '\b', '\f'}
+	for name, write := range map[string]func(*slog.Logger){
+		"a []byte attribute": func(l *slog.Logger) { l.Info("m", "k", secret) },
+		"%s in a message":    func(l *slog.Logger) { l.Info(fmt.Sprintf("key %s", secret)) },
+		"%q in a message":    func(l *slog.Logger) { l.Info(fmt.Sprintf("key %q", secret)) },
+		"%q in an attribute": func(l *slog.Logger) { l.Info("m", "k", fmt.Sprintf("key %q", secret)) },
+		"a string attribute": func(l *slog.Logger) { l.Info("m", "k", string(secret)) },
+	} {
+		for h, handler := range handlers {
+			var out bytes.Buffer
+			write(slog.New(handler(&out)))
+			if !found(out.String(), encodings(t, secret)) {
+				t.Errorf("%s through the %s handler: no form of encodings found the key in %q", name, h, out.String())
+			}
+		}
+	}
+
+	// Random keys, as the leak test plants, written as a string attribute.
+	for i := range 2000 {
+		k := make([]byte, 32)
+		if _, err := rand.Read(k); err != nil {
+			t.Fatal(err)
+		}
+		needles := encodings(t, k)
+		for h, handler := range handlers {
+			var out bytes.Buffer
+			slog.New(handler(&out)).Info("m", "k", string(k))
+			if !found(out.String(), needles) {
+				t.Fatalf("random key %d through the %s handler: no form of encodings found %x in %q", i, h, k, out.String())
+			}
+		}
 	}
 }

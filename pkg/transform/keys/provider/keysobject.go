@@ -87,11 +87,11 @@ func compareRows(a, b Row) int {
 	return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID))
 }
 
-// namesExportRow reports whether o's export key ID names a current or
+// namesExportRow reports whether o's export key ID is set and names a current or
 // retiring export-key row of o, the one a reader holding only the object
 // unwraps to authenticate it.
 func namesExportRow(o keysObject) bool {
-	return slices.ContainsFunc(o.rows, func(r Row) bool {
+	return len(o.exportKeyID) > 0 && slices.ContainsFunc(o.rows, func(r Row) bool {
 		return r.Kind == kindExportKey && r.ID == string(o.exportKeyID) && (r.State == stateCurrent || r.State == stateRetiring)
 	})
 }
@@ -152,9 +152,15 @@ func encodeKeysObject(o keysObject, exportKey []byte) ([]byte, error) {
 }
 
 // decodeKeysObject reads one version of ns's keys object and verifies its keys
-// MAC under exportKey, so no sequence or row it returns is unauthenticated.
-// It refuses what parseKeysObject refuses and a keys MAC that does not verify.
-func decodeKeysObject(b []byte, ns entity.NamespaceID, exportKey []byte) (keysObject, error) {
+// MAC under exportKey, the export key whose ID is exportKeyID, so no sequence
+// or row it returns is unauthenticated. It refuses what parseKeysObject
+// refuses, a keys MAC that does not verify, and an object naming another
+// export key ID than exportKeyID.
+//
+// decision: the caller passes the ID it looked exportKey up by, never one read
+// from the object, so a version is ranked only by the key that verified it.
+// Only tests call it until the import path lands; that caller must keep this.
+func decodeKeysObject(b []byte, ns entity.NamespaceID, exportKeyID, exportKey []byte) (keysObject, error) {
 	o, records, err := parseKeysObject(b, ns)
 	if err != nil {
 		return keysObject{}, err
@@ -167,6 +173,10 @@ func decodeKeysObject(b []byte, ns entity.NamespaceID, exportKey []byte) (keysOb
 
 	if !hmac.Equal(b[len(b)-keysMACLen:], want) {
 		return keysObject{}, fmt.Errorf("%w: namespace %s: keys MAC does not verify", errKeysObjectInvalid, ns)
+	}
+
+	if !bytes.Equal(o.exportKeyID, exportKeyID) {
+		return keysObject{}, fmt.Errorf("%w: namespace %s: names export key %x, not %x, the one it was verified under", errKeysObjectInvalid, ns, o.exportKeyID, exportKeyID)
 	}
 
 	return o, nil

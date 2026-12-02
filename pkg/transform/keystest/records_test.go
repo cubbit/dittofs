@@ -169,19 +169,34 @@ func (v onePerKind) Update(ctx context.Context, ns entity.NamespaceID, fn func(u
 	return nil
 }
 
+// anyLength raises any fingerprint's count, padding a short one to 32 bytes.
+type anyLength struct{ *Records }
+
+func (v anyLength) RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error) {
+	if len(masterKeyFP) < 32 {
+		masterKeyFP = append(slices.Clip(masterKeyFP), make([]byte, 32-len(masterKeyFP))...)
+	}
+
+	return v.Records.RaiseWrapCount(ctx, masterKeyFP[:32], n, limit)
+}
+
 // raisesWhileBelow raises a count by n whenever it is below the limit, past
 // the limit included.
 type raisesWhileBelow struct{ *Records }
 
-func (v raisesWhileBelow) RaiseWrapCount(_ context.Context, masterKeyID []byte, n, limit uint64) (bool, error) {
+func (v raisesWhileBelow) RaiseWrapCount(_ context.Context, masterKeyFP []byte, n, limit uint64) (bool, error) {
+	if len(masterKeyFP) != 32 {
+		return false, fmt.Errorf("a %d-byte fingerprint", len(masterKeyFP))
+	}
+
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	if v.counts[string(masterKeyID)] >= limit {
+	if v.counts[string(masterKeyFP)] >= limit {
 		return false, nil
 	}
 
-	v.counts[string(masterKeyID)] += n
+	v.counts[string(masterKeyFP)] += n
 
 	return true, nil
 }
@@ -523,7 +538,8 @@ func TestEachBrokenViewFailsOnItsCheck(t *testing.T) {
 	}{
 		{"an Update without the conflict", func(r *Records) view { return noConflict{r} }, onView(conflicting), "want exactly one of them"},
 		{"an Update deleting a record it did not return", func(r *Records) view { return onePerKind{r} }, onView(replacing), "Load after rewriting"},
-		{"a raise past the limit", func(r *Records) view { return raisesWhileBelow{r} }, onView(wrapCount), `RaiseWrapCount("\x00m\x00", 2, 3) = true, want false`},
+		{"a raise past the limit", func(r *Records) view { return raisesWhileBelow{r} }, onView(wrapCount), `, 2, 3) = true, want false`},
+		{"a fingerprint of any length", func(r *Records) view { return anyLength{r} }, onView(wrapCount), "RaiseWrapCount of a 0-byte fingerprint = true"},
 		{"records shared across namespaces", func(r *Records) view { return oneNamespace{r} }, onView(namespacesApart), "want once each"},
 		{"a Load returning every namespace's records", func(r *Records) view { return loadsAll{r} }, onView(namespacesApart), "want only"},
 		{"any kind and state written", func(r *Records) view { return anyName{r} }, onView(refusals), "a kind RFC 5 does not name succeeded"},
