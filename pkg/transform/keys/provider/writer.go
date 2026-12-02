@@ -215,7 +215,7 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 	// A clear whose put landed but whose read-back failed starts again here:
 	// while the lock still holds its claim and the bucket its bytes, the
 	// clear succeeded, and is not refused as a bucket no longer ahead. A
-	// claim of 0 means no put has landed yet, though a claim may have
+	// claim of 0 means no put has returned success yet, though a claim may have
 	// committed: the claim refuses a lock at MaxUint64, so no claim wraps to 0.
 	if clearAhead && clr.claim != 0 {
 		done, err := p.clearLanded(ctx, ns, store, clr, wait)
