@@ -25,7 +25,8 @@ type Offer struct {
 	// Offered reads the offered bytes at file offsets, for as long as the
 	// callback runs. A read outside the offered extents fails with
 	// ErrNotOffered, and one after the callback returns with ErrOfferEnded,
-	// rather than returning other bytes. It returns no unverified byte: before
+	// rather than returning other bytes. It returns no byte it has not
+	// verified: before
 	// it returns any byte of a record it verifies the record's whole payload,
 	// and a record that does not verify fails the read with ErrCorrupt.
 	Offered io.ReaderAt

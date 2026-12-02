@@ -554,14 +554,16 @@ func (s *heldSet) markOffloaded(e core.Extent, oldest, newest core.Version) int 
 }
 
 // hasUnmarked reports whether any held piece that intersects e is unmarked
-// at a version at or below v: exactly the pieces a mark at v over e's bytes
-// could flip, since the marking turns on the bit of held pieces whose
-// version lies in its range. It visits the pieces e itself covers,
-// O(log n + k) for k pieces, never the file's others, and changes nothing.
+// at exactly v: the pieces a mark at v over e's bytes would flip, since the
+// marking turns on the bit of held pieces whose version equals the mark's —
+// pieces at other versions, older or newer, stay as they are, so they are
+// nothing a record for this mark would set. It visits the pieces e itself
+// covers, O(log n + k) for k pieces, never the file's others, and changes
+// nothing.
 func (s *heldSet) hasUnmarked(e core.Extent, v core.Version) bool {
 	found := false
 	s.visit(e, func(p Piece) bool {
-		if !p.Offloaded && p.Version.Compare(v) <= 0 {
+		if !p.Offloaded && p.Version.Compare(v) == 0 {
 			found = true
 			return false
 		}

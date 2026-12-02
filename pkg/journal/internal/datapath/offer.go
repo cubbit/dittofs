@@ -878,6 +878,16 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 			kept = append(kept, marks[i])
 		}
 	}
+	// decision: a kept mark names its whole extent, which can double-name
+	// bytes an earlier report of the same pass already recorded — a wider
+	// report over a partially marked one whose record covers the shared
+	// prefix too. The record is idempotent on recovery (the bits fold by
+	// sequence and version, not by count) and the marking flips only the
+	// bytes it would, so the cost is the one extra record per pass that
+	// widens, never a wrong bit. Overturned by a caller that widens often
+	// enough for the duplicate records to show in headroom_draws — the fix
+	// is a record naming the unmarked sub-extents the guard measures, which
+	// would cost the split it avoids today.
 	if len(kept) == 0 {
 		// Every mark the report makes would move no byte: an earlier report
 		// of this pass marked its whole range, or a removal emptied it.
@@ -1100,9 +1110,9 @@ func (p *offerPins) PinnedSegments() int {
 // placements, read through the records they name, for as long as the
 // callback runs. A read outside the offered extents fails with ErrNotOffered
 // and one after the callback returned with ErrOfferEnded, rather than
-// returning other bytes. It returns no unverified byte: before any byte of a
-// record is copied out, the record's whole payload has been read and verified
-// by this read, and a record that does not verify fails the read with
+// returning other bytes. It returns no byte it has not verified: before any
+// byte of a record is copied out, the record's whole payload has been read
+// and verified by this read, and a record that does not verify fails the read with
 // ErrCorrupt, after the corruption rule has had its word, whatever the rule
 // decided.
 type offerReader struct {
