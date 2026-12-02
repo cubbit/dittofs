@@ -879,7 +879,10 @@ to grant what an allow appended at the end would.
 
 When a file or directory is created, it copies the parent's entries that are
 marked to pass down, in the create's transaction, and takes the `Mode` the new
-list implies. A parent with no inheritable entry gives the new file no stored
+list implies. An inherited list holding no access entry, as a parent passing
+down only audit entries gives, gets the access list the create's mode implies,
+so the new file takes that mode, its umask ignored, and not one granting
+nothing. A parent with no inheritable entry gives the new file no stored
 ACL, and its `Mode` governs. The inherited list is computed from the parent's
 lists, each entry in stored order, as [RFC 8881 §6.4.3](https://www.rfc-editor.org/rfc/rfc8881.html#section-6.4.3)
 and MS-DTYP 2.5.3.4 compute it:

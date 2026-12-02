@@ -2630,7 +2630,10 @@ NFSv3 carries, and the rules after it bind both versions. Its errors are
   [RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5) keys
   it, so a parent holding only directory-inherit entries gives a new file none
   and its umask applies
-  ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). A create
+  ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). A new file
+  whose inherited list holds only audit entries gets the access list the
+  create's mode implies, the umask ignored, so `mu_mode` 0666 with `mu_umask`
+  022 gives it 0666, not a mode granting nothing. A create
   carrying `acl` or `dacl` ignores it too (below). It is settable at create
   only (Appendix B).
 - **The ACL rules RFC 19 states are RFC 8881's.** The ordered walk is
