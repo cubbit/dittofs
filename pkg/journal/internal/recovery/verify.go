@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
@@ -43,12 +44,37 @@ import (
 // the emptying) are Run's, none reachable from this call, so the diff Verify
 // draws cannot re-run them by accident. Overturned by a fold-side cache or
 // registry, which must stay out of these calls.
-func Fold(ctx context.Context, deps Deps, identity core.JournalID, segs []SegmentInfo, floor core.Version, failed []durability.Failed) (rebuilt, error) {
+//
+// decision: a fold a segment answered gone from is sound for every purpose
+// but the diff Verify draws. The rebuild's withhold set is global — a loss
+// or forget record anywhere cancels records everywhere — and reclamation
+// carries those header-only records to new places before retiring their old
+// homes, so a carry landing in a segment the fold never listed drops the
+// cancel and feeds cancelled records as held. The caller that diffs the
+// fold against a live index therefore draws no Unindexed half from a pass
+// any segment of which answered gone (Verify's own marker names the rule);
+// the open itself can never meet the race, for the attach pass is its
+// directory's only linker. Overturned by a carry that leaves its loss or
+// forget record at a place the fold's own listing still names, which the
+// gone answer never hides.
+//
+// The gone flag the fold answers tells the caller a segment of its list
+// left while the fold ran, so it can skip the diff rather than trust an
+// answer the reclamation raced.
+type FoldResult struct {
+	Rebuilt rebuilt
+
+	// Gone names whether any segment of the list answered gone while the
+	// fold ran.
+	Gone bool
+}
+
+func Fold(ctx context.Context, deps Deps, identity core.JournalID, segs []SegmentInfo, floor core.Version, failed []durability.Failed) (FoldResult, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return rebuilt{}, ctxErr
+		return FoldResult{}, ctxErr
 	}
 	if deps.FS == nil {
-		return rebuilt{}, errors.New("recovery: the fold needs the filesystem it reads")
+		return FoldResult{}, errors.New("recovery: the fold needs the filesystem it reads")
 	}
 	rd := newReader(ctx, deps.FS, deps.Clock, deps.Log)
 	defer func() { _ = rd.Close() }()
@@ -62,9 +88,14 @@ func Fold(ctx context.Context, deps Deps, identity core.JournalID, segs []Segmen
 		math.MaxInt64, 1, nil, nil, false, failed, Attached{Own: segs}, nil, nil, nil)
 	if err != nil {
 		if len(rd.unread) > 0 && !isContextErr(err) {
-			return rebuilt{}, &core.UnreadableRangesError{Ranges: rd.Unreadable()}
+			return FoldResult{}, &core.UnreadableRangesError{Ranges: rd.Unreadable()}
 		}
-		return rebuilt{}, err
+		return FoldResult{}, err
 	}
-	return out, nil
+	return FoldResult{Rebuilt: out, Gone: goneAny(out.Scans)}, nil
+}
+
+// goneAny answers whether any scan the fold built marks its segment gone.
+func goneAny(scs []segmentScan) bool {
+	return slices.ContainsFunc(scs, func(sc segmentScan) bool { return sc.Gone })
 }

@@ -127,6 +127,13 @@ func jbReopen(b *testing.B, dir string) (time.Duration, *journal.Journal) {
 // writes every size in turn: one 1 TiB journal is already an hours-long
 // write whose reopen the row times, and the manual run on the reference
 // device chooses each size the box has room for.
+//
+// decision: the rows run over the bench harness's own segment cap
+// (journaltest.SegmentCap, 256 MiB), not the fixture's 1 MiB, so their
+// figures are comparable only against other runs of the same harness, never
+// against a conformance-cell figure or a smaller-cap run; the reopen-ms of
+// two index-ways compares only at one and the same held size (the reopen's
+// work grows with the entries, not the bytes alone).
 func BenchmarkJ6_ReopenFromCatalogs(b *testing.B) {
 	sc := jbSizes(b)
 	held := jbHeld(b)
@@ -179,8 +186,13 @@ func BenchmarkJ6_ReopenByScan(b *testing.B) {
 	for i := range b.N {
 		b.StopTimer()
 		jbTornTrailers(b, dirs[i])
-		took, j := jbReopen(b, dirs[i])
+		// The reopen alone is the timed region, the flips untimed, so the
+		// row's reopen-ms compares with the catalog leg's at the same
+		// size; the demotion asserts are the open's own recovery stats,
+		// read untimed.
 		b.StartTimer()
+		took, j := jbReopen(b, dirs[i])
+		b.StopTimer()
 		st := j.Stats().Recovery
 		if st.CatalogSegments != 0 {
 			b.Fatalf("bench: %d segments read by catalog, want 0: every sealed trailer is torn", st.CatalogSegments)
@@ -190,6 +202,7 @@ func BenchmarkJ6_ReopenByScan(b *testing.B) {
 		}
 		b.ReportMetric(float64(took.Microseconds())/1e3, "reopen-ms")
 	}
+	b.StopTimer()
 }
 
 // jbTornTrailers flips the last byte of every sealed segment's trailer in

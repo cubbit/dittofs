@@ -1,6 +1,7 @@
 package datapath
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -80,9 +81,20 @@ type UnindexedRecord struct {
 // lost: a requirement over them would report every settled removal. The
 // held-content requirement is the half the disk can decide, and the half an
 // edit from outside or a lost append breaks. Overturned by recovery
-// feeding Rebuilder.Retain from the hold and unhold records — 9b's T9.17,
-// whose owner that landing names — at which point the fold derives
-// retention and requires the marker and retained halves too.
+// feeding Rebuilder.Retain from the hold and unhold records — the change
+// that has recovery derive what the snapshot holds, and whose owner that
+// landing names — at which point the fold requires the marker and
+// retained halves too.
+//
+// decision: a descriptor the cache refuses answers ErrNoDescriptor, and
+// the pass fails on it as itself, like any read the bound did not clear:
+// nothing is named, nothing dropped, the operator retries. The three
+// behaviours the refusal can meet — the walk's whole segment fails the
+// pass; a candidate's report-time read fails the pass; the fold's open of
+// the segment fails the pass — are one rule: no budget refusal turns into
+// a verdict, and none is collected as a device range. Overturned by a
+// ruling that an operator pass waits on the budget instead of failing, if
+// a run on a loaded box ever shows it starved.
 //
 // decision: a read the bound did not clear fails nothing here and names
 // nothing. A record no read could return is not a record that does not
@@ -184,11 +196,26 @@ func (c *Core) Verify(ctx context.Context) (VerifyReport, error) {
 		folded = append(folded, info)
 	}
 	if len(folded) > 0 {
-		fold, err := recovery.Fold(ctx, recovery.Deps{FS: cacheFS{c: c}, Clock: c.clock}, c.identity, folded, core.Version{}, c.dur.FailedForFold())
+		fold, err := recovery.Fold(ctx, recovery.Deps{FS: cacheFS{c: c, ctx: ctx}, Clock: c.clock}, c.identity, folded, core.Version{}, c.dur.FailedForFold())
 		if err != nil {
 			return VerifyReport{}, err
 		}
-		c.verifyUnindexed(fold.Index, &out)
+		// decision: no Unindexed half is drawn from a fold any segment of
+		// which answered gone. The fold's withhold set is global — a loss
+		// or forget record anywhere cancels records everywhere — and
+		// reclamation carries those header-only records to new places
+		// before retiring their old homes, so a carry landing in a segment
+		// the fold never listed drops the cancel and feeds cancelled
+		// records as held: a diff over such a pass reports records the
+		// index rightly lacks. The report keeps its other halves — the
+		// Unsupported and footer rows are anchored each at a place the
+		// walk read whole — and the operator's next pass over a quieter
+		// journal draws the half back. Overturned by a carry that leaves
+		// its loss or forget record at a place the fold's own listing
+		// still names, which the gone answer never hides.
+		if !fold.Gone {
+			c.verifyUnindexed(fold.Rebuilt.Index, &out)
+		}
 	}
 
 	if err := c.verifyEntries(ctx, walks, &out); err != nil {
@@ -287,32 +314,42 @@ func (c *Core) segmentSize(ctx context.Context, id core.SegmentID) (int64, error
 }
 
 // cacheFS routes the recovery fold's opens through the journal's own
-// descriptor cache: the reader the fold runs holds one handle at a time, so
-// the pass never takes a descriptor of its own beside the journal's. A
-// segment that left the set answers ErrSegmentGone from its first open,
-// which the fold's caller has already answered for by the list it hands.
+// descriptor cache: no handle the fold's file view holds keeps a
+// descriptor open, for every read takes and releases its own reference, so
+// a retirement the fold competes with waits on nothing the fold holds. A
+// segment that left the set answers ErrSegmentGone at any read, which the
+// fold reads as the gone class its caller already answers for.
 //
-// decision: the fold may open one more descriptor than the readers the
-// journal itself holds open, for the one handle the recovery reader caches
-// between its reads. That one is the same exception the journal's own
-// recovery open makes, and the budget the cache enforces is beside it.
-// Overturned by a fold whose reads go through the cache's references
-// instead of its own handles, which recovery's reader would take as its
-// own seam.
-type cacheFS struct{ c *Core }
+// decision: the fold holds one open file at a time — the recovery reader's
+// own slot handle — but takes no descriptor of the budget for it, for the
+// file view opens none: its reads draw a cache reference per call, what
+// the cache's ErrNoDescriptor answers to like any caller's. Overturned by
+// a fold whose reads keep a reference of their own, which recovery's
+// reader would take as its own seam.
+type cacheFS struct {
+	c   *Core
+	ctx context.Context
+}
 
 // Open opens name through the cache when it names a segment, and through
-// the journal's storage for anything else.
+// the journal's storage for anything else. The file view it answers holds
+// the segment's id, never a reference.
 func (s cacheFS) Open(name string) (storage.File, error) {
 	kind, id := format.ClassifyName(name)
 	if kind != format.NameSegment {
 		return s.c.fs.Open(name)
 	}
+	// The open answers by the segment's reach, so a gone or refused id
+	// fails the fold here — gone being the reclamation its caller drops,
+	// and the budget's refusal the pass's own error — never as a view a
+	// later read would serve half of. The probe's reference is released at
+	// once: the view takes its own per read.
 	ref, err := s.c.cache.Acquire(id)
 	if err != nil {
 		return nil, err
 	}
-	return cacheFile{ref: ref, name: name}, nil
+	ref.Release()
+	return cacheFile{c: s.c, ctx: s.ctx, id: id, name: name}, nil
 }
 
 // Create answers the journal's own storage: the fold creates nothing, so
@@ -331,33 +368,80 @@ func (s cacheFS) List() ([]string, error) { return s.c.fs.List() }
 // SyncDir answers the journal's own storage: the fold syncs nothing.
 func (s cacheFS) SyncDir() error { return s.c.fs.SyncDir() }
 
-// cacheFile is one held segment reference as the fold's storage.File: a
-// read-only view of the segment, whose Close releases the reference. Every
+// cacheFile is the fold's read-only view of one segment, named by its id:
+// every read takes and releases its own reference of the journal's cache,
+// so the view keeps no descriptor and a retirement never waits on it. Every
 // write-through method answers a refusal that names the caller, so a fold
-// that ever reached for one fails its own rule — the fold mutates nothing
-// — rather than the journal it reads.
+// that ever reached for one fails its own rule — the fold mutates nothing —
+// rather than the journal it reads.
 type cacheFile struct {
-	ref  segment.Ref
+	c    *Core
+	ctx  context.Context
+	id   core.SegmentID
 	name string
 }
 
 // Name answers the file's own name, as its storage would.
 func (f cacheFile) Name() string { return f.name }
 
-// ReadAt reads through the reference's descriptor.
-func (f cacheFile) ReadAt(p []byte, off int64) (int, error) { return f.ref.ReadAt(p, off) }
-
-// ReadAtDirect reads the device's own bytes, as the reference's does.
-func (f cacheFile) ReadAtDirect(p []byte, off int64) (int, error) { return f.ref.ReadAtDirect(p, off) }
-
-// Size answers the segment file's size.
-func (f cacheFile) Size() (int64, error) { return f.ref.Size() }
-
-// Close releases the reference the file was opened with.
-func (f cacheFile) Close() error {
-	f.ref.Release()
-	return nil
+// ReadAt reads the segment's bytes at off under the open's retry bound, a
+// reference for the read.
+func (f cacheFile) ReadAt(p []byte, off int64) (int, error) {
+	var (
+		n   int
+		err error
+	)
+	_, err = readretry.Do(f.ctx, f.c.clock, readretry.Attempts, func() error {
+		ref, aerr := f.c.cache.Acquire(f.id)
+		if aerr != nil {
+			return aerr
+		}
+		var rerr error
+		n, rerr = ref.ReadAt(p, off)
+		ref.Release()
+		return rerr
+	})
+	return n, err
 }
+
+// ReadAtDirect reads the device's own bytes, as the reference's does, a
+// reference for the read.
+func (f cacheFile) ReadAtDirect(p []byte, off int64) (int, error) {
+	var (
+		n   int
+		err error
+	)
+	_, err = readretry.Do(f.ctx, f.c.clock, readretry.Attempts, func() error {
+		ref, aerr := f.c.cache.Acquire(f.id)
+		if aerr != nil {
+			return aerr
+		}
+		var rerr error
+		n, rerr = ref.ReadAtDirect(p, off)
+		ref.Release()
+		return rerr
+	})
+	return n, err
+}
+
+// Size answers the segment file's size, a reference for the read.
+func (f cacheFile) Size() (int64, error) {
+	var size int64
+	_, err := readretry.Do(f.ctx, f.c.clock, readretry.Attempts, func() error {
+		ref, aerr := f.c.cache.Acquire(f.id)
+		if aerr != nil {
+			return aerr
+		}
+		var serr error
+		size, serr = ref.Size()
+		ref.Release()
+		return serr
+	})
+	return size, err
+}
+
+// Close answers nothing, for the view holds nothing to close.
+func (f cacheFile) Close() error { return nil }
 
 // WriteAt answers nothing: the fold writes nowhere.
 func (f cacheFile) WriteAt(_ []byte, _ int64) (int, error) {
@@ -427,27 +511,33 @@ func (c *Core) verifyEntries(ctx context.Context, walks map[core.SegmentID]walk,
 			if e.Kind != index.EntryHeld && e.Kind != index.EntryRetained {
 				continue
 			}
-			w, walked := walks[e.Record.Segment]
-			h, at, refused := w.record(e.Record.Offset)
-			if walked {
-				if at || refused {
-					// The walk covered the place: its own verdict over
-					// the record that sits there — the body it refused, or
-					// the columns that disagree. A candidate still claimed
-					// word for word at report time, under the file's own
-					// lock, is the disagreement the report names.
-					if (refused || !entrySupported(id, e, h)) && c.entryStillClaims(id, e) {
-						out.appendUnsupported(id, e)
-					}
-					continue
-				}
-				// The walk covered this segment but not this place: the
-				// write landed after the walk's snapshot. The report-time
-				// read below answers it like any other late write.
+			if c.unread.Suspect(e.Record.Segment) {
+				// A segment the journal holds suspect owes this pass no
+				// verdict over records no read could return: its entries
+				// stay claimed, and the report keeps quiet (the unread
+				// rule above).
+				continue
 			}
-			// The walk did not cover the place: the entry moved to a segment
-			// the pass never listed. One whole record, read now at the
-			// entry's current place, answers.
+			w, walked := walks[e.Record.Segment]
+			h, at, _ := w.record(e.Record.Offset)
+			if walked && at {
+				// The walk attached a whole record at the place — its own
+				// verdict over the record that sits there. A candidate
+				// still claimed word for word at report time, under the
+				// file's own lock, is the disagreement the report names.
+				if !entrySupported(id, e, h) && c.entryStillClaims(id, e) {
+					out.appendUnsupported(id, e)
+				}
+				continue
+			}
+			// The walk attached nothing at the place — the entry moved to
+			// a segment the pass never listed, the write landed after the
+			// segment's snapshot, or the walk refused a record whose body
+			// read torn while its pages were still landing. One whole
+			// record, read now at the entry's current place, answers: a
+			// torn mid-write record verifies and is the agreement a late
+			// write is, and a really-corrupt body fails the same read and
+			// reports honestly.
 			supported, err := c.verifyOneRecord(ctx, id, e)
 			switch {
 			case err == nil && supported:
@@ -458,13 +548,12 @@ func (c *Core) verifyEntries(ctx context.Context, walks map[core.SegmentID]walk,
 			case err != nil && segmentGone(err):
 				// The entry's segment left the set: the index that moved
 				// it is the one this report reads.
-			case err != nil && !c.holdsSuspect(e.Record.Segment):
-				return err
 			default:
-				// A read the bound did not clear over a segment the
-				// journal holds suspect names nothing — the unread rule
-				// above — and the operator retries, as the journal
-				// retries the read.
+				// A read the bound did not clear fails the pass as
+				// itself — the uncovered place is a healthy segment's, a
+				// suspect one having left the loop above, and a device
+				// that answers nothing answers no report.
+				return err
 			}
 		}
 	}
@@ -515,12 +604,6 @@ func (c *Core) verifyOneRecord(ctx context.Context, id core.FileID, e index.Entr
 		return false, nil // the payload fails its checksum: unsupported
 	}
 	return true, nil
-}
-
-// holdsSuspect reports whether the journal holds the segment suspect — its
-// rows the journal's own, read as any Segments call reads them.
-func (c *Core) holdsSuspect(id core.SegmentID) bool {
-	return c.unread.Suspect(id)
 }
 
 // walk is one segment's walk, indexed: the records the scan attached by
@@ -604,20 +687,34 @@ func (c *Core) entryStillClaims(id core.FileID, e index.Entry) bool {
 // verifyUnindexed reports every placement the fold of the segments holds
 // that the live index neither holds nor retains: each fold expectation is
 // agreeing wherever the live index covers its bytes with a held piece of
-// at least its version or a retained one, so an overwrite landing mid-pass
-// is the agreement it is, however the two indexes split the boundaries; a
-// placement whose bytes the live index covers with nothing reports as the
-// record it is. The comparison runs per expectation against the live
-// index, whose file lock serializes it with whatever raced, so a placement
-// published between the fold and this read is the agreement it holds too.
+// at least its version, a retained one, an unsettled removal marker at or
+// above it, or — for a whole file's records under a tag the journal no
+// longer serves — nothing at all, for a Forget drops them all between the
+// fold's read and this one. So an overwrite, a truncate, a punch, a delete
+// or a forget landing mid-pass is the agreement it is, however the two
+// indexes split the boundaries; a placement whose bytes the live index
+// covers with nothing reports as the record it is. The comparison runs per
+// expectation against the live index, whose file lock serializes it with
+// whatever raced, so a placement published between the fold and this read
+// is the agreement it holds too.
 func (c *Core) verifyUnindexed(folded *index.Index, out *VerifyReport) {
+	tags := make(map[core.ShareTag]bool)
+	for _, t := range c.Shares() {
+		tags[t] = true
+	}
 	for id, es := range folded.InspectAll() {
 		for _, e := range es {
 			if e.Kind != index.EntryHeld {
 				continue
 			}
-			placed, missing := c.index.Span(id, e.Extent)
-			if placedCovered(placed, missing, c.index.Retained(id), e.Version) {
+			if !tags[e.Tag] {
+				// The share that owned the fold's record is gone: a Forget
+				// dropped the records between the fold's read and this
+				// one, the agreement every call of its own is.
+				continue
+			}
+			live := c.index.FileEntries(id)
+			if coveredBy(live, e) {
 				continue
 			}
 			out.Unindexed = append(out.Unindexed, UnindexedRecord{
@@ -627,80 +724,75 @@ func (c *Core) verifyUnindexed(folded *index.Index, out *VerifyReport) {
 	}
 }
 
-// placedCovered answers whether the live index agrees with the fold over every
-// byte of the expectation: a held piece must be as new as the fold's answer
-// over the bytes it serves, and a run no held piece covers falls to the
-// retained pieces, which hold the superseded content the journal keeps
-// until its superseder's sync. An overwrite the writer landed between the
-// two passes is the agreement its newer version makes; a split boundary
-// names nothing, for the pieces the two indexes answer by cover byte by
-// byte.
-func placedCovered(placed []index.Placed, missing []core.Extent, retained []index.Retained, v core.Version) bool {
-	for _, p := range placed {
-		if p.Version.Compare(v) < 0 {
+// coveredBy answers whether the live index agrees with the fold's
+// expectation e over every byte of one placement: no held piece the live
+// index serves over those bytes may be older than the fold's answer — a
+// stale piece is the disagreement it is, whatever else covers the run —
+// and every byte must be covered by a held piece as new as the expectation,
+// a retained piece of at least its version, which keeps what a supersede
+// holds until its superseder's sync, or an unsettled removal marker at or
+// above it, which has dropped the bytes it names since the fold read them.
+// Whatever the live index holds for the file answers byte by byte, so
+// however the two indexes split the boundaries, the placement's bytes are
+// either covered or named.
+func coveredBy(live []index.Entry, e index.Entry) bool {
+	for _, l := range live {
+		if l.Kind == index.EntryHeld && l.Version.Compare(e.Version) < 0 && extentsOverlap(l.Extent, e.Extent) {
 			return false // the index serves older content over the expectation
 		}
 	}
-	for _, m := range missing {
-		if !retainedCovers(m, retained, v) {
-			return false // no held or retained piece keeps these bytes
-		}
-	}
-	return true
+	return coveredRun(e.Extent, live, e.Version)
 }
 
-// retainedCovers reports whether the retained pieces of version at least v
-// cover the run m whole, merged so overlapping pieces never count a byte
-// twice.
-func retainedCovers(m core.Extent, retained []index.Retained, v core.Version) bool {
-	var parts []core.Extent
-	for _, r := range retained {
-		if r.Version.Compare(v) < 0 {
+// coveredRun answers whether every byte of the run is covered by a live
+// held piece of at least v, a retained piece of at least v, or a marker of
+// at least v.
+func coveredRun(run core.Extent, live []index.Entry, v core.Version) bool {
+	covered := make([][2]int64, 0, len(live))
+	for _, l := range live {
+		switch l.Kind {
+		case index.EntryHeld, index.EntryRetained, index.EntryMarker:
+			if l.Version.Compare(v) < 0 {
+				continue
+			}
+		default:
 			continue
 		}
-		if o, ok := overlap(m, r.Extent); ok {
-			parts = append(parts, o)
+		if o, ok := overlapExtents(run, l.Extent); ok {
+			covered = append(covered, [2]int64{o.Off, o.Off + o.Len})
 		}
 	}
-	if len(parts) == 0 {
+	if len(covered) == 0 {
 		return false
 	}
-	slices.SortFunc(parts, func(a, b core.Extent) int { return cmpInt64(a.Off, b.Off) })
-	var cover int64
-	cur := parts[0]
-	for _, p := range parts[1:] {
-		if p.Off <= cur.Off+cur.Len {
-			if e := p.Off + p.Len; e > cur.Off+cur.Len {
-				cur.Len = e - cur.Off
-			}
+	slices.SortFunc(covered, func(a, b [2]int64) int { return cmp.Compare(a[0], b[0]) })
+	cur := covered[0]
+	for _, c := range covered[1:] {
+		if c[0] <= cur[1] {
+			cur[1] = max(cur[1], c[1])
 			continue
 		}
-		cover += cur.Len
-		cur = p
+		// A gap: the run holds bytes nothing covers.
+		return false
 	}
-	cover += cur.Len
-	return cover >= m.Len
+	return cur[0] <= run.Off && run.Off+run.Len <= cur[1]
 }
 
-// overlap answers the overlap of a and b, and whether they overlap at all.
-func overlap(a, b core.Extent) (core.Extent, bool) {
+// extentsOverlap reports whether a and b share any byte.
+func extentsOverlap(a, b core.Extent) bool {
+	_, ok := overlapExtents(a, b)
+	return ok
+}
+
+// overlapExtents answers the overlap of a and b, and whether they overlap
+// at all.
+func overlapExtents(a, b core.Extent) (core.Extent, bool) {
 	start := max(a.Off, b.Off)
 	end := min(a.Off+a.Len, b.Off+b.Len)
 	if end <= start {
 		return core.Extent{}, false
 	}
 	return core.Extent{Off: start, Len: end - start}, true
-}
-
-// cmpInt64 orders two numbers, for the sort above's reader.
-func cmpInt64(a, b int64) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	}
-	return 0
 }
 
 // verifyFooter reads one sealed segment's footer through the descriptor cache
@@ -735,9 +827,9 @@ func (c *Core) verifyFooter(ctx context.Context, id core.SegmentID, out *VerifyR
 
 // wasDecode reports whether the error is the format's own word for bytes
 // that came back wrong, rather than for a read that did not answer: a
-// segment-header or record-header decode's damages, the foreign and the
-// unknown-version refusals.
+// segment-header decode's damages, the foreign and the unknown-version
+// refusals.
 func wasDecode(err error) bool {
 	return errors.Is(err, format.ErrDamaged) || errors.Is(err, format.ErrForeign) ||
-		errors.Is(err, format.ErrUnknownVersion) || errors.Is(err, format.ErrNoFooter)
+		errors.Is(err, format.ErrUnknownVersion)
 }

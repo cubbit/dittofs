@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
 	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
@@ -191,6 +192,16 @@ func (r *reader) readAt(name string, buf []byte, off int64, collect bool) (n int
 	// holes it would have to serve — and no byte of it is classed,
 	// truncated or reported as lost. Withdrawn when an unread record can
 	// be held instead of refused.
+	if errors.Is(err, segment.ErrNoDescriptor) {
+		// A refused descriptor is the caller's own budget, not the
+		// device's answer: no byte failed to read, and a range collected
+		// here would name a device fault the seam never made. The caller
+		// that reads through the cache under a tight budget answers the
+		// refusal itself (Verify's doc names the three behaviours it
+		// may take); the open never meets one, for its readers are the
+		// only holders of the budget while it runs.
+		return n, err
+	}
 	r.warnUnreadable(name, err)
 	if !collect {
 		// A body read the caller holds as an unread record names no range

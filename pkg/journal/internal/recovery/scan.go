@@ -696,7 +696,13 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 				// The segment left the set under the fold: no facts of it
 				// exist anywhere a later phase reads, so its answer is a
 				// gone scan, never the open's refusal of a file that is
-				// nobody's to read.
+				// nobody's to read. The reads the failing scans made
+				// collected nothing — a gone file is no unreadable range,
+				// and a range naming a retired segment would answer a
+				// later error path with an id nothing holds — so the
+				// reader's collections of the attempt are dropped with it.
+				srd.unread = nil
+				srd.held = nil
 				scans[i], errs[i] = segmentScan{ID: own[i].ID, Gone: true}, nil
 			}
 			if errs[i] != nil {
