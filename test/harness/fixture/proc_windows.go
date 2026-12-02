@@ -9,3 +9,7 @@ func ownGroup(*exec.Cmd) {}
 func stopGroup(cmd *exec.Cmd, _ bool) {
 	_ = cmd.Process.Kill()
 }
+
+// sameDevice reports whether a and b are on one device, which is not read
+// on this platform: false.
+func sameDevice(_, _ string) bool { return false }
