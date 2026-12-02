@@ -147,11 +147,13 @@ func runMarksRaise(ctx context.Context, _ Deps, _ *reader, st *State, _ core.Jou
 					// disk names — the segment is one no successor names,
 					// so nothing holds its boundaries — and the mark is the
 					// caller's durable record of the sync: the range is
-					// counted, raised for and owed its reconcile, while
-					// the open still refuses over the loss itself, the
-					// refusal the engine reads to freeze the device until
-					// the recording side composes and withdraws it.
-					countRange(&st.Tails, nil, s, r.Off, r.End)
+					// counted into the refused answer's figures, owed its
+					// reconcile, while the open still refuses over the loss
+					// itself — the refusal the engine reads to freeze the
+					// device until the recording side composes and
+					// withdraws it, and the raise comes with the open that
+					// lands the record, never the one that refuses.
+					countRange(&st.Tails, st.Kinds.Ranges, s, r.Off, r.End)
 					return refuseMarkedRange(s, r)
 				}
 			}
@@ -292,11 +294,13 @@ func runMarksLostTail(ctx context.Context, _ Deps, _ *reader, st *State, _ core.
 			continue // a copy of the sync's record verifies, or the re-append carries one
 		}
 		// The lost tail is the mark's own range: from the end of the
-		// segment's last verifying record to the mark's Offset, counted and
-		// raised for in the answer the refused open carries, while the open
-		// itself still refuses over the loss — the recording side's
-		// compose withdraws the refusal and keeps the count.
-		countRange(&st.Tails, nil, core.SegmentID(m.Segment), end, m.Offset)
+		// segment's last verifying record to the mark's Offset, counted
+		// into the answer the refused open carries, while the open itself
+		// still refuses over the loss — the recording side's compose
+		// withdraws the refusal and keeps the count, and the raise comes
+		// with the open that lands the reconcile record, never the one
+		// that refuses.
+		countRange(&st.Tails, st.Kinds.Ranges, core.SegmentID(m.Segment), end, m.Offset)
 		return refuseLostTail(m)
 	}
 	return nil

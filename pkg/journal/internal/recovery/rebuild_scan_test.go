@@ -454,7 +454,6 @@ func TestRunRebuildFailsOnAVerifyingReconcileRecord(t *testing.T) {
 		want error  // the sentinel the open's error must wrap
 	}{
 		{"kind 17", func(core.SegmentID) raw.Record { return rec(17, nil) }, "segment 4", core.ErrUnknownFormat},
-		{"kind 17", func(core.SegmentID) raw.Record { return rec(17, nil) }, "segment 4", core.ErrUnknownFormat},
 		{"kind 128", func(core.SegmentID) raw.Record { return rec(128, nil) }, "segment 4", core.ErrUnknownFormat},
 		{"epoch 1", func(core.SegmentID) raw.Record {
 			return rec(3, func(r *raw.Record) { r.Version = raw.Version{Epoch: 1, Counter: 200} })

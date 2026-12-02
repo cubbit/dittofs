@@ -422,16 +422,16 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			// retired segment's row keeps the retired flag the count survives
 			// on.
 			c.Durability().DamagedAtOpen(st.Tails.Damaged)
-			if err := recovery.OpenLosses(ctx, &st, c.Durability(), s.HeadroomRecords, func(n int) error {
-				return c.WaitRecordSpares(ctx, n)
-			}); err != nil {
-				return err
-			}
-			// The reconcile record, appended and durable before the open
-			// retires a segment or empties one it ended — the emptying below
-			// is the open's first retirement — with the open's counted ranges
-			// raising the loss generation once each and the record keeping
-			// the debt they owe on disk.
+			// The reconcile record first, before the loss records and before
+			// any retirement: the open that found a range that names no
+			// record appends it "before it appends its loss records, retires
+			// a segment or empties one it ended" (RFC 28 section 3.3), for
+			// the evidence of a range does not outlive the loss records'
+			// rolls, the retirements or the emptying, and only the record
+			// keeps the debt a later open reads. The counted ranges raise
+			// the generation once each inside the append, before anything is
+			// written.
+			borrowed := false
 			if err := recovery.AppendReconcile(ctx, &st, recovery.ReconcileAppend{
 				Set: c.Set(),
 				FS:  cfg.Storage,
@@ -440,10 +440,34 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 						c.Durability().RaiseCounted(n)
 					}
 				},
-				Identity:  ff.Identity,
-				NextSeq:   c.NextSeq,
-				TakeSpare: c.TakeReconcileSpare,
-				Register:  c.Liveness().Register,
+				Identity: ff.Identity,
+				NextSeq:  c.NextSeq,
+				TakeSpare: func(ctx context.Context) (core.SegmentID, error) {
+					id, took, err := c.TakeReconcileSpare(ctx)
+					borrowed = borrowed || took
+					return id, err
+				},
+				Register: c.Liveness().Register,
+			}); err != nil {
+				return err
+			}
+			// A headroom spare the reconcile record took is remade before
+			// the open serves — the capacity rules' own clause — waiting on
+			// the headroom class alone, never the pool's whole goal: the
+			// fallback exists for a full device, and the goal's answer
+			// there would fail every such open. Where the space cannot
+			// make the spare up, the wait's refusal answers the open, the
+			// record already durable and the retirement paths left to
+			// retry the remake the gauge counts short.
+			if borrowed {
+				if err := c.WaitHeadroomSpares(ctx); err != nil {
+					return err
+				}
+			}
+			// The open's own loss records, appended and synced after the
+			// reconcile record and before the open retires anything.
+			if err := recovery.OpenLosses(ctx, &st, c.Durability(), s.HeadroomRecords, func(n int) error {
+				return c.WaitRecordSpares(ctx, n)
 			}); err != nil {
 				return err
 			}

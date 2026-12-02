@@ -2614,9 +2614,12 @@ func TestPoolTakeReconcileFallsBackToTheHeadroom(t *testing.T) {
 
 	// The class's own spare first: the take answers it and no headroom is
 	// borrowed.
-	id, err := p.TakeReconcile()
+	id, borrowed, err := p.TakeReconcile()
 	if err != nil {
 		t.Fatalf("the reconcile draw over a full pool: %v", err)
+	}
+	if borrowed {
+		t.Fatalf("drawing the reconcile spare's own id took the headroom fallback")
 	}
 	if got := p.Counters().HeadroomSparesShort; got != 0 {
 		t.Fatalf("drawing the reconcile spare's own id borrowed the headroom: HeadroomShort = %d, want 0", got)
@@ -2625,14 +2628,17 @@ func TestPoolTakeReconcileFallsBackToTheHeadroom(t *testing.T) {
 		t.Fatalf("the taken spare %d never entered the ledger: %v", id, err)
 	}
 
-	// The class holds nothing now: the headroom's spare backs it, and the
-	// borrow counts in HeadroomShort until the pool refills.
-	second, err := p.TakeReconcile()
+	// The class holds nothing now: the headroom's spare backs it, the borrow
+	// answers true, and it counts in HeadroomShort until the pool refills.
+	second, borrowedAgain, err := p.TakeReconcile()
 	if err != nil {
 		t.Fatalf("the reconcile draw with its class empty: %v", err)
 	}
 	if second == id {
 		t.Fatalf("the fallback drew the same id twice")
+	}
+	if !borrowedAgain {
+		t.Fatalf("the fallback take does not answer its headroom borrow")
 	}
 	if got := p.Counters().HeadroomSparesShort; got < 1 {
 		t.Fatalf("the headroom fallback borrowed nothing: HeadroomShort = %d, want at least 1", got)
@@ -2640,6 +2646,11 @@ func TestPoolTakeReconcileFallsBackToTheHeadroom(t *testing.T) {
 	awaitCounters(t, "the reconcile spare remade", p, func(c segment.PoolCounters) bool {
 		return c.ReconcileBytes == segCap
 	})
+	// The remake the borrow owes, served as the pool's own wait: the
+	// headroom class holds its spare again before the wait answers.
+	if err := p.WaitHeadroomSpares(context.Background()); err != nil {
+		t.Fatalf("the headroom remake's own wait: %v", err)
+	}
 }
 
 // TestPoolAWaitReadsTheHeadroomTheHoldsFill: the wait answers by the same
@@ -3043,4 +3054,32 @@ func TestPoolHoldOnFullDevice(t *testing.T) {
 			t.Fatalf("a hold over a ready spare on a full device: %v, want it served", err)
 		}
 	})
+}
+
+// TestTargetsAdoptReconcileFirst holds the re-adoption order's own count:
+// the reconcile class takes the first spare, for a directory short of
+// spares gives the next open the spare it needs for damage before the
+// classes its running needs (RFC 28 section 3.1), and the one class with
+// a fallback — the headroom the record borrows from — is the count it
+// comes behind.
+func TestTargetsAdoptReconcileFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		targets segment.Targets
+		n       int
+		want    []segment.Class
+	}{
+		{"one spare", segment.Targets{Reconcile: 1, Reserve: 1, Headroom: 2, Content: 2}, 1,
+			[]segment.Class{segment.Reconcile}},
+		{"short of every target", segment.Targets{Reconcile: 1, Reserve: 1, Headroom: 2, Content: 2}, 3,
+			[]segment.Class{segment.Reconcile, segment.Reserve, segment.Headroom}},
+		{"every target filled", segment.Targets{Reconcile: 1, Reserve: 1, Headroom: 1, Content: 1}, 5,
+			[]segment.Class{segment.Reconcile, segment.Reserve, segment.Headroom, segment.Content, segment.Content}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.targets.AdoptClasses(tc.n); !slices.Equal(got, tc.want) {
+				t.Fatalf("AdoptClasses(%d) = %v, want %v: the reconcile class counts first, then the reserve, the headroom and the content", tc.n, got, tc.want)
+			}
+		})
+	}
 }

@@ -53,13 +53,14 @@ type ReconcileAppend struct {
 // beside the open's loss records: the emptying below it is the first thing
 // that retires.
 //
-// The one-append rule: the record is appended only where no unsettled one is
-// on disk — one no settling reconciled record naming no range, with a higher
-// sequence number, follows, exactly the state the kinds pass folds into Owed —
-// so repeated opens, every retry of a journal whose engine has not run the
-// reconcile and every reopen after a crash before the settle, owe the same
-// debt one record each. An open that counted nothing keeps the debt it read
-// the same way: the record stands until the settle whatever later opens find.
+// The one-append rule, in the RFC's own wording: the record is appended
+// "unless an unsettled one is on disk that no per-range reconciled record
+// follows, which keeps the same debt" — the state the kinds pass folds
+// into DebtKept. Where a per-range reconciled did follow the unsettled
+// record, its counted ranges are covered, so a new range this open found
+// owes a record of its own; and where every record on disk is settled,
+// this open's own range writes one. An open that counted nothing appends
+// nothing: the record stands until the settle whatever later opens find.
 //
 // The spare is taken into the set, written with the record's bytes and sealed
 // at once: the marker alone, no footer, the early seal that returns all but
@@ -86,7 +87,7 @@ func AppendReconcile(ctx context.Context, st *State, ra ReconcileAppend) error {
 	// debt this open's own ranges stand in, and a second record would spend
 	// a spare every retry would spend again. An open that counted nothing
 	// owes no record of its own either way.
-	if st.Kinds.Owed || len(st.Tails.Ranges) == 0 {
+	if st.Kinds.DebtKept || len(st.Tails.Ranges) == 0 {
 		return nil
 	}
 	if ra.NextSeq == nil || ra.TakeSpare == nil {
@@ -163,6 +164,7 @@ func AppendReconcile(ctx context.Context, st *State, ra ReconcileAppend) error {
 	// settles: the figures the opened journal serves read the state, which
 	// the append reaches after the recovery's own pass folded it.
 	st.Kinds.Owed = true
+	st.Kinds.DebtKept = true
 	return nil
 }
 

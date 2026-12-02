@@ -173,9 +173,8 @@ func unverifiedSet(att Attached) map[core.SegmentID]bool {
 // names no record — the corruption a seal, a successor or a sync proved
 // whole whose catalog does not verify — into the answer the open reports,
 // raises for and owes its reconcile, save one a reconciled record on disk
-// names with exactly the same bounds.
-//
-// # The classing no longer fails the open when a range
+// names with exactly the same bounds. The classing no longer fails the
+// open when a range does: the open counts it and proceeds.
 //
 // An unnamed unverified-header segment in which no record header verifies
 // anywhere and no seal marker does is a spare: it takes no fate or damage
@@ -342,7 +341,8 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				// sit in it, counted once with a refused run of the same
 				// bounds: an empty end — the records reach the file's end —
 				// adds nothing where the range arms above already counted
-				// the segment's refused run, and counts its own empty
+				// the segment's refused run, this open or an earlier one's
+				// recorded per-range counts alike, and counts its own empty
 				// bounds only where nothing else did, the vanished file a
 				// truncation cut to nothing stands for. A record the cut
 				// left a header of is named by that header and still gets
@@ -350,7 +350,15 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				// that verified are the gone ones the successor's seal
 				// once covered, and no header inside the truncation can
 				// bound what they held.
-				if start < sc.Size || !rangeIn(out.Ranges, id) {
+				//
+				// decision: an empty end beside a counted range of the
+				// same segment folds into the range, never standing as a
+				// range of its own, for the end's zero bytes bracket the
+				// run the count already spans — the reading of "counted
+				// once with a refused run of the same bounds" the tiling
+				// takes. Overturned by a damage shape whose empty end and
+				// refused run must report apart.
+				if start < sc.Size || (!rangeIn(out.Ranges, id) && !rangeIn(counted, id)) {
 					countRange(&out, counted, id, start, sc.Size)
 				}
 			}
@@ -509,6 +517,10 @@ func unsealByProof(tl *tails, fate *segmentFate, sc *segmentScan, unverified map
 	fate.Offset = tailAt
 }
 
+// sweepWindow is the bytes one refill of the range sweep's window reads, the
+// same figure the format's own scan window takes.
+const sweepWindow = 1 << 20
+
 // sweepRangeHeaders reads the byte range [start, end) of segment sc at every
 // record slot and hands back every record header that verifies there: a
 // header the walk stepped over — its record overruns the file, the shape a
@@ -524,20 +536,42 @@ func sweepRangeHeaders(rd *reader, identity core.JournalID, sc segmentScan, star
 		start = format.SegmentHeaderSize
 	}
 	start = (start + 7) &^ 7
+	if start >= end {
+		return nil, nil // an empty run: no slot to examine
+	}
 	var drops []droppedRecord
-	b := make([]byte, format.RecordHeaderSize)
+	// The window read: one page-read spans the sweep's slots, refilled as it
+	// advances — the same shape scanSegment's window takes — so a refused
+	// run a whole segment wide costs one read per window rather than one per
+	// 8-byte slot. The bytes the window holds beyond the run's end are read,
+	// never judged: the loop's bounds see them not.
+	name := format.SegmentName(sc.ID)
+	win := make([]byte, min(sweepWindow, int(end-start)))
+	// The window's anchor: the offset the current refill began at, so a
+	// slot at off decodes from win[off-base].
+	base, wEnd := start, start
 	for off := start; off+format.RecordHeaderSize <= end; off += 8 {
-		n, rerr := rd.ReadAt(format.SegmentName(sc.ID), b, off)
-		if rerr != nil && !errors.Is(rerr, io.EOF) {
-			if ranges := rd.Unreadable(); len(ranges) > 0 {
-				return nil, &core.UnreadableRangesError{Ranges: ranges}
+		if off >= wEnd {
+			// Slide the window: anchor it at the slot the sweep stands at,
+			// read what remains of the run, and decode from the front.
+			want := min(int64(len(win)), end-off)
+			if want < format.RecordHeaderSize {
+				return drops, nil
 			}
-			return nil, rerr
+			nRead, rerr := rd.ReadAt(name, win[:want], off)
+			if rerr != nil && !errors.Is(rerr, io.EOF) {
+				if ranges := rd.Unreadable(); len(ranges) > 0 {
+					return nil, &core.UnreadableRangesError{Ranges: ranges}
+				}
+				return nil, rerr
+			}
+			if nRead < format.RecordHeaderSize {
+				return drops, nil
+			}
+			base = off
+			wEnd = off + int64(nRead)
 		}
-		if n < format.RecordHeaderSize {
-			return drops, nil // the file ends inside a header slot: nothing more can verify
-		}
-		h, derr := format.DecodeRecordHeader(b, identity, sc.ID, off)
+		h, derr := format.DecodeRecordHeader(win[off-base:off-base+format.RecordHeaderSize], identity, sc.ID, off)
 		switch {
 		case derr == nil:
 		case errors.Is(derr, format.ErrDamaged), errors.Is(derr, format.ErrForeign),

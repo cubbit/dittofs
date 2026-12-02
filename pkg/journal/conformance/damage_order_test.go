@@ -203,6 +203,18 @@ func TestDamage_RefusedOpenNamesAndServesNothing(t *testing.T) {
 		if want := fmt.Sprintf("segment %d: a refused range at [%d,%d) below a mark's Through", seg, loc.Offset, journaltest.FixtureSegmentCap); !strings.Contains(err.Error(), want) {
 			t.Fatalf("the refusal is %q, want it to contain %q", err, want)
 		}
+		// The refused answer carries the counted range in its figures —
+		// the R25 half that stands while the refusal does: the range is
+		// counted before the open refuses, so the caller reads the loss
+		// off the refused open's value, the shape the engine reads to
+		// count what its frozen device lost.
+		var ro *journal.RefusedOpen
+		if !errors.As(err, &ro) {
+			t.Fatalf("the lost-tail refusal carries no figures: %v", err)
+		}
+		if !slices.ContainsFunc(ro.Ranges, func(r journal.NamedRange) bool { return r.Segment == seg && r.Start == loc.Offset }) {
+			t.Fatalf("the refused open's counted ranges = %+v, want the lost record's range of segment %d", ro.Ranges, seg)
+		}
 
 		nothingServed(t, f, writes)
 	})

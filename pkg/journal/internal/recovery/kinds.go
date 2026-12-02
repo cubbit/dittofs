@@ -174,11 +174,11 @@ type kindResults struct {
 	// report, no Stats.Recovery entry.
 	Ranges []core.NamedRange
 
-	// Reconciles holds every reconcile record the pass decoded, ascending
-	// by sequence number: the lowest among them with no settling
-	// reconciled record above it is the unsettled one that keeps the
-	// reconcile owed, and the one-append rule reads the list to say
-	// whether this open appends another.
+	// Reconciles holds one entry per distinct sequence number a reconcile
+	// record on disk carries, in the order the pass decoded them: the
+	// dedup is by sequence number, for a copy carried forward answers the
+	// same debt from a different segment. The flags below read it; the
+	// registrations read every copy.
 	Reconciles []format.RecordHeader
 
 	// ReconcileRecs holds one reclaim.Rec per attached reconcile record no
@@ -188,11 +188,19 @@ type kindResults struct {
 	// debt — repack carries it forward like any live record.
 	ReconcileRecs []reclaim.Rec
 
-	// Owed says the metadata reconcile is owed: a reconcile record on
-	// disk no settling reconciled record naming no range follows. It
-	// stands until it settles, whatever later opens find; the figures the
-	// open serves read it as the reason Recovery owes the reconcile.
+	// Owed says the metadata reconcile is owed: an unsettled reconcile
+	// record on disk. It stands until a settling record is durable,
+	// whatever later opens find; the figures the open serves read it as
+	// the reason Recovery owes the reconcile.
 	Owed bool
+
+	// DebtKept says an unsettled reconcile record stands that no per-range
+	// reconciled record follows — the state the one-append rule reads:
+	// an open that counted ranges appends no second record while one
+	// stands, for the record on disk keeps the same debt; where a
+	// per-range record did follow it, the new range the open counted
+	// owes a record of its own.
+	DebtKept bool
 }
 
 // Charge is one share tag's record bytes on one segment: the whole sizes of
@@ -449,15 +457,19 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 	// The reconcile kinds' own pass: the records' settling, by sequence
 	// number, then the counted ranges. A reconcile record is settled by a
 	// reconciled record naming no range whose sequence number is above it,
-	// and is live until then — "until then" the generations say: a later
-	// reconcile record below the settling one is settled with it, for the
-	// journal that settles a reconcile answers every debt before it, and a
-	// reconcile record above every settling one keeps the reconcile owed.
-	// Every copy of a record decodes the same here, so the pass judges
-	// each record once over the greatest seq it saw: a repack copy under
-	// a fresh sequence number never reads as a second debt of its own.
-	ks.Owed = false
+	// and is live until then; a per-range reconciled above it neither
+	// settles it nor, in the one-append rule's own wording, keeps its debt:
+	// an open appends no second record while an unsettled one stands "that
+	// no per-range reconciled record follows, which keeps the same debt",
+	// and appends one where a per-range record did follow, for the new
+	// range the open counted owes a record of its own. Every copy of a
+	// record decodes the same here, judged once over the seq it carries: a
+	// repack copy never reads as a second debt.
 	slices.SortStableFunc(dr, func(a, b decoded) int { return cmp.Compare(a.h.Seq, b.h.Seq) })
+	// copies holds every reconcile record header the scans attached, one
+	// entry per copy at the placement it verified at.
+	var settles, perRanges []core.Seq
+	var copies []format.RecordHeader
 	for _, d := range dr {
 		switch d.h.Kind {
 		case format.KindReconcile:
@@ -465,35 +477,57 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 				return ks, fmt.Errorf("%w: segment %d: the reconcile record at %d names a share or a file",
 					core.ErrCorrupt, d.h.Segment, d.h.Offset)
 			}
+			copies = append(copies, d.h)
 			if !slices.ContainsFunc(ks.Reconciles, func(r format.RecordHeader) bool { return r.Seq == d.h.Seq }) {
 				ks.Reconciles = append(ks.Reconciles, d.h)
 			}
-			if !slices.ContainsFunc(ks.ReconcileRecs, func(r reclaim.Rec) bool { return r.Seq == d.h.Seq && r.Seg == d.h.Segment }) {
-				ks.ReconcileRecs = append(ks.ReconcileRecs, reclaim.Rec{
-					Kind: format.KindReconcile,
-					Seg:  d.h.Segment,
-					Pair: index.Numbers{Seq: d.h.Seq},
-					Seq:  d.h.Seq,
-					Loc:  segment.Location{Segment: d.h.Segment, Off: d.h.Offset, Len: d.h.Size()},
-				})
-			}
-			ks.Owed = true
 		case format.KindReconciled:
 			if r := d.b.Reconciled; r.Segment != 0 || r.Start != 0 || r.End != 0 {
 				kr := core.NamedRange{Segment: r.Segment, Start: int64(r.Start), End: int64(r.End)}
 				if !slices.ContainsFunc(ks.Ranges, func(x core.NamedRange) bool { return x == kr }) {
 					ks.Ranges = append(ks.Ranges, kr)
 				}
+				perRanges = append(perRanges, d.h.Seq)
 			} else {
-				// The settling record: everything at or below the highest
-				// reconcile record so far is settled. Records above it —
-				// appended after the settle, a re-owed reconcile — keep
-				// the flag.
-				if len(ks.Reconciles) > 0 {
-					ks.Owed = false
-				}
+				settles = append(settles, d.h.Seq)
 			}
 		}
+	}
+	slices.Sort(settles)
+	slices.Sort(perRanges)
+	// The binary folds: a reconcile record is settled when any settling
+	// record's seq is above its own, and followed when any per-range
+	// reconciled's seq is.
+	settled := func(seq core.Seq) bool {
+		return slices.ContainsFunc(settles, func(s core.Seq) bool { return s > seq })
+	}
+	followed := func(seq core.Seq) bool {
+		return slices.ContainsFunc(perRanges, func(s core.Seq) bool { return s > seq })
+	}
+	for _, h := range ks.Reconciles {
+		if settled(h.Seq) {
+			continue // a settled record holds no debt and pins no segment
+		}
+		ks.Owed = true
+		if !followed(h.Seq) {
+			ks.DebtKept = true
+		}
+	}
+	// The liveness of an unsettled record, one registration per copy — a
+	// copy carried forward keeps its sequence number, and the bytes of
+	// every copy keep the segment holding them held while the debt stands,
+	// so the settle's take-away must reach each.
+	for _, h := range copies {
+		if settled(h.Seq) {
+			continue
+		}
+		ks.ReconcileRecs = append(ks.ReconcileRecs, reclaim.Rec{
+			Kind: format.KindReconcile,
+			Seg:  h.Segment,
+			Pair: index.Numbers{Seq: h.Seq},
+			Seq:  h.Seq,
+			Loc:  segment.Location{Segment: h.Segment, Off: h.Offset, Len: h.Size()},
+		})
 	}
 	slices.SortFunc(ks.Ranges, func(a, b core.NamedRange) int {
 		if a.Segment != b.Segment {

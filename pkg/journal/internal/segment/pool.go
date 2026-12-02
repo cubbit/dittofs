@@ -122,33 +122,26 @@ type Targets struct {
 // have made — and dropping or ageing one out is the orphaning no spare may
 // take. Withdraw only if re-adopted extras ever show up as a cost that
 // outweighs keeping them ready.
-//
-// decision: the re-adopted spares count into the reserve and the headroom
-// before the reconcile spare, the reverse of the refill's make order: the
-// reconcile spare is the one only an open's damage spends, and an open that
-// finds none falls back to the headroom's, where a missing reserve or
-// headroom spare has no fallback at all — so a directory short of spares
-// gives the classes the journal needs to run before the one the next
-// damage event takes. The re-adoptions ascend by id, so the reserve's low
-// ids and the reconcile's high ones keep the naming the pool's own makes
-// would answer.
 func (t Targets) AdoptClasses(n int) []Class {
 	classes := make([]Class, n)
 	i := 0
-	for ; i < n && i < t.Reserve; i++ {
+	// The reconcile spare first: a directory short of spares gives the
+	// next open the spare it needs for damage before the classes the
+	// journal needs to run (RFC 28 section 3.1's "its replacement made as
+	// soon as it is taken" runs on exactly this count), for every other
+	// class but the headroom's fallback stands without one — and the
+	// headroom the reconcile borrowed from is what the open remade below.
+	for r := 0; i < n && r < t.Reconcile; i, r = i+1, r+1 {
+		classes[i] = Reconcile
+	}
+	for v := 0; i < n && v < t.Reserve; i, v = i+1, v+1 {
 		classes[i] = Reserve
 	}
 	for h := 0; i < n && h < t.Headroom; i, h = i+1, h+1 {
 		classes[i] = Headroom
 	}
-	for c := 0; i < n && c < t.Content; i, c = i+1, c+1 {
-		classes[i] = Content
-	}
-	for r := 0; i < n && r < t.Reconcile; i, r = i+1, r+1 {
-		classes[i] = Reconcile
-	}
 	for ; i < n; i++ {
-		classes[i] = Content // past every target: the content class keeps it
+		classes[i] = Content
 	}
 	return classes
 }
@@ -625,21 +618,53 @@ func (p *Pool) TakeReserveAbove(floor core.SegmentID) (core.SegmentID, error) {
 // by damage it did not cause, and the reserve is the emptying's own draw, the
 // same open's copies below — the headroom alone is the fallback the capacity
 // rules name, whose remaking the retirement paths it gates never owe.
-func (p *Pool) TakeReconcile() (core.SegmentID, error) {
+//
+// borrowed answers whether the spare came from the headroom's fallback: the
+// open then waits for the headroom's remake before it serves, so no share
+// meets the journal a spare short — and the wait is a wait for the headroom
+// class alone, never for the pool's whole goal, for a full device this
+// fallback exists for must still open, and the whole goal's refusal is a
+// full-device answer the class may yet make up from retirement.
+func (p *Pool) TakeReconcile() (id core.SegmentID, borrowed bool, err error) {
 	defer p.Kick()
 
-	id, err := p.Take(Reconcile)
+	id, err = p.Take(Reconcile)
 	if err == nil {
-		return id, nil
+		return id, false, nil
 	}
 	id, herr := p.Take(Headroom)
 	if herr == nil {
 		// The headroom borrow: counted like the re-appends' until the
 		// refill makes the headroom spare again.
 		p.borrowed.Add(1)
-		return id, nil
+		return id, true, nil
 	}
-	return 0, herr
+	return 0, false, herr
+}
+
+// WaitHeadroomSpares blocks until the pool again holds its target of ready
+// headroom spares — the remake a borrowed reconcile spare owes — answering
+// as the pool's waits do: the spare refusal once the pool stands idle
+// short (a device whose space no refill can turn into the spare), ErrClosed
+// once it stopped, the context's error once it is done. It is the
+// class-scoped shape of the reconcile record's waiting, never the whole
+// goal's.
+func (p *Pool) WaitHeadroomSpares(ctx context.Context) error {
+	return p.wait(ctx, func() bool { return len(p.ready[Headroom])+p.incoming[Headroom]+int(p.holdTaken.Load()) < p.t.Headroom }, func() int64 {
+		return 1
+	})
+}
+
+// WaitReconcileDraw blocks until the pool holds a spare the reconcile
+// record's draw could take — one of the reconcile class, ready, or one of
+// the headroom's, its fallback — so an open that found neither at its first
+// take waits on the classes its own record draws from alone, never on the
+// whole goal, whose refusal is a full device's answer this record must not
+// take while its own spare can still be made.
+func (p *Pool) WaitReconcileDraw(ctx context.Context) error {
+	return p.wait(ctx, func() bool {
+		return len(p.ready[Reconcile]) == 0 && len(p.ready[Headroom]) == 0
+	}, func() int64 { return 1 })
 }
 
 // Hold reserves n content spares for a reservation — "the spare segments its

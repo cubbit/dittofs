@@ -10,8 +10,10 @@ package conformance
 // it and sealed early with its marker alone.
 
 import (
+	"errors"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -160,6 +162,12 @@ func TestRFC28Reconcile_TheReconcileStaysOwed(t *testing.T) {
 	if !got.Recovery.Owed {
 		t.Fatalf("Stats.Recovery.Owed is false over the open's own reconcile record")
 	}
+	// The record took the reconcile class's own spare, re-adopted first
+	// among the crash's survivors: no headroom spare was borrowed, so
+	// nothing reads short while the record stands.
+	if short := got.HeadroomSparesShort; short != 0 {
+		t.Fatalf("HeadroomSparesShort = %d over a record its own class served, want 0: no fallback was taken", short)
+	}
 
 	// A crash before any settle: the second open owes the same debt and
 	// appends no second record — the one-append rule across opens. The
@@ -180,4 +188,205 @@ func TestRFC28Reconcile_TheReconcileStaysOwed(t *testing.T) {
 	if got, want := second.LossGeneration, gen+1; got != want {
 		t.Fatalf("LossGeneration = %d after the reopen, want the %d of one re-counted range alone", got, want)
 	}
+}
+
+// TestRFC28Reconcile_AFollowedReconcileRecordAppendsItsOwn holds the one-append
+// rule's second leg: an open that finds an unsettled reconcile record a
+// per-range reconciled record follows appends a record of its own when it
+// counts a new range — the followed record's ranges are covered, so the new
+// range owes a record — while the debt itself stands, a per-range record
+// never settling the reconcile it follows.
+func TestRFC28Reconcile_AFollowedReconcileRecordAppendsItsOwn(t *testing.T) {
+	f := journaltest.New(t)
+	const size = 64 << 10
+	recs, s1 := fillSegment(t, f, 0, 0, size)
+	id := journaltest.File(0)
+	syncFiles(t, f.Share(0), id)
+	if got := entryAt(t, f, id, int64(len(recs))*size).Location.Segment; got == s1 {
+		t.Fatalf("the stack never rolled into a successor: the last record still lives in the first segment")
+	}
+	cut := len(recs) / 2
+	cutLoc := entryAt(t, f, id, recs[cut].extent.Off).Location
+
+	// The planted pair, in a sealed segment of its own that a held write
+	// keeps from any retirement: a reconcile record — the unsettled debt —
+	// followed by a per-range reconciled record whose counted bounds differ
+	// from the range the cut below makes, so the open's own range is new.
+	f.Shutdown()
+	host := newestID(t, f) + 1
+	plant := raw.SegmentHeader{Identity: f.ID(), ID: uint64(host)}.Bytes()
+	write := raw.Record{
+		Kind: 1, Seq: 88, Identity: f.ID(), Segment: uint64(host),
+		FileID: id.Bytes(), Offset: 3 << 20, Length: 32, Tag: 0,
+		Version: raw.Version{Counter: 900},
+		Write:   &raw.WriteBody{MTime: 1, Payload: make([]byte, 32)},
+	}
+	reconcile := raw.Record{
+		Kind: 15, Seq: 90, Identity: f.ID(), Segment: uint64(host),
+		FileID: [16]byte{}, Offset: 0, Length: 0, Tag: 0,
+	}
+	followed := raw.Record{
+		Kind: 16, Seq: 91, Identity: f.ID(), Segment: uint64(host),
+		FileID: [16]byte{}, Offset: 0, Length: 0, Tag: 0,
+		// Bounds no range will take: segment s0,hole-bound [0, 8) — never
+		// the cut's own, so the open's range counts as new.
+		Reconciled: &raw.ReconciledBody{Segment: uint64(host), Start: 0, End: 8},
+	}
+	var entries [][raw.CatalogEntrySize]byte
+	for _, r := range []raw.Record{write, reconcile, followed} {
+		r.RecordOffset = uint32(len(plant))
+		entries = append(entries, raw.Entry{
+			FileID: r.FileID, Offset: r.Offset, RecordOffset: r.RecordOffset,
+			Length: r.Length, Seq: r.Seq, Version: r.Version, Kind: r.Kind, Tag: r.Tag,
+		}.Bytes())
+		plant = append(plant, r.Bytes()...)
+	}
+	marker := len(plant)
+	plant = append(plant, raw.SealMarker{Identity: f.ID(), Segment: uint64(host), Offset: uint64(marker)}.Bytes()...)
+	for _, e := range entries {
+		plant = append(plant, e[:]...)
+	}
+	plant = append(plant, raw.Trailer(1, uint64(marker+raw.SealMarkerSize), entries...)...)
+	created, cerr := f.Seam.Create(segmentName(host))
+	if cerr != nil {
+		t.Fatalf("create %s for the followed pair: %v", segmentName(host), cerr)
+	}
+	if _, werr := created.WriteAt(plant, 0); werr != nil {
+		t.Fatalf("write the followed pair's segment: %v", werr)
+	}
+	if serr := errors.Join(created.Sync(), created.Close(), f.Seam.SyncDir()); serr != nil {
+		t.Fatalf("sync the followed pair's segment: %v", serr)
+	}
+
+	truncateSegment(t, f, segmentName(s1), cutLoc.Offset+raw.RecordHeaderSize+100)
+	if err := f.TryReopen(); err != nil {
+		t.Fatalf("reopen over a new range beside a followed reconcile record: %v", err)
+	}
+	f.WaitSpares()
+
+	st := f.J.Stats()
+	if !st.Recovery.Owed {
+		t.Fatalf("Stats.Recovery.Owed is false over the followed record: a per-range reconciled never settles the reconcile it follows")
+	}
+	if len(st.Recovery.Ranges) != 1 {
+		t.Fatalf("Stats.Recovery.Ranges = %+v, want the cut's new range alone counted", st.Recovery.Ranges)
+	}
+	// The open appended exactly one record of its own: the followed record
+	// keeps the debt, and the new range owes a record.
+	ours := 0
+	for _, b := range reconcileRecords(t, f) {
+		if h, ok := rawParseReconcile(t, f, b[:raw.RecordHeaderSize]); ok && h.Seq > 91 {
+			ours++
+		}
+	}
+	if ours != 1 {
+		t.Fatalf("the open appended %d reconcile records of its own beside a followed one, want the one the new range owes", ours)
+	}
+}
+
+// TestRFC28Reconcile_AFailedAppendRetiresNothing holds the failure half of
+// the record's order rule, at the open: a sync of the reconcile record the
+// device refuses fails the open with that error, and the open has retired
+// nothing — the directory's names stand as it found them, the loss records
+// it never reached and the emptying behind them never run. The next open,
+// over the same failure-free space, lands the record and serves.
+func TestRFC28Reconcile_AFailedAppendRetiresNothing(t *testing.T) {
+	f := journaltest.New(t)
+	const size = 64 << 10
+	recs, s1 := fillSegment(t, f, 0, 0, size)
+	id := journaltest.File(0)
+	syncFiles(t, f.Share(0), id)
+	if got := entryAt(t, f, id, int64(len(recs))*size).Location.Segment; got == s1 {
+		t.Fatalf("the stack never rolled into a successor: the last record still lives in the first segment")
+	}
+	cut := len(recs) / 2
+	cutLoc := entryAt(t, f, id, recs[cut].extent.Off).Location
+	// Every segment the index names holds records, data and seal alike:
+	// the spares stand outside it, and the one the re-adoptions count
+	// first — the reconcile class's — is the lowest of them, the spare
+	// whose sync the fault below refuses so the failed append retires
+	// nothing.
+	data := map[string]bool{}
+	for _, entries := range indexSnapshot(t, f) {
+		for _, e := range entries {
+			data[segmentName(e.Location.Segment)] = true
+		}
+	}
+	f.Shutdown()
+	truncateSegment(t, f, segmentName(s1), cutLoc.Offset+raw.RecordHeaderSize+100)
+
+	spare := lowestSpareName(t, f, data)
+	f.FailNext("sync", spare, 1)
+	names := listOfSegs(t, f)
+
+	if err := f.TryReopen(); err == nil {
+		t.Fatalf("the open over a device that refuses the reconcile record's sync succeeded")
+	} else if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("the open's error = %v, want the refused sync's EIO", err)
+	}
+	// Retired nothing: every name the directory held survives the failed
+	// open. It may have gained a spare — the pool's own refill, started
+	// before the failing append answered, is the failed open's collateral,
+	// harmless: a spare no record reached — and the retry re-adopts it.
+	got := listOfSegs(t, f)
+	for _, n := range names {
+		if !slices.Contains(got, n) {
+			t.Fatalf("the failed open lost the file %s: a failed append retires nothing", n)
+		}
+	}
+
+	// The retry, with the fault spent: the record lands, the reconcile is
+	// owed, and the journal serves over the counted range.
+	if err := f.TryReopen(); err != nil {
+		t.Fatalf("the retry over the same directory: %v", err)
+	}
+	f.WaitSpares()
+	if got := f.J.Stats(); !got.Recovery.Owed {
+		t.Fatalf("the retry's figures do not owe the reconcile the failed open left")
+	}
+	// The retry's own debt records nothing more: every record on disk
+	// carries the failed open's one sequence number — the leftover the
+	// failed attempt wrote and whatever copy carried it, for the
+	// unsettled record rides the emptying's carry — and no second debt
+	// was appended.
+	seqs := map[uint64]bool{}
+	for _, b := range reconcileRecords(t, f) {
+		if h, ok := rawParseReconcile(t, f, b[:raw.RecordHeaderSize]); ok {
+			seqs[h.Seq] = true
+		}
+	}
+	if len(seqs) != 1 {
+		t.Fatalf("the directory holds reconcile records of %v sequence numbers after the retry, want the failed open's one alone: no second debt appended", seqs)
+	}
+}
+
+// listOfSegs lists the directory's segment-file names, sorted.
+func listOfSegs(t *testing.T, f *journaltest.Fixture) []string {
+	t.Helper()
+	var out []string
+	for _, n := range names(t, f) {
+		if strings.HasSuffix(n, ".seg") {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// lowestSpareName answers the lowest segment-file name the directory holds
+// that data does not name: the spare the next open's re-adoptions count
+// first, which is the reconcile class's.
+func lowestSpareName(t *testing.T, f *journaltest.Fixture, data map[string]bool) string {
+	t.Helper()
+	var out []string
+	for _, n := range names(t, f) {
+		if strings.HasSuffix(n, ".seg") && !data[n] {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	if len(out) == 0 {
+		t.Fatalf("the shutdown left the directory holding no spare for the reconcile record")
+	}
+	return out[0]
 }

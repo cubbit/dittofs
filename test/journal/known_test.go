@@ -42,6 +42,7 @@ var openOwners = map[string]string{
 	"#4862": "the same-process reopen's loss record",
 	"#4863": "the open's removal markers",
 	"#5227": "the RFC 28 ruling on a footer entry its record contradicts",
+	"#7183": "the RFC 28 ruling on a seal marker a payload carries",
 }
 
 // openOwnerList names each open owner with its issue, so a failure that
@@ -87,10 +88,11 @@ var testOwner = map[string]string{
 	"TestRFC28A_AZeroSlotIsNotTheEnd":     "#3596",
 	"TestRFC28A_FooterIsNotAuthoritative": "#5227",
 	// The copied-marker row's open-counting half is green; its remaining
-	// failure — the scan stopping at a marker a payload covers — stays
-	// epic 7b's whose plan the marker's re-point owns until the format's
-	// owner rules the walk.
-	"TestRFC28C_SealMarkerCopiedIntoAPayload": "#3596",
+	// failure — the scan stopping at a genuine marker a payload carries,
+	// planted to verify at its own offset, taking every record past it
+	// with it — is filed to the RFC 28 owner as #7183 and routes there
+	// until the walk is ruled.
+	"TestRFC28C_SealMarkerCopiedIntoAPayload": "#7183",
 }
 
 // owner returns the open issue that owns e's failure, and whether any table

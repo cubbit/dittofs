@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"slices"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -34,7 +35,7 @@ func (j *Journal) Stats() Stats {
 	// more into them.
 	r := j.opened.reporting
 	s.Recovery = RecoveryStats{CatalogSegments: r.CatalogSegments, ScannedSegments: r.ScannedSegments, Duration: j.opened.took,
-		Ranges: r.Ranges, Owed: r.Owed}
+		Ranges: slices.Clone(r.Ranges), Owed: r.Owed}
 	s.RejectedSegments += r.RejectedSegments
 	s.Counters.TornTails += uint64(r.TornTails)
 	s.Counters.ScanResyncs += uint64(r.ScanResyncs)
@@ -216,8 +217,16 @@ type Stats struct {
 	// ReconcileSpares is the reconcile spare class's ready spares: the one
 	// spare only an open's reconcile record takes, its replacement made as
 	// soon as it is taken, accounted to the journal like the pool's other
-	// classes and not counted in Spares. Zero where a full device left none
-	// made, since an open then falls back to a headroom spare. Kind: gauge.
+	// classes and not counted in Spares. Zero where a full device left
+	// none made, since an open then falls back to a headroom spare.
+	//
+	// decision: the field is served though the RFC's stats table names no
+	// reconcile gauge, because the spare's accounting says the journal
+	// holds it and its fallback (a headroom borrow the gauge
+	// HeadroomSparesShort counts once served without) is a figure an
+	// operator needs beside it. Withdrawn the day the table's owner rules
+	// it out or amends it in.
+	// Kind: gauge.
 	ReconcileSpares int
 
 	// PinnedSegments is the number of segments held by running offers. Kind:

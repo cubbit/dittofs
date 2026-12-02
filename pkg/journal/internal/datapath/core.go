@@ -1297,19 +1297,31 @@ func (c *Core) WaitRecordSpares(ctx context.Context, n int) error {
 // appends is outranked by the open's.
 func (c *Core) NextSeq() (core.Seq, error) { return c.counters.NextSeq() }
 
+// WaitHeadroomSpares waits for the headroom class to hold its target of
+// ready spares again — the remake a borrowed reconcile spare owes, served
+// before the open returns so no share meets the journal a headroom spare
+// short. Its error is the pool's class-scoped word.
+func (c *Core) WaitHeadroomSpares(ctx context.Context) error {
+	return c.pool.WaitHeadroomSpares(ctx)
+}
+
 // TakeReconcileSpare draws the reconcile spare for the open's own reconcile
-// record (Pool.TakeReconcile), waiting for the pool's settle when both the
-// reconcile class and the headroom are short, so an open on a device with
-// room to make one spare draws it rather than failing: the record draws on
-// no other reserve and is never refused for want of one while a spare can be
-// made. Its error is the pool's own word for why none may be taken.
-func (c *Core) TakeReconcileSpare(ctx context.Context) (core.SegmentID, error) {
-	id, err := c.pool.TakeReconcile()
+// record (Pool.TakeReconcile) — the reconcile class first, the headroom's
+// fallback behind it — retrying the class take through the pool's settle
+// when both stand short, as TakeReserve retries its own, so an open on a
+// device with room to make one spare draws it and the whole-goal answer a
+// full device would take never fails the fallback this record exists for.
+// The answer's second word says the spare came from the headroom: the open
+// then waits for its remake before it serves, so no share meets the journal
+// a headroom spare short where the space can make it up — and answers the
+// wait's refusal, the class's own, where it cannot.
+func (c *Core) TakeReconcileSpare(ctx context.Context) (core.SegmentID, bool, error) {
+	id, borrowed, err := c.pool.TakeReconcile()
 	if err == nil || !errors.Is(err, core.ErrNoSpace) {
-		return id, err
+		return id, borrowed, err
 	}
-	if werr := c.pool.WaitSpares(ctx); werr != nil {
-		return 0, werr
+	if werr := c.pool.WaitReconcileDraw(ctx); werr != nil {
+		return 0, false, werr
 	}
 	return c.pool.TakeReconcile()
 }

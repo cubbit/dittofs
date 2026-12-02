@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"context"
+	"slices"
 	"syscall"
 	"testing"
 
@@ -102,6 +103,7 @@ func TestAppendReconcileFailsWithTheRecordUnwritten(t *testing.T) {
 		t.Fatalf("the counters: %v", err)
 	}
 
+	before := r.listing()
 	r.faults = append(r.faults, kit.Failing(kit.OpWrite, format.SegmentName(spare), 0, syscall.EIO))
 	r.scheduleFaults()
 
@@ -117,8 +119,10 @@ func TestAppendReconcileFailsWithTheRecordUnwritten(t *testing.T) {
 	if err == nil {
 		t.Fatalf("the append over a device that refuses its write succeeded")
 	}
-	if st.Assembled.Set != nil {
-		t.Fatalf("the failed append left an assembled state behind")
+	// The failed append retires nothing: the directory holds every name it
+	// held, for the failure answered before the open's first retirement.
+	if got, want := r.listing(), before; !slices.Equal(got, want) {
+		t.Fatalf("the failed append left the directory %v, want the names it held %v", got, want)
 	}
 }
 
