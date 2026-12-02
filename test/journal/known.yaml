@@ -8,14 +8,6 @@
 # with "fixture:", or on a journal that does not yet refuse what the RFC refuses -- and any
 # other failure is graded new.
 
-- test: TestModel
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the sequences run their offload and release steps past the stubs; the check now stops before them, at the reach guard that asks for two files on two append streams and finds none. Needs the reach guard fed a sequence spread over streams; the release steps it stood on are implemented.'
-  issue: '#3379'
-  message: 'no sequence left its records on more than 1 append stream(s)'
-
 - test: TestRFC1A_LostStampIsOffered
   status: fail
   fix: planned
@@ -24,30 +16,6 @@
   issue: '#3379'
   message: 'stub: Stamp'
 
-- test: TestRFC1A_NeighboursAreFrozen
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens, the mark lands and the offer carries its neighbours; the check now stops on the Release stub. Needs Release and the frozen-neighbour checks behind it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1A_NoPinOnSegmentUnderRepack
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1A_NoZeroFill
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
 - test: TestRFC1A_OfferStopsAtThrough
   status: fail
   fix: planned
@@ -55,54 +23,6 @@
   reason: 'The journal opens; the check fails on a stub call. Needs sync, offload and release.'
   issue: '#3379'
   message: 'stub: Stamp'
-
-- test: TestRFC1A_Refusal
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1A_ReleaseFreesNothingInsideSegment
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1A_UnlinkUnderRead
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1B_BackgroundJoined
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1B_Coalescing
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded, release, and repack coalescing adjacent extents into one record.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestRFC1B_FreedMeansFreed
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
 
 - test: TestRFC1B_HeadroomIsAllocated
   status: fail
@@ -144,22 +64,6 @@
   issue: '#3379'
   message: 'stub: Hold below half the headroom'
 
-- test: TestRFC1B_PinnedSegmentsBounded
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1B_ReclaimNotStarved
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
 - test: TestRFC1B_RecordsWithoutBytesAtTheLimit
   status: fail
   fix: planned
@@ -176,14 +80,6 @@
   issue: '#3379'
   message: 'stub: Release'
 
-- test: TestRFC1B_RepackAimedAtShare
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
 - test: TestRFC1B_RepackAtCapacity
   status: fail
   fix: planned
@@ -193,14 +89,6 @@
   message: 'stub: Release'
 
 - test: TestRFC1B_RepackBesideShareAtLimit
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1B_StorageReturned
   status: fail
   fix: planned
   category: feature
@@ -248,14 +136,6 @@
   issue: '#7185'
   message: 'the failed segment ends in a trailer'
 
-- test: TestRFC1C_ReseedAfterRepack
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens, the offload marks and the unmark land; the check now stops on the Release stub. Needs Release and the reseed checks behind it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
 - test: TestRFC1C_StaleFill
   status: fail
   fix: planned
@@ -271,22 +151,6 @@
   reason: 'The journal opens; the check fails on a stub call. Needs the restamp of the format file, durable across a reopen, and its identity refusal.'
   issue: '#3596'
   message: 'stub: Restamp'
-
-- test: TestRFC1D_NamedInequalitiesHold
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1D_SegmentHeldBytes
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
 
 - test: TestRFC1D_WedgeIsVisibleUnreclaimed
   status: fail
@@ -304,29 +168,6 @@
   issue: '#3596'
   message: 'the failed write''s zero slot was reported as damage or a torn tail'
 
-- test: TestRFC28C_BitsSurviveRestart
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC28A_UnmarkClears
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC28C_ReseedByVersion
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
 
 - test: TestRFC28C_SourcesAgree
   status: fail
@@ -408,14 +249,6 @@
   issue: '#7135'
   message: 'a segment is not fully allocated'
 
-- test: TestRFC28C_SpareIsWholeOrAbsent/durable_temporary_entry
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
 - test: TestRFC28C_RetiredSegmentsAreRecycled
   status: fail
   fix: planned
@@ -433,70 +266,6 @@
   message: 'stub: Release'
 
 - test: TestRFC28C_StaleExtent
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC28C_VersionFloor
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestDamage_DirectoryRestored
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestEdge_RecordsWithoutBytesAtMaximum
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestEdge_ReleasePartlyOffloaded
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestEdge_ReleaseMiddleEndsAndAll
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestEdge_FullyReleasedSegmentReclaimedWithoutRead
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestEdge_SegmentRetiredByEvictionAndRepack
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1A_CarriedReleaseKeepsItsSequence
   status: fail
   fix: planned
   category: feature
@@ -544,31 +313,7 @@
   issue: '#3379'
   message: 'stub: Hold'
 
-- test: TestRFC1A_RemovalOutlivesItsSegment
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
 - test: TestRFC1A_RemovalRecordsCarriedForward
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1A_RepackCopiesLivePart
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1A_RepackVerifiesWholeSource
   status: fail
   fix: planned
   category: feature
