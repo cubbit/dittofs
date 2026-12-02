@@ -27,7 +27,7 @@ func (ix *Index) LiftSuperseded(id core.FileID, v core.Version, e core.Extent) (
 	var any bool
 	if !ix.fs.view(id, func(f *file) {
 		any = slices.ContainsFunc(f.retained.pieces, func(r Retained) bool {
-			return !r.Reconcile && supersededBy(v, e)(r) && !f.markCovers(r.Version)
+			return f.markSupersededBy(v, e)(r)
 		})
 	}) || !any {
 		return HeldDelta{}, nil, nil

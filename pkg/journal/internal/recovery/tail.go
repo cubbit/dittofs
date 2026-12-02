@@ -292,8 +292,7 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 					// confined record is one corrupt drop beside the
 					// others, and the debt stands only where an unsettled
 					// reconcile record or an uncounted range says it does —
-					// the safe direction either way, never the unbuilt
-					// refusal it once was.
+					// the safe direction either way.
 					sc.Dropped = append(sc.Dropped, droppedRecord{
 						Entry: e, Header: headerFromEntry(id, e), Synced: true,
 						Err: fmt.Errorf("%w: segment %d: a record at %d the footer names has a refused header",

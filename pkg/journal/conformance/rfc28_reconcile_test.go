@@ -809,7 +809,10 @@ func TestRFC28Reconciled_ACrashKeepingSomePerRangeRecordsCountsTheRestAgain(t *t
 		Kind: 16, Seq: 90, Identity: f.ID(), Segment: uint64(host),
 		FileID: [16]byte{}, Offset: 0, Length: 0, Tag: 0,
 		// The per-range record that survived, naming the first range
-		// exactly.
+		// exactly. The record carries no tag and no file, as a
+		// reconciled record's own encoding does — a planted tag pins its
+		// segment's liveness against the row's final Close, which
+		// double-finalises not drain; tagless is the on-disk truth.
 		Reconciled: &raw.ReconciledBody{Segment: uint64(s0), Start: uint32(namesake0.Start), End: uint32(namesake0.End)},
 	}
 	var entries [][raw.CatalogEntrySize]byte

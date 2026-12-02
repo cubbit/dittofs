@@ -187,7 +187,7 @@ func supersededBy(v core.Version, e core.Extent) func(Retained) bool {
 // a mark keeps.
 func (f *file) markSupersededBy(v core.Version, e core.Extent) func(Retained) bool {
 	return func(r Retained) bool {
-		return !r.Reconcile && r.By == v && r.Extent.Off >= e.Off && r.Extent.Off+r.Extent.Len <= e.Off+e.Len && !f.markCovers(r.Version) || r.Offloaded
+		return !r.Reconcile && r.By == v && r.Extent.Off >= e.Off && r.Extent.Off+r.Extent.Len <= e.Off+e.Len && (!f.markCovers(r.Version) || r.Offloaded)
 	}
 }
 
@@ -206,7 +206,7 @@ func supersededByAny(window []WindowRecord) func(Retained) bool {
 // them reconcile-retained, which is the reconcile's keeping alone.
 func (f *file) markUncoveredByAny(window []WindowRecord) func(Retained) bool {
 	return func(r Retained) bool {
-		return supersededByAny(window)(r) && !f.markCovers(r.Version) || r.Offloaded
+		return supersededByAny(window)(r) && (!f.markCovers(r.Version) || r.Offloaded)
 	}
 }
 

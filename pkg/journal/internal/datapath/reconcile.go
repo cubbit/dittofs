@@ -15,6 +15,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
+// reconcilePause, when set, runs between Reconciled's steps' commit and the
+// settle's gate: the test seam that drops a piece into the debt behind the
+// run's snapshot, the shape a concurrent DropOlder takes. Nil in production.
+var reconcilePause func()
+
 // The metadata reconcile's end (RFC 1 §3.3): DropOlder's cut and the state
 // it leaves, and Reconciled's steps over it. The state lives on the core,
 // for it is the journal's own debt — the pieces whose loss record a refusal
@@ -108,6 +113,9 @@ func (c *Core) WhyOwed() core.OwedReason {
 	case !owed:
 		return core.OwedReasonNone
 	case len(c.index.ReconcileHeldFiles()) > 0:
+		// The whole-index walk reconcileHeld makes — the same O(files)
+		// pass, its ponytail above — read once per Stats call while the
+		// debt stands.
 		return core.OwedReasonHold
 	case unrecorded || ranges:
 		// The state a settled step refused kept: the headroom refused a
@@ -417,6 +425,12 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	c.reconcile.mu.Lock()
 	c.reconcile.stepsDone = true
 	c.reconcile.mu.Unlock()
+	// The settle's own gate over the STATE as this run leaves it: a drop
+	// appending an unrecorded piece behind the run's snapshot holds the
+	// settle with it, however few of them the run reached, for the piece's
+	// record is the next call's first step. commit runs deferred; deducting
+	// here first keeps the read exact over what this run leaves behind.
+	commit()
 
 	// The steps that landed are done whatever follows, so a settle refused
 	// — by the headroom, by an I/O failure, by a close — leaves the next
@@ -425,6 +439,15 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	// refused this one, and a near-full journal would starve its own
 	// retry (the RFC gives the journal the retry by giving it this state).
 
+	if reconcilePause != nil {
+		reconcilePause()
+	}
+	// The gate holds over the state, not this run's locals: an unrecorded
+	// piece or an unnamed range appended behind the run's snapshot keeps the
+	// debt from settling until the next call has recorded it.
+	if !c.settleReady() {
+		return nil
+	}
 	// The settle's gate: no reconcile-retained piece may be left. The
 	// pieces' holding of the settle is over the whole journal, however the
 	// engine's walk reached them.
@@ -456,6 +479,20 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	c.reconcile.owed = false
 	c.reconcile.mu.Unlock()
 	return nil
+}
+
+// settleReady answers the settle's whole gate, read under the state's own
+// mutex so the answer never races a concurrent drop's bookkeeping: the debt
+// stands owed, Reconciled's steps completed in this process, and no
+// unrecorded piece and no unnamed range remains — the unrecorded pieces a
+// refusal kept, the ones a concurrent DropOlder appended behind a run's
+// snapshot, and the ranges the open found but no per-range record names
+// each hold the settle until the next Reconciled has recorded them.
+func (c *Core) settleReady() bool {
+	c.reconcile.mu.Lock()
+	defer c.reconcile.mu.Unlock()
+	return c.reconcile.owed && c.reconcile.stepsDone &&
+		len(c.reconcile.unrecorded) == 0 && len(c.reconcile.ranges) == 0
 }
 
 // subtractSteps removes from the debt exactly what one Reconciled run
@@ -514,6 +551,9 @@ func (c *Core) reconcileHeld() bool {
 // never droppable today (reclaim's own ponytail), so the bytes stay held
 // until the narrower rules land with the calls that release them.
 func (c *Core) appendReconciled(ctx context.Context, r core.NamedRange) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	draw, err := c.headroom.Admit(capacity.Reconciled)
 	if err != nil {
 		return err
@@ -572,15 +612,13 @@ func (c *Core) settleAfterEnding(ctx context.Context) error {
 	if ro := c.dur.Admit(); ro != nil {
 		return ro
 	}
-	c.reconcile.mu.Lock()
-	owed := c.reconcile.owed
-	steps := c.reconcile.stepsDone
-	c.reconcile.mu.Unlock()
-	if !owed || !steps {
+	if !c.settleReady() {
 		// Nothing stands settled here without the walk: the steps this
 		// process has not completed stay the next Reconciled call's, the
 		// ending's pieces included — a piece the ending released while an
-		// unrecorded record stands is re-judged against metadata then.
+		// unrecorded record stands is re-judged against metadata then, and
+		// an unrecorded piece a concurrent drop appended strands on no
+		// settle: its record is the next call's first step.
 		return nil
 	}
 	if c.reconcileHeld() {

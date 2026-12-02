@@ -218,3 +218,97 @@ func TestFailWindowHoldsAMarkCoveredGapAgain(t *testing.T) {
 		t.Fatal("the window's keeping gates the reconcile's settle, want no reconcile-retained piece")
 	}
 }
+
+// TestAnOffloadedRetainedPieceSurvivesAnUnrelatedLiftAndWindow pins the
+// precedence fix the round-3 review served: an offloaded piece retained
+// under an unsynced record belongs to that record alone — an unrelated
+// sync's lift or an unrelated window failure must not drop it, and when
+// its own superseder's window fails it is held again, the §3.11 rule.
+func TestAnOffloadedRetainedPieceSurvivesAnUnrelatedLiftAndWindow(t *testing.T) {
+	ix := New(1 << 20)
+	// The planted retained piece: offloaded v2 content, superseded by an
+	// unsynced record X of v9 — the record whose window this test fails
+	// last. A live mark over it exercises both legs of the selector.
+	withMarks(t, ix, HoldMark{Cut: 1, Version: ver(9)})
+	// The planted retained piece: offloaded, superseded by v9 (record X,
+	// whose window this test fails LAST).
+	if _, err := ix.fs.update(testFile, func(f *file) error {
+		if err := f.claim(testTag, testFile); err != nil {
+			return err
+		}
+		f.retained.add(Retained{
+			Piece: Piece{Extent: ext(0, 8), Record: rec(1, 0), Skip: 0,
+				Version: ver(2), Seq: 2, Offloaded: true, Tag: testTag},
+			By: ver(9)})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// An unrelated record v4 over a DIFFERENT extent [16,24) supersedes
+	// nothing of the piece, but the buggy selector dropped every offloaded
+	// piece of the file whatever it matched.
+	writeRetained(t, ix, write(16, 8, rec(1, 4096), 4))
+	if _, _, err := ix.LiftSuperseded(testFile, ver(4), core.Extent{Off: 16, Len: 8}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ix.Retained(testFile); len(got) != 1 || got[0].Version != ver(2) {
+		t.Fatalf("the unrelated lift dropped the offloaded piece: retained = %+v, want the planted v2 one alone", got)
+	}
+	// The same through an unrelated failed window: fail v4's record; the
+	// residual drop selects only what v4 superseded.
+	if _, _, err := ix.FailWindow(testFile, []WindowRecord{failed(rec(1, 4096), 4)}); err != nil {
+		t.Fatal(err)
+	}
+	kept := ix.Retained(testFile)
+	if len(kept) != 1 || kept[0].Version != ver(2) || kept[0].By != ver(9) {
+		t.Fatalf("the unrelated window dropped the offloaded piece: retained = %+v, want the planted v2 under v9 alone", kept)
+	}
+	// Its own window fails at last — the real flow's shape: the superseding
+	// record was HELD over the offloaded piece (as a write's supersede
+	// leaves it), and the failure holds the piece again, the last synced
+	// write, whatever its offloaded bit (RFC 1 §5.3).
+	writeRetained(t, ix, write(0, 8, rec(2, 0), 9)) // held over the planted piece, superseding it at v9
+	if _, _, err := ix.FailWindow(testFile, []WindowRecord{failed(rec(2, 0), 9)}); err != nil {
+		t.Fatal(err)
+	}
+	var held []Piece
+	ix.fs.view(testFile, func(f *file) { held = f.held.pieces(nil) })
+	var ok bool
+	for _, p := range held {
+		if p.Version == ver(2) && p.Extent.Off == 0 {
+			ok = true
+		}
+	}
+	if !ok {
+		t.Fatalf("the own window's failure left the piece unheld: held = %+v, want the v2 piece held again", held)
+	}
+}
+
+// TestTheLiftDropsACoveredOffloadedPiece pins the offloaded leg of the
+// selector: a piece a live mark covers whose offloaded bit is set is kept
+// by nothing — the mark keeps dirty content only (RFC 1 §3.11) — so the
+// lift over it drops it like any other superseded piece.
+func TestTheLiftDropsACoveredOffloadedPiece(t *testing.T) {
+	ix := New(1 << 20)
+	withMarks(t, ix, HoldMark{Cut: 1, Version: ver(9)})
+	// The covered offloaded piece, superseded by v5, inside the lift's
+	// extent.
+	if _, err := ix.fs.update(testFile, func(f *file) error {
+		if err := f.claim(testTag, testFile); err != nil {
+			return err
+		}
+		f.retained.add(Retained{
+			Piece: Piece{Extent: ext(0, 8), Record: rec(1, 0), Skip: 0,
+				Version: ver(2), Seq: 2, Offloaded: true, Tag: testTag},
+			By: ver(5)})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ix.LiftSuperseded(testFile, ver(5), whole); err != nil {
+		t.Fatal(err)
+	}
+	if got := ix.Retained(testFile); len(got) != 0 {
+		t.Fatalf("the lift kept the covered offloaded piece: retained = %+v, want none", got)
+	}
+}

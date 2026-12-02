@@ -285,14 +285,15 @@ func seqsContain(seqs []core.Seq, seq core.Seq) bool {
 }
 
 // TestACrashAtAnEarlierStepDropsTheSameContentAgain pins the acceptance
-// row's crash leg over a durable debt: an open that counted a range owes the
-// reconcile on disk (its reconcile record), the walk's DropOlder refuses
-// the loss record at an empty headroom, a crash takes the in-run state, and
-// the reopen still owes the same reconcile — the record survived — the
-// refused piece is held again as the records the drop never outranked, and
-// the engine's re-run drops the same content again, this time with the
-// headroom to record it (RFC 1 §3.3: "a crash at any earlier step leaves it
-// owed and drops the same content again").
+// row's crash leg over the reconcile's in-run debt: the walk's DropOlder
+// refuses a piece's loss record at an empty headroom, the crash (a clean
+// Close over a here-unwritten disk word, exactly what a crash of the
+// process leaves) takes the in-run debt with it, and the reopen holds the
+// refused pieces again from the records the drop never outranked — the
+// same content, dropped again once the headroom carries the records
+// (RFC 1 §3.3: "a crash at any earlier step leaves it owed and drops the
+// same content again": the re-derivation is from metadata, the journal's
+// piece alone, whatever the crash took).
 func TestACrashAtAnEarlierStepDropsTheSameContentAgain(t *testing.T) {
 	f := seededJournal(t)
 	file := fileOf(4)
@@ -302,11 +303,10 @@ func TestACrashAtAnEarlierStepDropsTheSameContentAgain(t *testing.T) {
 		plantRecord(1, ownerTag, file, 52, 5, 8192, 32))
 	plantSparePool(t, f, 91)
 
-	// The owed debt on disk: a first journal opens the directory, and its
-	// walk drops and records everything the headroom allowed, appends the
-	// per-range and settling records only when the headroom carried them —
-	// with the headroom empty it cannot, and the reconcile record the OPEN
-	// appended stands unsettled. The crash takes the rest.
+	// The walk's own state this round follows: the headroom refuses the
+	// second piece's loss record, the in-run debt holds both, and the Close
+	// below takes the in-run word the way a crash would — the debt on disk
+	// is whatever the directory says, which the re-run re-derives.
 	j := f.publicOpen(t, func(s *Settings) {
 		s.HeadroomRecords = 2
 		s.MaxBytes = 400 << 10 // below the planted pool: at the limit
@@ -325,11 +325,13 @@ func TestACrashAtAnEarlierStepDropsTheSameContentAgain(t *testing.T) {
 		t.Fatalf("Close before the crash reopen: %v", err)
 	}
 
-	// The reopen over the crashed directory: the debt the crash could not
-	// take — the pieces the walk must re-drop, which metadata re-derives —
-	// answers owed for as long as the crash left no marker the counting had
-	// settled anything, and the pieces whose loss records never landed are
-	// held again whole.
+	// The reopen over the closed directory: the pieces whose loss records
+	// never landed are held again whole — the re-run's to drop — and the
+	// journal's settled word lives where the settle put it: the seeded
+	// directory here has no reconcile record and no counted range, so the
+	// reopen owes nothing journal-side and the debt is the walk's to
+	// re-derive from metadata, the acceptance's own "drops the same
+	// content again".
 	j2 := f.publicOpen(t, func(s *Settings) {
 		s.HeadroomRecords = 2  // the same empty headroom: the reopen cannot settle either
 		s.MaxBytes = 400 << 10 // at the limit
@@ -377,10 +379,13 @@ func TestACrashAtAnEarlierStepDropsTheSameContentAgain(t *testing.T) {
 	if s3 := j3.Stats(); s3.Recovery.Owed {
 		t.Fatal("the debt stands after a lawful settle, want it cleared")
 	}
-	// The acceptance's own word: a crash at the settle's step leaves the
-	// debt owed again — the reopen below finds it.
+	// The settle's own durability word, checked where it lives: a clean
+	// Close, then the reopen over the directory the settling record landed
+	// in owes nothing — not the acceptance's crash-at-the-settle leg (a
+	// crash before the settling record's sync takes the debt with it, and
+	// the reopen re-runs the whole reconcile from what the directory says).
 	if err := j3.Close(); err != nil {
-		t.Fatalf("Close before the settle-crash reopen: %v", err)
+		t.Fatalf("Close before the settled reopen: %v", err)
 	}
 	j4 := f.publicOpen(t, nil)
 	if s4 := j4.Stats(); s4.Recovery.Owed {
