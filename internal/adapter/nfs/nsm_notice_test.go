@@ -3,6 +3,7 @@ package nfs
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
 
 // NSM version 1's procedures the tests below send and read (X/Open XNFS's
@@ -327,5 +329,24 @@ func TestARestartIsToldToTheRecordALockAfterANoticeMade(t *testing.T) {
 	}
 	if !g.recorded(t, addrA, "hostA") {
 		t.Error("the host has no record after the restart")
+	}
+}
+
+// A Start whose notice registration fails returns the failure and leaves
+// nothing serving: what core bound is released again.
+func TestAStartWhoseNoticeRegistrationFailsServesNothing(t *testing.T) {
+	d := leakChecked(t)
+	faults := vfstest.Faults(d.VFS)
+	faults.Fail(vfs.OpNoticeCallbacks, vfs.ErrIO)
+	d.VFS = faults
+	srv, err := New(d, nfsSettings(allVersions))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(t.Context()); !errors.Is(err, vfs.ErrIO) {
+		t.Fatalf("Start with NoticeCallbacks failing: %v, want ErrIO", err)
+	}
+	if addrs := srv.Addrs(); len(addrs) != 0 {
+		t.Errorf("after the failed Start the adapter still serves %v, want nothing bound", addrs)
 	}
 }

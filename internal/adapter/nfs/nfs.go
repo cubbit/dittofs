@@ -7,6 +7,7 @@ package nfs
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -48,7 +49,9 @@ func New(d adapter.Deps, s settings.NFS) (*Server, error) {
 // rather than being held; the next adapter's Start replaces it. A second
 // Stop, which core allows, could otherwise undo a later adapter's. Clear it
 // at Stop, the later adapter's kept, if a stopped adapter is seen failing to
-// send a notice the next one would have.
+// send a notice the next one would have. An adapter disabled in its settings
+// is stopped the same way, so its notices still go out while it is disabled,
+// and the hosts' reclaims meet no listener until it is enabled again.
 type Server struct {
 	*core.Server
 	vfs     vfs.Service
@@ -61,7 +64,11 @@ func (s *Server) Start(ctx context.Context) error {
 	if err := s.Server.Start(ctx); err != nil {
 		return err
 	}
-	return s.vfs.NoticeCallbacks(ctx, s.notices)
+	if err := s.vfs.NoticeCallbacks(ctx, s.notices); err != nil {
+		// A Start that fails leaves nothing serving.
+		return errors.Join(err, s.Server.Stop(ctx))
+	}
+	return nil
 }
 
 // wiring is what one adapter instance's NLM grants run on: the clock
