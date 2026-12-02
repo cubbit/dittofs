@@ -42,6 +42,7 @@ Format: [Conventional Comments](https://conventionalcomments.org/).
 The labels used most:
 
 - **issue (blocking)** — must change before merge. What may block is in [`REVIEW.md`](../../REVIEW.md) §2: a contradiction with the repository's record, or a break.
+- **objection (blocking)** — the PR should not be merged at all, since its goal does not serve the project. No change answers it; the PR is kept or closed (`REVIEW.md` §2a).
 - **suggestion (non-blocking)** — would improve it, author decides.
 - **nitpick (non-blocking)** — style/naming, never blocks.
 - **question** — you need information, not a change. Ask whenever the intent is unclear rather than guessing it.
@@ -72,7 +73,7 @@ Good:
 
 ## Review body
 
-The review state is the verdict: **Request changes** if any point is blocking (`REVIEW.md` §2), **Approve** if none is, even with a question of yours still open, **Comment** only when you can't judge. Nobody should have to dig the verdict out of the text.
+The review state is the verdict: **Request changes** if any point is blocking (`REVIEW.md` §2 and §2a), **Approve** if none is, even with a question of yours still open, **Comment** only when you can't judge. Nobody should have to dig the verdict out of the text.
 
 A reader who skips the inline comments must still know whether the PR can merge and what blocks it. Write the body in this order, and skip any part that would be empty:
 
