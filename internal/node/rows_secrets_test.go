@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -76,7 +77,7 @@ type leakCanary struct {
 func canaryOf(name string, v []byte) leakCanary {
 	j, _ := json.Marshal(string(v))
 
-	return leakCanary{name: name, forms: []string{
+	forms := []string{
 		string(v),
 		base64.StdEncoding.EncodeToString(v),
 		base64.RawStdEncoding.EncodeToString(v),
@@ -86,7 +87,15 @@ func canaryOf(name string, v []byte) leakCanary {
 		strings.ToUpper(hex.EncodeToString(v)),
 		strings.Trim(string(j), `"`),
 		strings.Trim(strconv.Quote(string(v)), `"`),
-	}}
+	}
+
+	// The escaping a query string or a form body writes: distinct from the raw
+	// spelling for the binary canaries and for base64's "+", "/" and "=".
+	if q := url.QueryEscape(string(v)); !slices.Contains(forms, q) {
+		forms = append(forms, q)
+	}
+
+	return leakCanary{name: name, forms: forms}
 }
 
 // runnerTurns is how many seconds of the node's clock a run gives an operation's
@@ -113,12 +122,18 @@ func keytabCanary(t *testing.T, password, name, realm string) (file, key []byte)
 		t.Fatal(err)
 	}
 
-	princ, _ := types.ParseSPNString(name)
+	princ, _ := types.ParseSPNString(name) // returns no error, only the name and a realm
 
 	k, _, err := crypto.GetKeyFromPassword(password, princ, realm,
 		etypeID.AES256_CTS_HMAC_SHA1_96, types.PADataSequence{})
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// The key the canary stands for is the one sealed in the file the run
+	// puts, as the NT hash canary is checked against a published hash.
+	if !bytes.Contains(file, k.KeyValue) {
+		t.Fatalf("the keytab built for %s does not hold the key derived from its password", name)
 	}
 
 	return file, k.KeyValue
@@ -172,7 +187,7 @@ func ntCanary(name, password string) leakCanary {
 		units = append(units, byte(r), 0)
 	}
 
-	h := md4.New() //nolint:gosec // NTLM's NT hash is MD4 by definition
+	h := md4.New() // NTLM's NT hash is MD4 by definition
 	_, _ = h.Write(units)
 	sum := h.Sum(nil)
 
@@ -203,10 +218,18 @@ type leakPlaces struct {
 func scan(p leakPlaces, cans []leakCanary) []string {
 	var found []string
 
+	// Each form is converted once per scan, not once per place.
+	needles := make([][][]byte, len(cans))
+	for i, c := range cans {
+		for _, f := range c.forms {
+			needles[i] = append(needles[i], []byte(f))
+		}
+	}
+
 	hold := func(place string, body []byte) {
-		for _, c := range cans {
-			for _, f := range c.forms {
-				if bytes.Contains(body, []byte(f)) {
+		for i, c := range cans {
+			for j, f := range c.forms {
+				if bytes.Contains(body, needles[i][j]) {
 					found = append(found,
 						fmt.Sprintf("%s holds %s, in the form %q", place, c.name, f))
 				}
@@ -261,6 +284,14 @@ type sweep struct {
 	keytabFile            []byte
 	apiToken              string
 	apiTokenIdx           int
+
+	// The session tokens the run's own sign-in and password change mint: each
+	// is a bearer credential, meant to appear in the answer that mints it
+	// (mintIdx) and nowhere else. The harness's own admin and operator tokens
+	// are mints too, but they are made inside newWiredThen, before any answer
+	// the run keeps, so no answer is carved out for them.
+	mints   []leakCanary
+	mintIdx []int
 
 	cans []leakCanary
 }
@@ -353,6 +384,11 @@ func newSweep(t *testing.T) *sweep {
 		canaryOf("the refused new password", []byte(s.refusedNew)),
 		canaryOf("the store credential", []byte(s.storeBlob)),
 		canaryOf("the store credential's key", []byte(storeKey)),
+		// decision: the credential's access key id has no canary of its own,
+		// only the whole blob above holds it. It is the public half of an S3
+		// credential, written in the clear in every signed request, so an answer
+		// that names it leaks nothing a request does not already show. Give it
+		// its own canary if a store kind ever treats the id as a secret.
 		canaryOf("the malformed store credential", []byte(s.badBlob)),
 		canaryOf("the machine password", []byte(s.machinePassword)),
 		canaryOf("the administrator's password", []byte(s.adminPassword)),
@@ -369,14 +405,83 @@ func newSweep(t *testing.T) *sweep {
 // Debug level, since a secret can leave at any level and a handler kept at
 // Info leaves the "whole logger output" not whole.
 func (s *sweep) build(cfg node.Config) (*node.Node, error) {
-	cfg.Logger = slog.New(
-		slog.NewTextHandler(s.logged, &slog.HandlerOptions{Level: slog.LevelDebug}),
-	)
+	// The harness's own logger stays in the chain, so its guard that fails a
+	// test on an exhausted budget keeps running beside the Debug capture.
+	cfg.Logger = slog.New(slog.NewMultiHandler(cfg.Logger.Handler(),
+		slog.NewTextHandler(s.logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	cfg.Bootstrap.API.TLS.CertFile = s.certPath
 	cfg.Bootstrap.API.TLS.KeyFile = s.keyPath
 	s.boot = cfg.Bootstrap
 
 	return node.New(cfg)
+}
+
+// minted keeps the tokens the answer at index minted as canaries named by
+// what, and the answer's index, the one place they are meant to appear in. A
+// token the answer does not carry fails the run, so no canary stands for an
+// empty string.
+func (s *sweep) minted(t *testing.T, what string, index int, tk apiv1.Tokens) {
+	t.Helper()
+
+	if tk.Access == "" || tk.Refresh == "" {
+		t.Fatalf("%s: the answer's tokens %+v, want both an access and a refresh token", what, tk)
+	}
+
+	s.mints = append(s.mints,
+		canaryOf(what+": the access token", []byte(tk.Access)),
+		canaryOf(what+": the refresh token", []byte(tk.Refresh)))
+	s.mintIdx = append(s.mintIdx, index)
+}
+
+// onceIn is empty when body holds c as it came exactly once and in no other
+// spelling, and names what it found otherwise. A spelling that is the same
+// string as the raw one is the raw one, not another.
+func onceIn(body []byte, c leakCanary) string {
+	if n := bytes.Count(body, []byte(c.forms[0])); n != 1 {
+		return fmt.Sprintf("%d times as it came, want exactly one", n)
+	}
+
+	for _, f := range c.forms[1:] {
+		if f != c.forms[0] && bytes.Contains(body, []byte(f)) {
+			return fmt.Sprintf("also in the form %q", f)
+		}
+	}
+
+	return ""
+}
+
+// refusedAs fails unless p's answer is a problem naming field and, when rule
+// is set, the rule it refused by: a refusal names what it refused, which the
+// status alone does not show.
+func refusedAs(t *testing.T, p pin, field, rule string) {
+	t.Helper()
+
+	var pr apiv1.Problem
+	decode(t, p.what, p, &pr)
+
+	if pr.Field != field {
+		t.Errorf("%s: the problem names the field %q, want %q", p.what, pr.Field, field)
+	}
+
+	if rule != "" && pr.Rule != rule {
+		t.Errorf("%s: the problem names the rule %q, want %q", p.what, pr.Rule, rule)
+	}
+}
+
+// withoutAnswers is p without the answers at idx, which hold by design the
+// value the scan then looks for everywhere else.
+func withoutAnswers(p leakPlaces, idx ...int) leakPlaces {
+	var kept []pin
+
+	for i, r := range p.responses {
+		if !slices.Contains(idx, i) {
+			kept = append(kept, r)
+		}
+	}
+
+	p.responses = kept
+
+	return p
 }
 
 // ask sends one request of the run as the account token names, and keeps
@@ -483,20 +588,13 @@ func showOf(t *testing.T, b bootstrap.Bootstrap) string {
 }
 
 // knownContent fails unless each place holds what a real run leaves in it,
-// so the scan read the place and not empty bytes: the number of answers the
-// run sent, the addresses Start logs, the series the exporter answers, the
+// so the scan read the place and not empty bytes: the addresses Start logs, the series the exporter answers, the
 // key file's path in the show report, and the audit records of two of the
 // run's writes, a password's setting and an operation's start, standing for
 // the rest. The known-content assertions run in every planted case too, so a
 // planted canary in an empty capture fails them.
 func (s *sweep) knownContent(t *testing.T, p leakPlaces) {
 	t.Helper()
-
-	const asked = 32
-	if len(p.responses) != asked {
-		t.Errorf("the run captured %d answers, want the %d requests it sent",
-			len(p.responses), asked)
-	}
 
 	api, met := s.w.h.Node().Addrs()
 	for name, addr := range map[string]string{"api": api, "metrics": met} {
@@ -568,7 +666,9 @@ func sweepRow(t *testing.T, memory bool) {
 
 	// A red run explains itself with what the node actually said: the whole
 	// logger output at Debug is printed on failure, a failure while the node
-	// starts included, and no canary in it is a real secret.
+	// starts included. The run's canaries are random, except the signing keys
+	// and the TLS key's, which the node holds only for this run's own throwaway
+	// installation and key file.
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the whole logger output:\n%s", s.logged.String())
@@ -588,7 +688,10 @@ func sweepRow(t *testing.T, memory bool) {
 		// that does not gets it declared for this row, so the row passes on
 		// either side of the node declaring it itself. AtUse, since the
 		// section's Credential key is live, and a live key's change refuses
-		// on a section the node holds no use of.
+		// on a section the node holds no use of. The test is made once the
+		// node is built and before it starts, so it assumes the node declares
+		// "remote" in New and never in Start: a declaration moved to Start
+		// would then declare it twice, and that fails loudly.
 		if h.Node().Table().PrefixOf("remote.endpoint") == "" {
 			h.Node().DeclareSections(node.Declared{
 				Prefix:  "remote",
@@ -648,11 +751,20 @@ func sweepRow(t *testing.T, memory bool) {
 
 	var erinTokens apiv1.Tokens
 	decode(t, "the user's sign-in", r, &erinTokens)
+	s.minted(t, "erin's sign-in", len(s.asks)-1, erinTokens)
 
 	r = s.ask(t, http.MethodPost, "/api/v1/auth/password", erinTokens.Access,
 		apiv1.PasswordChange{Current: s.userFirst, New: s.userSecond})
 	expect(r, http.StatusOK, "the user's password change")
+
+	var changed apiv1.Tokens
+	decode(t, "the user's password change", r, &changed)
+	s.minted(t, "erin's password change", len(s.asks)-1, changed)
 	s.ntSealed(t, "erin", s.userSecond)
+
+	// The read arm of a user holding sealed values: the answer names no value.
+	r = s.ask(t, http.MethodGet, erin, a.token, nil)
+	expect(r, http.StatusOK, "GET "+erin)
 
 	// The refusal arm: a wrong current password crosses the API and comes
 	// back named, never echoed.
@@ -693,6 +805,7 @@ func sweepRow(t *testing.T, memory bool) {
 		map[string]any{"spec": apiv1.CredentialSpec{Value: []byte(s.badBlob)}},
 		append([]string{"If-Match", `"1"`}, idemKey()...)...)
 	expect(r, http.StatusBadRequest, "the malformed credential put")
+	refusedAs(t, r, "spec.value", "")
 	r = s.ask(t, http.MethodPut, cred, a.token,
 		map[string]any{"spec": apiv1.CredentialSpec{Value: []byte(s.storeBlob)}},
 		append([]string{"If-Match", `"1"`}, idemKey()...)...)
@@ -707,6 +820,7 @@ func sweepRow(t *testing.T, memory bool) {
 	r = s.ask(t, http.MethodDelete, cred, a.token, nil,
 		append([]string{"If-Match", `"1"`}, idemKey()...)...)
 	expect(r, http.StatusBadRequest, "DELETE "+cred)
+	refusedAs(t, r, "remote.credential", "required and has no value")
 
 	// A patch that names the credential as a setting is refused before any
 	// secret crosses, and one that names spec.credential seals the value
@@ -715,19 +829,24 @@ func sweepRow(t *testing.T, memory bool) {
 		what   string
 		body   any
 		status int
+		field  string
 	}{
 		{"the patch of the credential as a setting", map[string]any{"spec": map[string]any{
 			"settings": map[string]any{"remote.credential": s.storeBlob},
-		}}, http.StatusBadRequest},
+		}}, http.StatusBadRequest, "spec.settings.remote.credential"},
 		{"the patch of spec.credential", map[string]any{"spec": apiv1.StoreSpec{
 			Credential: &apiv1.StoreCredential{Value: []byte(s.storeBlob)},
-		}}, http.StatusConflict},
+		}}, http.StatusConflict, ""},
 	} {
 		cur := s.ask(t, http.MethodGet, storePath, a.token, nil)
 		expect(cur, http.StatusOK, "GET "+storePath)
 		r = s.ask(t, http.MethodPatch, storePath, a.token, tc.body,
 			append([]string{"If-Match", cur.r.header.Get("ETag")}, idemKey()...)...)
 		expect(r, tc.status, tc.what)
+
+		if tc.field != "" {
+			refusedAs(t, r, tc.field, "")
+		}
 	}
 
 	// The installation's keytab: a put commits its sealed bytes, and its
@@ -770,6 +889,11 @@ func sweepRow(t *testing.T, memory bool) {
 
 	var bind apiv1.Setting
 	decode(t, "the bind credential's write", r, &bind)
+
+	// The read arm of the sealed setting: the same reference, never the value.
+	r = s.ask(t, http.MethodGet, "/api/v1/settings/identity.directory.bind_credential",
+		a.token, nil)
+	expect(r, http.StatusOK, "GET /api/v1/settings/identity.directory.bind_credential")
 
 	var bindRef apiv1.SecretRef
 	if err := json.Unmarshal(bind.Spec.Value, &bindRef); err != nil || bindRef.Ref == "" {
@@ -978,7 +1102,10 @@ func sweepRow(t *testing.T, memory bool) {
 
 	_, met := w.h.Node().Addrs()
 
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Get("http://" + met + "/metrics")
+	resp, err := (&http.Client{
+		Timeout:   10 * time.Second,
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}).Get("http://" + met + "/metrics")
 	if err != nil {
 		t.Fatalf("GET /metrics: %v", err)
 	}
@@ -1001,6 +1128,14 @@ func sweepRow(t *testing.T, memory bool) {
 		show:      []byte(showOf(t, s.boot)),
 		audit:     audit,
 	}
+	// The number of requests the run sends, asserted once and fatally here, so
+	// one ask added or removed fails this line and not every planted case.
+	const asked = 34
+	if len(p.responses) != asked {
+		t.Fatalf("the run captured %d answers, want the %d requests it sent",
+			len(p.responses), asked)
+	}
+
 	s.knownContent(t, p)
 
 	if found := scan(p, s.cans); len(found) != 0 {
@@ -1015,16 +1150,37 @@ func sweepRow(t *testing.T, memory bool) {
 	// The token is meant to appear once, in its creation answer: that answer
 	// is taken out of a copy of the places, and the same scan, every
 	// spelling in every place, must find the token nowhere else.
-	if n := bytes.Count(s.asks[s.apiTokenIdx].r.body, []byte(s.apiToken)); n != 1 {
-		t.Errorf("the API token appears %d times in its creation answer, want exactly one", n)
+	tokenCan := canaryOf("the API token", []byte(s.apiToken))
+	if bad := onceIn(s.asks[s.apiTokenIdx].r.body, tokenCan); bad != "" {
+		t.Errorf("the API token in its creation answer: %s", bad)
 	}
 
-	others := p
-	others.responses = slices.Delete(slices.Clone(p.responses), s.apiTokenIdx, s.apiTokenIdx+1)
-
-	tokenCan := canaryOf("the API token", []byte(s.apiToken))
-	if found := scan(others, []leakCanary{tokenCan}); len(found) != 0 {
+	if found := scan(withoutAnswers(p, s.apiTokenIdx), []leakCanary{tokenCan}); len(found) != 0 {
 		t.Errorf("the API token left its creation answer: %s", strings.Join(found, "; "))
+	}
+
+	// The session tokens: the harness's admin, operator and viewer tokens
+	// everywhere, and the run's own mints everywhere but the answers that mint
+	// them, which the scan of the five places did not carry. The proof that each mint is in its answer
+	// and a working credential is the run itself: the answers were read, and
+	// erin's access token signed the password change.
+	harnessCans := []leakCanary{
+		canaryOf("the administrator's session token", []byte(a.token)),
+		canaryOf("the operator's session token", []byte(w.operator.token)),
+		canaryOf("the viewer's session token", []byte(w.viewer.token)),
+	}
+	if found := scan(p, harnessCans); len(found) != 0 {
+		t.Errorf("a harness session token left the node: %s", strings.Join(found, "; "))
+	}
+
+	for i, c := range s.mints {
+		if bad := onceIn(s.asks[s.mintIdx[i/2]].r.body, c); bad != "" {
+			t.Errorf("%s in its answer: %s", c.name, bad)
+		}
+	}
+
+	if found := scan(withoutAnswers(p, s.mintIdx...), s.mints); len(found) != 0 {
+		t.Errorf("a session token left the answer that mints it: %s", strings.Join(found, "; "))
 	}
 
 	// The planted cases: one form of one canary spliced into one place of a
@@ -1054,7 +1210,7 @@ func sweepRow(t *testing.T, memory bool) {
 	}
 	for i := range p.responses {
 		cases = append(cases, planted{
-			fmt.Sprintf("responses/%d", i), "the answers",
+			fmt.Sprintf("responses/%d", i), "the answers of " + p.responses[i].what + " holds",
 			func(p leakPlaces, n []byte) leakPlaces {
 				p.responses = slices.Clone(p.responses)
 				p.responses[i].r.body = append(slices.Clone(p.responses[i].r.body), n...)
@@ -1066,7 +1222,10 @@ func sweepRow(t *testing.T, memory bool) {
 
 	for i := range p.responses {
 		cases = append(cases, planted{
-			fmt.Sprintf("responses/%d/header", i), "the answers",
+			fmt.Sprintf(
+				"responses/%d/header",
+				i,
+			), "the answers of " + p.responses[i].what + " (header)",
 			func(p leakPlaces, n []byte) leakPlaces {
 				p.responses = slices.Clone(p.responses)
 				h := p.responses[i].r.header.Clone()
@@ -1156,4 +1315,28 @@ func sweepRow(t *testing.T, memory bool) {
 			}
 		})
 	}
+
+	// The session tokens' canaries read what they stand for: scanned over the
+	// places with the minting answers left in, each is found in the answer
+	// that mints it, and a token spliced into the logger is found after the
+	// carve-out.
+	t.Run("planted/session-tokens", func(t *testing.T) {
+		if found := scan(p, s.mints); len(found) < len(s.mints) {
+			t.Errorf("the session tokens scanned over every answer: %q, "+
+				"want each found in the answer that mints it", found)
+		}
+
+		for _, c := range s.mints {
+			sp := p
+			sp.logger = append(slices.Clone(p.logger), c.forms[0]...)
+
+			want := fmt.Sprintf("the logger holds %s, in the form %q", c.name, c.forms[0])
+			if found := scan(withoutAnswers(sp, s.mintIdx...), s.mints); !slices.Contains(
+				found,
+				want,
+			) {
+				t.Errorf("%s planted in the logger: answered %q, want %q", c.name, found, want)
+			}
+		}
+	})
 }
