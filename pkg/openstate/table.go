@@ -58,9 +58,9 @@ type Table struct {
 	// under a file's step.
 	//
 	// ponytail: one step for every client, held across its record write, so
-	// confirms, expiries and name lookups of all clients serialise on the
-	// store. Stripe it by client name and ID when mounts or expiries queue on
-	// it.
+	// confirms, expiries, name lookups and RENEW (which reads the record by
+	// name on every call) of all clients serialise on the store. Stripe it by
+	// client name and ID when mounts, expiries or renewals queue on it.
 	cstep sync.Mutex
 
 	// checked, set only by tests, runs while a numbered request is between
