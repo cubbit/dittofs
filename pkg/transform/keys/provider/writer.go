@@ -147,7 +147,10 @@ func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func
 // decision: reachable only from Go until the provider is wired into the node,
 // where the management API is to reach it. It keeps the export key the
 // planted version was made under, so whoever holds that key can plant again;
-// rotating the export key is the recovery that also revokes it.
+// rotating the export key is the recovery that also revokes it. Withdraw the
+// keep once a management-API clear is wired: that clear should rotate the
+// export key too, or refuse while the key that made the planted version is
+// still current.
 func (p *Provider) ClearAheadKeysObject(ctx context.Context, ns entity.NamespaceID) error {
 	return p.run(ctx, ns, func([]Row) ([]Row, error) { return nil, nil }, true)
 }
