@@ -170,6 +170,12 @@ func (t Table) check(
 		// is that member's: the refusal names the member's key and prints
 		// the rule alone, whichever key the write judged. Any other rule
 		// judges the section whole, under its key.
+		//
+		// ponytail: the member is read from the rule's text, so a rule that
+		// opens with a member's name for another reason lands under that
+		// key, and one a section wraps stays under the section. Give
+		// Validate a typed error naming its field, read with errors.As,
+		// when a section's rewording misnames a refusal.
 		if name, rest, ok := strings.Cut(rule, ": "); ok && sec.declares(sec.prefix+"."+name) {
 			key, rule = sec.written(sec.prefix+"."+name, thing), rest
 		}
