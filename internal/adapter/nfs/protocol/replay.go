@@ -405,16 +405,16 @@ func (r *replayStage) lookupSlot(
 // and the call just started, marking it in progress so a retransmission
 // running the same call twice is answered nothing.
 func (r *replayStage) Lookup(ctx context.Context, h core.Header) (*resources.Buf, error) {
+	if _, probe := h.(probeHeader); probe {
+		// The probe is no served call, as Route says: a retransmission is
+		// another probe, answered by its own row and never from the
+		// cache, so it marks nothing here and Store and Drop keep nothing
+		// of it (RFC 9289 section 4.1).
+		return nil, nil
+	}
+
 	hd, gh, ok := headerOf(h)
 	if !ok {
-		if _, probe := h.(probeHeader); probe {
-			// The probe is no served call, as Route says: a retransmission is
-			// another probe, answered by its own row and never from the
-			// cache, so it marks nothing here and Store and Drop keep nothing
-			// of it (RFC 9289 section 4.1).
-			return nil, nil
-		}
-
 		return nil, errors.New("nfs: a replay lookup for a header of another protocol")
 	}
 
