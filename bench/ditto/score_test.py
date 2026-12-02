@@ -12,10 +12,11 @@ Four things this file pins, none of them starting a server or needing root:
 - The loopback_only parser, through the real function with a stubbed ss, covering every
   address form ss prints wide enough to refuse and the loopback and silent forms that
   pass, plus a present-but-erroring ss refusing closed the way the round-6 fix promised.
-- The mountd assertion, through the real mountd_loopback against a live process that
-  really runs under the name rpc.mountd (its /proc command line is its own), so the
-  pid-name check is exercised for real; wide sockets refuse, socketless passes, and a
-  pid that names something else is refused without killing anything.
+- The mountd check, through the real mountd_serves against a live process that
+  really runs under the name rpc.mountd (its /proc command line is its own), so
+  the pid-name check is exercised for real; a MOUNT v3 registration missing from
+  rpcbind refuses, no rpcinfo on PATH refuses, and a pid that names something
+  else is refused without killing anything.
 
 The fixtures are synthetic nights written out to a real directory and scored by the
 real score.py in a subprocess; the summary's extra carries the assertions. The stub ss
@@ -240,47 +241,51 @@ class LoopbackRowParsing(unittest.TestCase):
             shutil.rmtree(work)
 
 
-class MountdLoopback(unittest.TestCase):
-    """The mountd assertion, through the real mountd_loopback against a live process whose
+class MountdServes(unittest.TestCase):
+    """The mountd check, through the real mountd_serves against a live process whose
     /proc command line really is rpc.mountd."""
 
-    def score_result(self, work, pid, rows):
+    def serve_result(self, work, pid, rpcinfo_rc):
         with open(os.path.join(work, "knfsd-mountd.pid"), "w") as f:
             f.write(str(pid))
-        with open(os.path.join(work, "ss"), "w") as f:
-            f.write("#!/bin/sh\n")
-            for row in rows:
-                f.write(f"echo '{row}'\n")
-            f.write("exit 0\n")
-        os.chmod(os.path.join(work, "ss"), 0o755)
+        # None means rpcinfo is not on PATH at all: rpcinfo ships beside coreutils in usrmerge
+        # systems, so a bare directory carrying only what the check needs (cat, tr) really
+        # exercises the missing-tool path.
+        path = work + ":" + os.environ["PATH"]
+        if rpcinfo_rc is None:
+            bare = os.path.join(work, "bare")
+            os.makedirs(bare, exist_ok=True)
+            for tool in ("cat", "tr"):
+                os.symlink(f"/usr/bin/{tool}", os.path.join(bare, tool))
+            path = bare
+        else:
+            with open(os.path.join(work, "rpcinfo"), "w") as f:
+                f.write(f"#!/bin/sh\nexit {rpcinfo_rc}\n")
+            os.chmod(os.path.join(work, "rpcinfo"), 0o755)
         return subprocess.run(
-            ["bash", "-c", STUB_PRELUDE + f'WORK="{work}"' + "\n" + extract_function("mountd_loopback")
-             + "\nmountd_loopback"], capture_output=True, text=True,
-            env={**os.environ, "PATH": work + ":" + os.environ["PATH"]})
+            ["/bin/bash", "-c", STUB_PRELUDE + f'WORK="{work}"' + "\n" + extract_function("mountd_serves")
+             + "\nmountd_serves"], capture_output=True, text=True,
+            env={**os.environ, "PATH": path})
 
     def test_live_named_process(self):
-        """A live process named rpc.mountd: its loopback sockets pass, socketless passes,
-        wide sockets refuse, and a pid that names something else is refused alive."""
+        """A live process named rpc.mountd with a MOUNT v3 registration passes; one without
+        it is refused, rpcinfo missing from PATH is refused, and a pid that names something
+        else is refused alive."""
         work = tempfile.mkdtemp()
         try:
             ours = subprocess.Popen(["bash", "-c", 'exec -a rpc.mountd sleep 30'])
             other = subprocess.Popen(["bash", "-c", 'exec -a innocent sleep 30'])
             try:
-                loopback = [f"tcp LISTEN 0 4096 127.0.0.1:33761 0.0.0.0:* "
-                            f'users:(("rpc.mountd",pid={ours.pid},fd=7))']
-                r = self.score_result(work, ours.pid, loopback)
+                r = self.serve_result(work, ours.pid, 0)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-                r = self.score_result(work, ours.pid, [])
-                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                for rc, want in ((1, "no MOUNT v3 registered"), (None, "no rpcinfo")):
+                    with self.subTest(rpcinfo=rc):
+                        r = self.serve_result(work, ours.pid, rc)
+                        self.assertNotEqual(r.returncode, 0)
+                        self.assertIn(want, r.stdout)
 
-                wide = [f"udp UNCONN 0 0 0.0.0.0:33615 0.0.0.0:* "
-                        f'users:(("rpc.mountd",pid={ours.pid},fd=4))']
-                r = self.score_result(work, ours.pid, wide)
-                self.assertNotEqual(r.returncode, 0)
-                self.assertIn("wider than loopback", r.stdout)
-
-                r = self.score_result(work, other.pid, [])
+                r = self.serve_result(work, other.pid, 0)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("no mountd of ours", r.stdout)
                 self.assertIsNone(other.poll(), "the foreign pid must be refused, not killed")

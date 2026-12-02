@@ -79,6 +79,13 @@ REPO="${REPO:-$(git -C "$HERE" rev-parse --show-toplevel)}"     # the checkout g
 WORK="${PERF_WORK:-/var/tmp/dittofs-perf}"
 DATA="${PERF_DATA:-/srv/perf/data}"               # the targets' data, emptied after each target
 MNT="${PERF_MNT:-/srv/perf/mnt}"
+# badger's metadata store and the journal both live under DATA, and a tmpfs or ramfs there
+# runs out of room under bigwrite's hundreds of GB long before the guard could refuse a point:
+# fallocate fails with no space and badger dies with SIGBUS in its mmap (measured: 6.6 GB into
+# a shared 16 GB tmpfs). The default is a disk; an override has to be one too.
+case "$(stat -f -c %T "$DATA")" in
+tmpfs | ramfs) echo "PERF_DATA=$DATA is a $(stat -f -c %T "$DATA"): badger and the journal need a disk" >&2; exit 1 ;;
+esac
 # Ports. The API binds every address (it serves TLS — see the marker at its bind), the SMB
 # adapter and Samba loopback only. smb.conf holds PORT_SAMBA; PORT_DEAD is the block store
 # endpoint nothing answers. PORT_NFS is the DittoFS NFS adapter: the kernel's server holds the
@@ -87,7 +94,15 @@ MNT="${PERF_MNT:-/srv/perf/mnt}"
 # kernel picks.
 PORT_API=18480 PORT_DFS=18445 PORT_SAMBA=18446 PORT_DEAD=18409 PORT_NFS=18549
 MOUNT_OPTS=vers=3.1.1,cache=none,sign,uid=0,gid=0,nosuid,nodev
-NFS_OPTS=vers=4.1,sec=sys,rsize=1048576,wsize=1048576,nosuid,nodev
+# NFSv3: the node's v4 table serves only the session and filehandle rows, no GETATTR, OPEN,
+# READ or WRITE, so v4.1 cannot carry the comparison's data (its own data path runs over v3 —
+# CLAUDE.md). tcp and mountproto=tcp name the transports, as the mount harnesses' v3 set does
+# (test/nfs-mount/option-sets.sh); nolock because fio takes no locks and its mount keeps the
+# kernel's lock manager out of the picture on the client side, per the mount harnesses' own
+# note. The MOUNT protocol of v3 needs the host's rpcbind (both servers register with it), and
+# serving v3 starts the kernel's lockd on the server side — both wide listeners below are the
+# v3 residuals the README names.
+NFS_OPTS=vers=3,tcp,mountproto=tcp,nolock,sec=sys,rsize=1048576,wsize=1048576,nosuid,nodev
 PERF_USER="${PERF_USER:-dittofs-perf}"
 LOCK="${LOCK:-/var/tmp/dittofs-scenarios}"
 CALIBRATION="${CALIBRATION:-no}"
@@ -135,27 +150,36 @@ kill_our_mountd() {
     esac
 }
 
-# mountd_loopback: the mountd this start owns must be there, and every socket it holds must
-# sit on loopback alone — ss lists its own by pid, so portmapper registration, absent at
-# these flags on some nfs-utils and beside the point on all, never decides what is checked.
-# A gone or foreign pid fails closed, which a silent empty check cannot.
-mountd_loopback() {
-    local mp wide out
+# mountd_serves: the mountd this start owns must be alive by its pid and must serve MOUNT v3
+# through the host's rpcbind — that is the one port a mount of the target needs, and both
+# checks fail closed: a gone or foreign pid, or an rpcbind without the registration, refuses
+# the target. Its listen sockets are wide by nfs-utils' nature (no bind option) and are no
+# refusal of their own: serving v3 needs them, the export answers loopback alone, and the
+# socket set sits in the host tables the night records as the v3 residual.
+mountd_serves() {
+    local mp
     mp="$(cat "$WORK/knfsd-mountd.pid" 2>/dev/null || true)"
     case "$(tr '\0' ' ' <"/proc/$mp/cmdline" 2>/dev/null)" in
     *rpc.mountd*) ;;
     *) log "knfsd: no mountd of ours to check; refusing to run the target"; return 1 ;;
     esac
-    # ss lists its own sockets by pid only with -p, so the filter matches what it must:
-    # without it no row ever carries pid= and every wide bind would pass. Its output is
-    # captured: a failing ss is a check that did not run, and the reason loopback_only
-    # refuses a silently empty ss applies to an ss that errors too. A live,
-    # pid-named mountd with no rows holds no sockets at all — its nfs-utils builds none at
-    # these flags — and no socket is the tightest loopback there is.
-    out="$(ss -H -ltunp)" || { log "knfsd: ss failed; refusing to run the target"; return 1; }
-    wide="$(echo "$out" | awk -v p="pid=$mp," '$0 ~ p { print $5 }' | grep -v -e '^127\.' -e '^\[::1\]' || true)"
-    test -z "$wide" || { log "knfsd: our mountd listens wider than loopback ($wide); refusing"; return 1; }
+    command -v rpcinfo >/dev/null || { log "knfsd: no rpcinfo to check the mount's registration with"; return 1; }
+    rpcinfo -t 127.0.0.1 100005 3 >/dev/null 2>&1 ||
+        { log "knfsd: our mountd has no MOUNT v3 registered with rpcbind at 127.0.0.1; refusing to run the target"; return 1; }
     return 0
+}
+
+# rpcbind_up: the host's rpcbind, wide on every address by its own nature (the pre-existing
+# listener the packages enable and the README names as the host's own choice), which both NFSv3
+# mounts now consult for the MOUNT port — so a host without it refuses the NFS targets with the
+# fix rather than a mount error nobody can place. Not asserted on the loopback checks: its bind
+# is the host's, not the night's.
+rpcbind_up() {
+    command -v rpcinfo >/dev/null || { log "rpcbind_up: no rpcinfo to check the host's rpcbind with"; return 1; }
+    rpcinfo -p 127.0.0.1 >/dev/null 2>&1 || {
+        log "the host's rpcbind does not answer at 127.0.0.1: an NFSv3 mount needs it (systemctl enable --now rpcbind.service rpcbind.socket)"
+        return 1
+    }
 }
 
 # assert_target_loopback TARGET: the whole of a target's loopback posture, run once after its
@@ -172,10 +196,9 @@ assert_target_loopback() {
     dittofs) loopback_only "$PORT_DFS" "$PORT_NFS" || return 1 ;;
     dittofs-nfs) loopback_only "$PORT_NFS" "$PORT_DFS" || return 1 ;;
     samba) loopback_only "$PORT_SAMBA" || return 1 ;;
-    # knfsd asserts its one port and its own mountd by pid; every version but 4.1 is off,
-    # which is what keeps lockd — whose sockets the kernel binds wide by nature — from
-    # starting at all.
-    knfsd) loopback_only 2049 && mountd_loopback || return 1 ;;
+    # knfsd asserts its one bound port loopback — every other port it serves is NFSv3's own
+    # and named off in its decision marker — and its mountd by pid and MOUNT v3 registration.
+    knfsd) loopback_only 2049 && mountd_serves || return 1 ;;
     *) log "assert_target_loopback: unknown target '$1'; refusing to run it unasserted"; return 1 ;;
     esac
 }
@@ -379,18 +402,17 @@ setup_boot() {
     dfsctl adapter list >"$RES/dittofs-adapters.txt"
 }
 
-# start_knfsd: the kernel's NFS server, exporting the target's data as the pseudoroot, so the
-# mount is 127.0.0.1:/ and both targets use the same file system. Its settings follow the test
-# harness's own knfsd fixture: the versions are named on both sides of each protocol's range,
-# so the host's nfs.conf cannot turn one off behind the run's back, and only 4.1 stays on;
-# rpc.mountd answers the kernel's questions about the export (it also serves the MOUNT
-# protocol, which NFSv4 never uses, but the kernel asks it about exports and mounts alike) —
-# it starts after the nfsd file system is mounted, since it opens the kernel's export
-# channels once at its own start, and nothing else loads that file system, the system's
-# nfs-server being off. The listener is loopbound, so only a local 4.1 client can reach a
-# root-squashless export. exportfs -i names only this export, so the host's own export files
-# are never re-read — though exportfs does record it in etab, like any export — and its -u
-# takes the export away again. The ownership marker lives in the work directory and carries
+# start_knfsd: the kernel's NFS server, exporting the target's data by its real path — NFSv3
+# has no v4 pseudoroot to export, so the mount names the exported directory itself — on the
+# same data file system both targets use. Its versions are named on both sides of the range:
+# the disabled ones derive from the kernel's own list (below), so the host's nfs.conf cannot
+# turn one off behind the run's back, and 3 stays the only one served. rpc.mountd serves the
+# MOUNT protocol the v3 mount goes through, and the mount consults the host's rpcbind for its
+# port — both wide by nature, both the named residual of serving v3 on a dedicated host; the
+# export's own ceiling answers loopback alone, from reserved ports. exportfs -i names only
+# this export, so the host's own export files are never re-read — though exportfs does record
+# it in etab, like any export — and its -u takes the export away again. The ownership marker
+# lives in the work directory and carries
 # the boot id: a claim from an earlier boot describes hardware the kernel has since replaced,
 # so a busy 2049 beside it is somebody's, not ours — the claim is compared with the boot id
 # before anything reclaims by it. It is written before the export, so a failure in between
@@ -425,13 +447,17 @@ start_knfsd() {
     # decision: no_root_squash on purpose, matching the DittoFS side's --squash none, since fio
     # runs as root and both targets must see it as the same identity. Its ceiling is the rest of
     # the line: the export answers loopback alone, from reserved ports, one scratch directory of
-    # the night's own data, and no version but 4.1 — which is also what keeps lockd, whose
-    # sockets the kernel binds wide by nature, from starting at all. rpc.mountd runs beside to
-    # answer the kernel's questions about the export; it has no bind option, so where its
-    # nfs-utils opens sockets at these flags they are wide, and the pid check refuses the
-    # target. Withdraw this when a night's export ever holds anything but its own measurements.
-    exportfs -i -o rw,fsid=0,no_root_squash,no_subtree_check,secure 127.0.0.1:"$DATA/knfsd"
-    setsid rpc.mountd --foreground --no-nfs-version 2 --no-nfs-version 3 \
+    # the night's own data, and serves NFSv3 only — the version the node's own data path runs
+    # over, since its v4 table carries no data operations. Serving v3 brings two listeners the
+    # night cannot bind itself and must not refuse to run without: the kernel starts lockd when
+    # v2 or v3 is served (fs/nfsd/nfssvc.c), and rpc.mountd — which the MOUNT protocol needs,
+    # with no bind option in its nfs-utils — opens its sockets on every interface. Both are
+    # wide by nature; the export answers loopback alone, from reserved ports, so a foreign
+    # client reaches nothing but a refused mount, and both socket sets sit in the night's host
+    # tables as the named residual of comparing against a v3-serving kernel. Withdraw this when
+    # a night's export ever holds anything but its own measurements.
+    exportfs -i -o rw,no_root_squash,no_subtree_check,secure 127.0.0.1:"$DATA/knfsd"
+    setsid rpc.mountd --foreground --no-nfs-version 2 --no-nfs-version 4 \
         >>"$RES/mountd.log" 2>&1 </dev/null 9<&- &
     echo "$!" >"$WORK/knfsd-mountd.pid"
     # --rdma=0 pins the host's nfs.conf out of RDMA: the kernel refuses RDMA on port 0, which
@@ -439,19 +465,32 @@ start_knfsd() {
     # listener of its own behind the ones the flags below name. The disabled versions are named
     # from the kernel's own list, not spelled out: a --no-nfs-version for a version the kernel's
     # nfsd does not carry at all — some 6.8 builds never knew 2 — makes rpc.nfsd refuse the
-    # whole line with "Unsupported version", so every version the kernel lists beside 4.1 is
-    # turned off and 4.1 stays the only one served; a version absent from the list can never be
+    # whole line with "Unsupported version", so every version the kernel lists beside 3 is
+    # turned off and 3 stays the only one served; a version absent from the list can never be
     # on, named flags or not.
     novers=""
     case " $(sed 's/[-+]//g' /proc/fs/nfsd/versions) " in
-    *" 4.1 "*) ;;
-    *) log "knfsd: the kernel's nfsd serves no 4.1; refusing to run the target"; return 1 ;;
+    *" 3 "*) ;;
+    *) log "knfsd: the kernel's nfsd serves no v3; refusing to run the target"; return 1 ;;
     esac
     for v in $(sed 's/[-+]//g' /proc/fs/nfsd/versions); do
-        test "$v" = 4.1 || novers="$novers --no-nfs-version $v"
+        test "$v" = 3 || novers="$novers --no-nfs-version $v"
     done
     # shellcheck disable=SC2086 # novers is a list of flags, spelled one per entry above
-    rpc.nfsd --host 127.0.0.1 --port 2049 --rdma=0 $novers --nfs-version 4.1 --no-udp --grace-time 10 8
+    rpc.nfsd --host 127.0.0.1 --port 2049 --rdma=0 $novers --nfs-version 3 --no-udp --grace-time 10 8
+    # The kernel's own list read back: 3 on, everything else off — the flags above asked for it,
+    # but the posture is asserted, not assumed.
+    vers="$(cat /proc/fs/nfsd/versions)"
+    case " $vers " in
+    *" +3 "*) ;;
+    *) log "knfsd: the kernel's nfsd did not enable v3 ($vers); refusing to run the target"; return 1 ;;
+    esac
+    for v in $vers; do
+        case "$v" in
+        +3) ;;
+        +*) log "knfsd: the kernel's nfsd serves ${v#+} beside 3 ($vers); refusing to run the target"; return 1 ;;
+        esac
+    done
     wait_port 2049 60
 }
 
@@ -474,10 +513,10 @@ start() {
     local p ports="" src opts owned
     case "$1" in
     dittofs | samba) ports="$PORT_API $PORT_DFS $PORT_SAMBA $PORT_DEAD" ;;
-    dittofs-nfs) ports="$PORT_API $PORT_DFS $PORT_NFS $PORT_DEAD" ;;
+    dittofs-nfs) ports="$PORT_API $PORT_DFS $PORT_NFS $PORT_DEAD"; rpcbind_up || return 1 ;;
     # Busy 2049 is ours to reclaim when a live-boot claim says a killed run left it;
     # otherwise it is somebody else's server — a stale claim from an earlier boot included.
-    knfsd) owned="$(cat "$WORK/knfsd-owned" 2>/dev/null || true)"; test -n "$owned" && test "$owned" = "$(cat /proc/sys/kernel/random/boot_id)" && ports="" || ports=2049 ;;
+    knfsd) owned="$(cat "$WORK/knfsd-owned" 2>/dev/null || true)"; test -n "$owned" && test "$owned" = "$(cat /proc/sys/kernel/random/boot_id)" && ports="" || ports=2049; rpcbind_up || return 1 ;;
     esac
     for p in $ports; do
         ! listening "$p" || { log "port $p is in use"; return 1; }
@@ -490,7 +529,7 @@ start() {
     case "$1" in
     dittofs | samba) src="//127.0.0.1/perf" ;;
     dittofs-nfs) src="127.0.0.1:/perf" ;;
-    knfsd) src="127.0.0.1:/" ;;
+    knfsd) src="127.0.0.1:$DATA/knfsd" ;;
     esac
     case "$1" in
     samba)
@@ -920,22 +959,29 @@ finish() {
     if test "$rc" -eq 0 && { awk -F'\t' 'NR > 1 && ($4 == "fail" || $4 == "timeout") { f = 1 } END { exit !f }' "$NIGHT/steps.tsv" ||
         ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; sys.exit(e["score"] is None or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
         rc=1
-        # decision: the night exits 3 only when every failure its summary lists is one of
-        # DittoFS's two starts refused at its store create (the SMB one or the NFS one), or an
-        # area such a start left incomplete, and Samba has points in every area, each above zero
-        # in every repeat. score.py names one reason per incomplete area, so the refusal would
-        # hide a Samba point missing. Any other failure (a Samba step, a fio error, a figure
-        # missed for another reason) keeps exiting 1, so the known entry that matches "exited
-        # 3" never excuses it.
+        # decision: the night exits 3 only when its summary lists at least one failure, every one
+        # of them one of DittoFS's two starts refused at its store create (the SMB one or the
+        # NFS one) or an area such a start left incomplete, and both baselines were measured in
+        # every area, each above zero in every repeat — Samba for DittoFS's SMB start, the
+        # kernel's server for its NFS one. An empty failure list never takes exit 3: a night
+        # whose guard emptied an area is a different finding, and a comparison whose baseline
+        # has holes score.py's areas would not name. Any other failure (a baseline step, a fio
+        # error, a figure missed for another reason) keeps exiting 1, so the known entry that
+        # matches "exited 3" never excuses it.
         if python3 -B -c 'import csv, json, re, sys
 night, repeats = sys.argv[1], [str(r + 1) for r in range(int(sys.argv[2]))]
 sys.path.insert(0, sys.argv[3])
 from score import COMPARISONS
 failures = json.load(open(night + "/summary.json"))["results"]["extra"]["failures"]
-samba = {(p["point"], p["repeat"]): p for p in csv.DictReader(open(night + "/points.csv")) if p["target"] == "samba"}
-sys.exit(not (all(re.fullmatch(r"(.+: incomplete, )?start dittofs(-nfs)? r\d+: refused", f) for f in failures)
+rows = list(csv.DictReader(open(night + "/points.csv")))
+samba = {(p["point"], p["repeat"]): p for p in rows if p["target"] == "samba"}
+knfsd = {(p["point"], p["repeat"]): p for p in rows if p["target"] == "knfsd"}
+sys.exit(not (failures
+              and all(re.fullmatch(r"(.+: incomplete, )?start dittofs(-nfs)? r\d+: refused", f) for f in failures)
               and {p["area"] for p in samba.values()} == set(COMPARISONS["smb"]["areas"])
-              and all(float(samba.get((n, r), {"value": 0})["value"]) > 0 for n, _ in samba for r in repeats)))' \
+              and all(float(samba.get((n, r), {"value": 0})["value"]) > 0 for n, _ in samba for r in repeats)
+              and {p["area"] for p in knfsd.values()} == set(COMPARISONS["nfs"]["areas"])
+              and all(float(knfsd.get((n, r), {"value": 0})["value"]) > 0 for n, _ in knfsd for r in repeats)))' \
             "$NIGHT" "$REPEATS" "$HERE"; then
             rc=3
         fi
@@ -945,7 +991,7 @@ sys.exit(not (all(re.fullmatch(r"(.+: incomplete, )?start dittofs(-nfs)? r\d+: r
     # day's thread with a warning, broadcasts nothing and leaves the alert as it stands; the night
     # that measures DittoFS again clears or raises it as usual.
     if test "$rc" -eq 3; then
-        { echo ":warning: Nightly performance: DittoFS not measured, its store create refused until the remote store's settings are declared (the known failure); Samba measured in every area"
+        { echo ":warning: Nightly performance: DittoFS not measured, its store create refused until the remote store's settings are declared (the known failure); both baselines measured in every area"
           tail -1 "$NIGHT/slack.txt"; } >"$NIGHT/slack.known" && mv "$NIGHT/slack.known" "$NIGHT/slack.txt"
         echo known >"$NIGHT/alert"
     fi
