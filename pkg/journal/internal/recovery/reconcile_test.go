@@ -1,6 +1,7 @@
 package recovery
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"syscall"
@@ -138,4 +139,38 @@ func parseTestHeader(t *testing.T, b []byte, id core.SegmentID) (format.RecordHe
 		return format.RecordHeader{}, false
 	}
 	return h, true
+}
+
+// TestSweepRangeHeadersWindowsARefusedRunWiderThanItsWindow holds the
+// sweep's window walk: a refused run eight times the sweep window's width
+// — a top record that verifies, then non-zero garbage no header verifies
+// in — is read one window at a time, the sweep never stepping outside its
+// buffer (the slide the run's width forces), and no header in the garbage
+// verifies. The RED the fix answered was the slide slicing past the
+// window's cap on any run wider than one window.
+func TestSweepRangeHeadersWindowsARefusedRunWiderThanItsWindow(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	id := core.SegmentID(3)
+	// A real record at the segment's top so its slot lands on the grid,
+	// backed by the run's garbage: no header verifies anywhere inside it,
+	// for the garbage is not header-shaped at any 8-byte slot.
+	top := rec(1, nil)
+	seg := buildSeg(id, top)
+	start := int64(len(seg))
+	end := start + int64(len(bytes.Repeat([]byte{0xa7}, 8*sweepWindow)))
+	seg = append(seg, bytes.Repeat([]byte{0xa7}, 8*sweepWindow)...)
+	r.plantSeg(id, seg)
+
+	rd := newReader(context.Background(), r.seam.FS(), r.clk, nil)
+	defer func() { _ = rd.Close() }()
+	drops, err := sweepRangeHeaders(rd, journalID, segmentScan{ID: id, Size: int64(len(seg))}, start, end)
+	if err != nil {
+		t.Fatalf("the sweep over a run wider than its window: %v", err)
+	}
+	// The garbage names nothing; the wide walk reads it one window at a
+	// time without stepping outside its buffer.
+	if len(drops) != 0 {
+		t.Fatalf("the sweep found %d headers in the garbage run, want none: %+v", len(drops), drops)
+	}
 }

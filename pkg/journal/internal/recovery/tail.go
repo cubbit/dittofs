@@ -551,9 +551,12 @@ func sweepRangeHeaders(rd *reader, identity core.JournalID, sc segmentScan, star
 	// slot at off decodes from win[off-base].
 	base, wEnd := start, start
 	for off := start; off+format.RecordHeaderSize <= end; off += 8 {
-		if off >= wEnd {
-			// Slide the window: anchor it at the slot the sweep stands at,
-			// read what remains of the run, and decode from the front.
+		// The window refills when the slot's whole header no longer fits
+		// inside it — the format scan's own rule — so a header never decodes
+		// from bytes past the window's read: the stale bytes of a shorter
+		// tail read are re-read at their own slot, and the slice stays inside
+		// the win's cap whatever the step jumped to.
+		if off+format.RecordHeaderSize > wEnd {
 			want := min(int64(len(win)), end-off)
 			if want < format.RecordHeaderSize {
 				return drops, nil

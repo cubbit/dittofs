@@ -79,42 +79,43 @@ type Targets struct {
 	Reconcile int
 }
 
-// AdoptClasses returns the classes of the first n adopted spares: the repack
-// reserve first, then the headroom, then the content class, and every spare
-// past every target takes the content class. The re-adoptions the spares
-// phase records ascend by id, so the caller hands the i-th class to the i-th
-// id: the lowest ids land in the reserve. A caller with other claimants on
-// the headroom — the spares phase's held takes — lowers the headroom's
-// target by them before this call, so the re-adoptions fill only the slots
-// the holds leave.
+// AdoptClasses returns the classes of the first n adopted spares: the
+// reconcile spare first, then the repack reserve, then the headroom, then
+// the content class, and every spare past every target takes the content
+// class. The re-adoptions the spares phase records ascend by id, so the
+// caller hands the i-th class to the i-th id: the lowest id lands with the
+// reconcile. A caller with other claimants on the headroom — the spares
+// phase's held takes — lowers the headroom's target by them before this
+// call, so the re-adoptions fill only the slots the holds leave.
 //
-// decision: an open adopts into the reserve before the headroom, the other
-// way from the refill, which makes the headroom first. At a restart at the
-// journal's limit the pool can make no spare inside the maximum, so the
-// spares the open adopts are all repack has to carry into, and repack — the
-// one way out at the limit (RFC 1 section 6) — is what returns the headroom;
-// a directory holding fewer spares than the headroom's target would
-// otherwise give the reserve's own spare to the headroom. The refill keeps
-// the headroom first because it runs where the device has room: there a
-// near-full device's one spare goes to the records an open owes, which
-// roll into the headroom, so the open still serves. The ceiling: the open's
-// loss pass needs one roll per stream that holds losses, and it waits for
-// those spares before any retirement the open makes, so a restart at the
-// limit whose directory holds no more spares than the streams with losses
-// to record — under the old order, fewer than them — gives the reserve its
-// spare and leaves a loss record no spare to roll into, and the open
-// refuses. At the journal's own limit nothing inside it can make that spare
-// fit, so every retry adopts the same set and refuses the same way: the
-// directory stays closed until the operator raises the maximum or frees the
-// device, the failure RFC 1 section 6 borrows a spare to avoid for an open's
-// re-appends. The fallback — the open's loss records rolling into the
-// reserve's spare, counted like the re-appends' borrowed headroom — is not
-// built: it collides with the same open's emptying, which draws that
-// reserve spare, and it overrules Pool.Take's rule that a class falls back to
-// no other, which is a question for the owner of RFC 1 section 6, filed as
-// its own issue (the open's loss records falling back to the reserve spare,
-// or deferred as RFC 28 section 3.3 defers drops past the open reserve).
-// Overturned by that ruling, or by an open seen refusing that way.
+// decision: the reconcile spare counts before the reserve and the headroom,
+// per RFC 28 section 3.1's own "its replacement made as soon as it is
+// taken" — the count a directory short of re-adopted spares serves first
+// is the one the next open's damage draws on. The at-limit consequence:
+// a restart at the journal's limit whose directory holds exactly one
+// surviving spare puts it in the reconcile class, and the repack reserve
+// stands empty until an open's retirements recycle a spare into it — the
+// same recycling every retirement performs, so the reserve is behind a
+// retirement rather than behind nothing. It holds because the reserve's
+// copies run inside the very retirements that refill it, while the
+// reconcile record's append runs before the first one and fails without
+// its own spare: an open that gave the last spare to repack would write
+// no record for the damage it counted. Overturned by the owner of RFC 1
+// section 6 ruling the limit's rare first retirements must draw before
+// the record counts its damage — a question for that owner, raised with
+// the first field report of a limit restart that lost records for it,
+// together with the loss-records-fallback question the removed marker
+// below covered.
+//
+// decision: the loss-records fallback for an open at the limit — the open's
+// records rolling into the reserve's spare, counted like the re-appends'
+// borrowed headroom — is not built: it collides with the same open's
+// emptying, which draws that reserve spare, and it overrules Pool.Take's
+// rule that a class falls back to no other, which is a question for the
+// owner of RFC 1 section 6, filed as its own issue (the open's loss
+// records falling back to the reserve spare, or deferred as RFC 28
+// section 3.3 defers drops past the open reserve). Overturned by that
+// ruling, or by an open seen refusing that way.
 //
 // decision: a spare past every target still takes the content class, neither
 // held behind an age-gate nor unlinked as an extra: an extra spare is one
@@ -646,11 +647,12 @@ func (p *Pool) TakeReconcile() (id core.SegmentID, borrowed bool, err error) {
 // headroom spares — the remake a borrowed reconcile spare owes — answering
 // as the pool's waits do: the spare refusal once the pool stands idle
 // short (a device whose space no refill can turn into the spare), ErrClosed
-// once it stopped, the context's error once it is done. It is the
-// class-scoped shape of the reconcile record's waiting, never the whole
-// goal's.
+// once it stopped, the context's error once it is done. The predicate
+// reads ready spares alone: recycles in flight are promised work, not a
+// spare the remake is done at, and the holds stand in the headroom's slots
+// without being one.
 func (p *Pool) WaitHeadroomSpares(ctx context.Context) error {
-	return p.wait(ctx, func() bool { return len(p.ready[Headroom])+p.incoming[Headroom]+int(p.holdTaken.Load()) < p.t.Headroom }, func() int64 {
+	return p.wait(ctx, func() bool { return p.readyN[Headroom].Load() < int64(p.t.Headroom) }, func() int64 {
 		return 1
 	})
 }

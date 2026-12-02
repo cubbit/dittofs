@@ -456,11 +456,21 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			// the headroom class alone, never the pool's whole goal: the
 			// fallback exists for a full device, and the goal's answer
 			// there would fail every such open. Where the space cannot
-			// make the spare up, the wait's refusal answers the open, the
-			// record already durable and the retirement paths left to
-			// retry the remake the gauge counts short.
+			// make the spare up, the refusal serves short instead: the
+			// record is durable, every later retirement retries the remake,
+			// and HeadroomSparesShort carries the one-a-spare-short state
+			// the engine raises its condition on — a failing open here
+			// would leave every full-device retry serving nothing at all.
 			if borrowed {
-				if err := c.WaitHeadroomSpares(ctx); err != nil {
+				// decision: the remake wait's spare refusal serves short
+				// rather than failing the open, for the record is already
+				// durable, every later retirement retries the remake, and
+				// HeadroomSparesShort carries the state the engine raises
+				// journal_headroom_short on — a failing open here would
+				// leave every full-device retry serving nothing at all.
+				// Anything but that refusal (a stopped pool, a context
+				// ended) fails as any wait's own would.
+				if err := c.WaitHeadroomSpares(ctx); err != nil && !errors.Is(err, core.ErrNoSpace) {
 					return err
 				}
 			}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
@@ -312,6 +313,37 @@ func TestRFC28Reconcile_AFailedAppendRetiresNothing(t *testing.T) {
 			data[segmentName(e.Location.Segment)] = true
 		}
 	}
+	// A segment the open ends and the emptying unlinks — a cap-sized
+	// zero-header file whose one verifying clone-target record rotted, so
+	// nothing holds it, the spare re-adoption rejects it (a record the scan
+	// dropped) and only the emptying's unlink of the ended segments can
+	// take it: the file whose listing answers the ORDER the row pins, for
+	// an append that ran behind the emptying answers nothing of it, and a
+	// failed append that ran first leaves it standing.
+	ended := newestID(t, f) + 1
+	data[segmentName(ended)] = true
+	g := raw.SegmentHeader{Identity: f.ID(), ID: uint64(ended)}.Bytes()
+	tgt := raw.Record{
+		Kind: 7, Seq: 800, Identity: f.ID(), Segment: uint64(ended),
+		FileID: id.Bytes(), Offset: 0x101, Length: 64, Tag: 0,
+		Version: raw.Version{Counter: 800},
+		Clone:   &raw.CloneBody{Share: [16]byte{2}, File: id.Bytes(), Off: 0x101, AsOf: raw.Version{Counter: 9}},
+	}
+	tgt.RecordOffset = uint32(len(g))
+	gb := append(g, tgt.Bytes()...)
+	// The clone spec — the record's body — rotted before the crash.
+	gb[len(g)+raw.RecordHeaderSize] ^= 0xff
+	gb = append(gb, make([]byte, int(journaltest.FixtureSegmentCap)-len(gb))...)
+	created, cerr := f.Seam.Create(segmentName(ended))
+	if cerr != nil {
+		t.Fatalf("create the ended leftover %s: %v", segmentName(ended), cerr)
+	}
+	if _, werr := created.WriteAt(gb, 0); werr != nil {
+		t.Fatalf("write the ended leftover: %v", werr)
+	}
+	if serr := errors.Join(created.Sync(), created.Close(), f.Seam.SyncDir()); serr != nil {
+		t.Fatalf("sync the ended leftover: %v", serr)
+	}
 	f.Shutdown()
 	truncateSegment(t, f, segmentName(s1), cutLoc.Offset+raw.RecordHeaderSize+100)
 
@@ -389,4 +421,170 @@ func lowestSpareName(t *testing.T, f *journaltest.Fixture, data map[string]bool)
 		t.Fatalf("the shutdown left the directory holding no spare for the reconcile record")
 	}
 	return out[0]
+}
+
+// fill0Pattern is unused; the small records' bytes are asserted by
+// wantMissingFrom's opposite, spelled inline below.
+func fill0Pattern(n int) []byte { return nil }
+
+// borrowShape builds the fallback's fixture: a one-stream journal whose
+// maximum holds its pool's whole class goal, a named predecessor cut below
+// any header the sweep could name — so the open appends no loss record of
+// its own and the reconcile record's spare draw is the pool's only
+// consumer — and every spare the shutdown's pool left removed, so the
+// reopen adopts none and the refill's makes are its own. It returns the
+// fixture and the cut record's slot, for the leg's own faults.
+func borrowShape(t *testing.T) (*journaltest.Fixture, int64) {
+	t.Helper()
+	const cap = journaltest.FixtureSegmentCap
+	f := journaltest.NewWith(t, func(s *journal.Settings) {
+		s.Streams = 1
+		s.SpareTarget = 1
+		// The fixture's maximum holds the pool's class goal — one content
+		// spare, the headroom's per-stream spare, one reserve and one
+		// reconcile — beside the two data segments the stack fills.
+		s.MaxBytes = 7 * cap
+	})
+	const size = 64 << 10
+	recs, s1 := fillSegment(t, f, 0, 0, size)
+	id := journaltest.File(0)
+	syncFiles(t, f.Share(0), id)
+	if got := entryAt(t, f, id, int64(len(recs))*size).Location.Segment; got == s1 {
+		t.Fatalf("the stack never rolled into a successor: the last record still lives in the first segment")
+	}
+	cut := len(recs) / 2
+	cutLoc := entryAt(t, f, id, recs[cut].extent.Off).Location
+
+	// Every segment the index names is data; the spares stand outside it.
+	data := map[string]bool{}
+	for _, entries := range indexSnapshot(t, f) {
+		for _, e := range entries {
+			data[segmentName(e.Location.Segment)] = true
+		}
+	}
+	f.Shutdown()
+	removed := 0
+	for _, n := range names(t, f) {
+		if strings.HasSuffix(n, ".seg") && !data[n] {
+			removed++
+			if err := f.Seam.Remove(n); err != nil {
+				t.Fatalf("remove the spare %s: %v", n, err)
+			}
+		}
+	}
+	if removed == 0 {
+		t.Fatalf("the shutdown left no spare to remove: the leg proves nothing")
+	}
+	if err := f.Seam.SyncDir(); err != nil {
+		t.Fatalf("sync the directory past the removals: %v", err)
+	}
+	// The cut takes the cut record's header with it, so no header the
+	// missing end frames verifies: the sweep names nothing and the open
+	// appends no loss record — the reconcile record's spare draw is the
+	// pool's only consumer.
+	truncateSegment(t, f, segmentName(s1), cutLoc.Offset)
+	return f, cutLoc.Offset
+}
+
+// TestRFC28Reconcile_AnOpenFindingNoReconcileSpareTakesTheHeadrooms holds
+// the capacity row's fallback leg, at the open: a reopen that adopts no
+// spare — the shutdown's edit removed them all — finds its reconcile class
+// empty, for the one spare the room left makes goes to the headroom first
+// (the refill's own class order), takes one of the headroom's for the
+// record, and serves with Stats.HeadroomSparesShort counting the borrow;
+// with room for one more spare the open returns only once the headroom's
+// remake has landed, the short back at zero.
+func TestRFC28Reconcile_AnOpenFindingNoReconcileSpareTakesTheHeadrooms(t *testing.T) {
+	t.Run("room for one spare: borrowed and served short", func(t *testing.T) {
+		f, cutAt := borrowShape(t)
+		// The first refill make — the headroom spare — lands; every later
+		// create answers ENOSPC, so the reconcile class stays empty and
+		// the record takes the headroom's.
+		f.FailFrom("create", "*spare.tmp", 2, 0)
+		if err := f.TryReopen(); err != nil {
+			t.Fatalf("the open over the headroom's borrowed spare: %v", err)
+		}
+		st := f.J.Stats()
+		if !st.Recovery.Owed {
+			t.Fatalf("Stats.Recovery.Owed is false over the borrowed record")
+		}
+		if got := st.HeadroomSparesShort; got < 1 {
+			t.Fatalf("HeadroomSparesShort = %d, want at least 1: the record took the headroom's spare and no room remade it", got)
+		}
+		if len(st.Recovery.Ranges) != 1 || st.Recovery.Ranges[0].Start != cutAt {
+			t.Fatalf("Stats.Recovery.Ranges = %+v, want the one counted range from the cut at %d", st.Recovery.Ranges, cutAt)
+		}
+		if all := reconcileRecords(t, f); len(all) != 1 {
+			t.Fatalf("the directory holds %d reconcile records, want the one the borrowed spare holds", len(all))
+		}
+	})
+	t.Run("room for two spares: remade before the open returns", func(t *testing.T) {
+		f, cutAt := borrowShape(t)
+		// The reconcile spare's own create fails once — the third the
+		// refill makes, behind the headroom's and the reserve's — so the
+		// record borrows the headroom's; the retry past the failure has
+		// room to remake the headroom spare before the open serves.
+		f.FailFrom("create", "*spare.tmp", 3, 1)
+		if err := f.TryReopen(); err != nil {
+			t.Fatalf("the open over the remade headroom spare: %v", err)
+		}
+		st := f.J.Stats()
+		if got := st.HeadroomSparesShort; got != 0 {
+			t.Fatalf("HeadroomSparesShort = %d once the open returned, want 0: the remake the borrowed spare owes is remade before the open serves", got)
+		}
+		if len(st.Recovery.Ranges) != 1 || st.Recovery.Ranges[0].Start != cutAt {
+			t.Fatalf("Stats.Recovery.Ranges = %+v, want the one counted range from the cut at %d", st.Recovery.Ranges, cutAt)
+		}
+	})
+}
+
+// TestRFC28Reconcile_TheOpenWaitsThroughAnInFlightSpareMake holds the
+// class waits' parked half at the open's seat: while the spare create the
+// record's draw waits on is parked at the seam — a make in progress, no
+// spare ready — the open sits in its class wait and returns nothing; the
+// release lands the spare and the open proceeds, the drawn class's spare
+// on disk and the record durable. Event-synchronised on the held call,
+// with the deadlines backstops only.
+func TestRFC28Reconcile_TheOpenWaitsThroughAnInFlightSpareMake(t *testing.T) {
+	f, cutAt := borrowShape(t)
+	// All the makes the room allows: the headroom spare, its remake once
+	// borrowed, and ENOSPC past them.
+	f.FailFrom("create", "*spare.tmp", 3, 0)
+	// The first create — the headroom spare the record's draw reaches
+	// first — is parked in flight: the open's WaitReconcileDraw sits on
+	// it, answering nothing.
+	held := f.Seam.HoldFirst(t, "create", "*spare.tmp")
+
+	done := make(chan error, 1)
+	deadline := time.After(30 * time.Second)
+	go func() { done <- f.TryReopen() }()
+	select {
+	case <-held.Reached():
+	case <-deadline:
+		t.Fatalf("the open never reached the spare create its draw waits on")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the open returned %v while the spare's create was still in flight: the class wait answered a make in progress", err)
+	case <-time.After(2 * time.Second):
+	}
+	held.Release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the open once the spare landed: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the open never returned once the spare's create was released")
+	}
+	st := f.J.Stats()
+	if !st.Recovery.Owed {
+		t.Fatalf("Stats.Recovery.Owed is false over the drawn record")
+	}
+	if len(st.Recovery.Ranges) != 1 || st.Recovery.Ranges[0].Start != cutAt {
+		t.Fatalf("Stats.Recovery.Ranges = %+v, want the one counted range from the cut at %d", st.Recovery.Ranges, cutAt)
+	}
+	if all := reconcileRecords(t, f); len(all) != 1 {
+		t.Fatalf("the directory holds %d reconcile records, want the one the drawn spare holds", len(all))
+	}
 }
