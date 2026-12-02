@@ -101,7 +101,7 @@ type Targets struct {
 // wait, for no reserve spare stands and none can be made inside the
 // maximum; the open fails having appended, the same permanent refusal
 // its loss records take in the sibling shape below (the open's own
-// question, #5448). It holds because the reconcile record's append runs
+// question). It holds because the reconcile record's append runs
 // before the first retirement and fails without its own spare: an open
 // that gave the last spare to repack would write no record for the
 // damage it counted. Overturned by the owner of RFC 1 section 6 ruling
@@ -114,7 +114,7 @@ type Targets struct {
 // borrowed headroom — is not built: it collides with the same open's
 // emptying, which draws that reserve spare, and it overrules Pool.Take's
 // rule that a class falls back to no other, which is a question for the
-// owner of RFC 1 section 6, filed as its own issue (#5448; the open's
+// owner of RFC 1 section 6, filed as its own issue (the open's
 // records falling back to the reserve spare, or deferred as RFC 28
 // section 3.3 defers drops past the open reserve). Overturned by that
 // ruling, or by an open seen refusing that way.

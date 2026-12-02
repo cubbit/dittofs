@@ -91,7 +91,7 @@ var testOwner = map[string]string{
 	// The copied-marker row's open-counting half is green; its remaining
 	// failure — the scan stopping at a genuine marker a payload carries,
 	// planted to verify at its own offset, taking every record past it
-	// with it — is filed to the RFC 28 owner as #7183 and routes there
+	// with it — is filed to the RFC 28 owner and routes there
 	// until the walk is ruled.
 	"TestRFC28C_SealMarkerCopiedIntoAPayload": "#7183",
 	// The v6-not-served row: the journal's open half is done and the

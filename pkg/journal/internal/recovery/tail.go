@@ -313,6 +313,8 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				for _, d := range drops {
 					covered = append(covered, [2]int64{d.Header.Offset, d.Header.Offset + d.Header.Size()})
 				}
+				// The opens-rather-than-refuses decision at the first
+				// range arm above governs this arm too.
 				for _, u := range uncoveredSpans(r.Off, r.End, covered) {
 					countRange(&out, counted, id, u[0], u[1])
 				}
@@ -373,6 +375,8 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				// once with a refused run of the same bounds" the tiling
 				// takes. Overturned by a damage shape whose empty end and
 				// refused run must report apart.
+				// The opens-rather-than-refuses decision at the first
+				// range arm above governs this count too.
 				if start < sc.Size || (!rangeIn(out.Ranges, id) && !rangeIn(counted, id)) {
 					countRange(&out, counted, id, start, sc.Size)
 				}

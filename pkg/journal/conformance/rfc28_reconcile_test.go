@@ -595,7 +595,7 @@ func TestRFC28Reconcile_TheOpenWaitsThroughAnInFlightSpareMake(t *testing.T) {
 // open succeeds, the segment reports damaged, Stats.Recovery names the
 // range and the loss generation rose. The row's own assertion — that v6,
 // the content v7 superseded, is never served as current — is the
-// consumer's (RFC 8 section 2.5's start gate, epic 19, #6315): the
+// consumer's (RFC 8 section 2.5's start gate, epic 19): the
 // reconcile this open owes is recorded on disk and reported, and until
 // the engine gates files on it, this check fails red naming the gap:
 // the fail-open the withdrawal marker at the classing states.
@@ -645,7 +645,7 @@ func TestRFC28Reconcile_V6NeverServed(t *testing.T) {
 	}
 
 	// The row's own assertion: v6, the content the lost v7 superseded, is
-	// never served as current. RED until #6315's start gate consumes
+	// never served as current. RED until the engine's start gate consumes
 	// Recovery.Owed: nothing in this package gates a read on the debt, so
 	// v6's extent reads back until the engine's reconcile drops it.
 	read := make([]byte, size)
@@ -654,7 +654,7 @@ func TestRFC28Reconcile_V6NeverServed(t *testing.T) {
 		t.Fatalf("the read after the open: %v", rerr)
 	}
 	if bytes.Equal(read, v6.p) {
-		t.Fatalf("the superseded v6 is served as current: the range the open counted lost the stable v7 overwrite, and nothing drops the older content until #6315's start gate reads Recovery.Owed")
+		t.Fatalf("the superseded v6 is served as current: the range the open counted lost the stable v7 overwrite, and nothing drops the older content until the engine's start gate reads Recovery.Owed")
 	}
 
 	// The other stream reads: the damage stays in its own segment.
