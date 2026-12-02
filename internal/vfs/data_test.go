@@ -871,6 +871,38 @@ func TestAnImmutableFileRefusesAWriteThroughAnOpen(t *testing.T) {
 	}
 }
 
+// RFC 7 §7.9 through the service: a file holding the read-only marker is
+// refused an anonymous write ErrAccess, staging nothing, and its unlink
+// ErrAccess with the cause ReadOnly, which the store's refusal carries to the
+// caller; a write through an open taken before the marker is decided by the
+// open's grant and goes on.
+func TestTheReadOnlyMarkerRefusesWritesAndDeletes(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	files := s.fs.Store.Files()
+	alice := proven(s.alice.Principal, inLab)
+	opened := s.file(t, "opened", s.alice.Principal, 0o666)
+	pc := s.smb(t, "pc", s.alice.Principal)
+	ref := s.opener(t, pc, "opened", entity.ReadData|entity.WriteData)
+	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", kvstore.Dir(0o777))
+	h, _ := s.fs.Create(t, s.fs.Admin, pub, "f", kvstore.Regular(0o666))
+	for _, m := range []vfs.Handle{opened, h} {
+		_, err := files.SetAttrs(ctx, s.fs.Admin, m, entity.Attrs{}.WithFlags(entity.FlagReadOnly))
+		s.must(t, err)
+	}
+	if _, err := s.Write(ctx, pc, ref, 0, []byte("x"), vfs.Unstable); err != nil {
+		t.Errorf("a write through an open taken before the marker: %v", err)
+	}
+	cause := &vfs.AccessError{Cause: vfs.AccessReadOnly}
+	s.on(contenttest.OpWrite, func(entity.FileID) { t.Error("a write to a marked file on no open was staged") })
+	if _, err := s.Write(ctx, alice, vfs.Anonymous(h), 0, []byte("x"), vfs.Unstable); !errors.Is(err, vfs.ErrAccess) || errors.Is(err, cause) {
+		t.Errorf("an anonymous write to a marked file: %v, want ErrAccess with no cause", err)
+	}
+	if _, err := s.Unlink(ctx, alice, vfs.Target{H: pub}, []byte("f")); !errors.Is(err, cause) {
+		t.Errorf("unlink of a marked file: %v, want %v", err, cause)
+	}
+}
+
 // I/O and a commit refuse a file that holds no content: ErrIsDir for a
 // directory, ErrInvalid for a symbolic link.
 func TestDataNeedsContent(t *testing.T) {

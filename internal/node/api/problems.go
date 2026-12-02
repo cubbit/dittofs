@@ -75,6 +75,9 @@ var components = []struct {
 	{entity.ErrStale, answerOf{http.StatusConflict, "stale", false}},
 	{entity.ErrWrongShare, answerOf{http.StatusBadRequest, "wrong_share", false}},
 	{entity.ErrCrossProject, answerOf{http.StatusConflict, "cross_project", false}},
+	// The read-only marker's refusal of a delete, an access denial that says
+	// why, answered as access is.
+	{entity.ErrReadOnlyMarker, answerOf{http.StatusForbidden, "read_only_marker", false}},
 	{entity.ErrInconsistent, answerOf{http.StatusInternalServerError, "inconsistent", false}},
 	{entity.ErrBadRow, answerOf{http.StatusInternalServerError, "bad_row", false}},
 	{entity.ErrMoving, answerOf{http.StatusConflict, "moving", true}},
