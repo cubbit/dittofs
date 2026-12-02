@@ -348,7 +348,7 @@ func TestNewOverAKeyService(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	storage := []StorageKey{{ID: "3"}}
-	p, err := New(context.Background(), Config{KMIP: kmipConfig(t, closedEndpoint(t))}, Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader, StorageKeys: storage})
+	p, err := New(context.Background(), Config{KMIP: kmipConfig(t, closedEndpoint(t))}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader, StorageKeys: storage})
 	if err != nil {
 		t.Fatalf("New over a key service nobody listens for = %v, want it built", err)
 	}
@@ -369,7 +369,7 @@ func TestNewOverAKeyService(t *testing.T) {
 
 	cfg := kmipConfig(t, "127.0.0.1:1")
 	cfg.ClientCert = filepath.Join(t.TempDir(), "absent.pem")
-	if _, err := New(context.Background(), Config{KMIP: cfg}, Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader}); err == nil {
+	if _, err := New(context.Background(), Config{KMIP: cfg}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader}); err == nil {
 		t.Error("New over a key service whose certificate file is absent = nil, want an error")
 	}
 }
@@ -663,7 +663,7 @@ func TestKeyServiceReconfigure(t *testing.T) {
 
 	// Through the provider: a key-service provider keeps its client and its
 	// configuration when the probe fails, and refuses a move to a key file.
-	p, err := New(context.Background(), Config{KMIP: cfg}, Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader})
+	p, err := New(context.Background(), Config{KMIP: cfg}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -710,7 +710,7 @@ func TestKeyServiceTLSClock(t *testing.T) {
 	} {
 		cfg := kmipConfig(t, endpoint)
 		cfg.ServerCA = ca
-		p, err := New(context.Background(), Config{KMIP: cfg}, Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader, Now: func() time.Time { return tc.now }})
+		p, err := New(context.Background(), Config{KMIP: cfg}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader, Now: func() time.Time { return tc.now }})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -812,7 +812,7 @@ func TestCancelledGetLeavesTheKeyAvailable(t *testing.T) {
 	var log bytes.Buffer
 	records := keystest.NewRecords()
 	p, err := New(context.Background(), Config{KMIP: kmipConfig(t, closedEndpoint(t))},
-		Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+		Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}

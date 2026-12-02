@@ -3,10 +3,13 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
 	"crypto/cipher"
 	"fmt"
 	"io"
+	"sync/atomic"
 
+	"github.com/cubbit/dittofs/internal/keyfile"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
@@ -33,34 +36,81 @@ type custody interface {
 	state(ctx context.Context, masterKeyID []byte) error
 }
 
-// fileCustody is the key-file custody: the master key read from the store
-// configuration's key file, held in this process.
+// fileCustody is the key-file custody: the master keys read from the store
+// configuration's key file and its retired key files, held in this process.
+// It wraps under the key file's key and unwraps under whichever held key a
+// stored wrap names.
 type fileCustody struct {
 	records KeyRecords
 	rand    io.Reader
+	storage []StorageKey // the node's storage keys, which no key file may hold
 
-	// masterKeyID names the master key; aead holds the key itself, which
-	// never leaves this process.
-	masterKeyID [16]byte
-	aead        cipher.AEAD
-	// masterKeyFP is the master key's fingerprint, which an escrow pass
-	// must name.
-	masterKeyFP [32]byte
+	keys atomic.Pointer[keySet]
+}
+
+// keySet is the master keys a key-file custody holds at one time: cur, the
+// key file's, and every key held, cur included, by ID.
+type keySet struct {
+	cur  *fileKey
+	held map[[16]byte]*fileKey
+}
+
+// fileKey is one key-file master key: its ID, the AEAD holding the key, which
+// never leaves this process, its fingerprint, which an escrow pass must name,
+// the file it was read from and the KDF cost that file records, which an
+// escrow copy must match.
+type fileKey struct {
+	id   [16]byte
+	aead cipher.AEAD
+	fp   [32]byte
+	file string
+	cost keyfile.Cost
+}
+
+// newFileKey is the master key `key`, named id and read from file.
+func newFileKey(id [16]byte, key []byte, file string) (*fileKey, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("provider: master key %x: %w", id, err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("provider: master key %x: %w", id, err)
+	}
+	return &fileKey{id: id, aead: aead, fp: fingerprint(key), file: file}, nil
+}
+
+// current is the key file's master key, under which every wrap is made.
+func (k *fileCustody) current() *fileKey { return k.keys.Load().cur }
+
+// holds reports whether masterKeyID names a key the custody holds.
+func (k *fileCustody) holds(masterKeyID []byte) bool {
+	_, ok := k.held(masterKeyID)
+	return ok
+}
+
+// held is the key masterKeyID names, read from one load of the held keys, and
+// whether the custody holds it.
+func (k *fileCustody) held(masterKeyID []byte) (*fileKey, bool) {
+	if len(masterKeyID) != 16 {
+		return nil, false
+	}
+	mk, ok := k.keys.Load().held[[16]byte(masterKeyID)]
+	return mk, ok
 }
 
 func (*fileCustody) kind() byte { return kindKeyFile }
 
-// primary is the key file's one master key ID: a key file has no other
-// version.
+// primary is the key file's master key ID: a key file has no other version.
 func (k *fileCustody) primary(context.Context) ([]byte, error) {
-	return bytes.Clone(k.masterKeyID[:]), nil
+	return bytes.Clone(k.current().id[:]), nil
 }
 
-// state is nil for the key file's master key, which is active while the
+// state is nil for a master key the custody holds, which is active while the
 // provider holds it, and unavailable for any other ID.
 func (k *fileCustody) state(_ context.Context, masterKeyID []byte) error {
-	if !bytes.Equal(masterKeyID, k.masterKeyID[:]) {
-		return fmt.Errorf("provider: master key %x is not the key file's %x: %w", masterKeyID, k.masterKeyID, keys.ErrMaterialUnavailable)
+	if !k.holds(masterKeyID) {
+		return fmt.Errorf("provider: master key %x is not one the key files hold: %w", masterKeyID, keys.ErrMaterialUnavailable)
 	}
 	return nil
 }

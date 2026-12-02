@@ -100,17 +100,21 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 			t.Errorf("json.Marshal of value %d (%T) names a credential: %s", i, v, out)
 		}
 	}
-	// An endpoint carrying the credentials as user info, which NewClient
-	// refuses, prints redacted, whether or not url.Parse accepts it.
-	for name, suffix := range map[string]string{
-		"parsed":     "@s3.example.test",
-		"bad escape": "@s3.example.test/%zz",
-		"bad port":   "@s3.example.test:port",
+	// An endpoint carrying the credentials as user info, a pre-signed query
+	// or a fragment, each of which NewClient refuses, prints redacted, whether
+	// or not url.Parse accepts it.
+	for name, endpoint := range map[string]string{
+		"user info":             "https://" + key + ":" + secret + "@s3.example.test",
+		"user info, bad escape": "https://" + key + ":" + secret + "@s3.example.test/%zz",
+		"user info, bad port":   "https://" + key + ":" + secret + "@s3.example.test:port",
+		"pre-signed query":      "https://s3.example.test/b?X-Amz-Credential=" + key + "%2F20261202&X-Amz-Signature=" + secret,
+		"fragment":              "https://s3.example.test/b#" + key + ":" + secret,
+		"query and fragment":    "https://s3.example.test/b?X-Amz-Credential=" + key + "#" + secret,
 	} {
-		userInfo := ClientConfig{Endpoint: "https://" + key + ":" + secret + suffix}
+		cfg := ClientConfig{Endpoint: endpoint}
 		for _, verb := range verbs {
-			if out := fmt.Sprintf(verb, userInfo); leaks(out) {
-				t.Errorf("Sprintf(%q) of a configuration whose endpoint (%s) has user info names a credential: %q", verb, name, out)
+			if out := fmt.Sprintf(verb, cfg); leaks(out) {
+				t.Errorf("Sprintf(%q) of a configuration whose endpoint has %s names a credential: %q", verb, name, out)
 			}
 		}
 	}

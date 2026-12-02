@@ -514,27 +514,11 @@ func TestStartPostsTenThousandRemovalsAndRunsNoBatchBeforeItReturns(t *testing.T
 
 	r.atRestart()
 
-	// Start runs on its own goroutine so that one that waits for the loop,
-	// which is held, ends the test with a message instead of never. The bound
-	// is waitBound, on the failure path only: a Start that works returns at
-	// once.
-	started := make(chan error, 1)
-
-	go func() {
-		started <- r.start(t)
-	}()
-
-	select {
-	case err := <-started:
-		if err != nil {
-			t.Fatalf("Start: %v", err)
-		}
-	case <-time.After(waitBound):
-		t.Fatalf(
-			"Start did not return within %v with %d removals posted and the loop held",
-			waitBound,
-			n,
-		)
+	// Start's duration is not bounded here: a Start that waited for the held
+	// loop would never return, and go test's timeout reports it with the
+	// goroutines' stacks.
+	if err := r.start(t); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 
 	// The loop is held until the test lets it run, so no posted item ran

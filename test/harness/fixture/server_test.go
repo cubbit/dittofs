@@ -2,8 +2,10 @@ package fixture
 
 import (
 	"errors"
+	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -130,5 +132,22 @@ func TestStartRefusesUnsupported(t *testing.T) {
 		if ents, _ := os.ReadDir(out); len(ents) != 0 {
 			t.Errorf("%+v: the refused start left %s in its output directory, want nothing", tc.f, ents[0].Name())
 		}
+	}
+}
+
+// A copy into a drain reads its source to the end though every write to the
+// file under it fails, as a write to a full device does, and keeps the first
+// failure.
+func TestDrainReadsPastAFailedWrite(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil { // every later write to it fails
+		t.Fatal(err)
+	}
+	src, d := strings.NewReader(strings.Repeat("x", 1<<20)), &drain{w: f}
+	if n, err := io.Copy(d, src); err != nil || src.Len() != 0 || d.err == nil {
+		t.Errorf("copying 1 MiB into a drain over a closed file: copied %d, %d left unread, %v, kept failure %v; want all of it read, no error and the failure kept", n, src.Len(), err, d.err)
 	}
 }

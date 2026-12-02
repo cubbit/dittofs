@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -104,6 +105,7 @@ type failure struct {
 	alone    bool          // it failed beside other files: its next batch holds it alone
 	backoff  time.Duration // its last backoff, once it failed alone
 	conflict bool          // its last failure was a metadata conflict
+	noSpace  bool          // its last failure was the store's device full
 	raised   bool          // existence_commit_failing names it
 }
 
@@ -778,6 +780,7 @@ func (g *groupCommit) outcome(b *binding, f entity.FileID, err error, alone bool
 		g.failing[f] = fl
 	}
 	fl.conflict = errors.Is(err, merrs.ErrTxnConflict)
+	fl.noSpace = errors.Is(err, syscall.ENOSPC)
 	if !alone {
 		fl.alone = true
 		return time.Time{}
@@ -817,16 +820,22 @@ func (g *groupCommit) clearFailingLocked(f entity.FileID) {
 	}
 }
 
-// failCause is the delay f's stability points answer while it fails: its
-// failure's cause, or DelayCommit when it has none.
-func (e *Engine) failCause(b *binding, f entity.FileID) vfserr.DelayCause {
+// failAnswer is what f's stability points answer at their deadline while it
+// fails: no space when the store refused its commit for a full device, as
+// the capacity table answers a full journal device, else ErrDelay with its
+// failure's cause, DelayCommit when it has none.
+func (e *Engine) failAnswer(b *binding, f entity.FileID) error {
 	g := b.gc
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if fl := g.failing[f]; fl != nil {
-		return fl.cause()
+	fl := g.failing[f]
+	switch {
+	case fl == nil:
+		return &vfserr.Delay{Cause: vfserr.DelayCommit}
+	case fl.noSpace:
+		return row{noSpace: true, why: "the metadata store's device is full"}.answer()
 	}
-	return vfserr.DelayCommit
+	return &vfserr.Delay{Cause: fl.cause()}
 }
 
 // capture claims f's leading writes in place under its entry's lock and marks

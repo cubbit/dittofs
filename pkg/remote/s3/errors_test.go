@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
@@ -264,15 +263,8 @@ func closedEndpoint(t *testing.T) string {
 func TestFromSDKRefusedBeforeSending(t *testing.T) {
 	closed := closedEndpoint(t)
 	_, params := sdkClient(closed, nil).GetObject(t.Context(), &s3.GetObjectInput{Key: aws.String("blocks/00")})
-	empty := s3.New(s3.Options{
-		Region:       "us-east-1",
-		BaseEndpoint: aws.String(closed),
-		UsePathStyle: true,
-		Credentials:  credentials.NewStaticCredentialsProvider("", "", ""),
-	})
-	_, sign := empty.GetObject(t.Context(), &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String("blocks/00")})
 
-	for name, sdkErr := range map[string]error{"a get with no bucket": params, "a get signed with empty credentials": sign} {
+	for name, sdkErr := range map[string]error{"a get with no bucket": params} {
 		if sdkErr == nil {
 			t.Fatalf("%s: the SDK call succeeded", name)
 		}

@@ -16,6 +16,7 @@ import (
 // by, written from RFC 8881 sections 16.2 and 15.1 rather than taken from the
 // package or from wire.
 const (
+	codeGetAttr       = 9
 	codeGetFH         = 10
 	codeLookup        = 15
 	codeLookupp       = 16
@@ -27,6 +28,7 @@ const (
 	codeSecInfo       = 33
 	codeSecInfoNoName = 52
 
+	statusIO           = 5
 	statusNotDir       = 20
 	statusSymlink      = 10029
 	statusNameTooLong  = 63
@@ -93,9 +95,9 @@ func opHead(code, status uint32) []byte { return words(code, status) }
 
 // Each row added here serves the minor versions RFC 8881 section 18 and RFC
 // 7530 section 16 define it in, needs a current filehandle where its
-// operation reads one, and is a context row while draining only for PUTFH,
-// every other refused; none is cacheable, since none mutates (RFC 21
-// section 11.5).
+// operation reads one, and is a context row while draining only for PUTFH
+// and GETATTR, every other refused; none is cacheable, since none mutates
+// (RFC 21 section 11.5).
 func TestTheFilehandleRowsColumns(t *testing.T) {
 	members := Table(&Handlers{}).Ops[wire.ProcCompound].Members
 	for _, c := range []struct {
@@ -109,6 +111,7 @@ func TestTheFilehandleRowsColumns(t *testing.T) {
 		{codePutRootFH, "PUTROOTFH", 0, core.NeedsNothing, core.RoleNone},
 		{codePutPubFH, "PUTPUBFH", 0, core.NeedsNothing, core.RoleNone},
 		{codeGetFH, "GETFH", 0, core.NeedsFH, core.RoleNone},
+		{codeGetAttr, "GETATTR", 0, core.NeedsFH, core.RoleContext},
 		{codeSaveFH, "SAVEFH", 0, core.NeedsFH, core.RoleNone},
 		{codeRestoreFH, "RESTOREFH", 0, core.NeedsNothing, core.RoleNone},
 		{codeLookup, "LOOKUP", 0, core.NeedsFH, core.RoleNone},

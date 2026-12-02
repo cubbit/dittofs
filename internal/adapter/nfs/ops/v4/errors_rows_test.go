@@ -54,10 +54,10 @@ func errorLines(t *testing.T) []errorLine {
 	return lines
 }
 
-// Each error the file-handle and name operations meet is answered, under
-// each of NFSv4.0, NFSv4.1 and NFSv4.2 that defines the operation, by the
-// status the golden table gives it, RFC
-// 21 section 11.5's row: the members' table maps it so, and a service error
+// Each error the file-handle and name operations and GETATTR meet is
+// answered, under each of NFSv4.0, NFSv4.1 and NFSv4.2 that defines the
+// operation, by the status the golden table gives it, RFC 21 section 11.5's
+// row: the members' table maps it so, and a service error
 // injected on the one call an operation makes is answered so, with nothing
 // past the status (RFC 21 section 11.6, RFC 20 section 4.5).
 func TestEachErrorHasItsRow(t *testing.T) {
@@ -79,11 +79,13 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"Delay(resources)": {&vfs.Delay{Cause: vfs.DelayResources}, true},
 		"Delay(commit)":    {&vfs.Delay{Cause: vfs.DelayCommit}, true},
 		"ErrWrongSecurity": {vfs.ErrWrongSecurity, true},
+		"ErrIO":            {vfs.ErrIO, true},
 		"nothing-saved":    {errNoSavedFH, false},
 		"empty-name":       {errEmptyName, false},
 		"dot-name":         {errDotName, false},
 		"expired":          {core.ErrExpired, false},
 		"bad-style":        {errBadStyle, false},
+		"set-only":         {errSetOnlyAttr, false},
 	}
 	ops := map[string]struct {
 		code uint32
@@ -98,6 +100,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"LOOKUPP":         {codeLookupp, vfs.OpLookup, nil, rn.Mem.Store.Root},
 		"SECINFO":         {codeSecInfo, vfs.OpSecInfo, opaque([]byte("f")), rn.Mem.Store.Root},
 		"SECINFO_NO_NAME": {codeSecInfoNoName, vfs.OpSecInfo, words(0), rn.Mem.Store.Root},
+		"GETATTR":         {codeGetAttr, vfs.OpGetAttr, bitmap(1), rn.Mem.Store.Root},
 	}
 	lines := errorLines(t)
 	if len(lines) == 0 {

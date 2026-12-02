@@ -41,3 +41,15 @@ func FileType(t vfs.FileType) uint32 {
 func Fold(id vfs.ShareID) uint64 {
 	return binary.BigEndian.Uint64(id[:8]) ^ binary.BigEndian.Uint64(id[8:])
 }
+
+// Split is a share's ID as its two halves, each read big-endian: NFSv4's
+// fsid, major then minor, which holds the ID whole, so no two shares report
+// one.
+//
+// decision: a pseudo directory's File carries the zero ID, so the
+// pseudo-filesystem's fsid is the one value {0, 0}, which no share's random
+// ID takes. The ceiling: a share minted with the zero ID would report the
+// pseudo-filesystem's fsid.
+func Split(id vfs.ShareID) (major, minor uint64) {
+	return binary.BigEndian.Uint64(id[:8]), binary.BigEndian.Uint64(id[8:])
+}

@@ -203,12 +203,17 @@ func (e *Engine) pendingIn(f entity.FileID, off, n int64) (journal.Version, []en
 }
 
 // waitErr is the answer for a wait on the group commit that the caller's
-// context ended: its deadline is ErrDelay with the cause f's failing commit
-// gives, DelayConflict for a conflict, else DelayCommit; a cancel is the
-// context's own error.
+// context ended: its deadline is what f's failing commit answers, no space
+// for a store refused for a full device, else ErrDelay with DelayConflict
+// for a conflict or DelayCommit; a cancel is the context's own error.
+//
+// ponytail: a store refused for space is answered no space only at the
+// wait's deadline, as the wait does not watch the file's failure. End the
+// wait at the refusal when a client is seen to time out before its
+// deadline's answer.
 func (e *Engine) waitErr(b *binding, f entity.FileID, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
-		return &vfserr.Delay{Cause: e.failCause(b, f)}
+		return e.failAnswer(b, f)
 	}
 	return err
 }

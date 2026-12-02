@@ -653,6 +653,10 @@ func deletedListed(ctx context.Context, s RecordStore[view]) error {
 		}
 	}
 
+	if err := s.AddNamespace(ctx, namespace(8), [16]byte{}); err == nil {
+		return fmt.Errorf("creating namespace %v under the zero store succeeded, want it refused", namespace(8))
+	}
+
 	v := s.View()
 
 	for _, ns := range []entity.NamespaceID{kept, live} {
@@ -671,10 +675,12 @@ func deletedListed(ctx context.Context, s RecordStore[view]) error {
 		}
 	}
 
+	// The zero store, which no namespace record names, lists the deleted
+	// namespaces alone, without an error: why a walk must never name it.
 	for _, c := range []struct {
 		store [16]byte
 		want  []entity.NamespaceID
-	}{{storeA, []entity.NamespaceID{kept}}, {storeB, []entity.NamespaceID{kept, live}}} {
+	}{{storeA, []entity.NamespaceID{kept}}, {storeB, []entity.NamespaceID{kept, live}}, {[16]byte{}, []entity.NamespaceID{kept}}} {
 		got, err := v.Namespaces(ctx, c.store)
 		if err != nil {
 			return fmt.Errorf("Namespaces(%x): %w", c.store, err)
