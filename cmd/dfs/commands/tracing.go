@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -40,7 +41,8 @@ func devTracing() (trace.Tracer, func(context.Context) error, error) {
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, nil, fmt.Errorf("the OTLP endpoint %q is no http(s) URL", endpoint)
+		// The value is never printed: a URL can hold a user and a password.
+		return nil, nil, errors.New("DITTOFS_OTLP_ENDPOINT: not an http(s) URL with a host")
 	}
 	// The exporter posts to the URL's path as given, so a collector's base URL
 	// gets the OTLP/HTTP traces path.
@@ -50,7 +52,7 @@ func devTracing() (trace.Tracer, func(context.Context) error, error) {
 	exp, err := otlptracehttp.New(context.Background(),
 		otlptracehttp.WithEndpointURL(u.String()))
 	if err != nil {
-		return nil, nil, fmt.Errorf("an OTLP trace exporter for %s: %w", endpoint, err)
+		return nil, nil, fmt.Errorf("an OTLP trace exporter for DITTOFS_OTLP_ENDPOINT: %w", err)
 	}
 	res, err := sdkresource.Merge(sdkresource.Default(),
 		sdkresource.NewSchemaless(semconv.ServiceName("dittofs")))
