@@ -457,3 +457,7 @@ func (n *Node) SignIns() *auth.Service { return n.auth }
 
 // AdapterServer is the server identity the node hands every adapter it builds.
 func (n *Node) AdapterServer() adapter.Server { return n.nfs.deps.Server }
+
+// NFSPort is the TCP port NFS serves on, as the node's status names it; 0
+// while NFS does not serve.
+func (n *Node) NFSPort() uint16 { return n.nfs.status().Port }
