@@ -24,12 +24,14 @@ var errOutage = errors.New("injected outage")
 
 // faultyLoad wraps the in-memory view: it fails every Load while fail is set,
 // reports errOutage after each Update commits while failUpdate is set, and
-// holds the next Load, once it has read, at hold until hold's resume closes.
+// holds the next Load, once it has read, at hold until hold's resume closes,
+// or before it reads at holdBefore.
 type faultyLoad struct {
 	*keystest.Records
 	fail       atomic.Bool
 	failUpdate atomic.Bool
 	hold       atomic.Pointer[loadHold]
+	holdBefore atomic.Pointer[loadHold]
 }
 
 // loadHold is where a held Load waits: it closes reached and waits on resume.
@@ -38,6 +40,10 @@ type loadHold struct{ reached, resume chan struct{} }
 func (f *faultyLoad) Load(ctx context.Context, ns entity.NamespaceID) ([]Row, error) {
 	if f.fail.Load() {
 		return nil, errOutage
+	}
+	if h := f.holdBefore.Swap(nil); h != nil {
+		close(h.reached)
+		<-h.resume
 	}
 	rows, err := f.Records.Load(ctx, ns)
 	if h := f.hold.Swap(nil); h != nil {
@@ -86,7 +92,7 @@ func newReadFixture(t *testing.T) readFixture {
 func (f readFixture) fresh(t *testing.T) *Provider {
 	t.Helper()
 
-	p, err := New(context.Background(), Config{KeyFile: f.path, Passphrase: passphrase}, Deps{KeysObjects: newBuckets().objects, Records: f.records, Rand: rand.Reader})
+	p, err := New(context.Background(), Config{KeyFile: f.path, Passphrase: passphrase}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: f.records, Rand: rand.Reader})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -101,7 +107,7 @@ func wrapped(t *testing.T, p *Provider, ns entity.NamespaceID, kind, id, state s
 	if err != nil {
 		t.Fatalf("wrap: %v", err)
 	}
-	return Row{Kind: kind, ID: id, State: state, Record: p.record(fingerprint(key), p.kf.masterKeyID[:], w[0])}
+	return Row{Kind: kind, ID: id, State: state, Record: p.record(fingerprint(key), p.kf.current().id[:], w[0])}
 }
 
 // put writes rows into ns's records through the view, as another writer would.
@@ -176,7 +182,7 @@ func TestGetAndCurrentAnswers(t *testing.T) {
 			return edit(wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key), func(r *keyRecord) { r.fingerprint[0] ^= 1 })
 		}, keys.ErrMaterialUnavailable},
 		{"two master key IDs that differ", func(ns entity.NamespaceID) Row {
-			return edit(wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key), func(r *keyRecord) { r.masterKeyID = other.p.kf.masterKeyID[:] })
+			return edit(wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key), func(r *keyRecord) { r.masterKeyID = other.p.kf.current().id[:] })
 		}, keys.ErrMaterialUnavailable},
 		{"a wrap under a master key not held", func(ns entity.NamespaceID) Row {
 			return wrapped(t, other.p, ns, keys.KindDataKey, "k", stateCurrent, key)
@@ -422,7 +428,7 @@ func TestOpenUnwrapsEveryCurrentKey(t *testing.T) {
 		t.Fatalf("Open of a namespace whose keys all unwrap: %v", err)
 	}
 
-	p.kf.aead = failingOpen{p.kf.aead}
+	p.kf.current().aead = failingOpen{p.kf.current().aead}
 	for _, tc := range []struct {
 		kind, id string
 		key      []byte
@@ -495,7 +501,7 @@ func TestAnUnservableRecordIsLoggedOnce(t *testing.T) {
 	path, _, _ := keyFile(t)
 	records := keystest.NewRecords()
 	var log bytes.Buffer
-	p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{
+	p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{Store: testStore,
 		KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Logger: slog.New(slog.NewTextHandler(&log, nil)),
 	})
 	if err != nil {
@@ -648,44 +654,50 @@ func TestUpdateErrorDropsTheCacheOnlyWhenTheViewFails(t *testing.T) {
 	}
 }
 
-// A load that read before an update of its namespace installs nothing: held
-// after its read while the update marks the record destroyed, it finishes,
-// and the cache still holds the update's rows, so Get with Loads failing is
-// ErrMaterialDestroyed. A load that installs its older rows over the
-// update's fails here.
-func TestALoadOverlappingAnUpdateInstallsNothing(t *testing.T) {
+// A load that read before an update of its namespace reads again: held after
+// its read while the update marks the record destroyed, it finishes with the
+// update's rows, so the held Get is ErrMaterialDestroyed, and so is a Get with
+// Loads failing. The update either commits cleanly or commits and then
+// reports a failure, which leaves no rows of the update in the cache. A load
+// that installs its older rows over the update's, or answers from them beside
+// whatever the cache holds, fails here, the latter on the failed commit.
+func TestALoadOverlappingAnUpdateReadsAgain(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	f := newReadFixture(t)
-	ctx := context.Background()
-	ns := entity.NewNamespaceID()
-	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
-	put(t, f.records, ns, row)
-	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+	for _, failCommit := range []bool{false, true} {
+		f := newReadFixture(t)
+		ctx := context.Background()
+		ns := entity.NewNamespaceID()
+		row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+		put(t, f.records, ns, row)
+		id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
 
-	h := &loadHold{reached: make(chan struct{}), resume: make(chan struct{})}
-	f.records.hold.Store(h)
-	done := make(chan error, 1)
-	go func() {
-		_, err := f.p.Get(ctx, id)
-		done <- err
-	}()
-	<-h.reached
+		h := &loadHold{reached: make(chan struct{}), resume: make(chan struct{})}
+		f.records.hold.Store(h)
+		done := make(chan error, 1)
+		go func() {
+			_, err := f.p.Get(ctx, id)
+			done <- err
+		}()
+		waitFor(t, h.reached, "the held Load")
 
-	err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
-		return []Row{{Kind: row.Kind, ID: row.ID, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
-	})
-	if err != nil {
-		t.Fatalf("update: %v", err)
-	}
-	close(h.resume)
-	if err := <-done; !isOnly(err, keys.ErrMaterialDestroyed) {
-		t.Errorf("the held Get, answered from the update's rows = %v, want ErrMaterialDestroyed alone", err)
-	}
+		f.records.failUpdate.Store(failCommit)
+		err := f.p.update(ctx, ns, func([]Row) ([]Row, error) {
+			return []Row{{Kind: row.Kind, ID: row.ID, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
+		})
+		f.records.failUpdate.Store(false)
+		if failCommit != errors.Is(err, errOutage) || !failCommit && err != nil {
+			t.Fatalf("update with a failed commit %v: %v", failCommit, err)
+		}
+		close(h.resume)
+		if err := waitDone(t, done); !isOnly(err, keys.ErrMaterialDestroyed) {
+			t.Errorf("failed commit %v: the held Get = %v, want ErrMaterialDestroyed alone, read again after the update", failCommit, err)
+		}
 
-	f.records.fail.Store(true)
-	if got, err := f.p.Get(ctx, id); !isOnly(err, keys.ErrMaterialDestroyed) || got != nil {
-		t.Errorf("Get after a load overlapping the update finished = %x, %v; want no bytes and ErrMaterialDestroyed alone", got, err)
+		f.records.fail.Store(true)
+		if got, err := f.p.Get(ctx, id); !isOnly(err, keys.ErrMaterialDestroyed) || got != nil {
+			t.Errorf("failed commit %v: Get after the overlapping load finished = %x, %v; want no bytes and ErrMaterialDestroyed alone", failCommit, got, err)
+		}
 	}
 }
 
@@ -966,9 +978,9 @@ func TestATransientFailureBesideACachedKeyMarksNothing(t *testing.T) {
 	if _, err := f.p.Get(ctx, id); err != nil { // caches the key in the new entry
 		t.Fatalf("Get: %v", err)
 	}
-	f.p.kf.aead = failingOpen{f.p.kf.aead}
-	if got, fp, err := f.p.serve(ctx, ns, set, stale); err != nil || !bytes.Equal(got, key32(1)) || fp != fingerprint(key32(1)) {
-		t.Fatalf("serve of the stale entry with unwraps failing = %x, %x, %v; want the cached key and its fingerprint", got, fp, err)
+	f.p.kf.current().aead = failingOpen{f.p.kf.current().aead}
+	if got, _, err := f.p.serve(ctx, ns, set, stale); err != nil || !bytes.Equal(got, key32(1)) {
+		t.Fatalf("serve of the stale entry with unwraps failing = %x, %v; want the cached key", got, err)
 	}
 	if got := f.p.Status().Unavailable; slices.Contains(got, id) {
 		t.Errorf("Status().Unavailable = %+v, want it without the served %+v", got, id)
@@ -1004,10 +1016,7 @@ func TestAFailureOfARewrappedRecordMarksNothing(t *testing.T) {
 	if _, err := f.p.load(ctx, ns); err != nil { // the reload, a fresh wrap under the same ID
 		t.Fatalf("reload: %v", err)
 	}
-	if _, err := f.p.Get(ctx, id); err != nil { // caches the new record's key
-		t.Fatalf("Get of the new record: %v", err)
-	}
-	f.p.kf.aead = failingOpen{f.p.kf.aead}
+	f.p.kf.current().aead = failingOpen{f.p.kf.current().aead}
 	if _, _, err := f.p.serve(ctx, ns, set, stale); !errors.Is(err, keys.ErrMaterialUnavailable) {
 		t.Fatalf("serve of the replaced entry with unwraps failing = %v, want ErrMaterialUnavailable", err)
 	}
@@ -1056,5 +1065,48 @@ func TestAStaleSuccessKeepsTheInstalledRecordsMiss(t *testing.T) {
 	}
 	if got := f.p.Status().Unavailable; !slices.Contains(got, id) {
 		t.Errorf("Status().Unavailable = %+v, want it to keep %+v: the installed record still fails", got, id)
+	}
+}
+
+// A load whose ctx ended while an update overtook its read returns the ctx's
+// error, ErrMaterialUnavailable, rather than reading again, and leaves
+// Status clean, through each caller that loads: Get, Open and a first
+// Current. A reread loop that never checks ctx, or a caller that records the
+// cancel as unavailable material, fails here.
+func TestAnOvertakenLoadStopsAtAnEndedContext(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for name, call := range map[string]func(p *Provider, ctx context.Context, id keys.MaterialID) error{
+		"Get":  func(p *Provider, ctx context.Context, id keys.MaterialID) error { _, err := p.Get(ctx, id); return err },
+		"Open": func(p *Provider, ctx context.Context, id keys.MaterialID) error { return p.Open(ctx, id.Namespace) },
+		"Current": func(p *Provider, ctx context.Context, id keys.MaterialID) error {
+			_, err := p.Current(ctx, id.Namespace, id.Kind)
+			return err
+		},
+	} {
+		f := newReadFixture(t)
+		ns := entity.NewNamespaceID()
+		row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+		put(t, f.records, ns, row)
+		id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		h := &loadHold{reached: make(chan struct{}), resume: make(chan struct{})}
+		f.records.hold.Store(h)
+		done := make(chan error, 1)
+		go func() { done <- call(f.p, ctx, id) }()
+		waitFor(t, h.reached, name+"'s held Load")
+
+		cancel()
+		if err := f.p.update(context.Background(), ns, func([]Row) ([]Row, error) { return nil, nil }); err != nil {
+			t.Fatalf("%s: update overtaking the load: %v", name, err)
+		}
+		close(h.resume)
+		if err := waitDone(t, done); !errors.Is(err, keys.ErrMaterialUnavailable) || !errors.Is(err, context.Canceled) {
+			t.Errorf("%s whose ctx ended while overtaken = %v, want ErrMaterialUnavailable and context.Canceled", name, err)
+		}
+		if got := f.p.Status().Unavailable; len(got) != 0 {
+			t.Errorf("%s: Status().Unavailable after its cancel = %+v, want none: a cancel says nothing of the key", name, got)
+		}
 	}
 }

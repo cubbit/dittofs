@@ -77,6 +77,7 @@ const (
 const (
 	NFS4ErrPerm              uint32 = 1     // NFS4ERR_PERM
 	NFS4ErrNoEnt             uint32 = 2     // NFS4ERR_NOENT
+	NFS4ErrIO                uint32 = 5     // NFS4ERR_IO
 	NFS4ErrAccess            uint32 = 13    // NFS4ERR_ACCESS
 	NFS4ErrNotDir            uint32 = 20    // NFS4ERR_NOTDIR
 	NFS4ErrIsDir             uint32 = 21    // NFS4ERR_ISDIR

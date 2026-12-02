@@ -60,8 +60,8 @@ func mask(bits ...int) []uint32 {
 	return m
 }
 
-// fattr4 is a fattr4 by hand: bits' mask, then attrlist4 holding vals.
-func fattr4(vals []byte, bits ...int) []byte {
+// fattrVals is a fattr4 by hand: bits' mask, then attrlist4 holding vals.
+func fattrVals(vals []byte, bits ...int) []byte {
 	m := mask(bits...)
 	return append(append(words(uint32(len(m))), words(m...)...), opaque(vals)...)
 }
@@ -151,7 +151,7 @@ func TestSetattrSetsEveryAttributeAsOneChange(t *testing.T) {
 	vals = append(vals, serverTime...)
 	vals = append(vals, clientTime(past)...)
 	bits := []int{bitSize, bitMode, bitOwner, bitOwnerGroup, bitTimeAccessSet, bitTimeModifySet}
-	got := member(t, rn, rn.Mem.Admin(), 0, h, codeSetAttr, append(anonymous, fattr4(vals, bits...)...), setattrDue)
+	got := member(t, rn, rn.Mem.Admin(), 0, h, codeSetAttr, append(anonymous, fattrVals(vals, bits...)...), setattrDue)
 
 	m := mask(bits...)
 	if want := append(opHead(codeSetAttr, statusOK), append(words(uint32(len(m))), words(m...)...)...); !bytes.Equal(got, want) {
@@ -227,7 +227,7 @@ func TestSetattrOwnerStringsAreFindsAnswer(t *testing.T) {
 			}
 			e, status = setattrRefused, statusBadOwner
 		}
-		got := member(t, rn, admin, 0, h, codeSetAttr, append(anonymous, fattr4(opaque([]byte(c.s)), c.bit)...), e)
+		got := member(t, rn, admin, 0, h, codeSetAttr, append(anonymous, fattrVals(opaque([]byte(c.s)), c.bit)...), e)
 		if s := statusOf(got); s != status {
 			t.Errorf("%q: SETATTR answered %d, want %d", c.s, s, status)
 		}
@@ -253,8 +253,8 @@ func TestSetattrOwnerStringsAreFindsAnswer(t *testing.T) {
 func TestSetattrReadsTheSpecialStateidsAlone(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
-	size := fattr4(u64(7), bitSize)
-	mode := fattr4(words(0o600), bitMode)
+	size := fattrVals(u64(7), bitSize)
+	mode := fattrVals(words(0o600), bitMode)
 	for _, c := range []struct {
 		name    string
 		stateid []byte
@@ -309,14 +309,14 @@ func TestSetattrRefusesWhatItDoesNotSet(t *testing.T) {
 		attrs []byte
 		want  uint32
 	}{
-		{"sec_label beside mode", 2, fattr4(append(mode, opaque([]byte("label"))...), bitMode, bitSecLabel), statusAttrNotSupp},
-		{"change_attr_type beside mode at 1", 1, fattr4(append(mode, words(0)...), bitMode, bitChangeAttrType), statusAttrNotSupp},
-		{"a fourth word's bit beside mode", 0, fattr4(append(mode, words(0)...), bitMode, 96), statusAttrNotSupp},
-		{"change_attr_type at 2", 2, fattr4(words(4), bitChangeAttrType), statusInval},
-		{"type", 0, fattr4(words(1), bitType), statusInval},
-		{"hidden", 0, fattr4(words(1), bitHidden), statusInval},
-		{"a size of 2^63", 0, fattr4(u64(1<<63), bitSize), statusFBig},
-		{"a time of a billion nanoseconds", 1, fattr4(words(1, 0, 1, 1_000_000_000), bitTimeModifySet), statusInval},
+		{"sec_label beside mode", 2, fattrVals(append(mode, opaque([]byte("label"))...), bitMode, bitSecLabel), statusAttrNotSupp},
+		{"change_attr_type beside mode at 1", 1, fattrVals(append(mode, words(0)...), bitMode, bitChangeAttrType), statusAttrNotSupp},
+		{"a fourth word's bit beside mode", 0, fattrVals(append(mode, words(0)...), bitMode, 96), statusAttrNotSupp},
+		{"change_attr_type at 2", 2, fattrVals(words(4), bitChangeAttrType), statusInval},
+		{"type", 0, fattrVals(words(1), bitType), statusInval},
+		{"hidden", 0, fattrVals(words(1), bitHidden), statusInval},
+		{"a size of 2^63", 0, fattrVals(u64(1<<63), bitSize), statusFBig},
+		{"a time of a billion nanoseconds", 1, fattrVals(words(1, 0, 1, 1_000_000_000), bitTimeModifySet), statusInval},
 	} {
 		got := member(t, rn, rn.Mem.Admin(), c.minor, h, codeSetAttr, append(anonymous, c.attrs...), setattrRefused)
 		if want := append(opHead(codeSetAttr, c.want), words(0)...); !bytes.Equal(got, want) {
@@ -348,7 +348,7 @@ func TestSetattrSizeOfAFileWithNoContent(t *testing.T) {
 	} {
 		h := newFile(t, rn, c.name, c.args)
 		for minor, want := range c.want {
-			got := member(t, rn, rn.Mem.Admin(), core.Version(minor), h, codeSetAttr, append(anonymous, fattr4(u64(7), bitSize)...), setattrDue)
+			got := member(t, rn, rn.Mem.Admin(), core.Version(minor), h, codeSetAttr, append(anonymous, fattrVals(u64(7), bitSize)...), setattrDue)
 			if w := append(opHead(codeSetAttr, want), words(0)...); !bytes.Equal(got, w) {
 				t.Errorf("minor %d: SETATTR of size on %s answered %x, want %x", minor, c.name, got, w)
 			}

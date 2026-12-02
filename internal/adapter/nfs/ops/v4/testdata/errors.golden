@@ -52,3 +52,14 @@ attr-not-supp       SETATTR                                                    1
 not-settable        SETATTR                                                    22     22     22
 fbig                SETATTR                                                    27     27     27
 bad-stateid         SETATTR                                                    10025  10025  10025
+ErrAccess           GETATTR                                                    13     13     13
+ErrStale            GETATTR                                                    70     70     70
+ErrInvalid          GETATTR                                                    22     22     22
+ErrDelay            GETATTR                                                    10008  10008  10008
+Delay(conflict)     GETATTR                                                    10008  10008  10008
+Delay(resources)    GETATTR                                                    10008  10008  10008
+Delay(commit)       GETATTR                                                    10008  10008  10008
+ErrWrongSecurity    GETATTR                                                    10016  10016  10016
+ErrIO               GETATTR                                                    5      5      5
+expired             GETATTR                                                    13     13     13
+set-only            GETATTR                                                    22     22     22

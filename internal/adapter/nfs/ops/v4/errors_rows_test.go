@@ -90,10 +90,12 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"bad-style":           {errBadStyle, false},
 		"ErrPerm":             {vfs.ErrPerm, true},
 		"ErrUnknownPrincipal": {vfs.ErrUnknownPrincipal, true},
+		"ErrIO":               {vfs.ErrIO, true},
 		"attr-not-supp":       {errAttrNotSupp, false},
 		"not-settable":        {errNotSettable, false},
 		"fbig":                {errFBig, false},
 		"bad-stateid":         {errBadStateid, false},
+		"set-only":            {errSetOnlyAttr, false},
 	}
 	ops := map[string]struct {
 		code uint32
@@ -109,8 +111,9 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"LOOKUPP":         {codeLookupp, vfs.OpLookup, nil, rn.Mem.Store.Root, nil},
 		"SECINFO":         {codeSecInfo, vfs.OpSecInfo, opaque([]byte("f")), rn.Mem.Store.Root, nil},
 		"SECINFO_NO_NAME": {codeSecInfoNoName, vfs.OpSecInfo, words(0), rn.Mem.Store.Root, nil},
-		"SETATTR":         {codeSetAttr, vfs.OpSetAttr, append(anonymous, fattr4(words(0o600), bitMode)...), rn.Mem.Store.Root, words(0)},
+		"SETATTR":         {codeSetAttr, vfs.OpSetAttr, append(anonymous, fattrVals(words(0o600), bitMode)...), rn.Mem.Store.Root, words(0)},
 		"ACCESS":          {codeAccess, vfs.OpAccess, words(0x1f), rn.Mem.Store.Root, nil},
+		"GETATTR":         {codeGetAttr, vfs.OpGetAttr, bitmap(1), rn.Mem.Store.Root, nil},
 	}
 	lines := errorLines(t)
 	if len(lines) == 0 {

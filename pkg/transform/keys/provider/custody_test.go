@@ -105,7 +105,7 @@ func runCustody(t *testing.T, newCustody func(t *testing.T) custody) {
 
 func TestKeyFileCustody(t *testing.T) {
 	newCustody := func(t *testing.T) custody {
-		p, err := build([16]byte{1, 2, 3}, bytes.Repeat([]byte{0x07}, 32), Deps{KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader})
+		p, err := build([16]byte{1, 2, 3}, bytes.Repeat([]byte{0x07}, 32), Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader})
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}

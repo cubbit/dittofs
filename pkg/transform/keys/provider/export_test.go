@@ -59,9 +59,28 @@ func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(ro
 }
 
 // pauseAfterPut makes p's writer call fn after each keys object's put and
-// before its read-back.
+// before its read-back. fn runs under the namespace's writer lock, so a write
+// of the same namespace from it deadlocks.
 func (p *Provider) pauseAfterPut(fn func()) { p.afterPut = fn }
 
 // pauseBeforeCommit makes fn run in each of p's writes after the read-back
 // matched and before the change's commit.
 func (p *Provider) pauseBeforeCommit(fn func()) { p.beforeCommit = fn }
+
+// setCustody replaces p's custody, so a test can wrap the real one in a fault.
+func (p *Provider) setCustody(c custody) { p.custody = c }
+
+// build is the provider of the master key `key`, named masterKeyID, over deps.
+func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
+	fk, err := newFileKey(masterKeyID, key, "")
+	if err != nil {
+		return nil, err
+	}
+	return overKeys(&keySet{cur: fk, held: map[[16]byte]*fileKey{masterKeyID: fk}}, deps), nil
+}
+
+// checkEscrow is escrowed's verdict alone.
+func (p *Provider) checkEscrow() error {
+	_, err := p.escrowed()
+	return err
+}

@@ -524,17 +524,17 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 
 	// NFSv4's members: the four at the fault, ErrMoved over DELEGRETURN, whose
 	// row answers NFS4ERR_MOVED, ErrMoved over DELEGPURGE, outside that row's
-	// operation list, and ErrDraining, which answer nothing.
+	// operation list, and ErrDraining, which answer nothing. ErrDraining is
+	// over LINK's code, 11: GETATTR's row holds 9, the next in line.
 	members := ts.V4.Ops[1].Members
 	// ACCESS, code 3, has its row, so not_last takes LOCK's code, 12.
-	for _, r := range append(refusals("member", 12, everyMinor, []refusal{{"not_last", core.ErrNotLast}}), refusals("member", 4, everyMinor, []refusal{
+	for _, r := range append(append(refusals("member", 12, everyMinor, []refusal{{"not_last", core.ErrNotLast}}), refusals("member", 4, everyMinor, []refusal{
 		{"too_many_pending", core.ErrTooManyPending},
 		{"cancelled", core.ErrCancelled},
 		{"failed_logon", vfs.ErrLogonFailure},
 		{"moved_over_delegpurge", core.ErrMoved},
 		{"moved_over_delegreturn", core.ErrMoved},
-		{"draining", core.ErrDraining},
-	})...) {
+	})...), refusals("member", 11, everyMinor, []refusal{{"draining", core.ErrDraining}})...) {
 		if _, taken := members.Ops[r.Code]; taken {
 			t.Fatalf("the members' table holds a row at %d: pick a code no row holds", r.Code)
 		}
@@ -666,7 +666,7 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 		{"NSM's moved", call(76, progNSM, 1, 15, none)},
 		{"NSM's draining", call(77, progNSM, 1, 16, none)},
 		{"an NFSv4 member's moved over DELEGPURGE", call(78, progNFS, 4, 1, none, compound(7)...)},
-		{"an NFSv4 member's draining", call(79, progNFS, 4, 1, none, compound(9)...)},
+		{"an NFSv4 member's draining", call(79, progNFS, 4, 1, none, compound(11)...)},
 		{"NFSv4's procedure 6 moved", call(80, progNFS, 4, 6, none)},
 		{"NFSv4's procedure 7 draining", call(81, progNFS, 4, 7, none)},
 	}

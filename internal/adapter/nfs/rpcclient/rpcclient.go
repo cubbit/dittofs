@@ -275,22 +275,32 @@ func (c *Client) sweep(now time.Time) {
 var notifyXIDs atomic.Uint32
 
 // Notify sends one SM_NOTIFY with args, its encoded stat_chge, to host's NSM
-// service by UDP from from, at the port host's port mapper names for NSM
-// version 1 over UDP, asked over TCP, and waits for its reply; the whole,
-// GETPORT included, under one 2 s deadline within ctx. No connection is kept,
-// and no slot is taken (RFC 20 section 3.3). dial nil is a net.Dialer bound
-// to from. A host that says nothing in time is ErrUnreachable.
-func Notify(ctx context.Context, dial DialFunc, from, host netip.Addr, args []byte) error {
+// service by UDP from from, at port, or with port 0 at the port host's port
+// mapper names for NSM version 1 over UDP, asked over TCP, and waits for its
+// reply; the whole, GETPORT included, under one 2 s deadline within ctx. It
+// returns the port it sent to, 0 when GETPORT failed, so a caller resending
+// asks the port mapper once. No connection is kept, and no slot is taken
+// (RFC 20 section 3.3). dial nil is a net.Dialer bound to from. A host that
+// says nothing in time is ErrUnreachable.
+func Notify(ctx context.Context, dial DialFunc, from, host netip.Addr, port uint16, args []byte) (uint16, error) {
 	if dial == nil {
 		dial = dialDefault
 	}
 	ctx, cancel := context.WithTimeout(ctx, ioBound)
 	defer cancel()
-	port, err := getport(ctx, dial, ioBound, notifyXIDs.Add(1), from, host, wire.ProgNSM, wire.VersNSM1, protoUDP)
-	if err != nil {
-		return err
+	if port == 0 {
+		var err error
+		if port, err = getport(ctx, dial, ioBound, notifyXIDs.Add(1), from, host, wire.ProgNSM, wire.VersNSM1, protoUDP); err != nil {
+			return 0, err
+		}
 	}
-	nc, err := dialBounded(ctx, dial, ioBound, "udp", from, netip.AddrPortFrom(host, port))
+	return port, notify(ctx, dial, from, netip.AddrPortFrom(host, port), args)
+}
+
+// notify sends SM_NOTIFY with args to to by UDP from from and waits for its
+// reply, under ctx.
+func notify(ctx context.Context, dial DialFunc, from netip.Addr, to netip.AddrPort, args []byte) error {
+	nc, err := dialBounded(ctx, dial, ioBound, "udp", from, to)
 	if err != nil {
 		return err
 	}

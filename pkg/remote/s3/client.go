@@ -41,24 +41,32 @@ type ClientConfig struct {
 
 // Format prints the configuration with its credentials masked, whatever the
 // verb, so a configuration printed into a failure or a log leaks neither.
+// Every verb prints as %+v: width and flags are dropped, and %#v is not Go
+// syntax.
 //
 // decision: a configuration held in an unexported field of another value
 // still prints its credentials under %v, since fmt calls no method on a value
 // it reaches that way. The client keeps its own configuration with the
-// credentials cleared, and the one builder outside this package hands its
+// credentials cleared, and a builder outside this package must hand its
 // result straight to NewClient; withdraw this if a holder keeps a
 // configuration with its credentials, by giving them a type that masks
 // itself behind a pointer, as the fault package's test targets do. An
 // endpoint with user info, which NewClient refuses, prints it masked whole,
-// and an endpoint url.Parse refuses prints masked entirely.
+// a query or fragment, which it also refuses and where a pre-signed URL
+// names its access key, prints dropped, and an endpoint url.Parse refuses
+// prints masked entirely. The path prints as given: no standard credential
+// lives in one.
 func (c ClientConfig) Format(f fmt.State, _ rune) {
 	type plain ClientConfig // no methods, so printing it does not recurse
 	p := plain(c)
 	p.AccessKeyID, p.SecretAccessKey = masked(c.AccessKeyID), masked(c.SecretAccessKey)
 	if u, err := url.Parse(c.Endpoint); err != nil {
 		p.Endpoint = masked(c.Endpoint) // unparsed, it may still carry user info
-	} else if u.User != nil {
-		u.User = url.User("masked")
+	} else if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		if u.User != nil {
+			u.User = url.User("masked")
+		}
+		u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
 		p.Endpoint = u.String()
 	}
 	_, _ = fmt.Fprintf(f, "%+v", p)

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
@@ -297,18 +296,17 @@ func fromSDK(ctx context.Context, op opKind, rec recorded, local, err error) err
 }
 
 // unsent says whether err is the SDK refusing a request before sending it:
-// its input validation, its serialization, its signing, or static
-// credentials that are empty. A credential provider that fails to fetch is
-// not among them, since a later fetch may succeed.
+// its input validation, its serialization or its signing. A credential
+// provider that fails to fetch is not among them, since a later fetch may
+// succeed.
 func unsent(err error) bool {
 	var (
 		params smithy.InvalidParamsError
 		ser    *smithy.SerializationError
 		sign   *v4.SigningError
-		empty  *credentials.StaticCredentialsEmptyError
 	)
 
-	return errors.As(err, &params) || errors.As(err, &ser) || errors.As(err, &sign) || errors.As(err, &empty)
+	return errors.As(err, &params) || errors.As(err, &ser) || errors.As(err, &sign)
 }
 
 // reply is the status and code of the reply behind an SDK error, status 0 when

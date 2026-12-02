@@ -36,6 +36,10 @@ type Options struct {
 	// between raises; 0 is backend.CeilingAhead. A test that moves the clock
 	// by hours sets it longer.
 	CeilingAhead time.Duration
+	// FreeSpace reads the free space, in bytes, of the filesystem holding a
+	// directory; nil reads it from the operating system. A store in memory
+	// reads none.
+	FreeSpace func(dir string) (int64, error)
 }
 
 // Store is a kv.KV on Badger. Every commit is synced to the device before
@@ -50,6 +54,7 @@ type Store struct {
 	clk    []byte  // this node's clock-ceiling key
 	time   *backend.Clock
 	limits kv.TxnLimits
+	room   *room // nil in memory
 
 	// commitMu orders every commit's conflict check, so a range guard's
 	// check and the commit it admits see no other commit between them.
@@ -88,20 +93,7 @@ func Open(opts Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	var y *syncer
-	if !bo.InMemory {
-		if y, err = newSyncer(db, opts.Dir); err != nil {
-			_ = db.Close() // the open already failed; that error is the one returned
-			return nil, err
-		}
-	}
-	s := &Store{
-		db:   db,
-		sync: y,
-		clk:  append(keys.ID([]byte{keys.KindN}, opts.NodeID[:]), keys.NClk),
-		stop: make(chan struct{}),
-		done: make(chan struct{}),
-	}
+	var lim kv.TxnLimits
 	// Badger refuses a transaction whose estimated size reaches its batch
 	// limits, counting one entry and markerSize bytes for its commit marker
 	// and estimating each entry at no more than its key and value plus
@@ -109,15 +101,40 @@ func Open(opts Options) (*Store, error) {
 	// every transaction Limits admits inside Badger's.
 	// TxnBytes counts conflict ranges too, which Badger does not, so it only
 	// adds to what Badger's own estimate counts.
-	s.limits.TxnEntries = int(db.MaxBatchCount()) - 2
-	s.limits.TxnBytes = int(db.MaxBatchSize()) - 1 - markerSize - entryOverhead*s.limits.TxnEntries
-	s.limits.Key = maxKeySize
-	s.limits.Value = min(int(bo.ValueLogFileSize), s.limits.TxnBytes-1)
-	s.limits.Age = maxAge
+	lim.TxnEntries = int(db.MaxBatchCount()) - 2
+	lim.TxnBytes = int(db.MaxBatchSize()) - 1 - markerSize - entryOverhead*lim.TxnEntries
+	lim.Key = maxKeySize
+	lim.Value = min(int(bo.ValueLogFileSize), lim.TxnBytes-1)
+	lim.Age = maxAge
 	if bo.InMemory {
 		// Badger admits a value of exactly ValueThreshold in memory, then
 		// panics writing it, since only a smaller one skips the value log.
-		s.limits.Value = int(bo.ValueThreshold) - 1
+		lim.Value = int(bo.ValueThreshold) - 1
+	}
+	var y *syncer
+	var r *room
+	if !bo.InMemory {
+		read := opts.FreeSpace
+		if read == nil {
+			read = freeSpace
+		}
+		if r, err = newRoom(opts.Dir, read, floor(bo.MemTableSize, int64(lim.Value))); err != nil {
+			_ = db.Close() // the open already failed; that error is the one returned
+			return nil, err
+		}
+		if y, err = newSyncer(db, opts.Dir); err != nil {
+			_ = db.Close() // the open already failed; that error is the one returned
+			return nil, err
+		}
+	}
+	s := &Store{
+		db:     db,
+		sync:   y,
+		room:   r,
+		limits: lim,
+		clk:    append(keys.ID([]byte{keys.KindN}, opts.NodeID[:]), keys.NClk),
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
 	}
 
 	// A start resumes from the stored ceiling, so a clock stepped back across
@@ -234,6 +251,29 @@ func (s *Store) attempt(fn func(kv.Txn) error) error {
 	}
 	if age := time.Since(start); age > s.limits.Age {
 		return fmt.Errorf("%w: transaction open %v, past its age limit of %v", kv.ErrConflict, age, s.limits.Age)
+	}
+	// Refused here, before Badger writes a byte of it: past the floor a write
+	// into Badger's mapped log faults rather than fails.
+	//
+	// decision: a commit that only removes keys passes below the floor. It
+	// still writes Badger's log, spending the margin, so removals enough, or
+	// another writer filling the same filesystem, can still fault. The clock
+	// ceiling's raise is a write and is refused like any other: Now holds at
+	// the stored ceiling until room returns, and Open fails on a store
+	// already below its floor. Revisit once the store is kept on a
+	// filesystem no other writer fills.
+	//
+	// ponytail: an unlink, an rmdir or a rename sets keys too, so below the
+	// floor it is refused like a create and the store frees no space of its
+	// own accord: an operator frees the filesystem. Neither the count of keys
+	// nor their removal tells a removal from a write, since a data commit
+	// removes keys as well. Let the metadata store mark the transactions that
+	// free space, and pass those, when clients need to delete their way out
+	// of a full store.
+	if s.room != nil {
+		if err := s.room.check(t.writes); err != nil {
+			return err
+		}
 	}
 	done := make(chan error, 1)
 	s.commitMu.Lock()
@@ -546,6 +586,7 @@ type txn struct {
 	now          time.Time
 	count, bytes int
 	ranges       [][]byte
+	writes       bool // it sets a key, so it grows the store
 }
 
 // Get reads through the read-write transaction, which tracks the key and
@@ -630,6 +671,7 @@ func (t *txn) write(key, value []byte, deleted bool) error {
 	}
 	t.count++
 	t.bytes += len(key) + len(value)
+	t.writes = t.writes || !deleted
 	t.own.Put(key, value, deleted)
 	return nil
 }
