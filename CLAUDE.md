@@ -381,13 +381,26 @@ const (
 n := xdrBool + xdrCookie + xdrLen + xdrPad(len(name))
 ```
 
-- A width the generated codec already knows comes from it (`MaxWire`), not from a second copy.
-- A derived limit (`43861` entries in one record) is a constant whose definition shows the
-  derivation (`maxRecord / minEntry`), or carries a one-line comment giving it.
+- A whole message's bound comes from the generated codec (`MaxWire`), not from a second sum
+  of its fields. A single field's width is a named constant, declared once in the wire
+  package the protocol's codec lives in and shared by every operation.
+- A derived limit, such as how many entries fit in one record, is a constant whose definition
+  shows the derivation (`maxRecord / minEntry`), or carries a one-line comment giving it.
 - A value a struct tag must spell out (`xdr:"max=4096"`) cannot name a constant; a test
-  compares the tag to the constant.
-- Exempt: 0, 1 and -1 as counts or indexes, powers of two in a shift or a unit
-  (`1 << 20`, `4 * 1024`), and a test's input values that the test names in its message.
+  compares the tag to the constant:
+
+  ```go
+  f, _ := reflect.TypeFor[entry4]().FieldByName("Name")
+  if got := f.Tag.Get("xdr"); got != fmt.Sprintf("max=%d", maxName) {
+  	t.Errorf("entry4.Name tag = %q, want max=%d", got, maxName)
+  }
+  ```
+- Generated files (a `// Code generated ... DO NOT EDIT.` header) are exempt: the rule applies
+  to the generator that writes them.
+- Exempt: 0, 1 and -1 as counts or indexes, a unit multiplier (`1024`, `1 << 20`) and a small
+  count of that unit (`4 * 1024`), and a test's input values that the test names in its
+  message. A field width is not a unit, so `4` for an XDR length word is named even though it
+  is a power of two.
 
 ## Code comments
 
