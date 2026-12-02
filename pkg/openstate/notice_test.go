@@ -73,7 +73,7 @@ func (f *fixture) bootOf(t *testing.T, c entity.ClientID) [8]byte {
 // A notice client adopts its first state: a record created under 0 takes the
 // first nonzero Boot it is connected with, keeping its ID and its opens; a
 // change between two nonzero Boots stays a reboot; a Connect under 0 returns
-// the record as it is (RFC 14 L71; R19, R41).
+// the record as it is (RFC 14 L71).
 func TestANoticeClientAdoptsItsFirstState(t *testing.T) {
 	f := newFixture(t)
 
@@ -107,7 +107,7 @@ func TestANoticeClientAdoptsItsFirstState(t *testing.T) {
 
 // The adoption is the Recovery's, never the protocol's: a notice client of
 // another kind adopts, and a status client of NLM's kind under 5 then 0 is
-// rebooted (R60).
+// rebooted.
 func TestTheAdoptionIsReadByTheRecovery(t *testing.T) {
 	f := newFixture(t)
 	other := notice("v4", 0)
@@ -129,7 +129,7 @@ func TestTheAdoptionIsReadByTheRecovery(t *testing.T) {
 
 // A Connect that keeps a notice client's record writes the Adapter bytes it
 // carries, so a host whose calls arrive on another floating address is told
-// from that one (R18).
+// from that one.
 func TestAKeptNoticeRecordTakesTheNewAdapterBytes(t *testing.T) {
 	f := newFixture(t)
 	c := notice("h", 5)
@@ -143,7 +143,7 @@ func TestAKeptNoticeRecordTakesTheNewAdapterBytes(t *testing.T) {
 }
 
 // An Existing Connect of a name with no record is not found and writes none;
-// of a name with one, it finds it (D5).
+// of a name with one, it finds it.
 func TestAnExistingConnectCreatesNoRecord(t *testing.T) {
 	f := newCounted(t)
 	c := notice("h", 0)
@@ -210,7 +210,7 @@ func TestARestartNoticeEndsARecordUnderAnotherState(t *testing.T) {
 
 // A record under 0 holding a deny-write open, as a SHARE makes, is ended by a
 // restart notice, which adopts no state: the open goes with it, and a write
-// open is then granted (R42).
+// open is then granted.
 func TestARestartNoticeEndsARecordUnderZeroWithItsShare(t *testing.T) {
 	f := newFixture(t)
 	h := f.connectAs(t, notice("h", 0))
@@ -229,7 +229,7 @@ func TestARestartNoticeEndsARecordUnderZeroWithItsShare(t *testing.T) {
 }
 
 // A notice client that closes its last open, or whose first lock is refused,
-// holds nothing and keeps no record (D5).
+// holds nothing and keeps no record.
 func TestANoticeClientHoldingNothingKeepsNoRecord(t *testing.T) {
 	f := newCounted(t)
 	file := anyFile()
