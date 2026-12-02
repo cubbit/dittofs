@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
@@ -1302,10 +1303,11 @@ func TestCatalogRefusesAnUnreadableFooterRead(t *testing.T) {
 		from  int    // the first call of the file the fault fails
 		prior int    // the healthy reads the file had before the faulted one
 		where string // which read the fault lands on, for the range it names
+		held  bool   // the record the footer names is held unread, the open succeeding
 	}{
-		{"the trailer read", 2, 1, "trailer"},
-		{"the seal marker read", 3, 2, "marker"},
-		{"a record read the footer names", 5, 4, "record"},
+		{"the trailer read", 2, 1, "trailer", false},
+		{"the seal marker read", 3, 2, "marker", false},
+		{"a record read the footer names", 5, 4, "record", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t)
@@ -1334,6 +1336,26 @@ func TestCatalogRefusesAnUnreadableFooterRead(t *testing.T) {
 			before := r.fileBytes(name)
 
 			st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+			if row.held {
+				// The footer names the record, so its header read no attempt
+				// returned holds it unread and the open succeeds over it.
+				if err != nil {
+					t.Fatalf("Run with %s faulting on every attempt got err %v, want the record held and the open to succeed", row.name, err)
+				}
+				found := false
+				for _, ref := range st.Unread {
+					if ref.Segment == victim && ref.Off == ents[victim][0].RecordOffset {
+						found = true
+					}
+				}
+				if !found {
+					t.Errorf("Run: Unread %+v names no record at %d of segment %d, want the record the footer names", st.Unread, ents[victim][0].RecordOffset, victim)
+				}
+				if after := r.fileBytes(name); !slices.Equal(before, after) {
+					t.Errorf("Run: the open over a held record changed the segment file, want the bytes it started with")
+				}
+				return
+			}
 			var ure *core.UnreadableRangesError
 			if !errors.As(err, &ure) {
 				t.Fatalf("Run with %s faulting on every attempt got err %v, want an UnreadableRangesError", row.name, err)
@@ -1352,5 +1374,73 @@ func TestCatalogRefusesAnUnreadableFooterRead(t *testing.T) {
 				t.Errorf("Run: the refused read changed the segment file, want the bytes it started with")
 			}
 		})
+	}
+}
+
+// TestCatalogHoldsARecordItsHeaderReadCannotReturn holds R4's catalogue half:
+// a verifying footer entry names a record whose header read no bounded
+// attempt returns, so the record is held as unread — its file and extent
+// from the entry — and the catalogue skips it, the scan resuming past it,
+// rather than refusing the open. The fault arms at the record's own header
+// read, measured over the same directory first: the trailer and footer reads
+// before it pass.
+func TestCatalogHoldsARecordItsHeaderReadCannotReturn(t *testing.T) {
+	id := core.SegmentID(2)
+	name := format.SegmentName(id)
+	seg, _ := buildSealed(id, writeRec(1, 1, 0, 16))
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(id, seg)
+	info := SegmentInfo{ID: id, Header: format.SegmentHeader{Identity: journalID, ID: id}}
+
+	// Measure the entry's own header read among the segment's reads.
+	measured := newEveryReadFS(r.seam.FS())
+	rd := newReader(context.Background(), measured, r.clk, nil)
+	if _, byCatalog, err := catalogSegment(rd, journalID, info); err != nil || !byCatalog {
+		t.Fatalf("the unfaulted catalogue read got byCatalog %v err %v, want true and nil", byCatalog, err)
+	}
+	total, header := 0, 0
+	for _, one := range measured.saw() {
+		if one.name != name {
+			continue
+		}
+		total++
+		if one.off == format.SegmentHeaderSize && one.n == format.RecordHeaderSize {
+			header = total
+		}
+	}
+	if header == 0 {
+		t.Fatalf("the unfaulted run made no read of the entry's header slot, want it among the reads")
+	}
+	if err := r.seam.Schedule(kit.FailingFrom(kit.OpRead, name, header, 3, syscall.EIO)); err != nil {
+		t.Fatalf("fixture: schedule: %v", err)
+	}
+
+	rd = newReader(context.Background(), r.seam.FS(), r.clk, nil)
+	sc, byCatalog, err := catalogSegment(rd, journalID, info)
+	if err != nil {
+		t.Fatalf("catalogSegment over a header read no attempt returned got err %v, want the record held unread", err)
+	}
+	if !byCatalog {
+		t.Fatalf("byCatalog got false, want the footer's catalogue")
+	}
+	// The record is held as unread AND fed on its entry's word: the index
+	// must hold the record the entry names, so a read of its extent meets
+	// the unread record and fails, never the older content beneath it.
+	if len(sc.Records) != 1 {
+		t.Errorf("the scan fed %d records, want the held one fed on its entry's word", len(sc.Records))
+	}
+	if got := rd.Unreadable(); len(got) != 0 {
+		t.Errorf("the held read collected unnamed ranges %v, want none: the entry names the record", got)
+	}
+	want := unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: id, Off: format.SegmentHeaderSize, Len: format.RecordSize(format.KindWrite, 16)},
+		Kind:         unread.Content,
+		File:         kindsFile(1),
+		Tag:          7,
+		OpenFed:      true, // the catalog fed the record on its entry's word
+	}
+	if held := rd.Held(); len(held) != 1 || held[0] != want {
+		t.Errorf("the held unread records are %+v, want exactly %+v", held, want)
 	}
 }

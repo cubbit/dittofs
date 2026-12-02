@@ -77,7 +77,7 @@ func idleRigOver(t *testing.T, n int, cap int64, threshold int64, admit func() e
 		clock:   clock,
 		cap:     cap,
 	}
-	r.worker = NewIdleSealer(streams, clock, threshold, admit, nil)
+	r.worker = NewIdleSealer(streams, clock, threshold, admit, nil, nil)
 	t.Cleanup(func() { r.worker.Stop() })
 	return r
 }
@@ -85,7 +85,15 @@ func idleRigOver(t *testing.T, n int, cap int64, threshold int64, admit func() e
 // withLog replaces the rig's worker with one that logs to log, before any
 // start: the check that reads the level a verdict was logged at.
 func (r *idleRig) withLog(log *slog.Logger) *idleRig {
-	r.worker = NewIdleSealer(r.worker.streams, r.worker.clock, r.worker.threshold, r.worker.admit, log)
+	r.worker = NewIdleSealer(r.worker.streams, r.worker.clock, r.worker.threshold, r.worker.admit, nil, log)
+	return r
+}
+
+// withUnread replaces the rig's worker with one that names segments through
+// unread, before any start: the check that holds a record unread and reads
+// the worker's answer.
+func (r *idleRig) withUnread(unread func(core.SegmentID) bool) *idleRig {
+	r.worker = NewIdleSealer(r.worker.streams, r.worker.clock, r.worker.threshold, r.worker.admit, unread, nil)
 	return r
 }
 
@@ -191,9 +199,9 @@ func TestTheConstructorRefusesItsBugs(t *testing.T) {
 
 	r := idleRigOver(t, 1, 64<<10, 8, nil)
 	for name, call := range map[string]func(){
-		"a nil streams":        func() { _ = NewIdleSealer(nil, r.clock, 0, nil, nil) },
-		"a nil clock":          func() { _ = NewIdleSealer(r.streams, nil, 0, nil, nil) },
-		"a negative threshold": func() { _ = NewIdleSealer(r.streams, r.clock, -1, nil, nil) },
+		"a nil streams":        func() { _ = NewIdleSealer(nil, r.clock, 0, nil, nil, nil) },
+		"a nil clock":          func() { _ = NewIdleSealer(r.streams, nil, 0, nil, nil, nil) },
+		"a negative threshold": func() { _ = NewIdleSealer(r.streams, r.clock, -1, nil, nil, nil) },
 	} {
 		call := call
 		t.Run(name, func(t *testing.T) {
@@ -760,4 +768,42 @@ func (b *idleLogBuffer) line(t *testing.T, want string) string {
 		}
 	}
 	return ""
+}
+
+// TestTheIdleSealNeverSealsAnUnreadSegment holds the unread guard of RFC 28
+// section 3.3's tail rule ("while it is unread its segment is not sealed"): a
+// stream's active segment the caller names as still holding a record no read
+// returned never seals, however long it idles and however far past its
+// catalogued point it holds — the seal marker would prove a record synced
+// that no read did — and the same stream seals on the pass after the record
+// reads.
+func TestTheIdleSealNeverSealsAnUnreadSegment(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	// The rig's own worker is built with a nil unread answer; build a new
+	// one over the same rig naming the stream's open segment unread.
+	r := idleRigOver(t, 1, 64<<10, 8, nil)
+	s := r.stream(0)
+	w := idleAppend(t, s, 64, 0)
+	stillUnread := map[core.SegmentID]bool{w.Loc.Segment: true}
+	r = r.withUnread(func(id core.SegmentID) bool { return stillUnread[id] })
+	r.worker.Start()
+
+	// Idle past the age with the segment named: no seal, the state open.
+	// armed() past a firing advance means the pass the advance released has
+	// finished, so the assertion reads the pass's settled result, never a
+	// seal still in flight.
+	r.advance(t, core.IdleSealAge+time.Second)
+	r.armed(t)
+	if state, sealed := idleState(s), r.set.Counters().Sealed; state != sealOpen || sealed != 0 {
+		t.Fatalf("with the segment unread: state %v, %d sealed, want open and none", state, sealed)
+	}
+
+	// The record reads: the next pass seals the segment.
+	delete(stillUnread, w.Loc.Segment)
+	r.advance(t, core.IdleSealAge+time.Second)
+	r.sealed(t, 1)
+	if state := idleState(s); state != sealSealed {
+		t.Fatalf("once the record read: state %v, want sealed", state)
+	}
 }

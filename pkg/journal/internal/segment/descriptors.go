@@ -470,6 +470,14 @@ func (r Ref) ReadAt(p []byte, off int64) (int, error) {
 	return r.e.file.ReadAt(p, off)
 }
 
+// ReadAtDirect reads as ReadAt does, but bypassing the page cache: the
+// device's own bytes, for a record whose origin is an unproven tail's first
+// read — bytes the cache may show whole while the device holds nothing of
+// them (RFC 28 section 3.3's tail rule).
+func (r Ref) ReadAtDirect(p []byte, off int64) (int, error) {
+	return r.e.file.ReadAtDirect(p, off)
+}
+
 // WriteAt writes len(p) bytes at offset off through the reference's open
 // descriptor. The write numbers the descriptor once it has landed: a Sync
 // whose fsync starts while the write is still in flight loads a count that
