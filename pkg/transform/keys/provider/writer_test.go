@@ -1580,26 +1580,31 @@ func TestAWriteGivesUpAfterItsRetries(t *testing.T) {
 	before := loadRows(t, records, ns)
 
 	faulty.Store(true)
+	// Armed sees only an After made after it, so each wait is registered
+	// before the step that can arm it: the write's start, then each Advance.
+	d := putBackoffMin
+	armed := clock.Armed(d)
 	done := make(chan error, 1)
 	go func() { done <- f.p.write(ctx, ns, adding(t, f.p, ns, "x")) }()
-	d := putBackoffMin
 	for range 3 {
 		select {
-		case <-clock.Armed(d):
+		case <-armed:
 		case err := <-done:
 			t.Fatalf("write returned %v before spending its retries", err)
 		case <-time.After(30 * time.Second):
 			t.Fatal("the write set no backoff timer")
 		}
+		next := min(d*2, putBackoffMax)
+		armed = clock.Armed(next)
 		clock.Advance(d)
-		d = min(d*2, putBackoffMax)
+		d = next
 	}
 	select {
 	case err := <-done:
 		if !errors.Is(err, errWriteRetries) || !errors.Is(err, remote.ErrTransient) {
 			t.Errorf("write over a bucket with no checksum = %v, want errWriteRetries naming ErrTransient", err)
 		}
-	case <-clock.Armed(d):
+	case <-armed:
 		t.Fatal("the write kept retrying past WriteRetries, holding the namespace's writer lock")
 	case <-time.After(30 * time.Second):
 		t.Fatal("the write did not return after its retries")
