@@ -96,6 +96,9 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"fbig":                {errFBig, false},
 		"bad-stateid":         {errBadStateid, false},
 		"set-only":            {errSetOnlyAttr, false},
+		"not-comparable":      {errNotComparable, false},
+		"not-same":            {errAttrsNotSame, false},
+		"same":                {errAttrsSame, false},
 	}
 	ops := map[string]struct {
 		code uint32
@@ -114,6 +117,8 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"SETATTR":         {codeSetAttr, vfs.OpSetAttr, append(anonymous, fattrVals(words(0o600), bitMode)...), rn.Mem.Store.Root, words(0)},
 		"ACCESS":          {codeAccess, vfs.OpAccess, words(0x1f), rn.Mem.Store.Root, nil},
 		"GETATTR":         {codeGetAttr, vfs.OpGetAttr, bitmap(1), rn.Mem.Store.Root, nil},
+		"VERIFY":          {codeVerify, vfs.OpGetAttr, fattrVals(u64(0), bitSize), rn.Mem.Store.Root, nil},
+		"NVERIFY":         {codeNVerify, vfs.OpGetAttr, fattrVals(u64(0), bitSize), rn.Mem.Store.Root, nil},
 	}
 	lines := errorLines(t)
 	if len(lines) == 0 {

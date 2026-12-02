@@ -105,6 +105,7 @@ const (
 	NFS4ErrTooSmall          uint32 = 10005 // NFS4ERR_TOOSMALL
 	NFS4ErrServerFault       uint32 = 10006 // NFS4ERR_SERVERFAULT
 	NFS4ErrDelay             uint32 = 10008 // NFS4ERR_DELAY
+	NFS4ErrSame              uint32 = 10009 // NFS4ERR_SAME
 	NFS4ErrWrongSec          uint32 = 10016 // NFS4ERR_WRONGSEC
 	NFS4ErrClientIDInUse     uint32 = 10017 // NFS4ERR_CLID_INUSE
 	NFS4ErrResource          uint32 = 10018 // NFS4ERR_RESOURCE

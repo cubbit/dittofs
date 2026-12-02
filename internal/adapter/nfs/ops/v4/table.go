@@ -21,6 +21,7 @@ const (
 	opGetFH         = 10 // OP_GETFH
 	opLookup        = 15 // OP_LOOKUP
 	opLookupp       = 16 // OP_LOOKUPP
+	opNVerify       = 17 // OP_NVERIFY
 	opPutFH         = 22 // OP_PUTFH
 	opPutPubFH      = 23 // OP_PUTPUBFH
 	opPutRootFH     = 24 // OP_PUTROOTFH
@@ -28,6 +29,7 @@ const (
 	opSaveFH        = 32 // OP_SAVEFH
 	opSecInfo       = 33 // OP_SECINFO
 	opSetAttr       = 34 // OP_SETATTR
+	opVerify        = 37 // OP_VERIFY
 	opExchangeID    = 42 // OP_EXCHANGE_ID
 	opCreateSession = 43 // OP_CREATE_SESSION
 	opSecInfoNoName = 52 // OP_SECINFO_NO_NAME
@@ -65,6 +67,10 @@ func Table(h *Handlers) *core.OpTable {
 	sequenceRow.Role = core.RoleContext
 	setAttrRow := from(0, core.Row[setattrArgs, setattrRes](opSetAttr, "SETATTR", core.NeedsFH, h.setattr))
 	setAttrRow.Cacheable = true
+	verifyRow := from(0, core.Row[verifyArgs, void](opVerify, "VERIFY", core.NeedsFH, h.verify))
+	verifyRow.Role = core.RoleContext
+	nverifyRow := from(0, core.Row[verifyArgs, void](opNVerify, "NVERIFY", core.NeedsFH, h.nverify))
+	nverifyRow.Role = core.RoleContext
 	members := core.NewOpTable(memberErrors(), false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
@@ -80,6 +86,8 @@ func Table(h *Handlers) *core.OpTable {
 		from(1, core.Row[secinfoNoNameArgs, secinfoRes](opSecInfoNoName, "SECINFO_NO_NAME", core.NeedsFH, h.secInfoNoName)),
 		from(0, core.Row[accessArgs, accessRes](opAccess, "ACCESS", core.NeedsFH, h.access)),
 		setAttrRow,
+		verifyRow,
+		nverifyRow,
 		from(1, core.Row[exchangeIDArgs, exchangeIDRes](opExchangeID, "EXCHANGE_ID", core.NeedsNothing, h.ExchangeID)),
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
 		sequenceRow,
