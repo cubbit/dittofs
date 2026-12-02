@@ -506,6 +506,28 @@ func TestRefundAfterNoDrawIsNoop(t *testing.T) {
 	}
 }
 
+// TestOffloadedNeverRefusedOnADegenerateDrawingSide pins the exhaustion leg
+// at the sizes where half rounds to zero: a headroom of two records holds a
+// drawing side of one, whose half is none, so the at-or-below comparison is
+// what answers the Offloaded record rather than the refusal the switch
+// below would give it.
+func TestOffloadedNeverRefusedOnADegenerateDrawingSide(t *testing.T) {
+	h, f := newFull(t, 2)
+	f.parkAtLimit()
+	// The one record of the drawing side, drawn: only the open reserve is
+	// left, the exhausted state.
+	drawWith(t, h, Delete, 1)
+	_, err := h.Admit(Delete)
+	noSpaceOrFatal(t, err)
+	off, err := h.Admit(Offloaded)
+	if err != nil {
+		t.Fatalf("exhausted, the Offloaded record was refused: %v", err)
+	}
+	if off.Append {
+		t.Fatalf("exhausted, the Offloaded record was told to append")
+	}
+}
+
 func TestOpenRefusedOnceTheReserveIsUsedUp(t *testing.T) {
 	h, f := newFull(t, 100) // a 50-record reserve behind a 50-record drawing side
 	f.parkAtLimit()
