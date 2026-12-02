@@ -6,10 +6,10 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"fmt"
-	"github.com/cubbit/dittofs/internal/keyfile"
 	"io"
 	"sync/atomic"
 
+	"github.com/cubbit/dittofs/internal/keyfile"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
