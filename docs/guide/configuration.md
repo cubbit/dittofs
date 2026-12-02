@@ -122,9 +122,10 @@ Rules that catch people out:
 >
 > - `dfs config validate` refuses a file without `keys.protocol`, while `dfs init`
 >   and `dfs start` run without it.
-> - `dfs init`, `dfs start` and `dfs reset-admin` refuse a file without `node.id`,
->   with `node.id is not set`, because each opens the metadata store under that
->   identity before it reads a `node-id` file.
+> - `dfs init` refuses a file without `node.id`, with `node.id is not set`,
+>   because it opens the metadata store under that identity before it creates
+>   one. `dfs start` and `dfs reset-admin` take it from the journals' `node-id`
+>   files.
 > - `dfs start` fails on `metrics.listen: off`, because it tries to bind `off` as an
 >   address.
 > - `api.listen` takes one address: the node refuses to start with a second.
@@ -141,7 +142,7 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 
 | Key | Type | Default | What it sets |
 | --- | --- | --- | --- |
-| `node.id` | UUID | none; the journals' `node-id` files remember it | The node's identity. Generate it once and never change it. Needed today: see [above](#not-working-as-documented-yet). |
+| `node.id` | UUID | none; the journals' `node-id` files remember it | The node's identity. Generate it once and never change it. `dfs init` needs it today: see [above](#not-working-as-documented-yet). |
 | `node.roles` | list of `protocol`, `storage` | `[protocol, storage]` | The node's roles. Both is the only accepted value today; a repeated role is refused. |
 | `metadata.backend` | `badger` or `foundationdb` | `badger` | Which metadata store to use. Only the block it names is read; a key of the other block is refused. |
 | `metadata.badger.path` | path | `metadata` in the state directory | Badger's directory. |
