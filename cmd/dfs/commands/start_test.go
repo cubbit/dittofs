@@ -652,7 +652,8 @@ func TestStartRefusesTheStore(t *testing.T) {
 		}, "the start check: the node is not initialised", false},
 		{"no node", func(dir string) bootstrapFile {
 			return bootstrapFile{store: filepath.Join(dir, "store"), journal: filepath.Join(dir, "device")}
-		}, "node.id is not set", false},
+		}, "reading the node's identity: " +
+			"no node-id copy and no node identity in the host file", false},
 		{"no store directory", func(dir string) bootstrapFile {
 			return bootstrapFile{
 				store:   filepath.Join(dir, "missing"),
