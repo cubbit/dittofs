@@ -59,11 +59,18 @@ type reconcileState struct {
 	// never survives a crash — only records do — and the open seeds it
 	// false.
 	stepsDone bool
+	// noted counts the drops noteDrops folded in: a settle clears owed only
+	// where no drop landed between its gate's read and its record's
+	// durability, for a drop noted inside that window owes what the
+	// settling record never covered.
+	noted uint64
 	// pause, when set, runs between Reconciled's steps' commit and the
-	// settle's gate with the mutex released: the test seam that drops a
-	// piece into the debt behind the run's snapshot, the shape a concurrent
-	// DropOlder takes. Nil in production.
-	pause func()
+	// settle's gate, and settling inside the settle's window, between the
+	// gate's read and the settling record's append; both run with the
+	// mutex released. They are the test seams that drop a piece into the
+	// debt behind a snapshot, the shape a concurrent DropOlder takes. Nil
+	// in production.
+	pause, settling func()
 }
 
 // SetReconcileOwed seeds the state the open found: whether an unsettled
@@ -280,6 +287,7 @@ func (c *Core) noteDrops(id core.FileID, drops []index.Retained, unrecorded []du
 	defer c.reconcile.mu.Unlock()
 	if kept || len(unrecorded) > 0 {
 		c.reconcile.owed = true
+		c.reconcile.noted++
 	}
 	c.reconcile.unrecorded = append(c.reconcile.unrecorded, unrecorded...)
 }
@@ -445,18 +453,6 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	if pause != nil {
 		pause()
 	}
-	// The gate holds over the state, not this run's locals: an unrecorded
-	// piece or an unnamed range appended behind the run's snapshot keeps the
-	// debt from settling until the next call has recorded it.
-	if !c.settleReady() {
-		return nil
-	}
-	// The settle's gate: no reconcile-retained piece may be left. The
-	// pieces' holding of the settle is over the whole journal, however the
-	// engine's walk reached them.
-	if c.reconcileHeld() {
-		return nil
-	}
 	// decision: the settle's step 2 — a superseded loss record for each
 	// piece whose retention ended since the reconcile retained it (RFC 1
 	// §3.3) — is unbuilt, sound today because the only ending path this
@@ -469,17 +465,46 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	// superseded content served. Those ending paths must either append
 	// step 2's records themselves or call Reconciled without releasing the
 	// pieces until they are durable; withdraw this marker when one lands.
-	// Step 3: the settle — a reconciled record naming no range, which
-	// outranks every reconcile record this journal found on disk. Its
-	// refusal answers itself: a headroom refusal as the headroom's own
-	// NoSpaceError, a close as ErrClosed, the caller's answer never a
-	// folded word over what stopped it.
+	return c.settle(ctx)
+}
+
+// settle is step 3, the settle both settle points share: a reconciled
+// record naming no range, which outranks every reconcile record this
+// journal found on disk. The gate holds over the state, not a run's
+// locals: an unrecorded piece or an unnamed range appended behind a run's
+// snapshot keeps the debt from settling until the next call has recorded
+// it, and no reconcile-retained piece may be left anywhere in the journal,
+// however the engine's walk reached it. The record's refusal answers
+// itself: a headroom refusal as the headroom's own NoSpaceError, a close as
+// ErrClosed, the caller's answer never a folded word over what stopped it.
+//
+// A drop noted while the record was appended and synced keeps the debt
+// owed although the record is durable: its pieces were never under the
+// record's word, so they ride the next call, and the extra settling record
+// that call appends is harmless, for recovery asks only whether some
+// settling record follows the reconcile record.
+func (c *Core) settle(ctx context.Context) error {
+	ready, noted := c.settleReady()
+	if !ready {
+		return nil
+	}
+	if c.reconcileHeld() {
+		return nil
+	}
+	c.reconcile.mu.Lock()
+	settling := c.reconcile.settling
+	c.reconcile.mu.Unlock()
+	if settling != nil {
+		settling()
+	}
 	if aerr := c.appendReconciled(ctx, core.NamedRange{}); aerr != nil {
 		return aerr
 	}
 	c.reconcile.mu.Lock()
-	c.reconcile.owed = false
-	c.reconcile.mu.Unlock()
+	defer c.reconcile.mu.Unlock()
+	if c.reconcile.noted == noted {
+		c.reconcile.owed = false
+	}
 	return nil
 }
 
@@ -489,12 +514,14 @@ func (c *Core) Reconciled(ctx context.Context) error {
 // unrecorded piece and no unnamed range remains — the unrecorded pieces a
 // refusal kept, the ones a concurrent DropOlder appended behind a run's
 // snapshot, and the ranges the open found but no per-range record names
-// each hold the settle until the next Reconciled has recorded them.
-func (c *Core) settleReady() bool {
+// each hold the settle until the next Reconciled has recorded them. It
+// answers too the count of drops noted so far, which the settle compares
+// once its record is durable.
+func (c *Core) settleReady() (bool, uint64) {
 	c.reconcile.mu.Lock()
 	defer c.reconcile.mu.Unlock()
 	return c.reconcile.owed && c.reconcile.stepsDone &&
-		len(c.reconcile.unrecorded) == 0 && len(c.reconcile.ranges) == 0
+		len(c.reconcile.unrecorded) == 0 && len(c.reconcile.ranges) == 0, c.reconcile.noted
 }
 
 // subtractSteps removes from the debt exactly what one Reconciled run
@@ -614,25 +641,13 @@ func (c *Core) settleAfterEnding(ctx context.Context) error {
 	if ro := c.dur.Admit(); ro != nil {
 		return ro
 	}
-	if !c.settleReady() {
-		// Nothing stands settled here without the walk: the steps this
-		// process has not completed stay the next Reconciled call's, the
-		// ending's pieces included — a piece the ending released while an
-		// unrecorded record stands is re-judged against metadata then, and
-		// an unrecorded piece a concurrent drop appended strands on no
-		// settle: its record is the next call's first step.
-		return nil
-	}
-	if c.reconcileHeld() {
-		return nil
-	}
-	if aerr := c.appendReconciled(ctx, core.NamedRange{}); aerr != nil {
-		return aerr
-	}
-	c.reconcile.mu.Lock()
-	c.reconcile.owed = false
-	c.reconcile.mu.Unlock()
-	return nil
+	// Nothing stands settled here without the walk: the steps this process
+	// has not completed stay the next Reconciled call's, the ending's pieces
+	// included — a piece the ending released while an unrecorded record
+	// stands is re-judged against metadata then, and an unrecorded piece a
+	// concurrent drop appended strands on no settle: its record is the next
+	// call's first step.
+	return c.settle(ctx)
 }
 
 // pieceOutranked answers whether a durable record has since outranked the

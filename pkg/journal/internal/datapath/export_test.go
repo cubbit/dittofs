@@ -9,3 +9,13 @@ func (c *Core) SetReconcilePause(f func()) {
 	defer c.reconcile.mu.Unlock()
 	c.reconcile.pause = f
 }
+
+// SetSettlingPause installs a hook c's settle runs inside its window,
+// after the gate's read and before the settling record's append, with the
+// state's mutex held by nobody — a test can note a drop from inside it, the
+// shape a concurrent DropOlder takes while the record syncs. Nil removes it.
+func (c *Core) SetSettlingPause(f func()) {
+	c.reconcile.mu.Lock()
+	defer c.reconcile.mu.Unlock()
+	c.reconcile.settling = f
+}

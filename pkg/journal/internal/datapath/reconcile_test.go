@@ -566,3 +566,55 @@ func TestTheSettleHoldsOverAPieceDroppedBehindTheSnapshot(t *testing.T) {
 		t.Fatal("the debt stands after the lawful settle")
 	}
 }
+
+// TestADropNotedWhileTheSettleSyncsKeepsTheDebt pins the settle's clear
+// over its own window: a DropOlder that notes an unrecorded piece after the
+// settle's gate has read the state, while the settling record is appended
+// and synced, owes a record the settling one never covered — the clear
+// must leave the debt owed, so the next Reconciled records the piece and
+// settles again, rather than answering at !owed with the piece's record
+// never written.
+func TestADropNotedWhileTheSettleSyncsKeepsTheDebt(t *testing.T) {
+	c, _, _, f := atTheLimit(t)
+	ctx := context.Background()
+	publish(t, c, f, 0, "0123456789abcdef")
+	syncFiles(t, c, f)
+	c.SetReconcileOwed(true, nil)
+	tag, _ := c.index.Owner(f)
+	fired := false
+	c.SetSettlingPause(func() {
+		if fired {
+			return
+		}
+		fired = true
+		c.noteDrops(f, nil, []durability.Loss{
+			{Share: tag, File: f, Extent: core.Extent{Off: 0, Len: 16},
+				Version: ver(2), Seq: 3, Reason: core.LossSuperseded, Synced: true},
+		})
+	})
+	if rerr := c.Reconciled(ctx); rerr != nil {
+		t.Fatalf("Reconciled over the drop inside the settle's window: %v", rerr)
+	}
+	if !fired {
+		t.Fatal("the settle never reached its window: no settling record was appended")
+	}
+	c.reconcile.mu.Lock()
+	held := len(c.reconcile.unrecorded)
+	c.reconcile.mu.Unlock()
+	if held != 1 {
+		t.Fatalf("the debt holds %d unrecorded pieces after the settle, want the one noted in its window", held)
+	}
+	if !c.ReconcileOwed() {
+		t.Fatal("the settle cleared owed over a piece noted inside its window, want the debt standing for the piece's record")
+	}
+	if got := c.WhyOwed(); got == core.OwedReasonNone {
+		t.Fatal("WhyOwed answers none over the piece noted inside the settle's window, want a reason")
+	}
+	// The next call records the piece and settles again, lawfully.
+	if rerr := c.Reconciled(ctx); rerr != nil {
+		t.Fatalf("Reconciled after the window's drop: %v", rerr)
+	}
+	if c.ReconcileOwed() {
+		t.Fatal("the debt stands after the second settle")
+	}
+}

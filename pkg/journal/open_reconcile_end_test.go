@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
@@ -391,4 +393,100 @@ func TestACrashAtAnEarlierStepDropsTheSameContentAgain(t *testing.T) {
 	if s4 := j4.Stats(); s4.Recovery.Owed {
 		t.Fatal("the reopen over a settled debt owes the reconcile, want nothing")
 	}
+}
+
+// TestACrashAtTheSettleReopensOverTheRecordsAlone pins the settle's crash
+// boundary: whatever the process held in memory when the settling record
+// was appended, the reopen re-derives the debt from the records on disk.
+// A crash once the settling record is durable leaves nothing owed; a crash
+// while its sync is parked takes the record with it, and the reopen owes
+// the reconcile again over the same unsettled record — counting no range,
+// for none was ever counted — until a Reconciled of its own settles it.
+func TestACrashAtTheSettleReopensOverTheRecordsAlone(t *testing.T) {
+	owing := func(t *testing.T) (*assembledJournal, *Journal) {
+		f := seededJournal(t)
+		plantSegment(t, f.seam, 93, raw.Record{
+			Identity: inspectIdentity,
+			Kind:     15,
+			Segment:  93,
+			Seq:      1,
+		})
+		plantSparePool(t, f, 93)
+		j := f.publicOpen(t, nil)
+		if !j.Stats().Recovery.Owed {
+			t.Fatal("the open over an unsettled reconcile record owes nothing, want it owed")
+		}
+		return f, j
+	}
+	ctx := context.Background()
+
+	t.Run("the settling record durable", func(t *testing.T) {
+		f, j := owing(t)
+		if err := j.Reconciled(ctx); err != nil {
+			t.Fatalf("Reconciled: %v", err)
+		}
+		crashUnder(t, f, j)
+		j2 := f.publicOpen(t, nil)
+		s := j2.Stats()
+		if s.Recovery.Owed {
+			t.Fatal("the reopen owes the reconcile over a durable settling record, want nothing owed")
+		}
+		if len(s.Recovery.Ranges) != 0 {
+			t.Fatalf("the reopen counted ranges %+v, want none", s.Recovery.Ranges)
+		}
+	})
+
+	t.Run("the settling record's sync crashed", func(t *testing.T) {
+		f, j := owing(t)
+		hold := f.seam.HoldFirst(t, kit.OpSync, "*.seg")
+		settled := make(chan error, 1)
+		go func() { settled <- j.Reconciled(ctx) }()
+		select {
+		case <-hold.Reached():
+		case err := <-settled:
+			t.Fatalf("Reconciled answered %v before its settling record reached a sync, want it waiting on the record's durability", err)
+		}
+		// The parked sync fails, every later one with it: the settling
+		// record never becomes durable, and Reconciled answers the failure
+		// with the record appended and the owed clear never reached. The
+		// crash then takes every unsynced byte, the record among them.
+		if err := f.seam.Schedule(kit.Failing(kit.OpSync, "*", 0, syscall.EIO)); err != nil {
+			t.Fatalf("arm the failure on the parked sync: %v", err)
+		}
+		hold.Release()
+		if err := <-settled; err == nil {
+			t.Fatal("Reconciled returned nil over a failed sync of its settling record, want the failure")
+		}
+		if !j.Stats().Recovery.Owed {
+			t.Fatal("the journal cleared owed over a settling record that never became durable")
+		}
+		crashUnder(t, f, j)
+		f.seam.SetFault(nil) // the power is back: the reopen's syncs land
+		j2 := f.publicOpen(t, nil)
+		s := j2.Stats()
+		if !s.Recovery.Owed {
+			t.Fatal("the reopen owes nothing although the crash took the settling record, want the reconcile owed")
+		}
+		if len(s.Recovery.Ranges) != 0 {
+			t.Fatalf("the reopen counted ranges %+v, want none", s.Recovery.Ranges)
+		}
+		// The reopened journal's own Reconciled settles the same debt.
+		if err := j2.Reconciled(ctx); err != nil {
+			t.Fatalf("Reconciled of the reopened journal: %v", err)
+		}
+		if j2.Stats().Recovery.Owed {
+			t.Fatal("the reopened journal still owes after its own settle")
+		}
+	})
+}
+
+// crashUnder crashes the seam under j — the power loss the kit models,
+// dropping what no sync covered — and closes the dead journal to join its
+// workers; the files the crash closed are the only answer that Close gives.
+func crashUnder(t *testing.T, f *assembledJournal, j *Journal) {
+	t.Helper()
+	if err := f.seam.Crash(); err != nil {
+		t.Fatalf("the crash: %v", err)
+	}
+	_ = j.Close()
 }
