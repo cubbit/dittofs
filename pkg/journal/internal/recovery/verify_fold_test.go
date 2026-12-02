@@ -100,10 +100,20 @@ func TestReadBodyAnswersGoneAndBudgetAsThemselves(t *testing.T) {
 				t.Fatalf("ReadAt under %v answered %v, want the refusal as itself", c.fault, err)
 			}
 			if got := rd.Unreadable(); len(got) != 0 {
-				t.Fatalf("the reader collected %+v over a caller-side refusal, want no range", got)
+				t.Fatalf("the reader collected %+v over a caller-side refusal, want no range: no byte of it is the device's answer", got)
+			}
+			// The hold sites pass a caller-side refusal through — held by
+			// nobody, exactly what the carve-out collects nothing of —
+			// while a device fault holds the record and the caller's
+			// withholder (Fold answering Held) reads that hold.
+			_, aerr := asideBody(rd, journalID, format.RecordHeader{
+				Kind: format.KindLoss, Segment: 2, Offset: format.SegmentHeaderSize - format.RecordHeaderSize,
+			})
+			if !errors.Is(aerr, c.fault) {
+				t.Fatalf("asideBody under %v answered %v, want the refusal as itself, held by nobody", c.fault, aerr)
 			}
 			if got := rd.Held(); len(got) != 0 {
-				t.Fatalf("the reader held %+v over a caller-side refusal, want no hold", got)
+				t.Fatalf("the reader held %+v over a caller-side refusal, want the hold sites to pass it through", got)
 			}
 		})
 	}
@@ -161,7 +171,7 @@ func TestFoldWithholdsAnUnreadAside(t *testing.T) {
 		FS: wrapped, Clock: r.clk, SegmentCap: testSegCap,
 	}, journalID, segs, core.Version{}, nil)
 	if ferr != nil {
-		t.Fatalf("the fold over the unread loss: %v", err)
+		t.Fatalf("the fold over the unread loss: %v", ferr)
 	}
 	if !res.Held {
 		t.Fatalf("the fold answered Held=false over a loss whose body read the device refused, want the comparison withheld")

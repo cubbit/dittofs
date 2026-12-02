@@ -10,12 +10,55 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
 )
 
-// Fold re-derives the placement index the records on the segments make,
-// without running any of recovery's changing phases. It is the read-only half
-// of Run: the same scans, aside decoding, verification and tail classing,
-// over the segments the caller names rather than a directory listing — so
-// the journal's Verify (RFC 1 §4.4) can hold the fold's answer beside the
-// index the running journal serves and report what the two disagree on.
+// FoldResult is the fold's answer: the index it re-derived, with the two
+// flags naming a pass whose fold raced what the running journal does.
+// Either flag makes a caller that diffs its index against the live one
+// withhold the comparison — Verify's own markers name the rules.
+//
+// decision: a fold's answer is sound for every purpose but the diff
+// Verify draws, in the two shapes it hands the caller a flag for. A
+// segment answered gone: the rebuild's withhold set is global — a loss or
+// forget record anywhere cancels records everywhere — and reclamation
+// carries those header-only records to new places before retiring their
+// old homes, so a carry landing in a segment the fold never listed drops
+// the cancel and feeds cancelled records as held; the open itself never
+// meets the race, for the attach pass is its directory's only linker. An
+// aside record would not read: its body carries the cancellation other
+// records answer to, and a fold that missed it missed the cancel, the
+// same loss of the answer a carry drops. The caller that diffs the fold
+// against a live index draws no Unindexed half from either pass. Overturned
+// by a carry that leaves its loss or forget record at a place the fold's
+// own listing still names, and by a fold that reads an unread aside's
+// effects through the journal's own runtime state rather than its body.
+type FoldResult struct {
+	Rebuilt rebuilt
+
+	// Gone names whether any segment of the list answered gone while the
+	// fold ran.
+	Gone bool
+
+	// Held names whether the fold held any record — an aside whose body
+	// read a device fault refused, a content read the open's unread rules
+	// held, anything the fold's readers answer errHeldUnread by, whatever
+	// the class: a held record's effect is undecided until it reads, and
+	// a fold that missed any one of them missed the cancellation another
+	// record answers to, so a diff over it could report records the
+	// journal rightly lacks. The fold does not sort the held by what
+	// their effect would have been — it could not, over bytes nobody
+	// returned — so the caller withholds the comparison whenever any
+	// record is held, erring toward the quiet half; the withholds that
+	// name nothing the journal could have reported are the cost of the
+	// rule, paid only until the held record reads.
+	Held bool
+}
+
+// Fold re-derives the placement index the records on the named segments
+// make, without running any of recovery's changing phases. It is the
+// read-only half of Run: the same scans, aside decoding, verification and
+// tail classing, over the segments the caller names rather than a
+// directory listing — so the journal's Verify (RFC 1 section 4.4) can
+// hold the fold's answer beside the index the running journal serves and
+// report what the two disagree on.
 //
 // segs names one SegmentInfo per segment of the live set, its header
 // verified; the caller reads the headers itself, as the owner of the set its
@@ -45,38 +88,9 @@ import (
 // draws cannot re-run them by accident. Overturned by a fold-side cache or
 // registry, which must stay out of these calls.
 //
-// decision: a fold's answer is sound for every purpose but the diff
-// Verify draws, in the two shapes it hands the caller a flag for. A
-// segment answered gone: the rebuild's withhold set is global — a loss or
-// forget record anywhere cancels records everywhere — and reclamation
-// carries those header-only records to new places before retiring their
-// old homes, so a carry landing in a segment the fold never listed drops
-// the cancel and feeds cancelled records as held; the open itself never
-// meets the race, for the attach pass is its directory's only linker. An
-// aside record would not read: its body carries the cancellation other
-// records answer to, and a fold that missed it missed the cancel, the
-// same loss of the answer a carry drops. The caller that diffs the fold
-// against a live index draws no Unindexed half from either pass
-// (Verify's own marker names the rule). Overturned by a carry that leaves
-// its loss or forget record at a place the fold's own listing still
-// names, and by a fold that reads an unread aside's effects through the
-// journal's own runtime state rather than its body.
-type FoldResult struct {
-	Rebuilt rebuilt
-
-	// Gone names whether any segment of the list answered gone while the
-	// fold ran.
-	Gone bool
-
-	// Held names whether the fold could not read some aside record whole
-	// — a device fault the bound did not clear, which holds the record
-	// until it reads. An aside names other records — a loss's, a forget's
-	// — and a fold that missed its body missed the cancellation it
-	// carries, so a diff over it reports records the journal rightly
-	// lacks; the caller withholds the half.
-	Held bool
-}
-
+// A read the callers' answers race — a segment gone under the fold, an
+// aside held — does not fail the call: the answer names it in FoldResult,
+// so the caller withholds what a raced answer would mislead.
 func Fold(ctx context.Context, deps Deps, identity core.JournalID, segs []SegmentInfo, floor core.Version, failed []durability.Failed) (FoldResult, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return FoldResult{}, ctxErr

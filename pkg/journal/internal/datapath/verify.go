@@ -98,14 +98,15 @@ type UnindexedRecord struct {
 // retained halves too.
 //
 // decision: a descriptor the cache refuses answers ErrNoDescriptor, and
-// the pass fails on it as itself, like any read the bound did not clear:
-// nothing is named, nothing dropped, the operator retries. The three
-// behaviours the refusal can meet — the walk's whole segment fails the
+// the pass meets it one of four ways: the walk's whole segment fails the
 // pass; a candidate's report-time read fails the pass; the fold's open of
-// the segment fails the pass — are one rule: no budget refusal turns into
-// a verdict, and none is collected as a device range. Overturned by a
-// ruling that an operator pass waits on the budget instead of failing, if
-// a run on a loaded box ever shows it starved.
+// the segment fails the pass; and a body read of a fold aside withholds
+// the Unindexed half instead of failing anything — the fold's frame view
+// returns the refusal, and the fold that could not read an aside also
+// could not read its cancellation. All four are one rule: no budget
+// refusal turns into a verdict, and none is collected as a device range.
+// Overturned by a ruling that an operator pass waits on the budget
+// instead of failing, if a run on a loaded box ever shows it starved.
 //
 // decision: a read the bound did not clear fails nothing here and names
 // nothing. A record no read could return is not a record that does not
@@ -139,7 +140,29 @@ func (c *Core) Verify(ctx context.Context) (VerifyReport, error) {
 	}
 
 	var out VerifyReport
+	// The forget epoch, read around the Unindexed comparison: a forget
+	// drops the live index's entries before the set's per-tag figures
+	// release them, and a comparison whose two reads straddled that window
+	// holds records the forget dropped — reported as placements the index
+	// lacks, by a pass that raced a caller whose whole meaning is dropping
+	// them. The epoch moving names the race, whoever won it; a forgotten
+	// tag's records stay charged until the figure release, so a pass over
+	// the window reaches the comparison and needs the epoch to tell it a
+	// forget, not the journal, is why the index answers thin.
+	epoch := c.forgetEpoch.Load()
 	rows := c.set.Snapshot()
+	// The rows themselves, re-read after the comparison the same way: a
+	// retirement under the pass moves a segment out of the set while the
+	// records it carried — the loss and forget records a repack's carry
+	// reaches before its old home retires — land in a segment the fold's
+	// own listing predates, dropping the cancellation the fold would read
+	// and reporting records the journal rightly lacks. A set that moved
+	// under the pass holds the comparison back the same way a moved epoch
+	// does.
+	setMoved := func() bool {
+		after := c.set.Snapshot()
+		return !slices.EqualFunc(rows, after, func(a, b segment.Row) bool { return a.ID == b.ID && a.State == b.State })
+	}
 
 	// The rows the journal itself already owns an answer for: the damaged —
 	// their loss events, counted ranges and the open's own footerless seal
@@ -231,6 +254,13 @@ func (c *Core) Verify(ctx context.Context) (VerifyReport, error) {
 			out.UnindexedWithheld = true
 		} else {
 			c.verifyUnindexed(fold.Rebuilt.Index, &out)
+			if c.forgetEpoch.Load() != epoch || setMoved() {
+				// A forget or a retirement raced the comparison: the rows
+				// the window drew are the racing caller's own doing, and
+				// the half holds back rather than name them.
+				out.Unindexed = nil
+				out.UnindexedWithheld = true
+			}
 		}
 	}
 
@@ -814,8 +844,13 @@ func overlapExtents(a, b core.Extent) (core.Extent, bool) {
 // footerless seal over a counted range that a reconcile record settled is
 // neither damaged nor suspect, and its shape outlives the range's own
 // reporting — only the marker it was sealed with tells the pass a footer
-// was never written. Overturned by a seal that leaves a footer-shaped end
-// while writing none, which would need the run's own record of its fates.
+// was never written. The ceiling: a full seal truncated exactly at its
+// marker's end is byte-identical to a footerless one and is not reported,
+// and only the journal's own truncation leaves that exact size — a seal's
+// truncation also erases a real footer past it, which repairs to the
+// scan-with-catalog demotion the torn-trailer row pins. Overturned by a
+// seal that leaves a footer-shaped end while writing none, which would
+// need the run's own record of its fates.
 func (c *Core) verifyFooter(ctx context.Context, id core.SegmentID, out *VerifyReport) error {
 	size, err := c.segmentSize(ctx, id)
 	if err != nil {

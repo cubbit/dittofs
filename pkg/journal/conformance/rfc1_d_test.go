@@ -736,6 +736,9 @@ func TestRFC1D_VerificationNamesTheUnindexedOfAClosedShare(t *testing.T) {
 	if len(report.Unindexed) != 1 || report.Unindexed[0].File != planted {
 		t.Fatalf("Verify reported %+v unindexed over a closed share, want the one planted record of %v", report.Unindexed, planted)
 	}
+	if report.UnindexedWithheld {
+		t.Fatalf("the report withheld the half it drew a row from, want the flag naming only a withheld comparison")
+	}
 }
 
 // TestRFC1D_VerificationQuietsUnderAForgottenTag checks the forget rule's

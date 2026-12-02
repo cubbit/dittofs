@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
@@ -29,6 +30,7 @@ func TestRFC1D_VerificationBesideWrites(t *testing.T) {
 	f := journaltest.New(t)
 	h := f.Share(0)
 	var stop atomic.Bool
+	var writes atomic.Int64
 	writeErr := make(chan error, 1)
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -36,17 +38,42 @@ func TestRFC1D_VerificationBesideWrites(t *testing.T) {
 		defer wg.Done()
 		p := make([]byte, 4096)
 		for i := 0; !stop.Load(); i++ {
-			if _, err := h.WriteAt(t.Context(), journaltest.File(i%64), int64(i%16)*4096, p, 0); err != nil {
+			// A roll refused for want of a spare waits the pool out, as any
+			// writer does; the fixture's pool refills behind the roll.
+			err := journaltest.RetrySpare(func() error {
+				_, e := h.WriteAt(t.Context(), journaltest.File(i%64), int64(i%16)*4096, p, 0)
+				return e
+			})
+			if err != nil {
 				select {
 				case writeErr <- err:
 				default:
 				}
 				return
 			}
+			writes.Add(1)
 		}
 		writeErr <- nil
 	}()
 	var withheld int
+	// The writer runs first: a pass that races nothing is green for
+	// nothing, so the loop waits until the workload has at least crossed
+	// its first record before its first pass.
+	var begun atomic.Bool
+	for !begun.Load() {
+		begun.Store(writes.Load() >= 4)
+		// A writer the fixture's spare limit holds waits it out; a writer
+		// that failed has said so.
+		select {
+		case err := <-writeErr:
+			if err != nil {
+				t.Fatalf("the writer failed beside the pass: %v", err)
+			}
+			t.Fatalf("the writer stopped after %d writes, want it under way", writes.Load())
+		default:
+		}
+		time.Sleep(time.Millisecond)
+	}
 	for range 200 {
 		r, err := f.J.Inspect().Verify(t.Context())
 		if err != nil {
@@ -64,20 +91,23 @@ func TestRFC1D_VerificationBesideWrites(t *testing.T) {
 				len(r.Unsupported), len(r.Unindexed), r.FootprintMismatch, len(r.BadFooters))
 		}
 	}
-	// The withheld half is an observation the row records, not a bound: a
-	// writer that only writes races no reclamation, so no pass of this
-	// row's shape need ever withhold, and 0 here says the busy journal's
-	// own passes all drew the comparison. A number above zero stands as
-	// the row's measured answer of how often this workload's passes
-	// meet it.
+	// The withheld half is an observation the row records, not a bounded
+	// one: the workload's overwrites empty and retire segments as the
+	// run rolls, so a pass may meet a retirement and withhold, and the
+	// number it logs is the measured answer of how often this workload's
+	// passes do — no predicted value, 0 included.
 	t.Logf("withheld Unindexed passes: %d of 200", withheld)
 	stop.Store(true)
 	wg.Wait()
 	if err := <-writeErr; err != nil {
 		t.Fatalf("the writer failed beside the pass: %v", err)
 	}
-	if segs := f.J.Inspect().Segments(); len(segs) < 2 {
-		t.Fatalf("the writer stayed on %d segment, want a run that rolled, so the row races what it names", len(segs))
+	// Non-vacuous by the workload's own measure: writes past the stream's
+	// first segment mean rolls happened under the passes, whatever the
+	// set's rows still hold — a background retirement may have taken the
+	// rolled ones by the end.
+	if got := writes.Load(); got < journaltest.FixtureSegmentCap/4096 {
+		t.Fatalf("the loop wrote %d blocks, want past the first segment's cap of %d so the row races what it names", got, journaltest.FixtureSegmentCap/4096)
 	}
 }
 

@@ -426,6 +426,15 @@ func asideBody(rd *reader, identity core.JournalID, h format.RecordHeader) (form
 		if isContextErr(rerr) {
 			return format.RecordBody{}, rerr
 		}
+		// A hold is for a device fault: a caller-side refusal — a segment
+		// gone, a descriptor refused — answers as itself, held by nobody,
+		// for the caller whose fold raced a reclamation reads the refusal
+		// and its own withholder, rather than a record the seam never
+		// returned. Anything the device did refuse holds the record
+		// unread below, as the open's rule does.
+		if segmentGoneClass(rerr) || errors.Is(rerr, segment.ErrNoDescriptor) {
+			return format.RecordBody{}, rerr
+		}
 		rd.hold(asideUnread(h))
 		return format.RecordBody{}, errHeldUnread
 	}
@@ -470,8 +479,13 @@ func cloneSpec(rd *reader, identity core.JournalID, h format.RecordHeader) (*cor
 		// A read the bound did not clear holds the record unread — the
 		// cancellation's own error alone is returned, for it is the
 		// caller's, never a verdict over bytes the bound never returned,
-		// held or judged.
+		// held or judged. A caller-side refusal — a segment gone, a
+		// descriptor refused — answers as itself the same way asideBody's
+		// does, held by nobody.
 		if isContextErr(rerr) {
+			return nil, rerr
+		}
+		if segmentGoneClass(rerr) || errors.Is(rerr, segment.ErrNoDescriptor) {
 			return nil, rerr
 		}
 		rd.hold(asideUnread(h))

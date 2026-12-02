@@ -315,6 +315,14 @@ type Core struct {
 	// and its holders' retirements: a test seam, nil in production.
 	ackBeforeHolders func([]core.SegmentID)
 
+	// forgetEpoch counts the forgets the core has begun. Verify reads it
+	// around its Unindexed comparison, for a forget drops the live index's
+	// entries before the set's per-tag figures release them, and a pass
+	// whose comparison ran inside that window would report the forgotten
+	// tag's records as unindexed — the figures alone cannot tell the
+	// window from a forget that finished.
+	forgetEpoch atomic.Uint64
+
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64
 	filledBytes           atomic.Uint64
@@ -379,6 +387,12 @@ type Core struct {
 	// and reading its records. It is nil outside tests, for the same reason
 	// afterAppend is.
 	beforeRead func()
+
+	// afterForget is a test seam that parks a forget between its index
+	// drop and its figure release — the window a concurrent Verify reads
+	// the entries dropped and the figures still charged. It is nil outside
+	// tests, for the same reason afterAppend is.
+	afterForget func()
 
 	// afterCorrupt is a test seam that holds a read or a Since between Corrupt's answer
 	// and the read of a copy it named. It is nil outside tests, for the same
