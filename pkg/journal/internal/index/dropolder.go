@@ -121,6 +121,18 @@ func (ix *Index) ReconcileHeldFiles() []core.FileID {
 // fold cuts it on every rebuild. A release leaves no marker; the caller
 // checks the loss and forget words on its side. It takes the file's lock
 // shared and creates no entry.
+//
+// decision: a marker answers true the moment its removal record is applied
+// to the index, before the record's own durability wait runs — the removal
+// applied at appendRemoval and WaitDurable after (RFC 1's own order) — so a
+// reconcile racing that wait can clear a piece on a marker whose record a
+// crash could still lose. The ceiling is the crash's own: an unsynced
+// removal never replays in a rebuild (the fold reads nothing that did not
+// land), so the piece the cleared loss record would have covered is
+// re-judged — metadata still holds content over it, so the worst case is a
+// piece re-reconciled, never one wrongly settled. Overturned by arguing a
+// piece may be cleared only by a marker a caller can name durable, which
+// would have the reconcile ask the stream for the wait.
 func (ix *Index) OutranksMarker(id core.FileID, e core.Extent, v core.Version) bool {
 	var outranked bool
 	ix.fs.view(id, func(f *file) {

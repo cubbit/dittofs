@@ -178,13 +178,16 @@ func supersededBy(v core.Version, e core.Extent) func(Retained) bool {
 }
 
 // markSupersededBy is supersededBy over one file, keeping also the pieces a
-// live hold mark covers: the mark, not the record that superseded them,
-// decides when they leave, past the sync that superseded them (RFC 1 §3.11).
-// The lift and the failed-window paths consult it; the reconcile's own pass
-// consults supersededBy, for DropOlder re-judges what a mark keeps.
+// live hold mark covers whose offloaded bit is unset — the snapshot's own
+// rule: a mark keeps only dirty content, for offloaded content is already
+// committed and the hold's failure to re-offload it is its own business, so
+// the lift drops a covered offloaded piece like any other (RFC 1 §3.11).
+// The lift and the failed-window's residual drop consult it; the
+// reconcile's own pass consults supersededBy, for DropOlder re-judges what
+// a mark keeps.
 func (f *file) markSupersededBy(v core.Version, e core.Extent) func(Retained) bool {
 	return func(r Retained) bool {
-		return !r.Reconcile && r.By == v && r.Extent.Off >= e.Off && r.Extent.Off+r.Extent.Len <= e.Off+e.Len && !f.markCovers(r.Version)
+		return !r.Reconcile && r.By == v && r.Extent.Off >= e.Off && r.Extent.Off+r.Extent.Len <= e.Off+e.Len && !f.markCovers(r.Version) || r.Offloaded
 	}
 }
 
@@ -192,6 +195,18 @@ func (f *file) markSupersededBy(v core.Version, e core.Extent) func(Retained) bo
 func supersededByAny(window []WindowRecord) func(Retained) bool {
 	return func(r Retained) bool {
 		return slices.ContainsFunc(window, func(w WindowRecord) bool { return supersededBy(w.Version, w.Extent)(r) })
+	}
+}
+
+// markUncoveredByAny is supersededByAny over one file, keeping also the
+// pieces a live hold mark covers: the residual drop of a failed window
+// selects with it, so a covered piece the window superseded stays retained
+// until the hold ends — the same exemption the durable lift gives it and
+// the reconcile's own pass gives its kept pieces, without flagging any of
+// them reconcile-retained, which is the reconcile's keeping alone.
+func (f *file) markUncoveredByAny(window []WindowRecord) func(Retained) bool {
+	return func(r Retained) bool {
+		return supersededByAny(window)(r) && !f.markCovers(r.Version) || r.Offloaded
 	}
 }
 
@@ -423,15 +438,11 @@ func (f *file) failWindow(window []WindowRecord, out []Retained) ([]Retained, []
 		for _, r := range back {
 			gaps, covers = f.supersede(r, gaps[:0], covers)
 			for _, g := range gaps {
-				// A gap a live hold mark covers is kept — reconcile-retained,
-				// held by no read — instead of held again: the mark, not the
-				// failed record that superseded the piece, decides when it
-				// leaves, and no window re-holds it (RFC 1 §3.3, §3.11).
-				if f.markCovers(g.Version) {
-					g.Reconcile = false
-					f.retained.add(g)
-					continue
-				}
+				// A part left under no newer content is held again — the
+				// last synced write — mark-covered or not: RFC 1 §3.11's
+				// "held again, when that record's window fails" is what a
+				// read serves, and the mark's keeping is the residual
+				// pass's below, never a hidden gap.
 				f.held.put(g.Piece)
 			}
 		}
@@ -453,12 +464,6 @@ func (f *file) failWindow(window []WindowRecord, out []Retained) ([]Retained, []
 	for _, r := range back {
 		gaps, covers = f.supersede(r, gaps[:0], covers)
 		for _, g := range gaps {
-			// The settle pass keeps the mark-covered gaps the same way: the
-			// residual drop below leaves every reconcile-retained piece
-			// alone, so a flagged one ends the pass still retained.
-			if f.markCovers(g.Version) {
-				g.Reconcile = true
-			}
 			f.retained.add(g)
 		}
 		out = append(out, gaps...)

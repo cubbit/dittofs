@@ -242,11 +242,15 @@ type file struct {
 	// holds are the file's live snapshot hold marks, folded over the hold,
 	// unhold and stamp records on disk at rebuild and kept by the hold path
 	// while the journal runs: content at or below one whose offloaded bit
-	// is unset is kept past what supersedes it (RFC 1 §3.11). Every path
-	// that would drop a covered piece consults them — the fold keeps them,
-	// the durable lift skips them, the failed-window pass and its residual
-	// drop keep a covered gap reconcile-retained, and DropOlder takes
-	// covered pieces as reconcile-retained — while the write path's own
+	// is unset is kept past what supersedes it (RFC 1 §3.11). The consults
+	// the runtime makes: the rebuild's fold retains a covered piece (its
+	// own decision beside it names the offloaded over-retention); the
+	// durable lift skips a covered dirty piece; the failed window HOLDS a
+	// covered gap again — the last synced write, what a read serves — and
+	// its residual drop keeps a covered piece the window's superseder took
+	// over, so the keeping shows as retention there and never as the
+	// reconcile's own; DropOlder takes covered dirty pieces as
+	// reconcile-retained, the settle's gate. The write path's own
 	// retainCut retains every superseded piece until its sync's lift
 	// decides, which is the covered piece's own keeping.
 	holds []HoldMark

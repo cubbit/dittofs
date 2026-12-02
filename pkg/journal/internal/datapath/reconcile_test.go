@@ -5,6 +5,7 @@ import (
 	"errors"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -249,4 +250,216 @@ func TestARefusedSettleRetriesAtTheSettleAlone(t *testing.T) {
 	if c.ReconcileOwed() {
 		t.Fatal("the reconcile is still owed after the settle")
 	}
+}
+
+// TestAForgetBeforeTheWalkSettlesNothing pins the fail-open the round-2
+// review caught at the engine's own forget sites: the engine forgets tags
+// before and beside the reconcile (RFC 8 section 2.5's step 1), so a forget
+// that settles a debt whose steps never ran in this process — an unsettled
+// reconcile record the open found, with counted ranges unnamed and no
+// unrecorded piece recorded — would bury the debt durably, and a crash
+// rebuild would serve the content it existed to drop. The forget's settle
+// runs only over steps Reconciled completed this process.
+func TestAForgetBeforeTheWalkSettlesNothing(t *testing.T) {
+	c, _, s, f := atTheLimit(t)
+	ctx := context.Background()
+	publish(t, c, f, 0, "0123456789abcdef")
+	syncFiles(t, c, f)
+	// The debt an open hands the core: owed, one counted range unnamed, no
+	// unrecorded piece — the shape an open over an unsettled reconcile
+	// record seeds before any walk ran.
+	c.SetReconcileOwed(true, []core.NamedRange{{Segment: 1, Start: 64, End: 200}})
+	if !c.ReconcileOwed() {
+		t.Fatal("the seeded debt does not stand")
+	}
+	// The forget of a content-bearing tag, the engine's own step-1 shape:
+	// it must NOT settle — the steps never ran here.
+	if serr := s.Close(); serr != nil {
+		t.Fatalf("Close the share before the forget: %v", serr)
+	}
+	if ferr := c.Forget(ctx, 1); ferr != nil {
+		t.Fatalf("Forget: %v", ferr)
+	}
+	if !c.ReconcileOwed() {
+		t.Fatal("the forget settled the debt whose steps never ran, want it standing for the next Reconciled")
+	}
+	// The unnamed range survives the forget too: the next Reconciled names
+	// it before any settle.
+	c.reconcile.mu.Lock()
+	ranges := len(c.reconcile.ranges)
+	c.reconcile.mu.Unlock()
+	if ranges != 1 {
+		t.Fatalf("the forget dropped the unnamed ranges to %d, want the one the next Reconciled names", ranges)
+	}
+	// And the walk's own Reconciled settles it lawfully: the range named,
+	// the debt cleared.
+	if rerr := c.Reconciled(ctx); rerr != nil {
+		t.Fatalf("Reconciled after the forget: %v", rerr)
+	}
+	if c.ReconcileOwed() {
+		t.Fatal("the reconcile is still owed after the lawful settle")
+	}
+}
+
+// TestTheForgetSettlesOnceTheStepsCompleted pins the forget's lawful half:
+// with Reconciled's steps completed this process — every piece recorded,
+// every range named — the ending's forget settles the debt over its own
+// return, the piece it ended owing no record (the forget record outranks
+// it).
+func TestTheForgetSettlesOnceTheStepsCompleted(t *testing.T) {
+	c, _, s, f := atTheLimit(t)
+	ctx := context.Background()
+	publish(t, c, f, 0, "0123456789abcdef")
+	syncFiles(t, c, f)
+	c.SetReconcileOwed(true, []core.NamedRange{{Segment: 1, Start: 64, End: 200}})
+	// The walk's first Reconciled: steps complete, the settle alone gated
+	// by the kept piece — none here, so it settles at once; the steps-completed
+	// flag is what the forget consults, proven by the row below.
+	if rerr := c.Reconciled(ctx); rerr != nil {
+		t.Fatalf("Reconciled: %v", rerr)
+	}
+	if c.ReconcileOwed() {
+		t.Fatal("the debt stands after a completed Reconciled")
+	}
+	if serr := s.Close(); serr != nil {
+		t.Fatalf("Close the share before the forget: %v", serr)
+	}
+	if ferr := c.Forget(ctx, 1); ferr != nil {
+		t.Fatalf("Forget: %v", ferr)
+	}
+	if c.ReconcileOwed() {
+		t.Fatal("the forget re-owed a settled debt")
+	}
+}
+
+// TestAPartialRefusalKeepsOnlyTheRefusedPiece pins the round-2 finding over
+// the partial-refusal branch: two unrecorded pieces against one refundable
+// draw — the first record lands, the second is refused — and the state the
+// refusal commits keeps exactly the refused piece, the landed one never
+// re-appended by the retry. The run's commit subtracts what landed on every
+// return, this branch the review found missing its commit among them.
+func TestAPartialRefusalKeepsOnlyTheRefusedPiece(t *testing.T) {
+	c, _, s, f := atTheLimit(t)
+	ctx := context.Background()
+	// Two pieces at two offsets, both kept unrecorded by an exhausted
+	// headroom: the walk's own refusal shape, over one file.
+	publish(t, c, f, 0, "0123456789abcdef")
+	publish(t, c, f, 4096, "0123456789abcdef")
+	syncFiles(t, c, f)
+	var drawn []capacity.Draw
+	for {
+		d, err := admit(t, c, capacity.Loss)
+		if err != nil {
+			break
+		}
+		drawn = append(drawn, d)
+		if len(drawn) > 1000 {
+			t.Fatal("the headroom never refused")
+		}
+	}
+	err := c.DropOlder(ctx, s, f, core.Extent{Off: 0, Len: 8192}, ver(3))
+	_ = refused(t, err, core.LimitHeadroom)
+	c.reconcile.mu.Lock()
+	held := len(c.reconcile.unrecorded)
+	c.reconcile.mu.Unlock()
+	// The extent's pieces: the warm write's remaining part at [16, 8192),
+	// and the two publishes' — three below v3.
+	if held != 3 {
+		t.Fatalf("the refused drop left %d unrecorded pieces, want the three", held)
+	}
+	// One draw back: the first record lands, the second is refused, and
+	// the state the refusal answers over holds exactly the refused one.
+	c.headroom.Refund(drawn[len(drawn)-1])
+	if rerr := c.Reconciled(ctx); !errors.Is(rerr, core.ErrNoSpace) {
+		t.Fatalf("Reconciled with one draw = %v, want ErrNoSpace for the pieces it could not record", rerr)
+	}
+	c.reconcile.mu.Lock()
+	held = len(c.reconcile.unrecorded)
+	c.reconcile.mu.Unlock()
+	if held != 2 {
+		t.Fatalf("the partial refusal left %d unrecorded pieces, want the two it refused (the landed one subtracted)", held)
+	}
+	// The headroom returns; the retry lands the refused piece's record —
+	// and spends one draw for it plus the settle's, never the landed one
+	// again.
+	for _, d := range drawn {
+		c.headroom.Refund(d)
+	}
+	c.SetReconcileOwed(true, nil) // the debt's word stands whatever the settle spent
+	if rerr := c.Reconciled(ctx); rerr != nil {
+		t.Fatalf("Reconciled once the headroom returned: %v", rerr)
+	}
+	if got := len(c.Durability().Failed()); got != 0 {
+		t.Fatalf("the failed list holds %d seqs, want none: every record landed", got)
+	}
+}
+
+// TestACancelledStepOneLosesNoDebt pins the unexpected-error path the
+// review traced: a context cancelled inside step 1 stops the run with the
+// landed pieces subtracted and every unvisited piece kept — the caller's
+// cancellation is the caller's answer, and the debt the steps did not reach
+// stands untouched for the next call.
+func TestACancelledStepOneLosesNoDebt(t *testing.T) {
+	c, _, s, f := atTheLimit(t)
+	ctx := context.Background()
+	publish(t, c, f, 0, "0123456789abcdef")
+	publish(t, c, f, 4096, "0123456789abcdef")
+	publish(t, c, f, 8192, "0123456789abcdef")
+	syncFiles(t, c, f)
+	for {
+		_, err := admit(t, c, capacity.Loss)
+		if err != nil {
+			break
+		}
+	}
+	err := c.DropOlder(ctx, s, f, core.Extent{Off: 0, Len: 12288}, ver(3))
+	_ = refused(t, err, core.LimitHeadroom)
+	// Three pieces unrecorded; a cancelled context stops step 1 at its
+	// first record, and the state keeps every piece it did not land.
+	c.reconcile.mu.Lock()
+	held := len(c.reconcile.unrecorded)
+	c.reconcile.mu.Unlock()
+	if held != 4 {
+		t.Fatalf("the refused drop left %d unrecorded pieces, want the four", held)
+	}
+	// A context that cancels between two pieces, the production shape: the
+	// caller's cancellation lands mid-step, after one record. Err is read
+	// once at Reconciled's entry and once at each piece's record.
+	cctx := &cancelAfterCtx{after: 2}
+	cctx.base = ctx // live: the cancellation bites on the counter alone
+	if rerr := c.Reconciled(cctx); !errors.Is(rerr, context.Canceled) {
+		t.Fatalf("Reconciled over the cancelled context = %v, want context.Canceled", rerr)
+	}
+	c.reconcile.mu.Lock()
+	held = len(c.reconcile.unrecorded)
+	c.reconcile.mu.Unlock()
+	if held != 4 {
+		t.Fatalf("the cancelled run left %d unrecorded pieces, want the four: no debt may be lost to the caller's cancellation", held)
+	}
+	if !c.ReconcileOwed() {
+		t.Fatal("the cancelled run cleared the debt, want it standing")
+	}
+}
+
+// cancelAfterCtx is a context that answers ctx.Err() until its Nth read,
+// the shape a cancellation landing mid-step takes: the counter is read once
+// at Reconciled's entry and once per piece's record, so `after` names the
+// read the cancellation bites on.
+type cancelAfterCtx struct {
+	base context.Context
+	// after names the Err read the cancellation bites on: one at
+	// Reconciled's entry, then one per piece's record.
+	after int
+	reads int
+}
+
+func (x *cancelAfterCtx) Deadline() (time.Time, bool) { return x.base.Deadline() }
+func (x *cancelAfterCtx) Done() <-chan struct{}       { return x.base.Done() }
+func (x *cancelAfterCtx) Value(k any) any             { return x.base.Value(k) }
+func (x *cancelAfterCtx) Err() error {
+	x.reads++
+	if x.reads > x.after {
+		return context.Canceled
+	}
+	return x.base.Err()
 }

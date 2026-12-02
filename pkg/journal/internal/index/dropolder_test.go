@@ -187,11 +187,13 @@ func TestLiftSupersededKeepsWhatAMarkCovers(t *testing.T) {
 	}
 }
 
-// TestFailWindowKeepsAMarkedGapReconcileRetained: a part a failed record
-// superseded that a live hold mark covers is neither held again nor dropped
-// — it stays reconcile-retained, out of every read, and the settle's gate
-// holds over it (RFC 1 §3.3, §3.11).
-func TestFailWindowKeepsAMarkedGapReconcileRetained(t *testing.T) {
+// TestFailWindowHoldsAMarkCoveredGapAgain pins the RFC 1 §3.11 ruling the
+// round-2 review restored: a part a failed record superseded that a hold
+// mark covers is HELD again — the last synced write, what a read serves —
+// and the mark's keeping shows in the residual drop alone: the window's
+// settle pass leaves the covered piece retained (never dropped, never
+// flagged reconcile-retained, so no settle or Stats answer gates on it).
+func TestFailWindowHoldsAMarkCoveredGapAgain(t *testing.T) {
 	ix := New(1 << 20)
 	writeRetained(t, ix, write(0, 8, rec(1, 0), 3))
 	writeRetained(t, ix, write(0, 8, rec(2, 0), 9)) // the window's record, over v3
@@ -199,19 +201,20 @@ func TestFailWindowKeepsAMarkedGapReconcileRetained(t *testing.T) {
 	if _, _, err := ix.FailWindow(testFile, []WindowRecord{failed(rec(2, 0), 9)}); err != nil {
 		t.Fatal(err)
 	}
-	// Held: nothing — v9 stopped holding and the covered v3 gap was not
-	// re-held.
+	// Held: the covered gap is back, what a read serves (never a hidden
+	// hole the mark would make of it).
 	var held []Piece
 	ix.fs.view(testFile, func(f *file) { held = f.held.pieces(nil) })
-	if len(held) != 0 {
-		t.Fatalf("held after the marked window = %+v, want nothing: a covered gap is never held again", held)
+	if len(held) != 1 || held[0].Version != ver(3) || held[0].Extent.Off != 0 {
+		t.Fatalf("held after the marked window = %+v, want the covered v3 gap held again", held)
 	}
-	// Retained: the v3 piece, reconcile-retained.
-	got := ix.Retained(testFile)
-	if len(got) != 1 || got[0].Version != ver(3) || !got[0].Reconcile {
-		t.Fatalf("retained after the marked window = %+v, want the v3 piece reconcile-retained", got)
+	// Retained: nothing — the mark's keeping here is the holding the RFC
+	// names, not a retention; the reconcile's settle gates on nothing a
+	// window kept, and Stats names no hold over it.
+	if got := ix.Retained(testFile); len(got) != 0 {
+		t.Fatalf("retained after the marked window = %+v, want nothing: the covered piece is held, not retained", got)
 	}
-	if !ix.ReconcileHeld(testFile) {
-		t.Fatal("the settle's gate sees no reconcile-retained piece, want the kept gap holding it")
+	if ix.ReconcileHeld(testFile) {
+		t.Fatal("the window's keeping gates the reconcile's settle, want no reconcile-retained piece")
 	}
 }

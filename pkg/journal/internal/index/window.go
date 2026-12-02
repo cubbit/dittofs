@@ -71,9 +71,12 @@ func (ix *Index) FailWindow(id core.FileID, window []WindowRecord) (FailedWindow
 	}
 	d, err := ix.fs.update(id, func(f *file) error {
 		_, fw.Covers, fw.Dropped = f.failWindow(window, nil)
-		// The residual drop keeps a reconcile-retained piece (a mark-covered
-		// gap the pass flagged), for supersededBy excludes the flagged ones.
-		f.retained.drop(whole, supersededByAny(window), nil)
+		// The residual drop keeps a piece a live hold mark covers: the mark,
+		// not the failed record that superseded it, decides when it leaves,
+		// and the kept piece stays a plain superseded one — reconcile-
+		// retained is reserved for the reconcile's own keeping, which no
+		// settle or Stats answer gates on (RFC 1 §3.11).
+		f.retained.drop(whole, f.markUncoveredByAny(window), nil)
 		return nil
 	})
 	return fw, d, err

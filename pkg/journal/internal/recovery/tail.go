@@ -287,10 +287,13 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 					// The reconcile kinds enter the kinds pass with the rest:
 					// a reconcile (15) is headerborne alone, and a
 					// reconciled (16) confined here loses its body's range
-					// to the corruption the seal or successor proved, so
-					// the open counts the range again and keeps the debt
-					// owed — the safe direction, as the rotted-aside arm in
-					// the catalog's read reads it.
+					// to the corruption the seal or successor proved. The
+					// corruption may or may not owe the debt after it: a
+					// confined record is one corrupt drop beside the
+					// others, and the debt stands only where an unsettled
+					// reconcile record or an uncounted range says it does —
+					// the safe direction either way, never the unbuilt
+					// refusal it once was.
 					sc.Dropped = append(sc.Dropped, droppedRecord{
 						Entry: e, Header: headerFromEntry(id, e), Synced: true,
 						Err: fmt.Errorf("%w: segment %d: a record at %d the footer names has a refused header",
