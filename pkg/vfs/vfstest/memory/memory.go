@@ -67,8 +67,8 @@ func WithKeytab(t *testing.T, keytab []byte) *Service {
 	return serve(t, keytab, entity.FoldIdentity)
 }
 
-// NewTB is New for any testing.TB, a fuzz target's among them, which builds
-// one Service for every input it runs.
+// NewTB is New for any testing.TB, such as a fuzz target's, which builds
+// one Service before its inputs run and shares it among all of them.
 func NewTB(tb testing.TB) *Service {
 	tb.Helper()
 	var faults *kvtest.FaultKV

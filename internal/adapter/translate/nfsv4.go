@@ -166,8 +166,7 @@ func NFSv4FromACL(ctx context.Context, a vfs.ACL, attr Attr, n Names) (v []NFSv4
 // Every refusal is a RefusedError and stores nothing (RFC 19 §2.8): kind for
 // a type outside the four or an entry of the other list, generic for a
 // generic bit, deny_unmatched for a special name with no ID, limit for a
-// list over RFC 19 §2.8's limit, refused before any lookup when its entries
-// naming anyone are more than twice it, which no fold brings within it, and
+// list over RFC 19 §2.8's limit, as ACL.Fits counts it after the fold, and
 // principal for a who no principal holds. Any other lookup error is returned
 // as it is.
 func ACLFromNFSv4(ctx context.Context, v []NFSv4ACE, flags uint32, attr Attr, n Names) (vfs.ACLSet, Normalised, error) {
@@ -205,6 +204,11 @@ func ACLFromNFSv4(ctx context.Context, v []NFSv4ACE, flags uint32, attr Attr, n 
 			named[b2i(audit)]++
 		}
 	}
+	// A cheap bound before any lookup, so an oversized list costs no Find:
+	// ACL.Fits after the fold stays the rule. A fold never lowers its count,
+	// since a folded pair is one effective, inheritable entry that counts
+	// two, and only the null SID's entries are left out, so a list naming
+	// more than twice the limit can never fit.
 	if named[0] > 2*listLimit || named[1] > 2*listLimit {
 		return vfs.ACLSet{}, Normalised{}, refused(reasonLimit, "a list names %d and %d principals", named[0], named[1])
 	}

@@ -192,18 +192,28 @@ const (
 	entryRights = 0x001f01ff
 )
 
-// unfoldedPair reports a pair RFC 22 §11 folds left as two entries.
-func unfoldedPair(es []vfs.ACE) bool {
-	const inherit = vfs.ACEFileInherit | vfs.ACEDirInherit | vfs.ACENoPropagate | vfs.ACEInheritOnly
-	for i := 1; i < len(es); i++ {
-		a, c := es[i-1], es[i]
-		if (a.Who == vfs.Owner && c.Who == vfs.CreatorOwner || a.Who == vfs.OwnerGroup && c.Who == vfs.CreatorGroup) &&
-			a.Type == c.Type && a.Mask == c.Mask && a.Flags&inherit == 0 && a.Flags == c.Flags&^inherit &&
-			c.Flags&vfs.ACEInheritOnly != 0 && c.Flags&(vfs.ACEFileInherit|vfs.ACEDirInherit) != 0 {
-			return true
-		}
+// pairs reports whether in[i] and in[i+1], as sent, are an owner pair RFC 22
+// §11 folds: OWNER@ or GROUP@ with no inherit flags, then the CREATOR OWNER
+// or CREATOR GROUP the service's Find answers for the second who,
+// inherit-only with file or directory inherit, of the same type and mask,
+// and with the same flags but the inherit flags, of those attr keeps.
+func (r *aclRig) pairs(t *testing.T, c vfs.Call, in []translate.NFSv4ACE, i int, keep uint32) bool {
+	const inherit = ace4FileInherit | ace4DirInherit | ace4NoPropagate | ace4InheritOnly
+	if i+1 >= len(in) {
+		return false
 	}
-	return false
+	a, b := in[i], in[i+1]
+	creator, ok := map[string]vfs.Principal{"OWNER@": vfs.CreatorOwner, "GROUP@": vfs.CreatorGroup}[a.Who]
+	if !ok || a.Type != b.Type || a.Mask&entryRights != b.Mask&entryRights || a.Flags&keep&inherit != 0 ||
+		a.Flags&keep != b.Flags&keep&^inherit || b.Flags&ace4InheritOnly == 0 || b.Flags&(ace4FileInherit|ace4DirInherit) == 0 {
+		return false
+	}
+	scheme := vfs.SchemeWho
+	if b.Flags&ace4Group != 0 {
+		scheme = vfs.SchemeWhoGroup
+	}
+	p, err := r.mem.Find(t.Context(), c, vfs.Spelling{Scheme: scheme, Text: b.Who})
+	return err == nil && p == creator
 }
 
 // FuzzACLFromNFSv4 sets generated entries through Names over one filesystem
@@ -214,13 +224,15 @@ func unfoldedPair(es []vfs.ACE) bool {
 // NFSv4FromACL, as the input: each entry of the same type, its mask less the
 // bits outside the entry rights, its flags less those outside the model and,
 // in acl, the inherited flag, the null SID's entries left out, acl's lists
-// one after the other, and each owner pair folded, none left unfolded; the
-// group flag set exactly for a group or GROUP@; and dacl's and sacl's list
-// flags less the bits outside the three. Setting what was spelled is the
-// same set, with nothing more to normalise. Its seeds, under testdata/fuzz,
-// are the entries of the knfsd SETATTR in test/pcap-corpus/nfsv4-acl, set
-// through acl and through dacl, and an owner pair, the null SID and a group
-// drawn from fuzzWhos.
+// one after the other, and each pair RFC 22 §11 folds, judged from what was
+// sent and the service's Find of the second who, as one entry, and no other
+// pair; the group flag set exactly for a group or GROUP@; and dacl's and
+// sacl's list flags less the bits outside the three. Setting what was
+// spelled is the same set, with nothing more to normalise. Its seeds, under
+// testdata/fuzz, are the entries of the knfsd SETATTR in
+// test/pcap-corpus/nfsv4-acl, as the capture's acl and as a dacl; an owner
+// pair, the null SID and a group drawn from fuzzWhos; and two near pairs,
+// one whose other flags differ and one whose second entry is CREATOR GROUP.
 func FuzzACLFromNFSv4(f *testing.F) {
 	r := newACLRig(f, memory.NewTB(f))
 	f.Fuzz(func(t *testing.T, attrByte uint8, flags uint32, proven bool, b []byte) {
@@ -252,10 +264,6 @@ func FuzzACLFromNFSv4(f *testing.F) {
 			}
 			return
 		}
-		if unfoldedPair(s.ACL.Entries) || unfoldedPair(s.ACL.Audit) {
-			t.Fatalf("the set holds an unfolded owner pair: %+v", s.ACL)
-		}
-
 		out, outFlags, _, err := translate.NFSv4FromACL(ctx, s.ACL, attr, n)
 		if err != nil {
 			t.Fatalf("spelling the set: %v", err)
@@ -285,15 +293,18 @@ func FuzzACLFromNFSv4(f *testing.F) {
 			if group := got[j].Who.Kind == vfs.PrincipalGroup || got[j].Who == vfs.OwnerGroup; (o.Flags&ace4Group != 0) != group {
 				t.Fatalf("entry %d, naming %v, spells flags %#x", j, got[j].Who, o.Flags)
 			}
-			switch want := e.Flags & keep; {
-			case o.Flags&^ace4Group == want:
+			want, pair := e.Flags&keep, r.pairs(t, c, in, i, keep)
+			if pair {
+				want |= in[i+1].Flags & (ace4FileInherit | ace4DirInherit | ace4NoPropagate)
+				if o.Who != e.Who {
+					t.Fatalf("entry %d, the pair %+v and %+v folded, spells back naming %q", j, e, in[i+1], o.Who)
+				}
 				i++
-			case i+1 < len(in) && (o.Who == "OWNER@" || o.Who == "GROUP@") && in[i+1].Type == e.Type && in[i+1].Mask&entryRights == e.Mask&entryRights &&
-				in[i+1].Flags&ace4InheritOnly != 0 && o.Flags&^ace4Group == want|in[i+1].Flags&(ace4FileInherit|ace4DirInherit|ace4NoPropagate):
-				i += 2
-			default:
-				t.Fatalf("entry %d spells back flags %#x; sent %#x", j, o.Flags, e.Flags)
 			}
+			if o.Flags&^ace4Group != want {
+				t.Fatalf("entry %d spells back flags %#x, want %#x: sent %+v, a pair RFC 22 folds %v", j, o.Flags, want, e, pair)
+			}
+			i++
 		}
 		if i != len(in) {
 			t.Fatalf("the set spells %d entries for %d sent: %+v", len(out), len(in), out)

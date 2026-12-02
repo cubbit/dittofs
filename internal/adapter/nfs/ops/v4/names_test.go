@@ -124,6 +124,30 @@ func TestEveryPrincipalKindHasAWho(t *testing.T) {
 	}
 }
 
+// The proof kind picks the spelling at its boundary (RFC 18 §4.5): a call
+// proven by a shared secret, as one proven by a ticket, reads a user as its
+// owner string, and a None call, as a claimed one, as its decimal uid.
+func TestTheProofKindPicksTheSpelling(t *testing.T) {
+	r := newACLRig(t, memory.New(t))
+	for _, c := range []struct {
+		name  string
+		proof vfs.ProofKind
+		want  string
+	}{
+		{"None", vfs.ProofNone, "1000"},
+		{"Claimed", vfs.ProofClaimed, "1000"},
+		{"Secret", vfs.ProofSecret, "alice@" + r.domain},
+		{"Ticket", vfs.ProofTicket, "alice@" + r.domain},
+	} {
+		call := r.admin
+		call.Identity.Proof = c.proof
+		v, _, _, err := translate.NFSv4FromACL(t.Context(), vfs.ACL{Entries: []vfs.ACE{allow(r.alice)}}, translate.AttrDACL, r.names(call))
+		if err != nil || len(v) != 1 || v[0].Who != c.want {
+			t.Errorf("alice on a %s call reads as %+v, %v; want %q", c.name, v, err, c.want)
+		}
+	}
+}
+
 // A user and a group holding one number are told apart by the group flag
 // alone, both ways; a group's name without the flag is looked up among users,
 // and a principal refusal where no user holds it.
