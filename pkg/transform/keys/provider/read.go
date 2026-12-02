@@ -3,6 +3,8 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -146,6 +148,11 @@ func currentOf(ns entity.NamespaceID, set map[slot]*entry, kind string) (*entry,
 		if s.kind != kind {
 			continue
 		}
+		if !namedState(e.row.State) {
+			// Corrupt or written by a later version: unavailable, as Get
+			// answers it, never taken for a namespace with no such key.
+			return nil, fmt.Errorf("provider: namespace %s holds a %s in state %q: %w", ns, kind, e.row.State, keys.ErrMaterialUnavailable)
+		}
 		if e.row.State == stateDestroyed {
 			destroyed = true
 		}
@@ -164,6 +171,15 @@ func currentOf(ns entity.NamespaceID, set map[slot]*entry, kind string) (*entry,
 		return nil, fmt.Errorf("provider: namespace %s holds no current %s: %w", ns, kind, keys.ErrUnknownMaterial)
 	}
 	return cur, nil
+}
+
+// namedState reports whether state is one RFC 5 Appendix B.2 names.
+func namedState(state string) bool {
+	switch state {
+	case stateCurrent, stateRetiring, stateRetired, stateDestroyed:
+		return true
+	}
+	return false
 }
 
 // twoCurrent is the refusal of ns holding two current records of kind.
@@ -280,7 +296,7 @@ func (p *Provider) loadRecords(ctx context.Context, ns entity.NamespaceID) ([]Ro
 	switch {
 	case err == nil:
 		return rows, nil
-	case ctx.Err() != nil:
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
 		return nil, fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
 	default:
 		return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
@@ -544,7 +560,7 @@ func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot
 		clear(key)
 		return nil, [32]byte{}, fmt.Errorf("%w: a %d-byte %s, not %d bytes", errKeyRecord, len(key), row.Kind, keyLen)
 	}
-	if fingerprint(key) != rec.fingerprint {
+	if fp := fingerprint(key); !hmac.Equal(fp[:], rec.fingerprint[:]) {
 		clear(key)
 		return nil, [32]byte{}, fmt.Errorf("key no longer matches its recorded fingerprint %x", rec.fingerprint)
 	}

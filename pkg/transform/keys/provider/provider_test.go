@@ -1162,3 +1162,76 @@ func TestARecordInAnUnnamedStateIsNotServed(t *testing.T) {
 		}
 	}
 }
+
+// A data key in a state RFC 5 does not name is refused alike wherever it is
+// met: Current, RotateDataKey and a repeated CreateKeys each answer
+// ErrMaterialUnavailable alone, never ErrUnknownMaterial or ErrOtherKeys,
+// which a caller could take for a namespace with no key and act on. And an
+// export key in retiring, which only an export key may be, is served. A
+// state read as "no current key", or an export key refused in retiring,
+// fails here.
+func TestAnUnnamedStateIsUnavailableEverywhere(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	p, err := New(ctx, f.cfg, Deps{Store: testStore, KeysObjects: f.buckets.objects, Records: statesAs{f.records, "pending"}, Rand: rand.Reader})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := p.Current(ctx, ns, keys.KindDataKey); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("Current over a data key in an unnamed state = %v, want ErrMaterialUnavailable alone", err)
+	}
+	if _, err := p.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateDataKey over a data key in an unnamed state = %v, want ErrMaterialUnavailable alone", err)
+	}
+	if err := p.CreateKeys(ctx, ns, true); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("CreateKeys over keys in an unnamed state = %v, want ErrMaterialUnavailable alone", err)
+	}
+
+	exp, err := currentExport(ns, loadRows(t, f.records, ns))
+	if err != nil {
+		t.Fatalf("the export key: %v", err)
+	}
+	q, err := New(ctx, f.cfg, Deps{Store: testStore, KeysObjects: f.buckets.objects, Records: statesAs{f.records, stateRetiring}, Rand: rand.Reader})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := q.Get(ctx, keys.MaterialID{Namespace: ns, Kind: kindExportKey, ID: exp.ID}); err != nil {
+		t.Errorf("Get of an export key in retiring = %v, want it served", err)
+	}
+}
+
+// cancelsOnFailure is a fault over a real view: its Load fails with an
+// outage and, as it does, ends the caller's ctx.
+type cancelsOnFailure struct {
+	KeyRecords
+	cancel func()
+}
+
+func (c cancelsOnFailure) Load(context.Context, entity.NamespaceID) ([]Row, error) {
+	c.cancel()
+	return nil, errOutage
+}
+
+// A write's Load that fails with an outage while the caller's ctx ends is
+// still an outage: ErrMaterialUnavailable, since the failure is not the
+// cancel. A load that unclasses any failure once ctx has ended fails here.
+func TestAnOutageRacingACancelIsUnavailable(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p, err := New(ctx, Config{KeyFile: f.path, Passphrase: passphrase}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: cancelsOnFailure{f.records, cancel}, Rand: rand.Reader})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := p.RotateDataKey(ctx, entity.NewNamespaceID()); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateDataKey whose Load fails as its ctx ends = %v, want ErrMaterialUnavailable", err)
+	}
+}

@@ -404,8 +404,9 @@ func wrapCount(ctx context.Context, v view) error {
 	return nil
 }
 
-// A Load with an ended ctx returns ctx's error and no rows, so a caller that
-// gave up is never handed records read after it did.
+// A Load entered with an ended ctx returns ctx's error and no rows, so a
+// caller that gave up first is handed no records. A ctx ending during a Load
+// is not pinned: the Load may still return its rows.
 func cancelledLoad(ctx context.Context, v view) error {
 	ns := namespace(1)
 	if err := v.Update(ctx, ns, writing(record{"data-key", "d", "current", []byte("d")})); err != nil {

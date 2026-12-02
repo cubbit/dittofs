@@ -98,7 +98,7 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	if held.cost != cost {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy's KDF cost is not the key file's that holds its key, %s", held.file))
 	}
-	if fingerprint(key) != held.fp {
+	if fp := fingerprint(key); !hmac.Equal(fp[:], held.fp[:]) {
 		return Escrow{}, notEscrowed(errors.New("the copy's fingerprint is not the master key's"))
 	}
 	// copied holds only the copy's key, for the test record's unwrap.

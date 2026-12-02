@@ -410,5 +410,8 @@ func over(c custody, deps Deps) *Provider {
 	p.misses.unavailable = make(map[keys.MaterialID]struct{})
 	p.notice.listed = make(map[keys.MaterialID]struct{})
 	p.writers.held = make(map[entity.NamespaceID]chan struct{})
+	// A zero configuration, a key service's, until setConfig stores the
+	// real one, so a provider built here never reads a nil one.
+	p.cfg.Store(&config{})
 	return p
 }
