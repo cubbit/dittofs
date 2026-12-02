@@ -303,6 +303,9 @@ type Core struct {
 	// another path's retirement of a segment: a test seam, nil in
 	// production.
 	ackParked func(core.SegmentID)
+	// ackBeforeHolders, when set, runs between an acknowledgement's drops
+	// and its holders' retirements: a test seam, nil in production.
+	ackBeforeHolders func([]core.SegmentID)
 
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64

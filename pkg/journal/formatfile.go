@@ -200,6 +200,14 @@ func isContextErr(err error) bool {
 // temporary an earlier replace left is removed first; on a failure before the
 // rename the temporary is taken away, best effort, and the format file is
 // never touched.
+//
+// decision: nothing excludes two replaces of one directory from running at
+// once, because the calls that replace are an operator's, run one at a time
+// over a shut journal, and no running journal reads the format file after its
+// open. The ceiling is two concurrent replaces: one's removal of a stale
+// temporary can take the other's, and the other's rename can then install a
+// temporary the first has not finished writing. Overturned by a caller that
+// replaces concurrently, which would need a lock over the directory.
 func replaceFormat(st storage.FS, ff format.FormatFile) error {
 	if err := st.Remove(format.FormatTmpName); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

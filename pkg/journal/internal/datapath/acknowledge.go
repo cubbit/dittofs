@@ -62,6 +62,26 @@ func (c *Core) Acknowledge(ctx context.Context, ranges []core.SegmentRange, atOp
 	a := ackRun{c: c, atOpen: atOpen, holdFiles: map[core.FileID]bool{}, holders: map[core.SegmentID]bool{},
 		streams: map[int]bool{}}
 	var segs []core.SegmentID
+	// Each acknowledged record's segment is pinned before the record stops
+	// holding it, and stays pinned until every segment holding a deferred
+	// piece is retired: a deferred loss lives only in this process's
+	// registry until the holder's copy carries it, and the unread record
+	// on disk is what turns it into a loss again after a crash. Unpinned,
+	// the segment holds nothing once its record unregisters, and the
+	// retirement worker may unlink it durably before the holder's copy
+	// syncs — a crash then leaves no record naming the loss, and the
+	// content it removed serves again. The pins end on every return.
+	pinned := false
+	unpin := func() {
+		if !pinned {
+			return
+		}
+		pinned = false
+		for _, seg := range segs {
+			c.liveness.SetDeferred(seg, false)
+		}
+	}
+	defer unpin()
 	for _, ref := range c.ackRefs(ranges) {
 		if err := ctx.Err(); err != nil {
 			return core.AckResult{}, err
@@ -69,11 +89,16 @@ func (c *Core) Acknowledge(ctx context.Context, ranges []core.SegmentRange, atOp
 		if err := a.record(ctx, ref); err != nil {
 			return a.result(), err
 		}
-		c.unread.Clear(ref)
-		c.liveness.UnregisterAt(ref.Segment, ref.Off)
 		if !slices.Contains(segs, ref.Segment) {
 			segs = append(segs, ref.Segment)
+			c.liveness.SetDeferred(ref.Segment, true)
+			pinned = true
 		}
+		c.unread.Clear(ref)
+		c.liveness.UnregisterAt(ref.Segment, ref.Off)
+	}
+	if c.ackBeforeHolders != nil {
+		c.ackBeforeHolders(segs)
 	}
 	// The deferred pieces' holders first: the unread record's segment is
 	// unlinked only once every copy carrying a deferred loss is synced, for
@@ -90,6 +115,7 @@ func (c *Core) Acknowledge(ctx context.Context, ranges []core.SegmentRange, atOp
 			return a.result(), err
 		}
 	}
+	unpin()
 	for _, seg := range segs {
 		if err := c.retireAcked(ctx, seg); err != nil {
 			return a.result(), err
@@ -364,7 +390,7 @@ func (a *ackRun) unmark(id core.FileID) error {
 // waits on until it lands. Overturned by a retirer that signals a refused
 // retirement, which would let the call answer the refusal at once.
 func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
-	for range 2 {
+	for range 3 {
 		gone := c.ackWaits.wait(seg)
 		st, err := c.set.State(seg)
 		if errors.Is(err, segment.ErrNotInSet) {
@@ -374,6 +400,15 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		if err != nil {
 			c.ackWaits.cancel(seg, gone)
 			return err
+		}
+		if st == segment.Active {
+			// An acknowledged segment still open to appends is closed first:
+			// a retirement takes only a sealed or an ended one.
+			c.ackWaits.cancel(seg, gone)
+			if err := c.closeAcked(seg); err != nil {
+				return err
+			}
+			continue
 		}
 		if c.liveness.Held(seg) || len(c.dur.DeferredAgainst(seg)) > 0 {
 			c.ackWaits.cancel(seg, gone)
@@ -440,6 +475,28 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		return nil
 	}
 	return fmt.Errorf("journal: the acknowledged segment %d still stands: a record in it is still held", seg)
+}
+
+// closeAcked closes an acknowledged segment still Active so it can retire:
+// one a stream still appends to is sealed early through that stream, and one
+// no stream appends to — the unproven tail an unread record left unsealed,
+// for its seal marker would have followed a record no sync proved — is ended,
+// its live records carried forward by the repack the retirement runs. A
+// segment that changed state since the look is the next look's.
+func (c *Core) closeAcked(seg core.SegmentID) error {
+	for i := range c.streams.Len() {
+		st := c.streams.Stream(i)
+		if open, ok := st.OpenSegment(); ok && open == seg {
+			if _, err := st.SealOpen(seg, true); err != nil && !errors.Is(err, segment.ErrNotOpenSegment) {
+				return err
+			}
+			return nil
+		}
+	}
+	if err := c.set.End(seg); err != nil && !errors.Is(err, segment.ErrWrongState) && !errors.Is(err, segment.ErrNotInSet) {
+		return err
+	}
+	return nil
 }
 
 // retiredAnswer is what a waited-on retirement answered.
@@ -531,3 +588,14 @@ func (w *retiredWaits) closeAll() {
 // package's own fixtures, which cannot reach this package's test files.
 // Overturned when those rows move into this package.
 func (c *Core) SetAckParked(f func(core.SegmentID)) { c.ackParked = f }
+
+// SetAckBeforeHolders installs f, run once an acknowledgement has turned its
+// records into losses and before it retires the segments holding deferred
+// pieces, with the acknowledged segments, so a test can act at that point
+// as the retirement worker would. It must be installed before any
+// Acknowledge runs.
+//
+// decision: an exported setter with no production caller, for the same
+// reason SetAckParked is one. Overturned when those rows move into this
+// package.
+func (c *Core) SetAckBeforeHolders(f func([]core.SegmentID)) { c.ackBeforeHolders = f }
