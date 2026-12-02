@@ -32,13 +32,21 @@ var errSnapshotOpen = fmt.Errorf("vfs: no snapshot is served: %w", vfs.ErrInvali
 // Open opens the file req names, by Dir and Name or by H, creating it as its
 // disposition allows, and answers the open, the file and the caller's
 // maximal access to it. A reconnect attaches the durable open it names to
-// the call's session instead.
-func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest) (vfs.OpenResult, error) {
+// the call's session instead. A refused open of a client whose record goes
+// once it holds nothing, an NLM host's, drops the record if it holds nothing,
+// however early the refusal: a host's first share reservation refused at
+// admission or for its rights leaves no record.
+func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest) (_ vfs.OpenResult, err error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return vfs.OpenResult{}, err
 	}
 	defer done()
+	defer func() {
+		if err != nil && c.Client != 0 {
+			fs.clients.Idle(ctx, c.Client)
+		}
+	}()
 	if req.Snapshot != nil {
 		return vfs.OpenResult{}, errSnapshotOpen
 	}

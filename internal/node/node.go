@@ -417,6 +417,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		Health:       n.health,
 		Connections:  n.connections,
 		Clock:        cfg.Clock,
+		Bound:        cfg.Clock.After,
 		Node:         cfg.Bootstrap.Node.ID,
 		Applied:      n.applied,
 		Directory:    n.identity,

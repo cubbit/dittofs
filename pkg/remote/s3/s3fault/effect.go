@@ -258,9 +258,9 @@ func (f *flip) Read(p []byte) (int, error) {
 // sends as gzip, decompressing the reply and dropping its Content-Length.
 //
 // decision: the headers are removed after the client signed them, so a
-// service that validates the signature refuses the request. LocalStack checks
-// no signature, which a test pins; against a service that does, a strip needs
-// the request signed again.
+// service that validates the signature refuses the request New sends.
+// LocalStack checks no signature, which a test pins; against a service that
+// does, Target.New signs the stripped request again (sign).
 func StripHeaders(names ...string) Effect { return stripHeaders(slices.Clone(names)) }
 
 type stripHeaders []string

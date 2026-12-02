@@ -20,8 +20,8 @@ const nfs3 = "nfs3"
 // prefix on its name, since core refuses two tables of one label holding one
 // row name, nfs3 covering all four programs. UNLOCK and CANCEL, in either
 // form, and UNSHARE release, so they run while draining; the others are
-// refused then with the drain's error, which NLM answers with no reply (RFC
-// 21 section 11.5). A procedure the table lacks is answered PROC_UNAVAIL (RFC
+// refused then with the drain's error, which NLM answers with no reply (RFC 21
+// section 11.5). A procedure the table lacks is answered PROC_UNAVAIL (RFC
 // 5531 section 9).
 //
 // Its errors are errorTable's, whose fault is the RPC accept state SYSTEM_ERR

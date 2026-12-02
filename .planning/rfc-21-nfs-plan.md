@@ -324,13 +324,13 @@ the second because this plan takes over rows of two other plans' ledgers.
 | E10 | Delegations and the back channel | the back channel's calls, delegations offered, recalled, returned and revoked, administrator's revoke, path down with A2's service half after S2b, the drain test | 9 | 28.75 | A | E16 |
 | E11 🔀 | NLM, NSM and the datagram path | `core`'s datagram listener, NLM v4, NSM, grants sent, `SM_NOTIFY`, `DialClient`'s network | 12 | 36.75 | B | E16 |
 | E12 | NFSv4.2 operations | `DEALLOCATE`, `SEEK`, `READ_PLUS`, `COPY`, `CLONE`, xattrs, the hold budget | 8 | 20.5 | C | E16 |
-| E13 🔀 | RPCSEC_GSS | `gss`'s Kerberos side (S6c); the context table as NFS's `Security` stage over it, `krb5`, `krb5i`, `krb5p` | 12 | 28 | B | E16; RFC 22's plan's epic 4 |
+| E13 🔀 | RPCSEC_GSS | `gss`'s Kerberos side (S6c); the context table as NFS's `Security` stage over it, `krb5`, `krb5i`, `krb5p` | 13 | 28 | B | E16; RFC 22's plan's epic 4 |
 | E14 🔀 | Capture diffs against knfsd | NFS scripts over `pcap-diff.sh`, the divergence entries; the two-client conflict captures, from a recording host with client namespaces, deferred in §6.6 | 4 | 11.5 | A | E16 |
 | E15 🔀 | Integration with the node | settings, the NFS suites turned on | none | planned after S7 | team | E16, partly |
 | E16 🔀 | E2E green | in-process and restart rows, cross-protocol rows, e2e, benchmarks, soak, the totality test, pins; the burn-down after E15 | 14 | 51.5 | team | none |
-| | **Total** | | **127** | **370.75** | | |
+| | **Total** | | **128** | **370.75** | | |
 
-**Plan estimate: 127 subtasks, 370.75 man-days, not counting epic 15.**
+**Plan estimate: 128 subtasks, 370.75 man-days, not counting epic 15.**
 
 Nor E16's burn-down of the four NFS and POSIX suites, which waits for E15 as E15 waits for S7 (§6.2, point
 6), nor the rows parked in §6.6's deferral ledger.
@@ -1054,7 +1054,7 @@ translations. The steps that need a clone the engine runs, and N22's held I/O, a
 
 ### Epic 13 — RPCSEC_GSS 🔀
 
-**Epic 13 estimate: 12 subtasks, 28 man-days.**
+**Epic 13 estimate: 13 subtasks, 28 man-days.**
 
 Kerberos on NFS: `gss`'s Kerberos side (S6c), then a context table as NFS's `Security` stage over
 it, which withdraws E3's interim `AUTH_BADCRED` for `RPCSEC_GSS`.

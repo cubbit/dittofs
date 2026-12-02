@@ -2,9 +2,11 @@ package nfs
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
@@ -26,7 +28,9 @@ const (
 	accWrite  = 2 // fsa_W
 	accRW     = 3 // fsa_RW
 
-	nlmFailed = 9 // NLM4_FAILED
+	nlmNoLocks = 2 // NLM4_DENIED_NOLOCKS
+	nlmStaleFH = 7 // NLM4_STALE_FH
+	nlmFailed  = 9 // NLM4_FAILED
 )
 
 // shareArgs is an nlm4_shareargs from h: the cookie, the nlm4_share of fh, oh,
@@ -157,6 +161,71 @@ func TestARefusedFirstShareWritesNoRecord(t *testing.T) {
 	}
 	if _, err := g.mem.Close(t.Context(), smb, r.Ref, vfs.Seqs{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An unknown host's first SHARE refused before open state, for a handle
+// naming nothing or for the rights it asks, leaves the host no record.
+func TestAFirstShareRefusedBeforeOpenStateWritesNoRecord(t *testing.T) {
+	g := newNLMRig(t)
+	if _, err := g.mem.Unlink(t.Context(), g.mem.Admin(), vfs.Target{H: g.mem.Store.Root}, []byte("g")); err != nil {
+		t.Fatalf("unlink g: %v", err)
+	}
+	a := g.host(t, addrA, "hostA")
+	if s := a.share(t, g.g, "oh", denyNone, accRead); s != nlmStaleFH {
+		t.Errorf("SHARE of a removed file answered %d, want NLM4_STALE_FH", s)
+	}
+	if g.recorded(t, addrA, "hostA") {
+		t.Error("a host's first SHARE, of a removed file, left it a record")
+	}
+
+	alice := adaptertest.OtherUser(t, g.mem)
+	cp := g.mem.Store.Store.ControlPlane()
+	gr, _, err := cp.ShareGrant(t.Context(), g.mem.Store.Share.ID, g.mem.Store.Admin.Principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gr.Principal = alice.Identity.Evidence.Principal
+	if _, err := cp.SetGrant(t.Context(), gr, 0); err != nil {
+		t.Fatal(err)
+	}
+	b := g.host(t, addrB, "hostB")
+	b.uid = 1001
+	if s := b.share(t, g.f, "oh", denyNone, accWrite); s != nlmFailed {
+		t.Errorf("uid 1001's SHARE asking write of a file of mode 0644 answered %d, want NLM4_FAILED", s)
+	}
+	if g.recorded(t, addrB, "hostB") {
+		t.Error("a host's first SHARE, refused its rights, left it a record")
+	}
+}
+
+// A host's SHARE past its bound on opens is NLM4_DENIED_NOLOCKS and leaves
+// no open, and an UNSHARE makes room for the next.
+func TestAHostsSharesAreBounded(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
+
+	const bound = 256
+	for i := range bound {
+		if s := a.share(t, g.f, fmt.Sprint("oh", i), denyNone, accRead); s != nlmGranted {
+			t.Fatalf("SHARE %d of %d answered %d, want NLM4_GRANTED", i+1, bound, s)
+		}
+	}
+	if s := a.share(t, g.g, "past", denyWrite, accRead); s != nlmNoLocks {
+		t.Fatalf("the SHARE past the host's %d answered %d, want NLM4_DENIED_NOLOCKS", bound, s)
+	}
+	if !g.smbOpen(t, smb, g.g, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was refused by the SHARE refused past the bound")
+	}
+	if s := a.unshare(t, g.f, "oh0", denyNone, accRead); s != nlmGranted {
+		t.Fatalf("UNSHARE answered %d, want NLM4_GRANTED", s)
+	}
+	if s := a.share(t, g.g, "past", denyWrite, accRead); s != nlmGranted {
+		t.Fatalf("the SHARE after an UNSHARE answered %d, want NLM4_GRANTED", s)
+	}
+	if g.smbOpen(t, smb, g.g, vfs.WriteData, 0) {
+		t.Error("an SMB open for write was granted against the SHARE denying write")
 	}
 }
 

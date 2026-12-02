@@ -1,6 +1,8 @@
 package nlm
 
 import (
+	"fmt"
+	"net/netip"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -16,10 +18,10 @@ func TestRecoverNoticeIsOpenStates(t *testing.T) {
 }
 
 // Each NLM row's name and Role: UNLOCK, CANCEL and UNSHARE release, so they
-// run while draining, and so do UNLOCK_MSG and CANCEL_MSG, the same releases
-// (R50), and every other procedure is refused then with the drain's error,
-// which NLM answers with no reply (RFC 21 section 11.5); a row that should run
-// while draining, or should not, fails here.
+// run while draining, and so do UNLOCK_MSG and CANCEL_MSG, the same releases,
+// and every other procedure is refused then with the drain's error, which NLM
+// answers with no reply (RFC 21 section 11.5); a row that should run while
+// draining, or should not, fails here.
 func TestEachRowsRole(t *testing.T) {
 	want := map[uint32]struct {
 		name string
@@ -72,5 +74,32 @@ func TestRevokedEndingAClientDropsItsShares(t *testing.T) {
 	}
 	if _, ok := h.shares.m[shareKey{client: 2, fh: "f", oh: "o"}]; !ok {
 		t.Error("another client's share entry was dropped")
+	}
+}
+
+// The host table holds at most maxHostsPerSource entries from one source, an
+// IPv6 /64 as one, whatever names it is given there, and a full source
+// leaves another source's entry in place.
+func TestTheHostTableIsBoundedPerSource(t *testing.T) {
+	var tab hosts
+	other := netip.MustParseAddr("192.0.2.9")
+	tab.put(other, []byte("other"), hostEntry{id: 1})
+	for i := range 10000 {
+		a := netip.MustParseAddr("192.0.2.1")
+		if i%2 == 1 {
+			a = netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: byte(i)}) // one /64, many addresses
+		}
+		tab.put(a, fmt.Appendf(nil, "host%05d", i), hostEntry{id: vfs.ClientID(i + 2)})
+	}
+	for p, names := range tab.m {
+		if len(names) > maxHostsPerSource {
+			t.Errorf("source %s holds %d entries, want at most %d", p, len(names), maxHostsPerSource)
+		}
+	}
+	if len(tab.m) != 3 {
+		t.Errorf("the table holds %d sources, want 3", len(tab.m))
+	}
+	if e, ok := tab.get(other, []byte("other")); !ok || e.id != 1 {
+		t.Errorf("another source's entry is %+v, %v after one source filled; want client 1", e, ok)
 	}
 }

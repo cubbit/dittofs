@@ -125,8 +125,9 @@ jobs:
           "$RUNNER_TEMP/dt" plan --tier "$TIER" ${BASE:+--base "$BASE"} ${QUEUE_BASE:+--docs-only-base "$QUEUE_BASE"} --json > "$RUNNER_TEMP/plan.json"
           # decision: the data path answers unavailable until the adapters run
           # on vfs.Service, so the skip drops the data-path suites, and of e2e
-          # the cells that mount: e2e itself, e2e/kerberos, e2e/cross-protocol
-          # and e2e/stress. e2e/second-user mounts nothing and runs. Each comes
+          # the cells whose mounts nothing serves yet: e2e/kerberos,
+          # e2e/cross-protocol and e2e/stress. e2e itself mounts over NFSv3,
+          # which is served, and e2e/second-user mounts nothing. Each comes
           # off the list with its first green test; delete the skip once the
           # adapters run on vfs.Service. unit/windows moves no file bytes but
           # is skipped for its cost; journal-platforms.yml covers the journal
@@ -136,7 +137,7 @@ jobs:
           jq -c --arg suite "$SUITE" '[(.cells // [])[] | select($suite == "" or .suite == $suite)
               | select((IN(.suite; "pjdfstest", "pynfs", "wpts", "smbtorture", "cthon04",
                   "nfstest", "clients", "fio-verify", "bench-smoke", "system")
-                  or IN(.name; "unit/windows", "e2e", "e2e/kerberos", "e2e/cross-protocol", "e2e/stress")) | not)
+                  or IN(.name; "unit/windows", "e2e/kerberos", "e2e/cross-protocol", "e2e/stress")) | not)
               | select(.job or .suite == "pynfs" or .suite == "pjdfstest" or .suite == "wpts" or .suite == "operator" or .suite == "e2e"
                 or .suite == "smbtorture" or (.suite == "system" and .place != "dedicated")
                 or .suite == "clients" or .suite == "cthon04" or .suite == "nfstest" or .suite == "fio-verify"
@@ -222,7 +223,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y krb5-user rpcbind nfs4-acl-tools attr
 
-      # The kernel NFS client, for a cell whose fixture mounts the share.
+      # The runner's root mount has nobarrier, which the journal's platform
+      # check refuses, so the server the e2e tests start would not install.
+      # An ext4 image mounted with the default options passes the check, at
+      # the directory the tests put every server's data under.
+      - name: Mount a journal-grade directory for the e2e server's data
+        if: matrix.suite == 'e2e' && matrix.name != 'e2e/second-user'
+        run: |
+          img="$RUNNER_TEMP/e2e-data.img"
+          truncate -s 12G "$img"
+          mkfs.ext4 -q -F "$img"
+          sudo mkdir -p /tmp/dittofs-e2e
+          sudo mount -o loop "$img" /tmp/dittofs-e2e
+          sudo chmod 755 /tmp/dittofs-e2e
+
       - name: Install NFS client utilities
         if: contains(matrix.needs, 'nfs-client')
         run: |

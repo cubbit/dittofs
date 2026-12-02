@@ -34,7 +34,7 @@ admission at `Claimed` for a lock call, the `GetAttr` before a blocking `LOCK`, 
 reservation that sets `Call.HostCall` (A3); E7's
 T7.1, without which `memory.New` refuses every `Claimed` caller. **S3** for the loopback rows, and
 **S5** for the restart row.
-**Blocks:** E13's T13.7, which adds rows to T11.1's NLM and NSM tables; E16, which runs NLM against SMB, the lock recall with NLM, NLM grace and `SM_NOTIFY` on a
+**Blocks:** E13's T13.7a, which adds rows to T11.1's NLM and NSM tables; E16, which runs NLM against SMB, the lock recall with NLM, NLM grace and `SM_NOTIFY` on a
 restart of the one node, cthon04's lock tests, and the totality test over NLM's and NSM's tables.
 
 ---
@@ -131,7 +131,7 @@ NSM notice amendment (D11, Q1) and of an NLM record's first state (D5, Q4); the 
   The `GetAttr` a blocking `LOCK` makes first (D6) meets the same lowered minimums only once RFC 17
   §4.9 step 2 lists it, as `develop`'s does since #5735 and #5736 merged; `feat/storage-v2`'s code
   admits it since #5734 merged (`internal/vfs/attrs.go`'s `GetAttr`), so nothing here waits on it.
-- **E11**, this epic. **E12**, the NFSv4.2 operations. **E13**, RPCSEC_GSS, whose T13.7 adds rows
+- **E11**, this epic. **E12**, the NFSv4.2 operations. **E13**, RPCSEC_GSS, whose T13.7a adds rows
   to T11.1's NLM and NSM tables. **E15**, the integration with the node, which turns the NFS suites on.
 
 ## 2. How the general rules apply
@@ -247,7 +247,7 @@ that subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R45 | NLM's table answers RFC 21 §11.5's NLM cells: `ErrDelay` and `DelayResources`, `ErrGrace` and `NoReclaim` `NLM4_DENIED_GRACE_PERIOD`; `ErrBlocked` `NLM4_BLOCKED`; the share's `ErrStale` `NLM4_STALE_FH`; `NoGrace`, `ReclaimConflict`, `ErrLocked` and `SHARE`'s `ErrShareViolation` `NLM4_DENIED`; `ErrLogonFailure` `SYSTEM_ERR` | MUST | RFC 21 §11.5 | T11.1 |
+| R45 | NLM's table answers RFC 21 §11.5's NLM cells: `ErrDelay` and `DelayResources`, `ErrGrace` and `NoReclaim` `NLM4_DENIED_GRACE_PERIOD`, but `SHARE`'s `DelayResources`, a host past its bound on opens, `NLM4_DENIED_NOLOCKS`; `ErrBlocked` `NLM4_BLOCKED`; the share's `ErrStale` `NLM4_STALE_FH`; `NoGrace`, `ReclaimConflict`, `ErrLocked` and `SHARE`'s `ErrShareViolation` `NLM4_DENIED`; `ErrLogonFailure` `SYSTEM_ERR` | MUST | RFC 21 §11.5 | T11.1 |
 | R46 | Every neutral error in `vfs.Errors()` maps to one status in NLM's table, the rows RFC 21 §11.5 gives no NLM cell included | MUST | RFC 21 §11.6, §12 (N26); RFC 20 §4.5 | T11.1 |
 | R47 | Every NLM → neutral translation is total and pure: each wire value maps to one neutral value or a named refusal, never a default | invariant | RFC 21 §11, §12 (N26) | T11.1 |
 | R48 | Golden files for NLM's `svid` and `oh` table and for NLM's §11.5 rows assert NLM → neutral → NLM gives the golden neutral value and back the golden wire value | test row | RFC 21 §11.6 ("§11.1–§11.5 golden vectors") | T11.1 |
@@ -330,13 +330,13 @@ that subtasks and tests can cite them.
   `TEST` writes nothing.
   Records are therefore made only by a lock or a share reservation, which a released lock's
   `dropIdle` then ends, never by a call that leaves nothing held: an NLM record has no
-  lease and `Connect` skips `Propose`'s per-source caps, so one made by a `TEST` would stay for good.
-  A lock still makes one record per (source address, `caller_name`), so one host locking under many
-  names grows durable, lease-less records that only a notice or `FREE_ALL` for that exact name
-  ends; a `decision:` marker at `hosts.go`'s `Connect` names that growth as the ceiling, which D18's
-  forged sources multiply over UDP, overturned if record counts are seen growing so, then by
-  `Connect` applying `Propose`'s per-source caps to a client whose `Recovery` is notice, answered
-  `NLM4_DENIED_NOLOCKS` (an RFC 14 change). Linux sends one `caller_name` per host (from memory).
+  lease and no proposal, so one made by a `TEST` would stay for good.
+  A lock makes one record per (source address, `caller_name`), so open state's `Connect` counts
+  the records of clients whose `Recovery` is notice per source address, an IPv6 /64 as one, and
+  refuses one that would create the 65th `DelayResources`, which NLM answers
+  `NLM4_DENIED_GRACE_PERIOD` (`pkg/openstate/clients.go`'s `maxNoticePerSource`). The host table
+  holds as many entries per source and drops one of a full source for a new one, as it is a cache
+  of the name's ID (`hosts.go`'s `maxHostsPerSource`). Linux sends one `caller_name` per host (from memory).
   On `feat/storage-v2` only `CancelLock`, `WaitAnswered`, `Unlock` and `ReleaseLockOwner` run
   `dropIdle`, and `Close` does not, so a host that sends `SHARE` then `UNSHARE`, or whose first `LOCK`
   is refused, would keep a durable record with no lease: T11.12 has the service run `dropIdle` after a
@@ -971,6 +971,12 @@ pkg/openstate/clients.go         T11.12 an NLM record's zero Boot and its first 
     lifts the deny mode its `SHARE` took before.
   - An `SM_NOTIFY` under the record's own state, which keeps it, then an `UNSHARE`, lifts the deny
     mode through D10's entry.
+  - A host's opens are bounded by `pkg/openstate`, 256 for a client whose `Recovery` is notice, as
+    its opens have no lease: a `SHARE` past the bound is `NLM4_DENIED_NOLOCKS` and leaves no open,
+    and an `UNSHARE` makes room.
+  - An unknown host's first `SHARE` refused before open state, for a stale handle or for its
+    rights, leaves no record: `internal/vfs`'s `Open` runs `openstate`'s `Clients.Idle` on any
+    refusal.
 - **Tests:** through `nfsharness` on `memory.New`, with an SMB-protocol `Call` opening the file
   directly on the service: the deny in both directions (catches a deny mode held for NLM only, R41);
   `SHARE` then `LOCK` then the SMB open (catches the state-0 client replaced by the `LOCK`, D5);
@@ -1337,7 +1343,7 @@ Gaps and assumptions, not questions:
 - RFC 21 §6.1 says the `*_MSG` procedures are "accepted over TCP", while §2.2 and RFC 20 §4.8 serve
   NLM's whole table over UDP; T11.10 answers them over UDP too, their `*_RES` by TCP. "over TCP and
   UDP" joins batch two's RFC 21 pull request.
-- This document depends on E3's T3.2 and T3.4, E7's T7.1 and E10's T10.1, and E13's T13.7 on T11.1;
+- This document depends on E3's T3.2 and T3.4, E7's T7.1 and E10's T10.1, and E13's T13.7a on T11.1;
   the plan's §3.3 blockers table and §3.1 graph have no E3, E7 or E10 edge into E11 and no E11 edge
   into E13. They go with the plan's next edit, with E8's.
 - Which pull request carries which RFC amendment, once answered: Q2's `Conn.Local` and datagram

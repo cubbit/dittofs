@@ -17,8 +17,6 @@ import (
 // NLM, run over loopback against the filesystem over memory. The restart row
 // and the waiter's hold run on the composed node, in internal/node.
 
-const nlmStaleFH = 7 // NLM4_STALE_FH
-
 // "§6.1 host binding": FREE_ALL and UNLOCK naming host A's caller_name from
 // another address leave A's lock held; A's grant comes from the floating
 // address A used; and with the connection that carried A's blocking LOCK

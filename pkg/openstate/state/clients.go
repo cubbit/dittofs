@@ -22,6 +22,9 @@ type Client struct {
 	// client whose Recovery is notice and create none, answering not found
 	// when there is none.
 	Existing bool
+	// From is an input of Connect: the source address a new record of a
+	// client whose Recovery is notice is counted against.
+	From netip.Addr
 }
 
 // Pending is a proposed client instance awaiting its confirm. It is held only

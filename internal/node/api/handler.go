@@ -178,7 +178,8 @@ func requestID(ctx context.Context) string {
 }
 
 // handle answers r by the row of rows it names, none naming it when rows is
-// nil, once enter admits it, and records the call: its series and its span,
+// nil, once enter admits it, within callBound of that or 503, a parked
+// poll's wait apart, and records the call: its series and its span,
 // named by the row's op, and, for an error the problem table does not name,
 // a log line carrying the request's ID. The span carries the resource's
 // pattern, the path's ID once it parses and the outcome, never a body field.
@@ -192,23 +193,31 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request, rows []route) {
 	}
 	ctx, span := s.tracer.Start(ctx, op)
 	var a answer
-	var release func()
 	done, err := s.accept(rt)
 	if err == nil {
-		defer done()
+		// A call answered at its bound stays accepted, and holds its slot,
+		// for as long as its row still runs.
+		left := false
+		defer func() {
+			if !left {
+				done()
+			}
+		}()
+		var release func()
 		if release, err = s.enter(rt); err == nil {
-			defer release()
-			a, err = s.run(ctx, r, rt, id)
+			a, left, err = s.bounded(done, func() (answer, error) {
+				defer release()
+				return s.run(ctx, r, rt, id)
+			})
 		}
 	}
 	if err == nil && a.park != nil {
-		// A parked poll holds no call slot: it gives its slot back here,
-		// before it parks. Its write deadline, the wall clock's whatever
+		// A parked poll holds no call slot: its row gave it back before it
+		// parks. Its write deadline, the wall clock's whatever
 		// clock the wait is on, moves past its wait, so the write timeout
 		// that bounds every other call does not cut it off. The read timeout
 		// needs no such move: the server clears the read deadline once the
 		// body is read.
-		release()
 		if err = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(a.wait + s.api.WriteTimeout)); err == nil {
 			a, err = a.park()
 		}

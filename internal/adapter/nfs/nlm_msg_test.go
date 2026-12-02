@@ -410,6 +410,6 @@ func TestATestMsgDatagramGetsItsResultOverTCP(t *testing.T) {
 	got := awaitResult(t, ha, nlmTestRes)
 	fromFloating(t, got)
 	if want := append(opaque([]byte("udp1")), words(nlmGranted)...); !bytes.Equal(got.Args, want) {
-		t.Errorf("TEST_RES carried %x, want %x, an unknown host's TEST of a free range", got.Args, want)
+		t.Errorf("TEST_RES carried %x, want %x, an unknown host's TEST answer", got.Args, want)
 	}
 }

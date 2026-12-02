@@ -35,6 +35,13 @@ const (
 	// them if mounts are refused below them.
 	maxPending   = 4096
 	maxPerSource = 16
+
+	// ponytail: a node holds at most maxNoticePerSource records of clients
+	// whose Recovery is notice from one source, as such a record has no
+	// proposal and no lease to bound it; past it a Connect that would create
+	// one is answered ErrDelay. Raise it if hosts sharing one address are
+	// refused below it.
+	maxNoticePerSource = 64
 )
 
 // Caller is the client a call acts for, as the adapter proved it, and the
@@ -89,7 +96,9 @@ type Clients interface {
 	// not found instead and writes nothing; a record held under Boot 0 takes
 	// the first nonzero Boot it is connected with, with no reboot; any other
 	// change of Boot is a reboot. A Connect that keeps such a record writes the
-	// Adapter bytes it carries when they are nonempty and differ.
+	// Adapter bytes it carries when they are nonempty and differ. One that
+	// would create such a record while maxNoticePerSource are held from
+	// c.From's source, an IPv6 /64 as one, is refused ErrDelay.
 	Connect(ctx context.Context, c Client, p *Proposal) (id entity.ClientID, gen uint64, err error)
 	// Restarted is a host's restart notice: it ends the record under (p,
 	// name) when its Boot differs from boot, 0 included, releasing its state
@@ -98,6 +107,12 @@ type Clients interface {
 	Restarted(ctx context.Context, p entity.Protocol, name []byte, boot [8]byte) error
 	// Record is the record as written, Adapter included; it changes nothing.
 	Record(ctx context.Context, c entity.ClientID) (Client, error)
+	// Idle deletes c's record when its Recovery is notice and it holds
+	// nothing here, as a close of its last open does, so a call refused
+	// before it reached open state leaves a client its Connect just
+	// created no record. It keeps a record a grace still waits on, and does
+	// nothing for any other client.
+	Idle(ctx context.Context, c entity.ClientID)
 	// ByName is the confirmed record under (p, name) as Propose reads it,
 	// through the table and never a pending proposal: found is false when
 	// there is none or its lease has lapsed. sameOwner is whether who is
@@ -335,7 +350,7 @@ func (v clients) Connect(ctx context.Context, c Client, p *Proposal) (entity.Cli
 	out := outbox{timer: true}
 	var gen uint64
 	t.cstep.Lock()
-	ended, err := t.connect(ctx, &rec, p, c.Proved, c.Existing, &out)
+	ended, err := t.connect(ctx, &rec, p, c.Proved, c.Existing, source(c.From), &out)
 	if err == nil && rec.Recovery == entity.RecoverReconnect {
 		// Listed under the client step, so a last Disconnect's release, which
 		// holds it, runs wholly before or after: a session set up while the
@@ -383,7 +398,7 @@ func (v clients) listNode(ctx context.Context, id entity.ClientID) (uint64, erro
 // connect makes rec current, under the client step, and returns the record a
 // reboot replaced or a lapsed lease ended, the latter on an error too; what
 // releasing its state raised goes to out.
-func (t *Table) connect(ctx context.Context, rec *entity.ClientRecord, p *Proposal, proved, existing bool, out *outbox) (*entity.ClientRecord, error) {
+func (t *Table) connect(ctx context.Context, rec *entity.ClientRecord, p *Proposal, proved, existing bool, src netip.Prefix, out *outbox) (*entity.ClientRecord, error) {
 	var id entity.ClientID
 	known := false
 	// with no proposal the caller's own proof stands: a Connect that finds a
@@ -427,6 +442,8 @@ func (t *Table) connect(ctx context.Context, rec *entity.ClientRecord, p *Propos
 		return ended, ErrStaleClient // the proposed client ended since the proposal
 	case !found && existing:
 		return ended, merrs.NewNotFoundError(fmt.Sprintf("%s client %x", rec.Protocol, rec.Name), "client")
+	case !found && rec.Recovery == entity.RecoverNotice && t.noticeFrom(src) >= maxNoticePerSource:
+		return ended, &DelayError{DelayResources}
 	case found && p == nil && rec.Recovery == entity.RecoverNotice && (rec.Boot == noBoot || cur.Boot == noBoot || cur.Boot == rec.Boot):
 		// decision: a record held under 0 adopts the first nonzero Boot it is
 		// connected with, so a host that rebooted while its record was held
@@ -483,6 +500,11 @@ func (t *Table) connect(ctx context.Context, rec *entity.ClientRecord, p *Propos
 	}
 	t.leases[rec.ID] = t.leaseEnd(rec.Recovery)
 	t.know(*rec)
+	if rec.Recovery == entity.RecoverNotice {
+		k := t.known[rec.ID]
+		k.source = src
+		t.known[rec.ID] = k
+	}
 	t.cmu.Unlock()
 	if ended != nil {
 		t.unreclaim(ended.ID)
@@ -598,6 +620,12 @@ func (t *Table) leaseEnd(k entity.RecoveryKind) time.Duration {
 		return 0
 	}
 	return t.d.Clock.Elapsed() + leasePeriod
+}
+
+func (v clients) Idle(ctx context.Context, c entity.ClientID) {
+	if _, err := v.t.running(); err == nil {
+		v.t.dropIdle(ctx, c)
+	}
 }
 
 func (v clients) Record(ctx context.Context, c entity.ClientID) (Client, error) {
@@ -753,7 +781,7 @@ func (t *Table) leaseIfUnleased(rec entity.ClientRecord) {
 // caller holds cmu.
 func (t *Table) know(rec entity.ClientRecord) {
 	delete(t.adopted, rec.ID) // it came back: its state is its own again
-	k := known{recovery: rec.Recovery, down: rec.Reach.Down, shards: rec.Shards}
+	k := known{recovery: rec.Recovery, down: rec.Reach.Down, shards: rec.Shards, source: t.known[rec.ID].source}
 	if rec.Protect {
 		k.owner = rec.Owner
 	}
@@ -1167,6 +1195,25 @@ func (t *Table) capped(key nameKey, src netip.Prefix) bool {
 	old, replaces := t.pending[key]
 	return !replaces && len(t.pending) >= maxPending ||
 		(!replaces || old.source != src) && t.sources[src] >= maxPerSource
+}
+
+// noticeFrom is how many records of clients whose Recovery is notice this
+// node holds from src, the ones a Connect here made current.
+//
+// ponytail: a scan of every known client, O(clients), per Connect that
+// creates a notice record; a record installed at a restart carries no source
+// and is not counted until its host connects again. Keep a count per source
+// if NLM connects show in a profile.
+func (t *Table) noticeFrom(src netip.Prefix) int {
+	t.cmu.Lock()
+	defer t.cmu.Unlock()
+	n := 0
+	for _, k := range t.known {
+		if k.recovery == entity.RecoverNotice && k.source == src {
+			n++
+		}
+	}
+	return n
 }
 
 // uncharge drops one proposal's charge to src; the caller holds cmu.

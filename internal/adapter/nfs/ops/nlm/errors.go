@@ -16,13 +16,22 @@ func status(s uint32) core.Status { return core.Status(s) }
 // translation refusal to an nlm4_stats, each by a row of its own so none
 // reaches the fault unmapped.
 //
-// Every delay, DelayResources among them, a grace period, a reclaim refused
+// Every delay, DelayResources among them but on SHARE, a grace period, a reclaim refused
 // while the client still owes reclaims, and a client that went stale again
 // on the retry the handler makes are NLM4_DENIED_GRACE_PERIOD, which a host
 // waits on and resends, never NLM4_DENIED, which it takes as a conflict.
 // A reclaim with nothing left to
 // reclaim, or conflicting with one already made, is NLM4_DENIED in grace and
 // after.
+//
+// decision: a SHARE refused DelayResources is NLM4_DENIED_NOLOCKS, X/Open's
+// answer for a server out of the resources a request needs, and not
+// NLM4_DENIED_GRACE_PERIOD as section 11.5 answers every other call's: a
+// host at its bound on opens frees room only by its own UNSHAREs, so a
+// resend would wait for ever. A SHARE refused by a node-wide pool so fails
+// too where a resend could have passed. Overturned if a host is seen
+// failing a SHARE a resend would have granted, then by a cause of its own
+// for a client's own bound.
 //
 // decision: where section 11.5 names only NFSv3's status, NLM answers
 // NLM4_ROFS for ErrReadOnly, NLM4_STALE_FH for any ErrStale, NLM4_FBIG for a
@@ -36,6 +45,7 @@ func errorTable() *core.ErrorTable {
 	grace := status(nlm4DeniedGracePeriod)
 
 	return protocol.ErrorTable(core.Status(wire.StatusAccept|wire.AcceptSystemErr),
+		core.ErrorRow{Err: &vfs.Delay{Cause: vfs.DelayResources}, Ops: []uint32{procShare}, Status: status(nlm4DeniedNoLocks)},
 		core.ErrorRow{Err: vfs.ErrDelay, Status: grace},
 		core.ErrorRow{Err: vfs.ErrGrace, Status: grace},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNoReclaim}, Status: grace},
