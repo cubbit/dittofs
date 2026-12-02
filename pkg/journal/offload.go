@@ -107,10 +107,11 @@ func (h *Handle) Offload(ctx context.Context, id FileID, through Version, limit,
 // of a file holding n, never scanning the file's other extents. It intersects
 // what it is given with what was offered and nothing more: an extent not
 // offered is rejected with ErrNotOffered; a neighbour, or an extent superseded
-// or removed meanwhile, marks nothing. It appends an offloaded record and
-// returns that append's error, marking nothing on failure; below half the
-// reserved headroom it appends none. After fn returns, report fails with
-// ErrOfferEnded.
+// or removed meanwhile, marks nothing. It appends one offloaded record per
+// mark it will make — marks that touch stay separate, marks of one list
+// that overlap merge into one — and returns that append's error, marking
+// nothing on failure; below half the reserved headroom it appends none.
+// After fn returns, report fails with ErrOfferEnded.
 //
 // Once fn has been called, the call returns fn's error, possibly wrapped, or
 // nil: every append happened inside report.
