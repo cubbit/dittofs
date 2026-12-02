@@ -1246,3 +1246,327 @@ func TestAListingFailsWithTheStore(t *testing.T) {
 
 // errOf is a write's error alone, its returned generation dropped.
 func errOf[T any](_ T, err error) error { return err }
+
+// mountShare creates sh with a fresh ID and root, bound in the engine, the
+// fixture's administrator holding every right on it and p, its Share set, as
+// its export policy, and answers its ID and its root's handle.
+func (s *shares) mountShare(t *testing.T, sh entity.Share, p entity.ExportPolicy) (entity.ShareID, vfs.Handle) {
+	t.Helper()
+	ctx := t.Context()
+	sh.ID, sh.Root = entity.NewShareID(), entity.NewFileID()
+	s.must(t, errOf(kvstoretest.CreateShare(ctx, s.cp, sh)))
+	s.content.Bind(sh.ID)
+	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: sh.ID, Principal: s.fs.Admin.Principal, Access: entity.AccessAdmin}, 0)))
+	p.Share = sh.ID
+	s.must(t, errOf(s.cp.PutExportPolicy(ctx, p, 0)))
+	return sh.ID, entity.NewHandle(sh.ID, sh.Root)
+}
+
+// walk is the handle and File Lookup answers for each name in turn from the
+// pseudo-root, for c.
+func (s *shares) walk(t *testing.T, c vfs.Call, names ...string) (vfs.Handle, vfs.File) {
+	t.Helper()
+	h, _, err := s.Root(t.Context(), c, vfs.ShareRef{})
+	s.must(t, err)
+	var f vfs.File
+	for _, name := range names {
+		h, f, err = s.Lookup(t.Context(), c, h, []byte(name))
+		s.must(t, err)
+	}
+	return h, f
+}
+
+// StatFS of a share reports as MountedOn the number of the pseudo-filesystem
+// node at the share's path, from any handle in it: never the number of the
+// pseudo directory it is in, so two shares side by side report two numbers.
+// StatFS of a pseudo directory answers the installation's fixed
+// capabilities, and is mounted on nothing (RFC 17 §3.0 and §4.9).
+func TestStatFSReportsWhereAShareIsMounted(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	b, broot := s.mountShare(t, entity.Share{Name: "b", Path: "/a/b"}, entity.ExportPolicy{})
+	c, croot := s.mountShare(t, entity.Share{Name: "c", Path: "/a/c"}, entity.ExportPolicy{})
+	inB, err := s.Create(ctx, admin, broot, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular})
+	s.must(t, err)
+	a, af := s.walk(t, admin, "a")
+	tree, err := s.tree(ctx)
+	s.must(t, err)
+	got := map[string]uint64{}
+	for name, h := range map[string]vfs.Handle{"b's root": broot, "a file in b": inB.Handle, "c's root": croot} {
+		info, err := s.StatFS(ctx, admin, h)
+		s.must(t, err)
+		got[name] = info.MountedOn
+	}
+	if want := tree.Mount(b).Number(); got["b's root"] != want || got["a file in b"] != want {
+		t.Errorf("MountedOn in b: %d at its root, %d in it; want /a/b's number %d", got["b's root"], got["a file in b"], want)
+	}
+	if want := tree.Mount(c).Number(); got["c's root"] != want {
+		t.Errorf("MountedOn of c: %d, want /a/c's number %d", got["c's root"], want)
+	}
+	if got["b's root"] == got["c's root"] || got["b's root"] == af.Number {
+		t.Errorf("MountedOn of b %d, of c %d, /a's number %d: want three numbers", got["b's root"], got["c's root"], af.Number)
+	}
+	info, err := s.StatFS(ctx, admin, a)
+	want := vfs.FilesystemInfo{Capabilities: vfs.Capabilities{
+		CaseSensitive: true, CasePreserving: true, MaxNameBytes: 255, UTF8Only: true, TimeGranularity: time.Nanosecond,
+	}}
+	if err != nil || info != want {
+		t.Errorf("StatFS of /a: %+v, %v; want %+v", info, err, want)
+	}
+}
+
+// UTF8Only is false on a case-sensitive share under the posix name rule
+// alone, the one share that stores a name that is not UTF-8: the windows
+// rule refuses such a name, and so does a case-insensitive share under
+// either rule (RFC 17 §3.0, RFC 7 §3.8, RFC 21 §7.3).
+func TestUTF8OnlyFollowsTheNameAndCaseRules(t *testing.T) {
+	s := newShares(t, nil, nil)
+	admin := proven(s.fs.Admin.Principal, inLab)
+	for i, c := range []struct {
+		fold  entity.FoldRule
+		names entity.NameRule
+		want  bool
+	}{
+		{entity.FoldIdentity, entity.NamesPOSIX, false},
+		{entity.FoldIdentity, entity.NamesWindows, true},
+		{entity.FoldUpcase, entity.NamesPOSIX, true},
+		{entity.FoldUpcase, entity.NamesWindows, true},
+	} {
+		name := "s" + strconv.Itoa(i)
+		_, root := s.mountShare(t, entity.Share{Name: name, Path: "/" + name, Fold: c.fold, Names: c.names}, entity.ExportPolicy{})
+		info, err := s.StatFS(t.Context(), admin, root)
+		if err != nil || info.Capabilities.UTF8Only != c.want {
+			t.Errorf("fold %v, names %v: UTF8Only %v, %v; want %v", c.fold, c.names, info.Capabilities.UTF8Only, err, c.want)
+		}
+		_, err = s.Create(t.Context(), admin, root, []byte("not\xffutf-8"), vfs.CreateArgs{Kind: vfs.CreateRegular})
+		if stored := err == nil; stored == c.want {
+			t.Errorf("fold %v, names %v: a name that is not UTF-8 stored %v (%v), where UTF8Only is %v", c.fold, c.names, stored, err, c.want)
+		}
+	}
+}
+
+// A name that is not valid UTF-8 is refused ErrInvalid on a case-insensitive
+// share under the posix rule by every call that takes a name, Create, Link,
+// Rename, Lookup and Unlink, as the windows rule refuses it, and accepted by
+// each on a case-sensitive one (RFC 7 §3.8).
+func TestANameThatIsNotUTF8OnlyOnACaseSensitiveShare(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	bad, moved := []byte("not\xffutf-8"), []byte("moved\xff")
+	for _, c := range []struct {
+		name  string
+		fold  entity.FoldRule
+		taken bool
+	}{{"sensitive", entity.FoldIdentity, true}, {"insensitive", entity.FoldUpcase, false}} {
+		_, root := s.mountShare(t, entity.Share{Name: c.name, Path: "/" + c.name, Fold: c.fold, Names: entity.NamesPOSIX}, entity.ExportPolicy{})
+		f, err := s.Create(ctx, admin, root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular})
+		s.must(t, err)
+		_, created := s.Create(ctx, admin, root, bad, vfs.CreateArgs{Kind: vfs.CreateRegular})
+		_, linked := s.Link(ctx, admin, root, []byte("link\xff"), f.Handle)
+		_, _, looked := s.Lookup(ctx, admin, root, bad)
+		_, renamed := s.Rename(ctx, admin, vfs.Target{H: root}, []byte("f"), root, moved, false)
+		_, unlinked := s.Unlink(ctx, admin, vfs.Target{H: root}, bad)
+		for call, err := range map[string]error{"Create": created, "Link": linked, "Lookup": looked, "Rename": renamed, "Unlink": unlinked} {
+			if c.taken && err != nil || !c.taken && !errors.Is(err, vfs.ErrInvalid) {
+				t.Errorf("%s on a case-%s posix share: %v, want taken %v", call, c.name, err, c.taken)
+			}
+		}
+	}
+}
+
+// A pseudo directory's Subdirs, and its link count with them, count only
+// the children a listing of it shows the caller: /a above two shares reports
+// two to a caller both admit and one to the same principal calling from
+// where one of them refuses it by its client rules, by GetAttr, by Lookup
+// and in a listing of the pseudo-root alike (RFC 17 §4.9).
+func TestAPseudoDirectoryCountsWhatTheCallerSees(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	s.mountShare(t, entity.Share{Name: "b", Path: "/a/b"}, entity.ExportPolicy{})
+	s.mountShare(t, entity.Share{Name: "c", Path: "/a/c"}, entity.ExportPolicy{
+		Clients: []entity.ClientRule{{Match: entity.ClientMatch{CIDR: netip.MustParsePrefix("10.0.0.0/8")}, Access: entity.AccessReadWrite}}})
+	for _, c := range []struct {
+		at   netip.Addr
+		want int64
+	}{{inLab, 2}, {outside, 1}} {
+		caller := proven(s.fs.Admin.Principal, c.at)
+		a, looked := s.walk(t, caller, "a")
+		got, err := s.GetAttr(ctx, caller, a)
+		s.must(t, err)
+		root, _, err := s.Root(ctx, caller, vfs.ShareRef{})
+		s.must(t, err)
+		p, err := s.ReadDir(ctx, caller, root, 0, 0, vfs.EntryHandle|vfs.EntryFile)
+		s.must(t, err)
+		var listed *vfs.File
+		for _, e := range p.Entries {
+			if string(e.Name) == "a" {
+				listed = e.File
+			}
+		}
+		for how, f := range map[string]*vfs.File{"GetAttr": &got, "Lookup": &looked, "the listing": listed} {
+			if f == nil || f.Subdirs != c.want || f.LinkCount() != uint64(2+c.want) || f.Nlink != uint32(2+c.want) {
+				t.Errorf("from %v, /a by %s: %+v; want Subdirs %d", c.at, how, f, c.want)
+			}
+		}
+	}
+}
+
+// SecInfo with an empty name answers the directory's own flavours, a pseudo
+// directory's as SecInfo of its name in its parent does, and with ".." at a
+// share's root the flavours of the pseudo directory the share is mounted
+// in, for a call that sees the pseudo-filesystem; for one that does not,
+// ".." at the root is the root, as Lookup has it. ".." at the pseudo-root
+// names nothing for a call that sees it (RFC 17 §5.10, RFC 21 §7.4).
+func TestSecInfoOfADirectoryAndItsParent(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	_, broot := s.mountShare(t, entity.Share{Name: "b", Path: "/a/b"}, entity.ExportPolicy{Flavors: []entity.AuthFlavor{entity.FlavorSys}})
+	s.mountShare(t, entity.Share{Name: "c", Path: "/a/c"}, entity.ExportPolicy{Flavors: []entity.AuthFlavor{entity.FlavorKerberos}})
+	admin := proven(s.fs.Admin.Principal, inLab)
+	nfs3 := admin
+	nfs3.Caps = vfs.NFSv3Caps
+	root, _, err := s.Root(ctx, admin, vfs.ShareRef{})
+	s.must(t, err)
+	a, _ := s.walk(t, admin, "a")
+	ofA, err := s.SecInfo(ctx, admin, root, []byte("a"))
+	s.must(t, err)
+	if want := []vfs.AuthFlavor{vfs.FlavorSys, vfs.FlavorKrb5p, vfs.FlavorKrb5i, vfs.FlavorKrb5}; !sameSet(ofA, want) {
+		t.Fatalf(`SecInfo of "a" in the pseudo-root: %v, want %v in any order`, ofA, want)
+	}
+	all := []vfs.AuthFlavor{vfs.FlavorSys, vfs.FlavorKrb5p, vfs.FlavorKrb5i, vfs.FlavorKrb5, vfs.FlavorNone} // /data's policy names none, so it admits all
+	for _, c := range []struct {
+		what string
+		call vfs.Call
+		dir  vfs.Handle
+		name string
+		want []vfs.AuthFlavor
+	}{
+		{"/a, an empty name", admin, a, "", ofA},
+		{"the pseudo-root, an empty name", admin, root, "", all},
+		{`b's root, ".."`, admin, broot, "..", ofA},
+		{"b's root, an empty name", admin, broot, "", []vfs.AuthFlavor{vfs.FlavorSys}},
+		{`b's root, "..", from a call that sees no pseudo-filesystem`, nfs3, broot, "..", []vfs.AuthFlavor{vfs.FlavorSys}},
+	} {
+		if got, err := s.SecInfo(ctx, c.call, c.dir, []byte(c.name)); err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("SecInfo of %s: %v, %v; want %v", c.what, got, err, c.want)
+		}
+	}
+	if got, err := s.SecInfo(ctx, admin, root, []byte("..")); !errors.Is(err, vfs.ErrNotFound) {
+		t.Errorf(`SecInfo of ".." in the pseudo-root: %v, %v; want ErrNotFound`, got, err)
+	}
+}
+
+// sameSet reports whether a and b hold the same flavours, each once.
+func sameSet(a, b []vfs.AuthFlavor) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(b, func(f vfs.AuthFlavor) bool { return !slices.Contains(a, f) })
+}
+
+// The way up from a share's root is admitted to the share: Lookup and
+// SecInfo of ".." there are refused ErrDelay in a quiesced share and
+// ErrAccess in one whose client rules leave the caller out, each the same
+// call a share admitting the caller answers. Both styles of SecInfo are
+// admitted without the share's minimums, as SecInfo of a name is: on a
+// Kerberos-only share an AUTH_SYS caller, whose Lookup of ".." there the
+// minimums refuse, is answered the share's flavours and those of the pseudo
+// directory above it (RFC 17 §4.9 and §5.10).
+func TestTheWayUpFromAShareIsAdmitted(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	bob := s.user(t, "bob", "", s.share, entity.AccessReadWrite)
+	caller := proven(bob.Principal, outside)
+	up := func(root vfs.Handle) map[string]error {
+		_, _, lerr := s.Lookup(ctx, caller, root, []byte(".."))
+		_, serr := s.SecInfo(ctx, caller, root, []byte(".."))
+		return map[string]error{"Lookup": lerr, "SecInfo": serr}
+	}
+	for _, c := range []struct {
+		name, path string
+		refuse     func(share entity.ShareID)
+		want       error
+	}{
+		{"quiesced", "/up/quiet", func(share entity.ShareID) {
+			s.must(t, s.cp.SetShareState(ctx, share, entity.ShareEnabled, entity.ShareQuiesced))
+		}, vfs.ErrDelay},
+		{"outside its client rules", "/up/lab", func(share entity.ShareID) {
+			s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: share,
+				Clients: []entity.ClientRule{{Match: entity.ClientMatch{CIDR: netip.MustParsePrefix("10.0.0.0/8")}, Access: entity.AccessReadWrite}}},
+				policyVersion(t, s.cp, share))))
+		}, vfs.ErrAccess},
+	} {
+		share, root := s.mountShare(t, entity.Share{Name: c.path[4:], Path: c.path}, entity.ExportPolicy{})
+		s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: share, Principal: bob.Principal, Access: entity.AccessReadWrite}, 0)))
+		for call, err := range up(root) {
+			if err != nil {
+				t.Errorf("%s, admitted: %s of \"..\" at the root: %v", c.name, call, err)
+			}
+		}
+		c.refuse(share)
+		for call, err := range up(root) {
+			if !errors.Is(err, c.want) {
+				t.Errorf("%s: %s of \"..\" at the root: %v, want %v", c.name, call, err, c.want)
+			}
+		}
+	}
+
+	krb, kroot := s.mountShare(t, entity.Share{Name: "krb", Path: "/k/krb"}, entity.ExportPolicy{
+		Flavors: []entity.AuthFlavor{entity.FlavorKerberos}, MinProof: entity.ProofTicket})
+	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: krb, Principal: bob.Principal, Access: entity.AccessReadWrite}, 0)))
+	uid, err := strconv.ParseUint(bob.IDs[0].Value, 10, 32)
+	s.must(t, err)
+	sys := claimed(inLab, uint32(uid), uint32(uid))
+	sys.Caps = vfs.NFSv4Caps
+	if _, _, err := s.Lookup(ctx, sys, kroot, []byte("..")); !errors.Is(err, vfs.ErrWrongSecurity) {
+		t.Errorf(`Lookup of ".." at the Kerberos-only share's root over AUTH_SYS: %v, want ErrWrongSecurity`, err)
+	}
+	krb5 := []vfs.AuthFlavor{vfs.FlavorKrb5p, vfs.FlavorKrb5i, vfs.FlavorKrb5}
+	for _, name := range []string{"", ".."} {
+		if got, err := s.SecInfo(ctx, sys, kroot, []byte(name)); err != nil || !slices.Equal(got, krb5) {
+			t.Errorf("SecInfo of %q at the Kerberos-only share's root over AUTH_SYS: %v, %v; want %v", name, got, err, krb5)
+		}
+	}
+}
+
+// A sibling share whose admission fails, as against refusing, is left out of
+// a pseudo directory's Subdirs and link count, and fails none of the calls
+// that answer its File: GetAttr of it, Lookup of it in its parent, and
+// Lookup of ".." out of a healthy share below it.
+func TestAFailingShareFailsNoPseudoDirectory(t *testing.T) {
+	db := &failKV{}
+	s := startShares(t, newFixtureOver(t, Deps{}, kvstoretest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	_, broot := s.mountShare(t, entity.Share{Name: "b", Path: "/a/b"}, entity.ExportPolicy{})
+	s.mountShare(t, entity.Share{Name: "c", Path: "/a/c"}, entity.ExportPolicy{})
+	a, _ := s.walk(t, admin, "a")
+	root, _, err := s.Root(ctx, admin, vfs.ShareRef{})
+	s.must(t, err)
+	for _, c := range []struct {
+		what string
+		nth  int // the share read that fails: one of /a's children's
+		call func() (vfs.File, error)
+	}{
+		{"GetAttr of /a", 1, func() (vfs.File, error) { return s.GetAttr(ctx, admin, a) }},
+		{`Lookup of "a" in the pseudo-root`, 1, func() (vfs.File, error) {
+			_, f, err := s.Lookup(ctx, admin, root, []byte("a"))
+			return f, err
+		}},
+		{`Lookup of ".." at b's root`, 2, func() (vfs.File, error) { // the first read admits the call to b
+			_, f, err := s.Lookup(ctx, admin, broot, []byte(".."))
+			return f, err
+		}},
+	} {
+		reads := 0
+		s.beforeShareRead = func() {
+			if reads++; reads == c.nth {
+				db.arm(errors.New("disk gone"))
+			}
+		}
+		f, err := c.call()
+		s.beforeShareRead = nil
+		if err != nil || f.Subdirs != 1 || f.Nlink != 3 {
+			t.Errorf("%s with a child share's read failing: Subdirs %d, Nlink %d, %v; want 1, 3 and no error", c.what, f.Subdirs, f.Nlink, err)
+		}
+	}
+}

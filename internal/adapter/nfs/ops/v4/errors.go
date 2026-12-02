@@ -44,9 +44,10 @@ var (
 
 // The refusals the filehandle and name operations answer that no service
 // error stands for: RESTOREFH with nothing saved (RFC 8881 section 18.27.3,
-// RFC 7530 section 16.29.4), and the names checkComponent refuses before
-// any call.
+// RFC 7530 section 16.29.4), the names checkComponent refuses before any
+// call, and a SECINFO_NO_NAME style that is none (RFC 8881 section 18.45.1).
 var (
+	errBadStyle  = errors.New("nfs4: a secinfo_style4 that is no style")
 	errNoSavedFH = errors.New("nfs4: no saved filehandle")
 	errEmptyName = errors.New("nfs4: an empty name")
 	errDotName   = errors.New(`nfs4: "." or ".." as a name`)
@@ -55,6 +56,12 @@ var (
 // nameOps are the operations whose only argument the service can refuse
 // ErrInvalid for is a name, so their ErrInvalid is NFS4ERR_BADNAME.
 var nameOps = []uint32{opLookup, opSecInfo}
+
+// symlinkLookups are the operations served here whose valid errors hold
+// NFS4ERR_SYMLINK for a current filehandle that is a symbolic link where a
+// directory is needed, at every minor version (RFC 8881 section 15.2, RFC
+// 7530 section 13.2).
+var symlinkLookups = []uint32{opLookup, opLookupp}
 
 // minor40 is NFSv4.0 alone.
 var minor40 = &core.Range{First: 0, Last: 0}
@@ -135,6 +142,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: core.ErrDecode, Status: core.Status(wire.NFS4ErrBadXDR)},
 		core.ErrorRow{Err: vfs.ErrNotFound, Status: core.Status(wire.NFS4ErrNoEnt)},
 		core.ErrorRow{Err: vfs.ErrNotDir, Status: core.Status(wire.NFS4ErrNotDir)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrNotDir, Symlink: true}, Ops: symlinkLookups, Status: core.Status(wire.NFS4ErrSymlink)},
 		core.ErrorRow{Err: vfs.ErrAccess, Status: core.Status(wire.NFS4ErrAccess)},
 		core.ErrorRow{Err: vfs.ErrStale, Status: core.Status(wire.NFS4ErrStale)},
 		// decision: ErrInvalid names no cause, so it is answered by
@@ -163,6 +171,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errNoSavedFH, Versions: minor40, Status: core.Status(wire.NFS4ErrRestoreFH)},
 		core.ErrorRow{Err: errEmptyName, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errDotName, Status: core.Status(wire.NFS4ErrBadName)},
+		core.ErrorRow{Err: errBadStyle, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: core.ErrNotSupported, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: core.ErrVersion, Status: core.Status(wire.NFS4ErrOpIllegal)},
 		core.ErrorRow{Err: errIllegal, Status: core.Status(wire.NFS4ErrOpIllegal)},

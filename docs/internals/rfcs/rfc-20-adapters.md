@@ -1596,7 +1596,7 @@ How each stage refuses:
 | Stage | Refused as |
 | --- | --- |
 | frame | length past the cap: connection closed. No room in the receive pool: not refused — the record is not read until room frees |
-| decode header, decode args | the protocol's garbage-args or invalid-parameter answer, from the table's row for `ErrDecode` (§4.7). A header that did not decode far enough to address a reply: connection closed. Which malformed headers each protocol closes on: [RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors), [RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors) |
+| decode header, decode args | the protocol's garbage-args or invalid-parameter answer, from the table's row for `ErrDecode` (§4.7), or from the row that sets `CloseAfter` and names a typed refusal of the header (§4.7's `Decode`), closing after its reply. A chain member's header error is always wrapped. A header that did not decode far enough to address a reply: connection closed. Which malformed headers each protocol closes on: [RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors), [RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors) |
 | unwrap | SMB: `STATUS_ACCESS_DENIED` on the request's message ID, or, for a malformed inner header of an encrypted message, `STATUS_INVALID_PARAMETER` from the row for `ErrDecode`, each wrapped as §5.5 says, connection kept; a message that fails decryption, or an inner header too short to be one, misaligned, naming a command code no request carries (MS-SMB2 2.2.1.2), or, for an unrelated member, naming another session than the transform header, closes it (`Conn.Close`, MS-SMB2 3.3.5.2.1.1, 3.3.5.2.6) ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)). `RPCSEC_GSS`: a failed verifier `RPCSEC_GSS_CREDPROBLEM`; a sequence number below the window, or already seen, dropped unanswered and counted under `unwrap` (§10.1); one above it advances the window only once its verifier checks, so a call with a forged verifier leaves the window as it was ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) |
 | admit | the default cap never refuses, since the connection is not read until a request completes; a protocol's `Flow` may refuse, and a `Stages.Errors` row maps that refusal |
 | replay check | the cached reply, or the protocol's sequence error; past the deadline, the reply reservation's `ErrDelay` with `DelayResources` (§4.7's `ReplayCache`) |
@@ -2362,7 +2362,16 @@ type HeaderCodec interface {
 	// A header that does not decode comes back with its error when enough
 	// decoded to address a reply, which Stages.Errors maps; with a nil Header
 	// nothing can be answered, and the connection closes. Either error is the
-	// codec's own, never ErrDecode: the pipeline wraps it (ErrDecode). In a
+	// codec's own, never ErrDecode: the pipeline wraps it (ErrDecode), unless
+	// the Header is not nil, is not a chain member's (a header at off 0 whose
+	// Next is 0 is not one), and Stages.Errors has a row that sets CloseAfter,
+	// answers a status other than the fault or success, and that Map matches
+	// for the error with no operation, at the header's version, by errors.Is:
+	// a typed refusal the protocol declares for one header shape. Such an
+	// error reaches that row unwrapped, and the row answers it, closing after
+	// the reply (ErrorRow). Any other error is wrapped, a row without
+	// CloseAfter, a NoReply row or a Hold row included, so a client's garbage
+	// keeps the decode answer. In a
 	// record Unwrap has already proved whole (an
 	// encrypted SMB message, §5.5; not a signed chain, whose members are
 	// proved one by one), a header that does not decode but can address a
@@ -2774,16 +2783,33 @@ type Status uint32
 // status its protocol counts as no failure for the operations it names.
 // Every other status is a failure, which ends a compound there and fails the
 // related members of a chain after it (§4.3). NewErrorTable also refuses a
+// CloseAfter row that sets NoReply, Hold or NotFailure, and a
 // NotFailure row that names no Ops, whose Status is zero or the fault, that
-// sets NoReply or Hold, or whose Err a value of vfs.Errors() or Errors(),
-// which every operation shares, matches (errors.Is(value, Err)): such a row
-// would let the members after any failure run.
+// sets NoReply, Hold or CloseAfter, or whose Err a value of vfs.Errors() or
+// Errors(), which every operation shares, matches (errors.Is(value, Err)):
+// such a row would let the members after any failure run.
 type ErrorTable struct{ /* unexported */ }
 type ErrorRow struct {
 	Err      error    // matched with errors.Is: a sentinel matches its whole class, a typed value its own kind only (RFC 17 §4.3)
 	Ops      []uint32 // nil: every operation
 	Versions *Range   // nil: every version
 	NoReply  bool     // no final reply (ErrDraining, and ErrMoved where no move signal fits, §3.1); a table that Holds sends an interim granting the request's credits; Status unused
+	// CloseAfter closes the connection once Status is sent, after the records
+	// already handed to the writer have gone out; Conn.Close, which drops
+	// them, is not used for it. Once such a refusal is mapped the connection
+	// reads no further record: its status waits for a buffer on the reader of a stream connection,
+	// within §6.4's bound, so no later record's close, nor a failed read, comes
+	// before the status. It is read for the refusal of the Decode
+	// error of the header of a request that is not a chain member (§4.7), on the
+	// row that names that typed refusal: on the ErrDecode row, or on any other
+	// error, a chain member's header included, it is not read. A row
+	// that sets it beside NoReply, Hold or NotFailure is refused by
+	// NewErrorTable: a close with no reply is a nil Header's (Decode), a held
+	// request is answered at its deadline, and a NotFailure status lets the
+	// members after it run. If no buffer for Status comes in time, the
+	// connection still closes, counted as §6.4 says (status_wait or
+	// reply_wait), not as refusal.
+	CloseAfter bool
 	// NotFailure marks Status, for the operations the row names, as one its
 	// protocol counts as no failure: for SMB the pairs RFC 22 §16.5 lists,
 	// MS-SMB2 3.3.4.4's but the named-pipe READ and FSCTL_DFS_GET_REFERRALS,
@@ -2797,23 +2823,26 @@ type ErrorRow struct {
 	// (above); it cannot see which handler returns the rest, so review holds
 	// those, and each protocol's test pins its table's NotFailure rows (§7.3).
 	NotFailure bool
-	// Hold, only in a table that Holds and never beside NoReply (NewOpTable
-	// refuses it elsewhere): a request whose latest attempt maps here is held
-	// and re-driven until the deadline Hold returns, counted from the hold's
-	// start, and is then answered Status. A deadline at or before the
+	// Hold, only in a table that Holds (NewOpTable refuses it elsewhere) and
+	// never beside NoReply or CloseAfter (NewErrorTable refuses it with
+	// CloseAfter): a request whose latest attempt maps
+	// here is held and re-driven until the deadline Hold returns, counted from
+	// the hold's start, and is then answered Status. A deadline at or before the
 	// attempt's time answers Status now, with no further attempt. nil:
 	// answered Status at once.
 	Hold     func(err error, start time.Time) time.Time
 	Status   Status
 }
 func NewErrorTable(fault Status, rows ...ErrorRow) *ErrorTable
-// Map is err's status for op at v. reply false is a NoReply row; notFailure
+// Map is err's status for op at v. reply false is a NoReply row; closeAfter
+// true is a CloseAfter row's, which closes the connection once the status is
+// sent where the pipeline reads it (a header's Decode error, §4.7); notFailure
 // true is a NotFailure row's status, after which the compound runner runs the
-// next member and a chain's related ones (§4.3); an err that also matches a
-// row not marked NotFailure maps to that row instead, as an
+// next member and a chain's related ones (§4.3); an err that
+// also matches a row not marked NotFailure maps to that row instead, as an
 // errors.Join(pairErr, err) or a pair's error wrapping a service one does, so
 // a failure is never answered as none.
-func (t *ErrorTable) Map(err error, op *Op, v Version) (s Status, reply, notFailure bool)
+func (t *ErrorTable) Map(err error, op *Op, v Version) (s Status, reply, closeAfter, notFailure bool)
 ```
 
 A command is one file holding its structs and its handler, and one line in
@@ -2839,7 +2868,7 @@ core.Row(smb2.CREATE, "CREATE", core.NeedsTree, h.Open)
 elided — each `err` is answered as §4.1's table says:
 
 ```go
-h, err := stages.Header.Decode(rec, off)  // off: 0, then each chain member's h.Next(); err is the codec's own, which the pipeline wraps in ErrDecode
+h, err := stages.Header.Decode(rec, off)  // off: 0, then each chain member's h.Next(); err is the codec's own, which the pipeline wraps in ErrDecode, but for the typed refusal §4.7's Decode passes on
 h, err = stages.Security.Unwrap(h, rec, prevH) // prevH: the member before a related one
 if key, ok := stages.Hold.Cancels(h); ok { endHold(key); return } // only once verified; no reply
 release, err := stages.Flow.Admit(ctx, h); defer release()
@@ -2856,7 +2885,7 @@ if draining || expired(r) { role = roleOf(op, inv, r) } // inv.Role(r), or op.Ro
 if err == nil && expired(r) && !op.Expired && role != RoleRelease { err = ErrExpired } // §4.4
 if err == nil && draining && role == RoleNone { err = drainErr(ctx, r, inv) } // §3.1: ErrMoved if MoveTarget names a gateway for inv.Handle's share, else ErrDraining; never per operation in a single-reply compound (below)
 if err == nil { err = chain(inv.Call)(ctx, r) } // middleware; held and re-driven from Resolve until the Hold of the row err maps to passes (§4.6)
-st, send, notFailure := tbl.Errors.Map(err, op, h.Version())
+st, send, _, notFailure := tbl.Errors.Map(err, op, h.Version())
 if !send { if tbl.Holds { conn.write(interim(h, true, after)) }; freeReply(); return } // a NoReply row: no final reply; where the table holds (SMB) an interim grants the request's credits back, and those of the chain members after it, whose headers it is handed (none outside a chain) (HoldCodec.Interim)
 failed := st != 0 && !notFailure
 runner.after(h, failed) // the compound runner stops a compound, and fails a chain's related members, only after a failed member (§4.3)
@@ -3355,8 +3384,9 @@ var (
 	ErrTooManyPending = errors.New("core: too many pending requests")     // Stages.MaxPending
 	// ErrDecode refuses a header, an operation's or a member's arguments, or a
 	// step of the record's walk that does not decode (§4.1). The pipeline
-	// wraps every error a header's or a row's Decode, or a members' table's
-	// ReadOp, returns, once, as
+	// wraps every error a row's Decode, or a members' table's ReadOp, returns,
+	// and the Decode error of a header, a chain member's and a nil one
+	// included, except one that §4.7's Decode passes unwrapped to a row, once, as
 	// fmt.Errorf("%w: %v", ErrDecode, err): the cause's text survives, the
 	// cause itself is not matched. A codec returns its own error and never
 	// ErrDecode. Unwrap's refusals are the stage's to name, since they answer
@@ -4386,7 +4416,7 @@ The rules of §6.1–§6.6 come to a small set of mechanisms:
 
 | Concern | Mechanism | Ceiling, and what replaces it |
 | --- | --- | --- |
-| requests in flight per connection | a goroutine per admitted request, and per refused header waiting for its status's buffer, which keeps its record; the reader blocks in `Admit` (§4.7) on a slot, a credit or a counting semaphore of 64 | node-wide count bounded by the receive pool ([RFC 24 §6.1](rfc-24-resources.md#6.1%20Goroutines)) |
+| requests in flight per connection | a goroutine per admitted request, and per refused header waiting for its status's buffer, which keeps its record (except a refusal whose row closes after it, which waits on the reader); the reader blocks in `Admit` (§4.7) on a slot, a credit or a counting semaphore of 64 | node-wide count bounded by the receive pool ([RFC 24 §6.1](rfc-24-resources.md#6.1%20Goroutines)) |
 | replies | one writer goroutine per connection draining its queue, which never blocks the worker that queues (§6.2); on each wake it writes what is queued in gathered `net.Buffers` writes, each the first message queued and those behind it within the protocol's record cap (§6.6) | one system call per record cap's worth of a burst; a deeper queue only if a profile shows writers blocked with the socket idle |
 | per-connection ID tables (`FileId`, stateid, tree ID) | a map under the connection's mutex, held for the lookup only, never across the service call | one connection's requests contend with each other only |
 | node-wide tables (sessions, connection registry) | a map under a read-write mutex, read without holding it across the service call | shard by session ID when a mutex profile shows it |
@@ -4913,7 +4943,7 @@ close:
 - by `core`: `write`, a failed write; `frame`, a framing error; `decode`, a
   header that did not decode far enough to address a reply; `unwrap`, an
   `Unwrap` that returned no header; `walk`, a chain member's `Next` that is not
-  a valid step; `wiring`, a protocol wiring fault `core` finds, at accept or
+  a valid step; `refusal`, a refusal whose row sets `CloseAfter` (§4.7), once its status is sent; `wiring`, a protocol wiring fault `core` finds, at accept or
   while serving: stages refused at accept, a stage a request needs that its
   stages lack, as `Hold` where a table Holds, a row whose `Decode` leaves out
   what its reply needs, as a compound row's head, or a table `Route` returns

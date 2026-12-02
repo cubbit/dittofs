@@ -168,8 +168,9 @@ func TestPassSplitPlacementRepointsEveryFact(t *testing.T) {
 // the way an open leaves one standing, holds the first sync at the seam and
 // runs a pass: the source is not handed over while the record's sync is
 // held, and once the hold lifts, the pass ends the deferral at the durable
-// event: the registry entry is gone and the source is retired and counted,
-// by the pass or by the core's retirement worker.
+// event: the registry entry is gone and the source is retired and counted
+// by the pass's own hand-over — the fixture holds the worker off, so the
+// pass is the only retirer.
 func TestPassDeferredLossHandover(t *testing.T) {
 	p := newPassFixture(t)
 	d := p.f.core.Durability()
@@ -177,9 +178,9 @@ func TestPassDeferredLossHandover(t *testing.T) {
 	rec, seqW, vW := p.f.plant(t, copyTag, file, []byte("the write the deferred loss counts beside"), 0)
 	src := rec.Segment
 	// The retire hook runs inside Retire before the claim, so it fires
-	// when the pass hands the source over even if the retirement worker
-	// holds the claim and the pass is refused. Nothing the worker does can
-	// make it fire before the record is durable: the source is held.
+	// when the pass hands the source over. Nothing can fire it before the
+	// record is durable: nothing else may retire the source while the
+	// record holds it.
 	var tried atomic.Bool
 	p.f.core.Retirer().SetRetireHook(func(id core.SegmentID, _ segment.Reason) {
 		if id == src {
@@ -227,11 +228,10 @@ func TestPassDeferredLossHandover(t *testing.T) {
 	if entries := d.DeferredAgainst(src); len(entries) != 0 {
 		t.Fatalf("the deferred registry after the pass holds %+v, want the entry ended at the durable event", entries)
 	}
-	// Once the record is durable the source is not held, so the core's
-	// retirement worker may claim it in the pass's own gap, and retire it a
-	// tick later; the pass then answers a visit that freed nothing. Either
-	// retirer satisfies the hand-over, so the test waits on the source
-	// leaving the set and on the storage being counted, not on who did it.
+	// The source retires at the pass's own hand-over once the record is
+	// durable — the worker is held off, so nothing else may have taken the
+	// claim — and the leaving of the set and the storage being counted are
+	// what the wait reads.
 	for deadline := time.Now().Add(copyWait); !p.setGone(src) || p.freedGain(freedBefore) == 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the source gone=%v and freed %d after %v, want it retired once its record was durable", p.setGone(src), p.freedGain(freedBefore), copyWait)
@@ -548,19 +548,14 @@ func TestPassASkippedRecordsSourceRetiresOverItsClass(t *testing.T) {
 	p, seg, cpSeg, second := twoPlacementFixture(t)
 	tr := p.f.core.Liveness()
 
-	// Whose retirement lands the source — the unit's own hand-over or the
-	// worker the class's doubling fired its crossing at — is not the row's
-	// to name; the retirement reads the same in the source's leaving the
-	// set, which is what the row waits for, the condition itself with the
-	// family's bound as the backstop.
+	// The retirement that lands the source is the unit's own hand-over —
+	// the worker is held off — and the source's leaving the set is what
+	// the row reads.
 	if _, rerr := p.repack(t.Context(), copySegCap*8, seg); rerr != nil {
 		t.Fatalf("repack over the skipped record's source: %v", rerr)
 	}
-	for n := 0; !p.setGone(seg); n++ {
-		if time.Duration(n)*5*time.Millisecond >= copyWait {
-			t.Fatalf("the skipped record's source is still in the set after %v, want the class's spending of it: its record stands in a second placement", copyWait)
-		}
-		time.Sleep(5 * time.Millisecond)
+	if !p.setGone(seg) {
+		t.Fatal("the skipped record's source is still in the set, want the class's spending of it: its record stands in a second placement")
 	}
 	if p.setGone(cpSeg) || !tr.Held(cpSeg) {
 		t.Fatalf("the surviving placement's segment is gone=%v and answers held=%v, want it standing and held: the copy's registration keeps it, and the record's wait owns the whole of the class now", p.setGone(cpSeg), tr.Held(cpSeg))
@@ -1143,13 +1138,12 @@ func (p *passFixture) requireGap(t *testing.T, when string, want int64) {
 func (p *passFixture) requireGapOf(t *testing.T, tag core.ShareTag, when string, want int64) {
 	t.Helper()
 	// The set counts a record inside the append and the share's figure takes
-	// it a moment later, so a read while the pass's own copy append is
-	// between the two sees a gap that closes on its own; the retire worker's
-	// removal of a copy's segment lowers the set before the figure in the
-	// same way. The pass and the worker run on their own goroutines, so a
-	// read from the test can land in either gap. The check
-	// polls the real condition, with one generous backstop, so a figure that
-	// really missed or over-took bytes never converges and fails here.
+	// it a moment later, so a read while the copy append is between the two
+	// sees a gap that closes on its own; a retirement lowers the set before
+	// the figure in the same way. The pass runs on its own goroutine beside
+	// the reads here, so the check polls the real condition, with one
+	// generous backstop: a figure that really missed or over-took bytes
+	// never converges and fails here.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		got := shareGapOf(p, tag)
@@ -1563,28 +1557,22 @@ func TestPassAHandOverRefusedForAnotherRetirementFreesNothing(t *testing.T) {
 
 	// The other retirement in the race, fired where the forget's drop offers
 	// the segment to the worker, which takes the claim: Retire's own claim
-	// below then answers ErrClaimed. The claim attempt races the fixture's
-	// live reclaim worker, whose prompt can take the segment's claim between
-	// the unit's release and the hook — either holder refuses the hand-over
-	// the same way — so the test asserts the hook fired, not that its Claim
-	// won. One fire only — the later explicit retirement below must claim
-	// unimpeded. Installed before the plant, as the seam's own contract asks:
-	// the fixture's live reclaim worker can fire the hook on its own goroutine
-	// while the plant still runs, so both the id the hook waits for and its
-	// one-fire flag are written and read as atomics, ordered against the
-	// plant's store — a plain pair answers -race the day a worker Retire
-	// overlaps the plant.
-	var segA atomic.Uint64
-	var fired atomic.Bool
+	// below then answers ErrClaimed. The fixture holds the worker off, so
+	// the hook fires only from the pass's own hand-over in this goroutine
+	// and its claim of the just-released source always wins. One fire only —
+	// the later explicit retirement below must claim unimpeded — and the
+	// claim it takes is released at the test's end.
+	var seg core.SegmentID
+	var fired bool
 	p.f.core.Retirer().SetRetireHook(func(id core.SegmentID, _ segment.Reason) {
-		if uint64(id) != segA.Load() || !fired.CompareAndSwap(false, true) {
+		if id != seg || fired {
 			return
 		}
+		fired = true
 		_ = p.f.set.Claim(id)
 	})
-	t.Cleanup(func() { p.f.set.Release(core.SegmentID(segA.Load())) })
-	segA.Store(uint64(p.plantSealed(t, file, []byte(payload))))
-	seg := core.SegmentID(segA.Load())
+	t.Cleanup(func() { p.f.set.Release(seg) })
+	seg = p.plantSealed(t, file, []byte(payload))
 
 	freedBefore := p.f.core.Stats().Counters.FreedBytes
 	freed, err := p.repack(context.Background(), copySegCap*8, seg)
@@ -1594,19 +1582,19 @@ func TestPassAHandOverRefusedForAnotherRetirementFreesNothing(t *testing.T) {
 	if freed != 0 {
 		t.Fatalf("Repack freed %d, want 0: the refused hand-over is a visit that frees nothing", freed)
 	}
-	if !fired.Load() {
+	if !fired {
 		t.Fatal("the hook never fired for the source's hand-over, want it where the forget's drop offers the segment to the retirement worker in the race")
 	}
 	if p.setGone(seg) {
 		t.Fatal("the source left the set, want a refused hand-over to keep it for the claim's holder")
 	}
 
-	// The holder lets go and the source is retired: explicitly here, or by
-	// the worker's tick inside the release-to-call gap — the hand-over's own
-	// race one leg further. ErrNotInSet, a retirement that already finished,
-	// is the one leg the pass's own tolerance answers, and the freed counter
-	// below credits either path; ErrClaimed stays fatal, for a worker that
-	// took the claim again is a wait this tail does not pin.
+	// The holder lets go and the tail retires the source itself: with the
+	// fixture's worker held off, nothing else stands in the release-to-call
+	// gap. ErrNotInSet, a retirement that already finished, is tolerated the
+	// way the pass's own hand-over tolerates it, whatever claimant finished
+	// it; ErrClaimed stays fatal, for a claim taken again is a wait this
+	// tail does not pin.
 	p.f.set.Release(seg)
 	_, rerr := p.f.core.Retirer().Retire(seg, segment.NotHeld)
 	if rerr != nil && !errors.Is(rerr, segment.ErrNotInSet) {
@@ -1648,13 +1636,10 @@ func TestPassAHandOverRefusedForAnotherRetirementFreesNothing(t *testing.T) {
 //
 // The pass is built here over the core's own pieces, with a selector of the
 // test's own, so the release can run inside the run's next selection through
-// the selector's snapshot seam. The live reclaim worker races the hook for
-// the claim: either holder refuses the hand-over the same way, so the test
-// asserts the copies, not who held the claim. When the worker retires the
-// whole source before the unit's retirement, the unit answers that the source
-// left the set and the run never offers it again, so the test passes without
-// reaching the skip set: it fails on a double carry whenever a claim refuses
-// the hand-over, which is the order the hook sets up.
+// the selector's snapshot seam. The fixture holds the worker off, so the
+// hook's claim of the just-released source always wins and the run always
+// offers the source again after the refused hand-over: the double carry the
+// skip set must prevent is what the test reaches, deterministically.
 func TestPassARefusedHandOverCarriesTheSourceOnce(t *testing.T) {
 	p := newPassFixture(t)
 	f := p.f
@@ -1671,30 +1656,32 @@ func TestPassARefusedHandOverCarriesTheSourceOnce(t *testing.T) {
 	f.sealSource(t, file)
 	f.waitSpares(t)
 
-	// held is set once the hook's own claim won; the snapshot seam lets it
-	// go at the run's next selection, and only then, so the hook never
-	// releases a claim the worker holds.
+	// held says the hook's claim stands; the snapshot seam lets it go at
+	// the run's next selection, and only then. The hook and the seam both
+	// run on this goroutine — the pass runs below on it — so no atomic
+	// orders them.
 	var (
-		held  atomic.Bool
-		fired atomic.Bool
+		held  bool
+		fired bool
 	)
 
 	f.core.Retirer().SetRetireHook(func(id core.SegmentID, _ segment.Reason) {
-		if id != src || !fired.CompareAndSwap(false, true) {
+		if id != src || fired {
 			return
 		}
-
-		held.Store(f.set.Claim(id))
+		fired = true
+		held = f.set.Claim(id)
 	})
 
 	sel := reclaim.NewSelector(f.set, f.ix, f.un, nil, nil)
 	sel.SetAfterSnapshot(func() {
-		if held.CompareAndSwap(true, false) {
+		if held {
+			held = false
 			f.set.Release(src)
 		}
 	})
 	t.Cleanup(func() {
-		if held.Load() {
+		if held {
 			f.set.Release(src)
 		}
 	})
@@ -1719,7 +1706,7 @@ func TestPassARefusedHandOverCarriesTheSourceOnce(t *testing.T) {
 		t.Fatalf("Run over the source whose hand-over another retirement refused: %v", err)
 	}
 
-	if !fired.Load() {
+	if !fired {
 		t.Fatal("the hook never fired for the source's hand-over, want it in the race's gap")
 	}
 
@@ -1756,25 +1743,23 @@ func TestPassAHandOverAfterAnotherRetirementFinishedFreesNothing(t *testing.T) {
 	p := newPassFixture(t)
 	// The other retirement in the race, fired where a forget's drop offers
 	// the segment to the worker: it finishes the retirement there, ahead of
-	// Retire's own claim below. Installed before the plant, as the seam's own
-	// contract asks: the fixture's live reclaim worker can fire the hook on
-	// its own goroutine while the plant still runs, so both the id the hook
-	// waits for and its one-fire flag are written and read as atomics,
-	// ordered against the plant's store.
-	var segA atomic.Uint64
-	var fired atomic.Bool
+	// Retire's own claim below. The fixture holds the worker off, so the
+	// hook fires only from the pass's own hand-over in this goroutine; one
+	// fire only, so it names the planted source alone.
+	var seg core.SegmentID
+	var fired bool
 	p.f.core.Retirer().SetRetireHook(func(id core.SegmentID, r segment.Reason) {
-		if uint64(id) != segA.Load() || !fired.CompareAndSwap(false, true) {
+		if id != seg || fired {
 			return
 		}
+		fired = true
 		if _, err := p.f.core.Retirer().Retire(id, r); err != nil {
 			t.Errorf("the other retirement: %v", err)
 		}
 	})
-	segA.Store(uint64(p.plantSealed(t, copyFile(4), []byte("a record another retirement removes first"))))
-	seg := core.SegmentID(segA.Load())
+	seg = p.plantSealed(t, copyFile(4), []byte("a record another retirement removes first"))
 	freed, err := p.repack(context.Background(), copySegCap*8, seg)
-	if err != nil || freed != 0 || !fired.Load() || !p.setGone(seg) {
-		t.Fatalf("Repack after another retirement finished: freed %d, err %v, fired %v, gone %v; want 0, nil, true, true", freed, err, fired.Load(), p.setGone(seg))
+	if err != nil || freed != 0 || !fired || !p.setGone(seg) {
+		t.Fatalf("Repack after another retirement finished: freed %d, err %v, fired %v, gone %v; want 0, nil, true, true", freed, err, fired, p.setGone(seg))
 	}
 }

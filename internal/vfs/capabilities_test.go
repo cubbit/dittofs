@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/vfs/authz"
-	"github.com/cubbit/dittofs/internal/vfs/pseudofs"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
@@ -369,17 +369,39 @@ func TestARenameThroughItsOwnExclusiveOpenGoes(t *testing.T) {
 	}
 }
 
-// SeesPseudoFS decides where ".." at a share's root goes: with it, up to the
-// pseudo directory the share is mounted in; without it, the root itself.
+// SeesPseudoFS decides where ".." goes, under every profile and whatever the
+// call's protocol label, none included: with it, from a share's root up to
+// the pseudo directory the share is mounted in, and from the pseudo-root to
+// nothing, ErrNotFound; without it, the root itself in either (RFC 17 §5.10).
 func TestSeesPseudoFSLeadsUpFromAShareRoot(t *testing.T) {
+	labels := []entity.Protocol{0, entity.ProtocolNFSv3, entity.ProtocolNFSv4, entity.ProtocolNLM, entity.ProtocolSMB}
 	eachCase(t, vfs.SeesPseudoFS, func(t *testing.T, caps vfs.Caps, set bool) {
 		n := newNames(t)
+		_, root := n.mountShare(t, entity.Share{Name: "b", Path: "/a/b"}, entity.ExportPolicy{})
+		a, _ := n.walk(t, n.admin, "a")
+		pseudo, _, err := n.Root(t.Context(), n.admin, vfs.ShareRef{})
+		n.must(t, err)
 		c := n.admin
 		c.Caps = caps
-		h, _, err := n.Lookup(t.Context(), c, n.fs.Root, []byte(".."))
-		n.must(t, err)
-		if up := pseudofs.IsHandle(h); up != set {
-			t.Errorf("under %q: .. at the share's root answered a pseudo directory %v, want %v", caps, up, set)
+		for _, label := range labels {
+			ctx := t.Context()
+			if label != 0 {
+				ctx = vfs.WithProtocol(ctx, label)
+			}
+			want := root
+			if set {
+				want = a
+			}
+			if h, _, err := n.Lookup(ctx, c, root, []byte("..")); err != nil || !bytes.Equal(h, want) {
+				t.Errorf("under %q, label %v: .. at the share's root answered %x, %v; want %x", caps, label, h, err, want)
+			}
+			h, _, err := n.Lookup(ctx, c, pseudo, []byte(".."))
+			switch {
+			case set && !errors.Is(err, vfs.ErrNotFound):
+				t.Errorf("under %q, label %v: .. at the pseudo-root answered %x, %v; want ErrNotFound", caps, label, h, err)
+			case !set && (err != nil || !bytes.Equal(h, pseudo)):
+				t.Errorf("under %q, label %v: .. at the pseudo-root answered %x, %v; want the pseudo-root %x", caps, label, h, err, pseudo)
+			}
 		}
 	})
 }

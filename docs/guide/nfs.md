@@ -15,8 +15,6 @@ know which option matters.
 >   settings yet.
 > - Once it can be turned on, it still answers no NFS operation until its
 >   request handlers are built.
-> - A new installation cannot create a share yet either (see
->   [Getting started, step 5](getting-started.md#5-stores-and-namespaces)).
 >
 > The rest of this page describes NFS as the **released server** serves it, and
 > uses this version's `dfsctl` commands. Each section that differs on this

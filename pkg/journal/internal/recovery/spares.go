@@ -284,9 +284,9 @@ func runSpares(ctx context.Context, deps Deps, rd *reader, st *State, _ core.Jou
 	// completed would judge bytes the device never returned, and no phase
 	// after this one may write while a range stays unread. The ceiling is
 	// an open that stays closed over a whole directory one unread range
-	// keeps shut; withdrawn when an unread record, the suspect segment and
-	// the unread file can be held until the device reads again, as the
-	// later unread set plans.
+	// keeps shut. A record a verifying header or catalog names is held as
+	// unread instead (reader.hold), so only ranges nothing names reach
+	// this check.
 	if ranges := rd.Unreadable(); len(ranges) > 0 {
 		return &core.UnreadableRangesError{Ranges: ranges}
 	}

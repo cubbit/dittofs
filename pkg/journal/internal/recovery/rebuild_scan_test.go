@@ -670,46 +670,89 @@ func TestRunRebuildEIOEveryAttemptFailsWithUnreadableRangesNamingTheSegment(t *t
 	}
 }
 
-// TestRunRebuildASizeOrCloneSpecReadThatFailsIsUnreadableRanges: the two
-// reads the walk's own do not make — the segment's size and a clone target's
-// spec — answer a failure no attempt cleared as the unreadable range the open
-// refuses on, never as the raw I/O error. The size fault fails every open of
-// segment 2 after the attach pass's; the spec fault fails every read after
-// the attach pass's header read and the walk's two reads of the record's slot.
-func TestRunRebuildASizeOrCloneSpecReadThatFailsIsUnreadableRanges(t *testing.T) {
-	cloneSeg := func(id core.SegmentID) []byte {
-		return buildSeg(id, rec(7, func(r *raw.Record) {
-			r.Offset, r.Length = 0x100, 3
-			r.Clone = &raw.CloneBody{Share: srcShare(), File: srcFile(), Off: 0x101, AsOf: raw.Version{Counter: 9}}
-		}))
-	}
-	for _, tc := range []struct {
-		name string
-		rule kit.Rule
-		want core.SegmentRange // the range the refusal must name
-	}{
-		{"the size", kit.FailingFrom(kit.OpOpen, format.SegmentName(2), 2, 0, syscall.EIO),
-			core.SegmentRange{Segment: 2, Off: 0, Len: math.MaxInt64}},
-		{"the clone spec", kit.FailingFrom(kit.OpRead, format.SegmentName(2), 4, 0, syscall.EIO),
-			core.SegmentRange{Segment: 2, Off: format.SegmentHeaderSize + format.RecordHeaderSize, Len: 56}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newRig(t)
-			r.writeFormat()
-			r.plantSeg(2, cloneSeg(2))
-			if err := r.seam.Schedule(tc.rule); err != nil {
-				t.Fatalf("fixture: schedule: %v", err)
-			}
+// cloneSeg builds a segment holding one clone target record at the file's
+// offset 0x100, of three bytes, cloning from srcShare:srcFile at 0x101 as of
+// version 9.
+func cloneSeg(id core.SegmentID) []byte {
+	return buildSeg(id, rec(7, func(r *raw.Record) {
+		r.Offset, r.Length = 0x100, 3
+		r.Clone = &raw.CloneBody{Share: srcShare(), File: srcFile(), Off: 0x101, AsOf: raw.Version{Counter: 9}}
+	}))
+}
 
-			_, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
-			var ure *core.UnreadableRangesError
-			if !errors.As(err, &ure) {
-				t.Fatalf("Run with %s read failing got err %v, want an UnreadableRangesError", tc.name, err)
-			}
-			if !slices.Contains(ure.Ranges, tc.want) {
-				t.Errorf("Run: the refusal names ranges %v, want one to be %+v", ure.Ranges, tc.want)
-			}
-		})
+// TestRunRebuildASizeReadThatFailsIsUnreadableRanges: the segment's size, one
+// of the two reads the walk's own does not make, answers a failure no attempt
+// cleared as the unreadable range the open refuses on, never as the raw I/O
+// error. The fault fails every open of segment 2 from the attach pass's
+// second on.
+func TestRunRebuildASizeReadThatFailsIsUnreadableRanges(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, cloneSeg(2))
+	if err := r.seam.Schedule(kit.FailingFrom(kit.OpOpen, format.SegmentName(2), 2, 0, syscall.EIO)); err != nil {
+		t.Fatalf("fixture: schedule: %v", err)
+	}
+
+	_, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+	var ure *core.UnreadableRangesError
+	if !errors.As(err, &ure) {
+		t.Fatalf("Run with the size read failing got err %v, want an UnreadableRangesError", err)
+	}
+	want := core.SegmentRange{Segment: 2, Off: 0, Len: math.MaxInt64}
+	if !slices.Contains(ure.Ranges, want) {
+		t.Errorf("Run: the refusal names ranges %v, want one to be %+v", ure.Ranges, want)
+	}
+}
+
+// TestRunHoldsACloneSpecReadThatFails: a clone target's spec — the other read
+// the walk's own does not make — that no bounded attempt returns is held as
+// an unread record rather than refusing the open: its verified header names
+// the file and the extent it covers. The scan holds it, the rebuild skips
+// it, and the tail proof — whose candidate first read is the next read of
+// the record after the fault is spent — reads it whole, re-appends it and
+// re-verifies it on the device, which releases the hold: the file the
+// record names serves once the re-appended copy is synced, and the open
+// hands the served journal no gate for it (a hold released by a verifying
+// read no longer names ErrUnreadable, the RFC's own "until the record
+// reads... by whatever access").
+func TestRunHoldsACloneSpecReadThatFails(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, cloneSeg(2))
+	if err := r.seam.Schedule(kit.FailingFrom(kit.OpRead, format.SegmentName(2), 4, 3, syscall.EIO)); err != nil {
+		t.Fatalf("fixture: schedule: %v", err)
+	}
+
+	st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run over a spec read no attempt returned got err %v, want the open to succeed", err)
+	}
+	if len(st.Unread) != 1 || !st.Unread[0].Verified {
+		t.Errorf("Run: the held unread records are %+v, want exactly the clone's, Verified (its spec read answered; its effect applies nowhere at the open, so the file's gate stands for the runtime re-apply)", st.Unread)
+	}
+	// And the clone target's own effect served: the record re-appended (or
+	// verified in place), certainly not dropped as torn with a loss record.
+	for _, lo := range st.Kinds.Losses {
+		if lo.Ev.File == core.NewFileID(rec(uint8(format.KindCloneTarget), nil).FileID) {
+			t.Errorf("Run: a loss record was appended for the clone target (%+v), want none: unread is never a loss", lo.Ev)
+		}
+	}
+	if len(st.Proof.FailedWindows) != 0 || len(st.Tails.Damaged) != 0 {
+		t.Errorf("Run: the open reported failed windows %v damaged %v, want none for a read that failed and then verified", st.Proof.FailedWindows, st.Tails.Damaged)
+	}
+	// N2's fence: the spec's hold releases only the unread state — the
+	// marker applies nowhere at the open, so the destination carries NO
+	// marker yet and the file's GATE (the shipped verified ref) refuses
+	// every read: the clone's pre-image beneath the destination never
+	// serves until the runtime re-apply reads the spec, applies the clone
+	// through the apply the running journal has, and clears the hold.
+	// A run that releases the ref WHOLE would leave the destination
+	// unmarked AND ungated — serving the pre-image as if the clone never
+	// happened.
+	for _, e := range st.Rebuilt.Index.FileEntries(core.NewFileID(rec(uint8(format.KindCloneTarget), nil).FileID)) {
+		if e.Removal == core.ChangeCloneTarget {
+			t.Fatalf("the index holds a clone marker (%+v) at a record whose spec unread kept unfed, want none: the marker is the runtime re-apply's to leave", e)
+		}
 	}
 }
 

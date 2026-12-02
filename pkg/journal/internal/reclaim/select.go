@@ -312,11 +312,14 @@ func (s *Selector) selectSkipping(
 // a repack would carry nothing of it. Revisit if snapshot retention lets a
 // superseded record be reached without being retained.
 func (s *Selector) unreadLive(seg core.SegmentID) bool {
-	if !s.un.Suspect(seg) {
+	if !s.un.Holds(seg) {
 		return false
 	}
+	var dead []int64
 	for _, r := range s.un.Refs(seg) {
-		if r.Kind == unread.HeaderOnly {
+		if r.Kind == unread.HeaderOnly || r.Verified {
+			// A header-only record is never dead, and a verified gate's
+			// apply is pending: both pin their segment.
 			return true
 		}
 		// An offset outside uint32 cannot name an indexed record, which only
@@ -330,6 +333,13 @@ func (s *Selector) unreadLive(seg core.SegmentID) bool {
 		if s.ix.Names(r.File, index.RecordAt{Segment: seg, Offset: uint32(r.Off)}) {
 			return true
 		}
+		dead = append(dead, r.Off)
 	}
+	// Every unread record of the segment is a dead content one: nothing of
+	// its bytes backs a read or a retained piece (RFC 28 section 3.3's rule
+	// above), so the segment pins nothing and its suspect count ends with
+	// them — an unread record nothing reads cannot keep a report counting
+	// it for the process's life.
+	s.un.PruneDead(seg, dead)
 	return false
 }

@@ -13,8 +13,8 @@ admin workstation with RSAT, or `dfsctl`, and what success looks like.
 > **Not available yet on this version.** This version does not serve SMB or
 > NFS, so the client-side steps (step 10 onward) cannot run yet. Steps 1 to 7
 > (the directory and the domain join) run today and are kept for when SMB is
-> served. Step 8 (grants) needs a share, which a new installation on this
-> version cannot create yet, and step 9 needs the SMB adapter, which cannot be
+> served. Step 8 (grants) needs a share ([Getting Started](getting-started.md#once-shares-can-be-created)),
+> and step 9 needs the SMB adapter, which cannot be
 > turned on yet (`unknown_key`). NFS with Kerberos is not served on this version either.
 
 > DittoFS is **not production ready**. See the [FAQ](faq.md).

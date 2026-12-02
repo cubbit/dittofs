@@ -16,8 +16,21 @@ type secinfoArgs struct {
 	Name []byte `xdr:"max=1048576"`
 }
 
-// secinfoRes is SECINFO4res past its status: SECINFO4resok on a success, its
-// fail arm void.
+// secinfoNoNameArgs is SECINFO_NO_NAME4args, a secinfo_style4 (RFC 8881
+// section 18.45), read as the uint32 it is on the wire: a value that is no
+// style is the handler's to refuse.
+type secinfoNoNameArgs struct {
+	Style uint32
+}
+
+// The secinfo_style4 values.
+const (
+	styleCurrentFH = 0 // SECINFO_STYLE4_CURRENT_FH
+	styleParent    = 1 // SECINFO_STYLE4_PARENT
+)
+
+// secinfoRes is SECINFO4res past its status, and SECINFO_NO_NAME4res, the
+// same type: SECINFO4resok on a success, its fail arm void.
 type secinfoRes struct {
 	Ok *secinfoResOk `xdr:"arm"`
 }
@@ -61,16 +74,48 @@ func (h *Handlers) secInfo(ctx context.Context, r *core.Request, a secinfoArgs) 
 	if err := checkComponent(a.Name); err != nil {
 		return secinfoRes{}, err
 	}
-	fs, err := h.VFS.SecInfo(ctx, r.Call, r.State.(*protocol.State).Cur.FH, a.Name)
+	res, err := h.flavors(ctx, r, a.Name)
+	if err == nil && r.Version >= 1 {
+		protocol.ClearFH(r)
+	}
+	return res, err
+}
+
+// secInfoNoName is SecInfo of the current filehandle with an empty name for
+// SECINFO_STYLE4_CURRENT_FH and with ".." for SECINFO_STYLE4_PARENT, which
+// the service answers as the directory itself and its parent; a success
+// consumes the current filehandle (RFC 8881 sections 18.45.3 and
+// 2.6.3.1.1.8).
+//
+// decision: a style that is neither is errBadStyle, NFS4ERR_INVAL, before
+// any call, as knfsd answers it (from memory), rather than NFS4ERR_BADXDR
+// from the decoder: the arguments are a well-formed uint32, and the value is
+// what is wrong. Overturned if a client is seen relying on NFS4ERR_BADXDR.
+func (h *Handlers) secInfoNoName(ctx context.Context, r *core.Request, a secinfoNoNameArgs) (secinfoRes, error) {
+	var name []byte
+	switch a.Style {
+	case styleCurrentFH:
+	case styleParent:
+		name = parent
+	default:
+		return secinfoRes{}, errBadStyle
+	}
+	res, err := h.flavors(ctx, r, name)
+	if err == nil {
+		protocol.ClearFH(r)
+	}
+	return res, err
+}
+
+// flavors is the reply of SecInfo of name in the current filehandle.
+func (h *Handlers) flavors(ctx context.Context, r *core.Request, name []byte) (secinfoRes, error) {
+	fs, err := h.VFS.SecInfo(ctx, r.Call, r.State.(*protocol.State).Cur.FH, name)
 	if err != nil {
 		return secinfoRes{}, err
 	}
 	list, err := secinfoOf(fs)
 	if err != nil {
 		return secinfoRes{}, err
-	}
-	if r.Version >= 1 {
-		protocol.ClearFH(r)
 	}
 	return secinfoRes{Ok: &secinfoResOk{Flavors: list}}, nil
 }

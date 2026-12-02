@@ -228,7 +228,7 @@ rfc28 / 4.2 / A / "directory entry survives":
 rfc28 / 4.2 / A / "footer is not authoritative":
   tests: [TestRFC28A_FooterIsNotAuthoritative]
 rfc28 / 4.2 / A / "unmark clears":
-  tests: [TestRFC28A_UnmarkClears]
+  tests: [TestRFC28A_UnmarkClears, TestRFC28C_UnmarkClearsAndSurvivesRestart]
 rfc28 / 4.2 / A / "write carries its mtime":
   tests: [TestRFC28A_WriteCarriesItsMtime]
 rfc28 / 4.2 / A / "unproven tail verified at open":
@@ -247,7 +247,7 @@ rfc28 / 4.2 / C / "sources agree":
 rfc28 / 4.2 / C / "synced damage is not a torn tail":
   tests: [TestRFC28C_SyncedDamageIsNotATornTail]
 rfc28 / 4.2 / C / "bits survive restart":
-  tests: [TestRFC28C_BitsSurviveRestart]
+  tests: [TestRFC28C_BitsSurviveRestart, TestRFC28C_MarkOffloadedBandsSurviveRestart]
 rfc28 / 4.2 / C / "reseed by version":
   tests: [TestRFC28C_ReseedByVersion]
 rfc28 / 4.2 / C / "trailer torn":
@@ -262,7 +262,7 @@ rfc28 / 4.2 / C / "foreign segment":
 rfc28 / 4.2 / C / "version floor":
   tests: [TestRFC28C_VersionFloor]
 rfc28 / 4.2 / C / "stale extent":
-  tests: [TestRFC28C_StaleExtent]
+  tests: [TestRFC28C_StaleExtent, TestRFC28C_StaleExtentDroppedAtMark, TestRFC28C_StaleDropOfASyncedRecordWhole, TestRFC28C_StaleDropOfUnsyncedContent]
 rfc28 / 4.2 / C / "unidentified directory":
   tests: [TestRFC28C_UnidentifiedDirectory]
 rfc28 / 4.2 / C / "journal gone":
@@ -417,7 +417,7 @@ rfc1 / 9.4 / B / "a closed writer forgets its error":
   reason: 'the descriptor cache does not keep a writer''s error past its close yet'
 rfc28 / 4.2 / A / "a failed read is not damage":
   owner: epic 7
-  reason: 'a read failing with EIO and AcknowledgeUnreadable are not built yet'
+  reason: 'Asserted only by the journal''s package tests (datapath TestReadAtUnreadRecordFailsThenServesOnceItReads, a real failing read marking and later clearing the record); the conformance check waits for AcknowledgeUnreadable'
 rfc28 / 4.2 / A / "unproven tail with a failed re-read":
   owner: epic 7
   reason: 'a read failing with EIO and AcknowledgeUnreadable are not built yet'
@@ -435,7 +435,7 @@ rfc28 / 4.2 / A / "a removal whose phase 2 is done":
   reason: 'a read failing with EIO and AcknowledgeUnreadable are not built yet'
 rfc28 / 4.2 / A / "an unread file at start":
   owner: epic 7
-  reason: 'a read failing with EIO and AcknowledgeUnreadable are not built yet'
+  reason: 'Asserted only by the journal''s package test TestOpenUnreadFileAtStart; the conformance check waits for AcknowledgeUnreadable'
 rfc28 / 4.2 / A / "same-commit supersession":
   owner: epic 7
   reason: 'a read failing with EIO and AcknowledgeUnreadable are not built yet'
@@ -474,13 +474,13 @@ rfc28 / 4.2 / A / "`format` rebuilt":
   reason: 'a read failing with EIO and AcknowledgeUnreadable are not built yet'
 rfc28 / 4.2 / A / "an unread file keeps its order":
   owner: epic 7
-  reason: 'a read failing with EIO and AcknowledgeUnreadable are not built yet'
+  reason: 'Asserted only by the journal''s package test TestOpenUnreadFileKeepsItsOrder; the conformance check waits for AcknowledgeUnreadable'
 rfc28 / 4.2 / A / "unread, offloaded":
   owner: epic 7
-  reason: 'a read failing with EIO and AcknowledgeUnreadable are not built yet'
+  reason: 'Asserted only by the datapath package test TestReadAtUnreadOffloadedRecordReadsMissing; the conformance check waits for AcknowledgeUnreadable'
 rfc28 / 4.2 / A / "a dead unread record":
   owner: epic 7
-  reason: 'a read failing with EIO and AcknowledgeUnreadable are not built yet'
+  reason: 'Asserted only by the datapath package tests TestARuntimeMarkedRecordTurnsDeadAndPrunes and TestTheContentGateNamesOnlyLiveRefsAndGatesSyncSince; the conformance check waits for AcknowledgeUnreadable'
 rfc1 / 9.4 / A / "`DropOlder`":
   owner: epic 7
   reason: 'the metadata reconcile, DropOlder and Reconciled are not built yet'

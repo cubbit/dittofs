@@ -791,7 +791,7 @@ func TestARefusedRenameRecallsNoLease(t *testing.T) {
 	if _, err := n.Rename(ctx, bob, vfs.Target{H: tmp.Handle}, []byte("src"), tmp.Handle, []byte("target"), false); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("bob's rename onto admin's file in a sticky directory: %v, want ErrAccess", err)
 	}
-	none(t, "the lease holder", cb)
+	none(t, n.Filesystem, "the lease holder", cb)
 }
 
 // A ReadDir page holds max entries at most, the last page what is left, and
@@ -854,7 +854,7 @@ func TestARenameToTheSameSpellingRecallsNoLease(t *testing.T) {
 	if _, err := n.Rename(ctx, n.admin, vfs.Target{H: root}, []byte("a"), root, []byte("a"), false); err != nil {
 		t.Errorf("rename a to a: %v", err)
 	}
-	none(t, "the lease holder", cb)
+	none(t, n.Filesystem, "the lease holder", cb)
 }
 
 // An unlink, and a rename over a file, whose release fails still succeed:

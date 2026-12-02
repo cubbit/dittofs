@@ -8,9 +8,7 @@ first.
 
 > **Not available yet on this version.** This version serves neither SMB nor
 > NFS: the adapters cannot be turned on yet (`dfsctl adapter set` is refused
-> with `unknown_key`), and they answer no file operation yet. A new
-> installation cannot create a share yet either (see
-> [Getting started, step 5](getting-started.md#5-stores-and-namespaces)).
+> with `unknown_key`), and they answer no file operation yet.
 > The steps below describe Windows clients of the **released server**.
 
 For the Windows test VM and the manual checklists contributors use, see

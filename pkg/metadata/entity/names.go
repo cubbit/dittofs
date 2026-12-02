@@ -64,7 +64,7 @@ type NameRule uint8
 
 const (
 	// NamesPOSIX accepts every name a directory can hold: no separator, no
-	// NUL, not "." or "..".
+	// NUL, not "." or "..", and on a case-insensitive share valid UTF-8.
 	NamesPOSIX NameRule = iota + 1
 	// NamesWindows also refuses what a Windows client cannot open: invalid
 	// UTF-8, the characters MS-FSCC forbids, a trailing space or dot, and a
@@ -79,8 +79,11 @@ func (r NameRule) MarshalText() ([]byte, error)  { return enumMarshal(nameRules,
 func (r *NameRule) UnmarshalText(b []byte) error { return enumUnmarshal(nameRules, r, b) }
 
 // ValidateName checks a name at the boundary, before anything stores or
-// looks it up. It never rewrites the name: a name comes back as it went in.
-func ValidateName(name []byte, rule NameRule, maxBytes int) error {
+// looks it up, under a share's name rule and fold. It never rewrites the
+// name: a name comes back as it went in. On a case-insensitive share either
+// rule refuses a name that is not valid UTF-8, since the fold maps UTF-16
+// code units and such a name has none (RFC 7 §3.8).
+func ValidateName(name []byte, rule NameRule, fold FoldRule, maxBytes int) error {
 	if len(name) == 0 || bytes.IndexByte(name, '/') >= 0 || bytes.IndexByte(name, 0) >= 0 {
 		return ErrInvalidName
 	}
@@ -89,6 +92,9 @@ func ValidateName(name []byte, rule NameRule, maxBytes int) error {
 	}
 	if len(name) > maxBytes {
 		return ErrNameTooLong
+	}
+	if fold == FoldUpcase && !utf8.Valid(name) {
+		return ErrInvalidName
 	}
 	if rule != NamesWindows {
 		return nil

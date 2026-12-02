@@ -22,7 +22,9 @@ import (
 // with an error naming the member, so a nil Encrypts never makes the implicit
 // encrypt-stage check fail open and a nil Logger, Recorder or m fails here
 // rather than panicking at its first use; an unregistered name, in cfg or in
-// deps.Require; a compressor in deps.Require, since it declines chunks; a factory's failure, or a nil transform, for decoding or for
+// deps.Require; a compressor in deps.Require, since it declines chunks; a
+// name in deps.Require that cfg does not configure, since no body the chain
+// writes would carry it; a factory's failure, or a nil transform, for decoding or for
 // cfg; a duplicate, two transforms of one stage, or a list out of stage order
 // (RFC 5 §2.3), never reordering it; a transform, configured or registered,
 // whose Stage is not one of StageCompress, StageEncrypt and StageRedundancy,
@@ -49,7 +51,7 @@ type Deps struct {
 	// records around each transform's call.
 	Recorder Recorder
 
-	// Require is the store configuration's require (RFC 5 §3.2): registered
+	// Require is the store configuration's require (RFC 5 §3.2): configured
 	// transforms' names that every body must carry. A body decoded without
 	// one of them is transform.ErrMalformed (RFC 5 §2.5).
 	Require []string
@@ -58,7 +60,9 @@ type Deps struct {
 	// ns was created and never changed (RFC 5 §3.2). In a namespace that
 	// encrypts, the encrypt stage is implicitly required, so a body without it
 	// is transform.ErrMalformed even after the chain has lost its encrypt
-	// stage. NewChain refuses a nil Encrypts, so the check never fails open.
+	// stage, and Pin refuses a chain with no encrypt stage there with
+	// transform.ErrNoEncryptStage. NewChain refuses a nil Encrypts, so neither
+	// check fails open.
 	Encrypts func(ns entity.NamespaceID) bool
 }
 

@@ -252,7 +252,7 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
   	// rows fn returns and the sequence it returns. It deletes nothing. fn may run more than
   	// once and must have no other effect.
   	Update(ctx context.Context, ns entity.NamespaceID, fn func(seq uint64, rows []Row) (uint64, []Row, error)) error
-  	RaiseWrapCount(ctx context.Context, masterKeyID []byte, n, limit uint64) (bool, error)
+  	RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error)
   	// Namespaces returns every namespace whose namespace record names store.
   	Namespaces(ctx context.Context, store [16]byte) ([]entity.NamespaceID, error)
   }

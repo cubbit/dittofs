@@ -22,7 +22,7 @@ import (
 type view = interface {
 	Load(ctx context.Context, ns entity.NamespaceID) ([]record, error)
 	Update(ctx context.Context, ns entity.NamespaceID, fn func(seq uint64, rows []record) (uint64, []record, error)) error
-	RaiseWrapCount(ctx context.Context, masterKeyID []byte, n, limit uint64) (bool, error)
+	RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error)
 	Namespaces(ctx context.Context, store [16]byte) ([]entity.NamespaceID, error)
 }
 
@@ -334,11 +334,19 @@ func refusals(ctx context.Context, v view) error {
 
 // RaiseWrapCount raises a master key's count only while the sum stays within
 // the limit, never in part, one raise at a time under contention, and each
-// master key's count on its own.
+// master key's count on its own. It refuses a fingerprint that is not 32
+// bytes, so no short or empty one shares a count with another.
 func wrapCount(ctx context.Context, v view) error {
-	// IDs holding zero bytes, one the other's prefix, so a key encoding that
-	// stops at a zero byte, or reads one ID as the other's prefix, is seen.
-	contended, stepped, near := []byte("\x00m"), []byte("\x00m\x00"), []byte("m\x00\xff")
+	for _, fp := range [][]byte{nil, make([]byte, 31), make([]byte, 33)} {
+		if ok, err := v.RaiseWrapCount(ctx, fp, 1, 3); err == nil || ok {
+			return fmt.Errorf("RaiseWrapCount of a %d-byte fingerprint = %v, %v, want false and an error", len(fp), ok, err)
+		}
+	}
+
+	// Fingerprints holding zero bytes, differing only past one, so a key
+	// encoding that stops at a zero byte is seen.
+	fp := func(head string) []byte { return append([]byte(head), make([]byte, 32-len(head))...) }
+	contended, stepped, near := fp("\x00m"), fp("\x00m\x00\x01"), fp("m\x00\xff")
 
 	var raised atomic.Int32
 

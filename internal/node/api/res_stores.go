@@ -25,8 +25,12 @@ import (
 // the store keeps no
 // record of a remote store but its settings and a write's transaction reads a
 // setting by its key only. Read the store's own record once an RFC 16
-// amendment adds one, and take the two keys from the settings table once it
-// names them.
+// amendment adds one.
+//
+// ponytail: the two keys are spelled here and again where the remote
+// tier's section declares them, and nothing but a create through a node's
+// own table holds the two spellings together. Take them from the section's
+// package once the API may import it, or from the store's record above.
 const (
 	storeEndpoint   = "remote.endpoint"
 	storeCredential = "remote.credential"
@@ -176,6 +180,16 @@ func credentialValue(d Deps, c *apiv1.StoreCredential) error {
 // transaction, and its credential's sealed first version committed beside
 // the reference row its settings hold. Its answer holds the credential as
 // the reference and the first version, never the value the request carried.
+//
+// decision: the create requires only the keys the table declares, the
+// endpoint, the bucket and the credential, though RFC 13 section 4.2 also
+// requires every store configuration's material provider and master key:
+// those keys join the table with the material provider that reads them. A
+// store created before then holds neither, and once they join, required,
+// its section is refused at each settings walk until an operator states
+// them through the store's PATCH, their first value: no default exists for
+// a change to write. Withdrawn when they are declared, the PATCH then
+// taking a first material provider on a store created before it.
 func createStore(
 	ctx context.Context,
 	rq request[storeDoc],
@@ -230,8 +244,12 @@ func createStore(
 //
 // ponytail: a setting written at the store's scope between the listing and
 // the commit outlives the store, and so do its credential's sealed versions,
-// since the secret provider's Delete takes no transaction. Delete both in
-// the transaction once it can list a scope and delete a secret.
+// since the secret provider's Delete takes no transaction. Such a row is
+// then refused on every settings walk, its section's required keys gone
+// with the store, and no route removes it, since the store's routes answer
+// 404 once its endpoint is gone. Delete the scope's settings and the
+// credential's versions in the store delete's own transaction once it can
+// list a scope and delete a secret, so no row is left to refuse.
 func deleteStore(
 	_ context.Context,
 	rq request[none],
@@ -397,7 +415,8 @@ func prepareStorePatch(ctx context.Context, rq request[storeDoc]) (storePatch, e
 // the store and a change of how the store is reached 409 unproven until its
 // capability check is built (RFC 13 §5.1, §5.2). A patch that removes the
 // credential, or the endpoint, which a null settings removes too, is refused
-// 400: the credential's DELETE removes it. A patch that writes anything
+// 400: a store keeps the credential it holds, which the settings table
+// requires of it. A patch that writes anything
 // writes the endpoint again, unchanged, so the store's tag moves and a
 // second patch read at the same tag is refused 412. Its answer
 // is the store's settings as the step read them with the patch applied,
@@ -427,7 +446,7 @@ func patchStore(ctx context.Context, rq request[storeDoc], in storePatch, tx ent
 			return apiv1.Store{}, rq.ID, err
 		}
 		if held != nil {
-			return apiv1.Store{}, rq.ID, &fieldError{field: "spec.credential", detail: "removed by DELETE /api/v1/stores/{id}/credential"}
+			return apiv1.Store{}, rq.ID, &fieldError{field: "spec.credential", detail: "a remote store keeps its credential"}
 		}
 	}
 	puts, gone := map[string]json.RawMessage{}, []string{}

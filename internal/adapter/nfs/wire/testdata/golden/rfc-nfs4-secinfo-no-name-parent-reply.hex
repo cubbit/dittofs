@@ -1,0 +1,20 @@
+# The reply to rfc-nfs4-secinfo-no-name-parent-call, by hand from RFC 8881 sections 16.2.3,
+# 18.45.3 and 2.6.3.1.1.8: SECINFO_NO_NAME of the parent of "p", the pseudo-root, succeeds,
+# answering no flavour, since no share admits an AUTH_NONE caller, and consumes the current
+# filehandle, so GETFH, and the COMPOUND with it, is NFS4ERR_NOFILEHANDLE.
+# RFC 8881 has a server refuse a minor version 1 COMPOUND that does not start with SEQUENCE,
+# NFS4ERR_OP_NOT_IN_SESSION (from memory); the rows of these operations do not need a session
+# yet, so each is answered here as it would be after a SEQUENCE.
+00000045  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+00002724  # NFS4ERR_NOFILEHANDLE
+00000000  # tag: empty
+00000004  # four results
+00000018 00000000  # OP_PUTROOTFH, NFS4_OK
+0000000f 00000000  # OP_LOOKUP, NFS4_OK
+00000034 00000000  # OP_SECINFO_NO_NAME, NFS4_OK
+00000000  # SECINFO4resok: no flavour
+0000000a 00002724  # OP_GETFH, NFS4ERR_NOFILEHANDLE

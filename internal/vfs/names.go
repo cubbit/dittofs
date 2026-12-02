@@ -21,8 +21,9 @@ import (
 
 // Lookup resolves one name in dir: "." is dir itself, ".." its parent, and a
 // share's root's parent the pseudo directory the share is mounted in for a
-// caller that sees the pseudo-filesystem, else the root itself. A pseudo directory's names are the
-// pseudo-filesystem's. The caller needs traverse on dir.
+// caller that sees the pseudo-filesystem, else the root itself. A pseudo
+// directory's names are the pseudo-filesystem's. The caller needs traverse on
+// dir; a dir that is no directory is refused ErrNotDir, a TypeError.
 func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte) (vfs.Handle, vfs.File, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -38,7 +39,7 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 	}
 	defer release()
 	if err := fs.authz.Decide(ctx, a.caller, vfs.OpLookup, dir, nil, name, entity.Execute); err != nil {
-		return nil, vfs.File{}, storeErr(err)
+		return nil, vfs.File{}, fs.notDir(ctx, a, dir, storeErr(err))
 	}
 	files := fs.meta.Files()
 	if n := string(name); n == "." || n == ".." {
@@ -47,9 +48,9 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 		case err != nil:
 			return nil, vfs.File{}, storeErr(err)
 		case !d.IsDir():
-			return nil, vfs.File{}, vfs.ErrNotDir
+			return nil, vfs.File{}, typeErr(vfs.ErrNotDir, d)
 		case n == ".." && d.IsRoot() && seesPseudoFS(c):
-			return fs.mountParent(ctx, a.share.ID)
+			return fs.mountParent(ctx, c, a.share.ID)
 		case n == "." || d.IsRoot():
 			return dir, d, nil
 		}
@@ -59,7 +60,7 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 	}
 	h, f, err := fs.meta.Namespace().Lookup(ctx, a.caller.Identity, dir, name)
 	if err != nil {
-		return nil, vfs.File{}, storeErr(err)
+		return nil, vfs.File{}, fs.notDir(ctx, a, dir, storeErr(err))
 	}
 	if f, err = fs.joined(ctx, f); err != nil {
 		return nil, vfs.File{}, err
@@ -95,7 +96,7 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 	}
 	defer release()
 	if err := fs.authz.Decide(ctx, a.caller, vfs.OpReadDir, dir, nil, nil, entity.ListDirectory); err != nil {
-		return vfs.Page{}, storeErr(err)
+		return vfs.Page{}, fs.notDir(ctx, a, dir, storeErr(err))
 	}
 	if want&(vfs.EntryHandle|vfs.EntryFile) != 0 {
 		got, err := fs.authz.Rights(ctx, a.caller, dir, nil, entity.Execute)
@@ -114,7 +115,7 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 	page := vfs.Page{EOF: true}
 	for l, err := range list(ctx, a.caller.Identity, dir, uint64(after)) {
 		if err != nil {
-			return vfs.Page{}, storeErr(err)
+			return vfs.Page{}, fs.notDir(ctx, a, dir, storeErr(err))
 		}
 		// A page ends only between two digests: the next call resumes after
 		// the last one, so a page cut inside a collision chain would skip the
@@ -310,7 +311,11 @@ func (fs *Filesystem) Link(ctx context.Context, c vfs.Call, dir vfs.Handle, name
 		return r, err
 	}
 	if err := fs.meta.Namespace().Link(ctx, a.caller.Identity, dir, name, target); err != nil {
-		return vfs.CreateResult{}, storeErr(err)
+		err = storeErr(err)
+		if errors.Is(err, vfs.ErrIsDir) { // the store's refusal of target, a directory
+			err = &vfs.TypeError{Err: vfs.ErrIsDir}
+		}
+		return vfs.CreateResult{}, err
 	}
 	r.File = fs.attrs(ctx, a, target)
 	r.Dir.After = fs.attrs(ctx, a, dir)
@@ -594,11 +599,14 @@ func (fs *Filesystem) admitChange(ctx context.Context, c vfs.Call, h vfs.Handle)
 // under its accept lock and answers it, its attributes kept as w's Before.
 func (fs *Filesystem) addable(ctx context.Context, a *admitted, c vfs.Call, op vfs.Op, dir vfs.Handle, name []byte, want vfs.Access, w *vfs.WCC) (vfs.File, error) {
 	if err := fs.authz.Decide(ctx, a.caller, op, dir, nil, name, want|entity.Execute); err != nil {
-		return vfs.File{}, storeErr(err)
+		return vfs.File{}, fs.notDir(ctx, a, dir, storeErr(err))
 	}
 	d, err := fs.meta.Files().Get(ctx, a.caller.Identity, dir)
 	if err != nil {
 		return vfs.File{}, storeErr(err)
+	}
+	if !d.IsDir() {
+		return vfs.File{}, typeErr(vfs.ErrNotDir, d)
 	}
 	if err := fs.checks.CheckChange(ctx, a.who(), keyOf(d), nil, openstate.ChangeAddEntry); err != nil {
 		return vfs.File{}, openErr(err)
@@ -680,7 +688,39 @@ func (fs *Filesystem) attrs(ctx context.Context, a *admitted, h vfs.Handle) vfs.
 // entry is the file name names in dir.
 func (fs *Filesystem) entry(ctx context.Context, a *admitted, dir vfs.Handle, name []byte) (vfs.File, error) {
 	_, f, err := fs.meta.Namespace().Lookup(ctx, a.caller.Identity, dir, name)
-	return f, storeErr(err)
+	if err != nil {
+		return vfs.File{}, fs.notDir(ctx, a, dir, storeErr(err))
+	}
+	return f, nil
+}
+
+// notDir is err, the service's refusal of a call that needs dir, one of its
+// handles, to be a directory, as RFC 17 §4.3 has it answered: a TypeError
+// naming dir's type when dir is none, whichever refused the call first, the
+// store's not-a-directory or the chokepoint deciding a right on dir as on a
+// file; err unchanged when dir is a directory, a not-a-directory refusal then
+// being an entry's, and when the caller may not read dir's attributes. It
+// reads dir only on a refusal, so a call that succeeds pays nothing.
+//
+// decision: a chokepoint's refusal on a dir that is no directory is answered
+// as the type's, since the right it decided, traverse or add, is one only a
+// directory carries, and a type refusal comes before an access check, as knfsd
+// checks a handle's type before its permissions (from memory); the type is
+// no secret from a caller that may read dir's attributes. The audit still
+// records the chokepoint's access decision, made before the type is read,
+// while the client is answered the type: reading the type first would put a
+// read on every call's path. Answer the chokepoint's refusal instead if a
+// client is found to rely on it, or read the type first if an audit is found
+// to need the type's refusal.
+func (fs *Filesystem) notDir(ctx context.Context, a *admitted, dir vfs.Handle, err error) error {
+	if !errors.Is(err, vfs.ErrNotDir) && !errors.Is(err, vfs.ErrAccess) && !errors.Is(err, vfs.ErrPerm) && !errors.Is(err, vfs.ErrReadOnly) {
+		return err
+	}
+	d, gerr := fs.meta.Files().Get(ctx, a.caller.Identity, dir)
+	if gerr != nil || d.IsDir() {
+		return err
+	}
+	return typeErr(vfs.ErrNotDir, d)
 }
 
 // entryIf is entry, nil where name names nothing.
@@ -711,11 +751,11 @@ func (a *admitted) same(h vfs.Handle) error {
 	return nil
 }
 
-// who is the caller as open state takes it: the call's client, whether it
-// has a session and its Caps, whole, and the principal it maps to, never
-// squashed.
+// who is the caller as open state takes it: the client the call names,
+// whether it has a session or is judged by the holder, its Caps, whole, and
+// the principal it maps to, never squashed.
 func (a *admitted) who() openstate.Caller {
-	return openstate.Caller{Client: a.caller.Client, Principal: a.caller.Mapped, Sessioned: a.sessioned, Caps: a.caller.Caps}
+	return openstate.Caller{Client: a.client, Principal: a.caller.Mapped, Sessioned: a.sessioned, ByHolder: a.byHolder, Caps: a.caller.Caps}
 }
 
 // keyOf is f as open state names it.

@@ -113,6 +113,9 @@ func statsLocks(t *testing.T, c *Core) []namedLock {
 		"retirer":  field(t, cv, "retirer"),
 		"cache":    field(t, cv, "cache"),
 		"dur":      field(t, cv, "dur"),
+		// Stats reads the unread set's maintained suspect count, an atomic,
+		// so it takes none of the set's locks.
+		"unread":   field(t, cv, "unread"),
 		"counters": field(t, cv, "counters"),
 		"stream0":  reflect.ValueOf(c.streams.Stream(0)),
 	}
