@@ -101,11 +101,17 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 		}
 	}
 	// An endpoint carrying the credentials as user info, which NewClient
-	// refuses, prints redacted.
-	userInfo := ClientConfig{Endpoint: "https://" + key + ":" + secret + "@s3.example.test"}
-	for _, verb := range verbs {
-		if out := fmt.Sprintf(verb, userInfo); leaks(out) {
-			t.Errorf("Sprintf(%q) of a configuration whose endpoint has user info names a credential: %q", verb, out)
+	// refuses, prints redacted, whether or not url.Parse accepts it.
+	for name, suffix := range map[string]string{
+		"parsed":     "@s3.example.test",
+		"bad escape": "@s3.example.test/%zz",
+		"bad port":   "@s3.example.test:port",
+	} {
+		userInfo := ClientConfig{Endpoint: "https://" + key + ":" + secret + suffix}
+		for _, verb := range verbs {
+			if out := fmt.Sprintf(verb, userInfo); leaks(out) {
+				t.Errorf("Sprintf(%q) of a configuration whose endpoint (%s) has user info names a credential: %q", verb, name, out)
+			}
 		}
 	}
 	for name, h := range map[string]func(io.Writer) slog.Handler{

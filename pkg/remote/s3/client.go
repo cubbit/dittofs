@@ -49,12 +49,15 @@ type ClientConfig struct {
 // result straight to NewClient; withdraw this if a holder keeps a
 // configuration with its credentials, by giving them a type that masks
 // itself behind a pointer, as the fault package's test targets do. An
-// endpoint with user info, which NewClient refuses, prints it masked whole.
+// endpoint with user info, which NewClient refuses, prints it masked whole,
+// and an endpoint url.Parse refuses prints masked entirely.
 func (c ClientConfig) Format(f fmt.State, _ rune) {
 	type plain ClientConfig // no methods, so printing it does not recurse
 	p := plain(c)
 	p.AccessKeyID, p.SecretAccessKey = masked(c.AccessKeyID), masked(c.SecretAccessKey)
-	if u, err := url.Parse(c.Endpoint); err == nil && u.User != nil {
+	if u, err := url.Parse(c.Endpoint); err != nil {
+		p.Endpoint = masked(c.Endpoint) // unparsed, it may still carry user info
+	} else if u.User != nil {
 		u.User = url.User("masked")
 		p.Endpoint = u.String()
 	}
