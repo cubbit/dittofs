@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -70,7 +69,11 @@ func newS3Client() (*s3.Client, error) {
 		BaseEndpoint: aws.String(benchEnv.Endpoint),
 		Region:       "us-east-1", // ignored by generic S3, but the SDK requires one
 		UsePathStyle: true,
-		Credentials:  credentials.NewStaticCredentialsProvider(id, secret, ""),
+		// A closure, as pkg/remote/s3's client holds them: printing the
+		// options never reaches the credentials.
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{AccessKeyID: id, SecretAccessKey: secret}, nil
+		}),
 	}), nil
 }
 
