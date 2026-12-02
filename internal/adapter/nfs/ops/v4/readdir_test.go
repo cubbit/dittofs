@@ -368,7 +368,9 @@ func TestReaddirReportsEachMountOncePerShare(t *testing.T) {
 
 // A pseudo directory lists to a caller a share whose client rules leave it
 // out only while they admit it, and a quiesced share's mount whatever its
-// state, as the service lists it: with a pseudo directory's attributes, its
+// state: admitted, as the share's root, its handle the root's; quiesced, as
+// the pseudo directory it is mounted on, its handle, fsid and fileid that
+// directory's, the very attributes GETATTR answers for that handle, its
 // filesystem's read from the pseudo directory's StatFS, never failing the
 // listing NFS4ERR_DELAY. The caller and the control are LOOKUP's own (RFC 17
 // section 4.9, RFC 20 section 4.10).
@@ -389,8 +391,9 @@ func TestReaddirLeavesOutARefusedShare(t *testing.T) {
 		nodes[string(e.Name)] = e.Number
 	}
 	quietFile := must[vfs.File](t)(rn.Mem.GetAttr(ctx, admin, quietRoot))
-	// type, fsid, fileid, maxname, mounted_on_fileid.
-	args := readdirCall(0, 0, 4096, 1, 8, 20, 29, 55)
+	// type, fsid, filehandle, fileid, maxname, mounted_on_fileid.
+	asked := []int{1, 8, 19, 20, 29, 55}
+	args := readdirCall(0, 0, 4096, asked...)
 	names := func(r dirReply) []string {
 		var ns []string
 		for _, e := range r.entries {
@@ -403,8 +406,10 @@ func TestReaddirLeavesOutARefusedShare(t *testing.T) {
 		t.Fatalf("admitted: /p answered %d with %v, want lab and quiet", admitted.status, names(admitted))
 	}
 	for _, e := range admitted.entries {
-		if e.name == "quiet" && (e.attrs.FSID != fsid{binary.BigEndian.Uint64(quiet[:8]), binary.BigEndian.Uint64(quiet[8:])} || e.attrs.Fileid != quietFile.Number) {
-			t.Errorf("admitted: quiet's root answered fsid %+v, fileid %d; want its share's and %d", e.attrs.FSID, e.attrs.Fileid, quietFile.Number)
+		if e.name == "quiet" && (e.attrs.FSID != fsid{binary.BigEndian.Uint64(quiet[:8]), binary.BigEndian.Uint64(quiet[8:])} ||
+			e.attrs.Fileid != quietFile.Number || !bytes.Equal(e.attrs.Filehandle, quietRoot)) {
+			t.Errorf("admitted: quiet's root answered fsid %+v, fileid %d, filehandle %x; want its share's, %d and its root's %x",
+				e.attrs.FSID, e.attrs.Fileid, e.attrs.Filehandle, quietFile.Number, quietRoot)
 		}
 	}
 	rn.Mem.Quiesce(t, quiet)
@@ -417,6 +422,15 @@ func TestReaddirLeavesOutARefusedShare(t *testing.T) {
 	if q.Type != 2 || q.FSID != (fsid{}) || q.Fileid != nodes["quiet"] || q.MountedOnFileid != nodes["quiet"] || q.Maxname != 255 {
 		t.Errorf("the quiesced share's mount answered type %d, fsid %+v, fileid %d, mounted_on_fileid %d, maxname %d; want a pseudo directory's: 2, {0 0}, %d twice, 255",
 			q.Type, q.FSID, q.Fileid, q.MountedOnFileid, q.Maxname, nodes["quiet"])
+	}
+	// The handle the entry carries is its pseudo directory's: GETATTR of it
+	// answers the attributes the entry carries, byte for byte, so one handle
+	// answers one fileid.
+	if bytes.Equal(q.Filehandle, quietRoot) {
+		t.Errorf("the quiesced share's mount carries its root's handle %x beside a pseudo directory's attributes", quietRoot)
+	}
+	if got := getattr(t, rn, alice, 1, q.Filehandle, asked...); !bytes.Equal(got[:8], opHead(codeGetAttr, statusOK)) || !bytes.Equal(got[8:], refused.entries[0].fattr4) {
+		t.Errorf("GETATTR of the quiesced mount's handle answered\n%x\nthe entry carries\n%x", got, refused.entries[0].fattr4)
 	}
 }
 
