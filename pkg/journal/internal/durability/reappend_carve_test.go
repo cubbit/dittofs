@@ -148,3 +148,77 @@ func TestReappendOverAViewThatTookNoAppendAgainSettlesTheWindowLedgerOnly(t *tes
 		}
 	})
 }
+
+// TestAClosedAnswerParksTheRecordsTheSamePassAlreadyJudged pins the epilogue's
+// early return: a pass that drew one record into the unverified list — its
+// re-read did not verify while the view still answered — and then met a
+// closed view on the next record settles the refused record alone and leaves
+// the earlier-judged record parked in the window. Failing it after the
+// settle — failEntries over the dead view — would take its loss piece in the
+// directory's registry and attempt its loss record's append, the same reach
+// the carve keeps off the view, and the piece of a dead journal poisons the
+// reopened one's reports in the same process.
+func TestAClosedAnswerParksTheRecordsTheSamePassAlreadyJudged(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	// No worker runs: the unstarted rig never binds one, and the test takes
+	// the window and resolves it itself, as the refused-retry test does.
+	r := newRigUnstarted(t, 1)
+	st := r.d.made[0]
+	st.s = r.streams.Stream(0)
+	r.streams.OnEnd(r.d.onEnd)
+	f := file(1)
+	// A content record first, its re-read to fail as unverified, and a
+	// header-only record after it, its re-append the closed view refuses.
+	a := r.appendKind(t, f, format.KindWrite, format.RecordBody{Payload: []byte("a"), MTime: 1})
+	b := r.appendKind(t, f, format.KindRelease, format.RecordBody{})
+	if b.Segment != a.Segment {
+		t.Fatalf("the records sit in segments %d and %d, want one window's", a.Segment, b.Segment)
+	}
+	if err := r.seam.Schedule(kit.Failing(kit.OpSync, format.SegmentName(a.Segment), 1, errors.New("seal boom"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.streams.For(f).Seal(false); err == nil {
+		t.Fatal("the seal was expected to fail")
+	}
+	eventually(t, "the end to be queued", func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return len(st.ends) == 1
+	})
+	r.d.takeWindows(st)
+	st.mu.Lock()
+	entryCount := len(st.windows[0].entries)
+	st.mu.Unlock()
+	if entryCount != 2 {
+		t.Fatalf("the window holds %d entries, want the content record and the release", entryCount)
+	}
+	// The closed answer on the second record's append: the first record's
+	// re-read fails unverified through the rig's own read of a pending
+	// window's segment before it.
+	if err := r.seam.Schedule(kit.Failing(kit.OpWrite, "*.seg", 1, errClosedView)); err != nil {
+		t.Fatal(err)
+	}
+	r.d.resolveWindows(st)
+
+	// The refused record is settled and the window held dead; the judged
+	// record stays parked beside it, judged and unfelled.
+	st.mu.Lock()
+	ws := len(st.windows)
+	pending := 0
+	for _, w := range st.windows {
+		pending += len(w.entries)
+	}
+	st.mu.Unlock()
+	if ws != 1 {
+		t.Fatalf("%d windows after the settle, want the one held dead", ws)
+	}
+	if pending == 0 {
+		t.Fatal("the record judged unverified this pass was failed, want it parked in the window")
+	}
+	if got := len(r.d.dir.pieces); got != 0 {
+		t.Fatalf("%d pieces taken in the directory's registry over the closed view, want none", got)
+	}
+	if ls := r.lossRecordsOnDisk(t); len(ls) != 0 {
+		t.Fatalf("%d loss records written over the closed view, want none", len(ls))
+	}
+}

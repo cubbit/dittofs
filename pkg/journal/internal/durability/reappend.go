@@ -136,15 +136,25 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 			//
 			// decision: the settle ends the pass at the record the closed
 			// view refused, settling it alone. The records behind it stay
-			// parked in the window, as this arm found them: running the
-			// arms after them over the dead view reaches state beyond it —
-			// the unverified arm's failure takes a loss piece in the
-			// directory's shared registry and tries the loss record's
-			// append, both of which this carve exists to keep off the dead
-			// view, and the pieces of a dead journal poison the reopened
-			// one's reports in the same process. No later pass serves the
-			// window either way — deadView refuses them all — so parking
-			// the rest is what closure already meant.
+			// parked in the window, as this arm found them — and so do the
+			// ones before it this same pass already drew into the unverified
+			// and no-spare lists: running the arms over the dead view reaches
+			// state beyond it — the unverified arm's failure takes a loss
+			// piece in the directory's shared registry and tries the loss
+			// record's append, both of which this carve exists to keep off
+			// the dead view, and the pieces of a dead journal poison the
+			// reopened one's reports in the same process. No later pass
+			// serves the window either way — deadView refuses them all — so
+			// parking the rest is what closure already meant.
+			//
+			// decision: a waiter on a record the view's closure parked
+			// never hears the window's sync error — its file is unmarked,
+			// and the wait ends with core.ErrClosed when Stop closes the
+			// layer (a hang never: d.done releases every waiter), never
+			// with the failure the dead journal owed it. The ceiling is
+			// honest release, not right reporting; overturned by a reopen
+			// path that can resolve a parked window's records from the disk
+			// it re-reads, which would owe those waiters their errors.
 			d.log.Error("journal failed a failed window's record over a view that can take no append again", "stream", st.no, "window", w.id, "seq", e.w.Seq, "kind", e.w.Kind, "err", err)
 			ended = append(ended, e)
 			break
@@ -161,15 +171,21 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 		refused = true
 		break
 	}
-	if len(noSegment) != 0 {
-		unverified = append(unverified, noSegment...)
-	}
 	if len(ended) != 0 {
 		// The settled window refuses this pass — and every pass after, by
 		// the deadView check at the top — so no later window of the stream
-		// resolves over the closed view either.
+		// resolves over the closed view either. The pass ends before the
+		// unverified arm's failure too: the records this pass drew into the
+		// lists above the closed refusal were judged mid-pass, and failing
+		// them now would take their loss pieces in the directory's shared
+		// registry over the view the closure just named dead — the same
+		// reach the decisions above keep off it. They stay parked with the
+		// rest.
 		d.failOverEndedView(st, w, ended)
-		refused = true
+		return true
+	}
+	if len(noSegment) != 0 {
+		unverified = append(unverified, noSegment...)
 	}
 	d.failEntries(st, w, unverified)
 	return refused
