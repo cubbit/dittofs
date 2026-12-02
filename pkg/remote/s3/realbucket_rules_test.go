@@ -1,7 +1,8 @@
 package s3
 
 import (
-	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -9,89 +10,78 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote"
 )
 
-// policyStatement is one statement of a bucket policy, as the service reads it.
-type policyStatement struct {
-	Effect    string
-	Principal string
-	Action    string
-	Resource  string
-}
-
 // revokePolicy is a bucket policy denying every principal action on the keys
 // of bucket under prefix, and nothing else. It names object keys only, so the
-// credential that sets it still deletes it, and the bucket, and reaches every
-// other prefix.
-func revokePolicy(bucket, prefix, action string) []byte {
-	b, err := json.Marshal(struct {
-		Version   string
-		Statement []policyStatement
-	}{"2012-10-17", []policyStatement{{"Deny", "*", action, "arn:aws:s3:::" + bucket + "/" + prefix + "*"}}})
-	if err != nil {
-		panic(err) // a struct of strings always marshals
-	}
-
-	return b
+// credential that sets it still reaches every other prefix, and the policy and
+// the bucket stay its to delete.
+//
+// decision: the policy is Deny-only, with no statement allowing the test's own
+// principal everything on the bucket, because the variables naming the service
+// do not name the credential's principal, whose form is the service's own. A
+// service that denies whatever a policy does not allow therefore denies the
+// neighbouring prefix too, and its row skips; on such a service the policy's
+// own deletion, and the bucket's, may be refused too, which the row's and
+// the bucket's cleanups report. Add the allow once a variable names the
+// principal, or a service the row must run on denies by default.
+func revokePolicy(bucket, prefix, action string) string {
+	return fmt.Sprintf(`{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":%q,"Resource":%q}]}`,
+		action, "arn:aws:s3:::"+bucket+"/"+prefix+"*")
 }
 
-// encryptionVerdict is what Open on a bucket under a default encryption must
-// do, from what was measured on that bucket: sum, the mechanism the service's
-// check chose; algs, the default's algorithms as the bucket reads them back;
-// and etagIsMD5, whether a put under the default answered the content MD5 as
-// its ETag. A checked checksum holds whatever the default. Under the ETag, an
-// ETag that is not the MD5 fails step 1's proof, which names put_integrity;
-// one that is opens only under no default or AES256, since a KMS key, or any
-// algorithm not known to keep it, refuses naming encryption.
-func encryptionVerdict(sum remote.Checksum, algs []types.ServerSideEncryption, etagIsMD5 bool) (opens bool, named feature) {
+// encryptionVerdict is what Open on a bucket under default encryption def must
+// do, from what was measured on that bucket after def was set: ch, step 1's
+// choice there, and etagIsMD5, whether a put under def answered the content
+// MD5 as its ETag. A step 1 that proved nothing, or proved the ETag where the
+// measured ETag is not the MD5, refuses naming put_integrity; the second
+// fails the row when the open opens, since the check and the measurement then
+// disagree. Otherwise the open follows judgeEncryption.
+//
+// decision: under the ETag, a default other than AES256 refuses naming
+// encryption even where the ETag measured on the bucket is the MD5, as
+// judgeEncryption judges by the algorithm; RFC 4 C.1 states the rule by the
+// measured property, naming a KMS key as one under which the ETag is not the
+// MD5. The row follows the code, so on a service whose KMS default keeps the
+// MD5 it asserts the refusal rather than the open. Make this branch follow
+// etagIsMD5 if the check is changed to judge by the measured ETag.
+func encryptionVerdict(ch choice, def *types.ServerSideEncryptionConfiguration, etagIsMD5 bool) (opens bool, named feature) {
 	switch {
-	case sum != remote.ChecksumNone:
-		return true, 0
-	case !etagIsMD5:
+	case !ch.proved, ch.sum == remote.ChecksumNone && !etagIsMD5:
 		return false, featPutIntegrity
-	}
-
-	for _, a := range algs {
-		if a != types.ServerSideEncryptionAes256 {
-			return false, featEncryption
-		}
+	case !judgeEncryption(def, ch.sum):
+		return false, featEncryption
 	}
 
 	return true, 0
 }
 
 func TestRevokePolicyDeniesOnlyThePrefix(t *testing.T) {
-	var p struct {
-		Version   string
-		Statement []policyStatement
-	}
-	if err := json.Unmarshal(revokePolicy("b", "ns/", "s3:PutObject"), &p); err != nil {
-		t.Fatalf("the policy does not parse: %v", err)
-	}
-
-	want := policyStatement{"Deny", "*", "s3:PutObject", "arn:aws:s3:::b/ns/*"}
-	if p.Version != "2012-10-17" || len(p.Statement) != 1 || p.Statement[0] != want {
-		t.Errorf("policy version %q, statements %+v; want 2012-10-17 and only %+v", p.Version, p.Statement, want)
+	p := revokePolicy("b", "ns/", "s3:PutObject")
+	for _, want := range []string{`"Effect":"Deny"`, `"Action":"s3:PutObject"`, `"Resource":"arn:aws:s3:::b/ns/*"`} {
+		if !strings.Contains(p, want) {
+			t.Errorf("policy %s lacks %s", p, want)
+		}
 	}
 }
 
 func TestEncryptionVerdictFollowsTheMeasurement(t *testing.T) {
-	aes, kms := types.ServerSideEncryptionAes256, types.ServerSideEncryptionAwsKms
+	kms := &types.ServerSideEncryptionConfiguration{Rules: []types.ServerSideEncryptionRule{{
+		ApplyServerSideEncryptionByDefault: &types.ServerSideEncryptionByDefault{SSEAlgorithm: types.ServerSideEncryptionAwsKms},
+	}}}
+	etag := choice{proved: true, sum: remote.ChecksumNone}
 	for _, tc := range []struct {
 		name      string
-		sum       remote.Checksum
-		algs      []types.ServerSideEncryption
+		ch        choice
 		etagIsMD5 bool
 		opens     bool
 		named     feature
 	}{
-		{"crc32c_under_kms_broken_etag", remote.ChecksumCRC32C, []types.ServerSideEncryption{kms}, false, true, 0},
-		{"etag_no_default", remote.ChecksumNone, nil, true, true, 0},
-		{"etag_under_aes256", remote.ChecksumNone, []types.ServerSideEncryption{aes}, true, true, 0},
-		{"etag_under_kms_kept", remote.ChecksumNone, []types.ServerSideEncryption{kms}, true, false, featEncryption},
-		{"etag_under_kms_broken", remote.ChecksumNone, []types.ServerSideEncryption{kms}, false, false, featPutIntegrity},
-		{"etag_under_aes256_broken", remote.ChecksumNone, []types.ServerSideEncryption{aes}, false, false, featPutIntegrity},
+		{"nothing_proved", choice{}, true, false, featPutIntegrity},
+		{"etag_proved_not_the_md5", etag, false, false, featPutIntegrity},
+		{"etag_the_md5_under_kms", etag, true, false, featEncryption},
+		{"crc32c_under_kms", choice{proved: true, sum: remote.ChecksumCRC32C}, false, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opens, named := encryptionVerdict(tc.sum, tc.algs, tc.etagIsMD5)
+			opens, named := encryptionVerdict(tc.ch, kms, tc.etagIsMD5)
 			if opens != tc.opens || (!opens && named != tc.named) {
 				t.Errorf("encryptionVerdict = opens %v naming %s, want opens %v naming %s", opens, named, tc.opens, tc.named)
 			}

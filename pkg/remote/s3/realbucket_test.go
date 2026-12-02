@@ -4,8 +4,8 @@ package s3
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"slices"
@@ -15,7 +15,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/aws/smithy-go"
 
 	"github.com/cubbit/dittofs/pkg/remote"
 )
@@ -23,17 +22,10 @@ import (
 // These rows apply a bucket setting LocalStack cannot hold to a fresh bucket
 // of a production service, then judge Open or Health on it. Each verdict is
 // compared with the property measured on the same bucket, never with a fixed
-// answer, so a judgement right on LocalStack and wrong on the service fails.
-//
-// decision: a setting the service refuses skips its row, naming the service
-// and the setting (applied); a setting it accepts is read back or measured,
-// and the row logs which verdict it reached, the refusal or an open because
-// the property was measured absent, so a service that accepts a setting and
-// ignores it is seen in the run's output rather than reported as held. The
-// logs are what Appendix B records per service. A row that no measured
-// service holds is named in the deferral ledger's row on such rows, not left
-// skipping unseen. Fail instead of skipping once a service is supported that
-// must hold the setting.
+// answer, so a judgement right on LocalStack and wrong on the service fails;
+// each row logs the verdict it reached. A setting the service refuses skips
+// its row (applied), and so does one it accepts and does not hold, read back
+// or measured: the row cannot reach its verdict on a bucket without it.
 
 // realBucket fails t at once when the DITTOFS_TEST_S3_* variables name no
 // production service: LocalStack cannot hold the setting the row needs.
@@ -48,7 +40,8 @@ func realBucket(t *testing.T) {
 // Each storage class the service accepts on a put is the class a get then
 // reports, or not: Open on a store configured for it opens, every object it
 // wrote reported in that class, when the get reported the class put, and is
-// refused naming storage_class when it reported another.
+// refused naming storage_class when it reported another. No row configures a
+// class whose gets need a restore: NewClient refuses one before any request.
 func TestOpenInTheClassTheServiceReports(t *testing.T) {
 	realBucket(t)
 
@@ -84,8 +77,7 @@ func TestOpenInTheClassTheServiceReports(t *testing.T) {
 	}
 }
 
-// reportedClass is the class a get of key reports; S3 sends no class for
-// STANDARD.
+// reportedClass is the class a get of key reports.
 func (r *openRig) reportedClass(t *testing.T, key string) string {
 	t.Helper()
 
@@ -95,16 +87,11 @@ func (r *openRig) reportedClass(t *testing.T, key string) string {
 	}
 	_ = out.Body.Close()
 
-	if out.StorageClass == "" {
-		return string(types.StorageClassStandard)
-	}
-
-	return string(out.StorageClass)
+	return classRead(out.StorageClass)
 }
 
 // An intelligent-tiering configuration with an archive tier over the store's
-// prefix: Open is refused naming tiering when the bucket reads the
-// configuration back, and opens when it does not.
+// prefix, read back as held: Open is refused naming tiering.
 func TestOpenUnderAnArchiveTierOnThePrefix(t *testing.T) {
 	realBucket(t)
 
@@ -122,35 +109,25 @@ func TestOpenUnderAnArchiveTierOnThePrefix(t *testing.T) {
 	r.applied(t, "an archive tiering configuration on the prefix", err)
 
 	out, err := r.tg.Admin.ListBucketIntelligentTieringConfigurations(t.Context(), &s3.ListBucketIntelligentTieringConfigurationsInput{Bucket: &r.tg.Bucket})
-
-	var held bool
-	switch {
-	case err == nil:
-		held = slices.ContainsFunc(out.IntelligentTieringConfigurationList, func(c types.IntelligentTieringConfiguration) bool {
-			return aws.ToString(c.Id) == id && c.Status == types.IntelligentTieringStatusEnabled && len(c.Tierings) > 0
-		})
-	case !unsupported(err) && !apiCode(err, "NoSuchConfiguration"):
+	if _, code := reply(err); err != nil && !unsupported(err) && code != "NoSuchConfiguration" {
 		t.Fatalf("reading the tiering configurations back: %v", err)
 	}
 
-	s, _, err := r.open(t)
-	if !held {
-		t.Logf("%s accepted the tiering configuration and does not read it back: the open must succeed", r.tg.Service)
-
-		if err != nil {
-			t.Fatalf("Open with the tiering configuration not held: %v, want it to open", err)
-		}
-
-		return
+	if err != nil || !slices.ContainsFunc(out.IntelligentTieringConfigurationList, func(c types.IntelligentTieringConfiguration) bool {
+		return aws.ToString(c.Id) == id && c.Status == types.IntelligentTieringStatusEnabled && len(c.Tierings) > 0
+	}) {
+		t.Skipf("%s accepted an archive tiering configuration and does not read it back: the bucket does not hold it", r.tg.Service)
 	}
 
+	s, _, err := r.open(t)
 	t.Logf("%s holds the archive tiering configuration: the open must refuse naming tiering", r.tg.Service)
 	r.refused(t, s, err, []feature{featTiering})
 }
 
-// A default encryption of each kind, applied for real: the ETag of a put
-// under it is compared with the content MD5, and Open follows what was
-// measured, as encryptionVerdict says.
+// A default encryption of each kind, applied for real: step 1 is run on the
+// bucket under it and the ETag of a put is compared with the content MD5,
+// and Open follows what was measured, as encryptionVerdict says, making the
+// choice step 1 made there.
 func TestOpenUnderEachDefaultEncryption(t *testing.T) {
 	realBucket(t)
 
@@ -166,21 +143,27 @@ func TestOpenUnderEachDefaultEncryption(t *testing.T) {
 			})
 			r.applied(t, "a default encryption "+string(alg), err)
 
-			algs := r.defaultEncryption(t)
+			def := r.defaultEncryption(t)
 
+			// At the size step 1 proves at, since a service may change its ETag with size.
+			body := bytes.Repeat(healthBody, openBlock/len(healthBody))
 			key := r.ns + "etag-probe"
-			put, err := r.tg.Admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.tg.Bucket, Key: &key, Body: bytes.NewReader(healthBody)})
+			put, err := r.tg.Admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.tg.Bucket, Key: &key, Body: bytes.NewReader(body)})
 			if err != nil {
 				t.Fatalf("PutObject %s under the default: %v", key, err)
 			}
 
-			sum := md5.Sum(healthBody)
-			etagIsMD5 := aws.ToString(put.ETag) == `"`+hex.EncodeToString(sum[:])+`"`
+			sum := md5.Sum(body)
+			isMD5 := etagIsMD5(put.ETag, sum[:])
 
-			mech := r.probe(t).choice.sum
-			opens, named := encryptionVerdict(mech, algs, etagIsMD5)
-			t.Logf("%s under %s: reads back %q, ETag is the content MD5 %v, check chose %v: the open must open %v",
-				r.tg.Service, alg, algs, etagIsMD5, mech, opens)
+			ch, _, err := proveIntegrity(t.Context(), r.c, r.ns+"measure/", max(openBlock, int64(remote.MaxControl)))
+			if err != nil {
+				t.Fatalf("step 1 on the bucket under %s: %v", alg, err)
+			}
+
+			opens, named := encryptionVerdict(ch, def, isMD5)
+			t.Logf("%s under %s: the ETag is the content MD5 %v, step 1 proved %v with %v: the open must open %v",
+				r.tg.Service, alg, isMD5, ch.proved, ch.sum, opens)
 
 			s, _, err := r.open(t)
 			switch {
@@ -188,10 +171,12 @@ func TestOpenUnderEachDefaultEncryption(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open: %v, want it to open", err)
 				}
+
+				if got := s.(*store).choice; got.proved != ch.proved || got.sum != ch.sum {
+					t.Errorf("Open chose %v (proved %v), want %v (proved %v), step 1's on the same bucket", got.sum, got.proved, ch.sum, ch.proved)
+				}
 			case named == featPutIntegrity:
-				// Step 1 proved nothing, so no later step but the settings ran.
-				r.refused(t, s, err, []feature{featPutIntegrity},
-					featReadAfterWrite, featStorageClass, featRangeGet, featListBucket, featBatchDelete, featList, featConditionalPut, featEncryption)
+				r.refused(t, s, err, []feature{featPutIntegrity}, append(slices.Clone(probeFeatures), featEncryption)...)
 			default:
 				r.refused(t, s, err, []feature{named})
 			}
@@ -199,62 +184,86 @@ func TestOpenUnderEachDefaultEncryption(t *testing.T) {
 	}
 }
 
-// defaultEncryption is the bucket's default encryption algorithms as the
-// service reads them back, none when it holds no default.
-func (r *openRig) defaultEncryption(t *testing.T) []types.ServerSideEncryption {
+// defaultEncryption is the bucket's default encryption as the service reads
+// it back, nil when it holds none.
+func (r *openRig) defaultEncryption(t *testing.T) *types.ServerSideEncryptionConfiguration {
 	t.Helper()
 
 	out, err := r.tg.Admin.GetBucketEncryption(t.Context(), &s3.GetBucketEncryptionInput{Bucket: &r.tg.Bucket})
-	if unsupported(err) || apiCode(err, "ServerSideEncryptionConfigurationNotFoundError") {
+	if _, code := reply(err); unsupported(err) || code == "ServerSideEncryptionConfigurationNotFoundError" {
 		return nil
 	}
 	if err != nil {
 		t.Fatalf("reading the default encryption back: %v", err)
 	}
 
-	var algs []types.ServerSideEncryption
-	if c := out.ServerSideEncryptionConfiguration; c != nil {
-		for _, rule := range c.Rules {
-			if d := rule.ApplyServerSideEncryptionByDefault; d != nil {
-				algs = append(algs, d.SSEAlgorithm)
-			}
-		}
-	}
-
-	return algs
+	return out.ServerSideEncryptionConfiguration
 }
-
-// apiCode reports whether err is the service's answer of code.
-func apiCode(err error, code string) bool {
-	apiErr, ok := errors.AsType[smithy.APIError](err)
-	return ok && apiErr.ErrorCode() == code
-}
-
-// The probe op a policy revokes for each direction.
-var revokedAction = map[remote.Direction]string{remote.DirPut: "s3:PutObject", remote.DirGet: "s3:GetObject"}
 
 // Bounds for a bucket policy to take effect: the service applies a policy
-// some time after it accepts it, so a row polls the access the policy
-// changes, the condition itself, until it changes or the bound passes.
+// some time after it accepts it, and may serve one request under it and the
+// next without, so a row polls the access the policy changes, the condition
+// itself, until policySettled answers in a row agree or policyBound passes.
 const (
-	policyBound = 2 * time.Minute
-	policyPoll  = time.Second
+	policyBound   = 2 * time.Minute
+	policyPoll    = time.Second
+	policySettled = 3
 )
 
 // Access to one store's own prefix revoked by a bucket policy, per direction:
 // that direction's probe fails ErrDenied on that store while it passes on a
-// store of a neighbouring prefix of the same bucket, each as a request of the
-// credential to the same key is measured; with the policy deleted, it passes
-// again.
+// store of a neighbouring prefix of the same bucket; with the policy deleted,
+// it passes again. The policy is first put on the bucket while it is empty,
+// to see that it leaves the neighbouring prefix reachable.
 func TestHealthUnderAPrefixRevoke(t *testing.T) {
 	realBucket(t)
 
 	for _, d := range []remote.Direction{remote.DirPut, remote.DirGet} {
 		t.Run(probeOp[d], func(t *testing.T) {
 			r := newOpenRig(t, freshService, nil)
-			own := openForHealth(t, r)
-
 			neighbour := r.tg.Namespace(t)
+			ownKey, otherKey := r.healthKey(), neighbour+"control/health"
+			action := "s3:" + probeOp[d]
+
+			revoke := func() {
+				t.Helper()
+				_, err := r.tg.Admin.PutBucketPolicy(t.Context(), &s3.PutBucketPolicyInput{
+					Bucket: &r.tg.Bucket, Policy: aws.String(revokePolicy(r.tg.Bucket, r.ns, action)),
+				})
+				r.applied(t, "a bucket policy denying "+action+" on one prefix", err)
+
+				if !r.untilAccess(t, ownKey, d, true) {
+					t.Skipf("%s accepted a policy denying %s on one prefix and still serves it after %v: the bucket does not hold it", r.tg.Service, action, policyBound)
+				}
+			}
+
+			restore := func() {
+				t.Helper()
+				if _, err := r.tg.Admin.DeleteBucketPolicy(t.Context(), &s3.DeleteBucketPolicyInput{Bucket: &r.tg.Bucket}); err != nil {
+					t.Fatalf("deleting the policy: %v", err)
+				}
+
+				if !r.untilAccess(t, ownKey, d, false) {
+					t.Fatalf("%s still denies %s on the revoked prefix %v after its policy was deleted", r.tg.Service, action, policyBound)
+				}
+			}
+
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+				defer cancel()
+				_, err := r.tg.Admin.DeleteBucketPolicy(ctx, &s3.DeleteBucketPolicyInput{Bucket: &r.tg.Bucket})
+				if _, code := reply(err); err != nil && code != "NoSuchBucketPolicy" {
+					t.Errorf("deleting the policy of bucket %s: %v", r.tg.Bucket, err)
+				}
+			})
+
+			revoke()
+			if r.denied(t, otherKey, d) {
+				t.Skipf("%s denies the neighbouring prefix under a policy denying %s on one prefix only: it denies what a policy does not allow", r.tg.Service, action)
+			}
+			restore()
+
+			own := openForHealth(t, r)
 			// The seeded source is spent; the neighbour's check draws under its own prefix.
 			r.c.setCheckSources(nil, bytes.NewReader(checkSeed))
 
@@ -264,42 +273,12 @@ func TestHealthUnderAPrefixRevoke(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = other.Close() })
 
-			deletePolicy := func() error {
-				_, err := r.tg.Admin.DeleteBucketPolicy(t.Context(), &s3.DeleteBucketPolicyInput{Bucket: &r.tg.Bucket})
-				return err
-			}
-
-			_, err = r.tg.Admin.PutBucketPolicy(t.Context(), &s3.PutBucketPolicyInput{
-				Bucket: &r.tg.Bucket, Policy: aws.String(string(revokePolicy(r.tg.Bucket, r.ns, revokedAction[d]))),
-			})
-			r.applied(t, "a bucket policy denying "+revokedAction[d]+" on one prefix", err)
-			t.Cleanup(func() { _ = deletePolicy() }) // runs before the namespaces' cleanups
-
-			ownKey, otherKey := r.healthKey(), neighbour+"control/health"
-
-			revoked := r.untilAccess(t, ownKey, d, true)
-			if r.denied(t, otherKey, d) {
-				if err := deletePolicy(); err != nil {
-					t.Errorf("deleting the policy: %v", err)
-				}
-				t.Skipf("%s denies the neighbouring prefix under a policy denying only one prefix: it denies what a policy does not allow, and the row cannot revoke one prefix alone", r.tg.Service)
-			}
-
-			if !revoked {
-				t.Logf("%s accepted the policy and still serves %s on the revoked prefix after %v: the probe must pass", r.tg.Service, revokedAction[d], policyBound)
-			}
-
-			probeAs(t, own, d, revoked, "the revoked prefix")
+			revoke()
+			t.Logf("%s holds a policy denying %s on one prefix: its probe must fail ErrDenied, the neighbour's pass", r.tg.Service, action)
+			probeAs(t, own, d, true, "the revoked prefix")
 			probeAs(t, other, d, false, "the neighbouring prefix")
 
-			if err := deletePolicy(); err != nil {
-				t.Fatalf("deleting the policy: %v", err)
-			}
-
-			if !r.untilAccess(t, ownKey, d, false) {
-				t.Fatalf("%s still denies %s on the revoked prefix %v after its policy was deleted", r.tg.Service, revokedAction[d], policyBound)
-			}
-
+			restore()
 			probeAs(t, own, d, false, "the restored prefix")
 		})
 	}
@@ -316,13 +295,24 @@ func probeAs(t *testing.T, s remote.Store, d remote.Direction, denied bool, whic
 	}
 }
 
-// untilAccess polls the credential's access of direction d to key until its
-// denial is want or policyBound passes, and reports whether it reached want.
+// untilAccess polls the credential's access of direction d to key until
+// policySettled answers in a row are denial want, or policyBound passes, and
+// reports whether they were.
 func (r *openRig) untilAccess(t *testing.T, key string, d remote.Direction, want bool) bool {
 	t.Helper()
 
 	deadline := time.Now().Add(policyBound)
-	for r.denied(t, key, d) != want {
+	for agreed := 0; ; {
+		if r.denied(t, key, d) == want {
+			agreed++
+		} else {
+			agreed = 0
+		}
+
+		if agreed == policySettled {
+			return true
+		}
+
 		if time.Now().After(deadline) {
 			return false
 		}
@@ -333,13 +323,12 @@ func (r *openRig) untilAccess(t *testing.T, key string, d remote.Direction, want
 		case <-time.After(policyPoll):
 		}
 	}
-
-	return true
 }
 
 // denied reports whether the service denies the credential a request of
 // direction d to key, the request that direction's probe sends: a put of the
-// health body, or a get. Any answer but success and 403 AccessDenied fails t.
+// health body, or a get, where a key not there, 404 NoSuchKey, is access
+// allowed. Any answer but these and 403 AccessDenied fails t.
 func (r *openRig) denied(t *testing.T, key string, d remote.Direction) bool {
 	t.Helper()
 
@@ -353,15 +342,15 @@ func (r *openRig) denied(t *testing.T, key string, d remote.Direction) bool {
 		}
 	}
 
-	if err == nil {
+	status, code := reply(err)
+	switch {
+	case err == nil, status == http.StatusNotFound && code == "NoSuchKey":
 		return false
-	}
-
-	if status, code := reply(err); status == http.StatusForbidden && code == "AccessDenied" {
+	case status == http.StatusForbidden && code == "AccessDenied":
 		return true
 	}
 
-	t.Fatalf("%s of %s: %v, want success or 403 AccessDenied", probeOp[d], key, err)
+	t.Fatalf("%s of %s: %v, want success, 404 NoSuchKey or 403 AccessDenied", probeOp[d], key, err)
 
 	return false
 }

@@ -299,8 +299,10 @@ func kms(t *testing.T, r *openRig) {
 // on a bucket that does not hold its setting, and passing it would claim a
 // verdict nobody reached. The same row runs on LocalStack, which holds every
 // setting these rows apply, so the row still runs in a tier. Any other
-// error, a throttle, a 5xx or a denial, fails it. Withdraw it if a service is
-// found to accept a setting and ignore it, which this skip does not see.
+// error, a throttle, a 5xx or a denial, fails it. This skip does not see a
+// service that accepts a setting and ignores it: the rows that need a
+// production service read their setting back or measure it, and skip when the
+// bucket does not hold it.
 func (r *openRig) applied(t *testing.T, what string, err error) {
 	t.Helper()
 
@@ -404,7 +406,9 @@ func TestOpenJudgesEachBucketSetting(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// target is the row's: a bucket of its own on the service, but for a
-		// verdict that follows the mechanism LocalStack's check chooses
+		// verdict that follows the mechanism LocalStack's check chooses, and
+		// the archive tier, whose row on a production service reads it back
+		// first
 		target  targetOf
 		set     []func(*testing.T, *openRig)
 		missing []feature
@@ -415,7 +419,7 @@ func TestOpenJudgesEachBucketSetting(t *testing.T) {
 		}, []feature{featVersioning}},
 		{"expiring_on_the_prefix", freshService, []func(*testing.T, *openRig){lifecycle(expiringOn)}, []feature{featLifecycle}},
 		{"transition_on_every_key", freshService, []func(*testing.T, *openRig){lifecycle(transition)}, []feature{featLifecycle}},
-		{"archive_tiering", freshService, []func(*testing.T, *openRig){tiering}, []feature{featTiering}},
+		{"archive_tiering", s3fault.Emulator, []func(*testing.T, *openRig){tiering}, []feature{featTiering}},
 		{"versioning_and_expiring", freshService, []func(*testing.T, *openRig){
 			versioning(types.BucketVersioningStatusEnabled), lifecycle(expiringOn),
 		}, []feature{featVersioning, featLifecycle}},
@@ -621,8 +625,7 @@ func TestOpenWithNothingProved(t *testing.T) {
 	r.tr.Inject(s3fault.Rule{Op: "GetBucketEncryption"}, s3fault.Answer(403, "AccessDenied", nil))
 
 	s, _, err := r.open(t)
-	r.refused(t, s, err, []feature{featPutIntegrity, featEncryption},
-		featReadAfterWrite, featStorageClass, featRangeGet, featListBucket, featBatchDelete, featList, featConditionalPut)
+	r.refused(t, s, err, []feature{featPutIntegrity, featEncryption}, probeFeatures...)
 	r.leftUnderCheck(t)
 }
 
