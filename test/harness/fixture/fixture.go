@@ -70,7 +70,7 @@ type Server struct {
 	cmd     *exec.Cmd // dfs start, while it runs
 	exited  chan struct{}
 	err     error // what cmd's Wait returned, once exited is closed
-	logErr  error // the first write to dfs.log that failed, once exited is closed
+	logErr  error // the first write to dfs.log that failed in any run, once exited is closed
 	killed  bool  // Kill ended cmd, which Restart may replace
 	api     string
 	client  *client.Client

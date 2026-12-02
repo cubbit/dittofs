@@ -276,7 +276,13 @@ func (s *Server) run(ctx context.Context) error {
 // since this runs beside the caller, whose writer it must not share.
 func (s *Server) copyLog(pipe io.Reader, addr chan<- string) error {
 	r, d := bufio.NewReader(pipe), &drain{w: s.log}
-	defer func() { s.logErr = d.err }()
+	// The first failure is kept across a restart, so a later run that
+	// writes cleanly does not hide it.
+	defer func() {
+		if s.logErr == nil {
+			s.logErr = d.err
+		}
+	}()
 	for {
 		line, err := r.ReadString('\n')
 		_, _ = io.WriteString(d, line)
