@@ -1705,8 +1705,9 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   a second call either. Calls in the
   `Principals` area are outside the one-call rule only where a request needs
   them: `SignIn` in a request that sets up a session (SMB's `SESSION_SETUP`),
-  and `Find` in a request that carries a SID, a principal's name, or a
-  security descriptor or ACL that names one. So are the client-record calls
+  and `Find` in a request that carries a SID, a principal's name, a
+  credential's claimed uid, or a security descriptor or ACL that names one.
+  So are the client-record calls
   of a request that sets up a session, SMB's `SESSION_SETUP` and NFSv4.1's
   `CREATE_SESSION` (`Connect`, `AddSession`, SMB's
   `Disconnect` a `PreviousSessionId` runs as the session registry's cleanup,
