@@ -246,12 +246,12 @@ that subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R45 | NLM's table answers RFC 21 §11.5's NLM cells: `ErrDelay` and `DelayResources`, `ErrGrace` and `NoReclaim` `NLM4_DENIED_GRACE_PERIOD`; `ErrBlocked` `NLM4_BLOCKED`; the share's `ErrStale` `NLM4_STALE_FH`; `NoGrace`, `ReclaimConflict`, `ErrLocked` and `SHARE`'s `ErrShareViolation` `NLM4_DENIED`; `ErrLogonFailure` `SYSTEM_ERR` | MUST | RFC 21 §11.5 | T11.1 |
+| R45 | NLM's table answers RFC 21 §11.5's NLM cells: `ErrDelay` and `DelayResources`, `ErrGrace` and `NoReclaim` `NLM4_DENIED_GRACE_PERIOD`, but `SHARE`'s `DelayResources`, a host past its bound on opens, `NLM4_DENIED_NOLOCKS`; `ErrBlocked` `NLM4_BLOCKED`; the share's `ErrStale` `NLM4_STALE_FH`; `NoGrace`, `ReclaimConflict`, `ErrLocked` and `SHARE`'s `ErrShareViolation` `NLM4_DENIED`; `ErrLogonFailure` `SYSTEM_ERR` | MUST | RFC 21 §11.5 | T11.1 |
 | R46 | Every neutral error in `vfs.Errors()` maps to one status in NLM's table, the rows RFC 21 §11.5 gives no NLM cell included | MUST | RFC 21 §11.6, §12 (N26); RFC 20 §4.5 | T11.1 |
 | R47 | Every NLM → neutral translation is total and pure: each wire value maps to one neutral value or a named refusal, never a default | invariant | RFC 21 §11, §12 (N26) | T11.1 |
 | R48 | Golden files for NLM's `svid` and `oh` table and for NLM's §11.5 rows assert NLM → neutral → NLM gives the golden neutral value and back the golden wire value | test row | RFC 21 §11.6 ("§11.1–§11.5 golden vectors") | T11.1 |
 | R49 | The translation of an NLM lock request into a `LockReq` is fuzzed, seeded with truncated and corrupt requests: no panic, and a valid request or a refusal | test row | RFC 21 §11.6 ("§11.4 decoders fuzzed") | T11.1 |
-| R50 | While draining, NLM's `UNLOCK` and `CANCEL` run as releases and every other NLM procedure is refused with the drain's error, `ErrDraining`, which NLM answers with no reply | MUST | RFC 21 §11.5 ("What runs while draining", `ErrDraining`) | T11.3, T11.4, T11.5 |
+| R50 | While draining, NLM's `UNLOCK`, `CANCEL` and `UNSHARE` run as releases and every other NLM procedure is refused with the drain's error, `ErrDraining`, which NLM answers with no reply | MUST | RFC 21 §11.5 ("What runs while draining", `ErrDraining`) | T11.3, T11.4, T11.5, T11.6 |
 | R58 | A retransmitted or duplicated NLM request, which no duplicate-request cache answers, runs again and leaves the state one delivery leaves: a repeated blocking `LOCK` keeps its one waiter and its place, so the host is sent one `NLMPROC4_GRANTED` | invariant | RFC 21 §11.2 (the cache is NFSv3's and NFSv4.0's), §6.1; RFC 14 §2.10 (a repeat keeps the waiter's place) | T11.4, T11.10 |
 
 **RFC 21 §13's rows, and RFC 19's**
@@ -309,8 +309,9 @@ that subtasks and tests can cite them.
   carries the state, and `Connect` with another `Boot` is a reboot (R19), so `TEST`, `UNLOCK`,
   `CANCEL`, `SHARE` and `UNSHARE` cannot `Connect` with a guessed one. Each `Connect` the adapter
   makes records the host's `Name` with the `ClientID` and state it got, in memory; a call naming no
-  state looks the host up there and connects afresh on `StaleClient` (R21). The table is not the
-  record: a miss is any host this adapter has not connected since it started, which includes a host
+  state looks the host up there and connects afresh on `StaleClient` (R21), but a `SHARE` connects
+  every time, under state 0 (RFC 21 §6.2), and replaces the entry when it finds another client. The
+  table is not the record: a miss is any host this adapter has not connected since it started, which includes a host
   whose locks the service kept across an adapter stop and start or a `Reconfigure`, so a miss never
   runs with a zero `Client` (an `UNLOCK` would find nothing, be answered `NLM4_GRANTED` and leave
   the lock held). Every miss connects under state 0, which a live host never sends, but only a
@@ -328,13 +329,13 @@ that subtasks and tests can cite them.
   `TEST` writes nothing.
   Records are therefore made only by a lock or a share reservation, which a released lock's
   `dropIdle` then ends, never by a call that leaves nothing held: an NLM record has no
-  lease and `Connect` skips `Propose`'s per-source caps, so one made by a `TEST` would stay for good.
-  A lock still makes one record per (source address, `caller_name`), so one host locking under many
-  names grows durable, lease-less records that only a notice or `FREE_ALL` for that exact name
-  ends; a `decision:` marker at `hosts.go`'s `Connect` names that growth as the ceiling, which D18's
-  forged sources multiply over UDP, overturned if record counts are seen growing so, then by
-  `Connect` applying `Propose`'s per-source caps to a client whose `Recovery` is notice, answered
-  `NLM4_DENIED_NOLOCKS` (an RFC 14 change). Linux sends one `caller_name` per host (from memory).
+  lease and no proposal, so one made by a `TEST` would stay for good.
+  A lock makes one record per (source address, `caller_name`), so open state's `Connect` counts
+  the records of clients whose `Recovery` is notice per source address, an IPv6 /64 as one, and
+  refuses one that would create the 65th `DelayResources`, which NLM answers
+  `NLM4_DENIED_GRACE_PERIOD` (`pkg/openstate/clients.go`'s `maxNoticePerSource`). The host table
+  holds as many entries per source and drops one of a full source for a new one, as it is a cache
+  of the name's ID (`hosts.go`'s `maxHostsPerSource`). Linux sends one `caller_name` per host (from memory).
   On `feat/storage-v2` only `CancelLock`, `WaitAnswered`, `Unlock` and `ReleaseLockOwner` run
   `dropIdle`, and `Close` does not, so a host that sends `SHARE` then `UNSHARE`, or whose first `LOCK`
   is refused, would keep a durable record with no lease: T11.12 has the service run `dropIdle` after a
@@ -424,19 +425,22 @@ that subtasks and tests can cite them.
   miss.** The open's owner is the host's client with the `oh` as its `Name`: `nlm4_share` carries
   no `svid` (RFC 1813's NLM appendix, from memory), so unlike D3's lock owner the name is the `oh`
   alone, under the same 1,024-byte cap, and two `oh`s on one file are two opens, each with its own
-  deny mode; RFC 21's "anonymous-owner" reads as an open that names no NFSv4 open-owner.
+  deny mode. An empty `oh` is refused `NLM4_FAILED`, under a `decision:` marker: the service finds
+  no open again by an owner with an empty `Name`, so a repeated `SHARE` and an `UNSHARE` could never
+  meet it; overturned if a client is seen sending one; RFC 21's "anonymous-owner" reads as an open that names no NFSv4 open-owner.
   `UNSHARE` names the handle and `oh`, not the open, so `SHARE` keeps the `StateRef` `Open`
   returned under (`ClientID`, handle, `oh`), dropped by `UNSHARE` and by the `Revoked` that ends the
   client, never by a notice that keeps it (D19). The table is lost with an adapter stop and start or a
   `Reconfigure` while the service keeps the open, which has no lease, so an `UNSHARE` that misses it
   reaches the open through the service: its client found as D5's misses are (`Existing`), it makes
-  an `Open` of the same owner on the handle with the `UNSHARE`'s own mode and access, which RFC 14
-  answers with the one open that owner holds on the file (`pkg/openstate/opens.go`: "its second open
-  of it upgrades the first"), and `Close`s it. A client with no record is answered `NLM4_GRANTED`
-  with no call; an `Open` refused, by another's deny mode, holds nothing to close and is answered
-  `NLM4_GRANTED` too. A `decision:` marker at the miss: when the owner holds no open there, the
-  `Open` makes one for the instant before its `Close`, which may recall a delegation it conflicts
-  with; overturned if such recalls are seen, then by an RFC 14 lookup of an owner's open by file. A
+  an `Open` of the same owner on the handle asking no access and denying nothing, which no deny mode
+  refuses and which recalls nothing, and which RFC 14 answers with the one open that owner holds on
+  the file (`pkg/openstate/opens.go`: "its second open of it upgrades the first"), and `Close`s it.
+  The table's entry goes only once its `Close` succeeds, so a resend finds it again. A client with
+  no record is answered `NLM4_GRANTED` with no call past the lookup. A `decision:` marker at the
+  miss: when the owner holds no open there, the `Open` makes one for the instant before its `Close`;
+  overturned if an open asking nothing is ever judged against deny modes or grants, then by an RFC 14
+  lookup of an owner's open by file. A
   `ponytail:` marker: the table per node; upgrade when a host can reach another node with its opens
   kept (the cluster stage). Prior art: none found.
 - **D11. `SM_NOTIFY` is resent until the host's monitor answers, by its own workers.** A `Revoked`
@@ -557,9 +561,10 @@ that subtasks and tests can cite them.
   end the old record. A `decision:` marker at the row names both cases, overturned if a client is
   seen sending `FREE_ALL` with an unchanged state to free its current locks, or a stale notice is seen
   ending a live host's locks, then by comparing as newer within a window.
-- **D20. `UNLOCK_MSG` and `CANCEL_MSG` run as releases while draining.** RFC 21 §11.5 names NLM's
-  `UNLOCK` and `CANCEL`; their asynchronous forms are the same releases, so they run too, and every
-  other procedure is refused with no reply (R50). The sentence joins batch two's RFC 21 pull request
+- **D20. `UNLOCK_MSG` and `CANCEL_MSG` run as releases while draining, and so does `UNSHARE`.**
+  RFC 21 §11.5 names NLM's `UNLOCK` and `CANCEL`; their asynchronous forms are the same releases, so
+  they run too, as does `UNSHARE`, which only closes the open a `SHARE` took, and every other
+  procedure is refused with no reply (R50). The sentence joins batch two's RFC 21 pull request
   with Q3's cells.
 - **D21. Only `NLM4_DENIED` refuses a grant.** A refusal hands the lock to the next waiter, so a
   status that means "not now", `NLM4_DENIED_GRACE_PERIOD` from a host in its own grace,
@@ -965,6 +970,12 @@ pkg/openstate/clients.go         T11.12 an NLM record's zero Boot and its first 
     lifts the deny mode its `SHARE` took before.
   - An `SM_NOTIFY` under the record's own state, which keeps it, then an `UNSHARE`, lifts the deny
     mode through D10's entry.
+  - A host's opens are bounded by `pkg/openstate`, 256 for a client whose `Recovery` is notice, as
+    its opens have no lease: a `SHARE` past the bound is `NLM4_DENIED_NOLOCKS` and leaves no open,
+    and an `UNSHARE` makes room.
+  - An unknown host's first `SHARE` refused before open state, for a stale handle or for its
+    rights, leaves no record: `internal/vfs`'s `Open` runs `openstate`'s `Clients.Idle` on any
+    refusal.
 - **Tests:** through `nfsharness` on `memory.New`, with an SMB-protocol `Call` opening the file
   directly on the service: the deny in both directions (catches a deny mode held for NLM only, R41);
   `SHARE` then `LOCK` then the SMB open (catches the state-0 client replaced by the `LOCK`, D5);

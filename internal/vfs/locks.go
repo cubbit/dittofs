@@ -32,7 +32,9 @@ import (
 // names, or with r.StateOwner for the owner of the lock state ref names, and
 // answers the lock state's reference. A conflict is ErrLocked
 // naming the holder; a single range asked to wait by callback is recorded
-// and answered ErrBlocked.
+// and answered ErrBlocked. A lock refused before it reaches open state, at
+// admission or reading the file, drops the record of a client whose record
+// goes once it holds nothing, an NLM host's, if it holds nothing.
 func (fs *Filesystem) Lock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, r vfs.LockReq) (vfs.StateRef, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -41,7 +43,11 @@ func (fs *Filesystem) Lock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, r v
 	defer done()
 	a, key, unlock, release, err := fs.lockable(ctx, c, ref, vfs.OpLock)
 	if err != nil {
-		return vfs.StateRef{}, fs.owed(ctx, c, nil, ref, vfs.LockOwner{}, r.Seqs, err)
+		err = fs.owed(ctx, c, nil, ref, vfs.LockOwner{}, r.Seqs, err)
+		if c.Client != 0 {
+			fs.clients.Idle(ctx, c.Client) // a notice client's first lock refused here leaves no record, as one open state refuses
+		}
+		return vfs.StateRef{}, err
 	}
 	defer release()
 	defer unlock()

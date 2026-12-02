@@ -1,0 +1,22 @@
+# A UNSHARE call to NLM version 4 under AUTH_NONE, written by hand from RFC 1813
+# section 6.2 (NLMPROC4_UNSHARE is procedure 21, its argument nlm4_shareargs) and
+# X/Open XNFS's nlm_shareargs, since the knfsd captures hold no share
+# reservation: xid, CALL, RPC version 2, the program NLM, version 4, procedure
+# UNSHARE, an empty AUTH_NONE credential and verifier, then the cookie, "ck01",
+# the nlm4_share, the host's name "host1", a four-byte file handle, the owner
+# handle "oh1", deny write and read access, and reclaim false.
+00000058  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186b5  # program NLM
+00000004  # version 4
+00000015  # procedure UNSHARE
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000004 636b3031  # cookie: "ck01"
+00000005 686f7374 31000000  # caller_name: "host1"
+00000004 01020304  # fh
+00000003 6f683100  # oh: "oh1"
+00000002  # mode: fsm_DW
+00000001  # access: fsa_R
+00000000  # reclaim: false

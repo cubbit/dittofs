@@ -26,7 +26,7 @@ func (h *Handlers) cancel(ctx context.Context, r *core.Request, a nlm4CancArgs) 
 	if err != nil {
 		return void{}, err
 	}
-	return void{}, h.asHost(ctx, r, a.Lock.CallerName, nil, func(cl vfs.ClientID) error {
+	return void{}, h.asHost(ctx, r, a.Lock.CallerName, nil, false, func(cl vfs.ClientID) error {
 		o.Client = cl
 		granted, err := h.VFS.CancelLock(ctx, r.Call, vfs.Anonymous(a.Lock.FH), o, rng)
 		if err == nil && !granted {

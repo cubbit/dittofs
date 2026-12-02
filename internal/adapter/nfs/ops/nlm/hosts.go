@@ -16,16 +16,18 @@ import (
 // Handlers is what NLM's handlers share: the service every procedure calls,
 // the constructor of the callbacks value Connect registers for a host (RFC 20
 // section 3.3), the client a grant is sent through, the queue a *_RES waits
-// on for a worker to send it through that client (msg.go), the node's host table
-// (hosts.go) and its waiting-request table (waiting.go).
+// on for a worker to send it through that client (msg.go), the node's host
+// table (hosts.go), its waiting-request table (waiting.go) and its share table
+// (share.go).
 type Handlers struct {
 	VFS       vfs.Service
 	Callbacks func(vfs.ClientID, vfs.Protocol) vfs.Callbacks
 	RPC       *rpcclient.Client
 	Results   *rpcclient.Queue
 
-	hosts hosts
-	waits waits
+	hosts  hosts
+	shares shares
+	waits  waits
 }
 
 // recoverNotice is the recovery kind of an NLM host: its loss of state is
@@ -38,22 +40,29 @@ const recoverNotice vfs.RecoveryKind = 4
 
 // hosts is the node's host table: each NLM host's client Name, its source
 // address and caller_name (protocol.NLMHostName), with the ClientID and NSM state
-// its last Connect here got. Only LOCK carries a state, so TEST and UNLOCK
-// find their client here. It is a cache of the name's current ID, never of
-// the record: a call passes the ID, which the service refuses StaleClient
-// once stale, and the handler then connects the host afresh.
+// its last Connect here got, held per source. Only LOCK carries a state, so
+// TEST, UNLOCK, CANCEL and UNSHARE find their client here; SHARE connects
+// every time (RFC 21 section 6.2). It is a cache of the name's current ID,
+// never of the record: a call passes the ID, which the service refuses
+// StaleClient once stale, and the handler then connects the host afresh; a
+// call missing here finds the record through the service. So a source holding
+// maxHostsPerSource entries drops one of them for a new one.
 //
-// ponytail: one entry per host connected, dropped only by the host's own
-// FREE_ALL under another state, or by a call that finds the host has no
-// record, and replaced by its next LOCK, so an entry whose client the
-// service ended otherwise stays until the host's next call meets
-// StaleClient, and an idle host's entry lasts as long as the adapter. Drop
-// entries on the Revoked that ends their client, and bound the table, if host
-// churn shows.
+// ponytail: an entry is dropped only by the host's own FREE_ALL under another
+// state, by a call that finds the host has no record, or to make room in its
+// source, and replaced by its next LOCK or by a SHARE that finds another
+// client, so an entry whose client the service ended otherwise stays until
+// the host's next call meets StaleClient. Drop entries on the Revoked that
+// ends their client if idle hosts' entries show in a profile.
 type hosts struct {
 	mu sync.Mutex
-	m  map[string]hostEntry
+	m  map[netip.Prefix]map[string]hostEntry
 }
+
+// maxHostsPerSource is the most entries the table holds from one source,
+// the open state's own count of NLM records from one source, so the table
+// holds no more hosts than open state can.
+const maxHostsPerSource = 64
 
 // hostEntry is a host's ClientID and the NSM state it was connected under.
 type hostEntry struct {
@@ -61,47 +70,92 @@ type hostEntry struct {
 	state uint32
 }
 
-func (t *hosts) get(name []byte) (hostEntry, bool) {
+// sourceOf is the source an address's entries are held under, as open state
+// counts records: an IPv6 /64 is one, since one host holds a whole prefix.
+func sourceOf(a netip.Addr) netip.Prefix {
+	a = a.Unmap()
+	bits := 32
+	if a.Is6() {
+		bits = 64
+	}
+	p, _ := a.Prefix(bits)
+	return p
+}
+
+func (t *hosts) get(src netip.Addr, name []byte) (hostEntry, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	e, ok := t.m[string(name)]
+	e, ok := t.m[sourceOf(src)][string(name)]
 	return e, ok
 }
 
-func (t *hosts) put(name []byte, e hostEntry) {
+// put makes e name's entry under src's source, except that a state-0
+// Connect, which finds the record whatever state it holds, keeps the state of
+// an entry naming the same client, so a later FREE_ALL under that state still
+// keeps the entry.
+func (t *hosts) put(src netip.Addr, name []byte, e hostEntry) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.m == nil {
-		t.m = map[string]hostEntry{}
+		t.m = map[netip.Prefix]map[string]hostEntry{}
 	}
-	t.m[string(name)] = e
+	p := sourceOf(src)
+	names := t.m[p]
+	if names == nil {
+		names = map[string]hostEntry{}
+		t.m[p] = names
+	}
+	old, ok := names[string(name)]
+	if ok && e.state == 0 && old.id == e.id {
+		return
+	}
+	if !ok && len(names) >= maxHostsPerSource {
+		for k := range names {
+			delete(names, k) // any one: its host's next call finds its record through the service
+			break
+		}
+	}
+	names[string(name)] = e
 }
 
-func (t *hosts) drop(name []byte) {
+func (t *hosts) drop(src netip.Addr, name []byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.m, string(name))
+	t.dropLocked(sourceOf(src), name)
 }
 
 // dropIf drops name's entry when it was connected under a state other than
 // state, judged under the table's lock: a notice under the state the entry
 // holds ended nothing, so the entry still names the host's live client.
-func (t *hosts) dropIf(name []byte, state uint32) {
+func (t *hosts) dropIf(src netip.Addr, name []byte, state uint32) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if e, ok := t.m[string(name)]; ok && e.state != state {
-		delete(t.m, string(name))
+	p := sourceOf(src)
+	if e, ok := t.m[p][string(name)]; ok && e.state != state {
+		t.dropLocked(p, name)
+	}
+}
+
+// dropLocked drops name's entry, and its source's map once empty; the caller
+// holds mu.
+func (t *hosts) dropLocked(p netip.Prefix, name []byte) {
+	delete(t.m[p], string(name))
+	if len(t.m[p]) == 0 {
+		delete(t.m, p)
 	}
 }
 
 // asHost runs call, one service call, as the host caller names from the
 // request's source address, with r.Call.Client set to the host's client: a
 // LOCK, whose state is given, connects the host under it first; any other
-// call finds its client in the host table, or through the service. A call
-// refused StaleClient connects the host afresh and runs once more; a
-// StaleClient met again is answered NLM4_DENIED_GRACE_PERIOD, never
-// NLM4_DENIED (RFC 21 section 6.1). A host with no record here runs call
-// with a zero client, a caller that holds nothing.
+// call finds its client in the host table, or through the service; a SHARE,
+// with create set, always connects, under state 0, which makes the host's
+// record if it has none and otherwise writes the record's addresses again
+// where they differ, as the host's call may arrive on another floating
+// address (RFC 21 section 6.2). A call refused StaleClient connects the
+// host afresh and runs once more; a StaleClient met again is answered
+// NLM4_DENIED_GRACE_PERIOD, never NLM4_DENIED (RFC 21 section 6.1). Without create, a host with no record
+// here runs call with a zero client, a caller that holds nothing.
 //
 // decision: the client is set here, at the head of the handler, and not in
 // the row's Resolve, which RFC 20 section 4.4 names for it: Resolve takes no
@@ -109,13 +163,13 @@ func (t *hosts) dropIf(name []byte, state uint32) {
 // refused before its handler, so it connects nothing. The table does not
 // hold, so the request is never re-driven from Resolve. Overturned when
 // Resolve takes a context.
-func (h *Handlers) asHost(ctx context.Context, r *core.Request, caller []byte, state *uint32, call func(vfs.ClientID) error) error {
+func (h *Handlers) asHost(ctx context.Context, r *core.Request, caller []byte, state *uint32, create bool, call func(vfs.ClientID) error) error {
 	name, err := protocol.NLMHostName(caller, r.Call.Identity.Client)
 	if err != nil {
 		return err
 	}
 	for retry := false; ; retry = true {
-		cl, err := h.client(ctx, r, caller, name, state, retry)
+		cl, err := h.client(ctx, r, caller, name, state, create, retry)
 		if err != nil {
 			return err
 		}
@@ -128,22 +182,22 @@ func (h *Handlers) asHost(ctx context.Context, r *core.Request, caller []byte, s
 }
 
 // client is the host's ClientID: connected under state when it is given,
-// else the table's entry. A miss, or an entry gone stale, connects under
-// state 0 with ClientInfo.Existing set, which finds the name's current
-// record, whatever state it holds, and creates none: a host with no record
-// is client 0, and its entry goes. A miss so never runs with a zero client
-// while the host holds something here, after an adapter stop and start
-// included, and a call that leaves nothing held writes no record.
-func (h *Handlers) client(ctx context.Context, r *core.Request, caller, name []byte, state *uint32, stale bool) (vfs.ClientID, error) {
+// else, without create, the table's entry. A miss, an entry gone stale, or
+// create, connects under state 0, which finds the name's current record,
+// whatever state it holds; with create unset ClientInfo.Existing is set, so it creates none: a host
+// with no record is client 0, and its entry goes. A miss so never runs with
+// a zero client while the host holds something here, after an adapter stop
+// and start included, and a call that leaves nothing held writes no record.
+func (h *Handlers) client(ctx context.Context, r *core.Request, caller, name []byte, state *uint32, create, stale bool) (vfs.ClientID, error) {
 	if state != nil {
 		return h.connect(ctx, r, caller, name, *state, false)
 	}
-	if e, ok := h.hosts.get(name); ok && !stale {
+	if e, ok := h.hosts.get(r.Call.Identity.Client, name); ok && !stale && !create {
 		return e.id, nil
 	}
-	id, err := h.connect(ctx, r, caller, name, 0, true)
+	id, err := h.connect(ctx, r, caller, name, 0, !create)
 	if errors.Is(err, vfs.ErrNotFound) {
-		h.hosts.drop(name)
+		h.hosts.drop(r.Call.Identity.Client, name)
 		return 0, nil
 	}
 	return id, err
@@ -178,7 +232,7 @@ func (h *Handlers) connect(ctx context.Context, r *core.Request, caller, name []
 	if err != nil {
 		return 0, err
 	}
-	h.hosts.put(name, hostEntry{id: id, state: state})
+	h.hosts.put(r.Call.Identity.Client, name, hostEntry{id: id, state: state})
 	return id, nil
 }
 

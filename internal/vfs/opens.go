@@ -34,13 +34,21 @@ var errSnapshotOpen = fmt.Errorf("vfs: no snapshot is served: %w", vfs.ErrInvali
 // maximal access to it. A reconnect attaches the durable open it names to
 // the call's session instead. A numbered open refused before open state
 // judged it, by admission, the lookup or the grant, still moves its owner's
-// sequence (owed).
+// sequence (owed). A refused open of a client whose record goes once it holds
+// nothing, an NLM host's, drops the record if it holds nothing, however early
+// the refusal: a host's first share reservation refused at admission or for
+// its rights leaves no record.
 func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest) (_ vfs.OpenResult, err error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return vfs.OpenResult{}, err
 	}
 	defer done()
+	defer func() {
+		if err != nil && c.Client != 0 {
+			fs.clients.Idle(ctx, c.Client)
+		}
+	}()
 	at := req.H
 	if len(req.Name) > 0 {
 		at = req.Dir

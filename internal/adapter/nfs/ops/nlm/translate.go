@@ -14,6 +14,7 @@ var (
 	errFBig         = errors.New("nlm: a range past the last byte, 2^64-1")
 	errOwnerTooLong = errors.New("nlm: an owner handle past 1,020 bytes")
 	errShareMode    = errors.New("nlm: a share mode or access outside fsh4_mode or fsh4_access")
+	errNoShareOwner = errors.New("nlm: a share reservation with an empty owner handle")
 )
 
 // maxOH is the longest oh an owner's Name holds beside its svid: RFC 14 caps
@@ -102,6 +103,13 @@ const (
 // fsh4_mode: read data and write data each way, and never delete, which NLM
 // cannot name (RFC 21 section 11.4). A value outside either set is refused,
 // never read as the bits that fit.
+//
+// decision: fsa_NONE is an open asking no access, so a SHARE of it holds no
+// deny mode, whatever fsh4_mode names: the service's open asking no data
+// access takes part in no share check, either way, as SMB's attribute-only
+// opens do, and NLM's open is that open. A DOS deny-only share so keeps no
+// one out. Overturned if a client is seen relying on one to, then by reading
+// fsa_NONE with a deny mode as read access.
 func shareMode(mode, access uint32) (acc, deny vfs.Access, err error) {
 	bits := [4]vfs.Access{0, readData, writeData, readData | writeData}
 	if mode > fsmDRW || access > fsaRW {

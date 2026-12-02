@@ -39,6 +39,30 @@ func TestPerClientCaps(t *testing.T) {
 		}
 		f.close(t, a, up)
 	})
+	// A notice client's opens, which have no lease, are bounded below the
+	// cap every other client has: one past the bound is refused, another
+	// client's is not, and a close makes room again.
+	t.Run("notice opens", func(t *testing.T) {
+		f := newFixture(t)
+		f.idx.Lock()
+		f.noticeCap = 2
+		f.idx.Unlock()
+		h, a := f.connectAs(t, notice("h", 1)), f.caller(t, nfs("a", 1, entity.NewUser()))
+		first := f.mustOpen(t, h, in(1), OpenRequest{Access: rd, Owner: owner(h, "one")})
+		f.mustOpen(t, h, in(1), OpenRequest{Access: rd, Owner: owner(h, "two")})
+		third := in(1)
+		if _, err := f.open(h, third, OpenRequest{Access: rd, Owner: owner(h, "three")}); delayedFor(err) != DelayResources {
+			t.Fatalf("a notice client's open past its bound of 2: %v, want ErrDelay (DelayResources)", err)
+		}
+		if f.entryOf(third.ID) != nil {
+			t.Error("a notice client's refused open left state")
+		}
+		for range 3 {
+			f.mustOpen(t, a, in(1), OpenRequest{Access: rd})
+		}
+		f.close(t, h, first)
+		f.mustOpen(t, h, third, OpenRequest{Access: rd, Owner: owner(h, "three")})
+	})
 	t.Run("ranges", func(t *testing.T) {
 		f := newFixture(t)
 		f.lower(cappedRanges, 2)

@@ -21,7 +21,7 @@ func (h *Handlers) unlock(ctx context.Context, r *core.Request, a nlm4UnlockArgs
 	if err != nil {
 		return void{}, err
 	}
-	return void{}, h.asHost(ctx, r, a.Lock.CallerName, nil, func(cl vfs.ClientID) error {
+	return void{}, h.asHost(ctx, r, a.Lock.CallerName, nil, false, func(cl vfs.ClientID) error {
 		if cl == 0 {
 			return nil
 		}

@@ -44,6 +44,7 @@ type Table struct {
 	held      map[heldKey]int                 // what each client holds here of each capped kind
 	owners    map[ownerKey]int                // the lock states of each lock owner, which holds one per open or file it locks under
 	caps      [len(perClient)]int             // the most of each capped kind one client holds here
+	noticeCap int                             // the most opens a notice client holds here, below caps' opens
 
 	// smu guards the owner sequences. It is taken under a file's step or
 	// under nothing, and nothing is taken under it.
@@ -124,6 +125,17 @@ const (
 // settings if a measured client is refused below them.
 var perClient = [...]int{cappedOpens: 16384, cappedRanges: 65536, cappedOwners: 4096, cappedWaiters: 1024, cappedWatches: 1024}
 
+// noticeOpens is the most opens a client whose Recovery is notice, an NLM
+// host, holds here. Such an open has no lease: it lasts until its client
+// closes it or a restart notice ends the record, so a host's opens are
+// bounded well below perClient's, about 220 KB of them a host.
+//
+// ponytail: 256, the most files an MS-DOS machine opens at once (FILES=255), as
+// the hosts that send share reservations are PC clients opening files on
+// behalf of MS-DOS and Windows programs. Raise it, or make it a setting, if a
+// host is seen refused below it.
+const noticeOpens = 256
+
 type heldKey struct {
 	client entity.ClientID
 	kind   capped
@@ -152,9 +164,20 @@ func (t *Table) chargeLocked(c entity.ClientID, k capped, n int, refuse bool) er
 }
 
 // overLocked reports whether n more of kind k would take client c past its
-// cap; the caller holds idx.
+// cap, a notice client's opens past noticeCap; the caller holds idx.
 func (t *Table) overLocked(c entity.ClientID, k capped, n int) bool {
-	return c != 0 && n > 0 && t.held[heldKey{c, k}]+n > t.caps[k]
+	if c == 0 || n <= 0 {
+		return false
+	}
+	limit := t.caps[k]
+	if k == cappedOpens {
+		t.cmu.Lock()
+		if t.known[c].recovery == entity.RecoverNotice {
+			limit = min(limit, t.noticeCap)
+		}
+		t.cmu.Unlock()
+	}
+	return t.held[heldKey{c, k}]+n > limit
 }
 
 // charge is chargeLocked, taking idx.
@@ -197,6 +220,7 @@ type known struct {
 	owner    entity.Principal   // the owner that may act on all its state; zero unless it protects it
 	down     bool               // its back channel is lost: it is offered no grant until it rebinds
 	shards   []entity.ShardMark // its record's marks, as last read or written here
+	source   netip.Prefix       // the source a notice client's record is counted against
 }
 
 // New builds an empty table. It starts nothing: Start does.
@@ -213,7 +237,7 @@ func New(d Deps) (*Table, error) {
 		adopted: map[entity.ClientID]struct{}{}, held: map[heldKey]int{}, owners: map[ownerKey]int{},
 		seqs: sequence.Book{}, inflight: map[sequence.Owner]struct{}{},
 		leases: map[entity.ClientID]time.Duration{}, known: map[entity.ClientID]known{}, pending: map[nameKey]pending{}, sources: map[netip.Prefix]int{}, fenced: map[entity.ClientID]time.Duration{},
-		shards: map[ShardID]*served{}, caps: perClient,
+		shards: map[ShardID]*served{}, caps: perClient, noticeCap: noticeOpens,
 	}
 	for i := range t.files {
 		t.files[i].entries = map[entity.FileID]*entry{}
