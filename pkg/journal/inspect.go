@@ -161,6 +161,11 @@ func (in Inspector) Segments() []SegmentInfo {
 // Verify checks each file against a stable view of that file, so a write in
 // flight during the pass is never reported as a disagreement. It reads every
 // segment, so it takes a context, honoured as the package doc states.
+//
+// One half may be withheld: a pass that races a reclamation, or whose
+// comparison could not read some aside record whole, draws no Unindexed
+// rows and says so with UnindexedWithheld, for an answer drawn over such a
+// pass would name placements the journal rightly lacks.
 func (in Inspector) Verify(ctx context.Context) (VerifyReport, error) {
 	r, err := in.c.Verify(ctx)
 	if err != nil {
@@ -169,6 +174,7 @@ func (in Inspector) Verify(ctx context.Context) (VerifyReport, error) {
 	out := VerifyReport{
 		FootprintMismatch: r.FootprintMismatch,
 		BadFooters:        r.BadFooters,
+		UnindexedWithheld: r.UnindexedWithheld,
 		Unindexed:         make([]UnindexedRecord, 0, len(r.Unindexed)),
 	}
 	for _, u := range r.Unindexed {
@@ -313,6 +319,14 @@ type VerifyReport struct {
 
 	// BadFooters are the segments whose footer did not verify.
 	BadFooters []SegmentID
+
+	// UnindexedWithheld says the Unindexed half was not drawn, and an
+	// empty Unindexed list is not this pass's clean bill: a pass that met
+	// reclamation, or one whose comparison could not read an aside
+	// record whole, holds the comparison back, for the answer it would
+	// draw names placements the journal rightly lacks. The other halves
+	// stand; retry for the withheld one.
+	UnindexedWithheld bool
 
 	// FootprintMismatch is the accounted footprint minus the sum of the
 	// segments' sizes, in bytes; zero when the two agree.

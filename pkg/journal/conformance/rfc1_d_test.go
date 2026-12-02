@@ -694,3 +694,97 @@ func TestRFC1D_VerificationNamesTheUnindexed(t *testing.T) {
 		t.Fatalf("the planted extent reads as held (err %v, missing %v); the report's word for it is a diagnosis, never a placement", err, missing)
 	}
 }
+
+// TestRFC1D_VerificationNamesTheUnindexedOfAClosedShare checks the second
+// half of the forget rule's edge: a share whose handle has closed keeps its
+// records charged in the set, so a record its fold holds that the live
+// index lacks is still named. A skip keyed on open handles would have
+// quietly emptied this row; the charge is what a forget releases, and a
+// closed share is not one.
+func TestRFC1D_VerificationNamesTheUnindexedOfAClosedShare(t *testing.T) {
+	f := journaltest.New(t)
+	a := writeSynced(t, f, 0, 0, 0, 4096)
+
+	// The handle closes before the pass: the share's records stay charged
+	// in the set, and the journal keeps serving them once re-attached.
+	if err := f.Detach(0); err != nil {
+		t.Fatalf("close share 0's handle: %v", err)
+	}
+
+	name := segmentName(entryAt(t, f, a.id, 0).Location.Segment)
+	at := int64(entryAt(t, f, a.id, 0).Location.Offset) + raw.RecordHeaderSize + 8 + 4096
+	at = (at + 7) &^ 7
+	size := 4096
+	extent := journal.Extent{Off: 1 << 20, Len: int64(size)}
+	planted := journaltest.File(7)
+	version := raw.Version{Epoch: a.version.Epoch, Counter: a.version.Counter + 1}
+	record := raw.Record{
+		Kind: 1, FileID: planted.Bytes(), Offset: uint64(extent.Off), Length: uint64(size),
+		Seq: 1 << 40, Version: version, Tag: uint32(journaltest.Tag(0)),
+		Identity:     journalIdentity(t, f),
+		Segment:      uint64(entryAt(t, f, a.id, 0).Location.Segment),
+		RecordOffset: uint32(at),
+		Write:        &raw.WriteBody{Payload: pattern("closed-share", size)},
+	}
+	overwrite(t, f, name, at, record.Bytes())
+
+	report, err := f.J.Inspect().Verify(t.Context())
+	stub(t, "Inspect.Verify", err)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if len(report.Unindexed) != 1 || report.Unindexed[0].File != planted {
+		t.Fatalf("Verify reported %+v unindexed over a closed share, want the one planted record of %v", report.Unindexed, planted)
+	}
+}
+
+// TestRFC1D_VerificationQuietsUnderAForgottenTag checks the forget rule's
+// own half: once the journal has forgotten the share — its record bytes
+// released from the set, its durable forget record landed — a record its
+// fold holds that the live index lacks is not named: the records it would
+// report are dropped, and the forget is the agreement every one is. The
+// row pins the deterministic bound of the race, the completed forget; the
+// mid-pass window is the same predicate, whose release the figures keep.
+func TestRFC1D_VerificationQuietsUnderAForgottenTag(t *testing.T) {
+	f := journaltest.New(t)
+	a := writeSynced(t, f, 0, 0, 0, 4096)
+
+	name := segmentName(entryAt(t, f, a.id, 0).Location.Segment)
+	at := int64(entryAt(t, f, a.id, 0).Location.Offset) + raw.RecordHeaderSize + 8 + 4096
+	at = (at + 7) &^ 7
+	size := 4096
+	extent := journal.Extent{Off: 1 << 20, Len: int64(size)}
+	planted := journaltest.File(7)
+	version := raw.Version{Epoch: a.version.Epoch, Counter: a.version.Counter + 1}
+	record := raw.Record{
+		Kind: 1, FileID: planted.Bytes(), Offset: uint64(extent.Off), Length: uint64(size),
+		Seq: 1 << 40, Version: version, Tag: uint32(journaltest.Tag(0)),
+		Identity:     journalIdentity(t, f),
+		Segment:      uint64(entryAt(t, f, a.id, 0).Location.Segment),
+		RecordOffset: uint32(at),
+		Write:        &raw.WriteBody{Payload: pattern("forgotten", size)},
+	}
+	overwrite(t, f, name, at, record.Bytes())
+
+	// The forget releases the tag's record bytes from the set and its
+	// records from the live index alike: the fold's planted record, whose
+	// tag the figures no longer charge, is the agreement the forget is.
+	// The journal refuses a forget while a handle of the tag is open, so
+	// the handle closes first — the charge outliving the handle the
+	// closed-share row above pins the other way.
+	if err := f.Detach(0); err != nil {
+		t.Fatalf("close share 0's handle: %v", err)
+	}
+	if err := f.J.Forget(t.Context(), journaltest.Tag(0)); err != nil {
+		t.Fatalf("forget the share: %v", err)
+	}
+
+	report, err := f.J.Inspect().Verify(t.Context())
+	stub(t, "Inspect.Verify", err)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if len(report.Unindexed) != 0 {
+		t.Fatalf("Verify reported %+v unindexed under a forgotten tag, want none: the forget dropped the records the comparison would name", report.Unindexed)
+	}
+}

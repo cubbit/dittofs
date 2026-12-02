@@ -27,6 +27,14 @@ type VerifyReport struct {
 	Unindexed   []UnindexedRecord
 	BadFooters  []core.SegmentID
 
+	// UnindexedWithheld says the Unindexed half was not drawn, and an
+	// empty Unindexed list is not this pass's clean bill: a pass that met
+	// reclamation, or one whose fold could not read an aside record whole,
+	// holds the index-vs-fold comparison back, for the answer it would draw
+	// names placements the journal rightly lacks. The other halves stand;
+	// the operator retries for the withheld one.
+	UnindexedWithheld bool
+
 	// FootprintMismatch is the accounted footprint minus the sum of the
 	// segments' accounted sizes and every spare at the cap, in bytes; zero
 	// when the two agree.
@@ -59,7 +67,10 @@ type UnindexedRecord struct {
 // answer the open rebuilds — are re-derived through the recovery fold over
 // the segments alone, reading through the journal's own descriptor cache,
 // and held against the index the journal serves: every held placement the
-// fold holds that the live index neither holds nor retains is reported.
+// fold holds that the live index neither holds nor retains is reported —
+// unless the pass withheld the half (UnindexedWithheld), which a
+// reclamation it races or an aside its fold could not read whole makes it
+// do.
 //
 // Beside a concurrent writer the report stays empty and the pass does not
 // fail. Three rules make that so. A placement the walk did not cover — a
@@ -196,29 +207,34 @@ func (c *Core) Verify(ctx context.Context) (VerifyReport, error) {
 		folded = append(folded, info)
 	}
 	if len(folded) > 0 {
-		fold, err := recovery.Fold(ctx, recovery.Deps{FS: cacheFS{c: c, ctx: ctx}, Clock: c.clock}, c.identity, folded, core.Version{}, c.dur.FailedForFold())
+		fold, err := recovery.Fold(ctx, recovery.Deps{FS: cacheFS{c: c}, Clock: c.clock}, c.identity, folded, core.Version{}, c.dur.FailedForFold())
 		if err != nil {
 			return VerifyReport{}, err
 		}
-		// decision: no Unindexed half is drawn from a fold any segment of
-		// which answered gone. The fold's withhold set is global — a loss
-		// or forget record anywhere cancels records everywhere — and
-		// reclamation carries those header-only records to new places
-		// before retiring their old homes, so a carry landing in a segment
-		// the fold never listed drops the cancel and feeds cancelled
-		// records as held: a diff over such a pass reports records the
-		// index rightly lacks. The report keeps its other halves — the
-		// Unsupported and footer rows are anchored each at a place the
-		// walk read whole — and the operator's next pass over a quieter
-		// journal draws the half back. Overturned by a carry that leaves
-		// its loss or forget record at a place the fold's own listing
-		// still names, which the gone answer never hides.
-		if !fold.Gone {
+		// decision: no Unindexed half is drawn from a pass that met
+		// reclamation or an aside it could not read whole. The fold's
+		// withhold set is global — a loss or forget record anywhere cancels
+		// records everywhere — and reclamation carries those header-only
+		// records to new places before retiring their old homes, so a
+		// carry landing in a segment the fold never listed drops the
+		// cancel and feeds cancelled records as held; a loss whose body
+		// read the device refused withholds the cancellation the same way.
+		// A diff over such a pass reports records the journal rightly
+		// lacks, so the half is held back and the report says it was. The
+		// other halves stand — the Unsupported and footer rows are
+		// anchored each at a place the walk read whole — and the
+		// operator's next pass over a quieter journal draws the half back.
+		// Overturned by a carry that leaves its loss or forget record at
+		// a place the fold's own listing still names, which no withholder
+		// hides.
+		if fold.Gone || fold.Held {
+			out.UnindexedWithheld = true
+		} else {
 			c.verifyUnindexed(fold.Rebuilt.Index, &out)
 		}
 	}
 
-	if err := c.verifyEntries(ctx, walks, &out); err != nil {
+	if err := c.verifyEntries(ctx, walks, skip, &out); err != nil {
 		return VerifyReport{}, err
 	}
 
@@ -326,10 +342,7 @@ func (c *Core) segmentSize(ctx context.Context, id core.SegmentID) (int64, error
 // the cache's ErrNoDescriptor answers to like any caller's. Overturned by
 // a fold whose reads keep a reference of their own, which recovery's
 // reader would take as its own seam.
-type cacheFS struct {
-	c   *Core
-	ctx context.Context
-}
+type cacheFS struct{ c *Core }
 
 // Open opens name through the cache when it names a segment, and through
 // the journal's storage for anything else. The file view it answers holds
@@ -349,7 +362,7 @@ func (s cacheFS) Open(name string) (storage.File, error) {
 		return nil, err
 	}
 	ref.Release()
-	return cacheFile{c: s.c, ctx: s.ctx, id: id, name: name}, nil
+	return cacheFile{c: s.c, id: id, name: name}, nil
 }
 
 // Create answers the journal's own storage: the fold creates nothing, so
@@ -376,7 +389,6 @@ func (s cacheFS) SyncDir() error { return s.c.fs.SyncDir() }
 // rather than the journal it reads.
 type cacheFile struct {
 	c    *Core
-	ctx  context.Context
 	id   core.SegmentID
 	name string
 }
@@ -384,60 +396,41 @@ type cacheFile struct {
 // Name answers the file's own name, as its storage would.
 func (f cacheFile) Name() string { return f.name }
 
-// ReadAt reads the segment's bytes at off under the open's retry bound, a
-// reference for the read.
+// ReadAt reads the segment's bytes at off, one reference for the read,
+// returned as the reader's own bound finds it — the recovery reader every
+// fold reads through already bounds each of its reads, so a second bound
+// here would nest three reads deep under a persistent fault the fold's own
+// bound fails anyway.
 func (f cacheFile) ReadAt(p []byte, off int64) (int, error) {
-	var (
-		n   int
-		err error
-	)
-	_, err = readretry.Do(f.ctx, f.c.clock, readretry.Attempts, func() error {
-		ref, aerr := f.c.cache.Acquire(f.id)
-		if aerr != nil {
-			return aerr
-		}
-		var rerr error
-		n, rerr = ref.ReadAt(p, off)
-		ref.Release()
-		return rerr
-	})
-	return n, err
+	ref, err := f.c.cache.Acquire(f.id)
+	if err != nil {
+		return 0, err
+	}
+	n, rerr := ref.ReadAt(p, off)
+	ref.Release()
+	return n, rerr
 }
 
-// ReadAtDirect reads the device's own bytes, as the reference's does, a
-// reference for the read.
+// ReadAtDirect reads the device's own bytes, one reference for the read.
 func (f cacheFile) ReadAtDirect(p []byte, off int64) (int, error) {
-	var (
-		n   int
-		err error
-	)
-	_, err = readretry.Do(f.ctx, f.c.clock, readretry.Attempts, func() error {
-		ref, aerr := f.c.cache.Acquire(f.id)
-		if aerr != nil {
-			return aerr
-		}
-		var rerr error
-		n, rerr = ref.ReadAtDirect(p, off)
-		ref.Release()
-		return rerr
-	})
-	return n, err
+	ref, err := f.c.cache.Acquire(f.id)
+	if err != nil {
+		return 0, err
+	}
+	n, rerr := ref.ReadAtDirect(p, off)
+	ref.Release()
+	return n, rerr
 }
 
-// Size answers the segment file's size, a reference for the read.
+// Size answers the segment file's size, one reference for the read.
 func (f cacheFile) Size() (int64, error) {
-	var size int64
-	_, err := readretry.Do(f.ctx, f.c.clock, readretry.Attempts, func() error {
-		ref, aerr := f.c.cache.Acquire(f.id)
-		if aerr != nil {
-			return aerr
-		}
-		var serr error
-		size, serr = ref.Size()
-		ref.Release()
-		return serr
-	})
-	return size, err
+	ref, err := f.c.cache.Acquire(f.id)
+	if err != nil {
+		return 0, err
+	}
+	size, serr := ref.Size()
+	ref.Release()
+	return size, serr
 }
 
 // Close answers nothing, for the view holds nothing to close.
@@ -502,7 +495,7 @@ func (c *Core) verifyHeader(ctx context.Context, id core.SegmentID) (format.Segm
 // file's own lock: whichever raced moved or dropped the entry by the time
 // that read answers, and only an entry still claimed word for word is
 // reported.
-func (c *Core) verifyEntries(ctx context.Context, walks map[core.SegmentID]walk, out *VerifyReport) error {
+func (c *Core) verifyEntries(ctx context.Context, walks map[core.SegmentID]walk, skip map[core.SegmentID]bool, out *VerifyReport) error {
 	for id, es := range c.index.InspectAll() {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -511,16 +504,21 @@ func (c *Core) verifyEntries(ctx context.Context, walks map[core.SegmentID]walk,
 			if e.Kind != index.EntryHeld && e.Kind != index.EntryRetained {
 				continue
 			}
-			if c.unread.Suspect(e.Record.Segment) {
+			if c.unread.Suspect(e.Record.Segment) || skip[e.Record.Segment] {
 				// A segment the journal holds suspect owes this pass no
 				// verdict over records no read could return: its entries
 				// stay claimed, and the report keeps quiet (the unread
-				// rule above).
+				// rule above). A damaged segment is the damage report's
+				// own story the same way: its entries are neither
+				// re-judged — a corrupt record still named in the index
+				// is the journal's recorded loss, not a fresh
+				// Unsupported row — nor failed over a fault it already
+				// answers for.
 				continue
 			}
-			w, walked := walks[e.Record.Segment]
-			h, at, _ := w.record(e.Record.Offset)
-			if walked && at {
+			w, segWalked := walks[e.Record.Segment]
+			h, at := w.record(e.Record.Offset)
+			if segWalked && at {
 				// The walk attached a whole record at the place — its own
 				// verdict over the record that sits there. A candidate
 				// still claimed word for word at report time, under the
@@ -606,33 +604,28 @@ func (c *Core) verifyOneRecord(ctx context.Context, id core.FileID, e index.Entr
 	return true, nil
 }
 
-// walk is one segment's walk, indexed: the records the scan attached by
-// their own offsets, and the offsets of those it refused for their bodies.
+// walk is one segment's walk, indexed by the records' own offsets. Only a
+// walk that attached a whole record at a place answers for the place: a
+// record the walk refused — its body failed a checksum over pages that may
+// still have been landing — is never a verdict, and the caller's
+// report-time read answers the place instead.
 type walk struct {
 	attached map[int64]format.RecordHeader
-	refused  map[int64]bool
 }
 
 // newWalk indexes one scan's answer.
 func newWalk(sc format.Scan) walk {
-	w := walk{
-		attached: make(map[int64]format.RecordHeader, len(sc.Records)),
-		refused:  make(map[int64]bool, len(sc.Refused)),
-	}
+	w := walk{attached: make(map[int64]format.RecordHeader, len(sc.Records))}
 	for _, r := range sc.Records {
 		w.attached[r.Header.Offset] = r.Header
-	}
-	for _, r := range sc.Refused {
-		w.refused[r.Offset] = true
 	}
 	return w
 }
 
-// record answers the header the walk attached at off, whether one did, and
-// whether the walk refused a record there for its body.
-func (w walk) record(off uint32) (format.RecordHeader, bool, bool) {
+// record answers the header the walk attached at off, and whether one did.
+func (w walk) record(off uint32) (format.RecordHeader, bool) {
 	h, at := w.attached[int64(off)]
-	return h, at, w.refused[int64(off)]
+	return h, at
 }
 
 // appendUnsupported records e as an unsupported claim of id.
@@ -698,19 +691,23 @@ func (c *Core) entryStillClaims(id core.FileID, e index.Entry) bool {
 // whatever raced, so a placement published between the fold and this read
 // is the agreement it holds too.
 func (c *Core) verifyUnindexed(folded *index.Index, out *VerifyReport) {
-	tags := make(map[core.ShareTag]bool)
-	for _, t := range c.Shares() {
-		tags[t] = true
-	}
+	// The set's per-tag figures are the one accumulator the index does not
+	// answer: a Forget releases its tag's record bytes from the whole set
+	// as its durable record lands, so a tag the figures charge holds
+	// records the journal still stands behind — open handle or none, the
+	// charge outliving the handle — and a tag they do not is one whose
+	// records a Forget dropped between the fold's read and this one.
+	taged, over := c.set.TagFigures()
+	live := func(tag core.ShareTag) bool { return taged[tag] > 0 || over[tag] > 0 }
 	for id, es := range folded.InspectAll() {
 		for _, e := range es {
 			if e.Kind != index.EntryHeld {
 				continue
 			}
-			if !tags[e.Tag] {
-				// The share that owned the fold's record is gone: a Forget
-				// dropped the records between the fold's read and this
-				// one, the agreement every call of its own is.
+			if !live(e.Tag) {
+				// The share that owned the fold's record released its
+				// records: a Forget dropped them between the fold's read
+				// and this one, the agreement every call of its own is.
 				continue
 			}
 			live := c.index.FileEntries(id)
@@ -796,22 +793,41 @@ func overlapExtents(a, b core.Extent) (core.Extent, bool) {
 }
 
 // verifyFooter reads one sealed segment's footer through the descriptor cache
-// at its file's true size and names the segment when no footer verifies: the
-// format answers every footer that does not verify — an unreadable trailer,
-// a checksum that fails, an entry that does not tile — by wrapping its one
-// ErrNoFooter, the word this report takes, for the footer is an accelerator
-// and every way of not having a usable one is one answer. Any other error —
-// a read the bound did not clear, a cancellation, a segment gone — answers
-// as itself for the caller to drop the segment by.
+// at its file's true size and names the segment when a footer that was
+// written does not verify: the format answers every footer that does not
+// verify — an unreadable trailer, a checksum that fails, an entry that does
+// not tile — by wrapping its one ErrNoFooter, and the report splits that one
+// word by the file's own end, the only witness either shape leaves. A
+// segment whose last bytes are its own seal marker — the footerless seal
+// the open writes over a range a scan counted, whose counted reconcile a
+// later record may have settled long since, leaving a whole, undamaged,
+// unmarked segment behind — holds no footer to fail: never named, whatever
+// the durability report says of it today. Everything else that was once a
+// footer and no longer verifies — a trailer torn mid-file, an entry flipped
+// — is the damage the report names. Any error besides — a read the bound
+// did not clear, a cancellation, a segment gone — answers as itself for
+// the caller to drop the segment by.
 //
-// decision: a segment the durability layer reports damaged, or one the
-// journal holds suspect, is never asked for a footer (the walk and the fold
-// skip it alike), so the open's own footerless seal over a counted range is
-// not reported here; the damage report owns its story.
+// decision: the discriminator is the file's end, not the damage report: a
+// footerless seal over a counted range that a reconcile record settled is
+// neither damaged nor suspect, and its shape outlives the range's own
+// reporting — only the marker it was sealed with tells the pass a footer
+// was never written. Overturned by a seal that leaves a footer-shaped end
+// while writing none, which would need the run's own record of its fates.
 func (c *Core) verifyFooter(ctx context.Context, id core.SegmentID, out *VerifyReport) error {
 	size, err := c.segmentSize(ctx, id)
 	if err != nil {
 		return err
+	}
+	if size >= format.SegmentHeaderSize+format.SealMarkerSize {
+		marker := make([]byte, format.SealMarkerSize)
+		if _, merr := c.readAt(ctx, id, marker, size-format.SealMarkerSize); merr == nil {
+			if _, derr := format.DecodeSealMarker(marker, c.identity, id, size-format.SealMarkerSize); derr == nil {
+				// The file ends with this segment's own seal marker: the
+				// footerless seal's shape, no footer to fail.
+				return nil
+			}
+		}
 	}
 	_, ferr := format.ReadFooter(refReader{c: c, ctx: ctx, id: id}, size, c.identity, id)
 	switch {
@@ -823,6 +839,20 @@ func (c *Core) verifyFooter(ctx context.Context, id core.SegmentID, out *VerifyR
 	default:
 		return fmt.Errorf("datapath: verify: segment %d: %w", id, ferr)
 	}
+}
+
+// readAt reads n bytes of one segment at off through the cache, one
+// reference for the read, under the open's retry bound.
+func (c *Core) readAt(ctx context.Context, id core.SegmentID, p []byte, off int64) (int, error) {
+	return readretry.Do(ctx, c.clock, readretry.Attempts, func() error {
+		ref, aerr := c.cache.Acquire(id)
+		if aerr != nil {
+			return aerr
+		}
+		_, rerr := ref.ReadAt(p, off)
+		ref.Release()
+		return rerr
+	})
 }
 
 // wasDecode reports whether the error is the format's own word for bytes

@@ -45,28 +45,36 @@ import (
 // draws cannot re-run them by accident. Overturned by a fold-side cache or
 // registry, which must stay out of these calls.
 //
-// decision: a fold a segment answered gone from is sound for every purpose
-// but the diff Verify draws. The rebuild's withhold set is global — a loss
-// or forget record anywhere cancels records everywhere — and reclamation
-// carries those header-only records to new places before retiring their old
-// homes, so a carry landing in a segment the fold never listed drops the
-// cancel and feeds cancelled records as held. The caller that diffs the
-// fold against a live index therefore draws no Unindexed half from a pass
-// any segment of which answered gone (Verify's own marker names the rule);
-// the open itself can never meet the race, for the attach pass is its
-// directory's only linker. Overturned by a carry that leaves its loss or
-// forget record at a place the fold's own listing still names, which the
-// gone answer never hides.
-//
-// The gone flag the fold answers tells the caller a segment of its list
-// left while the fold ran, so it can skip the diff rather than trust an
-// answer the reclamation raced.
+// decision: a fold's answer is sound for every purpose but the diff
+// Verify draws, in the two shapes it hands the caller a flag for. A
+// segment answered gone: the rebuild's withhold set is global — a loss or
+// forget record anywhere cancels records everywhere — and reclamation
+// carries those header-only records to new places before retiring their
+// old homes, so a carry landing in a segment the fold never listed drops
+// the cancel and feeds cancelled records as held; the open itself never
+// meets the race, for the attach pass is its directory's only linker. An
+// aside record would not read: its body carries the cancellation other
+// records answer to, and a fold that missed it missed the cancel, the
+// same loss of the answer a carry drops. The caller that diffs the fold
+// against a live index draws no Unindexed half from either pass
+// (Verify's own marker names the rule). Overturned by a carry that leaves
+// its loss or forget record at a place the fold's own listing still
+// names, and by a fold that reads an unread aside's effects through the
+// journal's own runtime state rather than its body.
 type FoldResult struct {
 	Rebuilt rebuilt
 
 	// Gone names whether any segment of the list answered gone while the
 	// fold ran.
 	Gone bool
+
+	// Held names whether the fold could not read some aside record whole
+	// — a device fault the bound did not clear, which holds the record
+	// until it reads. An aside names other records — a loss's, a forget's
+	// — and a fold that missed its body missed the cancellation it
+	// carries, so a diff over it reports records the journal rightly
+	// lacks; the caller withholds the half.
+	Held bool
 }
 
 func Fold(ctx context.Context, deps Deps, identity core.JournalID, segs []SegmentInfo, floor core.Version, failed []durability.Failed) (FoldResult, error) {
@@ -92,7 +100,7 @@ func Fold(ctx context.Context, deps Deps, identity core.JournalID, segs []Segmen
 		}
 		return FoldResult{}, err
 	}
-	return FoldResult{Rebuilt: out, Gone: goneAny(out.Scans)}, nil
+	return FoldResult{Rebuilt: out, Gone: goneAny(out.Scans), Held: len(rd.held) > 0}, nil
 }
 
 // goneAny answers whether any scan the fold built marks its segment gone.

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"slices"
@@ -195,11 +196,21 @@ func (r *reader) readAt(name string, buf []byte, off int64, collect bool) (n int
 	if errors.Is(err, segment.ErrNoDescriptor) {
 		// A refused descriptor is the caller's own budget, not the
 		// device's answer: no byte failed to read, and a range collected
-		// here would name a device fault the seam never made. The caller
-		// that reads through the cache under a tight budget answers the
-		// refusal itself (Verify's doc names the three behaviours it
-		// may take); the open never meets one, for its readers are the
-		// only holders of the budget while it runs.
+		// here would name a device fault the seam never made. The branch
+		// sits before both arms below — the open's own collection and the
+		// body read that would otherwise hold its record unread — so a
+		// budget refusal is collected and held by nobody. The caller
+		// reading through the journal's cache answers the refusal itself
+		// (Verify's doc names the rule); an open of its own directory
+		// meets one only while another reader of the budget holds one,
+		// its own readers being its only holders otherwise.
+		return n, err
+	}
+	// A hold is for a device fault alone: the two caller-side refusals —
+	// a segment gone, a descriptor refused — answer as themselves before
+	// any hold or collection sees them, in both arms below, so the body
+	// reads never hold a reclamation or a budget refusal unread.
+	if segmentGoneClass(err) || errors.Is(err, segment.ErrNoDescriptor) {
 		return n, err
 	}
 	r.warnUnreadable(name, err)
@@ -214,6 +225,13 @@ func (r *reader) readAt(name string, buf []byte, off int64, collect bool) (n int
 	_, id := format.ClassifyName(name)
 	r.unreadable(core.SegmentRange{Segment: id, Off: off, Len: int64(len(buf))})
 	return n, err
+}
+
+// segmentGoneClass reports whether err is the answer of a segment that left
+// the directory or closed for reclamation: the fold beside a running
+// journal reads one, and a hold is never the answer to it.
+func segmentGoneClass(err error) bool {
+	return errors.Is(err, segment.ErrSegmentGone) || errors.Is(err, fs.ErrNotExist)
 }
 
 // Close releases the handle the reader holds, if it holds one: the handle
