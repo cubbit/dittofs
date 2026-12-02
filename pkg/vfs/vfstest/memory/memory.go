@@ -67,6 +67,14 @@ func WithKeytab(t *testing.T, keytab []byte) *Service {
 	return serve(t, keytab, entity.FoldIdentity)
 }
 
+// NewTB is New for any testing.TB, a fuzz target's among them, which builds
+// one Service for every input it runs.
+func NewTB(tb testing.TB) *Service {
+	tb.Helper()
+	var faults *kvtest.FaultKV
+	return over(tb, kvstoretest.NewFoldFS(tb, faultKV(&faults), entity.FoldIdentity), nil, faults)
+}
+
 // NewCaseInsensitive is New whose share compares names case-insensitively,
 // under the upcase fold, keeping each name's case as created.
 func NewCaseInsensitive(t *testing.T) *Service {
@@ -84,7 +92,7 @@ func serve(t *testing.T, keytab []byte, fold entity.FoldRule) *Service {
 
 // over is the filesystem over the store fs, whose KV is faults, and whose
 // SignIn holds keytab.
-func over(t *testing.T, fs *kvstoretest.FS, keytab []byte, faults *kvtest.FaultKV) *Service {
+func over(t testing.TB, fs *kvstoretest.FS, keytab []byte, faults *kvtest.FaultKV) *Service {
 	t.Helper()
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	// The administrator holds a uid, so that it signs in as itself rather
@@ -155,7 +163,7 @@ func memKV(tb testing.TB) kv.KV {
 	return db
 }
 
-func must(t *testing.T, err error) {
+func must(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
