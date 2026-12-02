@@ -51,14 +51,16 @@ const (
 
 // Sequence is a SEQUENCE operation's arguments, the first of a COMPOUND of
 // minor version 1 or above (RFC 8881 section 18.46.1): the session, the slot's sequence ID,
-// the slot, the highest slot the client uses and whether the reply is to be
-// kept.
+// the slot, the highest slot the client uses, whether the reply is to be
+// kept, and the COMPOUND's operation count, which the session's limit on
+// operations is judged against (RFC 8881 section 18.46.3).
 type Sequence struct {
 	Session     [SessionIDLen]byte
 	SeqID       uint32
 	Slot        uint32
 	HighestSlot uint32
 	CacheThis   bool
+	Ops         uint32
 }
 
 // Call is a parsed call: a view over the record's bytes that allocates nothing
@@ -155,7 +157,8 @@ func readSequence(r *reader, minor uint32) (s Sequence, ok bool) {
 		return s, false
 	}
 
-	if n, ok := r.u32(); !ok || n == 0 {
+	n, ok := r.u32()
+	if !ok || n == 0 {
 		return s, false
 	}
 
@@ -179,7 +182,7 @@ func readSequence(r *reader, minor uint32) (s Sequence, ok bool) {
 		return Sequence{}, false
 	}
 
-	s.SeqID, s.Slot, s.HighestSlot, s.CacheThis = a[0], a[1], a[2], a[3] == 1
+	s.SeqID, s.Slot, s.HighestSlot, s.CacheThis, s.Ops = a[0], a[1], a[2], a[3] == 1, n
 
 	return s, true
 }

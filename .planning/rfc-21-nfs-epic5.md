@@ -98,8 +98,8 @@ rows named in §3.
   delete-pending and read-only refusals its own operations meet (R36, R42).
 - The session precondition: this epic's NFSv4.1 cases on `nfsharness` run with no `SEQUENCE`;
   E8, when it adds the session precondition to the rows, starts them with one.
-- The session's reply budget: E8's T8.7 sets `protocol.State`'s `MaxReply` in `SEQUENCE` and makes
-  A1's runner change; T5.8's hook reads it. The NFSv4.1 session steps of the §2.3 row: E8.
+- The session's reply budget: E8's T8.7 sets `protocol.State`'s budget (`MaxReply`, `MaxCached`, `Grant`, `Budgeted`) in `SEQUENCE` and makes
+  A1's runner change; T5.8's hook reads `Grant`. The NFSv4.1 session steps of the §2.3 row: E8.
 - `core`'s own refusals in NFSv4's tables, `ErrNoFH`, `ErrMoved` and `ErrDraining` among them: E3.
   The drain test: E10's T10.9. `fs_locations` naming another gateway on a drain is a (cluster) part, in the
   plan's deferral ledger, row "RFC 21's (cluster) parts".
@@ -256,7 +256,7 @@ the numbers are not in order and no number is missing.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R51 | The all-zeros stateid, `other` and `seqid` both zero, is an anonymous open, `Read` and `Write` on `vfs.Anonymous(h)`, checked per operation against deny modes; the all-ones stateid, `other` and `seqid` both all ones, is anonymous for `READ` and for a `SETATTR` not setting `size`, as RFC 8881 has it, and refused for `WRITE` and for a `SETATTR` setting `size` (D3); any other stateid whose `other` is all zeros or all ones is `NFS4ERR_BAD_STATEID`, the current stateid (`other` zero, `seqid` one) among them until E9 serves it | MUST | RFC 21 §5.2 (special stateids), App. D; RFC 8881 §8.2.3 (read) | T5.5, T5.8 |
-| R52 | A `READ` is clamped by its row's `Bound` hook to what is left of the record cap, answered as a short read, never below one byte; in a session the hook also lowers its room by what the session's `ca_maxresponsesize`, copied into `Request.State`, falls short of the cap | MUST | RFC 21 §2.3; RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T5.8 |
+| R52 | A `READ` is clamped by its row's `Bound` hook to what is left of the record cap, answered as a short read, never below one byte; in a session the hook also lowers its room by what the session's `ca_maxresponsesize`, copied into `Request.State`, falls short of the cap and by one result head, 8 bytes, per member after `SEQUENCE`, which no bound counts | MUST | RFC 21 §2.3; RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T5.8 |
 | R53 | A `READ`'s data is its own segment of the reply, lent by `Attach`, never copied; a `WRITE`'s is a slice of the receive buffer | MUST | RFC 21 §11 (decoding); RFC 20 §5.3 | T5.8 |
 | R54 | An `UNSTABLE4` write is `Write` with unstable stability; `DATA_SYNC` and `FILE_SYNC` are both a stable write, and the reply says `FILE_SYNC`; `COMMIT` is `Commit` | MUST | RFC 21 §9.1 | T5.8 |
 | R55 | The verifier of every `WRITE` and `COMMIT` reply is the service's, passed through; a `COMMIT` after a loss carries the changed verifier and succeeds, never success under the old one | MUST | RFC 21 §9.1, §12 (N23) | T5.8 |
@@ -1088,8 +1088,9 @@ internal/vfs/
 
 - **Track:** C. **Depends on:** T5.1, T5.5, T4.2.
 - **Covers:** R5, R36, R51, R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62, R64, R73.
-- **Deliverables:** `read.go` with its `Bound` hook (R52: the room, lowered by `protocol.State`'s
-  `MaxReply` when set; `ok` false where the room cannot hold one byte, as RFC 20 §4.7's `Bound`
+- **Deliverables:** `read.go` with its `Bound` hook (R52: the room, lowered, when `Budgeted` is set, by what
+  `protocol.State`'s `Grant` falls short of the record cap and by one 8-byte result head per member after
+  `SEQUENCE`; `ok` false where the room cannot hold one byte, as RFC 20 §4.7's `Bound`
   says) and its data a `resources.Buf` segment through `Attach` (E4's T4.2); `write.go` with
   the stability mapping and the verifier passed through; `commit.go`, `Commit` on
   `vfs.Anonymous(h)`, drain role flush; both through T5.5's `stateid.go`; the error rows of
@@ -1101,13 +1102,13 @@ internal/vfs/
   service, keeps the first n bytes of its answer and returns err, with its own test in
   `faults_test.go`; §11.6's golden file of every §11.5 row this epic adds, for NFSv4.0 and NFSv4.1.
   Consumed by T5.9, E9, E12's `READ_PLUS`, which reuses the hook, E8, whose `SEQUENCE` sets
-  `MaxReply`, and every adapter's tests, through `Tear`.
+  the budget, and every adapter's tests, through `Tear`.
 - **Acceptance criteria:**
   - `READ` and `WRITE` under all zeros reach `Read` and `Write` on `vfs.Anonymous(h)`; under all
     ones `READ` does and `WRITE` is `NFS4ERR_BAD_STATEID`; under any other stateid both are
     `NFS4ERR_BAD_STATEID` with no call, `{other 0, seqid 1}`, `{other 0, seqid 7}` and
     `{other all ones, seqid 0}` among them.
-  - The hook handed 1 MiB of room returns the count asked up to it; with `MaxReply` 512 KiB set,
+  - The hook handed 1 MiB of room returns the count asked up to it; with `Grant` 512 KiB and `Budgeted` set,
     at most what fits in 512 KiB; with no room for one byte, `ok` false.
   - `DATA_SYNC` and `FILE_SYNC` are answered `FILE_SYNC`; `UNSTABLE4` `UNSTABLE4`.
   - A `COMMIT`'s reply carries the verifier `Commit` answered, byte for byte, and succeeds.

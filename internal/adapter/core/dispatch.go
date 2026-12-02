@@ -89,12 +89,20 @@ type Op struct {
 type Invocation struct {
 	// Bound is the reply bound for room: the operation's own reply, without
 	// ReplyLen(h). A READ's row clamps its count in its hook so the bound
-	// fits room, never lowered below one byte, and reports ok false where
-	// room cannot hold one byte, which refuses the compound (RFC 20 §4.3).
-	// Every other row ignores room and reports ok. core first calls it with
-	// the record cap less ReplyLen(h), and a compound's runner again with
-	// each member's room, so a count is only ever lowered.
-	Bound   func(r *Request, room int) (n int, ok bool)
+	// fits room, never lowered below one byte, and refuses where room cannot
+	// hold one byte, which refuses the compound (RFC 20 §4.3). It answers nil
+	// to run, ErrReplyTooBig to refuse, or, at the third ask only, an error its
+	// protocol's table maps. An NFSv4.1 member's row also refuses where a
+	// budget a member before it left in r.State has no room for it, with
+	// ErrReplyTooBig, or with its own error where that budget is the cached
+	// size. A hook typed against its request reports false for ok, which Bind
+	// makes ErrReplyTooBig. Every other row
+	// ignores room and answers nil. core first calls it with the record cap
+	// less ReplyLen(h), and a compound's runner again with each member's room,
+	// before any member runs, and a third time with that room just before the
+	// member runs, when an error refuses that member alone, after the members
+	// before it ran; so a count is only ever lowered.
+	Bound   func(r *Request, room int) (n int, err error)
 	Resolve func(r *Request) error                      // wire IDs to service values
 	Call    func(ctx context.Context, r *Request) error // the handler
 	// Encode runs on every request that gets a final reply, so its reply may
@@ -167,7 +175,13 @@ func Bind[Req, Rep any](
 		}
 		var rep *Rep
 		inv := Invocation{
-			Bound: func(r *Request, room int) (int, bool) { return bound(r, req, room) },
+			Bound: func(r *Request, room int) (int, error) {
+				n, ok := bound(r, req, room)
+				if !ok {
+					return n, ErrReplyTooBig
+				}
+				return n, nil
+			},
 			Resolve: func(r *Request) error {
 				if resolve == nil {
 					return nil

@@ -678,8 +678,8 @@ func TestGetattrAgainstKnfsdsCaptures(t *testing.T) {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		r := &core.Request{Version: c.v, State: &protocol.State{}}
-		if got, ok := inv.Bound(r, 1); !ok || got != c.bound {
-			t.Errorf("%s: its reply is bounded at %d bytes, %v; want %d whatever the room", c.name, got, ok, c.bound)
+		if got, err := inv.Bound(r, 1); err != nil || got != c.bound {
+			t.Errorf("%s: its reply is bounded at %d bytes, %v; want %d whatever the room", c.name, got, err, c.bound)
 		}
 	}
 	c := newCompound(t, rn, rn.Mem.Admin(), 0)

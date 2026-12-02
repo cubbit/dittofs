@@ -295,8 +295,8 @@ numbered so that subtasks and tests can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R56 | The compound's own `SEQUENCE` copies the session's `ca_maxresponsesize` into `Request.State`, where a `READ`'s hook reads it | MUST | RFC 21 §2.3; RFC 20 §4.3 | T8.7 |
-| R57 | Just before a member runs, the runner asks its row's `Bound` hook once more, with the room it was handed; a hook may only lower its count, or report no byte, which refuses that member there, after the members before it ran; the compound's reservation is not grown | MUST | RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T8.7 |
-| R58 | In an NFSv4.1 compound each operation's reply bound is compared with what is left of the session's `ca_maxresponsesize`, and an operation that would not fit is refused `NFS4ERR_REP_TOO_BIG` before it runs, except an operation after a `READ`, whose hook already capped its count at what is left; under `sa_cachethis` the same against `ca_maxresponsesize_cached` | MUST | RFC 20 §4.3 | T8.7 |
+| R57 | Just before a member runs, the runner asks its row's `Bound` hook once more, with the room it was handed; a hook may only lower its count, or refuse, which refuses that member there, after the members before it ran; the compound's reservation is not grown | MUST | RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T8.7 |
+| R58 | In an NFSv4.1 compound each operation's reply bound is compared with what is left of the session's `ca_maxresponsesize`, and an operation that would not fit is refused `NFS4ERR_REP_TOO_BIG` before it runs, except an operation after a `READ`, whose hook already capped its count at what is left; under `sa_cachethis` every operation, a `READ` and the operations after it included, that would not fit what is left of `ca_maxresponsesize_cached` is refused `NFS4ERR_REP_TOO_BIG_TO_CACHE`, the grant checked first so an operation over it stays `NFS4ERR_REP_TOO_BIG` | MUST | RFC 20 §4.3 | T8.7 |
 | R59 | §13's "§2.3 a compound's reply under the record cap"'s NFSv4.1 session step: on a session whose `ca_maxresponsesize` is 512 KiB, `SEQUENCE, PUTFH, READ(1 MiB)` is answered a short `READ` within 512 KiB | test row | RFC 21 §13 | T8.7 |
 
 **Errors, codes and vectors**
@@ -582,13 +582,13 @@ reclaims themselves and stale stateids (E9); the lease owner and `Reach.Sessions
   `decision:` marker at the pick.
 - **D12. The session budget on every member.** `ops/v4`'s `Table` wraps every member row's `Bound`
   hook once, so that in a compound whose `SEQUENCE` set the budget a member whose bound passes what
-  is left of `MaxReply` reports no room, refused there by A1's third ask (R58); a `READ`'s own hook
-  has already lowered its count to fit and passes. The refusal's status for `sa_cachethis`,
-  `NFS4ERR_REP_TOO_BIG_TO_CACHE`, has no way through `core` today, since a hook reports only a
-  boolean: **pending the user's answer** (Q2). A `SEQUENCE` that sets the budget is no member
+  is left of `MaxReply` is refused there by A1's third ask (R58), `ErrReplyTooBig`; a `READ`'s own hook
+  has already lowered its count to fit and passes. A member over what is left of `MaxCached` under
+  `sa_cachethis` is refused with the error its table maps to `NFS4ERR_REP_TOO_BIG_TO_CACHE`, which
+  `Invocation.Bound` answers (Q2, decided (a)). A `SEQUENCE` that sets the budget is no member
   after itself, so the `SEQUENCE` member checks its own result: under `sa_cachethis`, a compound
   head and `SEQUENCE` result that already exceed `MaxCached` are `NFS4ERR_REP_TOO_BIG_TO_CACHE`
-  as its own result, the slot left as it was (D5), whatever Q2 settles (R35; pynfs `CSESS27`).
+  as its own result, the slot left as it was (D5), Q2 decided (R35; pynfs `CSESS27`).
   Prior art: knfsd checks each operation's reply size
   against the session in `nfsd4_check_resp_size` (from memory). A `decision:` marker at the wrapper.
 - **D13. The registry's clock and random source.** `protocol.NewSessions` takes a clock reading
@@ -1001,7 +1001,7 @@ internal/adapter/nfs/
   - Nothing in `nfsharness`: it runs one member on the `protocol.State` and `r.Call` the test
     builds and checks no needs (E2's D2, D4), so it has no compound to put a `SEQUENCE` in front of,
     and the NFSv4.1 cases E5, E6, E9 and E12 write run unchanged. A member that reads the session
-    has the test set its fields (`r.Call.Session`, `Client`, `State`'s `MaxReply`) without a
+    has the test set its fields (`r.Call.Session`, `Client`, `State`'s budget) without a
     service call; a `SEQUENCE` member's own case has its session made by the registry's `Create`,
     which calls no service, beside a record made through `memory.New` in the test's setup, outside
     the request whose one-call rule is read. The session precondition is `core`'s needs check,
@@ -1181,10 +1181,10 @@ internal/adapter/nfs/
 - **Deliverables:** `core/compound.go`: the runner's third ask of each member's `Bound` hook just
   before it runs (A1), refusing that member alone on no room, with `core`'s `ponytail:` removed;
   `sequence.go`: its own result checked against `MaxCached` (D12), the session's `ca_maxresponsesize` and, under `sa_cachethis`, its cached size into
-  `protocol.State`'s `MaxReply` and `MaxCached`, and a compound longer than the session's
+  `protocol.State`'s `Grant`, `MaxReply` and `MaxCached` (what is left, debited by each member) and `Budgeted`, and a compound longer than the session's
   `ca_maxoperations` refused `NFS4ERR_TOO_MANY_OPS` before any member runs; `ops/v4/table.go`'s wrapper
-  of every member's hook (D12), its cached-size status as Q2 settles. Consumed by E5's `READ` hook,
-  which reads `MaxReply`, and E12's `READ_PLUS`.
+  of every member's hook (D12), its cached-size refusal through the error `Bound` answers (Q2). Consumed by E5's `READ` hook,
+  which reads `Grant`, and E12's `READ_PLUS`.
 - **Acceptance criteria:**
   - On `testproto`, a compound whose first member lowers a budget in its state has the second
     member's hook asked again before it runs and refused there, the first member's effect kept.
@@ -1408,7 +1408,7 @@ A suggestion only: one pull request per subtask works as well.
 
 ## 9. Open points
 
-Questions pending the user's answer, but for Q1, Q4 and Q5. Q1's option (a) merged in #6637; Q4
+Questions pending the user's answer, but for Q1, Q2, Q4 and Q5. Q1's option (a) merged in #6637; Q4
 was decided by Lucian on 30 Nov 2026, and Q5 on 1 Dec 2026, each its recommended option under
 Marco's agreement to each epic's recommended option: batch two's RFC 17 pull request makes Q4's
 text, and batch two's RFC 21 pull request Q5's. Each recommended option is written in place above.
@@ -1421,13 +1421,14 @@ text, and batch two's RFC 21 pull request Q5's. Each recommended option is writt
   - (b) RFC 17 adds a read, `vfs.Service.Server(ctx) (installation [16]byte, node uint64, err
     error)`, called once by `nfs.New`: no `Deps` change, one more service method every
     implementation and `vfstest` wrapper carries.
-- **Q2. How a member is refused `NFS4ERR_REP_TOO_BIG_TO_CACHE`** (D12, R35, R58). RFC 20 §4.3
-  refuses a member over the cached size with that status, but a `Bound` hook reports only a boolean,
-  which `core` answers `ErrReplyTooBig`.
+- **Q2. How a member is refused `NFS4ERR_REP_TOO_BIG_TO_CACHE`** (D12, R35, R58). **Decided: (a)**, by Victor on 1 Dec.
+  RFC 20 §4.3 refuses a member over the cached size with that status, but a `Bound` hook reported
+  only a boolean, which `core` answered `ErrReplyTooBig`.
   - (a) **Recommended:** RFC 20 §4.7's `Invocation.Bound` returns an error instead of `ok`: nil to
     run, `ErrReplyTooBig`, or a protocol's own error its table maps. A1's change to the runner
-    already touches the call; E5's and E12's `READ` hooks return `ErrReplyTooBig` where they
-    returned false.
+    already touches the call. A hook typed against its request, `Hooks.Bound`, still reports `ok`,
+    which `Bind` makes `ErrReplyTooBig`, so E5's and E12's `READ` hooks keep their shape. In RFC 20
+    §4.3 and §4.7 with T8.7's pull request.
   - (b) Answer `NFS4ERR_REP_TOO_BIG` for both, amending RFC 21 §3.1 and RFC 20 §4.3; RFC 8881
     §2.10.6.4 asks for the cached status (from memory), so a client may treat the two alike or not.
 - **Q3. How `ConnInfo.Session` is filled** (D9, R32). `core` builds `ConnInfo` with an empty
@@ -1585,8 +1586,8 @@ Gaps and assumptions, not questions:
   own, D13), is exported by E9's T9.7.
 - **E11's Q5, `priv`.** E11 asks whether RFC 21 drops `priv` from §6.2 and §11.4. T8.2 keeps the
   field as RFC 21 has it; if the answer drops it, T8.2 drops it before any record is written.
-- **Which pull request carries which RFC amendment.** Q1's `Deps.Server` merged in #6637 and E3's `Conn.Remote` in #6239. Q2's `Invocation.Bound` returning an error and Q3's `Conn.SetSession`
-  go in the next RFC 20 pull request, not opened yet, which E11's Q2 joins with `Conn.Local` and
+- **Which pull request carries which RFC amendment.** Q1's `Deps.Server` merged in #6637 and E3's `Conn.Remote` in #6239. Q2's `Invocation.Bound` returning an error is in T8.7's pull request, and Q3's `Conn.SetSession`
+  goes in the next RFC 20 pull request, not opened yet, which E11's Q2 joins with `Conn.Local` and
   later epics join. Q4's `Clients.Owns` is in batch two's RFC 17 pull request, under (a), so no
   RFC 14 change. The §13 row, the §3.5 gap above (R66; R67's text was already in §3.5), §11.4's
   two `Pending.Confirm` rows and §14's rows for §1.2's two counters are in batch two's one RFC 21

@@ -1818,8 +1818,10 @@ service calls, admitted separately
   reserves what the clamps leave; one with no `READ` whose bounds pass the cap
   is refused then too. Just before a member runs, the runner MUST ask its
   row's `Bound` hook once more, with the room it was handed; the hook may then
-  lower its count by a budget a member before it put in `r.State`, or report no
-  byte, which refuses that member there, after the members before it ran. A
+  lower its count by a budget a member before it put in `r.State`, or refuse
+  with `ErrReplyTooBig` or an error its protocol's table maps (an NFSv4.1
+  member over the cached size, `NFS4ERR_REP_TOO_BIG_TO_CACHE`), which refuses
+  that member there, after the members before it ran. A
   count is only ever lowered, and the compound's reservation is not grown. In
   an NFSv4.1 session that last ask of each `READ`'s hook comes after the
   compound's `SEQUENCE`, so the NFS row's hook also caps its count at what is
@@ -2584,19 +2586,22 @@ type Invocation struct {
 	// Bound is the reply bound (§4.2) for room: the operation's own reply,
 	// without ReplyLen(h). An NFS READ's or READ_PLUS's row clamps its count
 	// in its hook so the bound fits room, never lowered below one byte, and
-	// reports ok false where room cannot hold one byte, which refuses the
-	// compound (§4.3); in an NFSv4.1 session the hook also caps the count at
+	// refuses with ErrReplyTooBig where room cannot hold one byte, which refuses
+	// the compound (§4.3); in an NFSv4.1 session the hook also caps the count at
 	// what is left of the session's ca_maxresponsesize, read from r.State
-	// (RFC 21 §2.3). Its handler reads the clamped count from its decoded
+	// (RFC 21 §2.3). It answers nil to run, ErrReplyTooBig to refuse, or, at the
+	// third ask only, an error its protocol's table maps: an NFSv4.1 member over
+	// the cached size answers the error its table maps to
+	// NFS4ERR_REP_TOO_BIG_TO_CACHE (§4.3). Its handler reads the clamped count from its decoded
 	// request: core never reads it. MOUNT's EXPORT row, whose list reply no
 	// count in its request sizes, returns the directory class's 64 KiB, or
 	// room where that is less (RFC 21 §6.3). Every other row ignores room and
-	// reports ok. core first calls it with Framer.MaxRecord's bytes less ReplyLen(h),
+	// answers nil. core first calls it with Framer.MaxRecord's bytes less ReplyLen(h),
 	// and a compound's runner again with each member's room, before any
 	// member runs, and a third time with that room just before the member
-	// runs, when ok false refuses that member alone, after the members before
+	// runs, when an error refuses that member alone, after the members before
 	// it ran (§4.3); so a count is only ever lowered.
-	Bound   func(r *Request, room int) (n int, ok bool)
+	Bound   func(r *Request, room int) (n int, err error)
 	Resolve func(r *Request) error                     // wire IDs to service values
 	Call    func(ctx context.Context, r *Request) error // the handler
 	// Encode runs on every request that gets a final reply, so its reply may
@@ -2654,7 +2659,7 @@ const (
 // and returns the row's Decode.
 func Bind[Req, Rep any](
 	dec func(b []byte, v Version, req *Req) (n int, err error), // n: the bytes of b it consumed, which Decode returns
-	bound func(r *Request, req *Req, room int) (n int, ok bool), // Invocation.Bound: an NFS READ's or READ_PLUS's clamps its count in req to room, never lowered below one byte, ok false where room cannot hold one; MOUNT EXPORT's returns 64 KiB, or room where less (RFC 21 §6.3); any other ignores room
+	bound func(r *Request, req *Req, room int) (n int, ok bool), // Invocation.Bound: an NFS READ's or READ_PLUS's clamps its count in req to room, never lowered below one byte, ok false where room cannot hold one, which Bind makes Invocation.Bound's ErrReplyTooBig; MOUNT EXPORT's returns 64 KiB, or room where less (RFC 21 §6.3); any other ignores room
 	resolve func(r *Request, req *Req) error, // nil: the operation names no wire ID
 	role func(r *Request, req *Req) Role,     // nil: Op.Role decides alone
 	handle func(req *Req) (vfs.Handle, bool), // nil: the arguments name no filehandle
@@ -4495,8 +4500,9 @@ two listeners accepted and checked once; and a table `Route` returns that no
 listener listed, or for a version outside its `OpTable.Versions`, each of
 which closes its connection as `wiring`. It proves the runner's last ask of a
 member's `Bound` hook (§4.3): a hook that reads a budget an earlier member
-put in `r.State` has its count lowered, never raised, and one that reports no
-byte has its member refused with `ErrReplyTooBig` after the members before it
+put in `r.State` has its count lowered, never raised, and one that refuses
+has its member refused with the error it answers, `ErrReplyTooBig` or its
+protocol's own, after the members before it
 ran, with the compound's reservation unchanged. The
 null service of §6.10 serves the allocation gate (`unit/adapter-allocs`), the
 benchmarks, and the tests whose requests never reach the service, as their

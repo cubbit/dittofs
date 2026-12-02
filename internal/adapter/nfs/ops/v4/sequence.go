@@ -5,6 +5,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -16,6 +17,10 @@ type sequenceArgs struct {
 	HighestSlot uint32
 	CacheThis   bool
 }
+
+// sequenceResultLen is SEQUENCE's result when it succeeds: its head and the
+// 36 bytes of SEQUENCE4resok (RFC 8881 section 18.46.1).
+const sequenceResultLen = wire.ResultHeadLen + 36
 
 // sequenceRes is SEQUENCE4res past its status.
 type sequenceRes struct {
@@ -36,12 +41,16 @@ type sequenceResOk struct {
 // judges the slot the call named, which the connection's flow already marked in
 // flight for this request, and raises the request to the session level. A
 // refusal is its status alone and leaves the slot as it was: the refusals that
-// come before the slot's verdict hold no mark, and the one after the mark was
-// taken, a connection not bound to the session, frees it, so the cache stores
-// nothing in the slot (RFC 8881 section 2.10.6.1.2). The reply of a request that
-// ran is stored, with the slot's sequence ID, by the cache once the whole reply
-// is encoded. The retry of a request whose reply was not kept is the one
-// exception: SEQUENCE is answered as it was and the members after it refuse.
+// come before the slot's verdict hold no mark, and the ones after the mark was
+// taken free it, so the cache stores nothing in the slot (RFC 8881 section
+// 2.10.6.1.2): a connection not bound to the session, a compound of more
+// operations than the session was granted (NFS4ERR_TOO_MANY_OPS), a SEQUENCE
+// result with its head over the session's reply size (NFS4ERR_REP_TOO_BIG),
+// and one over the cached size under sa_cachethis (NFS4ERR_REP_TOO_BIG_TO_CACHE).
+// The reply of a request that ran is stored, with the slot's sequence ID, by
+// the cache once the whole reply is encoded. The retry of a request whose reply
+// was not kept is the one exception: SEQUENCE is answered as it was and the
+// members after it refuse.
 //
 // ponytail: both highest slot IDs the reply carries are the highest slot the
 // session was granted, whatever sa_highest_slotid says: that field is the
@@ -66,6 +75,18 @@ func (h *Handlers) Sequence(
 	sess, ok := h.Sessions.Get(protocol.SessionID(a.SessionID))
 	if !ok {
 		return sequenceRes{}, errBadSession
+	}
+
+	// decision: a COMPOUND longer than the session's fore channel grants is
+	// refused before the connection is bound and before Check, so
+	// nothing of it runs and nothing of it sticks. It frees the mark the flow
+	// gave, like the refusals below, so the client's resend, once it fits, runs
+	// (RFC 8881 section 18.46.3). Overturned if a client is seen needing its
+	// connection bound by a SEQUENCE this refuses.
+	if st.SeqOps > sess.Fore.MaxOps {
+		sess.Release(a.SlotID, st.SeqOwner)
+
+		return sequenceRes{}, errTooManyOps
 	}
 
 	if st.Bound != nil && !st.Bound.Has(sess.ID) {
@@ -113,6 +134,41 @@ func (h *Handlers) Sequence(
 		// A busy slot, or a retry whose reply the cache answers before the
 		// member runs: seen here, the request was not admitted for its slot.
 		return sequenceRes{}, &vfs.Delay{Cause: vfs.DelayConflict}
+	}
+
+	// decision: the two refusals come after Check and free the mark the flow
+	// gave, like a connection not bound, so the cache stores nothing in the slot
+	// and the client's resend, once it fits, runs (RFC 8881 section 2.10.6.1.2).
+	// A reply refused here is one the session could not carry. Overturned if a
+	// client is seen needing the refusal replayed from the slot on its resend.
+	own := st.ReplyHead + sequenceResultLen
+
+	// A member the budget refuses still writes its result head, nfs_resop4's
+	// operation and status, which no member's debit paid for, so a COMPOUND of
+	// more than SEQUENCE keeps one head in reserve and the reply never passes
+	// the grant. SEQUENCE answers for itself when even that does not fit.
+	if st.SeqOps > 1 {
+		own += wire.ResultHeadLen
+	}
+
+	switch {
+	case own > int(sess.Fore.MaxResponse):
+		// RFC 8881 section 2.10.6.4 lets a replier answer SEQUENCE
+		// NFS4ERR_REP_TOO_BIG, so no budget is stored negative.
+		sess.Release(a.SlotID, st.SeqOwner)
+
+		return sequenceRes{}, core.ErrReplyTooBig
+	case a.CacheThis && own > int(sess.Fore.MaxCached):
+		sess.Release(a.SlotID, st.SeqOwner)
+
+		return sequenceRes{}, errRepTooBigToCache
+	}
+
+	st.Grant = int(sess.Fore.MaxResponse)
+
+	st.MaxReply, st.Budgeted = st.Grant-own, true
+	if a.CacheThis {
+		st.Cached, st.MaxCached = true, int(sess.Fore.MaxCached)-own
 	}
 
 	r.Level = r.Level&core.NeedsFH | core.NeedsSession

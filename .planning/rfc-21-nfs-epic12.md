@@ -28,7 +28,7 @@ not-supported handler (T5.8, E5's D13); **E4**'s `Attach` for a reply's data seg
 **E9**'s stateids, which extend `stateid.go` to open, lock and delegation stateids (T9.3, T9.9),
 and its `CLOSE` (T9.6); **E8**'s session registry, which holds each session's fore-channel slot
 count, `Session.Fore.Slots` (T8.4), its `SEQUENCE`, whose `Route` resolves `r.Call.Session` (T8.5),
-and A1's runner change with the session's `MaxReply` (T8.7); **E3**'s scripted client (T3.2) and **E7**'s
+and A1's runner change with the session's budget, its `Grant` (T8.7); **E3**'s scripted client (T3.2) and **E7**'s
 resolution of a `Claimed` caller (T7.1), for the loopback rows, which also need **S4**.
 **Blocks:** E16, which runs this epic's rows on the composed node, the steps that need a clone
 the engine really runs among them, and RFC 21 §13's "§9.3 NFSv4.2" row with xfstests.
@@ -167,7 +167,7 @@ subtasks and tests can cite them.
 | R3 | `Seek`'s answer of the file's size, when it finds none before the end, is reported to the client as end of file | MUST | RFC 17 §3.1 (`Seek`), §5.2 | T12.1 |
 | R4 | Holes and data come only from the service's allocation answer: no handler derives a hole from reads, and zeros written as data stay data | MUST NOT | RFC 21 App. C; RFC 17 §5.2 | T12.1, T12.5 |
 | R5 | `READ_PLUS` is `Read` and `Seek`, a hole returned as an `NFS4_CONTENT_HOLE` segment only where `Seek` reports one | MUST | RFC 21 App. C, App. D | T12.5 |
-| R6 | A `READ_PLUS` is clamped by its row's `Bound` hook to what is left of the record cap, answered short, never below one byte; in a session the hook also lowers its room by what the session's `ca_maxresponsesize`, copied into `Request.State`, falls short of the cap | MUST | RFC 21 §2.3; RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T12.5 |
+| R6 | A `READ_PLUS` is clamped by its row's `Bound` hook to what is left of the record cap, answered short, never below one byte; in a session the hook also lowers its room by what the session's `ca_maxresponsesize`, copied into `Request.State`, falls short of the cap and by one result head, 8 bytes, per member after `SEQUENCE`, which no bound counts | MUST | RFC 21 §2.3; RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T12.5 |
 | R7 | On a `READ_PLUS`, `ErrIO`, `ErrUnavailable`, `ErrCorrupt` and `ErrLost` are a short read of the verified bytes, then `NFS4ERR_DELAY` for `ErrUnavailable` and `NFS4ERR_IO` for the others; a reply is never padded with zeros for the bytes that failed | MUST | RFC 21 §11.5 (`ErrIO`; the read errors); RFC 17 §5.2 | T12.5 |
 
 **Copy and clone**
@@ -718,7 +718,7 @@ pkg/engine/
   - From a trailing hole, one hole segment to the size, at end of file; a `READ_PLUS` from the
     size answers end of file with no segment.
   - Zeros written by `WRITE` answer a data segment.
-  - The hook handed 1 MiB of room with `MaxReply` 512 KiB set leaves the count within 512 KiB; with
+  - The hook handed 1 MiB of room with `Grant` 512 KiB and `Budgeted` set leaves the count within 512 KiB; with
     room for less than one byte, `ok` false.
   - A `Read` torn after 100 bytes with `ErrUnavailable` answers those bytes, then on the next
     `READ_PLUS` from there `NFS4ERR_DELAY`.
@@ -877,7 +877,7 @@ flowchart TD
   E9 -. "CLOSE" .-> T12_4
   T12_1 --> T12_5["T12.5 READ_PLUS"]
   E5 -- "READ hook" --> T12_5
-  E8 -. "A1, MaxReply" .-> T12_5
+  E8 -. "A1, Grant" .-> T12_5
   E4 --> T12_5
   E5 --> T12_6["T12.6 Extended attributes"]
   E5 --> T12_7["T12.7 Not-supported set, offload"]
@@ -974,7 +974,7 @@ and PR 4 beside PR 3.
 5. **What this epic takes from other epics, settled with their documents.** E8: T8.4's
    `protocol.Session`, reached from `r.Call.Session` (set by T8.5's `Route`) through `Sessions.Get`,
    holding its granted fore-channel slot count `Fore.Slots`, on which T12.4 adds its count and
-   `AdmitWait`; T8.7's `SEQUENCE` setting `protocol.State`'s `MaxReply` and A1's runner change; S4 (T8.8).
+   `AdmitWait`; T8.7's `SEQUENCE` setting `protocol.State`'s budget, its `Grant`, and A1's runner change; S4 (T8.8).
    E9: `stateid.go` extended to open, lock and delegation stateids (T9.3, T9.9), which this epic's
    handlers call unchanged, and T9.6's `close.go`, which T12.4 edits after T9.6 lands; E9 adds no
    hold call of its own. E5, from its document:

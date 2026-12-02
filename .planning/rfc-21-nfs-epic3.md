@@ -1034,7 +1034,7 @@ Gaps, not questions:
   MOUNT cases (bullet below) go in T3.4's RFC 21 pull request and §11.2's key (bullet below) in
   T3.3's, each merged before its subtask's code starts; neither is on develop. This plan's own pull
   request adds only a `.planning/` file and carries no RFC text.
-  The next RFC 20 pull request, not opened yet, carries E8's Q2 and Q3, E11's Q2 and E16's Q3; E8's Q1 is in
+  The next RFC 20 pull request, not opened yet, carries E8's Q3 (Q2 is in T8.7's pull request), E11's Q2 and E16's Q3; E8's Q1 is in
   #6637 and E13's Q3 in #6239. E5's pull
   request touches RFC 20 §4.10, and E4's and E5's other rows of RFC 21 §11.5.
 - RFC 21 §11.5 sends `ErrMoved` to no reply in NFSv3's, MOUNT's and NLM's tables and names

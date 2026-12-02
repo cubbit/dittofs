@@ -327,7 +327,7 @@ func decodeCompound(b []byte, _ core.Version) (core.Invocation, int, error) {
 
 	return core.Invocation{
 		Count:   int(count),
-		Bound:   func(*core.Request, int) (int, bool) { return 0, true },
+		Bound:   func(*core.Request, int) (int, error) { return 0, nil },
 		Resolve: func(*core.Request) error { return nil },
 		Call:    func(context.Context, *core.Request) error { return nil },
 		Encode:  func(*resources.Buf, core.Version) error { return nil },
@@ -400,9 +400,9 @@ func appendHead(b []byte, s core.Status, tag []byte, n int) []byte {
 // the next result; and its bound counts that head, which its room holds.
 func asResult(inv core.Invocation) core.Invocation {
 	bound, enc := inv.Bound, inv.Encode
-	inv.Bound = func(r *core.Request, room int) (int, bool) {
-		n, ok := bound(r, room-resultHead)
-		return resultHead + n, ok
+	inv.Bound = func(r *core.Request, room int) (int, error) {
+		n, err := bound(r, room-resultHead)
+		return resultHead + n, err
 	}
 	inv.Encode = func(out *resources.Buf, v core.Version) error {
 		at := len(out.B)

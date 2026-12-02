@@ -16,6 +16,7 @@ type member struct {
 	op      *Op
 	inv     Invocation
 	bound   int
+	room    int  // the room its hook was handed at the second ask, handed again just before it runs
 	refused bool // judged while draining: its role is none (§4.7)
 }
 
@@ -149,13 +150,12 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	// cap leaves after ReplyLen, the members before it at their bounds and
 	// those after it. A READ's hook lowers its count to fit, one the room
 	// leaves no byte refuses the compound, and so do bounds no hook lowers
-	// that pass the cap, all before any member runs (RFC 20 §4.3).
-	//
-	// ponytail: each hook is asked its room before any member runs, and not
-	// again before its member runs, so no hook can yet cap a READ at a budget
-	// a member before it resolves, as an NFSv4.1 session's SEQUENCE does
-	// (§4.3). Ask a READ's hook again before it runs once a row reads such a
-	// budget.
+	// that pass the cap, all before any member runs. Each hook is asked a third
+	// time just before its member runs, with the room it was handed at the
+	// second ask: what a member before it resolved, an NFSv4.1 session's reply
+	// budget, is then known, a hook may only lower its count or refuse, which
+	// refuses that member alone, and the reservation below is not grown (RFC 20
+	// §4.3).
 	rl, after := p.st.Header.ReplyLen(h), 0
 	for i := range ms {
 		ms[i].bound, _ = ms[i].inv.Bound(r, p.l.record-rl)
@@ -166,9 +166,12 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	for i := range ms {
 		m := &ms[i]
 		after -= m.bound
-		b, ok := m.inv.Bound(r, p.l.record-n-after)
-		if !ok {
-			big = fmt.Errorf("%w: member %d has no byte of room within the record cap of %d", ErrReplyTooBig, i, p.l.record)
+		m.room = p.l.record - n - after
+		b, err := m.inv.Bound(r, m.room)
+		if err != nil {
+			// Whatever the hook answered, a room it refuses is ErrReplyTooBig,
+			// which NewOpTable guarantees every table maps (RFC 20 §4.3).
+			big = fmt.Errorf("%w: member %d is refused within the record cap of %d: %v", ErrReplyTooBig, i, p.l.record, err)
 			break
 		}
 		if b < m.bound {
@@ -457,21 +460,37 @@ func (p *pipeline) member(
 	tr *track, mts *tableSeries, errs *ErrorTable, m member,
 	r *Request, v Version, drained error, sum *sums,
 ) (s Status, send, notFailure, ran, cut, closed bool, err error) {
-	var called bool
+	var called, tooBig bool
 	err = p.check(m.op, r)
 	sum.add(stageRoute, p.since(tr))
 	if err != nil {
 		mts.refused(stageRoute)
 	} else {
 		err = m.inv.Resolve(r)
+		if err == nil && !m.refused {
+			// A count is only ever lowered: a hook that answers more than it
+			// reserved is refused like one with no byte left (RFC 20 §4.3).
+			if b, berr := m.inv.Bound(r, m.room); berr != nil {
+				err = fmt.Errorf("%w: a member's bound refuses it", berr)
+				tooBig = true
+			} else if b > m.bound {
+				err = fmt.Errorf("%w: a member's bound passes what it reserved", ErrReplyTooBig)
+				tooBig = true
+			}
+		}
 		if err == nil && p.expired(r) && !m.op.Expired && roleOf(m.op, m.inv, r) != RoleRelease {
 			err = ErrExpired
 		}
 		if err == nil && m.refused {
 			err = drained
 		}
-		if err != nil {
+		switch {
+		case tooBig:
+			mts.refused(stageReplyTooBig)
+		case err != nil:
 			mts.refused(stageResolveIDs)
+		}
+		if err != nil {
 			sum.add(stageResolveIDs, p.since(tr))
 		}
 	}
