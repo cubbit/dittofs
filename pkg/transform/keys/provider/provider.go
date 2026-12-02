@@ -10,6 +10,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -35,7 +37,8 @@ type Row = struct {
 // namespace's key records and its key lock, the master keys' wrap counts, and
 // the namespaces of a remote store.
 type KeyRecords interface {
-	// Load returns every key record of ns.
+	// Load returns every key record of ns. An ended ctx is its error, and
+	// no rows.
 	Load(ctx context.Context, ns entity.NamespaceID) ([]Row, error)
 	// Update runs fn on ns's key records and on the last sequence recorded
 	// for ns's own keys object, in one transaction that conflicts with any
@@ -108,7 +111,9 @@ type Deps struct {
 	StorageKeys []StorageKey // every storage key the node holds, current and retired
 	Logger      *slog.Logger
 	Now         func() time.Time
-	Rand        io.Reader // keys, nonces, IDs and the notice's incarnation, safe for concurrent use; crypto/rand.Reader in production
+	// Rand draws keys, nonces, IDs and the notice's incarnation, so it must be
+	// a CSPRNG, safe for concurrent use: crypto/rand.Reader in production.
+	Rand io.Reader
 	// KeysObjects returns the remote store holding ns's keys object, which
 	// every write of ns's key records puts before it commits.
 	KeysObjects func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
@@ -170,10 +175,16 @@ type Provider struct {
 	beforeCommit func()
 }
 
-// config is a Config with the escrow proof its passphrase gives the master
-// key, which a pass must carry to open the gate.
+// config is a Config with the key-file master key current under it and the
+// escrow proof its passphrase gives that key, which a pass must carry to open
+// the gate. The gate reads both from one config, so a Reconfigure between its
+// swap of the held keys and of the config never pairs one's key with the
+// other's passes: in that window the gate still judges, and passes, the old
+// key, and a wrap made under it that the Reconfigure dropped is refused at its
+// commit by newWrapsHeld, so the window fails closed.
 type config struct {
 	Config
+	cur   *fileKey // nil over a key service
 	proof [32]byte
 }
 
@@ -234,7 +245,7 @@ func ValidateConfig(cfg Config) error {
 		}
 		return validateKMIP(cfg.KMIP)
 	}
-	if cfg.KeyFile == "" {
+	if strings.TrimSpace(cfg.KeyFile) == "" {
 		if k := cfg.KMIP; k.ServerName != "" || k.Key != "" || k.ClientCert != "" || len(k.ClientKey) != 0 || k.ServerCA != "" || k.Timeout != 0 {
 			return errors.New("provider: KMIP settings with an empty KMIP.Endpoint: name the key service's host:port")
 		}
@@ -242,6 +253,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.Passphrase == "" {
 		return errors.New("provider: no key-file passphrase")
+	}
+	if slices.ContainsFunc(cfg.RetiredKeyFiles, func(f string) bool { return strings.TrimSpace(f) == "" }) {
+		return errors.New("provider: an empty RetiredKeyFiles entry: name each retired key file")
 	}
 	for _, e := range cfg.Escrowed {
 		if _, err := parseMasterKeyID(e.MasterKeyID); err != nil {
@@ -397,5 +411,10 @@ func over(c custody, deps Deps) *Provider {
 	p.misses.unavailable = make(map[keys.MaterialID]struct{})
 	p.notice.listed = make(map[keys.MaterialID]struct{})
 	p.writers.held = make(map[entity.NamespaceID]chan struct{})
+	// A placeholder until setConfig stores the real one, so a provider
+	// built here never loads a nil config. Its cur is nil until then, so
+	// every reader of cur checks it, and over a key file the escrow gate
+	// stays shut.
+	p.cfg.Store(&config{})
 	return p
 }

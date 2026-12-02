@@ -28,7 +28,8 @@ func (p *Provider) setConfig(cfg Config, key []byte) {
 	cfg.Escrowed = slices.Clone(cfg.Escrowed)
 	c := &config{Config: cfg}
 	if p.kf != nil {
-		c.proof = escrowProof(key, p.kf.current().id, cfg.Passphrase)
+		c.cur = p.kf.current()
+		c.proof = escrowProof(key, c.cur.id, cfg.Passphrase)
 	}
 	p.cfg.Store(c)
 }
@@ -53,14 +54,20 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	if p.kf == nil {
 		return Escrow{}, errors.New("provider: a key-service master key lives off the host and has no key file to escrow")
 	}
+	// One config is read, so the key a failure names and the passphrase the
+	// copy opens under are of one Reconfigure.
+	cfg := p.cfg.Load()
+	if cfg.cur == nil {
+		return Escrow{}, fmt.Errorf("%w: no master key configured", keys.ErrNotEscrowed)
+	}
 	// named is the master key a failure names: the key file's until the
 	// copy is found to hold one of the held keys, then that key.
-	named := p.kf.current().id
+	named := cfg.cur.id
 	notEscrowed := func(why error) error {
 		return fmt.Errorf("%w: master key %x: %w", keys.ErrNotEscrowed, named, why)
 	}
 
-	passphrase := p.cfg.Load().Passphrase
+	passphrase := cfg.Passphrase
 	// decision: a copy whose recorded cost is no held key file's is refused
 	// before its KDF runs, so the copy's bytes never choose what a check
 	// costs; once opened, its cost must be the very file's whose key it
@@ -90,11 +97,11 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 	if !ok {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy holds master key %x, which no held key file holds", copyID))
 	}
+	named = copyID
 	if held.cost != cost {
 		return Escrow{}, notEscrowed(fmt.Errorf("the copy's KDF cost is not the key file's that holds its key, %s", held.file))
 	}
-	named = copyID
-	if fingerprint(key) != held.fp {
+	if fp := fingerprint(key); !hmac.Equal(fp[:], held.fp[:]) {
 		return Escrow{}, notEscrowed(errors.New("the copy's fingerprint is not the master key's"))
 	}
 	// copied holds only the copy's key, for the test record's unwrap.
@@ -149,15 +156,18 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 // B.2).
 //
 // On a pass it returns the key-file master key it judged, nil over a key
-// service.
+// service. A key file with no configuration yet has no key, and passes none.
 func (p *Provider) escrowed() (*fileKey, error) {
 	if p.kf == nil {
 		return nil, nil
 	}
-	// ValidateConfig admits only a UUID's canonical text, so text compares.
-	cur := p.kf.current()
-	id := uuid.UUID(cur.id).String()
 	cfg := p.cfg.Load()
+	cur := cfg.cur
+	if cur == nil {
+		return nil, fmt.Errorf("%w: no master key configured", keys.ErrNotEscrowed)
+	}
+	// ValidateConfig admits only a UUID's canonical text, so text compares.
+	id := uuid.UUID(cur.id).String()
 	for _, e := range cfg.Escrowed {
 		if e.MasterKeyID == id && e.Fingerprint == cur.fp && hmac.Equal(e.Proof[:], cfg.proof[:]) {
 			return cur, nil
@@ -182,10 +192,11 @@ func (p *Provider) escrowed() (*fileKey, error) {
 // through wrapWith, nil over a key service.
 func (p *Provider) wrapGate(encrypts bool) (*fileKey, error) {
 	if !encrypts && !p.encrypting.Load() {
-		if p.kf == nil {
-			return nil, nil
+		cur := p.cfg.Load().cur
+		if p.kf != nil && cur == nil {
+			return nil, fmt.Errorf("%w: no master key configured", keys.ErrNotEscrowed)
 		}
-		return p.kf.current(), nil
+		return cur, nil
 	}
 	return p.escrowed()
 }
@@ -256,6 +267,12 @@ func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
 		return err
 	}
 
+	// decision: the held keys are stored before the config, so a wrap judged
+	// between the two is judged by the old config and made under its key,
+	// which the new held keys either still hold or, dropped, make newWrapsHeld
+	// refuse at the commit: the window fails closed. Swap the order only with
+	// a check that keeps a new config's key from being judged before the held
+	// keys that open its wraps are in place.
 	p.kf.keys.Store(set)
 	p.setConfig(cfg, key)
 	return nil
@@ -279,7 +296,7 @@ func (p *Provider) stillWrapping(ctx context.Context, dropped []*fileKey) error 
 	if len(dropped) == 0 {
 		return nil
 	}
-	return p.walk(ctx, func(ns entity.NamespaceID, rows []Row) error {
+	return p.walk(ctx, func(ns entity.NamespaceID, rows []Row, _ bool, _ error) error {
 		for _, row := range rows {
 			rec, live, err := liveWrap(ns, row)
 			if err != nil {

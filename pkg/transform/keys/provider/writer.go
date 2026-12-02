@@ -162,9 +162,9 @@ type heldKey struct{ id, record string }
 // unwrapped, so a pass restarted unwraps none again; wait is the delay before
 // the bucket's next try.
 func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store ControlStore, change func([]Row) ([]Row, error), held map[heldKey][]byte, wait *backoff) error {
-	rows, err := p.records.Load(ctx, ns)
+	rows, err := p.loadRecords(ctx, ns)
 	if err != nil {
-		return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		return err
 	}
 	out, err := change(rows)
 	if err != nil {
@@ -493,8 +493,9 @@ func laterGeneration(next, cur string) bool {
 }
 
 // currentExport is the current export-key row of rows, the records of ns:
-// ErrUnknownMaterial when there is none, and ErrMaterialDestroyed when the
-// last one is destroyed, so no version under it could be authenticated.
+// ErrUnknownMaterial when there is none, ErrMaterialDestroyed when the last
+// one is destroyed, so no version under it could be authenticated, and
+// ErrMaterialUnavailable for a record in an unnamed state or two current.
 func currentExport(ns entity.NamespaceID, rows []Row) (Row, error) {
 	e, err := currentOf(ns, newSet(rows, nil), kindExportKey)
 	if err != nil {
@@ -505,10 +506,15 @@ func currentExport(ns entity.NamespaceID, rows []Row) (Row, error) {
 
 // apply is rows with each of out written over the row of its kind and ID, or
 // added. A destroyed record is never rewritten but as destroyed: it stays
-// lost (RFC 5 Appendix B.2).
+// lost (RFC 5 Appendix B.2). A row of out in a state no read serves for its
+// kind is refused.
 func apply(ns entity.NamespaceID, rows, out []Row) ([]Row, error) {
 	merged := slices.Clone(rows)
 	for _, o := range out {
+		// A row no read serves would wedge its kind's calls once committed.
+		if !servable(o.Kind, o.State) {
+			return nil, fmt.Errorf("provider: a change writes %s %x of namespace %s in state %q, which no read serves: %w", o.Kind, o.ID, ns, o.State, keys.ErrMaterialUnavailable)
+		}
 		i := slices.IndexFunc(merged, func(r Row) bool { return r.Kind == o.Kind && r.ID == o.ID })
 		if i < 0 {
 			merged = append(merged, o)

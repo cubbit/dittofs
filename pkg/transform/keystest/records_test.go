@@ -215,7 +215,11 @@ func (v oneNamespace) Update(ctx context.Context, _ entity.NamespaceID, fn func(
 // loadsAll returns from Load every namespace's records.
 type loadsAll struct{ *Records }
 
-func (v loadsAll) Load(context.Context, entity.NamespaceID) ([]record, error) {
+func (v loadsAll) Load(ctx context.Context, _ entity.NamespaceID) ([]record, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
@@ -227,6 +231,13 @@ func (v loadsAll) Load(context.Context, entity.NamespaceID) ([]record, error) {
 	}
 
 	return rows, nil
+}
+
+// loadsPastCancel reads the records whether or not ctx has ended.
+type loadsPastCancel struct{ *Records }
+
+func (v loadsPastCancel) Load(_ context.Context, ns entity.NamespaceID) ([]record, error) {
+	return v.Records.Load(context.Background(), ns)
 }
 
 // anyName writes rows of any kind and state.
@@ -499,6 +510,7 @@ func TestEachBrokenViewFailsItsRow(t *testing.T) {
 		{"an absent sequence read untracked", func(r *Records) view { return firstRaiseUntracked{r} }, []string{"conflict", "lock"}},
 		{"a concurrent Update lost with no error", func(r *Records) view { return dropsConcurrent{r, new(atomic.Int32)} }, []string{"conflict", "namespaces", "lock"}},
 		{"a conflicting commit dropped with no error", func(r *Records) view { return dropsConflict{r} }, []string{"conflict", "lock"}},
+		{"a Load past an ended ctx", func(r *Records) view { return loadsPastCancel{r} }, []string{"cancel"}},
 	} {
 		var failed []string
 
@@ -554,6 +566,7 @@ func TestEachBrokenViewFailsOnItsCheck(t *testing.T) {
 		{"an absent sequence read untracked", func(r *Records) view { return firstRaiseUntracked{r} }, onView(locking), "from no sequence: two Updates each raising the sequence from 0"},
 		{"a concurrent Update lost with no error", func(r *Records) view { return dropsConcurrent{r, new(atomic.Int32)} }, onView(conflicting), "want each fn run at least once"},
 		{"a conflicting commit dropped with no error", func(r *Records) view { return dropsConflict{r} }, onView(conflicting), "its conflict was dropped"},
+		{"a Load past an ended ctx", func(r *Records) view { return loadsPastCancel{r} }, onView(cancelledLoad), "Load with an ended ctx"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := c.row(t.Context(), brokenStore(c.view))

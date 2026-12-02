@@ -36,6 +36,9 @@ type Status struct {
 // is, so a caller asking for made-up IDs, or for a namespace whose records
 // never load again, grows it without bound. Cap it when Get can be reached by
 // IDs no census listed.
+//
+// mu is taken after cache.mu, never before: serve records a miss under the
+// cache's write lock.
 type misses struct {
 	mu          sync.Mutex
 	n           atomic.Int64 // len(unknown) + len(unavailable), so a serve finding none takes no lock

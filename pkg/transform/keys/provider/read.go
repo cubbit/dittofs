@@ -3,6 +3,8 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -15,10 +17,13 @@ import (
 // Appendix B.2).
 const keyLen = 32
 
-// The key record states the read path tells apart (RFC 5 Appendix B.2).
-// retiring and retired records are served by Get like current ones.
+// The key record states RFC 5 Appendix B.2 names. Retired records, and
+// retiring export keys, are served by Get like current ones.
 const (
-	stateCurrent   = "current"
+	stateCurrent = "current"
+	// stateRetiring is an export key a rotation has replaced while a location
+	// still holds objects under it (RFC 5 Appendix B.3); no other kind holds it.
+	stateRetiring  = "retiring"
 	stateRetired   = "retired" // replaced by a rotation, still served to decode what it sealed
 	stateDestroyed = "destroyed"
 )
@@ -143,6 +148,21 @@ func currentOf(ns entity.NamespaceID, set map[slot]*entry, kind string) (*entry,
 		if s.kind != kind {
 			continue
 		}
+		if !servable(kind, e.row.State) {
+			// Corrupt or written by a later version: unavailable, as Get
+			// answers it, never taken for a namespace with no such key.
+			//
+			// decision: one such record refuses the whole kind, even beside
+			// a valid current record. An unnamed state never gets here from
+			// kvstore, which refuses it on write and fails the namespace's
+			// whole Load on read, so a later version that adds a state stops
+			// older nodes' reads and key writes of that namespace, and
+			// RotateMasterKey's walk of every namespace, during a rolling
+			// upgrade. A retiring record of a kind other than an export key
+			// does get here: kvstore stores it, and no writer makes one. Revisit
+			// when a state is added: serve the current record beside it instead.
+			return nil, fmt.Errorf("provider: namespace %s holds a %s in state %q: %w", ns, kind, e.row.State, keys.ErrMaterialUnavailable)
+		}
 		if e.row.State == stateDestroyed {
 			destroyed = true
 		}
@@ -161,6 +181,18 @@ func currentOf(ns entity.NamespaceID, set map[slot]*entry, kind string) (*entry,
 		return nil, fmt.Errorf("provider: namespace %s holds no current %s: %w", ns, kind, keys.ErrUnknownMaterial)
 	}
 	return cur, nil
+}
+
+// servable reports whether a record of kind in state is one RFC 5 Appendix
+// B.2 names: retiring is named only for an export key.
+func servable(kind, state string) bool {
+	switch state {
+	case stateCurrent, stateRetired, stateDestroyed:
+		return true
+	case stateRetiring:
+		return kind == kindExportKey
+	}
+	return false
 }
 
 // twoCurrent is the refusal of ns holding two current records of kind.
@@ -239,11 +271,8 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 	// cache.updateMu across the read, which closes the window without waiting
 	// on a bucket, once a profile shows loads spinning under a stream of
 	// commits.
-	for first := true; ; first = false {
-		// A Load need not notice an ended ctx, so a reread checks it.
-		if err := ctx.Err(); !first && err != nil {
-			return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
-		}
+	for {
+		// Load returns an ended ctx's error, so a reread stops on it.
 		p.cache.mu.RLock()
 		epoch := p.cache.epochs[ns]
 		p.cache.mu.RUnlock()
@@ -263,6 +292,28 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 			return set, nil
 		}
 		p.cache.mu.Unlock()
+	}
+}
+
+// loadRecords is ns's key records. A failed read is ErrMaterialUnavailable,
+// unless ctx has ended: a caller's cancel says nothing of the material, so its
+// error is returned unclassed.
+//
+// decision: load keeps classing a cancelled read ErrMaterialUnavailable beside
+// the ctx error, as Get and Current have always answered, and does not use
+// this; missUnlessCancelled keeps that cancel out of Status. Move load onto
+// it if a read's caller must ever tell a cancel from missing material by the
+// class alone.
+func (p *Provider) loadRecords(ctx context.Context, ns entity.NamespaceID) ([]Row, error) {
+	rows, err := p.records.Load(ctx, ns)
+	switch {
+	case err == nil:
+		return rows, nil
+	case ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
+		// Either sentinel: a store may answer a child ctx's, of the other kind.
+		return nil, fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+	default:
+		return nil, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
 	}
 }
 
@@ -483,8 +534,12 @@ func installedFor(set map[slot]*entry, e *entry) *entry {
 
 // open decodes row's record of ns, whose records are set, and returns its key,
 // unwrapped when it is wrapped, and its recorded fingerprint, which the key
-// must match.
+// must match. A state RFC 5 does not name, corrupted or written by a later
+// version, opens nothing, nor does retiring on any kind but an export key.
 func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot]*entry, row Row) ([]byte, [32]byte, error) {
+	if !servable(row.Kind, row.State) || row.State == stateDestroyed {
+		return nil, [32]byte{}, fmt.Errorf("%w: a %s in state %q", errKeyRecord, row.Kind, row.State)
+	}
 	rec, err := decodeKeyRecord(row.Record)
 	if err != nil {
 		return nil, [32]byte{}, err
@@ -516,7 +571,7 @@ func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot
 		clear(key)
 		return nil, [32]byte{}, fmt.Errorf("%w: a %d-byte %s, not %d bytes", errKeyRecord, len(key), row.Kind, keyLen)
 	}
-	if fingerprint(key) != rec.fingerprint {
+	if fp := fingerprint(key); !hmac.Equal(fp[:], rec.fingerprint[:]) {
 		clear(key)
 		return nil, [32]byte{}, fmt.Errorf("key no longer matches its recorded fingerprint %x", rec.fingerprint)
 	}
@@ -531,11 +586,17 @@ func (p *Provider) open(ctx context.Context, ns entity.NamespaceID, set map[slot
 // states if such a namespace must ever wrap ungated.
 func encrypts(set map[slot]*entry) bool {
 	for s := range set {
-		if s.kind == keys.KindDataKey || s.kind == keys.KindChunkingKey {
+		if encryptingKind(s.kind) {
 			return true
 		}
 	}
 	return false
+}
+
+// encryptingKind reports whether kind is one only an encrypting namespace
+// holds: a data or a chunking key.
+func encryptingKind(kind string) bool {
+	return kind == keys.KindDataKey || kind == keys.KindChunkingKey
 }
 
 // noteEncrypting records that a namespace of the configuration encrypts once

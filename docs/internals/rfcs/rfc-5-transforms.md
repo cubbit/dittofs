@@ -1201,7 +1201,8 @@ corpora of the chain's decode fuzz target, FuzzChainDecode, of the encryption tr
 FuzzAESGCMDecode, of zstd's, FuzzZstdDecode, of LZ4's, FuzzLZ4Decode, of the provider's,
 FuzzStoredWrap, FuzzKeyRecord, FuzzKMIPWrap and FuzzKeysObject, of the key-record view's,
 FuzzKeyRecordRow, and of the KMIP transport's, FuzzReadMessage. The nightly `fuzz` suite fuzzes
-FuzzLZ4Decode, FuzzZstdDecode, FuzzAESGCMDecode and FuzzKeyRecordRow past their seeds. §8.1's
+FuzzLZ4Decode, FuzzZstdDecode, FuzzAESGCMDecode, FuzzKeyRecordRow and FuzzKeysObject past their
+seeds. §8.1's
 key-management row runs in `integration`, against its KMIP server. The compressors' rows of §8.3
 run by hand in `compress-bench`. No suite runs yet the rest of §8.3's benchmarks, fuzzing past the
 seed corpus of the other targets, or T13's removal with two nodes holding the key.

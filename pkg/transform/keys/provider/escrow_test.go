@@ -185,6 +185,46 @@ func TestEscrowGateFromConfig(t *testing.T) {
 	}
 }
 
+// The escrow gate judges the key current under the config it reads, so
+// between a Reconfigure's swap of the held keys and its swap of the config,
+// the moment held here, a wrap is judged by the old config alone: the old key
+// under its own pass, never the new key against the old passes. A gate that
+// reads the key and the passes from two places refuses here.
+func TestTheEscrowGateReadsOneConfig(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	a, b := newMasterKey(t), newMasterKey(t)
+	p := newRotation(keystest.NewRecords()).provider(t, configOf(a, nil, a.pass))
+	next, key, err := openKeys(configOf(b, []masterKey{a}, a.pass, b.pass), nil)
+	if err != nil {
+		t.Fatalf("openKeys: %v", err)
+	}
+	clear(key)
+
+	p.kf.keys.Store(next)
+	judged, err := p.wrapGate(true)
+	if err != nil || judged == nil || judged.id != a.id {
+		t.Fatalf("gate between the swaps of the keys and the config = %v, %v; want open, judging A %x", judged, err, a.id)
+	}
+	window, err := p.wrapGate(false)
+	if err != nil || window == nil || window.id != a.id {
+		t.Fatalf("non-encrypting gate between the swaps of the keys and the config = %v, %v; want A %x", window, err, a.id)
+	}
+}
+
+// A key-file provider holding the placeholder config setConfig has not yet
+// replaced refuses an escrow check as ErrNotEscrowed. A check that reads the
+// placeholder's master key unguarded panics here.
+func TestVerifyEscrowBeforeAConfigRefuses(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	p, _, path, _, _ := escrowProvider(t)
+	p.cfg.Store(&config{})
+	if _, err := p.VerifyEscrow(context.Background(), readFile(t, path)); !errors.Is(err, keys.ErrNotEscrowed) {
+		t.Errorf("VerifyEscrow before a config = %v, want ErrNotEscrowed", err)
+	}
+}
+
 // Reconfigure refuses dropping the key file whose master key still wraps a
 // record, and a key file holding other bytes under the same master key ID, and
 // changes nothing: the provider still wraps and unwraps under its own key and

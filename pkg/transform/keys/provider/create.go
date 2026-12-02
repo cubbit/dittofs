@@ -57,9 +57,9 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 		kinds = append(kinds, keys.KindDataKey, keys.KindChunkingKey)
 	}
 
-	existing, err := p.records.Load(ctx, ns)
+	existing, err := p.loadRecords(ctx, ns)
 	if err != nil {
-		return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		return err
 	}
 	if len(existing) > 0 {
 		return holds(ns, existing, kinds, encrypts)
@@ -166,6 +166,10 @@ var errCreated = errors.New("provider: the namespace's keys were created meanwhi
 func holds(ns entity.NamespaceID, existing []Row, kinds []string, encrypts bool) error {
 	held := make(map[string]bool, len(kinds))
 	for _, row := range existing {
+		// Any kind refuses, even one not asked for: see currentOf's decision.
+		if !servable(row.Kind, row.State) {
+			return fmt.Errorf("provider: namespace %s holds a %s in state %q: %w", ns, row.Kind, row.State, keys.ErrMaterialUnavailable)
+		}
 		held[row.Kind] = true
 	}
 	for _, kind := range kinds {

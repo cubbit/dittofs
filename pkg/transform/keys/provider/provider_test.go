@@ -1110,3 +1110,192 @@ func TestAnOvertakenLoadStopsAtAnEndedContext(t *testing.T) {
 		}
 	}
 }
+
+// statesAs is a fault over a real view: Load answers every row in state, as
+// a corrupted store, or one a later version wrote, would.
+type statesAs struct {
+	KeyRecords
+	state string
+}
+
+func (v statesAs) Load(ctx context.Context, ns entity.NamespaceID) ([]Row, error) {
+	rows, err := v.KeyRecords.Load(ctx, ns)
+	for i := range rows {
+		rows[i].State = v.state
+	}
+	return rows, err
+}
+
+// A record in a state RFC 5 does not name, or a data key in retiring, which
+// only an export key holds, is never served: Get answers
+// ErrMaterialUnavailable alone and no key, while the same record read as
+// retired is served. A provider that serves any state but destroyed fails
+// here.
+func TestARecordInAnUnnamedStateIsNotServed(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ns := entity.NewNamespaceID()
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
+	put(t, f.records, ns, row)
+	id := keys.MaterialID{Namespace: ns, Kind: row.Kind, ID: row.ID}
+
+	for _, c := range []struct {
+		state string
+		serve bool
+	}{
+		{stateRetired, true},
+		{stateRetiring, false},
+		{"pending", false},
+		{"", false},
+	} {
+		p, err := New(context.Background(), Config{KeyFile: f.path, Passphrase: passphrase}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: statesAs{f.records, c.state}, Rand: rand.Reader})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		key, err := p.Get(context.Background(), id)
+		switch {
+		case c.serve && (err != nil || !bytes.Equal(key, key32(1))):
+			t.Errorf("Get of a record in state %q = %x, %v; want its key", c.state, key, err)
+		case !c.serve && (!isOnly(err, keys.ErrMaterialUnavailable) || key != nil):
+			t.Errorf("Get of a record in state %q = %x, %v; want no key and ErrMaterialUnavailable alone", c.state, key, err)
+		}
+	}
+}
+
+// A data key in a state RFC 5 does not name is refused alike wherever it is
+// met: Current, RotateDataKey and a repeated CreateKeys each answer
+// ErrMaterialUnavailable alone, never ErrUnknownMaterial or ErrOtherKeys,
+// which a caller could take for a namespace with no key and act on. And an
+// export key in retiring, which only an export key may be, is served. A
+// state read as "no current key", or an export key refused in retiring,
+// fails here.
+func TestAnUnnamedStateIsUnavailableEverywhere(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	p, err := New(ctx, f.cfg, Deps{Store: testStore, KeysObjects: f.buckets.objects, Records: statesAs{f.records, "pending"}, Rand: rand.Reader})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := p.Current(ctx, ns, keys.KindDataKey); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("Current over a data key in an unnamed state = %v, want ErrMaterialUnavailable alone", err)
+	}
+	if _, err := p.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateDataKey over a data key in an unnamed state = %v, want ErrMaterialUnavailable alone", err)
+	}
+	if err := p.CreateKeys(ctx, ns, true); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("CreateKeys over keys in an unnamed state = %v, want ErrMaterialUnavailable alone", err)
+	}
+
+	exp, err := currentExport(ns, loadRows(t, f.records, ns))
+	if err != nil {
+		t.Fatalf("the export key: %v", err)
+	}
+	q, err := New(ctx, f.cfg, Deps{Store: testStore, KeysObjects: f.buckets.objects, Records: statesAs{f.records, stateRetiring}, Rand: rand.Reader})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := q.Get(ctx, keys.MaterialID{Namespace: ns, Kind: kindExportKey, ID: exp.ID}); err != nil {
+		t.Errorf("Get of an export key in retiring = %v, want it served", err)
+	}
+	// Retiring is named only for an export key: a data key in it is
+	// unavailable to every entrypoint, as Get answers it.
+	if _, err := q.Current(ctx, ns, keys.KindDataKey); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("Current over a data key in retiring = %v, want ErrMaterialUnavailable alone", err)
+	}
+	if _, err := q.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateDataKey over a data key in retiring = %v, want ErrMaterialUnavailable alone", err)
+	}
+	if err := q.CreateKeys(ctx, ns, true); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("CreateKeys over a data key in retiring = %v, want ErrMaterialUnavailable alone", err)
+	}
+}
+
+// cancelsOnFailure is a fault over a real view: its Load fails with an
+// outage and, as it does, ends the caller's ctx.
+type cancelsOnFailure struct {
+	KeyRecords
+	cancel func()
+}
+
+func (c cancelsOnFailure) Load(context.Context, entity.NamespaceID) ([]Row, error) {
+	c.cancel()
+	return nil, errOutage
+}
+
+// A write's Load that fails with an outage while the caller's ctx ends is
+// still an outage: ErrMaterialUnavailable, since the failure is not the
+// cancel. A load that unclasses any failure once ctx has ended fails here.
+func TestAnOutageRacingACancelIsUnavailable(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p, err := New(ctx, Config{KeyFile: f.path, Passphrase: passphrase}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: cancelsOnFailure{f.records, cancel}, Rand: rand.Reader})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := p.RotateDataKey(ctx, entity.NewNamespaceID()); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateDataKey whose Load fails as its ctx ends = %v, want ErrMaterialUnavailable", err)
+	}
+}
+
+// ctxErrOnFailure is a fault over a real view: its Load ends the caller's
+// ctx and fails with err, a ctx sentinel of the other kind than the cancel,
+// as a store answering a child ctx's error does.
+type ctxErrOnFailure struct {
+	KeyRecords
+	cancel func()
+	err    error
+}
+
+func (c ctxErrOnFailure) Load(context.Context, entity.NamespaceID) ([]Row, error) {
+	c.cancel()
+	return nil, c.err
+}
+
+// A write's Load that fails with a ctx sentinel of the other kind than the
+// caller's ended ctx is still the cancel, not ErrMaterialUnavailable. A load
+// that matches only the caller's own ctx error fails here.
+func TestACancelOfTheOtherKindIsNotAnOutage(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p, err := New(ctx, Config{KeyFile: f.path, Passphrase: passphrase}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: ctxErrOnFailure{f.records, cancel, context.DeadlineExceeded}, Rand: rand.Reader})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := p.RotateDataKey(ctx, entity.NewNamespaceID()); errors.Is(err, keys.ErrMaterialUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("RotateDataKey whose Load answers a deadline as its ctx is cancelled = %v, want the deadline unclassed", err)
+	}
+}
+
+// A key-file provider before its configuration is set keeps the escrow gate
+// shut: its placeholder names the key file's key, which no escrow check has
+// passed. A placeholder read as a key service's opens the gate and fails here.
+func TestAKeyFileProviderBeforeItsConfigIsNotEscrowed(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	path, _, _ := keyFile(t)
+	set, key, err := openKeys(Config{KeyFile: path, Passphrase: passphrase}, nil)
+	if err != nil {
+		t.Fatalf("openKeys: %v", err)
+	}
+	clear(key)
+	p := overKeys(set, Deps{Records: keystest.NewRecords(), Rand: rand.Reader})
+	if _, err := p.escrowed(); !errors.Is(err, keys.ErrNotEscrowed) {
+		t.Errorf("escrowed before setConfig = %v, want ErrNotEscrowed", err)
+	}
+	if _, err := p.wrapGate(false); !errors.Is(err, keys.ErrNotEscrowed) {
+		t.Errorf("wrapGate of a non-encrypting wrap before setConfig = %v, want ErrNotEscrowed", err)
+	}
+}

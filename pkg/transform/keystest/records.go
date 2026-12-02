@@ -140,8 +140,12 @@ func (r *Records) snapshot(ns entity.NamespaceID) ([]record, uint64, uint64) {
 	return rows, set.version, set.seq
 }
 
-// Load returns every key record of ns, in no order a caller may rely on.
-func (r *Records) Load(_ context.Context, ns entity.NamespaceID) ([]record, error) {
+// Load returns every key record of ns, in no order a caller may rely on. An
+// ended ctx is its error, and no rows.
+func (r *Records) Load(ctx context.Context, ns entity.NamespaceID) ([]record, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	rows, _, _ := r.snapshot(ns)
 	return rows, nil
 }

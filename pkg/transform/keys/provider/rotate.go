@@ -25,15 +25,17 @@ import (
 // A namespace with no data key, a non-encrypting one, is ErrUnknownMaterial
 // and gains none; one whose data key is destroyed is ErrMaterialDestroyed and
 // its record stays destroyed; with the key-file escrow gate shut it is
-// ErrNotEscrowed. Each is refused before any wrap when the records show it
-// at the call; a data key destroyed after that is refused by the write, its
-// wrap counted, as the wrap count allows. A new wrap that does not open to its
+// ErrNotEscrowed; records that cannot be read are ErrMaterialUnavailable, and
+// an ended ctx its own error, as loadRecords classes them. Each is refused
+// before any wrap when the records show it at the call; a data key destroyed
+// after that is refused by the write, its wrap counted, as the wrap count
+// allows. A new wrap that does not open to its
 // key is ErrMaterialUnavailable and writes no record; under a key file its
 // wrap is still counted.
 func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (keys.MaterialID, error) {
-	rows, err := p.records.Load(ctx, ns)
+	rows, err := p.loadRecords(ctx, ns)
 	if err != nil {
-		return keys.MaterialID{}, fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		return keys.MaterialID{}, err
 	}
 	if _, err := currentOf(ns, newSet(rows, nil), keys.KindDataKey); err != nil {
 		return keys.MaterialID{}, err
@@ -92,6 +94,11 @@ func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (ke
 		// new key is current from when the old one stops being. The stamps are
 		// in the keys object's bytes, which the put must match, so they run
 		// ahead of the commit by as long as the bucket refuses the put.
+		//
+		// decision: so a rotation whose put the bucket refuses for a while can
+		// commit after a later-stamped one, and Status's CurrentSince can move
+		// backwards. Nothing orders by the stamp today; stamp at the commit,
+		// or refuse a stamp older than the current one's, once something does.
 		now := p.now().UnixNano() // one reading, so the two stamps cannot invert
 		rec.since = now
 		fresh := Row{Kind: keys.KindDataKey, ID: id, State: stateCurrent, Record: keyRecord{fingerprint: fp, since: now, masterKeyID: mk, key: wraps[0]}.encode()}
@@ -149,17 +156,16 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 	// rotation over many namespaces shows its memory in a profile.
 	var all []nsRows
 	encrypting := false
-	err := p.walk(ctx, func(ns entity.NamespaceID, rows []Row) error {
+	err := p.walk(ctx, func(ns entity.NamespaceID, rows []Row, owned bool, ownErr error) error {
 		all = append(all, nsRows{ns, rows})
-		if encrypting || !encrypts(newSet(rows, nil)) {
+		if encrypting || !slices.ContainsFunc(rows, func(r Row) bool { return encryptingKind(r.Kind) }) {
 			return nil
 		}
 		// Only a namespace whose records this custody opens is the
 		// configuration's: another's deleted namespace, which the listing
 		// also reaches, shuts no gate here.
-		owned, err := p.ownsAny(ns, rows)
 		encrypting = owned
-		return err
+		return ownErr
 	})
 	if err != nil {
 		return err
@@ -254,8 +260,9 @@ func (p *Provider) anyStale(ns entity.NamespaceID, rows []Row, primary []byte) (
 }
 
 // walk calls fn with the key records of every namespace of the
-// configuration, those KeyRecords.Namespaces lists for Deps.Store, stopping at
-// fn's first error.
+// configuration, those KeyRecords.Namespaces lists for Deps.Store, and
+// ownsAny's answer on them, stopping at fn's first error; fn decides whether
+// ownsAny's error fails the walk.
 //
 // decision: the listing also reaches every deleted namespace whose records
 // await their drain, this configuration's and others', and a deleted
@@ -280,7 +287,7 @@ func (p *Provider) anyStale(ns entity.NamespaceID, rows []Row, primary []byte) (
 // every master-key rotation and every Reconfigure that drops a key file.
 // Index the records by master key ID when a rotation over the namespaces
 // shows the walk in a profile.
-func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows []Row) error) error {
+func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows []Row, owned bool, ownErr error) error) error {
 	// The served namespaces are read before the listing, so one whose first
 	// records commit in between is in the listing as well. A namespace cached
 	// empty before the snapshot whose first records commit after the listing
@@ -297,14 +304,17 @@ func (p *Provider) walk(ctx context.Context, fn func(ns entity.NamespaceID, rows
 	}
 	foreign := 0
 	for _, ns := range nss {
-		rows, err := p.records.Load(ctx, ns)
+		rows, err := p.loadRecords(ctx, ns)
 		if err != nil {
-			return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+			return err
 		}
-		if owned, err := p.ownsAny(ns, rows); err == nil && !owned {
+		// A record that does not decode is left to fn: RotateMasterKey fails
+		// on it here or in anyStale or rewrap, and stillWrapping in liveWrap.
+		owned, ownErr := p.ownsAny(ns, rows)
+		if ownErr == nil && !owned {
 			foreign++
 		}
-		if err := fn(ns, rows); err != nil {
+		if err := fn(ns, rows, owned, ownErr); err != nil {
 			return err
 		}
 	}
@@ -325,9 +335,9 @@ func (p *Provider) listsServed(ctx context.Context, served, nss []entity.Namespa
 		if _, ok := listed[ns]; ok {
 			continue
 		}
-		rows, err := p.records.Load(ctx, ns)
+		rows, err := p.loadRecords(ctx, ns)
 		if err != nil {
-			return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+			return err
 		}
 		if len(rows) > 0 {
 			return fmt.Errorf("provider: namespace %s whose keys this provider serves is not listed under store %x", ns, p.store)
@@ -423,8 +433,8 @@ func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row
 		if !errors.Is(err, errStaleRewrap) {
 			return err
 		}
-		if rows, err = p.records.Load(ctx, ns); err != nil {
-			return fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		if rows, err = p.loadRecords(ctx, ns); err != nil {
+			return err
 		}
 	}
 }

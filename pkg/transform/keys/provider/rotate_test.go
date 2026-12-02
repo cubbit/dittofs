@@ -628,10 +628,25 @@ func (s dropsWraps) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
 	return nil, err
 }
 
-// A custody answering another number of wraps than keys it was given is
-// refused by wrap itself, ErrMaterialUnavailable alone, so every caller, the
-// escrow check's and the salvage wrap's among them, is covered. A wrap that
-// hands a miscounted answer on fails here.
+// emptiesOne is a fault over a real custody: it answers the right number of
+// wraps, the last one empty.
+type emptiesOne struct{ custody }
+
+func (s emptiesOne) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
+	w, err := s.custody.wrap(ctx, in...)
+	if len(w) > 0 {
+		w[len(w)-1] = nil
+	}
+	return w, err
+}
+
+// A custody answering another number of wraps than keys it was given, or the
+// right number with one empty, is refused by wrapWith, ErrMaterialUnavailable
+// alone, so every wrap a record or a salvage key keeps is covered; the escrow
+// check's test record goes through wrapUnder alone and is opened at once. A
+// key file's wrapUnder makes one encoded wrap per key, which no fault here
+// reaches, so only the custody's branch is driven. A wrapWith that hands such
+// an answer on fails here.
 func TestACustodyWrapCountMismatchIsRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -640,12 +655,13 @@ func TestACustodyWrapCountMismatchIsRefused(t *testing.T) {
 	in := []sealIn{{aad: []byte("a"), key: key32(1)}, {aad: []byte("b"), key: key32(2)}}
 	real := f.p.custody
 	for name, c := range map[string]custody{
-		"more wraps":  wrapsTwice{real},
-		"fewer wraps": dropsWraps{real},
+		"more wraps":    wrapsTwice{real},
+		"fewer wraps":   dropsWraps{real},
+		"an empty wrap": emptiesOne{real},
 	} {
 		f.p.setCustody(c)
-		if wraps, err := f.p.wrap(ctx, in...); !isOnly(err, keys.ErrMaterialUnavailable) || wraps != nil {
-			t.Errorf("%s: wrap of %d keys = %d wraps, %v; want none and ErrMaterialUnavailable alone", name, len(in), len(wraps), err)
+		if wraps, err := f.p.wrapWith(ctx, nil, in...); !isOnly(err, keys.ErrMaterialUnavailable) || wraps != nil {
+			t.Errorf("%s: wrapWith of %d keys = %d wraps, %v; want none and ErrMaterialUnavailable alone", name, len(in), len(wraps), err)
 		}
 	}
 }
@@ -686,5 +702,70 @@ func TestRotateDataKeyRefusesAKeyDestroyedMidWrite(t *testing.T) {
 	}
 	if got := dataKeyRows(t, f.records, ns); !slices.Equal(got[stateDestroyed], []string{id}) || len(got) != 1 {
 		t.Errorf("data-key rows after the refused rotation = %x, want only %x destroyed", got, id)
+	}
+}
+
+// A rotation of either kind, or a creation, whose records cannot be read is
+// ErrMaterialUnavailable alone, carrying the view's error, as a read of the
+// same records is; one whose ctx has ended is that ctx's error, unclassed. A
+// call that returns the view's error unclassified, or reports a caller's
+// cancel as missing material, fails here.
+func TestARotationOverUnreadableRecordsIsUnavailable(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := &faultyLoad{Records: keystest.NewRecords()}
+	f := newWriterFixture(t, records, Deps{Store: testStore})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := f.p.RotateDataKey(ended, ns); !errors.Is(err, context.Canceled) || errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateDataKey with an ended ctx = %v, want context.Canceled and not ErrMaterialUnavailable", err)
+	}
+
+	records.fail.Store(true)
+	_, rotateErr := f.p.RotateDataKey(ctx, ns)
+	_, getErr := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "absent"})
+	for name, err := range map[string]error{
+		"RotateDataKey":   rotateErr,
+		"Get":             getErr,
+		"RotateMasterKey": f.p.RotateMasterKey(ctx),
+		"CreateKeys":      f.p.CreateKeys(ctx, entity.NewNamespaceID(), true),
+	} {
+		if !isOnly(err, keys.ErrMaterialUnavailable) || !errors.Is(err, errOutage) {
+			t.Errorf("%s over records that cannot be read = %v, want ErrMaterialUnavailable alone and the outage", name, err)
+		}
+	}
+}
+
+// The records become unreadable after a rotation's own load and before its
+// write's: the write's load is classed as the rotation's is.
+func TestAWriteOverUnreadableRecordsIsUnavailable(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := &faultyLoad{Records: keystest.NewRecords()}
+	f := newWriterFixture(t, records, Deps{Store: testStore})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+
+	h := &loadHold{reached: make(chan struct{}), resume: make(chan struct{})}
+	records.hold.Store(h)
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.p.RotateDataKey(ctx, ns)
+		done <- err
+	}()
+	<-h.reached
+	records.fail.Store(true)
+	close(h.resume)
+	if err := <-done; !isOnly(err, keys.ErrMaterialUnavailable) || !errors.Is(err, errOutage) {
+		t.Errorf("RotateDataKey whose write cannot read the records = %v, want ErrMaterialUnavailable alone and the outage", err)
 	}
 }

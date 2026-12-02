@@ -1259,13 +1259,45 @@ func exportID(gen uint64, tag byte) string {
 // current one retiring.
 func rotateExport(t *testing.T, f writerFixture, ns entity.NamespaceID, id string, key byte) func([]Row) ([]Row, error) {
 	t.Helper()
-	cur, err := currentExport(ns, loadRows(t, f.records, ns))
-	if err != nil {
-		t.Fatalf("the current export key: %v", err)
-	}
-	cur.State = stateRetiring
 	next := wrapped(t, f.p, ns, kindExportKey, id, stateCurrent, key32(key))
-	return func([]Row) ([]Row, error) { return []Row{cur, next}, nil }
+	// The rows a write passes, so a pass started again retires the export
+	// key current then.
+	return func(rows []Row) ([]Row, error) {
+		cur, err := currentExport(ns, rows)
+		if err != nil {
+			return nil, err
+		}
+		cur.State = stateRetiring
+		return []Row{cur, next}, nil
+	}
+}
+
+// A rotation is refused over a key lock at the last sequence, as an
+// ordinary write is. A claim that exempts a new generation from the
+// last-sequence guard, and so clears the wedge, fails here.
+func TestARotationIsRefusedOverALockAtTheLastSequence(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	if err := f.records.Update(ctx, ns, func(uint64, []Row) (uint64, []Row, error) { return math.MaxUint64, nil, nil }); err != nil {
+		t.Fatalf("plant the key lock at the last sequence: %v", err)
+	}
+	b := f.buckets.of(ns)
+	b.putSeqs()
+	if err := f.p.write(ctx, ns, rotateExport(t, f, ns, exportID(2, 7), 9)); err == nil || !strings.Contains(err.Error(), "at the last sequence") {
+		t.Fatalf("rotation over a key lock at the last sequence = %v, want the last-sequence refusal", err)
+	}
+	if got := b.putSeqs(); len(got) != 0 {
+		t.Errorf("the rotation put at %v, want no put", got)
+	}
+	if seq := f.seq(t, ns); seq != math.MaxUint64 {
+		t.Errorf("key lock at %d after the refusal, want it unchanged at the last sequence", seq)
+	}
 }
 
 // plant puts ns's keys object back at sequence seq under the current export
@@ -1623,5 +1655,29 @@ func TestAWriteGivesUpAfterItsRetries(t *testing.T) {
 		return c
 	}()); err != nil {
 		t.Errorf("write after the give-up = %v, want it through: the writer lock is free", err)
+	}
+}
+
+// A change that writes a row in a state no read serves for its kind, a data
+// key in retiring, is refused before it commits, the records unchanged, so
+// the namespace's data-key calls are not wedged. A write that commits it
+// fails here.
+func TestAWriteRefusesARowNoReadServes(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	f := newWriterFixture(t, records, Deps{Store: testStore})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	before := loadRows(t, records, ns)
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "retiring", "retiring", key32(1))
+	if err := f.p.write(ctx, ns, func([]Row) ([]Row, error) { return []Row{row}, nil }); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("write of a data key in retiring = %v, want ErrMaterialUnavailable", err)
+	}
+	if after := loadRows(t, records, ns); !sameRows(after, before) {
+		t.Errorf("rows after the refused write = %s, want %s, unchanged", rowNames(after), rowNames(before))
 	}
 }
