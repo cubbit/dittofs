@@ -19,7 +19,9 @@ import (
 // owner, on a page's ask, on the verifier's GetAttr and on one StatFS per
 // share name as their trigger. It reports the time per entry, the
 // allocations per listing, and from one listing outside the timer the pages
-// a listing takes and the service calls each page makes. Run by hand:
+// a listing takes, the service calls each page makes, and the entries each
+// page's ReadDir reads and the page does not send, read again from the
+// service with the page's own ask. Run by hand:
 //
 //	go test ./internal/adapter/nfs/ops/v4 -run '^$' -bench BenchmarkReadDir -benchtime 5x
 func BenchmarkReadDir(b *testing.B) {
@@ -43,9 +45,18 @@ func BenchmarkReadDir(b *testing.B) {
 	}
 	// One listing outside the timer, its calls counted, gives each page's
 	// cookie, which the timed listings send again.
+	mask, err := readable(maskOf(asked...), 1)
+	if err != nil {
+		b.Fatal(err)
+	}
 	calls := map[vfs.Op]int{}
 	var cookies []uint64
+	unsent := 0
 	for cookie, listed := uint64(0), 0; ; {
+		read, err := mem.ReadDir(b.Context(), admin, d.Handle, vfs.Cursor(cookie), readdirAsk(maxcount-readdirFixed, mask, 1), 0)
+		if err != nil {
+			b.Fatal(err)
+		}
 		got, made := page(cookie).counted(codeReadDir, readdirCall(cookie, 0, maxcount, asked...), vfs.OpGetAttr, vfs.OpReadDir, vfs.OpStatFS, vfs.OpSpell)
 		for op, n := range made {
 			calls[op] += n
@@ -54,7 +65,7 @@ func BenchmarkReadDir(b *testing.B) {
 		if r.status != statusOK {
 			b.Fatalf("page %d answered %d", len(cookies)+1, r.status)
 		}
-		cookies, listed = append(cookies, cookie), listed+len(r.entries)
+		cookies, listed, unsent = append(cookies, cookie), listed+len(r.entries), unsent+len(read.Entries)-len(r.entries)
 		if r.eof {
 			if listed != entries {
 				b.Fatalf("%d pages listed %d entries, want %d", len(cookies), listed, entries)
@@ -74,6 +85,7 @@ func BenchmarkReadDir(b *testing.B) {
 	}
 	b.ReportMetric(float64(time.Since(start).Nanoseconds())/float64(b.N*entries), "ns/entry")
 	b.ReportMetric(float64(len(cookies)), "pages/listing")
+	b.ReportMetric(float64(unsent)/float64(len(cookies)), "read-not-sent/page")
 	for op, name := range map[vfs.Op]string{vfs.OpGetAttr: "getattr", vfs.OpReadDir: "readdir", vfs.OpStatFS: "statfs", vfs.OpSpell: "spell"} {
 		b.ReportMetric(float64(calls[op])/float64(len(cookies)), name+"/page")
 	}
