@@ -78,7 +78,7 @@ func resStat(err error) (stat uint32, ok bool) {
 	if err == nil {
 		return nlm4Granted, true
 	}
-	s, reply, _ := errs.Map(err, nil, wire.VersNLM4)
+	s, reply, _, _ := errs.Map(err, nil, wire.VersNLM4)
 	if !reply {
 		return 0, false
 	}

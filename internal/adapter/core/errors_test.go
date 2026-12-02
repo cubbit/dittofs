@@ -91,7 +91,8 @@ func table(rows ...core.ErrorRow) *core.ErrorTable {
 // mapsTo checks one Map answer.
 func mapsTo(t *testing.T, tb *core.ErrorTable, err error, op *core.Op, v core.Version, want core.Status) {
 	t.Helper()
-	if got, reply, _ := tb.Map(err, op, v); got != want || !reply {
+
+	if got, reply, _, _ := tb.Map(err, op, v); got != want || !reply {
 		t.Errorf("Map(%v, %v, %d) = %d, reply %v; want %d with a reply", err, op, v, got, reply, want)
 	}
 }
@@ -150,7 +151,8 @@ func TestMapAnswersTheFaultAndNoReply(t *testing.T) {
 	)
 	mapsTo(t, tb, vfs.ErrNotFound, read, 1, fault)
 	mapsTo(t, tb, &vfs.QuotaError{Scope: vfs.QuotaShare}, read, 1, fault)
-	if _, reply, _ := tb.Map(fmt.Errorf("serve: %w", core.ErrDraining), read, 1); reply {
+
+	if _, reply, _, _ := tb.Map(fmt.Errorf("serve: %w", core.ErrDraining), read, 1); reply {
 		t.Error("a NoReply row answered with a reply")
 	}
 }
@@ -187,7 +189,8 @@ func TestMapTakesANotFailureRowOnlyWhereNoOtherMatches(t *testing.T) {
 		{errors.Join(errPair, vfs.ErrIO), read, failedIO, false},
 		{fmt.Errorf("%w: %w", typedPair{}, vfs.ErrIO), read, failedIO, false},
 	} {
-		if s, reply, notFailure := tb.Map(c.err, c.op, 1); s != c.want || !reply || notFailure != c.notFailure {
+		s, reply, _, notFailure := tb.Map(c.err, c.op, 1)
+		if s != c.want || !reply || notFailure != c.notFailure {
 			t.Errorf("Map(%v, %s) = %d, reply %v, notFailure %v; want %d with a reply, notFailure %v", c.err, c.op.Name, s, reply, notFailure, c.want, c.notFailure)
 		}
 	}
@@ -222,6 +225,64 @@ func TestNewErrorTableRefusesANotFailureRowThatCouldHideAFailure(t *testing.T) {
 	}
 	if p := buildPanic(ok); p != nil {
 		t.Errorf("NewErrorTable refused a NotFailure row of its pair's own error: %v", p)
+	}
+}
+
+// A CloseAfter row that sets NoReply, Hold or NotFailure is refused at build,
+// naming the row: a close with no reply is a nil Header's, a held request is
+// answered at its deadline, and a NotFailure status lets the members after it
+// run. A CloseAfter row alone builds, and Map reports its bit for it only.
+func TestNewErrorTableRefusesACloseAfterRowBesideAnotherAnswer(t *testing.T) {
+	ok := core.ErrorRow{Err: errPair, CloseAfter: true, Status: warned}
+
+	for _, c := range []struct {
+		name string
+		edit func(*core.ErrorRow)
+	}{
+		{"no reply", func(r *core.ErrorRow) {
+			r.NoReply = true
+		}},
+		{"a hold", func(r *core.ErrorRow) {
+			r.Hold = func(error, time.Time) time.Time {
+				return time.Time{}
+			}
+		}},
+		{"a NotFailure status", func(r *core.ErrorRow) {
+			r.NotFailure, r.Ops = true, []uint32{read.Code}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := ok
+			c.edit(&r)
+
+			p := buildPanic(r)
+			if p == nil || !strings.Contains(fmt.Sprint(p), "CloseAfter row {"+fmt.Sprint(r.Err)) {
+				t.Errorf(
+					"NewErrorTable over a CloseAfter row with %s panicked with %v, want it named",
+					c.name,
+					p,
+				)
+			}
+		})
+	}
+
+	if p := buildPanic(ok); p != nil {
+		t.Errorf("NewErrorTable refused a CloseAfter row alone: %v", p)
+	}
+
+	tb := table(ok, core.ErrorRow{Err: vfs.ErrIO, Status: failedIO})
+	if s, reply, closeAfter, _ := tb.Map(errPair, nil, 1); s != warned || !reply || !closeAfter {
+		t.Errorf(
+			"Map of a CloseAfter row = %d, reply %v, closeAfter %v; want %d, reply, closeAfter",
+			s,
+			reply,
+			closeAfter,
+			warned,
+		)
+	}
+
+	if _, _, closeAfter, _ := tb.Map(vfs.ErrIO, nil, 1); closeAfter {
+		t.Errorf("Map of a row that does not set CloseAfter reported closeAfter true")
 	}
 }
 

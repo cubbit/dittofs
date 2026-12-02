@@ -35,7 +35,7 @@ func TestMovedOpsAreEveryOperationThatReadsTheCurrentFilehandle(t *testing.T) {
 	table := memberErrors()
 
 	for code := uint32(0); code <= 70; code++ {
-		s, reply, _ := table.Map(core.ErrMoved, &core.Op{Code: code}, 1)
+		s, reply, _, _ := table.Map(core.ErrMoved, &core.Op{Code: code}, 1)
 
 		name, reading := reads[code]
 
