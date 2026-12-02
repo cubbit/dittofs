@@ -540,3 +540,103 @@ func TestFileAndEnvironmentOneReport(t *testing.T) {
 		}
 	}
 }
+
+// No retired alias is another one, or the start of another one, as a key or
+// as its variable: the lookups take the first alias that matches, and a map
+// has no order, so a nested pair would make the rule depend on the run.
+func TestRetiredAliasesDisjoint(t *testing.T) {
+	t.Parallel()
+
+	for a := range retiredAliases {
+		for b := range retiredAliases {
+			if a == b {
+				continue
+			}
+
+			if strings.HasPrefix(b, a+".") {
+				t.Errorf("the alias %q starts the alias %q", a, b)
+			}
+
+			if strings.HasPrefix(variableOf(b), variableOf(a)+"_") {
+				t.Errorf("the alias variable %s starts the alias variable %s",
+					variableOf(a), variableOf(b))
+			}
+		}
+	}
+}
+
+// The name tables hold the three properties the scan's order relies on: an
+// allowed or provisional name is no key's, setting's or retired key's
+// variable; no allowed prefix starts a declared or setting variable; and no
+// table lists an entry twice.
+func TestEnvTablesInvariants(t *testing.T) {
+	t.Parallel()
+
+	t.Run("an allowed name is nothing else", func(t *testing.T) {
+		t.Parallel()
+
+		for _, name := range slices.Concat(allowedEnvNames, provisionalEnvNames) {
+			if declaredEnv[name] {
+				t.Errorf("%s is allowed and is a declared key's variable", name)
+			}
+
+			if settingEnvName(name) {
+				t.Errorf("%s is allowed and is a setting's variable", name)
+			}
+
+			if _, retired := retiredEnvRule(name); retired {
+				t.Errorf("%s is allowed and is a retired key's variable", name)
+			}
+		}
+	})
+
+	t.Run("no allowed prefix starts a key's variable", func(t *testing.T) {
+		t.Parallel()
+
+		for _, prefix := range allowedEnvPrefixes {
+			for name := range declaredEnv {
+				if strings.HasPrefix(name, prefix) {
+					t.Errorf("the allowed prefix %s starts the declared variable %s", prefix, name)
+				}
+			}
+
+			for _, setting := range settingKeys {
+				// A prefix reaching into the protocol word covers some
+				// adapter's setting, so it is checked against the part
+				// before the word too.
+				before, _, split := strings.Cut(variableOf(setting), strings.ToUpper(protocolWord))
+				nfs := variableOf(strings.ReplaceAll(setting, protocolWord, "nfs"))
+
+				if strings.HasPrefix(nfs, prefix) || split && strings.HasPrefix(prefix, before) {
+					t.Errorf("the allowed prefix %s starts the variable of the setting %s",
+						prefix, setting)
+				}
+			}
+		}
+	})
+
+	t.Run("no table lists an entry twice", func(t *testing.T) {
+		t.Parallel()
+
+		retired := make([]string, 0, len(retiredKeys))
+		for _, e := range retiredKeys {
+			retired = append(retired, e.key)
+		}
+
+		for table, entries := range map[string][]string{
+			"retiredKeys":     retired,
+			"allowedEnvNames": allowedEnvNames,
+			"settingKeys":     settingKeys,
+		} {
+			seen := make(map[string]bool, len(entries))
+
+			for _, entry := range entries {
+				if seen[entry] {
+					t.Errorf("%s lists %q twice", table, entry)
+				}
+
+				seen[entry] = true
+			}
+		}
+	})
+}
