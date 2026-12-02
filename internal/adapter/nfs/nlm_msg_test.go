@@ -87,7 +87,9 @@ func fromFloating(t *testing.T, c nfsclient.Received) {
 // NLM service from the floating address, carrying the request's own cookie
 // and the result its synchronous form answers: LOCK_MSG's grant, TEST_MSG's
 // refusal with its holder, as TEST reports it, UNLOCK_MSG's release and
-// CANCEL_MSG's NLM4_GRANTED.
+// CANCEL_MSG's NLM4_GRANTED. Each *_MSG after a host's first is resent until
+// answered, as the host's timer would: its result is dropped while the host's
+// previous one is still in flight.
 func TestEachMsgGetsItsResultAtTheHost(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -105,16 +107,14 @@ func TestEachMsgGetsItsResultAtTheHost(t *testing.T) {
 		t.Errorf("LOCK_RES carried %x, want %x", got.Args, want)
 	}
 
-	b.msg(t, nlmTestMsg, b.testMsgArgs("tst1", lk{fh: g.f, svid: 4, oh: "x", off: 5, n: 1}))
-	got = awaitResult(t, hb, nlmTestRes)
+	got = resend(t, b, hb, nlmTestMsg, nlmTestRes, "tst1", b.testMsgArgs("tst1", lk{fh: g.f, svid: 4, oh: "x", off: 5, n: 1}))
 	fromFloating(t, got)
 	s, holder := b.test(t, lk{fh: g.f, svid: 4, oh: "x", off: 5, n: 1})
 	if want := append(append(opaque([]byte("tst1")), words(s)...), holder...); s != nlmDenied || !bytes.Equal(got.Args, want) {
 		t.Errorf("TEST_RES carried %x, want TEST's own answer, status %d, as %x", got.Args, s, want)
 	}
 
-	a.msg(t, nlmUnlockMsg, append(opaque([]byte("unl1")), a.nlm4Lock(l)...))
-	got = awaitResult(t, ha, nlmUnlockRes)
+	got = resend(t, a, ha, nlmUnlockMsg, nlmUnlockRes, "unl1", append(opaque([]byte("unl1")), a.nlm4Lock(l)...))
 	fromFloating(t, got)
 	if want := append(opaque([]byte("unl1")), words(nlmGranted)...); !bytes.Equal(got.Args, want) {
 		t.Errorf("UNLOCK_RES carried %x, want %x", got.Args, want)
@@ -123,8 +123,7 @@ func TestEachMsgGetsItsResultAtTheHost(t *testing.T) {
 		t.Errorf("B's TEST after A's UNLOCK_MSG answered %d, want NLM4_GRANTED: the lock is released", s)
 	}
 
-	a.msg(t, nlmCancelMsg, append(append(opaque([]byte("can1")), words(1, 1)...), a.nlm4Lock(l)...))
-	got = awaitResult(t, ha, nlmCancelRes)
+	got = resend(t, a, ha, nlmCancelMsg, nlmCancelRes, "can1", append(append(opaque([]byte("can1")), words(1, 1)...), a.nlm4Lock(l)...))
 	fromFloating(t, got)
 	if want := append(opaque([]byte("can1")), words(nlmGranted)...); !bytes.Equal(got.Args, want) {
 		t.Errorf("CANCEL_RES carried %x, want %x", got.Args, want)
@@ -222,30 +221,39 @@ func cookiesOf(t *testing.T, hh *nfsclient.Host) []string {
 	return out
 }
 
-// resendUntilAnswered sends h's TEST_MSG under ck, as the host's own timer
-// would, until hh receives a TEST_RES carrying ck: a result is refused while
-// the host's previous one is still in flight, which ends only after its reply
-// reaches the adapter. Each wait is bounded only to send again.
-func resendUntilAnswered(t *testing.T, h *host, hh *nfsclient.Host, ck string, l lk) {
+// resend sends h's proc with args, whose cookie is ck, as the host's own timer
+// would, until hh receives a res carrying ck, and returns the first: a result
+// is dropped while the host's previous one is still in flight, which ends only
+// after its reply reaches the adapter. Each wait is bounded only to send again.
+func resend(t *testing.T, h *host, hh *nfsclient.Host, proc, res uint32, ck string, args []byte) nfsclient.Received {
 	t.Helper()
-	answered := func() bool {
-		for _, c := range cookiesOf(t, hh) {
-			if c == ck {
-				return true
+	echo := opaque([]byte(ck))
+	answered := func() (nfsclient.Received, bool) {
+		for _, c := range results(hh, res) {
+			if bytes.HasPrefix(c.Args, echo) {
+				return c, true
 			}
 		}
-		return false
+		return nfsclient.Received{}, false
 	}
 	for range 50 {
-		h.msg(t, nlmTestMsg, h.testMsgArgs(ck, l))
+		h.msg(t, proc, args)
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-		_ = hh.Until(ctx, answered)
+		_ = hh.Until(ctx, func() bool { _, ok := answered(); return ok })
 		cancel()
-		if answered() {
-			return
+		if c, ok := answered(); ok {
+			return c
 		}
 	}
-	t.Fatalf("host %v never received the TEST_RES of %q", hh.Addr, ck)
+	t.Fatalf("host %v never received the procedure %d carrying %q", hh.Addr, res, ck)
+	return nfsclient.Received{}
+}
+
+// resendUntilAnswered resends h's TEST_MSG of l under ck until hh receives its
+// TEST_RES.
+func resendUntilAnswered(t *testing.T, h *host, hh *nfsclient.Host, ck string, l lk) {
+	t.Helper()
+	resend(t, h, hh, nlmTestMsg, nlmTestRes, ck, h.testMsgArgs(ck, l))
 }
 
 // With the 4 workers held and the queue, of length 4, full with 4 other
