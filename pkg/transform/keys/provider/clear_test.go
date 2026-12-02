@@ -141,10 +141,13 @@ func TestClearAheadKeysObjectRefusesAnyOtherState(t *testing.T) {
 }
 
 // failsReadBackOnce is a fault over a real bucket: the first GetControl
-// after a put fails transiently, and every other call passes through.
+// after a put fails transiently, or the first times of them when times is
+// set, and every other call passes through.
 type failsReadBackOnce struct {
 	*bucket
-	armed, fired atomic.Bool
+	armed atomic.Bool
+	fired atomic.Int32
+	times int32
 }
 
 func (s *failsReadBackOnce) PutControl(ctx context.Context, role remote.Role, body []byte) error {
@@ -156,7 +159,7 @@ func (s *failsReadBackOnce) PutControl(ctx context.Context, role remote.Role, bo
 }
 
 func (s *failsReadBackOnce) GetControl(ctx context.Context, role remote.Role) ([]byte, remote.Version, error) {
-	if s.armed.Load() && s.fired.CompareAndSwap(false, true) {
+	if s.armed.Load() && s.fired.Add(1) <= max(s.times, 1) {
 		return nil, "", fmt.Errorf("injected read-back failure: %w", remote.ErrTransient)
 	}
 	return s.bucket.GetControl(ctx, role)
@@ -194,7 +197,7 @@ func TestClearAheadKeysObjectSurvivesAFailedReadBack(t *testing.T) {
 	if err := waitDone(t, done); err != nil {
 		t.Fatalf("clear whose read-back failed once = %v, want nil", err)
 	}
-	if !fault.fired.Load() {
+	if fault.fired.Load() == 0 {
 		t.Fatal("the read-back fault never fired")
 	}
 	if o := f.object(t, ns); o.seq != 2 || f.seq(t, ns) != 2 {
@@ -240,23 +243,8 @@ func TestClearAheadKeysObjectWaitsOutARecordsFailure(t *testing.T) {
 	f.p.objects = func(context.Context, entity.NamespaceID) (ControlStore, error) { return fault, nil }
 	f.p.pauseAfterPut(func() { records.armed.Store(true) })
 
-	done := make(chan error, 1)
-	go func() { done <- f.p.ClearAheadKeysObject(ctx, ns) }()
-	d := putBackoffMin
-	for {
-		select {
-		case <-clock.Armed(d):
-			clock.Advance(d)
-			d = min(d*2, putBackoffMax)
-			continue
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("clear whose lock read failed after its put = %v, want nil", err)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("the clear did not return")
-		}
-		break
+	if err := waitOutBackoffs(t, clock, func() error { return f.p.ClearAheadKeysObject(ctx, ns) }); err != nil {
+		t.Fatalf("clear whose lock read failed after its put = %v, want nil", err)
 	}
 	if records.n.Load() < 2 {
 		t.Fatal("the records fault never fired")
@@ -269,5 +257,98 @@ func TestClearAheadKeysObjectWaitsOutARecordsFailure(t *testing.T) {
 	records.armed.Store(false)
 	if err := f.p.ClearAheadKeysObject(ctx, ns); !errors.Is(err, ErrKeysObjectNotAhead) {
 		t.Errorf("a second clear = %v, want ErrKeysObjectNotAhead: nothing is ahead", err)
+	}
+}
+
+// waitOutBackoffs runs call and advances clock past each backoff wait it
+// sets, until it returns. The next wait is armed before the clock moves, so
+// a woken call cannot set it before the test watches for it.
+func waitOutBackoffs(t *testing.T, clock *sim.TestClock, call func() error) error {
+	t.Helper()
+	d := putBackoffMin
+	armed := clock.Armed(d)
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	for {
+		select {
+		case <-armed:
+			next := min(d*2, putBackoffMax)
+			armed = clock.Armed(next)
+			clock.Advance(d)
+			d = next
+		case err := <-done:
+			return err
+		case <-time.After(30 * time.Second):
+			t.Fatal("the call did not return")
+		}
+	}
+}
+
+// A clear whose put lands and whose read-back fails, then whose check of its
+// own landing on the restart fails to read the bucket too, waits that out
+// and returns nil, the bucket cleared at 2. A clear that returns the second
+// read's failure, after its put landed, fails here.
+func TestClearAheadKeysObjectWaitsOutAFailedLandingCheck(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	plant(t, f, ns, 1+maxAhead+1)
+	fault := &failsReadBackOnce{bucket: f.buckets.of(ns), times: 2}
+	f.p.objects = func(context.Context, entity.NamespaceID) (ControlStore, error) { return fault, nil }
+
+	if err := waitOutBackoffs(t, clock, func() error { return f.p.ClearAheadKeysObject(ctx, ns) }); err != nil {
+		t.Fatalf("clear whose read-back and landing check failed = %v, want nil", err)
+	}
+	if got := fault.fired.Load(); got < 2 {
+		t.Fatalf("the read-back fault fired %d times, want 2", got)
+	}
+	if o := f.object(t, ns); o.seq != 2 || f.seq(t, ns) != 2 {
+		t.Errorf("object at %d, key lock at %d, want both at 2", o.seq, f.seq(t, ns))
+	}
+}
+
+// A clear whose put fails after its claim returns the put's error, the lock
+// one up and the object as it was: an object it found maxAhead+1 ahead is
+// then within maxAhead, so a second clear is refused with
+// ErrKeysObjectNotAhead, and the next write adopts the object and goes on.
+func TestClearAheadKeysObjectAfterAFailedPut(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Logger: slog.New(slog.DiscardHandler)})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	ahead := uint64(1 + maxAhead + 1)
+	plant(t, f, ns, ahead)
+	b := f.buckets.of(ns)
+	b.mu.Lock()
+	b.failPut = fmt.Errorf("injected put failure: %w", remote.ErrInvalid)
+	b.mu.Unlock()
+
+	if err := f.p.ClearAheadKeysObject(ctx, ns); !errors.Is(err, remote.ErrInvalid) {
+		t.Fatalf("clear whose put fails = %v, want the put's ErrInvalid", err)
+	}
+	if o := f.object(t, ns); o.seq != ahead || f.seq(t, ns) != 2 {
+		t.Fatalf("after the failed clear, object at %d and key lock at %d, want %d and 2", o.seq, f.seq(t, ns), ahead)
+	}
+	b.mu.Lock()
+	b.failPut = nil
+	b.mu.Unlock()
+	if err := f.p.ClearAheadKeysObject(ctx, ns); !errors.Is(err, ErrKeysObjectNotAhead) {
+		t.Errorf("second clear = %v, want ErrKeysObjectNotAhead", err)
+	}
+	if err := f.p.write(ctx, ns, adding(t, f.p, ns, "next")); err != nil {
+		t.Fatalf("write after the failed clear: %v", err)
+	}
+	if o := f.object(t, ns); o.seq != ahead+1 || f.seq(t, ns) != ahead+1 {
+		t.Errorf("after the write, object at %d and key lock at %d, want both at %d", o.seq, f.seq(t, ns), ahead+1)
 	}
 }
