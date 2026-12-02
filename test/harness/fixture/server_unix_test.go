@@ -634,7 +634,7 @@ func TestLogFailureOutlivesACleanRun(t *testing.T) {
 			t.Fatalf("run %d: copyLog: %v", i+1, err)
 		}
 	}
-	if s.logErr == nil {
-		t.Errorf("after a run whose log write failed and a clean run: logErr nil, want the first run's failure")
+	if !errors.Is(s.logErr, os.ErrClosed) {
+		t.Errorf("after a run whose log write failed and a clean run: logErr %v, want the first run's os.ErrClosed", s.logErr)
 	}
 }
