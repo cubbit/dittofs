@@ -12,13 +12,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go/middleware"
 
@@ -32,11 +32,45 @@ type ClientConfig struct {
 	Region          string         // the signing region; "" is us-east-1
 	Bucket          string         // the bucket every namespace on the client lives in
 	StorageClass    string         // the class every object is written in; "" is STANDARD
-	AccessKeyID     string         // the credential's key
-	SecretAccessKey string         // the credential's secret
+	AccessKeyID     string         `json:"-"` // the credential's key; prints masked
+	SecretAccessKey string         `json:"-"` // the credential's secret; prints masked
 	TrustRoots      *x509.CertPool // nil: the system's roots; never a way to skip verification
 	Limit           int            // the derived connection limit (RFC 4 §4.10); at least 1
 	MaxBlockSize    int64          // the largest encoded block the store is put (RFC 3 §2.2); at least 1
+}
+
+// Format prints the configuration with its credentials masked, whatever the
+// verb, so a configuration printed into a failure or a log leaks neither.
+//
+// decision: a configuration held in an unexported field of another value
+// still prints its credentials under %v, since fmt calls no method on a value
+// it reaches that way. The client keeps its own configuration with the
+// credentials cleared, and the one builder outside this package hands its
+// result straight to NewClient; withdraw this if a holder keeps a
+// configuration with its credentials, by giving them a type that masks
+// itself behind a pointer, as the fault package's test targets do. An
+// endpoint with user info, which NewClient refuses, prints it masked whole,
+// and an endpoint url.Parse refuses prints masked entirely.
+func (c ClientConfig) Format(f fmt.State, _ rune) {
+	type plain ClientConfig // no methods, so printing it does not recurse
+	p := plain(c)
+	p.AccessKeyID, p.SecretAccessKey = masked(c.AccessKeyID), masked(c.SecretAccessKey)
+	if u, err := url.Parse(c.Endpoint); err != nil {
+		p.Endpoint = masked(c.Endpoint) // unparsed, it may still carry user info
+	} else if u.User != nil {
+		u.User = url.User("masked")
+		p.Endpoint = u.String()
+	}
+	_, _ = fmt.Fprintf(f, "%+v", p)
+}
+
+// masked is a credential as the configuration prints it: whether it is set,
+// never its value.
+func masked(s string) string {
+	if s == "" {
+		return "[unset]"
+	}
+	return "[masked]"
 }
 
 // Deps are what the root injects (RFC 25 §8.1).
@@ -119,6 +153,16 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 		cfg.StorageClass = "STANDARD"
 	}
 
+	// The credentials live only in the provider's closure, which fmt and
+	// encoding/json cannot reach: the client keeps its configuration without
+	// them, and the SDK, which at this version does not cache the provider,
+	// reaches them only through pointers fmt does not follow.
+	key, secret := cfg.AccessKeyID, cfg.SecretAccessKey
+	creds := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: key, SecretAccessKey: secret}, nil
+	})
+	cfg.AccessKeyID, cfg.SecretAccessKey = "", ""
+
 	c := &Client{cfg: cfg, log: d.Logger.With("component", "remote"), rec: d.Recorder, clock: realClock{}, rand: rand.Reader, rawDial: d.Dial}
 	if c.rawDial == nil {
 		c.rawDial = (&net.Dialer{Timeout: dialTimeout}).DialContext
@@ -159,7 +203,7 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 		BaseEndpoint: aws.String(cfg.Endpoint),
 		Region:       cfg.Region,
 		UsePathStyle: true,
-		Credentials:  credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, ""),
+		Credentials:  creds,
 		HTTPClient: &http.Client{
 			Transport: rt,
 			// A 3xx reaches the table as cause access, and the signed request
