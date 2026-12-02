@@ -466,21 +466,72 @@ func TestTheThreeModes(t *testing.T) {
 	})
 }
 
-// Under require the mode is judged before the flavour: a GETATTR whose
-// credential is AUTH_TLS is closed with no reply, never answered AUTH_BADCRED,
-// since the close must not tell which flavours the upgrade path knows (RFC 21
-// section 2.2).
-func TestRequireClosesBeforeFlavour(t *testing.T) {
+// Under require an AUTH_TLS credential on any procedure but NULL is answered
+// MSG_DENIED AUTH_BADCRED and the connection then closed, so a client that
+// misused the probe learns why (RFC 9289 section 4.1, RFC 21 section 2.2). A
+// close that races the reply's write may still deliver it on one connection,
+// so fifty are read.
+func TestRequireDeniesAnAUTHTLSCallThenCloses(t *testing.T) {
 	s, _ := tlsSettings(t, "require", nil)
 	srv := serve(t, leakChecked(t), s)
-	c := client(t, nfsAddr(t, srv))
+	addr := nfsAddr(t, srv)
 
 	call := probeCall()
 	call.Proc = 1 // GETATTR, a procedure the probe's NULL is not
 
-	if got, err := c.Do(within(t), call); !errors.Is(err, io.EOF) {
-		t.Errorf("the AUTH_TLS GETATTR answered %+v, %v, want the connection closed", got, err)
+	for xid := uint32(1); xid <= 50; xid++ {
+		c := client(t, addr)
+		if err := c.Send(nfsclient.Encode(xid, call)); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := c.Read(within(t))
+		if err != nil || !bytes.Equal(got, words(xid, 1, 1, 1, authBadCred)) {
+			t.Fatalf("connection %d: read %x, %v, want MSG_DENIED AUTH_BADCRED", xid, got, err)
+		}
+
+		if got, err := c.Read(within(t)); !errors.Is(err, io.EOF) {
+			t.Fatalf("connection %d: after the denial read %x, %v, want the close", xid, got, err)
+		}
 	}
+}
+
+// Under require every other call in the clear is closed with no reply: nothing
+// is served before the upgrade (RFC 21 section 2.2).
+func TestRequireClosesAPlaintextCallWithNoReply(t *testing.T) {
+	s, _ := tlsSettings(t, "require", nil)
+	srv := serve(t, leakChecked(t), s)
+
+	for _, proc := range []uint32{0, 1} {
+		call := nullCall()
+		call.Proc, call.Cred = proc, nfsclient.AuthSys(0, 0)
+
+		got, err := client(t, nfsAddr(t, srv)).Do(within(t), call)
+		if !errors.Is(err, io.EOF) {
+			t.Errorf("procedure %d in the clear answered %+v, %v, want the close", proc, got, err)
+		}
+	}
+}
+
+// A client already on TLS that sends AUTH_TLS again is denied and keeps its
+// connection, and with it its calls in flight: the close under require is for
+// the clear alone (RFC 9289 section 4.1).
+func TestAnAUTHTLSCallAfterTheUpgradeKeepsTheConnection(t *testing.T) {
+	s, leaf := tlsSettings(t, "require", nil)
+	srv := serve(t, leakChecked(t), s)
+	c := client(t, nfsAddr(t, srv))
+
+	if err := c.StartTLS(within(t), clientCfg(leaf, nil)); err != nil {
+		t.Fatalf("the upgrade: %v", err)
+	}
+
+	getattr := probeCall()
+	getattr.Proc = 1
+	denied := nfsclient.Reply{Denied: true, Stat: authBadCred}
+
+	expectReply(t, "an AUTH_TLS GETATTR over TLS", c, 2, getattr, denied)
+	expectReply(t, "a second probe over TLS", c, 3, probeCall(), denied)
+	expectReply(t, "a NULL over TLS", c, 4, nullCall(), nfsclient.Reply{})
 }
 
 // A probe whose credential body is not empty is refused as the probe's own
@@ -1590,6 +1641,38 @@ func TestAUDPProbeIsNeverAnsweredSTARTTLS(t *testing.T) {
 			answered(t, c, "NSM", wire.ProgNSM, wire.VersNSM1)
 		})
 	}
+}
+
+// Over UDP under require, an AUTH_TLS call off NULL to a program the listener
+// serves is answered the same denial, and to any other program nothing (RFC
+// 9289 section 4.1, RFC 21 section 2.2).
+func TestRequireDeniesAnAUTHTLSDatagram(t *testing.T) {
+	set, _ := tlsSettings(t, "require", nil)
+	srv := serve(t, leakChecked(t), set)
+	udp := srv.Addrs()[adapter.Socket{Service: "nlm", Network: "udp"}][0]
+
+	c, err := nfsclient.DialUDP(within(t), netip.Addr{}, udp)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = c.Close()
+	})
+
+	call := nfsclient.Call{Prog: progNFS, Vers: 3, Proc: 1, Cred: nfsclient.Auth{Flavour: authTLS}}
+
+	ctx, cancel := context.WithTimeout(t.Context(), silence)
+	defer cancel()
+
+	if rep, err := c.Do(ctx, call); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("an AUTH_TLS NFS call over UDP got %+v, %v, want no reply", rep, err)
+	}
+
+	call.Prog, call.Vers = wire.ProgNLM, wire.VersNLM4
+
+	expectReply(t, "an AUTH_TLS NLM call over UDP", c, 9, call,
+		nfsclient.Reply{Denied: true, Stat: authBadCred})
 }
 
 // A datagram is judged by the TLS mode like any call, and it never upgrades:

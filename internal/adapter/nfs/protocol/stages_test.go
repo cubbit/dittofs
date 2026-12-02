@@ -1153,3 +1153,66 @@ func TestAConnectionlessRequireStageRefusesTheClear(t *testing.T) {
 		)
 	}
 }
+
+// Under require only a call that decodes, carries AUTH_TLS off NULL, has a
+// connection to answer on and, by UDP, names a program the listener serves is
+// refused with the denial that closes. Every other call in the clear is refused
+// with no header (RFC 9289 section 4.1, RFC 21 section 2.2). The refusal leaves
+// Decode, ahead of everything a routed call reaches.
+func TestOnlyADecodedAUTHTLSCallIsDenied(t *testing.T) {
+	require := func() *stage {
+		s := stageOf(settings.VersionRange{Min: "3", Max: "4.2"})
+		s.mode, s.cfg, s.conn = tlsRequire, &tls.Config{}, &core.Conn{}
+
+		return s
+	}
+	getattr := nullCall(wire.ProgNFS, 3, 1, wire.AuthTLS, nil, wire.AuthNone, nil, nil)
+
+	s := require()
+
+	h, err := s.Decode(&resources.Buf{B: getattr}, 0)
+	if h == nil || !errors.Is(err, errTLSDenied) {
+		t.Fatalf("the AUTH_TLS GETATTR decoded to %v, %v, want a header and the denial", h, err)
+	}
+
+	st, _, closeAfter, _ := s.errs.Map(err, nil, h.Version())
+	if !closeAfter {
+		t.Error("the denial does not close the connection")
+	}
+
+	reply(t, s, h, st, golden(t, "deny-auth-badcred"))
+
+	longVerf := nullCall(
+		wire.ProgNFS, 3, 1, wire.AuthTLS, nil, wire.AuthNone, make([]byte, 404), nil,
+	)
+
+	for _, c := range []struct {
+		name string
+		body []byte
+		arm  func(*stage)
+	}{
+		{"a verifier past 400 bytes", longVerf, func(*stage) {}},
+		{"a NULL that is not the first record", probeCall(), func(*stage) {}},
+		{"no connection", getattr, func(s *stage) {
+			s.conn = nil
+		}},
+		{"a datagram to a program not served", getattr, func(s *stage) {
+			all, _ := tables()
+			s.served = newServed(
+				settings.VersionRange{Min: "3", Max: "4.2"},
+				Tables{NLM: all.NLM, NSM: all.NSM},
+			)
+			s.dgram = true
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := require()
+			c.arm(s)
+
+			h, err := s.Decode(&resources.Buf{B: c.body}, 0)
+			if h != nil || !errors.Is(err, errRequireTLS) {
+				t.Errorf("decoded to %v, %v, want no header and the clear's refusal", h, err)
+			}
+		})
+	}
+}

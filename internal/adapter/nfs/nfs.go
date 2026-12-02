@@ -40,8 +40,9 @@ import (
 // Start binds two listeners on s.Port: TCP, for every program, and UDP, for
 // NLM and NSM alone, over the same tables, whose NFS and MOUNT are answered
 // nothing (RFC 21 section 2.2). NLM and NSM over UDP are served under TLS modes
-// off and opportunistic, and under require every datagram is dropped with no
-// reply, since a datagram never upgrades. At port 0 each picks its own.
+// off and opportunistic, and under require no datagram is served, since a
+// datagram never upgrades: an AUTH_TLS call off NULL to either is denied and
+// every other datagram answered nothing. At port 0 each picks its own.
 func New(d adapter.Deps, s settings.NFS) (*Server, error) {
 	return build(d, s, wiring{clock: hostClock{}, ticks: hostClock{}})
 }
