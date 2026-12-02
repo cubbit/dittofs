@@ -304,3 +304,61 @@ func TestHoldEndsWithTheCallsContext(t *testing.T) {
 		t.Error("the Create whose context ended did not reach inner")
 	}
 }
+
+// filled is a Service whose Read fills dst with its offsets and answers all
+// of it, at the end; every other call is Null's.
+type filled struct{ vfstest.Null }
+
+func (filled) Read(_ context.Context, _ vfs.Call, _ vfs.OpenRef, _ int64, dst []byte) (int, bool, error) {
+	for i := range dst {
+		dst[i] = byte(i + 1)
+	}
+	return len(dst), true, nil
+}
+
+// A torn Read reaches inner and answers the first n bytes of inner's answer,
+// at most all of it, not at the end, with the tear's error; the Read after it
+// passes through whole. A Read inner refuses answers the refusal, and Tear on
+// a method whose answer is no bytes panics.
+func TestTearCutsAReadsAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		n     int
+		wantN int
+	}{
+		{"after 3 of 8 bytes", 3, 3},
+		{"after no byte", 0, 0},
+		{"past the answer", 100, 8},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := vfstest.Faults(filled{})
+			s.Tear(vfs.OpRead, c.n, errFault)
+			dst := make([]byte, 8)
+			n, eof, err := s.Read(t.Context(), vfs.Call{}, vfs.OpenRef{}, 0, dst)
+			if n != c.wantN || eof || err != errFault {
+				t.Errorf("the torn Read answered %d, eof %v, %v; want %d, eof false, the tear's error", n, eof, err, c.wantN)
+			}
+			if dst[0] != 1 {
+				t.Errorf("the torn Read left %x, want inner's bytes", dst)
+			}
+			if n, eof, err := s.Read(t.Context(), vfs.Call{}, vfs.OpenRef{}, 0, dst); n != 8 || !eof || err != nil {
+				t.Errorf("the Read after it answered %d, eof %v, %v; want 8, eof true, nil", n, eof, err)
+			}
+		})
+	}
+
+	inner := vfstest.Faults(filled{})
+	inner.Fail(vfs.OpRead, vfs.ErrAccess)
+	s := vfstest.Faults(inner)
+	s.Tear(vfs.OpRead, 3, errFault)
+	if n, _, err := s.Read(t.Context(), vfs.Call{}, vfs.OpenRef{}, 0, make([]byte, 8)); n != 0 || err != vfs.ErrAccess {
+		t.Errorf("a torn Read inner refuses answered %d, %v; want 0, inner's refusal", n, err)
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Error("Tear of Write did not panic")
+		}
+	}()
+	s.Tear(vfs.OpWrite, 3, errFault)
+}

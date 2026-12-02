@@ -27,12 +27,12 @@ var _ vfs.Service = (*FaultService)(nil)
 
 // Faults is a Service that passes every call to inner, arguments and results
 // unchanged, until a test arms a fault: Fail answers a call an error in
-// inner's place, Hold keeps a call until the test releases it. Each fault
-// fires once, on the next call of its method, and every other call passes
-// through, so inner serves exactly the calls no error answered. Where several
-// faults are armed on one method, the one armed first fires on its next call
-// and the others on the calls after it, one each. Its methods are safe for
-// concurrent use.
+// inner's place, Tear cuts a Read's answer short, Hold keeps a call until the
+// test releases it. Each fault fires once, on the next call of its method,
+// and every other call passes through, so inner serves exactly the calls Fail
+// did not answer. Where several faults are armed on one method, the one armed
+// first fires on its next call and the others on the calls after it, one
+// each. Its methods are safe for concurrent use.
 //
 // Every Service method is written out here and none is embedded, so a method
 // added to Service fails to compile until it is wrapped.
@@ -44,6 +44,41 @@ func Faults(inner vfs.Service) *FaultService {
 // reaching inner. A TestState it fires on answers err for every reference.
 func (f *FaultService) Fail(op vfs.Op, err error) {
 	f.arm(&fault{op: op, err: err})
+}
+
+// Tear makes the next call of op, which must be Read, reach inner and answer
+// at most the first n bytes of inner's answer, not at the end, and err in
+// place of inner's nil: a read whose chunk after those bytes failed. A call
+// inner refuses answers inner's refusal. Tear on any other method panics, as
+// no other answer is bytes.
+func (f *FaultService) Tear(op vfs.Op, n int, err error) {
+	if op != vfs.OpRead {
+		panic("vfstest: Tear of " + op.String() + ", whose answer is no bytes")
+	}
+	f.arm(&fault{op: op, err: &tear{n: n, err: err}})
+}
+
+// tear is the error a torn Read's fault fires with: the bytes to keep and the
+// error to answer after them.
+type tear struct {
+	n   int
+	err error
+}
+
+func (t *tear) Error() string { return "vfstest: a torn read" }
+
+// torn answers a Read whose fault fired err: a tear passes the call to inner
+// and cuts its answer, any other error is the answer.
+func (f *FaultService) torn(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte, err error) (int, bool, error) {
+	t, ok := err.(*tear)
+	if !ok {
+		return 0, false, err
+	}
+	n, eof, err := f.inner.Read(ctx, c, ref, off, dst)
+	if err != nil {
+		return n, eof, err
+	}
+	return min(n, t.n), false, t.err
 }
 
 // Hold makes the next call of op wait until Release, or until its context
@@ -378,7 +413,7 @@ func (f *FaultService) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, 
 
 func (f *FaultService) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (int, bool, error) {
 	if err := f.at(ctx, vfs.OpRead); err != nil {
-		return 0, false, err
+		return f.torn(ctx, c, ref, off, dst, err)
 	}
 	return f.inner.Read(ctx, c, ref, off, dst)
 }
