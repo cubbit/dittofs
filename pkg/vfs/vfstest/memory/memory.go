@@ -65,8 +65,8 @@ func New(t *testing.T) *Service {
 // as identitytest.Realm's, so it accepts that realm's tickets for the
 // identity server's clock, which reads time.Unix(0, 0) and nothing advances.
 // A ticket's client name binds as RFC 18 maps it: "admin" to the share's
-// administrator.
-func WithKeytab(t *testing.T, keytab []byte) *Service {
+// administrator. It takes a benchmark too, with a nil keytab New's service.
+func WithKeytab(t testing.TB, keytab []byte) *Service {
 	t.Helper()
 	return serve(t, keytab, entity.FoldIdentity)
 }
@@ -88,7 +88,7 @@ func NewCaseInsensitive(t *testing.T) *Service {
 
 // serve is the filesystem over memory whose share compares names under fold
 // and whose SignIn holds keytab.
-func serve(t *testing.T, keytab []byte, fold entity.FoldRule) *Service {
+func serve(t testing.TB, keytab []byte, fold entity.FoldRule) *Service {
 	t.Helper()
 	var faults *kvtest.FaultKV
 	return over(t, kvstoretest.NewFoldFS(t, faultKV(&faults), fold), keytab, faults)
