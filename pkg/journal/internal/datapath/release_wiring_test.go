@@ -43,13 +43,13 @@ func reportAll(t *testing.T, c *Core, s *Share, f core.FileID, through core.Vers
 	}
 }
 
-// TestRelease_WaitsDurableBeforeTheEmptiedSegmentRetires drives R12's
-// durability rule on the assembled core: a release that empties a sealed
-// segment arms the retirement worker — the segment must not leave the set
-// until the release record making it empty is durable, and must leave it
-// once it is. The worker's gate consults the location the release offered
-// with, so the wait is the gate's own: no repack runs, and the segment's
-// departure is what the release's offer alone caused.
+// TestRelease_WaitsDurableBeforeTheEmptiedSegmentRetires drives the
+// durability rule of release records on the assembled core: a release that
+// empties a sealed segment arms the retirement worker — the segment must
+// not leave the set until the release record making it empty is durable,
+// and must leave it once it is. The worker's gate consults the location the
+// release offered with, so the wait is the gate's own: no repack runs, and
+// the segment's departure is what the release's offer alone caused.
 func TestRelease_WaitsDurableBeforeTheEmptiedSegmentRetires(t *testing.T) {
 	c, _ := newTestCore(t)
 	s := mustShare(t, c, 1)

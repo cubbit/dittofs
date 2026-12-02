@@ -82,7 +82,7 @@ func (c *Core) Release(ctx context.Context, s *Share, id core.FileID, extents []
 	// refusal after the first draw refunds them all: the headroom handed
 	// each record its charge at its admission, and a refused call that kept
 	// any would spend headroom its records never returned — exactly the
-	// partial progress R12 refuses.
+	// partial progress a refused release must never leave behind.
 	draws := make([]capacity.Draw, 0, len(pieces))
 	for range pieces {
 		draw, err := c.headroom.Admit(capacity.Release)

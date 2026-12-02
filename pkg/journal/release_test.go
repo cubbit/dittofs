@@ -35,8 +35,8 @@ func releaseHandle(t *testing.T, j *Journal, tag ShareTag) *Handle {
 }
 
 // offloadReport offers the dirty extents of id through h and reports exactly
-// the extents named, setting their offloaded bits — the marking path this
-// tree owns, T9.14's report, standing in for a mark call not in the tree.
+// the extents named, setting their offloaded bits — the report marking the
+// tree owns, standing in for a mark call not in the tree.
 func offloadReport(t *testing.T, h *Handle, id FileID, through Version, extents ...Extent) {
 	t.Helper()
 	if err := h.Offload(t.Context(), id, through, 0, 0, func(_ context.Context, _ Offer, report func([]Extent) error) error {
