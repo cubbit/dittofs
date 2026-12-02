@@ -262,8 +262,19 @@ func (fs *Filesystem) cross(ctx context.Context, a *admitted, op vfs.Op, name []
 // its File as the caller may read it, and is left out where the crossing
 // into it is refused, whatever the listing asks of its entries; a paused
 // share's mount, which the caller reaches after a retry, is crossed the same
-// way and lists with a pseudo directory's File. A failure of any share's
-// reads fails the listing.
+// way and lists as its pseudo directory, its handle and File both. A failure
+// of any share's reads fails the listing.
+//
+// decision: a paused share's mount is listed, as ListShares lists the share,
+// since its admission's ErrDelay is a retry and not a refusal, and it lists
+// as the pseudo directory it is mounted on, the one node whose handle and
+// attributes agree while the share's root answers nothing but ErrDelay: a
+// root's handle beside a pseudo directory's attributes would give one handle
+// two file ids. Lookup of the name answers ErrDelay meanwhile, and once the
+// share resumes both answer the root. RFC 17 §4.9 lists what leads to a share
+// the caller would be admitted to and says nothing of a paused one. Leave the
+// mount out instead if a client is seen caching the pseudo handle as the
+// share and not taking the root's handle a later Lookup answers.
 //
 // decision: a pseudo directory above a share, such as /hr over /hr/payroll,
 // is listed to a caller admission admits there though its share grant gives
@@ -311,8 +322,8 @@ func (fs *Filesystem) pseudoReadDir(ctx context.Context, c vfs.Call, dir vfs.Han
 				f = fs.pseudoFile(ctx, c, 0, t, child)
 			}
 		} else {
-			read := want&vfs.EntryFile != 0 && admitted.share.State != entity.ShareQuiesced
-			h, root, err := fs.cross(ctx, admitted, vfs.OpReadDir, e.Name, read)
+			paused := admitted.share.State == entity.ShareQuiesced
+			h, root, err := fs.cross(ctx, admitted, vfs.OpReadDir, e.Name, want&vfs.EntryFile != 0 && !paused)
 			if authz.Refused(err) {
 				continue
 			}
@@ -320,8 +331,11 @@ func (fs *Filesystem) pseudoReadDir(ctx context.Context, c vfs.Call, dir vfs.Han
 				return vfs.Page{}, storeErr(err)
 			}
 			e.Handle, f = h, root
-			if want&vfs.EntryFile != 0 && !read {
-				f = fs.pseudoFile(ctx, c, 0, t, child)
+			if paused {
+				e.Handle = child.Handle()
+				if want&vfs.EntryFile != 0 {
+					f = fs.pseudoFile(ctx, c, 0, t, child)
+				}
 			}
 		}
 		if want&vfs.EntryFile != 0 {

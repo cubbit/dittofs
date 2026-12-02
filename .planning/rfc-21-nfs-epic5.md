@@ -688,8 +688,9 @@ internal/vfs/
   `memory.New`, a quiesced share and one whose client rules exclude the caller, `PUTFH` of its
   root then `LOOKUP` refused, and a `LOOKUP` across its junction from the pseudo directory refused
   (catch the share reachable by walking the pseudo-filesystem, which CLAUDE.md's invariant 2
-  records); the same share left out of a pseudo `READDIR` is T5.7's case, and `LOOKUPP` and
-  `SECINFO_NO_NAME` of the parent out of it T5.2's. Each fixture's own test in
+  records); a pseudo `READDIR` leaving out the share the client rules exclude, and listing the
+  quiesced one as the pseudo directory it is mounted on, is T5.7's case, and `LOOKUPP` and
+  `SECINFO_NO_NAME` of the parent out of either share T5.2's. Each fixture's own test in
   `vfstest/memory`: a share it adds found by `Root`, quiesced refused `ErrDelay`, removed refused
   `ErrStale` (catches a fixture that writes past the store's own rules). Their caller is a proven principal that is
   not the administrator, added to `memory.New`'s store by the case (proof `Ticket`, a uid), so
@@ -1070,8 +1071,10 @@ internal/vfs/
   node)*" row has it (catches the chain cut on real data, or `maxcount` sized unlike `Fit`'s budget,
   R47); an entry's `filehandle` attribute equal to the handle `Lookup` gives for its name
   (catches the directory's handle written for every entry, R16); a pseudo `READDIR` leaving out a
-  quiesced share and one whose client rules exclude the caller, with the caller and control case
-  T5.1 states (catches a refused share listed); `READDIR` of a symbolic link's handle,
+  share whose client rules exclude the caller, and listing a quiesced one as the pseudo directory
+  it is mounted on, its `filehandle`, `fsid` and `fileid` that directory's, with the caller and
+  control case T5.1 states (catches a refused share listed, or a paused mount listed with its
+  root's handle beside a pseudo directory's attributes); `READDIR` of a symbolic link's handle,
   `NFS4ERR_NOTDIR` at minor versions 0 and 1 (catches `NFS4ERR_SYMLINK`, which `READDIR`'s valid
   errors hold in neither RFC, R73). `BenchmarkReadDir` in `readdir_bench_test.go`, run by
   hand: a 10^4-entry directory on `memory.New` listed in pages with `owner`, `owner_group` and
