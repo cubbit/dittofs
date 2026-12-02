@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"slices"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
 
@@ -39,6 +41,13 @@ type segmentScan struct {
 	ID      core.SegmentID
 	Records []index.Record
 	Aside   []asideRecord
+
+	// Gone marks a segment whose file answered gone at its first read —
+	// retired, recycled or unlinked between its listing and its scan. A
+	// fold beside a running journal reads one; an open cannot, for the
+	// attach pass is the directory's only linker. A gone scan holds no
+	// facts, and every later phase skips it: nothing it reads exists.
+	Gone bool
 
 	// Resynced is the walk's resync count contribution: a RangeBad range
 	// directly followed by an attached record counts the scan once, however
@@ -683,6 +692,13 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 			defer func() { _ = srd.Close() }()
 			workers[i] = srd
 			scans[i], errs[i] = readSegment(srd, identity, own[i], named, forceScan)
+			if segmentGoneErr(errs[i]) {
+				// The segment left the set under the fold: no facts of it
+				// exist anywhere a later phase reads, so its answer is a
+				// gone scan, never the open's refusal of a file that is
+				// nobody's to read.
+				scans[i], errs[i] = segmentScan{ID: own[i].ID, Gone: true}, nil
+			}
 			if errs[i] != nil {
 				cancel() // the running workers answer their next read at the context's error
 			}
@@ -873,6 +889,14 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 	out.ScanResyncs = resyncs
 	out.ByCatalog = byCatalog
 	return out, ks.kindResults, tl, nil
+}
+
+// segmentGoneErr reports whether err is the answer of a segment that left
+// the directory — its file gone or its id closed for reclamation — which
+// the fold beside a running journal reads as a segment holding no facts.
+// An open never meets one: the attach pass is its directory's only linker.
+func segmentGoneErr(err error) bool {
+	return err != nil && (errors.Is(err, segment.ErrSegmentGone) || errors.Is(err, fs.ErrNotExist))
 }
 
 // isContextErr reports a cancellation or a deadline, the errors a worker

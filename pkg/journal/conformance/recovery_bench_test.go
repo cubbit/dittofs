@@ -98,9 +98,9 @@ func jbReopen(b *testing.B, dir string) (time.Duration, *journal.Journal) {
 	b.Helper()
 
 	jbPrintBox(b, dir)
-	id, _, err := journal.ReadFormat(b.Context(), dir)
-	if err != nil {
-		b.Fatalf("bench: read the format: %v", err)
+	id, _, ferr := journal.ReadFormat(b.Context(), dir)
+	if ferr != nil {
+		b.Fatalf("bench: read the format: %v", ferr)
 	}
 	opts := []journal.Option{journal.WithClock(jbClock{origin: time.Now()})}
 	start := time.Now()
@@ -108,9 +108,6 @@ func jbReopen(b *testing.B, dir string) (time.Duration, *journal.Journal) {
 	took := time.Since(start)
 	if oerr != nil {
 		b.Fatalf("bench: reopen: %v", oerr)
-	}
-	if err != nil {
-		b.Fatalf("bench: reopen: %v", err)
 	}
 	b.Cleanup(func() { _ = j.Close() })
 	if err := j.SetVersionLimit(journal.Version{Counter: 1 << 62}); err != nil {
@@ -159,14 +156,15 @@ func BenchmarkJ6_ReopenFromCatalogs(b *testing.B) {
 	}
 }
 
-// BenchmarkJ6_ReopenByScan times the same reopen with its newest named
-// segment demoted to a scan: one byte of its trailer flipped before the
-// reopen, the edit from outside no rule of the journal saw — a footer that
-// does not verify is only no footer (the rule TestRFC28C_TrailerTorn pins),
-// so the open reads that segment's records by walk, reports no damage and
-// serves them all. The flip demotes the one segment a catalog would answer
-// for; the unnamed active segment every open scans anyway, so the row
-// measures the reopen's walk-loaded half against the catalog row.
+// BenchmarkJ6_ReopenByScan times the same reopen with every sealed
+// segment demoted to a scan: the last byte of each sealed trailer flipped
+// before the reopen, the edit from outside no rule of the journal saw — a
+// footer that does not verify is only no footer (the rule
+// TestRFC28C_TrailerTorn pins), so the open reads every segment's records
+// by walk, reports no damage and serves them all. The active segment every
+// open scans anyway, so after the flips nothing is left to read by catalog,
+// which the recovery stats the row asserts confirm: the whole journal reads
+// by scan, the J6 by-scan way, against the catalog row's whole-journal read.
 func BenchmarkJ6_ReopenByScan(b *testing.B) {
 	sc := jbSizes(b)
 	held := jbHeld(b)
@@ -180,21 +178,27 @@ func BenchmarkJ6_ReopenByScan(b *testing.B) {
 	b.ResetTimer()
 	for i := range b.N {
 		b.StopTimer()
-		jbTornTrailer(b, dirs[i])
+		jbTornTrailers(b, dirs[i])
+		took, j := jbReopen(b, dirs[i])
 		b.StartTimer()
-		took, _ := jbReopen(b, dirs[i])
+		st := j.Stats().Recovery
+		if st.CatalogSegments != 0 {
+			b.Fatalf("bench: %d segments read by catalog, want 0: every sealed trailer is torn", st.CatalogSegments)
+		}
+		if st.ScannedSegments < 2 {
+			b.Fatalf("bench: %d segments scanned, want at least the sealed set beside the active one, so the flip demoted what a catalog would answer", st.ScannedSegments)
+		}
 		b.ReportMetric(float64(took.Microseconds())/1e3, "reopen-ms")
 	}
 }
 
-// jbTornTrailer flips the last byte of the newest sealed segment's trailer,
-// through the plain filesystem — the edit from outside the journal. The
-// trailer's checksum fails, the footer answers as no footer, and the reopen
-// scans the segment. It refuses a journal whose newest segment is its
-// active one (so small shapes still demote some catalogued record): the
-// active segment is scanned at every open anyway, so a flip there changes
-// nothing the row would see.
-func jbTornTrailer(b *testing.B, dir string) {
+// jbTornTrailers flips the last byte of every sealed segment's trailer in
+// dir, through the plain filesystem — the edit from outside the journal.
+// Each trailer's checksum fails, each footer answers as no footer, and the
+// reopen scans every segment. The newest .seg is the active stream's, whose
+// trailer is a spare's zeros — no seal wrote one — and whose bytes the
+// open scans whatever the row does, so it stays untouched.
+func jbTornTrailers(b *testing.B, dir string) {
 	b.Helper()
 
 	entries, err := os.ReadDir(dir)
@@ -208,36 +212,32 @@ func jbTornTrailer(b *testing.B, dir string) {
 		}
 	}
 	if len(segs) < 2 {
-		b.Fatalf("bench: %s holds %d segments, want at least one sealed beside the active one", dir, len(segs))
+		b.Fatalf("bench: %s holds %d segments, want the active one and at least one sealed beside it", dir, len(segs))
 	}
-	// The newest .seg is the active stream's; the one before it is the
-	// newest sealed, the named segment whose catalog the flip demotes.
-	sorted := segs
-	for i := range sorted {
-		for k := i + 1; k < len(sorted); k++ {
-			if sorted[k] > sorted[i] {
-				sorted[i], sorted[k] = sorted[k], sorted[i]
-			}
+	slices.Sort(segs)
+	for _, name := range segs[:len(segs)-1] { // all but the newest: the active segment's
+		path := filepath.Join(dir, name)
+		st, err := os.Stat(path)
+		if err != nil {
+			b.Fatalf("bench: stat %s: %v", path, err)
 		}
-	}
-	path := filepath.Join(dir, sorted[1])
-	st, err := os.Stat(path)
-	if err != nil {
-		b.Fatalf("bench: stat %s: %v", path, err)
-	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		b.Fatalf("bench: open %s: %v", path, err)
-	}
-	var one [1]byte
-	if _, err := f.ReadAt(one[:], st.Size()-1); err != nil {
-		b.Fatalf("bench: read the trailer's last byte: %v", err)
-	}
-	if _, err := f.WriteAt([]byte{one[0] ^ 0xff}, st.Size()-1); err != nil {
-		b.Fatalf("bench: flip the trailer's last byte: %v", err)
-	}
-	if err := f.Close(); err != nil {
-		b.Fatalf("bench: close %s: %v", path, err)
+		if st.Size() == 0 {
+			continue // a shape whose first segment never sealed: nothing to flip
+		}
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			b.Fatalf("bench: open %s: %v", path, err)
+		}
+		var one [1]byte
+		if _, err := f.ReadAt(one[:], st.Size()-1); err != nil {
+			b.Fatalf("bench: read the trailer's last byte: %v", err)
+		}
+		if _, err := f.WriteAt([]byte{one[0] ^ 0xff}, st.Size()-1); err != nil {
+			b.Fatalf("bench: flip the trailer's last byte: %v", err)
+		}
+		if err := f.Close(); err != nil {
+			b.Fatalf("bench: close %s: %v", path, err)
+		}
 	}
 }
 
@@ -331,7 +331,7 @@ func jbJ9Files(b *testing.B) int {
 
 	if v := os.Getenv(benchJ9FilesEnv); v != "" {
 		var n int
-		if _, err := fmt.Sscanf(v, "%d", &n); err != nil || n > 0 {
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
 			return n
 		}
 		b.Fatalf("bench: %s=%q, want a count of 1 or more", benchJ9FilesEnv, v)
@@ -349,9 +349,7 @@ func jbJ9Files(b *testing.B) int {
 // FileID: the commit's latency is the write's and the sync's together, the
 // group commit's the row's other halves own.
 func BenchmarkJ9_SmallFileCommit(b *testing.B) {
-	sc := jbSizes(b)
-	_ = sc
-	_, j, h, _ := jbOpen(b, 1)
+	_, _, h, _ := jbOpen(b, 1)
 
 	files := jbJ9Files(b)
 	size := 4096
@@ -379,5 +377,4 @@ func BenchmarkJ9_SmallFileCommit(b *testing.B) {
 	slices.Sort(commits)
 	b.ReportMetric(float64(commits[len(commits)/2].Microseconds())/1e3, "median-commit-ms")
 	b.ReportMetric(float64(files)*float64(b.N)/b.Elapsed().Seconds(), "files-per-sec")
-	_ = j
 }
