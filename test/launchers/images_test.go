@@ -43,6 +43,17 @@ var initSpelling = regexp.MustCompile(`(^|[\s"'\[,;&])init([\s"'\],;&]|$)|--init
 var pairSpelling = regexp.MustCompile(
 	`\b(openssl|wget|curl|tee|cp|mv|install)\b|\.(pem|crt|key|cert)\b`)
 
+// pairReason says why a RUN's text could put a certificate or key in the image,
+// or "" when it cannot. A heredoc is refused as a whole: instructions() joins
+// only backslash continuations, so its body is never read as part of the RUN.
+func pairReason(args string) string {
+	if strings.Contains(args, "<<") {
+		return "a heredoc, whose body this check does not read"
+	}
+
+	return pairSpelling.FindString(args)
+}
+
 // instruction is one logical Dockerfile line: its keyword in upper case and
 // the rest of the line, continuations joined.
 type instruction struct {
@@ -218,8 +229,13 @@ func TestImagesShipNoCertOrKey(t *testing.T) {
 					)
 				}
 			case "RUN":
-				if pairSpelling.MatchString(in.args) {
-					t.Errorf("%s: RUN %q makes or fetches a certificate or key", path, in.args)
+				if why := pairReason(in.args); why != "" {
+					t.Errorf(
+						"%s: RUN %q makes or fetches a certificate or key (matched %q)",
+						path,
+						in.args,
+						why,
+					)
 				}
 			}
 		}
@@ -249,6 +265,20 @@ func TestUnitStartsAndNeverInits(t *testing.T) {
 
 	if !slices.Equal(starts, []string{unitStart}) {
 		t.Errorf("%s ExecStart lines are %q, want [%q]", unitFile, starts, unitStart)
+	}
+}
+
+func TestPairReasonRefusesHeredocAndNamesTheTool(t *testing.T) {
+	if pairReason("<<EOF") == "" {
+		t.Error("pairReason let a heredoc through")
+	}
+
+	if got := pairReason("install -d /app"); got != "install" {
+		t.Errorf("pairReason named %q, want install", got)
+	}
+
+	if got := pairReason("chmod 0755 /app/dfs"); got != "" {
+		t.Errorf("pairReason refused a harmless RUN: %q", got)
 	}
 }
 
