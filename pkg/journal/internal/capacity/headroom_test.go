@@ -528,6 +528,27 @@ func TestOffloadedNeverRefusedOnADegenerateDrawingSide(t *testing.T) {
 	}
 }
 
+// TestOffloadedAppendableAtExactlyHalf pins the edge the below-half rule
+// refuses below, not at: with the drawing side exactly at half, an Offloaded
+// record is told to append like every other admitted class, and the one
+// record its draw spends is what moves the headroom below half.
+func TestOffloadedAppendableAtExactlyHalf(t *testing.T) {
+	h, f := newFull(t, bigRecords)
+	f.parkAtLimit()
+	drawWith(t, h, Release, 2048) // the drawing side exactly at half
+	off, err := h.Admit(Offloaded)
+	if err != nil || !off.Append {
+		t.Fatalf("an offloaded record at exactly half answered %+v, %v, want it appendable", off, err)
+	}
+	if !h.BelowHalf() {
+		t.Fatal("the offloaded record's own draw left the headroom at or above half")
+	}
+	next, err := h.Admit(Offloaded)
+	if err != nil || next.Append {
+		t.Fatalf("the second offloaded record answered %+v, %v, want none appended: the first moved the side below half", next, err)
+	}
+}
+
 func TestOpenRefusedOnceTheReserveIsUsedUp(t *testing.T) {
 	h, f := newFull(t, 100) // a 50-record reserve behind a 50-record drawing side
 	f.parkAtLimit()

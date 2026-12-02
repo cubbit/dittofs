@@ -361,3 +361,56 @@ func TestOffload_IntersectedNeverScansTheOffer(t *testing.T) {
 		t.Fatalf("a report over an overlapping neighbour marked %+v, want %+v", gotOverlap, wantOverlap)
 	}
 }
+
+// TestOffload_ReportMarksInMemoryWhenTheJournalTurnsMidReport is the
+// reviewer's probe of round 2: the journal turns read-only between a mark's
+// admission and its append — the report's second extent's append meets an
+// EROFS the storage wrap observes — and the report answers nil with the
+// pieces marked in memory, as one that arrived after the transition does,
+// rather than failing having marked nothing.
+func TestOffload_ReportMarksInMemoryWhenTheJournalTurnsMidReport(t *testing.T) {
+	ctx := context.Background()
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	const size = 4096
+	two := core.Extent{Off: 0, Len: 2 * size}
+	v, err := c.WriteAt(ctx, s, f, 0, make([]byte, 2*size), 1)
+	if err != nil {
+		t.Fatalf("the dirty write: %v", err)
+	}
+	if _, err := c.Sync(ctx, s, f); err != nil {
+		t.Fatalf("Sync before the pass, so the offer's own sync waits on nothing: %v", err)
+	}
+
+	marked := c.Stats().Counters.MarkedBytes
+	if err := c.OffloadMany(ctx, s, []Capture{{ID: f, Through: v}}, 0, 0, func(_ context.Context, _ []Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
+		if err := report(f, []core.Extent{{Off: 0, Len: size}}); err != nil {
+			return err
+		}
+		// Everything from here fails with EROFS, and the first write that
+		// meets it — the second report's record append — turns the journal
+		// read-only before the append returns.
+		if err := seam.Schedule(kit.Failing(kit.OpWrite, "*", 0, syscall.EROFS)); err != nil {
+			return err
+		}
+		if err := report(f, []core.Extent{{Off: size, Len: size}}); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the offload whose journal turned read-only mid-report: %v", err)
+	}
+
+	if c.Durability().Admit() == nil {
+		t.Fatal("the journal did not turn read-only: the fault schedule met no write")
+	}
+	if got := c.Stats().Counters.MarkedBytes; got != marked+2*size {
+		t.Fatalf("MarkedBytes = %d after the report, want +%d: both pieces marked in memory, the second over the read-only transition", got, marked+2*size)
+	}
+	for _, pl := range c.index.Held(f) {
+		if pl.Extent.Off < two.Len && pl.Extent.Off+pl.Extent.Len > 0 && !pl.Offloaded {
+			t.Fatalf("held piece %+v is unmarked after the mid-report transition, want its bit set in memory", pl)
+		}
+	}
+}

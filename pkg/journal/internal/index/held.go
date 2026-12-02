@@ -553,38 +553,21 @@ func (s *heldSet) markOffloaded(e core.Extent, oldest, newest core.Version) int 
 	return len(s.work)
 }
 
-// unmarkedOver returns the largest unmarked prefix of e: the bytes no held
-// piece covers at a version at or below v with its offloaded bit already
-// set — such a piece is one an earlier report of the same pass marked, and
-// a repeat of it has nothing to append for it or for anything above it in
-// e, since every piece the walk meets on the way down from e's end was
-// unmarked. One lookup finds the piece covering e's end and each earlier
-// one steps backwards through the pieces e itself covers, so the cost is a
-// lookup plus the pieces the mark covers, never the file's other pieces.
-// The prefix is empty where a marked piece already covers e's start.
-func (s *heldSet) unmarkedOver(e core.Extent, v core.Version) core.Extent {
-	at := uint64(e.Off)
-	end := uint64(e.Off + e.Len)
-	k, h, ok := s.tree.floor(end - 1)
-	for ok && k+uint64(h.len) > at {
-		if h.offloaded && (core.Version{Counter: h.counter}).Compare(v) <= 0 {
-			// A marked piece intersects [at, end): nothing above its start
-			// in this mark's range is unmarked. Where it covers e's start
-			// the prefix is empty; where it begins inside e the bytes
-			// before it are the prefix.
-			if k <= at {
-				return core.Extent{Off: e.Off, Len: 0}
-			}
-			return core.Extent{Off: e.Off, Len: int64(k) - e.Off}
+// hasUnmarked reports whether any held piece that intersects e is unmarked
+// at a version at or below v: exactly the pieces a mark at v over e's bytes
+// could flip, since the marking turns on the bit of held pieces whose
+// version lies in its range. It visits the pieces e itself covers,
+// O(log n + k) for k pieces, never the file's others, and changes nothing.
+func (s *heldSet) hasUnmarked(e core.Extent, v core.Version) bool {
+	found := false
+	s.visit(e, func(p Piece) bool {
+		if !p.Offloaded && p.Version.Compare(v) <= 0 {
+			found = true
+			return false
 		}
-		if k == 0 {
-			// No piece sits below the first one; floor's key argument would
-			// wrap around the tree's unsigned keys, so the walk ends here.
-			break
-		}
-		k, h, ok = s.tree.floor(k - 1)
-	}
-	return e
+		return true
+	})
+	return found
 }
 
 // unmark clears the offloaded bit of the content held inside e whose version
