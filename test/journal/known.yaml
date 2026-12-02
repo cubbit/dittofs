@@ -464,6 +464,14 @@
   issue: '#5227'
   message: 'recovery read 0 segments by catalog, want 1'
 
+- test: TestRFC28Reconcile_V6NeverServed
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'R27 and RFC 28 section 4.2''s own wording: the open''s half is green (the T7.17 withdrawal — the range counts, the journal opens, the reconcile is owed on disk), but the superseded v6 reads back as current until the engine''s start gates a journal owing a reconcile on Recovery.Owed: nothing in the journal package consumes the flag, so the fail-open the classing''s withdrawal marker states is pinned red here. Fixed by #6315''s epic-19 gate composes with the recording side (RFC 8 section 2.5).'
+  issue: '#6315'
+  message: 'the superseded v6 is served as current'
+
 - test: TestRFC28C_SealMarkerCopiedIntoAPayload
   status: fail
   fix: planned

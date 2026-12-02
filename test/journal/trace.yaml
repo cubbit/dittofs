@@ -506,7 +506,7 @@ rfc1 / 9.4 / C / "`Share` twice on one tag":
   owner: epic 8
   reason: 'Share of an open tag is built (T8.3); the row''s Fill waits for T8.7, and the fixture for epic 7''s Init and Open'
 rfc28 / 4.2 / C / "a range that names no record":
-  tests: [TestRFC28Reconcile_ARangeThatNamesNoRecord, TestRFC28C_TruncatedSealedSegment, TestRFC28C_ScanResynchronises]
+  tests: [TestRFC28Reconcile_ARangeThatNamesNoRecord, TestRFC28C_TruncatedSealedSegment, TestRFC28C_ScanResynchronises, TestRFC28Reconcile_V6NeverServed]
   owner: epic 7
   reason: 'the open half is built: the open counts the range, raises the generation, names it in Stats.Recovery and appends its reconcile record (T7.17). What remains is the per-range reconciled records and the settle of T7.18, whose absence lets a reopen count the same range again, and the withdrawal of the marks refusal of T7.19.'
 rfc28 / 4.2 / C / "the reconcile stays owed":

@@ -10,6 +10,7 @@ package conformance
 // it and sealed early with its marker alone.
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"strings"
@@ -115,11 +116,12 @@ func TestRFC28Reconcile_ARangeThatNamesNoRecord(t *testing.T) {
 	if !ownedSegment(t, f, s1).Damaged {
 		t.Fatalf("the truncated segment %d is not reported as damaged", s1)
 	}
-	// The generation rose over the open: once for the counted range and
-	// once for the corrupt drop the cut record's surviving header named —
-	// two raises over one open whose events the ring reports.
-	if got := s.LossGeneration; got < 2 {
-		t.Fatalf("LossGeneration = %d, want the raises of the counted range and the corrupt drop it named", got)
+	// The generation rose over the open exactly twice: once for the
+	// counted range and once for the corrupt drop the cut record's
+	// surviving header named. The exact count pins the row's own raises —
+	// a spurious third, off the open's own figures, fails here.
+	if got := s.LossGeneration; got != 2 {
+		t.Fatalf("LossGeneration = %d, want the raises of the counted range and the corrupt drop it named — exactly 2", got)
 	}
 	// The records before the cut still read; the cut one and those past it
 	// are gone with the missing end.
@@ -584,4 +586,77 @@ func TestRFC28Reconcile_TheOpenWaitsThroughAnInFlightSpareMake(t *testing.T) {
 	if all := reconcileRecords(t, f); len(all) != 1 {
 		t.Fatalf("the directory holds %d reconcile records, want the one the drawn spare holds", len(all))
 	}
+}
+
+// TestRFC28Reconcile_V6NeverServed is the first half of the row's own
+// wording: v6 of a range written and sealed, then overwritten stable with
+// v7 in a segment sealed with no catalog, and a bit flipped in v7's
+// header — a stable write the range lost. The T7.17 half holds here: the
+// open succeeds, the segment reports damaged, Stats.Recovery names the
+// range and the loss generation rose. The row's own assertion — that v6,
+// the content v7 superseded, is never served as current — is the
+// consumer's (RFC 8 section 2.5's start gate, epic 19, #6315): the
+// reconcile this open owes is recorded on disk and reported, and until
+// the engine gates files on it, this check fails red naming the gap:
+// the fail-open the withdrawal marker at the classing states.
+func TestRFC28Reconcile_V6NeverServed(t *testing.T) {
+	f := journaltest.New(t)
+	const size = 64 << 10
+	id := journaltest.File(0)
+	v6 := writeSynced(t, f, 0, 0, 0, size)
+	writeSynced(t, f, 0, 0, 0, size) // v7: the stable overwrite, superseding v6
+	other := writeSynced(t, f, 1, 1, 0, 64<<10)
+	syncFiles(t, f.Share(0), id)
+	v7Loc := entryAt(t, f, id, 0).Location
+
+	// v7's segment is the stream's active one: shutdown leaves it sealed
+	// full with a footer, so the flip below takes the trailer instead —
+	// with the catalog gone, v7's rotted header is a range nothing names.
+	// The flips read the bytes through the seam's live view, so they must
+	// happen after the crash's view reset: Shutdown alone leaves the old
+	// view's caches in place. The order is crash-first, flip-afterwards.
+	f.Shutdown()
+	if err := f.TryCrash(); err != nil {
+		t.Fatalf("crash before the flips: %v", err)
+	}
+	flipAt(t, f, segmentName(v7Loc.Segment), v7Loc.Offset+raw.RecordLengthOffset)
+	flipBit(t, f, segmentName(v7Loc.Segment), int64(len(durable(t, f, segmentName(v7Loc.Segment))))-raw.TrailerSize, 0)
+	// The flips are the operator's edit the journal never sees: reopen
+	// over them.
+	if err := f.TryReopen(); err != nil {
+		t.Fatalf("reopen over the flipped image: %v", err)
+	}
+
+	// The open half: the range counts and the journal opens — the
+	// withdrawal 7a's refusal promised.
+	st := f.J.Stats()
+	// The rotted v7's range: it starts at v7's slot and runs from there to
+	// the next verifying header or the segment's end — whichever the
+	// retained-extent fold holds behind it. The identity the row pins is
+	// the start: the counted range is v7's, not v6's or any other's.
+	if n := len(st.Recovery.Ranges); n != 1 || st.Recovery.Ranges[0].Segment != v7Loc.Segment || st.Recovery.Ranges[0].Start != v7Loc.Offset || st.Recovery.Ranges[0].End <= v7Loc.Offset {
+		t.Fatalf("Stats.Recovery.Ranges = %+v, want the one range of segment %d from v7's slot %d counted", st.Recovery.Ranges, v7Loc.Segment, v7Loc.Offset)
+	}
+	if !st.Recovery.Owed {
+		t.Fatalf("Stats.Recovery.Owed is false over a counted range: the reconcile the open appended is owed")
+	}
+	if st.LossGeneration != 1 {
+		t.Fatalf("LossGeneration = %d over one counted range whose offloaded bit is unknown, want exactly the 1 raise the counting makes", st.LossGeneration)
+	}
+
+	// The row's own assertion: v6, the content the lost v7 superseded, is
+	// never served as current. RED until #6315's start gate consumes
+	// Recovery.Owed: nothing in this package gates a read on the debt, so
+	// v6's extent reads back until the engine's reconcile drops it.
+	read := make([]byte, size)
+	_, _, _, _, rerr := f.Share(0).ReadAt(t.Context(), id, 0, read)
+	if rerr != nil {
+		t.Fatalf("the read after the open: %v", rerr)
+	}
+	if bytes.Equal(read, v6.p) {
+		t.Fatalf("the superseded v6 is served as current: the range the open counted lost the stable v7 overwrite, and nothing drops the older content until #6315's start gate reads Recovery.Owed")
+	}
+
+	// The other stream reads: the damage stays in its own segment.
+	wantBytes(t, f.Share(1), other.id, 0, other.p)
 }

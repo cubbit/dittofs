@@ -43,6 +43,7 @@ var openOwners = map[string]string{
 	"#4863": "the open's removal markers",
 	"#5227": "the RFC 28 ruling on a footer entry its record contradicts",
 	"#7183": "the RFC 28 ruling on a seal marker a payload carries",
+	"#6315": "the engine's start-time reconcile that gates a journal owing one",
 }
 
 // openOwnerList names each open owner with its issue, so a failure that
@@ -93,6 +94,10 @@ var testOwner = map[string]string{
 	// with it — is filed to the RFC 28 owner as #7183 and routes there
 	// until the walk is ruled.
 	"TestRFC28C_SealMarkerCopiedIntoAPayload": "#7183",
+	// The v6-not-served row: the journal's open half is done and the
+	// fail-open is pinned by the withdrawal marker at the classing; the
+	// gate that turns it green is the engine's start reconcile, epic 19.
+	"TestRFC28Reconcile_V6NeverServed": "#6315",
 }
 
 // owner returns the open issue that owns e's failure, and whether any table
