@@ -360,13 +360,32 @@ func TestASoonerFileWakesTheLoop(t *testing.T) {
 	}
 	apply(time.Hour)
 	a, b := u.create(t, "a"), u.create(t, "b")
-	u.write(t, a, 0, []byte("a"))
-	eventually(t, "the hour's timer is set", func() bool { return u.clock.Pending() == 1 })
+	// The clock stands still, so each wait the loop arms is exactly the age.
+	// The test waits for the loop to park, having seen every poke, and then
+	// asks whether that wait was armed: a count of the clock's timers is
+	// raised by every re-park of the loop, so it is not waited on.
+	parkedArmed := func(what string, d time.Duration, write func()) {
+		armed := u.clock.Armed(d)
+		write()
+		if err := u.e.Idle(t.Context(), u.share.ID); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-armed:
+		default:
+			t.Fatalf("the loop parked without %s", what)
+		}
+	}
+	parkedArmed("the hour's timer", time.Hour, func() { u.write(t, a, 0, []byte("a")) })
 	apply(time.Second)
-	u.write(t, b, 0, []byte("b"))
-	eventually(t, "a timer for the second's due time is set", func() bool { return u.clock.Pending() == 2 })
+	parkedArmed("a timer for the second's due time", time.Second, func() { u.write(t, b, 0, []byte("b")) })
 	u.clock.Advance(time.Second)
-	eventually(t, "the second file commits at the new age", func() bool { return !u.e.HasEntry(b) })
+	if err := u.e.Idle(t.Context(), u.share.ID); err != nil {
+		t.Fatal(err)
+	}
+	if u.e.HasEntry(b) {
+		t.Error("the second file was not committed at the new age")
+	}
 }
 
 // A store that never answers does not hold Close: the batch's context is
