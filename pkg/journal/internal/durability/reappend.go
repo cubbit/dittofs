@@ -60,6 +60,11 @@ func (d *Durability) resolveWindows(st *stream) {
 // pass or a Corrupt already raised it. It reports whether the stream
 // refused a record.
 func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
+	if w.deadView {
+		// A settled dead-view window refuses every pass, so no later window
+		// of the stream resolves over the view whose closure settled it.
+		return true
+	}
 	st.mu.Lock()
 	rest := slices.Clone(w.entries)
 	st.mu.Unlock()
@@ -88,21 +93,31 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 			continue
 		}
 		if streamEnded(err) {
-			// decision: a refusal from a stream or a view that can take no
-			// append again — its files closed under it by a crash or a
-			// close, or the stream stopped — resolves the window failed
-			// rather than parking it for a later pass. The never-failed
-			// rule a header-only record keeps assumes the refusal is the
-			// spare shortage a later pass can serve, and no pass ever
-			// serves a closed view: the re-append would retry for the life
-			// of the layer, no failure mark would ever reach the file, and
-			// every Sync waiting on the window would park with it — the
-			// crash fixture's close joins those waiters and hangs. Failing
-			// here answers the waiters with the window's own sync error,
-			// the honest word for a record whose only place failed and
-			// which no new place can take. Overturned by a closed view
+			// decision: a refusal chained to a closed view or file — what
+			// the crash and the close answer, io/fs.ErrClosed, and the
+			// stream's own closed answer, core.ErrClosed — resolves the
+			// window failed rather than parking it for a later pass. The
+			// never-failed rule a header-only record keeps assumes the
+			// refusal is the spare shortage a later pass can serve, and no
+			// pass ever serves a closed view: the re-append would retry for
+			// the life of the layer, no failure mark would ever reach the
+			// file, and every Sync waiting on the window would park with it
+			// — the crash fixture's close joins those waiters and hangs.
+			// Failing here answers the waiters with the window's own sync
+			// error, the honest word for a record whose only place failed
+			// and which no new place can take. Overturned by a closed view
 			// that this layer can ever append through again, which would
 			// return those records to their re-append rule.
+			//
+			// decision: the carve stops at closed answers alone. A stopped
+			// stream's ErrStreamStopped is not one: a stop whose cause is
+			// not a closure — EROFS, a second failed segment — turns the
+			// journal read-only, whose failReadOnly pass owns the window
+			// from the next worker turn, undoing the header-only records a
+			// ledger-only settle would leave applied in memory, dropping
+			// content from the index and raising the generation once; and
+			// a stop whose cause is a closure names it in the wrap, so the
+			// arms above already answer it.
 			//
 			// decision: the ended-view failure stops at the ledger. It
 			// marks every file owed the window's own sync error, so this
@@ -113,7 +128,7 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 			// close of the crashed journal that follows joins the
 			// descriptor its write held. The crashed process's loss is the
 			// reopened one's to find, from the disk.
-			d.log.Error("journal failed a failed window's record over a stream or view that can take no append again", "stream", st.no, "window", w.id, "seq", e.w.Seq, "kind", e.w.Kind, "err", err)
+			d.log.Error("journal failed a failed window's record over a view that can take no append again", "stream", st.no, "window", w.id, "seq", e.w.Seq, "kind", e.w.Kind, "err", err)
 			ended = append(ended, e)
 			continue
 		}
@@ -133,31 +148,33 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 		unverified = append(unverified, noSegment...)
 	}
 	if len(ended) != 0 {
+		// The settled window refuses this pass — and every pass after, by
+		// the deadView check at the top — so no later window of the stream
+		// resolves over the closed view either.
 		d.failOverEndedView(st, w, ended)
-		// The ended-view window is settled, never resolved: a resolution
-		// announces the segment through callbacks that reach the dead view,
-		// and the pass stops here so no later window of this stream
-		// resolves into them either.
 		refused = true
 	}
 	d.failEntries(st, w, unverified)
 	return refused
 }
 
-// failOverEndedView settles the entries a closed or stopped view refused,
-// the ledger-only half of a failure: each record is lost with the window's
-// own error and every file owed one is marked, so a Sync waiting on the
-// window answers the failure rather than parking for the passes no closed
-// view ever serves. Nothing is appended and no index is changed: the
-// journal this runs on is one whose storage refused every write — a crash
-// or a close took the view — so its state is the reopened journal's, from
-// the disk up. The window is marked deadView and never resolved: a
-// resolution would announce the segment through callbacks that reach the
-// dead view. A loss record among the entries marks and drops nothing: it
-// ends no file, as failEntries' own read-only arm rule reads.
+// failOverEndedView settles the entries a closed view refused, the
+// ledger-only half of a failure: each record is lost with the window's own
+// error and every file owed one is marked, so a Sync waiting on the window
+// answers the failure rather than parking for the passes no closed view
+// ever serves. Nothing is appended and no index is changed: the journal
+// this runs on is one whose storage refused every write — a crash or a
+// close took the view — so its state is the reopened journal's, from the
+// disk up. The window is marked deadView, and the worker of a serving
+// journal never resolves it: a resolution would announce the segment
+// through callbacks that reach the dead view. The read-only pass still
+// takes it — it fails the whole entry whole, and the journal is read-only
+// only while it can still be told. A loss record among the entries marks
+// and drops nothing: it ends no file, as failEntries' own read-only arm
+// rule reads.
 func (d *Durability) failOverEndedView(st *stream, w *window, ended []entry) {
-	w.deadView = true
 	st.mu.Lock()
+	w.deadView = true
 	var marked []core.FileID
 	for _, e := range ended {
 		st.lost[e.w.Loc] = lostRecord{err: w.err}
@@ -178,15 +195,17 @@ func (d *Durability) failOverEndedView(st *stream, w *window, ended []entry) {
 	}
 }
 
-// streamEnded reports whether err is a refusal no pass of this layer can
-// ever serve again: a closed view or file, named by io/fs.ErrClosed the
-// crash and the close both answer, or the stream's own terminal answers —
-// ErrStreamClosed names core.ErrClosed and the stopped stream wraps its
-// cause in ErrStreamStopped. The spare shortage and every device error a
-// retry can wait out answer false.
+// streamEnded reports whether err is a refusal chained to a closed view or
+// file, the one no pass of this layer can ever serve again: io/fs.ErrClosed,
+// which the crash and the close both answer, or core.ErrClosed, which the
+// stream's own closed answer names. A stopped stream refused with
+// ErrStreamStopped is NOT one: a stop whose cause is not a closure turns the
+// journal read-only, whose failReadOnly pass owns the window, and a stop
+// whose cause is a closure names it in the wrap and answers true here beside
+// it. The spare shortage and every device error a retry can wait out answer
+// false.
 func streamEnded(err error) bool {
-	return errors.Is(err, fs.ErrClosed) || errors.Is(err, core.ErrClosed) ||
-		errors.Is(err, segment.ErrStreamStopped)
+	return errors.Is(err, fs.ErrClosed) || errors.Is(err, core.ErrClosed)
 }
 
 // reappendEntry appends the record e of the window w again, to the stream's
