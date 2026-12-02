@@ -200,7 +200,7 @@ func (c Call) fields() (fields, error) {
 // XID is the call's transaction ID, and zero on a record too short to hold
 // one.
 func (c Call) XID() uint32 {
-	if len(c) < xidLen {
+	if len(c) < XIDLen {
 		return 0
 	}
 	return binary.BigEndian.Uint32(c)
@@ -354,7 +354,7 @@ func (r *reader) opaqueAuth() (flavour uint32, at, n int, err error) {
 // accept_stat, an opaque_auth's flavour and an opaque's length word, and a
 // program's status, operation code, version and count words.
 const (
-	xidLen        = XDRUnit
+	XIDLen        = XDRUnit
 	msgTypeLen    = XDRUnit
 	rpcVersLen    = XDRUnit
 	progLen       = XDRUnit
@@ -378,7 +378,7 @@ const (
 // its body; and AcceptStatOff the accept_stat of AppendAccepted's reply,
 // whose verifier body is empty.
 const (
-	ReplyStatOff  = xidLen + msgTypeLen
+	ReplyStatOff  = XIDLen + msgTypeLen
 	VerfOff       = ReplyStatOff + replyStatLen
 	VerfLenOff    = VerfOff + flavourLen
 	VerfBodyOff   = VerfLenOff + lengthLen
@@ -392,10 +392,10 @@ const (
 // NoneCallLen AppendCall's with an AUTH_NONE credential and verifier (RFC
 // 5531 sections 9 and 9.2, RFC 7530 section 16.2).
 const (
-	AcceptedLen       = xidLen + msgTypeLen + replyStatLen + emptyAuthLen + acceptStatLen
+	AcceptedLen       = XIDLen + msgTypeLen + replyStatLen + emptyAuthLen + acceptStatLen
 	MaxReplyHeaderLen = AcceptedLen + 2*versLen
 	ResultHeadLen     = opLen + statusLen
-	NoneCallLen       = xidLen + msgTypeLen + rpcVersLen + progLen + versLen + procLen + 2*emptyAuthLen
+	NoneCallLen       = XIDLen + msgTypeLen + rpcVersLen + progLen + versLen + procLen + 2*emptyAuthLen
 )
 
 // CompoundStatusLen is what AppendCompoundStatus writes for a tag of tagLen
