@@ -203,7 +203,7 @@ func (c Call) fields() (fields, error) {
 // XID is the call's transaction ID, and zero on a record too short to hold
 // one.
 func (c Call) XID() uint32 {
-	if len(c) < xidLen {
+	if len(c) < XIDLen {
 		return 0
 	}
 	return binary.BigEndian.Uint32(c)
@@ -357,7 +357,7 @@ func (r *reader) opaqueAuth() (flavour uint32, at, n int, err error) {
 // accept_stat, an opaque_auth's flavour and an opaque's length word, and a
 // program's status, operation code, version and count words.
 const (
-	xidLen        = XDRUnit
+	XIDLen        = XDRUnit
 	msgTypeLen    = XDRUnit
 	rpcVersLen    = XDRUnit
 	progLen       = XDRUnit
@@ -366,13 +366,26 @@ const (
 	replyStatLen  = XDRUnit
 	acceptStatLen = XDRUnit
 	flavourLen    = XDRUnit
-	lengthLen     = XDRUnit
+	LengthLen     = XDRUnit
 	statusLen     = XDRUnit
 	opLen         = XDRUnit
 	countLen      = XDRUnit
 
 	// emptyAuthLen is an opaque_auth with no body, AUTH_NONE's.
-	emptyAuthLen = flavourLen + lengthLen
+	emptyAuthLen = flavourLen + LengthLen
+)
+
+// Where a reply's fields lie (RFC 5531 section 9): ReplyStatOff its
+// reply_stat, past the transaction ID and message type; an accepted reply's
+// verifier, VerfOff its flavour, VerfLenOff its length word and VerfBodyOff
+// its body; and AcceptStatOff the accept_stat of AppendAccepted's reply,
+// whose verifier body is empty.
+const (
+	ReplyStatOff  = XIDLen + msgTypeLen
+	VerfOff       = ReplyStatOff + replyStatLen
+	VerfLenOff    = VerfOff + flavourLen
+	VerfBodyOff   = VerfLenOff + LengthLen
+	AcceptStatOff = AcceptedLen - acceptStatLen
 )
 
 // The bytes the encoders write: AcceptedLen is AppendAccepted's, with its
@@ -382,17 +395,17 @@ const (
 // NoneCallLen AppendCall's with an AUTH_NONE credential and verifier (RFC
 // 5531 sections 9 and 9.2, RFC 7530 section 16.2).
 const (
-	AcceptedLen       = xidLen + msgTypeLen + replyStatLen + emptyAuthLen + acceptStatLen
+	AcceptedLen       = XIDLen + msgTypeLen + replyStatLen + emptyAuthLen + acceptStatLen
 	MaxReplyHeaderLen = AcceptedLen + 2*versLen
 	ResultHeadLen     = opLen + statusLen
-	NoneCallLen       = xidLen + msgTypeLen + rpcVersLen + progLen + versLen + procLen + 2*emptyAuthLen
+	NoneCallLen       = XIDLen + msgTypeLen + rpcVersLen + progLen + versLen + procLen + 2*emptyAuthLen
 )
 
 // CompoundStatusLen is what AppendCompoundStatus writes for a tag of tagLen
 // bytes: the status, the tag's length, the tag and its padding, and the
 // results count.
 func CompoundStatusLen(tagLen int) int {
-	return statusLen + lengthLen + tagLen + Pad(tagLen) + countLen
+	return statusLen + LengthLen + tagLen + Pad(tagLen) + countLen
 }
 
 // AppendAccepted appends an accepted reply for xid: the reply state, an empty
@@ -401,7 +414,7 @@ func CompoundStatusLen(tagLen int) int {
 func AppendAccepted(dst []byte, xid, stat uint32) []byte {
 	dst = binary.BigEndian.AppendUint32(dst, xid)
 	dst = binary.BigEndian.AppendUint32(dst, replyType)
-	dst = binary.BigEndian.AppendUint32(dst, replyAccepted)
+	dst = binary.BigEndian.AppendUint32(dst, ReplyAccepted)
 	dst = binary.BigEndian.AppendUint32(dst, AuthNone)
 	dst = binary.BigEndian.AppendUint32(dst, 0)
 	return binary.BigEndian.AppendUint32(dst, stat)
@@ -414,7 +427,7 @@ func AppendAccepted(dst []byte, xid, stat uint32) []byte {
 func AppendAcceptedStartTLS(dst []byte, xid uint32) []byte {
 	dst = binary.BigEndian.AppendUint32(dst, xid)
 	dst = binary.BigEndian.AppendUint32(dst, replyType)
-	dst = binary.BigEndian.AppendUint32(dst, replyAccepted)
+	dst = binary.BigEndian.AppendUint32(dst, ReplyAccepted)
 	dst = binary.BigEndian.AppendUint32(dst, AuthNone)
 	dst = binary.BigEndian.AppendUint32(dst, 8)
 	dst = append(dst, "STARTTLS"...)
@@ -506,14 +519,14 @@ func head(c Call, args []byte) int {
 // cookie is an NLM call's cookie, the netobj its arguments args begin with,
 // as a slice of them; nil where they do not hold it whole.
 func cookie(args []byte) []byte {
-	if len(args) < lengthLen {
+	if len(args) < LengthLen {
 		return nil
 	}
 	n := binary.BigEndian.Uint32(args)
-	if uint64(n) > uint64(len(args)-lengthLen) {
+	if uint64(n) > uint64(len(args)-LengthLen) {
 		return nil
 	}
-	return args[lengthLen : lengthLen+n]
+	return args[LengthLen : LengthLen+n]
 }
 
 // AppendStatus appends what a reply to c holds between its accepted header
@@ -566,7 +579,7 @@ func StatusLenOf(c Call, args []byte) int {
 		return statusLen
 	case headCookie:
 		n := len(cookie(args))
-		return lengthLen + n + Pad(n) + statusLen
+		return LengthLen + n + Pad(n) + statusLen
 	case headCompound:
 		tag, _, _ := CompoundPrefix(args)
 		return CompoundStatusLen(len(tag))

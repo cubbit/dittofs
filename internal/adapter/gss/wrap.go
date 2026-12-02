@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/hmac"
+	"crypto/sha1"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -17,7 +18,7 @@ import (
 // filler and a copy of the header with RRC 0, and the checksum over those.
 const tokWrap uint16 = 0x0504
 
-const wrapHeaderLen = 16
+const wrapHeaderLen = tokHeaderLen
 
 // WrapHeadroom and WrapTailroom are the room Wrap seals a message in: the
 // token header and the confounder before it, and the header's copy and the
@@ -56,7 +57,7 @@ func (m *tokenKeys) wrap(msg []byte) ([]byte, error) {
 	}
 	copy(tok[n:], tok[:wrapHeaderLen])
 	plain := tok[wrapHeaderLen : n+wrapHeaderLen]
-	var sum [20]byte // the HMAC-SHA1 before its truncation
+	var sum [sha1.Size]byte // the HMAC-SHA1 before its truncation
 	copy(tok[n+wrapHeaderLen:], m.seal.sum.appendSum(sum[:0], plain, nil))
 	m.seal.encrypt(plain)
 	return tok, nil
@@ -89,7 +90,7 @@ func (m *tokenKeys) unwrap(tok []byte) ([]byte, error) {
 	rotateLeft(body, int(rrc)%len(body))
 	plain, sum := body[:len(body)-hmacSHA1Size], body[len(body)-hmacSHA1Size:]
 	m.unseal.decrypt(plain)
-	var buf [20]byte // the HMAC-SHA1 before its truncation
+	var buf [sha1.Size]byte // the HMAC-SHA1 before its truncation
 	if !hmac.Equal(m.unseal.sum.appendSum(buf[:0], plain, nil), sum) {
 		return nil, errors.New("gss: a Wrap token whose checksum does not verify")
 	}
@@ -97,7 +98,7 @@ func (m *tokenKeys) unwrap(tok []byte) ([]byte, error) {
 	// is applied after encryption. EC among them: raised in the clear, it
 	// would cut the message's end off as filler.
 	hdrCopy := plain[len(plain)-wrapHeaderLen:]
-	if !bytes.Equal(hdrCopy[:6], tok[:6]) || !bytes.Equal(hdrCopy[8:], tok[8:wrapHeaderLen]) {
+	if !bytes.Equal(hdrCopy[:offRRC], tok[:offRRC]) || !bytes.Equal(hdrCopy[offSeq:], tok[offSeq:wrapHeaderLen]) {
 		return nil, errors.New("gss: a Wrap token whose header differs from its encrypted copy")
 	}
 	end := len(plain) - wrapHeaderLen - int(ec)
@@ -110,7 +111,7 @@ func (m *tokenKeys) unwrap(tok []byte) ([]byte, error) {
 // appendWrapHeader appends a Wrap token's header to dst.
 func appendWrapHeader(dst []byte, flags byte, ec, rrc uint16, seq uint64) []byte {
 	dst = binary.BigEndian.AppendUint16(dst, tokWrap)
-	dst = append(dst, flags, 0xff)
+	dst = append(dst, flags, tokFiller)
 	dst = binary.BigEndian.AppendUint16(dst, ec)
 	dst = binary.BigEndian.AppendUint16(dst, rrc)
 	return binary.BigEndian.AppendUint64(dst, seq)
@@ -125,10 +126,10 @@ func parseWrap(tok []byte) (flags byte, ec, rrc uint16, seq uint64, err error) {
 	if id := binary.BigEndian.Uint16(tok); id != tokWrap {
 		return 0, 0, 0, 0, fmt.Errorf("gss: token ID %#04x, want a Wrap token's %#04x", id, tokWrap)
 	}
-	if tok[3] != 0xff {
+	if tok[offFiller] != tokFiller {
 		return 0, 0, 0, 0, errors.New("gss: a Wrap token whose filler is not 0xff")
 	}
-	return tok[2], binary.BigEndian.Uint16(tok[4:]), binary.BigEndian.Uint16(tok[6:]), binary.BigEndian.Uint64(tok[8:]), nil
+	return tok[offFlags], binary.BigEndian.Uint16(tok[offEC:]), binary.BigEndian.Uint16(tok[offRRC:]), binary.BigEndian.Uint64(tok[offSeq:]), nil
 }
 
 // rotateLeft rotates b left by n bytes in place, undoing a right rotation.

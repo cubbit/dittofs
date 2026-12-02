@@ -388,7 +388,7 @@ func (r *replayStage) lookupSlot(
 		return nil, err
 	}
 
-	if buf.B, ok = sess.AppendReply(buf.B[:0], seq.Slot, seq.SeqID); !ok || len(buf.B) < wire.XDRUnit {
+	if buf.B, ok = sess.AppendReply(buf.B[:0], seq.Slot, seq.SeqID); !ok || len(buf.B) < wire.XIDLen {
 		buf.Release()
 
 		return nil, nil

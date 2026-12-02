@@ -3,6 +3,7 @@ package gss
 import (
 	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -14,12 +15,28 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// RFC 4121 §4.2.6.1's MIC token: the token ID, a flags byte, five filler
-// bytes of 0xff, the sender's 64-bit sequence number, then the checksum over
-// the message followed by those 16 header bytes.
+// The per-message tokens' header fields (RFC 4121 §4.2.6): TOK_ID, then
+// Flags at offFlags and Filler from offFiller; a Wrap token's EC at offEC
+// and RRC at offRRC; and SND_SEQ, the sender's 64-bit sequence number, at
+// offSeq in both, ending the header at tokHeaderLen. Every filler byte is
+// tokFiller.
+const (
+	offFlags     = tokIDLen
+	offFiller    = offFlags + 1
+	offEC        = offFiller + 1
+	offRRC       = offEC + 2
+	offSeq       = offRRC + 2
+	tokHeaderLen = offSeq + 8
+
+	tokFiller byte = 0xff
+)
+
+// RFC 4121 §4.2.6.1's MIC token: the token ID, a flags byte, filler up to
+// SND_SEQ, the sender's sequence number, then the checksum over the message
+// followed by those header bytes.
 const (
 	tokMIC       uint16 = 0x0404
-	micHeaderLen        = 16
+	micHeaderLen        = tokHeaderLen
 	micTokenLen         = micHeaderLen + hmacSHA1Size
 )
 
@@ -104,7 +121,7 @@ type tokenKeys struct {
 // where it lies; the token is the one allocation, room for the HMAC's whole
 // sum before its truncation.
 func (m *tokenKeys) mic(msg ...[]byte) ([]byte, error) {
-	tok := appendMICHeader(make([]byte, 0, micHeaderLen+20), m.flags, m.seq.Add(1)-1)
+	tok := appendMICHeader(make([]byte, 0, micHeaderLen+sha1.Size), m.flags, m.seq.Add(1)-1)
 	return m.send.appendSumOf(tok, msg, tok), nil
 }
 
@@ -124,7 +141,7 @@ func (m *tokenKeys) verify(msg, tok []byte) error {
 	if got := flags & (flagSentByAcceptor | flagAcceptorSubkey); got != m.peer {
 		return fmt.Errorf("gss: a MIC token flagged %#02x, want the peer's %#02x", got, m.peer)
 	}
-	var buf [20]byte // the HMAC-SHA1 before its truncation
+	var buf [sha1.Size]byte // the HMAC-SHA1 before its truncation
 	if !hmac.Equal(m.recv.appendSum(buf[:0], msg, tok[:micHeaderLen]), sum) {
 		return errors.New("gss: a MIC token whose checksum does not verify")
 	}
@@ -134,7 +151,10 @@ func (m *tokenKeys) verify(msg, tok []byte) error {
 // appendMICHeader appends a MIC token's header to dst.
 func appendMICHeader(dst []byte, flags byte, seq uint64) []byte {
 	dst = binary.BigEndian.AppendUint16(dst, tokMIC)
-	dst = append(dst, flags, 0xff, 0xff, 0xff, 0xff, 0xff)
+	dst = append(dst, flags)
+	for range offSeq - offFiller {
+		dst = append(dst, tokFiller)
+	}
 	return binary.BigEndian.AppendUint64(dst, seq)
 }
 
@@ -147,10 +167,10 @@ func parseMIC(tok []byte) (flags byte, seq uint64, sum []byte, err error) {
 	if id := binary.BigEndian.Uint16(tok); id != tokMIC {
 		return 0, 0, nil, fmt.Errorf("gss: token ID %#04x, want a MIC token's %#04x", id, tokMIC)
 	}
-	for _, b := range tok[3:8] {
-		if b != 0xff {
+	for _, b := range tok[offFiller:offSeq] {
+		if b != tokFiller {
 			return 0, 0, nil, errors.New("gss: a MIC token whose filler is not 0xff")
 		}
 	}
-	return tok[2], binary.BigEndian.Uint64(tok[8:]), tok[micHeaderLen:], nil
+	return tok[offFlags], binary.BigEndian.Uint64(tok[offSeq:]), tok[micHeaderLen:], nil
 }

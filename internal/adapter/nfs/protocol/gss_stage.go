@@ -29,17 +29,28 @@ var (
 )
 
 // gssVerfRoom is what a reply's verifier grows by when the stage signs it:
-// the MIC token in place of the empty AUTH_NONE body.
-const gssVerfRoom = gss.MICTokenLen + (4-gss.MICTokenLen%4)%4
+// the MIC token, padded to an XDR unit, in place of the empty AUTH_NONE body.
+const gssVerfRoom = (gss.MICTokenLen + wire.XDRUnit - 1) &^ (wire.XDRUnit - 1)
 
-// What a reply's results grow by when the stage protects them (RFC 2203
-// section 5.3.3.4): at integrity, rpc_gss_integ_data's two lengths, the
-// sequence number, the checksum and the body's padding to four; at privacy,
-// rpc_gss_priv_data's length, the sequence number, the room Wrap seals them
-// in and the padding to four.
+// gssMaxPad is the most padding an opaque's last unit takes, which a
+// protected body's databody_integ, databody_priv or checksum may carry.
+const gssMaxPad = wire.XDRUnit - 1
+
+// What a reply's results grow by ahead of them and after them when the stage
+// protects them. At integrity, rpc_gss_integ_data: databody_integ's length
+// and the sequence number ahead; the body's padding, the checksum's length
+// and the checksum, a MIC token as the verifier is, after. At privacy,
+// rpc_gss_priv_data: its length, the room Wrap seals ahead of the message and
+// the sequence number ahead; the room Wrap seals after it and the token's
+// padding after.
 const (
-	gssIntegRoom = 4 + 4 + 3 + 4 + gssVerfRoom
-	gssPrivRoom  = 4 + 4 + gss.WrapHeadroom + gss.WrapTailroom + 3
+	gssIntegHead = wire.LengthLen + wire.GSSSeqNumLen
+	gssIntegTail = gssMaxPad + wire.LengthLen + gssVerfRoom
+	gssPrivHead  = wire.LengthLen + gss.WrapHeadroom + wire.GSSSeqNumLen
+	gssPrivTail  = gss.WrapTailroom + gssMaxPad
+
+	gssIntegRoom = gssIntegHead + gssIntegTail
+	gssPrivRoom  = gssPrivHead + gssPrivTail
 )
 
 // gssReplyRoom is what the GSS stage grows a reply to a call under cred by:
@@ -258,10 +269,10 @@ func (h *gssHeader) unprotect() error {
 			return err
 		}
 	}
-	if len(body) < 4 || binary.BigEndian.Uint32(body) != h.cred.Seq {
+	if len(body) < wire.GSSSeqNumLen || binary.BigEndian.Uint32(body) != h.cred.Seq {
 		return errors.New("nfs: RPCSEC_GSS: a protected body under another sequence number")
 	}
-	h.args = body[4:]
+	h.args = body[wire.GSSSeqNumLen:]
 	return nil
 }
 
@@ -287,20 +298,20 @@ func (g *gssStage) Wrap(h core.Header, reply *resources.Buf) error {
 		defer g.table.delete(gh.cred.Handle)
 	}
 	head := reply.Head()
-	if len(head) < 12 || binary.BigEndian.Uint32(head[8:]) != 0 {
+	if len(head) < wire.VerfOff || binary.BigEndian.Uint32(head[wire.ReplyStatOff:]) != wire.ReplyAccepted {
 		return nil // MSG_DENIED: no verifier to sign
 	}
-	var seq [4]byte
+	var seq [wire.GSSSeqNumLen]byte
 	binary.BigEndian.PutUint32(seq[:], gh.seq)
 	mic, err := gh.g.MIC(seq[:])
 	if err != nil {
 		return fmt.Errorf("nfs: RPCSEC_GSS: the reply's verifier: %w", err)
 	}
 	if gh.cred.Proc == wire.GSSProcData && gh.cred.Service != wire.GSSSvcNone &&
-		len(head) >= wire.AcceptedLen && binary.BigEndian.Uint32(head[wire.AcceptedLen-4:]) == wire.AcceptSuccess {
+		len(head) >= wire.AcceptedLen && binary.BigEndian.Uint32(head[wire.AcceptStatOff:]) == wire.AcceptSuccess {
 		return gh.protect(reply, mic)
 	}
-	grow := len(mic) + (4-len(mic)%4)%4
+	grow := len(mic) + wire.Pad(len(mic))
 	if !reply.GrowHead(grow) {
 		return fmt.Errorf("nfs: RPCSEC_GSS: a reply with no room for its %d-byte verifier", grow)
 	}
@@ -330,11 +341,11 @@ func (g *gssStage) Wrap(h core.Header, reply *resources.Buf) error {
 // the reply's room, if a profile of a large krb5p READ shows the copy.
 func (h *gssHeader) protect(reply *resources.Buf, verf []byte) error {
 	const at = wire.AcceptedLen // the results, past the empty verifier and the accept state
-	vlen := len(verf) + (4-len(verf)%4)%4
+	vlen := len(verf) + wire.Pad(len(verf))
 	body := at + vlen // where the protected body begins: past the verifier and the accept state
-	head, tail := 4+4, 3+4+gssVerfRoom
+	head, tail := gssIntegHead, gssIntegTail
 	if h.cred.Service == wire.GSSSvcPrivacy {
-		head, tail = 4+gss.WrapHeadroom+4, gss.WrapTailroom+3
+		head, tail = gssPrivHead, gssPrivTail
 		// decision: a krb5p reply whose own array cannot hold its lent
 		// segments is refused and its connection closed, never sealed in a
 		// buffer of its own: a row that lends counts the data in its Bound,
@@ -350,17 +361,17 @@ func (h *gssHeader) protect(reply *resources.Buf, verf []byte) error {
 	}
 	first := reply.Head()
 	copy(first[body+head:], first[at:n])
-	binary.BigEndian.PutUint32(first[12:], wire.AuthGSS)
-	binary.BigEndian.PutUint32(first[16:], uint32(len(verf)))
-	clear(first[20+copy(first[20:], verf) : body])
-	binary.BigEndian.PutUint32(first[body-4:], wire.AcceptSuccess)
-	binary.BigEndian.PutUint32(first[body+head-4:], h.seq)
+	binary.BigEndian.PutUint32(first[wire.VerfOff:], wire.AuthGSS)
+	binary.BigEndian.PutUint32(first[wire.VerfLenOff:], uint32(len(verf)))
+	clear(first[wire.VerfBodyOff+copy(first[wire.VerfBodyOff:], verf) : body])
+	binary.BigEndian.PutUint32(first[wire.VerfBodyOff+vlen:], wire.AcceptSuccess)
+	binary.BigEndian.PutUint32(first[body+head-wire.GSSSeqNumLen:], h.seq)
 	if h.cred.Service == wire.GSSSvcIntegrity {
 		// rpc_gss_integ_data: databody_integ, the sequence number and the
 		// results across the reply's parts, then its checksum.
 		var parts [4][]byte
 		data := reply.AppendBuffers(parts[:0])
-		data[0] = data[0][body+4:]
+		data[0] = data[0][body+wire.LengthLen:]
 		size := 0
 		for _, part := range data {
 			size += len(part)
@@ -370,7 +381,7 @@ func (h *gssHeader) protect(reply *resources.Buf, verf []byte) error {
 		if err != nil {
 			return fmt.Errorf("nfs: RPCSEC_GSS: the results' checksum: %w", err)
 		}
-		for ; size%4 != 0; size++ {
+		for range wire.Pad(size) {
 			reply.B = append(reply.B, 0)
 		}
 		reply.B = appendOpaqueIn(reply.B, sum)
@@ -378,13 +389,13 @@ func (h *gssHeader) protect(reply *resources.Buf, verf []byte) error {
 	}
 	// rpc_gss_priv_data: databody_priv, the sequence number and the results
 	// sealed in the room left around them.
-	tok, err := h.g.Wrap(reply.B[body+4:])
+	tok, err := h.g.Wrap(reply.B[body+wire.LengthLen:])
 	if err != nil {
 		return fmt.Errorf("nfs: RPCSEC_GSS: the results' seal: %w", err)
 	}
 	binary.BigEndian.PutUint32(reply.B[body:], uint32(len(tok)))
-	reply.B = reply.B[:body+4+len(tok)]
-	for len(reply.B)%4 != 0 {
+	reply.B = reply.B[:body+wire.LengthLen+len(tok)]
+	for range wire.Pad(len(reply.B)) {
 		reply.B = append(reply.B, 0)
 	}
 	return nil
@@ -396,7 +407,7 @@ func (h *gssHeader) protect(reply *resources.Buf, verf []byte) error {
 func appendOpaqueIn(dst, b []byte) []byte {
 	dst = binary.BigEndian.AppendUint32(dst, uint32(len(b)))
 	dst = append(dst, b...)
-	for i := len(b); i%4 != 0; i++ {
+	for range wire.Pad(len(b)) {
 		dst = append(dst, 0)
 	}
 	return dst
