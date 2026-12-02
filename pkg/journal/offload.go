@@ -188,6 +188,32 @@ func (h *Handle) Unmark(ctx context.Context, id FileID, extents []Extent) error 
 	return h.j.core.Unmark(ctx, h.s, id, extents)
 }
 
+// DropSuperseded drops the held extents of file id that extents names whose
+// content version is at or below through, so a write made after the caller
+// chose them is kept, each as a loss of reason acknowledged whose record
+// carries the synced flag (RFC 1 section 3.3). The engine calls it after an
+// operator acknowledges a range nothing names, for the held extents metadata
+// cannot show current (RFC 28 section 3.3).
+//
+// Where extents names only part of a record, the part kept is first copied,
+// as a repack of the record's segment, and the copy made durable; only then
+// is the loss record of the dropped part written, by the copy that retires
+// the segment, before the unlink. The drop works one source segment at a
+// time, so each segment gives back the repack reserve its copies spent.
+//
+// It returns in pending what it has not dropped: the extents of a call an
+// error interrupted, and those in a segment an unread record pins, which is
+// not repacked. Each file with a pending extent is made unread — every read
+// of it fails — until a later call drops those extents, whether or not the
+// pinning record has read meanwhile. A repeat of a drop already done changes
+// nothing.
+func (h *Handle) DropSuperseded(ctx context.Context, id FileID, extents []Extent, through Version) (pending []Extent, err error) {
+	if err := h.readOnly(); err != nil {
+		return extents, err
+	}
+	return h.j.core.DropSuperseded(ctx, h.s, id, extents, through)
+}
+
 // Release stops holding extents of file id. It is how content is evicted, and
 // it is all or nothing: if any named extent's offloaded bit is unset, it fails
 // with a NotOffloadedError listing them, and releases nothing. The caller
