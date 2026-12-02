@@ -351,12 +351,13 @@ probe is served in plaintext; with `mode: require` any call before the upgrade
 but the probe is refused and the connection closed with no reply, except an
 `AUTH_TLS` call on a procedure other than `NULL`. That call is to be answered
 `MSG_DENIED` with `AUTH_ERROR` and `AUTH_BADCRED`, which RFC 9289 §4.1
-requires whatever the server's mode, and then the connection closes. How a
-refusal's reply is sent before a close is not specified yet: it is a pending change
-to RFC 20 §4.7. Until that change lands, the denial is not wired and
-that call is closed with no reply. RFC 9289 §4.1 is silent on the other
-refused calls, so local policy decides.
-The adapter loads the
+requires whatever the server's mode, and then the connection closes. The
+header's `Decode` refuses it with a typed error that an error row setting
+`CloseAfter` names, so the reply is sent before the close
+([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)).
+Until the code for this lands, the denial is not wired and that call is closed
+with no reply. RFC 9289 §4.1 is silent on the other refused calls, so local
+policy decides. The adapter loads the
 certificate files `adapters.nfs.tls` names when it is built, and again before a
 `Reconfigure` that names others applies, refusing it when they do not load. The
 settings are `adapters.nfs.tls`

@@ -76,8 +76,10 @@ their `NULL` rows, and `ops/v4`'s `NULL`; the error rows of §3; the TLS configu
 
 ### 1.2 Out of scope
 
-- The `AUTH_ERROR` and `AUTH_BADCRED` denial before the close under `require` (D8): RFC 20's plan, by
-  the §4.7 change of #7088 (part of #7077), a row of the plan's deferral ledger (§6.6). T3.6 delivers the silent closes.
+- The `AUTH_ERROR` and `AUTH_BADCRED` denial before the close under `require` (D8): #7088
+  (part of #7077) brings it. First comes `core`'s `CloseAfter` (RFC 20 §4.7), which RFC 20's plan
+  owns, then this adapter's typed refusal and its row. The plan's deferral ledger lists it (§6.6).
+  T3.6 delivers the silent closes.
 - An `RPCSEC_GSS` credential, its `Security` stage and context table, and the withdrawal of the
   scaffold's interim `AUTH_BADCRED` for it (`protocol/stages.go`'s `checkAuth`): E13.
 - What a claim resolves to (uid and gid mapping, root, squash, `ManageGIDs`, the credential's gid as
@@ -219,14 +221,14 @@ subtasks and tests can cite them.
 | R28 | `NULL` is answered with no service call in every program served: NFS v3 and v4, MOUNT v3, NLM v4, NSM v1 | MUST | RFC 21 Appendix D (`NULL`), §2.1 | T3.4 |
 | R29 | A row added to a table without a golden vector fails its suite | MUST | RFC 20 §5.4 | T3.4 |
 | R30 | NFS over TLS (RFC 9289) is served: a `NULL` with the `AUTH_TLS` flavour is answered, and the same TCP connection is upgraded to TLS before any other request | MUST | RFC 21 §2.2 (NFS over TLS); RFC 20 §5.5 | T3.5, T3.6 |
-| R31 | With `mode: opportunistic` a client that does not probe is served in plaintext; with `mode: require` any call before the upgrade but the probe is refused and the connection closed with no reply, except an `AUTH_TLS` call on another procedure, which is answered `MSG_DENIED` with `AUTH_ERROR` and `AUTH_BADCRED` first, then closed (D8, blocked by #7077; until then it is closed with no reply); with `mode: off` nothing is upgraded | MUST | RFC 21 §2.2; RFC 20 §5.5 (the settings table); RFC 9289 §4.1 | T3.6 |
+| R31 | With `mode: opportunistic` a client that does not probe is served in plaintext; with `mode: require` any call before the upgrade but the probe is refused and the connection closed with no reply, except an `AUTH_TLS` call on another procedure, which is answered `MSG_DENIED` with `AUTH_ERROR` and `AUTH_BADCRED` first, then closed (D8, blocked by #7088; until then it is closed with no reply); with `mode: off` nothing is upgraded | MUST | RFC 21 §2.2; RFC 20 §5.5 (the settings table); RFC 9289 §4.1 | T3.6 |
 | R32 | `Conn` offers the upgrade once, to the stage that asked; after it the reader and writer read and write through TLS, and the framer and every stage above are unchanged; `StartTLS` changes no existing signature | MUST | RFC 20 §5.5 | T3.5 |
 | R33 | TLS 1.3 is the floor, fixed | bound | RFC 20 §5.5; RFC 13 Appendix B | T3.6 |
 | R34 | `cert_file` and `key_file` are re-read when they change, and handshakes begun afterwards use the new pair while an upgraded connection keeps its session; `client_ca` applies to handshakes begun afterwards; `mode` to connections accepted afterwards | MUST | RFC 20 §5.5 (the settings table); RFC 13 Appendix B | T3.6 |
 | R35 | Certificates are loaded and reloaded by the shared `tlsconfig` code; the adapter adds none | MUST | RFC 20 §5.5 | T3.6 |
 | R36 | `Validate` reads no file, and accepts `opportunistic` and `require` with a certificate and key, and refuses `mode: off` with `cert_file`, `key_file` or `client_ca` set; an unloadable certificate fails at configured or is refused by `Reconfigure`, never at the first handshake | MUST | RFC 20 §3.6, §5.5 (the settings table); RFC 13 Appendix B | T3.6 |
 | R37 | RFC 20 §7.5's TLS row, in process: after the probe no RPC is readable on the connection; under `require` a plaintext client fails; a replaced certificate is presented to a new connection while the first stays up | test row | RFC 20 §7.5 (§5.5 TLS) | T3.6 |
-| R43 | A reply given over TLS is never sent in the clear: under `require` a call before the upgrade other than the probe is closed before the duplicate-request cache is read or filled; the `AUTH_TLS` denial of D8 (blocked by #7077) is answered before `Replay.Lookup`, so the cache is neither read nor filled for it; and a reply stored from an upgraded connection answers a retransmission only on an upgraded connection | MUST | RFC 21 §2.2 (NFS over TLS), §11.2; RFC 20 §5.5 | T3.3, T3.6 |
+| R43 | A reply given over TLS is never sent in the clear: under `require` a call before the upgrade other than the probe is closed before the duplicate-request cache is read or filled; the `AUTH_TLS` denial of D8 (blocked by #7088) is answered before `Replay.Lookup`, so the cache is neither read nor filled for it; and a reply stored from an upgraded connection answers a retransmission only on an upgraded connection | MUST | RFC 21 §2.2 (NFS over TLS), §11.2; RFC 20 §5.5 | T3.3, T3.6 |
 | R44 | The connection is upgraded only after a probe `Route` admitted and its row answered with success; a probe refused, answered from an error table or answered with no reply starts no handshake, and the connection reads on in plaintext | MUST | RFC 21 §2.2 (NFS over TLS); RFC 20 §5.5; RFC 9289 §4.1 | T3.5, T3.6 |
 | R45 | A `client_ca` file replaced at its path applies to handshakes begun afterwards, as the certificate pair does | MUST | RFC 20 §5.5 (the settings table); RFC 13 Appendix B | T3.6 |
 | R47 | The probe upgrades only a connection on which it is the first record read: a probe after any other record, a call answered or in flight, a record that does not decode or one that is not a call, is `AUTH_BADCRED` and starts no handshake, so no reply to an earlier call goes out during or after the upgrade; under `require` such a record closes the connection with no reply instead (D7, D8) | MUST | RFC 21 §2.2 (NFS over TLS: "before any other request") | T3.6 |
@@ -390,15 +392,15 @@ row (E8); RFC 20 §4.4's `gss` package, but for D1's reading of it (Q1).
   `AUTH_TLS` on any other procedure, under `mode: off`, or after the upgrade stays `AUTH_BADCRED`, as
   every flavour not served is, except under `require` before the upgrade, where D8 applies: the
   close, and for `AUTH_TLS` on a procedure other than `NULL` the denial before it, which waits on
-  the RFC 20 change of #7077. Prior art: RFC 9289; knfsd hands the socket to a user-space handshake
+  the code of #7088. Prior art: RFC 9289; knfsd hands the socket to a user-space handshake
   daemon before reading on (from memory). A `decision:` marker at `StartTLS`, overturned if `core`
   ever reads ahead of a record's reply on another path.
 - **D8. `require` refuses with a close; an `AUTH_TLS` call on another procedure is denied first.**
   RFC 21 §2.2 refuses a call under `require` before the upgrade and closes the connection. The check
   runs in the header stage's `Decode`, the first stage a call meets, so such a call reaches neither
   the duplicate-request cache's `Lookup` nor its `Store`, nor `Route` (R43). Three cases:
-  - A plaintext call that is not the probe is closed with no reply. RFC 9289 §4.1 is silent on
-    it, so local policy decides.
+  - A plaintext call that does not use `AUTH_TLS` is closed with no reply. RFC 9289 §4.1 is silent
+    on it, so local policy decides.
   - A misplaced probe, a plaintext `NULL` under `AUTH_TLS` that is not the first record read, is closed
     with no reply. RFC 9289 §4.1 is silent on it too, so local policy decides.
   - An `AUTH_TLS` call on a procedure other than `NULL` is answered `MSG_DENIED` with `AUTH_ERROR` and
@@ -408,9 +410,11 @@ row (E8); RFC 20 §4.4's `gss` package, but for D1's reading of it (Q1).
     server MUST reject that RPC Call by returning a reply_stat of MSG_DENIED with a reject_stat of
     AUTH_ERROR and an auth_stat of AUTH_BADCRED." The sentence has no condition on server policy, so
     the mode does not change it. The denial is answered before `Replay.Lookup`, so the cache is
-    neither read nor filled for it (R43). The way for `core` to send a refusal's reply and then close
-    is a pending change to RFC 20 §4.7, tracked in #7077; until it lands, such a call is closed with
-    no reply.
+    neither read nor filled for it (R43). `Decode` returns the header with a typed error that a row
+    setting `CloseAfter` names, so `core` sends the denial and then closes (RFC 20 §4.7). The `core`
+    code and this row come with #7088; until both land, such a call is closed with no reply.
+  For the first two cases `Decode` returns no header, so `core` closes and answers nothing
+  (RFC 20 §4.7).
   Prior art: RFC 9289 §4.1, which requires the denial and says nothing of the other two cases. A
   `decision:` marker at the first two cases, overturned if a supported client or RFC 9289 is shown to
   need a reply on them.
@@ -823,14 +827,14 @@ internal/adapter/adaptertest/nfsclient/
 
 - **Track:** A. **Depends on:** T3.4, T3.5.
 - **Covers:** R8 (the probe's exception), R30, R31, R33, R34, R35, R36, R37, R38, R43, R44, R45, R47, R49.
-- **Note:** R31 and R43 close entirely only with #7077 (the denial then the close, D8). Until then the
+- **Note:** R31 and R43 close entirely only with #7088 (the denial then the close, D8). Until then the
   silent closes under `require` are delivered and the denial is not part of T3.6's acceptance.
 - **Deliverables:** `stages.go`: `Decode` asking `StartTLS` for the probe (a `NULL` under `AUTH_TLS`,
   mode not off, the first call the connection read), a later probe `AUTH_BADCRED` (R47), `Route` admitting it, the probe's `Encode` writing the
   `STARTTLS` verifier and so confirming the upgrade (D7); `Decode` refusing under `require`,
   before the cache is read, any call before the upgrade but the probe, with a close and no reply
   (D8), an `AUTH_TLS` call on another procedure included for now; the `AUTH_BADCRED` denial before
-  that close waits on #7077 (D8); `wire.AuthTLS`; `nfs.go`: the TLS configurations of D9 loaded in
+  that close waits on #7088 (D8); `wire.AuthTLS`; `nfs.go`: the TLS configurations of D9 loaded in
   `New`, the `Reconfigure` wrapper (Q3); `tlsconfig`'s CA reloader and `CertReloader`'s logged,
   remembered reload failure (D9), which the
   control plane's listener then shares; `settings.NFS.Validate` accepting `opportunistic` and
@@ -841,7 +845,7 @@ internal/adapter/adaptertest/nfsclient/
 - **Acceptance criteria:**
   - Under `opportunistic`, a client that probes is upgraded and then served; one that does not is
     served in plaintext. Under `require`, a plaintext `NULL` closes the connection with no reply,
-    and `AUTH_TLS` on a procedure other than `NULL` closes it with no reply too. Once #7077 lands, the
+    and `AUTH_TLS` on a procedure other than `NULL` closes it with no reply too. Once #7088 lands, the
     latter is answered `MSG_DENIED` with `AUTH_ERROR` and `AUTH_BADCRED` and then closed (D8); until then the denial is not
     part of T3.6's acceptance. Under `off`, the probe is `AUTH_BADCRED`.
   - Under `require`, a cacheable call answered over TLS and resent on a new plaintext connection
@@ -874,7 +878,7 @@ internal/adapter/adaptertest/nfsclient/
   probe the client's bytes on the socket begin with a TLS record, and a `NULL` on the upgraded
   connection is answered (catch an upgrade skipped, R30, R37); the three modes (catch a `require`
   serving plaintext or an `opportunistic` refusing it, R31); `AUTH_TLS` on `GETATTR` under `require`
-  before the upgrade read as `io.EOF` (the interim assertion, D8); once #7077
+  before the upgrade read as `io.EOF` (the interim assertion, D8); once #7088
   lands, the same call read as the `AUTH_BADCRED` denial, then `io.EOF` (catches a close that cuts the
   denial off, D8); the call
   answered over TLS and resent in plaintext under `require` (catches the cache read before the mode's
