@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
@@ -468,16 +469,30 @@ func TestRFC1C_Monotonicity(t *testing.T) {
 	// trailer the disk check demands is the seal's durable mark on every
 	// segment of the journal, neither less nor an accounting row away.
 	f.Advance(2 * journaltest.IdleSealAge)
-	spare := map[string]bool{}
-	for _, name := range spareNames(t, f) {
-		spare[name] = true
-	}
+	// The files are listed once per pass and each name's read answers for
+	// itself: a release can empty a segment and the retirement the emptying
+	// arms can unlink or rename it between this pass's listing and its read
+	// — a name that stopped existing is retired, not unsealed, so the pass
+	// skips it rather than failing on a file the journal rightly gave up,
+	// and a spare is told by its own header, not by a second walk of the
+	// directory whose listing could go stale the same way. What the pass
+	// judges is every segment that stands, spares apart: each ends in a
+	// trailer.
 	eventually(t, "the release records' segments were not sealed once idle", func() bool {
 		for _, name := range segmentFiles(t, f) {
-			if spare[name] {
-				continue
+			b, err := f.Seam.Durable(name)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // retired or renamed between the listing and this read
 			}
-			if !endsInTrailer(durable(t, f, name)) {
+			if err != nil {
+				t.Fatalf("read the durable image of %s: %v", name, err)
+			}
+			if len(b) >= raw.SegmentHeaderSize {
+				if _, perr := raw.ParseSegmentHeader(b[:raw.SegmentHeaderSize]); perr != nil {
+					continue // the zeroed header of a spare: no seal caps it
+				}
+			}
+			if !endsInTrailer(b) {
 				return false
 			}
 		}

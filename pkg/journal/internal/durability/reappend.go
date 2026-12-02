@@ -108,11 +108,10 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 			// spare shortage a later pass can serve, and no pass ever serves
 			// a closed view: the re-append would retry for the life of the
 			// layer, so the crashed journal's close would join every Sync
-			// waiting on the window and hang. The refused record's file is
-			// marked with the window's own sync error, so a waiter on it
-			// answers the failure; a waiter on a parked record hears the
-			// layer's own closure instead — the ceiling the marker below
-			// names. Overturned by a closed view that this layer can ever
+			// waiting on the window and hang. Every file the window holds a record of — the settled
+			// one's and the parked ones' alike — takes the window's own sync
+			// error as its mark, so a waiter on any of them answers the
+			// failure. Overturned by a closed view that this layer can ever
 			// append through again, which would return those records to
 			// their re-append rule.
 			//
@@ -163,6 +162,22 @@ func (d *Durability) reappendWindow(st *stream, w *window) (refused bool) {
 			// a waiter that must not hear a failure for a record that
 			// never failed, which needs a wait that can end without d.done
 			// or a mark: none exists inside a closing layer.
+			//
+			// decision: the parked records' ledger answers end the
+			// retirement worker's waits on them too — the gate's Lost
+			// consult reads the same st.lost — so a segment their window
+			// left empty can retire over the view whose closure prompted
+			// the marks, while the index entries that named them stand
+			// as the dead journal left them. Nothing deletes through a
+			// closed view: the settle changes no index and appends
+			// nothing, the only index-dropping path the failure arms own
+			// never runs past the refuse, and the settled layer is the
+			// reopened journal's dust. The ceiling is a place that
+			// retires a segment while a parked record's index entry still
+			// names it, read by something the closure outlives — the
+			// opened journal rebuilds from the disk, where the record
+			// still sits, so the entry the marks never touched is only
+			// ever the dead layer's.
 			d.log.Error("journal failed a failed window's record over a view that can take no append again", "stream", st.no, "window", w.id, "seq", e.w.Seq, "kind", e.w.Kind, "err", err)
 			ended = append(ended, e)
 			break
