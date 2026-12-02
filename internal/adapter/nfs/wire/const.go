@@ -22,7 +22,8 @@ const (
 	ProcCompound uint32 = 1
 )
 
-// The procedures whose results open with a status, which AppendStatus writes:
+// The procedures whose results open with a status, or with NLM's cookie and
+// then a status, which AppendStatus writes:
 // MOUNT's MNT (RFC 1813 Appendix I); NLM version 4's TEST through GRANTED and
 // SHARE through NM_LOCK (RFC 1813 section 6.2); and NSM's SM_STAT and SM_MON.
 // SM_NOTIFY is the call a restarted host's status monitor makes (X/Open

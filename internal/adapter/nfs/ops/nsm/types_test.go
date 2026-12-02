@@ -2,6 +2,8 @@ package nsm
 
 import (
 	"bytes"
+	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
@@ -28,5 +30,13 @@ func TestCapturedNotify(t *testing.T) {
 	}
 	if n := wire.StatusLen(c); n != 0 {
 		t.Errorf("SM_NOTIFY's reply head is %d bytes, want none", n)
+	}
+}
+
+// stat_chge's mon_name tag, which cannot name a constant, is SM_MAXSTRLEN.
+func TestMonNameTagIsSMMaxStrLen(t *testing.T) {
+	f, _ := reflect.TypeFor[statChge]().FieldByName("MonName")
+	if got := f.Tag.Get("xdr"); got != fmt.Sprintf("max=%d", smMaxStrLen) {
+		t.Errorf("statChge.MonName tag = %q, want max=%d", got, smMaxStrLen)
 	}
 }

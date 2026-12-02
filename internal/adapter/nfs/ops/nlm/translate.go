@@ -19,7 +19,7 @@ var (
 
 // maxOH is the longest oh an owner's Name holds beside its svid: RFC 14 caps
 // an owner's Name at wire.MaxClientName bytes, the svid's one XDR unit among
-// them.
+// them. ownerSvid's MaxWire is not a constant, so a test compares the two.
 const maxOH = wire.MaxClientName - wire.XDRUnit
 
 // owner is the lock owner of svid and oh: its Name svid big-endian, then oh,
@@ -35,7 +35,7 @@ func owner(svid uint32, oh []byte) (vfs.LockOwner, error) {
 	if len(oh) > maxOH {
 		return vfs.LockOwner{}, errOwnerTooLong
 	}
-	out := resources.Buf{B: make([]byte, 0, wire.XDRUnit+len(oh))}
+	out := resources.Buf{B: make([]byte, 0, (*ownerSvid)(nil).MaxWire(wire.VersNLM4)+len(oh))}
 	if err := (&ownerSvid{Svid: svid}).EncodeWire(wire.VersNLM4, &out); err != nil {
 		return vfs.LockOwner{}, err
 	}
@@ -120,9 +120,10 @@ func shareMode(mode, access uint32) (acc, deny vfs.Access, err error) {
 }
 
 // boot is a client record's Boot for an NLM host's NSM state number, as
-// bootState lays it out.
-func boot(state uint32) [8]byte {
+// bootState lays it out. bootState's MaxWire is not a constant, so a test
+// compares it to the Boot's length.
+func boot(state uint32) (b [len(vfs.ClientInfo{}.Boot)]byte) {
 	var out resources.Buf
 	_ = (&bootState{State: state}).EncodeWire(wire.VersNLM4, &out) // two words: nothing to refuse
-	return [8]byte(out.B)
+	return [len(b)]byte(out.B)
 }
