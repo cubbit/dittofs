@@ -295,6 +295,11 @@ type Core struct {
 	// draws on; zero on a journal no open recovered.
 	openReserveLeft atomic.Int64
 
+	// ackWaits are the acknowledgements waiting for a retirement another
+	// path holds the claim of, woken when the segment's retirement is
+	// durable.
+	ackWaits retiredWaits
+
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64
 	filledBytes           atomic.Uint64
@@ -806,6 +811,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 				c.unread.Retired(id)
 			}
 			c.retiredSegment(id)
+			c.ackWaits.retired(id)
 		},
 		// decision: the retired segment's REGISTRATIONS reach the liveness
 		// tracker through this durable-retirement signal alone, not through

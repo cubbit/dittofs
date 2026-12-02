@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
@@ -339,8 +340,18 @@ func (a *ackRun) unmark(id core.FileID) error {
 
 // retireAcked repacks seg's live records into fresh segments and retires it,
 // waiting for the retirement: the acknowledgement's step 3. A segment no
-// longer in the set is already gone. One still standing after the pass — held
-// by a record no carry moved, or never sealed — answers an error naming it.
+// longer in the set is already gone. A retirement another path holds the
+// claim of — the retirement worker's, over a segment the drops left not held
+// — is waited for until it is durable. One still standing after the pass —
+// held by a record no carry moved, or never sealed — answers an error naming
+// it.
+//
+// decision: the wait on a claimed retirement ends on that retirement's
+// durable signal or the caller's context, never on a timer: a retirement the
+// worker refuses releases its claim and is retried by the worker, so the
+// acknowledgement waits on until it lands, bounded by the context the
+// operator's call carries. Overturned by a retirer that signals a refused
+// retirement, which would let the call answer the refusal at once.
 func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 	for range 2 {
 		st, err := c.set.State(seg)
@@ -366,15 +377,75 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		if st == segment.Ended {
 			reason = segment.ReasonEnded
 		}
-		// A claim the retirement worker holds is a retirement of the same
-		// segment already in flight: the next look finds it gone, or answers
-		// the segment standing.
-		if _, err := c.Retire(seg, reason); err != nil && !errors.Is(err, segment.ErrNotInSet) && !errors.Is(err, segment.ErrClaimed) {
-			return err
+		// The wait is registered before the retirement is tried, so a
+		// claimed retirement that lands between the two still wakes it.
+		gone := c.ackWaits.wait(seg)
+		_, rerr := c.Retire(seg, reason)
+		switch {
+		case rerr == nil, errors.Is(rerr, segment.ErrNotInSet):
+			c.ackWaits.cancel(seg, gone)
+			return nil
+		case errors.Is(rerr, segment.ErrClaimed):
+			if _, err := c.set.State(seg); errors.Is(err, segment.ErrNotInSet) {
+				c.ackWaits.cancel(seg, gone)
+				return nil
+			}
+			select {
+			case <-gone:
+				return nil
+			case <-ctx.Done():
+				c.ackWaits.cancel(seg, gone)
+				return ctx.Err()
+			}
+		default:
+			c.ackWaits.cancel(seg, gone)
+			return rerr
 		}
 	}
 	if _, err := c.set.State(seg); errors.Is(err, segment.ErrNotInSet) {
 		return nil
 	}
 	return fmt.Errorf("journal: the acknowledged segment %d still stands: a record in it is still held", seg)
+}
+
+// retiredWaits wakes the waiters of a segment once its retirement is durable.
+type retiredWaits struct {
+	// decision: mu is a leaf: it guards the map alone, and nothing is called
+	// while it is held. Overturned by a waiter callback run under it.
+	mu    sync.Mutex
+	waits map[core.SegmentID][]chan struct{}
+}
+
+// wait registers a waiter for seg's retirement and returns its channel,
+// closed once the retirement is durable.
+func (w *retiredWaits) wait(seg core.SegmentID) chan struct{} {
+	ch := make(chan struct{})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.waits == nil {
+		w.waits = map[core.SegmentID][]chan struct{}{}
+	}
+	w.waits[seg] = append(w.waits[seg], ch)
+	return ch
+}
+
+// cancel drops the waiter ch of seg, which no longer waits.
+func (w *retiredWaits) cancel(seg core.SegmentID, ch chan struct{}) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.waits[seg] = slices.DeleteFunc(w.waits[seg], func(c chan struct{}) bool { return c == ch })
+	if len(w.waits[seg]) == 0 {
+		delete(w.waits, seg)
+	}
+}
+
+// retired wakes every waiter of seg.
+func (w *retiredWaits) retired(seg core.SegmentID) {
+	w.mu.Lock()
+	chs := w.waits[seg]
+	delete(w.waits, seg)
+	w.mu.Unlock()
+	for _, ch := range chs {
+		close(ch)
+	}
 }
