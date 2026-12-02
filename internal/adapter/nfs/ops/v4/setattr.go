@@ -43,6 +43,9 @@ func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) 
 	if attrs, err = h.attrChange(ctx, r.Call, &a.Attrs, attrs); err != nil {
 		return setattrRes{}, err
 	}
+	// decision: a failed SetAttr answers attrsset empty, though the service
+	// may have applied every attribute but size before its truncate failed.
+	// Overturned when SetAttr reports what it applied on a failure.
 	if _, err := h.VFS.SetAttr(ctx, r.Call, vfs.Target{H: fh}, vfs.AttrChange{Attrs: attrs}); err != nil {
 		return setattrRes{}, err
 	}
