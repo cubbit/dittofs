@@ -1,0 +1,8 @@
+# SETCLIENTID4args (RFC 7530 section 16.33.2), by hand: the client "client-a" with boot verifier 0102030405060708, callback program 0x40000000 at "tcp" 127.0.0.1.8.1, callback_ident 99.
+01020304 05060708                      # client.co_verifier, opaque[8]: no length word (RFC 4506 4.9)
+00000008 636c6965 6e742d61             # client.co_id, opaque<>: 8 bytes, "client-a"
+40000000                               # callback.cb_program
+00000003 74637000                      # callback.cb_location.r_netid: "tcp", padded
+0000000d 3132372e 302e302e 312e382e    # callback.cb_location.r_addr: "127.0.0.1.8.1", 13 bytes
+31000000                               # the last byte of r_addr, padded
+00000063                               # callback_ident: 99

@@ -152,6 +152,12 @@ func (h *Handlers) fromRecord(
 	stored vfs.ClientRecord,
 	a createSessionArgs,
 ) (createSessionRes, bool, error) {
+	// One counter hands out the client IDs of every protocol, so the ID may
+	// name an NLM or SMB record, which holds no NFSv4 adapter bytes to read.
+	if stored.Protocol != vfs.ProtocolNFSv4 {
+		return createSessionRes{}, false, &vfs.StateError{Kind: vfs.StateStaleClient}
+	}
+
 	rec, err := protocol.ReadRecord(stored.ID, stored.Adapter)
 	if err != nil {
 		return createSessionRes{}, false, err
@@ -238,8 +244,8 @@ func (h *Handlers) fromProposal(
 // refusal for the pool is answered before the client record is touched, then
 // confirms the proposal and writes the record's sequence ID and reply, and
 // ends the session again on any failure before the record is written, which
-// returns its charge. Once the record holds the reply the session stays: a
-// replay finds it there.
+// returns its charge and a limiter no session used. Once the record holds
+// the reply the session stays: a replay finds it there.
 func (h *Handlers) build(
 	ctx context.Context,
 	r *core.Request,
@@ -258,7 +264,7 @@ func (h *Handlers) build(
 
 	next, err := h.next(b.rec, a.Sequence, ok)
 	if err != nil {
-		h.Sessions.End(sess.ID)
+		h.Sessions.Abort(sess.ID)
 
 		return createSessionRes{}, false, err
 	}
@@ -268,7 +274,7 @@ func (h *Handlers) build(
 	if b.proposal != nil {
 		again, err := h.confirm(ctx, r, cl, b)
 		if err != nil || again {
-			h.Sessions.End(sess.ID)
+			h.Sessions.Abort(sess.ID)
 
 			return createSessionRes{}, again, err
 		}
@@ -276,7 +282,7 @@ func (h *Handlers) build(
 
 	stored, err := h.VFS.AddSession(ctx, r.Call, cl, b.prev, next)
 	if err != nil {
-		h.Sessions.End(sess.ID)
+		h.Sessions.Abort(sess.ID)
 
 		return createSessionRes{}, errors.Is(
 			err,

@@ -1,0 +1,70 @@
+package protocol
+
+import "github.com/cubbit/dittofs/pkg/vfs"
+
+// Get is the session id names.
+func (s *Sessions) Get(id SessionID) (*Session, bool) {
+	s.mu.Lock()
+
+	defer s.mu.Unlock()
+
+	sess, ok := s.sessions[id]
+
+	return sess, ok
+}
+
+// ByRef is the client's session the pair names, which the two stages lay on a
+// request as the session its SEQUENCE ran: client and session reference, the
+// pair a member's call is due, never an id alone, since references live only
+// while the client's sessions do. nil: the pair names nothing this node holds.
+func (s *Sessions) ByRef(cl vfs.ClientID, ref vfs.SessionRef) *Session {
+	s.mu.Lock()
+
+	defer s.mu.Unlock()
+
+	for _, sess := range s.byClient[cl] {
+		if sess.Ref == ref {
+			return sess
+		}
+	}
+
+	return nil
+}
+
+// Holds reports whether the node holds a session of cl: the decision a
+// client's first and last session are made under.
+func (s *Sessions) Holds(cl vfs.ClientID) bool {
+	s.mu.Lock()
+
+	defer s.mu.Unlock()
+
+	return len(s.byClient[cl]) > 0
+}
+
+// Conns is the number of connections bound to sess's fore channel.
+//
+// decision: it has no caller in production: the tests of this package and of
+// the NFS adapter read it to see a closed connection leave its sessions, and
+// the second cannot reach a method in an export_test.go. Overturned if a test
+// can read the list another way, or a metric reports it.
+func (s *Sessions) Conns(sess *Session) int {
+	s.mu.Lock()
+
+	defer s.mu.Unlock()
+
+	return len(sess.conns)
+}
+
+// Limiters is the number of clients whose limiter the registry holds.
+//
+// decision: it has no caller in production, as Conns has none: a limiter no
+// session used is invisible on the wire (it reads as a fresh one), so the
+// tests of the NFS adapter that a failed CREATE_SESSION leaves none behind can
+// see it only here. Overturned if a metric reports the count.
+func (s *Sessions) Limiters() int {
+	s.mu.Lock()
+
+	defer s.mu.Unlock()
+
+	return len(s.limits)
+}

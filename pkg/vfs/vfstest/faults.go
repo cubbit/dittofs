@@ -16,20 +16,29 @@ type FaultService struct {
 	armed []*fault // in the order armed
 }
 
-// fault is one armed fault: an error to answer or a hold to wait on.
+// fault is one armed fault: an error to answer, a status Renew is answered
+// with in inner's place, the found and same flags ClientByName is answered
+// with, or a hold to wait on.
 type fault struct {
-	op   vfs.Op
-	err  error
-	hold *Hold
+	op     vfs.Op
+	err    error
+	answer *vfs.ClientStatus
+	byName *byNameAnswer
+	hold   *Hold
 }
+
+// byNameAnswer is what a scripted ClientByName answers: no record, and these
+// two flags.
+type byNameAnswer struct{ found, same bool }
 
 var _ vfs.Service = (*FaultService)(nil)
 
 // Faults is a Service that passes every call to inner, arguments and results
 // unchanged, until a test arms a fault: Fail answers a call an error in
-// inner's place, Hold keeps a call until the test releases it. Each fault
-// fires once, on the next call of its method, and every other call passes
-// through, so inner serves exactly the calls no error answered. Where several
+// inner's place, Hold keeps a call until the test releases it, and the Answer
+// cues give a call a result in inner's place. Each fault fires once, on the
+// next call of its method, and every other call passes through, so inner
+// serves exactly the calls no fault answered. Where several
 // faults are armed on one method, the one armed first fires on its next call
 // and the others on the calls after it, one each. Its methods are safe for
 // concurrent use.
@@ -46,9 +55,24 @@ func (f *FaultService) Fail(op vfs.Op, err error) {
 	f.arm(&fault{op: op, err: err})
 }
 
+// AnswerRenew makes the next call of Renew answer st, the status the lease's
+// renewal would have, without reaching inner. It is a scripted answer in the
+// call's place, the same fault as Fail with a value instead of an error, and
+// it fires once as Fail does.
+func (f *FaultService) AnswerRenew(st vfs.ClientStatus) {
+	f.arm(&fault{op: vfs.OpRenew, answer: &st})
+}
+
+// AnswerClientByName makes the next call of ClientByName answer found and
+// same with no record, without reaching inner, and fires once as Fail does.
+func (f *FaultService) AnswerClientByName(found, same bool) {
+	f.arm(&fault{op: vfs.OpClientByName, byName: &byNameAnswer{found, same}})
+}
+
 // Hold makes the next call of op wait until Release, or until its context
 // ends, and then pass through to inner, which answers it as it answers a
-// cancelled context in the latter case. A hold never released, on a call whose
+// cancelled context in the latter case, unless the hold's Fail or AnswerRenew
+// says what it answers instead. A hold never released, on a call whose
 // context never ends, keeps that call's goroutine: release it or end the
 // context before the test ends.
 func (f *FaultService) Hold(op vfs.Op) *Hold {
@@ -62,7 +86,22 @@ type Hold struct {
 	reached chan struct{}
 	release chan struct{}
 	once    sync.Once
+
+	// what the call answers once it stops waiting, set before Release or
+	// before the call's context ends: both are read after the wait.
+	err    error
+	answer *vfs.ClientStatus
 }
+
+// Fail makes the held call answer err, a non-nil error, once it stops waiting,
+// in inner's place. Call it before Release, or before the call's context ends.
+func (h *Hold) Fail(err error) { h.err = err }
+
+// AnswerRenew makes a held Renew answer st once it stops waiting, in inner's
+// place: the status a renewal that read the service before an event would
+// carry, settling after it. Call it before Release, or before the call's
+// context ends. It does nothing for a call of another method.
+func (h *Hold) AnswerRenew(st vfs.ClientStatus) { h.answer = &st }
 
 // Reached is closed once the held call has arrived and is waiting.
 func (h *Hold) Reached() <-chan struct{} { return h.reached }
@@ -92,9 +131,14 @@ func (f *FaultService) arm(a *fault) {
 }
 
 // at applies the fault a call of op fires, if any: it answers the error the
-// call fails with, or waits out a hold and answers nil.
+// call fails with, or waits out a hold and answers the error the hold's Fail
+// set, nil where it set none.
 func (f *FaultService) at(ctx context.Context, op vfs.Op) error {
-	a := f.take(op)
+	return f.run(ctx, f.take(op))
+}
+
+// run applies the fault a, nil where none is armed, as at describes.
+func (f *FaultService) run(ctx context.Context, a *fault) error {
 	switch {
 	case a == nil:
 		return nil
@@ -104,7 +148,7 @@ func (f *FaultService) at(ctx context.Context, op vfs.Op) error {
 		case <-a.hold.release:
 		case <-ctx.Done():
 		}
-		return nil
+		return a.hold.err
 	}
 	return a.err
 }
@@ -159,16 +203,45 @@ func (f *FaultService) Record(ctx context.Context, c vfs.Call, cl vfs.ClientID) 
 	return f.inner.Record(ctx, c, cl)
 }
 
+// ClientByName takes its own fault rather than consult at, because an armed
+// answer hands the call its flags in inner's place and at answers errors only.
 func (f *FaultService) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protocol, name []byte) (vfs.ClientRecord, bool, bool, error) {
-	if err := f.at(ctx, vfs.OpClientByName); err != nil {
+	a := f.take(vfs.OpClientByName)
+	if a != nil && a.byName != nil {
+		return vfs.ClientRecord{}, a.byName.found, a.byName.same, nil
+	}
+	if err := f.run(ctx, a); err != nil {
 		return vfs.ClientRecord{}, false, false, err
 	}
 	return f.inner.ClientByName(ctx, c, p, name)
 }
 
+// Renew takes its own fault rather than consult at, because an armed answer
+// hands the call a status in inner's place and at answers errors only.
 func (f *FaultService) Renew(ctx context.Context, c vfs.Call, cl vfs.ClientID) (vfs.ClientStatus, error) {
-	if err := f.at(ctx, vfs.OpRenew); err != nil {
-		return vfs.ClientStatus{}, err
+	a := f.take(vfs.OpRenew)
+	switch {
+	case a == nil:
+	case a.answer != nil:
+		return *a.answer, nil
+	case a.err != nil:
+		return vfs.ClientStatus{}, a.err
+	default:
+		// a hold: wait it out as at does, then serve the call as inner
+		// answers it.
+		close(a.hold.reached)
+
+		select {
+		case <-a.hold.release:
+		case <-ctx.Done():
+		}
+
+		switch {
+		case a.hold.err != nil:
+			return vfs.ClientStatus{}, a.hold.err
+		case a.hold.answer != nil:
+			return *a.hold.answer, nil
+		}
 	}
 	return f.inner.Renew(ctx, c, cl)
 }

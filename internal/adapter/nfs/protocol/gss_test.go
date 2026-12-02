@@ -16,8 +16,9 @@ import (
 
 // testClock is the table's clock, which a test advances.
 type testClock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu   sync.Mutex
+	now  time.Time
+	mono time.Duration
 }
 
 func (c *testClock) Now() time.Time {
@@ -26,9 +27,19 @@ func (c *testClock) Now() time.Time {
 	return c.now
 }
 
+// Elapsed is the monotonic time advance has moved, which the lease limiter
+// counts.
+func (c *testClock) Elapsed() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.mono
+}
+
 func (c *testClock) advance(d time.Duration) {
 	c.mu.Lock()
 	c.now = c.now.Add(d)
+	c.mono += d
 	c.mu.Unlock()
 }
 

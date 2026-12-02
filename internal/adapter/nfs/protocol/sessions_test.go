@@ -16,15 +16,23 @@ import (
 // fakeClock is the pending table's clock as a test input: the test advances
 // now instead of time passing.
 type fakeClock struct {
-	now time.Time
+	now  time.Time
+	mono time.Duration
 }
 
 func (c *fakeClock) Now() time.Time {
 	return c.now
 }
 
+// Elapsed is the monotonic time advance has moved, which the lease limiter
+// counts.
+func (c *fakeClock) Elapsed() time.Duration {
+	return c.mono
+}
+
 func (c *fakeClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
+	c.mono += d
 }
 
 // propose holds p to s under name, refusing nothing: a test's own shorthand.
@@ -766,5 +774,318 @@ func TestUnboundTakesTheConnectionOffItsSessions(t *testing.T) {
 
 	if got := kept.IDs(); len(got) != 2 {
 		t.Errorf("the other connection holds %x, want both sessions", got)
+	}
+}
+
+// A client's limiter outlives its last session, since RECLAIM_COMPLETE is the
+// client's, not the session's: a session the client makes anew is answered a
+// second completion NFS4ERR_COMPLETE_ALREADY with no call, and its first claim
+// serves the status kept. Only the end of the client's lease drops the
+// limiter, and the next session of that client owes a renewal and runs its
+// first completion again.
+func TestLimiterOutlivesTheLastSessionAndEndsWithTheClient(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	owed, at, _ := s.Claim(a)
+	if !owed {
+		t.Fatal("the first claim of a new client owes no renewal, want one")
+	}
+
+	s.Settled(a, at, &vfs.ClientStatus{})
+
+	if already, err := s.Complete(a, 0, func([]vfs.GraceRef) error { return nil }); already ||
+		err != nil {
+		t.Fatalf("the first completion answered already %v, %v, want accepted", already, err)
+	}
+
+	if !s.End(a.ID) {
+		t.Fatal("End of the client's only session did not say last")
+	}
+
+	b := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	ran := false
+
+	do := func([]vfs.GraceRef) error { ran = true; return nil }
+	if already, err := s.Complete(b, 0, do); !already || err != nil || ran {
+		t.Errorf("the new session's completion answered already %v, %v, ran %v, "+
+			"want already and no call", already, err, ran)
+	}
+
+	s.EndClient(1)
+
+	c := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	if owed, _, kept := s.Claim(c); !owed || kept != nil {
+		t.Errorf("the session after the lease's end answered owed %v, kept %v, "+
+			"want owed and none kept", owed, kept)
+	}
+
+	if already, err := s.Complete(c, 0, do); already || err != nil || !ran {
+		t.Errorf("the session after the lease's end answered already %v, %v, ran %v, "+
+			"want it run and accepted", already, err, ran)
+	}
+}
+
+// A renewal whose claim a newer one took over shows nothing of its own: the
+// mount's completion is accepted, claim A is taken and goes slow, claim B past
+// the interval settles empty, and A then settles a status that shows a new
+// grace instance. A is answered the status kept (B's, empty), the session is
+// shown no instance and the client's next RECLAIM_COMPLETE is answered
+// already complete with nothing owed, not with an instance it can never end.
+func TestSettledOfASupersededClaimShowsNoInstance(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+	clk := s.clk.(*fakeClock)
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	_, first, _ := s.Claim(a)
+	s.Settled(a, first, &vfs.ClientStatus{})
+
+	if already, err := s.Complete(a, 0, func([]vfs.GraceRef) error { return nil }); already ||
+		err != nil {
+		t.Fatalf("the mount's completion answered already %v, %v, want accepted", already, err)
+	}
+
+	clk.advance(renewalInterval)
+
+	owedA, atA, _ := s.Claim(a)
+
+	clk.advance(renewalInterval)
+
+	owedB, atB, _ := s.Claim(a)
+	if !owedA || !owedB {
+		t.Fatalf("the claims past the interval owed %v and %v, want both", owedA, owedB)
+	}
+
+	if got := s.Settled(a, atB, &vfs.ClientStatus{}); got == nil || got.ReclaimNeeded {
+		t.Fatalf("the newer claim answered %+v, want its empty status", got)
+	}
+
+	shown := &vfs.ClientStatus{ReclaimNeeded: true, Reclaim: []vfs.GraceRef{{Instance: 7}}}
+
+	got := s.Settled(a, atA, shown)
+	if got == nil || got.ReclaimNeeded || len(got.Reclaim) != 0 {
+		t.Fatalf("the superseded claim answered %+v, want the status kept, with no reclaim", got)
+	}
+
+	a.Shown(got)
+
+	ran := false
+
+	do := func([]vfs.GraceRef) error { ran = true; return nil }
+	if already, err := s.Complete(a, 0, do); !already || err != nil || ran {
+		t.Errorf("the next completion answered already %v, %v, ran %v, want already and no call",
+			already, err, ran)
+	}
+
+	if len(a.grace) != 0 {
+		t.Errorf("the session is shown %v, want no instance", a.grace)
+	}
+}
+
+// A CREATE_SESSION that fails takes its session back with Abort, which drops
+// the limiter where the session was the client's last and no session has used
+// it, so a client whose first session never came to be leaves nothing behind.
+// A limiter the client had before, or another session's, stays with its
+// accepted mark.
+func TestAbortDropsOnlyALimiterNoSessionUsed(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+
+	// the client's first session fails: nothing is kept.
+	first := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	s.Abort(first.ID)
+
+	if _, kept := s.limits[1]; kept {
+		t.Error("Abort of the client's only session left its limiter")
+	}
+
+	// a client with a session and its accepted mark: a second Create fails,
+	// the limiter and the mark stay.
+	a := mustCreate(t, s, 2, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	_, at, _ := s.Claim(a)
+	s.Settled(a, at, &vfs.ClientStatus{})
+
+	if already, err := s.Complete(a, 0, func([]vfs.GraceRef) error { return nil }); already ||
+		err != nil {
+		t.Fatalf("the completion answered already %v, %v, want accepted", already, err)
+	}
+
+	b := mustCreate(t, s, 2, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	s.Abort(b.ID)
+
+	if s.limits[2] != a.lim {
+		t.Error("Abort of a second session dropped the client's limiter")
+	}
+
+	// the same after the client's last session ended by End: its limiter and
+	// mark outlive it, and an Abort of a session that found them keeps them.
+	s.End(a.ID)
+
+	c := mustCreate(t, s, 2, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	s.Abort(c.ID)
+
+	ran := false
+
+	d := mustCreate(t, s, 2, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	if already, err := s.Complete(d, 0, func([]vfs.GraceRef) error { ran = true; return nil }); !already ||
+		err != nil || ran {
+		t.Errorf("the completion after the aborts answered already %v, %v, ran %v, "+
+			"want already and no call", already, err, ran)
+	}
+
+	// a session that made the limiter, while another of the client's holds
+	// it, does not take it away.
+	e := mustCreate(t, s, 3, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	f := mustCreate(t, s, 3, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	s.Abort(e.ID)
+
+	if s.limits[3] != f.lim {
+		t.Error("Abort of the limiter's maker dropped it from under the client's other session")
+	}
+}
+
+// A session of the client completed its RECLAIM_COMPLETE and ended, and the
+// session whose CREATE_SESSION fails is the client's last: the limiter was used
+// by the other, so it stays, and a session made anew is answered already
+// complete with no call to the service, whichever of the two made the limiter.
+func TestAbortKeepsALimiterAnotherSessionUsed(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	b := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	_, at, _ := s.Claim(b)
+	s.Settled(b, at, &vfs.ClientStatus{})
+
+	if already, err := s.Complete(b, 0, func([]vfs.GraceRef) error { return nil }); already ||
+		err != nil {
+		t.Fatalf("the completion answered already %v, %v, want accepted", already, err)
+	}
+
+	s.End(b.ID)
+	s.Abort(a.ID)
+
+	ran := false
+
+	c := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	if already, err := s.Complete(c, 0, func([]vfs.GraceRef) error { ran = true; return nil }); !already ||
+		err != nil || ran {
+		t.Errorf("the completion after the abort answered already %v, %v, ran %v, "+
+			"want already and no call", already, err, ran)
+	}
+}
+
+// Two sessions of a new client share the limiter its first made, and both fail:
+// the second is the client's last and found a limiter nothing used, which it
+// drops although it did not make it.
+func TestAbortOfTheLastSessionDropsALimiterItDidNotMake(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+
+	a := mustCreate(t, s, 4, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	b := mustCreate(t, s, 4, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	s.Abort(a.ID)
+
+	if s.limits[4] != b.lim {
+		t.Fatal("Abort of the first session dropped the limiter from under the second")
+	}
+
+	s.Abort(b.ID)
+
+	if _, kept := s.limits[4]; kept {
+		t.Error("Abort of the client's last session left a limiter no session used")
+	}
+}
+
+// A limiter only a renewal used, its reading, stays when the client's last
+// session is aborted: a session made anew does not owe a second renewal inside
+// the interval. It fails if Abort looks only at the accepted mark.
+func TestAbortKeepsALimiterOnlyARenewalUsed(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	b := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	owed, at, _ := s.Claim(b)
+	if !owed {
+		t.Fatal("the client's first claim owes no renewal")
+	}
+
+	s.Settled(b, at, &vfs.ClientStatus{})
+
+	s.End(b.ID)
+	s.Abort(a.ID)
+
+	c := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	if owed, _, _ := s.Claim(c); owed {
+		t.Error("a session made after the abort owes a renewal inside the interval, " +
+			"want the reading the client's renewal left")
+	}
+}
+
+// An accepted RECLAIM_COMPLETE mark stays when the client's last session is
+// aborted, though a later renewal that failed gave its reading back: the next
+// completion is answered already complete with no call to the service. It
+// fails if Abort looks only at the reading.
+func TestAbortKeepsTheAcceptedMarkWhenTheReadingIsGivenBack(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	b := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	_, at, _ := s.Claim(b)
+	s.Settled(b, at, &vfs.ClientStatus{})
+
+	if already, err := s.Complete(b, 0, func([]vfs.GraceRef) error { return nil }); already ||
+		err != nil {
+		t.Fatalf("the completion answered already %v, %v, want accepted", already, err)
+	}
+
+	// A renewal past the interval fails and hands its claim back: the reading
+	// is none again, the mark is not.
+	s.clk.(*fakeClock).advance(renewalInterval + time.Second)
+
+	owed, at, _ := s.Claim(b)
+	if !owed {
+		t.Fatal("a claim past the interval owes no renewal")
+	}
+
+	s.Unclaim(b, at)
+
+	s.End(b.ID)
+	s.Abort(a.ID)
+
+	ran := false
+
+	c := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+	if already, err := s.Complete(c, 0, func([]vfs.GraceRef) error { ran = true; return nil }); !already ||
+		err != nil || ran {
+		t.Errorf("the completion after the abort answered already %v, %v, ran %v, "+
+			"want already and no call", already, err, ran)
+	}
+}
+
+// A status read before a completion ended its instance, shown after it, does
+// not put the instance back on the session: the completion records the
+// instance as ended under the limiter's lock, and Shown checks that record
+// under the same lock, so a client's next completion carries no stale ref.
+func TestShownDoesNotTakeBackAnEndedInstance(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	old := &vfs.ClientStatus{ReclaimNeeded: true, Reclaim: []vfs.GraceRef{{Instance: 7}}}
+	a.Shown(old)
+
+	if already, err := s.Complete(a, 0, func([]vfs.GraceRef) error { return nil }); already || err != nil {
+		t.Fatalf("the completion answered already %v, %v, want it run", already, err)
+	}
+
+	a.Shown(old)
+
+	if len(a.grace) != 0 {
+		t.Errorf("the session is shown %v after the completion ended it, want no instance", a.grace)
 	}
 }

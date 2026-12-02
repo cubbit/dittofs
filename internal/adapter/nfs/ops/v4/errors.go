@@ -23,12 +23,12 @@ var (
 	errBadFlags      = errors.New("nfs4: an eia_flags bit a client may not set")
 )
 
-// The refusals CREATE_SESSION answers that no service error stands for (RFC
-// 8881 section 18.36.4).
+// The refusals CREATE_SESSION and RENEW answer that no service error stands for
+// (RFC 8881 section 18.36.4; RFC 7530 section 16.28.5).
 var (
 	errTooSmall      = errors.New("nfs4: a fore channel too small for a SEQUENCE reply")
 	errSeqMisordered = errors.New("nfs4: a CREATE_SESSION sequence out of order")
-	errAccess        = errors.New("nfs4: a caller that does not prove the machine")
+	errAccess        = errors.New("nfs4: a caller that may not act for the client")
 )
 
 // The refusals SEQUENCE answers that no service error stands for (RFC 8881
@@ -71,6 +71,13 @@ var typedSetAttr = []uint32{opSetAttr}
 
 // from41 is NFSv4.1 and later.
 var from41 = &core.Range{First: 1, Last: lastMinor}
+
+// The refusals RECLAIM_COMPLETE answers that no service error stands for (RFC
+// 8881 section 18.51.3).
+var (
+	errNoFileHandle    = errors.New("nfs4: a per-file-system completion with no current filehandle")
+	errCompleteAlready = errors.New("nfs4: a completion the client already sent")
+)
 
 // minor40 is NFSv4.0 alone.
 var minor40 = &core.Range{First: 0, Last: 0}
@@ -208,6 +215,8 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errBadSession, Status: core.Status(wire.NFS4ErrBadSession)},
 		core.ErrorRow{Err: errBadSlot, Status: core.Status(wire.NFS4ErrBadSlot)},
 		core.ErrorRow{Err: errMisordered, Status: core.Status(wire.NFS4ErrSeqMisordered)},
+		core.ErrorRow{Err: errNoFileHandle, Status: core.Status(wire.NFS4ErrNoFileHandle)},
+		core.ErrorRow{Err: errCompleteAlready, Status: core.Status(wire.NFS4ErrCompleteAlready)},
 		core.ErrorRow{Err: errFalseRetry, Status: core.Status(wire.NFS4ErrSeqFalseRetry)},
 		core.ErrorRow{
 			Err: protocol.ErrRetryUncached, Status: core.Status(wire.NFS4ErrRetryUncachedRep),
@@ -228,6 +237,15 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{
 			Err:    &vfs.StateError{Kind: vfs.StateClientInUse},
 			Status: core.Status(wire.NFS4ErrClientIDInUse),
+		},
+		// RECLAIM_COMPLETE alone: RFC 21 section 11.5 answers NotYours
+		// NFS4ERR_BAD_STATEID (NFS4ERR_ACCESS for NFSv4.0 READ, WRITE and
+		// SETATTR) on the other members, and RFC 8881's error table lists
+		// NFS4ERR_WRONG_CRED for this one.
+		core.ErrorRow{
+			Err:    &vfs.StateError{Kind: vfs.StateNotYours},
+			Ops:    []uint32{opReclaimComplete},
+			Status: core.Status(wire.NFS4ErrWrongCred),
 		},
 		core.ErrorRow{
 			Err:    &vfs.Delay{Cause: vfs.DelayResources},
