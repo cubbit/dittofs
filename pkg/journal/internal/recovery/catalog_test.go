@@ -1377,7 +1377,7 @@ func TestCatalogRefusesAnUnreadableFooterRead(t *testing.T) {
 	}
 }
 
-// TestCatalogHoldsARecordItsHeaderReadCannotReturn holds R4's catalogue half:
+// TestCatalogHoldsARecordItsHeaderReadCannotReturn holds the catalogue's half of an unread record:
 // a verifying footer entry names a record whose header read no bounded
 // attempt returns, so the record is held as unread — its file and extent
 // from the entry — and the catalogue skips it, the scan resuming past it,

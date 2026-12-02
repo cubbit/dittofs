@@ -2653,6 +2653,53 @@ func TestPoolTakeReconcileFallsBackToTheHeadroom(t *testing.T) {
 	}
 }
 
+// TestPoolTakeReconcileDisagreementDoesNotBorrow holds that only the class's
+// no-spare refusal borrows the headroom's spare: the ledger losing the ready
+// reconcile spare is a disagreement the take answers as it is, and the
+// headroom's spare stays in its class.
+func TestPoolTakeReconcileDisagreementDoesNotBorrow(t *testing.T) {
+	_, set, _, p := poolOf(t, segment.Targets{Content: 1, Headroom: 1, Reserve: 1, Reconcile: 1}, noMax, 0, nil)
+	p.Start()
+	defer p.Stop()
+	awaitCounters(t, "every class at its target", p, func(c segment.PoolCounters) bool {
+		return c.Spares == 1 && c.HeadroomBytes == segCap && c.RepackReserveBytes == segCap && c.ReconcileBytes == segCap
+	})
+
+	// Draw the class's spare and let the pool make it again: the remade
+	// spare carries the highest id the ledger holds, so forgetting the
+	// highest spare id the ledger still knows is forgetting the reconcile's.
+	if _, _, err := p.TakeReconcile(); err != nil {
+		t.Fatalf("the first reconcile draw: %v", err)
+	}
+	awaitCounters(t, "the reconcile spare remade", p, func(c segment.PoolCounters) bool {
+		return c.ReconcileBytes == segCap && c.HeadroomBytes == segCap
+	})
+	forgot := core.SegmentID(0)
+	for id := core.SegmentID(64); id > 0 && forgot == 0; id-- {
+		if _, err := set.DropSpare(id); err == nil {
+			forgot = id
+		}
+	}
+	if forgot == 0 {
+		t.Fatal("the ledger held no spare to forget")
+	}
+
+	// The ledger lost the reconcile's ready spare while the headroom's
+	// stands: the draw answers the ledger's refusal, and takes nothing from
+	// the headroom.
+	_, borrowed, err := p.TakeReconcile()
+	var ns *core.NoSpaceError
+	if err == nil || errors.As(err, &ns) || !errors.Is(err, segment.ErrNotInSet) {
+		t.Fatalf("the draw over the forgotten spare %d answered (borrowed %v, %v), want the ledger's ErrNotInSet", forgot, borrowed, err)
+	}
+	if got := p.Counters().HeadroomSparesShort; got != 0 {
+		t.Fatalf("the disagreement borrowed the headroom: HeadroomShort = %d, want 0", got)
+	}
+	if id, err := p.Take(segment.Headroom); err != nil || id == 0 {
+		t.Fatalf("the headroom spare after the disagreement: (%d, %v), want it still ready", id, err)
+	}
+}
+
 // TestPoolAWaitReadsTheHeadroomTheHoldsFill: the wait answers by the same
 // accounting the refill fills to. With one held take standing in a
 // one-spare headroom, the refill's own pass makes nothing — the slot is

@@ -635,6 +635,13 @@ func (p *Pool) TakeReconcile() (id core.SegmentID, borrowed bool, err error) {
 	if err == nil {
 		return id, false, nil
 	}
+	// Only the class's own no-spare refusal borrows: any other answer is the
+	// pool and the ledger disagreeing, or a stopped pool, and a borrowed
+	// spare would hide it.
+	var ns *core.NoSpaceError
+	if !errors.As(err, &ns) || ns.Limit != core.LimitSpare {
+		return 0, false, err
+	}
 	id, herr := p.Take(Headroom)
 	if herr == nil {
 		// The headroom borrow: counted like the re-appends' until the

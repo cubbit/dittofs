@@ -207,7 +207,7 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 	if !ok {
 		// The kinds with no runtime application VERIFY rather than clear:
 		// the record's bytes have read, so its segment stops being suspect
-		// (R1's own "until the record reads... by whatever access"), but
+		// (the rule: suspect until the record reads, by whatever access), but
 		// its GATE stands — its effect applies nowhere at run time, so a
 		// failed Clear here would let the read serve the write a held LOSS
 		// record claims dropped (RFC 28's rows 1971/1972). The gate lifts

@@ -81,7 +81,7 @@ func names(t *testing.T, f *journaltest.Fixture) []string {
 // ends without its seal marker, cut mid-record as an edit the journal never
 // sees, so the missing end is a range that names no record. The open counts
 // it — the segment is reported damaged, the loss generation rose by one,
-// Stats.Recovery names the range — and the open succeeds where 7a's refused,
+// Stats.Recovery names the range — and the open succeeds where the open before the reconcile record refused,
 // serving the records that verified below the cut.
 func TestRFC28Reconcile_ARangeThatNamesNoRecord(t *testing.T) {
 	f := journaltest.New(t)
@@ -591,7 +591,7 @@ func TestRFC28Reconcile_TheOpenWaitsThroughAnInFlightSpareMake(t *testing.T) {
 // TestRFC28Reconcile_V6NeverServed is the first half of the row's own
 // wording: v6 of a range written and sealed, then overwritten stable with
 // v7 in a segment sealed with no catalog, and a bit flipped in v7's
-// header — a stable write the range lost. The T7.17 half holds here: the
+// header — a stable write the range lost. The open's half holds here: the
 // open succeeds, the segment reports damaged, Stats.Recovery names the
 // range and the loss generation rose. The row's own assertion — that v6,
 // the content v7 superseded, is never served as current — is the
@@ -628,7 +628,7 @@ func TestRFC28Reconcile_V6NeverServed(t *testing.T) {
 	}
 
 	// The open half: the range counts and the journal opens — the
-	// withdrawal 7a's refusal promised.
+	// withdrawal the earlier refusal promised.
 	st := f.J.Stats()
 	// The rotted v7's range: it starts at v7's slot and runs from there to
 	// the next verifying header or the segment's end — whichever the

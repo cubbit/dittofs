@@ -153,7 +153,7 @@ func TestDamage_OpenUnlinksAfterItsCopiesAreDurable(t *testing.T) {
 // segment and the range or mark, serving nothing, writing nothing — and a
 // range that names no record is counted: the open names it in
 // Stats.Recovery, raises the loss generation and owes its reconcile, for the
-// refusal of 7a is withdrawn wherever the reconcile's own record carries the
+// earlier refusal is withdrawn wherever the reconcile's own record carries the
 // debt.
 func TestDamage_RefusedOpenNamesAndServesNothing(t *testing.T) {
 	nothingServed := func(t *testing.T, f *journaltest.Fixture, writes int) {
@@ -204,7 +204,7 @@ func TestDamage_RefusedOpenNamesAndServesNothing(t *testing.T) {
 			t.Fatalf("the refusal is %q, want it to contain %q", err, want)
 		}
 		// The refused answer carries the counted range in its figures —
-		// the R25 half that stands while the refusal does: the range is
+		// the half that stands while the refusal does: the range is
 		// counted before the open refuses, so the caller reads the loss
 		// off the refused open's value, the shape the engine reads to
 		// count what its frozen device lost.
