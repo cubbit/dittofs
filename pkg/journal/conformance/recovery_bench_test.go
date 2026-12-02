@@ -1,0 +1,383 @@
+//go:build journal_conformance && journal_bench
+
+package conformance
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest"
+)
+
+// The recovery benches of RFC 1 §9.6 and RFC 28 §4.3: J6 reopens a journal
+// over held bytes from catalogs and by scan at three sizes, J7 reseeds the
+// offloaded bits after a reopen — against planted bits until 9b's
+// MarkOffloaded lands, the shape-check that sets no target — and J9 runs the
+// three §2.6 workloads over the segments shape. Each is manual-tier by
+// epic 12's rule: registered here, recorded with the device's raw figures,
+// the filesystem and mount options and the sync bound (the box jbPrintBox
+// prints), gating nothing.
+
+// benchJ6BytesEnv names the bytes of one J6 journal's held content,
+// overriding the scale's own: "1g", "100g", "1t" or a bare byte count. Unset
+// is the scale's held size — 1 GiB at the full sizes, which the row's flop
+// on the reference device raises to the 100 GiB and 1 TiB ones it carries
+// the same way, 64 MiB at the nightly small sizes, which stay minutes long.
+const benchJ6BytesEnv = "JOURNAL_BENCH_J6_BYTES"
+
+// jbHeld answers the bytes one J6 journal holds, its knob read once, with
+// the three sizes RFC 28 §4.3 names ready to spell.
+func jbHeld(b *testing.B) int64 {
+	b.Helper()
+
+	raw, ok := os.LookupEnv(benchJ6BytesEnv)
+	if !ok {
+		if os.Getenv(benchScaleEnv) == "small" {
+			return 64 << 20
+		}
+		return 1 << 30
+	}
+	for suf, u := range map[string]int64{"t": 1 << 40, "g": 1 << 30, "m": 1 << 20, "k": 1 << 10} {
+		var v int64
+		if _, err := fmt.Sscanf(raw, "%d"+suf, &v); err == nil {
+			return v * u
+		}
+	}
+	var n int64
+	if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
+		return n
+	}
+	b.Fatalf("bench: %s=%q, want bytes like 1g, 100g, 1t or 1073741824", benchJ6BytesEnv, raw)
+	return 0
+}
+
+// jbRecoveryDir builds one J6 or J7 journal over one writer's stream: held
+// bytes block by block over disjoint extents — a fill per extent, so the
+// entry count is the workload's own — synced, then closed, its directory
+// left ready for the timed reopen. The fills' pattern is zeros: the open
+// reads no payload the reopen's index way must serve, only what the first
+// read asks for, and the row times the open, not a payload read.
+func jbRecoveryDir(b *testing.B, held int64, block int) string {
+	b.Helper()
+
+	dir, j, h, _ := jbOpen(b, 1)
+	id := journaltest.File(0)
+	p := make([]byte, block)
+
+	for off := int64(0); off < held; off += int64(block) {
+		n := min(int64(block), held-off)
+		if _, err := h.WriteAt(b.Context(), id, off, p[:n], 0); err != nil {
+			b.Fatalf("bench: write at %d: %v", off, err)
+		}
+	}
+	if _, err := h.Sync(b.Context(), id); err != nil {
+		b.Fatalf("bench: sync: %v", err)
+	}
+	if err := h.Close(); err != nil {
+		b.Fatalf("bench: share close: %v", err)
+	}
+	if err := j.Close(); err != nil {
+		b.Fatalf("bench: journal close: %v", err)
+	}
+	// The journal's own directory, as jbOpen made it: the name a reopen
+	// takes.
+	return dir
+}
+
+// jbReopen answers how long one reopen of dir took, the same call the
+// production open makes with the same defaults. The identity is read back
+// untimed from the format file the shape's Init wrote — the figure a caller
+// that reopens records, which a zero expect cannot stand in for: the open
+// refuses one, whoever calls it.
+func jbReopen(b *testing.B, dir string) (time.Duration, *journal.Journal) {
+	b.Helper()
+
+	jbPrintBox(b, dir)
+	id, _, err := journal.ReadFormat(b.Context(), dir)
+	if err != nil {
+		b.Fatalf("bench: read the format: %v", err)
+	}
+	opts := []journal.Option{journal.WithClock(jbClock{origin: time.Now()})}
+	start := time.Now()
+	j, oerr := journal.Open(b.Context(), dir, journal.Version{}, id, nil, opts...)
+	took := time.Since(start)
+	if oerr != nil {
+		b.Fatalf("bench: reopen: %v", oerr)
+	}
+	if err != nil {
+		b.Fatalf("bench: reopen: %v", err)
+	}
+	b.Cleanup(func() { _ = j.Close() })
+	if err := j.SetVersionLimit(journal.Version{Counter: 1 << 62}); err != nil {
+		b.Fatalf("bench: version limit: %v", err)
+	}
+	return took, j
+}
+
+// BenchmarkJ6_ReopenFromCatalogs times the reopen of a clean journal that
+// holds the row's bytes, its named segments answering by catalog — the
+// journal's default recovery, whose proposed target at 1 TiB is a first read
+// within 30 s (RFC 28 §4.3). The first read past the open is timed and
+// reported beside it, so the row records both figures the target reads.
+//
+// decision: the rollout raises the one held size the scale names via
+// JOURNAL_BENCH_J6_BYTES (1 GiB, 100 GiB, 1 TiB) rather than one body that
+// writes every size in turn: one 1 TiB journal is already an hours-long
+// write whose reopen the row times, and the manual run on the reference
+// device chooses each size the box has room for.
+func BenchmarkJ6_ReopenFromCatalogs(b *testing.B) {
+	sc := jbSizes(b)
+	held := jbHeld(b)
+	block := jbWritenBlock(b, sc)
+
+	b.SetBytes(held)
+	dirs := make([]string, b.N)
+	for i := range b.N {
+		dirs[i] = jbRecoveryDir(b, held, block)
+	}
+	b.ResetTimer()
+	for i := range b.N {
+		took, j := jbReopen(b, dirs[i])
+		b.ReportMetric(float64(took.Microseconds())/1e3, "reopen-ms")
+		h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
+		if err != nil {
+			b.Fatalf("bench: share: %v", err)
+		}
+		p := make([]byte, 64<<10)
+		readStart := time.Now()
+		if _, _, _, _, err := h.ReadAt(b.Context(), journaltest.File(0), 0, p); err != nil {
+			b.Fatalf("bench: first read: %v", err)
+		}
+		if i == 0 {
+			b.ReportMetric(float64(time.Since(readStart).Microseconds())/1e3, "first-read-ms")
+		}
+	}
+}
+
+// BenchmarkJ6_ReopenByScan times the same reopen with its newest named
+// segment demoted to a scan: one byte of its trailer flipped before the
+// reopen, the edit from outside no rule of the journal saw — a footer that
+// does not verify is only no footer (the rule TestRFC28C_TrailerTorn pins),
+// so the open reads that segment's records by walk, reports no damage and
+// serves them all. The flip demotes the one segment a catalog would answer
+// for; the unnamed active segment every open scans anyway, so the row
+// measures the reopen's walk-loaded half against the catalog row.
+func BenchmarkJ6_ReopenByScan(b *testing.B) {
+	sc := jbSizes(b)
+	held := jbHeld(b)
+	block := jbWritenBlock(b, sc)
+
+	b.SetBytes(held)
+	dirs := make([]string, b.N)
+	for i := range b.N {
+		dirs[i] = jbRecoveryDir(b, held, block)
+	}
+	b.ResetTimer()
+	for i := range b.N {
+		b.StopTimer()
+		jbTornTrailer(b, dirs[i])
+		b.StartTimer()
+		took, _ := jbReopen(b, dirs[i])
+		b.ReportMetric(float64(took.Microseconds())/1e3, "reopen-ms")
+	}
+}
+
+// jbTornTrailer flips the last byte of the newest sealed segment's trailer,
+// through the plain filesystem — the edit from outside the journal. The
+// trailer's checksum fails, the footer answers as no footer, and the reopen
+// scans the segment. It refuses a journal whose newest segment is its
+// active one (so small shapes still demote some catalogued record): the
+// active segment is scanned at every open anyway, so a flip there changes
+// nothing the row would see.
+func jbTornTrailer(b *testing.B, dir string) {
+	b.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		b.Fatalf("bench: list %s: %v", dir, err)
+	}
+	var segs []string
+	for _, e := range entries {
+		if name := e.Name(); filepath.Ext(name) == ".seg" {
+			segs = append(segs, name)
+		}
+	}
+	if len(segs) < 2 {
+		b.Fatalf("bench: %s holds %d segments, want at least one sealed beside the active one", dir, len(segs))
+	}
+	// The newest .seg is the active stream's; the one before it is the
+	// newest sealed, the named segment whose catalog the flip demotes.
+	sorted := segs
+	for i := range sorted {
+		for k := i + 1; k < len(sorted); k++ {
+			if sorted[k] > sorted[i] {
+				sorted[i], sorted[k] = sorted[k], sorted[i]
+			}
+		}
+	}
+	path := filepath.Join(dir, sorted[1])
+	st, err := os.Stat(path)
+	if err != nil {
+		b.Fatalf("bench: stat %s: %v", path, err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		b.Fatalf("bench: open %s: %v", path, err)
+	}
+	var one [1]byte
+	if _, err := f.ReadAt(one[:], st.Size()-1); err != nil {
+		b.Fatalf("bench: read the trailer's last byte: %v", err)
+	}
+	if _, err := f.WriteAt([]byte{one[0] ^ 0xff}, st.Size()-1); err != nil {
+		b.Fatalf("bench: flip the trailer's last byte: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		b.Fatalf("bench: close %s: %v", path, err)
+	}
+}
+
+// BenchmarkJ7_ReseedPlantedBits runs the reseed's shape: after a reopen, one
+// MarkOffloaded call per held extent, 10^4 to 10^7 of them. Until 9b's
+// MarkOffloaded lands each call is refused by the stub, so the row times the
+// calls' own journal-side path alone — the shape-check, which sets no
+// target — and T9.18's faithful run replaces its figures once the marks do.
+//
+// decision: the extent counts are the sub-benchmarks' own, one journal built
+// per count, so the ladder's every point is a whole journal's shape rather
+// than a slice of the largest one, and the row's figures compare within the
+// ladder alone.
+func BenchmarkJ7_ReseedPlantedBits(b *testing.B) {
+	for _, extents := range jbExtents(b) {
+		b.Run(fmt.Sprint(extents), func(b *testing.B) {
+			held := int64(extents) * 4096
+			dir := jbRecoveryDir(b, held, 4096)
+			_, j := jbReopen(b, dir)
+			h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
+			if err != nil {
+				b.Fatalf("bench: share: %v", err)
+			}
+			id := journaltest.File(0)
+			es, err := j.Inspect().File(id)
+			if err != nil {
+				b.Fatalf("bench: inspect: %v", err)
+			}
+			// The roll a span past the segment cap makes can split one
+			// piece more than the extents it came from — a sanity bound,
+			// not a shape: a split or a merge is the workload's own, and
+			// what the row times is the call per entry either way.
+			if len(es) < extents/2 || len(es) > 2*extents {
+				b.Fatalf("bench: the journal holds %d entries for a %d-extent shape; align the shape's merge before this row answers", len(es), extents)
+			}
+			b.SetBytes(held)
+			b.ResetTimer()
+			for range b.N {
+				for _, e := range es {
+					_ = h.MarkOffloaded(b.Context(), id, []journal.Extent{e.Extent}, journal.Version{}, journal.Version{Counter: 1 << 62})
+				}
+			}
+			b.StopTimer()
+		})
+	}
+}
+
+// jbExtents answers the reseed's extent counts: four points of the decade
+// ladder RFC 28 §4.3 names at the full sizes, its first two at the nightly
+// small ones.
+func jbExtents(b *testing.B) []int {
+	b.Helper()
+
+	if os.Getenv(benchScaleEnv) == "small" {
+		return []int{10_000, 100_000}
+	}
+	return []int{10_000, 100_000, 1_000_000, 10_000_000}
+}
+
+// jbWritenBlock answers the largest block the scale writes, the recovery
+// shape's own: one journal of whole blocks, its extents merged as few as the
+// boundaries let.
+func jbWritenBlock(b *testing.B, sc jbScale) int {
+	b.Helper()
+
+	for i := len(jbBlocks) - 1; i >= 0; i-- {
+		if slices.Contains(sc.blocks, jbBlocks[i].name) {
+			return jbBlocks[i].bytes
+		}
+	}
+	b.Fatalf("bench: the scale names no block")
+	return 0
+}
+
+// The J9 workloads of RFC 28 §2.6, over the segments shape each: COMMIT
+// latency — one small file written then synced, the client's commit — whose
+// median and p99 the row reports; the large sequential stream, J1's own
+// large-file row holding the §9.6 shape (BenchmarkJ1_LargeSequential, its
+// JOURNAL_BENCH_LARGE_BYTES spelling the size); and the random in-place
+// overwrite leg, whose body is the row below. Comparison with a staging-file
+// shape is the row's gate (§2.6) and has no second shape to run yet: its
+// staging-file half is a deferral row of the plan's §6.1.
+
+// benchJ9FilesEnv names the count of one J9 small-file commit leg's files
+// per iteration, its small-file throughput the row reports beside the
+// latency. Unset is the scale's own count.
+const benchJ9FilesEnv = "JOURNAL_BENCH_J9_FILES"
+
+func jbJ9Files(b *testing.B) int {
+	b.Helper()
+
+	if v := os.Getenv(benchJ9FilesEnv); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err != nil || n > 0 {
+			return n
+		}
+		b.Fatalf("bench: %s=%q, want a count of 1 or more", benchJ9FilesEnv, v)
+	}
+	if os.Getenv(benchScaleEnv) == "small" {
+		return 1_000
+	}
+	return 10_000
+}
+
+// BenchmarkJ9_SmallFileCommit writes one small file per commit and syncs it,
+// reporting the commit latency's median and p99 and the files per second its
+// run carried — the §2.6 workload a client's COMMIT makes of the journal.
+// One write of 4 KiB per file, one sync per file, no two files sharing a
+// FileID: the commit's latency is the write's and the sync's together, the
+// group commit's the row's other halves own.
+func BenchmarkJ9_SmallFileCommit(b *testing.B) {
+	sc := jbSizes(b)
+	_ = sc
+	_, j, h, _ := jbOpen(b, 1)
+
+	files := jbJ9Files(b)
+	size := 4096
+	p := make([]byte, size)
+	commits := make([]time.Duration, 0, files*b.N)
+
+	b.SetBytes(int64(files * size))
+	b.ResetTimer()
+	for range b.N {
+		for i := range files {
+			id := journaltest.File(i)
+			start := time.Now()
+			if _, err := h.WriteAt(b.Context(), id, 0, p, 0); err != nil {
+				b.Fatalf("bench: write file %d: %v", i, err)
+			}
+			if _, err := h.Sync(b.Context(), id); err != nil {
+				b.Fatalf("bench: sync file %d: %v", i, err)
+			}
+			commits = append(commits, time.Since(start))
+		}
+	}
+	b.StopTimer()
+
+	jbReportP99(b, [][]time.Duration{commits}, "p99-commit-ms")
+	slices.Sort(commits)
+	b.ReportMetric(float64(commits[len(commits)/2].Microseconds())/1e3, "median-commit-ms")
+	b.ReportMetric(float64(files)*float64(b.N)/b.Elapsed().Seconds(), "files-per-sec")
+	_ = j
+}
