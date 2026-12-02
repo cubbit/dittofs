@@ -179,12 +179,14 @@ func TestEarlyRefusalsKeepEachOwnersOrder(t *testing.T) {
 	}
 }
 
-// A Refuse its own admission refuses still moves the owner, as the service's
-// own call refused there does, and answers admission's refusal: from an
-// address the share's client rules refuse, and for an open through a pseudo
-// directory's handle. The owner's next request at the refused number is
-// BadSeqID each time.
-func TestARefuseItsAdmissionRefusesMovesTheOwner(t *testing.T) {
+// A Refuse its own admission refuses answers admission's refusal, and that
+// answer moves the owner, whatever cause the adapter gave: from an address
+// the share's client rules refuse, the owner's next request at the refused
+// number is BadSeqID. Through a pseudo directory's handle the answer is
+// BadState, which moves nothing (RFC 14 §2.8), so after an open's Refuse
+// there, which names its owner, the owner's next request at the same number
+// is served.
+func TestARefuseItsAdmissionRefusesMovesTheOwnerAsThatAnswerDoes(t *testing.T) {
 	s, h := newHolders(t)
 	ctx := t.Context()
 	v40 := s.nfs41(t, "v40", 1000, 0)
@@ -195,28 +197,80 @@ func TestARefuseItsAdmissionRefusesMovesTheOwner(t *testing.T) {
 	}
 
 	refuse := entity.ExportPolicy{Share: s.share, Clients: []entity.ClientRule{{Match: entity.ClientMatch{CIDR: netip.MustParsePrefix("192.168.0.0/16")}, Access: entity.AccessReadWrite}}}
-	s.must(t, errOf(s.cp.PutExportPolicy(ctx, refuse, policyVersion(t, s.cp, s.share))))
-	if err := s.Refuse(ctx, v40, ref, vfs.LockOwner{}, seqAt(3), vfs.RefusedInvalid); err == nil {
-		t.Fatal("a Refuse from an address the client rules refuse was admitted")
-	}
-	s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: s.share}, policyVersion(t, s.cp, s.share))))
-	if err := downgrade(3); !errors.Is(err, badSeqID) {
-		t.Errorf("the owner's request at 3, after a Refuse at 3 admission refused: %v, want BadSeqID", err)
-	}
-	if err := downgrade(4); err != nil {
-		t.Errorf("the owner's request at 4: %v, want served", err)
+	n := uint32(3)
+	for _, cause := range []vfs.Refusal{vfs.RefusedInvalid, vfs.RefusedBadState} {
+		s.must(t, errOf(s.cp.PutExportPolicy(ctx, refuse, policyVersion(t, s.cp, s.share))))
+		if err := s.Refuse(ctx, v40, ref, vfs.LockOwner{}, seqAt(n), cause); !errors.Is(err, vfs.ErrAccess) {
+			t.Fatalf("a Refuse, cause %d, from an address the client rules refuse: %v, want ErrAccess", cause, err)
+		}
+		s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: s.share}, policyVersion(t, s.cp, s.share))))
+		if err := downgrade(n); !errors.Is(err, badSeqID) {
+			t.Errorf("the owner's request at %d, after a Refuse at %d, cause %d, admission refused: %v, want BadSeqID", n, n, cause, err)
+		}
+		if err := downgrade(n + 1); err != nil {
+			t.Errorf("the owner's request at %d: %v, want served", n+1, err)
+		}
+		n += 2
 	}
 
 	root, _, err := s.Root(ctx, v40, vfs.ShareRef{})
 	s.must(t, err)
 	oo := vfs.LockOwner{Client: v40.Client, Name: []byte("oo")}
-	if err := s.Refuse(ctx, v40, vfs.Anonymous(root), oo, seqAt(5), vfs.RefusedInvalid); !errors.Is(err, &vfs.StateError{Kind: vfs.StateBadState}) {
+	if err := s.Refuse(ctx, v40, vfs.Anonymous(root), oo, seqAt(n), vfs.RefusedInvalid); !errors.Is(err, &vfs.StateError{Kind: vfs.StateBadState}) {
 		t.Fatalf("a Refuse for an open through the pseudo root: %v, want BadState", err)
 	}
-	if err := downgrade(5); !errors.Is(err, badSeqID) {
-		t.Errorf("the owner's request at 5, after a Refuse at 5 through the pseudo root: %v, want BadSeqID", err)
+	if err := downgrade(n); err != nil {
+		t.Errorf("the owner's request at %d, after a Refuse at %d through the pseudo root: %v, want served", n, n, err)
 	}
-	if err := downgrade(6); err != nil {
-		t.Errorf("the owner's request at 6: %v, want served", err)
+}
+
+// A refusal the service makes before open state's step, of a kind RFC 14
+// §2.8 exempts, moves no owner, though it carries the service's error and
+// not open state's: the owner's next request at the same number is served,
+// for an open naming its owner and for a request naming its state. One of a
+// kind outside them moves the owner once.
+func TestAnExemptRefusalOfTheServicesOwnMovesNoOwner(t *testing.T) {
+	s, h := newHolders(t)
+	ctx := t.Context()
+	v40 := s.nfs41(t, "v40", 1000, 0)
+	ref := s.confirmed(t, v40, h, entity.ReadData|entity.WriteData)
+	downgrade := func(n uint32) error {
+		_, err := s.Downgrade(ctx, v40, ref, seqAt(n), entity.ReadData|entity.WriteData, 0)
+		return err
+	}
+	oo := vfs.LockOwner{Client: v40.Client, Name: []byte("oo")}
+	owed := func(n uint32, named bool, cause error) {
+		t.Helper()
+		r, o := ref, vfs.LockOwner{}
+		if named {
+			r, o = vfs.Anonymous(h), oo
+		}
+		if err := s.owed(ctx, v40, nil, r, o, seqAt(n), cause); err != cause {
+			t.Fatalf("a refusal %v at %d, owner named %v: answered %v, want the refusal", cause, n, named, err)
+		}
+	}
+
+	n := uint32(3)
+	for _, cause := range []*vfs.StateError{
+		{Kind: vfs.StateStaleClient}, {Kind: vfs.StateStaleState}, {Kind: vfs.StateBadState},
+		{Kind: vfs.StateBadSeqID}, {Kind: vfs.StateNotYours}, {Kind: vfs.StateNotYours, Sessioned: true},
+	} {
+		for _, named := range []bool{true, false} {
+			owed(n, named, cause)
+			if err := downgrade(n); err != nil {
+				t.Errorf("the owner's request at %d, after a refusal %v at %d, owner named %v: %v, want served", n, cause, n, named, err)
+			}
+			n++
+		}
+	}
+	for _, named := range []bool{true, false} {
+		owed(n, named, &vfs.StateError{Kind: vfs.StateOldState})
+		if err := downgrade(n); !errors.Is(err, badSeqID) {
+			t.Errorf("the owner's request at %d, after an OldState refusal at %d, owner named %v: %v, want BadSeqID", n, n, named, err)
+		}
+		if err := downgrade(n + 1); err != nil {
+			t.Errorf("the owner's request at %d: %v, want served", n+1, err)
+		}
+		n += 2
 	}
 }

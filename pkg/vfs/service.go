@@ -162,7 +162,8 @@ type Data interface {
 	// presents, or for an open vfs.Anonymous of its current filehandle,
 	// which admits and routes the call by handle; o is the owner of opens an
 	// open names, else zero, ref's state naming the owner. A number out of
-	// sequence is StateError BadSeqID.
+	// sequence is StateError BadSeqID. A Refuse its own admission refuses
+	// answers that refusal, which moves the owner in cause's place.
 	Refuse(ctx context.Context, c Call, ref OpenRef, o LockOwner, q Seqs, cause Refusal) error
 	Read(ctx context.Context, c Call, ref OpenRef, off int64, dst []byte) (n int, eof bool, err error)
 	Write(ctx context.Context, c Call, ref OpenRef, off int64, src []byte, s Stability) (WriteResult, error)

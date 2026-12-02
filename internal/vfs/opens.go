@@ -484,9 +484,11 @@ func (fs *Filesystem) Close(ctx context.Context, c vfs.Call, ref vfs.OpenRef, q 
 // adapter made before any other call, admitted and routed by ref's handle as
 // any call through it: RefusedInvalid as an ErrInvalid answer would,
 // RefusedBadState not at all, as open state judges the owner's sequence. A
-// Refuse its own admission refuses, a pseudo directory's handle included,
-// still moves the owner, as a call of the service's own refused there does
-// (owed), and answers admission's refusal.
+// Refuse its own admission refuses answers admission's refusal, and that
+// answer, the one the client is given, moves the owner in the adapter's
+// cause's place, as a call of the service's own refused there does (owed):
+// through a pseudo directory's handle it is BadState, which moves nothing
+// (RFC 14 §2.8).
 func (fs *Filesystem) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o vfs.LockOwner, q vfs.Seqs, cause vfs.Refusal) error {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -503,13 +505,11 @@ func (fs *Filesystem) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 		return vfs.ErrInvalid
 	}
 	a, release, err := fs.admitRef(ctx, c, ref, 0)
-	if err == nil {
-		defer release()
+	if err != nil {
+		return fs.owed(ctx, c, nil, ref, o, q, err)
 	}
-	if serr := fs.moved(ctx, c, a, ref, o, q, why); serr != nil {
-		return serr
-	}
-	return err
+	defer release()
+	return fs.moved(ctx, c, a, ref, o, q, why)
 }
 
 // owed is err, a refusal of the numbered request q the service made before
@@ -529,7 +529,9 @@ func (fs *Filesystem) owed(ctx context.Context, c vfs.Call, a *admitted, ref vfs
 // of the state ref names. It answers the sequence's own refusal, BadSeqID out
 // of sequence or Delay while another request of the owner is in flight, and
 // nil otherwise. a is the call as admitted, nil where admission or a check
-// before the file's own refused it.
+// before the file's own refused it. cause is open state's own error or the
+// service's for it, which open state is handed as its own (openCause), so
+// one rule there says which answers move nothing (RFC 14 §2.8).
 //
 // decision: a call with no admitted caller is judged as its identity maps
 // under no share's policy, as a Clients call is, the same principal for a
@@ -550,7 +552,7 @@ func (fs *Filesystem) moved(ctx context.Context, c vfs.Call, a *admitted, ref vf
 		return nil
 	}
 	var delay *openstate.DelayError
-	switch serr := fs.opens.Refused(ctx, who, ref, o, q, cause); {
+	switch serr := fs.opens.Refused(ctx, who, ref, o, q, openCause(cause)); {
 	case errors.Is(serr, openstate.ErrBadSeqID), errors.As(serr, &delay):
 		return openErr(serr)
 	}

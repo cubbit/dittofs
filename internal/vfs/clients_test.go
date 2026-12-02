@@ -1578,7 +1578,7 @@ func (g *grantRig) release(t *testing.T) <-chan struct{} {
 	t.Helper()
 	armed := g.clock.Armed(grantRetry)
 	if _, err := g.s.tab.Locks().Unlock(t.Context(), g.a, g.file, openstate.OpenRef{Kind: openstate.RefAnonymous},
-		openstate.LockOwner{Client: g.a.Client, Name: []byte("pid 1")}, []openstate.ByteRange{g.r}, openstate.Seqs{}, nil); err != nil {
+		&openstate.LockOwner{Client: g.a.Client, Name: []byte("pid 1")}, []openstate.ByteRange{g.r}, openstate.Seqs{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})

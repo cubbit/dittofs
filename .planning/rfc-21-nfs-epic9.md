@@ -560,6 +560,9 @@ internal/vfs/
     sequence and creates no lock owner's.
   - `Refuse` with `RefusedInvalid` advances the owner as `Refused` does, and with
     `RefusedBadState` does not; a marked `Close` refused `NotYours` advances nothing.
+  - A `Refuse` its own admission refuses answers admission's refusal, and that answer moves the
+    owner in the adapter's cause's place: `ErrAccess` advances it, and `BadState`, through a pseudo
+    directory's handle, advances nothing.
   - A numbered `Close` refused `Revoked`, which is outside the exempt kinds, advances its owner,
     whether the reference's lookup or the step raised it. Not met by T9.2: RFC 14 §5.3's revoked
     set keeps (reference, shard, principal) and no owner, so no owner can be found for a request
