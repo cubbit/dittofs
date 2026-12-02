@@ -348,6 +348,7 @@ var journalGauges = []gaugeSpec{
 	{"UnreclaimedEndedBytes", "unreclaimed_ended_bytes", "The unreclaimed bytes in segments that take no further append.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.UnreclaimedEndedBytes) }},
 	{"HeadroomBytes", "headroom_bytes", "The headroom's unused reservation for records without bytes, at one record's charge each: not allocated storage.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.HeadroomBytes) }},
 	{"RepackReserveBytes", "repack_reserve_bytes", "The repack reserve, as allocated now.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.RepackReserveBytes) }},
+	{"ReconcileSpares", "reconcile_spares", "Reconcile spare segments the pool holds ready: the one spare only an open's reconcile record takes.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.ReconcileSpares) }},
 	{"PinnedSegments", "pinned_segments", "Segments held by running offers.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.PinnedSegments) }},
 	{"OpenDescriptors", "open_descriptors", "Open segment descriptors.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.OpenDescriptors) }},
 	{"DescriptorLimit", "descriptor_limit", "The bound open descriptors are held under.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.DescriptorLimit) }},
@@ -499,6 +500,20 @@ var journalExcluded = map[string]exclusion{
 	// carrying either if a Stat ever asks for it.
 	"Recovery.ReconcileOwed":    {absent: true, reason: "the reconciliation a recovery owes runs in the engine's open path, not a journal Stat; the journal side owns the figure"},
 	"Recovery.UnreadableRanges": {absent: true, reason: "ranges no bounded read completed ride the open's refusal, where the journal_range_unreadable condition reads them; the journal side owns carrying them in a Stat"},
+	// decision: the counted ranges are a bounded list naming a segment each —
+	// a per-range series needs the segment label, which RFC 25 §2.8 forbids an
+	// export to carry — and damaged_segments already counts the segments
+	// holding them, each range's bounds being the reconcile record's own
+	// material, not an operator's.
+	"Recovery.Ranges": {reason: "a series per counted range needs the segment label, which the export forbids; damaged_segments counts the segments holding them"},
+	// decision: Owed is a flag of the directory, not of this open — an
+	// unsettled reconcile record on disk keeps it true across opens — so a
+	// gauge read from one open's snapshot could answer false over a directory
+	// that still owes its reconcile. The durable record itself is the answer
+	// the engine's start-time reconcile reads, and a settled directory flips
+	// nothing an export would chart. Withdrawn when a journal_unreconciled
+	// condition or a series it demands lands.
+	"Recovery.Owed": {reason: "the flag rides the reconcile record on disk, not one open's snapshot; no series a gauge of this open could serve answers it"},
 }
 
 // corruptExtentsName is the one labelled counter's series: extents dropped

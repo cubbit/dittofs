@@ -234,7 +234,7 @@ func statsSnapshot() *journal.Stats {
 		Files:       106, ExtentCount: 107, DropRanges: 108,
 		Segments: 109, Sealed: 110, Spares: 111, HeadroomSparesShort: 301,
 		UnreclaimedBytes: 112, UnreclaimedEndedBytes: 113,
-		HeadroomBytes: 114, RepackReserveBytes: 115,
+		HeadroomBytes: 114, RepackReserveBytes: 115, ReconcileSpares: 302,
 		PinnedSegments: 116, OpenDescriptors: 117, DescriptorLimit: 118,
 		DamagedSegments: 119,
 		SyncMarks:       map[uint32]journal.SyncMark{7: {Stream: 7, Through: 120, Offset: 121, Sequence: 122}},

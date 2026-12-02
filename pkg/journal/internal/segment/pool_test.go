@@ -3144,11 +3144,16 @@ func TestPoolWaitHeadroomSparesBlocksUntilTheRemakeLands(t *testing.T) {
 	seam, _, _, p := poolOf(t, segment.Targets{Content: 1, Headroom: 1, Reserve: 1, Reconcile: 1}, noMax, 0, nil)
 	p.Start()
 	defer p.Stop()
-	seamUnblocked := make(chan struct{})
-	_ = seamUnblocked
 	awaitCounters(t, "every class at its target", p, func(c segment.PoolCounters) bool {
 		return c.Spares == 1 && c.HeadroomBytes == segCap && c.RepackReserveBytes == segCap && c.ReconcileBytes == segCap
 	})
+
+	// The create hold arms before the draws that owe the remake: the pool
+	// sits at its target with its worker idle, so no create can slip past
+	// unheld between the borrows' kicks and the hold's reach — arm it after
+	// the draws and the refill can finish the whole remake first, leaving
+	// no create for the hold to catch.
+	held := seam.Hold(t, "create", "*")
 
 	// The reconcile class's own spare drains to nothing but its own take:
 	// two draws — the first the class's, the second the headroom's
@@ -3168,16 +3173,11 @@ func TestPoolWaitHeadroomSparesBlocksUntilTheRemakeLands(t *testing.T) {
 	// — the remake itself, or a spare a pass queued ahead of it — the
 	// remake cannot land while the hold stands, and a make in progress
 	// holds no spare. The wait the open rides then sits on it.
-	held := seam.Hold(t, "create", "*")
-	// The refill may have been mid-make before the hold armed; the wait
-	// guards it: park THE next unmisse—Release of any earlier pass is
-	// covered by the await below, which reads only landed spares.
 	wake := make(chan error, 1)
 	go func() { wake <- p.WaitHeadroomSpares(waitCtx(t)) }()
-	// Reach: the remake's create arrives at the hold. Contingency: an
-	// in-flight create started before the hold armed passes unheld, so
-	// wait until the create the hold caught is counted by the seam — a
-	// bounded poll on the held call's own arrival event.
+	// Reach: the remake's create arrives at the hold — the armed hold
+	// parks the first create after the borrows, and a bounded wait on the
+	// held call's own arrival event stands in for no check.
 	select {
 	case <-held.Reached():
 	case <-time.After(10 * time.Second):

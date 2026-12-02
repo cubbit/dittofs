@@ -222,26 +222,28 @@ func (w wiring) plant(t *testing.T, id uint64, b []byte) {
 	}
 }
 
-// An open that meets a record this journal cannot build, a verifying
-// reconcile record, fails Start: no retry of the open can clear it, so the
-// engine raises no journal_open_refused and arms no retry. An open the
-// journal refuses for a cause a retry can clear, a named predecessor cut
-// short, leaves Start succeeding with journal_open_refused raised and the
-// retry armed.
+// An open that meets a record this journal cannot build, a verifying stamp
+// record, fails Start: no retry of the open can clear it, so the engine
+// raises no journal_open_refused and arms no retry. The damage the open
+// once refused for, a named predecessor cut short, it now counts and opens
+// over: the whole missing end is a range that names no record, counted
+// against its reconcile record, and Start succeeds over the debt — nothing
+// of it is a refusal a retry can clear.
 func TestStartOverARecoveryRefusal(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		plant   func(t *testing.T, w wiring)
-		failed  error // what Start's error must wrap, nil when Start succeeds
-		refused bool  // journal_open_refused is raised, its open retried
+		name   string
+		plant  func(t *testing.T, w wiring)
+		failed error // what Start's error must wrap, nil when Start succeeds
 	}{
 		{
-			name: "a verifying reconcile record",
+			name: "a stamp this journal cannot build",
 			plant: func(t *testing.T, w wiring) {
 				b := raw.SegmentHeader{Identity: w.id, ID: 1}.Bytes()
 				b = append(b, raw.Record{
-					Identity: w.id, Segment: 1, Kind: 15, Seq: 100,
+					Identity: w.id, Segment: 1, Kind: 13, Seq: 100,
+					FileID:       [16]byte{7},
 					RecordOffset: uint32(len(b)),
+					Cut:          &raw.CutBody{Cut: 1},
 				}.Bytes()...)
 				w.plant(t, 1, b)
 			},
@@ -253,7 +255,6 @@ func TestStartOverARecoveryRefusal(t *testing.T) {
 				w.plant(t, 1, make([]byte, 20))
 				w.plant(t, 2, raw.SegmentHeader{Identity: w.id, ID: 2, Predecessor: 1}.Bytes())
 			},
-			refused: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,21 +282,27 @@ func TestStartOverARecoveryRefusal(t *testing.T) {
 			}
 
 			if err != nil {
-				t.Fatalf("Start = %v, want nil: a refusal a retry can clear does not stop the node", err)
+				t.Fatalf("Start = %v, want nil: the counted range is opened over, never refused", err)
 			}
 
 			t.Cleanup(func() { _ = content.Stop(context.Background(), w.table, w.e) })
 
-			found := false
-
 			for _, c := range w.e.Stats().Journals[w.dir].Conditions {
-				found = found || c.Name == "journal_open_refused"
+				if c.Name == "journal_open_refused" {
+					t.Errorf("journal_open_refused was raised over a counted range: %+v", c)
+				}
 			}
 
-			if !found {
-				t.Errorf("journal_open_refused was not raised")
+			st := w.e.Stats().Journals[w.dir].Stats
+			if st == nil {
+				t.Fatal("the journal's snapshot is nil after a Start that opened it")
 			}
-
+			if !st.Recovery.Owed {
+				t.Errorf("the counted range left the journal's Recovery.Owed false, want the reconcile owed")
+			}
+			if len(st.Recovery.Ranges) == 0 {
+				t.Errorf("the whole missing end counts no range: Recovery.Ranges is empty, want the counted range")
+			}
 		})
 	}
 }
