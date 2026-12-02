@@ -616,7 +616,6 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 		}
 	}
 	slices.SortStableFunc(events, func(a, b decoded) int { return cmp.Compare(a.h.Seq, b.h.Seq) })
-	// (the merge reads ks.Holds directly below; no secondary map is kept)
 	for _, d := range events {
 		switch d.h.Kind {
 		case format.KindHold:

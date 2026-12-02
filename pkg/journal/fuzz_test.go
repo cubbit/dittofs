@@ -976,6 +976,14 @@ var farSeeds = []string{
 	`write(share=0, file=0, off=9223372036854773694, len=2049, pattern=0xb1)
 read(share=0, file=0, off=9223372036854773694, len=2049)
 read(share=0, file=0, off=0, len=512)`,
+
+	// The reconciler's cut at the far end of the file: DropOlder takes
+	// every extent Deallocate takes, up to an end of MaxInt64.
+	`write(share=0, file=0, off=9223372036854773694, len=2049, pattern=0xb1)
+sync(share=0, file=0)
+drop_older(share=0, file=0, off=9223372036854773694, len=2049, pick=255)
+reconciled()
+read(share=0, file=0, off=9223372036854773694, len=2049)`,
 }
 
 // reservationSeeds join journalSeeds below.

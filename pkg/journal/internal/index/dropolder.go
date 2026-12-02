@@ -1,6 +1,7 @@
 package index
 
 import (
+	"math"
 	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -32,7 +33,7 @@ func (ix *Index) DropOlder(id core.FileID, e core.Extent, below core.Version) ([
 	if e.Len == 0 {
 		return nil, HeldDelta{}, nil, core.ErrZeroLength
 	}
-	if e.Off < 0 || e.Len < 0 || e.Off > (1<<62)-e.Len {
+	if e.Off < 0 || e.Len < 0 || e.Off > math.MaxInt64-e.Len {
 		return nil, HeldDelta{}, nil, core.ErrInvalidExtent
 	}
 	// Cut nothing a mark keeps, before anything else changes: every mark's

@@ -11,6 +11,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
 // The DropOlder refusal rows over the real core: the read-only refusal takes
@@ -303,6 +305,126 @@ func TestAForgetBeforeTheWalkSettlesNothing(t *testing.T) {
 	}
 }
 
+// TestAForgetBeforeTheWalkOverNamedRangesSettlesNothing pins the steps'
+// own conjunct of the settle's gate: an open owed by an earlier reconcile
+// record whose ranges are already named — no counted range, no unrecorded
+// piece — and a forget before the walk must not settle it, for no step of
+// this process has run: the walk's DropOlder has not yet dropped what the
+// debt exists to drop.
+func TestAForgetBeforeTheWalkOverNamedRangesSettlesNothing(t *testing.T) {
+	c, _, s, f := atTheLimit(t)
+	ctx := context.Background()
+	publish(t, c, f, 0, "0123456789abcdef")
+	syncFiles(t, c, f)
+	c.SetReconcileOwed(true, nil)
+	if serr := s.Close(); serr != nil {
+		t.Fatalf("Close the share before the forget: %v", serr)
+	}
+	if ferr := c.Forget(ctx, 1); ferr != nil {
+		t.Fatalf("Forget: %v", ferr)
+	}
+	if !c.ReconcileOwed() {
+		t.Fatal("the forget settled a debt whose steps never ran in this process, want it standing for the walk")
+	}
+	if rerr := c.Reconciled(ctx); rerr != nil {
+		t.Fatalf("Reconciled after the forget: %v", rerr)
+	}
+	if c.ReconcileOwed() {
+		t.Fatal("the reconcile is still owed after the walk's own settle")
+	}
+}
+
+// TestARemovalMarkerOutranksAnUnrecordedPiece pins the removal-marker leg of
+// the reconcile's first step: an unrecorded piece a later removal covers
+// whole, at a version above the piece's, needs no loss record of its own —
+// the removal's record outranks it — so the step clears it without
+// appending one, and the debt settles over the settling record alone.
+func TestARemovalMarkerOutranksAnUnrecordedPiece(t *testing.T) {
+	c, _, s, f := atTheLimit(t)
+	ctx := context.Background()
+	publish(t, c, f, 0, "0123456789abcdef")
+	syncFiles(t, c, f)
+	c.SetReconcileOwed(true, nil)
+	exhaust := func() []capacity.Draw {
+		var drawn []capacity.Draw
+		for {
+			d, err := admit(t, c, capacity.Loss)
+			if err != nil {
+				return drawn
+			}
+			drawn = append(drawn, d)
+			if len(drawn) > 1000 {
+				t.Fatal("the headroom never refused")
+			}
+		}
+	}
+	drawn := exhaust()
+	err := c.DropOlder(ctx, s, f, core.Extent{Off: 0, Len: 16}, ver(3))
+	_ = refused(t, err, core.LimitHeadroom)
+	for _, d := range drawn {
+		c.headroom.Refund(d)
+	}
+	c.reconcile.mu.Lock()
+	unrecorded := slices.Clone(c.reconcile.unrecorded)
+	c.reconcile.mu.Unlock()
+	if len(unrecorded) != 1 {
+		t.Fatalf("the refused drop left unrecorded pieces %+v, want the one", unrecorded)
+	}
+	// The removal over the piece, at a version above it.
+	if _, derr := c.Deallocate(ctx, s, f, core.Extent{Off: 0, Len: 16}); derr != nil {
+		t.Fatalf("Deallocate over the piece: %v", derr)
+	}
+	// At the limit every record draws on the headroom: the run draws for
+	// the settling record alone, never for a loss record of the piece.
+	before := c.headroom.Draws()
+	if rerr := c.Reconciled(ctx); rerr != nil {
+		t.Fatalf("Reconciled over the outranked piece: %v", rerr)
+	}
+	if got := c.headroom.Draws() - before; got != 1 {
+		t.Fatalf("Reconciled drew the headroom %d times, want 1 (the settling record): the removal's record outranks the piece, no loss record is owed", got)
+	}
+	if c.ReconcileOwed() {
+		t.Fatal("the debt stands over a piece the removal outranks, want it settled")
+	}
+}
+
+// TestThePerRangeRecordsShareOneSync pins step 2's sync: every per-range
+// reconciled record is appended before any is waited on, so the counted
+// ranges' records reach storage in one sync of their own, and the settling
+// record in one more — never one sync per range.
+func TestThePerRangeRecordsShareOneSync(t *testing.T) {
+	c, seam := newTestCore(t)
+	ctx := context.Background()
+	c.SetReconcileOwed(true, []core.NamedRange{
+		{Segment: 1, Start: 64, End: 200},
+		{Segment: 2, Start: 64, End: 200},
+		{Segment: 3, Start: 64, End: 200},
+	})
+	// The zero file's stream opens its segment on its first record; one
+	// warm-up record puts it in place before the count starts.
+	if err := c.appendReconciled(ctx, core.NamedRange{Segment: 9, Start: 64, End: 200}); err != nil {
+		t.Fatalf("the warm-up record: %v", err)
+	}
+	home, ok := c.Streams().For(core.FileID{}).OpenSegment()
+	if !ok {
+		t.Fatal("the zero file's stream holds no open segment after its first record")
+	}
+	name := format.SegmentName(home)
+	before := seam.CallsFor(kit.OpSync, name)
+	if err := c.Reconciled(ctx); err != nil {
+		t.Fatalf("Reconciled: %v", err)
+	}
+	if c.ReconcileOwed() {
+		t.Fatal("the reconcile is still owed after the settle")
+	}
+	if now, ok := c.Streams().For(core.FileID{}).OpenSegment(); !ok || now != home {
+		t.Fatalf("the records left the warm segment %d for %d: the count reads one segment only", home, now)
+	}
+	if got := seam.CallsFor(kit.OpSync, name) - before; got != 2 {
+		t.Fatalf("Reconciled synced the records' segment %d times, want 2: one for the three per-range records, one for the settling record", got)
+	}
+}
+
 // TestAPartialRefusalKeepsOnlyTheRefusedPiece pins the partial-refusal
 // branch: three unrecorded pieces against one refundable
 // draw — the first record lands, the rest are refused — and the state the
@@ -424,6 +546,47 @@ func TestACancelledStepOneLosesNoDebt(t *testing.T) {
 	}
 	if !c.ReconcileOwed() {
 		t.Fatal("the cancelled run cleared the debt, want it standing")
+	}
+}
+
+// TestACancelledDropOlderKeepsTheCutsDebt pins DropOlder's unexpected-error
+// return: a context cancelled between two pieces' loss records stops the
+// call, but the cut already happened in memory, so the piece whose record
+// the cancellation refused and every piece not reached yet join the debt —
+// a later Reconciled records them before it settles, never settling over
+// pieces no record names.
+func TestACancelledDropOlderKeepsTheCutsDebt(t *testing.T) {
+	c, _ := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	ctx := context.Background()
+	publish(t, c, f, 0, "0123456789abcdef")
+	publish(t, c, f, 4096, "0123456789abcdef")
+	last := publish(t, c, f, 8192, "0123456789abcdef")
+	syncFiles(t, c, f)
+	c.SetReconcileOwed(true, nil)
+	// Err is read once at DropOlder's entry and once per piece's record:
+	// after: 2 lands the first record and refuses the second.
+	cctx := &cancelAfterCtx{base: ctx, after: 2}
+	err := c.DropOlder(cctx, s, f, core.Extent{Off: 0, Len: 12288}, core.Version{Counter: last.Counter + 1})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("DropOlder over the cancelled context = %v, want context.Canceled", err)
+	}
+	c.reconcile.mu.Lock()
+	unrecorded := slices.Clone(c.reconcile.unrecorded)
+	c.reconcile.mu.Unlock()
+	if len(unrecorded) != 2 || unrecorded[0].Extent.Off != 4096 || unrecorded[1].Extent.Off != 8192 {
+		t.Fatalf("the cancelled cut left unrecorded pieces %+v, want the refused one at 4096 and the unreached one at 8192", unrecorded)
+	}
+	// The next Reconciled records both before it settles.
+	if rerr := c.Reconciled(ctx); rerr != nil {
+		t.Fatalf("Reconciled after the cancelled cut: %v", rerr)
+	}
+	c.reconcile.mu.Lock()
+	left := len(c.reconcile.unrecorded)
+	c.reconcile.mu.Unlock()
+	if left != 0 || c.ReconcileOwed() {
+		t.Fatalf("after the Reconciled: %d unrecorded, owed %v; want both recorded and the debt settled", left, c.ReconcileOwed())
 	}
 }
 

@@ -59,11 +59,13 @@ type FailedWindow struct {
 // file with no entry, or none of whose records are in the window, changes
 // nothing.
 //
-// A part a live hold mark covers is kept — reconcile-retained, held by no
-// read — instead of dropped: the mark, not the failed record that superseded
-// the piece, decides when it leaves (RFC 1 §3.11, §3.3). The settle's gate
-// holds over such a piece as over any reconcile-retained one, and the piece
-// never re-serves as the last synced write.
+// A part a failed record superseded that a live hold mark covers is held
+// again like any other, the last synced write a read serves (RFC 1 §3.11).
+// The mark's keeping shows in the residual drop alone: a covered piece left
+// under no newer content whose offloaded bit is unset stays retained as a
+// plain superseded piece, never reconcile-retained, so no settle gate or
+// Stats answer counts it; the mark, not the failed record, decides when it
+// leaves.
 func (ix *Index) FailWindow(id core.FileID, window []WindowRecord) (FailedWindow, HeldDelta, error) {
 	var fw FailedWindow
 	if !ix.fs.view(id, func(*file) {}) {

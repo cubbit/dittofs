@@ -22,22 +22,23 @@ import (
 // records name — and every step is idempotent over a reopen, which reads the
 // same debt from the records on disk.
 //
-// decision: the reconcile mutex is a leaf of the core's own: it guards the
-// two sets and the owed flag alone, taken after every lock the steps hold
-// has gone, and nothing the steps call learns of it. The engine calls
-// DropOlder and Reconciled from its start walk, serialised per file and per
-// journal, so the mutex orders the steps against nothing but themselves.
+// decision: the reconciling process is the debt's only word: the
+// unrecorded pieces and unnamed ranges live here alone, and a crash takes
+// them — the records on disk are what survives, and the next open re-reads
+// those into the owed state it seeds (the open's own reconcile record, the
+// per-range reconciled records, the counted ranges), while the pieces the
+// walk must re-drop are re-derived from metadata, RFC 8 §2.5's standing
+// precondition that the engine runs the metadata reconcile at every start.
+// Overturned by a durable ledger of unrecorded pieces — none is specified,
+// for the re-run is idempotent by design (RFC 1 §3.3, "drops only content
+// still older").
 type reconcileState struct {
-	// decision: the reconciling process is the debt's only word: the
-	// unrecorded pieces and unnamed ranges live here alone, and a crash
-	// takes them — the records on disk are what survives, and the next
-	// open re-reads those into the owed state it seeds (the open's own
-	// reconcile record, the per-range reconciled records, the counted
-	// ranges), while the pieces the walk must re-drop are re-derived from
-	// metadata, RFC 8 §2.5's standing precondition that the engine runs
-	// the metadata reconcile at every start. Overturned by a durable
-	// ledger of unrecorded pieces — none is specified, for the re-run is
-	// idempotent by design (RFC 1 §3.3, "drops only content still older").
+	// decision: the reconcile mutex is a leaf of the core's own: it guards
+	// the state's fields alone, taken after every lock the steps hold has
+	// gone, and nothing the steps call learns of it. The engine calls
+	// DropOlder and Reconciled from its start walk, serialised per file and
+	// per journal, so the mutex orders the steps against nothing but
+	// themselves.
 	mu sync.Mutex
 	// unrecorded holds the losses whose superseded loss record a refusal
 	// kept off the disk: the pieces the reconcile's first step owns.
@@ -158,7 +159,10 @@ func (c *Core) ReconcileCounted() bool {
 // its record, and the call answers a NoSpaceError naming the headroom. A
 // read-only journal answers ErrJournalReadOnly, which takes precedence, the
 // same state kept: nothing can be recorded until a reopen, and that reopen
-// owes the reconcile again.
+// owes the reconcile again. Any other refusal of a record — a cancellation
+// between two pieces, a stopped stream, a device error — answers as itself,
+// and the refused piece and every one not reached yet stay unrecorded the
+// same.
 //
 // The cut runs under the file's append domain, one file at a time, as the
 // engine's walk visits them; the loss records append on the file's stream
@@ -175,11 +179,8 @@ func (c *Core) DropOlder(ctx context.Context, s *Share, id core.FileID, e core.E
 	if err := c.checkTag(s, id); err != nil {
 		return err
 	}
-	if e.Len == 0 {
-		return core.ErrZeroLength
-	}
-	if e.Off < 0 || e.Len < 0 || e.Off+e.Len < 0 {
-		return core.ErrInvalidExtent
+	if err := shapeError(e); err != nil {
+		return err
 	}
 	// The index's own cut first, whatever records can follow it: the drop
 	// happens in memory even where none can (RFC 1 §3.3 — "it still drops
@@ -210,7 +211,8 @@ func (c *Core) DropOlder(ctx context.Context, s *Share, id core.FileID, e core.E
 	tag, _ := c.index.Owner(id)
 	var unrecorded []durability.Loss
 	var closed bool
-	for _, d := range drops {
+	var failed error
+	for i, d := range drops {
 		if d.Reconcile {
 			continue // the settle owns the kept piece's record
 		}
@@ -231,7 +233,22 @@ func (c *Core) DropOlder(ctx context.Context, s *Share, id core.FileID, e core.E
 				closed = true
 				continue
 			}
-			return lerr
+			// Any other refusal — a cancellation, a stopped stream, a
+			// device error — stops the records, not the cut: this piece
+			// and every one not reached yet stay owed, for the cut already
+			// stopped holding them. The reconcile's first step appends each
+			// one's record alone (RecordSuperseded), publishing nothing: a
+			// piece Lose refused before its take, or never reached, has no
+			// event on the ring, and a superseded piece's loss is the
+			// record's to name.
+			unrecorded = append(unrecorded, l)
+			for _, r := range drops[i+1:] {
+				if !r.Reconcile {
+					unrecorded = append(unrecorded, supersededLoss(id, tag, r))
+				}
+			}
+			failed = lerr
+			break
 		}
 	}
 	for _, seg := range moved {
@@ -244,6 +261,9 @@ func (c *Core) DropOlder(ctx context.Context, s *Share, id core.FileID, e core.E
 		}
 	}
 	c.noteDrops(id, drops, unrecorded)
+	if failed != nil {
+		return failed
+	}
 	if closed {
 		return core.ErrClosed
 	}
@@ -394,16 +414,21 @@ func (c *Core) Reconciled(ctx context.Context) error {
 		landed = append(landed, l)
 	}
 
-	// Step 2: the per-range reconciled records, one per counted range,
-	// served as one sync per record rather than the RFC's one sync of all:
-	// the next open reads each per-range record on its own — a range whose
-	// record survived is counted again no more with or without the settle —
-	// so the rest a crash between two of them un-counts are counted again
-	// and re-owed, the safe direction. The cost this shape carries over the
-	// single sync is one fsync per range on this call alone.
+	// Step 2: the per-range reconciled records, one per counted range, in
+	// one sync of their own (RFC 1 §3.3): every record is appended before
+	// any is waited on, so the first wait's sync covers them all and the
+	// later waits find them durable. A range is named only once its record
+	// is; a crash before the sync leaves the ranges counted again and
+	// re-owed, and the next open reads each surviving record on its own.
 	var unnamed []core.NamedRange
+	type placed struct {
+		r  core.NamedRange
+		at segment.Location
+	}
+	var appended []placed
 	for _, r := range ranges {
-		if aerr := c.appendReconciled(ctx, r); aerr != nil {
+		at, aerr := c.placeReconciled(ctx, r)
+		if aerr != nil {
 			if errors.Is(aerr, core.ErrNoSpace) || errors.Is(aerr, core.ErrClosed) {
 				unnamed = append(unnamed, r)
 				closedSteps = closedSteps || errors.Is(aerr, core.ErrClosed)
@@ -411,7 +436,18 @@ func (c *Core) Reconciled(ctx context.Context) error {
 			}
 			return aerr
 		}
-		named = append(named, r)
+		appended = append(appended, placed{r, at})
+	}
+	for _, p := range appended {
+		if werr := c.dur.WaitDurable(p.at); werr != nil {
+			if errors.Is(werr, core.ErrClosed) {
+				unnamed = append(unnamed, p.r)
+				closedSteps = true
+				continue
+			}
+			return werr
+		}
+		named = append(named, p.r)
 	}
 
 	if len(refused) > 0 || len(unnamed) > 0 {
@@ -580,17 +616,28 @@ func (c *Core) reconcileHeld() bool {
 // never droppable today (reclaim's own ponytail), so the bytes stay held
 // until the narrower rules land with the calls that release them.
 func (c *Core) appendReconciled(ctx context.Context, r core.NamedRange) error {
-	if err := ctx.Err(); err != nil {
+	at, err := c.placeReconciled(ctx, r)
+	if err != nil {
 		return err
+	}
+	return c.dur.WaitDurable(at)
+}
+
+// placeReconciled is appendReconciled without the wait: the record appended
+// and registered, its location answered for the caller to wait on, so
+// several records can share one sync.
+func (c *Core) placeReconciled(ctx context.Context, r core.NamedRange) (segment.Location, error) {
+	if err := ctx.Err(); err != nil {
+		return segment.Location{}, err
 	}
 	draw, err := c.headroom.Admit(capacity.Reconciled)
 	if err != nil {
-		return err
+		return segment.Location{}, err
 	}
 	seq, err := c.counters.NextSeq()
 	if err != nil {
 		c.headroom.Refund(draw)
-		return err
+		return segment.Location{}, err
 	}
 	h := format.RecordHeader{
 		Kind: format.KindReconciled,
@@ -606,7 +653,7 @@ func (c *Core) appendReconciled(ctx context.Context, r core.NamedRange) error {
 	place, err := c.streams.For(core.FileID{}).Append(h, body)
 	if err != nil {
 		c.headroom.Refund(draw)
-		return err
+		return segment.Location{}, err
 	}
 	c.headroom.Drawn(draw, place.Loc.Segment)
 	c.liveness.Register(reclaim.Rec{
@@ -616,7 +663,7 @@ func (c *Core) appendReconciled(ctx context.Context, r core.NamedRange) error {
 		Seq:  seq,
 		Loc:  place.Loc,
 	})
-	return c.dur.WaitDurable(place.Loc)
+	return place.Loc, nil
 }
 
 // settleAfterEnding runs the settle a piece-ending event released — the one
@@ -650,17 +697,23 @@ func (c *Core) settleAfterEnding(ctx context.Context) error {
 	return c.settle(ctx)
 }
 
-// pieceOutranked answers whether a durable record has since outranked the
-// unrecorded piece l: its tag's forget record, or a removal marker strictly
-// above the piece's version covering its extent whole (RFC 1 §3.3).
+// pieceOutranked answers whether the unrecorded piece l needs no loss record
+// any more: no record of its file is left on disk to rebuild it from (its
+// tag's forget, or the reclamation of every segment holding one), or a
+// removal marker strictly above the piece's version covers its extent whole
+// (RFC 1 §3.3).
 func (c *Core) pieceOutranked(l durability.Loss) bool {
-	tag, owned := c.index.Owner(l.File)
-	if !owned {
-		// The file's entry is gone — the forget of its tag dropped it — so
-		// the forget record, durable before the forget returned, outranks
-		// every piece the tag ever held.
+	// decision: a file with no entry needs no loss record. The index drops
+	// an entry only once it holds no content, no marker and no retained
+	// piece, and no segment holds a record of the file any more — a
+	// segment leaves the entry only through a durable forget's ranges or a
+	// durable unlink or recycle of the segment. So an entry is gone exactly
+	// when none of the file's records is left on disk to rebuild the piece
+	// from, whether a forget did it or reclamation did. Withdraw this if an
+	// entry can ever leave while a segment holding one of its records is
+	// still on disk.
+	if _, owned := c.index.Owner(l.File); !owned {
 		return true
 	}
-	_ = tag
 	return c.index.OutranksMarker(l.File, l.Extent, l.Version)
 }
