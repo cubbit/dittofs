@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -479,6 +480,89 @@ func TestCreateLeavesASizeUnset(t *testing.T) {
 		_, f, err := rn.Mem.Lookup(t.Context(), rn.Mem.Admin(), dir, []byte(c.name))
 		if err != nil || f.Size == 10 || f.Mode&0o7777 != c.mode {
 			t.Errorf("%s holds size %d, mode %o, %v; want no size of 10 and mode %o", c.name, f.Size, f.Mode, err, c.mode)
+		}
+	}
+}
+
+// readsPerOp is how many service calls of each kind that change nothing
+// callsOf counts: one more than any operation here is due.
+const readsPerOp = 3
+
+// callsOf runs the member code over args with r as core runs it, outside the
+// harness, so a fault left armed is not its failure, and answers the
+// mutating calls it made, from the record, how many of each call that changes
+// nothing it made, from faults, and the handler's error: a hold released
+// before its call fires as the call passes through, and Disarm answers those
+// no call reached.
+func callsOf(t *testing.T, rn *adaptertest.Runner, members *core.OpTable, code uint32, r *core.Request, args []byte) ([]vfs.Op, map[vfs.Op]int, error) {
+	t.Helper()
+	var reads []vfs.Op
+	for op := vfs.Op(1); op <= vfs.OpFind; op++ {
+		if !vfs.Mutates(op) {
+			reads = append(reads, op)
+		}
+	}
+	rn.Rec.Reset()
+	for _, op := range reads {
+		for range readsPerOp {
+			rn.Faults.Hold(op).Release()
+		}
+	}
+	inv, _, err := members.Ops[code].Decode(args, r.Version)
+	if err != nil {
+		t.Fatalf("member %d does not decode: %v", code, err)
+	}
+	if err = inv.Resolve(r); err == nil {
+		err = inv.Call(t.Context(), r)
+	}
+	made := map[vfs.Op]int{}
+	for _, op := range reads {
+		made[op] = readsPerOp
+	}
+	for _, op := range rn.Faults.Disarm() {
+		made[op]--
+	}
+	for op, n := range made {
+		if n == 0 {
+			delete(made, op)
+		}
+	}
+	return rn.Rec.Ops(), made, err
+}
+
+// Each name operation makes its one call and no other, reads included: CREATE
+// one Create, LINK one Link, REMOVE one Unlink, RENAME one Rename, each
+// change_info4 read from the WCC that call answers, and READLINK one GetAttr
+// (RFC 21 Appendix D, sections 9.2 and 11.3; RFC 20 section 4.3).
+func TestEachNameOperationMakesOneCall(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	root := rn.Mem.Store.Root
+	f := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	link := newFile(t, rn, "l", vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte("target")})
+	newFile(t, rn, "gone", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	newFile(t, rn, "old", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	for _, c := range []struct {
+		name       string
+		code       uint32
+		cur, saved vfs.Handle
+		args       []byte
+		mutating   []vfs.Op
+		reads      map[vfs.Op]int
+	}{
+		{"CREATE", codeCreate, root, nil, createOf(typeDir, nil, "d", nil), []vfs.Op{vfs.OpCreate}, map[vfs.Op]int{}},
+		{"LINK", codeLink, root, f, opaque([]byte("hard")), []vfs.Op{vfs.OpLink}, map[vfs.Op]int{}},
+		{"REMOVE", codeRemove, root, nil, opaque([]byte("gone")), []vfs.Op{vfs.OpUnlink}, map[vfs.Op]int{}},
+		{"RENAME", codeRename, root, root, append(opaque([]byte("old")), opaque([]byte("new"))...), []vfs.Op{vfs.OpRename}, map[vfs.Op]int{}},
+		{"READLINK", codeReadLink, link, nil, nil, []vfs.Op{}, map[vfs.Op]int{vfs.OpGetAttr: 1}},
+	} {
+		cp := newCompound(t, rn, rn.Mem.Admin(), 1)
+		cp.state().Cur.FH, cp.state().Saved.FH = c.cur, c.saved
+		mutating, reads, err := callsOf(t, rn, cp.members, c.code, cp.r, c.args)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if !slices.Equal(mutating, c.mutating) || !maps.Equal(reads, c.reads) {
+			t.Errorf("%s made %v and read %v, want %v and reads %v", c.name, mutating, reads, c.mutating, c.reads)
 		}
 	}
 }
