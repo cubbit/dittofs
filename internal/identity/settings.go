@@ -222,8 +222,8 @@ func settingString(tx entity.ControlPlaneTx, key string) (string, bool, error) {
 // Validate refuses a range whose low end is above its high end, a negative
 // stale grace, a NetBIOS name that is empty, longer than 15 bytes or holds a
 // byte outside [A-Z0-9-], and an NFSv4 domain validNFS4Domain refuses, each
-// error naming the field, since the settings check prints it after the
-// section's own name.
+// error opening with the field's name and a colon, by which the settings
+// check names the field's own key in its refusal.
 func (s Settings) Validate() error {
 	if s.IDRange.Lo > s.IDRange.Hi {
 		return fmt.Errorf("id_range: low end %d above high end %d", s.IDRange.Lo, s.IDRange.Hi)

@@ -287,12 +287,12 @@ func TestApplyKeepsRangeBelowMarks(t *testing.T) {
 }
 
 // A value the section's Validate refuses reads as one line naming the
-// section once, then the field.
+// field's own key, then the rule.
 func TestCheckValidateLineNamesField(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	st := newStore(t)
 	err := putSetting(st.ControlPlane(), entity.RoleAdmin, "identity.id_range", idRange(6, 5))
-	want := "setting (installation): identity: id_range: low end 6 above high end 5"
+	want := "setting (installation): identity.id_range: low end 6 above high end 5"
 	if err == nil || err.Error() != want {
 		t.Errorf("put of identity.id_range lo 6, hi 5 = %v, want %q", err, want)
 	}

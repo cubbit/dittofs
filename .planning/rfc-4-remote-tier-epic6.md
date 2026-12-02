@@ -649,9 +649,10 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   counts.
 - **Acceptance criteria:** with the empty chain, the allocations of an `Attempt` and of a
   whole-block `Get` per chunk do not grow with the chunk count (64 against 1,024 chunks); the
-  bytes an `Attempt` allocates do not grow with the block (1 MiB against 8 MiB), and the bytes a
-  `Get` allocates beyond the chunks it yields do not either, since a caller may keep a yielded
-  chunk (R8).
+  bytes an `Attempt` allocates do not grow with the block (1 MiB against 8 MiB), and the total
+  bytes a `Get` allocates do not either. The gate counts the total, not the bytes beyond the
+  chunks it yields: a yielded chunk is borrowed until the next iteration and `Get` reuses one
+  buffer, so subtracting them would pass a `Get` that gathers every body into one buffer (R8).
 - **Tests:** these gates; the bytes gate fails once when the put is broken to copy every body
   into one buffer (catches a count-only gate that a single large allocation passes).
 - **Rules:** rule 4 is this subtask.

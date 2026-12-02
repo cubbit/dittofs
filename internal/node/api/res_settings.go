@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/cubbit/dittofs/internal/node/api/auth"
@@ -43,14 +44,29 @@ type componentError struct {
 func (e *componentError) Error() string { return e.field + ": " + e.err.Error() }
 func (e *componentError) Unwrap() error { return e.err }
 
-// refusedKey is key refused by the settings table with err, naming the rule
-// it broke when err is the table's refusal of a value.
-func refusedKey(key string, err error) error {
+// refusedKey is the write of key refused by the settings table with err,
+// naming the rule it broke when err is the table's refusal of a value. Its
+// field is the key the refusal itself names, the first of several: the write
+// of one key judges its whole section, so the key at fault may be another,
+// a required key the record omits or the member a section's rule refused.
+// A refusal naming only the section key sits under stays under key, the one
+// change the write made, unless whole says the write is one of a record's,
+// where key is only the first judged. An error naming no key is answered
+// under key.
+func refusedKey(key string, err error, whole bool) error {
 	rule := settings.Rule(err)
 	detail := "refused by the settings table"
 	if rule != "" {
 		detail += ": " + rule
 	}
+
+	for _, named := range settings.Refusals(err) {
+		if whole || !strings.HasPrefix(key, named+".") {
+			key = named
+		}
+		break // the first refusal names the field
+	}
+
 	return &componentError{field: key, rule: rule, detail: detail, err: err}
 }
 
@@ -62,16 +78,17 @@ var errNoTable = &refusal{
 }
 
 // checkSetting judges the write w builds for the caller ctx carries through
-// the table d holds, inside tx, a refusal naming key. w runs only once a
-// table is handed in; without one the write is refused, so no setting is
+// the table d holds, inside tx, a refusal naming the key the table refused,
+// or key when it names none; whole is true for a write judged as one of a
+// record's. w runs only once a table is handed in; without one the write is refused, so no setting is
 // written by a table no component declared.
-func checkSetting(ctx context.Context, d Deps, tx entity.ControlPlaneTx, key string, w func() settings.Write) error {
+func checkSetting(ctx context.Context, d Deps, tx entity.ControlPlaneTx, key string, whole bool, w func() settings.Write) error {
 	if d.Settings == nil {
 		return errNoTable
 	}
 	c, _ := auth.CallerFrom(ctx)
 	if err := d.Settings.Check(tx, c.Role, w(), contentIn(tx)); err != nil {
-		return refusedKey(key, err)
+		return refusedKey(key, err, whole)
 	}
 	return nil
 }
@@ -84,8 +101,17 @@ func checkSetting(ctx context.Context, d Deps, tx entity.ControlPlaneTx, key str
 // tracked, and a namespace never reads empty: once its last share is
 // removed it still holds blocks until GC drains them, and a Target or
 // chunking key changed then makes that content unreachable, which RFC 13
-// §5.1 refuses. A share's scope, and every other kind, holds no content a
-// read can name, so instead of answering "no content" they answer an error.
+// §5.1 refuses.
+//
+// decision: a share's scope answers that it holds content too, since the
+// transaction reads no share's files and a bound setting never fails open:
+// the change is refused as a bound setting's, 409 bound_setting naming its
+// key, on an empty share as on a full one, wider than the rule it guards. No
+// section the node declares holds a share-scope bound key. Withdrawn once
+// the store records a share's content where the write's transaction reads
+// it, so an empty share's bound key can change. Every other kind holds no
+// content a read can name and no bound key, so it answers an error.
+//
 // Two windows stay open until the store records a scope's content, read in
 // the write's transaction as RFC 13's HoldsContent describes. A namespace's
 // bound settings stay refused for its whole life, wider than the rule it
@@ -97,14 +123,13 @@ func checkSetting(ctx context.Context, d Deps, tx entity.ControlPlaneTx, key str
 // than its location ones, since the base refuses a location change with or
 // without content, and it closes with the same change, the record kept
 // under its drain mark so that the name read stays true until the drain
-// ends. Withdrawn when the drain is readable in the transaction or a
-// share-scope bound setting is declared.
+// ends. Withdrawn when the drain is readable in the transaction.
 func contentIn(tx entity.ControlPlaneTx) settings.HoldsContent {
 	return func(scope entity.SettingScope) (bool, error) {
 		switch scope.Kind {
 		case entity.ScopeRemote:
 			return tx.StoreNamed(scope.ID)
-		case entity.ScopeNamespace:
+		case entity.ScopeNamespace, entity.ScopeShare:
 			return true, nil
 		default:
 			return false, fmt.Errorf(
@@ -131,7 +156,7 @@ func putSettings(ctx context.Context, d Deps, tx entity.ControlPlaneTx, scope en
 // putSetting writes s under expect, judged by the settings table first, and
 // returns its new generation.
 func putSetting(ctx context.Context, d Deps, tx entity.ControlPlaneTx, s entity.Setting, expect uint64) (uint64, error) {
-	if err := checkSetting(ctx, d, tx, s.Key, func() settings.Write { return settings.Put(s) }); err != nil {
+	if err := checkSetting(ctx, d, tx, s.Key, false, func() settings.Write { return settings.Put(s) }); err != nil {
 		return 0, err
 	}
 	return tx.PutSetting(s, expect)
@@ -146,7 +171,8 @@ func putSetting(ctx context.Context, d Deps, tx entity.ControlPlaneTx, s entity.
 // decision: a create is judged as one record, not key by key: RFC 13 §4.2
 // refuses the record that omits a required setting, so one that sends a
 // required key and leaves another out is refused whichever key its write
-// would be judged by, and a refusal names the first key judged. The rows are
+// would be judged by, and a refusal names the key the table refused, never
+// the key whose write happened to be judged first. The rows are
 // written first, and every judged write sees its own row, so the gates that
 // compare a value against the one stored read the record as it would be
 // committed. A refused create commits nothing, since it all runs in the
@@ -167,7 +193,7 @@ func createSettings(
 
 	for _, k := range slices.Sorted(maps.Keys(values)) {
 		s := entity.Setting{Scope: scope, Key: k, Value: values[k]}
-		if err := checkSetting(ctx, d, tx, k, func() settings.Write {
+		if err := checkSetting(ctx, d, tx, k, true, func() settings.Write {
 			return settings.Put(s)
 		}); err != nil {
 			return err
@@ -183,7 +209,7 @@ func createSettings(
 			continue
 		}
 
-		if err := checkSetting(ctx, d, tx, k, func() settings.Write {
+		if err := checkSetting(ctx, d, tx, k, true, func() settings.Write {
 			return settings.Delete(scope, k)
 		}); err != nil {
 			return err
@@ -201,7 +227,7 @@ func createSettings(
 // takes no transaction; delete them in this one once it does, as the API's
 // other secret deletes will.
 func deleteSetting(ctx context.Context, d Deps, tx entity.ControlPlaneTx, scope entity.SettingScope, key string, expect uint64) error {
-	if err := checkSetting(ctx, d, tx, key, func() settings.Write { return settings.Delete(scope, key) }); err != nil {
+	if err := checkSetting(ctx, d, tx, key, false, func() settings.Write { return settings.Delete(scope, key) }); err != nil {
 		return err
 	}
 	return tx.DeleteSetting(scope, key, expect)
