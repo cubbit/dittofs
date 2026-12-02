@@ -181,6 +181,13 @@ type kindResults struct {
 	// whether this open appends another.
 	Reconciles []format.RecordHeader
 
+	// ReconcileRecs holds one reclaim.Rec per attached reconcile record no
+	// settling record follows, per copy at the placement its own slot
+	// spells: the registration the liveness reads, so no retirement
+	// unlinks a segment whose unsettled reconcile record still owes its
+	// debt — repack carries it forward like any live record.
+	ReconcileRecs []reclaim.Rec
+
 	// Owed says the metadata reconcile is owed: a reconcile record on
 	// disk no settling reconciled record naming no range follows. It
 	// stands until it settles, whatever later opens find; the figures the
@@ -460,6 +467,15 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 			}
 			if !slices.ContainsFunc(ks.Reconciles, func(r format.RecordHeader) bool { return r.Seq == d.h.Seq }) {
 				ks.Reconciles = append(ks.Reconciles, d.h)
+			}
+			if !slices.ContainsFunc(ks.ReconcileRecs, func(r reclaim.Rec) bool { return r.Seq == d.h.Seq && r.Seg == d.h.Segment }) {
+				ks.ReconcileRecs = append(ks.ReconcileRecs, reclaim.Rec{
+					Kind: format.KindReconcile,
+					Seg:  d.h.Segment,
+					Pair: index.Numbers{Seq: d.h.Seq},
+					Seq:  d.h.Seq,
+					Loc:  segment.Location{Segment: d.h.Segment, Off: d.h.Offset, Len: d.h.Size()},
+				})
 			}
 			ks.Owed = true
 		case format.KindReconciled:

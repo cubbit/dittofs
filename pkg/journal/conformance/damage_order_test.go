@@ -147,12 +147,14 @@ func TestDamage_OpenUnlinksAfterItsCopiesAreDurable(t *testing.T) {
 }
 
 // TestDamage_RefusedOpenNamesAndServesNothing checks, for each class of open
-// the journal refuses over a directory as it stands, that the refusal names
-// what it refused, serves no journal and writes nothing to the directory: a
-// lost synced tail, a range that names no record, and a read that no bounded attempt completes. Each leg asserts
-// the class through the error's identity. The unreadable read also asserts the
-// typed ranges; the other two refusals carry no typed value, so those legs
-// match the whole phrase naming the segment and the range or mark.
+// the journal refuses or counts over a directory as it stands, that the answer
+// names what it found and serves no journal past what the rule allows: a lost
+// synced tail and a read that no bounded attempt completes refuse — naming the
+// segment and the range or mark, serving nothing, writing nothing — and a
+// range that names no record is counted: the open names it in
+// Stats.Recovery, raises the loss generation and owes its reconcile, for the
+// refusal of 7a is withdrawn wherever the reconcile's own record carries the
+// debt.
 func TestDamage_RefusedOpenNamesAndServesNothing(t *testing.T) {
 	nothingServed := func(t *testing.T, f *journaltest.Fixture, writes int) {
 		t.Helper()
@@ -212,26 +214,33 @@ func TestDamage_RefusedOpenNamesAndServesNothing(t *testing.T) {
 		writeSynced(t, f, 0, 0, size, 64<<10)
 		loc := entryAt(t, f, a.id, 0).Location
 		name := segmentName(loc.Segment)
+		gen := f.J.Stats().LossGeneration
 		f.Shutdown()
 		// A sealed segment scanned for want of a readable trailer, whose only
-		// record's header does not verify: the range names no record.
-		// The refused range is the one record: its header, the 8-byte write
-		// time and the payload, from where the scan starts.
+		// record's header does not verify: the range names no record. The
+		// open counts it rather than refusing: the segment is reported
+		// damaged, the range is named in Stats.Recovery, the reconcile is
+		// owed, and the journal opens — the counted bytes are gone, and no
+		// refusal can serve them back.
 		end := loc.Offset + raw.RecordHeaderSize + 8 + size
 		flipBit(t, f, name, loc.Offset+92, 0)
 		flipBit(t, f, name, int64(len(durable(t, f, name)))-raw.TrailerSize, 0)
-		writes := changingCalls(f)
 		err := f.TryReopen()
 		stub(t, "Open", err)
-		if !errors.Is(err, journal.ErrOpenRefused) {
-			t.Fatalf("the open over a range that names no record returned %v, want ErrOpenRefused", err)
+		if err != nil {
+			t.Fatalf("the open over a range that names no record returned %v, want the range counted and the journal opened", err)
 		}
 
-		if want := fmt.Sprintf("segment %d: a refused range at [%d,%d) that names no record", loc.Segment, loc.Offset, end); !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refusal is %q, want it to contain %q", err, want)
+		st := f.J.Stats()
+		if !slices.Contains(st.Recovery.Ranges, journal.NamedRange{Segment: loc.Segment, Start: loc.Offset, End: end}) {
+			t.Fatalf("Stats.Recovery.Ranges = %+v, want the refused range of segment %d counted", st.Recovery.Ranges, loc.Segment)
 		}
-
-		nothingServed(t, f, writes)
+		if !st.Recovery.Owed {
+			t.Fatalf("Stats.Recovery.Owed is false over a counted range, want the reconcile owed")
+		}
+		if st.LossGeneration == gen {
+			t.Fatalf("LossGeneration = %d over a counted range, want the raise of its count", st.LossGeneration)
+		}
 	})
 
 	t.Run("read_that_fails", func(t *testing.T) {

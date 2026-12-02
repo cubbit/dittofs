@@ -98,16 +98,9 @@ func AppendReconcile(ctx context.Context, st *State, ra ReconcileAppend) error {
 		return err
 	}
 
-	// The row the taken spare needs: AdoptSpare answers the cap a spare is
-	// accounted at, and the take moves it to the active row the seal writer
-	// holds — a spare drawn from the pool entered the ledger at its own
-	// take, so a disagreement here is the double-take no rule allows.
-	if err := ra.Set.AdoptSpare(id); err != nil {
-		return err
-	}
-	if err := ra.Set.Take(id); err != nil {
-		return err
-	}
+	// The spare is taken into the set already — the pool's own Take
+	// entered the row the seal writer holds — so the append writes over a
+	// segment the ledger answers Active; nothing here adopts it twice.
 
 	// The record: the journal's own debt, naming no file, no share and no
 	// extent, in a segment whose header names no stream and no predecessor,
@@ -160,6 +153,10 @@ func AppendReconcile(ctx context.Context, st *State, ra ReconcileAppend) error {
 			Loc:  segment.Location{Segment: id, Off: format.SegmentHeaderSize, Len: h.Size()},
 		})
 	}
+	// The record this open appended keeps the reconcile owed until it
+	// settles: the figures the opened journal serves read the state, which
+	// the append reaches after the recovery's own pass folded it.
+	st.Kinds.Owed = true
 	return nil
 }
 

@@ -506,14 +506,16 @@ rfc1 / 9.4 / C / "`Share` twice on one tag":
   owner: epic 8
   reason: 'Share of an open tag is built (T8.3); the row''s Fill waits for T8.7, and the fixture for epic 7''s Init and Open'
 rfc28 / 4.2 / C / "a range that names no record":
+  tests: [TestRFC28Reconcile_ARangeThatNamesNoRecord, TestRFC28C_TruncatedSealedSegment, TestRFC28C_ScanResynchronises]
   owner: epic 7
-  reason: 'the metadata reconcile, DropOlder and Reconciled are not built yet'
+  reason: 'the open half is built: the open counts the range, raises the generation, names it in Stats.Recovery and appends its reconcile record (T7.17). What remains is the per-range reconciled records and the settle of T7.18, whose absence lets a reopen count the same range again, and the withdrawal of the marks refusal of T7.19.'
 rfc28 / 4.2 / C / "the reconcile stays owed":
+  tests: [TestRFC28Reconcile_TheReconcileStaysOwed]
   owner: epic 7
-  reason: 'the metadata reconcile, DropOlder and Reconciled are not built yet'
+  reason: 'the record half is built: the open appends its reconcile record into the reconcile spare, sealed early with its marker alone, and one record serves every reopen until the settle (T7.17). What remains is the crash-at-every-step sweep against the settle and the per-range records of T7.18, and the marks'' recording side of T7.19.'
 rfc28 / 4.2 / C / "a recovery seal holds no catalog of a range":
   owner: epic 7
-  reason: 'the metadata reconcile, DropOlder and Reconciled are not built yet'
+  reason: 'the footerless recovery seal is built: a segment whose scan found a counted range seals with its marker and no footer, so a later open scans it and finds the range again (T7.17). The row''s crash-at-every-step sweep and the footer-backfill rows remain, owned by the settle of T7.18.'
 rfc28 / 4.2 / C / "a mark proves only up to `Through`":
   tests: [TestRFC1A_SyncMarksNameTheRecordsTheyProve, TestRFC28C_AMarkProvesOnlyUpToThrough, TestRFC1A_StatsSyncMarksCoverWhatSyncReturned, TestModel_RecordedMarksReachTheOpen]
   owner: epic 7

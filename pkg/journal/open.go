@@ -484,6 +484,12 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		if err != nil {
 			return nil, err
 		}
+		// The reconcile append runs inside the continuation above, after
+		// the recovery's own pass folded the state: an open whose counted
+		// range appended its record owes the reconcile that record keeps,
+		// so the figures are read again past the append — the record's
+		// debt is the journal's own from this open on.
+		found.reporting = st.Reporting()
 		if cfg.SparesReady != nil {
 			cfg.SparesReady(c)
 		}

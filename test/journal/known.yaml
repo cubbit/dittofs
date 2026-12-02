@@ -416,14 +416,6 @@
   issue: '#3596'
   message: 'the failed write''s zero slot was reported as damage or a torn tail'
 
-- test: TestRFC28C_TruncatedSealedSegment
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the segment is cut; the reopen is then refused at recovery: the named predecessor''s missing end is a range that names no record, which recovery refuses rather than counting. Needs recovery that counts a range naming no record as a loss and opens over it.'
-  issue: '#3596'
-  message: 'a named predecessor''s missing end at [525168,525364) that names no record'
-
 - test: TestRFC28C_BitsSurviveRestart
   status: fail
   fix: planned
@@ -472,21 +464,13 @@
   issue: '#5227'
   message: 'recovery read 0 segments by catalog, want 1'
 
-- test: TestRFC28C_ScanResynchronises
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the open refuses over the bad record the scan should have stepped past: a refused range that names no record. Needs recovery by scan that resynchronises past a bad record instead of refusing the open over what the catalog cannot name.'
-  issue: '#3596'
-  message: 'that names no record'
-
 - test: TestRFC28C_SealMarkerCopiedIntoAPayload
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the seal marker is copied into a payload; the crash''s reopen is then refused at recovery: a refused range that names no record, which recovery refuses rather than counting. Needs recovery that counts a range naming no record as a loss and opens over it.'
+  reason: 'The open now counts the refused range and proceeds (the T7.17 half of this row is green); the row''s remaining half fails on the planted marker itself: the copy verifies as a seal marker at the offset it names, because the row plants it exactly where a marker would verify, and the scan stops there — the record past the payload never attaches. The record-layout row wants a scan never to stop at a marker inside a payload; the walk''s rule takes any verifying marker, whatever bytes cover it. Needs a scan ruled on the marker a payload covers, a format-owner question that outlives this epic.'
   issue: '#3596'
-  message: 'a refused range at [65688,65792) that names no record'
+  message: 'after a scan through the copied marker'
 
 - test: TestRFC28C_SpareIsWholeOrAbsent/create
   status: fail

@@ -350,7 +350,7 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				// that verified are the gone ones the successor's seal
 				// once covered, and no header inside the truncation can
 				// bound what they held.
-				if start < sc.Size || !rangeOf(out.Ranges, id) {
+				if start < sc.Size || !rangeIn(out.Ranges, id) {
 					countRange(&out, counted, id, start, sc.Size)
 				}
 			}

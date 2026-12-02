@@ -113,11 +113,11 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 		noFooter := rangeIn(st.Tails.Ranges, fate.ID)
 		entries, marker := []format.CatalogEntry(nil), cut
 		if noFooter {
-			// The footerless marker takes the start of the range the cut
-			// would cross: with no entries, the marker must land where a
-			// record slot begins — the range's own start — rather than
-			// inside the run it names.
-			marker = firstRangeBelow(st.Tails.Ranges, fate.ID, cut)
+			// The footerless marker takes the fate's own cut — the floor
+			// the classing, the marks raise and the proof already drew —
+			// for the range's bytes stay below it on disk until the
+			// segment's retirement takes them: no entry ever names them,
+			// so the tiling a footer's marker needs checks nothing here.
 		} else if fate.Kind == fateTornTail {
 			var aerr error
 			entries, marker, aerr = sealAnswers(rd, expect, fate.ID, sc, cut)
@@ -141,7 +141,9 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 			ref.Release()
 			switch {
 			case serr == nil:
-				st.Tails.TornTails++
+				// No torn-tails count for a footerless recovery seal: the
+				// counter names the crash's cuts, and this seal answers
+				// damage the open counted, not a tail it cut in doubt.
 				continue
 			case isContextErr(serr):
 				return serr
@@ -560,27 +562,4 @@ func planOpenLosses(st State, named, unsynced func(seq core.Seq, ext core.Extent
 // rangeIn answers whether the open counted any range of segment id.
 func rangeIn(ranges []core.NamedRange, id core.SegmentID) bool {
 	return slices.ContainsFunc(ranges, func(r core.NamedRange) bool { return r.Segment == id })
-}
-
-// rangeOf answers whether the answer holds any counted range of segment id.
-func rangeOf(ranges []core.NamedRange, id core.SegmentID) bool {
-	return slices.ContainsFunc(ranges, func(r core.NamedRange) bool { return r.Segment == id })
-}
-
-// firstRangeBelow answers the highest boundary at or below off that a
-// counted range of segment id starts at or covers: the marker of a
-// footerless seal takes the start of the range the cut would otherwise
-// cross, for a footerless seal has no entry to hold the tiling the full
-// seal's marker needs. A range fully past the cut answers the cut itself.
-func firstRangeBelow(ranges []core.NamedRange, id core.SegmentID, off int64) int64 {
-	// The widest range boundary at or below the cut.
-	for _, r := range ranges {
-		if r.Segment != id {
-			continue
-		}
-		if r.Start > 0 && r.Start < off {
-			return r.Start
-		}
-	}
-	return off
 }
