@@ -98,12 +98,12 @@ type UnindexedRecord struct {
 // retained halves too.
 //
 // decision: a descriptor the cache refuses answers ErrNoDescriptor, and
-// the pass meets it one of four ways: the walk's whole segment fails the
-// pass; a candidate's report-time read fails the pass; the fold's open of
-// the segment fails the pass; and a body read of a fold aside withholds
-// the Unindexed half instead of failing anything — the fold's frame view
-// returns the refusal, and the fold that could not read an aside also
-// could not read its cancellation. All four are one rule: no budget
+// the pass fails on it as itself wherever it is met: the walk's whole
+// segment fails the pass; a candidate's report-time read fails the pass;
+// the fold's open of the segment fails the pass; and a fold aside's or
+// clone target's body read fails the pass like the fold's open — the
+// hold sites pass the refusal up, never holding it, and nothing the fold
+// reads turns it into a withheld half. All four are one rule: no budget
 // refusal turns into a verdict, and none is collected as a device range.
 // Overturned by a ruling that an operator pass waits on the budget
 // instead of failing, if a run on a loaded box ever shows it starved.
@@ -151,14 +151,18 @@ func (c *Core) Verify(ctx context.Context) (VerifyReport, error) {
 	// forget, not the journal, is why the index answers thin.
 	epoch := c.forgetEpoch.Load()
 	rows := c.set.Snapshot()
-	// The rows themselves, re-read after the comparison the same way: a
-	// retirement under the pass moves a segment out of the set while the
-	// records it carried — the loss and forget records a repack's carry
-	// reaches before its old home retires — land in a segment the fold's
-	// own listing predates, dropping the cancellation the fold would read
-	// and reporting records the journal rightly lacks. A set that moved
-	// under the pass holds the comparison back the same way a moved epoch
-	// does.
+	// The rows, re-read after the comparison the same way the epoch is: a
+	// segment whose row joined the set after the listing is the shape
+	// this catches — its records arrived while the pass walked, so the
+	// listing that fed the fold never named them, and a carry that landed
+	// there dropped the cancellation it carried from the fold's answer.
+	// A retirement moves its row out only after its unlink, which lags
+	// the fold's own gone answer — the row's disappearance is the same
+	// movement read from the other end. The pass withdraws the half
+	// whenever the rows moved, whatever moved them — a roll and a seal
+	// among them — because each is a record the listing never named; the
+	// over-withhold it makes on a busy journal is the gate's accepted
+	// cost, the half visible by design (UnindexedWithheld).
 	setMoved := func() bool {
 		after := c.set.Snapshot()
 		return !slices.EqualFunc(rows, after, func(a, b segment.Row) bool { return a.ID == b.ID && a.State == b.State })

@@ -2,7 +2,9 @@ package datapath
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -15,11 +17,13 @@ import (
 // serializes Verify with it — a pass whose comparison reads that window
 // would report the forgotten tag's records as unindexed, by a journal
 // doing exactly what it was told. The epoch moves before the drop, so a
-// comparison that straddles it withholds the half. The row parks the
-// pass's own walk on its first segment read, lets the forget run through
-// its drop while the pass waits, then lets the pass go: its comparison
-// reads the live index a forget emptied while its fold holds what the
-// segments say, and the epoch it re-reads names the race.
+// comparison that straddles it withholds the half. The row's sequencing
+// pins the bump's place: the pass starts first and parks on its walk's
+// first read with its first epoch read made; the forget starts only then
+// and parks inside its window; the pass goes and draws its comparison
+// while the forget sits there — so a bump placed after the drop loop, or
+// after the figure release, falls outside the pass's two reads and the
+// row fails, wherever in Forget the bump was written.
 func TestVerifyWithholdsTheUnindexedWhenAForgetRaces(t *testing.T) {
 	c, seam := newTestCore(t)
 	ctx := context.Background()
@@ -38,6 +42,25 @@ func TestVerifyWithholdsTheUnindexedWhenAForgetRaces(t *testing.T) {
 	// the charge its records hold in the set outliving it.
 	if err := s.Close(); err != nil {
 		t.Fatalf("close the share: %v", err)
+	}
+
+	// A quiet set before the pass: the pool's spare-making after the
+	// write's roll moves the set's rows on its own clock, and a row whose
+	// epoch-red the set's own movement masks proves nothing — the wait
+	// holds the pass until the rows sit still, so only the forget's bump
+	// can move under it.
+	awaitSpares(t, c, 0)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		before := c.set.Snapshot()
+		if now := time.Now(); now.After(deadline) {
+			break // backstop only; the rows have usually settled long before
+		}
+		_ = before
+		a := fmt.Sprint(c.set.Snapshot())
+		time.Sleep(10 * time.Millisecond)
+		if fmt.Sprint(c.set.Snapshot()) == a {
+			break
+		}
 	}
 
 	// The record's segment, whose first read parks the pass's walk.
@@ -73,16 +96,18 @@ func TestVerifyWithholdsTheUnindexedWhenAForgetRaces(t *testing.T) {
 		forget <- c.Forget(ctx, core.ShareTag(1))
 	}()
 	<-entered
+
+	// The forget sits in its window; the pass goes and draws its
+	// comparison while it parks there — entries dropped, figures still
+	// charged — and the epoch it re-reads names the forget that raced it.
+	// The forget's completion waits for the pass's answer, so a bump
+	// placed anywhere the pass's two reads do not span and the row fails.
+	held.Release()
+	out := <-done
 	close(parked)
 	if ferr := <-forget; ferr != nil {
 		t.Fatalf("the forget beside the parked pass: %v", ferr)
 	}
-
-	// Let the pass go: its fold re-derives the records the segments hold,
-	// its comparison reads the emptied index, and the re-read epoch names
-	// the race.
-	held.Release()
-	out := <-done
 	if out.err != nil {
 		t.Fatalf("verify beside the racing forget: %v", out.err)
 	}

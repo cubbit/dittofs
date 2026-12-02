@@ -58,20 +58,23 @@ func TestRFC1D_VerificationBesideWrites(t *testing.T) {
 	var withheld int
 	// The writer runs first: a pass that races nothing is green for
 	// nothing, so the loop waits until the workload has at least crossed
-	// its first record before its first pass.
+	// its first record before its first pass — a bounded wait whose
+	// backstop names the writer, the backstop the only way out of a
+	// writer wedged before it begun (synchronise on events, never on
+	// time, with one generous backstop).
 	var begun atomic.Bool
 	for !begun.Load() {
-		begun.Store(writes.Load() >= 4)
-		// A writer the fixture's spare limit holds waits it out; a writer
-		// that failed has said so.
 		select {
 		case err := <-writeErr:
 			if err != nil {
 				t.Fatalf("the writer failed beside the pass: %v", err)
 			}
 			t.Fatalf("the writer stopped after %d writes, want it under way", writes.Load())
+		case <-time.After(30 * time.Second):
+			t.Fatalf("the writer wrote %d blocks in 30s, want it under way", writes.Load())
 		default:
 		}
+		begun.Store(writes.Load() >= 4)
 		time.Sleep(time.Millisecond)
 	}
 	for range 200 {

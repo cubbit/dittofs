@@ -200,12 +200,12 @@ func (r *reader) readAt(name string, buf []byte, off int64, collect bool) (n int
 		// sits before both arms below — the open's own collection and the
 		// body read's hold — so a budget refusal is collected by nobody;
 		// the body read's hold sites still hold any other error they
-		// meet, and it is the caller's own withholder (Fold answer's held
-		// over them) that keeps a held record from misleading a diff. The
-		// caller reading through the journal's cache answers the refusal
-		// itself (Verify's doc names the rule); an open of its own
-		// directory meets one only while another reader of the budget
-		// holds one, its own readers being its only holders otherwise.
+		// meet, and it is the fold's Held answer over them that keeps a
+		// held record from misleading a diff. The caller reading through
+		// the journal's cache answers the refusal itself (Verify's doc
+		// names the rule); an open of its own directory meets one only
+		// while another reader of the budget holds one, its own readers
+		// being its only holders otherwise.
 		return n, err
 	}
 	// A segment gone answers as itself in both arms below, collected and
