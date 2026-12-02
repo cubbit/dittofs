@@ -12,7 +12,6 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/vfs"
-	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
@@ -343,14 +342,8 @@ func TestReaddirWithoutTraverseNumbersEachEntry(t *testing.T) {
 // between the two ends before the pair, not the end, and the next page,
 // from the last cookie sent, holds both under one cookie.
 func TestReaddirNeverEndsInsideACollisionChain(t *testing.T) {
-	adaptertest.CheckLeaks(t, nil)
-	mem := memory.Colliding(t)
-	faults := vfstest.Faults(mem)
-	rn := &adaptertest.Runner{Mem: mem, Faults: faults, Rec: vfstest.RecordMutations(faults)}
-	admin := mem.Admin()
-	admin.Caps = vfs.NFSv3Caps
-	g := &rig{rn: rn, tab: Table(&Handlers{VFS: rn.Rec}), admin: admin}
-	root := mem.Store.Root
+	g := newRigOver(t, memory.Colliding)
+	root := g.rn.Mem.Store.Root
 	for _, name := range []string{memory.CollideA, "x", memory.CollideB, "y", "z"} {
 		g.create(t, root, name, vfs.CreateArgs{Kind: vfs.CreateRegular})
 	}
@@ -406,4 +399,77 @@ func TestReaddirplusAnswersStagedWrites(t *testing.T) {
 		return
 	}
 	t.Fatalf("READDIRPLUS answered %d with %+v, want f listed", r.status, r.entries)
+}
+
+// A READDIRPLUS whose maxcount holds a few of many long-named entries
+// answers a resok within maxcount, and not the end; dircount alone would
+// hold every entry.
+func TestReaddirplusKeepsWithinMaxcount(t *testing.T) {
+	g := newRig(t)
+	root := g.rn.Mem.Store.Root
+	for i := range 60 {
+		g.create(t, root, fmt.Sprintf("%0200d", i), vfs.CreateArgs{Kind: vfs.CreateRegular})
+	}
+	const maxcount = 4096
+	b := g.callAs(t, g.admin, procReaddirplus, &readdirplus3Args{Dir: nfsFH3{Data: root}, Dircount: 1 << 16, Maxcount: maxcount}, adaptertest.Expect{})
+	r := readReply(t, b, true)
+	if r.status != 0 || r.eof || len(r.entries) < 3 || len(b)-4 > maxcount {
+		t.Errorf("maxcount %d answered %d with %d entries in %d bytes past the status, eof %v; want some files within maxcount, not the end", maxcount, r.status, len(r.entries), len(b)-4, r.eof)
+	}
+}
+
+// A READDIR resuming from cookie 1, after ".", lists ".." and every entry,
+// and one from cookie 2, after "..", every entry: each the listing from
+// cookie 0 past the entries already sent.
+func TestReaddirResumesAfterDotAndDotDot(t *testing.T) {
+	g := newRig(t)
+	d := g.create(t, g.rn.Mem.Store.Root, "d", vfs.CreateArgs{Kind: vfs.CreateDir})
+	g.numbered(t, d, 3)
+	all := g.readdir(t, g.admin, readdir3Args{Dir: nfsFH3{Data: d}, Count: 4096})
+	if len(all.entries) != 5 || all.entries[1].name != ".." {
+		t.Fatalf("the listing is %+v, want ., .. and three files", all.entries)
+	}
+	for cookie := uint64(1); cookie <= 2; cookie++ {
+		r := g.readdir(t, g.admin, readdir3Args{Dir: nfsFH3{Data: d}, Cookie: cookie, Cookieverf: all.verf, Count: 4096})
+		want := all.entries[cookie:]
+		if r.status != 0 || !r.eof || len(r.entries) != len(want) {
+			t.Errorf("from cookie %d: answered %d with %+v, eof %v; want %+v and the end", cookie, r.status, r.entries, r.eof, want)
+			continue
+		}
+		for i, e := range r.entries {
+			if e.name != want[i].name || e.cookie != want[i].cookie {
+				t.Errorf("from cookie %d: entry %d is %s at cookie %d, want %s at %d", cookie, i, e.name, e.cookie, want[i].name, want[i].cookie)
+			}
+		}
+	}
+}
+
+// A READDIR from cookie 0 with another share's verifier answers NFS3_OK
+// with the listing, under this share's verifier.
+func TestReaddirIgnoresAVerifierOnCookieZero(t *testing.T) {
+	g := newRig(t)
+	root := g.rn.Mem.Store.Root
+	g.numbered(t, root, 3)
+	other, _ := g.rn.Mem.AddShare(t, "other", "/other")
+	verf := binary.BigEndian.Uint64(other[:8]) ^ binary.BigEndian.Uint64(other[8:])
+	r := g.readdir(t, g.admin, readdir3Args{Dir: nfsFH3{Data: root}, Cookieverf: verf, Count: 4096})
+	if r.status != 0 || len(r.entries) != 5 || r.verf == verf {
+		t.Errorf("cookie 0 with another share's verifier answered %d with %d entries under verifier %x; want 0 with all 5 under this share's, not %x", r.status, len(r.entries), r.verf, verf)
+	}
+}
+
+// A count, or a maxcount, below the resok's fixed bytes is NFS3ERR_TOOSMALL
+// even on a page with no entries to send, past the directory's end.
+func TestReaddirCountBelowItsFixedBytesIsTooSmall(t *testing.T) {
+	g := newRig(t)
+	root := g.rn.Mem.Store.Root
+	g.numbered(t, root, 3)
+	all := g.readdir(t, g.admin, readdir3Args{Dir: nfsFH3{Data: root}, Count: 4096})
+	last := all.entries[len(all.entries)-1].cookie
+	if r := g.readdir(t, g.admin, readdir3Args{Dir: nfsFH3{Data: root}, Cookie: last, Cookieverf: all.verf, Count: readdirFixed - 4}); r.status != wire.NFS3ErrTooSmall {
+		t.Errorf("READDIR's count %d past the end answered %d, want NFS3ERR_TOOSMALL", readdirFixed-4, r.status)
+	}
+	if r := g.readdirplus(t, g.admin, readdirplus3Args{Dir: nfsFH3{Data: root}, Cookie: last, Cookieverf: all.verf, Dircount: 4096, Maxcount: readdirFixed - 4}); r.status != wire.NFS3ErrTooSmall {
+		t.Errorf("READDIRPLUS's maxcount %d past the end answered %d, want NFS3ERR_TOOSMALL", readdirFixed-4, r.status)
+	}
 }
