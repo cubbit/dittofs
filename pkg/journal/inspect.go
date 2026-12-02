@@ -149,6 +149,7 @@ func (in Inspector) Segments() []SegmentInfo {
 			ID: r.ID, Stream: r.Stream, Sealed: r.Sealed, Failed: r.Failed,
 			Allocated: r.Allocated, HeldBytes: r.Held, RetainedBytes: r.Retained,
 			Damaged: r.Damaged, Retired: r.Retired, Suspect: r.Suspect, UnreadRanges: r.Unread,
+			SyncedThrough: in.c.Durability().SyncedThrough(r.Stream, r.ID),
 		}
 	}
 	return out
@@ -260,6 +261,24 @@ type SegmentInfo struct {
 	// returns.
 	Suspect      bool
 	UnreadRanges []SegmentRange
+
+	// SyncedThrough is the offset the segment's stream has synced it through
+	// while the stream still owes a sync to one of its records: a record that
+	// starts below it is durable, and one at or above it is failed if the
+	// journal turns read-only. It is -1 when the stream owes none of the
+	// segment's records a sync — which a sealed segment may still owe, until
+	// its ledger entries complete — so no failure can take one of them.
+	//
+	// decision: the per-segment synced point is exposed although Stats'
+	// SyncMarks already names one per stream, because SyncMarks follows the
+	// marks Sync returns and a timer's sync raises nothing there, while a
+	// read-only journal fails exactly the records past their segment's synced
+	// point on every stream (RFC 1 section 5.4), after the call that met the
+	// failure returned. A caller checking that every such record was reported
+	// lost must compute the same set, and this is the figure the read-only
+	// pass reads. Overturned if turning read-only ever fails every stream's
+	// records before that call returns, which would make the field redundant.
+	SyncedThrough int64
 }
 
 // VerifyReport is what Verify found.

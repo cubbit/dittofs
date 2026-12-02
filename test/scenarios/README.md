@@ -78,7 +78,8 @@ takes no lock, so it does not block a scheduled run.
   on it: `S="$(dfs-store x)"`, `N="$(dfsctl namespace create --store "$S" --setting remote.prefix=x/ -o json | jq -r .id)"`,
   `dfsctl share create x --path /x --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write`,
   `dfsctl grant set x --user tester --access read-write`.
-- The `s3:` rclone remote, for the buckets (`rclone mkdir s3:x`, `rclone size --json s3:x`).
+- The `s3:` rclone remote, for the buckets (`rclone mkdir s3:x`, `rclone size --json s3:x`). The S3
+  answers https only, on `127.0.0.1:9000`, with a self-signed certificate in `/etc/dittofs-s3-cert.pem`.
 - Userspace clients: `smbclient`, `nfs-cp`, `nfs-ls`, libnfs's `nfs-io` (mkdir, unlink, rmdir), `jq`.
 - The tools in `lib/tools` (each file says how to use it): `s3 start | stop | pause | resume`,
   `dfs-server start | stop | kill`, `dfs-store`, `nfs-truncate`, `smb-truncate`, `nfs-hold` (keeps a file open
@@ -91,8 +92,9 @@ takes no lock, so it does not block a scheduled run.
 - One batch run at a time per cache. A second one prints `not run: another run holds …` and
   exits 75 without running anything, so a scheduled run that tested nothing never reads as a pass.
 - A batch exits 0 when every scenario passed, 3 when every failed one stopped at the shared
-  setup's refused store create, before its own first line, and 1 otherwise. A setup that fails
-  earlier, hangs to `SCENARIO_TIMEOUT` (124) or is killed (137) exits 1.
+  setup's store create, refused `unknown_key` on a `remote.*` key, before its own first line, and
+  1 otherwise. A setup that fails at any other step or for any other refusal, hangs to
+  `SCENARIO_TIMEOUT` (124) or is killed (137) exits 1.
 
 ## Writing one
 

@@ -7,7 +7,9 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
@@ -44,6 +46,13 @@ type Reach struct {
 	// Recorded is the crashes and reopens the sequences ran with marks
 	// recorded: the opens they made were handed marks.
 	Recorded int
+	// Losses is the loss events of failed sync windows the sequences' journals
+	// reported to the runs reading them: each a piece of a write a window
+	// dropped.
+	Losses int
+	// Tears is the writes an armed fault tore: the writes that failed with the
+	// device's error. A write the fault fired on but kept whole is not one.
+	Tears int
 }
 
 // recorder counts what the calls through the handles reached — the distinct
@@ -220,6 +229,9 @@ type fixtureTarget struct {
 	// resSpent is how many versions the reservation's refused attempts spent
 	// since it was last taken: see ReservationSpent.
 	resSpent int
+	// lossSeen is the highest sequence number of a loss event Losses has
+	// counted in Reach.
+	lossSeen uint64
 }
 
 func (x *fixtureTarget) Share(i int) model.Handle {
@@ -278,6 +290,7 @@ func (x *fixtureTarget) Crash(kind model.CrashKind, arg uint64) error {
 	}
 	x.reach.Crashes++
 	x.countRecorded()
+	x.f.DisarmFault()
 	return reopened(x.tb.guard(func() {
 		err := x.f.TryCrash(opts...)
 		if errors.Is(err, kit.ErrCrashRefused) {
@@ -304,6 +317,7 @@ func (x *fixtureTarget) Crash(kind model.CrashKind, arg uint64) error {
 
 func (x *fixtureTarget) Reopen() error {
 	x.countRecorded()
+	x.f.DisarmFault()
 	return reopened(x.tb.guard(func() {
 		x.f.Reopen()
 		// As for a crash: the pool settles before the sequence runs on.
@@ -369,6 +383,106 @@ func (x *fixtureTarget) SetVersionLimit(mark journal.Version) error {
 func (x *fixtureTarget) RecordMarks(marks []journal.SyncMark) {
 	x.f.Record(marks)
 	x.f.J.MarksRecorded(marks)
+}
+
+// Losses are the events the journal's Stats reports; unlike the journal's
+// Losses, reading them marks none served.
+func (x *fixtureTarget) Losses() []journal.LossEvent {
+	events := x.f.J.Stats().Losses
+	for _, ev := range events {
+		if ev.SeqNum > x.lossSeen && !ev.AtOpen && ev.Reason == journal.LossFailedWindow {
+			x.reach.Losses++
+		}
+		x.lossSeen = max(x.lossSeen, ev.SeqNum)
+	}
+	return events
+}
+
+// ReadOnly reports, from the journal's Stats, whether it has turned
+// read-only and, when it has, every held or retained index entry with whether
+// its segment's stream owes its record no sync (see synced).
+func (x *fixtureTarget) ReadOnly() (bool, []model.IndexPiece) {
+	if x.f.J == nil || !x.f.J.Stats().ReadOnly.ReadOnly {
+		return false, nil
+	}
+	in := x.f.J.Inspect()
+	rows := map[journal.SegmentID]int64{}
+	for _, s := range in.Segments() {
+		rows[s.ID] = s.SyncedThrough
+	}
+	var pieces []model.IndexPiece
+	for id, es := range in.All() {
+		for _, e := range es {
+			if e.Kind != journal.EntryHeld && e.Kind != journal.EntryRetained {
+				continue
+			}
+			pieces = append(pieces, model.IndexPiece{File: id, Version: e.Version, Extent: e.Extent, Synced: synced(e.Location, rows)})
+		}
+	}
+	return true, pieces
+}
+
+// synced reports whether the record at loc is synced, by the synced point of
+// its segment in rows: a segment its stream owes nothing (-1) holds no record
+// a failure can take, and otherwise a record that starts below the point is
+// synced whole, since a sync reaches the end of a record.
+//
+// decision: a segment with no row is taken as synced, failing open, because
+// rows come from the core's own registry of the journal's live segments, so
+// while the journal is open every segment an index entry names has one. A
+// journal that ever dropped a live segment from its rows would let a
+// read-only settlement pass without the loss of a record in it; make the row
+// required and refuse a missing one if that is ever built.
+func synced(loc journal.RecordRef, rows map[journal.SegmentID]int64) bool {
+	through, ok := rows[loc.Segment]
+	return !ok || through < 0 || loc.Offset < through
+}
+
+// Footprint returns the storage the filesystem has allocated to the journal's
+// directory, the most any one of its files holds, and the most the filesystem
+// allocates to one segment, a segment's size rounded up to its block, or the
+// error of reading them, which a platform that cannot read them answers.
+func (x *fixtureTarget) Footprint() (used, largest, perSegment int64, err error) {
+	if used, largest, err = allocatedLargest(x.f.Dir); err != nil {
+		return 0, 0, 0, err
+	}
+	block, err := blockSize(x.f.Dir)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+
+	return used, largest, (ModelSegmentCap + block - 1) / block * block, nil
+}
+
+// Stats returns the journal's statistics.
+func (x *fixtureTarget) Stats() journal.Stats { return x.f.J.Stats() }
+
+// FailWindow arms the fixture's window failure: the one fault a sequence
+// injects, at the fsync of the segment of its newest write.
+func (x *fixtureTarget) FailWindow() bool {
+	_, ok := x.f.failNextWindowInSync()
+	return ok
+}
+
+// FailWrite arms the fixture's write tear: the fault a torn_write step
+// injects, at the next write to the segment of the newest write.
+func (x *fixtureTarget) FailWrite(n int) bool {
+	_, ok := x.f.armWrite(n)
+	return ok
+}
+
+func (x *fixtureTarget) WriteFaulted() bool { return x.f.WriteFaulted() }
+
+// Advance moves the fixture's clock n sync bounds and waits until the
+// journal's own work is over, so a sync its timer runs is not left running
+// into the next step. The journal arms its timer only once its worker has seen
+// an unsynced record, so one advance can fire nothing, and the model decides
+// nothing about when the timer's sync lands: see Fixture.Quiesce for what the
+// wait rests on, and TestAdvanceRunsTheTimersSync for the pin that the timer
+// runs.
+func (x *fixtureTarget) Advance(n int) {
+	x.f.Advance(time.Duration(n) * journal.SyncBound)
+	x.f.Quiesce()
 }
 
 func (x *fixtureTarget) SyncMarks() []journal.SyncMark { return x.f.J.SyncMarks() }
@@ -445,7 +559,11 @@ func (h spareRetry) attempt(op func() error, reserved bool) error {
 	return h.f.RetrySpare(func() error {
 		before := h.f.J.NextVersion()
 		err := op()
-		if after := h.f.J.NextVersion(); spareRefusal(err) && after.Counter > before.Counter {
+		torn := h.f.writeFaulted.Load() && errors.Is(err, syscall.EIO)
+		if torn {
+			h.rec.reach.Tears++
+		}
+		if after := h.f.J.NextVersion(); (spareRefusal(err) || torn) && after.Counter > before.Counter {
 			if after.Counter-before.Counter > 1 {
 				// A plain error ends the retry and reaches the model as the call's.
 				return fmt.Errorf("journaltest: multi-version burn: an attempt refused for want of a spare spent %d versions, want at most the one it draws", after.Counter-before.Counter)
@@ -469,12 +587,22 @@ func (h spareRetry) saw(id ...journal.FileID) {
 
 func (h spareRetry) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (v journal.Version, err error) {
 	h.saw(id)
+	// The armed write fault fires only while a write of a model handle runs,
+	// once the journal's own goroutines are still.
+	h.f.QuiesceForWrite()
+	h.f.inWrite.Store(true)
+	defer h.f.inWrite.Store(false)
 	err = h.retry(func() error { v, err = h.Handle.WriteAt(ctx, id, off, p, mtime); return err })
 	return v, err
 }
 
 func (h spareRetry) Sync(ctx context.Context, ids ...journal.FileID) ([]journal.SyncMark, error) {
 	h.saw(ids...)
+	// The armed window fails only in the fsync this Sync asks, once the
+	// journal's own goroutines are still.
+	h.f.QuiesceForSync()
+	h.f.inSync.Store(true)
+	defer h.f.inSync.Store(false)
 	return h.Handle.Sync(ctx, ids...)
 }
 

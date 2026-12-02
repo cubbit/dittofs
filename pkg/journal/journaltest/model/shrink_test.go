@@ -18,6 +18,12 @@ import (
 // are in the sequence.
 func TestShrinkKeepsOnlyWhatTheFailureNeeds(t *testing.T) {
 	steps := Generate(3, 200)
+	for i, s := range steps {
+		// Only the two steps planted below fail it: a drawn one is a read.
+		if s.File == 2 && (s.Op == OpDelete || s.Op == OpTruncate) {
+			steps[i] = Step{Op: OpRead, File: 2, Len: 1}
+		}
+	}
 	steps[40] = Step{Op: OpDelete, File: 2}
 	steps[170] = Step{Op: OpTruncate, File: 2, Off: 9}
 	// It fails while a delete of file 2 comes before a truncate of it to 9.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1556,5 +1557,131 @@ func TestClientByNameReadsTheRecordAndComparesThePrincipal(t *testing.T) {
 	}
 	if rec, err := s.Record(ctx, s.as(t, 1000, inLab), id); err != nil || rec.Pending != nil {
 		t.Errorf("after the reads: pending %+v, %v; want none", rec.Pending, err)
+	}
+}
+
+// grantRig is three NLM hosts on the injected clock, connected as NLM's
+// adapter connects them: a holds a range of a
+// file, b waits on it by callback through Callbacks that never answer, and c
+// waits behind b through Callbacks that do.
+type grantRig struct {
+	s       *shares
+	clock   *sim.TestClock
+	a, b, c openstate.Caller
+	bcb     *vfstest.Callbacks
+	ccb     *vfstest.Callbacks
+	file    openstate.FileKey
+	r       openstate.ByteRange
+}
+
+func newGrantRig(t *testing.T) *grantRig {
+	t.Helper()
+	g := &grantRig{clock: sim.NewTestClock(time.Unix(0, 0)), ccb: &vfstest.Callbacks{}}
+	g.s = startShares(t, newFixtureOf(t, Deps{Clock: g.clock}), nil)
+	g.s.user(t, "alice", "1000", g.s.share, entity.AccessReadWrite)
+	host := func(name string, cb vfs.Callbacks) openstate.Caller {
+		call := g.s.as(t, 1000, inLab)
+		call.Caps = vfs.NLMCaps // a machine, as the NLM adapter connects a host: its record has no owner
+		id, _, err := g.s.Connect(t.Context(), call, nlmHost(name, 1), cb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return openstate.Caller{Client: id}
+	}
+	var bpath *vfstest.CallbackFaults
+	bpath, g.bcb = failing(func(context.Context, vfstest.Callback) error { return context.DeadlineExceeded })
+	g.a, g.b, g.c = host("a", &vfstest.Callbacks{}), host("b", bpath), host("c", g.ccb)
+	g.file = openstate.FileKey{Share: g.s.share, ID: entity.NewFileID()}
+	g.r = openstate.ByteRange{Offset: 0, Length: 10}
+	if _, err := g.lock(t, g.a, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []openstate.Caller{g.b, g.c} {
+		if res, err := g.lock(t, w, openstate.WaitCallback); err != nil || !res.Waiting {
+			t.Fatalf("client %d's lock answered %+v, %v; want it waiting", w.Client, res, err)
+		}
+	}
+	return g
+}
+
+func (g *grantRig) lock(t *testing.T, who openstate.Caller, wait openstate.WaitKind) (openstate.LockResult, error) {
+	return g.s.tab.Locks().Lock(t.Context(), who, g.file, openstate.LockReq{
+		Owner: openstate.LockOwner{Client: who.Client, Name: []byte("pid 1")}, Open: openstate.OpenRef{Kind: openstate.RefAnonymous},
+		Ranges: []openstate.LockRange{{ByteRange: g.r, Exclusive: true}}, Wait: wait,
+	})
+}
+
+// release has a unlock its range, which grants it to b, and answers a channel
+// closed once every delivery has returned, once b's grant waits to be sent
+// again.
+func (g *grantRig) release(t *testing.T) <-chan struct{} {
+	t.Helper()
+	armed := g.clock.Armed(grantRetry)
+	if _, err := g.s.tab.Locks().Unlock(t.Context(), g.a, g.file, openstate.OpenRef{Kind: openstate.RefAnonymous},
+		openstate.LockOwner{Client: g.a.Client, Name: []byte("pid 1")}, []openstate.ByteRange{g.r}, openstate.Seqs{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { g.s.sending.Wait(); close(done) }()
+	if !sentAgain(t, g.clock, armed, done) {
+		t.Fatal("b's unanswered grant was not sent again")
+	}
+	return done
+}
+
+// grantsSent is each LockWaitOver cb was sent, by whether it granted.
+func grantsSent(cb *vfstest.Callbacks) []bool {
+	var got []bool
+	for _, c := range cb.Delivered() {
+		if c.Method == "LockWaitOver" {
+			got = append(got, c.Args[1].(bool))
+		}
+	}
+	return got
+}
+
+// An NLM host's grant it never answers is sent until nlmGrantFor has passed,
+// then withdrawn: the host's wait is ended ungranted, the goroutine sending
+// it returns, and the range goes to the next waiter.
+func TestAnUnansweredNLMGrantIsWithdrawnAtItsBound(t *testing.T) {
+	g := newGrantRig(t)
+	done := g.release(t)
+	for resent(t, g.clock, done) {
+		if g.clock.Elapsed() > nlmGrantFor+grantRetry {
+			t.Fatalf("at %v, past nlmGrantFor %v, b's grant is still sent", g.clock.Elapsed(), nlmGrantFor)
+		}
+	}
+	if g.clock.Elapsed() <= nlmGrantFor {
+		t.Errorf("b's grant was given up at %v, within nlmGrantFor %v", g.clock.Elapsed(), nlmGrantFor)
+	}
+	if got := grantsSent(g.bcb); len(got) < 2 || got[len(got)-1] || !got[len(got)-2] {
+		t.Errorf("b was sent LockWaitOver granted %v, want grants ending in one wait ended ungranted", got)
+	}
+	if got := grantsSent(g.ccb); !slices.Equal(got, []bool{true}) {
+		t.Errorf("c, waiting behind b, was sent LockWaitOver granted %v, want one grant", got)
+	}
+}
+
+// An NLM host whose record ends while its grant goes unanswered is sent it no
+// more, the goroutine sending it returns at its next retry, and the range goes
+// to the next waiter.
+func TestAGrantIsNotSentToAHostWhoseRecordEnded(t *testing.T) {
+	g := newGrantRig(t)
+	done := g.release(t)
+	if err := g.s.tab.Clients().Revoke(t.Context(), g.b.Client); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.tab.Clients().Record(t.Context(), g.b.Client); !errors.Is(err, openstate.ErrStaleClient) {
+		t.Fatalf("b's record after its revoke: %v, want it gone", err)
+	}
+	sent := len(grantsSent(g.bcb))
+	if resent(t, g.clock, done) {
+		t.Error("b's grant is still sent once b's record ended")
+	}
+	if got := len(grantsSent(g.bcb)); got != sent {
+		t.Errorf("b was sent %d more LockWaitOver once its record ended, want none", got-sent)
+	}
+	if got := grantsSent(g.ccb); !slices.Equal(got, []bool{true}) {
+		t.Errorf("c, waiting behind b, was sent LockWaitOver granted %v after b's revoke, want one grant", got)
 	}
 }

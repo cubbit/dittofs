@@ -481,9 +481,11 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
 - **Blocking or not:** `e2e`'s options, `bench-smoke` and `unit/windows` don't block a pull
   request. Everything else does.
 - **The data-path skip:** until the adapters serve the data path, `tests.yml` skips the suites
-  that need it, on every run, a PR stacked on another branch included: the suites `pjdfstest`, `pynfs`, `wpts`,
-  `smbtorture`, `cthon04`, `nfstest`, `clients`, `fio-verify`, `bench-smoke` and `system`, and the
-  cells `e2e`, `e2e/kerberos`, `e2e/cross-protocol`, `e2e/stress` and `unit/windows`.
+  that need it, on every run, a PR stacked on another branch included: the suites `pynfs`, `wpts`,
+  `smbtorture`, `cthon04`, `nfstest`, `clients`, `fio-verify` and `system`, every `pjdfstest` cell
+  but `pjdfstest/badger/3`, and the cells `e2e/kerberos`, `e2e/cross-protocol`, `e2e/stress` and
+  `unit/windows`. The `e2e` cell and `pjdfstest/badger/3` run: they mount over NFSv3, which the
+  node serves. `bench-smoke` runs too: it mounts nothing.
 
 **Required to merge** into `develop`:
 
@@ -729,7 +731,7 @@ Localstack. The table comes from the registry:
 | `engine-conformance` | none | none | none | `pr` | [`test/engine/known.yaml`](../../test/engine/known.yaml) |
 | `engine-soak` | none | none | none | `pr` | [`test/engine/soak-known.yaml`](../../test/engine/soak-known.yaml) |
 | `adapter-conformance` | none | none | none | `pr` | [`test/adapter/known.yaml`](../../test/adapter/known.yaml) |
-| `pjdfstest` | NFS | `badger-s3` | nfs: `3`, `4`, `4.1` | `pr` | [`test/posix/known.yaml`](../../test/posix/known.yaml) |
+| `pjdfstest` | NFS | `badger`, `badger-s3` | nfs: `3`, `4`, `4.1` | `pr` | [`test/posix/known.yaml`](../../test/posix/known.yaml) |
 | `pynfs` | NFS | `badger-s3` | minor: `0`, `1` | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `pynfs/knfsd` | NFS | none | minor: `0`, `1` | `manual` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `wpts` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/known.yaml`](../../test/smb-conformance/known.yaml) |

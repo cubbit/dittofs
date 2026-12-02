@@ -15,9 +15,10 @@ import (
 const nfs3 = "nfs3"
 
 // Table is NLM version 4's table, labelled nfs3: its NULL, procedure 0, and
-// TEST, LOCK, CANCEL, UNLOCK and FREE_ALL, each row carrying NLM's prefix on its
-// name, since core refuses two tables of one label holding one row name, nfs3
-// covering all four programs. UNLOCK and CANCEL release, so they run while draining; the
+// TEST, LOCK, CANCEL, UNLOCK and FREE_ALL, and the asynchronous forms of the
+// first four (msg.go), each row carrying NLM's prefix on its name, since core
+// refuses two tables of one label holding one row name, nfs3 covering all
+// four programs. UNLOCK and CANCEL release, in either form, so they run while draining; the
 // others are refused then with the drain's error, which NLM answers with no
 // reply (RFC 21 section 11.5). A procedure the table lacks is answered
 // PROC_UNAVAIL (RFC 5531 section 9).
@@ -38,11 +39,11 @@ func Table(h *Handlers) *core.OpTable {
 	cancel.Role = core.RoleRelease
 	freeAll := core.Row[nlm4Notify, void](procFreeAll, "NLM_FREE_ALL", core.NeedsNothing, h.freeAll)
 
-	rows := []*core.Op{nullRow, test, lock, cancel, unlock, freeAll}
+	rows := append([]*core.Op{nullRow, test, lock, cancel, unlock, freeAll}, msgRows(h)...)
 	for _, r := range rows {
 		r.Versions = core.Range{First: wire.VersNLM4, Last: wire.VersNLM4}
 	}
-	t := core.NewOpTable(errorTable(), false, rows...)
+	t := core.NewOpTable(errs, false, rows...)
 	t.Protocol = nfs3
 
 	return t

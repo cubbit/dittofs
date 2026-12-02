@@ -182,9 +182,12 @@ tests can cite them.
 - **D1. One production service per run, named by six variables.** `DITTOFS_TEST_S3_SERVICE` (the
   name recorded with results, `cubbit-ds3`, `scaleway-fr-par`), `_ENDPOINT`, `_REGION`,
   `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` and `_BUCKET`, the bucket whose fresh prefixes are the
-  disposable namespaces. With `_ENDPOINT` unset the target is LocalStack; with it set and another
-  missing, `Service` fails the test naming the missing one, since a half-set run is a mistake, not
-  an absent service. Each service is one run. The credential must be allowed to create and delete
+  disposable namespaces. With all six unset the target is LocalStack; with `_ENDPOINT` set and
+  another missing, `Service` fails the test naming the missing one; with any other set and
+  `_ENDPOINT` unset it fails naming `_ENDPOINT`, so a misspelled endpoint never sends a production
+  run to LocalStack (decided by the user). It fails too when `_ENDPOINT` is not an https URL with
+  a host, or the run's `go test -timeout` is unset or longer than 11 h 50 min (D10). A half-set
+  run is a mistake, not an absent service. Each service is one run. The credential must be allowed to create and delete
   buckets, for the fresh buckets: the runner's own, by hand, in a project holding nothing else.
   Prior art: the harness's `DITTOFS_TEST_KMIP_*` variables (`test/harness/needs/needs.go`,
   checked); rclone's integration tests take one remote per run from its configuration (from
@@ -298,9 +301,11 @@ tests can cite them.
   reopenings (checked).
 - **D10. A killed run's leftovers are swept at the next start.** A timeout or a kill skips
   `t.Cleanup`, which on a production service leaves `dittofs-test-*` buckets and namespace prefixes
-  in `_BUCKET` behind, billed. The cell's command first deletes `dittofs-test-*` buckets and
-  `_BUCKET` prefixes older than the cell's timeout, through an unexported sweep `Service` runs once
-  per test binary. Prior art: none found.
+  in `_BUCKET` behind, billed. The cell's command first deletes the buckets in `FreshBucket`'s name
+  shape in the target's region, and the `dittofs-test-*` prefixes in `_BUCKET`, older than 12 h,
+  10 min more than the longest `go test -timeout` a production run may carry, through an
+  unexported sweep `Service` runs once per test binary. A `dittofs-test-*` bucket of another
+  shape or region is kept. Prior art: none found.
 
 ## 5. Target tree
 
@@ -308,7 +313,8 @@ tests can cite them.
 pkg/remote/s3/s3fault/
   service.go            T9.1  Target, Service, Emulator, Production, the variables (D1), the sweep (D10)
   bucket.go             T9.1  FreshBucket on the target it is given, versions emptied (E3's file)
-  service_test.go       T9.1  the variables' table, FreshBucket and the sweep on the target
+  service_test.go       T9.1  the variables' table
+  service_integration_test.go  T9.1  FreshBucket and the sweep on the target
   sign.go               T9.2  Target.New, sign (D3)
   sign_test.go          T9.2  the signed-header list after a rewrite
   effect.go             T9.2  StripHeaders' decision: marker pointed at sign (E3's file)
@@ -344,13 +350,15 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
 
   ```go
   // Target is the S3 service a row runs against: a production service named by the
-  // DITTOFS_TEST_S3_* variables, or LocalStack when DITTOFS_TEST_S3_ENDPOINT is unset.
+  // DITTOFS_TEST_S3_* variables, or LocalStack when none of them is set.
   type Target struct {
       Service, Endpoint, Region    string
-      AccessKeyID, SecretAccessKey string
-      Roots  *x509.CertPool // nil: the system's roots
-      Bucket string         // disposable namespaces are fresh prefixes of it
-      Admin  *s3.Client     // reaches the service without the fault transport
+      AccessKeyID, SecretAccessKey secret // Value() is the credential; prints masked
+      // the template each client clones: on LocalStack its roots and pinned dial,
+      // on a production service the system's roots over HTTP/1.1
+      Transport *http.Transport
+      Bucket    string     // disposable namespaces are fresh prefixes of it
+      Admin     *s3.Client // reaches the service without the fault transport
   }
   func Service(tb testing.TB) Target
   func Emulator(tb testing.TB) Target // LocalStack, whatever the variables say
@@ -364,19 +372,23 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
   D10's sweep, unexported, run once per test binary by `Service`. Consumed by T9.2 (the
   credentials), T9.3's rows, T9.4's benchmarks and T9.5's rows.
 - **Acceptance criteria:**
-  - With `_ENDPOINT` unset, `Service` is LocalStack's endpoint, roots and the bucket E4's rows use;
-    with it set, `Emulator` still is.
-  - With `_ENDPOINT` set and any other variable empty, the test fails naming that variable.
+  - With all six variables unset, `Service` is LocalStack's endpoint, transport and a fresh bucket;
+    with them set, `Emulator` still is.
+  - With `_ENDPOINT` set and any other variable empty, the test fails naming that variable; with
+    any other set and `_ENDPOINT` empty, it fails naming `_ENDPOINT`.
   - Two `FreshBucket` calls give two buckets on the target; a bucket with versioning on and two
     versions of one key is gone after cleanup; `FreshBucket(tb, Emulator(tb))` creates its bucket
     on LocalStack with a service's variables set.
-  - A `dittofs-test-*` bucket older than the cell's timeout is gone after the next `Service` call;
-    a younger one, another run's, is kept.
+  - A bucket in `FreshBucket`'s name shape in the target's region, older than 12 h, 10 min more
+    than the longest `go test -timeout` a production run may carry, is gone after the next
+    `Service` call; a younger one, another run's, is kept, and so is a `dittofs-test-*` bucket of
+    another shape or region.
 - **Tests:** the variables read by an unexported function of a lookup function, table-tested with
   a map (catches a missing variable taken for LocalStack, R6); `FreshBucket` and the sweep in
   `integration` on LocalStack, the sweep's age taken from the injected clock (kind 1), and in
   `remote-service` on the service (catch a bucket left behind by its versions, one created on the
-  wrong endpoint, R3, or a sweep deleting a run still going). No test double.
+  wrong endpoint, R3, or a sweep deleting a run still going). The only other test doubles are the fault
+  transport's scripted refusals and reply rewrites (kind 3).
 
 ### T9.2 Re-signing a rewritten request
 
@@ -415,6 +427,10 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
     and the access key, the secret and the `SignatureProvided` the service echoes absent from the
     error and from every record of a test `slog` handler (R28), the real-service half of E5's
     scripted row.
+  - A `Target` method that makes a disposable namespace in the target's bucket, named with the
+    `dittofs-test-` prefix T9.1's sweep deletes under, so a killed run's namespaces are swept;
+    every row that opens a namespace in `Target.Bucket` takes its prefix from it (decided by the user).
+    T9.1's `decision:` marker at `testPrefix` is withdrawn with it.
   - `test/suites.yaml`: `remote-service` (D4), whose `decision:` comment names the §6.1 ledger row
     that would move it to `nightly` and what CI needs for it (one credential per service allowed
     to create and delete buckets, or a pool of fresh buckets); the `remote` group,

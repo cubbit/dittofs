@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,6 +54,25 @@ func TestAWriteIsReadBack(t *testing.T) {
 	}
 	if _, _, err := s.Read(ctx, proven(s.bob.Principal, inLab), vfs.Anonymous(h), 0, buf); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("bob's anonymous read of alice's 0600 file: %v, want ErrAccess", err)
+	}
+}
+
+// After an unstable write, Lookup answers the file GetAttr does, the staged
+// size included, not the record last committed.
+func TestLookupAnswersStagedWrites(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	h := s.file(t, "f", s.alice.Principal, 0o600)
+	alice := proven(s.alice.Principal, inLab)
+	if _, err := s.Write(ctx, alice, vfs.Anonymous(h), 0, []byte("hello"), vfs.Unstable); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	want, err := s.GetAttr(ctx, alice, h)
+	s.must(t, err)
+	_, got, err := s.Lookup(ctx, alice, s.fs.Root, []byte("f"))
+	s.must(t, err)
+	if got.Size != 5 || !reflect.DeepEqual(got, want) {
+		t.Errorf("Lookup's File after a staged write: size %d, %+v; want GetAttr's, size %d, %+v", got.Size, got, want.Size, want)
 	}
 }
 

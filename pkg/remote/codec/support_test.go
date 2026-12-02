@@ -10,14 +10,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"lukechampine.com/blake3"
-
+	"github.com/cubbit/dittofs/internal/blake3"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
@@ -41,25 +41,30 @@ var (
 const nameContext = "dittofs content-defined block name v2"
 
 // chunkIDUnder is RFC 2 §4.1's chunk ID: BLAKE3 keyed by the chunk-ID key.
+// The hasher lives on the stack, so a test measuring the codec's allocations
+// counts none of the derivation's.
 func chunkIDUnder(key [32]byte, plain []byte) [32]byte {
-	h := blake3.New(32, key[:])
-	_, _ = h.Write(plain) // a hash never fails a write
-	return [32]byte(h.Sum(nil))
+	var h blake3.Hasher
+	h.InitKeyed(&key)
+	h.Write(plain)
+	return h.Sum256()
 }
 
 // nameUnder is RFC 2 §4.2's block name: BLAKE3's derive-key mode over
-// len(scope) ‖ scope ‖ nonce ‖ len(chain) ‖ chain ‖ the chunk IDs.
+// len(scope) ‖ scope ‖ nonce ‖ len(chain) ‖ chain ‖ the chunk IDs, written to
+// a hasher on the stack.
 func nameUnder(scope [16]byte, nonce [16]byte, chainID [32]byte, ids [][32]byte) remote.Name {
-	m := append([]byte{byte(len(scope))}, scope[:]...)
-	m = append(m, nonce[:]...)
-	m = append(m, byte(len(chainID)))
-	m = append(m, chainID[:]...)
+	var h blake3.Hasher
+	h.InitDeriveKey(nameContext)
+	h.Write([]byte{byte(len(scope))})
+	h.Write(scope[:])
+	h.Write(nonce[:])
+	h.Write([]byte{byte(len(chainID))})
+	h.Write(chainID[:])
 	for _, id := range ids {
-		m = append(m, id[:]...)
+		h.Write(id[:])
 	}
-	var out remote.Name
-	blake3.DeriveKey(out[:], nameContext, m)
-	return out
+	return h.Sum256()
 }
 
 func testChunkID(plain []byte) [32]byte { return chunkIDUnder(testKey, plain) }
@@ -140,6 +145,33 @@ func newChain(t testing.TB, m keys.Provider, names ...string) transform.Chain {
 		t.Fatalf("NewChain %q: %v", names, err)
 	}
 	return c
+}
+
+var (
+	zstdWarm    sync.Once
+	zstdWarmErr error
+)
+
+// warmZstd fills, once a process, what the process's zstd encoder keeps for
+// good, so a heap watch started after it sees none of it, whatever the host's
+// thread count and the order the tests run in. The encoder holds GOMAXPROCS
+// encoders, taken in turn: its first encode builds every encoder's tables,
+// and each encoder's own first encode adds its history and block buffers, so
+// one encode of a chunk of the chunk maximum runs per encoder.
+func warmZstd(t *testing.T) {
+	t.Helper()
+	zstdWarm.Do(func() {
+		pin := newRig(t, []string{zstd}, nil, maxChunk).pin(t)
+		b := compressible(0, 1<<20).Bytes
+		for range runtime.GOMAXPROCS(0) {
+			if _, _, zstdWarmErr = pin.Encode(t.Context(), nil, [32]byte{}, b); zstdWarmErr != nil {
+				return
+			}
+		}
+	})
+	if zstdWarmErr != nil {
+		t.Fatalf("warming zstd: %v", zstdWarmErr)
+	}
 }
 
 // aesGCM is the registered encryption transform's name.

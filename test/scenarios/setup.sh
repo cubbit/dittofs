@@ -41,12 +41,13 @@ mkdir -p /cache/downloads/apt/partial /cache/downloads/apt-lists/partial
 echo 'Dir::Cache::Archives "/cache/downloads/apt"; Dir::State::Lists "/cache/downloads/apt-lists";' >/etc/apt/apt.conf.d/99cache
 rm -f /etc/apt/apt.conf.d/docker-clean
 
-# Tools: SMB and NFS clients, rclone for S3, libnfs's nfs-io example (for NFS deletes) built from its
-# sha256-checked source, and the scenario tools in lib/tools, the C ones built here. The packages
-# are downloaded (-d) before anything installs, so a failed try leaves nothing half installed.
-# apt-updated dates the last update, since apt dates each list as the mirror does. autoclean then
-# drops the packages the lists no longer offer, so superseded versions don't pile up in the cache.
-TOOLS=(ca-certificates curl jq rclone smbclient libnfs-utils libnfs-dev libsmb2-dev libc6-dev tcc)
+# Tools: SMB and NFS clients, rclone for S3, openssl for its certificate, libnfs's nfs-io example
+# (for NFS deletes) built from its sha256-checked source, and the scenario tools in lib/tools, the C
+# ones built here. The packages are downloaded (-d) before anything installs, so a failed try leaves
+# nothing half installed. apt-updated dates the last update, since apt dates each list as the
+# mirror does. autoclean then drops the packages the lists no longer offer, so superseded versions
+# don't pile up in the cache.
+TOOLS=(ca-certificates curl jq openssl rclone smbclient libnfs-utils libnfs-dev libsmb2-dev libc6-dev tcc)
 test -n "$(find /cache/downloads -maxdepth 1 -name apt-updated -mmin -1440)" && apt-get install -d -y -qq --no-install-recommends "${TOOLS[@]}" >/dev/null || { apt-get update -qq; touch /cache/downloads/apt-updated; }
 apt-get install -y -qq --no-install-recommends "${TOOLS[@]}" >/dev/null
 apt-get autoclean -qq
@@ -88,9 +89,13 @@ cd /src
 CGO_ENABLED=0 GOFLAGS=-buildvcs=false GOMODCACHE=/cache/go/mod GOCACHE=/cache/go/build /opt/go/usr/local/go/bin/go build -overlay /tmp/keygen/overlay.json -o /usr/local/bin/ ./cmd/dfs ./cmd/dfsctl ./cmd/scenario-keygen
 cd /
 
-# A local S3 (SeaweedFS, run by s3 start) with bucket dittofs. rclone reaches it as s3:, and DittoFS
-# stores through dfs-store, with the credential in /etc/dittofs-s3.credential.
-export RCLONE_CONFIG_S3_TYPE=s3 RCLONE_CONFIG_S3_PROVIDER=SeaweedFS RCLONE_CONFIG_S3_ENDPOINT=http://127.0.0.1:9000 RCLONE_CONFIG_S3_ACCESS_KEY_ID=test RCLONE_CONFIG_S3_SECRET_ACCESS_KEY=test-secret RCLONE_LOG_LEVEL=ERROR
+# A local S3 (SeaweedFS, run by s3 start) with bucket dittofs, over TLS, as a remote store's endpoint
+# is https: SeaweedFS serves a throwaway self-signed certificate for 127.0.0.1, which rclone takes
+# as its CA and dfs-store as the store's trust roots. rclone reaches it as s3:, and DittoFS stores
+# through dfs-store, with the credential in /etc/dittofs-s3.credential.
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+    -keyout /etc/dittofs-s3-key.pem -out /etc/dittofs-s3-cert.pem
+export RCLONE_CONFIG_S3_TYPE=s3 RCLONE_CONFIG_S3_PROVIDER=SeaweedFS RCLONE_CONFIG_S3_ENDPOINT=https://127.0.0.1:9000 RCLONE_CA_CERT=/etc/dittofs-s3-cert.pem RCLONE_CONFIG_S3_ACCESS_KEY_ID=test RCLONE_CONFIG_S3_SECRET_ACCESS_KEY=test-secret RCLONE_LOG_LEVEL=ERROR
 echo '{"identities":[{"name":"test","credentials":[{"accessKey":"test","secretKey":"test-secret"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' >/tmp/seaweedfs-identities.json
 mkdir /tmp/seaweedfs
 s3 start
@@ -123,12 +128,18 @@ dfs-server start
 
 # Share test (path /test, namespace prefix test/ on bucket dittofs) for user tester (uid and group
 # 1000), SMB on 445 and NFS on 2049. smbclient defaults to SMB3 and, through USER, to tester.
-# decision: setup exits 3 only from here on, where the first store create is refused while the
-# settings table does not declare the store's keys. A failure before it (the build, a package, the
-# server's start) keeps exiting 1, so the known entries that match "exited 3" never excuse it.
-# Tracing stops in the trap, so the failing command stays the trace's last line.
-trap '{ set +x; } 2>/dev/null; exit 3' ERR
-S="$(dfs-store dittofs)"
+# decision: setup exits 3 only here, when the first store create is refused unknown_key on one of
+# its remote.* keys, as it is while the node's settings table does not declare the remote store's
+# section. Any other refusal of it (its https endpoint's, say) exits 1, and a step before or after
+# it fails with its own status, never 3 (dfsctl's is 1), so the known entries that match "exited 3"
+# excuse that one refusal alone and the batch exits 1 for any other. Tracing stops before the
+# refusal is printed, so the store create stays the trace's last line, with the refusal under it.
+if ! S="$(dfs-store dittofs 2>/tmp/store-create.err)"; then
+    { set +x; } 2>/dev/null
+    cat /tmp/store-create.err >&2
+    grep -q 'unknown_key: .*(field remote\.' /tmp/store-create.err && exit 3
+    exit 1
+fi
 N="$(dfsctl namespace create --store "$S" --setting remote.prefix=test/ -o json | jq -r .id)"
 dfsctl share create test --path /test --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write
 dfsctl user create tester --uid 1000
@@ -162,15 +173,14 @@ fi
 exec 9<"$CACHE"
 flock -n 9 || { echo "not run: another run holds $CACHE" >&2; exit 75; }
 
-# A scenario runs after the same setup, which exits 3 when it stops at its refused store create,
+# A scenario runs after the same setup, which exits 3 when its store create is refused unknown_key,
 # so such a run is told apart from a scenario's own failure. Tracing is off before the run line,
 # so a failure's last trace line is its own check. Each of the scenario's commands is traced as
 # "+ <epoch seconds> <line> <command>".
 # decision: the run line maps every scenario exit to 1, so no code from 30 to 39 reaches the
 # batch and "exited 3" matches only setup's 3. Keep the "|| exit 1" while the entries match it.
-NODE="set -E
-$SETUP
-trap - ERR; set +E; { set +x; } 2>/dev/null
+NODE="$SETUP
+{ set +x; } 2>/dev/null
 $(cat <<'RUN'
 USER=tester%tester-secret bash -c 'PS4="+ \$EPOCHREALTIME \$LINENO "; set -euxo pipefail; . /scenario.sh' || exit 1
 RUN
@@ -190,5 +200,6 @@ for SCENARIO in "${SCENARIOS[@]}"; do
     test "$RESULT" = pass || FAILED=$((FAILED + 1))
     test "$CODE" -ne 3 || SETUP_FAILED=$((SETUP_FAILED + 1))
 done
-# 0 when every scenario passed, 3 when every failure stopped in setup, 1 otherwise.
+# 0 when every scenario passed, 3 when every failure stopped at setup's store create, refused
+# unknown_key, 1 otherwise.
 test "$FAILED" -eq 0 || { test "$SETUP_FAILED" -eq "$FAILED" && exit 3; exit 1; }

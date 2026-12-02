@@ -96,7 +96,7 @@ core: no tree -> NFS3ERR_SERVERFAULT
 core: no current filehandle -> NFS3ERR_SERVERFAULT
 core: compound past its cap -> NFS3ERR_SERVERFAULT
 core: reply past a quarter of the reply pool -> NFS3ERR_IO
-core: credential expired -> NFS3ERR_SERVERFAULT
+core: credential expired -> AUTH_ERROR RPCSEC_GSS_CTXPROBLEM -> core: credential expired
 core: not the last member of a chain -> NFS3ERR_SERVERFAULT
 core: too many pending requests -> NFS3ERR_SERVERFAULT
 core: cannot decode -> GARBAGE_ARGS -> core: cannot decode

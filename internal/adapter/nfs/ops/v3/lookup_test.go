@@ -2,6 +2,7 @@ package v3
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
@@ -90,6 +91,63 @@ func TestLookupFaults(t *testing.T) {
 			g.rn.Faults.Fail(c.op, c.err)
 			if got, want := g.call(t, procLookup, args, adaptertest.Expect{}), words(c.want, 0); !bytes.Equal(got, want) {
 				t.Errorf("LOOKUP answered %x, want %x", got, want)
+			}
+		})
+	}
+}
+
+// LOOKUP, LINK, an UNCHECKED CREATE of a held name and an EXCLUSIVE
+// CREATE's retry, each after an UNSTABLE WRITE to the file, answer the file's size with the staged bytes,
+// as GETATTR does, not the size last committed.
+func TestNamesAnswerStagedWrites(t *testing.T) {
+	g := newRig(t)
+	root := g.rn.Mem.Store.Root
+	data := bytes.Repeat([]byte("x"), 5000)
+	excl := &create3Args{Where: where(root, "EXCLUSIVE"), How: createhow3{Mode: createExclusive, Verf: [8]byte{7}}}
+	for _, c := range []struct {
+		proc  string
+		make  func() vfs.Handle // nil for a regular file named proc
+		call  func(h vfs.Handle) []byte
+		fattr func(h vfs.Handle) int // the offset of the file's fattr3 in the reply
+	}{
+		{"LOOKUP", nil, func(vfs.Handle) []byte {
+			return g.call(t, procLookup, &lookup3Args{What: where(root, "LOOKUP")}, adaptertest.Expect{})
+		}, func(h vfs.Handle) int { return 4 + len(opaque(h)) + 4 }},
+		{"LINK", nil, func(h vfs.Handle) []byte {
+			return g.call(t, procLink, &link3Args{File: nfsFH3{Data: h}, Link: where(root, "LINK2")}, linking)
+		}, func(vfs.Handle) int { return 4 + 4 }},
+		{"CREATE", nil, func(vfs.Handle) []byte {
+			return g.call(t, procCreate, &create3Args{Where: where(root, "CREATE"), How: createhow3{Mode: createUnchecked}}, creating)
+		}, func(h vfs.Handle) int { return 4 + 4 + len(opaque(h)) + 4 }},
+		{"EXCLUSIVE", func() vfs.Handle {
+			g.call(t, procCreate, excl, creating)
+			h, _, err := g.rn.Mem.Lookup(t.Context(), g.admin, root, []byte("EXCLUSIVE"))
+			if err != nil {
+				t.Fatalf("the service's Lookup of the exclusive create: %v", err)
+			}
+			return h
+		}, func(vfs.Handle) []byte {
+			return g.call(t, procCreate, excl, creating)
+		}, func(h vfs.Handle) int { return 4 + 4 + len(opaque(h)) + 4 }},
+	} {
+		t.Run(c.proc, func(t *testing.T) {
+			var h vfs.Handle
+			if c.make != nil {
+				h = c.make()
+			} else {
+				h = g.create(t, root, c.proc, vfs.CreateArgs{Kind: vfs.CreateRegular})
+			}
+			g.call(t, procWrite, &write3Args{File: nfsFH3{Data: h}, Count: uint32(len(data)), Stable: stableHow{How: unstable}, Data: data}, writeCall)
+			if got := g.file(t, h).Size; got != int64(len(data)) {
+				t.Fatalf("GETATTR's size after the write is %d, want %d", got, len(data))
+			}
+			b := c.call(h)
+			off := c.fattr(h) + 20 // size is fattr3's sixth field, after five words
+			if len(b) < off+8 || binary.BigEndian.Uint32(b) != 0 {
+				t.Fatalf("%s answered %x, want NFS3_OK with the file's attributes", c.proc, b)
+			}
+			if got := binary.BigEndian.Uint64(b[off:]); got != uint64(len(data)) {
+				t.Errorf("%s answered the file's size %d, want the staged %d", c.proc, got, len(data))
 			}
 		})
 	}

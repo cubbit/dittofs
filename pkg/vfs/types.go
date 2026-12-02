@@ -243,9 +243,10 @@ const (
 )
 
 // DirEntry is one listed entry; Handle and File are filled as the listing's
-// EntryFields asks. Number is the file's Number, filled for every entry the
-// caller may list, also where a caller who may not traverse it is given no
-// Handle or File, as POSIX readdir gives d_ino without search permission.
+// EntryFields asks. Number is the file's Number, or for a mount its pseudo
+// directory's, filled for every entry the caller may list, also where a
+// caller who may not traverse it is given no Handle or File, as POSIX
+// readdir gives d_ino without search permission.
 type DirEntry struct {
 	Name   []byte
 	Handle Handle
