@@ -406,10 +406,10 @@ func TestNamespaceBoundKeyAlwaysRefused(t *testing.T) {
 	}
 }
 
-// A share-scope bound key is not read as "no content": its scope holds no
-// rule anyone can ask, so the write is answered as a store error, 500 with
-// no code, and stores nothing.
-func TestShareBoundKeyIsAStoreError(t *testing.T) {
+// A share-scope bound key is not read as "no content": nothing answers
+// whether its scope holds any, so its change is refused as a bound setting's,
+// 409 bound_setting naming the key, and stores nothing.
+func TestShareBoundKeyRefused(t *testing.T) {
 	s := writeServe(t)
 	ns := s.namespace(t)
 	share, _ := s.createShare(t, "data", ns)
@@ -422,15 +422,11 @@ func TestShareBoundKeyIsAStoreError(t *testing.T) {
 	path := "/api/v1/shares/" + uuid.UUID(share).String() + "/settings/sh.digest"
 	r := s.do(t, http.MethodPut, path, `{"spec":{"value":"blake3"}}`, "If-None-Match", "*")
 
-	if r.status != http.StatusInternalServerError {
-		t.Fatalf("PUT sh.digest: answered %d %s, want 500 with no code", r.status, r.body)
-	}
-
-	if p := r.problem(t); p.Code != "" || p.Detail != "internal error" {
-		t.Errorf(
-			"PUT sh.digest answered code %q detail %q, want no code and an internal error",
-			p.Code,
-			p.Detail,
+	if p := r.problem(t); r.status != http.StatusConflict || p.Code != "bound_setting" ||
+		p.Field != "sh.digest" {
+		t.Fatalf(
+			"PUT sh.digest: answered %d code %q field %q, want 409 bound_setting naming sh.digest",
+			r.status, p.Code, p.Field,
 		)
 	}
 

@@ -168,11 +168,10 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 		at := func(kind, id string, key string) string {
 			return "/api/v1/" + kind + "/" + id + "/settings/" + key
 		}
-		// A share's answer is a 500 with no code: the API's content check
-		// answers an error for a share's scope, which its problem table does
-		// not name, under the decision on contentIn in the API's settings
-		// resource. Once that decision is withdrawn, the share's case is the
-		// 409 refusal the store and the namespace get.
+		// A share's answer is the store's and the namespace's 409: the API's
+		// content check reads no share's content, so it answers that the share
+		// holds some, under the decision on contentIn in the API's settings
+		// resource.
 		cases := map[string]boundCase{
 			boundName("tune.floor", entity.ScopeRemote, storeA): {
 				label:  "store-a",
@@ -194,7 +193,8 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 			boundName("rowshare.target", entity.ScopeShare, sh.ID): {
 				label:  "share",
 				path:   at("shares", sh.ID.String(), "rowshare.target"),
-				status: http.StatusInternalServerError,
+				status: http.StatusConflict,
+				code:   "bound_setting",
 			},
 		}
 

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -102,8 +101,17 @@ func checkSetting(ctx context.Context, d Deps, tx entity.ControlPlaneTx, key str
 // tracked, and a namespace never reads empty: once its last share is
 // removed it still holds blocks until GC drains them, and a Target or
 // chunking key changed then makes that content unreachable, which RFC 13
-// §5.1 refuses. A share's scope, and every other kind, holds no content a
-// read can name, so instead of answering "no content" they answer an error.
+// §5.1 refuses.
+//
+// decision: a share's scope, and every other kind, answers that it holds
+// content too, since the transaction reads no share's files and a bound
+// setting never fails open: the change is refused as a bound setting's, 409
+// bound_setting naming its key, on an empty share as on a full one, wider
+// than the rule it guards. No section the node declares holds a share-scope
+// bound key. Withdrawn for a share once the store records a share's content
+// where the write's transaction reads it, so an empty share's bound key can
+// change.
+//
 // Two windows stay open until the store records a scope's content, read in
 // the write's transaction as RFC 13's HoldsContent describes. A namespace's
 // bound settings stay refused for its whole life, wider than the rule it
@@ -115,18 +123,14 @@ func checkSetting(ctx context.Context, d Deps, tx entity.ControlPlaneTx, key str
 // than its location ones, since the base refuses a location change with or
 // without content, and it closes with the same change, the record kept
 // under its drain mark so that the name read stays true until the drain
-// ends. Withdrawn when the drain is readable in the transaction or a
-// share-scope bound setting is declared.
+// ends. Withdrawn when the drain is readable in the transaction.
 func contentIn(tx entity.ControlPlaneTx) settings.HoldsContent {
 	return func(scope entity.SettingScope) (bool, error) {
 		switch scope.Kind {
 		case entity.ScopeRemote:
 			return tx.StoreNamed(scope.ID)
-		case entity.ScopeNamespace:
-			return true, nil
 		default:
-			return false, fmt.Errorf(
-				"settings: nothing answers whether a %s scope holds content", scope.Kind)
+			return true, nil
 		}
 	}
 }
