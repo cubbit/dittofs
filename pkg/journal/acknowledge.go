@@ -3,6 +3,9 @@ package journal
 import (
 	"context"
 	"errors"
+	"slices"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 )
 
 // Acknowledge turns every unread record in ranges into a loss, as an operator
@@ -29,9 +32,12 @@ import (
 // answers an error naming it; the records already turned into losses stay
 // losses, and a second call retires what is left.
 //
-// decision: AckResult.Unnamed is never set here, because a range nothing
-// names fails the open and so never reaches an open journal (RFC 28 section
-// 3.3, step 2). Overturned by an open that serves past an unnamed range.
+// A part of a range nothing names reaches only the journal
+// AcknowledgeUnreadable opens, whose open passed over it: that range's
+// segment is retired too, its readable records carried forward, and
+// AckResult.Unnamed is set, for any held record may be content the part
+// superseded and it may have held a hold. On a journal Open opened every
+// unread range is named, and Unnamed stays unset.
 func (j *Journal) Acknowledge(ctx context.Context, ranges []SegmentRange) (AckResult, error) {
 	if j.core == nil {
 		return AckResult{}, ErrNotImplemented
@@ -39,7 +45,26 @@ func (j *Journal) Acknowledge(ctx context.Context, ranges []SegmentRange) (AckRe
 	if j.closed.Load() {
 		return AckResult{}, ErrClosed
 	}
-	return j.core.Acknowledge(ctx, ranges, !j.attached.Load())
+	res, err := j.core.Acknowledge(ctx, ranges, !j.attached.Load())
+	if err != nil {
+		return res, err
+	}
+	var segs []core.SegmentID
+	for _, u := range j.opened.unnamed {
+		if !slices.Contains(segs, u.Segment) && slices.ContainsFunc(ranges, func(r SegmentRange) bool {
+			return r.Segment == u.Segment && r.Off < u.Off+u.Len && u.Off < r.Off+r.Len
+		}) {
+			segs = append(segs, u.Segment)
+		}
+	}
+	slices.Sort(segs)
+	for _, seg := range segs {
+		res.Unnamed = true
+		if err := j.core.RetireAcknowledged(ctx, seg); err != nil {
+			return res, err
+		}
+	}
+	return res, nil
 }
 
 // AcknowledgeUnreadable is Acknowledge on the journal in dir whose open the
@@ -52,12 +77,17 @@ func (j *Journal) Acknowledge(ctx context.Context, ranges []SegmentRange) (AckRe
 // version, and every sequence number and segment id it appends exceeds every
 // one on disk and every mark's, as an open's do.
 //
-// A range nothing names still fails the open with the UnreadableRangesError
-// naming it: the unnamed part of an acknowledgement, which resynchronises
-// past the range and judges every held extent against metadata, is not run
-// here.
+// A part of a range that nothing names — no catalog entry and no verifying
+// header — and that no read returns is passed over by the open as a bad
+// range the scan resynchronises past, so the open proceeds and every
+// readable record of the segment is held (RFC 28 section 3.3, step 2); the
+// segment is retired with the rest and AckResult.Unnamed is set. A failed
+// read reaching outside every acknowledged range still fails the open. What
+// the unnamed part superseded the journal cannot tell: the caller judges
+// every held extent against its metadata before any share serves, and drops
+// the superseded ones with DropSuperseded.
 func AcknowledgeUnreadable(ctx context.Context, dir string, expect JournalID, marks []SyncMark, ranges []SegmentRange, opts ...Option) (AckResult, error) {
-	j, err := Open(ctx, dir, Version{}, expect, marks, opts...)
+	j, err := Open(ctx, dir, Version{}, expect, marks, append(slices.Clone(opts), withAcknowledged(ranges))...)
 	if err != nil {
 		return AckResult{}, err
 	}

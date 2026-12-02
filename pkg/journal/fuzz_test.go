@@ -384,6 +384,7 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Handle.MarkOffloaded", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Unmark", Why: "stub: returns ErrNotImplemented"},
 			{Name: "journal.Handle.Release", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.DropSuperseded", Why: "the model holds no acknowledged drop: no rule for the kept part's copy, the loss of the dropped part or a file left pending, so its answers have no oracle here; the drop's rows run in the journal package's own tests"},
 
 			{Name: "journal.Journal.Strand", Why: "Strand only fills an in-memory set that no read, eviction, offer or release path consults (Core.Stranded is read by tests alone), so no answer differs for a model to decide; the effect share.go promises is not built"},
 			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; Compare is its only reader and no operation drives it"},

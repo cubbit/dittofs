@@ -703,6 +703,7 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 				onScanStart(own[i].ID)
 			}
 			srd := newReader(wctx, rd.fs, rd.clk, rd.log)
+			srd.acked = rd.acked
 			defer func() { _ = srd.Close() }()
 			workers[i] = srd
 			scans[i], errs[i] = readSegment(srd, identity, own[i], named, forceScan)
@@ -738,6 +739,7 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		}
 		rd.unread = append(rd.unread, srd.Unreadable()...)
 		rd.held = append(rd.held, srd.Held()...)
+		rd.ackedHit = append(rd.ackedHit, srd.AckedUnnamed()...)
 	}
 
 	// A segment's refusal or the context's error answers the phase: nothing

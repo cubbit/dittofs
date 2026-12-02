@@ -145,3 +145,52 @@ func TestDropSupersededInAPinnedSegmentIsPending(t *testing.T) {
 	wantDropped(t, h, "after the held-up drop")
 	p.segmentTwoGone(t)
 }
+
+// plantUnnamed plants W1 of file 2 at v3 in segment 1, E of file 1 at v5 and
+// W2 of file 2 at v6 over W1 in segment 2, and a write of file 3 in segment
+// 3, with every read of segment 2 from W2 on failing: W2's header and the
+// catalog both unreadable, so nothing names the range W2 held.
+func plantUnnamed(t *testing.T) *ackPlant {
+	t.Helper()
+	w1 := rawRecordWriteOf(200, 3, 16, 0x11, fileOf(2))
+	e := rawRecordWrite(300, 5, 16, 0x55)
+	w2 := rawRecordWriteOf(301, 6, 16, 0x22, fileOf(2))
+	p := plantAck(t, []raw.Record{w1}, []raw.Record{e, w2}, 1, []raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+	name, off, _ := p.fs.r.get()
+	p.fs.r.set(name, off, 1<<40)
+	return p
+}
+
+// An acknowledged range nothing names no longer fails the open: the open
+// AcknowledgeUnreadable runs resynchronises past it, keeps every readable
+// record of its segment, retires the segment and answers Unnamed. The plain
+// open afterwards serves the readable record, and what the range may have
+// superseded is the caller's to drop.
+func TestAcknowledgeUnreadableProceedsPastAnUnnamedRange(t *testing.T) {
+	p := plantUnnamed(t)
+	_, err := Open(t.Context(), p.fixture.dir, Version{}, p.fixture.id, nil, p.opts(nil)...)
+	var ur *UnreadableRangesError
+	if !errors.As(err, &ur) {
+		t.Fatalf("the plain open over the unnamed range = %v, want an UnreadableRangesError", err)
+	}
+	res, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(nil)...)
+	if err != nil {
+		t.Fatalf("AcknowledgeUnreadable of the unnamed range: %v", err)
+	}
+	if !res.Unnamed {
+		t.Fatalf("AcknowledgeUnreadable answered %+v, want Unnamed set", res)
+	}
+	p.segmentTwoGone(t)
+	_, h := p.open(t)
+	if got, missing := readBytes(t, h, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 16)) {
+		t.Fatalf("E, readable beside the unnamed range, read %x missing %v, want its bytes carried forward", got, missing)
+	}
+	// The journal cannot tell W2 superseded W1: the caller's metadata does,
+	// and drops it.
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(2), []Extent{{Off: 0, Len: 16}}, Version{Counter: 3}); err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded of W1 = %v, %v, want it dropped", pending, err)
+	}
+	if got, missing := readBytes(t, h, fileOf(2), 0, 16); len(missing) != 1 || !bytes.Equal(got, bytes.Repeat([]byte{0xED}, 16)) {
+		t.Fatalf("file 2 read %x missing %v after the drop, want it missing, never W1", got, missing)
+	}
+}

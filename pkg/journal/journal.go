@@ -78,6 +78,11 @@ type openedFigures struct {
 	// placements the open leaves, and handed to the durability layer as the
 	// seed of the figure each stream's syncs then raise.
 	marks []SyncMark
+
+	// unnamed holds the reads inside the ranges an AcknowledgeUnreadable
+	// names that the open passed over: the parts of those ranges nothing
+	// names, which the acknowledgement answers in AckResult.Unnamed.
+	unnamed []SegmentRange
 }
 
 // newJournal returns the Journal that serves c.

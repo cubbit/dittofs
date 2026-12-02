@@ -69,6 +69,13 @@ type reader struct {
 	// its segment suspect, and the journal the open serves retries it.
 	held []unread.Ref
 
+	// acked are the ranges the acknowledgement this open runs for names,
+	// and ackedHit each read inside one of them no bounded attempt
+	// completed, which the reader passed over instead of collecting
+	// (passOver): the parts of those ranges nothing names.
+	acked    []core.SegmentRange
+	ackedHit []core.SegmentRange
+
 	// slot holds the handle of the file slotName names, the reader's one
 	// cached open: consecutive reads of one segment take it instead of an
 	// open, and a read of another name closes it for the new file's own.
@@ -226,7 +233,11 @@ func (r *reader) readAt(name string, buf []byte, off int64, collect bool) (n int
 	// The format file is read by ReadFormat, which answers its own failure;
 	// every name here is a segment the open reaches through the pass.
 	_, id := format.ClassifyName(name)
-	r.unreadable(core.SegmentRange{Segment: id, Off: off, Len: int64(len(buf))})
+	sr := core.SegmentRange{Segment: id, Off: off, Len: int64(len(buf))}
+	if r.passOver(sr, buf) {
+		return len(buf), nil
+	}
+	r.unreadable(sr)
 	return n, err
 }
 
@@ -236,6 +247,35 @@ func (r *reader) readAt(name string, buf []byte, off int64, collect bool) (n int
 func segmentGoneClass(err error) bool {
 	return errors.Is(err, segment.ErrSegmentGone) || errors.Is(err, fs.ErrNotExist)
 }
+
+// passOver answers a read of sr that no bounded attempt completed, wholly
+// inside a range the acknowledgement names, with bytes that verify as
+// nothing — every byte 0xFF, never zeros, so a scan reads it as a bad range
+// and resynchronises past it rather than as an unwritten tail — and records
+// it as a part of the range nothing names. Every other read answers false.
+//
+// decision: only a range the operator acknowledged is passed over: the
+// acknowledgement declares its bytes lost, so the scan treats them as it
+// treats a bad record (RFC 28 section 3.3, step 2) and the open proceeds,
+// counting the range as one that names no record. A read straddling the
+// range's edge is still collected and refuses the open. Overturned by a
+// scan that takes an acknowledged range as a skip of its own.
+func (r *reader) passOver(sr core.SegmentRange, buf []byte) bool {
+	if !slices.ContainsFunc(r.acked, func(a core.SegmentRange) bool {
+		return a.Segment == sr.Segment && a.Off <= sr.Off && sr.Off+sr.Len <= a.Off+a.Len
+	}) {
+		return false
+	}
+	for i := range buf {
+		buf[i] = 0xFF
+	}
+	r.ackedHit = append(r.ackedHit, sr)
+	return true
+}
+
+// AckedUnnamed returns every read the reader passed over inside an
+// acknowledged range (passOver), in the order they were made.
+func (r *reader) AckedUnnamed() []core.SegmentRange { return r.ackedHit }
 
 // Close releases the handle the reader holds, if it holds one: the handle
 // ReadAt kept for the last name it read. The owner of the reader defers it,
