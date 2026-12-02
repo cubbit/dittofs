@@ -22,16 +22,17 @@ import (
 // failing no other part of the pass: the file's other record is offered and
 // served whole beside the refusal.
 func TestTheOfferNeverServesACachedTailHold(t *testing.T) {
+	const recLen = 16
 	c, seam := newTestCore(t)
 	s := mustShare(t, c, 1)
 	f := testFile(1)
 
 	// Two records on one file: the left one gets the tail hold, the right
 	// one proves the refusal fails no other part of the pass.
-	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(16, 1), 1); err != nil {
+	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(recLen, 1), 1); err != nil {
 		t.Fatal(err)
 	}
-	vr, err := c.WriteAt(context.Background(), s, f, 16, pattern(16, 2), 2)
+	vr, err := c.WriteAt(context.Background(), s, f, recLen, pattern(recLen, 2), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +47,7 @@ func TestTheOfferNeverServesACachedTailHold(t *testing.T) {
 	}
 	ref := unread.Ref{
 		SegmentRange: core.SegmentRange{Segment: left.Segment, Off: int64(left.Offset),
-			Len: format.RecordSize(format.KindWrite, 16)},
+			Len: format.RecordSize(format.KindWrite, recLen)},
 		Kind:   unread.Content,
 		File:   f,
 		Direct: true,
@@ -59,17 +60,17 @@ func TestTheOfferNeverServesACachedTailHold(t *testing.T) {
 				t.Fatalf("the call offered %+v, want one offer of %v alone", offers, f)
 			}
 			o := offers[0]
-			if len(o.Dirty) != 1 || o.Dirty[0].Extent.Off != 16 || o.Dirty[0].Extent.Len != 16 {
+			if len(o.Dirty) != 1 || o.Dirty[0].Extent.Off != recLen || o.Dirty[0].Extent.Len != recLen {
 				t.Fatalf("the offer carried %+v, want only the right record's extent: the left one is held by its tail hold and not carried", o.Dirty)
 			}
-			buf := make([]byte, 16)
-			if _, err := o.Offered.ReadAt(buf, 16); err != nil {
+			buf := make([]byte, recLen)
+			if _, err := o.Offered.ReadAt(buf, recLen); err != nil {
 				t.Fatalf("read the carried record through the offer: %v", err)
 			}
-			if want := pattern(16, 2); string(buf) != string(want) {
+			if want := pattern(recLen, 2); string(buf) != string(want) {
 				t.Fatalf("the offer served %q beside the tail hold, want %q: the refused record fails no other part of the pass", buf, want)
 			}
-			buf = make([]byte, 16)
+			buf = make([]byte, recLen)
 			if _, err := o.Offered.ReadAt(buf, 0); err == nil {
 				t.Fatal("the offer served the cached tail hold's bytes, want a refusal: the page cache is all that holds the record and nothing synced it")
 			}
@@ -88,7 +89,7 @@ func TestTheOfferNeverServesACachedTailHold(t *testing.T) {
 	if heldOffloaded(t, c, f, 0) {
 		t.Fatal("the left extent was marked offloaded beside its refused record, want it dirty: nothing proved it on the device")
 	}
-	if !heldOffloaded(t, c, f, 16) {
+	if !heldOffloaded(t, c, f, recLen) {
 		t.Fatal("the right extent was left dirty, want it marked: a reported extent is the pass's to mark")
 	}
 }

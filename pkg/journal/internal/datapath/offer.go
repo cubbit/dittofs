@@ -503,6 +503,10 @@ func (oc *offloadCall) verify(f *offerFile) {
 	dropped := map[index.RecordAt]bool{}
 	bad := map[index.RecordAt]bool{}
 	for at, pieces := range byRecord {
+		ref := unread.Ref{
+			SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset), Len: format.RecordHeaderSize},
+			Kind:         unread.Content, File: f.id,
+		}
 		// A record the tail proof may have met through the cache alone
 		// answers the unread set's Direct flag, whether or not the device
 		// has verified its bytes since: the record has no synced copy, so
@@ -518,13 +522,11 @@ func (oc *offloadCall) verify(f *offerFile) {
 		// verified or not, rather than probing the device as the held
 		// read does: the answer is a refusal either way, and the probe
 		// would re-mark the record on a device that fails again while
-		// costing two direct reads per carried placement. Overturned by a
-		// run-time re-append that can serve a tail-held record from its
-		// verifying device bytes once the copy's own sync returns.
-		if c.unread.Direct(unread.Ref{
-			SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset), Len: format.RecordHeaderSize},
-			Kind:         unread.Content, File: f.id,
-		}) {
+		// costing two direct reads of the record — its header, then the
+		// whole of it. Overturned by a run-time re-append that can serve a
+		// tail-held record from its verifying device bytes once the copy's
+		// own sync returns.
+		if c.unread.Direct(ref) {
 			dropped[at] = true
 			continue
 		}
@@ -533,16 +535,10 @@ func (oc *offloadCall) verify(f *offerFile) {
 			defer recordBufs.Put(bp)
 			return c.readOffered(oc.ctx, st, f.id, at, pieces, bp)
 		}
-		if c.unread.Unread(unread.Ref{
-			SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset), Len: format.RecordHeaderSize},
-			Kind:         unread.Content, File: f.id,
-		}) {
+		if c.unread.Unread(ref) {
 			// The record has failed a read before: it gets one attempt, and
 			// the set clears its mark if this one returns its bytes.
-			_, err := c.unread.Try(oc.ctx, unread.Ref{
-				SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset), Len: format.RecordHeaderSize},
-				Kind:         unread.Content, File: f.id,
-			}, func() ([]byte, error) {
+			_, err := c.unread.Try(oc.ctx, ref, func() ([]byte, error) {
 				payload, err := read()
 				if errors.Is(err, core.ErrCorrupt) {
 					// The corruption rule has run: the record itself failed,
