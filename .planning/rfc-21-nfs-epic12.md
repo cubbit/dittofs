@@ -379,8 +379,9 @@ subtasks and tests can cite them.
   list; a name past the limit
   becomes `ErrNameTooLong`, a value past the bound `ErrInvalid` with cause `TooBig` (RFC 17 §4.3's
   new `InvalidError`), and a file's xattr past the count `ErrNoSpace`. The cause rides a store sentinel of its own, `entity.ErrXattrTooBig`,
-  wrapping `ErrInvalidArgument`, since `storeErr` maps every `ErrInvalidArgument` alike and cannot
-  infer it. The retag reaches SMB too: its EA answers become `STATUS_DISK_FULL` and
+  since `storeErr` maps every `ErrInvalidArgument` alike and cannot infer it; like
+  `entity.ErrNameTooLong` it wraps no store error code, which `entity`, a contract `pkg/vfs`
+  reaches, may not import. The retag reaches SMB too: its EA answers become `STATUS_DISK_FULL` and
   `STATUS_OBJECT_NAME_INVALID` (RFC 22's error rows), which RFC 17 §4.3 states for both
   adapters and the RFC 22 implementation plan's epic 8, which owns EAs, checks; T12.6 retags the store's three refusals and gives
   `storeErr` the cause, adding no bound of its own. The rows are then: cause `TooBig`
@@ -461,22 +462,28 @@ internal/adapter/nfs/
 internal/adapter/core/
   middleware.go                      T12.4  withHold's decision: rewritten
 pkg/vfs/
+  errors.go                          T12.6  InvalidError and TooBig aliased, in Errors()
+  vfserr/vfserr.go                   T12.6  InvalidError, its one cause TooBig (RFC 17 §4.3)
   types.go                           T12.2  CopyResult.Verifier
   service.go                         T12.1  Seek's eof
   hold.go                            T12.4  WithWaitGate, WaitGate
   vfstest/faults.go                  T12.1  Seek's eof; T12.3  Tear on OpCopy: the count cut short;
                                      T12.4  Hold.Bound, and Hold.Clone: a held call waiting as behind a clone, through the gate
   vfstest/mutations.go, null.go      T12.1  Seek's eof
-  vfstest/suite/suite.go             T12.6  Xattrs answering names in byte order
+  vfstest/suite/suite.go, attributes.go   T12.6  RunOnFile, for cases on one file; Xattrs answering names in byte order
 internal/vfs/
     data.go                            T12.1  Seek answering eof under its admission lock, and its limit
   hold.go                            T12.4  held asking the gate at its first wait
   copy.go, filesystem.go             T12.2  the verifier through Copy
   errors.go                          T12.6  storeErr's TooBig cause on a value too large (D8)
   contenttest/memory.go, faults.go, suite.go   T12.2
+pkg/metadata/entity/
+  file.go                            T12.6  ErrXattrTooBig (D8)
+internal/node/api/
+  problems.go                        T12.6  ErrXattrTooBig's row, as every entity error has one
 pkg/metadata/kvstore/
   allocation.go                      T12.1  Allocation stopping at the limit (D4, D5); T12.5  its benchmark
-  attrs.go                           T12.6  SetXattr's three refusals retagged, ErrXattrTooBig (D8)
+  attrs.go                           T12.6  SetXattr's three refusals retagged (D8)
 pkg/engine/
   clone.go                           T12.2  Copy samples the verifier
 ```
