@@ -68,6 +68,7 @@ func keysMAC(exportKey []byte, ns entity.NamespaceID, seq uint64, exportKeyID, r
 	if err != nil {
 		return nil, err
 	}
+	defer clear(key)
 
 	sum := sha256.Sum256(records)
 	m := hmac.New(sha256.New, key)
@@ -159,7 +160,8 @@ func encodeKeysObject(o keysObject, exportKey []byte) ([]byte, error) {
 //
 // decision: the caller passes the ID it looked exportKey up by, never one read
 // from the object, so a version is ranked only by the key that verified it.
-// Only tests call it until the import path lands; that caller must keep this.
+// The writer passes the ID of the export-key row it unwrapped; the import
+// path, when it lands, must keep this.
 func decodeKeysObject(b []byte, ns entity.NamespaceID, exportKeyID, exportKey []byte) (keysObject, error) {
 	o, records, err := parseKeysObject(b, ns)
 	if err != nil {
@@ -238,7 +240,9 @@ func parseKeysObject(b []byte, ns entity.NamespaceID) (keysObject, []byte, error
 	}
 
 	if !namesExportRow(o) {
-		return bad(fmt.Sprintf("export key %x names no current or retiring export-key row", o.exportKeyID))
+		// The ID is unauthenticated and of any length, so its hex is cut.
+		id := o.exportKeyID[:min(len(o.exportKeyID), maxLoggedKeyID)]
+		return bad(fmt.Sprintf("export key %x (%d bytes) names no current or retiring export-key row", id, len(o.exportKeyID)))
 	}
 
 	return o, body[recordsAt:], nil

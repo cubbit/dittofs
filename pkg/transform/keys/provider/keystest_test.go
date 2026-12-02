@@ -39,7 +39,7 @@ func newHarness(t *testing.T) keystest.Harness {
 
 	path, _, _ := keyFile(t)
 	records := keystest.NewRecords()
-	p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{Records: records, Rand: rand.Reader})
+	p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -290,7 +290,7 @@ func TestStatusCurrentSince(t *testing.T) {
 	records := keystest.NewRecords()
 	at := func(when time.Time) *Provider {
 		p, err := New(context.Background(), Config{KeyFile: path, Passphrase: passphrase}, Deps{
-			Records: records, Rand: rand.Reader, Now: func() time.Time { return when },
+			KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Now: func() time.Time { return when },
 		})
 		if err != nil {
 			t.Fatalf("New: %v", err)
@@ -464,7 +464,7 @@ func TestPlantedKeyNeverLeaks(t *testing.T) {
 	var log, jsonLog bytes.Buffer
 	records := &countedIDs{faultyLoad: &faultyLoad{Records: keystest.NewRecords()}}
 	level := &slog.HandlerOptions{Level: slog.LevelDebug}
-	deps := Deps{Records: records, Rand: rand.Reader, Logger: slog.New(slog.NewMultiHandler(slog.NewTextHandler(&log, level), slog.NewJSONHandler(&jsonLog, level)))}
+	deps := Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Logger: slog.New(slog.NewMultiHandler(slog.NewTextHandler(&log, level), slog.NewJSONHandler(&jsonLog, level)))}
 	ctx := context.Background()
 	p, err := New(ctx, Config{KeyFile: path, Passphrase: passphrase}, deps)
 	if err != nil {
