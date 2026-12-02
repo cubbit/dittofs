@@ -122,8 +122,9 @@ func TestAnOpenOrALockNamingItsClientRenewsItsLease(t *testing.T) {
 // A marked call renews its holder's lease once its step's own checks of the
 // reference and the principal pass, and never when they refuse it: at an
 // older or newer sequence, through an open its owner has not confirmed, as a
-// confirm of an owner with nothing to confirm, as a nil-owner unlock through
-// an open, or, naming the client, as another principal.
+// confirm of an owner with nothing to confirm, as a nil-owner unlock or a
+// lock for the state's owner through an open, or, naming the client, as
+// another principal.
 func TestACallRefusedForItsReferenceRenewsNothing(t *testing.T) {
 	type state struct {
 		f            *fixture
@@ -201,6 +202,10 @@ func TestACallRefusedForItsReferenceRenewsNothing(t *testing.T) {
 			_, err := s.f.Locks().Unlock(ctx, holderOf(s.c), s.file, at(s.held, 1), nil, []ByteRange{br(0, 10)}, num(3), nil)
 			return err
 		}, ErrOldState},
+		"a marked lock through the open": {func(s state) error {
+			_, err := s.f.Locks().Lock(ctx, holderOf(s.c), s.file, LockReq{StateOwner: true, Open: s.opened, Ranges: []LockRange{x(40, 10)}, Seqs: num(3)})
+			return err
+		}, ErrBadState},
 		"a change through the open": {func(s state) error {
 			return s.f.Checks().CheckChange(ctx, holderOf(s.c), s.file, &s.opened, ChangeAttrs)
 		}, nil},
