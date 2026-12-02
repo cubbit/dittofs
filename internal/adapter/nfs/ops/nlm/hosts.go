@@ -73,13 +73,17 @@ type hostEntry struct {
 	state uint32
 }
 
+// ipv6SourceBits is the prefix an IPv6 source is held under, a /64.
+const ipv6SourceBits = 64
+
 // sourceOf is the source an address's entries are held under, as open state
-// counts records: an IPv6 /64 is one, since one host holds a whole prefix.
+// counts records: an IPv4 address is one, and an IPv6 /64, since one host
+// holds a whole prefix.
 func sourceOf(a netip.Addr) netip.Prefix {
 	a = a.Unmap()
-	bits := 32
+	bits := a.BitLen()
 	if a.Is6() {
-		bits = 64
+		bits = ipv6SourceBits
 	}
 	p, _ := a.Prefix(bits)
 	return p

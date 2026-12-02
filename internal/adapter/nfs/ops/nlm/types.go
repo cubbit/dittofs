@@ -55,11 +55,15 @@ const (
 	fsaRW   uint32 = 3
 )
 
-// The bounds on the strings and netobjs below are X/Open XNFS's:
-// LM_MAXSTRLEN, 1,024, for a caller_name; LM_MAXNAMELEN, 1,025, for
-// nlm4_notify's name; MAXNETOBJ_SZ, 1,024, for a cookie, a handle and an
-// owner handle. A string is held as its bytes, which a host name is compared
-// by.
+// The bounds on the strings and netobjs below are X/Open XNFS's (the NLM
+// protocol's "Sizes of XDR Structures"). A struct tag cannot name them, so a
+// test compares each tag to its constant. A string is held as its bytes,
+// which a host name is compared by.
+const (
+	lmMaxStrLen  = 1024            // LM_MAXSTRLEN: a caller_name
+	lmMaxNameLen = lmMaxStrLen + 1 // LM_MAXNAMELEN: nlm4_notify's name
+	maxNetobjSz  = 1024            // MAXNETOBJ_SZ: a cookie, a handle and an owner handle
+)
 
 // nlm4Lock is nlm4_lock: the host, the file, the owner and the range. svid is
 // an int32 on the wire, held as its bits.
