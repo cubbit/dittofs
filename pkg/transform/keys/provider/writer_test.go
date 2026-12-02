@@ -599,7 +599,7 @@ func TestAnUnauthenticatedObjectIsWrittenOver(t *testing.T) {
 	}
 }
 
-// waitDone is the error a write sends on done, failing the test if none
+// waitDone is the error a write or a clear sends on done, failing the test if none
 // comes within a generous backstop.
 func waitDone(t *testing.T, done <-chan error) error {
 	t.Helper()
@@ -607,7 +607,7 @@ func waitDone(t *testing.T, done <-chan error) error {
 	case err := <-done:
 		return err
 	case <-time.After(30 * time.Second):
-		t.Fatal("the write did not return")
+		t.Fatal("the write or clear did not return")
 		return nil
 	}
 }

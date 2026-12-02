@@ -271,6 +271,8 @@ func waitOutBackoffs(t *testing.T, clock *sim.TestClock, call func() error) erro
 	armed := clock.Armed(d)
 	done := make(chan error, 1)
 	go func() { done <- call() }()
+	backstop := time.NewTimer(30 * time.Second)
+	defer backstop.Stop()
 	for {
 		select {
 		case <-armed:
@@ -280,7 +282,7 @@ func waitOutBackoffs(t *testing.T, clock *sim.TestClock, call func() error) erro
 			d = next
 		case err := <-done:
 			return err
-		case <-time.After(30 * time.Second):
+		case <-backstop.C:
 			t.Fatal("the call did not return")
 		}
 	}
@@ -368,7 +370,9 @@ func TestClearAheadKeysObjectAfterAFailedPut(t *testing.T) {
 // A clear whose bucket fails every put transiently gives up after
 // WriteRetries, saying it was a clear: its error names the clear and
 // errWriteRetries, and its Error log says the claim and put may have landed,
-// not that the key records are unchanged, which a write's says.
+// not that the key records are unchanged, which a write's says. Its claim
+// moved the key lock to 2 before any put; a clear that puts before it claims
+// fails here.
 func TestAClearGivesUpAfterItsRetries(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -389,6 +393,9 @@ func TestAClearGivesUpAfterItsRetries(t *testing.T) {
 	err := waitOutBackoffs(t, clock, func() error { return f.p.ClearAheadKeysObject(ctx, ns) })
 	if !errors.Is(err, errWriteRetries) || !strings.Contains(err.Error(), "clear the keys object") {
 		t.Errorf("clear over a failing bucket = %v, want errWriteRetries naming the clear", err)
+	}
+	if got := f.seq(t, ns); got != 2 {
+		t.Errorf("key lock after the clear gave up = %d, want 2: the claim commits before the put", got)
 	}
 	l := log.String()
 	if !strings.Contains(l, "level=ERROR") || !strings.Contains(l, "clear gave up after its retries") || strings.Contains(l, "key records are unchanged") {

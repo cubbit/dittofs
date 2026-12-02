@@ -215,8 +215,8 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 	// A clear whose put landed but whose read-back failed starts again here:
 	// while the lock still holds its claim and the bucket its bytes, the
 	// clear succeeded, and is not refused as a bucket no longer ahead. A
-	// claim of 0 is none yet: the claim refuses a lock at MaxUint64, so no
-	// claim wraps to 0.
+	// claim of 0 means no put has landed yet, though a claim may have
+	// committed: the claim refuses a lock at MaxUint64, so no claim wraps to 0.
 	if clearAhead && clr.claim != 0 {
 		done, err := p.clearLanded(ctx, ns, store, clr, wait)
 		if err != nil {
@@ -393,9 +393,10 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 			err = fmt.Errorf("provider: put the keys object of namespace %s: %w", ns, err)
 			if !retried(err) {
 				if clearAhead {
-					// The claim committed: the lock is one up and the object
-					// where it was, so the object is one nearer the lock.
-					p.log.WarnContext(ctx, "keys object clear failed its put after its claim; the key lock moved up one and the object is unchanged", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq, "claim", claim, "err", err)
+					// The claim committed: the lock is one up, so the object
+					// is one nearer the lock. A put that failed transiently
+					// or was cancelled may still have landed.
+					p.log.WarnContext(ctx, "keys object clear failed its put after its claim; the key lock moved up one and the object may be unchanged", "namespace", ns.String(), "object_seq", f, "lock_seq", lockSeq, "claim", claim, "err", err)
 				}
 				return err
 			}
