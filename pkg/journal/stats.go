@@ -75,7 +75,7 @@ func statsFrom(c datapath.Stats) Stats {
 		HeldBytes: c.HeldBytes, DirtyBytes: c.DirtyBytes, OldestDirty: c.OldestDirty,
 		Files: c.Files, ExtentCount: c.ExtentCount, DropRanges: c.DropRanges,
 		Segments: c.Segments, Sealed: c.Sealed, Spares: c.Spares, HeadroomSparesShort: c.HeadroomSparesShort, UnreclaimedBytes: c.UnreclaimedBytes,
-		HeadroomBytes: c.HeadroomBytes, RepackReserveBytes: c.RepackReserveBytes,
+		HeadroomBytes: c.HeadroomBytes, RepackReserveBytes: c.RepackReserveBytes, ReconcileSpares: c.ReconcileSpares,
 		UnreclaimedEndedBytes: c.UnreclaimedEndedBytes,
 		PinnedSegments:        c.PinnedSegments, OpenDescriptors: c.OpenDescriptors, DescriptorLimit: c.DescriptorLimit,
 		DamagedSegments: c.DamagedSegments, SuspectSegments: c.SuspectSegments,
@@ -210,6 +210,13 @@ type Stats struct {
 	// repack reserve's ready spares at the segment cap, as allocated now.
 	// Both are gauges.
 	HeadroomBytes, RepackReserveBytes int64
+
+	// ReconcileSpares is the reconcile spare class's ready spares: the one
+	// spare only an open's reconcile record takes, its replacement made as
+	// soon as it is taken, accounted to the journal like the pool's other
+	// classes and not counted in Spares. Zero where a full device left none
+	// made, since an open then falls back to a headroom spare. Kind: gauge.
+	ReconcileSpares int
 
 	// PinnedSegments is the number of segments held by running offers. Kind:
 	// gauge.

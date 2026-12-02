@@ -635,9 +635,10 @@ func looksSegmental(name string) bool {
 // stream count resolveDefaults has given its default.
 func buildTargets(s core.Settings) segment.Targets {
 	return segment.Targets{
-		Content:  s.SpareTarget,
-		Headroom: datapath.HeadroomSpares(s.HeadroomRecords, s.Streams, core.SegmentCapOf(s)),
-		Reserve:  1,
+		Content:   s.SpareTarget,
+		Headroom:  datapath.HeadroomSpares(s.HeadroomRecords, s.Streams, core.SegmentCapOf(s)),
+		Reserve:   1,
+		Reconcile: 1,
 	}
 }
 

@@ -41,12 +41,17 @@ const (
 	Headroom
 	// Reserve is the class the repack copies' rolls take from.
 	Reserve
+	// Reconcile is the class only an open's reconcile record takes: one
+	// spare, sealed early with the record the moment it is drawn, its
+	// replacement made at once so one is on disk before the next open can
+	// need it. No other roll reaches it, and it lends to none.
+	Reconcile
 )
 
 // classNames feeds String below, indexed by Class.
-var classNames = [...]string{"", "content", "headroom", "reserve"}
+var classNames = [...]string{"", "content", "headroom", "reserve", "reconcile"}
 
-// String returns the class's name: content, headroom or reserve.
+// String returns the class's name: content, headroom, reserve or reconcile.
 func (c Class) String() string {
 	if int(c) < len(classNames) {
 		return classNames[c]
@@ -67,6 +72,11 @@ type Targets struct {
 	Content  int
 	Headroom int
 	Reserve  int
+	// Reconcile is the reconcile spare's target: one spare, named by the
+	// capacity rules rather than sized by the caller's settings. The open
+	// fills it from the directory's re-adopted spares, and the pool keeps it
+	// at one.
+	Reconcile int
 }
 
 // AdoptClasses returns the classes of the first n adopted spares: the repack
@@ -106,19 +116,22 @@ type Targets struct {
 // or deferred as RFC 28 section 3.3 defers drops past the open reserve).
 // Overturned by that ruling, or by an open seen refusing that way.
 //
-// decision: the counting starts at the headroom, not at the reconcile spare
-// — a re-adopted spare counts toward the reconcile spare's quota while the
-// journal has none, and the reconcile spare is not built, so a count toward
-// it is a count no reader ever pays out. Counting re-adoptions toward the
-// reconcile spare's quota first is withdrawn when the reconcile work lands
-// and brings one.
-//
 // decision: a spare past every target still takes the content class, neither
 // held behind an age-gate nor unlinked as an extra: an extra spare is one
 // the pool keeps ready as content — exactly a spare its own worker would
 // have made — and dropping or ageing one out is the orphaning no spare may
 // take. Withdraw only if re-adopted extras ever show up as a cost that
 // outweighs keeping them ready.
+//
+// decision: the re-adopted spares count into the reserve and the headroom
+// before the reconcile spare, the reverse of the refill's make order: the
+// reconcile spare is the one only an open's damage spends, and an open that
+// finds none falls back to the headroom's, where a missing reserve or
+// headroom spare has no fallback at all — so a directory short of spares
+// gives the classes the journal needs to run before the one the next
+// damage event takes. The re-adoptions ascend by id, so the reserve's low
+// ids and the reconcile's high ones keep the naming the pool's own makes
+// would answer.
 func (t Targets) AdoptClasses(n int) []Class {
 	classes := make([]Class, n)
 	i := 0
@@ -128,8 +141,14 @@ func (t Targets) AdoptClasses(n int) []Class {
 	for h := 0; i < n && h < t.Headroom; i, h = i+1, h+1 {
 		classes[i] = Headroom
 	}
-	for ; i < n; i++ {
+	for c := 0; i < n && c < t.Content; i, c = i+1, c+1 {
 		classes[i] = Content
+	}
+	for r := 0; i < n && r < t.Reconcile; i, r = i+1, r+1 {
+		classes[i] = Reconcile
+	}
+	for ; i < n; i++ {
+		classes[i] = Content // past every target: the content class keeps it
 	}
 	return classes
 }
@@ -152,6 +171,9 @@ type PoolCounters struct {
 	// RepackReserveBytes is the ready reserve spares at the segment cap, as
 	// allocated now.
 	RepackReserveBytes int64
+	// ReconcileBytes is the ready reconcile spare at the segment cap, as
+	// allocated now: the one spare only an open's reconcile record takes.
+	ReconcileBytes int64
 	// Held is the content spares owed to the pool's open holds.
 	Held int64
 	// SpareRefusals is how many rolls the pool refused naming `spare`: each
@@ -192,7 +214,7 @@ type Pool struct {
 	readOnly func() error
 
 	mu    lockorder.Mutex
-	ready [Reserve + 1][]core.SegmentID // the ready spares per class, FIFO; guarded by mu
+	ready [Reconcile + 1][]core.SegmentID // the ready spares per class, FIFO; guarded by mu
 	// held is the spares owed to open holds. It is moved under mu, with the
 	// conditions that read it beside the ready lengths, and is an atomic so
 	// Counters reads it without the lock.
@@ -206,13 +228,13 @@ type Pool struct {
 	slack int64
 	// readyN mirrors len(ready) per class, stored under mu at every change, so
 	// Counters reads it without the lock.
-	readyN    [Reserve + 1]atomic.Int64
-	pending   int              // the largest ask of a refused Hold the refill has not yet made up, a level not a sum; guarded by mu
-	making    int              // content makes in flight the maximum had room for, counted from before the maker reserves until the spare lands or fails; guarded by mu
-	opening   bool             // the goal keeps the opening spare: no stream of the pool has taken its first segment yet; guarded by mu
-	anyOpened bool             // a stream of the pool has taken its first segment, so no opening spare is kept again; guarded by mu
-	incoming  [Reserve + 1]int // recycles in flight, reserved per class; guarded by mu
-	holdTaken atomic.Int64     // the open's held takes: segments on disk the open did not re-adopt, standing in the headroom the pool must not re-fill; written under mu, read without it by HeadroomShort
+	readyN    [Reconcile + 1]atomic.Int64
+	pending   int                // the largest ask of a refused Hold the refill has not yet made up, a level not a sum; guarded by mu
+	making    int                // content makes in flight the maximum had room for, counted from before the maker reserves until the spare lands or fails; guarded by mu
+	opening   bool               // the goal keeps the opening spare: no stream of the pool has taken its first segment yet; guarded by mu
+	anyOpened bool               // a stream of the pool has taken its first segment, so no opening spare is kept again; guarded by mu
+	incoming  [Reconcile + 1]int // recycles in flight, reserved per class; guarded by mu
+	holdTaken atomic.Int64       // the open's held takes: segments on disk the open did not re-adopt, standing in the headroom the pool must not re-fill; written under mu, read without it by HeadroomShort
 	// borrowed is the headroom spares an open's re-appends took, which the
 	// refill makes again: the most HeadroomShort reports, set once before Start.
 	borrowed   atomic.Int64
@@ -290,7 +312,7 @@ func NewPool(m *Maker, t Targets, readOnly func() error, log *slog.Logger) *Pool
 	if m == nil {
 		panic("segment: a pool needs its Maker")
 	}
-	if t.Content < 0 || t.Headroom < 0 || t.Reserve < 0 {
+	if t.Content < 0 || t.Headroom < 0 || t.Reserve < 0 || t.Reconcile < 0 {
 		panic(fmt.Sprintf("segment: the spare targets %+v are not sizes classes can hold", t))
 	}
 	if log == nil {
@@ -399,7 +421,7 @@ func (p *Pool) HoldTaken(n int) {
 // broken what keeps a live segment and a fresh spare from meeting under one
 // name, and no check here could hold it back together.
 func (p *Pool) Adopt(id core.SegmentID, c Class, g Grade) error {
-	if c != Content && c != Headroom && c != Reserve {
+	if c != Content && c != Headroom && c != Reserve && c != Reconcile {
 		return ErrBadClass
 	}
 
@@ -477,7 +499,7 @@ func (p *Pool) Start() {
 func (p *Pool) Take(c Class) (core.SegmentID, error) {
 	defer p.Kick()
 
-	if c != Content && c != Headroom && c != Reserve {
+	if c != Content && c != Headroom && c != Reserve && c != Reconcile {
 		return 0, ErrBadClass
 	}
 	p.mu.Lock()
@@ -863,6 +885,13 @@ func (p *Pool) wantRecycle() (Class, bool) {
 		// pass at the limit, where nothing else makes a spare, has one.
 		p.incoming[Reserve]++
 		return Reserve, true
+	case len(p.ready[Reconcile])+p.incoming[Reconcile] < p.t.Reconcile:
+		// The reconcile spare before the content class: its replacement is
+		// made as soon as it is taken, so one is on disk before the next
+		// open can need it, and a retirement's segment is the cheapest
+		// spare there is.
+		p.incoming[Reconcile]++
+		return Reconcile, true
 	case len(p.ready[Headroom])+p.incoming[Headroom]+int(p.holdTaken.Load()) < p.t.Headroom:
 		// The open's held takes count here as the refill counts them: a
 		// reserved slot a held take occupies is a slot the recycle would
@@ -1098,6 +1127,7 @@ func (p *Pool) Counters() PoolCounters {
 		Spares:              p.readyN[Content].Load(),
 		HeadroomBytes:       p.readyN[Headroom].Load() * p.m.set.cap,
 		RepackReserveBytes:  p.readyN[Reserve].Load() * p.m.set.cap,
+		ReconcileBytes:      p.readyN[Reconcile].Load() * p.m.set.cap,
 		Held:                p.held.Load(),
 		SpareRefusals:       p.spareRefusals.Load(),
 		HeadroomSparesShort: int64(p.HeadroomShort()),
@@ -1361,6 +1391,8 @@ func (p *Pool) readyShortLocked() bool {
 		return true
 	case len(p.ready[Reserve]) < p.t.Reserve:
 		return true
+	case len(p.ready[Reconcile]) < p.t.Reconcile:
+		return true
 	case len(p.ready[Content]) < p.contentGoalLocked():
 		return true
 	}
@@ -1378,6 +1410,9 @@ func (p *Pool) shortAtLocked() int64 {
 		missing += int64(d)
 	}
 	if d := p.t.Reserve - len(p.ready[Reserve]); d > 0 {
+		missing += int64(d)
+	}
+	if d := p.t.Reconcile - len(p.ready[Reconcile]); d > 0 {
 		missing += int64(d)
 	}
 	if d := p.contentGoalLocked() - len(p.ready[Content]); d > 0 {
@@ -1489,6 +1524,13 @@ func (p *Pool) refill() bool {
 			c = Headroom
 		case len(p.ready[Reserve])+p.incoming[Reserve] < p.t.Reserve:
 			c = Reserve
+		case len(p.ready[Reconcile])+p.incoming[Reconcile] < p.t.Reconcile:
+			// The reconcile spare's replacement before any content spare:
+			// the capacity rules make it as soon as the open takes it, and
+			// a reserve, a headroom or a reconcile spare is what keeps a
+			// full journal able to recover — a content spare only serves
+			// one more roll.
+			c = Reconcile
 		case len(p.ready[Content])+p.incoming[Content] < p.contentGoalLocked():
 			// Content fills above its target by what holds demand and what a
 			// refused Hold asked: held spares are beside the target, not

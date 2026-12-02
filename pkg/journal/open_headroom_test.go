@@ -261,9 +261,9 @@ func TestOpenMakesAHeadroomSparePerStream(t *testing.T) {
 }
 
 // headroomSpares counts the headroom spares on f's disk: the spares beyond
-// the content spares Stats reports and the repack reserve's. A made spare is
-// renamed into a segment's name, so the spares are the segment files the
-// journal counts as no segment.
+// the content spares Stats reports, the repack reserve's and the reconcile
+// spare's. A made spare is renamed into a segment's name, so the spares are
+// the segment files the journal counts as no segment.
 func headroomSpares(t *testing.T, f *journaltest.Fixture) int {
 	t.Helper()
 	names, err := f.Seam.List()
@@ -277,7 +277,7 @@ func headroomSpares(t *testing.T, f *journaltest.Fixture) int {
 			spares++
 		}
 	}
-	return spares - st.Spares - int(st.RepackReserveBytes/journaltest.FixtureSegmentCap)
+	return spares - st.Spares - int(st.RepackReserveBytes/journaltest.FixtureSegmentCap) - st.ReconcileSpares
 }
 
 // TestEveryStreamRollsIntoTheHeadroomAtTheMaximum checks, at the caller that
