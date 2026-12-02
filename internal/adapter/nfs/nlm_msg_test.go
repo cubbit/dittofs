@@ -261,6 +261,13 @@ func TestTheResultsQueueDropsPastItsLengthAndAHostsSecond(t *testing.T) {
 	for i := range hs {
 		addr := netip.AddrFrom4([4]byte{127, 0, 0, byte(10 + i)})
 		hs[i], hh[i] = g.host(t, addr, fmt.Sprintf("host%d", i)), g.newHost(t, addr, nil)
+		// A NULL answered proves the adapter serves the host's connection
+		// before the goroutines are counted: it accepts connections one at a
+		// time, after their dial has returned, and one still being set up
+		// would start its goroutines after the count.
+		if rep, err := hs[i].c.Do(within(t), nfsclient.Call{Prog: wire.ProgNLM, Vers: wire.VersNLM4, Proc: 0}); err != nil || rep.Denied || rep.Stat != 0 {
+			t.Fatalf("host %d's NULL answered %+v, %v; want an accepted reply", i, rep, err)
+		}
 	}
 	l := lk{fh: g.f, svid: 1, oh: "o", off: 0, n: 1}
 
