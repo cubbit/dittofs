@@ -244,8 +244,35 @@ build() {
     git -C "$REPO" rev-parse "${DEVELOP:-origin/develop}" >"$NIGHT/commit"
     git -C "$REPO" archive "$(cat "$NIGHT/commit")" | tar -x -C "$src"
     cd "$src"
+    # The protocol key seals a user's password and NT hash: dfs init makes the
+    # storage key but not the protocol one, and no command makes one, so the
+    # night builds its own keygen from the same checkout the way the scenarios'
+    # setup compiles one (test/scenarios/setup.sh). Without it every
+    # user set-password answers 503, the seal's "this node holds no key of the
+    # role: protocol".
+    mkdir -p cmd/benchkeygen
+    cat >cmd/benchkeygen/main.go <<'KEYGEN'
+package main
+
+import (
+	"os"
+
+	"github.com/cubbit/dittofs/pkg/keyprovider"
+)
+
+// The night's own key file, written under the passphrase of the environment.
+func main() {
+	b, err := keyprovider.GenerateKeyFile(os.Getenv("DITTOFS_ENCRYPTION_PASSPHRASE"))
+	if err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(os.Args[1], b, 0o600); err != nil {
+		panic(err)
+	}
+}
+KEYGEN
     CGO_ENABLED=0 GOFLAGS=-buildvcs=false GOTOOLCHAIN=auto GOPATH="$WORK/go" GOMODCACHE="$WORK/go/mod" \
-        GOCACHE="$WORK/go/build" go build -o "$WORK/build/bin/" ./cmd/dfs ./cmd/dfsctl
+        GOCACHE="$WORK/go/build" go build -o "$WORK/build/bin/" ./cmd/dfs ./cmd/dfsctl ./cmd/benchkeygen
     rm -rf "$src"
 }
 
@@ -282,6 +309,9 @@ keys:
   storage:
     kind: local
     local: { file: "$data/state/storage.key" }
+  protocol:
+    kind: local
+    local: { file: "$data/state/protocol.key" }
 adapters:
   listen: ["127.0.0.1"]
 api:
@@ -326,6 +356,10 @@ setup_boot() {
     # needs the same node id and passphrase exported both times.
     test -s "$data/state/admin-password" || printf '%s\n' "$(secret)" >"$data/state/admin-password"
     dfs_install_init "$data/init/dfs-initialised" "$data/state/admin-password" "$RUN/config.yaml"
+    # The protocol key the config above names: the build step's keygen writes it under the
+    # same passphrase and umask 077 as the storage key init makes, before the first start
+    # opens it. A night never reuses a data directory, so the key is as fresh as the node id.
+    "$WORK/build/bin/benchkeygen" "$data/state/protocol.key"
     # A remote store's endpoint is https, so the stub serves a throwaway self-signed pair for
     # 127.0.0.1, which the store takes as its trust roots.
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
@@ -377,18 +411,22 @@ setup_boot() {
     printf '%s\n' "$PASSWORD" >"$data/state/perf-user-password"
     dfsctl user set-password "$PERF_USER" --password-file "$data/state/perf-user-password"
     # decision: the v1 share had its root owned by the perf user (--owner); v2 has no flag to set
-    # an owner, so the root is owned by nobody, mode 0755, and the perf user may not be able to
-    # write under it until a way to set the owner exists. The user keeps read-write, not admin:
+    # an owner, so the root is owned by nobody, mode 0755 — the server still grants root a
+    # normal POSIX server's owner override on it, so fio as root creates its files (verified:
+    # mkdir, touch and a write all land as uid 0). The perf user keeps read-write, not admin:
     # admin would make DittoFS skip the permission checks that the Samba baseline pays, which
     # skews the comparison. The run stops earlier, at the store create, until the remote store
     # settings are declared anyway.
     # decision: --squash none matches knfsd's no_root_squash, so fio as root sees one identity
-    # on both NFS targets; the SMB target's share carries the same flag but is inert under its
-    # disabled NFS adapter. The shares' reach is the loopback the bootstrap's adapters.listen
-    # leaves open. Withdraw it when a night's share ever holds anything but its own
-    # measurements.
-    dfsctl share create perf --path /perf --namespace "$ns_id" --client 0.0.0.0/0=read-write --client ::/0=read-write --squash none --flavor sys --flavor kerberos
+    # on both NFS targets. The kernel's AUTH_SYS mount holds no grant — its credential names
+    # no account — so the well-known Everyone principal carries the read-write grant that
+    # admits it, the same admission the harness fixture gives a squash-none share it mounts
+    # as root (test/harness/fixture/server.go); the flavor is sys alone, what the mount uses.
+    # The shares' reach is the loopback the bootstrap's adapters.listen leaves open. Withdraw
+    # them when a night's share ever holds anything but its own measurements.
+    dfsctl share create perf --path /perf --namespace "$ns_id" --client 0.0.0.0/0=read-write --client ::/0=read-write --squash none --flavor sys
     dfsctl grant set perf --user "$PERF_USER" --access read-write
+    dfsctl grant set perf --principal-id 00000000-0000-0000-0000-000000000003 --access read-write
     case "$2" in
     nfs)
         dfsctl adapter set smb --enabled=false --setting port="$PORT_DFS"
@@ -545,7 +583,11 @@ start() {
     dittofs-nfs)
         start_dittofs nfs
         assert_target_loopback dittofs-nfs
-        opts="$NFS_OPTS,port=$PORT_NFS"
+        # DittoFS serves the MOUNT protocol on the adapter's own port (the
+        # e2e framework mounts the same way), so v3 needs both named: the
+        # kernel would otherwise ask rpcbind, where the node registers no
+        # NFS program.
+        opts="$NFS_OPTS,port=$PORT_NFS,mountport=$PORT_NFS"
         ;;
     knfsd)
         start_knfsd
