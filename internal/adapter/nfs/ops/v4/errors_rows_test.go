@@ -54,7 +54,7 @@ func errorLines(t *testing.T) []errorLine {
 	return lines
 }
 
-// Each error the file-handle and name operations and GETATTR meet is
+// Each error the file-handle and name operations, GETATTR and READDIR meet is
 // answered, under each of NFSv4.0, NFSv4.1 and NFSv4.2 that defines the
 // operation, by the status the golden table gives it, RFC 21 section 11.5's
 // row: the members' table maps it so, and a service error
@@ -86,6 +86,11 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"expired":          {core.ErrExpired, false},
 		"bad-style":        {errBadStyle, false},
 		"set-only":         {errSetOnlyAttr, false},
+		"bad-cookie":       {errBadCookie, false},
+		"not-same":         {errCookieVerf, false},
+		"too-small":        {errListTooSmall, false},
+		"unread":           {errUnread, false},
+		"past-bound":       {errAttrsPastBound, false},
 	}
 	ops := map[string]struct {
 		code uint32
@@ -101,6 +106,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"SECINFO":         {codeSecInfo, vfs.OpSecInfo, opaque([]byte("f")), rn.Mem.Store.Root},
 		"SECINFO_NO_NAME": {codeSecInfoNoName, vfs.OpSecInfo, words(0), rn.Mem.Store.Root},
 		"GETATTR":         {codeGetAttr, vfs.OpGetAttr, bitmap(1), rn.Mem.Store.Root},
+		"READDIR":         {codeReadDir, vfs.OpReadDir, readdirCall(0, 0, 4096, 1), rn.Mem.Store.Root},
 	}
 	lines := errorLines(t)
 	if len(lines) == 0 {

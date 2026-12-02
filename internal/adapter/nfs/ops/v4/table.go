@@ -23,6 +23,7 @@ const (
 	opPutFH         = 22 // OP_PUTFH
 	opPutPubFH      = 23 // OP_PUTPUBFH
 	opPutRootFH     = 24 // OP_PUTROOTFH
+	opReadDir       = 26 // OP_READDIR
 	opRestoreFH     = 31 // OP_RESTOREFH
 	opSaveFH        = 32 // OP_SAVEFH
 	opSecInfo       = 33 // OP_SECINFO
@@ -73,6 +74,8 @@ func Table(h *Handlers) *core.OpTable {
 		from(0, core.Row[lookupArgs, void](opLookup, "LOOKUP", core.NeedsFH, h.lookup)),
 		from(0, core.Row[void, void](opLookupp, "LOOKUPP", core.NeedsFH, h.lookupp)),
 		from(0, core.Row[secinfoArgs, secinfoRes](opSecInfo, "SECINFO", core.NeedsFH, h.secInfo)),
+		from(0, core.Row[readdirArgs, readdirRes](opReadDir, "READDIR", core.NeedsFH, h.readdir,
+			core.Hooks[readdirArgs]{Bound: readdirBound})),
 		from(1, core.Row[secinfoNoNameArgs, secinfoRes](opSecInfoNoName, "SECINFO_NO_NAME", core.NeedsFH, h.secInfoNoName)),
 		from(1, core.Row[exchangeIDArgs, exchangeIDRes](opExchangeID, "EXCHANGE_ID", core.NeedsNothing, h.ExchangeID)),
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),

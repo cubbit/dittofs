@@ -1,5 +1,5 @@
 # The NFSv4 members' table's rows for the errors the file-handle and name
-# operations and GETATTR meet, by hand from RFC 21 section 11.5 and the nfsstat4 values of
+# operations, GETATTR and READDIR meet, by hand from RFC 21 section 11.5 and the nfsstat4 values of
 # RFC 8881 section 15.1 and RFC 7530 section 13: one line per error and the
 # operations it is met on, then the status answered under NFSv4.0, NFSv4.1 and
 # NFSv4.2, in decimal, or "-" where the minor version does not define the
@@ -53,3 +53,20 @@ ErrWrongSecurity    GETATTR                                    10016  10016  100
 ErrIO               GETATTR                                    5      5      5
 expired             GETATTR                                    13     13     13
 set-only            GETATTR                                    22     22     22
+ErrNotDir           READDIR                                    20     20     20
+NotDir(symlink)     READDIR                                    20     20     20
+NotDir(other)       READDIR                                    20     20     20
+ErrAccess           READDIR                                    13     13     13
+ErrStale            READDIR                                    70     70     70
+ErrDelay            READDIR                                    10008  10008  10008
+Delay(conflict)     READDIR                                    10008  10008  10008
+Delay(resources)    READDIR                                    10008  10008  10008
+ErrWrongSecurity    READDIR                                    10016  10016  10016
+ErrIO               READDIR                                    5      5      5
+expired             READDIR                                    13     13     13
+set-only            READDIR                                    22     22     22
+bad-cookie          READDIR                                    10003  10003  10003
+not-same            READDIR                                    10027  10027  10027
+too-small           READDIR                                    10005  10005  10005
+unread              READDIR                                    13     13     13
+past-bound          READDIR                                    10006  10006  10006

@@ -44,7 +44,7 @@ const (
 // one request carrying the COMPOUND's state from member to member, as core
 // carries it. core's own checks of a row's columns do not run here.
 type compound struct {
-	t       *testing.T
+	t       testing.TB
 	rn      *adaptertest.Runner
 	members *core.OpTable
 	r       *core.Request
@@ -52,7 +52,7 @@ type compound struct {
 
 // newCompound is a COMPOUND at minor version v, called as c, with no current
 // filehandle yet.
-func newCompound(t *testing.T, rn *adaptertest.Runner, c vfs.Call, v core.Version) *compound {
+func newCompound(t testing.TB, rn *adaptertest.Runner, c vfs.Call, v core.Version) *compound {
 	return &compound{
 		t: t, rn: rn,
 		members: Table(&Handlers{VFS: rn.Rec}).Ops[wire.ProcCompound].Members,
