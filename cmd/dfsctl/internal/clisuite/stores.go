@@ -38,6 +38,14 @@ func storeRows() []row {
 					got.Spec.Settings["remote.endpoint"], got.Spec.Settings["remote.bucket"], got.Spec.Credential, err)
 			}
 		}},
+		{name: "store create leaving a required key out prints the refusal naming the missing key", run: func(t *testing.T, run Runner, _ Server, _ *client.Client) {
+			_, errOut, status := run(t.Context(), "store", "create", "--setting", "remote.endpoint=https://s3.example.com")
+			for _, want := range []string{"400 required: ", "required and has no value", "(field remote.credential)"} {
+				if status == 0 || !strings.Contains(errOut, want) {
+					t.Errorf("store create with its endpoint alone: status %d, stderr %q, want non-zero and %q", status, errOut, want)
+				}
+			}
+		}},
 		{name: "namespace create writes the namespace and its prefix", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
 			store := s.putStore(t)
 			var made apiv1.Namespace

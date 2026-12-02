@@ -1320,6 +1320,73 @@ func TestCheckValidateNamesThing(t *testing.T) {
 		"setting ("+scopeName(nodeA)+"): journal."+journalID+": spare_target must be at most 10, got 11")
 }
 
+// memberSettings is a section whose Validate names the member it refuses,
+// and names none for a rule over both.
+type memberSettings struct {
+	Lo uint32 `json:"lo" class:"live"`
+	Hi uint32 `json:"hi" class:"live"`
+}
+
+func (m memberSettings) Validate() error {
+	if m.Hi > 10 {
+		return fmt.Errorf("hi: above 10, got %d", m.Hi)
+	}
+
+	if m.Lo > m.Hi {
+		return fmt.Errorf("lo %d above hi %d", m.Lo, m.Hi)
+	}
+
+	return nil
+}
+
+// A Validate refusal whose rule opens with a member's name is that member's:
+// it names the member's key, with the thing in a per-thing section, and
+// prints the rule alone. A rule naming no member
+// stays under the section's key.
+func TestCheckValidateNamesTheMember(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	s := open(t)
+	tb := settings.Table{
+		settings.Of("test.span", settings.At(entity.ScopeInstallation), memberSettings{Hi: 5}),
+		settings.Of("journal", settings.PerThing(entity.ScopeNode, "journal"), memberSettings{Hi: 5}),
+	}
+
+	for _, c := range []struct {
+		what  string
+		w     settings.Write
+		scope entity.SettingScope
+		key   string
+		rule  string
+	}{
+		{
+			"the member the rule names", settings.Put(setting(installation, "test.span.hi", "11")),
+			installation, "test.span.hi", "above 10, got 11",
+		},
+		{
+			"a rule naming no member", settings.Put(setting(installation, "test.span.lo", "6")),
+			installation, "test.span", "lo 6 above hi 5",
+		},
+		{
+			"the member of a thing",
+			settings.Put(setting(nodeA, "journal."+journalID+".hi", "11")),
+			nodeA, "journal." + journalID + ".hi", "above 10, got 11",
+		},
+	} {
+		err := s.check(tb, entity.RoleOperator, c.w)
+		refused(t, c.what, err, settings.ErrInvalid, "setting ("+scopeName(c.scope)+"): "+c.key+": "+c.rule)
+
+		got := rfAll(err)
+		if len(got) != 1 || got[0].key != c.key || got[0].scope != c.scope {
+			t.Errorf("%s: Refusals names %v, want %s at %v alone", c.what, got, c.key, c.scope)
+		}
+
+		if rule := settings.Rule(err); rule != c.rule {
+			t.Errorf("%s: Rule = %q, want %q", c.what, rule, c.rule)
+		}
+	}
+}
+
 // spanSettings is a section whose low end may not pass its high end.
 type spanSettings struct {
 	Lo uint32 `json:"lo" class:"live"`
