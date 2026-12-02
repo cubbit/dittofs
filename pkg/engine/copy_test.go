@@ -166,7 +166,8 @@ func (c *endsOnCue) Err() error {
 }
 
 // The deadline met between two chunks starts no further one: the copy
-// answers the first chunk's bytes and the destination past it is unchanged.
+// answers the first chunk's bytes, with the share's verifier, and the
+// destination past it is unchanged.
 func TestCopyDeadlineBetweenChunks(t *testing.T) {
 	ctx := &endsOnCue{Context: t.Context()}
 	u := copyUnit(t, onClone(func(cctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
@@ -178,9 +179,12 @@ func TestCopyDeadlineBetweenChunks(t *testing.T) {
 	p := pattern(2 * chunk)
 	src := u.committedFile(t, "src", p)
 	dst := u.committedFile(t, "dst", fill(2*chunk, 'd'))
-	n, err := u.copy(ctx, src, dst, vfserr.Extent{Len: 2 * chunk})
+	n, v, err := u.e.Copy(ctx, u.share.ID, src, u.share.ID, dst, []vfserr.Extent{{Len: 2 * chunk}})
 	if err != nil || n != chunk {
 		t.Fatalf("Copy with the deadline met after its first chunk: %d, %v; want %d, nil", n, err, chunk)
+	}
+	if want := u.verifierOf(t); v != want {
+		t.Errorf("the copy cut short answered verifier %x, want %x, a write's", v, want)
 	}
 	if got := u.read(t, dst, 0, chunk); !bytes.Equal(got, p[:chunk]) {
 		t.Error("the first chunk read back wrong")

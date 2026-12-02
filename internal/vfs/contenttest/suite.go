@@ -559,8 +559,9 @@ func theAdmittedHookRunsBeforeTheChange(t *testing.T, s Subject) {
 }
 
 // With nothing lost, every Write, Copy and Commit of the share answers one
-// verifier, whichever file and however much later, a copy of no extent
-// included, and a file's loss sequence stays at 0, where every file's starts.
+// verifier, whichever file and however much later, a copy of no extent and
+// one ended short included, and a file's loss sequence stays at 0, where
+// every file's starts.
 func theVerifierIsStable(t *testing.T, s Subject) {
 	f, g := s.File(t), s.File(t)
 	if seq := s.Content.LossSeq(s.Share, f); seq != 0 {
@@ -583,10 +584,17 @@ func theVerifierIsStable(t *testing.T, s Subject) {
 	got, _ = s.commit(t, g)
 	check("a commit a minute later", got)
 	check("a write a minute later", s.write(t, f, 1, "c"))
-	for what, xs := range map[string][]vfs.Extent{"a copy": {{Len: 2}}, "a copy of no extent": nil} {
-		n, got, err := s.Content.Copy(t.Context(), s.Share, f, s.Share, g, xs)
-		if err != nil || n != int64(2*len(xs)) {
-			t.Fatalf("%s = %d, %v; want %d, nil", what, n, err, 2*len(xs))
+	for what, c := range map[string]struct {
+		xs []vfs.Extent
+		n  int64
+	}{
+		"a copy":              {[]vfs.Extent{{Len: 2}}, 2},
+		"a copy of no extent": {nil, 0},
+		"a copy ended short":  {[]vfs.Extent{{DstOff: 8, Len: 2}, {SrcOff: 1, DstOff: 12, Len: 4}}, 2}, // the second ends past f's 2 bytes
+	} {
+		n, got, err := s.Content.Copy(t.Context(), s.Share, f, s.Share, g, c.xs)
+		if err != nil || n != c.n {
+			t.Fatalf("%s = %d, %v; want %d, nil", what, n, err, c.n)
 		}
 		check(what, got)
 	}

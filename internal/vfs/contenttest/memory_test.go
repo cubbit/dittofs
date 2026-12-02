@@ -259,6 +259,32 @@ func TestMemoryCloneOfAHoleMovesTheTimes(t *testing.T) {
 	}
 }
 
+// A copy answers its destination share's verifier, not its source's: after a
+// loss on one share, which leaves the other's verifier as it was, a copy from
+// the other into it answers what its Commit does. The suite cannot hold the
+// engine to this, as its subject names no file through its second share.
+func TestMemoryCopyAnswersItsDestinationsVerifier(t *testing.T) {
+	m := contenttest.New(sim.NewTestClock(time.Unix(0, 0)))
+	share, other, src, dst := entity.NewShareID(), entity.NewShareID(), entity.NewFileID(), entity.NewFileID()
+	m.Bind(share)
+	m.Bind(other)
+	if _, err := m.Write(t.Context(), other, src, 0, []byte("abcd"), engine.WriteOpts{}); err != nil {
+		t.Fatalf("Write through the other share: %v", err)
+	}
+	m.Lose(share, dst)
+	want, _, err := m.Commit(t.Context(), share, dst, 0, 0)
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	n, got, err := m.Copy(t.Context(), other, src, share, dst, []pvfs.Extent{{Len: 4}})
+	if err != nil || n != 4 {
+		t.Fatalf("Copy from the other share = %d, %v; want 4, nil", n, err)
+	}
+	if got != want {
+		t.Errorf("the copy answered verifier %x, want %x, its destination share's Commit's", got, want)
+	}
+}
+
 func memKV(tb testing.TB) kv.KV {
 	db, err := badgerkv.Open(badgerkv.Options{})
 	if err != nil {
