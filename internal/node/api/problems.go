@@ -62,6 +62,7 @@ var components = []struct {
 	{entity.ErrIdempotencyMismatch, answerOf{http.StatusUnprocessableEntity, "idempotency_mismatch", false}},
 	{entity.ErrOperationRunning, answerOf{http.StatusConflict, apiv1.CodeOperationRunning, true}},
 	{entity.ErrInvalidName, answerOf{http.StatusBadRequest, "invalid_name", false}},
+	{entity.ErrInvalidACL, answerOf{http.StatusBadRequest, "invalid_acl", false}},
 	// decision: a local name the store's name rule refuses answers the
 	// generic invalid code rather than one of its own, as a refused field
 	// does: the API answers it through nameField naming the field, and no

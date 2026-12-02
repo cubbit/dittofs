@@ -290,6 +290,9 @@ func testACLs(t *testing.T, kvo Opener) {
 	if _, e := files.SetACL(ctx, bob, h, acl); e == nil {
 		t.Error("a non-owner set the ACL")
 	}
+	if _, e := files.SetACL(ctx, alice, h, entity.ACL{Entries: oversize(acl.Entries[0])}); !isCode(e, merrs.ErrInvalidArgument) {
+		t.Errorf("a whole ACL past RFC 19 §2.8's limit: %v, want an invalid argument", e)
+	}
 	// chmod 600 merges: bob keeps nothing, and the ACL and mode agree.
 	must(t, errOf(files.SetAttrs(ctx, alice, h, entity.Attrs{}.WithMode(0o600), nil, nil)))
 	merged, _ := files.ACL(ctx, alice, h, entity.ACLAccess|entity.ACLListFlags)
@@ -696,7 +699,9 @@ func audit(who entity.Principal, flags entity.ACEFlags) entity.ACE {
 
 // RFC 19 §2.6: each list has its own flags, defaulted among them, so a set
 // of one list's never changes the other's, and a read returns a list's flags
-// only with the list, and only when it names them.
+// only with the list, and only when it names them. A file with no stored
+// ACL reads as the list its mode implies, which carries the defaulted flag
+// (RFC 19 §4.1), and a set of its access list without the flags keeps none.
 func testACLListFlags(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files, sec := f.s.Files(), f.security()
@@ -740,18 +745,31 @@ func testACLListFlags(t *testing.T, kvo Opener) {
 		t.Errorf("a chmod left access flags %b and audit flags %b, want %b and %b",
 			got.Flags, got.AuditFlags, entity.ACLDefaulted, entity.ACLProtected)
 	}
+
+	plain, _ := f.create(f.admin, f.root, "plain", regular(0o640))
+	if got, want := f.acl(plain), (entity.ACL{Entries: entity.ACLFromMode(0o640, false).Entries, Flags: entity.ACLDefaulted}); !reflect.DeepEqual(got, want) {
+		t.Errorf("a file with no stored ACL reads %+v, want the list its mode implies, defaulted: %+v", got, want)
+	}
+	sent := &entity.ACLSet{ACL: entity.ACL{Entries: []entity.ACE{allow(entity.Owner, entity.ReadData)}}, Parts: entity.ACLAccess}
+	must(t, errOf(files.SetAttrs(ctx, sec, plain, entity.Attrs{}, nil, sent)))
+	if got := f.acl(plain); got.Flags != 0 {
+		t.Errorf("a set of the access list without its flags over a file with no stored ACL stored flags %b, want none", got.Flags)
+	}
 }
 
 // RFC 7 §2.6: a set changes the parts it names and leaves every other part
 // as stored, whoever makes it, and a read returns the parts it names and
-// nothing else. The audit list asks the system-security right (RFC 19 §3.5):
-// naming it without the right is refused, a read naming it where held leaves
-// it out instead, and writing it needs write the ACL in the share grant too,
-// which a read-only narrowing withholds.
+// nothing else. The access list's read asks read the ACL. The audit list
+// asks the system-security right (RFC 19 §3.5): naming it without the right
+// is refused, a read naming it where held leaves it out instead, and writing
+// it needs write the ACL in the share grant too, which a read-only narrowing
+// withholds, and allowed by the file's flags. A read or a set naming no
+// list, and a set RFC 19 §2.8 refuses, is an invalid argument.
 func testACLSetByParts(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files, sec := f.s.Files(), f.security()
 	alice := f.member("alice", entity.Principal{})
+	bob := f.member("bob", entity.Principal{})
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	h, _ := f.create(alice, pub, "doc", regular(0o644))
 	set := func(id entity.Identity, parts entity.ACLParts, acl entity.ACL) error {
@@ -807,14 +825,29 @@ func testACLSetByParts(t *testing.T, kvo Opener) {
 	if err != nil || !reflect.DeepEqual(got, entity.ACL{Audit: want.Audit, AuditFlags: want.AuditFlags}) {
 		t.Errorf("the administrator's read of the audit list: %+v, %v; want it with its own flags and nothing else", got, err)
 	}
+	if _, err := files.ACL(ctx, bob, h, entity.ACLAccess); !isDenied(err) {
+		t.Errorf("a read of the access list by a caller it does not grant read the ACL: %v, want access denied", err)
+	}
 
-	// A set names no part only a read has, and names a list.
-	for name, parts := range map[string]entity.ACLParts{
-		"the audit list where held": entity.ACLAccess | entity.ACLAuditIfHeld,
-		"neither list":              entity.ACLListFlags,
+	// A read names a list, the audit list where held alone naming none.
+	for _, id := range []entity.Identity{bob, sec} {
+		for _, parts := range []entity.ACLParts{0, entity.ACLListFlags, entity.ACLAuditIfHeld} {
+			if got, err := files.ACL(ctx, id, h, parts); !isCode(err, merrs.ErrInvalidArgument) {
+				t.Errorf("a read of parts %b: %+v, %v; want an invalid argument", parts, got, err)
+			}
+		}
+	}
+
+	// A set names no part only a read has, names a list, and holds lists
+	// Valid and Fits take.
+	for name, s := range map[string]entity.ACLSet{
+		"naming the audit list where held":   {ACL: first, Parts: entity.ACLAccess | entity.ACLAuditIfHeld},
+		"naming neither list":                {ACL: first, Parts: entity.ACLListFlags},
+		"holding an entry of the wrong list": {ACL: entity.ACL{Entries: first.Audit}, Parts: entity.ACLAccess},
+		"past the entry limit":               {ACL: entity.ACL{Audit: oversize(audit(entity.Everyone, 0))}, Parts: entity.ACLAudit},
 	} {
-		if err := set(sec, parts, first); !isCode(err, merrs.ErrInvalidArgument) {
-			t.Errorf("a set naming %s: %v, want an invalid argument", name, err)
+		if err := set(sec, s.Parts, s.ACL); !isCode(err, merrs.ErrInvalidArgument) {
+			t.Errorf("a set %s: %v, want an invalid argument", name, err)
 		}
 	}
 
@@ -828,15 +861,29 @@ func testACLSetByParts(t *testing.T, kvo Opener) {
 	if err := set(narrowed, entity.ACLAudit, entity.ACL{}); !isCode(err, merrs.ErrReadOnly) {
 		t.Errorf("an administrator's set of the audit list under a read-only narrowing: %v, want read-only", err)
 	}
+	// An immutable or append-only file refuses it as it refuses any write of
+	// the ACL.
+	for _, flag := range []entity.FileFlags{entity.FlagImmutable, entity.FlagAppendOnly} {
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(flag), nil, nil)))
+		if err := set(sec, entity.ACLAudit, entity.ACL{}); !isPerm(err) {
+			t.Errorf("an administrator's set of the audit list of a file flagged %b: %v, want permission denied", flag, err)
+		}
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(0), nil, nil)))
+	}
 	if got := f.acl(h); !reflect.DeepEqual(got, want) {
 		t.Errorf("the refused sets left %+v, want %+v", got, want)
 	}
 }
 
+// oversize is one list past RFC 19 §2.8's limit, every entry e.
+func oversize(e entity.ACE) []entity.ACE { return slices.Repeat([]entity.ACE{e}, 129) }
+
 // RFC 19 §4.3: a set of the access list with the mode stores the list as
 // sent, takes only setuid, setgid and sticky from the mode, and stores the
 // permission bits the list implies for the owner the change leaves. An
-// attribute change carrying an ACL asks write the ACL beside its own rights.
+// attribute change carrying an ACL asks write the ACL beside its own rights,
+// and keeps their rules: an unprivileged owner gives the file away with an
+// ACL no more than without one (RFC 7 §7.4).
 func testModeWithACL(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
@@ -857,6 +904,13 @@ func testModeWithACL(t *testing.T, kvo Opener) {
 	}
 	if acl := f.acl(h); !reflect.DeepEqual(acl.Entries, sent) {
 		t.Errorf("mode 04750 with an access list stored %+v, want the list as sent %+v", acl.Entries, sent)
+	}
+	away := &entity.ACLSet{ACL: entity.ACL{Entries: []entity.ACE{allow(entity.Owner, entity.ReadData)}}, Parts: entity.ACLAccess}
+	if _, err := files.SetAttrs(ctx, alice, h, entity.Attrs{}.WithOwner(bob.Principal), nil, away); !isCode(err, merrs.ErrPrivilegeRequired) {
+		t.Errorf("the owner's give-away carrying an access list: %v, want privilege required", err)
+	}
+	if got, _ := files.Get(ctx, f.admin, h); got.Owner != alice.Principal || got.Mode != 0o4744 || !reflect.DeepEqual(f.acl(h).Entries, sent) {
+		t.Errorf("the refused give-away left owner %v, mode %o and entries %+v; want alice, 4744 and %+v", got.Owner, got.Mode, f.acl(h).Entries, sent)
 	}
 	// With the owner changed in the same call, alice's named entry counts in
 	// the group class and OWNER@ alone in the owner's.
@@ -962,7 +1016,9 @@ func testACLSetIsOneTransaction(t *testing.T, kvo Opener) {
 // of the inherited one, with the permission bits it implies, only setuid,
 // setgid and sticky taken from the create's mode and the umask ignored. The
 // audit list stays the inherited one unless the set names it, which asks the
-// system-security right. All of it is the create's own transaction.
+// system-security right. A file inheriting only audit entries gets the
+// access list the create's mode implies, the umask ignored. A set RFC 19
+// §2.8 refuses creates nothing. All of it is the create's own transaction.
 func testCreateWithACL(t *testing.T, kvo Opener) {
 	var faults *kvtest.FaultKV
 	f := newFS(t, func(tb testing.TB) kv.KV {
@@ -1017,9 +1073,32 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 		t.Errorf("a create naming the audit list alone: mode %o and ACL %+v; want 644, its ACL and the audit list sent", made.Mode, got)
 	}
 
-	if _, _, err := ns.Create(ctx, sec, pub, []byte("held"), kvstore.NewFile{Type: entity.Regular, Mode: 0o644,
-		ACL: &entity.ACLSet{ACL: entity.ACL{Entries: sent}, Parts: entity.ACLAccess | entity.ACLAuditIfHeld}}); !isCode(err, merrs.ErrInvalidArgument) {
-		t.Errorf("a create whose set names the audit list where held: %v, want an invalid argument", err)
+	// A parent passing down only an audit entry: the new file inherits an
+	// entry, so the umask is ignored, and its list, holding no access entry,
+	// holds the one the mode sent implies, which grants the owner the file.
+	logged, _ := f.create(alice, pub, "logged", directory(0o777))
+	must(t, errOf(files.SetAttrs(ctx, sec, logged, entity.Attrs{}, nil, &entity.ACLSet{Parts: entity.ACLAudit, ACL: entity.ACL{
+		Audit: []entity.ACE{audit(entity.Everyone, inherits)},
+	}})))
+	h, made = f.create(alice, logged, "notes", kvstore.NewFile{Type: entity.Regular, Mode: 0o666, Umask: 0o022})
+	if got, want := f.acl(h), (entity.ACL{Entries: entity.ACLFromMode(0o666, false).Entries, Audit: inherited}); made.Mode != 0o666 || !reflect.DeepEqual(got, want) {
+		t.Errorf("a create with mode 0666 and umask 022 inheriting only an audit entry: mode %o and ACL %+v; want 666 and %+v", made.Mode, got, want)
+	}
+	if err := files.Authorize(ctx, alice, h, nil, entity.ReadData|entity.WriteData); err != nil {
+		t.Errorf("the owner's read and write of her file inheriting only an audit entry: %v", err)
+	}
+
+	for name, set := range map[string]entity.ACLSet{
+		"naming the audit list where held":   {ACL: entity.ACL{Entries: sent}, Parts: entity.ACLAccess | entity.ACLAuditIfHeld},
+		"holding an entry of the wrong list": {ACL: entity.ACL{Entries: own}, Parts: entity.ACLAccess},
+		"past the entry limit":               {ACL: entity.ACL{Entries: oversize(sent[0])}, Parts: entity.ACLAccess},
+	} {
+		if _, _, err := ns.Create(ctx, sec, pub, []byte("invalid"), kvstore.NewFile{Type: entity.Regular, Mode: 0o644, ACL: &set}); !isCode(err, merrs.ErrInvalidArgument) {
+			t.Errorf("a create whose set is %s: %v, want an invalid argument", name, err)
+		}
+	}
+	if _, _, err := ns.Lookup(ctx, f.admin, pub, []byte("invalid")); !merrs.IsNotFoundError(err) {
+		t.Errorf("the refused creates left their name: %v, want not found", err)
 	}
 
 	// The ACL commits with the create or not at all: with the write of the
@@ -1035,7 +1114,7 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 	}
 	faults.SetFault(nil)
 	h, _ = f.create(sec, pub, "torn", kvstore.NewFile{ID: id, Type: entity.Regular, Mode: 0o600})
-	if got, want := f.acl(h), entity.ACLFromMode(0o600, false); !reflect.DeepEqual(got, want) {
+	if got, want := f.acl(h), (entity.ACL{Entries: entity.ACLFromMode(0o600, false).Entries, Flags: entity.ACLDefaulted}); !reflect.DeepEqual(got, want) {
 		t.Errorf("the failed create left an ACL its file ID's next create reads: %+v, want the mode's own %+v", got, want)
 	}
 }

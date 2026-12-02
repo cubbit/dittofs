@@ -150,9 +150,10 @@ type NewFile struct {
 	Mode uint32
 	// Umask is the client's umask where the protocol carries it apart from
 	// the mode, as NFSv4.2's mode_umask does: applied to Mode when the new
-	// file inherits no access entry and ACL names no access list, and
-	// ignored otherwise, so an inherited grant is not cut by a umask meant
-	// for a parent without one (RFC 19 §4.4).
+	// file inherits no entry, and ignored when it inherits any, an audit
+	// entry alone included, so an inherited grant is not cut by a umask
+	// meant for a parent without one (RFC 19 §4.4). An access list ACL
+	// names gives the permission bits in its place, umask or not.
 	Umask uint32
 	// ACL, when set, is the new file's ACL set, applied in the create's
 	// transaction. An access list it names takes the inherited one's place,
@@ -195,7 +196,7 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		return nil, entity.File{}, merrs.NewInvalidArgumentError("cannot create a " + nf.Type.String())
 	}
 	if nf.ACL != nil {
-		if err := validSet(*nf.ACL); err != nil {
+		if err := invalidACL(nf.ACL.Check()); err != nil {
 			return nil, entity.File{}, err
 		}
 	}
@@ -252,29 +253,32 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		if err != nil {
 			return err
 		}
-		// The umask applies only where the mode governs: with no entry
-		// inherited and no access list sent (RFC 19 §4.4).
-		governs := !inherited && (nf.ACL == nil || nf.ACL.Parts&entity.ACLAccess == 0)
-		if governs {
+		// The umask applies only where no entry is inherited, an audit
+		// entry counting (RFC 19 §4.4); an access list sent gives the
+		// permission bits below in place of the mode's, umasked or not.
+		if !inherited {
 			f.Mode &^= nf.Umask & 0o777
 		}
-		if nf.ACL != nil {
-			if nf.ACL.Parts&entity.ACLAudit != 0 {
-				if err := authorize(tx, id, f, entity.SystemSecurity); err != nil {
-					return err
-				}
-			}
+		if inherited || nf.ACL != nil {
+			// A list holding no access entry holds the one the mode implies,
+			// so the new file takes the mode sent and not one granting
+			// nothing (RFC 19 §4.4); an access list sent replaces it.
+			//
 			// decision: a create naming the audit list alone, with nothing
-			// inherited, stores the access list its mode implies beside the
-			// audit list, so the mode still governs; RFC 19 §4.4 names no
-			// access list for it, and an empty one would grant nothing.
-			// Overturned if RFC 19 gives such a file another access list.
-			if governs {
+			// inherited, is given that access list too, the umask applied,
+			// as RFC 19 §4.4 gives an inherited list holding no access
+			// entry. Overturned if RFC 19 gives such a file another one.
+			if len(acl.Entries) == 0 {
 				acl.Entries = entity.ACLFromMode(f.Mode&0o777, f.IsDir()).Entries
 			}
-			acl, inherited = nf.ACL.Over(acl), true
-		}
-		if inherited {
+			if nf.ACL != nil {
+				if nf.ACL.Parts&entity.ACLAudit != 0 {
+					if err := authorize(tx, id, f, entity.SystemSecurity); err != nil {
+						return err
+					}
+				}
+				acl = nf.ACL.Over(acl)
+			}
 			f.Mode = f.Mode&^0o777 | acl.Mode(f.Owner)
 			if err := tx.Set(aclKey(share, f.ID), encodeACL(acl)); err != nil {
 				return err

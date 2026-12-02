@@ -460,11 +460,13 @@ const (
 // file, its size set to Attrs' where Attrs names one, and a name holding any
 // other type is still ErrExist; with any other kind, or with Verifier, it is
 // ErrInvalid. Umask is a umask the protocol carries apart from the mode,
-// applied to it only when the new file inherits no entry and ACL names no
-// access list. ACL, when set, is the new file's ACL set, applied in the
-// create's transaction: an access list it names takes the inherited one's
-// place and gives the file its permission bits, and naming the audit list
-// asks the system-security right, ErrAccess without it.
+// applied to it only when the new file inherits no entry, an audit entry
+// counting; a file inheriting only audit entries takes the mode as sent,
+// with the access list it implies. ACL, when set, is the new file's ACL set,
+// applied in the create's transaction: an access list it names takes the
+// inherited one's place and gives the file its permission bits, umask or
+// not, and naming the audit list asks the system-security right, ErrAccess
+// without it.
 type CreateArgs struct {
 	Kind      CreateKind
 	Attrs     Attrs

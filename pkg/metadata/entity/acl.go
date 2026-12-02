@@ -1,6 +1,10 @@
 package entity
 
-import "slices"
+import (
+	"errors"
+	"fmt"
+	"slices"
+)
 
 // ACL is the one access-control list a file has. Audit and alarm entries
 // are kept apart from the ones that grant and deny: they never decide
@@ -31,8 +35,51 @@ type ACLSet struct {
 	Parts ACLParts
 }
 
+// ErrInvalidACL is an ACL read or set CheckRead or Check refuses.
+var ErrInvalidACL = errors.New("entity: invalid ACL read or set")
+
+// CheckRead refuses, wrapping ErrInvalidACL, a read naming neither list.
+//
+// decision: ACLAuditIfHeld alone names no list, for an administrator too,
+// though it would read the audit list for one: it qualifies a read of the
+// access list, so whether a read is valid never depends on who makes it. A
+// caller wanting the audit list alone names ACLAudit. Accept it alone if a
+// protocol is found that reads it so.
+func (p ACLParts) CheckRead() error {
+	if p&(ACLAccess|ACLAudit) == 0 {
+		return fmt.Errorf("%w: names neither list", ErrInvalidACL)
+	}
+	return nil
+}
+
+// Check refuses, wrapping ErrInvalidACL, a set that cannot be stored as
+// given: one naming the part only a read names, one naming neither list,
+// one whose lists hold an entry Valid refuses, and one past RFC 19 §2.8's
+// limit.
+//
+// decision: a set naming neither list is refused, though RFC 7 §2.6 says
+// only that the parts named are applied: it would change nothing while
+// reading as a set that was made. Accept it as a set of nothing if a caller
+// is found that sends one.
+func (s ACLSet) Check() error {
+	var detail string
+	switch sent := s.Sent(); {
+	case s.Parts&ACLAuditIfHeld != 0:
+		detail = "the audit list where held is a part of a read, not of a set"
+	case s.Parts&(ACLAccess|ACLAudit) == 0:
+		detail = "a set names neither list"
+	case !sent.Valid():
+		detail = "an entry is of the wrong list, names nobody, or denies an unknown special principal"
+	case !sent.Fits():
+		detail = "a list holds more entries than an ACL may"
+	default:
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrInvalidACL, detail)
+}
+
 // Sent is the lists s names, each in the form the store keeps and with its
-// flags when s names them: what Valid and Fits judge of a set.
+// flags when s names them: what Check judges of a set.
 func (s ACLSet) Sent() ACL {
 	var out ACL
 	if s.Parts&ACLAccess != 0 {

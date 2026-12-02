@@ -70,7 +70,7 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 		return entity.File{}, merrs.NewInvalidArgumentError("a mode mask without a mode")
 	}
 	if acl != nil {
-		if err := validSet(*acl); err != nil {
+		if err := invalidACL(acl.Check()); err != nil {
 			return entity.File{}, err
 		}
 	}
@@ -174,26 +174,13 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 	return out, err
 }
 
-// validSet refuses an ACL set that cannot be stored as given: one naming
-// the read-only part, one whose lists hold an entry Valid refuses, and one
-// past RFC 19 §2.8's limit.
-//
-// decision: a set naming neither list is refused too, though RFC 7 §2.6 says
-// only that the parts named are applied: it would change nothing while
-// reading as a set that was made. Accept it as a set of nothing if a caller
-// is found that sends one.
-func validSet(set entity.ACLSet) error {
-	switch sent := set.Sent(); {
-	case set.Parts&entity.ACLAuditIfHeld != 0:
-		return merrs.NewInvalidArgumentError("the audit list where held is a part of a read, not of a set")
-	case set.Parts&(entity.ACLAccess|entity.ACLAudit) == 0:
-		return merrs.NewInvalidArgumentError("an ACL set names neither list")
-	case !sent.Valid():
-		return merrs.NewInvalidArgumentError("an ACL entry is of the wrong list, names nobody, or denies an unknown special principal")
-	case !sent.Fits():
-		return merrs.NewInvalidArgumentError("an ACL list holds more entries than an ACL may")
+// invalidACL is the store's refusal of an ACL read or set entity refuses,
+// an invalid argument wrapping err; nil for none.
+func invalidACL(err error) error {
+	if err == nil {
+		return nil
 	}
-	return nil
+	return &merrs.StoreError{Code: merrs.ErrInvalidArgument, Message: err.Error(), Cause: err}
 }
 
 // maySet decides whether the caller may set the parts named of f's ACL
@@ -366,6 +353,9 @@ func (f Files) ClearSetID(ctx context.Context, id entity.Identity, h entity.Hand
 // ACLAuditIfHeld leaving the list out. ACLListFlags adds the flags of each
 // list returned.
 func (f Files) ACL(ctx context.Context, id entity.Identity, h entity.Handle, parts entity.ACLParts) (entity.ACL, error) {
+	if err := invalidACL(parts.CheckRead()); err != nil {
+		return entity.ACL{}, err
+	}
 	var out entity.ACL
 	err := f.s.kv.View(ctx, func(r kv.Reader) error {
 		share, _, err := h.Parse()
@@ -413,19 +403,28 @@ func (f Files) ACL(ctx context.Context, id entity.Identity, h entity.Handle, par
 	return out, err
 }
 
+// aclOf is f's stored ACL, or, where none is stored, the one its mode
+// implies, which carries the defaulted flag (RFC 19 §4.1). The flag is set
+// here, on the read, so no list the store writes from a mode keeps it.
 func aclOf(r kv.Reader, f entity.File) (entity.ACL, error) {
 	b, ok, err := get(r, aclKey(f.Share, f.ID))
 	if err != nil || !ok {
-		return entity.ACLFromMode(f.Mode&0o777, f.IsDir()), err
+		acl := entity.ACLFromMode(f.Mode&0o777, f.IsDir())
+		acl.Flags = entity.ACLDefaulted
+		return acl, err
 	}
 	return decodeACL(b)
 }
 
-// SetACL stores an ACL and the mode it implies, in one transaction, so the
-// two always agree. Setuid, setgid and sticky are kept from the file.
+// SetACL stores an ACL whole, both lists and their flags, and the mode it
+// implies, in one transaction, so the two always agree. Setuid, setgid and
+// sticky are kept from the file. It is refused as a set naming every part
+// would be (entity.ACLSet.Check), and asks write the ACL alone, not the
+// system-security right the audit list asks of a client: a client's set
+// goes through SetAttrs, which asks each part's own.
 func (f Files) SetACL(ctx context.Context, id entity.Identity, h entity.Handle, acl entity.ACL) (entity.File, error) {
-	if !acl.Valid() {
-		return entity.File{}, merrs.NewInvalidArgumentError("an ACL entry is of the wrong list, names nobody, or denies an unknown special principal")
+	if err := invalidACL(entity.ACLSet{ACL: acl, Parts: entity.ACLAccess | entity.ACLAudit | entity.ACLListFlags}.Check()); err != nil {
+		return entity.File{}, err
 	}
 	acl = acl.Stored()
 	var out entity.File
