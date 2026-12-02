@@ -488,7 +488,10 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 // record the journal met unread is tried apart through the unread set, which
 // clears the mark of one that reads now, and a record whose bytes no read
 // returned — unread or not — is dropped from the offer, its bytes staying
-// dirty for a later call. The version bounds follow the placements that stay.
+// dirty for a later call. A record the tail proof held — a Direct ref — is
+// dropped the same way before any read, verified or not: no run-time path
+// may serve it, so none is tried and the hold's clear belongs to the next
+// open. The version bounds follow the placements that stay.
 func (oc *offloadCall) verify(f *offerFile) {
 	c := oc.c
 	st := c.streams.For(f.id)
@@ -500,6 +503,31 @@ func (oc *offloadCall) verify(f *offerFile) {
 	dropped := map[index.RecordAt]bool{}
 	bad := map[index.RecordAt]bool{}
 	for at, pieces := range byRecord {
+		// A record the tail proof may have met through the cache alone
+		// answers the unread set's Direct flag, whether or not the device
+		// has verified its bytes since: the record has no synced copy, so
+		// the cache can hold whole the bytes the device dropped, and a
+		// serving read would clear the hold the tail rule keeps against
+		// exactly that. It is refused rather than probed, for a verifying
+		// device read ends only the suspect state and the record still
+		// awaits its re-append at the next open — the same refusal every
+		// other run-time path answers it with. Its extent stays dirty for
+		// a later call, failing no other part of the pass.
+		//
+		// decision: the offer refuses a Direct ref without reading it,
+		// verified or not, rather than probing the device as the held
+		// read does: the answer is a refusal either way, and the probe
+		// would re-mark the record on a device that fails again while
+		// costing two direct reads per carried placement. Overturned by a
+		// run-time re-append that can serve a tail-held record from its
+		// verifying device bytes once the copy's own sync returns.
+		if c.unread.Direct(unread.Ref{
+			SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset), Len: format.RecordHeaderSize},
+			Kind:         unread.Content, File: f.id,
+		}) {
+			dropped[at] = true
+			continue
+		}
 		read := func() ([]byte, error) {
 			bp := recordBufs.Get().(*[]byte)
 			defer recordBufs.Put(bp)
