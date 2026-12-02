@@ -656,6 +656,46 @@ func TestStaleReadsCoversHandlesOpenedLater(t *testing.T) {
 	}
 }
 
+// A crash gives every file its page cache back, so a write after it reads
+// back whatever stale reads were set on the file before it: on a file left in
+// place, and on one the crash brought back from an unlink no SyncDir covered,
+// which no call can name while it is unlinked.
+func TestACrashEndsStaleReads(t *testing.T) {
+	for _, tc := range []struct {
+		how    string
+		unlink bool
+	}{
+		{"left in place", false},
+		{"unlinked, then brought back by the crash", true},
+	} {
+		s := newSeam(t)
+		f := create(t, s, "seg")
+
+		write(t, f, "synced", 0)
+		syncFile(t, f)
+		write(t, f, "UNSYNC", 0)
+		s.StaleReads("seg")
+
+		if tc.unlink {
+			if err := s.Remove("seg"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		crash(t, s)
+
+		g, err := s.Open("seg")
+		if err != nil {
+			t.Fatalf("open a file %s after the crash: %v", tc.how, err)
+		}
+		write(t, g, "after!", 0)
+
+		p := make([]byte, 6)
+		if _, err := g.ReadAt(p, 0); err != nil || string(p) != "after!" {
+			t.Fatalf("ReadAt after the crash of a file %s that had stale reads: %q, %v; want the written %q", tc.how, p, err, "after!")
+		}
+	}
+}
+
 func TestDurableReadsOfAnUnlinkedFile(t *testing.T) {
 	// Both ways a file leaves the directory while open: Remove, and being
 	// replaced by a Rename. SyncDir then unlinks it for good.
