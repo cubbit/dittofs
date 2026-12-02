@@ -517,6 +517,39 @@ func TestReaddirNeverEndsInsideACollisionChain(t *testing.T) {
 	}
 }
 
+// A page the service read to the directory's end, of which maxcount holds
+// only part, is not the end: ten names of 101 bytes at a maxcount of 600
+// answer the four that fit with eof false, and the pages resumed from each
+// last cookie list the other six, eof on the last alone (RFC 8881 section
+// 18.23.3).
+func TestReaddirShortenedPageIsNotTheEnd(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	admin, root := rn.Mem.Admin(), rn.Mem.Store.Root
+	for i := range 10 {
+		must[vfs.CreateResult](t)(rn.Mem.Create(t.Context(), admin, root, []byte(fmt.Sprintf("%0101d", i)), vfs.CreateArgs{Kind: vfs.CreateRegular}))
+	}
+	r := readdir(t, rn, admin, 1, root, readdirCall(0, 0, 600))
+	if r.status != statusOK || len(r.entries) != 4 || r.eof {
+		t.Fatalf("a maxcount of 600 answered %d with %d entries, eof %v; want the 4 that fit, not the end", r.status, len(r.entries), r.eof)
+	}
+	listed := map[string]bool{}
+	for pages := 1; ; pages++ {
+		for _, e := range r.entries {
+			listed[e.name] = true
+		}
+		if r.eof {
+			break
+		}
+		if len(r.entries) == 0 || pages > 10 {
+			t.Fatalf("page %d answered %d entries and is not the end", pages, len(r.entries))
+		}
+		r = readdir(t, rn, admin, 1, root, readdirCall(r.entries[len(r.entries)-1].cookie, 0, 600))
+	}
+	if len(listed) != 10 {
+		t.Errorf("the pages listed %d names, want all 10", len(listed))
+	}
+}
+
 // Each entry's filehandle attribute is the handle LOOKUP answers for its
 // name, never the listed directory's (RFC 8881 section 5.8.1.13).
 func TestReaddirFilehandleIsEachEntrys(t *testing.T) {
