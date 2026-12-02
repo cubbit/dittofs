@@ -1,13 +1,16 @@
 package nlm
 
-// NLM version 4's procedures (RFC 1813 section 6.2).
+import "github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+
+// NLM version 4's procedures (RFC 1813 section 6.2). TEST, GRANTED, SHARE and
+// NM_LOCK are wire's, whose bounds tell the results that open with a cookie.
 const (
 	procNull       uint32 = 0
-	procTest       uint32 = 1
+	procTest              = wire.ProcNLMTest
 	procLock       uint32 = 2
 	procCancel     uint32 = 3
 	procUnlock     uint32 = 4
-	procGranted    uint32 = 5
+	procGranted           = wire.ProcNLMGranted
 	procTestMsg    uint32 = 6
 	procLockMsg    uint32 = 7
 	procCancelMsg  uint32 = 8
@@ -18,9 +21,9 @@ const (
 	procCancelRes  uint32 = 13
 	procUnlockRes  uint32 = 14
 	procGrantedRes uint32 = 15
-	procShare      uint32 = 20
+	procShare             = wire.ProcNLMShare
 	procUnshare    uint32 = 21
-	procNMLock     uint32 = 22
+	procNMLock            = wire.ProcNLMNMLock
 	procFreeAll    uint32 = 23
 )
 

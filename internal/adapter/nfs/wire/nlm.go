@@ -13,9 +13,20 @@ var ErrNLMNameTooLong = errors.New("nfs/wire: an NLM caller_name past 1,008 byte
 // arrives from one, so this is a caller's bug, answered at the fault.
 var errNLMNoAddress = errors.New("nfs/wire: an NLM host with no source address")
 
+// ipv4Len and ipv6Len are an address's bytes in each form: net's IPv4len and
+// IPv6len, which a wire package, importing no net, spells again.
+const (
+	ipv4Len = 4
+	ipv6Len = 16
+)
+
+// MaxClientName is the most bytes a client's or a lock owner's Name holds
+// (RFC 14).
+const MaxClientName = 1024
+
 // maxNLMCaller is the longest caller_name NLMHostName takes: a client's Name
-// is at most 1,024 bytes, 16 of them the address.
-const maxNLMCaller = 1024 - 16
+// is at most MaxClientName bytes, the address's 16-byte IPv6 form among them.
+const maxNLMCaller = MaxClientName - ipv6Len
 
 // NLMHostName is an NLM host's client Name: the 16 bytes of src in its IPv6
 // form, an IPv4 address mapped, then caller as sent (RFC 21 sections 6.1 and

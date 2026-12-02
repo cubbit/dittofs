@@ -22,6 +22,22 @@ const (
 	ProcCompound uint32 = 1
 )
 
+// The procedures whose results open with a status, which AppendStatus writes:
+// MOUNT's MNT (RFC 1813 Appendix I); NLM version 4's TEST through GRANTED and
+// SHARE through NM_LOCK (RFC 1813 section 6.2); and NSM's SM_STAT and SM_MON.
+// SM_NOTIFY is the call a restarted host's status monitor makes (X/Open
+// XNFS's status monitor protocol).
+const (
+	ProcMountMnt   uint32 = 1
+	ProcNLMTest    uint32 = 1
+	ProcNLMGranted uint32 = 5
+	ProcNLMShare   uint32 = 20
+	ProcNLMNMLock  uint32 = 22
+	ProcNSMStat    uint32 = 1
+	ProcNSMMon     uint32 = 2
+	ProcNSMNotify  uint32 = 6
+)
+
 // The nfsstat3 values, every status an NFSv3 procedure's result begins with
 // (RFC 1813 section 2.6).
 const (
@@ -153,7 +169,8 @@ const (
 	// security flavour it refuses (RFC 5531 section 9).
 	AuthTooWeak uint32 = 5
 
-	rpcVersion uint32 = 2 // the only RPC version
+	// RPCVersion is rpcvers, the only RPC version (RFC 5531 section 9).
+	RPCVersion uint32 = 2
 
 	// AuthNone is AUTH_NONE, the verifier's flavour and the anonymous credential's.
 	AuthNone uint32 = 0
@@ -180,11 +197,21 @@ const (
 // the low bits. No program's status reaches bit 30: nfsstat3, nfsstat4,
 // mountstat3 and NLM's and NSM's codes all lie below 2^16.
 //
+// statusShift is where the layer's bits begin, and StatusCodeMask the
+// bits below them, the status or state the layer carries.
+//
 // decision: one uint32 carries both layers. It is this surface's own type, so
 // no prior art was sought. Overturned if a program's status ever needs bit 30.
 const (
-	StatusProgram  uint32 = 0 << 30
-	StatusAccept   uint32 = 1 << 30
-	StatusMismatch uint32 = 2 << 30
-	StatusAuth     uint32 = 3 << 30
+	statusShift           = 30
+	StatusCodeMask uint32 = 1<<statusShift - 1
+
+	StatusProgram  uint32 = 0 << statusShift
+	StatusAccept   uint32 = 1 << statusShift
+	StatusMismatch uint32 = 2 << statusShift
+	StatusAuth     uint32 = 3 << statusShift
 )
+
+// StatusLayer is st's layer: StatusProgram, StatusAccept, StatusMismatch or
+// StatusAuth.
+func StatusLayer(st uint32) uint32 { return st &^ StatusCodeMask }

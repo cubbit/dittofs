@@ -161,7 +161,7 @@ func checkAddrs(r *ClientRec) error {
 }
 
 func isAddr(a []byte) bool {
-	return len(a) == 4 || len(a) == 16
+	return len(a) == ipv4Len || len(a) == ipv6Len
 }
 
 // own copies b, and gives an empty one as nil.

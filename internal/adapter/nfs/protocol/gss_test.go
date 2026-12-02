@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/gss"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -389,9 +390,9 @@ func TestGSSCheckEndsTheContext(t *testing.T) {
 		at   time.Duration
 		want verdict
 	}{
-		{"MAXSEQ-1", gssMaxSeq - 1, 0, verdictRun},
-		{"MAXSEQ", gssMaxSeq, 0, verdictCtxProblem},
-		{"above MAXSEQ", gssMaxSeq + 7, 0, verdictCtxProblem},
+		{"MAXSEQ-1", wire.GSSMaxSeq - 1, 0, verdictRun},
+		{"MAXSEQ", wire.GSSMaxSeq, 0, verdictCtxProblem},
+		{"above MAXSEQ", wire.GSSMaxSeq + 7, 0, verdictCtxProblem},
 		{"before the end", 1, time.Hour - time.Nanosecond, verdictRun},
 		{"at the end", 1, time.Hour, verdictCtxProblem},
 	} {
@@ -435,7 +436,7 @@ func TestGSSCheckRacingADeletion(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the first check never reached its window's end")
 	}
-	if v := c.check(gssMaxSeq, clk.Now()); v != verdictCtxProblem {
+	if v := c.check(wire.GSSMaxSeq, clk.Now()); v != verdictCtxProblem {
 		t.Fatalf("check(MAXSEQ) = %v, want ctxProblem", v)
 	}
 	close(release)
@@ -516,7 +517,7 @@ func (m *model) get(h [gssHandleLen]byte, now time.Time) bool {
 
 func (m *model) check(h [gssHandleLen]byte, seq int64, now time.Time) verdict {
 	c := m.ctxs[h]
-	if seq >= gssMaxSeq || !c.end.IsZero() && !now.Before(c.end) {
+	if seq >= int64(wire.GSSMaxSeq) || !c.end.IsZero() && !now.Before(c.end) {
 		delete(m.ctxs, h)
 		return verdictCtxProblem
 	}
@@ -592,7 +593,7 @@ func TestGSSTableMatchesTheModel(t *testing.T) {
 				seq := mc.high + int64(rng.IntN(300)) - 150
 				switch rng.IntN(100) {
 				case 0:
-					seq = gssMaxSeq - int64(rng.IntN(3)) + 1
+					seq = int64(wire.GSSMaxSeq) - int64(rng.IntN(3)) + 1
 				case 1, 2:
 					seq = mc.high + int64(rng.IntN(1000))
 				}
@@ -653,7 +654,7 @@ func TestGSSTableUnderConcurrentCalls(t *testing.T) {
 				next[k].n++
 				next[k].Unlock()
 				if k%100 == 0 && i > 250 {
-					seq = gssMaxSeq
+					seq = wire.GSSMaxSeq
 				}
 				c.check(seq, clk.Now())
 			}

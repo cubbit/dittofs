@@ -82,7 +82,7 @@ func resStat(err error) (stat uint32, ok bool) {
 	if !reply {
 		return 0, false
 	}
-	if uint32(s)>>30 != wire.StatusProgram>>30 {
+	if uint32(s)&^wire.StatusCodeMask != wire.StatusProgram {
 		return nlm4Failed, true
 	}
 	return uint32(s), true

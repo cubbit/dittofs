@@ -56,7 +56,7 @@ func callerKey(h core.Header) uint64 {
 		flavour = ^uint32(0)
 	}
 
-	var gids [16]uint32
+	var gids [wire.MaxAuthSysGroups]uint32
 
 	n := copy(gids[:], sys.Groups())
 	slices.Sort(gids[:n])

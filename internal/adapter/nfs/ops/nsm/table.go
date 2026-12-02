@@ -24,7 +24,7 @@ const nfs3 = "nfs3"
 // fault status").
 func Table(h *Handlers) *core.OpTable {
 	nullRow := core.Row[void, void](0, "NSM_NULL", core.NeedsNothing, null)
-	notify := core.Row[statChge, void](procNotify, "NSM_NOTIFY", core.NeedsNothing, h.notify)
+	notify := core.Row[statChge, void](wire.ProcNSMNotify, "NSM_NOTIFY", core.NeedsNothing, h.notify)
 	for _, r := range []*core.Op{nullRow, notify} {
 		r.Versions = core.Range{First: wire.VersNSM1, Last: wire.VersNSM1}
 	}

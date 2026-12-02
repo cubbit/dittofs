@@ -18,8 +18,9 @@ var (
 )
 
 // maxOH is the longest oh an owner's Name holds beside its svid: RFC 14 caps
-// an owner's Name at 1,024 bytes, four of them the svid.
-const maxOH = 1024 - 4
+// an owner's Name at wire.MaxClientName bytes, the svid's one XDR unit among
+// them.
+const maxOH = wire.MaxClientName - wire.XDRUnit
 
 // owner is the lock owner of svid and oh: its Name svid big-endian, then oh,
 // its locks merging and splitting as every NFS lock owner's do (RFC 21
@@ -34,7 +35,7 @@ func owner(svid uint32, oh []byte) (vfs.LockOwner, error) {
 	if len(oh) > maxOH {
 		return vfs.LockOwner{}, errOwnerTooLong
 	}
-	out := resources.Buf{B: make([]byte, 0, 4+len(oh))}
+	out := resources.Buf{B: make([]byte, 0, wire.XDRUnit+len(oh))}
 	if err := (&ownerSvid{Svid: svid}).EncodeWire(wire.VersNLM4, &out); err != nil {
 		return vfs.LockOwner{}, err
 	}

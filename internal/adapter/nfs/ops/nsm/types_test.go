@@ -16,8 +16,8 @@ func TestCapturedNotify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Procedure() != procNotify {
-		t.Fatalf("the captured SM_NOTIFY is procedure %d, want %d", c.Procedure(), procNotify)
+	if c.Procedure() != wire.ProcNSMNotify {
+		t.Fatalf("the captured SM_NOTIFY is procedure %d, want %d", c.Procedure(), wire.ProcNSMNotify)
 	}
 	var a statChge
 	if n, err := a.DecodeWire(c.Args(), wire.VersNSM1); err != nil || n != len(c.Args()) {

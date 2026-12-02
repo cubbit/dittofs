@@ -16,7 +16,7 @@ const nfs3 = "nfs3"
 // MOUNT version 3's procedures (RFC 1813 Appendix I).
 const (
 	procNull    uint32 = 0
-	procMnt     uint32 = 1
+	procMnt            = wire.ProcMountMnt
 	procDump    uint32 = 2
 	procUmnt    uint32 = 3
 	procUmntAll uint32 = 4
