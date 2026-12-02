@@ -1028,7 +1028,10 @@ func mergeMarks(marks []reportMark) []reportMark {
 	for _, m := range sorted {
 		if n := len(out); n > 0 && out[n-1].v.Compare(m.v) == 0 {
 			prev := out[n-1].e
-			if m.e.Off <= prev.Off+prev.Len && prev.Off <= m.e.Off+m.e.Len {
+			// Strict on both sides: touching marks stay separate, each
+			// extent's record its own, the join-after-a-close rule the
+			// marking shares with the index's joins.
+			if m.e.Off < prev.Off+prev.Len && prev.Off < m.e.Off+m.e.Len {
 				lo, hi := min(prev.Off, m.e.Off), max(prev.Off+prev.Len, m.e.Off+m.e.Len)
 				out[n-1].e = core.Extent{Off: lo, Len: hi - lo}
 				continue

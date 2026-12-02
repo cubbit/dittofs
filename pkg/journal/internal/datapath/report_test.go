@@ -618,3 +618,38 @@ func TestOffload_IntersectedWithOverlappingNeighbours(t *testing.T) {
 		}
 	}
 }
+
+// TestOffload_TouchingMarksCarryTheirOwnRecords pins the record-per-extent
+// line: a report naming two extents that merely touch at one version draws
+// and appends one record for each — each extent's record is its own, the
+// join-after-a-close rule the marking shares with the index's own joins —
+// where extents that overlap still merge into the one that covers both.
+func TestOffload_TouchingMarksCarryTheirOwnRecords(t *testing.T) {
+	ctx := context.Background()
+	c, s, f := removalAtTheLimit(t)
+
+	const size = 8192
+	v, err := c.WriteAt(ctx, s, f, 0, make([]byte, size), 1)
+	if err != nil {
+		t.Fatalf("the dirty write: %v", err)
+	}
+	if _, err := c.Sync(ctx, s, f); err != nil {
+		t.Fatalf("Sync so the pass's own offer has no window to wait on: %v", err)
+	}
+	draws, marked := c.headroom.Draws(), c.Stats().Counters.MarkedBytes
+
+	if err := c.OffloadMany(ctx, s, []Capture{{ID: f, Through: v}}, 0, 0, func(_ context.Context, _ []Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
+		// One call naming the two halves of the one placement: the extents
+		// touch at 4 KiB and share the version; each must carry its record.
+		return report(f, []core.Extent{{Off: 0, Len: 4 * 1024}, {Off: 4 * 1024, Len: 4 * 1024}})
+	}); err != nil {
+		t.Fatalf("the offload reporting the placement's two halves: %v", err)
+	}
+
+	if got := c.headroom.Draws() - draws; got != 2 {
+		t.Fatalf("the two touching extents drew %d headroom records, want 2: each extent's record is its own", got)
+	}
+	if got := c.Stats().Counters.MarkedBytes - marked; got != size {
+		t.Fatalf("MarkedBytes rose by %d, want %d: both halves marked", got, size)
+	}
+}
