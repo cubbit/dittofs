@@ -124,6 +124,9 @@ func (s *Server) install(ctx context.Context) error {
 	if err := os.MkdirAll(journal, 0o700); err != nil {
 		return err
 	}
+	if sameDevice(s.home, journal) {
+		_, _ = fmt.Fprintf(s.out, "[dt] fixture: the metadata store and the journal share a device, so a journal that fills it leaves the store no room\n")
+	}
 	s.passphrase = secret()
 	for _, name := range []string{"storage.key", "protocol.key"} {
 		key, err := keyprovider.GenerateKeyFile(s.passphrase)
@@ -283,16 +286,25 @@ func (s *Server) copyLog(pipe io.Reader, addr chan<- string) error {
 			break
 		}
 	}
-	_, _ = io.Copy(drain{s.log}, r)
+	d := &drain{w: s.log}
+	_, _ = io.Copy(d, r)
+	if d.err != nil {
+		_, _ = fmt.Fprintf(s.out, "[dt] fixture: dfs.log is cut short, a write to it failed: %v\n", d.err)
+	}
 	return s.cmd.Wait()
 }
 
 // drain is w taking every write as written, so a copy into it reads its
-// source to the end whatever w answers.
-type drain struct{ w io.Writer }
+// source to the end whatever w answers; err is the first failure of w.
+type drain struct {
+	w   io.Writer
+	err error
+}
 
-func (d drain) Write(p []byte) (int, error) {
-	_, _ = d.w.Write(p)
+func (d *drain) Write(p []byte) (int, error) {
+	if _, err := d.w.Write(p); err != nil && d.err == nil {
+		d.err = err
+	}
 	return len(p), nil
 }
 
