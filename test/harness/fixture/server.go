@@ -47,7 +47,8 @@ const installedText = "the installation is already initialised"
 // starts it there with dfs start, its output in out/dfs.log, and configures
 // it through the API as f asks: the users User and User2 and the fixture's
 // users, the share Share with the grants RFC 29 gives on it, applied on the
-// node, and, for a fixture serving NFS, the NFS adapter. It refuses a
+// node, and, for a fixture serving NFS, the NFS adapter; then it mounts the
+// share, for a fixture that mounts it over NFS. It refuses a
 // fixture Unsupported names, before anything starts. It makes one attempt:
 // when a step fails, or ctx ends first, it stops what it started and returns
 // why. w gets dt's lines on the setup, and never a credential.
@@ -60,9 +61,11 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 	//
 	// decision: a server that serves binds its adapters to the routable
 	// {server}, as knfsd does, but its share's empty client rules admit every
-	// client, where knfsd exports to {server} alone. That is harmless while
-	// the NFS adapter answers only NULL and session setup; narrow the share's
-	// client rules to {server} once it serves a file operation.
+	// client, where knfsd exports to {server} alone. So while a cell runs,
+	// any host that reaches the machine can mount the share, and on a share
+	// that squashes nobody write to it as root. That is a cell's own runner
+	// today; narrow the share's client rules to {server} before a fixture
+	// runs on a machine others reach.
 	server := "127.0.0.1"
 	if f.NFS.Serves() || f.SMB.Enabled {
 		var err error
@@ -82,6 +85,9 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 	if err == nil {
 		err = s.configure(ctx)
 	}
+	if err == nil && f.NFS.Mounts() {
+		err = s.mountShare(ctx, s.server, f.NFS)
+	}
 	if err != nil {
 		_ = s.Stop()
 		return nil, err
@@ -89,16 +95,34 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 	return s, nil
 }
 
+// store is the metadata store's directory, under the home and not beside the
+// journal under s.data.
+//
+// decision: the store is kept off the journal's directory tree, so a host can
+// give the journal a device of its own. With no journal maximum set, the
+// journal's pool makes spare segments until its device is full, and a store
+// on that device then has no room for its own files: its write of a
+// memory-mapped log faults and dfs dies mid-test. The home follows TMPDIR, so
+// the two are on separate devices only while TMPDIR is off the journal's
+// device; where both are one device nothing changes, except that a tmpfs
+// TMPDIR holds the store in memory. Withdraw it once the bootstrap takes a
+// journal maximum and the fixture sets one below its device's size.
+func (s *Server) store() string { return filepath.Join(s.home, "store") }
+
 // install writes the installation's bootstrap, its storage key and its
 // protocol key, which seals a user's NT hash when a password is set, under
 // s.data, runs dfs init over them, and seeds the namespace the share is in.
 func (s *Server) install(ctx context.Context) error {
-	s.home = filepath.Join(s.data, "home")
+	// The home is a short directory of its own, not under s.data: dfs binds
+	// a unix socket beneath it, and a socket's path is at most 107 bytes,
+	// which a results directory inside a checkout passes.
+	var err error
+	if s.home, err = os.MkdirTemp("", "dt-home-"); err != nil {
+		return err
+	}
 	journal := filepath.Join(s.data, "journal")
-	for _, dir := range []string{s.home, journal} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
+	if err := os.MkdirAll(journal, 0o700); err != nil {
+		return err
 	}
 	s.passphrase = secret()
 	for _, name := range []string{"storage.key", "protocol.key"} {
@@ -122,7 +146,7 @@ keys: { storage: { kind: local, local: { file: %q } }, protocol: { kind: local, 
 api: { listen: ['127.0.0.1:0'] }
 metrics: { listen: '127.0.0.1:0' }
 adapters: { listen: [%q] }
-`, uuid.UUID(s.node), filepath.Join(s.data, "store"), journal, filepath.Join(s.data, "storage.key"), filepath.Join(s.data, "protocol.key"), s.server)
+`, uuid.UUID(s.node), s.store(), journal, filepath.Join(s.data, "storage.key"), filepath.Join(s.data, "protocol.key"), s.server)
 	if err := os.WriteFile(s.config, []byte(config), 0o600); err != nil {
 		return err
 	}
@@ -159,7 +183,7 @@ func (s *Server) initialise(ctx context.Context) error {
 // Move both onto the API, with a real store for an S3 profile, once those
 // writes are accepted.
 func (s *Server) seed(ctx context.Context) (err error) {
-	db, err := badgerkv.Open(badgerkv.Options{Dir: filepath.Join(s.data, "store"), NodeID: entity.NodeID(s.node)})
+	db, err := badgerkv.Open(badgerkv.Options{Dir: s.store(), NodeID: entity.NodeID(s.node)})
 	if err != nil {
 		return fmt.Errorf("opening the metadata store to seed it: %w", err)
 	}
@@ -243,8 +267,9 @@ func (s *Server) run(ctx context.Context) error {
 
 // copyLog copies dfs's output into dfs.log until it ends, sending the API's
 // address on addr once it is logged, and returns what cmd's Wait returns. A
-// line of any length is read whole, and the output is drained to its end, so
-// dfs never blocks writing its log.
+// line of any length is read whole, and the output is drained to its end,
+// past a write to dfs.log that fails, as on a full device, so dfs never
+// blocks writing its log.
 func (s *Server) copyLog(pipe io.Reader, addr chan<- string) error {
 	r := bufio.NewReader(pipe)
 	for {
@@ -258,8 +283,17 @@ func (s *Server) copyLog(pipe io.Reader, addr chan<- string) error {
 			break
 		}
 	}
-	_, _ = io.Copy(s.log, r)
+	_, _ = io.Copy(drain{s.log}, r)
 	return s.cmd.Wait()
+}
+
+// drain is w taking every write as written, so a copy into it reads its
+// source to the end whatever w answers.
+type drain struct{ w io.Writer }
+
+func (d drain) Write(p []byte) (int, error) {
+	_, _ = d.w.Write(p)
+	return len(p), nil
 }
 
 // waitReady polls /health/ready until it answers ready, or dfs exits, or
@@ -418,8 +452,7 @@ func (s *Server) configure(ctx context.Context) error {
 	// a server already on the default port.
 	//
 	// decision: the fixture's lease is not set, since the node has no lease
-	// setting, and while the adapter answers no file operation no client
-	// holds a lease it could shorten. Set it once the node takes one.
+	// setting. Set it once the node takes one.
 	spec := apiv1.AdapterSpec{Enabled: true, Settings: map[string]json.RawMessage{"port": json.RawMessage("0")}}
 	if _, err := s.client.Adapters().Put(ctx, "nfs", spec, a.ETag); err != nil {
 		return fmt.Errorf("enabling the NFS adapter: %w", err)
@@ -438,7 +471,9 @@ func fixtureUser(u string) string { return "dt-uid-" + u }
 // by the user's name, as RFC 29 §4.2 gives it: each of the fixture's users
 // holds read-write; on a shares file's shares, {user} holds admin; on the
 // default share, {user} holds read-write when the fixture mounts it over SMB,
-// since the mount is {user}'s; otherwise {user} and {user2} hold none.
+// since the mount is {user}'s; otherwise {user} and {user2} hold none of
+// their own, and are admitted only by the grant addShare gives everyone on a
+// share that squashes nobody.
 func grants(f registry.Fixture) map[string]string {
 	g := map[string]string{}
 	for _, u := range f.Users {
@@ -467,6 +502,16 @@ func (s *Server) addShare(ctx context.Context, name string) error {
 	for user, access := range grants(s.f) {
 		if _, err := s.client.Grants(sh.ID).Put(ctx, s.users[user], apiv1.GrantSpec{Access: access}, "*"); err != nil {
 			return fmt.Errorf("granting %s %s on the share %s: %w", user, access, name, err)
+		}
+	}
+	// decision: a share that squashes nobody grants everyone read-write. A
+	// suite on such a share runs as root, and may act as anonymous, and no
+	// record a grant could name holds either's number, so the share's default
+	// is the one grant that admits them. Root's privileges come from the
+	// squash, not from the grant. Narrow it if a grant can name root.
+	if s.f.Squash == "none" {
+		if _, err := s.client.Grants(sh.ID).Put(ctx, entity.Everyone.ID.String(), apiv1.GrantSpec{Access: "read-write"}, "*"); err != nil {
+			return fmt.Errorf("granting everyone read-write on the share %s: %w", name, err)
 		}
 	}
 	return s.WaitApplied(ctx, sh.ID)
@@ -563,7 +608,12 @@ func (s *Server) Kill() error {
 }
 
 // Restart starts dfs again over the installation a Kill left, and signs in
-// again. It refuses a dfs that Kill didn't end, or a server Stop ended, so it
+// again.
+//
+// ponytail: a mounted share is left as it was. The node binds a new NFS
+// port, so the mount still names the old one, as it does a dead server after
+// Kill, and Reset's new share has new handles. No cell mounts and then kills
+// or resets; remount in each once one does. It refuses a dfs that Kill didn't end, or a server Stop ended, so it
 // never leaves a dfs that nothing stops.
 func (s *Server) Restart(ctx context.Context) error {
 	if !s.killed || s.stopDone {
@@ -572,15 +622,19 @@ func (s *Server) Restart(ctx context.Context) error {
 	return s.run(ctx)
 }
 
-// Stop stops the process group dt started dfs in, and nothing outside it,
-// and removes the server's data; its output stays. dfs gets SIGTERM and
+// Stop unmounts the share, stops the process group dt started dfs in, and
+// nothing outside it, and removes the server's data; its output stays. dfs gets SIGTERM and
 // stopGrace to exit before SIGKILL. Its error is stopResult's.
 func (s *Server) Stop() error {
 	s.stop.Do(func() {
 		s.stopDone = true
+		if s.mount != "" {
+			s.unmount() // first, since an unmount waits on a server that is gone
+		}
 		defer func() {
 			_ = s.log.Close()
 			_ = os.RemoveAll(s.data)
+			_ = os.RemoveAll(s.home)
 		}()
 		if s.cmd == nil {
 			return

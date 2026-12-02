@@ -1446,8 +1446,16 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 	}
 
 	// Every worker starts at once, and each goes past its rounds, up to
-	// maxRounds, until every kind has changed something.
+	// maxRounds, until every kind has changed something — or until a worker
+	// has failed, which settles the run's answer and leaves the others'
+	// rounds pointless: a stub-refused kind never fills its done count, so
+	// whether the floor's 200 or the cap's 4000 is what the rest would run,
+	// whole repack passes a round, and a loaded machine spends half an hour
+	// on rounds the answer already names. The calls in flight stay bounded
+	// by the watchdog either way. Overturned by a kind whose failure a later
+	// round can clear.
 	const maxRounds = 20 * rounds
+	var settled atomic.Bool
 	start := make(chan struct{})
 	var workers []*worker
 	var wg sync.WaitGroup
@@ -1458,8 +1466,9 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 			r := rand.New(rand.NewPCG(uint64(len(workers)), 1))
 			wg.Go(func() {
 				<-start
-				for i := 0; i < rounds || (i < maxRounds && !allDid()); i++ {
+				for i := 0; !settled.Load() && (i < rounds || i < maxRounds && !allDid()); i++ {
 					if err := kinds[name](r, w); err != nil {
+						settled.Store(true)
 						w.err = err
 						return
 					}

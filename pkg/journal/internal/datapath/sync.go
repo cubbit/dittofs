@@ -2,6 +2,7 @@ package datapath
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -30,6 +31,30 @@ func (c *Core) Sync(ctx context.Context, s *Share, ids ...core.FileID) ([]core.S
 	for _, id := range ids {
 		if err := c.checkTag(s, id); err != nil {
 			return nil, err
+		}
+	}
+	// A Sync naming a file with an unread header-only record fails with
+	// ErrUnreadable and syncs nothing: committing the file past the record
+	// could answer a write whose effect the record names, and the journal
+	// never commits or offloads an unread file. The gate is retried first —
+	// an unread record that reads and verifies is re-applied on the spot
+	// (retryGatedUnread) — and a forget-shaped record gates the share tag
+	// instead of a file.
+	for _, id := range ids {
+		if err := c.retryGatedUnread(ctx, id, s.Tag); err != nil {
+			return nil, err
+		}
+		if c.unread.FilesUnread(id) || c.unread.TagsUnread(s.Tag) {
+			return nil, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
+		}
+		// An unread CONTENT record makes its file unread the same way (RFC 28
+		// section 3.3): every Sync naming the file tries the record again, so
+		// a file nothing reads is still retried, and fails while one a read
+		// of the file would serve stays unread.
+		if gated, err := c.contentUnread(ctx, id, nil); err != nil {
+			return nil, err
+		} else if gated {
+			return nil, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
 		}
 	}
 	// decision: a read-only journal adds no refusal of its own here; the

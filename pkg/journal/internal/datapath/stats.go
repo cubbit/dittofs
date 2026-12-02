@@ -42,6 +42,7 @@ type Stats struct {
 	UnreclaimedEndedBytes                            int64
 	PinnedSegments, OpenDescriptors, DescriptorLimit int
 	DamagedSegments                                  int
+	SuspectSegments                                  int
 	LastSyncError                                    *durability.SyncFailure
 	SyncDuration                                     durability.Histogram
 	RemovalMarkers                                   int
@@ -159,6 +160,9 @@ func (c *Core) Stats() Stats {
 
 	d := c.dur.Stats()
 	s.DamagedSegments, s.LastSyncError, s.SyncDuration = int(d.DamagedSegments), d.LastSyncError, d.SyncDuration
+	// The unread set's own maintained count: how many segments still hold a
+	// record no read returned.
+	s.SuspectSegments = c.unread.SuspectSegments()
 	s.Losses, s.LossGeneration, s.ReadOnly = d.Losses, d.LossGeneration, d.ReadOnly
 
 	s.Counters = Counters{

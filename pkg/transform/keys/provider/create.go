@@ -29,8 +29,15 @@ var ErrOtherKeys = errors.New("provider: namespace already holds keys of other k
 // CreateKeys gives ns its keys at creation (RFC 5 Appendix B.2): a chunk-ID
 // key and an export key of generation 1, and, when encrypts, a data key and a
 // chunking key, each 32 bytes from Deps.Rand under a minted ID, written
-// current. An encrypting namespace's keys are refused with ErrNotEscrowed,
-// before any wrap, until the master key's escrow check has passed.
+// current through the writer, so they are served only once the namespace's
+// keys object holds them. An encrypting namespace's keys are refused with
+// ErrNotEscrowed, before any wrap, until the master key's escrow check has
+// passed.
+//
+// The writer retries a bucket that refuses its put up to Deps.WriteRetries
+// times or until ctx ends, so the caller bounds ctx, holds no metadata
+// transaction across the call, and has made the namespace's remote store
+// reachable through Deps.KeysObjects.
 //
 // It is idempotent: a namespace that already holds key records keeps them and
 // CreateKeys writes nothing, returning nil when they are of the kinds encrypts
@@ -39,8 +46,8 @@ var ErrOtherKeys = errors.New("provider: namespace already holds keys of other k
 // and spends no wraps. Keys and IDs are drawn next, then every wrap is made,
 // all before the records are written; under a key file the wrap count is
 // first raised once by the number of wrapped keys, so only a creation that
-// fails or loses a race overcounts, and no wrap is in use without its
-// committed record.
+// fails, is given up or loses a race overcounts, and no wrap is in use
+// without its committed record.
 func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encrypts bool) error {
 	kinds := []string{keys.KindChunkIDKey, kindExportKey}
 	if encrypts {
@@ -81,11 +88,6 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 		if kind == kindExportKey {
 			id = append(binary.BigEndian.AppendUint64(nil, firstExportGeneration), u[:]...)
 		}
-		// decision: records are written current at once, ahead of RFC 5
-		// Appendix B.2's rule that a key record becomes current only once the
-		// bucket's keys object holds it, since nothing puts that object yet.
-		// Withdraw it when the keys object's put lands: write the records
-		// pending, and make them current once that put succeeds.
 		rows[i] = Row{Kind: kind, ID: string(id), State: stateCurrent}
 
 		// decision: a non-encrypting namespace's chunk-ID key is held in the
@@ -122,22 +124,30 @@ func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encryp
 	if p.beforeCreate != nil {
 		p.beforeCreate()
 	}
-	err = p.update(ctx, ns, func(existing []Row) ([]Row, error) {
-		// A creation that raced this one and committed first is answered as
-		// a repeat is.
+	err = p.write(ctx, ns, func(existing []Row) ([]Row, error) {
 		if len(existing) == 0 {
 			return rows, nil
 		}
-		return nil, holds(ns, existing, kinds, encrypts)
+		if err := holds(ns, existing, kinds, encrypts); err != nil {
+			return nil, err
+		}
+		return nil, errCreated
 	})
-	if errors.Is(err, ErrOtherKeys) {
-		return err
+	// A creation that raced this one and committed first is answered as a
+	// repeat is, without reading the bucket. So if this creation's own put
+	// timed out and then landed after the winner's read-back, its object,
+	// never committed, stays in the bucket in place of the winner's until a
+	// later key write of ns, such as a rotation, repairs it, logging it at
+	// Error as an object it cannot authenticate.
+	if errors.Is(err, errCreated) {
+		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
-	}
-	return nil
+	return err
 }
+
+// errCreated ends CreateKeys' write when another creation committed the
+// namespace's keys first.
+var errCreated = errors.New("provider: the namespace's keys were created meanwhile")
 
 // holds answers a creation of ns asking for kinds when ns already holds the
 // key records existing: nil when they are of those kinds, ErrOtherKeys

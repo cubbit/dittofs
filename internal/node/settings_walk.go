@@ -445,8 +445,13 @@ var errNoWay = errors.New("the section has no way to its component")
 // A change of a share the node's list of shares no longer names is dropped
 // before its path: a share being removed is outside the list already, so
 // nothing reconfigures an instance that is gone and nothing it left behind
-// sits in the sets the node reports. Namespaces, remote stores and things
-// gain their drop with the first section each of them declares.
+// sits in the sets the node reports.
+//
+// decision: a change of a namespace or a remote store that is gone is not
+// dropped. Their sections are read at use and hold no restart-class key, so
+// such a change runs nothing and is pending nowhere. They gain their drop
+// with the first apply or restart-class key at either scope, and things
+// with the first section declared per thing.
 //
 // decision: a refused section keeps the value it last ran on the sections
 // this routes holds back, an apply that failed or one with no path, and

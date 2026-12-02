@@ -16,7 +16,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
-	"log/slog"
 	"math/big"
 	"net"
 	"os"
@@ -36,8 +35,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/transform"
-	"github.com/cubbit/dittofs/pkg/transform/chain"
-	_ "github.com/cubbit/dittofs/pkg/transform/encrypt/aesgcm" // registers aes-gcm
 	tkeys "github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/transformtest"
 )
@@ -344,34 +341,12 @@ func wrapCounts(t *testing.T, db kv.KV) int {
 // newKMIP is a provider of cfg's key service over records.
 func newKMIP(t *testing.T, cfg KMIPConfig, records KeyRecords, storage ...StorageKey) *Provider {
 	t.Helper()
-	p, err := New(context.Background(), Config{KMIP: cfg}, Deps{Records: records, Rand: rand.Reader, StorageKeys: storage})
+	p, err := New(context.Background(), Config{KMIP: cfg}, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, StorageKeys: storage})
 	if err != nil {
 		t.Fatalf("New over the key service: %v", err)
 	}
 	return p
 }
-
-// encrypting is a chain of aes-gcm over m, as the content wiring builds one
-// for an encrypting namespace.
-func encrypting(t *testing.T, m tkeys.Provider) transform.Chain {
-	t.Helper()
-	c, err := chain.NewChain(context.Background(), []transform.Config{{Name: "aes-gcm"}}, m, chain.Deps{
-		Logger:   slog.New(slog.DiscardHandler),
-		Recorder: discardSeries{},
-		Encrypts: func(entity.NamespaceID) bool { return true },
-	})
-	if err != nil {
-		t.Fatalf("NewChain with aes-gcm: %v", err)
-	}
-	return c
-}
-
-type discardSeries struct{}
-
-func (discardSeries) For(string) chain.TransformRecorder    { return discardSeries{} }
-func (discardSeries) Encoded(bool, int, int, time.Duration) {}
-func (discardSeries) Decoded(int, int, time.Duration)       {}
-func (discardSeries) DecodeFailed(chain.FailureReason)      {}
 
 // roundTrip seals a body through c under ns's current data key and decodes it.
 func roundTrip(ctx context.Context, c transform.Chain, ns entity.NamespaceID) error {
@@ -696,7 +671,7 @@ func TestKMIPOpenFailures(t *testing.T) {
 	t.Run("the server's certificate expired on the client's clock", func(t *testing.T) {
 		// The custody's TLS checks read Deps.Now.
 		at := func(now time.Time) *Provider {
-			p, err := New(ctx, Config{KMIP: l.config(name)}, Deps{Records: records, Rand: rand.Reader, Now: func() time.Time { return now }})
+			p, err := New(ctx, Config{KMIP: l.config(name)}, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Now: func() time.Time { return now }})
 			if err != nil {
 				t.Fatalf("New over the key service: %v", err)
 			}
@@ -753,7 +728,7 @@ func TestKMIPOpenFailures(t *testing.T) {
 		if err == nil {
 			continue
 		}
-		for form, s := range encodings(planted) {
+		for form, s := range encodings(t, planted) {
 			if strings.Contains(err.Error(), s) {
 				t.Errorf("error %d (%v) holds the planted key %s", i, err, form)
 			}

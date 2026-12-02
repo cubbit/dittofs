@@ -374,8 +374,28 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		// proves, and no later seal, recycle or stats read takes it for a
 		// segment that appends.
 		if t := st.Proof.ReappendTarget; t != 0 {
-			if err := state.Set.Seal(t, true); err != nil {
-				return nil, err
+			// The seed already rows a target the copier made and sealed —
+			// a maker-drawn one, adopted Sealed by the assembly — so the
+			// seal here serves the shape the copier's throwaway set left
+			// nowhere: a scanned spare's id carries an Active row from its
+			// all-zero scan, which is what this seal turns. An id answered
+			// Sealed needs nothing; an id the set does not hold, or one in
+			// any other state, is a disagreement the open refuses on rather
+			// than silently skipping — a wrong row would leave the target
+			// Accountable as an appending segment and a later seal would
+			// misread its marker's word.
+			row, serr := state.Set.State(t)
+			switch {
+			case serr != nil:
+				return nil, fmt.Errorf("sealing the re-appended target %d: %w", t, serr)
+			case row == segment.Sealed:
+				// already sealed: the seed's own row stands
+			case row == segment.Active:
+				if err := state.Set.Seal(t, true); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, fmt.Errorf("sealing the re-appended target %d: the set answers %v", t, row)
 			}
 		}
 		// The open's own loss records: appended and synced before the open
@@ -559,7 +579,7 @@ func continueFrom(st recovery.State, deps datapath.Deps) (datapath.Deps, datapat
 		spares[i] = datapath.AdoptedSpare{ID: a.ID, Class: a.Class, Grade: a.Grade}
 	}
 	return deps, datapath.State{
-		Index: st.Rebuilt.Index, Counters: st.Rebuilt.Counters, Set: st.Assembled.Set,
+		Index: st.Rebuilt.Index, Counters: st.Rebuilt.Counters, Set: st.Assembled.Set, Unread: st.Unread,
 		Open: &datapath.OpenState{Live: st.Assembled.Live, Forgets: st.Assembled.Forgets,
 			Unsynced: st.Assembled.Unsynced, Dirty: dirtySeed(st.Rebuilt.Index), Spares: spares,
 			BorrowedHeadroom: st.Spares.Borrowed},

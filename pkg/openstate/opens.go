@@ -196,6 +196,11 @@ type Opens interface {
 	// anonymous reference; ErrBadState for a delegated one. It changes
 	// nothing.
 	Suspended(ctx context.Context, who Caller, f FileKey, o OpenRef) (entity.TimeMask, error)
+	// Holder is the client a call by who presenting o is judged as: the
+	// holder of o's state for a call judged by the holder (Caller.ByHolder),
+	// who's own client otherwise. A reference resolve refuses is answered its
+	// refusal. It changes nothing.
+	Holder(ctx context.Context, who Caller, o OpenRef) (entity.ClientID, error)
 	// Privileged reports whether the open o of f names, or a lock state's
 	// open, was granted privileged, as a backup-intent open by a privileged
 	// caller is; false for an anonymous or delegated reference. It changes
@@ -215,6 +220,16 @@ type Opens interface {
 	Update(ctx context.Context, who Caller, o entity.OpenID, u OpenUpdate) error
 	// Close ends an open, and reports what the service runs after it.
 	Close(ctx context.Context, who Caller, o OpenRef, q Seqs) (CloseResult, error)
+	// Refused advances the sequence of the owner a numbered request names,
+	// at its home primary, for a refusal made before the table's step, the
+	// service's or an adapter's, as the step's own answer cause would: in
+	// sequence and outside the exempt kinds, NotYours among them, Next
+	// moves; otherwise nothing changes. An owner with no Sequence stays new.
+	// o is the owner of opens an open names; zero, ref names the open or the
+	// lock state whose owner numbers the request, which who must be able to
+	// use. A number out of sequence is ErrBadSeqID, as the step answers it
+	// first.
+	Refused(ctx context.Context, who Caller, ref OpenRef, o LockOwner, q Seqs, cause error) error
 	// Abandon undoes an open whose answer never reached its client, quoting
 	// no owner number: an open the owner held goes back to prior, and a new
 	// open ends with its delete on close dropped, as a refused open leaves
@@ -420,6 +435,11 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 		if grace, err = t.admit(who, f.Shard, r.Reclaim); err != nil {
 			return OpenResult{}, err
 		}
+	}
+	// Counted once admitted, so a reclaim from a client owing none is
+	// ErrNoGrace before anything else (RFC 14 §4.2).
+	if err := t.active(who); err != nil {
+		return OpenResult{}, err
 	}
 	var id entity.OpenID
 	if who.wantsOpenID() {
@@ -891,7 +911,7 @@ func (t *Table) upgrade(e *entry, up *open, who Caller, r OpenRequest, access, d
 // is, as the key stands at the mint, none of its openers is minted under no
 // key, so the check and the hold are one step under the index lock.
 func (t *Table) mintOpen(e *entry, o *open, s ShardID) error {
-	ref, err := t.mintUnder(e, o.Client, o.sessioned(), s, StateOpen, func(ref StateRef) error {
+	ref, err := t.mintUnder(e, o.Client, o.Principal, o.sessioned(), s, StateOpen, func(ref StateRef) error {
 		if o.Clone == nil && !t.current(o.Client) {
 			return ErrStaleClient
 		}
@@ -1122,18 +1142,13 @@ func (t *Table) sequenced(o sequence.Owner, n *uint32, req seqReq, fn func(repla
 	}
 	t.inflight[o] = struct{}{}
 	t.smu.Unlock()
+	if t.checked != nil {
+		t.checked()
+	}
 	err := fn(replaces)
 	a := sequence.Granted
 	switch {
-	case errors.Is(err, ErrStaleClient), errors.Is(err, ErrStaleState), errors.Is(err, ErrBadState), errors.Is(err, ErrNotYours), errors.Is(err, ErrBadSeqID):
-		// The request named no record of the owner's, as the client counts
-		// it, or was another principal's, which may not move the owner's
-		// sequence.
-		//
-		// decision: ErrNotYours is exempt beside the four the design lists,
-		// since the adapters answer it NFS4ERR_BAD_STATEID, which the client
-		// does not count either. Count it if it is ever mapped to an error
-		// the client counts.
+	case exempt(err):
 		a = sequence.Exempt
 	case err != nil:
 		a = sequence.Refused
@@ -1143,6 +1158,98 @@ func (t *Table) sequenced(o sequence.Owner, n *uint32, req seqReq, fn func(repla
 	delete(t.inflight, o)
 	t.smu.Unlock()
 	return err
+}
+
+// exempt reports whether a numbered request answered err keeps its owner's
+// sequence where it was: it named no record of the owner's, as the client
+// counts it, or state another client or principal holds (RFC 14 §2.8).
+func exempt(err error) bool {
+	return errors.Is(err, ErrStaleClient) || errors.Is(err, ErrStaleState) || errors.Is(err, ErrBadState) ||
+		errors.Is(err, ErrNotYours) || errors.Is(err, ErrBadSeqID)
+}
+
+// decision: a refusal that reaches no table, the service or the table
+// stopping, advances nothing, though RFC 21 §4.2's exempt list does not name
+// one: no owner's sequence is reachable to move. Withdraw it if a client is
+// seen looping on NFS4ERR_BAD_SEQID after a drain.
+func (v opens) Refused(ctx context.Context, who Caller, ref OpenRef, o LockOwner, q Seqs, cause error) error {
+	t := v.t
+	if _, err := t.running(); err != nil {
+		return err
+	}
+	if q.Owner == nil || exempt(cause) {
+		return nil
+	}
+	if len(o.Name) > 0 {
+		if o.Client != who.Client {
+			return nil // another client's owner, as Open refuses it
+		}
+		return t.refused(opensOwner(o), *q.Owner, true)
+	}
+	if ref.Kind != RefOpened && ref.Kind != RefLocked {
+		return nil
+	}
+	f, err := fileOf(ref)
+	if err != nil {
+		return nil
+	}
+	ref.State.Seq = 0
+	// decision: a request presenting a revoked reference advances no owner,
+	// though RFC 14 §2.8 counts ErrRevoked among the answers that advance:
+	// the revoked set keeps the reference, its shard and its principal (RFC
+	// 14 §5.3), and no owner, so none is found to move. The step refuses such
+	// a request before its owner's check alike. Keep the owner in the revoked
+	// entry once RFC 14 says so, or if a client is seen answered
+	// NFS4ERR_BAD_SEQID after NFS4ERR_ADMIN_REVOKED.
+	h, err := t.resolve(who, f, ref.State)
+	if err != nil {
+		return nil // a refused reference names no owner the request may move
+	}
+	who = who.as(h.client)
+	var owner sequence.Owner
+	found := false
+	_ = t.step(h.file, func(e *entry) error {
+		switch op, ls := e.opens[ref.State.Token], e.lstates[ref.State.Token]; {
+		case ref.Kind == RefOpened && op != nil && t.mayUse(op, who):
+			owner, found = opensOwner(op.Owner), true
+		case ref.Kind == RefLocked && ls != nil && (ls.open == nil || t.mayUse(ls.open, who)):
+			owner, found = locksOwner(ls.owner), true
+		}
+		return nil
+	})
+	if !found {
+		return nil
+	}
+	return t.refused(owner, *q.Owner, false)
+}
+
+// refused answers owner o's request numbered n, refused before its step for
+// a cause that advances: ErrBadSeqID out of sequence, ErrDelay while another
+// request of o is between its check and its answer, and otherwise the
+// owner's Next moved past n, as the step's own refusal moves it. An owner
+// with no sequence stays new. An open of an owner whose first open is
+// unconfirmed would replace that open, taken as the owner's first whatever
+// its number, so a refused one leaves the owner as it stands.
+//
+// decision: a refusal naming the state of an owner of opens not yet
+// confirmed advances it as the confirm's would, though the step answers any
+// other request on such state ErrBadState, advancing nothing: the confirm is
+// the only request a client sends there, and a request naming state carries
+// no kind this call could tell apart. Answer ErrBadState there too if a
+// client is seen sending another request before its confirm.
+func (t *Table) refused(o sequence.Owner, n uint32, open bool) error {
+	t.smu.Lock()
+	defer t.smu.Unlock()
+	switch _, busy := t.inflight[o]; {
+	case busy:
+		return &DelayError{DelayConflict}
+	case open && t.seqs.Unconfirmed(o):
+		return nil
+	case !t.seqs.Check(o, n):
+		return ErrBadSeqID
+	}
+	t.seqs.Answer(o, n, sequence.Refused)
+	return nil
 }
 
 // confirmed reports whether o's owner has confirmed itself, or numbers no
@@ -1168,14 +1275,24 @@ func (t *Table) ownerConfirmed(r OpenRequest) bool {
 	return ok && !t.seqs.Unconfirmed(o)
 }
 
+func (v opens) Holder(ctx context.Context, who Caller, o OpenRef) (entity.ClientID, error) {
+	who, err := v.t.judge(who, o)
+	return who.Client, err
+}
+
 // mayUse reports whether who may act through o.
-func (t *Table) mayUse(o *open, who Caller) bool {
-	if who.Principal == o.Principal {
+func (t *Table) mayUse(o *open, who Caller) bool { return t.mayAct(o.Client, o.Principal, who) }
+
+// mayAct reports whether who may act on state client c holds for principal
+// p: as p, or as c's owner where c protects its state. The caller may hold
+// idx.
+func (t *Table) mayAct(c entity.ClientID, p entity.Principal, who Caller) bool {
+	if who.Principal == p {
 		return true
 	}
 	t.cmu.Lock()
 	defer t.cmu.Unlock()
-	owner := t.known[o.Client].owner
+	owner := t.known[c].owner
 	return !owner.IsZero() && who.Principal == owner
 }
 
@@ -1184,8 +1301,15 @@ func (v opens) Downgrade(ctx context.Context, who Caller, ref OpenRef, q Seqs, a
 	if _, err := t.running(); err != nil {
 		return 0, err
 	}
+	who, err := t.judge(who, ref)
+	if err != nil {
+		return 0, err
+	}
 	var seq uint32
-	err := t.withOpen(who, ref, q.Owner, seqOther, func(e *entry, o *open) (err error) {
+	err = t.withOpen(who, ref, q.Owner, seqOther, func(e *entry, o *open) (err error) {
+		if err := t.active(who); err != nil {
+			return err
+		}
 		if access&^o.Mode.Access != 0 || deny&^o.Mode.Deny != 0 {
 			return ErrInvalid
 		}
@@ -1244,14 +1368,21 @@ func (v opens) ConfirmOpen(ctx context.Context, who Caller, ref OpenRef, q Seqs)
 	if _, err := t.running(); err != nil {
 		return 0, err
 	}
+	who, err := t.judge(who, ref)
+	if err != nil {
+		return 0, err
+	}
 	var seq uint32
-	err := t.withOpen(who, ref, q.Owner, seqConfirm, func(e *entry, o *open) error {
+	err = t.withOpen(who, ref, q.Owner, seqConfirm, func(e *entry, o *open) error {
 		k := opensOwner(o.Owner)
 		t.smu.Lock()
 		unconfirmed := t.seqs.Unconfirmed(k)
 		t.smu.Unlock()
 		if !unconfirmed {
 			return ErrBadState // an owner with nothing to confirm
+		}
+		if err := t.active(who); err != nil {
+			return err
 		}
 		n, err := t.advance(e, o.Ref)
 		if err != nil {
@@ -1272,9 +1403,15 @@ func (v opens) Close(ctx context.Context, who Caller, ref OpenRef, q Seqs) (Clos
 	if err != nil {
 		return CloseResult{}, err
 	}
+	if who, err = t.judge(who, ref); err != nil {
+		return CloseResult{}, err
+	}
 	var res CloseResult
 	var out outbox
 	err = t.withOpen(who, ref, q.Owner, seqOther, func(e *entry, o *open) (err error) {
+		if err := t.active(who); err != nil {
+			return err
+		}
 		p, err := t.closePending(ctx, e, o)
 		if err != nil {
 			return err

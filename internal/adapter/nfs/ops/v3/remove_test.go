@@ -193,7 +193,7 @@ func TestRemoveRmdirRenameLinkPassTheNameAsSent(t *testing.T) {
 	}
 }
 
-// R32's NFSv3 half (RFC 21 section 13 and Appendix B), every step an NFSv3
+// The nlink accounting's NFSv3 half (RFC 21 section 13 and Appendix B), every step an NFSv3
 // procedure and every count read back through GETATTR: a new directory's
 // nlink is 2; 4 after two MKDIRs and a file's CREATE in it; after a RENAME of
 // one subdirectory into the other, the parent 3 and the other 3; after the

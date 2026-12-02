@@ -196,10 +196,8 @@ func TestCarriedRemovalsRetireTheirSourcesAndUnwindTheCycle(t *testing.T) {
 	}
 
 	// The first pass: its unit carries the first truncate into the copy
-	// target — the record's second placement — and retires the source.
-	// Who retired the source is not the assertion's to name: a worker can
-	// have won the claim, and then the pass answers freed 0 with no error
-	// while the leaving reads the same.
+	// target — the record's second placement — and retires the source, the
+	// worker held off so the pass is the only retirer.
 	if _, err := p.repack(context.Background(), copySegCap*8, sa); err != nil {
 		t.Fatalf("Repack over the first cycle segment: %v", err)
 	}

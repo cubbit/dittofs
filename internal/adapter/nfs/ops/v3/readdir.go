@@ -49,7 +49,8 @@ const entry3Min = 24
 
 // errBadCookie refuses a cookie verifier other than the share's:
 // NFS3ERR_BAD_COOKIE. errTooSmall refuses a count whose reply cannot hold
-// the first entry and the collision chain it is in: NFS3ERR_TOOSMALL.
+// its fixed bytes, or the first entry and the collision chain it is in:
+// NFS3ERR_TOOSMALL.
 var (
 	errBadCookie = errors.New("nfs3: a cookie verifier of another share")
 	errTooSmall  = errors.New("nfs3: a count too small for the first entries")
@@ -81,10 +82,17 @@ func entry3Size(e vfs.DirEntry) int { return entry3Min + (len(e.Name)+3)&^3 }
 // them, fitted by translate.Fit to count at a chain's end. Each entry's
 // fileid is its Number and its cookie its Cursor.
 //
-// ponytail: the ask is count over the smallest entry3, so a listing of
-// short names asks the service for more entries than the reply holds. Size
-// the ask from the names seen when a profile shows the extra reads.
+// A count below the resok's fixed bytes is NFS3ERR_TOOSMALL before anything
+// is read: the count covers all of the reply's XDR (RFC 1813 section 3.3.16).
+//
+// ponytail: the ask is count over the smallest entry3, a name of no bytes,
+// so the longer the names the more entries are read and never sent: a 1 MiB
+// count asks 43,690 entries, of which 3,744 of 255-byte names fit. Size the
+// ask from the names seen when a profile shows the extra reads.
 func (h *Handlers) readdir(ctx context.Context, r *core.Request, a readdir3Args) (readdir3Res, error) {
+	if int(a.Count) < readdirFixed {
+		return readdir3Res{}, errTooSmall
+	}
 	dir, _ := a.Dir.handle()
 	l, err := h.listing(ctx, r.Call, dir, a.Cookie, a.Cookieverf, max(1, int(a.Count)/entry3Min), 0)
 	var res readdir3Res

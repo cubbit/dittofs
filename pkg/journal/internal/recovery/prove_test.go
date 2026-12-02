@@ -12,6 +12,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
@@ -965,49 +966,122 @@ func TestATornAsideRecordIsDroppedFromTheScansAsideList(t *testing.T) {
 	wantFate(t, st, 2, fateTornTail, endA)
 }
 
-// TestAnUnprovenTailRecordsFirstReadRefusedRefusesTheOpen holds the one
-// refusal of the tail's own reads, D15: a candidate whose FIRST read — the
-// one through the reader, payload included — no bounded attempt completes
-// refuses the open on the record's body range, the bytes the read was asked
-// for. Never a torn verdict, never a dropped record: a read that fails says
-// nothing about the bytes it never returned, and the open writes nothing it
-// refuses to rebuild. The fault arms at the body's read alone: reads one to
-// twelve — the attach header, the rebuild walk's four window slices, the
-// kinds fold's two over A's sync-proven header and body, the proof's own
-// four, and the candidate's header — all pass, so the bound spends its
-// three attempts on the body and the refusal names it and nothing else.
-// The from is the count of those reads over this fixture's two records,
-// not a measured number anywhere else.
-func TestAnUnprovenTailRecordsFirstReadRefusedRefusesTheOpen(t *testing.T) {
+// TestAnUnprovenTailRecordsFirstReadFailedReappendsFromItsDeviceRead holds
+// RFC 28 section 3.3's tail-unread rule's positive arm: a candidate whose
+// first read — through the reader, payload included — no bounded attempt
+// completes is held as unread, never torn and never refused, and the flow
+// re-reads it on the device (bypassing the page cache). The device's bytes
+// verify here, so the record is re-appended whole from them, keeping its
+// numbers. The fault arms at the body's read alone and fails every buffered
+// read after it, while the direct read is untouched: reads one to twelve —
+// the attach header, the rebuild walk, the kinds fold over A's sync-proven
+// header and body, the proof's re-walk, and the candidate's header — all
+// pass, so the bound spends its three attempts on B's body and holds B.
+func TestAnUnprovenTailRecordsFirstReadFailedReappendsFromItsDeviceRead(t *testing.T) {
 	a, b, bAt := tailSeg()
 	full := buildSeg(2, a, b)
 	name := format.SegmentName(2)
-	bodyOff, bodyLen := bAt+format.RecordHeaderSize, int64(len(full))-bAt-format.RecordHeaderSize
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, full)
+	r.failReadsFrom(name, 13)
+
+	st := runTails(t, r)
+	wantReappends(t, st, reappendOf(t, 2, bAt, full[bAt:]))
+	if len(st.Unread) != 0 {
+		t.Errorf("Unread got %+v, want none: B verified on the device and is re-appended, not held", st.Unread)
+	}
+	if len(st.Tails.Damaged) != 0 || len(st.Tails.Corrupt) != 0 || len(st.Proof.FailedWindows) != 0 {
+		t.Errorf("the open reported damaged %v corrupt %v failed windows %v, want none: a first read that failed is not damage",
+			st.Tails.Damaged, st.Tails.Corrupt, st.Proof.FailedWindows)
+	}
+	// The segment is left with the classing's intact fate: no cut, no seal.
+	wantFate(t, st, 2, fateIntact, 0)
+	// The red check documented: with the fence removed the classing hands
+	// this segment fateTornTail — its one record's body never read as
+	// verified, and nothing proves the bytes past it — verified by hand
+	// when drilling the fence in; without a fence the emptying would copy
+	// out the tail, reading the record the buffered read could not.
+}
+
+// TestAnUnprovenTailRecordsFirstReadFailedStaysUnreadWhenTheDeviceDoesNotAnswer
+// holds the same rule's holding arm: the first read fails and the device's
+// own read fails too, so the record stays unread — its extents held, nothing
+// torn, no loss record, no damage — and its segment is left intact, neither
+// sealed nor cut off.
+func TestAnUnprovenTailRecordsFirstReadFailedStaysUnreadWhenTheDeviceDoesNotAnswer(t *testing.T) {
+	a, b, bAt := tailSeg()
+	full := buildSeg(2, a, b)
+	name := format.SegmentName(2)
 	r := newRig(t)
 	r.writeFormat()
 	r.plantSeg(2, full)
 	before := r.fileBytes(name)
-	r.failReadsFrom(name, 13)
+	r.faults = append(r.faults,
+		kit.FailingFrom(kit.OpRead, name, 13, 0, syscall.EIO),
+		kit.Failing(kit.OpReadDirect, name, 0, syscall.EIO),
+	)
+	r.scheduleFaults()
 
-	st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+	st := runTails(t, r)
 
-	var ure *core.UnreadableRangesError
-	if !errors.As(err, &ure) {
-		t.Fatalf("Run over a body read no attempt completed got err %v, want an UnreadableRangesError", err)
+	want := unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: 2, Off: bAt, Len: format.RecordSize(format.KindWrite, 16)},
+		Kind:         unread.Content,
+		File:         tailFile(),
+		Tag:          7,
+		Direct:       true,
 	}
-	want := []core.SegmentRange{{Segment: 2, Off: bodyOff, Len: bodyLen}}
-	if !slices.Equal(ure.Ranges, want) {
-		t.Errorf("the refusal names ranges %v, want the one body range %v: the refused read names the record's body alone", ure.Ranges, want)
+	if len(st.Unread) != 1 || st.Unread[0] != want {
+		t.Errorf("Unread got %+v, want exactly %+v: a record whose first read failed is held", st.Unread, want)
 	}
-	if calls := r.seam.CallsFor(kit.OpRead, name); calls != 15 {
-		t.Errorf("reads of the segment got %d, want 15: twelve passed, and the bound spent three on the refused body", calls)
+	if len(st.Proof.Reappends) != 0 {
+		t.Errorf("Reappends got %+v, want none: a record nothing read is re-appended from nothing", st.Proof.Reappends)
 	}
+	if len(st.Tails.Damaged) != 0 || len(st.Tails.Corrupt) != 0 || len(st.Proof.FailedWindows) != 0 {
+		t.Errorf("the open reported damaged %v corrupt %v failed windows %v, want none: unread is not damage",
+			st.Tails.Damaged, st.Tails.Corrupt, st.Proof.FailedWindows)
+	}
+	// The segment is left intact: not sealed, not cut, so the unread record
+	// is never truncated off.
+	wantFate(t, st, 2, fateIntact, 0)
 	if after := r.fileBytes(name); !slices.Equal(before, after) {
-		t.Errorf("the refused open changed the segment: got %x, want the bytes it held, %x", after, before)
+		t.Errorf("the open changed the segment over an unread record: got %x, want the bytes it held, %x", after, before)
 	}
-	if !reflect.DeepEqual(st, State{}) {
-		t.Errorf("the refused open returned state %+v, want the zero State: a refusal rebuilds nothing", st)
+}
+
+// TestAnUnprovenTailRecordsFirstReadFailedIsTornWhenItsDeviceBytesDoNotVerify
+// holds the rule's torn arm: the first read fails and the device's re-read
+// returns bytes that do not verify — B rotted on the device — so B is torn:
+// never re-appended, no loss record, no damage, and its placement excluded
+// from the rebuilt index.
+func TestAnUnprovenTailRecordsFirstReadFailedIsTornWhenItsDeviceBytesDoNotVerify(t *testing.T) {
+	a, b, bAt := tailSeg()
+	full := buildSeg(2, a, b)
+	name := format.SegmentName(2)
+	damaged := slices.Clone(full)
+	damaged[bAt+format.RecordHeaderSize+8+2] ^= 0xff // B's payload, rotted on the device
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, damaged)
+	// B's buffered first read's three attempts fail; the direct re-read
+	// answers the damaged device, and every read after the bound's passes.
+	r.faults = append(r.faults, kit.FailingFrom(kit.OpRead, name, 13, 3, syscall.EIO))
+	r.scheduleFaults()
+
+	st := runTails(t, r)
+
+	noTornReport(t, st)
+	if len(st.Tails.Corrupt) != 0 {
+		t.Errorf("Corrupt got %+v, want none: bytes that read and do not verify in an unproven tail are torn, not corruption", st.Tails.Corrupt)
 	}
+	if len(st.Unread) != 0 {
+		t.Errorf("Unread got %+v, want none: the device answered B's bytes, which do not verify", st.Unread)
+	}
+	if _, ok := st.Rebuilt.Index.Lookup(tailFile(), 0x8100); ok {
+		t.Errorf("Lookup over the torn record's extent hit, want a miss: a torn record holds nothing")
+	}
+	wantFate(t, st, 2, fateTornTail, bAt)
 }
 
 // TestTheProofsOpenOfASegmentTakesTheReadersBound holds the open of a segment
@@ -1106,4 +1180,9 @@ func TestTheTailProofNeverJudgesARecordTheFeedWithheld(t *testing.T) {
 	// The fate stands as the classing wrote it — intact, no cut named —
 	// never the torn tail a first read of W would have judged and named.
 	wantFate(t, st, 2, fateIntact, 0)
+	// The red check documented: with the fence removed the classing hands
+	// this segment fateTornTail — its one record's body never read as
+	// verified, and nothing proves the bytes past it — verified by hand
+	// when drilling the fence in; without a fence the emptying would copy
+	// out the tail, reading the record the buffered read could not.
 }

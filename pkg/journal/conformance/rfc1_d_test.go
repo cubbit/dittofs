@@ -453,6 +453,17 @@ func TestRFC1D_LossEvents(t *testing.T) {
 	mark(t, h, staleID, e, newer)
 
 	want := map[journal.FileID]journal.LossReason{corruptID: journal.LossCorrupt, staleID: journal.LossStale}
+	// The corrupt drop's event is the stream worker's, appended after its loss
+	// record's sync, so the drop returns before the ring holds it.
+	settles(func() bool {
+		n := 0
+		for _, l := range f.J.Stats().Losses {
+			if _, ok := want[l.File]; ok && !(hadOne && l.SeqNum <= start) {
+				n++
+			}
+		}
+		return n == len(want)
+	})
 	for _, l := range f.J.Stats().Losses {
 		r, ok := want[l.File]
 		if !ok || (hadOne && l.SeqNum <= start) {

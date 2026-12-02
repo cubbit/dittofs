@@ -129,6 +129,18 @@ func dialFrom(t *testing.T, local, target string, port uint16) net.Conn {
 	return c
 }
 
+// nfsAt is the loopback address the started node serves NFS on. A node
+// set up with NFS at port 0 binds a port the system picks, which, unlike a
+// port freePort named, no other socket can take before the bind.
+func nfsAt(t *testing.T, h *nodetest.Harness) netip.AddrPort {
+	t.Helper()
+	port := h.Node().NFSPort()
+	if port == 0 {
+		t.Fatalf("NFS serves on no port after Start; refused: %+v", h.Node().Refused())
+	}
+	return netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)
+}
+
 // freePort is a loopback port no listener holds.
 func freePort(t *testing.T) uint16 {
 	t.Helper()

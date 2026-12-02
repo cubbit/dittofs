@@ -246,13 +246,13 @@ holds once they exist: §6 says so per subtask.
   type Deps struct {
   	Logger   *slog.Logger
   	Recorder Recorder
-  	Require  []string                       // the store configuration's require: registered names
+  	Require  []string                       // the store configuration's require: configured transforms' names
   	Encrypts func(entity.NamespaceID) bool  // whether a namespace encrypts, its bound setting
   }
   ```
 
-  `NewChain` keeps RFC 5 §3.1's parameters. `Require` holds registered transforms' names, as the
-  record holds them; E3 resolves them and refuses an unknown one at build (RFC 5 §2.7). `Encrypts`
+  `NewChain` keeps RFC 5 §3.1's parameters. `Require` holds configured transforms' names, as the
+  record holds them; E3 resolves them and refuses an unknown or unconfigured one at build (RFC 5 §2.7). `Encrypts`
   is a function, not an interface, so a test passes one as an input. It returns no error: the bound
   setting is read once with the namespace and never changes (RFC 13 §5.1). Prior art: `database/sql`'s
   connector, which holds its configuration fixed when it is built (from memory). No marker: the

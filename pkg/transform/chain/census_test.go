@@ -297,7 +297,12 @@ func TestRequire(t *testing.T) {
 			if tc.encrypts != nil {
 				d.Encrypts = tc.encrypts
 			}
-			c, err := r.NewChain(ctx, names("plain"), p, d)
+			// A chain configures what it requires.
+			cfg := names("plain")
+			if tc.require != nil {
+				cfg = names(tc.require...)
+			}
+			c, err := r.NewChain(ctx, cfg, p, d)
 			if err != nil {
 				t.Fatalf("NewChain: %v", err)
 			}

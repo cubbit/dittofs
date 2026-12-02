@@ -441,6 +441,11 @@ func (m *Model) Release(tag shareTag, id fileID, extents []extent, err error) er
 	case errors.Is(err, journal.ErrOtherShare):
 		return nil
 	}
+	// The journal refuses a release as read-only before it looks at the
+	// offloaded bits.
+	if done, mis := m.readOnlyAnswer(op, id, err); done {
+		return mis
+	}
 
 	cur := m.current(id)
 	dirtyAt := int64(-1)

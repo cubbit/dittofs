@@ -31,7 +31,8 @@ func names(cells []Cell) []string {
 }
 
 // The pr tier is today's pull-request checks, with the conformance suites on
-// the production profile, badger-s3, only, and smbtorture over two runners.
+// the production profile, badger-s3, only, but for pjdfstest, which runs
+// badger too while no server serves badger-s3, and smbtorture over two runners.
 // With no change given, the second-user, Kerberos and cross-protocol e2e
 // runs, which have paths, are planned too, non-blocking as e2e is. A cell names the test tools
 // it takes from {tools}.
@@ -49,6 +50,7 @@ func TestPRTier(t *testing.T) {
 		"integration", "integration/portmap", "integration/kerberos", "integration/s3-allocs",
 		"operator",
 		"e2e/second-user", "e2e/kerberos", "e2e/cross-protocol",
+		"pjdfstest/badger/3", "pjdfstest/badger/4", "pjdfstest/badger/4.1",
 		"pjdfstest/badger-s3/3", "pjdfstest/badger-s3/4", "pjdfstest/badger-s3/4.1",
 		"pynfs/badger-s3/0", "pynfs/badger-s3/1",
 		"wpts/badger-s3", "smbtorture/badger-s3/shard-1", "smbtorture/badger-s3/shard-2",
@@ -76,7 +78,8 @@ func TestPRTier(t *testing.T) {
 }
 
 // Conformance runs the production profile, badger-s3, in every tier, its
-// options included, so each of its nightly cells needs Localstack.
+// options included, so each of its nightly cells needs Localstack. pjdfstest's
+// badger cells are the one exception, and no other suite has one.
 func TestConformanceRunsBadgerS3(t *testing.T) {
 	cells, err := Plan("../../..", repo(t), "nightly", nil)
 	if err != nil {
@@ -84,6 +87,9 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 	}
 	conformance := []string{"pjdfstest", "pynfs", "wpts", "smbtorture", "cthon04", "nfstest"}
 	for _, c := range cells {
+		if strings.HasPrefix(c.Name, "pjdfstest/badger/") {
+			continue
+		}
 		if slices.Contains(conformance, c.Suite) && !slices.Contains(c.Needs, "service:localstack") {
 			t.Errorf("%s doesn't run badger-s3: needs %v", c.Name, c.Needs)
 		}

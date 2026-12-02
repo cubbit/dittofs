@@ -69,8 +69,10 @@ type Transform interface {
 	// Encode transforms plain, deterministically (RFC 5 §2.1), for namespace
 	// ns, under material m, the attempt's pinned material: it gets that
 	// material's content from keys.Provider.Get and never asks for the current
-	// material. Applied=false declines the chunk: plain passes on unchanged.
-	// hash is the chunk ID, for transforms that bind to it or derive from it.
+	// material. Applied=false declines the chunk: plain passes on unchanged,
+	// except at the encrypt stage of a namespace that encrypts, where the chain
+	// fails the put (RFC 5 §3.2). hash is the chunk ID, for transforms that
+	// bind to it or derive from it.
 	Encode(ctx context.Context, ns entity.NamespaceID, m []keys.MaterialID, dst []byte, hash [32]byte, plain []byte) (Encoded, error)
 
 	// Decode inverts Encode. It never produces more than max bytes, and asks m
@@ -110,7 +112,10 @@ type Chain interface {
 	// keys.Provider.Current once for each kind a transform declares, and fails
 	// with the provider's error, unchanged, when the current material cannot
 	// be read, or when a key service holds the master key that wraps ns's
-	// current data key in any state but active (RFC 5 Appendix B.1).
+	// current data key in any state but active (RFC 5 Appendix B.1). In a
+	// namespace that encrypts, a chain with no encrypt stage is refused with
+	// ErrNoEncryptStage before any material is read, since a read requires the
+	// stage there (RFC 5 §3.2).
 	Pin(ctx context.Context, ns entity.NamespaceID) (Attempt, error)
 
 	// Decode undoes the transforms a body's envelope lists, looked up in the
@@ -121,8 +126,8 @@ type Chain interface {
 	// ErrTooLarge and keys' three material errors. A census-listed ID the
 	// provider was never given is never ErrMalformed: it reaches the caller as
 	// keys.ErrUnknownMaterial, and the codec reports that error as
-	// keys.ErrMaterialUnavailable, with a configuration health condition naming
-	// the ID (RFC 5 §2.7). dst must not overlap body.
+	// keys.ErrMaterialUnavailable (RFC 5 §2.7). The configuration health
+	// condition naming the ID is not raised yet. dst must not overlap body.
 	Decode(ctx context.Context, ns entity.NamespaceID, dst []byte, hash [32]byte, body []byte, max int, census []Encoded) ([]byte, error)
 
 	// MaxDecodeLen is the largest body any registered transforms could have
@@ -150,7 +155,8 @@ type Attempt interface {
 
 	// Encode writes the envelope and returns the body with one Encoded per
 	// applied transform, which the codec collects into the block's census
-	// (RFC 5 §5.3).
+	// (RFC 5 §5.3). An encrypt stage declining a chunk of a namespace that
+	// encrypts fails it with ErrEncryptDeclined.
 	Encode(ctx context.Context, dst []byte, hash [32]byte, plain []byte) ([]byte, []Encoded, error)
 
 	// Release ends the pin. It returns nothing: the engine releases at commit
@@ -168,3 +174,11 @@ var (
 	// ErrTooLarge is an output that would exceed its bound.
 	ErrTooLarge = errors.New("transform: output exceeds its bound")
 )
+
+// ErrNoEncryptStage is Chain.Pin's refusal of a chain with no encrypt stage in
+// a namespace that encrypts: the configuration's fault, which no retry clears.
+var ErrNoEncryptStage = errors.New("transform: chain has no encrypt stage")
+
+// ErrEncryptDeclined is an encrypt stage declining a chunk of a namespace that
+// encrypts: Attempt.Encode fails the put, since Decode requires the stage there.
+var ErrEncryptDeclined = errors.New("transform: encrypt stage declined a chunk")

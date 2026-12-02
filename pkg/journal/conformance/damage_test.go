@@ -1835,15 +1835,20 @@ func (s *flipSite) wantNoByteChanged(t *testing.T, where string) {
 func wantLossNamed(t *testing.T, where string, f *journaltest.Fixture, r rec, offloaded bool) {
 	t.Helper()
 
-	losses := f.J.Stats().Losses
+	// The read that drops the record publishes its event after it returns —
+	// the stream worker appends and syncs the loss record first — so the ring
+	// is settled on the event before it is judged.
 	var since []journal.LossEvent
-	for _, ev := range losses {
-		if !ev.AtOpen {
-			since = append(since, ev)
+	if !settles(func() bool {
+		since = since[:0]
+		for _, ev := range f.J.Stats().Losses {
+			if !ev.AtOpen {
+				since = append(since, ev)
+			}
 		}
-	}
-
-	if len(since) != 1 {
+		return len(since) == 1
+	}) {
+		losses := f.J.Stats().Losses
 		t.Fatalf("%s: %d loss events since the open among the %d in the ring, want one: %+v", where, len(since), len(losses), losses)
 	}
 

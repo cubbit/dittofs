@@ -57,3 +57,17 @@ func TestSecInfoConsumesTheFilehandleFromNFSv41(t *testing.T) {
 		t.Errorf("NFSv4.1: answered %x, want %x", got, want)
 	}
 }
+
+// Over loopback, through core's own check of each member's needs, a GETFH
+// after SECINFO_NO_NAME of either style, of the pseudo-root and of the parent
+// of "p", answers NFS4ERR_NOFILEHANDLE, the COMPOUND's status with it, as the
+// hand-written vectors lay the replies out: each style consumed the current
+// filehandle (RFC 8881 sections 18.45.3 and 2.6.3.1.1.8).
+func TestSecInfoNoNameConsumesTheFilehandle(t *testing.T) {
+	c, _ := pseudoTree(t)
+	for _, v := range []string{"rfc-nfs4-secinfo-no-name", "rfc-nfs4-secinfo-no-name-parent"} {
+		if got, want := ask(t, c, golden(t, v+"-call")), golden(t, v+"-reply"); !bytes.Equal(got, want) {
+			t.Errorf("%s: answered %x, want %x", v, got, want)
+		}
+	}
+}

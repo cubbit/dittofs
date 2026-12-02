@@ -121,7 +121,8 @@ func (k *fileCustody) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) 
 	// between the raise and the wrap overcounts by design: RFC 5 Appendix B.1
 	// allows a crash to overcount, never to undercount. Withdraw it only if
 	// the count and the record a wrap goes into ever commit together.
-	ok, err := k.records.RaiseWrapCount(ctx, k.masterKeyID[:], uint64(len(in)), wrapLimit)
+	// The count belongs to the key's bytes, so it is kept by their fingerprint.
+	ok, err := k.records.RaiseWrapCount(ctx, k.masterKeyFP[:], uint64(len(in)), wrapLimit)
 	if err != nil {
 		return nil, fmt.Errorf("provider: raise the wrap count of master key %x: %w", k.masterKeyID, err)
 	}

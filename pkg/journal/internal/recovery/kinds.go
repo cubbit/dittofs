@@ -15,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
 
 // OpenLoss is one loss record the open found on disk, decoded: its event,
@@ -975,23 +976,46 @@ func sortedCopyKeys(m map[copyKey][]index.RecordAt) []copyKey {
 // one payload a superseded record keeps feeding, this fold reads each
 // sync-proven write and fill the newest segment of a stream holds, and
 // every other content payload an open serves is verified by the read that
-// hands it out. It answers whether the record verified; a read the bound
-// did not clear returns as its own error and never as a verdict.
+// hands it out.
+//
+// It answers whether the record may stand as the fold found it: true when the
+// body verified, and also true when no read returned the body — the record is
+// then held as unread (reader.hold), not confined as a corrupt drop, for a
+// read that failed is not a record that does not verify, and its extents
+// stay held for the journal the open serves to retry. A read no bounded
+// attempt cleared but a cancellation ended returns as its own error and
+// never as a verdict.
 func verifyContentBody(rd *reader, identity core.JournalID, rec index.Record) (bool, error) {
 	name := format.SegmentName(rec.Segment)
 	hb := make([]byte, format.RecordHeaderSize)
-	n, rerr := rd.ReadAt(name, hb, int64(rec.At))
+	n, rerr := rd.readBody(name, hb, int64(rec.At))
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
-		return false, refusedRead(rd, rerr)
+		if isContextErr(rerr) {
+			return false, rerr
+		}
+		rd.hold(unread.Ref{
+			SegmentRange: core.SegmentRange{Segment: rec.Segment, Off: int64(rec.At),
+				Len: format.RecordSize(fedFormatKind(rec.Kind), rec.Len)},
+			Kind: unreadKindFor(fedFormatKind(rec.Kind)), File: rec.File, Tag: rec.Tag,
+		})
+		return true, nil // the record is held unread, never judged
 	}
 	h, derr := format.DecodeRecordHeader(hb[:n], identity, rec.Segment, int64(rec.At))
 	if derr != nil {
 		return false, nil // the bytes changed under the open: verification fails
 	}
 	body := make([]byte, h.BodySize())
-	bn, berr := rd.ReadAt(name, body, h.Offset+format.RecordHeaderSize)
+	bn, berr := rd.readBody(name, body, h.Offset+format.RecordHeaderSize)
 	if berr != nil && !errors.Is(berr, io.EOF) {
-		return false, refusedRead(rd, berr)
+		if isContextErr(berr) {
+			return false, berr
+		}
+		rd.hold(unread.Ref{
+			SegmentRange: core.SegmentRange{Segment: rec.Segment, Off: int64(rec.At),
+				Len: format.RecordSize(fedFormatKind(rec.Kind), rec.Len)},
+			Kind: unreadKindFor(fedFormatKind(rec.Kind)), File: rec.File, Tag: rec.Tag,
+		})
+		return true, nil // the record is held unread, never judged
 	}
 	if _, verr := format.VerifyRecordBody(body[:bn], identity, h); verr != nil {
 		return false, nil

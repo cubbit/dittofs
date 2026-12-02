@@ -97,8 +97,11 @@ func (fs *Filesystem) pseudoNode(ctx context.Context, h vfs.Handle) (*pseudofs.N
 }
 
 // pseudoChild is the node name names in the pseudo directory dir, ".." its
-// parent, and the tree it is in.
-func (fs *Filesystem) pseudoChild(ctx context.Context, dir vfs.Handle, name []byte) (*pseudofs.Node, *pseudofs.Tree, error) {
+// parent, and the tree it is in. ".." at the pseudo-root is ErrNotFound for
+// a call that sees the pseudo-filesystem, as NFSv4's LOOKUPP at the top of a
+// server's namespace is answered, and the pseudo-root itself for any other
+// (RFC 17 §5.10).
+func (fs *Filesystem) pseudoChild(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte) (*pseudofs.Node, *pseudofs.Tree, error) {
 	t, err := fs.tree(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -108,35 +111,103 @@ func (fs *Filesystem) pseudoChild(ctx context.Context, dir vfs.Handle, name []by
 		return nil, nil, vfs.ErrStale
 	}
 	if string(name) == ".." {
+		if n == t.Root() && seesPseudoFS(c) {
+			return nil, nil, vfs.ErrNotFound
+		}
 		return n.Parent, t, nil
 	}
-	if c := n.Child(string(name)); c != nil {
-		return c, t, nil
+	if child := n.Child(string(name)); child != nil {
+		return child, t, nil
 	}
 	return nil, nil, vfs.ErrNotFound
 }
 
-// pseudoFile is a pseudo directory's attributes: a read-only directory of
-// no share, its ids from its path, its change attribute the share list's
-// version.
-func pseudoFile(t *pseudofs.Tree, n *pseudofs.Node) vfs.File {
+// pseudoFile is the pseudo directory n's attributes as the call c, admitted
+// as w says, reads them: a read-only directory of no share, its ids from its
+// path, its change attribute the share list's version, and its Subdirs, and
+// its Nlink with them, the children a listing of it shows c, so a link count
+// reveals no share c cannot see (RFC 17 §4.9).
+//
+// ponytail: each File counts its children as a listing of n would, admitting
+// the caller to the shares below each, O(shares) admissions, and a listing
+// counts again for each entry it fills. Keep the admitted set per caller with
+// admission's cache once one exists.
+func (fs *Filesystem) pseudoFile(ctx context.Context, c vfs.Call, w how, t *pseudofs.Tree, n *pseudofs.Node) vfs.File {
+	var subdirs int64
+	for _, child := range n.Children {
+		if fs.shows(ctx, c, w, child) {
+			subdirs++
+		}
+	}
 	return vfs.File{
 		ID: n.ID(), Type: entity.Directory, Mode: 0o555, Parent: n.Parent.ID(),
-		Number: n.Number(), Version: entity.VersionOf(t.Version()), Nlink: uint32(2 + len(n.Children)),
+		Number: n.Number(), Version: entity.VersionOf(t.Version()), Nlink: uint32(2 + subdirs), Subdirs: subdirs,
 	}
 }
 
-// mountParent is the pseudo directory share is mounted in, with its File.
-func (fs *Filesystem) mountParent(ctx context.Context, share entity.ShareID) (vfs.Handle, vfs.File, error) {
+// shows reports whether a listing of child's parent shows child to the call
+// c, admitted as w says: whether a share at or below child would admit c.
+//
+// decision: a share whose admission fails, as against refusing, counts as
+// not shown, where a listing fails: a File is answered for one directory,
+// and a sibling share's failure, or its removal racing the count, is not
+// that directory's. Fail the File too if a count that leaves out a failing
+// share is found to mislead a client.
+//
+// decision: a share's mount is counted wherever admission admits c, without
+// the read-attributes decision the listing's crossing makes: the chokepoint
+// grants that right to every caller a grant admits, and admission refuses a
+// grant of none, so the crossing refuses no caller admitted here, and asking
+// it would cost a read for each share. Ask it here too if the chokepoint
+// ever refuses read attributes to a caller admission admits.
+func (fs *Filesystem) shows(ctx context.Context, c vfs.Call, w how, child *pseudofs.Node) bool {
+	for _, share := range child.Shares {
+		if _, ok, err := fs.wouldAdmit(ctx, c, share, w); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+// reaching is the first share at or below the pseudo-filesystem node n that
+// would admit the call c, admitted as w says, or nil when none would.
+func (fs *Filesystem) reaching(ctx context.Context, c vfs.Call, w how, n *pseudofs.Node) (*admitted, error) {
+	for _, share := range n.Shares {
+		a, ok, err := fs.wouldAdmit(ctx, c, share, w)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return a, nil
+		}
+	}
+	return nil, nil
+}
+
+// mount is the node share is mounted at in the pseudo-filesystem as it is
+// now, and the tree it is in: ErrStale when the share left the tree since
+// admission.
+func (fs *Filesystem) mount(ctx context.Context, share entity.ShareID) (*pseudofs.Node, *pseudofs.Tree, error) {
 	t, err := fs.tree(ctx)
 	if err != nil {
-		return nil, vfs.File{}, err
+		return nil, nil, err
 	}
 	n := t.Mount(share)
 	if n == nil {
-		return nil, vfs.File{}, vfs.ErrStale // the share left the tree since admission
+		return nil, nil, vfs.ErrStale
 	}
-	return n.Parent.Handle(), pseudoFile(t, n.Parent), nil
+	return n, t, nil
+}
+
+// mountParent is the pseudo directory share is mounted in, with its File as
+// the call c reads it. No share is mounted above another (RFC 16 §2.3.1), so
+// it is always a pseudo directory.
+func (fs *Filesystem) mountParent(ctx context.Context, c vfs.Call, share entity.ShareID) (vfs.Handle, vfs.File, error) {
+	n, t, err := fs.mount(ctx, share)
+	if err != nil {
+		return nil, vfs.File{}, err
+	}
+	return n.Parent.Handle(), fs.pseudoFile(ctx, c, 0, t, n.Parent), nil
 }
 
 // pseudoLookup is Lookup in a pseudo directory. A name where a share is
@@ -150,12 +221,12 @@ func (fs *Filesystem) mountParent(ctx context.Context, share entity.ShareID) (vf
 // SECINFO there, and a path is all a walk learns. Hide a path from a lookup
 // too if share paths are found to be secret.
 func (fs *Filesystem) pseudoLookup(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte) (vfs.Handle, vfs.File, error) {
-	n, t, err := fs.pseudoChild(ctx, dir, name)
+	n, t, err := fs.pseudoChild(ctx, c, dir, name)
 	if err != nil {
 		return nil, vfs.File{}, err
 	}
 	if n.Share == nil {
-		return n.Handle(), pseudoFile(t, n), nil
+		return n.Handle(), fs.pseudoFile(ctx, c, 0, t, n), nil
 	}
 	a, release, err := fs.admit(ctx, c, *n.Share, 0)
 	if err != nil {
@@ -223,28 +294,21 @@ func (fs *Filesystem) pseudoReadDir(ctx context.Context, c vfs.Call, dir vfs.Han
 			break
 		}
 		e := vfs.DirEntry{Name: []byte(child.Name), Cursor: vfs.Cursor(child.Cursor())}
-		var admitted *admitted
-		for _, share := range child.Shares {
-			a, ok, err := fs.wouldAdmit(ctx, c, share, 0)
-			if err != nil {
-				return vfs.Page{}, err
-			}
-			if ok {
-				admitted = a
-				break
-			}
+		admitted, err := fs.reaching(ctx, c, 0, child)
+		if err != nil {
+			return vfs.Page{}, err
 		}
 		if admitted == nil {
 			continue
 		}
-		f := pseudoFile(t, child)
 		// A mount's number is its pseudo directory's, the file id it is
 		// mounted on, never the share root's.
-		e.Number = f.Number
+		e.Number = child.Number()
+		var f vfs.File
 		if child.Share == nil {
 			e.Handle = child.Handle()
 			if want&vfs.EntryFile != 0 {
-				e.File = &f
+				f = fs.pseudoFile(ctx, c, 0, t, child)
 			}
 		} else {
 			read := want&vfs.EntryFile != 0 && admitted.share.State != entity.ShareQuiesced
@@ -255,12 +319,13 @@ func (fs *Filesystem) pseudoReadDir(ctx context.Context, c vfs.Call, dir vfs.Han
 			if err != nil {
 				return vfs.Page{}, storeErr(err)
 			}
-			if e.Handle = h; read {
-				f = root
+			e.Handle, f = h, root
+			if want&vfs.EntryFile != 0 && !read {
+				f = fs.pseudoFile(ctx, c, 0, t, child)
 			}
-			if want&vfs.EntryFile != 0 {
-				e.File = &f
-			}
+		}
+		if want&vfs.EntryFile != 0 {
+			e.File = &f
 		}
 		if want&vfs.EntryHandle == 0 {
 			e.Handle = nil

@@ -26,6 +26,7 @@ type settingsTable interface {
 	Check(tx entity.ControlPlaneTx, caller entity.APIRole, w settings.Write, holds settings.HoldsContent) error
 	Bound(rows []entity.Setting) ([]byte, error)
 	SecretKind(key string) (entity.SecretKind, bool)
+	RequiredAt(kind entity.ScopeKind) []string
 }
 
 var _ settingsTable = settings.Table{}
@@ -138,7 +139,9 @@ func putSetting(ctx context.Context, d Deps, tx entity.ControlPlaneTx, s entity.
 
 // createSettings writes every row of values at scope, then judges each as a
 // put in key order once the record they belong to is whole in the
-// transaction.
+// transaction. A key a section at the scope requires and the create leaves
+// out is judged too, as its removal, so a section the create sends no key of
+// still refuses the record that omits it.
 //
 // decision: a create is judged as one record, not key by key: RFC 13 §4.2
 // refuses the record that omits a required setting, so one that sends a
@@ -166,6 +169,22 @@ func createSettings(
 		s := entity.Setting{Scope: scope, Key: k, Value: values[k]}
 		if err := checkSetting(ctx, d, tx, k, func() settings.Write {
 			return settings.Put(s)
+		}); err != nil {
+			return err
+		}
+	}
+
+	if d.Settings == nil {
+		return nil
+	}
+
+	for _, k := range d.Settings.RequiredAt(scope.Kind) {
+		if _, sent := values[k]; sent {
+			continue
+		}
+
+		if err := checkSetting(ctx, d, tx, k, func() settings.Write {
+			return settings.Delete(scope, k)
 		}); err != nil {
 			return err
 		}

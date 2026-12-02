@@ -1,0 +1,101 @@
+package datapath
+
+import (
+	"context"
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+)
+
+// heldOffloaded reports the offloaded bit of the first held piece of file f
+// covering offset off, and fails when nothing covers it.
+func heldOffloaded(t *testing.T, c *Core, f core.FileID, off int64) bool {
+	t.Helper()
+	for _, e := range c.Index().FileEntries(f) {
+		if e.Kind != index.EntryHeld {
+			continue
+		}
+		if e.Extent.Off <= off && off < e.Extent.Off+e.Extent.Len {
+			return e.Offloaded
+		}
+	}
+	t.Fatalf("file %v holds nothing at offset %d", f, off)
+	return false
+}
+
+// TestMarkOffloadedAppendsARecordAboveHalf checks that a mark above half the
+// headroom appends the offloaded record that pays for its bits: the tag's
+// record bytes grow by the record, and the bit is set.
+func TestMarkOffloadedAppendsARecordAboveHalf(t *testing.T) {
+	c, _, s, f := atTheLimit(t)
+	v := c.Index().AsOf(f)
+	e := core.Extent{Off: 0, Len: roomAfter(0) + 1}
+
+	before := c.set.ShareBytes(s.Tag)
+	if err := c.MarkOffloaded(context.Background(), s, f, []core.Extent{e}, v, v); err != nil {
+		t.Fatalf("mark: %v", err)
+	}
+	if !heldOffloaded(t, c, f, 0) {
+		t.Fatal("the piece is not marked after MarkOffloaded over its extent")
+	}
+	if after := c.set.ShareBytes(s.Tag); after <= before {
+		t.Fatalf("the tag's record bytes are %d after a mark, want more than %d: the offloaded record is missing", after, before)
+	}
+}
+
+// TestMarkOffloadedBelowHalfSetsTheBitsAndAppendsNoRecord checks the below
+// half rule: the bits are set so the content is evictable at once, and no
+// record pays for them, so a crash loses them — the tag's record bytes do
+// not move.
+func TestMarkOffloadedBelowHalfSetsTheBitsAndAppendsNoRecord(t *testing.T) {
+	c, _, s, f := atTheLimit(t)
+	v := c.Index().AsOf(f)
+	e := core.Extent{Off: 0, Len: roomAfter(0) + 1}
+
+	for !c.headroom.BelowHalf() {
+		draw, err := c.headroom.Admit(capacity.Release)
+		if err != nil || !draw.Append {
+			t.Fatalf("an admission to draw the headroom below half = %+v, %v", draw, err)
+		}
+		c.headroom.Drawn(draw, 0)
+	}
+	before, draws := c.set.ShareBytes(s.Tag), c.headroom.Draws()
+	if err := c.MarkOffloaded(context.Background(), s, f, []core.Extent{e}, v, v); err != nil {
+		t.Fatalf("mark below half the headroom: %v", err)
+	}
+	if !heldOffloaded(t, c, f, 0) {
+		t.Fatal("the piece is not marked below half the headroom, want the bits set in memory")
+	}
+	if after := c.set.ShareBytes(s.Tag); after != before {
+		t.Fatalf("the tag's record bytes are %d below half the headroom, want %d: no offloaded record may be appended", after, before)
+	}
+	if got := c.headroom.Draws(); got != draws {
+		t.Fatalf("headroom_draws = %d after a mark below half, want %d: nothing was appended", got, draws)
+	}
+}
+
+// TestMarkOffloadedAgainOverMarkedContentAppendsNoRecord pins the decision at
+// the marked-nothing rule: a mark over content whose bits are set finds
+// nothing newly set, answers nothing marked and appends no record for it —
+// so a bit a below-half mark set in memory, which never drew a record, is
+// not counted by a mark later however far the headroom has recovered, and
+// the bits stand relieved in memory until a crash loses them, exactly what
+// the below-half rule promises of its own bits.
+func TestMarkOffloadedAgainOverMarkedContentAppendsNoRecord(t *testing.T) {
+	c, _, s, f := atTheLimit(t)
+	v := c.Index().AsOf(f)
+	e := core.Extent{Off: 0, Len: roomAfter(0) + 1}
+
+	if err := c.MarkOffloaded(context.Background(), s, f, []core.Extent{e}, v, v); err != nil {
+		t.Fatalf("the first mark: %v", err)
+	}
+	marked := c.set.ShareBytes(s.Tag)
+	if err := c.MarkOffloaded(context.Background(), s, f, []core.Extent{e}, v, v); err != nil {
+		t.Fatalf("the second mark: %v", err)
+	}
+	if after := c.set.ShareBytes(s.Tag); after != marked {
+		t.Fatalf("the tag's record bytes are %d after a second mark over marked content, want %d: no record may be appended for bits a mark cannot say it set", after, marked)
+	}
+}
