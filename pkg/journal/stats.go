@@ -3,6 +3,7 @@ package journal
 import (
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/datapath"
 )
 
@@ -32,7 +33,8 @@ func (j *Journal) Stats() Stats {
 	// them before any layer served, and the running journal raises nothing
 	// more into them.
 	r := j.opened.reporting
-	s.Recovery = RecoveryStats{CatalogSegments: r.CatalogSegments, ScannedSegments: r.ScannedSegments, Duration: j.opened.took}
+	s.Recovery = RecoveryStats{CatalogSegments: r.CatalogSegments, ScannedSegments: r.ScannedSegments, Duration: j.opened.took,
+		Ranges: r.Ranges, Owed: r.Owed}
 	s.RejectedSegments += r.RejectedSegments
 	s.Counters.TornTails += uint64(r.TornTails)
 	s.Counters.ScanResyncs += uint64(r.ScanResyncs)
@@ -430,7 +432,25 @@ type RecoveryStats struct {
 
 	// Duration is how long the rebuild took.
 	Duration time.Duration
+
+	// Ranges holds the ranges this open counted: each a byte range that
+	// names no record — corruption a seal, a successor, a sync or a mark
+	// proved whole, whose catalog does not verify — counted once: the loss
+	// generation rose for it and its segment is reported damaged. A range a
+	// later open finds again with exactly the same bounds enters no more.
+	Ranges []NamedRange
+
+	// Owed says the metadata reconcile is owed: an unsettled reconcile
+	// record on disk, this open's own or an earlier one's. It stands until
+	// the settling record is durable; the engine runs the reconcile at its
+	// start while it does.
+	Owed bool
 }
+
+// NamedRange is one byte range that names no record, as an open counts it:
+// the segment it lies in and its start and end in it — the bounds a
+// reconciled record names a counted range by.
+type NamedRange = core.NamedRange
 
 // SyncFailure is a failed sync, and when it failed.
 type SyncFailure struct {

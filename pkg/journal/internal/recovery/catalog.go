@@ -285,7 +285,49 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 			sc.Aside = append(sc.Aside, asideRecord{Header: h})
 			sc.keptLast(h)
 		default: // the reconcile kinds, 15 and 16
-			return sc, false, fmt.Errorf("%w: a %s record in segment %d", core.ErrNotImplemented, e.Kind, info.ID)
+			// A reconcile record's facts are headerborne alone, and a
+			// reconciled's are read and verified at its entry's offset as
+			// any fixed-body aside's, the two sources agreeing on a record
+			// whose body rotted. A hold's body failing reads as a corrupt
+			// drop below; a reconciled's failing does the same, so the open
+			// re-counts its range and keeps the reconcile owed, the safe
+			// direction an unread one takes too.
+			if e.Kind == format.KindReconcile {
+				h := headerFromEntry(info.ID, e)
+				sc.Aside = append(sc.Aside, asideRecord{Header: h})
+				sc.keptLast(h)
+				break
+			}
+			h, herr := recordHeaderFor(rd, identity, info.ID, e)
+			if herr != nil {
+				if errors.Is(herr, errEntryMismatch) {
+					return segmentScan{ID: info.ID, Size: size}, false, nil
+				}
+				if confine(h, herr) {
+					continue
+				}
+				if !errors.Is(herr, core.ErrUnknownFormat) && !isContextErr(herr) {
+					// A read no bounded attempt returned, over a record the
+					// verified footer names: held as unread and skipped,
+					// its range counted nowhere until it reads.
+					catalogHold(rd, info.ID, e)
+					continue
+				}
+				return sc, false, herr
+			}
+			vb, verr := asideBody(rd, identity, h)
+			if verr != nil {
+				if errors.Is(verr, errHeldUnread) {
+					continue
+				}
+				if !errors.Is(verr, core.ErrCorrupt) {
+					return sc, false, verr
+				}
+				sc.drop(e, h, verr)
+				continue
+			}
+			sc.Aside = append(sc.Aside, asideRecord{Header: h, Body: vb})
+			sc.keptLast(h)
 		}
 	}
 	return sc, true, nil

@@ -1292,6 +1292,28 @@ func (c *Core) WaitRecordSpares(ctx context.Context, n int) error {
 	return c.pool.WaitRecordSpares(ctx, n)
 }
 
+// NextSeq issues the next sequence number from the journal's own counter:
+// the draw the open's own record takes, so no record the journal later
+// appends is outranked by the open's.
+func (c *Core) NextSeq() (core.Seq, error) { return c.counters.NextSeq() }
+
+// TakeReconcileSpare draws the reconcile spare for the open's own reconcile
+// record (Pool.TakeReconcile), waiting for the pool's settle when both the
+// reconcile class and the headroom are short, so an open on a device with
+// room to make one spare draws it rather than failing: the record draws on
+// no other reserve and is never refused for want of one while a spare can be
+// made. Its error is the pool's own word for why none may be taken.
+func (c *Core) TakeReconcileSpare(ctx context.Context) (core.SegmentID, error) {
+	id, err := c.pool.TakeReconcile()
+	if err == nil || !errors.Is(err, core.ErrNoSpace) {
+		return id, err
+	}
+	if werr := c.pool.WaitSpares(ctx); werr != nil {
+		return 0, werr
+	}
+	return c.pool.TakeReconcile()
+}
+
 // TakeReserve draws one spare of the pool's repack reserve whose id is above
 // floor for the open's own copy (Pool.TakeReserveAbove), waiting for the pool's settle when the class is short — a wait for
 // the reserve class alone, as the open's loss records wait for their own

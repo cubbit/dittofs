@@ -195,6 +195,18 @@ type Reporting struct {
 	// the device, copied out of whatever the tail's proof read whole. The
 	// running journal's syncs count their own beside them.
 	ReappendedBytes int64
+
+	// Ranges holds the ranges this open counted: each a byte range that
+	// names no record, counted once — the loss generation rose for it and
+	// the segment is reported damaged — and owed its reconcile by the
+	// record the open appends for it.
+	Ranges []core.NamedRange
+
+	// Owed says the metadata reconcile is owed by what the run read: an
+	// unsettled reconcile record on disk, this open's or an earlier one's.
+	// It stands until the settling record is durable, whatever later opens
+	// find.
+	Owed bool
 }
 
 // Reporting collects the phases' counting into the figures the opened
@@ -209,6 +221,8 @@ func (st State) Reporting() Reporting {
 		TornTails:        st.Tails.TornTails,
 		ScanResyncs:      st.Rebuilt.ScanResyncs,
 		ReappendedBytes:  st.Proof.ReappendedBytes,
+		Ranges:           st.Tails.Ranges,
+		Owed:             st.Kinds.Owed,
 	}
 }
 
@@ -384,6 +398,22 @@ func Run(ctx context.Context, deps Deps, floor core.Version, expect core.Journal
 		// runs outside this loop would fill it.
 		end(perr)
 		if perr != nil {
+			// decision: a refusal the open makes at recovery carries what it
+			// found — the ranges it counted and whether the reconcile is
+			// owed — because the lost-tail and marked-range refusals count
+			// their loss before they refuse, so the engine that reads the
+			// refused journal counts the range and names the reconcile the
+			// debt stands until the recording side composes. The figures ride
+			// only a genuine refusal of the open: any other error answers
+			// itself, for its answer is the device's or the caller's word,
+			// never the open's own verdict over damage it found.
+			if errors.Is(perr, core.ErrOpenRefused) {
+				return State{}, &core.RefusedOpen{
+					Err:    perr,
+					Ranges: st.Tails.Ranges,
+					Owed:   st.Kinds.Owed,
+				}
+			}
 			return State{}, perr
 		}
 	}

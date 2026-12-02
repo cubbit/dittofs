@@ -611,6 +611,37 @@ func (p *Pool) TakeReserveAbove(floor core.SegmentID) (core.SegmentID, error) {
 	return id, nil
 }
 
+// TakeReconcile draws the reconcile spare — the one spare an open's
+// reconcile record takes — falling back to the headroom's when the class
+// holds none, as the capacity rules give the record its fallback: the
+// headroom borrow is counted in HeadroomShort until the pool has made the
+// spare again, and the record itself is never refused for want of one. A
+// pool that holds neither and cannot make one answers the spare refusal
+// Take does, the caller's to wait on. The take enters the set, the segment
+// the record's early seal then makes of it.
+//
+// decision: the reconcile record draws on no other reserve, taking neither a
+// content spare nor the repack reserve's: a content roll would be left short
+// by damage it did not cause, and the reserve is the emptying's own draw, the
+// same open's copies below — the headroom alone is the fallback the capacity
+// rules name, whose remaking the retirement paths it gates never owe.
+func (p *Pool) TakeReconcile() (core.SegmentID, error) {
+	defer p.Kick()
+
+	id, err := p.Take(Reconcile)
+	if err == nil {
+		return id, nil
+	}
+	id, herr := p.Take(Headroom)
+	if herr == nil {
+		// The headroom borrow: counted like the re-appends' until the
+		// refill makes the headroom spare again.
+		p.borrowed.Add(1)
+		return id, nil
+	}
+	return 0, herr
+}
+
 // Hold reserves n content spares for a reservation — "the spare segments its
 // own bytes roll into, one per cap they can cross plus one, taken from the
 // pool for the reservation" — holding them ahead of need: the spares it holds

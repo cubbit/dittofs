@@ -427,6 +427,22 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			}); err != nil {
 				return err
 			}
+			// The reconcile record, appended and durable before the open
+			// retires a segment or empties one it ended — the emptying below
+			// is the open's first retirement — with the open's counted ranges
+			// raising the loss generation once each and the record keeping
+			// the debt they owe on disk.
+			if err := recovery.AppendReconcile(ctx, &st, recovery.ReconcileAppend{
+				Durability: c.Durability(),
+				Set:        c.Set(),
+				FS:         cfg.Storage,
+				Identity:   ff.Identity,
+				NextSeq:    c.NextSeq,
+				TakeSpare:  c.TakeReconcileSpare,
+				Register:   c.Liveness().Register,
+			}); err != nil {
+				return err
+			}
 			// The emptying: every attached segment the journal's liveness
 			// tracker answers not held retires here, after the loss records
 			// the pass above made durable — the order the emptying gates on,

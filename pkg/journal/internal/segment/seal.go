@@ -226,10 +226,10 @@ func checkSeal(set *Set, id core.SegmentID, marker int64, entries []format.Catal
 		if e.RecordOffset > math.MaxUint32 {
 			return fmt.Errorf("%w: entry %d's record offset %d is above MaxUint32", ErrBadCatalog, i, e.RecordOffset)
 		}
-		// The kinds this journal writes into a catalog, 1 through forget:
-		// the reconcile kinds 15 and 16 are ones it only reads, so the
-		// encoder refuses them and anything above forget.
-		if e.Kind < format.KindWrite || e.Kind > format.KindForget {
+		// Every kind the format defines is a kind a catalog may name: the
+		// journal's own seal writes a footer beside an open's reconcile
+		// record too.
+		if e.Kind < format.KindWrite || e.Kind > format.KindReconcile {
 			return fmt.Errorf("%w: entry %d's kind %d is not one this format encodes", ErrBadCatalog, i, uint8(e.Kind))
 		}
 		if e.Version.Epoch != 0 {
@@ -316,4 +316,95 @@ func sortSealEntries(entries []format.CatalogEntry) {
 	slices.SortFunc(entries, func(a, b format.CatalogEntry) int {
 		return cmp.Compare(a.RecordOffset, b.RecordOffset)
 	})
+}
+
+// WriteSealNoFooter seals segment id with its seal marker alone — no footer,
+// no trailer — and truncates the file past the marker, the shape a segment
+// holds "with its seal marker and no footer" over a range the scan found and
+// the open ran its reconcile into: a catalog written over it would name only
+// the records that verify, and a later open reading it would never find the
+// range again. It is the writer half of the format's footerless seal: the
+// marker made durable after the records, then the truncation, both steps
+// reporting through synced as WriteSeal's do, both failures ending the
+// segment in the ledger exactly as a full seal's do.
+//
+// decision: the truncation runs inside the seal rather than after it — and
+// its sync failure ends the segment where WriteSeal's third step leaves the
+// seal standing with TailErr — because a file left standing at its cap
+// past a marker answers the next open with the very bytes the open cut as
+// debris, and a caller of this seal has no second step of its own to take
+// them away. Overturned by a footerless-seal caller that owns the free tail
+// itself.
+func WriteSealNoFooter(set *Set, ref Ref, identity core.JournalID, id core.SegmentID,
+	marker int64, synced func(core.SegmentID, int64)) error {
+	if synced == nil {
+		panic("segment: WriteSealNoFooter needs the function that reports its syncs")
+	}
+	if err := sealableSegment(set, id); err != nil {
+		return err
+	}
+	if marker < format.SegmentHeaderSize || marker%8 != 0 {
+		return fmt.Errorf("%w: the marker %d is not a record slot", ErrBadCatalog, marker)
+	}
+	if marker > math.MaxUint32 {
+		return fmt.Errorf("%w: the marker %d is above MaxUint32", ErrBadCatalog, marker)
+	}
+
+	// Step 1: the records durable, exactly as a full seal's first step.
+	if err := ref.Sync(); err != nil {
+		set.OweEnd(id)
+		if unerr := set.End(id); unerr != nil {
+			err = errors.Join(err, unerr)
+		}
+		return fmt.Errorf("%w: making the records durable: %w", ErrSegmentEnded, err)
+	}
+	synced(id, marker)
+
+	// Step 2: the marker alone, written then durable, the seal the next
+	// open trusts: the marker's own offset is the file's end once this
+	// step's sync returns, before the truncation below.
+	m := format.AppendSealMarker(nil, identity, format.SealMarker{Segment: id, Offset: marker})
+	if err := writeWhole(ref, m, marker); err != nil {
+		set.OweEnd(id)
+		if unerr := set.End(id); unerr != nil {
+			err = errors.Join(err, unerr)
+		}
+		return fmt.Errorf("%w: writing the seal marker: %w", ErrSegmentEnded, recordsDurable{err})
+	}
+	if err := ref.Sync(); err != nil {
+		set.OweEnd(id)
+		if unerr := set.End(id); unerr != nil {
+			err = errors.Join(err, unerr)
+		}
+		return fmt.Errorf("%w: making the seal marker durable: %w", ErrSegmentEnded, recordsDurable{err})
+	}
+	if err := set.Seal(id, false); err != nil {
+		return fmt.Errorf("%w: %w", ErrLedgerDisagrees, err)
+	}
+
+	// Step 3: the free tail, cut past the marker and made durable: the
+	// file ends with the marker, the shape a footerless seal holds. A
+	// failure here ends the segment — see the marker above — for the
+	// bytes left standing are the debris a second crash would lose an
+	// acknowledged write behind.
+	end := marker + format.SealMarkerSize
+	if err := ref.Truncate(end); err != nil {
+		set.OweEnd(id)
+		if unerr := set.End(id); unerr != nil {
+			return errors.Join(err, unerr)
+		}
+		return err
+	}
+	if err := ref.Sync(); err != nil {
+		set.OweEnd(id)
+		if unerr := set.End(id); unerr != nil {
+			return errors.Join(err, unerr)
+		}
+		return err
+	}
+	synced(id, end)
+	if err := set.Shrink(id, end); err != nil {
+		return fmt.Errorf("%w: %w", ErrLedgerDisagrees, err)
+	}
+	return nil
 }

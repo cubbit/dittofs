@@ -398,3 +398,32 @@ func (e *UnreadableRangesError) Error() string {
 func (e *UnreadableRangesError) Unwrap() error {
 	return ErrUnreadable
 }
+
+// NamedRange is one byte range that names no record, as an open counts it:
+// the segment it lies in and its start and end in it, the bounds a
+// reconciled record names it by and a later open that finds exactly it
+// counts again no more.
+type NamedRange struct {
+	Segment SegmentID
+	Start   int64
+	End     int64
+}
+
+// RefusedOpen is a refusal Open itself makes at recovery, carrying what the
+// refused open found: the ranges it counted — byte ranges that name no
+// record, raised and owed their reconcile on disk or not — and whether the
+// metadata reconcile is owed by what the run read. The Error and Unwrap are
+// the underlying refusal's, so the message and the ErrOpenRefused match
+// stand; the figures are what a caller reads to count and to name the loss
+// the refusal guards while the refusal stands.
+type RefusedOpen struct {
+	Err    error
+	Ranges []NamedRange
+	Owed   bool
+}
+
+// Error carries the underlying refusal's text unchanged.
+func (e *RefusedOpen) Error() string { return e.Err.Error() }
+
+// Unwrap keeps the refusal's sentinel: ErrOpenRefused answers errors.Is.
+func (e *RefusedOpen) Unwrap() error { return e.Err }

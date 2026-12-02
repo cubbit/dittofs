@@ -453,27 +453,7 @@ func TestRunRebuildFailsOnAVerifyingReconcileRecord(t *testing.T) {
 		kind string // what the refusal must name
 		want error  // the sentinel the open's error must wrap
 	}{
-		{"reconcile", func(id core.SegmentID) raw.Record {
-			return rec(15, func(r *raw.Record) {
-				r.Identity = journalID
-				r.Segment = uint64(id)
-				r.FileID = [16]byte{}
-				r.Offset, r.Length = 0, 0
-				r.Version = raw.Version{}
-				r.Tag = 0
-			})
-		}, "reconcile", core.ErrNotImplemented},
-		{"reconciled", func(id core.SegmentID) raw.Record {
-			return rec(16, func(r *raw.Record) {
-				r.Identity = journalID
-				r.Segment = uint64(id)
-				r.FileID = [16]byte{}
-				r.Offset, r.Length = 0, 0
-				r.Version = raw.Version{}
-				r.Tag = 0
-				r.Reconciled = &raw.ReconciledBody{Segment: 1, Start: 1, End: 2}
-			})
-		}, "reconciled", core.ErrNotImplemented},
+		{"kind 17", func(core.SegmentID) raw.Record { return rec(17, nil) }, "segment 4", core.ErrUnknownFormat},
 		{"kind 17", func(core.SegmentID) raw.Record { return rec(17, nil) }, "segment 4", core.ErrUnknownFormat},
 		{"kind 128", func(core.SegmentID) raw.Record { return rec(128, nil) }, "segment 4", core.ErrUnknownFormat},
 		{"epoch 1", func(core.SegmentID) raw.Record {
@@ -1300,4 +1280,67 @@ func TestScanSegmentZeroTailIsSearchedInWindows(t *testing.T) {
 	if n := len(rec.saw()); n > limit {
 		t.Errorf("scanSegment over a %d-byte zero tail made %d reads, want at most %d: one per window, not one per slot", tail, n, limit)
 	}
+}
+
+// TestRunFeedsTheReconcileKinds runs the open over one planted reconcile
+// record and over one planted counted range: the open succeeds over both,
+// the reconcile record keeping the reconcile owed and the counted range
+// entering the state's Ranges for the classing to read back.
+func TestRunFeedsTheReconcileKinds(t *testing.T) {
+	t.Run("a reconcile record keeps the reconcile owed", func(t *testing.T) {
+		r := newRig(t)
+		r.writeFormat()
+		id := core.SegmentID(4)
+		r.plantSeg(id, buildSeg(id, rec(15, func(rr *raw.Record) {
+			rr.Identity = journalID
+			rr.Segment = uint64(id)
+			rr.FileID = [16]byte{}
+			rr.Offset, rr.Length = 0, 0
+			rr.Version = raw.Version{}
+			rr.Tag = 0
+		})))
+
+		st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+		if err != nil {
+			t.Fatalf("Run over a reconcile record: %v", err)
+		}
+		if !st.Kinds.Owed {
+			t.Fatalf("the open owes no reconcile over a reconcile record on disk")
+		}
+		if len(st.Kinds.Ranges) != 0 {
+			t.Fatalf("the reconcile record left %d counted ranges, want none", len(st.Kinds.Ranges))
+		}
+	})
+	t.Run("a counted range the classing does not count again", func(t *testing.T) {
+		// One unreadable-free sealed segment whose refused range a
+		// reconciled record on disk names: planted below the classing's
+		// own finding, so the open counts it again no more.
+		r := newRig(t)
+		r.writeFormat()
+		id := core.SegmentID(4)
+		seg := buildSeg(id, rec(16, func(rr *raw.Record) {
+			rr.Identity = journalID
+			rr.Segment = uint64(id)
+			rr.FileID = [16]byte{}
+			rr.Offset, rr.Length = 0, 0
+			rr.Version = raw.Version{}
+			rr.Tag = 0
+			rr.Reconciled = &raw.ReconciledBody{Segment: uint64(id), Start: 1, End: 2}
+		}))
+		r.plantSeg(id, seg)
+
+		st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+		if err != nil {
+			t.Fatalf("Run over a reconciled record: %v", err)
+		}
+		if st.Kinds.Owed {
+			t.Fatalf("the open owes a reconcile over one counted range and no reconcile record")
+		}
+		if len(st.Kinds.Ranges) != 1 {
+			t.Fatalf("the open collected %d counted ranges, want the one the record names", len(st.Kinds.Ranges))
+		}
+		if got := st.Kinds.Ranges[0]; got != (core.NamedRange{Segment: id, Start: 1, End: 2}) {
+			t.Fatalf("the counted range = %+v, want the one the reconciled record names", got)
+		}
+	})
 }

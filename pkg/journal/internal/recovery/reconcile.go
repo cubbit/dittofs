@@ -1,0 +1,186 @@
+package recovery
+
+import (
+	"context"
+	"fmt"
+	"io"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
+)
+
+// ReconcileAppend is what the open's reconcile append needs beside the state:
+// the pieces the continued journal owns — the durability layer the generation
+// raise reaches, the set the taken spare enters, the storage the record is
+// written through, seeded with the journal identity — and the two draws, of
+// its next sequence number and of the reconcile spare.
+type ReconcileAppend struct {
+	Durability *durability.Durability
+	Set        *segment.Set
+	FS         storage.FS
+	Identity   core.JournalID
+
+	// Register lands the record's liveness with the journal's own tracker,
+	// after the append the open's seed could not carry: no retirement
+	// unlinks the spare while the reconcile it owes stands.
+	Register func(reclaim.Rec)
+
+	// NextSeq draws the record's sequence number from the journal's own
+	// counter, so no record the journal later appends is outranked by it.
+	NextSeq func() (core.Seq, error)
+
+	// TakeSpare draws the reconcile spare: the reconcile class first, a
+	// headroom spare behind it. Its error — a device that holds none and
+	// cannot make one — is the open's, and nothing has been retired.
+	TakeSpare func(ctx context.Context) (core.SegmentID, error)
+}
+
+// AppendReconcile lands the reconcile record an open that counted ranges that
+// name no record owes: appended and made durable inside the spare kept for
+// it, before the open retires a segment or empties one it ended — the order
+// the retirements gate on, for the evidence of a range does not outlive them
+// and only the record keeps the debt a later open reads. It runs once the
+// journal the recovery continued into exists, inside its before-retire steps
+// beside the open's loss records: the emptying below it is the first thing
+// that retires.
+//
+// The one-append rule: the record is appended only where no unsettled one is
+// on disk — one no settling reconciled record naming no range, with a higher
+// sequence number, follows, exactly the state the kinds pass folds into Owed —
+// so repeated opens, every retry of a journal whose engine has not run the
+// reconcile and every reopen after a crash before the settle, owe the same
+// debt one record each. An open that counted nothing keeps the debt it read
+// the same way: the record stands until the settle whatever later opens find.
+//
+// The spare is taken into the set, written with the record's bytes and sealed
+// at once: the marker alone, no footer, the early seal that returns all but
+// the record to the filesystem. The seal's first step makes the record durable
+// before its marker is written, so a write or a sync that fails fails the
+// open, which has retired nothing — the emptying below is the open's first
+// retirement, and it never runs over the failure.
+//
+// The generation is raised first, once per range this open counted, before
+// anything is appended: a caller reading a generation below the raise could
+// stage a write a counted range had superseded.
+func AppendReconcile(ctx context.Context, st *State, ra ReconcileAppend) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The raise precedes every write, and the count is the open's uncounted
+	// ranges alone: a range a reconciled record on disk names was counted
+	// by the open that raised for it then.
+	ra.Durability.RaiseCounted(len(st.Tails.Ranges))
+
+	// The one-append rule: an unsettled reconcile record on disk keeps the
+	// debt this open's own ranges stand in, and a second record would spend
+	// a spare every retry would spend again. An open that counted nothing
+	// owes no record of its own either way.
+	if st.Kinds.Owed || len(st.Tails.Ranges) == 0 {
+		return nil
+	}
+	if ra.NextSeq == nil || ra.TakeSpare == nil {
+		return fmt.Errorf("recovery: the reconcile append needs the journal's sequence draw and spare take")
+	}
+	if ra.Set == nil || ra.FS == nil {
+		return fmt.Errorf("recovery: the reconcile append needs the continued journal's set and storage")
+	}
+	seq, err := ra.NextSeq()
+	if err != nil {
+		return err
+	}
+	id, err := ra.TakeSpare(ctx)
+	if err != nil {
+		return err
+	}
+
+	// The row the taken spare needs: AdoptSpare answers the cap a spare is
+	// accounted at, and the take moves it to the active row the seal writer
+	// holds — a spare drawn from the pool entered the ledger at its own
+	// take, so a disagreement here is the double-take no rule allows.
+	if err := ra.Set.AdoptSpare(id); err != nil {
+		return err
+	}
+	if err := ra.Set.Take(id); err != nil {
+		return err
+	}
+
+	// The record: the journal's own debt, naming no file, no share and no
+	// extent, in a segment whose header names no stream and no predecessor,
+	// for its records are never a stream's own.
+	h := format.RecordHeader{
+		Kind:    format.KindReconcile,
+		Segment: id,
+		Offset:  format.SegmentHeaderSize,
+		Seq:     seq,
+	}
+	body := format.RecordBody{}
+	buf := format.AppendSegmentHeader(nil, format.SegmentHeader{Identity: ra.Identity, ID: id, Stream: format.NoStream})
+	buf = format.AppendRecord(buf, ra.Identity, h, body)
+
+	if err := writeReconcileFile(ra.FS, id, buf); err != nil {
+		return err
+	}
+
+	// The footerless early seal: the marker writes over nothing — the file
+	// holds the header and the record alone — and the truncation past it
+	// takes back the free tail the spare's cap allocated. A failure at any
+	// step ends the row in the set — a failed segment, never sealed — and
+	// nothing durable is claimed for the record the failure lost; the open
+	// fails having retired nothing.
+	cache := segment.NewDescriptors(ra.FS, format.SegmentName, core.NewDescriptorBudget(1))
+	ref, aerr := cache.Acquire(id)
+	if aerr != nil {
+		_ = cache.Shutdown()
+		return aerr
+	}
+	marker := format.SegmentHeaderSize + h.Size()
+	serr := segment.WriteSealNoFooter(ra.Set, ref, ra.Identity, id, marker, func(core.SegmentID, int64) {})
+	ref.Release()
+	if sherr := cache.Shutdown(); serr == nil {
+		serr = sherr
+	}
+	if serr != nil {
+		return serr
+	}
+
+	// The record's liveness: registered against its segment, so no
+	// retirement unlinks the spare while the reconcile it owes stands; the
+	// settle is a later step's, and the record rides here until then.
+	if ra.Register != nil {
+		ra.Register(reclaim.Rec{
+			Kind: format.KindReconcile,
+			Seg:  id,
+			Pair: index.Numbers{Seq: seq},
+			Seq:  seq,
+			Loc:  segment.Location{Segment: id, Off: format.SegmentHeaderSize, Len: h.Size()},
+		})
+	}
+	return nil
+}
+
+// writeReconcileFile writes the spare id's whole beginning — its header and
+// the record — and makes it durable: the write the seal's first sync then
+// proves, kept its own step so a failure answers the write's error and the
+// seal writer answers the sync's.
+func writeReconcileFile(fs storage.FS, id core.SegmentID, buf []byte) error {
+	f, err := fs.Open(format.SegmentName(id))
+	if err != nil {
+		return err
+	}
+	n, werr := f.WriteAt(buf, 0)
+	if werr == nil && n != len(buf) {
+		werr = io.ErrShortWrite
+	}
+	if werr == nil {
+		werr = f.Sync()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	return werr
+}

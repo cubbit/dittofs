@@ -1,6 +1,7 @@
 package recovery
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -168,7 +169,7 @@ func TestANamedZeroHeaderPredecessorIsScanned(t *testing.T) {
 			r.writeFormat()
 			r.plantSeg(1, row.seg)
 			r.plantSeg(2, namingSeg(2, 1))
-			wantRefused(t, r, 1, 0, int64(len(row.seg)))
+			wantCounted(t, r, 1, 0, int64(len(row.seg)))
 		})
 	}
 	t.Run("a whole sealed life behind the zeroed slot", func(t *testing.T) {
@@ -196,7 +197,7 @@ func TestANamedPredecessorCutBelowTheFirstRecordSlotRefuses(t *testing.T) {
 			r.writeFormat()
 			r.plantSeg(1, slices.Clone(full[:size]))
 			r.plantSeg(2, namingSeg(2, 1))
-			wantRefused(t, r, 1, 0, int64(size))
+			wantCounted(t, r, 1, 0, int64(size))
 		})
 	}
 	// A long named file no record survives in has the whole file as its
@@ -207,7 +208,7 @@ func TestANamedPredecessorCutBelowTheFirstRecordSlotRefuses(t *testing.T) {
 		r.writeFormat()
 		r.plantSeg(1, make([]byte, 4096))
 		r.plantSeg(2, namingSeg(2, 1))
-		wantRefused(t, r, 1, 0, 4096)
+		wantCounted(t, r, 1, 0, 4096)
 	})
 }
 
@@ -261,8 +262,11 @@ func TestAnUnverifiedHeaderIsDamagedFromTheFirstRecordSlotOn(t *testing.T) {
 }
 
 // A verifying record may name a synced-through past the file's end. It proves
-// every byte the file holds, so a record cut short in it is refused as
-// corruption, never cut as a torn tail at, or past, the file's size.
+// every byte the file holds, so a record cut short in it is corruption, never
+// a torn tail: the cut record's own header verifies and names it, so it is a
+// corrupt drop with a loss record and the bytes it covers are not a range
+// that names no record — the whole refused run lies inside a record the scan
+// can still name, which counts nothing.
 func TestASyncedThroughPastTheFileEndCoversAnyCutRecord(t *testing.T) {
 	endA := endAfter(tailRec(200, 0x4100))
 	full := buildSeg(1, syncedRec(200, 0x4100, endA+1000), tailRec(201, 0x8100))
@@ -270,5 +274,16 @@ func TestASyncedThroughPastTheFileEndCoversAnyCutRecord(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
 	r.plantSeg(1, cut)
-	wantRefused(t, r, 1, endA, int64(len(cut)))
+	before := r.snapshot()
+	st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run over a synced-through the file does not hold: %v", err)
+	}
+	if len(st.Tails.Ranges) != 0 {
+		t.Errorf("the open counted %+v, want no range: the cut record's header names it", st.Tails.Ranges)
+	}
+	if len(st.Tails.Corrupt) != 1 || st.Tails.Corrupt[0].Drop.Header.Offset != endA || !st.Tails.Corrupt[0].Drop.Synced {
+		t.Errorf("Corrupt = %+v, want the one synced drop of the cut record at %d", st.Tails.Corrupt, endA)
+	}
+	assertOnlySpareUnlinks(t, before, r)
 }

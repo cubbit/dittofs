@@ -110,11 +110,15 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 			// the lost-tail refusal.
 			cut = max(cut, min(m.Through, sc.Size))
 		}
-		// The catalog is asked of the bytes as they stand, before anything
-		// is written: the walk answers from the same file the phase is
-		// about to truncate.
+		noFooter := rangeIn(st.Tails.Ranges, fate.ID)
 		entries, marker := []format.CatalogEntry(nil), cut
-		if fate.Kind == fateTornTail {
+		if noFooter {
+			// The footerless marker takes the start of the range the cut
+			// would cross: with no entries, the marker must land where a
+			// record slot begins — the range's own start — rather than
+			// inside the run it names.
+			marker = firstRangeBelow(st.Tails.Ranges, fate.ID, cut)
+		} else if fate.Kind == fateTornTail {
 			var aerr error
 			entries, marker, aerr = sealAnswers(rd, expect, fate.ID, sc, cut)
 			if aerr != nil {
@@ -127,6 +131,34 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 		ref, aerr := cache.Acquire(fate.ID)
 		if aerr != nil {
 			return aerr
+		}
+		if noFooter {
+			// The counted segment seals with its marker alone: a footer over
+			// the range would name only the records that verify there, and
+			// a later open reading it would never find the range again.
+			serr := segment.WriteSealNoFooter(set, ref, expect, fate.ID, marker,
+				func(core.SegmentID, int64) {})
+			ref.Release()
+			switch {
+			case serr == nil:
+				st.Tails.TornTails++
+				continue
+			case isContextErr(serr):
+				return serr
+			case errors.Is(serr, segment.ErrSegmentEnded):
+				// The writer already ended the row: the failure of its own
+				// write or sync, as the full seal's below.
+				setErr := serr
+				if unerr := set.End(fate.ID); unerr != nil {
+					setErr = errors.Join(setErr, unerr)
+				}
+				if isContextErr(setErr) {
+					return setErr
+				}
+			default:
+				return serr
+			}
+			continue
 		}
 		cutErr := ref.Truncate(marker)
 		if cutErr == nil {
@@ -523,4 +555,32 @@ func planOpenLosses(st State, named, unsynced func(seq core.Seq, ext core.Extent
 		plan = append(plan, l)
 	}
 	return plan, past
+}
+
+// rangeIn answers whether the open counted any range of segment id.
+func rangeIn(ranges []core.NamedRange, id core.SegmentID) bool {
+	return slices.ContainsFunc(ranges, func(r core.NamedRange) bool { return r.Segment == id })
+}
+
+// rangeOf answers whether the answer holds any counted range of segment id.
+func rangeOf(ranges []core.NamedRange, id core.SegmentID) bool {
+	return slices.ContainsFunc(ranges, func(r core.NamedRange) bool { return r.Segment == id })
+}
+
+// firstRangeBelow answers the highest boundary at or below off that a
+// counted range of segment id starts at or covers: the marker of a
+// footerless seal takes the start of the range the cut would otherwise
+// cross, for a footerless seal has no entry to hold the tiling the full
+// seal's marker needs. A range fully past the cut answers the cut itself.
+func firstRangeBelow(ranges []core.NamedRange, id core.SegmentID, off int64) int64 {
+	// The widest range boundary at or below the cut.
+	for _, r := range ranges {
+		if r.Segment != id {
+			continue
+		}
+		if r.Start > 0 && r.Start < off {
+			return r.Start
+		}
+	}
+	return off
 }
