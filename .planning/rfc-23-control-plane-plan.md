@@ -652,7 +652,7 @@ decision.
 - **Applied by** epic 1. Who turns each back on:
   - epic 8 rebuilds the setup that drives v1's `dfsctl` and configuration (`test/harness/env.sh`'s
     `stack_dev_user`, `test/posix/setup-posix.sh`, the SMB-conformance bootstrap, `test/scenarios`)
-    on the new CLI, and removes the entries of `pjdfstest`, `fio-verify` and `bench-smoke`;
+    on the new CLI, and removes the entries of `pjdfstest` and `bench-smoke`, and in v1.1 `fio-verify`'s;
     `setup-posix.sh` is gone, as `pjdfstest` starts through epic 7's fixture, and the
     SMB-conformance bootstrap is RFC 22's; `clients`, whose Linux cell mounts over SMB, goes
     with SMB to RFC 22's plan's epic 15, a row of §6.1;

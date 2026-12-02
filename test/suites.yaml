@@ -520,18 +520,20 @@ suites:
           - pkg/node/**
           - test/e2e/framework/**             # the mount and fixture code the option runs on
 
-  # Conformance runs the production profile, badger-s3, only.
   pjdfstest:
     format: tap
     cmd: prove -v {test}
     dir: "{mount}"
     tests: "{tools}/pjdfstest/tests/*/*.t"
-    matrix: { profile: [badger-s3], nfs: ["3", "4", "4.1"] }
+    # decision: badger is here though conformance runs the production profile, badger-s3, alone:
+    # the server dt starts serves no S3 profile yet, so badger is the one profile a cell can run
+    # on. Drop badger once a badger-s3 cell runs.
+    matrix: { profile: [badger, badger-s3], nfs: ["3", "4", "4.1"] }
     fixture:
       profile: "{profile}"
       nfs: { version: "{nfs}", options: "noac,sync,lookupcache=none" }
       squash: none                      # root keeps its privileges, as pjdfstest needs
-      users: [65532, 65533, 65534]
+      users: [65532, 65533]             # the suite's third caller, 65534, is the server's anonymous, which holds no record
       delegations: false
     known: test/posix/known.yaml
     tier: pr
