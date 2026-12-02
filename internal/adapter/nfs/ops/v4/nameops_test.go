@@ -450,3 +450,35 @@ func TestCreateAttrsAreTheSetattrTranslation(t *testing.T) {
 		}
 	}
 }
+
+// A size in CREATE's createattrs is neither applied nor answered as set,
+// whatever its value: a directory made with a mode and a size of 10 holds the
+// mode, its size is not 10, and the attrset names the mode alone; a symbolic
+// link made with a size past the largest file is made, never refused
+// NFS4ERR_FBIG, which is none of CREATE's errors, and the attrset is empty
+// (RFC 8881 sections 18.4.3 and 15.2, RFC 7530 section 13.2).
+func TestCreateLeavesASizeUnset(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	dir := newDir(t, rn, "d")
+	for _, c := range []struct {
+		name    string
+		typ     uint32
+		arm     []byte
+		attrs   []byte
+		attrset []uint32
+		mode    uint32
+	}{
+		{"sized", typeDir, nil, fattrVals(append(u64(10), words(0o750)...), bitSize, bitMode), mask(bitMode), 0o750},
+		{"huge", typeLnk, opaque([]byte("t")), fattrVals(u64(1<<64-1), bitSize), nil, 0o777},
+	} {
+		got, _ := named(t, rn, rn.Mem.Admin(), 1, dir, nil, codeCreate, createOf(c.typ, c.arm, c.name, c.attrs), dueCreate)
+		want := append(words(uint32(len(c.attrset))), words(c.attrset...)...)
+		if statusOf(got) != statusOK || len(got) != headLen+cinfoLen+len(want) || !bytes.HasSuffix(got, want) {
+			t.Errorf("CREATE of %s with a size answered %x, want NFS4_OK and attrset %x", c.name, got, want)
+		}
+		_, f, err := rn.Mem.Lookup(t.Context(), rn.Mem.Admin(), dir, []byte(c.name))
+		if err != nil || f.Size == 10 || f.Mode&0o7777 != c.mode {
+			t.Errorf("%s holds size %d, mode %o, %v; want no size of 10 and mode %o", c.name, f.Size, f.Mode, err, c.mode)
+		}
+	}
+}

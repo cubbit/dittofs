@@ -145,7 +145,6 @@ ErrUnknownPrincipal CREATE                                                     1
 expired             CREATE,LINK,REMOVE,RENAME,READLINK                         13     13     13
 attr-not-supp       CREATE                                                     10032  10032  10032
 not-settable        CREATE                                                     22     22     22
-fbig                CREATE                                                     27     27     27
 bad-type            CREATE                                                     10007  10007  10007
 not-symlink         READLINK                                                   22     10083  10083
 ErrGrace            REMOVE,RENAME                                              10013  10013  10013
