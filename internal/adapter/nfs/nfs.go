@@ -66,7 +66,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	if err := s.vfs.NoticeCallbacks(ctx, s.notices); err != nil {
 		// A Start that fails leaves nothing serving.
-		return errors.Join(err, s.Server.Stop(ctx))
+		return errors.Join(err, s.Stop(ctx))
 	}
 	return nil
 }
