@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Tests for the night's own code, run with: python3 -m unittest bench.ditto.score_test
+
+Four things this file pins, none of them starting a server or needing root:
+
+- A night whose guard trims one bigwrite point on both targets suspends exactly the
+  changed area's, the figure's and the aggregate's weekly comparisons — asserted as a
+  whole set, so an implementation that over-suspends elsewhere fails the same test —
+  and every other entity keeps comparing and stays out of the uncompared list.
+- An unreadable summary night and a band file that is not the scoring's own shape are
+  skipped and the scoring proceeds; a regression to crashing on either fails here.
+- The loopback_only parser, through the real function with a stubbed ss, covering every
+  address form ss prints wide enough to refuse and the loopback and silent forms that
+  pass, plus a present-but-erroring ss refusing closed the way the round-6 fix promised.
+- The mountd assertion, through the real mountd_loopback against a live process that
+  really runs under the name rpc.mountd (its /proc command line is its own), so the
+  pid-name check is exercised for real; wide sockets refuse, socketless passes, and a
+  pid that names something else is refused without killing anything.
+
+The fixtures are synthetic nights written out to a real directory and scored by the
+real score.py in a subprocess; the summary's extra carries the assertions. The stub ss
+prints the column forms ss itself prints; the users fields are shaped for the test and
+say so at their use.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BIG = ["30g-t1", "30g-t2", "30g-t4", "100g-t1", "90g-t4"]
+MATRIX = ["seq-read-1m-t8", "seq-write-1m-t8", "rand-read-4k-t1", "rand-write-4k-t1",
+          "rand-read-4k-t8", "rand-write-4k-t8"]
+MAILBOX_SCENARIOS = ["01-logon-outlook-start-u2", "02-mail-flow-u2", "03-folder-resort-u1",
+                     "04-search-reindex-u2", "05-ost-full-sync-u2", "06-logoff-compaction-u2"]
+
+
+def fio(bw_bytes):
+    return {"jobs": [{"jobname": "x", "read": {"bw_bytes": bw_bytes}, "write": {"bw_bytes": bw_bytes}}]}
+
+
+def write_night(work, date, trim_90g=False):
+    """One complete synthetic night; trim_90g guard-skips 90g-t4 on both NFS targets."""
+    night = os.path.join(work, date)
+    os.makedirs(night, exist_ok=True)
+    for name, content in [("started", "1790000000"), ("commit", "e" * 40), ("harness", "c" * 8)]:
+        with open(os.path.join(night, name), "w") as f:
+            f.write(content)
+    rows = []
+    for t in ["dittofs", "samba", "dittofs-nfs", "knfsd"]:
+        for s in ["start", "matrix", "mailbox", "files", "bigwrite"]:
+            if t in ("dittofs-nfs", "knfsd") and s == "mailbox":
+                continue
+            if t in ("dittofs", "samba") and s == "bigwrite":
+                continue
+            rows.append(f"{s}\t{t}\t1\tok\t1")
+    with open(os.path.join(night, "steps.tsv"), "w") as f:
+        f.write("step\ttarget\trepeat\tstatus\tseconds\nbuild\t-\t-\tok\t1\n" + "\n".join(rows) + "\n")
+    for t in ["dittofs", "samba", "dittofs-nfs", "knfsd"]:
+        b = os.path.join(night, "r1", t)
+        os.makedirs(os.path.join(b, "matrix"), exist_ok=True)
+        for nm in MATRIX:
+            with open(os.path.join(b, "matrix", nm + ".json"), "w") as f:
+                json.dump(fio(50 * 2**20), f)
+        os.makedirs(os.path.join(b, "files"), exist_ok=True)
+        for s in ["4k", "64k", "1792k"]:
+            for k in ["create", "read"]:
+                with open(os.path.join(b, "files", f"files-{s}-{k}.json"), "w") as f:
+                    json.dump(fio(6 * 2**20), f)
+        if t in ("dittofs", "samba"):
+            os.makedirs(os.path.join(b, "mailbox"), exist_ok=True)
+            with open(os.path.join(b, "mailbox", "wall.tsv"), "w") as f:
+                f.write("mailbox-logon-outlook-start-u2\t9.5\n"
+                        "mailbox-folder-resort-u1\t9.5\n"
+                        "mailbox-logoff-compaction-u2\t9.5\n")
+            for sc in MAILBOX_SCENARIOS:
+                with open(os.path.join(b, "mailbox", f"{sc}-20260101-010101.json"), "w") as f:
+                    json.dump({"jobs": [{"jobname": "ost-read", "read": {"bw_bytes": 10 * 2**20,
+                                         "lat_ns": {"bins": {"8000": 500000}}}, "write": {"bw_bytes": 0}}]}, f)
+        else:
+            os.makedirs(os.path.join(b, "bigwrite"), exist_ok=True)
+            for p in BIG:
+                if trim_90g and p == "90g-t4":
+                    with open(os.path.join(b, "bigwrite", "skipped.tsv"), "a") as f:
+                        f.write(f"bigwrite-{p}\tskipped: over 85% of the disk\n")
+                    continue
+                with open(os.path.join(b, "bigwrite", f"bigwrite-{p}.json"), "w") as f:
+                    json.dump(fio(700 * 2**20), f)
+    return night
+
+
+def score(night, env=None):
+    """Run the real score.py over a night directory with a controlled environment, asserting
+    the run itself succeeds. The night's own mode variables never leak in from the caller:
+    a SMOKE or CALIBRATION in the shell running the tests must not decide what they score."""
+    environ = {k: v for k, v in os.environ.items()
+               if k not in ("SMOKE", "CALIBRATION", "SCENARIO_HOST", "STOP_AFTER", "STOP_AT")}
+    environ.update(env or {})
+    r = subprocess.run([sys.executable, os.path.join(HERE, "score.py"), night, "."],
+                       capture_output=True, text=True, env=environ)
+    assert r.returncode == 0, r.stderr
+    return r.stdout, json.load(open(os.path.join(night, "summary.json")))["results"]["extra"]
+
+
+def extract_function(name):
+    """One function out of night.sh, source worth running with a stub on PATH."""
+    src = open(os.path.join(HERE, "night.sh")).read()
+    start = src.index(name + "() {")
+    return src[start:src.index("\n}\n", start) + 3]
+
+
+STUB_PRELUDE = "log(){ echo \"log: $*\"; }\n"
+
+
+class ScoreComparisonSuspension(unittest.TestCase):
+    """Exactly which entities a trimmed bigwrite point suspends, from a like-for-like night."""
+
+    def test_trimmed_point_suspends_exactly_the_changed_area_figure_and_aggregate(self):
+        work = tempfile.mkdtemp()
+        try:
+            with self.subTest(step="calibration week"):
+                out, extra = score(write_night(work, "2026-11-10"), {"CALIBRATION": "yes"})
+                self.assertIsNotNone(extra["score"])
+            out, extra = score(write_night(work, "2026-11-24", trim_90g=True))
+            # The classifying three, exactly: the whole night's uncompared list is asserted,
+            # so an implementation that suspends more entities fails here, and unbanded is
+            # empty, so the calendar's entities all carry bands.
+            self.assertEqual(sorted(extra["uncompared"]),
+                             sorted(["nfs:large sequential writes", "nfs:score", "score"]))
+            self.assertEqual(extra["unbanded"], [])
+            self.assertIn("Skipped by the disk guard: bigwrite-90g-t4: dropped from the figure", out)
+            # The figures still score what each comparison measured.
+            self.assertIsNotNone(extra["figures"]["smb"]["score"])
+            self.assertIsNotNone(extra["figures"]["nfs"]["score"])
+        finally:
+            shutil.rmtree(work)
+
+    def test_unreadable_history_and_band_files_are_skipped_not_fatal(self):
+        work = tempfile.mkdtemp()
+        try:
+            score(write_night(work, "2026-11-10"))
+            with open(os.path.join(work, "2026-11-10", "summary.json"), "w") as f:
+                f.write("{ truncated")
+            with open(os.path.join(work, "band.json"), "w") as f:
+                json.dump("not a scoring's own file", f)
+            out, extra = score(write_night(work, "2026-11-11"))
+            self.assertIn("No noise band yet", out)
+            self.assertIsNotNone(extra["score"])
+        finally:
+            shutil.rmtree(work)
+
+    def test_a_step_that_failed_all_week_is_not_incomparable_point_sets(self):
+        """A week of incomplete nights with tonight's point sets must suspend the groups
+        for the honest reason: the summary distinguishes no-comparable-value from
+        differing compositions, and this fixture is the first case."""
+        work = tempfile.mkdtemp()
+        try:
+            # Calibrated outside the week and one clean night after it, so the saved band
+            # outlives the window that built it — the merge's own property.
+            score(write_night(work, "2026-11-10"), {"CALIBRATION": "yes"})
+            score(write_night(work, "2026-11-11"))
+            for d in ["2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19",
+                      "2026-11-20", "2026-11-21", "2026-11-22"]:
+                night = write_night(work, d)
+                # The NFS comparison incomplete, its point sets untouched: the results stay
+                # on disk and the step's status alone makes the figure None, which is the
+                # week the wording has to name as a missing value, not a changed set.
+                with open(os.path.join(night, "steps.tsv")) as f:
+                    rows = f.read().replace("files\tknfsd\t1\tok", "files\tknfsd\t1\tfail")
+                with open(os.path.join(night, "steps.tsv"), "w") as f:
+                    f.write(rows)
+                score(night)
+            out, extra = score(write_night(work, "2026-11-23"))
+            self.assertIn("No value for", out)
+            self.assertNotIn("Different point sets", out)
+            self.assertIsNotNone(extra["figures"]["nfs"]["score"])
+            self.assertTrue(all(reason == "no value" for reason in extra["uncompared_reasons"].values()))
+            self.assertIn("nfs:score", extra["uncompared"])
+        finally:
+            shutil.rmtree(work)
+
+
+class LoopbackRowParsing(unittest.TestCase):
+    """The address forms ss prints, through the real loopback_only with a stub ss on PATH.
+    The users fields are shaped for the test: kernel nfsd sockets carry none."""
+
+    CASES = [
+        (["tcp LISTEN 0 4096 127.0.0.1:2049 0.0.0.0:*"], False),
+        (["tcp LISTEN 0 4096 [::1]:2049 [::]:*"], False),
+        ([], False),  # nothing listens: the port is unreachable, which passes
+        (["tcp LISTEN 0 4096 0.0.0.0:111 0.0.0.0:*"], True),
+        (["tcp LISTEN 0 4096 [::]:111 [::]:*"], True),
+        (["tcp LISTEN 0 4096 *:2049 *:*"], True),
+        (["tcp LISTEN 0 4096 192.168.4.22:2049 0.0.0.0:*"], True),
+        (["tcp LISTEN 0 4096 [::ffff:127.0.0.1]:2049 [::]:*"], True),
+        (["udp UNCONN 0 0 127.0.0.1:2049 0.0.0.0:*"], False),
+        (["udp UNCONN 0 0 0.0.0.0:33615 0.0.0.0:*"], True),
+    ]
+
+    def run_loopback_only(self, rows):
+        work = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(work, "ss"), "w") as f:
+                f.write("#!/bin/sh\n")
+                for row in rows:
+                    f.write(f"echo '{row}'\n")
+                f.write("exit 0\n")
+            os.chmod(os.path.join(work, "ss"), 0o755)
+            r = subprocess.run(["bash", "-c", STUB_PRELUDE + extract_function("loopback_only")
+                                + "\nloopback_only 2049"], capture_output=True, text=True,
+                               env={**os.environ, "PATH": work + ":" + os.environ["PATH"]})
+            return r
+        finally:
+            shutil.rmtree(work)
+
+    def test_loopback_only_addresses(self):
+        for rows, refuse in self.CASES:
+            with self.subTest(rows=rows):
+                r = self.run_loopback_only(rows)
+                self.assertEqual(r.returncode != 0, refuse, (rows, r.returncode, r.stdout, r.stderr))
+                if refuse:
+                    self.assertIn("wider than loopback", r.stdout)
+
+    def test_loopback_only_fails_closed_when_ss_errors(self):
+        """ss present, ss erroring: the check that did not run is a refusal, not a pass."""
+        work = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(work, "ss"), "w") as f:
+                f.write("#!/bin/sh\necho 'ss: inet_diag: undiagnosed' >&2\nexit 1\n")
+            os.chmod(os.path.join(work, "ss"), 0o755)
+            r = subprocess.run(["bash", "-c", STUB_PRELUDE + extract_function("loopback_only")
+                                + "\nloopback_only 2049"], capture_output=True, text=True,
+                               env={**os.environ, "PATH": work + ":" + os.environ["PATH"]})
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("ss failed for port 2049", r.stdout)
+        finally:
+            shutil.rmtree(work)
+
+
+class MountdLoopback(unittest.TestCase):
+    """The mountd assertion, through the real mountd_loopback against a live process whose
+    /proc command line really is rpc.mountd."""
+
+    def score_result(self, work, pid, rows):
+        with open(os.path.join(work, "knfsd-mountd.pid"), "w") as f:
+            f.write(str(pid))
+        with open(os.path.join(work, "ss"), "w") as f:
+            f.write("#!/bin/sh\n")
+            for row in rows:
+                f.write(f"echo '{row}'\n")
+            f.write("exit 0\n")
+        os.chmod(os.path.join(work, "ss"), 0o755)
+        return subprocess.run(
+            ["bash", "-c", STUB_PRELUDE + f'WORK="{work}"' + "\n" + extract_function("mountd_loopback")
+             + "\nmountd_loopback"], capture_output=True, text=True,
+            env={**os.environ, "PATH": work + ":" + os.environ["PATH"]})
+
+    def test_live_named_process(self):
+        """A live process named rpc.mountd: its loopback sockets pass, socketless passes,
+        wide sockets refuse, and a pid that names something else is refused alive."""
+        work = tempfile.mkdtemp()
+        try:
+            ours = subprocess.Popen(["bash", "-c", 'exec -a rpc.mountd sleep 30'])
+            other = subprocess.Popen(["bash", "-c", 'exec -a innocent sleep 30'])
+            try:
+                loopback = [f"tcp LISTEN 0 4096 127.0.0.1:33761 0.0.0.0:* "
+                            f'users:(("rpc.mountd",pid={ours.pid},fd=7))']
+                r = self.score_result(work, ours.pid, loopback)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+                r = self.score_result(work, ours.pid, [])
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+                wide = [f"udp UNCONN 0 0 0.0.0.0:33615 0.0.0.0:* "
+                        f'users:(("rpc.mountd",pid={ours.pid},fd=4))']
+                r = self.score_result(work, ours.pid, wide)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("wider than loopback", r.stdout)
+
+                r = self.score_result(work, other.pid, [])
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("no mountd of ours", r.stdout)
+                self.assertIsNone(other.poll(), "the foreign pid must be refused, not killed")
+            finally:
+                for p in (ours, other):
+                    p.kill()
+                    p.wait()
+        finally:
+            shutil.rmtree(work)
+
+
+if __name__ == "__main__":
+    unittest.main()

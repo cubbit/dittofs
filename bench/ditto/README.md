@@ -1,29 +1,60 @@
 # Nightly performance run on a dedicated host
 
-`night.sh` measures DittoFS, built from `develop`, against Samba every night on one quiet Linux
-host, and boils the result down to one figure: the geometric mean of DittoFS's performance over
-Samba's, point by point.
+`night.sh` measures DittoFS, built from `develop`, twice a night on one quiet Linux host: over
+SMB against Samba, and over NFS against the kernel's NFS server (`knfsd`). Each comparison
+boils down to one figure — the geometric mean of DittoFS's performance over the baseline's,
+point by point — and the night's headline is the geometric mean of the two figures.
 
 ## What runs
 
-Both targets serve one share over SMB on loopback. The kernel client mounts each with the same
-options: SMB 3.1.1, `cache=none`, signing on, encryption and compression off. The two targets run
-one after the other, never together, each after an `fstrim` of the data's file system, and they
-take turns going first: one order on odd repeats, the other on even ones, swapped from one date to
-the next.
+Each target serves one share on loopback, mounted by the kernel client with one fixed option set
+per protocol. The four targets run one after the other, never two together, each after an
+`fstrim` of the data's file system (a smoke run, or one within minutes of its deadline,
+skips it). Each comparison's two targets take turns going first — one
+order on odd days and its reversal on even ones — and on a calibration night they swap again on
+every repeat; which comparison runs first (SMB or NFS) swaps from one date to the next. On an
+even day the first repeat is `dittofs, samba, dittofs-nfs, knfsd` (the second, on a calibration
+night, `samba, dittofs, knfsd, dittofs-nfs`), and an odd day starts from the reversal.
 
-- **DittoFS**: a Badger metadata store and the local journal. The block store is S3, since a share
-  needs one, at an endpoint nothing answers: the server starts with it unhealthy, the sync to it
-  stays paused and every write stays in the journal. So the night measures the frontend only.
-- **Samba**: its own `smbd`, from `smb.conf` here, started for the run on its own port.
+- **SMB, DittoFS vs Samba**: SMB 3.1.1, `cache=none`, signing on, encryption and compression
+  off. DittoFS is the same server as the NFS side's (a Badger metadata store and the local
+  journal); Samba is its own `smbd`, from `smb.conf` here.
+- **NFS, DittoFS vs knfsd**: NFS 4.1, `sec=sys`, 1 MiB read and write sizes, no `suid` or device
+  files, DittoFS's adapter bound to loopback on its own port and the kernel server on its
+  standard 2049. `knfsd` exports a directory on the same data file system, so both targets hit
+  the same disk. Both sides take the root NFS mount as root — `knfsd` through `no_root_squash`
+  limited to loopback from reserved ports, DittoFS through the share's `--squash none` — so fio
+  reads as the same identity over both; the run is the only thing that share ever holds.
 
-On each target, every step in its own time box:
+- **DittoFS, either protocol**: a Badger metadata store and the local journal. The block store
+  is S3, since a share needs one, at an endpoint nothing answers: the server starts with it
+  unhealthy, the sync to it stays paused and every write stays in the journal. So the night
+  measures the frontend only. Until the node's settings table declares the remote store's
+  section, the store create is refused: the start is recorded as `refused` and DittoFS has no
+  figure — either protocol's start, so neither comparison has its DittoFS points, and the night
+  exits 3, the one failure `known.yaml` excuses.
+
+On each target, every step in its own time box (`mailbox` is SMB's alone — its scenarios exercise
+SMB session semantics — and `bigwrite` is NFS's, where it takes mailbox's place as the fourth
+area):
 
 | Step | What | Points |
 |---|---|---|
-| `matrix` | fio: read and write, sequential and random, 4 KiB, 64 KiB and 1 MiB blocks, 1, 2, 4 and 8 threads. Buffered I/O. Reads run for 30 s; writes are one pass over each thread's 512 MiB file and fsync it at the end | 48 |
-| `mailbox` | The mailbox simulator (`../workloads/mailbox`) with 2, 8 and 16 users, files of 512 MiB, fixed-time scenarios of 60 s | 16 |
+| `matrix` | fio: read and write, sequential and random, 4 KiB, 64 KiB and 1 MiB blocks, 1, 2, 4 and 8 threads. Buffered I/O over SMB; over NFS direct, so the client's cache scores nothing — each direct write one stable round trip to the server, and the 4 KiB points often reach the 120 s cap. Reads run for 30 s; writes are one pass over each thread's 512 MiB file and fsync it at the end | 48 |
+| `mailbox` (SMB) | The mailbox simulator (`../workloads/mailbox`) with 2, 8 and 16 users, files of 512 MiB, fixed-time scenarios of 60 s | 16 |
 | `files` | 5,000 files of 4 KiB, 64 KiB and 1.75 MiB, created (each fsynced at its close), then read back | 6 |
+| `bigwrite` (NFS) | One file per thread written sequentially — 30 GiB at 1, 2 and 4 threads, 100 GiB at 1, 90 GiB at 4 — fsynced at its end, scored as throughput | 5 |
+
+`bigwrite` moves hundreds of GB per target, so a point is skipped and recorded in
+`bigwrite/skipped.tsv` when it would take the data's file system past **85% of its size**. The
+check counts everything the target keeps on that file system — in DittoFS's case the journal and
+the metadata store beside the data, which is why the guard reads `df` rather than the step's own
+files — and fio sizes are binary, so the largest point (90 GiB x 4 = 360 GiB) clears the 85% line
+of a 500 GB-class disk with room to spare. On the DittoFS side the point has to fit the share's
+journal in one go as well, since its files are deleted only after the point and the sync to the
+block store stays paused. v2 sets no journal size, so the first night past the store create shows
+whether the largest point fits, and file deletion releases journal space whatever the sync's
+state. A smaller host scales the point set down the same way, by the guard.
 
 The checkout under `/srv/perf` only starts the night. Its `night.sh` fetches `develop` and the
 branch the checkout is on, extracts that branch as fetched under `/var/tmp/dittofs-perf/harness/`,
@@ -31,25 +62,30 @@ and hands over to the `night.sh` there: the scripts, the mailbox jobs and the Sl
 all come from the fetched branch, so a merged change reaches the next night with nobody updating
 the host. The checkout has to stay on a branch, `develop` once this is merged. The night then
 builds `dfs` from the fetched `develop`, and records both commits, the host's state and each NVMe
-drive's `smart-log`. A repeat writes about 200 GB to each drive, both targets
-together: the first calibration night wrote 594 GB. Each night's `summary.json` has the measured figure.
-The drives' wear rating isn't a limit here: if the disks become the bottleneck, the runs move to
-another host. The night takes the lock of the scenario runs, so the two
-never overlap. Every step is cut to end by the hard stop, 05:45; a step that reaches its box is
+drive's `smart-log`. A repeat writes about 200 GB to each drive over SMB, and hundreds of GB more
+over NFS: the drives' wear rating isn't a limit here — if the disks become the bottleneck, the
+runs move to another host. The night takes the lock of the scenario runs, so the two never
+overlap. Every step is cut to end by the hard stop, 05:45; a step that reaches its box is
 killed and recorded as `timeout`.
 
-## The figure
+## The figures
 
 A point's value on a target is the median of its repeats. Its ratio is DittoFS's performance over
-Samba's: a throughput as it is, a time or a latency inverted, so 100% means as fast as Samba. Each
-area (sequential, random, small files, mailbox) scores the geometric mean of its points' ratios,
-and the figure is the geometric mean of the four area scores, so each area weighs the same
-whatever its number of points.
+its baseline's: a throughput as it is, a time or a latency inverted, so 100% means as fast as the
+baseline. Each area scores the geometric mean of its points' ratios, and each comparison's figure
+is the geometric mean of its four area scores, so each area weighs the same whatever its number
+of points. The areas are sequential, random, small files and mailbox over SMB; sequential, random,
+small files and large sequential writes over NFS.
 
-An area counts only when it is complete: every step feeding it finished, and each of its points
-has a value above zero on both targets in every repeat. A night with an incomplete area has no
-figure. It reports itself incomplete, as a failure, and stores no figure and no score for that
-area, so the 7-day medians skip it. The mailbox scenarios score as follows:
+A comparison counts only when it is complete: every step feeding it finished, and each of its
+points has a value above zero on both its targets in every repeat. A night with an incomplete
+comparison posts the complete figure and names the missing one; a night with no complete figure
+at all says so. Either way the night fails. What it stores for later nights is what it
+measured: a night with no complete figure stores no figure, while one with a single complete
+figure stores that figure too; either way it stores every point and area it did measure, and
+the later nights' medians use them — the 7-day comparisons run per entity, and a night that
+lacks an entity is skipped for it. The aggregate is the geometric mean of the two figures, so it
+exists only when both do. The mailbox scenarios score as follows:
 
 | Scenario | Value |
 |---|---|
@@ -57,31 +93,45 @@ area, so the 7-day medians skip it. The mailbox scenarios score as follows:
 | mail flow, full sync (fixed time) | 99th percentile latency of all their I/O |
 | search re-index (fixed time) | throughput of its mailbox reads |
 
-The summary gives each area's score next to a few of its points, DittoFS vs Samba, each the median
-of its repeats, in MiB/s: sequential read and write with 1 MiB blocks and 8 threads; random read
-and write with 4 KiB blocks and 1 and 8 threads; the small files' create and read at each size,
-their files per second times the file size; the mailbox's search re-index with 16 users. The
-mailbox's mail flow and full sync with 16 users stay in ms, as their 99th percentile latency.
+The summary gives each area's score next to a few of its points, DittoFS vs the baseline, each
+the median of its repeats, in MiB/s: sequential read and write with 1 MiB blocks and 8 threads;
+random read and write with 4 KiB blocks and 1 and 8 threads; the small files' create and read at
+each size, their files per second times the file size; SMB's mailbox's search re-index with 16
+users, its mail flow and full sync with 16 users in ms as their 99th percentile latency; NFS's
+large writes at 30 GiB and 90 GiB. The DittoFS write figures read with one caveat: the
+journal zero-fills its new segments, so what the writes grow is a journal filling from empty.
 
 ## Calibration and flags
 
 `CALIBRATION=yes` in the cron file runs every point three times and posts nothing; under `dt`,
-the same goes in the `perf-night` suite's `env`. Its three repeats take about 4 h 30 min, so a
-calibration week under `dt` also raises the suite's limit and stop: `timeout: { test: 5h }` and
-`STOP_AFTER: "17700"`, five minutes before it. That is the first week. When it is set to `no`, the night runs every point once, and `score.py` first sets
-the noise bands from the calibration nights' repeats (`band.json`): one per point, one per area
-and one for the figure, each repeat's areas and figure computed as a night's are. A point, an area
-or the figure is flagged when it falls below its own 7-day median by more than its band. After a
-change to the scoring, delete `band.json`, and the next night sets it again.
+the same goes in the `perf-night` suite's `env`. With both comparisons and bigwrite's hundreds of
+GB per target, three repeats take most of the night's 11-hour window, so a calibration week under
+`dt` also raises the suite's limit and stop beyond the normal night's (`timeout: { test: 12h }` and
+a `STOP_AFTER` to match, five minutes before it) — and if the host cannot fit the three repeats in,
+the week calibrates with `BIG_LIST` trimmed (say the 30 GB points alone), which leaves the trimmed
+points unflagged until a later calibration week measures them. A calibration night cut short is
+counted by its complete repeats' rule: a comparison with a missing repeat contributes no area,
+figure or aggregate band for that night, though the points it did complete in every repeat still
+contribute theirs, so weeks that keep losing their last repeat trim `BIG_LIST` down rather than
+fish for partial bands. That is the first week. When it is set to
+`no`, the night runs every point once, and `score.py` first sets the noise bands from the
+calibration nights' repeats (`band.json`): one per point, one per area, one per figure and one for
+the aggregate, each repeat's figures computed as a night's are. A point, an area, a figure or the
+aggregate is flagged when it falls below its own 7-day median by more than its band. A point
+compares with the nights that measured it; an area with nights whose points in that area are
+the same, a comparison's figure likewise over all its points, and the aggregate only when both
+comparisons match — a night with fewer points or more would move their medians without anything
+slower. After a change to the scoring, delete `band.json`, and the next night sets it again.
 
 Slack gets every night through the scenarios' Slack library (`test/scenarios/lib/slack.sh`): the
 same bot, the same channel. The bot's token and channel are `slack-token` and `slack-channel` in
 `/etc/dittofs-perf` (`SLACK_DIR`), root's, the directory 0700 and the files 0600.
 
-- Each night posts its summary as a reply in the day's thread: the figure, the sub-scores with
-  their points in MiB/s, the worst point, the flags and failures and the develop commits since the
-  last night. The thread's parent, "Nightly performance, <date>" (the date in Europe/Berlin when
-  the night posts), comes with the day's first reply; `slack-day` beside the nights keeps it.
+- Each night posts its summary, one message, as a reply in the day's thread: the aggregate of
+  the two figures, both figures with their sub-scores and points, the worst point of each, the
+  flags and failures and the develop commits since the last night. The thread's parent,
+  "Nightly performance, <date>" (the date in Europe/Berlin when the night posts), comes with the
+  day's first reply; `slack-day` beside the nights keeps it.
 - A night with a new flag or failure (one the 7 nights before did not have), or with any while no
   alert is open, shows in the channel too, and opens an alert: `alert-open` beside the nights.
 - The first night with no flag and no failure after it shows in the channel too, headed "nothing
@@ -97,7 +147,10 @@ The band and the 7-day medians compare a night with the nights before it, so the
 the steps measure the same thing. After changing what a step runs (a size, a list, a scenario), take
 the earlier nights out of the comparison before the next night runs: rename their directories out of
 the `<date>` form with a suffix (they are still removed after 30 days), and drop their rows from
-`trend.csv`. If that leaves fewer than a week of
+`trend.csv`. Two more effects of a change like the one that added the NFS comparison: the flags it
+renames (`random` became `smb:random`) rebroadcast as new for the nights the old ones stay in the
+7-day window — about a week — and an old `score` flag can hold the first aggregate flag back.
+The failures do the same: the incomplete-area lines are new text the first week too. If that leaves fewer than a week of
 calibration nights, keep `CALIBRATION=yes` until there are seven. For example, for a night `D`:
 
 ```sh
@@ -114,11 +167,23 @@ grep -v '^D,' trend.csv >trend.csv.new && mv trend.csv.new trend.csv
 - `r<repeat>/<target>/`: fio's JSON per point, its per-second bandwidth and IOPS logs, the
   server's log and the mount;
 - `points.csv`: one row per point, target and repeat (also appended to `../trend.csv`);
-- `summary.json`: CTRF, with the steps as tests and the scores in `extra`;
+- `summary.json`: CTRF, with the steps as tests and the scores in `extra` — `score` is the
+  aggregate of the two figures, `figures` holds each comparison's score, areas and points;
 - `slack.txt`: the summary as posted, or as it would be;
 - `host-before.txt`, `host-after.txt`, `nvme-*.json`: the host and its drives.
 
 ## Setting up a host
+
+The harness's server bring-up — the config it writes, the admin password flow, the
+`dfsctl` calls that create the stores, the user and the share — moved onto the v2 server's
+init flow (`scripts/lib/dfs-install.sh`'s pair writer and init recorder, the bootstrap's
+`adapters.listen` on loopback), which the whole night now rides. The shares the run measures
+are no-root-squash vulnerabilities by design and only as wide as the loopback those adapters
+listen on — the measured adapters, whose ports `loopback_only` refuses on any wider bind,
+with the API the deliberate exception: it binds every address on purpose, since a loopback
+listener would serve plain HTTP and the run signs in over TLS, and it lives only while a
+target runs. Everything past the mounts — the steps, the scoring, the posting — is the harness's
+own plumbing and runs against whatever the adapters serve.
 
 As root, on Linux:
 
@@ -129,15 +194,46 @@ SMOKE=yes /srv/perf/dittofs/bench/ditto/night.sh  # a few minutes, one point of 
 /srv/perf/dittofs/bench/ditto/setup.sh cron       # the cron file, in calibration mode
 ```
 
+The smoke's knfsd steps answer one host-specific question only they can: whether this
+kernel's `rpc.nfsd --host 127.0.0.1` really binds the listener to loopback. On a kernel
+where it does not, `loopback_only` refuses the knfsd target every night — the safe
+direction, but a dead comparison, and `ss -ltn | grep 2049` after a smoke run says which
+world the host is in. The same holds for `rpc.mountd`: some nfs-utils builds open their
+service sockets on every interface, and it has no bind option — with every MOUNT version off
+those sockets answer nothing, but the night refuses them all the same, so the mountd's pid
+assertion fails closed rather than open, and the smoke's knfsd pass says the host's
+rpc.mountd is one of those that hold no sockets at these flags.
+
+One wide listener the packages themselves leave behind: `nfs-common` enables
+`rpcbind.socket`, which answers on every interface, port 111 both transports. The night
+never needs it — its mounts are all version 4.1, which has no portmapper step — and the
+night's own listeners are asserted; the host's is audible to the same check, so a first
+night's summary (its `host-before.txt` carries the full listening table) shows the host the
+choice `systemctl disable --now rpcbind.socket rpcbind` makes on its behalf.
+
+Two notes beside them: earlier revisions of this harness wrote the knfsd ownership
+marker empty, so a busy 2049 left by a run killed under them reads as foreign and the new
+code refuses it instead of reclaiming — freeing it takes stopping that leftover server
+(`rpc.nfsd 0`, its `rpc.mountd` killed) or a reboot, not deleting the empty marker; and the
+claim covers one boot, not the night alone in it — a system nfsd someone
+re-enables between a claim and a crash still shares its boot id, which on a dedicated host
+is the accepted residual rather than the rule.
+
+The first week runs from `setup.sh cron`'s cron file, whose window is 11 hours: a 3-repeat calibration
+week covers about 11 hours against dt's pinned 6-hour cell, which kills it without cleanup or
+a post — the suite's limit fits the night of one repeat, not the week. A calibration week under
+`dt` needs its limit raised past that, or it does not run there.
+
 On the dedicated host, `dt` runs the night as the `perf-night` suite
 (`dt run --tier nightly --place dedicated`, the long scenarios after it), from the host's own
 cron rather than `setup.sh cron`'s. There the checkout is `dt`'s, at develop's latest commit, so
 `night.sh` runs it as it is, with no fetch and no hand-over, and also leaves `summary.json` and
-`slack.txt` in the cell's results. A step that fails or times out, or a night that can't be
-scored, makes `night.sh` exit 1, which fails the cell; a flag doesn't. A night whose only failure
-is DittoFS's start refused at its store create, with Samba's points all there in every repeat,
-exits 3, the one failure `known.yaml` excuses; any other status its `exited 3` would match (3,
-or 30 to 39) leaves as 1.
+`slack.txt` in the cell's results. A step that fails or times out, a night that can't be
+scored, or one whose summary carries any failure at all or is missing either figure, makes
+`night.sh` exit 1, which fails the cell; a flag doesn't. A night whose only failure is one of
+DittoFS's two starts refused at its store create, with Samba's points all there in every
+repeat, exits 3, the one failure `known.yaml` excuses; any other status its `exited 3` would
+match (3, or 30 to 39) leaves as 1. A run that never takes the lock exits 75.
 
 `setup.sh remove` takes it all away again, apart from the packages, unless a run holds the lock.
 `setup.sh split-drive DEV --yes`

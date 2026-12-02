@@ -29,11 +29,13 @@ refuse() { echo "setup.sh: $*" >&2; exit 2; }
 
 install() {
     local p missing=() go
-    # Go, which night.sh builds dfs with: the minor version go.mod pins, as Ubuntu packages it
-    # (golang-1.26-go, with golang-go for the go command). night.sh builds with GOTOOLCHAIN=auto, so a
-    # later patch or toolchain line on develop fetches its own toolchain.
+    # fio, Samba for the SMB baseline, the kernel NFS server for the NFS one, and the tools its
+    # exports and the mounts need. Go, which night.sh builds dfs with: the minor version go.mod
+    # pins, as Ubuntu packages it (golang-1.26-go, with golang-go for the go command). night.sh
+    # builds with GOTOOLCHAIN=auto, so a later patch or toolchain line on develop fetches its
+    # own toolchain.
     go="$(awk '$1 == "go" { split($2, v, "."); print v[1] "." v[2] }' "$REPO/go.mod")"
-    for p in fio samba cifs-utils nvme-cli python3 git curl openssl iproute2 util-linux "golang-$go-go" golang-go; do
+    for p in fio samba nfs-kernel-server nfs-common cifs-utils openssl nvme-cli python3 git curl iproute2 util-linux "golang-$go-go" golang-go; do
         installed "$p" || missing+=("$p")
     done
     if test "${#missing[@]}" -gt 0; then
@@ -43,9 +45,11 @@ install() {
     fi
     [[ "$(go version)" == "go version go$go"[.\ ]* ]] ||
         refuse "go on PATH is $(go version | cut -d' ' -f3), go.mod pins $go; put /usr/lib/go-$go/bin first on PATH"
-    # The run starts its own smbd; a host that had no Samba keeps none running.
-    if [[ " ${missing[*]} " == *" samba "* ]] && command -v systemctl >/dev/null; then
+    # The run starts its own smbd, and its own nfsd threads for the NFS comparison; the host is
+    # dedicated to the night, so neither of its own may hold the ports.
+    if command -v systemctl >/dev/null; then
         systemctl disable --now smbd nmbd 2>/dev/null || true
+        systemctl disable --now nfs-server nfs-kernel-server 2>/dev/null || true
     fi
     # The Unix account the Samba baseline maps its SMB user to; the DittoFS user gets its uid.
     id "$PERF_USER" >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin "$PERF_USER"
@@ -63,11 +67,17 @@ cron() {
 # Results and logs: /var/tmp/dittofs-perf. Remove with: $CHECKOUT/bench/ditto/setup.sh remove
 # CALIBRATION=yes runs every point three times and posts nothing: the first week. With no, it
 # posts one summary a night to the channel in SLACK_DIR.
+# The night's paths: the defaults below; a manual run with another layout sets PERF_*.
 CALIBRATION=yes
-SLACK_DIR=${SLACK_DIR:-$SECRETS}
+SLACK_DIR=${SLACK_DIR:-/etc/dittofs-perf}
+PERF_DATA=/srv/perf/data
+PERF_MNT=/srv/perf/mnt
+PERF_WORK=/var/tmp/dittofs-perf
 SCENARIO_HOST=${SCENARIO_HOST:-$(hostname -s)}
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-45 18 * * * root $CHECKOUT/bench/ditto/night.sh >>/var/tmp/dittofs-perf/cron.log 2>&1
+# The log path is left for the cron-time shell to take from PERF_WORK above: this heredoc
+# expands here otherwise, and PERF_WORK belongs to the file, not to setup.sh.
+45 18 * * * root $CHECKOUT/bench/ditto/night.sh >>\$PERF_WORK/cron.log 2>&1
 EOF
     chmod 644 "$CRON"
 }

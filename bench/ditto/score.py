@@ -2,22 +2,37 @@
 """Scores a run of night.sh: score.py RUN_DIR REPO.
 
 Reads the fio results under RUN_DIR/r<repeat>/<target>/ and writes RUN_DIR/points.csv (one row per
-point, target and repeat) and RUN_DIR/summary.json (CTRF: the steps are its tests, the score is in
-its extra), then prints the Slack summary: the first line is the message, the rest its details.
+point, target and repeat) and RUN_DIR/summary.json (CTRF: the steps are its tests, the scores are
+in its extra), then prints the Slack summary: the first line is the message, the rest its details.
 RUN_DIR/alert says what the night means for the Slack alert (night.sh post): new, a flag or a
 failure the 7 nights before did not have; same, only ones they had; clear, none.
 
-A point's value on a target is the median of its repeats. Its ratio is DittoFS's performance over
-Samba's: a throughput as it is, a time or a latency inverted, so above 1 DittoFS is faster. Each
-area's score is the geometric mean of its points' ratios, and the headline is the geometric mean of
-the four areas' scores, so each area weighs the same. An area is complete when every step feeding
-it finished and each of its points has a value above zero on both targets in every repeat. Without
-all four complete there is no headline: the night says so, and stores none for later nights.
+The night holds two comparisons, each DittoFS against a baseline: over SMB against Samba
+(targets dittofs and samba) and over NFS against the kernel's NFS server (targets dittofs-nfs and
+knfsd). A point's value on a target is the median of its repeats. Its ratio is DittoFS's
+performance over its baseline's: a throughput as it is, a time or a latency inverted, so above 1
+DittoFS is faster. Each area's score is the geometric mean of its points' ratios, and each
+comparison's figure is the geometric mean of its four areas' scores, so each area weighs the
+same. The aggregate is the geometric mean of the two figures, and exists only when both do: a
+comparison is complete when every step feeding it finished and each of its points has a value
+above zero on both its targets in every repeat. A night with an incomplete comparison posts the
+complete figure and says which comparison is missing; a night with no complete comparison at all
+says so, and stores no figure for later nights, though the points and areas it did measure are
+still stored and feed the later medians.
 
 Flags need a noise band, which is set once from the calibration nights (CALIBRATION=yes) and kept
-in band.json beside the nights: a point, an area or the headline is flagged when it falls below
-its 7-day median by more than its band, and a flag or a failure seen in the 7 nights before is not
-reported as new. Delete band.json when the scoring changes, and the next night sets it again.
+in band.json beside the nights: a point, an area, a figure or the aggregate is flagged when it
+falls below its 7-day median by more than its band, and a flag or a failure seen in the 7 nights
+before is not reported as new. A point compares with the nights that measured it; an area with
+nights whose points in that area are the same, a comparison's figure likewise over all its
+points, and the aggregate only when both match, since a different set would move the median
+without anything slower. band.json carries the scoring's
+version; when the scoring changes its version too, and a stored band with another version is
+rebuilt from the
+calibration nights instead of trusted, merged so that a rebuild never drops an entity the
+file already had. A band may lack entities — those a calibration week that lost a
+comparison, or whose guard skipped points, never measured — and those never flag until a
+later calibration week fills them in.
 """
 import csv
 import glob
@@ -30,12 +45,43 @@ import subprocess
 import sys
 import time
 
-TARGETS = ("dittofs", "samba")
-AREAS = ("sequential", "random", "small files", "mailbox")
-# The areas each step of night.sh feeds: one that did not finish leaves them incomplete.
-STEP_AREAS = {"lock": AREAS, "build": AREAS, "start": AREAS, "matrix": ("sequential", "random"),
-              "mailbox": ("mailbox",), "files": ("small files",)}
+# The two comparisons: DittoFS against a baseline, each with its pair of targets, its four areas
+# and the steps that feed them (a step that did not finish leaves them incomplete). The steps with
+# no target of their own (lock, build; the steps.tsv row shows -) feed every comparison; the
+# start steps belong to the comparison their target names.
+COMPARISONS = {
+    "smb": {
+        "targets": ("dittofs", "samba"),
+        "label": "SMB",
+        "against": "Samba",
+        "areas": ("sequential", "random", "small files", "mailbox"),
+        "steps": {"start": ("sequential", "random", "small files", "mailbox"),
+                  "matrix": ("sequential", "random"), "mailbox": ("mailbox",),
+                  "files": ("small files",)},
+    },
+    "nfs": {
+        "targets": ("dittofs-nfs", "knfsd"),
+        "label": "NFS",
+        "against": "knfsd",
+        "areas": ("sequential", "random", "small files", "large sequential writes"),
+        "steps": {"start": ("sequential", "random", "small files", "large sequential writes"),
+                  "matrix": ("sequential", "random"), "files": ("small files",),
+                  "bigwrite": ("large sequential writes",)},
+    },
+}
+ALL_TARGETS = tuple(t for c in COMPARISONS.values() for t in c["targets"])
+
+
+def cmp_of(target):
+    """The comparison a target belongs to, or None for no target (-) or an unknown one."""
+    for c, cmp in COMPARISONS.items():
+        if target in cmp["targets"]:
+            return c
+    return None
 MIN_BAND = 0.05
+# The noise-band format's version: anything that changes the scoring or the entity names bumps
+# it, and a stored band.json with another version is rebuilt from the calibration nights.
+BAND_VERSION = 2
 FILE_SIZES = {"4k": 4096, "64k": 65536, "1792k": 1792 * 1024}
 # The mailbox scenarios: how each one scores (see the simulator's README).
 MAILBOX = {
@@ -46,15 +92,27 @@ MAILBOX = {
     "ost-full-sync": "p99",
     "logoff-compaction": "wall",
 }
-# What the summary shows of each area beside its score: {point} is DittoFS vs Samba on that point.
+# What the summary shows of each area beside its score: {point} is DittoFS vs the baseline on
+# that point.
 FIGURES = {
-    "sequential": "1M x 8 threads, read {seq-read-1m-t8}, write {seq-write-1m-t8}",
-    "random": "4K x 1 thread, read {rand-read-4k-t1}, write {rand-write-4k-t1}; "
-              "4K x 8 threads, read {rand-read-4k-t8}, write {rand-write-4k-t8}",
-    "small files": "4K create {files-4k-create}, read {files-4k-read}; 64K create {files-64k-create}, "
-                   "read {files-64k-read}; 1.75M create {files-1792k-create}, read {files-1792k-read}",
-    "mailbox": "16 users, search re-index {mailbox-search-reindex-u16}, "
-               "mail flow p99 {mailbox-mail-flow-u16} ms, OST full sync p99 {mailbox-ost-full-sync-u16} ms",
+    "smb": {
+        "sequential": "1M x 8 threads, read {seq-read-1m-t8}, write {seq-write-1m-t8}",
+        "random": "4K x 1 thread, read {rand-read-4k-t1}, write {rand-write-4k-t1}; "
+                  "4K x 8 threads, read {rand-read-4k-t8}, write {rand-write-4k-t8}",
+        "small files": "4K create {files-4k-create}, read {files-4k-read}; 64K create {files-64k-create}, "
+                       "read {files-64k-read}; 1.75M create {files-1792k-create}, read {files-1792k-read}",
+        "mailbox": "16 users, search re-index {mailbox-search-reindex-u16}, "
+                   "mail flow p99 {mailbox-mail-flow-u16} ms, OST full sync p99 {mailbox-ost-full-sync-u16} ms",
+    },
+    "nfs": {
+        "sequential": "1M x 8 threads, read {seq-read-1m-t8}, write {seq-write-1m-t8}",
+        "random": "4K x 1 thread, read {rand-read-4k-t1}, write {rand-write-4k-t1}; "
+                  "4K x 8 threads, read {rand-read-4k-t8}, write {rand-write-4k-t8}",
+        "small files": "4K create {files-4k-create}, read {files-4k-read}; 64K create {files-64k-create}, "
+                       "read {files-64k-read}; 1.75M create {files-1792k-create}, read {files-1792k-read}",
+        "large sequential writes": "30G, 1 thread {bigwrite-30g-t1}, 4 threads {bigwrite-30g-t4}; "
+                                   "90G, 4 threads {bigwrite-90g-t4}",
+    },
 }
 
 
@@ -83,45 +141,83 @@ def p99_ms(doc):
     return None
 
 
-def measure(target_dir):
-    """Every point of one target in one repeat: {name: (area, value, unit, higher_is_better)}, failures."""
-    points, failures = {}, []
+def measure(target_dir, cmp_name):
+    """Every point of one target in one repeat: {name: (area, value, unit, higher_is_better)},
+    failures, and the names the disk guard skipped. The same point name exists in both
+    comparisons (its targets differ), so the name alone says nothing about the comparison. The
+    matrix and files steps feed both comparisons; mailbox is smb's alone, bigwrite nfs's."""
+    points, failures, skipped = {}, [], []
+    def maybe_load(name, path):
+        """fio writes a note into its JSON output when its box kills it — `fio: terminating
+        on signal 15` lands in front of the document — and a cut-down file ends mid-object,
+        so either is a failure named for its point, not a scoring crash. A file whose JSON
+        is whole but shapeless — no jobs array, or an empty one — is the same failure."""
+        try:
+            doc = load(path)
+        except ValueError:
+            failures.append(f"{name} result unreadable (cut down by its time box?)")
+            return None
+        if not isinstance(doc, dict) or not doc.get("jobs"):
+            failures.append(f"{name} result has no jobs (cut down by its time box?)")
+            return None
+        return doc
+
     for path in sorted(glob.glob(f"{target_dir}/matrix/*.json")):
         name = os.path.basename(path)[:-5]
         if name == "layout":
             continue
-        doc = load(path)
-        failures += errors(doc)
+        doc = maybe_load(name, path)
+        if doc is None:
+            continue
+        failures += [f"{j} error" for j in errors(doc)]
         side = "read" if "-read-" in name else "write"
         area = "sequential" if name.startswith("seq-") else "random"
         points[name] = (area, doc["jobs"][0][side]["bw_bytes"] / 2**20, "MiB/s", True)
     for path in sorted(glob.glob(f"{target_dir}/files/*.json")):
         name = os.path.basename(path)[:-5]
-        doc = load(path)
-        failures += errors(doc)
+        doc = maybe_load(name, path)
+        if doc is None:
+            continue
+        failures += [f"{j} error" for j in errors(doc)]
         size = FILE_SIZES[name.split("-")[1]]
         side = "write" if name.endswith("-create") else "read"
         points[name] = ("small files", doc["jobs"][0][side]["bw_bytes"] / size, "files/s", True)
-    walls = {}
-    if os.path.exists(f"{target_dir}/mailbox/wall.tsv"):
-        with open(f"{target_dir}/mailbox/wall.tsv") as f:
-            walls = dict(line.rstrip("\n").split("\t") for line in f if line.strip())
-    for path in sorted(glob.glob(f"{target_dir}/mailbox/[0-9][0-9]-*.json")):
-        m = re.match(r"\d\d-(.+)-u(\d+)-\d{8}-\d{6}\.json$", os.path.basename(path))
-        if not m or m.group(1) not in MAILBOX:
-            continue
-        name = f"mailbox-{m.group(1)}-u{m.group(2)}"
-        doc = load(path)
-        failures += [f"{name} {j}" for j in errors(doc)]
-        how = MAILBOX[m.group(1)]
-        if how == "wall" and name in walls:
-            points[name] = ("mailbox", float(walls[name]), "s", False)
-        elif how == "p99" and p99_ms(doc):
-            points[name] = ("mailbox", p99_ms(doc), "ms p99", False)
-        elif how == "ost-read":
-            bw = sum(j["read"]["bw_bytes"] for j in doc["jobs"] if j["jobname"] == "ost-read")
-            points[name] = ("mailbox", bw / 2**20, "MiB/s", True)
-    return points, failures
+    if cmp_name == "smb":
+        walls = {}
+        if os.path.exists(f"{target_dir}/mailbox/wall.tsv"):
+            with open(f"{target_dir}/mailbox/wall.tsv") as f:
+                walls = dict(line.rstrip("\n").split("\t") for line in f if line.strip())
+        for path in sorted(glob.glob(f"{target_dir}/mailbox/[0-9][0-9]-*.json")):
+            m = re.match(r"\d\d-(.+)-u(\d+)-\d{8}-\d{6}\.json$", os.path.basename(path))
+            if not m or m.group(1) not in MAILBOX:
+                continue
+            name = f"mailbox-{m.group(1)}-u{m.group(2)}"
+            doc = maybe_load(name, path)
+            if doc is None:
+                continue
+            failures += [f"{name} {j} error" for j in errors(doc)]
+            how = MAILBOX[m.group(1)]
+            if how == "wall" and name in walls:
+                points[name] = ("mailbox", float(walls[name]), "s", False)
+            elif how == "p99" and p99_ms(doc):
+                points[name] = ("mailbox", p99_ms(doc), "ms p99", False)
+            elif how == "ost-read":
+                bw = sum(j["read"]["bw_bytes"] for j in doc["jobs"] if j["jobname"] == "ost-read")
+                points[name] = ("mailbox", bw / 2**20, "MiB/s", True)
+    else:
+        skipped_file = f"{target_dir}/bigwrite/skipped.tsv"
+        if os.path.exists(skipped_file):
+            with open(skipped_file) as f:
+                skipped += [line.split("\t")[0] for line in f if line.strip()]
+        for path in sorted(glob.glob(f"{target_dir}/bigwrite/*.json")):
+            name = os.path.basename(path)[:-5]
+            doc = maybe_load(name, path)
+            if doc is None:
+                continue
+            failures += [f"{j} error" for j in errors(doc)]
+            points[name] = ("large sequential writes", doc["jobs"][0]["write"]["bw_bytes"] / 2**20,
+                            "MiB/s", True)
+    return points, failures, skipped
 
 
 def geomean(values):
@@ -132,17 +228,28 @@ def geomean(values):
     return math.exp(sum(map(math.log, values)) / len(values))
 
 
-def headline(ratios, area_of, complete=AREAS):
-    """Each complete area's score and the headline, from {point: ratio}: None for an area that is
-    not complete, and for the headline unless all four are."""
-    areas = {a: geomean(r for p, r in ratios.items() if area_of[p] == a) if a in complete else None for a in AREAS}
-    return areas, geomean(areas.values())
+def headline(ratios, area_of, areas, complete=None):
+    """Each of areas' score and their geometric mean, from {point: ratio}: None for an area not
+    in complete, and for the headline unless all areas are."""
+    complete = areas if complete is None else complete
+    scores = {a: geomean(r for p, r in ratios.items() if area_of[p] == a) if a in complete else None
+              for a in areas}
+    return scores, geomean(scores.values())
 
 
 def label(name):
+    """A flagged entity or a point in plain words. A flag carries its comparison —
+    nfs:bigwrite-100g-t1, smb:random or smb:score — except the aggregate, score; the caller
+    adds the comparison where one is missing. A point name never contains a colon."""
     if name == "score":
-        return "the overall figure"
-    if name in AREAS:
+        return "the aggregate figure"
+    if ":" in name:
+        cmp_name, _, name = name.partition(":")
+    else:
+        cmp_name = None
+    if name == "score" and cmp_name in COMPARISONS:
+        return f"the {COMPARISONS[cmp_name]['label']} figure"
+    if name in COMPARISONS.get(cmp_name, {}).get("areas", ()):
         return f"the {name} area"
     m = re.match(r"(seq|rand)-(read|write)-(\w+)-t(\d+)$", name)
     if m:
@@ -156,6 +263,9 @@ def label(name):
     m = re.match(r"mailbox-(.+)-u(\d+)$", name)
     if m:
         return f"mailbox {m.group(1).split('-')[0]}, {m.group(2)} user{'s' if m.group(2) != '1' else ''}"
+    m = re.match(r"bigwrite-(\w+)-t(\d+)$", name)
+    if m:
+        return f"large sequential writes, {m.group(1).upper()} x {m.group(2)} thread{'s' if int(m.group(2)) > 1 else ''}"
     return name
 
 
@@ -163,57 +273,115 @@ def pct(x):
     return f"{x * 100:.0f}%" if x is not None else "n/a"
 
 
-def figure(name, points):
-    """DittoFS vs Samba on a point, each the median of its repeats, files/s as MiB/s (times the file
-    size) and the rest in its own unit; n/a for a point without a value."""
+def figure(name, points, targets):
+    """DittoFS vs the baseline on a point, each the median of its repeats, files/s as MiB/s
+    (times the file size) and the rest in its own unit; n/a for a point without a value."""
     if name not in points:
         return "n/a"
     p = points[name]
     scale = FILE_SIZES[name.split("-")[1]] / 2**20 if p["unit"] == "files/s" else 1
-    values = (statistics.median(p[t]) * scale for t in TARGETS)
+    values = (statistics.median(p[t]) * scale for t in targets)
     return " vs ".join(f"{v:.0f}" if v >= 10 else f"{v:.2g}" for v in values)
 
 
+def figures_of(extra):
+    """A night's extra as {comparison: figure-extra}: a summary from before the NFS comparison
+    was one SMB figure in the flat keys, which maps to the same shape."""
+    if "figures" in extra:
+        return extra["figures"]
+    return {"smb": extra}
+
+
 def history(work, night):
-    """The summaries of the nights before this one, oldest first."""
+    """The summaries of the nights before this one, oldest first. A night whose summary cannot
+    be read — a run cut down before score.py finished — is skipped, not fatal: it can stay on
+    the disk for its 30 days, so a crash would shadow every night after it too."""
     out = []
     for path in sorted(glob.glob(f"{work}/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]/summary.json")):
-        if os.path.basename(os.path.dirname(path)) < night:
+        if os.path.basename(os.path.dirname(path)) >= night:
+            continue
+        try:
             out.append(load(path)["results"]["extra"])
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
     return out
 
 
+def aggregate_of(scores):
+    """The aggregate of one night's or one repeat's figure scores: the geometric mean of both
+    comparisons', or None unless both exist."""
+    values = [scores.get(c) for c in COMPARISONS]
+    return geomean(values) if values and all(v is not None for v in values) else None
+
+
 def band(work, nights):
-    """The noise band per point, per area and for the headline, from the calibration nights'
-    repeats: each repeat's areas and headline come from its points' ratios through headline()."""
+    """The noise band per entity from the calibration nights' repeats: every comparison's points,
+    areas and figure, and the aggregate. Entities are named <comparison>:<point>, <comparison>:
+    <area>, <comparison>:score, and the aggregate score alone. Each calibration repeat's areas
+    and figures are computed as a night's are, and the aggregate's spread from the per-repeat
+    aggregates, one value per repeat, so a comparison that moves opposite the other shows in it.
+    The file carries the scoring's version: one changed on develop turns the stored bands into
+    so much noise, so they are rebuilt instead of trusted."""
     path = f"{work}/band.json"
+    stored = {}
     if os.path.exists(path):
-        return load(path)
-    calibration = [n for n in nights if n.get("mode") == "calibration"]
-    if not calibration:
-        return None
+        try:
+            saved = load(path)
+            # The file is the night's own output, so a mismatched version is a different
+            # scoring's noise and a missing bands pair is a cut-down write: neither is a
+            # reason to crash the scoring of every night that follows.
+            if saved.get("version") == BAND_VERSION and isinstance(saved.get("bands"), dict):
+                stored = saved["bands"]
+        except (ValueError, TypeError, AttributeError):
+            pass
+    calibrations = [figures_of(n) for n in nights if n.get("mode") == "calibration"]
+    if not calibrations:
+        return stored or None
     spreads = {}
-    for n in calibration:
-        points = n["points"]
-        for name, p in points.items():
-            spreads.setdefault(name, []).extend(p["repeat_ratios"])
-        repeats = {len(p["repeat_ratios"]) for p in points.values()}
-        if len(repeats) != 1:
-            continue
-        complete = [a for a in AREAS if n["areas"].get(a) is not None]
-        for i in range(repeats.pop()):
-            areas, score = headline({name: p["repeat_ratios"][i] for name, p in points.items()},
-                                    {name: p["area"] for name, p in points.items()}, complete)
-            for name, v in list(areas.items()) + [("score", score)]:
-                if v is not None:
-                    spreads.setdefault(name, []).append(v)
+    for figures in calibrations:
+        per_repeat_scores = {c: [] for c in COMPARISONS}
+        for cmp_name, fig in figures.items():
+            for name, p in fig.get("points", {}).items():
+                spreads.setdefault(f"{cmp_name}:{name}", []).extend(p["repeat_ratios"])
+            repeats = {len(p["repeat_ratios"]) for p in fig.get("points", {}).values()}
+            if fig.get("score") is None or len(repeats) != 1 or not repeats:
+                continue
+            complete = [a for a, v in fig["areas"].items() if v is not None]
+            for i in range(repeats.pop()):
+                areas, score = headline({name: p["repeat_ratios"][i] for name, p in fig["points"].items()},
+                                         {name: p["area"] for name, p in fig["points"].items()},
+                                         COMPARISONS[cmp_name]["areas"], complete)
+                for name, v in list(areas.items()) + [("score", score)]:
+                    if v is not None:
+                        spreads.setdefault(f"{cmp_name}:{name}", []).append(v)
+                if score is not None:
+                    per_repeat_scores[cmp_name].append(score)
+        counts = {len(v) for v in per_repeat_scores.values()}
+        # The aggregate's spread: one value per repeat whose figures all exist on this night.
+        if counts and len(counts) == 1 and counts != {0}:
+            n = counts.pop()
+            for i in range(n):
+                agg = aggregate_of({c: per_repeat_scores[c][i] for c in COMPARISONS})
+                if agg is not None:
+                    spreads.setdefault("score", []).append(agg)
+    if not spreads:
+        return stored or None
     result = {}
     for name, ratios in spreads.items():
         mid = statistics.median(ratios)
         dev = sorted(abs(r / mid - 1) for r in ratios)
         result[name] = max(MIN_BAND, dev[int(0.9 * (len(dev) - 1))])
+    # The stored band is never lost to a rebuild: the window can only add entities, never
+    # drop them. Without the merge, a week that lost a figure would keep the rebuilt band
+    # out of the file, and once its nights left the window no entity at all would flag —
+    # the ones the week measured included; with it, an NFS-less week leaves the SMB
+    # entities saved where they were, and a later calibration week fills the rest in.
+    # The price is a freeze on what is stored — stored wins, an entity's band never
+    # refreshes on a later week — whose remedy is deleting band.json, which is also the
+    # remedy after any change to what a point measures.
+    result = {**result, **stored}
     with open(path, "w") as f:
-        json.dump(result, f, indent=1, sort_keys=True)
+        json.dump({"version": BAND_VERSION, "bands": result}, f, indent=1, sort_keys=True)
     return result
 
 
@@ -232,75 +400,270 @@ def drive_wear(run):
     return out
 
 
+def score_comparison(cmp_name, values, meta, steps, repeats, dropped):
+    """One comparison's points, areas and figure, with why it is incomplete when it is. Points
+    the disk guard skipped on either target are dropped rather than scored: on a host whose
+    space trims them that is the normal way the set scales, and a dropped point is never scored
+    for either side. A comparison that lost every point of an area to the guard has no figure
+    there — main reports that area empty and the night as having no figure, not a scored zero.
+    Which side a skip hit decides what main calls it: one side skipped while the other measured
+    is a failure, both sides skipped is a note."""
+    cmp = COMPARISONS[cmp_name]
+    ditto, base = cmp["targets"]
+    attrs = {name: m for (c, name), m in meta.items() if c == cmp_name}
+    incomplete = {}
+    for s in steps:
+        if s["status"] == "ok":
+            continue
+        # A step with a target belongs to that target's comparison alone; one without (the row
+        # shows -) touches both.
+        belongs = cmp_of(s["target"])
+        if belongs is not None and belongs != cmp_name:
+            continue
+        areas = cmp["areas"] if belongs is None else cmp["steps"].get(s["step"], ())
+        for a in areas:
+            incomplete.setdefault(a, f"{s['step']} {s['target']} r{s['repeat']}: {s['status']}")
+    points = {}
+    for name, by in values.items():
+        if name not in attrs or name in dropped:
+            continue
+        area, unit, higher = attrs[name]
+        missing = [t for t in (ditto, base) for r in repeats if not by.get(t, {}).get(r, 0) > 0]
+        if missing:
+            incomplete.setdefault(area, f"{label(name)} has no value on {missing[0]}")
+            continue
+
+        def perf(v, higher=higher):
+            return v if higher else 1 / v
+
+        d, b = by[ditto], by[base]
+        points[name] = {"area": area, "unit": unit, "better": "higher" if higher else "lower",
+                       ditto: [d[r] for r in repeats], base: [b[r] for r in repeats],
+                       "ratio": perf(statistics.median(d.values())) / perf(statistics.median(b.values())),
+                       "repeat_ratios": [perf(d[r]) / perf(b[r]) for r in repeats]}
+    for a in cmp["areas"]:
+        if not any(p["area"] == a for p in points.values()):
+            incomplete.setdefault(a, "no points")
+    areas, score = headline({n: p["ratio"] for n, p in points.items()},
+                            {n: p["area"] for n, p in points.items()},
+                            cmp["areas"], [a for a in cmp["areas"] if a not in incomplete])
+    return {"score": score, "areas": areas, "points": points}, incomplete
+
+
 def main():
     run, repo = os.path.abspath(sys.argv[1]), sys.argv[2]
     work, night = os.path.dirname(run), os.path.basename(run)
     mode = "smoke" if os.environ.get("SMOKE") == "yes" else "calibration" if os.environ.get("CALIBRATION") == "yes" else "night"
 
-    steps = []
     with open(f"{run}/steps.tsv") as f:
         steps = list(csv.DictReader(f, delimiter="\t"))
     failures = [f"{s['step']} {s['target']} r{s['repeat']}: {s['status']}" for s in steps if s["status"] != "ok"]
 
-    # values[name][target] = [value per repeat]; meta[name] = (area, unit, higher_is_better)
-    values, meta, rows = {}, {}, []
+    # values[name][target] = {repeat: value}; the same point name exists in both comparisons
+    # (its targets differ), so the name alone says nothing about the comparison, and the
+    # attributes are keyed (comparison, name). attrs = (area, unit, higher_is_better)
+    values, meta, rows, skipped_anywhere = {}, {}, [], set()
+    ditto_skips, base_skips = {}, {}
     for rdir in sorted(glob.glob(f"{run}/r[0-9]*")):
         repeat = rdir.rsplit("/r", 1)[1]
-        for target in TARGETS:
-            points, failed = measure(f"{rdir}/{target}")
-            failures += [f"fio {target} r{repeat}: {j} error" for j in failed]
+        for target in ALL_TARGETS:
+            if not os.path.isdir(f"{rdir}/{target}"):
+                continue
+            cmp_name = cmp_of(target)
+            points, failed, skipped = measure(f"{rdir}/{target}", cmp_name)
+            failures += [f"fio {target} r{repeat}: {j}" for j in failed]
+            if skipped:
+                # A guard skip drops the point from the figure below, whichever target it hit,
+                # with the repeats it hit recorded: classification is per repeat, so a point
+                # skipped on one target in one repeat and the other in another reads as what
+                # each repeat actually saw.
+                skipped_anywhere.update(skipped)
+                if target == "dittofs-nfs":
+                    for n in skipped:
+                        ditto_skips.setdefault(n, set()).add(repeat)
+                else:
+                    for n in skipped:
+                        base_skips.setdefault(n, set()).add(repeat)
             for name, (area, value, unit, higher) in points.items():
-                values.setdefault(name, {t: {} for t in TARGETS})[target][repeat] = value
-                meta[name] = (area, unit, higher)
+                values.setdefault(name, {}).setdefault(target, {})[repeat] = value
+                meta[(cmp_name, name)] = (area, unit, higher)
                 rows.append([night, repeat, target, name, area, f"{value:.4g}", unit, "higher" if higher else "lower"])
     with open(f"{run}/points.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["night", "repeat", "target", "point", "area", "value", "unit", "better"])
         w.writerows(rows)
+    one_sided = {}
+    for n in sorted(skipped_anywhere):
+        # Per repeat, the two sides of a point are decided when both are grounded: one side
+        # skipped while the other produced its result is one-sided, whatever the other repeats
+        # did; both sides skipped in the same repeat, or one side never reaching the point at
+        # all, decide nothing on their own — those both fall to the note below. The side that
+        # skipped is kept: DittoFS filling the disk is its journal and metadata footprint, while
+        # the baseline filling it is the host's room — two different findings under one name.
+        for r in ditto_skips.get(n, ()):  # the DittoFS side skipped, the baseline measured
+            if values.get(n, {}).get("knfsd", {}).get(r, 0) > 0:
+                one_sided[n] = "dittofs-nfs"
+                break
+        for r in base_skips.get(n, ()):  # the baseline skipped, the DittoFS side measured
+            if values.get(n, {}).get("dittofs-nfs", {}).get(r, 0) > 0:
+                one_sided[n] = "knfsd"
+                break
+    failures += [f"{n} skipped by the disk guard on {one_sided[n]} only: dropped from the figure"
+                 for n in sorted(one_sided)]
+    notes = [f"{n}: dropped from the figure"
+             for n in sorted(skipped_anywhere - set(one_sided))]
 
-    def perf(name, v):
-        return v if meta[name][2] else 1 / v
-
-    # Why each incomplete area is: a step that did not finish, or a point without a value above
-    # zero on a target in some repeat. An area with no points at all is incomplete too.
-    repeats = sorted(rdir.rsplit("/r", 1)[1] for rdir in glob.glob(f"{run}/r[0-9]*"))
-    incomplete = {}
-    for s in steps:
-        for a in STEP_AREAS.get(s["step"], ()) if s["status"] != "ok" else ():
-            incomplete.setdefault(a, f"{s['step']} {s['target']} r{s['repeat']}: {s['status']}")
-    points = {}
-    for name, by in values.items():
-        missing = [t for t in TARGETS for r in repeats if not by[t].get(r, 0) > 0]
-        if missing:
-            incomplete.setdefault(meta[name][0], f"{label(name)} has no value on {missing[0]}")
-            continue
-        d, s = by["dittofs"], by["samba"]
-        points[name] = {"area": meta[name][0], "unit": meta[name][1], "better": "higher" if meta[name][2] else "lower",
-                        "dittofs": [d[r] for r in repeats], "samba": [s[r] for r in repeats],
-                        "ratio": perf(name, statistics.median(d.values())) / perf(name, statistics.median(s.values())),
-                        "repeat_ratios": [perf(name, d[r]) / perf(name, s[r]) for r in repeats]}
-    for a in AREAS:
-        if not any(p["area"] == a for p in points.values()):
-            incomplete.setdefault(a, "no points")
-    areas, score = headline({n: p["ratio"] for n, p in points.items()}, {n: p["area"] for n, p in points.items()},
-                            [a for a in AREAS if a not in incomplete])
+    repeats = sorted((rdir.rsplit("/r", 1)[1] for rdir in glob.glob(f"{run}/r[0-9]*")), key=int)
+    figures, incomplete = {}, {}
+    for cmp_name in COMPARISONS:
+        fig, why = score_comparison(cmp_name, values, meta, steps, repeats, skipped_anywhere)
+        figures[cmp_name] = fig
+        incomplete[cmp_name] = why
+    guard_emptied = set()
+    for cmp_name, why in incomplete.items():
+        for a, reason in why.items():
+            measured_in_area = [n for (c, n), m in meta.items() if c == cmp_name and m[0] == a]
+            if measured_in_area or not skipped_anywhere:
+                # A partially-measured area scores what its measured points give it; an
+                # unmeasured one with no skips behind it failed for some other reason.
+                continue
+            # An area with no point at all, every one of them taken by the disk guard —
+            # skipped.tsv is bigwrite's alone, so a skip is always this comparison's — is
+            # the host's room, not a performance finding: its incompleteness is said once
+            # in the notes and never opens the alert, since a host without the room would
+            # otherwise sit with its alert open for good. The night still fails, having no
+            # figure for the comparison; the one-figure title names the comparison, and the
+            # note under it the reason.
+            if cmp_name == "nfs" and a == "large sequential writes":
+                guard_emptied.add((cmp_name, a))
+                notes.append(f"{COMPARISONS[cmp_name]['label']} {a} area empty: no room for any of its points")
+    # One failure per area, each carrying its comparison: a joined line would turn any
+    # change in the areas' set into a brand-new failure and broadcast it.
+    failures += [f"{COMPARISONS[c]['label']} {a}: incomplete, {reason}"
+                 for c, why in incomplete.items() for a, reason in why.items()
+                 if (c, a) not in guard_emptied]
+    score = geomean(figures[c]["score"] for c in COMPARISONS)
 
     nights = history(work, night)[-7:] if mode != "smoke" else []
     bands = band(work, nights) if mode == "night" else None
     seen_flags = {f for n in nights for f in n.get("flags", [])}
     seen_failures = {re.sub(r" r\d+:", ":", f) for n in nights for f in n.get("failures", [])}
     flags = []
+    # The flagged entities: every comparison's points, areas and figure, and the aggregate.
+    now = {}
+    for cmp_name, fig in figures.items():
+        for name, p in fig["points"].items():
+            now[f"{cmp_name}:{name}"] = p["ratio"]
+        for a, v in fig["areas"].items():
+            if v is not None:
+                now[f"{cmp_name}:{a}"] = v
+        if fig["score"] is not None:
+            now[f"{cmp_name}:score"] = fig["score"]
+    if score is not None:
+        now["score"] = score
+
+    def same_set(figs, cmp_name, area=None):
+        """Whether a past night measured exactly tonight's points in one comparison, from
+        the per-point ratios every summary stores. An area compares over the points of its
+        own area; a comparison's figure and the aggregate over all of them. So a trimmed
+        bigwrite point suspends the large-writes area, that comparison's figure and the
+        aggregate, while the comparison's other areas keep flagging. A night that measured
+        one point more or fewer holds none of tonight's, and
+        both directions of that difference lie: a point that comes back after skipped nights
+        drops tonight's area against smaller-set medians with nothing slower, and a point
+        dropping out the other way hides a real drop. The point's own flag carries its
+        regression; the group entities compare only against same-composition nights."""
+        def names_of(points):
+            return set(n for n, p in points.items() if area is None or p.get("area") == area)
+        return names_of(figs.get(cmp_name, {}).get("points", {})) == names_of(figures[cmp_name]["points"])
+
+    def group_entity(name):
+        """(is-group, area): an area entity carries its own area, so its comparison holds
+        nights that measured that area's points alone; a figure or the aggregate stands
+        above the whole comparison and needs all its points matched."""
+        if name == "score":
+            return True, None
+        cmp_name, _, sub = name.partition(":")
+        if sub == "score":
+            return True, None
+        if sub in COMPARISONS[cmp_name]["areas"]:
+            return True, sub
+        return False, None
+
+    def one(name):
+        text = label(name)
+        cmp_name = name.partition(":")[0]
+        qualifies = cmp_name in COMPARISONS and COMPARISONS[cmp_name]["label"] not in text
+        return f"{text} ({COMPARISONS[cmp_name]['label']})" if qualifies else text
+
+    # An entity with a value tonight but no band never flags, silently or otherwise: the
+    # summary says which are missing, so a host with a thin calibration week can see it.
+    unbanded = []
+    if bands:
+        # Raw entity names persist, so dt history holds a stable vocabulary whatever the
+        # display wording of the day; the summary line renders them.
+        unbanded = [f for f in now if f not in bands]
+    # past_of feeds the flag loop and the uncompared list; past_aggregates uses same_set alone.
+    def past_of(name):
+        is_group, group_area = group_entity(name)
+        out = []
+        for n in nights:
+            figs = figures_of(n)
+            if name == "score":
+                # The aggregate sits on both comparisons: a past night counts only when
+                # it measured tonight's points in both, which its figures then describe.
+                if not all(same_set(figs, c) for c in COMPARISONS):
+                    continue
+                v = aggregate_of({c: figs.get(c, {}).get("score") for c in COMPARISONS})
+            else:
+                cmp_name, _, sub = name.partition(":")
+                # The group entities — a figure or an area — compare geomeans, so only a
+                # same-composition night holds tonight's: the area's own points for an
+                # area, all of the comparison's for the figure. A point's own flag is
+                # where a changed point's regression belongs.
+                if is_group and not same_set(figs, cmp_name, group_area):
+                    continue
+                fig = figs.get(cmp_name, {})
+                if sub == "score":
+                    v = fig.get("score")
+                elif sub in fig.get("areas", {}):
+                    v = fig.get("areas", {}).get(sub)
+                else:
+                    v = fig.get("points", {}).get(sub, {}).get("ratio")
+            if v is not None:
+                out.append(v)
+        return out
+
+    # A group entity with a band, cut from every comparison by differing compositions, flags
+    # nowhere and lands in no list of the missing: a run of guard-skip nights suspends the
+    # group flags without a word unless the summary says so.
+    uncompared = []
+    uncompared_reasons = {}
     if bands and nights:
-        now = {name: p["ratio"] for name, p in points.items()} | {a: v for a, v in areas.items() if v is not None}
-        if score is not None:
-            now["score"] = score
+        for name in now:
+            if not group_entity(name)[0] or name not in bands or past_of(name):
+                continue
+            uncompared.append(name)
+            # No comparable value this week has two causes and the summary must not say
+            # "point sets" when a repeat of failed steps is what the week held: nights with
+            # tonight's points existed, and the entity simply has no value in them.
+            same_set_nights = 0
+            for n in nights:
+                figs = figures_of(n)
+                if name == "score":
+                    alike = all(same_set(figs, c) for c in COMPARISONS)
+                else:
+                    cmp_name, _, sub = name.partition(":")
+                    alike = same_set(figs, cmp_name, group_entity(name)[1])
+                if alike:
+                    same_set_nights += 1
+            uncompared_reasons[name] = ("no value" if same_set_nights
+                                        else "different point sets")
+    if bands and nights:
         for name, v in now.items():
-            past = [n["score"] if name == "score" else n["areas"].get(name) if name in AREAS
-                    else n["points"].get(name, {}).get("ratio") for n in nights]
-            past = [x for x in past if x is not None]
+            past = past_of(name)
             if past and name in bands and v < statistics.median(past) * (1 - bands[name]):
                 flags.append(name)
-    failures += [f"{a}: incomplete, {why}" for a, why in incomplete.items()]
     new_flags = [f for f in flags if f not in seen_flags]
     new_failures = [f for f in failures if re.sub(r" r\d+:", ":", f) not in seen_failures]
 
@@ -316,8 +679,10 @@ def main():
         commits = f" ({count or '?'} commits since `{since[:9]}`)"
 
     harness = open(f"{run}/harness").read().strip() if os.path.exists(f"{run}/harness") else ""
-    extra = {"night": night, "mode": mode, "commit": commit, "harness": harness, "score": score, "areas": areas, "points": points,
-             "flags": flags, "failures": failures, "drives": drive_wear(run)}
+    extra = {"night": night, "mode": mode, "commit": commit, "harness": harness,
+             "score": score, "figures": figures, "flags": flags, "failures": failures,
+             "notes": notes, "uncompared": uncompared, "uncompared_reasons": uncompared_reasons,
+             "unbanded": unbanded, "drives": drive_wear(run)}
     tests = [{"name": f"{s['step']} {s['target']} r{s['repeat']}".replace(" - r-", ""), "suite": ["ditto-nightly"],
               "status": {"ok": "passed", "skipped": "skipped"}.get(s["status"], "failed"), "rawStatus": s["status"],
               "duration": int(float(s["seconds"]) * 1000)} for s in steps]
@@ -331,41 +696,98 @@ def main():
                                "environment": {"commit": commit, "branchName": "develop", "osPlatform": "linux"},
                                "extra": extra}}, f, indent=1)
 
-    # The Slack summary.
-    if score is None:
-        title = f":x: Nightly performance: incomplete, no figure tonight ({', '.join(a for a in AREAS if a in incomplete)})"
-    else:
-        past = [n["score"] for n in nights if n.get("score") is not None]
+    # The Slack summary: one post, the aggregate headline and both figures with their areas.
+    complete = [c for c in COMPARISONS if figures[c]["score"] is not None]
+    mark = ":warning: " if new_flags or new_failures else ""
+
+    def past_aggregates(nights_which):
+        """The aggregate over the nights whose figures are all there, as a night computes it —
+        gated exactly as the aggregate's flags are: a night counts only when it measured
+        tonight's points in both comparisons, so the "was x% last night" and the 7-day median
+        beside the title never speak across differing point sets."""
+        out = []
+        for n in nights_which:
+            figs = figures_of(n)
+            if not all(same_set(figs, c) for c in COMPARISONS):
+                continue
+            v = aggregate_of({c: figs.get(c, {}).get("score") for c in COMPARISONS})
+            if v is not None:
+                out.append(v)
+        return out
+
+    if len(complete) == len(COMPARISONS):
+        past = past_aggregates(nights)
         trend = f", 7-day median {pct(statistics.median(past))}" if past else ""
-        if nights and nights[-1].get("score") is not None:
-            trend = f"; was {pct(nights[-1]['score'])} last night{trend}"
-        elif trend:
-            trend = ";" + trend[1:]
-        mark = ":warning: " if new_flags or new_failures else ""
-        title = f"{mark}DittoFS at {pct(score)} of Samba (geometric mean of the 4 areas, {len(points)} points{trend})"
+        last = past_aggregates(nights[-1:])
+        if past and last:
+            trend = f"; was {pct(last[0])} last night{trend}"
+        npts = sum(len(figures[c]["points"]) for c in COMPARISONS)
+        title = f"{mark}DittoFS aggregate at {pct(score)} (vs Samba {pct(figures['smb']['score'])}"
+        title += f" and vs knfsd {pct(figures['nfs']['score'])}; geometric mean of the figures, {npts} points{trend})"
+    elif complete:
+        c = complete[0]
+        cmp = COMPARISONS[c]
+        missing = [COMPARISONS[x]["label"] for x in COMPARISONS if x not in complete]
+        title = (f"{mark}DittoFS at {pct(figures[c]['score'])} of {cmp['against']} over {cmp['label']}; "
+                 f"the {' and '.join(missing)} comparison incomplete tonight")
+    else:
+        why = "; ".join(f"{COMPARISONS[c]['label']} {a}: {reason}"
+                        for c, areas in incomplete.items() for a, reason in areas.items())
+        if why.count(";") > 2:
+            # Eight clauses of the same refusal is one message too many: the first three,
+            # and the count, carry all a reader needs to go look.
+            picked = [p.strip() for p in why.split(";")[:3]]
+            why = "; ".join(picked) + f"; and {why.count(';') + 1 - len(picked)} more"
+        title = f":x: Nightly performance: incomplete, no figure tonight ({why or 'no points'})"
+
     lines = []
-    if points:
+    # Every comparison with points shows its areas, complete or not: a night that only lost its
+    # mailbox still has its other three areas' scores to say.
+    for c in COMPARISONS:
+        cmp = COMPARISONS[c]
+        points = figures[c]["points"]
+        if not points:
+            continue
         worst = min(points, key=lambda n: points[n]["ratio"])
-        line = f"Worst: {label(worst)} at {pct(points[worst]['ratio'])}."
-        logons = sorted((n for n in points if n.startswith("mailbox-logon")), key=lambda n: int(n.rsplit("-u", 1)[1]))
-        if logons:
-            n = logons[-1]
-            line += f" Mailbox, {n.rsplit('-u', 1)[1]} users: logon {1 / points[n]['ratio']:.1f}x Samba's time."
+        line = f"Worst over {cmp['label']}: {label(worst)} at {pct(points[worst]['ratio'])}."
+        if c == "smb":
+            logons = sorted((n for n in points if n.startswith("mailbox-logon")),
+                            key=lambda n: int(n.rsplit("-u", 1)[1]))
+            if logons:
+                n = logons[-1]
+                line += f" Mailbox, {n.rsplit('-u', 1)[1]} users: logon {1 / points[n]['ratio']:.1f}x Samba's time."
         lines.append(line)
         median = f" (median of {len(repeats)} repeats)" if len(repeats) > 1 else ""
-        lines.append(f"By area, DittoFS vs Samba in MiB/s{median}:")
-        for a, v in areas.items():
-            shown = re.sub(r"\{([\w-]+)\}", lambda m: figure(m.group(1), points), FIGURES[a])
+        lines.append(f"{cmp['label']}, DittoFS vs {cmp['against']} in MiB/s{median}:")
+        for a, v in figures[c]["areas"].items():
+            shown = re.sub(r"\{([\w-]+)\}", lambda m: figure(m.group(1), points, cmp["targets"]), FIGURES[c][a])
             lines.append(f"{a.capitalize()} {pct(v) if v is not None else 'incomplete'}: {shown}")
     if mode == "night" and not bands:
         lines.append("No noise band yet, so no flags: it comes from the calibration nights.")
     elif flags:
         old = len(flags) - len(new_flags)
-        lines.append("Below their 7-day median: " + (", ".join(label(f) for f in new_flags) or "nothing new")
+        lines.append("Below their 7-day median: " + (", ".join(one(f) for f in new_flags) or "nothing new")
                      + (f" ({old} already flagged this week)" if old else ""))
     if failures:
         old = len(failures) - len(new_failures)
         lines.append("Failed: " + ("; ".join(new_failures) or "nothing new") + (f" ({old} failing this week already)" if old else ""))
+    if notes:
+        lines.append("Skipped by the disk guard: " + "; ".join(notes))
+    if uncompared:
+        no_value = [one(f) for f in uncompared if uncompared_reasons[f] == "no value"]
+        diff_sets = [one(f) for f in uncompared if uncompared_reasons[f] == "different point sets"]
+        if diff_sets:
+            lines.append("Different point sets this week: " + "; ".join(diff_sets) + " not compared")
+        if no_value:
+            # A week of incomplete nights with tonight's point sets: the sets match, the
+            # values were never there. One line each; saying "different point sets" here
+            # would name the one thing the week did not have.
+            lines.append("No value for: " + "; ".join(no_value)
+                         + " in a week that measured tonight's points")
+    if unbanded:
+        # Not the no-band-at-all case above: a band that exists yet lacks entities leaves
+        # exactly those silent, and the summary says which.
+        lines.append("No band yet for: " + "; ".join(one(f) for f in unbanded))
     wear = ", ".join(f"{d} {w['written_gb']} GB written, {w['percent_used']}% used" for d, w in extra["drives"].items())
     host = os.environ.get("SCENARIO_HOST") or os.uname().nodename.split(".")[0]
     lines.append(" · ".join(x for x in (f"develop `{commit[:9]}`{commits}" if commit else "", host, wear, f"`{run}/`") if x))

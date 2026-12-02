@@ -1,20 +1,36 @@
 #!/usr/bin/env bash
-# The nightly performance run on a dedicated Linux host: DittoFS, built from develop, against a
-# Samba baseline. Each serves one share over SMB on loopback, mounted by the kernel client with the
-# same options (SMB 3.1.1, cache=none, signing on, encryption and compression off), one target after
-# the other, never both at once. On each target, every step with its own time box:
-#   matrix   fio: read and write, sequential and random, 4k, 64k and 1m blocks, 1, 2, 4 and 8
-#            threads; buffered I/O; reads are time based, writes are one pass over each thread's
-#            file and fsync it at its end
-#   mailbox  the mailbox simulator (bench/workloads/mailbox) with 2, 8 and 16 users, scaled down
-#   files    5,000 files of 4 KiB, 64 KiB and 1.75 MiB, created (each fsynced), then read back
-# Each target starts after an fstrim of the data's file system, and the two take turns going first:
-# one order on odd repeats, the other on even ones, swapped from one date to the next.
-# score.py then compares the two targets point by point and writes the summary. Slack gets it
-# through the scenarios' Slack library (test/scenarios/lib/slack.sh), same bot, same channel, as a
-# reply in the day's thread: a night with a new flag or failure, or with any while no alert is open,
-# shows in the channel too, and so does the first night with no flag and no failure after it; any
-# other night stays in the thread. See post.
+# The nightly performance run on a dedicated Linux host: DittoFS, built from develop, against
+# Samba over SMB and against the kernel's NFS server over NFS, two comparisons in one night.
+# Each target serves one share on loopback, mounted by the kernel client with the same options
+# per protocol (SMB: 3.1.1, cache=none, signing on, encryption and compression off; NFS: 4.1,
+# sec=sys, 1 MiB transfer sizes), one target after the other, never two at once. On each
+# target, every step in its own time box:
+#   matrix    fio: read and write, sequential and random, 4k, 64k and 1m blocks, 1, 2, 4 and 8
+#             threads; buffered I/O over SMB, direct over NFS, where the client would cache
+#             the data — each direct write one stable request, slower than an unstable one
+#             and often reaching the 120 s cap at 4k, which is the cost of scoring the
+#             servers and not the page cache; reads are time based, writes are one pass over
+#             each thread's file and fsync it at its end
+#   mailbox   the mailbox simulator (bench/workloads/mailbox) with 2, 8 and 16 users, scaled down.
+#             SMB only: its scenarios exercise SMB session semantics, so the NFS run skips them
+#   files     5,000 files of 4 KiB, 64 KiB and 1.75 MiB, created (each fsynced), then read back
+#   bigwrite  one file per thread written sequentially, 30 to 100 GB, fsynced at its end, scored
+#             as throughput. NFS only, where it replaces mailbox: hundreds of GB in flight, so a
+#             point that would take the data's file system past 85% of its size — counting
+#             everything the target keeps on it, in DittoFS's case the journal and the metadata
+#             store too — is skipped and recorded
+# Each target starts after an fstrim of the data's file system (a smoke run, or one within
+# minutes of its deadline, skips it). Each comparison's two targets
+# take turns going first — one order on odd days and its reversal on even ones — and on a
+# calibration night both pairs swap again on every repeat; which comparison runs first (SMB
+# or NFS) swaps from one date to the next.
+#
+# score.py then compares the two targets of each comparison point by point and posts one
+# message, with the aggregate and both figures, through the scenarios' Slack library
+# (test/scenarios/lib/slack.sh), same bot, same channel, as a reply in the day's thread: a
+# night with a new flag or failure, or with any while no alert is open, shows in the channel
+# too, and so does the first night with no flag and no failure after it; any other night
+# stays in the thread. See post.
 #
 #   night.sh              as root, from cron at 18:45 (setup.sh writes the cron file)
 #   SMOKE=yes night.sh    one short point of each kind, a few minutes; never posts
@@ -40,22 +56,38 @@
 #   DT_OUT           set by dt, its cell's {out}: dt's checkout is develop's latest commit, so the
 #                    tree runs as it is and dfs is built from it, with no fetch; the summary and
 #                    slack.txt are copied there
-# A step that fails or times out, or a night that can't be scored, makes the exit status 1, so dt's
-# cell fails; a flag is no failure, Slack gets it. A night whose only failure is DittoFS's start
-# stopping at its refused store create exits 3 instead, which known.yaml excuses (see finish).
+#   PERF_DATA / PERF_MNT / PERF_WORK
+#                    where the targets' data, the mounts and the run's state live (defaults
+#                    /srv/perf/data, /srv/perf/mnt, /var/tmp/dittofs-perf)
+#   FLOOR_MIBS       bigwrite's throughput floor, MiB/s (default 100): its time box is the points'
+#                    bytes over it, so a smaller floor gives a slower host more room to finish
+#   MIN_FREE_GB      free space each target's data needs at its start, GiB (default 80)
+# A step that fails or times out, a night that can't be scored, or one whose summary carries
+# any failure at all or is missing either figure, makes the exit status 1, so dt's cell fails;
+# a flag is no failure, Slack gets it. A night whose only failure is DittoFS's start stopping
+# at its refused store create exits 3 instead, which known.yaml excuses (see finish). A run
+# that never takes the lock exits 75 instead; barring that, the cell and the summary agree.
 # Results: /var/tmp/dittofs-perf/<date>/ (a smoke run: smoke-<date>-<time>/), kept 30 days.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TREE="$(cd "$HERE/../.." && pwd)"                               # the scripts, jobs and reporting
 REPO="${REPO:-$(git -C "$HERE" rev-parse --show-toplevel)}"     # the checkout git works in
-WORK=/var/tmp/dittofs-perf      # results, the Go caches and the run's state; smb.conf names it too
-DATA=/srv/perf/data             # the targets' data, emptied after each target
-MNT=/srv/perf/mnt
-# Ports. The API binds every address (it serves TLS), the SMB adapter and Samba loopback only. smb.conf holds PORT_SAMBA;
-# PORT_DEAD is the block store endpoint nothing answers.
-PORT_API=18480 PORT_DFS=18445 PORT_SAMBA=18446 PORT_DEAD=18409
-MOUNT_OPTS=vers=3.1.1,cache=none,sign,uid=0,gid=0
+# Results, the Go caches and the run's state; smb.conf names the work directory too. DATA, MNT
+# and WORK take their places from PERF_DATA, PERF_MNT and PERF_WORK, so the generic names in a
+# host's environment cannot redirect the run's rm -rf or mounts.
+WORK="${PERF_WORK:-/var/tmp/dittofs-perf}"
+DATA="${PERF_DATA:-/srv/perf/data}"               # the targets' data, emptied after each target
+MNT="${PERF_MNT:-/srv/perf/mnt}"
+# Ports. The API binds every address (it serves TLS — see the marker at its bind), the SMB
+# adapter and Samba loopback only. smb.conf holds PORT_SAMBA; PORT_DEAD is the block store
+# endpoint nothing answers. PORT_NFS is the DittoFS NFS adapter: the kernel's server holds the
+# standard 2049, and the two never run at once, but a host's system nfsd could — so they differ.
+# The metrics listener names no port here: its config line binds it on loopback, on one the
+# kernel picks.
+PORT_API=18480 PORT_DFS=18445 PORT_SAMBA=18446 PORT_DEAD=18409 PORT_NFS=18549
+MOUNT_OPTS=vers=3.1.1,cache=none,sign,uid=0,gid=0,nosuid,nodev
+NFS_OPTS=vers=4.1,sec=sys,rsize=1048576,wsize=1048576,nosuid,nodev
 PERF_USER="${PERF_USER:-dittofs-perf}"
 LOCK="${LOCK:-/var/tmp/dittofs-scenarios}"
 CALIBRATION="${CALIBRATION:-no}"
@@ -65,6 +97,7 @@ if test "$SMOKE" = yes; then
     : "${BOX:=600}" "${FILE_SIZE:=64m}" "${RUNTIME:=5}" "${RAMP:=1}" "${BS_LIST:=64k}" "${THREADS_LIST:=2}"
     : "${USERS_LIST:=2}" "${MAILBOX:=01-logon-outlook-start 04-search-reindex}" "${VHDX_SIZE:=64m}"
     : "${MAILBOX_RUNTIME:=10}" "${FILE_SETS:=4k}" "${FILES:=200}"
+    : "${BIG_LIST:=1g:1}"
 fi
 test "$CALIBRATION" = no || : "${REPEATS:=3}"
 : "${REPEATS:=1}" "${BOX:=3600}" "${FILE_SIZE:=512m}" "${RUNTIME:=30}" "${RAMP:=5}"
@@ -72,8 +105,15 @@ test "$CALIBRATION" = no || : "${REPEATS:=3}"
 : "${USERS_LIST:=2 8 16}" "${VHDX_SIZE:=512m}" "${MAILBOX_RUNTIME:=60}"
 : "${MAILBOX:=01-logon-outlook-start 02-mail-flow 03-folder-resort 04-search-reindex 05-ost-full-sync 06-logoff-compaction}"
 : "${FILE_SETS:=4k 64k 1792k}" "${FILES:=5000}"
-export HERE PERF_USER SMOKE PORT_API PORT_DFS PORT_DEAD FILE_SIZE RUNTIME RAMP RW_LIST BS_LIST THREADS_LIST \
-    USERS_LIST VHDX_SIZE MAILBOX_RUNTIME MAILBOX FILE_SETS FILES
+# bigwrite's points, each <file size per thread>:<threads>, fio-style sizes (k, m or g, binary).
+# The largest needs room twice over: it must fit the journal in one go — a point's files are
+# deleted only after the whole point, so with the sync paused everything it writes sits in the
+# journal, which v2 does not size (the first night past the store create shows whether it holds
+# the point) — and it must clear the 85% line of a 500 GB-class data disk (about 396 GiB):
+# four times 90 GiB is 360 GiB.
+: "${BIG_LIST:=30g:1 30g:2 30g:4 100g:1 90g:4}"
+export HERE PERF_USER SMOKE PORT_API PORT_DFS PORT_NFS PORT_DEAD NFS_OPTS DATA FILE_SIZE RUNTIME RAMP \
+    RW_LIST BS_LIST THREADS_LIST USERS_LIST VHDX_SIZE MAILBOX_RUNTIME MAILBOX FILE_SETS FILES BIG_LIST
 
 log() { echo "$(date '+%F %T') $*"; }
 secret() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
@@ -82,13 +122,97 @@ listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 # wait_port PORT SECONDS: waits until something listens on PORT.
 wait_port() { for _ in $(seq "$2"); do listening "$1" && return; sleep 1; done; return 1; }
 
+# kill_our_mountd: the pid recorded beside the ownership marker names a mountd of ours only
+# while /proc still shows rpc.mountd as its command — the file is a day or a reboot old, and a
+# pid it outlives belongs to whatever recycled it. Killed on name-check alone, never on the
+# number.
+kill_our_mountd() {
+    local mp
+    mp="$(cat "$WORK/knfsd-mountd.pid" 2>/dev/null || true)"
+    test -n "$mp" || return 0
+    case "$(tr '\0' ' ' <"/proc/$mp/cmdline" 2>/dev/null)" in
+    *rpc.mountd*) kill -KILL "$mp" 2>/dev/null || true ;;
+    esac
+}
+
+# mountd_loopback: the mountd this start owns must be there, and every socket it holds must
+# sit on loopback alone — ss lists its own by pid, so portmapper registration, absent at
+# these flags on some nfs-utils and beside the point on all, never decides what is checked.
+# A gone or foreign pid fails closed, which a silent empty check cannot.
+mountd_loopback() {
+    local mp wide out
+    mp="$(cat "$WORK/knfsd-mountd.pid" 2>/dev/null || true)"
+    case "$(tr '\0' ' ' <"/proc/$mp/cmdline" 2>/dev/null)" in
+    *rpc.mountd*) ;;
+    *) log "knfsd: no mountd of ours to check; refusing to run the target"; return 1 ;;
+    esac
+    # ss lists its own sockets by pid only with -p, so the filter matches what it must:
+    # without it no row ever carries pid= and every wide bind would pass. Its output is
+    # captured: a failing ss is a check that did not run, and the reason loopback_only
+    # refuses a silently empty ss applies to an ss that errors too. A live,
+    # pid-named mountd with no rows holds no sockets at all — its nfs-utils builds none at
+    # these flags — and no socket is the tightest loopback there is.
+    out="$(ss -H -ltunp)" || { log "knfsd: ss failed; refusing to run the target"; return 1; }
+    wide="$(echo "$out" | awk -v p="pid=$mp," '$0 ~ p { print $5 }' | grep -v -e '^127\.' -e '^\[::1\]' || true)"
+    test -z "$wide" || { log "knfsd: our mountd listens wider than loopback ($wide); refusing"; return 1; }
+    return 0
+}
+
+# assert_target_loopback TARGET: the whole of a target's loopback posture, run once after its
+# start and again before each of its steps: a bind that widens mid-run refuses the next step
+# instead of finishing the night exposed. Both adapter ports are named on a DittoFS target:
+# the one measured, and the one meant to stay off — an off adapter holds no port at all, and
+# the one that answers anything wider than loopback refuses the target either way. The API is
+# the deliberate exception: it binds every address on purpose, since a loopback listener would
+# serve plain HTTP and this run signs in over TLS (the marker at its bind names the ceiling),
+# so it is not asserted here; the metrics listener beside it is loopback by its config's own
+# 127.0.0.1, its port picked by the kernel.
+assert_target_loopback() {
+    case "$1" in
+    dittofs) loopback_only "$PORT_DFS" "$PORT_NFS" || return 1 ;;
+    dittofs-nfs) loopback_only "$PORT_NFS" "$PORT_DFS" || return 1 ;;
+    samba) loopback_only "$PORT_SAMBA" || return 1 ;;
+    # knfsd asserts its one port and its own mountd by pid; every version but 4.1 is off,
+    # which is what keeps lockd — whose sockets the kernel binds wide by nature — from
+    # starting at all.
+    knfsd) loopback_only 2049 && mountd_loopback || return 1 ;;
+    *) log "assert_target_loopback: unknown target '$1'; refusing to run it unasserted"; return 1 ;;
+    esac
+}
+
+# loopback_only PORT...: every listener on the ports must sit on loopback alone, whatever the
+# transport — the servers the night measures are loopback by design, so anything wider, from
+# a bind a config did not apply through an adapter that ignores it to a sidecar a version
+# flag left running, refuses the target instead of exposing it while the night runs. ss must
+# be there to check with: silent when it is not would be no check at all.
+loopback_only() {
+    local p out line
+    test "$#" -gt 0 || { log "loopback_only: no port to check"; return 1; }
+    command -v ss >/dev/null || { log "loopback_only: no ss to check with"; return 1; }
+    for p in "$@"; do
+        # The output is captured, not piped: a failing ss — inet_diag refused, a filter it
+        # rejects — is a check that did not run, and silent-empty-checking is the failure
+        # this function's own comment refuses.
+        out="$(ss -H -ltun "sport = :$p")" || { log "loopback_only: ss failed for port $p"; return 1; }
+        # -H already suppresses ss's header; awk prints only non-blank rows' fifth field, so an
+        # empty out is a read that matched no row, not a blank line taken for a failed read.
+        while read -r line; do
+            test -n "$line" || continue
+            case "$line" in
+            127.* | \[::1\]:*) ;;
+            *) log "port $p listens on $line, wider than loopback: refusing to run the target"; return 1 ;;
+            esac
+        done <<<"$(echo "$out" | awk 'NF { print $5 }')"
+    done
+}
+
+# The steps that run under a time box are this script again: night.sh STEP. They read the target's
+# mount from DIR, its results directory from RES and its state directory from RUN.
+
 # The install helper: the same pair writer and init recorder the compose stack sources. The
 # fetched-harness run packs scripts/lib with the script (the archive call below), so the sourced
 # file is the one the same commit shipped.
 . "$TREE/scripts/lib/dfs-install.sh"
-
-# The steps that run under a time box are this script again: night.sh STEP. They read the target's
-# mount from DIR, its results directory from RES and its state directory from RUN.
 
 build() {
     local src="$WORK/build/src"
@@ -106,7 +230,11 @@ build() {
 dfs_env() { env HOME="$RUN" XDG_CONFIG_HOME="$RUN/config" XDG_STATE_HOME="$RUN/state" PATH="$WORK/build/bin:$PATH" "$@"; }
 
 start_dittofs() {
+    # PROTOCOL (smb or nfs) picks the measured adapter and the data's directory: one
+    # function, two personalities. The bring-up below is the port the launchers'
+    # helper owns, the same shape for both protocols.
     local data="$DATA/dittofs"
+    test "$1" != nfs || data="$DATA/dittofs-nfs"
     mkdir -p "$data"
     # decision: the node's identity is made at each start of this function and the passphrase is
     # the dev value, since every target's wipe rebuilds the installation: the init seals the
@@ -143,20 +271,26 @@ EOF
     # the share and the adapters are set up, so the measured server is the second start. The
     # admin's password travels in a file only, written under umask 077, and every CLI that needs
     # a credential reads a file.
-    dfs_env unshare --net "$HERE/night.sh" setup_boot "$data" >>"$RES/dfs-setup.log" 2>&1 9<&-
+    dfs_env unshare --net "$HERE/night.sh" setup_boot "$data" "$1" >>"$RES/dfs-setup.log" 2>&1 9<&-
     env HOME="$RUN" XDG_CONFIG_HOME="$RUN/config" XDG_STATE_HOME="$RUN/state" \
         setsid "$WORK/build/bin/dfs" start --config "$RUN/config.yaml" >>"$RES/dfs.log" 2>&1 </dev/null 9<&- &
     echo "$!" >"$RUN/pid"
-    # Up to three minutes: the start waits for the block store's first probe, ten attempts with backoff.
-    wait_port "$PORT_DFS" 280
+    # The adapter the run measures listens on its port, the other stays off. Up to three
+    # minutes: the start waits for the block store's first probe, ten attempts with backoff.
+    case "$1" in
+    nfs) wait_port "$PORT_NFS" 280 ;;
+    *) wait_port "$PORT_DFS" 280 ;;
+    esac
 }
 
-# setup_boot DATA: the first start of dfs, in its own network namespace (see start_dittofs).
-# The block store is S3, as a share needs one. Its endpoint (s3stub.py) answers only here, over
-# TLS, so a created share can probe it; the measured server finds nothing there, starts with the
-# store unhealthy, and keeps every write in its journal with the sync paused. So the run measures
-# the frontend alone. No credential goes on a command line, where any user of the host can read it:
-# the helper reads the admin's from its file, and so does every dfsctl call below.
+# setup_boot DATA PROTOCOL: the first start of dfs, in its own network namespace (see
+# start_dittofs). The block store is S3, as a share needs one. Its endpoint (s3stub.py) answers
+# only here, over TLS, so a created share can probe it; the measured server finds nothing there,
+# starts with the store unhealthy, and keeps every write in its journal with the sync paused. So
+# the run measures the frontend alone. No credential goes on a command line, where any user of
+# the host can read it: the helper reads the admin's from its file, and so does every dfsctl call
+# below. PROTOCOL (smb or nfs) picks the measured adapter; the other one is set off below, off
+# its default port that another server on the host may hold.
 setup_boot() {
     local data=$1 cert="$1/state/api-cert.pem" key="$1/state/api-key.pem" out store_id ns_id signed_in
     ip link set lo up
@@ -193,8 +327,9 @@ setup_boot() {
     done
     test "$signed_in" = yes || { echo "setup_boot: the sign-in never succeeded" >&2; exit 1; }
     # dfsctl runs every provisioning command below, each credential through a file written
-    # under the same umask 077 the admin's was. The node takes the store's settings, so
-    # the create below succeeds; a refusal of it stops the run loudly there.
+    # under the same umask 077 the admin's was. The store's settings are not declared by the
+    # component that reads them yet, so the create below is refused until they land, and the
+    # run stops loudly there instead of provisioning behind a refused key.
     printf '{"access_key_id":"perf","secret_access_key":"unreachable"}\n' >"$data/state/store-credential"
     # decision: DittoFS's start exits 3 only here, when the store create is refused unknown_key on
     # one of its remote.* keys, as it is while the node's settings table does not declare the
@@ -222,28 +357,129 @@ setup_boot() {
     # an owner, so the root is owned by nobody, mode 0755, and the perf user may not be able to
     # write under it until a way to set the owner exists. The user keeps read-write, not admin:
     # admin would make DittoFS skip the permission checks that the Samba baseline pays, which
-    # skews the comparison.
+    # skews the comparison. The run stops earlier, at the store create, until the remote store
+    # settings are declared anyway.
+    # decision: --squash none matches knfsd's no_root_squash, so fio as root sees one identity
+    # on both NFS targets; the SMB target's share carries the same flag but is inert under its
+    # disabled NFS adapter. The shares' reach is the loopback the bootstrap's adapters.listen
+    # leaves open. Withdraw it when a night's share ever holds anything but its own
+    # measurements.
     dfsctl share create perf --path /perf --namespace "$ns_id" --client 0.0.0.0/0=read-write --client ::/0=read-write --squash none --flavor sys --flavor kerberos
     dfsctl grant set perf --user "$PERF_USER" --access read-write
-    dfsctl adapter set nfs --enabled=false
-    dfsctl adapter set smb --enabled --setting port="$PORT_DFS"
+    case "$2" in
+    nfs)
+        dfsctl adapter set smb --enabled=false --setting port="$PORT_DFS"
+        dfsctl adapter set nfs --enabled --setting port="$PORT_NFS"
+        ;;
+    *)
+        dfsctl adapter set nfs --enabled=false --setting port="$PORT_NFS"
+        dfsctl adapter set smb --enabled --setting port="$PORT_DFS"
+        ;;
+    esac
     dfsctl adapter list >"$RES/dittofs-adapters.txt"
 }
 
+# start_knfsd: the kernel's NFS server, exporting the target's data as the pseudoroot, so the
+# mount is 127.0.0.1:/ and both targets use the same file system. Its settings follow the test
+# harness's own knfsd fixture: the versions are named on both sides of each protocol's range,
+# so the host's nfs.conf cannot turn one off behind the run's back, and only 4.1 stays on;
+# rpc.mountd answers the kernel's questions about the export (it also serves the MOUNT
+# protocol, which NFSv4 never uses, but the kernel asks it about exports and mounts alike) —
+# it starts after the nfsd file system is mounted, since it opens the kernel's export
+# channels once at its own start, and nothing else loads that file system, the system's
+# nfs-server being off. The listener is loopbound, so only a local 4.1 client can reach a
+# root-squashless export. exportfs -i names only this export, so the host's own export files
+# are never re-read — though exportfs does record it in etab, like any export — and its -u
+# takes the export away again. The ownership marker lives in the work directory and carries
+# the boot id: a claim from an earlier boot describes hardware the kernel has since replaced,
+# so a busy 2049 beside it is somebody's, not ours — the claim is compared with the boot id
+# before anything reclaims by it. It is written before the export, so a failure in between
+# still leaves the start owning its cleanup, and it survives a run killed without one, whose
+# leftovers this boot's next start reclaims instead of refusing its own port. The mountd's
+# pid sits beside the marker, so both a stop and a reclaim kill the one server this start
+# owns, not every mountd on the host.
+start_knfsd() {
+    local owned
+    mkdir -p "$DATA/knfsd"
+    rm -f /etc/exports.d/dittofs-night.exports # an earlier night left its export file here
+    # The nfsd file system carries the kernel's export channels: rpc.nfsd mounts it when it
+    # starts, but rpc.mountd and exportfs come first here, and without it they fail in ways the
+    # night's own port checks cannot name.
+    test -e /proc/fs/nfsd/threads || mount -t nfsd nfsd /proc/fs/nfsd
+    owned="$(cat "$WORK/knfsd-owned" 2>/dev/null || true)"
+    # -n: a claim of nothing beside an unreadable boot id must not read as this boot's —
+    # the empty of the one compares equal to the empty of the other.
+    if test -n "$owned" && test "$owned" = "$(cat /proc/sys/kernel/random/boot_id)" && listening 2049; then
+        log "knfsd: reclaiming the server a killed run left"
+        kill_our_mountd
+        rpc.nfsd 0 2>/dev/null || true
+        exportfs -u 127.0.0.1:"$DATA/knfsd" 2>/dev/null || true
+        ss -K state established '( sport = :2049 )' 2>/dev/null || true
+    fi
+    cat /proc/sys/kernel/random/boot_id >"$WORK/knfsd-owned"
+    # The claim above now names this boot, so stop's boot-id gate passes for it; but a pid still
+    # in the mountd file predates this boot's mountd (written just below) — a killed run's, or a
+    # previous boot's. Empty it before the exportfs whose refusal would hand the night to stop, so
+    # a recycled pid is never name-killed on a claim it never belonged to.
+    : >"$WORK/knfsd-mountd.pid"
+    # decision: no_root_squash on purpose, matching the DittoFS side's --squash none, since fio
+    # runs as root and both targets must see it as the same identity. Its ceiling is the rest of
+    # the line: the export answers loopback alone, from reserved ports, one scratch directory of
+    # the night's own data, and no version but 4.1 — which is also what keeps lockd, whose
+    # sockets the kernel binds wide by nature, from starting at all. rpc.mountd runs beside to
+    # answer the kernel's questions about the export; it has no bind option, so where its
+    # nfs-utils opens sockets at these flags they are wide, and the pid check refuses the
+    # target. Withdraw this when a night's export ever holds anything but its own measurements.
+    exportfs -i -o rw,fsid=0,no_root_squash,no_subtree_check,secure 127.0.0.1:"$DATA/knfsd"
+    setsid rpc.mountd --foreground --no-nfs-version 2 --no-nfs-version 3 \
+        >>"$RES/mountd.log" 2>&1 </dev/null 9<&- &
+    echo "$!" >"$WORK/knfsd-mountd.pid"
+    # --rdma=0 pins the host's nfs.conf out of RDMA: the kernel refuses RDMA on port 0, which
+    # is the complaint this prints once a night, and no rdma line in that file can leave a
+    # listener of its own behind the ones the flags below name. The disabled versions are named
+    # from the kernel's own list, not spelled out: a --no-nfs-version for a version the kernel's
+    # nfsd does not carry at all — some 6.8 builds never knew 2 — makes rpc.nfsd refuse the
+    # whole line with "Unsupported version", so every version the kernel lists beside 4.1 is
+    # turned off and 4.1 stays the only one served; a version absent from the list can never be
+    # on, named flags or not.
+    novers=""
+    case " $(sed 's/[-+]//g' /proc/fs/nfsd/versions) " in
+    *" 4.1 "*) ;;
+    *) log "knfsd: the kernel's nfsd serves no 4.1; refusing to run the target"; return 1 ;;
+    esac
+    for v in $(sed 's/[-+]//g' /proc/fs/nfsd/versions); do
+        test "$v" = 4.1 || novers="$novers --no-nfs-version $v"
+    done
+    # shellcheck disable=SC2086 # novers is a list of flags, spelled one per entry above
+    rpc.nfsd --host 127.0.0.1 --port 2049 --rdma=0 $novers --nfs-version 4.1 --no-udp --grace-time 10 8
+    wait_port 2049 60
+}
+
+# start_samba: its own smbd, from the smb.conf template with this run's paths filled in. The
+# generated file goes in RUN, deleted by stop along with the rest.
 start_samba() {
     mkdir -p "$WORK/samba/private" "$WORK/samba/lock" "$WORK/samba/state" "$WORK/samba/cache" "$WORK/samba/run" "$DATA/samba"
+    sed -e "s|@WORK@|$WORK|g" -e "s|@DATA@|$DATA|g" "$HERE/smb.conf" >"$RUN/smb.conf"
     chown "$PERF_USER:" "$DATA/samba"
-    printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | smbpasswd -c "$HERE/smb.conf" -s -a "$PERF_USER" >/dev/null
-    setsid smbd --foreground --no-process-group --configfile="$HERE/smb.conf" >>"$RES/smbd.out" 2>&1 </dev/null 9<&- &
+    printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | smbpasswd -c "$RUN/smb.conf" -s -a "$PERF_USER" >/dev/null
+    setsid smbd --foreground --no-process-group --configfile="$RUN/smb.conf" >>"$RES/smbd.out" 2>&1 </dev/null 9<&- &
     echo "$!" >"$RUN/pid"
     wait_port "$PORT_SAMBA" 60
 }
 
-# start TARGET: a fresh server for TARGET (dittofs or samba), its share mounted on DIR. The servers
-# don't keep the lock's descriptor (9), so one that outlived the run could not hold the lock.
+# start TARGET: a fresh server for TARGET (dittofs, samba, dittofs-nfs or knfsd), its share
+# mounted on DIR with the protocol's fixed options. The servers don't keep the lock's descriptor
+# (9), so one that outlived the run could not hold the lock.
 start() {
-    local port=$PORT_DFS p
-    for p in "$PORT_API" "$PORT_DFS" "$PORT_SAMBA" "$PORT_DEAD"; do
+    local p ports="" src opts owned
+    case "$1" in
+    dittofs | samba) ports="$PORT_API $PORT_DFS $PORT_SAMBA $PORT_DEAD" ;;
+    dittofs-nfs) ports="$PORT_API $PORT_DFS $PORT_NFS $PORT_DEAD" ;;
+    # Busy 2049 is ours to reclaim when a live-boot claim says a killed run left it;
+    # otherwise it is somebody else's server — a stale claim from an earlier boot included.
+    knfsd) owned="$(cat "$WORK/knfsd-owned" 2>/dev/null || true)"; test -n "$owned" && test "$owned" = "$(cat /proc/sys/kernel/random/boot_id)" && ports="" || ports=2049 ;;
+    esac
+    for p in $ports; do
         ! listening "$p" || { log "port $p is in use"; return 1; }
     done
     # The host is shared: a target needs room for its data and the journal's dead data with some to spare.
@@ -251,21 +487,59 @@ start() {
     test "$p" -ge "${MIN_FREE_GB:-80}" || { log "only ${p} GiB free on $DATA"; return 1; }
     mkdir -p "$RUN" "$RES" "$DIR"
     chmod 700 "$RUN"
-    if test "$1" = samba; then port=$PORT_SAMBA && start_samba; else start_dittofs; fi
-    printf 'username=%s\npassword=%s\n' "$PERF_USER" "$PASSWORD" >"$RUN/credentials"
-    mount -t cifs //127.0.0.1/perf "$DIR" -o "$MOUNT_OPTS,port=$port,credentials=$RUN/credentials"
-    grep " $DIR " /proc/mounts >"$RES/mount.txt"
-    grep -E 'Dialect|Signing|signed|Encrypt|Compress|Security' /proc/fs/cifs/DebugData >>"$RES/mount.txt" 2>/dev/null || true
+    case "$1" in
+    dittofs | samba) src="//127.0.0.1/perf" ;;
+    dittofs-nfs) src="127.0.0.1:/perf" ;;
+    knfsd) src="127.0.0.1:/" ;;
+    esac
+    case "$1" in
+    samba)
+        start_samba
+        assert_target_loopback samba
+        opts="$MOUNT_OPTS,port=$PORT_SAMBA"
+        ;;
+    dittofs)
+        start_dittofs smb
+        assert_target_loopback dittofs
+        opts="$MOUNT_OPTS,port=$PORT_DFS"
+        ;;
+    dittofs-nfs)
+        start_dittofs nfs
+        assert_target_loopback dittofs-nfs
+        opts="$NFS_OPTS,port=$PORT_NFS"
+        ;;
+    knfsd)
+        start_knfsd
+        assert_target_loopback knfsd
+        opts="$NFS_OPTS"
+        ;;
+    esac
+    if test "$1" = dittofs || test "$1" = samba; then
+        printf 'username=%s\npassword=%s\n' "$PERF_USER" "$PASSWORD" >"$RUN/credentials"
+        opts="$opts,credentials=$RUN/credentials"
+        mount -t cifs "$src" "$DIR" -o "$opts"
+        grep " $DIR " /proc/mounts >"$RES/mount.txt"
+        grep -E 'Dialect|Signing|signed|Encrypt|Compress|Security' /proc/fs/cifs/DebugData >>"$RES/mount.txt" 2>/dev/null || true
+    else
+        # opts holds the protocol's options with the server's port already in it.
+        mount -t nfs "$src" "$DIR" -o "$opts"
+        grep " $DIR " /proc/mounts >"$RES/mount.txt"
+    fi
 }
 
 matrix() {
-    local dir="$DIR/matrix" out="$RES/matrix" rw bs t name failed=0 max=0
+    local dir="$DIR/matrix" out="$RES/matrix" rw bs t name failed=0 max=0 direct=""
     mkdir -p "$dir" "$out"
     for t in $THREADS_LIST; do test "$t" -le "$max" || max=$t; done
     # One file per thread, laid out once: the reads read them and the writes write them over.
     # shellcheck disable=SC2016 # $jobnum is fio's
     fio --name=layout --directory="$dir" --filename_format='bench.$jobnum' --size="$FILE_SIZE" --rw=write \
         --bs=1m --numjobs="$max" --ioengine=psync --end_fsync=1 --output-format=json --output="$out/layout.json"
+    # NFS mounts cache file data in the client where SMB's cache=none does not, so the NFS
+    # runs go direct, reads and writes alike: a buffered one scores the page cache after its
+    # first pass. bigwrite keeps its buffered write with the fsync at its end, which is its
+    # own spec.
+    test "${MATRIX_DIRECT:-no}" = yes && direct="--direct=1"
     for rw in $RW_LIST; do
         for bs in $BS_LIST; do
             for t in $THREADS_LIST; do
@@ -273,13 +547,24 @@ matrix() {
                 read) name=seq-read ;; randread) name=rand-read ;; write) name=seq-write ;; randwrite) name=rand-write ;;
                 esac
                 name="$name-$bs-t$t"
-                # A write ends with an fsync of its file; 120 s caps a slow one.
-                local how=(--runtime=120 --end_fsync=1)
-                case "$rw" in *read) how=(--time_based --runtime="$RUNTIME" --ramp_time="$RAMP") ;; esac
+                # A write ends with an fsync of its file; 120 s caps a slow one. Both kinds
+                # carry the direct flag where the protocol's client would cache them:
+                # ${direct:+"$direct"} expands to nothing when the target runs buffered,
+                # so fio never sees an empty argument where the flag would go.
+                local how=(${direct:+"$direct"} --runtime=120 --end_fsync=1)
+                case "$rw" in
+                *read)
+                    if test -n "$direct"; then
+                        how=("$direct" --time_based --runtime="$RUNTIME" --ramp_time="$RAMP")
+                    else
+                        how=(--time_based --runtime="$RUNTIME" --ramp_time="$RAMP")
+                    fi
+                    ;;
+                esac
                 drop_caches
                 # shellcheck disable=SC2016 # $jobnum is fio's
                 fio --name="$name" --directory="$dir" --filename_format='bench.$jobnum' --size="$FILE_SIZE" \
-                    --rw="$rw" --bs="$bs" --numjobs="$t" --ioengine=psync --direct=0 "${how[@]}" --group_reporting \
+                    --rw="$rw" --bs="$bs" --numjobs="$t" --ioengine=psync "${how[@]}" --group_reporting \
                     --write_bw_log="$out/$name" --write_iops_log="$out/$name" --log_avg_msec=1000 --per_job_logs=0 \
                     --output-format=json --output="$out/$name.json" || failed=$((failed + 1))
             done
@@ -348,6 +633,68 @@ files() {
     test "$failed" -eq 0
 }
 
+# tobytes SIZE: an fio-style size (1k, 512m, 30g, 100g) in bytes.
+tobytes() {
+    local n="${1%[kKmMgG]}" u="${1: -1}"
+    case "$u" in
+    k | K) echo $((n * 1024)) ;;
+    m | M) echo $((n * 1024 * 1024)) ;;
+    g | G) echo $((n * 1024 * 1024 * 1024)) ;;
+    *) echo "$1" ;;
+    esac
+}
+
+# bigwrite: one file per thread, written once, sequentially, then fsynced. The score is
+# throughput. A point that would take the data's file system past 85% of its size is skipped
+# and named in skipped.tsv — the df counts everything the target keeps on it, in DittoFS's case
+# the journal and the metadata store beside the data, since they share the file system. Each
+# point records the target's own footprint beside it, so the first real nights can see whether
+# the freed points land: DittoFS's journal releases deleted bytes by its own schedule, which
+# a df on the shared file system cannot separate.
+bigwrite() {
+    local dir="$DIR/bigwrite" out="$RES/bigwrite" point size t name used total failed=0
+    mkdir -p "$dir" "$out"
+    for point in $BIG_LIST; do
+        # The point feeds arithmetic and a file name, so it is checked first: anything but
+        # <size with one k/m/g unit>:<threads, 1-99> fails the step instead of being evaluated.
+        if ! [[ $point =~ ^[1-9][0-9]{0,5}[kmgKMG]:[1-9][0-9]{0,1}$ ]]; then
+            log "bigwrite: bad point '$point' (want <size>[kmg]:<threads>)"
+            failed=$((failed + 1))
+            continue
+        fi
+        size="${point%%:*}"
+        t="${point##*:}"
+        # The point's name feeds fio, the box sum and the scoring alike, so its unit is
+        # canonical: a capital one would name a point nothing else can find.
+        size="${size,,}"
+        name="bigwrite-$size-t$t"
+        used="$(df -B1 --output=used "$DATA" 2>/dev/null | tail -1 | tr -dc 0-9)"
+        total="$(df -B1 --output=size "$DATA" 2>/dev/null | tail -1 | tr -dc 0-9)"
+        # Either df read failing proves nothing about the point ahead: a used that read as
+        # nothing would under-count and clear a point that should skip, so both numbers are
+        # numbers or the step fails.
+        [[ $used =~ ^[0-9]+$ ]] || { log "bigwrite: used for $DATA is '$used', not a number"; failed=$((failed + 1)); break; }
+        test "$total" -gt 0 || { log "bigwrite: no size for $DATA in df"; failed=$((failed + 1)); break; }
+        if test $((used + t * $(tobytes "$size"))) -gt $((total * 85 / 100)); then
+            printf '%s\tskipped: over 85%% of the disk\n' "$name" >>"$out/skipped.tsv"
+            log "bigwrite: $name skipped, not to fill the disk past 85%"
+            continue
+        fi
+        drop_caches
+        # shellcheck disable=SC2016 # $jobnum is fio's
+        fio --name="$name" --directory="$dir" --filename_format='big.$jobnum' --size="$size" \
+            --rw=write --bs=1m --numjobs="$t" --ioengine=psync --end_fsync=1 --group_reporting \
+            --output-format=json --output="$out/$name.json" || failed=$((failed + 1))
+        # The next point needs the room: the files go before the capacity check reads df again.
+        rm -f "$dir"/big.*
+        awk -v OFS='\t' -v n="$name" -v s="$(date +%F\ %T)" \
+            -v du="$(du -sm "${DATA:?}/${DIR##*/}" 2>/dev/null | cut -f1)" \
+            'BEGIN { print n, s, du }' >>"$out/space.tsv"
+    done
+    rmdir "$dir" 2>/dev/null || true
+    test "$failed" -eq 0
+}
+
 # post NIGHT: posts NIGHT's summary by the rules above, in the thread of the day that slack-day,
 # beside the nights, keeps. score.py's NIGHT/alert says new, same or clear; alert-open, beside the
 # nights, stays from a night with a new flag or failure, or with any while no alert is open, to the
@@ -392,7 +739,7 @@ $text"
 }
 
 case "${1:-}" in
-build | start | setup_boot | matrix | mailbox | files | post) "$@"; exit ;;
+build | start | setup_boot | matrix | mailbox | files | bigwrite | post) "$@"; exit ;;
 "") ;;
 *) echo "usage: night.sh" >&2; exit 2 ;;
 esac
@@ -435,8 +782,9 @@ log "start: harness $HARNESS, calibration $CALIBRATION, smoke $SMOKE, $REPEATS r
 printf 'step\ttarget\trepeat\tstatus\tseconds\n' >"$NIGHT/steps.tsv"
 
 # step NAME TARGET REPEAT BOX [ARGS]: runs night.sh NAME [ARGS] in a time box cut to end before the
-# hard stop, and records it in steps.tsv: ok, fail, timeout (killed at the box), refused (DittoFS's
-# start exited 3, stopped at its refused store create) or skipped (no time).
+# hard stop, and records it in steps.tsv: ok, fail, timeout (killed at the box), refused
+# (DittoFS's start exited 3, stopped at its refused store create), skipped (no time) or posture
+# (refused before it ran, by its target's loopback check).
 step() {
     local name="$1" target="$2" repeat="$3" box="$4" left status=ok rc=0 t0="$EPOCHREALTIME"
     shift 4
@@ -447,7 +795,7 @@ step() {
         test "$box" -le "$left" || box="$left"
         log "$name $target r$repeat: box ${box}s"
         timeout --kill-after=30 "$box" "$HERE/night.sh" "$name" "$@" || rc=$?
-        case "$rc $name $target" in "0 "*) ;; "3 start dittofs") status=refused ;; "124 "* | "137 "*) status=timeout ;; *) status=fail ;; esac
+        case "$rc $name $target" in "0 "*) ;; "3 start dittofs" | "3 start dittofs-nfs") status=refused ;; "124 "* | "137 "*) status=timeout ;; *) status=fail ;; esac
     fi
     awk -v OFS='\t' -v n="$name" -v t="$target" -v r="$repeat" -v s="$status" -v a="$t0" -v b="$EPOCHREALTIME" \
         'BEGIN { print n, t, r, s, sprintf("%.1f", b - a) }' >>"$NIGHT/steps.tsv"
@@ -468,6 +816,9 @@ host_state() {
         test ! -x "$WORK/build/bin/dfs" || "$WORK/build/bin/dfs" version
         grep -A1 '^md' /proc/mdstat || true
         ps -eo pcpu,rss,user,comm --sort=-pcpu | head -6
+        # The listening table has become part of the night's record: the posture the run
+        # asserts of its own servers is audible beside whatever the host itself leaves on.
+        ss -H -ltunp 2>/dev/null || true
     } >"$NIGHT/host-$1.txt" 2>&1
     local d
     for d in /dev/nvme[0-9]; do
@@ -479,18 +830,63 @@ host_state() {
 
 # stop TARGET: unmounts it, stops its server and empties its data.
 stop() {
-    local mnt="$MNT/$1" pid
-    timeout 60 umount "$mnt" 2>/dev/null || umount -l "$mnt" 2>/dev/null || true
+    local mnt="$MNT/$1" pid owned
+    # -f on the hard mount first: a target cut off mid-write leaves dirty pages behind, and
+    # unmounting lazily makes the next drop_caches's sync wait on a server already gone.
+    timeout 60 umount -f "$mnt" 2>/dev/null || umount -l "$mnt" 2>/dev/null || true
     pid="$(cat "$RUN/pid" 2>/dev/null || true)"
     # SIGKILL: a graceful dfs stop would wait for uploads that never happen. Anything else started
     # from this run's configuration goes too.
     test -z "$pid" || kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
     pkill -KILL -f -- "--config $RUN/config.yaml" 2>/dev/null || true
+    pkill -KILL -f -- "--configfile=$RUN/smb.conf" 2>/dev/null || true
+    # An smbd of a harness from before the config moved into the run's directory.
     pkill -KILL -f -- "--configfile=$HERE/smb.conf" 2>/dev/null || true
     for _ in $(seq 50); do
-        pgrep -f -- "--config $RUN/config.yaml|--configfile=$HERE/smb.conf" >/dev/null || break
+        pgrep -f -- "--config $RUN/config.yaml|--configfile=$RUN/smb.conf|--configfile=$HERE/smb.conf" >/dev/null || break
         sleep 0.2
     done
+    owned="$(cat "$WORK/knfsd-owned" 2>/dev/null || true)"
+    # stop gate mirrors the port check: an empty claim beside an unreadable boot id is
+    # somebody's nfsd, not ours to take down.
+    if test "$1" = knfsd && test -n "$owned" && test "$owned" = "$(cat /proc/sys/kernel/random/boot_id)"; then
+        # Only a start that wrote this boot's claim owns the kernel's server, so a start refused on a busy
+        # port never shuts down whatever held it, and a claim from an earlier boot is not
+        # this hardware's. The mountd dies by the name-checked pid and the file empties with
+        # it — a killed mountd's pid belongs to nobody — then the threads, retried since a
+        # client still on the mount can hold an attempt off, then the export. The marker
+        # stays when the port refuses to go quiet: the next start reclaims what is still
+        # ours, rather than losing the claim and refusing its own port for good. The
+        # lingering connections its sockets accepted stop being answered once the threads are
+        # gone and wedge the client until it errors out, so our sockets go too; dst 2049 is
+        # left alone, since those connections are the host's own to remote servers.
+        kill_our_mountd
+        : >"$WORK/knfsd-mountd.pid"
+        for _ in 1 2 3 4 5; do
+            rpc.nfsd 0 2>/dev/null || true
+            listening 2049 || break
+            sleep 1
+        done
+        exportfs -u 127.0.0.1:"$DATA/knfsd" 2>/dev/null || true
+        ss -K state established '( sport = :2049 )' 2>/dev/null || true
+        # The claim outlives a port that stays busy: the next start reclaims what is still
+        # ours, instead of losing the claim and refusing its own port for good.
+        listening 2049 || rm -f "$WORK/knfsd-owned" "$WORK/knfsd-mountd.pid"
+    else
+        # Every one of the night's own servers dies by SIGKILL, and a killed server's
+        # lingering connections are never answered again: the kernel client on them wedges
+        # until it errors out, and its dirty pages can hang the next target's drop_caches
+        # sync. Only a start that produced a server of ours reclaims: a foreign one holding
+        # the port has its connections left exactly as they are. The port is the target's
+        # own listener's, so dst, the host's own outbound connections, is left alone.
+        if test -n "$pid" || test -e "$RUN/pid"; then
+            case "$1" in
+            dittofs)    ss -K state established '( sport = :'"$PORT_DFS"' )' 2>/dev/null || true ;;
+            dittofs-nfs) ss -K state established '( sport = :'"$PORT_NFS"' )' 2>/dev/null || true ;;
+            samba)      ss -K state established '( sport = :'"$PORT_SAMBA"' )' 2>/dev/null || true ;;
+            esac
+        fi
+    fi
     test "$1" != samba || cp "$WORK/samba/smbd.log" "$RES/" 2>/dev/null || true
     rm -rf "${DATA:?}/$1" "$RUN" "$WORK/samba"
     STARTED=""
@@ -519,24 +915,26 @@ finish() {
         test -s "$WORK/trend.csv" || head -1 "$NIGHT/points.csv" >"$WORK/trend.csv"
         tail -n +2 "$NIGHT/points.csv" >>"$WORK/trend.csv"
     fi
-    # A failed or timed-out step fails the night, and so does a night with no figure.
+    # A failed or timed-out step fails the night, and so does a night missing either figure or
+    # carrying any failure at all in its summary — the cell and the summary never disagree.
     if test "$rc" -eq 0 && { awk -F'\t' 'NR > 1 && ($4 == "fail" || $4 == "timeout") { f = 1 } END { exit !f }' "$NIGHT/steps.tsv" ||
-        ! python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["results"]["extra"]["score"] is None)' "$NIGHT/summary.json"; }; then
+        ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; sys.exit(e["score"] is None or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
         rc=1
-        # decision: the night exits 3 only when every failure its summary lists is DittoFS's start
-        # refused at its store create, or an area that start left incomplete, and Samba has points
-        # in every area, each above zero in every repeat. score.py names one reason per incomplete
-        # area, so the refusal would hide a Samba point missing. Any other failure (a Samba step, a
-        # fio error, a figure missed for another reason) keeps exiting 1, so the known entry that
-        # matches "exited 3" never excuses it.
+        # decision: the night exits 3 only when every failure its summary lists is one of
+        # DittoFS's two starts refused at its store create (the SMB one or the NFS one), or an
+        # area such a start left incomplete, and Samba has points in every area, each above zero
+        # in every repeat. score.py names one reason per incomplete area, so the refusal would
+        # hide a Samba point missing. Any other failure (a Samba step, a fio error, a figure
+        # missed for another reason) keeps exiting 1, so the known entry that matches "exited
+        # 3" never excuses it.
         if python3 -B -c 'import csv, json, re, sys
 night, repeats = sys.argv[1], [str(r + 1) for r in range(int(sys.argv[2]))]
 sys.path.insert(0, sys.argv[3])
-from score import AREAS
+from score import COMPARISONS
 failures = json.load(open(night + "/summary.json"))["results"]["extra"]["failures"]
 samba = {(p["point"], p["repeat"]): p for p in csv.DictReader(open(night + "/points.csv")) if p["target"] == "samba"}
-sys.exit(not (all(re.fullmatch(r"(.+: incomplete, )?start dittofs r\d+: refused", f) for f in failures)
-              and {p["area"] for p in samba.values()} == set(AREAS)
+sys.exit(not (all(re.fullmatch(r"(.+: incomplete, )?start dittofs(-nfs)? r\d+: refused", f) for f in failures)
+              and {p["area"] for p in samba.values()} == set(COMPARISONS["smb"]["areas"])
               and all(float(samba.get((n, r), {"value": 0})["value"]) > 0 for n, _ in samba for r in repeats)))' \
             "$NIGHT" "$REPEATS" "$HERE"; then
             rc=3
@@ -574,20 +972,67 @@ host_state before
 STATE=yes
 
 DAY=$(($(date +%s) / 86400))
+# bigwrite's time box: its own, since one box for all steps sized it for reads. The bytes it
+# writes are the points' sum, so at a floor throughput — a target slower than this is a finding,
+# not a reason to cut the step short —
+FLOOR_MIBS="${FLOOR_MIBS:-100}"
+# the box is their sum over the floor, with slack for the drop_caches syncs and the deletes.
+# Any positive whole floor goes: a slow host may raise its box with a smaller one.
+[[ $FLOOR_MIBS =~ ^[1-9][0-9]*$ ]] || { log "FLOOR_MIBS='$FLOOR_MIBS' is not a floor in MiB/s; using 100"; FLOOR_MIBS=100; }
+BIGWRITE_BOX=900
+if test "$SMOKE" = no; then
+    _sum=0
+    for _point in $BIG_LIST; do
+        if [[ $_point =~ ^[1-9][0-9]{0,5}[kmgKMG]:[1-9][0-9]{0,1}$ ]]; then
+            _size="${_point%%:*}"
+            _sum=$((_sum + ${_point##*:} * $(tobytes "${_size,,}") / 1048576))
+        else
+            # bigwrite itself fails this entry; the box says so here too, so a night whose
+            # numbers disagree has the reason in its log.
+            log "bigwrite: bad point '$_point' left out of the box sum (want <size>[kmg]:<threads>)"
+        fi
+    done
+    BIGWRITE_BOX=$((_sum / FLOOR_MIBS + 900))
+fi
+export BIGWRITE_BOX
 if test -x "$WORK/build/bin/dfs"; then
     for repeat in $(seq "$REPEATS"); do
-        order=(dittofs samba)
-        test $(((DAY + repeat) % 2)) -eq 1 || order=(samba dittofs)
-        for target in "${order[@]}"; do
-            test "$SMOKE" = yes || timeout 300 fstrim -v "$DATA" || true
-            export DIR="$MNT/$target" RES="$NIGHT/r$repeat/$target" PASSWORD
-            PASSWORD="$(secret)"
-            rm -rf "${DATA:?}/$target" "$RUN"
-            STARTED="$target"
-            if step start "$target" "$repeat" 420 "$target"; then
-                for s in matrix mailbox files; do step "$s" "$target" "$repeat" "$BOX" || true; done
-            fi
-            stop "$target"
+        # Within each comparison the targets take turns going first, and the comparisons swap
+        # their own turn from one date to the next.
+        smb=(dittofs samba)
+        nfs=(dittofs-nfs knfsd)
+        test $(((DAY + repeat) % 2)) -eq 1 || { smb=(samba dittofs); nfs=(knfsd dittofs-nfs); }
+        if test $((DAY % 2)) -eq 1; then pairs=(nfs smb); else pairs=(smb nfs); fi
+        for pair in "${pairs[@]}"; do
+            case "$pair" in
+            smb) order=("${smb[@]}") && steps="matrix mailbox files" ;;
+            nfs) order=("${nfs[@]}") && steps="matrix files bigwrite" ;;
+            esac
+            for target in "${order[@]}"; do
+                # The trim runs only while it and a step's worth of night fit: a trim this near
+                # the deadline spends its 300 s and the reserve's cleanup window with it.
+                test "$SMOKE" = yes || test $((DEADLINE - RESERVE - $(date +%s))) -lt 360 || timeout 300 fstrim -v "$DATA" || true
+                # The NFS client caches file data where SMB's cache=none does not, so the NFS
+                # matrix runs go direct, reads and writes alike: they score the servers, not
+                # the page cache.
+                MATRIX_DIRECT=no
+                test "$pair" = smb || export MATRIX_DIRECT=yes
+                export DIR="$MNT/$target" RES="$NIGHT/r$repeat/$target" PASSWORD
+                PASSWORD="$(secret)"
+                rm -rf "${DATA:?}/$target" "$RUN"
+                STARTED="$target"
+                if step start "$target" "$repeat" 420 "$target"; then
+                    for s in $steps; do
+                        # The posture holds for a step or refuses it: a bind that widens
+                        # mid-run never finishes a night exposed.
+                        assert_target_loopback "$target" || { log "$target: loopback posture broken; stopping its steps"; printf '%s\t%s\t%s\tposture\t0\n' "$s" "$target" "$repeat" >>"$NIGHT/steps.tsv"; break; }
+                        box="$BOX"
+                        test "$s" != bigwrite || box="$BIGWRITE_BOX"
+                        step "$s" "$target" "$repeat" "$box" || true
+                    done
+                fi
+                stop "$target"
+            done
         done
     done
 fi
