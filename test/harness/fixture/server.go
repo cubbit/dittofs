@@ -101,11 +101,10 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 // decision: the store is kept off the journal's directory tree, so a host can
 // give the journal a device of its own. With no journal maximum set, the
 // journal's pool makes spare segments until its device is full, and a store
-// on that device then has no
-// room for its own files: its write of a memory-mapped log faults and dfs
-// dies mid-test. On a host where both are one device, as a developer's, this
-// changes nothing. Withdraw it if the fixture sets a journal maximum
-// below its device's size.
+// on that device then has no room for its own files: its write of a
+// memory-mapped log faults and dfs dies mid-test. On a host where both are
+// one device, as a developer's, this changes nothing. Withdraw it if the
+// fixture sets a journal maximum below its device's size.
 func (s *Server) store() string { return filepath.Join(s.home, "store") }
 
 // install writes the installation's bootstrap, its storage key and its
