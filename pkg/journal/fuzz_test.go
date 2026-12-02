@@ -1219,6 +1219,14 @@ write(share=0, file=0, off=3732, len=503, pattern=0x27)
 draw()
 repack()
 repack()`,
+
+	// A failed window drops the only write of share 1's file, which then holds
+	// nothing: a Sync naming it through share 0 is owed the failure's report.
+	`write(share=1, file=0, off=0, len=1, pattern=0x00)
+write(share=1, file=2, off=1, len=1, pattern=0x00)
+fail_window()
+sync(share=1, file=0)
+sync(share=0, file=2)`,
 }
 
 // allJournalSeeds is every seed group, shared by the fuzz target and the

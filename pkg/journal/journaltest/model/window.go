@@ -139,10 +139,21 @@ func (m *Model) forget(f *file) {
 // unreportedAmong returns the files among ids whose failed window no Sync has
 // yet reported, in the order of ids, that share tag may name: not a file
 // another share holds.
+//
+// decision: a file another share wrote but that holds nothing may be claimed
+// again, as the claim rule lets any share write it, and a Sync through any
+// share that names it is owed the report. Which of the two answers the
+// journal gives is its own: once the file's entry settles away — no held
+// content, no marker, no noted segment, no retained extent — no tag is left
+// and its tag check passes any share, while a segment still noting the file
+// keeps the entry tag-only and the journal refuses the other share with
+// ErrOtherShare, which Sync's own rule accepts before this one runs. The
+// report itself is per file, never per share. Overturned if the journal
+// reports a failed window per share rather than per file.
 func (m *Model) unreportedAmong(tag shareTag, ids []fileID) []fileID {
 	var out []fileID
 	for _, id := range ids {
-		if f := m.files[id]; m.unreported[id] && (f == nil || f.tag == tag) && !slices.Contains(out, id) {
+		if f := m.files[id]; m.unreported[id] && (f == nil || f.tag == tag || !f.holdsAnything()) && !slices.Contains(out, id) {
 			out = append(out, id)
 		}
 	}

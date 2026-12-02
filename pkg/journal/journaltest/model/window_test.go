@@ -363,3 +363,26 @@ func TestALossOfAForgottenFilesWriteIsJudgedOnce(t *testing.T) {
 		diverged(t, m.Lose(loss(4, 6, nil)))
 	})
 }
+
+// A file whose only write a failed window dropped holds nothing, so no share
+// holds it: a Sync through another share may name it, and is owed the
+// failure's report as the writer's share would be. A file the other share
+// still holds is refused instead.
+func TestAFailedWindowsReportGoesToAnyShareOnceTheFileHoldsNothing(t *testing.T) {
+	id := fid(2)
+	lost := journal.LossEvent{SeqNum: 1, Share: shareB, File: id, Extent: ext(1, 1), Version: ver(1), Reason: journal.LossFailedWindow}
+	failed := &journal.SyncError{Files: []journal.FileID{id}, Err: errors.New("failed")}
+
+	m := New()
+	ok(t, m.WriteAt(shareB, id, 1, fill('A', 1), 0, ver(1), nil))
+	ok(t, m.Lose(lost))
+	ok(t, m.Sync(shareA, []journal.FileID{id}, failed))
+	ok(t, m.Sync(shareA, []journal.FileID{id}, nil))
+
+	held := New()
+	ok(t, held.WriteAt(shareB, id, 0, fill('A', 1), 0, ver(1), nil))
+	ok(t, held.Sync(shareB, []journal.FileID{id}, nil))
+	ok(t, held.WriteAt(shareB, id, 1, fill('A', 1), 0, ver(2), nil))
+	ok(t, held.Lose(journal.LossEvent{SeqNum: 1, Share: shareB, File: id, Extent: ext(1, 1), Version: ver(2), Reason: journal.LossFailedWindow}))
+	diverged(t, held.Sync(shareA, []journal.FileID{id}, failed))
+}
