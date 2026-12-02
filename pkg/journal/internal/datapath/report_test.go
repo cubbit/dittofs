@@ -371,12 +371,12 @@ func TestOffload_IntersectedNeverScansTheOffer(t *testing.T) {
 	}
 }
 
-// TestOffload_ReportMarksInMemoryWhenTheJournalTurnsMidReport is the
-// reviewer's probe of round 2: the journal turns read-only between a mark's
-// admission and its append — the report's second extent's append meets an
-// EROFS the storage wrap observes — and the report answers nil with the
-// pieces marked in memory, as one that arrived after the transition does,
-// rather than failing having marked nothing.
+// TestOffload_ReportMarksInMemoryWhenTheJournalTurnsMidReport pins the
+// in-memory marking across the transition: the journal turns read-only
+// between a mark's admission and its append — the report's second extent's
+// append meets an EROFS the storage wrap observes — and the report answers
+// nil with the pieces marked in memory, as one that arrived after the
+// transition does, rather than failing having marked nothing.
 func TestOffload_ReportMarksInMemoryWhenTheJournalTurnsMidReport(t *testing.T) {
 	ctx := context.Background()
 	c, seam := newTestCore(t)
@@ -454,8 +454,9 @@ func TestOffload_OfferedBytesCountOnlyASyncedOffer(t *testing.T) {
 	}
 }
 
-// TestOffload_ReportRacingTheCallbacksReturn checks R9's "once fn has
-// returned fails and marks nothing" at the two reports a pass can outlive.
+// TestOffload_ReportRacingTheCallbacksReturn checks the report rule "once
+// fn has returned fails and marks nothing" at the two reports a pass can
+// outlive.
 // Both legs assert only after the report's own goroutine has answered, so
 // neither can pass before its race resolves. Leg 1: a report parked behind
 // the file's append domain — a seam-held write of the same file owns it —

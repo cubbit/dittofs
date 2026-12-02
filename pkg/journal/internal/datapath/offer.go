@@ -970,8 +970,8 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	// can still refuse whole, with every record appended and no bit set: a
 	// report that passed the entry check before fn returned, on another
 	// goroutine, crosses this point with the flag set and answers
-	// ErrOfferEnded marking nothing, as R9 reads — "once fn has returned
-	// fails and marks nothing" — however far its appends ran.
+	// ErrOfferEnded marking nothing — the report rule is "once fn has
+	// returned fails and marks nothing", however far its appends ran.
 	//
 	// decision: the records a so-refused report already appended stay on
 	// disk with their bits unset in memory — the same safe direction the
