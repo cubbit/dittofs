@@ -16,8 +16,8 @@ import (
 // fail every later grade: the known rows would read as new failures in the
 // cells while their tests keep failing for the listed reason.
 func TestGradeCoversAKnownRowWithNoisyOutput(t *testing.T) {
-	const row = "TestClock_WallJumpMovesNoTimer"
-	const why = "stub: MarkOffloaded"
+	const row = "TestRFC1A_Refusal"
+	const why = "stub: Release"
 
 	data, err := os.ReadFile("../../../test/journal/known.yaml")
 	if err != nil {
@@ -33,7 +33,7 @@ func TestGradeCoversAKnownRowWithNoisyOutput(t *testing.T) {
 
 	for _, tc := range []struct{ name, message string }{
 		{"bare", why},
-		{"framed", "    clock_test.go:40: " + why},
+		{"framed", "    rfc1_a_test.go:700: " + why},
 		{"noise follows", why + "\nWARNING: DATA RACE at 0x00"},
 		{"noise after framing", "\n    another line\n" + why + "\n=== RUN Extra"},
 	} {
