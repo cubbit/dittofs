@@ -189,6 +189,10 @@ type coreOptions struct {
 	// afterRetarget runs in Since after a record whose segment was retired was
 	// sent to the record the index now names, before that record is read.
 	afterRetarget func()
+	// afterReportEntry runs in an offload report once its entry check and
+	// its intersection have passed, before any later check of the pass's
+	// end.
+	afterReportEntry func()
 	// takeHook is installed on the admission's decision section before any
 	// goroutine of the core starts; nil in production.
 	takeHook func()
@@ -365,6 +369,14 @@ type Core struct {
 	// for the same reason afterAppend is.
 	afterRetarget func()
 
+	// afterReportEntry is a test seam that holds an offload report past its
+	// entry check of the pass's end and its intersection, so a test can let
+	// the callback return while the report is in flight and drive each
+	// later check of the end — the ones before the file's append domain
+	// included, which no lock parks. It is nil outside tests, for the same
+	// reason afterAppend is.
+	afterReportEntry func()
+
 	// shareHook is a test seam that runs in Share between the first closed
 	// check and the registry's lock, so a test can fence the core in the
 	// window the re-check under registryMu refuses. It is nil outside tests,
@@ -501,7 +513,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		budget = core.NewDescriptorBudget(64)
 	}
 
-	c := &Core{clock: deps.Clock, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
+	c := &Core{clock: deps.Clock, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, afterReportEntry: o.afterReportEntry, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
 	c.shares.stepSpy = o.shareStepSpy
 	tbl := newFileLocks()
 	if c.rec != nil {
