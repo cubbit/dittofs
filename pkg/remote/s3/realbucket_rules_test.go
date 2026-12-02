@@ -2,6 +2,7 @@ package s3
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,20 +35,24 @@ func revokePolicy(bucket, prefix, action string) string {
 // MD5 as its ETag. A step 1 that proved nothing, or proved the ETag where the
 // measured ETag is not the MD5, refuses naming put_integrity; the second
 // fails the row when the open opens, since the check and the measurement then
-// disagree. Otherwise the open follows judgeEncryption.
+// disagree. Under the ETag, a default other than AES256 refuses naming
+// encryption. The rule is stated here rather than read from judgeEncryption,
+// so a wrong judgement fails the row.
 //
 // decision: under the ETag, a default other than AES256 refuses naming
-// encryption even where the ETag measured on the bucket is the MD5, as
-// judgeEncryption judges by the algorithm; RFC 4 C.1 states the rule by the
-// measured property, naming a KMS key as one under which the ETag is not the
-// MD5. The row follows the code, so on a service whose KMS default keeps the
-// MD5 it asserts the refusal rather than the open. Make this branch follow
-// etagIsMD5 if the check is changed to judge by the measured ETag.
+// encryption even where the ETag measured on the bucket is the MD5: the
+// defaults RFC 4 C.1 names as breaking the ETag, a KMS key or a customer's
+// key, are refused by their algorithm, which fails closed and costs only a
+// service whose KMS default keeps the MD5. Make this branch follow etagIsMD5
+// if the check is changed to judge by the measured ETag.
 func encryptionVerdict(ch choice, def *types.ServerSideEncryptionConfiguration, etagIsMD5 bool) (opens bool, named feature) {
 	switch {
 	case !ch.proved, ch.sum == remote.ChecksumNone && !etagIsMD5:
 		return false, featPutIntegrity
-	case !judgeEncryption(def, ch.sum):
+	case ch.sum == remote.ChecksumNone && def != nil && slices.ContainsFunc(def.Rules, func(r types.ServerSideEncryptionRule) bool {
+		d := r.ApplyServerSideEncryptionByDefault
+		return d != nil && d.SSEAlgorithm != types.ServerSideEncryptionAes256
+	}):
 		return false, featEncryption
 	}
 

@@ -92,6 +92,9 @@ func (r *openRig) reportedClass(t *testing.T, key string) string {
 
 // An intelligent-tiering configuration with an archive tier over the store's
 // prefix, read back as held: Open is refused naming tiering.
+// archiveAccessMinDays is the fewest days S3 accepts for the ARCHIVE_ACCESS tier.
+const archiveAccessMinDays = 90
+
 func TestOpenUnderAnArchiveTierOnThePrefix(t *testing.T) {
 	realBucket(t)
 
@@ -103,7 +106,7 @@ func TestOpenUnderAnArchiveTierOnThePrefix(t *testing.T) {
 		IntelligentTieringConfiguration: &types.IntelligentTieringConfiguration{
 			Id: aws.String(id), Status: types.IntelligentTieringStatusEnabled,
 			Filter:   &types.IntelligentTieringFilter{Prefix: aws.String(r.ns)},
-			Tierings: []types.Tiering{{AccessTier: types.IntelligentTieringAccessTierArchiveAccess, Days: aws.Int32(90)}},
+			Tierings: []types.Tiering{{AccessTier: types.IntelligentTieringAccessTierArchiveAccess, Days: aws.Int32(archiveAccessMinDays)}},
 		},
 	})
 	r.applied(t, "an archive tiering configuration on the prefix", err)
@@ -144,6 +147,12 @@ func TestOpenUnderEachDefaultEncryption(t *testing.T) {
 			r.applied(t, "a default encryption "+string(alg), err)
 
 			def := r.defaultEncryption(t)
+			if def == nil || !slices.ContainsFunc(def.Rules, func(r types.ServerSideEncryptionRule) bool {
+				d := r.ApplyServerSideEncryptionByDefault
+				return d != nil && d.SSEAlgorithm == alg
+			}) {
+				t.Skipf("%s accepted a default encryption %s and does not read it back: the bucket does not hold it", r.tg.Service, alg)
+			}
 
 			// At the size step 1 proves at, since a service may change its ETag with size.
 			body := bytes.Repeat(healthBody, openBlock/len(healthBody))
@@ -225,6 +234,7 @@ func TestHealthUnderAPrefixRevoke(t *testing.T) {
 			ownKey, otherKey := r.healthKey(), neighbour+"control/health"
 			action := "s3:" + probeOp[d]
 
+			held := false
 			revoke := func() {
 				t.Helper()
 				_, err := r.tg.Admin.PutBucketPolicy(t.Context(), &s3.PutBucketPolicyInput{
@@ -233,8 +243,12 @@ func TestHealthUnderAPrefixRevoke(t *testing.T) {
 				r.applied(t, "a bucket policy denying "+action+" on one prefix", err)
 
 				if !r.untilAccess(t, ownKey, d, true) {
+					if held {
+						t.Fatalf("%s held a policy denying %s on one prefix once, and not again within %v", r.tg.Service, action, policyBound)
+					}
 					t.Skipf("%s accepted a policy denying %s on one prefix and still serves it after %v: the bucket does not hold it", r.tg.Service, action, policyBound)
 				}
+				held = true
 			}
 
 			restore := func() {
@@ -258,7 +272,7 @@ func TestHealthUnderAPrefixRevoke(t *testing.T) {
 			})
 
 			revoke()
-			if r.denied(t, otherKey, d) {
+			if !r.untilAccess(t, otherKey, d, false) {
 				t.Skipf("%s denies the neighbouring prefix under a policy denying %s on one prefix only: it denies what a policy does not allow", r.tg.Service, action)
 			}
 			restore()
@@ -303,7 +317,7 @@ func (r *openRig) untilAccess(t *testing.T, key string, d remote.Direction, want
 
 	deadline := time.Now().Add(policyBound)
 	for agreed := 0; ; {
-		if r.denied(t, key, d) == want {
+		if denied, answered := r.denied(t, key, d); answered && denied == want {
 			agreed++
 		} else {
 			agreed = 0
@@ -328,8 +342,9 @@ func (r *openRig) untilAccess(t *testing.T, key string, d remote.Direction, want
 // denied reports whether the service denies the credential a request of
 // direction d to key, the request that direction's probe sends: a put of the
 // health body, or a get, where a key not there, 404 NoSuchKey, is access
-// allowed. Any answer but these and 403 AccessDenied fails t.
-func (r *openRig) denied(t *testing.T, key string, d remote.Direction) bool {
+// allowed. A 5xx is no answer; any answer but these and 403 AccessDenied
+// fails t.
+func (r *openRig) denied(t *testing.T, key string, d remote.Direction) (denied, answered bool) {
 	t.Helper()
 
 	var err error
@@ -345,12 +360,14 @@ func (r *openRig) denied(t *testing.T, key string, d remote.Direction) bool {
 	status, code := reply(err)
 	switch {
 	case err == nil, status == http.StatusNotFound && code == "NoSuchKey":
-		return false
+		return false, true
 	case status == http.StatusForbidden && code == "AccessDenied":
-		return true
+		return true, true
+	case status >= http.StatusInternalServerError:
+		return false, false
 	}
 
-	t.Fatalf("%s of %s: %v, want success, 404 NoSuchKey or 403 AccessDenied", probeOp[d], key, err)
+	t.Fatalf("%s of %s: %v, want success, 404 NoSuchKey, 403 AccessDenied or a 5xx", probeOp[d], key, err)
 
-	return false
+	return false, false
 }
