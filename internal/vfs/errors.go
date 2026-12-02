@@ -3,6 +3,7 @@ package vfs
 import (
 	"errors"
 	"fmt"
+	"syscall"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
@@ -69,6 +70,8 @@ func storeErr(err error) error {
 		return &vfs.Delay{Cause: vfs.DelayFrozen}
 	case errors.Is(err, entity.ErrInconsistent), errors.Is(err, kvstore.ErrInconsistent):
 		return fmt.Errorf("%w: %v", vfs.ErrInconsistent, err)
+	case errors.Is(err, syscall.ENOSPC): // the store's device is full
+		return fmt.Errorf("%w: %v", vfs.ErrNoSpace, err)
 	case errors.As(err, &se) && storeCodes[se.Code] != nil:
 		return fmt.Errorf("%w: %v", storeCodes[se.Code], err)
 	}

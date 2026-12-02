@@ -36,6 +36,10 @@ type Options struct {
 	// between raises; 0 is backend.CeilingAhead. A test that moves the clock
 	// by hours sets it longer.
 	CeilingAhead time.Duration
+	// FreeSpace reads the free space, in bytes, of the filesystem holding a
+	// directory; nil reads it from the operating system. A store in memory
+	// reads none.
+	FreeSpace func(dir string) (int64, error)
 }
 
 // Store is a kv.KV on Badger. Every commit is synced to the device before
@@ -50,6 +54,7 @@ type Store struct {
 	clk    []byte  // this node's clock-ceiling key
 	time   *backend.Clock
 	limits kv.TxnLimits
+	room   *room // nil in memory
 
 	// commitMu orders every commit's conflict check, so a range guard's
 	// check and the commit it admits see no other commit between them.
@@ -89,7 +94,16 @@ func Open(opts Options) (*Store, error) {
 		return nil, err
 	}
 	var y *syncer
+	var r *room
 	if !bo.InMemory {
+		read := opts.FreeSpace
+		if read == nil {
+			read = freeSpace
+		}
+		if r, err = newRoom(opts.Dir, read, floor(bo.MemTableSize, bo.ValueLogFileSize)); err != nil {
+			_ = db.Close() // the open already failed; that error is the one returned
+			return nil, err
+		}
 		if y, err = newSyncer(db, opts.Dir); err != nil {
 			_ = db.Close() // the open already failed; that error is the one returned
 			return nil, err
@@ -98,6 +112,7 @@ func Open(opts Options) (*Store, error) {
 	s := &Store{
 		db:   db,
 		sync: y,
+		room: r,
 		clk:  append(keys.ID([]byte{keys.KindN}, opts.NodeID[:]), keys.NClk),
 		stop: make(chan struct{}),
 		done: make(chan struct{}),
@@ -234,6 +249,21 @@ func (s *Store) attempt(fn func(kv.Txn) error) error {
 	}
 	if age := time.Since(start); age > s.limits.Age {
 		return fmt.Errorf("%w: transaction open %v, past its age limit of %v", kv.ErrConflict, age, s.limits.Age)
+	}
+	// Refused here, before Badger writes a byte of it: past the floor a write
+	// into Badger's mapped log faults rather than fails.
+	//
+	// decision: a commit that only removes keys passes below the floor, so
+	// space can be freed. It still writes Badger's log, spending the margin,
+	// so removals enough, or another writer filling the same filesystem, can
+	// still fault. The clock ceiling's raise is a write and is refused like
+	// any other: Now holds at the stored ceiling until room returns, and Open
+	// fails on a store already below its floor. Revisit once the store is
+	// kept on a filesystem no other writer fills.
+	if s.room != nil {
+		if err := s.room.check(t.writes); err != nil {
+			return err
+		}
 	}
 	done := make(chan error, 1)
 	s.commitMu.Lock()
@@ -546,6 +576,7 @@ type txn struct {
 	now          time.Time
 	count, bytes int
 	ranges       [][]byte
+	writes       bool // it sets a key, so it grows the store
 }
 
 // Get reads through the read-write transaction, which tracks the key and
@@ -630,6 +661,7 @@ func (t *txn) write(key, value []byte, deleted bool) error {
 	}
 	t.count++
 	t.bytes += len(key) + len(value)
+	t.writes = t.writes || !deleted
 	t.own.Put(key, value, deleted)
 	return nil
 }
