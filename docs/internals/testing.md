@@ -402,6 +402,18 @@ fails, or skips, for a reason someone has written down:
 When several entries match a test, an exact name wins over a pattern, and otherwise the first in
 the file.
 
+**A `message:` must hold on every run.** It is matched as a substring, so it names one failure,
+and that failure has to be the one the test reaches each time. A test that can stop at more than
+one point depending on scheduling, such as two unwritten calls reached in either order, is new
+whenever the other point comes first. Make the order deterministic where you can. Where you
+can't, as in a test about a race between two goroutines whose calls are both unwritten, the
+order the calls run in is not the test's, but the order it reports them in is: a goroutine
+can't stop the test, so its error reaches the test's goroutine after the join. Report every
+unwritten call the goroutines reached, sorted, in one failure (`stub: Hold, MarkOffloaded`),
+never the first to arrive. The message is then the same on every run, and a call nobody expected
+changes it. A bare `stub:` matches any stub, so it names no failure, and the known-file checks
+refuse it.
+
 | What happened | Grade | Effect on the cell |
 |---|---|---|
 | A failure no entry covers (or whose message doesn't match) | `new` | fails it |

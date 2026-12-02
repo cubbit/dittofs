@@ -249,12 +249,12 @@ stubs until epics 7 and 8 land, so every test fails at the fixture's first step.
   still a stub. The suite's assertion helpers report an error that `Is`
   `ErrNotImplemented` as `stub: <call>` (`stub: Offload`), never as the check's failure.
 - *Failing for the right reason is graded, once `dt` can* (D1, #3391). Every entry carries
-  `message: "fixture:"` until `Open` works. The change that makes `Open` work, at S3, moves the entries
-  still red to `message: "stub:"`, so a test still failing in the fixture after S3 is
-  graded new. From S3 on, an epic that implements a call a test was failing on either
-  turns the test green or sets its entry's `message:` to the assertion it now fails on;
-  a test that starts failing on anything else is graded new. At S4 no component entry
-  is left, so none can still fail on a stub.
+  `message: "fixture:"` until `Open` works. The change that makes `Open` work, at S3, moves the
+  entries still red to `message: "stub: <call>"`, naming the call it stops at, so a test still
+  failing in the fixture after S3 is graded new. From S3 on, an epic that implements a call a
+  test was failing on either turns the test green or sets its entry's `message:` to the
+  assertion it now fails on; a test that starts failing on anything else is graded new. At S4
+  no component entry is left, so none can still fail on a stub.
 - *What it cannot check:* that a test's assertion is the right one. That is verified per
   test by the epic that turns it green, by the project rule: revert the implementing
   change and watch the test fail on its assertion.
