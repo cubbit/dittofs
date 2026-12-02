@@ -10,7 +10,7 @@ Appendix B's "How a key and a value are written" and Appendix C, with its "The f
 come from #4486. R1 to R7, R13, R14, R27 and R31 to R36 cite them as "(#4486)",
 and D3 reads its matching rule.
 **Track:** A.
-**Epic 2 estimate: 9 subtasks, 18.5 man-days.**
+**Epic 2 estimate: 9 subtasks, 19 man-days.**
 **Depends on:** S1, the configuration surface frozen by E1: `pkg/bootstrap` with `Bootstrap`'s fields
 under Appendix C's keys, each role's wrapping key a `keyprovider.Config`, and the node identity's
 three entry points, and `pkg/keyprovider` moved there by E1 (its D3), since `Bootstrap` names the
@@ -175,13 +175,13 @@ set for it.
 | R23 | A start refuses when an active version lies outside its range, naming the format and both versions; an active version of a format this binary registers no range for lies outside it too, and refuses naming the format. The store format's, in `\x00format`, is `kvstore.Open`'s refusal, which exists; any other's, in `Installation.Active`, is the gate's | MUST | RFC 13 §5.5; RFC 16 §4.6 | T2.8 |
 | R24 | (a start refusing a namespace's unreadable block format version) | withdrawn | no epic declares the key that holds it; the deferral ledger carries it (D12) | none |
 | R25 | A start never raises a version; a newer binary keeps writing the active ones, so the old binary still starts | MUST NOT | RFC 13 §5.5; RFC 16 §4.6 ("A store is never upgraded by being opened") | T2.8 |
-| R26 | After a start, `format_active_version{format}` holds each format's active version, and `format_supported_min{format}` and `format_supported_max{format}` the lowest and highest version this binary registers for it | MUST | RFC 13 §8 (`format_supported_min` and `format_supported_max`, #4576: one gauge cannot hold a range, which RFC 25 §11 asked first) | T2.8 |
+| R26 | After a start, `format_active_version{format}` holds each format's active version, or its first version while the installation has no entry for it (RFC 13 §5.5), and `format_supported_min{format}` and `format_supported_max{format}` the lowest and highest version this binary registers for it | MUST | RFC 13 §8 (`format_supported_min` and `format_supported_max`, #4576: one gauge cannot hold a range, which RFC 25 §11 asked first) | T2.8 |
 
 **Tools and guides**
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R27 | `dfs config show` prints the file it read, the state and runtime directories and the socket path, and the effective bootstrap with each value's source, a credential by its path only, and a value that came from the environment as the variable's name; `validate` refuses what a start refuses and starts nothing; `schema` prints Appendix C as a JSON Schema | MUST | RFC 13 Appendix C ("The file's commands", #4486) | T2.7 |
+| R27 | `dfs config show` prints the file it read, the state and runtime directories and the socket path, and the effective bootstrap with each value's source, a credential by its path only, and a value that came from the environment as the variable's name, a size in Appendix B's grammar that parses back to the same number; `validate` refuses what a start refuses and starts nothing; `schema` prints Appendix C as a JSON Schema | MUST | RFC 13 Appendix C ("The file's commands", #4486) | T2.7 |
 | R28 | `docs/guide/configuration.md` describes the bootstrap, and `docs/guide/cli.md` is regenerated | invariant | D11 | T2.7 |
 | R29 | `dfsbench`'s backend initialises through `dfs init`, with its first password, and starts with `dfs start` | invariant | D7 | T2.9 |
 
@@ -232,11 +232,13 @@ bind the journal, which leaves `node-id` alone; RFC 16 §4.6's fold-rule key wor
   no `Installation.Active` (RFC 16 §2.3's `map[Format]uint32`). The gate is their first reader, so
   T2.8 declares the values (store, journal, block, settings schema) and `Active`, with its codec,
   and leaves `Format` and `VersionRange` as they are. A registered format with no `Active`
-  entry has no active version written for it: the start passes and registers its ranges, and
-  the entry appears only when the control plane's gate raises one, which no open of the store
-  does (RFC 16 §2.3); `format_active_version` holds no label until then for the journal, block
-  and settings formats, since an empty map is a fresh installation's, while the store format's
-  label always holds the store's own version. No marker.
+  entry reads as its first version, a fixed value per format (RFC 13
+  §5.5): `dfs init` writes no entry for a format other than the store format, the start passes and registers
+  its ranges, the gate compares against the first version, and an entry appears only when the
+  control plane's gate raises one, starting from it, which no open of the store does (RFC 16
+  §2.3); `format_active_version` holds the first version until then for the journal, block and
+  settings formats, since an empty map is a fresh installation's, and the store format's label
+  always holds the store's own version. An absent entry alone is not a refusal: the first version is compared like any active version, so a binary whose range does not hold it refuses. No marker.
 - **D7, the host's file keeps its path and its loader, and the environment is scanned.** The path
   is `$XDG_CONFIG_HOME/dittofs/config.yaml` when that is set, else `~/.config/dittofs/config.yaml`, with `--config`, or else `DITTOFS_CONFIG`, naming another,
   through the existing viper loader renamed into `pkg/bootstrap`; `DITTOFS_CONFIG` is new code,
@@ -344,7 +346,7 @@ bind the journal, which leaves `node-id` alone; RFC 16 §4.6's fold-rule key wor
 ```text
 pkg/bootstrap/load.go                  T2.1  Load, LoadWithSources, the report, unknown and setting keys, paths
 pkg/bootstrap/load_fuzz_test.go        T2.1  FuzzLoad
-internal/<pkg>/<pkg>.go                T2.1  the shared strict size and duration parser, its name a placeholder
+internal/<pkg>/<pkg>.go                T2.1  the shared strict size and duration parser and the size encoder, its name a placeholder
 internal/<pkg>/<pkg>_fuzz_test.go      T2.1  the parser's fuzz target, with its own table test
 pkg/bootstrap/nodeid.go                T2.2  the node-id codec, NodeID, InitNodeID, WriteMissingNodeIDs
 pkg/bootstrap/nodeid_fuzz_test.go      T2.2  FuzzNodeID
@@ -367,7 +369,7 @@ internal/dfsbench/backend/dittofs.go   T2.9  dfsbench's backend on dfs init and 
 
 ### T2.1 `Load` and the one report
 
-**Subtask T2.1 estimate: 3.5 man-days.**
+**Subtask T2.1 estimate: 4 man-days.**
 
 - **Track:** A. **Depends on:** S1.
 - **Covers:** R1, R2, R3, R4, R5, R6, R30, R31, R32, R35, R36.
@@ -387,8 +389,14 @@ internal/dfsbench/backend/dittofs.go   T2.9  dfsbench's backend on dfs init and 
   result is a `uint64`, so the largest size is `2^64 - 1` bytes, and each refusal is an error
   naming its cause (not a number, no unit, unknown unit, fraction, overflow) and carrying only the
   cause, never the input, since a value of the environment reaches it before the decode (R4); epic
-  3's T3.3 imports both size modes and the duration grammar. `FuzzLoad`, and the parser's own fuzz
-  target.
+  3's T3.3 imports both size modes and the duration grammar. The record mode reads the JSON
+  number's raw token, checks that every character is an ASCII digit and calls `strconv.ParseUint`
+  on it, never through a `float64` or a `big.Int`, so `9007199254740993` is exact. The parser
+  matches bytes, on ASCII letters and digits only: no case folding and no Unicode digit class.
+  Beside the parser sits the encoder `dfs config show` prints a size with: the largest unit that
+  divides the value exactly, no decimal point, `0B` for zero (1048576 prints `1MiB`, 1500 prints
+  `1500B`). `ByteSize.String()` of `internal/bytesize`, which prints two decimals, is not used by
+  `show`. `FuzzLoad`, and the parser's own fuzz target, which also asserts `parse(format(n)) == n`.
 - **Acceptance criteria:**
   - A file with two unknown keys, one setting key and a relative journal path yields one error with
     four lines, each in §6's shape.
@@ -420,20 +428,21 @@ internal/dfsbench/backend/dittofs.go   T2.9  dfsbench's backend on dfs init and 
   - The shared parser has its own table test and fuzz target in `internal/<pkg>`, not through
     `Load`, since the bootstrap's one size key, `logging.rotation.max_size`, takes only a whole
     MiB of at least `1MiB` (R35) and a YAML file never reaches record mode. Each row names its
-    cause, taken in this order: text that does not start with a digit is not a number, digits
+    cause, taken in this order: text that does not start with an ASCII digit, or starts with a zero followed by another digit, is not a number, digits
     alone have no unit, digits then a dot are a fraction, digits then anything but a listed unit
     are an unknown unit, and a product past `2^64 - 1` is an overflow. File mode: `"512B"`
     accepted exact; `abc`, `MiB`, `""` and `-1` refused (not a number); the string `"512"` and a
     bare integer refused (no unit); `1.5GiB` and `4.1GB` refused (fraction); `1kb`, `1Gi`, `10m`,
-    `1g`, `100mib`, `1 MiB` and `1e3` refused (unknown unit); `17179869184GiB` and
+    `1g`, `100mib`, `1 MiB`, `5E2` and `1KB` with the Kelvin sign (U+212A) in place of `K` refused (unknown unit; the Kelvin row pins that no case folding returns); fullwidth `５１２MiB`, Arabic-Indic `٥١٢MiB`, `+512MiB`, `-0` and `0512MiB` refused (not a number; the first two pin that no Unicode digit class returns); `512.0` refused (fraction); `0B` accepted as zero; `17179869184GiB` and
     `18446744073709551616B` refused (overflow); `18446744073709551615B` accepted exact. Record
     mode: the JSON numbers `9223372036854775808` (2⁶³), `18446744073709551615` (2⁶⁴-1) and
     `9007199254740993` (2⁵³+1) accepted exact, `-1` and `1e3` refused (not a number, since a
     record's size is an integer of bytes written as digits), and `18446744073709551616` refused
-    (overflow). The duration grammar: `"0s"`
-    and `"1h30m"` accepted, `"-5s"`, `"1.5s"`, `"30S"` and `"5µs"` refused (T3.3 repeats them
+    (overflow), and `1.0` and `-0` refused as a token that is not ASCII digits alone (not a
+    number; catches a record mode that goes through a float). The duration grammar: `"0s"`
+    and `"1h30m"` accepted, `"-5s"`, `"+5s"`, `"1.5s"`, `"30S"` and `"5µs"` refused (T3.3 repeats them
     through its decode). The fuzz target checks each size against a `math/big` product, as T3.3's
-    `FuzzDecode` does, so an overflow check written as "multiply, then divide back" fails it.
+    `FuzzDecode` does, so an overflow check written as "multiply, then divide back" fails it, and `parse(format(n)) == n` for every `n` it draws, with `format` the encoder above (catches an encoder that rounds, prints a decimal point or a unit the parser refuses); the table holds `0` (`0B`), `1500` (`1500B`), `1048576` (`1MiB`), `1048577` (`1048577B`) and `2^64 - 1`.
   - The pull request that lands T2.1 names the `internal/` package, which epic 3's T3.3 then
     imports.
 
@@ -608,7 +617,7 @@ internal/dfsbench/backend/dittofs.go   T2.9  dfsbench's backend on dfs init and 
   the refusal shape, with a section for each later epic to add (D11); `docs/guide/cli.md`
   regenerated.
 - **Acceptance criteria:** `validate`'s output on a bad file is exactly what `Load` then `Bootstrap.Validate` print, the two calls the start makes once it calls `Validate`; `show`
-  prints a file-set key as file-sourced and a defaulted key as default-sourced.
+  prints a file-set key as file-sourced and a defaulted key as default-sourced, and prints a size with T2.1's encoder (not `ByteSize.String()`), so that it parses back.
 - **Tests:** `validate` on T2.1's four-refusal file prints its four lines and exits non-zero;
   `show` prints the file it read, both directories and the socket path; on a file setting `metadata.foundationdb.tls.cert_file` it prints the path and never the
   file's content; `show` on a file with one key set and the rest defaulted prints `file` for the
@@ -618,7 +627,7 @@ internal/dfsbench/backend/dittofs.go   T2.9  dfsbench's backend on dfs init and 
   `DITTOFS_ENCRYPTION_PASSPHRASE` in the environment, prints the whole bootstrap (catches a
   `show` that grows a key load, which would pay the passphrase and the argon2id pass that
   neither `show` nor D9's ID comparison needs); `DITTOFS_METADATA_BADGER_PATH=/s3cr3t/badger` set, and `show`'s output holds the variable's name and never `s3cr3t` (catches a `show` that prints an environment value); `validate` over a file whose runtime directory does not exist leaves no directory behind (R34: the start makes the fallback, `validate` starts nothing);
-  `schema`'s property set equals Appendix C's keys (catches a field added without its schema).
+  `schema`'s property set equals Appendix C's keys (catches a field added without its schema); the round-trip row (R27): `show` over a file with `logging.rotation.max_size` set to `100MiB`, to `1024MiB` and to `1048576KiB`, each printed value fed back through the shared parser gives the number the file's value gives, and the second and third print as `1GiB` (catches a `show` that prints two decimals, or a unit the parser refuses).
 
 ### T2.8 The version gate
 
@@ -650,7 +659,7 @@ internal/dfsbench/backend/dittofs.go   T2.9  dfsbench's backend on dfs init and 
   each refusal (catches a registration committed before the comparison, RFC 23 §2.2 step 3); a `Register` under an older active version keeps it and the
   record holds only its ranges after (catches a gate that upgrades, R25); after `Register`, the node record's
   `Formats` holds each format's range and equals `pkg/settings/versions.go`'s table, the store format's equal to `MinFormat` and `MaxFormat`
-  (catches a registration dropped or a range off by one, R22, or a table the gate does not read); an `Installation.Active` entry for a `Format` value this binary does not register, written through kvstore and read back, refuses naming the format (catches a gate that loops over its own ranges and skips it, and an `Active` codec that drops a key it does not know, as an older binary meets after a downgrade); no `Active` entry for a format this binary registers starts and registers its ranges, writing nothing but the node record, leaving the installation record as it was, the journal, block and settings formats' `format_active_version` labels absent until a raise writes one, and the store format's label holding the store's own version (catches a gate that invents a zero active version or refuses a fresh installation's sparse record, D6); an `Active` list cut short, written through kvstore, refuses naming the installation record and the decode error, the node record left as it was (catches a gate that swallows a decode error and starts, or rewrites the record); the three series read from the
+  (catches a registration dropped or a range off by one, R22, or a table the gate does not read); an `Installation.Active` entry for a `Format` value this binary does not register, written through kvstore and read back, refuses naming the format (catches a gate that loops over its own ranges and skips it, and an `Active` codec that drops a key it does not know, as an older binary meets after a downgrade); no `Active` entry for a format this binary registers starts and registers its ranges, writing nothing but the node record, leaving the installation record as it was, the journal, block and settings formats' `format_active_version` labels holding each format's first version until a raise writes an entry, and the store format's label holding the store's own version (catches a gate that invents a zero active version or refuses a fresh installation's sparse record, D6); an `Active` list cut short, written through kvstore, refuses naming the installation record and the decode error, the node record left as it was (catches a gate that swallows a decode error and starts, or rewrites the record); the three series read from the
   registry after `Register` (R26). No test calls a raise: none exists (§1.2). A store with its `\x00format` raised past `MaxFormat` is refused by `node.New` before the gate runs: RFC 23's T3.10 tests it through a start.
 
 ### T2.9 `dfsbench` on `dfs init`
@@ -698,7 +707,7 @@ record, T2.6 on RFC 23's T1.1 and T2.9 on its `dfs init`.
 
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
-| 1 | T2.1, T2.2 | 6.75 | S1 | `Load` and the node identity, the first part of RFC 23's X1 |
+| 1 | T2.1, T2.2 | 7.25 | S1 | `Load` and the node identity, the first part of RFC 23's X1 |
 | 2 | T2.3, T2.4, T2.5, T2.6 | 7.75 | PR 1 | every refusal of the host's names, and the repository brought in line with them |
 | 3 | T2.8 | 2 | S1, RFC 23's T2.8 | the version gate, a part of RFC 23's X1 |
 | 4 | T2.7 | 1.25 | PR 2 | the commands and guide on the finished loader |

@@ -198,7 +198,7 @@ them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R42 | The initialisation step creates one account, `admin`, with role `admin`, and the node's identity; a start never creates one | MUST | RFC 23 §5.4; RFC 13 §2.2 | T5.4 |
-| R43 | The initialisation step runs the store's `Init`, then each journal's `Init`, the node identity written beside it, then `RecordJournal`, then the administrator; run again after an interruption it reads the installation ID from the store, skips each step already done, adopts a node-identity copy only from a directory whose `format` carries that ID, takes nothing from a directory of another installation, and refuses only a finished installation | MUST | RFC 13 §2.2; RFC 16 §3.2; RFC 23 plan §5 epic 5, O12 | T5.4 |
+| R43 | The initialisation step runs the store's `Init`, then each journal's `Init`, the node identity written beside it, then `RecordJournal`, then the administrator; run again after an interruption it reads the installation ID from the store, skips each step already done, adopts a node-identity copy only from a directory whose `format` carries that ID, takes nothing from a directory of another installation, and refuses a finished installation, except to initialise a recorded journal directory whose device an operator has acknowledged lost (RFC 13 §2.2) | MUST | RFC 13 §2.2; RFC 16 §3.2; RFC 23 plan §5 epic 5, O12 | T5.4 |
 | R44 | The first password comes from a reference, an environment variable or a file on the host, or, when none is given, is 24 random bytes, encoded, printed once to the step's standard output and never to a log; a generated password marks the account must-change; a file is read whole, one trailing LF or CRLF dropped; an empty or missing reference refuses the step, naming it, and never falls back to a generated password | MUST | RFC 23 §5.4; RFC 23 plan §5 epic 5 | T5.4 |
 | R45 | The break-glass reset runs offline, with the host's bootstrap, on a node that is stopped, refused while a node holds the store; it sets a new generated password with must-change, raises the account's not-before, clears the account's sign-in count and every source's, writes an audit record naming the host and the command, and nothing else | MUST | RFC 23 §5.4, §6 | T5.10 |
 
@@ -407,7 +407,7 @@ docs/guide/cli.md                          T5.4, T5.10  regenerated
 - **Acceptance criteria:**
   - Stopped after each write, two journals' identity copies included, and run again, it finishes
     with one installation ID and one node identity, and a node then starts over it.
-  - Run on a finished installation, it refuses and changes nothing.
+  - Run on a finished installation, it refuses and changes nothing, except to initialise a recorded journal directory whose device an operator has acknowledged lost (RFC 13 §2.2), where it writes only that journal, its identity copy and its record.
 - **Tests:** over Badger and journal directories under `t.TempDir()`: the crash point after each
   write, then a rerun, one ID in the store and in every `format` and `node-id` (R43); a leftover
   directory of another installation refused by name, nothing adopted (R43); a second run refused

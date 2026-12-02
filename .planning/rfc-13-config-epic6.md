@@ -128,9 +128,9 @@ set for it.
 | R8 | A start with the node's identity changed in its bootstrap refuses, naming the directories, and leaves every copy unchanged | MUST | RFC 13 §2.2, §9 | T6.3 |
 | R9 | A truncated copy and a copy with one byte flipped each refuse the start, naming their directory, and neither is written over | MUST | RFC 13 §2.2, §9 | T6.3 |
 | R10 | A `node-id` the step writes is the 24 bytes of RFC 28 §2.1's layout, equal to the committed golden vector; a 23- or 25-byte copy, another magic and a bad checksum each fail to parse | test row | RFC 13 §9; RFC 28 §2.1 | T6.3 |
-| R11 | A recorded device replaced by an empty directory: a start writes nothing into it, its re-initialisation's `Init` then succeeds, after which the step writes its copy | test row | RFC 13 §9; RFC 28 §3.4 | T6.3 |
+| R11 | A recorded device replaced by an empty directory: a start writes nothing into it; once an operator has acknowledged the loss, a rerun of the step on the finished installation initialises it, so `Init` succeeds, and the step then writes its copy and its record and nothing else; a rerun without the acknowledgement refuses | test row | RFC 13 §9; RFC 28 §3.4 | T6.3 |
 | R12 | With every copy deleted and a new identity named in the host's file, a start writes no copy and refuses the journals' shares as not recorded, never as the store lost. The clause's later half, a recovery import recording them, is RFC 26's | MUST | RFC 13 §2.2, §9 | T6.3 |
-| R13 | An initialisation interrupted and run again finishes with one identity, and a start then serves; the rerun refuses only a finished installation. RFC 23's epic 5 tests each interruption point inside `internal/install`; this row runs one through the commands | MUST | RFC 13 §2.2; RFC 23 §5.4 | T6.3 |
+| R13 | An initialisation interrupted and run again finishes with one identity, and a start then serves; the rerun refuses a finished installation, except to initialise a recorded journal directory whose device an operator has acknowledged lost (R11). RFC 23's epic 5 tests each interruption point inside `internal/install`; this row runs one through the commands | MUST | RFC 13 §2.2; RFC 23 §5.4 | T6.3 |
 
 **Bound settings (RFC 13 §5.1, §9 "bound", "share binding")**
 
@@ -263,7 +263,7 @@ set for it.
   sentence wants an older binary to start on a store a newer one opened. Each format has one
   version today, so no older range exists to build, and `pkg/bootstrap`'s `register` over another
   range is unexported. The row asserts what makes the sentence hold: after `dfs init` and several
-  starts, every active version equals the one `dfs init` wrote, and a restart serves. A node built
+  starts, every active version equals what `dfs init` wrote, which for a format it has no entry for is the first version (RFC 13 §5.5), and a restart serves. A node built
   over an older range joins the row when a format gains a second version, with RFC 13's plan's
   ledger row for the raise call.
 
@@ -374,8 +374,8 @@ docs/guide/install.md            T6.9  the two steps
     flipped one: each refuses as R5 to R9 say, naming what they name, with every file byte-equal
     before and after (R5 to R9);
   - the golden vector (R10);
-  - a replaced device left empty: `start` writes nothing into it, `init` run again succeeds and
-    writes its copy (R11);
+  - a replaced device left empty: `start` writes nothing into it, `init` run again, after the loss is acknowledged, succeeds and
+    writes its copy and its record only, and without the acknowledgement refuses (R11);
   - every copy deleted and a new identity in the file: no copy written, the shares refused as not
     recorded, never as the store lost (R12);
   - `init` stopped partway and run again finishes with one identity, and `start` serves (R13).
@@ -461,7 +461,7 @@ docs/guide/install.md            T6.9  the two steps
     after its read and asserts the condition at 5 s and its clearing; this row freezes the reads
     instead, as RFC 13 §9's row words it.
   - After `dfs init` and three restarts, every active version, read from the store and from the
-    `format_active_version` series, equals what `dfs init` wrote, and the last restart serves (D6).
+    `format_active_version` series, equals the first version (`dfs init` writes no entry) or what a raise wrote, and the last restart serves (D6).
 - **Tests:** the first at 4 s (still behind) and past 5 s (catches a node that never polls); the
   second at 4 s (no condition) and past 5 s (catches a condition that never fires over frozen
   reads, which the test above does not freeze); the third through

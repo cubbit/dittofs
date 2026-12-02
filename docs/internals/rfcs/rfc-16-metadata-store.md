@@ -595,7 +595,10 @@ type Installation struct {
 	// store format — journal format, block format, settings schema, (cluster)
 	// node messages — raised only by the control plane's gate once every
 	// registered node's range holds the new version (RFC 13 §5.5), never by a
-	// binary opening the store. The store format's one record is \x00format
+	// binary opening the store. An absent entry reads as the format's first
+	// version, a fixed value per format (RFC 13 §5.5), and is not
+	// itself a refusal (it is compared like any active version): the
+	// initialisation step writes none. The store format's one record is \x00format
 	// (§4.6), which the same gate raises.
 	Active map[Format]uint32
 	// MachinePassword names the computer account's password, a Secret of the
@@ -1725,7 +1728,7 @@ device, and `JD‖node‖device` with the journal identity, which `Lifecycle`'s
 `JournalID` reads (§4.2). **Proposal:** the operator's step that re-initialises a
 device calls it too, overwriting the device's index key and deleting the
 `J‖journal` of the identity it named, so no record is left of a journal that no
-longer exists. No RFC names that step yet, and who rewrites the shards' journal
+longer exists. That step is the explicit initialisation step, rerun for that one directory once an operator has acknowledged the loss ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap), [RFC 28 §3.4](rfc-28-journal-format.md#3.4%20Unattachable%20files)); who rewrites the shards' journal
 identity there is still open. **Proposal:** the index key
 and the node in it. A device is a directory a node's bootstrap names
 ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)), so two nodes sharing one store can name the same one, and a

@@ -259,7 +259,7 @@ each landing in the epic named:
 
 - a start on a host whose data directory holds v1's database is refused and names it (#3119, route
   B) — epic 3; a v1 key in the bootstrap is the RFC 13 plan's;
-- a second `dfs init` on a finished installation is refused (RFC 16 §3.2), and one on an interrupted
+- a second `dfs init` on a finished installation is refused (RFC 16 §3.2), except to initialise a recorded journal directory whose device an operator has acknowledged lost (RFC 13 §2.2), and one on an interrupted
   installation finishes it — epic 5;
 - a share whose binding fails to attach is reported refused, and never answered `201` with a failure
   in the log (RFC 23 Appendix B, row §2.1, §2.3) — epic 7;
@@ -871,8 +871,8 @@ func start(ctx context.Context, path string) error {
 	return n.Stop(context.Background())
 }
 
-// dfs init (epic 5), resumable: a rerun skips each step already done and refuses only a
-// finished installation (§1.4). In this order (O12): kvstore.Init; each journal's Init, then its
+// dfs init (epic 5), resumable: a rerun skips each step already done and refuses a
+// finished installation, except to initialise a recorded journal directory whose device an operator has acknowledged lost (RFC 13 §2.2) (§1.4). In this order (O12): kvstore.Init; each journal's Init, then its
 // node-id through bootstrap.InitNodeID, by RFC 13 §2.2's node-identity row, an interrupted run's
 // adoption included (A2); then RecordJournal under that ID; the administrator, its password
 // stored through identity.NewHashes (X2).
@@ -1484,8 +1484,8 @@ call against their current record.
 - the §1.4 scenarios assigned to epic 5 pass.
 
 **Expected content:**
-- `dfs init`, resumable: a rerun skips each step already done, and refuses only a finished
-  installation (§1.4):
+- `dfs init`, resumable: a rerun skips each step already done, and refuses a finished
+  installation, except to initialise a recorded journal directory whose device an operator has acknowledged lost (RFC 13 §2.2) (§1.4):
   - the installation, through `kvstore.Init`;
   - each journal's `Init`, then the node identity written beside it through the RFC 13 plan's
     `InitNodeID` (A2), which applies RFC 13 §2.2's node-identity row, an interrupted run's adoption
