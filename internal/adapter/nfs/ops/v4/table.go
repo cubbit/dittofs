@@ -164,7 +164,7 @@ func wrapBound(row *core.Op, clamps bool) *core.Op {
 
 	row.Decode = func(b []byte, v core.Version) (core.Invocation, int, error) {
 		inv, n, err := decode(b, v)
-		if err != nil || inv.Bound == nil {
+		if err != nil {
 			return inv, n, err
 		}
 
