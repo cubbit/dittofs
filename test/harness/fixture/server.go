@@ -95,6 +95,19 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 	return s, nil
 }
 
+// store is the metadata store's directory, under the home and not beside the
+// journal under s.data.
+//
+// decision: the store is kept off the journal's directory tree, so a host can
+// give the journal a device of its own. With no journal maximum set, the
+// journal's pool makes spare segments until its device is full, and a store
+// on that device then has no
+// room for its own files: its write of a memory-mapped log faults and dfs
+// dies mid-test. On a host where both are one device, as a developer's, this
+// changes nothing. Withdraw it if the fixture sets a journal maximum
+// below its device's size.
+func (s *Server) store() string { return filepath.Join(s.home, "store") }
+
 // install writes the installation's bootstrap, its storage key and its
 // protocol key, which seals a user's NT hash when a password is set, under
 // s.data, runs dfs init over them, and seeds the namespace the share is in.
@@ -132,7 +145,7 @@ keys: { storage: { kind: local, local: { file: %q } }, protocol: { kind: local, 
 api: { listen: ['127.0.0.1:0'] }
 metrics: { listen: '127.0.0.1:0' }
 adapters: { listen: [%q] }
-`, uuid.UUID(s.node), filepath.Join(s.data, "store"), journal, filepath.Join(s.data, "storage.key"), filepath.Join(s.data, "protocol.key"), s.server)
+`, uuid.UUID(s.node), s.store(), journal, filepath.Join(s.data, "storage.key"), filepath.Join(s.data, "protocol.key"), s.server)
 	if err := os.WriteFile(s.config, []byte(config), 0o600); err != nil {
 		return err
 	}
@@ -169,7 +182,7 @@ func (s *Server) initialise(ctx context.Context) error {
 // Move both onto the API, with a real store for an S3 profile, once those
 // writes are accepted.
 func (s *Server) seed(ctx context.Context) (err error) {
-	db, err := badgerkv.Open(badgerkv.Options{Dir: filepath.Join(s.data, "store"), NodeID: entity.NodeID(s.node)})
+	db, err := badgerkv.Open(badgerkv.Options{Dir: s.store(), NodeID: entity.NodeID(s.node)})
 	if err != nil {
 		return fmt.Errorf("opening the metadata store to seed it: %w", err)
 	}
