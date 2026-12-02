@@ -4047,7 +4047,7 @@ adapters:
 | `client_ca` | require and verify a client certificate | live, for handshakes begun afterwards |
 | `mode: opportunistic` | a client that sends the `AUTH_TLS` probe is upgraded; one that does not is served in plaintext | live, for connections accepted afterwards |
 | `mode: off` | no TLS, the default; `cert_file`, `key_file` or `client_ca` set with it is refused | live, as above |
-| `mode: require` | any call before the upgrade but the `AUTH_TLS` probe is refused and the connection closed | as above |
+| `mode: require` | any call before the upgrade but the `AUTH_TLS` probe is refused and the connection closed with no reply, except an `AUTH_TLS` call on another procedure, which is to be answered `MSG_DENIED` with `AUTH_ERROR` and `AUTH_BADCRED` first (RFC 9289 §4.1), then closed, by an error row that sets `CloseAfter` (§4.7); until the code for this lands, it is closed with no reply | as above |
 
 The certificate loading and reload are the shared `tlsconfig` code the control
 plane's own listener uses ([RFC 23](rfc-23-control-plane.md)); the adapter adds
