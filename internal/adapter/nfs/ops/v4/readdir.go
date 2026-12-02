@@ -143,7 +143,7 @@ func (h *Handlers) readdir(ctx context.Context, r *core.Request, a readdirArgs) 
 		want = vfs.EntryHandle | vfs.EntryFile
 	}
 	budget := int(a.Maxcount) - readdirFixed
-	p, err := h.VFS.ReadDir(ctx, r.Call, dir, vfs.Cursor(a.Cookie), max(1, budget/askSize(mask, r.Version)), want)
+	p, err := h.VFS.ReadDir(ctx, r.Call, dir, vfs.Cursor(a.Cookie), readdirAsk(budget, mask, r.Version), want)
 	if err != nil {
 		return readdirRes{}, err
 	}
@@ -275,16 +275,17 @@ func maskWords(m [3]uint32) int {
 	return n
 }
 
-// askSize is the entry a READDIR's ask is sized by: its link, cookie and a
-// 16-byte name, and the fattr4 of the attributes of mask at minor version
-// v, each at its attrMax but the filehandle and the owner strings, whose
-// length is unknown before they are read, at their length word alone.
-func askSize(mask [3]uint32, v uint32) int {
+// readdirAsk is how many entries a page asks ReadDir for, at least one:
+// budget bytes over an entry of its link, cookie and a 16-byte name, and the
+// fattr4 of the attributes of mask at minor version v, each at its attrMax
+// but the filehandle and the owner strings, whose length is unknown before
+// they are read, at their length word alone.
+func readdirAsk(budget int, mask [3]uint32, v uint32) int {
 	n := 4 + 8 + 4 + 16 + replyBound(mask, v)
 	for _, attr := range []int{attrFilehandle, attrOwner, attrOwnerGroup} {
 		if has(mask, attr) {
 			n -= attrMax[attr] - 4
 		}
 	}
-	return n
+	return max(1, budget/n)
 }
