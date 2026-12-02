@@ -246,12 +246,21 @@ func newTLSConfigs(log *slog.Logger) *tlsConfigs {
 // load answers the configuration t names, loading the pair the first time it
 // is asked for and keeping it after: the pair is read once, its rotations
 // watched by the reloader it holds (RFC 20 section 5.5).
+//
+// decision: the files are read outside the lock, which get takes for every
+// connection accepted, and the map is not looked up again before the store:
+// New loads before the adapter serves and Reconfigure one setting at a time,
+// so no two loads meet. Overturned if load gains a caller outside New and
+// Reconfigure.
 func (h *tlsConfigs) load(t settings.TLS) (*tls.Config, error) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if cfg, ok := h.cfgs[t]; ok {
+	cfg, ok := h.cfgs[t]
+	h.mu.Unlock()
+
+	if ok {
 		return cfg, nil
 	}
+
 	cfg, err := tlsconfig.ServerConfig(tlsconfig.Config{
 		CertFile:   t.CertFile,
 		KeyFile:    t.KeyFile,
@@ -268,7 +277,11 @@ func (h *tlsConfigs) load(t settings.TLS) (*tls.Config, error) {
 		// clones a client CA's reload hands each handshake keep them.
 		cfg.NextProtos = []string{"sunrpc"}
 	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.cfgs[t] = cfg
+
 	return cfg, nil
 }
 
