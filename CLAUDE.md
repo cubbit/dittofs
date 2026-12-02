@@ -362,6 +362,32 @@ missing-SID bug the change set out to fix.
 When a gate or check is deliberately narrower than its name suggests, say so at the code site
 with a `decision:` marker (below) rather than leaving the next reader to infer the ceiling.
 
+## Numbers in code
+
+A bare number in size, offset, limit or mask arithmetic is a named constant, so a reader can
+check each term against the spec it comes from. `4 + 8 + 4 + pad(name)` hides which field each
+width is; a change to one field then breaks the bound with nothing to show it.
+
+```go
+// Not this:
+n := 4 + 8 + 4 + (len(name)+3)&^3
+// This: one constant per wire field, named for it.
+const (
+	xdrBool   = 4 // value_follows
+	xdrCookie = 8 // nfs_cookie4
+	xdrLen    = 4 // a variable-length field's length word
+)
+n := xdrBool + xdrCookie + xdrLen + xdrPad(len(name))
+```
+
+- A width the generated codec already knows comes from it (`MaxWire`), not from a second copy.
+- A derived limit (`43861` entries in one record) is a constant whose definition shows the
+  derivation (`maxRecord / minEntry`), or carries a one-line comment giving it.
+- A value a struct tag must spell out (`xdr:"max=4096"`) cannot name a constant; a test
+  compares the tag to the constant.
+- Exempt: 0, 1 and -1 as counts or indexes, powers of two in a shift or a unit
+  (`1 << 20`, `4 * 1024`), and a test's input values that the test names in its message.
+
 ## Code comments
 
 - Comments describe the code's **behaviour** — what it does and why, in terms of
