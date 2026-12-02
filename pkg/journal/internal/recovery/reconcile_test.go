@@ -158,8 +158,9 @@ func TestSweepRangeHeadersWindowsARefusedRunWiderThanItsWindow(t *testing.T) {
 	top := rec(1, nil)
 	seg := buildSeg(id, top)
 	start := int64(len(seg))
-	end := start + int64(len(bytes.Repeat([]byte{0xa7}, 8*sweepWindow)))
-	seg = append(seg, bytes.Repeat([]byte{0xa7}, 8*sweepWindow)...)
+	run := bytes.Repeat([]byte{0xa7}, 8*sweepWindow)
+	end := start + int64(len(run))
+	seg = append(seg, run...)
 	r.plantSeg(id, seg)
 
 	rd := newReader(context.Background(), r.seam.FS(), r.clk, nil)

@@ -94,25 +94,27 @@ type Targets struct {
 // is the one the next open's damage draws on. The at-limit consequence:
 // a restart at the journal's limit whose directory holds exactly one
 // surviving spare puts it in the reconcile class, and the repack reserve
-// stands empty until an open's retirements recycle a spare into it — the
-// same recycling every retirement performs, so the reserve is behind a
-// retirement rather than behind nothing. It holds because the reserve's
-// copies run inside the very retirements that refill it, while the
-// reconcile record's append runs before the first one and fails without
-// its own spare: an open that gave the last spare to repack would write
-// no record for the damage it counted. Overturned by the owner of RFC 1
-// section 6 ruling the limit's rare first retirements must draw before
-// the record counts its damage — a question for that owner, raised with
-// the first field report of a limit restart that lost records for it,
-// together with the loss-records-fallback question the removed marker
-// below covered.
+// stands empty until an open's retirements recycle a spare into it. The
+// refusal arm that costs: an open at the limit with one surviving spare,
+// a counted range and an ended segment to copy — its record appends into
+// the reconcile spare, and its emptying then refuses at TakeReserve's
+// wait, for no reserve spare stands and none can be made inside the
+// maximum; the open fails having appended, the same permanent refusal
+// its loss records take in the sibling shape below (the open's own
+// question, #5448). It holds because the reconcile record's append runs
+// before the first retirement and fails without its own spare: an open
+// that gave the last spare to repack would write no record for the
+// damage it counted. Overturned by the owner of RFC 1 section 6 ruling
+// the record's spare must yield to the emptying's first copy — raised
+// with the first field report of a limit restart that lost its copies to
+// it.
 //
 // decision: the loss-records fallback for an open at the limit — the open's
 // records rolling into the reserve's spare, counted like the re-appends'
 // borrowed headroom — is not built: it collides with the same open's
 // emptying, which draws that reserve spare, and it overrules Pool.Take's
 // rule that a class falls back to no other, which is a question for the
-// owner of RFC 1 section 6, filed as its own issue (the open's loss
+// owner of RFC 1 section 6, filed as its own issue (#5448; the open's
 // records falling back to the reserve spare, or deferred as RFC 28
 // section 3.3 defers drops past the open reserve). Overturned by that
 // ruling, or by an open seen refusing that way.
@@ -648,11 +650,15 @@ func (p *Pool) TakeReconcile() (id core.SegmentID, borrowed bool, err error) {
 // as the pool's waits do: the spare refusal once the pool stands idle
 // short (a device whose space no refill can turn into the spare), ErrClosed
 // once it stopped, the context's error once it is done. The predicate
-// reads ready spares alone: recycles in flight are promised work, not a
-// spare the remake is done at, and the holds stand in the headroom's slots
-// without being one.
+// reads ready spares and the open's held takes, the same term every other
+// headroom shortage reads — the refill's own gate and HeadroomShort — so a
+// hold standing in a slot fills it exactly as the refill counts: with
+// holds out, recycles in flight are promised work, not a spare the remake
+// is done at.
 func (p *Pool) WaitHeadroomSpares(ctx context.Context) error {
-	return p.wait(ctx, func() bool { return p.readyN[Headroom].Load() < int64(p.t.Headroom) }, func() int64 {
+	return p.wait(ctx, func() bool {
+		return p.readyN[Headroom].Load()+p.holdTaken.Load() < int64(p.t.Headroom)
+	}, func() int64 {
 		return 1
 	})
 }

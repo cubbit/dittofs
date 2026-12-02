@@ -423,10 +423,6 @@ func lowestSpareName(t *testing.T, f *journaltest.Fixture, data map[string]bool)
 	return out[0]
 }
 
-// fill0Pattern is unused; the small records' bytes are asserted by
-// wantMissingFrom's opposite, spelled inline below.
-func fill0Pattern(n int) []byte { return nil }
-
 // borrowShape builds the fallback's fixture: a one-stream journal whose
 // maximum holds its pool's whole class goal, a named predecessor cut below
 // any header the sweep could name — so the open appends no loss record of
@@ -436,14 +432,14 @@ func fill0Pattern(n int) []byte { return nil }
 // fixture and the cut record's slot, for the leg's own faults.
 func borrowShape(t *testing.T) (*journaltest.Fixture, int64) {
 	t.Helper()
-	const cap = journaltest.FixtureSegmentCap
+	const segCap = journaltest.FixtureSegmentCap
 	f := journaltest.NewWith(t, func(s *journal.Settings) {
 		s.Streams = 1
 		s.SpareTarget = 1
 		// The fixture's maximum holds the pool's class goal — one content
 		// spare, the headroom's per-stream spare, one reserve and one
 		// reconcile — beside the two data segments the stack fills.
-		s.MaxBytes = 7 * cap
+		s.MaxBytes = 7 * segCap
 	})
 	const size = 64 << 10
 	recs, s1 := fillSegment(t, f, 0, 0, size)
@@ -518,13 +514,15 @@ func TestRFC28Reconcile_AnOpenFindingNoReconcileSpareTakesTheHeadrooms(t *testin
 			t.Fatalf("the directory holds %d reconcile records, want the one the borrowed spare holds", len(all))
 		}
 	})
-	t.Run("room for two spares: remade before the open returns", func(t *testing.T) {
+	t.Run("room for two spares: borrowed, remade, no reconcile spare", func(t *testing.T) {
 		f, cutAt := borrowShape(t)
 		// The reconcile spare's own create fails once — the third the
 		// refill makes, behind the headroom's and the reserve's — so the
-		// record borrows the headroom's; the retry past the failure has
-		// room to remake the headroom spare before the open serves.
-		f.FailFrom("create", "*spare.tmp", 3, 1)
+		// record borrows the headroom's; the fourth (the headroom's
+		// remake) passes, and every create past it fails, so the
+		// reconcile class stays empty for good and the leg reads the
+		// borrow directly, not off the short gauge alone.
+		f.FailFrom("create", "*spare.tmp", 3, 1, [2]int{5, 0})
 		if err := f.TryReopen(); err != nil {
 			t.Fatalf("the open over the remade headroom spare: %v", err)
 		}
@@ -532,8 +530,19 @@ func TestRFC28Reconcile_AnOpenFindingNoReconcileSpareTakesTheHeadrooms(t *testin
 		if got := st.HeadroomSparesShort; got != 0 {
 			t.Fatalf("HeadroomSparesShort = %d once the open returned, want 0: the remake the borrowed spare owes is remade before the open serves", got)
 		}
+		// The borrow happened: the reconcile class holds no spare at all —
+		// its own create failed once and every create past the remake
+		// fails — so the record cannot have come from anything but the
+		// headroom's fallback, and a class order that ever served the
+		// reconcile spare first fails here with one ready.
+		if got := st.ReconcileSpares; got != 0 {
+			t.Fatalf("ReconcileSpares = %d, want 0: the record was drawn from the headroom's fallback, and no create past the remake can refill its own class", got)
+		}
 		if len(st.Recovery.Ranges) != 1 || st.Recovery.Ranges[0].Start != cutAt {
 			t.Fatalf("Stats.Recovery.Ranges = %+v, want the one counted range from the cut at %d", st.Recovery.Ranges, cutAt)
+		}
+		if all := reconcileRecords(t, f); len(all) != 1 {
+			t.Fatalf("the directory holds %d reconcile records, want the one the borrowed spare holds", len(all))
 		}
 	})
 }
@@ -541,10 +550,15 @@ func TestRFC28Reconcile_AnOpenFindingNoReconcileSpareTakesTheHeadrooms(t *testin
 // TestRFC28Reconcile_TheOpenWaitsThroughAnInFlightSpareMake holds the
 // class waits' parked half at the open's seat: while the spare create the
 // record's draw waits on is parked at the seam — a make in progress, no
-// spare ready — the open sits in its class wait and returns nothing; the
+// spare ready — the open sits in its class wait and does not return; the
 // release lands the spare and the open proceeds, the drawn class's spare
-// on disk and the record durable. Event-synchronised on the held call,
-// with the deadlines backstops only.
+// on disk and the record durable.
+//
+// The waits are channel-synchronised: held.Reached and the error channel
+// carry the events. Nowhere a clock can be injected — the open owns its
+// context — the bounded 2 s read is itself the assertion that the open
+// did not return while the create was in flight, the one wait a caller
+// cannot observe; the other deadlines are backstops a lost signal trips.
 func TestRFC28Reconcile_TheOpenWaitsThroughAnInFlightSpareMake(t *testing.T) {
 	f, cutAt := borrowShape(t)
 	// All the makes the room allows: the headroom spare, its remake once
