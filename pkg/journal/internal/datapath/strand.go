@@ -74,6 +74,27 @@ func (c *Core) Stranded(tag core.ShareTag) bool {
 	return slices.Contains(*p, tag)
 }
 
+// strandRefusal is the refusal an offer, a release or an offloaded mark
+// answers through the handle of a stranded tag, or nil: from Strand on, none
+// of the tag's extents is offered, evicted or released (RFC 1 §3), and every
+// such call names its files through the handle of the tag that owns them —
+// another tag's handle is refused by the tag check first.
+//
+// decision: the gate stands at the three calls, not at the handle's entry or
+// at reclamation: the handle of a stranded tag stays open for reads, its
+// salvage, and for writes, which the RFC leaves to the caller; and the
+// retirement worker never takes a segment holding the tag's extents, for
+// they stay held until a release, the tag's forget or the reconcile's own
+// cut ends them — the last two the caller's decisions about the tag, not
+// evictions. Overturned by another path that evicts a held extent, which
+// would need the gate too.
+func (c *Core) strandRefusal(s *Share) error {
+	if c.Stranded(s.Tag) {
+		return core.ErrStranded
+	}
+	return nil
+}
+
 // closed reports whether the core's Close has begun. It reads the flag
 // alone, so it never waits on the close itself.
 func (c *Core) closed() bool { return c.closedFlag.Load() }

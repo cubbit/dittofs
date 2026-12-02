@@ -93,6 +93,12 @@ type markBuf struct {
 	m    HoldMark
 }
 
+// stampBuf is one buffered stamp, with its file.
+type stampBuf struct {
+	file core.FileID
+	s    Stamp
+}
+
 // rebuildShard is one shard of a rebuilder: the files hashing to it, each
 // with its buffered records, and the retained pieces waiting for their
 // files, behind one mutex held only to look up or append. Two shards never
@@ -114,6 +120,10 @@ type rebuildShard struct {
 	// reads them at each file's replay, so a write's supersede keeps the
 	// pieces a mark covers (RFC 1 §3.11).
 	marks []markBuf
+	// stamps are the stamps buffered for this shard's files, in the order
+	// the open fed them — the records' sequence order — which each file's
+	// replay keeps as the order its lookups read.
+	stamps []stampBuf
 }
 
 // rebuilder turns the records recovery finds on disk into the index,
@@ -208,6 +218,21 @@ func (r *Rebuilder) HoldMark(id core.FileID, m HoldMark) error {
 	}
 	s.marks = append(s.marks, markBuf{file: id, m: m})
 	s.mu.Unlock()
+	return nil
+}
+
+// Stamp buffers one stamp for id, the fact of one effective stamp record on
+// disk. The open feeds a file's stamps in their records' sequence order, the
+// order the file's existence commits made them. Once Finish has begun it is
+// refused with errRebuilt, as HoldMark is.
+func (r *Rebuilder) Stamp(id core.FileID, st Stamp) error {
+	s := r.b.shards[hashID(id)>>(64-6)]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.drained {
+		return errRebuilt
+	}
+	s.stamps = append(s.stamps, stampBuf{file: id, s: st})
 	return nil
 }
 
@@ -423,8 +448,14 @@ func (b *rebuilder) replayShard(s *rebuildShard) error {
 	bufs := s.bufs
 	keeps := s.keeps
 	marks := s.marks
-	s.bufs, s.keeps, s.marks = nil, nil, nil
+	stamps := s.stamps
+	s.bufs, s.keeps, s.marks, s.stamps = nil, nil, nil, nil
 	s.mu.Unlock()
+
+	stampsBy := make(map[core.FileID][]Stamp)
+	for _, sb := range stamps {
+		stampsBy[sb.file] = append(stampsBy[sb.file], sb.s)
+	}
 
 	byFile := make(map[core.FileID][]Retained)
 	for _, k := range keeps {
@@ -439,6 +470,7 @@ func (b *rebuilder) replayShard(s *rebuildShard) error {
 		// falls while Finish runs.
 		delete(bufs, id)
 		if _, err := b.fs.update(id, func(f *file) error {
+			f.stamps = stampsBy[id]
 			return b.replayFile(f, id, recs, byFile[id], marksBy[id])
 		}); err != nil {
 			return err
@@ -451,6 +483,7 @@ func (b *rebuilder) replayShard(s *rebuildShard) error {
 	// caller gave it: no mark of this replay reaches a retained piece.
 	for id, pieces := range byFile {
 		if _, err := b.fs.update(id, func(f *file) error {
+			f.stamps = stampsBy[id]
 			return b.replayFile(f, id, nil, pieces, marksBy[id])
 		}); err != nil {
 			return err
@@ -635,7 +668,7 @@ func (f *file) fold(recs []bufRec) ([]bufRec, error) {
 				f.held.noteOver(e, r.numbers.Version)
 				f.held.visit(e, func(p Piece) bool {
 					if f.markCovers(p.Version) {
-						f.retained.add(Retained{Piece: clip(p, e), By: r.numbers.Version})
+						f.retained.add(Retained{Piece: clip(p, e), By: r.numbers.Version, Kept: true})
 					}
 					return true
 				})

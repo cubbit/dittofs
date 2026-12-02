@@ -32,6 +32,14 @@ type Retained struct {
 	// commit under the holding cut or the tag's forget releases it — a
 	// stamp never does.
 	Reconcile bool
+	// Kept marks a piece only a live hold mark keeps: the retention its
+	// superseder gave it has ended — that record synced, or its window
+	// failed with nothing newer over the piece, or the superseder was a
+	// removal, which retains nothing of its own — so the hold's end, or
+	// its offload commit, is what drops it. A piece kept for its
+	// superseder's sync is not Kept: that sync's lift decides it, and an
+	// unhold leaves it for the lift.
+	Kept bool
 }
 
 // Cover is newer content a failed record handed a part of what it superseded
@@ -259,6 +267,18 @@ func (s *retainedSet) drop(e core.Extent, match func(Retained) bool, out []Retai
 	return out
 }
 
+// keep flags Kept the pieces match selects: the drop beside it has just
+// taken every such piece no live mark keeps, so what is left stays for the
+// mark alone. The flag moves no byte and no order, so it is set in place,
+// with no edit and no counter touched.
+func (s *retainedSet) keep(match func(Retained) bool) {
+	for i := range s.pieces {
+		if match(s.pieces[i]) {
+			s.pieces[i].Kept = true
+		}
+	}
+}
+
 // repoint moves the parts inside e of the pieces retained from record from to
 // record to, whose payload holds e's bytes from skip on, keeping their
 // versions, bits and superseders, and answering at to under seq, the number
@@ -314,11 +334,18 @@ func (s *retainedSet) edit(e core.Extent, match func(Retained) bool, fn func(Ret
 			head.Extent.Len = e.Off - r.Extent.Off
 			s.parts = append(s.parts, head)
 		}
-		if q, ok := fn(Retained{Piece: clip(r.Piece, e), By: r.By}); ok {
+		// The parts keep every field of the piece but its extent: its
+		// superseder and its reconcile and kept flags are the piece's own,
+		// wherever an edit cuts it.
+		in := r
+		in.Piece = clip(r.Piece, e)
+		if q, ok := fn(in); ok {
 			s.parts = append(s.parts, q)
 		}
 		if rend > end {
-			s.parts = append(s.parts, Retained{Piece: clip(r.Piece, core.Extent{Off: end, Len: rend - end}), By: r.By})
+			tail := r
+			tail.Piece = clip(r.Piece, core.Extent{Off: end, Len: rend - end})
+			s.parts = append(s.parts, tail)
 		}
 	}
 	clear(s.pieces[len(kept):])

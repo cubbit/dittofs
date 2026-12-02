@@ -19,16 +19,15 @@ import (
 // A piece a live hold mark covers stays retained past the sync that
 // superseded it, until the hold ends (RFC 1 §3.11) — the same exemption
 // the rebuild's fold and DropOlder give marked content, so a reopen
-// answers what the running journal does.
+// answers what the running journal does. The lift flags it Kept: its own
+// retention has ended, and the hold's end or its offload commit drops it.
 //
 // It also returns the ids of the segments whose retained counters the lift
 // lowered, distinct and ascending, nil when it lowered none.
 func (ix *Index) LiftSuperseded(id core.FileID, v core.Version, e core.Extent) (HeldDelta, []core.SegmentID, error) {
 	var any bool
 	if !ix.fs.view(id, func(f *file) {
-		any = slices.ContainsFunc(f.retained.pieces, func(r Retained) bool {
-			return f.markSupersededBy(v, e)(r)
-		})
+		any = slices.ContainsFunc(f.retained.pieces, supersededBy(v, e))
 	}) || !any {
 		return HeldDelta{}, nil, nil
 	}
@@ -37,6 +36,7 @@ func (ix *Index) LiftSuperseded(id core.FileID, v core.Version, e core.Extent) (
 		f.retained.touched = &m
 		defer func() { f.retained.touched = nil }()
 		f.retained.drop(whole, f.markSupersededBy(v, e), nil)
+		f.retained.keep(supersededBy(v, e))
 		return nil
 	})
 	return hd, m.named(), err
@@ -79,6 +79,7 @@ func (ix *Index) FailWindow(id core.FileID, window []WindowRecord) (FailedWindow
 		// retained is reserved for the reconcile's own keeping, which no
 		// settle or Stats answer gates on (RFC 1 §3.11).
 		f.retained.drop(whole, f.markUncoveredByAny(window), nil)
+		f.retained.keep(supersededByAny(window))
 		return nil
 	})
 	return fw, d, err

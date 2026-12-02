@@ -22,16 +22,26 @@ type markedBytes struct {
 // bytes it answers are what the marked_bytes counter counts: only the bytes
 // whose bit actually moved, so a report of an already-marked extent answers
 // none, and a re-report can never double-count.
-func (ix *Index) MarkOffered(id core.FileID, e core.Extent, oldest, newest core.Version) (HeldDelta, int64, error) {
+//
+// A retained piece only a live mark kept (Kept) leaves the index once
+// marked: its offload commit is the hold's end for that version (RFC 1
+// §3.11). It returns too the segments whose retained counters that drop
+// lowered, distinct and ascending. A reconcile-retained piece stays, marked,
+// for its ending owes a loss record first (EndedReconcile).
+func (ix *Index) MarkOffered(id core.FileID, e core.Extent, oldest, newest core.Version) (HeldDelta, int64, []core.SegmentID, error) {
 	var m markedBytes
+	var t touched
 	hd, err := ix.fs.noted(id, func(f *file) error {
 		before := f.held.dirty + f.retained.dirty
 		f.held.markOffloaded(e, oldest, newest)
 		f.retained.markOffloaded(e, oldest, newest)
 		m.marked = before - f.held.dirty - f.retained.dirty
+		f.retained.touched = &t
+		defer func() { f.retained.touched = nil }()
+		f.retained.drop(e, func(r Retained) bool { return r.Kept && !r.Reconcile && r.Offloaded }, nil)
 		return nil
 	})
-	return hd, m.marked, err
+	return hd, m.marked, t.named(), err
 }
 
 // MarksNothing answers whether a mark of e at version v would move no byte:

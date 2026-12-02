@@ -103,6 +103,11 @@ var (
 	// the offer's callback has returned. Nothing is marked or returned.
 	ErrOfferEnded = errors.New("journal: offer has ended")
 
+	// ErrStranded is returned by an offer, a release or an offloaded mark
+	// through the handle of a stranded tag: from Strand on, none of the
+	// tag's extents is offered, evicted or released. Nothing is changed.
+	ErrStranded = errors.New("journal: share tag is stranded")
+
 	// ErrZeroLength is returned by a Deallocate or CloneTarget of a
 	// zero-length extent. Nothing is appended and no version is drawn.
 	ErrZeroLength = errors.New("journal: zero-length extent")

@@ -21,6 +21,7 @@ var (
 	ErrNotOffloaded      = core.ErrNotOffloaded
 	ErrNotOffered        = core.ErrNotOffered
 	ErrOfferEnded        = core.ErrOfferEnded
+	ErrStranded          = core.ErrStranded
 	ErrZeroLength        = core.ErrZeroLength
 	ErrInvalidExtent     = core.ErrInvalidExtent
 	ErrSyncFailed        = core.ErrSyncFailed

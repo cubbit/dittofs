@@ -218,6 +218,17 @@ func (ix *Index) ForgetFile(id core.FileID, below core.Seq, tag core.ShareTag) (
 			f.held.dropSide(false)
 		}
 		f.retained.drop(all, func(r Retained) bool { return r.Tag == tag }, nil)
+		// The tag's hold marks end with its records: a mark names the
+		// share whose hold raised it, so a rival's own marks stay, and what
+		// only the forgotten marks kept of the survivor's content leaves
+		// with them. The stamps go with a file the tag owned whole; a
+		// rivalled file keeps them, for a stamp names no share and the
+		// survivor's versions still read them.
+		f.holds = slices.DeleteFunc(f.holds, func(h HoldMark) bool { return h.Tag == tag })
+		f.retained.drop(all, func(r Retained) bool { return r.Kept && !r.Reconcile && !f.markKeeps(r) }, nil)
+		if !f.rivalled {
+			f.stamps = nil
+		}
 		f.markers = nil
 		f.forgetRanges(below)
 		return nil

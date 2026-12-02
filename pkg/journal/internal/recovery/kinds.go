@@ -56,6 +56,16 @@ type OpenHold struct {
 	Seq     core.Seq
 }
 
+// OpenStamp is one effective stamp record the pass decoded: the file it
+// names, the version its existence commit covered up to and the cut that
+// commit read.
+type OpenStamp struct {
+	File    core.FileID
+	Through core.Version
+	Cut     core.SnapshotCut
+	Seq     core.Seq
+}
+
 // ReadOnlyDrop is one record a read-only journal failed earlier in this
 // process — a seq on the directory's failed list the feed finds on disk —
 // withheld whole and owed the unsynced loss record a later open appends.
@@ -208,6 +218,12 @@ type kindResults struct {
 	// carries the cut. They are the facts the retained-extent fold replays
 	// a live mark from, and nothing else feeds them.
 	Holds []OpenHold
+
+	// Stamps holds one entry per effective stamp record the pass decoded,
+	// in sequence order: the file, the version its header says the commit
+	// covered up to, and the cut its body named. The open feeds them to the
+	// index, whose offer carries each version's cut (RFC 1 §3.11).
+	Stamps []OpenStamp
 
 	// HoldRecs holds one reclaim.Rec per attached copy of an effective
 	// hold or unhold record, per copy at the placement its own slot
@@ -618,8 +634,15 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 				Loc:  segment.Location{Segment: d.h.Segment, Off: d.h.Offset, Len: d.h.Size()},
 			})
 			events = append(events, dh[i])
+		case format.KindStamp:
+			// A stamp is the offer's fact alone: no mark moves by it and
+			// no registration holds its segment, so a stamp lost with a
+			// retired segment reads as the lost stamp the offer carries
+			// unstamped (RFC 1 §3.11).
+			ks.Stamps = append(ks.Stamps, OpenStamp{File: d.h.File, Through: d.h.Version, Cut: d.b.Cut, Seq: d.h.Seq})
 		}
 	}
+	slices.SortFunc(ks.Stamps, func(a, b OpenStamp) int { return cmp.Compare(a.Seq, b.Seq) })
 	slices.SortStableFunc(events, func(a, b decoded) int { return cmp.Compare(a.h.Seq, b.h.Seq) })
 	for _, d := range events {
 		switch d.h.Kind {

@@ -53,6 +53,9 @@ func (c *Core) Release(ctx context.Context, s *Share, id core.FileID, extents []
 		return err
 	}
 	defer exit()
+	if err := c.strandRefusal(s); err != nil {
+		return err
+	}
 	if err := c.checkTag(s, id); err != nil {
 		return err
 	}

@@ -32,10 +32,9 @@ type Capture struct {
 // Stamped is false only for a version whose stamp was lost, refused or never
 // recorded; it is offered all the same.
 //
-// decision: no stamp is recorded yet, so every extent is offered with Stamped
-// false — the answer the lost-stamp rule itself gives, which the offload
-// commit rebuilds born from. A lookup of the file's stamps replaces the
-// constant once Stamp's records land, from the store they keep per version.
+// The stamp is read from the file's stamps when the offer assembles (RFC 1
+// §3.11): the cut of the earliest stamp whose Through reaches the extent's
+// version.
 type OfferedExtent struct {
 	Extent  core.Extent
 	Version core.Version
@@ -200,6 +199,9 @@ type offerPlacement struct {
 	version core.Version
 	seq     core.Seq
 	dirty   bool // a dirty offering, as against a widened neighbour
+	// superseded says the dirty offering is content a live hold mark
+	// keeps after a newer version superseded it, offered in Superseded.
+	superseded bool
 	// bad says the assembly read this placement's record whole and it did
 	// not verify: the corruption rule has decided on it, and a read of it
 	// fails with ErrCorrupt rather than serving a byte.
@@ -304,6 +306,9 @@ func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit
 		return err
 	}
 	defer exit()
+	if err := c.strandRefusal(s); err != nil {
+		return err
+	}
 	// The tag check runs over the whole call before anything is offered,
 	// pinned or synced: a file of another share's is refused before the
 	// call's own shape is looked at, claiming nothing.
@@ -352,6 +357,9 @@ func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit
 	}
 	for i := range offers {
 		for _, d := range offers[i].Dirty {
+			oc.offered += d.Extent.Len
+		}
+		for _, d := range offers[i].Superseded {
 			oc.offered += d.Extent.Len
 		}
 	}
@@ -573,6 +581,7 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 	for _, n := range neigh {
 		f.served = append(f.served, n)
 	}
+	f.served = append(f.served, oc.superseded(id, through, f.served)...)
 	slices.SortFunc(f.served, func(a, b offerPlacement) int { return cmp.Compare(a.extent.Off, b.extent.Off) })
 
 	// The version bounds over everything carried.
@@ -600,6 +609,70 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 
 	oc.files[id] = f
 	return f
+}
+
+// superseded gathers the superseded content a live hold mark keeps that the
+// offer carries beside the dirty extents (RFC 1 §3.11): each retained piece
+// at or below through whose bit is unset, under a mark, superseded at or
+// below through — content superseded above it is the file's live content,
+// carried as dirty — newest version first. A piece is carried only over
+// bytes no placement of served, and no newer superseded piece, already
+// carries: the offer's reader and its report name bytes by offset alone,
+// so one offer carries one version of each byte, and an older version under
+// a newer offered one waits for a later call, once the newer is marked. The
+// limit and the pins bound them as they bound the dirty extents.
+func (oc *offloadCall) superseded(id core.FileID, through core.Version, served []offerPlacement) []offerPlacement {
+	kept := oc.c.index.MarkKept(id)
+	if len(kept) == 0 {
+		return nil
+	}
+	blocked := make([]core.Extent, 0, len(served))
+	for _, p := range served {
+		blocked = append(blocked, p.extent)
+	}
+	blocked = unionOf(blocked)
+	slices.SortStableFunc(kept, func(a, b index.Retained) int { return b.Version.Compare(a.Version) })
+	var out []offerPlacement
+	for _, r := range kept {
+		if r.Version.Compare(through) > 0 || r.By.Compare(through) > 0 {
+			continue
+		}
+		for _, at := range subtract(blocked, r.Extent) {
+			if oc.remaining == 0 {
+				return out // the limit is spent: the rest waits for a later call
+			}
+			if oc.remaining > 0 && at.Len > oc.remaining {
+				at.Len = oc.remaining
+			}
+			if !oc.pin(r.Record.Segment) {
+				continue
+			}
+			if oc.remaining > 0 {
+				oc.remaining -= at.Len
+			}
+			out = append(out, offerPlacement{
+				extent: at, at: r.Record,
+				skip: r.Skip + uint32(at.Off-r.Extent.Off), version: r.Version, seq: r.Seq,
+				dirty: true, superseded: true,
+			})
+			blocked = unionOf(append(blocked, at))
+		}
+	}
+	return out
+}
+
+// unionOf returns the union of es as disjoint, offset-ordered extents.
+func unionOf(es []core.Extent) []core.Extent {
+	slices.SortFunc(es, func(a, b core.Extent) int { return cmp.Compare(a.Off, b.Off) })
+	out := es[:0]
+	for _, e := range es {
+		if n := len(out); n > 0 && out[n-1].Off+out[n-1].Len >= e.Off {
+			out[n-1].Len = max(out[n-1].Off+out[n-1].Len, e.Off+e.Len) - out[n-1].Off
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // verify reads every record the offer carries whole, before the callback is
@@ -703,10 +776,17 @@ func placedOf(p offerPlacement) index.Placed {
 // places the offer gathered.
 func (oc *offloadCall) public(f *offerFile) Offer {
 	o := Offer{ID: f.id, Oldest: f.oldest, Newest: f.newest}
+	stamps := oc.c.index.Stamps(f.id)
 	for i := range f.served {
 		p := &f.served[i]
 		if p.dirty {
-			o.Dirty = append(o.Dirty, OfferedExtent{Extent: p.extent, Version: p.version})
+			cut, stamped := index.StampOf(stamps, p.version)
+			oe := OfferedExtent{Extent: p.extent, Version: p.version, Cut: cut, Stamped: stamped}
+			if p.superseded {
+				o.Superseded = append(o.Superseded, oe)
+			} else {
+				o.Dirty = append(o.Dirty, oe)
+			}
 			continue
 		}
 		o.Neighbours = append(o.Neighbours, core.Held{Extent: p.extent, Version: p.version})
@@ -1007,12 +1087,22 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	}
 	var marked int64
 	for i := range marks {
-		hd, n, err := c.index.MarkOffered(id, marks[i].e, marks[i].v, marks[i].v)
+		hd, n, moved, err := c.index.MarkOffered(id, marks[i].e, marks[i].v, marks[i].v)
 		if err != nil {
 			return err // unreachable: the marking's update never refuses
 		}
 		c.Account(hd)
 		marked += n
+		// A retained piece only a hold kept leaves with its mark, the
+		// hold's end for that version; a segment it emptied is offered to
+		// the worker's own crossing, as a reconcile's cut offers one. A
+		// reconcile-retained piece the mark reached stays until its loss
+		// record lands: the next Reconciled or unhold records and drops it.
+		for _, seg := range moved {
+			if !c.liveness.Held(seg) {
+				c.retiring.Emptied(seg, segment.Location{})
+			}
+		}
 	}
 	if marked > 0 {
 		c.markedBytes.Add(uint64(marked))

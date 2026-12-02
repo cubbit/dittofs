@@ -105,12 +105,11 @@ func (c *Core) ReconcileOwed() bool {
 //
 // decision: the fourth reason the RFC names — an ending that appended no
 // record, such as an offload reported below half the headroom — is not
-// answered here yet, for no ending path that appends no record runs in this
-// tree: the offload report and the hold-keeping calls that own it are not
-// built, and until one lands every ending the journal sees either appends
-// its record or leaves the piece to the next open's re-run, which this
-// answers NotDone. The reason is the day the report's in-memory path lands
-// to record and answer.
+// answered here: no ending releases a reconcile-retained piece before its
+// loss record is durable (endReconcile), so a piece whose ending's record
+// was refused stays retained and answers Hold, the state that still holds
+// the debt. Overturned by an ending that releases a piece with its record
+// still owed, which would answer here.
 func (c *Core) WhyOwed() core.OwedReason {
 	c.reconcile.mu.Lock()
 	unrecorded := len(c.reconcile.unrecorded) > 0
@@ -489,18 +488,16 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	if pause != nil {
 		pause()
 	}
-	// decision: the settle's step 2 — a superseded loss record for each
-	// piece whose retention ended since the reconcile retained it (RFC 1
-	// §3.3) — is unbuilt, sound today because the only ending path this
-	// tree has is a tag's forget, whose record already outranks the piece
-	// it ended (the step-1 "unless"), and settleAfterEnding owns its
-	// exemption. It becomes load-bearing the day the hold's other ending
-	// paths land (Unhold and the offload commit under the hold): a piece
-	// such an ending releases has no record above it, so a crash would
-	// rebuild it as held with the hold gone and the debt settled —
-	// superseded content served. Those ending paths must either append
-	// step 2's records themselves or call Reconciled without releasing the
-	// pieces until they are durable; withdraw this marker when one lands.
+	// The settle's step 2: a superseded loss record for each piece whose
+	// retention ended since the reconcile retained it (RFC 1 §3.3) — its
+	// hold released, or its offload commit reported — durable before the
+	// piece leaves, so a crash never rebuilds it held with the hold gone
+	// and the debt settled. A tag's forget needs none: its record already
+	// outranks the piece it ended (the step-1 "unless"). A refused record
+	// keeps its piece, which holds the settle below.
+	if err := c.endReconcile(ctx, c.index.ReconcileHeldFiles()); err != nil {
+		return err
+	}
 	return c.settle(ctx)
 }
 
@@ -691,9 +688,9 @@ func (c *Core) appendOwnRecord(ctx context.Context, kind format.Kind, seq core.S
 	return place.Loc, nil
 }
 
-// settleAfterEnding runs the settle a piece-ending event released — the one
-// ending this tree owns, an ending's forget, whose record outranks the piece
-// it ended — but only where the debt's own steps have all RECORD-landed in
+// settleAfterEnding runs the settle a piece-ending event released — a
+// tag's forget, whose record outranks the piece it ended, or an unhold,
+// whose ended pieces' records endReconcile made durable — but only where the debt's own steps have all RECORD-landed in
 // this process: no unrecorded piece, no unnamed range, and Reconciled's
 // steps completed this run. Otherwise the debt stays owed for the next
 // Reconciled call, whatever the ending did to the pieces, for the ending is
