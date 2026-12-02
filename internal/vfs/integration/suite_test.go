@@ -22,6 +22,14 @@ func TestSuite(t *testing.T) {
 	suite.Run(t, func(t *testing.T) vfs.Service { return compose(t).fs })
 }
 
+func TestSuiteOnFile(t *testing.T) {
+	suite.RunOnFile(t, func(t *testing.T) suite.File {
+		c := compose(t)
+		h, _ := c.File("f")
+		return suite.File{Service: c.fs, Call: c.admin, H: h}
+	})
+}
+
 // The filesystem's Stop closes nothing it was handed: after it, the engine
 // still reads the file written through the filesystem, and open state still
 // serves, until the fixture's own stop.

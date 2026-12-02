@@ -23,6 +23,14 @@ func TestRunPassesFaultsOverMemory(t *testing.T) {
 	suite.Run(t, func(t *testing.T) vfs.Service { return vfstest.Faults(memory.New(t)) })
 }
 
+func TestRunOnFilePassesMemory(t *testing.T) {
+	suite.RunOnFile(t, func(t *testing.T) suite.File {
+		s := memory.New(t)
+		h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", kvstore.Regular(0o644))
+		return suite.File{Service: s, Call: s.Admin(), H: h}
+	})
+}
+
 // A chown commits the file's pending existence, after which the file's size
 // and its owner's usage are read from the store alone: what the write and the
 // change after it left, a removal's included, with no removal left half done.

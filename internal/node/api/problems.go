@@ -68,6 +68,7 @@ var components = []struct {
 	// caller needs to tell the store's rule from the API's checks.
 	{entity.ErrLocalName, answerOf{http.StatusBadRequest, "invalid", false}},
 	{entity.ErrNameTooLong, answerOf{http.StatusBadRequest, "name_too_long", false}},
+	{entity.ErrXattrTooBig, answerOf{http.StatusBadRequest, "xattr_too_big", false}},
 	{entity.ErrSyntax, answerOf{http.StatusBadRequest, "syntax", false}},
 	{entity.ErrInvalidFile, answerOf{http.StatusBadRequest, "invalid_file", false}},
 	{entity.ErrDelay, answerOf{http.StatusConflict, "delay", true}},
