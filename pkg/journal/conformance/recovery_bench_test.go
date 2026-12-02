@@ -471,10 +471,13 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 		}
 		// The cold read: the whole file read back block by block after
 		// its overwrites, one whole-span pass per iteration — the second
-		// leg the workload's own row names. A warm cache serves most of
-		// it at the small sizes, exactly as the J6 row's caveat says of
-		// its own reopen; a box run that wants the cold figure evicts
-		// the file first.
+		// leg the workload's own row names, timed on its own beside the
+		// benchmark's own clock, so ns/op and the overwrite MB/s describe
+		// the overwrites alone and the read carries its own metrics. A
+		// warm cache serves most of it at the small sizes, exactly as
+		// the J6 row's caveat says of its own reopen; a box run that
+		// wants the cold figure evicts the file first.
+		b.StopTimer()
 		start := time.Now()
 		for off := int64(0); off < span; off += block {
 			if _, _, _, _, err := h.ReadAt(b.Context(), id, off, readback); err != nil {
@@ -482,6 +485,7 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 			}
 		}
 		coldReads = append(coldReads, time.Since(start))
+		b.StartTimer()
 	}
 	b.StopTimer()
 
@@ -490,7 +494,7 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 	b.ReportMetric(float64(overwrites[len(overwrites)/2].Microseconds())/1e3, "median-overwrite-ms")
 	slices.Sort(coldReads)
 	b.ReportMetric(float64(coldReads[len(coldReads)/2].Microseconds())/1e3, "median-coldread-ms")
-	jbReportP99(b, [][]time.Duration{coldReads}, "p99-coldread-ms")
+	jbReportP99(b, [][]time.Duration{coldReads}, "p99-coldread-µs")
 }
 
 // benchJ9SpanEnv names the span of one J9 overwrite leg, in bytes: a 64 KiB
