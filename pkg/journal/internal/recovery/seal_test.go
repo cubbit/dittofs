@@ -131,8 +131,8 @@ func TestTornTailCutAndSealed(t *testing.T) {
 // acknowledging survivor stays), never below the highest synced-through a
 // verifying record names, and never below the mark's own Through — the floor
 // the marks raise folded into the fate and the phase that truncates must
-// keep, for a sealed-segment end below a surviving mark's Offset wedges every
-// later open on the lost-tail refusal.
+// keep, for a sealed-segment end below a surviving mark's Offset reads as the
+// mark's lost tail, counted again, at every later open.
 func TestCutNeverPassesAVerifyingRecord(t *testing.T) {
 	t.Run("the last verifying record", func(t *testing.T) {
 		endA := endAfter(tailRec(200, 0x4100))
@@ -172,8 +172,8 @@ func TestCutNeverPassesAVerifyingRecord(t *testing.T) {
 		// written, so this leg, unlike a whole-open run, fails the day
 		// that line stops doing its work: a cursor below the mark would
 		// answer for the sync with a seal over its own floor, and a
-		// sealed end below a surviving mark's Offset wedges every later
-		// open on the lost-tail refusal.
+		// sealed end below a surviving mark's Offset reads as the mark's
+		// lost tail, counted again, at every later open.
 		deps := r.runDeps()
 		ctx := context.Background()
 		rd := newReader(ctx, r.seam.FS(), r.clk, nil)

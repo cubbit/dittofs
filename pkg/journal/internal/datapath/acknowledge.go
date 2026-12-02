@@ -339,29 +339,44 @@ func (a *ackRun) unmark(id core.FileID) error {
 }
 
 // retireAcked repacks seg's live records into fresh segments and retires it,
-// waiting for the retirement: the acknowledgement's step 3. A segment no
-// longer in the set is already gone. A retirement another path holds the
-// claim of — the retirement worker's, over a segment the drops left not held
-// — is waited for until it is durable. One still standing after the pass —
-// held by a record no carry moved, or never sealed — answers an error naming
-// it.
+// waiting for the retirement: the acknowledgement's step 3. A retirement
+// answers success only when its directory sync made the removal durable: an
+// unlink whose sync failed answers an error, the segment's records gone from
+// the set but its name still possibly on disk. A retirement another path
+// holds the claim of — the retirement worker's, over a segment the drops left
+// not held — is waited for until its directory sync answers, the same rule
+// holding for it. One still standing after the pass — held by a record no
+// carry moved, or never sealed — answers an error naming it.
 //
-// decision: the wait on a claimed retirement ends on that retirement's
-// durable signal or the caller's context, never on a timer: a retirement the
-// worker refuses releases its claim and is retried by the worker, so the
-// acknowledgement waits on until it lands, bounded by the context the
-// operator's call carries. Overturned by a retirer that signals a refused
+// decision: a segment already gone when this call first looks is taken as
+// retired, whatever its own retirement's sync answered: the acknowledgement
+// registers its wait before every look, so only a retirement that completed
+// before the call's own drops returned could have been missed, and its
+// directory sync's answer reached nobody this call can ask. The ceiling is a
+// worker's unlink, between the drops and the first look, whose sync failed:
+// the call answers success over a name a crash can resurrect. Overturned by
+// a retirer that keeps a retired segment's sync answer for a later caller to
+// read.
+//
+// decision: the wait ends on the retirement's sync answer, the core's close
+// or the caller's context, never on a timer: a retirement the worker refuses
+// releases its claim and is retried by the worker, so the acknowledgement
+// waits on until it lands. Overturned by a retirer that signals a refused
 // retirement, which would let the call answer the refusal at once.
 func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 	for range 2 {
+		gone := c.ackWaits.wait(seg)
 		st, err := c.set.State(seg)
 		if errors.Is(err, segment.ErrNotInSet) {
+			c.ackWaits.cancel(seg, gone)
 			return nil
 		}
 		if err != nil {
+			c.ackWaits.cancel(seg, gone)
 			return err
 		}
 		if c.liveness.Held(seg) || len(c.dur.DeferredAgainst(seg)) > 0 {
+			c.ackWaits.cancel(seg, gone)
 			// The copy draws a spare of the repack reserve, which a pass reads
 			// once: a reserve the pool has not refilled yet would answer a
 			// pass that copies nothing.
@@ -377,22 +392,30 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		if st == segment.Ended {
 			reason = segment.ReasonEnded
 		}
-		// The wait is registered before the retirement is tried, so a
-		// claimed retirement that lands between the two still wakes it.
-		gone := c.ackWaits.wait(seg)
-		_, rerr := c.Retire(seg, reason)
+		ret, rerr := c.retirer.RetireIfPresent(seg, reason)
 		switch {
-		case rerr == nil, errors.Is(rerr, segment.ErrNotInSet):
+		case rerr == nil:
 			c.ackWaits.cancel(seg, gone)
+			if !ret.Durable {
+				return fmt.Errorf("journal: the acknowledged segment %d was unlinked, but its directory sync failed", seg)
+			}
 			return nil
-		case errors.Is(rerr, segment.ErrClaimed):
-			if _, err := c.set.State(seg); errors.Is(err, segment.ErrNotInSet) {
-				c.ackWaits.cancel(seg, gone)
-				return nil
+		case errors.Is(rerr, segment.ErrClaimed), errors.Is(rerr, segment.ErrNotInSet):
+			// Another path's retirement holds the segment, or took it since
+			// the look above: its sync's answer reaches the wait registered
+			// before the look.
+			if c.ackParked != nil {
+				c.ackParked(seg)
 			}
 			select {
-			case <-gone:
-				return nil
+			case r := <-gone:
+				switch r {
+				case retiredDurable:
+					return nil
+				case retiredNotDurable:
+					return fmt.Errorf("journal: the acknowledged segment %d was unlinked, but its directory sync failed", seg)
+				}
+				return core.ErrClosed
 			case <-ctx.Done():
 				c.ackWaits.cancel(seg, gone)
 				return ctx.Err()
@@ -408,44 +431,88 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 	return fmt.Errorf("journal: the acknowledged segment %d still stands: a record in it is still held", seg)
 }
 
-// retiredWaits wakes the waiters of a segment once its retirement is durable.
+// retiredAnswer is what a waited-on retirement answered.
+type retiredAnswer uint8
+
+const (
+	// retiredClosed is the core's close, which stopped the retirer waited on.
+	retiredClosed retiredAnswer = iota
+	// retiredDurable is a retirement whose directory sync succeeded.
+	retiredDurable
+	// retiredNotDurable is an unlink whose directory sync failed.
+	retiredNotDurable
+)
+
+// retiredWaits hands each waiter of a segment its retirement's answer.
 type retiredWaits struct {
-	// decision: mu is a leaf: it guards the map alone, and nothing is called
-	// while it is held. Overturned by a waiter callback run under it.
-	mu    sync.Mutex
-	waits map[core.SegmentID][]chan struct{}
+	// decision: mu is a leaf: it guards the map and the closed flag alone,
+	// and nothing is called while it is held. Overturned by a waiter
+	// callback run under it.
+	mu     sync.Mutex
+	waits  map[core.SegmentID][]chan retiredAnswer
+	closed bool
 }
 
 // wait registers a waiter for seg's retirement and returns its channel,
-// closed once the retirement is durable.
-func (w *retiredWaits) wait(seg core.SegmentID) chan struct{} {
-	ch := make(chan struct{})
+// which receives the retirement's answer once. A waiter registered after the
+// close receives retiredClosed at once.
+func (w *retiredWaits) wait(seg core.SegmentID) chan retiredAnswer {
+	ch := make(chan retiredAnswer, 1)
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		ch <- retiredClosed
+		return ch
+	}
 	if w.waits == nil {
-		w.waits = map[core.SegmentID][]chan struct{}{}
+		w.waits = map[core.SegmentID][]chan retiredAnswer{}
 	}
 	w.waits[seg] = append(w.waits[seg], ch)
 	return ch
 }
 
 // cancel drops the waiter ch of seg, which no longer waits.
-func (w *retiredWaits) cancel(seg core.SegmentID, ch chan struct{}) {
+func (w *retiredWaits) cancel(seg core.SegmentID, ch chan retiredAnswer) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.waits[seg] = slices.DeleteFunc(w.waits[seg], func(c chan struct{}) bool { return c == ch })
+	w.waits[seg] = slices.DeleteFunc(w.waits[seg], func(c chan retiredAnswer) bool { return c == ch })
 	if len(w.waits[seg]) == 0 {
 		delete(w.waits, seg)
 	}
 }
 
-// retired wakes every waiter of seg.
-func (w *retiredWaits) retired(seg core.SegmentID) {
+// done hands every waiter of seg the retirement's answer r.
+func (w *retiredWaits) done(seg core.SegmentID, r retiredAnswer) {
 	w.mu.Lock()
 	chs := w.waits[seg]
 	delete(w.waits, seg)
 	w.mu.Unlock()
 	for _, ch := range chs {
-		close(ch)
+		ch <- r
 	}
 }
+
+// closeAll hands every waiter retiredClosed and every later one too.
+func (w *retiredWaits) closeAll() {
+	w.mu.Lock()
+	all := w.waits
+	w.waits = nil
+	w.closed = true
+	w.mu.Unlock()
+	for _, chs := range all {
+		for _, ch := range chs {
+			ch <- retiredClosed
+		}
+	}
+}
+
+// SetAckParked installs f, run as an acknowledgement starts its wait on
+// another path's retirement of a segment, so a test can complete that
+// retirement only once the call waits on it. It must be installed before
+// any Acknowledge runs.
+//
+// decision: an exported setter with no production caller, because the rows
+// that hold the wait plant their unread records through the journal
+// package's own fixtures, which cannot reach this package's test files.
+// Overturned when those rows move into this package.
+func (c *Core) SetAckParked(f func(core.SegmentID)) { c.ackParked = f }

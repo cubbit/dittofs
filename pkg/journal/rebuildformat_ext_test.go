@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
 // rebuildFixture opens a fixture journal holding one synced write, shuts it
@@ -246,4 +247,33 @@ func TestRebuildFormatHeaderRules(t *testing.T) {
 			t.Fatalf("the refused rebuild wrote the format file %d times, want none", got-before)
 		}
 	})
+}
+
+// A format file naming a version this binary does not read is a newer
+// binary's: the rebuild refuses it with ErrUnknownFormat and never writes a
+// file of its own version over it, beside segments whose headers name the
+// journal.
+func TestRebuildFormatLeavesANewerVersionsFile(t *testing.T) {
+	f, _, _ := rebuildFixture(t)
+	f.Seam.SetFault(nil)
+	ff, err := f.Seam.FS().Open(format.FormatFileName)
+	if err != nil {
+		t.Fatalf("open the format file: %v", err)
+	}
+	newer := raw.Format{Version: 2, Identity: f.ID(), Installation: journaltest.FixtureInstall}.Bytes()
+	if _, err := ff.WriteAt(newer, 0); err != nil {
+		t.Fatalf("write the newer format file: %v", err)
+	}
+	if err := errors.Join(ff.Sync(), ff.Close()); err != nil {
+		t.Fatalf("sync the newer format file: %v", err)
+	}
+
+	before := formatWrites(f)
+	err = journal.RebuildFormat(t.Context(), f.Dir, f.ID(), journaltest.FixtureInstall, 0, nil, journal.WithStorage(f.Seam.FS()))
+	if !errors.Is(err, journal.ErrUnknownFormat) {
+		t.Fatalf("RebuildFormat over a version-2 format file returned %v, want ErrUnknownFormat", err)
+	}
+	if got := formatWrites(f); got != before {
+		t.Fatalf("the refused rebuild wrote the format file %d times, want none: a newer version's file is never overwritten", got-before)
+	}
 }

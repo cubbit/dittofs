@@ -168,8 +168,8 @@ func TestMarkProvesARottedCloneTargetBelowThrough(t *testing.T) {
 				// mark's Through is one more such fact, so the fold floors the
 				// torn verdict it reclassifies: the truncating phase would seal
 				// the segment below the mark's Through otherwise, and a reopen
-				// that still presents the same mark would wedge on the
-				// lost-tail refusal.
+				// that still presents the same mark would count the sealed
+				// tail as lost again at every open.
 				wantFate(t, st, id, fateTornTail, droppedEnd)
 			} else {
 				wantFate(t, st, id, fateTornTail, format.SegmentHeaderSize)

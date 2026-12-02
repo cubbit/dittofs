@@ -70,11 +70,14 @@ func Restamp(ctx context.Context, dir string, expect JournalID, install Installa
 // identity. Where no segment names expect the journal is lost: the rebuild
 // fails with ErrNoJournal. A format file that still verifies is never
 // rebuilt: one naming expect is left as it stands, one naming another
-// identity fails with an IdentityError.
+// identity fails with an IdentityError. A format file naming a version this
+// binary does not read is a newer binary's, never rebuilt: the call fails
+// with ErrUnknownFormat and writes nothing.
 //
-// The version written is the higher of the highest format version a verifying
-// header of expect names and the replication extension's where gen carries a
-// generation. This binary knows no replication extension, so a non-zero gen
+// The version written is the format version this binary reads and writes,
+// the one version any header that verifies here names: a header of another
+// version decodes as naming nothing. A generation needs the replication
+// extension's version, which this binary does not know, so a non-zero gen
 // fails with ErrUnknownFormat and writes nothing.
 //
 // decision: a gen this binary cannot write is refused rather than dropped,
@@ -96,7 +99,8 @@ func RebuildFormat(ctx context.Context, dir string, expect JournalID, install In
 	if gen != 0 {
 		return fmt.Errorf("%w: generation %d needs the replication extension's format version", ErrUnknownFormat, gen)
 	}
-	if _, err := listJournal(cfg, dir); err != nil {
+	names, err := listJournal(cfg, dir)
+	if err != nil {
 		return err
 	}
 	ff, ferr := readFormatFile(ctx, cfg, expect)
@@ -104,8 +108,12 @@ func RebuildFormat(ctx context.Context, dir string, expect JournalID, install In
 	case ferr == nil && ff.Identity == expect:
 		return nil // the file verifies and names expect: nothing to rebuild
 	case ferr == nil:
-		return &IdentityError{Found: ff.Identity, Installation: ff.Installation, Segments: true}
-	case isContextErr(ferr):
+		return &IdentityError{Found: ff.Identity, Installation: ff.Installation,
+			Segments: recovery.TakenSegment(ctx, recovery.Deps{FS: cfg.Storage, Clock: clockOf(cfg), Log: cfg.Logger}, names)}
+	case isContextErr(ferr), errors.Is(ferr, ErrUnknownFormat):
+		// A version this binary does not read is a newer binary's file,
+		// whose fields this one cannot write back: overwriting it would
+		// drop what that version carries.
 		return ferr
 	}
 	ev, err := recovery.ReadFormatEvidence(ctx, recovery.Deps{

@@ -376,23 +376,9 @@ func TestOpenUnreadFileKeepsItsOrder(t *testing.T) {
 	}
 }
 
-// TestAUnreadSyncedWriteGatesTheFileUntilItReads is row 1977's F half at the
-// open tier — the round's centerpiece, assembled from the pieces the earlier
-// fences already proved workable: a SYNCED WRITE W2 in a CATALOGUED,
-// non-newest segment (a successor names it, so the open offers its catalog,
-// whose only read of the record is its entry-header slot), an older write
-// W1 of the same file beneath it, and a measured OpRead fault armed at the
-// entry-header read's own place — the plant select_dead_test.go proved
-// stable. The open then holds the record unread and FEEDS it on its entry's
-// word (the OpenFed Content ref, the only arm RFC 28 allows — never serving
-// W1 under it). Over the served journal: ReadAt of the extent answers
-// ErrUnreadable with the sentinel buffer untouched (W1's bytes never
-// return); Sync naming the file fails ErrUnreadable; the OTHER file's read
-// serves; the fault lifts and the very next ReadAt serves W2's bytes, no
-// reopen.
-// armUnreadSyncedWrite plants the row below's journal — W1 then W2 of
-// fileOf(1) over one extent in the catalogued, sealed segment 2, and the
-// newest segment 3 holding a write of fileOf(2) and naming 2 its
+// armUnreadSyncedWrite plants the journal of the row that follows — W1
+// then W2 of fileOf(1) over one extent in the catalogued, sealed segment 2,
+// and the newest segment 3 holding a write of fileOf(2) and naming 2 its
 // predecessor — and arms the fault that fails the catalog's read of W2's
 // header and every read of segment 2 after it, so an open holds W2 unread.
 func armUnreadSyncedWrite(t *testing.T) *assembledJournal {
@@ -465,6 +451,20 @@ func armUnreadSyncedWrite(t *testing.T) *assembledJournal {
 	return fixture
 }
 
+// TestAUnreadSyncedWriteGatesTheFileUntilItReads is row 1977's F half at the
+// open tier — the round's centerpiece, assembled from the pieces the earlier
+// fences already proved workable: a SYNCED WRITE W2 in a CATALOGUED,
+// non-newest segment (a successor names it, so the open offers its catalog,
+// whose only read of the record is its entry-header slot), an older write
+// W1 of the same file beneath it, and a measured OpRead fault armed at the
+// entry-header read's own place — the plant select_dead_test.go proved
+// stable. The open then holds the record unread and FEEDS it on its entry's
+// word (the OpenFed Content ref, the only arm RFC 28 allows — never serving
+// W1 under it). Over the served journal: ReadAt of the extent answers
+// ErrUnreadable with the sentinel buffer untouched (W1's bytes never
+// return); Sync naming the file fails ErrUnreadable; the OTHER file's read
+// serves; the fault lifts and the very next ReadAt serves W2's bytes, no
+// reopen.
 func TestAUnreadSyncedWriteGatesTheFileUntilItReads(t *testing.T) {
 	fixture := armUnreadSyncedWrite(t)
 	file, other := fileOf(1), fileOf(2)

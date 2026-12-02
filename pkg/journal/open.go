@@ -232,9 +232,10 @@ func namesIdentity(fs storage.FS, id JournalID) bool {
 // names no record, do not refuse the open: each is counted as a range that
 // names no record, so the opened journal owes the metadata reconcile
 // (Stats.Recovery). A recovery that cannot be answered over the directory as
-// it stands — a record it cannot copy or feed — fails with ErrOpenRefused, leaving the directory for the next open, which answers the
-// same until the directory or the settings change. Bytes no bounded read
-// completed fail with an UnreadableRangesError, matched by ErrUnreadable.
+// it stands — a record it cannot copy or feed — fails with ErrOpenRefused,
+// leaving the directory for the next open, which answers the same until the
+// directory or the settings change. Bytes no bounded read completed fail with
+// an UnreadableRangesError, matched by ErrUnreadable.
 //
 // decision: Open returns while the spare pool is still making its first
 // spares, so the journal a caller holds may have none ready yet. Until one

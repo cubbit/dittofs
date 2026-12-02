@@ -28,6 +28,9 @@ package datapath
 // ordering against the core's shutdown.
 func (c *Core) BeginClose() {
 	c.closedFlag.Store(true)
+	// An acknowledgement waiting on another path's retirement is no call the
+	// drain counts: the close wakes it, for the retirer it waits on stops.
+	c.ackWaits.closeAll()
 	c.registryMu.Lock()
 	fenced := c.registry.Swap(&[]*Share{})
 	if c.afterSwap != nil {

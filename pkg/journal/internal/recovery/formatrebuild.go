@@ -13,16 +13,12 @@ import (
 
 // FormatEvidence is what the segment headers of a directory say about the
 // journal a rebuilt format file would name, read for RebuildFormat: whether
-// one segment names expect, the highest format version a verifying header of
-// expect names, and the first header naming another identity.
+// one segment names expect, and the first header naming another identity.
 type FormatEvidence struct {
 	// Names says at least one segment names expect: a header that verifies
 	// naming it, or a record at the first record slot that verifies under
 	// expect's seed behind a header that names nothing or is acknowledged.
 	Names bool
-	// Version is the highest format version a verifying header of expect
-	// names; zero where none does.
-	Version uint16
 	// Foreign is a segment whose verifying header names another identity,
 	// and ForeignIdentity that identity; zero where none does.
 	Foreign         core.SegmentID
@@ -88,7 +84,6 @@ func ReadFormatEvidence(ctx context.Context, deps Deps, expect core.JournalID, a
 		switch {
 		case derr == nil && !ackedSlot:
 			ev.Names = true
-			ev.Version = max(ev.Version, format.FormatVersion)
 			continue
 		case errors.Is(derr, format.ErrForeign) && !ackedSlot:
 			if ev.Foreign == 0 {

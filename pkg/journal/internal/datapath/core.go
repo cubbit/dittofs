@@ -296,9 +296,13 @@ type Core struct {
 	openReserveLeft atomic.Int64
 
 	// ackWaits are the acknowledgements waiting for a retirement another
-	// path holds the claim of, woken when the segment's retirement is
-	// durable.
+	// path holds the claim of, woken when that retirement's directory sync
+	// answers, or when the core closes.
 	ackWaits retiredWaits
+	// ackParked, when set, runs as an acknowledgement starts its wait on
+	// another path's retirement of a segment: a test seam, nil in
+	// production.
+	ackParked func(core.SegmentID)
 
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64
@@ -811,7 +815,6 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 				c.unread.Retired(id)
 			}
 			c.retiredSegment(id)
-			c.ackWaits.retired(id)
 		},
 		// decision: the retired segment's REGISTRATIONS reach the liveness
 		// tracker through this durable-retirement signal alone, not through
@@ -851,6 +854,10 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Durable: func(ret segment.Retirement) {
 			tr.SegmentRetired(ret.ID, state.Index.FilesOfSegment(ret.ID))
 			tr.RemovalDurable(ret.ID)
+			c.ackWaits.done(ret.ID, retiredDurable)
+		},
+		Undurable: func(ret segment.Retirement) {
+			c.ackWaits.done(ret.ID, retiredNotDurable)
 		},
 		Log: deps.Log,
 	})

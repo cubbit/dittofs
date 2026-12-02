@@ -40,11 +40,13 @@ func loseSyncedTail(t *testing.T, f *journaltest.Fixture, step func() []journal.
 }
 
 // A synced write W2 over a synced W1, whose tail the device lost under a
-// recorded mark, opens with the loss counted and the reconcile owed; the
-// metadata reconcile's cut below W2's version then drops W1, so W1 never
+// recorded mark, opens with the loss counted and the reconcile owed; once the
+// metadata reconcile's cut below W2's version runs it drops W1, so W1 never
 // serves before Reconciled settles, and the superseded loss record the cut
-// made durable keeps it from serving across a crash before the settle.
-func TestRFC28C_ALostWriteOverASyncedOneNeverServesIt(t *testing.T) {
+// made durable keeps it from serving across a crash before the settle. Between
+// the open and the cut the journal alone still holds W1: the engine runs the
+// cut before any share serves, which its own row of the synced loss holds.
+func TestRFC28C_ALostWriteOverASyncedOneNeverServesItOnceTheCutRuns(t *testing.T) {
 	f := journaltest.NewUnwatched(t)
 	h := f.Share(0)
 	w1 := writeSynced(t, f, 0, 0, 0, 64<<10)

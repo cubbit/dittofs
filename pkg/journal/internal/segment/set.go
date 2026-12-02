@@ -1128,12 +1128,28 @@ func (s *Set) Release(id core.SegmentID) {
 // 9 ever needs to retire a segment while holding its own claim, which would
 // need a claim token passed in rather than a flag flipped here.
 func (s *Set) ClaimRetirement(id core.SegmentID) (st State, full bool, err error) {
+	return s.claimRetirement(id, true)
+}
+
+// ClaimRetirementIfPresent is ClaimRetirement for a caller that knows another
+// path may retire the segment first: an id out of the set is answered
+// ErrNotInSet uncounted and unlogged, for that absence is the other
+// retirement's success, not a double retire.
+func (s *Set) ClaimRetirementIfPresent(id core.SegmentID) (st State, full bool, err error) {
+	return s.claimRetirement(id, false)
+}
+
+func (s *Set) claimRetirement(id core.SegmentID, countAbsent bool) (st State, full bool, err error) {
 	s.mu.Lock()
 	e, ok := s.segs[id]
 	if !ok {
 		if _, spare := s.spares[id]; spare {
 			s.mu.Unlock()
 			return 0, false, ErrWrongState
+		}
+		if !countAbsent {
+			s.mu.Unlock()
+			return 0, false, ErrNotInSet
 		}
 		s.c.DoubleRetires.Add(1)
 		s.mu.Unlock()

@@ -1900,3 +1900,26 @@ func TestSetTagFiguresAreCopies(t *testing.T) {
 		t.Fatalf("TagFigures after a caller changed its copies = %v, %v", b2, o2)
 	}
 }
+
+// TestClaimRetirementIfPresentCountsNoAbsence: a claim made by a caller that
+// knows another path may retire the segment first answers an absent id
+// ErrNotInSet without counting a double retire or logging, while the plain
+// claim of the same absent id still counts and logs it.
+func TestClaimRetirementIfPresentCountsNoAbsence(t *testing.T) {
+	var logs capturing
+	s := NewSet(4096, slog.New(&logs))
+	id := core.SegmentID(1)
+
+	if _, _, err := s.ClaimRetirementIfPresent(id); !errors.Is(err, ErrNotInSet) {
+		t.Fatalf("ClaimRetirementIfPresent of an absent id: %v, want %v", err, ErrNotInSet)
+	}
+	if got := s.Counters().DoubleRetires; got != 0 || len(logs.recs) != 0 {
+		t.Fatalf("ClaimRetirementIfPresent of an absent id counted %d double retires and logged %d records, want none", got, len(logs.recs))
+	}
+	if _, _, err := s.ClaimRetirement(id); !errors.Is(err, ErrNotInSet) {
+		t.Fatalf("ClaimRetirement of an absent id: %v, want %v", err, ErrNotInSet)
+	}
+	if got := s.Counters().DoubleRetires; got != 1 || len(logs.recs) != 1 {
+		t.Fatalf("ClaimRetirement of an absent id counted %d double retires and logged %d records, want one of each", got, len(logs.recs))
+	}
+}

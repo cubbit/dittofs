@@ -6,12 +6,16 @@ import (
 	"errors"
 	"io/fs"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
@@ -160,6 +164,15 @@ type unreadRangeFS struct {
 	name     string
 	off, end int64
 	on       *atomic.Bool
+	// syncDir, while set, fails every directory sync with EIO.
+	syncDir *atomic.Bool
+}
+
+func (u unreadRangeFS) SyncDir() error {
+	if u.syncDir != nil && u.syncDir.Load() {
+		return syscall.EIO
+	}
+	return u.FS.SyncDir()
 }
 
 func (u unreadRangeFS) Open(name string) (storage.File, error) {
@@ -200,6 +213,7 @@ func (f unreadRangeFile) ReadAtDirect(p []byte, off int64) (int, error) {
 type ackPlant struct {
 	fixture *assembledJournal
 	fault   atomic.Bool
+	syncDir atomic.Bool
 	fs      unreadRangeFS
 }
 
@@ -228,7 +242,7 @@ func plantAck(t *testing.T, seg1, seg2 []raw.Record, target int, seg3 []raw.Reco
 	p := &ackPlant{fixture: fixture}
 	p.fault.Store(true)
 	p.fs = unreadRangeFS{FS: fixture.seam.FS(), name: format.SegmentName(2),
-		off: int64(offs[target]), end: int64(offs[target]) + format.RecordHeaderSize, on: &p.fault}
+		off: int64(offs[target]), end: int64(offs[target]) + format.RecordHeaderSize, on: &p.fault, syncDir: &p.syncDir}
 	return p
 }
 
@@ -430,4 +444,242 @@ func TestAcknowledgeAnUnreadUnmarkDropsNothing(t *testing.T) {
 		t.Fatalf("the file's write read %x missing %v, want its bytes kept", got, missing)
 	}
 	p.segmentTwoGone(t)
+}
+
+// truncatePlant is the truncate row's journal: an older write and an unread
+// truncate in segment 2, a newer write in segment 3. After the
+// acknowledgement's drops segment 2 holds nothing, so its retirement is the
+// direct one.
+func truncatePlant(t *testing.T) *ackPlant {
+	t.Helper()
+	old := rawRecordWrite(300, 3, 16, 0x11)
+	truncate := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	newer := rawRecordWrite(400, 7, 16, 0x77)
+	newer.Offset = 32
+	return plantAck(t, nil, []raw.Record{old, truncate}, 1, []raw.Record{newer})
+}
+
+// claimRetirement takes segment 2's retirement claim before the
+// acknowledgement runs — the claim the retirement worker takes in production
+// over a segment it retires — so every retirement the acknowledgement tries
+// meets it, and returns how to complete that retirement as the claim's holder
+// would.
+func claimRetirement(t *testing.T, j *Journal) (complete func()) {
+	t.Helper()
+	if _, _, err := j.core.Set().ClaimRetirement(2); err != nil {
+		t.Fatalf("take the claim on segment 2: %v", err)
+	}
+	return func() {
+		j.core.Set().Release(2)
+		// The worker may take the released claim first; its own retirement
+		// then answers the waiter, and this one answers ErrClaimed.
+		if _, err := j.core.Retire(2, segment.NotHeld); err != nil && !errors.Is(err, segment.ErrClaimed) && !errors.Is(err, segment.ErrNotInSet) {
+			t.Errorf("complete the claimed retirement: %v", err)
+		}
+	}
+}
+
+// An acknowledgement whose segment's retirement another path has claimed
+// waits for that retirement rather than answering the segment standing, and
+// answers once its directory sync has made the removal durable.
+func TestAcknowledgeWaitsForARetirementAnotherPathClaimed(t *testing.T) {
+	p := truncatePlant(t)
+	j, _ := p.open(t)
+	complete := claimRetirement(t, j)
+	parked := make(chan struct{})
+	var once sync.Once
+	j.core.SetAckParked(func(core.SegmentID) { once.Do(func() { close(parked) }) })
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := j.Acknowledge(context.Background(), segmentTwo)
+		done <- err
+	}()
+	select {
+	case <-parked:
+		complete()
+	case err := <-done:
+		t.Fatalf("Acknowledge answered %v while another path held segment 2's retirement, want it to wait for that retirement", err)
+	case <-time.After(time.Minute):
+		t.Fatalf("Acknowledge neither waited nor answered within a minute") // a backstop bound, no time the code waits on
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Acknowledge after the claimed retirement landed answered %v, want nil", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatalf("Acknowledge did not answer within a minute of the claimed retirement landing") // a backstop bound
+	}
+	p.segmentTwoGone(t)
+}
+
+// An acknowledgement waiting on another path's retirement is woken by the
+// journal's close, even under a context that never ends.
+func TestAcknowledgeWaitingOnAClaimIsWokenByClose(t *testing.T) {
+	p := truncatePlant(t)
+	j, _ := p.open(t)
+	claimRetirement(t, j)
+	parked := make(chan struct{})
+	var once sync.Once
+	j.core.SetAckParked(func(core.SegmentID) { once.Do(func() { close(parked) }) })
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := j.Acknowledge(context.Background(), segmentTwo)
+		done <- err
+	}()
+	select {
+	case <-parked:
+	case err := <-done:
+		t.Fatalf("Acknowledge answered %v before waiting on the claimed retirement", err)
+	case <-time.After(time.Minute):
+		t.Fatalf("Acknowledge never waited within a minute") // a backstop bound
+	}
+	go func() { _ = j.Close() }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrClosed) {
+			t.Fatalf("Acknowledge woken by the close answered %v, want ErrClosed", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatalf("Acknowledge waiting on a claim was not woken by the journal's close within a minute") // a backstop bound
+	}
+}
+
+// An acknowledgement whose retirement's directory sync fails answers the
+// failure, never success: the unlink is not durable, and a crash could bring
+// the unread record's segment back. Both retirements the call can meet are
+// held to it: its own, run once the pool has made every spare so the fault
+// meets the retirement's sync alone, and another path's it waited on.
+func TestAcknowledgeAnswersARetirementWhoseSyncFailed(t *testing.T) {
+	const want = "directory sync failed"
+	t.Run("its own retirement", func(t *testing.T) {
+		p := truncatePlant(t)
+		var spares core.SparesWait
+		opts := append(p.opts(nil), WithSparesReady(func(w core.SparesWait) { spares = w }))
+		j, err := Open(context.Background(), p.fixture.dir, Version{}, p.fixture.id, nil, opts...)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		t.Cleanup(func() { _ = j.Close() })
+		withLimit(t, j)
+		shareOf(t, j, 1)
+		if err := spares.WaitSpares(t.Context()); err != nil {
+			t.Fatalf("wait for the pool's spares: %v", err)
+		}
+		p.syncDir.Store(true)
+		_, err = j.Acknowledge(t.Context(), segmentTwo)
+		p.syncDir.Store(false)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("Acknowledge over its own retirement whose directory sync failed answered %v, want %q", err, want)
+		}
+	})
+	t.Run("another path's retirement it waited on", func(t *testing.T) {
+		p := truncatePlant(t)
+		j, _ := p.open(t)
+		complete := claimRetirement(t, j)
+		parked := make(chan struct{})
+		var once sync.Once
+		j.core.SetAckParked(func(core.SegmentID) { once.Do(func() { close(parked) }) })
+		done := make(chan error, 1)
+		go func() {
+			_, err := j.Acknowledge(context.Background(), segmentTwo)
+			done <- err
+		}()
+		select {
+		case <-parked:
+		case err := <-done:
+			t.Fatalf("Acknowledge answered %v before waiting on the claimed retirement", err)
+		case <-time.After(time.Minute):
+			t.Fatalf("Acknowledge never waited within a minute") // a backstop bound
+		}
+		p.syncDir.Store(true)
+		complete()
+		p.syncDir.Store(false)
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Acknowledge over the waited retirement whose directory sync failed answered %v, want %q", err, want)
+			}
+		case <-time.After(time.Minute):
+			t.Fatalf("Acknowledge did not answer within a minute of the retirement landing") // a backstop bound
+		}
+	})
+}
+
+// A file whose dropped extent lies at or below a live hold mark is named in
+// HoldFiles: a readable hold of the file at a version at or above the older
+// write the acknowledged truncate drops.
+func TestAcknowledgeNamesTheFileADropUnderAHoldMarkTouches(t *testing.T) {
+	old := rawRecordWrite(300, 3, 16, 0x11)
+	truncate := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	hold := raw.Record{Kind: uint8(format.KindHold), FileID: fileOf(1).Bytes(), Seq: 400, Version: raw.Version{Counter: 4}, Tag: 1, Cut: &raw.CutBody{Cut: 1}}
+	p := plantAck(t, nil, []raw.Record{old, truncate}, 1, []raw.Record{hold})
+	j, _ := p.open(t)
+	if marks := j.core.Index().HoldMarks(fileOf(1)); len(marks) == 0 {
+		t.Fatalf("the open rebuilt no hold mark of the file from its readable hold record")
+	}
+	res, err := j.Acknowledge(t.Context(), segmentTwo)
+	if err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	if !slices.Equal(res.HoldFiles, []FileID{fileOf(1)}) {
+		t.Fatalf("Acknowledge named hold files %v, want the file whose dropped extent lies under its live hold mark", res.HoldFiles)
+	}
+}
+
+// An acknowledged unread unmark clears the offloaded bit of every extent of
+// its file: an extent a readable offloaded record marked reads dirty after.
+func TestAcknowledgeAnUnreadUnmarkClearsTheOffloadedBits(t *testing.T) {
+	// The catalog feeds an unread unmark on its entry's word, so the
+	// offloaded record that sets the bit follows it: the bit stands at the
+	// open, and only the acknowledgement's rule clears it.
+	w := rawRecordWrite(300, 1, 16, 0x22)
+	unmark := rawRemoval(uint8(format.KindUnmark), 301, 1, 0)
+	unmark.Length = 16
+	off := raw.Record{Kind: uint8(format.KindOffloaded), FileID: fileOf(1).Bytes(), Offset: 0, Length: 16, Seq: 302, Version: raw.Version{Counter: 1}, Tag: 1}
+	p := plantAck(t, nil, []raw.Record{w, unmark, off}, 1, []raw.Record{rawRecordWriteOf(400, 3, 8, 0xcd, fileOf(2))})
+	j, _ := p.open(t)
+	offloaded := func() bool {
+		es, err := j.Inspect().File(fileOf(1))
+		if err != nil {
+			t.Fatalf("inspect the file: %v", err)
+		}
+		return slices.ContainsFunc(es, func(e IndexEntry) bool { return e.Offloaded })
+	}
+	if !offloaded() {
+		t.Fatalf("the open rebuilt no offloaded bit from the readable offloaded record")
+	}
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	if offloaded() {
+		t.Fatalf("an extent of the file still carries its offloaded bit after its unread unmark was acknowledged, want every bit cleared")
+	}
+}
+
+// Before any share attaches, an acknowledgement's loss records draw on the
+// open reserve the open left, appended at once rather than deferred while
+// the reserve holds them.
+func TestAcknowledgeBeforeAShareAttachesDrawsTheOpenReserve(t *testing.T) {
+	p := truncatePlant(t)
+	j, err := Open(context.Background(), p.fixture.dir, Version{}, p.fixture.id, nil, p.opts(nil)...)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	withLimit(t, j)
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	var ev *LossEvent
+	for _, l := range j.Losses() {
+		if l.File == fileOf(1) && l.Reason == LossAcknowledged {
+			ev = &l
+		}
+	}
+	if ev == nil || !ev.AtOpen || ev.Deferred {
+		t.Fatalf("the acknowledged drop's loss event = %+v, want one drawn on the open reserve: at open, appended, not deferred", ev)
+	}
 }
