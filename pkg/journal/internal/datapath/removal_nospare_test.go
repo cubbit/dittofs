@@ -27,8 +27,22 @@ func TestARemovalWithNoSpareToRollOntoIsACompletedRefusal(t *testing.T) {
 	if !errors.Is(err, core.ErrNoSpace) {
 		t.Fatalf("the filling writes ended with %v, want a refusal once the maximum leaves no spare", err)
 	}
+	// The pool settles first, its refill in flight landing or being refused at
+	// the maximum, so the state the removal meets is the one asserted: no
+	// ready spare of either class, and nothing left to land between here and
+	// the call.
+	if err := c.pool.WaitSpares(ctx); err != nil && !errors.Is(err, core.ErrNoSpace) {
+		t.Fatalf("settling the pool: %v", err)
+	}
+	if pc := c.pool.Counters(); pc.Spares != 0 || pc.HeadroomBytes != 0 {
+		t.Fatalf("the pool holds %d ready content spares and %d headroom bytes, want none: the forced state needs no spare", pc.Spares, pc.HeadroomBytes)
+	}
+	// The truncates name sizes past the file's end, so none of them removes
+	// content: a truncate that emptied a segment would let it retire, free
+	// the footprint and let the pool refill a spare under the very call the
+	// row forces to find none.
 	for i := 0; i < 64; i++ {
-		if _, err = c.Truncate(ctx, s, f, int64(i)); err != nil {
+		if _, err = c.Truncate(ctx, s, f, int64(1<<30+i)); err != nil {
 			break
 		}
 	}
