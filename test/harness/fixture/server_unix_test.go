@@ -607,3 +607,34 @@ func TestSameDevice(t *testing.T) {
 		t.Errorf("sameDevice(%s, %s) = true, want false: the second does not exist", a, missing)
 	}
 }
+
+// A failed write to dfs.log in one run is still reported after a later run
+// writes its log cleanly, as after a Restart.
+func TestLogFailureOutlivesACleanRun(t *testing.T) {
+	dir := t.TempDir()
+	closed, err := os.Create(filepath.Join(dir, "closed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closed.Close(); err != nil { // every later write to it fails
+		t.Fatal(err)
+	}
+	open, err := os.Create(filepath.Join(dir, "open"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = open.Close() })
+	s := &Server{}
+	for i, log := range []*os.File{closed, open} {
+		s.log, s.cmd = log, exec.Command("true")
+		if err := s.cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.copyLog(strings.NewReader("a line\n"), nil); err != nil {
+			t.Fatalf("run %d: copyLog: %v", i+1, err)
+		}
+	}
+	if !errors.Is(s.logErr, os.ErrClosed) {
+		t.Errorf("after a run whose log write failed and a clean run: logErr %v, want the first run's os.ErrClosed", s.logErr)
+	}
+}
