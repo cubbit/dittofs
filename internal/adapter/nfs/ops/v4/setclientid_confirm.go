@@ -72,7 +72,7 @@ func (h *Handlers) connect(
 
 	switch {
 	case err == nil:
-		h.Sessions.Drop(cl)
+		h.Sessions.Drop(cl, confirm)
 
 		return nil
 	case !errors.Is(err, &vfs.StateError{Kind: vfs.StateStaleClient}):
@@ -84,7 +84,7 @@ func (h *Handlers) connect(
 	// and the proposal is spent whether it is, or the client is gone.
 	err = h.repeated(ctx, r, cl, confirm)
 	if err == nil || errors.Is(err, &vfs.StateError{Kind: vfs.StateStaleClient}) {
-		h.Sessions.Drop(cl)
+		h.Sessions.Drop(cl, confirm)
 	}
 
 	return err

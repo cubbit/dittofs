@@ -134,7 +134,7 @@ func TestNFSv40ClientOperationsOverTheWire(t *testing.T) {
 	id := got[replyClientID : replyClientID+8]
 	confirm := got[replyClientID+8 : replyClientID+16]
 
-	t.Cleanup(func() { h.Sessions.Drop(vfs.ClientID(binary.BigEndian.Uint64(id))) })
+	t.Cleanup(func() { dropHeld(h.Sessions, vfs.ClientID(binary.BigEndian.Uint64(id))) })
 
 	if got := do(0, opSetClientIDCnf, append(bytes.Clone(id), confirm...)); len(
 		got,
@@ -228,7 +228,7 @@ func TestNFSv40TwoPrincipalsOverTheWire(t *testing.T) {
 		}
 
 		id = bytes.Clone(got[replyClientID : replyClientID+8])
-		t.Cleanup(func() { h.Sessions.Drop(vfs.ClientID(binary.BigEndian.Uint64(id))) })
+		t.Cleanup(func() { dropHeld(h.Sessions, vfs.ClientID(binary.BigEndian.Uint64(id))) })
 
 		return id, bytes.Clone(got[replyClientID+8 : replyClientID+16])
 	}

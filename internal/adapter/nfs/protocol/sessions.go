@@ -26,9 +26,11 @@ const pendingCost int64 = 1 << 10
 // Pending is one proposal waiting for its confirm: the client ID and confirm
 // the service's Propose answered, the minor version that proposed, and the
 // ClientInfo the confirm's Connect registers, which carries the adapter's
-// own bytes. An NFSv4.1 confirm is checked through the record's stored sequence
-// ID, which Confirm's low 32 bits made, so nothing reads Confirm there; the
-// NFSv4.0 confirm, once it is served, compares its verifier with it.
+// own bytes. Confirm is fresh for every proposal, so the client ID and Confirm
+// together name one proposal: the NFSv4.0 confirm compares its verifier with
+// it, and a confirm's Drop of its proposal checks it, so a later proposal under
+// the same client ID is kept. An NFSv4.1 confirm is checked through the
+// record's stored sequence ID, which Confirm's low 32 bits made.
 type Pending struct {
 	Proposal vfs.Proposal // handed to Connect only
 	Minor    uint32
@@ -183,7 +185,9 @@ func (s *Sessions) Confirm(cl vfs.ClientID) (Pending, bool) {
 
 // Drop forgets the proposal the confirm's client ID names and releases its
 // charge: only the confirm's writer calls it, once its write has succeeded.
-func (s *Sessions) Drop(cl vfs.ClientID) {
+// confirm is the one of the proposal the writer read: a proposal that replaced
+// it since, under the same client ID, is a later SETCLIENTID's and stays.
+func (s *Sessions) Drop(cl vfs.ClientID, confirm [8]byte) {
 	s.mu.Lock()
 
 	defer s.mu.Unlock()
@@ -191,7 +195,7 @@ func (s *Sessions) Drop(cl vfs.ClientID) {
 	s.sweep()
 
 	e, ok := s.table[cl]
-	if !ok {
+	if !ok || e.p.Confirm != confirm {
 		return
 	}
 
