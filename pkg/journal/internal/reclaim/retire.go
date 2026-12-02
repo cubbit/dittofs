@@ -73,8 +73,9 @@ type Worker struct {
 	// which a runtime overwrite of its file can empty around. Nil retires
 	// as the worker always did, for callers holding no unread records.
 	//
-	// decision: the callback answers Suspect alone rather than the
-	// selector's full liveness rule, for the worker may retire segments the
+	// decision: the callback answers the unread set's Holds — any ref of
+	// the segment, verified gates included — rather than the selector's
+	// full liveness rule, for the worker may retire segments the
 	// selector never looked at (the tick scan's not-held finds), and over
 	// those no liveness ruling exists beyond this one: any unread record
 	// the open seeded is one an access retries, and none may be unlinked

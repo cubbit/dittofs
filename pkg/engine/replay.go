@@ -18,12 +18,11 @@ import (
 // a share.
 //
 // decision: any error a journal's Since yields fails Start, as any failing
-// step does. RFC 8 §2.5 step 3 and step 8 skip a file whose Since yields
-// ErrUnreadable, which takes writes and serves no read, but the journal
-// declares the error while Since never yields it yet, so an unreadable
-// record cannot be told from a failing device. Overturned once the
-// journal's Since returns ErrUnreadable, when that file is skipped and
-// step 3 runs for it again once its record reads.
+// step does, ErrUnreadable included: the journal yields it for a file holding
+// an unread record. RFC 8 §2.5 step 3 and step 8 skip such a file, which
+// takes writes and serves no read, and run step 3 for it again once its
+// record reads; the engine has no such re-run, so a skipped file would never
+// be applied. Overturned by a step-3 re-run for files the start skipped.
 //
 // ponytail: start time grows linearly with the files a journal holds, one
 // file after another, each costing a read of its applied version and a walk of

@@ -72,10 +72,8 @@ func (c *Core) Since(ctx context.Context, s *Share, id core.FileID, from core.Ve
 		// file's changes past it could report what its loss, removal or clone
 		// changed as applied. The gate is retried first — an unread record
 		// that reads and verifies is re-applied on the spot — and a
-		// forget-shaped record gates the share tag. A content record's
-		// unread payload is met per record below (readRecordHeld): an access
-		// of a healthy neighbour reads it and the whole file is not refused,
-		// while the unread record's own change yields the same refusal.
+		// forget-shaped record gates the share tag, and a live unread content
+		// record gates its file below.
 		if err := c.retryGatedUnread(ctx, id, s.Tag); err != nil {
 			yield(core.Change{}, err)
 			return
@@ -84,27 +82,12 @@ func (c *Core) Since(ctx context.Context, s *Share, id core.FileID, from core.Ve
 			yield(core.Change{}, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes()))
 			return
 		}
-		// The content-half of the same gate: an unread CONTENT record of
-		// the file carries the modification time Since yields, so yielding
-		// past it would name a version metadata can wrong by, and the
-		// historical marker below (per record) says the same for the
-		// record itself. Like Sync, the split is honest here: the
-		// header-only half answers one error above already.
-		// The content half of the same gate, the live-only arm Sync names:
-		// the ref must be one the index still serves, judged by one batch
-		// ask (the same predicate Sync answers, over the file's refs at
-		// once). Since re-applies nothing for content kinds — the gate
-		// lifts on the read of the record itself — so the iteration fails
-		// the caller until a read (or the reclaim that prunes a dead ref)
-		// answers.
-		if c.unread.FilesHoldingContentUnread(id, func(ats []index.RecordAt) bool {
-			for _, at := range ats {
-				if c.index.Names(id, at) {
-					return true
-				}
-			}
-			return false
-		}) {
+		// The content half of the same gate: an unread CONTENT record of the
+		// file carries the modification time Since yields, so yielding past
+		// it would name a version metadata can wrong by. The record is tried
+		// again first, and the file's iteration fails while one a read of it
+		// would serve stays unread.
+		if c.contentUnread(ctx, id) {
 			yield(core.Change{}, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes()))
 			return
 		}

@@ -1131,10 +1131,12 @@ func TestAnUnreadMarkedSegmentNeverRetires(t *testing.T) {
 	t.Cleanup(w.Stop)
 
 	// Name the segment unread: the runtime's answer for a segment holding
-	// a record no read returned. The map is the test's own handle, cleared
-	// in place to flip the worker's answer.
-	unread := map[core.SegmentID]bool{seg: true}
-	w.SetUnread(func(id core.SegmentID) bool { return unread[id] })
+	// a record no read returned. The flag is the test's own handle, cleared
+	// to flip the worker's answer; the worker's goroutine reads it on every
+	// tick, so it is atomic.
+	var unread atomic.Bool
+	unread.Store(true)
+	w.SetUnread(func(id core.SegmentID) bool { return id == seg && unread.Load() })
 	w.Start()
 
 	at := at64(seg)
@@ -1163,7 +1165,7 @@ func TestAnUnreadMarkedSegmentNeverRetires(t *testing.T) {
 
 	// The name clears: the very next pass retires the segment, proving the
 	// guard answered the name alone and nothing else wedged the queue.
-	delete(unread, seg)
+	unread.Store(false)
 	select {
 	case id := <-f.retired:
 		if id != seg {

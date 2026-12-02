@@ -78,12 +78,19 @@ func (c *Core) ReadAt(ctx context.Context, s *Share, id core.FileID, off int64, 
 	// first — an unread record whose bytes read and verify is re-applied on
 	// the spot (retryGatedUnread, unread_gate.go) — and a forget-shaped
 	// record gates the share tag instead of a file. A content record's
-	// unread payload is refused by the read on its own record alone
-	// (serveRecord), so an offloaded one resolves as Remote.
+	// own extent is refused by serveRecord, so an offloaded one resolves as
+	// Remote; the file's other extents are gated below.
 	if err := c.retryGatedUnread(ctx, id, s.Tag); err != nil {
 		return 0, nil, nil, asOf, err
 	}
 	if c.unread.FilesUnread(id) || c.unread.TagsUnread(s.Tag) {
+		return 0, nil, nil, asOf, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
+	}
+	// A live unread content record makes its file unread the same way (RFC 28
+	// section 3.3): every read of the file tries the record again, and fails
+	// while it stays unread — except an offloaded one, which is below the
+	// file's applied and resolves as Remote on its own extent.
+	if c.contentUnread(ctx, id) {
 		return 0, nil, nil, asOf, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
 	}
 	if c.beforeResolve != nil {

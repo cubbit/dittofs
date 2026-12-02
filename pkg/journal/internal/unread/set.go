@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
-	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
 )
 
@@ -213,40 +212,22 @@ func (s *Set) FileRefs(id core.FileID, tag core.ShareTag) []Ref {
 	return out
 }
 
-// FilesHoldingContentUnread reports whether file id has any LIVE Content
-// record the set holds, live judged by the caller's predicate over the ref
-// placements: a ref whose extent another record superseded is dead (RFC 28
-// section 3.3's own rule) — its bytes never serve — so a Sync or a Since
-// naming the file defers on nothing of it and the file must not gate until
-// the reclaim pass prunes it. The predicate takes every Content ref of the
-// file at once, so the caller with one index answers one ask. A nil
-// predicate fails closed: a caller that cannot say which ref lives answers
-// gated.
-func (s *Set) FilesHoldingContentUnread(id core.FileID, live func([]index.RecordAt) bool) bool {
+// ContentRefs returns every Content ref of file id the set holds, verified
+// or not, in no order. The caller judges which of them live — a ref whose
+// extent another record superseded is dead (RFC 28 section 3.3's own rule),
+// its bytes never serve and it must not gate the file — and retries them.
+func (s *Set) ContentRefs(id core.FileID) []Ref {
 	s.mu.Lock()
-	var refs []Ref
+	defer s.mu.Unlock()
+	var out []Ref
 	for _, offs := range s.entries {
 		for _, ref := range offs {
 			if ref.Kind == Content && ref.File == id {
-				refs = append(refs, ref)
+				out = append(out, ref)
 			}
 		}
 	}
-	s.mu.Unlock()
-	if len(refs) == 0 {
-		return false
-	}
-	if live == nil {
-		return true // fail closed: the caller that cannot say answers gated
-	}
-	var ats []index.RecordAt
-	for _, ref := range refs {
-		ats = append(ats, index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)})
-	}
-	// One ask per file, not per ref: the predicate answers over the file's
-	// every held-content ref at once, so a caller with one index answer
-	// costs one call.
-	return live(ats)
+	return out
 }
 
 // Try reads ref's bytes through the bound's retries and keeps the custody

@@ -156,21 +156,29 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 // is: an unread record is not a record that does not verify, and one whose
 // bytes do not verify takes the corrupt path like any other — except a ref
 // the tail proof held (Direct), which reads the device alone, header first
-// and then the whole record, both through the direct path: the page cache
-// may hold whole the bytes the device dropped, so no cached read may clear
-// that hold (RFC 28 section 3.3's tail rule). That ref is cleared only by
-// device bytes that verify and serve; a failed, short or non-verifying
-// direct read marks it unread and answers ErrUnreadable.
+// and then the whole record, both through the direct path, and is never
+// served or cleared at run time: device bytes alone prove nothing on the
+// device (RFC 28 section 3.3's tail rule), so the next open's tail proof
+// re-appends the record from them and its file serves the synced copy. A
+// failed, short or non-verifying direct read marks the ref unread and
+// answers ErrUnreadable; device bytes that verify end its suspect state
+// (Verify) and answer ErrUnreadable too — the record stays a gate, its
+// segment held against sealing and retirement, until the next open.
 //
 // decision: a Direct ref whose device bytes read but do not verify is marked
-// unread (the file refuses, the segment stays suspect until the next open or
-// a later runtime direct read that verifies and clears it)
-// rather than taking the buffered corrupt path, and resolveUnread's verdict
-// over the same bytes (torn, or corrupt below a mark's Through) is not
-// reached. RFC 28 section 3.3's tail rule lets nothing but verifying device
-// bytes end the hold, and a corrupt verdict would clear it; refusing is the
+// unread (the file refuses, the segment stays suspect) rather than taking the
+// buffered corrupt path, and resolveUnread's verdict over the same bytes
+// (torn, or corrupt below a mark's Through) is not reached. RFC 28 section
+// 3.3's tail rule lets nothing but verifying device bytes end the suspect
+// state, and a corrupt verdict would clear the hold; refusing is the
 // fail-closed direction. Overturned by a rule that lets the open's proof
 // judge a held tail record's non-verifying device bytes at run time.
+//
+// decision: a Direct ref is never served at run time, even from device bytes
+// that verify, because the record has no synced copy: a failed tail sync
+// leaves no proof of it on the device, and the page cache or the device's own
+// buffer may be all that holds it. Overturned by a run-time re-append that
+// serves once the copy's own sync returns.
 //
 // A cancellation and a retired segment answer as readRecord's and mark
 // nothing: the read was never the device's to answer, or the record has
@@ -227,15 +235,15 @@ func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.F
 					// unread and never serves short.
 					if (derr == nil || errors.Is(derr, io.EOF)) && int64(dn) >= h.Size() &&
 						headerMatches(h, id, pieces) {
-						vb, vberr := format.VerifyRecordBody(whole[format.RecordHeaderSize:dn], c.identity, h)
+						_, vberr := format.VerifyRecordBody(whole[format.RecordHeaderSize:dn], c.identity, h)
 						if vberr == nil {
-							// The device's own bytes verify: serve them — the
-							// same payload a verified buffered read returns
-							// (the body's Payload slice, its mtime stripped —
-							// the convention readRecord's callers slice by).
-							// No buffered read mediates this record.
-							c.unread.Clear(ref)
-							return vb.Payload, h, vb.MTime, recordVerifies, nil
+							// The device's own bytes verify: the record is
+							// no longer unread, but it has no synced copy, so
+							// it stays a refusal until the next open's tail
+							// proof re-appends it.
+							c.unread.Verify(ref)
+							return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d awaits its re-append",
+								core.ErrUnreadable, at.Segment, at.Offset)
 						}
 					}
 				}

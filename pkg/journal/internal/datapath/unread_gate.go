@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -125,8 +126,10 @@ func (c *Core) gatesFor(id core.FileID, tag core.ShareTag) []unread.Ref {
 // checksums checked against the identity the core's records verify under,
 // through the direct path when the ref records the unproven tail's origin
 // (its first read was the buffered one, so only the device's own bytes may
-// clear it) — and, when it verifies, applies its effect to the index exactly
-// as the open's rebuild would have fed it. It answers whether the gate
+// answer) — and, when it verifies, applies its effect to the index exactly
+// as the open's rebuild would have fed it. A tail hold (Direct) is the
+// exception: its record has no synced copy, so its bytes apply nothing and
+// clear nothing here, and the next open's tail proof re-appends it. It answers whether the gate
 // cleared; the caller holds the record file's append domain, and both the
 // reads and the index call run under it, as the file's appends do.
 //
@@ -176,7 +179,7 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 	read := func(b []byte) (int, error) {
 		if ref.Direct {
 			// The tail rule's origin: only the device's own bytes may
-			// clear or re-apply a record whose first read was the buffered
+			// answer for a record whose first read was the buffered
 			// one, for the cache can hold whole what the device dropped.
 			return r.ReadAtDirect(b, ref.Off)
 		}
@@ -212,6 +215,18 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 		// the runtime record-application path a later subtask builds.
 		c.unread.Verify(ref)
 		return false, nil // the read answered; the gate stays for the kind
+	}
+
+	if ref.Direct {
+		// decision: a tail hold's record is never applied at run time, even
+		// from device bytes that verify: nothing proves it on the device (a
+		// failed tail sync cannot), and applying it would serve a removal no
+		// sync proved. The gate stands, and the ref is not marked Verified — the
+		// open's own settle is what marks a Direct OpenFed ref Verified —
+		// until the next open's tail proof re-appends the record and applies
+		// it from the synced copy (RFC 28 section 3.3). Overturned by a
+		// run-time re-append that applies once the copy's sync returns.
+		return false, nil
 	}
 
 	loc := segment.Location{Segment: ref.Segment, Off: ref.Off, Len: ref.Len}
@@ -308,4 +323,45 @@ func kindApplyOf(h format.RecordHeader, vb format.RecordBody) (removalApply, boo
 			Marker: h.Extent, Clone: &spec}, true
 	}
 	return removalApply{}, false
+}
+
+// contentUnread tries each live unread content record of file id once more —
+// a buffered read that returns bytes clears the record (readRecordHeld), a
+// tail hold's stays refused — and reports whether any still gates the file.
+// A ref is live when the index still names a piece at it (a superseded record
+// never serves and gates nothing until reclaim prunes it), and an offloaded
+// one does not gate: its record is below the file's applied, and its extent
+// reads as missing. The caller holds no append domain, as a read holds none.
+func (c *Core) contentUnread(ctx context.Context, id core.FileID) bool {
+	refs := c.unread.ContentRefs(id)
+	if len(refs) == 0 {
+		return false // the common case: nothing unread, nothing asked of the index
+	}
+	st := c.streams.For(id)
+	gated := false
+	for _, ref := range refs {
+		at := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}
+		held := c.index.HeldAt(id, at)
+		if len(held) == 0 || !slices.ContainsFunc(held, func(p index.Piece) bool { return !p.Offloaded }) {
+			continue // dead, or offloaded whole: nothing a read of the file serves from it
+		}
+		var pieces []index.Placed
+		for _, p := range held {
+			placed, _ := c.index.Span(id, p.Extent)
+			for _, pc := range placed {
+				if pc.Record == at {
+					pieces = append(pieces, pc)
+				}
+			}
+		}
+		if len(pieces) > 0 {
+			bp := recordBufs.Get().(*[]byte)
+			_, _, _, _, _ = c.readRecordHeld(ctx, st, id, at, pieces, bp)
+			recordBufs.Put(bp)
+		}
+		if c.unread.Gated(ref) {
+			gated = true
+		}
+	}
+	return gated
 }

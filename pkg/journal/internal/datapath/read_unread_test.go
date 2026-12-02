@@ -123,6 +123,27 @@ func TestReadAtUnreadOffloadedRecordReadsMissing(t *testing.T) {
 	}
 }
 
+// wantAwaitingReappend checks the state a tail hold reaches once the device's
+// own bytes verify at run time: the file still refuses (the record has no
+// synced copy until the next open's tail proof re-appends it), the ref is no
+// longer unread but still held, and its segment still holds against sealing
+// and retirement.
+func wantAwaitingReappend(t *testing.T, c *Core, s *Share, f core.FileID, ref unread.Ref, n int) {
+	t.Helper()
+	if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, sentinels(n)); !errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("ReadAt over a tail hold whose device bytes verify got err %v, want ErrUnreadable: nothing synced the record", err)
+	}
+	if c.Unread().Unread(ref) {
+		t.Errorf("the ref is still unread after the device's bytes verified, want it verified")
+	}
+	if !c.Unread().Gated(ref) || !c.Unread().Holds(ref.Segment) {
+		t.Errorf("the ref or its segment's hold is gone, want both standing until the next open re-appends the record")
+	}
+	if got := c.Unread().SuspectSegments(); got != 0 {
+		t.Errorf("SuspectSegments = %d, want 0: the verifying device read ended the suspect state", got)
+	}
+}
+
 // TestACachedReadNeverClearsAnUnprovenTailHold is B2's content arm and the
 // N-nit fix: a Content ref the tail proof held — Direct, the tail's first
 // read was the buffered one — is not cleared by a cached read. Row 1972
@@ -131,7 +152,7 @@ func TestReadAtUnreadOffloadedRecordReadsMissing(t *testing.T) {
 // OpReadDirect fault armed, so the buffered path serves while the device
 // refuses; the read must answer ErrUnreadable and keep the mark. The fault
 // lifts and the very next read serves — the device's own bytes answered the
-// probe and verify, so the read serves them and the ref clears.
+// probe and verify, which ends the suspect state while the file keeps refusing.
 func TestACachedReadNeverClearsAnUnprovenTailHold(t *testing.T) {
 	c, seam := newTestCore(t)
 	s := mustShare(t, c, 1)
@@ -145,37 +166,33 @@ func TestACachedReadNeverClearsAnUnprovenTailHold(t *testing.T) {
 	if err := seam.Schedule(kit.Failing(kit.OpReadDirect, name, 0, syscall.EIO)); err != nil {
 		t.Fatalf("fail the device's reads: %v", err)
 	}
-	c.Unread().Mark(unread.Ref{
+	ref := unread.Ref{
 		SegmentRange: core.SegmentRange{Segment: placed.Segment, Off: int64(placed.Offset),
 			Len: format.RecordSize(format.KindWrite, 16)},
 		Kind:   unread.Content,
 		File:   f,
 		Direct: true,
-	})
+	}
+	c.Unread().Mark(ref)
 	// The buffered path serves the whole record, but the ref is Direct and
 	// the device refuses: the read answers ErrUnreadable, and the mark
 	// stands — a cached read clears nothing the device did not answer.
 	if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, sentinels(16)); !errors.Is(err, core.ErrUnreadable) {
 		t.Fatalf("ReadAt over a cached-but-never-durable record got err %v, want ErrUnreadable", err)
 	}
-	// The fault lifts: the device's own bytes answer the probe, the read
-	// serves, and the ref clears — no reopen.
+	// The fault lifts: the device's own bytes answer the probe and verify,
+	// which ends the suspect state — but the record has no synced copy, so
+	// the file keeps refusing until the next open re-appends it.
 	seam.SetFault(nil)
-	p := sentinels(16)
-	n, missing, _, _, err := c.ReadAt(context.Background(), s, f, 0, p)
-	if err != nil || n != 16 || len(missing) != 0 || !bytes.Equal(p, pattern(16, 2)) {
-		t.Fatalf("ReadAt once the device answered got err %v n %d missing %v, want the write whole", err, n, missing)
-	}
-	if c.Unread().SuspectSegments() != 0 {
-		t.Errorf("SuspectSegments after the served read = %d, want 0: the ref cleared with the device's answer", c.Unread().SuspectSegments())
-	}
+	wantAwaitingReappend(t, c, s, f, ref, 16)
 }
 
 // TestAFailedSecondDirectReadKeepsTheHoldAndNeverPanics holds the judged
 // direct probe's second read: the header read answers, the whole-record read
 // fails, and the probe must refuse — ErrUnreadable, the mark standing —
 // rather than slice a body out of bytes no read returned. The next read, the
-// fault spent, serves the device's own bytes.
+// fault spent, ends the suspect state but still refuses: the record awaits
+// its re-append at the next open.
 func TestAFailedSecondDirectReadKeepsTheHoldAndNeverPanics(t *testing.T) {
 	c, seam := newTestCore(t)
 	s := mustShare(t, c, 1)
@@ -204,10 +221,154 @@ func TestAFailedSecondDirectReadKeepsTheHoldAndNeverPanics(t *testing.T) {
 	if !c.Unread().Unread(ref) {
 		t.Errorf("the ref after the failed second direct read is cleared, want it still unread")
 	}
-	p := sentinels(16)
-	n, missing, _, _, err := c.ReadAt(context.Background(), s, f, 0, p)
-	if err != nil || n != 16 || len(missing) != 0 || !bytes.Equal(p, pattern(16, 2)) {
-		t.Fatalf("ReadAt once the device answered got err %v n %d missing %v, want the write whole", err, n, missing)
+	wantAwaitingReappend(t, c, s, f, ref, 16)
+}
+
+// unreadContentFile writes two extents of one file as two records, fails the
+// device's buffered reads until the first is held as unread by a real read
+// of it, and lifts the fault: the file then holds a live unread content
+// record while the device answers again.
+func unreadContentFile(t *testing.T) (*Core, *Share, core.FileID, unread.Ref) {
+	t.Helper()
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(16, 2), 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteAt(context.Background(), s, f, 4096, pattern(16, 3), 3); err != nil {
+		t.Fatal(err)
+	}
+	syncFiles(t, c, f)
+	rec := recordOf(t, c, f, 0).Record
+	if rec == recordOf(t, c, f, 4096).Record {
+		t.Fatalf("fixture: both extents sit in one record")
+	}
+	if err := seam.Schedule(kit.Failing(kit.OpRead, format.SegmentName(rec.Segment), 0, syscall.EIO)); err != nil {
+		t.Fatalf("fixture: schedule: %v", err)
+	}
+	if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, sentinels(16)); !errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("fixture: the failing read got err %v, want ErrUnreadable", err)
+	}
+	ref := unread.Ref{SegmentRange: core.SegmentRange{Segment: rec.Segment, Off: int64(rec.Offset)}, Kind: unread.Content, File: f}
+	if !c.Unread().Unread(ref) {
+		t.Fatalf("fixture: the record is not held unread")
+	}
+	seam.SetFault(nil)
+	return c, s, f, ref
+}
+
+// TestAnUnreadContentRecordGatesItsWholeFileAndEveryAccessRetriesIt holds RFC
+// 28 section 3.3's content rule: a live unread content record makes its file
+// unread, so a read of ANOTHER extent, a Sync and a Since each try the record
+// again, and the one that finds the device answering clears it — a file
+// nothing reads at the record's own extent is still retried.
+func TestAnUnreadContentRecordGatesItsWholeFileAndEveryAccessRetriesIt(t *testing.T) {
+	ctx := context.Background()
+	t.Run("a read of another extent retries it", func(t *testing.T) {
+		c, s, f, ref := unreadContentFile(t)
+		p := sentinels(16)
+		if n, _, _, _, err := c.ReadAt(ctx, s, f, 4096, p); err != nil || n != 16 || !bytes.Equal(p, pattern(16, 3)) {
+			t.Fatalf("ReadAt of the healthy extent got n %d err %v, want it served once the retry cleared the record", n, err)
+		}
+		if c.Unread().Gated(ref) {
+			t.Errorf("the record is still held after a read of the file, want it cleared by the retry")
+		}
+	})
+	t.Run("a sync retries it", func(t *testing.T) {
+		c, s, f, ref := unreadContentFile(t)
+		if _, err := c.Sync(ctx, s, f); err != nil {
+			t.Fatalf("Sync naming the file got err %v, want nil once the retry cleared the record", err)
+		}
+		if c.Unread().Gated(ref) {
+			t.Errorf("the record is still held after a Sync, want it cleared by the retry")
+		}
+	})
+	t.Run("a since retries it", func(t *testing.T) {
+		c, s, f, ref := unreadContentFile(t)
+		for ch, err := range c.Since(ctx, s, f, core.Version{}) {
+			if err != nil {
+				t.Fatalf("Since yielded %+v err %v, want the changes once the retry cleared the record", ch, err)
+			}
+		}
+		if c.Unread().Gated(ref) {
+			t.Errorf("the record is still held after a Since, want it cleared by the retry")
+		}
+	})
+}
+
+// TestAnUnreadContentRecordRefusesEveryAccessWhileTheDeviceFails holds the
+// other half: while the device keeps failing, a read of another extent, a
+// Sync and a Since all refuse with ErrUnreadable.
+func TestAnUnreadContentRecordRefusesEveryAccessWhileTheDeviceFails(t *testing.T) {
+	ctx := context.Background()
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	for i, off := range []int64{0, 4096} {
+		if _, err := c.WriteAt(ctx, s, f, off, pattern(16, byte(2+i)), int64(2+i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	syncFiles(t, c, f)
+	name := format.SegmentName(recordOf(t, c, f, 0).Record.Segment)
+	if err := seam.Schedule(kit.Failing(kit.OpRead, name, 0, syscall.EIO)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := c.ReadAt(ctx, s, f, 0, sentinels(16)); !errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("fixture: got err %v, want ErrUnreadable", err)
+	}
+	if _, _, _, _, err := c.ReadAt(ctx, s, f, 4096, sentinels(16)); !errors.Is(err, core.ErrUnreadable) {
+		t.Errorf("ReadAt of the healthy extent of an unread file got err %v, want ErrUnreadable", err)
+	}
+	if _, err := c.Sync(ctx, s, f); !errors.Is(err, core.ErrUnreadable) {
+		t.Errorf("Sync of an unread file got err %v, want ErrUnreadable", err)
+	}
+	for _, err := range c.Since(ctx, s, f, core.Version{}) {
+		if !errors.Is(err, core.ErrUnreadable) {
+			t.Errorf("Since of an unread file yielded err %v, want ErrUnreadable", err)
+		}
+		break
+	}
+}
+
+// TestATailHoldOfARemovalIsNeverAppliedAtRunTime holds the re-append rule for
+// the header-only kinds: a removal whose ref the tail proof held (Direct) has
+// no synced copy, so a retry whose device bytes verify applies nothing and
+// clears nothing — the file keeps refusing until the next open's tail proof
+// re-appends the record. The device is healthy end to end here: only the
+// ref's origin keeps the gate.
+func TestATailHoldOfARemovalIsNeverAppliedAtRunTime(t *testing.T) {
+	ctx := context.Background()
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	if _, err := c.WriteAt(ctx, s, f, 0, pattern(16, 2), 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Truncate(ctx, s, f, 8); err != nil {
+		t.Fatal(err)
+	}
+	syncFiles(t, c, f)
+	rec := removalOf(t, seam, format.KindTruncate)
+	ref := unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: rec.Header.Segment, Off: int64(rec.Header.Offset), Len: rec.Header.Size()},
+		Kind:         unread.HeaderOnly,
+		File:         f,
+		Tag:          s.Tag,
+		Direct:       true,
+	}
+	c.Unread().Mark(ref)
+	for i := range 2 {
+		if _, _, _, _, err := c.ReadAt(ctx, s, f, 0, sentinels(8)); !errors.Is(err, core.ErrUnreadable) {
+			t.Fatalf("ReadAt %d over a tail-held removal got err %v, want ErrUnreadable: nothing synced the record", i, err)
+		}
+	}
+	if !c.Unread().FilesUnread(f) || !c.Unread().Gated(ref) {
+		t.Errorf("the tail hold's gate is gone after a retry, want it standing until the next open re-appends the record")
+	}
+	if !c.Unread().Unread(ref) {
+		t.Errorf("the tail hold's removal was marked verified at run time, want it untouched: the open's own settle marks it")
 	}
 }
 
@@ -358,7 +519,7 @@ func TestTheContentGateNamesOnlyLiveRefsAndGatesSyncSince(t *testing.T) {
 // review's exact shape. The probe decodes, the checksum refuses, the hold
 // stands on every access, and the file never serves the cached copy; once
 // the sync lands the device holds the bytes, the probe verifies, and the
-// read serves with no reopen.
+// file still refuses until the next open re-appends the record.
 func TestADirectProbeThatReadsWrongBytesHoldsTheRecord(t *testing.T) {
 	c, seam := newTestCore(t)
 	s := mustShare(t, c, 1)
@@ -370,13 +531,14 @@ func TestADirectProbeThatReadsWrongBytesHoldsTheRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	placed := recordOf(t, c, f, 0).Record
-	c.Unread().Mark(unread.Ref{
+	ref := unread.Ref{
 		SegmentRange: core.SegmentRange{Segment: placed.Segment, Off: int64(placed.Offset),
 			Len: format.RecordSize(format.KindWrite, 4<<10)},
 		Kind:   unread.Content,
 		File:   f,
 		Direct: true,
-	})
+	}
+	c.Unread().Mark(ref)
 	// Two accesses over the cached-but-never-durable record: the buffered
 	// bytes would serve whole, but the probe judges the device's own
 	// zeros, refuses, and the hold stands — never W from the cache.
@@ -388,18 +550,11 @@ func TestADirectProbeThatReadsWrongBytesHoldsTheRecord(t *testing.T) {
 	if !c.Unread().Suspect(placed.Segment) {
 		t.Errorf("the segment stopped being suspect over a record the device answers zeros for, want the hold standing")
 	}
-	// The sync lands: the device now holds the record's bytes, the probe
-	// verifies whole, and the same access serves with no reopen and
-	// clears the ref.
+	// The sync lands: the device now holds the record's bytes and the probe
+	// verifies them whole, which ends the suspect state — but the file still
+	// refuses: the record's own sync was not the open's re-append.
 	syncFiles(t, c, f)
-	p := sentinels(4 << 10)
-	n, missing, _, _, err := c.ReadAt(context.Background(), s, f, 0, p)
-	if err != nil || n != 4<<10 || len(missing) != 0 || !bytes.Equal(p, pattern(4<<10, 2)) {
-		t.Fatalf("ReadAt once the device held the bytes got err %v n %d missing %v, want the write whole", err, n, missing)
-	}
-	if c.Unread().SuspectSegments() != 0 {
-		t.Errorf("SuspectSegments once the probe verified = %d, want 0", c.Unread().SuspectSegments())
-	}
+	wantAwaitingReappend(t, c, s, f, ref, 4<<10)
 	_ = seam
 }
 
