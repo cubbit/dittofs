@@ -44,7 +44,7 @@ func TestNoticeCursorFromAnotherIncarnation(t *testing.T) {
 	records := keystest.NewRecords()
 	ctx := context.Background()
 	over := func(seed byte) *Provider {
-		p, err := New(ctx, Config{KeyFile: path, Passphrase: passphrase}, Deps{Records: records, Rand: mrand.NewChaCha8([32]byte{seed})})
+		p, err := New(ctx, Config{KeyFile: path, Passphrase: passphrase}, Deps{KeysObjects: newBuckets().objects, Records: records, Rand: mrand.NewChaCha8([32]byte{seed})})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}

@@ -965,6 +965,9 @@ func (e *emptying) readWhole(id core.SegmentID, off int64) (bytes []byte, refuse
 // the reader collected.
 func readRecordWhole(rd *reader, identity core.JournalID, id core.SegmentID, off int64) (b []byte, h format.RecordHeader, rot bool, refused error) {
 	name := format.SegmentName(id)
+	// A segment holding a record this open found unread never reaches the
+	// emptying: the tail proof leaves such a segment intact, so the copy
+	// legs below never read a record whose own buffered read could not.
 	hdr := make([]byte, format.RecordHeaderSize)
 	n, rerr := rd.ReadAt(name, hdr, off)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {

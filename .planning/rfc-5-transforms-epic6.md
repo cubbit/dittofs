@@ -14,7 +14,7 @@ provider and its conditions; Appendix B.6's two gauges; §7's T7, T12, T14 and T
 meets them; §8.1's §2.5, T18, T22 (the key file), wrap-count and golden-vector (fingerprint) rows;
 §8.2's T7, T14 and T18 rows, the provider's halves.
 [RFC 16](../docs/internals/rfcs/rfc-16-metadata-store.md) §4.2's rows `NS‖ns‖key‖kind‖keyID` and
-`MKW‖masterKeyID`, §4.2.1's encoding of key kinds, key IDs and master key IDs, and §4.3's codecs.
+`MKW‖masterKeyFP`, §4.2.1's encoding of key kinds, key IDs, master key IDs and master key fingerprints, and §4.3's codecs.
 [RFC 13](../docs/internals/rfcs/rfc-13-configuration.md) §4.2 (a key file's verified escrow), §7 (the
 key rules), §9's rows "§7 namespace keys", "§7 chunk-ID key" and "§7 key table" (its
 non-encrypting-namespace and escrow clauses; the key-record half of the non-encrypting clause, E8
@@ -66,7 +66,7 @@ namespace as the key table says.
   layout, except a non-encrypting namespace's chunk-ID key, held in the clear (T6.3, T6.5, T6.8);
 - the provider reaches key records through a view it declares, which `kvstore` implements and
   `keystest.Records` implements in memory, both held to one suite (T6.2);
-- every wrap first raises the master key's one server-wide count, `MKW‖masterKeyID`, and the 2³²nd
+- every wrap first raises the master key's one server-wide count, `MKW‖masterKeyFP`, and the 2³²nd
   wrap is the last (T6.3);
 - `Current` and `Get` refuse material whose fingerprint no longer matches, tell a key never given from
   one unreachable and from one destroyed, and report the first two by ID for RFC 25's conditions
@@ -213,7 +213,7 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
 | R19 | A namespace key is stored only wrapped: the nonce, 12 bytes from a cryptographic random source, followed by AES-256-GCM under the master key of the key bytes, with `AAD = namespace ID ‖ kind ‖ key ID`, each field with a 4-byte big-endian length, and a 16-byte tag; the key file passes those AAD bytes to AES-256-GCM | MUST | Appendix B.1 ("Key wrap", "Lengths and encodings", the key wrap AAD row, "The AAD reaches each provider's input") | T6.3 |
 | R20 | Every wrapped key is stored as provider kind (1 byte, `0x01` for the key file) ‖ master-key ID length (2 bytes, big-endian) ‖ master-key ID ‖ wrap length (4 bytes, big-endian) ‖ wrap bytes; for the key file the master-key ID is a minted ID's bytes | MUST | Appendix B.1 ("stored wrap") | T6.3 |
 | R21 | A wrapped record whose namespace, kind or key ID is changed in the AAD, or which is copied into another namespace's key records, fails to unwrap | MUST, test row | Appendix B.1; §7 T18; §8.1 T18 | T6.3, T6.5 |
-| R22 | A master key makes at most 2³² wraps: every wrap first raises that master key's one server-wide count, `MKW‖masterKeyID`, by a conditional write before the wrap's bytes are used, and the wrap at a count of 2³² is refused with an error asking for a master-key rotation, one sentinel a caller can map (E9); every wrap counts, a key record's, a salvage key's and the escrow check's test record's | MUST | Appendix B.1 ("A master key makes at most 2³² wraps"); RFC 16 §4.2 (`MKW‖masterKeyID`); §8.1's wrap-count row | T6.2, T6.3, T6.4, T6.7, T6.8 |
+| R22 | A master key makes at most 2³² wraps: every wrap first raises that master key's one server-wide count, `MKW‖masterKeyFP`, by a conditional write before the wrap's bytes are used, and the wrap at a count of 2³² is refused with an error asking for a master-key rotation, one sentinel a caller can map (E9); every wrap counts, a key record's, a salvage key's and the escrow check's test record's | MUST | Appendix B.1 ("A master key makes at most 2³² wraps"); RFC 16 §4.2 (`MKW‖masterKeyFP`); §8.1's wrap-count row | T6.2, T6.3, T6.4, T6.7, T6.8 |
 | R23 | The key-file provider holds its master key in its own process memory; a master key never leaves the provider, and a namespace key is stored only wrapped | invariant | Appendix B.1 (plain terms) | T6.3 |
 | R24 | Every master, data, chunking, chunk-ID and export key is 32 bytes from a cryptographic random source, drawn when created, never derived | MUST | Appendix B.1 ("Lengths and encodings") | T6.4, T6.8 |
 | R45 | The provider's fingerprint, key wrap AAD and key-file stored wrap equal RFC 5's golden vectors, computed by an independent implementation | test row | §8.1's Appendix B.1 golden-vector row (the fingerprint), §8.1 T22 (the key file's stored wrap); E2 T2.5 | T6.3, T6.5 |
@@ -282,9 +282,9 @@ R22, the bucket gate (E8, §1.2) and R35.
   	// of them, and writes the rows fn returns, each replacing the record of its kind and ID. It
   	// deletes nothing. fn may run more than once and must have no other effect.
   	Update(ctx context.Context, ns entity.NamespaceID, fn func(rows []Row) ([]Row, error)) error
-  	// RaiseWrapCount adds n to masterKeyID's wrap count if the sum stays at most limit, and
+  	// RaiseWrapCount adds n to masterKeyFP's wrap count if the sum stays at most limit, and
   	// reports whether it did.
-  	RaiseWrapCount(ctx context.Context, masterKeyID []byte, n, limit uint64) (bool, error)
+  	RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error)
   }
   ```
 
@@ -336,19 +336,20 @@ R22, the bucket gate (E8, §1.2) and R35.
   version bits set (`uuid.NewRandomFromReader` over the injected reader), held as the `ID` string's
   raw bytes; an export key's is its generation's 8 bytes and then such 16 bytes. So no ID exceeds
   24 bytes, far under R31's 255. The key file's master key ID, recorded in the file as a UUID's
-  text, is parsed to its 16 bytes for the stored wrap and the `MKW` row; a file whose ID is not a
+  text, is parsed to its 16 bytes for the stored wrap (the `MKW` row is keyed by the master key's
+  32-byte fingerprint); a file whose ID is not a
   UUID is refused as corrupt. Logs and errors print IDs in hex. Prior art: RFC 16's minted IDs
   (`entity.NewFileID`), checked.
 
 - **D5, the wrap count is a conditional raise by `n` under a limit the caller passes.** Every wrap
-  calls `RaiseWrapCount(ctx, masterKeyID, n, 1<<32)` for the wraps it is about to make before it
+  calls `RaiseWrapCount(ctx, masterKeyFP, n, 1<<32)` for the wraps it is about to make before it
   draws a nonce, and refuses when it reports no raise with `keys.ErrWrapLimit`, wrapped with the
   master key's ID and asking for a rotation; E9 maps it to its own problem type rather than an
   internal error. The sentinel is in `keys`, beside `ErrNotEscrowed`, since E9 imports only the
   contract. Key creation raises once by its number of wrapped keys, so the one hot `MKW` row
   takes one write per namespace; a salvage wrap and an escrow check raise by one. Passing the limit
   keeps the bound in RFC 5's code and lets the suite use a limit of 3; the provider's test reaches a
-  count of 2³² − 1 through the same call on `Records`, `RaiseWrapCount(ctx, id, 1<<32-1, 1<<32)`. A
+  count of 2³² − 1 through the same call on `Records`, `RaiseWrapCount(ctx, fp, 1<<32-1, 1<<32)`. A
   `decision:` marker at the raise says that a failure between the raise and the wrap overcounts by
   design. Prior art: RFC 16 §4.2's `MKW` row, "raised by a conditional write inside the wrap call"
   (checked).
@@ -568,7 +569,7 @@ docs/internals/rfcs/rfc-5-transforms.md  T6.3, T6.5  §8.3's suites line names F
     func NewRecords() *Records
     func (r *Records) Load(ctx context.Context, ns entity.NamespaceID) ([]struct{ Kind, ID, State string; Record []byte }, error)
     func (r *Records) Update(ctx context.Context, ns entity.NamespaceID, fn func(rows []struct{ Kind, ID, State string; Record []byte }) ([]struct{ Kind, ID, State string; Record []byte }, error)) error
-    func (r *Records) RaiseWrapCount(ctx context.Context, masterKeyID []byte, n, limit uint64) (bool, error)
+    func (r *Records) RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error)
 
     func RunKeyRecords(t *testing.T, newView func(t *testing.T) interface{ /* the three methods above */ })
     ```

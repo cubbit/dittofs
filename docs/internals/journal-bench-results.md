@@ -158,11 +158,9 @@ Notes on what a row measures:
   `RawSequential` with its 16 writers sharing one file, each at its own region: the twin of the
   one-stream rows, so a filesystem's per-file cost (ext4 serialises buffered writes to one file)
   reads apart from the journal's. The 4- and 16-stream rows read against `RawSequential`.
-- Which row RFC 1 §9.6's sequential J1 target is judged on is open: the RFC's J1 asks for 16
-  writers and puts "on one stream" on the mixed case alone. `BenchmarkJ1_WriteSequential` keeps its
-  one stream and its name so the recorded history stays comparable; the RFC 1 owner is asked
-  whether J1's 16 writers mean one stream or the default stream count, and until that is answered
-  no row here is named the target's.
+- RFC 1 §9.6 judges J1's 16-writer targets on the default 16 streams; the 1- and 4-stream
+  rows are reported for comparison. `BenchmarkJ1_WriteSequential` keeps its one stream and its
+  name so the recorded history stays comparable.
 - The mixed-durability row has no raw twin and no target: it is judged on its own, by its
   `p99-sync-write-µs` against the same box's earlier runs.
 - A journal is opened with its content spares, headroom and repack reserve at full size before
@@ -330,7 +328,7 @@ even at 16 streams, so the cost there is the journal's per-write path, not the f
 streams help up to about four. With a sync per write the order turns: one stream is fastest at
 every size, since each sync then batches more writes into one flush, and the rate falls as the
 streams grow. The 1m sync rows swing most (±24 to ±64% elsewhere in that row) and are the last
-to read. Which column RFC 1 §9.6's target is judged on is the open question of the Notes.
+to read. RFC 1 §9.6 judges its target on the 16-stream column.
 
 ## Davide's MacBook
 

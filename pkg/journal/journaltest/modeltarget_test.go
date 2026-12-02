@@ -5,11 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/model"
 )
 
@@ -276,4 +280,127 @@ func TestASpentReservationVersionLeavesTheLimitItsHeldCount(t *testing.T) {
 		model.Step{Op: model.OpSetVersionLimit, Off: 4})
 	x.armed = true
 	steps(t, r, reservedWr, plainWrite, plainWrite)
+}
+
+// Advance moves the clock past the sync bound until the journal's timer syncs
+// a segment no Sync named: the one pin that the timer runs, since a single
+// advance can fire nothing before the worker has seen the record. It asserts
+// that a sync the seam counted ran, and nothing about when it ended.
+func TestAdvanceRunsTheTimersSync(t *testing.T) {
+	open, _ := ModelTargets(t)
+	tgt, done, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	x := tgt.(*fixtureTarget)
+
+	if _, err := tgt.Share(0).WriteAt(t.Context(), File(0), 0, []byte("unsynced"), 0); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	seg, ok := x.f.newestSegment()
+	if !ok {
+		t.Fatal("the write holds no content")
+	}
+	name := format.SegmentName(seg)
+	if n := x.f.Seam.CallsFor(kit.OpSync, name); n != 0 {
+		t.Fatalf("%d syncs of %s before any advance or Sync, want none", n, name)
+	}
+	// The timer is armed once the journal's worker has seen the record: the
+	// advance waits on the clock holding a timer, and repeats until the
+	// seam's own count shows the sync. The deadline is a backstop.
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if x.f.Pending() == 0 {
+			runtime.Gosched()
+			continue
+		}
+		tgt.Advance(1)
+		if x.f.Seam.CallsFor(kit.OpSync, name) > 0 {
+			return
+		}
+	}
+	t.Fatal("no sync within the deadline of the clock moving: the timer never ran")
+}
+
+// stoppedStream is the shortest sequence the fuzz target found that stops a
+// stream: the tear ends one segment, the roll after it leaves the next one
+// marked as following a failure, and the failed window ends that one before
+// any sync of it succeeded, a second segment in a row, so the journal turns
+// read-only. The last write, through the other share, is refused for it.
+var stoppedStream = []model.Step{
+	{Op: model.OpWrite, Share: 0, File: 1, Len: 1},
+	{Op: model.OpReopen},
+	{Op: model.OpWrite, Share: 1, File: 3, Len: 1},
+	{Op: model.OpTornWrite, Off: 1},
+	{Op: model.OpRepack},
+	{Op: model.OpWrite, Share: 1, File: 3, Len: 1},
+	{Op: model.OpWrite, Share: 0, File: 1, Len: 1},
+	{Op: model.OpFailWindow},
+	{Op: model.OpWrite, Share: 1, File: 3, Len: 1},
+	{Op: model.OpSync, Share: 1, File: 3},
+	{Op: model.OpWrite, Share: 0, File: 0, Len: 1},
+}
+
+// A journal whose stream stopped refuses every later appending call as
+// read-only, through either share and through a reservation taken before
+// the stop, until it is opened again, and the model
+// takes the first refusal as the journal entering that state.
+func TestAStoppedStreamTurnsTheJournalReadOnly(t *testing.T) {
+	open, _ := ModelTargets(t)
+	tgt, done, err := open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer done()
+	r := model.StartRun(t.Context(), tgt, model.New(), true)
+	after := []model.Step{
+		{Op: model.OpWrite, Share: 1, File: 3, Len: 1},
+		{Op: model.OpTruncate, Share: 0, File: 1},
+		{Op: model.OpDeallocate, Share: 0, File: 1, Len: 1},
+		{Op: model.OpClone, Share: 0, File: 1, Len: 1},
+		{Op: model.OpRead, Share: 0, File: 1, Len: 1},
+		{Op: model.OpFill, Share: 0, File: 1, Off: 4, Len: 1, Pick: 255},
+		{Op: model.OpReserve, Share: 0, Off: 1024, Len: 1},
+		{Op: model.OpDelete, Share: 0, File: 1},
+		{Op: model.OpRepack},
+		{Op: model.OpForget, Share: 1},
+		{Op: model.OpSync, Share: 0, File: 1},
+		{Op: model.OpReopen},
+		{Op: model.OpWrite, Share: 0, File: 0, Len: 1},
+	}
+	// A reservation taken before the stop is refused its write after it, as
+	// every appending call is.
+	reserve := []model.Step{{Op: model.OpReserve, Share: 1, Off: 1024, Len: 2}}
+	written := []model.Step{{Op: model.OpReservationWrite, Share: 1, File: 3, Len: 1}}
+	for i, s := range slices.Concat(stoppedStream[:9], reserve, stoppedStream[9:], written, after) {
+		if err := r.Step(s); err != nil {
+			t.Fatalf("step %d %+v: %v", i, s, err)
+		}
+		if err := r.Compare(); err != nil {
+			t.Fatalf("compare after step %d %+v: %v", i, s, err)
+		}
+	}
+}
+
+// A record is synced when its segment's stream owes the segment nothing, or
+// the segment has no row, or the record starts below the synced point; at or
+// past the point it is a record a read-only journal fails.
+func TestSyncedReadsTheSegmentsSyncedPoint(t *testing.T) {
+	rows := map[journal.SegmentID]int64{1: -1, 2: 100}
+	for _, tc := range []struct {
+		name string
+		loc  journal.RecordRef
+		want bool
+	}{
+		{"a segment owed nothing", journal.RecordRef{Segment: 1, Offset: 500}, true},
+		{"a segment with no row", journal.RecordRef{Segment: 3, Offset: 500}, true},
+		{"a record below the point", journal.RecordRef{Segment: 2, Offset: 48}, true},
+		{"a record at the point", journal.RecordRef{Segment: 2, Offset: 100}, false},
+		{"a record past the point", journal.RecordRef{Segment: 2, Offset: 148}, false},
+	} {
+		if got := synced(tc.loc, rows); got != tc.want {
+			t.Errorf("synced(%+v) for %s = %v, want %v", tc.loc, tc.name, got, tc.want)
+		}
+	}
 }

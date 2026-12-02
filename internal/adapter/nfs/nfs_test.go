@@ -618,7 +618,10 @@ func TestTwoAdaptersServeTheirOwnRanges(t *testing.T) {
 // only a row decodes, an error no row names, which is its program's fault,
 // ErrNotLast, ErrTooManyPending and ErrCancelled, which never reach NFS, and a
 // failed logon, all at the fault, a security flavour the share refuses,
-// AUTH_ERROR with AUTH_TOOWEAK, and the calls that
+// AUTH_ERROR with AUTH_TOOWEAK, a credential that ended after its header
+// verified, AUTH_ERROR with RPCSEC_GSS_CTXPROBLEM in the NFSv3 family's
+// tables and NFS4ERR_ACCESS on an NFSv4 member, a negotiation, a session or a
+// tree, which no NFSv3-family route needs, at the fault, and the calls that
 // answer nothing, a move and the adapter draining, a procedure NFSv4's table
 // lacks, a COMPOUND past the cap or whose reply is too big, NFSv4.0 answering
 // NFS4ERR_RESOURCE for both, and, in NFSv4's members' table, a member that does
@@ -650,6 +653,8 @@ func TestEachTableMapsCoresRefusals(t *testing.T) {
 		repTooBig    = 10066 // NFS4ERR_REP_TOO_BIG
 		tooManyOps   = 10070 // NFS4ERR_TOO_MANY_OPS
 		authTooWeak  = 5     // AUTH_TOOWEAK
+		ctxProblem   = 14    // RPCSEC_GSS_CTXPROBLEM, RFC 2203 section 5.3.3.3
+		access       = 13    // NFS4ERR_ACCESS
 		compoundProc = 1
 	)
 
@@ -679,6 +684,10 @@ func TestEachTableMapsCoresRefusals(t *testing.T) {
 		{"NFSv3's wrong security", ts.V3, vfs.ErrWrongSecurity, nil, 0, auth(authTooWeak), false},
 		{"NFSv3's moved", ts.V3, core.ErrMoved, nil, 0, 0, true},
 		{"NFSv3's draining", ts.V3, core.ErrDraining, nil, 0, 0, true},
+		{"NFSv3's expired credential", ts.V3, core.ErrExpired, nil, 0, auth(ctxProblem), false},
+		{"NFSv3's not negotiated", ts.V3, core.ErrNotNegotiated, nil, 0, serverFault, false},
+		{"NFSv3's no session", ts.V3, core.ErrNoSession, nil, 0, serverFault, false},
+		{"NFSv3's no tree", ts.V3, core.ErrNoTree, nil, 0, serverFault, false},
 		{"NFSv4's not supported", ts.V4, core.ErrNotSupported, nil, 0, accept(procUnavail), false},
 		{"NFSv4's decode", ts.V4, core.ErrDecode, nil, 1, accept(garbageArgs), false},
 		{"NFSv4's fault", ts.V4, other, nil, 1, serverFault, false},
@@ -725,6 +734,8 @@ func TestEachTableMapsCoresRefusals(t *testing.T) {
 			&core.Op{Code: 53}, 1, 0, true,
 		},
 		{"an NFSv4 member's draining", members, core.ErrDraining, nil, 1, 0, true},
+		{"an NFSv4.0 member's expired credential", members, core.ErrExpired, nil, 0, access, false},
+		{"an NFSv4.1 member's expired credential", members, core.ErrExpired, nil, 1, access, false},
 		{
 			"an NFSv4.0 member with no filehandle", members, core.ErrNoFH,
 			nil, 0, noFileHandle, false,
@@ -759,6 +770,10 @@ func TestEachTableMapsCoresRefusals(t *testing.T) {
 		},
 		{"MOUNT's moved", ts.Mount, core.ErrMoved, nil, 0, 0, true},
 		{"MOUNT's draining", ts.Mount, core.ErrDraining, nil, 0, 0, true},
+		{"MOUNT's expired credential", ts.Mount, core.ErrExpired, nil, 0, auth(ctxProblem), false},
+		{"MOUNT's not negotiated", ts.Mount, core.ErrNotNegotiated, nil, 0, accept(systemErr), false},
+		{"MOUNT's no session", ts.Mount, core.ErrNoSession, nil, 0, accept(systemErr), false},
+		{"MOUNT's no tree", ts.Mount, core.ErrNoTree, nil, 0, accept(systemErr), false},
 		{"NLM's decode", ts.NLM, core.ErrDecode, nil, 0, accept(garbageArgs), false},
 		{"NLM's fault", ts.NLM, other, nil, 0, accept(systemErr), false},
 		{"NLM's not supported", ts.NLM, core.ErrNotSupported, nil, 0, accept(procUnavail), false},
@@ -775,6 +790,10 @@ func TestEachTableMapsCoresRefusals(t *testing.T) {
 		{"NLM's wrong security", ts.NLM, vfs.ErrWrongSecurity, nil, 0, auth(authTooWeak), false},
 		{"NLM's moved", ts.NLM, core.ErrMoved, nil, 0, 0, true},
 		{"NLM's draining", ts.NLM, core.ErrDraining, nil, 0, 0, true},
+		{"NLM's expired credential", ts.NLM, core.ErrExpired, nil, 0, auth(ctxProblem), false},
+		{"NLM's not negotiated", ts.NLM, core.ErrNotNegotiated, nil, 0, accept(systemErr), false},
+		{"NLM's no session", ts.NLM, core.ErrNoSession, nil, 0, accept(systemErr), false},
+		{"NLM's no tree", ts.NLM, core.ErrNoTree, nil, 0, accept(systemErr), false},
 		{"NSM's decode", ts.NSM, core.ErrDecode, nil, 0, accept(garbageArgs), false},
 		{"NSM's fault", ts.NSM, other, nil, 0, accept(systemErr), false},
 		{"NSM's not supported", ts.NSM, core.ErrNotSupported, nil, 0, accept(procUnavail), false},
@@ -791,6 +810,10 @@ func TestEachTableMapsCoresRefusals(t *testing.T) {
 		{"NSM's wrong security", ts.NSM, vfs.ErrWrongSecurity, nil, 0, auth(authTooWeak), false},
 		{"NSM's moved", ts.NSM, core.ErrMoved, nil, 0, 0, true},
 		{"NSM's draining", ts.NSM, core.ErrDraining, nil, 0, 0, true},
+		{"NSM's expired credential", ts.NSM, core.ErrExpired, nil, 0, auth(ctxProblem), false},
+		{"NSM's not negotiated", ts.NSM, core.ErrNotNegotiated, nil, 0, accept(systemErr), false},
+		{"NSM's no session", ts.NSM, core.ErrNoSession, nil, 0, accept(systemErr), false},
+		{"NSM's no tree", ts.NSM, core.ErrNoTree, nil, 0, accept(systemErr), false},
 	} {
 		if got, replied, _ := tc.table.Errors.Map(tc.err, tc.op, tc.minor); got != tc.want ||
 			tc.noreply == replied {

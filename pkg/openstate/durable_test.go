@@ -220,11 +220,11 @@ func TestReconnectMatches(t *testing.T) {
 	f.disconnect(t, a, s1)
 	for name, try := range map[string]func() error{
 		"another client": func() error {
-			_, err := f.reconnect(Caller{b.Client, a.Principal, true, caps.SMBCaps}, o, exact, s2)
+			_, err := f.reconnect(Caller{Client: b.Client, Principal: a.Principal, Sessioned: true, Caps: caps.SMBCaps}, o, exact, s2)
 			return err
 		},
 		"another principal": func() error {
-			_, err := f.reconnect(Caller{a.Client, entity.NewUser(), true, caps.SMBCaps}, o, exact, s2)
+			_, err := f.reconnect(Caller{Client: a.Client, Principal: entity.NewUser(), Sessioned: true, Caps: caps.SMBCaps}, o, exact, s2)
 			return err
 		},
 		"another create ID": func() error {
@@ -337,7 +337,7 @@ func TestPersistentOpenSurvivesARestart(t *testing.T) {
 	r.Access, r.Deny = rd|wr, wr
 	o := f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, 300*time.Second, 1))
 	f.mustLock(t, a, file, LockReq{Owner: smbOwner(a, o), Open: byID(o), Ranges: []LockRange{x(0, 10), x(20, 10)}})
-	if _, err := f.Locks().Unlock(ctx, a, file, byID(o), smbOwner(a, o), []ByteRange{br(0, 10)}, Seqs{}, nil); err != nil {
+	if _, err := f.Locks().Unlock(ctx, a, file, byID(o), new(smbOwner(a, o)), []ByteRange{br(0, 10)}, Seqs{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Opens().Update(ctx, a, o.ID, OpenUpdate{Suspend: entity.TimeModify}); err != nil {
@@ -482,7 +482,7 @@ func TestFlushedReportsALossOnce(t *testing.T) {
 	if err := flush(late, 5); err != nil {
 		t.Errorf("a flush through an open made after the loss: %v", err)
 	}
-	if err := f.Opens().Flushed(ctx, Caller{a.Client, entity.NewUser(), true, caps.SMBCaps}, o2.ID, 6); !errors.Is(err, ErrNotYours) {
+	if err := f.Opens().Flushed(ctx, Caller{Client: a.Client, Principal: entity.NewUser(), Sessioned: true, Caps: caps.SMBCaps}, o2.ID, 6); !errors.Is(err, ErrNotYours) {
 		t.Errorf("a flush by another principal: %v, want ErrNotYours", err)
 	}
 	if err := flush(o2, 6); !errors.Is(err, ErrLost) {
@@ -672,7 +672,7 @@ func TestRefusedWriteChangesNothing(t *testing.T) {
 	st.fail.Store(false)
 	f.mustLock(t, a, file, LockReq{Owner: smbOwner(a, o), Open: byID(o), Ranges: []LockRange{x(20, 10)}})
 	st.fail.Store(true)
-	_, errs["Unlock"] = f.Locks().Unlock(ctx, a, file, byID(o), smbOwner(a, o), []ByteRange{br(20, 10)}, Seqs{}, nil)
+	_, errs["Unlock"] = f.Locks().Unlock(ctx, a, file, byID(o), new(smbOwner(a, o)), []ByteRange{br(20, 10)}, Seqs{}, nil)
 	st.fail.Store(false)
 	for name, err := range errs {
 		if !errors.Is(err, errWrite) {

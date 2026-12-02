@@ -331,7 +331,7 @@ func held(t *testing.T, p *host, l lk) bool {
 
 // A LOCK is one Lock besides its Connect, of the request's one range on the
 // request's file: another host's TEST meets it over that range and not just
-// past it, nor on another file (R23, R24). An UNLOCK is one Unlock, and a
+// past it, nor on another file. An UNLOCK is one Unlock, and a
 // FREE_ALL one HostRestarted, besides no Connect.
 func TestALockIsOneRangeOnTheRequestsFile(t *testing.T) {
 	g := newNLMRig(t)
@@ -374,7 +374,7 @@ func TestALockIsOneRangeOnTheRequestsFile(t *testing.T) {
 
 // UNLOCK and FREE_ALL naming host A's caller_name from another address name
 // another client, and leave A's lock held; A's own FREE_ALL, under a new
-// state, frees it (R16, R17).
+// state, frees it.
 func TestAnotherAddressNamesAnotherHost(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -402,7 +402,7 @@ func TestAnotherAddressNamesAnotherHost(t *testing.T) {
 // A FREE_ALL under the state the host's locks were taken under ends nothing,
 // and leaves the host able to unlock them: its table entry is kept with the
 // record it names, so an UNLOCK after it is NLM4_GRANTED, never
-// NLM4_DENIED_GRACE_PERIOD (R19).
+// NLM4_DENIED_GRACE_PERIOD.
 func TestAFreeAllUnderTheSameStateKeepsTheHostsLocks(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -425,7 +425,7 @@ func TestAFreeAllUnderTheSameStateKeepsTheHostsLocks(t *testing.T) {
 }
 
 // A LOCK under a new NSM state is the host rebooted: its old client ends, and
-// with it the locks taken under the old state (R19).
+// with it the locks taken under the old state.
 func TestALockUnderANewStateEndsTheOldClient(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -448,7 +448,7 @@ func TestALockUnderANewStateEndsTheOldClient(t *testing.T) {
 
 // A StaleClient refusal connects the host again and sends the request once
 // more: once, the LOCK is granted; twice, it is NLM4_DENIED_GRACE_PERIOD,
-// never NLM4_DENIED (R21).
+// never NLM4_DENIED.
 func TestAStaleClientConnectsAgain(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -475,7 +475,7 @@ func TestAStaleClientConnectsAgain(t *testing.T) {
 }
 
 // Two users' locks from one host are its one client's: the record names no
-// owner, so both are granted under one ClientID (R22). The second user is
+// owner, so both are granted under one ClientID. The second user is
 // adaptertest.OtherUser, uid 1001, granted the share as the administrator is.
 func TestTwoUsersOfOneHostLockAsOneClient(t *testing.T) {
 	g := newNLMRig(t)
@@ -507,7 +507,7 @@ func TestTwoUsersOfOneHostLockAsOneClient(t *testing.T) {
 }
 
 // An UNLOCK of a range held in part releases the part held and is answered
-// NLM4_GRANTED, never ErrRangeNotLocked's status (R27).
+// NLM4_GRANTED, never ErrRangeNotLocked's status.
 func TestAnUnlockOfARangeHeldInPartReleasesThatPart(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -529,8 +529,7 @@ func TestAnUnlockOfARangeHeldInPartReleasesThatPart(t *testing.T) {
 
 // A TEST refused by another host's lock reports its holder as svid 0 and an
 // empty oh, and one refused by the asking host's own other owner reports
-// that owner's svid and oh; a range to end of file is reported length 0
-// (R32).
+// that owner's svid and oh; a range to end of file is reported length 0.
 func TestATestReportsAnotherClientsHolderAsNoOwner(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -556,7 +555,7 @@ func TestATestReportsAnotherClientsHolderAsNoOwner(t *testing.T) {
 // A TEST under a name the node has never seen, against another host's lock,
 // reports the conflict and writes no record, and its UNLOCK is NLM4_GRANTED
 // with no Unlock: the miss finds the host has no record and runs as a caller
-// that holds nothing (D5).
+// that holds nothing.
 func TestACallWithNoStateFromAnUnknownHostWritesNoRecord(t *testing.T) {
 	g := newNLMRig(t)
 	b := g.host(t, addrB, "hostB")
@@ -584,7 +583,7 @@ func TestACallWithNoStateFromAnUnknownHostWritesNoRecord(t *testing.T) {
 
 // A host whose UNLOCK leaves it holding nothing keeps no record, and its TEST
 // after, whose table entry names the ID the unlock ended, writes none: its
-// retry finds the host has no record (R21, D5).
+// retry finds the host has no record.
 func TestAHostHoldingNothingKeepsNoRecord(t *testing.T) {
 	g := newNLMRig(t)
 	b := g.host(t, addrB, "hostB")
@@ -616,7 +615,7 @@ func TestAHostHoldingNothingKeepsNoRecord(t *testing.T) {
 
 // After the adapter is stopped and started over the same service, the host's
 // UNLOCK, a miss in the new adapter's table, finds its record and releases
-// the lock it took before (D5).
+// the lock it took before.
 func TestAnUnlockAfterAnAdapterRestartReleasesTheLock(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -640,7 +639,7 @@ func TestAnUnlockAfterAnAdapterRestartReleasesTheLock(t *testing.T) {
 }
 
 // A reclaim reaches the service as one: with no grace running it is refused
-// NoGrace, NLM4_DENIED, where the same LOCK not reclaiming is granted (R31).
+// NoGrace, NLM4_DENIED, where the same LOCK not reclaiming is granted.
 func TestAReclaimIsSentAsOne(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")
@@ -655,7 +654,7 @@ func TestAReclaimIsSentAsOne(t *testing.T) {
 
 // The record a LOCK connects holds the host's caller_name as its monitor
 // name, the host's address and the floating address the call reached, from
-// which a notice leaves (R18, R11).
+// which a notice leaves.
 func TestALocksRecordHoldsTheNoticeAddresses(t *testing.T) {
 	g := newNLMRig(t)
 	a := g.host(t, addrA, "hostA")

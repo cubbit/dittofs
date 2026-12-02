@@ -72,11 +72,18 @@ func readdirplusBound(_ *core.Request, a *readdirplus3Args, room int) (int, bool
 // each, keeping the smaller count, which ends at a chain's end since both
 // do. Owners and groups are spelled for the entries kept alone.
 //
+// A maxcount below the resok's fixed bytes is NFS3ERR_TOOSMALL before
+// anything is read, as READDIR's count is.
+//
 // ponytail: the ask is the smaller of dircount over the smallest entry3 and
-// maxcount over the largest entryplus3 of an empty name, so a listing of
-// short names asks the service for more entries than the reply holds. Size
-// the ask from the names seen when a profile shows the extra reads.
+// maxcount over the largest entryplus3 of an empty name, so the longer the
+// names the more entries are read and never sent: 1 MiB of each asks 5,698
+// entries, of which 2,544 of 255-byte names fit. Size the ask from the names
+// seen when a profile shows the extra reads.
 func (h *Handlers) readdirplus(ctx context.Context, r *core.Request, a readdirplus3Args) (readdirplus3Res, error) {
+	if int(a.Maxcount) < readdirFixed {
+		return readdirplus3Res{}, errTooSmall
+	}
 	dir, _ := a.Dir.handle()
 	ask := max(1, min(int(a.Dircount)/entry3Min, int(a.Maxcount)/entryplus3Max))
 	l, err := h.listing(ctx, r.Call, dir, a.Cookie, a.Cookieverf, ask, vfs.EntryHandle|vfs.EntryFile)

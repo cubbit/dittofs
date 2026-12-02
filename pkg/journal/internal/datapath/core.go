@@ -100,6 +100,12 @@ type State struct {
 	// off the registration, the dirty seed and the worker start below — the
 	// behaviour of a caller seeding the index and set by hand.
 	Open *OpenState
+	// Unread holds the records the open met unread — a verifying header or
+	// a catalog named each, and no bounded read returned its bytes. The
+	// core's unread set is seeded with them: their extents stay held, their
+	// segments stay suspect and — for a header-only record — their files
+	// serve no read, until a read returns the record's bytes.
+	Unread []unread.Ref
 }
 
 // OpenState is what a rebuild hands the open beside the rebuilt index,
@@ -779,7 +785,18 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Maker:    maker,
 		FS:       fs,
 		ReadOnly: d.Admit,
-		Retired:  func(id core.SegmentID) { tr.SegmentUnlinked(id); c.retiredSegment(id) },
+		Retired: func(id core.SegmentID) {
+			tr.SegmentUnlinked(id)
+			// A retired segment's unread ends with it: nothing can read the
+			// record off a segment that left the node, so the suspect count
+			// must not keep it. The unread set exists only once newCore has
+			// built it below, and no retirement runs before Start, so the
+			// field is never nil here.
+			if c.unread != nil {
+				c.unread.Retired(id)
+			}
+			c.retiredSegment(id)
+		},
 		// decision: the retired segment's REGISTRATIONS reach the liveness
 		// tracker through this durable-retirement signal alone, not through
 		// the retirer's retired hook or the set's retire observer: on the
@@ -838,6 +855,18 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	tr = reclaim.New(state.Index, func(seg core.SegmentID) { c.retiring.Prompt(seg) })
 	c.liveness = tr
 	c.retiring = reclaim.NewWorker(state.Set, tr, d, c.retirer)
+	// The unread set guards the retirement worker — a segment still holding
+	// a record no read returned never retires (the unread field's comment
+	// in reclaim carries the whole rule) — but the set is built with the
+	// repack pass below, so the worker reads it through the core's own
+	// field, which no worker can consult before Start: Start is the
+	// caller's last word, and by then newCore has returned whole.
+	c.retiring.SetUnread(func(id core.SegmentID) bool {
+		if c.unread == nil {
+			return false // before the set exists nothing is unread
+		}
+		return c.unread.Holds(id)
+	})
 	// A segment is a member exactly while it is still a segment of the set,
 	// so a snapshot segment a retirement already took is answered gone.
 	tr.SetMember(func(id core.SegmentID) bool {
@@ -863,6 +892,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// stayed sources by holding their claims, never by touching a pin, so
 	// nothing a pass does can delete an offer's.
 	pun := unread.New(deps.Clock)
+	pun.Seed(state.Unread)
 	c.unread = pun
 	pins := reclaim.NewPins()
 	c.repack = reclaim.NewPass(reclaim.PassConfig{
@@ -1004,7 +1034,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	c.addStop(c.retiring.Stop)
 
 	if deps.IdleSealBytes > 0 {
-		c.sealer = segment.NewIdleSealer(c.streams, deps.Clock, deps.IdleSealBytes, d.Admit, deps.Log)
+		c.sealer = segment.NewIdleSealer(c.streams, deps.Clock, deps.IdleSealBytes, d.Admit, c.unread.Holds, deps.Log)
 		c.sealer.Start()
 		c.addStop(c.sealer.Stop)
 	}
@@ -1223,6 +1253,19 @@ func (c *Core) retiredSegment(id core.SegmentID) {
 // scan and pass. It has no production caller: a test waits on the worker's
 // own events through it, where the worker's real timer allows no clock.
 func (c *Core) AfterRetirementTick(fn func()) { c.retiring.AfterTick(fn) }
+
+// HoldRetirements stops the core's retirement worker: offers that reach it
+// after drop, and nothing retires a segment in the background until the core
+// closes (Close stops the worker again, harmlessly).
+//
+// decision: no production caller; the reclaim pass tests hold the worker
+// off so the pass they drive is the only retirer their in-run assertions
+// can name — a not-held source may otherwise be claimed by the worker in
+// the claim-free window the pass leaves between its selection and its own
+// retire, which the pass itself accepts by design (its refused hand-over's
+// decision). Drop the method with those tests, or give it a production
+// caller, once anything but a test must pause reclamation.
+func (c *Core) HoldRetirements() { c.retiring.Stop() }
 
 // CopyHeldBytes returns the record bytes of repack copies held out of the
 // shares' tallies, whose sources are not yet retired. It reports the

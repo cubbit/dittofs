@@ -152,7 +152,7 @@ cited by number and title and not copied.
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T21.1, T21.2, T21.4, T21.6 | RFC 24 §6.2's two `decision:`s and two `ponytail:`s at the token (T21.4); this epic's own markers, each named in §4; epic 16's D8 `ponytail:` on `uploadWorkers` withdrawn with the constant, and its D7 `decision:` on `Target`'s default withdrawn when `Target`'s section registers (T21.1); the RFC 23 plan's `ponytail:` on every share naming the in-memory store withdrawn (T21.2) |
 | rule 10, **A test must be able to fail** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | each test names the planted break it catches |
 | rule 11, **A symbol is exported only if the RFC's interface uses it** | all | `node.Config` gains one field (D2) and `engine.ShareStats` one (D8); everything else is unexported in `internal/node` or `internal/node/content`, read by tests through `export_test.go`, except T21.4's two constructors, which another package's test calls |
-| rule 12, **Each subtask creates only what it declares** | all | each section joins the table with the component that reads it, each source and collector with its registration, the token with its one consumer |
+| rule 12, **Each subtask creates only what it declares** | all | each section joins the table with the component that reads it, each source and collector with its registration, the token with its one consumer; the remote tier's sections are the one exception, declared in `newTable` ahead of this epic under a `decision:` there, which T21.1 withdraws |
 
 ## 3. Requirements and invariants
 
@@ -418,15 +418,29 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
 **Subtask T21.1 estimate: 3.5 man-days.**
 
 - **Track:** the team. **Depends on:** S4. Also the RFC 3 plan's epic 8, the RFC 4 plan's epic 7 and
-  the RFC 2 plan's epic 3, whose sections it registers.
+  the RFC 2 plan's epic 3, whose sections it registers, but the RFC 4 plan's, which are registered
+  already.
 - **Covers:** R13, R14, R15.
 - **Deliverables:**
-  - `newTable` gains the sections the component plans build: the remote store's (the RFC 4 plan's
-    epic 7), the syncer's two counts (the RFC 3 plan's epic 8, whose temporary Appendix B test, its
+  - `newTable` gains the sections the component plans build, but the remote store's and the
+    namespace's (the RFC 4 plan's epic 7), which it holds already (below): the syncer's two counts (the RFC 3 plan's epic 8, whose temporary Appendix B test, its
     T8.2's, is deleted here), the carver's `Target` (`pkg/carver/section`) once RFC 13 names its key,
     withdrawing epic 16's D7 `decision:` on `Target`'s default then; `newReaches` gains each one's
     reach, a restart reach for the two counts and the remote store's bound keys. The transforms'
     section and reach are the RFC 5 plan's epic 9's own edit, and stay.
+    The remote store's and the namespace's sections are in `newTable` already, read at use, the
+    store's credential read by no secrets pass (`reach.unheld`): T21.1 does not register them
+    again. It replaces that reach with a per-store apply to the store's one client, adds the drop
+    of a removed store's or namespace's change in `routeSettings`, and removes `unheld`, so the
+    secrets pass reads each store's credential again: it must then refuse one that does not open
+    for its store alone, never for the section (RFC 13 §6), and report the version the client
+    resolved. It withdraws the `decision:`s in `newTable` and `newReaches`. If the RFC 5 plan's
+    T9.1 landed first, its apply has already replaced the reach and removed `unheld`: T21.1 then
+    adds the client's keys to that apply.
+    The first put under a namespace's prefix ships with the namespace claim written and proven
+    at the store's open (RFC 27 §2.1), in the same release, or with a check in `createNamespace`
+    against the bucket's other prefixes: the `decision:` there accepts two namespaces on one
+    prefix only until then (#7121).
   - `engine_settings.go`: the engine's section, every RFC 13 Appendix B key both parts of the engine
     read, node scope decoded into `engine.Settings` and passed through `Apply` by the node's `apply`
     (replacing `engineDefaults`), share scope decoded into `engine.ShareSettings` for each share's
@@ -449,7 +463,9 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
   and the pools unchanged until a restart, which takes it (catches a restart key applied live, R13).
   The Appendix B check (R14) already exists and gains the sections; it is a verification, not a new
   test.
-- **Rules:** rule 9, the withdrawn markers; rule 12, each section with the component that reads it.
+- **Rules:** rule 9, the withdrawn markers, the remote sections' in `newTable`, `newReaches` and
+  `routeSettings` among them; rule 12, each section with the component that
+  reads it.
 
 ### T21.2 The store holding and the S3 opener
 

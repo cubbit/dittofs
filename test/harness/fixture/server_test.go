@@ -76,9 +76,9 @@ func TestStopResult(t *testing.T) {
 	}
 }
 
-// What the node serves of a fixture: NFS without a mount, with its users, on
-// any profile but the S3 one; not a mount over NFS, a namespaced client, SMB,
-// the S3 profile or a shares file.
+// What the node serves of a fixture: NFS without a mount or mounted over
+// NFSv3, with its users, on any profile but the S3 one; not a mount at
+// another version, a namespaced client, SMB, the S3 profile or a shares file.
 func TestUnserved(t *testing.T) {
 	for _, tc := range []struct {
 		f    registry.Fixture
@@ -86,8 +86,16 @@ func TestUnserved(t *testing.T) {
 	}{
 		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Users: []string{"1", "self"}}, ""},
 		{registry.Fixture{Profile: "memory", NFS: registry.NFS{Version: "export"}, Squash: "none", Lease: "30s"}, ""},
-		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "4.1"}}, "mounts no NFS share"},
-		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Client: "namespace"}, "mounts no NFS share"},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "3", Options: "noac,sync"}, Squash: "none", Users: []string{"65534"}}, ""},
+		{registry.Fixture{Profile: "{profile}", NFS: registry.NFS{Version: "{nfs}"}}, ""},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "vers=3,tcp", FromOptions: true}}, ""},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "4"}}, "mounts only NFSv3"},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "4.1"}}, "mounts only NFSv3"},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "vers=4.2", FromOptions: true}}, "mounts only NFSv3"},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "tcp", FromOptions: true}}, "mounts only NFSv3"},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "3"}, Client: "namespace"}, "no namespaced client"},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Client: "namespace"}, "no namespaced client"},
+		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "3"}}, "no remote store"},
 		{registry.Fixture{Profile: "badger", SMB: registry.SMB{Enabled: true}}, "serves no SMB"},
 		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "export"}}, "no remote store"},
 		{registry.Fixture{Profile: "badger", Shares: "shares.yaml"}, "no shares file"},

@@ -1,6 +1,7 @@
 package node_test
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/settings"
 )
 
 // storeC is a remote store the applied sweep configures and removes.
@@ -27,13 +29,16 @@ var storeC = [16]byte{0: 'c', 15: 1}
 // storeD is a remote store the applied sweep configures with no credential.
 var storeD = [16]byte{0: 'd', 15: 1}
 
-// configureJSON configures store by its endpoint, its value JSON as the API
-// writes one.
+// configureJSON configures store by its endpoint and its bucket, each value
+// JSON as the API writes one: every key its section requires but the
+// credential, so a first credential written to it leaves the store whole.
 func configureJSON(t *testing.T, h *nodetest.Harness, store [16]byte) {
 	t.Helper()
-	s := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: store}, Key: "remote.endpoint", Value: []byte(`"https://store.invalid"`)}
-	if _, err := h.Store().ControlPlane().PutSetting(t.Context(), s, 0); err != nil {
-		t.Fatalf("configure the remote store: %v", err)
+	for key, value := range map[string]string{"remote.endpoint": `"https://store.invalid"`, "remote.bucket": `"b"`} {
+		s := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: store}, Key: key, Value: []byte(value)}
+		if _, err := h.Store().ControlPlane().PutSetting(t.Context(), s, 0); err != nil {
+			t.Fatalf("configure the remote store's %s: %v", key, err)
+		}
 	}
 }
 
@@ -254,6 +259,9 @@ type waitingWrite struct {
 	status int
 	code   apiv1.Code
 	why    string
+	// beside is set for a refusal of a route the sweep also applies: it is
+	// checked as every waiting write is, and its route does not wait.
+	beside bool
 }
 
 // endOperation writes the operation id names ended in state through the
@@ -363,7 +371,9 @@ func sweepApplied(t *testing.T, w *wired, done []wiredWrite, waits []waitingWrit
 		routes[d.route] |= 1
 	}
 	for _, c := range waits {
-		routes[c.route] |= 2
+		if !c.beside {
+			routes[c.route] |= 2
+		}
 	}
 	for _, op := range documented(t) {
 		if op.method == http.MethodGet || leastRole[op.key()] == entity.RoleNone {
@@ -491,17 +501,18 @@ func keytabOf(t *testing.T, name string) []byte {
 // node is applied once through the API, and every other one answers the
 // refusal it waits on (sweepApplied). Catches a change with no record.
 //
-// decision: three groups of routes wait rather than apply. A setting's
-// write and delete at a namespace's, a store's and a share's scope, a
-// store's create and update, a namespace's create and a store
-// credential's delete are refused by the node's settings table, which
-// declares the written key at none of those scopes, nor the remote store's
-// or the namespace's sections: each is declared by the plan of the
-// component that reads it, and the route applies here once it is; a
-// store's first credential is refused by the store's capability check, not
-// built; :cancel has no success answer while no operation kind is
-// cancellable. Each waits as a refused write, so the row fails the day its
-// route succeeds, and the route then moves into the applied writes.
+// decision: four groups of routes wait rather than apply. A setting's
+// write and delete at a share's scope are refused by the node's settings
+// table, which declares no key written at that scope: the rows write a key
+// no section declares, so they cannot fail on their own the day one is, and
+// TestNoKeyAtAShareScope fails then, naming these routes. A store
+// credential's delete is refused by the same table, whose remote store
+// section requires its credential, so the route applies only once a store
+// may go without one. A store's first credential is refused by the store's
+// capability check, not built. :cancel has no success answer while no
+// operation kind is cancellable. Each of the last three waits as a refused
+// write, so the row fails the day its route succeeds, and the route then
+// moves into the applied writes.
 func TestWiredEveryWriteAudited(t *testing.T) {
 	onBackends(t, func(t *testing.T, memory bool) {
 		var log syncBuffer
@@ -634,9 +645,6 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 		ap.do(wiredWrite{by: frank, route: signOut, path: "/api/v1/auth/sign-out"})
 
 		node := "/api/v1/nodes/" + uuid.UUID(w.h.NodeID()).String()
-		store := "/api/v1/stores/" + uuid.UUID(storeA).String()
-		setting := func(scope string) string { return scope + "/settings/" + sweepSetting }
-		putSetting := json.RawMessage(`{"spec":{"value":"weekly"}}`)
 		// The installation's audit.retention, a key the node's table
 		// declares, written and deleted at the installation's scope.
 		retention := "/api/v1/settings/audit.retention"
@@ -650,53 +658,104 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 		nodePort := node + "/settings/adapters.nfs.port"
 		ap.do(wiredWrite{by: a, route: "PUT /api/v1/nodes/{id}/settings/{sub}", path: nodePort, body: json.RawMessage(`{"spec":{"value":2049}}`), hdr: create})
 		ap.do(wiredWrite{by: a, route: "DELETE /api/v1/nodes/{id}/settings/{sub}", path: nodePort, hdr: match(nodePort, idemKey()...)})
-		var waits []waitingWrite
-		for _, sc := range []struct{ route, scope string }{
-			{"/api/v1/namespaces/{id}", "/api/v1/namespaces/" + f.namespace},
-			{"/api/v1/stores/{id}", store}, {"/api/v1/shares/{id}", "/api/v1/shares/" + f.share},
-		} {
-			path := setting(sc.scope)
-			waits = append(waits,
-				waitingWrite{wiredWrite: wiredWrite{route: "PUT " + sc.route + "/settings/{sub}", path: path, body: putSetting, hdr: match(path)}, status: http.StatusBadRequest, code: "unknown_key", why: "the settings table"},
-				waitingWrite{wiredWrite: wiredWrite{route: "DELETE " + sc.route + "/settings/{sub}", path: path, hdr: match(path, idemKey()...)}, status: http.StatusBadRequest, code: "unknown_key", why: "the settings table"})
-		}
-		cred := store + "/credential"
 		// Credential values in the form the node's check reads, so each row
-		// reaches the refusal it waits on. A copied JSON value has its quotes
+		// reaches the answer it names. A copied JSON value has its quotes
 		// escaped inside a marshalled record, so each row also looks for the
 		// secret part alone.
 		const (
 			storeKey    = "a store's secret key"
 			newKey      = "a new credential"
-			storeSecret = `{"access_key_id":"AKIDFAKE","secret_access_key":"` + storeKey + `"}`
-			newSecret   = `{"access_key_id":"AKIDFAKE","secret_access_key":"` + newKey + `"}`
-			badSecret   = "AKIDFAKE:a malformed secret"
+			storeAKID   = "AKIDSTOREFAKE"
+			newAKID     = "AKIDNEWFAKE"
+			storeSecret = `{"access_key_id":"` + storeAKID + `","secret_access_key":"` + storeKey + `"}`
+			newSecret   = `{"access_key_id":"` + newAKID + `","secret_access_key":"` + newKey + `"}`
+			badSecret   = "AKIDBADFAKE:a malformed secret"
 		)
+		// A store's create carries its credential, so it takes no key and
+		// keeps no idempotency record (RFC 23 §4.5). The store it makes
+		// holds every key its section requires, so the writes at its scope
+		// and its namespace's are judged whole.
+		r = ap.do(wiredWrite{by: a, route: "POST /api/v1/stores", path: "/api/v1/stores", body: map[string]any{"spec": apiv1.StoreSpec{
+			Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example"`), "remote.bucket": json.RawMessage(`"b"`)},
+			Credential: &apiv1.StoreCredential{Value: []byte(storeSecret)}}}, secrets: append(secretForms(storeSecret), storeKey, storeAKID)})
+		madeID := idOf(r)
+		var madeStore apiv1.Store
+		if err := json.Unmarshal(r.body, &madeStore); err != nil || madeStore.Spec.Credential == nil {
+			t.Fatalf("the store's answer %s: %v, want its credential's reference", r.body, err)
+		}
+		made := "/api/v1/stores/" + madeID
+		region := made + "/settings/remote.region"
+		ap.do(wiredWrite{by: a, route: "PUT /api/v1/stores/{id}/settings/{sub}", path: region, body: json.RawMessage(`{"spec":{"value":"eu"}}`), hdr: create})
+		ap.do(wiredWrite{by: a, route: "DELETE /api/v1/stores/{id}/settings/{sub}", path: region, hdr: match(region, idemKey()...)})
+		ap.do(wiredWrite{by: a, route: "PATCH /api/v1/stores/{id}", path: made, body: json.RawMessage(`{"spec":{"settings":{"remote.region":"eu"}}}`), hdr: match(made)})
+		r = ap.do(wiredWrite{by: a, route: "POST /api/v1/namespaces", path: "/api/v1/namespaces", body: json.RawMessage(`{"spec":{"store":"` + madeID + `","settings":{"remote.prefix":"p/"}}}`), hdr: idemKey()})
+		nsID := idOf(r)
+		version := "/api/v1/namespaces/" + nsID + "/settings/remote.block_format_version"
+		ap.do(wiredWrite{by: a, route: "PUT /api/v1/namespaces/{id}/settings/{sub}", path: version, body: json.RawMessage(`{"spec":{"value":1}}`), hdr: create})
+		ap.do(wiredWrite{by: a, route: "DELETE /api/v1/namespaces/{id}/settings/{sub}", path: version, hdr: match(version, idemKey()...)})
+
+		shareSetting := "/api/v1/shares/" + f.share + "/settings/" + sweepSetting
 		// A store holding no credential, for a first credential's write.
 		bare := "/api/v1/stores/" + uuid.UUID(storeD).String()
 		configureJSON(t, w.h, storeD)
-		waits = append(waits,
-			// A store's create carries its credential, so it takes no key and
-			// keeps no idempotency record (RFC 23 §4.5).
-			waitingWrite{wiredWrite: wiredWrite{route: "POST /api/v1/stores", path: "/api/v1/stores", body: map[string]any{"spec": apiv1.StoreSpec{
-				Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example"`), "remote.bucket": json.RawMessage(`"b"`)},
-				Credential: &apiv1.StoreCredential{Value: []byte(storeSecret)}}}, secrets: append(secretForms(storeSecret), storeKey)},
-				status: http.StatusBadRequest, code: "unknown_key", why: "the settings table"},
-			waitingWrite{wiredWrite: wiredWrite{route: "PATCH /api/v1/stores/{id}", path: store, body: json.RawMessage(`{"spec":{"settings":{"remote.region":"eu"}}}`), hdr: match(store)},
-				status: http.StatusBadRequest, code: "unknown_key", why: "the settings table"},
+		waits := []waitingWrite{
+			{wiredWrite: wiredWrite{route: "PUT /api/v1/shares/{id}/settings/{sub}", path: shareSetting, body: json.RawMessage(`{"spec":{"value":"weekly"}}`), hdr: match(shareSetting)},
+				status: http.StatusBadRequest, code: "unknown_key", why: "a section at a share's scope"},
+			{wiredWrite: wiredWrite{route: "DELETE /api/v1/shares/{id}/settings/{sub}", path: shareSetting, hdr: match(shareSetting, idemKey()...)},
+				status: http.StatusBadRequest, code: "unknown_key", why: "a section at a share's scope"},
 			// A credential that is not the JSON object is refused by the
 			// check the node wires, before anything is sealed.
-			waitingWrite{wiredWrite: wiredWrite{route: "PATCH /api/v1/stores/{id}", path: bare, body: map[string]any{"spec": apiv1.StoreSpec{
-				Credential: &apiv1.StoreCredential{Value: []byte(badSecret)}}}, hdr: match(bare), secrets: secretForms(badSecret)},
-				status: http.StatusBadRequest, code: "invalid", why: "the node's credential check"},
-			waitingWrite{wiredWrite: wiredWrite{route: "PUT /api/v1/stores/{id}/credential", path: bare + "/credential", body: map[string]any{"spec": apiv1.CredentialSpec{Value: []byte(newSecret)}}, hdr: []string{"If-None-Match", "*"}, secrets: append(secretForms(newSecret), newKey)},
+			{wiredWrite: wiredWrite{route: "PATCH /api/v1/stores/{id}", path: bare, body: map[string]any{"spec": apiv1.StoreSpec{
+				Credential: &apiv1.StoreCredential{Value: []byte(badSecret)}}}, hdr: match(bare), secrets: append(secretForms(badSecret), "AKIDBADFAKE")},
+				status: http.StatusBadRequest, code: "invalid", why: "the node's credential check", beside: true},
+			{wiredWrite: wiredWrite{route: "PUT /api/v1/stores/{id}/credential", path: bare + "/credential", body: map[string]any{"spec": apiv1.CredentialSpec{Value: []byte(newSecret)}}, hdr: []string{"If-None-Match", "*"}, secrets: append(secretForms(newSecret), newKey, newAKID)},
 				status: http.StatusConflict, code: "unproven", why: "the store's capability check"},
-			waitingWrite{wiredWrite: wiredWrite{route: "DELETE /api/v1/stores/{id}/credential", path: cred, hdr: append([]string{"If-Match", `"1"`}, idemKey()...)}, status: http.StatusBadRequest, code: "unknown_key", why: "the settings table"},
-			waitingWrite{wiredWrite: wiredWrite{route: "POST /api/v1/namespaces", path: "/api/v1/namespaces", body: json.RawMessage(`{"spec":{"store":"` + uuid.UUID(storeA).String() + `","settings":{"remote.prefix":"p/"}}}`), hdr: idemKey()}, status: http.StatusBadRequest, code: "unknown_key", why: "the settings table"},
-			waitingWrite{wiredWrite: wiredWrite{route: "POST /api/v1/operations/{id}:cancel", path: "/api/v1/operations/" + f.op + ":cancel", hdr: idemKey()},
+			{wiredWrite: wiredWrite{route: "DELETE /api/v1/stores/{id}/credential", path: made + "/credential", hdr: append([]string{"If-Match", `"1"`}, idemKey()...)},
+				status: http.StatusBadRequest, code: "required", why: "a remote store section that does not require its credential"},
+			{wiredWrite: wiredWrite{route: "POST /api/v1/operations/{id}:cancel", path: "/api/v1/operations/" + f.op + ":cancel", hdr: idemKey()},
 				status: http.StatusConflict, code: apiv1.CodeNotCancellable, why: "a cancellable operation kind"},
-		)
+		}
 		sweepApplied(t, w, ap.done, waits)
+		// The store and the namespace the sweep made are whole and read
+		// back, so the node refuses no row of either, and a row of each
+		// reads applied on the one node.
+		caughtUp(t, w.h)
+		prefix := "/api/v1/namespaces/" + nsID + "/settings/remote.prefix"
+		for _, path := range []string{made, "/api/v1/namespaces/" + nsID, prefix} {
+			if r := w.send(t, http.MethodGet, path, a.token, nil); r.status != http.StatusOK {
+				t.Fatalf("GET %s: answered %d %s, want 200, the record the sweep made", path, r.status, r.body)
+			}
+		}
+		for _, id := range []string{madeID, nsID} {
+			raw := uuid.MustParse(id)
+			for _, rec := range w.h.Node().Refused() {
+				// A refused setting's record is its scope kind, the scope's
+				// ID and the key.
+				if at := rec.Record.ID; len(at) > 17 && bytes.Equal(at[1:17], raw[:]) {
+					t.Errorf("the node refuses %s of %s, which the API wrote whole: %s", at[17:], id, rec.Error)
+				}
+			}
+		}
+		w.appliedReaches(t, made+"/settings/remote.region", apiv1.Applied{Nodes: 1, Of: 1})
+		w.appliedReaches(t, prefix, apiv1.Applied{Nodes: 1, Of: 1})
+		// The store's credential is read by the secrets pass and held by no
+		// client, so the node reports no version of it held and none is
+		// pruned on its word.
+		cred, err := entity.ParseShareID(madeStore.Spec.Credential.Ref)
+		if err != nil {
+			t.Fatalf("the store's credential reference %q: %v", madeStore.Spec.Credential.Ref, err)
+		}
+		if !slices.ContainsFunc(w.h.Node().Settings().Secrets(), func(u settings.SecretUse) bool { return u.Ref == entity.SecretRef(cred) }) {
+			t.Fatalf("the node's snapshot names no reference %s, the store's credential", madeStore.Spec.Credential.Ref)
+		}
+		if v, held := w.h.Node().ReportedSecrets()[entity.SecretRef(cred)]; held {
+			t.Errorf("the node reports the store's credential held at version %d, want it unreported while no client holds it", v)
+		}
+		for _, secret := range []string{storeKey, storeAKID, newKey, newAKID, badSecret} {
+			if strings.Contains(log.String(), secret) {
+				t.Errorf("the node's log holds a store credential's %q", secret)
+			}
+		}
 		if holdsKeytab(log.String()) {
 			t.Error("the node's log holds the keytab")
 		}

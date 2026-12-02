@@ -3,6 +3,7 @@
 package fixture
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 	"github.com/cubbit/dittofs/test/harness/registry"
@@ -350,7 +352,7 @@ func fakeDfs(t *testing.T, script string) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{bin: bin, config: "c", home: data, data: filepath.Join(data, "d"), out: io.Discard, log: log}
+	s := &Server{bin: bin, config: "c", home: filepath.Join(data, "h"), data: filepath.Join(data, "d"), out: io.Discard, log: log}
 	t.Cleanup(func() { _ = s.Stop() })
 	return s
 }
@@ -503,5 +505,57 @@ func TestEnvIsolates(t *testing.T) {
 	}
 	if got["DITTOFS_ENCRYPTION_PASSPHRASE"] != "p" {
 		t.Errorf("env's passphrase = %q, want p", got["DITTOFS_ENCRYPTION_PASSPHRASE"])
+	}
+}
+
+// A fixture whose share squashes nobody grants everyone read-write on it,
+// so root and anonymous, whom no record names, are admitted; a fixture that
+// squashes holds no such grant. Catches a suite run as root refused at its
+// mount.
+func TestServerGrantsEveryoneOnAShareThatSquashesNobody(t *testing.T) {
+	bin := buildDfs(t)
+	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
+	for squash, want := range map[string]string{"none": "read-write", "": ""} {
+		t.Run("squash "+cmp.Or(squash, "unset"), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			out := t.TempDir()
+			var w strings.Builder
+			s, err := Start(ctx, registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Squash: squash}, bin, out, &w)
+			if err != nil {
+				log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
+				t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
+			}
+			t.Cleanup(func() { _ = s.Stop() })
+			got := ""
+			for g, err := range s.client.Grants(s.shareIDs[strings.TrimPrefix(Share, "/")]).List(ctx, nil) {
+				if err != nil {
+					t.Fatalf("listing the grants on %s: %v", Share, err)
+				}
+				if g.ID == entity.Everyone.ID.String() {
+					got = g.Spec.Access
+				}
+			}
+			if got != want {
+				t.Errorf("everyone's grant on %s: %q, want %q", Share, got, want)
+			}
+		})
+	}
+}
+
+// A copy into a drain reads its source to the end though every write to the
+// file under it fails, as a write to a full device does. Catches dfs left
+// blocked on its output once its log can't be written.
+func TestDrainReadsPastAFailedWrite(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil { // every later write to it fails
+		t.Fatal(err)
+	}
+	src := strings.NewReader(strings.Repeat("x", 1<<20))
+	if n, err := io.Copy(drain{f}, src); err != nil || src.Len() != 0 {
+		t.Errorf("copying 1 MiB into a drain over a closed file: copied %d, %d left unread, %v; want all of it read and no error", n, src.Len(), err)
 	}
 }

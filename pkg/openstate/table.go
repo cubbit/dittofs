@@ -63,6 +63,10 @@ type Table struct {
 	// it.
 	cstep sync.Mutex
 
+	// checked, set only by tests, runs while a numbered request is between
+	// its owner's check and its answer, marked in flight.
+	checked func()
+
 	// nameRead, set only by tests, runs after byName reads a record and
 	// before its caller reads the lease.
 	nameRead func()

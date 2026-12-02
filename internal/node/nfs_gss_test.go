@@ -54,8 +54,7 @@ func newGSSNode(t *testing.T) *gssNode {
 	ref := entity.SecretRef(uuid.New())
 	owner := entity.SecretOwner{Scope: installationScope, Key: "identity.keytab"}
 	seal(t, h, sealer(t, h), secrets.Protocol, entity.SecretKeytab, owner, ref, realm.Keytab())
-	port := freePort(t)
-	rows := adapterRows("adapters.nfs", true, port)
+	rows := adapterRows("adapters.nfs", true, 0)
 	rows["identity.keytab"] = refJSON(ref)
 	putSettings(t, h, rows)
 	configure(t, h, storeA)
@@ -70,7 +69,7 @@ func newGSSNode(t *testing.T) *gssNode {
 	}
 	started(t, h)
 	return &gssNode{h: h, realm: realm, bob: bob, root: entity.NewHandle(sh.ID, sh.Root),
-		addr: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)}
+		addr: nfsAt(t, h)}
 }
 
 // dial is the scripted client on the node's NFS port, closed when the test

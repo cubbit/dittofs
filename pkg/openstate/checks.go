@@ -55,6 +55,9 @@ func (v checks) CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r
 	if err != nil {
 		return err
 	}
+	if who, err = t.judge(who, o); err != nil {
+		return err
+	}
 	write := conflict.Of(want)&conflict.Write != 0
 	keeps := GrantRead | GrantHandle
 	if write {
@@ -77,6 +80,9 @@ func (v checks) CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r
 	through := func(e *entry, op *open) error {
 		if e.file != f.ID || !t.confirmed(op) {
 			return ErrBadState
+		}
+		if err := t.active(who); err != nil {
+			return err
 		}
 		// decision: write data admits a write anywhere, and append data
 		// alone only one at or past the size, so a want of append data is
@@ -124,6 +130,9 @@ func (v checks) CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r
 	case RefAnonymous:
 		if f.ID.IsZero() {
 			err = ErrBadState
+		}
+		if err == nil {
+			err = t.active(who)
 		}
 		if err == nil {
 			err = t.guarded(f.Shard)
@@ -208,6 +217,11 @@ func (v checks) CheckChange(ctx context.Context, who Caller, f FileKey, via *Ope
 	case errors.As(err, &frozen), err != nil && what&(ChangeRemove|ChangeRename) != 0:
 		return err
 	}
+	if via != nil {
+		if who, err = t.judge(who, *via); err != nil {
+			return err
+		}
+	}
 	keep := who.keepsNames()
 	var out outbox
 	err = t.step(f.ID, func(e *entry) error {
@@ -224,6 +238,9 @@ func (v checks) CheckChange(ctx context.Context, who Caller, f FileKey, via *Ope
 			}
 			if !t.mayUse(o, who) {
 				return ErrNotYours // an open is used only by its opener
+			}
+			if err := t.active(who); err != nil {
+				return err
 			}
 			through = o
 			own = func(g *grant) bool { return g.heldBy(who.Client, o.lease, o) }

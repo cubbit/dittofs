@@ -74,7 +74,8 @@ type secretsRead struct {
 }
 
 // secretsPass reads, after each settings walk and before any section applies,
-// the version of every reference the walk's snapshot holds, under the role
+// the version of every reference the walk's snapshot holds, except those of a
+// section no component holds the secrets of, each under the role
 // the kind is sealed under and the owner the section's write check sealed
 // (RFC 13 §7; RFC 16 §2.3): a version moved since the last report runs its
 // section again, and a reference that does not open holds or keeps its
@@ -101,6 +102,13 @@ func (n *Node) secretsPass(ctx context.Context, wk settingsRead) secretsRead {
 	out.uses = wk.snap.Secrets()
 
 	for _, u := range out.uses {
+		// A section no component holds the secrets of is not read: nothing
+		// would resolve the version, so none is reported held, none reads as
+		// moved, and a secret that does not open stops no instance of it.
+		if r.reaches[u.Section].unheld {
+			continue
+		}
+
 		owner := entity.SecretOwner{Scope: u.Scope, Key: u.Key}
 
 		vs, err := n.secrets.Versions(ctx, roleOfKind(u.Kind), u.Kind, owner, u.Ref)
@@ -149,8 +157,9 @@ func (n *Node) secretsPass(ctx context.Context, wk settingsRead) secretsRead {
 // heldSecretsGrow is r.held shrunk to the references the published snapshot
 // names, then grown to what each section ran this pass: a section the pass or
 // the walk refused, an apply that failed, one with no way to its component or
-// identity's refusal keeps the version it last ran, and a refused reference
-// keeps its entry whole. The caller holds r.mu.
+// identity's refusal keeps the version it last ran, a reference the pass did
+// not read keeps no entry, and a refused reference keeps its entry whole. The
+// caller holds r.mu.
 func (n *Node) heldSecretsGrow(
 	pass secretsRead,
 	withheld map[string]bool,

@@ -10,7 +10,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
 
 // recordVerdict is what reading one record whole showed.
@@ -144,6 +146,166 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 	}
 	return rb.Payload, h, rb.MTime, recordVerifies, nil
 }
+
+// readRecordHeld reads a record as readRecord does, through the unread set:
+// a record no read has returned yet gets the bound's full attempts, one
+// already unread gets one — it has failed — and a read that fails marks the
+// record unread and answers ErrUnreadable, never a verdict on bytes no
+// attempt returned and never the bytes of what the record superseded. A read
+// that returns bytes clears the record, whatever the verdict over them then
+// is: an unread record is not a record that does not verify, and one whose
+// bytes do not verify takes the corrupt path like any other — except a ref
+// the tail proof held (Direct), which reads the device alone, header first
+// and then the whole record, both through the direct path, and is never
+// served or cleared at run time: device bytes alone prove nothing on the
+// device (RFC 28 section 3.3's tail rule), so the next open's tail proof
+// re-appends the record from them and its file serves the synced copy. A
+// failed, short or non-verifying direct read marks the ref unread and
+// answers ErrUnreadable; device bytes that verify end its suspect state
+// (Verify) and answer ErrUnreadable too — the record stays a gate, its
+// segment held against sealing and retirement, until the next open.
+//
+// decision: a Direct ref whose device bytes read but do not verify is marked
+// unread (the file refuses, the segment stays suspect) rather than taking the
+// buffered corrupt path, and resolveUnread's verdict over the same bytes
+// (torn, or corrupt below a mark's Through) is not reached. RFC 28 section
+// 3.3's tail rule lets nothing but verifying device bytes end the suspect
+// state, and a corrupt verdict would clear the hold; refusing is the
+// fail-closed direction. Overturned by a rule that lets the open's proof
+// judge a held tail record's non-verifying device bytes at run time.
+//
+// decision: a Direct ref is never served at run time, even from device bytes
+// that verify, because the record has no synced copy: a failed tail sync
+// leaves no proof of it on the device, and the page cache or the device's own
+// buffer may be all that holds it. Overturned by a run-time re-append that
+// serves once the copy's own sync returns. A verified Direct ref still reads
+// the device on every access, two direct reads each: the re-probe is what
+// re-marks the ref suspect when the device fails again, and it costs only
+// while an unhealed tail hold is polled. Overturned by that cost in a profile.
+//
+// A cancellation and a retired segment answer as readRecord's and mark
+// nothing: the read was never the device's to answer, or the record has
+// moved where the caller follows it.
+//
+// The 3-or-1 attempt choice is unread.Set.Try's own rule too; this carries
+// it rather than delegating because the calls differ beside it — a read
+// must hand back a verdict on bytes that came back bad rather than an
+// error, and a segment gone mid-read reaches its own leg instead of
+// marking the record unread. Overturned by a Try variant that takes the
+// read's classification per attempt.
+func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) (payload []byte, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
+	ref := unread.Ref{SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset)},
+		Kind: unread.Content, File: id}
+	// A Direct-marked ref answers the tail-origin rule: the set's stored
+	// entry carries the flag, not the fresh ref, so the question reads the
+	// set. Only a direct read — the device's own bytes, past the page
+	// cache — may clear it, for the cache can hold whole the bytes the
+	// device dropped (RFC 28 section 3.3, rows 1971/1972's shape: a cached
+	// read may never clear a write the device lost).
+	direct := c.unread.Direct(ref)
+	attempts := readretry.Attempts
+	if c.unread.Unread(ref) {
+		attempts = 1
+	}
+	var (
+		lastErr  error
+		complete bool
+	)
+	if direct {
+		first, aerr := st.AcquireRead(at.Segment)
+		if aerr != nil {
+			return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d: %v",
+				core.ErrUnreadable, at.Segment, at.Offset, aerr)
+		}
+		defer first.Release()
+		// The device's own bytes, judged — not merely asked for. A device
+		// that answers zeros or stale bytes over a write it dropped clears
+		// nothing: the direct answer must DECODE and VERIFY before the
+		// hold may end (RFC 28 section 3.3's tail rule — the same
+		// judgement tailOnDevice makes and the same reason). The probe
+		// reads the header first to learn the record's whole size, then the
+		// whole record in one direct read, bounded by the segment cap.
+		hb := make([]byte, format.RecordHeaderSize)
+		hn, herr0 := first.ReadAtDirect(hb, int64(at.Offset))
+		if herr0 == nil || errors.Is(herr0, io.EOF) {
+			if int64(hn) >= format.RecordHeaderSize {
+				if h, hd := format.DecodeRecordHeader(hb, c.identity, at.Segment, int64(at.Offset)); hd == nil {
+					size := min(h.Size(), max(c.set.Cap()-int64(at.Offset), format.RecordHeaderSize))
+					whole := make([]byte, size)
+					dn, derr := first.ReadAtDirect(whole, int64(at.Offset))
+					// The body is sliced only over bytes the second read
+					// returned: a failed or short read keeps the record
+					// unread and never serves short.
+					if (derr == nil || errors.Is(derr, io.EOF)) && int64(dn) >= h.Size() &&
+						headerMatches(h, id, pieces) {
+						_, vberr := format.VerifyRecordBody(whole[format.RecordHeaderSize:dn], c.identity, h)
+						if vberr == nil {
+							// The device's own bytes verify: the record is
+							// no longer unread, but it has no synced copy, so
+							// it stays a refusal until the next open's tail
+							// proof re-appends it.
+							c.unread.Verify(ref)
+							return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d awaits its re-append",
+								core.ErrUnreadable, at.Segment, at.Offset)
+						}
+					}
+				}
+			}
+		}
+		derr := herr0
+		if derr == nil {
+			derr = errDirectNoVerify
+		}
+		// The device did not answer verifying bytes: the tail-origin hold
+		// stands, exactly as a failed buffered read does below — be the
+		// error its own or the checksum's word over zeros.
+		c.unread.Mark(ref)
+		return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d: %v",
+			core.ErrUnreadable, at.Segment, at.Offset, derr)
+	}
+	_, _ = readretry.Do(ctx, c.clock, attempts, func() error {
+		var rerr error
+		payload, h, mtime, verdict, rerr = c.readRecord(ctx, st, id, at, pieces, bp)
+		lastErr, complete = rerr, true
+		return rerr
+	})
+	if lastErr == nil && complete {
+		// A read ending in nil has said everything — bytes or none — and the
+		// record is cleared whatever the verdict over them is.
+		c.unread.Clear(ref)
+		return payload, h, mtime, verdict, nil
+	}
+	if isCtxErr(ctx.Err()) {
+		// The context's error is returned bare, the bound's own answer: a
+		// record whose read failed before the cancellation still failed, so
+		// it is held as unread, and nothing was marked of a read that never
+		// ran.
+		if complete && !segmentGone(lastErr) {
+			c.unread.Mark(ref)
+		}
+		return nil, format.RecordHeader{}, 0, 0, ctx.Err()
+	}
+	if lastErr != nil && segmentGone(lastErr) {
+		return nil, format.RecordHeader{}, 0, 0, lastErr
+	}
+	if complete {
+		c.unread.Mark(ref)
+		return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d: %w",
+			core.ErrUnreadable, at.Segment, at.Offset, lastErr)
+	}
+	// No attempt ran: the bound itself refused the whole read.
+	return nil, format.RecordHeader{}, 0, 0, core.ErrUnreadable
+}
+
+// isCtxErr reports whether err is a cancellation or a deadline.
+func isCtxErr(err error) bool {
+	return err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+}
+
+// errDirectNoVerify is the direct probe's verdict over bytes that read
+// but do not verify: not the device's error, but the answer the checksum
+// gave, so the refusal names a judgement rather than a fault.
+var errDirectNoVerify = errors.New("the device's bytes do not verify")
 
 // coveredBody is the body a write record holding every piece of pieces needs
 // at least: its modification time and its payload up to the end of the last

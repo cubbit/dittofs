@@ -21,6 +21,7 @@ type refKey struct {
 // why it was revoked.
 type revokedRef struct {
 	client    entity.ClientID
+	principal entity.Principal // as holder's
 	typ       StateType
 	cause     RevokeReason
 	sessioned bool // as holder's
@@ -28,10 +29,11 @@ type revokedRef struct {
 
 // holder is what a state reference resolves to.
 type holder struct {
-	typ    StateType
-	file   entity.FileID
-	client entity.ClientID
-	seq    uint32 // the state's current sequence; the first is 1
+	typ       StateType
+	file      entity.FileID
+	client    entity.ClientID
+	principal entity.Principal // the principal its open was granted to, a lock state's open's; zero for state no principal holds
+	seq       uint32           // the state's current sequence; the first is 1
 
 	sessioned bool // the call that created it had a session: a call with none presenting it is refused
 }
@@ -39,20 +41,29 @@ type holder struct {
 // mine is whether who may present state of client c, marked sessioned when
 // created on a session: a call with no session presenting such state is
 // ErrNotYoursSessioned whatever its client or principal, as the mark alone
-// decides it; another client's state is ErrNotYours.
+// decides it; another client's state is ErrNotYours. A call marked to be
+// judged by the holder, naming no client, is judged as c.
+//
+// decision: any call with no session that sets ByHolder and names no client
+// is judged by the holder, whatever its protocol. Only an NFSv4.0 row sets
+// it, for an operation that names only a stateid: NFSv3 presents only
+// anonymous references and NLM names its host. A sessionless protocol that
+// names no client and sets the mark would be judged by the holder too, its
+// opener's principal then being the whole check; refuse the mark from it if
+// one is ever served.
 func mine(who Caller, c entity.ClientID, sessioned bool) error {
 	switch {
 	case sessioned && !who.Sessioned:
 		return ErrNotYoursSessioned
-	case c != who.Client:
+	case c != who.as(c).Client:
 		return ErrNotYours
 	}
 	return nil
 }
 
 // mintUnder issues a reference to a new piece of state of e's file, held by
-// client c and marked sessioned when created on a session, under that file's
-// step. Its token is 64 bits read from Deps.Rand,
+// client c for principal p, zero for state no principal holds, and marked
+// sessioned when created on a session, under that file's step. Its token is 64 bits read from Deps.Rand,
 // outside idx; a failed read mints nothing. under, if set, runs with idx held
 // once the token is free and before the reference is added: an error from it
 // adds nothing. A minted reference carries the low bits of its shard's grace
@@ -61,7 +72,7 @@ func mine(who Caller, c entity.ClientID, sessioned bool) error {
 // ponytail: one mutex guards the reference index for every file, so mints and
 // resolves on different files serialise on it. Split it by shard like files
 // when step-wait time on unrelated files shows contention on idx.
-func (t *Table) mintUnder(e *entry, c entity.ClientID, sessioned bool, s ShardID, typ StateType, under func(StateRef) error) (StateRef, error) {
+func (t *Table) mintUnder(e *entry, c entity.ClientID, p entity.Principal, sessioned bool, s ShardID, typ StateType, under func(StateRef) error) (StateRef, error) {
 	var b [8]byte
 	for {
 		if _, err := io.ReadFull(t.d.Rand, b[:]); err != nil {
@@ -91,7 +102,7 @@ func (t *Table) mintUnder(e *entry, c entity.ClientID, sessioned bool, s ShardID
 				return StateRef{}, err
 			}
 		}
-		t.refs[k] = holder{typ: typ, file: e.file, client: c, seq: 1, sessioned: sessioned}
+		t.refs[k] = holder{typ: typ, file: e.file, client: c, principal: p, seq: 1, sessioned: sessioned}
 		t.idx.Unlock()
 		e.states++
 		return ref, nil
@@ -146,7 +157,10 @@ func (t *Table) release(e *entry, ref StateRef) {
 // resolve finds the state ref names, for who. A non-zero f is the file the
 // request's handle names, and must be the state's. Every call names its
 // client and only that client's state, and a call with no session no state
-// created on one (mine).
+// created on one (mine). A call judged by the holder names its client only
+// through the state, so the principal the state was granted to is checked
+// here too, a revoked reference's as its entry keeps it: ErrNotYours for any
+// other principal.
 func (t *Table) resolve(who Caller, f entity.FileID, ref StateRef) (holder, error) {
 	t.idx.Lock()
 	defer t.idx.Unlock()
@@ -177,6 +191,9 @@ func (t *Table) resolveLocked(who Caller, f entity.FileID, ref StateRef) (holder
 		if err := mine(who, r.client, r.sessioned); err != nil {
 			return holder{}, err
 		}
+		if who.byHolder() && !t.mayAct(r.client, r.principal, who) {
+			return holder{}, ErrNotYours
+		}
 		return holder{}, &RevokedError{r.cause}
 	}
 	if !ok {
@@ -187,6 +204,9 @@ func (t *Table) resolveLocked(who Caller, f entity.FileID, ref StateRef) (holder
 	}
 	if err := mine(who, h.client, h.sessioned); err != nil {
 		return holder{}, err
+	}
+	if who.byHolder() && !t.mayAct(h.client, h.principal, who) {
+		return holder{}, ErrNotYours
 	}
 	if err := seqErr(h.seq, ref.Seq); err != nil {
 		return holder{}, err

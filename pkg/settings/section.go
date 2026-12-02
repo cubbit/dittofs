@@ -560,3 +560,19 @@ func (t Table) SecretKind(key string) (entity.SecretKind, bool) {
 
 	return kind, named
 }
+
+// RequiredAt is every key a section with one value across kind requires, in
+// the table's order: the keys a record created at that scope states, each a
+// section's own, so a create that sends no key of one such section is still
+// judged by it (RFC 13 §4.2).
+func (t Table) RequiredAt(kind entity.ScopeKind) []string {
+	var out []string
+
+	for i := range t {
+		if t[i].scope.form == formAt && t[i].scope.wide == kind {
+			out = append(out, t[i].required...)
+		}
+	}
+
+	return out
+}

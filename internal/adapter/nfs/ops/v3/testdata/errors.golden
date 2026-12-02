@@ -6,8 +6,8 @@
 vfs: no such entry -> NFS3ERR_NOENT -> vfs: no such entry
 vfs: entry exists -> NFS3ERR_EXIST -> vfs: entry exists
 vfs: directory not empty -> NFS3ERR_NOTEMPTY -> vfs: directory not empty
-vfs: not a directory -> NFS3ERR_NOTDIR -> vfs: not a directory
-vfs: is a directory -> NFS3ERR_ISDIR -> vfs: is a directory
+vfs: not a directory -> NFS3ERR_NOTDIR
+vfs: is a directory -> NFS3ERR_ISDIR
 vfs: access denied -> NFS3ERR_ACCES
 vfs: not permitted whatever the caller's access -> NFS3ERR_PERM -> vfs: not permitted whatever the caller's access
 vfs: handle names nothing -> NFS3ERR_STALE -> vfs: handle names nothing
@@ -88,6 +88,11 @@ vfs: call spans what cannot be spanned: namespace -> NFS3ERR_SERVERFAULT
 vfs: call spans what cannot be spanned: share -> NFS3ERR_XDEV
 vfs: call spans what cannot be spanned: project -> NFS3ERR_XDEV
 vfs: call spans what cannot be spanned: other shard -> NFS3ERR_SERVERFAULT
+vfs: not a directory: the symbolic link the call acts on -> NFS3ERR_NOTDIR
+vfs: not a directory: the file the call acts on -> NFS3ERR_NOTDIR
+vfs: arguments cannot be honoured as given: the symbolic link the call acts on -> NFS3ERR_INVAL
+vfs: arguments cannot be honoured as given: the file the call acts on -> NFS3ERR_INVAL
+vfs: is a directory: the file the call acts on -> NFS3ERR_ISDIR
 core: operation not supported -> PROC_UNAVAIL -> core: operation not supported
 core: version not served -> NFS3ERR_SERVERFAULT
 core: not negotiated -> NFS3ERR_SERVERFAULT
@@ -96,7 +101,7 @@ core: no tree -> NFS3ERR_SERVERFAULT
 core: no current filehandle -> NFS3ERR_SERVERFAULT
 core: compound past its cap -> NFS3ERR_SERVERFAULT
 core: reply past a quarter of the reply pool -> NFS3ERR_IO
-core: credential expired -> NFS3ERR_SERVERFAULT
+core: credential expired -> AUTH_ERROR RPCSEC_GSS_CTXPROBLEM -> core: credential expired
 core: not the last member of a chain -> NFS3ERR_SERVERFAULT
 core: too many pending requests -> NFS3ERR_SERVERFAULT
 core: cannot decode -> GARBAGE_ARGS -> core: cannot decode

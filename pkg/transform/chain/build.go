@@ -95,6 +95,12 @@ func (r *registry) assemble(ctx context.Context, cfg []transform.Config, m keys.
 			return nil, deps.Require[i], fmt.Errorf("chain: required transform %q is a compressor, which declines chunks it cannot shrink, "+
 				"so every body it declined would read as malformed", deps.Require[i])
 		}
+		// A body carries only configured transforms, so requiring another
+		// would refuse every body the chain writes.
+		if !slices.Contains(ids, id) {
+			return nil, deps.Require[i], fmt.Errorf("chain: required transform %q is not configured, "+
+				"so every body the chain writes would read as malformed", deps.Require[i])
+		}
 	}
 	for i, c := range cfg {
 		if slices.Contains(ids[:i], ids[i]) {

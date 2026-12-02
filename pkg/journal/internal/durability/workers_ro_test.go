@@ -95,7 +95,7 @@ func runWorkers(t *testing.T, enter bool, mutate func(*workerChecks)) (delta, ma
 	// The idle sealer's threshold is below the record the stream holds, and
 	// the record is synced, so nothing is unsynced when the journal turns
 	// read-only.
-	idle := segment.NewIdleSealer(streams, clock, 8, checks.idle, nil)
+	idle := segment.NewIdleSealer(streams, clock, 8, checks.idle, nil, nil)
 	t.Cleanup(idle.Stop)
 	idle.Start()
 	s := streams.Stream(0)

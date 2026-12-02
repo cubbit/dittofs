@@ -252,7 +252,7 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
   	// rows fn returns and the sequence it returns. It deletes nothing. fn may run more than
   	// once and must have no other effect.
   	Update(ctx context.Context, ns entity.NamespaceID, fn func(seq uint64, rows []Row) (uint64, []Row, error)) error
-  	RaiseWrapCount(ctx context.Context, masterKeyID []byte, n, limit uint64) (bool, error)
+  	RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error)
   	// Namespaces returns every namespace whose namespace record names store.
   	Namespaces(ctx context.Context, store [16]byte) ([]entity.NamespaceID, error)
   }
@@ -308,13 +308,18 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
 
   1. `GetControl` the object, decode it and verify its MAC under the namespace's current export
      key, and take its sequence `f`: 0 when `ErrNotFound`, and 0 too, logged at `Error` naming the
-     namespace, when it does not decode or its MAC does not verify, so a version this writer cannot
-     authenticate is taken as lagging and step 2's repair puts over it, and no planted sequence is
-     ever adopted.
-  2. In `Update`, read the recorded sequence `r`. If `f > r`, a claim's commit was lost after its
-     put landed, the one way the bucket gets ahead in v1.1: take `f` as `r`. If `f < r`, a put
+     namespace, or at `Warn` when it names another export-key row the namespace holds, when it
+     does not decode or its MAC does not verify, so a version this writer cannot authenticate is
+     taken as lagging and step 2's repair puts over it, and no planted sequence is ever adopted.
+  2. In `Update`, read the recorded sequence `r`. If `r < f <= r + 16`, a claim's commit was lost
+     after its put landed, the one way the bucket gets ahead in v1.1: take `f` as `r`. Further
+     ahead, refuse, logged at `Error`, naming the namespace and putting nothing; a change that
+     installs an export key of a higher generation puts its object at sequence 1, its generation's
+     first (Appendix B.1), whatever the bucket holds under the old key, and records 1 in the lock
+     at its commit. If `f < r`, a put
      landed late or a writer died after its claim: run a pass with an empty change first, which
-     puts the whole object of the committed records at `r + 1` (R10), then start again.
+     puts the whole object of the committed records at `r + 1` (R10), then go on in the same
+     pass with `f = r + 1`, so the change claims `r + 2`: starting again, without reading again.
   3. Compute the change against the rows `Update` saw, drawing and wrapping any new key once,
      with one raise of the wrap count for the wraps it makes; a restart reuses those wraps for the
      records it still writes, so a restart never wraps or counts twice. Record `r + 1`, the claim,
@@ -326,11 +331,18 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
      here, once. Nothing else is written here, so no
      record becomes current before the put (R8).
   4. `PutControl` the object, retrying with backoff on `Deps.After`, doubling from 1 s to the
-     check period, until it succeeds or the context ends (R9). Before each retry, re-read the
+     check period, until it succeeds, the context ends or the provider's retry cap is spent,
+     which ends the write logged at `Error` and frees the namespace's mutex (R9); an error RFC 4
+     §4.8 does not retry, `ErrInvalid`, `ErrMalformed` or a local failure, ends the write at once,
+     and `ErrDenied` is retried. Before each retry, re-read the
      recorded sequence: once another writer has moved it past `r + 1`, drop this put and start
      again from 1, so a stale put never retries over a newer one.
-  5. `GetControl` again and require `r + 1` under a MAC that verifies (R11); anything else starts
-     again from 1.
+  5. `GetControl` again and require the bytes this writer put (R11): a claim whose commit was
+     lost lets a second writer claim and put the same sequence, so the sequence alone does not
+     show this writer's put landed. Anything else re-reads the recorded sequence: moved past
+     `r + 1`, start again from 1 at once; still `r + 1`, wait as step 4 does, then start again,
+     `ErrNotFound` included; an error RFC 4 §4.8 does not retry, `ErrInvalid`, `ErrMalformed` or a
+     local failure, ends the write at once.
   6. In `Update`, require the recorded sequence to still be `r + 1` and write the change; another
      writer having moved it starts again from 1, recomputing the change against what is then
      current.
@@ -644,7 +656,8 @@ docs/internals/rfcs/rfc-5-transforms.md  T8.3  §8.3's suites line names FuzzKey
     `CreateKeys` here, T8.5, T8.6 and T8.7.
   - `CreateKeys` (E6's T6.8) writes its records through the writer, so a namespace's keys are
     served only once its first `keys` object is in the bucket at sequence 1.
-  - `export_test.go`: a per-provider pause after a writer's put and before its read-back.
+  - `export_test.go`: a per-provider pause after a writer's put and before its read-back, and one
+    before its commit.
 - **Acceptance criteria:**
   - A created namespace's object, read from the memory store, holds its records, its chunk-ID key
     in the clear when it does not encrypt, and a MAC that verifies under its export key.
@@ -661,9 +674,17 @@ docs/internals/rfcs/rfc-5-transforms.md  T8.3  §8.3's suites line names FuzzKey
     skips the repair, R10).
   - Two writers of one namespace on two providers over one `Records` and one store, the first
     paused after its put while the second runs to the end, then released: the first's read-back
-    finds the second's sequence and starts again, both changes end in the last version, and no
-    sequence was put twice (catches a missing second read-back, or a writer that drops another's
-    record, R1, R2, R11).
+    finds the second's object and starts again, both changes end in the last version, and no
+    sequence was put twice (catches a writer that drops another's record, R1, R2).
+  - A writer paused before its commit while another claims and puts the committed records: it
+    starts again above that sequence, and its change is in the last version (catches a writer that
+    commits a claim another writer moved, R2).
+  - The writer's own put overwritten by an older version before its read-back: the change is not
+    served while the bucket holds the older version, and the writer waits, repairs and puts the
+    change again before it commits (catches a writer that commits without a read-back, R11).
+  - A second writer holding the same claim puts another object at that sequence before the
+    read-back: the change is not served until the bucket holds the writer's own bytes (catches a
+    read-back that compares the sequence alone, R11).
   - The claim's commit lost after its put landed, by `kvtest.FaultKV` failing the claim's `Update`
     beneath `kvstore` over `badgerkv` after the test has put the object at the next sequence
     itself: the next writer takes the bucket's sequence and writes above it (catches a namespace

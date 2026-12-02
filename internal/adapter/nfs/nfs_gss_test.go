@@ -3,6 +3,7 @@ package nfs
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -178,6 +179,7 @@ func newGSSFixture(t *testing.T, conn int64) *gssFixture {
 type gssServer struct {
 	rows *gssRows
 	b    *resources.Budgets
+	m    *metrics.Registry
 	addr netip.AddrPort
 }
 
@@ -187,12 +189,22 @@ type gssServer struct {
 // left, so the budget comes back to zero.
 func (f *gssFixture) serve(t *testing.T, opts ...protocol.Option) *gssServer {
 	t.Helper()
+	return f.serveTables(t, true, opts...)
+}
+
+// serveTables is serve, the NFSv3 and MOUNT tables the test rows where rows
+// is true, else every program's own.
+func (f *gssFixture) serveTables(t *testing.T, rows bool, opts ...protocol.Option) *gssServer {
+	t.Helper()
 	b := f.b
 	d := adapter.Deps{VFS: f.faults, Budgets: b, Metrics: metrics.New("test", "test")}
-	rows := &gssRows{svc: f.faults, root: f.svc.Store.Root}
 	ts := tables(d, handlers(d))
-	ts.V3 = rows.table(ts.V3)
-	ts.Mount = rows.mount(ts.Mount)
+	s := &gssServer{b: b, m: d.Metrics}
+	if rows {
+		s.rows = &gssRows{svc: f.faults, root: f.svc.Store.Root}
+		ts.V3 = s.rows.table(ts.V3)
+		ts.Mount = s.rows.mount(ts.Mount)
+	}
 	srv, err := core.NewServer(d, nfsSettings(allVersions), core.Listener{
 		Services: []string{"nfs", "mount", "nlm", "nsm"}, Network: "tcp",
 		Protocol: protocol.New(ts, b, nil, f.clock, append([]protocol.Option{protocol.SignIn(f.faults)}, opts...)...),
@@ -201,7 +213,7 @@ func (f *gssFixture) serve(t *testing.T, opts ...protocol.Option) *gssServer {
 		t.Fatal(err)
 	}
 	start(t, srv)
-	s := &gssServer{rows: rows, b: b, addr: srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]}
+	s.addr = srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]
 	t.Cleanup(func() { f.sweep(t, s) })
 	return s
 }
@@ -1103,4 +1115,153 @@ func TestTheReplayCacheKeysAGSSCallByItsContext(t *testing.T) {
 		t.Errorf("the retransmission on a new connection reached the service with %v, want the one Create", ops)
 	}
 	s.rows.take()
+}
+
+// mntSys is MNT over AUTH_SYS of the share at knfsdExport on c: the root's
+// handle it answers.
+func mntSys(t *testing.T, c *nfsclient.Client) []byte {
+	t.Helper()
+	rep, err := c.Do(within(t), nfsclient.Call{
+		Prog: progMount, Vers: 3, Proc: 1, Cred: nfsclient.AuthSys(100, 100),
+		Args: goldenArgs(t, "knfsd-nfs3-nfs3-mount-mnt-call"),
+	})
+	served(t, "MNT over AUTH_SYS", rep, err)
+	var mnt mnt3Reply
+	decodeAll(t, &mnt, rep.Body)
+	if mnt.Status != 0 || len(mnt.OK.Handle) == 0 {
+		t.Fatalf("MNT over AUTH_SYS answered status %d, handle %x; want 0 and the root's handle", mnt.Status, mnt.OK.Handle)
+	}
+	return mnt.OK.Handle
+}
+
+// nfsOK fails t unless rep is an accepted reply whose nfsstat3 is NFS3_OK.
+func nfsOK(t *testing.T, what string, rep nfsclient.Reply, err error) {
+	t.Helper()
+	served(t, what, rep, err)
+	if len(rep.Body) < 4 || binary.BigEndian.Uint32(rep.Body) != 0 {
+		t.Fatalf("%s answered %x, want NFS3_OK", what, rep.Body)
+	}
+}
+
+// unmapped fails t unless s's adapter counted no error that no row maps.
+func unmapped(t *testing.T, s *gssServer) {
+	t.Helper()
+	if got := recorded(t, s.m, "adapter_unmapped_errors_total", "nfs3"); got != 0 {
+		t.Errorf("%v unmapped errors under nfs3, want none", got)
+	}
+}
+
+// On a share whose MinProof is Ticket, the handle MNT answers over AUTH_SYS
+// serves a GETATTR at krb5, its admin principal holding the test realm's
+// name, and the same GETATTR over AUTH_SYS is AUTH_TOOWEAK (RFC 21 sections
+// 6.3 and 13). Catches a handle that refuses Kerberos, and one that skips
+// the share's minimum.
+func TestAKrb5GETATTRServesTheHandleAnAuthSysMNTReturned(t *testing.T) {
+	f := newGSSFixture(t, 1<<20)
+	exportAs(t, f.svc, "ticket", "none")
+	s := f.serveTables(t, false)
+	c := client(t, s.addr)
+	fh := mntSys(t, c)
+	g := f.setUp(t, c, "admin")
+
+	get := nfsclient.Call{Prog: progNFS, Vers: 3, Proc: procGetattr, Args: opaque(fh)}
+	rep, err := c.DoGSS(within(t), g, nfsclient.GSSSvcNone, get)
+	nfsOK(t, "a GETATTR at krb5 on MNT's handle", rep, err)
+
+	get.Cred = nfsclient.AuthSys(100, 100)
+	rep, err = c.Do(within(t), get)
+	deniedGSS(t, "a GETATTR over AUTH_SYS on MNT's handle", rep, err, authTooWeak)
+	unmapped(t, s)
+	f.destroy(t, c, g)
+}
+
+// On a share whose MinProtection is Integrity, a GETATTR at krb5 on the
+// share's handle is AUTH_TOOWEAK over NFSv3, and the same at krb5i is
+// served (RFC 21 sections 10 and 11.5). Catches a protection mapped one
+// level up, and a krb5i call refused with it.
+func TestKrb5BelowIntegrityIsTooWeakOverNFSv3(t *testing.T) {
+	f := newGSSFixture(t, 1<<20)
+	exportAs(t, f.svc, "ticket", "integrity")
+	s := f.serveTables(t, false)
+	c := client(t, s.addr)
+	fh := mntSys(t, c)
+	g := f.setUp(t, c, "admin")
+
+	get := nfsclient.Call{Prog: progNFS, Vers: 3, Proc: procGetattr, Args: opaque(fh)}
+	rep, err := c.DoGSS(within(t), g, nfsclient.GSSSvcNone, get)
+	deniedGSS(t, "a GETATTR at krb5 below Integrity", rep, err, authTooWeak)
+	rep, err = c.DoGSS(within(t), g, nfsclient.GSSSvcIntegrity, get)
+	nfsOK(t, "a GETATTR at krb5i", rep, err)
+	unmapped(t, s)
+	f.destroy(t, c, g)
+}
+
+// On a share requiring Ticket, AUTH_SYS and krb5 calls interleave on one
+// connection: NULL, MNT and EXPORT over AUTH_SYS are served, each AUTH_SYS
+// GETATTR and CREATE between krb5 calls is AUTH_TOOWEAK, and each krb5
+// GETATTR and CREATE is served (RFC 21 section 6.3). Catches a flavour
+// judged per connection rather than per call, an AUTH_SYS call let through
+// after a krb5 one, and a krb5 call refused after an AUTH_SYS one.
+func TestAuthSysAndKrb5InterleaveOnATicketShare(t *testing.T) {
+	f := newGSSFixture(t, 1<<20)
+	exportAs(t, f.svc, "ticket", "none")
+	s := f.serveTables(t, false)
+	c := client(t, s.addr)
+	sys := nfsclient.AuthSys(100, 100)
+
+	rep, err := c.Do(within(t), nfsclient.Call{Prog: progNFS, Vers: 3, Proc: 0, Cred: sys})
+	served(t, "NULL over AUTH_SYS", rep, err)
+	fh := mntSys(t, c)
+	rep, err = c.Do(within(t), nfsclient.Call{Prog: progMount, Vers: 3, Proc: 5, Cred: sys})
+	served(t, "EXPORT over AUTH_SYS", rep, err)
+	g := f.setUp(t, c, "admin")
+
+	get := nfsclient.Call{Prog: progNFS, Vers: 3, Proc: procGetattr, Args: opaque(fh)}
+	mk := nfsclient.Call{Prog: progNFS, Vers: 3, Proc: procCreate, Args: withHandle(goldenArgs(t, "knfsd-nfs3-nfs3-create-call"), fh)}
+	sysGet, sysMk := get, mk
+	sysGet.Cred, sysMk.Cred = sys, sys
+	for i, step := range []struct {
+		what string
+		krb5 bool
+		call nfsclient.Call
+	}{
+		{"GETATTR at krb5", true, get},
+		{"GETATTR over AUTH_SYS", false, sysGet},
+		{"CREATE over AUTH_SYS", false, sysMk},
+		{"CREATE at krb5", true, mk},
+		{"GETATTR over AUTH_SYS", false, sysGet},
+		{"GETATTR at krb5", true, get},
+	} {
+		what := fmt.Sprintf("call %d, a %s", i, step.what)
+		if step.krb5 {
+			rep, err = c.DoGSS(within(t), g, nfsclient.GSSSvcNone, step.call)
+			nfsOK(t, what, rep, err)
+			continue
+		}
+		rep, err = c.Do(within(t), step.call)
+		deniedGSS(t, what, rep, err, authTooWeak)
+	}
+	rep, err = c.Do(within(t), nfsclient.Call{Prog: progMount, Vers: 3, Proc: 5, Cred: sys})
+	served(t, "EXPORT over AUTH_SYS after the krb5 calls", rep, err)
+	unmapped(t, s)
+	f.destroy(t, c, g)
+}
+
+// A ticket that ends after the call's header verified, the context table's
+// clock still before its end and core's past it, rejects a GETATTR
+// RPCSEC_GSS_CTXPROBLEM, which a row maps, so no error goes unmapped (RFC 21
+// sections 10 and 11.5). Catches the expired credential answered the fault.
+func TestATicketEndedAfterUnwrapIsCtxProblem(t *testing.T) {
+	f := newGSSFixture(t, 1<<20)
+	s := f.serveTables(t, false)
+	c := client(t, s.addr)
+	end := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	f.clock.set(end.Add(-time.Hour))
+	init, tok := f.initiator(t, memory.Ticket{Client: "admin", End: end})
+	g := f.establish(t, c, init, tok)
+
+	rep, err := c.DoGSS(within(t), g, nfsclient.GSSSvcNone,
+		nfsclient.Call{Prog: progNFS, Vers: 3, Proc: procGetattr, Args: opaque(f.svc.Store.Root)})
+	deniedGSS(t, "a GETATTR on a ticket core finds ended", rep, err, authCtxProblem)
+	unmapped(t, s)
 }

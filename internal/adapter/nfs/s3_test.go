@@ -235,7 +235,7 @@ func TestS3MountsWritesAndReadsOverLoopback(t *testing.T) {
 	}
 }
 
-// R36's chain: two NFSv3 clients write one file in parallel, 10^4 writes
+// The wcc_data chain: two NFSv3 clients write one file in parallel, 10^4 writes
 // each, and every reply carries before, which equals the after of the write
 // the file took before it: the befores and afters form one chain in the
 // file's write order, each after matched once (RFC 21 sections 9.2 and 13).

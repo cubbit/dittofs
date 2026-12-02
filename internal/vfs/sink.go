@@ -2,6 +2,7 @@ package vfs
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -70,17 +71,24 @@ const grantRetry = 10 * time.Second
 
 // grantResendFor is how long after its first send an unanswered lock grant
 // to a client other than an NLM host is sent again: one lease period. Past it
-// the grant stays offered, unsent, until the client answers it or ends. An
-// NLM host's grant is resent until it answers or its record ends, never given
-// up for a silence.
+// the grant stays offered, unsent, until the client answers it or ends.
 //
 // ponytail: one goroutine per unanswered grant, resending each grantRetry:
 // an SMB client's for up to grantResendFor, or until it ends or its record is
 // released, after which an SMB client that signs in again is not told of its
-// grant; an NLM host's for as long as its record lives. Resend at the
-// client's next Connect, and bound the NLM goroutines, if hosts that stay
-// down are seen missing their grants or holding goroutines.
+// grant; an NLM host's for up to nlmGrantFor. Resend at the client's next
+// Connect if hosts that stay down are seen missing their grants.
 const grantResendFor = 90 * time.Second
+
+// nlmGrantFor is how long after its first send an NLM host's unanswered
+// grant is sent again. Past it the grant is withdrawn: the host's waiting
+// entry is ended ungranted, which sends it nothing, and the grant is handed
+// back to open state as refused, releasing the lock to the next waiter.
+//
+// ponytail: fifteen minutes, past the ten a grant is held unanswered with its
+// lock kept, so a host silent that long loses a grant whose acknowledgement
+// alone may have been lost. Raise it if hosts are seen answering grants later.
+const nlmGrantFor = 15 * time.Minute
 
 // ClientEnded tells the client its state ended, then drops its path and
 // its watches.
@@ -99,13 +107,14 @@ func (fs *Filesystem) ClientEnded(c entity.ClientID, shards []openstate.ShardID,
 // LockWaitOver tells the waiting owner's client, and hands its answer to a
 // grant back to open state, under the file's admission lock. A grant the
 // client gives no answer to is sent again each grantRetry, through the
-// client's Callbacks as they are then, until the client ends or is released,
-// or, but for an NLM host, grantResendFor has passed; the lock stays granted,
-// the grant offered, until it answers or ends.
+// client's Callbacks as they are then, until the client ends or its record is
+// gone, or grantResendFor has passed, the lock staying granted, the grant
+// offered, until it answers or ends; an NLM host's until nlmGrantFor has
+// passed, when its grant is withdrawn as refused.
 func (fs *Filesystem) LockWaitOver(w openstate.LockWaiter, granted bool) {
 	c := w.Owner.Client
 	fs.deliver(fs.latest("LockWaitOver", c), func(ctx context.Context, cb vfs.Callbacks) {
-		until := fs.clock.Elapsed() + grantResendFor
+		start := fs.clock.Elapsed()
 		refused, err := cb.LockWaitOver(ctx, w, granted)
 		for granted && err != nil {
 			fs.callbackErrors.WithLabelValues("LockWaitOver").Inc()
@@ -114,13 +123,19 @@ func (fs *Filesystem) LockWaitOver(w openstate.LockWaiter, granted bool) {
 				return
 			case <-fs.clock.After(fs.retry):
 			}
-			if fs.clock.Elapsed() > until && !fs.reg.isNLM(c) {
+			nlm, since := fs.reg.isNLM(c), fs.clock.Elapsed()-start
+			if since > grantResendFor && !nlm || fs.ended(c) {
 				return
 			}
 			if cb = fs.counted("LockWaitOver", fs.reg.latest(c)); cb == nil {
 				return
 			}
-			refused, err = grantAgain(fs.stop, cb, w)
+			if nlm && since > nlmGrantFor {
+				_, _ = waitOver(fs.stop, cb, w, false) // the host's waiting entry goes; nothing is sent
+				refused, err = true, nil
+				break
+			}
+			refused, err = waitOver(fs.stop, cb, w, true)
 		}
 		if err != nil {
 			fs.callbackErrors.WithLabelValues("LockWaitOver").Inc()
@@ -133,11 +148,18 @@ func (fs *Filesystem) LockWaitOver(w openstate.LockWaiter, granted bool) {
 	})
 }
 
-// grantAgain sends w's grant once more, bounded as every callback is.
-func grantAgain(stop context.Context, cb vfs.Callbacks, w openstate.LockWaiter) (bool, error) {
+// ended reports whether client c's record is gone, so nothing is sent to it
+// again: its state went with it.
+func (fs *Filesystem) ended(c entity.ClientID) bool {
+	_, err := fs.clients.Record(fs.stop, c)
+	return errors.Is(err, openstate.ErrStaleClient)
+}
+
+// waitOver sends w's wait's end once more, bounded as every callback is.
+func waitOver(stop context.Context, cb vfs.Callbacks, w openstate.LockWaiter, granted bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(stop, callbackDeadline)
 	defer cancel()
-	return cb.LockWaitOver(ctx, w, true)
+	return cb.LockWaitOver(ctx, w, granted)
 }
 
 // RecallGrant sends the recall through the client's Callbacks, to the

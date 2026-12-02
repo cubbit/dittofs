@@ -49,8 +49,8 @@ DittoFS separates the two. A single server process:
 - Keeps file content in an on-disk **journal** on the node's own devices.
 - Runs **entirely in userspace**: no FUSE, no kernel modules, no special privileges.
 
-> **This version is a rebuild (v2), in progress.** It serves no NFS or SMB yet, cannot
-> create a share yet, and has no remote (S3) store wired yet. The protocol rows in
+> **This version is a rebuild (v2), in progress.** It serves no NFS or SMB yet, so a
+> share cannot be mounted, and has no remote (S3) store wired yet. The protocol rows in
 > [Features](#features) describe the released server. The [Quick Start](#quick-start)
 > shows what runs today.
 
@@ -183,17 +183,23 @@ loopback IP address.
 
 ### Where it stops today
 
-You cannot create a share yet. A share lives in a namespace on a remote store, and the
-node does not accept settings for remote stores, namespaces or the NFS and SMB
-adapters yet:
+You cannot mount a share yet. A share lives in a namespace on a remote store. The
+node takes the store, the namespace and the share, but it does not read or write the
+bucket yet and it serves no NFS or SMB:
 
 ```console
-$ dfsctl store create --setting remote.endpoint=https://s3.example.com
-Error: dfsctl store create: 400 unknown_key: Bad Request: refused by the settings table: unknown key (field remote.endpoint)
+$ dfsctl store create \
+    --setting remote.endpoint=https://s3.example.com \
+    --setting remote.bucket=dittofs-data \
+    --credential-file s3-credential.json
+ID                                    ENDPOINT                CREDENTIAL                               SETTINGS
+a657a552-ee39-4455-9d20-1455ea309791  https://s3.example.com  cdb0c685-b97d-4f7b-92d7-ddadc408f65b v1  remote.bucket,remote.endpoint
 ```
 
+`s3-credential.json` holds the bucket's access key
+([Configuration](docs/guide/configuration.md#the-credential)).
 [Getting Started](docs/guide/getting-started.md#once-shares-can-be-created) shows how a
-share will be created and mounted once they are.
+share is created, and how it will be mounted once NFS and SMB are served.
 
 ### Default ports
 

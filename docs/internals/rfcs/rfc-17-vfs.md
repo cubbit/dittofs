@@ -1207,8 +1207,11 @@ report is not seen there ([RFC 14 §4.1](rfc-14-open-state.md#4.1%20A%20client%2
 
 `LockWaitOver` returns an error when the client gave no answer by the call's
 deadline. For an NLM grant the service then calls it again, and keeps the lock:
-a grant is never released for a silence, only for a refusal, a cancel, the
-host's restart, an administrator's revoke of its client, or its share's removal
+a grant is released for a refusal, a cancel, the host's restart, an
+administrator's revoke of its client, or its share's removal, and for a silence
+only after fifteen minutes, when the service withdraws it with a call of
+`granted` false and answers it as refused. It stops calling once the client's
+record is gone
 ([RFC 14 §2.10](rfc-14-open-state.md#2.10%20Lock%20waiters)).
 
 A callback **MUST NOT** block the service beyond its context's deadline, and a

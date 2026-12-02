@@ -19,6 +19,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/keyfile"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
@@ -45,9 +46,10 @@ type KeyRecords interface {
 	// nothing. fn may run more than once and must have no other effect; an
 	// error from fn ends the call with that error and writes nothing.
 	Update(ctx context.Context, ns entity.NamespaceID, fn func(seq uint64, rows []Row) (uint64, []Row, error)) error
-	// RaiseWrapCount adds n to masterKeyID's wrap count if the sum stays at
-	// most limit, and reports whether it did.
-	RaiseWrapCount(ctx context.Context, masterKeyID []byte, n, limit uint64) (bool, error)
+	// RaiseWrapCount adds n to masterKeyFP's wrap count if the sum stays at most
+	// limit, and reports whether it did. It refuses a masterKeyFP that is not
+	// 32 bytes.
+	RaiseWrapCount(ctx context.Context, masterKeyFP []byte, n, limit uint64) (bool, error)
 	// Namespaces returns every namespace whose namespace record names the
 	// remote store, and every namespace holding a key record whose namespace
 	// record is gone, each once.
@@ -58,6 +60,17 @@ type KeyRecords interface {
 	// a namespace that was never created, from a namespace's create whose
 	// transaction failed after its keys were created, is listed the same way.
 	Namespaces(ctx context.Context, store [16]byte) ([]entity.NamespaceID, error)
+}
+
+// ControlStore is what the provider needs of a namespace's remote store: its
+// control objects, of which it reads and writes only the keys object (RFC 4
+// §4.13). An absent object is remote.ErrNotFound. A GetControl after a
+// PutControl returned must read that put or a later one: write reads back its
+// own bytes, and retries, up to Deps.WriteRetries times, on a store serving
+// an older version.
+type ControlStore interface {
+	PutControl(ctx context.Context, role remote.Role, body []byte) error
+	GetControl(ctx context.Context, role remote.Role) (body []byte, v remote.Version, err error)
 }
 
 // Config is a store configuration's provider settings.
@@ -92,6 +105,16 @@ type Deps struct {
 	Logger      *slog.Logger
 	Now         func() time.Time
 	Rand        io.Reader // keys, nonces, IDs and the notice's incarnation, safe for concurrent use; crypto/rand.Reader in production
+	// KeysObjects returns the remote store holding ns's keys object, which
+	// every write of ns's key records puts before it commits.
+	KeysObjects func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
+	// After returns a channel closed once d has passed, the wait between two
+	// tries of a keys object's put; a timer of the real clock when nil.
+	After func(d time.Duration) <-chan struct{}
+	// WriteRetries is how many failed steps of a bucket, a put or a read
+	// the writer retries, one write waits out before it gives up, logged,
+	// and releases the namespace's writer lock; defaultWriteRetries when 0.
+	WriteRetries int
 }
 
 // Provider is the material provider of one store configuration. It is safe
@@ -101,10 +124,15 @@ type Provider struct {
 	rand    io.Reader
 	log     *slog.Logger
 	now     func() time.Time
-	cache   cache
-	calls   atomic.Uint64 // Current and Get calls, failing ones included
-	misses  misses
-	notice  notice
+	after   func(time.Duration) <-chan struct{}
+	// writeRetries is Deps.WriteRetries, or its default.
+	writeRetries int
+	objects      func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
+	writers      writers
+	cache        cache
+	calls        atomic.Uint64 // Current and Get calls, failing ones included
+	misses       misses
+	notice       notice
 
 	// custody holds the master key: kf for a key file, or a key service.
 	custody custody
@@ -116,8 +144,14 @@ type Provider struct {
 	cfg atomic.Pointer[config]
 
 	// beforeCreate, nil but in tests, runs in CreateKeys after its wraps and
-	// before its update.
+	// before its write.
 	beforeCreate func()
+	// afterPut, nil but in tests, runs in a write after its keys object's
+	// put and before the read-back.
+	afterPut func()
+	// beforeCommit, nil but in tests, runs in a write after its read-back
+	// matched and before the change's commit.
+	beforeCommit func()
 }
 
 // config is a Config with the escrow proof its passphrase gives the master
@@ -213,8 +247,8 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 	if err := ValidateConfig(cfg); err != nil {
 		return nil, err
 	}
-	if deps.Records == nil || deps.Rand == nil {
-		return nil, errors.New("provider: Deps needs Records and Rand")
+	if deps.Records == nil || deps.Rand == nil || deps.KeysObjects == nil {
+		return nil, errors.New("provider: Deps needs Records, Rand and KeysObjects")
 	}
 	if cfg.KMIP.Endpoint != "" {
 		c, err := newKeyService(cfg.KMIP, deps.StorageKeys, deps.Now)
@@ -296,7 +330,13 @@ func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
 
 // over is the provider over c and deps.
 func over(c custody, deps Deps) *Provider {
-	p := &Provider{records: deps.Records, rand: deps.Rand, log: deps.Logger, now: deps.Now, custody: c}
+	p := &Provider{records: deps.Records, rand: deps.Rand, log: deps.Logger, now: deps.Now, after: deps.After, writeRetries: deps.WriteRetries, objects: deps.KeysObjects, custody: c}
+	if p.writeRetries <= 0 {
+		p.writeRetries = defaultWriteRetries
+	}
+	if p.after == nil {
+		p.after = realAfter
+	}
 	if p.log == nil {
 		p.log = slog.New(slog.DiscardHandler)
 	}
@@ -308,5 +348,6 @@ func over(c custody, deps Deps) *Provider {
 	p.misses.unknown = make(map[keys.MaterialID]struct{})
 	p.misses.unavailable = make(map[keys.MaterialID]struct{})
 	p.notice.listed = make(map[keys.MaterialID]struct{})
+	p.writers.held = make(map[entity.NamespaceID]chan struct{})
 	return p
 }

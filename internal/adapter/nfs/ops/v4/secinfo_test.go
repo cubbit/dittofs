@@ -100,6 +100,54 @@ func TestSecInfoAnswersWhatTheCallerCanMeet(t *testing.T) {
 	}
 }
 
+// SECINFO_NO_NAME is SecInfo of the current filehandle with an empty name
+// for SECINFO_STYLE4_CURRENT_FH and with ".." for SECINFO_STYLE4_PARENT, each
+// as its hand-written result lays it out: at the pseudo-root the pseudo-root's
+// own flavours, every flavour of the shares below, never NFS4ERR_NOENT; from a
+// share's root the flavours of the pseudo directory it is mounted in, not the
+// share's own, which the current style answers there as knfsd answered a
+// share admitting AUTH_SYS alone. Each success consumes the current
+// filehandle, NeedsFH lowered so core refuses a GETFH after it. A style that
+// is neither is NFS4ERR_INVAL before any call: the current filehandle names
+// nothing, so a call would have answered NFS4ERR_STALE (RFC 8881 sections
+// 18.45 and 2.6.3.1.1.8).
+func TestSecInfoNoNameStyles(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	admin := rn.Mem.Admin()
+	s1, root := rn.Mem.AddShare(t, "s1", "/two/s1")
+	rn.Mem.Admit(t, s1, memory.Policy{Flavors: []string{"sys"}})
+	s2, _ := rn.Mem.AddShare(t, "s2", "/two/s2")
+	rn.Mem.Admit(t, s2, memory.Policy{Flavors: []string{"sys", "kerberos"}})
+	captured := golden(t, "knfsd-nfs4-nfs41-secinfononame-reply")
+	for _, c := range []struct {
+		name  string
+		put   func(c *compound)
+		style uint32
+		want  []byte
+	}{
+		{"the pseudo-root", func(c *compound) { c.want("PUTROOTFH", codePutRootFH, nil, statusOK) },
+			0, golden(t, "rfc-nfs4-secinfo-no-name-current-result")},
+		{"the parent of /two/s1's root", func(c *compound) { c.want("PUTFH", codePutFH, opaque(root), statusOK) },
+			1, golden(t, "rfc-nfs4-secinfo-no-name-parent-result")},
+		{"/two/s1's root", func(c *compound) { c.want("PUTFH", codePutFH, opaque(root), statusOK) },
+			0, captured[len(captured)-16:]},
+	} {
+		in := newCompound(t, rn, admin, 1)
+		c.put(in)
+		if got := in.do(codeSecInfoNoName, words(c.style)); !bytes.Equal(got, c.want) {
+			t.Errorf("SECINFO_NO_NAME of %s answered %x, want %x", c.name, got, c.want)
+		}
+		if in.state().Cur.FH != nil || in.r.Level&core.NeedsFH != 0 {
+			t.Errorf("SECINFO_NO_NAME of %s left the current filehandle %x, Level %#x, want none", c.name, in.state().Cur.FH, in.r.Level)
+		}
+	}
+
+	c := newCompound(t, rn, admin, 1)
+	c.state().Cur.FH = vfs.Handle("names nothing")
+	c.want("SECINFO_NO_NAME of a style that is none", codeSecInfoNoName, words(2), statusInval)
+	c.want("SECINFO_NO_NAME of a filehandle naming nothing", codeSecInfoNoName, words(0), statusStale)
+}
+
 // Every flavour the service answers is a secinfo4 or a named refusal: the
 // five NFS spells in order, NTLM left out, a flavour no constant names and a
 // list past the five refused, never encoded as something else (RFC 21

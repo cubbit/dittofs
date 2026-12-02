@@ -137,6 +137,10 @@ T5.1a's deliverable, not a change of this list.
   accept, reader and writer count them, as the plan's epic 4 section and its coverage row for
   RFC 20 §10 say; `adapter_connections` brings back v1's
   `dittofs_client_connections_active{protocol}`, whose ledger row leaves (§9).
+- The export ledger's `Map` returning `(s Status, reply, notFailure bool)` and
+  `internal/adapter/core/errors.go`'s `ErrDecode` comment, which says the pipeline wraps every
+  header `Decode` error: both predate `CloseAfter` and are changed by the core code under
+  #7088, not by this plan's text.
 - Each protocol's error-table rows, its totality test and the helper that test calls (D5): the
   ledger's row "each protocol's error-table rows and its totality test (RFC 20 §7.3), with the
   helper it calls".
@@ -580,14 +584,23 @@ service error has a row (those plans, D5); the one-call rule (§1.2).
   answers it "the protocol's garbage-args or invalid-parameter answer", and a row nothing
   demands would let any client's garbage be answered as a fault and raise
   `adapter_unmapped_errors_total`, which RFC 20 §10.1 alerts on as a bug. **The pipeline wraps
-  the error of `HeaderCodec.Decode`, of a row's `Decode`, of a compound member's and of a
+  the error of a row's `Decode`, of a compound member's and of a
   step R93 refuses in `ErrDecode`, a new member of `Errors()`, once with `%w`, its cause
   formatted with `%v`; `NewErrorTable` refuses, at build (D3), a table with no row that maps it
   for every operation and version, a row naming neither `Ops` nor `Versions` that replies at
   once with a status other than the fault or success, and one with a row for it, whatever its
   `Ops` or `Versions`, that holds, sends no reply or answers the fault or success, since `Map`
   takes a narrower row first.** A second `%w` would let a row for the cause answer the error
-  (a `decision:` on `core`'s refusals). A header's decode error is mapped with no operation (D6),
+  (a `decision:` on `core`'s refusals). The header's `Decode` error is wrapped the same way,
+  except when a row of `Stages.Errors` that sets `CloseAfter`, answers a status other than the
+  fault or success, and that `Map` matches for it with no operation, at the header's version,
+  names it with `errors.Is`: a typed refusal reaches that row unwrapped (RFC 20 §4.7, its
+  `Decode` contract). A chain member's header error is always wrapped, and so is a nil
+  header's. Only a header
+  shape the protocol names returns one, so a client's garbage still gets the wrap. `decision:` at
+  `serve`, the check that passes it on; overturned if a protocol needs a typed refusal that a
+  client's garbage can also
+  produce. A header's decode error is mapped with no operation (D6),
   which a row naming `Ops` never matches, and a row naming `Versions` misses outside its range,
   so either would still let a client reach the fault status. A table cannot be built without
   the row, so no totality helper is needed for it, and the protocols' totality tests demand
@@ -601,7 +614,8 @@ service error has a row (those plans, D5); the one-call rule (§1.2).
 - **D8, the reader runs a record's first message as far as `Admit`.** `serve` decodes the
   first header, unwraps it, asks `Cancels` and blocks in `Admit` on the reader, so a
   connection at its bound is not read; everything after runs on the request's goroutine, the
-  later members of a chain included, each admitted there. One record is one goroutine: a
+  later members of a chain included, each admitted there (a refusal whose row sets `CloseAfter`
+  keeps its status wait on the reader, D9). One record is one goroutine: a
   chain's members are serialized by the protocol. **The chain keeps the place the member
   before was admitted to until the next member is admitted. The member is first tried under an
   ended context, which tries once and does not wait (RFC 20 §4.7's `Admit`); where that try
@@ -680,7 +694,10 @@ service error has a row (those plans, D5); the one-call rule (§1.2).
   stop the reader before the connection's own cancels. A refusal the reader answers (a
   header or `Unwrap` refused, D8) tries `BufPool.TryGet` and, only when that fails, takes the
   connection's one status wait and waits on a goroutine of its own, so the reader does not
-  wait on the reply pool for it. That goroutine keeps the request's record, and so its receive
+  wait on the reply pool for it, except a refusal whose row sets `CloseAfter` (D7), whose
+  status waits on the reader of a stream connection, within RFC 20 §6.4's bound, which reads no
+  further record meanwhile, so no later record's close, nor a failed read, comes before the
+  status (RFC 20 §4.7's `ErrorRow`, §6.9). The goroutine of any other request keeps the request's record, and so its receive
   charge, until the status goes out, so the receive pool bounds such waits as it bounds
   admitted requests (RFC 24 §6.1, as this pull request amends it). **A connection runs one
   such wait at a time: a second refusal that needs one waits for it on the reader, which reads

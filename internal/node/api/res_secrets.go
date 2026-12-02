@@ -275,18 +275,17 @@ func remoteCredential(d Deps, v []byte, field string) error {
 // capabilityCheck is a remote store's capability check, run on every set of
 // its credential.
 //
-// decision: the check runs on every set, a first one too, because nothing
-// records whether the store held a credential before: a DELETE removes the
-// setting naming it, and the set after it seals a fresh reference at
-// version 1, so the version cannot tell a first credential from a changed
-// one, which RFC 13 §5.2 has the check prove. The check and the namespace
-// claim it proves against are not built, so it refuses every set, failing
-// closed. The ceiling: POST /stores takes no credential, so until the check
-// is built no remote store holds a credential set through the API, and the
-// plan's requirement that a store can be created and given its first
-// credential is not met until then. Withdraw the
-// refusal once both are built, and run the claim part only for a store that
-// held a credential once the store records that.
+// decision: the check runs on every set, because every store holds a
+// credential from its create, and the reference's version alone cannot tell
+// a first credential from a changed one, which RFC 13 §5.2 has the check
+// prove. The
+// check and the namespace claim it proves against are not built, so it
+// refuses every set, failing
+// closed. The ceiling: a store holds only the credential its create
+// sealed, which POST /stores takes unchecked (sealStore's decision), so
+// until the check is built no store's credential is replaced. Withdraw the refusal once both are built,
+// and run the claim part only for a store that held a credential once the
+// store records that.
 func capabilityCheck(context.Context, Deps, []byte) (func(entity.ControlPlaneTx) error, error) {
 	return nil, &componentError{field: storeCredential, detail: "the store's capability check is not built yet", err: secreterr.ErrUnproven}
 }

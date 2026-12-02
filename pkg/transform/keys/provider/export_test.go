@@ -28,3 +28,40 @@ func (p *Provider) reload(ctx context.Context) {
 // pauseBeforeCreate makes p's CreateKeys call fn after its wraps and before
 // its update.
 func (p *Provider) pauseBeforeCreate(fn func()) { p.beforeCreate = fn }
+
+// cachedEntry returns ns's installed set and its entry of kind and id, as a
+// reader takes them before serving.
+func (p *Provider) cachedEntry(ns entity.NamespaceID, kind, id string) (map[slot]*entry, *entry) {
+	p.cache.mu.RLock()
+	defer p.cache.mu.RUnlock()
+	set := p.cache.sets[ns]
+	return set, set[slot{kind, id}]
+}
+
+// cachedKey is the key p's cache holds for kind and id of ns, the cached
+// slice itself, or nil.
+func (p *Provider) cachedKey(ns entity.NamespaceID, kind, id string) []byte {
+	p.cache.mu.RLock()
+	defer p.cache.mu.RUnlock()
+	if e := p.cache.sets[ns][slot{kind, id}]; e != nil {
+		return e.key
+	}
+	return nil
+}
+
+// update commits fn's rows over ns's records as the writer's commit does,
+// leaving the key lock as it is and putting no keys object.
+func (p *Provider) update(ctx context.Context, ns entity.NamespaceID, fn func(rows []Row) ([]Row, error)) error {
+	return p.commit(ctx, ns, func(seq uint64, rows []Row) (uint64, []Row, error) {
+		out, err := fn(rows)
+		return seq, out, err
+	})
+}
+
+// pauseAfterPut makes p's writer call fn after each keys object's put and
+// before its read-back.
+func (p *Provider) pauseAfterPut(fn func()) { p.afterPut = fn }
+
+// pauseBeforeCommit makes fn run in each of p's writes after the read-back
+// matched and before the change's commit.
+func (p *Provider) pauseBeforeCommit(fn func()) { p.beforeCommit = fn }

@@ -184,7 +184,7 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies | T8.2, T8.3, T8.4, T8.8, T8.10 | golden files written by hand from RFC 8881's and RFC 7530's XDR or cut from E2's knfsd NFSv4.1 captures, never from the encoder under test; real TCP over loopback; an adapter restart as a second `nfs.New` over the same `memory.New` |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.10 | RFC 21 §3.1's two `ponytail:` notes, 8 KiB cached replies and 64 slots, at the grant; `decision:` markers for D1, D2, D3, D5, D6, D7, D10, D11 and D12 at their sites, T8.10's at the NFSv4.0 rows answering `ErrNotSupported` at minor version 1 (R62), D8's a `ponytail:`, none for D4, D9 and D13 (each says why); `core/compound.go`'s `ponytail:` on the one ask removed with A1 |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer, so T8.1's not-yet-built methods have no test of their own |
-| rule 11, a symbol is exported only if an interface uses it | T8.1, T8.2, T8.4, T8.5 | exported: `wire.ClientRec` and its codec for `ops/v4` and E11's `ops/nlm`; `protocol.Sessions`, `Session`, `SessionID`, `Pending`, `Channel` and `BackChannel` for `ops/v4`; `v4.Handlers`' new fields for `nfs.go`; `adaptertest.FlowConformance` for each protocol's `Flow`. `core` gains none but through RFC 20 first (Q2, Q3) |
+| rule 11, a symbol is exported only if an interface uses it | T8.1, T8.2, T8.4, T8.5, T8.9 | exported: `wire.ClientRec` and its codec for `ops/v4` and E11's `ops/nlm`; `protocol.Sessions`, `Session`, `SessionID`, `Pending`, `Channel` and `BackChannel` for `ops/v4`; `v4.Handlers`' new fields for `nfs.go`; `adaptertest.FlowConformance` for each protocol's `Flow`; `Sessions.HasLimiter` for T8.9's `ops/v4` handler test, which cannot read the unexported limits map. `core` gains none but through RFC 20 first (Q2, Q3) |
 | rule 12, each subtask creates only what it declares | all | the callbacks value lands with `CREATE_SESSION`'s `Connect`, its first caller, in the same pull request; `nlm.Handlers`' field waits for E11's first NLM row (§9); each operation's row lands with its handler and golden files |
 | rule 13, translate, never decide | all | each handler makes at most one mutating service call, `CREATE_SESSION`'s `AddSession` aside, which a `Connect` for the callbacks of a known client or of a back channel may follow (R30); `CREATE_SESSION`'s sequence check is RFC 21 §3.5's own rule over the record's bytes, which open state never reads; the slot table is the adapter's by RFC 21 Appendix D; confirm, ownership and busy checks are the service's |
 | rule 14, nothing deferred is lost | all | §1.2 names the owner of each part of an obligation this epic leaves out; §9 names the gaps |
@@ -568,7 +568,10 @@ reclaims themselves and stale stateids (E9); the lease owner and `Reach.Sessions
   stands is `NFS4ERR_COMPLETE_ALREADY` with no call (R68), since open state answers a repeat nil
   (`pkg/openstate/recovery.go`). A `Renew` that reports a grace instance the client has not
   completed clears the mark, and a node restart loses it, when a new grace asks for a
-  `RECLAIM_COMPLETE` anyway. Each session accumulates the
+  `RECLAIM_COMPLETE` anyway. That per-client entry, the limiter, with the accepted mark, outlives the client's last session, and
+  `EndClient` drops it, from the lease's expiry or after `DESTROY_CLIENTID`; a `CREATE_SESSION` rolled back
+  (#7083's `Sessions.Abort`) drops it too when no session used it and the undone session was the
+  client's last. Each session accumulates the
   `GraceRef`s its replies showed, for `RECLAIM_COMPLETE`. Prior art: RFC 14 §4.1's renewal interval.
   A `decision:` marker at the limiter: a revoke or a loss reaches the flags at most one interval
   late.
@@ -857,7 +860,8 @@ internal/adapter/nfs/
     func (s *Sessions) Create(cl vfs.ClientID, fore Channel, back *BackChannel) (*Session, error) // grants what the pool can charge (R21, R22); ErrDelay of DelayResources
     func (s *Sessions) Get(id SessionID) (*Session, bool)
     func (s *Sessions) End(id SessionID) (last bool) // releases its charge; last: the node's last of its client
-    func (s *Sessions) EndClient(cl vfs.ClientID)    // every session of the client, for an expiry
+    func (s *Sessions) EndClient(cl vfs.ClientID)    // every session of the client, and its renewal limiter (D10); the expiry's call, and `DESTROY_CLIENTID`'s, which finds no session
+    func (s *Sessions) HasLimiter(cl vfs.ClientID) bool // T8.9: whether the registry holds the client's limiter
     ```
     and the per-client step R31's decisions run under.
   - `ops/v4/create_session.go`: `Record(csa_clientid)` first, and the Pending table only when no
@@ -1239,7 +1243,8 @@ internal/adapter/nfs/
   and the entry's `Gen`, deciding again on a newer one; naming its own compound's session, only as
   the last operation, else `NFS4ERR_NOT_ONLY_OP`, R70; on a connection not bound to the session it
 names, `NFS4ERR_CONN_NOT_BOUND_TO_SESSION`, R72; drain role release), `destroy_clientid.go`
-  (`Destroy`; drain role release), `bind_conn_to_session.go` and `backchannel_ctl.go` (the connection bound through T8.4's `Bind` and `Unbind`, `Bind` before the `Connect` again when
+  (`Destroy`, and once it succeeds `Sessions.EndClient`, which drops
+  the client's renewal limiter (D10); drain role release), `protocol/sessions.go` gaining `Sessions.HasLimiter(cl)`, the reader the test uses, `bind_conn_to_session.go` and `backchannel_ctl.go` (the connection bound through T8.4's `Bind` and `Unbind`, `Bind` before the `Connect` again when
   the back channel moves; `BIND_CONN_TO_SESSION` binds through the connection's list of sessions,
   binding nothing once `OnClose` has closed it (D5);
   `NFS4ERR_BADSESSION` for a
@@ -1274,6 +1279,7 @@ names, `NFS4ERR_CONN_NOT_BOUND_TO_SESSION`, R72; drain role release), `destroy_c
   - `SEQUENCE(s), DESTROY_SESSION(s), PUTROOTFH` is `NFS4ERR_NOT_ONLY_OP` at `DESTROY_SESSION` and
     `s` still serves; `SEQUENCE(s), DESTROY_SESSION(t)` with `PUTROOTFH` after it ends `t`.
   - A `Disconnect` failed with `ErrInvalid` is handed back once, not repeated.
+  - After a successful `DESTROY_CLIENTID`, the registry holds no limiter for the client (D10).
 - **Tests:** at the members on `nfsharness` over `memory.New`: the busy and clean-unmount
   sequence (catches `DESTROY_CLIENTID` answered from this node's sessions, R18, R52, R53, R65); the two
   sessions (catches `Last` sent early); the retried `Disconnect` with a recording retrier, its
@@ -1292,10 +1298,12 @@ names, `NFS4ERR_CONN_NOT_BOUND_TO_SESSION`, R72; drain role release), `destroy_c
   `BIND_CONN_TO_SESSION` on a connection whose close the test has begun (catches a bind that
   outlives `OnClose`, R75); the 64 rounds on one connection and the expiry, the expiry on the
   registry's injected clock, `ConnInfo.Session` read after each (catches an ended session's ID kept
-  on the connection, which grows its list without bound, D5); the `ClientBusy`
+  on the connection, which grows its list without bound, D5); `Sessions.HasLimiter` true before a `DESTROY_CLIENTID` and false after it
+  (a check that never saw the limiter could not fail; catches `Destroy` alone, which keeps the client's limiter for the life of the node, D10); the `ClientBusy`
   row (R60), and `DESTROY_SESSION` and `DESTROY_CLIENTID` run through a drain (R61). No test double: the
   retrier records what it is handed, an output.
-- **Rules:** rule 13: each handler's one mutating call; rule 14: the `Deps.Retry` field named in
+- **Rules:** rule 13: each handler's at most one mutating service call (§2's rule 13 row), `Sessions.EndClient` being the
+  adapter's own registry's, no service call; rule 14: the `Deps.Retry` field named in
   §9.
 
 ### T8.10 NFSv4.0: `SETCLIENTID`, its confirm and `RENEW`

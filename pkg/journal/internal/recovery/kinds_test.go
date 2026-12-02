@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
@@ -887,66 +888,74 @@ func (f everyReadFile) ReadAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
-// TestRunRefusesAReadTheRemainderVerifyCannotComplete holds the I/O leg of
-// the partly-superseded check: the verify reads its named record's header
-// and body through the open's bound, and a read no bounded attempt cleared
-// refuses the open on the range the reader collected — never a corrupt
-// verdict, for the kept runs confine only on bytes the bound did return. The
-// fault is armed at the verify read's own ordinal, measured over the same
-// directory first: the reads of one segment file are sequential and
-// deterministic across the phases (the attach header, the scan walk, the
-// aside body, then the verify's own header and body read), so the count the
-// un-faulted run made names the call the fault answers, and the verify's
-// header read is the last read of the record's whole first header the run
-// makes.
-func TestRunRefusesAReadTheRemainderVerifyCannotComplete(t *testing.T) {
+// TestRunHoldsAReadTheVerifyCannotComplete holds the tail's own rule at
+// the proof: a candidate whose first read — through the reader, payload
+// included — no bounded attempt completes is held as unread, never corrupt,
+// never confined and never a refusal of the open, and the device's re-read
+// failing too leaves it held. The fault arms at the record's own first-read
+// header read, measured over the same directory first, and fails every read
+// of the segment (buffered and direct) after it.
+func TestRunHoldsAReadTheVerifyCannotComplete(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
 	file := kindsFile(1)
 	id := core.SegmentID(5)
 	name := format.SegmentName(id)
 	r.plantSeg(id, buildSeg(id,
-		writeRec(60, 5, 0, 128), // the payload is intact: only the fault can fail the verify
+		writeRec(60, 5, 0, 128), // the payload is intact: only the fault can fail the read
 		plantLossRec(file, 60, 61, 5, 0, 64, 1|4<<8),
 	))
 
-	// Measure: the same open over the recorder, unfaulted, names the verify
-	// header read's ordinal among the segment's reads.
+	// Measure: the same open over the recorder, unfaulted, names the last
+	// read of the record's whole first header.
 	measured := newEveryReadFS(r.seam.FS())
 	d := r.runDeps()
 	d.FS = measured
 	if _, err := Run(context.Background(), d, core.Version{}, journalID, nil); err != nil {
 		t.Fatalf("Run unfaulted: %v", err)
 	}
-	total, verify := 0, 0
+	total, first := 0, 0
 	for _, one := range measured.saw() {
 		if one.name != name {
 			continue
 		}
 		total++
 		if one.off == format.SegmentHeaderSize && one.n == format.RecordHeaderSize {
-			verify = total // the last read of the record's whole first header: the verify's own
+			first = total // the last read of the record's whole first header
 		}
 	}
-	if verify == 0 {
-		t.Fatalf("the unfaulted run made no read of the record's whole first header, want the verify's header read among them")
+	if first == 0 {
+		t.Fatalf("the unfaulted run made no read of the record's whole first header")
 	}
-	if err := r.seam.Schedule(kit.FailingFrom(kit.OpRead, name, verify, 0, syscall.EIO)); err != nil {
-		t.Fatalf("schedule: %v", err)
-	}
-	d = r.runDeps()
-	_, err := Run(context.Background(), d, core.Version{}, journalID, nil)
-	var ure *core.UnreadableRangesError
-	if !errors.As(err, &ure) {
-		t.Fatalf("Run over the read the verify could not complete got err %v, want an UnreadableRangesError naming the range no bound cleared", err)
-	}
+	r.faults = append(r.faults,
+		kit.FailingFrom(kit.OpRead, name, first, 0, syscall.EIO),
+		kit.Failing(kit.OpReadDirect, name, 0, syscall.EIO),
+	)
+	r.scheduleFaults()
 
-	if errors.Is(err, core.ErrCorrupt) {
-		t.Errorf("the refusal %v matches ErrCorrupt, want ErrUnreadable alone: a read the bound never cleared earns no verdict on bytes it never returned", err)
+	d = r.runDeps()
+	st, err := Run(context.Background(), d, core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run over a record read no attempt completed got err %v, want the record held and the open to succeed", err)
 	}
-	want := []core.SegmentRange{{Segment: id, Off: format.SegmentHeaderSize, Len: format.RecordHeaderSize}}
-	if !slices.Equal(ure.Ranges, want) {
-		t.Errorf("the refusal's ranges got %+v, want exactly the verify's own header read %+v", ure.Ranges, want)
+	want := unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: id, Off: format.SegmentHeaderSize, Len: format.RecordSize(format.KindWrite, 128)},
+		Kind:         unread.Content,
+		File:         kindsFile(1),
+		Tag:          7,
+		Direct:       true,
+	}
+	found := false
+	for _, ref := range st.Unread {
+		if ref == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("Unread got %+v, want it to name the held record %+v", st.Unread, want)
+	}
+	if len(st.Tails.Corrupt) != 0 {
+		t.Errorf("Corrupt got %+v, want none: a read that failed is not a record that does not verify", st.Tails.Corrupt)
 	}
 }
 
@@ -978,17 +987,14 @@ func TestRunAnswersTheUnreadRangesOverTheKindsPassesRefusal(t *testing.T) {
 	}
 }
 
-// TestRunRefusesAReadTheAsideBodyCannotComplete holds the aside body-read's
-// own I/O leg: a loss record's 16 bytes are read by the scan's walk through
-// the open's bound, and a read no bounded attempt cleared refuses the open
-// on the range the worker's reader collected — the same refusal every
-// unread range of the phase takes, never a raw device error the caller
-// cannot match and never a verdict on bytes the bound never returned. The
-// fault is armed at the aside body read's own ordinal, measured over the
-// same directory first: the reads of one segment file are sequential and
-// deterministic, and the aside body read is the last read of the loss
-// record's body slot the walk makes.
-func TestRunRefusesAReadTheAsideBodyCannotComplete(t *testing.T) {
+// TestRunHoldsAReadTheAsideBodyCannotComplete holds the aside body-read's
+// own I/O leg: a loss record's body read by the tail's proof through the
+// open's bound, and a read no bounded attempt cleared, holds the record as
+// unread — never a corrupt verdict and never a refusal of the open — its
+// file serving no read until it reads. The fault is armed at the record's
+// own first-read body slot, measured over the same directory first, and
+// fails every read of the segment (buffered and direct) after it.
+func TestRunHoldsAReadTheAsideBodyCannotComplete(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
 	file := kindsFile(1)
@@ -999,45 +1005,58 @@ func TestRunRefusesAReadTheAsideBodyCannotComplete(t *testing.T) {
 		plantLossRec(file, 4, 9, 301, 0, 16, 1<<8), // unsynced, corrupt
 	)
 	r.plantSeg(id, seg)
-	// The loss record's slot sits past the write's 96-byte header and
-	// 24-byte body; its body read starts past the loss record's own header.
-	var at int64 = format.SegmentHeaderSize + format.RecordHeaderSize + 8 + 16 + format.RecordHeaderSize
+	lossOff := format.SegmentHeaderSize + format.RecordSize(format.KindWrite, 16)
+	at := lossOff + format.RecordHeaderSize
 
-	// Measure: the un-faulted run over the recorder names the aside body
-	// read's ordinal among the segment's reads — the read of the loss
-	// record's 16 body bytes at its body slot.
+	// Measure: the un-faulted run names the loss record's body read.
 	measured := newEveryReadFS(r.seam.FS())
 	d := r.runDeps()
 	d.FS = measured
 	if _, err := Run(context.Background(), d, core.Version{}, journalID, nil); err != nil {
 		t.Fatalf("Run unfaulted: %v", err)
 	}
-	total, want := 0, 0
+	total, body := 0, 0
 	for _, one := range measured.saw() {
 		if one.name != name {
 			continue
 		}
 		total++
 		if one.off == at && one.n == 16 {
-			want = total // the last such read: the aside body's own read
+			body = total
 		}
 	}
-	if want == 0 {
-		t.Fatalf("the unfaulted run made no read of the loss record's body slot, want the aside body read among them")
+	if body == 0 {
+		t.Fatalf("the unfaulted run made no read of the loss record's body slot, want it among the reads")
 	}
-	if err := r.seam.Schedule(kit.FailingFrom(kit.OpRead, name, want, 0, syscall.EIO)); err != nil {
-		t.Fatalf("schedule: %v", err)
-	}
-	d = r.runDeps()
-	_, err := Run(context.Background(), d, core.Version{}, journalID, nil)
-	var ure *core.UnreadableRangesError
-	if !errors.As(err, &ure) {
-		t.Fatalf("Run over the read the aside body could not complete got err %v, want an UnreadableRangesError naming the range no bound cleared", err)
-	}
+	r.faults = append(r.faults,
+		kit.FailingFrom(kit.OpRead, name, body, 0, syscall.EIO),
+		kit.Failing(kit.OpReadDirect, name, 0, syscall.EIO),
+	)
+	r.scheduleFaults()
 
-	ranges := []core.SegmentRange{{Segment: id, Off: at, Len: 16}}
-	if !slices.Equal(ure.Ranges, ranges) {
-		t.Errorf("the refusal's ranges got %+v, want exactly the aside body read %+v", ure.Ranges, ranges)
+	d = r.runDeps()
+	st, err := Run(context.Background(), d, core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run over a read the aside body could not complete got err %v, want the record held and the open to succeed", err)
+	}
+	want := unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: id, Off: lossOff, Len: format.RecordSize(format.KindLoss, 16)},
+		Kind:         unread.HeaderOnly,
+		File:         file,
+		Tag:          7,
+		Direct:       true,
+	}
+	found := false
+	for _, ref := range st.Unread {
+		if ref == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("Unread got %+v, want it to name the held loss record %+v", st.Unread, want)
+	}
+	if len(st.Tails.Corrupt) != 0 {
+		t.Errorf("Corrupt got %+v, want none: a read that failed is not a record that does not verify", st.Tails.Corrupt)
 	}
 }
 
@@ -1796,5 +1815,49 @@ func TestRunDeliversTwoIdenticalLossRecordsOnce(t *testing.T) {
 	}
 	if len(st.Kinds.Losses) != 1 {
 		t.Errorf("Run: State.Kinds.Losses holds %d losses for one piece, want one", len(st.Kinds.Losses))
+	}
+}
+
+// TestVerifyContentBodyHoldsAReadItCannotComplete: the verify reads a
+// record's header and body through the open's bound, and a read no bounded
+// attempt returned holds the record unread instead of confining it. A failed
+// read is not a record that does not verify, so the answer says the record
+// stands — false would confine it as a corrupt drop — the range is held with
+// the record's own file and extent, and nothing is collected as an unnamed
+// range the open must refuse on.
+func TestVerifyContentBodyHoldsAReadItCannotComplete(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	id := core.SegmentID(4)
+	r.plantSeg(id, buildSeg(id, writeRec(1, 1, 0, 32)))
+	if err := r.seam.Schedule(kit.Failing(kit.OpRead, format.SegmentName(id), 0, syscall.EIO)); err != nil {
+		t.Fatalf("fixture: schedule: %v", err)
+	}
+	rd := newReader(context.Background(), r.seam.FS(), r.clk, nil)
+	rec := index.Record{
+		Kind: index.RecWrite, File: kindsFile(1), Tag: 7,
+		Numbers: index.Numbers{Seq: 1, Version: core.Version{Counter: 1}},
+		Off:     0, Len: 32, Segment: id, At: format.SegmentHeaderSize,
+	}
+
+	ok, err := verifyContentBody(rd, journalID, rec)
+	if err != nil {
+		t.Fatalf("verifyContentBody over a read no attempt returned got err %v, want nil", err)
+	}
+	if !ok {
+		t.Fatalf("verifyContentBody over a read no attempt returned got ok=false, want true: a failed read is not a record that does not verify")
+	}
+	if got := rd.Unreadable(); len(got) != 0 {
+		t.Errorf("the held read collected unnamed ranges %v, want none: the record's own header names the range", got)
+	}
+	want := unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: id, Off: format.SegmentHeaderSize,
+			Len: format.RecordSize(format.KindWrite, 32)},
+		Kind: unread.Content,
+		File: kindsFile(1),
+		Tag:  7,
+	}
+	if held := rd.Held(); len(held) != 1 || held[0] != want {
+		t.Errorf("the held unread records are %+v, want exactly %+v", held, want)
 	}
 }

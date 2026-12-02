@@ -26,6 +26,10 @@ const (
 	// setting, if failover time or clients expired by survivable gaps say so.
 	leasePeriod = 90 * time.Second
 
+	// renewalInterval is how often a client's activity renews its lease:
+	// RFC 14 §4.1's renewal interval, a ninth of the lease.
+	renewalInterval = 10 * time.Second
+
 	// maxName is the longest name a client may give itself, the protocols'
 	// own opaque limit.
 	maxName = 1024
@@ -51,11 +55,32 @@ const (
 // session when its OpenRequest.Session is set, and the call opening it says
 // Sessioned too. Caps is the caller's to state on every call, whole,
 // never looked up from a client record, as a call may name no client.
+//
+// ByHolder, with Sessioned clear and a zero Client, has the call judged, for
+// each reference it presents, as the client that holds the state, a revoked
+// reference as its revoked entry's client and principal: the session mark,
+// the opener's principal and Protect are checked as for any caller. It is
+// never read from a zero Client: a call with no session, no client and no
+// mark presenting held state is ErrNotYours.
 type Caller struct {
 	Client    entity.ClientID
 	Principal entity.Principal
 	Sessioned bool      // the call has a session: SMB and NFSv4.1 do, NFSv4.0, NFSv3 and NLM do not
+	ByHolder  bool      // judge the call by the holder of the state it presents: an NFSv4.0 operation naming only a stateid
 	Caps      caps.Caps // the adapter's capabilities, whole; each rule reads its bit through one method below
+}
+
+// byHolder reports whether c is judged by the holder of the state it
+// presents: marked, on no session, naming no client of its own.
+func (c Caller) byHolder() bool { return c.ByHolder && !c.Sessioned && c.Client == 0 }
+
+// as is c judged as client holder, the holder of the state it presents,
+// when c is judged by the holder; c itself otherwise.
+func (c Caller) as(holder entity.ClientID) Caller {
+	if c.byHolder() {
+		c.Client = holder
+	}
+	return c
 }
 
 // keepsNames reports whether an open name keeps it for this caller: the one
@@ -127,6 +152,12 @@ type Clients interface {
 	AddSession(ctx context.Context, c entity.ClientID, node entity.NodeID, prev, next []byte) (Client, error)
 	// Renew renews a client's lease for another period, writing nothing.
 	Renew(ctx context.Context, c entity.ClientID) (ClientStatus, error)
+	// Active reports a call with no session naming client c, one that
+	// changes nothing, such as a read of its record, as c's activity: a
+	// lease held here is renewed at most once per renewal interval, writing
+	// nothing, and an ended one is ErrStaleClient (RFC 14 §4.1). A client
+	// holding no lease here reports nothing.
+	Active(ctx context.Context, c entity.ClientID) error
 	// Expire ends the client's state at this node: its state here is
 	// released, closing its opens, and its lease here dropped. It deletes no
 	// record and raises no ClientEnded: the lease timer's expiry does both,
@@ -711,16 +742,89 @@ func (v clients) Renew(ctx context.Context, c entity.ClientID) (ClientStatus, er
 		}
 		return t.status(c), nil
 	}
+	err := t.renewLocked(c, end, 0)
+	t.cmu.Unlock()
+	if err != nil {
+		return ClientStatus{}, err
+	}
+	return t.status(c), nil
+}
+
+// renewLocked is Renew's lease step for client c, whose lease ends at end,
+// writing nothing: a client whose lease has ended, or that must connect
+// again, is ErrStaleClient, its lease left where it was; otherwise its lease
+// runs another period from now, unless it was renewed within every, and c
+// counts as back. Its last renewal is read from its lease's end, as every
+// lease is armed one period long. The caller holds cmu.
+func (t *Table) renewLocked(c entity.ClientID, end, every time.Duration) error {
 	switch now := t.d.Clock.Elapsed(); {
 	case end != 0 && now >= end, t.mustConnectLocked(c):
-		t.cmu.Unlock()
-		return ClientStatus{}, ErrStaleClient
+		return ErrStaleClient
+	case end != 0 && now < end-leasePeriod+every:
+		return nil
 	case end != 0:
 		t.leases[c] = now + leasePeriod
 	}
 	delete(t.adopted, c) // it came back: its installed state is its own again
-	t.cmu.Unlock()
-	return t.status(c), nil
+	return nil
+}
+
+// active reports a call of who with no session as the activity of the client
+// it names, as a serving node reports it to the client's lease owner, which
+// on one node is this table: at most once per renewal interval, the lease
+// owner's step renews the client's lease as Renew does, without reading its
+// revoked set, and refuses a client whose lease has ended ErrStaleClient, so
+// an ended client's call never revives it (RFC 14 §4.1). A call with a
+// session, or naming no client or one holding no lease here, reports
+// nothing.
+//
+// decision: a client this table holds no lease for is not adopted here, as
+// Renew adopts it: the call's own step judges it, a mint refusing a client
+// not current here ErrStaleClient and a reclaim from one owing none
+// ErrNoGrace first. State it holds here was leased when it was made or
+// installed, so only a call naming a client with nothing here meets it.
+// Adopt here, as Renew does, if a client is seen refused after a restart
+// where its first call was a stateful operation rather than a RENEW.
+func (t *Table) active(who Caller) error {
+	if who.Sessioned || who.Client == 0 {
+		return nil
+	}
+	t.cmu.Lock()
+	defer t.cmu.Unlock()
+	if end := t.leases[who.Client]; end != 0 {
+		return t.renewLocked(who.Client, end, renewalInterval)
+	}
+	return nil
+}
+
+// judge is who as a call presenting ref is judged: by the holder of ref's
+// state for a call marked so, which names no client of its own, once resolve
+// admits ref, a refused ref being answered; an anonymous reference, or one by
+// OpenID, names no holder. It counts nothing as activity: the call's step does
+// (active), once its own checks of ref and of the principal have passed, so a
+// call refused for either counts as none, and an ended client is refused there
+// before the step changes anything.
+func (t *Table) judge(who Caller, ref OpenRef) (Caller, error) {
+	if who.Sessioned || ref.Kind == RefAnonymous || ref.Open != 0 {
+		return who, nil
+	}
+	f, err := fileOf(ref)
+	if err != nil {
+		return who, err
+	}
+	ref.State.Seq = 0
+	h, err := t.resolve(who, f, ref.State)
+	if err != nil {
+		return who, err
+	}
+	return who.as(h.client), nil
+}
+
+func (v clients) Active(ctx context.Context, c entity.ClientID) error {
+	if _, err := v.t.running(); err != nil {
+		return err
+	}
+	return v.t.active(Caller{Client: c})
 }
 
 // status is what c's revoked set and the grace instances it owes report.
@@ -934,7 +1038,7 @@ func (t *Table) revoke(ctx context.Context, c entity.ClientID, out *outbox) erro
 	t.idx.Lock()
 	for k, h := range t.refs {
 		if h.client == c {
-			t.revoked[k] = revokedRef{c, h.typ, RevokedByAdmin, h.sessioned}
+			t.revoked[k] = revokedRef{client: c, principal: h.principal, typ: h.typ, cause: RevokedByAdmin, sessioned: h.sessioned}
 		}
 	}
 	t.idx.Unlock()

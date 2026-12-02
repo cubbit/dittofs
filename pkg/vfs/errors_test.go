@@ -64,6 +64,12 @@ var wantErrors = append(slices.Clone(sentinels),
 	&vfs.CrossError{Kind: vfs.CrossShare},
 	&vfs.CrossError{Kind: vfs.CrossProject},
 	&vfs.CrossError{Kind: vfs.OtherShard},
+
+	&vfs.TypeError{Err: vfs.ErrNotDir, Symlink: true},
+	&vfs.TypeError{Err: vfs.ErrNotDir},
+	&vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true},
+	&vfs.TypeError{Err: vfs.ErrInvalid},
+	&vfs.TypeError{Err: vfs.ErrIsDir},
 )
 
 func TestErrorsIsTheErrorSet(t *testing.T) {
@@ -101,7 +107,7 @@ func TestErrorsMatchTheirSentinelAndReadApart(t *testing.T) {
 func TestErrorsOfAnUndeclaredKindRead(t *testing.T) {
 	for _, err := range []error{
 		&vfs.AccessError{}, &vfs.QuotaError{}, &vfs.Delay{}, &vfs.Delay{Cause: 200},
-		&vfs.StateError{}, &vfs.StateError{Kind: 200}, &vfs.CrossError{Kind: 200},
+		&vfs.StateError{}, &vfs.StateError{Kind: 200}, &vfs.CrossError{Kind: 200}, &vfs.TypeError{},
 	} {
 		if msg := err.Error(); !strings.HasSuffix(msg, ": unknown") {
 			t.Errorf("%#v reads %q, want its sentinel's text and \": unknown\"", err, msg)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,7 +99,7 @@ func TestKeysObjectFixtureBothWays(t *testing.T) {
 
 	fixture := readKeysObjectFixture(t)
 
-	got, err := decodeKeysObject(fixture, fixtureNS, fixtureExportKey)
+	got, err := decodeKeysObject(fixture, fixtureNS, fixtureObject.exportKeyID, fixtureExportKey)
 	if err != nil {
 		t.Fatalf("decode of the fixture: %v", err)
 	}
@@ -164,7 +165,7 @@ func TestKeysMACCoversEveryRecordInOrder(t *testing.T) {
 		"the sequence changed":        seq,
 		"the export key's ID changed": exportKeyID,
 	} {
-		if _, err := decodeKeysObject(b, fixtureNS, fixtureExportKey); err == nil || !strings.Contains(err.Error(), "keys MAC does not verify") {
+		if _, err := decodeKeysObject(b, fixtureNS, fixtureObject.exportKeyID, fixtureExportKey); err == nil || !strings.Contains(err.Error(), "keys MAC does not verify") {
 			t.Errorf("%s: decode error %v, want the keys MAC refused", name, err)
 		}
 	}
@@ -236,6 +237,15 @@ func TestDecodeKeysObjectRefuses(t *testing.T) {
 	r := fixtureObject.rows
 	mutate := func(f func(b []byte) []byte) []byte { return f(bytes.Clone(fixture)) }
 
+	// An object naming an export key ID other than the verifying key's.
+	other := fixtureObject
+	other.exportKeyID = []byte("export-2")
+	other.rows = append(slices.Clone(r[:3]), Row{Kind: "export-key", ID: "export-2", State: "current"})
+	otherID, err := encodeKeysObject(other, fixtureExportKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tc := range []struct {
 		name      string
 		b         []byte
@@ -256,11 +266,12 @@ func TestDecodeKeysObjectRefuses(t *testing.T) {
 		{"past the bound", make([]byte, maxKeysObject+1), fixtureNS, fixtureExportKey, "more than"},
 		{"a MAC that does not verify", mutate(func(b []byte) []byte { b[len(b)-1] ^= 1; return b }), fixtureNS, fixtureExportKey, "keys MAC does not verify"},
 		{"another export key", fixture, fixtureNS, make([]byte, 32), "keys MAC does not verify"},
+		{"another export key ID than the verifying key's", otherID, fixtureNS, fixtureExportKey, "the one it was verified under"},
 		{"rows out of order", withRows(fixture, r[0], r[2], r[1], r[3]), fixtureNS, fixtureExportKey, "row 2 out of order or repeated"},
 		{"a row repeated", withRows(fixture, r[0], r[1], r[1], r[3]), fixtureNS, fixtureExportKey, "row 2 out of order or repeated"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := decodeKeysObject(tc.b, tc.ns, tc.exportKey)
+			_, err := decodeKeysObject(tc.b, tc.ns, fixtureObject.exportKeyID, tc.exportKey)
 			if !errors.Is(err, errKeysObjectInvalid) || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error %v, want %v naming %q", err, errKeysObjectInvalid, tc.want)
 			}
@@ -277,7 +288,7 @@ func TestKeysObjectRefusesAnExportKeyOfTheWrongLength(t *testing.T) {
 	fixture := readKeysObjectFixture(t)
 
 	for _, key := range [][]byte{nil, {}, make([]byte, 31), make([]byte, 33)} {
-		if _, err := decodeKeysObject(fixture, fixtureNS, key); err == nil || !strings.Contains(err.Error(), "want 32") {
+		if _, err := decodeKeysObject(fixture, fixtureNS, fixtureObject.exportKeyID, key); err == nil || !strings.Contains(err.Error(), "want 32") {
 			t.Errorf("decode under a %d-byte export key: error %v, want the key refused", len(key), err)
 		}
 
@@ -302,6 +313,12 @@ func FuzzKeysObject(f *testing.F) {
 	}
 
 	f.Add(empty)
+
+	other, err := encodeKeysObject(keysObject{ns: fixtureNS, exportKeyID: []byte("export-2"), rows: []Row{{Kind: "export-key", ID: "export-2", State: "current"}}}, fixtureExportKey)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(other)
 	f.Add(fixture[:len(fixture)-keysMACLen-1])
 	f.Add(fixture[:len(fixture)-1])
 
@@ -312,7 +329,7 @@ func FuzzKeysObject(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte) {
 		o, records, err := parseKeysObject(b, fixtureNS)
 		if err != nil {
-			if _, derr := decodeKeysObject(b, fixtureNS, fixtureExportKey); derr == nil {
+			if _, derr := decodeKeysObject(b, fixtureNS, fixtureObject.exportKeyID, fixtureExportKey); derr == nil {
 				t.Fatalf("decoded bytes that do not parse: %v", err)
 			}
 
@@ -324,7 +341,7 @@ func FuzzKeysObject(f *testing.F) {
 			t.Fatal(err)
 		}
 
-		if _, err := decodeKeysObject(b, fixtureNS, fixtureExportKey); (err == nil) != bytes.Equal(b[len(b)-keysMACLen:], mac) {
+		if _, err := decodeKeysObject(b, fixtureNS, o.exportKeyID, fixtureExportKey); (err == nil) != bytes.Equal(b[len(b)-keysMACLen:], mac) {
 			t.Fatalf("decode error %v, with the bytes' MAC equal to the keys MAC %v", err, bytes.Equal(b[len(b)-keysMACLen:], mac))
 		}
 
@@ -337,7 +354,13 @@ func FuzzKeysObject(f *testing.F) {
 			t.Fatalf("re-encoded as\n%x\nfrom\n%x", enc, b)
 		}
 
-		again, err := decodeKeysObject(enc, fixtureNS, fixtureExportKey)
+		// Under the fixture's ID, a decode verifies only bytes naming it.
+		macOK := bytes.Equal(b[len(b)-keysMACLen:], mac)
+		if _, err := decodeKeysObject(b, fixtureNS, fixtureObject.exportKeyID, fixtureExportKey); (err == nil) != (macOK && bytes.Equal(o.exportKeyID, fixtureObject.exportKeyID)) {
+			t.Fatalf("decode under ID %q of an object naming %q, MAC verifying %v: error %v", fixtureObject.exportKeyID, o.exportKeyID, macOK, err)
+		}
+
+		again, err := decodeKeysObject(enc, fixtureNS, o.exportKeyID, fixtureExportKey)
 		if err != nil {
 			t.Fatalf("the re-encoded object does not decode: %v", err)
 		}
@@ -365,8 +388,10 @@ func TestKeysObjectNamesItsExportKeyRow(t *testing.T) {
 		{"a retired export key", "export-0", false},
 		{"a retiring export key", "export-r", true},
 		{"a data key's ID", "d1", false},
+		{"an empty ID, though a row has it", "", false},
 	} {
 		o := keysObject{ns: fixtureNS, seq: 1, exportKeyID: []byte(tc.id), rows: []Row{
+			{Kind: "export-key", ID: "", State: "current"},
 			{Kind: "export-key", ID: "export-0", State: "retired"},
 			{Kind: "export-key", ID: "export-1", State: "current"},
 			{Kind: "export-key", ID: "export-r", State: "retiring"},
@@ -378,8 +403,10 @@ func TestKeysObjectNamesItsExportKeyRow(t *testing.T) {
 		}
 	}
 
-	// Bytes naming no row, as another writer could put them, decode refused.
-	o := keysObject{ns: fixtureNS, seq: 1, exportKeyID: []byte("names-no-row"), rows: []Row{{Kind: "data-key", ID: "d1", State: "current"}}}
+	// Bytes naming no row, as another writer could put them, decode refused,
+	// the long ID they name cut in the error, which a log carries.
+	long := bytes.Repeat([]byte{0xab}, 4096)
+	o := keysObject{ns: fixtureNS, seq: 1, exportKeyID: long, rows: []Row{{Kind: "data-key", ID: "d1", State: "current"}}}
 	records, err := encodeRecords(o)
 	if err != nil {
 		t.Fatal(err)
@@ -391,8 +418,10 @@ func TestKeysObjectNamesItsExportKeyRow(t *testing.T) {
 	b := lenPrefixed([]byte{keysObjectVersion}, o.ns[:])
 	b = binary.BigEndian.AppendUint64(b, o.seq)
 	b = append(append(lenPrefixed(b, o.exportKeyID), records...), mac...)
-	if _, err := decodeKeysObject(b, fixtureNS, fixtureExportKey); err == nil || !strings.Contains(err.Error(), "names no current or retiring export-key row") {
+	if _, err := decodeKeysObject(b, fixtureNS, fixtureObject.exportKeyID, fixtureExportKey); err == nil || !strings.Contains(err.Error(), "names no current or retiring export-key row") {
 		t.Errorf("decode of an object naming no export-key row: error %v, want it refused", err)
+	} else if n := len(err.Error()); n > 1024 {
+		t.Errorf("decode of an object naming a %d-byte export key ID: an error of %d bytes, want the ID cut", len(long), n)
 	}
 }
 
@@ -403,7 +432,7 @@ func TestKeysObjectDecodeOwnsTheExportKeyID(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	b := readKeysObjectFixture(t)
-	o, err := decodeKeysObject(b, fixtureNS, fixtureExportKey)
+	o, err := decodeKeysObject(b, fixtureNS, fixtureObject.exportKeyID, fixtureExportKey)
 	if err != nil {
 		t.Fatal(err)
 	}

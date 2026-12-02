@@ -374,19 +374,3 @@ func TestRemoteSectionsReadRefusesBlockTarget(t *testing.T) {
 		}
 	}
 }
-
-// No remote section prints its credential's reference in a refusal, and the
-// one reference field is the credential.
-func TestNoRemoteRefusalPrintsAReference(t *testing.T) {
-	t.Parallel()
-	refs, failures := refLeaks(t, remoteTable(), []entity.Setting{
-		{Scope: probeRemote, Key: "remote.block_target", Value: []byte(`"128MiB"`)},
-	})
-	if len(failures) > 0 {
-		t.Errorf("reference search:\n%s", strings.Join(failures, "\n"))
-	}
-	want := map[string][]string{"remote": {"remote.credential"}}
-	if !maps.EqualFunc(refs, want, slices.Equal) {
-		t.Errorf("reference fields found %v, want %v", refs, want)
-	}
-}

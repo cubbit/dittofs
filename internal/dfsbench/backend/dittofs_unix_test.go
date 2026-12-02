@@ -10,8 +10,10 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,12 +25,13 @@ import (
 // renamed admin-password flag of dfs init, or dfs start losing its
 // passphrase, fails here instead of at every managed cell. It builds dfs,
 // runs the setup's exact init argv over the files writeDittofsInit wrote,
-// then the exact start argv, each through env(1): the setup runs init the
-// same way and joins the start argv into its sh -c line. It then
-// waits for the started server to accept on the two listen addresses the
-// test adds to the configuration, ports it picks so nothing binds a fixed
-// one. A host without a go toolchain, or one whose mount the journal's
-// platform check refuses, skips.
+// then the start argv with one added log-level entry, each through env(1):
+// the setup runs init the same way and joins the start argv into its sh -c
+// line. It then waits for the started server to accept on the two listen
+// addresses the test adds to the configuration, both at port 0 so nothing
+// binds a fixed one, and reads the ports the server took from its "node:
+// listening" line. A host without a go toolchain, or one whose mount the
+// journal's platform check refuses, skips.
 func TestDittofsArgv_InitAndStartTheBuiltDfs(t *testing.T) {
 	goBin, err := osexec.LookPath("go")
 	if err != nil {
@@ -99,21 +102,26 @@ func TestDittofsArgv_InitAndStartTheBuiltDfs(t *testing.T) {
 	}
 
 	// The listen keys the configuration template does not name are the
-	// test's own: ports picked, not fixed, the same spellings the dfs start
-	// tests use. No argv the setup runs changes with them.
-	api, metrics := freeLocalAddr(t), freeLocalAddr(t)
+	// test's own: port 0, the same spellings the dfs start tests use, so no
+	// port is picked before the server binds. No argv the setup runs changes
+	// with them.
 	body, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(configPath,
-		fmt.Appendf(body, "api:\n  listen: ['%s']\nmetrics:\n  listen: '%s'\n", api, metrics),
+		append(body, "api:\n  listen: ['127.0.0.1:0']\nmetrics:\n  listen: '127.0.0.1:0'\n"...),
 		0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	var serverOut bytes.Buffer
-	startCmd := osexec.Command("env", dittofsStartArgs(dfsBin, configPath)...)
+	// The server names the ports it bound at info level, and the setup's
+	// environment pins warn. The entry placed after the setup's own wins in
+	// env(1), so the rest of the argv is the setup's.
+	startArgs := dittofsStartArgs(dfsBin, configPath)
+	startArgs = slices.Insert(startArgs, len(dittofsEnv()), "DITTOFS_LOGGING_LEVEL=info")
+	var serverOut lockedBuffer
+	startCmd := osexec.Command("env", startArgs...)
 	startCmd.Env = childEnv
 	startCmd.Stdout, startCmd.Stderr = &serverOut, &serverOut
 	if err := startCmd.Start(); err != nil {
@@ -137,7 +145,12 @@ func TestDittofsArgv_InitAndStartTheBuiltDfs(t *testing.T) {
 		}
 	}
 	t.Cleanup(stop)
-	for _, addr := range []string{api, metrics} {
+	listen, err := waitListening(&serverOut, 60*time.Second, exited)
+	if err != nil {
+		stop()
+		t.Fatalf("the setup's dfs start argv: %v\nserver output:\n%s", err, serverOut.String())
+	}
+	for _, addr := range listen {
 		if err := waitAccept(addr, 60*time.Second, exited); err != nil {
 			stop()
 			t.Fatalf("the setup's dfs start argv: the server did not accept on %s: %v\nserver output:\n%s",
@@ -147,21 +160,47 @@ func TestDittofsArgv_InitAndStartTheBuiltDfs(t *testing.T) {
 	stop()
 }
 
-// freeLocalAddr returns a loopback address the kernel picked, taken from a
-// listener closed at once so the server may bind it. A port stolen between
-// the close and the bind shows up as the server's own bind failure, which
-// the test reports with its output.
-func freeLocalAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("pick a free port: %v", err)
+// lockedBuffer is the child's output, written by exec's copying goroutine
+// while the test reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+var listeningLine = regexp.MustCompile(`node: listening.*\bapi="?([^\s"]+)"?.*\bmetrics="?([^\s"]+)"?`)
+
+// waitListening polls the server's output for the line naming the API and
+// metrics addresses it bound, until the process exits (put back on exited
+// as waitAccept does) or the bound passes.
+func waitListening(out *lockedBuffer, bound time.Duration, exited chan error) ([]string, error) {
+	deadline := time.Now().Add(bound)
+	for {
+		if m := listeningLine.FindStringSubmatch(out.String()); m != nil {
+			return m[1:], nil
+		}
+		select {
+		case werr := <-exited:
+			exited <- werr
+			return nil, fmt.Errorf("dfs exited before it named its listeners: %v", werr)
+		default:
+		}
+		if !time.Now().Before(deadline) {
+			return nil, errors.New("dfs did not name its listeners in time")
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
-	addr := l.Addr().String()
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return addr
 }
 
 // waitAccept polls the server's own listener until the address accepts a

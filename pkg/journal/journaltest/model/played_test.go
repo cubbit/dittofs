@@ -3,9 +3,11 @@ package model
 import (
 	"cmp"
 	"context"
+	"errors"
 	"maps"
 	"math/rand/v2"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -156,6 +158,16 @@ type played struct {
 	// figure is the mark of each stream's last sync, as SyncMarks serves
 	// them; recorded is what the caller recorded, the latest of each stream,
 	// which a restart hands the open. Both keep what they were given.
+	// armed is whether a window failure waits for its sync; ring is the loss
+	// events it has reported, oldest first.
+	armed bool
+	ring  []journal.LossEvent
+
+	// torn is whether the next write is torn, faulted whether one was since
+	// the target was asked, and spent the version the torn write drew.
+	torn, faulted bool
+	spent         journal.Version
+
 	figure   map[uint32]journal.SyncMark
 	recorded map[uint32]journal.SyncMark
 	seq      uint64
@@ -215,6 +227,7 @@ func (p *played) Crash(_ CrashKind, arg uint64) error { return p.restart(arg) }
 // restart crashes the journal and reopens it with a floor above every version
 // issued, keeping a state the crash allows that seed chooses.
 func (p *played) restart(seed uint64) error {
+	p.armed, p.ring, p.torn = false, nil, false
 	p.lose(0)
 	p.must(p.j.Crash())
 	p.floor = journal.Version{Counter: p.j.issued.Counter + 1}
@@ -250,8 +263,9 @@ func (p *played) Draw() (journal.Version, error) {
 	return v, err
 }
 
-// Spent is none: the played journal retries nothing.
-func (p *played) Spent() journal.Version { return journal.Version{} }
+// Spent is the version a torn write drew, which the journal issues to no
+// file: the played journal retries nothing.
+func (p *played) Spent() journal.Version { return p.spent }
 
 // ReservationSpent is none, as Spent is.
 func (p *played) ReservationSpent() int { return 0 }
@@ -268,6 +282,99 @@ func (p *played) RecordMarks(marks []journal.SyncMark) {
 		}
 	}
 }
+
+func (p *played) Losses() []journal.LossEvent { return slices.Clone(p.ring) }
+
+// ReadOnly is never: a played journal fails a window and stays writable.
+func (p *played) ReadOnly() (bool, []IndexPiece) { return false, nil }
+
+// streamOf is the stream a played journal appends file id to: the parity of
+// the model's file number, which ends the ID, so two of a sequence's four
+// files share each.
+func streamOf(id journal.FileID) byte {
+	b := id.Bytes()
+	return b[len(b)-1] & 1
+}
+
+// fail fails the window of the stream of the first file of a Sync that holds
+// unsynced content, when one is armed: every unsynced write and fill of every
+// file of that stream is dropped, each as the events its live pieces make, or
+// its whole extent when it has none live. A played journal has no segments, so
+// the stream stands in for the segment a window belongs to.
+func (p *played) fail(tag journal.ShareTag, ids []journal.FileID) {
+	unsynced := func(r *record) bool {
+		return !r.durable && !r.dropped && (r.kind == kindWrite || r.kind == kindFill) && len(r.data) > 0
+	}
+	trigger := slices.IndexFunc(ids, func(id journal.FileID) bool {
+		f := p.j.files[id]
+		return f != nil && f.tag == tag && slices.ContainsFunc(f.recs, unsynced)
+	})
+	if !p.armed || trigger < 0 {
+		return
+	}
+	p.armed = false
+	var events []journal.LossEvent
+	for _, id := range sortedIDs(p.j) {
+		f := p.j.files[id]
+		if streamOf(id) != streamOf(ids[trigger]) {
+			continue
+		}
+		live := derive(f, all).spans
+		for _, r := range f.recs {
+			if !unsynced(r) {
+				continue
+			}
+			named := false
+			for _, s := range live {
+				if s.rec == r {
+					events = append(events, journal.LossEvent{Share: f.tag, File: id, Extent: s.ext, Version: r.ver, Reason: journal.LossFailedWindow})
+					named = true
+				}
+			}
+			if !named {
+				events = append(events, journal.LossEvent{Share: f.tag, File: id, Extent: r.ext, Version: r.ver, Reason: journal.LossFailedWindow})
+			}
+		}
+	}
+	for _, ev := range events {
+		ev.SeqNum = uint64(len(p.ring)) + 1
+		p.ring = append(p.ring, ev)
+		p.must(p.j.Lose(ev))
+	}
+}
+
+// FailWindow arms the played journal's next window failure when it holds any
+// content.
+func (p *played) FailWindow() bool {
+	for _, f := range p.j.files {
+		if derive(f, all).holds() {
+			p.armed = true
+			return true
+		}
+	}
+	return false
+}
+
+// FailWrite arms the played journal's next write to be torn when it holds
+// any content.
+func (p *played) FailWrite(int) bool {
+	for _, f := range p.j.files {
+		if derive(f, all).holds() {
+			p.torn = true
+			return true
+		}
+	}
+	return false
+}
+
+func (p *played) WriteFaulted() bool {
+	f := p.faulted
+	p.faulted = false
+	return f
+}
+
+// Advance does nothing: a played journal has no timer.
+func (p *played) Advance(int) {}
 
 func (p *played) SyncMarks() []journal.SyncMark {
 	return slices.SortedFunc(maps.Values(p.figure), func(a, b journal.SyncMark) int { return cmp.Compare(a.Stream, b.Stream) })
@@ -307,6 +414,14 @@ func (h playedHandle) WriteAt(_ context.Context, id journal.FileID, off int64, b
 	case err == nil:
 		v, err = h.p.issue(h.p.j.heldVersions())
 	}
+	if err == nil && h.p.torn {
+		// The tear fires on the first write that reaches a segment: the
+		// version it drew is spent, and the write returns the device's error.
+		h.p.torn, h.p.faulted, h.p.spent = false, true, v
+		h.p.must(h.p.j.WriteTorn(h.tag, id, len(b), syscall.EIO))
+		h.p.must(h.p.j.Spent(v))
+		return journal.Version{}, syscall.EIO
+	}
 	h.p.must(h.p.j.WriteAt(h.tag, id, off, b, mtime, v, err))
 	return v, err
 }
@@ -315,6 +430,12 @@ func (h playedHandle) Sync(_ context.Context, ids ...journal.FileID) ([]journal.
 	var err error
 	for _, id := range ids {
 		err = cmp.Or(err, h.p.refuse(id, h.tag))
+	}
+	if err == nil {
+		h.p.fail(h.tag, ids)
+		if owed := h.p.j.unreportedAmong(h.tag, ids); len(owed) > 0 {
+			err = &journal.SyncError{Files: owed, Err: errors.New("played: the window's sync failed")}
+		}
 	}
 	h.p.must(h.p.j.Sync(h.tag, ids, err))
 	if err != nil {

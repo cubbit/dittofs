@@ -42,6 +42,7 @@ var openOwners = map[string]string{
 	"#4862": "the same-process reopen's loss record",
 	"#4863": "the open's removal markers",
 	"#5227": "the RFC 28 ruling on a footer entry its record contradicts",
+	"#7135": "the spare grades against the seam's sparse allocation",
 }
 
 // openOwnerList names each open owner with its issue, so a failure that
@@ -86,6 +87,16 @@ var stubClass = regexp.MustCompile(`^stub: ([A-Za-z_.]+)`)
 var testOwner = map[string]string{
 	"TestRFC28A_AZeroSlotIsNotTheEnd":     "#3596",
 	"TestRFC28A_FooterIsNotAuthoritative": "#5227",
+
+	// The spare rows whose segment files outgrow what the journal allocated
+	// at the crash: each fails on its own assertion past the mark — an
+	// allocated-grade spare covers blocks the seam's sparse Allocate never
+	// wrote — owned by the spare-grades issue, not the open epic.
+	"TestRFC28C_SpareIsWholeOrAbsent/create":   "#7135",
+	"TestRFC28C_SpareIsWholeOrAbsent/allocate": "#7135",
+	"TestRFC28C_SpareIsWholeOrAbsent/write":    "#7135",
+	"TestRFC28C_SpareIsWholeOrAbsent/sync":     "#7135",
+	"TestRFC28C_SpareIsWholeOrAbsent/rename":   "#7135",
 }
 
 // owner returns the open issue that owns e's failure, and whether any table
