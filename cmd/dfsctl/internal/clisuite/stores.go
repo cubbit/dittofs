@@ -46,6 +46,18 @@ func storeRows() []row {
 				}
 			}
 		}},
+		{name: "store create with a value its section's rule refuses prints the refusal naming that key", run: func(t *testing.T, run Runner, _ Server, _ *client.Client) {
+			_, errOut, status := run(t.Context(), "store", "create", "--setting", "remote.endpoint=http://s3.example.com", "--setting", "remote.bucket=builds",
+				"--credential-file", secretFile(t, `{"access_key_id":"AKIDFAKE","secret_access_key":"a password"}`+"\n"))
+			if status == 0 {
+				t.Errorf("store create with an http endpoint: status 0, want it refused")
+			}
+			for _, want := range []string{"is not https", "(field remote.endpoint)"} {
+				if !strings.Contains(errOut, want) {
+					t.Errorf("store create with an http endpoint: stderr %q, want %q", errOut, want)
+				}
+			}
+		}},
 		{name: "namespace create writes the namespace and its prefix", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
 			store := s.putStore(t)
 			var made apiv1.Namespace

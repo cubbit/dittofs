@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -63,8 +64,7 @@ func refusedKey(key string, err error, whole bool) error {
 		if whole || !strings.HasPrefix(key, named+".") {
 			key = named
 		}
-
-		break
+		break // the first refusal names the field
 	}
 
 	return &componentError{field: key, rule: rule, detail: detail, err: err}
@@ -103,14 +103,14 @@ func checkSetting(ctx context.Context, d Deps, tx entity.ControlPlaneTx, key str
 // chunking key changed then makes that content unreachable, which RFC 13
 // §5.1 refuses.
 //
-// decision: a share's scope, and every other kind, answers that it holds
-// content too, since the transaction reads no share's files and a bound
-// setting never fails open: the change is refused as a bound setting's, 409
-// bound_setting naming its key, on an empty share as on a full one, wider
-// than the rule it guards. No section the node declares holds a share-scope
-// bound key. Withdrawn for a share once the store records a share's content
-// where the write's transaction reads it, so an empty share's bound key can
-// change.
+// decision: a share's scope answers that it holds content too, since the
+// transaction reads no share's files and a bound setting never fails open:
+// the change is refused as a bound setting's, 409 bound_setting naming its
+// key, on an empty share as on a full one, wider than the rule it guards. No
+// section the node declares holds a share-scope bound key. Withdrawn once
+// the store records a share's content where the write's transaction reads
+// it, so an empty share's bound key can change. Every other kind holds no
+// content a read can name and no bound key, so it answers an error.
 //
 // Two windows stay open until the store records a scope's content, read in
 // the write's transaction as RFC 13's HoldsContent describes. A namespace's
@@ -129,8 +129,11 @@ func contentIn(tx entity.ControlPlaneTx) settings.HoldsContent {
 		switch scope.Kind {
 		case entity.ScopeRemote:
 			return tx.StoreNamed(scope.ID)
-		default:
+		case entity.ScopeNamespace, entity.ScopeShare:
 			return true, nil
+		default:
+			return false, fmt.Errorf(
+				"settings: nothing answers whether a %s scope holds content", scope.Kind)
 		}
 	}
 }
