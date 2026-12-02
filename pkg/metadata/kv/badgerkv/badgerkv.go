@@ -255,13 +255,21 @@ func (s *Store) attempt(fn func(kv.Txn) error) error {
 	// Refused here, before Badger writes a byte of it: past the floor a write
 	// into Badger's mapped log faults rather than fails.
 	//
-	// decision: a commit that only removes keys passes below the floor, so
-	// space can be freed. It still writes Badger's log, spending the margin,
-	// so removals enough, or another writer filling the same filesystem, can
-	// still fault. The clock ceiling's raise is a write and is refused like
-	// any other: Now holds at the stored ceiling until room returns, and Open
-	// fails on a store already below its floor. Revisit once the store is
-	// kept on a filesystem no other writer fills.
+	// decision: a commit that only removes keys passes below the floor. It
+	// still writes Badger's log, spending the margin, so removals enough, or
+	// another writer filling the same filesystem, can still fault. The clock
+	// ceiling's raise is a write and is refused like any other: Now holds at
+	// the stored ceiling until room returns, and Open fails on a store
+	// already below its floor. Revisit once the store is kept on a
+	// filesystem no other writer fills.
+	//
+	// ponytail: an unlink, an rmdir or a rename sets keys too, so below the
+	// floor it is refused like a create and the store frees no space of its
+	// own accord: an operator frees the filesystem. Neither the count of keys
+	// nor their removal tells a removal from a write, since a data commit
+	// removes keys as well. Let the metadata store mark the transactions that
+	// free space, and pass those, when clients need to delete their way out
+	// of a full store.
 	if s.room != nil {
 		if err := s.room.check(t.writes); err != nil {
 			return err

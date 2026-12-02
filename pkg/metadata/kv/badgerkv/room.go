@@ -34,7 +34,7 @@ func floor(memTable, value int64) int64 {
 
 // refused reports whether a commit is refused with free bytes free under a
 // store whose floor is floor: one that writes a key, below the floor. A
-// commit that only removes keys passes, so space can still be freed.
+// commit that only removes keys passes.
 func refused(free, floor int64, writes bool) bool {
 	return writes && free < floor
 }
